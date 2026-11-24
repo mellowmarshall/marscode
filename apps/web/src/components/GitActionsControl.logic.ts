@@ -435,7 +435,7 @@ export function resolveQuickAction(
         label: resolve(msg({ context: "verb, git action" })`Push`),
         disabled: false,
         kind: "run_action",
-        action: isDefaultRef ? "commit_push" : "push",
+        action: "push",
       };
     }
     return {
@@ -478,7 +478,7 @@ export function resolveQuickAction(
         label: resolve(msg({ context: "verb, git action" })`Push`),
         disabled: false,
         kind: "run_action",
-        action: isDefaultRef ? "commit_push" : "push",
+        action: "push",
       };
     }
     return {
