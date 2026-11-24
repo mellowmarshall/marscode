@@ -102,7 +102,7 @@ export const claim = (name: string, cleanup = false) =>
 
 /** An error as one line for a person, with what caused it when the error only wraps something. */
 export const text = (error: unknown): string => {
-  if (typeof error === "string") return error.slice(0, 2000);
+  if (typeof error === "string") return WorkflowStore.detailCut(error);
   if (typeof error !== "object" || error === null) return String(error);
   // Also an error that came back from the journal, which is its fields and no longer an Error.
   const fields = error as {
@@ -116,9 +116,8 @@ export const text = (error: unknown): string => {
       : typeof fields.reason === "string"
         ? fields.reason
         : "Unknown error";
-  return (fields.cause === undefined ? message : `${message}: ${text(fields.cause)}`).slice(
-    0,
-    2000,
+  return WorkflowStore.detailCut(
+    fields.cause === undefined ? message : `${message}: ${text(fields.cause)}`,
   );
 };
 
@@ -553,7 +552,7 @@ const waitClaimed = Effect.fnUntraced(function* <A, I>(
         name: `wait/${name}/again/${again}`,
         execute: Effect.gen(function* () {
           yield* run.store.waitReopened(run.runId, name, token);
-          yield* run.store.stepDetail(run.runId, name, problem.slice(0, 2000));
+          yield* run.store.stepDetail(run.runId, name, WorkflowStore.detailCut(problem));
           yield* deliverEarly(next, token);
         }),
       });
