@@ -17,11 +17,12 @@ export interface Selection {
   readonly [key: string]: unknown;
 }
 
-/** One suite event: its stage time (null when the output carries no times), begin or end, and the suite's name. */
+/** One suite event: its stage time (null when the output carries no times), begin or end, suite name, and end status. */
 export interface SuiteEvent {
   readonly t: number | null;
   readonly kind: "begin" | "end";
   readonly name: string;
+  readonly status?: "pass" | "fail" | undefined;
 }
 
 /** The first N code points of TEXT (a Python slice of a str). */
@@ -71,6 +72,7 @@ interface SuiteLine {
   readonly t: number | null;
   readonly kind: "begin" | "end";
   readonly name: string;
+  readonly status?: "pass" | "fail" | undefined;
   readonly pid: string;
   readonly text: string;
 }
@@ -101,7 +103,8 @@ export class CiRun {
       if (s) {
         const kind = s[1] === "begin" ? "begin" : "end";
         const name = s[2] ?? "";
-        suiteLines.push({ t, kind, name, pid: String(BigInt(s[4] ?? "0")), text });
+        const status = s[3] === "pass" ? "pass" : s[3] === "fail" ? "fail" : undefined;
+        suiteLines.push({ t, kind, name, status, pid: String(BigInt(s[4] ?? "0")), text });
         if (kind === "end" && s[5]) {
           const cpu = cpuSeconds(s[5]);
           if (cpu === null) {
@@ -139,7 +142,14 @@ export class CiRun {
         this.foreign.push(...items.map((x) => `${codePoints(x.text, 100)} (${why})`));
         continue;
       }
-      events.push(...items.map((x) => ({ t: x.t, kind: x.kind, name: x.name })));
+      events.push(
+        ...items.map((x) => ({
+          t: x.t,
+          kind: x.kind,
+          name: x.name,
+          ...(x.status !== undefined ? { status: x.status } : {}),
+        })),
+      );
     }
     return events.toSorted(compareEvents);
   }

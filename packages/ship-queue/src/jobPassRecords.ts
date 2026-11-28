@@ -26,14 +26,15 @@ function jobPassContext(deps: ShipQueueDeps, job: JobRecord): PassContext {
   return { root: deps.root, io, deps, pass: defaultPassDeps(io, deps) };
 }
 
-function jobPassRepo(job: JobRecord, decl: ShipDeclaration, onto: string): PassRepo {
+function jobPassRepo(job: JobRecord, decl: ShipDeclaration, onto: string, rev: string): PassRepo {
   return {
     wt: job.worktree,
     primary: job.primary,
     decl,
     baseRef: decl.baseRef,
     baseSha: onto,
-    stepsSha: onto,
+    // The queue runs the candidate head's step scripts, so pass reuse binds to rev.
+    stepsSha: rev,
     slug: job.repo,
   };
 }
@@ -53,7 +54,7 @@ export async function jobPassReuse(input: {
   return passReuse(
     ctx,
     ctx.io.stdout,
-    jobPassRepo(input.job, input.decl, input.onto),
+    jobPassRepo(input.job, input.decl, input.onto, input.rev),
     input.stage,
     input.rev,
     input.bodyFile,
@@ -97,12 +98,12 @@ export async function jobPassRecord(input: {
   const key = await passTreeKey(g, input.job.worktree, input.rev, decl.passExcludes);
   const context = await passContext(g, {
     primary: input.job.primary,
-    stepsSha: input.onto,
+    stepsSha: input.rev,
     decl,
     stage,
     bodyFile: input.bodyFile,
   });
-  if (!key || !context) return say("cannot read the tree or the base's step scripts");
+  if (!key || !context) return say("cannot read the tree or the branch's step scripts");
   const probe = await probeThisHost(ctx, hosts, passDataRoot(ctx, hosts, local));
   if (!probe) return say("cannot probe this host's tools");
   try {

@@ -1,11 +1,13 @@
 // @effect-diagnostics nodeBuiltinImport:off globalDate:off - Declaration keys the legacy queue ran, run in real jobs over temporary git repositories: unknown keys, preconditions, resolvers, pre-cleanup, cleanup words, the failure summary, and the CI run judge.
 import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import { declarationKeyProblems, declaredKeys } from "./declarationKeys.ts";
 import { readJob, readLog, updateJob } from "./jobStore.ts";
 import { nodeProcessRunner } from "./nodeProcess.ts";
+import { runPassSubcommand } from "./passCli.ts";
 import type { RemoteCommandRunner } from "./sshExec.ts";
 import { fixtureCleanups, makeFixture, sh } from "./testing/shipStepsFixture.ts";
 import type { ProcessRunner, ShipQueueDeps } from "./types.ts";
@@ -431,6 +433,85 @@ describe("pass records in a job", () => {
     expect(readLog(fx.root, id)).toContain(
       "pass-record merge: not recorded (the step did not say 'pass-record: complete')",
     );
+  });
+
+  it("does not reuse a base-step pass when the branch modifies its CI script, and never SSHes out", async () => {
+    const fx = makeFixture({
+      declaration: "ship_ci=scripts/ship/ci.sh\nship_pass_record=ci\n",
+    });
+    addToMain(fx, {
+      "scripts/ship/ci.sh":
+        "#!/usr/bin/env bash\necho 'base-ci-ok'\necho 'pass-record: complete'\n",
+    });
+    const dataRoot = NodePath.join(fx.tmp, "data");
+    NodeFS.mkdirSync(dataRoot, { recursive: true });
+    const manifest = NodePath.join(fx.tmp, "ci-hosts.json");
+    NodeFS.writeFileSync(
+      manifest,
+      JSON.stringify({
+        schema: 1,
+        hosts: [{ name: NodeOS.hostname(), ssh: null, role: "ci", data_root: dataRoot }],
+        toolchain: {
+          git: { version: "*", probe: "git --version", install: null, base: true },
+        },
+      }),
+    );
+    const wt = fx.worktree("feat/149-step-pass", { "a.txt": "a\n" });
+    NodeFS.writeFileSync(
+      NodePath.join(wt, "scripts/ship/ci.sh"),
+      "#!/usr/bin/env bash\necho 'branch-ci-ran'\nexit 4\n",
+      { mode: 0o755 },
+    );
+    sh(wt, ["commit", "-q", "-am", "branch changes CI script"]);
+
+    const bodyFile = NodePath.join(fx.tmp, "body.md");
+    NodeFS.writeFileSync(bodyFile, "Closes #98\n");
+    const prevManifest = process.env.SHIP_QUEUE_CI_HOSTS;
+    process.env.SHIP_QUEUE_CI_HOSTS = manifest;
+    const sshCalls: string[] = [];
+    const deps: ShipQueueDeps = {
+      ...fx.deps,
+      run: (input) => {
+        if (input.command === "ssh") sshCalls.push(input.args.join(" "));
+        return fx.deps.run(input);
+      },
+    };
+    try {
+      const passOut: string[] = [];
+      const passExit = await runPassSubcommand(
+        fx.root,
+        ["run", "ci", wt, bodyFile],
+        {
+          stdout: (t) => passOut.push(t),
+          stderr: (t) => passOut.push(t),
+          env: {
+            ...process.env,
+            SHIP_QUEUE_CI_HOSTS: manifest,
+            SHIP_QUEUE_REMOTE_WORKERS: "none",
+          },
+          cwd: wt,
+        },
+        deps,
+      );
+      expect(passExit).toBe(0);
+      expect(passOut.join("")).toContain("base-ci-ok");
+
+      const id = await fx.submit(wt, "feat/149-step-pass", deps);
+      expect(await runJob(deps, id)).toBe("ended");
+      expect(sshCalls).toEqual([]);
+      expect(readJob(fx.root, id)).toMatchObject({
+        state: "failed",
+        reason: "ci step=ship_ci exit=4",
+      });
+      const ciOut = NodeFS.readFileSync(
+        NodePath.join(fx.root, "jobs", id, "ci-output.txt"),
+        "utf8",
+      );
+      expect(ciOut).toContain("branch-ci-ran");
+    } finally {
+      if (prevManifest === undefined) delete process.env.SHIP_QUEUE_CI_HOSTS;
+      else process.env.SHIP_QUEUE_CI_HOSTS = prevManifest;
+    }
   });
 });
 

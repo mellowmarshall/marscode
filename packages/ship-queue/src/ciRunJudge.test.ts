@@ -31,6 +31,9 @@ case "$1" in
   parallel) rl --ci-suite a -- bash -c "$(declare -f busy); busy" & rl --ci-suite b -- bash -c "$(declare -f busy); busy"; wait ;;
   serial) rl --ci-suite a -- bash -c "$(declare -f busy); busy"; rl --ci-suite b -- bash -c "$(declare -f busy); busy" ;;
   idle) rl --ci-suite a -- sleep 11 & rl --ci-suite b -- sleep 11; wait ;;
+  failed) rl --ci-suite one -- false || true ;;
+  only-a) rl --ci-suite a -- true ;;
+  unclosed) rl --ci-suite one -- bash -c 'kill -9 $PPID' 2>/dev/null || true ;;
 esac
 `;
 
@@ -274,6 +277,23 @@ describe("judgeCiRun on a real CI's runlog output", () => {
     expect(v.lines).toContain(
       "ci-run: the CI output carries no stage times, so its parallelism is not measured",
     );
+  });
+
+  it("fails a suite that reports fail, a suite that never ends, and a selected suite that did not run", async () => {
+    const failedRepo = makeRepo();
+    const vf = await judge(failedRepo, await runCi(failedRepo, "failed"));
+    expect(vf.ok ? "" : vf.reason).toBe("ci_unmeasured");
+    expect(vf.lines).toContain("ci-run: suite(s) reported failure: one");
+
+    const unclosedRepo = makeRepo();
+    const vu = await judge(unclosedRepo, await runCi(unclosedRepo, "unclosed"));
+    expect(vu.ok ? "" : vu.reason).toBe("ci_unmeasured");
+    expect(vu.lines).toContain("ci-run: suite(s) began without completing: one");
+
+    const missingRepo = makeRepo({ selection: AB });
+    const vm = await judge(missingRepo, await runCi(missingRepo, "only-a"));
+    expect(vm.ok ? "" : vm.reason).toBe("ci_unselected");
+    expect(vm.lines).toContain("ci-run: selected suite(s) did not complete: b");
   });
 
   it("runs ci.select without the CI's tokens, with PLAYBOOK_BASE, and waits for no process it leaves behind", async () => {

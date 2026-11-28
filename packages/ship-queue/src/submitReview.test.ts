@@ -491,6 +491,43 @@ describe("the review's PR comment", () => {
     );
   });
 
+  it("fails closed when gitleaks errors or cannot be spawned", async () => {
+    const fx = makeFixture();
+    const wt = fx.worktree("feat/rv-scan-err", { "a.txt": "a\n" });
+    const file = NodePath.join(fx.tmp, "review-err.md");
+    NodeFS.writeFileSync(file, "Clean review text.\n");
+    const res = await submitJob(fx.deps, {
+      worktree: wt,
+      branch: "feat/rv-scan-err",
+      title: "t",
+      body: "Closes #8\n",
+      identity: {},
+      review: { file },
+    });
+    if (!res.ok) throw new Error(res.reason);
+    const job = readJob(fx.root, res.id)!;
+
+    const depsWithExit2 = {
+      ...fx.deps,
+      run: (input: Parameters<typeof fx.deps.run>[0]) =>
+        input.command === "gitleaks"
+          ? Promise.resolve({ exitCode: 2, stdout: "", stderr: "scanner error" })
+          : fx.deps.run(input),
+    };
+    await postAdversarialReview(depsWithExit2, job, 10);
+    expect(fx.comments).toEqual([]);
+
+    const depsWithThrow = {
+      ...fx.deps,
+      run: (input: Parameters<typeof fx.deps.run>[0]) =>
+        input.command === "gitleaks"
+          ? Promise.reject(new Error("ENOENT gitleaks"))
+          : fx.deps.run(input),
+    };
+    await postAdversarialReview(depsWithThrow, job, 11);
+    expect(fx.comments).toEqual([]);
+  });
+
   it("truncates past 60,000 characters with a notice", () => {
     const text = "x".repeat(60_010);
     const comment = formatAdversarialReviewComment(text, "1001", "feat/a");

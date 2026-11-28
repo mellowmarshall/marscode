@@ -259,7 +259,7 @@ export function formatAdversarialReviewComment(
 export const prCreatedByJobPath = (root: string, id: string) =>
   NodePath.join(jobDir(root, id), "work", "pr-created-by-job");
 
-/** Runs gitleaks stdin over review text before posting to a PR; true when a secret is detected. */
+/** Runs gitleaks stdin over review text before posting to a PR; fails closed on any non-zero exit or error. */
 export async function reviewContainsSecret(
   deps: ShipQueueDeps,
   cwd: string,
@@ -273,9 +273,9 @@ export async function reviewContainsSecret(
       stdin: text,
       timeoutMs: 15_000,
     });
-    return res.exitCode === 1;
+    return res.exitCode !== 0;
   } catch {
-    return false;
+    return true;
   }
 }
 

@@ -60,12 +60,19 @@ function pyStr(v: unknown, nested = false): string {
   return String(v);
 }
 
-/** Each suite's [begin, end]; a suite with no end (a run stopped early) ends at the last stamp. */
-function spans(events: ReadonlyArray<SuiteEvent>): Map<string, readonly [number, number]> {
+/** Suite spans plus incomplete (begin without end) and failed suite names. */
+function analyzeSuites(events: ReadonlyArray<SuiteEvent>): {
+  readonly spans: Map<string, readonly [number, number]>;
+  readonly completed: ReadonlySet<string>;
+  readonly incomplete: ReadonlyArray<string>;
+  readonly failed: ReadonlyArray<string>;
+} {
   const last = events.reduce((m, e) => Math.max(m, e.t ?? 0), events.length > 0 ? -Infinity : 0);
   const begun = new Map<string, number>();
   const out = new Map<string, readonly [number, number]>();
-  for (const { t, kind, name } of events) {
+  const completed = new Set<string>();
+  const failed = new Set<string>();
+  for (const { t, kind, name, status } of events) {
     const at = t ?? 0;
     if (kind === "begin") {
       if (!begun.has(name)) begun.set(name, at);
@@ -75,10 +82,21 @@ function spans(events: ReadonlyArray<SuiteEvent>): Map<string, readonly [number,
         begun.delete(name);
         out.set(name, [b, at]);
       }
+      if (status === "fail") failed.add(name);
+      else completed.add(name);
     }
   }
-  for (const [name, b] of begun) out.set(name, [b, last]);
-  return out;
+  const incomplete: string[] = [];
+  for (const [name, b] of begun) {
+    out.set(name, [b, last]);
+    incomplete.push(name);
+  }
+  return {
+    spans: out,
+    completed,
+    incomplete: incomplete.toSorted(codePointOrder),
+    failed: [...failed].toSorted(codePointOrder),
+  };
 }
 
 /** Why the counted suites ran serially, or null. */
@@ -176,7 +194,24 @@ export function judgeRun(
       reason: "ci_unmeasured",
     };
   }
-  const sp = spans(run.events);
+  const { spans: sp, completed, incomplete, failed } = analyzeSuites(run.events);
+  if (incomplete.length > 0) {
+    return {
+      ok: false,
+      lines: [
+        ...out,
+        `ci-run: suite(s) began without completing: ${incomplete.slice(0, 8).join(", ")}`,
+      ],
+      reason: "ci_unmeasured",
+    };
+  }
+  if (failed.length > 0) {
+    return {
+      ok: false,
+      lines: [...out, `ci-run: suite(s) reported failure: ${failed.slice(0, 8).join(", ")}`],
+      reason: "ci_unmeasured",
+    };
+  }
   const allowed = new Set([...sel.suites, ...always]);
   const stray = [...sp.keys()].filter((n) => !allowed.has(n)).toSorted(codePointOrder);
   if (stray.length > 0 && !sel.full) {
@@ -188,6 +223,19 @@ export function judgeRun(
       ],
       reason: "ci_unselected",
     };
+  }
+  if (!sel.full && sel.suites.length > 0) {
+    const missing = sel.suites.filter((n) => !completed.has(n)).toSorted(codePointOrder);
+    if (missing.length > 0) {
+      return {
+        ok: false,
+        lines: [
+          ...out,
+          `ci-run: selected suite(s) did not complete: ${missing.slice(0, 8).join(", ")}`,
+        ],
+        reason: "ci_unselected",
+      };
+    }
   }
   if (run.events.some((e) => e.t === null)) {
     // MarsCode only: output with no stage times cannot show how long a suite ran, so neither rule below is measured.
