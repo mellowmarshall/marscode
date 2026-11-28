@@ -110,11 +110,23 @@ async function prepareStreamScripts() {
   }
 }
 
-module.exports = Promise.all([generateMobileThirdPartyLicenses(), prepareStreamScripts()]).then(
-  () =>
-    withUniwindConfig(config, {
-      cssEntryFile: "./global.css",
-      extraThemes,
-      polyfills: { rem: 14 },
-    }),
-);
+const finalConfig = withUniwindConfig(config, {
+  cssEntryFile: "./global.css",
+  extraThemes,
+  polyfills: { rem: 14 },
+});
+
+// Metro and Expo call a function config with Metro's defaults right before they bundle or
+// serve. Other tools that load this file (knip, tests) call it with their own options or
+// nothing, and must not write .generated/ into the checkout.
+const isMetroDefaults = (value) =>
+  typeof value?.transformerPath === "string" && Array.isArray(value?.resolver?.sourceExts);
+
+let generated;
+module.exports = async (defaults) => {
+  if (isMetroDefaults(defaults)) {
+    generated ??= Promise.all([generateMobileThirdPartyLicenses(), prepareStreamScripts()]);
+    await generated;
+  }
+  return finalConfig;
+};
