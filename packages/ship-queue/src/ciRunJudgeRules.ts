@@ -238,7 +238,7 @@ export function judgeRun(
       reason: "ci_unselected",
     };
   }
-  if (!sel.full && sel.suites.length > 0) {
+  if (sel.suites.length > 0) {
     const missing = sel.suites.filter((n) => !completed.has(n)).toSorted(codePointOrder);
     if (missing.length > 0) {
       return {

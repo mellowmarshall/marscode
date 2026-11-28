@@ -8,6 +8,8 @@ import { declarationKeyProblems, declaredKeys } from "./declarationKeys.ts";
 import { readJob, readLog, updateJob } from "./jobStore.ts";
 import { nodeProcessRunner } from "./nodeProcess.ts";
 import { runPassSubcommand } from "./passCli.ts";
+import { passContext } from "./passTree.ts";
+import { parseShipDeclaration } from "./declaration.ts";
 import type { RemoteCommandRunner } from "./sshExec.ts";
 import { fixtureCleanups, makeFixture, sh } from "./testing/shipStepsFixture.ts";
 import type { ProcessRunner, ShipQueueDeps } from "./types.ts";
@@ -543,6 +545,31 @@ describe("a PR that changes its step scripts", () => {
       "ship_ci",
     ]);
   });
+
+  it("refuses local fallback when remote fails and the local host does not qualify", async () => {
+    const fx = makeFixture();
+    const wt = fx.worktree("feat/149-unqualified-local", { "u.txt": "u\n" });
+    const deps: ShipQueueDeps = {
+      ...fx.deps,
+      runRemote: async () => ({ exitCode: 255, stdout: "", stderr: "ssh: connection refused" }),
+      ciPlacer: async ({ decl: d }) =>
+        d.ciLocalOnly
+          ? { kind: "fail", reason: "ci_host_missing_arch host=local need=arm64" }
+          : {
+              kind: "remote",
+              host: { name: "ci-arm", ssh: "ci-arm", role: "ci", data_root: "/srv/ci" },
+              note: "ci host ci-arm: room",
+            },
+    };
+    const id = await fx.submit(wt, "feat/149-unqualified-local", deps);
+    expect(await runJob(deps, id)).toBe("ended");
+    expect(readJob(fx.root, id)).toMatchObject({
+      state: "failed",
+      reason: "ci_host_missing_arch host=local need=arm64",
+    });
+    expect(fx.ciRuns()).toBe(0);
+    expect(readLog(fx.root, id)).toContain("local fallback refused");
+  });
 });
 
 describe("pass records in a job", () => {
@@ -643,6 +670,31 @@ describe("pass records in a job", () => {
       if (prevManifest === undefined) delete process.env.SHIP_QUEUE_CI_HOSTS;
       else process.env.SHIP_QUEUE_CI_HOSTS = prevManifest;
     }
+  });
+
+  it("binds CI passContext to baseSha so different bases do not share a CI pass key", async () => {
+    const fx = makeFixture();
+    const head = sh(fx.primary, ["rev-parse", "HEAD"]);
+    const conf = NodeFS.readFileSync(NodePath.join(fx.primary, ".tree-guard.conf"), "utf8");
+    const decl = parseShipDeclaration(conf, "", ".tree-guard.conf");
+    const g = { run: nodeProcessRunner, env: process.env };
+    const ctx1 = await passContext(g, {
+      primary: fx.primary,
+      stepsSha: head,
+      baseSha: "1".repeat(40),
+      decl,
+      stage: "ci",
+    });
+    const ctx2 = await passContext(g, {
+      primary: fx.primary,
+      stepsSha: head,
+      baseSha: "2".repeat(40),
+      decl,
+      stage: "ci",
+    });
+    expect(ctx1).toBeTruthy();
+    expect(ctx2).toBeTruthy();
+    expect(ctx1).not.toBe(ctx2);
   });
 });
 

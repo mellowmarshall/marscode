@@ -1,7 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off - A pass's repo: its declaration at ONE base sha asked of the remote (decl_load), or at origin/HEAD (decl_read).
 import * as NodePath from "node:path";
 
-import { parseShipDeclaration, type ShipDeclaration } from "./declaration.ts";
+import { declaredStepPaths, parseShipDeclaration, type ShipDeclaration } from "./declaration.ts";
 import { validateShipDeclaration } from "./declarationValidation.ts";
 import { resolveRepoSlug } from "./gitQueries.ts";
 import { PASS_NET_TIMEOUT_MS, passGit, passGitOut, type PassGit } from "./passTree.ts";
@@ -165,7 +165,16 @@ export async function loadPassRepo(ctx: PassContext, wt: string): Promise<PassRe
       );
     }
   }
-  const files = await passGit(g, primary, ["ls-tree", "-r", "--name-only", baseSha]);
+  const checkPaths = [
+    ...declaredStepPaths(decl),
+    ...(decl.ciServices.length > 0
+      ? ["compose.yaml", "compose.yml", "docker-compose.yml", "docker-compose.yaml"]
+      : []),
+  ];
+  const files =
+    checkPaths.length > 0
+      ? await passGit(g, primary, ["ls-tree", "-r", "--name-only", baseSha, "--", ...checkPaths])
+      : { exitCode: 0, stdout: "", stderr: "" };
   const checked = validateShipDeclaration(decl, {
     existingFiles: files.exitCode === 0 ? new Set(files.stdout.split("\n")) : undefined,
   });

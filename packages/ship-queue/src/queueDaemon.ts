@@ -158,7 +158,7 @@ export async function runDaemon(
  * at login), with the SHIP_QUEUE_* environment it was installed with, as the legacy unit was.
  */
 export function runDaemonUnit(root: string, io: SubcommandIo, cliPath: string): number {
-  const systemctl = io.env.SHIP_QUEUE_SYSTEMCTL ?? "systemctl";
+  const systemctl = "systemctl";
   const env = { ...process.env, ...io.env };
   if (NodeChildProcess.spawnSync(systemctl, ["--user", "show-environment"], { env }).status !== 0) {
     io.stderr("ship-queue: no user systemd here: run `ship-queue daemon` on its own\n");

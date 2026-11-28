@@ -132,21 +132,27 @@ async function judge(
 }
 
 describe("ciRunIsJudged", () => {
-  it("judges a run once the base has adopted ci.parallel, and says when it does not", async () => {
+  it("judges a run once either the change or the base has adopted ci.parallel, and says when neither has", async () => {
     const repo = makeRepo();
     expect(await ciRunIsJudged({ run, worktree: repo.dir, base: repo.adopted })).toEqual({
       judged: true,
       line: "",
     });
-    const before = await ciRunIsJudged({ run, worktree: repo.dir, base: repo.noBlock });
+    // The change that first adopts ci.parallel is judged too because the queue runs its scripts.
+    expect(await ciRunIsJudged({ run, worktree: repo.dir, base: repo.noBlock })).toEqual({
+      judged: true,
+      line: "",
+    });
+    const neither = makeRepo({ playbook: null });
+    const before = await ciRunIsJudged({ run, worktree: neither.dir, base: neither.noBlock });
     expect(before).toEqual({
       judged: false,
-      line: "ci-run: not judged: the CI that runs this job is the base's, which has not adopted runlog yet; the next job is judged (PLAYBOOK §14)",
+      line: "ci-run: not judged: neither the change nor the base has adopted runlog yet (PLAYBOOK §14)",
     });
   });
 
   it("judges a base it cannot read, never skips it", async () => {
-    const repo = makeRepo();
+    const repo = makeRepo({ playbook: null });
     const zero = "0".repeat(40);
     expect(await ciRunIsJudged({ run, worktree: repo.dir, base: zero })).toEqual({
       judged: true,
@@ -294,6 +300,14 @@ describe("judgeCiRun on a real CI's runlog output", () => {
     const vm = await judge(missingRepo, await runCi(missingRepo, "only-a"));
     expect(vm.ok ? "" : vm.reason).toBe("ci_unselected");
     expect(vm.lines).toContain("ci-run: selected suite(s) did not complete: b");
+
+    // Even when full=true, any explicitly named suites must complete passing.
+    const fullNamed = makeRepo({
+      selection: '{"suites": ["a", "b"], "full": true, "reason": "lockfile"}',
+    });
+    const vfn = await judge(fullNamed, await runCi(fullNamed, "only-a"));
+    expect(vfn.ok ? "" : vfn.reason).toBe("ci_unselected");
+    expect(vfn.lines).toContain("ci-run: selected suite(s) did not complete: b");
 
     const badSelRepo = makeRepo({ select: "bash select.sh; exit 2" });
     const vbad = await judge(badSelRepo, await runCi(badSelRepo, "ok"));

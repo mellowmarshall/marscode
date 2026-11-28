@@ -40,6 +40,7 @@ export async function passFind(
   const context = await passContext(g, {
     primary: repo.primary,
     stepsSha: repo.stepsSha,
+    baseSha: repo.baseSha,
     decl,
     stage,
     bodyFile,

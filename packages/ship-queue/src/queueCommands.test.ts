@@ -247,14 +247,16 @@ describe("the daemon's schedules", () => {
     const fx = makeFixture();
     const home = NodePath.join(fx.tmp, "home");
     const calls = NodePath.join(fx.tmp, "systemctl-calls");
-    const systemctl = NodePath.join(fx.tmp, "systemctl");
+    const bin = NodePath.join(fx.tmp, "systemctl-bin");
+    NodeFS.mkdirSync(bin, { recursive: true });
+    const systemctl = NodePath.join(bin, "systemctl");
     NodeFS.writeFileSync(systemctl, `#!/usr/bin/env bash\necho "$*" >> ${calls}\n`, {
       mode: 0o755,
     });
     const env = {
       HOME: home,
       XDG_CONFIG_HOME: NodePath.join(home, ".config"),
-      SHIP_QUEUE_SYSTEMCTL: systemctl,
+      PATH: `${bin}:${process.env.PATH ?? ""}`,
       SHIP_QUEUE_DATA_ROOT: "/data/x",
     };
     const res = await cli(fx, ["daemon-unit"], env);

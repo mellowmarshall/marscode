@@ -63,9 +63,9 @@ function ownCiBlock(worktree: string): OwnCiBlock {
 }
 
 /**
- * Whether this run is judged. The queue runs the base tree's copy of a repo's CI steps, so while the base has no
- * ci.parallel its CI prints no runlog line: the change that adopts the block runs unjudged, and every run after it is
- * judged by its own block. A base this run cannot read is judged, never skipped.
+ * Whether this run is judged. Because the queue runs the candidate's own CI scripts, a run is
+ * judged whenever either the candidate worktree or the base commit declares `ci.parallel >= 2`.
+ * A base this run cannot read is judged, never skipped.
  */
 export async function ciRunIsJudged(input: {
   run: ProcessRunner;
@@ -73,6 +73,7 @@ export async function ciRunIsJudged(input: {
   base: string;
 }): Promise<{ readonly judged: boolean; readonly line: string }> {
   const { run, worktree, base } = input;
+  if (ownCiBlock(worktree).parallel !== null) return { judged: true, line: "" };
   const readable =
     base !== "" &&
     (
@@ -97,7 +98,7 @@ export async function ciRunIsJudged(input: {
   if (ci !== null && adoptedParallel(ci.parallel) !== null) return { judged: true, line: "" };
   return {
     judged: false,
-    line: "ci-run: not judged: the CI that runs this job is the base's, which has not adopted runlog yet; the next job is judged (PLAYBOOK §14)",
+    line: "ci-run: not judged: neither the change nor the base has adopted runlog yet (PLAYBOOK §14)",
   };
 }
 

@@ -139,14 +139,15 @@ export async function passClean(
 const CONTEXT_DROP_RE = /^(Co-authored-by|Agent (Session|Window|Unit|Thread)):|^[ \t\n\v\f\r]*$/;
 
 /**
- * What the step reads besides the tree, as one id: the base's step scripts and, for ci only, the
- * body the step is given (BODYFILE). `null` when the step scripts cannot be read.
+ * What the step reads besides the tree, as one id: the step scripts and, for ci only, the base
+ * commit (`PLAYBOOK_BASE`) and body (`BODYFILE`). `null` when the step scripts cannot be read.
  */
 export async function passContext(
   g: PassGit,
   input: {
     readonly primary: string;
     readonly stepsSha: string;
+    readonly baseSha?: string | undefined;
     readonly decl: ShipDeclaration;
     readonly stage: PassStageName;
     readonly bodyFile?: string | undefined;
@@ -156,7 +157,9 @@ export async function passContext(
   const ls = await passGit(g, input.primary, ["ls-tree", "-r", input.stepsSha, "--", ...paths]);
   const listing = ls.stdout.replace(/\n+$/, "");
   if (ls.exitCode !== 0 || !listing) return null;
-  let text = `${listing}\n--- body\n`;
+  let text = `${listing}\n`;
+  if (input.stage === "ci" && input.baseSha) text += `--- base\n${input.baseSha}\n`;
+  text += "--- body\n";
   const body = input.stage === "ci" ? (input.bodyFile ?? "") : "";
   if (body) {
     try {

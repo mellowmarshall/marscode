@@ -256,7 +256,7 @@ export async function runCiSteps(input: {
     placement.kind === "local" && placement.dataRoot
       ? { ...input.ctx, dataRoot: placement.dataRoot }
       : input.ctx;
-  const ctx = {
+  let ctx = {
     ...placed,
     ...(decl.ciEnv ? { ciEnvFile: decl.ciEnv } : {}),
     ...(input.withholdBody ? {} : { bodyFile: jobBodyPath(deps.root, job.id) }),
@@ -383,6 +383,25 @@ export async function runCiSteps(input: {
       }
     }
     if (!ranRemote && placement.kind === "remote") {
+      if (deps.ciPlacer) {
+        const localCheck = await deps.ciPlacer({
+          jobId: job.id,
+          decl: { ...decl, ciLocalOnly: true },
+          services: services ? plannedServiceNames(services) : [],
+          activeLeases: activeLeases(deps.root, job.id),
+        });
+        if (localCheck.kind === "fail") {
+          log(`local fallback refused: ${localCheck.reason}`);
+          return { kind: "fail", reason: localCheck.reason };
+        }
+        if (localCheck.kind === "wait") {
+          log(`local fallback unavailable: ${localCheck.reason}`);
+          return { kind: "wait" };
+        }
+        if (localCheck.kind === "local" && localCheck.dataRoot) {
+          ctx = { ...ctx, dataRoot: localCheck.dataRoot };
+        }
+      }
       const missing = await pathsFor(false);
       if (missing) return { kind: "fail", reason: missing.reason };
     }

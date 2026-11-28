@@ -99,6 +99,7 @@ export async function jobPassRecord(input: {
   const context = await passContext(g, {
     primary: input.job.primary,
     stepsSha: input.rev,
+    baseSha: input.onto,
     decl,
     stage,
     bodyFile: input.bodyFile,
