@@ -2,6 +2,7 @@
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
+import { reviewStatsThread } from "./reviewStatsLookup.ts";
 import { appendLog, jobDir } from "./jobStore.ts";
 import {
   extractReviewSection,
@@ -81,10 +82,9 @@ export function parseSubmitReviewFlags(
 }
 
 /**
- * The adversarial review gate: presence of a non-empty review log only, never its prose. From
- * `--review FILE`, `--review-thread ID` (a completed T3 review thread that is not the
- * submitter's), the body's `## Adversarial Review` section, or the latest completed delegated
- * review child of the submitter's thread.
+ * The review gate checks only that a non-empty log exists: `--review FILE`, `--review-thread ID`
+ * (completed, not the submitter's), the body's `## Adversarial Review` section, the submitter's
+ * latest completed review child, or a review Review Stats records for the branch or worktree.
  */
 export function findReviewLog(input: {
   readonly review: ReviewFlags;
@@ -93,6 +93,9 @@ export function findReviewLog(input: {
   readonly bodyText?: string | undefined;
   readonly submitterThread?: string | undefined;
   readonly t3Home?: string | undefined;
+  /** The job's branch and worktree: a Review Stats record of either names its review thread. */
+  readonly branch?: string | undefined;
+  readonly worktree?: string | undefined;
 }):
   | { readonly ok: true; readonly value: ReviewLog }
   | { readonly ok: false; readonly why: string } {
@@ -162,6 +165,22 @@ export function findReviewLog(input: {
         log: child.value.log.slice(0, MAX_REVIEW_BYTES),
         source: "thread",
         threadId: child.value.threadId,
+      },
+    };
+  }
+  const recorded = reviewStatsThread({
+    branch: input.branch,
+    worktree: input.worktree,
+    submitterThread: subTid,
+    t3Home: input.t3Home,
+  });
+  if (recorded) {
+    return {
+      ok: true,
+      value: {
+        log: recorded.log.slice(0, MAX_REVIEW_BYTES),
+        source: "thread",
+        threadId: recorded.threadId,
       },
     };
   }

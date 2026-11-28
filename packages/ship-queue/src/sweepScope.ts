@@ -1,11 +1,10 @@
 // @effect-diagnostics nodeBuiltinImport:off - Which clones the idle sweep may read: repos a submit registered, owned by the host's owner, not exempt, whose default branch still declares their ship.
 import * as NodeFS from "node:fs";
-import * as NodeOS from "node:os";
-import * as NodePath from "node:path";
 
 import { parseGithubSlug } from "@t3tools/host-guards/repo-scope";
 
 import { parseShipDeclaration } from "./declaration.ts";
+import { migrateStorageConfig } from "./storageConfigMigration.ts";
 import { git, gitOut } from "./gitQueries.ts";
 import { discoverRegisteredRepos } from "./repoRequirements.ts";
 import type { ProcessRunner } from "./types.ts";
@@ -21,11 +20,9 @@ export async function resolveSweepOwner(
   run: ProcessRunner,
   env: Readonly<Record<string, string | undefined>>,
   cwd: string,
+  log: (line: string) => void = () => {},
 ): Promise<string | null> {
-  // MarsCode's own host overlay (~/.local/lib/marscode), never a repo's file.
-  const confPath =
-    env.MARSCODE_STORAGE_CONFIG ||
-    NodePath.join(env.HOME || NodeOS.homedir(), ".local", "lib", "marscode", "storage.json");
+  const confPath = migrateStorageConfig(env, log);
   try {
     const owner = (JSON.parse(NodeFS.readFileSync(confPath, "utf8")) as { owner?: unknown }).owner;
     if (typeof owner === "string" && owner) return owner;

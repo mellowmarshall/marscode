@@ -258,7 +258,7 @@ export async function runSweepSubcommand(
     io.stdout(SWEEP_USAGE);
     return 0;
   }
-  const owner = await resolveSweepOwner(deps.run, io.env, io.cwd);
+  const owner = await resolveSweepOwner(deps.run, io.env, io.cwd, (line) => io.stderr(`${line}\n`));
   if (!owner) {
     io.stderr(`${OWNER_FATAL}\n`);
     return 1;

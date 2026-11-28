@@ -20,5 +20,10 @@ export {
   utcStamp,
 } from "./runlogPaths.ts";
 export { TAIL_BYTES, readLog, runCommand, signalExitCode } from "./runlogProcess.ts";
-export { loadStorageRoots, logRoot, type StorageRoots } from "./runlogStorageRoots.ts";
+export {
+  legacyStorageConfigPath,
+  loadStorageRoots,
+  logRoot,
+  type StorageRoots,
+} from "./runlogStorageRoots.ts";
 export { HELP, USAGE, parseArgs, runRunlogCli, type CliIo } from "./cli.ts";

@@ -310,6 +310,8 @@ export async function submitJob(deps: ShipQueueDeps, input: SubmitInput): Promis
       bodyPath: input.review.bodyPath,
       submitterThread: input.identity.thread,
       t3Home: input.review.t3Home,
+      branch: input.branch,
+      worktree,
     });
     if (!found.ok) return refuse(found.why);
     review = found.value;

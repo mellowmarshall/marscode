@@ -229,6 +229,104 @@ describe("submit with the review gate", () => {
   });
 });
 
+describe("a review thread Review Stats records for the branch", () => {
+  const input = (wt: string, branch: string, home: string): SubmitInput => ({
+    worktree: wt,
+    branch,
+    title: `ship ${branch}`,
+    body: "Closes #7\n",
+    identity: { thread: "thread-lane-other" },
+    review: { t3Home: home },
+  });
+  /** The server's review-stats.jsonl, as it writes a completed delegated review. */
+  function withStats(tmp: string, records: ReadonlyArray<Record<string, unknown>>): () => void {
+    const file = NodePath.join(tmp, "review-stats.jsonl");
+    NodeFS.writeFileSync(file, records.map((r) => JSON.stringify(r)).join("\n"));
+    const before = process.env.T3_REVIEW_STATS_JSONL;
+    process.env.T3_REVIEW_STATS_JSONL = file;
+    return () => {
+      if (before === undefined) delete process.env.T3_REVIEW_STATS_JSONL;
+      else process.env.T3_REVIEW_STATS_JSONL = before;
+    };
+  }
+
+  it("passes a submit with no flag when a completed review of its branch is recorded", async () => {
+    const fx = makeFixture();
+    const { home, db } = t3Home(fx.tmp);
+    addSubagent(db, {
+      parent: "thread-reviewer-parent",
+      child: "thread-review-1",
+      status: "completed",
+      prompt: "Act as the review sub-agent",
+      result: "No findings.",
+    });
+    db.close();
+    const wt = fx.worktree("feat/rv-stats", { "a.txt": "a\n" });
+    const restore = withStats(fx.tmp, [
+      {
+        id: "r1",
+        source: "ship_queue_review",
+        timestamp: "2026-01-01T00:00:00Z",
+        branch: "feat/rv-stats",
+        worktree: wt,
+        thread_id: "thread-lane",
+        review_thread_id: "thread-review-1",
+      },
+    ]);
+    try {
+      const res = await submitJob(fx.deps, input(wt, "feat/rv-stats", home));
+      if (!res.ok) throw new Error(res.reason);
+      expect(readJob(fx.root, res.id) as JobReviewFields).toMatchObject({
+        adversarial_review: "thread",
+        review_thread_id: "thread-review-1",
+      });
+    } finally {
+      restore();
+    }
+  });
+
+  it("refuses with the ways to pass one when no completed review of the branch is recorded", async () => {
+    const fx = makeFixture();
+    const { home, db } = t3Home(fx.tmp);
+    addSubagent(db, {
+      parent: "thread-x",
+      child: "thread-review-running",
+      status: "running",
+      prompt: "Act as the review sub-agent",
+      result: "",
+    });
+    db.close();
+    const wt = fx.worktree("feat/rv-nostats", { "a.txt": "a\n" });
+    const restore = withStats(fx.tmp, [
+      {
+        id: "r2",
+        timestamp: "2026-01-01T00:00:00Z",
+        branch: "feat/other",
+        review_thread_id: "thread-review-1",
+      },
+      {
+        id: "r3",
+        timestamp: "2026-01-02T00:00:00Z",
+        branch: "feat/rv-nostats",
+        review_thread_id: "thread-review-running",
+      },
+    ]);
+    try {
+      const res = await submitJob(fx.deps, input(wt, "feat/rv-nostats", home));
+      expect(res.ok).toBe(false);
+      if (res.ok) return;
+      expect(res.reason).toContain("missing required adversarial code review log");
+      expect(res.reason).toContain(
+        "`ship-queue submit --review-thread <childThreadId> WORKTREE BRANCH TITLE BODY.md`",
+      );
+      expect(res.reason).toContain("`--review <FILE>`");
+      expect(res.reason).toContain("`## Adversarial Review`");
+    } finally {
+      restore();
+    }
+  });
+});
+
 describe("the review's PR comment", () => {
   it("posts once, and not a body review on the PR this job created", async () => {
     const fx = makeFixture();
