@@ -1,8 +1,10 @@
 // @effect-diagnostics nodeBuiltinImport:off - Out-of-process proof that a queue job outlives its submitter and its first watcher.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
+import * as NodeNet from "node:net";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import * as NodeURL from "node:url";
 import { cleanupTempHomes, tempHomeEnv } from "@t3tools/guard-protocol/testing/cli-home";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
@@ -10,6 +12,7 @@ import { runShipQueueCli } from "./cli.ts";
 import { jobsDir, readJob, readLog } from "./jobStore.ts";
 import { workerLockPath } from "./processLocks.ts";
 import { withoutAppImageRuntime, withoutTestOverrides } from "./workerLauncher.ts";
+import { stageWorkerVersion } from "./workerVersion.ts";
 
 const CLI = NodePath.join(import.meta.dirname, "cli.ts");
 const cleanups: Array<() => void> = [];
@@ -104,84 +107,178 @@ function outputUntil(child: NodeChildProcess.ChildProcess, needle: string): Prom
   });
 }
 
+interface Lane {
+  readonly tmp: string;
+  readonly remote: string;
+  readonly wt: string;
+  readonly root: string;
+  readonly brokerDir: string;
+  readonly env: Record<string, string | undefined>;
+}
+
+/**
+ * A repo, its bare remote, a worktree with one commit, a fake `gh` and `playbook`, and a queue
+ * whose staged worker entry is a test harness: before it runs the real CLI's `work`, it points
+ * the guard client's canonical broker folder (in-process, never through the environment) at
+ * `brokerDir`, so no worker of a test reaches the live broker.
+ */
+function makeLane(branch: string, file: string, content: string): Lane {
+  const tmp = NodeFS.realpathSync(
+    NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "ship-queue-detached-")),
+  );
+  cleanups.push(() => NodeFS.rmSync(tmp, { recursive: true, force: true }));
+  const remote = NodePath.join(tmp, "remotes", "acme-fixture", "sample-repo.git");
+  NodeFS.mkdirSync(remote, { recursive: true });
+  sh(remote, ["init", "-q", "--bare", "-b", "main"]);
+  const primary = NodePath.join(tmp, "sample-repo");
+  sh(tmp, ["clone", "-q", remote, primary]);
+  sh(primary, ["config", "user.name", "Fixture Lane"]);
+  sh(primary, ["config", "user.email", "lane@example.invalid"]);
+  NodeFS.writeFileSync(NodePath.join(primary, "README.md"), "# sample\n");
+  sh(primary, ["add", "README.md"]);
+  sh(primary, ["commit", "-q", "-m", "init"]);
+  sh(primary, ["push", "-q", "origin", "HEAD:refs/heads/main"]);
+  const wt = NodePath.join(tmp, "worktrees", branch.replaceAll("/", "-"));
+  sh(primary, ["worktree", "add", "-q", "-b", branch, wt, "origin/main"]);
+  NodeFS.writeFileSync(NodePath.join(wt, file), content);
+  sh(wt, ["add", file]);
+  sh(wt, ["commit", "-q", "-m", `add ${file}`]);
+
+  const bin = NodePath.join(tmp, "bin");
+  NodeFS.mkdirSync(bin);
+  NodeFS.writeFileSync(NodePath.join(bin, "gh"), FAKE_GH, { mode: 0o755 });
+  // Shadows the host's playbook so the advisory challenge never reaches a live reviewer.
+  NodeFS.writeFileSync(
+    NodePath.join(bin, "playbook"),
+    '#!/usr/bin/env bash\nenv > "$WORKER_ENV_DUMP"\nwhile [ $# -gt 0 ]; do [ "$1" = --out ] && printf "PLAYBOOK REVIEW: PASS\\n" > "$2"; shift; done\n',
+    { mode: 0o755 },
+  );
+  NodeFS.writeFileSync(NodePath.join(tmp, "body.md"), `Adds ${file}.\n\nCloses #20\n`);
+
+  const root = NodePath.join(tmp, "queue");
+  const brokerDir = NodePath.join(tmp, "run-user");
+  NodeFS.mkdirSync(brokerDir, { mode: 0o700 });
+  const harness = NodePath.join(tmp, "harness");
+  NodeFS.mkdirSync(harness);
+  const clientUrl = NodeURL.pathToFileURL(
+    NodeFS.realpathSync(NodePath.join(import.meta.dirname, "../../guard-protocol/src/client.ts")),
+  ).href;
+  const cliUrl = NodeURL.pathToFileURL(NodeFS.realpathSync(CLI)).href;
+  NodeFS.writeFileSync(
+    NodePath.join(harness, "cli.mjs"),
+    [
+      `import { setCanonicalGuardSocketDirForTests } from ${JSON.stringify(clientUrl)};`,
+      `import { runShipQueueCli } from ${JSON.stringify(cliUrl)};`,
+      `setCanonicalGuardSocketDirForTests(${JSON.stringify(brokerDir)});`,
+      "process.exitCode = await runShipQueueCli(process.argv.slice(2));",
+      "",
+    ].join("\n"),
+  );
+  stageWorkerVersion({ root, version: "harness", sourceDir: harness, entryRelPath: "cli.mjs" });
+
+  // The CLI and its detached worker run under a temporary HOME, never the real one.
+  const env = {
+    ...tempHomeEnv(),
+    PATH: `${bin}${NodePath.delimiter}${process.env.PATH ?? ""}`,
+    SHIP_QUEUE_ROOT: root,
+    FAKE_GH_STATE: NodePath.join(tmp, "gh-state"),
+    FAKE_GH_REMOTE: remote,
+    WORKER_ENV_DUMP: NodePath.join(tmp, "worker-env"),
+  };
+  return { tmp, remote, wt, root, brokerDir, env };
+}
+
+interface FakeBroker {
+  readonly received: Array<Record<string, unknown>>;
+  readonly close: () => Promise<void>;
+}
+
+/** A broker on `sockPath` (0600, in a 0700 folder): `approve()` says whether a grant exists. */
+async function startBroker(sockPath: string, approve: () => boolean): Promise<FakeBroker> {
+  const received: Array<Record<string, unknown>> = [];
+  const server = NodeNet.createServer((conn) => {
+    let buf = "";
+    conn.on("data", (chunk) => {
+      buf += chunk.toString("utf8");
+      const nl = buf.indexOf("\n");
+      if (nl === -1) return;
+      const req = JSON.parse(buf.slice(0, nl)) as Record<string, unknown>;
+      received.push(req);
+      const granted = (req.op === "check" || req.op === "use") && approve();
+      const reply = granted
+        ? { ok: true, grant_id: "grant-1", scope: "bundle", approved_by: "human" }
+        : { ok: false, reason: "no grant" };
+      conn.end(`${JSON.stringify(reply)}\n`);
+    });
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(sockPath, () => {
+      NodeFS.chmodSync(sockPath, 0o600);
+      resolve();
+    });
+  });
+  const close = () => new Promise<void>((resolve) => server.close(() => resolve()));
+  cleanups.push(() => void close());
+  return { received, close };
+}
+
+function submit(
+  lane: Lane,
+  branch: string,
+  title: string,
+  env: Record<string, string | undefined>,
+) {
+  const res = NodeChildProcess.spawnSync(
+    process.execPath,
+    [CLI, "submit", lane.wt, branch, title, "body.md"],
+    { cwd: lane.tmp, env, encoding: "utf8" },
+  );
+  expect(res.stderr).not.toMatch(/refused/);
+  expect(res.status, res.stderr).toBe(0);
+  expect(res.stdout).toMatch(/^worker=(systemd-scope|detached)$/m);
+  const id = /^job=(\d+)/m.exec(res.stdout)?.[1] ?? "";
+  expect(id).not.toBe("");
+  return { id, pid: res.pid };
+}
+
+async function watchToEnd(lane: Lane, id: string, env: Record<string, string | undefined>) {
+  const printed: string[] = [];
+  const code = await runShipQueueCli(["watch", id], {
+    io: { stdout: (t) => printed.push(t), stderr: (t) => printed.push(t), env, cwd: lane.tmp },
+  });
+  return { code, lines: printed.join("").trim().split("\n") };
+}
+
 describe("detached worker", () => {
   it("lands a job after its submitter and first watcher are gone, and a new watch reattaches", async () => {
-    const tmp = NodeFS.realpathSync(
-      NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "ship-queue-detached-")),
-    );
-    cleanups.push(() => NodeFS.rmSync(tmp, { recursive: true, force: true }));
-    const remote = NodePath.join(tmp, "remotes", "acme-fixture", "sample-repo.git");
-    NodeFS.mkdirSync(remote, { recursive: true });
-    sh(remote, ["init", "-q", "--bare", "-b", "main"]);
-    const primary = NodePath.join(tmp, "sample-repo");
-    sh(tmp, ["clone", "-q", remote, primary]);
-    sh(primary, ["config", "user.name", "Fixture Lane"]);
-    sh(primary, ["config", "user.email", "lane@example.invalid"]);
-    NodeFS.writeFileSync(NodePath.join(primary, "README.md"), "# sample\n");
-    sh(primary, ["add", "README.md"]);
-    sh(primary, ["commit", "-q", "-m", "init"]);
-    sh(primary, ["push", "-q", "origin", "HEAD:refs/heads/main"]);
-    const wt = NodePath.join(tmp, "worktrees", "feat-20-detached");
-    sh(primary, ["worktree", "add", "-q", "-b", "feat/20-detached", wt, "origin/main"]);
-    NodeFS.writeFileSync(NodePath.join(wt, "z.txt"), "z\n");
-    sh(wt, ["add", "z.txt"]);
-    sh(wt, ["commit", "-q", "-m", "add z"]);
-
-    const bin = NodePath.join(tmp, "bin");
-    NodeFS.mkdirSync(bin);
-    NodeFS.writeFileSync(NodePath.join(bin, "gh"), FAKE_GH, { mode: 0o755 });
-    // Shadows the host's playbook so the advisory challenge never reaches a live reviewer.
-    NodeFS.writeFileSync(
-      NodePath.join(bin, "playbook"),
-      '#!/usr/bin/env bash\nenv > "$WORKER_ENV_DUMP"\nwhile [ $# -gt 0 ]; do [ "$1" = --out ] && printf "PLAYBOOK REVIEW: PASS\\n" > "$2"; shift; done\n',
-      { mode: 0o755 },
-    );
-    NodeFS.writeFileSync(NodePath.join(tmp, "body.md"), "Adds z.\n\nCloses #20\n");
-    const root = NodePath.join(tmp, "queue");
-    // The CLI and its detached worker run under a temporary HOME, never the real one.
+    const branch = "feat/20-detached";
+    const lane = makeLane(branch, "z.txt", "z\n");
+    const { root, remote, wt } = lane;
     const env = {
-      ...tempHomeEnv(),
-      PATH: `${bin}${NodePath.delimiter}${process.env.PATH ?? ""}`,
-      SHIP_QUEUE_ROOT: root,
+      ...lane.env,
       // A submitter that asks for test mode and its overrides: the worker gets none of them.
-      // The socket override is never a live broker: the worker must end with an empty one.
-      T3_GUARD_GRANT_SOCKET: NodePath.join(tmp, "forged-broker.sock"),
+      T3_GUARD_GRANT_SOCKET: NodePath.join(lane.tmp, "forged-broker.sock"),
       HOST_GUARDS_TEST: "1",
-      SHIP_QUEUE_CI_HOSTS: NodePath.join(tmp, "forged-ci-hosts.json"),
-      DEVTOOLS_CI_HOSTS: NodePath.join(tmp, "forged-ci-hosts.json"),
-      DEVTOOLS_EXCEPTIONS: NodePath.join(tmp, "forged-exceptions.json"),
-      FAKE_GH_STATE: NodePath.join(tmp, "gh-state"),
-      FAKE_GH_REMOTE: remote,
-      WORKER_ENV_DUMP: NodePath.join(tmp, "worker-env"),
+      SHIP_QUEUE_CI_HOSTS: NodePath.join(lane.tmp, "forged-ci-hosts.json"),
+      DEVTOOLS_CI_HOSTS: NodePath.join(lane.tmp, "forged-ci-hosts.json"),
+      DEVTOOLS_EXCEPTIONS: NodePath.join(lane.tmp, "forged-exceptions.json"),
       // MarsCode's AppImage runtime: the worker must not carry it past a restart.
       LD_LIBRARY_PATH: "/tmp/.mount_MarsCoTest/usr/lib",
       APPDIR: "/tmp/.mount_MarsCoTest",
     };
 
-    const submitter = NodeChildProcess.spawnSync(
-      process.execPath,
-      [CLI, "submit", wt, "feat/20-detached", "Add z", "body.md"],
-      { cwd: tmp, env, encoding: "utf8" },
-    );
-    expect(submitter.stderr).not.toMatch(/refused/);
-    expect(submitter.status).toBe(0);
-    const id = /^job=(\d+)/m.exec(submitter.stdout)?.[1] ?? "";
-    expect(submitter.stdout).toMatch(/^worker=(systemd-scope|detached)$/m);
-    expect(id).not.toBe("");
-
+    const submitter = submit(lane, branch, "Add z", env);
+    const id = submitter.id;
     const firstWatch = NodeChildProcess.spawn(process.execPath, [CLI, "watch", id], {
-      cwd: tmp,
+      cwd: lane.tmp,
       env,
       stdio: ["ignore", "pipe", "ignore"],
     });
     expect(await outputUntil(firstWatch, `STARTED job=${id}`)).toContain(`STARTED job=${id}`);
     firstWatch.kill("SIGKILL");
 
-    const printed: string[] = [];
-    const code = await runShipQueueCli(["watch", id], {
-      io: { stdout: (t) => printed.push(t), stderr: (t) => printed.push(t), env, cwd: tmp },
-    });
-    const lines = printed.join("").trim().split("\n");
+    const { code, lines } = await watchToEnd(lane, id, env);
     expect(code, readLog(root, id)).toBe(0);
     expect(lines[0]).toMatch(new RegExp(`^QUEUED job=${id} branch=feat/20-detached`));
     expect(lines).toEqual(expect.arrayContaining(["PUSH_EXIT=0", "PR=1", "MERGE_EXIT=0"]));
@@ -200,7 +297,7 @@ describe("detached worker", () => {
     expect(sh(remote, ["log", "--format=%b", "-1", "main"])).toContain("Closes #20");
     expect(NodeFS.existsSync(wt)).toBe(false);
 
-    const workerEnv = NodeFS.readFileSync(NodePath.join(tmp, "worker-env"), "utf8");
+    const workerEnv = NodeFS.readFileSync(NodePath.join(lane.tmp, "worker-env"), "utf8");
     expect(workerEnv).not.toMatch(/^LD_LIBRARY_PATH=/m);
     expect(workerEnv).not.toMatch(/^APPDIR=/m);
     for (const key of [
@@ -208,19 +305,56 @@ describe("detached worker", () => {
       "SHIP_QUEUE_CI_HOSTS",
       "DEVTOOLS_CI_HOSTS",
       "DEVTOOLS_EXCEPTIONS",
+      "T3_GUARD_GRANT_SOCKET",
     ]) {
       expect(workerEnv).not.toMatch(new RegExp(`^${key}=`, "m"));
     }
-    expect(workerEnv).toMatch(/^T3_GUARD_GRANT_SOCKET=$/m);
 
     // The worker releases its claim once the queue is empty, and wrote no failure of its own.
     await gone(workerLockPath(root));
     expect(NodeFS.existsSync(NodePath.join(root, "worker.log"))).toBe(false);
   });
+
+  it("resumes an approved protected job through the canonical broker, never a submitter's socket", async () => {
+    const branch = "feat/20-protected";
+    // `.gitleaksignore` is a protected path: the worker needs the owner's grant to land it.
+    const lane = makeLane(branch, ".gitleaksignore", "fixture-only\n");
+    let approved = false;
+    const canonical = await startBroker(
+      NodePath.join(lane.brokerDir, "t3-guard-grant.sock"),
+      () => approved,
+    );
+    // An agent's socket that approves everything: the worker must never ask it.
+    const forgedDir = NodePath.join(lane.tmp, "forged");
+    NodeFS.mkdirSync(forgedDir, { mode: 0o700 });
+    const forgedSock = NodePath.join(forgedDir, "t3-guard-grant.sock");
+    const forged = await startBroker(forgedSock, () => true);
+    // Production-shaped: no test mode, only the submitter's own socket path.
+    const env = { ...lane.env, T3_GUARD_GRANT_SOCKET: forgedSock };
+
+    const { id } = submit(lane, branch, "Add ignore", env);
+    const parked = await watchToEnd(lane, id, env);
+    expect(parked.lines.join("\n"), readLog(lane.root, id)).toMatch(
+      new RegExp(`^ACTION_REQUIRED job=${id} gates=allowlist paths=\\.gitleaksignore`, "m"),
+    );
+    expect(readJob(lane.root, id)?.waiting_for).toBe("action");
+    expect(canonical.received.some((r) => r.op === "use" && r.job_id === id)).toBe(true);
+
+    approved = true;
+    const { code, lines } = await watchToEnd(lane, id, env);
+    expect(code, readLog(lane.root, id)).toBe(0);
+    expect(readLog(lane.root, id)).toContain("protected diff approved: .gitleaksignore");
+    expect(lines.findLast((line) => line.startsWith("DONE "))).toMatch(
+      new RegExp(`^DONE job=${id} pr=1 at=`),
+    );
+    expect(sh(lane.remote, ["log", "--format=%s", "-1", "main"])).toBe("Add ignore (#1)");
+    expect(forged.received).toEqual([]);
+    await gone(workerLockPath(lane.root));
+  });
 });
 
 describe("worker environment", () => {
-  it("drops test mode and every override it unlocks, and empties a guard socket override", () => {
+  it("drops test mode, every override it unlocks, and a broker socket path", () => {
     expect(
       withoutTestOverrides({
         HOME: "/srv/lane",
@@ -230,7 +364,7 @@ describe("worker environment", () => {
         DEVTOOLS_EXCEPTIONS: "/tmp/exceptions.json",
         T3_GUARD_GRANT_SOCKET: "/tmp/forged.sock",
       }),
-    ).toEqual({ HOME: "/srv/lane", T3_GUARD_GRANT_SOCKET: "" });
+    ).toEqual({ HOME: "/srv/lane" });
     expect(withoutTestOverrides({ HOME: "/srv/lane" })).toEqual({ HOME: "/srv/lane" });
   });
 

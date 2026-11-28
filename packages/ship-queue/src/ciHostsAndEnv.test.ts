@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import {
   extractCiHostEntries,
+  hostsCommandManifestOverride,
   isValidSshAlias,
   loadCiHostsManifest,
   normalizeArch,
@@ -53,7 +54,7 @@ afterEach(() => {
 });
 
 describe("canonical ci-hosts.json loader and validator", () => {
-  it("resolves ci-hosts.json in precedence order: override > env > MarsCode's host-local file, migrated once from the retired queue's folder", () => {
+  it("resolves ci-hosts.json: override, then MarsCode's host-local file, migrated once from the retired queue's folder", () => {
     const dir = mkTempDir("sq-cihosts-");
     const home = NodePath.join(dir, "home");
     const marscodeOverlay = NodePath.join(home, ".local", "lib", "marscode", "ci-hosts.json");
@@ -81,13 +82,6 @@ describe("canonical ci-hosts.json loader and validator", () => {
       }),
     ).toBe(overridePath);
 
-    expect(
-      resolveCiHostsPath({
-        homeDir: home,
-        env: { SHIP_QUEUE_CI_HOSTS: envPath, HOST_GUARDS_TEST: "1" },
-      }),
-    ).toBe(envPath);
-    // An env override does not touch the host-local file.
     expect(NodeFS.existsSync(marscodeOverlay)).toBe(false);
 
     // Reading never falls back to the retired queue's file.
@@ -112,7 +106,7 @@ describe("canonical ci-hosts.json loader and validator", () => {
     expect(NodeFS.existsSync(legacyLib)).toBe(true);
   });
 
-  it("ignores SHIP_QUEUE_CI_HOSTS and DEVTOOLS_CI_HOSTS unless HOST_GUARDS_TEST=1 in a test-runner process", () => {
+  it("never takes the CI hosts manifest from the environment; only the hosts command, under HOST_GUARDS_TEST=1", () => {
     const dir = mkTempDir("sq-cihosts-forged-");
     const home = NodePath.join(dir, "home");
     const real = NodePath.join(home, ".local", "lib", "marscode", "ci-hosts.json");
@@ -123,23 +117,22 @@ describe("canonical ci-hosts.json loader and validator", () => {
       forged,
       JSON.stringify({ schema: 1, hosts: [{ name: "forged", ssh: "evil-host" }] }),
     );
+    // The loader the server and the worker use reads no override, test mode or not.
     for (const key of ["SHIP_QUEUE_CI_HOSTS", "DEVTOOLS_CI_HOSTS"]) {
-      for (const flag of [undefined, "", "0", "true"]) {
+      for (const flag of [undefined, "", "0", "1"]) {
         const env = { [key]: forged, ...(flag === undefined ? {} : { HOST_GUARDS_TEST: flag }) };
         expect(resolveCiHostsPath({ homeDir: home, env })).toBe(real);
         expect(readCiHostEntries({ homeDir: home, env }).map((h) => h.name)).toEqual(["real"]);
-      }
-      const testEnv = { [key]: forged, HOST_GUARDS_TEST: "1" };
-      expect(resolveCiHostsPath({ homeDir: home, env: testEnv })).toBe(forged);
-      // A process the test runner did not start (a server, a worker) never honours it.
-      const vitest = process.env.VITEST;
-      delete process.env.VITEST;
-      try {
-        expect(resolveCiHostsPath({ homeDir: home, env: testEnv })).toBe(real);
-      } finally {
-        process.env.VITEST = vitest;
+        expect(loadCiHostsManifest({ homeDir: home, env }).path).toBe(real);
       }
     }
+    expect(hostsCommandManifestOverride({ SHIP_QUEUE_CI_HOSTS: forged })).toBeUndefined();
+    expect(
+      hostsCommandManifestOverride({ SHIP_QUEUE_CI_HOSTS: forged, HOST_GUARDS_TEST: "true" }),
+    ).toBeUndefined();
+    expect(
+      hostsCommandManifestOverride({ SHIP_QUEUE_CI_HOSTS: forged, HOST_GUARDS_TEST: "1" }),
+    ).toBe(forged);
   });
 
   it("validates the tracked catalog merged into the hosts-only local template", () => {

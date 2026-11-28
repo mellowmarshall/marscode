@@ -84,28 +84,25 @@ export function withoutAppImageRuntime(
 }
 
 /**
- * Variables honoured only under `HOST_GUARDS_TEST=1`: test mode itself, the CI hosts manifest
- * overrides (ciHosts.ts), and a suite's own exceptions file (playbook bypass.ts).
+ * Variables a worker never takes from its submitter: test mode, the overrides only honoured
+ * under it (CI hosts manifests in ciHosts.ts, a suite's exceptions file in playbook bypass.ts),
+ * and a broker socket path. An agent's socket could forge owner approvals; without the variable
+ * the worker's guard client resolves the canonical broker in /run/user/<uid>.
  */
-const TEST_ONLY_ENV_KEYS = [
+const SUBMITTER_ONLY_ENV_KEYS = [
   "HOST_GUARDS_TEST",
   "SHIP_QUEUE_CI_HOSTS",
   "DEVTOOLS_CI_HOSTS",
   "DEVTOOLS_EXCEPTIONS",
+  "T3_GUARD_GRANT_SOCKET",
 ] as const;
-const GUARD_SOCKET_ENV = "T3_GUARD_GRANT_SOCKET";
 
-/**
- * The caller's env without test mode and the overrides it unlocks: the worker keeps its
- * submitter's environment, so a submitter could otherwise pass test mode on. A guard socket
- * override becomes empty: the worker then reaches no broker, and every guard request fails closed.
- */
+/** The caller's env without test mode, its overrides, and a broker socket path. */
 export function withoutTestOverrides(
   env: Readonly<Record<string, string | undefined>>,
 ): Record<string, string | undefined> {
   const out = { ...env };
-  for (const key of TEST_ONLY_ENV_KEYS) delete out[key];
-  if (GUARD_SOCKET_ENV in out) out[GUARD_SOCKET_ENV] = "";
+  for (const key of SUBMITTER_ONLY_ENV_KEYS) delete out[key];
   return out;
 }
 
