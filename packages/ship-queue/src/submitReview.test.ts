@@ -5,6 +5,7 @@ import * as NodeSqlite from "node:sqlite";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import { readJob } from "./jobStore.ts";
+import { pullRequestPhase } from "./prFlow.ts";
 import { submitJob, type SubmitInput } from "./submit.ts";
 import {
   adversarialReviewPath,
@@ -526,6 +527,32 @@ describe("the review's PR comment", () => {
     };
     await postAdversarialReview(depsWithThrow, job, 11);
     expect(fx.comments).toEqual([]);
+  });
+
+  it("refuses to create a PR when gitleaks flags a secret in an embedded body review", async () => {
+    const fx = makeFixture();
+    const wt = fx.worktree("feat/rv-body-secret", { "a.txt": "a\n" });
+    const body = "Closes #8\n\n## Adversarial Review\nLeaked token inside body.\n";
+    const res = await submitJob(fx.deps, {
+      worktree: wt,
+      branch: "feat/rv-body-secret",
+      title: "t",
+      body,
+      identity: {},
+      review: { t3Home: fx.tmp },
+    });
+    if (!res.ok) throw new Error(res.reason);
+    const job = readJob(fx.root, res.id)!;
+    const depsWithBodyHit = {
+      ...fx.deps,
+      run: (input: Parameters<typeof fx.deps.run>[0]) =>
+        input.command === "gitleaks"
+          ? Promise.resolve({ exitCode: 1, stdout: "", stderr: "leak detected" })
+          : fx.deps.run(input),
+    };
+    const prRes = await pullRequestPhase(depsWithBodyHit, job);
+    expect(prRes).toEqual({ ok: false, reason: "pr_body_secret" });
+    expect(fx.prs.size).toBe(0);
   });
 
   it("truncates past 60,000 characters with a notice", () => {

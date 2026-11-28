@@ -7,23 +7,18 @@ import { legacyStorageConfigPath } from "@t3tools/runlog";
 
 type Env = Readonly<Record<string, string | undefined>>;
 
-/** MarsCode's storage config: MARSCODE_STORAGE_CONFIG, else ~/.local/lib/marscode/storage.json. */
+/** MarsCode's storage config: ~/.local/lib/marscode/storage.json. */
 export function storageConfigPath(env: Env): string {
-  return (
-    env.MARSCODE_STORAGE_CONFIG ||
-    NodePath.join(env.HOME || NodeOS.homedir(), ".local", "lib", "marscode", "storage.json")
-  );
+  return NodePath.join(env.HOME || NodeOS.homedir(), ".local", "lib", "marscode", "storage.json");
 }
 
 /**
  * Once per host: when MarsCode's file is missing, the legacy one (same config-home rule, XDG first)
  * is copied to it; then a marker beside it says the move is done, and the legacy path is never read
- * again. An explicit MARSCODE_STORAGE_CONFIG is the caller's own file: nothing is moved into it.
- * Returns MarsCode's path.
+ * again. Returns MarsCode's path.
  */
 export function migrateStorageConfig(env: Env, log: (line: string) => void): string {
   const target = storageConfigPath(env);
-  if (env.MARSCODE_STORAGE_CONFIG) return target;
   const marker = `${target}.migrated`;
   if (NodeFS.existsSync(marker)) return target;
   let from = "none";

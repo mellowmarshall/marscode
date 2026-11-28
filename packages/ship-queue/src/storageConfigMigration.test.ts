@@ -46,7 +46,7 @@ describe("storage config migration", () => {
     expect(await resolveSweepOwner(nodeProcessRunner, env, env.HOME!)).not.toBe("someone-else");
   });
 
-  it("keeps an existing MarsCode file, follows XDG_CONFIG_HOME, and moves nothing into an explicit path", async () => {
+  it("keeps an existing MarsCode file and follows XDG_CONFIG_HOME", async () => {
     const env = { ...home() };
     env.XDG_CONFIG_HOME = NodePath.join(env.HOME!, "xdg");
     const legacy = legacyStorageConfigPath(env);
@@ -58,12 +58,5 @@ describe("storage config migration", () => {
     NodeFS.writeFileSync(target, '{"owner":"already-here"}\n');
     expect(await resolveSweepOwner(nodeProcessRunner, env, env.HOME!)).toBe("already-here");
     expect(NodeFS.existsSync(`${target}.migrated`)).toBe(true);
-
-    const explicit = NodePath.join(env.HOME!, "explicit.json");
-    const fresh = { ...home(), MARSCODE_STORAGE_CONFIG: explicit };
-    NodeFS.mkdirSync(NodePath.dirname(legacyStorageConfigPath(fresh)), { recursive: true });
-    NodeFS.writeFileSync(legacyStorageConfigPath(fresh), '{"owner":"from-legacy"}\n');
-    expect(migrateStorageConfig(fresh, () => {})).toBe(explicit);
-    expect(NodeFS.existsSync(explicit)).toBe(false);
   });
 });

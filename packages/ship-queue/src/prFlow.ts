@@ -117,22 +117,26 @@ export async function pullRequestPhase(
       head: job.branch,
     });
     if (existing) await postOverrideComment(deps, job, existing.number);
-    // A review taken from the body is never posted onto a PR this job made (submit --review rules).
-    if (!existing) {
+    let pr = existing;
+    if (!pr) {
+      const body = NodeFS.readFileSync(jobBodyPath(deps.root, job.id), "utf8");
+      if (await reviewContainsSecret(deps, job.worktree, body)) {
+        appendLog(deps.root, job.id, "pr_create refused: secret scanner flagged PR body");
+        return { ok: false, reason: "pr_body_secret" };
+      }
+      // A review taken from the body is never posted onto a PR this job made (submit --review rules).
       const marker = prCreatedByJobPath(deps.root, job.id);
       NodeFS.mkdirSync(NodePath.dirname(marker), { recursive: true });
       NodeFS.writeFileSync(marker, "");
-    }
-    const pr =
-      existing ??
-      (await deps.forge.createPullRequest({
+      pr = await deps.forge.createPullRequest({
         cwd: job.worktree,
         repo: job.repo,
         head: job.branch,
         base: job.base_branch,
         title: job.title,
-        body: NodeFS.readFileSync(jobBodyPath(deps.root, job.id), "utf8"),
-      }));
+        body,
+      });
+    }
     updateJob(deps.root, job.id, { pr: pr.number });
     mark(deps.root, job.id, `PR=${pr.number}`);
     return { ok: true, value: pr.number };

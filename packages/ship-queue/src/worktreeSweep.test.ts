@@ -38,7 +38,8 @@ function declaredRepo(): Repo {
   const sb = makeSandbox();
   const primary = sb.seed(SLUG, DECLARED);
   writeRegistration(sb.root, SLUG, { primary, remoteUrl: `https://github.com/${SLUG}.git` });
-  const storage = NodePath.join(sb.tmp, "storage.json");
+  const storage = NodePath.join(sb.tmp, "home", ".local", "lib", "marscode", "storage.json");
+  NodeFS.mkdirSync(NodePath.dirname(storage), { recursive: true });
   NodeFS.writeFileSync(storage, JSON.stringify({ owner: "sample-owner" }));
   const wt = (name: string) => NodePath.join(sb.tmp, "lanes", name);
   const lane = (name: string) => {
@@ -51,11 +52,10 @@ function declaredRepo(): Repo {
   };
   const sweep = async (args: ReadonlyArray<string> = []) => {
     const io = sb.io();
-    const env = { ...io.env, MARSCODE_STORAGE_CONFIG: storage };
     const code = await runSweepSubcommand(
       sb.root,
       args,
-      { ...io, env },
+      io,
       { run: sb.run, clock },
       {
         exemptRepos: new Set(),
@@ -309,12 +309,11 @@ describe("ship-queue sweep", () => {
 
     // --dry-run must not run git fetch --prune or git worktree prune.
     const mutatingGitCalls: string[] = [];
-    const storage = NodePath.join(sb.tmp, "storage.json");
     const io = sb.io();
     const code = await runSweepSubcommand(
       sb.root,
       ["--dry-run"],
-      { ...io, env: { ...io.env, MARSCODE_STORAGE_CONFIG: storage } },
+      io,
       {
         run: (input) => {
           if (
