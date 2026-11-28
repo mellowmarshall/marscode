@@ -31,17 +31,22 @@ const verboseOutput = [
   "      → Cache hit - output replayed - 9.50s saved",
   "  [3] t3#typecheck: ~/apps/server$ effect-tsgo tsrs --noEmit ✓",
   "      → Cache hit - output replayed - 41.25s saved",
+  "  [4] @t3tools/hygiene#typecheck: ~/packages/hygiene$ effect-tsgo tsrs --noEmit ✓",
+  "      → Cache hit - output replayed - 732ms saved",
+  "  [5] @t3tools/web#typecheck: ~/apps/web$ effect-tsgo tsrs --noEmit ✓",
+  "      → Cache hit - output replayed - 1m 5.5s saved",
 ].join("\n");
 
 describe("check:changed tiers", () => {
-  it("names the tier and its bound, by whether the run selected tests", () => {
-    assert.strictEqual(selectTier(false), tiers.static);
-    assert.strictEqual(selectTier(true), tiers.tests);
+  it("names the tier and its bound, by whether the run selected knip or tests", () => {
+    assert.strictEqual(selectTier({ knip: false, tests: false }), tiers.static);
+    assert.strictEqual(selectTier({ knip: true, tests: false }), tiers.heavy);
+    assert.strictEqual(selectTier({ knip: false, tests: true }), tiers.heavy);
     assert.strictEqual(
-      tierLine(selectTier(true)),
-      "check:changed tier: Tier 2 (Tier 1 checks plus the test files beside the changed files), bound 180s wall time",
+      tierLine(tiers.heavy),
+      "check:changed tier: Tier 2 (Tier 1 checks plus knip's workspace passes and the tests beside the changed files), bound 180s wall time",
     );
-    assert.match(tierLine(selectTier(false)), /^check:changed tier: Tier 1 .*bound 60s wall time$/);
+    assert.match(tierLine(tiers.static), /^check:changed tier: Tier 1 .*bound 60s wall time$/);
   });
 
   it("fails a passing run that took longer than its tier bound, with the times named", () => {
@@ -59,7 +64,7 @@ describe("check:changed tiers", () => {
     ]);
 
     const within = runVerdict({
-      tier: tiers.tests,
+      tier: tiers.heavy,
       passed: true,
       elapsedSeconds: 120,
       changed: undefined,
@@ -70,7 +75,7 @@ describe("check:changed tiers", () => {
       lines: ["  Tier 2 within bound: 120.0s of 180s"],
     });
     assert.isFalse(
-      runVerdict({ tier: tiers.tests, passed: false, elapsedSeconds: 5, changed: undefined }).ok,
+      runVerdict({ tier: tiers.heavy, passed: false, elapsedSeconds: 5, changed: undefined }).ok,
     );
   });
 
@@ -92,7 +97,7 @@ describe("check:changed tiers", () => {
       "apps/web/.env.local",
       "packages/shared/src/gen.d.ts",
     ]);
-    const verdict = runVerdict({ tier: tiers.tests, passed: true, elapsedSeconds: 10, changed });
+    const verdict = runVerdict({ tier: tiers.heavy, passed: true, elapsedSeconds: 10, changed });
     assert.isFalse(verdict.ok);
     assert.isFalse(verdict.cache);
     assert.strictEqual(
@@ -103,13 +108,13 @@ describe("check:changed tiers", () => {
     );
     // A changed key with no changed input still fails rather than passing silently.
     assert.isFalse(
-      runVerdict({ tier: tiers.tests, passed: true, elapsedSeconds: 10, changed: [] }).ok,
+      runVerdict({ tier: tiers.heavy, passed: true, elapsedSeconds: 10, changed: [] }).ok,
     );
   });
 
   it("passes uncached when only Astro's generated declarations changed", () => {
     const verdict = runVerdict({
-      tier: tiers.tests,
+      tier: tiers.heavy,
       passed: true,
       elapsedSeconds: 10,
       changed: ["apps/marketing/.astro/content.d.ts", "apps/marketing/.astro/types.d.ts"],
@@ -128,6 +133,8 @@ describe("check:changed tiers", () => {
       { name: "@t3tools/contracts", dir: "packages/contracts", seconds: 4.1 },
       { name: "@t3tools/shared", dir: "packages/shared", seconds: 9.5 },
       { name: "t3", dir: "apps/server", seconds: 41.25 },
+      { name: "@t3tools/hygiene", dir: "packages/hygiene", seconds: 0.732 },
+      { name: "@t3tools/web", dir: "apps/web", seconds: 65.5 },
     ]);
     assert.deepStrictEqual([...parseCacheHitDirs(runOutput)], ["packages/shared"]);
   });
@@ -158,8 +165,10 @@ describe("check:changed tiers", () => {
           result.output,
           `${runOutput}\n` +
             "typecheck per-package wall time (over 30s; slowest first):\n" +
+            "    65.5s  @t3tools/web\n" +
             "    41.3s  t3\n" +
             "     4.1s  @t3tools/contracts\n" +
+            "     0.7s  @t3tools/hygiene\n" +
             "  1 packages replayed from cache",
         );
       }),

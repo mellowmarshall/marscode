@@ -11,21 +11,23 @@ export interface Tier {
 }
 
 export const tiers = {
+  // Checks scoped to the changed files and the packages they affect.
   static: {
     name: "Tier 1",
-    scope: "format, lint, knip, generated code, unused patches, typecheck",
+    scope: "format, lint, generated code, unused patches, typecheck of the affected packages",
     boundSeconds: 60,
   },
-  // Tests beside the changed files are not split into unit and integration suites, and the
-  // server's suites wire stateful layers (SQLite, git, processes), so a run with tests is Tier 2.
-  tests: {
+  // knip walks the whole workspace graph (21-85 s on the CI hosts), and the tests beside the
+  // changed files include the server's stateful suites (SQLite, git, processes).
+  heavy: {
     name: "Tier 2",
-    scope: "Tier 1 checks plus the test files beside the changed files",
+    scope: "Tier 1 checks plus knip's workspace passes and the tests beside the changed files",
     boundSeconds: 180,
   },
 } as const satisfies Record<string, Tier>;
 
-export const selectTier = (runsTests: boolean): Tier => (runsTests ? tiers.tests : tiers.static);
+export const selectTier = (steps: { readonly knip: boolean; readonly tests: boolean }): Tier =>
+  steps.knip || steps.tests ? tiers.heavy : tiers.static;
 
 export const tierLine = (tier: Tier) =>
   `check:changed tier: ${tier.name} (${tier.scope}), bound ${tier.boundSeconds}s wall time`;
@@ -109,9 +111,11 @@ export const parseTaskSeconds = (verbose: string) => {
       current = { name: task[1]!, dir: task[2]! };
       continue;
     }
-    const saved = /Cache hit .*?([\d.]+)s saved/.exec(line);
+    // Vite+ prints "732ms", "2.18s", or with minutes "1m 5.2s".
+    const saved = /Cache hit .*?- (?:(\d+)m\s*)?([\d.]+)(ms|s) saved/.exec(line);
     if (current && saved) {
-      tasks.push({ ...current, seconds: Number(saved[1]) });
+      const value = Number(saved[2]) / (saved[3] === "ms" ? 1000 : 1);
+      tasks.push({ ...current, seconds: Number(saved[1] ?? 0) * 60 + value });
       current = undefined;
     }
   }

@@ -609,9 +609,10 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
       : []),
   ];
 
-  const tier = selectTier(
-    vitestTests.length > 0 || nodeTests.length > 0 || compilerApps.length > 0,
-  );
+  const tier = selectTier({
+    knip: runKnip,
+    tests: vitestTests.length > 0 || nodeTests.length > 0 || compilerApps.length > 0,
+  });
   yield* Console.log(tierLine(tier));
   const results = yield* runSteps(steps, { concurrency, timeoutSeconds });
 

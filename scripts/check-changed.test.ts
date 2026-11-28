@@ -503,9 +503,9 @@ it("checks changed source paths through the Windows launcher", () => {
   expect(result.stdout).toContain("fixture stderr: lint");
   // PLAYBOOK §15: the output the playbook review reads names the tier and its bound.
   expect(result.stdout).toContain(
-    "check:changed tier: Tier 1 (format, lint, knip, generated code, unused patches, typecheck), bound 60s wall time",
+    "check:changed tier: Tier 2 (Tier 1 checks plus knip's workspace passes and the tests beside the changed files), bound 180s wall time",
   );
-  expect(result.stdout).toMatch(/\n {2}Tier 1 within bound: \d+\.\ds of 60s\n/);
+  expect(result.stdout).toMatch(/\n {2}Tier 2 within bound: \d+\.\ds of 180s\n/);
 });
 
 it("fails, uncached, when a check writes into a checked input during the run", () => {
