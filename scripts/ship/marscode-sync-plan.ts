@@ -359,7 +359,6 @@ export function planSync(input: PlanSyncInput): SyncPlan {
     matchesDesktopSource: matchesAppImageSource,
   });
   const ciHosts = planCiHostsSync({
-    headSha: input.headSha,
     state: input.state,
     hosts: input.ciHosts ?? [],
     only: onlySet,

@@ -61,7 +61,6 @@ describe("marscode-sync-ci-hosts", () => {
       { name: "worker-b", ssh: "worker-b-ssh" },
     ];
     const plan = planCiHostsSync({
-      headSha: "sha-2",
       state: { ...emptySyncState(), ciHosts: { "worker-a": "sha-1" } },
       hosts,
       only: null,
@@ -171,5 +170,40 @@ describe("marscode-sync-ci-hosts", () => {
       }),
     ).toEqual([]);
     expect(warnings.length).toBe(1);
+  });
+
+  it("advances unchanged hosts to headSha while leaving failed hosts behind", () => {
+    const hosts = [
+      { name: "worker-a", ssh: "worker-a-ssh" },
+      { name: "worker-b", ssh: "worker-b-ssh" },
+    ];
+    const plan = planCiHostsSync({
+      state: { ...emptySyncState(), ciHosts: { "worker-a": "sha-1" } },
+      hosts,
+      only: null,
+      skipCiHosts: false,
+      force: false,
+      getChanged: () => ["apps/marketing/index.html"],
+    });
+    const nextCiHosts: Record<string, string> = { "worker-a": "sha-1" };
+    runCiHostsSync({
+      planned: plan.hosts,
+      shipQueueBin: "/bin/ship-queue",
+      primary: "/repo",
+      headSha: "sha-2",
+      env: {},
+      log: () => {},
+      warn: () => {},
+      onHostSynced: (h, s) => {
+        nextCiHosts[h] = s;
+      },
+      runCmd: () => ({ status: 1, stdout: "", stderr: "unreachable" }),
+    });
+    for (const entry of plan.hosts) {
+      if (entry.decision.action === "skip" && entry.decision.reason === "unchanged") {
+        nextCiHosts[entry.host.name] = "sha-2";
+      }
+    }
+    expect(nextCiHosts).toEqual({ "worker-a": "sha-2" });
   });
 });

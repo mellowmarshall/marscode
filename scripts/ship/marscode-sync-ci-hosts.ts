@@ -117,7 +117,6 @@ export function loadRemoteCiHostsForSync(input: {
 }
 
 export function planCiHostsSync(input: {
-  readonly headSha: string;
   readonly state: SyncState;
   readonly hosts: ReadonlyArray<RemoteCiHostConfig>;
   readonly only: ReadonlySet<string> | null;

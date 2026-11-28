@@ -163,7 +163,17 @@ export async function syncCiHostPayload(input: {
   } finally {
     NodeFS.rmSync(NodePath.dirname(payloadFile), { recursive: true, force: true });
   }
-  const unpackScript = `d=${REMOTE_PAYLOAD_DIR}; rm -rf "$d.next" && mkdir -p "$d.next" && python3 -c "import base64,sys; sys.stdout.buffer.write(base64.b64decode(sys.stdin.buffer.read()))" | tar -x -C "$d.next" && printf '%s\\n' ${shellSingleQuote(sha)} > "$d.next/${REMOTE_PAYLOAD_SHA_FILE}" && rm -rf "$d" && mv "$d.next" "$d"`;
+  const unpackScript = [
+    `d=${REMOTE_PAYLOAD_DIR}`,
+    'mkdir -p "$(dirname "$d")"',
+    'next="$d.next.$$"',
+    "trap 'rm -rf \"$next\"' EXIT",
+    'rm -rf "$next" && mkdir -p "$next"',
+    'python3 -c "import base64,sys; sys.stdout.buffer.write(base64.b64decode(sys.stdin.buffer.read()))" | tar -x -C "$next"',
+    `printf '%s\\n' ${shellSingleQuote(sha)} > "$next/${REMOTE_PAYLOAD_SHA_FILE}"`,
+    'swap() { rm -rf "$d" && mv "$next" "$d"; }',
+    'if command -v flock >/dev/null 2>&1; then (flock -w 120 9 && swap) 9>"$d.lock"; else swap; fi',
+  ].join(" && ");
   const unpack = await execOnHost(input.host, unpackScript, input.deps, {
     stdin: payload,
     timeoutMs: 120_000,

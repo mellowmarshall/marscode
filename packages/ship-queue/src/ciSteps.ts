@@ -259,7 +259,11 @@ export async function runCiSteps(input: {
       const remoteHost = placement.host.name;
       const remoteEntry = { ...placement.host, ssh: placement.host.ssh };
       if (deps.ensureRemoteHostCurrent) {
-        await deps.ensureRemoteHostCurrent({ host: remoteEntry, log });
+        await withHeartbeat(
+          log,
+          `syncing MarsCode tools on ${remoteHost}`,
+          deps.ensureRemoteHostCurrent({ host: remoteEntry, log }),
+        );
       }
       const remote = await withHeartbeat(
         log,
