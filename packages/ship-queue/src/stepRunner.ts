@@ -44,6 +44,8 @@ export interface StepJobContext {
   readonly pr?: number | undefined;
   readonly worktreeRoot?: string | undefined;
   readonly jobsBehind?: number | undefined;
+  /** The owner approved this job's protected diff at the house gate: `playbook check` reads it. */
+  readonly ownerApproved?: boolean | undefined;
   /** `ship_ci_env`, relative to the worktree: a CI step's shell sources it first. */
   readonly ciEnvFile?: string | undefined;
   /** What the job's started services give a CI step (`SHIP_QUEUE_CI_SERVICES`, the project). */
@@ -179,6 +181,7 @@ export function buildLocalStepEnv(input: {
   if (input.ctx.jobsBehind !== undefined) {
     env.SHIP_QUEUE_JOBS_BEHIND = String(input.ctx.jobsBehind);
   }
+  if (input.ctx.ownerApproved) env.SHIP_QUEUE_OWNER_APPROVED = "1";
 
   if (input.mode === "ci") {
     env.SHIP_QUEUE_CI = "1";
@@ -272,6 +275,7 @@ export function buildRemoteStepScript(input: {
     ...(input.ctx.pr !== undefined
       ? [`SHIP_QUEUE_PR=${shellSingleQuote(String(input.ctx.pr))}`]
       : []),
+    ...(input.ctx.ownerApproved ? ["SHIP_QUEUE_OWNER_APPROVED=1"] : []),
     ...Object.entries(input.ctx.ciServiceEnv ?? {})
       .filter(([key]) => isStepEnvName(key))
       .map(([key, value]) => `${key}=${shellSingleQuote(value)}`),

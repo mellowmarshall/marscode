@@ -92,7 +92,7 @@ describe("playbook check (evidence-only) on a real worktree", () => {
     const refused = await check(repo.root, base, { contracts: ["size"] });
     expect(refused.results.find((r) => r.check === "ratchet")).toMatchObject({
       status: "FAIL",
-      summary: "contract optimization removed",
+      summary: "contract optimization removed (needs the owner's approval)",
     });
     expect(refused.exitCode).toBe(1);
     const asked: string[] = [];

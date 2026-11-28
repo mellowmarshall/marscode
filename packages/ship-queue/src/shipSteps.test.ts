@@ -722,3 +722,41 @@ describe("a pull request's own step scripts", () => {
     expect(fx.ciRuns()).toBe(0);
   });
 });
+
+describe("the owner's approval in CI steps", () => {
+  const ciEnvNames = (root: string, id: string) =>
+    NodeFS.readFileSync(ciOutputPath(root, id), "utf8")
+      .split("\n")
+      .filter((l) => l.startsWith("env-names:"))
+      .join(" ");
+
+  it("tells the steps of a job whose protected diff the owner approved, and no other job", async () => {
+    const fx = makeFixture();
+    const bundle = {
+      repo: "acme-fixture/sample-repo",
+      branch: "feat/approved",
+      pr_or_issue: "",
+      gates: [{ gate_id: "playbook-declaration", reason: "playbook.json modified" }],
+      protected_paths: ["playbook.json"],
+      protected_diff_sha256: "b".repeat(64),
+      body_sha256: "",
+      commit_sha: "",
+    };
+    const approvedDeps: ShipQueueDeps = {
+      ...fx.deps,
+      guard: { inspect: () => bundle, check: async () => ({ ok: true }) },
+    };
+    const wt = fx.worktree("feat/approved", { "a.txt": "a\n" });
+    const approved = await fx.submit(wt, "feat/approved", approvedDeps);
+    expect(await runJob(approvedDeps, approved)).toBe("ended");
+    expect(readJob(fx.root, approved)).toMatchObject({ state: "done" });
+    expect(ciEnvNames(fx.root, approved)).toContain("SHIP_QUEUE_OWNER_APPROVED");
+
+    // A job with no protected diff asked nobody: its steps get no approval.
+    const plainWt = fx.worktree("feat/plain", { "p.txt": "p\n" });
+    const plain = await fx.submit(plainWt, "feat/plain");
+    expect(await runJob(fx.deps, plain)).toBe("ended");
+    expect(readJob(fx.root, plain)).toMatchObject({ state: "done" });
+    expect(ciEnvNames(fx.root, plain)).not.toContain("SHIP_QUEUE_OWNER_APPROVED");
+  });
+});
