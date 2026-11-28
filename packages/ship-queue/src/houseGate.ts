@@ -12,6 +12,10 @@ import {
   useGuardGrant,
 } from "@t3tools/guard-protocol/client";
 import { computeBundleKey } from "@t3tools/guard-protocol/digests";
+import {
+  evaluatePlaybookDeclarationApproval,
+  type PlaybookDeclarationApprovalDecision,
+} from "@t3tools/playbook/checks";
 
 import { appendLog, jobBodyPath, mark, updateJob } from "./jobStore.ts";
 import type {
@@ -39,17 +43,55 @@ export function shipGrantCommand(worktree: string, branch: string): ReadonlyArra
  */
 export function makeGuardProtocolGuard(options?: {
   readonly socketPath?: string | undefined;
+  readonly evaluatePlaybookDeclaration?: (input: {
+    readonly root: string;
+    readonly baseRef: string;
+  }) => Promise<PlaybookDeclarationApprovalDecision>;
 }): ShipGuard {
+  const evalPlaybook = options?.evaluatePlaybookDeclaration ?? evaluatePlaybookDeclarationApproval;
   return {
-    inspect: ({ worktree, branch, baseRef }) =>
-      inspectWorktreeBundle({
+    inspect: async ({ worktree, branch, baseRef }) => {
+      const command = shipGrantCommand(worktree, branch);
+      const initial = inspectWorktreeBundle({
         guard: "ship-queue",
-        command: shipGrantCommand(worktree, branch),
+        command,
         cwd: worktree,
         worktree,
         branch,
         baseRef,
-      }),
+      });
+      if (!initial || !initial.protected_paths.includes("playbook.json")) {
+        return initial;
+      }
+      let decision: PlaybookDeclarationApprovalDecision;
+      try {
+        decision = await evalPlaybook({ root: worktree, baseRef });
+      } catch {
+        return initial;
+      }
+      if (!decision.requiresApproval) {
+        return inspectWorktreeBundle({
+          guard: "ship-queue",
+          command,
+          cwd: worktree,
+          worktree,
+          branch,
+          baseRef,
+          excludePaths: ["playbook.json"],
+        });
+      }
+      const firstReason = decision.reasons[0];
+      if (!firstReason) return initial;
+      return inspectWorktreeBundle({
+        guard: "ship-queue",
+        command,
+        cwd: worktree,
+        worktree,
+        branch,
+        baseRef,
+        gateReasonOverrides: { "playbook-declaration": firstReason },
+      });
+    },
     check: async ({ worktree, branch, bundle, jobId, consume }) => {
       const reply = await (consume ? useGuardGrant : checkGuardGrant)({
         guard: "ship-queue",
@@ -196,7 +238,11 @@ export async function houseStages(
   appendLog(deps.root, job.id, hygiene.log);
   if (hygiene.kind === "fail") return { kind: "fail", reason: hygiene.reason };
 
-  const bundle = deps.guard.inspect({ worktree: job.worktree, branch: job.branch, baseRef: onto });
+  const bundle = await deps.guard.inspect({
+    worktree: job.worktree,
+    branch: job.branch,
+    baseRef: onto,
+  });
   if (!bundle) return { kind: "pass" };
   const digest = protectedDiffDigest(bundle);
   // The broker binds the worker's check to the digest on the job record, so record it first.

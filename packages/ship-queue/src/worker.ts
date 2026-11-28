@@ -59,7 +59,7 @@ async function ownerActionGranted(deps: ShipQueueDeps, job: JobRecord): Promise<
   if (last !== undefined && elapsedMs(last, now) < ACTION_RECHECK_MS) return false;
   lastActionCheck.set(job.id, now);
   if (!job.rebased_onto || !job.action_digest) return true;
-  const bundle = deps.guard.inspect({
+  const bundle = await deps.guard.inspect({
     worktree: job.worktree,
     branch: job.branch,
     baseRef: job.rebased_onto,

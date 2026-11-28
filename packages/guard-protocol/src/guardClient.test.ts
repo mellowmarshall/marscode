@@ -337,6 +337,62 @@ describe("inspectWorktreeBundle", () => {
     expect(pbWithExcluded?.protected_paths).toContain(".github/workflows/x.yml");
     expect(pbWithExcluded?.gates.map((g) => g.gate_id)).toContain("ci-workflow");
   });
+
+  it("honors excludePaths and gateReasonOverrides when inspecting protected diffs", () => {
+    const repoDir = makeTempDir("gp-exclude-");
+    git(repoDir, ["init", "-b", "main"]);
+    git(repoDir, ["config", "user.email", "test@example.com"]);
+    git(repoDir, ["config", "user.name", "Test User"]);
+    git(repoDir, ["remote", "add", "origin", "https://github.com/acme-fixture/sample-repo.git"]);
+    NodeFS.writeFileSync(NodePath.join(repoDir, "playbook.json"), '{"contracts":{}}\n');
+    git(repoDir, ["add", "."]);
+    git(repoDir, ["commit", "-m", "initial"]);
+
+    git(repoDir, ["checkout", "-b", "feat/204-ratchet"]);
+    NodeFS.writeFileSync(NodePath.join(repoDir, "playbook.json"), '{"contracts":{"size":{}}}\n');
+    git(repoDir, ["add", "."]);
+    git(repoDir, ["commit", "-m", "tighten playbook.json"]);
+
+    // Excluding the sole protected path yields undefined (no approval bundle needed).
+    const none = inspectWorktreeBundle({
+      guard: "ship-queue",
+      command: ["ship-queue", "submit", repoDir, "feat/204-ratchet"],
+      cwd: repoDir,
+      baseRef: "main",
+      excludePaths: ["playbook.json"],
+    });
+    expect(none).toBeUndefined();
+
+    // gateReasonOverrides replaces the default gate reason cleanly.
+    const overridden = inspectWorktreeBundle({
+      guard: "ship-queue",
+      command: ["ship-queue", "submit", repoDir, "feat/204-ratchet"],
+      cwd: repoDir,
+      baseRef: "main",
+      gateReasonOverrides: { "playbook-declaration": "contract tools removed" },
+    });
+    expect(overridden?.gates).toEqual([
+      { gate_id: "playbook-declaration", reason: "contract tools removed" },
+    ]);
+
+    // With another protected path present, excluding playbook.json keeps only the remaining path.
+    NodeFS.mkdirSync(NodePath.join(repoDir, ".github", "workflows"), { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(repoDir, ".github", "workflows", "ci.yml"), "name: ci\n");
+    git(repoDir, ["add", "."]);
+    git(repoDir, ["commit", "-m", "add workflow"]);
+
+    const workflowOnly = inspectWorktreeBundle({
+      guard: "ship-queue",
+      command: ["ship-queue", "submit", repoDir, "feat/204-ratchet"],
+      cwd: repoDir,
+      baseRef: "main",
+      excludePaths: ["playbook.json"],
+    });
+    expect(workflowOnly?.protected_paths).toEqual([".github/workflows/ci.yml"]);
+    expect(workflowOnly?.gates).toEqual([
+      { gate_id: "ci-workflow", reason: "CI workflow modified" },
+    ]);
+  });
 });
 
 describe("guard-protocol Unix socket client & CLI", () => {
