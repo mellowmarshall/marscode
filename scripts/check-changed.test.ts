@@ -385,6 +385,7 @@ function launcherFixture() {
   for (const file of [
     "scripts/check-changed.ts",
     "scripts/check-changed-command.ts",
+    "scripts/check-changed-tiers.ts",
     ".github/scripts/ci-changes.cjs",
   ]) {
     write(file, NodeFS.readFileSync(NodePath.join(import.meta.dirname, "..", file), "utf8"));
@@ -417,6 +418,8 @@ function launcherFixture() {
     fs.writeFileSync(path.join(process.env.RECORDS, process.pid + '.json'), JSON.stringify({ args, cwd: process.cwd() }));
     console.log('fixture stdout: ' + args[0]);
     console.error('fixture stderr: ' + args[0]);
+    // A check that writes into a file check:changed reads.
+    if (args[0] === process.env.WRITE_STEP) fs.writeFileSync('packages/example/written.d.ts', 'export {};');
     process.exit(args[0] === process.env.FAIL_STEP ? 23 : 0);
   `,
   );
@@ -460,11 +463,17 @@ function launcherFixture() {
     root,
     source,
     write,
-    run(failStep = "") {
+    run(failStep = "", writeStep = "") {
       return NodeChildProcess.spawnSync(process.execPath, ["scripts/check-changed.ts", "HEAD"], {
         cwd: root,
         encoding: "utf8",
-        env: { ...env, TEMP: NodeOS.tmpdir(), RECORDS: records, FAIL_STEP: failStep },
+        env: {
+          ...env,
+          TEMP: NodeOS.tmpdir(),
+          RECORDS: records,
+          FAIL_STEP: failStep,
+          WRITE_STEP: writeStep,
+        },
       });
     },
     calls: (): Array<{ args: Array<string>; cwd: string }> =>
@@ -492,6 +501,25 @@ it("checks changed source paths through the Windows launcher", () => {
   expect(calls.some(({ args }) => args[0] === "install")).toBe(false);
   expect(result.stdout).toContain("fixture stdout: lint");
   expect(result.stdout).toContain("fixture stderr: lint");
+  // PLAYBOOK §15: the output the playbook review reads names the tier and its bound.
+  expect(result.stdout).toContain(
+    "check:changed tier: Tier 1 (format, lint, knip, generated code, unused patches, typecheck), bound 60s wall time",
+  );
+  expect(result.stdout).toMatch(/\n {2}Tier 1 within bound: \d+\.\ds of 60s\n/);
+});
+
+it("fails, uncached, when a check writes into a checked input during the run", () => {
+  using project = launcherFixture();
+  project.write(project.source, "export const value = 2;\n");
+  const result = project.run("", "lint");
+  expect(result.status, result.stdout + result.stderr).toBe(1);
+  expect(result.stdout).toContain("pass  lint");
+  expect(result.stdout).toContain(
+    "  FAIL  checked inputs changed during the run: packages/example/written.d.ts. ",
+  );
+  expect(
+    NodeFS.existsSync(NodePath.join(project.root, "node_modules/.cache/check-changed.json")),
+  ).toBe(false);
 });
 
 it("lints an Astro component and runs knip when only it changed", () => {

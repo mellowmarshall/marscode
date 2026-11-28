@@ -40,6 +40,13 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import { decide, readWorkspace } from "../.github/scripts/ci-changes.cjs";
 import { vitePlusCommand } from "./check-changed-command.ts";
+import {
+  changedInputs,
+  runVerdict,
+  selectTier,
+  tierLine,
+  withTypecheckBreakdown,
+} from "./check-changed-tiers.ts";
 
 const GiB = 1024 ** 3;
 
@@ -269,6 +276,8 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   readonly concurrency: Option.Option<number>;
   readonly timeout: Option.Option<number>;
 }) {
+  // The tier bound covers the whole run, from here to the final input check.
+  const started = yield* Clock.currentTimeMillis;
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
@@ -546,7 +555,8 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
           {
             // `effect-tsgo tsrs --noEmit` writes nothing another package reads, so dependency order
             // only made dependents wait: --parallel cut a contracts change from 13 s to 9 s.
-            ...command(`typecheck (${affected.length} packages)`, [
+            name: `typecheck (${affected.length} packages)`,
+            run: withTypecheckBreakdown(vp, [
               "run",
               "--cache",
               "--parallel",
@@ -599,9 +609,13 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
       : []),
   ];
 
+  const tier = selectTier(
+    vitestTests.length > 0 || nodeTests.length > 0 || compilerApps.length > 0,
+  );
+  yield* Console.log(tierLine(tier));
   const results = yield* runSteps(steps, { concurrency, timeoutSeconds });
 
-  const summary = ["check:changed summary"];
+  const summary = ["check:changed summary", `  ${tierLine(tier)}`];
   for (const result of results) {
     summary.push(`  ${result.outcome}  ${result.name}  ${result.time}`);
   }
@@ -621,19 +635,17 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   if (ciOnly.length > 0) summary.push(`  CI also runs: ${ciOnly.join(", ")}`);
   if (!runPatchCheck) summary.push("  unused patch check skipped: no dependency files changed");
   if (!runKnip) summary.push("  knip skipped: no code or manifest changed");
-  yield* Console.log(`\n${summary.join("\n")}`);
 
-  if (results.some((result) => result.outcome !== "pass")) return false;
+  const passed = results.every((result) => result.outcome === "pass");
+  // A check that writes into its own inputs makes the key describe a tree no check saw.
   const before = new Map(inputDigests);
-  if ((yield* inputKey) !== key) {
-    const changed = [...new Set([...before.keys(), ...inputDigests.keys()])]
-      .filter((file) => before.get(file) !== inputDigests.get(file))
-      .toSorted();
-    yield* Console.log(
-      `  pass not cached: files changed during the run: ${changed.slice(0, 10).join(", ") || "the diff against base"}`,
-    );
-    return true;
-  }
+  const changed =
+    passed && (yield* inputKey) !== key ? changedInputs(before, inputDigests) : undefined;
+  const elapsedSeconds = ((yield* Clock.currentTimeMillis) - started) / 1000;
+  const verdict = runVerdict({ tier, passed, elapsedSeconds, changed });
+  summary.push(...verdict.lines);
+  yield* Console.log(`\n${summary.join("\n")}`);
+  if (!verdict.cache) return verdict.ok;
   // Write then rename, so a concurrent run never reads half a file.
   const temp = `${cachePath}.${process.pid}`;
   yield* Effect.gen(function* () {
