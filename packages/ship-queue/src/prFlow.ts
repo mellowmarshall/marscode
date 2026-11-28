@@ -8,7 +8,7 @@ import { appendLog, jobBodyPath, jobDir, jobReviewPath, mark, updateJob } from "
 import { markerValue } from "./markers.ts";
 import { runMergeGate } from "./mergeGate.ts";
 import { recordPush } from "./rebaseEngine.ts";
-import { readBaseDeclaration, runMergeStep } from "./shipSteps.ts";
+import { readShipDeclaration, runMergeStep } from "./shipSteps.ts";
 import type { JobRecord, ShipQueueDeps } from "./types.ts";
 
 const MAX_REVIEW_COMMENT_CHARS = 60_000;
@@ -164,7 +164,7 @@ export async function landPhase(
   pr: number,
   rebase: { readonly onto: string; readonly head: string },
 ): Promise<LandResult> {
-  const decl = await readBaseDeclaration(deps, job, rebase.onto);
+  const decl = await readShipDeclaration(deps, job, rebase.head);
   if (decl) {
     const gate = await runMergeGate(deps, job, decl, rebase, pr);
     if (gate.kind === "wait") return { kind: "retry" };

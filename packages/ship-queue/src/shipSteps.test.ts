@@ -694,3 +694,31 @@ describe("owner approval of a protected diff", () => {
     expect(fx.ciRuns()).toBe(0);
   });
 });
+
+describe("a pull request's own step scripts", () => {
+  it("runs the step script and the declaration the change carries, not the base's", async () => {
+    const fx = makeFixture();
+    // The change rewrites the CI step and moves it to a new path in the declaration.
+    const conf = NodeFS.readFileSync(NodePath.join(fx.primary, ".tree-guard.conf"), "utf8");
+    const wt = fx.worktree("feat/own-steps", {
+      "new-steps.sh":
+        '#!/usr/bin/env bash\ncase "$1" in ci) echo "ci: the change\'s own step script ran" ;; *) exit 0 ;; esac\n',
+      ".tree-guard.conf": conf.replace(
+        "ship_ci=scripts/ship/steps.sh ci",
+        "ship_ci=new-steps.sh ci",
+      ),
+    });
+    NodeFS.chmodSync(NodePath.join(wt, "new-steps.sh"), 0o755);
+    sh(wt, ["add", "-A"]);
+    sh(wt, ["commit", "-q", "-m", "executable"]);
+    const id = await fx.submit(wt, "feat/own-steps");
+
+    expect(await runJob(fx.deps, id)).toBe("ended");
+    expect(readJob(fx.root, id)).toMatchObject({ state: "done" });
+    const output = NodeFS.readFileSync(ciOutputPath(fx.root, id), "utf8");
+    expect(output).toContain("ci: the change's own step script ran");
+    // The base's CI step did not run: it counts each run, and prints its own line.
+    expect(output).not.toContain("tests passed at");
+    expect(fx.ciRuns()).toBe(0);
+  });
+});

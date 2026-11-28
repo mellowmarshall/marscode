@@ -152,7 +152,7 @@ export async function runRemoteCi(input: RemoteCiInput): Promise<RemoteCiResult>
     "--force",
     "-q",
     `ssh://${host.ssh}${cloneDir}`,
-    `${ctx.baseSha}:${ciRef(ctx.jobId, "steps")}`,
+    `${ctx.tipSha}:${ciRef(ctx.jobId, "steps")}`,
     `${ctx.ontoSha}:${ciRef(ctx.jobId, "base")}`,
     `${ctx.tipSha}:${ciRef(ctx.jobId, "active")}`,
     `${ctx.ontoSha}:${remoteBaseRef(decl.baseRef)}`,

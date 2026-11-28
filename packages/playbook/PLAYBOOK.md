@@ -34,7 +34,7 @@ The playbook does **not** run checks, lint source files, or scan code itself. Fo
 
 - **2.1 Queue path:** Merge exclusively via `ship-queue submit/watch` from clean `/data` worktrees against open stamped issues (`Closes #N`). Keep PRs flat (no stacked chains, no tracked scratch/plan files). Consecutive identical gate failures require an explicit `## Premise` (`Premise:`, `Test:`, `Result:`).
 - **2.2 The reviewer (`playbook challenge`):** Evaluates the PR strictly against this playbook (`§0–§15`), never as a general code reviewer. May inspect the codebase to confirm scoped exceptions, justified growth/budget rises, file sizes and no-seam splits (catching syntax compacting), choke integrity, CI optimization, and evidence honesty. Cite the exact playbook section and item number (e.g., `§3.3`, `§14.1`) for every violation or playbook-friction finding so the submitter can read that guidance directly. Comment on code bugs **only** when a **breaking, critical, or high** bug or vulnerability is found on a production path (no medium/low nits, style remarks, or non-production edge cases unless gaming a gate). Submitter fixes real production bugs and escalates behavior-altering trade-offs to the owner.
-- **2.3 Evidence:** Clean preflight and base-pinned serialized CI/merge pass records matching the tree hash.
+- **2.3 Evidence:** Clean preflight and serialized CI/merge pass records matching the tree hash. The queue runs the step scripts and the ship declaration of the change itself, so a change to the steps proves itself in its own CI.
 
 ---
 
