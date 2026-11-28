@@ -119,7 +119,21 @@ export function expandDataRoot(declaredDataRoot: string, homeDir = NodeOS.homedi
 }
 
 /**
- * Resolves `ci-hosts.json` in priority order: overridePath, env override, then MarsCode's
+ * The `SHIP_QUEUE_CI_HOSTS` and `DEVTOOLS_CI_HOSTS` overrides, only under `HOST_GUARDS_TEST=1`.
+ * The queue worker keeps its submitter's environment, so an agent could otherwise point CI
+ * routing at a manifest it wrote.
+ */
+export function ciHostsEnvOverrides(
+  env: Readonly<Record<string, string | undefined>>,
+): ReadonlyArray<string> {
+  if (env.HOST_GUARDS_TEST !== "1") return [];
+  return [env.SHIP_QUEUE_CI_HOSTS?.trim(), env.DEVTOOLS_CI_HOSTS?.trim()].filter((p): p is string =>
+    Boolean(p),
+  );
+}
+
+/**
+ * Resolves `ci-hosts.json` in priority order: overridePath, a test's env override, then MarsCode's
  * host-local file (`~/.local/lib/marscode/ci-hosts.json`, migrated once from the retired
  * queue's folder by the shared config-home loader).
  */
@@ -132,8 +146,8 @@ export function resolveCiHostsPath(options: ResolveCiHostsPathOptions = {}): str
     return isReadableFile(p) ? p : null;
   }
 
-  for (const envPath of [env.SHIP_QUEUE_CI_HOSTS?.trim(), env.DEVTOOLS_CI_HOSTS?.trim()]) {
-    if (envPath && isReadableFile(envPath)) return envPath;
+  for (const envPath of ciHostsEnvOverrides(env)) {
+    if (isReadableFile(envPath)) return envPath;
   }
   const hostLocal = marscodeConfigPath("ci-hosts.json", { homeDir });
   return isReadableFile(hostLocal) ? hostLocal : null;

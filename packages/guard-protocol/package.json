@@ -45,6 +45,10 @@
     "./signing": {
       "types": "./src/signing.ts",
       "import": "./src/signing.ts"
+    },
+    "./testing/cli-home": {
+      "types": "./src/testing/cliHome.ts",
+      "import": "./src/testing/cliHome.ts"
     }
   },
   "scripts": {

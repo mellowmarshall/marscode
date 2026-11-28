@@ -53,29 +53,74 @@ function defaultLog(message: string): void {
 }
 
 /**
- * The host list is host-local: `ci-hosts.json` in MarsCode's folder holds only `hosts`, and
- * the loader takes `toolchain` and `guards` from the tracked catalog. The retired queue's file
- * carried its own copy of both, so the migration keeps only `schema` and `hosts`. A file that
- * is not a JSON object is copied as it is, so its reader reports the same error as before.
+ * The text to write, or why not: an old file that is not a JSON object (half-written, say) is
+ * left for a later start, with no copy and no marker. `ci-hosts.json` keeps only `schema` and
+ * `hosts`; the tracked catalog gives `toolchain` and `guards`.
  */
-function migratedContent(name: MarscodeConfigFile, legacyText: string): string {
-  if (name !== "ci-hosts.json") return legacyText;
+function migratedContent(
+  name: MarscodeConfigFile,
+  legacyText: string,
+): { readonly text: string } | { readonly refused: string } {
   let parsed: unknown;
   try {
     parsed = JSON.parse(legacyText) as unknown;
-  } catch {
-    return legacyText;
+  } catch (err) {
+    return {
+      refused: `it is not valid JSON (${err instanceof Error ? err.message : String(err)})`,
+    };
   }
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return legacyText;
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return { refused: "it is not a JSON object" };
+  }
+  if (name !== "ci-hosts.json") return { text: legacyText };
   const rec = parsed as Record<string, unknown>;
-  return `${JSON.stringify({ schema: rec.schema ?? 1, hosts: rec.hosts ?? [] }, null, 2)}\n`;
+  return {
+    text: `${JSON.stringify({ schema: rec.schema ?? 1, hosts: rec.hosts ?? [] }, null, 2)}\n`,
+  };
+}
+
+function isProcessAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+/** Removes `.<name>.migrating.<pid>` files that a dead process left behind. */
+function removeStaleTempFiles(dir: string, name: MarscodeConfigFile): void {
+  let entries: string[];
+  try {
+    entries = NodeFS.readdirSync(dir);
+  } catch {
+    return;
+  }
+  const prefix = `.${name}.migrating.`;
+  for (const entry of entries) {
+    if (!entry.startsWith(prefix)) continue;
+    const pid = Number(entry.slice(prefix.length));
+    if (Number.isInteger(pid) && pid > 0 && pid !== process.pid && !isProcessAlive(pid)) {
+      NodeFS.rmSync(NodePath.join(dir, entry), { force: true });
+    }
+  }
+}
+
+/** Writes `text` to a new file and flushes it to disk before it is linked into place. */
+function writeDurable(filePath: string, text: string, flag: "wx" | "w" = "wx"): void {
+  const fd = NodeFS.openSync(filePath, flag, 0o600);
+  try {
+    NodeFS.writeSync(fd, text);
+    NodeFS.fsyncSync(fd);
+  } finally {
+    NodeFS.closeSync(fd);
+  }
 }
 
 /**
- * Copies `~/.local/lib/ship-queue/<name>` to `~/.local/lib/marscode/<name>` once: only when
- * the new file is missing, the migration did not run before, and the old file exists. The
- * copy is atomic and never replaces a file that appears meanwhile. The old file stays in
- * place but is not read again.
+ * Copies `~/.local/lib/ship-queue/<name>` to `~/.local/lib/marscode/<name>` once, flushed and
+ * linked so it never replaces a file that appears meanwhile. Silent when the new file is a
+ * regular file or the marker exists (every later start); every other refusal logs its reason.
  */
 function migrateLegacyFile(
   home: string,
@@ -84,35 +129,50 @@ function migrateLegacyFile(
   name: MarscodeConfigFile,
   log: (message: string) => void,
 ): boolean {
-  if (isFile(target)) return false;
-  const marker = migrationMarkerPath(dir, name);
-  if (isFile(marker)) return false;
   const legacy = NodePath.join(home, ...LEGACY_REL_DIR, name);
+  const refuse = (why: string): false => {
+    log(`marscode: did not migrate ${legacy} to ${target}: ${why}`);
+    return false;
+  };
+  let targetStat: NodeFS.Stats | null = null;
+  try {
+    targetStat = NodeFS.lstatSync(target);
+  } catch {
+    // Missing: the case that migrates.
+  }
+  if (targetStat?.isFile()) return false;
+  if (isFile(migrationMarkerPath(dir, name))) return false;
   if (!isFile(legacy)) return false;
+  if (targetStat) {
+    const kind = targetStat.isSymbolicLink() ? "a symbolic link" : "not a regular file";
+    return refuse(`${target} exists and is ${kind}; remove it, then start again`);
+  }
+  removeStaleTempFiles(dir, name);
   const tmp = NodePath.join(dir, `.${name}.migrating.${process.pid}`);
   try {
-    const text = migratedContent(name, NodeFS.readFileSync(legacy, "utf8"));
+    const content = migratedContent(name, NodeFS.readFileSync(legacy, "utf8"));
+    if ("refused" in content)
+      return refuse(`${content.refused}; it is tried again at the next start`);
     NodeFS.mkdirSync(dir, { recursive: true, mode: 0o700 });
-    NodeFS.writeFileSync(tmp, text, { mode: 0o600, flag: "w" });
+    NodeFS.rmSync(tmp, { force: true });
+    writeDurable(tmp, content.text);
     try {
       NodeFS.linkSync(tmp, target);
     } catch (err) {
-      // EEXIST: another process wrote the target meanwhile; that file wins.
-      if ((err as NodeJS.ErrnoException).code === "EEXIST") return false;
+      if ((err as NodeJS.ErrnoException).code === "EEXIST") {
+        return refuse("another process wrote the new file meanwhile; that file is kept");
+      }
       throw err;
     }
-    NodeFS.writeFileSync(
-      marker,
+    writeDurable(
+      migrationMarkerPath(dir, name),
       `${JSON.stringify({ from: legacy, at: new Date().toISOString() })}\n`,
-      { mode: 0o600 },
+      "w",
     );
     log(`marscode: migrated ${legacy} to ${target} (the old file is no longer read)`);
     return true;
   } catch (err) {
-    log(
-      `marscode: could not migrate ${legacy} to ${target}: ${err instanceof Error ? err.message : String(err)}`,
-    );
-    return false;
+    return refuse(err instanceof Error ? err.message : String(err));
   } finally {
     NodeFS.rmSync(tmp, { force: true });
   }

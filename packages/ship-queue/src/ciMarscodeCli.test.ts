@@ -5,6 +5,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 
+import { homeEnvAt, homeVars } from "@t3tools/guard-protocol/testing/cli-home";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
 import { provisionCiHost } from "./hostProvision.ts";
@@ -47,11 +48,10 @@ function installer(name: string) {
     {
       cwd: tmp,
       encoding: "utf8",
-      env: {
+      env: homeEnvAt(home, {
         ...process.env,
-        HOME: home,
         PATH: `${NodePath.dirname(process.execPath)}:${process.env.PATH ?? ""}`,
-      },
+      }),
     },
   );
 }
@@ -69,7 +69,11 @@ function originalLink(name: string): { link: string; script: string } {
 
 const binOf = (name: string) => NodePath.join(home, ".local", "bin", name);
 const runBin = (name: string, args: ReadonlyArray<string>) =>
-  NodeChildProcess.spawnSync(binOf(name), [...args], { cwd: tmp, encoding: "utf8" });
+  NodeChildProcess.spawnSync(binOf(name), [...args], {
+    cwd: tmp,
+    encoding: "utf8",
+    env: homeEnvAt(home),
+  });
 
 describe("ci-marscode-cli.sh flag-parity guard", () => {
   it("replaces another install's runlog link with a runlog that passes --ci-suite parity", () => {
@@ -281,8 +285,8 @@ describe("hosts provision with a CLI the installer keeps", () => {
         homeDir: home,
         // The local host's commands run with this test's home, never the real one.
         runLocal: (input) => {
-          const env = { ...input.env, HOME: home };
-          seenHomes.add(env.HOME);
+          const env = { ...input.env, ...homeVars(home) };
+          seenHomes.add(env.HOME ?? "");
           return nodeProcessRunner({ ...input, env });
         },
       },

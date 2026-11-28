@@ -107,12 +107,69 @@ describe("marscodeConfigPath and migrateLegacyMarscodeConfig", () => {
     expect(JSON.parse(NodeFS.readFileSync(p, "utf8"))).toEqual({ schema: 1, hosts });
   });
 
-  it("copies an old ci-hosts.json that is not a JSON object as it is", () => {
+  it("does not migrate, and writes no marker, while the old file does not parse; logs why and migrates once it does", () => {
     const home = mkHome();
-    writeLegacy(home, "ci-hosts.json", "not json");
-    migrateLegacyMarscodeConfig({ homeDir: home, log: () => {} });
-    const p = marscodeConfigPath("ci-hosts.json", { homeDir: home });
-    expect(NodeFS.readFileSync(p, "utf8")).toBe("not json");
+    for (const name of ["ci-hosts.json", "host-config.json"] as const) {
+      const legacy = writeLegacy(home, name, '{"hosts": [');
+      const logs: string[] = [];
+      expect(migrateLegacyMarscodeConfig({ homeDir: home, log: (m) => logs.push(m) })).toEqual([]);
+      const target = marscodeConfigPath(name, { homeDir: home });
+      expect(NodeFS.existsSync(target)).toBe(false);
+      expect(NodeFS.existsSync(NodePath.join(NodePath.dirname(target), `.${name}.migrated`))).toBe(
+        false,
+      );
+      expect(logs.join("\n")).toContain(`did not migrate ${legacy}`);
+      expect(logs.join("\n")).toContain("not valid JSON");
+      NodeFS.writeFileSync(legacy, '["not an object"]');
+      logs.length = 0;
+      expect(migrateLegacyMarscodeConfig({ homeDir: home, log: (m) => logs.push(m) })).toEqual([]);
+      expect(logs.join("\n")).toContain("not a JSON object");
+      NodeFS.rmSync(legacy);
+    }
+    writeLegacy(home, "host-config.json", HOST_CONFIG);
+    expect(migrateLegacyMarscodeConfig({ homeDir: home, log: () => {} })).toEqual([
+      "host-config.json",
+    ]);
+  });
+
+  it("refuses, with a logged reason, a new path that is a dangling symbolic link or a folder", () => {
+    for (const make of [
+      (target: string) =>
+        NodeFS.symlinkSync(NodePath.join(NodePath.dirname(target), "gone"), target),
+      (target: string) => NodeFS.mkdirSync(target),
+    ]) {
+      const home = mkHome();
+      const legacy = writeLegacy(home, "host-config.json", HOST_CONFIG);
+      const target = marscodeConfigPath("host-config.json", { homeDir: home });
+      NodeFS.mkdirSync(NodePath.dirname(target), { recursive: true });
+      make(target);
+      const logs: string[] = [];
+      expect(migrateLegacyMarscodeConfig({ homeDir: home, log: (m) => logs.push(m) })).toEqual([]);
+      expect(logs).toHaveLength(1);
+      expect(logs[0]).toContain(`did not migrate ${legacy}`);
+      expect(logs[0]).toMatch(/symbolic link|not a regular file/);
+      expect(
+        NodeFS.existsSync(NodePath.join(NodePath.dirname(target), ".host-config.json.migrated")),
+      ).toBe(false);
+    }
+  });
+
+  it("removes a temporary file a dead process left, and keeps one a live process holds", () => {
+    const home = mkHome();
+    writeLegacy(home, "host-config.json", HOST_CONFIG);
+    const dir = marscodeConfigDir(home);
+    NodeFS.mkdirSync(dir, { recursive: true });
+    const deadPid = NodeChildProcess.spawnSync(process.execPath, ["-e", "0"]).pid!;
+    const stale = NodePath.join(dir, `.host-config.json.migrating.${deadPid}`);
+    const live = NodePath.join(dir, `.host-config.json.migrating.${process.ppid}`);
+    NodeFS.writeFileSync(stale, "half");
+    NodeFS.writeFileSync(live, "busy");
+    expect(migrateLegacyMarscodeConfig({ homeDir: home, log: () => {} })).toEqual([
+      "host-config.json",
+    ]);
+    expect(NodeFS.existsSync(stale)).toBe(false);
+    expect(NodeFS.existsSync(live)).toBe(true);
+    expect(NodeFS.readFileSync(NodePath.join(dir, "host-config.json"), "utf8")).toBe(HOST_CONFIG);
   });
 
   it("uses $HOME when no home directory is given", () => {

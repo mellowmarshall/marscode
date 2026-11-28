@@ -3,6 +3,7 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import { cleanupTempHomes, tempHomeEnv } from "@t3tools/guard-protocol/testing/cli-home";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import { runShipQueueCli } from "./cli.ts";
@@ -15,6 +16,7 @@ const cleanups: Array<() => void> = [];
 
 afterEach(() => {
   for (const cleanup of cleanups.splice(0)) cleanup();
+  cleanupTempHomes();
 });
 
 // A stand-in for `gh` on PATH: pull requests as files, squash merges into the bare fixture remote.
@@ -136,8 +138,9 @@ describe("detached worker", () => {
     );
     NodeFS.writeFileSync(NodePath.join(tmp, "body.md"), "Adds z.\n\nCloses #20\n");
     const root = NodePath.join(tmp, "queue");
+    // The CLI and its detached worker run under a temporary HOME, never the real one.
     const env = {
-      ...process.env,
+      ...tempHomeEnv(),
       PATH: `${bin}${NodePath.delimiter}${process.env.PATH ?? ""}`,
       SHIP_QUEUE_ROOT: root,
       // Never reach the live guard broker from a test.

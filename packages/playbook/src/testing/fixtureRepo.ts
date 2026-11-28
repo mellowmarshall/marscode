@@ -4,6 +4,8 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
+import { cleanupTempHomes, tempHomeEnv } from "@t3tools/guard-protocol/testing/cli-home";
+
 import { DEFAULT_EVIDENCE_DIR, EVIDENCE_SCHEMA } from "../evidence.ts";
 
 /** A fixed clock for every test: no test reads the wall clock. */
@@ -11,9 +13,12 @@ export const FIXED_TODAY = "2026-11-27";
 export const FIXED_NOW = "2026-11-27T12:00:00.000Z";
 const FIXTURE_ORIGIN = "https://github.com/acme-fixture/sample-repo.git";
 
-/** An env in which the guard client never finds a broker socket (no owner prompt from a test). */
+/**
+ * An env in which the guard client never finds a broker socket (no owner prompt from a test),
+ * with a temporary HOME and XDG dirs: a spawned playbook never writes to the real home.
+ */
 export const NO_BROKER_ENV: NodeJS.ProcessEnv = {
-  ...process.env,
+  ...tempHomeEnv(process.env),
   CI: "",
   T3_GUARD_GRANT_SOCKET: "",
   SHIP_QUEUE_JOB: "",
@@ -24,6 +29,9 @@ export const NO_BROKER_ENV: NodeJS.ProcessEnv = {
   PLAYBOOK_EVIDENCE_DIR: "",
   PLAYBOOK_EVIDENCE_JOB: "",
 };
+
+// NO_BROKER_ENV's HOME serves the whole test file, so it goes when the process ends.
+process.once("exit", cleanupTempHomes);
 
 const created: string[] = [];
 

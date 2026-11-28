@@ -76,7 +76,7 @@ describe("canonical ci-hosts.json loader and validator", () => {
     expect(
       resolveCiHostsPath({
         homeDir: home,
-        env: { SHIP_QUEUE_CI_HOSTS: envPath },
+        env: { SHIP_QUEUE_CI_HOSTS: envPath, HOST_GUARDS_TEST: "1" },
         overridePath,
       }),
     ).toBe(overridePath);
@@ -84,7 +84,7 @@ describe("canonical ci-hosts.json loader and validator", () => {
     expect(
       resolveCiHostsPath({
         homeDir: home,
-        env: { SHIP_QUEUE_CI_HOSTS: envPath },
+        env: { SHIP_QUEUE_CI_HOSTS: envPath, HOST_GUARDS_TEST: "1" },
       }),
     ).toBe(envPath);
     // An env override does not touch the host-local file.
@@ -110,6 +110,29 @@ describe("canonical ci-hosts.json loader and validator", () => {
     expect(migrateLegacyMarscodeConfig({ homeDir: home, log: () => {} })).toEqual([]);
     expect(resolveCiHostsPath({ homeDir: home, env: {} })).toBeNull();
     expect(NodeFS.existsSync(legacyLib)).toBe(true);
+  });
+
+  it("ignores SHIP_QUEUE_CI_HOSTS and DEVTOOLS_CI_HOSTS from a submitter's environment unless HOST_GUARDS_TEST=1", () => {
+    const dir = mkTempDir("sq-cihosts-forged-");
+    const home = NodePath.join(dir, "home");
+    const real = NodePath.join(home, ".local", "lib", "marscode", "ci-hosts.json");
+    const forged = NodePath.join(dir, "forged-ci-hosts.json");
+    NodeFS.mkdirSync(NodePath.dirname(real), { recursive: true });
+    NodeFS.writeFileSync(real, JSON.stringify({ schema: 1, hosts: [{ name: "real", ssh: null }] }));
+    NodeFS.writeFileSync(
+      forged,
+      JSON.stringify({ schema: 1, hosts: [{ name: "forged", ssh: "evil-host" }] }),
+    );
+    for (const key of ["SHIP_QUEUE_CI_HOSTS", "DEVTOOLS_CI_HOSTS"]) {
+      for (const flag of [undefined, "", "0", "true"]) {
+        const env = { [key]: forged, ...(flag === undefined ? {} : { HOST_GUARDS_TEST: flag }) };
+        expect(resolveCiHostsPath({ homeDir: home, env })).toBe(real);
+        expect(readCiHostEntries({ homeDir: home, env }).map((h) => h.name)).toEqual(["real"]);
+      }
+      expect(
+        resolveCiHostsPath({ homeDir: home, env: { [key]: forged, HOST_GUARDS_TEST: "1" } }),
+      ).toBe(forged);
+    }
   });
 
   it("validates the tracked catalog merged into the hosts-only local template", () => {

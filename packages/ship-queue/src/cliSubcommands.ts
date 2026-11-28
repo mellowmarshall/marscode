@@ -1,7 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off - Headless CLI subcommands for `ship-queue hosts`, `ship-queue deps`, and `ship-queue pins`.
 import * as NodePath from "node:path";
 
-import { loadCiHostsManifest } from "./ciHosts.ts";
+import { ciHostsEnvOverrides, loadCiHostsManifest } from "./ciHosts.ts";
 import { runHostsSyncSubcommand } from "./ciHostSync.ts";
 import { decideShipQueueDeps, listShipQueueDeps } from "./depsEngine.ts";
 import { rollbackShipQueueDepsAttempt } from "./depsRollback.ts";
@@ -41,7 +41,7 @@ export async function runHostsSubcommand(
   hostDeps?: HostExecDeps,
 ): Promise<number> {
   const [action, ...rest] = args;
-  const manifestPath = io.env.SHIP_QUEUE_CI_HOSTS?.trim() || undefined;
+  const manifestPath = ciHostsEnvOverrides(io.env)[0];
   const usage =
     "ship-queue hosts <check [--json] [--drift] [HOST] | drift [--json] [--reconcile] [--force] [--repo REPO] [--source DIR] [--ref REF] | off NAME [--reason TEXT] | on NAME | provision HOST | sync <HOST|--all> [--source DIR] [--ref REF] [--reconcile-tools|--reconcile-marscode]>\n";
 
