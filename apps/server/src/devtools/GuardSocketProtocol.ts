@@ -1,7 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off globalTimers:off globalDate:off - NDJSON wire frame handling and RPC dispatch for GuardGrantBroker.
 import * as NodeCrypto from "node:crypto";
 import type * as NodeNet from "node:net";
-import * as NodeStringDecoder from "node:string_decoder";
 
 import { PLAN_GUARD, parsePlanEntries, planEntryDigest } from "@t3tools/guard-protocol/plan";
 import {
@@ -22,10 +21,14 @@ import {
 import type { GuardGrantStore } from "./GuardGrantStore.ts";
 import type { PeerThreadResolution } from "./GuardPeerIdentity.ts";
 import type { GuardJobBindings } from "./GuardJobBindings.ts";
-import { verifyQueueWorkerJob, type QueueWorkerTrust } from "./GuardQueueWorker.ts";
+import {
+  verifyQueueWorkerJob,
+  verifyQueueWorkerMergedJob,
+  type QueueWorkerTrust,
+} from "./GuardQueueWorker.ts";
+import { attachGuardLineReader, writeAndCloseSocket } from "./GuardSocketFraming.ts";
 import { canonicalCwd } from "./GuardSocketPath.ts";
 
-const MAX_LINE_BYTES = 64 * 1024;
 const MIN_REQUEST_TIMEOUT_MS = 5_000;
 const MAX_REQUEST_TIMEOUT_MS = 600_000;
 
@@ -46,29 +49,11 @@ export interface GuardProtocolContext {
   ) => void;
   readonly queueWorkerTrust: QueueWorkerTrust;
   readonly jobBindings: GuardJobBindings;
-}
-
-export function writeAndCloseSocket(
-  socket: NodeNet.Socket,
-  payload: Record<string, unknown>,
-): void {
-  if (socket.destroyed) return;
-  const forceDestroy = setTimeout(() => {
-    if (!socket.destroyed) socket.destroy();
-  }, 250);
-  forceDestroy.unref();
-  socket.once("close", () => clearTimeout(forceDestroy));
-  if (!socket.writable) {
-    socket.destroy();
-    return;
-  }
-  try {
-    socket.end(`${JSON.stringify(payload)}\n`, () => {
-      if (!socket.destroyed) socket.destroy();
-    });
-  } catch {
-    socket.destroy();
-  }
+  readonly onJobMerged: (input: {
+    readonly repo: string;
+    readonly branch: string;
+    readonly pr?: number | undefined;
+  }) => Promise<number>;
 }
 
 export function attachGuardSocketReader(
@@ -76,46 +61,9 @@ export function attachGuardSocketReader(
   activeSockets: Set<NodeNet.Socket>,
   ctx: GuardProtocolContext,
 ): void {
-  if (ctx.isClosed()) {
-    socket.destroy();
-    return;
-  }
-  activeSockets.add(socket);
-  const decoder = new NodeStringDecoder.StringDecoder("utf8");
-  let buffer = "";
-  let rawBytes = 0;
-  let handled = false;
-  const headerTimeout = setTimeout(() => {
-    if (!handled) {
-      handled = true;
-      writeAndCloseSocket(socket, { ok: false, error: "request timeout" });
-    }
-  }, 5_000);
-
-  socket.on("error", () => clearTimeout(headerTimeout));
-  socket.on("close", () => {
-    clearTimeout(headerTimeout);
-    activeSockets.delete(socket);
-  });
-  socket.on("data", (chunk: Buffer) => {
-    if (handled) return;
-    rawBytes += chunk.byteLength;
-    if (rawBytes > MAX_LINE_BYTES) {
-      handled = true;
-      clearTimeout(headerTimeout);
-      writeAndCloseSocket(socket, { ok: false, error: "request too large" });
-      return;
-    }
-    buffer += decoder.write(chunk);
-    const newlineIdx = buffer.indexOf("\n");
-    if (newlineIdx === -1) return;
-    handled = true;
-    clearTimeout(headerTimeout);
-    const line = buffer.slice(0, newlineIdx).trim();
-    void handleGuardProtocolMessage(socket, line, ctx).catch(() => {
-      writeAndCloseSocket(socket, { ok: false, error: "internal broker error" });
-    });
-  });
+  attachGuardLineReader(socket, activeSockets, ctx.isClosed, (line) =>
+    handleGuardProtocolMessage(socket, line, ctx),
+  );
 }
 
 async function handleGuardProtocolMessage(
@@ -159,11 +107,24 @@ async function handleGuardProtocolMessage(
     });
     return;
   }
-  if (op === "bind_job") {
+  if (op === "bind_job" || op === "job_merged") {
     const peer = await ctx.resolvePeer(socket);
     if (ctx.isClosed() || socket.destroyed) return;
     if (!peer.verified) {
       writeAndCloseSocket(socket, { ok: false, error: peer.error });
+      return;
+    }
+    if (op === "job_merged") {
+      const merged = verifyQueueWorkerMergedJob(ctx.queueWorkerTrust, ctx.jobBindings, {
+        peerPid: peer.peerPid,
+        jobId: typeof msg.job_id === "string" ? msg.job_id : "",
+      });
+      if (!merged.ok) {
+        writeAndCloseSocket(socket, merged);
+        return;
+      }
+      const revoked = await ctx.onJobMerged(merged);
+      writeAndCloseSocket(socket, { ok: true, revoked });
       return;
     }
     const bound = ctx.jobBindings.bind(ctx.queueWorkerTrust, {

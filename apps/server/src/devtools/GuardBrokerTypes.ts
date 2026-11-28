@@ -3,10 +3,12 @@ import type * as NodeNet from "node:net";
 
 import { computeBundleKey } from "@t3tools/guard-protocol/digests";
 import type {
+  ActiveGuardBundleGrant,
   ActiveSecretGrant,
   GuardBundleSpec,
   PendingGuardRequest,
 } from "@t3tools/guard-protocol/protocol";
+import type { SignedBundleGrantPayload } from "@t3tools/guard-protocol/signing";
 
 import type {
   CreateGuardBundleGrantInput,
@@ -20,7 +22,7 @@ import { canonicalCwd } from "./GuardSocketPath.ts";
 import type { TrustedCodexAppServer } from "./TrustedProviderRegistry.ts";
 
 export interface GuardBundlePersistence {
-  readonly createBundleGrant: (input: CreateGuardBundleGrantInput) => Promise<void>;
+  readonly createBundleGrant: (input: CreateGuardBundleGrantInput) => Promise<number>;
   readonly findActiveByBundleKey: (
     bundleKey: string,
     threadId: string,
@@ -111,4 +113,47 @@ export function bundleKeyOf(guard: string, bundle: GuardBundleSpec): string {
     protectedDiffSha256: bundle.protectedDiffSha256,
     bodySha256: bundle.bodySha256,
   });
+}
+
+export function toPublicBundleGrant(row: StoredGuardBundleGrant): ActiveGuardBundleGrant {
+  return {
+    kind: "guard_bundle",
+    grantId: row.grantId,
+    threadId: row.threadId,
+    repo: row.repo,
+    branch: row.branch,
+    prOrIssue: row.prOrIssue,
+    guard: row.guard,
+    gateIds: row.gateIds,
+    protectedPaths: row.protectedPaths,
+    protectedDiffSha256: row.protectedDiffSha256,
+    bodySha256: row.bodySha256,
+    summary: row.summary,
+    reason: row.reason,
+    approvedVia: row.approvedVia,
+    createdAt: row.createdAt,
+    expiresAt: row.expiresAt,
+    useCount: row.useCount,
+    lastUsedAt: row.lastUsedAt,
+  };
+}
+
+export function toSignedBundlePayload(row: StoredGuardBundleGrant): SignedBundleGrantPayload {
+  return {
+    v: 1,
+    grantId: row.grantId,
+    bundleKey: row.bundleKey,
+    threadId: row.threadId,
+    repo: row.repo,
+    branch: row.branch,
+    prOrIssue: row.prOrIssue,
+    guard: row.guard,
+    gateIds: row.gateIds,
+    protectedPaths: row.protectedPaths,
+    protectedDiffSha256: row.protectedDiffSha256,
+    bodySha256: row.bodySha256,
+    approvedAt: row.createdAt,
+    expiresAt: row.expiresAt,
+    approvedVia: row.approvedVia,
+  };
 }

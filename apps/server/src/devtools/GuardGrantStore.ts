@@ -31,6 +31,8 @@ import {
 import {
   bundleKeyOf,
   onceGrantKey,
+  toPublicBundleGrant,
+  toSignedBundlePayload,
   type GuardBundlePersistence,
   type SecretGrantProvider,
   type StoredOnceGrant,
@@ -40,29 +42,6 @@ import { canonicalCwd, resolveConfiguredStateDir } from "./GuardSocketPath.ts";
 
 function memoryBundleKey(bundleKey: string, threadId: string): string {
   return `${bundleKey}\0${threadId}`;
-}
-
-function toPublicBundleGrant(row: StoredGuardBundleGrant): ActiveGuardBundleGrant {
-  return {
-    kind: "guard_bundle",
-    grantId: row.grantId,
-    threadId: row.threadId,
-    repo: row.repo,
-    branch: row.branch,
-    prOrIssue: row.prOrIssue,
-    guard: row.guard,
-    gateIds: row.gateIds,
-    protectedPaths: row.protectedPaths,
-    protectedDiffSha256: row.protectedDiffSha256,
-    bodySha256: row.bodySha256,
-    summary: row.summary,
-    reason: row.reason,
-    approvedVia: row.approvedVia,
-    createdAt: row.createdAt,
-    expiresAt: row.expiresAt,
-    useCount: row.useCount,
-    lastUsedAt: row.lastUsedAt,
-  };
 }
 
 export class GuardGrantStore {
@@ -111,23 +90,7 @@ export class GuardGrantStore {
   private verifyStoredBundle(row: StoredGuardBundleGrant, nowMs = Date.now()): boolean {
     if (!this.signingKeyPair || !row.signature) return false;
     return verifyBundleGrant(
-      {
-        v: 1,
-        grantId: row.grantId,
-        bundleKey: row.bundleKey,
-        threadId: row.threadId,
-        repo: row.repo,
-        branch: row.branch,
-        prOrIssue: row.prOrIssue,
-        guard: row.guard,
-        gateIds: row.gateIds,
-        protectedPaths: row.protectedPaths,
-        protectedDiffSha256: row.protectedDiffSha256,
-        bodySha256: row.bodySha256,
-        approvedAt: row.createdAt,
-        expiresAt: row.expiresAt,
-        approvedVia: row.approvedVia,
-      },
+      toSignedBundlePayload(row),
       row.signature,
       this.signingKeyPair.publicKeyPem,
       nowMs,
@@ -294,7 +257,20 @@ export class GuardGrantStore {
           createdAt: input.nowIso,
           expiresAt,
         })
-        .then(() => {
+        .then((superseded) => {
+          if (superseded > 0) {
+            this.recordEvent({
+              ts: input.nowIso,
+              eventType: "revoked",
+              threadId: input.threadId,
+              guard: input.guard,
+              scope: "bundle",
+              argvSha256: "",
+              command: [],
+              summary: `${repoSlug} ${input.bundle.branch}`,
+              reason: "superseded",
+            });
+          }
           input.onPersisted();
           return true;
         })
@@ -302,6 +278,11 @@ export class GuardGrantStore {
       return { signature, persisted };
     }
 
+    for (const [key, item] of this.memoryBundles) {
+      if (normalizeRepoSlug(item.repo) === repoSlug && item.branch === input.bundle.branch) {
+        this.memoryBundles.delete(key);
+      }
+    }
     this.memoryBundles.set(memoryBundleKey(bKey, input.threadId), {
       kind: "guard_bundle",
       grantId: input.grantId,
@@ -400,17 +381,31 @@ export class GuardGrantStore {
   async invalidateRepoBranch(repo: string, branch: string, reason: string): Promise<number> {
     const repoSlug = normalizeRepoSlug(repo);
     const nowIso = new Date().toISOString();
+    let count = 0;
     if (this.bundlePersistence) {
-      return await this.bundlePersistence
+      count = await this.bundlePersistence
         .revokeByRepoBranch(repoSlug, branch, nowIso, reason)
         .catch(() => 0);
-    }
-    let count = 0;
-    for (const [key, item] of this.memoryBundles) {
-      if (normalizeRepoSlug(item.repo) === repoSlug && item.branch === branch) {
-        this.memoryBundles.delete(key);
-        count += 1;
+    } else {
+      for (const [key, item] of this.memoryBundles) {
+        if (normalizeRepoSlug(item.repo) === repoSlug && item.branch === branch) {
+          this.memoryBundles.delete(key);
+          count += 1;
+        }
       }
+    }
+    if (count > 0) {
+      this.recordEvent({
+        ts: nowIso,
+        eventType: "revoked",
+        threadId: "",
+        guard: "bundle",
+        scope: "bundle",
+        argvSha256: "",
+        command: [],
+        summary: `${repoSlug} ${branch}`,
+        reason,
+      });
     }
     return count;
   }

@@ -91,3 +91,43 @@ export function verifyQueueWorkerJob(
   }
   return { ok: true, threadId: binding.threadId };
 }
+
+export type QueueWorkerMergedVerdict =
+  | {
+      readonly ok: true;
+      readonly repo: string;
+      readonly branch: string;
+      readonly pr?: number | undefined;
+    }
+  | { readonly ok: false; readonly error: string };
+
+/**
+ * Verifies that a trusted ship-queue worker merged `jobId` (on-disk record shows `merge_exit === 0`
+ * or `state === "done"`), releases the job's thread binding, and returns its `(repo, branch, pr)`.
+ */
+export function verifyQueueWorkerMergedJob(
+  trust: QueueWorkerTrust,
+  bindings: GuardJobBindings,
+  input: {
+    readonly peerPid: number | undefined;
+    readonly jobId: string;
+  },
+): QueueWorkerMergedVerdict {
+  if (!input.peerPid || !trust.isTrustedWorker(input.peerPid)) {
+    return { ok: false, error: "caller is not a trusted ship-queue worker" };
+  }
+  if (!isJobId(input.jobId)) return { ok: false, error: "invalid job_id" };
+  const job = readJob(trust.queueRoot, input.jobId);
+  if (!job || (job.merge_exit !== 0 && job.state !== "done")) {
+    return { ok: false, error: "job has not merged" };
+  }
+  bindings.release(input.jobId);
+  const pr =
+    typeof job.pr === "number" && Number.isInteger(job.pr) && job.pr > 0 ? job.pr : undefined;
+  return {
+    ok: true,
+    repo: job.repo,
+    branch: job.branch,
+    ...(pr !== undefined ? { pr } : {}),
+  };
+}

@@ -15,7 +15,6 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
-import * as Stream from "effect/Stream";
 import { HttpRouter, HttpServerRequest } from "effect/http";
 
 import {
@@ -37,6 +36,7 @@ import * as DevtoolsErrors from "./DevtoolsErrors.ts";
 import * as DevtoolsEventMux from "./DevtoolsEventMux.ts";
 import * as DevtoolsFleetConfigCache from "./DevtoolsFleetConfigCache.ts";
 import { handleGuardRoute } from "./DevtoolsGuardRoutes.ts";
+import { startGuardMergeInvalidation } from "./GuardMergeInvalidator.ts";
 import { handlePlaybookRoute } from "./DevtoolsPlaybookRoutes.ts";
 import {
   authenticateJsonRequest,
@@ -419,29 +419,14 @@ export function makeLayer(deps: DevtoolsDeps = {}) {
           signingStateDir,
           notifyThread: yield* makeGuardThreadNotifier(),
         });
-      if (Option.isSome(pullRequestSvc)) {
-        const merges = yield* pullRequestSvc.value.subscribeMerges;
-        yield* Effect.forkScoped(
-          Stream.runForEach(merges, (merged) =>
-            Effect.gen(function* () {
-              yield* Effect.promise(() =>
-                broker.invalidateRepoPr(merged.repository, merged.number, "pr-merged"),
-              ).pipe(Effect.ignore);
-              const summary = yield* pullRequestSvc.value
-                .summary(merged)
-                .pipe(Effect.orElseSucceed(() => null));
-              if (summary?.headBranch) {
-                yield* Effect.promise(() =>
-                  broker.invalidateRepoBranch(merged.repository, summary.headBranch, "pr-merged"),
-                ).pipe(Effect.ignore);
-              }
-            }),
-          ),
-        );
-      }
       const jobRegistry = yield* JobRegistry.JobRegistry;
       const sseLimiter = createSseLimiter();
       const shouldStart = deps.startBroker ?? shouldAutoStartBroker(pathSvc, serverConfig);
+      yield* startGuardMergeInvalidation({
+        broker,
+        pullRequestSvc,
+        reconcileShipQueue: shouldStart,
+      });
       const nativeFleet = yield* makeNativeFleetFromContext({
         override: deps.nativeFleet,
         enableBackground: shouldStart,
