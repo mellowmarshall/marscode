@@ -22,8 +22,12 @@ import type { IssueBackedException } from "./ratchet.ts";
 const PARALLEL = 4;
 const DEADLINE_MS = 60_000;
 
-/** Why REL is not one tracked regular file at HEAD inside ROOT; null when it is one. */
-export function trackedFileScope(root: string, rel: string): string | null {
+/** Why REL is not one tracked regular file at TIP_REF (default HEAD) inside ROOT; null when it is one. */
+export function trackedFileScope(
+  root: string,
+  rel: string,
+  tipRef: string = "HEAD",
+): string | null {
   const spec = `:(literal)${rel}`;
   if (git(root, ["ls-files", "--error-unmatch", "--", spec]).code !== 0) {
     return NodeFS.existsSync(NodePath.join(root, rel)) &&
@@ -31,7 +35,10 @@ export function trackedFileScope(root: string, rel: string): string | null {
       ? "a directory scope"
       : "a file git does not track";
   }
-  const entry = git(root, ["ls-tree", "-z", "HEAD", "--", spec]).stdout.replace(/\0$/, "");
+  const entry = git(root, ["ls-tree", "-z", "--end-of-options", tipRef, "--", spec]).stdout.replace(
+    /\0$/,
+    "",
+  );
   const mode = entry.split(" ")[0];
   if (!entry.endsWith(`\t${rel}`)) return "a file not at HEAD";
   if (mode === "040000") return "a directory scope";
@@ -60,6 +67,7 @@ export async function judgeIssueBacked(
     readonly issueState?: IssueLookup | undefined;
     readonly env?: NodeJS.ProcessEnv | undefined;
     readonly signal?: AbortSignal | undefined;
+    readonly ownRepo?: string | undefined;
   },
 ): Promise<IssueJudgement> {
   if (entries.length === 0) return { accepted: [], problems: [] };
@@ -68,7 +76,7 @@ export async function judgeIssueBacked(
     ((repo, number, signal) => ghIssueState(repo, number, signal, options.env ?? process.env));
   const deadline = AbortSignal.timeout(DEADLINE_MS);
   const signal = options.signal ? AbortSignal.any([deadline, options.signal]) : deadline;
-  const own = originSlug(root);
+  const own = options.ownRepo?.trim() || originSlug(root);
   const inThisRepo = (ref: IssueRef) =>
     own !== null && (ref.repo ?? own).toLowerCase() === own.toLowerCase();
   // One gh request per distinct issue, however many files cite it.

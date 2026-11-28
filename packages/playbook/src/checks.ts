@@ -5,18 +5,28 @@
  */
 import * as NodeFS from "node:fs";
 
-import { bypassReason, exceptionChanges, EXCEPTIONS_SOURCE, type Bypasses } from "./bypass.ts";
+import {
+  bypassReason,
+  exceptionChanges,
+  EXCEPTIONS_SOURCE,
+  installedExceptionsPath,
+  readExceptionsFile,
+  repoBypasses,
+  type Bypasses,
+} from "./bypass.ts";
 import {
   CONTRACT_NAMES,
   contractsOf,
   contractSettings,
+  DECLARATION,
   evidenceDirOf,
   loadDeclaration,
   optedOut,
   parseDeclarationText,
+  type DeclarationData,
 } from "./declaration.ts";
 import { validateSectionEvidence } from "./evidence.ts";
-import { gateBase, readWorktreeFile, showFile, type GateBase } from "./git.ts";
+import { gateBase, git, readWorktreeFile, repoName, showFile, type GateBase } from "./git.ts";
 import { intentGate } from "./intent.ts";
 import { judgeIssueBacked, trackedFileScope } from "./exceptionApproval.ts";
 import type { IssueLookup } from "./exceptionIssues.ts";
@@ -272,4 +282,148 @@ export async function runCheck(options: CheckOptions): Promise<CheckReport> {
   }
 
   return { repo, base: base.sha, results, reported, exitCode: exitCodeFor(results) };
+}
+
+const MAX_COMMITTED_DECLARATION_BYTES = 512 * 1024;
+const HEX_COMMIT_RE = /^[0-9a-f]{40}$/;
+
+type CommittedFileRead =
+  | { readonly kind: "ok"; readonly text: string }
+  | { readonly kind: "missing"; readonly reason: string }
+  | { readonly kind: "error"; readonly reason: string };
+
+function readCommittedRegularFile(
+  root: string,
+  ref: string,
+  rel: string,
+  maxBytes?: number,
+): CommittedFileRead {
+  if (!rel || rel.startsWith("/") || /[\0\r\n]/.test(rel) || rel.split("/").includes("..")) {
+    return { kind: "error", reason: `${rel || "path"} is outside the repo` };
+  }
+  const ls = git(root, ["ls-tree", "-z", "--end-of-options", ref, "--", `:(literal)${rel}`]);
+  if (ls.code !== 0) return { kind: "error", reason: `cannot inspect ${rel} at ${ref}` };
+  const entry = ls.stdout.replace(/\0$/, "");
+  if (!entry) return { kind: "missing", reason: `${rel} is missing at ${ref}` };
+  if (!entry.endsWith(`\t${rel}`)) {
+    return { kind: "error", reason: `${rel} is missing at ${ref}` };
+  }
+  const mode = entry.split(" ")[0];
+  if (mode !== "100644" && mode !== "100755") {
+    return { kind: "error", reason: `${rel} is not a regular file at ${ref}` };
+  }
+  const text = showFile(root, ref, rel);
+  if (text === null) return { kind: "error", reason: `${rel} could not be read at ${ref}` };
+  if (maxBytes !== undefined && Buffer.byteLength(text, "utf8") > maxBytes) {
+    return { kind: "error", reason: `${rel} is larger than 512 KiB` };
+  }
+  return { kind: "ok", text };
+}
+
+function resolveMergeBaseSha(root: string, baseRef: string, tipRef: string): string | null {
+  if (!baseRef || baseRef.startsWith("-") || /[\0\r\n]/.test(baseRef)) return null;
+  if (!tipRef || tipRef.startsWith("-") || /[\0\r\n]/.test(tipRef)) return null;
+  const res = git(root, ["merge-base", "--end-of-options", baseRef, tipRef]);
+  const sha = res.stdout.trim().toLowerCase();
+  return res.code === 0 && HEX_COMMIT_RE.test(sha) ? sha : null;
+}
+
+export interface PlaybookDeclarationApprovalDecision {
+  readonly requiresApproval: boolean;
+  readonly reasons: ReadonlyArray<string>;
+}
+
+/**
+ * Evaluates committed `playbook.json` at `tipSha` (default `HEAD`) against `merge-base(baseRef, tip)`
+ * via the ratchet and §1.3 open-issue check; fails closed on loosenings or invalid files.
+ */
+export async function evaluatePlaybookDeclarationApproval(input: {
+  readonly root: string;
+  readonly baseRef: string;
+  readonly tipSha?: string | undefined;
+  readonly ownRepo?: string | undefined;
+  readonly bypasses?: Bypasses | undefined;
+  readonly env?: NodeJS.ProcessEnv | undefined;
+  readonly issueState?: IssueLookup | undefined;
+  readonly signal?: AbortSignal | undefined;
+}): Promise<PlaybookDeclarationApprovalDecision> {
+  const tipRef = input.tipSha?.trim().toLowerCase() || "HEAD";
+  if (tipRef !== "HEAD" && !HEX_COMMIT_RE.test(tipRef)) {
+    return { requiresApproval: true, reasons: ["invalid tip commit for playbook.json ratchet"] };
+  }
+  const repoShortName = input.ownRepo?.trim()
+    ? (input.ownRepo.trim().split("/").at(-1) ?? repoName(input.root))
+    : repoName(input.root);
+  const bypasses =
+    input.bypasses ??
+    repoBypasses(readExceptionsFile(installedExceptionsPath(input.env)), repoShortName);
+  if (bypassReason(bypasses, "*") || bypassReason(bypasses, "ratchet")) {
+    return { requiresApproval: false, reasons: [] };
+  }
+  const mergeBase = resolveMergeBaseSha(input.root, input.baseRef, tipRef);
+  if (!mergeBase) {
+    return {
+      requiresApproval: true,
+      reasons: ["cannot resolve merge-base for playbook.json ratchet"],
+    };
+  }
+  const headFile = readCommittedRegularFile(
+    input.root,
+    tipRef,
+    DECLARATION,
+    MAX_COMMITTED_DECLARATION_BYTES,
+  );
+  if (headFile.kind !== "ok") {
+    return { requiresApproval: true, reasons: [headFile.reason] };
+  }
+  const headParsed = parseDeclarationText(headFile.text);
+  if (headParsed.data === null || headParsed.errors.length > 0) {
+    return {
+      requiresApproval: true,
+      reasons: headParsed.errors.length > 0 ? headParsed.errors : ["playbook.json is invalid"],
+    };
+  }
+  const baseFile = readCommittedRegularFile(
+    input.root,
+    mergeBase,
+    DECLARATION,
+    MAX_COMMITTED_DECLARATION_BYTES,
+  );
+  if (baseFile.kind === "error") {
+    return { requiresApproval: true, reasons: [baseFile.reason] };
+  }
+  let baseData: DeclarationData;
+  if (baseFile.kind === "missing") {
+    baseData = { contracts: {} };
+  } else {
+    const baseParsed = parseDeclarationText(baseFile.text, { base: true });
+    if (baseParsed.data === null || baseParsed.errors.length > 0) {
+      return {
+        requiresApproval: true,
+        reasons: [`base playbook.json is invalid: ${baseParsed.errors[0] ?? "?"}`],
+      };
+    }
+    baseData = baseParsed.data;
+  }
+  const readAt =
+    (ref: string) =>
+    (rel: string): string | null => {
+      const file = readCommittedRegularFile(input.root, ref, rel);
+      return file.kind === "ok" ? file.text : null;
+    };
+  const ratchet = declarationRatchet(
+    headParsed.data,
+    baseData,
+    readAt(tipRef),
+    readAt(mergeBase),
+    (rel) => trackedFileScope(input.root, rel, tipRef),
+  );
+  const issues = await judgeIssueBacked(input.root, ratchet.issueBacked, {
+    issueState: input.issueState,
+    env: input.env,
+    signal: input.signal,
+    ownRepo: input.ownRepo,
+  });
+  const problems = [...ratchet.problems, ...issues.problems];
+  return { requiresApproval: problems.length > 0, reasons: problems };
 }

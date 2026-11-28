@@ -184,7 +184,9 @@ export interface ShipGuard {
     readonly worktree: string;
     readonly branch: string;
     readonly baseRef: string;
-  }) => WireGuardBundle | undefined;
+    readonly headSha?: string | undefined;
+    readonly repo?: string | undefined;
+  }) => WireGuardBundle | undefined | Promise<WireGuardBundle | undefined>;
   /** Checks the grant for `jobId`'s recorded thread; `consume` is set only for the house pass itself. */
   readonly check: (input: {
     readonly worktree: string;

@@ -223,6 +223,47 @@ function settingProblems(
   return problems;
 }
 
+const DEFAULT_CI_CAPS: Readonly<Record<string, number>> = {
+  granularThresholdMs: 30_000,
+  maxTier1Ms: 60_000,
+  maxTier2Ms: 180_000,
+  maxTier3Ms: 300_000,
+};
+
+function checkAddedCiPrivileges(
+  oldCi: Readonly<Record<string, unknown>>,
+  nextCi: Readonly<Record<string, unknown>>,
+  problems: string[],
+): void {
+  for (const key of ["secrets", "doppler", "services"] as const) {
+    const oldSet = new Set(Array.isArray(oldCi[key]) ? oldCi[key].map(String) : []);
+    const nextList = Array.isArray(nextCi[key]) ? nextCi[key].map(String) : [];
+    const added = [...new Set(nextList.filter((item) => !oldSet.has(item)))].toSorted();
+    if (added.length > 0) {
+      problems.push(`ci.${key} added ${added.join(", ")} (§1.5)`);
+    }
+  }
+}
+
+function checkCiCaps(
+  oldCi: Readonly<Record<string, unknown>>,
+  nextCi: Readonly<Record<string, unknown>>,
+  problems: string[],
+): void {
+  for (const cap of ["granularThresholdMs", "maxTier1Ms", "maxTier2Ms", "maxTier3Ms"] as const) {
+    const b = oldCi[cap];
+    const a = nextCi[cap];
+    const defaultCap = DEFAULT_CI_CAPS[cap]!;
+    if (typeof b === "number") {
+      if (a === undefined || (typeof a === "number" && a > b)) {
+        problems.push(`ci.${cap} loosened: ${b} -> ${show(a)} (§14.2)`);
+      }
+    } else if (typeof a === "number" && a > defaultCap) {
+      problems.push(`ci.${cap} exceeds default ceiling (${defaultCap}): ${a} (§14.2)`);
+    }
+  }
+}
+
 function ciProblems(
   oldCi: Readonly<Record<string, unknown>>,
   nextCi: Readonly<Record<string, unknown>>,
@@ -234,6 +275,7 @@ function ciProblems(
     return problems;
   }
   checkScopedExceptions("ci.exceptions", oldCi.exceptions, nextCi.exceptions, { problems });
+  checkAddedCiPrivileges(oldCi, nextCi, problems);
   if (
     typeof oldCi.parallel === "number" &&
     typeof nextCi.parallel === "number" &&
@@ -241,13 +283,7 @@ function ciProblems(
   ) {
     problems.push(`ci.parallel lowered: ${oldCi.parallel} -> ${nextCi.parallel} (§14.2)`);
   }
-  for (const cap of ["granularThresholdMs", "maxTier1Ms", "maxTier2Ms", "maxTier3Ms"] as const) {
-    const b = oldCi[cap];
-    const a = nextCi[cap];
-    if (typeof b === "number" && (a === undefined || (typeof a === "number" && a > b))) {
-      problems.push(`ci.${cap} loosened: ${b} -> ${show(a)} (§14.2)`);
-    }
-  }
+  checkCiCaps(oldCi, nextCi, problems);
   if (Array.isArray(oldCi.always)) {
     if (!Array.isArray(nextCi.always)) {
       problems.push("ci.always removed (§14.2)");
@@ -334,6 +370,8 @@ export function declarationRatchet(
   }
   if (isRecord(head.ci) && (!isRecord(base.ci) || optedOut(base.ci))) {
     checkScopedExceptions("ci.exceptions", [], head.ci.exceptions, { problems });
+    checkAddedCiPrivileges({}, head.ci, problems);
+    checkCiCaps({}, head.ci, problems);
   }
   if (isRecord(base.ci)) {
     if (!isRecord(head.ci)) {

@@ -275,7 +275,8 @@ function buildRawWorktreeProtectedDiff(
 }
 
 function listPlaybookCandidateProtectedPaths(topLevel: string, mergeBase: string): string[] {
-  const committedRaw = runGit(topLevel, ["diff", "--name-only", `${mergeBase}..HEAD`]) ?? "";
+  const committedRaw =
+    runGit(topLevel, ["diff", "--name-only", "--no-renames", `${mergeBase}..HEAD`]) ?? "";
   const trackedRaw = runGit(topLevel, ["ls-files"]) ?? "";
   // Omit `--exclude-standard` so `.git/info/exclude` and `.gitignore` cannot hide protected files.
   const untrackedFixedRaw =
@@ -325,6 +326,7 @@ export function inspectWorktreeBundle(input: {
   readonly baseRef?: string | undefined;
   readonly prOrIssue?: string | undefined;
   readonly summary?: string | undefined;
+  readonly excludePaths?: ReadonlyArray<string> | undefined;
 }): WireGuardBundle | undefined {
   const guardNorm = input.guard.trim().toLowerCase();
   if (ALWAYS_ONCE_GUARDS.has(guardNorm) || !BUNDLABLE_GUARDS.has(guardNorm)) {
@@ -384,11 +386,14 @@ export function inspectWorktreeBundle(input: {
   const mergeBase = runGit(topLevel, ["merge-base", baseRef, "HEAD"])?.trim().toLowerCase() ?? "";
   if (!/^[0-9a-f]{40}$/.test(mergeBase)) return undefined;
 
+  const excluded = new Set(input.excludePaths ?? []);
   let sortedPaths: ReadonlyArray<string>;
   let diffText: string;
 
   if (guardNorm === "playbook") {
-    const candidates = listPlaybookCandidateProtectedPaths(topLevel, mergeBase);
+    const candidates = listPlaybookCandidateProtectedPaths(topLevel, mergeBase).filter(
+      (p) => !excluded.has(p),
+    );
     const rawDiff = buildRawWorktreeProtectedDiff(topLevel, mergeBase, candidates);
     if (!rawDiff || rawDiff.paths.length === 0 || rawDiff.diffText.length === 0) {
       return undefined;
@@ -396,9 +401,12 @@ export function inspectWorktreeBundle(input: {
     sortedPaths = rawDiff.paths;
     diffText = rawDiff.diffText;
   } else {
-    const committedNamesRaw = runGit(topLevel, ["diff", "--name-only", `${mergeBase}..HEAD`]) ?? "";
+    const committedNamesRaw =
+      runGit(topLevel, ["diff", "--name-only", "--no-renames", `${mergeBase}..HEAD`]) ?? "";
     const committedProtected = normalizeSortedUnique(
-      committedNamesRaw.split(/\r?\n/).filter((p) => classifyProtectedPath(p) !== null),
+      committedNamesRaw
+        .split(/\r?\n/)
+        .filter((p) => !excluded.has(p) && classifyProtectedPath(p) !== null),
     );
     if (committedProtected.length === 0) return undefined;
     const committedDiff = runGit(topLevel, [

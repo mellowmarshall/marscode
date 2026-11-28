@@ -2347,6 +2347,9 @@ importers:
       '@t3tools/hygiene':
         specifier: workspace:*
         version: link:../hygiene
+      '@t3tools/playbook':
+        specifier: workspace:*
+        version: link:../playbook
       '@t3tools/ssh':
         specifier: workspace:*
         version: link:../ssh
