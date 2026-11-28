@@ -73,6 +73,28 @@ function activeLeases(root: string, selfId: string): ReadonlyArray<ActiveRouteLe
   });
 }
 
+/** Only CI secrets and Doppler configs already declared on the base may be sent or minted. */
+function secretAuthorizedDecl(
+  decl: ShipDeclaration,
+  baseDecl: ShipDeclaration | null | undefined,
+  log: (text: string) => void,
+): ShipDeclaration {
+  if (baseDecl === undefined) return decl;
+  const allowedSecrets = new Set(baseDecl?.ciSecrets ?? []);
+  const allowedDoppler = new Set(baseDecl?.ciDoppler ?? []);
+  const ciSecrets = decl.ciSecrets.filter((name) => {
+    if (allowedSecrets.has(name)) return true;
+    log(`refusing branch-added ship_ci_secret ${name} (not declared on base)`);
+    return false;
+  });
+  const ciDoppler = decl.ciDoppler.filter((pair) => {
+    if (allowedDoppler.has(pair)) return true;
+    log(`refusing branch-added ship_ci_doppler ${pair} (not declared on base)`);
+    return false;
+  });
+  return { ...decl, ciSecrets, ciDoppler };
+}
+
 /** Declared CI secrets this worker holds in its own environment; the rest are said, never invented. */
 function declaredSecrets(decl: ShipDeclaration, log: (text: string) => void) {
   const out: Record<string, string> = {};
@@ -178,6 +200,8 @@ export async function runCiSteps(input: {
   readonly deps: ShipQueueDeps;
   readonly job: JobRecord;
   readonly decl: ShipDeclaration;
+  /** The base commit's declaration: secrets and Doppler pairs not declared there are never minted or sent. */
+  readonly baseDecl?: ShipDeclaration | null | undefined;
   readonly ctx: StepJobContext;
   readonly steps: ReadonlyArray<CiStep>;
   readonly remoteAllowed: boolean;
@@ -267,7 +291,8 @@ export async function runCiSteps(input: {
   const steps = input.steps.map((s) =>
     judged && judgedNames.includes(s.name) ? { ...s, stamp: true } : s,
   );
-  const secrets = declaredSecrets(decl, log);
+  const secretDecl = secretAuthorizedDecl(decl, input.baseDecl, log);
+  const secrets = declaredSecrets(secretDecl, log);
   const doppler = { run: deps.run };
   updateJob(deps.root, job.id, {
     ci_wait: undefined,
@@ -305,7 +330,7 @@ export async function runCiSteps(input: {
         deps: doppler,
         root: deps.root,
         jobId: job.id,
-        decl,
+        decl: secretDecl,
         nowMs: Date.now(),
         log,
       }),

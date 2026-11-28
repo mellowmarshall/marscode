@@ -18,7 +18,7 @@ import { markerValue } from "./markers.ts";
 import { runMergeGate } from "./mergeGate.ts";
 import { recordPush } from "./rebaseEngine.ts";
 import { readShipDeclaration, runMergeStep } from "./shipSteps.ts";
-import { prCreatedByJobPath } from "./submitReview.ts";
+import { prCreatedByJobPath, reviewContainsSecret } from "./submitReview.ts";
 import type { JobRecord, ShipQueueDeps } from "./types.ts";
 
 const MAX_REVIEW_COMMENT_CHARS = 60_000;
@@ -28,25 +28,6 @@ export function formatReviewComment(tipSha: string, jobId: string, reviewText: s
   let fence = "```";
   while (body.includes(fence)) fence += "`";
   return `Playbook review of ${tipSha.slice(0, 12)} (ship-queue job ${jobId}):\n\n${fence}text\n${body}\n${fence}\n`;
-}
-
-async function reviewContainsSecret(
-  deps: ShipQueueDeps,
-  cwd: string,
-  text: string,
-): Promise<boolean> {
-  try {
-    const res = await deps.run({
-      command: "gitleaks",
-      args: ["stdin", "--no-banner", "--redact", "--exit-code", "1"],
-      cwd,
-      stdin: text,
-      timeoutMs: 15_000,
-    });
-    return res.exitCode === 1;
-  } catch {
-    return false;
-  }
 }
 
 /** Posts `declaration-challenge.txt` once per reviewed tip onto the PR (advisory, never fatal). */

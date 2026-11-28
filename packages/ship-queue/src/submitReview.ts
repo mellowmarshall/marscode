@@ -259,6 +259,26 @@ export function formatAdversarialReviewComment(
 export const prCreatedByJobPath = (root: string, id: string) =>
   NodePath.join(jobDir(root, id), "work", "pr-created-by-job");
 
+/** Runs gitleaks stdin over review text before posting to a PR; true when a secret is detected. */
+export async function reviewContainsSecret(
+  deps: ShipQueueDeps,
+  cwd: string,
+  text: string,
+): Promise<boolean> {
+  try {
+    const res = await deps.run({
+      command: "gitleaks",
+      args: ["stdin", "--no-banner", "--redact", "--exit-code", "1"],
+      cwd,
+      stdin: text,
+      timeoutMs: 15_000,
+    });
+    return res.exitCode === 1;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Posts the archived review once per job on its PR. A review read from the body is already on a
  * PR this job created (`prCreatedByJobPath`), so it is posted only onto a PR open before the job.
@@ -286,6 +306,14 @@ export async function postAdversarialReview(
   }
   if (!deps.forge.commentOnPullRequest) {
     appendLog(deps.root, job.id, `adversarial-review: no forge comments; kept at ${review}`);
+    return;
+  }
+  if (await reviewContainsSecret(deps, job.worktree, text)) {
+    appendLog(
+      deps.root,
+      job.id,
+      `adversarial-review: withheld from PR #${pr}: secret scanner flagged output; kept at ${review}`,
+    );
     return;
   }
   try {

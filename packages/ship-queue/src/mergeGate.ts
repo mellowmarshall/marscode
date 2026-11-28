@@ -11,6 +11,7 @@ import {
   CI_TIMEOUT_MS,
   declaredInstallSteps,
   prepareStepTree,
+  readShipDeclaration,
   removeStepTree,
 } from "./shipSteps.ts";
 import { shouldWithholdSecretsForStage } from "./stepRunner.ts";
@@ -66,11 +67,13 @@ export async function runMergeGate(
   log(`=== merge gate for PR #${pr} at ${rebase.head.slice(0, 12)}`);
   const timings: StepTiming[] = [...(job.steps ?? [])];
   let gateOutputs: ReadonlyMap<string, string> | undefined;
+  const baseDecl = await readShipDeclaration(deps, job, rebase.onto);
   try {
     const gate = await runCiSteps({
       deps,
       job,
       decl,
+      baseDecl,
       ctx: prepared.ctx,
       // A remote gate gets a fresh worktree: the declared install prepares it first.
       steps: [

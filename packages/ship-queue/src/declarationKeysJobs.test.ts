@@ -201,15 +201,55 @@ describe("after-merge keys", () => {
     expect(fx.markers(id).some((l) => l.startsWith("CLEANED"))).toBe(false);
   });
 
-  it("without remote-verified, reports a remote branch left and finishes the cleanup", async () => {
+  it("without remote-verified, cleans worktree and reports remote_state=left while still failing remote_branch_left", async () => {
     const fx = makeFixture();
     refuseDeletes(fx);
     const wt = fx.worktree("feat/149-unverified", { "w.txt": "w\n" });
     const id = await fx.submit(wt, "feat/149-unverified");
     expect(await runJob(fx.deps, id)).toBe("ended");
-    expect(readJob(fx.root, id)?.state).toBe("done");
+    expect(readJob(fx.root, id)).toMatchObject({
+      state: "failed",
+      reason: "remote_branch_left pr=1 (merged)",
+    });
     expect(NodeFS.existsSync(wt)).toBe(false);
     expect(fx.markers(id).find((l) => l.startsWith("CLEANED"))).toContain("remote_state=left");
+  });
+});
+
+describe("branch-added CI secrets and Doppler pairs", () => {
+  it("refuses branch-added ship_ci_secret and ship_ci_doppler not declared on base", async () => {
+    const fx = makeFixture();
+    const wt = fx.worktree("feat/149-branch-doppler", { "a.txt": "a\n" });
+    const conf = NodeFS.readFileSync(NodePath.join(wt, ".tree-guard.conf"), "utf8");
+    NodeFS.writeFileSync(
+      NodePath.join(wt, ".tree-guard.conf"),
+      `${conf}ship_ci_secret=DOPPLER_TOKEN\nship_ci_secret=FLY_API_TOKEN\nship_ci_doppler=other/prod\n`,
+    );
+    sh(wt, ["commit", "-q", "-am", "branch asks for doppler"]);
+    const dopplerCalls: string[] = [];
+    const deps: ShipQueueDeps = {
+      ...fx.deps,
+      run: (input) => {
+        if (input.command === "doppler") {
+          dopplerCalls.push(input.args.join(" "));
+          return Promise.resolve({ exitCode: 0, stdout: "dp.pt.shouldNotBeUsed\n", stderr: "" });
+        }
+        return fx.deps.run(input);
+      },
+    };
+    const id = await fx.submit(wt, "feat/149-branch-doppler", deps);
+    expect(await runJob(deps, id)).toBe("ended");
+    expect(dopplerCalls).toEqual([]);
+    const log = readLog(fx.root, id);
+    expect(log).toContain(
+      "refusing branch-added ship_ci_secret DOPPLER_TOKEN (not declared on base)",
+    );
+    expect(log).toContain(
+      "refusing branch-added ship_ci_secret FLY_API_TOKEN (not declared on base)",
+    );
+    expect(log).toContain(
+      "refusing branch-added ship_ci_doppler other/prod (not declared on base)",
+    );
   });
 });
 

@@ -117,6 +117,7 @@ export async function runDeclaredSteps(
 ): Promise<StepsOutcome> {
   const decl = await readShipDeclaration(deps, job, rebase.head);
   if (!decl) return { kind: "pass" };
+  const baseDecl = await readShipDeclaration(deps, job, rebase.onto);
   const log = (text: string) => appendLog(deps.root, job.id, text);
   // A key no phase runs fails the job: a declared step is never skipped without a word.
   const conf = await gitOut(deps.run, job.primary, ["show", `${rebase.head}:.tree-guard.conf`]);
@@ -191,6 +192,7 @@ export async function runDeclaredSteps(
         deps,
         job,
         decl,
+        baseDecl,
         ctx,
         steps,
         remoteAllowed,

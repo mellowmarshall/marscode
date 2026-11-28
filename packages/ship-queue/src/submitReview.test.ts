@@ -462,6 +462,35 @@ describe("the review's PR comment", () => {
     expect(fx.comments).toHaveLength(2);
   });
 
+  it("withholds the review PR comment when gitleaks flags a secret", async () => {
+    const fx = makeFixture();
+    const wt = fx.worktree("feat/rv-secret", { "a.txt": "a\n" });
+    const file = NodePath.join(fx.tmp, "review-secret.md");
+    NodeFS.writeFileSync(file, "Found leaked token in output.\n");
+    const res = await submitJob(fx.deps, {
+      worktree: wt,
+      branch: "feat/rv-secret",
+      title: "t",
+      body: "Closes #8\n",
+      identity: {},
+      review: { file },
+    });
+    if (!res.ok) throw new Error(res.reason);
+    const job = readJob(fx.root, res.id)!;
+    const depsWithSecretHit = {
+      ...fx.deps,
+      run: (input: Parameters<typeof fx.deps.run>[0]) =>
+        input.command === "gitleaks"
+          ? Promise.resolve({ exitCode: 1, stdout: "", stderr: "leak detected" })
+          : fx.deps.run(input),
+    };
+    await postAdversarialReview(depsWithSecretHit, job, 9);
+    expect(fx.comments).toEqual([]);
+    expect(NodeFS.readFileSync(NodePath.join(fx.root, "jobs", res.id, "log"), "utf8")).toContain(
+      "withheld from PR #9: secret scanner flagged output",
+    );
+  });
+
   it("truncates past 60,000 characters with a notice", () => {
     const text = "x".repeat(60_010);
     const comment = formatAdversarialReviewComment(text, "1001", "feat/a");
