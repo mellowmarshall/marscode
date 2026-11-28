@@ -3,6 +3,10 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 
+import {
+  marscodeConfigDisplayPath,
+  remoteMarscodeConfigShell,
+} from "@t3tools/guard-protocol/config-home";
 import { isValidSshAlias, readCiHostEntries } from "@t3tools/ship-queue/ciHosts";
 
 import {
@@ -15,11 +19,12 @@ import {
 } from "./DevtoolsConfig.ts";
 
 const DEFAULT_SSH_TIMEOUT_MS = 10_000;
-const REMOTE_CONFIG_REL_PATH = ".local/lib/ship-queue/host-config.json";
-const REMOTE_READ_SH =
-  'p="$HOME/.local/lib/ship-queue/host-config.json"; if [ -f "$p" ]; then cat "$p"; else printf "{}"; fi';
-const REMOTE_WRITE_SH =
-  'set -e; umask 077; d="$HOME/.local/lib/ship-queue"; mkdir -p "$d"; tmp="$d/.host-config.json.tmp.$$"; trap \'rm -f "$tmp"\' EXIT; cat > "$tmp"; mv -f "$tmp" "$d/host-config.json"; trap - EXIT';
+// Remote hosts follow the local rule: ~/.local/lib/marscode/host-config.json, copied once from
+// the retired queue's folder when it is missing.
+const REMOTE_CONFIG_DISPLAY_PATH = marscodeConfigDisplayPath("host-config.json");
+const REMOTE_CONFIG_SH = remoteMarscodeConfigShell("host-config.json");
+const REMOTE_READ_SH = `${REMOTE_CONFIG_SH}; if [ -f "$p" ]; then cat "$p"; else printf "{}"; fi`;
+const REMOTE_WRITE_SH = `set -e; ${REMOTE_CONFIG_SH}; umask 077; mkdir -p "$d"; tmp="$d/.host-config.json.tmp.$$"; trap 'rm -f "$tmp"' EXIT; cat > "$tmp"; mv -f "$tmp" "$p"; trap - EXIT`;
 
 export interface FleetHostDescriptor {
   readonly name: string;
@@ -267,7 +272,7 @@ export async function readFleetHostConfig(
       reachable: false,
       exists: false,
       inSyncWithLocal: false,
-      configPath: `~/${REMOTE_CONFIG_REL_PATH}`,
+      configPath: REMOTE_CONFIG_DISPLAY_PATH,
       config: null,
       error: res.stderr.trim() || `SSH exited with code ${res.exitCode}`,
     };
@@ -280,7 +285,7 @@ export async function readFleetHostConfig(
       reachable: true,
       exists: parsed.exists,
       inSyncWithLocal: configsEqual(config, localConfig),
-      configPath: `~/${REMOTE_CONFIG_REL_PATH}`,
+      configPath: REMOTE_CONFIG_DISPLAY_PATH,
       config,
     };
   } catch (err) {
@@ -289,7 +294,7 @@ export async function readFleetHostConfig(
       reachable: true,
       exists: true,
       inSyncWithLocal: false,
-      configPath: `~/${REMOTE_CONFIG_REL_PATH}`,
+      configPath: REMOTE_CONFIG_DISPLAY_PATH,
       config: null,
       error: `Invalid remote host-config.json: ${err instanceof Error ? err.message : String(err)}`,
     };

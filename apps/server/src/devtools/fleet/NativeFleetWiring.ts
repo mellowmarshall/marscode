@@ -1,6 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off - Effect-layer wiring for NativeFleetService.
 import * as NodeOS from "node:os";
 
+import { migrateLegacyMarscodeConfig } from "@t3tools/guard-protocol/config-home";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
@@ -61,6 +62,12 @@ export const makeNativeFleetFromContext = Effect.fn("NativeFleet.makeFromContext
     if (options.override) {
       yield* Effect.addFinalizer(() => Effect.sync(() => options.override!.close()));
       return options.override;
+    }
+    if (options.enableBackground) {
+      // The live server moves its host config files from the retired queue's folder, once.
+      const migrationLog: string[] = [];
+      yield* Effect.sync(() => migrateLegacyMarscodeConfig({ log: (m) => migrationLog.push(m) }));
+      yield* Effect.forEach(migrationLog, (m) => Effect.logInfo(m), { discard: true });
     }
     const platform = yield* HostProcess.Platform;
     const hostnameOpt = yield* Effect.serviceOption(HostProcess.Hostname);

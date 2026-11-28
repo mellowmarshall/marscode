@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Real AppImage/proc identity, daemon spoof, and Unix-socket broker roundtrip tests using fixed epoch Date.
+// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Real AppImage/proc identity, queue worker spoof, and Unix-socket broker roundtrip tests using fixed epoch Date.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeNet from "node:net";
@@ -20,7 +20,7 @@ import { REFUSALS_FILE } from "./overrideLog.ts";
 import type { ProcFsReader, ProcStatMeta } from "./procFs.ts";
 import { resolveCallerIdentity } from "./procIdentity.ts";
 import {
-  isQueueDaemonInAncestry,
+  isQueueWorkerInAncestry,
   isTrustedShipQueueProcess,
   isTrustedT3ServerProcess,
   resolveT3ServerPid,
@@ -632,7 +632,7 @@ describe("procIdentity and MarsCode AppImage server verification", () => {
     }
   });
 
-  it("rejects spoofed /tmp, agent-cgroup, transient-service, NODE_OPTIONS, or unrecorded ship-queue workers while trusting lock-recorded installed worker", () => {
+  it("rejects the retired bash daemon and spoofed /tmp, agent-cgroup, transient-service, NODE_OPTIONS, or unrecorded ship-queue workers while trusting lock-recorded installed worker", () => {
     const queueRoot = "/home/testuser/Dev-data/.ship-queue";
     const marscodeQueueRoot = "/home/testuser/.local/share/ship-queue";
     const activeReleaseDir = "/home/testuser/.local/lib/marscode-tools/.releases/ship-queue.3sXIpq";
@@ -640,7 +640,9 @@ describe("procIdentity and MarsCode AppImage server verification", () => {
     const spoofedProcFs = makeFakeProcFs({
       selfPid: 900,
       files: {
-        [`${queueRoot}/daemon.pid`]: "700\n",
+        // The retired bash queue's pid file: no longer read.
+        [`${queueRoot}/daemon.pid`]: "720\n",
+        [`${queueRoot}/ship-queue.sh`]: "#!/usr/bin/env bash\n",
         [`${marscodeQueueRoot}/workers/v1.json`]: JSON.stringify({
           pid: 704,
           startTicks: "77777",
@@ -760,6 +762,21 @@ describe("procIdentity and MarsCode AppImage server verification", () => {
           env: { SSH_ASKPASS: "/tmp/evil.sh" },
           cgroup: "0::/user.slice/user-1000.slice/user@1000.service/app.slice/run-r1244.scope\n",
         },
+        // The retired bash queue daemon, exactly as it ran: no longer trusted.
+        720: {
+          ppid: 1,
+          comm: "bash",
+          exe: "/usr/bin/bash",
+          argv: ["bash", `${queueRoot}/ship-queue.sh`, "daemon"],
+        },
+        // An installed MarsCode script with the retired `daemon` subcommand.
+        721: {
+          ppid: 1,
+          comm: "node",
+          exe: "/usr/bin/node",
+          argv: ["node", activeBin, "daemon"],
+          cgroup: "0::/user.slice/user-1000.slice/user@1000.service/app.slice/run-r1245.scope\n",
+        },
         // Attack 3: Extra trailing argument (`work x`)
         708: {
           ppid: 1,
@@ -804,6 +821,12 @@ describe("procIdentity and MarsCode AppImage server verification", () => {
           exe: "/usr/bin/git",
           argv: ["git", "push"],
         },
+        905: {
+          ppid: 720,
+          comm: "git",
+          exe: "/usr/bin/git",
+          argv: ["git", "push"],
+        },
         901: {
           ppid: 704,
           comm: "git",
@@ -831,9 +854,14 @@ describe("procIdentity and MarsCode AppImage server verification", () => {
       },
     });
 
-    // Spoofed `/tmp/ship-queue-x.js daemon` written to daemon.pid is rejected!
+    // Spoofed `/tmp/ship-queue-x.js daemon` is rejected!
     expect(isTrustedShipQueueProcess(700, queueRoot, spoofedProcFs)).toBe(false);
-    expect(isQueueDaemonInAncestry(queueRoot, 900, spoofedProcFs)).toBe(false);
+    expect(isQueueWorkerInAncestry(queueRoot, 900, spoofedProcFs)).toBe(false);
+
+    // The retired bash daemon named in daemon.pid, and the `daemon` subcommand, are not trusted.
+    expect(isTrustedShipQueueProcess(720, queueRoot, spoofedProcFs)).toBe(false);
+    expect(isTrustedShipQueueProcess(721, queueRoot, spoofedProcFs)).toBe(false);
+    expect(isQueueWorkerInAncestry(queueRoot, 905, spoofedProcFs)).toBe(false);
 
     // Agent-cgroup, foreign-UID, non-ship-queue tool, transient .service, NODE_OPTIONS, extra args, and unlinked release dir are rejected!
     expect(isTrustedShipQueueProcess(701, queueRoot, spoofedProcFs)).toBe(false);
@@ -850,13 +878,13 @@ describe("procIdentity and MarsCode AppImage server verification", () => {
     expect(isTrustedShipQueueProcess(709, queueRoot, spoofedProcFs)).toBe(false);
 
     // Transient .service, mismatched startTicks, and unrecorded scope worker NEVER satisfy ancestry trust!
-    expect(isQueueDaemonInAncestry(queueRoot, 902, spoofedProcFs)).toBe(false);
-    expect(isQueueDaemonInAncestry(queueRoot, 903, spoofedProcFs)).toBe(false);
-    expect(isQueueDaemonInAncestry(queueRoot, 904, spoofedProcFs)).toBe(false);
+    expect(isQueueWorkerInAncestry(queueRoot, 902, spoofedProcFs)).toBe(false);
+    expect(isQueueWorkerInAncestry(queueRoot, 903, spoofedProcFs)).toBe(false);
+    expect(isQueueWorkerInAncestry(queueRoot, 904, spoofedProcFs)).toBe(false);
 
     // Legitimate installed MarsCode ship-queue worker with matching lock `{ pid, startTicks }` is accepted!
     expect(isTrustedShipQueueProcess(703, queueRoot, spoofedProcFs)).toBe(true);
     expect(isTrustedShipQueueProcess(704, queueRoot, spoofedProcFs)).toBe(true);
-    expect(isQueueDaemonInAncestry(queueRoot, 901, spoofedProcFs)).toBe(true);
+    expect(isQueueWorkerInAncestry(queueRoot, 901, spoofedProcFs)).toBe(true);
   });
 });

@@ -79,7 +79,7 @@ function makeFleetSnapshot(localTimeout: number, remoteTimeout: number): FleetCo
   const localCfg = makeConfig(localTimeout);
   const remoteCfg = makeConfig(remoteTimeout);
   return {
-    configPath: "/home/test/.local/lib/ship-queue/host-config.json",
+    configPath: "/home/test/.local/lib/marscode/host-config.json",
     localHost: "main-box",
     localConfig: localCfg,
     resolved: {
@@ -126,7 +126,7 @@ function makeFleetSnapshot(localTimeout: number, remoteTimeout: number): FleetCo
         reachable: true,
         exists: true,
         inSyncWithLocal: true,
-        configPath: "/home/test/.local/lib/ship-queue/host-config.json",
+        configPath: "/home/test/.local/lib/marscode/host-config.json",
         config: localCfg,
       },
       {
@@ -134,7 +134,7 @@ function makeFleetSnapshot(localTimeout: number, remoteTimeout: number): FleetCo
         reachable: true,
         exists: true,
         inSyncWithLocal: localTimeout === remoteTimeout,
-        configPath: "~/.local/lib/ship-queue/host-config.json",
+        configPath: "~/.local/lib/marscode/host-config.json",
         config: remoteCfg,
       },
     ],

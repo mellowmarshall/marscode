@@ -44,6 +44,18 @@ export interface ResolveSocketOptions {
 }
 
 /**
+ * Test harness only: a folder that stands in for the canonical broker folder in this process.
+ * Never read from the environment, so no caller's environment can redirect the broker; only
+ * code running in the process (a test, or a test's worker entry) can set it.
+ */
+let canonicalSocketDirForTests: string | null = null;
+
+/** Points this process's canonical broker socket at `dir` (null restores the real one). */
+export function setCanonicalGuardSocketDirForTests(dir: string | null): void {
+  canonicalSocketDirForTests = dir;
+}
+
+/**
  * Resolves the verified owner-only (0600) GuardGrantBroker socket path.
  * Custom socket overrides require `allowTestOverride` + `HOST_GUARDS_TEST=1`.
  */
@@ -58,7 +70,8 @@ export function resolveGuardSocketPath(
     if (!override || !testMode) return null;
     sockPath = override;
   } else {
-    sockPath = NodePath.join(defaultGuardSocketDir(), DEFAULT_SOCKET_NAME);
+    const dir = canonicalSocketDirForTests ?? defaultGuardSocketDir();
+    sockPath = NodePath.join(dir, DEFAULT_SOCKET_NAME);
   }
 
   try {
@@ -72,7 +85,9 @@ export function resolveGuardSocketPath(
     if (!pst.isDirectory() || pst.uid !== uid) return null;
     if (!testMode && (pst.mode & 0o077) !== 0) return null;
     if (NodeFS.realpathSync(sockPath) !== NodePath.resolve(sockPath)) return null;
-    if (!testMode && !verifyLinuxSocketPeer(sockPath, uid, st)) return null;
+    // A test's stand-in broker is not the MarsCode server, so the peer check is the real one's.
+    const harnessBroker = canonicalSocketDirForTests !== null && !(GUARD_SOCKET_ENV in env);
+    if (!testMode && !harnessBroker && !verifyLinuxSocketPeer(sockPath, uid, st)) return null;
     return sockPath;
   } catch {
     return null;

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Verified MarsCode/T3 server PID, AppImage-safe exe checks, thread attribution, and hardened ship-queue daemon ancestry.
+// @effect-diagnostics nodeBuiltinImport:off - Verified MarsCode/T3 server PID, AppImage-safe exe checks, thread attribution, and hardened ship-queue worker ancestry.
 import * as NodePath from "node:path";
 import { AGENT_THREAD_ENV } from "@t3tools/shared/procIdentity";
 
@@ -41,7 +41,7 @@ const TRUSTED_QUEUE_SCRIPT_BASENAMES: ReadonlySet<string> = new Set([
   "ship-queue.mjs",
   "ship-queue",
 ]);
-const TRUSTED_QUEUE_SUBCOMMANDS = new Set(["work", "daemon"]);
+const TRUSTED_QUEUE_SUBCOMMANDS = new Set(["work"]);
 
 function extractAppImageMountRoot(exePath: string): string | null {
   const match = /^(\/tmp\/\.mount_[^/]+)(?:\/|$)/.exec(exePath);
@@ -250,7 +250,6 @@ function buildTrustedQueueRoots(queueRoot: string, procFs: ProcFsReader): Readon
     roots.push(
       NodePath.join(canonHome, ".local", "lib", "marscode"),
       NodePath.join(canonHome, ".local", "lib", "marscode-tools", "ship-queue"),
-      NodePath.join(canonHome, ".local", "lib", "ship-queue"),
       NodePath.join(canonHome, ".local", "bin"),
     );
   }
@@ -300,7 +299,7 @@ function isUnderTrustedRoot(targetPath: string, trustedRoots: ReadonlyArray<stri
 }
 
 /**
- * Verifies a candidate ship-queue daemon or worker PID: same UID, non-agent cgroup/ancestry,
+ * Verifies a candidate ship-queue worker PID: same UID, non-agent cgroup/ancestry,
  * no transient `.service` units, clean environ (no NODE_OPTIONS/LD_PRELOAD/etc.), non-tmp
  * executable, and exact trusted installed script/subcommand shape.
  */
@@ -337,20 +336,7 @@ export function isTrustedShipQueueProcess(
   const exeBase = NodePath.basename(rawExe).toLowerCase();
   const trustedRoots = buildTrustedQueueRoots(queueRoot, procFs);
 
-  // Legacy bash daemon: exact `[bash, <queueRoot>/ship-queue.sh, daemon]` outside /tmp and not transient.
-  if (exeBase === "bash") {
-    if (isAgentCgroup(cg)) return false;
-    const expectedScript = procFs.realpath(NodePath.join(queueRoot, "ship-queue.sh"));
-    const actualScript = procFs.realpath(argv[1] ?? "");
-    return (
-      argv.length === 3 &&
-      argv[2] === "daemon" &&
-      !isUntrustedPath(actualScript) &&
-      actualScript === expectedScript
-    );
-  }
-
-  // MarsCode Node/Bun worker: exact `[<node|bun>, <trustedDir>/<bin.mjs|cli.mjs|ship-queue.mjs>, <work|daemon>]`.
+  // MarsCode Node/Bun worker: exact `[<node|bun>, <trustedDir>/<bin.mjs|cli.mjs|ship-queue.mjs>, work]`.
   if (exeBase === "node" || exeBase === "bun") {
     const scriptArg = argv[1] ?? "";
     const subcmd = argv[2] ?? "";
@@ -379,17 +365,6 @@ export function isTrustedShipQueueProcess(
   }
 
   return false;
-}
-
-function resolveQueueDaemonPid(
-  queueRoot: string,
-  procFs: ProcFsReader = defaultProcFs,
-): number | null {
-  const pidText = procFs.readText(NodePath.join(queueRoot, "daemon.pid"));
-  if (!pidText) return null;
-  const pid = Number.parseInt(pidText.trim(), 10);
-  if (!Number.isInteger(pid) || pid <= 1) return null;
-  return isTrustedShipQueueProcess(pid, queueRoot, procFs) ? pid : null;
 }
 
 interface RecordedWorkerIdentity {
@@ -472,18 +447,18 @@ function isLiveTrustedWorker(
   return isTrustedShipQueueProcess(worker.pid, queueRoot, procFs);
 }
 
-export function isQueueDaemonInAncestry(
+/**
+ * Whether a live, trusted ship-queue worker is an ancestor of `startPid` (default: this
+ * process). The retired bash queue's daemon (`ship-queue.sh daemon`, `daemon.pid`) is not
+ * trusted.
+ */
+export function isQueueWorkerInAncestry(
   queueRoot: string,
   startPid?: number,
   procFs: ProcFsReader = defaultProcFs,
 ): boolean {
   const ancestors = listAncestorsWithComm(startPid, procFs);
   const ancestorPids = new Set(ancestors.map((a) => a.pid));
-
-  const daemonPid = resolveQueueDaemonPid(queueRoot, procFs);
-  if (daemonPid !== null && ancestorPids.has(daemonPid)) {
-    return true;
-  }
 
   // MarsCode's detached systemd-scope `ship-queue work` workers record `{ pid, startTicks }`
   // in `<queueRoot>/worker.json` or `<queueRoot>/workers/<version>.json`.

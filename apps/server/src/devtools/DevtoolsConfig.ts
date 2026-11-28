@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Host-owned DevTools config (~/.local/lib/ship-queue/host-config.json) and usage-aware review model resolution.
+// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Host-owned DevTools config (~/.local/lib/marscode/host-config.json) and usage-aware review model resolution.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -8,6 +8,7 @@ import type {
   ServerProviderUsageLimits,
   UsageLimitSourceSnapshot,
 } from "@t3tools/contracts";
+import { marscodeConfigPath } from "@t3tools/guard-protocol/config-home";
 import { normalizeProviderId } from "@t3tools/playbook/modelClassify";
 
 const VALID_REVIEW_EFFORTS = [
@@ -94,7 +95,7 @@ const SAFE_PROVIDER_RE = /^[A-Za-z0-9._-]{1,64}$/;
 const SAFE_MODEL_RE = /^[A-Za-z0-9.:/_@[\]-]{1,128}$/;
 
 export function defaultHostConfigPath(): string {
-  return NodePath.join(NodeOS.homedir(), ".local", "lib", "ship-queue", "host-config.json");
+  return marscodeConfigPath("host-config.json", { homeDir: NodeOS.homedir() });
 }
 
 function clampInt(raw: unknown, fallback: number, min: number, max: number): number {

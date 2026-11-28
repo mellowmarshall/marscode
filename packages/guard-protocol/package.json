@@ -14,6 +14,10 @@
       "types": "./src/cli.ts",
       "import": "./src/cli.ts"
     },
+    "./config-home": {
+      "types": "./src/configHome.ts",
+      "import": "./src/configHome.ts"
+    },
     "./client": {
       "types": "./src/client.ts",
       "import": "./src/client.ts"
@@ -41,6 +45,10 @@
     "./signing": {
       "types": "./src/signing.ts",
       "import": "./src/signing.ts"
+    },
+    "./testing/cli-home": {
+      "types": "./src/testing/cliHome.ts",
+      "import": "./src/testing/cliHome.ts"
     }
   },
   "scripts": {

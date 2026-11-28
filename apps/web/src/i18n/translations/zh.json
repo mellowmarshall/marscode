@@ -3038,7 +3038,7 @@
     }
   ],
   "ef333468c82f6ca8": "Target host",
-  "98b98fa88d6171bc": "Writes ~/.local/lib/ship-queue/host-config.json locally and via SSH to every reachable host",
+  "96b27b9548682b83": "Writes ~/.local/lib/marscode/host-config.json locally and via SSH to every reachable host",
   "568f5371a94f593e": [
     "Editing ",
     {

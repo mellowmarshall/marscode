@@ -13,7 +13,7 @@ import {
 } from "./ghArgParse.ts";
 import { safeRealpath, type HostGuardsConfig } from "./hostConfig.ts";
 import { defaultProcFs, type ProcFsReader } from "./procFs.ts";
-import { isQueueDaemonInAncestry } from "./t3ServerTrust.ts";
+import { isQueueWorkerInAncestry } from "./t3ServerTrust.ts";
 import { ALLOW_VERDICT, type GuardVerdict } from "./pushGuard.ts";
 import { FALLBACK_BASES, formatMergeRefusal, inspectRepo, isSlugInScope } from "./repoScope.ts";
 
@@ -237,7 +237,7 @@ export function decideGh(
 
   const tokens = extractGhCommandTokens(args);
   const words = tokens.map((t) => t.word);
-  const queued = isQueueDaemonInAncestry(config.queueRoot, undefined, procFs);
+  const queued = isQueueWorkerInAncestry(config.queueRoot, undefined, procFs);
 
   if (words[0] === "pr" && (words[1] === "create" || words[1] === "new")) {
     if (queued) return ALLOW_VERDICT;

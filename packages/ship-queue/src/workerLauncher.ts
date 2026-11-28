@@ -84,6 +84,30 @@ export function withoutAppImageRuntime(
 }
 
 /**
+ * Variables a worker never takes from its submitter: test mode, the overrides only honoured
+ * under it (CI hosts manifests in ciHosts.ts, a suite's exceptions file in playbook bypass.ts),
+ * and a broker socket path. An agent's socket could forge owner approvals; without the variable
+ * the worker's guard client resolves the canonical broker in /run/user/<uid>.
+ */
+const SUBMITTER_ONLY_ENV_KEYS = [
+  "HOST_GUARDS_TEST",
+  "SHIP_QUEUE_CI_HOSTS",
+  "DEVTOOLS_CI_HOSTS",
+  "DEVTOOLS_EXCEPTIONS",
+  "PLAYBOOK_HOST_CONFIG",
+  "T3_GUARD_GRANT_SOCKET",
+] as const;
+
+/** The caller's env without test mode, its overrides, and a broker socket path. */
+export function withoutTestOverrides(
+  env: Readonly<Record<string, string | undefined>>,
+): Record<string, string | undefined> {
+  const out = { ...env };
+  for (const key of SUBMITTER_ONLY_ENV_KEYS) delete out[key];
+  return out;
+}
+
+/**
  * A transient `systemd-run --user --scope` moves the worker out of the caller's cgroup, so a
  * desktop or service manager stopping MarsCode's unit cannot take the worker with it.
  */
@@ -191,7 +215,7 @@ export function launchDetachedWorker(input: LaunchInput): LaunchResult {
 
   const node = input.nodePath ?? process.execPath;
   const env: Record<string, string | undefined> = {
-    ...withoutAppImageRuntime(input.env),
+    ...withoutTestOverrides(withoutAppImageRuntime(input.env)),
     SHIP_QUEUE_ROOT: input.root,
     SHIP_QUEUE_WORKER_VERSION: target.version,
     SHIP_QUEUE_WORKER_ENTRY: target.entryPath,

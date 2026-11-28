@@ -16,6 +16,7 @@ import {
   peekGuardGrant,
   requestGuardGrant,
   resolveGuardSocketPath,
+  setCanonicalGuardSocketDirForTests,
 } from "./client.ts";
 import { ensureGuardSigningKeyPair, signBundleGrant } from "./signing.ts";
 
@@ -339,6 +340,21 @@ describe("inspectWorktreeBundle", () => {
 });
 
 describe("guard-protocol Unix socket client & CLI", () => {
+  it("resolves the canonical broker from the in-process seam only; a caller's socket variable never redirects it", async () => {
+    const broker = await startMockBroker(() => ({ ok: false }));
+    try {
+      setCanonicalGuardSocketDirForTests(NodePath.dirname(broker.sockPath));
+      expect(resolveGuardSocketPath({})).toBe(broker.sockPath);
+      // A caller-set path is refused outright (no test override), never followed.
+      expect(resolveGuardSocketPath({ T3_GUARD_GRANT_SOCKET: "/tmp/agent.sock" })).toBeNull();
+      setCanonicalGuardSocketDirForTests(null);
+      expect(resolveGuardSocketPath({})).not.toBe(broker.sockPath);
+    } finally {
+      setCanonicalGuardSocketDirForTests(null);
+      await broker.close();
+    }
+  });
+
   it("blocks production env spoofing (HOST_GUARDS_TEST, XDG_RUNTIME_DIR, T3CODE_HOME) and validates grant replies", async () => {
     const broker = await startMockBroker((req) => {
       if (req.op === "identify") return { ok: true, thread_id: "thread-abc" };

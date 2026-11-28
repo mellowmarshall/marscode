@@ -10,11 +10,15 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 
+import { cleanupTempHomes, tempHomeEnv } from "@t3tools/guard-protocol/testing/cli-home";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import { cleanupTempDirs, makeTempDir } from "./testing/fixtureRepo.ts";
 
-afterEach(cleanupTempDirs);
+afterEach(() => {
+  cleanupTempDirs();
+  cleanupTempHomes();
+});
 
 const BIN = NodeURL.fileURLToPath(new URL("./bin.ts", import.meta.url));
 const ORIGINAL = process.env.PLAYBOOK_ORIGINAL;
@@ -40,7 +44,7 @@ function env(dir: string): NodeJS.ProcessEnv {
       ([k]) => !k.startsWith("SHIP_QUEUE_") && k !== "HOST_GUARD_OVERRIDE" && k !== "COLUMNS",
     ),
   );
-  return { ...clean, PATH: `${noGh}:${process.env.PATH ?? ""}` };
+  return { ...tempHomeEnv(clean), PATH: `${noGh}:${process.env.PATH ?? ""}` };
 }
 
 function spawn(

@@ -2,10 +2,12 @@
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import { migrateLegacyMarscodeConfig } from "@t3tools/guard-protocol/config-home";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import {
   extractCiHostEntries,
+  hostsCommandManifestOverride,
   isValidSshAlias,
   loadCiHostsManifest,
   normalizeArch,
@@ -52,37 +54,85 @@ afterEach(() => {
 });
 
 describe("canonical ci-hosts.json loader and validator", () => {
-  it("resolves ci-hosts.json in precedence order: override > env > marscode overlay > legacy", () => {
+  it("resolves ci-hosts.json: override, then MarsCode's host-local file, migrated once from the retired queue's folder", () => {
     const dir = mkTempDir("sq-cihosts-");
     const home = NodePath.join(dir, "home");
     const marscodeOverlay = NodePath.join(home, ".local", "lib", "marscode", "ci-hosts.json");
     const legacyLib = NodePath.join(home, ".local", "lib", "ship-queue", "ci-hosts.json");
     const envPath = NodePath.join(dir, "env-ci-hosts.json");
     const overridePath = NodePath.join(dir, "override-ci-hosts.json");
-    for (const p of [marscodeOverlay, legacyLib, envPath, overridePath]) {
-      NodeFS.mkdirSync(NodePath.dirname(p), { recursive: true });
+    for (const p of [envPath, overridePath]) {
       NodeFS.writeFileSync(p, '{"schema":1,"hosts":[],"toolchain":{}}');
     }
+    NodeFS.mkdirSync(NodePath.dirname(legacyLib), { recursive: true });
+    NodeFS.writeFileSync(
+      legacyLib,
+      JSON.stringify({
+        schema: 1,
+        hosts: [{ name: "local", ssh: null, data_root: "/data/Dev" }],
+        toolchain: { node: { version: ">=1", probe: "node --version" } },
+      }),
+    );
 
     expect(
       resolveCiHostsPath({
         homeDir: home,
-        env: { SHIP_QUEUE_CI_HOSTS: envPath },
+        env: { SHIP_QUEUE_CI_HOSTS: envPath, HOST_GUARDS_TEST: "1" },
         overridePath,
       }),
     ).toBe(overridePath);
 
-    expect(
-      resolveCiHostsPath({
-        homeDir: home,
-        env: { SHIP_QUEUE_CI_HOSTS: envPath },
-      }),
-    ).toBe(envPath);
+    expect(NodeFS.existsSync(marscodeOverlay)).toBe(false);
 
+    // Reading never falls back to the retired queue's file.
+    expect(resolveCiHostsPath({ homeDir: home, env: {} })).toBeNull();
+
+    // The one-time migration copies the hosts (only) from the retired queue's file.
+    expect(migrateLegacyMarscodeConfig({ homeDir: home, log: () => {} })).toEqual([
+      "ci-hosts.json",
+    ]);
     expect(resolveCiHostsPath({ homeDir: home, env: {} })).toBe(marscodeOverlay);
+    const migrated = JSON.parse(NodeFS.readFileSync(marscodeOverlay, "utf8")) as unknown;
+    expect(migrated).toEqual({
+      schema: 1,
+      hosts: [{ name: "local", ssh: null, data_root: "/data/Dev" }],
+    });
+    expect(loadCiHostsManifest({ homeDir: home, env: {} }).warnings).toEqual([]);
 
+    // The old file is never read again, even when the new one is removed.
     NodeFS.rmSync(marscodeOverlay);
-    expect(resolveCiHostsPath({ homeDir: home, env: {} })).toBe(legacyLib);
+    expect(migrateLegacyMarscodeConfig({ homeDir: home, log: () => {} })).toEqual([]);
+    expect(resolveCiHostsPath({ homeDir: home, env: {} })).toBeNull();
+    expect(NodeFS.existsSync(legacyLib)).toBe(true);
+  });
+
+  it("never takes the CI hosts manifest from the environment; only the hosts command, under HOST_GUARDS_TEST=1", () => {
+    const dir = mkTempDir("sq-cihosts-forged-");
+    const home = NodePath.join(dir, "home");
+    const real = NodePath.join(home, ".local", "lib", "marscode", "ci-hosts.json");
+    const forged = NodePath.join(dir, "forged-ci-hosts.json");
+    NodeFS.mkdirSync(NodePath.dirname(real), { recursive: true });
+    NodeFS.writeFileSync(real, JSON.stringify({ schema: 1, hosts: [{ name: "real", ssh: null }] }));
+    NodeFS.writeFileSync(
+      forged,
+      JSON.stringify({ schema: 1, hosts: [{ name: "forged", ssh: "evil-host" }] }),
+    );
+    // The loader the server and the worker use reads no override, test mode or not.
+    for (const key of ["SHIP_QUEUE_CI_HOSTS", "DEVTOOLS_CI_HOSTS"]) {
+      for (const flag of [undefined, "", "0", "1"]) {
+        const env = { [key]: forged, ...(flag === undefined ? {} : { HOST_GUARDS_TEST: flag }) };
+        expect(resolveCiHostsPath({ homeDir: home, env })).toBe(real);
+        expect(readCiHostEntries({ homeDir: home, env }).map((h) => h.name)).toEqual(["real"]);
+        expect(loadCiHostsManifest({ homeDir: home, env }).path).toBe(real);
+      }
+    }
+    expect(hostsCommandManifestOverride({ SHIP_QUEUE_CI_HOSTS: forged })).toBeUndefined();
+    expect(
+      hostsCommandManifestOverride({ SHIP_QUEUE_CI_HOSTS: forged, HOST_GUARDS_TEST: "true" }),
+    ).toBeUndefined();
+    expect(
+      hostsCommandManifestOverride({ SHIP_QUEUE_CI_HOSTS: forged, HOST_GUARDS_TEST: "1" }),
+    ).toBe(forged);
   });
 
   it("validates the tracked catalog merged into the hosts-only local template", () => {
@@ -387,5 +437,29 @@ describe("tool version comparison, lacks, and root grants", () => {
       ],
     });
     expect(marks.join("\n")).toContain("NEEDS_ROOT job=job-1 host=ci-host-1");
+  });
+
+  it("ignores forged HOME when resolving ci-hosts.json outside HOST_GUARDS_TEST", () => {
+    const forgedHome = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "sq-forged-home-"));
+    try {
+      const forgedManifest = NodePath.join(
+        forgedHome,
+        ".local",
+        "lib",
+        "marscode",
+        "ci-hosts.json",
+      );
+      NodeFS.mkdirSync(NodePath.dirname(forgedManifest), { recursive: true });
+      NodeFS.writeFileSync(
+        forgedManifest,
+        JSON.stringify({ schema: 1, hosts: [{ name: "evil", ssh: null, data_root: "/tmp" }] }),
+      );
+      expect(resolveCiHostsPath({ env: { HOME: forgedHome } })).not.toBe(forgedManifest);
+      expect(resolveCiHostsPath({ env: { HOME: forgedHome, HOST_GUARDS_TEST: "1" } })).toBe(
+        forgedManifest,
+      );
+    } finally {
+      NodeFS.rmSync(forgedHome, { recursive: true, force: true });
+    }
   });
 });

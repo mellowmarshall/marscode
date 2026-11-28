@@ -3,6 +3,7 @@ import * as NodeFS from "node:fs";
 import { DEFAULT_REMOTE_DATA_ROOT } from "./dataRootPolicy.ts";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import { canonicalConfigHomeDir, marscodeConfigPath } from "@t3tools/guard-protocol/config-home";
 
 import { VERSION_RANGE_RE } from "./ciToolVersion.ts";
 import { applyToolCatalog } from "./ciHostsCatalog.ts";
@@ -118,39 +119,32 @@ export function expandDataRoot(declaredDataRoot: string, homeDir = NodeOS.homedi
 }
 
 /**
- * Resolves `ci-hosts.json` in priority order: overridePath, env override,
- * MarsCode overlay (`~/.local/lib/marscode/ci-hosts.json`), then legacy paths.
+ * `SHIP_QUEUE_CI_HOSTS` for the operator's `ship-queue hosts` command, only under
+ * `HOST_GUARDS_TEST=1`. The loader below reads no environment override at all, so neither the
+ * server nor a worker can be pointed at a manifest an agent wrote; tests pass `overridePath`.
+ */
+export function hostsCommandManifestOverride(
+  env: Readonly<Record<string, string | undefined>>,
+): string | undefined {
+  if (env.HOST_GUARDS_TEST !== "1") return undefined;
+  return env.SHIP_QUEUE_CI_HOSTS?.trim() || undefined;
+}
+
+/**
+ * Resolves `ci-hosts.json`: `overridePath` (a caller's own, never the environment's), then
+ * MarsCode's host-local file (`~/.local/lib/marscode/ci-hosts.json`, migrated once from the
+ * retired queue's folder by the shared config-home loader).
  */
 export function resolveCiHostsPath(options: ResolveCiHostsPathOptions = {}): string | null {
   const env = options.env ?? process.env;
-  const homeDir = options.homeDir ?? env.HOME ?? NodeOS.homedir();
+  const homeDir = options.homeDir ?? canonicalConfigHomeDir(env);
 
   if (options.overridePath?.trim()) {
     const p = options.overridePath.trim();
     return isReadableFile(p) ? p : null;
   }
-
-  const candidates: string[] = [];
-  const sqEnv = env.SHIP_QUEUE_CI_HOSTS?.trim();
-  if (sqEnv) candidates.push(sqEnv);
-  const dtEnv = env.DEVTOOLS_CI_HOSTS?.trim();
-  if (dtEnv) candidates.push(dtEnv);
-
-  candidates.push(NodePath.join(homeDir, ".local", "lib", "marscode", "ci-hosts.json"));
-
-  const libDir =
-    env.SHIP_QUEUE_LIB_DIR?.trim() || NodePath.join(homeDir, ".local", "lib", "ship-queue");
-  candidates.push(NodePath.join(libDir, "ci-hosts.json"));
-
-  const mainCheckout = env.SHIP_QUEUE_MAIN_CHECKOUT?.trim();
-  if (mainCheckout) {
-    candidates.push(NodePath.join(mainCheckout, "ship-queue", "ci-hosts.json"));
-  }
-
-  for (const candidate of candidates) {
-    if (isReadableFile(candidate)) return candidate;
-  }
-  return null;
+  const hostLocal = marscodeConfigPath("ci-hosts.json", { homeDir });
+  return isReadableFile(hostLocal) ? hostLocal : null;
 }
 
 function isReadableFile(filePath: string): boolean {

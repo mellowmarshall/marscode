@@ -22,7 +22,7 @@ import {
 import { decidePortsCheck } from "./portsGuard.ts";
 import { defaultProcFs, type ProcFsReader } from "./procFs.ts";
 import { resolveCallerIdentity } from "./procIdentity.ts";
-import { isQueueDaemonInAncestry } from "./t3ServerTrust.ts";
+import { isQueueWorkerInAncestry } from "./t3ServerTrust.ts";
 import type { GuardVerdict } from "./pushGuard.ts";
 import { decideReleaseGuard } from "./releaseGuard.ts";
 import { formatMergeRefusal, inspectRepo } from "./repoScope.ts";
@@ -130,7 +130,7 @@ export async function enforceDirectGuard(
   if (
     tool === "git" &&
     !fromHook &&
-    isQueueDaemonInAncestry(runtime.config.queueRoot, undefined, procFs)
+    isQueueWorkerInAncestry(runtime.config.queueRoot, undefined, procFs)
   ) {
     return 0;
   }

@@ -3,6 +3,7 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import { cleanupTempHomes, tempHomeEnv } from "@t3tools/guard-protocol/testing/cli-home";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import { runShipQueueCli } from "./cli.ts";
@@ -18,6 +19,7 @@ const SELF = currentProcessIdentity();
 const cleanups: Array<() => void> = [];
 
 afterEach(() => {
+  cleanupTempHomes();
   for (const cleanup of cleanups.splice(0)) cleanup();
 });
 
@@ -471,7 +473,7 @@ describe("ship-queue version subcommand and marscode-sync.ts", () => {
           stderr: (t) => {
             stderr += t;
           },
-          env: { ...process.env, SHIP_QUEUE_ROOT: queueRoot },
+          env: { ...tempHomeEnv(), SHIP_QUEUE_ROOT: queueRoot },
           cwd: tmp,
         },
       });
@@ -526,7 +528,7 @@ describe("ship-queue version subcommand and marscode-sync.ts", () => {
         "--queue-root",
         queueRoot,
       ],
-      { cwd: repoRoot, encoding: "utf8" },
+      { cwd: repoRoot, encoding: "utf8", env: tempHomeEnv() },
     );
     expect(res.status).toBe(0);
     for (const expected of [
