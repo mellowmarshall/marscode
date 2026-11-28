@@ -8,7 +8,13 @@ import type {
   UnifiedActiveGrant,
 } from "@t3tools/guard-protocol/protocol";
 
-import { readExceptionsFile } from "./GuardAuditFiles.ts";
+import type { GuardCombinedAuditResult } from "./GuardAuditFiles.ts";
+import {
+  readExceptionsFile,
+  toggleExceptionInFile,
+  type ExceptionToggleInput,
+  type ExceptionToggleWriteResult,
+} from "./GuardExceptionsFile.ts";
 import type {
   GuardBundlePersistence,
   GuardGrantBrokerOptions,
@@ -353,8 +359,16 @@ export class GuardGrantBroker {
     return this.store.readCombinedAudit(limit);
   }
 
+  readCombinedAuditWithStats(limit = 50, nowMs?: number): Promise<GuardCombinedAuditResult> {
+    return this.store.readCombinedAuditWithStats(limit, nowMs);
+  }
+
   readExceptions(): { readonly path: string | null; readonly entries: unknown } {
     return readExceptionsFile(this.exceptionsPathsOverride);
+  }
+
+  toggleException(input: ExceptionToggleInput): ExceptionToggleWriteResult {
+    return toggleExceptionInFile(input, this.exceptionsPathsOverride);
   }
 
   private finishPending(

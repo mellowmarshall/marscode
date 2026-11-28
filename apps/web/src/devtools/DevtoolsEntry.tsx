@@ -8,7 +8,14 @@ import { useEffect, useState, type ReactNode } from "react";
 import type { EnvironmentId } from "@t3tools/contracts";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import { T, useGT } from "gt-react";
-import { HardDriveIcon, RefreshCwIcon, ServerIcon, SettingsIcon, XIcon } from "lucide-react";
+import {
+  HardDriveIcon,
+  RefreshCwIcon,
+  ServerIcon,
+  SettingsIcon,
+  ShieldIcon,
+  XIcon,
+} from "lucide-react";
 
 import "./fleetDeck.css";
 import { WorkspacePageHeader } from "../components/WorkspacePageHeader";
@@ -39,6 +46,7 @@ import {
   type FleetConsoleSection,
 } from "./devtoolsStore";
 import { refreshSharedDevdeck, useSharedCapabilities, useSharedDevdeck } from "./devtoolsStreams";
+import { FleetGuardAuditTab, useGuardAuditSummary } from "./FleetGuardAuditTab";
 import { FleetMachinesView } from "./FleetMachinesView";
 import { FleetReaperTab } from "./FleetReaperTab";
 import { useFleetHostJobs } from "./useFleetHostJobs";
@@ -76,7 +84,7 @@ export function DevtoolsSidebarItems() {
           }
         />
         <TooltipPopup side="top">
-          <T>Fleet Console (Machines · Reaper)</T>
+          <T>Fleet Console (Machines · Reaper · Guard Audit)</T>
         </TooltipPopup>
       </Tooltip>
     </SidebarMenuItem>
@@ -94,6 +102,8 @@ function FleetConsoleBody({ environmentId }: { readonly environmentId: Environme
   const devdeckState = useSharedDevdeck(environmentId, "active");
   const [feedback, setFeedback] = useState<ConsoleActionFeedback | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  const [auditRefreshNonce, setAuditRefreshNonce] = useState(0);
+  const [auditStats, setAuditStats] = useGuardAuditSummary(environmentId, auditRefreshNonce);
 
   const panels = devdeckState.panels;
   const mergedHosts = mergeFleetHosts({
@@ -123,6 +133,7 @@ function FleetConsoleBody({ environmentId }: { readonly environmentId: Environme
   const handleGlobalRefresh = async () => {
     setRefreshing(true);
     setFeedback({ tone: "busy", text: gt("Refreshing fleet telemetry…") });
+    setAuditRefreshNonce((n) => n + 1);
     await Promise.all([refreshSharedDevdeck(environmentId), refreshHostJobs()]);
     setRefreshing(false);
     setFeedback({ tone: "ok", text: gt("Fleet telemetry refreshed") });
@@ -162,6 +173,8 @@ function FleetConsoleBody({ environmentId }: { readonly environmentId: Environme
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [section, hostIdsKey, selectedId]);
 
+  const auditAttentionCount = auditStats ? auditStats.overrides + auditStats.refusals : 0;
+
   const navItems: ReadonlyArray<{
     readonly id: FleetConsoleSection;
     readonly label: string;
@@ -180,6 +193,13 @@ function FleetConsoleBody({ environmentId }: { readonly environmentId: Environme
       id: "reaper",
       label: gt("Reaper & Sweep"),
       icon: HardDriveIcon,
+    },
+    {
+      id: "audit",
+      label: gt("Guard Audit"),
+      icon: ShieldIcon,
+      badge: auditAttentionCount > 0 ? String(auditAttentionCount) : undefined,
+      badgeTone: auditStats && auditStats.refusals > 0 ? "warn" : undefined,
     },
   ];
 
@@ -311,6 +331,17 @@ function FleetConsoleBody({ environmentId }: { readonly environmentId: Environme
               isSelectedHostLocal={selectedHost ? selectedHost.isLocal : true}
               mergedWorktreesCount={panels?.worktrees?.merged ?? 0}
               onFeedback={setFeedback}
+            />
+          </DevtoolsErrorBoundary>
+        </div>
+      ) : section === "audit" ? (
+        <div className="min-h-0 flex-1 overflow-y-auto">
+          <DevtoolsErrorBoundary panelName="Guard Audit" resetKeys={[environmentId, section]}>
+            <FleetGuardAuditTab
+              environmentId={environmentId}
+              refreshNonce={auditRefreshNonce}
+              onFeedback={setFeedback}
+              onStatsLoaded={setAuditStats}
             />
           </DevtoolsErrorBoundary>
         </div>

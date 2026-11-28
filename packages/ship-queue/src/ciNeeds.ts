@@ -232,9 +232,9 @@ export function isPlaywrightWaived(
       : null;
   if (!repos || typeof repos !== "object" || Array.isArray(repos)) return false;
   const target = repoName.trim().toLowerCase();
-  const repoMap = repos as Record<string, unknown>;
-  for (const key of ["*", target]) {
-    const entry = repoMap[key];
+  for (const [repoKey, entry] of Object.entries(repos as Record<string, unknown>)) {
+    const normRepo = repoKey.trim().toLowerCase();
+    if (normRepo !== "*" && normRepo !== target) continue;
     if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
     const pb = (entry as { readonly playbook?: unknown }).playbook;
     if (!pb || typeof pb !== "object" || Array.isArray(pb)) continue;
@@ -248,8 +248,7 @@ export function isPlaywrightWaived(
           nk === "ci-standards" ||
           nk === "15" ||
           nk === "playwright") &&
-        typeof v === "string" &&
-        v.trim().length > 0
+        (v === true || (typeof v === "string" && v.trim().length > 0))
       ) {
         return true;
       }

@@ -1,8 +1,14 @@
+// @effect-diagnostics nodeBuiltinImport:off - Extracts registered repo basenames for exception toggles.
+import * as NodePath from "node:path";
+
+import { normalizeExceptions, PLAYBOOK_EXCEPTION_SECTIONS } from "@t3tools/playbook/bypass";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import type { HttpServerRequest, HttpServerResponse } from "effect/http";
 
+import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
+import { validateExceptionToggleInput } from "./GuardExceptionsFile.ts";
 import type { GuardGrantBroker } from "./GuardGrantBroker.ts";
-import { normalizeExceptions } from "@t3tools/playbook/bypass";
 
 export interface GuardRouteHelpers {
   readonly jsonResponse: (body: unknown, status?: number) => HttpServerResponse.HttpServerResponse;
@@ -20,10 +26,43 @@ export function isGuardPrivilegedRoute(method: "GET" | "POST", subPath: string):
     subPath === "/guards/pending" ||
     subPath === "/guards/grants" ||
     subPath === "/guards/preapprove" ||
+    (method === "POST" && subPath === "/guards/exceptions") ||
     /^\/guards\/requests\/[A-Za-z0-9_-]+\/resolve$/.test(subPath) ||
     (method === "POST" && /^\/guards\/grants\/[^/?#]+\/revoke$/.test(subPath))
   );
 }
+
+const collectKnownRepos = Effect.fn("DevtoolsGuardRoutes.collectKnownRepos")(function* (
+  entries: unknown,
+) {
+  const byLower = new Map<string, string>();
+  if (entries && typeof entries === "object" && !Array.isArray(entries)) {
+    const repos = (entries as { readonly repos?: unknown }).repos;
+    if (repos && typeof repos === "object" && !Array.isArray(repos)) {
+      for (const key of Object.keys(repos)) {
+        const trimmed = key.trim();
+        if (trimmed) byLower.set(trimmed.toLowerCase(), trimmed);
+      }
+    }
+  }
+  const projectStoreOpt = yield* Effect.serviceOption(ProjectStore.ProjectStoreV2);
+  if (Option.isSome(projectStoreOpt)) {
+    const shells = yield* projectStoreOpt.value.listShells().pipe(Effect.orElseSucceed(() => []));
+    for (const shell of shells) {
+      const base = NodePath.basename(shell.workspaceRoot).trim();
+      if (!base || base === "." || base === "/") continue;
+      const lower = base.toLowerCase();
+      if (!byLower.has(lower)) {
+        byLower.set(lower, base);
+      }
+    }
+  }
+  return Array.from(byLower.values()).toSorted((a, b) => {
+    if (a === "*") return -1;
+    if (b === "*") return 1;
+    return a.localeCompare(b);
+  });
+});
 
 export const handleGuardRoute = Effect.fn("DevtoolsGuardRoutes.handle")(function* (
   method: "GET" | "POST",
@@ -65,17 +104,40 @@ export const handleGuardRoute = Effect.fn("DevtoolsGuardRoutes.handle")(function
 
   if (method === "GET" && subPath === "/guards/audit") {
     const limit = Number(url.searchParams.get("limit") ?? "50");
-    const entries = yield* Effect.promise(() =>
-      broker.readCombinedAudit(Number.isFinite(limit) ? limit : 50),
+    const { entries, stats } = yield* Effect.promise(() =>
+      broker.readCombinedAuditWithStats(Number.isFinite(limit) ? limit : 50),
     );
-    return helpers.jsonResponse({ entries });
+    return helpers.jsonResponse({ entries, stats });
   }
 
   if (method === "GET" && subPath === "/guards/exceptions") {
     const raw = broker.readExceptions();
+    const knownRepos = yield* collectKnownRepos(raw.entries);
     return helpers.jsonResponse({
       ...raw,
       waivers: normalizeExceptions(raw),
+      sections: PLAYBOOK_EXCEPTION_SECTIONS,
+      knownRepos,
+    });
+  }
+
+  if (method === "POST" && subPath === "/guards/exceptions") {
+    const parsed = yield* helpers.readJsonBody;
+    if (!parsed.ok) return helpers.jsonResponse({ error: parsed.error }, parsed.status);
+    const validated = validateExceptionToggleInput(parsed.value);
+    if (!validated.ok) return helpers.jsonResponse({ error: validated.error }, 400);
+    const writeRes = broker.toggleException(validated.value);
+    if (!writeRes.ok) {
+      return helpers.jsonResponse({ error: writeRes.error }, writeRes.status);
+    }
+    const knownRepos = yield* collectKnownRepos(writeRes.entries);
+    return helpers.jsonResponse({
+      ok: true,
+      path: writeRes.path,
+      entries: writeRes.entries,
+      waivers: normalizeExceptions(writeRes.entries),
+      sections: PLAYBOOK_EXCEPTION_SECTIONS,
+      knownRepos,
     });
   }
 

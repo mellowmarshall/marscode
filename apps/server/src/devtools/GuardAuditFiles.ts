@@ -1,12 +1,38 @@
-// @effect-diagnostics nodeBuiltinImport:off - Bounded safe file reads for guard audit logs and exceptions.json.
+// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Bounded safe file reads, merging, and stats aggregation for guard audit logs.
 import * as NodeFS from "node:fs";
-import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
-import { redactArgvCommand } from "@t3tools/guard-protocol/redaction";
+import { redactGuardCommand } from "@t3tools/guard-protocol/command-redact";
+
+import type { GuardGrantEventRecord } from "../persistence/GuardGrants.ts";
 
 const MAX_AUDIT_READ_BYTES = 256 * 1024;
-const MAX_EXCEPTIONS_READ_BYTES = 512 * 1024;
+
+export interface GuardAuditGuardCount {
+  readonly guard: string;
+  readonly count: number;
+}
+
+export interface GuardAuditStats {
+  readonly total: number;
+  readonly approvals: number;
+  readonly denials: number;
+  readonly overrides: number;
+  readonly refusals: number;
+  readonly revocations: number;
+  readonly activeGrants: number;
+  readonly last24h: number;
+  readonly byGuard: ReadonlyArray<GuardAuditGuardCount>;
+}
+
+export interface GuardCombinedAuditResult {
+  readonly entries: ReadonlyArray<Record<string, unknown>>;
+  readonly stats: GuardAuditStats;
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
 
 export function readRegularFileRange(
   filePath: string,
@@ -47,9 +73,14 @@ export function readRegularFileRange(
   }
 }
 
-export function readLegacyAuditTail(
+function readAuditJsonlTail(
   logPath: string,
-  limit = 50,
+  limit: number,
+  tag?: {
+    readonly source: "overrides" | "refusals";
+    readonly defaultEventType: string;
+    readonly forceEventType: boolean;
+  },
 ): ReadonlyArray<Record<string, unknown>> {
   const cappedLimit = Math.max(1, Math.min(200, Math.floor(limit)));
   const result = readRegularFileRange(logPath, MAX_AUDIT_READ_BYTES, "tail");
@@ -67,37 +98,160 @@ export function readLegacyAuditTail(
   return tail.map((line) => {
     try {
       const parsed = JSON.parse(line) as unknown;
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-        const rec = parsed as Record<string, unknown>;
-        if (Array.isArray(rec.command) && rec.command.every((v) => typeof v === "string")) {
-          return { ...rec, command: redactArgvCommand(rec.command) };
+      if (isPlainRecord(parsed)) {
+        const next: Record<string, unknown> = { ...parsed };
+        if (Array.isArray(next.command) && next.command.every((v) => typeof v === "string")) {
+          next.command = redactGuardCommand(next.command);
         }
-        return rec;
+        if (tag) {
+          const ts =
+            typeof next.ts === "string" && next.ts
+              ? next.ts
+              : typeof next.at === "string" && next.at
+                ? next.at
+                : undefined;
+          if (ts) next.ts = ts;
+          next.source = tag.source;
+          const isBrokerMirror =
+            tag.source === "overrides" &&
+            (next.via === "t3-input-request" ||
+              (typeof next.approved_via === "string" && next.approved_via.trim().length > 0));
+          next.eventType = isBrokerMirror
+            ? "broker_override"
+            : !tag.forceEventType && typeof next.eventType === "string" && next.eventType
+              ? next.eventType
+              : tag.defaultEventType;
+          if (
+            tag.source === "refusals" &&
+            (typeof next.summary !== "string" || !next.summary) &&
+            typeof next.refusal === "string" &&
+            next.refusal
+          ) {
+            next.summary = next.refusal;
+          }
+        }
+        return next;
       }
     } catch {
       // Never echo unparsed plain-text audit lines over HTTP.
     }
-    return { unparsed: true };
+    return tag
+      ? { unparsed: true, source: tag.source, eventType: tag.defaultEventType }
+      : { unparsed: true };
   });
 }
 
-export function readExceptionsFile(exceptionsPathsOverride?: ReadonlyArray<string>): {
-  readonly path: string | null;
-  readonly entries: unknown;
+export function readLegacyAuditTail(
+  logPath: string,
+  limit = 50,
+): ReadonlyArray<Record<string, unknown>> {
+  return readAuditJsonlTail(logPath, limit);
+}
+
+function readRefusalsAuditTail(
+  logPath: string,
+  limit = 50,
+): ReadonlyArray<Record<string, unknown>> {
+  return readAuditJsonlTail(logPath, limit, {
+    source: "refusals",
+    defaultEventType: "refusal",
+    forceEventType: true,
+  });
+}
+
+function entryTimestampKey(entry: Readonly<Record<string, unknown>>): {
+  readonly ms: number;
+  readonly raw: string;
 } {
-  const home = NodeOS.homedir();
-  const candidates = exceptionsPathsOverride ?? [
-    NodePath.join(home, ".local", "lib", "exceptions.json"),
-    NodePath.join(home, ".local", "lib", "host-guards", "exceptions.json"),
-  ];
-  for (const candidate of candidates) {
-    const res = readRegularFileRange(candidate, MAX_EXCEPTIONS_READ_BYTES, "head");
-    if (!res || !res.text) continue;
-    try {
-      return { path: candidate, entries: JSON.parse(res.text) as unknown };
-    } catch {
-      return { path: candidate, entries: null };
+  const raw =
+    typeof entry.ts === "string" ? entry.ts : typeof entry.at === "string" ? entry.at : "";
+  const ms = raw ? Date.parse(raw) : Number.NaN;
+  return { ms, raw };
+}
+
+export function mergeAuditSources(
+  overridesPath: string,
+  dbEvents: ReadonlyArray<GuardGrantEventRecord>,
+  sourceLimit: number,
+): ReadonlyArray<Record<string, unknown>> {
+  const legacy = readAuditJsonlTail(overridesPath, sourceLimit, {
+    source: "overrides",
+    defaultEventType: "override",
+    forceEventType: false,
+  });
+  const refusalsPath = NodePath.join(NodePath.dirname(overridesPath), "refusals.jsonl");
+  const refusals = readRefusalsAuditTail(refusalsPath, sourceLimit);
+  const normalizedDb: Array<Record<string, unknown>> = dbEvents.map((ev) => ({
+    ts: ev.ts,
+    eventType: ev.eventType,
+    guard: ev.guard,
+    scope: ev.scope,
+    thread_id: ev.threadId,
+    grant_id: ev.grantId,
+    summary: ev.summary,
+    reason: ev.reason,
+    command: ev.command,
+    source: "t3-broker",
+  }));
+  const merged = [...normalizedDb, ...legacy, ...refusals];
+  merged.sort((a, b) => {
+    const ta = entryTimestampKey(a);
+    const tb = entryTimestampKey(b);
+    const aValid = Number.isFinite(ta.ms);
+    const bValid = Number.isFinite(tb.ms);
+    if (aValid && bValid && ta.ms !== tb.ms) return tb.ms - ta.ms;
+    if (aValid !== bValid) return bValid ? 1 : -1;
+    return ta.raw < tb.raw ? 1 : ta.raw > tb.raw ? -1 : 0;
+  });
+  return merged;
+}
+
+export function computeGuardAuditStats(
+  entries: ReadonlyArray<Record<string, unknown>>,
+  activeGrants: number,
+  nowMs = Date.now(),
+): GuardAuditStats {
+  const cutoffMs = nowMs - 24 * 60 * 60 * 1000;
+  let approvals = 0;
+  let denials = 0;
+  let overrides = 0;
+  let refusals = 0;
+  let revocations = 0;
+  let last24h = 0;
+  const guardCounts = new Map<string, number>();
+
+  for (const entry of entries) {
+    const eventType = typeof entry.eventType === "string" ? entry.eventType : "";
+    const source = typeof entry.source === "string" ? entry.source : "";
+    if (eventType === "approved" || eventType === "grant_approved") approvals += 1;
+    else if (eventType === "denied") denials += 1;
+    else if (eventType === "revoked") revocations += 1;
+    else if (eventType === "refusal" || (!eventType && source === "refusals")) refusals += 1;
+    else if (eventType === "override" || (!eventType && source === "overrides")) overrides += 1;
+
+    const { ms } = entryTimestampKey(entry);
+    if (Number.isFinite(ms) && ms >= cutoffMs) last24h += 1;
+
+    const guard = typeof entry.guard === "string" ? entry.guard.trim() : "";
+    if (guard) {
+      guardCounts.set(guard, (guardCounts.get(guard) ?? 0) + 1);
     }
   }
-  return { path: null, entries: null };
+
+  const byGuard: GuardAuditGuardCount[] = Array.from(guardCounts.entries())
+    .map(([guard, count]) => ({ guard, count }))
+    .toSorted((a, b) => b.count - a.count || a.guard.localeCompare(b.guard))
+    .slice(0, 8);
+
+  return {
+    total: entries.length,
+    approvals,
+    denials,
+    overrides,
+    refusals,
+    revocations,
+    activeGrants,
+    last24h,
+    byGuard,
+  };
 }
