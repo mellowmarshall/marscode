@@ -227,14 +227,14 @@ export async function runJob(deps: ShipQueueDeps, id: string): Promise<JobStep> 
     if (!(await ownerActionGranted(deps, job))) return "blocked";
     appendLog(deps.root, id, `owner approval landed at ${deps.clock.now()}; resuming`);
   } else if (isParkedOnChallenge(job)) {
-    // A challenged job waits on hold up to 30 min without blocking later jobs in the repo;
+    // A challenged job waits on hold up to 60s without blocking later jobs in the repo;
     // once resumed it advances, and once expired it fails and leaves the queue.
     if (!takeChallengeOverride(deps, job)) {
       if (!challengeUnanswered(deps, job)) return "blocked";
       appendLog(
         deps.root,
         id,
-        "no resume within 30 min of the challenge; fix the findings and resubmit",
+        "no resume within 60s of the challenge; fix the findings and resubmit",
       );
       return stop("challenged");
     }

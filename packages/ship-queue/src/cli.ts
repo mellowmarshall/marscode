@@ -36,7 +36,7 @@ import { hasLiveWorkerForJob, launchDetachedWorker } from "./workerLauncher.ts";
 import { readCurrentWorkerVersion, resolveCurrentWorkerVersion } from "./workerVersion.ts";
 
 const QUIET_MS = 300_000;
-const WATCHER_WAIT_MS = 300_000;
+export const WATCHER_WAIT_MS = 60_000;
 const WATCH_POLL_MS = 2_000;
 const WORK_TICK_MS = 2_000;
 // A launched worker takes a moment to claim its lock; a watch does not launch another meanwhile.
@@ -126,7 +126,7 @@ function watcherBlock(id: string): string {
     "It exits 2 on QUIET job= (the job keeps running; look, then re-arm or cancel), 3 on",
     "ACTION_REQUIRED job= (the owner approves the protected diff; the job then resumes on its own;",
     "if MarsCode restarts first, it cannot resume: cancel it and resubmit), and 4 on CHALLENGED job=",
-    `(the playbook review placed it on a 30 min hold without blocking the queue: cancel with ship-queue cancel ${id}, fix, and resubmit, or resume and watch until completion with ship-queue resume ${id} --reason "<why>").`,
+    `(the playbook review placed it on a 60s hold without blocking the queue: cancel with ship-queue cancel ${id}, fix, and resubmit, or resume and watch until completion with ship-queue resume ${id} --reason "<why>").`,
     "Outcome lines: REBASED, STEP name=, PUSH_EXIT=, PR=, MERGE_EXIT=, CLEANED, then DONE or FAILED reason=.",
   ].join("\n");
 }

@@ -8,7 +8,7 @@ import {
   overrideRequestPath,
   requestChallengeOverride,
 } from "./challengeGate.ts";
-import { runShipQueueCli } from "./cli.ts";
+import { defaultDeps, runShipQueueCli, WATCHER_WAIT_MS } from "./cli.ts";
 import { jobReviewPath, mark, readJob, readLog } from "./jobStore.ts";
 import { nodeProcessRunner } from "./nodeProcess.ts";
 import { ciOutputPath } from "./ciSteps.ts";
@@ -146,9 +146,7 @@ describe("challenge gate", () => {
     const watchText = watched.join("\n");
     expect(watchText).toContain("PLAYBOOK REVIEW: CHALLENGED");
     expect(watchText).not.toContain("AGENT: quote this review");
-    expect(watchText).toContain(
-      "This job has been placed on hold pending your review (30 min TTL).",
-    );
+    expect(watchText).toContain("This job has been placed on hold pending your review (60s TTL).");
     expect(watchText).toContain("what would a high level SWE do here?");
     expect(watchText).toContain(`ship-queue cancel ${id}`);
     expect(watchText).toContain(`ship-queue resume ${id} --reason "<brief rationale>"`);
@@ -561,7 +559,13 @@ describe("declared merge and routing waits", () => {
 });
 
 describe("unanswered challenge", () => {
-  it("honors a resume made inside 30 min even when the worker reads it later", async () => {
+  it("uses a 60s timeout for both unwatched jobs and unanswered challenges", () => {
+    expect(WATCHER_WAIT_MS).toBe(60_000);
+    expect(CHALLENGE_WAIT_MS).toBe(60_000);
+    expect(defaultDeps("/tmp/ship-queue-test-root").watcherWaitMs).toBe(60_000);
+  });
+
+  it("honors a resume made inside 60s even when the worker reads it later", async () => {
     const fx = makeFixture();
     fx.setVerdict("CHALLENGED");
     let nowMs = Date.UTC(2026, 0, 1);
@@ -569,10 +573,10 @@ describe("unanswered challenge", () => {
     const wt = fx.worktree("feat/98-timely", { "t.txt": "t\n" });
     const id = await fx.submit(wt, "feat/98-timely", deps);
     expect(await runJob(deps, id)).toBe("blocked");
-    nowMs += CHALLENGE_WAIT_MS - 60_000;
+    nowMs += CHALLENGE_WAIT_MS - 5_000;
     expect(requestChallengeOverride(fx.root, id, "made in time", deps.clock).ok).toBe(true);
-    // The worker's next tick lands after the 30 min window: the timely request still counts.
-    nowMs += 120_000;
+    // The worker's next tick lands after the 60s window: the timely request still counts.
+    nowMs += 15_000;
     expect(await runJob(deps, id)).toBe("ended");
     expect(readJob(fx.root, id)).toMatchObject({ state: "done" });
     expect(fx.merged).toEqual([1]);
@@ -581,7 +585,7 @@ describe("unanswered challenge", () => {
     ).toContain(`"job":"${id}"`);
   });
 
-  it("refuses a resume made after 30 min, even before the worker fails the job", async () => {
+  it("refuses a resume made after 60s, even before the worker fails the job", async () => {
     const fx = makeFixture();
     fx.setVerdict("CHALLENGED");
     let nowMs = Date.UTC(2026, 0, 1);
@@ -590,7 +594,7 @@ describe("unanswered challenge", () => {
     const id = await fx.submit(wt, "feat/98-late", deps);
     expect(await runJob(deps, id)).toBe("blocked");
     nowMs += CHALLENGE_WAIT_MS + 1_000;
-    // The job still waits (no worker tick yet), but the 30 min hold is over.
+    // The job still waits (no worker tick yet), but the 60s hold is over.
     expect(readJob(fx.root, id)).toMatchObject({ state: "waiting", waiting_for: "challenge" });
     const out: string[] = [];
     expect(
@@ -599,7 +603,7 @@ describe("unanswered challenge", () => {
         io: { stdout: (t) => out.push(t), stderr: (t) => out.push(t), env: {}, cwd: fx.tmp },
       }),
     ).toBe(1);
-    expect(out.join("")).toContain("30 min review hold is over");
+    expect(out.join("")).toContain("60s review hold is over");
     // A request file written behind the CLI's back is not honored either.
     NodeFS.writeFileSync(
       overrideRequestPath(fx.root, id),
@@ -610,7 +614,7 @@ describe("unanswered challenge", () => {
     expect(fx.merged).toEqual([]);
   });
 
-  it("does not block later jobs in the same repo while a challenged job is on hold, then expires it after 30 min", async () => {
+  it("does not block later jobs in the same repo while a challenged job is on hold, then expires it after 60s", async () => {
     const fx = makeFixture();
     fx.setVerdict("CHALLENGED");
     let nowMs = Date.UTC(2026, 0, 1);
@@ -625,19 +629,19 @@ describe("unanswered challenge", () => {
     expect(readJob(fx.root, id)).toMatchObject({ state: "waiting", waiting_for: "challenge" });
     fx.setVerdict("PASS");
 
-    // Job 2 runs and merges while job 1 remains parked on hold well inside the 30 min TTL.
+    // Job 2 runs and merges while job 1 remains parked on hold well inside the 60s TTL.
     await runDueWork(deps);
     expect(readJob(fx.root, next)).toMatchObject({ state: "done" });
     expect(readJob(fx.root, id)).toMatchObject({ state: "waiting", waiting_for: "challenge" });
     expect(hasOpenJobsForWorker(fx.root)).toBe(true);
 
-    // At 29 min, job 1 is still on hold.
-    nowMs += 29 * 60_000;
+    // At 55s, job 1 is still on hold.
+    nowMs += 55_000;
     await runDueWork(deps);
     expect(readJob(fx.root, id)).toMatchObject({ state: "waiting", waiting_for: "challenge" });
 
-    // Past 30 min TTL: the worker expires the abandoned hold under the repo lock.
-    nowMs += 2 * 60_000;
+    // Past 60s TTL: the worker expires the abandoned hold under the repo lock.
+    nowMs += 10_000;
     await runDueWork(deps);
     expect(readJob(fx.root, id)).toMatchObject({ state: "failed" });
     expect(fx.markers(id).at(-1)).toBe("FAILED reason=challenged");
