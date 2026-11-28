@@ -1,0 +1,337 @@
+import { EnvironmentId } from "@t3tools/contracts";
+import { describe, expect, it, vi } from "vite-plus/test";
+import { page, userEvent } from "vite-plus/test/browser";
+
+const fetchSpy = vi.fn();
+
+vi.mock("./devtoolsClient", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./devtoolsClient")>();
+  return {
+    ...actual,
+    fetchDevtoolsJson: (...args: unknown[]) => fetchSpy(...args),
+  };
+});
+
+vi.mock("../state/environments", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../state/environments")>();
+  return {
+    ...actual,
+    usePrimaryEnvironmentId: () => EnvironmentId.make("env-local"),
+  };
+});
+
+import "~/index.css";
+import { render } from "../../test/render";
+import { closeFleetConsole, setActiveGrantsForEnv } from "./devtoolsStore";
+import { FleetGuardAuditTab } from "./FleetGuardAuditTab";
+import { FALLBACK_PLAYBOOK_SECTIONS } from "./guardAuditTypes";
+import { SecuritySettingsPanel } from "./SecuritySettingsPanel";
+
+const ENV = EnvironmentId.make("env-local");
+
+function resetTestState(): void {
+  fetchSpy.mockReset();
+  closeFleetConsole();
+  setActiveGrantsForEnv(ENV, []);
+}
+
+describe("FleetGuardAuditTab and SecuritySettingsPanel", () => {
+  it("renders stats badges and filters broker, override, and refusal entries in FleetGuardAuditTab", async () => {
+    resetTestState();
+    fetchSpy.mockImplementation((_env: string, subPath: string) => {
+      if (subPath === "/guards/audit") {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          data: {
+            entries: [
+              {
+                ts: "2026-11-28T10:15:00.000Z",
+                eventType: "refusal",
+                source: "refusals",
+                guard: "argv",
+                summary: "blocked secret curl",
+                command: ["curl", "[REDACTED]"],
+                thread_id: "thread-refusal-1",
+              },
+              {
+                ts: "2026-11-28T10:10:00.000Z",
+                eventType: "override",
+                source: "overrides",
+                guard: "git-guard",
+                reason: "owner force push override",
+                command: ["git", "push", "--force"],
+                thread_id: "thread-override-1",
+              },
+              {
+                ts: "2026-11-28T10:05:00.000Z",
+                eventType: "approved",
+                source: "t3-broker",
+                guard: "protected-paths",
+                summary: "Approved workflow change",
+                thread_id: "thread-approve-1",
+              },
+            ],
+            stats: {
+              total: 3,
+              approvals: 1,
+              denials: 0,
+              overrides: 1,
+              refusals: 1,
+              revocations: 0,
+              activeGrants: 2,
+              last24h: 3,
+              byGuard: [
+                { guard: "argv", count: 1 },
+                { guard: "git-guard", count: 1 },
+              ],
+            },
+          },
+        });
+      }
+      return Promise.resolve({ ok: false, status: 404, data: null, error: "Not found" });
+    });
+
+    await using _screen = await render(<FleetGuardAuditTab environmentId={ENV} />);
+
+    // Stats badges render accurately
+    await expect.element(page.getByText("blocked secret curl")).toBeVisible();
+    await expect.element(page.getByText("owner force push override")).toBeVisible();
+    await expect.element(page.getByText("Approved workflow change")).toBeVisible();
+    await expect.element(page.getByText("3 in 24h")).toBeVisible();
+    await expect.element(page.getByRole("button", { name: /Refusals\s*1/ })).toBeVisible();
+    await expect.element(page.getByRole("button", { name: /Overrides\s*1/ })).toBeVisible();
+    await expect.element(page.getByRole("button", { name: /Approvals\s*1/ })).toBeVisible();
+
+    // Filter to Refusals only
+    await userEvent.click(
+      page.getByRole("group", { name: "Filter audit events by type" }).getByRole("button", {
+        name: "Refusals",
+      }),
+    );
+    await expect.element(page.getByText("blocked secret curl")).toBeVisible();
+    await expect.element(page.getByText("owner force push override")).not.toBeInTheDocument();
+
+    // Reset to All and search by guard/reason
+    await userEvent.click(
+      page.getByRole("group", { name: "Filter audit events by type" }).getByRole("button", {
+        name: "All",
+      }),
+    );
+    const searchInput = page.getByLabelText("Search guard audit events");
+    await userEvent.fill(searchInput, "git-guard");
+    await expect.element(page.getByText("owner force push override")).toBeVisible();
+    await expect.element(page.getByText("blocked secret curl")).not.toBeInTheDocument();
+  });
+
+  it("omits audit log from SecuritySettingsPanel and toggles repo/section exceptions via POST /guards/exceptions", async () => {
+    resetTestState();
+    const postCalls: Array<Record<string, unknown>> = [];
+    let currentRepos: Record<string, { guards?: string; playbook?: Record<string, string> }> = {
+      marscode: {
+        playbook: {
+          size: "waived",
+          "9/Repo evidence": "waived",
+        },
+      },
+    };
+
+    fetchSpy.mockImplementation(
+      (_env: string, subPath: string, options?: { method?: string; body?: unknown }) => {
+        if (subPath === "/guards/grants") {
+          return Promise.resolve({ ok: true, status: 200, data: { grants: [] } });
+        }
+        if (subPath === "/guards/exceptions" && (!options?.method || options.method === "GET")) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            data: {
+              path: "/home/dev/.local/lib/exceptions.json",
+              entries: { repos: currentRepos },
+              waivers: [],
+              sections: FALLBACK_PLAYBOOK_SECTIONS,
+              knownRepos: ["marscode", "other-repo"],
+            },
+          });
+        }
+        if (subPath === "/guards/exceptions" && options?.method === "POST") {
+          const body = (options.body ?? {}) as {
+            repo: string;
+            scope: "guards" | "playbook";
+            key: string;
+            enabled: boolean;
+          };
+          postCalls.push(body);
+          const next = structuredClone(currentRepos);
+          const entry = (next[body.repo] ??= {});
+          if (body.scope === "guards") {
+            if (body.enabled) entry.guards = "exempt";
+            else delete entry.guards;
+          } else {
+            const pb = (entry.playbook ??= {});
+            if (body.enabled) pb[body.key] = "waived";
+            else delete pb[body.key];
+            if (Object.keys(pb).length === 0) delete entry.playbook;
+          }
+          if (!entry.guards && !entry.playbook) delete next[body.repo];
+          currentRepos = next;
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            data: {
+              ok: true,
+              path: "/home/dev/.local/lib/exceptions.json",
+              entries: { repos: currentRepos },
+              waivers: [],
+              sections: FALLBACK_PLAYBOOK_SECTIONS,
+              knownRepos: ["marscode", "other-repo"],
+            },
+          });
+        }
+        return Promise.resolve({ ok: false, status: 404, data: null, error: "Not found" });
+      },
+    );
+
+    await using _screen = await render(<SecuritySettingsPanel />);
+
+    // Audit log section is removed and /guards/audit is never fetched
+    await expect.element(page.getByText("Policy exceptions")).toBeVisible();
+    await expect.element(page.getByText("Approval & override audit log")).not.toBeInTheDocument();
+    expect(fetchSpy.mock.calls.some((call) => String(call[1]).startsWith("/guards/audit"))).toBe(
+      false,
+    );
+
+    // Existing repo marscode is expanded and shows switches for guards, sections, and rule-level waiver
+    const guardsSwitch = page.getByRole("switch", { name: "Exempt marscode from host guards" });
+    await expect.element(guardsSwitch).toBeVisible();
+    await expect.element(guardsSwitch).toHaveAttribute("aria-checked", "false");
+
+    const sizeSwitch = page.getByRole("switch", { name: "Waive size for marscode" });
+    await expect.element(sizeSwitch).toHaveAttribute("aria-checked", "true");
+
+    const ruleSwitch = page.getByRole("switch", { name: "Waive 9/Repo evidence for marscode" });
+    await expect.element(ruleSwitch).toHaveAttribute("aria-checked", "true");
+
+    // Toggle guards on
+    await userEvent.click(guardsSwitch);
+    await expect.element(guardsSwitch).toHaveAttribute("aria-checked", "true");
+    expect(postCalls[0]).toEqual({
+      repo: "marscode",
+      scope: "guards",
+      key: "guards",
+      enabled: true,
+    });
+
+    // Toggle rule-level waiver off
+    await userEvent.click(ruleSwitch);
+    await expect.element(ruleSwitch).not.toBeInTheDocument();
+    expect(postCalls[1]).toEqual({
+      repo: "marscode",
+      scope: "playbook",
+      key: "9/Repo evidence",
+      enabled: false,
+    });
+
+    // Add a new repo and toggle a section on it
+    const addInput = page.getByLabelText("Add repository for policy exceptions");
+    await userEvent.fill(addInput, "new-service");
+    await userEvent.click(page.getByRole("button", { name: "Add repo" }));
+    const newRepoCiSwitch = page.getByRole("switch", { name: "Waive ci for new-service" });
+    await expect.element(newRepoCiSwitch).toBeVisible();
+    await userEvent.click(newRepoCiSwitch);
+    expect(postCalls[2]).toEqual({
+      repo: "new-service",
+      scope: "playbook",
+      key: "ci",
+      enabled: true,
+    });
+  });
+
+  it("reflects numeric/alias/wildcard waivers, requires confirm for wildcard guards, and survives POST rejection", async () => {
+    resetTestState();
+    const postCalls: Array<Record<string, unknown>> = [];
+    let rejectNextPost = false;
+
+    fetchSpy.mockImplementation(
+      (_env: string, subPath: string, options?: { method?: string; body?: unknown }) => {
+        if (subPath === "/guards/grants") {
+          return Promise.resolve({ ok: true, status: 200, data: { grants: [] } });
+        }
+        if (subPath === "/guards/exceptions" && (!options?.method || options.method === "GET")) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            data: {
+              path: "/home/dev/.local/lib/exceptions.json",
+              entries: {
+                repos: {
+                  "*": { playbook: { "*": "waived" } },
+                  "legacy-num": { playbook: { "3": "legacy numeric", "ci-standards": "alias" } },
+                },
+              },
+              waivers: [],
+              sections: FALLBACK_PLAYBOOK_SECTIONS,
+              knownRepos: ["*", "legacy-num"],
+            },
+          });
+        }
+        if (subPath === "/guards/exceptions" && options?.method === "POST") {
+          if (rejectNextPost) {
+            rejectNextPost = false;
+            return Promise.reject(new Error("network down"));
+          }
+          postCalls.push((options.body ?? {}) as Record<string, unknown>);
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            data: {
+              ok: true,
+              path: "/home/dev/.local/lib/exceptions.json",
+              entries: {
+                repos: {
+                  "*": { guards: "exempt", playbook: { "*": "waived" } },
+                  "legacy-num": { playbook: { "3": "legacy numeric", "ci-standards": "alias" } },
+                },
+              },
+              waivers: [],
+              sections: FALLBACK_PLAYBOOK_SECTIONS,
+              knownRepos: ["*", "legacy-num"],
+            },
+          });
+        }
+        return Promise.resolve({ ok: false, status: 404, data: null, error: "Not found" });
+      },
+    );
+
+    await using _screen = await render(<SecuritySettingsPanel />);
+
+    // Numeric "3" and alias "ci-standards" light up the canonical size & ci switches.
+    const legacySize = page.getByRole("switch", { name: "Waive size for legacy-num" });
+    const legacyCi = page.getByRole("switch", { name: "Waive ci for legacy-num" });
+    await expect.element(legacySize).toHaveAttribute("aria-checked", "true");
+    await expect.element(legacyCi).toHaveAttribute("aria-checked", "true");
+
+    // Wildcard playbook "*" shows the banner switch and disables individual section switches.
+    await expect
+      .element(page.getByRole("switch", { name: "Waive all playbook sections for *" }))
+      .toHaveAttribute("aria-checked", "true");
+    await expect.element(page.getByRole("switch", { name: "Waive size for *" })).toBeDisabled();
+
+    // Toggling wildcard guards ON asks for confirmation instead of posting immediately.
+    await userEvent.click(page.getByRole("switch", { name: "Exempt * from host guards" }));
+    expect(postCalls).toHaveLength(0);
+    await expect.element(page.getByRole("button", { name: "Confirm exempt all" })).toBeVisible();
+    await userEvent.click(page.getByRole("button", { name: "Confirm exempt all" }));
+    expect(postCalls[0]).toEqual({
+      repo: "*",
+      scope: "guards",
+      key: "guards",
+      enabled: true,
+    });
+
+    // POST network rejection is handled gracefully and leaves controls interactive.
+    rejectNextPost = true;
+    await userEvent.click(legacySize);
+    await expect.element(legacySize).not.toBeDisabled();
+  });
+});

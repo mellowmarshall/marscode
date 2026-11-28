@@ -1,7 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { EnvironmentId } from "@t3tools/contracts";
 import { msg, useGT } from "gt-react";
-import { KeyRoundIcon, RefreshCwIcon, ShieldAlertIcon, Trash2Icon } from "lucide-react";
+import { KeyRoundIcon, RefreshCwIcon, ShieldIcon, Trash2Icon } from "lucide-react";
 
 import { m } from "~/i18n/messages";
 import {
@@ -21,36 +21,22 @@ import {
 } from "../components/ui/select";
 import { toastManager } from "../components/ui/toast";
 import { usePrimaryEnvironmentId } from "../state/environments";
+import { fetchDevtoolsJson, type UnifiedActiveGrant } from "./devtoolsClient";
 import { DevtoolsErrorBoundary } from "./DevtoolsErrorBoundary";
 import {
   DEFAULT_GUARD_NOTIFICATION_MODE,
   useGuardNotificationMode,
   type GuardNotificationMode,
 } from "./devtoolsPreferences";
-import { fetchDevtoolsJson, type UnifiedActiveGrant } from "./devtoolsClient";
-import { removeActiveGrant, setActiveGrantsForEnv, useDevtoolsSelector } from "./devtoolsStore";
+import {
+  openFleetConsole,
+  removeActiveGrant,
+  setActiveGrantsForEnv,
+  useDevtoolsSelector,
+} from "./devtoolsStore";
+import type { GuardExceptionsPayload } from "./guardAuditTypes";
+import { PolicyExceptionsSection } from "./PolicyExceptionsSection";
 import { formatGrantBriefSummary, formatGrantRemaining } from "./ThreadGrantKeyBadge";
-
-interface GuardAuditEntry {
-  readonly ts?: string;
-  readonly eventType?: string;
-  readonly guard?: string;
-  readonly scope?: string;
-  readonly summary?: string;
-  readonly reason?: string;
-  readonly thread_id?: string;
-  readonly command?: ReadonlyArray<string>;
-}
-
-interface GuardExceptionsPayload {
-  readonly path: string | null;
-  readonly entries: unknown;
-  readonly waivers?: ReadonlyArray<{
-    readonly repo: string;
-    readonly scope: string;
-    readonly reason: string;
-  }>;
-}
 
 const EMPTY_GRANTS: ReadonlyArray<UnifiedActiveGrant> = [];
 
@@ -62,18 +48,14 @@ const GUARD_ALERT_LABELS: Record<GuardNotificationMode, string> = {
 };
 
 async function fetchSecurityData(envId: EnvironmentId) {
-  const [grantsRes, auditRes, excRes] = await Promise.all([
+  const [grantsRes, excRes] = await Promise.all([
     fetchDevtoolsJson<{ readonly grants?: ReadonlyArray<UnifiedActiveGrant> }>(
       envId,
       "/guards/grants",
     ),
-    fetchDevtoolsJson<{ readonly entries?: ReadonlyArray<GuardAuditEntry> }>(
-      envId,
-      "/guards/audit?limit=40",
-    ),
     fetchDevtoolsJson<GuardExceptionsPayload>(envId, "/guards/exceptions"),
   ]);
-  return { grantsRes, auditRes, excRes };
+  return { grantsRes, excRes };
 }
 
 function SecuritySettingsPanelInner() {
@@ -84,23 +66,26 @@ function SecuritySettingsPanelInner() {
   const activeGrants = useDevtoolsSelector((s) =>
     environmentId ? (s.activeGrantsByEnv.get(environmentId) ?? EMPTY_GRANTS) : EMPTY_GRANTS,
   );
-  const [auditEntries, setAuditEntries] = useState<ReadonlyArray<GuardAuditEntry>>([]);
   const [exceptions, setExceptions] = useState<GuardExceptionsPayload | null>(null);
   const [loading, setLoading] = useState(false);
   const [revokingId, setRevokingId] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const exceptionsSeqRef = useRef(0);
+
+  const handleExceptionsChange = (next: GuardExceptionsPayload) => {
+    exceptionsSeqRef.current += 1;
+    setExceptions(next);
+  };
 
   const refreshAll = (envId: EnvironmentId) => {
+    const seq = ++exceptionsSeqRef.current;
     setLoading(true);
     void fetchSecurityData(envId)
-      .then(({ grantsRes, auditRes, excRes }) => {
+      .then(({ grantsRes, excRes }) => {
         if (grantsRes.ok && Array.isArray(grantsRes.data?.grants)) {
           setActiveGrantsForEnv(envId, grantsRes.data.grants);
         }
-        if (auditRes.ok && Array.isArray(auditRes.data?.entries)) {
-          setAuditEntries(auditRes.data.entries);
-        }
-        if (excRes.ok && excRes.data) {
+        if (excRes.ok && excRes.data && exceptionsSeqRef.current === seq) {
           setExceptions(excRes.data);
         }
       })
@@ -109,19 +94,17 @@ function SecuritySettingsPanelInner() {
       });
   };
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads active grants, audit log, and exceptions when environment changes
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads active grants and policy exceptions when environment changes
   useEffect(() => {
     if (!environmentId) return;
+    const seq = ++exceptionsSeqRef.current;
     let cancelled = false;
-    void fetchSecurityData(environmentId).then(({ grantsRes, auditRes, excRes }) => {
+    void fetchSecurityData(environmentId).then(({ grantsRes, excRes }) => {
       if (cancelled) return;
       if (grantsRes.ok && Array.isArray(grantsRes.data?.grants)) {
         setActiveGrantsForEnv(environmentId, grantsRes.data.grants);
       }
-      if (auditRes.ok && Array.isArray(auditRes.data?.entries)) {
-        setAuditEntries(auditRes.data.entries);
-      }
-      if (excRes.ok && excRes.data) {
+      if (excRes.ok && excRes.data && exceptionsSeqRef.current === seq) {
         setExceptions(excRes.data);
       }
     });
@@ -167,17 +150,27 @@ function SecuritySettingsPanelInner() {
         id="security-active-grants"
         title={gt("Active approvals & password access")}
         headerAction={
-          <Button
-            size="xs"
-            variant="outline"
-            disabled={!environmentId || loading}
-            onClick={() => {
-              if (environmentId) refreshAll(environmentId);
-            }}
-          >
-            <RefreshCwIcon className="size-3.5" />
-            {gt("Refresh")}
-          </Button>
+          <div className="flex items-center gap-1.5">
+            <Button
+              size="xs"
+              variant="outline"
+              onClick={() => openFleetConsole({ section: "audit" })}
+            >
+              <ShieldIcon className="size-3.5" />
+              {gt("Guard Audit")}
+            </Button>
+            <Button
+              size="xs"
+              variant="outline"
+              disabled={!environmentId || loading}
+              onClick={() => {
+                if (environmentId) refreshAll(environmentId);
+              }}
+            >
+              <RefreshCwIcon className="size-3.5" />
+              {gt("Refresh")}
+            </Button>
+          </div>
         }
       >
         <div className="space-y-3 p-3 sm:p-4">
@@ -278,61 +271,12 @@ function SecuritySettingsPanelInner() {
         />
       </SettingsSection>
 
-      <SettingsSection id="security-audit-log" title={gt("Approval & override audit log")}>
-        <div className="space-y-2.5 p-3 sm:p-4">
-          <p className="text-xs text-muted-foreground">
-            {gt("Recent approval prompts, decisions, expirations, disconnects, and revocations.")}
-          </p>
-          {auditEntries.length === 0 ? (
-            <p className="text-sm text-muted-foreground">
-              {gt("No recent audit events recorded.")}
-            </p>
-          ) : (
-            <div className="flex max-h-80 flex-col gap-1.5 overflow-auto pr-1">
-              {auditEntries.map((entry) => (
-                <div
-                  key={`${entry.ts ?? ""}|${entry.eventType ?? ""}|${entry.guard ?? ""}|${entry.thread_id ?? ""}|${entry.summary ?? entry.reason ?? ""}|${entry.command?.join(" ") ?? ""}`}
-                  className="flex flex-wrap items-baseline justify-between gap-2 rounded-md border border-border/60 bg-muted/15 px-3 py-2 text-xs"
-                >
-                  <div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-2">
-                    <span className="font-mono font-semibold text-foreground">
-                      {entry.eventType ?? "override"}
-                    </span>
-                    <span className="rounded-sm bg-secondary px-1.5 py-0.5 font-mono text-2xs text-muted-foreground">
-                      {entry.guard ?? "guard"}
-                    </span>
-                    <span className="text-foreground/90 wrap-anywhere">
-                      {entry.summary || entry.reason || entry.command?.join(" ") || ""}
-                    </span>
-                  </div>
-                  {entry.ts ? (
-                    <span className="font-mono text-2xs text-muted-foreground">{entry.ts}</span>
-                  ) : null}
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-      </SettingsSection>
-
       <SettingsSection id="security-exceptions" title={gt("Policy exceptions")}>
-        <div className="space-y-2.5 p-3 sm:p-4">
-          <p className="text-xs text-muted-foreground">
-            {exceptions?.path
-              ? gt("Loaded from {path}", { path: exceptions.path })
-              : gt("No exceptions.json file found on this host.")}
-          </p>
-          {exceptions?.entries ? (
-            <pre className="max-h-64 overflow-auto rounded-lg border border-border/60 bg-muted/20 p-3 font-mono text-xs text-foreground">
-              {JSON.stringify(exceptions.entries, null, 2)}
-            </pre>
-          ) : (
-            <div className="flex items-center gap-2 text-sm text-muted-foreground">
-              <ShieldAlertIcon className="size-4" />
-              <span>{gt("No exceptions configured.")}</span>
-            </div>
-          )}
-        </div>
+        <PolicyExceptionsSection
+          environmentId={environmentId}
+          exceptions={exceptions}
+          onExceptionsChange={handleExceptionsChange}
+        />
       </SettingsSection>
     </SettingsPageContainer>
   );

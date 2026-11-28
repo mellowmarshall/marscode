@@ -194,7 +194,12 @@ function mockFetch(path: string) {
         ],
       });
     case "/guards/exceptions":
-      return ok({ path: null, entries: null, waivers: [] });
+      return ok({
+        path: "/home/dev/.local/lib/exceptions.json",
+        entries: { repos: { "example-repo": { playbook: { size: "waived" } } } },
+        waivers: [],
+        knownRepos: ["example-repo"],
+      });
     default:
       return Promise.resolve({ ok: false, status: 404, data: null, error: "Not found" });
   }

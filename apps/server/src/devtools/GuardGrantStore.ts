@@ -22,7 +22,12 @@ import {
 
 import type { GuardGrantEventRecord, StoredGuardBundleGrant } from "../persistence/GuardGrants.ts";
 import { SECRET_GRANT_PREFIX } from "../secrets/SecretGrantIndex.ts";
-import { readLegacyAuditTail } from "./GuardAuditFiles.ts";
+import {
+  computeGuardAuditStats,
+  mergeAuditSources,
+  readLegacyAuditTail,
+  type GuardCombinedAuditResult,
+} from "./GuardAuditFiles.ts";
 import {
   bundleKeyOf,
   onceGrantKey,
@@ -440,35 +445,38 @@ export class GuardGrantStore {
     void this.bundlePersistence.appendEvent(event).catch(() => {});
   }
 
+  private resolveOverridesLogPath(): string {
+    return this.auditLogPathOverride ?? NodePath.join(resolveConfiguredStateDir(), "overrides.log");
+  }
+
   readLegacyAudit(limit = 50): ReadonlyArray<Record<string, unknown>> {
-    const logPath =
-      this.auditLogPathOverride ?? NodePath.join(resolveConfiguredStateDir(), "overrides.log");
-    return readLegacyAuditTail(logPath, limit);
+    return readLegacyAuditTail(this.resolveOverridesLogPath(), limit);
+  }
+
+  private async loadMergedAudit(
+    sourceLimit: number,
+  ): Promise<ReadonlyArray<Record<string, unknown>>> {
+    const dbEvents = this.bundlePersistence
+      ? await this.bundlePersistence.listRecentEvents(sourceLimit).catch(() => [])
+      : [];
+    return mergeAuditSources(this.resolveOverridesLogPath(), dbEvents, sourceLimit);
   }
 
   async readCombinedAudit(limit = 50): Promise<ReadonlyArray<Record<string, unknown>>> {
-    const legacy = this.readLegacyAudit(limit);
-    const dbEvents = this.bundlePersistence
-      ? await this.bundlePersistence.listRecentEvents(limit).catch(() => [])
-      : [];
-    const normalizedDb: Array<Record<string, unknown>> = dbEvents.map((ev) => ({
-      ts: ev.ts,
-      eventType: ev.eventType,
-      guard: ev.guard,
-      scope: ev.scope,
-      thread_id: ev.threadId,
-      grant_id: ev.grantId,
-      summary: ev.summary,
-      reason: ev.reason,
-      command: ev.command,
-      source: "t3-broker",
-    }));
-    const merged = [...normalizedDb, ...legacy];
-    merged.sort((a, b) => {
-      const ta = typeof a.ts === "string" ? a.ts : "";
-      const tb = typeof b.ts === "string" ? b.ts : "";
-      return ta < tb ? 1 : ta > tb ? -1 : 0;
-    });
-    return merged.slice(0, Math.max(1, Math.min(200, Math.floor(limit))));
+    const capped = Math.max(1, Math.min(200, Math.floor(limit)));
+    return (await this.loadMergedAudit(capped)).slice(0, capped);
+  }
+
+  async readCombinedAuditWithStats(limit = 50, nowMs?: number): Promise<GuardCombinedAuditResult> {
+    const capped = Math.max(1, Math.min(200, Math.floor(limit)));
+    const [merged, activeGrants] = await Promise.all([
+      this.loadMergedAudit(capped),
+      this.listActiveGrants(),
+    ]);
+    const entries = merged.slice(0, capped);
+    return {
+      entries,
+      stats: computeGuardAuditStats(entries, activeGrants.length, nowMs),
+    };
   }
 }

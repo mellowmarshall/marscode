@@ -9,7 +9,7 @@ import { readDefaultFleetConsoleTab } from "./devtoolsPreferences";
 
 export type { GuardBrokerEvent, PendingGuardRequest, UnifiedActiveGrant } from "./devtoolsClient";
 
-export type FleetConsoleSection = "machines" | "reaper";
+export type FleetConsoleSection = "machines" | "reaper" | "audit";
 
 export interface ConsoleActionFeedback {
   readonly tone: "ok" | "error" | "busy";

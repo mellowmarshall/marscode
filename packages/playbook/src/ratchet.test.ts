@@ -186,6 +186,63 @@ describe("owner exceptions", () => {
     expect(flat.filter((w) => w.scope === "playbook")).toHaveLength(5);
   });
 
+  it("accepts boolean true and concise strings without _doc while ignoring false or empty values", () => {
+    const compact = {
+      repos: {
+        "clean-repo": {
+          guards: true,
+          playbook: {
+            size: true,
+            tools: "waived",
+            "9/Repo evidence": true,
+            ci: false,
+            docs: "   ",
+          },
+        },
+        "exempt-str-repo": {
+          guards: "exempt",
+        },
+      },
+    };
+    const bp = repoBypasses(compact, "clean-repo");
+    expect(bypassReason(bp, "size")).toBe("waived");
+    expect(bypassReason(bp, "tools")).toBe("waived");
+    expect(bypassReason(bp, "ci")).toBeNull();
+    expect(bypassReason(bp, "docs")).toBeNull();
+    expect(sectionRuleReasons(bp, 9, ["Repo evidence"])).toEqual([["Repo evidence", "waived"]]);
+
+    const flat = normalizeExceptions(compact);
+    expect(flat).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          repo: "clean-repo",
+          scope: "guards",
+          key: "guards",
+          reason: "exempt",
+        }),
+        expect.objectContaining({
+          repo: "clean-repo",
+          scope: "playbook",
+          key: "size",
+          reason: "waived",
+        }),
+        expect.objectContaining({
+          repo: "clean-repo",
+          scope: "playbook",
+          key: "9/Repo evidence",
+          reason: "waived",
+        }),
+        expect.objectContaining({
+          repo: "exempt-str-repo",
+          scope: "guards",
+          key: "guards",
+          reason: "exempt",
+        }),
+      ]),
+    );
+    expect(flat.some((w) => w.key === "ci" || w.key === "docs")).toBe(false);
+  });
+
   it("holds an added or changed exception value for the owner, never a removal", () => {
     const base = { repos: { a: { playbook: { size: "r1", tools: "r2" } } } };
     const head = { repos: { a: { playbook: { size: "r1 changed" } }, b: { guards: "new" } } };

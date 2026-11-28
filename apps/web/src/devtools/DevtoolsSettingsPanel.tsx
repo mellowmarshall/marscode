@@ -131,6 +131,7 @@ const LINGER_LABELS: Record<CompletedShipLingerMinutes, string> = {
 const TAB_LABELS: Record<DefaultFleetConsoleTab, string> = {
   machines: msg("Machines (default)"),
   reaper: msg("Reaper & Sweep"),
+  audit: msg("Guard Audit"),
 };
 
 function buildProviderChoices(
@@ -1095,7 +1096,7 @@ function DevtoolsSettingsPanelInner() {
               <Select
                 value={defaultTab}
                 onValueChange={(v) => {
-                  if (v === "machines" || v === "reaper") {
+                  if (v === "machines" || v === "reaper" || v === "audit") {
                     setDefaultTab(v);
                   }
                 }}

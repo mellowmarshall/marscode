@@ -121,6 +121,42 @@ describe("ciNeeds lockfiles, Playwright fixture filter + waiver, dynamic needs, 
     });
     expect(waived.ok).toBe(true);
     expect(waived.waived).toBe(true);
+
+    // Boolean true and concise string entries without _doc are also honored; false/empty are not.
+    NodeFS.writeFileSync(
+      exceptionsPath,
+      JSON.stringify({
+        repos: {
+          "Bool-Repo": { playbook: { playwright: true } },
+          "Ci-Bool": { playbook: { ci: true } },
+          "False-Repo": { playbook: { playwright: false, ci: "  " } },
+        },
+      }),
+    );
+    expect(
+      checkPlaywrightNeeds({
+        repoName: "bool-repo",
+        files: { "pnpm-lock.yaml": oldPnpm },
+        ciPlaywrightVersion: "1.51.0",
+        exceptionsPath,
+      }).waived,
+    ).toBe(true);
+    expect(
+      checkPlaywrightNeeds({
+        repoName: "ci-bool",
+        files: { "pnpm-lock.yaml": oldPnpm },
+        ciPlaywrightVersion: "1.51.0",
+        exceptionsPath,
+      }).waived,
+    ).toBe(true);
+    expect(
+      checkPlaywrightNeeds({
+        repoName: "false-repo",
+        files: { "pnpm-lock.yaml": oldPnpm },
+        ciPlaywrightVersion: "1.51.0",
+        exceptionsPath,
+      }).ok,
+    ).toBe(false);
   });
 
   it("evaluates dynamic ship_ci_needs scripts and merges branch compose services", async () => {

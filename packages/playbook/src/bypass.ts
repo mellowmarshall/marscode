@@ -45,6 +45,32 @@ const NAME_TO_NUM: ReadonlyMap<string, number> = new Map(
   Object.entries(SECTION_NAMES).flatMap(([num, names]) => names.map((n) => [n, Number(num)])),
 );
 
+export interface PlaybookExceptionSection {
+  readonly section: number;
+  readonly key: string;
+  readonly label: string;
+}
+
+export const PLAYBOOK_EXCEPTION_SECTIONS: ReadonlyArray<PlaybookExceptionSection> = [
+  { section: 0, key: "terms", label: "Terms" },
+  { section: 1, key: "ratchet", label: "Declaration ratchet" },
+  { section: 1, key: "contracts", label: "Contracts & growth" },
+  { section: 2, key: "challenge", label: "Ship queue challenge" },
+  { section: 3, key: "size", label: "File size ratchet" },
+  { section: 4, key: "generations", label: "Declarations & generations" },
+  { section: 5, key: "intent", label: "Contract changes" },
+  { section: 6, key: "fleet", label: "Fleet shape" },
+  { section: 7, key: "dictionary", label: "DB dictionary" },
+  { section: 8, key: "migrations", label: "Destructive gates" },
+  { section: 9, key: "actions", label: "User actions catalog" },
+  { section: 10, key: "design", label: "Design rules" },
+  { section: 11, key: "optimization", label: "Optimization budgets" },
+  { section: 12, key: "maps", label: "System maps" },
+  { section: 13, key: "tools", label: "Declared checks & dead code" },
+  { section: 14, key: "ci", label: "CI standards" },
+  { section: 15, key: "docs", label: "Product docs" },
+];
+
 export interface NormalizedWaiver {
   readonly repo: string;
   readonly scope: "guards" | "playbook";
@@ -69,6 +95,21 @@ function normKey(raw: string): string {
   return k;
 }
 
+/**
+ * Canonical section keys that a raw playbook exception key maps to (empty for rule-level or unknown keys,
+ * `["*"]` for wildcard `"*"` / `"all"`). Honors the v8 renumbered numeric refusal for bare 12..15.
+ */
+export function resolveCanonicalPlaybookSections(rawKey: string): ReadonlyArray<string> {
+  const nk = normKey(rawKey);
+  if (!nk || rawKey.includes("/")) return [];
+  if (nk === "*") return ["*"];
+  if (RENUMBERED_SECTIONS.has(nk)) return [];
+  if (/^\d+$/.test(nk)) {
+    return SECTION_NAMES[Number(nk)] ?? [];
+  }
+  return NAME_TO_NUM.has(nk) ? [nk] : [];
+}
+
 const words = (text: string) => text.toLowerCase().split(/\s+/).filter(Boolean).join(" ");
 
 /** The installed file; a suite's own copy (DEVTOOLS_EXCEPTIONS) only under HOST_GUARDS_TEST. */
@@ -76,6 +117,12 @@ export function installedExceptionsPath(env: NodeJS.ProcessEnv = process.env): s
   const override = env.DEVTOOLS_EXCEPTIONS?.trim();
   if (env.HOST_GUARDS_TEST && override) return override;
   return NodePath.join(NodeOS.homedir(), ".local", "lib", "exceptions.json");
+}
+
+function normalizeExceptionValue(value: unknown, fallback: "exempt" | "waived"): string | null {
+  if (value === true) return fallback;
+  if (typeof value === "string" && value.trim()) return value.trim();
+  return null;
 }
 
 /** The file's repos; anything malformed is dropped. */
@@ -88,12 +135,13 @@ function exceptionEntries(data: unknown): ReadonlyMap<string, RepoExceptions> {
     const book: Record<string, string> = {};
     if (isRecord(entry.playbook)) {
       for (const [key, value] of Object.entries(entry.playbook)) {
-        if (typeof value === "string" && value.trim()) book[key] = value.trim();
+        const normalizedValue = normalizeExceptionValue(value, "waived");
+        if (normalizedValue) book[key] = normalizedValue;
       }
     }
     out.set(repo.trim().toLowerCase(), {
       playbook: book,
-      guards: typeof entry.guards === "string" ? entry.guards.trim() : "",
+      guards: normalizeExceptionValue(entry.guards, "exempt") ?? "",
     });
   }
   return out;
@@ -133,14 +181,20 @@ export function normalizeExceptions(data: unknown): ReadonlyArray<NormalizedWaiv
   if (!isRecord(repos)) return out;
   for (const [repo, spec] of Object.entries(repos)) {
     if (!isRecord(spec)) continue;
-    if (typeof spec.guards === "string" && spec.guards.trim()) {
-      const reason = spec.guards.trim();
-      out.push({ repo, scope: "guards", key: "guards", reason, ...parseDateAndIssue(reason) });
+    const guardsReason = normalizeExceptionValue(spec.guards, "exempt");
+    if (guardsReason) {
+      out.push({
+        repo,
+        scope: "guards",
+        key: "guards",
+        reason: guardsReason,
+        ...parseDateAndIssue(guardsReason),
+      });
     }
     if (!isRecord(spec.playbook)) continue;
     for (const [key, value] of Object.entries(spec.playbook)) {
-      if (typeof value !== "string" || !value.trim()) continue;
-      const reason = value.trim();
+      const reason = normalizeExceptionValue(value, "waived");
+      if (!reason) continue;
       out.push({ repo, scope: "playbook", key, reason, ...parseDateAndIssue(reason) });
     }
   }
