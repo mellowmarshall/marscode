@@ -190,6 +190,24 @@ async function placeCi(
   });
 }
 
+function waitForCiHost(
+  deps: ShipQueueDeps,
+  job: JobRecord,
+  reason: string,
+  tip: string | undefined,
+  prevSince: string | undefined,
+  log: (text: string) => void,
+): CiStepsOutcome {
+  const now = deps.clock.now();
+  const since = prevSince ?? now;
+  if (Date.parse(now) - Date.parse(since) >= CI_WAIT_LIMIT_MS) {
+    return { kind: "fail", reason: `ci_host_unavailable ${reason}` };
+  }
+  log(`waiting for a CI host: ${reason}; routing asks again in ${CI_WAIT_RETRY_MS / 1000}s`);
+  updateJob(deps.root, job.id, { ci_wait: { reason, at: now, since, tip } });
+  return { kind: "wait" };
+}
+
 /**
  * Runs `steps` (install, CI, a merge gate) where routing says, falling back to this host when a
  * remote host fails before a step's own result. `remoteAllowed` is false for steps that must run
@@ -238,19 +256,9 @@ export async function runCiSteps(input: {
   );
   if (!placement) return { kind: "wait" };
   if (placement.kind === "fail") return { kind: "fail", reason: placement.reason };
+  const prevWaitSince = job.ci_wait?.since;
   if (placement.kind === "wait") {
-    const now = deps.clock.now();
-    const since = job.ci_wait?.since ?? now;
-    if (Date.parse(now) - Date.parse(since) >= CI_WAIT_LIMIT_MS) {
-      return { kind: "fail", reason: `ci_host_unavailable ${placement.reason}` };
-    }
-    log(
-      `waiting for a CI host: ${placement.reason}; routing asks again in ${CI_WAIT_RETRY_MS / 1000}s`,
-    );
-    updateJob(deps.root, job.id, {
-      ci_wait: { reason: placement.reason, at: now, since, tip: input.ctx.tipSha },
-    });
-    return { kind: "wait" };
+    return waitForCiHost(deps, job, placement.reason, input.ctx.tipSha, prevWaitSince, log);
   }
   const placed =
     placement.kind === "local" && placement.dataRoot
@@ -396,7 +404,7 @@ export async function runCiSteps(input: {
         }
         if (localCheck.kind === "wait") {
           log(`local fallback unavailable: ${localCheck.reason}`);
-          return { kind: "wait" };
+          return waitForCiHost(deps, job, localCheck.reason, input.ctx.tipSha, prevWaitSince, log);
         }
         if (localCheck.kind === "local" && localCheck.dataRoot) {
           ctx = { ...ctx, dataRoot: localCheck.dataRoot };

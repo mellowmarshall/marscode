@@ -570,6 +570,44 @@ describe("a PR that changes its step scripts", () => {
     expect(fx.ciRuns()).toBe(0);
     expect(readLog(fx.root, id)).toContain("local fallback refused");
   });
+
+  it("throttles local fallback wait via ci_wait and uses local dataRoot when local qualifies", async () => {
+    const fx = makeFixture();
+    const wt = fx.worktree("feat/149-fallback-wait", { "u.txt": "u\n" });
+    let localMode: "wait" | "local" = "wait";
+    const localData = NodePath.join(fx.tmp, "local-data-root");
+    NodeFS.mkdirSync(localData, { recursive: true });
+    const deps: ShipQueueDeps = {
+      ...fx.deps,
+      runRemote: async () => ({ exitCode: 255, stdout: "", stderr: "ssh: down" }),
+      ciPlacer: async ({ decl: d }) => {
+        if (!d.ciLocalOnly) {
+          return {
+            kind: "remote",
+            host: { name: "ci-1", ssh: "ci-1", role: "ci", data_root: "/srv/ci" },
+            note: "ci host ci-1: room",
+          };
+        }
+        return localMode === "wait"
+          ? { kind: "wait", reason: "ci_host_on_battery hosts=local" }
+          : { kind: "local", host: "local", dataRoot: localData, note: "local ok" };
+      },
+    };
+    const id = await fx.submit(wt, "feat/149-fallback-wait", deps);
+    expect(await runJob(deps, id)).toBe("blocked");
+    const waiting = readJob(fx.root, id);
+    expect(waiting?.ci_wait?.reason).toBe("ci_host_on_battery hosts=local");
+    expect(waiting?.ci_wait?.since).toBeTruthy();
+
+    // Clear throttle timestamp and switch local fallback to qualified with a custom dataRoot.
+    localMode = "local";
+    updateJob(fx.root, id, {
+      ci_wait: { ...waiting!.ci_wait!, at: "2020-01-01T00:00:00.000Z" },
+    });
+    expect(await runJob(deps, id)).toBe("ended");
+    expect(readJob(fx.root, id)?.state).toBe("done");
+    expect(fx.ciRuns()).toBe(1);
+  });
 });
 
 describe("pass records in a job", () => {
