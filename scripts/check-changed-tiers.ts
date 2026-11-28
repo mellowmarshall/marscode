@@ -1,33 +1,45 @@
 // check:changed (the ship queue's ship_ci) names its PLAYBOOK §15 tier and fails past its
 // wall-time bound. Tier 3 work (browser E2E, full suites) is CI's. Raising a bound is a loosening
 // whose change states why.
-import * as Clock from "effect/Clock";
-import * as Effect from "effect/Effect";
-
 export interface Tier {
   readonly name: string;
   readonly scope: string;
   readonly boundSeconds: number;
 }
 
+// A typecheck of more packages than this is whole-workspace work, as a root config change gives.
+export const tier1TypecheckPackages = 8;
+
 export const tiers = {
-  // Checks scoped to the changed files and the packages they affect.
+  // Checks scoped to the changed files and the few packages they affect.
   static: {
     name: "Tier 1",
-    scope: "format, lint, generated code, unused patches, typecheck of the affected packages",
+    scope: `format, lint, generated code, typecheck of up to ${tier1TypecheckPackages} affected packages`,
     boundSeconds: 60,
   },
-  // knip walks the whole workspace graph (21-85 s on the CI hosts), and the tests beside the
-  // changed files include the server's stateful suites (SQLite, git, processes).
+  // knip walks the whole workspace graph (21-85 s on the CI hosts), a root config change
+  // typechecks every package, the patch check resolves the whole install, and the tests beside
+  // the changed files include the server's stateful suites (SQLite, git, processes).
   heavy: {
     name: "Tier 2",
-    scope: "Tier 1 checks plus knip's workspace passes and the tests beside the changed files",
+    scope:
+      "Tier 1 checks plus knip, a wider typecheck, the unused-patch install, or the tests beside the changed files",
     boundSeconds: 180,
   },
 } as const satisfies Record<string, Tier>;
 
-export const selectTier = (steps: { readonly knip: boolean; readonly tests: boolean }): Tier =>
-  steps.knip || steps.tests ? tiers.heavy : tiers.static;
+export const selectTier = (steps: {
+  readonly knip: boolean;
+  readonly tests: boolean;
+  readonly patchCheck: boolean;
+  readonly typecheckPackages: number;
+}): Tier =>
+  steps.knip || steps.tests || steps.patchCheck || steps.typecheckPackages > tier1TypecheckPackages
+    ? tiers.heavy
+    : tiers.static;
+
+// A step running past this is a hang: the run already fails its bound by then.
+export const defaultStepTimeoutSeconds = (tier: Tier) => tier.boundSeconds * 2;
 
 export const tierLine = (tier: Tier) =>
   `check:changed tier: ${tier.name} (${tier.scope}), bound ${tier.boundSeconds}s wall time`;
@@ -94,86 +106,3 @@ export const runVerdict = (input: {
     lines: [bound.line, ...(drift ? [drift.line] : [])],
   };
 };
-
-export const typecheckBreakdownSeconds = 30;
-
-const ansi = /\u001b\[[0-9;]*m/g;
-
-// Vite+ prints only the stage total. Its cache records each task's duration, and a cached rerun
-// with -v prints it per task, so the breakdown costs one replay, not a second typecheck.
-export const parseTaskSeconds = (verbose: string) => {
-  const tasks: Array<{ readonly name: string; readonly dir: string; readonly seconds: number }> =
-    [];
-  let current: { name: string; dir: string } | undefined;
-  for (const line of verbose.replace(ansi, "").split("\n")) {
-    const task = /^\s*\[\d+\]\s+(\S+?)#typecheck:\s+~?\/?(\S*)\$/.exec(line);
-    if (task) {
-      current = { name: task[1]!, dir: task[2]! };
-      continue;
-    }
-    // Vite+ prints "732ms", "2.18s", or with minutes "1m 5.2s".
-    const saved = /Cache hit .*?- (?:(\d+)m\s*)?([\d.]+)(ms|s) saved/.exec(line);
-    if (current && saved) {
-      const value = Number(saved[2]) / (saved[3] === "ms" ? 1000 : 1);
-      tasks.push({ ...current, seconds: Number(saved[1] ?? 0) * 60 + value });
-      current = undefined;
-    }
-  }
-  return tasks;
-};
-
-// Packages the run replayed from cache took no time in it.
-export const parseCacheHitDirs = (output: string) =>
-  new Set(
-    output
-      .replace(ansi, "")
-      .split("\n")
-      .flatMap((line) => {
-        const hit = /^~?\/?(\S*)\$ .*cache hit/.exec(line);
-        return hit ? [hit[1]!] : [];
-      }),
-  );
-
-export const formatBreakdown = (
-  tasks: ReturnType<typeof parseTaskSeconds>,
-  cacheHitDirs: ReadonlySet<string>,
-) => {
-  const ran = tasks.filter((task) => !cacheHitDirs.has(task.dir));
-  const lines = ran
-    .toSorted((a, b) => b.seconds - a.seconds)
-    .map((task) => `  ${task.seconds.toFixed(1).padStart(6)}s  ${task.name}`);
-  const replayed = tasks.length - ran.length;
-  return [
-    `typecheck per-package wall time (over ${typecheckBreakdownSeconds}s; slowest first):`,
-    ...lines,
-    ...(replayed > 0 ? [`  ${replayed} packages replayed from cache`] : []),
-  ].join("\n");
-};
-
-// Runs the typecheck; when it passes after more than 30 s, appends the per-package breakdown.
-export const withTypecheckBreakdown = Effect.fn("checkChanged.withTypecheckBreakdown")(function* <
-  R,
->(
-  vp: (
-    args: ReadonlyArray<string>,
-  ) => Effect.Effect<{ readonly ok: boolean; readonly output: string }, never, R>,
-  args: ReadonlyArray<string>,
-) {
-  const started = yield* Clock.currentTimeMillis;
-  const result = yield* vp(args);
-  const seconds = ((yield* Clock.currentTimeMillis) - started) / 1000;
-  if (seconds <= typecheckBreakdownSeconds) return result;
-  if (!result.ok) {
-    return {
-      ...result,
-      output: `${result.output}\ntypecheck per-package wall time skipped: the typecheck failed`,
-    };
-  }
-  const replay = yield* vp(["run", "-v", ...args.slice(1)]);
-  const tasks = parseTaskSeconds(replay.output);
-  const breakdown =
-    tasks.length > 0
-      ? formatBreakdown(tasks, parseCacheHitDirs(result.output))
-      : "typecheck per-package wall time unavailable: the cached replay listed no task times";
-  return { ...result, output: `${result.output.trimEnd()}\n${breakdown}` };
-});

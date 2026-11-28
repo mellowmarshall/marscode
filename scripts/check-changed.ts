@@ -42,11 +42,12 @@ import { decide, readWorkspace } from "../.github/scripts/ci-changes.cjs";
 import { vitePlusCommand } from "./check-changed-command.ts";
 import {
   changedInputs,
+  defaultStepTimeoutSeconds,
   runVerdict,
   selectTier,
   tierLine,
-  withTypecheckBreakdown,
 } from "./check-changed-tiers.ts";
+import { withTypecheckBreakdown } from "./check-changed-typecheck.ts";
 
 const GiB = 1024 ** 3;
 
@@ -295,10 +296,7 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
         platform === "darwin" ? NodeOS.totalmem() : process.availableMemory(),
       ),
   );
-  const timeoutSeconds = Option.getOrElse(
-    yield* override("timeout", input.timeout, "CHECK_CHANGED_TIMEOUT"),
-    () => 900,
-  );
+  const timeout = yield* override("timeout", input.timeout, "CHECK_CHANGED_TIMEOUT");
 
   const lines = (...args: Array<string>) => gitLines(root, args);
 
@@ -557,7 +555,6 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
             // only made dependents wait: --parallel cut a contracts change from 13 s to 9 s.
             name: `typecheck (${affected.length} packages)`,
             run: withTypecheckBreakdown(vp, [
-              "run",
               "--cache",
               "--parallel",
               "--concurrency-limit",
@@ -612,7 +609,10 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   const tier = selectTier({
     knip: runKnip,
     tests: vitestTests.length > 0 || nodeTests.length > 0 || compilerApps.length > 0,
+    patchCheck: runPatchCheck,
+    typecheckPackages: affected.length,
   });
+  const timeoutSeconds = Option.getOrElse(timeout, () => defaultStepTimeoutSeconds(tier));
   yield* Console.log(tierLine(tier));
   const results = yield* runSteps(steps, { concurrency, timeoutSeconds });
 
@@ -672,7 +672,7 @@ export const checkChangedCommand = Command.make(
     ),
     timeout: Flag.Int("timeout").pipe(
       Flag.withDescription(
-        "Seconds before a step is killed; also CHECK_CHANGED_TIMEOUT. Defaults to 900.",
+        "Seconds before a step is killed; also CHECK_CHANGED_TIMEOUT. Defaults to twice the tier's bound.",
       ),
       Flag.optional,
     ),
