@@ -11,6 +11,7 @@ import { migrateLegacyMarscodeConfig } from "@t3tools/guard-protocol/config-home
 import { isParkedOnChallenge, requestChallengeOverride } from "./challengeGate.ts";
 import { makeRemoteHostSyncChecker } from "./ciHostSync.ts";
 import { manifestCiPlacer } from "./ciPlacement.ts";
+import { EXTENDED_USAGE, runExtendedCommand } from "./cliCommands.ts";
 import { ghForge } from "./ghForge.ts";
 import {
   runDepsSubcommand,
@@ -31,6 +32,7 @@ import { nodeProcessRunner } from "./nodeProcess.ts";
 import { currentProcessIdentity, isProcessAlive } from "./processIdentity.ts";
 import { claimLock, releaseLock, versionWorkerLockPath, workerLockPath } from "./processLocks.ts";
 import { submitJob } from "./submit.ts";
+import { parseSubmitReviewFlags } from "./submitReview.ts";
 import type { ShipQueueDeps } from "./types.ts";
 import { fileChangeWaiter, watchJob } from "./watcher.ts";
 import { cancelJob, dispatchRepoDrains, hasOpenJobsForWorker, runDueWork } from "./worker.ts";
@@ -309,16 +311,19 @@ export async function runShipQueueCli(
   const [sub, ...rest] = argv;
   const startWorker =
     options.startWorker ?? ((r: string, jobId?: string) => startDetachedWorker(r, io.env, jobId));
-  const usage =
-    "ship-queue <submit WORKTREE BRANCH TITLE BODY.md [--no-start] | watch JOB | status [--json] [JOB...] | cancel JOB | resume JOB --reason WHY | work [--once] | hosts ... | deps ... | pins ... | version ...>\n";
+  const usage = `ship-queue <submit [--review FILE] [--review-thread ID] WORKTREE BRANCH TITLE BODY.md [--no-start] | watch JOB | status [--json] [JOB...] | cancel JOB | resume JOB --reason WHY | work [--once] | hosts ... | deps ... | pins ... | version ... | ${EXTENDED_USAGE}>\n`;
 
   if (!sub || sub === "--help" || sub === "-h") {
     io.stdout(usage);
     return 0;
   }
   if (sub === "submit") {
-    const positional = rest.filter((a) => a !== "--no-start");
-    const [worktree, branch, title, bodyFile] = positional;
+    const flags = parseSubmitReviewFlags(rest.filter((a) => a !== "--no-start"));
+    if (!flags.ok) {
+      io.stderr(`ship-queue: refused: ${flags.reason}\n`);
+      return 64;
+    }
+    const [worktree, branch, title, bodyFile] = flags.rest;
     if (!worktree || !branch || title === undefined || !bodyFile) {
       io.stderr(usage);
       return 64;
@@ -339,6 +344,13 @@ export async function runShipQueueCli(
       title,
       body,
       identity: { session: io.env.SHIP_QUEUE_AGENT_SESSION, thread },
+      // Every CLI submit presents its adversarial review log, as the legacy queue's did.
+      review: {
+        file: flags.review.file ? NodePath.resolve(io.cwd, flags.review.file) : undefined,
+        thread: flags.review.thread,
+        bodyPath: NodePath.resolve(io.cwd, bodyFile),
+        t3Home: io.env.T3CODE_HOME,
+      },
     });
     if (!res.ok) {
       io.stderr(`ship-queue: refused: ${res.reason}\n`);
@@ -398,6 +410,13 @@ export async function runShipQueueCli(
   if (sub === "deps") return runDepsSubcommand(root, rest, io);
   if (sub === "pins") return runPinsSubcommand(rest, io);
   if (sub === "version") return runVersionSubcommand(root, rest, io, deps);
+  const extended = await runExtendedCommand(sub, rest, {
+    root,
+    io,
+    deps,
+    cliPath: NodeURL.fileURLToPath(import.meta.url),
+  });
+  if (extended !== null) return extended;
   io.stderr(`ship-queue: unknown command '${sub}'\n${usage}`);
   return 64;
 }

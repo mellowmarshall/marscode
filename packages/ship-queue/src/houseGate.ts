@@ -18,7 +18,12 @@ import {
   type PlaybookDeclarationApprovalDecision,
 } from "@t3tools/playbook/checks";
 
+import type { ShipDeclaration } from "./declaration.ts";
+import { revParse } from "./gitQueries.ts";
+import { runDeclaredSecretScan } from "./houseSecretScan.ts";
 import { appendLog, jobBodyPath, mark, updateJob } from "./jobStore.ts";
+import { houseTrackedJunk, junkAllowProblem } from "./junkGate.ts";
+import { prepareStepTree, readBaseDeclaration, removeStepTree } from "./shipSteps.ts";
 import type {
   DeclarationChallenger,
   JobRecord,
@@ -254,6 +259,66 @@ export function playbookDeclarationChallenger(run: ProcessRunner): DeclarationCh
   };
 }
 
+/**
+ * After the host's scan, on the commits this job adds: the repo's own `ship_secret_scan` (a
+ * declaration only adds to the host's scan), then tracked-junk with the declared
+ * `ship_junk_allow`. The declaration is the base's; a base with none still gets tracked-junk.
+ */
+async function repoHouseStages(
+  deps: ShipQueueDeps,
+  job: JobRecord,
+  onto: string,
+): Promise<HouseResult | null> {
+  const log = (text: string) => appendLog(deps.root, job.id, text);
+  const tip = await revParse(deps.run, job.worktree, "HEAD");
+  if (!tip) {
+    log(`house: cannot resolve the head of ${job.worktree}`);
+    return { kind: "fail", reason: "house stage=secret-scan" };
+  }
+  let decl: ShipDeclaration | null;
+  try {
+    decl = await readBaseDeclaration(deps, job, onto);
+  } catch (err) {
+    log(err instanceof Error ? err.message : String(err));
+    return { kind: "fail", reason: "declaration" };
+  }
+  const junkWhy = decl ? junkAllowProblem(decl, onto.slice(0, 12)) : null;
+  if (junkWhy) {
+    log(junkWhy);
+    return { kind: "fail", reason: "declaration" };
+  }
+  if (decl?.secretScan.trim()) {
+    const prepared = await prepareStepTree(
+      deps,
+      job,
+      decl,
+      { onto, head: tip },
+      { dataRoot: process.env.SHIP_QUEUE_DATA_ROOT?.trim() ?? "" },
+    );
+    if (!prepared.ok) {
+      log(`house secret-scan: cannot extract the steps of ${onto.slice(0, 12)}: ${prepared.error}`);
+      return { kind: "fail", reason: "house stage=secret-scan" };
+    }
+    try {
+      const scan = await runDeclaredSecretScan({
+        run: deps.run,
+        mode: "stage",
+        ctx: prepared.ctx,
+        cmdline: decl.secretScan.trim(),
+        base: onto,
+        tip,
+      });
+      log(scan.output);
+      if (!scan.ok) return { kind: "fail", reason: "house stage=secret-scan" };
+    } finally {
+      removeStepTree(deps.root, job.id);
+    }
+  }
+  const junk = await houseTrackedJunk(deps.run, job.worktree, onto, tip, decl?.junkAllow ?? []);
+  log(junk.output);
+  return junk.ok ? null : { kind: "fail", reason: "house stage=tracked-junk" };
+}
+
 export async function houseStages(
   deps: ShipQueueDeps,
   job: JobRecord,
@@ -267,6 +332,8 @@ export async function houseStages(
     appendLog(deps.root, job.id, findings.map((f) => f.summary).join("\n"));
     return { kind: "fail", reason: "house_secret_scan" };
   }
+  const repoStages = await repoHouseStages(deps, job, onto);
+  if (repoStages) return repoStages;
 
   const hygiene = await deps.hygieneScan({
     jobId: job.id,

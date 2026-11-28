@@ -4,9 +4,11 @@ import * as NodePath from "node:path";
 
 import type { ActiveRouteLease } from "./ciRouter.ts";
 import type { CiPlacement } from "./ciPlacement.ts";
+import { mintJobDopplerTokens, revokeJobDopplerTokens } from "./ciDopplerTokens.ts";
 import { runRemoteCi, type RemoteStep } from "./ciRemote.ts";
 import { planCiServices, plannedServiceNames, type CiServicePlan } from "./ciServicesPlan.ts";
 import { localServiceShell, startCiServices, stopCiServices } from "./ciServicesRun.ts";
+import { ensureCiDataPaths, judgedStepName, judgeStepOutput, judgeThisRun } from "./ciStepsPrep.ts";
 import type { ShipDeclaration } from "./declaration.ts";
 import {
   appendLog,
@@ -69,7 +71,9 @@ function activeLeases(root: string, selfId: string): ReadonlyArray<ActiveRouteLe
 function declaredSecrets(decl: ShipDeclaration, log: (text: string) => void) {
   const out: Record<string, string> = {};
   for (const name of decl.ciSecrets) {
-    const value = name === "DOPPLER_TOKEN" ? undefined : process.env[name];
+    // The Doppler login never goes to a CI: the broker mints read tokens for it (ciDopplerTokens).
+    if (name === "DOPPLER_TOKEN") continue;
+    const value = process.env[name];
     if (value && !/[\r\n\0]/.test(value)) out[name] = value;
     else
       log(
@@ -77,21 +81,6 @@ function declaredSecrets(decl: ShipDeclaration, log: (text: string) => void) {
       );
   }
   return out;
-}
-
-/** Declaration keys this runner does not provide yet, said once per run instead of dropped. */
-function logUnsupported(decl: ShipDeclaration, log: (text: string) => void): void {
-  const unsupported: Array<[string, ReadonlyArray<string>]> = [
-    ["ship_ci_doppler", decl.ciDoppler],
-    ["ship_ci_evidence", decl.ciEvidence],
-  ];
-  for (const [key, values] of unsupported) {
-    if (values.length > 0) {
-      log(
-        `UNPROVEN: ${key} (${values.join(", ")}): this queue does not provide it yet; the CI runs without it`,
-      );
-    }
-  }
 }
 
 /** The stage header a services failure prints (the legacy queue's `ci-services` stage). */
@@ -183,8 +172,10 @@ export async function runCiSteps(input: {
   readonly timings: StepTiming[];
   readonly outputFile?: string | undefined;
   readonly appendOutput?: boolean | undefined;
+  /** A recorded or token-less merge gate: no PR body reaches the steps, here or remote. */
+  readonly withholdBody?: boolean | undefined;
 }): Promise<CiStepsOutcome> {
-  const { deps, job, decl, steps, timings } = input;
+  const { deps, job, decl, timings } = input;
   const log = (text: string) => appendLog(deps.root, job.id, text);
   // The services the job starts decide routing too: a host without docker never takes it.
   const planned = await planCiServices({
@@ -192,7 +183,7 @@ export async function runCiSteps(input: {
     worktree: input.ctx.worktree,
     tip: input.ctx.tipSha ?? "HEAD",
     // The full `owner/name`, so two owners' repos of one name never share a project prefix.
-    repo: input.ctx.ghRepo || input.ctx.repo,
+    repo: decl.ghRepo || input.ctx.ghRepo || input.ctx.repo,
     jobId: job.id,
     decl,
   });
@@ -229,19 +220,53 @@ export async function runCiSteps(input: {
     placement.kind === "local" && placement.dataRoot
       ? { ...input.ctx, dataRoot: placement.dataRoot }
       : input.ctx;
-  const ctx = decl.ciEnv ? { ...placed, ciEnvFile: decl.ciEnv } : placed;
+  const ctx = {
+    ...placed,
+    ...(decl.ciEnv ? { ciEnvFile: decl.ciEnv } : {}),
+    ...(input.withholdBody ? {} : { bodyFile: jobBodyPath(deps.root, job.id) }),
+  };
   if (placement.note) log(placement.note);
-  logUnsupported(decl, log);
-  const secrets = declaredSecrets(decl, log);
   const host = placement.kind === "remote" ? placement.host.name : placement.host;
+  const pathsFor = (remote: boolean) =>
+    ensureCiDataPaths({
+      decl,
+      host: {
+        name: remote ? host : "local",
+        entry: remote && placement.kind === "remote" ? placement.host : undefined,
+      },
+      localDataRoot: ctx.dataRoot,
+      run: deps.run,
+      runRemote: deps.runRemote,
+      log,
+    });
+  const pathsMissing = await pathsFor(placement.kind === "remote");
+  if (pathsMissing && (pathsMissing.kind === "admin" || placement.kind !== "remote")) {
+    return { kind: "fail", reason: pathsMissing.reason };
+  }
+  // A remote host that gave no verdict on its paths is down for this run: CI runs here.
+  if (pathsMissing)
+    log(`CI host ${host} unavailable (${pathsMissing.reason}); CI runs on this host`);
+  // The step the CI rules judge runs stamped, when the base has adopted them (PLAYBOOK §14).
+  const judgedName = judgedStepName(decl, input.steps);
+  const judgeBase = ctx.ontoSha ?? ctx.baseSha;
+  const judged =
+    judgedName !== null &&
+    (await judgeThisRun({ run: deps.run, worktree: ctx.worktree, base: judgeBase, log }));
+  const steps = input.steps.map((s) =>
+    judged && s.name === judgedName ? { ...s, stamp: true } : s,
+  );
+  const secrets = declaredSecrets(decl, log);
+  const doppler = { run: deps.run };
   updateJob(deps.root, job.id, {
     ci_wait: undefined,
     ci_lease: { host, routed_at: new Date().toISOString() },
   });
 
   const outputs: string[] = [];
+  const results = new Map<string, ProcessResult>();
   let failed: FailedStep | null = null;
   const record = (name: string, at: string, res: ProcessResult, ms: number): boolean => {
+    results.set(name, res);
     timings.push({ name, host: at, exit: res.exitCode, ms });
     updateJob(deps.root, job.id, { steps: [...timings] });
     mark(deps.root, job.id, `STEP name=${name} host=${at} exit=${res.exitCode} ms=${ms}`);
@@ -254,8 +279,25 @@ export async function runCiSteps(input: {
   const cancelled = () => cancelRequested(deps.root, job.id);
 
   try {
+    // Minted inside the try whose finally revokes them: a throw after the mint leaks none.
+    Object.assign(
+      secrets,
+      await mintJobDopplerTokens({
+        deps: doppler,
+        root: deps.root,
+        jobId: job.id,
+        decl,
+        nowMs: Date.now(),
+        log,
+      }),
+    );
     let ranRemote = false;
-    if (placement.kind === "remote" && placement.host.ssh && !steps.some((s) => s.hook)) {
+    if (
+      placement.kind === "remote" &&
+      placement.host.ssh &&
+      !pathsMissing &&
+      !steps.some((s) => s.hook)
+    ) {
       const remoteHost = placement.host.name;
       const remoteEntry = { ...placement.host, ssh: placement.host.ssh };
       if (deps.ensureRemoteHostCurrent) {
@@ -272,7 +314,9 @@ export async function runCiSteps(input: {
           host: remoteEntry,
           decl,
           ctx: { ...ctx, ontoSha: ctx.ontoSha ?? ctx.baseSha, tipSha: ctx.tipSha ?? "" },
-          body: NodeFS.readFileSync(jobBodyPath(deps.root, job.id), "utf8"),
+          body: input.withholdBody
+            ? ""
+            : NodeFS.readFileSync(jobBodyPath(deps.root, job.id), "utf8"),
           steps,
           secrets,
           services,
@@ -293,6 +337,10 @@ export async function runCiSteps(input: {
         ranRemote = true;
       }
     }
+    if (!ranRemote && placement.kind === "remote") {
+      const missing = await pathsFor(false);
+      if (missing) return { kind: "fail", reason: missing.reason };
+    }
     if (!ranRemote) {
       const local = await runLocalSteps(services, ctx.worktree, deps, log, async (stepCtx) => {
         for (const step of steps) {
@@ -309,6 +357,7 @@ export async function runCiSteps(input: {
               withholdSecrets: step.withholdSecrets,
               hook: step.hook,
               timeoutMs: step.timeoutMs,
+              stamp: step.stamp,
               run: deps.run,
             }),
           );
@@ -331,8 +380,26 @@ export async function runCiSteps(input: {
         failed: failure,
       };
     }
+    const judgedRes = judged && judgedName ? results.get(judgedName) : undefined;
+    if (judgedRes && !cancelled()) {
+      const why = await judgeStepOutput({
+        run: deps.run,
+        jobId: job.id,
+        worktree: ctx.worktree,
+        base: judgeBase,
+        output: `${judgedRes.stdout}${judgedRes.stderr}`,
+        log,
+      });
+      if (why) {
+        return {
+          kind: "fail",
+          reason: judgedName === "ship_merge_gate" && ctx.pr ? `${why} pr=${ctx.pr}` : why,
+        };
+      }
+    }
     return cancelled() ? { kind: "cancelled" } : { kind: "pass" };
   } finally {
+    await revokeJobDopplerTokens({ deps: doppler, root: deps.root, jobId: job.id, log });
     if (readJob(deps.root, job.id)?.ci_lease) updateJob(deps.root, job.id, { ci_lease: undefined });
   }
 }

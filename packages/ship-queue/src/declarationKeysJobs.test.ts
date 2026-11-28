@@ -1,0 +1,254 @@
+// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Declaration keys the legacy queue ran, run in real jobs over temporary git repositories: unknown keys, preconditions, resolvers, pre-cleanup, cleanup words, the failure summary, and the CI run judge.
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
+import { afterEach, describe, expect, it } from "vite-plus/test";
+
+import { declarationKeyProblems, declaredKeys } from "./declarationKeys.ts";
+import { readJob, readLog, updateJob } from "./jobStore.ts";
+import { fixtureCleanups, makeFixture, sh } from "./testing/shipStepsFixture.ts";
+import { runJob } from "./worker.ts";
+
+afterEach(() => {
+  for (const cleanup of fixtureCleanups.splice(0)) cleanup();
+});
+
+type Fixture = ReturnType<typeof makeFixture>;
+
+/** Commits FILES (scripts executable) to the base and pushes it. */
+function addToMain(fx: Fixture, files: Record<string, string>): void {
+  for (const [file, text] of Object.entries(files)) {
+    const path = NodePath.join(fx.primary, file);
+    NodeFS.mkdirSync(NodePath.dirname(path), { recursive: true });
+    NodeFS.writeFileSync(path, text, { mode: file.endsWith(".sh") ? 0o755 : 0o644 });
+  }
+  sh(fx.primary, ["add", "-A"]);
+  sh(fx.primary, ["commit", "-q", "-m", `base adds ${Object.keys(files).join(" ")}`]);
+  sh(fx.primary, ["push", "-q", "origin", "HEAD:refs/heads/main"]);
+}
+
+describe("declaration keys", () => {
+  it("knows every key the legacy queue read, warns on retired ones, and refuses the rest", () => {
+    const keys = declaredKeys(
+      "base_ref=origin/main\nship_idle=x.sh\nship_disposable=dist/\nship_bogus=1\nshared_db_run=pnpm test\n",
+    );
+    expect(keys.map((k) => [k.key, k.status])).toEqual([
+      ["base_ref", "handled"],
+      ["ship_idle", "handled"],
+      ["ship_disposable", "retired"],
+      ["ship_bogus", "unknown"],
+    ]);
+    expect(declarationKeyProblems("ship_cleanup=worktree branch remote-verified\n")).toEqual([]);
+    expect(declarationKeyProblems("ship_cleanup=remote-verifed\nship_bogus=1\n")).toEqual([
+      "unknown ship_cleanup word 'remote-verifed'",
+      "unknown declaration key ship_bogus",
+    ]);
+  });
+
+  it("fails a job whose base declares a key no phase runs, before any step", async () => {
+    const fx = makeFixture({ declaration: "ship_deploy_target=prod\n" });
+    const id = await fx.submit(
+      fx.worktree("feat/149-unknown", { "u.txt": "u\n" }),
+      "feat/149-unknown",
+    );
+    expect(await runJob(fx.deps, id)).toBe("ended");
+    expect(readJob(fx.root, id)).toMatchObject({
+      state: "failed",
+      reason: "declaration unknown declaration key ship_deploy_target",
+    });
+    expect(fx.ciRuns()).toBe(0);
+  });
+});
+
+describe("landing keys", () => {
+  it("waits while a precondition fails and lands once it holds", async () => {
+    const fx = makeFixture({ declaration: "ship_precondition=scripts/ship/lease.sh\n" });
+    addToMain(fx, {
+      "scripts/ship/lease.sh": '#!/usr/bin/env bash\n[ -f "$SHIP_QUEUE_STATE/lease-free" ]\n',
+    });
+    const id = await fx.submit(fx.worktree("feat/149-pre", { "p.txt": "p\n" }), "feat/149-pre");
+
+    expect(await runJob(fx.deps, id)).toBe("blocked");
+    expect(readLog(fx.root, id)).toContain(
+      "a precondition does not hold (scripts/ship/lease.sh (exit 1)); waiting",
+    );
+    expect(fx.merged).toEqual([]);
+
+    NodeFS.writeFileSync(fx.stateFile("lease-free"), "");
+    updateJob(fx.root, id, { retry_after: undefined });
+    expect(await runJob(fx.deps, id)).toBe("ended");
+    expect(readJob(fx.root, id)).toMatchObject({ state: "done" });
+    expect(readJob(fx.root, id)?.precondition_since).toBeUndefined();
+  });
+
+  it("fails a landing whose precondition does not hold within ship_precondition_wait_s", async () => {
+    const fx = makeFixture({
+      declaration: "ship_precondition=scripts/ship/lease.sh\nship_precondition_wait_s=0\n",
+    });
+    addToMain(fx, { "scripts/ship/lease.sh": "#!/usr/bin/env bash\nexit 1\n" });
+    const id = await fx.submit(
+      fx.worktree("feat/149-prefail", { "q.txt": "q\n" }),
+      "feat/149-prefail",
+    );
+    expect(await runJob(fx.deps, id)).toBe("ended");
+    expect(readJob(fx.root, id)).toMatchObject({ state: "failed", reason: "precondition pr=1" });
+  });
+
+  it("resolves a rebase conflict in a declared path with its ship_resolver step", async () => {
+    const fx = makeFixture({
+      declaration: "ship_resolver=baseline.json scripts/ship/resolve.sh\n",
+    });
+    addToMain(fx, {
+      "baseline.json": "{}\n",
+      "scripts/ship/resolve.sh":
+        '#!/usr/bin/env bash\nprintf \'{"resolved":"%s"}\\n\' "$2" > "$1/$4"\n',
+    });
+    const wt = fx.worktree("feat/149-resolve", { "baseline.json": '{"branch":1}\n' });
+    addToMain(fx, { "baseline.json": '{"main":1}\n' });
+    const id = await fx.submit(wt, "feat/149-resolve");
+
+    expect(await runJob(fx.deps, id)).toBe("ended");
+    expect(readJob(fx.root, id)?.state).toBe("done");
+    sh(fx.primary, ["fetch", "-q", "origin"]);
+    expect(sh(fx.primary, ["show", "origin/main:baseline.json"])).toBe(
+      '{"resolved":"feat/149-resolve"}',
+    );
+  });
+
+  it("refuses a rebase conflict outside the declared resolvers", async () => {
+    const fx = makeFixture({
+      declaration: "ship_resolver=baseline.json scripts/ship/resolve.sh\n",
+    });
+    addToMain(fx, {
+      "other.txt": "a\n",
+      "scripts/ship/resolve.sh": "#!/usr/bin/env bash\nexit 0\n",
+    });
+    const wt = fx.worktree("feat/149-outside", { "other.txt": "branch\n" });
+    addToMain(fx, { "other.txt": "main\n" });
+    const id = await fx.submit(wt, "feat/149-outside");
+    expect(await runJob(fx.deps, id)).toBe("ended");
+    const job = readJob(fx.root, id)!;
+    expect(job.state).toBe("failed");
+    expect(job.reason).toBe("rebase_conflict files=other.txt");
+    expect(readLog(fx.root, id)).toContain("conflict outside the declared resolvers: other.txt");
+  });
+});
+
+describe("after-merge keys", () => {
+  it("runs ship_pre_cleanup with the worktree, its marker lines as markers, before the cleanup", async () => {
+    const fx = makeFixture({ declaration: "ship_pre_cleanup=scripts/ship/orphans.sh\n" });
+    addToMain(fx, {
+      "scripts/ship/orphans.sh":
+        '#!/usr/bin/env bash\n[ -d "$1" ] || exit 4\necho "looking in $1"\necho "KILLED_ORPHAN pid=4242 cmd=dev-server"\necho "LEFT_RUNNING pid=7 cmd=db"\n',
+    });
+    const wt = fx.worktree("feat/149-orphans", { "o.txt": "o\n" });
+    const id = await fx.submit(wt, "feat/149-orphans");
+    expect(await runJob(fx.deps, id)).toBe("ended");
+    expect(readJob(fx.root, id)).toMatchObject({ state: "done", pre_cleanup_done: true });
+    const markers = fx.markers(id);
+    expect(markers).toContain("KILLED_ORPHAN pid=4242 cmd=dev-server");
+    expect(markers).toContain("LEFT_RUNNING pid=7 cmd=db");
+    expect(readLog(fx.root, id)).toContain(`looking in ${wt}`);
+    expect(markers.findIndex((l) => l.startsWith("KILLED_ORPHAN"))).toBeLessThan(
+      markers.findIndex((l) => l.startsWith("CLEANED")),
+    );
+  });
+
+  it("fails a merged job whose ship_pre_cleanup fails", async () => {
+    const fx = makeFixture({ declaration: "ship_pre_cleanup=scripts/ship/orphans.sh\n" });
+    addToMain(fx, { "scripts/ship/orphans.sh": "#!/usr/bin/env bash\nexit 3\n" });
+    const id = await fx.submit(
+      fx.worktree("feat/149-orphfail", { "o.txt": "o\n" }),
+      "feat/149-orphfail",
+    );
+    expect(await runJob(fx.deps, id)).toBe("ended");
+    expect(readJob(fx.root, id)).toMatchObject({
+      state: "failed",
+      reason: "pre_cleanup_failed pr=1 (merged)",
+    });
+  });
+
+  /** A remote that refuses every branch deletion, as a protected branch or a hook would. */
+  function refuseDeletes(fx: Fixture): void {
+    const hook = NodePath.join(
+      fx.tmp,
+      "remotes",
+      "acme-fixture",
+      "sample-repo.git",
+      "hooks",
+      "pre-receive",
+    );
+    NodeFS.writeFileSync(
+      hook,
+      '#!/usr/bin/env bash\nwhile read -r old new ref; do [ "$new" != 0000000000000000000000000000000000000000 ] || { echo "deletes refused"; exit 1; }; done\n',
+      { mode: 0o755 },
+    );
+  }
+
+  it("with remote-verified, fails a job whose remote branch stays and removes nothing else", async () => {
+    const fx = makeFixture({ declaration: "ship_cleanup=worktree branch remote-verified\n" });
+    refuseDeletes(fx);
+    const wt = fx.worktree("feat/149-verified", { "v.txt": "v\n" });
+    const id = await fx.submit(wt, "feat/149-verified");
+    expect(await runJob(fx.deps, id)).toBe("ended");
+    expect(readJob(fx.root, id)).toMatchObject({
+      state: "failed",
+      reason: "remote_branch_left pr=1 (merged)",
+    });
+    expect(NodeFS.existsSync(wt)).toBe(true);
+    expect(fx.markers(id).some((l) => l.startsWith("CLEANED"))).toBe(false);
+  });
+
+  it("without remote-verified, reports a remote branch left and finishes the cleanup", async () => {
+    const fx = makeFixture();
+    refuseDeletes(fx);
+    const wt = fx.worktree("feat/149-unverified", { "w.txt": "w\n" });
+    const id = await fx.submit(wt, "feat/149-unverified");
+    expect(await runJob(fx.deps, id)).toBe("ended");
+    expect(readJob(fx.root, id)?.state).toBe("done");
+    expect(NodeFS.existsSync(wt)).toBe(false);
+    expect(fx.markers(id).find((l) => l.startsWith("CLEANED"))).toContain("remote_state=left");
+  });
+});
+
+describe("CI failure and judge keys", () => {
+  it("names the failing stage from the repo's ship_push_summary step", async () => {
+    const fx = makeFixture({ declaration: "ship_push_summary=scripts/ship/summary.sh\n" });
+    addToMain(fx, {
+      "scripts/ship/summary.sh":
+        '#!/usr/bin/env bash\ngrep -q "1 test failed" "$1" && echo "unit tests"\n',
+    });
+    const id = await fx.submit(
+      fx.worktree("feat/149-summary", { "ci-fail": "1\n" }),
+      "feat/149-summary",
+    );
+    expect(await runJob(fx.deps, id)).toBe("ended");
+    expect(readJob(fx.root, id)).toMatchObject({
+      state: "failed",
+      reason: "ci step=ship_ci exit=3 stage=unit tests",
+    });
+  });
+
+  it("judges a stamped CI run by the change's own ci block once the base adopted it", async () => {
+    const fx = makeFixture();
+    addToMain(fx, { "playbook.json": '{"ci":{"parallel":2}}\n' });
+    const id = await fx.submit(fx.worktree("feat/149-judge", { "j.txt": "j\n" }), "feat/149-judge");
+    expect(await runJob(fx.deps, id)).toBe("ended");
+    const job = readJob(fx.root, id)!;
+    expect(job.state).toBe("failed");
+    expect(job.reason).toMatch(/^ci_un(selected|measured)$/);
+    const output = NodeFS.readFileSync(NodePath.join(fx.root, "jobs", id, "ci-output.txt"), "utf8");
+    expect(output).toMatch(/^ {2}\+ *\d+\.\d{3} \| ci: 42 tests passed/m);
+    expect(readLog(fx.root, id)).toContain("ci-run FAILED:");
+  });
+
+  it("leaves a run unjudged while the base has not adopted the ci block", async () => {
+    const fx = makeFixture();
+    const id = await fx.submit(
+      fx.worktree("feat/149-unjudged", { "k.txt": "k\n" }),
+      "feat/149-unjudged",
+    );
+    expect(await runJob(fx.deps, id)).toBe("ended");
+    expect(readJob(fx.root, id)?.state).toBe("done");
+    expect(readLog(fx.root, id)).toContain("ci-run: not judged");
+  });
+});

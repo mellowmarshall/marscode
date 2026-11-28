@@ -12,8 +12,10 @@ import {
   readRegistration,
   writeRegistration,
 } from "./jobStore.ts";
+import { parseShipDeclaration, type ShipDeclaration } from "./declaration.ts";
 import {
   currentBranch,
+  gitOut,
   isAncestor,
   primaryOf,
   remoteUrl,
@@ -22,7 +24,16 @@ import {
   revParse,
   worktreeChanges,
 } from "./gitQueries.ts";
+import { junkAllowProblem } from "./junkGate.ts";
 import { isPrivateVisibility } from "./repoVisibility.ts";
+import {
+  findReviewLog,
+  reviewJobFields,
+  storeReviewLog,
+  type JobReviewFields,
+  type ReviewFlags,
+  type ReviewLog,
+} from "./submitReview.ts";
 import type { JobRecord, ShipQueueDeps } from "./types.ts";
 import { readCurrentWorkerVersion, withVersionsLock } from "./workerVersion.ts";
 
@@ -48,6 +59,18 @@ export interface SubmitInput {
   readonly body: string;
   readonly identity: AgentIdentity;
   readonly remote?: string | undefined;
+  /**
+   * The adversarial review gate (`--review` / `--review-thread`). The CLI always passes it, so
+   * every `ship-queue submit` presents a review log; an engine caller that omits it skips the gate.
+   */
+  readonly review?: SubmitReviewInput | undefined;
+}
+
+export interface SubmitReviewInput extends ReviewFlags {
+  /** The body file's path, named in a refusal. */
+  readonly bodyPath?: string | undefined;
+  /** T3's home (`$T3CODE_HOME`), where a review thread is looked up. */
+  readonly t3Home?: string | undefined;
 }
 
 export type SubmitResult =
@@ -146,8 +169,41 @@ async function stackedOn(
   return null;
 }
 
-export async function submitJob(deps: ShipQueueDeps, input: SubmitInput): Promise<SubmitResult> {
-  const refuse = (reason: string): SubmitResult => ({ ok: false, reason });
+/** What a submit's checks resolve: everything a job record needs, before it is created. */
+export interface CheckedSubmission {
+  readonly repo: string;
+  readonly primary: string;
+  readonly worktree: string;
+  readonly remote: string;
+  readonly remoteUrl: string;
+  readonly baseBranch: string;
+  /** The base commit the job ships onto as of now (`remote/baseBranch`). */
+  readonly baseSha: string;
+  readonly headSha: string;
+  readonly decl: ShipDeclaration | null;
+  /** Open jobs of the branch stopped on a CHALLENGED review, which this submit replaces. */
+  readonly challenged: ReadonlyArray<JobRecord>;
+}
+
+export type CheckResult =
+  | { readonly ok: true; readonly value: CheckedSubmission }
+  | { readonly ok: false; readonly reason: string };
+
+/**
+ * The submit's checks of the worktree, the branch, the repo and (when given) the body, shared by
+ * `submit` and `preflight`. A preflight passes no title or body to skip their checks.
+ */
+export async function checkSubmission(
+  deps: ShipQueueDeps,
+  input: {
+    readonly worktree: string;
+    readonly branch: string;
+    readonly title?: string | undefined;
+    readonly body?: string | undefined;
+    readonly remote?: string | undefined;
+  },
+): Promise<CheckResult> {
+  const refuse = (reason: string): CheckResult => ({ ok: false, reason });
   const remote = input.remote ?? "origin";
   const worktree = NodePath.resolve(input.worktree);
   const dotGit = NodePath.join(worktree, ".git");
@@ -157,9 +213,11 @@ export async function submitJob(deps: ShipQueueDeps, input: SubmitInput): Promis
       `${worktree} is a primary checkout, not a worktree: ship from your own worktree on its own branch`,
     );
   }
-  if (!input.title.trim()) return refuse("empty title");
-  const bodyWhy = bodyProblem(input.body);
-  if (bodyWhy) return refuse(bodyWhy);
+  if (input.title !== undefined && !input.title.trim()) return refuse("empty title");
+  if (input.body !== undefined) {
+    const bodyWhy = bodyProblem(input.body);
+    if (bodyWhy) return refuse(bodyWhy);
+  }
 
   const repo = await resolveRepoSlug(deps.run, worktree, remote);
   if (!repo) return refuse(`cannot resolve the repository from remote '${remote}' of ${worktree}`);
@@ -195,15 +253,67 @@ export async function submitJob(deps: ShipQueueDeps, input: SubmitInput): Promis
   if (sameBranch.length > challenged.length) {
     return refuse(`${repo} ${input.branch} is already queued or running`);
   }
-  const baseRef = (await revParse(deps.run, worktree, `${remote}/${baseBranch}`)) ?? baseBranch;
+  const baseSha = await revParse(deps.run, worktree, `${remote}/${baseBranch}`);
+  const baseRef = baseSha ?? baseBranch;
+  const decl = baseSha ? await baseDeclaration(deps, worktree, baseSha) : null;
+  const declWhy = decl ? junkAllowProblem(decl, `${remote}/${baseBranch}`) : null;
+  if (declWhy) return refuse(declWhy);
   const stacked = await stackedOn(deps, worktree, input.branch, repo, baseRef);
   if (stacked) {
     return refuse(
       `${input.branch} carries the unmerged commits of ${stacked}: stacked branches do not ship; ship that one first`,
     );
   }
-  const premiseWhy = premiseProblem(deps.root, repo, input.branch, input.body);
-  if (premiseWhy) return refuse(premiseWhy);
+  if (input.body !== undefined) {
+    const premiseWhy = premiseProblem(deps.root, repo, input.branch, input.body);
+    if (premiseWhy) return refuse(premiseWhy);
+  }
+  return {
+    ok: true,
+    value: {
+      repo,
+      primary,
+      worktree,
+      remote,
+      remoteUrl: url,
+      baseBranch,
+      baseSha: baseSha ?? "",
+      headSha,
+      decl,
+      challenged,
+    },
+  };
+}
+
+/** The base's declaration, as the job reads it; null when the base has none. */
+async function baseDeclaration(
+  deps: ShipQueueDeps,
+  worktree: string,
+  baseSha: string,
+): Promise<ShipDeclaration | null> {
+  const conf = await gitOut(deps.run, worktree, ["show", `${baseSha}:.tree-guard.conf`]);
+  if (conf === null) return null;
+  const playbook = (await gitOut(deps.run, worktree, ["show", `${baseSha}:playbook.json`])) ?? "";
+  return parseShipDeclaration(conf, playbook, ".tree-guard.conf");
+}
+
+export async function submitJob(deps: ShipQueueDeps, input: SubmitInput): Promise<SubmitResult> {
+  const refuse = (reason: string): SubmitResult => ({ ok: false, reason });
+  const checked = await checkSubmission(deps, input);
+  if (!checked.ok) return checked;
+  const { repo, primary, worktree, remote, baseBranch, headSha, challenged } = checked.value;
+  let review: ReviewLog | null = null;
+  if (input.review) {
+    const found = findReviewLog({
+      review: input.review,
+      bodyText: input.body,
+      bodyPath: input.review.bodyPath,
+      submitterThread: input.identity.thread,
+      t3Home: input.review.t3Home,
+    });
+    if (!found.ok) return refuse(found.why);
+    review = found.value;
+  }
 
   for (const job of challenged) {
     if (!supersedeChallengedJob(deps, job)) {
@@ -216,10 +326,11 @@ export async function submitJob(deps: ShipQueueDeps, input: SubmitInput): Promis
       "the PR carries no agent stamp: no agent session or thread is known for this submit",
     );
   }
-  writeRegistration(deps.root, repo, { primary, remoteUrl: url });
+  writeRegistration(deps.root, repo, { primary, remoteUrl: checked.value.remoteUrl });
   const visibility = (await deps.forge.repoVisibility?.({ cwd: worktree, repo })) ?? "unknown";
   const audience = isPrivateVisibility(visibility) ? "private" : "public";
   const stampedBody = stampBody(input.body, input.identity, audience);
+  const reviewFields: JobReviewFields = review ? reviewJobFields(review) : {};
   const created = withVersionsLock(
     deps.root,
     { self: deps.self, isAlive: deps.isProcessAlive },
@@ -237,6 +348,7 @@ export async function submitJob(deps: ShipQueueDeps, input: SubmitInput): Promis
           title: input.title.trim(),
           head_sha: headSha,
           ...(input.identity.thread?.trim() ? { thread_id: input.identity.thread.trim() } : {}),
+          ...reviewFields,
           ...(pinnedVersion
             ? { worker_version: pinnedVersion.version, worker_entry: pinnedVersion.entryPath }
             : {}),
@@ -250,6 +362,7 @@ export async function submitJob(deps: ShipQueueDeps, input: SubmitInput): Promis
     return refuse("queue versions lock is held by another live process; retry submit");
   }
   const { id, record } = created.value;
+  if (review) storeReviewLog(deps.root, id, review);
   mark(
     deps.root,
     id,

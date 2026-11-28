@@ -3,6 +3,7 @@ import type { WireGuardBundle } from "@t3tools/guard-protocol/bundle-inspect";
 import type { CiHostEntry } from "./ciHosts.ts";
 import type { CiPlacer } from "./ciPlacement.ts";
 import type { ProcessIdentity } from "./processIdentity.ts";
+import type { RootGrantRequest } from "./rootGrant.ts";
 import type { RemoteCommandRunner } from "./sshExec.ts";
 import type { WorkerRuntimeVersion } from "./workerVersion.ts";
 
@@ -93,6 +94,17 @@ export interface JobRecord {
   readonly worker_version?: string | undefined;
   /** Canonical CLI entrypoint path for `worker_version`. */
   readonly worker_entry?: string | undefined;
+  /** When a declared `ship_precondition` first failed to hold for this landing. */
+  readonly precondition_since?: string | undefined;
+  /** The head that wait is for: a new rebase starts the wait again. */
+  readonly precondition_tip?: string | undefined;
+  /** The declared `ship_pre_cleanup` ran after the merge (crash recovery never runs it twice). */
+  readonly pre_cleanup_done?: boolean | undefined;
+  /** Where the job's adversarial review came from (`submit --review`, `--review-thread`, the body). */
+  readonly adversarial_review?: "file" | "thread" | "body" | "overridden" | undefined;
+  readonly review_thread_id?: string | undefined;
+  /** A root grant the job waits for on a CI host; `refuse-grant` refuses it. */
+  readonly needs_root?: RootGrantRequest | null | undefined;
 }
 
 export interface ProcessResult {

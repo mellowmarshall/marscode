@@ -1,12 +1,15 @@
 // @effect-diagnostics nodeBuiltinImport:off - Declaration-driven local and remote CI step runner sharing one unified toolchain env.
 import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import { shellSingleQuote } from "@t3tools/ssh/command";
 
 import { ciEnvSourceShell, isStepEnvName, wrapArgvWithCiEnv } from "./ciEnvFile.ts";
+import { STAMP_PY, stampedArgv } from "./ciStageStamp.ts";
 import type { ShipDeclaration } from "./declaration.ts";
 import { formatSecretStdinPayload } from "./dopplerBroker.ts";
+import { HOST_MEDIA_ENV_SH, readHostMediaEnv } from "./hostMediaEnv.ts";
 import { jobEvidenceDir } from "./jobStore.ts";
 import { sshRemoteCommandRunner, type RemoteCommandRunner } from "./sshExec.ts";
 import { allowlistedStepBaseEnv, buildRemoteEnvAllowlistScript } from "./stepEnv.ts";
@@ -48,6 +51,8 @@ export interface StepJobContext {
   readonly ownerApproved?: boolean | undefined;
   /** `ship_ci_env`, relative to the worktree: a CI step's shell sources it first. */
   readonly ciEnvFile?: string | undefined;
+  /** The PR body a CI step reads (SHIP_QUEUE_BODYFILE); absent for a gate that gets none. */
+  readonly bodyFile?: string | undefined;
   /** What the job's started services give a CI step (`SHIP_QUEUE_CI_SERVICES`, the project). */
   readonly ciServiceEnv?: Readonly<Record<string, string>> | undefined;
 }
@@ -67,6 +72,8 @@ export interface LocalStepInput {
   /** An executable git hook run in place of a declared script: its own path, git's arguments and stdin. */
   readonly hook?: StepHook | undefined;
   readonly timeoutMs?: number | undefined;
+  /** The step's output stamped line by line, stdout and stderr merged, for the CI run judge. */
+  readonly stamp?: boolean | undefined;
   readonly run: ProcessRunner;
 }
 
@@ -86,6 +93,7 @@ export interface RemoteStepInput {
   readonly secrets?: Readonly<Record<string, string>> | undefined;
   readonly withholdSecrets?: boolean | undefined;
   readonly timeoutMs?: number | undefined;
+  readonly stamp?: boolean | undefined;
   readonly runRemote?: RemoteCommandRunner | undefined;
 }
 
@@ -190,6 +198,16 @@ export function buildLocalStepEnv(input: {
     if (env.RUSTC_WRAPPER === "sccache") {
       env.CARGO_INCREMENTAL = "0";
     }
+    if (input.ctx.bodyFile) env.SHIP_QUEUE_BODYFILE = input.ctx.bodyFile;
+    // An empty Doppler config dir: the CLI never falls back to this host's own login.
+    env.DOPPLER_CONFIG_DIR = NodePath.join(
+      input.ctx.queueRoot,
+      "jobs",
+      input.ctx.jobId,
+      "doppler-config",
+    );
+    // The host's browser GPU path and WebKit video word, as its probes recorded them.
+    Object.assign(env, readHostMediaEnv(input.homeDir ?? NodeOS.homedir()));
     for (const [key, value] of Object.entries(input.ctx.ciServiceEnv ?? {})) {
       if (isStepEnvName(key)) env[key] = value;
     }
@@ -224,10 +242,12 @@ export async function runLocalStep(input: LocalStepInput): Promise<ProcessResult
   if (stateDir) NodeFS.mkdirSync(stateDir, { recursive: true });
   const evidenceDir = env.PLAYBOOK_EVIDENCE_DIR;
   if (evidenceDir) NodeFS.mkdirSync(evidenceDir, { recursive: true });
-  const argv =
+  if (env.DOPPLER_CONFIG_DIR) NodeFS.mkdirSync(env.DOPPLER_CONFIG_DIR, { recursive: true });
+  const sourced =
     input.mode === "ci" && input.ctx.ciEnvFile
       ? wrapArgvWithCiEnv(NodePath.join(input.ctx.worktree, input.ctx.ciEnvFile), resolved.argv)
       : resolved.argv;
+  const argv = input.stamp ? stampedArgv(sourced) : sourced;
   const [command, ...args] = argv;
   return input.run({
     command: command!,
@@ -250,6 +270,7 @@ export function buildRemoteStepScript(input: {
   readonly ctx: StepJobContext;
   readonly cmdline: string;
   readonly extraArgs?: ReadonlyArray<string> | undefined;
+  readonly stamp?: boolean | undefined;
 }): string {
   const dataRootShell = formatDataRootShell(input.remoteDataRootDeclared);
   const setup = buildToolchainShellSetup({ dataRootShell });
@@ -285,6 +306,7 @@ export function buildRemoteStepScript(input: {
   return [
     buildRemoteEnvAllowlistScript(),
     setup,
+    HOST_MEDIA_ENV_SH,
     `if [ "\${RUSTC_WRAPPER:-}" = sccache ]; then export CARGO_INCREMENTAL=0 SCCACHE_BASEDIRS=${shellSingleQuote(`${input.remoteWorktree}:`)}"${dataRootShell}" SCCACHE_SERVER_UDS=${shellSingleQuote(remoteSocketPath)}; fi`,
     `cd ${shellSingleQuote(input.remoteWorktree)} || exit 99`,
     `sq_g=$(git rev-parse --absolute-git-dir) || exit 99`,
@@ -296,6 +318,12 @@ export function buildRemoteStepScript(input: {
       ? [ciEnvSourceShell(shellSingleQuote(`./${input.ctx.ciEnvFile}`))]
       : []),
     `sq_cmd=(bash "$SHIP_QUEUE_BASE_TREE"/${shellSingleQuote(stepScript)}${stepArgs ? ` ${stepArgs}` : ""})`,
+    ...(input.stamp
+      ? [
+          `sq_stamp=${shellSingleQuote(STAMP_PY)}`,
+          `sq_cmd=(python3 -c "$sq_stamp" -- "\${sq_cmd[@]}")`,
+        ]
+      : []),
     `if [ "$(uname -s 2>/dev/null)" = Darwin ] && command -v caffeinate >/dev/null 2>&1; then sq_cmd=(caffeinate -i -s "\${sq_cmd[@]}"); fi`,
     `"\${sq_cmd[@]}" <&0`,
   ].join("\n");
@@ -310,6 +338,7 @@ export async function runRemoteStep(input: RemoteStepInput): Promise<ProcessResu
     ctx: input.ctx,
     cmdline: input.cmdline,
     extraArgs: input.extraArgs,
+    stamp: input.stamp,
   });
   const stdin = formatSecretStdinPayload(input.secrets ?? {}, input.withholdSecrets);
   return runner(input.sshAlias, script, {

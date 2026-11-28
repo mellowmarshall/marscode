@@ -2344,12 +2344,18 @@ importers:
       '@t3tools/guard-protocol':
         specifier: workspace:*
         version: link:../guard-protocol
+      '@t3tools/host-guards':
+        specifier: workspace:*
+        version: link:../host-guards
       '@t3tools/hygiene':
         specifier: workspace:*
         version: link:../hygiene
       '@t3tools/playbook':
         specifier: workspace:*
         version: link:../playbook
+      '@t3tools/runlog':
+        specifier: workspace:*
+        version: link:../runlog
       '@t3tools/ssh':
         specifier: workspace:*
         version: link:../ssh

@@ -4,11 +4,21 @@ import * as NodePath from "node:path";
 
 import { postOverrideComment } from "./challengeGate.ts";
 import { git } from "./gitQueries.ts";
-import { appendLog, jobBodyPath, jobDir, jobReviewPath, mark, updateJob } from "./jobStore.ts";
+import {
+  appendLog,
+  jobBodyPath,
+  jobDir,
+  jobReviewPath,
+  mark,
+  requireJob,
+  updateJob,
+} from "./jobStore.ts";
+import { checkPreconditions } from "./landPreconditions.ts";
 import { markerValue } from "./markers.ts";
 import { runMergeGate } from "./mergeGate.ts";
 import { recordPush } from "./rebaseEngine.ts";
 import { readShipDeclaration, runMergeStep } from "./shipSteps.ts";
+import { prCreatedByJobPath } from "./submitReview.ts";
 import type { JobRecord, ShipQueueDeps } from "./types.ts";
 
 const MAX_REVIEW_COMMENT_CHARS = 60_000;
@@ -126,6 +136,12 @@ export async function pullRequestPhase(
       head: job.branch,
     });
     if (existing) await postOverrideComment(deps, job, existing.number);
+    // A review taken from the body is never posted onto a PR this job made (submit --review rules).
+    if (!existing) {
+      const marker = prCreatedByJobPath(deps.root, job.id);
+      NodeFS.mkdirSync(NodePath.dirname(marker), { recursive: true });
+      NodeFS.writeFileSync(marker, "");
+    }
     const pr =
       existing ??
       (await deps.forge.createPullRequest({
@@ -166,9 +182,16 @@ export async function landPhase(
 ): Promise<LandResult> {
   const decl = await readShipDeclaration(deps, job, rebase.head);
   if (decl) {
+    // The preconditions hold before the gate, and again after it (a lease taken meanwhile).
+    const before = await checkPreconditions(deps, job, decl, rebase, pr);
+    if (before.kind !== "hold") return before.kind === "wait" ? { kind: "retry" } : before;
     const gate = await runMergeGate(deps, job, decl, rebase, pr);
     if (gate.kind === "wait") return { kind: "retry" };
     if (gate.kind === "fail") return { kind: "fail", reason: gate.reason };
+    if (decl.mergeGate.trim()) {
+      const after = await checkPreconditions(deps, requireJob(deps.root, job.id), decl, rebase, pr);
+      if (after.kind !== "hold") return after.kind === "wait" ? { kind: "retry" } : after;
+    }
   }
   if (!decl?.merge.trim()) {
     const merged = await mergePhase(deps, job, pr, rebase.head);

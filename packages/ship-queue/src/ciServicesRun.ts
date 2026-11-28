@@ -73,7 +73,7 @@ export function serviceConfigScript(plan: CiServicePlan): string {
  */
 export function serviceUpScript(plan: CiServicePlan, services: ReadonlyArray<string>): string {
   const prefix = plan.projectPrefix;
-  const leftovers = `( cd / && docker compose ls -a -q --filter name=${q(prefix)} | grep -x ${q(`${prefix}[0-9][0-9]*`)} | while IFS= read -r p; do env -u COMPOSE_FILE docker compose -p "$p" down -v --remove-orphans --timeout 10 >/dev/null 2>&1 && echo "stopped the leftover services project $p"; done; true )`;
+  const leftovers = `( cd / && docker compose ls -a -q --filter name=${q(prefix)} | grep -xE ${q(`${prefix}p?[0-9]+`)} | while IFS= read -r p; do env -u COMPOSE_FILE docker compose -p "$p" down -v --remove-orphans --timeout 10 >/dev/null 2>&1 && echo "stopped the leftover services project $p"; done; true )`;
   return [
     envPrelude(plan),
     leftovers,

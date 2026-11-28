@@ -9,6 +9,7 @@ import {
   type FleetTelemetryProvider,
 } from "./ciRouter.ts";
 import { serviceToolSpecs } from "./ciServicesPlan.ts";
+import { unmatchedExactPins } from "./ciToolPins.ts";
 import type { ShipDeclaration } from "./declaration.ts";
 import { execOnHost, probeCiHost, type HostExecDeps } from "./hostProbe.ts";
 
@@ -103,13 +104,17 @@ export function manifestCiPlacer(options: {
         }).catch(() => null);
       }),
     );
+    const requiredTools = serviceToolSpecs(decl.ciTools, services ?? decl.ciServices);
+    // An exact pin no host has fails here, named, before any host is weighed.
+    const pins = unmatchedExactPins(requiredTools, manifest, probesByHost);
+    if (pins.length > 0) return { kind: "fail", reason: pins.join("; ") };
     const telemetry = options.telemetry ?? (await sampleHostTelemetry(hosts, options.deps));
     const routed = routeCiJob({
       queueRoot: options.queueRoot,
       manifest,
       telemetry,
       probesByHost,
-      requiredTools: serviceToolSpecs(decl.ciTools, services ?? decl.ciServices),
+      requiredTools,
       requiredArch: decl.ciArch,
       activeLeases,
       nowEpochSec: Math.floor(Date.now() / 1000),

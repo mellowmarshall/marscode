@@ -1,7 +1,10 @@
 // @effect-diagnostics nodeBuiltinImport:off - The declared `ship_merge_gate` on the landing path, right before the merge.
 import * as NodePath from "node:path";
 
+import * as NodeFS from "node:fs";
+
 import { combinedOutput, runCiSteps } from "./ciSteps.ts";
+import { jobPassRecord, jobPassReuse } from "./jobPassRecords.ts";
 import type { ShipDeclaration } from "./declaration.ts";
 import { failureExcerpt } from "./failureExcerpt.ts";
 import { checkoutIsPinned, passKey } from "./gitQueries.ts";
@@ -47,13 +50,21 @@ export async function runMergeGate(
   }
   const headIsTip = () => checkoutIsPinned(deps.run, job.worktree, rebase.head);
   if (!(await headIsTip())) return { kind: "fail", reason: `head_moved_during_ci pr=${pr}` };
+  // A pass record of this tree: the gate does not run again (ship_pass_record=merge).
+  const passRef = { deps, job, decl, stage: "merge" as const, onto: rebase.onto, rev: rebase.head };
+  if (await jobPassReuse(passRef)) {
+    updateJob(deps.root, job.id, { gate_tip: passKey(rebase) });
+    return { kind: "pass" };
+  }
   const prepared = await prepareStepTree(deps, job, decl, rebase, {
     dataRoot: process.env.SHIP_QUEUE_DATA_ROOT?.trim() ?? "",
     pr,
   });
   if (!prepared.ok) return { kind: "fail", reason: `steps_extract: ${prepared.error}` };
   const withhold = shouldWithholdSecretsForStage(decl, "merge");
-  if (withhold) log("pass-record merge: the gate gets no vendor token (ship_pass_record=merge)");
+  if (withhold) {
+    log("pass-record merge: the gate gets no PR body and no vendor token (ship_pass_record=merge)");
+  }
   log(`=== merge gate for PR #${pr} at ${rebase.head.slice(0, 12)}`);
   const timings: StepTiming[] = [...(job.steps ?? [])];
   try {
@@ -70,6 +81,7 @@ export async function runMergeGate(
       remoteAllowed: true,
       timings,
       outputFile: mergeGateOutputPath(deps.root, job.id),
+      withholdBody: withhold,
     });
     if (gate.kind === "wait") return { kind: "wait" };
     if (gate.kind === "cancelled") return { kind: "fail", reason: "cancelled" };
@@ -92,5 +104,15 @@ export async function runMergeGate(
   }
   if (!(await headIsTip())) return { kind: "fail", reason: `head_moved_during_ci pr=${pr}` };
   updateJob(deps.root, job.id, { gate_tip: passKey(rebase) });
+  const ran = timings.findLast((t) => t.name === "ship_merge_gate");
+  if (ran) {
+    let output = "";
+    try {
+      output = NodeFS.readFileSync(mergeGateOutputPath(deps.root, job.id), "utf8");
+    } catch {
+      output = "";
+    }
+    await jobPassRecord({ ...passRef, host: ran.host, output });
+  }
   return { kind: "pass" };
 }

@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from "vite-plus/test";
 import { validateCiHostsManifest } from "./ciHosts.ts";
 import { qualifyCiHosts } from "./ciRouter.ts";
 import {
+  composeProjectPrefix,
   isPinnedImage,
   mergeServiceLists,
   planCiServices,
@@ -108,7 +109,7 @@ describe("ship_ci_service declaration", () => {
       run: nodeProcessRunner,
       worktree: wt,
       tip,
-      repo: "Sample.Repo",
+      repo: "Acme-Fixture/Sample.Repo",
       jobId: "1001",
       decl,
     });
@@ -134,6 +135,14 @@ describe("ship_ci_service declaration", () => {
     });
     expect(bare).toMatchObject({ ok: false });
     if (!bare.ok) expect(bare.reason).toContain("it commits no compose file");
+  });
+});
+
+describe("compose project names", () => {
+  it("keeps the owner apart from the name, so same-named repos of two owners never share a prefix", () => {
+    expect(composeProjectPrefix("acme-x/y")).toBe("sq-acme-x_y-");
+    expect(composeProjectPrefix("acme/x-y")).toBe("sq-acme_x-y-");
+    expect(composeProjectPrefix("solo-repo")).toBe("sq-solo-repo-");
   });
 });
 

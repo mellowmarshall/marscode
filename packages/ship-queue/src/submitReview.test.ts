@@ -1,0 +1,275 @@
+// @effect-diagnostics nodeBuiltinImport:off - The submit's adversarial review log: flags, sources (file, body, T3 thread), the job's archive, and its PR comment.
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
+import * as NodeSqlite from "node:sqlite";
+import { afterEach, describe, expect, it } from "vite-plus/test";
+
+import { readJob } from "./jobStore.ts";
+import { submitJob, type SubmitInput } from "./submit.ts";
+import {
+  adversarialReviewPath,
+  formatAdversarialReviewComment,
+  parseSubmitReviewFlags,
+  postAdversarialReview,
+  prCreatedByJobPath,
+  type JobReviewFields,
+} from "./submitReview.ts";
+import { fixtureCleanups, makeFixture } from "./testing/shipStepsFixture.ts";
+import type { JobRecord } from "./types.ts";
+
+afterEach(() => {
+  for (const cleanup of fixtureCleanups.splice(0)) cleanup();
+});
+
+/** A T3 home whose state database holds the projection tables the review gate reads. */
+function t3Home(tmp: string): { readonly home: string; readonly db: NodeSqlite.DatabaseSync } {
+  const home = NodePath.join(tmp, "t3home");
+  NodeFS.mkdirSync(NodePath.join(home, "userdata"), { recursive: true });
+  const db = new NodeSqlite.DatabaseSync(NodePath.join(home, "userdata", "statev2.sqlite"));
+  db.exec(`
+    CREATE TABLE orchestration_v2_projection_subagents (
+      subagent_id TEXT, child_thread_id TEXT, thread_id TEXT, status TEXT, payload_json TEXT,
+      updated_at TEXT, completed_at TEXT);
+    CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT, deleted_at TEXT);
+    CREATE TABLE orchestration_v2_projection_messages (thread_id TEXT, payload_json TEXT, streaming INTEGER);
+  `);
+  return { home, db };
+}
+
+function addSubagent(
+  db: NodeSqlite.DatabaseSync,
+  row: { parent: string; child: string; status: string; prompt: string; result: string },
+) {
+  db.prepare(
+    "INSERT INTO orchestration_v2_projection_subagents VALUES (?, ?, ?, ?, ?, '2026-01-01', '2026-01-01')",
+  ).run(
+    `sub-${row.child}`,
+    row.child,
+    row.parent,
+    row.status,
+    JSON.stringify({ prompt: row.prompt, result: row.result }),
+  );
+}
+
+describe("parseSubmitReviewFlags", () => {
+  it("takes leading review options in both spellings and leaves the positionals", () => {
+    expect(parseSubmitReviewFlags(["--review", "r.md", "wt", "br", "t", "b.md"])).toEqual({
+      ok: true,
+      review: { file: "r.md", thread: undefined },
+      rest: ["wt", "br", "t", "b.md"],
+    });
+    expect(parseSubmitReviewFlags(["--review-thread=th-1", "--", "-wt"])).toEqual({
+      ok: true,
+      review: { file: undefined, thread: "th-1" },
+      rest: ["-wt"],
+    });
+  });
+
+  it("refuses an empty value, a missing value and an unknown option", () => {
+    expect(parseSubmitReviewFlags(["--review="])).toEqual({
+      ok: false,
+      reason: "--review requires a non-empty file path",
+    });
+    expect(parseSubmitReviewFlags(["--review-thread"])).toMatchObject({ ok: false });
+    expect(parseSubmitReviewFlags(["--fast", "wt"])).toMatchObject({
+      ok: false,
+      reason: expect.stringContaining("unknown submit option: --fast"),
+    });
+  });
+});
+
+describe("submit with the review gate", () => {
+  const input = (wt: string, branch: string, extra: Partial<SubmitInput> = {}): SubmitInput => ({
+    worktree: wt,
+    branch,
+    title: `ship ${branch}`,
+    body: "Closes #7\n",
+    identity: {},
+    ...extra,
+  });
+
+  it("refuses a submit with no review log", async () => {
+    const fx = makeFixture();
+    const wt = fx.worktree("feat/rv-none", { "a.txt": "a\n" });
+    const res = await submitJob(fx.deps, input(wt, "feat/rv-none", { review: { t3Home: fx.tmp } }));
+    expect(res).toMatchObject({
+      ok: false,
+      reason: expect.stringContaining("missing required adversarial code review log"),
+    });
+  });
+
+  it("archives a --review file and records its source", async () => {
+    const fx = makeFixture();
+    const wt = fx.worktree("feat/rv-file", { "a.txt": "a\n" });
+    const file = NodePath.join(fx.tmp, "review.md");
+    NodeFS.writeFileSync(file, "Reviewed: no findings.\n\n\n");
+    const res = await submitJob(fx.deps, input(wt, "feat/rv-file", { review: { file } }));
+    if (!res.ok) throw new Error(res.reason);
+    expect(NodeFS.readFileSync(adversarialReviewPath(fx.root, res.id), "utf8")).toBe(
+      "Reviewed: no findings.\n",
+    );
+    const job = readJob(fx.root, res.id) as JobRecord & JobReviewFields;
+    expect(job.adversarial_review).toBe("file");
+    expect(job.review_thread_id).toBeUndefined();
+  });
+
+  it("refuses an empty review file and both flags at once", async () => {
+    const fx = makeFixture();
+    const wt = fx.worktree("feat/rv-empty", { "a.txt": "a\n" });
+    const file = NodePath.join(fx.tmp, "empty.md");
+    NodeFS.writeFileSync(file, "");
+    expect(
+      await submitJob(fx.deps, input(wt, "feat/rv-empty", { review: { file } })),
+    ).toMatchObject({
+      ok: false,
+      reason: expect.stringContaining("review log is empty"),
+    });
+    expect(
+      await submitJob(fx.deps, input(wt, "feat/rv-empty", { review: { file, thread: "th-1234" } })),
+    ).toEqual({
+      ok: false,
+      reason: "pass either --review <FILE> or --review-thread <THREAD_ID>, not both",
+    });
+  });
+
+  it("takes the body's own section, outside code fences", async () => {
+    const fx = makeFixture();
+    const wt = fx.worktree("feat/rv-body", { "a.txt": "a\n" });
+    const fenced = "Closes #7\n\n```\n## Adversarial Review\nnot this\n```\n";
+    expect(
+      await submitJob(
+        fx.deps,
+        input(wt, "feat/rv-body", { body: fenced, review: { t3Home: fx.tmp } }),
+      ),
+    ).toMatchObject({ ok: false });
+    const body = "Closes #7\n\n## Adversarial Review\n<!-- x -->\nNo findings.\n\n## Notes\nz\n";
+    const res = await submitJob(
+      fx.deps,
+      input(wt, "feat/rv-body", { body, review: { t3Home: fx.tmp } }),
+    );
+    if (!res.ok) throw new Error(res.reason);
+    expect(NodeFS.readFileSync(adversarialReviewPath(fx.root, res.id), "utf8")).toBe(
+      "## Adversarial Review\n<!-- x -->\nNo findings.\n",
+    );
+    expect((readJob(fx.root, res.id) as JobReviewFields).adversarial_review).toBe("body");
+  });
+
+  it("verifies a --review-thread in T3's state and refuses the submitter's own thread", async () => {
+    const fx = makeFixture();
+    const { home, db } = t3Home(fx.tmp);
+    addSubagent(db, {
+      parent: "thread-lane",
+      child: "thread-review",
+      status: "completed",
+      prompt: "Act as the review sub-agent for this change",
+      result: "Two findings, both fixed.",
+    });
+    addSubagent(db, {
+      parent: "thread-lane",
+      child: "thread-busy",
+      status: "running",
+      prompt: "Act as the review sub-agent",
+      result: "",
+    });
+    db.close();
+    const wt = fx.worktree("feat/rv-thread", { "a.txt": "a\n" });
+    const identity = { thread: "thread-lane" };
+    expect(
+      await submitJob(
+        fx.deps,
+        input(wt, "feat/rv-thread", { identity, review: { thread: "thread-lane", t3Home: home } }),
+      ),
+    ).toMatchObject({
+      ok: false,
+      reason: expect.stringContaining("matches the submitter's own thread"),
+    });
+    expect(
+      await submitJob(
+        fx.deps,
+        input(wt, "feat/rv-thread", { identity, review: { thread: "thread-busy", t3Home: home } }),
+      ),
+    ).toMatchObject({ ok: false, reason: expect.stringContaining("has status `running`") });
+    const res = await submitJob(
+      fx.deps,
+      input(wt, "feat/rv-thread", { identity, review: { thread: "thread-review", t3Home: home } }),
+    );
+    if (!res.ok) throw new Error(res.reason);
+    const job = readJob(fx.root, res.id) as JobRecord & JobReviewFields;
+    expect(job).toMatchObject({
+      thread_id: "thread-lane",
+      adversarial_review: "thread",
+      review_thread_id: "thread-review",
+    });
+    expect(NodeFS.readFileSync(adversarialReviewPath(fx.root, res.id), "utf8")).toBe(
+      "Two findings, both fixed.\n",
+    );
+  });
+
+  it("finds the submitter's latest completed review child when nothing else is given", async () => {
+    const fx = makeFixture();
+    const { home, db } = t3Home(fx.tmp);
+    addSubagent(db, {
+      parent: "thread-lane",
+      child: "thread-auto",
+      status: "completed",
+      prompt: "Act as the review sub-agent",
+      result: "Auto review.",
+    });
+    db.close();
+    const wt = fx.worktree("feat/rv-auto", { "a.txt": "a\n" });
+    const res = await submitJob(
+      fx.deps,
+      input(wt, "feat/rv-auto", { identity: { thread: "thread-lane" }, review: { t3Home: home } }),
+    );
+    if (!res.ok) throw new Error(res.reason);
+    expect(readJob(fx.root, res.id) as JobReviewFields).toMatchObject({
+      adversarial_review: "thread",
+      review_thread_id: "thread-auto",
+    });
+  });
+});
+
+describe("the review's PR comment", () => {
+  it("posts once, and not a body review on the PR this job created", async () => {
+    const fx = makeFixture();
+    const wt = fx.worktree("feat/rv-post", { "a.txt": "a\n" });
+    const file = NodePath.join(fx.tmp, "review.md");
+    NodeFS.writeFileSync(file, "Looks fine ``` here.\n");
+    const res = await submitJob(fx.deps, {
+      worktree: wt,
+      branch: "feat/rv-post",
+      title: "t",
+      body: "Closes #7\n",
+      identity: {},
+      review: { file },
+    });
+    if (!res.ok) throw new Error(res.reason);
+    const job = readJob(fx.root, res.id)!;
+    await postAdversarialReview(fx.deps, job, 3);
+    await postAdversarialReview(fx.deps, job, 3);
+    expect(fx.comments).toEqual([
+      `Adversarial code review log (ship-queue job ${res.id}, branch \`feat/rv-post\`):\n\n\`\`\`\`markdown\nLooks fine \`\`\` here.\n\`\`\`\`\n`,
+    ]);
+
+    const bodyJob = { ...job, id: "1999", adversarial_review: "body" as const };
+    NodeFS.mkdirSync(NodePath.dirname(adversarialReviewPath(fx.root, "1999")), { recursive: true });
+    NodeFS.writeFileSync(adversarialReviewPath(fx.root, "1999"), "body review\n");
+    NodeFS.writeFileSync(NodePath.join(fx.root, "jobs", "1999", "log"), "");
+    NodeFS.mkdirSync(NodePath.dirname(prCreatedByJobPath(fx.root, "1999")), { recursive: true });
+    NodeFS.writeFileSync(prCreatedByJobPath(fx.root, "1999"), "");
+    await postAdversarialReview(fx.deps, bodyJob, 4);
+    expect(fx.comments).toHaveLength(1);
+    NodeFS.rmSync(prCreatedByJobPath(fx.root, "1999"));
+    await postAdversarialReview(fx.deps, bodyJob, 4);
+    expect(fx.comments).toHaveLength(2);
+  });
+
+  it("truncates past 60,000 characters with a notice", () => {
+    const text = "x".repeat(60_010);
+    const comment = formatAdversarialReviewComment(text, "1001", "feat/a");
+    expect(comment).toContain(
+      "[Truncated at 60,000 characters; full log archived in ship-queue job 1001 adversarial-review.md]",
+    );
+    expect(comment).not.toContain("x".repeat(60_001));
+  });
+});

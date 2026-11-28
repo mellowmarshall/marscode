@@ -10,19 +10,21 @@ export interface CleanupResult {
   /** Marker lines, in order; the last is always `CLEANED`. */
   readonly markers: ReadonlyArray<string>;
   readonly log: ReadonlyArray<string>;
-  /** A remote branch that is still there once deleted: the job fails, merged. */
+  /** `remote-verified` and the remote branch is still there: the job fails, merged, and nothing else went. */
   readonly remoteLeft: boolean;
 }
 
 /**
- * Removes the merged job's remote branch, worktree, and local branch, then prunes. A worktree with
- * uncommitted work (LEFT_DIRTY) or commits made after the push (LEFT_AHEAD) keeps both.
+ * Removes the merged job's remote branch, worktree, and local branch; LEFT_DIRTY and LEFT_AHEAD
+ * keep both. With `ship_cleanup=remote-verified` a remote branch still there fails the job and
+ * nothing else goes; without it, a remote branch left is reported, never a failure.
  */
 export async function cleanupMergedJob(
   run: ProcessRunner,
   root: string,
   job: JobRecord,
   pushedTip: string,
+  cleanupWords: ReadonlyArray<string> = [],
 ): Promise<CleanupResult> {
   const markers: string[] = [];
   const log: string[] = [];
@@ -43,7 +45,15 @@ export async function cleanupMergedJob(
     if (del.exitCode !== 0) log.push(del.stderr.trim());
     remoteState = (await remoteBranchSha(run, primary, job.remote, br)) ? "left" : "deleted";
   }
-  if (remoteState === "deleted") markers.push(`REMOTE_DELETED ${br}`);
+  if (cleanupWords.includes("remote-verified")) {
+    if (remoteState === "left" || (await remoteBranchSha(run, primary, job.remote, br))) {
+      log.push(`${job.remote} still has ${br} (remote_state=${remoteState})`);
+      return { markers, log, remoteLeft: true };
+    }
+    markers.push(`REMOTE_DELETED ${br}`);
+  } else if (remoteState === "deleted") {
+    markers.push(`REMOTE_DELETED ${br}`);
+  }
 
   let worktreeState = "removed";
   let branchState = "deleted";
@@ -91,5 +101,5 @@ export async function cleanupMergedJob(
   markers.push(
     `CLEANED worktree=${wt} branch=${br} worktree_state=${worktreeState} branch_state=${branchState} remote_state=${remoteState}`,
   );
-  return { markers, log, remoteLeft: remoteState === "left" };
+  return { markers, log, remoteLeft: false };
 }
