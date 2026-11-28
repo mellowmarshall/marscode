@@ -21,6 +21,7 @@ import {
 import {
   createJob,
   endJob,
+  failJob,
   readJob,
   readLog,
   registerWatcher,
@@ -210,10 +211,14 @@ describe("PR bundle grant lifecycle (#147)", () => {
         unwatch1();
         expect(readJob(queueRoot, submit1.id)?.state).toBe("failed");
 
-        // An unmerged job cannot revoke the grant via job_merged.
+        // An unmerged job or an untrusted worker PID cannot revoke the grant via job_merged.
         expect(
           yield* Effect.promise(() => notifyGuardJobMerged({ jobId: submit1.id, socketPath })),
         ).toMatchObject({ ok: false, error: "job has not merged" });
+        peer.pid = 9999;
+        expect(
+          yield* Effect.promise(() => notifyGuardJobMerged({ jobId: submit1.id, socketPath })),
+        ).toMatchObject({ ok: false, error: "caller is not a trusted ship-queue worker" });
         expect(yield* Effect.promise(() => broker.listActiveGrants())).toHaveLength(1);
 
         // 3. Resubmit the exact same diff: reuses approval with ZERO new modal, merges, and revokes!
@@ -246,8 +251,12 @@ describe("PR bundle grant lifecycle (#147)", () => {
         expect(readLog(queueRoot, submit2.id)).toContain("protected diff approval reused:");
         expect(broker.listPending()).toHaveLength(0);
 
-        // Immediately after merge, the grant is revoked and gone from active grants.
+        // Immediately after merge, the grant is revoked and recorded in audit events.
         expect(yield* Effect.promise(() => broker.listActiveGrants())).toHaveLength(0);
+        const events = yield* repo.listRecentEvents(50);
+        expect(events.some((e) => e.eventType === "revoked" && e.reason === "pr-merged")).toBe(
+          true,
+        );
       }).pipe(Effect.provide(GuardGrants.layer.pipe(Layer.provideMerge(Sqlite.layerMemory)))),
   );
 
@@ -386,20 +395,109 @@ describe("PR bundle grant lifecycle (#147)", () => {
           clock,
         );
 
+        // Historical failed-after-merge job (`remote_branch_left`: state="failed", merge_exit=0, ended_at set)
+        // must NOT be treated as live +Infinity forever and must NOT revoke a newer grant on a reused branch.
+        const remoteLeftJob = createJob(
+          queueRoot,
+          {
+            repo: "example-org/example-repo",
+            primary: dir,
+            worktree: dir,
+            branch: "feat/remote-left",
+            base_branch: "main",
+            remote: "origin",
+            title: "old merged then remote_branch_left",
+            head_sha: "e".repeat(40),
+          },
+          "Closes #101\n",
+          clock,
+        );
+        updateJob(queueRoot, remoteLeftJob.id, { merge_exit: 0, pr: 101 });
+        failJob(queueRoot, remoteLeftJob.id, "remote_branch_left pr=101 (merged)", clock);
+
         nowMs += 50_000;
         vi.setSystemTime(nowMs);
         const reusedGrant = yield* Effect.promise(() =>
           approveBranch("thread-c", "feat/reused", "d"),
         );
+        const remoteLeftNewGrant = yield* Effect.promise(() =>
+          approveBranch("thread-d", "feat/remote-left", "f"),
+        );
         expect(reusedGrant.ok).toBe(true);
+        expect(remoteLeftNewGrant.ok).toBe(true);
 
         const reconciled = yield* Effect.promise(() =>
           reconcileMergedShipQueueGrants(broker, queueRoot),
         );
         expect(reconciled).toBe(1);
         const remaining = yield* Effect.promise(() => broker.listActiveGrants());
-        expect(remaining).toHaveLength(1);
-        expect(remaining[0]!.grantId).toBe(reusedGrant.grantId);
+        expect(remaining.map((g) => g.grantId).toSorted()).toEqual(
+          [reusedGrant.grantId!, remoteLeftNewGrant.grantId!].toSorted(),
+        );
+        const events = yield* repo.listRecentEvents(50);
+        expect(events.some((e) => e.eventType === "revoked" && e.reason === "superseded")).toBe(
+          true,
+        );
       }).pipe(Effect.provide(GuardGrants.layer.pipe(Layer.provideMerge(Sqlite.layerMemory)))),
   );
+
+  it("supersedes prior active grants on the same repo and branch in memory-only mode", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(FIXED_NOW);
+    const dir = tempDir("guard-mem-supersede-");
+    const socketPath = NodePath.join(dir, "guard.sock");
+    const peer = { threadId: "thread-m1", pid: 9500 };
+    const pendingWaiters: Array<(id: string) => void> = [];
+    const broker = new GuardGrantBroker({
+      socketPath,
+      signingStateDir: dir,
+      resolvePeerThreadId: async () => ({
+        verified: true,
+        threadId: peer.threadId,
+        peerPid: peer.pid,
+      }),
+    });
+    broker.subscribe((ev) => {
+      if (ev.type === "pending_added") {
+        for (const w of pendingWaiters.splice(0)) w(ev.request.requestId);
+      }
+    });
+    await broker.start("linux");
+    cleanups.push(() => broker.close());
+
+    const approveMem = async (threadId: string, diffHex: string) => {
+      peer.threadId = threadId;
+      const pending = new Promise<string>((resolve) => pendingWaiters.push(resolve));
+      const req = requestGuardGrant({
+        guard: "ship-queue",
+        command: ["ship-queue", "submit", dir, "feat/mem-dup"],
+        cwd: dir,
+        refusal: "protected diff",
+        socketPath,
+        bundle: {
+          repo: "example-org/example-repo",
+          branch: "feat/mem-dup",
+          pr_or_issue: "",
+          gates: [{ gate_id: "allowlist", reason: "exceptions.json" }],
+          protected_paths: ["host-guards/exceptions.json"],
+          protected_diff_sha256: diffHex.repeat(64),
+          body_sha256: "",
+          commit_sha: diffHex.repeat(40),
+          summary: `mem grant ${diffHex}`,
+        },
+      });
+      const reqId = await pending;
+      const res = broker.resolveRequest(reqId, { decision: "approve", scope: "bundle" });
+      expect(await res.persisted).toBe(true);
+      return await req;
+    };
+
+    const g1 = await approveMem("thread-m1", "1");
+    const g2 = await approveMem("thread-m2", "2");
+    expect(g1.ok).toBe(true);
+    expect(g2.ok).toBe(true);
+    const active = await broker.listActiveGrants();
+    expect(active).toHaveLength(1);
+    expect(active[0]!.grantId).toBe(g2.grantId);
+  });
 });

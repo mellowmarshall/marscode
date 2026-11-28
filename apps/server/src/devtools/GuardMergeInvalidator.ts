@@ -2,7 +2,7 @@
 import { normalizeRepoSlug } from "@t3tools/guard-protocol/digests";
 import type { ActiveGuardBundleGrant } from "@t3tools/guard-protocol/protocol";
 import { resolveQueueRoot } from "@t3tools/ship-queue/cli";
-import { listJobIds, readJob } from "@t3tools/ship-queue/jobStore";
+import { isEnded, listJobIds, readJob } from "@t3tools/ship-queue/jobStore";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
@@ -25,14 +25,14 @@ export async function reconcileMergedShipQueueGrants(
   );
   if (bundles.length === 0) return 0;
 
-  // Map `repo\0branch` -> latest merged timestamp (or Infinity for a live post-merge job with merge_exit=0).
+  // Map `repo\0branch` -> latest merged timestamp (or Infinity only while a merged job is still live).
   const latestMergedMs = new Map<string, number>();
   for (const id of listJobIds(queueRoot)) {
     const job = readJob(queueRoot, id);
     if (!job || (job.state !== "done" && job.merge_exit !== 0)) continue;
     const key = `${normalizeRepoSlug(job.repo)}\0${job.branch}`;
     const mergedMs =
-      job.state !== "done" && job.merge_exit === 0
+      !isEnded(job) && job.merge_exit === 0
         ? Number.POSITIVE_INFINITY
         : Date.parse(job.ended_at ?? job.submitted_at);
     if (!Number.isFinite(mergedMs) && mergedMs !== Number.POSITIVE_INFINITY) continue;

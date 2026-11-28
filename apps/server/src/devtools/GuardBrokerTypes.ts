@@ -22,7 +22,7 @@ import { canonicalCwd } from "./GuardSocketPath.ts";
 import type { TrustedCodexAppServer } from "./TrustedProviderRegistry.ts";
 
 export interface GuardBundlePersistence {
-  readonly createBundleGrant: (input: CreateGuardBundleGrantInput) => Promise<void>;
+  readonly createBundleGrant: (input: CreateGuardBundleGrantInput) => Promise<number>;
   readonly findActiveByBundleKey: (
     bundleKey: string,
     threadId: string,

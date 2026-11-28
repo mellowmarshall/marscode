@@ -138,7 +138,7 @@ export class GuardGrantsRepository extends Context.Service<
   {
     readonly createBundleGrant: (
       input: CreateGuardBundleGrantInput,
-    ) => Effect.Effect<void, GuardGrantsRepositoryError>;
+    ) => Effect.Effect<number, GuardGrantsRepositoryError>;
     readonly findActiveByBundleKey: (
       bundleKey: string,
       threadId: string,
@@ -183,20 +183,36 @@ const make = Effect.gen(function* () {
   return GuardGrantsRepository.of({
     createBundleGrant: Effect.fn("GuardGrantsRepository.createBundleGrant")(function (input) {
       const repoSlug = normalizeRepoSlug(input.repo);
-      return sql`
-        INSERT INTO guard_grants (
-          grant_id, bundle_key, thread_id, repo, branch, worktree, pr_or_issue,
-          guard, gate_ids_json, protected_paths_json, protected_diff_sha256,
-          body_sha256, summary, reason, approved_via, signature, created_at, expires_at
-        ) VALUES (
-          ${input.grantId}, ${input.bundleKey}, ${input.threadId}, ${repoSlug},
-          ${input.branch}, ${input.worktree}, ${input.prOrIssue}, ${input.guard},
-          ${JSON.stringify(input.gateIds)}, ${JSON.stringify(input.protectedPaths)},
-          ${input.protectedDiffSha256}, ${input.bodySha256}, ${input.summary},
-          ${input.reason}, ${input.approvedVia}, ${input.signature}, ${input.createdAt},
-          ${input.expiresAt}
+      const gateIdsJson = JSON.stringify(input.gateIds);
+      const protectedPathsJson = JSON.stringify(input.protectedPaths);
+      // Supersede any prior active grant for the same (repo, branch) and insert the new one atomically.
+      return sql
+        .withTransaction(
+          Effect.gen(function* () {
+            const superseded = yield* sql<{ readonly grant_id: string }>`
+              UPDATE guard_grants
+              SET revoked_at = ${input.createdAt}, revoked_via = ${"superseded"}
+              WHERE LOWER(repo) = ${repoSlug} AND branch = ${input.branch} AND revoked_at IS NULL
+              RETURNING grant_id
+            `;
+            yield* sql`
+              INSERT INTO guard_grants (
+                grant_id, bundle_key, thread_id, repo, branch, worktree, pr_or_issue,
+                guard, gate_ids_json, protected_paths_json, protected_diff_sha256,
+                body_sha256, summary, reason, approved_via, signature, created_at, expires_at
+              ) VALUES (
+                ${input.grantId}, ${input.bundleKey}, ${input.threadId}, ${repoSlug},
+                ${input.branch}, ${input.worktree}, ${input.prOrIssue}, ${input.guard},
+                ${gateIdsJson}, ${protectedPathsJson},
+                ${input.protectedDiffSha256}, ${input.bodySha256}, ${input.summary},
+                ${input.reason}, ${input.approvedVia}, ${input.signature}, ${input.createdAt},
+                ${input.expiresAt}
+              )
+            `;
+            return superseded.length;
+          }),
         )
-      `.pipe(Effect.asVoid, Effect.mapError(toPersistenceSqlError("createBundleGrant")));
+        .pipe(Effect.mapError(toPersistenceSqlError("createBundleGrant")));
     }),
 
     findActiveByBundleKey: Effect.fn("GuardGrantsRepository.findActiveByBundleKey")(

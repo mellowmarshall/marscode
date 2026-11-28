@@ -236,34 +236,41 @@ export class GuardGrantStore {
       this.signingKeyPair.privateKeyPem,
     );
     if (this.bundlePersistence) {
-      const persistence = this.bundlePersistence;
-      // Supersede any prior active grant for the same repo/branch before inserting the new diff's grant.
-      const persisted = persistence
-        .revokeByRepoBranch(repoSlug, input.bundle.branch, input.nowIso, "superseded")
-        .catch(() => 0)
-        .then(() =>
-          persistence.createBundleGrant({
-            grantId: input.grantId,
-            bundleKey: bKey,
-            threadId: input.threadId,
-            repo: repoSlug,
-            branch: input.bundle.branch,
-            worktree: input.cwd,
-            prOrIssue: input.bundle.prOrIssue,
-            guard: input.guard,
-            gateIds,
-            protectedPaths: input.bundle.protectedPaths,
-            protectedDiffSha256: input.bundle.protectedDiffSha256,
-            bodySha256: input.bundle.bodySha256,
-            summary: input.bundle.summary,
-            reason: input.reason,
-            approvedVia: input.approvedVia,
-            signature,
-            createdAt: input.nowIso,
-            expiresAt,
-          }),
-        )
-        .then(() => {
+      const persisted = this.bundlePersistence
+        .createBundleGrant({
+          grantId: input.grantId,
+          bundleKey: bKey,
+          threadId: input.threadId,
+          repo: repoSlug,
+          branch: input.bundle.branch,
+          worktree: input.cwd,
+          prOrIssue: input.bundle.prOrIssue,
+          guard: input.guard,
+          gateIds,
+          protectedPaths: input.bundle.protectedPaths,
+          protectedDiffSha256: input.bundle.protectedDiffSha256,
+          bodySha256: input.bundle.bodySha256,
+          summary: input.bundle.summary,
+          reason: input.reason,
+          approvedVia: input.approvedVia,
+          signature,
+          createdAt: input.nowIso,
+          expiresAt,
+        })
+        .then((superseded) => {
+          if (superseded > 0) {
+            this.recordEvent({
+              ts: input.nowIso,
+              eventType: "revoked",
+              threadId: input.threadId,
+              guard: input.guard,
+              scope: "bundle",
+              argvSha256: "",
+              command: [],
+              summary: `${repoSlug} ${input.bundle.branch}`,
+              reason: "superseded",
+            });
+          }
           input.onPersisted();
           return true;
         })
