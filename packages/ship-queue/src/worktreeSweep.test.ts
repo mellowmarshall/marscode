@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import { createJob, writeRegistration } from "./jobStore.ts";
 import { makeSandbox, sandboxCleanups, type Sandbox } from "./testing/repoSandbox.ts";
+import { removeCleanWorktree } from "./worktreeInventory.ts";
 import { runSweepSubcommand } from "./worktreeSweep.ts";
 
 afterEach(() => {
@@ -290,5 +291,54 @@ describe("ship-queue sweep", () => {
     expect(io.err()).toBe(
       "ship-queue sweep: fatal: cannot resolve repository owner. Configure owner in ~/.local/lib/marscode/storage.json or git config github.user\n",
     );
+  });
+
+  it("never deletes a worktree that gains uncommitted files before removal, and --dry-run mutates no git refs", async () => {
+    const r = declaredRepo();
+    const { sb } = r;
+    const sha = r.lane("s-raced");
+    sb.pr(SLUG, 31, "MERGED", "s-raced", sha);
+    const wt = r.wt("s-raced");
+
+    // Simulate a file saved right before removeCleanWorktree runs: without --force, git refuses.
+    const saved = NodePath.join(wt, "late-edit.txt");
+    NodeFS.writeFileSync(saved, "keep me\n");
+    expect(await removeCleanWorktree(sb.run, r.primary, wt)).toBe(false);
+    expect(NodeFS.existsSync(saved)).toBe(true);
+    NodeFS.rmSync(saved);
+
+    // --dry-run must not run git fetch --prune or git worktree prune.
+    const mutatingGitCalls: string[] = [];
+    const storage = NodePath.join(sb.tmp, "storage.json");
+    const io = sb.io();
+    const code = await runSweepSubcommand(
+      sb.root,
+      ["--dry-run"],
+      { ...io, env: { ...io.env, MARSCODE_STORAGE_CONFIG: storage } },
+      {
+        run: (input) => {
+          if (
+            input.command === "git" &&
+            (input.args.includes("fetch") || input.args.includes("prune"))
+          ) {
+            mutatingGitCalls.push(input.args.join(" "));
+          }
+          return sb.run(input);
+        },
+        clock,
+      },
+      {
+        exemptRepos: new Set(),
+        inUseSources: {
+          home: NodePath.join(sb.tmp, "home"),
+          runtimeDir: NodePath.join(sb.tmp, "run"),
+          procRoot: "/proc",
+          nowMs: NOW_S * 1000,
+        },
+      },
+    );
+    expect(code).toBe(0);
+    expect(mutatingGitCalls).toEqual([]);
+    expect(io.out()).toContain(`WOULD_SWEEP repo=${SLUG} branch=s-raced pr=#31`);
   });
 });

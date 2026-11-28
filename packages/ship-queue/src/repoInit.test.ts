@@ -189,9 +189,8 @@ describe("ship-queue init", () => {
       "/x",
       scripted,
     ]);
-    expect(res.out).toContain(
-      '  bash "./scripts/ci-local.sh" || return $?\n  playbook check --ship\n',
-    );
+    expect(res.out).toContain('  bash "./scripts/ci-local.sh" || rc=$?\n');
+    expect(res.out).toContain("  playbook check --ship || rc=$?\n");
     const empty = bareRepo(sb, "empty", "git@github.com:sample-owner/empty.git");
     const none = await init(sb, [
       "--dry-run",
@@ -235,7 +234,7 @@ describe("ship-queue init", () => {
     const esc = bareRepo(sb, "esc-repo", "git@github.com:sample-owner/esc-repo.git");
     expect((await init(sb, [...base, "--ci-entry", 'make "x" \\t test', esc])).code).toBe(0);
     const escSteps = NodePath.join(esc, "scripts/ship/ship-steps.sh");
-    expect(NodeFS.readFileSync(escSteps, "utf8")).toContain('  make "x" \\t test || return $?\n');
+    expect(NodeFS.readFileSync(escSteps, "utf8")).toContain('  make "x" \\t test || rc=$?\n');
     expect(bash(sb, esc, ["-n", escSteps]).status).toBe(0);
   });
 

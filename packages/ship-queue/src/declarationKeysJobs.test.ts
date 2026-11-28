@@ -203,6 +203,48 @@ describe("after-merge keys", () => {
     expect(fx.markers(id).some((l) => l.startsWith("CLEANED"))).toBe(false);
   });
 
+  it("with remote-verified, refuses to report deletion or remove local state when ls-remote fails", async () => {
+    const fx = makeFixture({ declaration: "ship_cleanup=worktree branch remote-verified\n" });
+    const wt = fx.worktree("feat/149-unverified-err", { "v.txt": "v\n" });
+    let failRemoteProbe = false;
+    const deps: ShipQueueDeps = {
+      ...fx.deps,
+      forge: {
+        ...fx.deps.forge,
+        mergePullRequest: async (input) => {
+          const res = await fx.deps.forge.mergePullRequest(input);
+          failRemoteProbe = true;
+          return res;
+        },
+      },
+      run: (input) => {
+        if (
+          failRemoteProbe &&
+          input.command === "git" &&
+          input.args.includes("ls-remote") &&
+          input.args.includes("--heads")
+        ) {
+          return Promise.resolve({
+            exitCode: 128,
+            stdout: "",
+            stderr: "fatal: remote unavailable",
+          });
+        }
+        return fx.deps.run(input);
+      },
+    };
+    const id = await fx.submit(wt, "feat/149-unverified-err", deps);
+    expect(await runJob(deps, id)).toBe("ended");
+    expect(readJob(fx.root, id)).toMatchObject({
+      state: "failed",
+      reason: "remote_branch_left pr=1 (merged)",
+    });
+    expect(NodeFS.existsSync(wt)).toBe(true);
+    expect(fx.markers(id).some((l) => l.startsWith("REMOTE_DELETED"))).toBe(false);
+    expect(fx.markers(id).some((l) => l.startsWith("CLEANED"))).toBe(false);
+    expect(readLog(fx.root, id)).toContain("remote_state=unverified");
+  });
+
   it("without remote-verified, cleans worktree and reports remote_state=left while still failing remote_branch_left", async () => {
     const fx = makeFixture();
     refuseDeletes(fx);

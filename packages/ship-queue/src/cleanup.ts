@@ -2,7 +2,7 @@
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
-import { git, isAncestor, remoteBranchSha, revParse, worktreeChanges } from "./gitQueries.ts";
+import { git, isAncestor, probeRemoteBranch, revParse, worktreeChanges } from "./gitQueries.ts";
 import { forgetPushes } from "./rebaseEngine.ts";
 import type { JobRecord, ProcessRunner } from "./types.ts";
 
@@ -40,15 +40,28 @@ export async function cleanupMergedJob(
     };
   }
 
-  let remoteState = "gone";
-  if (await remoteBranchSha(run, primary, job.remote, br)) {
+  let remoteState: "gone" | "deleted" | "left" | "unverified" = "gone";
+  const initialProbe = await probeRemoteBranch(run, primary, job.remote, br);
+  if (initialProbe.status === "error") {
+    log.push(`cannot verify remote branch ${job.remote}/${br}: ${initialProbe.stderr}`);
+    remoteState = "unverified";
+  } else if (initialProbe.status === "present") {
     const del = await git(run, primary, ["push", "-q", job.remote, "--delete", br]);
-    if (del.exitCode !== 0) log.push(del.stderr.trim());
-    remoteState = (await remoteBranchSha(run, primary, job.remote, br)) ? "left" : "deleted";
+    if (del.exitCode !== 0 && del.stderr.trim()) log.push(del.stderr.trim());
+    const afterProbe = await probeRemoteBranch(run, primary, job.remote, br);
+    if (afterProbe.status === "absent") {
+      remoteState = "deleted";
+    } else if (afterProbe.status === "present") {
+      remoteState = "left";
+    } else {
+      log.push(`cannot verify remote branch ${job.remote}/${br}: ${afterProbe.stderr}`);
+      remoteState = "unverified";
+    }
   }
+  const remoteNotGone = remoteState === "left" || remoteState === "unverified";
   if (cleanupWords.includes("remote-verified")) {
-    if (remoteState === "left" || (await remoteBranchSha(run, primary, job.remote, br))) {
-      log.push(`${job.remote} still has ${br} (remote_state=${remoteState})`);
+    if (remoteNotGone) {
+      log.push(`${job.remote} still has or could not verify ${br} (remote_state=${remoteState})`);
       return { markers, log, remoteLeft: true };
     }
     markers.push(`REMOTE_DELETED ${br}`);
@@ -102,5 +115,5 @@ export async function cleanupMergedJob(
   markers.push(
     `CLEANED worktree=${wt} branch=${br} worktree_state=${worktreeState} branch_state=${branchState} remote_state=${remoteState}`,
   );
-  return { markers, log, remoteLeft: remoteState === "left" };
+  return { markers, log, remoteLeft: remoteNotGone };
 }

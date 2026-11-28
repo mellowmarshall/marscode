@@ -108,7 +108,7 @@ export async function removeCleanWorktree(
   } catch {
     return false;
   }
-  await git(run, main, ["worktree", "remove", "--force", want]);
+  await git(run, main, ["worktree", "remove", want]);
   const pointerGone = () => {
     try {
       NodeFS.lstatSync(pointer);

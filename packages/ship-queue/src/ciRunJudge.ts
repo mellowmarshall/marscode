@@ -111,17 +111,17 @@ async function runSelector(
   worktree: string,
   base: string,
   select: string,
-): Promise<{ readonly expect: string; readonly us: number }> {
+): Promise<{ readonly expect: string; readonly us: number; readonly exitCode: number }> {
   const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "ship-queue-ci-select-"));
   const outFile = NodePath.join(dir, "out");
   try {
     const env = { ...allowlistedStepBaseEnv(process.env), PLAYBOOK_BASE: base };
     const t0 = performance.now();
-    await run({
+    const res = await run({
       command: "bash",
       args: [
         "-c",
-        `setsid timeout -k 2 ${SELECT_LIMIT_S} bash -c "$1" </dev/null >"$2" 2>/dev/null || true`,
+        `setsid timeout -k 2 ${SELECT_LIMIT_S} bash -c "$1" </dev/null >"$2" 2>/dev/null`,
         "ci-select",
         select,
         outFile,
@@ -138,7 +138,7 @@ async function runSelector(
     } catch {
       // The selector printed nothing.
     }
-    return { expect, us };
+    return { expect, us, exitCode: res.exitCode };
   } finally {
     NodeFS.rmSync(dir, { recursive: true, force: true });
   }
@@ -187,8 +187,12 @@ export async function judgeCiRun(input: {
     lines.push(
       `ci-run: ci.select ran in ${Math.floor(sel.us / 1_000_000)}.${Math.floor((sel.us % 1_000_000) / 100_000)}s`,
     );
-    if (sel.us >= SELECT_LIMIT_S * 1_000_000) {
+    if (sel.us >= SELECT_LIMIT_S * 1_000_000 || sel.exitCode === 124) {
       lines.push("ci-run: ci.select took 10 s or more; it must answer in seconds (PLAYBOOK §14)");
+      return failed(lines, "ci_unselected", input.runId, overrideOk);
+    }
+    if (sel.exitCode !== 0) {
+      lines.push(`ci-run: ci.select failed (exit ${sel.exitCode}) (PLAYBOOK §14)`);
       return failed(lines, "ci_unselected", input.runId, overrideOk);
     }
   }

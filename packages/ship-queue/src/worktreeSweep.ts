@@ -19,6 +19,7 @@ import {
   declNamesRepo,
   resolveSweepOwner,
   shippingPrimaries,
+  type BranchPr,
   type ShippingPrimary,
   type SweepScope,
 } from "./sweepScope.ts";
@@ -49,11 +50,14 @@ export interface SweepOptions {
 
 type SweepDeps = Pick<ShipQueueDeps, "run" | "clock">;
 
+const PR_FETCH_CONCURRENCY = 6;
+
 interface CloneCtx {
   readonly deps: SweepDeps;
   readonly root: string;
   readonly dry: boolean;
   readonly cwds: ReadonlyArray<string>;
+  readonly inFlight: ReadonlySet<string>;
   readonly say: (line: string) => void;
 }
 
@@ -71,11 +75,35 @@ function localDate(iso: string): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 
-function branchInFlight(root: string, primary: string, branch: string): boolean {
+function inFlightKey(primary: string, branch: string): string {
+  return `${primary}\0${branch}`;
+}
+
+function loadInFlightBranches(root: string): ReadonlySet<string> {
+  const keys = new Set<string>();
   for (const jobs of openJobsByRepo(root).values()) {
-    if (jobs.some((j) => realpathOr(j.primary) === primary && j.branch === branch)) return true;
+    for (const j of jobs) keys.add(inFlightKey(realpathOr(j.primary), j.branch));
   }
-  return false;
+  return keys;
+}
+
+async function fetchBranchPrs(
+  run: SweepDeps["run"],
+  slug: string,
+  branches: ReadonlyArray<string>,
+): Promise<Map<string, BranchPr | "none" | null>> {
+  const results = new Map<string, BranchPr | "none" | null>();
+  let next = 0;
+  const workerCount = Math.min(PR_FETCH_CONCURRENCY, branches.length);
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (next < branches.length) {
+        const br = branches[next++]!;
+        results.set(br, await branchPr(run, slug, br));
+      }
+    }),
+  );
+  return results;
 }
 
 async function sweepClone(ctx: CloneCtx, clone: ShippingPrimary): Promise<void> {
@@ -99,22 +127,28 @@ async function sweepClone(ctx: CloneCtx, clone: ShippingPrimary): Promise<void> 
   }
   const base = head.replace(/^origin\//, "");
   const where = await branchWorktrees(run, primary);
-  await gitNet(run, primary, ["fetch", "-q", "--prune", "origin"]);
-  // Read at the sha just fetched: a repo whose default branch no longer declares its ship is left alone.
-  const def = await originDefault(run, primary);
-  if (!def || !(await declNamesRepo(run, primary, def.sha))) return;
+  if (!ctx.dry) {
+    await gitNet(run, primary, ["fetch", "-q", "--prune", "origin"]);
+    // Read at the sha just fetched: a repo whose default branch no longer declares its ship is left alone.
+    const def = await originDefault(run, primary);
+    if (!def || !(await declNamesRepo(run, primary, def.sha))) return;
+  }
 
   const refs =
     (await gitOut(run, primary, ["for-each-ref", "--format=%(refname:short)", "refs/heads/"])) ??
     "";
+  const candidates = refs.split("\n").filter((br) => {
+    if (!br || br === base || br === "main" || br === "master") return false;
+    const wt = where.get(br)?.path ?? "";
+    if (wt && realpathOr(wt) === primary) return false;
+    return !ctx.inFlight.has(inFlightKey(primary, br));
+  });
+  const prs = await fetchBranchPrs(run, slug, candidates);
   const nowS = Math.floor(Date.parse(deps.clock.now()) / 1000);
-  for (const br of refs.split("\n")) {
-    if (!br || br === base || br === "main" || br === "master") continue;
+  for (const br of candidates) {
     const entry = where.get(br);
     const wt = entry?.path ?? "";
-    if (wt && realpathOr(wt) === primary) continue;
-    if (branchInFlight(ctx.root, primary, br)) continue;
-    const pr = await branchPr(run, slug, br);
+    const pr = prs.get(br) ?? null;
     if (pr === null) continue; // GitHub did not answer: no PR is not known
     const tip = (await gitOut(run, primary, ["rev-parse", `refs/heads/${br}`])) ?? "";
     let verdict: BranchVerdict = "held";
@@ -216,7 +250,7 @@ async function sweepClone(ctx: CloneCtx, clone: ShippingPrimary): Promise<void> 
       `SWEPT ${tag} state=${state} worktree=${wt || "none"} remote=${await dropRemote(deps, primary, br, prHead)}`,
     );
   }
-  await git(run, primary, ["worktree", "prune"]);
+  if (!ctx.dry) await git(run, primary, ["worktree", "prune"]);
 }
 
 /**
@@ -298,9 +332,10 @@ export async function runSweepSubcommand(
     io.stdout(`${line}\n`);
     NodeFS.appendFileSync(logPath, `${deps.clock.now()} ${line}\n`);
   };
+  const inFlight = loadInFlightBranches(root);
   for (const clone of primaries) {
     if (only && clone.primary !== only) continue;
-    await sweepClone({ deps, root, dry, cwds, say }, clone);
+    await sweepClone({ deps, root, dry, cwds, inFlight, say }, clone);
   }
   return 0;
 }

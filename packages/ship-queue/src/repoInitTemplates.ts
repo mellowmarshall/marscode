@@ -34,18 +34,32 @@ function ciBody(ciEntry: string): { readonly body: string; readonly summary: str
   const entry = ciEntry.trim();
   if (!entry) {
     return {
-      body: "  playbook check --ship\n",
+      body: [
+        "  local t0=$SECONDS rc=0",
+        "  playbook check --ship || rc=$?",
+        `  printf '[ci-timing] playbook: %ds (exit %d)\\n' "$((SECONDS - t0))" "$rc"`,
+        '  return "$rc"',
+        "",
+      ].join("\n"),
       summary: "playbook check --ship (the repo has no CI entry of its own yet)",
     };
   }
   const split = /^(\S+)(?:\s+([\s\S]*))?$/.exec(entry);
   const cmd = split?.[1] ?? entry;
   const rest = split?.[2] ? ` ${split[2]}` : "";
-  const run = cmd.endsWith(".sh")
-    ? `  bash "${cmd}"${rest} || return $?`
-    : `  ${entry} || return $?`;
+  const run = cmd.endsWith(".sh") ? `  bash "${cmd}"${rest} || rc=$?` : `  ${entry} || rc=$?`;
   return {
-    body: `${run}\n  playbook check --ship\n`,
+    body: [
+      "  local t0=$SECONDS rc=0",
+      run,
+      `  printf '[ci-timing] ci-entry: %ds (exit %d)\\n' "$((SECONDS - t0))" "$rc"`,
+      '  [ "$rc" -eq 0 ] || return "$rc"',
+      "  t0=$SECONDS",
+      "  playbook check --ship || rc=$?",
+      `  printf '[ci-timing] playbook: %ds (exit %d)\\n' "$((SECONDS - t0))" "$rc"`,
+      '  return "$rc"',
+      "",
+    ].join("\n"),
     summary: `${entry}, then playbook check --ship`,
   };
 }

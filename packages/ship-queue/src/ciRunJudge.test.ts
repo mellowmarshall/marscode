@@ -294,6 +294,11 @@ describe("judgeCiRun on a real CI's runlog output", () => {
     const vm = await judge(missingRepo, await runCi(missingRepo, "only-a"));
     expect(vm.ok ? "" : vm.reason).toBe("ci_unselected");
     expect(vm.lines).toContain("ci-run: selected suite(s) did not complete: b");
+
+    const badSelRepo = makeRepo({ select: "bash select.sh; exit 2" });
+    const vbad = await judge(badSelRepo, await runCi(badSelRepo, "ok"));
+    expect(vbad.ok ? "" : vbad.reason).toBe("ci_unselected");
+    expect(vbad.lines).toContain("ci-run: ci.select failed (exit 2) (PLAYBOOK §14)");
   });
 
   it("runs ci.select without the CI's tokens, with PLAYBOOK_BASE, and waits for no process it leaves behind", async () => {
