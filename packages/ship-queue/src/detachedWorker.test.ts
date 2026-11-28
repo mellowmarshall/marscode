@@ -122,6 +122,15 @@ interface Lane {
  * the guard client's canonical broker folder (in-process, never through the environment) at
  * `brokerDir`, so no worker of a test reaches the live broker.
  */
+function makeSocketDir(prefix: string): string {
+  // Linux AF_UNIX sun_path is capped at 108 bytes; fall back to /tmp when TMPDIR is deeply nested.
+  const base = NodeOS.tmpdir().length > 48 && NodeFS.existsSync("/tmp") ? "/tmp" : NodeOS.tmpdir();
+  const dir = NodeFS.realpathSync(NodeFS.mkdtempSync(NodePath.join(base, prefix)));
+  NodeFS.chmodSync(dir, 0o700);
+  cleanups.push(() => NodeFS.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
 function makeLane(branch: string, file: string, content: string): Lane {
   const tmp = NodeFS.realpathSync(
     NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "ship-queue-detached-")),
@@ -156,8 +165,7 @@ function makeLane(branch: string, file: string, content: string): Lane {
   NodeFS.writeFileSync(NodePath.join(tmp, "body.md"), `Adds ${file}.\n\nCloses #20\n`);
 
   const root = NodePath.join(tmp, "queue");
-  const brokerDir = NodePath.join(tmp, "run-user");
-  NodeFS.mkdirSync(brokerDir, { mode: 0o700 });
+  const brokerDir = makeSocketDir("sq-broker-");
   const harness = NodePath.join(tmp, "harness");
   NodeFS.mkdirSync(harness);
   const clientUrl = NodeURL.pathToFileURL(
@@ -325,8 +333,7 @@ describe("detached worker", () => {
       () => approved,
     );
     // An agent's socket that approves everything: the worker must never ask it.
-    const forgedDir = NodePath.join(lane.tmp, "forged");
-    NodeFS.mkdirSync(forgedDir, { mode: 0o700 });
+    const forgedDir = makeSocketDir("sq-forged-");
     const forgedSock = NodePath.join(forgedDir, "t3-guard-grant.sock");
     const forged = await startBroker(forgedSock, () => true);
     // Production-shaped: no test mode, only the submitter's own socket path.
