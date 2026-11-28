@@ -224,6 +224,7 @@ async function sweepClone(ctx: CloneCtx, clone: ShippingPrimary): Promise<void> 
       );
       continue;
     }
+    if (loadInFlightBranches(ctx.root).has(inFlightKey(primary, br))) continue;
     if (wt && !(await removeCleanWorktree(run, primary, wt))) {
       say(`KEPT ${tag} worktree=${wt} reason=worktree_remove_failed`);
       continue;

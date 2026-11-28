@@ -47,10 +47,11 @@ export async function currentBranch(run: ProcessRunner, cwd: string): Promise<st
   return branch && branch !== "HEAD" ? branch : null;
 }
 
-/** Uncommitted or untracked work, one path per line; ignored files are not work. */
+/** Uncommitted or untracked work, one path per line; ignored files are not work. Fails closed if git status fails. */
 export async function worktreeChanges(run: ProcessRunner, cwd: string): Promise<string[]> {
-  const out = await gitOut(run, cwd, ["status", "--porcelain", "--untracked-files=all"]);
-  return out ? out.split("\n").filter(Boolean) : [];
+  const res = await git(run, cwd, ["status", "--porcelain", "--untracked-files=all"]);
+  if (res.exitCode !== 0) return [`?? (git status failed in ${cwd})`];
+  return res.stdout.trim() ? res.stdout.trim().split("\n").filter(Boolean) : [];
 }
 
 /** The primary checkout: the parent of the shared `.git` directory. */

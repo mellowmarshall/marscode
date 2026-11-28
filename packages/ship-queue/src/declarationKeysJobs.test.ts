@@ -245,6 +245,39 @@ describe("after-merge keys", () => {
     expect(readLog(fx.root, id)).toContain("remote_state=unverified");
   });
 
+  it("keeps the worktree when git status fails or an edit appears before removal", async () => {
+    const fx = makeFixture();
+    const wt = fx.worktree("feat/149-status-fail", { "w.txt": "w\n" });
+    let failStatus = false;
+    const deps: ShipQueueDeps = {
+      ...fx.deps,
+      forge: {
+        ...fx.deps.forge,
+        mergePullRequest: async (input) => {
+          const res = await fx.deps.forge.mergePullRequest(input);
+          failStatus = true;
+          return res;
+        },
+      },
+      run: (input) => {
+        if (
+          failStatus &&
+          input.command === "git" &&
+          input.cwd === wt &&
+          input.args.includes("status")
+        ) {
+          return Promise.resolve({ exitCode: 128, stdout: "", stderr: "fatal: index locked" });
+        }
+        return fx.deps.run(input);
+      },
+    };
+    const id = await fx.submit(wt, "feat/149-status-fail", deps);
+    expect(await runJob(deps, id)).toBe("ended");
+    expect(readJob(fx.root, id)?.state).toBe("done");
+    expect(NodeFS.existsSync(wt)).toBe(true);
+    expect(fx.markers(id).some((l) => l.startsWith("LEFT_DIRTY"))).toBe(true);
+  });
+
   it("without remote-verified, cleans worktree and reports remote_state=left while still failing remote_branch_left", async () => {
     const fx = makeFixture();
     refuseDeletes(fx);

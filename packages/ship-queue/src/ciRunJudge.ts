@@ -121,7 +121,7 @@ async function runSelector(
       command: "bash",
       args: [
         "-c",
-        `setsid timeout -k 2 ${SELECT_LIMIT_S} bash -c "$1" </dev/null >"$2" 2>/dev/null`,
+        `setsid -w timeout -k 2 ${SELECT_LIMIT_S} bash -c "$1" </dev/null >"$2" 2>/dev/null`,
         "ci-select",
         select,
         outFile,

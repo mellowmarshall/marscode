@@ -88,7 +88,7 @@ export async function cleanupMergedJob(
       );
       log.push(...dirty.slice(0, 20));
     } else {
-      const removed = await git(run, primary, ["worktree", "remove", "--force", wt]);
+      const removed = await git(run, primary, ["worktree", "remove", wt]);
       if (removed.exitCode !== 0) {
         log.push(removed.stderr.trim());
         worktreeState = "left";
