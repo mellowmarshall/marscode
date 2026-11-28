@@ -123,9 +123,9 @@ describe("T3 modal guidance", () => {
     }
   });
 
-  it("documents the 30 min pre-merge hold and ship-queue resume flow", () => {
+  it("documents the 60 s pre-merge hold and ship-queue resume flow", () => {
     assert.include(T3_CODE_ORCHESTRATION_INSTRUCTIONS, 'ship-queue resume <job> --reason "<why>"');
-    assert.include(T3_CODE_ORCHESTRATION_INSTRUCTIONS, "held 30 min");
+    assert.include(T3_CODE_ORCHESTRATION_INSTRUCTIONS, "held 60 s");
     assert.notInclude(T3_CODE_ORCHESTRATION_INSTRUCTIONS, "ship-queue override");
   });
 });
