@@ -755,14 +755,14 @@ function DevtoolsSettingsPanelInner() {
               <span className="text-2xs text-muted-foreground">
                 {targetHost === "all" ? (
                   <T>
-                    Writes ~/.local/lib/ship-queue/host-config.json locally and via SSH to every
+                    Writes ~/.local/lib/marscode/host-config.json locally and via SSH to every
                     reachable host
                   </T>
                 ) : (
                   <T>
                     Editing <Var>{selectedHostEntry?.host.label ?? targetHost}</Var> (
                     <Var>
-                      {selectedHostEntry?.configPath ?? "~/.local/lib/ship-queue/host-config.json"}
+                      {selectedHostEntry?.configPath ?? "~/.local/lib/marscode/host-config.json"}
                     </Var>
                     )
                   </T>

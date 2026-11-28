@@ -1,4 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off - Temp-directory filesystem fixtures for DevtoolsConfig and ReviewStats unit tests.
+import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -635,6 +636,51 @@ describe("DevtoolsFleetConfig SSH discovery and sync", () => {
     );
     expect(rejected.ok).toBe(false);
     expect(sshCalled).toBe(false);
+  });
+
+  it("runs the remote read and write scripts in a real sh: migrates the old remote file once, then writes ~/.local/lib/marscode/host-config.json", async () => {
+    const dir = makeTempDir("devtools-fleet-remote-home-");
+    const ciHostsPath = NodePath.join(dir, "ci-hosts.json");
+    const localCfgPath = NodePath.join(dir, "local-host-config.json");
+    const remoteHome = NodePath.join(dir, "remote-home");
+    NodeFS.writeFileSync(
+      ciHostsPath,
+      JSON.stringify({ hosts: [{ name: "worker-1", ssh: "worker-1", role: "ci" }] }),
+    );
+    const legacy = NodePath.join(remoteHome, ".local", "lib", "ship-queue", "host-config.json");
+    NodeFS.mkdirSync(NodePath.dirname(legacy), { recursive: true });
+    NodeFS.writeFileSync(legacy, JSON.stringify({ keep_remote_flag: "yes" }));
+    const target = NodePath.join(remoteHome, ".local", "lib", "marscode", "host-config.json");
+
+    // Runs each script as SSH would, with the remote host's HOME.
+    const sshRunner: SshRunner = async (_alias, script, opts) => {
+      const res = NodeChildProcess.spawnSync("sh", ["-c", script], {
+        encoding: "utf8",
+        input: opts?.stdin ?? "",
+        env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: remoteHome },
+      });
+      return { exitCode: res.status ?? 1, stdout: res.stdout, stderr: res.stderr };
+    };
+    const opts = { ciHostsPath, localConfigPath: localCfgPath, sshRunner };
+
+    const snapshot = await readFleetConfigSnapshot(opts);
+    const remote = snapshot.hosts.find((h) => h.host.name === "worker-1");
+    expect(remote?.reachable).toBe(true);
+    expect(remote?.exists).toBe(true);
+    expect(remote?.configPath).toBe("~/.local/lib/marscode/host-config.json");
+    expect(JSON.parse(NodeFS.readFileSync(target, "utf8"))).toEqual({ keep_remote_flag: "yes" });
+
+    const written = await writeFleetHostConfig(
+      "worker-1",
+      { challenge_timeout_s: 300, targetHost: "worker-1" },
+      opts,
+    );
+    expect(written.ok).toBe(true);
+    const saved = JSON.parse(NodeFS.readFileSync(target, "utf8")) as Record<string, unknown>;
+    expect(saved.challenge_timeout_s).toBe(300);
+    expect(saved.keep_remote_flag).toBe("yes");
+    // The old remote file is left alone and no longer read.
+    expect(JSON.parse(NodeFS.readFileSync(legacy, "utf8"))).toEqual({ keep_remote_flag: "yes" });
   });
 });
 

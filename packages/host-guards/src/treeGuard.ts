@@ -6,7 +6,7 @@ import * as NodePath from "node:path";
 import { hasVerifiedDrillAncestor } from "./drillTrust.ts";
 import { canonicalHomeDir, safeRealpath, type HostGuardsConfig } from "./hostConfig.ts";
 import { defaultProcFs, listAncestorsWithComm, readProcStat, type ProcFsReader } from "./procFs.ts";
-import { isQueueDaemonInAncestry, isTrustedShipQueueProcess } from "./t3ServerTrust.ts";
+import { isQueueWorkerInAncestry, isTrustedShipQueueProcess } from "./t3ServerTrust.ts";
 import { ALLOW_VERDICT, type GuardVerdict } from "./pushGuard.ts";
 import { inspectRepo, runHardenedGit, type RepoInfo } from "./repoScope.ts";
 import { unwrapCommand } from "./shellTokenize.ts";
@@ -283,9 +283,9 @@ export function decideTreeGuard(
     }
   }
 
-  // Queue daemon, live queue worker, or sanctioned ancestor drill pass untouched.
+  // A live queue worker or a sanctioned ancestor drill passes untouched.
   if (
-    isQueueDaemonInAncestry(config.queueRoot, undefined, procFs) ||
+    isQueueWorkerInAncestry(config.queueRoot, undefined, procFs) ||
     hasActiveShipQueueWorkerAncestor(config, env, procFs) ||
     hasSanctionedDrillAncestor(repo, sanctioned, config, procFs)
   ) {

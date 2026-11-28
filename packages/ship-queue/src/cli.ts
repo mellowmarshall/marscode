@@ -6,6 +6,7 @@ import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 
 import { bindGuardJob, identifyGuardThread } from "@t3tools/guard-protocol/client";
+import { migrateLegacyMarscodeConfig } from "@t3tools/guard-protocol/config-home";
 
 import { isParkedOnChallenge, requestChallengeOverride } from "./challengeGate.ts";
 import { makeRemoteHostSyncChecker } from "./ciHostSync.ts";
@@ -393,6 +394,7 @@ function isInvokedAsMain(): boolean {
 }
 
 if (isInvokedAsMain()) {
+  migrateLegacyMarscodeConfig();
   runShipQueueCli(process.argv.slice(2))
     .then((code) => {
       process.exitCode = code;

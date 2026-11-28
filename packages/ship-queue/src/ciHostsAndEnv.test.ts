@@ -2,6 +2,7 @@
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import { migrateLegacyMarscodeConfig } from "@t3tools/guard-protocol/config-home";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import {
@@ -52,17 +53,25 @@ afterEach(() => {
 });
 
 describe("canonical ci-hosts.json loader and validator", () => {
-  it("resolves ci-hosts.json in precedence order: override > env > marscode overlay > legacy", () => {
+  it("resolves ci-hosts.json in precedence order: override > env > MarsCode's host-local file, migrated once from the retired queue's folder", () => {
     const dir = mkTempDir("sq-cihosts-");
     const home = NodePath.join(dir, "home");
     const marscodeOverlay = NodePath.join(home, ".local", "lib", "marscode", "ci-hosts.json");
     const legacyLib = NodePath.join(home, ".local", "lib", "ship-queue", "ci-hosts.json");
     const envPath = NodePath.join(dir, "env-ci-hosts.json");
     const overridePath = NodePath.join(dir, "override-ci-hosts.json");
-    for (const p of [marscodeOverlay, legacyLib, envPath, overridePath]) {
-      NodeFS.mkdirSync(NodePath.dirname(p), { recursive: true });
+    for (const p of [envPath, overridePath]) {
       NodeFS.writeFileSync(p, '{"schema":1,"hosts":[],"toolchain":{}}');
     }
+    NodeFS.mkdirSync(NodePath.dirname(legacyLib), { recursive: true });
+    NodeFS.writeFileSync(
+      legacyLib,
+      JSON.stringify({
+        schema: 1,
+        hosts: [{ name: "local", ssh: null, data_root: "/data/Dev" }],
+        toolchain: { node: { version: ">=1", probe: "node --version" } },
+      }),
+    );
 
     expect(
       resolveCiHostsPath({
@@ -78,11 +87,29 @@ describe("canonical ci-hosts.json loader and validator", () => {
         env: { SHIP_QUEUE_CI_HOSTS: envPath },
       }),
     ).toBe(envPath);
+    // An env override does not touch the host-local file.
+    expect(NodeFS.existsSync(marscodeOverlay)).toBe(false);
 
+    // Reading never falls back to the retired queue's file.
+    expect(resolveCiHostsPath({ homeDir: home, env: {} })).toBeNull();
+
+    // The one-time migration copies the hosts (only) from the retired queue's file.
+    expect(migrateLegacyMarscodeConfig({ homeDir: home, log: () => {} })).toEqual([
+      "ci-hosts.json",
+    ]);
     expect(resolveCiHostsPath({ homeDir: home, env: {} })).toBe(marscodeOverlay);
+    const migrated = JSON.parse(NodeFS.readFileSync(marscodeOverlay, "utf8")) as unknown;
+    expect(migrated).toEqual({
+      schema: 1,
+      hosts: [{ name: "local", ssh: null, data_root: "/data/Dev" }],
+    });
+    expect(loadCiHostsManifest({ homeDir: home, env: {} }).warnings).toEqual([]);
 
+    // The old file is never read again, even when the new one is removed.
     NodeFS.rmSync(marscodeOverlay);
-    expect(resolveCiHostsPath({ homeDir: home, env: {} })).toBe(legacyLib);
+    expect(migrateLegacyMarscodeConfig({ homeDir: home, log: () => {} })).toEqual([]);
+    expect(resolveCiHostsPath({ homeDir: home, env: {} })).toBeNull();
+    expect(NodeFS.existsSync(legacyLib)).toBe(true);
   });
 
   it("validates the tracked catalog merged into the hosts-only local template", () => {
