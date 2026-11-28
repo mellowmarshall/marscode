@@ -97,6 +97,30 @@ function parseJsonOrEmpty(text: string | null): unknown {
 export async function runCheck(options: CheckOptions): Promise<CheckReport> {
   const { root, repo, bypasses } = options;
   const ask = options.override ?? noOverride;
+  const allWhy = bypassReason(bypasses, "*");
+  if (allWhy) {
+    const results: CheckResult[] = [passed("playbook", `bypassed by owner (${allWhy})`)];
+    const exceptionsHead = readWorktreeFile(root, EXCEPTIONS_SOURCE);
+    let baseSha: string | null = options.base?.sha ?? null;
+    if (exceptionsHead !== null) {
+      const base = options.base ?? gateBase(root, options.env);
+      baseSha = base.sha;
+      if (base.sha) {
+        const changes = exceptionChanges(
+          parseJsonOrEmpty(exceptionsHead),
+          parseJsonOrEmpty(showFile(root, base.sha, EXCEPTIONS_SOURCE)),
+        );
+        results.push(
+          await held("exceptions", changes, "no exception added", ask, "remove the entry"),
+        );
+      } else {
+        results.push(
+          unproven("exceptions", base.problem ?? "no base", { fix: "git fetch origin" }),
+        );
+      }
+    }
+    return { repo, base: baseSha, results, reported: [], exitCode: exitCodeFor(results) };
+  }
   const decl = loadDeclaration(root);
   if (decl.data === null || decl.errors.length > 0) {
     const results = [failed("declaration", decl.errors[0] ?? "invalid", { errors: decl.errors })];

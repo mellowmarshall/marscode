@@ -180,4 +180,63 @@ describe("playbook check (evidence-only) on a real worktree", () => {
     expect(report.results[0]).toMatchObject({ check: "declaration", status: "FAIL" });
     expect(report.results[0]?.errors[0]).toContain("baselines are removed");
   });
+
+  it('honors a full "*" or "all" waiver before loading playbook.json', async () => {
+    const missingRepo = makeFixtureRepo();
+    missingRepo.write("src/a.ts", "export const a = 1;\n");
+    const missingBase = missingRepo.commit("base");
+    const missingReport = await check(missingRepo.root, missingBase, {
+      bypasses: { "*": "waived" },
+    });
+    expect(missingReport.exitCode).toBe(0);
+    expect(missingReport.results).toEqual([
+      expect.objectContaining({
+        check: "playbook",
+        status: "PASS",
+        summary: "bypassed by owner (waived)",
+      }),
+    ]);
+
+    const legacyRepo = makeFixtureRepo();
+    legacyRepo.writeJson("playbook.json", {
+      contracts: { size: { command: "python3 scripts/size.py" } },
+    });
+    const legacyBase = legacyRepo.commit("legacy base");
+    const legacyPass = await check(legacyRepo.root, legacyBase, {
+      bypasses: { all: "owner waiver" },
+    });
+    expect(legacyPass.exitCode).toBe(0);
+    expect(legacyPass.results[0]).toMatchObject({
+      check: "playbook",
+      status: "PASS",
+      summary: "bypassed by owner (owner waiver)",
+    });
+
+    // Partial waivers must still validate playbook.json.
+    const partialFail = await check(legacyRepo.root, legacyBase, {
+      bypasses: { size: "waived" },
+    });
+    expect(partialFail.exitCode).toBe(1);
+    expect(partialFail.results[0]).toMatchObject({ check: "declaration", status: "FAIL" });
+  });
+
+  it('still enforces the repo exceptions diff guard under a "*" waiver', async () => {
+    const repo = makeFixtureRepo();
+    repo.writeJson("host-guards/exceptions.json", { repos: {} });
+    const base = repo.commit("base");
+    repo.writeJson("host-guards/exceptions.json", {
+      repos: { "sample-repo": { playbook: { size: "self-added" } } },
+    });
+    const refused = await check(repo.root, base, { bypasses: { "*": "waived" } });
+    expect(refused.exitCode).toBe(1);
+    expect(statusOf(refused, "playbook")).toBe("PASS");
+    expect(statusOf(refused, "exceptions")).toBe("FAIL");
+
+    const noBase = await check(repo.root, base, {
+      bypasses: { "*": "waived" },
+      base: { sha: null, name: "trunk", problem: "origin/HEAD is not set" },
+    });
+    expect(noBase.exitCode).toBe(3);
+    expect(statusOf(noBase, "exceptions")).toBe("UNPROVEN");
+  });
 });
