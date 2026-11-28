@@ -41,16 +41,27 @@ export function shipGrantCommand(worktree: string, branch: string): ReadonlyArra
  * `#6` guard-protocol: bundle inspection and the grant lookup, with no local digest logic. The
  * worker names its job, so the broker binds the check to that job's recorded thread.
  */
+const RATCHET_EVAL_TIMEOUT_MS = 10_000;
+const RATCHET_CACHE_TTL_MS = 60_000;
+const RATCHET_CACHE_MAX = 64;
+
 export function makeGuardProtocolGuard(options?: {
   readonly socketPath?: string | undefined;
   readonly evaluatePlaybookDeclaration?: (input: {
     readonly root: string;
     readonly baseRef: string;
+    readonly tipSha?: string | undefined;
+    readonly ownRepo?: string | undefined;
+    readonly signal?: AbortSignal | undefined;
   }) => Promise<PlaybookDeclarationApprovalDecision>;
 }): ShipGuard {
   const evalPlaybook = options?.evaluatePlaybookDeclaration ?? evaluatePlaybookDeclarationApproval;
+  const cache = new Map<
+    string,
+    { readonly at: number; readonly decision: PlaybookDeclarationApprovalDecision }
+  >();
   return {
-    inspect: async ({ worktree, branch, baseRef }) => {
+    inspect: async ({ worktree, branch, baseRef, headSha, repo }) => {
       const command = shipGrantCommand(worktree, branch);
       const initial = inspectWorktreeBundle({
         guard: "ship-queue",
@@ -63,14 +74,34 @@ export function makeGuardProtocolGuard(options?: {
       if (!initial || !initial.protected_paths.includes("playbook.json")) {
         return initial;
       }
-      let decision: PlaybookDeclarationApprovalDecision;
-      try {
-        decision = await evalPlaybook({ root: worktree, baseRef });
-      } catch {
+      const expectedTip = headSha?.trim().toLowerCase();
+      if (expectedTip && initial.commit_sha !== expectedTip) {
         return initial;
       }
+      const tipSha = expectedTip || initial.commit_sha;
+      const cacheKey = `${worktree}\0${baseRef}\0${tipSha}\0${repo ?? ""}`;
+      const now = performance.now();
+      const hit = cache.get(cacheKey);
+      let decision: PlaybookDeclarationApprovalDecision;
+      if (hit && now - hit.at < RATCHET_CACHE_TTL_MS) {
+        decision = hit.decision;
+      } else {
+        try {
+          decision = await evalPlaybook({
+            root: worktree,
+            baseRef,
+            tipSha,
+            ownRepo: repo,
+            signal: AbortSignal.timeout(RATCHET_EVAL_TIMEOUT_MS),
+          });
+        } catch {
+          return initial;
+        }
+        if (cache.size >= RATCHET_CACHE_MAX) cache.clear();
+        cache.set(cacheKey, { at: now, decision });
+      }
       if (!decision.requiresApproval) {
-        return inspectWorktreeBundle({
+        const excluded = inspectWorktreeBundle({
           guard: "ship-queue",
           command,
           cwd: worktree,
@@ -79,6 +110,8 @@ export function makeGuardProtocolGuard(options?: {
           baseRef,
           excludePaths: ["playbook.json"],
         });
+        if (excluded && excluded.commit_sha !== tipSha) return initial;
+        return excluded;
       }
       const firstReason = decision.reasons[0];
       if (!firstReason) return initial;
@@ -89,7 +122,7 @@ export function makeGuardProtocolGuard(options?: {
         worktree,
         branch,
         baseRef,
-        gateReasonOverrides: { "playbook-declaration": firstReason },
+        gateReasonOverrides: { "playbook-declaration": `playbook.json ratchet: ${firstReason}` },
       });
     },
     check: async ({ worktree, branch, bundle, jobId, consume }) => {
@@ -217,6 +250,7 @@ export async function houseStages(
   deps: ShipQueueDeps,
   job: JobRecord,
   onto: string,
+  tipSha?: string,
 ): Promise<HouseResult> {
   const findings = await deps.secretScan({ worktree: job.worktree, baseSha: onto });
   if (findings === null) {
@@ -242,6 +276,8 @@ export async function houseStages(
     worktree: job.worktree,
     branch: job.branch,
     baseRef: onto,
+    headSha: tipSha,
+    repo: job.repo,
   });
   if (!bundle) return { kind: "pass" };
   const digest = protectedDiffDigest(bundle);

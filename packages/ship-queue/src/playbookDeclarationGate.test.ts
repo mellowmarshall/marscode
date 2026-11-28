@@ -186,7 +186,7 @@ describe("ship-queue ratchet-aware playbook-declaration gate", () => {
     const bundle = await guard.inspect({ worktree: repoDir, branch, baseRef: baseSha });
     expect(bundle?.protected_paths).toEqual(["playbook.json"]);
     expect(bundle?.gates).toEqual([
-      { gate_id: "playbook-declaration", reason: "contract tools removed" },
+      { gate_id: "playbook-declaration", reason: "playbook.json ratchet: contract tools removed" },
     ]);
 
     const headSha = git(repoDir, ["rev-parse", "HEAD"]);
@@ -205,9 +205,11 @@ describe("ship-queue ratchet-aware playbook-declaration gate", () => {
       "Closes #99\n",
       { now: () => "2026-01-01T00:00:00.000Z" },
     );
-    const result = await houseStages(makeHouseDeps(queueRoot, guard), job, baseSha);
+    const result = await houseStages(makeHouseDeps(queueRoot, guard), job, baseSha, headSha);
     expect(result.kind).toBe("action");
-    expect(requestedBundles).toEqual(["playbook-declaration:contract tools removed"]);
+    expect(requestedBundles).toEqual([
+      "playbook-declaration:playbook.json ratchet: contract tools removed",
+    ]);
   });
 
   it("keeps other protected diffs when playbook.json only tightens", async () => {
@@ -267,5 +269,76 @@ describe("ship-queue ratchet-aware playbook-declaration gate", () => {
     });
     const failClosed = await throwingGuard.inspect({ worktree: repoDir, branch, baseRef: baseSha });
     expect(failClosed?.protected_paths).toEqual(["playbook.json"]);
+  });
+
+  it("caches repeated ratchet checks per commit and fails closed if headSha drifts", async () => {
+    const branch = "chore/376-cache-and-pin";
+    const { repoDir, baseSha } = makeV7Repo(branch);
+
+    NodeFS.writeFileSync(
+      NodePath.join(repoDir, "playbook.json"),
+      JSON.stringify(
+        {
+          evidenceDir: ".playbook/evidence",
+          contracts: {
+            size: { evidence: ".playbook/evidence/size.json", maxLines: 500 },
+            tools: { evidence: ".playbook/evidence/tools.json" },
+            optimization: { none: "cli tool" },
+          },
+          ci: { evidence: ".playbook/evidence/ci.json", always: ["playbook"] },
+        },
+        null,
+        2,
+      ) + "\n",
+    );
+    git(repoDir, ["add", "playbook.json"]);
+    git(repoDir, ["commit", "-m", "migrate playbook.json"]);
+    const headSha = git(repoDir, ["rev-parse", "HEAD"]);
+
+    let calls = 0;
+    const guard = makeGuardProtocolGuard({
+      evaluatePlaybookDeclaration: async ({ root, baseRef, tipSha, ownRepo, signal }) => {
+        calls += 1;
+        expect(tipSha).toBe(headSha);
+        expect(ownRepo).toBe("acme-fixture/sample-repo");
+        expect(signal).toBeDefined();
+        return evaluatePlaybookDeclarationApproval({
+          root,
+          baseRef,
+          tipSha,
+          ownRepo,
+          bypasses: {},
+        });
+      },
+    });
+
+    const first = await guard.inspect({
+      worktree: repoDir,
+      branch,
+      baseRef: baseSha,
+      headSha,
+      repo: "acme-fixture/sample-repo",
+    });
+    const second = await guard.inspect({
+      worktree: repoDir,
+      branch,
+      baseRef: baseSha,
+      headSha,
+      repo: "acme-fixture/sample-repo",
+    });
+    expect(first).toBeUndefined();
+    expect(second).toBeUndefined();
+    expect(calls).toBe(1);
+
+    // Mismatched headSha must fail closed and require approval without trusting the ratchet.
+    const drifted = await guard.inspect({
+      worktree: repoDir,
+      branch,
+      baseRef: baseSha,
+      headSha: baseSha,
+      repo: "acme-fixture/sample-repo",
+    });
+    expect(drifted?.protected_paths).toEqual(["playbook.json"]);
+    expect(calls).toBe(1);
   });
 });

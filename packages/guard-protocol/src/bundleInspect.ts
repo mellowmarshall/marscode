@@ -275,7 +275,8 @@ function buildRawWorktreeProtectedDiff(
 }
 
 function listPlaybookCandidateProtectedPaths(topLevel: string, mergeBase: string): string[] {
-  const committedRaw = runGit(topLevel, ["diff", "--name-only", `${mergeBase}..HEAD`]) ?? "";
+  const committedRaw =
+    runGit(topLevel, ["diff", "--name-only", "--no-renames", `${mergeBase}..HEAD`]) ?? "";
   const trackedRaw = runGit(topLevel, ["ls-files"]) ?? "";
   // Omit `--exclude-standard` so `.git/info/exclude` and `.gitignore` cannot hide protected files.
   const untrackedFixedRaw =
@@ -401,7 +402,8 @@ export function inspectWorktreeBundle(input: {
     sortedPaths = rawDiff.paths;
     diffText = rawDiff.diffText;
   } else {
-    const committedNamesRaw = runGit(topLevel, ["diff", "--name-only", `${mergeBase}..HEAD`]) ?? "";
+    const committedNamesRaw =
+      runGit(topLevel, ["diff", "--name-only", "--no-renames", `${mergeBase}..HEAD`]) ?? "";
     const committedProtected = normalizeSortedUnique(
       committedNamesRaw
         .split(/\r?\n/)

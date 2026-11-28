@@ -63,6 +63,7 @@ async function ownerActionGranted(deps: ShipQueueDeps, job: JobRecord): Promise<
     worktree: job.worktree,
     branch: job.branch,
     baseRef: job.rebased_onto,
+    repo: job.repo,
   });
   if (!bundle || protectedDiffDigest(bundle) !== job.action_digest) return true;
   const grant = await deps.guard.check({
@@ -278,7 +279,7 @@ export async function runJob(deps: ShipQueueDeps, id: string): Promise<JobStep> 
   if (job.house_tip === rebase.head) {
     appendLog(deps.root, id, `house stages passed on ${rebase.head.slice(0, 12)} already`);
   } else {
-    const house = await houseStages(deps, job, rebase.onto);
+    const house = await houseStages(deps, job, rebase.onto, rebase.head);
     if (house.kind === "fail") return stop(house.reason);
     if (house.kind === "action") {
       updateJob(deps.root, id, { state: "waiting", waiting_for: "action" });

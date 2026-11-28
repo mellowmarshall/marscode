@@ -320,9 +320,10 @@ function readCommittedRegularFile(
   return { kind: "ok", text };
 }
 
-function resolveMergeBaseSha(root: string, baseRef: string): string | null {
+function resolveMergeBaseSha(root: string, baseRef: string, tipRef: string): string | null {
   if (!baseRef || baseRef.startsWith("-") || /[\0\r\n]/.test(baseRef)) return null;
-  const res = git(root, ["merge-base", "--end-of-options", baseRef, "HEAD"]);
+  if (!tipRef || tipRef.startsWith("-") || /[\0\r\n]/.test(tipRef)) return null;
+  const res = git(root, ["merge-base", "--end-of-options", baseRef, tipRef]);
   const sha = res.stdout.trim().toLowerCase();
   return res.code === 0 && HEX_COMMIT_RE.test(sha) ? sha : null;
 }
@@ -333,24 +334,33 @@ export interface PlaybookDeclarationApprovalDecision {
 }
 
 /**
- * Evaluates committed `HEAD:playbook.json` against `merge-base(baseRef, HEAD)` via the ratchet
- * and §1.3 open-issue check; fails closed (`requiresApproval: true`) on loosenings or invalid files.
+ * Evaluates committed `playbook.json` at `tipSha` (default `HEAD`) against `merge-base(baseRef, tip)`
+ * via the ratchet and §1.3 open-issue check; fails closed on loosenings or invalid files.
  */
 export async function evaluatePlaybookDeclarationApproval(input: {
   readonly root: string;
   readonly baseRef: string;
+  readonly tipSha?: string | undefined;
+  readonly ownRepo?: string | undefined;
   readonly bypasses?: Bypasses | undefined;
   readonly env?: NodeJS.ProcessEnv | undefined;
   readonly issueState?: IssueLookup | undefined;
   readonly signal?: AbortSignal | undefined;
 }): Promise<PlaybookDeclarationApprovalDecision> {
+  const tipRef = input.tipSha?.trim().toLowerCase() || "HEAD";
+  if (tipRef !== "HEAD" && !HEX_COMMIT_RE.test(tipRef)) {
+    return { requiresApproval: true, reasons: ["invalid tip commit for playbook.json ratchet"] };
+  }
+  const repoShortName = input.ownRepo?.trim()
+    ? (input.ownRepo.trim().split("/").at(-1) ?? repoName(input.root))
+    : repoName(input.root);
   const bypasses =
     input.bypasses ??
-    repoBypasses(readExceptionsFile(installedExceptionsPath(input.env)), repoName(input.root));
+    repoBypasses(readExceptionsFile(installedExceptionsPath(input.env)), repoShortName);
   if (bypassReason(bypasses, "*") || bypassReason(bypasses, "ratchet")) {
     return { requiresApproval: false, reasons: [] };
   }
-  const mergeBase = resolveMergeBaseSha(input.root, input.baseRef);
+  const mergeBase = resolveMergeBaseSha(input.root, input.baseRef, tipRef);
   if (!mergeBase) {
     return {
       requiresApproval: true,
@@ -359,7 +369,7 @@ export async function evaluatePlaybookDeclarationApproval(input: {
   }
   const headFile = readCommittedRegularFile(
     input.root,
-    "HEAD",
+    tipRef,
     DECLARATION,
     MAX_COMMITTED_DECLARATION_BYTES,
   );
@@ -404,14 +414,15 @@ export async function evaluatePlaybookDeclarationApproval(input: {
   const ratchet = declarationRatchet(
     headParsed.data,
     baseData,
-    readAt("HEAD"),
+    readAt(tipRef),
     readAt(mergeBase),
-    (rel) => trackedFileScope(input.root, rel),
+    (rel) => trackedFileScope(input.root, rel, tipRef),
   );
   const issues = await judgeIssueBacked(input.root, ratchet.issueBacked, {
     issueState: input.issueState,
     env: input.env,
     signal: input.signal,
+    ownRepo: input.ownRepo,
   });
   const problems = [...ratchet.problems, ...issues.problems];
   return { requiresApproval: problems.length > 0, reasons: problems };

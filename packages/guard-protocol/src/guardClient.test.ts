@@ -392,6 +392,18 @@ describe("inspectWorktreeBundle", () => {
     expect(workflowOnly?.gates).toEqual([
       { gate_id: "ci-workflow", reason: "CI workflow modified" },
     ]);
+
+    // Renaming playbook.json via git mv still surfaces playbook.json (--no-renames).
+    git(repoDir, ["mv", "playbook.json", "renamed-playbook.json"]);
+    git(repoDir, ["commit", "-m", "rename playbook.json"]);
+    const renamed = inspectWorktreeBundle({
+      guard: "ship-queue",
+      command: ["ship-queue", "submit", repoDir, "feat/204-ratchet"],
+      cwd: repoDir,
+      baseRef: "main",
+    });
+    expect(renamed?.protected_paths).toContain("playbook.json");
+    expect(renamed?.gates.map((g) => g.gate_id)).toContain("playbook-declaration");
   });
 });
 
