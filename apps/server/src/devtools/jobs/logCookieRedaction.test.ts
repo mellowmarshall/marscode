@@ -197,3 +197,57 @@ describe("redactLogLine JSON cookie fields", () => {
     expect(redactLogLine(`curl -b 'sid=${SID}`)).toBe("curl -b 'sid=[REDACTED]");
   });
 });
+
+describe("redactLogLine cookie review regressions", () => {
+  it("redacts a value that runs into other text with spaces", () => {
+    const logfmt = redactLogLine(`level=info cookie=${SID} path=/x status=200`);
+    expectNoSecrets(logfmt, [SID]);
+    expect(logfmt).toBe("level=info cookie=[REDACTED]");
+    expect(redactLogLine(`Cookie: ${SID} trace=${PREF}`)).toBe("Cookie: [REDACTED]");
+  });
+
+  it("redacts every cookie of an unquoted value after a quoted key", () => {
+    expect(redactLogLine(`"Cookie": sid=${SID}; b=${CSRF}`)).toBe(
+      '"Cookie": sid=[REDACTED]; b=[REDACTED]',
+    );
+    expect(redactLogLine(`{"cookie": sid=${SID}; b=${CSRF}, "x": 1}`)).toBe(
+      '{"cookie": sid=[REDACTED]; b=[REDACTED], "x": 1}',
+    );
+  });
+
+  it("redacts cookies in JSON escaped inside a JSON string", () => {
+    const inner = JSON.stringify({ cookie: `sid=${SID}`, x: "keep" });
+    const outer = JSON.stringify({ msg: inner });
+    const redacted = redactLogLine(outer);
+    expectNoSecrets(redacted, [SID]);
+    expect(redacted).toBe(String.raw`{"msg":"{\"cookie\":\"sid=[REDACTED]\",\"x\":\"keep\"}"}`);
+    expect(redactLogLine(String.raw`set-cookie\": \"sid=${SID}; Path=/\"`)).toBe(
+      String.raw`set-cookie\": \"sid=[REDACTED]; Path=/\"`,
+    );
+  });
+
+  it("redacts combined curl short flags", () => {
+    expect(redactLogLine(`curl -sb sid=${SID} https://example.test`)).toBe(
+      "curl -sb sid=[REDACTED] https://example.test",
+    );
+    expect(redactLogLine(`curl -Lb 'sid=${SID}' https://example.test`)).toBe(
+      "curl -Lb 'sid=[REDACTED]' https://example.test",
+    );
+    expect(redactLogLine(`curl -HCookie:sid=${SID} https://example.test`)).toBe(
+      "curl -HCookie:sid=[REDACTED] https://example.test",
+    );
+    expect(redactLogLine(`curl -sH Cookie:sid=${SID} https://example.test`)).toBe(
+      "curl -sH Cookie:sid=[REDACTED] https://example.test",
+    );
+  });
+
+  it("keeps -b data with no = because curl reads it as a cookie file name", () => {
+    const line = "curl -b 'session-jar' https://example.test";
+    expect(redactLogLine(line)).toBe(line);
+  });
+
+  it("leaves header names with no separator before cookie", () => {
+    const line = "mycookie: value";
+    expect(redactLogLine(line)).toBe(line);
+  });
+});
