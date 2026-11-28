@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - The playbook challenge as a pre-merge review hold: a CHALLENGED review parks for up to 30 min without blocking the repo queue, until resumed or expired.
+// @effect-diagnostics nodeBuiltinImport:off globalDate:off - The playbook challenge as a pre-merge review hold: a CHALLENGED review parks for up to 60s without blocking the repo queue, until resumed or expired.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
@@ -77,7 +77,7 @@ export function requestChallengeOverride(
   if (!insideOverrideWindow(job, clock.now())) {
     return {
       ok: false,
-      message: `job ${id}: the 30 min review hold is over; it fails as challenged. Fix the findings and resubmit`,
+      message: `job ${id}: the 60s review hold is over; it fails as challenged. Fix the findings and resubmit`,
     };
   }
   NodeFS.writeFileSync(
@@ -104,7 +104,7 @@ export function overrideBodySection(reason: string): string {
 }
 
 /** How long a CHALLENGED job stays on hold for `ship-queue resume` before expiring as challenged. */
-export const CHALLENGE_WAIT_MS = 30 * 60_000;
+export const CHALLENGE_WAIT_MS = 60_000;
 
 /** True when AT (ISO) falls inside the job's override window (from its CHALLENGED mark). */
 function insideOverrideWindow(job: JobRecord, at: string): boolean {
@@ -188,7 +188,7 @@ export function takeChallengeOverride(deps: ShipQueueDeps, job: JobRecord): bool
   // never does.
   if (!insideOverrideWindow(job, at)) {
     NodeFS.rmSync(file, { force: true });
-    appendLog(deps.root, job.id, `resume requested at ${at}, after the 30 min hold; ignored`);
+    appendLog(deps.root, job.id, `resume requested at ${at}, after the 60s hold; ignored`);
     return false;
   }
   const bodyFile = jobBodyPath(deps.root, job.id);
