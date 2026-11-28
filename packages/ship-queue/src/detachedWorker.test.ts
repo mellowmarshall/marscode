@@ -171,22 +171,30 @@ function makeLane(branch: string, file: string, content: string): Lane {
   const clientUrl = NodeURL.pathToFileURL(
     NodeFS.realpathSync(NodePath.join(import.meta.dirname, "../../guard-protocol/src/client.ts")),
   ).href;
+  const configHomeUrl = NodeURL.pathToFileURL(
+    NodeFS.realpathSync(
+      NodePath.join(import.meta.dirname, "../../guard-protocol/src/configHome.ts"),
+    ),
+  ).href;
   const cliUrl = NodeURL.pathToFileURL(NodeFS.realpathSync(CLI)).href;
+  // The CLI and its detached worker run under a temporary HOME, never the real one.
+  const testHomeEnv = tempHomeEnv();
   NodeFS.writeFileSync(
     NodePath.join(harness, "cli.mjs"),
     [
       `import { setCanonicalGuardSocketDirForTests } from ${JSON.stringify(clientUrl)};`,
+      `import { setCanonicalConfigHomeDirForTests } from ${JSON.stringify(configHomeUrl)};`,
       `import { runShipQueueCli } from ${JSON.stringify(cliUrl)};`,
       `setCanonicalGuardSocketDirForTests(${JSON.stringify(brokerDir)});`,
+      `setCanonicalConfigHomeDirForTests(${JSON.stringify(testHomeEnv.HOME)});`,
       "process.exitCode = await runShipQueueCli(process.argv.slice(2));",
       "",
     ].join("\n"),
   );
   stageWorkerVersion({ root, version: "harness", sourceDir: harness, entryRelPath: "cli.mjs" });
 
-  // The CLI and its detached worker run under a temporary HOME, never the real one.
   const env = {
-    ...tempHomeEnv(),
+    ...testHomeEnv,
     PATH: `${bin}${NodePath.delimiter}${process.env.PATH ?? ""}`,
     SHIP_QUEUE_ROOT: root,
     FAKE_GH_STATE: NodePath.join(tmp, "gh-state"),
@@ -271,6 +279,7 @@ describe("detached worker", () => {
       SHIP_QUEUE_CI_HOSTS: NodePath.join(lane.tmp, "forged-ci-hosts.json"),
       DEVTOOLS_CI_HOSTS: NodePath.join(lane.tmp, "forged-ci-hosts.json"),
       DEVTOOLS_EXCEPTIONS: NodePath.join(lane.tmp, "forged-exceptions.json"),
+      PLAYBOOK_HOST_CONFIG: NodePath.join(lane.tmp, "forged-host-config.json"),
       // MarsCode's AppImage runtime: the worker must not carry it past a restart.
       LD_LIBRARY_PATH: "/tmp/.mount_MarsCoTest/usr/lib",
       APPDIR: "/tmp/.mount_MarsCoTest",
@@ -313,6 +322,7 @@ describe("detached worker", () => {
       "SHIP_QUEUE_CI_HOSTS",
       "DEVTOOLS_CI_HOSTS",
       "DEVTOOLS_EXCEPTIONS",
+      "PLAYBOOK_HOST_CONFIG",
       "T3_GUARD_GRANT_SOCKET",
     ]) {
       expect(workerEnv).not.toMatch(new RegExp(`^${key}=`, "m"));

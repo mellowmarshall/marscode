@@ -239,4 +239,29 @@ describe("remoteMarscodeConfigShell (run with sh and a temporary HOME)", () => {
     NodeFS.rmSync(marscodeConfigPath("host-config.json", { homeDir: home }));
     expect(read(home).stdout).toBe("{}");
   });
+
+  it("refuses a symlink legacy file and replaces a symlink marker without following it", () => {
+    const home = mkHome();
+    const secret = NodePath.join(home, "secret.json");
+    NodeFS.writeFileSync(secret, '{"secret":true}\n');
+    const legacyDir = NodePath.join(home, ".local", "lib", "ship-queue");
+    NodeFS.mkdirSync(legacyDir, { recursive: true });
+    NodeFS.symlinkSync(secret, NodePath.join(legacyDir, "host-config.json"));
+    expect(migrateLegacyMarscodeConfig({ homeDir: home, log: () => {} })).toEqual([]);
+    expect(NodeFS.existsSync(marscodeConfigPath("host-config.json", { homeDir: home }))).toBe(
+      false,
+    );
+
+    const home2 = mkHome();
+    const decoy = NodePath.join(home2, "decoy.txt");
+    NodeFS.writeFileSync(decoy, "untouched\n");
+    const targetDir = NodePath.join(home2, ".local", "lib", "marscode");
+    NodeFS.mkdirSync(targetDir, { recursive: true });
+    NodeFS.symlinkSync(decoy, NodePath.join(targetDir, ".host-config.json.migrated"));
+    writeLegacy(home2, "host-config.json", HOST_CONFIG);
+    expect(migrateLegacyMarscodeConfig({ homeDir: home2, log: () => {} })).toEqual([
+      "host-config.json",
+    ]);
+    expect(NodeFS.readFileSync(decoy, "utf8")).toBe("untouched\n");
+  });
 });

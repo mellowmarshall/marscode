@@ -2,7 +2,7 @@
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
-import { marscodeConfigPath } from "@t3tools/guard-protocol/config-home";
+import { canonicalConfigHomeDir, marscodeConfigPath } from "@t3tools/guard-protocol/config-home";
 
 import { PLAYBOOK_CHALLENGE_JSON_SCHEMA } from "./challengeReply.ts";
 import { normalizeProviderId } from "./modelClassify.ts";
@@ -96,7 +96,7 @@ function resolveHome(env: NodeJS.ProcessEnv): string {
 function defaultHostConfigPath(env: NodeJS.ProcessEnv): string {
   const explicit = env.PLAYBOOK_HOST_CONFIG?.trim();
   if (explicit) return explicit;
-  return marscodeConfigPath("host-config.json", { homeDir: resolveHome(env) });
+  return marscodeConfigPath("host-config.json", { homeDir: canonicalConfigHomeDir(env) });
 }
 
 function parseCandidate(raw: unknown): ChallengeCandidateSpec | null {

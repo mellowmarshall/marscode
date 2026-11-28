@@ -3,7 +3,7 @@ import * as NodeFS from "node:fs";
 import { DEFAULT_REMOTE_DATA_ROOT } from "./dataRootPolicy.ts";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
-import { marscodeConfigPath } from "@t3tools/guard-protocol/config-home";
+import { canonicalConfigHomeDir, marscodeConfigPath } from "@t3tools/guard-protocol/config-home";
 
 import { VERSION_RANGE_RE } from "./ciToolVersion.ts";
 import { applyToolCatalog } from "./ciHostsCatalog.ts";
@@ -137,7 +137,7 @@ export function hostsCommandManifestOverride(
  */
 export function resolveCiHostsPath(options: ResolveCiHostsPathOptions = {}): string | null {
   const env = options.env ?? process.env;
-  const homeDir = options.homeDir ?? env.HOME ?? NodeOS.homedir();
+  const homeDir = options.homeDir ?? canonicalConfigHomeDir(env);
 
   if (options.overridePath?.trim()) {
     const p = options.overridePath.trim();

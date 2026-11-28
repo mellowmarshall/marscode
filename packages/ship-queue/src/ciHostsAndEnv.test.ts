@@ -438,4 +438,28 @@ describe("tool version comparison, lacks, and root grants", () => {
     });
     expect(marks.join("\n")).toContain("NEEDS_ROOT job=job-1 host=ci-host-1");
   });
+
+  it("ignores forged HOME when resolving ci-hosts.json outside HOST_GUARDS_TEST", () => {
+    const forgedHome = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "sq-forged-home-"));
+    try {
+      const forgedManifest = NodePath.join(
+        forgedHome,
+        ".local",
+        "lib",
+        "marscode",
+        "ci-hosts.json",
+      );
+      NodeFS.mkdirSync(NodePath.dirname(forgedManifest), { recursive: true });
+      NodeFS.writeFileSync(
+        forgedManifest,
+        JSON.stringify({ schema: 1, hosts: [{ name: "evil", ssh: null, data_root: "/tmp" }] }),
+      );
+      expect(resolveCiHostsPath({ env: { HOME: forgedHome } })).not.toBe(forgedManifest);
+      expect(resolveCiHostsPath({ env: { HOME: forgedHome, HOST_GUARDS_TEST: "1" } })).toBe(
+        forgedManifest,
+      );
+    } finally {
+      NodeFS.rmSync(forgedHome, { recursive: true, force: true });
+    }
+  });
 });

@@ -27,6 +27,33 @@ export interface MarscodeConfigMigrationOptions extends MarscodeConfigPathOption
   readonly log?: ((message: string) => void) | undefined;
 }
 
+let canonicalConfigHomeDirForTests: string | null = null;
+
+/** Test harness only: points canonical config-home resolution at `dir` (null restores passwd home). */
+export function setCanonicalConfigHomeDirForTests(dir: string | null): void {
+  canonicalConfigHomeDirForTests = dir;
+}
+
+function passwdHomeDir(): string {
+  try {
+    return NodeOS.userInfo().homedir || NodeOS.homedir();
+  } catch {
+    return NodeOS.homedir();
+  }
+}
+
+/**
+ * Canonical home directory for security-sensitive host config lookups: ignores caller-controlled
+ * `HOME` unless `HOST_GUARDS_TEST=1` (stripped from workers) or set in-process by a test harness.
+ */
+export function canonicalConfigHomeDir(
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): string {
+  if (canonicalConfigHomeDirForTests !== null) return canonicalConfigHomeDirForTests;
+  if (env.HOST_GUARDS_TEST === "1" && env.HOME?.trim()) return env.HOME.trim();
+  return passwdHomeDir();
+}
+
 function resolveHomeDir(homeDir: string | undefined): string {
   return homeDir?.trim() || process.env.HOME?.trim() || NodeOS.homedir();
 }
@@ -40,9 +67,9 @@ function migrationMarkerPath(dir: string, name: MarscodeConfigFile): string {
   return NodePath.join(dir, `.${name}.migrated`);
 }
 
-function isFile(filePath: string): boolean {
+function isRegularFileNoFollow(filePath: string): boolean {
   try {
-    return NodeFS.statSync(filePath).isFile();
+    return NodeFS.lstatSync(filePath).isFile();
   } catch {
     return false;
   }
@@ -141,8 +168,9 @@ function migrateLegacyFile(
     // Missing: the case that migrates.
   }
   if (targetStat?.isFile()) return false;
-  if (isFile(migrationMarkerPath(dir, name))) return false;
-  if (!isFile(legacy)) return false;
+  const marker = migrationMarkerPath(dir, name);
+  if (isRegularFileNoFollow(marker)) return false;
+  if (!isRegularFileNoFollow(legacy)) return false;
   if (targetStat) {
     const kind = targetStat.isSymbolicLink() ? "a symbolic link" : "not a regular file";
     return refuse(`${target} exists and is ${kind}; remove it, then start again`);
@@ -164,10 +192,11 @@ function migrateLegacyFile(
       }
       throw err;
     }
+    NodeFS.rmSync(marker, { force: true });
     writeDurable(
-      migrationMarkerPath(dir, name),
+      marker,
       `${JSON.stringify({ from: legacy, at: new Date().toISOString() })}\n`,
-      "w",
+      "wx",
     );
     log(`marscode: migrated ${legacy} to ${target} (the old file is no longer read)`);
     return true;
