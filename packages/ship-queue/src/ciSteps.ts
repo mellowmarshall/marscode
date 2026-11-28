@@ -35,7 +35,8 @@ export const ciOutputPath = (root: string, id: string) =>
   NodePath.join(jobDir(root, id), "ci-output.txt");
 
 export type CiStepsOutcome =
-  | { readonly kind: "pass" }
+  /** `outputs`: each step's own combined output, by step name (its pass record reads only its own). */
+  | { readonly kind: "pass"; readonly outputs: ReadonlyMap<string, string> }
   | { readonly kind: "wait" }
   | { readonly kind: "cancelled" }
   | { readonly kind: "fail"; readonly reason: string; readonly failed?: FailedStep | undefined };
@@ -83,6 +84,10 @@ function declaredSecrets(decl: ShipDeclaration, log: (text: string) => void) {
   return out;
 }
 
+/** Why a CI output holds two runs, for its reader (the playbook review): the counts can differ. */
+export const TWO_TREES_LINE =
+  "=== ci: base-pinned step tree ran; branch step tree also ran because the PR changes it ===";
+
 /** The stage header a services failure prints (the legacy queue's `ci-services` stage). */
 const CI_SERVICES_HEADER = "=== ci-services: the services the job's CI starts on its CI host ===";
 
@@ -95,6 +100,7 @@ async function runLocalSteps(
   worktree: string,
   deps: ShipQueueDeps,
   log: (text: string) => void,
+  timed: ServiceTiming,
   body: (stepCtx: { readonly ciServiceEnv?: Readonly<Record<string, string>> }) => Promise<void>,
 ): Promise<string | null> {
   if (!services) {
@@ -104,13 +110,18 @@ async function runLocalSteps(
   const shell = localServiceShell(deps.run, worktree);
   try {
     const started = await startCiServices(shell, services, log);
+    timed("ci_services_up", started.setupMs, started.kind === "up");
     if (started.kind !== "up") return started.reason;
     await body({ ciServiceEnv: started.env });
     return null;
   } finally {
-    await stopCiServices(shell, services, log);
+    const stopped = await stopCiServices(shell, services, log);
+    timed("ci_services_down", stopped.teardownMs, stopped.ok);
   }
 }
+
+/** Records a services setup or teardown as a timed entry of the job (PLAYBOOK §14.2). */
+export type ServiceTiming = (name: string, ms: number, ok: boolean) => void;
 
 /** A step's run with a log line every minute, so a watch never reads a long CI as QUIET. */
 async function withHeartbeat<T>(
@@ -277,6 +288,13 @@ export async function runCiSteps(input: {
     return res.exitCode === 0;
   };
   const cancelled = () => cancelRequested(deps.root, job.id);
+  const serviceTiming =
+    (at: string): ServiceTiming =>
+    (name, ms, ok) => {
+      timings.push({ name, host: at, exit: ok ? 0 : 1, ms });
+      updateJob(deps.root, job.id, { steps: [...timings] });
+      mark(deps.root, job.id, `STEP name=${name} host=${at} exit=${ok ? 0 : 1} ms=${ms}`);
+    };
 
   try {
     // Minted inside the try whose finally revokes them: a throw after the mint leaks none.
@@ -320,6 +338,7 @@ export async function runCiSteps(input: {
           steps,
           secrets,
           services,
+          onServiceTiming: serviceTiming(remoteHost),
           run: deps.run,
           runRemote: deps.runRemote,
           log,
@@ -342,33 +361,48 @@ export async function runCiSteps(input: {
       if (missing) return { kind: "fail", reason: missing.reason };
     }
     if (!ranRemote) {
-      const local = await runLocalSteps(services, ctx.worktree, deps, log, async (stepCtx) => {
-        for (const step of steps) {
-          if (cancelled()) break;
-          const started = Date.now();
-          const res = await withHeartbeat(
-            log,
-            step.name,
-            runLocalStep({
-              mode: "ci",
-              ctx: { ...ctx, ...stepCtx },
-              cmdline: step.cmdline,
-              secrets,
-              withholdSecrets: step.withholdSecrets,
-              hook: step.hook,
-              timeoutMs: step.timeoutMs,
-              stamp: step.stamp,
-              run: deps.run,
-            }),
-          );
-          if (!record(step.name, "local", res, Date.now() - started)) break;
-        }
-      });
+      const local = await runLocalSteps(
+        services,
+        ctx.worktree,
+        deps,
+        log,
+        serviceTiming("local"),
+        async (stepCtx) => {
+          for (const step of steps) {
+            if (cancelled()) break;
+            const started = Date.now();
+            const res = await withHeartbeat(
+              log,
+              step.name,
+              runLocalStep({
+                mode: "ci",
+                // A `head` step runs from the branch's step tree; SHIP_QUEUE_BASE_TREE follows it.
+                ctx: {
+                  ...ctx,
+                  ...stepCtx,
+                  ...(step.tree === "head" && ctx.headStepTree
+                    ? { stepTree: ctx.headStepTree }
+                    : {}),
+                },
+                cmdline: step.cmdline,
+                secrets,
+                withholdSecrets: step.withholdSecrets,
+                hook: step.hook,
+                timeoutMs: step.timeoutMs,
+                stamp: step.stamp,
+                run: deps.run,
+              }),
+            );
+            if (!record(step.name, "local", res, Date.now() - started)) break;
+          }
+        },
+      );
       if (local) {
         log(`${CI_SERVICES_HEADER}\n  ${local}; the CI did not run`);
         return { kind: "fail", reason: `ci_services ${local}` };
       }
     }
+    if (steps.some((st) => st.tree === "head")) outputs.unshift(`${TWO_TREES_LINE}\n`);
     const outputFile = input.outputFile ?? ciOutputPath(deps.root, job.id);
     if (input.appendOutput) NodeFS.appendFileSync(outputFile, outputs.join("\n"), "utf8");
     else NodeFS.writeFileSync(outputFile, outputs.join("\n"), "utf8");
@@ -397,7 +431,9 @@ export async function runCiSteps(input: {
         };
       }
     }
-    return cancelled() ? { kind: "cancelled" } : { kind: "pass" };
+    if (cancelled()) return { kind: "cancelled" };
+    const own = new Map([...results].map(([name, res]) => [name, combinedOutput(res)] as const));
+    return { kind: "pass", outputs: own };
   } finally {
     await revokeJobDopplerTokens({ deps: doppler, root: deps.root, jobId: job.id, log });
     if (readJob(deps.root, job.id)?.ci_lease) updateJob(deps.root, job.id, { ci_lease: undefined });

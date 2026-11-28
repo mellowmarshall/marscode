@@ -69,6 +69,8 @@ export function judgedStepName(
   steps: ReadonlyArray<{ readonly name: string; readonly hook?: unknown }>,
 ): string | null {
   const ci = decl.ci.trim();
+  // The branch's own step tree runs what its own selector selects: that run is the one judged.
+  if (steps.some((s) => s.name === "ship_ci_head")) return "ship_ci_head";
   for (const step of steps) {
     if (step.name === "ship_ci") return step.name;
     if (step.hook && ci === "pre-push") return step.name;

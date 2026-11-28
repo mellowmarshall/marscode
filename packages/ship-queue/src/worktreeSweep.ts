@@ -219,27 +219,30 @@ async function sweepClone(ctx: CloneCtx, clone: ShippingPrimary): Promise<void> 
   await git(run, primary, ["worktree", "prune"]);
 }
 
-/** The remote branch goes only while it still points at the PR's head. */
+/**
+ * The remote branch goes only while it still points at the PR's head: one push with that head as
+ * the lease, so a push by anyone in between keeps the branch. The read after it only names what
+ * is left.
+ */
 async function dropRemote(
   deps: SweepDeps,
   primary: string,
   br: string,
   prHead: string,
 ): Promise<string> {
-  const ls = await gitNet(deps.run, primary, [
-    "ls-remote",
-    "--heads",
+  if (!/^[0-9a-f]{40}$/.test(prHead)) return "left";
+  const ref = `refs/heads/${br}`;
+  const del = await gitNet(deps.run, primary, [
+    "push",
+    "-q",
+    `--force-with-lease=${ref}:${prHead}`,
     "origin",
-    `refs/heads/${br}`,
+    `:${ref}`,
   ]);
+  if (del.exitCode === 0) return "deleted";
+  const ls = await gitNet(deps.run, primary, ["ls-remote", "--heads", "origin", ref]);
   if (ls.exitCode !== 0) return "unknown";
-  const rtip = ls.stdout.split("\n")[0]?.split("\t")[0]?.trim() ?? "";
-  if (!rtip) return "gone";
-  if (rtip === prHead) {
-    const del = await gitNet(deps.run, primary, ["push", "-q", "origin", "--delete", br]);
-    if (del.exitCode === 0) return "deleted";
-  }
-  return "left";
+  return ls.stdout.trim() ? "left" : "gone";
 }
 
 /** 0 swept (or nothing to sweep); 1 refused, in one `ship-queue:` line, or no owner. */

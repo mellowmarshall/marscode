@@ -17,7 +17,12 @@ import {
   composeProjectPrefix,
   type CiServicePlan,
 } from "./ciServicesPlan.ts";
-import { startCiServices, stopCiServices, type ServiceShell } from "./ciServicesRun.ts";
+import {
+  serviceUpScript,
+  startCiServices,
+  stopCiServices,
+  type ServiceShell,
+} from "./ciServicesRun.ts";
 import { wrapArgvWithCiEnv } from "./ciEnvFile.ts";
 import { parseShipDeclaration } from "./declaration.ts";
 import { readJob, readLog } from "./jobStore.ts";
@@ -140,9 +145,12 @@ describe("ship_ci_service declaration", () => {
 
 describe("compose project names", () => {
   it("keeps the owner apart from the name, so same-named repos of two owners never share a prefix", () => {
-    expect(composeProjectPrefix("acme-x/y")).toBe("sq-acme-x_y-");
-    expect(composeProjectPrefix("acme/x-y")).toBe("sq-acme_x-y-");
-    expect(composeProjectPrefix("solo-repo")).toBe("sq-solo-repo-");
+    expect(composeProjectPrefix("acme-x/y")).toMatch(/^sq-acme-x_y-[0-9a-f]{8}-$/);
+    expect(composeProjectPrefix("acme/x-y")).toMatch(/^sq-acme_x-y-[0-9a-f]{8}-$/);
+    expect(composeProjectPrefix("solo-repo")).toMatch(/^sq-solo-repo-[0-9a-f]{8}-$/);
+    // Names that map to the same characters still get apart prefixes; case does not matter.
+    expect(composeProjectPrefix("acme/app.api")).not.toBe(composeProjectPrefix("acme/app-api"));
+    expect(composeProjectPrefix("Acme/App")).toBe(composeProjectPrefix("acme/app"));
   });
 });
 
@@ -231,7 +239,7 @@ describe("services lifecycle", () => {
     const { calls, shell } = scripted({});
     const log: string[] = [];
     const res = await startCiServices(shell, PLAN, (t) => log.push(t));
-    expect(res).toEqual({
+    expect(res).toMatchObject({
       kind: "up",
       services: ["postgres", "redis"],
       env: {
@@ -272,20 +280,20 @@ describe("services lifecycle", () => {
     });
   });
 
-  it("starts nothing when no declared service is left, and never runs a bare compose up", async () => {
-    // Only optional services, and the compose configuration has none of them.
+  it("starts nothing, never a bare compose up, when no declared service is left", async () => {
+    // The branch dropped the last service from its declaration and its compose file.
+    const plan = { ...PLAN, required: [], optional: ["redis"] };
     const { calls, shell } = scripted({
-      config: ok(JSON.stringify({ services: { other: { image: "busybox:1.36" } } })),
+      config: ok(JSON.stringify({ services: { unrelated: { image: "nginx:latest" } } })),
     });
     const log: string[] = [];
-    const res = await startCiServices(
-      shell,
-      { ...PLAN, required: [], optional: ["postgres"], added: [] },
-      (t) => log.push(t),
-    );
-    expect(res).toMatchObject({ kind: "up", services: [] });
+    const res = await startCiServices(shell, plan, (t) => log.push(t));
+    expect(res).toMatchObject({ kind: "up", services: [], env: { SHIP_QUEUE_CI_SERVICES: "" } });
     expect(calls).toEqual(["config"]);
-    expect(log).toEqual(["no declared service is left to start"]);
+    expect(log.join("\n")).toContain(
+      "no declared service is in the compose configuration; nothing starts",
+    );
+    expect(() => serviceUpScript(plan, [])).toThrow("no service to start");
   });
 
   it("keeps apart the projects of repos whose names differ only in punctuation", () => {
@@ -295,6 +303,19 @@ describe("services lifecycle", () => {
     expect(dashed).toMatch(/^sq-acme-app-api-[0-9a-f]{8}-$/);
     expect(dotted).not.toBe(dashed);
     expect(composeProjectPrefix("Acme/App.Api")).toBe(dotted);
+  });
+
+  it("times the setup and the teardown", async () => {
+    const { shell } = scripted({});
+    const log: string[] = [];
+    const res = await startCiServices(shell, PLAN, (t) => log.push(t));
+    expect(res.setupMs).toBeGreaterThanOrEqual(0);
+    const stopped = await stopCiServices(shell, PLAN, (t) => log.push(t));
+    expect(stopped).toMatchObject({ ok: true });
+    expect(log.some((l) => /^services setup took \d+\.\ds \(up\)$/.test(l))).toBe(true);
+    expect(log.some((l) => /^services teardown took \d+\.\ds$/.test(l))).toBe(true);
+    expect(log.some((l) => /compose config took/.test(l))).toBe(true);
+    expect(log.some((l) => /start and health wait took/.test(l))).toBe(true);
   });
 
   it("stops a start that failed its health wait", async () => {
@@ -311,7 +332,7 @@ describe("services lifecycle", () => {
       PLAN,
       (t) => log.push(t),
     );
-    expect(log).toEqual(["could not stop compose project sq-sample-repo-1001: engine gone"]);
+    expect(log[0]).toBe("could not stop compose project sq-sample-repo-1001: engine gone");
   });
 });
 

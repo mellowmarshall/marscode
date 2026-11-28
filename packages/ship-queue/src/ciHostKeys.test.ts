@@ -76,6 +76,10 @@ describe("ship_ci_evidence", () => {
     NodeFS.writeFileSync(NodePath.join(wt, "test-results", "report.txt"), "1 failed\n");
     NodeFS.writeFileSync(NodePath.join(wt, "test-results", "trace", "run.webm"), "video");
     NodeFS.symlinkSync("/etc/passwd", NodePath.join(wt, "test-results", "link"));
+    // A branch that plants a symlink where a manifest once went: its target is never opened.
+    const victim = NodePath.join(tmp("sq-evidence-victim-"), "precious.txt");
+    NodeFS.writeFileSync(victim, "keep me\n");
+    NodeFS.symlinkSync(victim, NodePath.join(wt, ".ship-queue-evidence.txt"));
     const packed = bash(
       evidencePackScript({ jobId: "1001", exitCode: 3, paths: ["test-results", "absent"] }),
       wt,
@@ -91,7 +95,7 @@ describe("ship_ci_evidence", () => {
     expect(manifest).toContain("job 1001: exit 3");
     expect(manifest.indexOf("report.txt")).toBeLessThan(manifest.indexOf("run.webm"));
     expect(NodeFS.existsSync(NodePath.join(dest, "test-results", "link"))).toBe(false);
-    expect(NodeFS.existsSync(NodePath.join(wt, ".ship-queue-evidence.txt"))).toBe(false);
+    expect(NodeFS.readFileSync(victim, "utf8")).toBe("keep me\n");
     expect(await unpackEvidence({ run: nodeProcessRunner, base64: "", dest })).toEqual({
       ok: false,
       why: "the declared paths held nothing",

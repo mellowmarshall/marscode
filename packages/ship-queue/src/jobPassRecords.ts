@@ -16,7 +16,7 @@ import {
 import { passAttested, passReportOf } from "./passOutput.ts";
 import { createPassClaim, writePassRecord } from "./passRecord.ts";
 import { passGitOf, type PassRepo } from "./passRepo.ts";
-import { passClean, passContext, passStageCommand, passTreeKey } from "./passTree.ts";
+import { passClean, passContext, passGitOut, passStageCommand, passTreeKey } from "./passTree.ts";
 import type { PassContext, PassStageName } from "./passTypes.ts";
 import type { JobRecord, ShipQueueDeps } from "./types.ts";
 
@@ -72,6 +72,7 @@ export async function jobPassRecord(input: {
   readonly onto: string;
   readonly rev: string;
   readonly host: string;
+  /** The named stage's own output only (never another step's): its completion word is read there. */
   readonly output: string;
   readonly bodyFile?: string | undefined;
 }): Promise<void> {
@@ -87,6 +88,9 @@ export async function jobPassRecord(input: {
   }
   if (!passAttested(input.output)) return say("the step did not say 'pass-record: complete'");
   const g = passGitOf(ctx);
+  // The record is of the commit the stage ran on: the checkout must still be at it.
+  const head = await passGitOut(g, input.job.worktree, ["rev-parse", "HEAD"]);
+  if (head !== input.rev) return say("HEAD moved during the run");
   if (!(await passClean(g, input.job.worktree, decl.passExcludes))) {
     return say("the run left uncommitted files outside the excluded paths");
   }

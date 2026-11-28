@@ -84,7 +84,7 @@ export function parseSubmitReviewFlags(
 /**
  * The review gate checks only that a non-empty log exists: `--review FILE`, `--review-thread ID`
  * (completed, not the submitter's), the body's `## Adversarial Review` section, the submitter's
- * latest completed review child, or a review Review Stats records for the branch or worktree.
+ * latest completed review child, or a review Review Stats records for this repo's worktree.
  */
 export function findReviewLog(input: {
   readonly review: ReviewFlags;
@@ -93,7 +93,8 @@ export function findReviewLog(input: {
   readonly bodyText?: string | undefined;
   readonly submitterThread?: string | undefined;
   readonly t3Home?: string | undefined;
-  /** The job's branch and worktree: a Review Stats record of either names its review thread. */
+  /** The job's repo, worktree and branch: a Review Stats record of all three names its review. */
+  readonly repo?: string | undefined;
   readonly branch?: string | undefined;
   readonly worktree?: string | undefined;
 }):
@@ -168,12 +169,16 @@ export function findReviewLog(input: {
       },
     };
   }
-  const recorded = reviewStatsThread({
-    branch: input.branch,
-    worktree: input.worktree,
-    submitterThread: subTid,
-    t3Home: input.t3Home,
-  });
+  const recorded =
+    input.repo && input.worktree && input.branch
+      ? reviewStatsThread({
+          repo: input.repo,
+          worktree: input.worktree,
+          branch: input.branch,
+          submitterThread: subTid,
+          t3Home: input.t3Home,
+        })
+      : null;
   if (recorded) {
     return {
       ok: true,

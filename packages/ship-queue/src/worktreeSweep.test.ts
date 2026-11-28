@@ -104,6 +104,18 @@ describe("ship-queue sweep", () => {
       NodePath.join(r.wt("s-merged"), "node_modules/pkg/.git/HEAD"),
       "ref: refs/heads/main\n",
     );
+    // Someone pushes to the merged PR's branch after the PR's head: the sweep's lease keeps it.
+    const moved = r.lane("s-moved");
+    sb.pr(SLUG, 19, "MERGED", "s-moved", moved);
+    const pushed = sb.git(r.primary, [
+      "commit-tree",
+      "-p",
+      moved,
+      "-m",
+      "pushed by someone",
+      `${moved}^{tree}`,
+    ]);
+    sb.git(r.primary, ["push", "-q", "origin", `${pushed}:refs/heads/s-moved`]);
     sb.pr(SLUG, 13, "OPEN", "s-open", r.lane("s-open"));
     r.lane("s-none");
     sb.pr(SLUG, 14, "MERGED", "s-extra", r.lane("s-extra"));
@@ -152,6 +164,10 @@ describe("ship-queue sweep", () => {
     expect(NodeFS.existsSync(r.wt("s-merged"))).toBe(false);
     expect(r.hasBranch("s-merged")).toBe(false);
     expect(r.remoteHas("s-merged")).toBe(false);
+    expect(res.out).toContain(
+      `branch=s-moved pr=#19 state=MERGED worktree=${r.wt("s-moved")} remote=left\n`,
+    );
+    expect(r.remoteHas("s-moved")).toBe(true);
 
     expect(NodeFS.existsSync(r.wt("s-open"))).toBe(true);
     expect(NodeFS.existsSync(r.wt("s-none"))).toBe(true);

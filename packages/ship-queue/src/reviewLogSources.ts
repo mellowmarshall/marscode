@@ -9,7 +9,7 @@ export const MAX_REVIEW_BYTES = 256 * 1024;
 export const REVIEW_REFUSAL_HINT =
   'Run a review with `delegate_task` `role:"review"`, then pass it one of these ways: ' +
   "`ship-queue submit --review-thread <childThreadId> WORKTREE BRANCH TITLE BODY.md` " +
-  "(a completed review that Review Stats records for this branch or worktree is found " +
+  "(a completed review that Review Stats records for this repo's worktree is found " +
   "without the flag), `--review <FILE>`, or a `## Adversarial Review` section in the PR body";
 
 const FENCE_OPEN_RE = /^ {0,3}(`{3,}|~{3,})/;

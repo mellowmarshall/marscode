@@ -310,6 +310,7 @@ export async function submitJob(deps: ShipQueueDeps, input: SubmitInput): Promis
       bodyPath: input.review.bodyPath,
       submitterThread: input.identity.thread,
       t3Home: input.review.t3Home,
+      repo,
       branch: input.branch,
       worktree,
     });

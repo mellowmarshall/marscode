@@ -26,6 +26,8 @@ export interface RemoteStep {
   readonly timeoutMs: number;
   /** Stamp the step's output for the CI run judge (PLAYBOOK §14). */
   readonly stamp?: boolean | undefined;
+  /** `head`: run from the branch's own step tree (the PR changes it), not the base's pinned one. */
+  readonly tree?: "head" | undefined;
 }
 
 export type RemoteCiResult =
@@ -43,6 +45,8 @@ export interface RemoteCiInput {
   readonly secrets: Readonly<Record<string, string>>;
   /** The job's CI services, started in the run's worktree before the first step. */
   readonly services?: CiServicePlan | null | undefined;
+  /** Each services setup and teardown, timed, for the job's own record. */
+  readonly onServiceTiming?: ((name: string, ms: number, ok: boolean) => void) | undefined;
   readonly run: ProcessRunner;
   readonly runRemote?: RemoteCommandRunner | undefined;
   readonly log: (text: string) => void;
@@ -81,6 +85,8 @@ function setupScript(input: {
   readonly paths: ReadonlyArray<string>;
   /** A gate that records its pass (or gets no token) gets no PR body: SHIP_QUEUE_BODYFILE stays unset. */
   readonly hasBody: boolean;
+  /** A step runs from the branch's step tree too: its copy goes in `$g/ship-queue-head`. */
+  readonly headTree: boolean;
 }): string {
   const q = shellSingleQuote;
   const paths = input.paths.map(q).join(" ");
@@ -94,6 +100,7 @@ mkdir -p "\${wt%/*}" && git worktree add -q -f --no-checkout -B ${branch} "$wt" 
 cd "$wt" && git reset -q --hard --no-recurse-submodules && g=$(git rev-parse --absolute-git-dir) || fail
 rm -rf "$g/ship-queue-base" && mkdir -p "$g/ship-queue-base" || fail
 ${paths ? `git archive ${q(ciRef(input.jobId, "steps"))} -- ${paths} | tar -x -C "$g/ship-queue-base" || fail` : ":"}
+${input.headTree && paths ? `rm -rf "$g/ship-queue-head" && mkdir -p "$g/ship-queue-head" && { git archive ${q(ciRef(input.jobId, "active"))} -- ${paths} | tar -x -C "$g/ship-queue-head"; } || fail` : ":"}
 ${input.hasBody ? 'cat > "$g/ship-queue-body.md" || fail' : 'rm -f "$g/ship-queue-body.md"'}
 echo "wt $wt"`;
 }
@@ -208,6 +215,7 @@ export async function runRemoteCi(input: RemoteCiInput): Promise<RemoteCiResult>
       jobId: ctx.jobId,
       paths: declaredStepPaths(decl),
       hasBody: input.body !== "",
+      headTree: input.steps.some((st) => st.tree === "head"),
     }),
     { stdin: input.body, timeoutMs: 900_000 },
   );
@@ -231,6 +239,7 @@ export async function runRemoteCi(input: RemoteCiInput): Promise<RemoteCiResult>
     let stepCtx: StepJobContext & { readonly ontoSha: string; readonly tipSha: string } = ctx;
     if (services) {
       const started = await startCiServices(serviceShell, services, input.log);
+      input.onServiceTiming?.("ci_services_up", started.setupMs, started.kind === "up");
       if (started.kind === "refused") return { kind: "refused", detail: started.reason };
       if (started.kind === "failed") {
         return { kind: "infra", detail: `services on ${host.name}: ${started.reason}` };
@@ -250,6 +259,7 @@ export async function runRemoteCi(input: RemoteCiInput): Promise<RemoteCiResult>
         withholdSecrets: step.withholdSecrets,
         timeoutMs: step.timeoutMs,
         stamp: step.stamp,
+        headTree: step.tree === "head",
         runRemote,
       });
       if (res.exitCode === SSH_LOST_EXIT || (index === 0 && res.exitCode === REMOTE_INFRA_EXIT)) {
@@ -267,7 +277,10 @@ export async function runRemoteCi(input: RemoteCiInput): Promise<RemoteCiResult>
     return { kind: "ran" };
   } finally {
     // Pass, fail, a lost step or a cancel: the job's project goes before its worktree.
-    if (services) await stopCiServices(serviceShell, services, input.log);
+    if (services) {
+      const stopped = await stopCiServices(serviceShell, services, input.log);
+      input.onServiceTiming?.("ci_services_down", stopped.teardownMs, stopped.ok);
+    }
     await drop(worktree);
   }
 }

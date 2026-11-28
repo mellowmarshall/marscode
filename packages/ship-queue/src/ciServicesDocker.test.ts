@@ -235,9 +235,16 @@ esac
         const job = readJob(fx.root, id);
         expect(job?.state).toBe("done");
         const host = where === "remote" ? "ci-1" : "local";
-        expect(job?.steps?.filter((s) => s.name !== "ship_body_check").map((s) => s.host)).toEqual([
-          host,
-          host,
+        // Install and CI on the host, inside the services' setup and teardown, each timed there.
+        expect(
+          job?.steps
+            ?.filter((s) => s.name !== "ship_body_check")
+            .map((s) => [s.name, s.host, s.exit]),
+        ).toEqual([
+          ["ci_services_up", host, 0],
+          ["ship_install", host, 0],
+          ["ship_ci", host, 0],
+          ["ci_services_down", host, 0],
         ]);
         const output = NodeFS.readFileSync(
           NodePath.join(fx.root, "jobs", id, "ci-output.txt"),

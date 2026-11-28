@@ -23,15 +23,18 @@ export function evidencePackScript(input: {
   readonly paths: ReadonlyArray<string>;
 }): string {
   const rel = input.paths.map((p) => shellSingleQuote(`./${p}`)).join(" ");
-  return `man=.ship-queue-evidence.txt; list=$(mktemp) || exit 0; f=$(mktemp) || exit 0; total=0
+  // Every file of the pack's own (manifest, lists, tar) is in a private mktemp directory outside
+  // the worktree: nothing is opened at a path the branch could have made a symlink.
+  return `d=$(mktemp -d) || exit 0; trap 'rm -rf "$d"' EXIT; man="$d/.ship-queue-evidence.txt"; list="$d/list"; total=0
 printf "job %s: exit %s on %s\\nkept (bytes path), at most %s bytes in all and %s per file, videos last:\\n" ${shellSingleQuote(input.jobId)} ${input.exitCode} "$(hostname)" ${EVIDENCE_CAP} ${EVIDENCE_ONE} > "$man"
-find ${rel} -type f 2>/dev/null | while IFS= read -r p; do s=$(wc -c < "$p" | tr -d " "); case "$p" in *.webm|*.mp4) v=1 ;; *) v=0 ;; esac; printf "%s %s %s\\n" "$v" "$s" "$p"; done | sort -k1,1n -k2,2n > "$list.all"
+find ${rel} -type f 2>/dev/null | while IFS= read -r p; do s=$(wc -c < "$p" | tr -d " "); case "$p" in *.webm|*.mp4) v=1 ;; *) v=0 ;; esac; printf "%s %s %s\\n" "$v" "$s" "$p"; done | sort -k1,1n -k2,2n > "$d/all"
+: > "$list"
 while IFS= read -r e; do size=$(echo "$e" | cut -d" " -f2); path=$(echo "$e" | cut -d" " -f3-)
   if [ "$size" -gt ${EVIDENCE_ONE} ] || [ $((total + size)) -gt ${EVIDENCE_CAP} ]; then echo "dropped $size $path" >> "$man"; continue; fi
   total=$((total + size)); echo "$size $path" >> "$man"; printf "%s\\n" "$path" >> "$list"
-done < "$list.all"
-if [ -s "$list" ]; then echo "./$man" >> "$list"; tar -cf "$f" -T "$list" 2>/dev/null; [ $? -le 1 ] && base64 < "$f"; fi
-rm -f "$list" "$list.all" "$f" "$man"; exit 0`;
+done < "$d/all"
+if [ -s "$list" ]; then tar -cf "$d/pack.tar" -T "$list" -C "$d" .ship-queue-evidence.txt 2>/dev/null; [ $? -le 1 ] && base64 < "$d/pack.tar"; fi
+exit 0`;
 }
 
 /** Unpacks a pack as untrusted: regular files only, no member outside DEST, bounded size and count. */

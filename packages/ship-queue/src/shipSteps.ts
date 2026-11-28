@@ -4,7 +4,12 @@ import * as NodePath from "node:path";
 
 import { ciOutputPath, combinedOutput, runCiSteps, type CiStep } from "./ciSteps.ts";
 import type { RemoteStep } from "./ciRemote.ts";
-import { parseShipDeclaration, type ShipDeclaration } from "./declaration.ts";
+import {
+  declaredStepPaths,
+  parseShipDeclaration,
+  scriptOfCommand,
+  type ShipDeclaration,
+} from "./declaration.ts";
 import { declarationKeyProblems } from "./declarationKeys.ts";
 import { extractBaseStepTree } from "./declarationValidation.ts";
 import { failureExcerpt } from "./failureExcerpt.ts";
@@ -96,6 +101,32 @@ export async function prepareStepTree(
 
 export function removeStepTree(root: string, id: string): void {
   NodeFS.rmSync(stepTreePath(root, id), { recursive: true, force: true });
+  NodeFS.rmSync(`${stepTreePath(root, id)}-head`, { recursive: true, force: true });
+}
+
+/**
+ * Whether the PR changes a declared step path (step scripts, ship_step_tree dirs, the ship_ci
+ * script's dir): its CI then runs twice, base steps then branch steps (`ship_ci_head`).
+ */
+async function stepPathsChanged(
+  deps: ShipQueueDeps,
+  job: JobRecord,
+  decl: ShipDeclaration,
+  rebase: { readonly onto: string; readonly head: string },
+): Promise<boolean> {
+  const ciScript = scriptOfCommand(decl.ci);
+  const ciDir = ciScript ? NodePath.posix.dirname(ciScript) : "";
+  const paths = [...declaredStepPaths(decl), ...(ciDir && ciDir !== "." ? [ciDir] : [])];
+  if (paths.length === 0) return false;
+  const changed = await gitOut(deps.run, job.worktree, [
+    "diff",
+    "--name-only",
+    rebase.onto,
+    rebase.head,
+    "--",
+    ...paths,
+  ]);
+  return Boolean(changed);
 }
 
 /** The declared `ship_install`, which every worktree that runs CI or the merge gate needs first. */
@@ -151,7 +182,37 @@ export async function runDeclaredSteps(
     dataRoot: process.env.SHIP_QUEUE_DATA_ROOT?.trim() ?? "",
   });
   if (!prepared.ok) return { kind: "fail", reason: `steps_extract: ${prepared.error}` };
-  const ctx = prepared.ctx;
+  let ctx = prepared.ctx;
+  // The base's steps must pass (a branch cannot weaken its CI); when the PR changes them, its own
+  // steps run after them with the same install and services, and must pass too.
+  if (ciCmd && (await stepPathsChanged(deps, job, decl, rebase))) {
+    const headTree = `${stepTreePath(deps.root, job.id)}-head`;
+    const extracted = await extractBaseStepTree({
+      run: deps.run,
+      primary: job.primary,
+      baseSha: rebase.head,
+      decl,
+      destDir: headTree,
+    });
+    if (!extracted.ok) {
+      removeStepTree(deps.root, job.id);
+      return {
+        kind: "fail",
+        reason: `steps_extract: ${extracted.error ?? "the branch's step tree"}`,
+      };
+    }
+    ctx = { ...ctx, headStepTree: headTree };
+    ciSteps.push({
+      name: "ship_ci_head",
+      cmdline: ciCmd,
+      withholdSecrets: false,
+      timeoutMs: CI_TIMEOUT_MS,
+      tree: "head",
+    });
+    log(
+      "the PR changes its step scripts: ship_ci runs the base's steps, then ship_ci_head the branch's",
+    );
+  }
   const timings: StepTiming[] = [];
   const waiting = job.ci_wait?.tip === rebase.head;
   if (!waiting) NodeFS.rmSync(ciOutputPath(deps.root, job.id), { force: true });
@@ -180,6 +241,8 @@ export async function runDeclaredSteps(
     } else if (waiting) {
       timings.push(...(job.steps ?? []));
     }
+    // Each step's own output: a pass record is attested only by its own stage's word.
+    const stepOutputs = new Map<string, string>();
     const runSteps = async (
       steps: ReadonlyArray<CiStep>,
       remoteAllowed: boolean,
@@ -195,6 +258,7 @@ export async function runDeclaredSteps(
         timings,
         appendOutput,
       });
+      if (ci.kind === "pass") for (const [name, out] of ci.outputs) stepOutputs.set(name, out);
       if (ci.kind === "wait") return { kind: "wait" };
       if (ci.kind === "cancelled") return { kind: "fail", reason: "cancelled" };
       if (ci.kind === "fail") {
@@ -216,16 +280,15 @@ export async function runDeclaredSteps(
       rev: rebase.head,
       bodyFile: jobBodyPath(deps.root, job.id),
     };
-    const reused = ciCmd !== "" && (await jobPassReuse(passRef));
+    // A record is of the base's steps: a PR that changes them always runs its own as well.
+    const reused = ciCmd !== "" && !ctx.headStepTree && (await jobPassReuse(passRef));
     // A pre-push repo's install serves its hook here, so it never leaves this host.
     if (ciSteps.length > 0 && !reused) {
       const stopped = await runSteps(ciSteps, ciCmd !== "", false);
       if (stopped) return stopped;
       const ran = timings.findLast((t) => t.name === "ship_ci");
-      if (ran) {
-        const output = NodeFS.readFileSync(ciOutputPath(deps.root, job.id), "utf8");
-        await jobPassRecord({ ...passRef, host: ran.host, output });
-      }
+      const output = stepOutputs.get("ship_ci");
+      if (ran && output !== undefined) await jobPassRecord({ ...passRef, host: ran.host, output });
     }
     if (hook.kind === "hook") {
       // Install ran here: the hook judges the pinned commit only, never files install rewrote.

@@ -14,6 +14,7 @@ import {
   prCreatedByJobPath,
   type JobReviewFields,
 } from "./submitReview.ts";
+import { tailLines } from "./reviewStatsLookup.ts";
 import { fixtureCleanups, makeFixture } from "./testing/shipStepsFixture.ts";
 import type { JobRecord } from "./types.ts";
 
@@ -267,6 +268,7 @@ describe("a review thread Review Stats records for the branch", () => {
         id: "r1",
         source: "ship_queue_review",
         timestamp: "2026-01-01T00:00:00Z",
+        repo: "sample-repo",
         branch: "feat/rv-stats",
         worktree: wt,
         thread_id: "thread-lane",
@@ -295,19 +297,39 @@ describe("a review thread Review Stats records for the branch", () => {
       prompt: "Act as the review sub-agent",
       result: "",
     });
+    addSubagent(db, {
+      parent: "thread-elsewhere",
+      child: "thread-review-done",
+      status: "completed",
+      prompt: "Act as the review sub-agent",
+      result: "A private review of another repo.",
+    });
     db.close();
     const wt = fx.worktree("feat/rv-nostats", { "a.txt": "a\n" });
     const restore = withStats(fx.tmp, [
+      // Completed reviews of a branch with the same name in another repo or worktree: never this job's.
       {
         id: "r2",
         timestamp: "2026-01-01T00:00:00Z",
-        branch: "feat/other",
-        review_thread_id: "thread-review-1",
+        repo: "other-repo",
+        branch: "feat/rv-nostats",
+        worktree: "/elsewhere/other-repo",
+        review_thread_id: "thread-review-done",
+      },
+      {
+        id: "r4",
+        timestamp: "2026-01-01T00:00:01Z",
+        repo: "sample-repo",
+        branch: "feat/rv-nostats",
+        worktree: "/elsewhere/sample-repo",
+        review_thread_id: "thread-review-done",
       },
       {
         id: "r3",
         timestamp: "2026-01-02T00:00:00Z",
+        repo: "sample-repo",
         branch: "feat/rv-nostats",
+        worktree: wt,
         review_thread_id: "thread-review-running",
       },
     ]);
@@ -324,6 +346,21 @@ describe("a review thread Review Stats records for the branch", () => {
     } finally {
       restore();
     }
+  });
+});
+
+describe("the Review Stats read", () => {
+  it("reads only the file's newest end, newest line first", () => {
+    const fx = makeFixture();
+    const file = NodePath.join(fx.tmp, "big.jsonl");
+    const filler = `${JSON.stringify({ id: "old", pad: "x".repeat(1000) })}\n`;
+    NodeFS.writeFileSync(file, `${filler.repeat(200)}{"id":"newer"}\n{"id":"newest"}\n`);
+    const lines = [...tailLines(file, 10_000)];
+    expect(lines.slice(0, 2)).toEqual(['{"id":"newest"}', '{"id":"newer"}']);
+    // About 10 kB of a 200 kB file: the bound holds, and a line cut by it is dropped.
+    expect(lines.length).toBeLessThan(12);
+    expect(lines.every((l) => l.startsWith("{") && l.endsWith("}"))).toBe(true);
+    expect([...tailLines(NodePath.join(fx.tmp, "none.jsonl"))]).toEqual([]);
   });
 });
 

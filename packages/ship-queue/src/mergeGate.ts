@@ -1,8 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off - The declared `ship_merge_gate` on the landing path, right before the merge.
 import * as NodePath from "node:path";
 
-import * as NodeFS from "node:fs";
-
 import { combinedOutput, runCiSteps } from "./ciSteps.ts";
 import { jobPassRecord, jobPassReuse } from "./jobPassRecords.ts";
 import type { ShipDeclaration } from "./declaration.ts";
@@ -67,6 +65,7 @@ export async function runMergeGate(
   }
   log(`=== merge gate for PR #${pr} at ${rebase.head.slice(0, 12)}`);
   const timings: StepTiming[] = [...(job.steps ?? [])];
+  let gateOutputs: ReadonlyMap<string, string> | undefined;
   try {
     const gate = await runCiSteps({
       deps,
@@ -83,6 +82,7 @@ export async function runMergeGate(
       outputFile: mergeGateOutputPath(deps.root, job.id),
       withholdBody: withhold,
     });
+    if (gate.kind === "pass") gateOutputs = gate.outputs;
     if (gate.kind === "wait") return { kind: "wait" };
     if (gate.kind === "cancelled") return { kind: "fail", reason: "cancelled" };
     if (gate.kind === "fail") {
@@ -105,14 +105,7 @@ export async function runMergeGate(
   if (!(await headIsTip())) return { kind: "fail", reason: `head_moved_during_ci pr=${pr}` };
   updateJob(deps.root, job.id, { gate_tip: passKey(rebase) });
   const ran = timings.findLast((t) => t.name === "ship_merge_gate");
-  if (ran) {
-    let output = "";
-    try {
-      output = NodeFS.readFileSync(mergeGateOutputPath(deps.root, job.id), "utf8");
-    } catch {
-      output = "";
-    }
-    await jobPassRecord({ ...passRef, host: ran.host, output });
-  }
+  const output = gateOutputs?.get("ship_merge_gate");
+  if (ran && output !== undefined) await jobPassRecord({ ...passRef, host: ran.host, output });
   return { kind: "pass" };
 }

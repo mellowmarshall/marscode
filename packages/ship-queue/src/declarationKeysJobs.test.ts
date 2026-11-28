@@ -210,6 +210,113 @@ describe("after-merge keys", () => {
   });
 });
 
+describe("a PR that changes its step scripts", () => {
+  const decl = "ship_step_tree=scripts/lib\nship_ci=scripts/ship/ci.sh\n";
+  const ci = '#!/usr/bin/env bash\nbash "$SHIP_QUEUE_BASE_TREE/scripts/lib/run.sh"\n';
+  const baseRun = '#!/usr/bin/env bash\n[ ! -f broken ] || exit 5\necho "ran suite-a"\n';
+
+  it("runs the base's steps, then the branch's own, which run the new suite", async () => {
+    const fx = makeFixture({ declaration: decl });
+    addToMain(fx, { "scripts/ship/ci.sh": ci, "scripts/lib/run.sh": baseRun });
+    const wt = fx.worktree("feat/149-suite", { "b.txt": "b\n" });
+    NodeFS.writeFileSync(
+      NodePath.join(wt, "scripts/lib/run.sh"),
+      `${baseRun}echo "ran suite-b"\n[ ! -f suite-b-fails ] || exit 4\n`,
+    );
+    sh(wt, ["commit", "-q", "-am", "add suite-b"]);
+    const id = await fx.submit(wt, "feat/149-suite");
+    expect(await runJob(fx.deps, id)).toBe("ended");
+    expect(readJob(fx.root, id)?.state).toBe("done");
+    expect(readJob(fx.root, id)?.steps?.map((s) => s.name)).toEqual([
+      "ship_body_check",
+      "ship_install",
+      "ship_ci",
+      "ship_ci_head",
+    ]);
+    const output = NodeFS.readFileSync(NodePath.join(fx.root, "jobs", id, "ci-output.txt"), "utf8");
+    expect(output.split("\n")[0]).toBe(
+      "=== ci: base-pinned step tree ran; branch step tree also ran because the PR changes it ===",
+    );
+    const base = output.slice(
+      output.indexOf("=== ship_ci (host"),
+      output.indexOf("=== ship_ci_head"),
+    );
+    const head = output.slice(output.indexOf("=== ship_ci_head"));
+    expect(base).toContain("ran suite-a");
+    expect(base).not.toContain("ran suite-b");
+    expect(head).toContain("ran suite-b");
+  });
+
+  it("fails the job when the new suite of the branch's steps fails", async () => {
+    const fx = makeFixture({ declaration: decl });
+    addToMain(fx, { "scripts/ship/ci.sh": ci, "scripts/lib/run.sh": baseRun });
+    const wt = fx.worktree("feat/149-suitefail", { "suite-b-fails": "1\n" });
+    NodeFS.writeFileSync(
+      NodePath.join(wt, "scripts/lib/run.sh"),
+      `${baseRun}echo "ran suite-b"\n[ ! -f suite-b-fails ] || exit 4\n`,
+    );
+    sh(wt, ["commit", "-q", "-am", "add a failing suite-b"]);
+    const id = await fx.submit(wt, "feat/149-suitefail");
+    expect(await runJob(fx.deps, id)).toBe("ended");
+    expect(readJob(fx.root, id)).toMatchObject({
+      state: "failed",
+      reason: "ci step=ship_ci_head exit=4",
+    });
+  });
+
+  it("still fails when the branch weakens its own steps and the base's fail", async () => {
+    const fx = makeFixture({ declaration: decl });
+    addToMain(fx, { "scripts/ship/ci.sh": ci, "scripts/lib/run.sh": baseRun });
+    const wt = fx.worktree("feat/149-weaken", { broken: "1\n" });
+    NodeFS.writeFileSync(NodePath.join(wt, "scripts/lib/run.sh"), "#!/usr/bin/env bash\nexit 0\n");
+    sh(wt, ["commit", "-q", "-am", "weaken the steps"]);
+    const id = await fx.submit(wt, "feat/149-weaken");
+    expect(await runJob(fx.deps, id)).toBe("ended");
+    expect(readJob(fx.root, id)).toMatchObject({
+      state: "failed",
+      reason: "ci step=ship_ci exit=5",
+    });
+    expect(readJob(fx.root, id)?.steps?.some((s) => s.name === "ship_ci_head")).toBe(false);
+  });
+
+  it("runs once when the step tree is unchanged", async () => {
+    const fx = makeFixture({ declaration: decl });
+    addToMain(fx, { "scripts/ship/ci.sh": ci, "scripts/lib/run.sh": baseRun });
+    const id = await fx.submit(fx.worktree("feat/149-same", { "s.txt": "s\n" }), "feat/149-same");
+    expect(await runJob(fx.deps, id)).toBe("ended");
+    expect(readJob(fx.root, id)?.state).toBe("done");
+    expect(readJob(fx.root, id)?.steps?.map((s) => s.name)).toEqual([
+      "ship_body_check",
+      "ship_install",
+      "ship_ci",
+    ]);
+    const output = NodeFS.readFileSync(NodePath.join(fx.root, "jobs", id, "ci-output.txt"), "utf8");
+    expect(output).not.toContain("branch step tree also ran");
+  });
+});
+
+describe("pass records in a job", () => {
+  it("never lets the install's completion word attest a merge gate that gave none", async () => {
+    const fx = makeFixture({
+      declaration:
+        "ship_install=scripts/ship/install.sh\nship_merge_gate=scripts/ship/gate.sh\nship_pass_record=merge\n",
+    });
+    addToMain(fx, {
+      "scripts/ship/install.sh": "#!/usr/bin/env bash\necho 'pass-record: complete'\n",
+      "scripts/ship/gate.sh": "#!/usr/bin/env bash\necho gate ran\n",
+    });
+    const id = await fx.submit(
+      fx.worktree("feat/149-attest", { "a.txt": "a\n" }),
+      "feat/149-attest",
+    );
+    expect(await runJob(fx.deps, id)).toBe("ended");
+    expect(readJob(fx.root, id)?.state).toBe("done");
+    expect(readLog(fx.root, id)).toContain(
+      "pass-record merge: not recorded (the step did not say 'pass-record: complete')",
+    );
+  });
+});
+
 describe("CI failure and judge keys", () => {
   it("names the failing stage from the repo's ship_push_summary step", async () => {
     const fx = makeFixture({ declaration: "ship_push_summary=scripts/ship/summary.sh\n" });

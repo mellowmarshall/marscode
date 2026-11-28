@@ -258,7 +258,9 @@ async function runPassStep(
         const plan = planned.plan;
         const shell = localServiceShell(ctx.deps.run, repo.wt, ctx.io.env);
         const say = (line: string) => ctx.io.stderr(`ship-queue: ${line}\n`);
-        stopServices = () => stopCiServices(shell, plan, say);
+        stopServices = async () => {
+          await stopCiServices(shell, plan, say);
+        };
         const started = await startCiServices(shell, plan, say);
         if (started.kind !== "up") {
           ctx.io.stderr(`pass-record ${stage}: not recorded (${started.reason})\n`);
