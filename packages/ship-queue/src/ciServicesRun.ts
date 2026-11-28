@@ -80,7 +80,15 @@ export function serviceConfigScript(plan: CiServicePlan): string {
 export function serviceUpScript(plan: CiServicePlan, services: ReadonlyArray<string>): string {
   if (services.length === 0) throw new Error("serviceUpScript: no service to start");
   const prefix = plan.projectPrefix;
-  const leftovers = `( cd / && docker compose ls -a -q --filter name=${q(prefix)} | grep -xE ${q(`${prefix}p?[0-9]+`)} | while IFS= read -r p; do env -u COMPOSE_FILE docker compose -p "$p" down -v --remove-orphans --timeout 10 >/dev/null 2>&1 && echo "stopped the leftover services project $p"; done; true )`;
+  // A job's project (prefix + id) is a leftover; a hand-run pass's (prefix + p<pid>) only once its
+  // process is gone: a live pass is never stopped. Its own project is never stopped here.
+  const leftovers = [
+    `( cd / && docker compose ls -a -q --filter name=${q(prefix)} | grep -xE ${q(`${prefix}p?[0-9]+`)} | while IFS= read -r p; do`,
+    `  [ "$p" != ${q(plan.project)} ] || continue`,
+    `  case "\${p#${prefix}}" in p*) ps -p "\${p#${prefix}p}" >/dev/null 2>&1 && continue ;; esac`,
+    `  env -u COMPOSE_FILE docker compose -p "$p" down -v --remove-orphans --timeout 10 >/dev/null 2>&1 && echo "stopped the leftover services project $p"`,
+    `done; true )`,
+  ].join("\n");
   return [
     envPrelude(plan),
     leftovers,

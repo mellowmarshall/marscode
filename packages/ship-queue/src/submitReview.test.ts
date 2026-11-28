@@ -14,8 +14,8 @@ import {
   prCreatedByJobPath,
   type JobReviewFields,
 } from "./submitReview.ts";
-import { tailLines } from "./reviewStatsLookup.ts";
-import { fixtureCleanups, makeFixture } from "./testing/shipStepsFixture.ts";
+import { reviewStatsThread, tailLines } from "./reviewStatsLookup.ts";
+import { fixtureCleanups, makeFixture, sh } from "./testing/shipStepsFixture.ts";
 import type { JobRecord } from "./types.ts";
 
 afterEach(() => {
@@ -270,6 +270,7 @@ describe("a review thread Review Stats records for the branch", () => {
         timestamp: "2026-01-01T00:00:00Z",
         repo: "sample-repo",
         branch: "feat/rv-stats",
+        commit: sh(wt, ["rev-parse", "HEAD"]),
         worktree: wt,
         thread_id: "thread-lane",
         review_thread_id: "thread-review-1",
@@ -346,6 +347,68 @@ describe("a review thread Review Stats records for the branch", () => {
     } finally {
       restore();
     }
+  });
+});
+
+describe("a recorded review of another head or no branch", () => {
+  it("refuses a record with no branch, of another commit, or older than the head with no commit", () => {
+    const fx = makeFixture();
+    const { home, db } = t3Home(fx.tmp);
+    addSubagent(db, {
+      parent: "thread-p",
+      child: "thread-review-ok",
+      status: "completed",
+      prompt: "Act as the review sub-agent",
+      result: "Reviewed.",
+    });
+    db.close();
+    const wt = fx.worktree("feat/rv-head", { "a.txt": "a\n" });
+    const head = sh(wt, ["rev-parse", "HEAD"]);
+    const headTime = sh(wt, ["show", "-s", "--format=%cI", head]);
+    const file = NodePath.join(fx.tmp, "review-stats.jsonl");
+    const base = { repo: "sample-repo", worktree: wt, review_thread_id: "thread-review-ok" };
+    const lookup = (records: ReadonlyArray<Record<string, unknown>>) => {
+      NodeFS.writeFileSync(file, records.map((r) => JSON.stringify(r)).join("\n"));
+      return reviewStatsThread({
+        repo: "acme-fixture/sample-repo",
+        worktree: wt,
+        branch: "feat/rv-head",
+        head,
+        headTime,
+        t3Home: home,
+        env: { ...process.env, T3_REVIEW_STATS_JSONL: file },
+      });
+    };
+    expect(lookup([{ ...base, id: "a", timestamp: "2099-01-01T00:00:00Z" }])).toBeNull();
+    expect(
+      lookup([
+        {
+          ...base,
+          id: "b",
+          branch: "feat/rv-head",
+          commit: "0123456789abcdef",
+          timestamp: "2099-01-01T00:00:00Z",
+        },
+      ]),
+    ).toBeNull();
+    expect(
+      lookup([{ ...base, id: "c", branch: "feat/rv-head", timestamp: "2000-01-01T00:00:00Z" }]),
+    ).toBeNull();
+    expect(
+      lookup([{ ...base, id: "d", branch: "feat/rv-head", timestamp: "2099-01-01T00:00:00Z" }])
+        ?.threadId,
+    ).toBe("thread-review-ok");
+    expect(
+      lookup([
+        {
+          ...base,
+          id: "e",
+          branch: "feat/rv-head",
+          commit: head.slice(0, 12),
+          timestamp: "2000-01-01T00:00:00Z",
+        },
+      ])?.threadId,
+    ).toBe("thread-review-ok");
   });
 });
 

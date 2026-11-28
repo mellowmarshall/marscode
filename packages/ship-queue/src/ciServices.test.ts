@@ -1,4 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off - CI services: the declaration's plan, image pins, routing's docker need, step env, and teardown on failure.
+import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import { afterEach, describe, expect, it } from "vite-plus/test";
@@ -303,6 +304,45 @@ describe("services lifecycle", () => {
     expect(dashed).toMatch(/^sq-acme-app-api-[0-9a-f]{8}-$/);
     expect(dotted).not.toBe(dashed);
     expect(composeProjectPrefix("Acme/App.Api")).toBe(dotted);
+  });
+
+  it("stops a job's leftover project and a dead pass's, never a live pass's or its own", () => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(process.env.TMPDIR ?? "/tmp", "sq-leftover-"));
+    try {
+      const prefix = composeProjectPrefix("acme/app");
+      const plan = { ...PLAN, projectPrefix: prefix, project: `${prefix}1002` };
+      const dead = NodeChildProcess.spawnSync("true").pid!;
+      const projects = [
+        `${prefix}1001`,
+        `${prefix}1002`,
+        `${prefix}p${process.pid}`,
+        `${prefix}p${dead}`,
+        `${composeProjectPrefix("acme/app-two")}1001`,
+      ];
+      // The docker CLI, as far as the cleanup asks it: list projects, record each `down`.
+      NodeFS.writeFileSync(
+        NodePath.join(dir, "docker"),
+        `#!/usr/bin/env bash\ncase "$*" in *" ls "*) printf '%s\\n' ${projects.map((p) => `'${p}'`).join(" ")} ;; *" down "*) echo "$3" >> ${dir}/downs ;; esac\nexit 0\n`,
+        { mode: 0o755 },
+      );
+      const script = serviceUpScript(plan, ["postgres"]).split("\n");
+      const cleanup = script.slice(
+        script.findIndex((l) => l.startsWith("( cd /")),
+        script.findIndex((l) => l.startsWith("done; true )")) + 1,
+      );
+      const res = NodeChildProcess.spawnSync("bash", ["--norc", "-c", cleanup.join("\n")], {
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "pipe"],
+        env: { PATH: `${dir}:${process.env.PATH ?? ""}` },
+      });
+      expect(res.status).toBe(0);
+      expect(NodeFS.readFileSync(NodePath.join(dir, "downs"), "utf8").trim().split("\n")).toEqual([
+        `${prefix}1001`,
+        `${prefix}p${dead}`,
+      ]);
+    } finally {
+      NodeFS.rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("times the setup and the teardown", async () => {

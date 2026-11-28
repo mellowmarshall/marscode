@@ -83,6 +83,8 @@ function setupScript(input: {
   readonly key: string;
   readonly jobId: string;
   readonly paths: ReadonlyArray<string>;
+  /** The branch's step paths that exist at its tip, for `$g/ship-queue-head`. */
+  readonly headPaths: ReadonlyArray<string>;
   /** A gate that records its pass (or gets no token) gets no PR body: SHIP_QUEUE_BODYFILE stays unset. */
   readonly hasBody: boolean;
   /** A step runs from the branch's step tree too: its copy goes in `$g/ship-queue-head`. */
@@ -90,6 +92,7 @@ function setupScript(input: {
 }): string {
   const q = shellSingleQuote;
   const paths = input.paths.map(q).join(" ");
+  const headPaths = input.headPaths.map(q).join(" ");
   const branch = q(ciBranch(input.jobId));
   return `${input.setup}
 c=${q(input.clone)} wt="${input.dataRootShell}/ci/"${q(`${input.key}/${input.jobId}`)}
@@ -100,7 +103,8 @@ mkdir -p "\${wt%/*}" && git worktree add -q -f --no-checkout -B ${branch} "$wt" 
 cd "$wt" && git reset -q --hard --no-recurse-submodules && g=$(git rev-parse --absolute-git-dir) || fail
 rm -rf "$g/ship-queue-base" && mkdir -p "$g/ship-queue-base" || fail
 ${paths ? `git archive ${q(ciRef(input.jobId, "steps"))} -- ${paths} | tar -x -C "$g/ship-queue-base" || fail` : ":"}
-${input.headTree && paths ? `rm -rf "$g/ship-queue-head" && mkdir -p "$g/ship-queue-head" && { git archive ${q(ciRef(input.jobId, "active"))} -- ${paths} | tar -x -C "$g/ship-queue-head"; } || fail` : ":"}
+${input.headTree ? `rm -rf "$g/ship-queue-head" && mkdir -p "$g/ship-queue-head" || fail` : ":"}
+${input.headTree && headPaths ? `{ git archive ${q(ciRef(input.jobId, "active"))} -- ${headPaths} | tar -x -C "$g/ship-queue-head"; } || fail` : ":"}
 ${input.hasBody ? 'cat > "$g/ship-queue-body.md" || fail' : 'rm -f "$g/ship-queue-body.md"'}
 echo "wt $wt"`;
 }
@@ -216,6 +220,7 @@ export async function runRemoteCi(input: RemoteCiInput): Promise<RemoteCiResult>
       paths: declaredStepPaths(decl),
       hasBody: input.body !== "",
       headTree: input.steps.some((st) => st.tree === "head"),
+      headPaths: ctx.headStepPaths ?? [],
     }),
     { stdin: input.body, timeoutMs: 900_000 },
   );

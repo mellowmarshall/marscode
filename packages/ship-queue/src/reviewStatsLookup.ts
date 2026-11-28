@@ -68,8 +68,8 @@ function samePath(a: string, b: string): boolean {
 }
 
 /**
- * The newest Review Stats record of this repo's worktree (same repo, same worktree path, and the
- * same branch when the record names one) that names a review thread, verified in T3's state as
+ * The newest Review Stats record of this repo's worktree (same repo, same worktree path, the same
+ * branch, and this head) that names a review thread, verified in T3's state as
  * `--review-thread` is: completed, with output, not the submitter's own. Null when none qualifies.
  */
 export function reviewStatsThread(input: {
@@ -77,11 +77,14 @@ export function reviewStatsThread(input: {
   readonly repo: string;
   readonly worktree: string;
   readonly branch: string;
+  /** The submitted head commit, and its committer time (ISO). */
+  readonly head: string;
+  readonly headTime: string;
   readonly submitterThread?: string | undefined;
   readonly t3Home?: string | undefined;
   readonly env?: NodeJS.ProcessEnv | undefined;
 }): ThreadReview | null {
-  if (!input.repo || !input.worktree) return null;
+  if (!input.repo || !input.worktree || !input.branch || !input.head) return null;
   const slug = input.repo.toLowerCase();
   const name = slug.split("/").at(-1) ?? slug;
   const own = input.submitterThread?.trim() ?? "";
@@ -92,7 +95,14 @@ export function reviewStatsThread(input: {
     const repo = record.repo.toLowerCase();
     if (repo !== slug && repo !== name) continue;
     if (!samePath(record.worktree, input.worktree)) continue;
-    if (record.branch && record.branch !== input.branch) continue;
+    // The record must name this branch, and review this head: by its commit when it names one,
+    // else by being newer than the head's commit (a review of an older head is not this one's).
+    if (!record.branch || record.branch !== input.branch) continue;
+    if (record.commit) {
+      if (record.commit.length < 7 || !input.head.startsWith(record.commit)) continue;
+    } else if (!(Date.parse(record.timestamp) >= Date.parse(input.headTime))) {
+      continue;
+    }
     const found = lookupReviewThread(record.reviewThreadId, input.t3Home);
     if (found.ok && found.value.threadId !== own) return found.value;
   }

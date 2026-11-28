@@ -61,22 +61,24 @@ export async function ensureCiDataPaths(input: {
 }
 
 /**
- * The step the CI rules judge, as the legacy queue chose it: the CI step, the pre-push hook of a
- * `ship_ci=pre-push` repo, or the merge gate of a repo with no CI. Null when none of these runs.
+ * The steps the CI rules judge, as the legacy queue chose them: the CI step, the pre-push hook of
+ * a `ship_ci=pre-push` repo, or the merge gate of a repo with no CI. A PR that changes its step
+ * scripts runs CI twice, and both runs are judged: neither may pass on forged suite lines.
  */
-export function judgedStepName(
+export function judgedStepNames(
   decl: ShipDeclaration,
   steps: ReadonlyArray<{ readonly name: string; readonly hook?: unknown }>,
-): string | null {
+): ReadonlyArray<string> {
   const ci = decl.ci.trim();
-  // The branch's own step tree runs what its own selector selects: that run is the one judged.
-  if (steps.some((s) => s.name === "ship_ci_head")) return "ship_ci_head";
-  for (const step of steps) {
-    if (step.name === "ship_ci") return step.name;
-    if (step.hook && ci === "pre-push") return step.name;
-    if (step.name === "ship_merge_gate" && !ci) return step.name;
-  }
-  return null;
+  return steps
+    .filter(
+      (step) =>
+        step.name === "ship_ci" ||
+        step.name === "ship_ci_head" ||
+        (step.hook && ci === "pre-push") ||
+        (step.name === "ship_merge_gate" && !ci),
+    )
+    .map((step) => step.name);
 }
 
 /** Whether this run is judged (the base adopted ci.parallel); the reason goes to the log. */

@@ -5,7 +5,10 @@ import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import { declarationKeyProblems, declaredKeys } from "./declarationKeys.ts";
 import { readJob, readLog, updateJob } from "./jobStore.ts";
+import { nodeProcessRunner } from "./nodeProcess.ts";
+import type { RemoteCommandRunner } from "./sshExec.ts";
 import { fixtureCleanups, makeFixture, sh } from "./testing/shipStepsFixture.ts";
+import type { ProcessRunner, ShipQueueDeps } from "./types.ts";
 import { runJob } from "./worker.ts";
 
 afterEach(() => {
@@ -277,6 +280,122 @@ describe("a PR that changes its step scripts", () => {
       reason: "ci step=ship_ci exit=5",
     });
     expect(readJob(fx.root, id)?.steps?.some((s) => s.name === "ship_ci_head")).toBe(false);
+  });
+
+  it("judges both runs once the base adopted the CI rules", async () => {
+    const fx = makeFixture({ declaration: decl });
+    addToMain(fx, {
+      "scripts/ship/ci.sh": ci,
+      "scripts/lib/run.sh": baseRun,
+      "playbook.json": '{"ci":{"parallel":2}}\n',
+    });
+    const wt = fx.worktree("feat/149-judgeboth", { "b.txt": "b\n" });
+    NodeFS.writeFileSync(NodePath.join(wt, "scripts/lib/run.sh"), `${baseRun}echo "ran suite-b"\n`);
+    sh(wt, ["commit", "-q", "-am", "add suite-b"]);
+    const id = await fx.submit(wt, "feat/149-judgeboth");
+    expect(await runJob(fx.deps, id)).toBe("ended");
+    const job = readJob(fx.root, id)!;
+    // The base-pinned run is judged first, and fails on its own output: a forged branch run cannot pass it.
+    expect(job.state).toBe("failed");
+    expect(job.reason).toMatch(/^ci_un(selected|measured) step=ship_ci$/);
+    expect(readLog(fx.root, id)).toContain("ci-run: judging ship_ci");
+    const output = NodeFS.readFileSync(NodePath.join(fx.root, "jobs", id, "ci-output.txt"), "utf8");
+    const base = output.slice(
+      output.indexOf("=== ship_ci (host"),
+      output.indexOf("=== ship_ci_head"),
+    );
+    const head = output.slice(output.indexOf("=== ship_ci_head"));
+    expect(base).toMatch(/^ {2}\+ *\d+\.\d{3} \| ran suite-a/m);
+    expect(head).toMatch(/^ {2}\+ *\d+\.\d{3} \| ran suite-b/m);
+  });
+
+  it("runs the branch's own steps when it renames a declared step path", async () => {
+    const fx = makeFixture({ declaration: decl });
+    addToMain(fx, { "scripts/ship/ci.sh": ci, "scripts/lib/run.sh": baseRun });
+    const wt = fx.worktree("feat/149-rename", { "b.txt": "b\n" });
+    sh(wt, ["mv", "scripts/lib", "scripts/lib2"]);
+    NodeFS.writeFileSync(
+      NodePath.join(wt, "scripts/lib2/run.sh"),
+      '#!/usr/bin/env bash\necho "ran from lib2"\n',
+    );
+    NodeFS.writeFileSync(
+      NodePath.join(wt, "scripts/ship/ci.sh"),
+      '#!/usr/bin/env bash\nbash "$SHIP_QUEUE_BASE_TREE/scripts/lib2/run.sh"\n',
+    );
+    const conf = NodeFS.readFileSync(NodePath.join(wt, ".tree-guard.conf"), "utf8");
+    NodeFS.writeFileSync(
+      NodePath.join(wt, ".tree-guard.conf"),
+      conf.replace("ship_step_tree=scripts/lib\n", "ship_step_tree=scripts/lib2\n"),
+    );
+    sh(wt, ["add", "-A"]);
+    sh(wt, ["commit", "-q", "-m", "rename the step tree"]);
+    const id = await fx.submit(wt, "feat/149-rename");
+    expect(await runJob(fx.deps, id)).toBe("ended");
+    expect(readJob(fx.root, id)?.state).toBe("done");
+    const output = NodeFS.readFileSync(NodePath.join(fx.root, "jobs", id, "ci-output.txt"), "utf8");
+    expect(output.slice(output.indexOf("=== ship_ci_head"))).toContain("ran from lib2");
+    expect(
+      output.slice(output.indexOf("=== ship_ci (host"), output.indexOf("=== ship_ci_head")),
+    ).toContain("ran suite-a");
+  });
+
+  it("runs both trees on a remote CI host too", async () => {
+    const fx = makeFixture({ declaration: decl });
+    addToMain(fx, { "scripts/ship/ci.sh": ci, "scripts/lib/run.sh": baseRun });
+    const home = NodePath.join(fx.tmp, "ci-home");
+    const hostClone = NodePath.join(home, "Dev", "sample-repo");
+    NodeFS.mkdirSync(NodePath.dirname(hostClone), { recursive: true });
+    sh(fx.tmp, [
+      "clone",
+      "-q",
+      NodePath.join(fx.tmp, "remotes", "acme-fixture", "sample-repo.git"),
+      hostClone,
+    ]);
+    // The CI host is this machine under its own HOME, as the remote CI test in shipSteps.test.ts.
+    const runRemote: RemoteCommandRunner = (_alias, script, options = {}) =>
+      nodeProcessRunner({
+        command: "bash",
+        args: ["-c", script],
+        cwd: home,
+        env: { HOME: home, PATH: process.env.PATH ?? "" },
+        replaceEnv: true,
+        stdin: options.stdin,
+      });
+    const run: ProcessRunner = (input) =>
+      nodeProcessRunner({
+        ...input,
+        args: input.args.map((a) => a.replace(/^ssh:\/\/ci-1(?=\/)/, "")),
+      });
+    const deps: ShipQueueDeps = {
+      ...fx.deps,
+      run,
+      runRemote,
+      ciPlacer: async () => ({
+        kind: "remote",
+        host: { name: "ci-1", ssh: "ci-1", role: "ci", data_root: NodePath.join(home, "data") },
+        note: "ci host ci-1: room",
+      }),
+    };
+    const wt = fx.worktree("feat/149-remote2", { "b.txt": "b\n" });
+    NodeFS.writeFileSync(NodePath.join(wt, "scripts/lib/run.sh"), `${baseRun}echo "ran suite-b"\n`);
+    sh(wt, ["commit", "-q", "-am", "add suite-b"]);
+    const id = await fx.submit(wt, "feat/149-remote2", deps);
+    expect(await runJob(deps, id)).toBe("ended");
+    const job = readJob(fx.root, id)!;
+    expect(job.state).toBe("done");
+    expect(job.steps?.map((s) => [s.name, s.host])).toEqual([
+      ["ship_body_check", "local"],
+      ["ship_install", "ci-1"],
+      ["ship_ci", "ci-1"],
+      ["ship_ci_head", "ci-1"],
+    ]);
+    const output = NodeFS.readFileSync(NodePath.join(fx.root, "jobs", id, "ci-output.txt"), "utf8");
+    const base = output.slice(
+      output.indexOf("=== ship_ci (host"),
+      output.indexOf("=== ship_ci_head"),
+    );
+    expect(base).not.toContain("ran suite-b");
+    expect(output.slice(output.indexOf("=== ship_ci_head"))).toContain("ran suite-b");
   });
 
   it("runs once when the step tree is unchanged", async () => {

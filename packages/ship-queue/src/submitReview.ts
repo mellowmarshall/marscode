@@ -97,6 +97,9 @@ export function findReviewLog(input: {
   readonly repo?: string | undefined;
   readonly branch?: string | undefined;
   readonly worktree?: string | undefined;
+  /** The submitted head and its committer time: a recorded review must be of this head. */
+  readonly head?: string | undefined;
+  readonly headTime?: string | undefined;
 }):
   | { readonly ok: true; readonly value: ReviewLog }
   | { readonly ok: false; readonly why: string } {
@@ -170,11 +173,13 @@ export function findReviewLog(input: {
     };
   }
   const recorded =
-    input.repo && input.worktree && input.branch
+    input.repo && input.worktree && input.branch && input.head && input.headTime
       ? reviewStatsThread({
           repo: input.repo,
           worktree: input.worktree,
           branch: input.branch,
+          head: input.head,
+          headTime: input.headTime,
           submitterThread: subTid,
           t3Home: input.t3Home,
         })

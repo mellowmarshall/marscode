@@ -8,7 +8,12 @@ import { mintJobDopplerTokens, revokeJobDopplerTokens } from "./ciDopplerTokens.
 import { runRemoteCi, type RemoteStep } from "./ciRemote.ts";
 import { planCiServices, plannedServiceNames, type CiServicePlan } from "./ciServicesPlan.ts";
 import { localServiceShell, startCiServices, stopCiServices } from "./ciServicesRun.ts";
-import { ensureCiDataPaths, judgedStepName, judgeStepOutput, judgeThisRun } from "./ciStepsPrep.ts";
+import {
+  ensureCiDataPaths,
+  judgedStepNames,
+  judgeStepOutput,
+  judgeThisRun,
+} from "./ciStepsPrep.ts";
 import type { ShipDeclaration } from "./declaration.ts";
 import {
   appendLog,
@@ -258,13 +263,13 @@ export async function runCiSteps(input: {
   if (pathsMissing)
     log(`CI host ${host} unavailable (${pathsMissing.reason}); CI runs on this host`);
   // The step the CI rules judge runs stamped, when the base has adopted them (PLAYBOOK §14).
-  const judgedName = judgedStepName(decl, input.steps);
+  const judgedNames = judgedStepNames(decl, input.steps);
   const judgeBase = ctx.ontoSha ?? ctx.baseSha;
   const judged =
-    judgedName !== null &&
+    judgedNames.length > 0 &&
     (await judgeThisRun({ run: deps.run, worktree: ctx.worktree, base: judgeBase, log }));
   const steps = input.steps.map((s) =>
-    judged && s.name === judgedName ? { ...s, stamp: true } : s,
+    judged && judgedNames.includes(s.name) ? { ...s, stamp: true } : s,
   );
   const secrets = declaredSecrets(decl, log);
   const doppler = { run: deps.run };
@@ -414,8 +419,11 @@ export async function runCiSteps(input: {
         failed: failure,
       };
     }
-    const judgedRes = judged && judgedName ? results.get(judgedName) : undefined;
-    if (judgedRes && !cancelled()) {
+    // Every judged run passes the judge on its own output (both runs of a two-pass CI).
+    for (const judgedName of judged ? judgedNames : []) {
+      const judgedRes = results.get(judgedName);
+      if (!judgedRes || cancelled()) continue;
+      log(`ci-run: judging ${judgedName}`);
       const why = await judgeStepOutput({
         run: deps.run,
         jobId: job.id,
@@ -425,9 +433,11 @@ export async function runCiSteps(input: {
         log,
       });
       if (why) {
+        const which = judgedNames.length > 1 ? ` step=${judgedName}` : "";
         return {
           kind: "fail",
-          reason: judgedName === "ship_merge_gate" && ctx.pr ? `${why} pr=${ctx.pr}` : why,
+          reason:
+            judgedName === "ship_merge_gate" && ctx.pr ? `${why} pr=${ctx.pr}` : `${why}${which}`,
         };
       }
     }

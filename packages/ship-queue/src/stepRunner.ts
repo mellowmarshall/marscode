@@ -57,6 +57,8 @@ export interface StepJobContext {
    * files through it, never through the worktree, so one run never mixes two trees.
    */
   readonly headStepTree?: string | undefined;
+  /** The step paths that tree holds (those the branch still has); a remote host takes the same. */
+  readonly headStepPaths?: ReadonlyArray<string> | undefined;
   /** The PR body a CI step reads (SHIP_QUEUE_BODYFILE); absent for a gate that gets none. */
   readonly bodyFile?: string | undefined;
   /** What the job's started services give a CI step (`SHIP_QUEUE_CI_SERVICES`, the project). */

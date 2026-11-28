@@ -105,6 +105,57 @@ export function removeStepTree(root: string, id: string): void {
 }
 
 /**
+ * The branch's own step tree: the paths its declaration and the base's name that exist at its
+ * tip (a PR may delete or rename one), and the CI command its own declaration runs. Fails only
+ * on a real read or extract error.
+ */
+async function headStepTree(
+  deps: ShipQueueDeps,
+  job: JobRecord,
+  baseDecl: ShipDeclaration,
+  head: string,
+): Promise<
+  | {
+      readonly ok: true;
+      readonly dir: string;
+      readonly paths: ReadonlyArray<string>;
+      readonly ciCmd: string;
+    }
+  | { readonly ok: false; readonly error: string }
+> {
+  const conf = await gitOut(deps.run, job.worktree, ["show", `${head}:.tree-guard.conf`]);
+  const playbook = (await gitOut(deps.run, job.worktree, ["show", `${head}:playbook.json`])) ?? "";
+  const headDecl = conf === null ? null : parseShipDeclaration(conf, playbook, ".tree-guard.conf");
+  const wanted = [
+    ...new Set([...declaredStepPaths(baseDecl), ...(headDecl ? declaredStepPaths(headDecl) : [])]),
+  ];
+  const listed = await git(deps.run, job.worktree, [
+    "ls-tree",
+    "--name-only",
+    head,
+    "--",
+    ...wanted,
+  ]);
+  if (listed.exitCode !== 0) {
+    return { ok: false, error: `cannot list the branch's step paths: ${listed.stderr.trim()}` };
+  }
+  const present = new Set(listed.stdout.split("\n").filter(Boolean));
+  const paths = wanted.filter((p) => present.has(p));
+  const dir = `${stepTreePath(deps.root, job.id)}-head`;
+  const extracted = await extractBaseStepTree({
+    run: deps.run,
+    primary: job.primary,
+    baseSha: head,
+    decl: baseDecl,
+    destDir: dir,
+    paths,
+  });
+  if (!extracted.ok) return { ok: false, error: extracted.error ?? "the branch's step tree" };
+  const ci = headDecl ? headDecl.ci.trim() : baseDecl.ci.trim();
+  return { ok: true, dir, paths, ciCmd: ci === "pre-push" ? "" : ci };
+}
+
+/**
  * Whether the PR changes a declared step path (step scripts, ship_step_tree dirs, the ship_ci
  * script's dir): its CI then runs twice, base steps then branch steps (`ship_ci_head`).
  */
@@ -186,32 +237,28 @@ export async function runDeclaredSteps(
   // The base's steps must pass (a branch cannot weaken its CI); when the PR changes them, its own
   // steps run after them with the same install and services, and must pass too.
   if (ciCmd && (await stepPathsChanged(deps, job, decl, rebase))) {
-    const headTree = `${stepTreePath(deps.root, job.id)}-head`;
-    const extracted = await extractBaseStepTree({
-      run: deps.run,
-      primary: job.primary,
-      baseSha: rebase.head,
-      decl,
-      destDir: headTree,
-    });
-    if (!extracted.ok) {
+    const head = await headStepTree(deps, job, decl, rebase.head);
+    if (!head.ok) {
       removeStepTree(deps.root, job.id);
-      return {
-        kind: "fail",
-        reason: `steps_extract: ${extracted.error ?? "the branch's step tree"}`,
-      };
+      return { kind: "fail", reason: `steps_extract: ${head.error}` };
     }
-    ctx = { ...ctx, headStepTree: headTree };
-    ciSteps.push({
-      name: "ship_ci_head",
-      cmdline: ciCmd,
-      withholdSecrets: false,
-      timeoutMs: CI_TIMEOUT_MS,
-      tree: "head",
-    });
-    log(
-      "the PR changes its step scripts: ship_ci runs the base's steps, then ship_ci_head the branch's",
-    );
+    ctx = { ...ctx, headStepTree: head.dir, headStepPaths: head.paths };
+    if (head.ciCmd) {
+      ciSteps.push({
+        name: "ship_ci_head",
+        cmdline: head.ciCmd,
+        withholdSecrets: false,
+        timeoutMs: CI_TIMEOUT_MS,
+        tree: "head",
+      });
+      log(
+        "the PR changes its step scripts: ship_ci runs the base's steps, then ship_ci_head the branch's",
+      );
+    } else {
+      log(
+        "the PR changes its step scripts and declares no CI step of its own: only the base's run",
+      );
+    }
   }
   const timings: StepTiming[] = [];
   const waiting = job.ci_wait?.tip === rebase.head;

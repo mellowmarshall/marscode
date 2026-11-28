@@ -304,6 +304,8 @@ export async function submitJob(deps: ShipQueueDeps, input: SubmitInput): Promis
   const { repo, primary, worktree, remote, baseBranch, headSha, challenged } = checked.value;
   let review: ReviewLog | null = null;
   if (input.review) {
+    const headTime =
+      (await gitOut(deps.run, worktree, ["show", "-s", "--format=%cI", headSha])) ?? "";
     const found = findReviewLog({
       review: input.review,
       bodyText: input.body,
@@ -313,6 +315,8 @@ export async function submitJob(deps: ShipQueueDeps, input: SubmitInput): Promis
       repo,
       branch: input.branch,
       worktree,
+      head: headSha,
+      headTime,
     });
     if (!found.ok) return refuse(found.why);
     review = found.value;

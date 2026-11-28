@@ -161,8 +161,10 @@ export async function extractBaseStepTree(input: {
   readonly baseSha: string;
   readonly decl: ShipDeclaration;
   readonly destDir: string;
+  /** The paths to take, when not the declaration's own (a branch's tree: the ones it still has). */
+  readonly paths?: ReadonlyArray<string> | undefined;
 }): Promise<{ readonly ok: boolean; readonly error?: string | undefined }> {
-  const paths = declaredStepPaths(input.decl);
+  const paths = input.paths ?? declaredStepPaths(input.decl);
   if (paths.length === 0) {
     NodeFS.mkdirSync(input.destDir, { recursive: true });
     return { ok: true };
