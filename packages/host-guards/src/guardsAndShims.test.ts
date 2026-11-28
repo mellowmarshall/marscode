@@ -1105,6 +1105,108 @@ exit ${REFUSED_EXIT_CODE}
     expect(NodeFS.readFileSync(config, "utf8")).toBe(before);
   });
 
+  it("keeps every shim's recorded real binary on a reinstall with another PATH, unless a flag replaces it", () => {
+    const tmpRoot = NodeFS.existsSync("/tmp") ? "/tmp" : NodeOS.tmpdir();
+    const root = NodeFS.mkdtempSync(NodePath.join(tmpRoot, "hg-reinstall-"));
+    tempDirs.push(root);
+    const fakeHome = NodePath.join(root, "home");
+    const prefix = NodePath.join(fakeHome, ".local");
+    const bin = NodePath.join(prefix, "bin");
+    const guards = NodePath.join(prefix, "guards");
+    // A CI toolchain directory and a desktop one with newer tools of every shimmed name.
+    const ciDir = NodePath.join(root, "ship-queue-ci", "bin");
+    const deskDir = NodePath.join(root, "desktop", "bin");
+    const binNames = ["git", "gh", "pnpm", "npm", "yarn", "bun", "pip", "pip3", "vp"];
+    const portNames = ["docker", "python3", "uv"];
+    const guardNames = ["fly", "flyctl", "doppler"];
+    for (const dir of [ciDir, deskDir]) {
+      NodeFS.mkdirSync(dir, { recursive: true });
+      NodeFS.symlinkSync(process.execPath, NodePath.join(dir, "node"));
+      for (const name of [...binNames, ...portNames, ...guardNames]) {
+        const tag = dir === ciDir ? "ci" : "desktop";
+        NodeFS.writeFileSync(NodePath.join(dir, name), `#!/bin/sh\necho "${tag}-${name} $*"\n`, {
+          mode: 0o755,
+        });
+      }
+    }
+    const shimOf = (name: string) => NodePath.join(guardNames.includes(name) ? guards : bin, name);
+    const varOf = (name: string) =>
+      name === "node"
+        ? "REAL_NODE"
+        : name === "git"
+          ? "REAL_GIT"
+          : name === "gh"
+            ? "REAL_GH"
+            : "REAL";
+    const recorded = (name: string) => {
+      const text = NodeFS.readFileSync(shimOf(name), "utf8");
+      const match = new RegExp(`^${varOf(name)}='(.*)'$`, "m").exec(text);
+      return match?.[1];
+    };
+    const allNames = ["node", ...binNames, ...portNames, ...guardNames];
+    const install = (path: string, args: ReadonlyArray<string> = []) =>
+      NodeChildProcess.spawnSync(
+        "bash",
+        [
+          NodePath.join(PKG_ROOT, "scripts", "install.sh"),
+          "--no-hooks",
+          "--prefix",
+          prefix,
+          ...args,
+        ],
+        {
+          env: {
+            ...process.env,
+            HOME: fakeHome,
+            PATH: path,
+            HOST_GUARDS_BUNDLE: buildGuardBundle(),
+          },
+          encoding: "utf8",
+        },
+      );
+    const expectAll = (dirOf: (name: string) => string, when: string) => {
+      for (const name of allNames) {
+        expect(recorded(name), `${name} ${when}`).toBe(NodePath.join(dirOf(name), name));
+      }
+    };
+
+    // Provision: the CI PATH. Every shim records the CI binary.
+    const first = install(`${ciDir}:/usr/bin:/bin`);
+    expect(first.status, first.stderr).toBe(0);
+    expectAll(() => ciDir, "after the CI install");
+
+    // Post-merge sync: the desktop PATH comes first. Every shim keeps the CI binary, and runs it.
+    const deskPath = `${deskDir}:${ciDir}:/usr/bin:/bin`;
+    const second = install(deskPath);
+    expect(second.status, second.stderr).toBe(0);
+    expectAll(() => ciDir, "after the desktop reinstall");
+    const pnpm = NodeChildProcess.spawnSync(shimOf("pnpm"), ["--version"], {
+      env: { ...process.env, HOME: fakeHome, PATH: deskPath },
+      encoding: "utf8",
+    });
+    expect(pnpm.stdout, pnpm.stderr).toContain("ci-pnpm --version");
+
+    // An explicit --real-node replaces only node's record.
+    const third = install(deskPath, ["--real-node", NodePath.join(deskDir, "node")]);
+    expect(third.status, third.stderr).toBe(0);
+    expectAll((name) => (name === "node" ? deskDir : ciDir), "after --real-node");
+
+    // A recorded binary that was deleted, or that became a shim, falls back to PATH; the rest stay.
+    NodeFS.rmSync(NodePath.join(ciDir, "pnpm"));
+    NodeFS.copyFileSync(shimOf("npm"), NodePath.join(ciDir, "yarn"));
+    NodeFS.rmSync(NodePath.join(ciDir, "doppler"));
+    NodeFS.symlinkSync(shimOf("doppler"), NodePath.join(ciDir, "doppler"));
+    const fourth = install(deskPath);
+    expect(fourth.status, fourth.stderr).toBe(0);
+    const fellBack = new Set(["node", "pnpm", "yarn", "doppler"]);
+    expectAll((name) => (fellBack.has(name) ? deskDir : ciDir), "after the fallback reinstall");
+
+    // --refresh-real resolves every binary from this run's PATH again.
+    const fifth = install(deskPath, ["--refresh-real"]);
+    expect(fifth.status, fifth.stderr).toBe(0);
+    expectAll(() => deskDir, "after --refresh-real");
+  });
+
   it("installs atomically via install.sh, migrates legacy hooks, never overwrites existing config, and passes self-probes", () => {
     const tmpRoot = NodeFS.existsSync("/tmp") ? "/tmp" : NodeOS.tmpdir();
     const root = NodeFS.mkdtempSync(NodePath.join(tmpRoot, "hg-inst-"));
