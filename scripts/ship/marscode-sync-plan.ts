@@ -3,6 +3,12 @@
 import * as NodePath from "node:path";
 
 import {
+  parseCiHostsState,
+  planCiHostsSync,
+  type CiHostsSyncPlan,
+  type RemoteCiHostConfig,
+} from "./marscode-sync-ci-hosts.ts";
+import {
   parseFleetState,
   planFleetSync,
   type FleetArtifactRecord,
@@ -118,6 +124,8 @@ export interface SyncState {
   readonly fleetArtifact?: FleetArtifactRecord | undefined;
   /** Per-host last synced commit and version. */
   readonly fleetHosts?: Readonly<Record<string, FleetHostSyncRecord>> | undefined;
+  /** Per-remote-CI-host last synced MarsCode payload commit SHA. */
+  readonly ciHosts?: Readonly<Record<string, string>> | undefined;
 }
 
 export function emptySyncState(): SyncState {
@@ -148,6 +156,7 @@ export function parseSyncState(raw: string): SyncState {
       targets,
       ...(Object.keys(paritySkips).length > 0 ? { paritySkips } : {}),
       ...parseFleetState(parsed),
+      ...parseCiHostsState(parsed),
     };
   } catch {
     return emptySyncState();
@@ -256,6 +265,8 @@ export interface PlanSyncInput {
   readonly skipApp: boolean;
   readonly skipFleet?: boolean | undefined;
   readonly fleetHosts?: ReadonlyArray<FleetHostConfig> | undefined;
+  readonly skipCiHosts?: boolean | undefined;
+  readonly ciHosts?: ReadonlyArray<RemoteCiHostConfig> | undefined;
   readonly only?: ReadonlySet<string> | undefined;
   readonly desktopHost: DesktopHostStatus;
   /** Returns changed repo-relative files between `fromSha` and `headSha`, or `null` if unknown. */
@@ -271,6 +282,7 @@ export interface SyncPlan {
   }>;
   readonly appImage: TargetDecision;
   readonly fleet: FleetSyncPlan;
+  readonly ciHosts: CiHostsSyncPlan;
   readonly needsWorktreeUpdate: boolean;
   readonly needsInstall: boolean;
 }
@@ -346,6 +358,14 @@ export function planSync(input: PlanSyncInput): SyncPlan {
     getChanged,
     matchesDesktopSource: matchesAppImageSource,
   });
+  const ciHosts = planCiHostsSync({
+    state: input.state,
+    hosts: input.ciHosts ?? [],
+    only: onlySet,
+    skipCiHosts: input.skipCiHosts === true,
+    force: input.force,
+    getChanged,
+  });
 
   const anyBinaryToBuild = binaries.some((item) => item.decision.action === "build");
   const needsWorktreeUpdate =
@@ -367,7 +387,7 @@ export function planSync(input: PlanSyncInput): SyncPlan {
     }
   }
 
-  return { binaries, appImage, fleet, needsWorktreeUpdate, needsInstall };
+  return { binaries, appImage, fleet, ciHosts, needsWorktreeUpdate, needsInstall };
 }
 
 function planAppImageTarget(

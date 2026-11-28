@@ -3,6 +3,8 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
+import { shellSingleQuote } from "@t3tools/ssh/command";
+
 import { loadCiHostsManifest, type CiHostEntry } from "./ciHosts.ts";
 import { computeHostLacks, isToolOutOfScope } from "./ciToolVersion.ts";
 import { execOnHost, probeCiHost, type HostExecDeps } from "./hostProbe.ts";
@@ -23,7 +25,9 @@ import {
 import { buildToolchainShellSetup, formatDataRootShell } from "./toolchainEnv.ts";
 import type { ProcessRunner } from "./types.ts";
 
-const REMOTE_PAYLOAD_DIR = "$HOME/.local/share/ship-queue-ci/marscode-ci-host";
+export const REMOTE_PAYLOAD_DIR = "$HOME/.local/share/ship-queue-ci/marscode-ci-host";
+/** Commit SHA stamped atomically inside `REMOTE_PAYLOAD_DIR` when `syncCiHostPayload` unpacks. */
+export const REMOTE_PAYLOAD_SHA_FILE = ".marscode-payload-sha";
 const BUNDLED_PACKAGE_CANDIDATES: ReadonlyArray<string> = [
   "packages/runlog",
   "packages/guard-protocol",
@@ -61,7 +65,7 @@ export async function resolveHostSyncPaths(
 }
 
 /** The one line an installer prints when it kept another install's CLI (ci-marscode-cli.sh). */
-const SKIPPED_INSTALL = /^[\w.-]+: warning: skipped .*$/m;
+export const SKIPPED_INSTALL = /^[\w.-]+: warning: skipped .*$/m;
 
 /**
  * Ships `marscode@sourceRef:infra/ci-host` + bundled MarsCode packages to a CI host, plus each
@@ -76,6 +80,7 @@ export async function syncCiHostPayload(input: {
   readonly deps?: HostExecDeps | undefined;
 }): Promise<{
   readonly ok: boolean;
+  readonly sha?: string | undefined;
   readonly paths: ReadonlyArray<string>;
   readonly error?: string | undefined;
 }> {
@@ -158,7 +163,17 @@ export async function syncCiHostPayload(input: {
   } finally {
     NodeFS.rmSync(NodePath.dirname(payloadFile), { recursive: true, force: true });
   }
-  const unpackScript = `d=${REMOTE_PAYLOAD_DIR}; rm -rf "$d.next" && mkdir -p "$d.next" && python3 -c "import base64,sys; sys.stdout.buffer.write(base64.b64decode(sys.stdin.buffer.read()))" | tar -x -C "$d.next" && rm -rf "$d" && mv "$d.next" "$d"`;
+  const unpackScript = [
+    `d=${REMOTE_PAYLOAD_DIR}`,
+    'mkdir -p "$(dirname "$d")"',
+    'next="$d.next.$$"',
+    "trap 'rm -rf \"$next\"' EXIT",
+    'rm -rf "$next" && mkdir -p "$next"',
+    'python3 -c "import base64,sys; sys.stdout.buffer.write(base64.b64decode(sys.stdin.buffer.read()))" | tar -x -C "$next"',
+    `printf '%s\\n' ${shellSingleQuote(sha)} > "$next/${REMOTE_PAYLOAD_SHA_FILE}"`,
+    'swap() { rm -rf "$d" && mv "$next" "$d"; }',
+    'if command -v flock >/dev/null 2>&1; then (flock -w 120 9 && swap) 9>"$d.lock"; else swap; fi',
+  ].join(" && ");
   const unpack = await execOnHost(input.host, unpackScript, input.deps, {
     stdin: payload,
     timeoutMs: 120_000,
@@ -166,12 +181,14 @@ export async function syncCiHostPayload(input: {
   if (unpack.exitCode !== 0) {
     return {
       ok: false,
+      sha,
       paths,
       error: unpack.stderr.trim() || `remote unpack exited ${unpack.exitCode}`,
     };
   }
   return {
     ok: true,
+    sha,
     paths: [...paths, ...PAYLOAD_BUNDLE_PATHS],
   };
 }

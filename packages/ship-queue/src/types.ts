@@ -1,5 +1,6 @@
 import type { WireGuardBundle } from "@t3tools/guard-protocol/bundle-inspect";
 
+import type { CiHostEntry } from "./ciHosts.ts";
 import type { CiPlacer } from "./ciPlacement.ts";
 import type { ProcessIdentity } from "./processIdentity.ts";
 import type { RemoteCommandRunner } from "./sshExec.ts";
@@ -258,6 +259,13 @@ export interface ShipQueueDeps {
   readonly watcherWaitMs: number;
   /** Where a job's install and CI steps run; absent means this host. */
   readonly ciPlacer?: CiPlacer | undefined;
+  /** Pre-route check ensuring a remote CI host's MarsCode payload matches `origin/main`. */
+  readonly ensureRemoteHostCurrent?:
+    | ((input: {
+        readonly host: CiHostEntry & { readonly ssh: string };
+        readonly log: (text: string) => void;
+      }) => Promise<void>)
+    | undefined;
   /** SSH runner for remote CI hosts (tests inject one). */
   readonly runRemote?: RemoteCommandRunner | undefined;
   /** Optional bounded timeout for `ship_post_merge` steps (defaults to 10 minutes). */

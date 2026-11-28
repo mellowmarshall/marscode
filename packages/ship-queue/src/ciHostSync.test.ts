@@ -1,0 +1,478 @@
+// @effect-diagnostics nodeBuiltinImport:off - Tests for MarsCode CI host sync, payload SHA stamping, and pre-route lag reconciliation.
+import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+
+import { afterEach, describe, expect, it } from "vite-plus/test";
+
+import {
+  ensureRemoteHostCurrent,
+  FAILED_RETRY_COOLDOWN_MS,
+  makeRemoteHostSyncChecker,
+  readRemotePayloadSha,
+  reconcileMarscodeToolsOnHost,
+  runHostsSyncSubcommand,
+} from "./ciHostSync.ts";
+import { runCiSteps } from "./ciSteps.ts";
+import type { CiHostEntry, CiHostsManifest } from "./ciHosts.ts";
+import { parseShipDeclaration } from "./declaration.ts";
+import type { HostExecDeps } from "./hostProbe.ts";
+import { REMOTE_PAYLOAD_SHA_FILE } from "./hostProvision.ts";
+import { PAYLOAD_BUNDLE_PATHS } from "./payloadBundles.ts";
+import { fixtureCleanups, makeFixture } from "./testing/shipStepsFixture.ts";
+
+const tempDirs: string[] = [];
+
+function mkTempDir(prefix: string): string {
+  const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+function gitSync(cwd: string, args: ReadonlyArray<string>): string {
+  const res = NodeChildProcess.spawnSync("git", [...args], { cwd, encoding: "utf8" });
+  if (res.status !== 0) {
+    throw new Error(`git ${args.join(" ")} failed: ${res.stderr}`);
+  }
+  return res.stdout.trim();
+}
+
+function makeFakeMarscodeRepo(): { readonly root: string; readonly sha: string } {
+  const root = mkTempDir("sq-ci-host-sync-repo-");
+  gitSync(root, ["init", "-q", "-b", "main"]);
+  gitSync(root, ["config", "user.email", "test@example.com"]);
+  gitSync(root, ["config", "user.name", "Test"]);
+  for (const rel of [
+    "infra/ci-host/ci-hosts.json",
+    "infra/ci-host/ci-marscode-cli.sh",
+    "packages/runlog/package.json",
+    "packages/playbook/package.json",
+    "packages/host-guards/package.json",
+    "packages/guard-protocol/package.json",
+  ]) {
+    const full = NodePath.join(root, rel);
+    NodeFS.mkdirSync(NodePath.dirname(full), { recursive: true });
+    NodeFS.writeFileSync(full, "{}\n", "utf8");
+  }
+  gitSync(root, ["add", "."]);
+  gitSync(root, ["commit", "-q", "-m", "init"]);
+  const sha = gitSync(root, ["rev-parse", "HEAD"]);
+  gitSync(root, ["update-ref", "refs/remotes/origin/main", sha]);
+  return { root, sha };
+}
+
+function seedPayloadCache(dataRoot: string, sha: string): void {
+  const dir = NodePath.join(dataRoot, "ship-queue-ci", "payload-bundles", sha);
+  for (const rel of PAYLOAD_BUNDLE_PATHS) {
+    const full = NodePath.join(dir, rel);
+    NodeFS.mkdirSync(NodePath.dirname(full), { recursive: true });
+    NodeFS.writeFileSync(full, "// bundle\n", "utf8");
+  }
+  NodeFS.writeFileSync(NodePath.join(dir, ".complete"), "", "utf8");
+}
+
+function writeManifest(filePath: string, dataRoot: string): CiHostsManifest {
+  const manifest: CiHostsManifest = {
+    schema: 1,
+    hosts: [
+      { name: "local-box", priority: 2, ssh: null, role: "ci", data_root: dataRoot },
+      { name: "remote-a", priority: 1, ssh: "remote-a-ssh", role: "ci", data_root: "/srv/ci" },
+      { name: "remote-b", priority: 1, ssh: "remote-b-ssh", role: "ci", data_root: "/srv/ci" },
+    ],
+    toolchain: {
+      playbook: {
+        version: ">=6",
+        probe: "playbook version",
+        install: "install-playbook",
+        refresh: true,
+      },
+      runlog: { version: "*", base: true, probe: "runlog", install: "install-runlog" },
+      "playwright-chromium": {
+        version: "*",
+        probe: "pw",
+        install: "install-playwright",
+        refresh: true,
+      },
+    },
+    guards: { install: "install-guards" },
+  };
+  NodeFS.writeFileSync(filePath, JSON.stringify({ schema: 1, hosts: manifest.hosts }), "utf8");
+  return manifest;
+}
+
+afterEach(() => {
+  for (const cleanup of fixtureCleanups.splice(0)) cleanup();
+  while (tempDirs.length > 0) {
+    NodeFS.rmSync(tempDirs.pop()!, { recursive: true, force: true });
+  }
+});
+
+describe("ciHostSync", () => {
+  it("reconcileMarscodeToolsOnHost installs only playbook, runlog, and guards, tolerating skipped CLIs", async () => {
+    const manifest = writeManifest(
+      NodePath.join(mkTempDir("sq-manifest-"), "ci-hosts.json"),
+      "/tmp",
+    );
+    const host = manifest.hosts[1]!;
+    const scripts: string[] = [];
+    const progress: string[] = [];
+    const deps: HostExecDeps = {
+      runRemote: async (_ssh, script) => {
+        scripts.push(script);
+        if (script.includes("install-runlog")) {
+          return {
+            exitCode: 0,
+            stdout: "ci-marscode-cli.sh: warning: skipped runlog: foreign install\n",
+            stderr: "",
+          };
+        }
+        return { exitCode: 0, stdout: "ok\n", stderr: "" };
+      },
+    };
+    const res = await reconcileMarscodeToolsOnHost({
+      host,
+      manifest,
+      onProgress: (line) => progress.push(line),
+      deps,
+    });
+    expect(res.ok).toBe(true);
+    expect(res.installedTools).toEqual(["playbook", "guards"]);
+    expect(res.skippedTools).toEqual(["runlog"]);
+    expect(scripts.some((s) => s.includes("install-playwright"))).toBe(false);
+    expect(progress.some((l) => l.includes("tool=runlog result=skipped:"))).toBe(true);
+  });
+
+  it("readRemotePayloadSha parses a valid commit SHA and ignores junk", async () => {
+    const host: CiHostEntry = {
+      name: "remote-a",
+      priority: 1,
+      ssh: "remote-a-ssh",
+      role: "ci",
+      data_root: "/srv/ci",
+    };
+    const sha = "a".repeat(40);
+    expect(
+      await readRemotePayloadSha(host, {
+        runRemote: async () => ({ exitCode: 0, stdout: `${sha}\n`, stderr: "" }),
+      }),
+    ).toBe(sha);
+    expect(
+      await readRemotePayloadSha(host, {
+        runRemote: async () => ({ exitCode: 0, stdout: "not-a-sha\n", stderr: "" }),
+      }),
+    ).toBeNull();
+  });
+
+  it("ensureRemoteHostCurrent syncs a lagging host once per commit and stamps .marscode-payload-sha", async () => {
+    const { root: marscodeRoot, sha } = makeFakeMarscodeRepo();
+    const work = mkTempDir("sq-lag-sync-");
+    const queueRoot = NodePath.join(work, "queue");
+    const dataRoot = NodePath.join(work, "data");
+    const manifestPath = NodePath.join(work, "ci-hosts.json");
+    seedPayloadCache(dataRoot, sha);
+    writeManifest(manifestPath, dataRoot);
+    const host: CiHostEntry & { readonly ssh: string } = {
+      name: "remote-a",
+      priority: 1,
+      ssh: "remote-a-ssh",
+      role: "ci",
+      data_root: "/srv/ci",
+    };
+
+    const remoteCalls: string[] = [];
+    const logs: string[] = [];
+    const deps: HostExecDeps = {
+      runRemote: async (_ssh, script) => {
+        remoteCalls.push(script);
+        if (script.includes(`cat `) && script.includes(REMOTE_PAYLOAD_SHA_FILE)) {
+          return { exitCode: 0, stdout: "b".repeat(40), stderr: "" };
+        }
+        return { exitCode: 0, stdout: "", stderr: "" };
+      },
+    };
+
+    const first = await ensureRemoteHostCurrent({
+      queueRoot,
+      host,
+      log: (text) => logs.push(text),
+      manifestPath,
+      marscodeRoot,
+      deps,
+    });
+    expect(first).toEqual({ status: "synced", sha });
+    expect(logs.some((l) => l.includes("MarsCode tools behind"))).toBe(true);
+    expect(logs.some((l) => l.includes(`MarsCode tools synced to ${sha.slice(0, 10)}`))).toBe(true);
+    // Unpack command must atomically stamp the payload SHA.
+    expect(remoteCalls.some((s) => s.includes(REMOTE_PAYLOAD_SHA_FILE) && s.includes(sha))).toBe(
+      true,
+    );
+
+    const callsAfterFirst = remoteCalls.length;
+    const second = await ensureRemoteHostCurrent({
+      queueRoot,
+      host,
+      log: (text) => logs.push(text),
+      manifestPath,
+      marscodeRoot,
+      deps,
+    });
+    expect(second).toEqual({ status: "already_checked", sha });
+    expect(remoteCalls.length).toBe(callsAfterFirst);
+  });
+
+  it("runHostsSyncSubcommand supports --all --reconcile-marscode with per-host failure isolation", async () => {
+    const { root: marscodeRoot, sha } = makeFakeMarscodeRepo();
+    const work = mkTempDir("sq-sync-all-");
+    const queueRoot = NodePath.join(work, "queue");
+    const dataRoot = NodePath.join(work, "data");
+    const manifestPath = NodePath.join(work, "ci-hosts.json");
+    seedPayloadCache(dataRoot, sha);
+    writeManifest(manifestPath, dataRoot);
+
+    const out: string[] = [];
+    const err: string[] = [];
+    const syncedHosts: string[] = [];
+    const code = await runHostsSyncSubcommand({
+      root: queueRoot,
+      rest: ["--all", "--source", marscodeRoot, "--ref", sha, "--reconcile-marscode"],
+      manifestPath,
+      usage: "usage\n",
+      io: {
+        stdout: (t) => out.push(t),
+        stderr: (t) => err.push(t),
+        env: {},
+        cwd: marscodeRoot,
+      },
+      hostDeps: {
+        runRemote: async (ssh, script) => {
+          if (ssh === "remote-a-ssh") {
+            return { exitCode: 255, stdout: "", stderr: "ssh unreachable" };
+          }
+          if (script.includes("tar -x")) syncedHosts.push(ssh);
+          return { exitCode: 0, stdout: "", stderr: "" };
+        },
+      },
+    });
+    expect(code).toBe(1);
+    expect(err.join("")).toContain("remote-a");
+    expect(syncedHosts).toEqual(["remote-b-ssh"]);
+    expect(out.join("")).toContain("synced remote-b:");
+  });
+
+  it("skips payload sync when remote SHA already matches target (current path)", async () => {
+    const { root: marscodeRoot, sha } = makeFakeMarscodeRepo();
+    const work = mkTempDir("sq-current-");
+    const queueRoot = NodePath.join(work, "queue");
+    const dataRoot = NodePath.join(work, "data");
+    const manifestPath = NodePath.join(work, "ci-hosts.json");
+    writeManifest(manifestPath, dataRoot);
+    const host: CiHostEntry & { readonly ssh: string } = {
+      name: "remote-a",
+      priority: 1,
+      ssh: "remote-a-ssh",
+      role: "ci",
+      data_root: "/srv/ci",
+    };
+
+    const calls: string[] = [];
+    const logs: string[] = [];
+    const res = await ensureRemoteHostCurrent({
+      queueRoot,
+      host,
+      log: (t) => logs.push(t),
+      manifestPath,
+      marscodeRoot,
+      deps: {
+        runRemote: async (_ssh, script) => {
+          calls.push(script);
+          return { exitCode: 0, stdout: `${sha}\n`, stderr: "" };
+        },
+      },
+    });
+    expect(res).toEqual({ status: "current", sha });
+    expect(calls).toHaveLength(1);
+    expect(logs).toEqual([]);
+  });
+
+  it("catches thrown SSH errors without failing the job, enforces cooldown, and retries after expiry", async () => {
+    const { root: marscodeRoot, sha } = makeFakeMarscodeRepo();
+    const work = mkTempDir("sq-throw-cooldown-");
+    const queueRoot = NodePath.join(work, "queue");
+    const dataRoot = NodePath.join(work, "data");
+    const manifestPath = NodePath.join(work, "ci-hosts.json");
+    seedPayloadCache(dataRoot, sha);
+    writeManifest(manifestPath, dataRoot);
+    const host: CiHostEntry & { readonly ssh: string } = {
+      name: "remote-a",
+      priority: 1,
+      ssh: "remote-a-ssh",
+      role: "ci",
+      data_root: "/srv/ci",
+    };
+
+    let shouldThrow = true;
+    let attempts = 0;
+    const logs: string[] = [];
+    const deps: HostExecDeps = {
+      runRemote: async (_ssh, script) => {
+        if (script.includes(`cat `) && script.includes(REMOTE_PAYLOAD_SHA_FILE)) {
+          return { exitCode: 0, stdout: "c".repeat(40), stderr: "" };
+        }
+        attempts += 1;
+        if (shouldThrow) throw new Error("boom ssh socket");
+        return { exitCode: 0, stdout: "", stderr: "" };
+      },
+    };
+
+    const t0 = 1_700_000_000_000;
+    const failed = await ensureRemoteHostCurrent({
+      queueRoot,
+      host,
+      log: (t) => logs.push(t),
+      manifestPath,
+      marscodeRoot,
+      nowMs: t0,
+      deps,
+    });
+    expect(failed).toMatchObject({ status: "failed", sha });
+    expect(logs.join("\n")).toContain("boom ssh socket");
+
+    // Inside cooldown: skipped without hitting SSH again.
+    const duringCooldown = await ensureRemoteHostCurrent({
+      queueRoot,
+      host,
+      log: (t) => logs.push(t),
+      manifestPath,
+      marscodeRoot,
+      nowMs: t0 + FAILED_RETRY_COOLDOWN_MS - 1_000,
+      deps,
+    });
+    expect(duringCooldown).toEqual({ status: "already_checked", sha });
+    expect(attempts).toBe(1);
+
+    // Past cooldown: retries and succeeds.
+    shouldThrow = false;
+    const afterCooldown = await ensureRemoteHostCurrent({
+      queueRoot,
+      host,
+      log: (t) => logs.push(t),
+      manifestPath,
+      marscodeRoot,
+      nowMs: t0 + FAILED_RETRY_COOLDOWN_MS + 1_000,
+      deps,
+    });
+    expect(afterCooldown).toEqual({ status: "synced", sha });
+
+    // Wrapper never throws even when a host runner throws.
+    const checker = makeRemoteHostSyncChecker(mkTempDir("sq-wrap-"), {
+      manifestPath,
+      marscodeRoot,
+      deps: {
+        runRemote: async () => {
+          throw new Error("wrapper boom");
+        },
+      },
+    });
+    await expect(checker({ host, log: () => {} })).resolves.toBeUndefined();
+  });
+
+  it("runCiSteps calls ensureRemoteHostCurrent only for remote placement, not local", async () => {
+    const fx = makeFixture();
+    const wt = fx.worktree("feat/194-placement", { "a.txt": "a\n" });
+    const id = await fx.submit(wt, "feat/194-placement");
+    const baseSha = gitSync(wt, ["rev-parse", "HEAD"]);
+    const decl = parseShipDeclaration("ship_repo=demo\nship_gh_repo=o/demo\nship_ci=true\n");
+    const checkedHosts: string[] = [];
+
+    const baseCtx = {
+      queueRoot: fx.root,
+      dataRoot: "",
+      jobId: id,
+      repo: "demo",
+      ghRepo: "o/demo",
+      worktree: wt,
+      primary: fx.primary,
+      baseRef: "origin/main",
+      baseSha,
+      ontoSha: baseSha,
+      tipSha: baseSha,
+      branch: "feat/194-placement",
+      bodyFile: NodePath.join(fx.root, "jobs", id, "body.md"),
+      stepTree: wt,
+    };
+
+    // Local placement must NOT call ensureRemoteHostCurrent.
+    await runCiSteps({
+      deps: {
+        ...fx.deps,
+        ciPlacer: async () => ({ kind: "local", host: "local", dataRoot: "", note: "" }),
+        ensureRemoteHostCurrent: async ({ host }) => {
+          checkedHosts.push(host.name);
+        },
+      },
+      job: {
+        id,
+        repo: "o/demo",
+        primary: fx.primary,
+        worktree: wt,
+        branch: "feat/194-placement",
+        base_branch: "main",
+        remote: "origin",
+        title: "t",
+        head_sha: baseSha,
+        state: "running",
+        submitted_at: fx.deps.clock.now(),
+        key: `1-j${id}`,
+      },
+      decl,
+      ctx: baseCtx,
+      steps: [{ name: "ship_ci", cmdline: "true", withholdSecrets: false, timeoutMs: 30_000 }],
+      remoteAllowed: true,
+      timings: [],
+    });
+    expect(checkedHosts).toEqual([]);
+
+    // Remote placement MUST call ensureRemoteHostCurrent before runRemoteCi.
+    await runCiSteps({
+      deps: {
+        ...fx.deps,
+        ciPlacer: async () => ({
+          kind: "remote",
+          host: {
+            name: "remote-a",
+            priority: 1,
+            ssh: "remote-a-ssh",
+            role: "ci",
+            data_root: "/srv/ci",
+          },
+          note: "",
+        }),
+        ensureRemoteHostCurrent: async ({ host }) => {
+          checkedHosts.push(host.name);
+        },
+        runRemote: async () => ({ exitCode: 255, stdout: "", stderr: "offline" }),
+      },
+      job: {
+        id,
+        repo: "o/demo",
+        primary: fx.primary,
+        worktree: wt,
+        branch: "feat/194-placement",
+        base_branch: "main",
+        remote: "origin",
+        title: "t",
+        head_sha: baseSha,
+        state: "running",
+        submitted_at: fx.deps.clock.now(),
+        key: `1-j${id}`,
+      },
+      decl,
+      ctx: baseCtx,
+      steps: [{ name: "ship_ci", cmdline: "true", withholdSecrets: false, timeoutMs: 30_000 }],
+      remoteAllowed: true,
+      timings: [],
+    });
+    expect(checkedHosts).toEqual(["remote-a"]);
+  });
+});

@@ -2,12 +2,12 @@
 import * as NodePath from "node:path";
 
 import { loadCiHostsManifest } from "./ciHosts.ts";
+import { runHostsSyncSubcommand } from "./ciHostSync.ts";
 import { decideShipQueueDeps, listShipQueueDeps } from "./depsEngine.ts";
 import { rollbackShipQueueDepsAttempt } from "./depsRollback.ts";
 import { scanShipQueueDepsRepo } from "./depsScan.ts";
 import { checkCiHosts, setCiHostAvailability, type HostExecDeps } from "./hostProbe.ts";
-import { provisionCiHost, syncCiHostPayload } from "./hostProvision.ts";
-import { payloadBundleCacheDir } from "./payloadBundles.ts";
+import { provisionCiHost } from "./hostProvision.ts";
 import { buildRenovateCustomManagers, extractPinVersions, loadPinsSpec } from "./pins.ts";
 import { collectRepoToolRequirements } from "./repoRequirements.ts";
 import {
@@ -43,7 +43,7 @@ export async function runHostsSubcommand(
   const [action, ...rest] = args;
   const manifestPath = io.env.SHIP_QUEUE_CI_HOSTS?.trim() || undefined;
   const usage =
-    "ship-queue hosts <check [--json] [--drift] [HOST] | drift [--json] [--reconcile] [--force] [--repo REPO] [--source DIR] [--ref REF] | off NAME [--reason TEXT] | on NAME | provision HOST | sync HOST [--source DIR] [--ref REF] [--reconcile-tools]>\n";
+    "ship-queue hosts <check [--json] [--drift] [HOST] | drift [--json] [--reconcile] [--force] [--repo REPO] [--source DIR] [--ref REF] | off NAME [--reason TEXT] | on NAME | provision HOST | sync <HOST|--all> [--source DIR] [--ref REF] [--reconcile-tools|--reconcile-marscode]>\n";
 
   if (!action || action === "--help" || action === "-h") {
     io.stdout(usage);
@@ -209,61 +209,7 @@ export async function runHostsSubcommand(
   }
 
   if (action === "sync") {
-    const hostName = rest.find((a) => !a.startsWith("--")) ?? "";
-    if (!hostName) {
-      io.stderr(usage);
-      return 64;
-    }
-    const srcIdx = rest.indexOf("--source");
-    const refIdx = rest.indexOf("--ref");
-    const reconcileTools = rest.includes("--reconcile-tools");
-    const marscodeRoot =
-      (srcIdx >= 0 ? rest[srcIdx + 1] : undefined) || io.env.MARSCODE_ROOT?.trim() || io.cwd;
-    const sourceRef = (refIdx >= 0 ? rest[refIdx + 1] : undefined) || "HEAD";
-    const loaded = loadCiHostsManifest({ overridePath: manifestPath });
-    if (!loaded.ok || !loaded.manifest) {
-      io.stderr(`ship-queue hosts sync: ${loaded.errors.join("; ")}\n`);
-      return 1;
-    }
-    const host = loaded.manifest.hosts.find((h) => h.name === hostName);
-    if (!host) {
-      io.stderr(`ship-queue hosts sync: no CI host ${hostName}\n`);
-      return 1;
-    }
-    const bundleCacheDir = payloadBundleCacheDir(loaded.manifest.hosts);
-    if (!bundleCacheDir) {
-      io.stderr(
-        "ship-queue hosts sync: the manifest has no local (ssh: null) host to build payload bundles on\n",
-      );
-      return 1;
-    }
-    const res = await syncCiHostPayload({
-      host,
-      marscodeRoot,
-      sourceRef,
-      bundleCacheDir,
-      deps: hostDeps,
-    });
-    if (!res.ok) {
-      io.stderr(`ship-queue hosts sync: ${res.error ?? "failed"}\n`);
-      return 1;
-    }
-    io.stdout(`synced ${host.name}: ${res.paths.join(", ")}\n`);
-    if (reconcileTools) {
-      const prov = await provisionCiHost({
-        queueRoot: root,
-        hostName: host.name,
-        manifestPath,
-        allowRoot: false,
-        onProgress: (line) => io.stdout(`${line}\n`),
-        deps: hostDeps,
-      });
-      if (!prov.ok) {
-        io.stderr(`ship-queue hosts sync: ${prov.message}\n`);
-        return 1;
-      }
-    }
-    return 0;
+    return runHostsSyncSubcommand({ root, rest, manifestPath, usage, io, hostDeps });
   }
 
   io.stderr(`ship-queue hosts: unknown subcommand '${action}'\n${usage}`);
