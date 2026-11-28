@@ -6,22 +6,29 @@ import * as NodePath from "node:path";
 import { describe, expect, it } from "vite-plus/test";
 
 const marketingDir = NodePath.resolve(import.meta.dirname, "..");
-const dotAstro = NodePath.join(marketingDir, ".astro");
+// Astro's declarations, and its and Vite's caches, which it would put in node_modules.
+const watched = [".astro", "node_modules/.astro", "node_modules/.vite"].map((dir) =>
+  NodePath.join(marketingDir, dir),
+);
 
-// Every file under .astro/ with its size and mtime; empty when the folder is missing.
+// Every file under the watched folders with its size and mtime.
 function dotAstroState() {
-  if (!NodeFS.existsSync(dotAstro)) return [];
-  return NodeFS.readdirSync(dotAstro, { recursive: true })
-    .map(String)
-    .sort()
-    .map((file) => {
-      const stat = NodeFS.statSync(NodePath.join(dotAstro, file));
-      return `${file} ${stat.isDirectory() ? "dir" : `${stat.size} ${stat.mtimeMs}`}`;
-    });
+  return watched.flatMap((dir) =>
+    NodeFS.existsSync(dir)
+      ? NodeFS.readdirSync(dir, { recursive: true })
+          .map(String)
+          .sort()
+          .map((file) => {
+            const stat = NodeFS.statSync(NodePath.join(dir, file));
+            const detail = stat.isDirectory() ? "dir" : `${stat.size} ${stat.mtimeMs}`;
+            return `${NodePath.join(dir, file)} ${detail}`;
+          })
+      : [],
+  );
 }
 
 describe("marketing typecheck", () => {
-  it("runs astro check without writing .astro/ into the checkout", () => {
+  it("runs astro check without writing .astro/ or its caches into the checkout", () => {
     const before = dotAstroState();
     // A temp folder of its own, so a typecheck running beside this test can't show up in it.
     const temp = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-marketing-check-test-"));

@@ -4,6 +4,7 @@ const { pathToFileURL } = require("node:url");
 const { getDefaultConfig } = require("expo/metro-config");
 const { withUniwindConfig } = require("uniwind/metro");
 const extraThemes = require("./generated-uniwind-theme-names.json");
+const { isMetroDefaults } = require("./metroDefaults.js");
 
 /** @type {import("expo/metro-config").MetroConfig} */
 const config = getDefaultConfig(__dirname);
@@ -116,12 +117,8 @@ const finalConfig = withUniwindConfig(config, {
   polyfills: { rem: 14 },
 });
 
-// Metro and Expo call a function config with Metro's defaults right before they bundle or
-// serve. Other tools that load this file (knip, tests) call it with their own options or
-// nothing, and must not write .generated/ into the checkout.
-const isMetroDefaults = (value) =>
-  typeof value?.transformerPath === "string" && Array.isArray(value?.resolver?.sourceExts);
-
+// Generate only when Metro or Expo loads this to bundle or serve; knip and tests that load it
+// must not write .generated/ into the checkout.
 let generated;
 module.exports = async (defaults) => {
   if (isMetroDefaults(defaults)) {

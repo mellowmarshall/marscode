@@ -49,8 +49,15 @@ try {
   const astro = NodePath.join(marketingDir, "node_modules", "astro", "bin", "astro.mjs");
   child = NodeChildProcess.spawn(process.execPath, [astro, "check"], {
     cwd: copy,
+    // Astro's and Vite's caches would land in the checkout's node_modules through the symlink.
+    env: { ...process.env, T3_ASTRO_CACHE_DIR: NodePath.join(scratch, "cache") },
     stdio: ["ignore", "pipe", "pipe"],
   });
+  // Tools may print either separator on Windows.
+  const toReal = (text) =>
+    text
+      .replaceAll(copy, marketingDir)
+      .replaceAll(copy.replaceAll("\\", "/"), marketingDir.replaceAll("\\", "/"));
   // Report diagnostics against the real files, not the scratch copy. Whole lines only, so a
   // path split across two chunks is still rewritten.
   for (const [source, target] of [
@@ -62,9 +69,9 @@ try {
     source.on("data", (chunk) => {
       const lines = (pending + chunk).split("\n");
       pending = lines.pop() ?? "";
-      for (const line of lines) target.write(`${line.replaceAll(copy, marketingDir)}\n`);
+      for (const line of lines) target.write(`${toReal(line)}\n`);
     });
-    source.on("end", () => target.write(pending.replaceAll(copy, marketingDir)));
+    source.on("end", () => target.write(toReal(pending)));
   }
   status = await new Promise((resolve, reject) => {
     child.on("error", reject);
@@ -73,4 +80,5 @@ try {
 } finally {
   cleanUp();
 }
-process.exit(status);
+// Let piped output drain before the process ends.
+process.exitCode = status;
