@@ -46,7 +46,10 @@ real_node() {
   rec=$(LC_ALL=C sed -n "s/^REAL_NODE='\\(.*\\)'\$/\\1/p" "$HOME/.local/bin/node" 2>/dev/null | head -n 1) || true
   # A record that points into ~/.local/bin would make the shim run a shim.
   case "$rec" in "$HOME/.local/bin/"*) rec="" ;; esac
+  # A guard shim (under any prefix) or a binary that is not node is never a record to keep.
+  if [ -n "$rec" ] && LC_ALL=C sed -n 2p "$rec" 2>/dev/null | grep -q '^# MarsCode host .*shim'; then rec=""; fi
   if [ -n "$rec" ] && ! rv=$("$rec" --version 2>/dev/null); then rec=""; fi
+  if [ -n "$rec" ]; then case "$rv" in v[0-9]*) ;; *) rec="" ;; esac; fi
   if pv=$("$p" --version 2>/dev/null); then
     if [ -n "$rec" ] && ! older "$rv" "$pv"; then echo "$rec"; else echo "$p"; fi
   elif [ -n "$rec" ]; then

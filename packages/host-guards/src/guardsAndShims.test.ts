@@ -1220,7 +1220,7 @@ exit ${REFUSED_EXIT_CODE}
   });
 
   it("lets the provision's guards step reset every shim to the CI PATH, with ci-node.sh choosing node", () => {
-    const { fakeHome, ciDir, deskDir, env, install, expectAll } =
+    const { fakeHome, bin, ciDir, deskDir, env, install, expectAll } =
       makeReinstallFixture("hg-provision-");
     const repoRoot = NodePath.resolve(PKG_ROOT, "..", "..");
     const manifest = JSON.parse(
@@ -1250,10 +1250,11 @@ exit ${REFUSED_EXIT_CODE}
         { mode: 0o755 },
       );
     };
+    // As in production, the CI PATH puts the shims' own directory first.
     const provision = () =>
       NodeChildProcess.spawnSync("bash", ["-c", manifest.guards.install], {
         env: {
-          ...env(`${ciDir}:/usr/bin:/bin`),
+          ...env(`${bin}:${ciDir}:/usr/bin:/bin`),
           CI_HOST_PAYLOAD: repoRoot,
           SHIP_QUEUE_DATA_ROOT: dataRoot,
         },
