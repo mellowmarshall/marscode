@@ -51,14 +51,6 @@ export interface StepJobContext {
   readonly ownerApproved?: boolean | undefined;
   /** `ship_ci_env`, relative to the worktree: a CI step's shell sources it first. */
   readonly ciEnvFile?: string | undefined;
-  /**
-   * The branch's own copy of the step paths, when the PR changes them: a `head` step runs from it.
-   * Each run's SHIP_QUEUE_BASE_TREE is the tree its script came from; step scripts resolve sibling
-   * files through it, never through the worktree, so one run never mixes two trees.
-   */
-  readonly headStepTree?: string | undefined;
-  /** The step paths that tree holds (those the branch still has); a remote host takes the same. */
-  readonly headStepPaths?: ReadonlyArray<string> | undefined;
   /** The PR body a CI step reads (SHIP_QUEUE_BODYFILE); absent for a gate that gets none. */
   readonly bodyFile?: string | undefined;
   /** What the job's started services give a CI step (`SHIP_QUEUE_CI_SERVICES`, the project). */
@@ -102,8 +94,6 @@ export interface RemoteStepInput {
   readonly withholdSecrets?: boolean | undefined;
   readonly timeoutMs?: number | undefined;
   readonly stamp?: boolean | undefined;
-  /** Run from the branch's step tree (`$g/ship-queue-head`) instead of the base's. */
-  readonly headTree?: boolean | undefined;
   readonly runRemote?: RemoteCommandRunner | undefined;
 }
 
@@ -281,7 +271,6 @@ export function buildRemoteStepScript(input: {
   readonly cmdline: string;
   readonly extraArgs?: ReadonlyArray<string> | undefined;
   readonly stamp?: boolean | undefined;
-  readonly headTree?: boolean | undefined;
 }): string {
   const dataRootShell = formatDataRootShell(input.remoteDataRootDeclared);
   const setup = buildToolchainShellSetup({ dataRootShell });
@@ -322,7 +311,7 @@ export function buildRemoteStepScript(input: {
     `cd ${shellSingleQuote(input.remoteWorktree)} || exit 99`,
     `sq_g=$(git rev-parse --absolute-git-dir) || exit 99`,
     `mkdir -p "$sq_g/ship-queue-playbook-evidence" || exit 99`,
-    `export ${exports} DOPPLER_CONFIG_DIR="$sq_g/ship-queue-doppler-config" SHIP_QUEUE_BASE_TREE="$sq_g/${input.headTree ? "ship-queue-head" : "ship-queue-base"}" PLAYBOOK_EVIDENCE_DIR="$sq_g/ship-queue-playbook-evidence" PLAYBOOK_EVIDENCE_JOB=${shellSingleQuote(input.ctx.jobId)}`,
+    `export ${exports} DOPPLER_CONFIG_DIR="$sq_g/ship-queue-doppler-config" SHIP_QUEUE_BASE_TREE="$sq_g/ship-queue-base" PLAYBOOK_EVIDENCE_DIR="$sq_g/ship-queue-playbook-evidence" PLAYBOOK_EVIDENCE_JOB=${shellSingleQuote(input.ctx.jobId)}`,
     `[ ! -f "$sq_g/ship-queue-body.md" ] || export SHIP_QUEUE_BODYFILE="$sq_g/ship-queue-body.md"`,
     REMOTE_SECRET_READER,
     ...(input.ctx.ciEnvFile
@@ -350,7 +339,6 @@ export async function runRemoteStep(input: RemoteStepInput): Promise<ProcessResu
     cmdline: input.cmdline,
     extraArgs: input.extraArgs,
     stamp: input.stamp,
-    headTree: input.headTree,
   });
   const stdin = formatSecretStdinPayload(input.secrets ?? {}, input.withholdSecrets);
   return runner(input.sshAlias, script, {

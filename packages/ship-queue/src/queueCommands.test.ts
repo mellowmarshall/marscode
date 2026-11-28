@@ -3,6 +3,7 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import { cleanupTempHomes, tempHomeEnv } from "@t3tools/guard-protocol/testing/cli-home";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import { runShipQueueCli } from "./cli.ts";
@@ -16,6 +17,7 @@ const children: NodeChildProcess.ChildProcess[] = [];
 afterEach(() => {
   for (const c of children.splice(0)) c.kill("SIGKILL");
   for (const cleanup of fixtureCleanups.splice(0)) cleanup();
+  cleanupTempHomes();
 });
 
 type Fixture = ReturnType<typeof makeFixture>;
@@ -193,7 +195,7 @@ describe("review commands", () => {
       `#!/usr/bin/env bash\necho "$*" >> ${seen}\n`,
       { mode: 0o755 },
     );
-    const env = { PATH: `${bin}:${process.env.PATH ?? ""}` };
+    const env = { ...tempHomeEnv(), PATH: `${bin}:${process.env.PATH ?? ""}` };
     expect((await cli(fx, ["review-model", "--json"], env)).code).toBe(0);
     expect((await cli(fx, ["review-stats", "--days", "7"], env)).code).toBe(0);
     expect(NodeFS.readFileSync(seen, "utf8")).toBe(

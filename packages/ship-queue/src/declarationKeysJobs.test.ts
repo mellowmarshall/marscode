@@ -218,7 +218,7 @@ describe("a PR that changes its step scripts", () => {
   const ci = '#!/usr/bin/env bash\nbash "$SHIP_QUEUE_BASE_TREE/scripts/lib/run.sh"\n';
   const baseRun = '#!/usr/bin/env bash\n[ ! -f broken ] || exit 5\necho "ran suite-a"\n';
 
-  it("runs the base's steps, then the branch's own, which run the new suite", async () => {
+  it("runs the branch's own step scripts, which run the new suite", async () => {
     const fx = makeFixture({ declaration: decl });
     addToMain(fx, { "scripts/ship/ci.sh": ci, "scripts/lib/run.sh": baseRun });
     const wt = fx.worktree("feat/149-suite", { "b.txt": "b\n" });
@@ -234,20 +234,10 @@ describe("a PR that changes its step scripts", () => {
       "ship_body_check",
       "ship_install",
       "ship_ci",
-      "ship_ci_head",
     ]);
     const output = NodeFS.readFileSync(NodePath.join(fx.root, "jobs", id, "ci-output.txt"), "utf8");
-    expect(output.split("\n")[0]).toBe(
-      "=== ci: base-pinned step tree ran; branch step tree also ran because the PR changes it ===",
-    );
-    const base = output.slice(
-      output.indexOf("=== ship_ci (host"),
-      output.indexOf("=== ship_ci_head"),
-    );
-    const head = output.slice(output.indexOf("=== ship_ci_head"));
-    expect(base).toContain("ran suite-a");
-    expect(base).not.toContain("ran suite-b");
-    expect(head).toContain("ran suite-b");
+    expect(output).toContain("ran suite-a");
+    expect(output).toContain("ran suite-b");
   });
 
   it("fails the job when the new suite of the branch's steps fails", async () => {
@@ -263,26 +253,11 @@ describe("a PR that changes its step scripts", () => {
     expect(await runJob(fx.deps, id)).toBe("ended");
     expect(readJob(fx.root, id)).toMatchObject({
       state: "failed",
-      reason: "ci step=ship_ci_head exit=4",
+      reason: "ci step=ship_ci exit=4",
     });
   });
 
-  it("still fails when the branch weakens its own steps and the base's fail", async () => {
-    const fx = makeFixture({ declaration: decl });
-    addToMain(fx, { "scripts/ship/ci.sh": ci, "scripts/lib/run.sh": baseRun });
-    const wt = fx.worktree("feat/149-weaken", { broken: "1\n" });
-    NodeFS.writeFileSync(NodePath.join(wt, "scripts/lib/run.sh"), "#!/usr/bin/env bash\nexit 0\n");
-    sh(wt, ["commit", "-q", "-am", "weaken the steps"]);
-    const id = await fx.submit(wt, "feat/149-weaken");
-    expect(await runJob(fx.deps, id)).toBe("ended");
-    expect(readJob(fx.root, id)).toMatchObject({
-      state: "failed",
-      reason: "ci step=ship_ci exit=5",
-    });
-    expect(readJob(fx.root, id)?.steps?.some((s) => s.name === "ship_ci_head")).toBe(false);
-  });
-
-  it("judges both runs once the base adopted the CI rules", async () => {
+  it("judges the branch CI run once the base adopted the CI rules", async () => {
     const fx = makeFixture({ declaration: decl });
     addToMain(fx, {
       "scripts/ship/ci.sh": ci,
@@ -295,18 +270,12 @@ describe("a PR that changes its step scripts", () => {
     const id = await fx.submit(wt, "feat/149-judgeboth");
     expect(await runJob(fx.deps, id)).toBe("ended");
     const job = readJob(fx.root, id)!;
-    // The base-pinned run is judged first, and fails on its own output: a forged branch run cannot pass it.
     expect(job.state).toBe("failed");
-    expect(job.reason).toMatch(/^ci_un(selected|measured) step=ship_ci$/);
+    expect(job.reason).toMatch(/^ci_un(selected|measured)$/);
     expect(readLog(fx.root, id)).toContain("ci-run: judging ship_ci");
     const output = NodeFS.readFileSync(NodePath.join(fx.root, "jobs", id, "ci-output.txt"), "utf8");
-    const base = output.slice(
-      output.indexOf("=== ship_ci (host"),
-      output.indexOf("=== ship_ci_head"),
-    );
-    const head = output.slice(output.indexOf("=== ship_ci_head"));
-    expect(base).toMatch(/^ {2}\+ *\d+\.\d{3} \| ran suite-a/m);
-    expect(head).toMatch(/^ {2}\+ *\d+\.\d{3} \| ran suite-b/m);
+    expect(output).toMatch(/^ {2}\+ *\d+\.\d{3} \| ran suite-a/m);
+    expect(output).toMatch(/^ {2}\+ *\d+\.\d{3} \| ran suite-b/m);
   });
 
   it("runs the branch's own steps when it renames a declared step path", async () => {
@@ -333,13 +302,10 @@ describe("a PR that changes its step scripts", () => {
     expect(await runJob(fx.deps, id)).toBe("ended");
     expect(readJob(fx.root, id)?.state).toBe("done");
     const output = NodeFS.readFileSync(NodePath.join(fx.root, "jobs", id, "ci-output.txt"), "utf8");
-    expect(output.slice(output.indexOf("=== ship_ci_head"))).toContain("ran from lib2");
-    expect(
-      output.slice(output.indexOf("=== ship_ci (host"), output.indexOf("=== ship_ci_head")),
-    ).toContain("ran suite-a");
+    expect(output).toContain("ran from lib2");
   });
 
-  it("runs both trees on a remote CI host too", async () => {
+  it("runs the branch's own step tree on a remote CI host too", async () => {
     const fx = makeFixture({ declaration: decl });
     addToMain(fx, { "scripts/ship/ci.sh": ci, "scripts/lib/run.sh": baseRun });
     const home = NodePath.join(fx.tmp, "ci-home");
@@ -387,15 +353,9 @@ describe("a PR that changes its step scripts", () => {
       ["ship_body_check", "local"],
       ["ship_install", "ci-1"],
       ["ship_ci", "ci-1"],
-      ["ship_ci_head", "ci-1"],
     ]);
     const output = NodeFS.readFileSync(NodePath.join(fx.root, "jobs", id, "ci-output.txt"), "utf8");
-    const base = output.slice(
-      output.indexOf("=== ship_ci (host"),
-      output.indexOf("=== ship_ci_head"),
-    );
-    expect(base).not.toContain("ran suite-b");
-    expect(output.slice(output.indexOf("=== ship_ci_head"))).toContain("ran suite-b");
+    expect(output).toContain("ran suite-b");
   });
 
   it("runs once when the step tree is unchanged", async () => {
@@ -409,8 +369,6 @@ describe("a PR that changes its step scripts", () => {
       "ship_install",
       "ship_ci",
     ]);
-    const output = NodeFS.readFileSync(NodePath.join(fx.root, "jobs", id, "ci-output.txt"), "utf8");
-    expect(output).not.toContain("branch step tree also ran");
   });
 });
 

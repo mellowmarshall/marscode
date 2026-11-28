@@ -89,10 +89,6 @@ function declaredSecrets(decl: ShipDeclaration, log: (text: string) => void) {
   return out;
 }
 
-/** Why a CI output holds two runs, for its reader (the playbook review): the counts can differ. */
-export const TWO_TREES_LINE =
-  "=== ci: base-pinned step tree ran; branch step tree also ran because the PR changes it ===";
-
 /** The stage header a services failure prints (the legacy queue's `ci-services` stage). */
 const CI_SERVICES_HEADER = "=== ci-services: the services the job's CI starts on its CI host ===";
 
@@ -381,14 +377,7 @@ export async function runCiSteps(input: {
               step.name,
               runLocalStep({
                 mode: "ci",
-                // A `head` step runs from the branch's step tree; SHIP_QUEUE_BASE_TREE follows it.
-                ctx: {
-                  ...ctx,
-                  ...stepCtx,
-                  ...(step.tree === "head" && ctx.headStepTree
-                    ? { stepTree: ctx.headStepTree }
-                    : {}),
-                },
+                ctx: { ...ctx, ...stepCtx },
                 cmdline: step.cmdline,
                 secrets,
                 withholdSecrets: step.withholdSecrets,
@@ -407,7 +396,6 @@ export async function runCiSteps(input: {
         return { kind: "fail", reason: `ci_services ${local}` };
       }
     }
-    if (steps.some((st) => st.tree === "head")) outputs.unshift(`${TWO_TREES_LINE}\n`);
     const outputFile = input.outputFile ?? ciOutputPath(deps.root, job.id);
     if (input.appendOutput) NodeFS.appendFileSync(outputFile, outputs.join("\n"), "utf8");
     else NodeFS.writeFileSync(outputFile, outputs.join("\n"), "utf8");

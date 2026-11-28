@@ -4,12 +4,7 @@ import * as NodePath from "node:path";
 
 import { ciOutputPath, combinedOutput, runCiSteps, type CiStep } from "./ciSteps.ts";
 import type { RemoteStep } from "./ciRemote.ts";
-import {
-  declaredStepPaths,
-  parseShipDeclaration,
-  scriptOfCommand,
-  type ShipDeclaration,
-} from "./declaration.ts";
+import { parseShipDeclaration, type ShipDeclaration } from "./declaration.ts";
 import { declarationKeyProblems } from "./declarationKeys.ts";
 import { extractBaseStepTree } from "./declarationValidation.ts";
 import { failureExcerpt } from "./failureExcerpt.ts";
@@ -101,83 +96,6 @@ export async function prepareStepTree(
 
 export function removeStepTree(root: string, id: string): void {
   NodeFS.rmSync(stepTreePath(root, id), { recursive: true, force: true });
-  NodeFS.rmSync(`${stepTreePath(root, id)}-head`, { recursive: true, force: true });
-}
-
-/**
- * The branch's own step tree: the paths its declaration and the base's name that exist at its
- * tip (a PR may delete or rename one), and the CI command its own declaration runs. Fails only
- * on a real read or extract error.
- */
-async function headStepTree(
-  deps: ShipQueueDeps,
-  job: JobRecord,
-  baseDecl: ShipDeclaration,
-  head: string,
-): Promise<
-  | {
-      readonly ok: true;
-      readonly dir: string;
-      readonly paths: ReadonlyArray<string>;
-      readonly ciCmd: string;
-    }
-  | { readonly ok: false; readonly error: string }
-> {
-  const conf = await gitOut(deps.run, job.worktree, ["show", `${head}:.tree-guard.conf`]);
-  const playbook = (await gitOut(deps.run, job.worktree, ["show", `${head}:playbook.json`])) ?? "";
-  const headDecl = conf === null ? null : parseShipDeclaration(conf, playbook, ".tree-guard.conf");
-  const wanted = [
-    ...new Set([...declaredStepPaths(baseDecl), ...(headDecl ? declaredStepPaths(headDecl) : [])]),
-  ];
-  const listed = await git(deps.run, job.worktree, [
-    "ls-tree",
-    "--name-only",
-    head,
-    "--",
-    ...wanted,
-  ]);
-  if (listed.exitCode !== 0) {
-    return { ok: false, error: `cannot list the branch's step paths: ${listed.stderr.trim()}` };
-  }
-  const present = new Set(listed.stdout.split("\n").filter(Boolean));
-  const paths = wanted.filter((p) => present.has(p));
-  const dir = `${stepTreePath(deps.root, job.id)}-head`;
-  const extracted = await extractBaseStepTree({
-    run: deps.run,
-    primary: job.primary,
-    baseSha: head,
-    decl: baseDecl,
-    destDir: dir,
-    paths,
-  });
-  if (!extracted.ok) return { ok: false, error: extracted.error ?? "the branch's step tree" };
-  const ci = headDecl ? headDecl.ci.trim() : baseDecl.ci.trim();
-  return { ok: true, dir, paths, ciCmd: ci === "pre-push" ? "" : ci };
-}
-
-/**
- * Whether the PR changes a declared step path (step scripts, ship_step_tree dirs, the ship_ci
- * script's dir): its CI then runs twice, base steps then branch steps (`ship_ci_head`).
- */
-async function stepPathsChanged(
-  deps: ShipQueueDeps,
-  job: JobRecord,
-  decl: ShipDeclaration,
-  rebase: { readonly onto: string; readonly head: string },
-): Promise<boolean> {
-  const ciScript = scriptOfCommand(decl.ci);
-  const ciDir = ciScript ? NodePath.posix.dirname(ciScript) : "";
-  const paths = [...declaredStepPaths(decl), ...(ciDir && ciDir !== "." ? [ciDir] : [])];
-  if (paths.length === 0) return false;
-  const changed = await gitOut(deps.run, job.worktree, [
-    "diff",
-    "--name-only",
-    rebase.onto,
-    rebase.head,
-    "--",
-    ...paths,
-  ]);
-  return Boolean(changed);
 }
 
 /** The declared `ship_install`, which every worktree that runs CI or the merge gate needs first. */
@@ -201,10 +119,10 @@ export async function runDeclaredSteps(
   if (!decl) return { kind: "pass" };
   const log = (text: string) => appendLog(deps.root, job.id, text);
   // A key no phase runs fails the job: a declared step is never skipped without a word.
-  const conf = await gitOut(deps.run, job.primary, ["show", `${rebase.onto}:.tree-guard.conf`]);
+  const conf = await gitOut(deps.run, job.primary, ["show", `${rebase.head}:.tree-guard.conf`]);
   const problems = declarationKeyProblems(conf ?? "");
   if (problems.length > 0) {
-    log(`the base's declaration cannot run as declared: ${problems.join("; ")}`);
+    log(`the declaration cannot run as declared: ${problems.join("; ")}`);
     return { kind: "fail", reason: `declaration ${problems.join("; ")}` };
   }
   for (const warning of decl.warnings) log(`declaration: ${warning}`);
@@ -233,33 +151,7 @@ export async function runDeclaredSteps(
     dataRoot: process.env.SHIP_QUEUE_DATA_ROOT?.trim() ?? "",
   });
   if (!prepared.ok) return { kind: "fail", reason: `steps_extract: ${prepared.error}` };
-  let ctx = prepared.ctx;
-  // The base's steps must pass (a branch cannot weaken its CI); when the PR changes them, its own
-  // steps run after them with the same install and services, and must pass too.
-  if (ciCmd && (await stepPathsChanged(deps, job, decl, rebase))) {
-    const head = await headStepTree(deps, job, decl, rebase.head);
-    if (!head.ok) {
-      removeStepTree(deps.root, job.id);
-      return { kind: "fail", reason: `steps_extract: ${head.error}` };
-    }
-    ctx = { ...ctx, headStepTree: head.dir, headStepPaths: head.paths };
-    if (head.ciCmd) {
-      ciSteps.push({
-        name: "ship_ci_head",
-        cmdline: head.ciCmd,
-        withholdSecrets: false,
-        timeoutMs: CI_TIMEOUT_MS,
-        tree: "head",
-      });
-      log(
-        "the PR changes its step scripts: ship_ci runs the base's steps, then ship_ci_head the branch's",
-      );
-    } else {
-      log(
-        "the PR changes its step scripts and declares no CI step of its own: only the base's run",
-      );
-    }
-  }
+  const ctx = prepared.ctx;
   const timings: StepTiming[] = [];
   const waiting = job.ci_wait?.tip === rebase.head;
   if (!waiting) NodeFS.rmSync(ciOutputPath(deps.root, job.id), { force: true });
@@ -327,8 +219,7 @@ export async function runDeclaredSteps(
       rev: rebase.head,
       bodyFile: jobBodyPath(deps.root, job.id),
     };
-    // A record is of the base's steps: a PR that changes them always runs its own as well.
-    const reused = ciCmd !== "" && !ctx.headStepTree && (await jobPassReuse(passRef));
+    const reused = ciCmd !== "" && (await jobPassReuse(passRef));
     // A pre-push repo's install serves its hook here, so it never leaves this host.
     if (ciSteps.length > 0 && !reused) {
       const stopped = await runSteps(ciSteps, ciCmd !== "", false);

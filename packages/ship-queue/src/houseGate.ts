@@ -23,7 +23,7 @@ import { revParse } from "./gitQueries.ts";
 import { runDeclaredSecretScan } from "./houseSecretScan.ts";
 import { appendLog, jobBodyPath, mark, updateJob } from "./jobStore.ts";
 import { houseTrackedJunk, junkAllowProblem } from "./junkGate.ts";
-import { prepareStepTree, readBaseDeclaration, removeStepTree } from "./shipSteps.ts";
+import { prepareStepTree, readShipDeclaration, removeStepTree } from "./shipSteps.ts";
 import type {
   DeclarationChallenger,
   JobRecord,
@@ -277,7 +277,7 @@ async function repoHouseStages(
   }
   let decl: ShipDeclaration | null;
   try {
-    decl = await readBaseDeclaration(deps, job, onto);
+    decl = await readShipDeclaration(deps, job, onto);
   } catch (err) {
     log(err instanceof Error ? err.message : String(err));
     return { kind: "fail", reason: "declaration" };
@@ -292,7 +292,7 @@ async function repoHouseStages(
       deps,
       job,
       decl,
-      { onto, head: tip },
+      { onto, head: onto },
       { dataRoot: process.env.SHIP_QUEUE_DATA_ROOT?.trim() ?? "" },
     );
     if (!prepared.ok) {
@@ -303,7 +303,7 @@ async function repoHouseStages(
       const scan = await runDeclaredSecretScan({
         run: deps.run,
         mode: "stage",
-        ctx: prepared.ctx,
+        ctx: { ...prepared.ctx, tipSha: tip },
         cmdline: decl.secretScan.trim(),
         base: onto,
         tip,

@@ -74,7 +74,6 @@ export function judgedStepNames(
     .filter(
       (step) =>
         step.name === "ship_ci" ||
-        step.name === "ship_ci_head" ||
         (step.hook && ci === "pre-push") ||
         (step.name === "ship_merge_gate" && !ci),
     )

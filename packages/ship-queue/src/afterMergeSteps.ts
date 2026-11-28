@@ -1,7 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off - After a merge, before the cleanup: the declared `ship_pre_cleanup` step (it stops what the job left running), and the cleanup words.
 import type { ShipDeclaration } from "./declaration.ts";
 import { appendLog, mark, updateJob } from "./jobStore.ts";
-import { prepareStepTree, readBaseDeclaration, removeStepTree } from "./shipSteps.ts";
+import { prepareStepTree, readShipDeclaration, removeStepTree } from "./shipSteps.ts";
 import { runLocalStep } from "./stepRunner.ts";
 import type { JobRecord, ShipQueueDeps } from "./types.ts";
 
@@ -17,7 +17,7 @@ export async function mergedJobDeclaration(
   const onto = job.rebased_onto;
   if (!onto) return null;
   try {
-    return await readBaseDeclaration(deps, job, onto);
+    return await readShipDeclaration(deps, job, onto);
   } catch (err) {
     appendLog(
       deps.root,

@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from "vite-plus/test";
 import { validateCiHostsManifest } from "./ciHosts.ts";
 import { qualifyCiHosts } from "./ciRouter.ts";
 import {
+  composeConfigServices,
   composeProjectPrefix,
   isPinnedImage,
   mergeServiceLists,
@@ -14,8 +15,6 @@ import {
   selectStartedServices,
   serviceToolSpecs,
   unpinnedServiceImages,
-  composeConfigServices,
-  composeProjectPrefix,
   type CiServicePlan,
 } from "./ciServicesPlan.ts";
 import {
@@ -122,8 +121,8 @@ describe("ship_ci_service declaration", () => {
     expect(planned).toEqual({
       ok: true,
       plan: {
-        project: `${composeProjectPrefix("Sample.Repo")}1001`,
-        projectPrefix: composeProjectPrefix("Sample.Repo"),
+        project: `${composeProjectPrefix("Acme-Fixture/Sample.Repo")}1001`,
+        projectPrefix: composeProjectPrefix("Acme-Fixture/Sample.Repo"),
         composeFiles: ["compose.yaml", "compose.override.yml"],
         required: ["postgres", "redis"],
         optional: [],
@@ -146,8 +145,11 @@ describe("ship_ci_service declaration", () => {
 
 describe("compose project names", () => {
   it("keeps the owner apart from the name, so same-named repos of two owners never share a prefix", () => {
-    expect(composeProjectPrefix("acme-x/y")).toMatch(/^sq-acme-x_y-[0-9a-f]{8}-$/);
-    expect(composeProjectPrefix("acme/x-y")).toMatch(/^sq-acme_x-y-[0-9a-f]{8}-$/);
+    const a = composeProjectPrefix("acme-x/y");
+    const b = composeProjectPrefix("acme/x-y");
+    expect(a).toMatch(/^sq-acme-x-y-[0-9a-f]{8}-$/);
+    expect(b).toMatch(/^sq-acme-x-y-[0-9a-f]{8}-$/);
+    expect(a).not.toBe(b);
     expect(composeProjectPrefix("solo-repo")).toMatch(/^sq-solo-repo-[0-9a-f]{8}-$/);
     // Names that map to the same characters still get apart prefixes; case does not matter.
     expect(composeProjectPrefix("acme/app.api")).not.toBe(composeProjectPrefix("acme/app-api"));
