@@ -299,6 +299,29 @@ describe("judgeCiRun on a real CI's runlog output", () => {
     const vbad = await judge(badSelRepo, await runCi(badSelRepo, "ok"));
     expect(vbad.ok ? "" : vbad.reason).toBe("ci_unselected");
     expect(vbad.lines).toContain("ci-run: ci.select failed (exit 2) (PLAYBOOK §14)");
+
+    // Overlapping invocations of the same suite name: one completion cannot clear another pid's begin.
+    const overlapRepo = makeRepo();
+    const overlapOut = [
+      `  +    0.010 | ci-select: ${ONE}`,
+      "  +    0.020 | ci-suite: begin one pid=101 by=runlog",
+      "  +    0.030 | ci-suite: begin one pid=102 by=runlog",
+      "  +    0.040 | ci-suite: end one pass pid=101 cpu=0.1 by=runlog",
+    ].join("\n");
+    const vover = await judge(overlapRepo, overlapOut);
+    expect(vover.ok ? "" : vover.reason).toBe("ci_unmeasured");
+    expect(vover.lines).toContain("ci-run: suite(s) began without completing: one");
+
+    // An end line without pass/fail status cannot count as completed.
+    const noStatusRepo = makeRepo();
+    const noStatusOut = [
+      `  +    0.010 | ci-select: ${ONE}`,
+      "  +    0.020 | ci-suite: begin one pid=201 by=runlog",
+      "  +    0.040 | ci-suite: end one pid=201 cpu=0.1 by=runlog",
+    ].join("\n");
+    const vns = await judge(noStatusRepo, noStatusOut);
+    expect(vns.ok ? "" : vns.reason).toBe("ci_unmeasured");
+    expect(vns.lines).toContain("ci-run: suite(s) ended without pass status: one");
   });
 
   it("runs ci.select without the CI's tokens, with PLAYBOOK_BASE, and waits for no process it leaves behind", async () => {

@@ -278,6 +278,62 @@ describe("after-merge keys", () => {
     expect(fx.markers(id).some((l) => l.startsWith("LEFT_DIRTY"))).toBe(true);
   });
 
+  it("keeps a remote branch advanced after merge instead of deleting it", async () => {
+    const fx = makeFixture();
+    const wt = fx.worktree("feat/149-remote-moved", { "m.txt": "m\n" });
+    let movedTip = "";
+    const deps: ShipQueueDeps = {
+      ...fx.deps,
+      forge: {
+        ...fx.deps.forge,
+        mergePullRequest: async (input) => {
+          const res = await fx.deps.forge.mergePullRequest(input);
+          // Another contributor pushes a new commit onto the branch right after merge.
+          const oldTip = sh(fx.primary, ["rev-parse", "refs/heads/feat/149-remote-moved"]);
+          movedTip = sh(fx.primary, [
+            "commit-tree",
+            "-p",
+            oldTip,
+            "-m",
+            "new work on branch",
+            `${oldTip}^{tree}`,
+          ]);
+          sh(fx.primary, ["push", "-q", "origin", `${movedTip}:refs/heads/feat/149-remote-moved`]);
+          return res;
+        },
+      },
+    };
+    const id = await fx.submit(wt, "feat/149-remote-moved", deps);
+    expect(await runJob(deps, id)).toBe("ended");
+    expect(readJob(fx.root, id)?.state).toBe("done");
+    expect(fx.markers(id).some((l) => l.startsWith("REMOTE_DELETED"))).toBe(false);
+    expect(fx.markers(id).find((l) => l.startsWith("CLEANED"))).toContain(
+      "remote_state=kept-ahead",
+    );
+    const remoteOut = sh(fx.primary, ["ls-remote", "--heads", "origin", "feat/149-remote-moved"]);
+    expect(remoteOut).toContain(movedTip);
+  });
+
+  it("runs a branch-added ship_pre_cleanup declared on the pushed head", async () => {
+    const fx = makeFixture();
+    const wt = fx.worktree("feat/149-branch-preclean", {
+      "scripts/ship/orphans.sh":
+        '#!/usr/bin/env bash\necho "KILLED_ORPHAN pid=99 cmd=branch-preclean"\n',
+    });
+    NodeFS.chmodSync(NodePath.join(wt, "scripts/ship/orphans.sh"), 0o755);
+    const conf = NodeFS.readFileSync(NodePath.join(wt, ".tree-guard.conf"), "utf8");
+    NodeFS.writeFileSync(
+      NodePath.join(wt, ".tree-guard.conf"),
+      `${conf}ship_pre_cleanup=scripts/ship/orphans.sh\n`,
+    );
+    sh(wt, ["add", "-A"]);
+    sh(wt, ["commit", "-q", "-m", "add ship_pre_cleanup on branch"]);
+    const id = await fx.submit(wt, "feat/149-branch-preclean");
+    expect(await runJob(fx.deps, id)).toBe("ended");
+    expect(readJob(fx.root, id)).toMatchObject({ state: "done", pre_cleanup_done: true });
+    expect(fx.markers(id)).toContain("KILLED_ORPHAN pid=99 cmd=branch-preclean");
+  });
+
   it("without remote-verified, cleans worktree and reports remote_state=left while still failing remote_branch_left", async () => {
     const fx = makeFixture();
     refuseDeletes(fx);

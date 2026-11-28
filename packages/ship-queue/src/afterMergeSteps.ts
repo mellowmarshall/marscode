@@ -9,20 +9,20 @@ const PRE_CLEANUP_TIMEOUT_MS = 10 * 60_000;
 /** The step's lines that become markers, as the legacy `pre_cleanup_relay` made them. */
 const PRE_CLEANUP_MARKER_RE = /^(KILLED_ORPHAN|LEFT_RUNNING) /;
 
-/** The base declaration the merged job shipped under (its last rebase); null when none. */
+/** The candidate declaration the merged job shipped under (matching the pushed head scripts); null when none. */
 export async function mergedJobDeclaration(
   deps: ShipQueueDeps,
   job: JobRecord,
 ): Promise<ShipDeclaration | null> {
-  const onto = job.rebased_onto;
-  if (!onto) return null;
+  const rev = job.pushed_sha ?? job.head_sha ?? job.rebased_onto;
+  if (!rev) return null;
   try {
-    return await readShipDeclaration(deps, job, onto);
+    return await readShipDeclaration(deps, job, rev);
   } catch (err) {
     appendLog(
       deps.root,
       job.id,
-      `cannot read the declaration at ${onto.slice(0, 12)}: ${String(err)}`,
+      `cannot read the declaration at ${rev.slice(0, 12)}: ${String(err)}`,
     );
     return null;
   }

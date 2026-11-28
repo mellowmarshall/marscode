@@ -48,7 +48,10 @@ export async function loadDeployRepo(
     "--git-common-dir",
   ]);
   const primary = common ? NodePath.dirname(common) : top;
-  await git(deps.run, primary, ["fetch", "-q", "origin"]);
+  const fetched = await git(deps.run, primary, ["fetch", "-q", "origin"]);
+  if (fetched.exitCode !== 0) {
+    return `cannot fetch origin for ${primary}: ${fetched.stderr.trim() || `exit ${fetched.exitCode}`}`;
+  }
   const ref =
     (await gitOut(deps.run, primary, ["symbolic-ref", "-q", "refs/remotes/origin/HEAD"])) ??
     "refs/remotes/origin/main";

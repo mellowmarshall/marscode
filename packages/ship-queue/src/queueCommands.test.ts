@@ -158,6 +158,18 @@ describe("deploy", () => {
     const plain = await cli(none, ["deploy", none.primary]);
     expect(plain).toMatchObject({ code: 1 });
     expect(plain.err).toContain("sample-repo declares no ship_deploy");
+
+    // A failed origin fetch must stop deployment instead of reading a stale cached declaration.
+    const offline = makeFixture({ declaration: "ship_deploy=scripts/ship/deploy.sh\n" });
+    addToMain(offline, {
+      "scripts/ship/deploy.sh":
+        '#!/usr/bin/env bash\necho deployed >> "$SHIP_QUEUE_STATE/offline.log"\n',
+    });
+    sh(offline.primary, ["remote", "set-url", "origin", "/nonexistent/origin.git"]);
+    const fetchFail = await cli(offline, ["deploy", offline.primary]);
+    expect(fetchFail.code).toBe(1);
+    expect(fetchFail.err).toContain("cannot fetch origin");
+    expect(NodeFS.existsSync(offline.stateFile("offline.log"))).toBe(false);
   });
 });
 

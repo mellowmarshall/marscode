@@ -60,42 +60,46 @@ function pyStr(v: unknown, nested = false): string {
   return String(v);
 }
 
-/** Suite spans plus incomplete (begin without end) and failed suite names. */
+/** Suite spans plus incomplete (begin without end), failed, and status-less suite names, tracked per pid. */
 function analyzeSuites(events: ReadonlyArray<SuiteEvent>): {
   readonly spans: Map<string, readonly [number, number]>;
   readonly completed: ReadonlySet<string>;
   readonly incomplete: ReadonlyArray<string>;
   readonly failed: ReadonlyArray<string>;
+  readonly noStatus: ReadonlyArray<string>;
 } {
   const last = events.reduce((m, e) => Math.max(m, e.t ?? 0), events.length > 0 ? -Infinity : 0);
-  const begun = new Map<string, number>();
+  const begun = new Map<string, { readonly name: string; readonly at: number }>();
   const out = new Map<string, readonly [number, number]>();
   const completed = new Set<string>();
   const failed = new Set<string>();
-  for (const { t, kind, name, status } of events) {
+  const noStatus = new Set<string>();
+  for (const { t, kind, name, pid, status } of events) {
     const at = t ?? 0;
     if (kind === "begin") {
-      if (!begun.has(name)) begun.set(name, at);
+      begun.set(pid, { name, at });
     } else {
-      const b = begun.get(name);
+      const b = begun.get(pid);
       if (b !== undefined) {
-        begun.delete(name);
-        out.set(name, [b, at]);
+        begun.delete(pid);
+        out.set(name, [b.at, at]);
       }
-      if (status === "fail") failed.add(name);
-      else completed.add(name);
+      if (status === "pass") completed.add(name);
+      else if (status === "fail") failed.add(name);
+      else noStatus.add(name);
     }
   }
-  const incomplete: string[] = [];
-  for (const [name, b] of begun) {
-    out.set(name, [b, last]);
-    incomplete.push(name);
+  const incomplete = new Set<string>();
+  for (const { name, at } of begun.values()) {
+    if (!out.has(name)) out.set(name, [at, last]);
+    incomplete.add(name);
   }
   return {
     spans: out,
     completed,
-    incomplete: incomplete.toSorted(codePointOrder),
+    incomplete: [...incomplete].toSorted(codePointOrder),
     failed: [...failed].toSorted(codePointOrder),
+    noStatus: [...noStatus].toSorted(codePointOrder),
   };
 }
 
@@ -194,7 +198,7 @@ export function judgeRun(
       reason: "ci_unmeasured",
     };
   }
-  const { spans: sp, completed, incomplete, failed } = analyzeSuites(run.events);
+  const { spans: sp, completed, incomplete, failed, noStatus } = analyzeSuites(run.events);
   if (incomplete.length > 0) {
     return {
       ok: false,
@@ -209,6 +213,16 @@ export function judgeRun(
     return {
       ok: false,
       lines: [...out, `ci-run: suite(s) reported failure: ${failed.slice(0, 8).join(", ")}`],
+      reason: "ci_unmeasured",
+    };
+  }
+  if (noStatus.length > 0) {
+    return {
+      ok: false,
+      lines: [
+        ...out,
+        `ci-run: suite(s) ended without pass status: ${noStatus.slice(0, 8).join(", ")}`,
+      ],
       reason: "ci_unmeasured",
     };
   }

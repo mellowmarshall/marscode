@@ -40,27 +40,51 @@ export async function cleanupMergedJob(
     };
   }
 
-  let remoteState: "gone" | "deleted" | "left" | "unverified" = "gone";
+  let remoteState: "gone" | "deleted" | "left" | "kept-ahead" | "unverified" = "gone";
   const initialProbe = await probeRemoteBranch(run, primary, job.remote, br);
   if (initialProbe.status === "error") {
     log.push(`cannot verify remote branch ${job.remote}/${br}: ${initialProbe.stderr}`);
     remoteState = "unverified";
   } else if (initialProbe.status === "present") {
-    const del = await git(run, primary, ["push", "-q", job.remote, "--delete", br]);
-    if (del.exitCode !== 0 && del.stderr.trim()) log.push(del.stderr.trim());
-    const afterProbe = await probeRemoteBranch(run, primary, job.remote, br);
-    if (afterProbe.status === "absent") {
-      remoteState = "deleted";
-    } else if (afterProbe.status === "present") {
-      remoteState = "left";
-    } else {
-      log.push(`cannot verify remote branch ${job.remote}/${br}: ${afterProbe.stderr}`);
+    if (!/^[0-9a-f]{40}$/.test(pushedTip)) {
+      log.push(`cannot verify pushed tip for ${job.remote}/${br}; refusing remote delete`);
       remoteState = "unverified";
+    } else if (initialProbe.sha !== pushedTip) {
+      log.push(
+        `remote branch ${job.remote}/${br} moved (${initialProbe.sha.slice(0, 12)} != ${pushedTip.slice(0, 12)}); keeping`,
+      );
+      remoteState = "kept-ahead";
+    } else {
+      const ref = `refs/heads/${br}`;
+      const del = await git(run, primary, [
+        "push",
+        "-q",
+        `--force-with-lease=${ref}:${pushedTip}`,
+        job.remote,
+        `:${ref}`,
+      ]);
+      if (del.exitCode !== 0 && del.stderr.trim()) log.push(del.stderr.trim());
+      const afterProbe = await probeRemoteBranch(run, primary, job.remote, br);
+      if (afterProbe.status === "absent") {
+        remoteState = "deleted";
+      } else if (afterProbe.status === "present") {
+        if (afterProbe.sha !== pushedTip) {
+          log.push(
+            `remote branch ${job.remote}/${br} moved during cleanup (${afterProbe.sha.slice(0, 12)}); keeping`,
+          );
+          remoteState = "kept-ahead";
+        } else {
+          remoteState = "left";
+        }
+      } else {
+        log.push(`cannot verify remote branch ${job.remote}/${br}: ${afterProbe.stderr}`);
+        remoteState = "unverified";
+      }
     }
   }
   const remoteNotGone = remoteState === "left" || remoteState === "unverified";
   if (cleanupWords.includes("remote-verified")) {
-    if (remoteNotGone) {
+    if (remoteNotGone || remoteState === "kept-ahead") {
       log.push(`${job.remote} still has or could not verify ${br} (remote_state=${remoteState})`);
       return { markers, log, remoteLeft: true };
     }

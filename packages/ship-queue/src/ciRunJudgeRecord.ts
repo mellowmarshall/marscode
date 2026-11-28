@@ -17,11 +17,12 @@ export interface Selection {
   readonly [key: string]: unknown;
 }
 
-/** One suite event: its stage time (null when the output carries no times), begin or end, suite name, and end status. */
+/** One suite event: its stage time (null when the output carries no times), begin or end, suite name, pid, and end status. */
 export interface SuiteEvent {
   readonly t: number | null;
   readonly kind: "begin" | "end";
   readonly name: string;
+  readonly pid: string;
   readonly status?: "pass" | "fail" | undefined;
 }
 
@@ -147,6 +148,7 @@ export class CiRun {
           t: x.t,
           kind: x.kind,
           name: x.name,
+          pid: x.pid,
           ...(x.status !== undefined ? { status: x.status } : {}),
         })),
       );
