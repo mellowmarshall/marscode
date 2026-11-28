@@ -331,7 +331,7 @@ describe("ship-queue ratchet-aware playbook-declaration gate", () => {
     expect(second).toBeUndefined();
     expect(calls).toBe(2);
 
-    // Mismatched headSha must fail closed and require approval without trusting the ratchet.
+    // Mismatched headSha or repo alias must fail closed without trusting the ratchet.
     const drifted = await guard.inspect({
       worktree: repoDir,
       branch,
@@ -340,6 +340,14 @@ describe("ship-queue ratchet-aware playbook-declaration gate", () => {
       repo: "acme-fixture/sample-repo",
     });
     expect(drifted?.protected_paths).toEqual(["playbook.json"]);
+    const wrongRepo = await guard.inspect({
+      worktree: repoDir,
+      branch,
+      baseRef: baseSha,
+      headSha,
+      repo: "other-org/other-repo",
+    });
+    expect(wrongRepo?.protected_paths).toEqual(["playbook.json"]);
     expect(calls).toBe(2);
 
     // Approval-required decisions ARE cached per commit so parked-job polls do not spam gh.

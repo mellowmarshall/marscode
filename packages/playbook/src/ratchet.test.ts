@@ -119,7 +119,7 @@ describe("declaration ratchet", () => {
     expect(shrunk).toEqual([]);
   });
 
-  it("refuses added ci.secrets/ci.doppler credentials and CI ceilings above omitted defaults", () => {
+  it("refuses added ci.secrets/ci.doppler/ci.services and CI ceilings above omitted defaults", () => {
     const ciBase = evidenceDeclaration({}, { evidence: ".playbook/evidence/ci.json" });
     const ciHead = evidenceDeclaration(
       {},
@@ -127,25 +127,28 @@ describe("declaration ratchet", () => {
         evidence: ".playbook/evidence/ci.json",
         secrets: ["WORKER_TOKEN"],
         doppler: ["prod"],
+        services: ["docker-compose.ci.yml"],
         maxTier1Ms: 120_000,
       },
     );
     const problems = loosenedDeclaration(ciHead, ciBase);
-    expect(problems).toContain("ci.secrets added credential(s): WORKER_TOKEN (§1.5)");
-    expect(problems).toContain("ci.doppler added credential(s): prod (§1.5)");
+    expect(problems).toContain("ci.secrets added WORKER_TOKEN (§1.5)");
+    expect(problems).toContain("ci.doppler added prod (§1.5)");
+    expect(problems).toContain("ci.services added docker-compose.ci.yml (§1.5)");
     expect(problems).toContain("ci.maxTier1Ms exceeds default ceiling (60000): 120000 (§14.2)");
 
-    // Removing a secret or setting a ceiling at or below default is allowed.
+    // Removing a secret/service or setting a ceiling at or below default is allowed.
     const tightened = evidenceDeclaration(
       {},
       { evidence: ".playbook/evidence/ci.json", maxTier1Ms: 60_000 },
     );
     expect(loosenedDeclaration(tightened, ciHead)).toEqual([]);
 
-    // Adopting a brand-new ci block with credentials also requires approval.
+    // Adopting a brand-new ci block with credentials or services also requires approval.
     const adopted = loosenedDeclaration(ciHead, { contracts: {} });
-    expect(adopted).toContain("ci.secrets added credential(s): WORKER_TOKEN (§1.5)");
-    expect(adopted).toContain("ci.doppler added credential(s): prod (§1.5)");
+    expect(adopted).toContain("ci.secrets added WORKER_TOKEN (§1.5)");
+    expect(adopted).toContain("ci.doppler added prod (§1.5)");
+    expect(adopted).toContain("ci.services added docker-compose.ci.yml (§1.5)");
   });
 
   it("refuses ci.always gate removals and ci.select changes", () => {

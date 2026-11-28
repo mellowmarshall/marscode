@@ -230,17 +230,17 @@ const DEFAULT_CI_CAPS: Readonly<Record<string, number>> = {
   maxTier3Ms: 300_000,
 };
 
-function checkAddedCiCredentials(
+function checkAddedCiPrivileges(
   oldCi: Readonly<Record<string, unknown>>,
   nextCi: Readonly<Record<string, unknown>>,
   problems: string[],
 ): void {
-  for (const key of ["secrets", "doppler"] as const) {
+  for (const key of ["secrets", "doppler", "services"] as const) {
     const oldSet = new Set(Array.isArray(oldCi[key]) ? oldCi[key].map(String) : []);
     const nextList = Array.isArray(nextCi[key]) ? nextCi[key].map(String) : [];
     const added = [...new Set(nextList.filter((item) => !oldSet.has(item)))].toSorted();
     if (added.length > 0) {
-      problems.push(`ci.${key} added credential(s): ${added.join(", ")} (§1.5)`);
+      problems.push(`ci.${key} added ${added.join(", ")} (§1.5)`);
     }
   }
 }
@@ -275,7 +275,7 @@ function ciProblems(
     return problems;
   }
   checkScopedExceptions("ci.exceptions", oldCi.exceptions, nextCi.exceptions, { problems });
-  checkAddedCiCredentials(oldCi, nextCi, problems);
+  checkAddedCiPrivileges(oldCi, nextCi, problems);
   if (
     typeof oldCi.parallel === "number" &&
     typeof nextCi.parallel === "number" &&
@@ -370,7 +370,7 @@ export function declarationRatchet(
   }
   if (isRecord(head.ci) && (!isRecord(base.ci) || optedOut(base.ci))) {
     checkScopedExceptions("ci.exceptions", [], head.ci.exceptions, { problems });
-    checkAddedCiCredentials({}, head.ci, problems);
+    checkAddedCiPrivileges({}, head.ci, problems);
     checkCiCaps({}, head.ci, problems);
   }
   if (isRecord(base.ci)) {

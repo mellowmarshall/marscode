@@ -11,7 +11,7 @@ import {
   requestGuardGrant,
   useGuardGrant,
 } from "@t3tools/guard-protocol/client";
-import { computeBundleKey } from "@t3tools/guard-protocol/digests";
+import { computeBundleKey, normalizeRepoSlug } from "@t3tools/guard-protocol/digests";
 import { sanitizeText } from "@t3tools/guard-protocol/protocol";
 import {
   evaluatePlaybookDeclarationApproval,
@@ -77,6 +77,9 @@ export function makeGuardProtocolGuard(options?: {
       }
       const expectedTip = headSha?.trim().toLowerCase();
       if (expectedTip && initial.commit_sha !== expectedTip) {
+        return initial;
+      }
+      if (repo && normalizeRepoSlug(repo) !== normalizeRepoSlug(initial.repo)) {
         return initial;
       }
       const tipSha = expectedTip || initial.commit_sha;
