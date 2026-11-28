@@ -3,6 +3,9 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
+import { redactCookieValues } from "./logCookieRedaction.ts";
+import { closingQuoteIndex } from "./logQuoteScan.ts";
+
 export interface ValidatedLogHandle {
   readonly handle: NodeFS.promises.FileHandle;
   readonly realPath: string;
@@ -334,14 +337,6 @@ function redactedAuthValue(value: string): string {
  * Bearer, Token, Digest with its parameters, or any other): a quoted value up to its closing quote,
  * a header quoted as a whole up to that quote, and otherwise the rest of the line.
  */
-function closingQuoteIndex(line: string, quote: string, from: number): number {
-  for (let i = from; i < line.length; i += 1) {
-    if (line[i] === "\\") i += 1;
-    else if (line[i] === quote) return i;
-  }
-  return -1;
-}
-
 function redactAuthorizationValues(line: string): string {
   let out = "";
   let last = 0;
@@ -367,7 +362,7 @@ function redactAuthorizationValues(line: string): string {
 }
 
 export function redactLogLine(line: string): string {
-  const preRedacted = redactAuthorizationValues(line)
+  const preRedacted = redactCookieValues(redactAuthorizationValues(line))
     .replace(REDACT_URL_CREDS_RE, "$1[REDACTED]$2")
     .replace(REDACT_HEADER_SECRET_RE, "$1[REDACTED]")
     .replace(REDACT_BEARER_RE, "$1 [REDACTED]")

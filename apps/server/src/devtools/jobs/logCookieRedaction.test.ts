@@ -1,0 +1,199 @@
+import { describe, expect, it } from "@effect/vitest";
+
+import { redactLogLine } from "./logFileGuard.ts";
+
+// Neutral synthetic cookie values, built at run time so no literal looks like a live session.
+const fill = (char: string, length: number) => char.repeat(length);
+const SID = `sid0${fill("x1", 10)}`;
+const CSRF = `csrf${fill("y2", 10)}`;
+const PREF = `pref${fill("z3", 6)}`;
+const B64 = `${fill("c2Vzc2lvbg", 2)}==`;
+
+const expectNoSecrets = (redacted: string, secrets: ReadonlyArray<string>) => {
+  for (const secret of secrets) expect(redacted).not.toContain(secret);
+};
+
+describe("redactLogLine Cookie headers", () => {
+  it.each(["Cookie", "cookie", "COOKIE", "CoOkIe"])("redacts a bare %s header line", (name) => {
+    const line = `${name}: session=${SID}; theme=${PREF}`;
+    expect(redactLogLine(line)).toBe(`${name}: session=[REDACTED]; theme=[REDACTED]`);
+  });
+
+  it("redacts a single cookie and curl verbose request headers", () => {
+    expect(redactLogLine(`Cookie: sid=${SID}`)).toBe("Cookie: sid=[REDACTED]");
+    expect(redactLogLine(`> Cookie: sid=${SID}; csrf=${CSRF}`)).toBe(
+      "> Cookie: sid=[REDACTED]; csrf=[REDACTED]",
+    );
+  });
+
+  it("redacts the whole value when it holds = (base64) and keeps names", () => {
+    const redacted = redactLogLine(`Cookie: blob=${B64}; sid=${SID}`);
+    expect(redacted).toBe("Cookie: blob=[REDACTED]; sid=[REDACTED]");
+    expectNoSecrets(redacted, [B64, "=="]);
+  });
+
+  it("handles empty values, nameless values and stray punctuation", () => {
+    expect(redactLogLine("Cookie: empty=; sid=")).toBe("Cookie: empty=; sid=");
+    expect(redactLogLine(`Cookie: ${SID}`)).toBe("Cookie: [REDACTED]");
+    expect(redactLogLine(`Cookie: a=${SID};; b=${CSRF};`)).toBe(
+      "Cookie: a=[REDACTED];; b=[REDACTED];",
+    );
+    const punct = `${fill("!#$%&*+-.^_|~", 2)}`;
+    expect(redactLogLine(`Cookie: p="${punct}"; q=${PREF},${CSRF}`)).toBe(
+      "Cookie: p=[REDACTED]; q=[REDACTED]",
+    );
+  });
+
+  it("redacts prefixed cookie header names", () => {
+    expect(redactLogLine(`X-Session-Cookie: ${SID}`)).toBe("X-Session-Cookie: [REDACTED]");
+  });
+});
+
+describe("redactLogLine Set-Cookie headers", () => {
+  it.each(["Set-Cookie", "set-cookie", "SET-COOKIE"])(
+    "keeps the %s attributes and redacts the value",
+    (name) => {
+      const line = `${name}: sid=${SID}; Path=/; Domain=example.test; HttpOnly; Secure; SameSite=Lax`;
+      expect(redactLogLine(line)).toBe(
+        `${name}: sid=[REDACTED]; Path=/; Domain=example.test; HttpOnly; Secure; SameSite=Lax`,
+      );
+    },
+  );
+
+  it("keeps Max-Age and an Expires date with its comma", () => {
+    const line = `< Set-Cookie: sid=${B64}; Max-Age=3600; Expires=Wed, 21 Oct 2026 07:28:00 GMT; Partitioned`;
+    expect(redactLogLine(line)).toBe(
+      "< Set-Cookie: sid=[REDACTED]; Max-Age=3600; Expires=Wed, 21 Oct 2026 07:28:00 GMT; Partitioned",
+    );
+  });
+
+  it("redacts every cookie of a folded Set-Cookie line", () => {
+    const line = `Set-Cookie: sid=${SID}; Path=/, csrf=${CSRF}; Expires=Thu, 01 Jan 2027 00:00:00 GMT; Secure`;
+    const redacted = redactLogLine(line);
+    expectNoSecrets(redacted, [SID, CSRF]);
+    expect(redacted).toBe(
+      "Set-Cookie: sid=[REDACTED]; Path=/, csrf=[REDACTED]; Expires=Thu, 01 Jan 2027 00:00:00 GMT; Secure",
+    );
+  });
+
+  it("redacts unknown Set-Cookie attributes", () => {
+    expect(redactLogLine(`Set-Cookie: sid=${SID}; Extra=${CSRF}; Flag`)).toBe(
+      "Set-Cookie: sid=[REDACTED]; Extra=[REDACTED]; [REDACTED]",
+    );
+  });
+});
+
+describe("redactLogLine curl cookie arguments", () => {
+  it("redacts single- and double-quoted -H / --header cookies and keeps the rest", () => {
+    expect(
+      redactLogLine(`curl -sS -H 'Cookie: sid=${SID}; csrf=${CSRF}' https://example.test/a`),
+    ).toBe("curl -sS -H 'Cookie: sid=[REDACTED]; csrf=[REDACTED]' https://example.test/a");
+    expect(
+      redactLogLine(
+        `curl --header "Set-Cookie: sid=${SID}; Path=/; HttpOnly" https://example.test`,
+      ),
+    ).toBe('curl --header "Set-Cookie: sid=[REDACTED]; Path=/; HttpOnly" https://example.test');
+  });
+
+  it("stops an unquoted one-word header at the next space", () => {
+    expect(redactLogLine(`curl -H Cookie:sid=${SID} https://example.test/a`)).toBe(
+      "curl -H Cookie:sid=[REDACTED] https://example.test/a",
+    );
+    expect(redactLogLine(`wget --header=Cookie:sid=${SID} https://example.test/a`)).toBe(
+      "wget --header=Cookie:sid=[REDACTED] https://example.test/a",
+    );
+  });
+
+  it.each([
+    ["-b single-quoted", `curl -b 'sid=${SID}; pref=${PREF}' https://example.test`],
+    ["-b double-quoted", `curl -b "sid=${SID}; pref=${PREF}" https://example.test`],
+    ["--cookie double-quoted", `curl --cookie "sid=${SID}; pref=${PREF}" https://example.test`],
+    ["--cookie=", `curl --cookie='sid=${SID}; pref=${PREF}' https://example.test`],
+  ])("redacts %s cookie data", (_label, line) => {
+    const redacted = redactLogLine(line);
+    expectNoSecrets(redacted, [SID, PREF]);
+    expect(redacted).toContain("sid=[REDACTED]; pref=[REDACTED]");
+    expect(redacted).toContain("https://example.test");
+  });
+
+  it("redacts unquoted and attached cookie data", () => {
+    expect(redactLogLine(`curl -b sid=${SID} https://example.test`)).toBe(
+      "curl -b sid=[REDACTED] https://example.test",
+    );
+    expect(redactLogLine(`/usr/bin/curl -bsid=${SID} https://example.test`)).toBe(
+      "/usr/bin/curl -bsid=[REDACTED] https://example.test",
+    );
+    expect(redactLogLine(`curl --cookie=sid=${B64} https://example.test`)).toBe(
+      "curl --cookie=sid=[REDACTED] https://example.test",
+    );
+  });
+
+  it("leaves cookie file names, cookie jars and non-curl -b flags", () => {
+    for (const line of [
+      "curl -b cookies.txt https://example.test",
+      "curl --cookie jar.txt --cookie-jar out.txt https://example.test",
+      "git checkout -b feature-branch",
+    ]) {
+      expect(redactLogLine(line)).toBe(line);
+    }
+  });
+});
+
+describe("redactLogLine JSON cookie fields", () => {
+  it("redacts a JSON cookie string and keeps other fields", () => {
+    const json = JSON.stringify({ cookie: `sid=${SID}; pref=1`, accept: "text/plain" });
+    expect(redactLogLine(json)).toBe(
+      '{"cookie":"sid=[REDACTED]; pref=[REDACTED]","accept":"text/plain"}',
+    );
+  });
+
+  it("redacts a JSON Set-Cookie string and keeps attributes", () => {
+    const json = JSON.stringify({ "Set-Cookie": `sid=${SID}; Path=/; HttpOnly` });
+    expect(redactLogLine(json)).toBe('{"Set-Cookie":"sid=[REDACTED]; Path=/; HttpOnly"}');
+  });
+
+  it("redacts every string of a set-cookie array", () => {
+    const json = JSON.stringify({
+      headers: { "set-cookie": [`sid=${SID}; Path=/; Secure`, `csrf=${CSRF}; SameSite=Strict`] },
+      status: 200,
+    });
+    const redacted = redactLogLine(json);
+    expectNoSecrets(redacted, [SID, CSRF]);
+    expect(redacted).toBe(
+      '{"headers":{"set-cookie":["sid=[REDACTED]; Path=/; Secure","csrf=[REDACTED]; SameSite=Strict"]},"status":200}',
+    );
+  });
+
+  it("redacts the values of a cookies object and keeps its keys", () => {
+    const json = JSON.stringify({ cookies: { sid: SID, csrf: CSRF, empty: "" }, ok: true });
+    expect(redactLogLine(json)).toBe(
+      '{"cookies":{"sid":"[REDACTED]","csrf":"[REDACTED]","empty":""},"ok":true}',
+    );
+  });
+
+  it("redacts escaped quotes inside a JSON cookie value", () => {
+    const json = JSON.stringify({ cookie: `sid="${SID}"; pref=${PREF}` });
+    const redacted = redactLogLine(json);
+    expectNoSecrets(redacted, [SID, PREF]);
+    expect(redacted).toBe('{"cookie":"sid=[REDACTED]; pref=[REDACTED]"}');
+  });
+
+  it("keeps a null cookie field and a JSON array of header strings", () => {
+    expect(redactLogLine('{"cookie":null,"a":1}')).toBe('{"cookie":null,"a":1}');
+    expect(redactLogLine(`["Cookie: sid=${SID}", "Accept: */*"]`)).toBe(
+      '["Cookie: sid=[REDACTED]", "Accept: */*"]',
+    );
+  });
+
+  it("redacts a Python-style single-quoted header dict", () => {
+    expect(redactLogLine(`{'Cookie': 'sid=${SID}; pref=${PREF}', 'Host': 'example.test'}`)).toBe(
+      "{'Cookie': 'sid=[REDACTED]; pref=[REDACTED]', 'Host': 'example.test'}",
+    );
+  });
+
+  it("redacts an unclosed quoted cookie value to the end of the line", () => {
+    const redacted = redactLogLine(`curl -H 'Cookie: sid=${SID}; csrf=${CSRF}`);
+    expectNoSecrets(redacted, [SID, CSRF]);
+    expect(redactLogLine(`curl -b 'sid=${SID}`)).toBe("curl -b 'sid=[REDACTED]");
+  });
+});
