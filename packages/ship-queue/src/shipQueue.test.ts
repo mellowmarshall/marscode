@@ -333,7 +333,7 @@ describe("ship-queue engine", () => {
     const id = await fx.submitOk(wt, "feat/18-crash");
     const unwatch = registerWatcher(fx.root, id, SELF);
     const dying: ProcessRunner = (input) =>
-      input.args.includes("--delete")
+      input.args.some((a) => a === "--delete" || a.startsWith(":refs/heads/"))
         ? Promise.reject(new Error("worker killed"))
         : nodeProcessRunner(input);
 

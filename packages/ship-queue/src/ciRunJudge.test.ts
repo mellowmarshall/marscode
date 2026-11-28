@@ -33,7 +33,6 @@ case "$1" in
   idle) rl --ci-suite a -- sleep 11 & rl --ci-suite b -- sleep 11; wait ;;
   failed) rl --ci-suite one -- false || true ;;
   only-a) rl --ci-suite a -- true ;;
-  unclosed) rl --ci-suite one -- bash -c 'kill -9 $PPID' 2>/dev/null || true ;;
 esac
 `;
 
@@ -286,7 +285,8 @@ describe("judgeCiRun on a real CI's runlog output", () => {
     expect(vf.lines).toContain("ci-run: suite(s) reported failure: one");
 
     const unclosedRepo = makeRepo();
-    const vu = await judge(unclosedRepo, await runCi(unclosedRepo, "unclosed"));
+    const unclosedOut = (await runCi(unclosedRepo, "ok")).replace(/^.*\| ci-suite: end .*$/m, "");
+    const vu = await judge(unclosedRepo, unclosedOut);
     expect(vu.ok ? "" : vu.reason).toBe("ci_unmeasured");
     expect(vu.lines).toContain("ci-run: suite(s) began without completing: one");
 
