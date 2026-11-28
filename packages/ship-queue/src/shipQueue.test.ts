@@ -333,7 +333,7 @@ describe("ship-queue engine", () => {
     const id = await fx.submitOk(wt, "feat/18-crash");
     const unwatch = registerWatcher(fx.root, id, SELF);
     const dying: ProcessRunner = (input) =>
-      input.args.includes("--delete")
+      input.args.some((a) => a === "--delete" || a.startsWith(":refs/heads/"))
         ? Promise.reject(new Error("worker killed"))
         : nodeProcessRunner(input);
 
@@ -697,7 +697,10 @@ describe("ship-queue CLI", () => {
     const fx = makeFixture();
     const wt = fx.worktree("feat/16-cli", { "m.txt": "m\n" });
     const bodyFile = NodePath.join(fx.tmp, "body.md");
-    NodeFS.writeFileSync(bodyFile, "Adds m.\n\nCloses #16\n");
+    NodeFS.writeFileSync(
+      bodyFile,
+      "Adds m.\n\nCloses #16\n\n## Adversarial Review\n\nReviewed the diff for correctness: no findings.\n",
+    );
     const out: string[] = [];
     const err: string[] = [];
     let started = 0;
@@ -760,7 +763,10 @@ describe("ship-queue CLI", () => {
   it("cancels a queued job and refuses a submit without an issue", async () => {
     const fx = makeFixture();
     const wt = fx.worktree("feat/17-cancel", { "n.txt": "n\n" });
-    NodeFS.writeFileSync(NodePath.join(fx.tmp, "ok.md"), "Closes #17\n");
+    NodeFS.writeFileSync(
+      NodePath.join(fx.tmp, "ok.md"),
+      "Closes #17\n\n## Adversarial Review\n\nReviewed the diff for correctness: no findings.\n",
+    );
     NodeFS.writeFileSync(NodePath.join(fx.tmp, "bad.md"), "nothing\n");
     const out: string[] = [];
     const err: string[] = [];

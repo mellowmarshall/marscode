@@ -162,7 +162,10 @@ function makeLane(branch: string, file: string, content: string): Lane {
     '#!/usr/bin/env bash\nenv > "$WORKER_ENV_DUMP"\nwhile [ $# -gt 0 ]; do [ "$1" = --out ] && printf "PLAYBOOK REVIEW: PASS\\n" > "$2"; shift; done\n',
     { mode: 0o755 },
   );
-  NodeFS.writeFileSync(NodePath.join(tmp, "body.md"), `Adds ${file}.\n\nCloses #20\n`);
+  NodeFS.writeFileSync(
+    NodePath.join(tmp, "body.md"),
+    `Adds ${file}.\n\nCloses #20\n\n## Adversarial Review\n\nReviewed the diff for correctness: no findings.\n`,
+  );
 
   const root = NodePath.join(tmp, "queue");
   const brokerDir = makeSocketDir("sq-broker-");

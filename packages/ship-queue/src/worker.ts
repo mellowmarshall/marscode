@@ -29,7 +29,10 @@ import { forgetStaleReview, reviewHead } from "./playbookReview.ts";
 import { runPostMergeSync } from "./postMergeSync.ts";
 import { landPhase, postReviewComment, pullRequestPhase, pushPhase } from "./prFlow.ts";
 import { sameProcess } from "./processIdentity.ts";
+import { mergedJobDeclaration, runPreCleanup } from "./afterMergeSteps.ts";
 import { releaseRepoLock, repoLockHolder, tryAcquireRepoLock } from "./processLocks.ts";
+import { declaredRebaseResolver } from "./rebaseResolvers.ts";
+import { postAdversarialReview } from "./submitReview.ts";
 import { rebaseJob } from "./rebaseEngine.ts";
 import { runDeclaredSteps } from "./shipSteps.ts";
 import type { JobRecord, ShipQueueDeps } from "./types.ts";
@@ -152,7 +155,19 @@ async function finishMergedJob(
   pushedTip: string,
 ): Promise<JobStep> {
   await runMergedHooks(deps, requireJob(deps.root, job.id), pr);
-  const cleanup = await cleanupMergedJob(deps.run, deps.root, job, pushedTip);
+  const decl = await mergedJobDeclaration(deps, job);
+  const pre = await runPreCleanup(deps, job, decl, pr);
+  if (!pre.ok) {
+    failJob(deps.root, job.id, pre.reason, deps.clock);
+    return "ended";
+  }
+  const cleanup = await cleanupMergedJob(
+    deps.run,
+    deps.root,
+    requireJob(deps.root, job.id),
+    pushedTip,
+    decl?.cleanup ?? [],
+  );
   if (cleanup.log.length > 0) appendLog(deps.root, job.id, cleanup.log.join("\n"));
   for (const line of cleanup.markers) mark(deps.root, job.id, line);
   if (cleanup.remoteLeft) {
@@ -262,7 +277,7 @@ export async function runJob(deps: ShipQueueDeps, id: string): Promise<JobStep> 
     mark(deps.root, id, `STARTED job=${id} branch=${job.branch} at=${deps.clock.now()}`);
   }
 
-  const rebase = await rebaseJob(deps.run, deps.root, job);
+  const rebase = await rebaseJob(deps.run, deps.root, job, declaredRebaseResolver(deps, job));
   if (!rebase.ok) {
     appendLog(deps.root, id, rebase.detail);
     const files = rebase.conflicts.length > 0 ? ` files=${rebase.conflicts.join(",")}` : "";
@@ -321,6 +336,7 @@ export async function runJob(deps: ShipQueueDeps, id: string): Promise<JobStep> 
   const overridden = requireJob(deps.root, id);
   if (overridden.challenge_override?.comment) await postOverrideComment(deps, overridden, pr.value);
   await postReviewComment(deps, requireJob(deps.root, id), pr.value, rebase.head);
+  await postAdversarialReview(deps, requireJob(deps.root, id), pr.value);
   if (cancelled()) return "ended";
 
   const merge = await landPhase(deps, requireJob(deps.root, id), pr.value, rebase);

@@ -5,8 +5,11 @@ import * as NodePath from "node:path";
 import { ciOutputPath, combinedOutput, runCiSteps, type CiStep } from "./ciSteps.ts";
 import type { RemoteStep } from "./ciRemote.ts";
 import { parseShipDeclaration, type ShipDeclaration } from "./declaration.ts";
+import { declarationKeyProblems } from "./declarationKeys.ts";
 import { extractBaseStepTree } from "./declarationValidation.ts";
 import { failureExcerpt } from "./failureExcerpt.ts";
+import { failureStageSummary } from "./failureSummary.ts";
+import { jobPassRecord, jobPassReuse } from "./jobPassRecords.ts";
 import { checkoutIsPinned, git, gitOut, passKey } from "./gitQueries.ts";
 import { planPrePush, prePushStep } from "./prePushCi.ts";
 import { appendLog, jobBodyPath, jobDir, mark, readJob, updateJob } from "./jobStore.ts";
@@ -114,7 +117,16 @@ export async function runDeclaredSteps(
 ): Promise<StepsOutcome> {
   const decl = await readShipDeclaration(deps, job, rebase.head);
   if (!decl) return { kind: "pass" };
+  const baseDecl = await readShipDeclaration(deps, job, rebase.onto);
   const log = (text: string) => appendLog(deps.root, job.id, text);
+  // A key no phase runs fails the job: a declared step is never skipped without a word.
+  const conf = await gitOut(deps.run, job.primary, ["show", `${rebase.head}:.tree-guard.conf`]);
+  const problems = declarationKeyProblems(conf ?? "");
+  if (problems.length > 0) {
+    log(`the declaration cannot run as declared: ${problems.join("; ")}`);
+    return { kind: "fail", reason: `declaration ${problems.join("; ")}` };
+  }
+  for (const warning of decl.warnings) log(`declaration: ${warning}`);
   const prePush = decl.ci.trim() === "pre-push";
   const ciCmd = prePush ? "" : decl.ci.trim();
   const ciSteps: RemoteStep[] = [
@@ -169,6 +181,8 @@ export async function runDeclaredSteps(
     } else if (waiting) {
       timings.push(...(job.steps ?? []));
     }
+    // Each step's own output: a pass record is attested only by its own stage's word.
+    const stepOutputs = new Map<string, string>();
     const runSteps = async (
       steps: ReadonlyArray<CiStep>,
       remoteAllowed: boolean,
@@ -178,24 +192,43 @@ export async function runDeclaredSteps(
         deps,
         job,
         decl,
+        baseDecl,
         ctx,
         steps,
         remoteAllowed,
         timings,
         appendOutput,
       });
+      if (ci.kind === "pass") for (const [name, out] of ci.outputs) stepOutputs.set(name, out);
       if (ci.kind === "wait") return { kind: "wait" };
       if (ci.kind === "cancelled") return { kind: "fail", reason: "cancelled" };
       if (ci.kind === "fail") {
-        if (ci.failed) log(failureExcerpt(combinedOutput(ci.failed.res)));
-        return { kind: "fail", reason: ci.reason };
+        if (!ci.failed) return { kind: "fail", reason: ci.reason };
+        const output = combinedOutput(ci.failed.res);
+        log(failureExcerpt(output));
+        const stage = await failureStageSummary({ run: deps.run, decl, ctx, ciOutput: output });
+        return { kind: "fail", reason: stage ? `${ci.reason} stage=${stage}` : ci.reason };
       }
       return null;
     };
+    // A pass record of this tree and body: the CI does not run again (ship_pass_record=ci).
+    const passRef = {
+      deps,
+      job,
+      decl,
+      stage: "ci" as const,
+      onto: rebase.onto,
+      rev: rebase.head,
+      bodyFile: jobBodyPath(deps.root, job.id),
+    };
+    const reused = ciCmd !== "" && (await jobPassReuse(passRef));
     // A pre-push repo's install serves its hook here, so it never leaves this host.
-    if (ciSteps.length > 0) {
+    if (ciSteps.length > 0 && !reused) {
       const stopped = await runSteps(ciSteps, ciCmd !== "", false);
       if (stopped) return stopped;
+      const ran = timings.findLast((t) => t.name === "ship_ci");
+      const output = stepOutputs.get("ship_ci");
+      if (ran && output !== undefined) await jobPassRecord({ ...passRef, host: ran.host, output });
     }
     if (hook.kind === "hook") {
       // Install ran here: the hook judges the pinned commit only, never files install rewrote.

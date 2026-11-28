@@ -80,6 +80,14 @@ export function testClock() {
 }
 
 export function makeFixture(options: { readonly declaration?: string } = {}) {
+  if (process.env.SHIP_QUEUE_REMOTE_WORKERS !== "none") {
+    const prevRemoteWorkers = process.env.SHIP_QUEUE_REMOTE_WORKERS;
+    process.env.SHIP_QUEUE_REMOTE_WORKERS = "none";
+    cleanups.push(() => {
+      if (prevRemoteWorkers === undefined) delete process.env.SHIP_QUEUE_REMOTE_WORKERS;
+      else process.env.SHIP_QUEUE_REMOTE_WORKERS = prevRemoteWorkers;
+    });
+  }
   const tmp = NodeFS.realpathSync(NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "sq-steps-")));
   cleanups.push(() => NodeFS.rmSync(tmp, { recursive: true, force: true }));
   const remoteDir = NodePath.join(tmp, "remotes", "acme-fixture", "sample-repo.git");

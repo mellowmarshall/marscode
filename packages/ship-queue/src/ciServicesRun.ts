@@ -1,3 +1,4 @@
+// @effect-diagnostics globalDate:off - service setup and teardown are timed for the job's evidence (PLAYBOOK §14.2, §14.3).
 // Starts and stops a job's CI services with docker compose on the host its CI runs on, local or
 // remote, as the legacy queue did: the job's own project, the declared env file sourced, a health
 // wait, and `down -v` afterwards whatever the outcome.
@@ -28,7 +29,12 @@ const NO_COMPOSE_EXIT = 5;
 /** Runs one bash script in the job's worktree on the CI host; never rejects. */
 export type ServiceShell = (script: string, timeoutMs: number) => Promise<ProcessResult>;
 
-export type ServiceStart =
+export type ServiceStart = ServiceStartResult & {
+  /** The whole setup: config check, start and health wait, and a failed start's teardown. */
+  readonly setupMs: number;
+};
+
+type ServiceStartResult =
   | {
       readonly kind: "up";
       readonly services: ReadonlyArray<string>;
@@ -72,8 +78,17 @@ export function serviceConfigScript(plan: CiServicePlan): string {
  * jobs run at a time), by name alone from `/`, then starts the job's services and waits for them.
  */
 export function serviceUpScript(plan: CiServicePlan, services: ReadonlyArray<string>): string {
+  if (services.length === 0) throw new Error("serviceUpScript: no service to start");
   const prefix = plan.projectPrefix;
-  const leftovers = `( cd / && docker compose ls -a -q --filter name=${q(prefix)} | grep -x ${q(`${prefix}[0-9][0-9]*`)} | while IFS= read -r p; do env -u COMPOSE_FILE docker compose -p "$p" down -v --remove-orphans --timeout 10 >/dev/null 2>&1 && echo "stopped the leftover services project $p"; done; true )`;
+  // A job's project (prefix + id) is a leftover; a hand-run pass's (prefix + p<pid>) only once its
+  // process is gone: a live pass is never stopped. Its own project is never stopped here.
+  const leftovers = [
+    `( cd / && docker compose ls -a -q --filter name=${q(prefix)} | grep -xE ${q(`${prefix}p?[0-9]+`)} | while IFS= read -r p; do`,
+    `  [ "$p" != ${q(plan.project)} ] || continue`,
+    `  case "\${p#${prefix}}" in p*) ps -p "\${p#${prefix}p}" >/dev/null 2>&1 && continue ;; esac`,
+    `  env -u COMPOSE_FILE docker compose -p "$p" down -v --remove-orphans --timeout 10 >/dev/null 2>&1 && echo "stopped the leftover services project $p"`,
+    `done; true )`,
+  ].join("\n");
   return [
     envPrelude(plan),
     leftovers,
@@ -104,7 +119,23 @@ export async function startCiServices(
   plan: CiServicePlan,
   log: (text: string) => void,
 ): Promise<ServiceStart> {
+  const started = Date.now();
+  const res = await startServicesOnce(shell, plan, log);
+  const setupMs = Date.now() - started;
+  log(`services setup took ${seconds(setupMs)} (${res.kind})`);
+  return { ...res, setupMs };
+}
+
+const seconds = (ms: number) => `${(ms / 1000).toFixed(1)}s`;
+
+async function startServicesOnce(
+  shell: ServiceShell,
+  plan: CiServicePlan,
+  log: (text: string) => void,
+): Promise<ServiceStartResult> {
+  const checkStarted = Date.now();
   const config = await shell(serviceConfigScript(plan), SERVICE_CONFIG_TIMEOUT_MS);
+  log(`  services: compose config took ${seconds(Date.now() - checkStarted)}`);
   if (config.exitCode !== 0) {
     // The host's own failures (no compose, a lost connection, the bound); any other exit is
     // compose refusing the job's files, which no other host would read differently.
@@ -123,6 +154,18 @@ export async function startCiServices(
   const all = composeConfigServices(parsed);
   const selected = selectStartedServices(plan, new Set(all.keys()));
   if (!selected.ok) return { kind: "refused", reason: selected.reason };
+  const env = {
+    SHIP_QUEUE_CI_SERVICES: selected.services.join(" "),
+    SHIP_QUEUE_CI_COMPOSE_PROJECT: plan.project,
+  };
+  // No service is left to start (the branch dropped the last one): nothing starts. A bare
+  // `compose up` would start every default service, none of them checked.
+  if (selected.services.length === 0) {
+    log(
+      `no declared service is in the compose configuration; nothing starts (compose project ${plan.project})`,
+    );
+    return { kind: "up", services: [], env };
+  }
   const unpinned = unpinnedServiceImages(all, selected.services);
   if (unpinned.length > 0) {
     return {
@@ -130,16 +173,13 @@ export async function startCiServices(
       reason: `the CI never pulls an unpinned image: pin a tag other than latest, or a digest, for ${unpinned.join(", ")}`,
     };
   }
-  // `compose up` with no service name starts every service of the file: start nothing instead.
-  if (selected.services.length === 0) {
-    log("no declared service is left to start");
-    return { kind: "up", services: [], env: {} };
-  }
   const added = plan.added.length > 0 ? ` (${plan.added.join(" ")} added by the branch)` : "";
   log(
     `starting the declared services (compose project ${plan.project}, ${plan.composeFiles.join(" ")}): ${selected.services.join(" ")}${added}`,
   );
+  const upStarted = Date.now();
   const up = await shell(serviceUpScript(plan, selected.services), SERVICE_UP_TIMEOUT_MS);
+  log(`  services: start and health wait took ${seconds(Date.now() - upStarted)}`);
   if (up.exitCode !== 0) {
     await stopCiServices(shell, plan, log);
     return {
@@ -149,14 +189,7 @@ export async function startCiServices(
   }
   for (const line of up.stdout.split("\n").filter((l) => l.trim()))
     log(`  services: ${line.trim()}`);
-  return {
-    kind: "up",
-    services: selected.services,
-    env: {
-      SHIP_QUEUE_CI_SERVICES: selected.services.join(" "),
-      SHIP_QUEUE_CI_COMPOSE_PROJECT: plan.project,
-    },
-  };
+  return { kind: "up", services: selected.services, env };
 }
 
 /** Stops the job's project and removes its volumes; a failure is logged, never thrown. */
@@ -164,12 +197,16 @@ export async function stopCiServices(
   shell: ServiceShell,
   plan: CiServicePlan,
   log: (text: string) => void,
-): Promise<void> {
+): Promise<{ readonly ok: boolean; readonly teardownMs: number }> {
+  const started = Date.now();
   const res = await shell(serviceDownScript(plan), SERVICE_DOWN_TIMEOUT_MS).catch(
     (err: unknown): ProcessResult => ({ exitCode: 1, stdout: "", stderr: String(err) }),
   );
+  const teardownMs = Date.now() - started;
   if (res.exitCode !== 0) log(`could not stop compose project ${plan.project}: ${tail(res)}`);
   else log(`stopped the services (compose project ${plan.project})`);
+  log(`services teardown took ${seconds(teardownMs)}`);
+  return { ok: res.exitCode === 0, teardownMs };
 }
 
 /** The services shell on this host: the step allowlist's env plus the docker CLI's own names. */

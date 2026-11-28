@@ -230,8 +230,34 @@ export function toStoredPassRecord(claim: PassClaim, host: string): StoredPassRe
   if (!isValidLineText(host, 100) || !NAME_RE.test(host)) {
     throw new Error(`not a host name: ${JSON.stringify(host)}`);
   }
-  const time = new Date(claim.at * 1000).toISOString().slice(0, 19);
-  return { ...claim, host, time };
+  return { ...claim, host, time: localRecordTime(claim.at) };
+}
+
+/** A record's time as the legacy store writes it: this host's local time, `YYYY-MM-DDTHH:MM:SS`. */
+export function localRecordTime(epochSec: number): string {
+  const d = new Date(epochSec * 1000);
+  const two = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}T${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}`;
+}
+
+/** The report the run of the record of TREE printed; `null` when there is no record or no report. */
+export function readPassReport(
+  storeDir: string,
+  repo: string,
+  stage: PassStage,
+  tree: string,
+): string | null {
+  if (
+    !NAME_RE.test(repo) ||
+    repo === "." ||
+    repo === ".." ||
+    !STAGES.has(stage) ||
+    !HEX_RE.test(tree)
+  ) {
+    return null;
+  }
+  const doc = readJsonRecord(passRecordPath(storeDir, repo, stage, tree));
+  return doc && typeof doc.report === "string" ? doc.report : null;
 }
 
 export function dumpPassClaims(outboxDir: string, nowEpochSec: number): ReadonlyArray<string> {

@@ -93,7 +93,9 @@ export async function planCiServices(input: {
   readonly run: ProcessRunner;
   readonly worktree: string;
   readonly tip: string;
+  /** The repo's `owner/name`, as the job names it. */
   readonly repo: string;
+  /** A job id (digits), or `p<pid>` for a pass run by hand. */
   readonly jobId: string;
   readonly decl: ShipDeclaration;
 }): Promise<

@@ -2,7 +2,7 @@
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
-import { git, isAncestor, remoteBranchSha, revParse, worktreeChanges } from "./gitQueries.ts";
+import { git, isAncestor, probeRemoteBranch, revParse, worktreeChanges } from "./gitQueries.ts";
 import { forgetPushes } from "./rebaseEngine.ts";
 import type { JobRecord, ProcessRunner } from "./types.ts";
 
@@ -10,19 +10,22 @@ export interface CleanupResult {
   /** Marker lines, in order; the last is always `CLEANED`. */
   readonly markers: ReadonlyArray<string>;
   readonly log: ReadonlyArray<string>;
-  /** A remote branch that is still there once deleted: the job fails, merged. */
+  /** `remote-verified` and the remote branch is still there: the job fails, merged, and nothing else went. */
   readonly remoteLeft: boolean;
 }
 
 /**
- * Removes the merged job's remote branch, worktree, and local branch, then prunes. A worktree with
- * uncommitted work (LEFT_DIRTY) or commits made after the push (LEFT_AHEAD) keeps both.
+ * Removes the merged job's remote branch, worktree, and local branch; LEFT_DIRTY and LEFT_AHEAD
+ * keep both. With `ship_cleanup=remote-verified` a remote branch still there fails the job early
+ * and leaves worktree/local branch intact; without it, local cleanup still runs and the job fails
+ * `remote_branch_left` if the remote branch remains.
  */
 export async function cleanupMergedJob(
   run: ProcessRunner,
   root: string,
   job: JobRecord,
   pushedTip: string,
+  cleanupWords: ReadonlyArray<string> = [],
 ): Promise<CleanupResult> {
   const markers: string[] = [];
   const log: string[] = [];
@@ -37,13 +40,58 @@ export async function cleanupMergedJob(
     };
   }
 
-  let remoteState = "gone";
-  if (await remoteBranchSha(run, primary, job.remote, br)) {
-    const del = await git(run, primary, ["push", "-q", job.remote, "--delete", br]);
-    if (del.exitCode !== 0) log.push(del.stderr.trim());
-    remoteState = (await remoteBranchSha(run, primary, job.remote, br)) ? "left" : "deleted";
+  let remoteState: "gone" | "deleted" | "left" | "kept-ahead" | "unverified" = "gone";
+  const initialProbe = await probeRemoteBranch(run, primary, job.remote, br);
+  if (initialProbe.status === "error") {
+    log.push(`cannot verify remote branch ${job.remote}/${br}: ${initialProbe.stderr}`);
+    remoteState = "unverified";
+  } else if (initialProbe.status === "present") {
+    if (!/^[0-9a-f]{40}$/.test(pushedTip)) {
+      log.push(`cannot verify pushed tip for ${job.remote}/${br}; refusing remote delete`);
+      remoteState = "unverified";
+    } else if (initialProbe.sha !== pushedTip) {
+      log.push(
+        `remote branch ${job.remote}/${br} moved (${initialProbe.sha.slice(0, 12)} != ${pushedTip.slice(0, 12)}); keeping`,
+      );
+      remoteState = "kept-ahead";
+    } else {
+      const ref = `refs/heads/${br}`;
+      const del = await git(run, primary, [
+        "push",
+        "-q",
+        `--force-with-lease=${ref}:${pushedTip}`,
+        job.remote,
+        `:${ref}`,
+      ]);
+      if (del.exitCode !== 0 && del.stderr.trim()) log.push(del.stderr.trim());
+      const afterProbe = await probeRemoteBranch(run, primary, job.remote, br);
+      if (afterProbe.status === "absent") {
+        remoteState = "deleted";
+      } else if (afterProbe.status === "present") {
+        if (afterProbe.sha !== pushedTip) {
+          log.push(
+            `remote branch ${job.remote}/${br} moved during cleanup (${afterProbe.sha.slice(0, 12)}); keeping`,
+          );
+          remoteState = "kept-ahead";
+        } else {
+          remoteState = "left";
+        }
+      } else {
+        log.push(`cannot verify remote branch ${job.remote}/${br}: ${afterProbe.stderr}`);
+        remoteState = "unverified";
+      }
+    }
   }
-  if (remoteState === "deleted") markers.push(`REMOTE_DELETED ${br}`);
+  const remoteNotGone = remoteState === "left" || remoteState === "unverified";
+  if (cleanupWords.includes("remote-verified")) {
+    if (remoteNotGone || remoteState === "kept-ahead") {
+      log.push(`${job.remote} still has or could not verify ${br} (remote_state=${remoteState})`);
+      return { markers, log, remoteLeft: true };
+    }
+    markers.push(`REMOTE_DELETED ${br}`);
+  } else if (remoteState === "deleted") {
+    markers.push(`REMOTE_DELETED ${br}`);
+  }
 
   let worktreeState = "removed";
   let branchState = "deleted";
@@ -64,7 +112,7 @@ export async function cleanupMergedJob(
       );
       log.push(...dirty.slice(0, 20));
     } else {
-      const removed = await git(run, primary, ["worktree", "remove", "--force", wt]);
+      const removed = await git(run, primary, ["worktree", "remove", wt]);
       if (removed.exitCode !== 0) {
         log.push(removed.stderr.trim());
         worktreeState = "left";
@@ -91,5 +139,5 @@ export async function cleanupMergedJob(
   markers.push(
     `CLEANED worktree=${wt} branch=${br} worktree_state=${worktreeState} branch_state=${branchState} remote_state=${remoteState}`,
   );
-  return { markers, log, remoteLeft: remoteState === "left" };
+  return { markers, log, remoteLeft: remoteNotGone };
 }

@@ -2,6 +2,7 @@
 import * as NodePath from "node:path";
 
 import { combinedOutput, runCiSteps } from "./ciSteps.ts";
+import { jobPassRecord, jobPassReuse } from "./jobPassRecords.ts";
 import type { ShipDeclaration } from "./declaration.ts";
 import { failureExcerpt } from "./failureExcerpt.ts";
 import { checkoutIsPinned, passKey } from "./gitQueries.ts";
@@ -10,6 +11,7 @@ import {
   CI_TIMEOUT_MS,
   declaredInstallSteps,
   prepareStepTree,
+  readShipDeclaration,
   removeStepTree,
 } from "./shipSteps.ts";
 import { shouldWithholdSecretsForStage } from "./stepRunner.ts";
@@ -47,20 +49,31 @@ export async function runMergeGate(
   }
   const headIsTip = () => checkoutIsPinned(deps.run, job.worktree, rebase.head);
   if (!(await headIsTip())) return { kind: "fail", reason: `head_moved_during_ci pr=${pr}` };
+  // A pass record of this tree: the gate does not run again (ship_pass_record=merge).
+  const passRef = { deps, job, decl, stage: "merge" as const, onto: rebase.onto, rev: rebase.head };
+  if (await jobPassReuse(passRef)) {
+    updateJob(deps.root, job.id, { gate_tip: passKey(rebase) });
+    return { kind: "pass" };
+  }
   const prepared = await prepareStepTree(deps, job, decl, rebase, {
     dataRoot: process.env.SHIP_QUEUE_DATA_ROOT?.trim() ?? "",
     pr,
   });
   if (!prepared.ok) return { kind: "fail", reason: `steps_extract: ${prepared.error}` };
   const withhold = shouldWithholdSecretsForStage(decl, "merge");
-  if (withhold) log("pass-record merge: the gate gets no vendor token (ship_pass_record=merge)");
+  if (withhold) {
+    log("pass-record merge: the gate gets no PR body and no vendor token (ship_pass_record=merge)");
+  }
   log(`=== merge gate for PR #${pr} at ${rebase.head.slice(0, 12)}`);
   const timings: StepTiming[] = [...(job.steps ?? [])];
+  let gateOutputs: ReadonlyMap<string, string> | undefined;
+  const baseDecl = await readShipDeclaration(deps, job, rebase.onto);
   try {
     const gate = await runCiSteps({
       deps,
       job,
       decl,
+      baseDecl,
       ctx: prepared.ctx,
       // A remote gate gets a fresh worktree: the declared install prepares it first.
       steps: [
@@ -70,7 +83,9 @@ export async function runMergeGate(
       remoteAllowed: true,
       timings,
       outputFile: mergeGateOutputPath(deps.root, job.id),
+      withholdBody: withhold,
     });
+    if (gate.kind === "pass") gateOutputs = gate.outputs;
     if (gate.kind === "wait") return { kind: "wait" };
     if (gate.kind === "cancelled") return { kind: "fail", reason: "cancelled" };
     if (gate.kind === "fail") {
@@ -92,5 +107,8 @@ export async function runMergeGate(
   }
   if (!(await headIsTip())) return { kind: "fail", reason: `head_moved_during_ci pr=${pr}` };
   updateJob(deps.root, job.id, { gate_tip: passKey(rebase) });
+  const ran = timings.findLast((t) => t.name === "ship_merge_gate");
+  const output = gateOutputs?.get("ship_merge_gate");
+  if (ran && output !== undefined) await jobPassRecord({ ...passRef, host: ran.host, output });
   return { kind: "pass" };
 }

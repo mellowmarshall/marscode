@@ -109,6 +109,11 @@ function readHostGuardsConf(env: Env): Map<string, string> {
   return out;
 }
 
+/** The storage config the legacy queue kept; only a one-time migration still reads it. */
+export function legacyStorageConfigPath(env: Env = process.env): string {
+  return configFilePath(env);
+}
+
 function configFilePath(env: Env): string {
   if (env.DEVTOOLS_STORAGE_CONFIG) return env.DEVTOOLS_STORAGE_CONFIG;
   const base = env.XDG_CONFIG_HOME || NodePath.join(homeOf(env), ".config");

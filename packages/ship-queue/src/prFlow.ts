@@ -4,11 +4,21 @@ import * as NodePath from "node:path";
 
 import { postOverrideComment } from "./challengeGate.ts";
 import { git } from "./gitQueries.ts";
-import { appendLog, jobBodyPath, jobDir, jobReviewPath, mark, updateJob } from "./jobStore.ts";
+import {
+  appendLog,
+  jobBodyPath,
+  jobDir,
+  jobReviewPath,
+  mark,
+  requireJob,
+  updateJob,
+} from "./jobStore.ts";
+import { checkPreconditions } from "./landPreconditions.ts";
 import { markerValue } from "./markers.ts";
 import { runMergeGate } from "./mergeGate.ts";
 import { recordPush } from "./rebaseEngine.ts";
 import { readShipDeclaration, runMergeStep } from "./shipSteps.ts";
+import { prCreatedByJobPath, reviewContainsSecret } from "./submitReview.ts";
 import type { JobRecord, ShipQueueDeps } from "./types.ts";
 
 const MAX_REVIEW_COMMENT_CHARS = 60_000;
@@ -18,25 +28,6 @@ export function formatReviewComment(tipSha: string, jobId: string, reviewText: s
   let fence = "```";
   while (body.includes(fence)) fence += "`";
   return `Playbook review of ${tipSha.slice(0, 12)} (ship-queue job ${jobId}):\n\n${fence}text\n${body}\n${fence}\n`;
-}
-
-async function reviewContainsSecret(
-  deps: ShipQueueDeps,
-  cwd: string,
-  text: string,
-): Promise<boolean> {
-  try {
-    const res = await deps.run({
-      command: "gitleaks",
-      args: ["stdin", "--no-banner", "--redact", "--exit-code", "1"],
-      cwd,
-      stdin: text,
-      timeoutMs: 15_000,
-    });
-    return res.exitCode === 1;
-  } catch {
-    return false;
-  }
 }
 
 /** Posts `declaration-challenge.txt` once per reviewed tip onto the PR (advisory, never fatal). */
@@ -126,16 +117,26 @@ export async function pullRequestPhase(
       head: job.branch,
     });
     if (existing) await postOverrideComment(deps, job, existing.number);
-    const pr =
-      existing ??
-      (await deps.forge.createPullRequest({
+    let pr = existing;
+    if (!pr) {
+      const body = NodeFS.readFileSync(jobBodyPath(deps.root, job.id), "utf8");
+      if (await reviewContainsSecret(deps, job.worktree, body)) {
+        appendLog(deps.root, job.id, "pr_create refused: secret scanner flagged PR body");
+        return { ok: false, reason: "pr_body_secret" };
+      }
+      // A review taken from the body is never posted onto a PR this job made (submit --review rules).
+      const marker = prCreatedByJobPath(deps.root, job.id);
+      NodeFS.mkdirSync(NodePath.dirname(marker), { recursive: true });
+      NodeFS.writeFileSync(marker, "");
+      pr = await deps.forge.createPullRequest({
         cwd: job.worktree,
         repo: job.repo,
         head: job.branch,
         base: job.base_branch,
         title: job.title,
-        body: NodeFS.readFileSync(jobBodyPath(deps.root, job.id), "utf8"),
-      }));
+        body,
+      });
+    }
     updateJob(deps.root, job.id, { pr: pr.number });
     mark(deps.root, job.id, `PR=${pr.number}`);
     return { ok: true, value: pr.number };
@@ -166,9 +167,16 @@ export async function landPhase(
 ): Promise<LandResult> {
   const decl = await readShipDeclaration(deps, job, rebase.head);
   if (decl) {
+    // The preconditions hold before the gate, and again after it (a lease taken meanwhile).
+    const before = await checkPreconditions(deps, job, decl, rebase, pr);
+    if (before.kind !== "hold") return before.kind === "wait" ? { kind: "retry" } : before;
     const gate = await runMergeGate(deps, job, decl, rebase, pr);
     if (gate.kind === "wait") return { kind: "retry" };
     if (gate.kind === "fail") return { kind: "fail", reason: gate.reason };
+    if (decl.mergeGate.trim()) {
+      const after = await checkPreconditions(deps, requireJob(deps.root, job.id), decl, rebase, pr);
+      if (after.kind !== "hold") return after.kind === "wait" ? { kind: "retry" } : after;
+    }
   }
   if (!decl?.merge.trim()) {
     const merged = await mergePhase(deps, job, pr, rebase.head);

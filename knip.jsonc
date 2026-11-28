@@ -194,6 +194,11 @@
     "packages/playbook": {
       "includeEntryExports": true,
     },
+    "packages/ship-queue": {
+      "includeEntryExports": true,
+      // Tests run it as the `ship-queue` a host has on PATH (a step's own first line), never import it.
+      "entry": ["src/testing/passCliEntry.ts"],
+    },
     "packages/host-guards": {
       "includeEntryExports": true,
       "entry": ["src/bin.ts!"],

@@ -47,10 +47,11 @@ export async function currentBranch(run: ProcessRunner, cwd: string): Promise<st
   return branch && branch !== "HEAD" ? branch : null;
 }
 
-/** Uncommitted or untracked work, one path per line; ignored files are not work. */
+/** Uncommitted or untracked work, one path per line; ignored files are not work. Fails closed if git status fails. */
 export async function worktreeChanges(run: ProcessRunner, cwd: string): Promise<string[]> {
-  const out = await gitOut(run, cwd, ["status", "--porcelain", "--untracked-files=all"]);
-  return out ? out.split("\n").filter(Boolean) : [];
+  const res = await git(run, cwd, ["status", "--porcelain", "--untracked-files=all"]);
+  if (res.exitCode !== 0) return [`?? (git status failed in ${cwd})`];
+  return res.stdout.trim() ? res.stdout.trim().split("\n").filter(Boolean) : [];
 }
 
 /** The primary checkout: the parent of the shared `.git` directory. */
@@ -82,15 +83,33 @@ export async function remoteUrl(
   return gitOut(run, cwd, ["remote", "get-url", remote]);
 }
 
+export type RemoteBranchProbe =
+  | { readonly status: "present"; readonly sha: string }
+  | { readonly status: "absent" }
+  | { readonly status: "error"; readonly stderr: string };
+
+export async function probeRemoteBranch(
+  run: ProcessRunner,
+  cwd: string,
+  remote: string,
+  branch: string,
+): Promise<RemoteBranchProbe> {
+  const res = await git(run, cwd, ["ls-remote", "--heads", remote, `refs/heads/${branch}`]);
+  if (res.exitCode !== 0) {
+    return { status: "error", stderr: res.stderr.trim() || `ls-remote exited ${res.exitCode}` };
+  }
+  const sha = res.stdout.trim().split(/\s+/)[0] ?? "";
+  return /^[0-9a-f]{40}$/.test(sha) ? { status: "present", sha } : { status: "absent" };
+}
+
 export async function remoteBranchSha(
   run: ProcessRunner,
   cwd: string,
   remote: string,
   branch: string,
 ): Promise<string | null> {
-  const out = await gitOut(run, cwd, ["ls-remote", "--heads", remote, `refs/heads/${branch}`]);
-  const sha = out?.split(/\s+/)[0] ?? "";
-  return /^[0-9a-f]{40}$/.test(sha) ? sha : null;
+  const probed = await probeRemoteBranch(run, cwd, remote, branch);
+  return probed.status === "present" ? probed.sha : null;
 }
 
 /**
