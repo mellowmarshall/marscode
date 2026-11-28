@@ -412,8 +412,13 @@ export function dispatchRepoDrains(
         hooks.onError?.(err);
       })
       .finally(() => {
-        releaseRepoLock(deps.root, repo, deps.self);
-        activeRepos.delete(repo);
+        try {
+          releaseRepoLock(deps.root, repo, deps.self);
+        } catch (err) {
+          hooks.onError?.(err);
+        } finally {
+          activeRepos.delete(repo);
+        }
       });
     activeRepos.set(repo, task);
   }

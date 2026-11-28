@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Real concurrency regression tests for non-blocking per-repo worker dispatch.
+// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Real concurrency regression tests for non-blocking per-repo worker dispatch.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
@@ -141,8 +141,9 @@ describe("ship-queue worker cross-repo concurrency", () => {
 
     const completedOrder: string[] = [];
     let seconds = 0;
+    const baseMs = Date.UTC(2026, 0, 1);
     const clock = {
-      now: () => `2026-01-01T00:00:${String(seconds++).padStart(2, "0")}.000Z`,
+      now: () => new Date(baseMs + seconds++ * 1000).toISOString(),
     };
 
     const deps: ShipQueueDeps = {
@@ -161,6 +162,10 @@ describe("ship-queue worker cross-repo concurrency", () => {
         return [];
       },
       hygieneScan: async () => ({ kind: "pass", log: "hygiene: clean" }),
+      declarationChallenge: undefined,
+      ciPlacer: undefined,
+      ensureRemoteHostCurrent: undefined,
+      onMerged: undefined,
       clock,
       isProcessAlive: () => true,
       self: SELF,
