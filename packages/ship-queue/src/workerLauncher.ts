@@ -84,6 +84,32 @@ export function withoutAppImageRuntime(
 }
 
 /**
+ * Variables honoured only under `HOST_GUARDS_TEST=1`: test mode itself, the CI hosts manifest
+ * overrides (ciHosts.ts), and a suite's own exceptions file (playbook bypass.ts).
+ */
+const TEST_ONLY_ENV_KEYS = [
+  "HOST_GUARDS_TEST",
+  "SHIP_QUEUE_CI_HOSTS",
+  "DEVTOOLS_CI_HOSTS",
+  "DEVTOOLS_EXCEPTIONS",
+] as const;
+const GUARD_SOCKET_ENV = "T3_GUARD_GRANT_SOCKET";
+
+/**
+ * The caller's env without test mode and the overrides it unlocks: the worker keeps its
+ * submitter's environment, so a submitter could otherwise pass test mode on. A guard socket
+ * override becomes empty: the worker then reaches no broker, and every guard request fails closed.
+ */
+export function withoutTestOverrides(
+  env: Readonly<Record<string, string | undefined>>,
+): Record<string, string | undefined> {
+  const out = { ...env };
+  for (const key of TEST_ONLY_ENV_KEYS) delete out[key];
+  if (GUARD_SOCKET_ENV in out) out[GUARD_SOCKET_ENV] = "";
+  return out;
+}
+
+/**
  * A transient `systemd-run --user --scope` moves the worker out of the caller's cgroup, so a
  * desktop or service manager stopping MarsCode's unit cannot take the worker with it.
  */
@@ -191,7 +217,7 @@ export function launchDetachedWorker(input: LaunchInput): LaunchResult {
 
   const node = input.nodePath ?? process.execPath;
   const env: Record<string, string | undefined> = {
-    ...withoutAppImageRuntime(input.env),
+    ...withoutTestOverrides(withoutAppImageRuntime(input.env)),
     SHIP_QUEUE_ROOT: input.root,
     SHIP_QUEUE_WORKER_VERSION: target.version,
     SHIP_QUEUE_WORKER_ENTRY: target.entryPath,

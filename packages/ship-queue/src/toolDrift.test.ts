@@ -330,7 +330,7 @@ describe("eligible-host tool drift detection and single-host stranding", () => {
         {
           stdout: (t) => out.push(t),
           stderr: (t) => out.push(t),
-          env: { SHIP_QUEUE_CI_HOSTS: manifestPath },
+          env: { SHIP_QUEUE_CI_HOSTS: manifestPath, HOST_GUARDS_TEST: "1" },
           cwd: tmp,
         },
         fake.deps,

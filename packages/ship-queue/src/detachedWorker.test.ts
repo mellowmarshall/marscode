@@ -7,9 +7,9 @@ import { cleanupTempHomes, tempHomeEnv } from "@t3tools/guard-protocol/testing/c
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import { runShipQueueCli } from "./cli.ts";
-import { readJob, readLog } from "./jobStore.ts";
+import { jobsDir, readJob, readLog } from "./jobStore.ts";
 import { workerLockPath } from "./processLocks.ts";
-import { withoutAppImageRuntime } from "./workerLauncher.ts";
+import { withoutAppImageRuntime, withoutTestOverrides } from "./workerLauncher.ts";
 
 const CLI = NodePath.join(import.meta.dirname, "cli.ts");
 const cleanups: Array<() => void> = [];
@@ -143,8 +143,13 @@ describe("detached worker", () => {
       ...tempHomeEnv(),
       PATH: `${bin}${NodePath.delimiter}${process.env.PATH ?? ""}`,
       SHIP_QUEUE_ROOT: root,
-      // Never reach the live guard broker from a test.
-      T3_GUARD_GRANT_SOCKET: "",
+      // A submitter that asks for test mode and its overrides: the worker gets none of them.
+      // The socket override is never a live broker: the worker must end with an empty one.
+      T3_GUARD_GRANT_SOCKET: NodePath.join(tmp, "forged-broker.sock"),
+      HOST_GUARDS_TEST: "1",
+      SHIP_QUEUE_CI_HOSTS: NodePath.join(tmp, "forged-ci-hosts.json"),
+      DEVTOOLS_CI_HOSTS: NodePath.join(tmp, "forged-ci-hosts.json"),
+      DEVTOOLS_EXCEPTIONS: NodePath.join(tmp, "forged-exceptions.json"),
       FAKE_GH_STATE: NodePath.join(tmp, "gh-state"),
       FAKE_GH_REMOTE: remote,
       WORKER_ENV_DUMP: NodePath.join(tmp, "worker-env"),
@@ -184,6 +189,8 @@ describe("detached worker", () => {
       new RegExp(`^DONE job=${id} pr=1 at=`),
     );
 
+    // DONE lands in the log before the record ends; the open entry goes last.
+    await gone(NodePath.join(jobsDir(root), "open", id));
     const job = readJob(root, id);
     expect(job?.state).toBe("done");
     expect(job?.worker?.pid).not.toBe(submitter.pid);
@@ -196,6 +203,15 @@ describe("detached worker", () => {
     const workerEnv = NodeFS.readFileSync(NodePath.join(tmp, "worker-env"), "utf8");
     expect(workerEnv).not.toMatch(/^LD_LIBRARY_PATH=/m);
     expect(workerEnv).not.toMatch(/^APPDIR=/m);
+    for (const key of [
+      "HOST_GUARDS_TEST",
+      "SHIP_QUEUE_CI_HOSTS",
+      "DEVTOOLS_CI_HOSTS",
+      "DEVTOOLS_EXCEPTIONS",
+    ]) {
+      expect(workerEnv).not.toMatch(new RegExp(`^${key}=`, "m"));
+    }
+    expect(workerEnv).toMatch(/^T3_GUARD_GRANT_SOCKET=$/m);
 
     // The worker releases its claim once the queue is empty, and wrote no failure of its own.
     await gone(workerLockPath(root));
@@ -204,6 +220,20 @@ describe("detached worker", () => {
 });
 
 describe("worker environment", () => {
+  it("drops test mode and every override it unlocks, and empties a guard socket override", () => {
+    expect(
+      withoutTestOverrides({
+        HOME: "/srv/lane",
+        HOST_GUARDS_TEST: "1",
+        SHIP_QUEUE_CI_HOSTS: "/tmp/forged.json",
+        DEVTOOLS_CI_HOSTS: "/tmp/forged.json",
+        DEVTOOLS_EXCEPTIONS: "/tmp/exceptions.json",
+        T3_GUARD_GRANT_SOCKET: "/tmp/forged.sock",
+      }),
+    ).toEqual({ HOME: "/srv/lane", T3_GUARD_GRANT_SOCKET: "" });
+    expect(withoutTestOverrides({ HOME: "/srv/lane" })).toEqual({ HOME: "/srv/lane" });
+  });
+
   it("drops the AppImage's runtime variables and mount paths, keeping the rest", () => {
     expect(
       withoutAppImageRuntime({

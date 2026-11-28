@@ -112,7 +112,7 @@ describe("canonical ci-hosts.json loader and validator", () => {
     expect(NodeFS.existsSync(legacyLib)).toBe(true);
   });
 
-  it("ignores SHIP_QUEUE_CI_HOSTS and DEVTOOLS_CI_HOSTS from a submitter's environment unless HOST_GUARDS_TEST=1", () => {
+  it("ignores SHIP_QUEUE_CI_HOSTS and DEVTOOLS_CI_HOSTS unless HOST_GUARDS_TEST=1 in a test-runner process", () => {
     const dir = mkTempDir("sq-cihosts-forged-");
     const home = NodePath.join(dir, "home");
     const real = NodePath.join(home, ".local", "lib", "marscode", "ci-hosts.json");
@@ -129,9 +129,16 @@ describe("canonical ci-hosts.json loader and validator", () => {
         expect(resolveCiHostsPath({ homeDir: home, env })).toBe(real);
         expect(readCiHostEntries({ homeDir: home, env }).map((h) => h.name)).toEqual(["real"]);
       }
-      expect(
-        resolveCiHostsPath({ homeDir: home, env: { [key]: forged, HOST_GUARDS_TEST: "1" } }),
-      ).toBe(forged);
+      const testEnv = { [key]: forged, HOST_GUARDS_TEST: "1" };
+      expect(resolveCiHostsPath({ homeDir: home, env: testEnv })).toBe(forged);
+      // A process the test runner did not start (a server, a worker) never honours it.
+      const vitest = process.env.VITEST;
+      delete process.env.VITEST;
+      try {
+        expect(resolveCiHostsPath({ homeDir: home, env: testEnv })).toBe(real);
+      } finally {
+        process.env.VITEST = vitest;
+      }
     }
   });
 

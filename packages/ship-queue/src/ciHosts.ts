@@ -119,14 +119,14 @@ export function expandDataRoot(declaredDataRoot: string, homeDir = NodeOS.homedi
 }
 
 /**
- * The `SHIP_QUEUE_CI_HOSTS` and `DEVTOOLS_CI_HOSTS` overrides, only under `HOST_GUARDS_TEST=1`.
- * The queue worker keeps its submitter's environment, so an agent could otherwise point CI
- * routing at a manifest it wrote.
+ * The `SHIP_QUEUE_CI_HOSTS` and `DEVTOOLS_CI_HOSTS` overrides: only under `HOST_GUARDS_TEST=1`,
+ * and only in a process the test runner started (`VITEST`), so neither a submitter's
+ * environment nor a server's can point CI routing at a manifest an agent wrote.
  */
 export function ciHostsEnvOverrides(
   env: Readonly<Record<string, string | undefined>>,
 ): ReadonlyArray<string> {
-  if (env.HOST_GUARDS_TEST !== "1") return [];
+  if (env.HOST_GUARDS_TEST !== "1" || !process.env.VITEST) return [];
   return [env.SHIP_QUEUE_CI_HOSTS?.trim(), env.DEVTOOLS_CI_HOSTS?.trim()].filter((p): p is string =>
     Boolean(p),
   );
