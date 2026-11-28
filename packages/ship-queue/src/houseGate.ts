@@ -98,8 +98,12 @@ export function makeGuardProtocolGuard(options?: {
         } catch {
           return initial;
         }
-        if (cache.size >= RATCHET_CACHE_MAX) cache.clear();
-        cache.set(cacheKey, { at: now, decision });
+        if (decision.requiresApproval) {
+          if (cache.size >= RATCHET_CACHE_MAX) cache.clear();
+          cache.set(cacheKey, { at: now, decision });
+        } else {
+          cache.delete(cacheKey);
+        }
       }
       if (!decision.requiresApproval) {
         if (initial.protected_paths.length === 1) return undefined;

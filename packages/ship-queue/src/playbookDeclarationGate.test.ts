@@ -271,7 +271,7 @@ describe("ship-queue ratchet-aware playbook-declaration gate", () => {
     expect(failClosed?.protected_paths).toEqual(["playbook.json"]);
   });
 
-  it("caches repeated ratchet checks per commit and fails closed if headSha drifts", async () => {
+  it("caches requiresApproval=true per commit, never caches pass, and fails closed if headSha drifts", async () => {
     const branch = "chore/376-cache-and-pin";
     const { repoDir, baseSha } = makeV7Repo(branch);
 
@@ -312,6 +312,7 @@ describe("ship-queue ratchet-aware playbook-declaration gate", () => {
       },
     });
 
+    // Passage (requiresApproval=false) is never cached so live issue checks stay fresh.
     const first = await guard.inspect({
       worktree: repoDir,
       branch,
@@ -328,7 +329,7 @@ describe("ship-queue ratchet-aware playbook-declaration gate", () => {
     });
     expect(first).toBeUndefined();
     expect(second).toBeUndefined();
-    expect(calls).toBe(1);
+    expect(calls).toBe(2);
 
     // Mismatched headSha must fail closed and require approval without trusting the ratchet.
     const drifted = await guard.inspect({
@@ -339,7 +340,26 @@ describe("ship-queue ratchet-aware playbook-declaration gate", () => {
       repo: "acme-fixture/sample-repo",
     });
     expect(drifted?.protected_paths).toEqual(["playbook.json"]);
-    expect(calls).toBe(1);
+    expect(calls).toBe(2);
+
+    // Approval-required decisions ARE cached per commit so parked-job polls do not spam gh.
+    let denyCalls = 0;
+    const denyGuard = makeGuardProtocolGuard({
+      evaluatePlaybookDeclaration: async () => {
+        denyCalls += 1;
+        return {
+          requiresApproval: true,
+          reasons: ["ci.secrets added credential(s): API_KEY (§1.5)"],
+        };
+      },
+    });
+    const deny1 = await denyGuard.inspect({ worktree: repoDir, branch, baseRef: baseSha, headSha });
+    const deny2 = await denyGuard.inspect({ worktree: repoDir, branch, baseRef: baseSha, headSha });
+    expect(deny1?.gates[0]?.reason).toBe(
+      "playbook.json ratchet: ci.secrets added credential(s): API_KEY (§1.5)",
+    );
+    expect(deny2?.gates[0]?.reason).toBe(deny1?.gates[0]?.reason);
+    expect(denyCalls).toBe(1);
 
     // Switching HEAD away while evaluation returns requiresApproval=true must never drop initial.
     const mutatingGuard = makeGuardProtocolGuard({
