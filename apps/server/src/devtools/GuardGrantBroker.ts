@@ -36,7 +36,8 @@ import {
   ensurePrivateParentDir,
   probeSocketAlive,
 } from "./GuardSocketPath.ts";
-import { attachGuardSocketReader, writeAndCloseSocket } from "./GuardSocketProtocol.ts";
+import { writeAndCloseSocket } from "./GuardSocketFraming.ts";
+import { attachGuardSocketReader, type GuardProtocolContext } from "./GuardSocketProtocol.ts";
 import { guardThreadNoticeText, type GuardThreadNotice } from "./GuardThreadNotice.ts";
 
 export type {
@@ -177,7 +178,7 @@ export class GuardGrantBroker {
     }
     if (this.closed) return;
 
-    const protocolCtx = {
+    const protocolCtx: GuardProtocolContext = {
       isClosed: () => this.closed,
       getDefaultRequestTimeoutMs: () => this.defaultRequestTimeoutMs,
       maxPending: this.maxPending,
@@ -194,6 +195,11 @@ export class GuardGrantBroker {
       ) => this.finishPending(entry, decision, payload, reason),
       queueWorkerTrust: this.queueWorkerTrust,
       jobBindings: this.jobBindings,
+      onJobMerged: async ({ repo, branch, pr }) => {
+        const byBranch = await this.invalidateRepoBranch(repo, branch, "pr-merged");
+        const byPr = pr !== undefined ? await this.invalidateRepoPr(repo, pr, "pr-merged") : 0;
+        return byBranch + byPr;
+      },
     };
 
     const server = NodeNet.createServer((socket) =>

@@ -5,7 +5,12 @@ import {
   inspectWorktreeBundle,
   type WireGuardBundle,
 } from "@t3tools/guard-protocol/bundle-inspect";
-import { checkGuardGrant, requestGuardGrant, useGuardGrant } from "@t3tools/guard-protocol/client";
+import {
+  checkGuardGrant,
+  notifyGuardJobMerged,
+  requestGuardGrant,
+  useGuardGrant,
+} from "@t3tools/guard-protocol/client";
 import { computeBundleKey } from "@t3tools/guard-protocol/digests";
 
 import { appendLog, jobBodyPath, mark, updateJob } from "./jobStore.ts";
@@ -73,6 +78,22 @@ export function makeGuardProtocolGuard(options?: {
 }
 
 export const guardProtocolGuard: ShipGuard = makeGuardProtocolGuard();
+
+/**
+ * `onMerged` hook that immediately tells the guard broker a job merged so active bundle grants for
+ * that `(repo, branch)` are revoked without waiting for PR polling or TTL expiry.
+ */
+export function makeGuardMergedHook(options?: {
+  readonly socketPath?: string | undefined;
+}): (merged: { readonly job: JobRecord; readonly pr: number }) => Promise<void> {
+  return async ({ job, pr }) => {
+    await notifyGuardJobMerged({
+      jobId: job.id,
+      pr,
+      ...(options?.socketPath ? { socketPath: options.socketPath } : {}),
+    });
+  };
+}
 
 export function protectedDiffDigest(bundle: WireGuardBundle): string {
   return computeBundleKey({

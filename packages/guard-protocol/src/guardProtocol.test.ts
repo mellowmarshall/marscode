@@ -17,6 +17,7 @@ import {
 import { parseBundleSpec, validateGuardAndCommand } from "./protocol.ts";
 import { redactArgvCommand } from "./redaction.ts";
 import {
+  BUNDLE_GRANT_MAX_AGE_MS,
   ensureGuardSigningKeyPair,
   generateGuardSigningKeyPair,
   signBundleGrant,
@@ -296,6 +297,9 @@ describe("@t3tools/guard-protocol", () => {
       const pair = ensureGuardSigningKeyPair(tmpDir);
       const privPath = NodePath.join(tmpDir, "guard-grant-ed25519.key");
       const pubPath = NodePath.join(tmpDir, "guard-grant-ed25519.pub");
+
+      // Upper TTL ceiling for PR bundle grants is 24 hours.
+      expect(BUNDLE_GRANT_MAX_AGE_MS).toBe(24 * 60 * 60 * 1000);
 
       // Expired signature rejected.
       const expiredPayload = {

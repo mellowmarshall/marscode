@@ -143,13 +143,14 @@ async function runMergedHooks(deps: ShipQueueDeps, job: JobRecord, pr: number): 
   }
 }
 
-/** After the merge a cancel or a lost watcher can undo nothing: cleanup, hooks, then DONE. */
+/** After the merge a cancel or a lost watcher can undo nothing: revoke grants, cleanup, sync, DONE. */
 async function finishMergedJob(
   deps: ShipQueueDeps,
   job: JobRecord,
   pr: number,
   pushedTip: string,
 ): Promise<JobStep> {
+  await runMergedHooks(deps, requireJob(deps.root, job.id), pr);
   const cleanup = await cleanupMergedJob(deps.run, deps.root, job, pushedTip);
   if (cleanup.log.length > 0) appendLog(deps.root, job.id, cleanup.log.join("\n"));
   for (const line of cleanup.markers) mark(deps.root, job.id, line);
@@ -158,7 +159,6 @@ async function finishMergedJob(
     return "ended";
   }
   await runPostMergeSync(deps, requireJob(deps.root, job.id), pr);
-  await runMergedHooks(deps, requireJob(deps.root, job.id), pr);
   endJob(
     deps.root,
     job.id,

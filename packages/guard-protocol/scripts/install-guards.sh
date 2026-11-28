@@ -91,6 +91,7 @@ MODULES=(
   protocol.ts
   redaction.ts
   signing.ts
+  socketPeer.ts
 )
 
 if [ "$DRY_RUN" -eq 1 ]; then
