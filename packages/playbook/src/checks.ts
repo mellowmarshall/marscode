@@ -66,9 +66,12 @@ async function held(
 ): Promise<CheckResult> {
   if (problems.length === 0) return passed(check, okSummary);
   if (await ask(`${check}: ${problems.join("; ").slice(0, 360)}`)) {
-    return passed(check, `${problems.length} loosening(s) under the owner's override`);
+    return passed(check, `${problems.length} loosening(s) under the owner's approval for this PR`);
   }
-  return failed(check, problems[0]!, { errors: problems, fix });
+  return failed(check, `${problems[0]!} (needs the owner's approval)`, {
+    errors: problems,
+    fix: `${fix}; or submit: the ship queue asks the owner once for the pull request (playbook check never asks)`,
+  });
 }
 
 function readBody(options: CheckOptions): string | null {

@@ -9,7 +9,7 @@ import { extractBaseStepTree } from "./declarationValidation.ts";
 import { failureExcerpt } from "./failureExcerpt.ts";
 import { checkoutIsPinned, git, gitOut, passKey } from "./gitQueries.ts";
 import { planPrePush, prePushStep } from "./prePushCi.ts";
-import { appendLog, jobBodyPath, jobDir, mark, updateJob } from "./jobStore.ts";
+import { appendLog, jobBodyPath, jobDir, mark, readJob, updateJob } from "./jobStore.ts";
 import { runLocalStep, type StepJobContext } from "./stepRunner.ts";
 import type { JobRecord, ShipQueueDeps, StepTiming } from "./types.ts";
 
@@ -84,6 +84,8 @@ export async function prepareStepTree(
       stepTree,
       dataRoot: extra.dataRoot,
       pr: extra.pr,
+      // Read now, not from the caller's copy: the house gate records the approval on the job.
+      ownerApproved: readJob(deps.root, job.id)?.granted_digest !== undefined,
       worktreeRoot: decl.worktreeRoot || undefined,
     },
   };

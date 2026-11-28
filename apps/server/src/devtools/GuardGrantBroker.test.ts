@@ -342,6 +342,29 @@ describe("GuardGrantBroker bundled content-digest approvals & SQLite persistence
           expect(laterEdit.grant_id).toBe(resp1.grant_id);
           expect((yield* check({ ...bundle1, branch: "issue-9999" })).ok).toBe(false);
 
+          // `playbook check` asks with the same pull request's bundle: it gets the approval the
+          // ship queue's window stored, and no second window opens.
+          const fromPlaybook = yield* Effect.promise(() =>
+            sendRpc(sockPath, {
+              v: 1,
+              op: "request",
+              wait: false,
+              guard: "playbook",
+              command: ["playbook", "check"],
+              cwd: tmpDir,
+              refusal: "ratchet: contract optimization removed",
+              bundle: {
+                ...bundle1,
+                gates: [{ gate_id: "playbook-declaration", reason: "playbook.json modified" }],
+                protected_paths: ["playbook.json"],
+                protected_diff_sha256: diffSha2,
+              },
+            }),
+          );
+          expect(fromPlaybook.ok).toBe(true);
+          expect(fromPlaybook.grant_id).toBe(resp1.grant_id);
+          expect(broker.listPending()).toHaveLength(0);
+
           // 4. Whole-commit gate (`no-review`) is ALWAYS forced to once-only (bundleEligible = false).
           const wholeCommitQueued = yield* Effect.promise(() =>
             sendRpc(sockPath, {

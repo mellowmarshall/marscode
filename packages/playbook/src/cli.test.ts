@@ -47,6 +47,31 @@ function branchRepo() {
 }
 
 describe("playbook CLI", () => {
+  it("check never asks the owner: it reads the queue's approval in a CI step, and fails without one", async () => {
+    const { repo, base } = branchRepo();
+    // A loosening: the change drops a contract.
+    const head = evidenceDeclaration() as { contracts: Record<string, unknown> };
+    const { optimization: _dropped, ...kept } = head.contracts;
+    repo.writeJson("playbook.json", { ...head, contracts: kept });
+    repo.commit("drop a contract");
+    writeEvidence(repo, "size");
+    writeEvidence(repo, "fleet");
+    writeEvidence(repo, "tools");
+    // No guard socket is reachable in any of these runs (NO_BROKER_ENV): the command cannot ask.
+    const byHand = await cli(repo.root, ["check", "size"], { SHIP_QUEUE_BASE_SHA: base });
+    expect(byHand.code).toBe(1);
+    expect(byHand.out).toContain("needs the owner's approval");
+    expect(byHand.out).toContain("the ship queue asks the owner once for the pull request");
+    const inQueue = { SHIP_QUEUE_CI: "1", SHIP_QUEUE_BASE_SHA: base };
+    const unapproved = await cli(repo.root, ["check", "size"], inQueue);
+    expect(unapproved.code).toBe(1);
+    const approved = await cli(repo.root, ["check", "size"], {
+      ...inQueue,
+      SHIP_QUEUE_OWNER_APPROVED: "1",
+    });
+    expect(approved.out).toContain("1 loosening(s) under the owner's approval for this PR");
+    expect(approved.out).not.toContain("FAIL ratchet");
+  });
   it("prints its version and usage, supports subcommand --help, and refuses an unknown command", async () => {
     const dir = makeTempDir("pb-cli-");
     expect(await cli(dir, ["version"])).toMatchObject({ code: 0, out: "playbook 8" });

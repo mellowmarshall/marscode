@@ -4,7 +4,8 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeUtil from "node:util";
 
-import { requestGuardGrant } from "@t3tools/guard-protocol/client";
+import { inspectWorktreeBundle } from "@t3tools/guard-protocol/bundle-inspect";
+import { checkGuardGrant, requestGuardGrant } from "@t3tools/guard-protocol/client";
 
 import { cmdActions } from "./actionsCli.ts";
 import { planAmend, proposeAmendText } from "./amend.ts";
@@ -53,6 +54,28 @@ function wantsHelp(args: ReadonlyArray<string>): boolean {
 
 const today = () => new Date().toISOString().slice(0, 10);
 
+/**
+ * Whether the owner approved this pull request's protected changes. `playbook check` never asks:
+ * agents run it to check their work. The ship queue asks the owner once for the PR, before CI,
+ * and tells its CI steps (SHIP_QUEUE_OWNER_APPROVED=1); a run by hand only reads that approval.
+ */
+function ownerApproved(root: string, command: ReadonlyArray<string>, io: CliIo): OverrideAsk {
+  return async () => {
+    if (io.env.SHIP_QUEUE_CI === "1") return io.env.SHIP_QUEUE_OWNER_APPROVED === "1";
+    const bundle = inspectWorktreeBundle({ guard: "playbook", command, cwd: root });
+    if (!bundle) return false;
+    const reply = await checkGuardGrant({
+      guard: "playbook",
+      command,
+      cwd: root,
+      bundle,
+      env: io.env,
+    });
+    return reply.ok;
+  };
+}
+
+/** The owner's window for a command whose purpose is to ask (challenge, amend). */
 function overrideAsk(root: string, command: ReadonlyArray<string>, io: CliIo): OverrideAsk {
   return async (reason) => {
     const reply = await requestGuardGrant({
@@ -135,7 +158,7 @@ async function cmdCheck(root: string, args: ReadonlyArray<string>, io: CliIo): P
     body: prBody !== undefined ? readOptional(NodePath.resolve(io.cwd, prBody)) : undefined,
     bypasses: bypassesFor(root, io),
     today: today(),
-    override: overrideAsk(root, ["playbook", "check", ...positionals], io),
+    override: ownerApproved(root, ["playbook", "check", ...positionals], io),
     env: io.env,
   });
   if (values.json) io.out(JSON.stringify(report, null, 2));
