@@ -28,23 +28,24 @@ const stepTreePath = (root: string, id: string) =>
   NodePath.join(jobDir(root, id), "work", "step-tree");
 
 /**
- * The base's declaration: a branch never changes how it ships. A base with no `.tree-guard.conf`
- * declares nothing; one git cannot read throws, so the job fails instead of skipping its CI.
+ * The declaration at COMMIT, the pull request's own rebased head: a change ships by the steps it
+ * carries, so a change to the steps proves itself in its own CI. A commit with no
+ * `.tree-guard.conf` declares nothing; one git cannot read throws, so the job fails.
  */
-export async function readBaseDeclaration(
+export async function readShipDeclaration(
   deps: ShipQueueDeps,
   job: JobRecord,
-  onto: string,
+  commit: string,
 ): Promise<ShipDeclaration | null> {
-  const spec = `${onto}:.tree-guard.conf`;
+  const spec = `${commit}:.tree-guard.conf`;
   if ((await git(deps.run, job.primary, ["cat-file", "-e", spec])).exitCode !== 0) return null;
   const conf = await gitOut(deps.run, job.primary, ["show", spec]);
   if (conf === null) throw new Error(`cannot read ${spec} in ${job.primary}`);
-  const playbook = (await gitOut(deps.run, job.primary, ["show", `${onto}:playbook.json`])) ?? "";
+  const playbook = (await gitOut(deps.run, job.primary, ["show", `${commit}:playbook.json`])) ?? "";
   return parseShipDeclaration(conf, playbook, ".tree-guard.conf");
 }
 
-/** The base's copy of every declared step script, extracted beside the job; the context its steps get. */
+/** The pull request's own copy of every declared step script, extracted beside the job at its rebased head; the context its steps get. */
 export async function prepareStepTree(
   deps: ShipQueueDeps,
   job: JobRecord,
@@ -59,7 +60,7 @@ export async function prepareStepTree(
   const extracted = await extractBaseStepTree({
     run: deps.run,
     primary: job.primary,
-    baseSha: rebase.onto,
+    baseSha: rebase.head,
     decl,
     destDir: stepTree,
   });
@@ -109,7 +110,7 @@ export async function runDeclaredSteps(
   job: JobRecord,
   rebase: { readonly onto: string; readonly head: string; readonly remoteTip?: string | null },
 ): Promise<StepsOutcome> {
-  const decl = await readBaseDeclaration(deps, job, rebase.onto);
+  const decl = await readShipDeclaration(deps, job, rebase.head);
   if (!decl) return { kind: "pass" };
   const log = (text: string) => appendLog(deps.root, job.id, text);
   const prePush = decl.ci.trim() === "pre-push";
