@@ -50,7 +50,7 @@ while [ $# -gt 0 ]; do
     --source-root) SOURCE_ROOT_ARG="$2"; shift 2 ;;
     --data-root) DATA_ROOT_ARG="$2"; shift 2 ;;
     -h|--help)
-      sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'
+      sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *)
