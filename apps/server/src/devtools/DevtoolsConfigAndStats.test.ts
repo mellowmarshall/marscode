@@ -14,11 +14,11 @@ import {
 import { isValidSshAlias } from "@t3tools/ship-queue/ciHosts";
 
 import {
-  DEFAULT_DEVTOOLS_HOST_CONFIG,
   readDevtoolsHostConfig,
   resolveReviewRolePlan,
   writeDevtoolsHostConfig,
 } from "./DevtoolsConfig.ts";
+import { DEFAULT_DEVTOOLS_HOST_CONFIG } from "./DevtoolsConfigSchema.ts";
 import {
   discoverFleetHosts,
   readFleetConfigSnapshot,

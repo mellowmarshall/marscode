@@ -4,7 +4,8 @@ import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 
 import type * as TextGeneration from "../textGeneration/TextGeneration.ts";
-import { DEFAULT_DEVTOOLS_HOST_CONFIG, resolveReviewRolePlan } from "./DevtoolsConfig.ts";
+import { resolveReviewRolePlan } from "./DevtoolsConfig.ts";
+import { DEFAULT_DEVTOOLS_HOST_CONFIG } from "./DevtoolsConfigSchema.ts";
 import { candidateModelSelection, makeChallengeModel } from "./PlaybookChallengeService.ts";
 
 const REPLY: PlaybookChallengeReply = {

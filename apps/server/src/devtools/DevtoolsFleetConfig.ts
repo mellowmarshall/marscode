@@ -11,12 +11,14 @@ import { isValidSshAlias, readCiHostEntries } from "@t3tools/ship-queue/ciHosts"
 
 import {
   defaultHostConfigPath,
-  normalizeHostConfig,
-  prepareMergedHostConfig,
   readDevtoolsHostConfig,
   writeDevtoolsHostConfig,
-  type DevtoolsHostConfig,
 } from "./DevtoolsConfig.ts";
+import {
+  normalizeHostConfig,
+  prepareMergedHostConfig,
+  type DevtoolsHostConfig,
+} from "./DevtoolsConfigSchema.ts";
 
 const DEFAULT_SSH_TIMEOUT_MS = 10_000;
 // Remote hosts follow the local rule: ~/.local/lib/marscode/host-config.json, copied once from

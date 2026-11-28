@@ -13,6 +13,7 @@ import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as UsageLimitSources from "../usage/UsageLimitSources.ts";
 import * as CernoStats from "./CernoStats.ts";
 import * as DevtoolsConfig from "./DevtoolsConfig.ts";
+import { prepareMergedHostConfig, type DevtoolsHostConfig } from "./DevtoolsConfigSchema.ts";
 import * as DevtoolsFleetConfig from "./DevtoolsFleetConfig.ts";
 import * as DevtoolsFleetConfigCache from "./DevtoolsFleetConfigCache.ts";
 import { jsonResponse, readJsonBody } from "./DevtoolsHttpContext.ts";
@@ -136,12 +137,12 @@ export const handleConfigAndStatsRoute = Effect.fn("DevtoolsConfigRoutes.handle"
       const targetHost =
         typeof parsed.value.targetHost === "string" ? parsed.value.targetHost.trim() : "";
 
-      let resultingConfig: DevtoolsConfig.DevtoolsHostConfig | null = null;
+      let resultingConfig: DevtoolsHostConfig | null = null;
       let fleetResults: ReadonlyArray<DevtoolsFleetConfig.FleetWriteResultEntry> | undefined;
       let overallOk = true;
 
       if (targetHost && targetHost.toLowerCase() !== "local") {
-        const precheck = DevtoolsConfig.prepareMergedHostConfig({}, parsed.value);
+        const precheck = prepareMergedHostConfig({}, parsed.value);
         if (!precheck.ok) {
           return jsonResponse({ error: precheck.error }, 400);
         }
