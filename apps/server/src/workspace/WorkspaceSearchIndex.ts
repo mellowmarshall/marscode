@@ -1106,6 +1106,7 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
       readonly ignoreCase: boolean;
       readonly maxMatchesPerFile: number;
       readonly onlyMatching: boolean;
+      readonly wholeWord: boolean;
     },
     pathspecs: ReadonlyArray<string>,
   ) {
@@ -1131,6 +1132,7 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
           String(options.maxMatchesPerFile),
           ...(options.onlyMatching ? ["-o", "--column"] : []),
           ...(options.ignoreCase ? ["-i"] : []),
+          ...(options.wholeWord ? ["-w"] : []),
           options.regexMode ? "-P" : "-F",
           "-e",
           pattern,
@@ -1177,6 +1179,9 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
       ignoreCase: !input.caseSensitive,
       maxMatchesPerFile: CONTENT_SEARCH_MAX_MATCHES_PER_FILE,
       onlyMatching: false,
+      // As with fff, git drops substring hits itself, so they do not use up `-m` on a file. Git's
+      // word bytes are ASCII, so a hit the JS word check accepts always passes `-w`.
+      wholeWord: input.wholeWord && !input.useRegex && ASCII_WORD.test(input.query),
     };
     let regexMode = input.useRegex;
     let regexFallbackError: string | undefined;
