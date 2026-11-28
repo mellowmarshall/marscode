@@ -33,7 +33,7 @@ import { claimLock, releaseLock, versionWorkerLockPath, workerLockPath } from ".
 import { submitJob } from "./submit.ts";
 import type { ShipQueueDeps } from "./types.ts";
 import { fileChangeWaiter, watchJob } from "./watcher.ts";
-import { cancelJob, hasOpenJobsForWorker, runDueWork } from "./worker.ts";
+import { cancelJob, dispatchRepoDrains, hasOpenJobsForWorker, runDueWork } from "./worker.ts";
 import { hasLiveWorkerForJob, launchDetachedWorker } from "./workerLauncher.ts";
 import { readCurrentWorkerVersion, resolveCurrentWorkerVersion } from "./workerVersion.ts";
 
@@ -68,6 +68,7 @@ export interface CliOptions {
       }) => Promise<boolean>)
     | undefined;
   readonly quietMs?: number | undefined;
+  readonly workTickMs?: number | undefined;
 }
 
 export function resolveQueueRoot(env: Readonly<Record<string, string | undefined>>): string {
@@ -208,7 +209,12 @@ function watchJobWithWorker(
 }
 
 /** One worker per pinned version (zero global drain lock across versions), recorded with its start time. */
-async function runWork(deps: ShipQueueDeps, io: CliIo, once: boolean): Promise<number> {
+async function runWork(
+  deps: ShipQueueDeps,
+  io: CliIo,
+  once: boolean,
+  tickMs: number = WORK_TICK_MS,
+): Promise<number> {
   const selfVersion = deps.workerVersion?.version;
   const primaryLock = selfVersion
     ? versionWorkerLockPath(deps.root, selfVersion)
@@ -222,13 +228,27 @@ async function runWork(deps: ShipQueueDeps, io: CliIo, once: boolean): Promise<n
     // Best-effort legacy lock pointer; never blocks a newer version worker when an older one is draining.
     claimLock(legacyLock, deps.self, deps.isProcessAlive);
   }
+  const activeRepos = new Map<string, Promise<void>>();
+  let fatalErr: unknown = null;
   try {
-    for (;;) {
+    if (once) {
       const res = await runDueWork(deps);
       for (const id of res.ended) io.stdout(`ended job=${id}\n`);
+      return 0;
+    }
+    for (;;) {
+      dispatchRepoDrains(deps, activeRepos, {
+        onEnded: (id) => io.stdout(`ended job=${id}\n`),
+        onError: (err) => {
+          fatalErr ??= err;
+        },
+      });
+      if (fatalErr !== null) throw fatalErr;
       const currentVersion = readCurrentWorkerVersion(deps.root)?.version;
-      if (once || !hasOpenJobsForWorker(deps.root, selfVersion, currentVersion)) return 0;
-      await new Promise((resolve) => setTimeout(resolve, WORK_TICK_MS));
+      if (activeRepos.size === 0 && !hasOpenJobsForWorker(deps.root, selfVersion, currentVersion)) {
+        return 0;
+      }
+      await new Promise((resolve) => setTimeout(resolve, tickMs));
     }
   } catch (err) {
     // A detached worker has no terminal; its own failures land beside the queue.
@@ -238,6 +258,7 @@ async function runWork(deps: ShipQueueDeps, io: CliIo, once: boolean): Promise<n
     );
     return 1;
   } finally {
+    if (activeRepos.size > 0) await Promise.allSettled(activeRepos.values());
     releaseLock(primaryLock, deps.self);
     if (selfVersion) releaseLock(legacyLock, deps.self);
   }
@@ -372,7 +393,7 @@ export async function runShipQueueCli(
     return watchJobWithWorker(deps, io, id, options, startWorker, deps.clock.now());
   }
   if (sub === "status") return runStatus(deps, io, rest);
-  if (sub === "work") return runWork(deps, io, rest.includes("--once"));
+  if (sub === "work") return runWork(deps, io, rest.includes("--once"), options.workTickMs);
   if (sub === "hosts") return runHostsSubcommand(root, rest, io);
   if (sub === "deps") return runDepsSubcommand(root, rest, io);
   if (sub === "pins") return runPinsSubcommand(rest, io);

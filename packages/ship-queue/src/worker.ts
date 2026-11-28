@@ -347,6 +347,7 @@ async function drainRepo(
   repo: string,
   ended: string[],
   blocked: string[],
+  onEnded?: (jobId: string) => void,
 ): Promise<void> {
   const selfVersion = deps.workerVersion?.version;
   const skipped = new Set<string>();
@@ -378,7 +379,50 @@ async function drainRepo(
       return;
     }
     ended.push(head.id);
+    onEnded?.(head.id);
   }
+}
+
+/**
+ * Starts non-blocking per-repo drains for any open repository not already in `activeRepos`.
+ * Newly submitted repositories begin draining on the next tick instead of waiting for other
+ * repositories' backlogs to empty.
+ */
+export function dispatchRepoDrains(
+  deps: ShipQueueDeps,
+  activeRepos: Map<string, Promise<void>>,
+  hooks: {
+    readonly onEnded?: (jobId: string) => void;
+    readonly onError?: (err: unknown) => void;
+  } = {},
+): number {
+  let started = 0;
+  const selfVersion = deps.workerVersion?.version;
+  const currentVersion = readCurrentWorkerVersion(deps.root)?.version;
+  for (const [repo, jobs] of openJobsByRepo(deps.root)) {
+    if (activeRepos.has(repo)) continue;
+    const head = nextRepoJob(deps, jobs);
+    if (!head || !jobMatchesWorkerVersion(head, selfVersion, currentVersion)) continue;
+    if (!tryAcquireRepoLock(deps.root, repo, deps.self, deps.isProcessAlive)) continue;
+    started += 1;
+    const ended: string[] = [];
+    const blocked: string[] = [];
+    const task = drainRepo(deps, repo, ended, blocked, hooks.onEnded)
+      .catch((err) => {
+        hooks.onError?.(err);
+      })
+      .finally(() => {
+        try {
+          releaseRepoLock(deps.root, repo, deps.self);
+        } catch (err) {
+          hooks.onError?.(err);
+        } finally {
+          activeRepos.delete(repo);
+        }
+      });
+    activeRepos.set(repo, task);
+  }
+  return started;
 }
 
 /**
