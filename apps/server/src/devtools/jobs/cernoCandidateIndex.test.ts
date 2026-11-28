@@ -36,7 +36,7 @@ function counted(c: CernoJobMatchCandidate, reads: { n: number }): CernoJobMatch
 }
 
 describe("indexCernoCandidates", () => {
-  it("finds the same first live candidate as a full scan of the predicate", () => {
+  it("matches the same live candidates in order as a full scan of the predicate", () => {
     const candidates = [
       candidate(0),
       candidate(1, { state: "done" }),
@@ -62,16 +62,19 @@ describe("indexCernoCandidates", () => {
     ];
     const index = indexCernoCandidates(candidates, identityRealpath);
     for (const bg of bgs) {
-      const scanned = candidates.find(
+      const scanned = candidates.filter(
         (c) => c.state === "running" && c.pidStats?.alive && cernoMatchesBackgroundJob(c, bg),
       );
-      expect(index.find(bg)?.id, JSON.stringify(bg)).toBe(scanned?.id);
+      expect(
+        index.matches(bg).map((c) => c.id),
+        JSON.stringify(bg),
+      ).toEqual(scanned.map((c) => c.id));
     }
-    expect(index.find(bgs[0]!)?.id).toBe("cerno:1000:5000");
-    expect(index.find(bgs[3]!)?.id).toBe("cerno:1004:5004");
-    expect(index.find(bgs[4]!)?.id).toBe("cerno:1003:5003");
-    expect(index.find(bgs[5]!)?.id).toBe("cerno:1005:5005");
-    expect(index.find(bgs[7]!)?.id).toBe("cerno:1006:5006");
+    expect(index.matches(bgs[0]!).map((c) => c.id)).toEqual(["cerno:1000:5000"]);
+    expect(index.matches(bgs[3]!).map((c) => c.id)).toEqual(["cerno:1004:5004"]);
+    expect(index.matches(bgs[4]!).map((c) => c.id)).toEqual(["cerno:1003:5003"]);
+    expect(index.matches(bgs[5]!).map((c) => c.id)).toEqual(["cerno:1005:5005"]);
+    expect(index.matches(bgs[7]!).map((c) => c.id)).toEqual(["cerno:1006:5006"]);
   });
 
   it("evaluates only indexed hits per background job, not every candidate", () => {
@@ -94,7 +97,7 @@ describe("indexCernoCandidates", () => {
     const bgCount = 50;
     for (let i = 0; i < bgCount; i += 1) {
       const bg = { threadId: "thread-shared", command: `vp test run --project ${projectName(i)}` };
-      expect(index.find(bg)?.id).toBe(`cerno:${1000 + i}:${5000 + i}`);
+      expect(index.matches(bg).map((c) => c.id)).toEqual([`cerno:${1000 + i}:${5000 + i}`]);
     }
     // One command read per matched candidate; a scan would read up to bgCount * total.
     expect(reads.n).toBe(total + bgCount);
@@ -125,15 +128,10 @@ describe("indexCernoCandidates", () => {
         command: j % 4 === 0 ? `cerno watch --log out.log -- ${pick(j, 3)}` : pick(j, 1 + (j % 14)),
         logPath: j % 5 === 0 ? logs[j % 4] : undefined,
       };
-      const scanned = candidates.find(
-        (c) => c.state === "running" && c.pidStats?.alive && cernoMatchesBackgroundJob(c, bg),
-      );
-      if (scanned) matched += 1;
-      expect(index.find(bg)?.id, JSON.stringify(bg)).toBe(scanned?.id);
-      // Pairing reads every match from the index, so it must equal a full scan too.
       const allScanned = candidates.filter(
         (c) => c.state === "running" && c.pidStats?.alive && cernoMatchesBackgroundJob(c, bg),
       );
+      if (allScanned.length > 0) matched += 1;
       expect(
         index.matches(bg).map((c) => c.id),
         JSON.stringify(bg),
@@ -151,7 +149,9 @@ describe("indexCernoCandidates", () => {
     const candidates = Array.from({ length: 20 }, (_, i) => candidate(i));
     const index = indexCernoCandidates(candidates, realpath);
     const bg = { threadId: "thread-3", logPath: "/work/repo-3/run-3.log" };
-    for (let i = 0; i < 10; i += 1) expect(index.find(bg)?.id).toBe("cerno:1003:5003");
+    for (let i = 0; i < 10; i += 1) {
+      expect(index.matches(bg).map((c) => c.id)).toEqual(["cerno:1003:5003"]);
+    }
     expect(resolved.length).toBe(new Set(resolved).size);
   });
 });

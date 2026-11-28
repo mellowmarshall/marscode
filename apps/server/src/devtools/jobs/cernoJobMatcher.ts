@@ -147,8 +147,6 @@ function insideOrEqualKeys(realPath: string): ReadonlyArray<string> {
 type Collect = (list: ReadonlyArray<number> | undefined) => void;
 
 export interface CernoCandidateIndex {
-  /** The first live candidate, in list order, that `cernoMatchesBackgroundJob` accepts. */
-  find(bg: BgMatchSide): CernoJobMatchCandidate | undefined;
   /** Every live candidate, in list order, that `cernoMatchesBackgroundJob` accepts. */
   matches(bg: BgMatchSide): ReadonlyArray<CernoJobMatchCandidate>;
 }
@@ -225,10 +223,6 @@ export function indexCernoCandidates(
   };
 
   return {
-    find(bg) {
-      const i = hitsFor(bg).find((h) => matchesWith(live[h]!, bg, realpath));
-      return i === undefined ? undefined : live[i];
-    },
     matches(bg) {
       return hitsFor(bg)
         .filter((h) => matchesWith(live[h]!, bg, realpath))
