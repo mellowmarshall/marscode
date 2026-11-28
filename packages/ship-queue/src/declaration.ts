@@ -325,26 +325,24 @@ export function parseShipDeclaration(
           if (!parsedCi.ok) {
             retired.push(parsedCi.warning);
           } else {
-            const hadConfCi =
-              ciTools.length > 0 ||
-              ciSettings.length > 0 ||
-              ciServices.length > 0 ||
-              ciSecrets.length > 0 ||
-              ciPaths.length > 0 ||
-              ciDoppler.length > 0 ||
-              ciEvidence.length > 0 ||
-              ciArch.length > 0;
-            if (hadConfCi) retired.push("ship_ci_in_conf");
-            ciTools = [];
-            ciSettings = [];
-            ciServices = [];
-            ciSecrets = [];
-            ciPaths = [];
-            ciDoppler = [];
-            ciEvidence = [];
-            ciArch = [];
-            ciSource = PLAYBOOK_FILE;
-            for (const [k, v] of parsedCi.entries) applyKey(k, v);
+            // `.tree-guard.conf` always takes precedence; legacy `playbook.json` routing keys
+            // apply per field only as a fallback for repos not yet migrated to Playbook 8.
+            const confDeclared = new Set<string>();
+            if (ciTools.length > 0) confDeclared.add("ship_ci_tool");
+            if (ciSettings.length > 0) confDeclared.add("ship_ci_setting");
+            if (ciServices.length > 0) confDeclared.add("ship_ci_service");
+            if (ciSecrets.length > 0) confDeclared.add("ship_ci_secret");
+            if (ciPaths.length > 0) confDeclared.add("ship_ci_path");
+            if (ciDoppler.length > 0) confDeclared.add("ship_ci_doppler");
+            if (ciEvidence.length > 0) confDeclared.add("ship_ci_evidence");
+            if (ciArch.length > 0) confDeclared.add("ship_ci_arch");
+            let usedPlaybookFallback = false;
+            for (const [k, v] of parsedCi.entries) {
+              if (confDeclared.has(k)) continue;
+              applyKey(k, v);
+              usedPlaybookFallback = true;
+            }
+            if (usedPlaybookFallback) ciSource = PLAYBOOK_FILE;
           }
         }
       }
@@ -475,9 +473,6 @@ function formatDeclWarnings(
     }
     if (k.startsWith("ship_pass_record=") && k.endsWith(":live")) {
       return `WARNING: ${k.slice(0, -":live".length)} is ignored: CI receives vendor tokens and never records`;
-    }
-    if (k === "ship_ci_in_conf") {
-      return `WARNING: ship_ci_* keys in ${declName} are ignored because ${PLAYBOOK_FILE} declares a ci block`;
     }
     if (k.startsWith("playbook.json=")) {
       return `WARNING: ${PLAYBOOK_FILE} cannot be used: ${k.slice("playbook.json=".length)}`;
