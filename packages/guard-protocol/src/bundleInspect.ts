@@ -327,7 +327,6 @@ export function inspectWorktreeBundle(input: {
   readonly prOrIssue?: string | undefined;
   readonly summary?: string | undefined;
   readonly excludePaths?: ReadonlyArray<string> | undefined;
-  readonly gateReasonOverrides?: Readonly<Record<string, string>> | undefined;
 }): WireGuardBundle | undefined {
   const guardNorm = input.guard.trim().toLowerCase();
   if (ALWAYS_ONCE_GUARDS.has(guardNorm) || !BUNDLABLE_GUARDS.has(guardNorm)) {
@@ -431,9 +430,7 @@ export function inspectWorktreeBundle(input: {
   for (const relPath of sortedPaths) {
     const rule = classifyProtectedPath(relPath);
     if (rule && !gateMap.has(rule.gateId)) {
-      const override = input.gateReasonOverrides?.[rule.gateId];
-      const reason = override ? sanitizeText(override, 180) || rule.reason : rule.reason;
-      gateMap.set(rule.gateId, reason);
+      gateMap.set(rule.gateId, rule.reason);
     }
   }
   for (const wcGate of detectWholeCommitFlags(input.command)) {

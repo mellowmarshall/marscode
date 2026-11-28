@@ -338,7 +338,7 @@ describe("inspectWorktreeBundle", () => {
     expect(pbWithExcluded?.gates.map((g) => g.gate_id)).toContain("ci-workflow");
   });
 
-  it("honors excludePaths and gateReasonOverrides when inspecting protected diffs", () => {
+  it("honors excludePaths and --no-renames when inspecting protected diffs", () => {
     const repoDir = makeTempDir("gp-exclude-");
     git(repoDir, ["init", "-b", "main"]);
     git(repoDir, ["config", "user.email", "test@example.com"]);
@@ -362,18 +362,6 @@ describe("inspectWorktreeBundle", () => {
       excludePaths: ["playbook.json"],
     });
     expect(none).toBeUndefined();
-
-    // gateReasonOverrides replaces the default gate reason cleanly.
-    const overridden = inspectWorktreeBundle({
-      guard: "ship-queue",
-      command: ["ship-queue", "submit", repoDir, "feat/204-ratchet"],
-      cwd: repoDir,
-      baseRef: "main",
-      gateReasonOverrides: { "playbook-declaration": "contract tools removed" },
-    });
-    expect(overridden?.gates).toEqual([
-      { gate_id: "playbook-declaration", reason: "contract tools removed" },
-    ]);
 
     // With another protected path present, excluding playbook.json keeps only the remaining path.
     NodeFS.mkdirSync(NodePath.join(repoDir, ".github", "workflows"), { recursive: true });

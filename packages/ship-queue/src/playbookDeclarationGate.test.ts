@@ -340,5 +340,25 @@ describe("ship-queue ratchet-aware playbook-declaration gate", () => {
     });
     expect(drifted?.protected_paths).toEqual(["playbook.json"]);
     expect(calls).toBe(1);
+
+    // Switching HEAD away while evaluation returns requiresApproval=true must never drop initial.
+    const mutatingGuard = makeGuardProtocolGuard({
+      evaluatePlaybookDeclaration: async () => {
+        git(repoDir, ["checkout", "-q", "main"]);
+        return { requiresApproval: true, reasons: ["contract tools removed"] };
+      },
+    });
+    const retained = await mutatingGuard.inspect({
+      worktree: repoDir,
+      branch,
+      baseRef: baseSha,
+      headSha,
+      repo: "acme-fixture/sample-repo",
+    });
+    expect(retained?.protected_paths).toEqual(["playbook.json"]);
+    expect(retained?.commit_sha).toBe(headSha);
+    expect(retained?.gates).toEqual([
+      { gate_id: "playbook-declaration", reason: "playbook.json ratchet: contract tools removed" },
+    ]);
   });
 });

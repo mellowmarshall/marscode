@@ -12,6 +12,7 @@ import {
   useGuardGrant,
 } from "@t3tools/guard-protocol/client";
 import { computeBundleKey } from "@t3tools/guard-protocol/digests";
+import { sanitizeText } from "@t3tools/guard-protocol/protocol";
 import {
   evaluatePlaybookDeclarationApproval,
   type PlaybookDeclarationApprovalDecision,
@@ -101,6 +102,7 @@ export function makeGuardProtocolGuard(options?: {
         cache.set(cacheKey, { at: now, decision });
       }
       if (!decision.requiresApproval) {
+        if (initial.protected_paths.length === 1) return undefined;
         const excluded = inspectWorktreeBundle({
           guard: "ship-queue",
           command,
@@ -110,20 +112,19 @@ export function makeGuardProtocolGuard(options?: {
           baseRef,
           excludePaths: ["playbook.json"],
         });
-        if (excluded && excluded.commit_sha !== tipSha) return initial;
+        if (!excluded || excluded.commit_sha !== tipSha) return initial;
         return excluded;
       }
       const firstReason = decision.reasons[0];
       if (!firstReason) return initial;
-      return inspectWorktreeBundle({
-        guard: "ship-queue",
-        command,
-        cwd: worktree,
-        worktree,
-        branch,
-        baseRef,
-        gateReasonOverrides: { "playbook-declaration": `playbook.json ratchet: ${firstReason}` },
-      });
+      const reason = sanitizeText(`playbook.json ratchet: ${firstReason}`, 180);
+      if (!reason) return initial;
+      return {
+        ...initial,
+        gates: initial.gates.map((g) =>
+          g.gate_id === "playbook-declaration" ? { ...g, reason } : g,
+        ),
+      };
     },
     check: async ({ worktree, branch, bundle, jobId, consume }) => {
       const reply = await (consume ? useGuardGrant : checkGuardGrant)({
