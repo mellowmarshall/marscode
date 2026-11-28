@@ -15,7 +15,7 @@ import {
 
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
-import type { DevdeckServerItem } from "./devtoolsClient";
+import type { DevdeckServerItem } from "./devdeckTypes";
 import type { MergedFleetHost } from "./devdeckTypes";
 import { FleetPanel } from "./FleetPanel";
 

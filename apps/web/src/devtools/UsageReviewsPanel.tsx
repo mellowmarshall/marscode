@@ -15,12 +15,12 @@ import {
   SelectTrigger,
   SelectValue,
 } from "../components/ui/select";
-import {
-  fetchDevtoolsJson,
-  type CernoStatsPayload,
-  type ReviewStatsPayload,
-  type ReviewStatsSide,
-} from "./devtoolsClient";
+import { fetchDevtoolsJson } from "./devtoolsClient";
+import type {
+  CernoStatsPayload,
+  ReviewStatsPayload,
+  ReviewStatsSide,
+} from "./devtoolsReviewStatsTypes";
 import { DevtoolsErrorBoundary } from "./DevtoolsErrorBoundary";
 import { DevtoolsStateBanner } from "./DevtoolsStateBanner";
 import { readCachedCapabilities } from "./devtoolsStreams";

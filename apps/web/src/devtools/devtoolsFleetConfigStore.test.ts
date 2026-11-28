@@ -5,7 +5,7 @@ import type {
   DevtoolsConfigPayload,
   DevtoolsHostConfig,
   FleetConfigSnapshot,
-} from "./devtoolsClient";
+} from "./devtoolsConfigTypes";
 
 interface FetchCall {
   readonly envId: string;

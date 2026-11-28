@@ -5,7 +5,7 @@ import type { DevtoolsJobLoad } from "@t3tools/contracts";
 import { msg } from "gt-react";
 
 import { m } from "~/i18n/messages";
-import type { ShipQueueJob, ShipQueueStatusPayload } from "../devtoolsClient";
+import type { ShipQueueJob, ShipQueueStatusPayload } from "../devtoolsShipQueueTypes";
 
 export type TrackedJobState =
   | "queued"

@@ -1,7 +1,8 @@
 /**
  * Resolves live ship-queue status ("shipping" vs "deploying") for a single T3 thread.
  */
-import type { DevdeckSessionItem, ShipQueueJob } from "./devtoolsClient";
+import type { DevdeckSessionItem } from "./devdeckTypes";
+import type { ShipQueueJob } from "./devtoolsShipQueueTypes";
 import { isJobLive, type JobSummary } from "./jobs/jobTypes";
 import { parseShipJobStartMs, resolveShipJobEndMs } from "./shipJobTiming";
 import { isShipQueueJobLive } from "./ShipQueueSteps";

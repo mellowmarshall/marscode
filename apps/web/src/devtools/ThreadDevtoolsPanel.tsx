@@ -22,7 +22,8 @@ import { readIssueListPreferences } from "../components/issue/issueListPreferenc
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import { useQuietThreadShell } from "../state/entities";
-import { runTrackedDevdeckAction, type ShipQueueJob } from "./devtoolsClient";
+import { runTrackedDevdeckAction } from "./devtoolsClient";
+import type { ShipQueueJob } from "./devtoolsShipQueueTypes";
 import { DevtoolsErrorBoundary } from "./DevtoolsErrorBoundary";
 import { useCompletedShipLingerMinutes } from "./devtoolsPreferences";
 import { openFleetConsole } from "./devtoolsStore";

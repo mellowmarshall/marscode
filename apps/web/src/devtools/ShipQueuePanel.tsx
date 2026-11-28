@@ -16,7 +16,7 @@ import {
   SelectValue,
 } from "../components/ui/select";
 import { useQuietThreadShells } from "../state/entities";
-import type { ShipQueueJob } from "./devtoolsClient";
+import type { ShipQueueJob } from "./devtoolsShipQueueTypes";
 import { refreshSharedShipQueueDeps, useSharedShipQueueDeps } from "./devtoolsDepsStore";
 import { DevtoolsErrorBoundary } from "./DevtoolsErrorBoundary";
 import { DevtoolsStateBanner } from "./DevtoolsStateBanner";

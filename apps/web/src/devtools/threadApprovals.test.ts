@@ -1,7 +1,8 @@
 import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
-import type { PendingGuardRequest, ShipQueueDepRepoSummary, ShipQueueJob } from "./devtoolsClient";
+import type { PendingGuardRequest } from "@t3tools/guard-protocol/protocol";
+import type { ShipQueueDepRepoSummary, ShipQueueJob } from "./devtoolsShipQueueTypes";
 import * as devtoolsClient from "./devtoolsClient";
 import {
   _resetDepsStoreForTests,

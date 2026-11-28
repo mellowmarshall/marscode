@@ -2,7 +2,7 @@
  * Facts about one ship-queue job that the Ship Queue table shows beside its pipeline steps:
  * repo name, CI host, list order, step timings, the playbook challenge, and the post-merge sync.
  */
-import type { ShipQueueJob, ShipQueueStepTiming } from "./devtoolsClient";
+import type { ShipQueueJob, ShipQueueStepTiming } from "./devtoolsShipQueueTypes";
 
 const CI_STEP_NAME = "ship_ci";
 const LOCAL_HOST = "local";

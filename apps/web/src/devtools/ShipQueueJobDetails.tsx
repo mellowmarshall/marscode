@@ -7,7 +7,7 @@ import { T, useGT } from "gt-react";
 import { useState, type ReactNode } from "react";
 
 import { Button } from "../components/ui/button";
-import type { ShipQueueJob } from "./devtoolsClient";
+import type { ShipQueueJob } from "./devtoolsShipQueueTypes";
 import { useJobDetail } from "./jobs/jobsStore";
 import { isShipQueueJobLive } from "./ShipQueueSteps";
 import {

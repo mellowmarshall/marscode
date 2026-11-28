@@ -36,16 +36,16 @@ import { toastManager } from "../components/ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
 import { usePrimaryEnvironmentId } from "../state/environments";
 import { serverEnvironment } from "../state/server";
-import {
-  fetchDevtoolsJson,
-  type DevtoolsConfigPayload,
-  type DevtoolsHostConfig,
-  type FleetConfigSnapshot,
-  type ResolvedRolePlan,
-  type ReviewEffort,
-  type ReviewModelSpec,
-  type ReviewRoleConfig,
-} from "./devtoolsClient";
+import { fetchDevtoolsJson } from "./devtoolsClient";
+import type {
+  DevtoolsConfigPayload,
+  DevtoolsHostConfig,
+  FleetConfigSnapshot,
+  ResolvedRolePlan,
+  ReviewEffort,
+  ReviewModelSpec,
+  ReviewRoleConfig,
+} from "./devtoolsConfigTypes";
 import { DevtoolsErrorBoundary } from "./DevtoolsErrorBoundary";
 import {
   checkFleetConfigDrift,

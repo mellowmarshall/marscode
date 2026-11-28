@@ -7,14 +7,9 @@ import { T, useGT } from "gt-react";
 import { Sheet, SheetHeader, SheetPopup, SheetTitle } from "../components/ui/sheet";
 import { DeckHeaderStrip } from "./DeckHeaderStrip";
 import type { MergedFleetHost } from "./devdeckTypes";
-import {
-  fetchDevtoolsJson,
-  runTrackedDevdeckAction,
-  type DevdeckServerItem,
-  type DevdeckSessionItem,
-  type StorageReviewLaunchPayload,
-  type StorageScanPayload,
-} from "./devtoolsClient";
+import { fetchDevtoolsJson, runTrackedDevdeckAction } from "./devtoolsClient";
+import type { DevdeckServerItem, DevdeckSessionItem } from "./devdeckTypes";
+import type { StorageReviewLaunchPayload, StorageScanPayload } from "./devtoolsReaperTypes";
 import { DevtoolsErrorBoundary } from "./DevtoolsErrorBoundary";
 import type { DevtoolsResourceStatus } from "./devtoolsState";
 import {

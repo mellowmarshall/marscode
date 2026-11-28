@@ -14,12 +14,9 @@ import {
 import { msg } from "gt-react";
 
 import { m } from "~/i18n/messages";
-import {
-  fetchDevtoolsJson,
-  type PendingGuardRequest,
-  type ShipQueueDepRepoSummary,
-  type ShipQueueJob,
-} from "./devtoolsClient";
+import { fetchDevtoolsJson } from "./devtoolsClient";
+import type { PendingGuardRequest } from "@t3tools/guard-protocol/protocol";
+import type { ShipQueueDepRepoSummary, ShipQueueJob } from "./devtoolsShipQueueTypes";
 import {
   depScanKey,
   markRepoDepsDeciding,

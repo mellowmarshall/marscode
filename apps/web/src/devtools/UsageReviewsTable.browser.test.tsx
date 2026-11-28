@@ -3,7 +3,7 @@ import { page } from "vite-plus/test/browser";
 
 import "~/index.css";
 import { render } from "../../test/render";
-import type { ReviewStatsGroupRow, ReviewStatsPayload } from "./devtoolsClient";
+import type { ReviewStatsGroupRow, ReviewStatsPayload } from "./devtoolsReviewStatsTypes";
 import { UsageReviewsTable } from "./UsageReviewsTable";
 
 function row(model: string, effort: string, reviews: number): ReviewStatsGroupRow {

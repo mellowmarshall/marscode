@@ -15,7 +15,7 @@ import {
 import { PullRequestGlyph } from "../components/pullRequest/pullRequestIcons";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
-import type { ShipQueueJob } from "./devtoolsClient";
+import type { ShipQueueJob } from "./devtoolsShipQueueTypes";
 import { openFleetConsole } from "./devtoolsStore";
 import { shipJobCiHost, shipJobRepoName, shipJobSync } from "./shipQueueJobFacts";
 import { ShipQueueJobDetails } from "./ShipQueueJobDetails";

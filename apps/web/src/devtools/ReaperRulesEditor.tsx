@@ -6,7 +6,7 @@ import { PlusIcon, SaveIcon, ShieldIcon, Trash2Icon } from "lucide-react";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import { Switch } from "../components/ui/switch";
-import type { ReaperPolicyRule } from "./devtoolsClient";
+import type { ReaperPolicyRule } from "./devtoolsReaperTypes";
 
 export interface RuleDraftItem {
   readonly draftKey: string;
