@@ -114,3 +114,27 @@ export function installDesignScan(
   opts.log(`marscode-sync: installed ${dest}`);
   return "installed";
 }
+
+/** Syncs the design scan bundle on every `marscode-sync` run, warning on any failure. */
+export function syncInstalledDesignScan(input: {
+  readonly places: DesignScanPlaces;
+  readonly prefix: string;
+  readonly build: () => void;
+  readonly log: (msg: string) => void;
+  readonly warn: (msg: string) => void;
+}): void {
+  try {
+    const src = designScanSource(input.places, input.build);
+    if (src === null) {
+      input.warn(`marscode-sync: warning: skipped ${DESIGN_SCAN}: no built bundle to install`);
+      return;
+    }
+    installDesignScan(src, {
+      dir: NodePath.join(input.prefix, "lib", "playbook"),
+      log: input.log,
+      warn: input.warn,
+    });
+  } catch (err) {
+    input.warn(`marscode-sync: warning: skipped ${DESIGN_SCAN}: ${String(err)}`);
+  }
+}

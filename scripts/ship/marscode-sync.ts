@@ -2,13 +2,18 @@
 // @effect-diagnostics nodeBuiltinImport:off - Standalone post-merge runner executes from extracted base tree without Effect/node_modules.
 // Unified MarsCode post-merge & manual local deploy runner:
 // reuses one locked warm worktree and diff-gates all 7 local binaries + MarsCode-main.AppImage.
-import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 
 import { parseCliArgs, type SyncCliOptions } from "./marscode-sync-cli.ts";
+import {
+  checkDesktopHost,
+  detectHostGlibcVersion,
+  listChangedFilesBetween,
+  resolveHeadSha,
+} from "./marscode-sync-host-git.ts";
 import {
   acquireSyncLock,
   installNodeClis,
@@ -17,22 +22,24 @@ import {
   findCommandOnPath,
   readSyncState,
   runChecked,
-  runCmd,
   saveSyncState,
   stageShipQueueVersion,
   validateAndSwapAppImage,
 } from "./marscode-sync-install.ts";
-import { DESIGN_SCAN, designScanSource, installDesignScan } from "./marscode-sync-design-scan.ts";
+import { syncInstalledDesignScan } from "./marscode-sync-design-scan.ts";
+import {
+  formatCiHostsDryRunLines,
+  loadRemoteCiHostsForSync,
+  runCiHostsSync,
+} from "./marscode-sync-ci-hosts.ts";
 import { parityFingerprint } from "./marscode-sync-parity.ts";
 import {
   APP_IMAGE_TARGET_ID,
   SYNC_BINARY_TARGETS,
   buildDesktopArtifactEnv,
-  parseGlibcVersionFromLdd,
   planSync,
   prependPathDirs,
   recordParitySkips,
-  type DesktopHostStatus,
 } from "./marscode-sync-plan.ts";
 import {
   formatFleetDryRunLines,
@@ -49,112 +56,6 @@ function log(message: string): void {
 
 function logErr(message: string): void {
   process.stderr.write(`${message}\n`);
-}
-
-function detectHostGlibcVersion(): string | null {
-  // oxlint-disable-next-line t3code/no-global-process-runtime -- Standalone post-merge script runs from extracted base tree with no Effect runtime.
-  if (NodeOS.platform() !== "linux") return null;
-  try {
-    const res = NodeChildProcess.spawnSync("ldd", ["--version"], { encoding: "utf8" });
-    return parseGlibcVersionFromLdd(`${res.stdout ?? ""}\n${res.stderr ?? ""}`);
-  } catch {
-    return null;
-  }
-}
-
-function checkDesktopHost(appDir: string, envPath: string): DesktopHostStatus {
-  // oxlint-disable-next-line t3code/no-global-process-runtime -- Standalone post-merge script runs from extracted base tree with no Effect runtime.
-  const platform = NodeOS.platform();
-  // oxlint-disable-next-line t3code/no-global-process-runtime -- Standalone post-merge script runs from extracted base tree with no Effect runtime.
-  const arch = NodeOS.arch();
-  if (platform !== "linux" || arch !== "x64") {
-    return { eligible: false, reason: `unsupported platform ${platform}/${arch}` };
-  }
-  if (!NodeFS.existsSync(appDir)) {
-    return { eligible: false, reason: `app dir missing (${appDir})` };
-  }
-  try {
-    NodeFS.accessSync(appDir, NodeFS.constants.W_OK);
-  } catch {
-    return { eligible: false, reason: `app dir not writable (${appDir})` };
-  }
-  if (!findCommandOnPath("cargo", envPath)) {
-    return { eligible: false, reason: "cargo not found on PATH" };
-  }
-  return { eligible: true };
-}
-
-function parseRemoteBranch(baseRef: string): { readonly remote: string; readonly branch: string } {
-  if (baseRef.startsWith("refs/remotes/")) {
-    const rest = baseRef.slice("refs/remotes/".length);
-    const slash = rest.indexOf("/");
-    if (slash > 0) return { remote: rest.slice(0, slash), branch: rest.slice(slash + 1) };
-  }
-  if (baseRef.startsWith("refs/heads/")) {
-    return { remote: "origin", branch: baseRef.slice("refs/heads/".length) };
-  }
-  const slash = baseRef.indexOf("/");
-  if (slash > 0) return { remote: baseRef.slice(0, slash), branch: baseRef.slice(slash + 1) };
-  return { remote: "origin", branch: baseRef || "main" };
-}
-
-function resolveHeadSha(options: SyncCliOptions): string {
-  if (options.explicitTargetSha && options.targetSha) {
-    return runChecked("git", ["-C", options.primary, "rev-parse", options.targetSha], {
-      cwd: options.primary,
-    }).trim();
-  }
-  let targetRef = options.targetSha ?? "HEAD";
-  if (!options.dryRun) {
-    const { remote, branch } = parseRemoteBranch(options.baseRef);
-    const fetched = runCmd("git", ["-C", options.primary, "fetch", "--quiet", remote, branch], {
-      cwd: options.primary,
-    });
-    if (fetched.status === 0) {
-      const rev = runCmd(
-        "git",
-        ["-C", options.primary, "rev-parse", "--verify", `${remote}/${branch}^{commit}`],
-        { cwd: options.primary },
-      );
-      const fetchedSha = rev.status === 0 ? rev.stdout.trim() : "";
-      if (fetchedSha) {
-        if (
-          !options.targetSha ||
-          runCmd(
-            "git",
-            ["-C", options.primary, "merge-base", "--is-ancestor", options.targetSha, fetchedSha],
-            {
-              cwd: options.primary,
-            },
-          ).status === 0
-        ) {
-          targetRef = fetchedSha;
-        }
-      }
-    }
-  }
-  return runChecked("git", ["-C", options.primary, "rev-parse", targetRef], {
-    cwd: options.primary,
-  }).trim();
-}
-
-function listChangedFilesBetween(
-  primary: string,
-  fromSha: string,
-  toSha: string,
-): ReadonlyArray<string> | null {
-  const verify = runCmd("git", ["-C", primary, "cat-file", "-e", `${fromSha}^{commit}`], {
-    cwd: primary,
-  });
-  if (verify.status !== 0) return null;
-  const diff = runCmd("git", ["-C", primary, "diff", "--name-only", `${fromSha}..${toSha}`], {
-    cwd: primary,
-  });
-  if (diff.status !== 0) return null;
-  return diff.stdout
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter(Boolean);
 }
 
 export function runSync(options: SyncCliOptions): void {
@@ -181,32 +82,21 @@ export function runSync(options: SyncCliOptions): void {
 
   // Every sync: a missing design scan comes back, and an older one of ours is replaced, from a
   // bundle that outlives the worktree's clean (built when there is none).
-  const syncDesignScan = (): void => {
-    try {
-      const src = designScanSource(
-        { worktree: syncWorktree, dataRoot: options.dataRoot, libDir: options.libDir },
-        () => {
-          ensureWarmWorktree(options.primary, syncWorktree, headSha);
-          runChecked("vp", ["run", "--filter", "@t3tools/playbook", "build:bundle"], {
-            cwd: syncWorktree,
-            env: toolEnv,
-            inheritStdio: true,
-          });
-        },
-      );
-      if (src === null) {
-        logErr(`marscode-sync: warning: skipped ${DESIGN_SCAN}: no built bundle to install`);
-        return;
-      }
-      installDesignScan(src, {
-        dir: NodePath.join(options.prefix, "lib", "playbook"),
-        log,
-        warn: logErr,
-      });
-    } catch (err) {
-      logErr(`marscode-sync: warning: skipped ${DESIGN_SCAN}: ${String(err)}`);
-    }
-  };
+  const syncDesignScan = (): void =>
+    syncInstalledDesignScan({
+      places: { worktree: syncWorktree, dataRoot: options.dataRoot, libDir: options.libDir },
+      prefix: options.prefix,
+      build: () => {
+        ensureWarmWorktree(options.primary, syncWorktree, headSha);
+        runChecked("vp", ["run", "--filter", "@t3tools/playbook", "build:bundle"], {
+          cwd: syncWorktree,
+          env: toolEnv,
+          inheritStdio: true,
+        });
+      },
+      log,
+      warn: logErr,
+    });
 
   const execute = (): void => {
     const state = readSyncState(statePath);
@@ -226,6 +116,12 @@ export function runSync(options: SyncCliOptions): void {
       only: options.only,
       warn: logErr,
     });
+    const ciHosts = loadRemoteCiHostsForSync({
+      configPath: options.ciHostsConfigPath,
+      skipCiHosts: options.skipCiHosts,
+      only: options.only,
+      warn: logErr,
+    });
     const plan = planSync({
       headSha,
       state,
@@ -238,6 +134,8 @@ export function runSync(options: SyncCliOptions): void {
       skipApp: options.skipApp,
       skipFleet: options.skipFleet,
       fleetHosts,
+      skipCiHosts: options.skipCiHosts,
+      ciHosts,
       only: options.only,
       desktopHost: checkDesktopHost(options.appDir, toolPath),
       listChangedFiles: (fromSha) => listChangedFilesBetween(options.primary, fromSha, headSha),
@@ -259,10 +157,11 @@ export function runSync(options: SyncCliOptions): void {
           : `skip (${plan.appImage.reason}${plan.appImage.detail ? `: ${plan.appImage.detail}` : ""})`;
       log(`[dry-run] ${APP_IMAGE_TARGET_ID}: ${appDesc}`);
       for (const line of formatFleetDryRunLines(plan.fleet.hosts)) log(line);
+      for (const line of formatCiHostsDryRunLines(plan.ciHosts.hosts)) log(line);
       return;
     }
 
-    if (!plan.needsWorktreeUpdate && !plan.fleet.anyHostToSync) {
+    if (!plan.needsWorktreeUpdate && !plan.fleet.anyHostToSync && !plan.ciHosts.anyHostToSync) {
       const detail =
         plan.appImage.action === "skip" && plan.appImage.detail ? ` (${plan.appImage.detail})` : "";
       log(`marscode-sync: nothing to rebuild at ${headSha.slice(0, 10)}${detail}`);
@@ -275,6 +174,7 @@ export function runSync(options: SyncCliOptions): void {
     let nextInstallSha = state.installSha;
     let nextFleetArtifact = state.fleetArtifact;
     const nextFleetHosts: Record<string, FleetHostSyncRecord> = { ...state.fleetHosts };
+    const nextCiHosts: Record<string, string> = { ...state.ciHosts };
     const persist = (): void => {
       saveSyncState(statePath, {
         version: 1,
@@ -283,6 +183,7 @@ export function runSync(options: SyncCliOptions): void {
         ...(Object.keys(nextParitySkips).length > 0 ? { paritySkips: nextParitySkips } : {}),
         ...(nextFleetArtifact ? { fleetArtifact: nextFleetArtifact } : {}),
         ...(Object.keys(nextFleetHosts).length > 0 ? { fleetHosts: nextFleetHosts } : {}),
+        ...(Object.keys(nextCiHosts).length > 0 ? { ciHosts: nextCiHosts } : {}),
       });
     };
 
@@ -381,6 +282,31 @@ export function runSync(options: SyncCliOptions): void {
       persist();
     }
 
+    if (plan.ciHosts.anyHostToSync) {
+      const shipQueueBin = NodePath.join(options.binDir, "ship-queue");
+      if (!NodeFS.existsSync(shipQueueBin)) {
+        logErr(`marscode-sync: warning: skipped CI host sync: ${shipQueueBin} not found`);
+      } else {
+        runCiHostsSync({
+          planned: plan.ciHosts.hosts,
+          shipQueueBin,
+          primary: options.primary,
+          headSha,
+          env: {
+            ...toolEnv,
+            SHIP_QUEUE_ROOT: options.queueRoot,
+            SHIP_QUEUE_CI_HOSTS: options.ciHostsConfigPath,
+          },
+          log,
+          warn: logErr,
+          onHostSynced: (hostName, sha) => {
+            nextCiHosts[hostName] = sha;
+            persist();
+          },
+        });
+      }
+    }
+
     if (plan.appImage.action === "build") {
       const tmpDir = NodePath.join(options.dataRoot, ".tmp");
       NodeFS.mkdirSync(tmpDir, { recursive: true });
@@ -462,6 +388,12 @@ export function runSync(options: SyncCliOptions): void {
       const existing = nextFleetHosts[entry.host.name];
       if (entry.decision.action === "skip" && entry.decision.reason === "unchanged" && existing) {
         nextFleetHosts[entry.host.name] = { ...existing, sha: headSha };
+        advanced = true;
+      }
+    }
+    for (const entry of plan.ciHosts.hosts) {
+      if (entry.decision.action === "skip" && entry.decision.reason === "unchanged") {
+        nextCiHosts[entry.host.name] = headSha;
         advanced = true;
       }
     }

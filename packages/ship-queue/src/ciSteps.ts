@@ -257,11 +257,15 @@ export async function runCiSteps(input: {
     let ranRemote = false;
     if (placement.kind === "remote" && placement.host.ssh && !steps.some((s) => s.hook)) {
       const remoteHost = placement.host.name;
+      const remoteEntry = { ...placement.host, ssh: placement.host.ssh };
+      if (deps.ensureRemoteHostCurrent) {
+        await deps.ensureRemoteHostCurrent({ host: remoteEntry, log });
+      }
       const remote = await withHeartbeat(
         log,
         `CI on ${remoteHost}`,
         runRemoteCi({
-          host: { ...placement.host, ssh: placement.host.ssh },
+          host: remoteEntry,
           decl,
           ctx: { ...ctx, ontoSha: ctx.ontoSha ?? ctx.baseSha, tipSha: ctx.tipSha ?? "" },
           body: NodeFS.readFileSync(jobBodyPath(deps.root, job.id), "utf8"),

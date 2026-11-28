@@ -8,6 +8,7 @@ import * as NodeURL from "node:url";
 import { bindGuardJob, identifyGuardThread } from "@t3tools/guard-protocol/client";
 
 import { isParkedOnChallenge, requestChallengeOverride } from "./challengeGate.ts";
+import { makeRemoteHostSyncChecker } from "./ciHostSync.ts";
 import { manifestCiPlacer } from "./ciPlacement.ts";
 import { ghForge } from "./ghForge.ts";
 import {
@@ -83,6 +84,7 @@ export function defaultDeps(root: string): ShipQueueDeps {
     hygieneScan: scannerHygieneGate(nodeProcessRunner),
     declarationChallenge: playbookDeclarationChallenger(nodeProcessRunner),
     ciPlacer: manifestCiPlacer({ queueRoot: root }),
+    ensureRemoteHostCurrent: makeRemoteHostSyncChecker(root),
     clock: { now: () => new Date().toISOString() },
     isProcessAlive,
     self: currentProcessIdentity(),
