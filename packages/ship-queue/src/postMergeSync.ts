@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Post-merge sync hook execution (`ship_post_merge` + `SYNC_EXIT=`), idempotent across crash recovery.
+// @effect-diagnostics nodeBuiltinImport:off - Post-merge sync hook execution (`ship_post_merge` + `SYNC_EXIT=`), idempotent across crash recovery.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
@@ -175,7 +175,7 @@ export async function runPostMergeSync(
       return;
     }
 
-    const started = Date.now();
+    const started = performance.now();
     const res = await runLocalStep({
       mode: "post-merge",
       ctx: {
@@ -204,7 +204,7 @@ export async function runPostMergeSync(
       run: deps.run,
     });
 
-    const ms = Date.now() - started;
+    const ms = Math.round(performance.now() - started);
     const combined = `${res.stdout}${res.stderr}`.trim();
     if (combined) appendLog(deps.root, job.id, combined);
     if (res.exitCode !== 0) {
