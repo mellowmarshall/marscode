@@ -101,18 +101,19 @@ export function ReaperRulesEditor({
             size="xs"
             variant="outline"
             disabled={readOnly || busy}
-            onClick={() =>
+            onClick={() => {
+              const draftKey = allocateRuleDraftKey();
               onChangeRules((prev) => [
                 ...prev,
                 {
-                  draftKey: allocateRuleDraftKey(),
+                  draftKey,
                   path: "/data/",
                   maxAgeDaysText: "14",
                   keepLatestText: "2",
                   enabled: false,
                 },
-              ])
-            }
+              ]);
+            }}
           >
             <PlusIcon className="mr-1 size-3" />
             <T>Add rule</T>
