@@ -240,7 +240,7 @@ function ensurePluginInvariants(
     return Effect.fail(
       new ServerSettingsError({
         settingsPath,
-        operation: "validate-plugins",
+        operation: "normalize",
         cause: new Error(
           "Host guards requires Ship Queue to be enabled. Disable Host guards before disabling Ship Queue.",
         ),

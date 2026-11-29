@@ -3,7 +3,7 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
-import { DEFAULT_SERVER_SETTINGS, type ServerSettings } from "@t3tools/contracts";
+import { DEFAULT_SERVER_SETTINGS, ThreadId, type ServerSettings } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { afterEach, describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
@@ -173,7 +173,7 @@ describe("hasLiveCernoProcessForThread", () => {
         const runWithSettings = (settings: ServerSettings) =>
           Effect.gen(function* () {
             const probe = yield* ExternalBackgroundWorkProbe;
-            return yield* probe.hasLiveWorkForThread("thread-target");
+            return yield* probe.hasLiveWorkForThread(ThreadId.make("thread-target"));
           }).pipe(
             Effect.provide(
               ExternalBackgroundWorkProbeLive.pipe(

@@ -152,14 +152,13 @@ function SecuritySettingsPanelInner() {
   if (hostGuardsDisabled) {
     return (
       <SettingsPageContainer>
-        <SettingsSection
-          id="security-active-grants"
-          title={gt("Security & approvals")}
-          description={gt(
-            "Host guards is disabled for this environment. Enable the Host guards plugin to manage approval grants, exceptions, and security alerts.",
-          )}
-        >
-          <div className="p-3 sm:p-4">
+        <SettingsSection id="security-active-grants" title={gt("Security & approvals")}>
+          <div className="space-y-3 p-3 sm:p-4">
+            <p className="text-xs text-muted-foreground">
+              {gt(
+                "Host guards is disabled for this environment. Enable the Host guards plugin to manage approval grants, exceptions, and security alerts.",
+              )}
+            </p>
             <Button size="sm" variant="outline" render={<Link to="/settings/plugins" />}>
               <T>Open Plugins</T>
             </Button>

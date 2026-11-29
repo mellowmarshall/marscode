@@ -128,14 +128,13 @@ export function PluginsSettingsPanel() {
 
   return (
     <SettingsPageContainer>
-      <SettingsSection
-        id="plugins"
-        title={gt("Plugins")}
-        description={gt(
-          "Enable, disable, and configure MarsCode features per environment. Disabling a plugin preserves its settings so re-enabling restores them.",
-        )}
-      >
-        <div className="space-y-3 py-2">
+      <SettingsSection id="plugins" title={gt("Plugins")}>
+        <div className="space-y-3 p-3 sm:p-4">
+          <p className="text-xs text-muted-foreground">
+            {gt(
+              "Enable, disable, and configure MarsCode features per environment. Disabling a plugin preserves its settings so re-enabling restores them.",
+            )}
+          </p>
           {PLUGIN_REGISTRY.map((plugin) => (
             <PluginCard
               key={plugin.id}
