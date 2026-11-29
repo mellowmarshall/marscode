@@ -191,21 +191,14 @@ const ALL_SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
   },
 ];
 
-/** Sidebar groups; Secrets requires secret providers and Security requires the Host guards plugin. */
-export function settingsNavGroups(
-  hasSecretProvidersEnvironment: boolean,
-  hasHostGuardsEnvironment = true,
-) {
-  if (hasSecretProvidersEnvironment && hasHostGuardsEnvironment) {
+/** Sidebar groups; Secrets requires secret providers while Security stays reachable for 24h secret grant revocation. */
+export function settingsNavGroups(hasSecretProvidersEnvironment: boolean) {
+  if (hasSecretProvidersEnvironment) {
     return ALL_SETTINGS_NAV_GROUPS;
   }
   return ALL_SETTINGS_NAV_GROUPS.map((group) => ({
     ...group,
-    paths: group.paths.filter(
-      (path) =>
-        (hasSecretProvidersEnvironment || path !== "/settings/secrets") &&
-        (hasHostGuardsEnvironment || path !== "/settings/security"),
-    ),
+    paths: group.paths.filter((path) => path !== "/settings/secrets"),
   }));
 }
 
@@ -516,7 +509,6 @@ export const SETTINGS_SEARCH_ITEMS = [
     id: "security-active-grants",
     title: msg("Active approvals & password access"),
     to: "/settings/security",
-    requiredPlugin: "hostGuards",
     searchTerms: [
       msg("security approvals grants revoke password secret 24h host guard diff audit exceptions"),
     ],

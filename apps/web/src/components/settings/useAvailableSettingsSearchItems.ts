@@ -27,12 +27,6 @@ export function useHasSecretProvidersEnvironment() {
   );
 }
 
-/** Any environment with the Host guards plugin enabled; gates the Security page in Settings nav. */
-export function useHasHostGuardsEnvironment() {
-  const { environments } = useEnvironments();
-  return isAnyPluginEnabled(environments, "hostGuards");
-}
-
 export function useAvailableSettingsSearchItems() {
   const { environments } = useEnvironments();
   // Explicit booleans keep flags out of the filter cache so environment updates do not rebuild the list.

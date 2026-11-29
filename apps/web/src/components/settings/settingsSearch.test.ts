@@ -426,17 +426,13 @@ describe("plugin nav and search gating", () => {
     hasThreadAutoSettlement: false,
   };
 
-  it("hides /settings/security when hostGuards is disabled while keeping /settings/plugins", () => {
-    const withGuards = settingsNavGroups(false, true).flatMap((group) => group.paths);
-    const withoutGuards = settingsNavGroups(false, false).flatMap((group) => group.paths);
-
-    expect(withGuards).toContain("/settings/plugins");
-    expect(withGuards).toContain("/settings/security");
-    expect(withoutGuards).toContain("/settings/plugins");
-    expect(withoutGuards).not.toContain("/settings/security");
+  it("keeps /settings/security and /settings/plugins visible in nav for 24h secret grant revocation", () => {
+    const navPaths = settingsNavGroups(false).flatMap((group) => group.paths);
+    expect(navPaths).toContain("/settings/plugins");
+    expect(navPaths).toContain("/settings/security");
   });
 
-  it("filters disabled plugin sub-settings from search while keeping top-level plugin toggles searchable", () => {
+  it("filters disabled plugin sub-settings from search while keeping plugin toggles and secret grant revocation searchable", () => {
     const items = filterAvailableSettingsSearchItems({
       ...baseAvailability,
       enabledPlugins: {
@@ -449,9 +445,10 @@ describe("plugin nav and search gating", () => {
     const ids = items.map((item) => item.id);
     expect(ids).toContain("plugin-cerno");
     expect(ids).toContain("plugin-hostGuards");
+    expect(ids).toContain("security-active-grants");
     expect(ids).not.toContain("plugin-cerno-track-live");
     expect(ids).not.toContain("plugin-cerno-keep-sessions");
-    expect(ids).not.toContain("security-active-grants");
+    expect(ids).not.toContain("security-guard-alerts");
     expect(ids).not.toContain("devtools-guard-timeout");
     expect(ids).toContain("devtools-playbook-models");
     expect(ids).toContain("plugin-ship-queue-sidebar-pills");

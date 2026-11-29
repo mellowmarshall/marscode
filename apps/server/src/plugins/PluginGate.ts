@@ -104,12 +104,17 @@ export const filterEnabledMuxTopics = Effect.fn("PluginGate.filterEnabledMuxTopi
   T extends string,
 >(topics: ReadonlySet<T>): Effect.fn.Return<Set<T>, never, never> {
   const next = new Set(topics);
-  if (!next.has("guards" as T)) return next;
+  if (!next.has("guards" as T) && !next.has("ship-queue" as T)) return next;
   const settingsOpt = yield* Effect.serviceOption(ServerSettingsSvc.ServerSettingsService);
   if (Option.isNone(settingsOpt)) return next;
   const settings = yield* settingsOpt.value.getSettings.pipe(Effect.option);
-  if (Option.isSome(settings) && !isServerPluginEnabled(settings.value, "hostGuards")) {
-    next.delete("guards" as T);
+  if (Option.isSome(settings)) {
+    if (!isServerPluginEnabled(settings.value, "hostGuards")) {
+      next.delete("guards" as T);
+    }
+    if (!isServerPluginEnabled(settings.value, "shipQueue")) {
+      next.delete("ship-queue" as T);
+    }
   }
   return next;
 });

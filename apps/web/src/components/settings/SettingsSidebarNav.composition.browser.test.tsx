@@ -10,7 +10,6 @@ vi.mock("./useAvailableSettingsSearchItems", () => ({
   useAvailableSettingsSearchItems: () => [
     { id: "theme", title: "Theme", to: "/settings/appearance" },
   ],
-  useHasHostGuardsEnvironment: () => true,
   useHasSecretProvidersEnvironment: () => false,
 }));
 

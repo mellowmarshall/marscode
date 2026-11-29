@@ -11,6 +11,7 @@ import * as ServerSettingsSvc from "../serverSettings.ts";
 import {
   DEVTOOLS_ROUTE_OWNERS,
   disabledPluginForDevtoolsRoute,
+  filterEnabledMuxTopics,
   observePluginFlag,
   resolveDevtoolsRouteOwner,
   whileEnabled,
@@ -203,6 +204,23 @@ describe("PluginGate", () => {
       expect(seen).toEqual([true, false]);
 
       yield* Scope.close(scope, Exit.void);
+    }),
+  );
+
+  it.effect("filters disabled guards and ship-queue mux topics while preserving core topics", () =>
+    Effect.gen(function* () {
+      const mock = yield* makeMockSettingsService({
+        ...DEFAULT_SERVER_SETTINGS,
+        plugins: {
+          ...DEFAULT_SERVER_SETTINGS.plugins,
+          hostGuards: { enabled: false },
+          shipQueue: { enabled: false },
+        },
+      });
+      const filtered = yield* filterEnabledMuxTopics(
+        new Set(["devdeck", "jobs", "guards", "ship-queue"]),
+      ).pipe(Effect.provideService(ServerSettingsSvc.ServerSettingsService, mock.service));
+      expect([...filtered]).toEqual(["devdeck", "jobs"]);
     }),
   );
 });
