@@ -4,6 +4,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import { redactCookieValues } from "./logCookieRedaction.ts";
+import { redactUrlCredentials } from "./logUrlCredentials.ts";
 import { closingQuoteIndex } from "./logQuoteScan.ts";
 
 export interface ValidatedLogHandle {
@@ -308,14 +309,11 @@ const SECRET_FLAG_VALUE_RE =
   /^(--?(?:[A-Za-z0-9_-]*[-_])?(?:token|api[-_]?key|secret|password|passwd|auth|bearer|access[-_]?key|private[-_]?key|credentials?)[=:])(.+)$/i;
 const SECRET_ENV_ASSIGN_RE =
   /^((?:[A-Za-z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|API[-_]?KEY|ACCESS[-_]?KEY|PRIVATE[-_]?KEY|CREDENTIALS?|AUTH|_KEY)|KEY)=)(.+)$/i;
+// The name patterns start a match only at the start of a name, so a long line stays linear (no
+// match attempt rescans a run from every position in it).
 const REDACT_HEADER_SECRET_RE =
   /((?<![A-Za-z0-9_-])[A-Za-z0-9_-]*(?:api[_-]?key|token|secret|password|passwd|access[_-]?key|private[_-]?key|credentials?)["']?\s*[:=]\s*["']?(?:Bearer\s+)?)[^\s"',;}]+/gi;
 const REDACT_BEARER_RE = /\b(Bearer|Basic|Token)\s+[A-Za-z0-9._~+/=-]{8,}/gi;
-// The name patterns start a match only at the start of a name, so a long line stays linear (no
-// match attempt rescans a run from every position in it). URL credentials anchor on `://` alone,
-// whatever precedes it (`-xhttp://user:pass@proxy`); each userinfo scan stops at the next `/`,
-// space, quote or `@`.
-const REDACT_URL_CREDS_RE = /(:\/\/[^/\s:@'"]+:)[^/\s@'"]+(@)/g;
 // Provider token shapes: GitHub (classic gh[pousr]_ and fine-grained github_pat_), Hugging Face,
 // OpenAI-style sk-, Slack, Google, Doppler service/personal tokens, AWS access key ids, JWTs, npm
 // and GitLab. The trailing lookahead (not \b) also ends tokens whose last character is - or _.
@@ -368,7 +366,7 @@ function redactAuthorizationValues(line: string): string {
 
 export function redactLogLine(line: string): string {
   // URL credentials first: a later pass could consume the `@` that ends a URL password.
-  const urlRedacted = line.replace(REDACT_URL_CREDS_RE, "$1[REDACTED]$2");
+  const urlRedacted = redactUrlCredentials(line);
   const preRedacted = redactCookieValues(redactAuthorizationValues(urlRedacted))
     .replace(REDACT_HEADER_SECRET_RE, "$1[REDACTED]")
     .replace(REDACT_BEARER_RE, "$1 [REDACTED]")

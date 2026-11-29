@@ -882,3 +882,23 @@ describe("redactLogLine seventeenth playbook review regressions", () => {
     expectNoSecrets(redactLogLine(line), [SID]);
   });
 });
+
+describe("redactLogLine eighteenth playbook review regressions", () => {
+  it("masks a URL password in a live record before the block pass", () => {
+    const password = `${SID}=`;
+    const live = ["{", `  "value": "https://user:${password}@example.test/x"`];
+    const out = redactCookieBlocks(live).map(redactLogLine).join("\n");
+    expectNoSecrets(out, [SID]);
+  });
+
+  it("redacts a Cookie value in a flat Node rawHeaders list spread over lines", () => {
+    const raw = JSON.stringify(
+      ["Host", "example.test", "Cookie", `sid=${SID}`, "Accept", "*/*"],
+      null,
+      2,
+    ).split("\n");
+    const out = redactCookieBlocks(raw).map(redactLogLine).join("\n");
+    expectNoSecrets(out, [SID]);
+    expect(out).toContain('"example.test"');
+  });
+});

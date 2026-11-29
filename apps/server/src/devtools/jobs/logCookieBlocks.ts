@@ -6,6 +6,7 @@ import {
   stringEnd,
 } from "./logCookieRecords.ts";
 import { redactCurlArgvCookies } from "./logCookieRedaction.ts";
+import { redactUrlCredentials } from "./logUrlCredentials.ts";
 import { redactCookieString, redactStructuredValue } from "./logCookieValue.ts";
 
 // A cookie key whose array value opens at the end of a line (`"set-cookie": [` pretty-printed).
@@ -49,8 +50,9 @@ function headPrefixes(text: string): { readonly records: string; readonly arrays
   return { records, arrays };
 }
 
-// A Fetch-style header pair spread over lines: `[\n  "Cookie",\n  "sid=…"\n]`.
-const COOKIE_PAIR_RE = /\[\s*(["'])((?:set-)?cookie2?)\1\s*,\s*(?=["'])/gi;
+// A header name followed by its value in an array spread over lines: a Fetch pair
+// (`[\n  "Cookie",\n  "sid=…"\n]`) or a flat Node rawHeaders list (`…, 'Cookie', 'sid=…'`).
+const COOKIE_PAIR_RE = /[[,]\s*(["'])((?:set-)?cookie2?)\1\s*,\s*(?=["'])/gi;
 
 /**
  * Redacts cookies in records, header pairs, cookie arrays and curl argv lists that a pretty
@@ -60,7 +62,8 @@ const COOKIE_PAIR_RE = /\[\s*(["'])((?:set-)?cookie2?)\1\s*,\s*(?=["'])/gi;
  */
 export function redactCookieBlocks(lines: ReadonlyArray<string>): string[] {
   if (lines.length < 2) return [...lines];
-  const joined = lines.join("\n");
+  // URL credentials first, as in redactLogLine: a later pass could consume a password's `@`.
+  const joined = redactUrlCredentials(lines.join("\n"));
   // A tail window can start inside a record whose name line was cut off (see headPrefixes).
   const prefixes = headPrefixes(joined);
   const records = redactHeaderRecords(prefixes.records + joined);
