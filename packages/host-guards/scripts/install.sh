@@ -4,7 +4,12 @@
 # Usage:
 #   install.sh [--dry-run] [--no-hooks] [--prefix DIR] [--org ORG]
 #              [--source-root DIR] [--data-root DIR]
-#              [--real-git PATH] [--real-node PATH] [--real-gh PATH]
+#              [--real-git PATH] [--real-node PATH] [--real-gh PATH] [--refresh-real]
+#
+# A reinstall keeps the real binary each existing shim records (REAL=, REAL_GIT=, REAL_NODE=,
+# REAL_GH=) while that binary is still a real executable, whatever PATH this run has. Only
+# --real-git, --real-node or --real-gh replaces a kept record for its own shim; --refresh-real
+# resolves every shim's binary from this run's PATH again.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
@@ -20,6 +25,7 @@ INSTALL_HOOKS=1
 REAL_GIT=""
 REAL_NODE=""
 REAL_GH=""
+REFRESH_REAL=0
 ORG_ARG=""
 SOURCE_ROOT_ARG=""
 DATA_ROOT_ARG=""
@@ -39,11 +45,12 @@ while [ $# -gt 0 ]; do
     --real-git) REAL_GIT="$2"; shift 2 ;;
     --real-node) REAL_NODE="$2"; shift 2 ;;
     --real-gh) REAL_GH="$2"; shift 2 ;;
+    --refresh-real) REFRESH_REAL=1; shift ;;
     --org|--owner) ORG_ARG="$2"; shift 2 ;;
     --source-root) SOURCE_ROOT_ARG="$2"; shift 2 ;;
     --data-root) DATA_ROOT_ARG="$2"; shift 2 ;;
     -h|--help)
-      sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'
+      sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *)
@@ -69,15 +76,12 @@ GUARD_SHIMS="fly flyctl doppler"
 # shellcheck source-path=SCRIPTDIR source=install-real-bins.sh
 . "$SCRIPT_DIR/install-real-bins.sh"
 
-# Without --real-node, keep the node the existing shim records (a provision passes --real-node
-# only when the provisioned build should replace it), so a reinstall never switches node to
-# whatever node happens to be first on this run's PATH.
-if [ -z "$REAL_NODE" ] && [ -f "$BIN_DIR/node" ] && is_guard_shim "$BIN_DIR/node"; then
-  recorded="$(sed -n "s/^REAL_NODE='\(.*\)'\$/\1/p" "$BIN_DIR/node" | head -n 1)"
-  if [ -n "$recorded" ] && [ -x "$recorded" ] && ! is_shim_dest "$recorded" && ! is_guard_shim "$recorded"; then
-    REAL_NODE="$recorded"
-  fi
-fi
+# Without --real-node (or --real-git, --real-gh), keep the binary the existing shim records, so a
+# reinstall never switches a shim to whatever binary happens to be first on this run's PATH (a
+# provision passes --real-node only when the provisioned node should replace the recorded one).
+[ -n "$REAL_NODE" ] || REAL_NODE="$(recorded_real "$BIN_DIR/node" REAL_NODE)"
+[ -n "$REAL_GIT" ] || REAL_GIT="$(recorded_real "$BIN_DIR/git" REAL_GIT)"
+[ -n "$REAL_GH" ] || REAL_GH="$(recorded_real "$BIN_DIR/gh" REAL_GH)"
 [ -n "$REAL_NODE" ] || REAL_NODE="$(find_real_bin node /usr/bin/node || true)"
 [ -n "$REAL_GIT" ] || REAL_GIT="$(find_real_bin git /usr/bin/git || true)"
 [ -n "$REAL_GH" ] || REAL_GH="$(find_real_bin gh /usr/bin/gh || true)"
@@ -227,7 +231,8 @@ if [ -n "$REAL_GH" ] && [ -x "$REAL_GH" ]; then
 fi
 
 for pkg_bin in pnpm npm yarn bun pip pip3 vp; do
-  real_bin="$(find_real_bin "$pkg_bin" "" || true)"
+  real_bin="$(recorded_real "$BIN_DIR/$pkg_bin" REAL)"
+  [ -n "$real_bin" ] || real_bin="$(find_real_bin "$pkg_bin" "" || true)"
   keep_real "$real_bin"; real_bin="$KEPT_REAL"
   if [ -n "$real_bin" ]; then
     atomic_render_shim "$SHIMS_SRC/pkg-shim.sh" "$BIN_DIR/$pkg_bin" "@REAL@" "$real_bin"
@@ -235,7 +240,8 @@ for pkg_bin in pnpm npm yarn bun pip pip3 vp; do
 done
 
 for port_bin in docker python3 uv; do
-  real_bin="$(find_real_bin "$port_bin" "" || true)"
+  real_bin="$(recorded_real "$BIN_DIR/$port_bin" REAL)"
+  [ -n "$real_bin" ] || real_bin="$(find_real_bin "$port_bin" "" || true)"
   keep_real "$real_bin"; real_bin="$KEPT_REAL"
   if [ -n "$real_bin" ]; then
     atomic_render_shim "$SHIMS_SRC/ports-shim.sh" "$BIN_DIR/$port_bin" "@REAL@" "$real_bin"
@@ -243,7 +249,8 @@ for port_bin in docker python3 uv; do
 done
 
 for cloud_bin in fly flyctl doppler; do
-  real_bin="$(find_real_bin "$cloud_bin" "" || true)"
+  real_bin="$(recorded_real "$GUARDS_DIR/$cloud_bin" REAL)"
+  [ -n "$real_bin" ] || real_bin="$(find_real_bin "$cloud_bin" "" || true)"
   keep_real "$real_bin"; real_bin="$KEPT_REAL"
   if [ -n "$real_bin" ]; then
     atomic_render_shim "$SHIMS_SRC/cloud-shim.sh" "$GUARDS_DIR/$cloud_bin" "@REAL@" "$real_bin"

@@ -1105,6 +1105,200 @@ exit ${REFUSED_EXIT_CODE}
     expect(NodeFS.readFileSync(config, "utf8")).toBe(before);
   });
 
+  // Every shimmed name in a CI toolchain directory and in a desktop one, a fake home, and readers
+  // for the binary each shim records.
+  function makeReinstallFixture(prefixName: string) {
+    const tmpRoot = NodeFS.existsSync("/tmp") ? "/tmp" : NodeOS.tmpdir();
+    const root = NodeFS.mkdtempSync(NodePath.join(tmpRoot, prefixName));
+    tempDirs.push(root);
+    const fakeHome = NodePath.join(root, "home");
+    const prefix = NodePath.join(fakeHome, ".local");
+    const bin = NodePath.join(prefix, "bin");
+    const guards = NodePath.join(prefix, "guards");
+    const ciDir = NodePath.join(root, "ship-queue-ci", "bin");
+    const deskDir = NodePath.join(root, "desktop", "bin");
+    const guardNames = ["fly", "flyctl", "doppler"];
+    // The bin shims (package managers, then ports tools), then the guards/ shims.
+    const binNames = ["git", "gh", "pnpm", "npm", "yarn", "bun", "pip", "pip3", "vp"];
+    const toolNames = [...binNames, "docker", "python3", "uv", ...guardNames];
+    for (const dir of [ciDir, deskDir]) {
+      NodeFS.mkdirSync(dir, { recursive: true });
+      NodeFS.symlinkSync(process.execPath, NodePath.join(dir, "node"));
+      for (const name of toolNames) {
+        const tag = dir === ciDir ? "ci" : "desktop";
+        NodeFS.writeFileSync(NodePath.join(dir, name), `#!/bin/sh\necho "${tag}-${name} $*"\n`, {
+          mode: 0o755,
+        });
+      }
+    }
+    const shimOf = (name: string) => NodePath.join(guardNames.includes(name) ? guards : bin, name);
+    const varOf = (name: string) =>
+      ({ node: "REAL_NODE", git: "REAL_GIT", gh: "REAL_GH" })[name] ?? "REAL";
+    const recorded = (name: string) =>
+      new RegExp(`^${varOf(name)}='(.*)'$`, "m").exec(
+        NodeFS.readFileSync(shimOf(name), "utf8"),
+      )?.[1];
+    const allNames = ["node", ...toolNames];
+    const env = (path: string) => ({
+      ...process.env,
+      HOME: fakeHome,
+      PATH: path,
+      HOST_GUARDS_BUNDLE: buildGuardBundle(),
+    });
+    const install = (path: string, args: ReadonlyArray<string> = []) =>
+      NodeChildProcess.spawnSync(
+        "bash",
+        [
+          NodePath.join(PKG_ROOT, "scripts", "install.sh"),
+          "--no-hooks",
+          "--prefix",
+          prefix,
+          ...args,
+        ],
+        { env: env(path), encoding: "utf8" },
+      );
+    // pathOf(name) is the binary each shim must record.
+    const expectAll = (pathOf: (name: string) => string, when: string) => {
+      for (const name of allNames) expect(recorded(name), `${name} ${when}`).toBe(pathOf(name));
+    };
+    return { root, fakeHome, prefix, bin, ciDir, deskDir, shimOf, env, install, expectAll };
+  }
+
+  it("keeps every shim's recorded real binary on a reinstall with another PATH, unless a flag replaces it", () => {
+    const { prefix, bin, ciDir, deskDir, shimOf, env, install, expectAll } =
+      makeReinstallFixture("hg-reinstall-");
+    const ci = (name: string) => NodePath.join(ciDir, name);
+    const desk = (name: string) => NodePath.join(deskDir, name);
+    // bun sits at its own shim destination (not in ciDir), so the CI install keeps it as real/bun
+    // and records that kept copy.
+    const keptBun = NodePath.join(prefix, "lib", "marscode", "host-guards", "real", "bun");
+    NodeFS.mkdirSync(bin, { recursive: true });
+    NodeFS.renameSync(ci("bun"), NodePath.join(bin, "bun"));
+    const atCi = (name: string) => (name === "bun" ? keptBun : ci(name));
+
+    // Provision: the CI PATH. Every shim records the CI binary.
+    const ciPath = `${ciDir}:${bin}:/usr/bin:/bin`;
+    const first = install(ciPath);
+    expect(first.status, first.stderr).toBe(0);
+    expectAll(atCi, "after the CI install");
+
+    // Post-merge sync: the desktop PATH comes first. Every shim keeps the CI binary, and runs it.
+    const deskPath = `${deskDir}:${ciDir}:/usr/bin:/bin`;
+    const second = install(deskPath);
+    expect(second.status, second.stderr).toBe(0);
+    expectAll(atCi, "after the desktop reinstall");
+    const pnpm = NodeChildProcess.spawnSync(shimOf("pnpm"), ["--version"], {
+      env: env(deskPath),
+      encoding: "utf8",
+    });
+    expect(pnpm.stdout, pnpm.stderr).toContain("ci-pnpm --version");
+
+    // An explicit --real-node replaces only node's record, and later reinstalls keep it.
+    const third = install(deskPath, ["--real-node", desk("node")]);
+    expect(third.status, third.stderr).toBe(0);
+    const pinnedNode = (name: string) => (name === "node" ? desk(name) : atCi(name));
+    expectAll(pinnedNode, "after --real-node");
+
+    // A recorded binary that was deleted, or that became a shim (a copy of one, or a link to one),
+    // falls back to PATH; every other record stays.
+    NodeFS.rmSync(ci("pnpm"));
+    NodeFS.copyFileSync(shimOf("npm"), ci("yarn"));
+    NodeFS.rmSync(ci("doppler"));
+    NodeFS.symlinkSync(shimOf("doppler"), ci("doppler"));
+    const fourth = install(deskPath);
+    expect(fourth.status, fourth.stderr).toBe(0);
+    const fellBack = new Set(["pnpm", "yarn", "doppler"]);
+    expectAll(
+      (name) => (fellBack.has(name) ? desk(name) : pinnedNode(name)),
+      "after the fallback reinstall",
+    );
+
+    // --refresh-real resolves every binary from this run's PATH again.
+    const fifth = install(deskPath, ["--refresh-real"]);
+    expect(fifth.status, fifth.stderr).toBe(0);
+    expectAll(desk, "after --refresh-real");
+  });
+
+  it("lets the provision's guards step reset every shim to the CI PATH, with ci-node.sh choosing node", () => {
+    const { fakeHome, prefix, bin, ciDir, deskDir, env, install, expectAll } =
+      makeReinstallFixture("hg-provision-");
+    const repoRoot = NodePath.resolve(PKG_ROOT, "..", "..");
+    const manifest = JSON.parse(
+      NodeFS.readFileSync(NodePath.join(repoRoot, "infra", "ci-host", "ci-hosts.json"), "utf8"),
+    ) as { guards: { install: string } };
+    const dataRoot = NodePath.join(fakeHome, "data");
+    NodeFS.mkdirSync(NodePath.join(fakeHome, "Dev"), { recursive: true });
+    NodeFS.mkdirSync(dataRoot, { recursive: true });
+    // The provisioned node build, and a desktop node whose version the test sets.
+    const provisioned = NodePath.join(
+      fakeHome,
+      ".local",
+      "share",
+      "ship-queue-ci",
+      "node",
+      "bin",
+      "node",
+    );
+    NodeFS.mkdirSync(NodePath.dirname(provisioned), { recursive: true });
+    NodeFS.symlinkSync(process.execPath, provisioned);
+    const deskNode = NodePath.join(deskDir, "node");
+    const setDeskNodeVersion = (version: string) => {
+      NodeFS.rmSync(deskNode, { force: true });
+      NodeFS.writeFileSync(
+        deskNode,
+        `#!/bin/sh\n[ "$1" = --version ] && { echo ${version}; exit 0; }\nexec '${process.execPath}' "$@"\n`,
+        { mode: 0o755 },
+      );
+    };
+    // As in production, the CI PATH puts the shims' own directory first.
+    const provision = () =>
+      NodeChildProcess.spawnSync("bash", ["-c", manifest.guards.install], {
+        env: {
+          ...env(`${bin}:${ciDir}:/usr/bin:/bin`),
+          CI_HOST_PAYLOAD: repoRoot,
+          SHIP_QUEUE_DATA_ROOT: dataRoot,
+        },
+        encoding: "utf8",
+      });
+    const ci = (name: string) => NodePath.join(ciDir, name);
+    const desk = (name: string) => NodePath.join(deskDir, name);
+
+    // A host whose shims all record desktop binaries (an install on a desktop PATH, or a sync
+    // before this fix), with a desktop node older than the provisioned build.
+    setDeskNodeVersion("v1.0.0");
+    const owner = install(`${deskDir}:${ciDir}:/usr/bin:/bin`, [
+      "--org",
+      "example-org",
+      "--source-root",
+      NodePath.join(fakeHome, "Dev"),
+      "--data-root",
+      dataRoot,
+    ]);
+    expect(owner.status, owner.stderr).toBe(0);
+    expectAll(desk, "after the desktop install");
+    // An older run kept a desktop pnpm in real/ (it once sat at the pnpm shim's place). The CI PATH
+    // reaches the shim directory first, but the provision must still pick the CI pnpm after it.
+    const keptPnpm = NodePath.join(prefix, "lib", "marscode", "host-guards", "real", "pnpm");
+    NodeFS.mkdirSync(NodePath.dirname(keptPnpm), { recursive: true });
+    NodeFS.copyFileSync(desk("pnpm"), keptPnpm);
+
+    // The provision's guards step moves every shim to the CI binaries, and node to the build.
+    const repaired = provision();
+    expect(repaired.status, repaired.stderr + repaired.stdout).toBe(0);
+    expectAll((name) => (name === "node" ? provisioned : ci(name)), "after the provision");
+
+    // A recorded node at or above the build (one the owner keeps current) stays through it.
+    setDeskNodeVersion("v999.0.0");
+    const pinned = install(`${ciDir}:/usr/bin:/bin`, ["--real-node", deskNode]);
+    expect(pinned.status, pinned.stderr).toBe(0);
+    const again = provision();
+    expect(again.status, again.stderr + again.stdout).toBe(0);
+    expectAll(
+      (name) => (name === "node" ? deskNode : ci(name)),
+      "after a provision with a newer node",
+    );
+  });
+
   it("installs atomically via install.sh, migrates legacy hooks, never overwrites existing config, and passes self-probes", () => {
     const tmpRoot = NodeFS.existsSync("/tmp") ? "/tmp" : NodeOS.tmpdir();
     const root = NodeFS.mkdtempSync(NodePath.join(tmpRoot, "hg-inst-"));

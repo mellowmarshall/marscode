@@ -3,10 +3,10 @@
 #
 #   ci-node.sh PLATFORM=SHA256...   install the manifest's Node release in
 #                                   ~/.local/share/ship-queue-ci
-#   ci-node.sh real-node            print the provisioned node when the host
-#                                   guards' node shim should move to it (the
-#                                   provision's guards step passes it as
-#                                   --real-node); print nothing otherwise
+#   ci-node.sh real-node            print the node the host guards' node shim
+#                                   should run (the provision's guards step
+#                                   passes it as --real-node); print nothing
+#                                   when there is no usable node
 #
 # The release is read from ci-hosts.json beside this script, never written
 # here: toolchain.node's range is ">=X.Y.Z", and X.Y.Z is both the floor every
@@ -21,10 +21,10 @@
 #
 # A CI step finds node in ~/.local/bin first, and on every CI host that is the
 # host guards' shim, which runs the REAL_NODE its install recorded (a resolved,
-# versioned path). The guards' install keeps that record, so a new build alone
-# never reaches the shim: `real-node` names the provisioned build when the
-# recorded node is older than it or is gone, and only then. A recorded node at
-# or above the build (an nvm Node the owner keeps current) stays.
+# versioned path). The provision's guards step re-resolves every shim from the
+# CI PATH (--refresh-real) and passes this choice as --real-node: the recorded
+# node while it runs and is at or above the provisioned build (an nvm Node the
+# owner keeps current), otherwise the provisioned build.
 set -euo pipefail
 
 t="$HOME/.local/share/ship-queue-ci"
@@ -42,12 +42,19 @@ older() {
 }
 
 real_node() {
-  local p="$t/node/bin/node" rec pv rv
-  pv=$("$p" --version 2>/dev/null) || return 0
-  rec=$(LC_ALL=C sed -n "s/^REAL_NODE='\\(.*\\)'\$/\\1/p" "$HOME/.local/bin/node" 2>/dev/null) || true
-  # No shim yet: the guards' install finds node itself.
-  [ -n "$rec" ] || return 0
-  if ! rv=$("$rec" --version 2>/dev/null) || older "$rv" "$pv"; then echo "$p"; fi
+  local p="$t/node/bin/node" rec="" pv rv
+  rec=$(LC_ALL=C sed -n "s/^REAL_NODE='\\(.*\\)'\$/\\1/p" "$HOME/.local/bin/node" 2>/dev/null | head -n 1) || true
+  # A record that points into ~/.local/bin would make the shim run a shim.
+  case "$rec" in "$HOME/.local/bin/"*) rec="" ;; esac
+  # A guard shim (under any prefix) or a binary that is not node is never a record to keep.
+  if [ -n "$rec" ] && LC_ALL=C sed -n 2p "$rec" 2>/dev/null | grep -q '^# MarsCode host .*shim'; then rec=""; fi
+  if [ -n "$rec" ] && ! rv=$("$rec" --version 2>/dev/null); then rec=""; fi
+  if [ -n "$rec" ]; then case "$rv" in v[0-9]*) ;; *) rec="" ;; esac; fi
+  if pv=$("$p" --version 2>/dev/null); then
+    if [ -n "$rec" ] && ! older "$rv" "$pv"; then echo "$rec"; else echo "$p"; fi
+  elif [ -n "$rec" ]; then
+    echo "$rec"
+  fi
 }
 
 if [ "${1:-}" = real-node ]; then real_node; exit 0; fi

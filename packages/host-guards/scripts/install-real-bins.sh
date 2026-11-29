@@ -2,7 +2,7 @@
 # Real binaries at host-guards shim destinations, for install.sh (sourced, never run): telling a
 # shim from a real binary, finding the real binary for a name, and keeping any binary a shim would
 # replace in $INSTALL_DIR/real. Reads install.sh's BIN_DIR, GUARDS_DIR, INSTALL_DIR, DRY_RUN,
-# BIN_SHIMS and GUARD_SHIMS.
+# REFRESH_REAL, BIN_SHIMS and GUARD_SHIMS.
 
 # True when the file is a host-guards shim: this installer's, or one an older devtools install
 # wrote. Each kind is matched by its exact header, so a user's own wrapper that merely mentions
@@ -72,7 +72,7 @@ is_shim_dest() {
 find_real_bin() {
   local name="$1"
   local fallback="$2"
-  local candidate="" kept="$INSTALL_DIR/real/$1"
+  local candidate="" kept="$INSTALL_DIR/real/$1" kept_later=""
   IFS=: read -r -a path_parts <<<"${PATH:-/usr/local/bin:/usr/bin:/bin}"
   for dir in "${path_parts[@]}" /usr/local/bin /usr/bin /bin "$fallback"; do
     [ -n "$dir" ] || continue
@@ -82,9 +82,15 @@ find_real_bin() {
       # an earlier run kept in real/ comes first (it may be recorded in host-guards.json); a file
       # at the destination is used only when nothing was kept, and keep_real then keeps it. Any
       # other file there is kept aside by atomic_render_shim. A link is returned as the link.
+      # With --refresh-real, a kept copy comes last: an older run may have kept a binary that this
+      # PATH (a provision's) has since replaced further on.
       if [ -x "$kept" ] && ! is_guard_shim "$kept"; then
-        printf '%s\n' "$kept"
-        return 0
+        if [ "$REFRESH_REAL" = 1 ]; then
+          kept_later="$kept"
+        else
+          printf '%s\n' "$kept"
+          return 0
+        fi
       fi
       if [ -x "$candidate" ] && [ ! -d "$candidate" ] && ! is_guard_shim "$candidate"; then
         printf '%s\n' "$candidate"
@@ -99,6 +105,10 @@ find_real_bin() {
     printf '%s\n' "$candidate"
     return 0
   done
+  if [ -n "$kept_later" ]; then
+    printf '%s\n' "$kept_later"
+    return 0
+  fi
   return 1
 }
 
@@ -224,4 +234,20 @@ keep_displaced() {
   fi
   replace_kept "$kept.new.$$" "$kept"
   printf 'install.sh: kept %s (not the binary its shim runs) at %s\n' "$dst" "$kept"
+}
+
+# The real binary an existing shim at DST records in its VAR='...' line, printed only when that
+# binary is still usable: an executable file (or a link to one), not a shim destination, not a
+# guard shim, and not a link that leads back through a shim destination (which would run the shim
+# again). Prints nothing when --refresh-real was given, so every binary is resolved from PATH again.
+recorded_real() {
+  local dst="$1" var="$2" rec=""
+  [ "$REFRESH_REAL" != 1 ] || return 0
+  [ -f "$dst" ] && is_guard_shim "$dst" || return 0
+  rec="$(LC_ALL=C sed -n "s/^$var='\(.*\)'\$/\1/p" "$dst" | head -n 1)"
+  [ -n "$rec" ] && [ -x "$rec" ] && [ -f "$rec" ] || return 0
+  if is_shim_dest "$rec" || is_guard_shim "$rec" || [ -n "$(shim_dest_in_chain "$rec")" ]; then
+    return 0
+  fi
+  printf '%s\n' "$rec"
 }
