@@ -4,7 +4,7 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 
 import { deriveCommandTitle } from "./commandJobParser.ts";
-import { redactCookieBlocks } from "./logCookieRecords.ts";
+import { redactCookieBlocks } from "./logCookieBlocks.ts";
 import { openValidatedLogFile, redactLogLine } from "./logFileGuard.ts";
 import { sanitizeJobText, type JobCernoVerdict } from "./types.ts";
 
@@ -274,7 +274,12 @@ async function readSafeFileTail(
     const offset = Math.max(0, size - readSize);
     const buf = Buffer.allocUnsafe(readSize);
     const { bytesRead } = await handle.read(buf, 0, readSize, offset);
-    return buf.subarray(0, bytesRead).toString("utf8");
+    const text = buf.subarray(0, bytesRead).toString("utf8");
+    // A read that starts mid-file starts mid-line: drop that partial line, which may hold a
+    // secret without the text that names it.
+    if (offset === 0) return text;
+    const newline = text.indexOf("\n");
+    return newline === -1 ? "" : text.slice(newline + 1);
   } catch {
     return null;
   } finally {

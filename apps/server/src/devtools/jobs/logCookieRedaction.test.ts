@@ -1,6 +1,6 @@
 import { describe, expect, it } from "@effect/vitest";
 
-import { redactCookieBlocks } from "./logCookieRecords.ts";
+import { redactCookieBlocks } from "./logCookieBlocks.ts";
 import { redactLogLine } from "./logFileGuard.ts";
 import { buildRecentTail } from "./jobMetricFilter.ts";
 import { resolveCommandTerminalOutcome } from "./commandJobParser.ts";
@@ -762,5 +762,28 @@ describe("redactLogLine twelfth playbook review regressions", () => {
       wasCancelling: false,
     });
     expectNoSecrets(outcome.summary ?? "", [SID]);
+  });
+});
+
+describe("redactLogLine thirteenth playbook review regressions", () => {
+  it("redacts a HAR record whose window starts inside a nested header record", () => {
+    const window = [`      "value": "sid=${SID}"`, "    }", "  ]", "}", "next"];
+    expectNoSecrets(redactCookieBlocks(window).map(redactLogLine).join("\n"), [SID]);
+  });
+
+  it("redacts a curl argv list spread over lines", () => {
+    const argv = JSON.stringify(
+      ["curl", "-b", `a=1; sid=${SID}`, "https://example.test"],
+      null,
+      2,
+    ).split("\n");
+    const out = redactCookieBlocks(argv).map(redactLogLine).join("\n");
+    expectNoSecrets(out, [SID]);
+    expect(out).toContain("https://example.test");
+  });
+
+  it("keeps a cut child that names another header", () => {
+    const window = ['    "name": "Accept",', '    "value": "*/*"', "  }", "]"];
+    expect(redactCookieBlocks(window)).toEqual(window);
   });
 });

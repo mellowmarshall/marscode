@@ -2,7 +2,7 @@
 import * as NodeCrypto from "node:crypto";
 import * as NodePath from "node:path";
 
-import { redactCookieBlocks } from "./logCookieRecords.ts";
+import { redactCookieBlocks } from "./logCookieBlocks.ts";
 import { redactLogLine } from "./logFileGuard.ts";
 import { sanitizeJobText } from "./types.ts";
 

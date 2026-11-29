@@ -4,7 +4,7 @@
  * polluting KPI tiles and time-series charts, and classifies log tailing failures into explicit
  * user-facing states.
  */
-import { redactCookieBlocks } from "./logCookieRecords.ts";
+import { redactCookieBlocks } from "./logCookieBlocks.ts";
 import { redactLogLine, type LogOpenFailureKind } from "./logFileGuard.ts";
 import { getProgressBarFrameKey } from "./progressExtractor.ts";
 import {

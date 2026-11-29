@@ -1,5 +1,5 @@
 /** Bounded, redacted tail of a ship-queue job log, and the post-merge sync failure reason it records. */
-import { redactCookieBlocks } from "./logCookieRecords.ts";
+import { redactCookieBlocks } from "./logCookieBlocks.ts";
 import { redactLogLine } from "./logFileGuard.ts";
 import { readShipJobLogRange, type ShipJobLogStat } from "./shipQueueJobLogFile.ts";
 import { sanitizeJobText } from "./types.ts";

@@ -9,7 +9,7 @@ import {
   type ExtractedLineRecord,
   type ExtractedNumericValue,
 } from "./extractors.ts";
-import { openValidatedLogFile, type ValidatedLogHandle } from "./logFileGuard.ts";
+import { openValidatedLogFile, redactLogLine, type ValidatedLogHandle } from "./logFileGuard.ts";
 import { extractGenericProgress } from "./progressExtractor.ts";
 import type { JobLogSourceConfig } from "./types.ts";
 
@@ -155,8 +155,10 @@ export class AdaptiveLogTailer {
   }
 
   private pushTailLine(raw: string): void {
-    const clean = stripAnsi(raw).trimEnd();
-    if (!clean) return;
+    const stripped = stripAnsi(raw).trimEnd();
+    if (!stripped) return;
+    // Redact before clipping: a clip could cut off the part that names a secret.
+    const clean = redactLogLine(stripped);
     const clipped = clean.length > 512 ? `${clean.slice(0, 512)}…` : clean;
     const bytes = Buffer.byteLength(clipped, "utf8");
     this.tailLines.push(clipped);

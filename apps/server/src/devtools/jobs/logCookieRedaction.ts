@@ -175,7 +175,7 @@ function redactCurlCookieFlags(line: string): string {
  * data. Cookie names and non-secret Set-Cookie attributes (Path, Domain, Expires, …) stay.
  * It works on one line: a value on the line after its header (multi-line object dumps) is not seen.
  */
-function redactCurlArgvCookies(line: string): string {
+export function redactCurlArgvCookies(line: string): string {
   const curlAt = line.search(CURL_COMMAND_RE);
   let out = "";
   let last = 0;

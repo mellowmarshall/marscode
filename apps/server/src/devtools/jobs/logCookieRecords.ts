@@ -1,4 +1,4 @@
-import { REDACTED, redactCookieString, redactStructuredValue } from "./logCookieValue.ts";
+import { REDACTED, redactCookieString } from "./logCookieValue.ts";
 import { closingQuoteIndex } from "./logQuoteScan.ts";
 
 /**
@@ -9,7 +9,8 @@ import { closingQuoteIndex } from "./logQuoteScan.ts";
 // Header records (HAR, Postman, .NET: `{name: "Cookie", value: "…"}`) and cookie objects
 // (Playwright, Puppeteer: `{name: "sid", value: "…", domain: …}`), as JSON or as Node / Python
 // inspect output: keys quoted or not, fields in any order, nested objects, array values.
-const KEY = (names: string) => `(?:(["'])(?:${names})\\1|(?<![\\w$])(?:${names}))\\s*[:=]\\s*`;
+export const KEY = (names: string) =>
+  `(?:(["'])(?:${names})\\1|(?<![\\w$])(?:${names}))\\s*[:=]\\s*`;
 const RECORD_VALUE_RE = new RegExp(KEY("value|val"), "gi");
 const RECORD_NAME_RE = new RegExp(`${KEY("name|key|header")}(["'])((?:set-)?cookie2?)\\2`, "gi");
 const COOKIE_NAME_KEY_RE = new RegExp(KEY("name"), "gi");
@@ -25,10 +26,10 @@ const COOKIE_REPR_RE = /<(?:Cookie (?=[^\s=<>]+=)|(?:Simple|Base)Cookie: )([^<>]
 const NETSCAPE_JAR_RE =
   /^((?:#HttpOnly_)?\S+\t(?:TRUE|FALSE)\t\S*\t(?:TRUE|FALSE)\t\d+\t[^\t]*\t).+$/;
 
-const isQuote = (ch: string | undefined): ch is '"' | "'" => ch === '"' || ch === "'";
+export const isQuote = (ch: string | undefined): ch is '"' | "'" => ch === '"' || ch === "'";
 
 /** End index (exclusive) of the quoted string that opens at `at`, or the line length. */
-function stringEnd(line: string, at: number): number {
+export function stringEnd(line: string, at: number): number {
   const close = closingQuoteIndex(line, line[at]!, at + 1);
   // A string never spans a line break (the block pass joins log lines with "\n").
   const newline = line.indexOf("\n", at + 1);
@@ -62,7 +63,7 @@ function innermostObjects(line: string, positions: ReadonlyArray<number>): Map<n
 }
 
 /** Redacts the contents of the string that opens at `at`, closed or not (unclosed: no quote). */
-function redactString(
+export function redactString(
   line: string,
   at: number,
   redact: (value: string) => string,
@@ -142,7 +143,7 @@ function recordKinds(line: string): Map<number, RecordKind> {
  * Redacts the value of each header record whose name is Cookie or Set-Cookie (keeping cookie
  * names), and of each cookie object (the whole value). Linear in the line length.
  */
-function redactHeaderRecords(line: string): string {
+export function redactHeaderRecords(line: string): string {
   const matches = [...line.matchAll(RECORD_VALUE_RE)];
   if (matches.length === 0) return line;
   const kinds = recordKinds(line);
@@ -189,78 +190,4 @@ export function redactCookieRecords(line: string): string {
       const tail = forAt === -1 ? "" : body.slice(forAt);
       return `${open}${redactCookieString(pairs.replace(/\s+(?=\w+=)/g, "; "), false)}${tail}>`;
     });
-}
-
-// A cookie key whose array value opens at the end of a line (`"set-cookie": [` pretty-printed).
-const COOKIE_ARRAY_KEY_RE =
-  /(["']?)(?<![\w-])((?:[A-Za-z][A-Za-z0-9]*[-_])*(?:set)?cookies?2?)\1\s*[:=]\s*(?=[[{])/gi;
-
-const NAMED_RECORD_RE = new RegExp(KEY("name|key|header"), "i");
-const HEAD_RECORD = '{"name":"Cookie",';
-
-/**
- * Synthetic openers for a tail window that starts inside one or more objects (closers with no
- * opener). The outermost cut object is read as a Cookie record unless its own keys name a record
- * (fail safe: its name line may be cut off); deeper cut objects get a plain `{`.
- */
-function headPrefix(text: string): string {
-  const depths: number[] = [];
-  let depth = 0;
-  let min = 0;
-  for (let i = 0; i < text.length; i += 1) {
-    if (isQuote(text[i])) {
-      const end = stringEnd(text, i);
-      for (; i < end; i += 1) depths.push(depth);
-      i -= 1;
-      continue;
-    }
-    if (text[i] === "{" || text[i] === "(") depth += 1;
-    else if (text[i] === "}" || text[i] === ")") depth -= 1;
-    min = Math.min(min, depth);
-    depths.push(depth);
-  }
-  if (min === 0) return "";
-  let own = "";
-  for (let i = 0; i < text.length; i += 1) if (depths[i] === min + 1) own += text[i];
-  return `${NAMED_RECORD_RE.test(own) ? "{" : HEAD_RECORD}${"{".repeat(-min - 1)}`;
-}
-
-// A Fetch-style header pair spread over lines: `[\n  "Cookie",\n  "sid=…"\n]`.
-const COOKIE_PAIR_RE = /\[\s*(["'])((?:set-)?cookie2?)\1\s*,\s*(?=["'])/gi;
-
-/**
- * Redacts cookies in records and cookie arrays that a pretty printer spreads over several log
- * lines (`{\n  "name": "Cookie",\n  "value": "…"\n}`), which no single line shows whole. Runs
- * before per-line redaction; keeps the line count, or returns the lines unchanged.
- */
-export function redactCookieBlocks(lines: ReadonlyArray<string>): string[] {
-  if (lines.length < 2) return [...lines];
-  const joined = lines.join("\n");
-  if (!/cookie|\bval/i.test(joined)) return [...lines];
-  // A tail window can start inside a record whose name line was cut off (see headPrefix).
-  const prefix = headPrefix(joined);
-  let text = redactHeaderRecords(prefix + joined).slice(prefix.length);
-  let out = "";
-  let last = 0;
-  for (const match of text.matchAll(COOKIE_PAIR_RE)) {
-    if (match.index < last) continue;
-    const start = match.index + match[0].length;
-    const isSetCookie = /^set/i.test(match[2]!);
-    const value = redactString(text, start, (v) => redactCookieString(v, isSetCookie));
-    out += `${text.slice(last, start)}${value.text}`;
-    last = value.end;
-  }
-  text = out + text.slice(last);
-  out = "";
-  last = 0;
-  for (const match of text.matchAll(COOKIE_ARRAY_KEY_RE)) {
-    if (match.index < last) continue;
-    const start = match.index + match[0].length;
-    const value = redactStructuredValue(text, start, /set/i.test(match[2]!));
-    out += `${text.slice(last, start)}${value.text}`;
-    last = value.end;
-  }
-  text = out + text.slice(last);
-  const redacted = text.split("\n");
-  return redacted.length === lines.length ? redacted : [...lines];
 }

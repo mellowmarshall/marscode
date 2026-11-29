@@ -14,7 +14,7 @@ import {
   type ExtractedNumericValue,
 } from "./extractors.ts";
 import { formatMetricLabel, isNoiseMetricKey, mapLogOpenFailureKind } from "./jobMetricFilter.ts";
-import { openValidatedLogFile } from "./logFileGuard.ts";
+import { openValidatedLogFile, redactLogLine } from "./logFileGuard.ts";
 import { AdaptiveLogTailer, type LogTailBatch } from "./LogTailer.ts";
 import { isStallAnomalyText, type ManagedJobRecord } from "./managedJobHelpers.ts";
 import { extractGenericProgress } from "./progressExtractor.ts";
@@ -248,8 +248,10 @@ function ingestExtractedRecords(
 }
 
 function pushStreamTailLine(job: ManagedJobRecord, raw: string): void {
-  const clean = stripAnsi(raw).trimEnd();
-  if (!clean) return;
+  const stripped = stripAnsi(raw).trimEnd();
+  if (!stripped) return;
+  // Redact before clipping: a clip could cut off the part that names a secret.
+  const clean = redactLogLine(stripped);
   const clipped = clean.length > 512 ? `${clean.slice(0, 512)}…` : clean;
   const bytes = Buffer.byteLength(clipped, "utf8");
   job.streamTailLines.push(clipped);

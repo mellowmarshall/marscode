@@ -6,7 +6,7 @@ import {
   formatRedactedCommand,
   resolveJobLogState,
 } from "./jobMetricFilter.ts";
-import { redactCookieBlocks } from "./logCookieRecords.ts";
+import { redactCookieBlocks } from "./logCookieBlocks.ts";
 import { redactLogLine } from "./logFileGuard.ts";
 import type { AdaptiveLogTailer } from "./LogTailer.ts";
 import type {
