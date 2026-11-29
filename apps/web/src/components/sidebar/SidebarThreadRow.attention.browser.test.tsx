@@ -13,7 +13,8 @@ vi.mock("../../devtools/devtoolsClient", async (importOriginal) => {
 });
 
 import "~/index.css";
-import { render } from "../../../test/render";
+import { act, fakeTimers, render } from "../../../test/render";
+import { applyGuardBrokerEvent, clearPendingGuardsForEnv } from "../../devtools/devtoolsStore";
 import { makeThreadFixture } from "../../test-fixtures";
 import { TooltipProvider } from "../ui/tooltip";
 import { SortableThreadRow } from "./SidebarThreadRow";
@@ -80,19 +81,66 @@ function Row(props: { readonly secret: boolean; readonly question: boolean }) {
   );
 }
 
+const FIXED_NOW_ISO = "2026-11-28T20:00:00.000Z";
+const FIXED_EXPIRES_ISO = "2026-11-28T20:04:05.000Z";
+
+function usePendingGuardsCleanup(): Disposable {
+  return {
+    [Symbol.dispose]() {
+      clearPendingGuardsForEnv(ENV);
+    },
+  };
+}
+
 describe("sidebar row attention for a pending secret request", () => {
   it("glows and reads Approval in red, like any approval", async () => {
+    using _guards = usePendingGuardsCleanup();
     await using _screen = await render(<Row secret question={false} />);
     const label = page.getByText("Approval", { exact: true });
     await expect.element(label).toBeVisible();
     expect(label.element().closest(".text-destructive")).not.toBeNull();
+    expect(document.querySelector("[data-testid='approval-countdown']")).toBeNull();
     const row = document.querySelector(".sidebar-approval-glow");
     expect(row).not.toBeNull();
     expect(row!.textContent).toContain("Install build tools");
     expect(getComputedStyle(row!).animationName).toBe("approval-row-glow");
   });
 
+  it("shows a live countdown beside Approval when a pending guard approval has expiresAt", async () => {
+    using _timers = fakeTimers({ now: new Date(FIXED_NOW_ISO) });
+    using _guards = usePendingGuardsCleanup();
+    applyGuardBrokerEvent(ENV, "local", {
+      type: "snapshot",
+      pending: [
+        {
+          requestId: "req-countdown-1",
+          guard: "git",
+          command: ["git", "push", "--force"],
+          cwd: "/workspace/example-repo",
+          threadId: "thread-a",
+          pid: 1234,
+          argvSha256: "a".repeat(64),
+          refusal: "force push blocked",
+          proposedReason: "owner approval required",
+          session: "session-a",
+          createdAt: FIXED_NOW_ISO,
+          expiresAt: FIXED_EXPIRES_ISO,
+        },
+      ],
+    });
+    await using _screen = await render(<Row secret={false} question={false} />);
+    await expect.element(page.getByText("Approval", { exact: true })).toBeVisible();
+    const countdown = page.getByTestId("approval-countdown");
+    await expect.element(countdown).toBeVisible();
+    expect(countdown.element().textContent).toBe("4m 5s");
+    await act(async () => {
+      vi.advanceTimersByTime(1_000);
+    });
+    expect(countdown.element().textContent).toBe("4m 4s");
+  });
+
   it("keeps an ordinary question as Input, without the glow", async () => {
+    using _guards = usePendingGuardsCleanup();
     await using _screen = await render(<Row secret={false} question />);
     await expect.element(page.getByText("Input", { exact: true })).toBeVisible();
     expect(document.querySelector(".sidebar-approval-glow")).toBeNull();

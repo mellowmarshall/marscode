@@ -79,7 +79,8 @@ import type { MessageResolver } from "../../i18n/messages";
 import { useRightPanelStore } from "../../rightPanelStore";
 import { useShowSidebarJobStatus } from "../../devtools/devtoolsPreferences";
 import { useJobProgressPercent, useThreadJobStatus } from "../../devtools/jobs/jobsStore";
-import { useThreadHasDevtoolsApproval } from "../../devtools/useThreadDevtoolsApprovals";
+import { useThreadDevtoolsApprovalStatus } from "../../devtools/useThreadDevtoolsApprovals";
+import { ApprovalCountdown } from "../ApprovalCountdown";
 import { ThreadGrantKeyBadge } from "../../devtools/ThreadGrantKeyBadge";
 import { useOpenPrLink } from "../../lib/openPullRequestLink";
 import { useUiStateStore } from "../../uiStateStore";
@@ -791,16 +792,18 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
     : null;
 
   const isUnread = hasUnseenCompletion({ ...thread, lastVisitedAt });
-  const hasDevtoolsApproval = useThreadHasDevtoolsApproval({
+  const devtoolsApproval = useThreadDevtoolsApprovalStatus({
     environmentId: thread.environmentId,
     threadId: thread.id,
     enabled: leaseLiveStatus,
   });
   const baseStatus = resolveSidebarRowStatus({ ...thread, lastVisitedAt });
   const status =
-    hasDevtoolsApproval && baseStatus !== "approval" && baseStatus !== "input"
+    devtoolsApproval.hasApproval && baseStatus !== "approval" && baseStatus !== "input"
       ? "approval"
       : baseStatus;
+  const approvalExpiresAt =
+    status === "approval" && baseStatus !== "approval" ? devtoolsApproval.earliestExpiresAt : null;
   const [showSidebarJobStatus] = useShowSidebarJobStatus();
   const jobStatus = useThreadJobStatus({
     environmentId: thread.environmentId,
@@ -1491,12 +1494,20 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
                       // Keep bounded so a status label can never crush the flex-1 thread title.
                       <span
                         className={cn(
-                          "inline-flex max-w-28 min-w-0 items-center gap-1 text-xs font-medium",
+                          "inline-flex min-w-0 items-center gap-1 text-xs font-medium",
+                          topStatus.icon === "approval" && approvalExpiresAt
+                            ? "max-w-40"
+                            : "max-w-28",
                           topStatus.className,
                         )}
                       >
                         <TopStatusIcon icon={topStatus.icon} className="size-3" />
                         <span className="truncate">{topStatus.label}</span>
+                        {topStatus.icon === "approval" && approvalExpiresAt ? (
+                          <span aria-hidden>
+                            <ApprovalCountdown expiresAt={approvalExpiresAt} className="text-xs" />
+                          </span>
+                        ) : null}
                         {topStatus.icon === "job" && jobStatus?.hasProgress ? (
                           <ThreadJobProgressLeaf
                             environmentId={thread.environmentId}
@@ -1734,6 +1745,10 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
                                 environmentId={thread.environmentId}
                                 startedAt={thread.latestRun?.completedAt ?? null}
                               />
+                            </span>
+                          ) : status === "approval" && approvalExpiresAt ? (
+                            <span aria-hidden>
+                              <ApprovalCountdown expiresAt={approvalExpiresAt} />
                             </span>
                           ) : null}
                         </span>
