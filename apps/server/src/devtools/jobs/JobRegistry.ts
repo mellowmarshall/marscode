@@ -1,33 +1,22 @@
 // @effect-diagnostics nodeBuiltinImport:off globalTimers:off globalDate:off - Unified in-process Jobs registry bridging Ship Queue, T3 native background commands, and live cerno processes.
-import * as NodeCrypto from "node:crypto";
 import * as NodeOS from "node:os";
 
-import { CommandId, ProjectId, ThreadId } from "@t3tools/contracts";
-import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import * as Option from "effect/Option";
-import * as Stream from "effect/Stream";
 
-import * as GitWorkflowService from "../../git/GitWorkflowService.ts";
-import * as CommandOutputHub from "../../orchestration-v2/CommandOutputHub.ts";
-import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
-import * as ProjectService from "../../project/ProjectService.ts";
-import * as KnownWorkspaces from "../../workspace/KnownWorkspaces.ts";
-import { findBranchRestoreSource } from "../../workspace/restoreMissingWorktree.ts";
 import { cancelShipQueueJob } from "../ShipQueueEventStream.ts";
 import { BackgroundTaskBridge, type BackgroundTaskBridgeOptions } from "./BackgroundTaskBridge.ts";
-import type { CommandExecutionTurnItem } from "./BackgroundTaskLifecycle.ts";
 import { CernoVisibilityCoordinator, indexCernoCandidates } from "./cernoJobMatcher.ts";
 import { CernoProcessBridge, type CernoProcessBridgeOptions } from "./CernoProcessBridge.ts";
-import { JobEventBroadcaster } from "./JobEventStream.ts";
 import {
-  collectJobLoadTargets,
-  JobProcessLoadTracker,
-  keepUnreusedRoots,
-  type ProcessTableRow,
-} from "./jobProcessLoad.ts";
+  DelegateShellHealthTracker,
+  syncJobProcessTable,
+  type DelegateShellHealthOptions,
+} from "./delegateShellHealth.ts";
+import { JobEventBroadcaster } from "./JobEventStream.ts";
+import { JobProcessLoadTracker, type ProcessTableRow } from "./jobProcessLoad.ts";
+import { buildJobRegistryLayerOptions } from "./JobRegistryRuntimeWiring.ts";
 import { stripJobSummaryCmdline } from "./managedJobHelpers.ts";
 import { ShipQueueBridge } from "./ShipQueueBridge.ts";
 import {
@@ -49,6 +38,7 @@ export interface JobRegistryOptions {
   readonly enableShipBridge?: boolean | undefined;
   readonly enableCernoBridge?: boolean | undefined;
   readonly cernoBridge?: CernoProcessBridgeOptions | null | undefined;
+  readonly delegateHealth?: DelegateShellHealthOptions | undefined;
   readonly backgroundBridge?: BackgroundBridgeConfig | null | undefined;
   readonly shipWorktreeDetacher?: ShipQueueWorktreeDetacherOptions | null | undefined;
 }
@@ -84,12 +74,7 @@ export class JobRegistry extends Context.Service<JobRegistry, JobRegistryService
 ) {}
 
 export function makeJobRegistry(options: JobRegistryOptions = {}): JobRegistryService {
-  const loads = new JobProcessLoadTracker(() => Date.now());
   let processTableSeq = 0;
-  const formatSummaryForScope = (summary: JobSummary, includeCmdline: boolean): JobSummary => {
-    const withLoad = loads.attach(summary);
-    return includeCmdline ? withLoad : stripJobSummaryCmdline(withLoad);
-  };
   const shipJobs = new Map<string, JobSummary>();
   let queueMeta: JobsQueueMeta = {};
   let lastShipRefreshAtMs = 0;
@@ -132,6 +117,7 @@ export function makeJobRegistry(options: JobRegistryOptions = {}): JobRegistrySe
         },
         onRemoved: (jobId) => {
           visibility?.removeBgEntry(jobId);
+          delegateHealth.remove(jobId);
           broadcaster.markRemoved(jobId);
           visibility?.sync();
         },
@@ -171,9 +157,26 @@ export function makeJobRegistry(options: JobRegistryOptions = {}): JobRegistrySe
       })
     : null;
 
-  // A live background job that hides its cerno process shows that process's health.
-  const formatBgSummary = (summary: JobSummary, includeCmdline: boolean): JobSummary =>
-    formatSummaryForScope(visibility?.withLiveCerno(summary) ?? summary, includeCmdline);
+  const nowMs = () =>
+    options.delegateHealth?.nowMs?.() ?? cernoBridge?.currentNowMs() ?? Date.now();
+  const loads = new JobProcessLoadTracker(nowMs);
+  const delegateHealth = new DelegateShellHealthTracker({
+    platform: cernoBridge?.getPlatform(),
+    nowMs,
+    readProcStartTicks: cernoBridge ? (pid) => cernoBridge.readStartTicks(pid) : undefined,
+    resolveThreadId: cernoBridge ? (pid) => cernoBridge.resolveThreadId(pid) : undefined,
+    ...options.delegateHealth,
+  });
+  const formatSummaryForScope = (summary: JobSummary, includeCmdline: boolean): JobSummary => {
+    const withLoad = loads.attach(summary);
+    return includeCmdline ? withLoad : stripJobSummaryCmdline(withLoad);
+  };
+
+  // A live background job carries its paired cerno watch's verdict, or its delegate shell health.
+  const formatBgSummary = (summary: JobSummary, includeCmdline: boolean): JobSummary => {
+    const withCerno = visibility?.withLiveCerno(summary) ?? summary;
+    return formatSummaryForScope(delegateHealth.attach(withCerno), includeCmdline);
+  };
 
   const readVisibleCernoSummaries = (includeCmdline: boolean): JobSummary[] => {
     if (!cernoBridge || !visibility) return [];
@@ -313,7 +316,7 @@ export function makeJobRegistry(options: JobRegistryOptions = {}): JobRegistrySe
             };
           }
         }
-        return bgDetail;
+        return delegateHealth.attachDetail(bgDetail);
       }
       const ship = shipJobs.get(id);
       if (!ship) return null;
@@ -352,29 +355,33 @@ export function makeJobRegistry(options: JobRegistryOptions = {}): JobRegistrySe
 
     setDefaultStallMinutes(minutes: number) {
       backgroundBridge?.setDefaultStallMinutes(minutes);
+      delegateHealth.setStallThresholdMs(minutes * 60_000);
     },
 
     async applyProcessTable(rows) {
-      if (!cernoBridge) return;
+      if (!cernoBridge && !backgroundBridge) return;
       const seq = ++processTableSeq;
-      await cernoBridge.ensureObservedTicksFresh();
-      // A newer table supersedes this one while the cerno scan ran.
+      if (cernoBridge) await cernoBridge.ensureObservedTicksFresh();
       if (seq !== processTableSeq) return;
-      const roots = visibility?.liveCernoRootsByBg(
-        indexCernoCandidates(cernoBridge.listMatchCandidates()),
-      );
-      const targets = collectJobLoadTargets({
+      const dirtyIds = await syncJobProcessTable({
+        rows,
         localHostname: cernoHostname,
-        cernoSummaries: readVisibleCernoSummaries(true),
-        backgroundSummaries: (backgroundBridge?.listSummaries() ?? []).filter(
-          (s) => !visibility?.suppressedBgIds.has(s.id),
-        ),
-        rootForBackgroundJob: (id) => roots?.get(id),
+        isStale: () => seq !== processTableSeq,
+        cernoSummaries: () => readVisibleCernoSummaries(true),
+        backgroundSummaries: () =>
+          (backgroundBridge?.listSummaries() ?? []).filter(
+            (s) => !visibility?.suppressedBgIds.has(s.id),
+          ),
+        backgroundCommand: (id) => backgroundBridge?.getDetail(id)?.command,
+        cernoRootsByBg: () =>
+          cernoBridge && visibility
+            ? visibility.liveCernoRootsByBg(indexCernoCandidates(cernoBridge.listMatchCandidates()))
+            : new Map(),
+        observedCernoStartTicks: (pid) => cernoBridge?.observedStartTicks(pid) ?? null,
+        delegateHealth,
+        loads,
       });
-      const live = await keepUnreusedRoots(targets, (pid) => cernoBridge.observedStartTicks(pid));
-      if (seq !== processTableSeq) return;
-      // Non-urgent: load deltas ride the broadcaster's 1 s coalescing window.
-      for (const id of loads.apply(rows, live)) broadcaster.markDirty(id, false);
+      for (const id of dirtyIds) broadcaster.markDirty(id, false);
     },
 
     async dispose() {
@@ -390,110 +397,7 @@ export function makeJobRegistry(options: JobRegistryOptions = {}): JobRegistrySe
 export const layer = Layer.effect(
   JobRegistry,
   Effect.gen(function* () {
-    const context = yield* Effect.context<never>();
-    const runPromise = Effect.runPromiseWith(context);
-    const knownWorkspaces = yield* KnownWorkspaces.KnownWorkspaces;
-    const threadMgmt = yield* ThreadManagementService.ThreadManagementService;
-    const commandOutputHub = yield* CommandOutputHub.CommandOutputHub;
-    const projects = yield* ProjectService.ProjectService;
-    const gitWorkflow = yield* GitWorkflowService.GitWorkflowService;
-    const platform = yield* HostProcess.Platform;
-
-    const isWorkspaceAllowed = (realPath: string) =>
-      runPromise(knownWorkspaces.contains(realPath).pipe(Effect.orElseSucceed(() => false)));
-
-    const registry = makeJobRegistry({
-      enableShipBridge: true,
-      cernoBridge: { platform, isWorkspaceAllowed },
-      shipWorktreeDetacher: {
-        findThreadsByWorktreePath: (worktreePath) =>
-          runPromise(
-            threadMgmt.getShellSnapshot({ worktreePath }).pipe(
-              Effect.map((snapshot) => snapshot.threads),
-              Effect.orElseSucceed(() => []),
-            ),
-          ),
-        getThreadById: (threadId) =>
-          runPromise(
-            threadMgmt
-              .getThreadShell(ThreadId.make(threadId))
-              .pipe(Effect.orElseSucceed(() => null)),
-          ),
-        isBranchRemoved: ({ projectId, branch }) =>
-          projectId
-            ? runPromise(
-                Effect.gen(function* () {
-                  const project = Option.getOrUndefined(
-                    yield* projects.getById(ProjectId.make(projectId)),
-                  );
-                  if (project === undefined) return false;
-                  const source = yield* findBranchRestoreSource(
-                    gitWorkflow,
-                    project.workspaceRoot,
-                    branch,
-                  );
-                  return source.kind === "missing";
-                }).pipe(Effect.orElseSucceed(() => false)),
-              )
-            : Promise.resolve(false),
-        detachThread: async ({ threadId, expectedWorktreePath, expectedBranch }) => {
-          await runPromise(
-            threadMgmt
-              .dispatch({
-                type: "thread.metadata.update",
-                commandId: CommandId.make(`ship-queue-worktree-detach:${NodeCrypto.randomUUID()}`),
-                threadId: ThreadId.make(threadId),
-                worktreePath: null,
-                branch: null,
-                expectedWorktreePath,
-                expectedBranch,
-              })
-              .pipe(Effect.ignore),
-          );
-        },
-      },
-      backgroundBridge: {
-        isWorkspaceAllowed,
-        getShellSnapshot: () => runPromise(threadMgmt.getShellSnapshot({ location: "active" })),
-        getRunningCommandsForThread: (threadId) =>
-          runPromise(
-            threadMgmt
-              .getThreadRecords(threadId, ["turnItems"], {
-                turnItemTypes: ["command_execution"],
-                turnItemStatuses: ["running", "waiting"],
-              })
-              .pipe(
-                Effect.map((records) =>
-                  records.turnItems.filter(
-                    (item): item is CommandExecutionTurnItem => item.type === "command_execution",
-                  ),
-                ),
-              ),
-          ),
-        streamDomainEvents: threadMgmt.streamDomainEvents,
-        subscribeCommandOutput: (target) =>
-          commandOutputHub.subscribe(target).pipe(Stream.catch(() => Stream.empty)),
-        stopThread: async (threadId, reason) => {
-          try {
-            await runPromise(
-              threadMgmt.dispatch({
-                type: "thread.stop",
-                commandId: CommandId.make(`devtools-job-stop:${NodeCrypto.randomUUID()}`),
-                threadId: ThreadId.make(threadId),
-                stopDelegatedTasks: false,
-                reason,
-              }),
-            );
-            return { ok: true };
-          } catch (err) {
-            return {
-              ok: false,
-              error: err instanceof Error ? err.message : String(err),
-            };
-          }
-        },
-      },
-    });
+    const registry = makeJobRegistry(yield* buildJobRegistryLayerOptions);
     yield* Effect.addFinalizer(() => Effect.promise(() => registry.dispose()));
     return registry;
   }),

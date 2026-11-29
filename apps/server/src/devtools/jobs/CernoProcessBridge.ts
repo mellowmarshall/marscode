@@ -187,6 +187,22 @@ export class CernoProcessBridge {
     return this.ensureFresh(this.observedTicksMaxAgeMs());
   }
 
+  readStartTicks(pid: number): Promise<number | null> {
+    return this.readProcStartTicksFn(pid);
+  }
+
+  resolveThreadId(pid: number): Promise<string | undefined> {
+    return this.resolveThreadIdFn(pid);
+  }
+
+  currentNowMs(): number {
+    return this.nowMs();
+  }
+
+  getPlatform(): NodeJS.Platform {
+    return this.platform;
+  }
+
   private observedTicksMaxAgeMs(): number {
     return this.pollIntervalMs * 2;
   }
