@@ -100,6 +100,8 @@ describe("PluginGate", () => {
     expect(resolveDevtoolsRouteOwner("/review-stats")).toBe("playbook");
     expect(resolveDevtoolsRouteOwner("/review-threads/verify")).toBe("playbook");
     expect(resolveDevtoolsRouteOwner("/ship-queue/status")).toBe("shipQueue");
+    expect(resolveDevtoolsRouteOwner("/ship-queue/deps")).toBe("shipQueue");
+    expect(resolveDevtoolsRouteOwner("/ship-queue/deps/decide")).toBe("hostGuards");
     expect(resolveDevtoolsRouteOwner("/guards/pending")).toBe("hostGuards");
     expect(resolveDevtoolsRouteOwner("/guards/grants")).toBe("core");
     expect(resolveDevtoolsRouteOwner("/guards/grants/g-1/revoke")).toBe("core");
@@ -121,6 +123,20 @@ describe("PluginGate", () => {
     expect(disabledPluginForDevtoolsRoute("/stats/cerno", disabledSettings)).toBe("cerno");
     expect(disabledPluginForDevtoolsRoute("/review-stats", disabledSettings)).toBe("playbook");
     expect(disabledPluginForDevtoolsRoute("/ship-queue/deps", disabledSettings)).toBe("shipQueue");
+    expect(disabledPluginForDevtoolsRoute("/ship-queue/deps/decide", disabledSettings)).toBe(
+      "hostGuards",
+    );
+    const hostGuardsOnlyDisabled: ServerSettings = {
+      ...DEFAULT_SERVER_SETTINGS,
+      plugins: {
+        ...DEFAULT_SERVER_SETTINGS.plugins,
+        hostGuards: { enabled: false },
+      },
+    };
+    expect(disabledPluginForDevtoolsRoute("/ship-queue/deps", hostGuardsOnlyDisabled)).toBeNull();
+    expect(disabledPluginForDevtoolsRoute("/ship-queue/deps/decide", hostGuardsOnlyDisabled)).toBe(
+      "hostGuards",
+    );
     expect(disabledPluginForDevtoolsRoute("/guards/pending", disabledSettings)).toBe("hostGuards");
     expect(disabledPluginForDevtoolsRoute("/guards/grants", disabledSettings)).toBeNull();
     expect(

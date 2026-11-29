@@ -386,9 +386,10 @@ function SingleEnvApprovalWatcher({
     };
   }, [environmentId, canStreamGuards, useMux, access]);
 
-  // 3. Watch live ship-queue jobs -> refresh shared deps and notify attributed threads on holds
-  const jobsState = useSharedJobs(!caps.unsupported && shipQueueEnabled ? environmentId : null);
-  const shipJobs: ReadonlyArray<ShipQueueJob> = shipQueueEnabled
+  // 3. Watch live ship-queue jobs -> refresh shared deps and notify attributed threads on holds (decisions require Host guards broker)
+  const depApprovalsEnabled = shipQueueEnabled && hostGuardsEnabled;
+  const jobsState = useSharedJobs(!caps.unsupported && depApprovalsEnabled ? environmentId : null);
+  const shipJobs: ReadonlyArray<ShipQueueJob> = depApprovalsEnabled
     ? jobsState.jobs.flatMap((j) => (j.source === "ship-queue" && j.shipJob ? [j.shipJob] : []))
     : [];
   const liveShipJobs = shipJobs.filter(isShipQueueJobLive);
@@ -397,7 +398,7 @@ function SingleEnvApprovalWatcher({
     .join("|");
   const depsState = useSharedShipQueueDeps(
     environmentId,
-    shipQueueEnabled && liveShipJobs.length > 0,
+    depApprovalsEnabled && liveShipJobs.length > 0,
   );
   const depsRepos = depsState.payload?.repos ?? [];
 

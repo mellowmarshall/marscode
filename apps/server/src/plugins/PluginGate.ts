@@ -27,6 +27,8 @@ export const DEVTOOLS_ROUTE_OWNERS: ReadonlyArray<DevtoolsRouteOwnerEntry> = [
   { owner: "playbook", prefix: "/playbook" },
   { owner: "playbook", prefix: "/review-stats" },
   { owner: "playbook", prefix: "/review-threads" },
+  // Dependency decisions mint a GuardGrantBroker preapproval grant, so they require Host guards (which implies Ship Queue).
+  { owner: "hostGuards", prefix: "/ship-queue/deps/decide" },
   { owner: "shipQueue", prefix: "/ship-queue" },
   // Grant listing and revocation also govern active 24h secret/password grants that outlive the guard broker.
   { owner: "core", prefix: "/guards/grants" },

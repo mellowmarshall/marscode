@@ -77,16 +77,17 @@ export function useThreadDevtoolsApprovals(input: {
   const envId = active ? input.environmentId : null;
   const hostGuardsEnabled = !useIsPluginDisabled("hostGuards", envId);
   const shipQueueEnabled = !useIsPluginDisabled("shipQueue", envId);
+  const depApprovalsEnabled = hostGuardsEnabled && shipQueueEnabled;
 
   const envGuards = useDevtoolsSelector((s) =>
     envId && hostGuardsEnabled ? (s.pendingByEnv.get(envId) ?? null) : null,
   );
-  const jobsState = useSharedJobs(shipQueueEnabled ? envId : null);
-  const shipJobs: ReadonlyArray<ShipQueueJob> = shipQueueEnabled
+  const jobsState = useSharedJobs(depApprovalsEnabled ? envId : null);
+  const shipJobs: ReadonlyArray<ShipQueueJob> = depApprovalsEnabled
     ? jobsState.jobs.flatMap((j) => (j.source === "ship-queue" && j.shipJob ? [j.shipJob] : []))
     : [];
   const hasLiveShip = shipJobs.some(isShipQueueJobLive);
-  const depsState = useSharedShipQueueDeps(envId, active && shipQueueEnabled && hasLiveShip);
+  const depsState = useSharedShipQueueDeps(envId, active && depApprovalsEnabled && hasLiveShip);
 
   if (!active || !input.threadId) return EMPTY_DEVTOOLS_APPROVALS;
   const pendingGuards = envGuards ? envGuards.map((item) => item.request) : [];
@@ -113,18 +114,19 @@ export function useChildThreadDevtoolsApprovals(
   const envId = active ? environmentId : null;
   const hostGuardsEnabled = !useIsPluginDisabled("hostGuards", envId);
   const shipQueueEnabled = !useIsPluginDisabled("shipQueue", envId);
+  const depApprovalsEnabled = hostGuardsEnabled && shipQueueEnabled;
   const threads = useQuietThreadShells();
   const envGuards = useDevtoolsSelector((s) =>
     envId && hostGuardsEnabled ? (s.pendingByEnv.get(envId) ?? null) : null,
   );
   const hasHoldingDep = useHasPassiveShipQueueDepHold(
     envId,
-    active && shipQueueEnabled,
+    active && depApprovalsEnabled,
     isDepHoldActionable,
   );
-  const depsState = usePassiveShipQueueDeps(envId, active && shipQueueEnabled && hasHoldingDep);
-  const depsRepos = shipQueueEnabled ? (depsState.payload?.repos ?? []) : [];
-  const jobsState = useSharedJobs(active && shipQueueEnabled && hasHoldingDep ? envId : null);
+  const depsState = usePassiveShipQueueDeps(envId, active && depApprovalsEnabled && hasHoldingDep);
+  const depsRepos = depApprovalsEnabled ? (depsState.payload?.repos ?? []) : [];
+  const jobsState = useSharedJobs(active && depApprovalsEnabled && hasHoldingDep ? envId : null);
 
   if (!active || !environmentId || !parentThreadId) return [];
   const pendingGuards = envGuards ? envGuards.map((item) => item.request) : [];
@@ -230,6 +232,7 @@ export function useThreadDevtoolsApprovalStatus(input: {
   const envId = active ? input.environmentId : null;
   const hostGuardsEnabled = !useIsPluginDisabled("hostGuards", envId);
   const shipQueueEnabled = !useIsPluginDisabled("shipQueue", envId);
+  const depApprovalsEnabled = hostGuardsEnabled && shipQueueEnabled;
   const threads = useQuietThreadShells();
 
   const envGuards = useDevtoolsSelector((s) =>
@@ -237,12 +240,12 @@ export function useThreadDevtoolsApprovalStatus(input: {
   );
   const hasHoldingDep = useHasPassiveShipQueueDepHold(
     envId,
-    active && shipQueueEnabled,
+    active && depApprovalsEnabled,
     isDepHoldActionable,
   );
-  const depsState = usePassiveShipQueueDeps(envId, active && shipQueueEnabled && hasHoldingDep);
-  const depsRepos = shipQueueEnabled ? (depsState.payload?.repos ?? []) : [];
-  const jobsState = useSharedJobs(active && shipQueueEnabled && hasHoldingDep ? envId : null);
+  const depsState = usePassiveShipQueueDeps(envId, active && depApprovalsEnabled && hasHoldingDep);
+  const depsRepos = depApprovalsEnabled ? (depsState.payload?.repos ?? []) : [];
+  const jobsState = useSharedJobs(active && depApprovalsEnabled && hasHoldingDep ? envId : null);
 
   if (!active || !input.environmentId || !input.threadId) return NO_DEVTOOLS_APPROVAL_STATUS;
   const pendingGuards = envGuards ? envGuards.map((item) => item.request) : [];
