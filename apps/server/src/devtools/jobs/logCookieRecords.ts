@@ -198,19 +198,35 @@ const COOKIE_ARRAY_KEY_RE =
 const NAMED_RECORD_RE = new RegExp(KEY("name|key|header"), "i");
 const HEAD_RECORD = '{"name":"Cookie",';
 
-/** Index of the first `}` or `)` with no opener before it (strings skipped), or -1. */
-function firstUnmatchedClose(text: string): number {
+/**
+ * Synthetic openers for a tail window that starts inside one or more objects (closers with no
+ * opener). The outermost cut object is read as a Cookie record unless its own keys name a record
+ * (fail safe: its name line may be cut off); deeper cut objects get a plain `{`.
+ */
+function headPrefix(text: string): string {
+  const depths: number[] = [];
   let depth = 0;
+  let min = 0;
   for (let i = 0; i < text.length; i += 1) {
-    if (isQuote(text[i])) i = stringEnd(text, i) - 1;
-    else if (text[i] === "{" || text[i] === "(") depth += 1;
-    else if (text[i] === "}" || text[i] === ")") {
-      if (depth === 0) return i;
-      depth -= 1;
+    if (isQuote(text[i])) {
+      const end = stringEnd(text, i);
+      for (; i < end; i += 1) depths.push(depth);
+      i -= 1;
+      continue;
     }
+    if (text[i] === "{" || text[i] === "(") depth += 1;
+    else if (text[i] === "}" || text[i] === ")") depth -= 1;
+    min = Math.min(min, depth);
+    depths.push(depth);
   }
-  return -1;
+  if (min === 0) return "";
+  let own = "";
+  for (let i = 0; i < text.length; i += 1) if (depths[i] === min + 1) own += text[i];
+  return `${NAMED_RECORD_RE.test(own) ? "{" : HEAD_RECORD}${"{".repeat(-min - 1)}`;
 }
+
+// A Fetch-style header pair spread over lines: `[\n  "Cookie",\n  "sid=…"\n]`.
+const COOKIE_PAIR_RE = /\[\s*(["'])((?:set-)?cookie2?)\1\s*,\s*(?=["'])/gi;
 
 /**
  * Redacts cookies in records and cookie arrays that a pretty printer spreads over several log
@@ -221,13 +237,22 @@ export function redactCookieBlocks(lines: ReadonlyArray<string>): string[] {
   if (lines.length < 2) return [...lines];
   const joined = lines.join("\n");
   if (!/cookie|\bval/i.test(joined)) return [...lines];
-  // A tail window can start inside a record whose name line was cut off. Close that fragment
-  // in a record of its own; with no name of its own it is read as a Cookie record (fail safe).
-  const head = firstUnmatchedClose(joined);
-  const prefix = head === -1 ? "" : NAMED_RECORD_RE.test(joined.slice(0, head)) ? "{" : HEAD_RECORD;
+  // A tail window can start inside a record whose name line was cut off (see headPrefix).
+  const prefix = headPrefix(joined);
   let text = redactHeaderRecords(prefix + joined).slice(prefix.length);
   let out = "";
   let last = 0;
+  for (const match of text.matchAll(COOKIE_PAIR_RE)) {
+    if (match.index < last) continue;
+    const start = match.index + match[0].length;
+    const isSetCookie = /^set/i.test(match[2]!);
+    const value = redactString(text, start, (v) => redactCookieString(v, isSetCookie));
+    out += `${text.slice(last, start)}${value.text}`;
+    last = value.end;
+  }
+  text = out + text.slice(last);
+  out = "";
+  last = 0;
   for (const match of text.matchAll(COOKIE_ARRAY_KEY_RE)) {
     if (match.index < last) continue;
     const start = match.index + match[0].length;

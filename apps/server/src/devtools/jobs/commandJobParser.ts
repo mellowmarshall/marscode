@@ -2,6 +2,7 @@
 import * as NodeCrypto from "node:crypto";
 import * as NodePath from "node:path";
 
+import { redactCookieBlocks } from "./logCookieRecords.ts";
 import { redactLogLine } from "./logFileGuard.ts";
 import { sanitizeJobText } from "./types.ts";
 
@@ -451,8 +452,8 @@ export function resolveCommandTerminalOutcome(input: {
     if (typeof input.exitCode === "number") {
       return { state: "failed", summary: `Exited with code ${input.exitCode}` };
     }
-    const lastLine = (input.output ?? "")
-      .split(/\r?\n/)
+    // Block-redact first: the last line may be the value line of a record spread over lines.
+    const lastLine = redactCookieBlocks((input.output ?? "").split(/\r?\n/))
       .map((l) => l.trim())
       .filter(Boolean)
       .at(-1);

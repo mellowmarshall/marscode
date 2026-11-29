@@ -3,6 +3,7 @@ import { describe, expect, it } from "@effect/vitest";
 import { redactCookieBlocks } from "./logCookieRecords.ts";
 import { redactLogLine } from "./logFileGuard.ts";
 import { buildRecentTail } from "./jobMetricFilter.ts";
+import { resolveCommandTerminalOutcome } from "./commandJobParser.ts";
 
 // Neutral synthetic cookie values, built at run time so no literal looks like a live session.
 const fill = (char: string, length: number) => char.repeat(length);
@@ -721,5 +722,45 @@ describe("redactLogLine eleventh playbook review regressions", () => {
     expectNoSecrets(redactCookieBlocks(window).map(redactLogLine).join("\n"), [SID]);
     const named = ['  "name": "Accept",', '  "value": "*/*"', "}"];
     expect(redactCookieBlocks(named)).toEqual(named);
+  });
+});
+
+describe("redactLogLine twelfth playbook review regressions", () => {
+  it("redacts a Fetch-style header pair spread over lines", () => {
+    const pairs = JSON.stringify(
+      [
+        ["Accept", "*/*"],
+        ["Cookie", `sid=${SID}`],
+      ],
+      null,
+      2,
+    ).split("\n");
+    const out = redactCookieBlocks(pairs).map(redactLogLine).join("\n");
+    expectNoSecrets(out, [SID]);
+    expect(out).toContain('"*/*"');
+  });
+
+  it("redacts a cookie record whose window starts inside a nested child", () => {
+    const window = [
+      '    "topLevelSite": "https://example.test"',
+      "  },",
+      `  "value": "${SID}"`,
+      "}",
+      "done",
+    ];
+    expectNoSecrets(redactCookieBlocks(window).map(redactLogLine).join("\n"), [SID]);
+  });
+
+  it("block-redacts a failed command's last output line", () => {
+    const output = JSON.stringify({ name: "Cookie", value: `sid=${SID}` }, null, 2).replace(
+      /\n}$/,
+      "",
+    );
+    const outcome = resolveCommandTerminalOutcome({
+      status: "failed",
+      output,
+      wasCancelling: false,
+    });
+    expectNoSecrets(outcome.summary ?? "", [SID]);
   });
 });
