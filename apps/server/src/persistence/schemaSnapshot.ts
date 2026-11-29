@@ -1,6 +1,7 @@
-// @effect-diagnostics nodeBuiltinImport:off - Deterministic SQLite schema snapshot generation, loading, and test-DB bootstrap (PLAYBOOK §14.2, §7.2).
+// @effect-diagnostics nodeBuiltinImport:off - Deterministic SQLite schema snapshot generation, worker template serialization, and test-DB bootstrap (PLAYBOOK §14.2, §7.2).
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
+import * as NodeSqlite from "node:sqlite";
 import * as NodeURL from "node:url";
 
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
@@ -151,41 +152,38 @@ export const generateSchemaSnapshotSql = Effect.gen(function* () {
   return yield* dumpSchemaSnapshotFromClient;
 }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" })));
 
-function parseSchemaSnapshotStatements(snapshotSql: string): ReadonlyArray<string> {
-  return snapshotSql
-    .split(new RegExp(`^${STATEMENT_DELIMITER}$`, "gm"))
-    .slice(1)
-    .map((chunk) => chunk.trim())
-    .filter((chunk) => chunk.length > 0);
+interface SerializableDatabaseSync extends NodeSqlite.DatabaseSync {
+  serialize?(): Uint8Array;
 }
 
-let cachedStatements: ReadonlyArray<string> | null = null;
+let cachedTemplateBytes: Uint8Array | null = null;
 
-function loadSchemaSnapshotStatements(
-  snapshotPath: string = SCHEMA_SNAPSHOT_PATH,
-): ReadonlyArray<string> {
-  if (snapshotPath === SCHEMA_SNAPSHOT_PATH && cachedStatements !== null) {
-    return cachedStatements;
+/**
+ * Builds and serializes an in-memory SQLite template from the committed schema snapshot once
+ * per worker process so each test DB deserializes in microseconds without replaying DDL and
+ * stays isolated from writes in other tests (PLAYBOOK §14.2).
+ */
+export function getSchemaSnapshotBytes(snapshotPath: string = SCHEMA_SNAPSHOT_PATH): Uint8Array {
+  if (snapshotPath === SCHEMA_SNAPSHOT_PATH && cachedTemplateBytes !== null) {
+    return cachedTemplateBytes;
   }
   const raw = NodeFS.readFileSync(snapshotPath, "utf8");
-  const stmts = parseSchemaSnapshotStatements(raw);
-  if (snapshotPath === SCHEMA_SNAPSHOT_PATH) {
-    cachedStatements = stmts;
+  const db: SerializableDatabaseSync = new NodeSqlite.DatabaseSync(":memory:");
+  try {
+    if (typeof db.serialize !== "function") {
+      throw new Error(
+        `Node.js ${process.version} DatabaseSync is missing serialize() for schema snapshots`,
+      );
+    }
+    db.exec("PRAGMA auto_vacuum = INCREMENTAL;");
+    db.exec("PRAGMA foreign_keys = ON;");
+    db.exec(raw);
+    const bytes = db.serialize();
+    if (snapshotPath === SCHEMA_SNAPSHOT_PATH) {
+      cachedTemplateBytes = bytes;
+    }
+    return bytes;
+  } finally {
+    db.close();
   }
-  return stmts;
 }
-
-/** Applies the committed SQL schema snapshot to a fresh SqlClient inside one transaction. */
-export const applySchemaSnapshot = Effect.fn("SqlitePersistence.applySchemaSnapshot")(function* (
-  snapshotPath: string = SCHEMA_SNAPSHOT_PATH,
-) {
-  const sql = yield* SqlClient.SqlClient;
-  const statements = loadSchemaSnapshotStatements(snapshotPath);
-  yield* sql.withTransaction(
-    Effect.gen(function* () {
-      for (const stmt of statements) {
-        yield* sql.unsafe(stmt).unprepared;
-      }
-    }),
-  );
-});
