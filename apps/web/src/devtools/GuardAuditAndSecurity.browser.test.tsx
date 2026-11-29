@@ -21,11 +21,13 @@ vi.mock("../state/environments", async (importOriginal) => {
 });
 
 import "~/index.css";
-import { render } from "../../test/render";
+import { act, fakeTimers, render } from "../../test/render";
+import { TooltipProvider } from "../components/ui/tooltip";
 import { closeFleetConsole, setActiveGrantsForEnv } from "./devtoolsStore";
 import { FleetGuardAuditTab } from "./FleetGuardAuditTab";
 import { FALLBACK_PLAYBOOK_SECTIONS } from "./guardAuditTypes";
 import { SecuritySettingsPanel } from "./SecuritySettingsPanel";
+import { ThreadGrantKeyBadge } from "./ThreadGrantKeyBadge";
 
 const ENV = EnvironmentId.make("env-local");
 
@@ -333,5 +335,60 @@ describe("FleetGuardAuditTab and SecuritySettingsPanel", () => {
     rejectNextPost = true;
     await userEvent.click(legacySize);
     await expect.element(legacySize).not.toBeDisabled();
+  });
+
+  it("shows remaining countdown on PR guard_bundle grants and hides badge after expiry", async () => {
+    resetTestState();
+    const fixedNowMs = Date.parse("2026-11-29T12:00:00.000Z");
+    using _timers = fakeTimers({ now: new Date(fixedNowMs) });
+    const activeGrant = {
+      kind: "guard_bundle" as const,
+      grantId: "grant-bundle-active",
+      threadId: "thread-countdown",
+      repo: "example-org/example-repo",
+      branch: "feat/253-countdown",
+      prOrIssue: "#253",
+      guard: "protected-paths",
+      gateIds: ["ci-config"],
+      protectedPaths: [".github/workflows/ci.yml"],
+      protectedDiffSha256: "a".repeat(64),
+      bodySha256: "b".repeat(64),
+      summary: "Workflow approval for #253",
+      reason: "Approved",
+      approvedVia: "modal",
+      createdAt: new Date(fixedNowMs - 60_000).toISOString(),
+      expiresAt: new Date(fixedNowMs + 5 * 60 * 60_000 + 30 * 60_000).toISOString(),
+      useCount: 1,
+      lastUsedAt: new Date(fixedNowMs - 10_000).toISOString(),
+    };
+    setActiveGrantsForEnv(ENV, [activeGrant]);
+
+    await using _badge = await render(
+      <TooltipProvider delay={0}>
+        <ThreadGrantKeyBadge environmentId={ENV} threadId="thread-countdown" />
+      </TooltipProvider>,
+    );
+
+    const badge = page.getByTestId("thread-grant-key-badge");
+    await expect.element(badge).toBeVisible();
+    await userEvent.hover(badge);
+    await act(async () => {
+      vi.advanceTimersByTime(100);
+    });
+    await expect.element(page.getByText("5h 30m left")).toBeVisible();
+
+    await act(async () => {
+      setActiveGrantsForEnv(ENV, [
+        {
+          ...activeGrant,
+          grantId: "grant-bundle-expiring",
+          expiresAt: new Date(fixedNowMs + 5_000).toISOString(),
+        },
+      ]);
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(5_100);
+    });
+    expect(document.querySelector("[data-testid='thread-grant-key-badge']")).toBeNull();
   });
 });

@@ -40,7 +40,11 @@ import {
 import type { GuardExceptionsPayload } from "./guardAuditTypes";
 import { PolicyExceptionsSection } from "./PolicyExceptionsSection";
 import { SecurityModalStatsSection } from "./SecurityModalStatsSection";
-import { formatGrantBriefSummary, formatGrantRemaining } from "./ThreadGrantKeyBadge";
+import {
+  formatGrantBriefSummary,
+  formatGrantRemaining,
+  isGrantActiveAt,
+} from "./ThreadGrantKeyBadge";
 
 const EMPTY_GRANTS: ReadonlyArray<UnifiedActiveGrant> = [];
 
@@ -70,13 +74,14 @@ function SecuritySettingsPanelInner() {
   const environmentId = usePrimaryEnvironmentId();
   const hostGuardsDisabled = useIsPluginDisabled("hostGuards", environmentId);
   const [guardAlerts, setGuardAlerts] = useGuardNotificationMode();
-  const activeGrants = useDevtoolsSelector((s) =>
+  const rawActiveGrants = useDevtoolsSelector((s) =>
     environmentId ? (s.activeGrantsByEnv.get(environmentId) ?? EMPTY_GRANTS) : EMPTY_GRANTS,
   );
   const [exceptions, setExceptions] = useState<GuardExceptionsPayload | null>(null);
   const [loading, setLoading] = useState(false);
   const [revokingId, setRevokingId] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const activeGrants = rawActiveGrants.filter((g) => isGrantActiveAt(g, nowMs));
   const exceptionsSeqRef = useRef(0);
 
   const handleExceptionsChange = (next: GuardExceptionsPayload) => {
