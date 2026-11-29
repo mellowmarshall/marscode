@@ -157,8 +157,9 @@ export function buildLinuxActivateScript(input: {
     READ_ONLY_ACTIVE_RUNS_SH,
     // Only move the new build into the live version path after confirming zero active runs.
     "REPLACED_SAME_VERSION=0",
+    "MOVED_IN_NEW=0",
     'if ! is_staged "$TARGET_DIR"; then',
-    '  if [ -e "$TARGET_DIR" ]; then REPLACED_SAME_VERSION=1; fi',
+    '  if [ -e "$TARGET_DIR" ]; then REPLACED_SAME_VERSION=1; else MOVED_IN_NEW=1; fi',
     '  rm -rf "$TARGET_DIR"',
     '  mv "$READY_DIR" "$TARGET_DIR"',
     "else",
@@ -166,7 +167,16 @@ export function buildLinuxActivateScript(input: {
     "fi",
     'export T3CODE_HOME="$T3_HOME"',
     'export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"',
-    `"$TARGET_DIR/t3" update ${qVer} --yes --allow-downgrade`,
+    "UPDATE_EXIT=0",
+    `"$TARGET_DIR/t3" update ${qVer} --yes --allow-downgrade || UPDATE_EXIT=$?`,
+    // A failed update of a build this run moved in must not stay: every merge has a new version,
+    // so a host that fails each time would keep one more build. A version the service names stays.
+    'if [ "$UPDATE_EXIT" -ne 0 ]; then',
+    `  if [ "$MOVED_IN_NEW" -eq 1 ] && ! grep -qF '"'${qVer}'"' "$T3_HOME/runtime/service-state.json" 2>/dev/null; then`,
+    '    rm -rf "$TARGET_DIR"',
+    "  fi",
+    '  exit "$UPDATE_EXIT"',
+    "fi",
     "if command -v systemctl >/dev/null 2>&1 && systemctl --user cat t3code.service >/dev/null 2>&1; then",
     // When a same-version SHA collision replaced TARGET_DIR, `t3 update` returns early because the
     // version string matches; restart explicitly so the running process loads the new binary.
