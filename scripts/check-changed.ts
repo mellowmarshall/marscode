@@ -43,6 +43,7 @@ import { vitePlusCommand } from "./check-changed-command.ts";
 import {
   changedInputs,
   defaultStepTimeoutSeconds,
+  driftLine,
   runVerdict,
   selectTier,
   tierLine,
@@ -374,6 +375,12 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   const files = [...new Set([...(yield* changedFiles), ...(yield* untrackedFiles)])].sort();
 
   if (files.length === 0) {
+    // Every passing exit compares the key: a file moving between the two queries lists nothing.
+    const before = new Map(inputDigests);
+    if ((yield* inputKey) !== key) {
+      yield* Console.log(driftLine(changedInputs(before, inputDigests)));
+      return false;
+    }
     yield* Console.log(`check:changed: no changes since ${base.slice(0, 12)} (${ref}).`);
     return true;
   }
