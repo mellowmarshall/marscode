@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { EnvironmentId } from "@t3tools/contracts";
-import { msg, useGT } from "gt-react";
+import { Link } from "@tanstack/react-router";
+import { msg, T, useGT } from "gt-react";
 import { KeyRoundIcon, RefreshCwIcon, ShieldIcon, Trash2Icon } from "lucide-react";
 
 import { m } from "~/i18n/messages";
@@ -20,6 +21,7 @@ import {
   SelectValue,
 } from "../components/ui/select";
 import { toastManager } from "../components/ui/toast";
+import { useIsPluginDisabled } from "../plugins/usePlugin";
 import { usePrimaryEnvironmentId } from "../state/environments";
 import { fetchDevtoolsJson } from "./devtoolsClient";
 import type { UnifiedActiveGrant } from "@t3tools/guard-protocol/protocol";
@@ -49,13 +51,15 @@ const GUARD_ALERT_LABELS: Record<GuardNotificationMode, string> = {
   off: msg("Off (modal only)"),
 };
 
-async function fetchSecurityData(envId: EnvironmentId) {
+async function fetchSecurityData(envId: EnvironmentId, includeExceptions: boolean) {
   const [grantsRes, excRes] = await Promise.all([
     fetchDevtoolsJson<{ readonly grants?: ReadonlyArray<UnifiedActiveGrant> }>(
       envId,
       "/guards/grants",
     ),
-    fetchDevtoolsJson<GuardExceptionsPayload>(envId, "/guards/exceptions"),
+    includeExceptions
+      ? fetchDevtoolsJson<GuardExceptionsPayload>(envId, "/guards/exceptions")
+      : Promise.resolve(null),
   ]);
   return { grantsRes, excRes };
 }
@@ -64,6 +68,7 @@ function SecuritySettingsPanelInner() {
   const gt = useGT();
   const searchableSetting = useSearchableSetting();
   const environmentId = usePrimaryEnvironmentId();
+  const hostGuardsDisabled = useIsPluginDisabled("hostGuards", environmentId);
   const [guardAlerts, setGuardAlerts] = useGuardNotificationMode();
   const activeGrants = useDevtoolsSelector((s) =>
     environmentId ? (s.activeGrantsByEnv.get(environmentId) ?? EMPTY_GRANTS) : EMPTY_GRANTS,
@@ -82,12 +87,12 @@ function SecuritySettingsPanelInner() {
   const refreshAll = (envId: EnvironmentId) => {
     const seq = ++exceptionsSeqRef.current;
     setLoading(true);
-    void fetchSecurityData(envId)
+    void fetchSecurityData(envId, !hostGuardsDisabled)
       .then(({ grantsRes, excRes }) => {
         if (grantsRes.ok && Array.isArray(grantsRes.data?.grants)) {
           setActiveGrantsForEnv(envId, grantsRes.data.grants);
         }
-        if (excRes.ok && excRes.data && exceptionsSeqRef.current === seq) {
+        if (excRes && excRes.ok && excRes.data && exceptionsSeqRef.current === seq) {
           setExceptions(excRes.data);
         }
       })
@@ -96,24 +101,24 @@ function SecuritySettingsPanelInner() {
       });
   };
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads active grants and policy exceptions when environment changes
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads active grants (always core) and policy exceptions (when Host guards is enabled)
   useEffect(() => {
     if (!environmentId) return;
     const seq = ++exceptionsSeqRef.current;
     let cancelled = false;
-    void fetchSecurityData(environmentId).then(({ grantsRes, excRes }) => {
+    void fetchSecurityData(environmentId, !hostGuardsDisabled).then(({ grantsRes, excRes }) => {
       if (cancelled) return;
       if (grantsRes.ok && Array.isArray(grantsRes.data?.grants)) {
         setActiveGrantsForEnv(environmentId, grantsRes.data.grants);
       }
-      if (excRes.ok && excRes.data && exceptionsSeqRef.current === seq) {
+      if (excRes && excRes.ok && excRes.data && exceptionsSeqRef.current === seq) {
         setExceptions(excRes.data);
       }
     });
     return () => {
       cancelled = true;
     };
-  }, [environmentId]);
+  }, [environmentId, hostGuardsDisabled]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- refreshes remaining-time labels every 30s
   useEffect(() => {
@@ -153,14 +158,16 @@ function SecuritySettingsPanelInner() {
         title={gt("Active approvals & password access")}
         headerAction={
           <div className="flex items-center gap-1.5">
-            <Button
-              size="xs"
-              variant="outline"
-              onClick={() => openFleetConsole({ section: "audit" })}
-            >
-              <ShieldIcon className="size-3.5" />
-              {gt("Guard Audit")}
-            </Button>
+            {!hostGuardsDisabled ? (
+              <Button
+                size="xs"
+                variant="outline"
+                onClick={() => openFleetConsole({ section: "audit" })}
+              >
+                <ShieldIcon className="size-3.5" />
+                {gt("Guard Audit")}
+              </Button>
+            ) : null}
             <Button
               size="xs"
               variant="outline"
@@ -233,57 +240,77 @@ function SecuritySettingsPanelInner() {
         </div>
       </SettingsSection>
 
-      <SettingsSection id="security-host-guards" title={gt("Host-guard alerts")}>
-        <SettingsRow
-          {...searchableSetting("security-guard-alerts")}
-          description={gt(
-            "Control desktop notifications and sounds when an agent requests a host-guard override.",
-          )}
-          resetAction={
-            guardAlerts !== DEFAULT_GUARD_NOTIFICATION_MODE ? (
-              <SettingResetButton
-                ariaLabel={gt("Reset guard alerts to default")}
-                onClick={() => setGuardAlerts(DEFAULT_GUARD_NOTIFICATION_MODE)}
-              />
-            ) : null
-          }
-          control={
-            <div className="w-full sm:w-56">
-              <Select
-                value={guardAlerts}
-                onValueChange={(v) => {
-                  if (v === "follow" || v === "always" || v === "silent" || v === "off") {
-                    setGuardAlerts(v);
-                  }
-                }}
-              >
-                <SelectTrigger size="sm" className="w-full" aria-label={gt("Guard alerts")}>
-                  <SelectValue>{m(GUARD_ALERT_LABELS[guardAlerts])}</SelectValue>
-                </SelectTrigger>
-                <SelectPopup align="end">
-                  {(Object.keys(GUARD_ALERT_LABELS) as GuardNotificationMode[]).map((k) => (
-                    <SelectItem key={k} value={k}>
-                      {m(GUARD_ALERT_LABELS[k])}
-                    </SelectItem>
-                  ))}
-                </SelectPopup>
-              </Select>
-            </div>
-          }
-        />
-      </SettingsSection>
+      {hostGuardsDisabled ? (
+        <SettingsSection id="security-host-guards" title={gt("Host guards")}>
+          <div className="space-y-3 p-3 sm:p-4">
+            <p className="text-xs text-muted-foreground">
+              {gt(
+                "Host guards is disabled for this environment. Active 24-hour password and secret grants above remain revocable; enable the Host guards plugin to manage guard alerts, policy exceptions, and audit history.",
+              )}
+            </p>
+            <Button size="sm" variant="outline" render={<Link to="/settings/plugins" />}>
+              <T>Open Plugins</T>
+            </Button>
+          </div>
+        </SettingsSection>
+      ) : (
+        <>
+          <SettingsSection id="security-host-guards" title={gt("Host-guard alerts")}>
+            <SettingsRow
+              {...searchableSetting("security-guard-alerts")}
+              description={gt(
+                "Control desktop notifications and sounds when an agent requests a host-guard override.",
+              )}
+              resetAction={
+                guardAlerts !== DEFAULT_GUARD_NOTIFICATION_MODE ? (
+                  <SettingResetButton
+                    ariaLabel={gt("Reset guard alerts to default")}
+                    onClick={() => setGuardAlerts(DEFAULT_GUARD_NOTIFICATION_MODE)}
+                  />
+                ) : null
+              }
+              control={
+                <div className="w-full sm:w-56">
+                  <Select
+                    value={guardAlerts}
+                    onValueChange={(v) => {
+                      if (v === "follow" || v === "always" || v === "silent" || v === "off") {
+                        setGuardAlerts(v);
+                      }
+                    }}
+                  >
+                    <SelectTrigger size="sm" className="w-full" aria-label={gt("Guard alerts")}>
+                      <SelectValue>{m(GUARD_ALERT_LABELS[guardAlerts])}</SelectValue>
+                    </SelectTrigger>
+                    <SelectPopup align="end">
+                      {(Object.keys(GUARD_ALERT_LABELS) as GuardNotificationMode[]).map((k) => (
+                        <SelectItem key={k} value={k}>
+                          {m(GUARD_ALERT_LABELS[k])}
+                        </SelectItem>
+                      ))}
+                    </SelectPopup>
+                  </Select>
+                </div>
+              }
+            />
+          </SettingsSection>
 
-      <SettingsSection id="security-exceptions" title={gt("Policy exceptions")}>
-        <PolicyExceptionsSection
-          environmentId={environmentId}
-          exceptions={exceptions}
-          onExceptionsChange={handleExceptionsChange}
-        />
-      </SettingsSection>
+          <SettingsSection id="security-exceptions" title={gt("Policy exceptions")}>
+            <PolicyExceptionsSection
+              environmentId={environmentId}
+              exceptions={exceptions}
+              onExceptionsChange={handleExceptionsChange}
+            />
+          </SettingsSection>
 
-      <SettingsSection id="security-modal-stats" title={gt("Approval & secret prompt frequency")}>
-        <SecurityModalStatsSection environmentId={environmentId} />
-      </SettingsSection>
+          <SettingsSection
+            id="security-modal-stats"
+            title={gt("Approval & secret prompt frequency")}
+          >
+            <SecurityModalStatsSection environmentId={environmentId} />
+          </SettingsSection>
+        </>
+      )}
     </SettingsPageContainer>
   );
 }

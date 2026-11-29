@@ -10,6 +10,7 @@ import {
   AuthEnvironmentMaintainScope,
   AuthOrchestrationReadScope,
   AuthTerminalOperateScope,
+  DEFAULT_SERVER_SETTINGS,
   type AuthEnvironmentScope,
   EventId,
   ProviderDriverKind,
@@ -31,6 +32,7 @@ import * as Stream from "effect/Stream";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
+import * as ServerSettingsSvc from "../serverSettings.ts";
 import * as SessionStore from "../auth/SessionStore.ts";
 import * as KnownWorkspaces from "../workspace/KnownWorkspaces.ts";
 import * as DevtoolsHttp from "./DevtoolsHttp.ts";
@@ -2355,6 +2357,95 @@ describe("DevtoolsHttp routes", () => {
       expect(missingJobRes.status).toBe(404);
       const missingJobJson = (await missingJobRes.json()) as { readonly code?: string };
       expect(missingJobJson.code).toBe("not_found");
+    } finally {
+      await dispose();
+      await registry.dispose();
+    }
+  });
+
+  it("returns 404 plugin_disabled for disabled plugin routes while keeping core routes available", async () => {
+    const registry = JobRegistry.makeJobRegistry({ enableShipBridge: false });
+    const makeSession = () =>
+      Effect.succeed({
+        sessionId: "sess-plugin-gate",
+        subject: "owner",
+        method: "session-cookie" as const,
+        scopes: [
+          AuthOrchestrationReadScope,
+          AuthDiagnosticsReadScope,
+          AuthTerminalOperateScope,
+          AuthAccessWriteScope,
+        ],
+        issuedAt: "2026-01-01T00:00:00.000Z",
+        expiresAt: "2099-01-01T00:00:00.000Z",
+      });
+
+    const disabledSettings = {
+      ...DEFAULT_SERVER_SETTINGS,
+      plugins: {
+        cerno: {
+          enabled: false,
+          trackLiveWatchers: true,
+          keepSessionsWhileWatching: true,
+        },
+        playbook: { enabled: false },
+        shipQueue: { enabled: false },
+        hostGuards: { enabled: false },
+      },
+    };
+
+    const routeLayer = DevtoolsHttp.makeLayer({ startBroker: false }).pipe(
+      Layer.provide(Layer.succeed(JobRegistry.JobRegistry, registry)),
+      Layer.provideMerge(Layer.succeed(HostProcess.Platform, "linux")),
+      Layer.provideMerge(Path.layer),
+      Layer.provideMerge(
+        Layer.succeed(ServerSettingsSvc.ServerSettingsService, {
+          getSettings: Effect.succeed(disabledSettings),
+          subscribeChanges: Effect.succeed(Stream.empty),
+        } as unknown as typeof ServerSettingsSvc.ServerSettingsService.Service),
+      ),
+      Layer.provideMerge(
+        Layer.succeed(EnvironmentAuth.EnvironmentAuth, {
+          authenticateHttpRequest: makeSession,
+          authenticateWebSocketUpgrade: makeSession,
+        } as unknown as typeof EnvironmentAuth.EnvironmentAuth.Service),
+      ),
+      Layer.provideMerge(
+        Layer.succeed(SessionStore.SessionStore, {
+          cookieName: "t3_session",
+          legacyCookieName: undefined,
+          awaitSessionInvalidated: () => Effect.never,
+        } as unknown as typeof SessionStore.SessionStore.Service),
+      ),
+      Layer.provide(HttpPlatform.layer),
+      Layer.provide(Etag.layerWeak),
+      Layer.provide(NodeServices.layer),
+    );
+
+    const { handler, dispose } = HttpRouter.toWebHandler(routeLayer, { disableLogger: true });
+    try {
+      for (const [path, plugin] of [
+        ["/api/devtools/stats/cerno", "cerno"],
+        ["/api/devtools/review-stats", "playbook"],
+        ["/api/devtools/ship-queue/status", "shipQueue"],
+        ["/api/devtools/guards/pending", "hostGuards"],
+      ] as const) {
+        const res = await handler(new Request(`http://localhost${path}`));
+        expect(res.status, path).toBe(404);
+        const json = (await res.json()) as {
+          readonly ok?: boolean;
+          readonly code?: string;
+          readonly plugin?: string;
+        };
+        expect(json.ok).toBe(false);
+        expect(json.code).toBe("plugin_disabled");
+        expect(json.plugin).toBe(plugin);
+      }
+
+      const capsRes = await handler(new Request("http://localhost/api/devtools/capabilities"));
+      expect(capsRes.status).toBe(200);
+      const jobsRes = await handler(new Request("http://localhost/api/devtools/jobs"));
+      expect(jobsRes.status).toBe(200);
     } finally {
       await dispose();
       await registry.dispose();

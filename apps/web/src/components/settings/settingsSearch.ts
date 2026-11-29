@@ -2,7 +2,7 @@ import { HOSTED_APP_CHANNEL } from "~/branding";
 import { isElectron } from "~/env";
 import { isMacPlatform, isWindowsPlatform, normalizeSearchText } from "~/lib/utils";
 import { STATIC_KEYBINDING_COMMANDS, type KeybindingCommand } from "@t3tools/contracts";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId, PluginId } from "@t3tools/contracts";
 import type { EnvironmentConnectionPhase } from "@t3tools/client-runtime/connection";
 import {
   sourceControlClients,
@@ -35,6 +35,7 @@ export type SettingsPath =
   | "/settings/source-control"
   | "/settings/worktrees"
   | "/settings/devtools"
+  | "/settings/plugins"
   | "/settings/connections"
   | "/settings/access"
   | "/settings/security"
@@ -78,6 +79,7 @@ export interface SettingsSearchItem {
   readonly textGeneratorsOnly?: boolean;
   readonly secondary?: boolean;
   readonly requiresThreadAutoSettlement?: boolean;
+  readonly requiredPlugin?: PluginId;
 }
 
 export interface SettingsSearchAvailability {
@@ -96,6 +98,7 @@ export interface SettingsSearchAvailability {
   readonly hasTextGeneratorsEnvironment?: boolean;
   readonly hasPrimaryEnvironment?: boolean;
   readonly hasSecretProvidersEnvironment?: boolean;
+  readonly enabledPlugins?: Readonly<Record<PluginId, boolean>>;
 }
 
 export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = {
@@ -115,6 +118,7 @@ export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = {
   "/settings/source-control": msg("Source control & issues"),
   "/settings/worktrees": msg("Worktrees"),
   "/settings/devtools": msg("DevTools"),
+  "/settings/plugins": msg("Plugins"),
   "/settings/connections": msg("Environments"),
   "/settings/access": msg("Sharing & access"),
   "/settings/security": msg("Security & approvals"),
@@ -173,6 +177,7 @@ const ALL_SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
       "/settings/source-control",
       "/settings/worktrees",
       "/settings/devtools",
+      "/settings/plugins",
     ],
   },
   {
@@ -186,16 +191,15 @@ const ALL_SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
   },
 ];
 
-const SETTINGS_NAV_GROUPS_WITHOUT_SECRETS = ALL_SETTINGS_NAV_GROUPS.map((group) => ({
-  ...group,
-  paths: group.paths.filter((path) => path !== "/settings/secrets"),
-}));
-
-/** Sidebar groups; Secrets shows only when some environment's server enables secret providers. */
+/** Sidebar groups; Secrets requires secret providers while Security stays reachable for 24h secret grant revocation. */
 export function settingsNavGroups(hasSecretProvidersEnvironment: boolean) {
-  return hasSecretProvidersEnvironment
-    ? ALL_SETTINGS_NAV_GROUPS
-    : SETTINGS_NAV_GROUPS_WITHOUT_SECRETS;
+  if (hasSecretProvidersEnvironment) {
+    return ALL_SETTINGS_NAV_GROUPS;
+  }
+  return ALL_SETTINGS_NAV_GROUPS.map((group) => ({
+    ...group,
+    paths: group.paths.filter((path) => path !== "/settings/secrets"),
+  }));
 }
 
 export function keybindingSearchAnchorId<Command extends KeybindingCommand>(command: Command) {
@@ -426,9 +430,68 @@ export const SETTINGS_SEARCH_ITEMS = [
     targetId: "appearance-interface",
   },
   {
+    id: "plugin-cerno",
+    title: msg("Cerno"),
+    to: "/settings/plugins",
+    scope: "environment-defaults",
+    searchTerms: [msg("plugin cerno stream sifting findings watcher telemetry")],
+  },
+  {
+    id: "plugin-cerno-track-live",
+    title: msg("Track live cerno watchers"),
+    to: "/settings/plugins",
+    scope: "environment-defaults",
+    requiredPlugin: "cerno",
+    searchTerms: [msg("cerno live watcher snapshot poll jobs sidebar")],
+  },
+  {
+    id: "plugin-cerno-keep-sessions",
+    title: msg("Keep sessions alive while cerno watches"),
+    to: "/settings/plugins",
+    scope: "environment-defaults",
+    requiredPlugin: "cerno",
+    searchTerms: [msg("cerno idle session keep alive antigravity watcher")],
+  },
+  {
+    id: "plugin-playbook",
+    title: msg("Playbook"),
+    to: "/settings/plugins",
+    scope: "environment-defaults",
+    searchTerms: [msg("plugin playbook checks declaration challenge review stats")],
+  },
+  {
+    id: "plugin-shipQueue",
+    title: msg("Ship Queue"),
+    to: "/settings/plugins",
+    scope: "environment-defaults",
+    searchTerms: [msg("plugin ship queue merge queue dependency scan badges")],
+  },
+  {
+    id: "plugin-ship-queue-sidebar-pills",
+    title: msg("Show sidebar job pills"),
+    to: "/settings/plugins",
+    requiredPlugin: "shipQueue",
+    searchTerms: [msg("ship queue sidebar job status pill badge")],
+  },
+  {
+    id: "plugin-ship-queue-linger",
+    title: msg("Completed ship card linger"),
+    to: "/settings/plugins",
+    requiredPlugin: "shipQueue",
+    searchTerms: [msg("ship queue completed linger hide minutes")],
+  },
+  {
+    id: "plugin-hostGuards",
+    title: msg("Host guards"),
+    to: "/settings/plugins",
+    scope: "environment-defaults",
+    searchTerms: [msg("plugin host guards approval broker security exceptions")],
+  },
+  {
     id: "devtools-playbook-models",
     title: msg("Playbook Challenge model & fallbacks"),
     to: "/settings/devtools",
+    requiredPlugin: "playbook",
     searchTerms: [
       msg("playbook challenge model fallback usage remaining codex claude gemini grok timeout"),
     ],
@@ -438,6 +501,7 @@ export const SETTINGS_SEARCH_ITEMS = [
     id: "devtools-ship-review-models",
     title: msg("Ship Queue adversarial review model & fallbacks"),
     to: "/settings/devtools",
+    requiredPlugin: "shipQueue",
     searchTerms: [msg("ship queue adversarial review model fallback usage remaining code review")],
     targetId: "devtools-review-models",
   },
@@ -454,6 +518,7 @@ export const SETTINGS_SEARCH_ITEMS = [
     id: "security-guard-alerts",
     title: msg("Host-guard alerts"),
     to: "/settings/security",
+    requiredPlugin: "hostGuards",
     searchTerms: [msg("host guards notification sound approval modal override security")],
     targetId: "security-host-guards",
   },
@@ -461,6 +526,7 @@ export const SETTINGS_SEARCH_ITEMS = [
     id: "devtools-guard-timeout",
     title: msg("Host guard approval timeout"),
     to: "/settings/devtools",
+    requiredPlugin: "hostGuards",
     searchTerms: [msg("host guards timeout expiry approval")],
     targetId: "devtools-host-guards",
   },
@@ -468,6 +534,7 @@ export const SETTINGS_SEARCH_ITEMS = [
     id: "devtools-guard-ttl",
     title: msg("Host guard grant TTL"),
     to: "/settings/devtools",
+    requiredPlugin: "hostGuards",
     searchTerms: [msg("host guards grant ttl duration")],
     targetId: "devtools-host-guards",
   },
@@ -475,6 +542,7 @@ export const SETTINGS_SEARCH_ITEMS = [
     id: "devtools-sidebar-job-pills",
     title: msg("Sidebar job status pills"),
     to: "/settings/devtools",
+    requiredPlugin: "shipQueue",
     searchTerms: [msg("sidebar shipping deploying bounded jobs progress pill")],
     targetId: "devtools-jobs-ui",
   },
@@ -482,6 +550,7 @@ export const SETTINGS_SEARCH_ITEMS = [
     id: "devtools-ship-linger",
     title: msg("Completed ship card linger"),
     to: "/settings/devtools",
+    requiredPlugin: "shipQueue",
     searchTerms: [msg("ship queue right rail completed linger hide")],
     targetId: "devtools-jobs-ui",
   },
@@ -1637,6 +1706,7 @@ const SETTINGS_CATEGORY_SCOPES: Readonly<Record<SettingsPath, SettingsSearchScop
   "/settings/source-control": "environment-defaults",
   "/settings/worktrees": "project-defaults",
   "/settings/devtools": "environment",
+  "/settings/plugins": "environment-defaults",
   "/settings/connections": "connections",
   "/settings/access": "connections",
   "/settings/security": "environment",
@@ -1784,7 +1854,11 @@ export function filterAvailableSettingsSearchItems(
         availability.hasFastWorktreeCheckoutEnvironment === true) &&
       (!item.agentFeedbackOnly || availability.hasAgentFeedbackEnvironment === true) &&
       (!item.textGeneratorsOnly || availability.hasTextGeneratorsEnvironment === true) &&
-      (!item.secretProvidersOnly || availability.hasSecretProvidersEnvironment === true),
+      (!item.secretProvidersOnly || availability.hasSecretProvidersEnvironment === true) &&
+      (!item.requiredPlugin ||
+        (availability.enabledPlugins
+          ? availability.enabledPlugins[item.requiredPlugin] === true
+          : true)),
   );
 }
 

@@ -232,6 +232,24 @@ function ensureSecretProviderWritesAllowed(
   return Effect.void;
 }
 
+function ensurePluginInvariants(
+  settings: ServerSettings,
+  settingsPath: string,
+): Effect.Effect<void, ServerSettingsError> {
+  if (settings.plugins.hostGuards.enabled && !settings.plugins.shipQueue.enabled) {
+    return Effect.fail(
+      new ServerSettingsError({
+        settingsPath,
+        operation: "normalize",
+        cause: new Error(
+          "Host guards requires Ship Queue to be enabled. Disable Host guards before disabling Ship Queue.",
+        ),
+      }),
+    );
+  }
+  return Effect.void;
+}
+
 function ensureProviderInstanceMutationAllowed(
   settings: ServerSettings,
   mutation: ProviderInstanceMutation,
@@ -316,6 +334,7 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
       Ref.get(currentSettingsRef).pipe(
         Effect.flatMap(update),
         Effect.flatMap(normalizeServerSettings),
+        Effect.tap((nextSettings) => ensurePluginInvariants(nextSettings, "test settings")),
         Effect.tap((nextSettings) => Ref.set(currentSettingsRef, nextSettings)),
         Effect.map(resolveTextGenerationProvider),
       ),
@@ -1236,7 +1255,9 @@ const make = Effect.gen(function* () {
           withEchoedSecretReferences(current, yield* update(current)),
         );
         // Vet before secrets: a variable the policy hides from clients is not one they removed.
-        const vetted = managed.vetWrite(current, yield* normalizeServerSettings(updated), patch);
+        const normalizedUpdated = yield* normalizeServerSettings(updated);
+        yield* ensurePluginInvariants(normalizedUpdated, settingsPath);
+        const vetted = managed.vetWrite(current, normalizedUpdated, patch);
         if (vetted._tag === "Locked") {
           return yield* new ServerSettingsError({
             settingsPath,

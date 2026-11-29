@@ -207,6 +207,24 @@ export function scopedSettingsAreMixed(
   );
 }
 
+/** Compares a single field inside `settings.plugins[pluginId]` across scoped environments. */
+export function scopedPluginFieldAreMixed<
+  K extends keyof ServerSettings["plugins"],
+  F extends keyof ServerSettings["plugins"][K],
+>(targets: readonly Pick<ScopedSettingsTarget, "settings">[], pluginId: K, field: F): boolean {
+  const first = targets[0];
+  return (
+    first !== undefined &&
+    targets.some(
+      (candidate) =>
+        !Equal.equals(
+          first.settings.plugins?.[pluginId]?.[field],
+          candidate.settings.plugins?.[pluginId]?.[field],
+        ),
+    )
+  );
+}
+
 /**
  * Servers store the idle compaction mode differently by version, so selected
  * environments are compared by the mode each resolves to, and "Never" is offered

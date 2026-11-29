@@ -58,6 +58,7 @@ export interface CreateMuxStreamOptions {
   readonly includeCmdline: boolean;
   readonly devdeckApiPath: string;
   readonly nativeFleet?: NativeFleetService | undefined;
+  readonly shipQueueSignal?: AbortSignal | undefined;
 }
 
 export function createMultiplexedEventStream(
@@ -217,10 +218,10 @@ export function createMultiplexedEventStream(
         }
 
         if (!innerCtrl.signal.aborted && options.topics.has("ship-queue")) {
-          pipeTopic(
-            "ship-queue",
-            ShipQueueEventStream.createShipQueueEventStream(innerCtrl.signal),
-          );
+          const shipSignal = options.shipQueueSignal
+            ? AbortSignal.any([innerCtrl.signal, options.shipQueueSignal])
+            : innerCtrl.signal;
+          pipeTopic("ship-queue", ShipQueueEventStream.createShipQueueEventStream(shipSignal));
         }
       } catch {
         cleanup();

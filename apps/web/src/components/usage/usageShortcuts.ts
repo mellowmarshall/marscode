@@ -3,7 +3,7 @@ import type { KeybindingCommand, ResolvedKeybindingsConfig } from "@t3tools/cont
 import type { UsageChartMetric } from "./UsageProviderChart";
 import { resolveShortcutCommand, type ShortcutEventLike } from "../../keybindings";
 
-export type UsageMetric = UsageChartMetric | "limits" | "reviews";
+export type UsageMetric = UsageChartMetric | "limits" | "reviews" | "cerno";
 export const METRIC_OPTIONS = [
   { value: "cost", label: msg("Cost"), command: "usage.cost" },
   { value: "tokens", label: msg("Tokens"), command: "usage.tokens" },
@@ -13,6 +13,7 @@ export const METRIC_OPTIONS = [
 export const USAGE_TAB_OPTIONS = [
   ...METRIC_OPTIONS,
   { value: "reviews", label: msg("Reviews"), command: null },
+  { value: "cerno", label: msg("Cerno"), command: null },
 ] as const satisfies readonly {
   value: UsageMetric;
   label: string;

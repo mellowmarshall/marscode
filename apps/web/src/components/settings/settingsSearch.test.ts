@@ -415,3 +415,42 @@ describe("movedSettingsPath", () => {
     expect(movedSettingsPath("/settings/appearance", "theme")).toBeNull();
   });
 });
+
+describe("plugin nav and search gating", () => {
+  const baseAvailability = {
+    hasCloudPublicConfig: false,
+    hasEnvironment: true,
+    hasProviderSettingsEnvironment: true,
+    canManageLocalBackend: false,
+    isWslSettingsRowVisible: false,
+    hasThreadAutoSettlement: false,
+  };
+
+  it("keeps /settings/security and /settings/plugins visible in nav for 24h secret grant revocation", () => {
+    const navPaths = settingsNavGroups(false).flatMap((group) => group.paths);
+    expect(navPaths).toContain("/settings/plugins");
+    expect(navPaths).toContain("/settings/security");
+  });
+
+  it("filters disabled plugin sub-settings from search while keeping plugin toggles and secret grant revocation searchable", () => {
+    const items = filterAvailableSettingsSearchItems({
+      ...baseAvailability,
+      enabledPlugins: {
+        cerno: false,
+        playbook: true,
+        shipQueue: true,
+        hostGuards: false,
+      },
+    });
+    const ids = items.map((item) => item.id);
+    expect(ids).toContain("plugin-cerno");
+    expect(ids).toContain("plugin-hostGuards");
+    expect(ids).toContain("security-active-grants");
+    expect(ids).not.toContain("plugin-cerno-track-live");
+    expect(ids).not.toContain("plugin-cerno-keep-sessions");
+    expect(ids).not.toContain("security-guard-alerts");
+    expect(ids).not.toContain("devtools-guard-timeout");
+    expect(ids).toContain("devtools-playbook-models");
+    expect(ids).toContain("plugin-ship-queue-sidebar-pills");
+  });
+});

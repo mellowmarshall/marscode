@@ -1,5 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off - Comprehensive unit & integration tests for native T3 Background Jobs + Ship Queue bridge.
 import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import {
@@ -3067,6 +3068,123 @@ describe("BackgroundTaskBridge & JobRegistry native orchestration surfacing", ()
             )
             .toEqual([["Quiet monitor after RPC glitch", "running"]]),
         );
+      }),
+  );
+
+  it.effect(
+    "setCernoEnabled(false) drops cerno jobs and restores hidden background jobs while leaving other jobs intact",
+    () =>
+      Effect.gen(function* () {
+        const snapDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-cerno-plugin-"));
+        NodeFS.chmodSync(snapDir, 0o700);
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => NodeFS.rmSync(snapDir, { recursive: true, force: true })),
+        );
+        const now = 1_776_000_000_000;
+        const tid = "39999999-9999-4999-9999-999999999999";
+        const logPath = NodePath.join(snapDir, "build.log");
+        NodeFS.writeFileSync(logPath, "step 1\n", "utf8");
+        NodeFS.writeFileSync(
+          NodePath.join(snapDir, "watch-1.json"),
+          JSON.stringify({
+            schema_version: 1,
+            pid: 51515,
+            proc_start_ticks: 777,
+            started_at_ms: now - 5_000,
+            updated_at_ms: now - 500,
+            mode: "watch-monitor",
+            cwd: snapDir,
+            command: "pnpm build",
+            log_path: logPath,
+            state: "RUNNING",
+          }),
+          "utf8",
+        );
+
+        const runningBg: CommandExecutionTurnItem = makeCommandTurnItem({
+          id: "item-bg-hidden-by-cerno",
+          threadId: tid,
+          runId: "run-bg-1",
+          status: "running",
+          title: "Build command",
+          command: `cerno watch --log ${logPath} -- pnpm build`,
+        });
+        const completedBg: CommandExecutionTurnItem = {
+          ...runningBg,
+          status: "completed",
+        };
+        const events = yield* PubSub.unbounded<OrchestrationV2DomainEvent>();
+        const reg = makeJobRegistry({
+          enableShipBridge: false,
+          cernoBridge: {
+            localHostname: "host-a",
+            snapshotDirs: [snapDir],
+            expectedUid: null,
+            platform: "linux",
+            nowMs: () => now,
+            isPidAlive: () => true,
+            readProcStartTicks: async () => 777,
+            readProcRssBytes: async () => 1024,
+            isCernoProcess: async () => true,
+            resolveThreadId: async () => tid,
+          },
+          backgroundBridge: {
+            localHostname: "host-a",
+            commandDebounceMs: 10,
+            getShellSnapshot: async () => ({
+              schemaVersion: 1,
+              snapshotSequence: 1,
+              threads: [],
+              archivedThreads: [],
+            }),
+            getRunningCommandsForThread: async () => [],
+            streamDomainEvents: Stream.fromPubSub(events),
+            subscribeCommandOutput: () => Stream.empty,
+            stopThread: async () => ({ ok: true }),
+            isWorkspaceAllowed: async () => true,
+          },
+        });
+        yield* Effect.addFinalizer(() => Effect.promise(() => reg.dispose()));
+        // Hydrate bridge, track the running command past debounce, then mark it completed so live cerno suppresses it.
+        yield* Effect.promise(() => reg.listJobs());
+        yield* PubSub.publish(events, makeCommandEvent("ev-bg-0", runningBg));
+        let bgJobId = "";
+        yield* Effect.promise(() =>
+          expect
+            .poll(
+              async () => {
+                const bg = (await reg.listJobs({ threadId: tid })).find((j) =>
+                  j.id.startsWith("bg:"),
+                );
+                bgJobId = bg?.id ?? "";
+                return bgJobId;
+              },
+              { timeout: 2_000 },
+            )
+            .toMatch(/^bg:/),
+        );
+        yield* PubSub.publish(events, makeCommandEvent("ev-bg-1", completedBg));
+        yield* Effect.promise(() =>
+          expect
+            .poll(
+              async () => (await reg.listJobs({ threadId: tid, refresh: true })).map((j) => j.id),
+              { timeout: 2_000 },
+            )
+            .toEqual(["cerno:51515:777"]),
+        );
+
+        // Disabling cerno clears cerno records and unhides the paired background job.
+        reg.setCernoEnabled(false);
+        const afterDisable = yield* Effect.promise(() => reg.listJobs({ threadId: tid }));
+        expect(afterDisable.some((j) => j.id.startsWith("cerno:"))).toBe(false);
+        expect(afterDisable.some((j) => j.id === bgJobId)).toBe(true);
+
+        // Disabling ship queue refuses ship cancel cleanly without affecting background jobs.
+        reg.setShipQueueEnabled(false);
+        const shipCancel = yield* Effect.promise(() => reg.cancelJob("ship:42"));
+        expect(shipCancel.ok).toBe(false);
+        const stillThere = yield* Effect.promise(() => reg.listJobs({ threadId: tid }));
+        expect(stillThere.some((j) => j.id === bgJobId)).toBe(true);
       }),
   );
 });

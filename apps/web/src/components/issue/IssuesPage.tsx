@@ -105,6 +105,8 @@ import { useEnvironments, useIssuesSupported, usePrimaryEnvironmentId } from "~/
 import { ShipQueuePanel } from "~/devtools/ShipQueuePanel";
 import { useSharedJobs } from "~/devtools/jobs/jobsStore";
 import { isShipQueueJobLive } from "~/devtools/ShipQueueSteps";
+import { PluginSlot } from "~/plugins/PluginSlot";
+import { useIsPluginEnabled } from "~/plugins/usePlugin";
 import { issueEnvironment, useIssueList } from "~/state/issues";
 import { useDebouncedValue } from "~/state/queries";
 import { primaryServerKeybindingsAtom } from "~/state/server";
@@ -218,11 +220,14 @@ export function IssuesPage() {
   const shipEnvSupportsDevtools =
     shipEnvInfo?.serverConfig == null ||
     shipEnvInfo.serverConfig.environment.capabilities.devtools === true;
-  const sharedJobs = useSharedJobs(shipEnvSupportsDevtools ? shipEnvId : null);
-  const activeShipCount = sharedJobs.jobs.filter(
-    (j) => j.source === "ship-queue" && j.shipJob && isShipQueueJobLive(j.shipJob),
-  ).length;
-  const activeView = search.view === "ship-queue" ? "ship-queue" : "issues";
+  const shipQueueEnabled = useIsPluginEnabled("shipQueue", shipEnvId);
+  const sharedJobs = useSharedJobs(shipEnvSupportsDevtools && shipQueueEnabled ? shipEnvId : null);
+  const activeShipCount = shipQueueEnabled
+    ? sharedJobs.jobs.filter(
+        (j) => j.source === "ship-queue" && j.shipJob && isShipQueueJobLive(j.shipJob),
+      ).length
+    : 0;
+  const activeView = shipQueueEnabled && search.view === "ship-queue" ? "ship-queue" : "issues";
   const environmentLabels = new Map(environments.map((e) => [e.environmentId, e.label] as const));
   const filterProjects = issueFilterProjects(
     projects.filter((project) =>
@@ -681,37 +686,39 @@ export function IssuesPage() {
                 </h1>
               </WorkspaceBreadcrumbItem>
             </WorkspaceBreadcrumb>
-            <div className="relative z-10 ml-2 flex shrink-0 items-center gap-0.5 rounded-md border border-border/70 bg-muted/30 p-0.5 [-webkit-app-region:no-drag]">
-              <button
-                type="button"
-                aria-pressed={activeView === "issues"}
-                className={
-                  activeView === "issues"
-                    ? "cursor-pointer rounded bg-background px-2 py-0.5 text-xs font-medium text-foreground shadow-xs [-webkit-app-region:no-drag]"
-                    : "cursor-pointer rounded px-2 py-0.5 text-xs text-muted-foreground hover:text-foreground [-webkit-app-region:no-drag]"
-                }
-                onClick={() => updateSearch({ view: undefined })}
-              >
-                <T context="page title, list of issues">Issues</T>
-              </button>
-              <button
-                type="button"
-                aria-pressed={activeView === "ship-queue"}
-                className={
-                  activeView === "ship-queue"
-                    ? "inline-flex cursor-pointer items-center gap-1.5 rounded bg-background px-2 py-0.5 text-xs font-medium text-foreground shadow-xs [-webkit-app-region:no-drag]"
-                    : "inline-flex cursor-pointer items-center gap-1.5 rounded px-2 py-0.5 text-xs text-muted-foreground hover:text-foreground [-webkit-app-region:no-drag]"
-                }
-                onClick={() => updateSearch({ view: "ship-queue" })}
-              >
-                <T>Ship Queue</T>
-                {activeShipCount > 0 ? (
-                  <span className="rounded-full bg-info/15 px-1.5 py-px font-mono text-3xs font-medium text-info-foreground tabular-nums">
-                    {activeShipCount}
-                  </span>
-                ) : null}
-              </button>
-            </div>
+            {shipQueueEnabled ? (
+              <div className="relative z-10 ml-2 flex shrink-0 items-center gap-0.5 rounded-md border border-border/70 bg-muted/30 p-0.5 [-webkit-app-region:no-drag]">
+                <button
+                  type="button"
+                  aria-pressed={activeView === "issues"}
+                  className={
+                    activeView === "issues"
+                      ? "cursor-pointer rounded bg-background px-2 py-0.5 text-xs font-medium text-foreground shadow-xs [-webkit-app-region:no-drag]"
+                      : "cursor-pointer rounded px-2 py-0.5 text-xs text-muted-foreground hover:text-foreground [-webkit-app-region:no-drag]"
+                  }
+                  onClick={() => updateSearch({ view: undefined })}
+                >
+                  <T context="page title, list of issues">Issues</T>
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={activeView === "ship-queue"}
+                  className={
+                    activeView === "ship-queue"
+                      ? "inline-flex cursor-pointer items-center gap-1.5 rounded bg-background px-2 py-0.5 text-xs font-medium text-foreground shadow-xs [-webkit-app-region:no-drag]"
+                      : "inline-flex cursor-pointer items-center gap-1.5 rounded px-2 py-0.5 text-xs text-muted-foreground hover:text-foreground [-webkit-app-region:no-drag]"
+                  }
+                  onClick={() => updateSearch({ view: "ship-queue" })}
+                >
+                  <T>Ship Queue</T>
+                  {activeShipCount > 0 ? (
+                    <span className="rounded-full bg-info/15 px-1.5 py-px font-mono text-3xs font-medium text-info-foreground tabular-nums">
+                      {activeShipCount}
+                    </span>
+                  ) : null}
+                </button>
+              </div>
+            ) : null}
             <div className="min-w-0 flex-1" />
             <div
               className="flex items-center gap-1 [-webkit-app-region:no-drag]"
@@ -740,7 +747,9 @@ export function IssuesPage() {
           <div className="topbar-scroll-fade scrollbar-gutter-both min-h-0 flex-1 overflow-y-auto">
             <WorkspacePageContainer width="expanded" className="min-h-full gap-4">
               {activeView === "ship-queue" ? (
-                <ShipQueuePanel environmentId={shipEnvId} />
+                <PluginSlot plugin="shipQueue" environmentId={shipEnvId}>
+                  <ShipQueuePanel environmentId={shipEnvId} />
+                </PluginSlot>
               ) : (
                 <>
                   <div className="flex flex-wrap items-center gap-2">

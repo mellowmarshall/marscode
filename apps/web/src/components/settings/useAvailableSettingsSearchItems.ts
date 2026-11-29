@@ -1,4 +1,5 @@
 import { useMessages } from "gt-react";
+import { isAnyPluginEnabled } from "@t3tools/client-runtime/state/plugins";
 import { hasFeatureFlag } from "@t3tools/client-runtime/state/server";
 import { AuthEnvironmentMaintainScope } from "@t3tools/contracts";
 
@@ -58,6 +59,10 @@ export function useAvailableSettingsSearchItems() {
         environment.serverConfig.managedPolicy?.limits?.providers?.allowedDrivers === undefined,
     ) === true;
   const hasSecretProvidersEnvironment = useHasSecretProvidersEnvironment();
+  const cernoEnabled = isAnyPluginEnabled(environments, "cerno") === true;
+  const playbookEnabled = isAnyPluginEnabled(environments, "playbook") === true;
+  const shipQueueEnabled = isAnyPluginEnabled(environments, "shipQueue") === true;
+  const hostGuardsEnabled = isAnyPluginEnabled(environments, "hostGuards") === true;
   const hasThreadAutoSettlement =
     getThreadAutoSettlementSearchAvailability(environments).eligibleEnvironmentIds.length > 0;
   const primaryEnvironmentId = usePrimaryEnvironmentId();
@@ -93,5 +98,11 @@ export function useAvailableSettingsSearchItems() {
     hasTextGeneratorsEnvironment,
     hasPrimaryEnvironment: primaryEnvironmentId !== null,
     hasSecretProvidersEnvironment,
+    enabledPlugins: {
+      cerno: cernoEnabled,
+      playbook: playbookEnabled,
+      shipQueue: shipQueueEnabled,
+      hostGuards: hostGuardsEnabled,
+    },
   });
 }

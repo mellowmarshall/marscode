@@ -236,48 +236,6 @@ function defaultMockFetch(
       },
     });
   }
-  if (subPath === "/stats/cerno") {
-    return Promise.resolve({
-      ok: true,
-      status: 200,
-      data: {
-        enabled: true,
-        host: envId === "remote-mac" ? "mac-studio" : "host-a",
-        configPath: "/home/dev/.config/cerno/telemetry.json",
-        captureDir: "/home/dev/.local/share/cerno",
-        localCapture: true,
-        shareOptIn: false,
-        totals: {
-          key: "all",
-          captures: 5,
-          complete: 5,
-          pass: 4,
-          fail: 1,
-          alerts: 2,
-          disagreements: 1,
-          streamBytes: 8192,
-        },
-        byHarness: [
-          {
-            key: "claude",
-            captures: 5,
-            complete: 5,
-            pass: 4,
-            fail: 1,
-            alerts: 2,
-            disagreements: 1,
-            streamBytes: 8192,
-          },
-        ],
-        byMode: [],
-        recentFindings: [],
-        facets: {
-          hosts: [envId === "remote-mac" ? "mac-studio" : "host-a"],
-          harnesses: ["claude"],
-        },
-      },
-    });
-  }
   return Promise.resolve({ ok: false, status: 404, data: null, error: "Not found" });
 }
 
@@ -360,7 +318,7 @@ describe("Devtools live browser UI", () => {
 
     await expect.element(page.getByText("claude-opus-5-5", { exact: true })).toBeVisible();
     await expect.element(page.getByText("gpt-5.4", { exact: true })).toBeVisible();
-    await expect.element(page.getByText(/Cerno Stream Findings/)).toBeVisible();
+    expect(fetchSpy.mock.calls.some((c) => c[1] === "/stats/cerno")).toBe(false);
     expect(document.body.textContent).not.toContain("Devtools API is not supported on this host");
 
     // Switching side must NOT send refresh=1

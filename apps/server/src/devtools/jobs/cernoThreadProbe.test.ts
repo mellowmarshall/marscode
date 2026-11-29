@@ -3,9 +3,19 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
+import { DEFAULT_SERVER_SETTINGS, ThreadId, type ServerSettings } from "@t3tools/contracts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import { afterEach, describe, expect, it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Stream from "effect/Stream";
 
-import { hasLiveCernoProcessForThread } from "./cernoThreadProbe.ts";
+import { ExternalBackgroundWorkProbe } from "../../orchestration-v2/ExternalBackgroundWorkProbe.ts";
+import * as ServerSettingsSvc from "../../serverSettings.ts";
+import {
+  ExternalBackgroundWorkProbeLive,
+  hasLiveCernoProcessForThread,
+} from "./cernoThreadProbe.ts";
 
 const FIXED_NOW_MS = 1_776_000_000_000;
 const tempDirs: string[] = [];
@@ -155,4 +165,46 @@ describe("hasLiveCernoProcessForThread", () => {
 
     expect(result).toBe(false);
   });
+
+  it.effect(
+    "ExternalBackgroundWorkProbeLive returns false when cerno or keepSessionsWhileWatching is disabled",
+    () =>
+      Effect.gen(function* () {
+        const runWithSettings = (settings: ServerSettings) =>
+          Effect.gen(function* () {
+            const probe = yield* ExternalBackgroundWorkProbe;
+            return yield* probe.hasLiveWorkForThread(ThreadId.make("thread-target"));
+          }).pipe(
+            Effect.provide(
+              ExternalBackgroundWorkProbeLive.pipe(
+                Layer.provide(Layer.succeed(HostProcess.Platform, "linux")),
+                Layer.provide(
+                  Layer.succeed(ServerSettingsSvc.ServerSettingsService, {
+                    getSettings: Effect.succeed(settings),
+                    subscribeChanges: Effect.succeed(Stream.empty),
+                  } as unknown as typeof ServerSettingsSvc.ServerSettingsService.Service),
+                ),
+              ),
+            ),
+          );
+
+        const disabledPlugin = yield* runWithSettings({
+          ...DEFAULT_SERVER_SETTINGS,
+          plugins: {
+            ...DEFAULT_SERVER_SETTINGS.plugins,
+            cerno: { ...DEFAULT_SERVER_SETTINGS.plugins.cerno, enabled: false },
+          },
+        });
+        expect(disabledPlugin).toBe(false);
+
+        const disabledKeepAlive = yield* runWithSettings({
+          ...DEFAULT_SERVER_SETTINGS,
+          plugins: {
+            ...DEFAULT_SERVER_SETTINGS.plugins,
+            cerno: { ...DEFAULT_SERVER_SETTINGS.plugins.cerno, keepSessionsWhileWatching: false },
+          },
+        });
+        expect(disabledKeepAlive).toBe(false);
+      }),
+  );
 });

@@ -35,12 +35,16 @@ const FILTER_LABELS: ReadonlyArray<{ readonly id: AuditFilterKind; readonly labe
 ];
 
 export function useGuardAuditSummary(
-  environmentId: EnvironmentId,
+  environmentId: EnvironmentId | null,
   refreshNonce: number,
 ): readonly [GuardAuditStats | null, (stats: GuardAuditStats) => void] {
-  const [stats, setStats] = useState<GuardAuditStats | null>(null);
+  const [state, setState] = useState<{
+    readonly envId: EnvironmentId;
+    readonly stats: GuardAuditStats;
+  } | null>(null);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads lightweight guard audit summary for Fleet Console tab badge
   useEffect(() => {
+    if (!environmentId) return;
     const controller = new AbortController();
     const query = refreshNonce > 0 ? { limit: "200", _r: String(refreshNonce) } : { limit: "200" };
     void fetchDevtoolsJson<GuardAuditPayload>(environmentId, "/guards/audit", {
@@ -48,11 +52,15 @@ export function useGuardAuditSummary(
       signal: controller.signal,
     }).then((res) => {
       if (!controller.signal.aborted && res.ok && res.data?.stats) {
-        setStats(res.data.stats);
+        setState({ envId: environmentId, stats: res.data.stats });
       }
     });
     return () => controller.abort();
   }, [environmentId, refreshNonce]);
+  const stats = state && state.envId === environmentId ? state.stats : null;
+  const setStats = (next: GuardAuditStats) => {
+    if (environmentId) setState({ envId: environmentId, stats: next });
+  };
   return [stats, setStats] as const;
 }
 

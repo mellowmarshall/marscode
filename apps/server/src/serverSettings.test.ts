@@ -22,6 +22,7 @@ import { createModelSelection } from "@t3tools/shared/model";
 import { assert, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
@@ -3309,4 +3310,31 @@ it.effect("publishes edits made before the restored settings watch is registered
       assert.equal(Option.getOrThrow(published).responseStreamingMode, "paragraph");
     }).pipe(Effect.provide(settingsLayer));
   }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect("rejects disabling shipQueue while hostGuards is enabled", () =>
+  Effect.gen(function* () {
+    const service = yield* ServerSettingsModule.ServerSettingsService;
+    const rejected = yield* Effect.exit(
+      service.updateSettings({ plugins: { shipQueue: { enabled: false } } }),
+    );
+    assert.equal(Exit.isFailure(rejected), true);
+
+    const disabledBoth = yield* service.updateSettings({
+      plugins: { hostGuards: { enabled: false }, shipQueue: { enabled: false } },
+    });
+    assert.equal(disabledBoth.plugins.hostGuards.enabled, false);
+    assert.equal(disabledBoth.plugins.shipQueue.enabled, false);
+
+    const rejectedGuardsOnly = yield* Effect.exit(
+      service.updateSettings({ plugins: { hostGuards: { enabled: true } } }),
+    );
+    assert.equal(Exit.isFailure(rejectedGuardsOnly), true);
+
+    const reenabledBoth = yield* service.updateSettings({
+      plugins: { hostGuards: { enabled: true }, shipQueue: { enabled: true } },
+    });
+    assert.equal(reenabledBoth.plugins.hostGuards.enabled, true);
+    assert.equal(reenabledBoth.plugins.shipQueue.enabled, true);
+  }).pipe(Effect.provide(ServerSettingsModule.ServerSettingsService.layerTest())),
 );

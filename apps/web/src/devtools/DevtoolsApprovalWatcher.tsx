@@ -14,6 +14,7 @@ import { toastManager } from "../components/ui/toast";
 import { getClientSettings } from "../hooks/useSettings";
 import { m } from "~/i18n/messages";
 import { useQuietThreadShells } from "../state/entities";
+import { useIsPluginEnabled } from "../plugins/usePlugin";
 import { useConnectedEnvironmentIds, useEnvironments } from "../state/environments";
 import {
   hasDesktopNotifications,
@@ -49,6 +50,15 @@ import {
   sanitizeApprovalDisplayText,
 } from "./threadApprovals";
 
+interface DepHoldAlert {
+  readonly alertKey: string;
+  readonly threadId: ThreadId;
+  readonly navThreadId: ThreadId;
+  readonly threadTitle: string;
+  readonly repoLabel: string;
+  readonly body: string;
+}
+
 const alertedKeys = new Set<string>();
 const MAX_ALERTED_KEYS = 250;
 
@@ -81,11 +91,7 @@ function notifyThreadApproval(input: {
   if (guardPref === "off") return;
 
   const shouldPlaySound =
-    guardPref === "always"
-      ? true
-      : guardPref === "silent"
-        ? false
-        : hasNotificationSound(notificationMode);
+    guardPref === "always" || (guardPref !== "silent" && hasNotificationSound(notificationMode));
   if (shouldPlaySound) {
     void playNotificationSound("input", () => {
       const currentMode = getClientSettings().notificationMode;
@@ -192,12 +198,19 @@ function SingleEnvApprovalWatcher({
   const caps = useSharedCapabilities(environmentId);
   const hasDevtools = !caps.unsupported && caps.capabilities !== null;
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- warms fleet host-config cache once per environment at startup so Settings opens instantaneously
+  const hostGuardsEnabled = useIsPluginEnabled("hostGuards", environmentId);
+  const shipQueueEnabled = useIsPluginEnabled("shipQueue", environmentId);
+  const brokerNotListening = caps.capabilities?.guardBrokerListening === false;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- warms fleet config and re-probes /capabilities when Host guards toggles on
   useEffect(() => {
-    if (!hasDevtools) return;
-    warmFleetConfigInBackground(environmentId);
-  }, [environmentId, hasDevtools]);
+    if (hasDevtools) warmFleetConfigInBackground(environmentId);
+    if (!hostGuardsEnabled || !brokerNotListening) return;
+    void ensureCapabilities(environmentId, true);
+    const retry = setTimeout(() => void ensureCapabilities(environmentId, true), 400);
+    return () => clearTimeout(retry);
+  }, [environmentId, hasDevtools, hostGuardsEnabled, brokerNotListening]);
   const canStreamGuards =
+    hostGuardsEnabled &&
     !caps.unsupported &&
     caps.capabilities?.guardBrokerListening === true &&
     caps.capabilities?.canApproveGuards !== false;
@@ -373,16 +386,20 @@ function SingleEnvApprovalWatcher({
     };
   }, [environmentId, canStreamGuards, useMux, access]);
 
-  // 3. Watch live ship-queue jobs -> refresh shared deps and notify attributed threads on holds
-  const jobsState = useSharedJobs(caps.unsupported ? null : environmentId);
-  const shipJobs: ReadonlyArray<ShipQueueJob> = jobsState.jobs.flatMap((j) =>
-    j.source === "ship-queue" && j.shipJob ? [j.shipJob] : [],
-  );
+  // 3. Watch live ship-queue jobs -> refresh shared deps and notify attributed threads on holds (decisions require Host guards broker)
+  const depApprovalsEnabled = shipQueueEnabled && hostGuardsEnabled;
+  const jobsState = useSharedJobs(!caps.unsupported && depApprovalsEnabled ? environmentId : null);
+  const shipJobs: ReadonlyArray<ShipQueueJob> = depApprovalsEnabled
+    ? jobsState.jobs.flatMap((j) => (j.source === "ship-queue" && j.shipJob ? [j.shipJob] : []))
+    : [];
   const liveShipJobs = shipJobs.filter(isShipQueueJobLive);
   const liveShipSig = liveShipJobs
     .map((j) => `${j.id ?? j.key ?? ""}:${j.state ?? ""}:${j.waiting ?? ""}`)
     .join("|");
-  const depsState = useSharedShipQueueDeps(environmentId, liveShipJobs.length > 0);
+  const depsState = useSharedShipQueueDeps(
+    environmentId,
+    depApprovalsEnabled && liveShipJobs.length > 0,
+  );
   const depsRepos = depsState.payload?.repos ?? [];
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- revalidates /ship-queue/deps when live ship-queue jobs change
@@ -395,14 +412,7 @@ function SingleEnvApprovalWatcher({
     .filter((r) => r.holding)
     .map((r) => `${r.repo}:${r.reportId ?? ""}:${r.status}:${r.attemptStatus ?? ""}`)
     .join("|");
-  const depAlerts: Array<{
-    readonly alertKey: string;
-    readonly threadId: ThreadId;
-    readonly navThreadId: ThreadId;
-    readonly threadTitle: string;
-    readonly repoLabel: string;
-    readonly body: string;
-  }> = [];
+  const depAlerts: DepHoldAlert[] = [];
   if (liveShipSig && depHoldSig) {
     for (const thread of envThreads) {
       // Strict thread_id attribution only: never attribute outside CLI runs by branch/worktree.
@@ -428,14 +438,7 @@ function SingleEnvApprovalWatcher({
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- emits native T3 thread alerts only when the attributed dep-hold alert set changes
   useEffect(() => {
     if (!depAlertsJson) return;
-    const alerts = JSON.parse(depAlertsJson) as ReadonlyArray<{
-      readonly alertKey: string;
-      readonly threadId: ThreadId;
-      readonly navThreadId: ThreadId;
-      readonly threadTitle: string;
-      readonly repoLabel: string;
-      readonly body: string;
-    }>;
+    const alerts = JSON.parse(depAlertsJson) as ReadonlyArray<DepHoldAlert>;
     for (const alert of alerts) {
       const isViewingThread =
         locationPathRef.current.includes(`/${alert.threadId}`) ||

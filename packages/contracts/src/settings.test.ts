@@ -17,6 +17,7 @@ import {
   idleCompactionPatch,
   PROJECT_SCOPED_SERVER_SETTING_KEYS,
   requiredScopesForProjectMutation,
+  requiredScopesForServerSettingsPatch,
   resolveIdleCompaction,
   resolveProjectProviderInstanceEnabled,
   resolveProviderInstanceEnabled,
@@ -573,5 +574,32 @@ describe("server model preferences", () => {
     const input = { favorites: [], providerModelPreferences: {} };
     expect(encodeServerSettings(decodeServerSettings(input))).toMatchObject(input);
     expect(decodeServerSettingsPatch(input)).toEqual(input);
+  });
+});
+
+describe("feature plugin settings", () => {
+  it("defaults every plugin to enabled and requires access:write for hostGuards", () => {
+    const decoded = decodeServerSettings({});
+    expect(decoded.plugins).toEqual({
+      cerno: {
+        enabled: true,
+        trackLiveWatchers: true,
+        keepSessionsWhileWatching: true,
+      },
+      playbook: { enabled: true },
+      shipQueue: { enabled: true },
+      hostGuards: { enabled: true },
+    });
+    expect(
+      requiredScopesForServerSettingsPatch({ plugins: { cerno: { enabled: false } } }),
+    ).toEqual(["settings:write"]);
+    expect(
+      requiredScopesForServerSettingsPatch({ plugins: { hostGuards: { enabled: false } } }),
+    ).toEqual(["access:write"]);
+    expect(
+      requiredScopesForServerSettingsPatch({
+        plugins: { hostGuards: { enabled: false }, shipQueue: { enabled: false } },
+      }),
+    ).toEqual(["settings:write", "access:write"]);
   });
 });

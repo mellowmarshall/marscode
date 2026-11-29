@@ -21,6 +21,7 @@ import {
   planScopedSettingsClear,
   planScopedSettingsPatch,
   scopedIdleCompaction,
+  scopedPluginFieldAreMixed,
   resolveScopedSettingsTargets,
   scopedSettingsAreMixed,
   scopedSettingsSource,
@@ -988,5 +989,39 @@ describe("model selection patches at project scope", () => {
       optionsPlan.serverWrites[0]?.patch.projectSettingsOverrides?.[projectId]
         ?.textGenerationModelSelection,
     ).toEqual({ ...saved, options });
+  });
+});
+
+describe("scopedPluginFieldAreMixed", () => {
+  it("detects per-plugin and per-field mixed state across environments", () => {
+    const enabledCerno = environment("HostA", {
+      settings: {
+        plugins: {
+          ...DEFAULT_SERVER_SETTINGS.plugins,
+          cerno: {
+            enabled: true,
+            trackLiveWatchers: true,
+            keepSessionsWhileWatching: true,
+          },
+        },
+      },
+    });
+    const disabledCerno = environment("HostB", {
+      settings: {
+        plugins: {
+          ...DEFAULT_SERVER_SETTINGS.plugins,
+          cerno: {
+            enabled: false,
+            trackLiveWatchers: true,
+            keepSessionsWhileWatching: false,
+          },
+        },
+      },
+    });
+    const targets = resolveScopedSettingsTargets(all, [enabledCerno, disabledCerno]);
+    expect(scopedPluginFieldAreMixed(targets, "cerno", "enabled")).toBe(true);
+    expect(scopedPluginFieldAreMixed(targets, "cerno", "trackLiveWatchers")).toBe(false);
+    expect(scopedPluginFieldAreMixed(targets, "cerno", "keepSessionsWhileWatching")).toBe(true);
+    expect(scopedPluginFieldAreMixed(targets, "playbook", "enabled")).toBe(false);
   });
 });

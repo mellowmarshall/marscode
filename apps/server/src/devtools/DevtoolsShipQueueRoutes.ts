@@ -10,6 +10,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
 import * as Scheduler from "../scheduling/Scheduler.ts";
+import * as ServerSettingsSvc from "../serverSettings.ts";
 import { jsonResponse, readJsonBody } from "./DevtoolsHttpContext.ts";
 import type { GuardGrantBroker } from "./GuardGrantBroker.ts";
 import { cancelShipQueueJob, getShipQueueStatus } from "./ShipQueueEventStream.ts";
@@ -181,10 +182,21 @@ export const registerShipQueueDepsScheduler = Effect.fn(
 )(function* (queueRootOverride?: string) {
   const schedulerOpt = yield* Effect.serviceOption(Scheduler.Scheduler);
   if (Option.isNone(schedulerOpt)) return;
+  const settingsOpt = yield* Effect.serviceOption(ServerSettingsSvc.ServerSettingsService);
+  const isEnabled = Option.isSome(settingsOpt)
+    ? settingsOpt.value.getSettings.pipe(
+        Effect.map((s) => s.plugins.shipQueue.enabled),
+        Effect.orElseSucceed(() => false),
+      )
+    : Effect.succeed(true);
   const queueRoot = queueRootOverride ?? resolveQueueRoot(process.env);
   yield* schedulerOpt.value.register(
     "ship-queue-deps-scan",
-    Effect.promise(() => scanDueDepsRepos({ queueRoot })).pipe(Effect.asVoid),
+    Effect.flatMap(isEnabled, (enabled) =>
+      enabled
+        ? Effect.promise(() => scanDueDepsRepos({ queueRoot })).pipe(Effect.asVoid)
+        : Effect.void,
+    ),
   );
   const marscodeRootOpt = yield* Config.String("MARSCODE_ROOT").pipe(
     Config.option,
@@ -195,11 +207,15 @@ export const registerShipQueueDepsScheduler = Effect.fn(
     : undefined;
   yield* schedulerOpt.value.register(
     "ship-queue-tool-drift-reconcile",
-    Effect.promise(() =>
-      reconcileDueToolDrift({
-        queueRoot,
-        marscodeRoot,
-      }),
-    ).pipe(Effect.asVoid),
+    Effect.flatMap(isEnabled, (enabled) =>
+      enabled
+        ? Effect.promise(() =>
+            reconcileDueToolDrift({
+              queueRoot,
+              marscodeRoot,
+            }),
+          ).pipe(Effect.asVoid)
+        : Effect.void,
+    ),
   );
 });
