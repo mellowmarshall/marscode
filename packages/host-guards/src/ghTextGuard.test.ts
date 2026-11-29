@@ -479,7 +479,8 @@ describe("gh text guard", () => {
       const errors: string[] = [];
       const code = await runHostGuardCli(["hook"], {
         cwd: fx.root,
-        env: fx.env(visibility),
+        // GH_REPO names an in-org repo, so the org guard lets the call reach the text guard.
+        env: fx.env(visibility, { GH_REPO: REPO }),
         stdin: JSON.stringify({ tool_name: "Bash", tool_input: { command }, cwd: fx.root }),
         configPath: fx.configPath,
         socketPath: "",
