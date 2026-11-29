@@ -73,14 +73,22 @@ function quotedSpanEnd(line: string, quote: string, from: number): number {
 function shellWordEnd(line: string, start: number): number {
   let i = start;
   while (i < line.length && !/\s/.test(line[i]!)) {
-    const escaped = quoteAt(line, i);
-    if (escaped.length > 1) {
-      // An escaped quote pair (a command logged inside JSON: `-b \"a=1; b=2\"`).
-      const close = closingQuoteEnd(line, escaped, i + escaped.length);
-      if (close >= line.length) return line.length;
-      i = close + escaped.length;
-    } else if (line[i] === "\\") i += 2;
-    else if (isQuote(line[i])) {
+    if (line[i] === "\\") {
+      // Scan each backslash run once (rescanning it per pair is quadratic).
+      let run = 0;
+      while (line[i + run] === "\\") run += 1;
+      const next = line[i + run];
+      if (isQuote(next)) {
+        // An escaped quote pair (a command logged inside JSON: `-b \"a=1; b=2\"`).
+        const escaped = line.slice(i, i + run + 1);
+        const close = closingQuoteEnd(line, escaped, i + escaped.length);
+        if (close >= line.length) return line.length;
+        i = close + escaped.length;
+      } else {
+        // An odd run escapes the next character, which then stays in the word.
+        i += run + (run % 2 === 1 && next !== undefined ? 1 : 0);
+      }
+    } else if (isQuote(line[i])) {
       const close = closingQuoteIndex(line, line[i]!, i + 1);
       if (close === -1) return line.length;
       i = close + 1;

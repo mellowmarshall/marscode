@@ -930,3 +930,31 @@ describe("redactLogLine nineteenth playbook review regressions", () => {
     expectNoSecrets(redactCookieBlocks(lines).map(redactLogLine).join("\n"), [SID]);
   });
 });
+
+describe("redactLogLine twentieth playbook review regressions", () => {
+  it("redacts a curl cookie value that continues after a backslash-newline inside the word", () => {
+    const lines = [`curl -b 'sid=${SID.slice(0, 8)}\\`, `${SID.slice(8)}' https://example.test`];
+    const out = redactCookieBlocks(lines);
+    expect(out).toHaveLength(2);
+    expectNoSecrets(out.map(redactLogLine).join("\n"), [SID.slice(0, 8), SID.slice(8)]);
+  });
+
+  it("keeps other block redactions when one pass cannot keep the line count", () => {
+    const lines = [
+      "{",
+      '  "name": "Cookie",',
+      `  "value": "sid=${SID}"`,
+      "}",
+      `curl -b "a=1; csrf=${CSRF}`,
+      "unterminated",
+    ];
+    const out = redactCookieBlocks(lines);
+    expect(out).toHaveLength(lines.length);
+    expectNoSecrets(out.map(redactLogLine).join("\n"), [SID, CSRF]);
+  });
+
+  it("keeps shellWordEnd linear on long backslash runs", () => {
+    const line = `curl -b a=1${"\\".repeat(200000)}x https://example.test`;
+    expect(redactLogLine(line)).toContain("https://example.test");
+  });
+});

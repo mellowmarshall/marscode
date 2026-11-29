@@ -5,9 +5,11 @@ import * as NodePath from "node:path";
 
 import { afterEach, describe, expect, it } from "@effect/vitest";
 
+import { ingestCommandOutputFrame } from "./BackgroundJobOutput.ts";
 import { resolveCernoTailLines } from "./cernoSnapshotReader.ts";
 import { openValidatedLogFile } from "./logFileGuard.ts";
 import { AdaptiveLogTailer } from "./LogTailer.ts";
+import { createManagedJobRecord } from "./managedJobHelpers.ts";
 
 // Neutral synthetic cookie value, built at run time.
 const SID = `sid0${"x1".repeat(10)}`;
@@ -62,5 +64,24 @@ describe("tail readers keep cookie context", () => {
     );
     expect(lines.join("\n")).not.toContain(SID);
     expect(lines).toContain("last line");
+  });
+
+  it("keeps the discard state of an oversized line across a replace frame", () => {
+    const record = createManagedJobRecord({
+      id: "bg:cookie-discard",
+      threadId: "t-cookie",
+      backing: "command-item",
+      command: "run",
+      kind: "test",
+      title: "Run",
+      host: "host-a",
+      startedAtIso: "2026-11-22T15:00:00Z",
+    });
+    const now = 1_700_000_000_000;
+    ingestCommandOutputFrame(record, { kind: "replace", text: `Cookie: ${"y".repeat(9000)}` }, now);
+    ingestCommandOutputFrame(record, { kind: "append", text: `; sid=${SID}\nnext line\n` }, now);
+    const shown = record.streamTailLines.join("\n");
+    expect(shown).not.toContain(SID);
+    expect(shown).toContain("next line");
   });
 });

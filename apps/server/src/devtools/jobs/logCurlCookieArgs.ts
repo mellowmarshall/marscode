@@ -79,8 +79,8 @@ function shellTokens(line: string): ShellToken[] {
       tokens.push({ operator: true });
       continue;
     }
+    // A `\`-newline continuation is removed by the shell; the word goes on after it.
     if (ch === "\\" && line[i + 1] === "\n") {
-      flush(i);
       i += 1;
       continue;
     }
@@ -212,7 +212,9 @@ export function redactCurlCookieArgs(line: string): string {
   let out = "";
   let last = 0;
   for (const edit of edits) {
-    out += `${line.slice(last, edit.start)}${edit.text}`;
+    // A word that spans a `\`-newline keeps its line breaks, so line positions do not move.
+    const breaks = "\n".repeat(line.slice(edit.start, edit.end).split("\n").length - 1);
+    out += `${line.slice(last, edit.start)}${edit.text}${breaks}`;
     last = edit.end;
   }
   return out + line.slice(last);

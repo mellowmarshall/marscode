@@ -8,6 +8,7 @@ import { extractCommandLogPath } from "./commandJobParser.ts";
 import {
   appendMetricPoint,
   createLineExtractor,
+  DISCARD_REST_OF_LINE,
   splitLogLines,
   stripAnsi,
   type ExtractedLineRecord,
@@ -283,9 +284,12 @@ export function ingestCommandOutputFrame(
 
   const { lines, remainder } = splitLogLines(job.streamPendingLine, frame.text);
   job.streamPendingLine = remainder;
-  const allLines =
-    frame.kind === "replace" && remainder.trim() ? [...lines, remainder.trim()] : lines;
-  if (frame.kind === "replace" && remainder.trim()) job.streamPendingLine = "";
+  // A replace frame shows its unfinished last line now, unless that line was oversized: then the
+  // discard state stays, so the next append cannot start a line inside it.
+  const showRemainder =
+    frame.kind === "replace" && remainder !== DISCARD_REST_OF_LINE && remainder.trim() !== "";
+  const allLines = showRemainder ? [...lines, remainder.trim()] : lines;
+  if (showRemainder) job.streamPendingLine = "";
 
   const extracted: ExtractedLineRecord[] = [];
   for (const rawLine of allLines) {

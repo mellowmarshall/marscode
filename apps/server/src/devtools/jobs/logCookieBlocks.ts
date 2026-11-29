@@ -55,6 +55,13 @@ function headPrefixes(text: string): { readonly records: string; readonly arrays
 // (`[\n  "Cookie",\n  "sid=…"\n]`), a Python tuple, or a flat Node rawHeaders list.
 const COOKIE_PAIR_RE = /[[,(]\s*(["'])((?:set-)?cookie2?)\1\s*,\s*(?=["'])/gi;
 
+const lineCount = (text: string) => text.split("\n").length;
+
+/** `next` when it has as many lines as `prev`, else `prev` (a pass must not move lines). */
+function keepLines(prev: string, next: string): string {
+  return lineCount(next) === lineCount(prev) ? next : prev;
+}
+
 /**
  * Redacts cookies in records, header pairs, cookie arrays and curl argv lists that a pretty
  * printer spreads over several log lines (`{\n  "name": "Cookie",\n  "value": "…"\n}`), which
@@ -67,10 +74,13 @@ export function redactCookieBlocks(lines: ReadonlyArray<string>): string[] {
   const joined = redactUrlCredentials(lines.join("\n"));
   // A tail window can start inside a record whose name line was cut off (see headPrefixes).
   const prefixes = headPrefixes(joined);
-  const records = redactHeaderRecords(prefixes.records + joined);
-  // The passes leave each synthetic prefix as it was; if not, keep the lines as they came.
-  if (!records.startsWith(prefixes.records)) return [...lines];
-  let text = prefixes.arrays + records.slice(prefixes.records.length);
+  let text = joined;
+  // Each pass is kept only if it leaves its synthetic prefix and the line count as they were, so
+  // one pass that goes wrong cannot undo the others.
+  const records = redactHeaderRecords(prefixes.records + text);
+  if (records.startsWith(prefixes.records)) {
+    text = keepLines(text, records.slice(prefixes.records.length));
+  }
   let out = "";
   let last = 0;
   for (const match of text.matchAll(COOKIE_PAIR_RE)) {
@@ -81,24 +91,26 @@ export function redactCookieBlocks(lines: ReadonlyArray<string>): string[] {
     out += `${text.slice(last, start)}${value.text}`;
     last = value.end;
   }
-  text = out + text.slice(last);
+  text = keepLines(text, out + text.slice(last));
+  const arrays = prefixes.arrays + text;
   out = "";
   last = 0;
-  for (const match of text.matchAll(COOKIE_ARRAY_KEY_RE)) {
+  for (const match of arrays.matchAll(COOKIE_ARRAY_KEY_RE)) {
     if (match.index < last) continue;
     const start = match.index + match[0].length;
     const isSetCookie = /set/i.test(match[2]!);
     // A string value (`"Cookie":\n  "sid=…"`) is a cookie string; an array or object is structured.
-    const value = isQuote(text[start])
-      ? redactString(text, start, (v) => redactCookieString(v, isSetCookie))
-      : redactStructuredValue(text, start, isSetCookie);
-    out += `${text.slice(last, start)}${value.text}`;
+    const value = isQuote(arrays[start])
+      ? redactString(arrays, start, (v) => redactCookieString(v, isSetCookie))
+      : redactStructuredValue(arrays, start, isSetCookie);
+    out += `${arrays.slice(last, start)}${value.text}`;
     last = value.end;
   }
-  text = out + text.slice(last);
-  if (!text.startsWith(prefixes.arrays)) return [...lines];
+  out += arrays.slice(last);
+  if (out.startsWith(prefixes.arrays)) text = keepLines(text, out.slice(prefixes.arrays.length));
+  text = keepLines(text, redactCurlArgvCookies(text));
   // Shell words across lines: a `\`-newline continuation joins `-b` to its data on the next line.
-  text = redactCurlCookieArgs(redactCurlArgvCookies(text.slice(prefixes.arrays.length)));
+  text = keepLines(text, redactCurlCookieArgs(text));
   const redacted = text.split("\n");
   return redacted.length === lines.length ? redacted : [...lines];
 }
