@@ -297,6 +297,13 @@ const assertV2MigrationsCanRun = Effect.fn("assertV2MigrationsCanRun")(function*
 
 const latestMigrationId = Math.max(...migrationEntries.map(([id]) => id));
 
+/**
+ * Highest migration ID that creates or alters the auth tables (`auth_sessions`,
+ * `auth_pairing_links`, `auth_connect_devices`) used by `EnvironmentAuth.layerRuntime`.
+ * Bump if a future migration modifies any auth table.
+ */
+export const AUTH_SCHEMA_MIGRATION_ID = 91;
+
 // Mirrors the Migrator, which runs only ids above the highest recorded, plus the V2-preview reconciliation.
 export const hasPendingMigrations = Effect.fn("hasPendingMigrations")(function* () {
   const sql = yield* SqlClient.SqlClient;
@@ -312,6 +319,31 @@ export const hasPendingMigrations = Effect.fn("hasPendingMigrations")(function* 
   `;
   const row = rows[0];
   return (row?.latestId ?? 0) < latestMigrationId || (row?.previewRows ?? 0) > 0;
+});
+
+export const hasRecordedMigration = Effect.fn("hasRecordedMigration")(function* (
+  minMigrationId: number,
+) {
+  const sql = yield* SqlClient.SqlClient;
+  const tables = yield* sql`
+    SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'effect_sql_migrations'
+  `;
+  if (tables.length === 0) return false;
+  const rows = yield* sql<{ readonly migration_id: number; readonly name: string }>`
+    SELECT migration_id, name FROM effect_sql_migrations
+  `;
+  const hasPreviewRows = rows.some(
+    (row) => row.name === "OrchestrationV2" && (row.migration_id === 53 || row.migration_id === 54),
+  );
+  if (hasPreviewRows) return false;
+  const recorded = rows.map((row) => ({ id: row.migration_id, name: row.name }));
+  const latestId = Math.max(0, ...recorded.map((row) => row.id));
+  if (latestId < minMigrationId) return false;
+  if (skippedV2Migrations(recorded, minMigrationId).length > 0) return false;
+  const recordedNames = new Map(recorded.map((row) => [row.id, row.name]));
+  return migrationManifest.every(
+    ([id, name]) => id > minMigrationId || recordedNames.get(id) === name,
+  );
 });
 
 const run = Migrator.make({});
