@@ -55,40 +55,29 @@ export async function reconcileMergedShipQueueGrants(
   return revoked;
 }
 
-/** Subscribes to linked-PR merges and reconciles already-merged ship-queue jobs against active grants. */
+/** Subscribes to linked-PR merges and revokes matching active guard bundle grants. */
 export const startGuardMergeInvalidation = Effect.fn("GuardMergeInvalidator.start")(
   function* (input: {
     readonly broker: GuardGrantBroker;
     readonly pullRequestSvc: Option.Option<PullRequestService.PullRequestService["Service"]>;
-    readonly reconcileShipQueue: boolean;
   }) {
-    if (Option.isSome(input.pullRequestSvc)) {
-      const prSvc = input.pullRequestSvc.value;
-      const merges = yield* prSvc.subscribeMerges;
-      yield* Effect.forkScoped(
-        Stream.runForEach(merges, (merged) =>
-          Effect.gen(function* () {
+    if (Option.isNone(input.pullRequestSvc)) return;
+    const prSvc = input.pullRequestSvc.value;
+    const merges = yield* prSvc.subscribeMerges;
+    yield* Effect.forkScoped(
+      Stream.runForEach(merges, (merged) =>
+        Effect.gen(function* () {
+          yield* Effect.promise(() =>
+            input.broker.invalidateRepoPr(merged.repository, merged.number, "pr-merged"),
+          ).pipe(Effect.ignore);
+          const summary = yield* prSvc.summary(merged).pipe(Effect.orElseSucceed(() => null));
+          if (summary?.headBranch) {
             yield* Effect.promise(() =>
-              input.broker.invalidateRepoPr(merged.repository, merged.number, "pr-merged"),
+              input.broker.invalidateRepoBranch(merged.repository, summary.headBranch, "pr-merged"),
             ).pipe(Effect.ignore);
-            const summary = yield* prSvc.summary(merged).pipe(Effect.orElseSucceed(() => null));
-            if (summary?.headBranch) {
-              yield* Effect.promise(() =>
-                input.broker.invalidateRepoBranch(
-                  merged.repository,
-                  summary.headBranch,
-                  "pr-merged",
-                ),
-              ).pipe(Effect.ignore);
-            }
-          }),
-        ),
-      );
-    }
-    if (input.reconcileShipQueue) {
-      yield* Effect.forkScoped(
-        Effect.promise(() => reconcileMergedShipQueueGrants(input.broker)).pipe(Effect.ignore),
-      );
-    }
+          }
+        }),
+      ),
+    );
   },
 );

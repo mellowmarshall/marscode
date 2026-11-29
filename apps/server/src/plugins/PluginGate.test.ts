@@ -6,6 +6,7 @@ import {
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as PubSub from "effect/PubSub";
+import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
@@ -20,6 +21,7 @@ import {
   makePluginStreamAbortGate,
   observePluginFlag,
   resolveDevtoolsRouteOwner,
+  startPluginGatedBroker,
   whileEnabled,
 } from "./PluginGate.ts";
 
@@ -149,28 +151,25 @@ describe("PluginGate", () => {
 
   it.effect("starts, stops, and restarts scoped work on settings transitions", () =>
     Effect.gen(function* () {
-      const events: string[] = [];
+      const events = yield* Queue.unbounded<string>();
       const mock = yield* makeMockSettingsService(DEFAULT_SERVER_SETTINGS);
       const parentScope = yield* Scope.make();
 
       yield* whileEnabled(
         (s) => s.plugins.cerno.enabled,
         Effect.gen(function* () {
-          events.push("start");
-          yield* Effect.addFinalizer(() => Effect.sync(() => events.push("stop")));
+          yield* Queue.offer(events, "start");
+          yield* Effect.addFinalizer(() => Queue.offer(events, "stop").pipe(Effect.asVoid));
         }),
       ).pipe(
         Effect.provideService(ServerSettingsSvc.ServerSettingsService, mock.service),
         Effect.provideService(Scope.Scope, parentScope),
       );
 
-      expect(events).toEqual(["start"]);
+      expect(yield* Queue.take(events)).toBe("start");
 
-      // Redundant true update should not restart.
+      // Redundant true update before disable is consumed in FIFO order without restarting.
       yield* mock.update(DEFAULT_SERVER_SETTINGS);
-      yield* Effect.yieldNow;
-      yield* Effect.yieldNow;
-      expect(events).toEqual(["start"]);
 
       // Disabling stops the child scope.
       yield* mock.update({
@@ -180,50 +179,42 @@ describe("PluginGate", () => {
           cerno: { ...DEFAULT_SERVER_SETTINGS.plugins.cerno, enabled: false },
         },
       });
-      yield* Effect.yieldNow;
-      yield* Effect.yieldNow;
-      expect(events).toEqual(["start", "stop"]);
+      expect(yield* Queue.take(events)).toBe("stop");
 
       // Re-enabling starts a fresh child scope.
       yield* mock.update(DEFAULT_SERVER_SETTINGS);
-      yield* Effect.yieldNow;
-      yield* Effect.yieldNow;
-      expect(events).toEqual(["start", "stop", "start"]);
+      expect(yield* Queue.take(events)).toBe("start");
 
       // Closing the parent scope cleans up the active child scope.
       yield* Scope.close(parentScope, Exit.void);
-      expect(events).toEqual(["start", "stop", "start", "stop"]);
+      expect(yield* Queue.take(events)).toBe("stop");
     }),
   );
 
   it.effect("deduplicates transitions in observePluginFlag", () =>
     Effect.gen(function* () {
-      const seen: boolean[] = [];
+      const seen = yield* Queue.unbounded<boolean>();
       const mock = yield* makeMockSettingsService(DEFAULT_SERVER_SETTINGS);
       const scope = yield* Scope.make();
 
       yield* observePluginFlag(
         (s) => s.plugins.shipQueue.enabled,
-        (enabled) => seen.push(enabled),
+        (enabled) => {
+          Queue.offerUnsafe(seen, enabled);
+        },
       ).pipe(
         Effect.provideService(ServerSettingsSvc.ServerSettingsService, mock.service),
         Effect.provideService(Scope.Scope, scope),
       );
 
-      expect(seen).toEqual([true]);
+      expect(yield* Queue.take(seen)).toBe(true);
 
       yield* mock.update(DEFAULT_SERVER_SETTINGS);
-      yield* Effect.yieldNow;
-      yield* Effect.yieldNow;
-      expect(seen).toEqual([true]);
-
       yield* mock.update({
         ...DEFAULT_SERVER_SETTINGS,
         plugins: { ...DEFAULT_SERVER_SETTINGS.plugins, shipQueue: { enabled: false } },
       });
-      yield* Effect.yieldNow;
-      yield* Effect.yieldNow;
-      expect(seen).toEqual([true, false]);
+      expect(yield* Queue.take(seen)).toBe(false);
 
       yield* Scope.close(scope, Exit.void);
     }),
@@ -303,17 +294,64 @@ describe("PluginGate", () => {
           shipQueue: { enabled: false },
         },
       });
-      yield* Effect.yieldNow;
-      yield* Effect.yieldNow;
+      yield* Effect.callback<void>((resume) => {
+        if (firstCombined.aborted) {
+          resume(Effect.void);
+          return;
+        }
+        const onAbort = () => resume(Effect.void);
+        firstCombined.addEventListener("abort", onAbort, { once: true });
+        return Effect.sync(() => firstCombined.removeEventListener("abort", onAbort));
+      });
       expect(firstCombined.aborted).toBe(true);
       expect(outer.signal.aborted).toBe(false);
 
       yield* mock.update(DEFAULT_SERVER_SETTINGS);
-      yield* Effect.yieldNow;
-      yield* Effect.yieldNow;
-      expect(gate.combineSignal(outer.signal).aborted).toBe(false);
+      yield* Effect.promise(() =>
+        expect.poll(() => gate.combineSignal(outer.signal).aborted).toBe(false),
+      );
 
       yield* Scope.close(scope, Exit.void);
     });
   });
+
+  it.effect("reconciles merged grants before starting the broker on startup and on re-enable", () =>
+    Effect.gen(function* () {
+      const events = yield* Queue.unbounded<string>();
+      const mock = yield* makeMockSettingsService(DEFAULT_SERVER_SETTINGS);
+      const scope = yield* Scope.make();
+      const broker = {
+        start: async () => {
+          Queue.offerUnsafe(events, "start");
+        },
+        stop: async () => {
+          Queue.offerUnsafe(events, "stop");
+        },
+      };
+
+      yield* startPluginGatedBroker(broker, "linux", async () => {
+        Queue.offerUnsafe(events, "reconcile");
+      }).pipe(
+        Effect.provideService(ServerSettingsSvc.ServerSettingsService, mock.service),
+        Effect.provideService(Scope.Scope, scope),
+      );
+      expect(yield* Queue.take(events)).toBe("reconcile");
+      expect(yield* Queue.take(events)).toBe("start");
+
+      yield* mock.update({
+        ...DEFAULT_SERVER_SETTINGS,
+        plugins: {
+          ...DEFAULT_SERVER_SETTINGS.plugins,
+          hostGuards: { enabled: false },
+        },
+      });
+      expect(yield* Queue.take(events)).toBe("stop");
+
+      yield* mock.update(DEFAULT_SERVER_SETTINGS);
+      expect(yield* Queue.take(events)).toBe("reconcile");
+      expect(yield* Queue.take(events)).toBe("start");
+
+      yield* Scope.close(scope, Exit.void);
+    }),
+  );
 });

@@ -44,7 +44,10 @@ import * as DevtoolsErrors from "./DevtoolsErrors.ts";
 import * as DevtoolsEventMux from "./DevtoolsEventMux.ts";
 import * as DevtoolsFleetConfigCache from "./DevtoolsFleetConfigCache.ts";
 import { handleGuardRoute } from "./DevtoolsGuardRoutes.ts";
-import { startGuardMergeInvalidation } from "./GuardMergeInvalidator.ts";
+import {
+  reconcileMergedShipQueueGrants,
+  startGuardMergeInvalidation,
+} from "./GuardMergeInvalidator.ts";
 import { handlePlaybookRoute } from "./DevtoolsPlaybookRoutes.ts";
 import {
   authenticateJsonRequest,
@@ -439,11 +442,7 @@ export function makeLayer(deps: DevtoolsDeps = {}) {
       const jobRegistry = yield* JobRegistry.JobRegistry;
       const sseLimiter = createSseLimiter();
       const shouldStart = deps.startBroker ?? shouldAutoStartBroker(pathSvc, serverConfig);
-      yield* startGuardMergeInvalidation({
-        broker,
-        pullRequestSvc,
-        reconcileShipQueue: shouldStart,
-      });
+      yield* startGuardMergeInvalidation({ broker, pullRequestSvc });
       yield* startSecurityModalTracking(broker);
       const nativeFleet = yield* makeNativeFleetFromContext({
         override: deps.nativeFleet,
@@ -456,16 +455,15 @@ export function makeLayer(deps: DevtoolsDeps = {}) {
         if (Option.isSome(serverConfig)) {
           yield* startStorageManifestPublisher(serverConfig.value, settingsService);
         }
-      }
-
-      if (shouldStart) {
         const hostCfg = DevtoolsConfig.readDevtoolsHostConfig();
         broker.setRuntimeTimeouts({
           defaultGrantTtlMs: hostCfg.guards.grant_ttl_s * 1000,
           defaultRequestTimeoutMs: hostCfg.guards.request_timeout_s * 1000,
         });
         jobRegistry.setDefaultStallMinutes(hostCfg.jobs.default_stall_minutes);
-        yield* startPluginGatedBroker(broker, platform);
+        yield* startPluginGatedBroker(broker, platform, () =>
+          reconcileMergedShipQueueGrants(broker),
+        );
         yield* Effect.addFinalizer(() => Effect.promise(() => broker.close()));
       }
 

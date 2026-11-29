@@ -218,17 +218,32 @@ export const observePluginFlag = Effect.fn("PluginGate.observePluginFlag")(funct
   ).pipe(Effect.forkScoped);
 });
 
-/** Runs `broker.start(platform)` while the `hostGuards` plugin is enabled, stopping on disable. */
+/**
+ * Runs `broker.start(platform)` while the `hostGuards` plugin is enabled, stopping on disable.
+ * When `beforeStart` is provided, it completes before each `broker.start` (initial startup and
+ * every re-enable) so merges that happened while the broker was stopped revoke stale grants first.
+ */
 export const startPluginGatedBroker = Effect.fn("PluginGate.startPluginGatedBroker")(function* (
   broker: {
     readonly start: (platform: NodeJS.Platform) => Promise<void>;
     readonly stop: () => Promise<void>;
   },
   platform: NodeJS.Platform,
+  beforeStart?: () => Promise<unknown>,
 ) {
   yield* whileEnabled(
     (s) => s.plugins.hostGuards.enabled,
     Effect.gen(function* () {
+      if (beforeStart) {
+        yield* Effect.tryPromise({
+          try: beforeStart,
+          catch: (err) => String(err),
+        }).pipe(
+          Effect.catch((err) =>
+            Effect.logWarning(`Devtools GuardGrantBroker pre-start reconciliation failed: ${err}`),
+          ),
+        );
+      }
       yield* Effect.tryPromise({
         try: () => broker.start(platform),
         catch: (err) => String(err),
