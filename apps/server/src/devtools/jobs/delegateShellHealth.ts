@@ -52,8 +52,6 @@ export interface DelegateShellHealthOptions {
 
 interface TrackedDelegateState {
   readonly rootKey: string;
-  readonly pid: number;
-  readonly startTicks: number | null;
   readonly lastCpuTicksByPid: ReadonlyMap<number, number> | null;
   readonly idleSinceMs: number | null;
   readonly semanticKey: string;
@@ -232,6 +230,29 @@ export class DelegateShellHealthTracker {
         return a.row.pid - b.row.pid;
       });
 
+      const candidatesByThread = new Map<
+        string,
+        Array<{ readonly cand: DelegateCandidate; readonly candOrder: number }>
+      >();
+      const untaggedCandidates: Array<{
+        readonly cand: DelegateCandidate;
+        readonly candOrder: number;
+      }> = [];
+      for (let candOrder = 0; candOrder < candidates.length; candOrder += 1) {
+        const cand = candidates[candOrder]!;
+        if (cand.threadId !== undefined) {
+          let bucket = candidatesByThread.get(cand.threadId);
+          if (!bucket) {
+            bucket = [];
+            candidatesByThread.set(cand.threadId, bucket);
+          }
+          bucket.push({ cand, candOrder });
+        } else if (this.platform !== "linux") {
+          // On non-Linux hosts /proc/<pid>/environ is unavailable, so allow ps-based pairing by command + start time.
+          untaggedCandidates.push({ cand, candOrder });
+        }
+      }
+
       const pairs: Array<{
         readonly bg: DelegateBgEntry;
         readonly cand: DelegateCandidate;
@@ -241,15 +262,24 @@ export class DelegateShellHealthTracker {
       }> = [];
       for (let bgOrder = 0; bgOrder < eligibleBg.length; bgOrder += 1) {
         const bg = eligibleBg[bgOrder]!;
-        for (let candOrder = 0; candOrder < candidates.length; candOrder += 1) {
-          const cand = candidates[candOrder]!;
-          if (cand.threadId !== bg.threadId) continue;
-          if (!commandPrefixesMatch(cand.innerCommand, bg.command!)) continue;
-          const deltaMs =
-            cand.row.ageSeconds !== undefined && Number.isFinite(bg.startedAtMs)
-              ? Math.abs(now - cand.row.ageSeconds * 1_000 - bg.startedAtMs)
-              : Number.POSITIVE_INFINITY;
-          pairs.push({ bg, cand, bgOrder, candOrder, deltaMs });
+        const threadBucket = bg.threadId ? candidatesByThread.get(bg.threadId) : undefined;
+        const candidateLists =
+          this.platform !== "linux" && untaggedCandidates.length > 0
+            ? threadBucket
+              ? [threadBucket, untaggedCandidates]
+              : [untaggedCandidates]
+            : threadBucket
+              ? [threadBucket]
+              : [];
+        for (const list of candidateLists) {
+          for (const { cand, candOrder } of list) {
+            if (!commandPrefixesMatch(cand.innerCommand, bg.command!)) continue;
+            const deltaMs =
+              cand.row.ageSeconds !== undefined && Number.isFinite(bg.startedAtMs)
+                ? Math.abs(now - cand.row.ageSeconds * 1_000 - bg.startedAtMs)
+                : Number.POSITIVE_INFINITY;
+            pairs.push({ bg, cand, bgOrder, candOrder, deltaMs });
+          }
         }
       }
       pairs.sort((a, b) => {
@@ -350,8 +380,6 @@ export class DelegateShellHealthTracker {
 
     return {
       rootKey,
-      pid: cand.row.pid,
-      startTicks: cand.startTicks,
       lastCpuTicksByPid: hasTicks ? curCpuTicksByPid : null,
       idleSinceMs,
       semanticKey,
@@ -411,20 +439,34 @@ export async function syncJobProcessTable(input: {
   }
   for (const r of cernoRoots.values()) liveCernoPids.add(r.pid);
 
-  const bgEntries: DelegateBgEntry[] = backgroundSummaries.map((s) => ({
-    id: s.id,
-    state: s.state,
-    host: s.binding.host,
-    threadId: s.binding.threadId,
-    command: input.backgroundCommand(s.id),
-    startedAtMs: Date.parse(s.timing.startedAt),
-  }));
+  const cernoPairedBgIds = new Set(cernoRoots.keys());
+  const bgEntries: DelegateBgEntry[] = [];
+  for (const s of backgroundSummaries) {
+    if (
+      isTerminalJobState(s.state) ||
+      s.binding.host !== input.localHostname ||
+      cernoPairedBgIds.has(s.id) ||
+      !s.binding.threadId
+    ) {
+      continue;
+    }
+    const command = input.backgroundCommand(s.id);
+    if (!command) continue;
+    bgEntries.push({
+      id: s.id,
+      state: s.state,
+      host: s.binding.host,
+      threadId: s.binding.threadId,
+      command,
+      startedAtMs: Date.parse(s.timing.startedAt),
+    });
+  }
 
   const delegateResult = await input.delegateHealth.apply({
     rows: input.rows,
     localHostname: input.localHostname,
     backgroundEntries: bgEntries,
-    cernoPairedBgIds: new Set(cernoRoots.keys()),
+    cernoPairedBgIds,
     liveCernoPids,
   });
   if (input.isStale()) return [];

@@ -199,16 +199,17 @@ export class BackgroundTaskBridge {
     const rec = this.store.jobs.get(id);
     return rec ? buildJobDetail(rec) : null;
   }
+  getCommand(id: string): string | undefined {
+    return this.store.jobs.get(id)?.command || undefined;
+  }
   setDefaultStallMinutes(minutes: number): void {
     if (Number.isFinite(minutes) && minutes >= 1 && minutes <= 240) {
       this.defaultStallMinutes = Math.round(minutes);
     }
   }
-
   cancelJob(id: string): Promise<{ readonly ok: boolean; readonly error?: string | undefined }> {
     return cancelBackgroundJobViaThreadStop(this.lifecycle, id);
   }
-
   async dispose(): Promise<void> {
     this.disposed = true;
     this.stallMonitor.stop();

@@ -591,4 +591,89 @@ describe("Delegate shell health and load (#138)", () => {
         }
       }),
   );
+
+  it.live(
+    "pairs delegate shell health and load on non-Linux (darwin) hosts without /proc thread resolution",
+    () =>
+      Effect.gen(function* () {
+        let now = NOW_MS;
+        const events = yield* PubSub.unbounded<OrchestrationV2DomainEvent>();
+        const registry = makeJobRegistry({
+          enableShipBridge: false,
+          enableCernoBridge: false,
+          delegateHealth: {
+            platform: "darwin",
+            nowMs: () => now,
+            idleThresholdMs: 60_000,
+            stallThresholdMs: 180_000,
+          },
+          backgroundBridge: {
+            localHostname: "macbook-dev",
+            commandDebounceMs: 10,
+            isWorkspaceAllowed: async () => true,
+            getShellSnapshot: async () => emptyShell,
+            getRunningCommandsForThread: async () => [],
+            streamDomainEvents: Stream.fromPubSub(events),
+            subscribeCommandOutput: () => Stream.empty,
+            stopThread: async () => ({ ok: true }),
+          },
+        });
+        try {
+          yield* Effect.promise(() => registry.listJobs());
+          yield* PubSub.publish(
+            events,
+            commandItemEvent(PLAIN_CMD, { id: "item-mac", startedAtMs: NOW_MS - 10_000 }),
+          );
+          const bgJob = yield* Effect.promise(() =>
+            vi.waitFor(async () => {
+              const found = (await registry.listJobs({ threadId: THREAD_ID })).find((j) =>
+                j.id.startsWith("bg:"),
+              );
+              expect(found).toBeDefined();
+              return found!;
+            }),
+          );
+          const table: FixtureProcess[] = [
+            {
+              pid: 4100,
+              ppid: 1,
+              cpuPct: 0,
+              rssKb: 2_000,
+              exe: "/bin/zsh",
+              cgroup: "",
+              startTicks: 0,
+              argv: ["/bin/zsh", "-c", PLAIN_CMD],
+            },
+            {
+              pid: 4101,
+              ppid: 4100,
+              cpuPct: 32,
+              rssKb: 64_000,
+              exe: "/usr/bin/pytest",
+              cgroup: "",
+              startTicks: 0,
+              argv: ["pytest", "tests/integration/test_pipeline.py"],
+            },
+          ];
+          yield* Effect.promise(() =>
+            registry.applyProcessTable(toPsRowsWithStates(table, { 4101: "R" })),
+          );
+          const matched = (yield* Effect.promise(() =>
+            registry.listJobs({ threadId: THREAD_ID }),
+          )).find((j) => j.id === bgJob.id);
+          expect(matched?.cerno).toMatchObject({
+            state: "RUNNING",
+            tone: "info",
+            label: "Healthy",
+          });
+          expect(matched?.load).toEqual({
+            cpuPct: 32,
+            memBytes: 66_000 * 1024,
+            processCount: 2,
+          });
+        } finally {
+          yield* Effect.promise(() => registry.dispose());
+        }
+      }),
+  );
 });

@@ -372,7 +372,7 @@ export function makeJobRegistry(options: JobRegistryOptions = {}): JobRegistrySe
           (backgroundBridge?.listSummaries() ?? []).filter(
             (s) => !visibility?.suppressedBgIds.has(s.id),
           ),
-        backgroundCommand: (id) => backgroundBridge?.getDetail(id)?.command,
+        backgroundCommand: (id) => backgroundBridge?.getCommand(id),
         cernoRootsByBg: () =>
           cernoBridge && visibility
             ? visibility.liveCernoRootsByBg(indexCernoCandidates(cernoBridge.listMatchCandidates()))
