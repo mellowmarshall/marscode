@@ -9,12 +9,13 @@ const COOKIE_ARRAY_KEY_RE =
 const NAMED_RECORD_RE = new RegExp(KEY("name|key|header"), "i");
 const HEAD_RECORD = '{"name":"Cookie",';
 const HEAD_ARRAY = '"set-cookie":[';
+const HEAD_MAP = '"cookies":{';
+const VALUE_KEY_RE = new RegExp(KEY("value|val"), "i");
 
 /**
- * Synthetic openers for a tail window that starts inside one or more objects or arrays (closers
- * with no opener). Each cut object is read as a Cookie record unless its own keys name a record,
- * and each cut array as a Set-Cookie array (fail safe: the name line may be cut off). A position belongs to the cut object at the lowest depth
- * reached so far, when it sits at that depth.
+ * Synthetic openers for a tail window that starts inside objects or arrays its closers cut open.
+ * Fail safe, since the name line may be cut off: a cut object is a Cookie record unless it names
+ * one, a cut array a Set-Cookie array, an innermost cut object without a value field a cookies map.
  */
 function headPrefixes(text: string): { readonly records: string; readonly arrays: string } {
   const own = new Map<number, string>();
@@ -49,8 +50,12 @@ function headPrefixes(text: string): { readonly records: string; readonly arrays
       records += "[";
       arrays += level === 0 ? HEAD_ARRAY : "[";
     } else {
-      records += NAMED_RECORD_RE.test(own.get(level) ?? "") ? "{" : HEAD_RECORD;
-      arrays += "{";
+      const ownKeys = own.get(level) ?? "";
+      const named = NAMED_RECORD_RE.test(ownKeys);
+      records += named ? "{" : HEAD_RECORD;
+      // An innermost cut object with no record name and no value field may be a cookies map
+      // (`"sid": "…"` members): its values are redacted and its keys kept (fail safe).
+      arrays += level === 0 && !named && !VALUE_KEY_RE.test(ownKeys) ? HEAD_MAP : "{";
     }
   }
   return { records, arrays };

@@ -802,3 +802,25 @@ describe("redactLogLine fourteenth playbook review regressions", () => {
     expect(out).toContain("Path=/");
   });
 });
+
+describe("redactLogLine fifteenth playbook review regressions", () => {
+  it("still redacts a URL password of any length", () => {
+    const password = `${SID}${fill("p", 2000)}`;
+    const redacted = redactLogLine(`git clone https://user:${password}@example.test/repo.git`);
+    expectNoSecrets(redacted, [SID]);
+    expect(redacted).toContain("https://user:[REDACTED]@example.test/repo.git");
+  });
+
+  it("redacts a cookies map cut open at the top of a tail window", () => {
+    const window = [
+      `    "sid": "${SID}",`,
+      `    "csrf": "${CSRF}"`,
+      "  },",
+      '  "status": 200',
+      "}",
+    ];
+    const out = redactCookieBlocks(window).map(redactLogLine).join("\n");
+    expectNoSecrets(out, [SID, CSRF]);
+    expect(out).toContain('"status": 200');
+  });
+});
