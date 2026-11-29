@@ -17,9 +17,14 @@ export interface RuleDraftItem {
 }
 
 let nextRuleDraftSeq = 1;
+function allocateRuleDraftKey(): string {
+  nextRuleDraftSeq += 1;
+  return `rule-${nextRuleDraftSeq}`;
+}
+
 export function toRuleDrafts(rules: ReadonlyArray<ReaperPolicyRule>): RuleDraftItem[] {
   return rules.map((r) => ({
-    draftKey: `rule-${nextRuleDraftSeq++}`,
+    draftKey: allocateRuleDraftKey(),
     path: r.path,
     maxAgeDaysText: String(r.maxAgeDays),
     keepLatestText: String(r.keepLatest),
@@ -100,7 +105,7 @@ export function ReaperRulesEditor({
               onChangeRules((prev) => [
                 ...prev,
                 {
-                  draftKey: `rule-${nextRuleDraftSeq++}`,
+                  draftKey: allocateRuleDraftKey(),
                   path: "/data/",
                   maxAgeDaysText: "14",
                   keepLatestText: "2",
