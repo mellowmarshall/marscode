@@ -295,3 +295,26 @@ describe("redactLogLine cookie second playbook review regressions", () => {
     }
   });
 });
+
+describe("redactLogLine cookie third playbook review regressions", () => {
+  it("redacts an opaque value with two Base64 padding characters", () => {
+    const padded = `${fill("b3BhcXVl", 3)}YQ==`;
+    for (const line of [`cookie=${padded}`, `Cookie: ${padded}`, "cookie=YQ=="]) {
+      expect(redactLogLine(line)).toMatch(/^(cookie=|Cookie: )\[REDACTED\]$/);
+    }
+  });
+
+  it("redacts curl cookie data in a JSON field that starts with curl", () => {
+    const redacted = redactLogLine(
+      JSON.stringify({ cmd: `curl -b sid=${SID} https://example.test` }),
+    );
+    expectNoSecrets(redacted, [SID]);
+    expect(redacted).toContain("sid=[REDACTED]");
+  });
+
+  it("redacts a colon-led value the shell joins onto a quoted header", () => {
+    const redacted = redactLogLine(`curl -H 'Cookie: sid=':${SID} https://example.test`);
+    expectNoSecrets(redacted, [SID]);
+    expect(redacted).toContain("https://example.test");
+  });
+});

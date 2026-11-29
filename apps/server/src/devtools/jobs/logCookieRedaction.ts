@@ -13,7 +13,7 @@ const HEADER_FLAG_PREFIX_RE = /(?:^|\s)(?:-[A-Za-z]*H\s*|--header(?:=|\s+))$/;
 // curl `--cookie <data>` / `--cookie=<data>` / `-b <data>` / combined `-sb <data>`. Like curl
 // itself, data without `=` is read as a cookie file name and stays.
 const CURL_COOKIE_FLAG_RE = /(^|\s)(--cookie(?:=|\s+)|-[A-Za-z]*b\s*)(?=\S)/g;
-const CURL_COMMAND_RE = /(?:^|[\s/])curl(?:\s|$)/;
+const CURL_COMMAND_RE = /(?:^|[\s/"'(])curl(?:\s|$)/;
 // A comma that starts another cookie of a folded Set-Cookie line (not the comma of an Expires date).
 const SET_COOKIE_SPLIT_RE = /,(?=\s*[!#$%&'*+.^_`|~0-9A-Za-z-]+\s*=)/;
 const JSON_SCALAR_END_RE = /[,}\]]/;
@@ -42,7 +42,8 @@ function redactCookiePair(segment: string): string {
   const body = segment.slice(lead.length, segment.length - trail.length);
   const eq = body.indexOf("=");
   // A cookie name has no whitespace: `SECRET trace=1` is a value that runs into other text.
-  const whole = eq === -1 || /\s/.test(body.slice(0, eq)) || body.slice(eq + 1).trim() === "";
+  // An empty or `=`-only value is Base64 padding of an opaque value (`YQ==`), not a name.
+  const whole = eq === -1 || /\s/.test(body.slice(0, eq)) || /^[\s=]*$/.test(body.slice(eq + 1));
   if (whole) return `${lead}${REDACTED}${trail}`;
   return `${lead}${body.slice(0, eq + 1)}${REDACTED}${trail}`;
 }
@@ -109,7 +110,7 @@ function closingQuoteEnd(line: string, quote: string, from: number): number {
  * separator follows the quote.
  */
 function redactQuoteContinuation(line: string, from: number): { text: string; end: number } {
-  if (from >= line.length || /[\s,;:}\]]/.test(line[from]!)) return { text: "", end: from };
+  if (from >= line.length || /[\s,;}\]]/.test(line[from]!)) return { text: "", end: from };
   return { text: REDACTED, end: shellWordEnd(line, from) };
 }
 
