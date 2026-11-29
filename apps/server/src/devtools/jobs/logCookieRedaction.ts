@@ -31,7 +31,10 @@ const SET_COOKIE_ATTRIBUTES = new Set([
   "comment",
 ]);
 
-/** `name=value` becomes `name=[REDACTED]`; a nameless value becomes `[REDACTED]`. */
+/**
+ * `name=value` becomes `name=[REDACTED]`; a nameless value becomes `[REDACTED]`. An empty value
+ * is redacted whole too: `abc=` may be an opaque value with Base64 padding, not an empty cookie.
+ */
 function redactCookiePair(segment: string): string {
   if (segment.trim() === "") return segment;
   const lead = /^\s*/.exec(segment)![0];
@@ -39,8 +42,8 @@ function redactCookiePair(segment: string): string {
   const body = segment.slice(lead.length, segment.length - trail.length);
   const eq = body.indexOf("=");
   // A cookie name has no whitespace: `SECRET trace=1` is a value that runs into other text.
-  if (eq === -1 || /\s/.test(body.slice(0, eq))) return `${lead}${REDACTED}${trail}`;
-  if (body.slice(eq + 1).trim() === "") return segment;
+  const whole = eq === -1 || /\s/.test(body.slice(0, eq)) || body.slice(eq + 1).trim() === "";
+  if (whole) return `${lead}${REDACTED}${trail}`;
   return `${lead}${body.slice(0, eq + 1)}${REDACTED}${trail}`;
 }
 
@@ -98,6 +101,16 @@ function closingQuoteEnd(line: string, quote: string, from: number): number {
     if (backslashes <= level) return i - backslashes;
   }
   return line.length;
+}
+
+/**
+ * Redacts text the shell joins onto a closed quote (`'Cookie: sid='"$SID"` logs as
+ * `'Cookie: sid='value`). Returns the redacted continuation and where it ends; none when a
+ * separator follows the quote.
+ */
+function redactQuoteContinuation(line: string, from: number): { text: string; end: number } {
+  if (from >= line.length || /[\s,;:}\]]/.test(line[from]!)) return { text: "", end: from };
+  return { text: REDACTED, end: shellWordEnd(line, from) };
 }
 
 /** Where the shell word that starts at `start` ends: at whitespace outside quotes. */
@@ -196,6 +209,11 @@ function redactCookieHeaders(line: string): string {
       const end = closingQuoteEnd(line, quote, start + quote.length);
       out += `${quote}${redactCookieString(line.slice(start + quote.length, end), isSetCookie)}`;
       last = end;
+      if (quote.length === 1 && end < line.length) {
+        const joined = redactQuoteContinuation(line, end + 1);
+        out += `${quote}${joined.text}`;
+        last = joined.end;
+      }
     } else if (ch === "[" || ch === "{") {
       const structured = redactStructuredValue(line, start, isSetCookie);
       out += structured.text;
@@ -205,6 +223,12 @@ function redactCookieHeaders(line: string): string {
       const value = line.slice(start, end);
       out += value.trim() === "null" ? value : redactCookieString(value, isSetCookie);
       last = end;
+      const headerQuote = match[1] && !match[3] ? match[1] : "";
+      if (headerQuote.length === 1 && end < line.length) {
+        const joined = redactQuoteContinuation(line, end + 1);
+        out += `${headerQuote}${joined.text}`;
+        last = joined.end;
+      }
     }
   }
   return out + line.slice(last);

@@ -33,7 +33,7 @@ describe("redactLogLine Cookie headers", () => {
   });
 
   it("handles empty values, nameless values and stray punctuation", () => {
-    expect(redactLogLine("Cookie: empty=; sid=")).toBe("Cookie: empty=; sid=");
+    expect(redactLogLine("Cookie: empty=; sid=")).toBe("Cookie: [REDACTED]; [REDACTED]");
     expect(redactLogLine(`Cookie: ${SID}`)).toBe("Cookie: [REDACTED]");
     expect(redactLogLine(`Cookie: a=${SID};; b=${CSRF};`)).toBe(
       "Cookie: a=[REDACTED];; b=[REDACTED];",
@@ -272,5 +272,26 @@ describe("redactLogLine cookie playbook review regressions", () => {
     const header = redactLogLine(`curl -H Cookie:a="one; sid=${SID}" https://example.test`);
     expectNoSecrets(header, [SID]);
     expect(header).toContain("https://example.test");
+  });
+});
+
+describe("redactLogLine cookie second playbook review regressions", () => {
+  it("redacts an opaque value with one Base64 padding character", () => {
+    const padded = `${fill("b3BhcXVl", 3)}=`;
+    for (const line of [`cookie=${padded}`, `Cookie: ${padded}`, `{"cookie":"${padded}"}`]) {
+      expectNoSecrets(redactLogLine(line), [padded.slice(0, -1)]);
+    }
+  });
+
+  it("redacts a value the shell joins onto a quoted header", () => {
+    for (const line of [
+      `curl -H 'Cookie: sid='${SID} https://example.test`,
+      `curl -H "Cookie: sid="${SID}'; csrf='${CSRF} https://example.test`,
+      `curl -H 'Set-Cookie: sid='${SID}'; Path=/' https://example.test`,
+    ]) {
+      const redacted = redactLogLine(line);
+      expectNoSecrets(redacted, [SID, CSRF]);
+      expect(redacted).toContain("https://example.test");
+    }
   });
 });
