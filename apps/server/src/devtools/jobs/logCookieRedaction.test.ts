@@ -2,6 +2,7 @@ import { describe, expect, it } from "@effect/vitest";
 
 import { redactCookieBlocks } from "./logCookieRecords.ts";
 import { redactLogLine } from "./logFileGuard.ts";
+import { buildRecentTail } from "./jobMetricFilter.ts";
 
 // Neutral synthetic cookie values, built at run time so no literal looks like a live session.
 const fill = (char: string, length: number) => char.repeat(length);
@@ -694,5 +695,31 @@ describe("redactLogLine tenth playbook review regressions", () => {
     const redacted = redactLogLine(`{"name":"Cookie","value":"sid=${SID}`);
     expectNoSecrets(redacted, [SID, SID.slice(-1) + '"']);
     expect(redacted).not.toMatch(/x1$/);
+  });
+});
+
+describe("redactLogLine eleventh playbook review regressions", () => {
+  const har = JSON.stringify({ name: "Cookie", value: `sid=${SID}` }, null, 2).split("\n");
+
+  it("redacts a pretty-printed record in the recent tail of a job summary", () => {
+    const recent = buildRecentTail(har) ?? [];
+    expectNoSecrets(recent.join("\n"), [SID]);
+  });
+
+  it("redacts a pretty-printed cookies object that maps names to values", () => {
+    const text = JSON.stringify({ cookies: { sid: SID, csrf: CSRF } }, null, 2).split("\n");
+    expectNoSecrets(redactCookieBlocks(text).map(redactLogLine).join("\n"), [SID, CSRF]);
+  });
+
+  it("redacts a record whose long value pushes its name past the read limit", () => {
+    const long = `sid=${SID}${fill("v", 70000)}`;
+    expectNoSecrets(redactLogLine(JSON.stringify({ value: long, name: "Cookie" })), [SID]);
+  });
+
+  it("redacts a record cut open at the top of a tail window", () => {
+    const window = [`  "value": "sid=${SID}"`, "}", "next line"];
+    expectNoSecrets(redactCookieBlocks(window).map(redactLogLine).join("\n"), [SID]);
+    const named = ['  "name": "Accept",', '  "value": "*/*"', "}"];
+    expect(redactCookieBlocks(named)).toEqual(named);
   });
 });

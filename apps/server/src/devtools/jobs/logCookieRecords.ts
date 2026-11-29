@@ -1,4 +1,4 @@
-import { REDACTED, redactCookieString } from "./logCookieValue.ts";
+import { REDACTED, redactCookieString, redactStructuredValue } from "./logCookieValue.ts";
 import { closingQuoteIndex } from "./logQuoteScan.ts";
 
 /**
@@ -11,11 +11,11 @@ import { closingQuoteIndex } from "./logQuoteScan.ts";
 // inspect output: keys quoted or not, fields in any order, nested objects, array values.
 const KEY = (names: string) => `(?:(["'])(?:${names})\\1|(?<![\\w$])(?:${names}))\\s*[:=]\\s*`;
 const RECORD_VALUE_RE = new RegExp(KEY("value|val"), "gi");
-const RECORD_NAME_RE = new RegExp(`${KEY("name|key|header")}(["'])((?:set-)?cookie2?)\\2`, "i");
-const COOKIE_NAME_KEY_RE = new RegExp(KEY("name"), "i");
+const RECORD_NAME_RE = new RegExp(`${KEY("name|key|header")}(["'])((?:set-)?cookie2?)\\2`, "gi");
+const COOKIE_NAME_KEY_RE = new RegExp(KEY("name"), "gi");
 const COOKIE_ATTRIBUTE_KEY_RE = new RegExp(
   KEY("domain|path|url|httpOnly|expires|expiry|sameSite|secure|partitionKey"),
-  "i",
+  "gi",
 );
 // curl -v cookie engine: `* Added cookie sid="…" for domain …`, `* Replaced cookie …`.
 const CURL_VERBOSE_RE = /\b((?:Added|Replaced) cookie [^\s="]+=)("?)([^"\s]*)\2/g;
@@ -37,34 +37,23 @@ function stringEnd(line: string, at: number): number {
 }
 
 /**
- * The innermost `{…}` or `(…)` (Python `Cookie(name=…, value=…)`) that encloses each record value key, found in one string-aware pass so a
- * brace inside a string does not count. Maps each key index to its object's [start, end).
+ * Maps each position to the start of the innermost `{…}` or `(…)` around it (Python
+ * `Cookie(name=…, value=…)` too) in one string-aware pass: a brace inside a string does not
+ * count, and a position inside a string is dropped. `positions` is sorted.
  */
-function enclosingObjects(
-  line: string,
-  keys: ReadonlyArray<number>,
-): Map<number, [number, number]> {
-  const ends = new Map<number, number>();
-  const opens: number[] = [];
-  for (let i = 0; i < line.length; i += 1) {
-    if (isQuote(line[i])) i = stringEnd(line, i) - 1;
-    else if (line[i] === "{" || line[i] === "(") opens.push(i);
-    else if ((line[i] === "}" || line[i] === ")") && opens.length > 0)
-      ends.set(opens.pop()!, i + 1);
-  }
-  for (const open of opens) ends.set(open, line.length);
-  const result = new Map<number, [number, number]>();
+function innermostObjects(line: string, positions: ReadonlyArray<number>): Map<number, number> {
+  const result = new Map<number, number>();
   const stack: number[] = [];
   let k = 0;
-  for (let i = 0; i < line.length && k < keys.length; i += 1) {
-    while (k < keys.length && keys[k] === i) {
+  for (let i = 0; i < line.length && k < positions.length; i += 1) {
+    while (k < positions.length && positions[k] === i) {
       const top = stack.at(-1);
-      if (top !== undefined) result.set(i, [top, ends.get(top)!]);
+      if (top !== undefined) result.set(i, top);
       k += 1;
     }
     if (isQuote(line[i])) {
       const end = stringEnd(line, i);
-      while (k < keys.length && keys[k]! < end) k += 1;
+      while (k < positions.length && positions[k]! < end) k += 1;
       i = end - 1;
     } else if (line[i] === "{" || line[i] === "(") stack.push(i);
     else if (line[i] === "}" || line[i] === ")") stack.pop();
@@ -72,16 +61,6 @@ function enclosingObjects(
   return result;
 }
 
-/** The text of an object without its nested objects, so a child's fields do not count. */
-function ownFields(object: string): string {
-  let own = object.slice(1);
-  for (let pass = 0; pass < 8 && /\{[^{}()]*\}|\([^{}()]*\)/.test(own); pass += 1) {
-    own = own.replace(/\{[^{}()]*\}|\([^{}()]*\)/g, "{}");
-  }
-  return own;
-}
-
-/** Redacts every string of a value that opens at `start`: a string, or an array of strings. */
 /** Redacts the contents of the string that opens at `at`, closed or not (unclosed: no quote). */
 function redactString(
   line: string,
@@ -94,6 +73,7 @@ function redactString(
   return { text: `${line[at]}${redact(inner)}${closed ? line[at] : ""}`, end };
 }
 
+/** Redacts every string of a value that opens at `start`: a string, or an array of strings. */
 function redactRecordValue(
   line: string,
   start: number,
@@ -116,43 +96,67 @@ function redactRecordValue(
   return { text: out, end: i };
 }
 
-// Cookie records are small: only this much of an object is read, so a huge or unclosed object
-// stays linear.
-const MAX_RECORD_CHARS = 2048;
+type RecordKind = "header" | "set-header" | "cookie";
 
-type RecordKind = "header" | "set-header" | "cookie" | null;
-
-/** Whether an object is a Cookie / Set-Cookie header record, a cookie object, or neither. */
-function recordKind(line: string, bounds: [number, number]): RecordKind {
-  const truncated = bounds[1] - bounds[0] > MAX_RECORD_CHARS;
-  const own = ownFields(line.slice(bounds[0], Math.min(bounds[1], bounds[0] + MAX_RECORD_CHARS)));
-  const name = RECORD_NAME_RE.exec(own);
-  if (name) return /^set/i.test(name[name.length - 1]!) ? "set-header" : "header";
-  if (!COOKIE_NAME_KEY_RE.test(own)) return null;
-  // A record too long to read whole may hold its cookie attribute past the limit: fail safe.
-  return truncated || COOKIE_ATTRIBUTE_KEY_RE.test(own) ? "cookie" : null;
+/**
+ * Classifies each object from its own keys (a child's keys do not count): a Cookie / Set-Cookie
+ * header record, or a cookie object (a `name` key and a cookie attribute key).
+ */
+function recordKinds(line: string): Map<number, RecordKind> {
+  const headers = [...line.matchAll(RECORD_NAME_RE)];
+  const names = [...line.matchAll(COOKIE_NAME_KEY_RE)];
+  const attributes = [...line.matchAll(COOKIE_ATTRIBUTE_KEY_RE)];
+  const positions = [...new Set([...headers, ...names, ...attributes].map((m) => m.index))];
+  const objects = innermostObjects(
+    line,
+    positions.sort((a, b) => a - b),
+  );
+  const flags = new Map<number, { header?: RecordKind; name?: true; attribute?: true }>();
+  const flag = (at: number) => {
+    const object = objects.get(at);
+    if (object === undefined) return undefined;
+    if (!flags.has(object)) flags.set(object, {});
+    return flags.get(object)!;
+  };
+  for (const m of headers) {
+    const f = flag(m.index);
+    if (f && !f.header) f.header = /^set/i.test(m[m.length - 1]!) ? "set-header" : "header";
+  }
+  for (const m of names) {
+    const f = flag(m.index);
+    if (f) f.name = true;
+  }
+  for (const m of attributes) {
+    const f = flag(m.index);
+    if (f) f.attribute = true;
+  }
+  const kinds = new Map<number, RecordKind>();
+  for (const [object, f] of flags) {
+    const kind = f.header ?? (f.name && f.attribute ? "cookie" : undefined);
+    if (kind) kinds.set(object, kind);
+  }
+  return kinds;
 }
 
 /**
  * Redacts the value of each header record whose name is Cookie or Set-Cookie (keeping cookie
- * names), and of each cookie object (the whole value).
+ * names), and of each cookie object (the whole value). Linear in the line length.
  */
 function redactHeaderRecords(line: string): string {
   const matches = [...line.matchAll(RECORD_VALUE_RE)];
   if (matches.length === 0) return line;
-  const objects = enclosingObjects(
+  const kinds = recordKinds(line);
+  if (kinds.size === 0) return line;
+  const objects = innermostObjects(
     line,
     matches.map((match) => match.index),
   );
-  const kinds = new Map<number, RecordKind>();
   let out = "";
   let last = 0;
   for (const match of matches) {
-    const bounds = objects.get(match.index);
-    if (!bounds || match.index < last) continue;
-    if (!kinds.has(bounds[0])) kinds.set(bounds[0], recordKind(line, bounds));
-    const kind = kinds.get(bounds[0]);
-    if (!kind) continue;
+    const object = objects.get(match.index);
+    const kind = object === undefined ? undefined : kinds.get(object);
+    if (!kind || match.index < last) continue;
     const redact = (value: string) =>
       kind !== "cookie"
         ? redactCookieString(value, kind === "set-header")
@@ -189,7 +193,24 @@ export function redactCookieRecords(line: string): string {
 
 // A cookie key whose array value opens at the end of a line (`"set-cookie": [` pretty-printed).
 const COOKIE_ARRAY_KEY_RE =
-  /(["']?)(?<![\w-])((?:[A-Za-z][A-Za-z0-9]*[-_])*(?:set)?cookies?2?)\1\s*[:=]\s*(?=\[)/gi;
+  /(["']?)(?<![\w-])((?:[A-Za-z][A-Za-z0-9]*[-_])*(?:set)?cookies?2?)\1\s*[:=]\s*(?=[[{])/gi;
+
+const NAMED_RECORD_RE = new RegExp(KEY("name|key|header"), "i");
+const HEAD_RECORD = '{"name":"Cookie",';
+
+/** Index of the first `}` or `)` with no opener before it (strings skipped), or -1. */
+function firstUnmatchedClose(text: string): number {
+  let depth = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    if (isQuote(text[i])) i = stringEnd(text, i) - 1;
+    else if (text[i] === "{" || text[i] === "(") depth += 1;
+    else if (text[i] === "}" || text[i] === ")") {
+      if (depth === 0) return i;
+      depth -= 1;
+    }
+  }
+  return -1;
+}
 
 /**
  * Redacts cookies in records and cookie arrays that a pretty printer spreads over several log
@@ -200,15 +221,17 @@ export function redactCookieBlocks(lines: ReadonlyArray<string>): string[] {
   if (lines.length < 2) return [...lines];
   const joined = lines.join("\n");
   if (!/cookie|\bval/i.test(joined)) return [...lines];
-  let text = redactHeaderRecords(joined);
+  // A tail window can start inside a record whose name line was cut off. Close that fragment
+  // in a record of its own; with no name of its own it is read as a Cookie record (fail safe).
+  const head = firstUnmatchedClose(joined);
+  const prefix = head === -1 ? "" : NAMED_RECORD_RE.test(joined.slice(0, head)) ? "{" : HEAD_RECORD;
+  let text = redactHeaderRecords(prefix + joined).slice(prefix.length);
   let out = "";
   let last = 0;
   for (const match of text.matchAll(COOKIE_ARRAY_KEY_RE)) {
     if (match.index < last) continue;
     const start = match.index + match[0].length;
-    const isSetCookie = /set/i.test(match[2]!);
-    const value = redactRecordValue(text, start, (v) => redactCookieString(v, isSetCookie));
-    if (!value) continue;
+    const value = redactStructuredValue(text, start, /set/i.test(match[2]!));
     out += `${text.slice(last, start)}${value.text}`;
     last = value.end;
   }

@@ -1,6 +1,6 @@
 import { redactCookieRecords } from "./logCookieRecords.ts";
 import { redactCurlCookieArgs } from "./logCurlCookieArgs.ts";
-import { REDACTED, redactCookieString } from "./logCookieValue.ts";
+import { REDACTED, redactCookieString, redactStructuredValue } from "./logCookieValue.ts";
 import { closingQuoteIndex } from "./logQuoteScan.ts";
 
 // A Cookie / Set-Cookie header, key or `["Cookie", "…"]` pair, with the (maybe escaped) quote that opens a whole header
@@ -87,57 +87,6 @@ function shellWordEnd(line: string, start: number): number {
     } else i += 1;
   }
   return Math.min(i, line.length);
-}
-
-/**
- * Redacts a JSON-like array or object value that opens at `start`: array strings are cookie
- * strings (`["a=1; Path=/", "b=2"]`), object values are cookie values (`{"sid": "abc"}`), and keys
- * stay. Returns the redacted text and the index just past the closing bracket.
- */
-function redactStructuredValue(
-  line: string,
-  start: number,
-  isSetCookie: boolean,
-): { readonly text: string; readonly end: number } {
-  const stack: string[] = [];
-  let out = "";
-  let i = start;
-  const isKeyAt = (from: number) => /^\s*:/.test(line.slice(from));
-  while (i < line.length) {
-    const ch = line[i]!;
-    if (ch === "[" || ch === "{") {
-      stack.push(ch);
-      out += ch;
-      i += 1;
-    } else if (ch === "]" || ch === "}") {
-      stack.pop();
-      out += ch;
-      i += 1;
-      if (stack.length === 0) break;
-    } else if (isQuote(ch)) {
-      const close = closingQuoteIndex(line, ch, i + 1);
-      const end = close === -1 ? line.length : close;
-      const inner = line.slice(i + 1, end);
-      const after = close === -1 ? line.length : close + 1;
-      const kept = isKeyAt(after)
-        ? inner
-        : stack.at(-1) === "["
-          ? redactCookieString(inner, isSetCookie)
-          : inner === ""
-            ? inner
-            : REDACTED;
-      out += `${ch}${kept}${close === -1 ? "" : ch}`;
-      i = after;
-    } else if (/[\s,:]/.test(ch)) {
-      out += ch;
-      i += 1;
-    } else {
-      const run = /^[^\s,:[\]{}"']+/.exec(line.slice(i))![0];
-      out += isKeyAt(i + run.length) || run === "null" ? run : REDACTED;
-      i += run.length;
-    }
-  }
-  return { text: out, end: i };
 }
 
 /** Where the unquoted value of a header that starts at `start` ends. */

@@ -210,8 +210,9 @@ export function buildPrimarySparkline(
   return { key: s.key, label: s.label, values };
 }
 
-export function buildRecentTail(lines: ReadonlyArray<string>): ReadonlyArray<string> | undefined {
-  if (lines.length === 0) return undefined;
+export function buildRecentTail(raw: ReadonlyArray<string>): ReadonlyArray<string> | undefined {
+  if (raw.length === 0) return undefined;
+  const lines = redactCookieBlocks(raw);
   const recent: string[] = [];
   const seenBarKeys = new Set<string>();
   for (let i = lines.length - 1; i >= 0 && recent.length < 3; i -= 1) {
