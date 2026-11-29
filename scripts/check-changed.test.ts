@@ -16,7 +16,12 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import * as TestClock from "effect/testing/TestClock";
 
 import { comparisonBase, gitLines, ignoredCheckInputs } from "./check-changed-git.ts";
-import { defaultConcurrency, runSteps, type Step } from "./check-changed-runner.ts";
+import {
+  defaultConcurrency,
+  runSteps,
+  typecheckWorkerBudget,
+  type Step,
+} from "./check-changed-runner.ts";
 import { docReaderTests, splitTests } from "./check-changed-selection.ts";
 import { decide, readWorkspace } from "../.github/scripts/ci-changes.cjs";
 
@@ -25,11 +30,60 @@ const GiB = 1024 ** 3;
 describe("check:changed", () => {
   it("bounds the default concurrency by the scarcer of cores and available memory", () => {
     assert.strictEqual(defaultConcurrency(32, 128 * GiB), 16);
-    assert.strictEqual(defaultConcurrency(32, 20 * GiB), 3);
+    assert.strictEqual(defaultConcurrency(32, 20 * GiB), 5);
+    assert.strictEqual(defaultConcurrency(10, 10 * GiB), 2);
     assert.strictEqual(defaultConcurrency(4, 15 * GiB), 2);
+    assert.strictEqual(defaultConcurrency(4, 6 * GiB), 1);
     assert.strictEqual(defaultConcurrency(4, 2 * GiB), 1);
     assert.strictEqual(defaultConcurrency(1, 64 * GiB), 1);
   });
+
+  it("reserves one concurrency slot for tests so typecheck overlaps instead of blocking", () => {
+    assert.strictEqual(typecheckWorkerBudget(2, 40, true), 1);
+    assert.strictEqual(typecheckWorkerBudget(4, 40, true), 3);
+    assert.strictEqual(typecheckWorkerBudget(4, 2, true), 2);
+    assert.strictEqual(typecheckWorkerBudget(4, 40, false), 4);
+    assert.strictEqual(typecheckWorkerBudget(1, 40, true), 1);
+  });
+
+  it.effect("overlaps a long test step with knip and typecheck at concurrency 2", () =>
+    Effect.gen(function* () {
+      const startedAt: Record<string, number> = {};
+      const makeStep = (
+        name: string,
+        durationSeconds: number,
+        options: { weight?: number; serial?: boolean } = {},
+      ): Step<never> => ({
+        name,
+        ...options,
+        run: Effect.gen(function* () {
+          startedAt[name] = (yield* Clock.currentTimeMillis) / 1000;
+          yield* Effect.sleep(`${durationSeconds} seconds`);
+          return { ok: true, output: "" };
+        }),
+      });
+      const fiber = yield* runSteps(
+        [
+          makeStep("test", 10, { serial: true }),
+          makeStep("knip", 2),
+          makeStep("typecheck", 3, { weight: typecheckWorkerBudget(2, 40, true) }),
+        ],
+        { concurrency: 2, timeoutSeconds: 60 },
+      ).pipe(Effect.forkChild);
+      yield* TestClock.adjust("10 seconds");
+      const results = yield* Fiber.join(fiber);
+
+      assert.deepStrictEqual(
+        results.map((result) => result.outcome),
+        ["pass", "pass", "pass"],
+      );
+      assert.deepStrictEqual(startedAt, {
+        test: 0,
+        knip: 0,
+        typecheck: 2,
+      });
+    }),
+  );
 
   it("runs the server tests for the one guide they read and leaves other docs inert", () => {
     const packages = readWorkspace();
