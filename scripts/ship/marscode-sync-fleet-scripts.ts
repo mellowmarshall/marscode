@@ -170,9 +170,16 @@ export function buildLinuxActivateScript(input: {
     "UPDATE_EXIT=0",
     `"$TARGET_DIR/t3" update ${qVer} --yes --allow-downgrade || UPDATE_EXIT=$?`,
     // A failed update of a build this run moved in must not stay: every merge has a new version,
-    // so a host that fails each time would keep one more build. A version the service names stays.
+    // so a host that fails each time would keep one more build. A version the service names stays,
+    // and so does one whose service state cannot be read.
     'if [ "$UPDATE_EXIT" -ne 0 ]; then',
-    `  if [ "$MOVED_IN_NEW" -eq 1 ] && ! grep -qF '"'${qVer}'"' "$T3_HOME/runtime/service-state.json" 2>/dev/null; then`,
+    '  STATE_FILE="$T3_HOME/runtime/service-state.json"',
+    "  NAMED_EXIT=1",
+    '  if [ -e "$STATE_FILE" ]; then',
+    "    NAMED_EXIT=0",
+    `    grep -qF '"'${qVer}'"' "$STATE_FILE" 2>/dev/null || NAMED_EXIT=$?`,
+    "  fi",
+    '  if [ "$MOVED_IN_NEW" -eq 1 ] && [ "$NAMED_EXIT" -eq 1 ]; then',
     '    rm -rf "$TARGET_DIR"',
     "  fi",
     '  exit "$UPDATE_EXIT"',

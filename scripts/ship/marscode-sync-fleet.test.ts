@@ -508,7 +508,7 @@ c.commit(); c.close()`,
     expect(NodeFS.readFileSync(svcLog, "utf8")).toContain("--user restart t3code.service");
   });
 
-  it("removes a build a failed update moved in, and keeps one the service names as active", () => {
+  it("removes a build a failed update moved in, and keeps one the service names or whose state is unreadable", () => {
     const dir = makeTempDir("marscode-linux-fail-");
     const version = "0.1.12-nightly.20261128.7";
     const sha = "3333333333333333333333333333333333333333";
@@ -549,6 +549,13 @@ c.commit(); c.close()`,
     );
     expect(activate(activeHome).status).toBe(7);
     expect(NodeFS.existsSync(NodePath.join(activeTarget, "t3"))).toBe(true);
+
+    // A service state that exists but cannot be read keeps the build: it can be the active one.
+    const unreadableHome = NodePath.join(dir, "unreadable");
+    const unreadableTarget = stage(unreadableHome);
+    NodeFS.mkdirSync(NodePath.join(unreadableHome, "runtime/service-state.json"));
+    expect(activate(unreadableHome).status).toBe(7);
+    expect(NodeFS.existsSync(NodePath.join(unreadableTarget, "t3"))).toBe(true);
   });
 
   it("runs macOS script against real ps (no self-match), exercises real slow quit + reopen, stale lock, and failed checkout", () => {
