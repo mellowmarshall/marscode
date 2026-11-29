@@ -304,13 +304,6 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   // --no-renames lists a rename as its old and new path, as CI does.
   const changedFiles = lines("diff", "--name-only", "--no-renames", base, "--");
   const untrackedFiles = lines("ls-files", "--others", "--exclude-standard");
-  const files = [...new Set([...(yield* changedFiles), ...(yield* untrackedFiles)])].sort();
-
-  if (files.length === 0) {
-    yield* Console.log(`check:changed: no changes since ${base.slice(0, 12)} (${ref}).`);
-    return true;
-  }
-  yield* Console.log(`check:changed: ${files.length} files since ${base.slice(0, 12)} (${ref})`);
 
   // Ignored generated sources, declarations, env files, and install state affect check results.
   // Include them in the key, but skip large ignored folders that no check reads.
@@ -361,6 +354,15 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     return hash.digest("hex");
   });
   const key = yield* inputKey;
+  // List the files after the key: a file added between the two is checked but not in the key,
+  // so the recheck after the run sees it, rather than a key covering a file no check saw.
+  const files = [...new Set([...(yield* changedFiles), ...(yield* untrackedFiles)])].sort();
+
+  if (files.length === 0) {
+    yield* Console.log(`check:changed: no changes since ${base.slice(0, 12)} (${ref}).`);
+    return true;
+  }
+  yield* Console.log(`check:changed: ${files.length} files since ${base.slice(0, 12)} (${ref})`);
   const cachePath = inRoot("node_modules/.cache/check-changed.json");
   // A missing or unreadable cache is a miss, never a failure.
   const cached = yield* fs

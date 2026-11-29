@@ -1,4 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
+import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as TestClock from "effect/testing/TestClock";
@@ -80,5 +81,32 @@ describe("check:changed typecheck", () => {
       yield* TestClock.adjust("30 seconds");
       assert.deepStrictEqual(yield* Fiber.join(fiber), { ok: true, output: "a output" });
     }),
+  );
+
+  it.effect(
+    "names the stalled package and the finished times when the step timeout interrupts it",
+    () =>
+      Effect.gen(function* () {
+        const logged: Array<string> = [];
+        const vp = (args: ReadonlyArray<string>) =>
+          args.includes("stalls")
+            ? Effect.never
+            : Effect.sleep("12 seconds").pipe(Effect.as({ ok: true, output: "" }));
+        const fiber = yield* typecheckEach(vp, ["done", "stalls"], 2).pipe(
+          Effect.timeoutOption("40 seconds"),
+          Effect.provideService(Console.Console, {
+            ...globalThis.console,
+            log: (...args: ReadonlyArray<unknown>) => logged.push(args.join(" ")),
+          } as Console.Console),
+          Effect.forkChild,
+        );
+        yield* TestClock.adjust("40 seconds");
+        yield* Fiber.join(fiber);
+        assert.deepStrictEqual(logged, [
+          "typecheck interrupted; still running: stalls\n" +
+            "typecheck per-package wall time (over 30s; slowest first):\n" +
+            "    12.0s  done",
+        ]);
+      }),
   );
 });
