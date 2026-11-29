@@ -41,6 +41,27 @@ describe("schema snapshot (PLAYBOOK §14.2)", () => {
         }).pipe(Effect.provide(SqlitePersistence.layerMemory));
 
         assert.deepStrictEqual(recorded, migrationManifest);
+
+        // Index creation order must match migrations so SQLite's reverse-creation-order
+        // tie-breaker keeps partial indexes (migration 107) preferred over general ones.
+        const indexOrder = yield* Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          return yield* sql<{ readonly name: string }>`
+            SELECT name FROM sqlite_schema
+            WHERE type = 'index' AND tbl_name = 'orchestration_v2_projection_messages'
+            ORDER BY rowid ASC
+          `;
+        }).pipe(Effect.provide(SqlitePersistence.layerMemory));
+        const names = indexOrder.map((r) => r.name);
+        const deferredIdx = names.indexOf(
+          "orchestration_v2_projection_messages_deferred_command_idx",
+        );
+        const threadCreatedIdx = names.indexOf(
+          "orchestration_v2_projection_messages_thread_created_idx",
+        );
+        assert.isAtLeast(deferredIdx, 0);
+        assert.isAtLeast(threadCreatedIdx, 0);
+        assert.isAbove(deferredIdx, threadCreatedIdx);
       }),
   );
 
