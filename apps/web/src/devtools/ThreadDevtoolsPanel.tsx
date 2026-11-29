@@ -1,6 +1,6 @@
 /**
  * Thread-scoped right-rail inspector sections rendered inside `ThreadDetailsPanel`.
- * Shows active thread Ship Queue jobs (plus latest failed until dismissed or done for linger window),
+ * Shows active thread Ship Queue jobs (plus latest finished done/failed job for the linger window),
  * active thread MCP jobs (with live tail + non-occluded elapsed timer), and the thread's device leases
  * (its DeviceService sessions) and actionable devdeck sessions.
  */

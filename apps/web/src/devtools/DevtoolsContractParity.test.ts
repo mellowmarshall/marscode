@@ -129,7 +129,7 @@ describe("Devtools web contract parity", () => {
     expect(fleetMachinesSrc).toContain("/kick");
   });
 
-  it("lingers clean exited/done background jobs for 5m, pins anomalous exited/failed jobs, tracks hiddenLiveCount, and drops Observed stubs", () => {
+  it("lingers finished (done, exited, failed, anomalous) background jobs for 5m, tracks hiddenLiveCount, and drops Observed stubs", () => {
     const now = Date.parse("2026-11-22T03:00:00Z");
     const oldDone = {
       id: "bg:old",
@@ -156,10 +156,16 @@ describe("Devtools web contract parity", () => {
       id: "mcp:exited-recent",
       timing: { startedAt: "2026-11-22T02:50:00Z", endedAt: "2026-11-22T02:58:00Z" },
     };
-    const anomalousExited = {
+    const oldAnomalousExited = {
       ...oldCleanExited,
-      id: "mcp:exited-anomaly",
+      id: "mcp:exited-anomaly-old",
       anomaly: "OOM killed",
+    };
+    const recentFailed = {
+      ...oldDone,
+      id: "mcp:failed-recent",
+      state: "failed" as const,
+      timing: { startedAt: "2026-11-22T02:55:00Z", endedAt: "2026-11-22T02:58:00Z" },
     };
 
     expect(selectVisibleThreadManagedJobs([oldDone], now, new Set(), 5 * 60_000).jobs).toEqual([]);
@@ -167,23 +173,27 @@ describe("Devtools web contract parity", () => {
       selectVisibleThreadManagedJobs([oldCleanExited], now, new Set(), 5 * 60_000).jobs,
     ).toEqual([]);
     expect(
+      selectVisibleThreadManagedJobs([oldAnomalousExited, oldDone], now, new Set(), 5 * 60_000)
+        .jobs,
+    ).toEqual([]);
+    expect(
       selectVisibleThreadManagedJobs([recentCleanExited], now, new Set(), 5 * 60_000).jobs.map(
         (j) => j.id,
       ),
     ).toEqual(["mcp:exited-recent"]);
+    const recentFailedSel = selectVisibleThreadManagedJobs(
+      [recentFailed, oldDone],
+      now,
+      new Set(),
+      5 * 60_000,
+    );
+    expect(recentFailedSel.jobs.map((j) => j.id)).toEqual(["mcp:failed-recent"]);
+    expect(recentFailedSel.lingerUntilMs).toBe(Date.parse("2026-11-22T03:03:00Z"));
     expect(
       selectVisibleThreadManagedJobs(
-        [anomalousExited, oldDone],
+        [recentFailed, oldDone],
         now,
-        new Set(),
-        5 * 60_000,
-      ).jobs.map((j) => j.id),
-    ).toEqual(["mcp:exited-anomaly"]);
-    expect(
-      selectVisibleThreadManagedJobs(
-        [anomalousExited, oldDone],
-        now,
-        new Set(["mcp:exited-anomaly"]),
+        new Set(["mcp:failed-recent"]),
         5 * 60_000,
       ).jobs,
     ).toEqual([]);
