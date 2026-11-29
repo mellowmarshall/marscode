@@ -720,8 +720,9 @@ describe("redactLogLine eleventh playbook review regressions", () => {
   it("redacts a record cut open at the top of a tail window", () => {
     const window = [`  "value": "sid=${SID}"`, "}", "next line"];
     expectNoSecrets(redactCookieBlocks(window).map(redactLogLine).join("\n"), [SID]);
+    // Fail safe: a cut object's values are redacted, even one that names another header.
     const named = ['  "name": "Accept",', '  "value": "*/*"', "}"];
-    expect(redactCookieBlocks(named)).toEqual(named);
+    expect(redactCookieBlocks(named).join("\n")).toContain('"value": "[REDACTED]"');
   });
 });
 
@@ -782,9 +783,9 @@ describe("redactLogLine thirteenth playbook review regressions", () => {
     expect(out).toContain("https://example.test");
   });
 
-  it("keeps a cut child that names another header", () => {
+  it("redacts every value of a cut child, even one that names another header (fail safe)", () => {
     const window = ['    "name": "Accept",', '    "value": "*/*"', "  }", "]"];
-    expect(redactCookieBlocks(window)).toEqual(window);
+    expect(redactCookieBlocks(window).join("\n")).toContain('"value": "[REDACTED]"');
   });
 });
 
@@ -822,5 +823,36 @@ describe("redactLogLine fifteenth playbook review regressions", () => {
     const out = redactCookieBlocks(window).map(redactLogLine).join("\n");
     expectNoSecrets(out, [SID, CSRF]);
     expect(out).toContain('"status": 200');
+  });
+});
+
+describe("redactLogLine sixteenth playbook review regressions", () => {
+  it("redacts a proxy URL password attached to curl -x", () => {
+    for (const line of [
+      `curl -xhttp://user:${SID}@proxy.example.test:8080 https://example.test`,
+      `curl --proxy=http://user:${SID}@proxy.example.test https://example.test`,
+      `x-a-b-c+svn://user:${SID}@example.test/repo`,
+    ]) {
+      const redacted = redactLogLine(line);
+      expectNoSecrets(redacted, [SID]);
+      expect(redacted).toContain("://user:[REDACTED]@");
+    }
+  });
+
+  it("redacts a cut cookie object that kept its name and value but lost its domain", () => {
+    const window = ['    "name": "sid",', `    "value": "${SID}"`, "  }", "]"];
+    expectNoSecrets(redactCookieBlocks(window).map(redactLogLine).join("\n"), [SID]);
+  });
+
+  it("redacts a cut cookies map even when a cookie is named name or value", () => {
+    const window = [
+      '    "name": "x",',
+      `    "value": "${SID}",`,
+      `    "sid": "${CSRF}"`,
+      "  },",
+      '  "ok": true',
+      "}",
+    ];
+    expectNoSecrets(redactCookieBlocks(window).map(redactLogLine).join("\n"), [SID, CSRF]);
   });
 });

@@ -311,10 +311,11 @@ const SECRET_ENV_ASSIGN_RE =
 const REDACT_HEADER_SECRET_RE =
   /((?<![A-Za-z0-9_-])[A-Za-z0-9_-]*(?:api[_-]?key|token|secret|password|passwd|access[_-]?key|private[_-]?key|credentials?)["']?\s*[:=]\s*["']?(?:Bearer\s+)?)[^\s"',;}]+/gi;
 const REDACT_BEARER_RE = /\b(Bearer|Basic|Token)\s+[A-Za-z0-9._~+/=-]{8,}/gi;
-// Each pattern starts a match only at the start of a name or scheme, so a long line stays linear
-// (no match attempt rescans a run from every position in it). Userinfo has no length bound: its
-// scan stops at the next `/`, space, quote or `@`.
-const REDACT_URL_CREDS_RE = /((?<![a-z0-9+.-])[a-z][a-z0-9+.-]*:\/\/[^/\s:@'"]+:)[^/\s@'"]+(@)/gi;
+// The name patterns start a match only at the start of a name, so a long line stays linear (no
+// match attempt rescans a run from every position in it). URL credentials anchor on `://` alone,
+// whatever precedes it (`-xhttp://user:pass@proxy`); each userinfo scan stops at the next `/`,
+// space, quote or `@`.
+const REDACT_URL_CREDS_RE = /(:\/\/[^/\s:@'"]+:)[^/\s@'"]+(@)/g;
 // Provider token shapes: GitHub (classic gh[pousr]_ and fine-grained github_pat_), Hugging Face,
 // OpenAI-style sk-, Slack, Google, Doppler service/personal tokens, AWS access key ids, JWTs, npm
 // and GitLab. The trailing lookahead (not \b) also ends tokens whose last character is - or _.

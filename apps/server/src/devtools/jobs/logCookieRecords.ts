@@ -9,8 +9,7 @@ import { closingQuoteIndex } from "./logQuoteScan.ts";
 // Header records (HAR, Postman, .NET: `{name: "Cookie", value: "…"}`) and cookie objects
 // (Playwright, Puppeteer: `{name: "sid", value: "…", domain: …}`), as JSON or as Node / Python
 // inspect output: keys quoted or not, fields in any order, nested objects, array values.
-export const KEY = (names: string) =>
-  `(?:(["'])(?:${names})\\1|(?<![\\w$])(?:${names}))\\s*[:=]\\s*`;
+const KEY = (names: string) => `(?:(["'])(?:${names})\\1|(?<![\\w$])(?:${names}))\\s*[:=]\\s*`;
 const RECORD_VALUE_RE = new RegExp(KEY("value|val"), "gi");
 const RECORD_NAME_RE = new RegExp(`${KEY("name|key|header")}(["'])((?:set-)?cookie2?)\\2`, "gi");
 const COOKIE_NAME_KEY_RE = new RegExp(KEY("name"), "gi");
