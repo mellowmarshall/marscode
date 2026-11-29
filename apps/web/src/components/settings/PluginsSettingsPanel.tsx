@@ -22,7 +22,10 @@ function buildPluginEnabledPatch(id: PluginId, enabled: boolean): ServerSettings
     case "shipQueue":
       return { plugins: { shipQueue: { enabled } } };
     case "hostGuards":
-      return { plugins: { hostGuards: { enabled } } };
+      // Host guards requires Ship Queue; re-enabling Host guards brings Ship Queue along.
+      return enabled
+        ? { plugins: { hostGuards: { enabled: true }, shipQueue: { enabled: true } } }
+        : { plugins: { hostGuards: { enabled: false } } };
   }
 }
 
@@ -112,13 +115,16 @@ export function PluginsSettingsPanel() {
   const gt = useGT();
   const { connectedEnvironments } = useSettingsScope();
   const settings = useScopedSettings();
-  const serverHasPlugins = connectedEnvironments.some(
+  const loadedConnected = connectedEnvironments.filter((env) => env.serverConfig !== null);
+  const serverHasPlugins = loadedConnected.some(
     (env) => env.serverConfig?.environment.capabilities.devtools === true,
   );
   const hostGuardsEnabled =
-    connectedEnvironments.some(
-      (env) => env.serverConfig?.settings.plugins.hostGuards.enabled !== false,
-    ) || settings.plugins.hostGuards.enabled;
+    loadedConnected.length > 0
+      ? loadedConnected.some(
+          (env) => env.serverConfig?.settings.plugins.hostGuards.enabled === true,
+        )
+      : settings.plugins.hostGuards.enabled;
 
   return (
     <SettingsPageContainer>

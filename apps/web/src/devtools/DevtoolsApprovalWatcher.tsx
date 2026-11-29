@@ -50,6 +50,15 @@ import {
   sanitizeApprovalDisplayText,
 } from "./threadApprovals";
 
+interface DepHoldAlert {
+  readonly alertKey: string;
+  readonly threadId: ThreadId;
+  readonly navThreadId: ThreadId;
+  readonly threadTitle: string;
+  readonly repoLabel: string;
+  readonly body: string;
+}
+
 const alertedKeys = new Set<string>();
 const MAX_ALERTED_KEYS = 250;
 
@@ -402,14 +411,7 @@ function SingleEnvApprovalWatcher({
     .filter((r) => r.holding)
     .map((r) => `${r.repo}:${r.reportId ?? ""}:${r.status}:${r.attemptStatus ?? ""}`)
     .join("|");
-  const depAlerts: Array<{
-    readonly alertKey: string;
-    readonly threadId: ThreadId;
-    readonly navThreadId: ThreadId;
-    readonly threadTitle: string;
-    readonly repoLabel: string;
-    readonly body: string;
-  }> = [];
+  const depAlerts: DepHoldAlert[] = [];
   if (liveShipSig && depHoldSig) {
     for (const thread of envThreads) {
       // Strict thread_id attribution only: never attribute outside CLI runs by branch/worktree.
@@ -435,14 +437,7 @@ function SingleEnvApprovalWatcher({
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- emits native T3 thread alerts only when the attributed dep-hold alert set changes
   useEffect(() => {
     if (!depAlertsJson) return;
-    const alerts = JSON.parse(depAlertsJson) as ReadonlyArray<{
-      readonly alertKey: string;
-      readonly threadId: ThreadId;
-      readonly navThreadId: ThreadId;
-      readonly threadTitle: string;
-      readonly repoLabel: string;
-      readonly body: string;
-    }>;
+    const alerts = JSON.parse(depAlertsJson) as ReadonlyArray<DepHoldAlert>;
     for (const alert of alerts) {
       const isViewingThread =
         locationPathRef.current.includes(`/${alert.threadId}`) ||

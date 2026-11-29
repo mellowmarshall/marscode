@@ -8,22 +8,12 @@ import { HostGuardsSettings } from "./hostGuards/HostGuardsSettings";
 import { PlaybookSettings } from "./playbook/PlaybookSettings";
 import { ShipQueueSettings } from "./shipQueue/ShipQueueSettings";
 
-export type PluginSlotName =
-  | "usageTab"
-  | "settingsPath"
-  | "sidebarButton"
-  | "workspace"
-  | "overlay"
-  | "threadDetails";
-
 export interface PluginDefinition {
   readonly id: PluginId;
   readonly label: string;
   readonly description: string;
   readonly icon: ComponentType<{ className?: string }>;
   readonly Settings: ComponentType;
-  readonly entryPoints: ReadonlyArray<PluginSlotName>;
-  readonly requiresAccessWrite?: boolean;
 }
 
 export const PLUGIN_REGISTRY: ReadonlyArray<PluginDefinition> = [
@@ -35,7 +25,6 @@ export const PLUGIN_REGISTRY: ReadonlyArray<PluginDefinition> = [
     ),
     icon: ActivityIcon,
     Settings: CernoSettings,
-    entryPoints: ["usageTab", "threadDetails"],
   },
   {
     id: "playbook",
@@ -43,7 +32,6 @@ export const PLUGIN_REGISTRY: ReadonlyArray<PluginDefinition> = [
     description: msg("Repository playbook checks, declaration challenges, and review statistics."),
     icon: ClipboardCheckIcon,
     Settings: PlaybookSettings,
-    entryPoints: ["usageTab"],
   },
   {
     id: "shipQueue",
@@ -53,7 +41,6 @@ export const PLUGIN_REGISTRY: ReadonlyArray<PluginDefinition> = [
     ),
     icon: RocketIcon,
     Settings: ShipQueueSettings,
-    entryPoints: ["threadDetails", "workspace"],
   },
   {
     id: "hostGuards",
@@ -63,7 +50,5 @@ export const PLUGIN_REGISTRY: ReadonlyArray<PluginDefinition> = [
     ),
     icon: ShieldAlertIcon,
     Settings: HostGuardsSettings,
-    entryPoints: ["settingsPath", "overlay", "threadDetails"],
-    requiresAccessWrite: true,
   },
 ];
