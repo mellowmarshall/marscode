@@ -275,5 +275,10 @@ function redactAtDepth(line: string, depth: number): string {
 }
 
 export function redactCookieValues(line: string): string {
-  return redactAtDepth(line, 0);
+  try {
+    return redactAtDepth(line, 0);
+  } catch {
+    // A redaction fault must not show the raw line or break the whole log tail.
+    return REDACTED;
+  }
 }

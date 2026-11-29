@@ -50,7 +50,8 @@ function decodeAnsiC(inner: string): string {
     /\\(x[0-9A-Fa-f]{1,2}|u[0-9A-Fa-f]{1,4}|U[0-9A-Fa-f]{1,8}|[0-7]{1,3}|c.|.)/g,
     (_match, esc: string) => {
       const kind = esc[0]!;
-      if (kind === "x" || kind === "u" || kind === "U") {
+      // `\x` with no digits is a literal `x` in bash, not a code point.
+      if ((kind === "x" || kind === "u" || kind === "U") && esc.length > 1) {
         return String.fromCodePoint(Math.min(Number.parseInt(esc.slice(1), 16), 0x10ffff));
       }
       if (/[0-7]/.test(kind)) return String.fromCharCode(Number.parseInt(esc, 8) & 0xff);

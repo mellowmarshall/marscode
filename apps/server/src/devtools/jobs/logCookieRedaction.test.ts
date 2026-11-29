@@ -574,3 +574,60 @@ describe("redactLogLine named cookie formats", () => {
     );
   });
 });
+
+describe("redactLogLine cookie ninth playbook review regressions", () => {
+  it("never throws on an incomplete ANSI-C escape", () => {
+    for (const line of [
+      "echo $'\\x'",
+      "echo $'\\u'",
+      "printf $'\\U' done",
+      `curl -b $'\\xsid=${SID}'`,
+    ]) {
+      expect(() => redactLogLine(line)).not.toThrow();
+      expectNoSecrets(redactLogLine(line), [SID]);
+    }
+  });
+
+  it("redacts cookie records with nested objects and braces inside strings", () => {
+    const nested = JSON.stringify([
+      {
+        name: "sid",
+        value: SID,
+        domain: ".example.test",
+        partitionKey: { topLevelSite: "https://example.test" },
+      },
+    ]);
+    expectNoSecrets(redactLogLine(nested), [SID]);
+    const brace = JSON.stringify({ name: "Cookie", value: `sid=${SID}; note={x}` });
+    expectNoSecrets(redactLogLine(brace), [SID]);
+  });
+
+  it("redacts Node and Python inspect output with unquoted keys", () => {
+    for (const line of [
+      `[ { name: 'sid', value: '${SID}', domain: '.example.test', path: '/' } ]`,
+      `{ name: 'Cookie', value: 'sid=${SID}' }`,
+      `Cookie(version=0, name='sid', value='${SID}', port=None, domain='example.test', path='/')`,
+    ]) {
+      const redacted = redactLogLine(line);
+      expectNoSecrets(redacted, [SID]);
+      expect(redacted).toContain("[REDACTED]");
+    }
+  });
+
+  it("redacts a .NET header record whose value is an array of strings", () => {
+    const record = JSON.stringify({ Key: "Cookie", Value: [`sid=${SID}`, `csrf=${CSRF}`] });
+    const redacted = redactLogLine(record);
+    expectNoSecrets(redacted, [SID, CSRF]);
+    expect(redacted).toBe('{"Key":"Cookie","Value":["sid=[REDACTED]","csrf=[REDACTED]"]}');
+  });
+
+  it("leaves a parent object's value alone when only a child is a cookie record", () => {
+    const parent = JSON.stringify({
+      value: "keep-me",
+      headers: [{ name: "Cookie", value: `sid=${SID}` }],
+    });
+    const redacted = redactLogLine(parent);
+    expectNoSecrets(redacted, [SID]);
+    expect(redacted).toContain('"value":"keep-me"');
+  });
+});
