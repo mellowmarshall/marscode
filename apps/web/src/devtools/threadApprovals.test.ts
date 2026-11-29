@@ -108,6 +108,7 @@ describe("threadApprovals unified approval subroutine", () => {
     expect(entry.approval.options?.map((o) => o.decision)).toEqual(["decline", "accept"]);
     expect(entry.approval.options?.map((o) => o.label)).toEqual(["Deny", "Approve once"]);
     expect(entry.approval.detail).toBe("git push --force");
+    expect(entry.approval.expiresAt).toBe("2026-11-22T18:10:00Z");
   });
 
   it("shows every command of a batch plan and one approve action for the whole list", () => {

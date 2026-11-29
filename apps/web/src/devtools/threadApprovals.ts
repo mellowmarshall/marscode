@@ -72,7 +72,7 @@ export function sanitizeApprovalDisplayText(raw: string | null | undefined, maxL
   return cleaned.length > maxLen ? `${cleaned.slice(0, maxLen - 1)}…` : cleaned;
 }
 
-function shipJobMatchesDepRepo(job: ShipQueueJob, depRepo: string): boolean {
+export function shipJobMatchesDepRepo(job: ShipQueueJob, depRepo: string): boolean {
   const target = depRepo.trim().toLowerCase();
   if (!target) return false;
   const jobRepo = (job.repo ?? "").trim().toLowerCase();
@@ -193,6 +193,7 @@ function buildGuardApproval(req: PendingGuardRequest): ThreadDevtoolsApproval {
       requestId,
       requestKind: "command",
       createdAt: req.createdAt,
+      ...(req.expiresAt ? { expiresAt: req.expiresAt } : {}),
       detail,
       appName,
       ...(reason ? { reason } : {}),

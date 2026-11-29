@@ -5,7 +5,8 @@
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 
 import { useQuietThreadShells } from "../state/entities";
-import type { ShipQueueJob } from "./devtoolsShipQueueTypes";
+import type { PendingGuardRequest } from "@t3tools/guard-protocol/protocol";
+import type { ShipQueueDepRepoSummary, ShipQueueJob } from "./devtoolsShipQueueTypes";
 import {
   useHasPassiveShipQueueDepHold,
   usePassiveShipQueueDeps,
@@ -18,6 +19,7 @@ import {
   deriveThreadDevtoolsApprovals,
   EMPTY_DEVTOOLS_APPROVALS,
   isDepHoldActionable,
+  shipJobMatchesDepRepo,
   type ChildThreadDevtoolsApproval,
   type ThreadDevtoolsApproval,
 } from "./threadApprovals";
@@ -144,16 +146,77 @@ export function useChildThreadDevtoolsApprovals(
   return out;
 }
 
+interface ThreadDevtoolsApprovalStatus {
+  readonly hasApproval: boolean;
+  readonly earliestExpiresAt: string | null;
+}
+
+const NO_DEVTOOLS_APPROVAL_STATUS: ThreadDevtoolsApprovalStatus = {
+  hasApproval: false,
+  earliestExpiresAt: null,
+};
+
 /**
- * Lightweight sidebar/list approval indicator.
+ * Single-pass O(G + J) sidebar approval roll-up across `targetThreadIds`.
+ * Scans pending guards once without constructing full approval payloads, and checks dep holds
+ * only when no guard approval is already present (dep holds have no expiration timer).
+ */
+function summarizeThreadGroupDevtoolsApprovals(input: {
+  readonly targetThreadIds: ReadonlySet<string>;
+  readonly pendingGuards: ReadonlyArray<PendingGuardRequest>;
+  readonly shipJobs: ReadonlyArray<ShipQueueJob>;
+  readonly depsRepos: ReadonlyArray<ShipQueueDepRepoSummary>;
+  readonly nowMs?: number | undefined;
+}): ThreadDevtoolsApprovalStatus {
+  if (input.targetThreadIds.size === 0) return NO_DEVTOOLS_APPROVAL_STATUS;
+  const nowMs = input.nowMs ?? Date.now();
+  let hasApproval = false;
+  let earliestExpiresAt: string | null = null;
+  let earliestMs = Number.POSITIVE_INFINITY;
+
+  for (const req of input.pendingGuards) {
+    if (!req.threadId || !input.targetThreadIds.has(req.threadId)) continue;
+    const expMs = Date.parse(req.expiresAt);
+    if (Number.isFinite(expMs) && expMs <= nowMs) continue;
+    hasApproval = true;
+    if (Number.isFinite(expMs) && expMs < earliestMs) {
+      earliestMs = expMs;
+      earliestExpiresAt = req.expiresAt;
+    }
+  }
+
+  if (!hasApproval && input.depsRepos.length > 0 && input.shipJobs.length > 0) {
+    const matchedLiveJobs = input.shipJobs.filter(
+      (job) =>
+        Boolean(job.thread_id) &&
+        input.targetThreadIds.has(job.thread_id!) &&
+        isShipQueueJobLive(job),
+    );
+    if (matchedLiveJobs.length > 0) {
+      for (const hold of input.depsRepos) {
+        if (
+          isDepHoldActionable(hold) &&
+          matchedLiveJobs.some((job) => shipJobMatchesDepRepo(job, hold.repo))
+        ) {
+          return { hasApproval: true, earliestExpiresAt: null };
+        }
+      }
+    }
+  }
+
+  return hasApproval ? { hasApproval: true, earliestExpiresAt } : NO_DEVTOOLS_APPROVAL_STATUS;
+}
+
+/**
+ * Lightweight sidebar/list approval indicator with earliest pending expiration timestamp.
  * Passively watches cached dep-hold status (no `/ship-queue/deps` fetches when idle and no
  * per-row re-renders while no hold exists) and subscribes to jobs ONLY when a hold is active.
  */
-export function useThreadHasDevtoolsApproval(input: {
+export function useThreadDevtoolsApprovalStatus(input: {
   readonly environmentId: EnvironmentId | null;
   readonly threadId: ThreadId | null;
   readonly enabled?: boolean;
-}): boolean {
+}): ThreadDevtoolsApprovalStatus {
   const active = Boolean(input.enabled !== false && input.environmentId && input.threadId);
   const envId = active ? input.environmentId : null;
   const threads = useQuietThreadShells();
@@ -166,11 +229,11 @@ export function useThreadHasDevtoolsApproval(input: {
   const depsRepos = depsState.payload?.repos ?? [];
   const jobsState = useSharedJobs(active && hasHoldingDep ? envId : null);
 
-  if (!active || !input.environmentId || !input.threadId) return false;
+  if (!active || !input.environmentId || !input.threadId) return NO_DEVTOOLS_APPROVAL_STATUS;
   const pendingGuards = envGuards ? envGuards.map((item) => item.request) : [];
-  if (pendingGuards.length === 0 && !hasHoldingDep) return false;
+  if (pendingGuards.length === 0 && !hasHoldingDep) return NO_DEVTOOLS_APPROVAL_STATUS;
 
-  const targetIds = new Set<string>([
+  const targetThreadIds = new Set<string>([
     input.threadId,
     ...collectDescendantSubagentIds(threads, input.environmentId, input.threadId),
   ]);
@@ -178,19 +241,10 @@ export function useThreadHasDevtoolsApproval(input: {
     ? jobsState.jobs.flatMap((j) => (j.source === "ship-queue" && j.shipJob ? [j.shipJob] : []))
     : [];
 
-  for (const tid of targetIds) {
-    if (
-      deriveThreadDevtoolsApprovals({
-        threadId: tid,
-        pendingGuards,
-        shipJobs,
-        depsRepos,
-        scanningRepos: depsState.scanningRepos,
-        decidingRepos: depsState.decidingRepos,
-      }).length > 0
-    ) {
-      return true;
-    }
-  }
-  return false;
+  return summarizeThreadGroupDevtoolsApprovals({
+    targetThreadIds,
+    pendingGuards,
+    shipJobs,
+    depsRepos,
+  });
 }

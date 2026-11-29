@@ -6,6 +6,7 @@ import { msg, T, useMessages } from "gt-react";
 import { ShieldIcon } from "lucide-react";
 import { memo, use } from "react";
 import { type PendingApproval } from "../../session-logic";
+import { ApprovalCountdown } from "../ApprovalCountdown";
 import { InlineButton } from "../ui/button";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { ComposerPendingApprovalActions } from "./ComposerPendingApprovalActions";
@@ -88,7 +89,15 @@ export const TimelinePendingApprovalRow = memo(function TimelinePendingApprovalR
             <>
               <span className="inline-flex items-center gap-1.5 font-semibold text-destructive">
                 <ShieldIcon aria-hidden className="size-3.5 shrink-0" />
-                <T>Waiting for approval</T>
+                <span>
+                  <T>Waiting for approval</T>
+                </span>
+                {approval.expiresAt ? (
+                  <ApprovalCountdown
+                    expiresAt={approval.expiresAt}
+                    className="text-xs font-medium opacity-90"
+                  />
+                ) : null}
               </span>
               {onRespondToApproval ? (
                 <>
