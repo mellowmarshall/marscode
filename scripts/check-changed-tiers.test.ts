@@ -38,9 +38,8 @@ describe("check:changed tiers", () => {
       changed: undefined,
     });
     assert.isFalse(over.ok);
-    assert.isFalse(over.cache);
     assert.deepStrictEqual(over.lines, [
-      "  FAIL  Tier 1 bound exceeded: the run took 61.3s, over its 60s bound. " +
+      "  FAIL  Tier 1 bound exceeded: the run took 61.3s, not under its 60s bound. " +
         "Find the slow step in the times above and make it faster, or split the change.",
     ]);
 
@@ -52,9 +51,15 @@ describe("check:changed tiers", () => {
     });
     assert.deepStrictEqual(within, {
       ok: true,
-      cache: true,
       lines: ["  Tier 2 within bound: 120.0s of 180s"],
     });
+    // The bound is a ceiling: a run of exactly 60 s fails Tier 1.
+    assert.isFalse(
+      runVerdict({ tier: tiers.static, passed: true, elapsedSeconds: 60, changed: undefined }).ok,
+    );
+    assert.isTrue(
+      runVerdict({ tier: tiers.static, passed: true, elapsedSeconds: 59.9, changed: undefined }).ok,
+    );
     assert.isFalse(
       runVerdict({ tier: tiers.heavy, passed: false, elapsedSeconds: 5, changed: undefined }).ok,
     );
@@ -80,32 +85,15 @@ describe("check:changed tiers", () => {
     ]);
     const verdict = runVerdict({ tier: tiers.heavy, passed: true, elapsedSeconds: 10, changed });
     assert.isFalse(verdict.ok);
-    assert.isFalse(verdict.cache);
     assert.strictEqual(
       verdict.lines[1],
-      "  FAIL  checked inputs changed during the run: apps/web/.env.local, packages/shared/src/gen.d.ts. " +
+      "  FAIL  checked inputs changed during the run: apps/marketing/.astro/types.d.ts, apps/web/.env.local, packages/shared/src/gen.d.ts. " +
         "A check wrote into a file check:changed reads, or the tree was edited while it ran. " +
         "Move that output out of the checked inputs, or rerun on an unchanged tree.",
     );
     // A changed key with no changed input still fails rather than passing silently.
     assert.isFalse(
       runVerdict({ tier: tiers.heavy, passed: true, elapsedSeconds: 10, changed: [] }).ok,
-    );
-  });
-
-  it("passes uncached when only Astro's generated declarations changed", () => {
-    const verdict = runVerdict({
-      tier: tiers.heavy,
-      passed: true,
-      elapsedSeconds: 10,
-      changed: ["apps/marketing/.astro/content.d.ts", "apps/marketing/.astro/types.d.ts"],
-    });
-    assert.isTrue(verdict.ok);
-    assert.isFalse(verdict.cache);
-    assert.strictEqual(
-      verdict.lines[1],
-      "  pass not cached: known tool outputs changed during the run: " +
-        "apps/marketing/.astro/content.d.ts, apps/marketing/.astro/types.d.ts",
     );
   });
 });

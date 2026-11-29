@@ -47,7 +47,7 @@ import {
   selectTier,
   tierLine,
 } from "./check-changed-tiers.ts";
-import { withTypecheckBreakdown } from "./check-changed-typecheck.ts";
+import { typecheckEach } from "./check-changed-typecheck.ts";
 
 const GiB = 1024 ** 3;
 
@@ -115,6 +115,11 @@ const CacheEntry = Schema.fromJsonString(
 );
 const decodeCacheEntry = Schema.decodeEffect(CacheEntry);
 const encodeCacheEntry = Schema.encodeEffect(CacheEntry);
+const decodePackageScripts = Schema.decodeEffect(
+  Schema.fromJsonString(
+    Schema.Struct({ scripts: Schema.optional(Schema.Record(Schema.String, Schema.String)) }),
+  ),
+);
 const decodeRootPackageJson = Schema.decodeEffect(
   Schema.fromJsonString(
     Schema.Struct({
@@ -529,8 +534,18 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     "packages/issue-tracker-linear",
     "packages/source-control-github",
   ].filter((dir) => files.some((file) => file.startsWith(`${dir}/`)));
-  const filters = (names: ReadonlyArray<string>) => names.flatMap((name) => ["--filter", name]);
-  const typecheckWorkers = Math.min(concurrency, affected.length);
+  // Only packages with a typecheck script: a filter naming one without it is an error in Vite+.
+  const typechecked = yield* Effect.filter(affected, (name) => {
+    const dir = packages.find((pkg) => pkg.name === name)?.dir;
+    return dir === undefined
+      ? Effect.succeed(false)
+      : fs.readFileString(inRoot(`${dir}/package.json`)).pipe(
+          Effect.flatMap(decodePackageScripts),
+          Effect.map((manifest) => manifest.scripts?.typecheck !== undefined),
+          Effect.orElseSucceed(() => false),
+        );
+  });
+  const typecheckWorkers = Math.min(concurrency, typechecked.length);
   const command = (name: string, args: ReadonlyArray<string>) => ({ name, run: vp(args) });
   const compilerFiles = compilerApps.reduce((count, app) => count + app.names.length, 0);
 
@@ -548,20 +563,13 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     ...graphql.map((dir) =>
       command(`graphql (${dir})`, ["run", "--filter", `./${dir}`, "generate", "--check"]),
     ),
-    ...(affected.length > 0
+    ...(typechecked.length > 0
       ? [
           {
-            // `effect-tsgo tsrs --noEmit` writes nothing another package reads, so dependency order
-            // only made dependents wait: --parallel cut a contracts change from 13 s to 9 s.
-            name: `typecheck (${affected.length} packages)`,
-            run: withTypecheckBreakdown(vp, [
-              "--cache",
-              "--parallel",
-              "--concurrency-limit",
-              String(typecheckWorkers),
-              ...filters(affected),
-              "typecheck",
-            ]),
+            // `effect-tsgo tsrs --noEmit` writes nothing another package reads, so packages run
+            // side by side without dependency order.
+            name: `typecheck (${typechecked.length} packages)`,
+            run: typecheckEach(vp, typechecked, typecheckWorkers),
             weight: typecheckWorkers,
           },
         ]
@@ -610,7 +618,7 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     knip: runKnip,
     tests: vitestTests.length > 0 || nodeTests.length > 0 || compilerApps.length > 0,
     patchCheck: runPatchCheck,
-    typecheckPackages: affected.length,
+    typecheckPackages: typechecked.length,
   });
   const timeoutSeconds = Option.getOrElse(timeout, () => defaultStepTimeoutSeconds(tier));
   yield* Console.log(tierLine(tier));
@@ -646,7 +654,7 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   const verdict = runVerdict({ tier, passed, elapsedSeconds, changed });
   summary.push(...verdict.lines);
   yield* Console.log(`\n${summary.join("\n")}`);
-  if (!verdict.cache) return verdict.ok;
+  if (!verdict.ok) return false;
   // Write then rename, so a concurrent run never reads half a file.
   const temp = `${cachePath}.${process.pid}`;
   yield* Effect.gen(function* () {

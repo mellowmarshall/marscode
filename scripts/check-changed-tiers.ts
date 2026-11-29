@@ -46,11 +46,12 @@ export const tierLine = (tier: Tier) =>
 
 export const boundVerdict = (tier: Tier, elapsedSeconds: number) => {
   const elapsed = `${elapsedSeconds.toFixed(1)}s`;
-  return elapsedSeconds > tier.boundSeconds
+  // A tier's bound is a ceiling the run stays below.
+  return elapsedSeconds >= tier.boundSeconds
     ? {
         ok: false,
         line:
-          `  FAIL  ${tier.name} bound exceeded: the run took ${elapsed}, over its ${tier.boundSeconds}s bound. ` +
+          `  FAIL  ${tier.name} bound exceeded: the run took ${elapsed}, not under its ${tier.boundSeconds}s bound. ` +
           "Find the slow step in the times above and make it faster, or split the change.",
       }
     : {
@@ -58,10 +59,6 @@ export const boundVerdict = (tier: Tier, elapsedSeconds: number) => {
         line: `  ${tier.name} within bound: ${elapsed} of ${tier.boundSeconds}s`,
       };
 };
-
-// Astro's typecheck rewrites its declarations in the checkout until that write moves out of it.
-// Drift in these alone leaves the pass uncached; drift in any other checked input fails the run.
-const knownToolOutputs = /^apps\/marketing\/\.astro\//;
 
 export const changedInputs = (
   before: ReadonlyMap<string, string>,
@@ -71,24 +68,16 @@ export const changedInputs = (
     .filter((file) => before.get(file) !== after.get(file))
     .toSorted();
 
-export const driftVerdict = (changed: ReadonlyArray<string>) => {
-  const named = (files: ReadonlyArray<string>) =>
-    files.slice(0, 10).join(", ") + (files.length > 10 ? `, and ${files.length - 10} more` : "");
-  const unexpected = changed.filter((file) => !knownToolOutputs.test(file));
-  if (unexpected.length > 0 || changed.length === 0) {
-    return {
-      ok: false,
-      line:
-        `  FAIL  checked inputs changed during the run: ${named(unexpected) || "the input key"}. ` +
-        "A check wrote into a file check:changed reads, or the tree was edited while it ran. " +
-        "Move that output out of the checked inputs, or rerun on an unchanged tree.",
-    };
-  }
-  return {
-    ok: true,
-    line: `  pass not cached: known tool outputs changed during the run: ${named(changed)}`,
-  };
-};
+// A check that writes into a file check:changed reads makes the run's key describe a tree no
+// check saw, so any changed input fails the run.
+export const driftLine = (changed: ReadonlyArray<string>) =>
+  `  FAIL  checked inputs changed during the run: ${
+    changed.length === 0
+      ? "the input key"
+      : changed.slice(0, 10).join(", ") +
+        (changed.length > 10 ? `, and ${changed.length - 10} more` : "")
+  }. A check wrote into a file check:changed reads, or the tree was edited while it ran. ` +
+  "Move that output out of the checked inputs, or rerun on an unchanged tree.";
 
 // The run's verdict: the steps, its tier bound, and whether its inputs held still. `changed` is
 // undefined when the steps failed (the inputs are not rechecked) or the input key held.
@@ -99,10 +88,9 @@ export const runVerdict = (input: {
   readonly changed: ReadonlyArray<string> | undefined;
 }) => {
   const bound = boundVerdict(input.tier, input.elapsedSeconds);
-  const drift = input.changed && driftVerdict(input.changed);
+  const ok = input.passed && bound.ok && input.changed === undefined;
   return {
-    ok: input.passed && bound.ok && drift?.ok !== false,
-    cache: input.passed && bound.ok && drift === undefined,
-    lines: [bound.line, ...(drift ? [drift.line] : [])],
+    ok,
+    lines: [bound.line, ...(input.changed ? [driftLine(input.changed)] : [])],
   };
 };

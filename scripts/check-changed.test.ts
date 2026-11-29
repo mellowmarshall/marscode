@@ -410,7 +410,10 @@ function launcherFixture(options: { readonly boundSeconds?: number } = {}) {
       },
     }),
   );
-  write("packages/example/package.json", JSON.stringify({ name: "example" }));
+  write(
+    "packages/example/package.json",
+    JSON.stringify({ name: "example", scripts: { typecheck: "tsc" } }),
+  );
   const source = "packages/example/space & (draft) %PATH% ! 研究.ts";
   write(source, "export const value = 1;\n");
   write(
@@ -506,7 +509,13 @@ it("checks changed source paths through the Windows launcher", () => {
     cwd: project.root,
   });
   expect(calls.some(({ args }) => args[0] === "fmt" && args.includes(project.source))).toBe(true);
-  expect(calls.some(({ args }) => args[0] === "run" && args.includes("typecheck"))).toBe(true);
+  expect(calls.find(({ args }) => args.includes("typecheck"))?.args).toEqual([
+    "run",
+    "--cache",
+    "--filter",
+    "example",
+    "typecheck",
+  ]);
   expect(calls.some(({ args }) => args[0] === "install")).toBe(false);
   expect(result.stdout).toContain("fixture stdout: lint");
   expect(result.stdout).toContain("fixture stderr: lint");
@@ -536,7 +545,7 @@ it("fails, uncached, when a passing run goes over its tier bound", () => {
   expect(result.status, result.stdout + result.stderr).toBe(1);
   expect(result.stdout).toContain("pass  lint");
   expect(result.stdout).toMatch(
-    /\n {2}FAIL {2}Tier 2 bound exceeded: the run took \d+\.\ds, over its 0\.001s bound\. /,
+    /\n {2}FAIL {2}Tier 2 bound exceeded: the run took \d+\.\ds, not under its 0\.001s bound\. /,
   );
   expect(
     NodeFS.existsSync(NodePath.join(project.root, "node_modules/.cache/check-changed.json")),
@@ -579,7 +588,7 @@ it.each(["install", "lint"])("reports a failing %s step with its output", (step)
   project.write(project.source, "export const value = 2;\n");
   project.write(
     "packages/example/package.json",
-    JSON.stringify({ name: "example", version: "1.0.1" }),
+    JSON.stringify({ name: "example", version: "1.0.1", scripts: { typecheck: "tsc" } }),
   );
   const result = project.run(step);
   expect(result.status, result.stdout + result.stderr).toBe(1);
