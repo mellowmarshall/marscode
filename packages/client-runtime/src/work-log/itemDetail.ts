@@ -53,7 +53,7 @@ function textFromBlocks(
       const markers = textFromBlocks(images, depth + 1, imageBlocks);
       return [structured, markers].filter(Boolean).join("\n");
     }
-    return text?.trim() ? text : null;
+    return text;
   }
   return null;
 }
