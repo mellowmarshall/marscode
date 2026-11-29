@@ -1,0 +1,202 @@
+import { DEFAULT_SERVER_SETTINGS, type ServerSettings } from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as PubSub from "effect/PubSub";
+import * as Ref from "effect/Ref";
+import * as Scope from "effect/Scope";
+import * as Stream from "effect/Stream";
+import { describe, expect, it } from "@effect/vitest";
+
+import * as ServerSettingsSvc from "../serverSettings.ts";
+import {
+  DEVTOOLS_ROUTE_OWNERS,
+  disabledPluginForDevtoolsRoute,
+  observePluginFlag,
+  resolveDevtoolsRouteOwner,
+  whileEnabled,
+} from "./PluginGate.ts";
+
+const ALL_KNOWN_DEVTOOLS_ROUTES = [
+  "/capabilities",
+  "/config",
+  "/config/fleet",
+  "/config/resolved",
+  "/devdeck/events",
+  "/devdeck/snapshot",
+  "/events",
+  "/fleet/self",
+  "/guards/audit",
+  "/guards/events",
+  "/guards/exceptions",
+  "/guards/grants",
+  "/guards/grants/g-1/revoke",
+  "/guards/modal-stats",
+  "/guards/pending",
+  "/guards/preapprove",
+  "/guards/requests/r-1/resolve",
+  "/jobs",
+  "/jobs/events",
+  "/jobs/cerno:1/cancel",
+  "/jobs/cerno:1",
+  "/playbook/challenge",
+  "/playbook/declaration",
+  "/playbook/run",
+  "/reaper/cargo-dry-run",
+  "/reaper/policy",
+  "/reaper/proposals",
+  "/reaper/proposals/decide",
+  "/reaper/run",
+  "/reaper/status",
+  "/review-stats",
+  "/review-threads/verify",
+  "/ship-queue/deps",
+  "/ship-queue/deps/decide",
+  "/ship-queue/deps/scan",
+  "/ship-queue/events",
+  "/ship-queue/jobs/42/cancel",
+  "/ship-queue/status",
+  "/stats/cerno",
+  "/storage/manifest",
+  "/storage/review",
+  "/storage/scan",
+  "/storage/scan/refresh",
+] as const;
+
+function makeMockSettingsService(initial: ServerSettings) {
+  return Effect.gen(function* () {
+    const ref = yield* Ref.make(initial);
+    const pubsub = yield* PubSub.unbounded<ServerSettings>();
+    const svc: Pick<
+      ServerSettingsSvc.ServerSettingsService["Service"],
+      "getSettings" | "subscribeChanges"
+    > = {
+      getSettings: Ref.get(ref),
+      subscribeChanges: Effect.map(PubSub.subscribe(pubsub), Stream.fromSubscription),
+    };
+    const update = (next: ServerSettings) =>
+      Ref.set(ref, next).pipe(Effect.andThen(PubSub.publish(pubsub, next)));
+    return {
+      service: svc as ServerSettingsSvc.ServerSettingsService["Service"],
+      update,
+    };
+  });
+}
+
+describe("PluginGate", () => {
+  it("covers every mounted /api/devtools/* route in DEVTOOLS_ROUTE_OWNERS", () => {
+    expect(DEVTOOLS_ROUTE_OWNERS.length).toBeGreaterThan(0);
+    for (const route of ALL_KNOWN_DEVTOOLS_ROUTES) {
+      expect(resolveDevtoolsRouteOwner(route), `unowned route: ${route}`).not.toBeNull();
+    }
+    expect(resolveDevtoolsRouteOwner("/stats/cerno")).toBe("cerno");
+    expect(resolveDevtoolsRouteOwner("/playbook/run")).toBe("playbook");
+    expect(resolveDevtoolsRouteOwner("/review-stats")).toBe("playbook");
+    expect(resolveDevtoolsRouteOwner("/review-threads/verify")).toBe("playbook");
+    expect(resolveDevtoolsRouteOwner("/ship-queue/status")).toBe("shipQueue");
+    expect(resolveDevtoolsRouteOwner("/guards/pending")).toBe("hostGuards");
+    expect(resolveDevtoolsRouteOwner("/capabilities")).toBe("core");
+    expect(resolveDevtoolsRouteOwner("/unknown-path")).toBeNull();
+  });
+
+  it("reports disabled plugin owners and leaves core routes accessible", () => {
+    const disabledSettings: ServerSettings = {
+      ...DEFAULT_SERVER_SETTINGS,
+      plugins: {
+        ...DEFAULT_SERVER_SETTINGS.plugins,
+        cerno: { ...DEFAULT_SERVER_SETTINGS.plugins.cerno, enabled: false },
+        playbook: { enabled: false },
+        shipQueue: { enabled: false },
+        hostGuards: { enabled: false },
+      },
+    };
+    expect(disabledPluginForDevtoolsRoute("/stats/cerno", disabledSettings)).toBe("cerno");
+    expect(disabledPluginForDevtoolsRoute("/review-stats", disabledSettings)).toBe("playbook");
+    expect(disabledPluginForDevtoolsRoute("/ship-queue/deps", disabledSettings)).toBe("shipQueue");
+    expect(disabledPluginForDevtoolsRoute("/guards/grants", disabledSettings)).toBe("hostGuards");
+    expect(disabledPluginForDevtoolsRoute("/capabilities", disabledSettings)).toBeNull();
+    expect(disabledPluginForDevtoolsRoute("/jobs", disabledSettings)).toBeNull();
+    expect(disabledPluginForDevtoolsRoute("/stats/cerno", DEFAULT_SERVER_SETTINGS)).toBeNull();
+  });
+
+  it.effect("starts, stops, and restarts scoped work on settings transitions", () =>
+    Effect.gen(function* () {
+      const events: string[] = [];
+      const mock = yield* makeMockSettingsService(DEFAULT_SERVER_SETTINGS);
+      const parentScope = yield* Scope.make();
+
+      yield* whileEnabled(
+        (s) => s.plugins.cerno.enabled,
+        Effect.gen(function* () {
+          events.push("start");
+          yield* Effect.addFinalizer(() => Effect.sync(() => events.push("stop")));
+        }),
+      ).pipe(
+        Effect.provideService(ServerSettingsSvc.ServerSettingsService, mock.service),
+        Effect.provideService(Scope.Scope, parentScope),
+      );
+
+      expect(events).toEqual(["start"]);
+
+      // Redundant true update should not restart.
+      yield* mock.update(DEFAULT_SERVER_SETTINGS);
+      yield* Effect.yieldNow;
+      yield* Effect.yieldNow;
+      expect(events).toEqual(["start"]);
+
+      // Disabling stops the child scope.
+      yield* mock.update({
+        ...DEFAULT_SERVER_SETTINGS,
+        plugins: {
+          ...DEFAULT_SERVER_SETTINGS.plugins,
+          cerno: { ...DEFAULT_SERVER_SETTINGS.plugins.cerno, enabled: false },
+        },
+      });
+      yield* Effect.yieldNow;
+      yield* Effect.yieldNow;
+      expect(events).toEqual(["start", "stop"]);
+
+      // Re-enabling starts a fresh child scope.
+      yield* mock.update(DEFAULT_SERVER_SETTINGS);
+      yield* Effect.yieldNow;
+      yield* Effect.yieldNow;
+      expect(events).toEqual(["start", "stop", "start"]);
+
+      // Closing the parent scope cleans up the active child scope.
+      yield* Scope.close(parentScope, Exit.void);
+      expect(events).toEqual(["start", "stop", "start", "stop"]);
+    }),
+  );
+
+  it.effect("deduplicates transitions in observePluginFlag", () =>
+    Effect.gen(function* () {
+      const seen: boolean[] = [];
+      const mock = yield* makeMockSettingsService(DEFAULT_SERVER_SETTINGS);
+      const scope = yield* Scope.make();
+
+      yield* observePluginFlag(
+        (s) => s.plugins.shipQueue.enabled,
+        (enabled) => seen.push(enabled),
+      ).pipe(
+        Effect.provideService(ServerSettingsSvc.ServerSettingsService, mock.service),
+        Effect.provideService(Scope.Scope, scope),
+      );
+
+      expect(seen).toEqual([true]);
+
+      yield* mock.update(DEFAULT_SERVER_SETTINGS);
+      yield* Effect.yieldNow;
+      yield* Effect.yieldNow;
+      expect(seen).toEqual([true]);
+
+      yield* mock.update({
+        ...DEFAULT_SERVER_SETTINGS,
+        plugins: { ...DEFAULT_SERVER_SETTINGS.plugins, shipQueue: { enabled: false } },
+      });
+      yield* Effect.yieldNow;
+      yield* Effect.yieldNow;
+      expect(seen).toEqual([true, false]);
+
+      yield* Scope.close(scope, Exit.void);
+    }),
+  );
+});

@@ -5,8 +5,10 @@ import * as NodePath from "node:path";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 
 import { ExternalBackgroundWorkProbe } from "../../orchestration-v2/ExternalBackgroundWorkProbe.ts";
+import * as ServerSettingsSvc from "../../serverSettings.ts";
 import {
   defaultCernoSnapshotDirs,
   defaultIsPidAlive,
@@ -100,9 +102,23 @@ export const ExternalBackgroundWorkProbeLive = Layer.effect(
   ExternalBackgroundWorkProbe,
   Effect.gen(function* () {
     const platform = yield* HostProcess.Platform;
+    // Optional so headless CLI runtimes without ServerSettingsService keep working.
+    const settingsSvcOpt = yield* Effect.serviceOption(ServerSettingsSvc.ServerSettingsService);
     return {
       hasLiveWorkForThread: Effect.fn("ExternalBackgroundWorkProbe.hasLiveWorkForThread")(
-        (threadId) => Effect.promise(() => hasLiveCernoProcessForThread(threadId, { platform })),
+        function* (threadId) {
+          if (Option.isSome(settingsSvcOpt)) {
+            const settings = yield* settingsSvcOpt.value.getSettings.pipe(Effect.option);
+            if (
+              Option.isSome(settings) &&
+              (!settings.value.plugins.cerno.enabled ||
+                !settings.value.plugins.cerno.keepSessionsWhileWatching)
+            ) {
+              return false;
+            }
+          }
+          return yield* Effect.promise(() => hasLiveCernoProcessForThread(threadId, { platform }));
+        },
       ),
     };
   }),

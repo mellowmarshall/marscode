@@ -86,6 +86,7 @@ export class CernoProcessBridge {
   private timer: ReturnType<typeof setInterval> | null = null;
   private inflightRefresh: Promise<void> | null = null;
   private lastRefreshAtMs = 0;
+  private scanGeneration = 0;
   private disposed = false;
 
   constructor(options: CernoProcessBridgeOptions = {}) {
@@ -133,11 +134,21 @@ export class CernoProcessBridge {
     }
   }
 
-  dispose(): void {
-    this.disposed = true;
+  /** Stops polling and discards cached cerno job records without permanently disposing the bridge. */
+  clear(): ReadonlyArray<string> {
+    this.scanGeneration += 1;
     this.stop();
+    const removedIds = [...this.jobs.keys()];
     this.jobs.clear();
     this.threadIdCache.clear();
+    this.observedTicks = new Map();
+    this.lastRefreshAtMs = 0;
+    return removedIds;
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    this.clear();
   }
 
   async ensureFresh(maxAgeMs = 1_500): Promise<void> {
@@ -262,6 +273,7 @@ export class CernoProcessBridge {
   }
 
   private async runScan(): Promise<void> {
+    const gen = this.scanGeneration;
     const now = this.nowMs();
     const fleetHosts = loadFleetHosts(this.localHostname, this.ciHostsPath);
     const seenIds = new Set<string>();
@@ -270,7 +282,7 @@ export class CernoProcessBridge {
     let filesRead = 0;
 
     for (const dir of this.snapshotDirs) {
-      if (this.disposed || filesRead >= MAX_SNAPSHOT_FILES) break;
+      if (this.disposed || gen !== this.scanGeneration || filesRead >= MAX_SNAPSHOT_FILES) break;
       if (!(await isSafeCernoSnapshotDir(dir, this.expectedUid))) continue;
       let entries: string[];
       try {
@@ -279,7 +291,7 @@ export class CernoProcessBridge {
         continue;
       }
       for (const name of entries.slice(0, MAX_SCAN_ENTRIES)) {
-        if (this.disposed || filesRead >= MAX_SNAPSHOT_FILES) break;
+        if (this.disposed || gen !== this.scanGeneration || filesRead >= MAX_SNAPSHOT_FILES) break;
         if (!name.endsWith(".json") || name.startsWith(".")) continue;
         filesRead += 1;
         const snap = await readCernoSnapshotFile(NodePath.join(dir, name), this.expectedUid);
@@ -315,6 +327,7 @@ export class CernoProcessBridge {
           canonicalLogPath,
           this.isWorkspaceAllowed,
         );
+        if (this.disposed || gen !== this.scanGeneration) return;
         if (
           upsertCernoRecord(this.jobs, {
             id,
@@ -337,6 +350,7 @@ export class CernoProcessBridge {
       }
     }
 
+    if (this.disposed || gen !== this.scanGeneration) return;
     for (const rec of this.jobs.values()) {
       if (seenIds.has(rec.id) || isTerminalJobState(rec.state)) continue;
       finalizeCernoRecord(rec, now);
@@ -346,7 +360,11 @@ export class CernoProcessBridge {
     this.observedTicks = observedTicks;
     // Stamp the end of the scan: a slow scan must not read as stale right after it finishes.
     this.lastRefreshAtMs = this.nowMs();
-    if (!this.disposed && (changedIds.length > 0 || removedIds.length > 0)) {
+    if (
+      !this.disposed &&
+      gen === this.scanGeneration &&
+      (changedIds.length > 0 || removedIds.length > 0)
+    ) {
       this.onChanged?.(changedIds, removedIds);
     }
   }

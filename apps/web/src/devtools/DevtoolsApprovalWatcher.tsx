@@ -14,6 +14,7 @@ import { toastManager } from "../components/ui/toast";
 import { getClientSettings } from "../hooks/useSettings";
 import { m } from "~/i18n/messages";
 import { useQuietThreadShells } from "../state/entities";
+import { useIsPluginEnabled } from "../plugins/usePlugin";
 import { useConnectedEnvironmentIds, useEnvironments } from "../state/environments";
 import {
   hasDesktopNotifications,
@@ -197,7 +198,10 @@ function SingleEnvApprovalWatcher({
     if (!hasDevtools) return;
     warmFleetConfigInBackground(environmentId);
   }, [environmentId, hasDevtools]);
+  const hostGuardsEnabled = useIsPluginEnabled("hostGuards", environmentId);
+  const shipQueueEnabled = useIsPluginEnabled("shipQueue", environmentId);
   const canStreamGuards =
+    hostGuardsEnabled &&
     !caps.unsupported &&
     caps.capabilities?.guardBrokerListening === true &&
     caps.capabilities?.canApproveGuards !== false;
@@ -374,15 +378,18 @@ function SingleEnvApprovalWatcher({
   }, [environmentId, canStreamGuards, useMux, access]);
 
   // 3. Watch live ship-queue jobs -> refresh shared deps and notify attributed threads on holds
-  const jobsState = useSharedJobs(caps.unsupported ? null : environmentId);
-  const shipJobs: ReadonlyArray<ShipQueueJob> = jobsState.jobs.flatMap((j) =>
-    j.source === "ship-queue" && j.shipJob ? [j.shipJob] : [],
-  );
+  const jobsState = useSharedJobs(!caps.unsupported && shipQueueEnabled ? environmentId : null);
+  const shipJobs: ReadonlyArray<ShipQueueJob> = shipQueueEnabled
+    ? jobsState.jobs.flatMap((j) => (j.source === "ship-queue" && j.shipJob ? [j.shipJob] : []))
+    : [];
   const liveShipJobs = shipJobs.filter(isShipQueueJobLive);
   const liveShipSig = liveShipJobs
     .map((j) => `${j.id ?? j.key ?? ""}:${j.state ?? ""}:${j.waiting ?? ""}`)
     .join("|");
-  const depsState = useSharedShipQueueDeps(environmentId, liveShipJobs.length > 0);
+  const depsState = useSharedShipQueueDeps(
+    environmentId,
+    shipQueueEnabled && liveShipJobs.length > 0,
+  );
   const depsRepos = depsState.payload?.repos ?? [];
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- revalidates /ship-queue/deps when live ship-queue jobs change

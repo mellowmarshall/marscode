@@ -30,6 +30,7 @@ import {
   planProjectOverridesClear,
   planScopedSettingsClear,
   planScopedSettingsPatch,
+  scopedPluginFieldAreMixed,
   scopedSettingsAreMixed,
   scopedSettingsSource,
   settlePendingScopedWrites,
@@ -51,6 +52,14 @@ export function useScopedSettings<T = UnifiedSettings>(
 export function useScopedSettingsMixed(keys: readonly (keyof ServerSettings)[]): boolean {
   const { targets } = useSettingsScope();
   return scopedSettingsAreMixed(targets, keys);
+}
+
+export function useScopedPluginFieldMixed<
+  K extends keyof ServerSettings["plugins"],
+  F extends keyof ServerSettings["plugins"][K],
+>(pluginId: K, field: F): boolean {
+  const { targets } = useSettingsScope();
+  return scopedPluginFieldAreMixed(targets, pluginId, field);
 }
 
 export function useScopedSettingSource(keys: readonly (keyof ServerSettings)[]) {

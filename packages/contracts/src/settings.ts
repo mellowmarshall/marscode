@@ -1,3 +1,4 @@
+import { DEFAULT_PLUGINS_SETTINGS, PluginsSettings, PluginsSettingsPatch } from "./plugins.ts";
 import { EasDeviceHostConfigs, SimlockDeviceHostConfigs, SshDeviceHostConfigs } from "./device.ts";
 import {
   AuthOrchestrationOperateScope,
@@ -1650,6 +1651,11 @@ export const ServerSettings = Schema.Struct({
 
   /** Sent by the Usage tab with each summary request to this environment; edit in settings.json. Invalid values are ignored. */
   usageModelFilter: ForwardCompatibleOptional(UsageModelFilter),
+
+  /** Feature plugin toggles and per-plugin server settings; every plugin defaults to enabled. */
+  plugins: PluginsSettings.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_PLUGINS_SETTINGS)),
+  ),
 });
 export type ServerSettings = typeof ServerSettings.Type;
 
@@ -2052,6 +2058,8 @@ export const ServerSettingsPatch = Schema.Struct({
   usageModelAliases: Schema.optionalKey(
     Schema.Record(TrimmedNonEmptyString, Schema.NullOr(TrimmedNonEmptyString)),
   ),
+
+  plugins: Schema.optionalKey(PluginsSettingsPatch),
 });
 export type ServerSettingsPatch = typeof ServerSettingsPatch.Type;
 
@@ -2070,6 +2078,18 @@ export function requiredScopesForServerSettingsPatch(
     if (value === undefined) continue;
     if (key === "requireConnectDeviceApproval" || key === "enablePreviewTunnel") {
       changesAccess = true;
+    } else if (key === "plugins") {
+      const pluginsPatch = patch.plugins;
+      if (pluginsPatch !== undefined) {
+        for (const [pluginKey, pluginValue] of Object.entries(pluginsPatch)) {
+          if (pluginValue === undefined) continue;
+          if (pluginKey === "hostGuards") {
+            changesAccess = true;
+          } else {
+            changesSettings = true;
+          }
+        }
+      }
     } else if (
       key === "providers" ||
       key === "providerInstances" ||

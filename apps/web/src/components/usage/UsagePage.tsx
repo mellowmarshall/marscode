@@ -91,6 +91,8 @@ import {
 } from "./usageBreakdown";
 import { useNavigate, useSearch } from "@tanstack/react-router";
 import { UsageReviewsPanel } from "../../devtools/UsageReviewsPanel";
+import { CernoFindingsPanel } from "../../plugins/cerno/CernoFindingsPanel";
+import { useAnyPluginEnabled, usePluginEnabledEnvironmentIds } from "../../plugins/usePlugin";
 import { usePrimaryEnvironmentId } from "../../state/environments";
 import {
   METRIC_OPTIONS,
@@ -211,9 +213,22 @@ export function UsagePage() {
       preferences.windowDays === 1 ? "hour" : "day",
     ),
   }));
-  const metric = usageSearch.metric ?? preferences.metric;
+  const playbookEnabled = useAnyPluginEnabled("playbook");
+  const cernoEnabled = useAnyPluginEnabled("cerno");
+  const playbookEnvIds = usePluginEnabledEnvironmentIds("playbook");
+  const cernoEnvIds = usePluginEnabledEnvironmentIds("cerno");
+  const visibleTabOptions = USAGE_TAB_OPTIONS.filter((option) =>
+    option.value === "reviews" ? playbookEnabled : option.value === "cerno" ? cernoEnabled : true,
+  );
+  const requestedMetric = usageSearch.metric ?? preferences.metric;
+  const metric: UsageMetric =
+    (requestedMetric === "reviews" && !playbookEnabled) ||
+    (requestedMetric === "cerno" && !cernoEnabled)
+      ? "cost"
+      : requestedMetric;
   const showingLimits = metric === "limits";
   const showingReviews = metric === "reviews";
+  const showingCerno = metric === "cerno";
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [limitsNow, setLimitsNow] = useState(() => Date.now());
   const refreshingRef = useRef(false);
@@ -455,7 +470,7 @@ export function UsagePage() {
             if (isUsageMetric(value)) selectMetric(value);
           }}
         >
-          {USAGE_TAB_OPTIONS.map((option) => (
+          {visibleTabOptions.map((option) => (
             <Toggle key={option.value} value={option.value} title={shortcutTitle(option)}>
               {m(option.label)}
             </Toggle>
@@ -511,7 +526,7 @@ export function UsagePage() {
             <SelectValue>{metricOptionLabel && m(metricOptionLabel)}</SelectValue>
           </SelectTrigger>
           <SelectPopup align="end" alignItemWithTrigger={false}>
-            {USAGE_TAB_OPTIONS.map((option) => (
+            {visibleTabOptions.map((option) => (
               <SelectItem key={option.value} value={option.value} title={shortcutTitle(option)}>
                 {m(option.label)}
               </SelectItem>
@@ -532,6 +547,20 @@ export function UsagePage() {
     </div>
   );
 
+  const filterPluginEnvironments = (enabledIds: ReadonlyArray<EnvironmentId>) => {
+    const enabledSet = new Set(enabledIds);
+    const ordered = [
+      ...(primaryEnvId &&
+      (selectedEnvironmentIds === null || selectedEnvironmentIds.has(primaryEnvId))
+        ? [primaryEnvId]
+        : []),
+      ...selectedEnvironments
+        .map((environment) => environment.environmentId)
+        .filter((id) => id !== primaryEnvId),
+    ];
+    return ordered.filter((id) => enabledSet.has(id));
+  };
+
   return (
     <AppRouteModal label={gt("Usage")}>
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
@@ -544,19 +573,12 @@ export function UsagePage() {
           <WorkspacePageContainer width="wide">
             {showingReviews ? (
               <UsageReviewsPanel
-                environmentIds={[
-                  ...(primaryEnvId &&
-                  (selectedEnvironmentIds === null || selectedEnvironmentIds.has(primaryEnvId))
-                    ? [primaryEnvId]
-                    : []),
-                  ...selectedEnvironments
-                    .map((environment) => environment.environmentId)
-                    .filter((id) => id !== primaryEnvId),
-                ].filter(
-                  (id) =>
-                    appAtomRegistry.get(serverEnvironment.configValueAtom(id))?.environment
-                      .capabilities.devtools !== false,
-                )}
+                environmentIds={filterPluginEnvironments(playbookEnvIds)}
+                windowDays={windowDays}
+              />
+            ) : showingCerno ? (
+              <CernoFindingsPanel
+                environmentIds={filterPluginEnvironments(cernoEnvIds)}
                 windowDays={windowDays}
               />
             ) : selectedEnvironments.length === 0 ? (
@@ -609,7 +631,7 @@ export function UsagePage() {
           </WorkspacePageContainer>
         </ScrollArea>
       </div>
-      {showingLimits ? null : (
+      {showingLimits || showingReviews || showingCerno ? null : (
         <UsageModelDialogHost
           models={merged.models}
           environments={selectedEnvironments}

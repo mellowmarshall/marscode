@@ -415,3 +415,45 @@ describe("movedSettingsPath", () => {
     expect(movedSettingsPath("/settings/appearance", "theme")).toBeNull();
   });
 });
+
+describe("plugin nav and search gating", () => {
+  const baseAvailability = {
+    hasCloudPublicConfig: false,
+    hasEnvironment: true,
+    hasProviderSettingsEnvironment: true,
+    canManageLocalBackend: false,
+    isWslSettingsRowVisible: false,
+    hasThreadAutoSettlement: false,
+  };
+
+  it("hides /settings/security when hostGuards is disabled while keeping /settings/plugins", () => {
+    const withGuards = settingsNavGroups(false, true).flatMap((group) => group.paths);
+    const withoutGuards = settingsNavGroups(false, false).flatMap((group) => group.paths);
+
+    expect(withGuards).toContain("/settings/plugins");
+    expect(withGuards).toContain("/settings/security");
+    expect(withoutGuards).toContain("/settings/plugins");
+    expect(withoutGuards).not.toContain("/settings/security");
+  });
+
+  it("filters disabled plugin sub-settings from search while keeping top-level plugin toggles searchable", () => {
+    const items = filterAvailableSettingsSearchItems({
+      ...baseAvailability,
+      enabledPlugins: {
+        cerno: false,
+        playbook: true,
+        shipQueue: true,
+        hostGuards: false,
+      },
+    });
+    const ids = items.map((item) => item.id);
+    expect(ids).toContain("plugin-cerno");
+    expect(ids).toContain("plugin-hostGuards");
+    expect(ids).not.toContain("plugin-cerno-track-live");
+    expect(ids).not.toContain("plugin-cerno-keep-sessions");
+    expect(ids).not.toContain("security-active-grants");
+    expect(ids).not.toContain("devtools-guard-timeout");
+    expect(ids).toContain("devtools-playbook-models");
+    expect(ids).toContain("plugin-ship-queue-sidebar-pills");
+  });
+});

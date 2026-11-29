@@ -26,6 +26,12 @@ import * as SessionStore from "../auth/SessionStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as GuardGrants from "../persistence/GuardGrants.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
+import {
+  checkDevtoolsPluginRoute,
+  filterEnabledMuxTopics,
+  pluginDisabledResponse,
+  startPluginGatedBroker,
+} from "../plugins/PluginGate.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { requestUrl } from "../requestUrl.ts";
@@ -127,11 +133,11 @@ export const makeHandler = Effect.fn("DevtoolsHttp.makeHandler")(function* (
     if (subPath === "/events") {
       const session = yield* authenticateMediaRequest(AuthOrchestrationReadScope);
       const incoming = new URLSearchParams(url.value.search);
-      const topics = DevtoolsEventMux.parseMuxTopics(incoming.get("topics"));
-      if (!topics) {
+      const rawTopics = DevtoolsEventMux.parseMuxTopics(incoming.get("topics"));
+      if (!rawTopics) {
         return jsonResponse({ error: "Invalid or missing topics parameter" }, 400);
       }
-      if (topics.has("guards")) {
+      if (rawTopics.has("guards")) {
         if (!session.scopes.includes(AuthTerminalOperateScope)) {
           return yield* failEnvironmentScopeRequired(AuthTerminalOperateScope);
         }
@@ -139,8 +145,12 @@ export const makeHandler = Effect.fn("DevtoolsHttp.makeHandler")(function* (
           return yield* failEnvironmentScopeRequired(AuthAccessWriteScope);
         }
       }
-      if (topics.has("devdeck") && !session.scopes.includes(AuthDiagnosticsReadScope)) {
+      if (rawTopics.has("devdeck") && !session.scopes.includes(AuthDiagnosticsReadScope)) {
         return yield* failEnvironmentScopeRequired(AuthDiagnosticsReadScope);
+      }
+      const topics = yield* filterEnabledMuxTopics(rawTopics);
+      if (topics.size === 0) {
+        return pluginDisabledResponse("hostGuards");
       }
       const forwardParams = new URLSearchParams();
       for (const key of ["panels", "passive", "delta", "node"]) {
@@ -199,6 +209,8 @@ export const makeHandler = Effect.fn("DevtoolsHttp.makeHandler")(function* (
     );
 
     if (subPath === "/guards/events") {
+      const disabledRes = yield* checkDevtoolsPluginRoute(subPath);
+      if (disabledRes !== null) return disabledRes;
       return guardEventsSseResponse(sseLimiter.guards, broker, invalidated);
     }
 
@@ -237,6 +249,8 @@ export const makeHandler = Effect.fn("DevtoolsHttp.makeHandler")(function* (
       );
     }
 
+    const disabledShipSse = yield* checkDevtoolsPluginRoute(subPath);
+    if (disabledShipSse !== null) return disabledShipSse;
     return webStreamToSseResponse(
       sseLimiter.shipQueue,
       (signal) => createShipQueueEventStream(signal),
@@ -250,6 +264,9 @@ export const makeHandler = Effect.fn("DevtoolsHttp.makeHandler")(function* (
     routeAuth.rejectPeerOrMcp === true,
     routeAuth.anyOfScopes,
   );
+
+  const disabledPluginRes = yield* checkDevtoolsPluginRoute(subPath);
+  if (disabledPluginRes !== null) return disabledPluginRes;
 
   if (method === "GET" && subPath === "/capabilities") {
     const platform = yield* HostProcess.Platform;
@@ -449,14 +466,7 @@ export function makeLayer(deps: DevtoolsDeps = {}) {
           defaultRequestTimeoutMs: hostCfg.guards.request_timeout_s * 1000,
         });
         jobRegistry.setDefaultStallMinutes(hostCfg.jobs.default_stall_minutes);
-        yield* Effect.tryPromise({
-          try: () => broker.start(platform),
-          catch: (err) => String(err),
-        }).pipe(
-          Effect.catch((err) =>
-            Effect.logWarning(`Devtools GuardGrantBroker failed to start: ${err}`),
-          ),
-        );
+        yield* startPluginGatedBroker(broker, platform);
         yield* Effect.addFinalizer(() => Effect.promise(() => broker.close()));
       }
 

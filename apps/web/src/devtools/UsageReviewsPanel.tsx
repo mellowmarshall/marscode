@@ -1,5 +1,5 @@
 /**
- * Review + Ship stats and Cerno findings panel mounted inside T3's Usage page (`Cost | Tokens | Limits | Reviews`).
+ * Review + Ship stats panel mounted inside T3's Usage page (`Cost | Tokens | Limits | Reviews`).
  * Queries connected environments in parallel and merges multi-host data; UsageReviewsTable shows it.
  */
 import { useEffect, useRef, useState } from "react";
@@ -16,16 +16,11 @@ import {
   SelectValue,
 } from "../components/ui/select";
 import { fetchDevtoolsJson } from "./devtoolsClient";
-import type {
-  CernoStatsPayload,
-  ReviewStatsPayload,
-  ReviewStatsSide,
-} from "./devtoolsReviewStatsTypes";
+import type { ReviewStatsPayload, ReviewStatsSide } from "./devtoolsReviewStatsTypes";
 import { DevtoolsErrorBoundary } from "./DevtoolsErrorBoundary";
 import { DevtoolsStateBanner } from "./DevtoolsStateBanner";
 import { readCachedCapabilities } from "./devtoolsStreams";
-import { UsageCernoSection } from "./UsageCernoSection";
-import { mergeCernoStatsPayloads, mergeReviewStatsPayloads } from "./usageReviewsMerge";
+import { mergeReviewStatsPayloads } from "./usageReviewsMerge";
 import { UsageReviewsTable } from "./UsageReviewsTable";
 
 function UsageReviewsPanelInner({
@@ -46,7 +41,6 @@ function UsageReviewsPanelInner({
   const requestKey = `${envKey}|${side}|${source}|${machine}|${family}|${windowDays}|${reloadTick}`;
   const [loadedRequestKey, setLoadedRequestKey] = useState<string | null>(null);
   const [stats, setStats] = useState<ReviewStatsPayload | null>(null);
-  const [cerno, setCerno] = useState<CernoStatsPayload | null>(null);
   const [error, setError] = useState<string | null>(null);
   const loading = environmentIds.length > 0 && loadedRequestKey !== requestKey;
 
@@ -71,48 +65,31 @@ function UsageReviewsPanelInner({
       ...(family !== "all" ? { family } : {}),
       ...(isManualRefresh ? { refresh: "1", _r: String(reloadTick) } : {}),
     };
-    const cernoQuery: Record<string, string> = {
-      days: String(windowDays),
-      ...(machine !== "all" ? { host: machine } : {}),
-    };
 
     void Promise.all(
-      candidates.map(async (envId) => {
-        const [revRes, cernoRes] = await Promise.all([
-          fetchDevtoolsJson<ReviewStatsPayload>(envId, "/review-stats", {
-            query: reviewQuery,
-            signal: controller.signal,
-          }),
-          fetchDevtoolsJson<CernoStatsPayload>(envId, "/stats/cerno", {
-            query: cernoQuery,
-            signal: controller.signal,
-          }),
-        ]);
-        return { envId, revRes, cernoRes };
-      }),
+      candidates.map((envId) =>
+        fetchDevtoolsJson<ReviewStatsPayload>(envId, "/review-stats", {
+          query: reviewQuery,
+          signal: controller.signal,
+        }),
+      ),
     ).then((results) => {
       if (controller.signal.aborted) return;
       const okReviews: ReviewStatsPayload[] = [];
-      const okCerno: CernoStatsPayload[] = [];
       let firstError: string | null = null;
-      for (const { revRes, cernoRes } of results) {
+      for (const revRes of results) {
         if (revRes.ok && revRes.data) {
           okReviews.push(revRes.data);
         } else if (firstError === null && revRes.error) {
           firstError = revRes.error;
         }
-        if (cernoRes.ok && cernoRes.data) {
-          okCerno.push(cernoRes.data);
-        }
       }
       setLoadedRequestKey(requestKey);
       if (okReviews.length > 0) {
         setStats(mergeReviewStatsPayloads(okReviews));
-        setCerno(mergeCernoStatsPayloads(okCerno));
         setError(null);
       } else {
         setStats(null);
-        setCerno(mergeCernoStatsPayloads(okCerno));
         setError(firstError ?? "");
       }
     });
@@ -122,14 +99,12 @@ function UsageReviewsPanelInner({
   if (environmentIds.length === 0) {
     return (
       <div className="py-8 text-center text-xs text-muted-foreground">
-        <T>Connect an environment to see review and Cerno statistics.</T>
+        <T>Connect an environment to see review statistics.</T>
       </div>
     );
   }
 
-  const machineOptions = Array.from(
-    new Set([...(stats?.facets.hosts ?? []), ...(cerno?.facets.hosts ?? [])]),
-  )
+  const machineOptions = Array.from(new Set(stats?.facets.hosts ?? []))
     .filter(Boolean)
     .toSorted();
 
@@ -239,7 +214,7 @@ function UsageReviewsPanelInner({
       {error !== null ? (
         <DevtoolsStateBanner
           compact
-          status={stats || cerno ? "degraded" : "error"}
+          status={stats ? "degraded" : "error"}
           title={error || gt("Failed to load review statistics")}
           onRetry={() => setReloadTick((t) => t + 1)}
           retrying={loading}
@@ -328,8 +303,6 @@ function UsageReviewsPanelInner({
       ) : null}
 
       <UsageReviewsTable stats={stats} side={side} loading={loading} />
-
-      {cerno?.enabled ? <UsageCernoSection cerno={cerno} /> : null}
     </div>
   );
 }

@@ -33,6 +33,7 @@ import {
   useEnvironments,
   usePrimaryEnvironmentId,
 } from "../state/environments";
+import { useIsPluginEnabled } from "../plugins/usePlugin";
 import { mergeFleetHosts } from "./devdeckTypes";
 import { DevtoolsApprovalWatcher } from "./DevtoolsApprovalWatcher";
 import { DevtoolsErrorBoundary } from "./DevtoolsErrorBoundary";
@@ -94,16 +95,21 @@ export function DevtoolsSidebarItems() {
 function FleetConsoleBody({ environmentId }: { readonly environmentId: EnvironmentId }) {
   const gt = useGT();
   const navigate = useNavigate();
-  const section = useDevtoolsSelector((s) => s.consoleSection);
+  const hostGuardsEnabled = useIsPluginEnabled("hostGuards", environmentId);
+  const rawSection = useDevtoolsSelector((s) => s.consoleSection);
+  const section: FleetConsoleSection =
+    rawSection === "audit" && !hostGuardsEnabled ? "machines" : rawSection;
   const selectedHostId = useDevtoolsSelector((s) => s.selectedHost);
   const selectedJobId = useDevtoolsSelector((s) => s.selectedJobId);
-
   const capsState = useSharedCapabilities(environmentId);
   const devdeckState = useSharedDevdeck(environmentId, "active");
   const [feedback, setFeedback] = useState<ConsoleActionFeedback | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [auditRefreshNonce, setAuditRefreshNonce] = useState(0);
-  const [auditStats, setAuditStats] = useGuardAuditSummary(environmentId, auditRefreshNonce);
+  const [auditStats, setAuditStats] = useGuardAuditSummary(
+    hostGuardsEnabled ? environmentId : null,
+    auditRefreshNonce,
+  );
 
   const panels = devdeckState.panels;
   const mergedHosts = mergeFleetHosts({
@@ -189,18 +195,18 @@ function FleetConsoleBody({ environmentId }: { readonly environmentId: Environme
       badge: mergedHosts.length > 0 ? `${onlineHostCount}/${mergedHosts.length}` : undefined,
       badgeTone: degradedHostCount > 0 ? "warn" : undefined,
     },
-    {
-      id: "reaper",
-      label: gt("Reaper & Sweep"),
-      icon: HardDriveIcon,
-    },
-    {
-      id: "audit",
-      label: gt("Guard Audit"),
-      icon: ShieldIcon,
-      badge: auditAttentionCount > 0 ? String(auditAttentionCount) : undefined,
-      badgeTone: auditStats && auditStats.refusals > 0 ? "warn" : undefined,
-    },
+    { id: "reaper", label: gt("Reaper & Sweep"), icon: HardDriveIcon },
+    ...(hostGuardsEnabled
+      ? [
+          {
+            id: "audit" as const,
+            label: gt("Guard Audit"),
+            icon: ShieldIcon,
+            badge: auditAttentionCount > 0 ? String(auditAttentionCount) : undefined,
+            badgeTone: auditStats && auditStats.refusals > 0 ? ("warn" as const) : undefined,
+          },
+        ]
+      : []),
   ];
 
   return (

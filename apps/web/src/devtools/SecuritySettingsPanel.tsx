@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { EnvironmentId } from "@t3tools/contracts";
-import { msg, useGT } from "gt-react";
+import { Link } from "@tanstack/react-router";
+import { msg, T, useGT } from "gt-react";
 import { KeyRoundIcon, RefreshCwIcon, ShieldIcon, Trash2Icon } from "lucide-react";
 
 import { m } from "~/i18n/messages";
@@ -20,6 +21,7 @@ import {
   SelectValue,
 } from "../components/ui/select";
 import { toastManager } from "../components/ui/toast";
+import { useIsPluginDisabled } from "../plugins/usePlugin";
 import { usePrimaryEnvironmentId } from "../state/environments";
 import { fetchDevtoolsJson } from "./devtoolsClient";
 import type { UnifiedActiveGrant } from "@t3tools/guard-protocol/protocol";
@@ -64,6 +66,7 @@ function SecuritySettingsPanelInner() {
   const gt = useGT();
   const searchableSetting = useSearchableSetting();
   const environmentId = usePrimaryEnvironmentId();
+  const hostGuardsDisabled = useIsPluginDisabled("hostGuards", environmentId);
   const [guardAlerts, setGuardAlerts] = useGuardNotificationMode();
   const activeGrants = useDevtoolsSelector((s) =>
     environmentId ? (s.activeGrantsByEnv.get(environmentId) ?? EMPTY_GRANTS) : EMPTY_GRANTS,
@@ -98,7 +101,7 @@ function SecuritySettingsPanelInner() {
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads active grants and policy exceptions when environment changes
   useEffect(() => {
-    if (!environmentId) return;
+    if (!environmentId || hostGuardsDisabled) return;
     const seq = ++exceptionsSeqRef.current;
     let cancelled = false;
     void fetchSecurityData(environmentId).then(({ grantsRes, excRes }) => {
@@ -113,7 +116,7 @@ function SecuritySettingsPanelInner() {
     return () => {
       cancelled = true;
     };
-  }, [environmentId]);
+  }, [environmentId, hostGuardsDisabled]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- refreshes remaining-time labels every 30s
   useEffect(() => {
@@ -145,6 +148,26 @@ function SecuritySettingsPanelInner() {
         setRevokingId(null);
       });
   };
+
+  if (hostGuardsDisabled) {
+    return (
+      <SettingsPageContainer>
+        <SettingsSection
+          id="security-active-grants"
+          title={gt("Security & approvals")}
+          description={gt(
+            "Host guards is disabled for this environment. Enable the Host guards plugin to manage approval grants, exceptions, and security alerts.",
+          )}
+        >
+          <div className="p-3 sm:p-4">
+            <Button size="sm" variant="outline" render={<Link to="/settings/plugins" />}>
+              <T>Open Plugins</T>
+            </Button>
+          </div>
+        </SettingsSection>
+      </SettingsPageContainer>
+    );
+  }
 
   return (
     <SettingsPageContainer>

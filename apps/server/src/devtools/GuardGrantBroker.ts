@@ -77,6 +77,7 @@ export class GuardGrantBroker {
 
   private server: NodeNet.Server | null = null;
   private startPromise: Promise<void> | null = null;
+  private listenGeneration = 0;
   private platform: NodeJS.Platform = "linux";
   private boundStat: { readonly dev: number; readonly ino: number } | null = null;
   private readonly activeSockets = new Set<NodeNet.Socket>();
@@ -149,13 +150,14 @@ export class GuardGrantBroker {
     if (platform !== "linux" && !this.hasCustomResolver) return Promise.resolve();
     if (this.server) return Promise.resolve();
     if (this.startPromise) return this.startPromise;
-    this.startPromise = this.doStart().finally(() => {
+    const gen = ++this.listenGeneration;
+    this.startPromise = this.doStart(gen).finally(() => {
       this.startPromise = null;
     });
     return this.startPromise;
   }
 
-  private async doStart(): Promise<void> {
+  private async doStart(gen: number): Promise<void> {
     ensurePrivateParentDir(this.socketPath);
     try {
       const existing = NodeFS.lstatSync(this.socketPath);
@@ -166,7 +168,7 @@ export class GuardGrantBroker {
       if (alive) {
         throw new Error(`Guard socket ${this.socketPath} is already owned by a live broker`);
       }
-      if (this.closed) return;
+      if (this.closed || gen !== this.listenGeneration) return;
       const recheck = NodeFS.lstatSync(this.socketPath);
       if (recheck.isSocket() && recheck.dev === existing.dev && recheck.ino === existing.ino) {
         NodeFS.unlinkSync(this.socketPath);
@@ -176,7 +178,7 @@ export class GuardGrantBroker {
     } catch (err) {
       if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") throw err;
     }
-    if (this.closed) return;
+    if (this.closed || gen !== this.listenGeneration) return;
 
     const protocolCtx: GuardProtocolContext = {
       isClosed: () => this.closed,
@@ -226,7 +228,7 @@ export class GuardGrantBroker {
       server.once("listening", onListening);
       server.listen(this.socketPath);
     });
-    if (this.closed) {
+    if (this.closed || gen !== this.listenGeneration) {
       await new Promise<void>((resolve) => server.close(() => resolve()));
       this.unlinkOwnedSocket();
       return;
@@ -249,10 +251,8 @@ export class GuardGrantBroker {
     }
   }
 
-  async close(): Promise<void> {
-    this.closed = true;
-    this.unsubscribeSecrets?.();
-    this.unsubscribeSecrets = null;
+  private async stopListening(reason: string): Promise<void> {
+    this.listenGeneration += 1;
     if (this.startPromise) {
       await this.startPromise.catch(() => {});
     }
@@ -260,11 +260,10 @@ export class GuardGrantBroker {
       this.finishPending(entry, "disconnected", {
         ok: false,
         denied: false,
-        error: "T3 Code server shutting down",
+        error: reason,
       });
     }
     this.pending.clear();
-    this.store.clearOnceGrants();
     for (const socket of this.activeSockets) socket.destroy();
     this.activeSockets.clear();
     const server = this.server;
@@ -273,6 +272,19 @@ export class GuardGrantBroker {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
     this.unlinkOwnedSocket();
+  }
+
+  /** Stops the socket listener without permanently closing the broker, so `start()` can re-enable it. */
+  async stop(): Promise<void> {
+    await this.stopListening("Host guards plugin disabled");
+  }
+
+  async close(): Promise<void> {
+    this.closed = true;
+    this.unsubscribeSecrets?.();
+    this.unsubscribeSecrets = null;
+    this.store.clearOnceGrants();
+    await this.stopListening("T3 Code server shutting down");
   }
 
   listPending(): ReadonlyArray<PendingGuardRequest> {

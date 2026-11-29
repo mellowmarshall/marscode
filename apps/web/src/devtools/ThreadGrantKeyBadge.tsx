@@ -7,6 +7,7 @@ import { m } from "~/i18n/messages";
 import { InlineButton } from "../components/ui/button";
 import { toastManager } from "../components/ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
+import { useIsPluginDisabled } from "../plugins/usePlugin";
 import { fetchDevtoolsJson } from "./devtoolsClient";
 import type { UnifiedActiveGrant } from "@t3tools/guard-protocol/protocol";
 import { removeActiveGrant, useDevtoolsSelector } from "./devtoolsStore";
@@ -44,10 +45,13 @@ export const ThreadGrantKeyBadge = memo(function ThreadGrantKeyBadge(props: {
   readonly threadId: string;
 }) {
   const gt = useGT();
+  const hostGuardsDisabled = useIsPluginDisabled("hostGuards", props.environmentId);
   const envGrants = useDevtoolsSelector(
     (s) => s.activeGrantsByEnv.get(props.environmentId) ?? EMPTY_GRANTS,
   );
-  const threadGrants = envGrants.filter((g) => g.threadId === props.threadId);
+  const threadGrants = hostGuardsDisabled
+    ? EMPTY_GRANTS
+    : envGrants.filter((g) => g.threadId === props.threadId);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [revokingId, setRevokingId] = useState<string | null>(null);
 

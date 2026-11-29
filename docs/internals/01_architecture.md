@@ -27,6 +27,18 @@ their owning server. An unavailable settings target must never fall back to anot
 **All environments** is an explicit bulk edit of currently connected servers, not a durable global
 default or sync promise.
 
+## Feature plugins
+
+MarsCode-specific features (`cerno`, `playbook`, `shipQueue`, `hostGuards`) are typed first-party
+plugins compiled into the workspace, configured under `ServerSettings.plugins` (persisted per
+environment in `settings.json`, defaulting to enabled). On the server,
+[PluginGate](../../apps/server/src/plugins/PluginGate.ts) maps every `/api/devtools/*` route to its
+owning plugin, returns `404 { code: "plugin_disabled" }` when disabled, filters multiplexed SSE
+topics, and drives live lifecycle hooks (stopping/restarting background pollers and the local guard
+broker without requiring a restart). On the web client, `apps/web/src/plugins/` owns plugin
+definitions, settings panels, and `useIsPluginEnabled` / `PluginSlot` UI gates, managed from
+`/settings/plugins`.
+
 ## Durable intent and side effects
 
 Orchestration state is decided as events, and persisted projections are the source of truth once

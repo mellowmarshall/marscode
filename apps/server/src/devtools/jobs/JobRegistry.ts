@@ -5,6 +5,7 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
+import { observePluginFlag } from "../../plugins/PluginGate.ts";
 import { cancelShipQueueJob } from "../ShipQueueEventStream.ts";
 import { BackgroundTaskBridge, type BackgroundTaskBridgeOptions } from "./BackgroundTaskBridge.ts";
 import { CernoVisibilityCoordinator, indexCernoCandidates } from "./cernoJobMatcher.ts";
@@ -63,6 +64,8 @@ export interface JobRegistryService {
     options?: { readonly includeCmdline?: boolean | undefined },
   ): ReadableStream<Uint8Array>;
   setDefaultStallMinutes(minutes: number): void;
+  setCernoEnabled(enabled: boolean): void;
+  setShipQueueEnabled(enabled: boolean): void;
   /** Feeds the host process table sampled by the Fleet sessions scan into live job loads. */
   /** Settles once the table's loads are applied; callers may ignore it. */
   applyProcessTable(rows: ReadonlyArray<ProcessTableRow>): Promise<void>;
@@ -78,6 +81,8 @@ export function makeJobRegistry(options: JobRegistryOptions = {}): JobRegistrySe
   const shipJobs = new Map<string, JobSummary>();
   let queueMeta: JobsQueueMeta = {};
   let lastShipRefreshAtMs = 0;
+  let cernoEnabled = true;
+  let shipQueueEnabled = true;
 
   const worktreeDetacher = options.shipWorktreeDetacher
     ? new ShipQueueWorktreeDetacher(options.shipWorktreeDetacher)
@@ -87,6 +92,7 @@ export function makeJobRegistry(options: JobRegistryOptions = {}): JobRegistrySe
     options.enableShipBridge === false
       ? null
       : new ShipQueueBridge((update) => {
+          if (!shipQueueEnabled) return;
           shipJobs.clear();
           for (const [id, summary] of update.jobs) shipJobs.set(id, summary);
           queueMeta = update.queueMeta;
@@ -193,7 +199,7 @@ export function makeJobRegistry(options: JobRegistryOptions = {}): JobRegistrySe
       backgroundBridge.start();
       await backgroundBridge.ensureHydrated();
     }
-    if (cernoBridge) {
+    if (cernoBridge && cernoEnabled) {
       await cernoBridge.ensureFresh();
       visibility?.sync();
     }
@@ -229,9 +235,9 @@ export function makeJobRegistry(options: JobRegistryOptions = {}): JobRegistrySe
     },
     getQueueMeta: () => queueMeta,
     onFirstSubscriber: () => {
-      shipBridge?.start();
+      if (shipQueueEnabled) shipBridge?.start();
       backgroundBridge?.start();
-      cernoBridge?.start();
+      if (cernoEnabled) cernoBridge?.start();
     },
     onLastSubscriberGone: () => {
       shipBridge?.stop();
@@ -252,6 +258,7 @@ export function makeJobRegistry(options: JobRegistryOptions = {}): JobRegistrySe
       const now = Date.now();
       if (
         shipBridge &&
+        shipQueueEnabled &&
         (filter?.refresh ||
           (broadcaster.subscriberCount === 0 &&
             (shipJobs.size === 0 || now - lastShipRefreshAtMs >= SHIP_UNSUBSCRIBED_REFRESH_TTL_MS)))
@@ -259,7 +266,7 @@ export function makeJobRegistry(options: JobRegistryOptions = {}): JobRegistrySe
         await shipBridge.refresh(true);
         lastShipRefreshAtMs = Date.now();
       }
-      if (cernoBridge && filter?.refresh) {
+      if (cernoBridge && cernoEnabled && filter?.refresh) {
         await cernoBridge.refresh();
       }
       visibility?.sync();
@@ -299,8 +306,13 @@ export function makeJobRegistry(options: JobRegistryOptions = {}): JobRegistrySe
 
     async getJobDetail(id) {
       await ensureLoaded();
-      if (id.startsWith("cerno:") && cernoBridge) {
-        return visibility?.visibleCernoIds.has(id) ? cernoBridge.getDetail(id) : null;
+      if (id.startsWith("cerno:")) {
+        return cernoBridge && cernoEnabled && visibility?.visibleCernoIds.has(id)
+          ? cernoBridge.getDetail(id)
+          : null;
+      }
+      if (id.startsWith("ship:") && !shipQueueEnabled) {
+        return null;
       }
       if (visibility?.suppressedBgIds.has(id)) return null;
       const bgDetail = backgroundBridge?.getDetail(id) ?? null;
@@ -333,13 +345,14 @@ export function makeJobRegistry(options: JobRegistryOptions = {}): JobRegistrySe
     async cancelJob(id, signal) {
       await ensureLoaded();
       if (id.startsWith("ship:")) {
+        if (!shipQueueEnabled) return { ok: false, error: "Ship Queue plugin is disabled" };
         const num = id.slice("ship:".length);
         if (!/^[0-9]{1,16}$/.test(num)) return { ok: false, error: "Invalid Ship Queue job id" };
         const res = await cancelShipQueueJob(num, signal);
         return { ok: res.ok, ...(res.error ? { error: res.error } : {}) };
       }
       if (id.startsWith("cerno:")) {
-        return cernoBridge && visibility?.visibleCernoIds.has(id)
+        return cernoBridge && cernoEnabled && visibility?.visibleCernoIds.has(id)
           ? cernoBridge.cancelJob(id)
           : { ok: false, error: `Unknown job id "${id}"` };
       }
@@ -358,10 +371,39 @@ export function makeJobRegistry(options: JobRegistryOptions = {}): JobRegistrySe
       delegateHealth.setStallThresholdMs(minutes * 60_000);
     },
 
+    setCernoEnabled(enabled: boolean) {
+      if (cernoEnabled === enabled) return;
+      cernoEnabled = enabled;
+      if (!cernoBridge) return;
+      if (!enabled) {
+        const removedIds = cernoBridge.clear();
+        visibility?.sync(undefined, removedIds);
+      } else if (broadcaster.subscriberCount > 0) {
+        cernoBridge.start();
+      }
+    },
+
+    setShipQueueEnabled(enabled: boolean) {
+      if (shipQueueEnabled === enabled) return;
+      shipQueueEnabled = enabled;
+      if (!shipBridge) return;
+      if (!enabled) {
+        shipBridge.stop();
+        const removedIds = [...shipJobs.keys()];
+        shipJobs.clear();
+        queueMeta = {};
+        lastShipRefreshAtMs = 0;
+        for (const id of removedIds) broadcaster.markRemoved(id);
+        broadcaster.markMetaDirty();
+      } else if (broadcaster.subscriberCount > 0) {
+        shipBridge.start();
+      }
+    },
+
     async applyProcessTable(rows) {
       if (!cernoBridge && !backgroundBridge) return;
       const seq = ++processTableSeq;
-      if (cernoBridge) await cernoBridge.ensureObservedTicksFresh();
+      if (cernoBridge && cernoEnabled) await cernoBridge.ensureObservedTicksFresh();
       if (seq !== processTableSeq) return;
       const dirtyIds = await syncJobProcessTable({
         rows,
@@ -398,6 +440,14 @@ export const layer = Layer.effect(
   JobRegistry,
   Effect.gen(function* () {
     const registry = makeJobRegistry(yield* buildJobRegistryLayerOptions);
+    yield* observePluginFlag(
+      (s) => s.plugins.cerno.enabled && s.plugins.cerno.trackLiveWatchers,
+      (enabled) => registry.setCernoEnabled(enabled),
+    );
+    yield* observePluginFlag(
+      (s) => s.plugins.shipQueue.enabled,
+      (enabled) => registry.setShipQueueEnabled(enabled),
+    );
     yield* Effect.addFinalizer(() => Effect.promise(() => registry.dispose()));
     return registry;
   }),

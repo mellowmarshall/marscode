@@ -28,6 +28,7 @@ import { DevtoolsErrorBoundary } from "./DevtoolsErrorBoundary";
 import { useCompletedShipLingerMinutes } from "./devtoolsPreferences";
 import { openFleetConsole } from "./devtoolsStore";
 import { useDeviceState } from "../state/device";
+import { useIsPluginDisabled } from "../plugins/usePlugin";
 import { refreshSharedDevdeck, useSharedDevdeck } from "./devtoolsStreams";
 import {
   cancelTrackedJob,
@@ -73,6 +74,7 @@ function ThreadDevtoolsPanelInner({
   const dedicatedWorktree = normalizeDirectoryPath(worktreePath ?? threadShell?.worktreePath);
   const normGitCwd = normalizeDirectoryPath(gitCwd);
 
+  const shipQueueEnabled = !useIsPluginDisabled("shipQueue", environmentId);
   const jobsState = useSharedJobs(environmentId);
   const devdeckState = useSharedDevdeck(environmentId, "passive");
   const deviceState = useDeviceState(environmentId).state;
@@ -94,9 +96,9 @@ function ThreadDevtoolsPanelInner({
     (job) =>
       isHostJob(job) && matchJobToThread(job, threadId, branch, dedicatedWorktree, normGitCwd),
   );
-  const allShipJobs: ReadonlyArray<ShipQueueJob> = jobsState.jobs.flatMap((j) =>
-    j.source === "ship-queue" && j.shipJob ? [j.shipJob] : [],
-  );
+  const allShipJobs: ReadonlyArray<ShipQueueJob> = shipQueueEnabled
+    ? jobsState.jobs.flatMap((j) => (j.source === "ship-queue" && j.shipJob ? [j.shipJob] : []))
+    : [];
   const matchedShipJobs = matchThreadJobs(
     allShipJobs,
     threadId,
