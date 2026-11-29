@@ -14,9 +14,21 @@ import { vitePlusCommand } from "./check-changed-command.ts";
 const GiB = 1024 ** 3;
 
 // A typecheck or test step can take several cores and gigabytes of memory, so
-// allow one step per two cores and per 6 GiB of available memory.
+// allow one step per two cores and per 4 GiB of available memory.
 export const defaultConcurrency = (cores: number, availableBytes: number) =>
-  Math.max(1, Math.min(Math.floor(cores / 2), Math.floor(availableBytes / (6 * GiB))));
+  Math.max(1, Math.min(Math.floor(cores / 2), Math.floor(availableBytes / (4 * GiB))));
+
+// Reserve one slot for concurrent tests when the budget allows it so typecheck
+// overlaps with the test suite instead of acting as a full-width barrier.
+export const typecheckWorkerBudget = (
+  concurrency: number,
+  affectedCount: number,
+  hasConcurrentTests: boolean,
+) =>
+  Math.min(
+    Math.max(1, concurrency - (hasConcurrentTests && concurrency > 1 ? 1 : 0)),
+    affectedCount,
+  );
 
 export type Outcome = "pass" | "FAIL" | "TIMEOUT";
 

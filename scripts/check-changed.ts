@@ -46,6 +46,7 @@ import {
   defaultConcurrency,
   makeVpRunner,
   runSteps,
+  typecheckWorkerBudget,
   type Step,
 } from "./check-changed-runner.ts";
 import {
@@ -168,19 +169,35 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   const graphql = selectGraphqlPackages(files);
 
   const vp = yield* makeVpRunner(root, platform);
-  const typecheckWorkers = Math.min(concurrency, affected.length);
+  const hasTests = vitestTests.length > 0 || nodeTests.length > 0 || compilerApps.length > 0;
+  const typecheckWorkers = typecheckWorkerBudget(concurrency, affected.length, hasTests);
   const command = (name: string, args: ReadonlyArray<string>) => ({ name, run: vp(args) });
   const compilerFiles = compilerApps.reduce((count, app) => count + app.names.length, 0);
 
   const steps: Array<Step<FileSystem.FileSystem | Path.Path>> = [
-    ...(runPatchCheck
-      ? [{ name: "unused patches", run: checkUnusedPatches(root, packages, vp) }]
-      : []),
     ...(present.length > 0
       ? [command("format", ["fmt", "--check", "--no-error-on-unmatched-pattern", ...present])]
       : []),
     ...(code.length > 0
       ? [command("lint", ["lint", "--no-error-on-unmatched-pattern", ...code])]
+      : []),
+    // Start the test suite ahead of knip and typecheck so it overlaps with them on concurrent hosts.
+    // From the repo root, the root vite.config.ts hands each file to its package's config.
+    ...(vitestTests.length > 0
+      ? [
+          {
+            ...command(`test (${vitestTests.length} files)`, [
+              "test",
+              "run",
+              "--passWithNoTests",
+              ...vitestTests,
+            ]),
+            serial: true,
+          },
+        ]
+      : []),
+    ...(runPatchCheck
+      ? [{ name: "unused patches", run: checkUnusedPatches(root, packages, vp) }]
       : []),
     ...(runKnip
       ? knipPasses.map((args, index) => command(`knip ${index + 1}/${knipPasses.length}`, args))
@@ -196,20 +213,6 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
             name: `typecheck (${affected.length} packages)`,
             run: typecheckEach(vp, affected, typecheckWorkers),
             weight: typecheckWorkers,
-          },
-        ]
-      : []),
-    // From the repo root, the root vite.config.ts hands each file to its package's config.
-    ...(vitestTests.length > 0
-      ? [
-          {
-            ...command(`test (${vitestTests.length} files)`, [
-              "test",
-              "run",
-              "--passWithNoTests",
-              ...vitestTests,
-            ]),
-            serial: true,
           },
         ]
       : []),
@@ -293,7 +296,7 @@ export const checkChangedCommand = Command.make(
     ),
     concurrency: Flag.Int("concurrency").pipe(
       Flag.withDescription(
-        "Budget of parallel steps and typecheck workers; also CHECK_CHANGED_CONCURRENCY. Defaults to one per two cores and per 6 GiB of available memory.",
+        "Budget of parallel steps and typecheck workers; also CHECK_CHANGED_CONCURRENCY. Defaults to one per two cores and per 4 GiB of available memory.",
       ),
       Flag.optional,
     ),
