@@ -251,3 +251,26 @@ describe("redactLogLine cookie review regressions", () => {
     expect(redactLogLine(line)).toBe(line);
   });
 });
+
+describe("redactLogLine cookie playbook review regressions", () => {
+  it("redacts a quoted cookie value inside double-encoded JSON", () => {
+    const inner = JSON.stringify({ cookie: `sid="${SID}"; pref=${PREF}`, x: "keep" });
+    const redacted = redactLogLine(JSON.stringify({ msg: inner }));
+    expectNoSecrets(redacted, [SID, PREF]);
+    expect(redacted).toContain(String.raw`\"x\":\"keep\"`);
+    const triple = JSON.stringify({ msg: JSON.stringify({ msg: inner }) });
+    expectNoSecrets(redactLogLine(triple), [SID, PREF]);
+  });
+
+  it("redacts curl cookie data quoted in the middle of the shell word", () => {
+    const redacted = redactLogLine(`curl -b first="one; sid=${SID}" https://example.test`);
+    expectNoSecrets(redacted, [SID]);
+    expect(redacted).toContain("https://example.test");
+    expect(redactLogLine(`curl --cookie a='x y; sid=${SID}' https://example.test`)).toBe(
+      "curl --cookie a=[REDACTED]; sid=[REDACTED] https://example.test",
+    );
+    const header = redactLogLine(`curl -H Cookie:a="one; sid=${SID}" https://example.test`);
+    expectNoSecrets(header, [SID]);
+    expect(header).toContain("https://example.test");
+  });
+});

@@ -6,7 +6,7 @@ const REDACTED = "[REDACTED]";
 // (`-H 'Cookie: …'`) or closes a key (`"cookie": …`, `\"cookie\": …`). The name starts at a word
 // boundary or right after curl's `-H`, so `--cookie` (see redactCurlCookieFlags) and `mycookie` stay.
 const COOKIE_HEADER_NAME_RE =
-  /(\\["']|["']|)(?<=^|[^\w-]|(?:^|\s)-[A-Za-z]*H)((?:[A-Za-z][A-Za-z0-9]*[-_])*(?:set)?cookie(?:2|s)?)(\\["']|["']|)\s*[:=]\s*/gi;
+  /((?<!\\)\\*["']|)(?<=^|[^\w-]|(?:^|\s)-[A-Za-z]*H)((?:[A-Za-z][A-Za-z0-9]*[-_])*(?:set)?cookie(?:2|s)?)(\\*["']|)\s*[:=]\s*/gi;
 const SET_COOKIE_NAME_RE = /set[-_]?cookie2?$/i;
 // An unquoted header that is one shell word: `-H Cookie:a=1`, `--header=Cookie:a=1`.
 const HEADER_FLAG_PREFIX_RE = /(?:^|\s)(?:-[A-Za-z]*H\s*|--header(?:=|\s+))$/;
@@ -73,17 +73,45 @@ function searchFrom(line: string, from: number, re: RegExp): number {
 
 const isQuote = (ch: string | undefined): ch is '"' | "'" => ch === '"' || ch === "'";
 
-/** The quote that opens at `i`: `"`, `'`, an escaped `\"` / `\'`, or "" for none. */
+/** The quote that opens at `i`: `"`, `'`, an escaped `\"` / `\\\"` / …, or "" for none. */
 function quoteAt(line: string, i: number): string {
-  if (isQuote(line[i])) return line[i]!;
-  return line[i] === "\\" && isQuote(line[i + 1]) ? line.slice(i, i + 2) : "";
+  let end = i;
+  while (line[end] === "\\") end += 1;
+  return isQuote(line[end]) ? line.slice(i, end + 1) : "";
 }
 
-/** Index of the `quote` that closes a value starting at `from`, or the line length. */
+/**
+ * Index of the `quote` that closes a value starting at `from`, or the line length. An escaped
+ * quote (JSON inside a JSON string) closes only with the same number of backslashes: more is a
+ * quote inside the value, and fewer ends an outer string, so the value too.
+ */
 function closingQuoteEnd(line: string, quote: string, from: number): number {
-  const close =
-    quote.length === 1 ? closingQuoteIndex(line, quote, from) : line.indexOf(quote, from);
-  return close === -1 ? line.length : close;
+  const level = quote.length - 1;
+  if (level === 0) {
+    const close = closingQuoteIndex(line, quote, from);
+    return close === -1 ? line.length : close;
+  }
+  for (let i = from; i < line.length; i += 1) {
+    if (line[i] !== quote[level]) continue;
+    let backslashes = 0;
+    while (i - backslashes - 1 >= from && line[i - backslashes - 1] === "\\") backslashes += 1;
+    if (backslashes <= level) return i - backslashes;
+  }
+  return line.length;
+}
+
+/** Where the shell word that starts at `start` ends: at whitespace outside quotes. */
+function shellWordEnd(line: string, start: number): number {
+  let i = start;
+  while (i < line.length && !/\s/.test(line[i]!)) {
+    if (line[i] === "\\") i += 2;
+    else if (isQuote(line[i])) {
+      const close = closingQuoteIndex(line, line[i]!, i + 1);
+      if (close === -1) return line.length;
+      i = close + 1;
+    } else i += 1;
+  }
+  return Math.min(i, line.length);
 }
 
 /**
@@ -150,7 +178,7 @@ function unquotedValueEnd(
   if (openQuote && closeQuote) {
     return isSetCookie ? line.length : searchFrom(line, start, JSON_SCALAR_END_RE);
   }
-  if (HEADER_FLAG_PREFIX_RE.test(line.slice(0, match.index))) return searchFrom(line, start, /\s/);
+  if (HEADER_FLAG_PREFIX_RE.test(line.slice(0, match.index))) return shellWordEnd(line, start);
   return line.length;
 }
 
@@ -189,13 +217,16 @@ function redactCurlCookieFlags(line: string): string {
     if (match.index < last) continue;
     if (!match[2]!.startsWith("--") && !CURL_COMMAND_RE.test(line.slice(0, match.index))) continue;
     const start = match.index + match[0].length;
-    const ch = line[start];
-    const valueStart = isQuote(ch) ? start + 1 : start;
-    const close = isQuote(ch) ? closingQuoteIndex(line, ch, valueStart) : -1;
-    const end = isQuote(ch) ? (close === -1 ? line.length : close) : searchFrom(line, start, /\s/);
-    const value = line.slice(valueStart, end);
-    if (!value.includes("=")) continue;
-    out += `${line.slice(last, valueStart)}${redactCookieString(value, false)}`;
+    // One shell word, quotes anywhere in it: `'a=1; b=2'` or `first="one; sid=two"`.
+    const end = shellWordEnd(line, start);
+    const word = line.slice(start, end);
+    if (!word.includes("=")) continue;
+    const q = word[0]!;
+    const wrapped = isQuote(q) && word.length > 1 && word.endsWith(q);
+    const redacted = wrapped
+      ? `${q}${redactCookieString(word.slice(1, -1), false)}${q}`
+      : redactCookieString(word, false);
+    out += `${line.slice(last, start)}${redacted}`;
     last = end;
   }
   return out + line.slice(last);
