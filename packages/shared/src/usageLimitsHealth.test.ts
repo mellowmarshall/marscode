@@ -298,6 +298,52 @@ describe("usageLimitsHealth", () => {
     expect(groups[0]!.syncSource?.environmentLabel).toBe("Primary");
   });
 
+  it("builds no recovery notice from a machine that is not connected", () => {
+    const codex = ProviderDriverKind.make("codex");
+    const signedOut = {
+      providers: [
+        makeProvider({
+          instanceId: ProviderInstanceId.make("codex"),
+          driver: codex,
+          displayName: "Codex",
+          status: "error",
+          auth: { status: "unauthenticated" },
+          message: "Codex CLI is not authenticated. Run `codex login` and try again.",
+        }),
+      ],
+    };
+    const presentations = new Map([
+      [
+        EnvironmentId.make("env-live"),
+        {
+          entry: { target: { label: "host-live" } },
+          connection: { phase: "connected" },
+          serverConfig: signedOut,
+        },
+      ],
+      [
+        EnvironmentId.make("env-dropped"),
+        {
+          entry: { target: { label: "host-dropped" } },
+          connection: { phase: "error" },
+          serverConfig: signedOut,
+        },
+      ],
+      [
+        EnvironmentId.make("env-retrying"),
+        {
+          entry: { target: { label: "host-retrying" } },
+          connection: { phase: "reconnecting" },
+          serverConfig: signedOut,
+        },
+      ],
+    ]);
+
+    const groups = collectLimitRecoveries(presentations);
+    expect(groups).toHaveLength(1);
+    expect(groups[0]!.targets.map((t) => t.environmentLabel)).toEqual(["host-live"]);
+  });
+
   it("derives an ephemeral webview partition matching the desktop webview gate prefix", () => {
     const partition = providerAuthWebviewPartition("flow/123:abc");
     expect(partition.startsWith(PREVIEW_EPHEMERAL_PARTITION_PREFIX)).toBe(true);

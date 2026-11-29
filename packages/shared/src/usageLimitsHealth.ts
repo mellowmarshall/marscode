@@ -347,6 +347,9 @@ export function collectLimitRecoveries(
 
   for (const [environmentId, presentation] of presentations) {
     const environmentLabel = presentation.entry.target.label;
+    // A machine that is not connected shows what it last reported: it may have signed in since,
+    // and neither a retry nor a sign-in can reach it.
+    if (presentation.connection && presentation.connection.phase !== "connected") continue;
     for (const provider of presentation.serverConfig?.providers ?? []) {
       if (!provider.enabled || !provider.installed) continue;
       if (provider.auth.status === "authenticated" && provider.status === "ready") {

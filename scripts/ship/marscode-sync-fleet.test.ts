@@ -592,7 +592,9 @@ c.commit(); c.close()`,
     );
 
     // 1. Run against REAL system `ps` (not stubbed): idle non-running app with `(Nightly)` must NOT self-match.
-    const realPsEnv = { ...process.env, PATH: `${stubBin}:${process.env.PATH ?? ""}` };
+    const home = NodePath.join(dir, "home");
+    NodeFS.mkdirSync(home, { recursive: true });
+    const realPsEnv = { ...process.env, HOME: home, PATH: `${stubBin}:${process.env.PATH ?? ""}` };
     const script = buildMacDeployScript({ headSha: sha, version, repo, dataRoot, appPath, t3Home });
     const idleRealPs = NodeChildProcess.spawnSync("sh", ["-s"], {
       input: script,
@@ -604,6 +606,9 @@ c.commit(); c.close()`,
     expect(NodeFS.readFileSync(NodePath.join(appPath, "version.txt"), "utf8")).toBe("new-real-ps");
     expect(NodeFS.existsSync(quitLog)).toBe(false);
     expect(NodeFS.existsSync(openLog)).toBe(false);
+    // No app launcher in this T3 home yet: the deploy makes no `t3` command.
+    const t3Command = NodePath.join(home, ".local/bin/t3");
+    expect(NodeFS.existsSync(t3Command)).toBe(false);
 
     // 2. Real slow quit: app stays running past all 30 poll cycles (fast sleep stub) -> defers with
     // `.reopen-app` marker intact; then once the app finishes closing, the next run swaps AND reopens it.
@@ -624,12 +629,21 @@ c.commit(); c.close()`,
     });
     expect(slowQuitRes.status).toBe(0);
     expect(slowQuitRes.stdout.trim()).toBe("DEFERRED app_still_running");
+    expect(NodeFS.existsSync(t3Command)).toBe(false);
     expect(NodeFS.readFileSync(quitLog, "utf8")).toContain("T3 Code (Nightly)");
     expect(NodeFS.existsSync(NodePath.join(dataRoot, ".reopen-app"))).toBe(true);
     expect(NodeFS.readFileSync(NodePath.join(appPath, "version.txt"), "utf8")).toBe("new-real-ps");
 
     // App finishes closing after the timeout; next sync swaps and reopens because of .reopen-app.
     NodeFS.rmSync(runningFlag);
+    // The app has written its launcher, and the `t3` command is a stale link to an old runtime.
+    const appLauncher = NodePath.join(t3Home, "bin/t3");
+    writeExecutable(
+      appLauncher,
+      "#!/bin/sh\n# Written by T3 Code: runs the app's t3.\necho app-t3\n",
+    );
+    NodeFS.mkdirSync(NodePath.dirname(t3Command), { recursive: true });
+    NodeFS.symlinkSync(NodePath.join(home, "old-runtime/t3"), t3Command);
     const secondRunRes = NodeChildProcess.spawnSync("sh", ["-s"], {
       input: script,
       encoding: "utf8",
@@ -642,6 +656,10 @@ c.commit(); c.close()`,
     );
     expect(NodeFS.readFileSync(openLog, "utf8")).toContain(appPath);
     expect(NodeFS.existsSync(NodePath.join(dataRoot, ".reopen-app"))).toBe(false);
+    expect(NodeFS.readlinkSync(t3Command)).toBe(appLauncher);
+    expect(NodeChildProcess.spawnSync(t3Command, [], { encoding: "utf8" }).stdout.trim()).toBe(
+      "app-t3",
+    );
 
     // 3. Real bare origin + cloned repo: `git fetch origin main` succeeds, then `git checkout` of a
     // nonexistent SHA fails inside the child `sh -eu` so the script aborts instead of building HEAD.

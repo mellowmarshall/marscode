@@ -370,6 +370,16 @@ export function buildMacDeployScript(input: {
     "trap cleanup EXIT HUP INT TERM",
     'rm -rf "$APP_OLD" "$STAGED_DIR"',
     'APP_OLD=""',
+    // The app writes its own launcher at `$T3_HOME/bin/t3`; the `t3` command on PATH must be a
+    // link to it. A link to anything else is stale. A regular file is another install's: it stays.
+    'APP_LAUNCHER="$T3_HOME/bin/t3"',
+    'T3_COMMAND="$HOME/.local/bin/t3"',
+    'if grep -q "^# Written by T3 Code" "$APP_LAUNCHER" 2>/dev/null; then',
+    '  if [ -L "$T3_COMMAND" ] || [ ! -e "$T3_COMMAND" ]; then',
+    '    mkdir -p "$HOME/.local/bin"',
+    '    ln -sfn "$APP_LAUNCHER" "$T3_COMMAND"',
+    "  fi",
+    "fi",
     'if [ "$WAS_RUNNING" -eq 1 ]; then',
     '  open -a "$APP_PATH"',
     '  rm -f "$REOPEN_MARKER"',
