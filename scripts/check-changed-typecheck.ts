@@ -33,13 +33,14 @@ export const typecheckEach = Effect.fn("checkChanged.typecheckEach")(function* <
 ) {
   const started = yield* Clock.currentTimeMillis;
   const finished: Array<PackageTypecheck> = [];
-  const running = new Set<string>();
+  // Each running package's start time, so an interruption can name how long each has run.
+  const running = new Map<string, number>();
   const results = yield* Effect.forEach(
     packages,
     (name) =>
       Effect.gen(function* () {
-        running.add(name);
         const packageStarted = yield* Clock.currentTimeMillis;
+        running.set(name, packageStarted);
         const result = yield* vp(["run", "--cache", "--filter", name, "typecheck"]);
         const seconds = ((yield* Clock.currentTimeMillis) - packageStarted) / 1000;
         running.delete(name);
@@ -51,10 +52,18 @@ export const typecheckEach = Effect.fn("checkChanged.typecheckEach")(function* <
     // The step timeout drops the step's output, so name the stalled packages and the finished
     // packages' times before the processes are killed.
     Effect.onInterrupt(() =>
-      Console.log(
-        `typecheck interrupted; still running: ${[...running].join(", ") || "none"}\n` +
-          formatBreakdown(finished),
-      ),
+      Effect.gen(function* () {
+        const now = yield* Clock.currentTimeMillis;
+        const stalled = [...running].map(([name, since]) => ({
+          name,
+          ok: false,
+          seconds: (now - since) / 1000,
+        }));
+        yield* Console.log(
+          `typecheck interrupted; still running: ${stalled.map((pkg) => pkg.name).join(", ") || "none"} (marked FAIL)\n` +
+            formatBreakdown([...finished, ...stalled]),
+        );
+      }),
     ),
   );
   const seconds = ((yield* Clock.currentTimeMillis) - started) / 1000;

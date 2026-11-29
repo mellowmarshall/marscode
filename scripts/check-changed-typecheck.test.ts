@@ -84,15 +84,16 @@ describe("check:changed typecheck", () => {
   );
 
   it.effect(
-    "names the stalled package and the finished times when the step timeout interrupts it",
+    "names each stalled package with its elapsed time when the step timeout interrupts it",
     () =>
       Effect.gen(function* () {
         const logged: Array<string> = [];
         const vp = (args: ReadonlyArray<string>) =>
-          args.includes("stalls")
-            ? Effect.never
-            : Effect.sleep("12 seconds").pipe(Effect.as({ ok: true, output: "" }));
-        const fiber = yield* typecheckEach(vp, ["done", "stalls"], 2).pipe(
+          args.includes("done")
+            ? Effect.sleep("12 seconds").pipe(Effect.as({ ok: true, output: "" }))
+            : Effect.never;
+        // "late" starts when "done" frees its worker, 12 s after "stalls".
+        const fiber = yield* typecheckEach(vp, ["stalls", "done", "late"], 2).pipe(
           Effect.timeoutOption("40 seconds"),
           Effect.provideService(Console.Console, {
             ...globalThis.console,
@@ -103,8 +104,10 @@ describe("check:changed typecheck", () => {
         yield* TestClock.adjust("40 seconds");
         yield* Fiber.join(fiber);
         assert.deepStrictEqual(logged, [
-          "typecheck interrupted; still running: stalls\n" +
+          "typecheck interrupted; still running: stalls, late (marked FAIL)\n" +
             "typecheck per-package wall time (over 30s; slowest first):\n" +
+            "    40.0s  stalls  FAIL\n" +
+            "    28.0s  late  FAIL\n" +
             "    12.0s  done",
         ]);
       }),

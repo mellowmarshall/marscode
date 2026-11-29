@@ -353,7 +353,22 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     }
     return hash.digest("hex");
   });
-  const key = yield* inputKey;
+  let key = yield* inputKey;
+  const cachePath = inRoot("node_modules/.cache/check-changed.json");
+  // A missing or unreadable cache is a miss, never a failure.
+  const cached = yield* fs
+    .readFileString(cachePath)
+    .pipe(Effect.flatMap(decodeCacheEntry), Effect.option);
+  if (Option.isSome(cached) && cached.value.key === key) {
+    // Accept the cached pass only if the tree still matches it; otherwise run on the new tree.
+    const rechecked = yield* inputKey;
+    if (rechecked === key) {
+      yield* Console.log("Nothing changed since the last passing run.\n");
+      for (const line of cached.value.summary) yield* Console.log(line);
+      return true;
+    }
+    key = rechecked;
+  }
   // List the files after the key: a file added between the two is checked but not in the key,
   // so the recheck after the run sees it, rather than a key covering a file no check saw.
   const files = [...new Set([...(yield* changedFiles), ...(yield* untrackedFiles)])].sort();
@@ -363,16 +378,6 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     return true;
   }
   yield* Console.log(`check:changed: ${files.length} files since ${base.slice(0, 12)} (${ref})`);
-  const cachePath = inRoot("node_modules/.cache/check-changed.json");
-  // A missing or unreadable cache is a miss, never a failure.
-  const cached = yield* fs
-    .readFileString(cachePath)
-    .pipe(Effect.flatMap(decodeCacheEntry), Effect.option);
-  if (Option.isSome(cached) && cached.value.key === key) {
-    yield* Console.log("Nothing changed since the last passing run.\n");
-    for (const line of cached.value.summary) yield* Console.log(line);
-    return true;
-  }
 
   const present = yield* Effect.filter(files, (file) => fs.exists(inRoot(file)));
   const code = present.filter((file) => CODE.test(file));
