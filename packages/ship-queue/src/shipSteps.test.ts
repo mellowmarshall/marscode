@@ -5,11 +5,13 @@ import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import {
   CHALLENGE_WAIT_MS,
+  challengeHoldInstruction,
   overrideRequestPath,
   requestChallengeOverride,
+  withoutHoldInstruction,
 } from "./challengeGate.ts";
 import { defaultDeps, runShipQueueCli, WATCHER_WAIT_MS } from "./cli.ts";
-import { jobReviewPath, mark, readJob, readLog } from "./jobStore.ts";
+import { jobLogPath, jobReviewPath, mark, readJob, readLog } from "./jobStore.ts";
 import { nodeProcessRunner } from "./nodeProcess.ts";
 import { ciOutputPath } from "./ciSteps.ts";
 import type { RemoteCommandRunner } from "./sshExec.ts";
@@ -150,6 +152,14 @@ describe("challenge gate", () => {
     expect(watchText).toContain("what would a high level SWE do here?");
     expect(watchText).toContain(`ship-queue cancel ${id}`);
     expect(watchText).toContain(`ship-queue resume ${id} --reason "<brief rationale>"`);
+    const holdInstruction = challengeHoldInstruction(id);
+    const report = NodeFS.readFileSync(jobReviewPath(fx.root, id), "utf8");
+    expect(report).toContain("PLAYBOOK REVIEW: CHALLENGED");
+    expect(report).toContain(holdInstruction);
+    expect(report.split(holdInstruction)).toHaveLength(2);
+    expect(withoutHoldInstruction(report)).not.toContain("placed on hold");
+    expect(NodeFS.readFileSync(jobLogPath(fx.root, id), "utf8")).toContain(holdInstruction);
+    expect(watchText.split("This job has been placed on hold")).toHaveLength(3);
 
     const out: string[] = [];
     const err: string[] = [];

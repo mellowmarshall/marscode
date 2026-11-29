@@ -2,7 +2,7 @@
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
-import { postOverrideComment } from "./challengeGate.ts";
+import { postOverrideComment, withoutHoldInstruction } from "./challengeGate.ts";
 import { git } from "./gitQueries.ts";
 import {
   appendLog,
@@ -41,7 +41,7 @@ export async function postReviewComment(
   const reviewFile = jobReviewPath(deps.root, job.id);
   let reviewText = "";
   try {
-    reviewText = NodeFS.readFileSync(reviewFile, "utf8").trim();
+    reviewText = withoutHoldInstruction(NodeFS.readFileSync(reviewFile, "utf8")).trim();
   } catch {
     return;
   }
