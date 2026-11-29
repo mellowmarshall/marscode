@@ -77,6 +77,8 @@ function setupMergeFixture(root: string): {
   runGit(repoDir, ["push", "-u", "origin", "main"]);
   runGit(repoDir, ["remote", "set-head", "origin", "main"]);
   runGit(repoDir, ["remote", "set-url", "origin", "https://github.com/example-org/demo-app.git"]);
+  // The default `gh repo set-default` records, so gh writes without -R target this repo.
+  runGit(repoDir, ["config", "remote.origin.gh-resolved", "base"]);
 
   const fakeGh = makeFakeGh(root);
   const cfgPath = NodePath.join(root, "host-guards.json");
@@ -121,10 +123,10 @@ describe("mergeGuard and ghApiGuard", () => {
         .verdict,
     ).toBe("deny");
     expect(decideGh(["pr", "merge"], repoDir, config).verdict).toBe("deny");
-    // Out-of-scope PR merge allowed
+    // A PR merge outside the owner's orgs is refused by the org guard, naming the repo.
     expect(
-      decideGh(["pr", "merge", "-R", "other-org/other-repo", "5"], repoDir, config).verdict,
-    ).toBe("allow");
+      decideGh(["pr", "merge", "-R", "other-org/other-repo", "5"], repoDir, config).reason,
+    ).toContain("its target repository other-org/other-repo is outside the owner's orgs");
 
     // gh repo sync (with and without -b / --branch / -s flags)
     expect(decideGh(["repo", "sync", "example-org/demo-app"], repoDir, config).verdict).toBe(
@@ -335,8 +337,6 @@ describe("mergeGuard and ghApiGuard", () => {
     for (const args of [
       ["repo", "view", "example-org/demo-app"],
       ["repo", "clone", "example-org/demo-app"],
-      ["repo", "delete", "other-org/other-repo", "--yes"],
-      ["api", "-X", "POST", "repos/other-org/other-repo/forks"],
       ["api", "-X", "POST", "repos/example-org/demo-app/issues", "-f", "title=t"],
       ["api", "-X", "POST", "repos/example-org/demo-app/issues/3/comments", "-f", "body=b"],
       ["api", "-X", "POST", "repos/example-org/demo-app/pulls/3/reviews", "-f", "event=COMMENT"],
@@ -345,6 +345,13 @@ describe("mergeGuard and ghApiGuard", () => {
       ["api", "-X", "POST", "repos/example-org/demo-app/check-runs", "-f", "name=ci"],
     ]) {
       expect(decideGh(args, outside, config).verdict, args.join(" ")).toBe("allow");
+    }
+    // Writes to another org's repo are refused by the org guard.
+    for (const args of [
+      ["repo", "delete", "other-org/other-repo", "--yes"],
+      ["api", "-X", "POST", "repos/other-org/other-repo/forks"],
+    ]) {
+      expect(decideGh(args, outside, config).verdict, args.join(" ")).toBe("deny");
     }
 
     // GraphQL mutations refused (raw, unicode-escaped JSON --input, unreadable -F @- / @/dev/stdin), read query allowed
@@ -411,7 +418,7 @@ describe("mergeGuard and ghApiGuard", () => {
         repoDir,
         config,
       ).verdict,
-    ).toBe("allow");
+    ).toBe("deny");
 
     // gh pr edit retargeting to base branch refused; retargeting to feature branch or editing body allowed
     expect(decideGh(["pr", "edit", "12", "-B", "main"], repoDir, config).verdict).toBe("deny");
@@ -442,7 +449,7 @@ describe("mergeGuard and ghApiGuard", () => {
         repoDir,
         config,
       ).verdict,
-    ).toBe("allow");
+    ).toBe("deny");
 
     // REST PATCH repos/{owner}/{repo}/pulls/{n} modifying base to a base branch refused
     expect(
@@ -701,7 +708,7 @@ describe("mergeGuard and ghApiGuard", () => {
     ).toBe("deny");
     expect(
       decideGh(["pr", "new", "-R", "other-org/other-repo", "-t", "Feat"], repoDir, config).verdict,
-    ).toBe("allow");
+    ).toBe("deny");
 
     // B2: REST POST repos/<in-scope>/pulls denied when !queued, allowed out-of-scope
     expect(
@@ -735,7 +742,7 @@ describe("mergeGuard and ghApiGuard", () => {
         repoDir,
         config,
       ).verdict,
-    ).toBe("allow");
+    ).toBe("deny");
 
     // B3: GraphQL createPullRequest denied (inline and unicode-escaped JSON input)
     expect(
@@ -879,15 +886,82 @@ describe("mergeGuard and ghApiGuard", () => {
         { env: ghRepoEnv },
       ).verdict,
     ).toBe("deny");
-    // Explicit -R takes precedence over GH_REPO
+    // Explicit -R takes precedence over GH_REPO, and a repo outside the orgs is refused.
     expect(
       decideGh(
         ["pr", "create", "-R", "other-org/other-repo", "-t", "Other", "-b", "Body"],
         root,
         config,
         { env: ghRepoEnv },
-      ).verdict,
-    ).toBe("allow");
+      ).reason,
+    ).toContain("its target repository other-org/other-repo is outside the owner's orgs");
+  });
+});
+
+describe("org guard: gh writes stay in the owner's orgs", () => {
+  const roots: string[] = [];
+  const children: NodeChildProcess.ChildProcess[] = [];
+  afterEach(() => {
+    for (const child of children.splice(0)) child.kill("SIGKILL");
+    for (const dir of roots.splice(0)) NodeFS.rmSync(dir, { recursive: true, force: true });
+  });
+
+  /** The repo real gh targets, offline: a dead proxy stops the request; GH_DEBUG prints it first. */
+  const realGhTarget = (cwd: string, args: ReadonlyArray<string>) =>
+    new Promise<string>((resolve, reject) => {
+      const child = NodeChildProcess.spawn("/usr/bin/gh", args, {
+        cwd,
+        env: {
+          PATH: "/usr/bin:/bin",
+          HOME: cwd,
+          GH_CONFIG_DIR: NodePath.join(cwd, ".gh-config"),
+          GH_TOKEN: "placeholder-token",
+          GH_PROMPT_DISABLED: "1",
+          GH_DEBUG: "api",
+          HTTPS_PROXY: "http://127.0.0.1:9",
+          GIT_CONFIG_GLOBAL: "/dev/null",
+        },
+      });
+      children.push(child);
+      let out = "";
+      child.stderr.on("data", (chunk: Buffer) => {
+        out += chunk.toString("utf8");
+        if (/"owner":"[^"]+"/.test(out) && /"repo":"[^"]+"/.test(out)) resolve(out);
+      });
+      child.on("close", () => reject(new Error(`gh printed no target:\n${out}`)));
+    });
+
+  it("refuses an implicit write in a fork checkout, where real gh picks the upstream", async () => {
+    const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "hg-org-"));
+    roots.push(root);
+    const { config } = setupMergeFixture(root);
+    const fork = NodePath.join(root, "fork");
+    NodeFS.mkdirSync(fork);
+    runGit(fork, ["init", "-q", "-b", "main"]);
+    runGit(fork, ["remote", "add", "origin", "https://github.com/example-org/demo-app.git"]);
+    runGit(fork, ["remote", "add", "upstream", "https://github.com/upstream-org/project.git"]);
+
+    expect(await realGhTarget(fork, ["issue", "list"])).toContain('"owner":"upstream-org"');
+    const refused = decideGh(["issue", "create", "-t", "Bug", "-b", "x"], fork, config, {
+      env: {},
+    });
+    expect(refused.reason).toContain("no -R names its repository and no gh default is set");
+    expect(refused.reason).toContain("Pass -R <org>/<repo>");
+
+    const named = ["issue", "create", "-R", "example-org/demo-app", "-t", "Bug"];
+    expect(decideGh(named, fork, config, { env: {} }).verdict).toBe("allow");
+    expect(
+      decideGh(["issue", "comment", "3", "-R", "upstream-org/project", "-b", "x"], fork, config, {
+        env: {},
+      }).reason,
+    ).toContain("its target repository upstream-org/project is outside the owner's orgs");
+    expect(decideGh(["issue", "view", "3"], fork, config, { env: {} }).verdict).toBe("allow");
+
+    // With the default `gh repo set-default` records on origin, gh and the guard both use origin.
+    runGit(fork, ["config", "remote.origin.gh-resolved", "base"]);
+    expect(await realGhTarget(fork, ["issue", "list"])).toContain('"owner":"example-org"');
+    const implicit = ["issue", "create", "-t", "Bug", "-b", "x"];
+    expect(decideGh(implicit, fork, config, { env: {} }).verdict).toBe("allow");
   });
 });
 

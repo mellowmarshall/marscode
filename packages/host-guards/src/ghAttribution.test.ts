@@ -54,6 +54,8 @@ function makeFixture(root: string): {
   runGit(repoDir, ["push", "-u", "origin", "main"]);
   runGit(repoDir, ["remote", "set-head", "origin", "main"]);
   runGit(repoDir, ["remote", "set-url", "origin", "https://github.com/example-org/demo-app.git"]);
+  // The default `gh repo set-default` records, so gh writes without -R target this repo.
+  runGit(repoDir, ["config", "remote.origin.gh-resolved", "base"]);
 
   const recordPath = NodePath.join(root, "gh-record.json");
   const fakeGh = NodePath.join(root, "fake-gh");

@@ -2,7 +2,8 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodePath from "node:path";
 
-import { decideGhApiCall } from "./ghApiGuard.ts";
+import { parseApiParts } from "./ghApiArgs.ts";
+import { decideGhApiCall, normalizeApiPath } from "./ghApiGuard.ts";
 import { decideGhRepoAdmin } from "./ghRepoAdmin.ts";
 import {
   expandGhAlias,
@@ -15,7 +16,15 @@ import { safeRealpath, type HostGuardsConfig } from "./hostConfig.ts";
 import { defaultProcFs, type ProcFsReader } from "./procFs.ts";
 import { isQueueWorkerInAncestry } from "./t3ServerTrust.ts";
 import { ALLOW_VERDICT, type GuardVerdict } from "./pushGuard.ts";
-import { FALLBACK_BASES, formatMergeRefusal, inspectRepo, isSlugInScope } from "./repoScope.ts";
+import {
+  FALLBACK_BASES,
+  formatMergeRefusal,
+  inspectRepo,
+  isSlugInScope,
+  parseGithubSlug,
+  parseRepoSlugArg,
+  runHardenedGit,
+} from "./repoScope.ts";
 
 const MERGE_LONG_VALUES = new Set([
   "--subject",
@@ -237,6 +246,20 @@ export function decideGh(
 
   const tokens = extractGhCommandTokens(args);
   const words = tokens.map((t) => t.word);
+  // The merge and admin rules speak first; a call they allow must still target the owner's orgs.
+  const rules = decideGhRules(args, tokens, words, cwd, config, procFs, env);
+  return rules.verdict === "allow" ? decideGhOrgScope(args, words, cwd, config, env) : rules;
+}
+
+function decideGhRules(
+  args: ReadonlyArray<string>,
+  tokens: ReadonlyArray<{ readonly index: number; readonly word: string }>,
+  words: ReadonlyArray<string>,
+  cwd: string,
+  config: HostGuardsConfig,
+  procFs: ProcFsReader,
+  env: NodeJS.ProcessEnv,
+): GuardVerdict {
   const queued = isQueueWorkerInAncestry(config.queueRoot, undefined, procFs);
 
   if (words[0] === "pr" && (words[1] === "create" || words[1] === "new")) {
@@ -315,6 +338,113 @@ export function decideGh(
   }
 
   return ALLOW_VERDICT;
+}
+
+/** Subcommands that change nothing on GitHub; every other subcommand of these groups writes. */
+const ORG_READ_SUBS: Readonly<Record<string, ReadonlySet<string>>> = {
+  issue: new Set(["list", "ls", "view", "status"]),
+  pr: new Set(["list", "ls", "view", "status", "diff", "checks", "checkout", "co"]),
+  release: new Set(["list", "ls", "view", "download", "verify", "verify-asset"]),
+  label: new Set(["list", "ls"]),
+  repo: new Set(["view", "list", "ls", "clone", "set-default", "sync", "gitignore", "license"]),
+};
+
+const ITEM_URL_RE = /^https?:\/\/github\.com\/[^/\s]+\/[^/\s]+\/(?:pull|issues)\/\d+/i;
+
+function orgRefusal(what: string, why: string, config: HostGuardsConfig): GuardVerdict {
+  const orgs = config.orgs.join(", ") || "(none configured)";
+  return {
+    verdict: "deny",
+    reason: `host org guard: refusing ${what}: ${why}.\nPass -R <org>/<repo> with a repository in ${orgs}; only an owner override lets this through.`,
+  };
+}
+
+/** The repo gh uses with no -R: GH_REPO, else the one `gh repo set-default` default; else null. */
+function implicitGhTarget(
+  cwd: string,
+  config: HostGuardsConfig,
+  env: NodeJS.ProcessEnv,
+): string | null {
+  if (env.GH_REPO?.trim()) return parseRepoSlugArg(env.GH_REPO);
+  const regexp = "^remote\\..*\\.(url|gh-resolved)$";
+  const out = runHardenedGit(cwd, ["config", "--get-regexp", regexp], config, env) ?? "";
+  const urls = new Map<string, string>();
+  const resolved: Array<[string, string]> = [];
+  for (const line of out.split(/\r?\n/)) {
+    const m = /^remote\.(.+)\.(url|gh-resolved) (.+)$/.exec(line.trim());
+    if (!m?.[1] || !m[3]) continue;
+    if (m[2] === "url") urls.set(m[1], m[3]);
+    else resolved.push([m[1], m[3]]);
+  }
+  if (resolved.length !== 1) return null;
+  const [remote, value] = resolved[0]!;
+  if (value !== "base") return parseRepoSlugArg(value);
+  const slug = parseGithubSlug(urls.get(remote) ?? "");
+  return slug ? `${slug.owner}/${slug.name}` : null;
+}
+
+/** The repos a write names (`-R`, item URLs, REST `repos/<o>/<r>`), or null for a bad `-R`. */
+function namedGhTargets(args: ReadonlyArray<string>, cmd: string, cwd: string): string[] | null {
+  const named: string[] = [];
+  for (let i = 0; i < args.length; i += 1) {
+    const a = args[i]!;
+    let raw: string | null = null;
+    if (a === "-R" || a === "--repo") raw = args[++i] ?? "";
+    else if (a.startsWith("--repo=")) raw = a.slice(7);
+    else if (/^-R./.test(a)) raw = a.slice(2).replace(/^=/, "");
+    else if (ITEM_URL_RE.test(a)) raw = a;
+    if (raw === null) continue;
+    const slug = parseRepoSlugArg(raw);
+    if (!slug) return null;
+    named.push(slug);
+  }
+  if (cmd === "api") {
+    const path = normalizeApiPath(parseApiParts(args, cwd).endpoint);
+    const repo = /^repos\/([^/]+)\/([^/]+)/i.exec(path);
+    if (repo && !/^[{:]/.test(repo[1]!) && !/^[{:]/.test(repo[2]!)) {
+      named.push(`${repo[1]!}/${repo[2]!}`.toLowerCase());
+    }
+  }
+  return named;
+}
+
+/**
+ * A gh write (write subcommand, non-GET REST call, GraphQL mutation) must name repos in the
+ * orgs. With none named, only GH_REPO or an in-org `gh repo set-default` default lets it through;
+ * otherwise gh would pick one itself, such as a fork's parent.
+ */
+function decideGhOrgScope(
+  args: ReadonlyArray<string>,
+  words: ReadonlyArray<string>,
+  cwd: string,
+  config: HostGuardsConfig,
+  env: NodeJS.ProcessEnv,
+): GuardVerdict {
+  const cmd = words[0] ?? "";
+  if (cmd === "api") {
+    const parts = parseApiParts(args, cwd);
+    const graphql = normalizeApiPath(parts.endpoint) === "graphql";
+    const mutation = /\bmutation\b/.test(`${parts.fields.query ?? ""} ${parts.raw}`);
+    if (graphql ? !mutation && !parts.hasInputFlag : parts.method === "GET") return ALLOW_VERDICT;
+  } else if (!ORG_READ_SUBS[cmd] || !words[1] || ORG_READ_SUBS[cmd]!.has(words[1])) {
+    return ALLOW_VERDICT;
+  }
+  const what = `\`gh ${words.slice(0, cmd === "api" ? 1 : 2).join(" ")}\``;
+  const inOrgs = (slug: string) => config.orgs.includes(slug.split("/", 1)[0]!.toLowerCase());
+  const named = namedGhTargets(args, cmd, cwd);
+  if (named === null) return orgRefusal(what, "a named repository is not <org>/<repo>", config);
+  const targets = named.length > 0 ? named : [implicitGhTarget(cwd, config, env)];
+  if (targets[0] === null) {
+    return orgRefusal(what, "no -R names its repository and no gh default is set", config);
+  }
+  const outside = (targets as string[]).filter((s) => !inOrgs(s));
+  return outside.length === 0
+    ? ALLOW_VERDICT
+    : orgRefusal(
+        what,
+        `its target repository ${outside.join(", ")} is outside the owner's orgs`,
+        config,
+      );
 }
 
 export function isManualMergeDrill(
