@@ -373,7 +373,8 @@ it("lists the ignored inputs that main's pathspecs list, without entering node_m
   assert.include(listed, "apps/mobile/.generated/routes.ts");
 });
 
-function launcherFixture() {
+// `boundSeconds` replaces both tier bounds in the fixture's copy, to drive a run over its bound.
+function launcherFixture(options: { readonly boundSeconds?: number } = {}) {
   const root = NodeFS.realpathSync(
     NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3 checks & (fixture) ")),
   );
@@ -385,9 +386,17 @@ function launcherFixture() {
   for (const file of [
     "scripts/check-changed.ts",
     "scripts/check-changed-command.ts",
+    "scripts/check-changed-tiers.ts",
+    "scripts/check-changed-typecheck.ts",
     ".github/scripts/ci-changes.cjs",
   ]) {
-    write(file, NodeFS.readFileSync(NodePath.join(import.meta.dirname, "..", file), "utf8"));
+    const content = NodeFS.readFileSync(NodePath.join(import.meta.dirname, "..", file), "utf8");
+    write(
+      file,
+      options.boundSeconds === undefined
+        ? content
+        : content.replace(/boundSeconds: \d+,/g, `boundSeconds: ${options.boundSeconds},`),
+    );
   }
   write(".gitignore", "node_modules/\nrecords/\n");
   write("pnpm-workspace.yaml", "packages:\n  - packages/*\n");
@@ -401,6 +410,7 @@ function launcherFixture() {
       },
     }),
   );
+  // Its typecheck task is in vite.config.ts, as for the apps, not in package.json.
   write("packages/example/package.json", JSON.stringify({ name: "example" }));
   const source = "packages/example/space & (draft) %PATH% ! 研究.ts";
   write(source, "export const value = 1;\n");
@@ -417,6 +427,8 @@ function launcherFixture() {
     fs.writeFileSync(path.join(process.env.RECORDS, process.pid + '.json'), JSON.stringify({ args, cwd: process.cwd() }));
     console.log('fixture stdout: ' + args[0]);
     console.error('fixture stderr: ' + args[0]);
+    // A check that writes into a file check:changed reads.
+    if (args[0] === process.env.WRITE_STEP) fs.writeFileSync('packages/example/written.d.ts', 'export {};');
     process.exit(args[0] === process.env.FAIL_STEP ? 23 : 0);
   `,
   );
@@ -460,11 +472,18 @@ function launcherFixture() {
     root,
     source,
     write,
-    run(failStep = "") {
+    run(failStep = "", writeStep = "", extraEnv: Record<string, string> = {}) {
       return NodeChildProcess.spawnSync(process.execPath, ["scripts/check-changed.ts", "HEAD"], {
         cwd: root,
         encoding: "utf8",
-        env: { ...env, TEMP: NodeOS.tmpdir(), RECORDS: records, FAIL_STEP: failStep },
+        env: {
+          ...env,
+          TEMP: NodeOS.tmpdir(),
+          RECORDS: records,
+          FAIL_STEP: failStep,
+          WRITE_STEP: writeStep,
+          ...extraEnv,
+        },
       });
     },
     calls: (): Array<{ args: Array<string>; cwd: string }> =>
@@ -488,10 +507,68 @@ it("checks changed source paths through the Windows launcher", () => {
     cwd: project.root,
   });
   expect(calls.some(({ args }) => args[0] === "fmt" && args.includes(project.source))).toBe(true);
-  expect(calls.some(({ args }) => args[0] === "run" && args.includes("typecheck"))).toBe(true);
+  expect(calls.find(({ args }) => args.includes("typecheck"))?.args).toEqual([
+    "run",
+    "--cache",
+    "--filter",
+    "example",
+    "typecheck",
+  ]);
   expect(calls.some(({ args }) => args[0] === "install")).toBe(false);
   expect(result.stdout).toContain("fixture stdout: lint");
   expect(result.stdout).toContain("fixture stderr: lint");
+  // PLAYBOOK §15: the output the playbook review reads names the tier and its bound.
+  expect(result.stdout).toContain(
+    "check:changed tier: Tier 2 (Tier 1 checks plus knip, a wider typecheck, the unused-patch install, or the tests beside the changed files), bound 180s wall time",
+  );
+  expect(result.stdout).toMatch(/\n {2}Tier 2 within bound: \d+\.\ds of 180s\n/);
+  // A rerun on the same tree is a cached pass: it checks nothing and is bounded as Tier 1.
+  const cached = project.run();
+  expect(cached.status, cached.stdout + cached.stderr).toBe(0);
+  expect(cached.stdout).toContain("Nothing changed since the last passing run.");
+  expect(cached.stdout).toMatch(
+    /This run:\ncheck:changed tier: Tier 1 .*bound 60s wall time\n {2}Tier 1 within bound: \d+\.\ds of 60s\n/,
+  );
+});
+
+it("names Tier 1 for a change that only format checks", () => {
+  using project = launcherFixture();
+  project.write("docs/note.md", "# Note\n");
+  const result = project.run();
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+  expect(result.stdout).toContain(
+    "check:changed tier: Tier 1 (format, lint, generated code, typecheck of up to 8 affected packages), bound 60s wall time",
+  );
+  expect(result.stdout).toMatch(/\n {2}Tier 1 within bound: \d+\.\ds of 60s\n/);
+});
+
+it("fails, uncached, when a passing run goes over its tier bound", () => {
+  using project = launcherFixture({ boundSeconds: 0.001 });
+  project.write(project.source, "export const value = 2;\n");
+  // Keep the steps' own timeout off the tiny bound so they finish and pass.
+  const result = project.run("", "", { CHECK_CHANGED_TIMEOUT: "60" });
+  expect(result.status, result.stdout + result.stderr).toBe(1);
+  expect(result.stdout).toContain("pass  lint");
+  expect(result.stdout).toMatch(
+    /\n {2}FAIL {2}Tier 2 bound exceeded: the run took \d+\.\ds, not under its 0\.001s bound\. /,
+  );
+  expect(
+    NodeFS.existsSync(NodePath.join(project.root, "node_modules/.cache/check-changed.json")),
+  ).toBe(false);
+});
+
+it("fails, uncached, when a check writes into a checked input during the run", () => {
+  using project = launcherFixture();
+  project.write(project.source, "export const value = 2;\n");
+  const result = project.run("", "lint");
+  expect(result.status, result.stdout + result.stderr).toBe(1);
+  expect(result.stdout).toContain("pass  lint");
+  expect(result.stdout).toContain(
+    "  FAIL  checked inputs changed during the run: packages/example/written.d.ts. ",
+  );
+  expect(
+    NodeFS.existsSync(NodePath.join(project.root, "node_modules/.cache/check-changed.json")),
+  ).toBe(false);
 });
 
 it("lints an Astro component and runs knip when only it changed", () => {

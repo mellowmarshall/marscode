@@ -40,6 +40,17 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import { decide, readWorkspace } from "../.github/scripts/ci-changes.cjs";
 import { vitePlusCommand } from "./check-changed-command.ts";
+import {
+  boundVerdict,
+  changedInputs,
+  defaultStepTimeoutSeconds,
+  driftLine,
+  runVerdict,
+  selectTier,
+  tierLine,
+  tiers,
+} from "./check-changed-tiers.ts";
+import { typecheckEach } from "./check-changed-typecheck.ts";
 
 const GiB = 1024 ** 3;
 
@@ -269,6 +280,8 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   readonly concurrency: Option.Option<number>;
   readonly timeout: Option.Option<number>;
 }) {
+  // The tier bound covers the whole run, from here to the final input check.
+  const started = yield* Clock.currentTimeMillis;
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
@@ -286,10 +299,7 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
         platform === "darwin" ? NodeOS.totalmem() : process.availableMemory(),
       ),
   );
-  const timeoutSeconds = Option.getOrElse(
-    yield* override("timeout", input.timeout, "CHECK_CHANGED_TIMEOUT"),
-    () => 900,
-  );
+  const timeout = yield* override("timeout", input.timeout, "CHECK_CHANGED_TIMEOUT");
 
   const lines = (...args: Array<string>) => gitLines(root, args);
 
@@ -297,13 +307,6 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   // --no-renames lists a rename as its old and new path, as CI does.
   const changedFiles = lines("diff", "--name-only", "--no-renames", base, "--");
   const untrackedFiles = lines("ls-files", "--others", "--exclude-standard");
-  const files = [...new Set([...(yield* changedFiles), ...(yield* untrackedFiles)])].sort();
-
-  if (files.length === 0) {
-    yield* Console.log(`check:changed: no changes since ${base.slice(0, 12)} (${ref}).`);
-    return true;
-  }
-  yield* Console.log(`check:changed: ${files.length} files since ${base.slice(0, 12)} (${ref})`);
 
   // Ignored generated sources, declarations, env files, and install state affect check results.
   // Include them in the key, but skip large ignored folders that no check reads.
@@ -353,17 +356,45 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     }
     return hash.digest("hex");
   });
-  const key = yield* inputKey;
+  let key = yield* inputKey;
+  // A run that checks nothing (a cached pass, or no changes) is Tier 1 and still meets its bound.
+  const checkedNothing = Effect.gen(function* () {
+    const elapsedSeconds = ((yield* Clock.currentTimeMillis) - started) / 1000;
+    const bound = boundVerdict(tiers.static, elapsedSeconds);
+    yield* Console.log(`${tierLine(tiers.static)}\n${bound.line}`);
+    return bound.ok;
+  });
   const cachePath = inRoot("node_modules/.cache/check-changed.json");
   // A missing or unreadable cache is a miss, never a failure.
   const cached = yield* fs
     .readFileString(cachePath)
     .pipe(Effect.flatMap(decodeCacheEntry), Effect.option);
   if (Option.isSome(cached) && cached.value.key === key) {
-    yield* Console.log("Nothing changed since the last passing run.\n");
-    for (const line of cached.value.summary) yield* Console.log(line);
-    return true;
+    // Accept the cached pass only if the tree still matches it; otherwise run on the new tree.
+    const rechecked = yield* inputKey;
+    if (rechecked === key) {
+      yield* Console.log("Nothing changed since the last passing run.\n");
+      for (const line of cached.value.summary) yield* Console.log(line);
+      yield* Console.log("\nThis run:");
+      return yield* checkedNothing;
+    }
+    key = rechecked;
   }
+  // List the files after the key: a file added between the two is checked but not in the key,
+  // so the recheck after the run sees it, rather than a key covering a file no check saw.
+  const files = [...new Set([...(yield* changedFiles), ...(yield* untrackedFiles)])].sort();
+
+  if (files.length === 0) {
+    // Every passing exit compares the key: a file moving between the two queries lists nothing.
+    const before = new Map(inputDigests);
+    if ((yield* inputKey) !== key) {
+      yield* Console.log(driftLine(changedInputs(before, inputDigests)));
+      return false;
+    }
+    yield* Console.log(`check:changed: no changes since ${base.slice(0, 12)} (${ref}).`);
+    return yield* checkedNothing;
+  }
+  yield* Console.log(`check:changed: ${files.length} files since ${base.slice(0, 12)} (${ref})`);
 
   const present = yield* Effect.filter(files, (file) => fs.exists(inRoot(file)));
   const code = present.filter((file) => CODE.test(file));
@@ -522,7 +553,6 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     "packages/issue-tracker-linear",
     "packages/source-control-github",
   ].filter((dir) => files.some((file) => file.startsWith(`${dir}/`)));
-  const filters = (names: ReadonlyArray<string>) => names.flatMap((name) => ["--filter", name]);
   const typecheckWorkers = Math.min(concurrency, affected.length);
   const command = (name: string, args: ReadonlyArray<string>) => ({ name, run: vp(args) });
   const compilerFiles = compilerApps.reduce((count, app) => count + app.names.length, 0);
@@ -544,17 +574,10 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     ...(affected.length > 0
       ? [
           {
-            // `effect-tsgo tsrs --noEmit` writes nothing another package reads, so dependency order
-            // only made dependents wait: --parallel cut a contracts change from 13 s to 9 s.
-            ...command(`typecheck (${affected.length} packages)`, [
-              "run",
-              "--cache",
-              "--parallel",
-              "--concurrency-limit",
-              String(typecheckWorkers),
-              ...filters(affected),
-              "typecheck",
-            ]),
+            // `effect-tsgo tsrs --noEmit` writes nothing another package reads, so packages run
+            // side by side without dependency order.
+            name: `typecheck (${affected.length} packages)`,
+            run: typecheckEach(vp, affected, typecheckWorkers),
             weight: typecheckWorkers,
           },
         ]
@@ -599,9 +622,17 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
       : []),
   ];
 
+  const tier = selectTier({
+    knip: runKnip,
+    tests: vitestTests.length > 0 || nodeTests.length > 0 || compilerApps.length > 0,
+    patchCheck: runPatchCheck,
+    typecheckPackages: affected.length,
+  });
+  const timeoutSeconds = Option.getOrElse(timeout, () => defaultStepTimeoutSeconds(tier));
+  yield* Console.log(tierLine(tier));
   const results = yield* runSteps(steps, { concurrency, timeoutSeconds });
 
-  const summary = ["check:changed summary"];
+  const summary = ["check:changed summary", `  ${tierLine(tier)}`];
   for (const result of results) {
     summary.push(`  ${result.outcome}  ${result.name}  ${result.time}`);
   }
@@ -621,19 +652,17 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   if (ciOnly.length > 0) summary.push(`  CI also runs: ${ciOnly.join(", ")}`);
   if (!runPatchCheck) summary.push("  unused patch check skipped: no dependency files changed");
   if (!runKnip) summary.push("  knip skipped: no code or manifest changed");
-  yield* Console.log(`\n${summary.join("\n")}`);
 
-  if (results.some((result) => result.outcome !== "pass")) return false;
+  const passed = results.every((result) => result.outcome === "pass");
+  // A check that writes into its own inputs makes the key describe a tree no check saw.
   const before = new Map(inputDigests);
-  if ((yield* inputKey) !== key) {
-    const changed = [...new Set([...before.keys(), ...inputDigests.keys()])]
-      .filter((file) => before.get(file) !== inputDigests.get(file))
-      .toSorted();
-    yield* Console.log(
-      `  pass not cached: files changed during the run: ${changed.slice(0, 10).join(", ") || "the diff against base"}`,
-    );
-    return true;
-  }
+  const changed =
+    passed && (yield* inputKey) !== key ? changedInputs(before, inputDigests) : undefined;
+  const elapsedSeconds = ((yield* Clock.currentTimeMillis) - started) / 1000;
+  const verdict = runVerdict({ tier, passed, elapsedSeconds, changed });
+  summary.push(...verdict.lines);
+  yield* Console.log(`\n${summary.join("\n")}`);
+  if (!verdict.ok) return false;
   // Write then rename, so a concurrent run never reads half a file.
   const temp = `${cachePath}.${process.pid}`;
   yield* Effect.gen(function* () {
@@ -659,7 +688,7 @@ export const checkChangedCommand = Command.make(
     ),
     timeout: Flag.Int("timeout").pipe(
       Flag.withDescription(
-        "Seconds before a step is killed; also CHECK_CHANGED_TIMEOUT. Defaults to 900.",
+        "Seconds before a step is killed; also CHECK_CHANGED_TIMEOUT. Defaults to twice the tier's bound.",
       ),
       Flag.optional,
     ),
