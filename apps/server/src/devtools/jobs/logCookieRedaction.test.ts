@@ -4,6 +4,7 @@ import { redactCookieBlocks } from "./logCookieBlocks.ts";
 import { redactLogLine } from "./logFileGuard.ts";
 import { buildRecentTail } from "./jobMetricFilter.ts";
 import { resolveCommandTerminalOutcome } from "./commandJobParser.ts";
+import { DISCARD_REST_OF_LINE, splitLogLines } from "./extractors.ts";
 
 // Neutral synthetic cookie values, built at run time so no literal looks like a live session.
 const fill = (char: string, length: number) => char.repeat(length);
@@ -900,5 +901,32 @@ describe("redactLogLine eighteenth playbook review regressions", () => {
     const out = redactCookieBlocks(raw).map(redactLogLine).join("\n");
     expectNoSecrets(out, [SID]);
     expect(out).toContain('"example.test"');
+  });
+});
+
+describe("redactLogLine nineteenth playbook review regressions", () => {
+  it("drops the rest of an oversized line instead of starting a new line inside it", () => {
+    const first = splitLogLines("", `Cookie: ${"y".repeat(9000)}`);
+    expect(first.remainder).toBe(DISCARD_REST_OF_LINE);
+    const next = splitLogLines(first.remainder, `; sid=${SID}\nnext line\n`);
+    expect(next.lines).toEqual(["next line"]);
+    expect(splitLogLines(DISCARD_REST_OF_LINE, `more ${SID}`).lines).toEqual([]);
+  });
+
+  it("redacts curl -b data after a backslash-newline continuation", () => {
+    const lines = ["curl -sS -b \\", `  'sid=${SID}' https://example.test`];
+    const out = redactCookieBlocks(lines).map(redactLogLine).join("\n");
+    expectNoSecrets(out, [SID]);
+    expect(out).toContain("https://example.test");
+  });
+
+  it("does not carry curl context across separate commands on separate lines", () => {
+    const lines = ["curl https://example.test", "git checkout -b feature=x"];
+    expect(redactCookieBlocks(lines)).toEqual(lines);
+  });
+
+  it("redacts a Python header tuple spread over lines", () => {
+    const lines = ["[", "  (", "    'Cookie',", `    'sid=${SID}'`, "  )", "]"];
+    expectNoSecrets(redactCookieBlocks(lines).map(redactLogLine).join("\n"), [SID]);
   });
 });

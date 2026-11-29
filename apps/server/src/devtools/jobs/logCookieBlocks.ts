@@ -6,6 +6,7 @@ import {
   stringEnd,
 } from "./logCookieRecords.ts";
 import { redactCurlArgvCookies } from "./logCookieRedaction.ts";
+import { redactCurlCookieArgs } from "./logCurlCookieArgs.ts";
 import { redactUrlCredentials } from "./logUrlCredentials.ts";
 import { redactCookieString, redactStructuredValue } from "./logCookieValue.ts";
 
@@ -51,8 +52,8 @@ function headPrefixes(text: string): { readonly records: string; readonly arrays
 }
 
 // A header name followed by its value in an array spread over lines: a Fetch pair
-// (`[\n  "Cookie",\n  "sid=…"\n]`) or a flat Node rawHeaders list (`…, 'Cookie', 'sid=…'`).
-const COOKIE_PAIR_RE = /[[,]\s*(["'])((?:set-)?cookie2?)\1\s*,\s*(?=["'])/gi;
+// (`[\n  "Cookie",\n  "sid=…"\n]`), a Python tuple, or a flat Node rawHeaders list.
+const COOKIE_PAIR_RE = /[[,(]\s*(["'])((?:set-)?cookie2?)\1\s*,\s*(?=["'])/gi;
 
 /**
  * Redacts cookies in records, header pairs, cookie arrays and curl argv lists that a pretty
@@ -96,7 +97,8 @@ export function redactCookieBlocks(lines: ReadonlyArray<string>): string[] {
   }
   text = out + text.slice(last);
   if (!text.startsWith(prefixes.arrays)) return [...lines];
-  text = redactCurlArgvCookies(text.slice(prefixes.arrays.length));
+  // Shell words across lines: a `\`-newline continuation joins `-b` to its data on the next line.
+  text = redactCurlCookieArgs(redactCurlArgvCookies(text.slice(prefixes.arrays.length)));
   const redacted = text.split("\n");
   return redacted.length === lines.length ? redacted : [...lines];
 }

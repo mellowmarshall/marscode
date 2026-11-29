@@ -73,6 +73,17 @@ function shellTokens(line: string): ShellToken[] {
   };
   for (let i = 0; i < line.length; i += 1) {
     const ch = line[i]!;
+    // A bare line break ends a command; a `\`-newline continuation is only a word break.
+    if (ch === "\n") {
+      flush(i);
+      tokens.push({ operator: true });
+      continue;
+    }
+    if (ch === "\\" && line[i + 1] === "\n") {
+      flush(i);
+      i += 1;
+      continue;
+    }
     if (/\s/.test(ch)) {
       flush(i);
       continue;

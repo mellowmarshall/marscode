@@ -4,6 +4,7 @@ import * as NodeStringDecoder from "node:string_decoder";
 
 import {
   createLineExtractor,
+  DISCARD_REST_OF_LINE,
   splitLogLines,
   stripAnsi,
   type ExtractedLineRecord,
@@ -312,7 +313,9 @@ export class AdaptiveLogTailer {
       }
 
       if (drainToEof) {
-        const trailing = this.pendingLine + this.decoder.end();
+        const decoded = this.decoder.end();
+        const discarding = this.pendingLine === DISCARD_REST_OF_LINE;
+        const trailing = discarding ? "" : this.pendingLine + decoded;
         this.pendingLine = "";
         if (trailing.trim()) processLine(trailing);
       }

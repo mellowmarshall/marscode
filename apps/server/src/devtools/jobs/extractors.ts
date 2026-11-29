@@ -47,11 +47,23 @@ export function stripAnsi(line: string): string {
  * Splits incoming text into lines using both `\n` and `\r` as terminators so `tqdm`-style
  * carriage-return progress bars never accumulate into multi-megabyte single lines.
  */
+/**
+ * The remainder after an oversized unfinished line was emitted: the rest of that line, up to its
+ * terminator, is dropped, so a later read cannot start a "line" in the middle of it (where a
+ * secret would show without the text that names it).
+ */
+export const DISCARD_REST_OF_LINE = "\u0000discard-rest-of-line";
+
 export function splitLogLines(
   pending: string,
   chunk: string,
 ): { readonly lines: ReadonlyArray<string>; readonly remainder: string } {
-  const combined = pending + chunk;
+  let combined = pending + chunk;
+  if (pending === DISCARD_REST_OF_LINE) {
+    const end = chunk.search(/[\r\n]/);
+    if (end === -1) return { lines: [], remainder: DISCARD_REST_OF_LINE };
+    combined = chunk.slice(end);
+  }
   const lines: string[] = [];
   let start = 0;
   for (let i = 0; i < combined.length; i += 1) {
@@ -70,7 +82,7 @@ export function splitLogLines(
   let remainder = start < combined.length ? combined.slice(start) : "";
   if (remainder.length > MAX_LINE_CHARS) {
     lines.push(remainder.slice(0, MAX_LINE_CHARS));
-    remainder = "";
+    remainder = DISCARD_REST_OF_LINE;
   }
   return { lines, remainder };
 }
