@@ -575,6 +575,10 @@ c.commit(); c.close()`,
     const stagedBundle = NodePath.join(dataRoot, "staged-app", sha, "app.bundle");
     NodeFS.mkdirSync(NodePath.join(stagedBundle, "Contents/MacOS"), { recursive: true });
     NodeFS.writeFileSync(NodePath.join(stagedBundle, "version.txt"), "new-real-ps");
+    writeExecutable(
+      NodePath.join(stagedBundle, "Contents/MacOS/T3 Code (Nightly)"),
+      '#!/bin/sh\necho "node=$ELECTRON_RUN_AS_NODE args=$*"\n',
+    );
     // Stale lock with dead PID must recover automatically.
     NodeFS.mkdirSync(NodePath.join(dataRoot, ".sync.lock"), { recursive: true });
     NodeFS.writeFileSync(NodePath.join(dataRoot, ".sync.lock/pid"), "999999999\n");
@@ -592,7 +596,9 @@ c.commit(); c.close()`,
     );
 
     // 1. Run against REAL system `ps` (not stubbed): idle non-running app with `(Nightly)` must NOT self-match.
-    const realPsEnv = { ...process.env, PATH: `${stubBin}:${process.env.PATH ?? ""}` };
+    const home = NodePath.join(dir, "home");
+    NodeFS.mkdirSync(home, { recursive: true });
+    const realPsEnv = { ...process.env, HOME: home, PATH: `${stubBin}:${process.env.PATH ?? ""}` };
     const script = buildMacDeployScript({ headSha: sha, version, repo, dataRoot, appPath, t3Home });
     const idleRealPs = NodeChildProcess.spawnSync("sh", ["-s"], {
       input: script,
@@ -604,6 +610,14 @@ c.commit(); c.close()`,
     expect(NodeFS.readFileSync(NodePath.join(appPath, "version.txt"), "utf8")).toBe("new-real-ps");
     expect(NodeFS.existsSync(quitLog)).toBe(false);
     expect(NodeFS.existsSync(openLog)).toBe(false);
+    // The deploy writes a `t3` command that runs the installed app's own server.
+    const launched = NodeChildProcess.spawnSync(NodePath.join(home, ".local/bin/t3"), ["pair"], {
+      encoding: "utf8",
+    });
+    expect(launched.status).toBe(0);
+    expect(launched.stdout.trim()).toBe(
+      `node=1 args=${appPath}/Contents/Resources/app.asar/apps/server/dist/bin.mjs pair`,
+    );
 
     // 2. Real slow quit: app stays running past all 30 poll cycles (fast sleep stub) -> defers with
     // `.reopen-app` marker intact; then once the app finishes closing, the next run swaps AND reopens it.

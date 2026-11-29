@@ -175,6 +175,8 @@ export type LimitPresentations = ReadonlyMap<
   EnvironmentId,
   {
     readonly entry: { readonly target: { readonly label: string } };
+    /** The machine's connection, when the caller knows it; its last-seen state is stale once it drops. */
+    readonly connection?: { readonly phase: string } | undefined;
     readonly serverConfig: {
       readonly providers: readonly ServerProvider[];
       readonly usageLimitSources?: UsageLimitSourceSnapshots | undefined;

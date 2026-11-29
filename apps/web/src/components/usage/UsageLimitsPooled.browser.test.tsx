@@ -290,4 +290,45 @@ describe("UsageLimitsPooled", () => {
     await expect.element(screen.getByRole("button", { name: "host-b" })).toBeVisible();
     await expect.element(screen.getByRole("button", { name: "host-c-wsl" })).toBeVisible();
   });
+
+  it("shows no sign-in notice for a machine that is not connected", async () => {
+    const signedOut = {
+      providers: [
+        makeProvider({
+          instanceId: ProviderInstanceId.make("codex"),
+          driver: ProviderDriverKind.make("codex"),
+          displayName: "Codex",
+          status: "error",
+          auth: { status: "unauthenticated" },
+          message: "Codex CLI is not authenticated. Run `codex login` and try again.",
+        }),
+      ],
+    };
+    const presentations = new Map([
+      [
+        EnvironmentId.make("env-1"),
+        {
+          entry: { target: { label: "host-live" } },
+          connection: { phase: "connected" },
+          serverConfig: signedOut,
+        },
+      ],
+      [
+        EnvironmentId.make("env-2"),
+        {
+          entry: { target: { label: "host-dropped" } },
+          connection: { phase: "error" },
+          serverConfig: signedOut,
+        },
+      ],
+    ]);
+
+    await using screen = await render(
+      <UsageLimitsPooled presentations={presentations} now={Date.parse(checkedAt)} />,
+    );
+
+    await expect.element(screen.getByText("Codex needs sign-in on host-live")).toBeVisible();
+    await expect.element(screen.getByRole("button", { name: "host-live" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "host-dropped" }).elements()).toHaveLength(0);
+  });
 });
