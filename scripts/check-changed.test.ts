@@ -30,10 +30,10 @@ const GiB = 1024 ** 3;
 describe("check:changed", () => {
   it("bounds the default concurrency by the scarcer of cores and available memory", () => {
     assert.strictEqual(defaultConcurrency(32, 128 * GiB), 16);
-    assert.strictEqual(defaultConcurrency(32, 20 * GiB), 5);
-    assert.strictEqual(defaultConcurrency(10, 10 * GiB), 2);
+    assert.strictEqual(defaultConcurrency(32, 20 * GiB), 6);
+    assert.strictEqual(defaultConcurrency(10, 7 * GiB), 2);
     assert.strictEqual(defaultConcurrency(4, 15 * GiB), 2);
-    assert.strictEqual(defaultConcurrency(4, 6 * GiB), 1);
+    assert.strictEqual(defaultConcurrency(4, 5 * GiB), 1);
     assert.strictEqual(defaultConcurrency(4, 2 * GiB), 1);
     assert.strictEqual(defaultConcurrency(1, 64 * GiB), 1);
   });
@@ -586,6 +586,9 @@ it("names Tier 1 for a change that only format checks", () => {
   project.write("docs/note.md", "# Note\n");
   const result = project.run();
   expect(result.status, result.stdout + result.stderr).toBe(0);
+  expect(result.stdout).toMatch(
+    /check:changed: 1 files since [0-9a-f]+ \([^)]+\), concurrency \d+/,
+  );
   expect(result.stdout).toContain(
     "check:changed tier: Tier 1 (format, lint, generated code, typecheck of up to 8 affected packages), bound 60s wall time",
   );
