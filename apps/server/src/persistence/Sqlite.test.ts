@@ -20,6 +20,7 @@ import * as ServerConfig from "../config.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as ServerOwnership from "../serverOwnership.ts";
 import { AUTH_SCHEMA_MIGRATION_ID, migrationManifest, runMigrations } from "./Migrations.ts";
+import { getSchemaSnapshotBytes } from "./schemaSnapshot.ts";
 import * as SqlitePersistence from "./Sqlite.ts";
 
 const workerData = vi.hoisted((): Array<unknown> => []);
@@ -200,6 +201,20 @@ const migrateTo = (toMigrationInclusive?: number) =>
     );
   });
 
+const seedDatabaseFromSnapshot = (
+  mutate?: (sql: SqlClient.SqlClient) => Effect.Effect<void, SqlError.SqlError>,
+) =>
+  Effect.gen(function* () {
+    const { dbPath } = yield* ServerConfig.ServerConfig;
+    NodeFS.mkdirSync(NodePath.dirname(dbPath), { recursive: true });
+    NodeFS.writeFileSync(dbPath, getSchemaSnapshotBytes());
+    if (!mutate) return;
+    yield* Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* mutate(sql);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: dbPath })));
+  });
+
 const latestRecordedMigrationId = Effect.gen(function* () {
   const { dbPath } = yield* ServerConfig.ServerConfig;
   const rows = yield* Effect.gen(function* () {
@@ -250,7 +265,9 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("layerCliConfig",
           AUTH_SCHEMA_MIGRATION_ID,
           Math.max(...migrationManifest.map(([id]) => id)) - 1,
         );
-        yield* migrateTo(recorded);
+        yield* seedDatabaseFromSnapshot(
+          (sql) => sql`DELETE FROM effect_sql_migrations WHERE migration_id > ${recorded}`,
+        );
         yield* ownT3Home();
 
         const rows = yield* Effect.gen(function* () {
@@ -270,7 +287,9 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("layerCliConfig",
     () =>
       Effect.gen(function* () {
         const recorded = AUTH_SCHEMA_MIGRATION_ID - 1;
-        yield* migrateTo(recorded);
+        yield* seedDatabaseFromSnapshot(
+          (sql) => sql`DELETE FROM effect_sql_migrations WHERE migration_id > ${recorded}`,
+        );
         yield* ownT3Home();
 
         const opened = yield* Effect.void.pipe(
@@ -282,6 +301,45 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("layerCliConfig",
         assert.equal(opened._tag, "Failure");
         if (opened._tag === "Failure") {
           assert.instanceOf(opened.failure, SqlitePersistence.ServerOwnsDatabaseError);
+        }
+      }).pipe(Effect.scoped, Effect.provide(layerT3Home)),
+  );
+
+  it.effect(
+    "layerCliAuthConfig refuses a divergent history that records a higher ID while missing or renaming a required auth migration",
+    () =>
+      Effect.gen(function* () {
+        const recorded = AUTH_SCHEMA_MIGRATION_ID + 1;
+        yield* seedDatabaseFromSnapshot((sql) =>
+          Effect.gen(function* () {
+            yield* sql`DELETE FROM effect_sql_migrations WHERE migration_id > ${recorded}`;
+            yield* sql`DELETE FROM effect_sql_migrations WHERE migration_id = ${AUTH_SCHEMA_MIGRATION_ID}`;
+          }),
+        );
+        yield* ownT3Home();
+
+        const missingRow = yield* Effect.void.pipe(
+          Effect.provide(SqlitePersistence.layerCliAuthConfig),
+          Effect.result,
+        );
+        assert.equal(missingRow._tag, "Failure");
+        if (missingRow._tag === "Failure") {
+          assert.instanceOf(missingRow.failure, SqlitePersistence.ServerOwnsDatabaseError);
+        }
+
+        yield* seedDatabaseFromSnapshot((sql) =>
+          Effect.gen(function* () {
+            yield* sql`DELETE FROM effect_sql_migrations WHERE migration_id > ${recorded}`;
+            yield* sql`UPDATE effect_sql_migrations SET name = 'DifferentMigration' WHERE migration_id = ${AUTH_SCHEMA_MIGRATION_ID}`;
+          }),
+        );
+        const renamedRow = yield* Effect.void.pipe(
+          Effect.provide(SqlitePersistence.layerCliAuthConfig),
+          Effect.result,
+        );
+        assert.equal(renamedRow._tag, "Failure");
+        if (renamedRow._tag === "Failure") {
+          assert.instanceOf(renamedRow.failure, SqlitePersistence.ServerOwnsDatabaseError);
         }
       }).pipe(Effect.scoped, Effect.provide(layerT3Home)),
   );

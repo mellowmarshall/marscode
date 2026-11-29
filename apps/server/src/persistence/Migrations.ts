@@ -329,14 +329,21 @@ export const hasRecordedMigration = Effect.fn("hasRecordedMigration")(function* 
     SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'effect_sql_migrations'
   `;
   if (tables.length === 0) return false;
-  const rows = yield* sql<{ readonly latestId: number | null; readonly previewRows: number }>`
-    SELECT
-      MAX(migration_id) AS latestId,
-      SUM(name = 'OrchestrationV2' AND migration_id IN (53, 54)) AS previewRows
-    FROM effect_sql_migrations
+  const rows = yield* sql<{ readonly migration_id: number; readonly name: string }>`
+    SELECT migration_id, name FROM effect_sql_migrations
   `;
-  const row = rows[0];
-  return (row?.latestId ?? 0) >= minMigrationId && (row?.previewRows ?? 0) === 0;
+  const hasPreviewRows = rows.some(
+    (row) => row.name === "OrchestrationV2" && (row.migration_id === 53 || row.migration_id === 54),
+  );
+  if (hasPreviewRows) return false;
+  const recorded = rows.map((row) => ({ id: row.migration_id, name: row.name }));
+  const latestId = Math.max(0, ...recorded.map((row) => row.id));
+  if (latestId < minMigrationId) return false;
+  if (skippedV2Migrations(recorded, minMigrationId).length > 0) return false;
+  const recordedNames = new Map(recorded.map((row) => [row.id, row.name]));
+  return migrationManifest.every(
+    ([id, name]) => id > minMigrationId || recordedNames.get(id) === name,
+  );
 });
 
 const run = Migrator.make({});
