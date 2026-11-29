@@ -20,8 +20,8 @@ import {
   refreshDevtoolsStreamAccess,
   resolveDevtoolsStreamAccessAsync,
   subscribeEnvironmentConnected,
-  type ShipQueueStatusPayload,
 } from "../devtoolsClient";
+import type { ShipQueueStatusPayload } from "../devtoolsShipQueueTypes";
 import { forceReconnectMux, subscribeMuxTopic } from "../devtoolsEventMux";
 import {
   deriveFetchResourceStatus,

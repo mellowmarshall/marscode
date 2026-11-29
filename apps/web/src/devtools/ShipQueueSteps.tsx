@@ -6,7 +6,7 @@
 import { msg } from "gt-react";
 
 import { m } from "~/i18n/messages";
-import type { ShipQueueJob } from "./devtoolsClient";
+import type { ShipQueueJob } from "./devtoolsShipQueueTypes";
 import { parseShipJobStartMs, resolveShipJobEndMs } from "./shipJobTiming";
 import { shipJobCiHost } from "./shipQueueJobFacts";
 

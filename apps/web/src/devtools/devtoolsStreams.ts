@@ -19,18 +19,20 @@ import {
   refreshDevtoolsStreamAccess,
   resolveDevtoolsStreamAccessAsync,
   subscribeEnvironmentConnected,
-  type DevdeckAlertItem,
-  type DevdeckAlertsPanel,
-  type DevdeckHostsPanel,
-  type DevdeckHostTelemetry,
-  type DevdeckNodeState,
-  type DevdeckServerItem,
-  type DevdeckSessionItem,
-  type DevdeckShipPanel,
-  type DevdeckWorktreesPanel,
   type DevtoolsCapabilities,
-  type ShipQueueStatusPayload,
 } from "./devtoolsClient";
+import type {
+  DevdeckAlertItem,
+  DevdeckAlertsPanel,
+  DevdeckHostsPanel,
+  DevdeckHostTelemetry,
+  DevdeckNodeState,
+  DevdeckServerItem,
+  DevdeckSessionItem,
+  DevdeckShipPanel,
+  DevdeckWorktreesPanel,
+} from "./devdeckTypes";
+import type { ShipQueueStatusPayload } from "./devtoolsShipQueueTypes";
 import { forceReconnectMux, subscribeMuxTopic } from "./devtoolsEventMux";
 import { deriveStreamResourceStatus, type DevtoolsResourceStatus } from "./devtoolsState";
 

@@ -9,8 +9,8 @@ import {
   fetchDevtoolsJson,
   hasConnectedEnvironment,
   subscribeEnvironmentConnected,
-  type ShipQueueDepsPayload,
 } from "./devtoolsClient";
+import type { ShipQueueDepsPayload } from "./devtoolsShipQueueTypes";
 import { ensureCapabilities } from "./devtoolsStreams";
 
 export interface SharedShipQueueDepsSnapshot {

@@ -11,7 +11,7 @@ import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
 import type { MergedFleetHost } from "./devdeckTypes";
-import type { DevdeckSessionItem } from "./devtoolsClient";
+import type { DevdeckSessionItem } from "./devdeckTypes";
 import { fleetHostTokens, normalizeFleetHostToken } from "./fleetHostEnvironment";
 import { FleetPanel } from "./FleetPanel";
 import { formatJobBytes, isHostJob, isJobLive, type JobSummary } from "./jobs/jobTypes";

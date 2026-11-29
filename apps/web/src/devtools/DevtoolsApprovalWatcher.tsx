@@ -26,9 +26,9 @@ import {
   fetchDevtoolsJson,
   refreshDevtoolsStreamAccess,
   useDevtoolsStreamAccess,
-  type PendingGuardRequest,
-  type ShipQueueJob,
 } from "./devtoolsClient";
+import type { PendingGuardRequest } from "@t3tools/guard-protocol/protocol";
+import type { ShipQueueJob } from "./devtoolsShipQueueTypes";
 import { refreshSharedShipQueueDeps, useSharedShipQueueDeps } from "./devtoolsDepsStore";
 import { warmFleetConfigInBackground } from "./devtoolsFleetConfigStore";
 import { subscribeMuxTopic } from "./devtoolsEventMux";

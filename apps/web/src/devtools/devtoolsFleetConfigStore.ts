@@ -8,11 +8,8 @@ import type { EnvironmentId } from "@t3tools/contracts";
 import { msg } from "gt-react";
 
 import { m } from "~/i18n/messages";
-import {
-  fetchDevtoolsJson,
-  type DevtoolsConfigPayload,
-  type FleetConfigSnapshot,
-} from "./devtoolsClient";
+import { fetchDevtoolsJson } from "./devtoolsClient";
+import type { DevtoolsConfigPayload, FleetConfigSnapshot } from "./devtoolsConfigTypes";
 
 export interface FleetConfigStoreSnapshot {
   readonly fleetSnapshot: FleetConfigSnapshot | null;

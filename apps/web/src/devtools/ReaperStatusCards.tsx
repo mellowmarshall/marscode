@@ -3,7 +3,7 @@ import { T, useGT } from "gt-react";
 import { CopyIcon } from "lucide-react";
 
 import { Button } from "../components/ui/button";
-import type { ReaperCargoResult, ReaperStatus, StorageScanPayload } from "./devtoolsClient";
+import type { ReaperCargoResult, ReaperStatus, StorageScanPayload } from "./devtoolsReaperTypes";
 import type { ConsoleActionFeedback } from "./devtoolsStore";
 import { formatJobBytes } from "./jobs/jobTypes";
 

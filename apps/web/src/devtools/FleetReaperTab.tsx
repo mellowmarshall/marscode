@@ -7,14 +7,14 @@ import { BotIcon, FileSearchIcon, HardDriveIcon, PlayIcon } from "lucide-react";
 
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
-import {
-  fetchDevtoolsJson,
-  type ReaperCargoResult,
-  type ReaperPolicyDocument,
-  type ReaperStatus,
-  type StorageReviewLaunchPayload,
-  type StorageScanPayload,
-} from "./devtoolsClient";
+import { fetchDevtoolsJson } from "./devtoolsClient";
+import type {
+  ReaperCargoResult,
+  ReaperPolicyDocument,
+  ReaperStatus,
+  StorageReviewLaunchPayload,
+  StorageScanPayload,
+} from "./devtoolsReaperTypes";
 import { DevtoolsStateBanner } from "./DevtoolsStateBanner";
 import { closeFleetConsole, type ConsoleActionFeedback } from "./devtoolsStore";
 import { formatJobBytes } from "./jobs/jobTypes";

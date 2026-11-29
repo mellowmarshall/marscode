@@ -2,7 +2,7 @@ import type { EnvironmentId } from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
-import type { ShipQueueJob } from "./devtoolsClient";
+import type { ShipQueueJob } from "./devtoolsShipQueueTypes";
 import type { JobSummary } from "./jobs/jobTypes";
 
 // The owner's default desktop window (`DEFAULT_MAIN_WINDOW_SIZE`), less the 16rem thread sidebar

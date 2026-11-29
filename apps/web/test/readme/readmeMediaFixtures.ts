@@ -1,9 +1,6 @@
 // Neutral README fixtures. Public repo: no real host, user, path, repo, or usage figure here.
-import type {
-  PendingGuardRequest,
-  ShipQueueJob,
-  UnifiedActiveGrant,
-} from "../../src/devtools/devtoolsClient";
+import type { PendingGuardRequest, UnifiedActiveGrant } from "@t3tools/guard-protocol/protocol";
+import type { ShipQueueJob } from "../../src/devtools/devtoolsShipQueueTypes";
 import { mergeFleetHosts } from "../../src/devtools/devdeckTypes";
 import type { JobCernoVerdict, JobSummary } from "../../src/devtools/jobs/jobTypes";
 

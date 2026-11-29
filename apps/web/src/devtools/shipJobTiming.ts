@@ -2,7 +2,7 @@
  * When a ship-queue job started and ended. Every Ship Queue view (thread card, table, linger)
  * reads job times here, so they agree on one end time.
  */
-import type { ShipQueueJob } from "./devtoolsClient";
+import type { ShipQueueJob } from "./devtoolsShipQueueTypes";
 
 const JOB_KEY_EPOCH_RE = /^(\d{9,11})-j/;
 // The queue writes `at=` with milliseconds (`…T08:50:37.370Z`); without them the zone is lost

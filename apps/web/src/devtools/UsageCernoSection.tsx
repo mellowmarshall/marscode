@@ -3,7 +3,7 @@ import { T, useGT } from "gt-react";
 import { ActivityIcon, ShieldAlertIcon } from "lucide-react";
 
 import { Badge } from "../components/ui/badge";
-import type { CernoStatsPayload } from "./devtoolsClient";
+import type { CernoStatsPayload } from "./devtoolsReviewStatsTypes";
 import { formatJobBytes } from "./jobs/jobTypes";
 
 export function UsageCernoSection({ cerno }: { readonly cerno: CernoStatsPayload }) {

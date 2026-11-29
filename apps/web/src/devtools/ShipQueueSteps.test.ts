@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import { aggregateFleetAlerts, isAlertFiring, mergeFleetHosts } from "./devdeckTypes";
-import type { ShipQueueJob } from "./devtoolsClient";
+import type { ShipQueueJob } from "./devtoolsShipQueueTypes";
 import {
   buildSafePrUrl,
   deriveShipJobSteps,

@@ -21,7 +21,8 @@ import {
 } from "../components/ui/select";
 import { toastManager } from "../components/ui/toast";
 import { usePrimaryEnvironmentId } from "../state/environments";
-import { fetchDevtoolsJson, type UnifiedActiveGrant } from "./devtoolsClient";
+import { fetchDevtoolsJson } from "./devtoolsClient";
+import type { UnifiedActiveGrant } from "@t3tools/guard-protocol/protocol";
 import { DevtoolsErrorBoundary } from "./DevtoolsErrorBoundary";
 import {
   DEFAULT_GUARD_NOTIFICATION_MODE,

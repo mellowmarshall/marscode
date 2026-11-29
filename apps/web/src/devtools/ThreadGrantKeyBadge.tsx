@@ -7,7 +7,8 @@ import { m } from "~/i18n/messages";
 import { InlineButton } from "../components/ui/button";
 import { toastManager } from "../components/ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
-import { fetchDevtoolsJson, type UnifiedActiveGrant } from "./devtoolsClient";
+import { fetchDevtoolsJson } from "./devtoolsClient";
+import type { UnifiedActiveGrant } from "@t3tools/guard-protocol/protocol";
 import { removeActiveGrant, useDevtoolsSelector } from "./devtoolsStore";
 
 const EMPTY_GRANTS: ReadonlyArray<UnifiedActiveGrant> = [];

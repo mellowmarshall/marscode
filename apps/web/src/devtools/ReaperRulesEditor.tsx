@@ -6,7 +6,7 @@ import { PlusIcon, SaveIcon, ShieldIcon, Trash2Icon } from "lucide-react";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import { Switch } from "../components/ui/switch";
-import type { ReaperPolicyRule } from "./devtoolsClient";
+import type { ReaperPolicyRule } from "./devtoolsReaperTypes";
 
 export interface RuleDraftItem {
   readonly draftKey: string;
@@ -17,9 +17,14 @@ export interface RuleDraftItem {
 }
 
 let nextRuleDraftSeq = 1;
+function allocateRuleDraftKey(): string {
+  nextRuleDraftSeq += 1;
+  return `rule-${nextRuleDraftSeq}`;
+}
+
 export function toRuleDrafts(rules: ReadonlyArray<ReaperPolicyRule>): RuleDraftItem[] {
   return rules.map((r) => ({
-    draftKey: `rule-${nextRuleDraftSeq++}`,
+    draftKey: allocateRuleDraftKey(),
     path: r.path,
     maxAgeDaysText: String(r.maxAgeDays),
     keepLatestText: String(r.keepLatest),
@@ -96,18 +101,19 @@ export function ReaperRulesEditor({
             size="xs"
             variant="outline"
             disabled={readOnly || busy}
-            onClick={() =>
+            onClick={() => {
+              const draftKey = allocateRuleDraftKey();
               onChangeRules((prev) => [
                 ...prev,
                 {
-                  draftKey: `rule-${nextRuleDraftSeq++}`,
+                  draftKey,
                   path: "/data/",
                   maxAgeDaysText: "14",
                   keepLatestText: "2",
                   enabled: false,
                 },
-              ])
-            }
+              ]);
+            }}
           >
             <PlusIcon className="mr-1 size-3" />
             <T>Add rule</T>

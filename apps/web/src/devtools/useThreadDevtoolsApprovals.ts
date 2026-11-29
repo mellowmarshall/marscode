@@ -5,7 +5,7 @@
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 
 import { useQuietThreadShells } from "../state/entities";
-import type { ShipQueueJob } from "./devtoolsClient";
+import type { ShipQueueJob } from "./devtoolsShipQueueTypes";
 import {
   useHasPassiveShipQueueDepHold,
   usePassiveShipQueueDeps,

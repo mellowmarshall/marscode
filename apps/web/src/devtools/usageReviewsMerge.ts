@@ -5,7 +5,7 @@ import type {
   ReviewStatsGroupRow,
   ReviewStatsHighlight,
   ReviewStatsPayload,
-} from "./devtoolsClient";
+} from "./devtoolsReviewStatsTypes";
 
 export interface ModelEffortGroup {
   readonly model: string;

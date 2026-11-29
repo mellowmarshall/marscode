@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import type { ShipQueueJob } from "./devtoolsClient";
+import type { ShipQueueJob } from "./devtoolsShipQueueTypes";
 import { resolveShipJobPhase, resolveThreadShipStatus } from "./threadShipStatus";
 
 describe("resolveShipJobPhase", () => {

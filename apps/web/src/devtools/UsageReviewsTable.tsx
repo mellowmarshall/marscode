@@ -8,7 +8,11 @@ import { ChevronRightIcon } from "lucide-react";
 
 import { Badge } from "../components/ui/badge";
 import { cn } from "../lib/utils";
-import type { ReviewStatsGroupRow, ReviewStatsPayload, ReviewStatsSide } from "./devtoolsClient";
+import type {
+  ReviewStatsGroupRow,
+  ReviewStatsPayload,
+  ReviewStatsSide,
+} from "./devtoolsReviewStatsTypes";
 import { groupRowsByModelAndEffort } from "./usageReviewsMerge";
 
 type SeverityMetricRow = Pick<

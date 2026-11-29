@@ -6,7 +6,7 @@ import { ExternalLinkIcon, ServerIcon, XCircleIcon, XIcon } from "lucide-react";
 
 import { Button } from "../components/ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
-import type { ShipQueueJob } from "./devtoolsClient";
+import type { ShipQueueJob } from "./devtoolsShipQueueTypes";
 import { shipJobCiHost } from "./shipQueueJobFacts";
 import {
   buildSafePrUrl,

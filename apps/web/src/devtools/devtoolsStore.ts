@@ -4,10 +4,18 @@
 import { useSyncExternalStore } from "react";
 import type { EnvironmentId } from "@t3tools/contracts";
 
-import type { GuardBrokerEvent, PendingGuardRequest, UnifiedActiveGrant } from "./devtoolsClient";
+import type {
+  GuardBrokerEvent,
+  PendingGuardRequest,
+  UnifiedActiveGrant,
+} from "@t3tools/guard-protocol/protocol";
 import { readDefaultFleetConsoleTab } from "./devtoolsPreferences";
 
-export type { GuardBrokerEvent, PendingGuardRequest, UnifiedActiveGrant } from "./devtoolsClient";
+export type {
+  GuardBrokerEvent,
+  PendingGuardRequest,
+  UnifiedActiveGrant,
+} from "@t3tools/guard-protocol/protocol";
 
 export type FleetConsoleSection = "machines" | "reaper" | "audit";
 
