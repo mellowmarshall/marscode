@@ -91,11 +91,7 @@ function notifyThreadApproval(input: {
   if (guardPref === "off") return;
 
   const shouldPlaySound =
-    guardPref === "always"
-      ? true
-      : guardPref === "silent"
-        ? false
-        : hasNotificationSound(notificationMode);
+    guardPref === "always" || (guardPref !== "silent" && hasNotificationSound(notificationMode));
   if (shouldPlaySound) {
     void playNotificationSound("input", () => {
       const currentMode = getClientSettings().notificationMode;
@@ -202,13 +198,17 @@ function SingleEnvApprovalWatcher({
   const caps = useSharedCapabilities(environmentId);
   const hasDevtools = !caps.unsupported && caps.capabilities !== null;
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- warms fleet host-config cache once per environment at startup so Settings opens instantaneously
-  useEffect(() => {
-    if (!hasDevtools) return;
-    warmFleetConfigInBackground(environmentId);
-  }, [environmentId, hasDevtools]);
   const hostGuardsEnabled = useIsPluginEnabled("hostGuards", environmentId);
   const shipQueueEnabled = useIsPluginEnabled("shipQueue", environmentId);
+  const brokerNotListening = caps.capabilities?.guardBrokerListening === false;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- warms fleet config and re-probes /capabilities when Host guards toggles on
+  useEffect(() => {
+    if (hasDevtools) warmFleetConfigInBackground(environmentId);
+    if (!hostGuardsEnabled || !brokerNotListening) return;
+    void ensureCapabilities(environmentId, true);
+    const retry = setTimeout(() => void ensureCapabilities(environmentId, true), 400);
+    return () => clearTimeout(retry);
+  }, [environmentId, hasDevtools, hostGuardsEnabled, brokerNotListening]);
   const canStreamGuards =
     hostGuardsEnabled &&
     !caps.unsupported &&

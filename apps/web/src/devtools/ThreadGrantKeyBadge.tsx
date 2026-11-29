@@ -49,9 +49,9 @@ export const ThreadGrantKeyBadge = memo(function ThreadGrantKeyBadge(props: {
   const envGrants = useDevtoolsSelector(
     (s) => s.activeGrantsByEnv.get(props.environmentId) ?? EMPTY_GRANTS,
   );
-  const threadGrants = hostGuardsDisabled
-    ? EMPTY_GRANTS
-    : envGrants.filter((g) => g.threadId === props.threadId);
+  const threadGrants = envGrants.filter(
+    (g) => g.threadId === props.threadId && (!hostGuardsDisabled || g.kind === "secret_access"),
+  );
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [revokingId, setRevokingId] = useState<string | null>(null);
 

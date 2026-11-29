@@ -94,6 +94,8 @@ describe("PluginGate", () => {
     expect(resolveDevtoolsRouteOwner("/review-threads/verify")).toBe("playbook");
     expect(resolveDevtoolsRouteOwner("/ship-queue/status")).toBe("shipQueue");
     expect(resolveDevtoolsRouteOwner("/guards/pending")).toBe("hostGuards");
+    expect(resolveDevtoolsRouteOwner("/guards/grants")).toBe("core");
+    expect(resolveDevtoolsRouteOwner("/guards/grants/g-1/revoke")).toBe("core");
     expect(resolveDevtoolsRouteOwner("/capabilities")).toBe("core");
     expect(resolveDevtoolsRouteOwner("/unknown-path")).toBeNull();
   });
@@ -112,7 +114,11 @@ describe("PluginGate", () => {
     expect(disabledPluginForDevtoolsRoute("/stats/cerno", disabledSettings)).toBe("cerno");
     expect(disabledPluginForDevtoolsRoute("/review-stats", disabledSettings)).toBe("playbook");
     expect(disabledPluginForDevtoolsRoute("/ship-queue/deps", disabledSettings)).toBe("shipQueue");
-    expect(disabledPluginForDevtoolsRoute("/guards/grants", disabledSettings)).toBe("hostGuards");
+    expect(disabledPluginForDevtoolsRoute("/guards/pending", disabledSettings)).toBe("hostGuards");
+    expect(disabledPluginForDevtoolsRoute("/guards/grants", disabledSettings)).toBeNull();
+    expect(
+      disabledPluginForDevtoolsRoute("/guards/grants/g-1/revoke", disabledSettings),
+    ).toBeNull();
     expect(disabledPluginForDevtoolsRoute("/capabilities", disabledSettings)).toBeNull();
     expect(disabledPluginForDevtoolsRoute("/jobs", disabledSettings)).toBeNull();
     expect(disabledPluginForDevtoolsRoute("/stats/cerno", DEFAULT_SERVER_SETTINGS)).toBeNull();
