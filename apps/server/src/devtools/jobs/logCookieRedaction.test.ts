@@ -356,4 +356,28 @@ describe("redactLogLine cookie fourth playbook review regressions", () => {
     const file = "['curl', '-b', 'jar.txt']";
     expect(redactLogLine(file)).toBe(file);
   });
+
+  it("redacts an attached cookie option inside a quoted argv element", () => {
+    for (const line of [
+      JSON.stringify({ argv: ["curl", `--cookie=sid=${SID}`, "https://example.test"] }),
+      JSON.stringify({ argv: ["curl", `-bsid=${SID}`, "https://example.test"] }),
+      `['curl', '--cookie=a=1; sid=${SID}', 'https://example.test']`,
+    ]) {
+      const redacted = redactLogLine(line);
+      expectNoSecrets(redacted, [SID]);
+      expect(redacted).toContain("https://example.test");
+    }
+  });
+
+  it("redacts a Fetch-style [name, value] Cookie header pair", () => {
+    const pairs = JSON.stringify([
+      ["Accept", "*/*"],
+      ["Cookie", `sid=${SID}; pref=${PREF}`],
+    ]);
+    expect(redactLogLine(pairs)).toBe(
+      '[["Accept","*/*"],["Cookie","sid=[REDACTED]; pref=[REDACTED]"]]',
+    );
+    const tuple = redactLogLine(`[('set-cookie', 'sid=${SID}; Path=/')]`);
+    expect(tuple).toBe("[('set-cookie', 'sid=[REDACTED]; Path=/')]");
+  });
 });

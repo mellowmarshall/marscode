@@ -2,17 +2,18 @@ import { closingQuoteIndex } from "./logQuoteScan.ts";
 
 const REDACTED = "[REDACTED]";
 
-// A Cookie / Set-Cookie header or key, with the (maybe escaped) quote that opens a whole header
+// A Cookie / Set-Cookie header, key or `["Cookie", "…"]` pair, with the (maybe escaped) quote that opens a whole header
 // (`-H 'Cookie: …'`) or closes a key (`"cookie": …`, `\"cookie\": …`). The name starts at a word
 // boundary or right after curl's `-H`, so `--cookie` (see redactCurlCookieFlags) and `mycookie` stay.
 const COOKIE_HEADER_NAME_RE =
-  /((?<!\\)\\*["']|)(?<=^|[^\w-]|(?:^|\s)-[A-Za-z]*H)((?:[A-Za-z][A-Za-z0-9]*[-_])*(?:set)?cookie(?:2|s)?)(\\*["']|)\s*[:=]\s*/gi;
+  /((?<!\\)\\*["']|)(?<=^|[^\w-]|(?:^|\s)-[A-Za-z]*H)((?:[A-Za-z][A-Za-z0-9]*[-_])*(?:set)?cookie(?:2|s)?)(\\*["']|)\s*(?:[:=]|(?<=["']\s*),(?=\s*\\*["']))\s*/gi;
 const SET_COOKIE_NAME_RE = /set[-_]?cookie2?$/i;
 // An unquoted header that is one shell word: `-H Cookie:a=1`, `--header=Cookie:a=1`.
 const HEADER_FLAG_PREFIX_RE = /(?:^|\s)(?:-[A-Za-z]*H\s*|--header(?:=|\s+))$/;
 // curl `--cookie <data>` / `--cookie=<data>` / `-b <data>` / combined `-sb <data>`. Like curl
-// itself, data without `=` is read as a cookie file name and stays.
-const CURL_COOKIE_FLAG_RE = /(^|\s)(--cookie(?:=|\s+)|-[A-Za-z0-9]*b\s*)(?=\S)/g;
+// itself, data without `=` is read as a cookie file name and stays. A flag that opens a quoted
+// argv element (`"--cookie=a=1"`) ends with that element.
+const CURL_COOKIE_FLAG_RE = /(^|\s|["'])(--cookie(?:=|\s+)|-[A-Za-z0-9]*b\s*)(?=\S)/g;
 const CURL_COMMAND_RE = /(?:^|[\s/"'(])curl(?:[\s"']|$)/;
 // curl argv logged as a JSON / Python list: `"-b", "a=1; b=2"` or `'--cookie', '…'`.
 const CURL_ARGV_COOKIE_RE = /(["'])(--cookie|-[A-Za-z0-9]*b)\1\s*,\s*(?=["'])/g;
@@ -109,11 +110,12 @@ function closingQuoteEnd(line: string, quote: string, from: number): number {
 /**
  * Redacts text the shell joins onto a closed quote (`'Cookie: sid='"$SID"` logs as
  * `'Cookie: sid='value`). Returns the redacted continuation and where it ends; none when
- * whitespace, a shell `;`, or JSON punctuation that ends the value (`",`, `"]}`) follows.
+ * whitespace, a shell `;` or `)`, or punctuation that ends the value (`",`, `"]}`) follows.
  */
 function redactQuoteContinuation(line: string, from: number): { text: string; end: number } {
   const rest = line.slice(from);
-  if (rest === "" || /^(?:[\s;]|[,\]}](?=[\s"',\]}]|$))/.test(rest)) return { text: "", end: from };
+  if (rest === "" || /^(?:[\s;)]|[,\]}](?=[\s"',\])}]|$))/.test(rest))
+    return { text: "", end: from };
   return { text: REDACTED, end: shellWordEnd(line, from) };
 }
 
@@ -253,7 +255,10 @@ function redactCurlCookieFlags(line: string): string {
     if (!match[2]!.startsWith("--") && !(curlAt !== -1 && curlAt < match.index)) continue;
     const start = match.index + match[0].length;
     // One shell word, quotes anywhere in it: `'a=1; b=2'` or `first="one; sid=two"`.
-    const end = shellWordEnd(line, start);
+    const element = match[1]!;
+    const end = isQuote(element)
+      ? closingQuoteEnd(line, element, start)
+      : shellWordEnd(line, start);
     const word = line.slice(start, end);
     if (!word.includes("=")) continue;
     const q = quoteAt(word, 0);
