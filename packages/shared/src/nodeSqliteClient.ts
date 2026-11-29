@@ -29,6 +29,10 @@ import * as Statement from "effect/sql/Statement";
 
 const ATTR_DB_SYSTEM_NAME = "db.system.name";
 
+interface DeserializableDatabaseSync extends NodeSqlite.DatabaseSync {
+  deserialize?(buffer: NodeJS.ArrayBufferView): void;
+}
+
 export interface SqliteClientConfig {
   readonly filename: string;
   readonly readonly?: boolean | undefined;
@@ -37,6 +41,8 @@ export interface SqliteClientConfig {
   readonly readerWorker?: boolean | undefined;
   /** Runs the writer and WAL checkpoints off the event loop. Ignored for in-memory databases. */
   readonly writerWorker?: boolean | undefined;
+  /** Deserializes a pre-built SQLite image into an in-memory database on open. Ignored for file databases. */
+  readonly initialBytes?: (() => Uint8Array) | Uint8Array | undefined;
 }
 
 // SqlClient masks transaction acquisition, so readOnly carries the caller's interruption policy.
@@ -792,11 +798,25 @@ const make = Effect.fn("makeWithDatabase")(function* (
   const makeConnection = Effect.gen(function* () {
     const scope = yield* Effect.scope;
     const db = yield* Effect.try({
-      try: () =>
-        new NodeSqlite.DatabaseSync(options.filename, {
+      try: () => {
+        const instance: DeserializableDatabaseSync = new NodeSqlite.DatabaseSync(options.filename, {
           readOnly: options.readonly ?? false,
           allowExtension: false,
-        }),
+        });
+        if (!isFileDatabase && options.initialBytes !== undefined) {
+          if (typeof instance.deserialize !== "function") {
+            throw new Error(
+              `Node.js ${process.version} DatabaseSync is missing deserialize() for in-memory snapshots`,
+            );
+          }
+          const bytes =
+            typeof options.initialBytes === "function"
+              ? options.initialBytes()
+              : options.initialBytes;
+          instance.deserialize(bytes);
+        }
+        return instance;
+      },
       catch: (cause) =>
         new SqlError({
           reason: classifyError(cause, "Failed to open database", "open"),

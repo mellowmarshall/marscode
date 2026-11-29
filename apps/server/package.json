@@ -22,6 +22,8 @@
     "start": "node dist/bin.mjs",
     "speech:catalog:sync": "node scripts/sync-speech-catalog.ts",
     "speech:catalog:check": "node scripts/sync-speech-catalog.ts --check",
+    "schema-snapshot:write": "node scripts/schema-snapshot.ts --write",
+    "schema-snapshot:check": "node scripts/schema-snapshot.ts --check",
     "usage:build-archive-index": "node --experimental-strip-types scripts/build-usage-archive-index.ts",
     "test": "vp test run",
     "record:codex-replay": "bun scripts/record-codex-app-server-replay-fixture.ts",

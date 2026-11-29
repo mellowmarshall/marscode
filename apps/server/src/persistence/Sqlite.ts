@@ -10,6 +10,7 @@ import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 
 import { hasPendingMigrations, runMigrations } from "./Migrations.ts";
 import { initializeV2Database } from "./initializeV2Database.ts";
+import { getSchemaSnapshotBytes } from "./schemaSnapshot.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerOwnership from "../serverOwnership.ts";
 
@@ -100,6 +101,15 @@ const makeLayerSetup = <E, R>(migrate: Effect.Effect<unknown, E, R>) =>
 
 const layerSetup = makeLayerSetup(runMigrations());
 
+const layerMemoryPragmas = Layer.effectDiscard(
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`PRAGMA busy_timeout = 5000;`;
+    yield* sql`PRAGMA foreign_keys = ON;`;
+    yield* sql`PRAGMA temp_store = MEMORY;`;
+  }).pipe(Effect.withSpan("Sqlite.memoryPragmas")),
+);
+
 const makeLayerFromPath = <E, R>(makeSetup: (dbPath: string) => Layer.Layer<never, E, R>) =>
   Effect.fn("makeSqlitePersistenceLive")(function* (dbPath: string) {
     const fs = yield* FileSystem.FileSystem;
@@ -134,7 +144,17 @@ const makeLayerFromPath = <E, R>(makeSetup: (dbPath: string) => Layer.Layer<neve
 
 export const layerFromPath = makeLayerFromPath(() => layerSetup);
 
+/** Boots an isolated in-memory database from the worker-cached schema image (PLAYBOOK §14.2). */
 export const layerMemory = Layer.provideMerge(
+  layerMemoryPragmas,
+  NodeSqliteClient.layer({
+    filename: ":memory:",
+    initialBytes: getSchemaSnapshotBytes,
+  }),
+);
+
+/** Boots a fresh in-memory database by replaying every migration from empty. */
+export const layerMemoryFromMigrations = Layer.provideMerge(
   layerSetup,
   NodeSqliteClient.layer({ filename: ":memory:" }),
 );
