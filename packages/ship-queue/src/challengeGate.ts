@@ -90,7 +90,7 @@ export function requestChallengeOverride(
     NodeFS.rmSync(overrideRequestPath(root, id), { force: true });
     return {
       ok: false,
-      message: `job ${id} ended (${after?.reason ?? "challenged"}) before the resume landed; fix the findings and resubmit`,
+      message: `job ${id} ended (${after?.reason ?? "challenged"}) before the resume landed; evaluate the findings, then resubmit`,
     };
   }
   return {
@@ -105,6 +105,17 @@ export function overrideBodySection(reason: string): string {
 
 /** How long a CHALLENGED job stays on hold for `ship-queue resume` before expiring as challenged. */
 export const CHALLENGE_WAIT_MS = 60_000;
+
+const HOLD_INSTRUCTION_HEADING = "HOLD INSTRUCTION:";
+
+export function challengeHoldInstruction(id: string): string {
+  return `This job has been placed on hold pending your review (${CHALLENGE_WAIT_MS / 1000}s TTL). Evaluate each finding. Answer the question "what would a high level SWE do here?"; if you agree with the severity, cancel your job (\`ship-queue cancel ${id}\`), make the appropriate change, and resubmit along with your answer. When in question, favor simplifying the build to its core objective over adding additional coverage or complexity. If you disagree with the findings or they are low-value, use \`ship-queue resume ${id} --reason "<brief rationale>"\` to resume the merge (this also watches until completion).`;
+}
+
+export function withoutHoldInstruction(report: string): string {
+  const at = report.indexOf(`\n${HOLD_INSTRUCTION_HEADING}`);
+  return at < 0 ? report : report.slice(0, at);
+}
 
 /** True when AT (ISO) falls inside the job's override window (from its CHALLENGED mark). */
 function insideOverrideWindow(job: JobRecord, at: string): boolean {
@@ -264,7 +275,14 @@ export async function challengeGate(
     challenged_tip: rebase.head,
     challenged_patch: patch || undefined,
   });
+  const instruction = challengeHoldInstruction(job.id);
+  NodeFS.writeFileSync(
+    reportPath,
+    `${withoutHoldInstruction(report).trimEnd()}\n\n${HOLD_INSTRUCTION_HEADING}\n${instruction}\n`,
+    "utf8",
+  );
   mark(deps.root, job.id, `CHALLENGED job=${job.id} report=${reportPath}`);
+  appendLog(deps.root, job.id, instruction);
   return "wait";
 }
 

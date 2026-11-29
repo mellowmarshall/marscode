@@ -2,7 +2,11 @@
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
-import { hasPendingChallengeResume } from "./challengeGate.ts";
+import {
+  challengeHoldInstruction,
+  hasPendingChallengeResume,
+  withoutHoldInstruction,
+} from "./challengeGate.ts";
 import {
   isEnded,
   jobDir,
@@ -98,7 +102,7 @@ function elapsedMs(from: string, to: string): number {
 function emitReviewIfPresent(root: string, id: string, write: (line: string) => void): void {
   let review = "";
   try {
-    review = NodeFS.readFileSync(jobReviewPath(root, id), "utf8").trimEnd();
+    review = withoutHoldInstruction(NodeFS.readFileSync(jobReviewPath(root, id), "utf8")).trimEnd();
   } catch {
     return;
   }
@@ -183,9 +187,7 @@ export async function watchJob(options: WatchOptions): Promise<number> {
         !tailShowsOverride()
       ) {
         emitReviewIfPresent(root, id, write);
-        write(
-          `This job has been placed on hold pending your review (60s TTL). Evaluate each finding. Answer the question "what would a high level SWE do here?"; if you agree with the severity, cancel your job (\`ship-queue cancel ${id}\`), make the appropriate change, and resubmit along with your answer. When in question, favor simplifying the build to its core objective over adding additional coverage or complexity. If you disagree with the findings or they are low-value, use \`ship-queue resume ${id} --reason "<brief rationale>"\` to resume the merge (this also watches until completion).`,
-        );
+        write(challengeHoldInstruction(id));
         return WATCH_EXIT.challenged;
       }
 

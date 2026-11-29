@@ -250,7 +250,7 @@ export async function runJob(deps: ShipQueueDeps, id: string): Promise<JobStep> 
       appendLog(
         deps.root,
         id,
-        "no resume within 60s of the challenge; fix the findings and resubmit",
+        "no resume within 60s of the challenge, so the job failed. Evaluate each finding in the report before you change anything: fix and resubmit only what you agree with, and keep the change on its core objective. For low-value findings, resubmit and answer the next hold with `ship-queue resume <job> --reason`",
       );
       return stop("challenged");
     }
