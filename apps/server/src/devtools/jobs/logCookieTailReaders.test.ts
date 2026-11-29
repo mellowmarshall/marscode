@@ -84,4 +84,22 @@ describe("tail readers keep cookie context", () => {
     expect(shown).not.toContain(SID);
     expect(shown).toContain("next line");
   });
+
+  it("redacts a curl cookie value continued onto the next streamed line", () => {
+    const record = createManagedJobRecord({
+      id: "bg:cookie-continued",
+      threadId: "t-cookie",
+      backing: "command-item",
+      command: "run",
+      kind: "test",
+      title: "Run",
+      host: "host-a",
+      startedAtIso: "2026-11-22T15:00:00Z",
+    });
+    const text = `curl -b sid=\\\n${SID} https://example.test\n`;
+    ingestCommandOutputFrame(record, { kind: "append", text }, 1_700_000_000_000);
+    const shown = record.streamTailLines.join("\n");
+    expect(shown).not.toContain(SID);
+    expect(shown).toContain("https://example.test");
+  });
 });

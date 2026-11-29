@@ -10,6 +10,7 @@ import {
   type ExtractedLineRecord,
   type ExtractedNumericValue,
 } from "./extractors.ts";
+import { joinContinuedLine } from "./logContinuation.ts";
 import { openValidatedLogFile, redactLogLine, type ValidatedLogHandle } from "./logFileGuard.ts";
 import { extractGenericProgress } from "./progressExtractor.ts";
 import type { JobLogSourceConfig } from "./types.ts";
@@ -63,6 +64,7 @@ export class AdaptiveLogTailer {
   private readonly onBatch: (batch: LogTailBatch) => void;
   private readonly decoder = new NodeStringDecoder.StringDecoder("utf8");
   private pendingLine = "";
+  private continuedLine = "";
   private discardPartialFirstLine = false;
   private readonly tailLines: string[] = [];
   private tailBytes = 0;
@@ -158,7 +160,9 @@ export class AdaptiveLogTailer {
   }
 
   private pushTailLine(raw: string): void {
-    const stripped = stripAnsi(raw).trimEnd();
+    const continued = joinContinuedLine(this.continuedLine, stripAnsi(raw).trimEnd());
+    this.continuedLine = continued.pending;
+    const stripped = continued.line;
     if (!stripped) return;
     // Redact before clipping: a clip could cut off the part that names a secret. The bound keeps
     // the work per line small on a huge line; the display keeps 512 characters anyway.

@@ -77,7 +77,7 @@ export function redactCookieBlocks(lines: ReadonlyArray<string>): string[] {
   let text = joined;
   // Each pass is kept only if it leaves its synthetic prefix and the line count as they were, so
   // one pass that goes wrong cannot undo the others.
-  const records = redactHeaderRecords(prefixes.records + text);
+  const records = redactHeaderRecords(prefixes.records + text, "header");
   if (records.startsWith(prefixes.records)) {
     text = keepLines(text, records.slice(prefixes.records.length));
   }

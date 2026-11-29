@@ -148,7 +148,8 @@ export function formatRedactedCommand(rawCommand: string | undefined): string | 
   const trimmed = rawCommand.trim();
   if (!trimmed) return undefined;
   // Join shell `\` line continuations before redaction so `--token \<nl>secret` redacts the secret.
-  const unfolded = trimmed.replace(/\\\r?\n[ \t]*/g, " ");
+  // The shell removes only the backslash and the line break, so `sid=\<nl>value` is one word.
+  const unfolded = trimmed.replace(/\\\r?\n/g, "");
   const redacted = redactCookieBlocks(unfolded.split(/\r?\n/))
     .map((line) => redactLogLine(line))
     .join("\n")

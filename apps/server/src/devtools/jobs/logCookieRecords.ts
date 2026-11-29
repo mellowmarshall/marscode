@@ -166,7 +166,7 @@ function recordKinds(line: string): Map<number, RecordKind> {
  * Redacts the value of each header record whose name is Cookie or Set-Cookie (keeping cookie
  * names), and of each cookie object (the whole value). Linear in the line length.
  */
-export function redactHeaderRecords(line: string): string {
+export function redactHeaderRecords(line: string, orphanKind?: "header"): string {
   const matches = [...line.matchAll(RECORD_VALUE_RE)];
   if (matches.length === 0) return line;
   const kinds = recordKinds(line);
@@ -181,7 +181,11 @@ export function redactHeaderRecords(line: string): string {
   let last = 0;
   for (const match of matches) {
     const object = objects.get(match.index);
-    const kind = object === undefined ? undefined : kinds.get(object);
+    // `orphanKind`: how to read a value with no object around it at all (the block pass reads a
+    // window that may have lost both the record's opener and its closer).
+    // Only a `value:` member counts (JSON / inspect output), not a logfmt `value=` pair.
+    const orphan = object === undefined && match[0].includes(":") ? orphanKind : undefined;
+    const kind = object === undefined ? orphan : kinds.get(object);
     if (!kind || match.index < last) continue;
     const redact = (value: string) =>
       kind !== "cookie"

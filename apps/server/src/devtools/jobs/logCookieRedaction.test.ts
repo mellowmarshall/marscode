@@ -1,8 +1,9 @@
 import { describe, expect, it } from "@effect/vitest";
 
 import { redactCookieBlocks } from "./logCookieBlocks.ts";
+import { joinContinuedLine } from "./logContinuation.ts";
 import { redactLogLine } from "./logFileGuard.ts";
-import { buildRecentTail } from "./jobMetricFilter.ts";
+import { buildRecentTail, formatRedactedCommand } from "./jobMetricFilter.ts";
 import { resolveCommandTerminalOutcome } from "./commandJobParser.ts";
 import { DISCARD_REST_OF_LINE, splitLogLines } from "./extractors.ts";
 
@@ -956,5 +957,32 @@ describe("redactLogLine twentieth playbook review regressions", () => {
   it("keeps shellWordEnd linear on long backslash runs", () => {
     const line = `curl -b a=1${"\\".repeat(200000)}x https://example.test`;
     expect(redactLogLine(line)).toContain("https://example.test");
+  });
+});
+
+describe("redactLogLine twenty-first playbook review regressions", () => {
+  it("joins a command continued right after = as the shell does", () => {
+    const shown = formatRedactedCommand(`curl -b sid=\\\n${SID} https://example.test`) ?? "";
+    expectNoSecrets(shown, [SID]);
+    expect(shown).toContain("https://example.test");
+  });
+
+  it("joins continued tail lines into one logical line before redaction", () => {
+    const first = joinContinuedLine("", "curl -b sid=\\");
+    expect(first.line).toBeUndefined();
+    const second = joinContinuedLine(first.pending, `${SID} https://example.test`);
+    expect(second.pending).toBe("");
+    expectNoSecrets(redactLogLine(second.line ?? ""), [SID]);
+    expect(joinContinuedLine("", "ends with two \\\\").line).toBe("ends with two \\\\");
+  });
+
+  it("redacts a value line in a window that lost both its record's opener and closer", () => {
+    const window = ['  "name": "Cookie",', `  "value": "sid=${SID}",`, '  "comment": "x"'];
+    expectNoSecrets(redactCookieBlocks(window).map(redactLogLine).join("\n"), [SID]);
+  });
+
+  it("leaves logfmt value pairs in a tail alone", () => {
+    const lines = ['level=info value="steady" step=3', "done"];
+    expect(redactCookieBlocks(lines)).toEqual(lines);
   });
 });

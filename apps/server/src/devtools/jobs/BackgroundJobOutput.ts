@@ -15,6 +15,7 @@ import {
   type ExtractedNumericValue,
 } from "./extractors.ts";
 import { formatMetricLabel, isNoiseMetricKey, mapLogOpenFailureKind } from "./jobMetricFilter.ts";
+import { joinContinuedLine } from "./logContinuation.ts";
 import { openValidatedLogFile, redactLogLine } from "./logFileGuard.ts";
 import { AdaptiveLogTailer, type LogTailBatch } from "./LogTailer.ts";
 import { isStallAnomalyText, type ManagedJobRecord } from "./managedJobHelpers.ts";
@@ -251,7 +252,9 @@ function ingestExtractedRecords(
 }
 
 function pushStreamTailLine(job: ManagedJobRecord, raw: string): void {
-  const stripped = stripAnsi(raw).trimEnd();
+  const continued = joinContinuedLine(job.streamContinuedLine, stripAnsi(raw).trimEnd());
+  job.streamContinuedLine = continued.pending;
+  const stripped = continued.line;
   if (!stripped) return;
   // Redact before clipping: a clip could cut off the part that names a secret. The bound keeps
   // the work per line small on a huge line; the display keeps 512 characters anyway.
@@ -279,6 +282,7 @@ export function ingestCommandOutputFrame(
     job.streamTailLines = [];
     job.streamTailBytes = 0;
     job.streamPendingLine = "";
+    job.streamContinuedLine = "";
   }
   if (!frame.text) return { hasNewLines: false, metricsChanged: false };
 

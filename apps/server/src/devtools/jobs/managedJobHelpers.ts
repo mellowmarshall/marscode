@@ -72,6 +72,8 @@ export interface ManagedJobRecord {
   streamTailLines: string[];
   streamTailBytes: number;
   streamPendingLine: string;
+  /** Text of `\`-newline continued stream lines, joined into one logical line before redaction. */
+  streamContinuedLine: string;
   persistedTailLines: ReadonlyArray<string>;
   persistedLogPath?: string | undefined;
   persistedLinesParsed: number;
@@ -283,6 +285,7 @@ export function createManagedJobRecord(input: {
     streamTailLines: [],
     streamTailBytes: 0,
     streamPendingLine: "",
+    streamContinuedLine: "",
     persistedTailLines: [],
     persistedLinesParsed: 0,
     threadId: input.threadId,
