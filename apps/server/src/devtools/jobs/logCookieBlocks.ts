@@ -8,15 +8,17 @@ const COOKIE_ARRAY_KEY_RE =
 
 const NAMED_RECORD_RE = new RegExp(KEY("name|key|header"), "i");
 const HEAD_RECORD = '{"name":"Cookie",';
+const HEAD_ARRAY = '"set-cookie":[';
 
 /**
- * Synthetic openers for a tail window that starts inside one or more objects (closers with no
- * opener). Each cut object is read as a Cookie record unless its own keys name a record (fail
- * safe: its name line may be cut off). A position belongs to the cut object at the lowest depth
+ * Synthetic openers for a tail window that starts inside one or more objects or arrays (closers
+ * with no opener). Each cut object is read as a Cookie record unless its own keys name a record,
+ * and each cut array as a Set-Cookie array (fail safe: the name line may be cut off). A position belongs to the cut object at the lowest depth
  * reached so far, when it sits at that depth.
  */
-function headPrefix(text: string): string {
+function headPrefixes(text: string): { readonly records: string; readonly arrays: string } {
   const own = new Map<number, string>();
+  const closers = new Map<number, string>();
   let depth = 0;
   let floor = 0;
   const add = (chunk: string) => {
@@ -29,16 +31,29 @@ function headPrefix(text: string): string {
       i = end - 1;
       continue;
     }
-    if (text[i] === "{" || text[i] === "(") depth += 1;
-    else if (text[i] === "}" || text[i] === ")") depth -= 1;
-    floor = Math.min(floor, depth);
+    if ("{([".includes(text[i]!)) depth += 1;
+    else if ("})]".includes(text[i]!)) depth -= 1;
+    if (depth < floor) {
+      floor = depth;
+      closers.set(floor + 1, text[i]!);
+    }
     add(text[i]!);
   }
-  let prefix = "";
+  // Two prefixes, so no pass sees a synthetic string it could redact: the record pass gets the
+  // object openers, and the array pass gets plain openers plus a Set-Cookie key for an array cut
+  // at the innermost level (its elements open the window; a Set-Cookie array holds strings).
+  let records = "";
+  let arrays = "";
   for (let level = floor + 1; level <= 0; level += 1) {
-    prefix += NAMED_RECORD_RE.test(own.get(level) ?? "") ? "{" : HEAD_RECORD;
+    if (closers.get(level) === "]") {
+      records += "[";
+      arrays += level === 0 ? HEAD_ARRAY : "[";
+    } else {
+      records += NAMED_RECORD_RE.test(own.get(level) ?? "") ? "{" : HEAD_RECORD;
+      arrays += "{";
+    }
   }
-  return prefix;
+  return { records, arrays };
 }
 
 // A Fetch-style header pair spread over lines: `[\n  "Cookie",\n  "sid=…"\n]`.
@@ -53,10 +68,12 @@ const COOKIE_PAIR_RE = /\[\s*(["'])((?:set-)?cookie2?)\1\s*,\s*(?=["'])/gi;
 export function redactCookieBlocks(lines: ReadonlyArray<string>): string[] {
   if (lines.length < 2) return [...lines];
   const joined = lines.join("\n");
-  if (!/cookie|\bval|curl/i.test(joined)) return [...lines];
-  // A tail window can start inside a record whose name line was cut off (see headPrefix).
-  const prefix = headPrefix(joined);
-  let text = redactHeaderRecords(prefix + joined).slice(prefix.length);
+  // A tail window can start inside a record whose name line was cut off (see headPrefixes).
+  const prefixes = headPrefixes(joined);
+  const records = redactHeaderRecords(prefixes.records + joined);
+  // The passes leave each synthetic prefix as it was; if not, keep the lines as they came.
+  if (!records.startsWith(prefixes.records)) return [...lines];
+  let text = prefixes.arrays + records.slice(prefixes.records.length);
   let out = "";
   let last = 0;
   for (const match of text.matchAll(COOKIE_PAIR_RE)) {
@@ -77,7 +94,9 @@ export function redactCookieBlocks(lines: ReadonlyArray<string>): string[] {
     out += `${text.slice(last, start)}${value.text}`;
     last = value.end;
   }
-  text = redactCurlArgvCookies(out + text.slice(last));
+  text = out + text.slice(last);
+  if (!text.startsWith(prefixes.arrays)) return [...lines];
+  text = redactCurlArgvCookies(text.slice(prefixes.arrays.length));
   const redacted = text.split("\n");
   return redacted.length === lines.length ? redacted : [...lines];
 }

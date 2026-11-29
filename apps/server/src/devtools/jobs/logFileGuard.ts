@@ -309,9 +309,12 @@ const SECRET_FLAG_VALUE_RE =
 const SECRET_ENV_ASSIGN_RE =
   /^((?:[A-Za-z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|API[-_]?KEY|ACCESS[-_]?KEY|PRIVATE[-_]?KEY|CREDENTIALS?|AUTH|_KEY)|KEY)=)(.+)$/i;
 const REDACT_HEADER_SECRET_RE =
-  /(\b[A-Za-z0-9_-]*(?:api[_-]?key|token|secret|password|passwd|access[_-]?key|private[_-]?key|credentials?)["']?\s*[:=]\s*["']?(?:Bearer\s+)?)[^\s"',;}]+/gi;
+  /((?<![A-Za-z0-9_-])[A-Za-z0-9_-]*(?:api[_-]?key|token|secret|password|passwd|access[_-]?key|private[_-]?key|credentials?)["']?\s*[:=]\s*["']?(?:Bearer\s+)?)[^\s"',;}]+/gi;
 const REDACT_BEARER_RE = /\b(Bearer|Basic|Token)\s+[A-Za-z0-9._~+/=-]{8,}/gi;
-const REDACT_URL_CREDS_RE = /([a-z][a-z0-9+.-]*:\/\/[^/\s:@'"]+:)[^/\s@'"]+(@)/gi;
+// Each pattern starts a match only at the start of a name or scheme, and bounds userinfo, so a
+// long line stays linear (no match attempt rescans a run from every position in it).
+const REDACT_URL_CREDS_RE =
+  /((?<![a-z0-9+.-])[a-z][a-z0-9+.-]*:\/\/[^/\s:@'"]{1,256}:)[^/\s@'"]{1,1024}(@)/gi;
 // Provider token shapes: GitHub (classic gh[pousr]_ and fine-grained github_pat_), Hugging Face,
 // OpenAI-style sk-, Slack, Google, Doppler service/personal tokens, AWS access key ids, JWTs, npm
 // and GitLab. The trailing lookahead (not \b) also ends tokens whose last character is - or _.
@@ -322,7 +325,8 @@ const PASSWORD_FLAG_CMDS = new Set(["sshpass", "mysql", "mysqldump", "mariadb", 
 // An Authorization header name (Proxy-Authorization and other prefixes too), with the quote that may
 // open the header (`-H "Authorization:`) or close the name (`"Authorization": "…"`). These headers are
 // redacted here, so REDACT_HEADER_SECRET_RE leaves them out.
-const AUTH_HEADER_NAME_RE = /(["']?)\b([A-Za-z0-9_-]*authorization)(["']?)\s*[:=]\s*/gi;
+const AUTH_HEADER_NAME_RE =
+  /(["']?)(?<![A-Za-z0-9_-])([A-Za-z0-9_-]*authorization)(["']?)\s*[:=]\s*/gi;
 
 // The auth scheme word that opens a header value (`Basic`, `Digest`, `AWS4-HMAC-SHA256`, …).
 const AUTH_SCHEME_RE = /^[A-Za-z][A-Za-z0-9._~+-]*\s+(?=\S)/;

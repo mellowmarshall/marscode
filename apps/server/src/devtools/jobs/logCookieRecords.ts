@@ -99,6 +99,17 @@ function redactRecordValue(
 
 type RecordKind = "header" | "set-header" | "cookie";
 
+/** Starts of the `{…}` / `(…)` objects still open at the end of the text (strings skipped). */
+function openObjects(line: string): Set<number> {
+  const stack: number[] = [];
+  for (let i = 0; i < line.length; i += 1) {
+    if (isQuote(line[i])) i = stringEnd(line, i) - 1;
+    else if (line[i] === "{" || line[i] === "(") stack.push(i);
+    else if (line[i] === "}" || line[i] === ")") stack.pop();
+  }
+  return new Set(stack);
+}
+
 /**
  * Classifies each object from its own keys (a child's keys do not count): a Cookie / Set-Cookie
  * header record, or a cookie object (a `name` key and a cookie attribute key).
@@ -147,7 +158,9 @@ export function redactHeaderRecords(line: string): string {
   const matches = [...line.matchAll(RECORD_VALUE_RE)];
   if (matches.length === 0) return line;
   const kinds = recordKinds(line);
-  if (kinds.size === 0) return line;
+  // A record still being written (a live tail) may get its name line later: until it closes, an
+  // unclassified open record's value is redacted as a header value (fail safe).
+  for (const open of openObjects(line)) if (!kinds.has(open)) kinds.set(open, "header");
   const objects = innermostObjects(
     line,
     matches.map((match) => match.index),

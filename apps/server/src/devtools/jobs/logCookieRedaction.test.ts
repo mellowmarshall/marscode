@@ -787,3 +787,18 @@ describe("redactLogLine thirteenth playbook review regressions", () => {
     expect(redactCookieBlocks(window)).toEqual(window);
   });
 });
+
+describe("redactLogLine fourteenth playbook review regressions", () => {
+  it("redacts the value of a record still being written before its name line arrives", () => {
+    const live = ["{", `  "value": "sid=${SID}",`];
+    expectNoSecrets(redactCookieBlocks(live).map(redactLogLine).join("\n"), [SID]);
+    expectNoSecrets(redactLogLine(`{"value": "sid=${SID}",`), [SID]);
+  });
+
+  it("redacts a Set-Cookie array cut open at the top of a tail window", () => {
+    const window = [`    "sid=${SID}; Path=/",`, `    "csrf=${CSRF}; Secure"`, "  ]", "}", "done"];
+    const out = redactCookieBlocks(window).map(redactLogLine).join("\n");
+    expectNoSecrets(out, [SID, CSRF]);
+    expect(out).toContain("Path=/");
+  });
+});

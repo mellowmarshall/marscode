@@ -13,6 +13,8 @@ import { openValidatedLogFile, redactLogLine, type ValidatedLogHandle } from "./
 import { extractGenericProgress } from "./progressExtractor.ts";
 import type { JobLogSourceConfig } from "./types.ts";
 
+const MAX_REDACTED_LINE_CHARS = 65_536;
+
 const EMPTY_FIELDS: ReadonlyMap<string, ExtractedNumericValue> = new Map();
 const EMPTY_STRINGS: ReadonlyMap<string, string> = new Map();
 
@@ -157,8 +159,9 @@ export class AdaptiveLogTailer {
   private pushTailLine(raw: string): void {
     const stripped = stripAnsi(raw).trimEnd();
     if (!stripped) return;
-    // Redact before clipping: a clip could cut off the part that names a secret.
-    const clean = redactLogLine(stripped);
+    // Redact before clipping: a clip could cut off the part that names a secret. The bound keeps
+    // the work per line small on a huge line; the display keeps 512 characters anyway.
+    const clean = redactLogLine(stripped.slice(0, MAX_REDACTED_LINE_CHARS));
     const clipped = clean.length > 512 ? `${clean.slice(0, 512)}…` : clean;
     const bytes = Buffer.byteLength(clipped, "utf8");
     this.tailLines.push(clipped);
