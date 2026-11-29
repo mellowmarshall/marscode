@@ -153,8 +153,8 @@ export const gitLines = (cwd: string, args: ReadonlyArray<string>) =>
 // Ignored files that checks read: generated sources, declarations, and env files.
 const checkInput = /(^|\/)\.(generated|astro)\/|\.d\.ts$|(^|\/)\.env[^/]*$/;
 const inNodeModules = /(^|\/)node_modules\//;
-// Metro writes these whenever a tool loads apps/mobile/metro.config.js, built only from tracked
-// sources the key already covers; listing them made the key change during a run.
+// Metro writes these when it bundles or serves (apps/mobile/metro.config.js), built only from
+// tracked sources the key already covers, so a dev server can't change the key mid-run.
 const metroOutputs =
   /^apps\/mobile\/\.generated\/(device-stream|preview-stream|third-party-licenses)\//;
 

@@ -4,6 +4,7 @@ const { pathToFileURL } = require("node:url");
 const { getDefaultConfig } = require("expo/metro-config");
 const { withUniwindConfig } = require("uniwind/metro");
 const extraThemes = require("./generated-uniwind-theme-names.json");
+const { isMetroDefaults } = require("./metroDefaults.js");
 
 /** @type {import("expo/metro-config").MetroConfig} */
 const config = getDefaultConfig(__dirname);
@@ -110,11 +111,19 @@ async function prepareStreamScripts() {
   }
 }
 
-module.exports = Promise.all([generateMobileThirdPartyLicenses(), prepareStreamScripts()]).then(
-  () =>
-    withUniwindConfig(config, {
-      cssEntryFile: "./global.css",
-      extraThemes,
-      polyfills: { rem: 14 },
-    }),
-);
+const finalConfig = withUniwindConfig(config, {
+  cssEntryFile: "./global.css",
+  extraThemes,
+  polyfills: { rem: 14 },
+});
+
+// Generate only when Metro or Expo loads this to bundle or serve; knip and tests that load it
+// must not write .generated/ into the checkout.
+let generated;
+module.exports = async (defaults) => {
+  if (isMetroDefaults(defaults)) {
+    generated ??= Promise.all([generateMobileThirdPartyLicenses(), prepareStreamScripts()]);
+    await generated;
+  }
+  return finalConfig;
+};

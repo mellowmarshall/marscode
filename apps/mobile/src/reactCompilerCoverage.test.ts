@@ -9,7 +9,8 @@ const requireFromMobile = NodeModule.createRequire(NodePath.join(mobileRoot, "pa
 const babel: {
   transformFileSync: (file: string, options: Record<string, unknown>) => unknown;
 } = requireFromMobile("@babel/core");
-const metroConfig: Promise<{ transformer: { babelTransformerPath: string } }> =
+// Called without Metro's defaults, the config writes no generated modules.
+const loadMetroConfig: () => Promise<{ transformer: { babelTransformerPath: string } }> =
   requireFromMobile("./metro.config.js");
 
 // Remove bailout entries and manual memoization when compilation starts; this check rejects stale entries.
@@ -137,7 +138,7 @@ function compilerCachedCalls(file: string, callee: string): boolean[] {
 
 describe("React Compiler coverage", () => {
   it("Metro's transformer applies the compiler", async () => {
-    const { transformer } = await metroConfig;
+    const { transformer } = await loadMetroConfig();
     const metroTransformer = requireFromMobile(transformer.babelTransformerPath);
     const filename = NodePath.join(
       mobileRoot,
