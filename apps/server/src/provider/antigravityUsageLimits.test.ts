@@ -11,11 +11,8 @@ import * as Path from "effect/Path";
 import * as TestClock from "effect/testing/TestClock";
 import { FetchHttpClient, HttpClient, HttpClientResponse } from "effect/http";
 
-import {
-  decodeGoKeyringSecret,
-  makeAntigravityUsageProbe,
-  readWindowsCliCredential,
-} from "./antigravityUsageLimits.ts";
+import { decodeGoKeyringSecret, readWindowsCliCredential } from "./antigravityKeyring.ts";
+import { makeAntigravityUsageProbe } from "./antigravityUsageLimits.ts";
 
 const summary = {
   groups: [
@@ -75,6 +72,7 @@ const fixture = Effect.fn("AntigravityUsageTest.fixture")(function* (
     /** Reads the OS keyring instead of `keyringSecret`. */
     nativeKeyring?: boolean;
     revokeFirstTokenAfterFirstProbe?: boolean;
+    allowCustomBearer?: boolean;
   } = {},
 ) {
   const fs = yield* FileSystem.FileSystem;
@@ -93,7 +91,7 @@ const fixture = Effect.fn("AntigravityUsageTest.fixture")(function* (
       }),
     );
   if (!options.missingToken) yield* writeToken(options.refreshToken ?? "refresh-a");
-  const requests: Array<{ url: string; body: string }> = [];
+  const requests: Array<{ url: string; body: string; authorization?: string }> = [];
   let tokenCount = 0;
   let summaryCallsWithFirstToken = 0;
   const http = HttpClient.make((request, url, _signal, fiber) =>
@@ -102,7 +100,11 @@ const fixture = Effect.fn("AntigravityUsageTest.fixture")(function* (
       expect(init?.redirect).toBe("manual");
       const body =
         request.body._tag === "Uint8Array" ? new TextDecoder().decode(request.body.body) : "";
-      requests.push({ url: request.url, body });
+      requests.push({
+        url: request.url,
+        body,
+        ...(request.headers.authorization ? { authorization: request.headers.authorization } : {}),
+      });
       if (request.url.endsWith("/token")) {
         expect(new URLSearchParams(body).get("grant_type")).toBe("refresh_token");
         tokenCount += 1;
@@ -117,7 +119,7 @@ const fixture = Effect.fn("AntigravityUsageTest.fixture")(function* (
           ),
         );
       }
-      if (!options.revokeFirstTokenAfterFirstProbe) {
+      if (!options.revokeFirstTokenAfterFirstProbe && !options.allowCustomBearer) {
         expect(request.headers.authorization).toBe("Bearer access-token");
       }
       if (request.url.endsWith("/userinfo")) {
@@ -128,7 +130,9 @@ const fixture = Effect.fn("AntigravityUsageTest.fixture")(function* (
             : Response.json({}, { status: 403 }),
         );
       }
-      expect(JSON.parse(body)).toEqual(options.missingToken ? {} : { project: "project-id" });
+      if (!options.allowCustomBearer) {
+        expect(JSON.parse(body)).toEqual(options.missingToken ? {} : { project: "project-id" });
+      }
       expect(request.headers["user-agent"]).toMatch(/^antigravity\/hub\/2\.24\.0 /);
       if (
         options.revokeFirstTokenAfterFirstProbe &&
@@ -707,6 +711,84 @@ describe("Antigravity subscription limits", () => {
       );
       expect(limits.unavailable?.reason).not.toBe("unsupported");
     }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.effect(
+    "prefers a newer antigravity-oauth-token over a stale acp_token.json and does not fall back to the stale account when expired",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(
+          DateTime.toEpochMillis(DateTime.makeUnsafe("2026-10-09T12:00:00Z")),
+        );
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const { probe, tokenPath, requests } = yield* fixture({
+          userId: "google-user-2",
+          allowCustomBearer: true,
+        });
+        const cliTokenPath = path.join(path.dirname(tokenPath), "antigravity-oauth-token");
+
+        // Prime cache with the legacy acp_token.json first.
+        const first = yield* probe;
+        expect(first.unavailable).toBeUndefined();
+        expect(requests.some((request) => request.url.endsWith("/token"))).toBe(true);
+        requests.length = 0;
+
+        // Switching accounts in agy 1.5.x writes antigravity-oauth-token without removing acp_token.json.
+        const oldTime = DateTime.toDateUtc(DateTime.makeUnsafe("2026-10-01T00:00:00Z"));
+        const newTime = DateTime.toDateUtc(DateTime.makeUnsafe("2026-10-09T11:30:00Z"));
+        yield* fs.writeFileString(
+          cliTokenPath,
+          JSON.stringify({
+            token: {
+              access_token: "cli-account-2-token",
+              refresh_token: "cli-refresh-2",
+              expiry: "2026-10-09T14:00:00Z",
+            },
+          }),
+        );
+        yield* fs.utimes(tokenPath, oldTime, oldTime);
+        yield* fs.utimes(cliTokenPath, newTime, newTime);
+
+        const second = yield* probe;
+        expect(second.unavailable).toBeUndefined();
+        expect(second.windows).toHaveLength(4);
+        expect(requests.some((request) => request.url.endsWith("/token"))).toBe(false);
+        expect(
+          requests.some((request) => request.authorization === "Bearer cli-account-2-token"),
+        ).toBe(true);
+        expect(
+          requests
+            .filter((request) => request.url.endsWith(":retrieveUserQuotaSummary"))
+            .every((request) => request.body === "{}"),
+        ).toBe(true);
+
+        // If the newer CLI sign-in expires, do not silently fall back to the stale acp_token.json.
+        requests.length = 0;
+        yield* fs.writeFileString(
+          cliTokenPath,
+          JSON.stringify({
+            token: {
+              access_token: "cli-account-2-expired",
+              refresh_token: "cli-refresh-2",
+              expiry: "2026-10-09T12:00:30Z",
+            },
+          }),
+        );
+        yield* fs.utimes(cliTokenPath, newTime, newTime);
+
+        const expired = yield* probe;
+        expect(expired.unavailable?.reason).toBe("probeFailed");
+        expect(requests).toEqual([]);
+
+        // When acp_token.json is strictly newer than antigravity-oauth-token, acp_token.json wins.
+        const newerAcpTime = DateTime.toDateUtc(DateTime.makeUnsafe("2026-10-09T11:45:00Z"));
+        yield* fs.utimes(tokenPath, newerAcpTime, newerAcpTime);
+
+        const third = yield* probe;
+        expect(third.unavailable).toBeUndefined();
+        expect(requests.some((request) => request.url.endsWith("/token"))).toBe(true);
+      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 
   it.effect("reads a Gemini Enterprise keyring sign-in and reports when it has expired", () =>
