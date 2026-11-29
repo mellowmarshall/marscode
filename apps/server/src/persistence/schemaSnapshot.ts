@@ -27,6 +27,7 @@ const SNAPSHOT_HEADER = [
 ].join("\n");
 
 interface SqliteSchemaRow {
+  readonly rowid: number;
   readonly type: "table" | "index" | "trigger" | "view";
   readonly name: string;
   readonly tbl_name: string;
@@ -63,14 +64,14 @@ function compareCodeUnits(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
-function ddlSortKey(row: SqliteSchemaRow): readonly [number, string] {
+function ddlPhase(row: SqliteSchemaRow): number {
   if (row.type === "table") {
     const isVirtual = /^\s*CREATE\s+VIRTUAL\s+TABLE\b/iu.test(row.sql ?? "");
-    return [isVirtual ? 1 : 0, row.name];
+    return isVirtual ? 1 : 0;
   }
-  if (row.type === "index") return [2, row.name];
-  if (row.type === "trigger") return [3, row.name];
-  return [4, row.name];
+  if (row.type === "index") return 2;
+  if (row.type === "trigger") return 3;
+  return 4;
 }
 
 /**
@@ -80,10 +81,11 @@ function ddlSortKey(row: SqliteSchemaRow): readonly [number, string] {
 export const dumpSchemaSnapshotFromClient = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const schemaRows = yield* sql<SqliteSchemaRow>`
-    SELECT type, name, tbl_name, sql
+    SELECT rowid, type, name, tbl_name, sql
     FROM sqlite_schema
     WHERE sql IS NOT NULL
       AND name NOT LIKE 'sqlite_%'
+    ORDER BY rowid ASC
   `;
 
   const virtualTables = new Set<string>();
@@ -99,12 +101,15 @@ export const dumpSchemaSnapshotFromClient = Effect.gen(function* () {
     }
   }
 
+  // Preserve sqlite_schema rowid (migration creation) order within each DDL phase:
+  // SQLite's query planner walks a table's indexes in reverse creation order when stats are absent,
+  // so alphabetical reordering can cause a general index to shadow a partial index.
   const filteredDdl = schemaRows
     .filter((row) => !shadowTables.has(row.name) && !shadowTables.has(row.tbl_name))
     .toSorted((a, b) => {
-      const [pa, na] = ddlSortKey(a);
-      const [pb, nb] = ddlSortKey(b);
-      return pa !== pb ? pa - pb : compareCodeUnits(na, nb);
+      const pa = ddlPhase(a);
+      const pb = ddlPhase(b);
+      return pa !== pb ? pa - pb : a.rowid - b.rowid;
     });
 
   const tableDdl = filteredDdl.filter((row) => row.type === "table");
