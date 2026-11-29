@@ -350,12 +350,8 @@ export async function runJob(deps: ShipQueueDeps, id: string): Promise<JobStep> 
  * Next runnable job for a repo: an already-running job finishes before a queued or
  * newly-resumed job jumps ahead of it; unexpired idle challenge holds are skipped.
  */
-function nextRepoJob(
-  deps: ShipQueueDeps,
-  jobs: ReadonlyArray<JobRecord>,
-  skipped?: ReadonlySet<string>,
-): JobRecord | undefined {
-  const runnable = jobs.filter((job) => !skipped?.has(job.id) && !isChallengeHoldIdle(deps, job));
+function nextRepoJob(deps: ShipQueueDeps, jobs: ReadonlyArray<JobRecord>): JobRecord | undefined {
+  const runnable = jobs.filter((job) => !isChallengeHoldIdle(deps, job));
   return runnable.find((job) => job.state === "running") ?? runnable[0];
 }
 
@@ -367,10 +363,9 @@ async function drainRepo(
   onEnded?: (jobId: string) => void,
 ): Promise<void> {
   const selfVersion = deps.workerVersion?.version;
-  const skipped = new Set<string>();
   for (;;) {
     const jobs = openJobsByRepo(deps.root).get(repo) ?? [];
-    const head = nextRepoJob(deps, jobs, skipped);
+    const head = nextRepoJob(deps, jobs);
     if (!head) return;
     const currentVersion = readCurrentWorkerVersion(deps.root)?.version;
     if (!jobMatchesWorkerVersion(head, selfVersion, currentVersion)) return;
@@ -389,10 +384,7 @@ async function drainRepo(
     if (step === "blocked") {
       blocked.push(head.id);
       const fresh = readJob(deps.root, head.id);
-      if (fresh && isChallengeHoldIdle(deps, fresh)) {
-        skipped.add(head.id);
-        continue;
-      }
+      if (fresh && isChallengeHoldIdle(deps, fresh)) continue;
       return;
     }
     ended.push(head.id);

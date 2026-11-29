@@ -483,7 +483,7 @@ describe("hot-reloadable ci-hosts.json, repo declarations, and sq_pins.json", ()
     expect(h2.manifest?.hosts.map((h) => h.name)).toEqual(["ci-x86-1", "ci-x86-2"]);
     expect("vp" in (h2.manifest?.toolchain ?? {})).toBe(true);
 
-    // Repo declaration hot reload: .tree-guard.conf -> updated by playbook.json ci block.
+    // Repo declaration hot reload: .tree-guard.conf wins per field; playbook.json fills unset fields.
     NodeFS.writeFileSync(
       NodePath.join(repoDir, ".tree-guard.conf"),
       "ship_repo=acme-fixture/sample\nship_ci_tool=node@>=20\n",
@@ -501,8 +501,18 @@ describe("hot-reloadable ci-hosts.json, repo declarations, and sq_pins.json", ()
     const d2 = declReloader.reload();
     expect(d2.changed).toBe(true);
     expect(d2.generation).toBe(2);
-    expect(d2.declaration.ciTools).toEqual(["node@>=22", "vp@>=0.1"]);
+    expect(d2.declaration.ciTools).toEqual(["node@>=20"]);
     expect(d2.declaration.ciArch).toEqual(["x86_64"]);
+
+    NodeFS.writeFileSync(
+      NodePath.join(repoDir, ".tree-guard.conf"),
+      "ship_repo=acme-fixture/sample\nship_ci_tool=node@>=22\nship_ci_tool=vp@>=0.1\n",
+    );
+    const d3 = declReloader.reload();
+    expect(d3.changed).toBe(true);
+    expect(d3.generation).toBe(3);
+    expect(d3.declaration.ciTools).toEqual(["node@>=22", "vp@>=0.1"]);
+    expect(d3.declaration.ciArch).toEqual(["x86_64"]);
 
     // Pins hot reload.
     const makePinDoc = (depName: string) => ({
