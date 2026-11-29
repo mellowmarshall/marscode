@@ -384,4 +384,40 @@ describe("ShipQueuePanel at the default window size", () => {
       .element(page.getByTestId("ship-queue-host"))
       .toHaveTextContent("ci-host-builder-02");
   });
+
+  it("keeps ShipQueueMiniCard blue on its last step while a merged job still runs", async () => {
+    const merged: ShipQueueJob = {
+      id: "1005",
+      state: "running",
+      submitted_at: "2026-01-02T10:00:00.000Z",
+      push_exit: 0,
+      pr: 65,
+      merge_exit: 0,
+    };
+    const cases: ReadonlyArray<readonly [ShipQueueJob, string]> = [
+      [{ ...merged, stage: "cleanup", last_marker: "MERGE_EXIT=0" }, "Merge"],
+      [{ ...merged, stage: "deploy", last_marker: "POST_MERGE job=1005" }, "Deploy"],
+      [{ ...merged, stage: "deployed", sync_exit: 0, last_marker: "SYNC_EXIT=0" }, "Deploy"],
+    ];
+    for (const [job, step] of cases) {
+      await using _screen = await render(
+        <TooltipProvider delay={0}>
+          <div style={{ width: 220 }}>
+            <ShipQueueMiniCard
+              job={job}
+              nowMs={Date.parse("2026-01-02T10:01:00.000Z")}
+              cancelling={false}
+              actionError={null}
+              onCancel={() => {}}
+              onDismiss={() => {}}
+            />
+          </div>
+        </TooltipProvider>,
+      );
+      const label = page.getByText(step, { exact: true });
+      await expect.element(label).toBeVisible();
+      expect(label.element().parentElement?.className).toContain("text-info-foreground");
+      expect(document.querySelector(".bg-info.animate-pulse")).not.toBeNull();
+    }
+  });
 });
