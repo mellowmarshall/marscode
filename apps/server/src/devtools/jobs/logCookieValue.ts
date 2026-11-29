@@ -24,9 +24,9 @@ const SET_COOKIE_ATTRIBUTES = new Set([
  */
 function redactCookiePair(segment: string): string {
   if (segment.trim() === "") return segment;
-  const lead = /^\s*/.exec(segment)![0];
-  const trail = /\s*$/.exec(segment.slice(lead.length))![0];
-  const body = segment.slice(lead.length, segment.length - trail.length);
+  const body = segment.trim();
+  const lead = segment.slice(0, segment.length - segment.trimStart().length);
+  const trail = segment.slice(segment.trimEnd().length);
   const eq = body.indexOf("=");
   // A cookie name has no whitespace: `SECRET trace=1` is a value that runs into other text.
   // An empty or `=`-only value is Base64 padding of an opaque value (`YQ==`), not a name.

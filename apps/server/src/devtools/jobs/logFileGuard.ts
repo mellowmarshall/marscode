@@ -367,8 +367,9 @@ function redactAuthorizationValues(line: string): string {
 }
 
 export function redactLogLine(line: string): string {
-  const preRedacted = redactCookieValues(redactAuthorizationValues(line))
-    .replace(REDACT_URL_CREDS_RE, "$1[REDACTED]$2")
+  // URL credentials first: a later pass could consume the `@` that ends a URL password.
+  const urlRedacted = line.replace(REDACT_URL_CREDS_RE, "$1[REDACTED]$2");
+  const preRedacted = redactCookieValues(redactAuthorizationValues(urlRedacted))
     .replace(REDACT_HEADER_SECRET_RE, "$1[REDACTED]")
     .replace(REDACT_BEARER_RE, "$1 [REDACTED]")
     .replace(REDACT_KNOWN_KEY_RE, "[REDACTED]");

@@ -27,6 +27,19 @@ const NETSCAPE_JAR_RE =
 
 export const isQuote = (ch: string | undefined): ch is '"' | "'" => ch === '"' || ch === "'";
 
+/**
+ * Whether a quote at `at` opens a string for the object scanners: not an apostrophe between word
+ * characters (`it's`), and closed before the line ends; prose quotes stay plain characters.
+ */
+export function opensString(line: string, at: number): boolean {
+  if (!isQuote(line[at])) return false;
+  if (line[at] === "'" && /\w/.test(line[at - 1] ?? "") && /\w/.test(line[at + 1] ?? "")) {
+    return false;
+  }
+  const end = stringEnd(line, at);
+  return end - 1 > at && line[end - 1] === line[at];
+}
+
 /** End index (exclusive) of the quoted string that opens at `at`, or the line length. */
 export function stringEnd(line: string, at: number): number {
   const close = closingQuoteIndex(line, line[at]!, at + 1);
@@ -51,7 +64,7 @@ function innermostObjects(line: string, positions: ReadonlyArray<number>): Map<n
       if (top !== undefined) result.set(i, top);
       k += 1;
     }
-    if (isQuote(line[i])) {
+    if (opensString(line, i)) {
       const end = stringEnd(line, i);
       while (k < positions.length && positions[k]! < end) k += 1;
       i = end - 1;
@@ -102,7 +115,7 @@ type RecordKind = "header" | "set-header" | "cookie";
 function openObjects(line: string): Set<number> {
   const stack: number[] = [];
   for (let i = 0; i < line.length; i += 1) {
-    if (isQuote(line[i])) i = stringEnd(line, i) - 1;
+    if (opensString(line, i)) i = stringEnd(line, i) - 1;
     else if (line[i] === "{" || line[i] === "(") stack.push(i);
     else if (line[i] === "}" || line[i] === ")") stack.pop();
   }

@@ -856,3 +856,29 @@ describe("redactLogLine sixteenth playbook review regressions", () => {
     expectNoSecrets(redactCookieBlocks(window).map(redactLogLine).join("\n"), [SID, CSRF]);
   });
 });
+
+describe("redactLogLine seventeenth playbook review regressions", () => {
+  it("redacts a URL password that holds a cookie-like suffix", () => {
+    const redacted = redactLogLine(`git clone https://user:${SID}.cookie=x@example.test/repo.git`);
+    expectNoSecrets(redacted, [SID]);
+    expect(redacted).toContain("https://user:[REDACTED]@example.test/repo.git");
+  });
+
+  it("redacts a header map value on the line after its key", () => {
+    const lines = ["{", '  "Cookie":', `    "sid=${SID}; pref=${PREF}",`, '  "Accept": "*/*"', "}"];
+    const out = redactCookieBlocks(lines).map(redactLogLine).join("\n");
+    expectNoSecrets(out, [SID, PREF]);
+    expect(out).toContain('"Accept": "*/*"');
+  });
+
+  it("redacts a same-line record after an apostrophe in prose", () => {
+    const line = `It's done: {"name":"Cookie","value":"sid=${SID}"}`;
+    expectNoSecrets(redactLogLine(line), [SID]);
+    expectNoSecrets(redactCookieBlocks([line, "next"]).map(redactLogLine).join("\n"), [SID]);
+  });
+
+  it("keeps a cookie value with a long run of spaces linear", () => {
+    const line = `Cookie: a=${" ".repeat(200000)}b; sid=${SID}`;
+    expectNoSecrets(redactLogLine(line), [SID]);
+  });
+});
