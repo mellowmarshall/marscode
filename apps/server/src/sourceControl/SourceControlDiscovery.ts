@@ -138,13 +138,18 @@ export const make = Effect.gen(function* () {
   return SourceControlDiscovery.of({
     discover: Effect.andThen(
       refreshPath,
-      Effect.all({
-        versionControlSystems: Effect.all(
-          VCS_PROBES.map((entry) => probe(entry)) as ReadonlyArray<Effect.Effect<VcsDiscoveryItem>>,
-          { concurrency: "unbounded" },
-        ),
-        sourceControlProviders: sourceControlProviders.discover,
-      }),
+      Effect.all(
+        {
+          versionControlSystems: Effect.all(
+            VCS_PROBES.map((entry) => probe(entry)) as ReadonlyArray<
+              Effect.Effect<VcsDiscoveryItem>
+            >,
+            { concurrency: "unbounded" },
+          ),
+          sourceControlProviders: sourceControlProviders.discover,
+        },
+        { concurrency: "unbounded" },
+      ),
     ),
   });
 });

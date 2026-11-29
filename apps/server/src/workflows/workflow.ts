@@ -32,6 +32,7 @@ import {
 import type { WorkflowAgents } from "./WorkflowAgents.ts";
 import { unavailable, WorkflowForge } from "./WorkflowForge.ts";
 import * as WorkflowStore from "./WorkflowStore.ts";
+import { withoutRoutineSpans } from "@t3tools/shared/observability";
 
 /** A step that could not be completed. Its run is paused until someone resumes it. */
 export class StepFailed extends Schema.TaggedError<StepFailed>()("StepFailed", {
@@ -309,12 +310,15 @@ const stepAs = <A, I, X, E>(
       `step/${name}`,
       options.returns,
       settle(
-        retry.times === 0
-          ? execute
-          : Effect.retry(execute, {
-              times: retry.times,
-              ...(retry.schedule === undefined ? {} : { schedule: retry.schedule }),
-            }),
+        // A step and its retry schedule are the workflow author's own work, never sampled.
+        withoutRoutineSpans(
+          retry.times === 0
+            ? execute
+            : Effect.retry(execute, {
+                times: retry.times,
+                ...(retry.schedule === undefined ? {} : { schedule: retry.schedule }),
+              }),
+        ),
       ).pipe(
         // A value that does not encode fails the step, so it is never marked done first.
         Effect.tap((value) =>
