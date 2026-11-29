@@ -239,3 +239,48 @@ export const startPluginGatedBroker = Effect.fn("PluginGate.startPluginGatedBrok
     }),
   );
 });
+
+export interface PluginStreamAbortGate {
+  readonly getSignal: () => AbortSignal;
+  readonly combineSignal: (outer: AbortSignal) => AbortSignal;
+}
+
+function createStreamAbortGateHandle() {
+  let controller = new AbortController();
+  return {
+    setEnabled(enabled: boolean) {
+      if (!enabled) {
+        if (!controller.signal.aborted) controller.abort();
+      } else if (controller.signal.aborted) {
+        controller = new AbortController();
+      }
+    },
+    abort() {
+      if (!controller.signal.aborted) controller.abort();
+    },
+    gate: {
+      getSignal: () => controller.signal,
+      combineSignal: (outer: AbortSignal) => AbortSignal.any([outer, controller.signal]),
+    } satisfies PluginStreamAbortGate,
+  };
+}
+
+/**
+ * Tracks a plugin's live enabled state with a per-enable AbortController so open SSE
+ * streams for that plugin abort immediately when the plugin is disabled, while new
+ * connections succeed after re-enabling.
+ */
+export const makePluginStreamAbortGate = Effect.fn("PluginGate.makePluginStreamAbortGate")(
+  function* (select: (settings: ServerSettings) => boolean) {
+    const handle = createStreamAbortGateHandle();
+    yield* observePluginFlag(select, (enabled) => {
+      handle.setEnabled(enabled);
+    });
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => {
+        handle.abort();
+      }),
+    );
+    return handle.gate;
+  },
+);

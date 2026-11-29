@@ -29,8 +29,10 @@ import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import {
   checkDevtoolsPluginRoute,
   filterEnabledMuxTopics,
+  makePluginStreamAbortGate,
   pluginDisabledResponse,
   startPluginGatedBroker,
+  type PluginStreamAbortGate,
 } from "../plugins/PluginGate.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -102,12 +104,23 @@ function shouldAutoStartBroker(
   return config.value.devUrl === undefined;
 }
 
+function buildDevdeckEventPath(incoming: URLSearchParams): string {
+  const forward = new URLSearchParams();
+  for (const key of ["panels", "passive", "delta", "node"]) {
+    const val = incoming.get(key);
+    if (val !== null) forward.set(key, val);
+  }
+  const qs = forward.toString();
+  return qs ? `/api/events?${qs}` : "/api/events";
+}
+
 export const makeHandler = Effect.fn("DevtoolsHttp.makeHandler")(function* (
   broker: GuardGrantBroker,
   jobRegistry: JobRegistry.JobRegistryService,
   sseLimiter: SseLimiter = createSseLimiter(),
   shipQueueRootOverride?: string,
   nativeFleet?: NativeFleetService,
+  shipQueueGate?: PluginStreamAbortGate,
 ) {
   const request = yield* HttpServerRequest.HttpServerRequest;
   const url = requestUrl(request);
@@ -152,13 +165,7 @@ export const makeHandler = Effect.fn("DevtoolsHttp.makeHandler")(function* (
       if (topics.size === 0) {
         return pluginDisabledResponse(rawTopics.has("guards") ? "hostGuards" : "shipQueue");
       }
-      const forwardParams = new URLSearchParams();
-      for (const key of ["panels", "passive", "delta", "node"]) {
-        const val = incoming.get(key);
-        if (val !== null) forwardParams.set(key, val);
-      }
-      const qs = forwardParams.toString();
-      const devdeckApiPath = qs ? `/api/events?${qs}` : "/api/events";
+      const devdeckApiPath = buildDevdeckEventPath(incoming);
       if (topics.has("devdeck") && !isAllowedFleetPath("GET", devdeckApiPath)) {
         return jsonResponse({ error: "Invalid DevDeck event parameters" }, 400);
       }
@@ -181,6 +188,7 @@ export const makeHandler = Effect.fn("DevtoolsHttp.makeHandler")(function* (
             includeCmdline,
             devdeckApiPath,
             nativeFleet,
+            shipQueueSignal: shipQueueGate?.getSignal(),
           }),
         invalidated,
         true,
@@ -215,17 +223,7 @@ export const makeHandler = Effect.fn("DevtoolsHttp.makeHandler")(function* (
     }
 
     if (subPath === "/devdeck/events") {
-      const rawQuery = url.value.search;
-      const forwardParams = new URLSearchParams();
-      if (rawQuery) {
-        const incoming = new URLSearchParams(rawQuery);
-        for (const key of ["panels", "passive", "delta", "node"]) {
-          const val = incoming.get(key);
-          if (val !== null) forwardParams.set(key, val);
-        }
-      }
-      const qs = forwardParams.toString();
-      const devdeckApiPath = qs ? `/api/events?${qs}` : "/api/events";
+      const devdeckApiPath = buildDevdeckEventPath(new URLSearchParams(url.value.search));
       if (!isAllowedFleetPath("GET", devdeckApiPath)) {
         return jsonResponse({ error: "Invalid DevDeck event parameters" }, 400);
       }
@@ -253,7 +251,8 @@ export const makeHandler = Effect.fn("DevtoolsHttp.makeHandler")(function* (
     if (disabledShipSse !== null) return disabledShipSse;
     return webStreamToSseResponse(
       sseLimiter.shipQueue,
-      (signal) => createShipQueueEventStream(signal),
+      (signal) =>
+        createShipQueueEventStream(shipQueueGate ? shipQueueGate.combineSignal(signal) : signal),
       invalidated,
     );
   }
@@ -470,10 +469,12 @@ export function makeLayer(deps: DevtoolsDeps = {}) {
         yield* Effect.addFinalizer(() => Effect.promise(() => broker.close()));
       }
 
+      const shipQueueGate = yield* makePluginStreamAbortGate((s) => s.plugins.shipQueue.enabled);
+
       return HttpRouter.add(
         "*",
         `${DEVTOOLS_ROUTE_PREFIX}/*`,
-        makeHandler(broker, jobRegistry, sseLimiter, undefined, nativeFleet).pipe(
+        makeHandler(broker, jobRegistry, sseLimiter, undefined, nativeFleet, shipQueueGate).pipe(
           Effect.catchDefect((defect) =>
             Effect.logError("DevtoolsHttp unhandled defect", defect).pipe(
               Effect.as(

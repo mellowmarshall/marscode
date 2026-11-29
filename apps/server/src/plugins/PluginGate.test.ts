@@ -17,6 +17,7 @@ import {
   DEVTOOLS_ROUTE_OWNERS,
   disabledPluginForDevtoolsRoute,
   filterEnabledMuxTopics,
+  makePluginStreamAbortGate,
   observePluginFlag,
   resolveDevtoolsRouteOwner,
   whileEnabled,
@@ -265,4 +266,38 @@ describe("PluginGate", () => {
         yield* Scope.close(scope, Exit.void);
       }),
   );
+
+  it.effect("aborts live plugin stream signals on disable and resets on re-enable", () => {
+    const outer = new AbortController();
+    return Effect.gen(function* () {
+      const mock = yield* makeMockSettingsService(DEFAULT_SERVER_SETTINGS);
+      const scope = yield* Scope.make();
+      const gate = yield* makePluginStreamAbortGate((s) => s.plugins.shipQueue.enabled).pipe(
+        Effect.provideService(ServerSettingsSvc.ServerSettingsService, mock.service),
+        Effect.provideService(Scope.Scope, scope),
+      );
+      const firstCombined = gate.combineSignal(outer.signal);
+      expect(firstCombined.aborted).toBe(false);
+
+      yield* mock.update({
+        ...DEFAULT_SERVER_SETTINGS,
+        plugins: {
+          ...DEFAULT_SERVER_SETTINGS.plugins,
+          hostGuards: { enabled: false },
+          shipQueue: { enabled: false },
+        },
+      });
+      yield* Effect.yieldNow;
+      yield* Effect.yieldNow;
+      expect(firstCombined.aborted).toBe(true);
+      expect(outer.signal.aborted).toBe(false);
+
+      yield* mock.update(DEFAULT_SERVER_SETTINGS);
+      yield* Effect.yieldNow;
+      yield* Effect.yieldNow;
+      expect(gate.combineSignal(outer.signal).aborted).toBe(false);
+
+      yield* Scope.close(scope, Exit.void);
+    });
+  });
 });
