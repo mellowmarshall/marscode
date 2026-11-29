@@ -8,7 +8,12 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlError from "effect/sql/SqlError";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 
-import { hasPendingMigrations, runMigrations } from "./Migrations.ts";
+import {
+  AUTH_SCHEMA_MIGRATION_ID,
+  hasPendingMigrations,
+  hasRecordedMigration,
+  runMigrations,
+} from "./Migrations.ts";
 import { initializeV2Database } from "./initializeV2Database.ts";
 import { getSchemaSnapshotBytes } from "./schemaSnapshot.ts";
 import * as ServerConfig from "../config.ts";
@@ -52,17 +57,32 @@ const damagedDatabaseError = (dbPath: string, cause: SqlError.SqlError) =>
   });
 
 // CLI commands open the server's database from another process; migrating behind its owner changes the schema it runs on.
-const runMigrationsAsOwner = Effect.fn("SqlitePersistence.runMigrationsAsOwner")(function* () {
+const runMigrationsAsOwner = Effect.fn("SqlitePersistence.runMigrationsAsOwner")(function* (
+  allowLiveServerAtMinMigrationId: number | undefined,
+) {
   // With nothing pending, runMigrations only validates the recorded history and writes nothing.
   if (!(yield* hasPendingMigrations())) return yield* runMigrations();
   const { serverRuntimeStatePath } = yield* ServerConfig.ServerConfig;
-  yield* ServerOwnership.holdServerOwnershipLock(serverRuntimeStatePath).pipe(
+  const lockAcquired = yield* ServerOwnership.holdServerOwnershipLock(serverRuntimeStatePath).pipe(
+    Effect.as(true),
     Effect.catchTags({
       ServerAlreadyRunningError: ({ stateDir }) =>
-        Effect.fail(new ServerOwnsDatabaseError({ stateDir })),
+        allowLiveServerAtMinMigrationId !== undefined
+          ? hasRecordedMigration(allowLiveServerAtMinMigrationId).pipe(
+              Effect.flatMap((ready) =>
+                ready
+                  ? Effect.logDebug(
+                      "Skipping pending non-auth migrations while a live server owns the database",
+                    ).pipe(Effect.as(false))
+                  : Effect.fail(new ServerOwnsDatabaseError({ stateDir })),
+              ),
+            )
+          : Effect.fail(new ServerOwnsDatabaseError({ stateDir })),
     }),
   );
-  yield* runMigrations();
+  if (lockAcquired) {
+    yield* runMigrations();
+  }
 }, Effect.scoped);
 
 const makeLayerSetup = <E, R>(migrate: Effect.Effect<unknown, E, R>) =>
@@ -174,5 +194,14 @@ export const layerConfig = makeLayerConfig(layerFromPath);
 
 /** For CLI commands: pending migrations run only while no server owns the T3 home. */
 export const layerCliConfig = makeLayerConfig(
-  makeLayerFromPath(() => makeLayerSetup(runMigrationsAsOwner())),
+  makeLayerFromPath(() => makeLayerSetup(runMigrationsAsOwner(undefined))),
+);
+
+/**
+ * For CLI commands that only authenticate via `EnvironmentAuth` to a live server:
+ * when a running server already owns the database at or above `AUTH_SCHEMA_MIGRATION_ID`,
+ * open the existing schema without running unrelated pending migrations.
+ */
+export const layerCliAuthConfig = makeLayerConfig(
+  makeLayerFromPath(() => makeLayerSetup(runMigrationsAsOwner(AUTH_SCHEMA_MIGRATION_ID))),
 );

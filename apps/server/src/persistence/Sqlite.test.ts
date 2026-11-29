@@ -19,7 +19,7 @@ import { vi } from "vite-plus/test";
 import * as ServerConfig from "../config.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as ServerOwnership from "../serverOwnership.ts";
-import { migrationManifest, runMigrations } from "./Migrations.ts";
+import { AUTH_SCHEMA_MIGRATION_ID, migrationManifest, runMigrations } from "./Migrations.ts";
 import * as SqlitePersistence from "./Sqlite.ts";
 
 const workerData = vi.hoisted((): Array<unknown> => []);
@@ -241,4 +241,63 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("layerCliConfig",
       yield* Effect.void.pipe(Effect.provide(SqlitePersistence.layerCliConfig));
     }).pipe(Effect.scoped, Effect.provide(layerT3Home)),
   );
+
+  it.effect(
+    "layerCliAuthConfig opens a live-server-owned home with pending post-auth migrations without mutating schema",
+    () =>
+      Effect.gen(function* () {
+        const recorded = Math.max(
+          AUTH_SCHEMA_MIGRATION_ID,
+          Math.max(...migrationManifest.map(([id]) => id)) - 1,
+        );
+        yield* migrateTo(recorded);
+        yield* ownT3Home();
+
+        const rows = yield* Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          return yield* sql<{
+            readonly count: number;
+          }>`SELECT COUNT(*) AS count FROM auth_sessions`;
+        }).pipe(Effect.provide(SqlitePersistence.layerCliAuthConfig));
+
+        assert.equal(rows[0]?.count, 0);
+        assert.equal(yield* latestRecordedMigrationId, recorded);
+      }).pipe(Effect.scoped, Effect.provide(layerT3Home)),
+  );
+
+  it.effect(
+    "layerCliAuthConfig still refuses a live-server-owned home missing required auth migrations",
+    () =>
+      Effect.gen(function* () {
+        const recorded = AUTH_SCHEMA_MIGRATION_ID - 1;
+        yield* migrateTo(recorded);
+        yield* ownT3Home();
+
+        const opened = yield* Effect.void.pipe(
+          Effect.provide(SqlitePersistence.layerCliAuthConfig),
+          Effect.result,
+        );
+
+        assert.equal(yield* latestRecordedMigrationId, recorded);
+        assert.equal(opened._tag, "Failure");
+        if (opened._tag === "Failure") {
+          assert.instanceOf(opened.failure, SqlitePersistence.ServerOwnsDatabaseError);
+        }
+      }).pipe(Effect.scoped, Effect.provide(layerT3Home)),
+  );
+
+  it("AUTH_SCHEMA_MIGRATION_ID covers every migration touching EnvironmentAuth tables", () => {
+    const migrationsDir = NodePath.join(import.meta.dirname, "Migrations");
+    const authTableRe = /\b(?:auth_sessions|auth_pairing_links|auth_connect_devices)\b/;
+    for (const [id, name] of migrationManifest) {
+      if (id <= AUTH_SCHEMA_MIGRATION_ID) continue;
+      const padded = String(id).padStart(3, "0");
+      const filePath = NodePath.join(migrationsDir, `${padded}_${name}.ts`);
+      const source = NodeFS.readFileSync(filePath, "utf8");
+      assert.isFalse(
+        authTableRe.test(source),
+        `Migration ${padded}_${name}.ts touches EnvironmentAuth tables; bump AUTH_SCHEMA_MIGRATION_ID to at least ${id}`,
+      );
+    }
+  });
 });
