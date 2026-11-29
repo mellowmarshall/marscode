@@ -1220,7 +1220,7 @@ exit ${REFUSED_EXIT_CODE}
   });
 
   it("lets the provision's guards step reset every shim to the CI PATH, with ci-node.sh choosing node", () => {
-    const { fakeHome, bin, ciDir, deskDir, env, install, expectAll } =
+    const { fakeHome, prefix, bin, ciDir, deskDir, env, install, expectAll } =
       makeReinstallFixture("hg-provision-");
     const repoRoot = NodePath.resolve(PKG_ROOT, "..", "..");
     const manifest = JSON.parse(
@@ -1276,6 +1276,11 @@ exit ${REFUSED_EXIT_CODE}
     ]);
     expect(owner.status, owner.stderr).toBe(0);
     expectAll(desk, "after the desktop install");
+    // An older run kept a desktop pnpm in real/ (it once sat at the pnpm shim's place). The CI PATH
+    // reaches the shim directory first, but the provision must still pick the CI pnpm after it.
+    const keptPnpm = NodePath.join(prefix, "lib", "marscode", "host-guards", "real", "pnpm");
+    NodeFS.mkdirSync(NodePath.dirname(keptPnpm), { recursive: true });
+    NodeFS.copyFileSync(desk("pnpm"), keptPnpm);
 
     // The provision's guards step moves every shim to the CI binaries, and node to the build.
     const repaired = provision();
