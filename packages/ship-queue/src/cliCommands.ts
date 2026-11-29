@@ -16,7 +16,7 @@ import type { ShipQueueDeps } from "./types.ts";
 import { runSweepSubcommand } from "./worktreeSweep.ts";
 
 export const EXTENDED_USAGE =
-  "pass ... | init ... | sweep [--dry-run] [DIR] | live | house STAGE BASE TIP [ALLOW...] | preflight [--review FILE] [--review-thread ID] [WORKTREE] [BODYFILE] | refuse-grant JOB | deploy REPO|DIR | ci-busy | ci-turn [--repo SLUG] LABEL -- CMD... | ci-status [REPO] | review-model ... | review-stats ... | plan [DIR] [--ref REF] | daemon | daemon-unit";
+  "pass ... | init ... | sweep [--dry-run] [DIR] | live | house STAGE BASE TIP [ALLOW...] | preflight [--review FILE] [--review-thread ID] [WORKTREE] [BODYFILE] | refuse-grant JOB | deploy REPO|DIR [--env default|test|prod|both] [--sha SHA] | ci-busy | ci-turn [--repo SLUG] LABEL -- CMD... | ci-status [REPO] | review-model ... | review-stats ... | plan [DIR] [--ref REF] | daemon | daemon-unit";
 
 /** `playbook` with the caller's terminal, as the legacy queue `exec`ed it. */
 function execPlaybook(args: ReadonlyArray<string>, io: SubcommandIo): number {

@@ -36,6 +36,8 @@ export const HANDLED_KEYS: Readonly<Record<string, string>> = {
   ship_post_merge: "after merge: the sync step",
   ship_idle: "daemon: runs while the repo has no job",
   ship_deploy: "ship-queue deploy REPO",
+  ship_deploy_test: "ship-queue deploy REPO --env test",
+  ship_deploy_prod: "ship-queue deploy REPO --env prod",
   ship_deploy_gate: "ship-queue deploy: the tests before a deploy",
   ship_pass_record: "pass: a stage whose pass on a tree is reused",
   ship_pass_exclude: "pass: paths outside a pass record's tree",

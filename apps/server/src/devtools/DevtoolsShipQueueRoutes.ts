@@ -13,6 +13,11 @@ import * as Scheduler from "../scheduling/Scheduler.ts";
 import * as ServerSettingsSvc from "../serverSettings.ts";
 import { jsonResponse, readJsonBody } from "./DevtoolsHttpContext.ts";
 import type { GuardGrantBroker } from "./GuardGrantBroker.ts";
+import {
+  dismissShipQueueDeploy,
+  listShipQueueDeploys,
+  triggerShipQueueDeploy,
+} from "./ShipQueueDeployService.ts";
 import { cancelShipQueueJob, getShipQueueStatus } from "./ShipQueueEventStream.ts";
 
 let consoleDepsSeq = 0;
@@ -39,6 +44,51 @@ export const handleShipQueueRoute = Effect.fn("DevtoolsShipQueueRoutes.handle")(
 
   if (method === "GET" && subPath === "/ship-queue/deps") {
     return jsonResponse(listShipQueueDeps(queueRoot));
+  }
+
+  if (method === "GET" && subPath === "/ship-queue/deploys") {
+    const payload = yield* Effect.promise(() => listShipQueueDeploys(queueRoot));
+    return jsonResponse(payload);
+  }
+
+  if (method === "POST" && subPath === "/ship-queue/deploys/trigger") {
+    const parsed = yield* readJsonBody;
+    if (!parsed.ok) return jsonResponse({ error: parsed.error }, parsed.status);
+    const repo = typeof parsed.value.repo === "string" ? parsed.value.repo.trim() : "";
+    const env = parsed.value.env;
+    if (env !== "default" && env !== "test" && env !== "prod" && env !== "both") {
+      return jsonResponse({ error: "env must be 'default', 'test', 'prod', or 'both'" }, 400);
+    }
+    const sha = typeof parsed.value.sha === "string" ? parsed.value.sha.trim() : undefined;
+    const threadId =
+      typeof parsed.value.threadId === "string" && parsed.value.threadId.trim()
+        ? parsed.value.threadId.trim()
+        : undefined;
+    const res = yield* Effect.promise(() =>
+      triggerShipQueueDeploy(queueRoot, {
+        repo,
+        env,
+        sha,
+        threadId,
+        actor: `${session.method}:${session.subject}`,
+      }),
+    );
+    return jsonResponse(
+      res.ok ? { ok: true, data: res.data } : { ok: false, error: res.error ?? "Deploy failed" },
+      res.status,
+    );
+  }
+
+  if (method === "POST" && subPath === "/ship-queue/deploys/dismiss") {
+    const parsed = yield* readJsonBody;
+    if (!parsed.ok) return jsonResponse({ error: parsed.error }, parsed.status);
+    const repo = typeof parsed.value.repo === "string" ? parsed.value.repo.trim() : "";
+    const promptId =
+      typeof parsed.value.promptId === "string" && parsed.value.promptId.trim()
+        ? parsed.value.promptId.trim()
+        : undefined;
+    const res = dismissShipQueueDeploy(queueRoot, { repo, promptId });
+    return jsonResponse(res, res.ok ? 200 : 400);
   }
 
   if (method === "POST" && subPath === "/ship-queue/deps/decide") {

@@ -52,6 +52,8 @@ const SCALAR_KEYS: Readonly<Record<string, keyof MutableDeclScalars>> = {
   ship_pre_cleanup: "preCleanup",
   ship_idle: "idle",
   ship_deploy: "deploy",
+  ship_deploy_test: "deployTest",
+  ship_deploy_prod: "deployProd",
   ship_deploy_gate: "deployGate",
 };
 
@@ -72,6 +74,8 @@ interface MutableDeclScalars {
   preCleanup: string;
   idle: string;
   deploy: string;
+  deployTest: string;
+  deployProd: string;
   deployGate: string;
 }
 
@@ -131,6 +135,8 @@ export function declaredStepPaths(decl: ShipDeclaration): ReadonlyArray<string> 
     decl.preCleanup,
     decl.idle,
     decl.deploy,
+    decl.deployTest,
+    decl.deployProd,
     decl.deployGate,
     ...decl.preconditions,
     ...decl.resolvers.map((r) => r.trim().split(/\s+/).slice(1).join(" ")),
@@ -169,6 +175,8 @@ export function parseShipDeclaration(
     preCleanup: "",
     idle: "",
     deploy: "",
+    deployTest: "",
+    deployProd: "",
     deployGate: "",
   };
   let ciEnv = "";

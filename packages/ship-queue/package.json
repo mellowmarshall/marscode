@@ -34,6 +34,22 @@
       "types": "./src/declarationValidation.ts",
       "import": "./src/declarationValidation.ts"
     },
+    "./deployCheckout": {
+      "types": "./src/deployCheckout.ts",
+      "import": "./src/deployCheckout.ts"
+    },
+    "./deployCli": {
+      "types": "./src/deployCli.ts",
+      "import": "./src/deployCli.ts"
+    },
+    "./deployRunner": {
+      "types": "./src/deployRunner.ts",
+      "import": "./src/deployRunner.ts"
+    },
+    "./deployState": {
+      "types": "./src/deployState.ts",
+      "import": "./src/deployState.ts"
+    },
     "./depsEngine": {
       "types": "./src/depsEngine.ts",
       "import": "./src/depsEngine.ts"
@@ -93,6 +109,10 @@
     "./policyReload": {
       "types": "./src/policyReload.ts",
       "import": "./src/policyReload.ts"
+    },
+    "./processIdentity": {
+      "types": "./src/processIdentity.ts",
+      "import": "./src/processIdentity.ts"
     },
     "./repoRequirements": {
       "types": "./src/repoRequirements.ts",
