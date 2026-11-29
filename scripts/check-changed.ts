@@ -153,7 +153,9 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     yield* Console.log(`check:changed: no changes since ${base.slice(0, 12)} (${ref}).`);
     return yield* checkedNothing;
   }
-  yield* Console.log(`check:changed: ${files.length} files since ${base.slice(0, 12)} (${ref})`);
+  yield* Console.log(
+    `check:changed: ${files.length} files since ${base.slice(0, 12)} (${ref}), concurrency ${concurrency}`,
+  );
 
   const present = yield* Effect.filter(files, (file) => fs.exists(inRoot(file)));
   const code = present.filter((file) => CODE.test(file));
@@ -296,7 +298,7 @@ export const checkChangedCommand = Command.make(
     ),
     concurrency: Flag.Int("concurrency").pipe(
       Flag.withDescription(
-        "Budget of parallel steps and typecheck workers; also CHECK_CHANGED_CONCURRENCY. Defaults to one per two cores and per 4 GiB of available memory.",
+        "Budget of parallel steps and typecheck workers; also CHECK_CHANGED_CONCURRENCY. Defaults to one per two cores and per 3 GiB of available memory.",
       ),
       Flag.optional,
     ),
