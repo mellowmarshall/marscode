@@ -77,6 +77,13 @@
   "sidebar-threads.webp": {
     "sources": [
       "apps/web/src/components/sidebar/SidebarThreadRow.tsx",
+      "apps/web/src/components/sidebar/SidebarThreadRowBadges.tsx",
+      "apps/web/src/components/sidebar/SidebarThreadRowCard.tsx",
+      "apps/web/src/components/sidebar/SidebarThreadRowCompact.tsx",
+      "apps/web/src/components/sidebar/SidebarThreadRowControls.tsx",
+      "apps/web/src/components/sidebar/SidebarThreadRowTooltip.tsx",
+      "apps/web/src/components/sidebar/SidebarThreadRowModel.ts",
+      "apps/web/src/components/sidebar/useSidebarThreadRowState.ts",
       "apps/web/src/devtools/ThreadGrantKeyBadge.tsx",
       "apps/web/src/devtools/jobs/jobsStore.ts",
       "apps/web/src/devtools/useThreadDevtoolsApprovals.ts",
@@ -87,11 +94,18 @@
       "apps/web/src/components/ui/*.tsx",
       "apps/web/test/readme/readmeMediaCapture.tsx"
     ],
-    "hash": "ae390baf7d1ef618"
+    "hash": "11c9fd8b8c23aae1"
   },
   "approval-glow.gif": {
     "sources": [
       "apps/web/src/components/sidebar/SidebarThreadRow.tsx",
+      "apps/web/src/components/sidebar/SidebarThreadRowBadges.tsx",
+      "apps/web/src/components/sidebar/SidebarThreadRowCard.tsx",
+      "apps/web/src/components/sidebar/SidebarThreadRowCompact.tsx",
+      "apps/web/src/components/sidebar/SidebarThreadRowControls.tsx",
+      "apps/web/src/components/sidebar/SidebarThreadRowTooltip.tsx",
+      "apps/web/src/components/sidebar/SidebarThreadRowModel.ts",
+      "apps/web/src/components/sidebar/useSidebarThreadRowState.ts",
       "apps/web/src/devtools/ThreadGrantKeyBadge.tsx",
       "apps/web/src/devtools/jobs/jobsStore.ts",
       "apps/web/src/devtools/useThreadDevtoolsApprovals.ts",
@@ -102,11 +116,18 @@
       "apps/web/src/components/ui/*.tsx",
       "apps/web/test/readme/readmeMediaCapture.tsx"
     ],
-    "hash": "ae390baf7d1ef618"
+    "hash": "11c9fd8b8c23aae1"
   },
   "permission-key.webp": {
     "sources": [
       "apps/web/src/components/sidebar/SidebarThreadRow.tsx",
+      "apps/web/src/components/sidebar/SidebarThreadRowBadges.tsx",
+      "apps/web/src/components/sidebar/SidebarThreadRowCard.tsx",
+      "apps/web/src/components/sidebar/SidebarThreadRowCompact.tsx",
+      "apps/web/src/components/sidebar/SidebarThreadRowControls.tsx",
+      "apps/web/src/components/sidebar/SidebarThreadRowTooltip.tsx",
+      "apps/web/src/components/sidebar/SidebarThreadRowModel.ts",
+      "apps/web/src/components/sidebar/useSidebarThreadRowState.ts",
       "apps/web/src/devtools/ThreadGrantKeyBadge.tsx",
       "apps/web/src/devtools/jobs/jobsStore.ts",
       "apps/web/src/devtools/useThreadDevtoolsApprovals.ts",
@@ -117,7 +138,7 @@
       "apps/web/src/components/ui/*.tsx",
       "apps/web/test/readme/readmeMediaCapture.tsx"
     ],
-    "hash": "ae390baf7d1ef618"
+    "hash": "11c9fd8b8c23aae1"
   },
   "fleet-icon.webp": {
     "sources": [

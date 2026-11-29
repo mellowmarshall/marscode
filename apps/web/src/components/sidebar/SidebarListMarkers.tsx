@@ -8,7 +8,7 @@ import {
   sidebarMarkerId,
   type SidebarListMarker,
 } from "../Sidebar.logic";
-import { SIDEBAR_SORTABLE_DRAG_DISABLED } from "./SidebarThreadRow";
+import { SIDEBAR_SORTABLE_DRAG_DISABLED } from "./SidebarThreadRowControls";
 
 function SortableSidebarMarker(props: {
   marker: SidebarListMarker;

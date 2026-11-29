@@ -17,7 +17,7 @@ import {
 } from "../../test/fakeEnvironment";
 import { act, render } from "../../test/render";
 import { makeThreadFixture } from "../test-fixtures";
-import { SidebarSearchResultRow } from "./sidebar/SidebarThreadRow";
+import { SidebarSearchResultRow } from "./sidebar/SidebarSearchResultRow";
 
 // The socket is the only fake layer; see test/appScenarios.renders.tsx.
 vi.mock("../../../../packages/client-runtime/src/connection/driver.ts", async (importOriginal) => {
