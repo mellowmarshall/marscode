@@ -516,6 +516,122 @@ describe("deriveShipJobSteps", () => {
     expect(pcfSteps.find((s) => s.id === "pr")?.state).toBe("done");
     expect(pcfSteps.find((s) => s.id === "merge")?.state).toBe("failed");
 
+    // A repo with has_post_merge=true shows all 7 steps from submission and never reverts a done step back to active.
+    const deployLifecycle: ReadonlyArray<ShipQueueJob> = [
+      { id: "301", state: "queued", has_post_merge: true },
+      { id: "301", state: "waiting_watcher", has_post_merge: true },
+      { id: "301", state: "running", has_post_merge: true, last_marker: "STARTED job=301" },
+      { id: "301", state: "running", has_post_merge: true, ci_done: 1 },
+      { id: "301", state: "running", has_post_merge: true, ci_done: 1, push_exit: 0 },
+      { id: "301", state: "running", has_post_merge: true, ci_done: 1, push_exit: 0, pr: 99 },
+      {
+        id: "301",
+        state: "running",
+        has_post_merge: true,
+        ci_done: 1,
+        push_exit: 0,
+        pr: 99,
+        merge_exit: 0,
+        stage: "cleanup",
+        last_marker: "MERGE_EXIT=0",
+      },
+      {
+        id: "301",
+        state: "running",
+        has_post_merge: true,
+        ci_done: 1,
+        push_exit: 0,
+        pr: 99,
+        merge_exit: 0,
+        stage: "deploy",
+        post_merge: true,
+        last_marker: "POST_MERGE job=301",
+      },
+      {
+        id: "301",
+        state: "running",
+        has_post_merge: true,
+        ci_done: 1,
+        push_exit: 0,
+        pr: 99,
+        merge_exit: 0,
+        sync_exit: 0,
+        stage: "deployed",
+        post_merge: true,
+        last_marker: "SYNC_EXIT=0",
+      },
+      {
+        id: "301",
+        state: "done",
+        has_post_merge: true,
+        ci_done: 1,
+        push_exit: 0,
+        pr: 99,
+        merge_exit: 0,
+        sync_exit: 0,
+        stage: "deployed",
+        post_merge: true,
+      },
+    ];
+    let prevDeployStates: ReadonlyArray<string> | null = null;
+    for (const snap of deployLifecycle) {
+      const derived = deriveShipJobSteps(snap, LABELS);
+      expect(derived).toHaveLength(7);
+      const currStates = derived.map((s) => s.state);
+      if (prevDeployStates) {
+        for (let i = 0; i < currStates.length; i += 1) {
+          if (prevDeployStates[i] === "done") {
+            expect(currStates[i]).toBe("done");
+          }
+        }
+      }
+      prevDeployStates = currStates;
+    }
+    expect(
+      deriveShipJobSteps(deployLifecycle[0]!, LABELS).find((s) => s.id === "land")?.state,
+    ).toBe("pending");
+    expect(
+      deriveShipJobSteps(deployLifecycle[6]!, LABELS).find((s) => s.id === "merge")?.state,
+    ).toBe("done");
+    expect(
+      deriveShipJobSteps(deployLifecycle[6]!, LABELS).find((s) => s.id === "land")?.state,
+    ).toBe("active");
+    expect(deriveShipJobSteps(deployLifecycle[9]!, LABELS).every((s) => s.state === "done")).toBe(
+      true,
+    );
+
+    // Failures before POST_MERGE on a has_post_merge repo leave Deploy pending.
+    const failedCiWithDeploy = deriveShipJobSteps(
+      {
+        id: "302",
+        state: "failed",
+        has_post_merge: true,
+        last_marker: "STARTED job=302",
+        reason: "ci failed",
+      },
+      LABELS,
+    );
+    expect(failedCiWithDeploy).toHaveLength(7);
+    expect(failedCiWithDeploy.find((s) => s.id === "ci")?.state).toBe("failed");
+    expect(failedCiWithDeploy.find((s) => s.id === "land")?.state).toBe("pending");
+
+    const failedCleanupWithDeploy = deriveShipJobSteps(
+      {
+        id: "303",
+        state: "failed",
+        has_post_merge: true,
+        ci_done: 1,
+        push_exit: 0,
+        pr: 99,
+        merge_exit: 0,
+        reason: "remote_branch_left pr=99 (merged)",
+      },
+      LABELS,
+    );
+    expect(failedCleanupWithDeploy).toHaveLength(7);
+    expect(failedCleanupWithDeploy.find((s) => s.id === "merge")?.state).toBe("failed");
+    expect(failedCleanupWithDeploy.find((s) => s.id === "land")?.state).toBe("pending");
+
     const cancelledAfterMerge = {
       id: "209",
       repo: "tools",

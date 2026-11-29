@@ -301,7 +301,7 @@ export async function submitJob(deps: ShipQueueDeps, input: SubmitInput): Promis
   const refuse = (reason: string): SubmitResult => ({ ok: false, reason });
   const checked = await checkSubmission(deps, input);
   if (!checked.ok) return checked;
-  const { repo, primary, worktree, remote, baseBranch, headSha, challenged } = checked.value;
+  const { repo, primary, worktree, remote, baseBranch, headSha, decl, challenged } = checked.value;
   let review: ReviewLog | null = null;
   if (input.review) {
     const headTime =
@@ -354,6 +354,7 @@ export async function submitJob(deps: ShipQueueDeps, input: SubmitInput): Promis
           remote,
           title: input.title.trim(),
           head_sha: headSha,
+          ...(decl?.postMerge.trim() ? { has_post_merge: true } : {}),
           ...(input.identity.thread?.trim() ? { thread_id: input.identity.thread.trim() } : {}),
           ...reviewFields,
           ...(pinnedVersion
