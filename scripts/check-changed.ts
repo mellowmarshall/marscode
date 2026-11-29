@@ -41,12 +41,14 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { decide, readWorkspace } from "../.github/scripts/ci-changes.cjs";
 import { vitePlusCommand } from "./check-changed-command.ts";
 import {
+  boundVerdict,
   changedInputs,
   defaultStepTimeoutSeconds,
   driftLine,
   runVerdict,
   selectTier,
   tierLine,
+  tiers,
 } from "./check-changed-tiers.ts";
 import { typecheckEach } from "./check-changed-typecheck.ts";
 
@@ -355,6 +357,13 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     return hash.digest("hex");
   });
   let key = yield* inputKey;
+  // A run that checks nothing (a cached pass, or no changes) is Tier 1 and still meets its bound.
+  const checkedNothing = Effect.gen(function* () {
+    const elapsedSeconds = ((yield* Clock.currentTimeMillis) - started) / 1000;
+    const bound = boundVerdict(tiers.static, elapsedSeconds);
+    yield* Console.log(`${tierLine(tiers.static)}\n${bound.line}`);
+    return bound.ok;
+  });
   const cachePath = inRoot("node_modules/.cache/check-changed.json");
   // A missing or unreadable cache is a miss, never a failure.
   const cached = yield* fs
@@ -366,7 +375,8 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     if (rechecked === key) {
       yield* Console.log("Nothing changed since the last passing run.\n");
       for (const line of cached.value.summary) yield* Console.log(line);
-      return true;
+      yield* Console.log("\nThis run:");
+      return yield* checkedNothing;
     }
     key = rechecked;
   }
@@ -382,7 +392,7 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
       return false;
     }
     yield* Console.log(`check:changed: no changes since ${base.slice(0, 12)} (${ref}).`);
-    return true;
+    return yield* checkedNothing;
   }
   yield* Console.log(`check:changed: ${files.length} files since ${base.slice(0, 12)} (${ref})`);
 

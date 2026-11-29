@@ -522,6 +522,13 @@ it("checks changed source paths through the Windows launcher", () => {
     "check:changed tier: Tier 2 (Tier 1 checks plus knip, a wider typecheck, the unused-patch install, or the tests beside the changed files), bound 180s wall time",
   );
   expect(result.stdout).toMatch(/\n {2}Tier 2 within bound: \d+\.\ds of 180s\n/);
+  // A rerun on the same tree is a cached pass: it checks nothing and is bounded as Tier 1.
+  const cached = project.run();
+  expect(cached.status, cached.stdout + cached.stderr).toBe(0);
+  expect(cached.stdout).toContain("Nothing changed since the last passing run.");
+  expect(cached.stdout).toMatch(
+    /This run:\ncheck:changed tier: Tier 1 .*bound 60s wall time\n {2}Tier 1 within bound: \d+\.\ds of 60s\n/,
+  );
 });
 
 it("names Tier 1 for a change that only format checks", () => {
