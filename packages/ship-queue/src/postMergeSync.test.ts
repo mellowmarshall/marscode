@@ -233,6 +233,15 @@ describe("ship_post_merge execution and SYNC_EXIT markers", () => {
     expect(postIdx).toBeGreaterThan(cleanedIdx);
     expect(syncIdx).toBeGreaterThan(postIdx);
     expect(doneIdx).toBeGreaterThan(syncIdx);
+    const stepIdx = m.findIndex((l) =>
+      l.startsWith("STEP name=ship_post_merge host=local exit=0 "),
+    );
+    expect(stepIdx).toBeGreaterThan(postIdx);
+    expect(syncIdx).toBeGreaterThan(stepIdx);
+    const syncSteps = (job.steps ?? []).filter((s) => s.name === "ship_post_merge");
+    expect(syncSteps).toHaveLength(1);
+    expect(syncSteps[0]).toMatchObject({ host: "local", exit: 0 });
+    expect(job.steps?.at(-1)?.name).toBe("ship_post_merge");
 
     const recorded = NodeFS.readFileSync(outFile, "utf8");
     expect(recorded).toContain("ARG1=--sync-flag\n");
@@ -325,6 +334,10 @@ describe("ship_post_merge execution and SYNC_EXIT markers", () => {
     const logText = readLog(fixture.root, id);
     expect(fixture.markers(id)).toContain(`POST_MERGE job=${id}`);
     expect(fixture.markers(id)).toContain("SYNC_EXIT=7");
+    expect(job.steps?.find((s) => s.name === "ship_post_merge")?.exit).toBe(7);
+    expect(
+      fixture.markers(id).some((l) => l.startsWith("STEP name=ship_post_merge host=local exit=7 ")),
+    ).toBe(true);
     expect(fixture.markers(id).some((l) => l.startsWith(`DONE job=${id} `))).toBe(true);
     expect(fixture.markers(id).some((l) => l.startsWith("FAILED reason="))).toBe(false);
     expect(logText).toContain("sync tool missing");
@@ -353,6 +366,7 @@ describe("ship_post_merge execution and SYNC_EXIT markers", () => {
     expect(job.state).toBe("done");
     expect(job.sync_exit).toBe(124);
     expect(fixture.markers(id)).toContain("SYNC_EXIT=124");
+    expect(job.steps?.find((s) => s.name === "ship_post_merge")?.exit).toBe(124);
     expect(readLog(fixture.root, id)).toContain("timed out");
   });
 
@@ -394,12 +408,22 @@ describe("ship_post_merge execution and SYNC_EXIT markers", () => {
     const wt3 = fixture.makeWorktree("feat/recover-needs-sync", { "r3.txt": "three\n" });
     const id3 = await fixture.submitOk(wt3, "feat/recover-needs-sync");
     fixture.merged.push(103);
-    updateJob(fixture.root, id3, { state: "running", pr: 103 });
+    // A sync that recorded its step, then died before SYNC_EXIT=, runs again and keeps one entry.
+    updateJob(fixture.root, id3, {
+      state: "running",
+      pr: 103,
+      steps: [{ name: "ship_post_merge", host: "local", exit: 9, ms: 1 }],
+    });
     expect(await runJob(fixture.deps, id3)).toBe("ended");
     expect(readJob(fixture.root, id3)?.state).toBe("done");
     expect(readJob(fixture.root, id3)?.merge_exit).toBe(0);
     expect(readJob(fixture.root, id3)?.sync_exit).toBe(0);
     expect(NodeFS.readFileSync(counterFile, "utf8").trim().split("\n")).toHaveLength(1);
+    const rerun = (readJob(fixture.root, id3)?.steps ?? []).filter(
+      (s) => s.name === "ship_post_merge",
+    );
+    expect(rerun).toHaveLength(1);
+    expect(rerun[0]?.exit).toBe(0);
   });
 
   it("refuses unsafe ship_post_merge paths (../evil.sh and /tmp/evil.sh) without executing them", async () => {

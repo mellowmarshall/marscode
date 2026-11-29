@@ -403,6 +403,10 @@ describe("deriveShipJobSteps", () => {
     };
     expect(resolveShipJobDisplayState(cleaningLive)).toBe("running");
     expect(deriveShipJobSteps(cleaningLive, LABELS).find((s) => s.id === "land")).toBeUndefined();
+    // Its cleanup still runs: the last rendered step stays active, never every step done.
+    expect(deriveShipJobSteps(cleaningLive, LABELS).find((s) => s.id === "merge")?.state).toBe(
+      "active",
+    );
 
     // Live job that entered POST_MERGE shows Deploy active and display state "deploying".
     const deployingLive = {
@@ -420,7 +424,7 @@ describe("deriveShipJobSteps", () => {
     expect(deployingSteps.find((s) => s.id === "merge")?.state).toBe("done");
     expect(deployingSteps.find((s) => s.id === "land")?.state).toBe("active");
 
-    // Live job after SYNC_EXIT=0 shows Deploy done and display state "post-merge".
+    // Live job after SYNC_EXIT=0 keeps Deploy active until DONE, with display state "post-merge".
     const deployedLive = {
       id: "204",
       state: "running",
@@ -434,8 +438,12 @@ describe("deriveShipJobSteps", () => {
     };
     expect(resolveShipJobDisplayState(deployedLive)).toBe("post-merge");
     expect(deriveShipJobSteps(deployedLive, LABELS).find((s) => s.id === "land")?.state).toBe(
-      "done",
+      "active",
     );
+    expect(
+      deriveShipJobSteps({ ...deployedLive, state: "done" }, LABELS).find((s) => s.id === "land")
+        ?.state,
+    ).toBe("done");
 
     // Failed job that crashed mid-POST_MERGE before writing SYNC_EXIT= shows Deploy failed.
     const crashedMidDeploy = {

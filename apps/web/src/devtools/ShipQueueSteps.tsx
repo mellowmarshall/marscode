@@ -355,6 +355,11 @@ export function deriveShipJobSteps(
   // Ensure a failed/cancelled job (e.g. remote_branch_left / pre_cleanup_failed / post-merge cancel
   // on a repo with no Deploy step) never shows every rendered step green (M2).
   const renderedStepCount = hasDeployStep ? 7 : 6;
+  // A job still at work never shows every rendered step done: after the merge its cleanup and
+  // sync still run, so the last rendered step stays active until the job ends.
+  if (!isDone && !isFailed && states.slice(0, renderedStepCount).every((s) => s === "done")) {
+    states[renderedStepCount - 1] = "active";
+  }
   if (isFailed && !states.slice(0, renderedStepCount).includes("failed")) {
     let lastReached = 0;
     for (let i = renderedStepCount - 1; i >= 0; i -= 1) {

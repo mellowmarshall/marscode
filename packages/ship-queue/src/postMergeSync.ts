@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Post-merge sync hook execution (`ship_post_merge` + `SYNC_EXIT=`), idempotent across crash recovery.
+// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Post-merge sync hook execution (`ship_post_merge` + `SYNC_EXIT=`), idempotent across crash recovery.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
@@ -12,6 +12,7 @@ import type { JobRecord, ProcessRunner, ShipQueueDeps } from "./types.ts";
 const FETCH_ATTEMPTS = 3;
 const DEFAULT_POST_MERGE_TIMEOUT_MS = 15 * 60_000;
 const SYNC_EXIT_RE = /^SYNC_EXIT=(-?\d+)\s*$/m;
+const SYNC_STEP_NAME = "ship_post_merge";
 
 function countJobsBehind(root: string, currentJob: JobRecord): number {
   let count = 0;
@@ -25,6 +26,15 @@ function countJobsBehind(root: string, currentJob: JobRecord): number {
     count += 1;
   }
   return count;
+}
+
+/** The sync as a step, like `ship_merge`; a sync run again after a crash replaces its earlier entry. */
+function recordSyncStep(root: string, jobId: string, exitCode: number, ms: number): void {
+  const earlier = (readJob(root, jobId)?.steps ?? []).filter((s) => s.name !== SYNC_STEP_NAME);
+  updateJob(root, jobId, {
+    steps: [...earlier, { name: SYNC_STEP_NAME, host: "local", exit: exitCode, ms }],
+  });
+  mark(root, jobId, `STEP name=${SYNC_STEP_NAME} host=local exit=${exitCode} ms=${ms}`);
 }
 
 function recordSyncExit(root: string, jobId: string, exitCode: number): void {
@@ -165,6 +175,7 @@ export async function runPostMergeSync(
       return;
     }
 
+    const started = Date.now();
     const res = await runLocalStep({
       mode: "post-merge",
       ctx: {
@@ -193,6 +204,7 @@ export async function runPostMergeSync(
       run: deps.run,
     });
 
+    const ms = Date.now() - started;
     const combined = `${res.stdout}${res.stderr}`.trim();
     if (combined) appendLog(deps.root, job.id, combined);
     if (res.exitCode !== 0) {
@@ -202,6 +214,7 @@ export async function runPostMergeSync(
         `post-merge sync exited ${res.exitCode} (PR #${pr} remains merged)`,
       );
     }
+    recordSyncStep(deps.root, job.id, res.exitCode, ms);
     recordSyncExit(deps.root, job.id, res.exitCode);
   } catch (err) {
     appendLog(
