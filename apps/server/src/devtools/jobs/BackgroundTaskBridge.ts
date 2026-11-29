@@ -163,10 +163,8 @@ export class BackgroundTaskBridge {
           reconcile,
           getShellSnapshot: this.opts.getShellSnapshot,
           getRunningCommandsForThread: this.opts.getRunningCommandsForThread,
-          upsertPendingTask: (ownerId, ctrlId, ptId, task, iso, fromShell, cmdCheckFailed) =>
-            this.upsertPendingTask(ownerId, ctrlId, ptId, task, iso, fromShell, cmdCheckFailed),
-          handleCommandTurnItem: (item, isHydration) =>
-            this.handleCommandTurnItem(item, isHydration),
+          upsertPendingTask: this.upsertPendingTask.bind(this),
+          handleCommandTurnItem: this.handleCommandTurnItem.bind(this),
         }),
     });
   }
