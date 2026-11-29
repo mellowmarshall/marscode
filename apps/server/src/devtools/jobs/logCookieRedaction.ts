@@ -1,6 +1,6 @@
+import { redactCurlCookieArgs } from "./logCurlCookieArgs.ts";
+import { REDACTED, redactCookieString } from "./logCookieValue.ts";
 import { closingQuoteIndex } from "./logQuoteScan.ts";
-
-const REDACTED = "[REDACTED]";
 
 // A Cookie / Set-Cookie header, key or `["Cookie", "…"]` pair, with the (maybe escaped) quote that opens a whole header
 // (`-H 'Cookie: …'`) or closes a key (`"cookie": …`, `\"cookie\": …`). The name starts at a word
@@ -8,71 +8,17 @@ const REDACTED = "[REDACTED]";
 const COOKIE_HEADER_NAME_RE =
   /((?<!\\)\\*["']|)(?<=^|[^\w-]|(?:^|[\s"'])-[A-Za-z0-9]*H)((?:[A-Za-z][A-Za-z0-9]*[-_])*(?:set)?cookie(?:2|s)?)(\\*["']|)\s*(?:[:=]|(?<=["']\s*),(?=\s*\\*["']))\s*/gi;
 const SET_COOKIE_NAME_RE = /set[-_]?cookie2?$/i;
+const JSON_SCALAR_END_RE = /[,}\]]/;
 // An unquoted header that is one shell word: `-H Cookie:a=1`, `--header=Cookie:a=1`.
 const HEADER_FLAG_PREFIX_RE = /(?:^|\s)(["']?)(?:-[A-Za-z0-9]*H\s*|--header(?:=|\s+))$/;
 // curl `--cookie <data>` / `--cookie=<data>` / `-b <data>` / combined `-sb <data>`. Like curl
 // itself, data without `=` is read as a cookie file name and stays. A flag that opens a quoted
 // argv element (`"--cookie=a=1"`) ends with that element.
 const CURL_COOKIE_FLAG_RE = /(^|\s|["'])(--cookie(?:=|\s+)|-[A-Za-z0-9]*b\s*)(?=\S)/g;
-const CURL_COMMAND_RE = /(?:^|[\s/\\"'(])curl(?:\.exe)?(?:[\s"']|$)/i;
+const CURL_COMMAND_RE = /(?:^|[\s/\\"'(|;&`])curl(?:\.exe)?(?:[\s"']|$)/i;
 // A quoted curl cookie flag and its data: an argv list (`"-b", "a=1; b=2"`) or shell words
 // quoted apart (`'-b' 'a=1'`, `'--cookie' a=1`, `"-b"a=1`).
 const CURL_ARGV_COOKIE_RE = /(["'])(--cookie|-[A-Za-z0-9]*b)\1(?:\s*,\s*|\s*)(?=\S)/g;
-// A comma that starts another cookie of a folded Set-Cookie line (not the comma of an Expires date).
-const SET_COOKIE_SPLIT_RE = /,(?=\s*[!#$%&'*+.^_`|~0-9A-Za-z-]+\s*=)/;
-const JSON_SCALAR_END_RE = /[,}\]]/;
-const SET_COOKIE_ATTRIBUTES = new Set([
-  "path",
-  "domain",
-  "expires",
-  "max-age",
-  "secure",
-  "httponly",
-  "samesite",
-  "partitioned",
-  "priority",
-  "version",
-  "comment",
-]);
-
-/**
- * `name=value` becomes `name=[REDACTED]`; a nameless value becomes `[REDACTED]`. An empty value
- * is redacted whole too: `abc=` may be an opaque value with Base64 padding, not an empty cookie.
- */
-function redactCookiePair(segment: string): string {
-  if (segment.trim() === "") return segment;
-  const lead = /^\s*/.exec(segment)![0];
-  const trail = /\s*$/.exec(segment.slice(lead.length))![0];
-  const body = segment.slice(lead.length, segment.length - trail.length);
-  const eq = body.indexOf("=");
-  // A cookie name has no whitespace: `SECRET trace=1` is a value that runs into other text.
-  // An empty or `=`-only value is Base64 padding of an opaque value (`YQ==`), not a name.
-  const whole = eq === -1 || /\s/.test(body.slice(0, eq)) || /^[\s=]*$/.test(body.slice(eq + 1));
-  if (whole) return `${lead}${REDACTED}${trail}`;
-  return `${lead}${body.slice(0, eq + 1)}${REDACTED}${trail}`;
-}
-
-function redactSetCookieAttribute(segment: string): string {
-  const name = segment.split("=", 1)[0]!.trim().toLowerCase();
-  return SET_COOKIE_ATTRIBUTES.has(name) ? segment : redactCookiePair(segment);
-}
-
-/** Redacts every cookie value of a header value, keeping names and Set-Cookie attributes. */
-function redactCookieString(value: string, isSetCookie: boolean): string {
-  if (!isSetCookie) return value.split(";").map(redactCookiePair).join(";");
-  return value
-    .split(SET_COOKIE_SPLIT_RE)
-    .map((cookie) =>
-      cookie
-        .split(";")
-        .map((segment, index) =>
-          index === 0 ? redactCookiePair(segment) : redactSetCookieAttribute(segment),
-        )
-        .join(";"),
-    )
-    .join(",");
-}
-
 /** Index of the first `re` match at or after `from`, or the line length when there is none. */
 function searchFrom(line: string, from: number, re: RegExp): number {
   const found = line.slice(from).search(re);
@@ -109,15 +55,17 @@ function closingQuoteEnd(line: string, quote: string, from: number): number {
 }
 
 /**
- * Redacts text the shell joins onto a closed quote (`'Cookie: sid='"$SID"` logs as
- * `'Cookie: sid='value`). Returns the redacted continuation and where it ends; none when
- * whitespace, a shell `;` or `)`, or punctuation that ends the value (`",`, `"]}`) follows.
+ * Where a quoted span that opens just before `from` ends, with any text the shell joins onto its
+ * closing quote (`'Cookie: sid='"$SID"` logs as `'Cookie: sid='value`): the joined text runs to
+ * the end of the shell word unless whitespace, a shell `;` or `)`, or punctuation that ends a
+ * JSON value (`",`, `"]}`) follows the quote.
  */
-function redactQuoteContinuation(line: string, from: number): { text: string; end: number } {
-  const rest = line.slice(from, from + 2);
-  if (rest === "" || /^(?:[\s;)]|[,\]}](?=[\s"',\])}]|$))/.test(rest))
-    return { text: "", end: from };
-  return { text: REDACTED, end: shellWordEnd(line, from) };
+function quotedSpanEnd(line: string, quote: string, from: number): number {
+  const close = closingQuoteEnd(line, quote, from);
+  if (quote.length !== 1 || close >= line.length) return close;
+  const rest = line.slice(close + 1, close + 3);
+  if (rest === "" || /^(?:[\s;)]|[,\]}](?=[\s"',\])}]|$))/.test(rest)) return close;
+  return shellWordEnd(line, close + 1);
 }
 
 /** Where the shell word that starts at `start` ends: at whitespace outside quotes. */
@@ -199,7 +147,7 @@ function unquotedValueEnd(
   isSetCookie: boolean,
 ): number {
   const [, openQuote = "", , closeQuote = ""] = match;
-  if (openQuote && !closeQuote) return closingQuoteEnd(line, openQuote, start);
+  if (openQuote && !closeQuote) return quotedSpanEnd(line, openQuote, start);
   // A quoted key: a JSON scalar ends at `,` `}` `]`; a Set-Cookie value may hold an Expires comma.
   if (openQuote && closeQuote) {
     return isSetCookie ? line.length : searchFrom(line, start, JSON_SCALAR_END_RE);
@@ -210,7 +158,7 @@ function unquotedValueEnd(
     `${from === 0 ? "" : "x"}${line.slice(from, match.index)}`,
   );
   // `'-HCookie: …'` is quoted as a whole from before the flag; `-H Cookie:…` is one shell word.
-  if (flag) return flag[1] ? closingQuoteEnd(line, flag[1], start) : shellWordEnd(line, start);
+  if (flag) return flag[1] ? quotedSpanEnd(line, flag[1], start) : shellWordEnd(line, start);
   return line.length;
 }
 
@@ -225,14 +173,9 @@ function redactCookieHeaders(line: string): string {
     const quote = quoteAt(line, start);
     out += line.slice(last, start);
     if (quote) {
-      const end = closingQuoteEnd(line, quote, start + quote.length);
+      const end = quotedSpanEnd(line, quote, start + quote.length);
       out += `${quote}${redactCookieString(line.slice(start + quote.length, end), isSetCookie)}`;
       last = end;
-      if (quote.length === 1 && end < line.length) {
-        const joined = redactQuoteContinuation(line, end + 1);
-        out += `${quote}${joined.text}`;
-        last = joined.end;
-      }
     } else if (ch === "[" || ch === "{") {
       const structured = redactStructuredValue(line, start, isSetCookie);
       out += structured.text;
@@ -242,12 +185,6 @@ function redactCookieHeaders(line: string): string {
       const value = line.slice(start, end);
       out += value.trim() === "null" ? value : redactCookieString(value, isSetCookie);
       last = end;
-      const headerQuote = match[1] && !match[3] ? match[1] : "";
-      if (headerQuote.length === 1 && end < line.length) {
-        const joined = redactQuoteContinuation(line, end + 1);
-        out += `${headerQuote}${joined.text}`;
-        last = joined.end;
-      }
     }
   }
   return out + line.slice(last);
@@ -273,9 +210,7 @@ function redactCurlCookieFlags(line: string): string {
     const start = match.index + match[0].length;
     // One shell word, quotes anywhere in it: `'a=1; b=2'` or `first="one; sid=two"`.
     const element = match[1]!;
-    const end = isQuote(element)
-      ? closingQuoteEnd(line, element, start)
-      : shellWordEnd(line, start);
+    const end = isQuote(element) ? quotedSpanEnd(line, element, start) : shellWordEnd(line, start);
     const redacted = redactCookieWord(line.slice(start, end));
     if (redacted === null) continue;
     out += `${line.slice(last, start)}${redacted}`;
@@ -310,6 +245,34 @@ function redactCurlArgvCookies(line: string): string {
   return out + line.slice(last);
 }
 
+// A JSON string literal. One that holds an escape, a quote or a space is decoded and redacted on
+// its own: its text may hide a header or a command (JSON inside JSON, `{"cmd": "curl …"}`).
+const JSON_STRING_RE = /"((?:[^"\\]|\\.)*)"/g;
+const MAX_JSON_DEPTH = 3;
+
+/** Decodes JSON string literals that may hide cookies, redacts their text, and encodes it back. */
+function redactEscapedJsonStrings(line: string, depth: number): string {
+  if (depth >= MAX_JSON_DEPTH || !line.includes('"')) return line;
+  return line.replace(JSON_STRING_RE, (literal, inner: string) => {
+    if (!/[\s'\\]/.test(inner)) return literal;
+    let decoded: string;
+    try {
+      decoded = JSON.parse(`"${inner}"`) as string;
+    } catch {
+      return literal;
+    }
+    const redacted = redactAtDepth(decoded, depth + 1);
+    return redacted === decoded ? literal : JSON.stringify(redacted);
+  });
+}
+
+function redactAtDepth(line: string, depth: number): string {
+  const passes = redactCurlArgvCookies(
+    redactCurlCookieFlags(redactCurlCookieArgs(redactCookieHeaders(line))),
+  );
+  return redactEscapedJsonStrings(passes, depth);
+}
+
 export function redactCookieValues(line: string): string {
-  return redactCurlArgvCookies(redactCurlCookieFlags(redactCookieHeaders(line)));
+  return redactAtDepth(line, 0);
 }

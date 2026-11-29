@@ -267,7 +267,7 @@ describe("redactLogLine cookie playbook review regressions", () => {
     expectNoSecrets(redacted, [SID]);
     expect(redacted).toContain("https://example.test");
     expect(redactLogLine(`curl --cookie a='x y; sid=${SID}' https://example.test`)).toBe(
-      "curl --cookie a=[REDACTED]; sid=[REDACTED] https://example.test",
+      "curl --cookie 'a=[REDACTED]; sid=[REDACTED]' https://example.test",
     );
     const header = redactLogLine(`curl -H Cookie:a="one; sid=${SID}" https://example.test`);
     expectNoSecrets(header, [SID]);
@@ -408,6 +408,74 @@ describe("redactLogLine cookie fourth playbook review regressions", () => {
       `C:\\tools\\CURL.EXE -b sid=${SID} https://example.test`,
     ]) {
       expectNoSecrets(redactLogLine(line), [SID]);
+    }
+  });
+
+  it("redacts a value the shell joins onto a quoted word that starts with -H or -b", () => {
+    for (const line of [
+      `curl '-HCookie: sid='${SID} https://example.test`,
+      `curl "-HCookie: a=1; sid="${SID} https://example.test`,
+      `curl '-bsid='${SID} https://example.test`,
+      `curl "--cookie=a=1; sid="${SID} https://example.test`,
+    ]) {
+      const redacted = redactLogLine(line);
+      expectNoSecrets(redacted, [SID]);
+      expect(redacted).toContain("https://example.test");
+    }
+  });
+
+  it("finds curl right after a shell operator", () => {
+    for (const line of [
+      `echo go|curl -b sid=${SID} https://example.test`,
+      `cd /tmp;curl -b sid=${SID} https://example.test`,
+      `true&&curl -b sid=${SID} https://example.test`,
+      `x=\`curl -b sid=${SID} https://example.test\``,
+    ]) {
+      expectNoSecrets(redactLogLine(line), [SID]);
+    }
+  });
+});
+
+describe("redactLogLine shell-word reading of cookie arguments", () => {
+  // The shell joins quoted parts into one word, so quotes may split a flag or a header name.
+  const SPLIT_FORMS: ReadonlyArray<string> = [
+    `curl "--h""eader" 'Cookie:'' sid=${SID}' https://example.test`,
+    `curl '-H' 'Cooki''e: a=1; sid=${SID}' https://example.test`,
+    `curl '-'b 'a=1; s'"id=${SID}" https://example.test`,
+    `curl "-"'-header' 'Set-Cookie'': sid=${SID}; Path=/' https://example.test`,
+    `curl -'b' "a="'1; sid=${SID}' https://example.test`,
+    `curl --header $'Cookie: sid=${SID}' https://example.test`,
+    `wget --header=Cooki$'e: a=1; sid=${SID}' https://example.test`,
+    `http GET example.test Cook'ie:sid=${SID}'`,
+  ];
+
+  it.each(SPLIT_FORMS)("redacts %s", (line) => {
+    const redacted = redactLogLine(line);
+    expectNoSecrets(redacted, [SID]);
+    expect(redacted).toContain("[REDACTED]");
+  });
+
+  it.each(SPLIT_FORMS)("redacts %s inside JSON and JSON inside JSON", (line) => {
+    expectNoSecrets(redactLogLine(JSON.stringify({ cmd: line })), [SID]);
+    expectNoSecrets(redactLogLine(JSON.stringify({ m: JSON.stringify({ cmd: line }) })), [SID]);
+  });
+
+  it("keeps the quote style of the word it redacts", () => {
+    expect(redactLogLine(`curl "-"b "sid=${SID}" https://example.test`)).toBe(
+      'curl "-"b "sid=[REDACTED]" https://example.test',
+    );
+    expect(redactLogLine(`curl -b sid=${SID} https://example.test`)).toBe(
+      "curl -b sid=[REDACTED] https://example.test",
+    );
+  });
+
+  it("leaves prose with apostrophes and unrelated JSON strings alone", () => {
+    for (const line of [
+      "can't reach host; it's down",
+      '{"msg":"it\'s a plain message","n":1}',
+      '{"msg":"line one\\nline two"}',
+    ]) {
+      expect(redactLogLine(line)).toBe(line);
     }
   });
 });
