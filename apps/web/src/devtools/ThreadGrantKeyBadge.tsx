@@ -14,19 +14,30 @@ import { removeActiveGrant, useDevtoolsSelector } from "./devtoolsStore";
 
 const EMPTY_GRANTS: ReadonlyArray<UnifiedActiveGrant> = [];
 
+export function isGrantActiveAt(grant: UnifiedActiveGrant, nowMs: number): boolean {
+  if (!grant.expiresAt) return true;
+  const expMs = Date.parse(grant.expiresAt);
+  if (!Number.isFinite(expMs)) return true;
+  return expMs > nowMs;
+}
+
 export function formatGrantRemaining(grant: UnifiedActiveGrant, nowMs: number): string {
+  if (grant.expiresAt) {
+    const expMs = Date.parse(grant.expiresAt);
+    if (Number.isFinite(expMs)) {
+      const remainingMs = Math.max(0, expMs - nowMs);
+      if (remainingMs === 0) return m(msg("Expiring"));
+      const totalMinutes = Math.ceil(remainingMs / 60_000);
+      const hours = Math.floor(totalMinutes / 60);
+      const minutes = totalMinutes % 60;
+      if (hours > 0) return m(msg("{hours}h {minutes}m left", { hours, minutes }));
+      return m(msg("{minutes}m left", { minutes }));
+    }
+  }
   if (grant.kind === "guard_bundle") {
     return m(msg("Until PR merge or protected diff changes"));
   }
-  const expMs = Date.parse(grant.expiresAt);
-  if (!Number.isFinite(expMs)) return m(msg("Active"));
-  const remainingMs = Math.max(0, expMs - nowMs);
-  if (remainingMs === 0) return m(msg("Expiring"));
-  const totalMinutes = Math.ceil(remainingMs / 60_000);
-  const hours = Math.floor(totalMinutes / 60);
-  const minutes = totalMinutes % 60;
-  if (hours > 0) return m(msg("{hours}h {minutes}m left", { hours, minutes }));
-  return m(msg("{minutes}m left", { minutes }));
+  return m(msg("Active"));
 }
 
 export function formatGrantBriefSummary(grant: UnifiedActiveGrant): string {
@@ -49,19 +60,31 @@ export const ThreadGrantKeyBadge = memo(function ThreadGrantKeyBadge(props: {
   const envGrants = useDevtoolsSelector(
     (s) => s.activeGrantsByEnv.get(props.environmentId) ?? EMPTY_GRANTS,
   );
-  const threadGrants = envGrants.filter(
-    (g) => g.threadId === props.threadId && (!hostGuardsDisabled || g.kind === "secret_access"),
-  );
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [revokingId, setRevokingId] = useState<string | null>(null);
+  const threadGrants = envGrants.filter(
+    (g) =>
+      g.threadId === props.threadId &&
+      (!hostGuardsDisabled || g.kind === "secret_access") &&
+      isGrantActiveAt(g, nowMs),
+  );
 
-  const hasTimedGrant = threadGrants.some((g) => g.kind === "secret_access");
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- 30s ticker keeps remaining-time tooltips fresh only while a timed grant exists
+  const nextExpiryMs = threadGrants.reduce<number | null>((min, g) => {
+    if (!g.expiresAt) return min;
+    const expMs = Date.parse(g.expiresAt);
+    if (!Number.isFinite(expMs)) return min;
+    return min === null ? expMs : Math.min(min, expMs);
+  }, null);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- refreshes remaining-time tooltips every 30s and fires promptly on expiry
   useEffect(() => {
-    if (!hasTimedGrant) return;
-    const timer = setInterval(() => setNowMs(Date.now()), 30_000);
-    return () => clearInterval(timer);
-  }, [hasTimedGrant]);
+    if (nextExpiryMs === null) return;
+    const currentMs = Date.now();
+    const delay =
+      currentMs - nowMs >= 1_000 ? 0 : Math.min(30_000, Math.max(0, nextExpiryMs - currentMs) + 50);
+    const timer = setTimeout(() => setNowMs(Date.now()), delay);
+    return () => clearTimeout(timer);
+  }, [nextExpiryMs, nowMs]);
 
   if (threadGrants.length === 0) return null;
 

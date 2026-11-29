@@ -19,7 +19,11 @@ import {
   respondToDevtoolsApproval,
   sanitizeApprovalDisplayText,
 } from "./threadApprovals";
-import { formatGrantBriefSummary, formatGrantRemaining } from "./ThreadGrantKeyBadge";
+import {
+  formatGrantBriefSummary,
+  formatGrantRemaining,
+  isGrantActiveAt,
+} from "./ThreadGrantKeyBadge";
 import { collectDescendantSubagentIds } from "./useThreadDevtoolsApprovals";
 
 const envId = EnvironmentId.make("env-local");
@@ -517,6 +521,41 @@ describe("threadApprovals unified approval subroutine", () => {
         nowMs,
       ),
     ).toBe("23h 0m left");
+    const baseBundleGrant = {
+      kind: "guard_bundle" as const,
+      grantId: "bundle-1",
+      threadId: "thread-A",
+      repo: "owner/repo",
+      branch: "feat/x",
+      prOrIssue: "#253",
+      guard: "protected-paths",
+      gateIds: ["ci-config"],
+      protectedPaths: [".github/workflows/ci.yml"],
+      protectedDiffSha256: "a".repeat(64),
+      bodySha256: "b".repeat(64),
+      summary: "Workflow edit",
+      reason: "Approved",
+      approvedVia: "modal",
+      createdAt: "2026-11-22T17:00:00Z",
+      expiresAt: "2026-11-23T17:00:00Z",
+      useCount: 1,
+      lastUsedAt: "2026-11-22T17:30:00Z",
+    };
+    expect(formatGrantRemaining(baseBundleGrant, nowMs)).toBe("23h 0m left");
+    expect(
+      formatGrantRemaining({ ...baseBundleGrant, expiresAt: "2026-11-22T18:45:00Z" }, nowMs),
+    ).toBe("45m left");
+    expect(
+      formatGrantRemaining({ ...baseBundleGrant, expiresAt: "2026-11-22T18:00:00Z" }, nowMs),
+    ).toBe("Expiring");
+    expect(formatGrantRemaining({ ...baseBundleGrant, expiresAt: null }, nowMs)).toBe(
+      "Until PR merge or protected diff changes",
+    );
+    expect(isGrantActiveAt(baseBundleGrant, nowMs)).toBe(true);
+    expect(isGrantActiveAt({ ...baseBundleGrant, expiresAt: "2026-11-22T18:00:00Z" }, nowMs)).toBe(
+      false,
+    );
+    expect(isGrantActiveAt({ ...baseBundleGrant, expiresAt: null }, nowMs)).toBe(true);
     expect(
       formatGrantBriefSummary({
         kind: "secret_access",
