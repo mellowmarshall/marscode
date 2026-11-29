@@ -42,6 +42,7 @@ export interface ShipQueueJob {
   readonly sync_exit?: number | string;
   /** Server-read from the job log when `sync_exit` is non-zero: why the post-merge sync failed. */
   readonly sync_reason?: string;
+  readonly has_post_merge?: boolean;
   readonly post_merge?: boolean;
   readonly watchers?: number;
   readonly steps_tip?: string;

@@ -313,53 +313,55 @@ export function deriveShipJobSteps(
     states[4] = "failed";
   }
 
-  if (isFailedRound2Ci || isFailedPr || states[3] === "failed") {
-    // keep Merge Gate pending when failure occurred in CI, Push, or Pull Request
-  } else if (mergeExit === 0 || syncExit !== null || isDone) {
-    states[5] = "done";
-  } else if (isRetryingRound2) {
-    states[5] = "waiting";
-  } else if (mergeExit !== null && mergeExit !== 0) {
-    states[5] = "failed";
-  } else if (hasPr && !isFailed && !isDone && !isOnChallengeHold) {
-    states[5] = "active";
-  } else if (isFailed && hasPr) {
-    states[5] = "failed";
-  }
-
-  // Match DevDeck: a repo with no post-merge step never shows Deploy,
-  // and Deploy turns done ONLY on SYNC_EXIT=0 (or stage === "deployed"), never merely from DONE.
   const stageLower = (job.stage ?? "").trim().toLowerCase();
   const hasPostMergeMarker = /^POST_MERGE\b/i.test(marker.trim()) || job.post_merge === true;
-  const hasDeployStep =
+  const hasPostMergeEvidence =
     syncExit !== null ||
     stageLower === "deploy" ||
     stageLower === "deploying" ||
     stageLower === "deployed" ||
     hasPostMergeMarker ||
     rawState.startsWith("deploy");
+  const hasDeployStep = job.has_post_merge === true || hasPostMergeEvidence;
 
+  if (isFailedRound2Ci || isFailedPr || states[3] === "failed") {
+    // keep Merge Gate pending when failure occurred in CI, Push, or Pull Request
+  } else if (isDone || syncExit !== null || (mergeExit === 0 && (hasDeployStep || isFailed))) {
+    states[5] = "done";
+  } else if (isRetryingRound2) {
+    states[5] = "waiting";
+  } else if (mergeExit !== null && mergeExit !== 0) {
+    states[5] = "failed";
+  } else if ((hasPr || mergeExit === 0) && !isFailed && !isDone && !isOnChallengeHold) {
+    states[5] = "active";
+  } else if (isFailed && hasPr) {
+    states[5] = "failed";
+  }
+
+  // Match DevDeck: a repo with no post-merge step never shows Deploy,
+  // and Deploy stays strictly monotonic (pending -> active -> done/warning/failed).
   if (hasDeployStep) {
+    const mergeCompleted =
+      !isFailedRound2Ci && !isFailedPr && states[3] !== "failed" && mergeExit === 0;
     if (syncExit !== null && syncExit !== 0) {
       // The PR stays merged whatever the sync does: a done job's failed sync is a warning, not a failure.
       states[6] = isDone ? "warning" : "failed";
-    } else if (syncExit === 0 || (stageLower === "deployed" && !isFailed)) {
+    } else if (isDone) {
       states[6] = "done";
-    } else if (isFailed) {
-      states[6] = "failed";
-    } else if (!isDone) {
-      states[6] = "active";
+    } else if (hasPostMergeEvidence || mergeCompleted) {
+      if (isFailed) {
+        // Only mark Deploy failed when failure happened after POST_MERGE started;
+        // pre-POST_MERGE cleanup failures (e.g. remote_branch_left) land on Merge below.
+        if (hasPostMergeEvidence) states[6] = "failed";
+      } else {
+        states[6] = "active";
+      }
     }
   }
 
   // Ensure a failed/cancelled job (e.g. remote_branch_left / pre_cleanup_failed / post-merge cancel
   // on a repo with no Deploy step) never shows every rendered step green (M2).
   const renderedStepCount = hasDeployStep ? 7 : 6;
-  // A job still at work never shows every rendered step done: after the merge its cleanup and
-  // sync still run, so the last rendered step stays active until the job ends.
-  if (!isDone && !isFailed && states.slice(0, renderedStepCount).every((s) => s === "done")) {
-    states[renderedStepCount - 1] = "active";
-  }
   if (isFailed && !states.slice(0, renderedStepCount).includes("failed")) {
     let lastReached = 0;
     for (let i = renderedStepCount - 1; i >= 0; i -= 1) {

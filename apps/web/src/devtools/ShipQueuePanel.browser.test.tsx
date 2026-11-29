@@ -420,4 +420,89 @@ describe("ShipQueuePanel at the default window size", () => {
       expect(document.querySelector(".bg-info.animate-pulse")).not.toBeNull();
     }
   });
+
+  it("renders a constant 7-bar strip from start to finish when has_post_merge is set and 6 bars without it", async () => {
+    const withDeployStart: ShipQueueJob = {
+      id: "1006",
+      state: "running",
+      has_post_merge: true,
+      submitted_at: "2026-01-02T10:00:00.000Z",
+      push_exit: 0,
+      pr: 66,
+    };
+    const withDeployAfterMerge: ShipQueueJob = {
+      ...withDeployStart,
+      merge_exit: 0,
+      stage: "cleanup",
+      last_marker: "MERGE_EXIT=0",
+    };
+    const withoutDeploy: ShipQueueJob = {
+      id: "1007",
+      state: "running",
+      submitted_at: "2026-01-02T10:00:00.000Z",
+      push_exit: 0,
+      pr: 67,
+    };
+
+    const countBars = () => document.querySelectorAll(".h-1.flex-1.rounded-full");
+
+    await using screen1 = await render(
+      <TooltipProvider delay={0}>
+        <div style={{ width: 220 }}>
+          <ShipQueueMiniCard
+            job={withDeployStart}
+            nowMs={Date.parse("2026-01-02T10:01:00.000Z")}
+            cancelling={false}
+            actionError={null}
+            onCancel={() => {}}
+            onDismiss={() => {}}
+          />
+        </div>
+      </TooltipProvider>,
+    );
+    await expect.element(page.getByText("Merge", { exact: true })).toBeVisible();
+    const startBars = countBars();
+    expect(startBars).toHaveLength(7);
+    expect(startBars[5]?.className).toContain("bg-info");
+    expect(startBars[6]?.className).toContain("bg-muted");
+    await screen1[Symbol.asyncDispose]();
+
+    await using screen2 = await render(
+      <TooltipProvider delay={0}>
+        <div style={{ width: 220 }}>
+          <ShipQueueMiniCard
+            job={withDeployAfterMerge}
+            nowMs={Date.parse("2026-01-02T10:01:00.000Z")}
+            cancelling={false}
+            actionError={null}
+            onCancel={() => {}}
+            onDismiss={() => {}}
+          />
+        </div>
+      </TooltipProvider>,
+    );
+    await expect.element(page.getByText("Deploy", { exact: true })).toBeVisible();
+    const afterMergeBars = countBars();
+    expect(afterMergeBars).toHaveLength(7);
+    expect(afterMergeBars[5]?.className).toContain("bg-success");
+    expect(afterMergeBars[6]?.className).toContain("bg-info");
+    await screen2[Symbol.asyncDispose]();
+
+    await using _screen3 = await render(
+      <TooltipProvider delay={0}>
+        <div style={{ width: 220 }}>
+          <ShipQueueMiniCard
+            job={withoutDeploy}
+            nowMs={Date.parse("2026-01-02T10:01:00.000Z")}
+            cancelling={false}
+            actionError={null}
+            onCancel={() => {}}
+            onDismiss={() => {}}
+          />
+        </div>
+      </TooltipProvider>,
+    );
+    await expect.element(page.getByText("Merge", { exact: true })).toBeVisible();
+    expect(countBars()).toHaveLength(6);
+  });
 });

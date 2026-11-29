@@ -210,6 +210,8 @@ describe("ship_post_merge execution and SYNC_EXIT markers", () => {
 
     const wt = fixture.makeWorktree("feat/post-merge-ok", { "feature.txt": "landed\n" });
     const id = await fixture.submitOk(wt, "feat/post-merge-ok");
+    // Step count must be known from submission, before POST_MERGE runs.
+    expect(readJob(fixture.root, id)?.has_post_merge).toBe(true);
     const unwatch = registerWatcher(fixture.root, id, SELF);
     try {
       expect(await runJob(fixture.deps, id)).toBe("ended");
@@ -469,6 +471,13 @@ describe("ship_post_merge execution and SYNC_EXIT markers", () => {
       expect(readLog(fixture.root, id)).toContain("post-merge refused:");
       expect(NodeFS.existsSync(pwnedFile)).toBe(false);
     }
+  });
+
+  it("omits has_post_merge on submitted jobs when the repo declares no ship_post_merge", async () => {
+    const fixture = makePostMergeFixture({ confText: "ship_repo=plain-repo\n" });
+    const wt = fixture.makeWorktree("feat/no-post-merge", { "plain.txt": "ok\n" });
+    const id = await fixture.submitOk(wt, "feat/no-post-merge");
+    expect(readJob(fixture.root, id)?.has_post_merge).toBeUndefined();
   });
 });
 
