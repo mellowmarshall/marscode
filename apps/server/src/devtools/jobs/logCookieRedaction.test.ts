@@ -380,4 +380,34 @@ describe("redactLogLine cookie fourth playbook review regressions", () => {
     const tuple = redactLogLine(`[('set-cookie', 'sid=${SID}; Path=/')]`);
     expect(tuple).toBe("[('set-cookie', 'sid=[REDACTED]; Path=/')]");
   });
+
+  it("redacts a cookie flag and data quoted as separate shell words", () => {
+    for (const line of [
+      `curl '-b' 'sid=${SID}' https://example.test`,
+      `curl "--cookie" "a=1; sid=${SID}" https://example.test`,
+      `curl '-b' sid=${SID} https://example.test`,
+      `curl "-b"sid=${SID} https://example.test`,
+      `curl '-b''sid=${SID}' https://example.test`,
+      `curl '-HCookie: sid=${SID}' https://example.test`,
+    ]) {
+      const redacted = redactLogLine(line);
+      expectNoSecrets(redacted, [SID]);
+      expect(redacted).toContain("https://example.test");
+    }
+    expect(redactLogLine("curl '-b' 'jar.txt' https://example.test")).toBe(
+      "curl '-b' 'jar.txt' https://example.test",
+    );
+  });
+
+  it("redacts an attached -H header after a digit flag and curl.exe commands", () => {
+    expect(redactLogLine(`curl -4HCookie:sid=${SID} https://example.test`)).toBe(
+      "curl -4HCookie:sid=[REDACTED] https://example.test",
+    );
+    for (const line of [
+      `curl.exe -b sid=${SID} https://example.test`,
+      `C:\\tools\\CURL.EXE -b sid=${SID} https://example.test`,
+    ]) {
+      expectNoSecrets(redactLogLine(line), [SID]);
+    }
+  });
 });
