@@ -7,6 +7,7 @@ import type { ShipQueueDeployRepoSummary } from "./devtoolsShipQueueTypes";
 const mockState = vi.hoisted(() => ({
   repos: [] as ReadonlyArray<ShipQueueDeployRepoSummary>,
   posts: [] as Array<{ readonly subPath: string; readonly body: unknown }>,
+  nextPostError: null as string | null,
 }));
 
 vi.mock("../plugins/usePlugin", () => ({ useIsPluginDisabled: () => false }));
@@ -32,6 +33,11 @@ vi.mock("./devtoolsClient", () => ({
       return { ok: true, status: 200, data: { queueRoot: "/tmp/q", repos: mockState.repos } };
     }
     mockState.posts.push({ subPath, body: opts?.body });
+    if (mockState.nextPostError) {
+      const err = mockState.nextPostError;
+      mockState.nextPostError = null;
+      return { ok: false, status: 400, data: { ok: false, error: err }, error: err };
+    }
     return { ok: true, status: 200, data: { ok: true } };
   },
 }));
@@ -47,6 +53,7 @@ function setupRepos(repos: ReadonlyArray<ShipQueueDeployRepoSummary>): void {
   __resetShipQueueDeploysStoreForTest();
   mockState.repos = repos;
   mockState.posts = [];
+  mockState.nextPostError = null;
 }
 
 it("renders distinct color-coded buttons and disables solo Prod when Test has not deployed yet", async () => {
@@ -209,4 +216,61 @@ it("renders the running banner while a deploy is active", async () => {
   await expect
     .element(screen.getByTestId("deploy-running-banner"))
     .toHaveTextContent("Deploying prod (a1b2c3d)…");
+});
+
+it("offers Retry Test and Deploy Both after a failed post-merge sync and surfaces trigger errors", async () => {
+  setupRepos([
+    {
+      repo: "acme/demo",
+      primary: "/tmp/demo",
+      testSha: null,
+      testDeployedAt: null,
+      prodSha: null,
+      prodDeployedAt: null,
+      defaultSha: null,
+      defaultDeployedAt: null,
+      prompt: {
+        id: "prompt-retry",
+        sha: SHA,
+        baseRef: "origin/main",
+        pr: 44,
+        prs: [44],
+        jobIds: ["4"],
+        threadId: THREAD_ID,
+        threadIds: [THREAD_ID],
+        title: "Failed sync recovery",
+        createdAt: "2026-11-29T18:00:00.000Z",
+        updatedAt: "2026-11-29T18:01:00.000Z",
+        targets: { default: false, test: false, prod: true, postMergeTest: true },
+        postMergeSync: { ran: true, exitCode: 1, sha: SHA },
+        prodGuard: {
+          allowed: false,
+          reason:
+            "Nothing has been deployed to Test yet. Deploy Test (or Both) before deploying Prod.",
+        },
+      },
+      activeRun: null,
+      lastRun: null,
+    },
+  ]);
+
+  await using screen = await render(
+    <ThreadDeployPromptCard environmentId={ENV_ID} threadId={THREAD_ID} repoSlug="acme/demo" />,
+  );
+
+  await expect.element(screen.getByText("Test sync failed")).toBeVisible();
+  const retryBtn = screen.getByTestId("deploy-action-test");
+  const bothBtn = screen.getByTestId("deploy-action-both");
+  const prodBtn = screen.getByTestId("deploy-action-prod");
+  await expect.element(retryBtn).toHaveTextContent("Retry Test");
+  await expect.element(bothBtn).toBeEnabled();
+  await expect.element(prodBtn).toBeDisabled();
+
+  mockState.nextPostError = "deploy lock busy";
+  await bothBtn.click();
+  await expect.element(screen.getByRole("alert")).toHaveTextContent("deploy lock busy");
+  expect(mockState.posts).toContainEqual({
+    subPath: "/ship-queue/deploys/trigger",
+    body: { repo: "acme/demo", env: "both", sha: SHA, threadId: THREAD_ID },
+  });
 });

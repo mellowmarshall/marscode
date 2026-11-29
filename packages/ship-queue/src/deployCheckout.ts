@@ -91,14 +91,14 @@ export function resolveDeployTargetEnv(
     return { ok: false, error: `${repoLabel} declares no single-target ship_deploy` };
   }
   if (requested === "test") {
-    if (targets.test) return { ok: true, env: "test" };
+    if (targets.test || targets.postMergeTest) return { ok: true, env: "test" };
     return { ok: false, error: `${repoLabel} declares no ship_deploy_test` };
   }
   if (requested === "prod") {
     if (targets.prod) return { ok: true, env: "prod" };
     return { ok: false, error: `${repoLabel} declares no ship_deploy_prod` };
   }
-  if (targets.test && targets.prod) return { ok: true, env: "both" };
+  if ((targets.test || targets.postMergeTest) && targets.prod) return { ok: true, env: "both" };
   return {
     ok: false,
     error: `${repoLabel} must declare both ship_deploy_test and ship_deploy_prod for --env both`,
@@ -117,7 +117,7 @@ export async function prepareCleanDeployWorktree(input: {
     if (!NodeFS.existsSync(NodePath.join(deployTree, ".git"))) return false;
     const checkout = await git(run, deployTree, ["checkout", "--detach", "--force", sha]);
     if (checkout.exitCode !== 0) return false;
-    const clean = await git(run, deployTree, ["clean", "-fd"]);
+    const clean = await git(run, deployTree, ["clean", "-fdx", "-e", "node_modules"]);
     if (clean.exitCode !== 0) return false;
     const status = await gitOut(run, deployTree, ["status", "--porcelain"]);
     const head = await gitOut(run, deployTree, ["rev-parse", "HEAD"]);

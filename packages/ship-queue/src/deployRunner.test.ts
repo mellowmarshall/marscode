@@ -17,6 +17,7 @@ import {
   evaluateProdGuard,
   listRepoDeployStates,
   readRepoDeployState,
+  reconcileActiveDeployRun,
   recordPostMergeDeployState,
   repoDeployLockPath,
   repoDeployWorktreePath,
@@ -378,6 +379,44 @@ describe("ship-queue generic deploy targets and prod-ahead-of-test guard", () =>
     expect(blockedExit).toBe(1);
     expect(fixture.io.stderrText()).toContain("has not been deployed to Test yet");
 
+    // H1 recovery: retrying --env test runs ship_post_merge to advance testSha and unblock solo prod.
+    NodeFS.rmSync(NodePath.join(fixture.root, "repos", "acme", "demo", "fail-sync"), {
+      force: true,
+    });
+    const retryTestExit = await runDeploySubcommand(
+      fixture.root,
+      [fixture.primary, "--env", "test", "--sha", sha2],
+      fixture.io,
+      fixture.deps,
+    );
+    expect(retryTestExit).toBe(0);
+    expect(readRepoDeployState(fixture.root, "acme/demo")?.testSha).toBe(sha2);
+
+    // M2 race guard: stale in-memory activeRun snapshot never overwrites already-finalized disk state.
+    const freshDisk = readRepoDeployState(fixture.root, "acme/demo")!;
+    const staleInMemory = {
+      ...freshDisk,
+      testSha: sha1,
+      activeRun: {
+        runId: "dep-finished-already",
+        env: "test" as const,
+        sha: sha2,
+        status: "running" as const,
+        startedAt: "2026-11-29T00:00:00.000Z",
+        logPath: "/tmp/x.log",
+        holder: { pid: 999_999, startTicks: "1" },
+      },
+    };
+    const reconciled = reconcileActiveDeployRun(
+      fixture.root,
+      staleInMemory,
+      () => false,
+      "2026-11-29T00:10:00.000Z",
+    );
+    expect(reconciled.testSha).toBe(sha2);
+    expect(reconciled.activeRun ?? null).toBeNull();
+    expect(readRepoDeployState(fixture.root, "acme/demo")?.testSha).toBe(sha2);
+
     // Dedicated deploy.lock blocks concurrent deploys with exit 75.
     const lockFile = repoDeployLockPath(fixture.root, "acme/demo");
     expect(claimLock(lockFile, { pid: process.pid, startTicks: "999" }, () => true)).toBe(true);
@@ -421,5 +460,32 @@ describe("ship-queue generic deploy targets and prod-ahead-of-test guard", () =>
       now: "2026-11-29T01:01:00.000Z",
     });
     expect(readRepoDeployState(fixture.root, "acme/demo")?.prompt).toBeNull();
+  });
+
+  it("does not let ship_post_merge satisfy Test when ship_deploy_test is explicitly declared", async () => {
+    const fixture = createFixture(
+      [
+        "ship_post_merge=scripts/ship/ship-steps.sh sync",
+        "ship_deploy_test=scripts/ship/ship-steps.sh deploy-test",
+        "ship_deploy_prod=scripts/ship/ship-steps.sh deploy-prod",
+      ],
+      "#!/usr/bin/env bash\nexit 0\n",
+    );
+    const sha = runGit(fixture.primary, ["rev-parse", "HEAD"]);
+    const job = makeJob(fixture, "401", "thread-401", sha);
+    await runPostMergeSync(fixture.deps, job, 61);
+
+    const state = readRepoDeployState(fixture.root, "acme/demo");
+    expect(state?.prompt?.targets.postMergeTest).toBe(false);
+    expect(state?.testSha).toBeUndefined();
+
+    const blockedProd = await runDeploySubcommand(
+      fixture.root,
+      [fixture.primary, "--env", "prod"],
+      fixture.io,
+      fixture.deps,
+    );
+    expect(blockedProd).toBe(1);
+    expect(fixture.io.stderrText()).toContain("Nothing has been deployed to Test yet");
   });
 });

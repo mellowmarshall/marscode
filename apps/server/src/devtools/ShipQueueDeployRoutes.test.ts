@@ -12,8 +12,9 @@ import {
   AuthTerminalOperateScope,
   type AuthEnvironmentScope,
 } from "@t3tools/contracts";
+import { tempHomeEnv } from "@t3tools/guard-protocol/testing/cli-home";
 import { parseShipDeclaration } from "@t3tools/ship-queue/declaration";
-import { recordPostMergeDeployState } from "@t3tools/ship-queue/deployState";
+import { readRepoDeployState, recordPostMergeDeployState } from "@t3tools/ship-queue/deployState";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import { HttpServerRequest } from "effect/http";
@@ -23,7 +24,7 @@ import * as SessionStore from "../auth/SessionStore.ts";
 import * as DevtoolsHttp from "./DevtoolsHttp.ts";
 import { GuardGrantBroker } from "./GuardGrantBroker.ts";
 import * as JobRegistry from "./jobs/JobRegistry.ts";
-import { triggerShipQueueDeploy } from "./ShipQueueDeployService.ts";
+import { listShipQueueDeploys, triggerShipQueueDeploy } from "./ShipQueueDeployService.ts";
 
 const tempDirs: string[] = [];
 
@@ -251,4 +252,56 @@ describe("Devtools Ship Queue deploy HTTP routes", () => {
         expect(dismissRes.json).toMatchObject({ ok: true, dismissed: true });
       }),
   );
+
+  it("spawns a real background deploy child process, writes logs, and updates testSha on completion", async () => {
+    const { queueRoot, primary, sha } = createRepoWithConf([
+      "ship_deploy_test=scripts/ship/ship-steps.sh deploy-test",
+      "ship_deploy_prod=scripts/ship/ship-steps.sh deploy-prod",
+    ]);
+    const decl = parseShipDeclaration(
+      NodeFS.readFileSync(NodePath.join(primary, ".tree-guard.conf"), "utf8"),
+    );
+    recordPostMergeDeployState({
+      root: queueRoot,
+      repo: "acme/demo",
+      primary,
+      baseRef: "origin/main",
+      baseSha: sha,
+      decl,
+      jobId: "950",
+      pr: 88,
+      threadId: "thread-88",
+      title: "Real spawn test",
+      postMergeRan: false,
+      now: "2026-11-29T18:00:00.000Z",
+    });
+
+    const triggered = await triggerShipQueueDeploy(queueRoot, {
+      repo: "acme/demo",
+      env: "test",
+      sha,
+      threadId: "thread-88",
+      actor: "bearer:owner-ui",
+      spawnEnv: tempHomeEnv(),
+    });
+    expect(triggered.ok).toBe(true);
+    const logPath = triggered.data!.logPath;
+
+    await expect
+      .poll(
+        async () => {
+          const listed = await listShipQueueDeploys(queueRoot);
+          return listed.repos[0]?.lastRun?.status ?? listed.repos[0]?.activeRun?.status ?? null;
+        },
+        { timeout: 10_000, interval: 100 },
+      )
+      .toBe("done");
+
+    const finalState = readRepoDeployState(queueRoot, "acme/demo");
+    expect(finalState?.activeRun ?? null).toBeNull();
+    expect(finalState?.lastRun?.status).toBe("done");
+    expect(finalState?.testSha).toBe(sha);
+    expect(NodeFS.existsSync(logPath)).toBe(true);
+    expect(NodeFS.readFileSync(logPath, "utf8")).toContain("env=test");
+  });
 });

@@ -5,7 +5,7 @@ import * as NodePath from "node:path";
 import type { ShipDeclaration } from "./declaration.ts";
 import { git } from "./gitQueries.ts";
 import type { ProcessIdentity } from "./processIdentity.ts";
-import type { IsAlive } from "./processLocks.ts";
+import { lockHolder, type IsAlive } from "./processLocks.ts";
 import type { ProcessRunner } from "./types.ts";
 
 export type DeployEnvTarget = "default" | "test" | "prod" | "both";
@@ -94,7 +94,8 @@ export function declaredDeployTargets(decl: ShipDeclaration): RepoDeployTargets 
   const test = Boolean(decl.deployTest.trim());
   const prod = Boolean(decl.deployProd.trim());
   const defaultTarget = !test && !prod && Boolean(decl.deploy.trim());
-  const postMergeTest = Boolean(decl.postMerge.trim()) && (prod || test);
+  // Only treat `ship_post_merge` as the automatic Test environment when no explicit `ship_deploy_test` exists.
+  const postMergeTest = !test && Boolean(decl.postMerge.trim()) && prod;
   return { default: defaultTarget, test, prod, postMergeTest };
 }
 
@@ -259,7 +260,7 @@ export function recordPostMergeDeployState(input: {
   if (existing?.lastRecordedJobId === input.jobId) return existing;
 
   const autoTestSucceeded =
-    input.postMergeRan && input.postMergeExit === 0 && (targets.prod || targets.test);
+    input.postMergeRan && input.postMergeExit === 0 && targets.postMergeTest;
   if (!autoTestSucceeded && !hasAnyDeployTarget(targets)) return existing;
 
   const prevPrompt = existing?.prompt ?? null;
@@ -343,18 +344,33 @@ export function reconcileActiveDeployRun(
   const active = state.activeRun;
   if (!active || active.status !== "running") return state;
   if (active.holder && isAlive(active.holder)) return state;
+  const lockOwner = lockHolder(repoDeployLockPath(root, state.repo));
+  if (lockOwner && isAlive(lockOwner)) return state;
+
+  // Re-read fresh state before marking failed: the child may have finalized and exited between read and check.
+  const fresh = readRepoDeployState(root, state.repo);
+  if (!fresh) return state;
+  if (
+    !fresh.activeRun ||
+    fresh.activeRun.runId !== active.runId ||
+    fresh.activeRun.status !== "running"
+  ) {
+    return fresh;
+  }
+  if (fresh.activeRun.holder && isAlive(fresh.activeRun.holder)) return fresh;
+
   const failed: RepoDeployRun = {
-    ...active,
+    ...fresh.activeRun,
     status: "failed",
     endedAt: now,
-    exitCode: active.exitCode ?? 1,
-    error: active.error ?? "deploy process exited before recording a result",
+    exitCode: fresh.activeRun.exitCode ?? 1,
+    error: fresh.activeRun.error ?? "deploy process exited before recording a result",
   };
   const next: RepoDeployState = {
-    ...state,
+    ...fresh,
     activeRun: null,
     lastRun: failed,
   };
-  writeRepoDeployState(root, state.repo, next);
+  writeRepoDeployState(root, fresh.repo, next);
   return next;
 }

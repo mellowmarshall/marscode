@@ -107,6 +107,9 @@ function DeployPromptCardRow({
     targets && (targets.test || targets.postMergeTest || targets.prod),
   );
   const prodBlocked = Boolean(targets?.prod && prompt && !prompt.prodGuard.allowed);
+  const canRetryPostMergeTest = Boolean(targets?.postMergeTest && prodBlocked);
+  const showTestButton = Boolean(targets?.test || canRetryPostMergeTest);
+  const showBothButton = Boolean((targets?.test || canRetryPostMergeTest) && targets?.prod);
   const prodBlockedReason = prompt?.prodGuard.reason ?? gt("Deploy to Test before Prod.");
   const disabledAll = !canTrigger || busyAction !== null;
 
@@ -199,7 +202,7 @@ function DeployPromptCardRow({
             </Button>
           ) : null}
 
-          {targets.test ? (
+          {showTestButton ? (
             <Button
               size="sm"
               variant="info-outline"
@@ -208,11 +211,11 @@ function DeployPromptCardRow({
               onClick={() => void handleDeploy("test")}
             >
               <FlaskConicalIcon className="size-3.5" />
-              <span>{gt("Deploy Test")}</span>
+              <span>{canRetryPostMergeTest ? gt("Retry Test") : gt("Deploy Test")}</span>
             </Button>
           ) : null}
 
-          {targets.test && targets.prod ? (
+          {showBothButton ? (
             <Button
               size="sm"
               variant="success-outline"
@@ -317,7 +320,7 @@ export function ThreadDeployPromptCard({
     <div className="mb-2 flex flex-col gap-2">
       {matched.map((entry) => (
         <DeployPromptCardRow
-          key={entry.repo}
+          key={`${entry.repo}:${entry.prompt?.id ?? entry.activeRun?.runId ?? "idle"}`}
           environmentId={environmentId}
           threadId={threadId}
           entry={entry}

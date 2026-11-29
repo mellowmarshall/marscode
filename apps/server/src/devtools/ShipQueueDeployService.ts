@@ -14,6 +14,7 @@ import {
   listRepoDeployStates,
   readRepoDeployState,
   reconcileActiveDeployRun,
+  repoDeployLockPath,
   repoDeployLogsDir,
   writeRepoDeployState,
   type DeployEnvTarget,
@@ -21,11 +22,11 @@ import {
   type ProdGuardVerdict,
   type RepoDeployPrompt,
   type RepoDeployRun,
-  type RepoDeployState,
   type RepoDeployTargets,
 } from "@t3tools/ship-queue/deployState";
 import { defaultDeps } from "@t3tools/ship-queue/cli";
 import { isProcessAlive, processStartTicks } from "@t3tools/ship-queue/processIdentity";
+import { lockHolder } from "@t3tools/ship-queue/processLocks";
 import { discoverRegisteredRepos } from "@t3tools/ship-queue/repoRequirements";
 
 export interface ShipQueueDeployRunSummary {
@@ -102,7 +103,45 @@ function toRunSummary(run: RepoDeployRun | null | undefined): ShipQueueDeployRun
   };
 }
 
-function defaultSpawnDeploy(input: Parameters<DeployProcessSpawner>[0]): {
+function recordSpawnError(input: {
+  readonly queueRoot: string;
+  readonly repoKey: string;
+  readonly runId: string;
+  readonly logPath: string;
+  readonly err: Error;
+}): void {
+  const message = `failed to spawn deploy process: ${input.err.message}`;
+  try {
+    NodeFS.mkdirSync(NodePath.dirname(input.logPath), { recursive: true });
+    NodeFS.appendFileSync(input.logPath, `ship-queue: ${message}\n`, "utf8");
+  } catch {
+    // ignore log write failures during spawn error handling
+  }
+  try {
+    const fresh = readRepoDeployState(input.queueRoot, input.repoKey);
+    if (!fresh?.activeRun || fresh.activeRun.runId !== input.runId) return;
+    writeRepoDeployState(input.queueRoot, input.repoKey, {
+      ...fresh,
+      activeRun: null,
+      lastRun: {
+        ...fresh.activeRun,
+        status: "failed",
+        endedAt: new Date().toISOString(),
+        exitCode: 127,
+        error: message,
+      },
+    });
+  } catch {
+    // ignore state write failures during spawn error handling
+  }
+}
+
+function defaultSpawnDeploy(
+  input: Parameters<DeployProcessSpawner>[0] & {
+    readonly repoKey: string;
+    readonly spawnEnv?: Readonly<Record<string, string | undefined>> | undefined;
+  },
+): {
   readonly pid: number | undefined;
 } {
   const cliPath = NodeURL.fileURLToPath(import.meta.resolve("@t3tools/ship-queue/cli"));
@@ -122,14 +161,28 @@ function defaultSpawnDeploy(input: Parameters<DeployProcessSpawner>[0]): {
     ...(input.actor ? ["--actor", input.actor] : []),
   ];
   NodeFS.mkdirSync(NodePath.dirname(input.logPath), { recursive: true });
-  const child = NodeChildProcess.spawn(process.execPath, args, {
-    cwd: input.primary,
-    env: { ...process.env, SHIP_QUEUE_ROOT: input.queueRoot },
-    detached: true,
-    stdio: "ignore",
-  });
-  child.unref();
-  return { pid: child.pid };
+  const logFd = NodeFS.openSync(input.logPath, "a", 0o600);
+  try {
+    const child = NodeChildProcess.spawn(process.execPath, args, {
+      cwd: input.primary,
+      env: { ...process.env, ...input.spawnEnv, SHIP_QUEUE_ROOT: input.queueRoot },
+      detached: true,
+      stdio: ["ignore", logFd, logFd],
+    });
+    child.on("error", (err) => {
+      recordSpawnError({
+        queueRoot: input.queueRoot,
+        repoKey: input.repoKey,
+        runId: input.runId,
+        logPath: input.logPath,
+        err,
+      });
+    });
+    child.unref();
+    return { pid: child.pid };
+  } finally {
+    NodeFS.closeSync(logFd);
+  }
 }
 
 function summarizePrompt(
@@ -231,6 +284,7 @@ export async function triggerShipQueueDeploy(
     readonly threadId?: string | undefined;
     readonly actor?: string | undefined;
     readonly spawnDeploy?: DeployProcessSpawner | undefined;
+    readonly spawnEnv?: Readonly<Record<string, string | undefined>> | undefined;
   },
 ): Promise<TriggerDeployResult> {
   const repo = input.repo.trim();
@@ -243,22 +297,9 @@ export async function triggerShipQueueDeploy(
   }
 
   const deps = defaultDeps(queueRoot);
-  const now = deps.clock.now();
-  const rawState = readRepoDeployState(queueRoot, repo);
-  const state = rawState
-    ? reconcileActiveDeployRun(queueRoot, rawState, isProcessAlive, now)
-    : null;
-
-  if (state?.activeRun?.status === "running") {
-    return {
-      ok: false,
-      status: 409,
-      error: `A ${state.activeRun.env} deploy for ${repo} is already running (${state.activeRun.runId})`,
-    };
-  }
-
+  const initialState = readRepoDeployState(queueRoot, repo);
   const primary =
-    state?.primary ||
+    initialState?.primary ||
     discoverRegisteredRepos(queueRoot).find(
       (r) => r.repo === repo || r.repo.split("/").at(-1) === repo,
     )?.primary;
@@ -285,6 +326,21 @@ export async function triggerShipQueueDeploy(
     };
   }
 
+  // Re-read canonical state AFTER `git fetch` so concurrent post-merge updates are never lost.
+  const now = deps.clock.now();
+  const rawState = readRepoDeployState(queueRoot, loaded.repoKey);
+  const state = rawState
+    ? reconcileActiveDeployRun(queueRoot, rawState, isProcessAlive, now)
+    : null;
+  const activeLock = lockHolder(repoDeployLockPath(queueRoot, loaded.repoKey));
+  if (state?.activeRun?.status === "running" || (activeLock && isProcessAlive(activeLock))) {
+    return {
+      ok: false,
+      status: 409,
+      error: `A deploy for ${loaded.repoKey} is already running${state?.activeRun ? ` (${state.activeRun.runId})` : ""}`,
+    };
+  }
+
   if (resolved.env === "prod") {
     const verdict = await evaluateProdGuard({
       primary: loaded.primary,
@@ -304,40 +360,64 @@ export async function triggerShipQueueDeploy(
 
   const runId = `dep-${Date.now()}-${NodeCrypto.randomBytes(3).toString("hex")}`;
   const logPath = NodePath.join(repoDeployLogsDir(queueRoot, loaded.repoKey), `${runId}.log`);
-  const spawner = input.spawnDeploy ?? defaultSpawnDeploy;
-  const spawned = spawner({
-    queueRoot,
-    primary: loaded.primary,
-    env: resolved.env,
-    sha: loaded.sha,
-    runId,
-    logPath,
-    threadId: input.threadId,
-    actor: input.actor,
-  });
-
-  const holder =
-    typeof spawned.pid === "number" && spawned.pid > 0
-      ? { pid: spawned.pid, startTicks: processStartTicks(spawned.pid) }
-      : undefined;
-  const activeRun: RepoDeployRun = {
+  const preSpawnRun: RepoDeployRun = {
     runId,
     env: resolved.env,
     sha: loaded.sha,
     status: "running",
     startedAt: now,
     logPath,
-    ...(holder ? { holder } : {}),
     ...(input.threadId ? { threadId: input.threadId } : {}),
     ...(input.actor ? { actor: input.actor } : {}),
   };
-
-  const nextState: RepoDeployState = {
+  writeRepoDeployState(queueRoot, loaded.repoKey, {
     ...(state ?? { version: 1 as const, repo: loaded.repoKey, primary: loaded.primary }),
     primary: loaded.primary,
-    activeRun,
-  };
-  writeRepoDeployState(queueRoot, loaded.repoKey, nextState);
+    activeRun: preSpawnRun,
+  });
+
+  const spawned = input.spawnDeploy
+    ? input.spawnDeploy({
+        queueRoot,
+        primary: loaded.primary,
+        env: resolved.env,
+        sha: loaded.sha,
+        runId,
+        logPath,
+        threadId: input.threadId,
+        actor: input.actor,
+      })
+    : defaultSpawnDeploy({
+        queueRoot,
+        repoKey: loaded.repoKey,
+        primary: loaded.primary,
+        env: resolved.env,
+        sha: loaded.sha,
+        runId,
+        logPath,
+        threadId: input.threadId,
+        actor: input.actor,
+        spawnEnv: input.spawnEnv,
+      });
+
+  const holder =
+    typeof spawned.pid === "number" && spawned.pid > 0
+      ? { pid: spawned.pid, startTicks: processStartTicks(spawned.pid) }
+      : undefined;
+  if (holder) {
+    // Re-read before recording holder PID so we never overwrite a child that already finished or took over.
+    const afterSpawn = readRepoDeployState(queueRoot, loaded.repoKey);
+    if (
+      afterSpawn?.activeRun?.runId === runId &&
+      afterSpawn.activeRun.status === "running" &&
+      !afterSpawn.activeRun.holder
+    ) {
+      writeRepoDeployState(queueRoot, loaded.repoKey, {
+        ...afterSpawn,
+        activeRun: { ...afterSpawn.activeRun, holder },
+      });
+    }
+  }
 
   return {
     ok: true,

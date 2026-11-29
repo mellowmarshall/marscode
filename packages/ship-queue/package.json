@@ -114,6 +114,10 @@
       "types": "./src/processIdentity.ts",
       "import": "./src/processIdentity.ts"
     },
+    "./processLocks": {
+      "types": "./src/processLocks.ts",
+      "import": "./src/processLocks.ts"
+    },
     "./repoRequirements": {
       "types": "./src/repoRequirements.ts",
       "import": "./src/repoRequirements.ts"

@@ -188,13 +188,42 @@ function finalizeDeployState(input: {
   });
 }
 
+function failPrestartedRun(input: {
+  readonly root: string;
+  readonly repoKey?: string | undefined;
+  readonly runId?: string | undefined;
+  readonly logFile?: string | undefined;
+  readonly exitCode: number;
+  readonly error: string;
+  readonly now: string;
+}): void {
+  appendLogText(input.logFile, `ship-queue: ${input.error}\n`);
+  const runId = input.runId?.trim();
+  const repoKey = input.repoKey?.trim();
+  if (!runId || !repoKey) return;
+  const existing = readRepoDeployState(input.root, repoKey);
+  if (!existing?.activeRun || existing.activeRun.runId !== runId) return;
+  writeRepoDeployState(input.root, repoKey, {
+    ...existing,
+    activeRun: null,
+    lastRun: {
+      ...existing.activeRun,
+      status: "failed",
+      endedAt: input.now,
+      exitCode: input.exitCode,
+      error: input.error,
+    },
+  });
+}
+
 async function runDeployGateIfDeclared(input: {
   readonly root: string;
   readonly repo: DeployRepo;
+  readonly deployTree: string;
   readonly io: SubcommandIo;
   readonly deps: ShipQueueDeps;
 }): Promise<number> {
-  const { decl, primary } = input.repo;
+  const { decl } = input.repo;
   if (!decl.deployGate.trim()) return 0;
   const ctx = {
     root: input.root,
@@ -205,11 +234,11 @@ async function runDeployGateIfDeclared(input: {
   try {
     if (
       decl.passStages.includes("deploy") &&
-      (await runPass(ctx, ["query", "deploy", primary])) === 0
+      (await runPass(ctx, ["query", "deploy", input.deployTree])) === 0
     ) {
       return 0;
     }
-    return await runPassRun(ctx, false, "deploy", primary, "", { gateOnly: true });
+    return await runPassRun(ctx, false, "deploy", input.deployTree, "", { gateOnly: true });
   } catch (err) {
     if (!(err instanceof PassRefusal)) throw err;
     input.io.stderr(`ship-queue: ${err.message}\n`);
@@ -218,45 +247,57 @@ async function runDeployGateIfDeclared(input: {
 }
 
 export async function executeRepoDeploy(input: ExecuteDeployInput): Promise<ExecuteDeployResult> {
+  const earlyFail = (
+    error: string,
+    exitCode: number,
+    meta?: {
+      readonly repo?: string | undefined;
+      readonly env?: DeployEnvTarget | undefined;
+      readonly sha?: string | undefined;
+    },
+  ): ExecuteDeployResult => {
+    input.io.stderr(`ship-queue: ${error}\n`);
+    failPrestartedRun({
+      root: input.root,
+      repoKey: meta?.repo,
+      runId: input.runId,
+      logFile: input.logFile,
+      exitCode,
+      error,
+      now: input.deps.clock.now(),
+    });
+    return {
+      ok: false,
+      exitCode,
+      ...(meta?.repo ? { repo: meta.repo } : {}),
+      ...(meta?.env ? { env: meta.env } : {}),
+      ...(meta?.sha ? { sha: meta.sha } : {}),
+      error,
+    };
+  };
+
   const loaded = await loadDeployRepo(input.root, input.where, input.deps);
-  if (typeof loaded === "string") {
-    input.io.stderr(`ship-queue: ${loaded}\n`);
-    return { ok: false, exitCode: 1, error: loaded };
-  }
+  if (typeof loaded === "string") return earlyFail(loaded, 1);
+
   const resolved = resolveDeployTargetEnv(
     loaded.targets,
     input.env,
     loaded.decl.repo || loaded.primary,
   );
-  if (!resolved.ok) {
-    input.io.stderr(`ship-queue: ${resolved.error}\n`);
-    return { ok: false, exitCode: 1, repo: loaded.repoKey, sha: loaded.sha, error: resolved.error };
-  }
+  if (!resolved.ok) return earlyFail(resolved.error, 1, { repo: loaded.repoKey, sha: loaded.sha });
+
   if (input.expectedSha && loaded.sha !== input.expectedSha) {
     const error = `${loaded.ref} moved from ${input.expectedSha.slice(0, 7)} to ${loaded.sha.slice(0, 7)}; refresh before deploying`;
-    input.io.stderr(`ship-queue: ${error}\n`);
-    return {
-      ok: false,
-      exitCode: 1,
-      repo: loaded.repoKey,
-      env: resolved.env,
-      sha: loaded.sha,
-      error,
-    };
+    return earlyFail(error, 1, { repo: loaded.repoKey, env: resolved.env, sha: loaded.sha });
   }
 
   const lockPath = repoDeployLockPath(input.root, loaded.repoKey);
   if (!claimLock(lockPath, input.deps.self, input.deps.isProcessAlive)) {
-    const error = `a deploy for ${loaded.repoKey} is already running`;
-    input.io.stderr(`ship-queue: ${error}\n`);
-    return {
-      ok: false,
-      exitCode: 75,
+    return earlyFail(`a deploy for ${loaded.repoKey} is already running`, 75, {
       repo: loaded.repoKey,
       env: resolved.env,
       sha: loaded.sha,
-      error,
-    };
+    });
   }
 
   const runId =
@@ -288,16 +329,11 @@ export async function executeRepoDeploy(input: ExecuteDeployInput): Promise<Exec
         run: input.deps.run,
       });
       if (!verdict.allowed) {
-        const error = verdict.reason ?? "prod deploy is ahead of test";
-        input.io.stderr(`ship-queue: ${error}\n`);
-        return {
-          ok: false,
-          exitCode: 1,
+        return earlyFail(verdict.reason ?? "prod deploy is ahead of test", 1, {
           repo: loaded.repoKey,
           env: resolved.env,
           sha: loaded.sha,
-          error,
-        };
+        });
       }
     }
 
@@ -341,6 +377,7 @@ export async function executeRepoDeploy(input: ExecuteDeployInput): Promise<Exec
     const gate = await runDeployGateIfDeclared({
       root: input.root,
       repo: loaded,
+      deployTree,
       io: input.io,
       deps: input.deps,
     });
@@ -369,17 +406,18 @@ export async function executeRepoDeploy(input: ExecuteDeployInput): Promise<Exec
       };
     }
 
+    const testCmd = loaded.decl.deployTest.trim() || loaded.decl.postMerge.trim();
     const phases: ReadonlyArray<{
       readonly env: "default" | "test" | "prod";
       readonly cmdline: string;
     }> =
       resolved.env === "both"
         ? [
-            { env: "test", cmdline: loaded.decl.deployTest.trim() },
+            { env: "test", cmdline: testCmd },
             { env: "prod", cmdline: loaded.decl.deployProd.trim() },
           ]
         : resolved.env === "test"
-          ? [{ env: "test", cmdline: loaded.decl.deployTest.trim() }]
+          ? [{ env: "test", cmdline: testCmd }]
           : resolved.env === "prod"
             ? [{ env: "prod", cmdline: loaded.decl.deployProd.trim() }]
             : [{ env: "default", cmdline: loaded.decl.deploy.trim() }];

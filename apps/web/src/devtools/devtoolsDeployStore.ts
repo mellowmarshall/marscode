@@ -97,16 +97,19 @@ function fetchDeploys(environmentId: EnvironmentId, force: boolean, allowStale: 
   const ctrl = new AbortController();
   entry.inFlight = ctrl;
 
-  void ensureCapabilities(environmentId).then((caps) => {
-    if (ctrl.signal.aborted || entry.fetchSeq !== seq) return;
-    if (caps.unsupported || caps.capabilities?.tools.shipQueue === false) {
-      entry.inFlight = null;
-      entry.lastFetchedMs = Date.now();
-      return;
-    }
-    void fetchDevtoolsJson<ShipQueueDeploysPayload>(environmentId, "/ship-queue/deploys", {
-      signal: ctrl.signal,
-    }).then((res) => {
+  void ensureCapabilities(environmentId)
+    .then(async (caps) => {
+      if (ctrl.signal.aborted || entry.fetchSeq !== seq) return;
+      if (caps.unsupported || caps.capabilities?.tools.shipQueue === false) {
+        entry.inFlight = null;
+        entry.lastFetchedMs = Date.now();
+        return;
+      }
+      const res = await fetchDevtoolsJson<ShipQueueDeploysPayload>(
+        environmentId,
+        "/ship-queue/deploys",
+        { signal: ctrl.signal },
+      );
       if (ctrl.signal.aborted || entry.fetchSeq !== seq) return;
       entry.inFlight = null;
       entry.lastFetchedMs = Date.now();
@@ -120,8 +123,12 @@ function fetchDeploys(environmentId: EnvironmentId, force: boolean, allowStale: 
       }
       syncRunningPoll(environmentId, entry);
       emit(entry);
+    })
+    .catch(() => {
+      if (entry.fetchSeq !== seq) return;
+      entry.inFlight = null;
+      entry.lastFetchedMs = Date.now();
     });
-  });
 }
 
 function startEntry(environmentId: EnvironmentId, entry: DeploysEntry): void {
