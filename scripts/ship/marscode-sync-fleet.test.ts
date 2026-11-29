@@ -508,6 +508,56 @@ c.commit(); c.close()`,
     expect(NodeFS.readFileSync(svcLog, "utf8")).toContain("--user restart t3code.service");
   });
 
+  it("removes a build a failed update moved in, and keeps one the service names or whose state is unreadable", () => {
+    const dir = makeTempDir("marscode-linux-fail-");
+    const version = "0.1.12-nightly.20261128.7";
+    const sha = "3333333333333333333333333333333333333333";
+    const stubBin = NodePath.join(dir, "bin");
+    writeExecutable(NodePath.join(stubBin, "systemctl"), "#!/bin/sh\nexit 1\n");
+    const env = { ...process.env, PATH: `${stubBin}:${process.env.PATH ?? ""}` };
+    const stage = (t3Home: string) => {
+      const readyDir = NodePath.join(t3Home, "runtime/versions", `.marscode-ready-${sha}`);
+      writeExecutable(
+        NodePath.join(readyDir, "t3"),
+        '#!/bin/sh\nif [ "$1" = "update" ]; then echo "database is newer" >&2; exit 7; fi\nexit 0\n',
+      );
+      NodeFS.writeFileSync(NodePath.join(readyDir, ".install-complete"), `${version}\n`);
+      NodeFS.writeFileSync(NodePath.join(readyDir, ".marscode-sha"), `${sha}\n`);
+      return NodePath.join(t3Home, "runtime/versions", version);
+    };
+    const activate = (t3Home: string) =>
+      NodeChildProcess.spawnSync("sh", ["-s"], {
+        input: buildLinuxActivateScript({ version, headSha: sha, t3Home }),
+        encoding: "utf8",
+        env,
+      });
+
+    const failedHome = NodePath.join(dir, "failed");
+    const failedTarget = stage(failedHome);
+    const failed = activate(failedHome);
+    expect(failed.status).toBe(7);
+    expect(failed.stderr).toContain("database is newer");
+    expect(failed.stdout).not.toContain("ACTIVATED");
+    expect(NodeFS.existsSync(failedTarget)).toBe(false);
+    expect(NodeFS.readdirSync(NodePath.join(failedHome, "runtime/versions"))).toEqual([]);
+
+    const activeHome = NodePath.join(dir, "active");
+    const activeTarget = stage(activeHome);
+    NodeFS.writeFileSync(
+      NodePath.join(activeHome, "runtime/service-state.json"),
+      JSON.stringify({ protocol: 4, activeVersion: version }),
+    );
+    expect(activate(activeHome).status).toBe(7);
+    expect(NodeFS.existsSync(NodePath.join(activeTarget, "t3"))).toBe(true);
+
+    // A service state that exists but cannot be read keeps the build: it can be the active one.
+    const unreadableHome = NodePath.join(dir, "unreadable");
+    const unreadableTarget = stage(unreadableHome);
+    NodeFS.mkdirSync(NodePath.join(unreadableHome, "runtime/service-state.json"));
+    expect(activate(unreadableHome).status).toBe(7);
+    expect(NodeFS.existsSync(NodePath.join(unreadableTarget, "t3"))).toBe(true);
+  });
+
   it("runs macOS script against real ps (no self-match), exercises real slow quit + reopen, stale lock, and failed checkout", () => {
     const dir = makeTempDir("marscode-mac-sh-");
     const repo = NodePath.join(dir, "repo");
