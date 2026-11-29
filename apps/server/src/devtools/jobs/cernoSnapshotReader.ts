@@ -4,6 +4,7 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 
 import { deriveCommandTitle } from "./commandJobParser.ts";
+import { redactCookieBlocks } from "./logCookieRecords.ts";
 import { openValidatedLogFile, redactLogLine } from "./logFileGuard.ts";
 import { sanitizeJobText, type JobCernoVerdict } from "./types.ts";
 
@@ -423,8 +424,7 @@ export async function resolveCernoTailLines(
     }
   }
   if (!raw.trim()) return [];
-  return raw
-    .split(/\r?\n/u)
+  return redactCookieBlocks(raw.split(/\r?\n/u))
     .map((l) => redactLogLine(l).trimEnd())
     .filter((l) => l.trim().length > 0)
     .slice(-100);

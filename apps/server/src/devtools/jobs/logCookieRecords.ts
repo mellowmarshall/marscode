@@ -14,7 +14,7 @@ const RECORD_VALUE_RE = new RegExp(KEY("value|val"), "gi");
 const RECORD_NAME_RE = new RegExp(`${KEY("name|key|header")}(["'])((?:set-)?cookie2?)\\2`, "i");
 const COOKIE_NAME_KEY_RE = new RegExp(KEY("name"), "i");
 const COOKIE_ATTRIBUTE_KEY_RE = new RegExp(
-  KEY("domain|path|httpOnly|expires|expiry|sameSite|secure|partitionKey"),
+  KEY("domain|path|url|httpOnly|expires|expiry|sameSite|secure|partitionKey"),
   "i",
 );
 // curl -v cookie engine: `* Added cookie sid="…" for domain …`, `* Replaced cookie …`.
@@ -30,6 +30,9 @@ const isQuote = (ch: string | undefined): ch is '"' | "'" => ch === '"' || ch ==
 /** End index (exclusive) of the quoted string that opens at `at`, or the line length. */
 function stringEnd(line: string, at: number): number {
   const close = closingQuoteIndex(line, line[at]!, at + 1);
+  // A string never spans a line break (the block pass joins log lines with "\n").
+  const newline = line.indexOf("\n", at + 1);
+  if (newline !== -1 && (close === -1 || newline < close)) return newline;
   return close === -1 ? line.length : close + 1;
 }
 
@@ -79,24 +82,32 @@ function ownFields(object: string): string {
 }
 
 /** Redacts every string of a value that opens at `start`: a string, or an array of strings. */
+/** Redacts the contents of the string that opens at `at`, closed or not (unclosed: no quote). */
+function redactString(
+  line: string,
+  at: number,
+  redact: (value: string) => string,
+): { readonly text: string; readonly end: number } {
+  const end = stringEnd(line, at);
+  const closed = end - 1 > at && line[end - 1] === line[at];
+  const inner = line.slice(at + 1, closed ? end - 1 : end);
+  return { text: `${line[at]}${redact(inner)}${closed ? line[at] : ""}`, end };
+}
+
 function redactRecordValue(
   line: string,
   start: number,
   redact: (value: string) => string,
 ): { readonly text: string; readonly end: number } | null {
-  if (isQuote(line[start])) {
-    const end = stringEnd(line, start);
-    const inner = line.slice(start + 1, end - 1);
-    return { text: `${line[start]}${redact(inner)}${line[end - 1]}`, end };
-  }
+  if (isQuote(line[start])) return redactString(line, start, redact);
   if (line[start] !== "[") return null;
   let out = "[";
   let i = start + 1;
   while (i < line.length && line[i] !== "]") {
     if (isQuote(line[i])) {
-      const end = stringEnd(line, i);
-      out += `${line[i]}${redact(line.slice(i + 1, end - 1))}${line[end - 1]}`;
-      i = end;
+      const string = redactString(line, i, redact);
+      out += string.text;
+      i = string.end;
     } else {
       out += line[i];
       i += 1;
@@ -113,10 +124,13 @@ type RecordKind = "header" | "set-header" | "cookie" | null;
 
 /** Whether an object is a Cookie / Set-Cookie header record, a cookie object, or neither. */
 function recordKind(line: string, bounds: [number, number]): RecordKind {
+  const truncated = bounds[1] - bounds[0] > MAX_RECORD_CHARS;
   const own = ownFields(line.slice(bounds[0], Math.min(bounds[1], bounds[0] + MAX_RECORD_CHARS)));
   const name = RECORD_NAME_RE.exec(own);
   if (name) return /^set/i.test(name[name.length - 1]!) ? "set-header" : "header";
-  return COOKIE_NAME_KEY_RE.test(own) && COOKIE_ATTRIBUTE_KEY_RE.test(own) ? "cookie" : null;
+  if (!COOKIE_NAME_KEY_RE.test(own)) return null;
+  // A record too long to read whole may hold its cookie attribute past the limit: fail safe.
+  return truncated || COOKIE_ATTRIBUTE_KEY_RE.test(own) ? "cookie" : null;
 }
 
 /**
@@ -171,4 +185,34 @@ export function redactCookieRecords(line: string): string {
       const tail = forAt === -1 ? "" : body.slice(forAt);
       return `${open}${redactCookieString(pairs.replace(/\s+(?=\w+=)/g, "; "), false)}${tail}>`;
     });
+}
+
+// A cookie key whose array value opens at the end of a line (`"set-cookie": [` pretty-printed).
+const COOKIE_ARRAY_KEY_RE =
+  /(["']?)(?<![\w-])((?:[A-Za-z][A-Za-z0-9]*[-_])*(?:set)?cookies?2?)\1\s*[:=]\s*(?=\[)/gi;
+
+/**
+ * Redacts cookies in records and cookie arrays that a pretty printer spreads over several log
+ * lines (`{\n  "name": "Cookie",\n  "value": "…"\n}`), which no single line shows whole. Runs
+ * before per-line redaction; keeps the line count, or returns the lines unchanged.
+ */
+export function redactCookieBlocks(lines: ReadonlyArray<string>): string[] {
+  if (lines.length < 2) return [...lines];
+  const joined = lines.join("\n");
+  if (!/cookie|\bval/i.test(joined)) return [...lines];
+  let text = redactHeaderRecords(joined);
+  let out = "";
+  let last = 0;
+  for (const match of text.matchAll(COOKIE_ARRAY_KEY_RE)) {
+    if (match.index < last) continue;
+    const start = match.index + match[0].length;
+    const isSetCookie = /set/i.test(match[2]!);
+    const value = redactRecordValue(text, start, (v) => redactCookieString(v, isSetCookie));
+    if (!value) continue;
+    out += `${text.slice(last, start)}${value.text}`;
+    last = value.end;
+  }
+  text = out + text.slice(last);
+  const redacted = text.split("\n");
+  return redacted.length === lines.length ? redacted : [...lines];
 }

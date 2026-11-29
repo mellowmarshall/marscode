@@ -6,6 +6,7 @@ import {
   formatRedactedCommand,
   resolveJobLogState,
 } from "./jobMetricFilter.ts";
+import { redactCookieBlocks } from "./logCookieRecords.ts";
 import { redactLogLine } from "./logFileGuard.ts";
 import type { AdaptiveLogTailer } from "./LogTailer.ts";
 import type {
@@ -192,7 +193,7 @@ export function buildJobDetail(job: ManagedJobRecord): JobDetail {
     });
   }
   const cursor = job.tailer?.getCursor();
-  const tail = resolveRawTailLines(job).map((line) => redactLogLine(line));
+  const tail = redactCookieBlocks(resolveRawTailLines(job)).map((line) => redactLogLine(line));
   const { logState, logStateReason } = resolveJobLogState({
     hasAttachedTailer: Boolean(job.tailer),
     hasPersistedLogPath: Boolean(job.persistedLogPath),

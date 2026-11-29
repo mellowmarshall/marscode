@@ -1,5 +1,6 @@
 import { describe, expect, it } from "@effect/vitest";
 
+import { redactCookieBlocks } from "./logCookieRecords.ts";
 import { redactLogLine } from "./logFileGuard.ts";
 
 // Neutral synthetic cookie values, built at run time so no literal looks like a live session.
@@ -629,5 +630,69 @@ describe("redactLogLine cookie ninth playbook review regressions", () => {
     const redacted = redactLogLine(parent);
     expectNoSecrets(redacted, [SID]);
     expect(redacted).toContain('"value":"keep-me"');
+  });
+});
+
+describe("redactCookieBlocks across pretty-printed lines", () => {
+  const redactTail = (text: string) => redactCookieBlocks(text.split("\n")).map(redactLogLine);
+
+  it("redacts a HAR header record spread over lines and keeps the line count", () => {
+    const har = JSON.stringify(
+      {
+        headers: [
+          { name: "Cookie", value: `sid=${SID}` },
+          { name: "Accept", value: "*/*" },
+        ],
+      },
+      null,
+      2,
+    );
+    const lines = redactTail(har);
+    expect(lines).toHaveLength(har.split("\n").length);
+    expectNoSecrets(lines.join("\n"), [SID]);
+    expect(lines.join("\n")).toContain('"value": "*/*"');
+  });
+
+  it("redacts a cookie object and a set-cookie array spread over lines", () => {
+    const text = JSON.stringify(
+      {
+        cookies: [{ name: "sid", value: SID, url: "https://example.test" }],
+        headers: { "set-cookie": [`sid=${SID}; Path=/`, `csrf=${CSRF}`] },
+      },
+      null,
+      2,
+    );
+    expectNoSecrets(redactTail(text).join("\n"), [SID, CSRF]);
+  });
+
+  it("redacts Node inspect output spread over lines", () => {
+    const text = `[\n  {\n    name: 'sid',\n    value: '${SID}',\n    domain: '.example.test'\n  }\n]`;
+    expectNoSecrets(redactTail(text).join("\n"), [SID]);
+  });
+
+  it("returns lines without cookies unchanged", () => {
+    const lines = ["{", '  "value": "keep",', '  "path": "/x"', "}"];
+    expect(redactCookieBlocks(lines)).toEqual(lines);
+  });
+});
+
+describe("redactLogLine tenth playbook review regressions", () => {
+  it("redacts a cookie object whose long value pushes its domain past the read limit", () => {
+    const long = `${SID}${fill("v", 3000)}`;
+    const record = JSON.stringify([{ name: "sid", value: long, domain: ".example.test" }]);
+    expectNoSecrets(redactLogLine(record), [SID]);
+  });
+
+  it("redacts a Playwright cookie object with a url instead of a domain", () => {
+    const record = JSON.stringify([{ name: "sid", value: SID, url: "https://example.test" }]);
+    expect(redactLogLine(record)).toBe(
+      '[{"name":"sid","value":"[REDACTED]","url":"https://example.test"}]',
+    );
+  });
+
+  it("redacts every character of an unclosed record value", () => {
+    const redacted = redactLogLine(`{"name":"Cookie","value":"sid=${SID}`);
+    expectNoSecrets(redacted, [SID, SID.slice(-1) + '"']);
+    expect(redacted).not.toMatch(/x1$/);
   });
 });

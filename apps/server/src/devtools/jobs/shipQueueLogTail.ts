@@ -1,4 +1,5 @@
 /** Bounded, redacted tail of a ship-queue job log, and the post-merge sync failure reason it records. */
+import { redactCookieBlocks } from "./logCookieRecords.ts";
 import { redactLogLine } from "./logFileGuard.ts";
 import { readShipJobLogRange, type ShipJobLogStat } from "./shipQueueJobLogFile.ts";
 import { sanitizeJobText } from "./types.ts";
@@ -76,7 +77,9 @@ export function readShipJobLogTail(st: ShipJobLogStat | null): ReadonlyArray<str
   // A tail that starts mid-file starts mid-line too: drop the partial first line.
   if (offset > 0) rawLines.shift();
   while (rawLines.length > 0 && rawLines[rawLines.length - 1]!.trim() === "") rawLines.pop();
-  const lines = redactKeyBlocks(rawLines).slice(-TAIL_LINES).map(redactTailLine);
+  const lines = redactCookieBlocks(redactKeyBlocks(rawLines))
+    .slice(-TAIL_LINES)
+    .map(redactTailLine);
   if (tailCache.size > 256) tailCache.clear();
   tailCache.set(st.path, { mtimeMs: st.mtimeMs, size: st.size, lines });
   return lines;

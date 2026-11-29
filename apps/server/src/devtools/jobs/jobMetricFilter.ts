@@ -4,6 +4,7 @@
  * polluting KPI tiles and time-series charts, and classifies log tailing failures into explicit
  * user-facing states.
  */
+import { redactCookieBlocks } from "./logCookieRecords.ts";
 import { redactLogLine, type LogOpenFailureKind } from "./logFileGuard.ts";
 import { getProgressBarFrameKey } from "./progressExtractor.ts";
 import {
@@ -148,8 +149,7 @@ export function formatRedactedCommand(rawCommand: string | undefined): string | 
   if (!trimmed) return undefined;
   // Join shell `\` line continuations before redaction so `--token \<nl>secret` redacts the secret.
   const unfolded = trimmed.replace(/\\\r?\n[ \t]*/g, " ");
-  const redacted = unfolded
-    .split(/\r?\n/)
+  const redacted = redactCookieBlocks(unfolded.split(/\r?\n/))
     .map((line) => redactLogLine(line))
     .join("\n")
     .trim();
