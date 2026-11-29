@@ -669,6 +669,23 @@ CREATE TABLE scheduled_tasks (
     , webhook_token TEXT, webhook_secret TEXT, last_run_webhook_delivery_id TEXT, thread_mode TEXT NOT NULL DEFAULT 'new_thread');
 
 -- @statement
+CREATE TABLE security_modal_events (
+      event_key TEXT PRIMARY KEY,
+      modal_kind TEXT NOT NULL,
+      source_key TEXT NOT NULL,
+      bundle_kind TEXT NOT NULL DEFAULT '',
+      summary TEXT NOT NULL DEFAULT '',
+      field_names_json TEXT NOT NULL DEFAULT '[]',
+      repo_or_cwd TEXT NOT NULL DEFAULT '',
+      thread_id TEXT NOT NULL DEFAULT '',
+      project_id TEXT NOT NULL DEFAULT '',
+      session_id TEXT NOT NULL DEFAULT '',
+      requested_at TEXT NOT NULL,
+      resolved_at TEXT,
+      outcome TEXT NOT NULL DEFAULT 'pending'
+    );
+
+-- @statement
 CREATE TABLE task_folders (
       root TEXT PRIMARY KEY,
       real_root TEXT NOT NULL,
@@ -859,6 +876,9 @@ INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUE
 
 -- @statement
 INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (112, '1970-01-01 00:00:00', 'GuardGrants');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (113, '1970-01-01 00:00:00', 'SecurityModalEvents');
 
 -- @statement
 INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (12, '1970-01-01 00:00:00', 'ProjectionThreadsInteractionMode');
@@ -1716,6 +1736,14 @@ CREATE INDEX orchestration_v2_provider_turns_codex_native_id_idx
       json_extract(payload_json, '$.nativeTurnRef.nativeId')
     )
     WHERE json_extract(payload_json, '$.nativeTurnRef.driver') = 'codex';
+
+-- @statement
+CREATE INDEX security_modal_events_kind_ts_idx
+    ON security_modal_events(modal_kind, requested_at DESC);
+
+-- @statement
+CREATE INDEX security_modal_events_requested_at_idx
+    ON security_modal_events(requested_at DESC);
 
 -- @statement
 CREATE INDEX workflow_mail_address ON workflow_mail (address);

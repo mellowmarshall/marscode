@@ -113,6 +113,7 @@ import * as DevtoolsHttp from "./devtools/DevtoolsHttp.ts";
 import * as ReaperService from "./devtools/reaper/ReaperService.ts";
 import * as ReaperProposals from "./devtools/reaper/ReaperProposals.ts";
 import * as JobRegistry from "./devtools/jobs/JobRegistry.ts";
+import * as SecurityModalEvents from "./persistence/SecurityModalEvents.ts";
 import * as TrustedProviderRegistry from "./devtools/TrustedProviderRegistry.ts";
 import { ExternalBackgroundWorkProbeLive } from "./devtools/jobs/cernoThreadProbe.ts";
 import * as PreviewManager from "./preview/Manager.ts";
@@ -949,7 +950,7 @@ const layerMakeRoutes = Layer.mergeAll(
   // Links agents ask for: shown in a thread from /mcp, answered over WebSocket.
   Layer.provide(PeerLinkRequests.layer),
   // Share the service so HTTP/WS clients single-flight reads and invalidate each other's cached patches.
-  Layer.provide(Layer.merge(JobRegistry.layer, GuardGrants.layer)),
+  Layer.provide(Layer.mergeAll(JobRegistry.layer, GuardGrants.layer, SecurityModalEvents.layer)),
   Layer.provide(layerPullRequestService),
   Layer.provide(layerThreadIssueService),
   Layer.provide(layerIssueService),
