@@ -162,7 +162,7 @@
       "apps/web/src/components/ui/*.tsx",
       "apps/web/test/readme/readmeMediaCapture.tsx"
     ],
-    "hash": "cdba8b7854f00203"
+    "hash": "20799d8f2b9c5ab5"
   },
   "job-health.gif": {
     "sources": [
@@ -175,7 +175,7 @@
       "apps/web/src/components/ui/*.tsx",
       "apps/web/test/readme/readmeMediaCapture.tsx"
     ],
-    "hash": "cdba8b7854f00203"
+    "hash": "20799d8f2b9c5ab5"
   },
   "approval-plan.webp": {
     "sources": [

@@ -170,7 +170,7 @@ function shipJobRecencyMs(job: ShipQueueJob): number {
   return resolveShipJobCompletedMs(job) ?? 0;
 }
 
-/** Returns live thread ship jobs, else the latest failed job (until dismissed) or done job for 5m. */
+/** Returns live thread ship jobs, else the latest finished (done or failed) job for the linger window (default 5m) unless dismissed. */
 export function selectVisibleThreadShipJobs(
   threadJobs: ReadonlyArray<ShipQueueJob>,
   nowMs: number,
@@ -187,8 +187,7 @@ export function selectVisibleThreadShipJobs(
   if (live.length > 0) return { jobs: live, lingerUntilMs: null };
   const latest = threadJobs.toSorted((a, b) => shipJobRecencyMs(b) - shipJobRecencyMs(a))[0];
   if (!latest || dismissedKeys?.has(shipJobKey(latest))) return { jobs: [], lingerUntilMs: null };
-  if (isShipJobFailed(latest)) return { jobs: [latest], lingerUntilMs: null };
-  if (isShipJobDone(latest) && lingerMs > 0) {
+  if ((isShipJobDone(latest) || isShipJobFailed(latest)) && lingerMs > 0) {
     const completedMs = resolveShipJobCompletedMs(latest);
     if (completedMs !== null && nowMs < completedMs + lingerMs) {
       return { jobs: [latest], lingerUntilMs: completedMs + lingerMs };
@@ -197,7 +196,7 @@ export function selectVisibleThreadShipJobs(
   return { jobs: [], lingerUntilMs: null };
 }
 
-/** Returns live MCP jobs for the thread, else the latest failed/exited (until dismissed) or done job for 5m. */
+/** Returns live MCP jobs for the thread, else the latest finished (done, failed, or exited) job for the linger window (default 5m) unless dismissed. */
 export function selectVisibleThreadManagedJobs(
   threadJobs: ReadonlyArray<JobSummary>,
   nowMs: number,
@@ -230,10 +229,10 @@ export function selectVisibleThreadManagedJobs(
   if (latest.state === "cancelled") {
     return { jobs: [], lingerUntilMs: null, hiddenLiveCount: 0 };
   }
-  if (latest.state === "failed" || (latest.state === "exited" && Boolean(latest.anomaly))) {
-    return { jobs: [latest], lingerUntilMs: null, hiddenLiveCount: 0 };
-  }
-  if ((latest.state === "done" || latest.state === "exited") && lingerMs > 0) {
+  if (
+    (latest.state === "done" || latest.state === "failed" || latest.state === "exited") &&
+    lingerMs > 0
+  ) {
     const endMs = Date.parse(latest.timing.endedAt ?? latest.timing.startedAt);
     if (Number.isFinite(endMs) && nowMs < endMs + lingerMs) {
       return { jobs: [latest], lingerUntilMs: endMs + lingerMs, hiddenLiveCount: 0 };

@@ -845,7 +845,7 @@ describe("devdeckTypes & ThreadDevtoolsPanel helpers", () => {
     expect(guestDisk?.hostShort).toBe("host-d");
   });
 
-  it("selectVisibleThreadShipJobs shows live jobs, latest failed until retried/dismissed, and done only for 5 minutes", () => {
+  it("selectVisibleThreadShipJobs shows live jobs, and done or failed jobs only for the 5-minute linger window", () => {
     const t0 = Date.parse("2026-11-21T12:00:00Z");
     const doneRecent = {
       id: "101",
@@ -853,10 +853,12 @@ describe("devdeckTypes & ThreadDevtoolsPanel helpers", () => {
       submitted_at: "2026-11-21T11:58:00Z",
       last_marker: "DONE job=101 pr=10 at=2026-11-21T12:00:00Z",
     };
+    const failedEndMs = Date.parse("2026-11-21T11:52:00Z");
     const failedOld = {
       id: "100",
       state: "failed",
       submitted_at: "2026-11-21T11:50:00Z",
+      ended_at: "2026-11-21T11:52:00Z",
       reason: "ci",
       last_marker: "FAILED reason=ci",
     };
@@ -871,18 +873,32 @@ describe("devdeckTypes & ThreadDevtoolsPanel helpers", () => {
     expect(withLive.jobs.map((j) => j.id)).toEqual(["102"]);
     expect(withLive.lingerUntilMs).toBeNull();
 
-    // Latest failed job stays visible (even hours later) until retried or dismissed.
-    const onlyFailed = selectVisibleThreadShipJobs([failedOld], t0 + 3_600_000);
-    expect(onlyFailed.jobs.map((j) => j.id)).toEqual(["100"]);
-    expect(onlyFailed.lingerUntilMs).toBeNull();
+    // Latest failed job lingers within 5 minutes and exposes exact expiry timestamp.
+    const failedLingering = selectVisibleThreadShipJobs([failedOld], failedEndMs + 4 * 60_000);
+    expect(failedLingering.jobs.map((j) => j.id)).toEqual(["100"]);
+    expect(failedLingering.lingerUntilMs).toBe(failedEndMs + 5 * 60_000);
 
-    // Dismissing the failed job hides it.
+    // Dismissing the failed job during the linger window hides it immediately.
     const dismissedFailed = selectVisibleThreadShipJobs(
       [failedOld],
-      t0 + 3_600_000,
+      failedEndMs + 4 * 60_000,
       new Set(["100"]),
     );
     expect(dismissedFailed.jobs).toEqual([]);
+
+    // Once the 5-minute linger window expires, the failed job hides automatically.
+    const failedExpired = selectVisibleThreadShipJobs([failedOld], failedEndMs + 5 * 60_000);
+    expect(failedExpired.jobs).toEqual([]);
+    expect(failedExpired.lingerUntilMs).toBeNull();
+
+    // Setting lingerMs to 0 hides failed jobs immediately.
+    const failedNoLinger = selectVisibleThreadShipJobs(
+      [failedOld],
+      failedEndMs + 1_000,
+      undefined,
+      0,
+    );
+    expect(failedNoLinger.jobs).toEqual([]);
 
     // Done job lingers within 5 minutes and exposes exact expiry timestamp.
     const lingering = selectVisibleThreadShipJobs([failedOld, doneRecent], t0 + 4 * 60_000);
@@ -957,7 +973,8 @@ describe("devdeckTypes & ThreadDevtoolsPanel helpers", () => {
         expect(formatShipJobElapsed(job, endMs + 6 * 3_600_000)).toBe("4m 50s");
       }
 
-      // A failed job that ended later in the same thread stays until dismissed.
+      // A failed job that ended later lingers for 5 minutes and then hides automatically.
+      const failedEndMs = Date.parse("2026-11-28T08:51:02.455Z");
       const failed: ShipQueueJob = {
         id: "1113",
         thread_id: "thread-ship",
@@ -967,13 +984,18 @@ describe("devdeckTypes & ThreadDevtoolsPanel helpers", () => {
         reason: "ci step=ship_ci exit=1",
         last_marker: "FAILED reason=ci step=ship_ci exit=1",
       };
-      const later = endMs + 6 * 3_600_000;
-      expect(selectVisibleThreadShipJobs([done, failed], later).jobs.map((j) => j.id)).toEqual([
-        "1113",
-      ]);
-      expect(selectVisibleThreadShipJobs([done, failed], later, new Set(["1113"])).jobs).toEqual(
+      const shownFailed = selectVisibleThreadShipJobs([done, failed], failedEndMs + 4 * 60_000);
+      expect(shownFailed.jobs.map((j) => j.id)).toEqual(["1113"]);
+      expect(shownFailed.lingerUntilMs).toBe(failedEndMs + 5 * 60_000);
+      expect(
+        selectVisibleThreadShipJobs([done, failed], failedEndMs + 4 * 60_000, new Set(["1113"]))
+          .jobs,
+      ).toEqual([]);
+      expect(selectVisibleThreadShipJobs([done, failed], failedEndMs + 5 * 60_000).jobs).toEqual(
         [],
       );
+      const later = endMs + 6 * 3_600_000;
+      expect(selectVisibleThreadShipJobs([done, failed], later).jobs).toEqual([]);
 
       // A live job shows while it runs, with a running elapsed time.
       const live: ShipQueueJob = {
