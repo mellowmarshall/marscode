@@ -15,16 +15,9 @@ import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import * as TestClock from "effect/testing/TestClock";
 
-import {
-  comparisonBase,
-  defaultConcurrency,
-  docReaderTests,
-  gitLines,
-  ignoredCheckInputs,
-  runSteps,
-  splitTests,
-  type Step,
-} from "./check-changed.ts";
+import { comparisonBase, gitLines, ignoredCheckInputs } from "./check-changed-git.ts";
+import { defaultConcurrency, runSteps, type Step } from "./check-changed-runner.ts";
+import { docReaderTests, splitTests } from "./check-changed-selection.ts";
 import { decide, readWorkspace } from "../.github/scripts/ci-changes.cjs";
 
 const GiB = 1024 ** 3;
@@ -386,6 +379,9 @@ function launcherFixture(options: { readonly boundSeconds?: number } = {}) {
   for (const file of [
     "scripts/check-changed.ts",
     "scripts/check-changed-command.ts",
+    "scripts/check-changed-git.ts",
+    "scripts/check-changed-runner.ts",
+    "scripts/check-changed-selection.ts",
     "scripts/check-changed-tiers.ts",
     "scripts/check-changed-typecheck.ts",
     ".github/scripts/ci-changes.cjs",
@@ -434,11 +430,11 @@ function launcherFixture(options: { readonly boundSeconds?: number } = {}) {
   );
   // Select the Windows launcher without changing the Effect runtime's host platform.
   write(
-    "scripts/check-changed.ts",
-    NodeFS.readFileSync(NodePath.join(import.meta.dirname, "check-changed.ts"), "utf8").replace(
-      "vitePlusCommand(args, platform)",
-      'vitePlusCommand(args, "win32")',
-    ),
+    "scripts/check-changed-runner.ts",
+    NodeFS.readFileSync(
+      NodePath.join(import.meta.dirname, "check-changed-runner.ts"),
+      "utf8",
+    ).replace("vitePlusCommand(args, platform)", 'vitePlusCommand(args, "win32")'),
   );
   for (const name of ["effect", "@effect/platform-node", "@t3tools/shared"]) {
     const dest = NodePath.join(root, "node_modules", name);
