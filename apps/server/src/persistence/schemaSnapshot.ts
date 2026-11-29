@@ -58,6 +58,10 @@ function normalizeSeedValue(tableName: string, columnName: string, value: unknow
   return value;
 }
 
+function compareCodeUnits(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
 function ddlSortKey(row: SqliteSchemaRow): readonly [number, string] {
   if (row.type === "table") {
     const isVirtual = /^\s*CREATE\s+VIRTUAL\s+TABLE\b/iu.test(row.sql ?? "");
@@ -99,19 +103,21 @@ export const dumpSchemaSnapshotFromClient = Effect.gen(function* () {
     .toSorted((a, b) => {
       const [pa, na] = ddlSortKey(a);
       const [pb, nb] = ddlSortKey(b);
-      return pa !== pb ? pa - pb : na.localeCompare(nb);
+      return pa !== pb ? pa - pb : compareCodeUnits(na, nb);
     });
 
+  const tableDdl = filteredDdl.filter((row) => row.type === "table");
+  const postSeedDdl = filteredDdl.filter((row) => row.type !== "table");
+
   const statements: string[] = [];
-  for (const row of filteredDdl) {
+  for (const row of tableDdl) {
     const trimmed = (row.sql ?? "").trim().replace(/;+\s*$/u, "");
     if (trimmed) statements.push(`${trimmed};`);
   }
 
-  // Dump any seed rows written by migrations (e.g. effect_sql_migrations, projection metadata).
-  const realTables = filteredDdl
-    .filter((row) => row.type === "table" && !virtualTables.has(row.name))
-    .map((row) => row.name);
+  // Dump any seed rows written by migrations (e.g. effect_sql_migrations, projection metadata)
+  // before creating triggers so seed inserts never trigger user-data triggers.
+  const realTables = tableDdl.filter((row) => !virtualTables.has(row.name)).map((row) => row.name);
 
   for (const tableName of realTables) {
     const rows = yield* sql.unsafe<Record<string, unknown>>(
@@ -127,8 +133,13 @@ export const dumpSchemaSnapshotFromClient = Effect.gen(function* () {
           .join(", ");
         return `INSERT INTO ${quoteIdent(tableName)} (${colList}) VALUES (${vals});`;
       })
-      .toSorted((a, b) => a.localeCompare(b));
+      .toSorted(compareCodeUnits);
     statements.push(...inserts);
+  }
+
+  for (const row of postSeedDdl) {
+    const trimmed = (row.sql ?? "").trim().replace(/;+\s*$/u, "");
+    if (trimmed) statements.push(`${trimmed};`);
   }
 
   return `${SNAPSHOT_HEADER}${statements.map((stmt) => `${STATEMENT_DELIMITER}\n${stmt}`).join("\n\n")}\n`;

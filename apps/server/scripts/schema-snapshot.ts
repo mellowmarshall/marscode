@@ -3,6 +3,7 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
 import * as Effect from "effect/Effect";
+import * as Logger from "effect/Logger";
 
 import {
   generateSchemaSnapshotSql,
@@ -16,7 +17,9 @@ async function main(): Promise<void> {
     process.exit(2);
   }
 
-  const generated = await Effect.runPromise(generateSchemaSnapshotSql);
+  const generated = await Effect.runPromise(
+    generateSchemaSnapshotSql.pipe(Effect.provide(Logger.layer([]))),
+  );
 
   if (mode === "--write") {
     NodeFS.mkdirSync(NodePath.dirname(SCHEMA_SNAPSHOT_PATH), { recursive: true });

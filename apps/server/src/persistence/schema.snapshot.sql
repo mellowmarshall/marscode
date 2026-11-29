@@ -813,6 +813,345 @@ CREATE VIRTUAL TABLE orchestration_v2_message_search USING fts5(
     );
 
 -- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (1, '1970-01-01 00:00:00', 'OrchestrationEvents');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (10, '1970-01-01 00:00:00', 'ProjectionThreadsRuntimeMode');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (100, '1970-01-01 00:00:00', 'TurnStartReadIndexes');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (101, '1970-01-01 00:00:00', 'DelegatedTaskReadIndexes');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (102, '1970-01-01 00:00:00', 'ThreadItemCounts');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (103, '1970-01-01 00:00:00', 'IssueTrackerAdditionalScopes');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (104, '1970-01-01 00:00:00', 'ProjectionProjectsTrackedFolders');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (105, '1970-01-01 00:00:00', 'TaskFolders');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (106, '1970-01-01 00:00:00', 'WorktreePathKeyIndex');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (107, '1970-01-01 00:00:00', 'DeferredSlashCommandIndex');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (108, '1970-01-01 00:00:00', 'AgentFeedback');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (109, '1970-01-01 00:00:00', 'IssueTrackerAccounts');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (11, '1970-01-01 00:00:00', 'OrchestrationThreadCreatedRuntimeMode');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (110, '1970-01-01 00:00:00', 'Workflows');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (111, '1970-01-01 00:00:00', 'SupersededRunAttemptIndex');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (112, '1970-01-01 00:00:00', 'GuardGrants');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (12, '1970-01-01 00:00:00', 'ProjectionThreadsInteractionMode');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (13, '1970-01-01 00:00:00', 'ProjectionThreadProposedPlans');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (14, '1970-01-01 00:00:00', 'ProjectionThreadProposedPlanImplementation');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (15, '1970-01-01 00:00:00', 'ProjectionTurnsSourceProposedPlan');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (16, '1970-01-01 00:00:00', 'CanonicalizeModelSelections');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (17, '1970-01-01 00:00:00', 'ProjectionThreadsArchivedAt');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (18, '1970-01-01 00:00:00', 'ProjectionThreadsArchivedAtIndex');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (19, '1970-01-01 00:00:00', 'ProjectionSnapshotLookupIndexes');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (2, '1970-01-01 00:00:00', 'OrchestrationCommandReceipts');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (20, '1970-01-01 00:00:00', 'AuthAccessManagement');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (21, '1970-01-01 00:00:00', 'AuthSessionClientMetadata');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (22, '1970-01-01 00:00:00', 'AuthSessionLastConnectedAt');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (23, '1970-01-01 00:00:00', 'ProjectionThreadShellSummary');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (24, '1970-01-01 00:00:00', 'BackfillProjectionThreadShellSummary');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (25, '1970-01-01 00:00:00', 'CleanupInvalidProjectionPendingApprovals');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (26, '1970-01-01 00:00:00', 'CanonicalizeModelSelectionOptions');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (27, '1970-01-01 00:00:00', 'ProviderSessionRuntimeInstanceId');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (28, '1970-01-01 00:00:00', 'ProjectionThreadSessionInstanceId');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (29, '1970-01-01 00:00:00', 'ProjectionThreadDetailOrderingIndexes');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (3, '1970-01-01 00:00:00', 'CheckpointDiffBlobs');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (30, '1970-01-01 00:00:00', 'ProjectionThreadShellArchiveIndexes');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (31, '1970-01-01 00:00:00', 'AuthAuthorizationScopes');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (32, '1970-01-01 00:00:00', 'AuthPairingProofKeyThumbprint');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (33, '1970-01-01 00:00:00', 'ProjectionThreadsSettled');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (34, '1970-01-01 00:00:00', 'ProjectionThreadsSnoozed');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (35, '1970-01-01 00:00:00', 'ProjectionThreadTitleRegeneration');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (36, '1970-01-01 00:00:00', 'ProjectionThreadsPinned');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (37, '1970-01-01 00:00:00', 'ProjectionTurnsKeysetIndex');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (38, '1970-01-01 00:00:00', 'ProjectionThreadsPinOrderKey');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (39, '1970-01-01 00:00:00', 'ProjectionProjectsDefaultThreadEnvMode');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (4, '1970-01-01 00:00:00', 'ProviderSessionRuntime');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (40, '1970-01-01 00:00:00', 'ProjectionProjectFaviconPath');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (41, '1970-01-01 00:00:00', 'AuthSessionClientConnection');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (42, '1970-01-01 00:00:00', 'ProjectionThreadLinkedPullRequest');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (43, '1970-01-01 00:00:00', 'ProjectionThreadsUnsettledAt');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (44, '1970-01-01 00:00:00', 'ClearAutomaticProjectModelDefaults');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (45, '1970-01-01 00:00:00', 'ProjectionProjectsAutoPull');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (46, '1970-01-01 00:00:00', 'RepairAutomaticSettlementTimestamps');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (47, '1970-01-01 00:00:00', 'ProjectionProjectIcon');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (48, '1970-01-01 00:00:00', 'ProjectionThreadBranchPullRequest');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (49, '1970-01-01 00:00:00', 'ProjectionThreadsActiveOrderKey');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (5, '1970-01-01 00:00:00', 'Projections');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (50, '1970-01-01 00:00:00', 'ProjectionThreadPullRequests');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (51, '1970-01-01 00:00:00', 'ProjectionThreadMessageContext');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (52, '1970-01-01 00:00:00', 'ProjectionThreadTitleState');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (53, '1970-01-01 00:00:00', 'PullRequestFilesViewed');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (54, '1970-01-01 00:00:00', 'ProjectionThreadsAutoSettleDisabledAt');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (55, '1970-01-01 00:00:00', 'OrchestrationV2');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (56, '1970-01-01 00:00:00', 'RemoveRedundantProjectionIndexes');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (57, '1970-01-01 00:00:00', 'ScheduledTaskWebhooks');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (58, '1970-01-01 00:00:00', 'WebhookRelayDeliveries');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (59, '1970-01-01 00:00:00', 'McpAppModelContext');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (6, '1970-01-01 00:00:00', 'ProjectionThreadSessionRuntimeModeColumns');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (60, '1970-01-01 00:00:00', 'ThreadSnapshotWindowIndexes');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (61, '1970-01-01 00:00:00', 'PullRequestReviewGuides');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (62, '1970-01-01 00:00:00', 'ThreadFailureLookupIndex');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (63, '1970-01-01 00:00:00', 'DropUnusedV1Projections');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (64, '1970-01-01 00:00:00', 'CanonicalizeThreadPullRequestLinks');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (65, '1970-01-01 00:00:00', 'CodexUsageNativeTurnIndex');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (66, '1970-01-01 00:00:00', 'RepairClientSettlementTimestamps');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (67, '1970-01-01 00:00:00', 'WebhookDedupe');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (68, '1970-01-01 00:00:00', 'ShellStopRequestIndex');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (69, '1970-01-01 00:00:00', 'ThreadMessageSearch');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (7, '1970-01-01 00:00:00', 'ProjectionThreadMessageAttachments');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (70, '1970-01-01 00:00:00', 'PeerLinks');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (71, '1970-01-01 00:00:00', 'PeerLinkFence');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (72, '1970-01-01 00:00:00', 'WaitingLinkRequestIndex');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (73, '1970-01-01 00:00:00', 'ActiveTurnItemIndexes');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (74, '1970-01-01 00:00:00', 'ExcludeAttachmentPlaceholdersFromSearch');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (75, '1970-01-01 00:00:00', 'SubagentDeliveryState');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (76, '1970-01-01 00:00:00', 'ProjectionProjectsPinArchive');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (77, '1970-01-01 00:00:00', 'RepairBooleanSettledOverride');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (78, '1970-01-01 00:00:00', 'DropOrchestrationEventCorrelationIndex');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (79, '1970-01-01 00:00:00', 'DelegatedRecoveryIndexes');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (8, '1970-01-01 00:00:00', 'ProjectionThreadActivitySequence');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (80, '1970-01-01 00:00:00', 'ScheduledTaskThreadMode');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (81, '1970-01-01 00:00:00', 'ProjectionMessageSearchText');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (82, '1970-01-01 00:00:00', 'TurnItemConversationIndex');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (83, '1970-01-01 00:00:00', 'CommandReadIndexes');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (84, '1970-01-01 00:00:00', 'LastExecutedRunIndex');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (85, '1970-01-01 00:00:00', 'TurnItemCounts');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (86, '1970-01-01 00:00:00', 'QueuedTurnInputIndex');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (87, '1970-01-01 00:00:00', 'ProjectionProjectsCustomTitle');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (88, '1970-01-01 00:00:00', 'TurnItemTypeStatusIndex');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (89, '1970-01-01 00:00:00', 'ShellThreadReadIndexes');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (9, '1970-01-01 00:00:00', 'ProviderSessionRuntimeMode');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (90, '1970-01-01 00:00:00', 'AuthConnectDevices');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (91, '1970-01-01 00:00:00', 'AuthConnectDeniedRequests');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (92, '1970-01-01 00:00:00', 'QueuedTurnInputIndexJsonValid');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (93, '1970-01-01 00:00:00', 'ProviderTurnAttemptIndex');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (94, '1970-01-01 00:00:00', 'TurnItemMessageOrdinalIndex');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (95, '1970-01-01 00:00:00', 'TurnItemInlineWorkOutput');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (96, '1970-01-01 00:00:00', 'RepairStaleTitleRegeneration');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (97, '1970-01-01 00:00:00', 'IssueTrackerBindings');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (98, '1970-01-01 00:00:00', 'ActiveShellIndexIndexes');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (99, '1970-01-01 00:00:00', 'BackgroundRecoveryIndexes');
+
+-- @statement
+INSERT INTO "orchestration_v2_projection_metadata" ("projection_name", "schema_version", "last_sequence", "updated_at") VALUES ('thread-projections', 1, 0, '1970-01-01T00:00:00.000Z');
+
+-- @statement
 CREATE INDEX agent_feedback_run_idx ON agent_feedback(run_id, user_requested);
 
 -- @statement
@@ -1588,342 +1927,3 @@ CREATE TRIGGER orchestration_v2_turn_item_counts_update
       VALUES (new.thread_id, COALESCE(new.run_id, ''), 1)
       ON CONFLICT (thread_id, run_key) DO UPDATE SET item_count = item_count + 1;
     END;
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (1, '1970-01-01 00:00:00', 'OrchestrationEvents');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (10, '1970-01-01 00:00:00', 'ProjectionThreadsRuntimeMode');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (100, '1970-01-01 00:00:00', 'TurnStartReadIndexes');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (101, '1970-01-01 00:00:00', 'DelegatedTaskReadIndexes');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (102, '1970-01-01 00:00:00', 'ThreadItemCounts');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (103, '1970-01-01 00:00:00', 'IssueTrackerAdditionalScopes');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (104, '1970-01-01 00:00:00', 'ProjectionProjectsTrackedFolders');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (105, '1970-01-01 00:00:00', 'TaskFolders');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (106, '1970-01-01 00:00:00', 'WorktreePathKeyIndex');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (107, '1970-01-01 00:00:00', 'DeferredSlashCommandIndex');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (108, '1970-01-01 00:00:00', 'AgentFeedback');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (109, '1970-01-01 00:00:00', 'IssueTrackerAccounts');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (11, '1970-01-01 00:00:00', 'OrchestrationThreadCreatedRuntimeMode');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (110, '1970-01-01 00:00:00', 'Workflows');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (111, '1970-01-01 00:00:00', 'SupersededRunAttemptIndex');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (112, '1970-01-01 00:00:00', 'GuardGrants');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (12, '1970-01-01 00:00:00', 'ProjectionThreadsInteractionMode');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (13, '1970-01-01 00:00:00', 'ProjectionThreadProposedPlans');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (14, '1970-01-01 00:00:00', 'ProjectionThreadProposedPlanImplementation');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (15, '1970-01-01 00:00:00', 'ProjectionTurnsSourceProposedPlan');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (16, '1970-01-01 00:00:00', 'CanonicalizeModelSelections');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (17, '1970-01-01 00:00:00', 'ProjectionThreadsArchivedAt');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (18, '1970-01-01 00:00:00', 'ProjectionThreadsArchivedAtIndex');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (19, '1970-01-01 00:00:00', 'ProjectionSnapshotLookupIndexes');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (2, '1970-01-01 00:00:00', 'OrchestrationCommandReceipts');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (20, '1970-01-01 00:00:00', 'AuthAccessManagement');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (21, '1970-01-01 00:00:00', 'AuthSessionClientMetadata');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (22, '1970-01-01 00:00:00', 'AuthSessionLastConnectedAt');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (23, '1970-01-01 00:00:00', 'ProjectionThreadShellSummary');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (24, '1970-01-01 00:00:00', 'BackfillProjectionThreadShellSummary');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (25, '1970-01-01 00:00:00', 'CleanupInvalidProjectionPendingApprovals');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (26, '1970-01-01 00:00:00', 'CanonicalizeModelSelectionOptions');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (27, '1970-01-01 00:00:00', 'ProviderSessionRuntimeInstanceId');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (28, '1970-01-01 00:00:00', 'ProjectionThreadSessionInstanceId');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (29, '1970-01-01 00:00:00', 'ProjectionThreadDetailOrderingIndexes');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (3, '1970-01-01 00:00:00', 'CheckpointDiffBlobs');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (30, '1970-01-01 00:00:00', 'ProjectionThreadShellArchiveIndexes');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (31, '1970-01-01 00:00:00', 'AuthAuthorizationScopes');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (32, '1970-01-01 00:00:00', 'AuthPairingProofKeyThumbprint');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (33, '1970-01-01 00:00:00', 'ProjectionThreadsSettled');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (34, '1970-01-01 00:00:00', 'ProjectionThreadsSnoozed');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (35, '1970-01-01 00:00:00', 'ProjectionThreadTitleRegeneration');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (36, '1970-01-01 00:00:00', 'ProjectionThreadsPinned');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (37, '1970-01-01 00:00:00', 'ProjectionTurnsKeysetIndex');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (38, '1970-01-01 00:00:00', 'ProjectionThreadsPinOrderKey');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (39, '1970-01-01 00:00:00', 'ProjectionProjectsDefaultThreadEnvMode');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (4, '1970-01-01 00:00:00', 'ProviderSessionRuntime');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (40, '1970-01-01 00:00:00', 'ProjectionProjectFaviconPath');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (41, '1970-01-01 00:00:00', 'AuthSessionClientConnection');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (42, '1970-01-01 00:00:00', 'ProjectionThreadLinkedPullRequest');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (43, '1970-01-01 00:00:00', 'ProjectionThreadsUnsettledAt');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (44, '1970-01-01 00:00:00', 'ClearAutomaticProjectModelDefaults');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (45, '1970-01-01 00:00:00', 'ProjectionProjectsAutoPull');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (46, '1970-01-01 00:00:00', 'RepairAutomaticSettlementTimestamps');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (47, '1970-01-01 00:00:00', 'ProjectionProjectIcon');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (48, '1970-01-01 00:00:00', 'ProjectionThreadBranchPullRequest');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (49, '1970-01-01 00:00:00', 'ProjectionThreadsActiveOrderKey');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (5, '1970-01-01 00:00:00', 'Projections');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (50, '1970-01-01 00:00:00', 'ProjectionThreadPullRequests');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (51, '1970-01-01 00:00:00', 'ProjectionThreadMessageContext');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (52, '1970-01-01 00:00:00', 'ProjectionThreadTitleState');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (53, '1970-01-01 00:00:00', 'PullRequestFilesViewed');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (54, '1970-01-01 00:00:00', 'ProjectionThreadsAutoSettleDisabledAt');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (55, '1970-01-01 00:00:00', 'OrchestrationV2');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (56, '1970-01-01 00:00:00', 'RemoveRedundantProjectionIndexes');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (57, '1970-01-01 00:00:00', 'ScheduledTaskWebhooks');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (58, '1970-01-01 00:00:00', 'WebhookRelayDeliveries');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (59, '1970-01-01 00:00:00', 'McpAppModelContext');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (6, '1970-01-01 00:00:00', 'ProjectionThreadSessionRuntimeModeColumns');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (60, '1970-01-01 00:00:00', 'ThreadSnapshotWindowIndexes');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (61, '1970-01-01 00:00:00', 'PullRequestReviewGuides');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (62, '1970-01-01 00:00:00', 'ThreadFailureLookupIndex');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (63, '1970-01-01 00:00:00', 'DropUnusedV1Projections');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (64, '1970-01-01 00:00:00', 'CanonicalizeThreadPullRequestLinks');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (65, '1970-01-01 00:00:00', 'CodexUsageNativeTurnIndex');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (66, '1970-01-01 00:00:00', 'RepairClientSettlementTimestamps');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (67, '1970-01-01 00:00:00', 'WebhookDedupe');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (68, '1970-01-01 00:00:00', 'ShellStopRequestIndex');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (69, '1970-01-01 00:00:00', 'ThreadMessageSearch');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (7, '1970-01-01 00:00:00', 'ProjectionThreadMessageAttachments');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (70, '1970-01-01 00:00:00', 'PeerLinks');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (71, '1970-01-01 00:00:00', 'PeerLinkFence');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (72, '1970-01-01 00:00:00', 'WaitingLinkRequestIndex');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (73, '1970-01-01 00:00:00', 'ActiveTurnItemIndexes');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (74, '1970-01-01 00:00:00', 'ExcludeAttachmentPlaceholdersFromSearch');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (75, '1970-01-01 00:00:00', 'SubagentDeliveryState');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (76, '1970-01-01 00:00:00', 'ProjectionProjectsPinArchive');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (77, '1970-01-01 00:00:00', 'RepairBooleanSettledOverride');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (78, '1970-01-01 00:00:00', 'DropOrchestrationEventCorrelationIndex');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (79, '1970-01-01 00:00:00', 'DelegatedRecoveryIndexes');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (8, '1970-01-01 00:00:00', 'ProjectionThreadActivitySequence');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (80, '1970-01-01 00:00:00', 'ScheduledTaskThreadMode');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (81, '1970-01-01 00:00:00', 'ProjectionMessageSearchText');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (82, '1970-01-01 00:00:00', 'TurnItemConversationIndex');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (83, '1970-01-01 00:00:00', 'CommandReadIndexes');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (84, '1970-01-01 00:00:00', 'LastExecutedRunIndex');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (85, '1970-01-01 00:00:00', 'TurnItemCounts');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (86, '1970-01-01 00:00:00', 'QueuedTurnInputIndex');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (87, '1970-01-01 00:00:00', 'ProjectionProjectsCustomTitle');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (88, '1970-01-01 00:00:00', 'TurnItemTypeStatusIndex');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (89, '1970-01-01 00:00:00', 'ShellThreadReadIndexes');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (9, '1970-01-01 00:00:00', 'ProviderSessionRuntimeMode');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (90, '1970-01-01 00:00:00', 'AuthConnectDevices');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (91, '1970-01-01 00:00:00', 'AuthConnectDeniedRequests');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (92, '1970-01-01 00:00:00', 'QueuedTurnInputIndexJsonValid');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (93, '1970-01-01 00:00:00', 'ProviderTurnAttemptIndex');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (94, '1970-01-01 00:00:00', 'TurnItemMessageOrdinalIndex');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (95, '1970-01-01 00:00:00', 'TurnItemInlineWorkOutput');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (96, '1970-01-01 00:00:00', 'RepairStaleTitleRegeneration');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (97, '1970-01-01 00:00:00', 'IssueTrackerBindings');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (98, '1970-01-01 00:00:00', 'ActiveShellIndexIndexes');
-
--- @statement
-INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (99, '1970-01-01 00:00:00', 'BackgroundRecoveryIndexes');
-
--- @statement
-INSERT INTO "orchestration_v2_projection_metadata" ("projection_name", "schema_version", "last_sequence", "updated_at") VALUES ('thread-projections', 1, 0, '1970-01-01T00:00:00.000Z');

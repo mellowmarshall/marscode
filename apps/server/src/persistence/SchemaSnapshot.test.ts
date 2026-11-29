@@ -28,26 +28,28 @@ describe("schema snapshot (PLAYBOOK §14.2)", () => {
     }),
   );
 
-  it.effect("boots layerMemory identically to layerMemoryFromMigrations", () =>
-    Effect.gen(function* () {
-      const fromSnapshot = yield* dumpSchemaSnapshotFromClient.pipe(
-        Effect.provide(SqlitePersistence.layerMemory),
-      );
-      const fromMigrations = yield* dumpSchemaSnapshotFromClient.pipe(
-        Effect.provide(SqlitePersistence.layerMemoryFromMigrations),
-      );
-      assert.strictEqual(fromSnapshot, fromMigrations);
+  it.effect(
+    "boots layerMemory with equivalent schema and seed rows to layerMemoryFromMigrations",
+    () =>
+      Effect.gen(function* () {
+        const fromSnapshot = yield* dumpSchemaSnapshotFromClient.pipe(
+          Effect.provide(SqlitePersistence.layerMemory),
+        );
+        const fromMigrations = yield* dumpSchemaSnapshotFromClient.pipe(
+          Effect.provide(SqlitePersistence.layerMemoryFromMigrations),
+        );
+        assert.strictEqual(fromSnapshot, fromMigrations);
 
-      const recorded = yield* Effect.gen(function* () {
-        const sql = yield* SqlClient.SqlClient;
-        const rows = yield* sql<{ readonly migration_id: number; readonly name: string }>`
+        const recorded = yield* Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          const rows = yield* sql<{ readonly migration_id: number; readonly name: string }>`
           SELECT migration_id, name FROM effect_sql_migrations ORDER BY migration_id
         `;
-        return rows.map((r) => [r.migration_id, r.name] as const);
-      }).pipe(Effect.provide(SqlitePersistence.layerMemory));
+          return rows.map((r) => [r.migration_id, r.name] as const);
+        }).pipe(Effect.provide(SqlitePersistence.layerMemory));
 
-      assert.deepStrictEqual(recorded, migrationManifest);
-    }),
+        assert.deepStrictEqual(recorded, migrationManifest);
+      }),
   );
 
   it("passes the CLI --check verification script", () => {
