@@ -17,6 +17,7 @@ export interface ProcessTableRow {
   readonly state?: string | undefined;
   readonly comm?: string | undefined;
   readonly args?: string | undefined;
+  readonly fullArgs?: string | undefined;
 }
 
 export interface ProcessTreeIndex {

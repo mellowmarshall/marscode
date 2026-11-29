@@ -428,4 +428,167 @@ describe("Delegate shell health and load (#138)", () => {
         }
       }),
   );
+
+  it.live(
+    "matches long Claude Code shell-snapshot eval wrappers, caches thread lookups, tracks child replacement, and preserves Blocked I/O (D) in stall summaries",
+    () =>
+      Effect.gen(function* () {
+        const dir = mkTempDir("t3-delegate-claude-");
+        let now = NOW_MS;
+        const claudeCmd = "pnpm --filter t3 test --run src/devtools/jobs";
+        const longExports = Array.from(
+          { length: 14 },
+          (_, i) => `export VAR_${i}=value_${i}_padding_text`,
+        ).join(" && ");
+        const wrappedArg = `source ~/.claude/shell-snapshots/snapshot-bash-1795909825877-abc123.sh 2>/dev/null || true && ${longExports} && eval '${claudeCmd}' \\< /dev/null && pwd -P >| /tmp/claude-cwd`;
+        expect(wrappedArg.indexOf("eval ")).toBeGreaterThan(350);
+
+        const claudeRootPid = 710_100;
+        const claudeBashPid = 710_101;
+        const workerA = 710_102;
+        const workerB = 710_103;
+        const makeTable = (
+          workers: ReadonlyArray<{ readonly pid: number; readonly cpuPct: number }>,
+        ): ReadonlyArray<FixtureProcess> => [
+          {
+            pid: claudeRootPid,
+            ppid: 4_000,
+            argv: ["cerno-bash-delegate", "/bin/bash", "-c", wrappedArg],
+            exe: "/opt/cerno/bin/cerno",
+            cgroup: "",
+            startTicks: 30_000_100,
+            cpuPct: 0.1,
+            rssKb: 6_000,
+            threadId: THREAD_ID,
+          },
+          {
+            pid: claudeBashPid,
+            ppid: claudeRootPid,
+            argv: ["/usr/libexec/cerno-real/bash", "-c", wrappedArg],
+            exe: "/usr/libexec/cerno-real/bash",
+            cgroup: "",
+            startTicks: 30_000_101,
+            cpuPct: 0,
+            rssKb: 3_500,
+            threadId: THREAD_ID,
+          },
+          ...workers.map((w, idx) => ({
+            pid: w.pid,
+            ppid: claudeBashPid,
+            argv: ["node", "vitest", String(idx)],
+            exe: "/usr/bin/node",
+            cgroup: "",
+            startTicks: 30_000_200 + idx,
+            cpuPct: w.cpuPct,
+            rssKb: 80_000,
+            threadId: THREAD_ID,
+          })),
+        ];
+
+        const cpuTicks = new Map<number, number>([
+          [claudeBashPid, 5],
+          [workerA, 1_000],
+          [workerB, 25],
+        ]);
+        let threadLookups = 0;
+        let table = makeTable([{ pid: workerA, cpuPct: 40 }]);
+        const readers = procReaders(table);
+
+        const events = yield* PubSub.unbounded<OrchestrationV2DomainEvent>();
+        const registry = makeJobRegistry({
+          enableShipBridge: false,
+          cernoBridge: {
+            snapshotDirs: [dir],
+            localHostname: "workstation",
+            expectedUid: null,
+            nowMs: () => now,
+            ...readers,
+            resolveThreadId: async (pid) => {
+              threadLookups += 1;
+              return pid === claudeRootPid ? THREAD_ID : undefined;
+            },
+          },
+          delegateHealth: {
+            nowMs: () => now,
+            idleThresholdMs: 60_000,
+            stallThresholdMs: 120_000,
+            readProcCpuTicks: async (pid) => cpuTicks.get(pid) ?? null,
+          },
+          backgroundBridge: {
+            localHostname: "workstation",
+            commandDebounceMs: 10,
+            isWorkspaceAllowed: async () => true,
+            getShellSnapshot: async () => emptyShell,
+            getRunningCommandsForThread: async () => [],
+            streamDomainEvents: Stream.fromPubSub(events),
+            subscribeCommandOutput: () => Stream.empty,
+            stopThread: async () => ({ ok: true }),
+          },
+        });
+
+        try {
+          yield* Effect.promise(() => registry.listJobs());
+          yield* PubSub.publish(
+            events,
+            commandItemEvent(claudeCmd, {
+              id: "item-claude",
+              startedAtMs: NOW_MS - 5_000,
+            }),
+          );
+          const bgJob = yield* Effect.promise(() =>
+            vi.waitFor(async () => {
+              const found = (await registry.listJobs({ threadId: THREAD_ID })).find((j) =>
+                j.id.startsWith("bg:"),
+              );
+              expect(found).toBeDefined();
+              return found!;
+            }),
+          );
+
+          // Scan 1: matches Claude snapshot wrapper >350 chars in, Healthy.
+          yield* Effect.promise(() => registry.applyProcessTable(toPsRows(table)));
+          const s1 = (yield* Effect.promise(() => registry.listJobs())).find(
+            (j) => j.id === bgJob.id,
+          );
+          expect(s1?.cerno).toMatchObject({ state: "RUNNING", tone: "info", label: "Healthy" });
+          expect(s1?.load?.processCount).toBe(3);
+          expect(threadLookups).toBe(1);
+
+          // Scan 2: workerA exits and workerB spawns with fewer total ticks (25 < 1000) -> still Healthy!
+          table = makeTable([{ pid: workerB, cpuPct: 0 }]);
+          now += 30_000;
+          yield* Effect.promise(() => registry.applyProcessTable(toPsRows(table)));
+          const s2 = (yield* Effect.promise(() => registry.listJobs())).find(
+            (j) => j.id === bgJob.id,
+          );
+          expect(s2?.cerno?.label).toBe("Healthy");
+          // Cached by pid:startTicks: no second /proc/environ lookup.
+          expect(threadLookups).toBe(1);
+
+          // Scan 3 & 4: workerB freezes in D state past stallThresholdMs -> Blocked I/O (D) preserved.
+          now += 30_000;
+          yield* Effect.promise(() =>
+            registry.applyProcessTable(toPsRowsWithStates(table, { [workerB]: "D" })),
+          );
+          now += 130_000;
+          yield* Effect.promise(() =>
+            registry.applyProcessTable(toPsRowsWithStates(table, { [workerB]: "D" })),
+          );
+          const s4 = (yield* Effect.promise(() => registry.listJobs())).find(
+            (j) => j.id === bgJob.id,
+          );
+          expect(s4?.cerno).toMatchObject({
+            state: "IDLE",
+            tone: "destructive",
+            pips: 1,
+            label: "Idle",
+            hangLoop: true,
+          });
+          expect(s4?.cerno?.summary).toContain("Blocked I/O (D)");
+          expect(threadLookups).toBe(1);
+        } finally {
+          yield* Effect.promise(() => registry.dispose());
+        }
+      }),
+  );
 });

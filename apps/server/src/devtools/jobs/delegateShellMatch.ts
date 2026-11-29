@@ -74,8 +74,29 @@ export function extractShellInnerCommand(args: string | undefined): string | nul
   return null;
 }
 
+function unwrapShellSnapshotEval(raw: string): string {
+  if (!/(?:^|&&\s*)source\s+\S*shell-snapshots\//u.test(raw)) return raw;
+  const evalMatch = /(?:^|&&\s*)eval\s+(.*)$/u.exec(raw);
+  if (!evalMatch) return raw;
+  let payload = evalMatch[1]!
+    .trim()
+    .replace(/\s*(?:\\?<\s*\/dev\/null\s*&&\s*)?pwd\s+-P\s*>\|.*$/u, "")
+    .trim();
+  if (payload.startsWith("'")) {
+    const inner =
+      payload.endsWith("'") && payload.length >= 2 ? payload.slice(1, -1) : payload.slice(1);
+    return inner.replace(/'\\''/gu, "'");
+  }
+  if (payload.startsWith('"')) {
+    const inner =
+      payload.endsWith('"') && payload.length >= 2 ? payload.slice(1, -1) : payload.slice(1);
+    return inner.replace(/\\(["\\$`])/gu, "$1");
+  }
+  return payload;
+}
+
 function normalizeShellCommand(raw: string): string {
-  let text = raw.replace(/\s+/gu, " ").trim();
+  let text = unwrapShellSnapshotEval(raw).replace(/\s+/gu, " ").trim();
   while (/^(?:cd|rm\s+-f|mkdir\s+-p)\s+[^&;]+&&\s*/u.test(text)) {
     text = text.replace(/^(?:cd|rm\s+-f|mkdir\s+-p)\s+[^&;]+&&\s*/u, "");
   }
@@ -113,7 +134,7 @@ export function findDelegateShellRoots(
 ): ReadonlyArray<{ readonly row: ProcessTableRow; readonly innerCommand: string }> {
   const out: Array<{ readonly row: ProcessTableRow; readonly innerCommand: string }> = [];
   for (const row of rows) {
-    const innerCommand = extractShellInnerCommand(row.args);
+    const innerCommand = extractShellInnerCommand(row.fullArgs ?? row.args);
     if (!innerCommand) continue;
     const parent = index.byPid.get(row.ppid);
     // Skip child monitor clone of `cerno-bash-delegate` and the real bash child spawned by it.
@@ -173,7 +194,9 @@ export function buildDelegateVerdict(input: {
     pips = 1;
     label = "Idle";
     hangLoop = true;
-    summary = `No CPU for ${formatIdleDuration(input.idleMs)} · ${procLabel}`;
+    summary = input.anyUninterruptible
+      ? `Blocked I/O (D) · no CPU for ${formatIdleDuration(input.idleMs)}`
+      : `No CPU for ${formatIdleDuration(input.idleMs)} · ${procLabel}`;
   } else if (input.idleMs >= input.idleThresholdMs) {
     state = "IDLE";
     tone = "warning";

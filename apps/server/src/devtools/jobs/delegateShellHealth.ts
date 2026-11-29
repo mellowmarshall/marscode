@@ -1,6 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off globalDate:off - Stateful process-table health and idle/freeze tracker for long agent shell commands not run under cerno watch.
 import * as NodeFSP from "node:fs/promises";
 
+import { readProcStartTicks, resolveThreadIdForPid } from "./cernoSnapshotReader.ts";
 import {
   buildDelegateVerdict,
   collectSubtreeRows,
@@ -122,6 +123,7 @@ export class DelegateShellHealthTracker {
 
   private tracked = new Map<string, TrackedDelegateState>();
   private observedTicks = new Map<number, number | null>();
+  private readonly threadIdCache = new Map<string, string | null>();
   private sampledAtMs: number | null = null;
 
   constructor(options: DelegateShellHealthOptions = {}) {
@@ -132,11 +134,29 @@ export class DelegateShellHealthTracker {
       this.idleThresholdMs,
       options.stallThresholdMs ?? DEFAULT_STALL_THRESHOLD_MS,
     );
-    this.readProcStartTicksFn = options.readProcStartTicks ?? (async () => null);
+    this.readProcStartTicksFn =
+      options.readProcStartTicks ?? ((pid) => readProcStartTicks(pid, this.platform));
     this.readProcCpuTicksFn =
       options.readProcCpuTicks ??
       (this.platform === "linux" ? readLinuxProcCpuTicks : async () => null);
-    this.resolveThreadIdFn = options.resolveThreadId ?? (async () => undefined);
+    this.resolveThreadIdFn =
+      options.resolveThreadId ?? ((pid) => resolveThreadIdForPid(pid, this.platform));
+  }
+
+  private async lookupThreadId(
+    pid: number,
+    startTicks: number | null,
+  ): Promise<string | undefined> {
+    const cacheKey = `${pid}:${startTicks ?? 0}`;
+    const cached = this.threadIdCache.get(cacheKey);
+    if (cached !== undefined) return cached ?? undefined;
+    const resolved = (await this.resolveThreadIdFn(pid)) ?? null;
+    this.threadIdCache.set(cacheKey, resolved);
+    if (this.threadIdCache.size > 256) {
+      const first = this.threadIdCache.keys().next().value;
+      if (first !== undefined) this.threadIdCache.delete(first);
+    }
+    return resolved ?? undefined;
   }
 
   setStallThresholdMs(ms: number): void {
@@ -192,12 +212,15 @@ export class DelegateShellHealthTracker {
     if (eligibleBg.length > 0) {
       const candidateRows = findDelegateShellRoots(input.rows, index, input.liveCernoPids);
       const candidates: DelegateCandidate[] = await Promise.all(
-        candidateRows.map(async ({ row, innerCommand }) => ({
-          row,
-          innerCommand,
-          startTicks: await this.readProcStartTicksFn(row.pid),
-          threadId: await this.resolveThreadIdFn(row.pid),
-        })),
+        candidateRows.map(async ({ row, innerCommand }) => {
+          const startTicks = await this.readProcStartTicksFn(row.pid);
+          return {
+            row,
+            innerCommand,
+            startTicks,
+            threadId: await this.lookupThreadId(row.pid, startTicks),
+          };
+        }),
       );
       candidates.sort((a, b) => {
         if (a.startTicks !== null && b.startTicks !== null && a.startTicks !== b.startTicks) {
@@ -209,21 +232,43 @@ export class DelegateShellHealthTracker {
         return a.row.pid - b.row.pid;
       });
 
-      const pairedPids = new Set<number>();
-      for (const bg of eligibleBg) {
-        const match = candidates.find(
-          (cand) =>
-            !pairedPids.has(cand.row.pid) &&
-            cand.threadId === bg.threadId &&
-            commandPrefixesMatch(cand.innerCommand, bg.command!),
-        );
-        if (!match) continue;
-        pairedPids.add(match.row.pid);
-        rootsByBg.set(bg.id, { pid: match.row.pid, startTicks: match.startTicks });
-        nextObserved.set(match.row.pid, match.startTicks);
+      const pairs: Array<{
+        readonly bg: DelegateBgEntry;
+        readonly cand: DelegateCandidate;
+        readonly bgOrder: number;
+        readonly candOrder: number;
+        readonly deltaMs: number;
+      }> = [];
+      for (let bgOrder = 0; bgOrder < eligibleBg.length; bgOrder += 1) {
+        const bg = eligibleBg[bgOrder]!;
+        for (let candOrder = 0; candOrder < candidates.length; candOrder += 1) {
+          const cand = candidates[candOrder]!;
+          if (cand.threadId !== bg.threadId) continue;
+          if (!commandPrefixesMatch(cand.innerCommand, bg.command!)) continue;
+          const deltaMs =
+            cand.row.ageSeconds !== undefined && Number.isFinite(bg.startedAtMs)
+              ? Math.abs(now - cand.row.ageSeconds * 1_000 - bg.startedAtMs)
+              : Number.POSITIVE_INFINITY;
+          pairs.push({ bg, cand, bgOrder, candOrder, deltaMs });
+        }
+      }
+      pairs.sort((a, b) => {
+        if (a.deltaMs !== b.deltaMs) return a.deltaMs - b.deltaMs;
+        if (a.bgOrder !== b.bgOrder) return a.bgOrder - b.bgOrder;
+        return a.candOrder - b.candOrder;
+      });
 
-        const subtree = collectSubtreeRows(index, match.row.pid);
-        const state = await this.evaluateSubtree(bg.id, match, subtree, index, now);
+      const pairedBgIds = new Set<string>();
+      const pairedPids = new Set<number>();
+      for (const { bg, cand } of pairs) {
+        if (pairedBgIds.has(bg.id) || pairedPids.has(cand.row.pid)) continue;
+        pairedBgIds.add(bg.id);
+        pairedPids.add(cand.row.pid);
+        rootsByBg.set(bg.id, { pid: cand.row.pid, startTicks: cand.startTicks });
+        nextObserved.set(cand.row.pid, cand.startTicks);
+
+        const subtree = collectSubtreeRows(index, cand.row.pid);
+        const state = await this.evaluateSubtree(bg.id, cand, subtree, index, now);
         nextTracked.set(bg.id, state);
       }
     }
