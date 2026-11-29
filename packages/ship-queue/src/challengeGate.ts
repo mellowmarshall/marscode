@@ -113,7 +113,7 @@ export function challengeHoldInstruction(id: string): string {
 }
 
 export function withoutHoldInstruction(report: string): string {
-  const at = report.lastIndexOf(`\n${HOLD_INSTRUCTION_HEADING}`);
+  const at = report.indexOf(`\n${HOLD_INSTRUCTION_HEADING}`);
   return at < 0 ? report : report.slice(0, at);
 }
 
