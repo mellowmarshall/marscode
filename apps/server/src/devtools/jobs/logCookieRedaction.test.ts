@@ -318,3 +318,42 @@ describe("redactLogLine cookie third playbook review regressions", () => {
     expect(redacted).toContain("https://example.test");
   });
 });
+
+describe("redactLogLine cookie fourth playbook review regressions", () => {
+  it("redacts escaped-quoted curl cookie data in a JSON-logged command", () => {
+    const cmd = `curl -b "a=1; sid=${SID}" https://example.test`;
+    const redacted = redactLogLine(JSON.stringify({ cmd }));
+    expectNoSecrets(redacted, [SID]);
+    expect(redacted).toBe(
+      String.raw`{"cmd":"curl -b \"a=[REDACTED]; sid=[REDACTED]\" https://example.test"}`,
+    );
+  });
+
+  it("redacts combined curl options with digits before b", () => {
+    expect(redactLogLine(`curl -4b sid=${SID} https://example.test`)).toBe(
+      "curl -4b sid=[REDACTED] https://example.test",
+    );
+  });
+
+  it("redacts a joined value that starts with a bracket after a header quote", () => {
+    for (const line of [
+      `curl -H 'Cookie: sid='}${SID} https://example.test`,
+      `curl -H "Cookie: sid="]${SID} https://example.test`,
+    ]) {
+      expectNoSecrets(redactLogLine(line), [SID]);
+    }
+  });
+
+  it("redacts curl cookie data in a logged argv list", () => {
+    const argv = JSON.stringify({
+      argv: ["curl", "-b", `a=1; sid=${SID}`, "--cookie", `b=${CSRF}`],
+    });
+    const redacted = redactLogLine(argv);
+    expectNoSecrets(redacted, [SID, CSRF]);
+    expect(redacted).toBe(
+      '{"argv":["curl","-b","a=[REDACTED]; sid=[REDACTED]","--cookie","b=[REDACTED]"]}',
+    );
+    const file = "['curl', '-b', 'jar.txt']";
+    expect(redactLogLine(file)).toBe(file);
+  });
+});

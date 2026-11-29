@@ -12,8 +12,10 @@ const SET_COOKIE_NAME_RE = /set[-_]?cookie2?$/i;
 const HEADER_FLAG_PREFIX_RE = /(?:^|\s)(?:-[A-Za-z]*H\s*|--header(?:=|\s+))$/;
 // curl `--cookie <data>` / `--cookie=<data>` / `-b <data>` / combined `-sb <data>`. Like curl
 // itself, data without `=` is read as a cookie file name and stays.
-const CURL_COOKIE_FLAG_RE = /(^|\s)(--cookie(?:=|\s+)|-[A-Za-z]*b\s*)(?=\S)/g;
-const CURL_COMMAND_RE = /(?:^|[\s/"'(])curl(?:\s|$)/;
+const CURL_COOKIE_FLAG_RE = /(^|\s)(--cookie(?:=|\s+)|-[A-Za-z0-9]*b\s*)(?=\S)/g;
+const CURL_COMMAND_RE = /(?:^|[\s/"'(])curl(?:[\s"']|$)/;
+// curl argv logged as a JSON / Python list: `"-b", "a=1; b=2"` or `'--cookie', '…'`.
+const CURL_ARGV_COOKIE_RE = /(["'])(--cookie|-[A-Za-z0-9]*b)\1\s*,\s*(?=["'])/g;
 // A comma that starts another cookie of a folded Set-Cookie line (not the comma of an Expires date).
 const SET_COOKIE_SPLIT_RE = /,(?=\s*[!#$%&'*+.^_`|~0-9A-Za-z-]+\s*=)/;
 const JSON_SCALAR_END_RE = /[,}\]]/;
@@ -106,11 +108,12 @@ function closingQuoteEnd(line: string, quote: string, from: number): number {
 
 /**
  * Redacts text the shell joins onto a closed quote (`'Cookie: sid='"$SID"` logs as
- * `'Cookie: sid='value`). Returns the redacted continuation and where it ends; none when a
- * separator follows the quote.
+ * `'Cookie: sid='value`). Returns the redacted continuation and where it ends; none when
+ * whitespace, a shell `;`, or JSON punctuation that ends the value (`",`, `"]}`) follows.
  */
 function redactQuoteContinuation(line: string, from: number): { text: string; end: number } {
-  if (from >= line.length || /[\s,;}\]]/.test(line[from]!)) return { text: "", end: from };
+  const rest = line.slice(from);
+  if (rest === "" || /^(?:[\s;]|[,\]}](?=[\s"',\]}]|$))/.test(rest)) return { text: "", end: from };
   return { text: REDACTED, end: shellWordEnd(line, from) };
 }
 
@@ -118,7 +121,13 @@ function redactQuoteContinuation(line: string, from: number): { text: string; en
 function shellWordEnd(line: string, start: number): number {
   let i = start;
   while (i < line.length && !/\s/.test(line[i]!)) {
-    if (line[i] === "\\") i += 2;
+    const escaped = quoteAt(line, i);
+    if (escaped.length > 1) {
+      // An escaped quote pair (a command logged inside JSON: `-b \"a=1; b=2\"`).
+      const close = closingQuoteEnd(line, escaped, i + escaped.length);
+      if (close >= line.length) return line.length;
+      i = close + escaped.length;
+    } else if (line[i] === "\\") i += 2;
     else if (isQuote(line[i])) {
       const close = closingQuoteIndex(line, line[i]!, i + 1);
       if (close === -1) return line.length;
@@ -236,20 +245,21 @@ function redactCookieHeaders(line: string): string {
 }
 
 function redactCurlCookieFlags(line: string): string {
+  const curlAt = line.search(CURL_COMMAND_RE);
   let out = "";
   let last = 0;
   for (const match of line.matchAll(CURL_COOKIE_FLAG_RE)) {
     if (match.index < last) continue;
-    if (!match[2]!.startsWith("--") && !CURL_COMMAND_RE.test(line.slice(0, match.index))) continue;
+    if (!match[2]!.startsWith("--") && !(curlAt !== -1 && curlAt < match.index)) continue;
     const start = match.index + match[0].length;
     // One shell word, quotes anywhere in it: `'a=1; b=2'` or `first="one; sid=two"`.
     const end = shellWordEnd(line, start);
     const word = line.slice(start, end);
     if (!word.includes("=")) continue;
-    const q = word[0]!;
-    const wrapped = isQuote(q) && word.length > 1 && word.endsWith(q);
+    const q = quoteAt(word, 0);
+    const wrapped = q !== "" && word.length > 2 * q.length && word.endsWith(q);
     const redacted = wrapped
-      ? `${q}${redactCookieString(word.slice(1, -1), false)}${q}`
+      ? `${q}${redactCookieString(word.slice(q.length, -q.length), false)}${q}`
       : redactCookieString(word, false);
     out += `${line.slice(last, start)}${redacted}`;
     last = end;
@@ -263,6 +273,23 @@ function redactCurlCookieFlags(line: string): string {
  * data. Cookie names and non-secret Set-Cookie attributes (Path, Domain, Expires, …) stay.
  * It works on one line: a value on the line after its header (multi-line object dumps) is not seen.
  */
+function redactCurlArgvCookies(line: string): string {
+  const curlAt = line.search(CURL_COMMAND_RE);
+  let out = "";
+  let last = 0;
+  for (const match of line.matchAll(CURL_ARGV_COOKIE_RE)) {
+    if (match.index < last || curlAt === -1 || curlAt >= match.index) continue;
+    const start = match.index + match[0].length;
+    const quote = line[start]!;
+    const end = closingQuoteEnd(line, quote, start + 1);
+    const value = line.slice(start + 1, end);
+    if (!value.includes("=")) continue;
+    out += `${line.slice(last, start + 1)}${redactCookieString(value, false)}`;
+    last = end;
+  }
+  return out + line.slice(last);
+}
+
 export function redactCookieValues(line: string): string {
-  return redactCurlCookieFlags(redactCookieHeaders(line));
+  return redactCurlArgvCookies(redactCurlCookieFlags(redactCookieHeaders(line)));
 }
