@@ -131,6 +131,45 @@ describe("declaration parsing, validation, and base step-tree extraction", () =>
     expect(mixed.ciSettings).toEqual(["web pnpm"]);
     expect(mixed.ciDoppler).toEqual(["demo/ci"]);
     expect(mixed.ciArch).toEqual(["x86_64"]);
+    expect(mixed.ciSource).toBe("playbook.json");
+
+    // .tree-guard.conf ship_ci_* keys always take precedence and are never wiped by playbook.json ci.
+    const confWins = parseShipDeclaration(
+      [
+        "ship_repo=demo",
+        "ship_ci=scripts/ci.sh",
+        "ship_ci_tool=node",
+        "ship_ci_tool=pnpm",
+        "ship_ci_arch=x86_64",
+      ].join("\n"),
+      JSON.stringify({
+        ci: {
+          parallel: 4,
+          always: ["lint"],
+          select: "scripts/select.sh",
+          evidence: ".playbook/evidence/ci.json",
+        },
+      }),
+    );
+    expect(confWins.warnings).toEqual([]);
+    expect(confWins.ciTools).toEqual(["node", "pnpm"]);
+    expect(confWins.ciArch).toEqual(["x86_64"]);
+    expect(confWins.ciSource).toBe(".tree-guard.conf");
+
+    // When both declare a routing field, .tree-guard.conf wins per field while unmigrated fields fall back.
+    const partialFallback = parseShipDeclaration(
+      ["ship_repo=demo", "ship_ci=scripts/ci.sh", "ship_ci_tool=bun"].join("\n"),
+      JSON.stringify({
+        ci: {
+          tools: ["node"],
+          arch: ["arm64"],
+        },
+      }),
+    );
+    expect(partialFallback.warnings).toEqual([]);
+    expect(partialFallback.ciTools).toEqual(["bun"]);
+    expect(partialFallback.ciArch).toEqual(["aarch64"]);
+    expect(partialFallback.ciSource).toBe("playbook.json");
   });
 
   it("extracts pinned step scripts strictly from baseSha, refusing PR-only scripts", async () => {
