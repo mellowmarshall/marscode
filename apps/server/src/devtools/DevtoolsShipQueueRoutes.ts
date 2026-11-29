@@ -186,7 +186,7 @@ export const registerShipQueueDepsScheduler = Effect.fn(
   const isEnabled = Option.isSome(settingsOpt)
     ? settingsOpt.value.getSettings.pipe(
         Effect.map((s) => s.plugins.shipQueue.enabled),
-        Effect.orElseSucceed(() => true),
+        Effect.orElseSucceed(() => false),
       )
     : Effect.succeed(true);
   const queueRoot = queueRootOverride ?? resolveQueueRoot(process.env);

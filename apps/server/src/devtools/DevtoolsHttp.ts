@@ -150,7 +150,7 @@ export const makeHandler = Effect.fn("DevtoolsHttp.makeHandler")(function* (
       }
       const topics = yield* filterEnabledMuxTopics(rawTopics);
       if (topics.size === 0) {
-        return pluginDisabledResponse("hostGuards");
+        return pluginDisabledResponse(rawTopics.has("guards") ? "hostGuards" : "shipQueue");
       }
       const forwardParams = new URLSearchParams();
       for (const key of ["panels", "passive", "delta", "node"]) {

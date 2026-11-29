@@ -84,7 +84,7 @@ export function pluginDisabledResponse(plugin: PluginId) {
   );
 }
 
-/** Reads current server settings (if mounted) and returns a 404 plugin_disabled response when the route's owning plugin is off. */
+/** Reads current server settings (if mounted) and returns a 404 plugin_disabled response when the route's owning plugin is off. Fails closed if settings cannot be read. */
 export const checkDevtoolsPluginRoute = Effect.fn("PluginGate.checkDevtoolsPluginRoute")(function* (
   subPath: string,
 ) {
@@ -93,13 +93,12 @@ export const checkDevtoolsPluginRoute = Effect.fn("PluginGate.checkDevtoolsPlugi
   const settingsOpt = yield* Effect.serviceOption(ServerSettingsSvc.ServerSettingsService);
   if (Option.isNone(settingsOpt)) return null;
   const settings = yield* settingsOpt.value.getSettings.pipe(Effect.option);
-  const disabled = Option.isSome(settings)
-    ? disabledPluginForDevtoolsRoute(subPath, settings.value)
-    : null;
+  if (Option.isNone(settings)) return pluginDisabledResponse(owner);
+  const disabled = disabledPluginForDevtoolsRoute(subPath, settings.value);
   return disabled !== null ? pluginDisabledResponse(disabled) : null;
 });
 
-/** Drops mux topics owned by disabled plugins so mixed streams stay up for remaining topics. */
+/** Drops mux topics owned by disabled plugins so mixed streams stay up for remaining topics. Fails closed if settings cannot be read. */
 export const filterEnabledMuxTopics = Effect.fn("PluginGate.filterEnabledMuxTopics")(function* <
   T extends string,
 >(topics: ReadonlySet<T>): Effect.fn.Return<Set<T>, never, never> {
@@ -108,13 +107,16 @@ export const filterEnabledMuxTopics = Effect.fn("PluginGate.filterEnabledMuxTopi
   const settingsOpt = yield* Effect.serviceOption(ServerSettingsSvc.ServerSettingsService);
   if (Option.isNone(settingsOpt)) return next;
   const settings = yield* settingsOpt.value.getSettings.pipe(Effect.option);
-  if (Option.isSome(settings)) {
-    if (!isServerPluginEnabled(settings.value, "hostGuards")) {
-      next.delete("guards" as T);
-    }
-    if (!isServerPluginEnabled(settings.value, "shipQueue")) {
-      next.delete("ship-queue" as T);
-    }
+  if (Option.isNone(settings)) {
+    next.delete("guards" as T);
+    next.delete("ship-queue" as T);
+    return next;
+  }
+  if (!isServerPluginEnabled(settings.value, "hostGuards")) {
+    next.delete("guards" as T);
+  }
+  if (!isServerPluginEnabled(settings.value, "shipQueue")) {
+    next.delete("ship-queue" as T);
   }
   return next;
 });
@@ -161,7 +163,7 @@ export const whileEnabled = Effect.fn("PluginGate.whileEnabled")(function* <R>(
   // Subscribe before reading initial settings so no transition between read and subscribe is lost.
   const changes = yield* settingsSvc.subscribeChanges;
   const initial = yield* settingsSvc.getSettings.pipe(Effect.option);
-  yield* applyEnabled(Option.isSome(initial) ? select(initial.value) : true);
+  yield* applyEnabled(Option.isSome(initial) ? select(initial.value) : false);
 
   const fiber = yield* Stream.runForEach(changes, (nextSettings) =>
     applyEnabled(select(nextSettings)),
@@ -200,7 +202,7 @@ export const observePluginFlag = Effect.fn("PluginGate.observePluginFlag")(funct
   const settingsSvc = settingsOpt.value;
   const changes = yield* settingsSvc.subscribeChanges;
   const initial = yield* settingsSvc.getSettings.pipe(Effect.option);
-  let last = Option.isSome(initial) ? select(initial.value) : true;
+  let last = Option.isSome(initial) ? select(initial.value) : false;
   onChange(last);
 
   yield* Stream.runForEach(changes, (nextSettings) =>

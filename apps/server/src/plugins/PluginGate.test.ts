@@ -1,4 +1,8 @@
-import { DEFAULT_SERVER_SETTINGS, type ServerSettings } from "@t3tools/contracts";
+import {
+  DEFAULT_SERVER_SETTINGS,
+  ServerSettingsError,
+  type ServerSettings,
+} from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as PubSub from "effect/PubSub";
@@ -9,6 +13,7 @@ import { describe, expect, it } from "@effect/vitest";
 
 import * as ServerSettingsSvc from "../serverSettings.ts";
 import {
+  checkDevtoolsPluginRoute,
   DEVTOOLS_ROUTE_OWNERS,
   disabledPluginForDevtoolsRoute,
   filterEnabledMuxTopics,
@@ -222,5 +227,42 @@ describe("PluginGate", () => {
       ).pipe(Effect.provideService(ServerSettingsSvc.ServerSettingsService, mock.service));
       expect([...filtered]).toEqual(["devdeck", "jobs"]);
     }),
+  );
+
+  it.effect(
+    "fails closed across route gates, mux topics, and lifecycle hooks when settings read fails",
+    () =>
+      Effect.gen(function* () {
+        const failingService = {
+          getSettings: Effect.fail(
+            new ServerSettingsError({ settingsPath: "<test>", operation: "read-file" }),
+          ),
+          subscribeChanges: Effect.succeed(Stream.empty),
+        } as unknown as typeof ServerSettingsSvc.ServerSettingsService.Service;
+
+        const blocked = yield* checkDevtoolsPluginRoute("/ship-queue/status").pipe(
+          Effect.provideService(ServerSettingsSvc.ServerSettingsService, failingService),
+        );
+        expect(blocked?.status).toBe(404);
+
+        const topics = yield* filterEnabledMuxTopics(
+          new Set(["devdeck", "jobs", "guards", "ship-queue"]),
+        ).pipe(Effect.provideService(ServerSettingsSvc.ServerSettingsService, failingService));
+        expect([...topics]).toEqual(["devdeck", "jobs"]);
+
+        const scope = yield* Scope.make();
+        const started: string[] = [];
+        yield* whileEnabled(
+          (s) => s.plugins.hostGuards.enabled,
+          Effect.sync(() => {
+            started.push("started");
+          }),
+        ).pipe(
+          Effect.provideService(ServerSettingsSvc.ServerSettingsService, failingService),
+          Effect.provideService(Scope.Scope, scope),
+        );
+        expect(started).toEqual([]);
+        yield* Scope.close(scope, Exit.void);
+      }),
   );
 });
