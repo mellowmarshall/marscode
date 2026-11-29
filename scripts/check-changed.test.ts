@@ -410,10 +410,8 @@ function launcherFixture(options: { readonly boundSeconds?: number } = {}) {
       },
     }),
   );
-  write(
-    "packages/example/package.json",
-    JSON.stringify({ name: "example", scripts: { typecheck: "tsc" } }),
-  );
+  // Its typecheck task is in vite.config.ts, as for the apps, not in package.json.
+  write("packages/example/package.json", JSON.stringify({ name: "example" }));
   const source = "packages/example/space & (draft) %PATH% ! 研究.ts";
   write(source, "export const value = 1;\n");
   write(
@@ -588,7 +586,7 @@ it.each(["install", "lint"])("reports a failing %s step with its output", (step)
   project.write(project.source, "export const value = 2;\n");
   project.write(
     "packages/example/package.json",
-    JSON.stringify({ name: "example", version: "1.0.1", scripts: { typecheck: "tsc" } }),
+    JSON.stringify({ name: "example", version: "1.0.1" }),
   );
   const result = project.run(step);
   expect(result.status, result.stdout + result.stderr).toBe(1);
