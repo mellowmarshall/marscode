@@ -1,0 +1,247 @@
+import type { useSortable } from "@dnd-kit/sortable";
+import type { EnvironmentId } from "@t3tools/contracts";
+import type { TimestampFormat } from "@t3tools/contracts/settings";
+import {
+  AlarmClockIcon,
+  AlarmClockOffIcon,
+  CircleAlertIcon,
+  CircleCheckIcon,
+  CircleDashedIcon,
+  CircleDotDashedIcon,
+  ClockIcon,
+  GaugeIcon,
+  MessageCircleQuestionIcon,
+  PinIcon,
+  PinOffIcon,
+  RocketIcon,
+  ShieldQuestionIcon,
+  ShipIcon,
+  Undo2Icon,
+  UserRoundIcon,
+} from "lucide-react";
+import { useRef, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
+import { T, useGT, useMessages } from "gt-react";
+import { cn } from "~/lib/utils";
+import { useJobProgressPercent } from "../../devtools/jobs/jobsStore";
+import { requestCustomSnooze } from "../CustomSnoozeDialog";
+import type { SidebarDropVerb } from "../Sidebar.logic";
+import { pickSnoozePreset, resolveSnoozePresets, type SnoozePreset } from "../Sidebar.snooze";
+import { Kbd } from "../ui/kbd";
+import { Menu, MenuItem, MenuItemDetail, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+
+export type SidebarSweepAction = "settle" | "unsettle" | "unsnooze";
+
+export type SortableThreadRowBag = Pick<
+  ReturnType<typeof useSortable>,
+  "listeners" | "setNodeRef" | "transform" | "transition" | "isDragging"
+>;
+
+export const draftSurfaceClassName = "bg-warning/4 hover:bg-warning/8";
+export const draftPenClassName = "size-3 shrink-0 text-warning-foreground";
+
+// useSortable memoizes on its `disabled` object, so a fresh one per render
+// re-renders every row and marker on each sidebar update.
+export const SIDEBAR_SORTABLE_DRAG_DISABLED = { draggable: true } as const;
+export const SIDEBAR_SORTABLE_DRAG_ENABLED = { draggable: false } as const;
+
+export const JUMP_HINT_SLOT_CLASS_NAME =
+  "[&>:not([data-jump-hint])]:invisible [&>:not([data-jump-hint])]:absolute";
+
+export function JumpHintBadge(props: { label: string }) {
+  return (
+    <Kbd aria-hidden data-jump-hint>
+      {props.label}
+    </Kbd>
+  );
+}
+
+const dropVerbBadge: Record<SidebarDropVerb, ReactNode> = {
+  pin: (
+    <>
+      <PinIcon aria-hidden className="size-3" />
+      <T>Pin</T>
+    </>
+  ),
+  unpin: (
+    <>
+      <PinOffIcon aria-hidden className="size-3" />
+      <T>Unpin</T>
+    </>
+  ),
+  settle: (
+    <>
+      <CircleCheckIcon aria-hidden className="size-3" />
+      <T>Settle</T>
+    </>
+  ),
+  unsettle: (
+    <>
+      <Undo2Icon aria-hidden className="size-3" />
+      <T>Un-settle</T>
+    </>
+  ),
+  wake: (
+    <>
+      <AlarmClockOffIcon aria-hidden className="size-3" />
+      <T>Wake</T>
+    </>
+  ),
+};
+
+export function SidebarDropDestinationBadge(props: { verb: SidebarDropVerb | null }) {
+  if (props.verb === null) return null;
+  return (
+    <span
+      role="status"
+      className="pointer-events-none ml-auto inline-flex h-5 shrink-0 items-center gap-1 rounded-sm border border-primary/40 bg-primary/10 px-1.5 text-2xs font-medium text-primary"
+    >
+      {dropVerbBadge[props.verb]}
+    </span>
+  );
+}
+
+const TOP_STATUS_ICONS = {
+  working: CircleDashedIcon,
+  shipping: ShipIcon,
+  deploying: RocketIcon,
+  job: GaugeIcon,
+  waiting: CircleDotDashedIcon,
+  input: MessageCircleQuestionIcon,
+  request: UserRoundIcon,
+  approval: ShieldQuestionIcon,
+  failed: CircleAlertIcon,
+  done: CircleCheckIcon,
+  woke: AlarmClockIcon,
+} as const;
+
+export type TopStatusIconKey = keyof typeof TOP_STATUS_ICONS;
+
+export interface SidebarTopStatus {
+  readonly label: string;
+  readonly icon: TopStatusIconKey;
+  readonly className: string;
+}
+
+export function TopStatusIcon(props: { icon: TopStatusIconKey; className: string }) {
+  const Icon = TOP_STATUS_ICONS[props.icon];
+  return <Icon aria-hidden className={cn("shrink-0", props.className)} />;
+}
+
+export function ThreadJobProgressLeaf(props: {
+  readonly environmentId: EnvironmentId;
+  readonly jobId: string;
+}) {
+  const pct = useJobProgressPercent(props.environmentId, props.jobId);
+  if (pct === null) return null;
+  return <span className="shrink-0 tabular-nums">{`${pct}%`}</span>;
+}
+
+export function SnoozeMenuButton(props: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  onSnooze: (preset: Pick<SnoozePreset, "snoozedUntil">) => void;
+  timestampFormat: TimestampFormat;
+  environmentId: EnvironmentId;
+}) {
+  const { open, onOpenChange, onSnooze, timestampFormat, environmentId } = props;
+  const gt = useGT();
+  const messages = useMessages();
+  const presets = open
+    ? // oxlint-disable-next-line react/purity -- Presets are resolved only while the menu is open, so each opening reads a fresh time.
+      resolveSnoozePresets(new Date(), timestampFormat, environmentId, messages)
+    : [];
+  return (
+    <Menu open={open} onOpenChange={onOpenChange}>
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <MenuTrigger
+              render={
+                <button
+                  type="button"
+                  aria-label={gt("Snooze thread")}
+                  onClick={(event) => event.stopPropagation()}
+                  onDoubleClick={(event) => event.stopPropagation()}
+                  className="inline-flex h-full cursor-pointer items-center gap-0.5 rounded-md bg-transparent px-1.5 text-xs text-muted-foreground hover:text-foreground"
+                />
+              }
+            />
+          }
+        >
+          <ClockIcon className="size-3" />
+        </TooltipTrigger>
+        <TooltipPopup>
+          <T>Snooze thread</T>
+        </TooltipPopup>
+      </Tooltip>
+      <MenuPopup side="bottom" align="end">
+        {presets.map((preset) => (
+          <MenuItem
+            key={preset.id}
+            onClick={(event) => {
+              event.stopPropagation();
+              const picked = pickSnoozePreset(presets, preset.id, timestampFormat, environmentId);
+              if (picked) onSnooze(picked);
+            }}
+          >
+            {preset.label}
+            <MenuItemDetail>{preset.whenLabel}</MenuItemDetail>
+          </MenuItem>
+        ))}
+        {presets.length > 0 ? <MenuSeparator /> : null}
+        <MenuItem
+          onClick={async (event) => {
+            event.stopPropagation();
+            const choice = await requestCustomSnooze();
+            if (choice) onSnooze(choice);
+          }}
+        >
+          <T>Custom…</T>
+        </MenuItem>
+      </MenuPopup>
+    </Menu>
+  );
+}
+
+// Mounted only while renaming, so each rename starts uncommitted.
+export function ThreadRenameInput(props: {
+  title: string;
+  onTitleChange: (title: string) => void;
+  onCommit: () => void;
+  onCancel: () => void;
+}) {
+  // Enter and Escape blur the input as it unmounts; that blur must not commit again.
+  const settledRef = useRef(false);
+  const gt = useGT();
+  const handleKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
+    event.stopPropagation();
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (event.key === "Enter") {
+      event.preventDefault();
+      settledRef.current = true;
+      props.onCommit();
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      settledRef.current = true;
+      props.onCancel();
+    }
+  };
+  return (
+    <input
+      autoFocus
+      value={props.title}
+      dir="auto"
+      aria-label={gt("Thread title")}
+      onChange={(event) => props.onTitleChange(event.target.value)}
+      onFocus={(event) => event.currentTarget.select()}
+      onKeyDown={handleKeyDown}
+      onBlur={() => {
+        if (!settledRef.current) props.onCommit();
+      }}
+      onClick={(event) => event.stopPropagation()}
+      onDoubleClick={(event) => event.stopPropagation()}
+      className="-mx-1 min-w-0 flex-1 rounded-sm bg-card px-1 text-sm font-medium text-card-foreground outline-none ring-1 ring-inset ring-input focus:ring-foreground"
+    />
+  );
+}

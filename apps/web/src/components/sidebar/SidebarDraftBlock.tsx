@@ -32,7 +32,7 @@ import {
   draftSurfaceClassName,
   JUMP_HINT_SLOT_CLASS_NAME,
   JumpHintBadge,
-} from "./SidebarThreadRow";
+} from "./SidebarThreadRowControls";
 
 const EMPTY_COMPOSER_PARTS = {
   prompt: "",

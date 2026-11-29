@@ -267,12 +267,10 @@ import {
   usePromotingDraftThreadKeys,
 } from "../composerDraftStore";
 import { useShownThreadRouteTarget } from "../hooks/useShownThreadRouteTarget";
-import {
-  SidebarSearchResultRow,
-  SortableThreadRow,
-  type SidebarProviderEntry,
-  type SidebarSweepAction,
-} from "./sidebar/SidebarThreadRow";
+import { SidebarSearchResultRow } from "./sidebar/SidebarSearchResultRow";
+import { SortableThreadRow } from "./sidebar/SidebarThreadRow";
+import type { SidebarSweepAction } from "./sidebar/SidebarThreadRowControls";
+import type { SidebarProviderEntry } from "./sidebar/SidebarThreadRowTooltip";
 import {
   draftTerminalLabel,
   SidebarDraftBlock,
