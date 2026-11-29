@@ -128,6 +128,8 @@ export function validateShipDeclaration(
     ["ship_pre_cleanup", decl.preCleanup],
     ["ship_idle", decl.idle],
     ["ship_deploy", decl.deploy],
+    ["ship_deploy_test", decl.deployTest],
+    ["ship_deploy_prod", decl.deployProd],
     ["ship_deploy_gate", decl.deployGate],
   ];
   for (const [field, cmdline] of commandFields) {

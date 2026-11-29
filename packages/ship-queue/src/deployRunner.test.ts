@@ -1,0 +1,491 @@
+// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Real git-backed tests for generic deploy targets, prod-ahead-of-test guard, coalescing, and clean detached worktree execution.
+import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+
+import { afterEach, describe, expect, it } from "vite-plus/test";
+
+import { defaultDeps } from "./cli.ts";
+
+import type { SubcommandIo } from "./cliSubcommands.ts";
+import { parseShipDeclaration } from "./declaration.ts";
+import { declarationKeyProblems } from "./declarationKeys.ts";
+import { runDeploySubcommand } from "./deployCli.ts";
+import {
+  dismissRepoDeployPrompt,
+  evaluateProdGuard,
+  listRepoDeployStates,
+  readRepoDeployState,
+  reconcileActiveDeployRun,
+  recordPostMergeDeployState,
+  repoDeployLockPath,
+  repoDeployWorktreePath,
+} from "./deployState.ts";
+import { createJob } from "./jobStore.ts";
+import { nodeProcessRunner } from "./nodeProcess.ts";
+import { runPostMergeSync } from "./postMergeSync.ts";
+import { claimLock, releaseLock } from "./processLocks.ts";
+import type { JobRecord, ShipQueueDeps } from "./types.ts";
+
+const tempDirs: string[] = [];
+
+afterEach(() => {
+  for (const dir of tempDirs.splice(0)) {
+    NodeFS.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+function makeTempDir(prefix: string): string {
+  const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+function runGit(cwd: string, args: ReadonlyArray<string>): string {
+  const res = NodeChildProcess.execFileSync("git", [...args], {
+    cwd,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  return res.trim();
+}
+
+interface TestRepoFixture {
+  readonly root: string;
+  readonly bare: string;
+  readonly primary: string;
+  readonly markerDir: string;
+  readonly deps: ShipQueueDeps;
+  readonly io: SubcommandIo & {
+    readonly stdoutText: () => string;
+    readonly stderrText: () => string;
+  };
+  commitFile: (relPath: string, content: string, message: string, executable?: boolean) => string;
+}
+
+function createFixture(confLines: ReadonlyArray<string>, scriptBody: string): TestRepoFixture {
+  const base = makeTempDir("sq-deploy-test-");
+  const root = NodePath.join(base, "queue");
+  const bare = NodePath.join(base, "origin.git");
+  const primary = NodePath.join(base, "repo");
+  const markerDir = NodePath.join(base, "markers");
+  NodeFS.mkdirSync(root, { recursive: true });
+  NodeFS.mkdirSync(markerDir, { recursive: true });
+
+  runGit(base, ["init", "--bare", "--initial-branch=main", bare]);
+  runGit(base, ["clone", bare, primary]);
+  runGit(primary, ["config", "user.email", "test@example.com"]);
+  runGit(primary, ["config", "user.name", "Test Runner"]);
+
+  const commitFile = (relPath: string, content: string, message: string, executable = false) => {
+    const abs = NodePath.join(primary, relPath);
+    NodeFS.mkdirSync(NodePath.dirname(abs), { recursive: true });
+    NodeFS.writeFileSync(abs, content, "utf8");
+    if (executable) NodeFS.chmodSync(abs, 0o755);
+    runGit(primary, ["add", relPath]);
+    runGit(primary, ["commit", "-m", message]);
+    runGit(primary, ["push", "-u", "origin", "main"]);
+    return runGit(primary, ["rev-parse", "HEAD"]);
+  };
+
+  commitFile(
+    ".tree-guard.conf",
+    ["base_ref=origin/main", "ship_repo=demo", "ship_gh_repo=acme/demo", ...confLines].join("\n") +
+      "\n",
+    "add ship declaration",
+  );
+  commitFile("scripts/ship/ship-steps.sh", scriptBody, "add ship steps", true);
+
+  let out = "";
+  let err = "";
+  const io: TestRepoFixture["io"] = {
+    stdout: (text) => {
+      out += text;
+    },
+    stderr: (text) => {
+      err += text;
+    },
+    env: { ...process.env, DEPLOY_MARKER_DIR: markerDir },
+    cwd: primary,
+    stdoutText: () => out,
+    stderrText: () => err,
+  };
+
+  let tick = 1_700_000_000_000;
+  const deps: ShipQueueDeps = {
+    ...defaultDeps(root),
+    root,
+    run: nodeProcessRunner,
+    clock: {
+      now: () => {
+        tick += 1_000;
+        return new Date(tick).toISOString();
+      },
+    },
+    isProcessAlive: (id) => id.pid === process.pid,
+    self: { pid: process.pid, startTicks: "1" },
+  };
+
+  return { root, bare, primary, markerDir, deps, io, commitFile };
+}
+
+function makeJob(
+  fixture: TestRepoFixture,
+  id: string,
+  threadId: string,
+  headSha: string,
+): JobRecord {
+  return createJob(
+    fixture.root,
+    {
+      repo: "acme/demo",
+      primary: fixture.primary,
+      worktree: fixture.primary,
+      branch: `feat/job-${id}`,
+      base_branch: "main",
+      remote: "origin",
+      title: `Feature ${id}`,
+      head_sha: headSha,
+      thread_id: threadId,
+    },
+    `Closes #${id}\n`,
+    fixture.deps.clock,
+  ).record;
+}
+
+describe("ship-queue generic deploy targets and prod-ahead-of-test guard", () => {
+  it("recognizes ship_deploy_test and ship_deploy_prod without declaration warnings", () => {
+    const conf = [
+      "ship_repo=demo",
+      "ship_deploy_test=scripts/ship/ship-steps.sh deploy-test",
+      "ship_deploy_prod=scripts/ship/ship-steps.sh deploy-prod",
+    ].join("\n");
+    expect(declarationKeyProblems(conf)).toEqual([]);
+    const decl = parseShipDeclaration(conf);
+    expect(decl.deployTest).toBe("scripts/ship/ship-steps.sh deploy-test");
+    expect(decl.deployProd).toBe("scripts/ship/ship-steps.sh deploy-prod");
+  });
+
+  it("creates no deploy prompt when a repo declares no ship_deploy* keys", async () => {
+    const fixture = createFixture([], "#!/usr/bin/env bash\nexit 0\n");
+    const sha = runGit(fixture.primary, ["rev-parse", "HEAD"]);
+    const job = makeJob(fixture, "101", "thread-no-deploy", sha);
+
+    await runPostMergeSync(fixture.deps, job, 10);
+    expect(listRepoDeployStates(fixture.root)).toEqual([]);
+
+    const exit = await runDeploySubcommand(
+      fixture.root,
+      [fixture.primary],
+      fixture.io,
+      fixture.deps,
+    );
+    expect(exit).toBe(1);
+    expect(fixture.io.stderrText()).toContain("declares no ship_deploy");
+  });
+
+  it("enforces prod-ahead-of-test for test+prod repos, unlocks solo prod after test, and stops both if test fails", async () => {
+    const fixture = createFixture(
+      [
+        "ship_deploy_test=scripts/ship/ship-steps.sh deploy-test",
+        "ship_deploy_prod=scripts/ship/ship-steps.sh deploy-prod",
+      ],
+      [
+        "#!/usr/bin/env bash",
+        "set -euo pipefail",
+        'case "${1:-}" in',
+        "  deploy-test)",
+        '    [ ! -f "${DEPLOY_MARKER_DIR}/fail-test" ] || exit 19',
+        '    printf "%s|%s|%s\\n" "$SHIP_QUEUE_DEPLOY_ENV" "$SHIP_QUEUE_DEPLOY_SHA" "$(pwd)" >> "${DEPLOY_MARKER_DIR}/runs.log"',
+        "    ;;",
+        "  deploy-prod)",
+        '    printf "%s|%s|%s\\n" "$SHIP_QUEUE_DEPLOY_ENV" "$SHIP_QUEUE_DEPLOY_SHA" "$(pwd)" >> "${DEPLOY_MARKER_DIR}/runs.log"',
+        "    ;;",
+        "  *) exit 2 ;;",
+        "esac",
+        "",
+      ].join("\n"),
+    );
+
+    // Dirty the primary checkout on a feature branch to verify deploys always use the clean detached worktree.
+    runGit(fixture.primary, ["checkout", "-b", "dirty-local"]);
+    NodeFS.writeFileSync(NodePath.join(fixture.primary, "UNTRACKED.txt"), "local wip", "utf8");
+
+    const sha1 = runGit(fixture.primary, ["rev-parse", "origin/main"]);
+    const job1 = makeJob(fixture, "201", "thread-a", sha1);
+    await runPostMergeSync(fixture.deps, job1, 41);
+
+    const afterMerge = readRepoDeployState(fixture.root, "acme/demo");
+    expect(afterMerge?.prompt?.sha).toBe(sha1);
+    expect(afterMerge?.prompt?.prs).toEqual([41]);
+    expect(afterMerge?.prompt?.targets).toEqual({
+      default: false,
+      test: true,
+      prod: true,
+      postMergeTest: false,
+    });
+
+    // Solo prod before test must fail closed.
+    const blockedProd = await runDeploySubcommand(
+      fixture.root,
+      [fixture.primary, "--env", "prod"],
+      fixture.io,
+      fixture.deps,
+    );
+    expect(blockedProd).toBe(1);
+    expect(fixture.io.stderrText()).toContain("Nothing has been deployed to Test yet");
+
+    // Deploy test succeeds from the clean detached worktree and keeps prompt active so solo prod unlocks.
+    const testExit = await runDeploySubcommand(
+      fixture.root,
+      [fixture.primary, "--env", "test"],
+      fixture.io,
+      fixture.deps,
+    );
+    expect(testExit).toBe(0);
+    const afterTest = readRepoDeployState(fixture.root, "acme/demo");
+    expect(afterTest?.testSha).toBe(sha1);
+    expect(afterTest?.prodSha).toBeUndefined();
+    expect(afterTest?.prompt?.sha).toBe(sha1);
+
+    // Solo prod is now allowed because testSha matches sha1.
+    const prodExit = await runDeploySubcommand(
+      fixture.root,
+      [fixture.primary, "--env", "prod"],
+      fixture.io,
+      fixture.deps,
+    );
+    expect(prodExit).toBe(0);
+    const afterProd = readRepoDeployState(fixture.root, "acme/demo");
+    expect(afterProd?.prodSha).toBe(sha1);
+    expect(afterProd?.prompt).toBeNull();
+
+    // Advance origin/main with a second commit.
+    runGit(fixture.primary, ["checkout", "-f", "main"]);
+    NodeFS.rmSync(NodePath.join(fixture.primary, "UNTRACKED.txt"), { force: true });
+    const sha2 = fixture.commitFile("app.txt", "v2\n", "release v2");
+
+    // Prod is now behind sha2 and test is still at sha1 -> solo prod must be refused.
+    const guardVerdict = await evaluateProdGuard({
+      primary: fixture.primary,
+      targetSha: sha2,
+      targets: { default: false, test: true, prod: true, postMergeTest: false },
+      testSha: sha1,
+      run: fixture.deps.run,
+    });
+    expect(guardVerdict.allowed).toBe(false);
+    expect(guardVerdict.reason).toContain("has not been deployed to Test yet");
+
+    // `--env both` stops if test fails and never runs prod.
+    NodeFS.writeFileSync(NodePath.join(fixture.markerDir, "fail-test"), "1", "utf8");
+    const bothFail = await runDeploySubcommand(
+      fixture.root,
+      [fixture.primary, "--env", "both"],
+      fixture.io,
+      fixture.deps,
+    );
+    expect(bothFail).toBe(19);
+    const afterBothFail = readRepoDeployState(fixture.root, "acme/demo");
+    expect(afterBothFail?.testSha).toBe(sha1);
+    expect(afterBothFail?.prodSha).toBe(sha1);
+    expect(afterBothFail?.lastRun?.error).toContain("prod skipped");
+
+    // Once test succeeds, `--env both` deploys test then prod sequentially.
+    NodeFS.rmSync(NodePath.join(fixture.markerDir, "fail-test"), { force: true });
+    const bothOk = await runDeploySubcommand(
+      fixture.root,
+      [fixture.primary, "--env", "both"],
+      fixture.io,
+      fixture.deps,
+    );
+    expect(bothOk).toBe(0);
+    const afterBothOk = readRepoDeployState(fixture.root, "acme/demo");
+    expect(afterBothOk?.testSha).toBe(sha2);
+    expect(afterBothOk?.prodSha).toBe(sha2);
+
+    const runLines = NodeFS.readFileSync(NodePath.join(fixture.markerDir, "runs.log"), "utf8")
+      .trim()
+      .split("\n");
+    const expectedTree = repoDeployWorktreePath(fixture.root, "acme/demo");
+    expect(runLines).toEqual([
+      `test|${sha1}|${expectedTree}`,
+      `prod|${sha1}|${expectedTree}`,
+      `test|${sha2}|${expectedTree}`,
+      `prod|${sha2}|${expectedTree}`,
+    ]);
+  });
+
+  it("tracks auto-test via ship_post_merge, coalesces merge bursts, refuses stale SHAs, and respects deploy.lock", async () => {
+    const fixture = createFixture(
+      [
+        "ship_post_merge=scripts/ship/ship-steps.sh sync",
+        "ship_deploy_prod=scripts/ship/ship-steps.sh deploy-prod",
+      ],
+      [
+        "#!/usr/bin/env bash",
+        "set -euo pipefail",
+        'case "${1:-}" in',
+        '  sync) [ ! -f "${SHIP_QUEUE_STATE}/fail-sync" ] || exit 1 ;;',
+        '  deploy-prod) printf "prod:%s\\n" "$SHIP_QUEUE_DEPLOY_SHA" >> "${SHIP_QUEUE_STATE}/prod.log" ;;',
+        "  *) exit 2 ;;",
+        "esac",
+        "",
+      ].join("\n"),
+    );
+
+    const sha1 = runGit(fixture.primary, ["rev-parse", "HEAD"]);
+    const job1 = makeJob(fixture, "301", "thread-1", sha1);
+    await runPostMergeSync(fixture.deps, job1, 51);
+
+    const state1 = readRepoDeployState(fixture.root, "acme/demo");
+    expect(state1?.testSha).toBe(sha1);
+    expect(state1?.prompt?.postMergeSync).toEqual({ ran: true, exitCode: 0, sha: sha1 });
+
+    // Second merge with failing sync coalesces into the same prompt and does NOT advance testSha.
+    NodeFS.writeFileSync(
+      NodePath.join(fixture.root, "repos", "acme", "demo", "fail-sync"),
+      "1",
+      "utf8",
+    );
+    const sha2 = fixture.commitFile("next.txt", "v2\n", "second merge");
+    const job2 = makeJob(fixture, "302", "thread-2", sha2);
+    await runPostMergeSync(fixture.deps, job2, 52);
+
+    const state2 = readRepoDeployState(fixture.root, "acme/demo");
+    expect(state2?.testSha).toBe(sha1);
+    expect(state2?.prompt?.sha).toBe(sha2);
+    expect(state2?.prompt?.prs).toEqual([51, 52]);
+    expect(state2?.prompt?.threadIds).toEqual(["thread-1", "thread-2"]);
+    expect(state2?.prompt?.postMergeSync?.exitCode).toBe(1);
+
+    // Stale SHA is rejected.
+    const staleExit = await runDeploySubcommand(
+      fixture.root,
+      [fixture.primary, "--env", "prod", "--sha", sha1],
+      fixture.io,
+      fixture.deps,
+    );
+    expect(staleExit).toBe(1);
+    expect(fixture.io.stderrText()).toContain("moved from");
+
+    // Solo prod on sha2 is rejected while testSha is still sha1.
+    const blockedExit = await runDeploySubcommand(
+      fixture.root,
+      [fixture.primary, "--env", "prod", "--sha", sha2],
+      fixture.io,
+      fixture.deps,
+    );
+    expect(blockedExit).toBe(1);
+    expect(fixture.io.stderrText()).toContain("has not been deployed to Test yet");
+
+    // H1 recovery: retrying --env test runs ship_post_merge to advance testSha and unblock solo prod.
+    NodeFS.rmSync(NodePath.join(fixture.root, "repos", "acme", "demo", "fail-sync"), {
+      force: true,
+    });
+    const retryTestExit = await runDeploySubcommand(
+      fixture.root,
+      [fixture.primary, "--env", "test", "--sha", sha2],
+      fixture.io,
+      fixture.deps,
+    );
+    expect(retryTestExit).toBe(0);
+    expect(readRepoDeployState(fixture.root, "acme/demo")?.testSha).toBe(sha2);
+
+    // M2 race guard: stale in-memory activeRun snapshot never overwrites already-finalized disk state.
+    const freshDisk = readRepoDeployState(fixture.root, "acme/demo")!;
+    const staleInMemory = {
+      ...freshDisk,
+      testSha: sha1,
+      activeRun: {
+        runId: "dep-finished-already",
+        env: "test" as const,
+        sha: sha2,
+        status: "running" as const,
+        startedAt: "2026-11-29T00:00:00.000Z",
+        logPath: "/tmp/x.log",
+        holder: { pid: 999_999, startTicks: "1" },
+      },
+    };
+    const reconciled = reconcileActiveDeployRun(
+      fixture.root,
+      staleInMemory,
+      () => false,
+      "2026-11-29T00:10:00.000Z",
+    );
+    expect(reconciled.testSha).toBe(sha2);
+    expect(reconciled.activeRun ?? null).toBeNull();
+    expect(readRepoDeployState(fixture.root, "acme/demo")?.testSha).toBe(sha2);
+
+    // Dedicated deploy.lock blocks concurrent deploys with exit 75.
+    const lockFile = repoDeployLockPath(fixture.root, "acme/demo");
+    expect(claimLock(lockFile, { pid: process.pid, startTicks: "999" }, () => true)).toBe(true);
+    try {
+      const busyExit = await runDeploySubcommand(
+        fixture.root,
+        [fixture.primary, "--env", "prod"],
+        fixture.io,
+        fixture.deps,
+      );
+      expect(busyExit).toBe(75);
+    } finally {
+      releaseLock(lockFile, { pid: process.pid, startTicks: "999" });
+    }
+
+    // Dismissing clears the prompt cleanly.
+    const dismissed = dismissRepoDeployPrompt({
+      root: fixture.root,
+      repo: "acme/demo",
+      promptId: state2?.prompt?.id,
+      now: "2026-11-29T01:00:00.000Z",
+    });
+    expect(dismissed.ok).toBe(true);
+    expect(readRepoDeployState(fixture.root, "acme/demo")?.prompt).toBeNull();
+
+    // Idempotent job recording does not resurrect the dismissed prompt for the same jobId.
+    const decl = parseShipDeclaration(
+      NodeFS.readFileSync(NodePath.join(fixture.primary, ".tree-guard.conf"), "utf8"),
+    );
+    recordPostMergeDeployState({
+      root: fixture.root,
+      repo: "acme/demo",
+      primary: fixture.primary,
+      baseRef: "origin/main",
+      baseSha: sha2,
+      decl,
+      jobId: job2.id,
+      pr: 52,
+      threadId: "thread-2",
+      postMergeRan: false,
+      now: "2026-11-29T01:01:00.000Z",
+    });
+    expect(readRepoDeployState(fixture.root, "acme/demo")?.prompt).toBeNull();
+  });
+
+  it("does not let ship_post_merge satisfy Test when ship_deploy_test is explicitly declared", async () => {
+    const fixture = createFixture(
+      [
+        "ship_post_merge=scripts/ship/ship-steps.sh sync",
+        "ship_deploy_test=scripts/ship/ship-steps.sh deploy-test",
+        "ship_deploy_prod=scripts/ship/ship-steps.sh deploy-prod",
+      ],
+      "#!/usr/bin/env bash\nexit 0\n",
+    );
+    const sha = runGit(fixture.primary, ["rev-parse", "HEAD"]);
+    const job = makeJob(fixture, "401", "thread-401", sha);
+    await runPostMergeSync(fixture.deps, job, 61);
+
+    const state = readRepoDeployState(fixture.root, "acme/demo");
+    expect(state?.prompt?.targets.postMergeTest).toBe(false);
+    expect(state?.testSha).toBeUndefined();
+
+    const blockedProd = await runDeploySubcommand(
+      fixture.root,
+      [fixture.primary, "--env", "prod"],
+      fixture.io,
+      fixture.deps,
+    );
+    expect(blockedProd).toBe(1);
+    expect(fixture.io.stderrText()).toContain("Nothing has been deployed to Test yet");
+  });
+});

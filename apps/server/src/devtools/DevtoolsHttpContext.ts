@@ -110,6 +110,8 @@ export function requiredScopesForJsonRoute(
   if (
     isGuardPrivilegedRoute(method, subPath) ||
     subPath === "/ship-queue/deps/decide" ||
+    subPath === "/ship-queue/deploys/trigger" ||
+    subPath === "/ship-queue/deploys/dismiss" ||
     (method === "POST" &&
       (subPath === "/config" ||
         subPath === "/reaper/policy" ||
@@ -146,7 +148,8 @@ export function requiredScopesForJsonRoute(
     subPath === "/fleet/self" ||
     subPath === "/jobs" ||
     subPath === "/ship-queue/status" ||
-    subPath === "/ship-queue/deps"
+    subPath === "/ship-queue/deps" ||
+    subPath === "/ship-queue/deploys"
   ) {
     return { scopes: [AuthOrchestrationReadScope] };
   }

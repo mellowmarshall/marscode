@@ -1,0 +1,489 @@
+// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Executes repo-declared deploy targets under a dedicated deploy lock from a clean detached origin/main worktree.
+import * as NodeChildProcess from "node:child_process";
+import * as NodeCrypto from "node:crypto";
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
+
+import type { SubcommandIo } from "./cliSubcommands.ts";
+import {
+  loadDeployRepo,
+  prepareCleanDeployWorktree,
+  resolveDeployTargetEnv,
+  type DeployRepo,
+} from "./deployCheckout.ts";
+import {
+  evaluateProdGuard,
+  readRepoDeployState,
+  repoDeployLockPath,
+  repoDeployLogsDir,
+  repoDeployStateDir,
+  repoDeployWorktreePath,
+  writeRepoDeployState,
+  type DeployEnvTarget,
+  type RepoDeployRun,
+  type RepoDeployState,
+} from "./deployState.ts";
+import { defaultPassDeps, runPass } from "./passCli.ts";
+import { runPassRun } from "./passRun.ts";
+import { PassRefusal } from "./passTypes.ts";
+import { claimLock, releaseLock } from "./processLocks.ts";
+import { resolveStepArgv } from "./stepRunner.ts";
+import { buildToolchainEnv } from "./toolchainEnv.ts";
+import type { ShipQueueDeps } from "./types.ts";
+
+export { loadDeployRepo, prepareCleanDeployWorktree, resolveDeployTargetEnv, type DeployRepo };
+
+export interface ExecuteDeployInput {
+  readonly root: string;
+  readonly where: string;
+  readonly env?: DeployEnvTarget | undefined;
+  readonly expectedSha?: string | undefined;
+  readonly runId?: string | undefined;
+  readonly logFile?: string | undefined;
+  readonly threadId?: string | undefined;
+  readonly actor?: string | undefined;
+  readonly io: SubcommandIo;
+  readonly deps: ShipQueueDeps;
+}
+
+export interface ExecuteDeployResult {
+  readonly ok: boolean;
+  readonly exitCode: number;
+  readonly runId?: string | undefined;
+  readonly repo?: string | undefined;
+  readonly env?: DeployEnvTarget | undefined;
+  readonly sha?: string | undefined;
+  readonly logPath?: string | undefined;
+  readonly error?: string | undefined;
+}
+
+function appendLogText(logPath: string | undefined, text: string): void {
+  if (!logPath || !text) return;
+  NodeFS.mkdirSync(NodePath.dirname(logPath), { recursive: true });
+  NodeFS.appendFileSync(logPath, text, "utf8");
+}
+
+function runDeployStepCommand(input: {
+  readonly repo: DeployRepo;
+  readonly root: string;
+  readonly deployTree: string;
+  readonly cmdline: string;
+  readonly targetEnv: "default" | "test" | "prod";
+  readonly logFile?: string | undefined;
+  readonly io: SubcommandIo;
+}): number {
+  const resolved = resolveStepArgv(input.deployTree, input.cmdline);
+  if (!resolved.ok) {
+    const msg = `ship-queue: ${resolved.error}\n`;
+    input.io.stderr(msg);
+    appendLogText(input.logFile, msg);
+    return 1;
+  }
+  const { decl, repoKey } = input.repo;
+  const state = repoDeployStateDir(input.root, repoKey);
+  NodeFS.mkdirSync(state, { recursive: true });
+  const dataRoot = input.io.env.SHIP_QUEUE_DATA_ROOT?.trim() ?? "";
+  const env = {
+    ...buildToolchainEnv({ ...process.env, ...input.io.env }, { dataRoot: dataRoot || undefined }),
+    SHIP_QUEUE_JOB: "deploy",
+    SHIP_QUEUE_REPO: decl.repo,
+    SHIP_QUEUE_PRIMARY: input.repo.primary,
+    SHIP_QUEUE_BASE_REF: decl.baseRef || input.repo.ref,
+    SHIP_QUEUE_GH_REPO: decl.ghRepo,
+    SHIP_QUEUE_BASE_TREE: input.deployTree,
+    SHIP_QUEUE_DEPLOY_TREE: input.deployTree,
+    SHIP_QUEUE_DEPLOY_ENV: input.targetEnv,
+    SHIP_QUEUE_DEPLOY_SHA: input.repo.sha,
+    SHIP_QUEUE_STATE: state,
+    SHIP_QUEUE_WORKTREE: "",
+    SHIP_QUEUE_BRANCH: "",
+  };
+  const [command, ...args] = resolved.argv;
+  let logFd: number | undefined;
+  try {
+    if (input.logFile) {
+      NodeFS.mkdirSync(NodePath.dirname(input.logFile), { recursive: true });
+      logFd = NodeFS.openSync(input.logFile, "a", 0o600);
+    }
+    const child = NodeChildProcess.spawnSync(command!, args, {
+      cwd: input.deployTree,
+      stdio: logFd !== undefined ? ["ignore", logFd, logFd] : "inherit",
+      env,
+    });
+    if (child.error) {
+      const msg = `ship-queue: cannot run ${input.cmdline}: ${child.error.message}\n`;
+      input.io.stderr(msg);
+      appendLogText(input.logFile, msg);
+      return 127;
+    }
+    return child.status ?? 1;
+  } finally {
+    if (logFd !== undefined) NodeFS.closeSync(logFd);
+  }
+}
+
+function updateStateAfterStep(input: {
+  readonly root: string;
+  readonly repo: DeployRepo;
+  readonly stepEnv: "default" | "test" | "prod";
+  readonly now: string;
+}): RepoDeployState {
+  const existing = readRepoDeployState(input.root, input.repo.repoKey);
+  const base: RepoDeployState = existing ?? {
+    version: 1,
+    repo: input.repo.repoKey,
+    primary: input.repo.primary,
+  };
+  const next: RepoDeployState = {
+    ...base,
+    primary: input.repo.primary,
+    ...(input.stepEnv === "test"
+      ? { testSha: input.repo.sha, testDeployedAt: input.now }
+      : input.stepEnv === "prod"
+        ? { prodSha: input.repo.sha, prodDeployedAt: input.now }
+        : { defaultSha: input.repo.sha, defaultDeployedAt: input.now }),
+  };
+  writeRepoDeployState(input.root, input.repo.repoKey, next);
+  return next;
+}
+
+function finalizeDeployState(input: {
+  readonly root: string;
+  readonly repo: DeployRepo;
+  readonly runRecord: RepoDeployRun;
+  readonly ok: boolean;
+  readonly exitCode: number;
+  readonly error?: string | undefined;
+  readonly now: string;
+}): void {
+  const existing = readRepoDeployState(input.root, input.repo.repoKey);
+  const base: RepoDeployState = existing ?? {
+    version: 1,
+    repo: input.repo.repoKey,
+    primary: input.repo.primary,
+  };
+  const finished: RepoDeployRun = {
+    ...input.runRecord,
+    status: input.ok ? "done" : "failed",
+    endedAt: input.now,
+    exitCode: input.exitCode,
+    ...(input.error ? { error: input.error } : {}),
+  };
+  let nextPrompt = base.prompt ?? null;
+  if (input.ok && nextPrompt && nextPrompt.sha === input.repo.sha) {
+    const clearPrompt =
+      input.runRecord.env === "default" ||
+      input.runRecord.env === "prod" ||
+      input.runRecord.env === "both" ||
+      (input.runRecord.env === "test" &&
+        (!input.repo.targets.prod || base.prodSha === input.repo.sha));
+    if (clearPrompt) nextPrompt = null;
+  }
+  writeRepoDeployState(input.root, input.repo.repoKey, {
+    ...base,
+    primary: input.repo.primary,
+    prompt: nextPrompt,
+    activeRun: null,
+    lastRun: finished,
+  });
+}
+
+function failPrestartedRun(input: {
+  readonly root: string;
+  readonly repoKey?: string | undefined;
+  readonly runId?: string | undefined;
+  readonly logFile?: string | undefined;
+  readonly exitCode: number;
+  readonly error: string;
+  readonly now: string;
+}): void {
+  appendLogText(input.logFile, `ship-queue: ${input.error}\n`);
+  const runId = input.runId?.trim();
+  const repoKey = input.repoKey?.trim();
+  if (!runId || !repoKey) return;
+  const existing = readRepoDeployState(input.root, repoKey);
+  if (!existing?.activeRun || existing.activeRun.runId !== runId) return;
+  writeRepoDeployState(input.root, repoKey, {
+    ...existing,
+    activeRun: null,
+    lastRun: {
+      ...existing.activeRun,
+      status: "failed",
+      endedAt: input.now,
+      exitCode: input.exitCode,
+      error: input.error,
+    },
+  });
+}
+
+async function runDeployGateIfDeclared(input: {
+  readonly root: string;
+  readonly repo: DeployRepo;
+  readonly deployTree: string;
+  readonly io: SubcommandIo;
+  readonly deps: ShipQueueDeps;
+}): Promise<number> {
+  const { decl } = input.repo;
+  if (!decl.deployGate.trim()) return 0;
+  const ctx = {
+    root: input.root,
+    io: input.io,
+    deps: input.deps,
+    pass: defaultPassDeps(input.io, input.deps),
+  };
+  try {
+    if (
+      decl.passStages.includes("deploy") &&
+      (await runPass(ctx, ["query", "deploy", input.deployTree])) === 0
+    ) {
+      return 0;
+    }
+    return await runPassRun(ctx, false, "deploy", input.deployTree, "", { gateOnly: true });
+  } catch (err) {
+    if (!(err instanceof PassRefusal)) throw err;
+    input.io.stderr(`ship-queue: ${err.message}\n`);
+    return 1;
+  }
+}
+
+export async function executeRepoDeploy(input: ExecuteDeployInput): Promise<ExecuteDeployResult> {
+  const earlyFail = (
+    error: string,
+    exitCode: number,
+    meta?: {
+      readonly repo?: string | undefined;
+      readonly env?: DeployEnvTarget | undefined;
+      readonly sha?: string | undefined;
+    },
+  ): ExecuteDeployResult => {
+    input.io.stderr(`ship-queue: ${error}\n`);
+    failPrestartedRun({
+      root: input.root,
+      repoKey: meta?.repo,
+      runId: input.runId,
+      logFile: input.logFile,
+      exitCode,
+      error,
+      now: input.deps.clock.now(),
+    });
+    return {
+      ok: false,
+      exitCode,
+      ...(meta?.repo ? { repo: meta.repo } : {}),
+      ...(meta?.env ? { env: meta.env } : {}),
+      ...(meta?.sha ? { sha: meta.sha } : {}),
+      error,
+    };
+  };
+
+  const loaded = await loadDeployRepo(input.root, input.where, input.deps);
+  if (typeof loaded === "string") return earlyFail(loaded, 1);
+
+  const resolved = resolveDeployTargetEnv(
+    loaded.targets,
+    input.env,
+    loaded.decl.repo || loaded.primary,
+  );
+  if (!resolved.ok) return earlyFail(resolved.error, 1, { repo: loaded.repoKey, sha: loaded.sha });
+
+  if (input.expectedSha && loaded.sha !== input.expectedSha) {
+    const error = `${loaded.ref} moved from ${input.expectedSha.slice(0, 7)} to ${loaded.sha.slice(0, 7)}; refresh before deploying`;
+    return earlyFail(error, 1, { repo: loaded.repoKey, env: resolved.env, sha: loaded.sha });
+  }
+
+  const lockPath = repoDeployLockPath(input.root, loaded.repoKey);
+  if (!claimLock(lockPath, input.deps.self, input.deps.isProcessAlive)) {
+    return earlyFail(`a deploy for ${loaded.repoKey} is already running`, 75, {
+      repo: loaded.repoKey,
+      env: resolved.env,
+      sha: loaded.sha,
+    });
+  }
+
+  const runId =
+    input.runId?.trim() || `dep-${Date.now()}-${NodeCrypto.randomBytes(3).toString("hex")}`;
+  const logPath =
+    input.logFile?.trim() ||
+    NodePath.join(repoDeployLogsDir(input.root, loaded.repoKey), `${runId}.log`);
+  const startedAt = input.deps.clock.now();
+  const runRecord: RepoDeployRun = {
+    runId,
+    env: resolved.env,
+    sha: loaded.sha,
+    status: "running",
+    startedAt,
+    logPath,
+    holder: input.deps.self,
+    ...(input.threadId ? { threadId: input.threadId } : {}),
+    ...(input.actor ? { actor: input.actor } : {}),
+  };
+
+  try {
+    const existing = readRepoDeployState(input.root, loaded.repoKey);
+    if (resolved.env === "prod") {
+      const verdict = await evaluateProdGuard({
+        primary: loaded.primary,
+        targetSha: loaded.sha,
+        targets: loaded.targets,
+        testSha: existing?.testSha,
+        run: input.deps.run,
+      });
+      if (!verdict.allowed) {
+        return earlyFail(verdict.reason ?? "prod deploy is ahead of test", 1, {
+          repo: loaded.repoKey,
+          env: resolved.env,
+          sha: loaded.sha,
+        });
+      }
+    }
+
+    writeRepoDeployState(input.root, loaded.repoKey, {
+      ...(existing ?? { version: 1 as const, repo: loaded.repoKey, primary: loaded.primary }),
+      primary: loaded.primary,
+      activeRun: runRecord,
+    });
+
+    const deployTree = repoDeployWorktreePath(input.root, loaded.repoKey);
+    const prepared = await prepareCleanDeployWorktree({
+      run: input.deps.run,
+      primary: loaded.primary,
+      sha: loaded.sha,
+      deployTree,
+    });
+    if (!prepared.ok) {
+      input.io.stderr(`ship-queue: ${prepared.error}\n`);
+      appendLogText(input.logFile, `ship-queue: ${prepared.error}\n`);
+      finalizeDeployState({
+        root: input.root,
+        repo: loaded,
+        runRecord,
+        ok: false,
+        exitCode: 1,
+        error: prepared.error,
+        now: input.deps.clock.now(),
+      });
+      return {
+        ok: false,
+        exitCode: 1,
+        runId,
+        repo: loaded.repoKey,
+        env: resolved.env,
+        sha: loaded.sha,
+        logPath,
+        error: prepared.error,
+      };
+    }
+
+    const gate = await runDeployGateIfDeclared({
+      root: input.root,
+      repo: loaded,
+      deployTree,
+      io: input.io,
+      deps: input.deps,
+    });
+    if (gate !== 0) {
+      const error = `the deploy gate of ${loaded.repoKey} failed; nothing was deployed`;
+      input.io.stderr(`ship-queue: ${error}\n`);
+      appendLogText(input.logFile, `ship-queue: ${error}\n`);
+      finalizeDeployState({
+        root: input.root,
+        repo: loaded,
+        runRecord,
+        ok: false,
+        exitCode: gate,
+        error,
+        now: input.deps.clock.now(),
+      });
+      return {
+        ok: false,
+        exitCode: gate,
+        runId,
+        repo: loaded.repoKey,
+        env: resolved.env,
+        sha: loaded.sha,
+        logPath,
+        error,
+      };
+    }
+
+    const testCmd = loaded.decl.deployTest.trim() || loaded.decl.postMerge.trim();
+    const phases: ReadonlyArray<{
+      readonly env: "default" | "test" | "prod";
+      readonly cmdline: string;
+    }> =
+      resolved.env === "both"
+        ? [
+            { env: "test", cmdline: testCmd },
+            { env: "prod", cmdline: loaded.decl.deployProd.trim() },
+          ]
+        : resolved.env === "test"
+          ? [{ env: "test", cmdline: testCmd }]
+          : resolved.env === "prod"
+            ? [{ env: "prod", cmdline: loaded.decl.deployProd.trim() }]
+            : [{ env: "default", cmdline: loaded.decl.deploy.trim() }];
+
+    for (const phase of phases) {
+      appendLogText(
+        input.logFile,
+        `=== ship-queue deploy ${loaded.repoKey} env=${phase.env} sha=${loaded.sha.slice(0, 12)} ===\n`,
+      );
+      const exitCode = runDeployStepCommand({
+        repo: loaded,
+        root: input.root,
+        deployTree,
+        cmdline: phase.cmdline,
+        targetEnv: phase.env,
+        logFile: input.logFile,
+        io: input.io,
+      });
+      if (exitCode !== 0) {
+        const error = `${phase.env} deploy exited ${exitCode}${resolved.env === "both" && phase.env === "test" ? " (prod skipped)" : ""}`;
+        finalizeDeployState({
+          root: input.root,
+          repo: loaded,
+          runRecord,
+          ok: false,
+          exitCode,
+          error,
+          now: input.deps.clock.now(),
+        });
+        return {
+          ok: false,
+          exitCode,
+          runId,
+          repo: loaded.repoKey,
+          env: resolved.env,
+          sha: loaded.sha,
+          logPath,
+          error,
+        };
+      }
+      updateStateAfterStep({
+        root: input.root,
+        repo: loaded,
+        stepEnv: phase.env,
+        now: input.deps.clock.now(),
+      });
+    }
+
+    finalizeDeployState({
+      root: input.root,
+      repo: loaded,
+      runRecord,
+      ok: true,
+      exitCode: 0,
+      now: input.deps.clock.now(),
+    });
+    return {
+      ok: true,
+      exitCode: 0,
+      runId,
+      repo: loaded.repoKey,
+      env: resolved.env,
+      sha: loaded.sha,
+      logPath,
+    };
+  } finally {
+    releaseLock(lockPath, input.deps.self);
+  }
+}
