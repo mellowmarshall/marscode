@@ -37,6 +37,7 @@ import {
 } from "./devtoolsStore";
 import type { GuardExceptionsPayload } from "./guardAuditTypes";
 import { PolicyExceptionsSection } from "./PolicyExceptionsSection";
+import { SecurityModalStatsSection } from "./SecurityModalStatsSection";
 import { formatGrantBriefSummary, formatGrantRemaining } from "./ThreadGrantKeyBadge";
 
 const EMPTY_GRANTS: ReadonlyArray<UnifiedActiveGrant> = [];
@@ -278,6 +279,10 @@ function SecuritySettingsPanelInner() {
           exceptions={exceptions}
           onExceptionsChange={handleExceptionsChange}
         />
+      </SettingsSection>
+
+      <SettingsSection id="security-modal-stats" title={gt("Approval & secret prompt frequency")}>
+        <SecurityModalStatsSection environmentId={environmentId} />
       </SettingsSection>
     </SettingsPageContainer>
   );

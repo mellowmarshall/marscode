@@ -2,11 +2,15 @@
 import * as NodePath from "node:path";
 
 import { normalizeExceptions, PLAYBOOK_EXCEPTION_SECTIONS } from "@t3tools/playbook/bypass";
+import * as Clock from "effect/Clock";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import type { HttpServerRequest, HttpServerResponse } from "effect/http";
 
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
+import * as SecurityModalEvents from "../persistence/SecurityModalEvents.ts";
+import { buildSecurityModalRollup } from "../persistence/SecurityModalRollup.ts";
 import { validateExceptionToggleInput } from "./GuardExceptionsFile.ts";
 import type { GuardGrantBroker } from "./GuardGrantBroker.ts";
 
@@ -25,6 +29,7 @@ export function isGuardPrivilegedRoute(method: "GET" | "POST", subPath: string):
   return (
     subPath === "/guards/pending" ||
     subPath === "/guards/grants" ||
+    subPath === "/guards/modal-stats" ||
     subPath === "/guards/preapprove" ||
     (method === "POST" && subPath === "/guards/exceptions") ||
     /^\/guards\/requests\/[A-Za-z0-9_-]+\/resolve$/.test(subPath) ||
@@ -88,6 +93,30 @@ export const handleGuardRoute = Effect.fn("DevtoolsGuardRoutes.handle")(function
       listening: broker.listening,
       grants,
     });
+  }
+
+  if (method === "GET" && subPath === "/guards/modal-stats") {
+    const rawHours = url.searchParams.get("windowHours");
+    const parsedHours = rawHours !== null && rawHours.trim() !== "" ? Number(rawHours) : 168;
+    const windowHours =
+      Number.isFinite(parsedHours) && parsedHours >= 0 ? Math.floor(parsedHours) : 168;
+    const repoOpt = yield* Effect.serviceOption(SecurityModalEvents.SecurityModalEventsRepository);
+    if (Option.isNone(repoOpt)) {
+      const nowMs = yield* Clock.currentTimeMillis;
+      return helpers.jsonResponse(
+        buildSecurityModalRollup({
+          events: [],
+          windowHours,
+          generatedAt: DateTime.formatIso(DateTime.makeUnsafe(nowMs)),
+        }),
+      );
+    }
+    return yield* repoOpt.value.getRollup({ windowHours }).pipe(
+      Effect.match({
+        onFailure: () => helpers.jsonResponse({ error: "Failed to load modal statistics" }, 500),
+        onSuccess: (rollup) => helpers.jsonResponse(rollup),
+      }),
+    );
   }
 
   const revokeMatch = /^\/guards\/grants\/([^/?#]+)\/revoke$/.exec(subPath);

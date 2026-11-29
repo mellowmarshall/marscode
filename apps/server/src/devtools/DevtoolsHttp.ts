@@ -63,6 +63,7 @@ import { GuardGrantBroker } from "./GuardGrantBroker.ts";
 import { makeGuardThreadNotifier } from "./GuardThreadNotifier.ts";
 import * as JobRegistry from "./jobs/JobRegistry.ts";
 import * as Reaper from "./reaper/ReaperService.ts";
+import { startSecurityModalTracking } from "./SecurityModalTracker.ts";
 import { createShipQueueEventStream } from "./ShipQueueEventStream.ts";
 import * as TrustedProviderRegistry from "./TrustedProviderRegistry.ts";
 
@@ -427,6 +428,7 @@ export function makeLayer(deps: DevtoolsDeps = {}) {
         pullRequestSvc,
         reconcileShipQueue: shouldStart,
       });
+      yield* startSecurityModalTracking(broker);
       const nativeFleet = yield* makeNativeFleetFromContext({
         override: deps.nativeFleet,
         enableBackground: shouldStart,
