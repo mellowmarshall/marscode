@@ -656,6 +656,70 @@ describe("unanswered challenge", () => {
     ).toBe(1);
     expect(NodeFS.existsSync(overrideRequestPath(fx.root, id))).toBe(false);
   });
+
+  it("finalizes a cancelled or expired challenge hold on the next drainRepo turn while later jobs remain queued", async () => {
+    const fx = makeFixture();
+    let nowMs = Date.UTC(2026, 0, 1);
+    const seenOrder: string[] = [];
+    const wt1 = fx.worktree("feat/217-challenged-cancel", { "c1.txt": "1\n" });
+    const wt2 = fx.worktree("feat/217-challenged-expire", { "c2.txt": "2\n" });
+    const wt3 = fx.worktree("feat/217-runner", { "c3.txt": "3\n" });
+    const wt4 = fx.worktree("feat/217-tail", { "c4.txt": "4\n" });
+
+    let id1 = "";
+    let id2 = "";
+    let id3 = "";
+    let id4 = "";
+    let statesWhenTailStarted: readonly [string | undefined, string | undefined] | null = null;
+    const deps: ShipQueueDeps = {
+      ...fx.deps,
+      clock: { now: () => new Date(nowMs).toISOString() },
+      declarationChallenge: async ({ bodyFile, outFile }) => {
+        const jobId = NodePath.basename(NodePath.dirname(bodyFile));
+        const job = readJob(fx.root, jobId)!;
+        seenOrder.push(job.branch);
+        if (jobId === id3) {
+          // While job 3 runs, cancel job 1 and advance past job 2's 60s challenge TTL.
+          const out: string[] = [];
+          await runShipQueueCli(["cancel", id1], {
+            deps,
+            io: { stdout: (t) => out.push(t), stderr: (t) => out.push(t), env: {}, cwd: fx.tmp },
+          });
+          nowMs += CHALLENGE_WAIT_MS + 1_000;
+        }
+        if (jobId === id4) {
+          statesWhenTailStarted = [readJob(fx.root, id1)?.state, readJob(fx.root, id2)?.state];
+        }
+        const verdict = jobId === id1 || jobId === id2 ? "CHALLENGED" : "PASS";
+        const report = `PLAYBOOK REVIEW: ${verdict}\nSummary:\n  fixture review\n`;
+        NodeFS.writeFileSync(outFile, report, "utf8");
+        return { output: `house declaration-challenge: ${verdict}`, report };
+      },
+    };
+
+    id1 = await fx.submit(wt1, "feat/217-challenged-cancel", deps);
+    id2 = await fx.submit(wt2, "feat/217-challenged-expire", deps);
+    id3 = await fx.submit(wt3, "feat/217-runner", deps);
+    id4 = await fx.submit(wt4, "feat/217-tail", deps);
+
+    // One single runDueWork pass must finalize id1 (cancelled) and id2 (expired) right after id3
+    // rather than skipping them until id4 finishes.
+    await runDueWork(deps);
+
+    expect(statesWhenTailStarted).toEqual(["failed", "failed"]);
+    expect(readJob(fx.root, id1)).toMatchObject({ state: "failed", reason: "cancelled" });
+    expect(readJob(fx.root, id2)).toMatchObject({ state: "failed", reason: "challenged" });
+    expect(readJob(fx.root, id3)).toMatchObject({ state: "done" });
+    expect(readJob(fx.root, id4)).toMatchObject({ state: "done" });
+    expect(fx.markers(id1).at(-1)).toBe("FAILED reason=cancelled");
+    expect(fx.markers(id2).at(-1)).toBe("FAILED reason=challenged");
+    expect(seenOrder).toEqual([
+      "feat/217-challenged-cancel",
+      "feat/217-challenged-expire",
+      "feat/217-runner",
+      "feat/217-tail",
+    ]);
+  });
 });
 
 describe("owner approval of a protected diff", () => {
