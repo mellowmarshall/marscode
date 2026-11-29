@@ -13,6 +13,11 @@ export interface ProcessTableRow {
   readonly ppid: number;
   readonly cpuPct: number;
   readonly memBytes: number;
+  readonly ageSeconds?: number | undefined;
+  readonly state?: string | undefined;
+  readonly comm?: string | undefined;
+  readonly args?: string | undefined;
+  readonly fullArgs?: string | undefined;
 }
 
 export interface ProcessTreeIndex {

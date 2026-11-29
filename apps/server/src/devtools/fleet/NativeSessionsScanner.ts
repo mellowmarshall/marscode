@@ -33,6 +33,8 @@ export interface ParsedPsProcess {
   readonly state: string;
   readonly comm: string;
   readonly args: string;
+  /** Unclipped command line (up to 4 KiB) for matching wrapped agent shells such as Claude snapshots. */
+  readonly fullArgs?: string | undefined;
 }
 
 export function parseEtimeSeconds(etime: string): number {
@@ -77,7 +79,8 @@ export function parsePsOutput(output: string): ReadonlyArray<ParsedPsProcess> {
     const ppid = Number(m[2]);
     const cpuPct = Number(m[3]);
     const rssKb = Number(m[4]);
-    const args = (m[7] ?? "").slice(0, 300);
+    const fullArgs = (m[7] ?? "").slice(0, 4096);
+    const args = fullArgs.slice(0, 300);
     if (!Number.isInteger(pid) || pid <= 1) continue;
     out.push({
       pid,
@@ -88,6 +91,7 @@ export function parsePsOutput(output: string): ReadonlyArray<ParsedPsProcess> {
       state: m[6] ?? "",
       comm: extractBasenameFromArgs(args),
       args,
+      ...(fullArgs.length > args.length ? { fullArgs } : {}),
     });
   }
   return out;

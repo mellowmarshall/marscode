@@ -1,0 +1,128 @@
+// @effect-diagnostics nodeBuiltinImport:off - Effect runtime service adapters supplying JobRegistry.layer.
+import * as NodeCrypto from "node:crypto";
+
+import { CommandId, ProjectId, ThreadId } from "@t3tools/contracts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as Stream from "effect/Stream";
+
+import * as GitWorkflowService from "../../git/GitWorkflowService.ts";
+import * as CommandOutputHub from "../../orchestration-v2/CommandOutputHub.ts";
+import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
+import * as ProjectService from "../../project/ProjectService.ts";
+import * as KnownWorkspaces from "../../workspace/KnownWorkspaces.ts";
+import { findBranchRestoreSource } from "../../workspace/restoreMissingWorktree.ts";
+import type { CommandExecutionTurnItem } from "./BackgroundTaskLifecycle.ts";
+import type { BackgroundBridgeConfig, JobRegistryOptions } from "./JobRegistry.ts";
+import type { ShipQueueWorktreeDetacherOptions } from "./ShipQueueWorktreeDetach.ts";
+
+export const buildJobRegistryLayerOptions = Effect.gen(function* () {
+  const context = yield* Effect.context<never>();
+  const runPromise = Effect.runPromiseWith(context);
+  const knownWorkspaces = yield* KnownWorkspaces.KnownWorkspaces;
+  const threadMgmt = yield* ThreadManagementService.ThreadManagementService;
+  const commandOutputHub = yield* CommandOutputHub.CommandOutputHub;
+  const projects = yield* ProjectService.ProjectService;
+  const gitWorkflow = yield* GitWorkflowService.GitWorkflowService;
+  const platform = yield* HostProcess.Platform;
+
+  const isWorkspaceAllowed = (realPath: string) =>
+    runPromise(knownWorkspaces.contains(realPath).pipe(Effect.orElseSucceed(() => false)));
+
+  const shipWorktreeDetacher: ShipQueueWorktreeDetacherOptions = {
+    findThreadsByWorktreePath: (worktreePath) =>
+      runPromise(
+        threadMgmt.getShellSnapshot({ worktreePath }).pipe(
+          Effect.map((snapshot) => snapshot.threads),
+          Effect.orElseSucceed(() => []),
+        ),
+      ),
+    getThreadById: (threadId) =>
+      runPromise(
+        threadMgmt.getThreadShell(ThreadId.make(threadId)).pipe(Effect.orElseSucceed(() => null)),
+      ),
+    isBranchRemoved: ({ projectId, branch }) =>
+      projectId
+        ? runPromise(
+            Effect.gen(function* () {
+              const project = Option.getOrUndefined(
+                yield* projects.getById(ProjectId.make(projectId)),
+              );
+              if (project === undefined) return false;
+              const source = yield* findBranchRestoreSource(
+                gitWorkflow,
+                project.workspaceRoot,
+                branch,
+              );
+              return source.kind === "missing";
+            }).pipe(Effect.orElseSucceed(() => false)),
+          )
+        : Promise.resolve(false),
+    detachThread: async ({ threadId, expectedWorktreePath, expectedBranch }) => {
+      await runPromise(
+        threadMgmt
+          .dispatch({
+            type: "thread.metadata.update",
+            commandId: CommandId.make(`ship-queue-worktree-detach:${NodeCrypto.randomUUID()}`),
+            threadId: ThreadId.make(threadId),
+            worktreePath: null,
+            branch: null,
+            expectedWorktreePath,
+            expectedBranch,
+          })
+          .pipe(Effect.ignore),
+      );
+    },
+  };
+
+  const backgroundBridge: BackgroundBridgeConfig = {
+    isWorkspaceAllowed,
+    getShellSnapshot: () => runPromise(threadMgmt.getShellSnapshot({ location: "active" })),
+    getRunningCommandsForThread: (threadId) =>
+      runPromise(
+        threadMgmt
+          .getThreadRecords(threadId, ["turnItems"], {
+            turnItemTypes: ["command_execution"],
+            turnItemStatuses: ["running", "waiting"],
+          })
+          .pipe(
+            Effect.map((records) =>
+              records.turnItems.filter(
+                (item): item is CommandExecutionTurnItem => item.type === "command_execution",
+              ),
+            ),
+          ),
+      ),
+    streamDomainEvents: threadMgmt.streamDomainEvents,
+    subscribeCommandOutput: (target) =>
+      commandOutputHub.subscribe(target).pipe(Stream.catch(() => Stream.empty)),
+    stopThread: async (threadId, reason) => {
+      try {
+        await runPromise(
+          threadMgmt.dispatch({
+            type: "thread.stop",
+            commandId: CommandId.make(`devtools-job-stop:${NodeCrypto.randomUUID()}`),
+            threadId: ThreadId.make(threadId),
+            stopDelegatedTasks: false,
+            reason,
+          }),
+        );
+        return { ok: true };
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
+    },
+  };
+
+  const options: JobRegistryOptions = {
+    enableShipBridge: true,
+    cernoBridge: { platform, isWorkspaceAllowed },
+    shipWorktreeDetacher,
+    backgroundBridge,
+  };
+  return options;
+});
