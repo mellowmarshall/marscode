@@ -32,6 +32,34 @@ function closeIndex(line: string, quote: string, from: number, escapes: boolean)
   return -1;
 }
 
+const ANSI_C_SIMPLE: Readonly<Record<string, string>> = {
+  a: "\x07",
+  b: "\b",
+  e: "\x1b",
+  E: "\x1b",
+  f: "\f",
+  n: "\n",
+  r: "\r",
+  t: "\t",
+  v: "\v",
+};
+
+/** Decodes the escapes of a `$'…'` word the way bash does (`\x43`, `\u0043`, `\103`, `\n`). */
+function decodeAnsiC(inner: string): string {
+  return inner.replace(
+    /\\(x[0-9A-Fa-f]{1,2}|u[0-9A-Fa-f]{1,4}|U[0-9A-Fa-f]{1,8}|[0-7]{1,3}|c.|.)/g,
+    (_match, esc: string) => {
+      const kind = esc[0]!;
+      if (kind === "x" || kind === "u" || kind === "U") {
+        return String.fromCodePoint(Math.min(Number.parseInt(esc.slice(1), 16), 0x10ffff));
+      }
+      if (/[0-7]/.test(kind)) return String.fromCharCode(Number.parseInt(esc, 8) & 0xff);
+      if (kind === "c" && esc.length > 1) return String.fromCharCode(esc.charCodeAt(1) & 0x1f);
+      return ANSI_C_SIMPLE[kind] ?? kind;
+    },
+  );
+}
+
 /** Splits a line into shell words and operators. An unclosed quote is read as a plain char. */
 function shellTokens(line: string): ShellToken[] {
   const tokens: ShellToken[] = [];
@@ -61,7 +89,7 @@ function shellTokens(line: string): ShellToken[] {
       const close = closeIndex(line, quote, open + 1, ansi || quote === '"');
       if (close !== -1) {
         const inner = line.slice(open + 1, close);
-        text += quote === "'" && !ansi ? inner : inner.replace(/\\(.)/g, "$1");
+        text += ansi ? decodeAnsiC(inner) : quote === "'" ? inner : inner.replace(/\\(.)/g, "$1");
         i = close;
         continue;
       }

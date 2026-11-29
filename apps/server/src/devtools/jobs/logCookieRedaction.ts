@@ -1,3 +1,4 @@
+import { redactCookieRecords } from "./logCookieRecords.ts";
 import { redactCurlCookieArgs } from "./logCurlCookieArgs.ts";
 import { REDACTED, redactCookieString } from "./logCookieValue.ts";
 import { closingQuoteIndex } from "./logQuoteScan.ts";
@@ -6,7 +7,7 @@ import { closingQuoteIndex } from "./logQuoteScan.ts";
 // (`-H 'Cookie: …'`) or closes a key (`"cookie": …`, `\"cookie\": …`). The name starts at a word
 // boundary or right after curl's `-H`, so `--cookie` (see redactCurlCookieFlags) and `mycookie` stay.
 const COOKIE_HEADER_NAME_RE =
-  /((?<!\\)\\*["']|)(?<=^|[^\w-]|(?:^|[\s"'])-[A-Za-z0-9]*H)((?:[A-Za-z][A-Za-z0-9]*[-_])*(?:set)?cookie(?:2|s)?)(\\*["']|)\s*(?:[:=]|(?<=["']\s*),(?=\s*\\*["']))\s*/gi;
+  /((?<!\\)\\*["']|)(?<=^|[^\w-]|(?:^|[\s"'])-[A-Za-z0-9]*H)((?:[A-Za-z][A-Za-z0-9]*[-_])*(?:set)?cookie(?:2|s)?)(\\*["']|)\s*(?:=>|[:=]|(?<=["']\s*),(?=\s*\\*["'])(?!\s*\\*["'][\w-]*\\*["']\s*:))\s*/gi;
 const SET_COOKIE_NAME_RE = /set[-_]?cookie2?$/i;
 const JSON_SCALAR_END_RE = /[,}\]]/;
 // An unquoted header that is one shell word: `-H Cookie:a=1`, `--header=Cookie:a=1`.
@@ -268,7 +269,7 @@ function redactEscapedJsonStrings(line: string, depth: number): string {
 
 function redactAtDepth(line: string, depth: number): string {
   const passes = redactCurlArgvCookies(
-    redactCurlCookieFlags(redactCurlCookieArgs(redactCookieHeaders(line))),
+    redactCurlCookieFlags(redactCurlCookieArgs(redactCookieRecords(redactCookieHeaders(line)))),
   );
   return redactEscapedJsonStrings(passes, depth);
 }

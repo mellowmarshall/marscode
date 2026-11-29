@@ -479,3 +479,98 @@ describe("redactLogLine shell-word reading of cookie arguments", () => {
     }
   });
 });
+
+describe("redactLogLine cookie eighth playbook review regressions", () => {
+  it("redacts the value of a HAR-style Cookie header record", () => {
+    const har = JSON.stringify({
+      headers: [
+        { name: "Accept", value: "*/*" },
+        { name: "Cookie", value: `sid=${SID}; pref=${PREF}` },
+        { value: `sid=${SID}; Path=/`, name: "set-cookie" },
+      ],
+    });
+    const redacted = redactLogLine(har);
+    expectNoSecrets(redacted, [SID, PREF]);
+    expect(redacted).toContain('{"name":"Accept","value":"*/*"}');
+    expect(redacted).toContain('{"name":"Cookie","value":"sid=[REDACTED]; pref=[REDACTED]"}');
+    expect(redacted).toContain('{"value":"sid=[REDACTED]; Path=/","name":"set-cookie"}');
+  });
+
+  it("reads a quoted Cookie name before a key as a record, not a pair", () => {
+    expect(redactLogLine(`{"name":"Cookie","value":"sid=${SID}"}`)).toBe(
+      '{"name":"Cookie","value":"sid=[REDACTED]"}',
+    );
+  });
+
+  it("decodes ANSI-C escapes in a shell word", () => {
+    for (const line of [
+      `curl -H $'\\x43ookie: sid=${SID}' https://example.test`,
+      `curl -H $'\\u0043ookie: sid=${SID}' https://example.test`,
+      `curl -H $'\\103ookie: sid=${SID}' https://example.test`,
+      `curl $'-\\x62' $'sid=${SID}' https://example.test`,
+    ]) {
+      expectNoSecrets(redactLogLine(line), [SID]);
+    }
+  });
+});
+
+describe("redactLogLine named cookie formats", () => {
+  it("redacts Postman and .NET style header records", () => {
+    for (const line of [
+      JSON.stringify({ key: "Cookie", value: `sid=${SID}` }),
+      JSON.stringify({ Name: "Cookie", Value: `sid=${SID}` }),
+      JSON.stringify({ header: "set-cookie", val: `sid=${SID}; Path=/` }),
+    ]) {
+      const redacted = redactLogLine(line);
+      expectNoSecrets(redacted, [SID]);
+      expect(redacted).toContain("sid=[REDACTED]");
+    }
+  });
+
+  it("redacts Playwright-style cookie objects and keeps their other fields", () => {
+    const cookies = JSON.stringify([
+      { name: "sid", value: SID, domain: ".example.test", path: "/" },
+    ]);
+    expect(redactLogLine(cookies)).toBe(
+      '[{"name":"sid","value":"[REDACTED]","domain":".example.test","path":"/"}]',
+    );
+  });
+
+  it("leaves objects that are not cookies alone", () => {
+    const config = JSON.stringify({ path: "/x", value: "42" });
+    expect(redactLogLine(config)).toBe(config);
+  });
+
+  it("redacts the Map inspect separator", () => {
+    expect(redactLogLine(`Map(1) { 'cookie' => 'sid=${SID}' }`)).toBe(
+      "Map(1) { 'cookie' => 'sid=[REDACTED]' }",
+    );
+  });
+
+  it("redacts curl verbose cookie engine lines", () => {
+    expect(
+      redactLogLine(`* Added cookie sid="${SID}" for domain example.test, path /, expire 0`),
+    ).toBe('* Added cookie sid="[REDACTED]" for domain example.test, path /, expire 0');
+    expectNoSecrets(redactLogLine(`* Replaced cookie csrf=${CSRF} for domain example.test`), [
+      CSRF,
+    ]);
+  });
+
+  it("redacts Python cookie jar and SimpleCookie reprs", () => {
+    expect(redactLogLine(`<RequestsCookieJar[<Cookie sid=${SID} for example.test/>]>`)).toBe(
+      "<RequestsCookieJar[<Cookie sid=[REDACTED] for example.test/>]>",
+    );
+    const simple = redactLogLine(`<SimpleCookie: pref='${PREF}' sid='${SID}'>`);
+    expectNoSecrets(simple, [SID, PREF]);
+  });
+
+  it("redacts the value column of a Netscape cookie jar line", () => {
+    expect(redactLogLine(`example.test\tFALSE\t/\tTRUE\t0\tsid\t${SID}`)).toBe(
+      "example.test FALSE / TRUE 0 sid [REDACTED]",
+    );
+    expectNoSecrets(
+      redactLogLine(`#HttpOnly_.example.test\tTRUE\t/\tFALSE\t1700000000\tcsrf\t${CSRF}`),
+      [CSRF],
+    );
+  });
+});
