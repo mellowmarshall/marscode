@@ -10,6 +10,7 @@ import { normalizeRepoSlug } from "@t3tools/guard-protocol/digests";
 import { defaultDeps } from "@t3tools/ship-queue/cli";
 import { parseShipDeclaration } from "@t3tools/ship-queue/declaration";
 import {
+  declaredDeployCommands,
   declaredDeployTargets,
   evaluateProdGuard,
   hasAnyDeployTarget,
@@ -58,7 +59,7 @@ async function readDeclaredDeployAtCommit(
   sha: string,
 ): Promise<{
   readonly targets: GuardDeployTargetsSpec;
-  readonly commands: GuardDeployCommandsSpec;
+  readonly commands?: GuardDeployCommandsSpec | undefined;
 } | null> {
   if (!primary) return null;
   const confRes = await run({
@@ -79,16 +80,10 @@ async function readDeclaredDeployAtCommit(
   );
   const targets = declaredDeployTargets(decl);
   if (!hasAnyDeployTarget(targets)) return null;
-  const cmdDefault = targets.default ? decl.deploy.trim() : "";
-  const cmdTest = decl.deployTest.trim() || (targets.postMergeTest ? decl.postMerge.trim() : "");
-  const cmdProd = decl.deployProd.trim();
+  const commands = declaredDeployCommands(decl);
   return {
     targets,
-    commands: {
-      ...(cmdDefault ? { default: cmdDefault } : {}),
-      ...(cmdTest ? { test: cmdTest } : {}),
-      ...(cmdProd ? { prod: cmdProd } : {}),
-    },
+    ...(commands ? { commands } : {}),
   };
 }
 
@@ -102,12 +97,13 @@ export async function resolveAuthoritativeDeploySpec(
   spec: GuardDeployRequestSpec,
   primaryOverride?: string | undefined,
 ): Promise<GuardDeployRequestSpec> {
+  const { commands: _ignoredCallerCommands, ...baseSpec } = spec;
   const state = findRepoDeployState(queueRoot, spec.repo);
   const primary = primaryOverride?.trim() || state?.primary || "";
   const run = defaultDeps(queueRoot).run;
   const declared = await readDeclaredDeployAtCommit(run, primary, spec.sha);
   const targets = declared?.targets ?? spec.targets;
-  const commands = declared?.commands ?? spec.commands;
+  const commands = declared?.commands;
 
   let prodGuard: GuardDeployRequestSpec["prodGuard"];
   if (!targets.prod || !hasTestEnvironment(targets)) {
@@ -128,7 +124,7 @@ export async function resolveAuthoritativeDeploySpec(
   }
 
   return {
-    ...spec,
+    ...baseSpec,
     targets,
     ...(commands ? { commands } : {}),
     ...(state?.testSha ? { testSha: state.testSha } : {}),

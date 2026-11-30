@@ -11,6 +11,7 @@ import type { ShipDeclaration } from "./declaration.ts";
 import { executeRepoDeploy } from "./deployRunner.ts";
 import {
   cleanupManagedDeployApprovalFile,
+  declaredDeployCommands,
   declaredDeployTargets,
   dismissRepoDeployPrompt,
   evaluateProdGuard,
@@ -136,17 +137,7 @@ export async function runPostMergeDeploy(input: {
     run: deps.run,
   });
 
-  const cmdDefault = targets.default ? decl.deploy.trim() : "";
-  const cmdTest = decl.deployTest.trim() || (targets.postMergeTest ? decl.postMerge.trim() : "");
-  const cmdProd = decl.deployProd.trim();
-  const commands =
-    cmdDefault || cmdTest || cmdProd
-      ? {
-          ...(cmdDefault ? { default: cmdDefault } : {}),
-          ...(cmdTest ? { test: cmdTest } : {}),
-          ...(cmdProd ? { prod: cmdProd } : {}),
-        }
-      : undefined;
+  const commands = declaredDeployCommands(decl);
 
   const deploySpec: GuardDeployRequestSpec = {
     repo: repoKey,

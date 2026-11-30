@@ -99,6 +99,25 @@ export function declaredDeployTargets(decl: ShipDeclaration): RepoDeployTargets 
   return { default: defaultTarget, test, prod, postMergeTest };
 }
 
+export function declaredDeployCommands(decl: ShipDeclaration):
+  | {
+      readonly default?: string | undefined;
+      readonly test?: string | undefined;
+      readonly prod?: string | undefined;
+    }
+  | undefined {
+  const targets = declaredDeployTargets(decl);
+  const cmdDefault = targets.default ? decl.deploy.trim() : "";
+  const cmdTest = decl.deployTest.trim() || (targets.postMergeTest ? decl.postMerge.trim() : "");
+  const cmdProd = decl.deployProd.trim();
+  if (!cmdDefault && !cmdTest && !cmdProd) return undefined;
+  return {
+    ...(cmdDefault ? { default: cmdDefault } : {}),
+    ...(cmdTest ? { test: cmdTest } : {}),
+    ...(cmdProd ? { prod: cmdProd } : {}),
+  };
+}
+
 export function hasAnyDeployTarget(targets: RepoDeployTargets): boolean {
   return targets.default || targets.test || targets.prod;
 }
