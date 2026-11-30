@@ -1434,17 +1434,9 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
       Effect.flatMap(() =>
         (options.onStderr ? Effect.raceFirst(effect, Deferred.await(stderrFailure)) : effect).pipe(
           Effect.catchCauseIf(Cause.hasInterruptsOnly, (cause) =>
-            Ref.get(stoppingRef).pipe(
-              Effect.flatMap((stopping) =>
-                stopping
-                  ? Effect.failCause(cause)
-                  : Ref.get(terminationErrorRef).pipe(
-                      Effect.flatMap((terminated) =>
-                        Option.isSome(terminated)
-                          ? Effect.fail(terminated.value)
-                          : Effect.failCause(cause),
-                      ),
-                    ),
+            Ref.get(terminationErrorRef).pipe(
+              Effect.flatMap((terminated) =>
+                Option.isSome(terminated) ? Effect.fail(terminated.value) : Effect.failCause(cause),
               ),
             ),
           ),
@@ -1760,34 +1752,52 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
     Effect.forkIn(runtimeScope),
   );
 
-  const acpContext = yield* Layer.build(
-    EffectAcpClient.layerChildProcess(child, {
-      ...(options.transformStdout ? { transformStdout: options.transformStdout } : {}),
-      ...(options.transformSessionUpdate
-        ? { transformSessionUpdate: options.transformSessionUpdate }
-        : {}),
-      ...(options.protocolLogging?.logIncoming !== undefined
-        ? { logIncoming: options.protocolLogging.logIncoming }
-        : {}),
-      ...(options.protocolLogging?.logOutgoing !== undefined
-        ? { logOutgoing: options.protocolLogging.logOutgoing }
-        : {}),
-      ...(options.protocolLogging?.logger ? { logger: options.protocolLogging.logger } : {}),
-      ...(options.onIncomingRequest ? { onIncomingRequest: options.onIncomingRequest } : {}),
-      onTermination: (error) =>
-        recordTermination(error).pipe(
-          Effect.ensuring(
-            Scope.close(runtimeScope, Exit.fail(error)).pipe(Effect.forkDetach, Effect.asVoid),
+  // Do not let an early child exit close runtimeScope before Layer.build and runtime setup finish;
+  // closing runtimeScope mid-construction interrupts Layer.build / Scope.addFinalizer instead of
+  // letting callers observe terminationErrorRef.
+  const runtimeSetupComplete = yield* Deferred.make<void>();
+  const acp = yield* Effect.gen(function* () {
+    const acpContext = yield* Layer.build(
+      EffectAcpClient.layerChildProcess(child, {
+        ...(options.transformStdout ? { transformStdout: options.transformStdout } : {}),
+        ...(options.transformSessionUpdate
+          ? { transformSessionUpdate: options.transformSessionUpdate }
+          : {}),
+        ...(options.protocolLogging?.logIncoming !== undefined
+          ? { logIncoming: options.protocolLogging.logIncoming }
+          : {}),
+        ...(options.protocolLogging?.logOutgoing !== undefined
+          ? { logOutgoing: options.protocolLogging.logOutgoing }
+          : {}),
+        ...(options.protocolLogging?.logger ? { logger: options.protocolLogging.logger } : {}),
+        ...(options.onIncomingRequest ? { onIncomingRequest: options.onIncomingRequest } : {}),
+        onTermination: (error) =>
+          recordTermination(error).pipe(
+            Effect.ensuring(
+              Deferred.await(runtimeSetupComplete).pipe(
+                Effect.andThen(Scope.close(runtimeScope, Exit.fail(error))),
+                Effect.forkDetach,
+                Effect.asVoid,
+              ),
+            ),
           ),
-        ),
-      ...(options.onOutgoingResponseFailure
-        ? { onOutgoingResponseFailure: options.onOutgoingResponseFailure }
-        : {}),
-      ...(options.onOutgoingResponse ? { onOutgoingResponse: options.onOutgoingResponse } : {}),
-    }),
-  ).pipe(Effect.provideService(Scope.Scope, runtimeScope));
+        ...(options.onOutgoingResponseFailure
+          ? { onOutgoingResponseFailure: options.onOutgoingResponseFailure }
+          : {}),
+        ...(options.onOutgoingResponse ? { onOutgoingResponse: options.onOutgoingResponse } : {}),
+      }),
+    ).pipe(Effect.provideService(Scope.Scope, runtimeScope));
 
-  const acp = yield* Effect.service(EffectAcpClient.AcpClient).pipe(Effect.provide(acpContext));
+    const acpClient = yield* Effect.service(EffectAcpClient.AcpClient).pipe(
+      Effect.provide(acpContext),
+    );
+
+    yield* Scope.addFinalizer(
+      runtimeScope,
+      Ref.set(stoppingRef, true).pipe(Effect.andThen(Deferred.succeed(runtimeClosed, undefined))),
+    );
+    return acpClient;
+  }).pipe(Effect.ensuring(Deferred.succeed(runtimeSetupComplete, undefined)));
 
   // Counts applied `config_option_update`s; see setConfigOption.
   const configOptionUpdates = yield* Ref.make(0);
@@ -1888,10 +1898,6 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
         yield* processSessionUpdate(notification);
       }),
     ),
-  );
-  yield* Scope.addFinalizer(
-    runtimeScope,
-    Ref.set(stoppingRef, true).pipe(Effect.andThen(Deferred.succeed(runtimeClosed, undefined))),
   );
   const initializeClientCapabilities = {
     fs: {
