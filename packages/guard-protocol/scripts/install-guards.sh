@@ -86,6 +86,7 @@ MODULES=(
   cli.ts
   client.ts
   commandRedact.ts
+  deployApproval.ts
   digests.ts
   plan.ts
   protocol.ts
@@ -152,7 +153,7 @@ cat > "$WRAPPER_TMP" <<EOF
 #!/usr/bin/env bash
 set -euo pipefail
 env_args=(PATH=/usr/bin:/bin HOME="\${HOME:-}")
-for k in T3CODE_THREAD_ID T3_GUARD_REQUEST_TIMEOUT HOST_GUARD_OVERRIDE HOST_GUARDS_TEST T3_GUARD_GRANT_SOCKET; do
+for k in T3CODE_THREAD_ID T3_GUARD_REQUEST_TIMEOUT HOST_GUARD_OVERRIDE HOST_GUARDS_TEST T3_GUARD_GRANT_SOCKET SHIP_QUEUE_DEPLOY_APPROVAL_FILE SHIP_QUEUE_GH_REPO SHIP_QUEUE_REPO SHIP_QUEUE_DEPLOY_ENV SHIP_QUEUE_DEPLOY_SHA; do
   if [ -n "\${!k+x}" ]; then
     env_args+=("\${k}=\${!k}")
   fi

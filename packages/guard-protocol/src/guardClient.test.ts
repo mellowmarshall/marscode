@@ -18,6 +18,7 @@ import {
   resolveGuardSocketPath,
   setCanonicalGuardSocketDirForTests,
 } from "./client.ts";
+import { createSignedDeployApprovalEnvelope } from "./deployApproval.ts";
 import { ensureGuardSigningKeyPair, signBundleGrant } from "./signing.ts";
 
 const PKG_DIR = NodePath.resolve(NodePath.dirname(NodeURL.fileURLToPath(import.meta.url)), "..");
@@ -621,6 +622,65 @@ describe("guard-protocol Unix socket client & CLI", () => {
       encoding: "utf8",
     });
     expect(help.stdout + help.stderr).toContain("marscode-guard <override|");
+    expect(help.stdout + help.stderr).toContain("verify-deploy-approval");
+
+    // Installed wrapper forwards SHIP_QUEUE_DEPLOY_* bindings into `verify-deploy-approval`
+    // while keeping non-/tmp installs locked to the OS passwd-home public key.
+    const guardsDir = NodePath.join(root, "home", ".t3", "userdata", "guards");
+    const pair = ensureGuardSigningKeyPair(guardsDir);
+    const sha = "a".repeat(40);
+    const signed = createSignedDeployApprovalEnvelope({
+      repo: "acme/demo",
+      env: "test",
+      commitSha: sha,
+      approvedVia: "owner-ui",
+      privateKeyPem: pair.privateKeyPem,
+    });
+    expect(signed.ok).toBe(true);
+    if (signed.ok) {
+      const approvalFile = NodePath.join(root, "approval.json");
+      NodeFS.writeFileSync(approvalFile, JSON.stringify(signed.envelope), { mode: 0o600 });
+      const missingEnv = NodeChildProcess.spawnSync(
+        NodePath.join(binDir, "marscode-guard"),
+        ["verify-deploy-approval"],
+        {
+          encoding: "utf8",
+          env: {
+            PATH: "/usr/bin:/bin",
+            SHIP_QUEUE_DEPLOY_APPROVAL_FILE: approvalFile,
+            SHIP_QUEUE_GH_REPO: "acme/demo",
+            SHIP_QUEUE_DEPLOY_SHA: sha,
+          },
+        },
+      );
+      expect(missingEnv.status).toBe(64);
+
+      const forwarded = NodeChildProcess.spawnSync(
+        NodePath.join(binDir, "marscode-guard"),
+        ["verify-deploy-approval"],
+        {
+          encoding: "utf8",
+          env: {
+            PATH: "/usr/bin:/bin",
+            HOME: NodePath.join(root, "home"),
+            HOST_GUARDS_TEST: "1",
+            SHIP_QUEUE_DEPLOY_APPROVAL_FILE: approvalFile,
+            SHIP_QUEUE_GH_REPO: "acme/demo",
+            SHIP_QUEUE_DEPLOY_ENV: "test",
+            SHIP_QUEUE_DEPLOY_SHA: sha,
+          },
+        },
+      );
+      // All 4 env bindings reached the CLI (not exit 64); under /tmp it uses the test key (0),
+      // outside /tmp it enforces passwd-home pubkey and rejects the test key (1).
+      expect([0, 1]).toContain(forwarded.status);
+      const parsed = JSON.parse(forwarded.stdout) as { ok: boolean; error?: string };
+      if (forwarded.status === 0) {
+        expect(parsed.ok).toBe(true);
+      } else {
+        expect(parsed).toMatchObject({ ok: false });
+      }
+    }
   });
 
   it("installs safely, scrubs NODE_OPTIONS, and interoperates end-to-end with Python bridge", async () => {
