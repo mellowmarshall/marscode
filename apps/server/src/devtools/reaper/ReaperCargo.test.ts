@@ -114,6 +114,74 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("reapCargo", ()
     expect(Math.abs(kept - incrMtime)).toBeLessThan(1);
   });
 
+  it("prunes stale nested/flat build-script hashes and superseded deps in an active build folder", async () => {
+    const root = tempDir("t3-cargo-active-");
+    const home = tempDir("t3-cargo-home-");
+    const target = makeBuildDir(root, "shared-target");
+    const debug = NodePath.join(target, "debug");
+    ageTree(target, 2 * DAY);
+
+    // New Cargo build-dir layout: build/<crate>/<16-hex-hash>/ (keep 2 newest, prune older >7d)
+    const nestedOld = NodePath.join(debug, "build", "acme-cli", "0000000000000001");
+    const nestedMid = NodePath.join(debug, "build", "acme-cli", "0000000000000002");
+    const nestedNew = NodePath.join(debug, "build", "acme-cli", "0000000000000003");
+    for (const [dir, ageDays] of [
+      [nestedOld, 10],
+      [nestedMid, 9],
+      [nestedNew, 1],
+    ] as const) {
+      NodeFS.mkdirSync(dir, { recursive: true });
+      NodeFS.writeFileSync(NodePath.join(dir, "out.bin"), Buffer.alloc(4096, 3));
+      ageTree(dir, ageDays * DAY);
+    }
+
+    // Flat build layout: build/<crate>-<16-hex-hash>/ (keep 2 newest, prune older >7d)
+    const flatOld = NodePath.join(debug, "build", "z3-aaaaaaaaaaaaaaaa");
+    const flatMid = NodePath.join(debug, "build", "z3-bbbbbbbbbbbbbbbb");
+    const flatNew = NodePath.join(debug, "build", "z3-cccccccccccccccc");
+    for (const [dir, ageDays] of [
+      [flatOld, 11],
+      [flatMid, 8],
+      [flatNew, 1],
+    ] as const) {
+      NodeFS.mkdirSync(dir, { recursive: true });
+      NodeFS.writeFileSync(NodePath.join(dir, "out.bin"), Buffer.alloc(4096, 4));
+      ageTree(dir, ageDays * DAY);
+    }
+
+    // Deps: superseded hash >7d removed, newest hash kept; single unreferenced crate >14d removed.
+    const depSuperseded = NodePath.join(debug, "deps", "libserde-1111111111111111.rlib");
+    const depCurrent = NodePath.join(debug, "deps", "libserde-2222222222222222.rlib");
+    const depAncient = NodePath.join(debug, "deps", "liboldcrate-3333333333333333.rlib");
+    const depWarmOnly = NodePath.join(debug, "deps", "libwarm-4444444444444444.rlib");
+    for (const [file, ageDays] of [
+      [depSuperseded, 9],
+      [depCurrent, 8],
+      [depAncient, 20],
+      [depWarmOnly, 9],
+    ] as const) {
+      NodeFS.writeFileSync(file, Buffer.alloc(8192, 5));
+      const sec = (NOW_MS - ageDays * DAY) / 1000;
+      NodeFS.utimesSync(file, sec, sec);
+    }
+
+    const result = await reapCargo(options([root], home));
+
+    expect(result.removed).toBe(0);
+    expect(result.incremental).toBe(4);
+    expect(result.incremental_bytes).toBeGreaterThan(0);
+    expect(NodeFS.existsSync(nestedOld)).toBe(false);
+    expect(NodeFS.existsSync(nestedMid)).toBe(true);
+    expect(NodeFS.existsSync(nestedNew)).toBe(true);
+    expect(NodeFS.existsSync(flatOld)).toBe(false);
+    expect(NodeFS.existsSync(flatMid)).toBe(true);
+    expect(NodeFS.existsSync(flatNew)).toBe(true);
+    expect(NodeFS.existsSync(depSuperseded)).toBe(false);
+    expect(NodeFS.existsSync(depCurrent)).toBe(true);
+    expect(NodeFS.existsSync(depAncient)).toBe(false);
+    expect(NodeFS.existsSync(depWarmOnly)).toBe(true);
+  });
+
   it("skips a folder a process, a systemd unit, the crontab or a command link uses", async () => {
     const root = tempDir("t3-cargo-use-");
     const home = tempDir("t3-cargo-home-");

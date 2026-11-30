@@ -70,11 +70,72 @@ it("refuses build output in a checkout when git cannot answer", async () => {
 });
 
 it("holds agent proposals under /data to a final build output, tmp, or cache name", async () => {
+  const devDataRoot = NodePath.join("/data", "Dev");
   expect(await check("/data/postgres/main")).toContain("not build output, tmp, or cache");
   expect(await check("/data/acme/tmp/main")).toContain("not build output, tmp, or cache");
   expect(await check("/data/postgres/main", false)).toBeNull();
   expect(await check("/data/acme/tmp")).toBeNull();
   expect(await check("/data/acme/web/dist")).toBeNull();
+  expect(await check(NodePath.join(devDataRoot, "repo"))).toContain("repository root");
+  expect(await check(NodePath.join(devDataRoot, "npm-cache"))).toBeNull();
+  expect(await check(NodePath.join(devDataRoot, "uv-cache", "archive-v0"))).toBeNull();
+  expect(await check("/data/acme/tools/cert-cache")).toBeNull();
+  expect(await check("/data/acme/app/cargo-target")).toBeNull();
+  expect(await check("/data/acme/proofs/w1/.lake")).toBeNull();
+  expect(await check("/data/acme/app/browser-cache")).toBeNull();
+});
+
+it("allows untracked home caches even when $HOME holds a .git directory or dotfiles repo", async () => {
+  const dotfilesHome = NodePath.join(root, "dotfiles-home");
+  const uvArchive = NodePath.join(dotfilesHome, ".cache", "uv", "archive-v0");
+  const gradleCaches = NodePath.join(dotfilesHome, ".gradle", "caches");
+  const tritonCache = NodePath.join(dotfilesHome, ".triton", "cache");
+  const stateCache = NodePath.join(dotfilesHome, ".local", "state", "playbook", "cache", "tools");
+  const statePrivate = NodePath.join(dotfilesHome, ".local", "state", "host-guards");
+  for (const dir of [uvArchive, gradleCaches, tritonCache, stateCache, statePrivate]) {
+    NodeFS.mkdirSync(dir, { recursive: true });
+  }
+  const checkHome = async (path: string, git = tracksFiles) => {
+    const result = await validateReaperPolicyRules(
+      [{ path, maxAgeDays: 7, keepLatest: 0, enabled: false }],
+      [],
+      dotfilesHome,
+      git,
+      { agentProposal: true },
+    );
+    return result.ok ? null : result.error;
+  };
+
+  // Stray empty $HOME/.git directory (not a real repository).
+  NodeFS.mkdirSync(NodePath.join(dotfilesHome, ".git"), { recursive: true });
+  expect(await checkHome(uvArchive)).toBeNull();
+  expect(await checkHome(gradleCaches)).toBeNull();
+  expect(await checkHome(tritonCache)).toBeNull();
+  expect(await checkHome(stateCache)).toBeNull();
+  expect(await checkHome(statePrivate)).toContain("inside git checkout");
+
+  // Real dotfiles repository at $HOME: untracked caches pass, tracked files fail.
+  NodeChildProcess.execFileSync(
+    "git",
+    ["-c", "core.hooksPath=/dev/null", "-C", dotfilesHome, "init", "-q"],
+    {
+      env: { PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" },
+    },
+  );
+  expect(await checkHome(uvArchive)).toBeNull();
+  expect(await checkHome(gradleCaches)).toBeNull();
+  expect(await checkHome(uvArchive, gitCannotAnswer)).toContain(
+    "could not check it for tracked files",
+  );
+
+  const trackedFile = NodePath.join(tritonCache, "kept.txt");
+  NodeFS.writeFileSync(trackedFile, "tracked\n");
+  NodeChildProcess.execFileSync(
+    "git",
+    ["-c", "core.hooksPath=/dev/null", "-C", dotfilesHome, "add", trackedFile],
+    { env: { PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" } },
+  );
+  expect(await checkHome(tritonCache)).toContain("contains tracked files");
 });
 
 it("skips a saved rule at sweep time once its parent has become a repo", async () => {

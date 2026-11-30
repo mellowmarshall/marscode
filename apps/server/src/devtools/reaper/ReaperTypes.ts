@@ -34,7 +34,7 @@ export interface ReaperStatus {
 }
 
 export interface ReaperCargoItem {
-  readonly kind: "build-dir" | "incremental";
+  readonly kind: "build-dir" | "incremental" | "build-script" | "deps";
   readonly action: "removed" | "would-remove" | "skipped" | "failed";
   readonly path: string;
   readonly bytes?: number;
