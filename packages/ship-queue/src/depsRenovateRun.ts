@@ -120,7 +120,7 @@ export async function runRenovatePrepare(input: {
   const paths = Object.keys(input.report.files ?? {});
   const hasPins = paths.includes("infra/ci-host/sq_pins.json");
   const enabledManagers = detectActiveManagers(paths, hasPins);
-  const cacheDir = ensureRenovateCacheDir(input.queueRoot, renovateBin);
+  const cacheDir = ensureRenovateCacheDir(input.queueRoot, renovateBin, input.repoSlug);
   const work = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "sq-renovate-prep-"));
   try {
     const template =

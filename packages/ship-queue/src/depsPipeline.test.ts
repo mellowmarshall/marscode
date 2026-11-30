@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it } from "vite-plus/test";
 import {
   DEP_ECOSYSTEMS,
   detectActiveManagers,
+  ensureRenovateCacheDir,
   isTrackedDepPath,
   normalizeDepRepoKey,
 } from "./depsEcosystems.ts";
@@ -203,6 +204,64 @@ describe("depsRenovate age and major holding", () => {
     expect(parsed.waiting).toHaveLength(2);
     expect(parsed.held).toHaveLength(3);
     expect(parsed.managers).toEqual({ "npm/pnpm": "pending" });
+  });
+
+  it("treats non-npm declaration skips as deliberate while keeping warnings and internal-error incomplete", () => {
+    const queueRoot = mkTemp("sq-cache-iso-");
+    const cacheA = ensureRenovateCacheDir(queueRoot, undefined, "acme/repo-a");
+    const cacheB = ensureRenovateCacheDir(queueRoot, undefined, "acme/repo-b");
+    expect(cacheA).toBe(NodePath.join(queueRoot, "dependencies", "renovate-cache", "acme_repo-a"));
+    expect(cacheB).toBe(NodePath.join(queueRoot, "dependencies", "renovate-cache", "acme_repo-b"));
+    expect(cacheA).not.toBe(cacheB);
+
+    const log = [
+      JSON.stringify({
+        level: 20,
+        msg: "packageFiles with updates",
+        config: {
+          cargo: [
+            {
+              packageFile: "crates/a/Cargo.toml",
+              deps: [{ depName: "serde", skipReason: "inherited-dependency", updates: [] }],
+            },
+          ],
+          dockerfile: [
+            {
+              packageFile: "Dockerfile",
+              deps: [
+                { depName: "curl", skipReason: "unspecified-version", updates: [] },
+                { depName: "brotli-libs", skipReason: "unknown-registry", updates: [] },
+              ],
+            },
+          ],
+          "docker-compose": [
+            {
+              packageFile: "compose.yml",
+              deps: [{ depName: "unknown", skipReason: "contains-variable", updates: [] }],
+            },
+          ],
+          "github-actions": [
+            {
+              packageFile: ".github/workflows/ci.yml",
+              deps: [
+                { depName: "ubuntu", skipReason: "invalid-version", updates: [] },
+                { depName: "broken-action", skipReason: "internal-error", updates: [] },
+              ],
+            },
+          ],
+          npm: [
+            {
+              packageFile: "package.json",
+              deps: [{ depName: "patchedDependencies", skipReason: "invalid-value", updates: [] }],
+            },
+          ],
+        },
+      }),
+      JSON.stringify({ level: 30, msg: "Repository finished" }),
+    ].join("\n");
+
+    const parsed = parseRenovateLookupLog(log);
+    expect(parsed.incomplete).toEqual([".github/workflows/ci.yml: broken-action (internal-error)"]);
   });
 });
 
