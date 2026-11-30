@@ -545,11 +545,12 @@ describe("FleetGuardAuditTab and SecuritySettingsPanel", () => {
     await expect.element(page.getByText("alpha")).toBeVisible();
     await expect.element(page.getByText("beta")).toBeVisible();
 
-    // Expand alpha and toggle overall "*" playbook waiver ON.
+    // Expand alpha and toggle overall "*" playbook waiver ON, then OFF.
     await userEvent.click(page.getByRole("button", { name: /alpha/i }));
     const alphaAllSwitch = page.getByRole("switch", {
       name: "Waive all playbook sections for alpha",
     });
+    const alphaSizeSwitch = page.getByRole("switch", { name: "Waive size for alpha" });
     await expect.element(alphaAllSwitch).toHaveAttribute("aria-checked", "false");
     await userEvent.click(alphaAllSwitch);
     expect(postCalls[0]).toEqual({
@@ -559,15 +560,64 @@ describe("FleetGuardAuditTab and SecuritySettingsPanel", () => {
       enabled: true,
     });
     await expect.element(alphaAllSwitch).toHaveAttribute("aria-checked", "true");
-    await expect.element(page.getByRole("switch", { name: "Waive size for alpha" })).toBeDisabled();
+    await expect.element(alphaSizeSwitch).toBeDisabled();
+
+    // Toggling overall "*" playbook waiver OFF unlocks individual section switches again.
+    await userEvent.click(alphaAllSwitch);
+    expect(postCalls[1]).toEqual({
+      repo: "alpha",
+      scope: "playbook",
+      key: "*",
+      enabled: false,
+    });
+    await expect.element(alphaAllSwitch).toHaveAttribute("aria-checked", "false");
+    await expect.element(alphaSizeSwitch).toBeEnabled();
 
     // Toggle an individual playbook section on beta (ci ON).
     const betaCiSwitch = page.getByRole("switch", { name: "Waive ci for beta" });
     await userEvent.click(betaCiSwitch);
-    expect(postCalls[1]).toEqual({
+    expect(postCalls[2]).toEqual({
       repo: "beta",
       scope: "playbook",
       key: "ci",
+      enabled: true,
+    });
+
+    // Waived filter shows only repos with active waivers (beta) and hides alpha.
+    await userEvent.click(page.getByRole("button", { name: "Waived (1)" }));
+    await expect.element(page.getByText("beta")).toBeVisible();
+    await expect.element(page.getByText("alpha")).not.toBeInTheDocument();
+
+    // Search filters visible repos, shows empty state on no match, and Clear restores results.
+    const filterInput = page.getByRole("textbox", { name: "Filter repositories" });
+    await userEvent.fill(filterInput, "nonexistent");
+    await expect.element(page.getByText("No repositories match the current filter.")).toBeVisible();
+    await userEvent.click(page.getByRole("button", { name: "Clear repository filter" }));
+    await expect.element(page.getByText("beta")).toBeVisible();
+
+    // Add repo while filtered resets filter & search and expands the new repo card.
+    await userEvent.fill(filterInput, "nonexistent");
+    await userEvent.fill(
+      page.getByRole("textbox", { name: "Add repository for policy exceptions" }),
+      "*",
+    );
+    await userEvent.click(page.getByRole("button", { name: "Add repo" }));
+    await expect.element(page.getByText("* (All repos)")).toBeVisible();
+
+    // Wildcard "*" repo overall playbook waiver asks for confirmation before posting.
+    const wildcardAllSwitch = page.getByRole("switch", {
+      name: "Waive all playbook sections for *",
+    });
+    await userEvent.click(wildcardAllSwitch);
+    expect(postCalls).toHaveLength(3);
+    await expect
+      .element(page.getByText("Waive every playbook section for every repository on this host?"))
+      .toBeVisible();
+    await userEvent.click(page.getByRole("button", { name: "Confirm waive all" }));
+    expect(postCalls[3]).toEqual({
+      repo: "*",
+      scope: "playbook",
+      key: "*",
       enabled: true,
     });
   });

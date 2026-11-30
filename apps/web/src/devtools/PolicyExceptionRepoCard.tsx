@@ -39,8 +39,10 @@ export function PolicyExceptionRepoCard({
   isExpanded,
   disabled,
   confirmWildcardGuards,
+  confirmWildcardPlaybook,
   onToggleExpand,
   onConfirmWildcardGuardsChange,
+  onConfirmWildcardPlaybookChange,
   onToggle,
 }: {
   readonly repo: string;
@@ -50,8 +52,10 @@ export function PolicyExceptionRepoCard({
   readonly isExpanded: boolean;
   readonly disabled: boolean;
   readonly confirmWildcardGuards: boolean;
+  readonly confirmWildcardPlaybook: boolean;
   readonly onToggleExpand: () => void;
   readonly onConfirmWildcardGuardsChange: (next: boolean) => void;
+  readonly onConfirmWildcardPlaybookChange: (next: boolean) => void;
   readonly onToggle: (
     repo: string,
     scope: "guards" | "playbook" | "dependencies",
@@ -191,30 +195,65 @@ export function PolicyExceptionRepoCard({
           <div
             className={
               wildcardKey
-                ? "flex items-center justify-between gap-3 rounded-md border border-warning/40 bg-warning/10 px-3 py-2"
-                : "flex items-center justify-between gap-3 rounded-md border border-border/60 bg-muted/20 px-3 py-2"
+                ? "space-y-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2"
+                : "space-y-2 rounded-md border border-border/60 bg-muted/20 px-3 py-2"
             }
           >
-            <div className="min-w-0">
-              <div className="text-xs font-medium text-foreground">
-                {wildcardKey ? (
-                  <T>All playbook sections waived</T>
-                ) : (
-                  <T>Waive all playbook sections</T>
-                )}
+            <div className="flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="text-xs font-medium text-foreground">
+                  {wildcardKey ? (
+                    <T>All playbook sections waived</T>
+                  ) : (
+                    <T>Waive all playbook sections</T>
+                  )}
+                </div>
+                <div className="font-mono text-2xs text-muted-foreground">
+                  {wildcardKey ?? "playbook.*"}
+                </div>
               </div>
-              <div className="font-mono text-2xs text-muted-foreground">
-                {wildcardKey ?? "playbook.*"}
-              </div>
+              <Switch
+                checked={Boolean(wildcardKey)}
+                disabled={disabled}
+                aria-label={gt("Waive all playbook sections for {repo}", { repo })}
+                onCheckedChange={(checked) => {
+                  const nextEnabled = Boolean(checked);
+                  if (repo === "*" && nextEnabled) {
+                    onConfirmWildcardPlaybookChange(true);
+                    return;
+                  }
+                  onConfirmWildcardPlaybookChange(false);
+                  onToggle(repo, "playbook", wildcardKey ?? "*", nextEnabled);
+                }}
+              />
             </div>
-            <Switch
-              checked={Boolean(wildcardKey)}
-              disabled={disabled}
-              aria-label={gt("Waive all playbook sections for {repo}", { repo })}
-              onCheckedChange={(checked) => {
-                onToggle(repo, "playbook", wildcardKey ?? "*", Boolean(checked));
-              }}
-            />
+            {repo === "*" && confirmWildcardPlaybook && !wildcardKey ? (
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/50 pt-2 text-xs">
+                <span className="text-warning-foreground">
+                  <T>Waive every playbook section for every repository on this host?</T>
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    onClick={() => onConfirmWildcardPlaybookChange(false)}
+                  >
+                    <T>Cancel</T>
+                  </Button>
+                  <Button
+                    size="xs"
+                    variant="destructive"
+                    disabled={disabled}
+                    onClick={() => {
+                      onConfirmWildcardPlaybookChange(false);
+                      onToggle("*", "playbook", "*", true);
+                    }}
+                  >
+                    <T>Confirm waive all</T>
+                  </Button>
+                </div>
+              </div>
+            ) : null}
           </div>
 
           <div className="space-y-1.5">

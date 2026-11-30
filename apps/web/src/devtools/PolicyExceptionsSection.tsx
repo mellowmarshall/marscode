@@ -101,6 +101,7 @@ export function PolicyExceptionsSection({
   const [expandedOverrides, setExpandedOverrides] = useState<Readonly<Record<string, boolean>>>({});
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [confirmWildcardGuards, setConfirmWildcardGuards] = useState(false);
+  const [confirmWildcardPlaybook, setConfirmWildcardPlaybook] = useState(false);
   const [filter, setFilter] = useState<ExceptionRepoFilter>(defaultFilter);
   const [query, setQuery] = useState("");
 
@@ -296,10 +297,12 @@ export function PolicyExceptionsSection({
                 isExpanded={isExpanded}
                 disabled={!environmentId || busyKey !== null}
                 confirmWildcardGuards={repo === "*" && confirmWildcardGuards}
+                confirmWildcardPlaybook={repo === "*" && confirmWildcardPlaybook}
                 onToggleExpand={() =>
                   setExpandedOverrides((prev) => ({ ...prev, [lower]: !isExpanded }))
                 }
                 onConfirmWildcardGuardsChange={setConfirmWildcardGuards}
+                onConfirmWildcardPlaybookChange={setConfirmWildcardPlaybook}
                 onToggle={handleToggle}
               />
             );
