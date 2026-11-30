@@ -1357,6 +1357,7 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
       : Deferred.await(stderrDrained).pipe(
           Effect.timeout("250 millis"),
           Effect.ignore,
+          withWallClock,
           Effect.andThen(Ref.get(stderrTailRef)),
           Effect.map((tail) => {
             const stderr = sanitizeAcpStderrExcerpt(tail, homeDirectory);
@@ -1425,6 +1426,28 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
       }),
     );
 
+  const preferRecordedTerminationError = Effect.fn(
+    "AcpSessionRuntime.preferRecordedTerminationError",
+  )(function* (error: EffectAcpErrors.AcpError) {
+    if (error._tag === "AcpProcessExitedError") {
+      return yield* enrichProcessExitWithStderr(error);
+    }
+    const recorded = yield* Ref.get(terminationErrorRef);
+    if (Option.isSome(recorded)) {
+      return recorded.value;
+    }
+    if (error._tag !== "AcpTransportError" || error.operation === "call-rpc") {
+      return error;
+    }
+    yield* Deferred.await(terminationRecorded).pipe(
+      Effect.timeout("250 millis"),
+      Effect.ignore,
+      withWallClock,
+    );
+    const afterExit = yield* Ref.get(terminationErrorRef);
+    return Option.isSome(afterExit) ? afterExit.value : error;
+  });
+
   const runLoggedRequest = <A>(
     method: string,
     payload: unknown,
@@ -1441,7 +1464,7 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
             ),
           ),
           Effect.catch((error) =>
-            enrichProcessExitWithStderr(error).pipe(Effect.flatMap(Effect.fail)),
+            preferRecordedTerminationError(error).pipe(Effect.flatMap(Effect.fail)),
           ),
           Effect.tap((result) =>
             logRequest({

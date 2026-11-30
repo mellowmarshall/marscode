@@ -950,17 +950,30 @@ export const makeAcpPatchedProtocol = Effect.fn("makeAcpPatchedProtocol")(functi
     Effect.onExit((exit) =>
       Exit.match(exit, {
         onFailure: (cause) => {
-          const error = new AcpError.AcpTransportError({
+          const transportError = new AcpError.AcpTransportError({
             detail: Cause.hasInterruptsOnly(cause)
               ? "The ACP output writer was interrupted while closing"
               : "Failed to write an outgoing ACP message",
             cause,
           });
-          return failOutgoingWrites(error).pipe(
-            Effect.andThen(
-              Cause.hasInterruptsOnly(cause)
-                ? Effect.void
-                : handleTermination(() => Effect.succeed(error)),
+          if (Cause.hasInterruptsOnly(cause)) {
+            return failOutgoingWrites(transportError);
+          }
+          // A fast child crash can fail an outgoing stdin write (EPIPE) before stdout EOF runs
+          // handleTermination; classify via terminationError so AcpProcessExitedError is preserved.
+          const resolveWriteError =
+            options.terminationError === undefined
+              ? Effect.succeed(transportError)
+              : options.terminationError.pipe(
+                  Effect.timeoutOption("250 millis"),
+                  Effect.provideService(Clock.Clock, Clock.Clock.defaultValue()),
+                  Effect.map(Option.getOrElse(() => transportError)),
+                );
+          return resolveWriteError.pipe(
+            Effect.flatMap((error) =>
+              failOutgoingWrites(error).pipe(
+                Effect.andThen(handleTermination(() => Effect.succeed(error))),
+              ),
             ),
           );
         },
