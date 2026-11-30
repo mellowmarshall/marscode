@@ -57,6 +57,7 @@ export interface ThreadPendingApprovalOption extends ProviderApprovalOption {
   readonly tone?: ThreadApprovalOptionTone | undefined;
   readonly disabled?: boolean | undefined;
   readonly inlinePrimary?: boolean | undefined;
+  readonly tooltip?: string | undefined;
 }
 
 export interface ThreadPendingApproval {

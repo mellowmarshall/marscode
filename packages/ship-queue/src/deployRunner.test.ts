@@ -583,12 +583,16 @@ describe("ship-queue generic deploy targets and prod-ahead-of-test guard", () =>
     const job = makeJob(fixture, "501", "thread-modal", sha);
     let requestedRepo = "";
     let requestedProdAllowed = true;
+    let requestedCommands:
+      | { readonly test?: string | undefined; readonly prod?: string | undefined }
+      | undefined;
 
     const deps: ShipQueueDeps = {
       ...fixture.deps,
       requestDeployApproval: async ({ deploy }) => {
         requestedRepo = deploy.repo;
         requestedProdAllowed = deploy.prodGuard.allowed;
+        requestedCommands = deploy.commands;
         const signed = createSignedDeployApprovalEnvelope({
           repo: deploy.repo,
           env: "both",
@@ -613,6 +617,10 @@ describe("ship-queue generic deploy targets and prod-ahead-of-test guard", () =>
 
     expect(requestedRepo).toBe("acme/demo");
     expect(requestedProdAllowed).toBe(false);
+    expect(requestedCommands).toEqual({
+      test: "scripts/ship/ship-steps.sh deploy-test",
+      prod: "scripts/ship/ship-steps.sh deploy-prod",
+    });
     const log = readLog(fixture.root, job.id);
     expect(log).toContain(`DEPLOY_APPROVAL job=${job.id} repo=acme/demo sha=${sha.slice(0, 12)}`);
     expect(log).toContain(`DEPLOY_APPROVED job=${job.id} env=both sha=${sha.slice(0, 12)}`);

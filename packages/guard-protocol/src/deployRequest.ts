@@ -21,6 +21,12 @@ export interface GuardDeployTargetsSpec {
   readonly postMergeTest: boolean;
 }
 
+export interface GuardDeployCommandsSpec {
+  readonly default?: string | undefined;
+  readonly test?: string | undefined;
+  readonly prod?: string | undefined;
+}
+
 export interface GuardDeployRequestSpec {
   readonly repo: string;
   readonly sha: string;
@@ -28,6 +34,7 @@ export interface GuardDeployRequestSpec {
   readonly pr?: number | undefined;
   readonly title?: string | undefined;
   readonly targets: GuardDeployTargetsSpec;
+  readonly commands?: GuardDeployCommandsSpec | undefined;
   readonly testSha?: string | undefined;
   readonly prodSha?: string | undefined;
   readonly postMergeSync?:
@@ -121,6 +128,22 @@ export function parseGuardDeploySpec(
     typeof rec.prodSha === "string" && DEPLOY_APPROVAL_SHA_RE.test(rec.prodSha.trim())
       ? rec.prodSha.trim().toLowerCase()
       : undefined;
+  const rawCommands = rec.commands;
+  const cmdRec =
+    rawCommands && typeof rawCommands === "object" && !Array.isArray(rawCommands)
+      ? (rawCommands as Record<string, unknown>)
+      : null;
+  const cmdDefault = cleanDeployText(cmdRec?.default, 240) || undefined;
+  const cmdTest = cleanDeployText(cmdRec?.test, 240) || undefined;
+  const cmdProd = cleanDeployText(cmdRec?.prod, 240) || undefined;
+  const commands: GuardDeployCommandsSpec | undefined =
+    cmdDefault || cmdTest || cmdProd
+      ? {
+          ...(cmdDefault ? { default: cmdDefault } : {}),
+          ...(cmdTest ? { test: cmdTest } : {}),
+          ...(cmdProd ? { prod: cmdProd } : {}),
+        }
+      : undefined;
   const rawSync = rec.postMergeSync;
   const syncRec =
     rawSync && typeof rawSync === "object" && !Array.isArray(rawSync)
@@ -144,6 +167,7 @@ export function parseGuardDeploySpec(
       ...(pr !== undefined ? { pr } : {}),
       ...(title ? { title } : {}),
       targets,
+      ...(commands ? { commands } : {}),
       ...(testSha ? { testSha } : {}),
       ...(prodSha ? { prodSha } : {}),
       ...(postMergeSync ? { postMergeSync } : {}),

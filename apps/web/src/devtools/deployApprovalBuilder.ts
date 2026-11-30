@@ -26,13 +26,10 @@ export function buildGuardDeployApprovalPayload(
   const deploy = req.deploy!;
   const repoLabel = sanitizeText(deploy.repo, 96);
   const prSuffix = deploy.pr ? ` · PR #${deploy.pr}` : "";
-  const appName = m(msg("Deploy approval · {repo}{prSuffix}"), {
-    repo: repoLabel,
-    prSuffix,
-  });
+  const appName = m(msg("Post-merge deploy approval"));
 
   const lines: string[] = [
-    `${repoLabel} @ ${shortSha(deploy.sha)} (${sanitizeText(deploy.baseRef, 80)})`,
+    `${repoLabel} @ ${shortSha(deploy.sha)} (${sanitizeText(deploy.baseRef, 80)})${prSuffix}`,
   ];
   if (deploy.title) {
     lines.push(sanitizeText(deploy.title, 180));
@@ -51,10 +48,13 @@ export function buildGuardDeployApprovalPayload(
 
   const prodBlocked = !deploy.prodGuard.allowed;
   const reason = prodBlocked
-    ? sanitizeText(deploy.prodGuard.reason, 260) ||
-      m(msg("Deploy Test (or Both) before deploying Prod."))
+    ? m(msg("Prod unlocks once Test passes for {sha}."), { sha: shortSha(deploy.sha) })
     : sanitizeText(req.proposedReason || req.refusal, 260) ||
       m(msg("Choose which environment to deploy now, or skip."));
+
+  const defaultCmd = sanitizeText(deploy.commands?.default, 220);
+  const testCmd = sanitizeText(deploy.commands?.test, 220);
+  const prodCmd = sanitizeText(deploy.commands?.prod, 220);
 
   const options: ThreadPendingApprovalOption[] = [
     {
@@ -62,6 +62,7 @@ export function buildGuardDeployApprovalPayload(
       label: m(msg("Skip")),
       tone: "muted",
       inlinePrimary: true,
+      tooltip: m(msg("Skip deploy for this merge; the PR stays merged.")),
     },
   ];
 
@@ -72,6 +73,9 @@ export function buildGuardDeployApprovalPayload(
       label: m(msg("Deploy")),
       tone: "success",
       inlinePrimary: true,
+      tooltip: defaultCmd
+        ? m(msg("Run: {cmd}"), { cmd: defaultCmd })
+        : m(msg("Run the declared ship_deploy step.")),
     });
   } else {
     const showTest = targets.test || (targets.postMergeTest && prodBlocked);
@@ -81,6 +85,11 @@ export function buildGuardDeployApprovalPayload(
         label: targets.postMergeTest ? m(msg("Retry Test")) : m(msg("Deploy Test")),
         tone: "info",
         inlinePrimary: true,
+        tooltip: testCmd
+          ? m(msg("Run: {cmd}"), { cmd: testCmd })
+          : targets.postMergeTest
+            ? m(msg("Re-run the declared ship_post_merge test step."))
+            : m(msg("Run the declared ship_deploy_test step.")),
       });
     }
     if (showTest && targets.prod) {
@@ -89,6 +98,13 @@ export function buildGuardDeployApprovalPayload(
         label: m(msg("Deploy Both (Test -> Prod)")),
         tone: "success",
         inlinePrimary: true,
+        tooltip:
+          testCmd && prodCmd
+            ? m(msg("1. {testCmd} -> 2. {prodCmd} (aborts Prod if Test fails)"), {
+                testCmd,
+                prodCmd,
+              })
+            : m(msg("Deploy Test first, then Prod if Test succeeds.")),
       });
     }
     if (targets.prod) {
@@ -101,7 +117,13 @@ export function buildGuardDeployApprovalPayload(
         label: m(msg("Deploy Prod")),
         tone: "warning",
         inlinePrimary: true,
-        ...(prodBlocked ? { disabled: true, warning: blockedWarning } : {}),
+        ...(prodBlocked
+          ? { disabled: true, warning: blockedWarning }
+          : {
+              tooltip: prodCmd
+                ? m(msg("Run: {cmd}"), { cmd: prodCmd })
+                : m(msg("Run the declared ship_deploy_prod step.")),
+            }),
       });
     }
   }

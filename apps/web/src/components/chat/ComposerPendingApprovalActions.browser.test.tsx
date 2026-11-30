@@ -6,13 +6,27 @@ import { render } from "../../../test/render";
 import { ComposerPendingApprovalActions } from "./ComposerPendingApprovalActions";
 
 const DEPLOY_OPTIONS: ReadonlyArray<ThreadPendingApprovalOption> = [
-  { decision: "decline", label: "Skip", tone: "muted", inlinePrimary: true },
-  { decision: "acceptForSession", label: "Deploy Test", tone: "info", inlinePrimary: true },
+  {
+    decision: "decline",
+    label: "Skip",
+    tone: "muted",
+    inlinePrimary: true,
+    tooltip: "Skip deploy for this merge; the PR stays merged.",
+  },
+  {
+    decision: "acceptForSession",
+    label: "Deploy Test",
+    tone: "info",
+    inlinePrimary: true,
+    tooltip: "Run: scripts/ship/ship-steps.sh deploy-test",
+  },
   {
     decision: "accept",
     label: "Deploy Both (Test -> Prod)",
     tone: "success",
     inlinePrimary: true,
+    tooltip:
+      "1. scripts/ship/ship-steps.sh deploy-test -> 2. scripts/ship/ship-steps.sh deploy-prod",
   },
   {
     decision: "acceptAlways",
@@ -40,7 +54,9 @@ describe("ComposerPendingApprovalActions deploy buttons", () => {
     );
 
     await expect.element(screen.getByRole("button", { name: "Skip" })).toBeEnabled();
-    await expect.element(screen.getByRole("button", { name: "Deploy Test" })).toBeEnabled();
+    await expect
+      .element(screen.getByRole("button", { name: "Deploy Test" }))
+      .toHaveAttribute("aria-description", "Run: scripts/ship/ship-steps.sh deploy-test");
     await expect
       .element(screen.getByRole("button", { name: "Deploy Both (Test -> Prod)" }))
       .toBeEnabled();

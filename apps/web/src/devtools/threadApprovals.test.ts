@@ -586,6 +586,10 @@ describe("threadApprovals unified approval subroutine", () => {
         pr: 42,
         title: "Ship feature",
         targets: { default: false, test: true, prod: true, postMergeTest: false },
+        commands: {
+          test: "scripts/ship/ship-steps.sh deploy-test",
+          prod: "scripts/ship/ship-steps.sh deploy-prod",
+        },
         prodGuard: {
           allowed: false,
           reason: "Nothing has been deployed to Test yet.",
@@ -674,6 +678,18 @@ describe("threadApprovals unified approval subroutine", () => {
         inlinePrimary: true,
       },
     ]);
+    expect(entries[0]!.approval.options?.[1]?.tooltip).toBe(
+      "Run: scripts/ship/ship-steps.sh deploy-test",
+    );
+    expect(entries[0]!.approval.options?.[2]?.tooltip).toContain(
+      "scripts/ship/ship-steps.sh deploy-test",
+    );
+    expect(entries[0]!.approval.options?.[2]?.tooltip).toContain(
+      "scripts/ship/ship-steps.sh deploy-prod",
+    );
+    expect(entries[0]!.approval.options?.[3]?.warning).toBe(
+      "Nothing has been deployed to Test yet.",
+    );
 
     // 2. Auto-Test succeeded: Skip + enabled Deploy Prod
     expect(entries[1]!.approval.options?.map((o) => `${o.label}:${o.disabled ?? false}`)).toEqual([

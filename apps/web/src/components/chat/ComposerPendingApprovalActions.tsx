@@ -79,9 +79,10 @@ export const ComposerPendingApprovalActions = memo(function ComposerPendingAppro
     <>
       {primaryOptions.map((option) => {
         const optionDisabled = disabled || option.disabled === true || isResponding || !canRespond;
+        const tooltipText = option.warning ?? option.tooltip;
         const buttonProps = {
           disabled: optionDisabled,
-          "aria-description": option.warning,
+          "aria-description": tooltipText,
           onClick: () => {
             if (!optionDisabled) {
               void onRespondToApproval(requestId, option.decision);
@@ -90,7 +91,7 @@ export const ComposerPendingApprovalActions = memo(function ComposerPendingAppro
         };
         const content = (
           <>
-            {option.warning ? <TriangleAlertIcon className="size-3 shrink-0" /> : null}
+            {option.warning ? <TriangleAlertIcon className="me-1 size-3 shrink-0" /> : null}
             <span
               className={
                 presentation === "inline"
@@ -131,19 +132,24 @@ export const ComposerPendingApprovalActions = memo(function ComposerPendingAppro
             {content}
           </Button>
         );
-        if (!option.warning) return button;
+        const tooltipSide = option.tone ? "bottom" : "top";
+        if (!tooltipText) return button;
         if (optionDisabled) {
           return (
             <Tooltip key={option.decision}>
               <TooltipTrigger render={<span className="inline-flex" />}>{button}</TooltipTrigger>
-              <TooltipPopup side="top">{option.warning}</TooltipPopup>
+              <TooltipPopup side={tooltipSide} className="max-w-96 whitespace-normal">
+                {tooltipText}
+              </TooltipPopup>
             </Tooltip>
           );
         }
         return (
           <Tooltip key={option.decision}>
             <TooltipTrigger render={button} />
-            <TooltipPopup side="top">{option.warning}</TooltipPopup>
+            <TooltipPopup side={tooltipSide} className="max-w-96 whitespace-normal">
+              {tooltipText}
+            </TooltipPopup>
           </Tooltip>
         );
       })}

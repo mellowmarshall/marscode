@@ -136,6 +136,18 @@ export async function runPostMergeDeploy(input: {
     run: deps.run,
   });
 
+  const cmdDefault = targets.default ? decl.deploy.trim() : "";
+  const cmdTest = decl.deployTest.trim() || (targets.postMergeTest ? decl.postMerge.trim() : "");
+  const cmdProd = decl.deployProd.trim();
+  const commands =
+    cmdDefault || cmdTest || cmdProd
+      ? {
+          ...(cmdDefault ? { default: cmdDefault } : {}),
+          ...(cmdTest ? { test: cmdTest } : {}),
+          ...(cmdProd ? { prod: cmdProd } : {}),
+        }
+      : undefined;
+
   const deploySpec: GuardDeployRequestSpec = {
     repo: repoKey,
     sha: baseSha,
@@ -143,6 +155,7 @@ export async function runPostMergeDeploy(input: {
     pr,
     ...(job.title ? { title: job.title } : {}),
     targets,
+    ...(commands ? { commands } : {}),
     ...(state?.testSha ? { testSha: state.testSha } : {}),
     ...(state?.prodSha ? { prodSha: state.prodSha } : {}),
     ...(input.postMergeRan

@@ -2,6 +2,7 @@
 import { DEPLOY_APPROVAL_GUARD } from "@t3tools/guard-protocol/deploy-approval";
 import {
   parseGuardDeploySpec,
+  type GuardDeployCommandsSpec,
   type GuardDeployRequestSpec,
   type GuardDeployTargetsSpec,
 } from "@t3tools/guard-protocol/deploy-request";
@@ -51,11 +52,14 @@ function findRepoDeployState(queueRoot: string, repoSlug: string): RepoDeploySta
   return listRepoDeployStates(queueRoot).find((s) => normalizeRepoSlug(s.repo) === target) ?? null;
 }
 
-async function readDeclaredTargetsAtCommit(
+async function readDeclaredDeployAtCommit(
   run: ProcessRunner,
   primary: string,
   sha: string,
-): Promise<GuardDeployTargetsSpec | null> {
+): Promise<{
+  readonly targets: GuardDeployTargetsSpec;
+  readonly commands: GuardDeployCommandsSpec;
+} | null> {
   if (!primary) return null;
   const confRes = await run({
     command: "git",
@@ -74,13 +78,24 @@ async function readDeclaredTargetsAtCommit(
     ".tree-guard.conf",
   );
   const targets = declaredDeployTargets(decl);
-  return hasAnyDeployTarget(targets) ? targets : null;
+  if (!hasAnyDeployTarget(targets)) return null;
+  const cmdDefault = targets.default ? decl.deploy.trim() : "";
+  const cmdTest = decl.deployTest.trim() || (targets.postMergeTest ? decl.postMerge.trim() : "");
+  const cmdProd = decl.deployProd.trim();
+  return {
+    targets,
+    commands: {
+      ...(cmdDefault ? { default: cmdDefault } : {}),
+      ...(cmdTest ? { test: cmdTest } : {}),
+      ...(cmdProd ? { prod: cmdProd } : {}),
+    },
+  };
 }
 
 /**
- * Recomputes declared deploy targets, `prodGuard`, and current Test/Prod SHAs from the server's
- * authoritative primary checkout and ship-queue state on disk so a caller cannot spoof targets or
- * `prodGuard.allowed = true` to bypass prod-ahead-of-test.
+ * Recomputes declared deploy targets, commands, `prodGuard`, and current Test/Prod SHAs from the
+ * server's authoritative primary checkout and ship-queue state on disk so a caller cannot spoof
+ * targets, commands, or `prodGuard.allowed = true` to bypass prod-ahead-of-test.
  */
 export async function resolveAuthoritativeDeploySpec(
   queueRoot: string,
@@ -90,7 +105,9 @@ export async function resolveAuthoritativeDeploySpec(
   const state = findRepoDeployState(queueRoot, spec.repo);
   const primary = primaryOverride?.trim() || state?.primary || "";
   const run = defaultDeps(queueRoot).run;
-  const targets = (await readDeclaredTargetsAtCommit(run, primary, spec.sha)) ?? spec.targets;
+  const declared = await readDeclaredDeployAtCommit(run, primary, spec.sha);
+  const targets = declared?.targets ?? spec.targets;
+  const commands = declared?.commands ?? spec.commands;
 
   let prodGuard: GuardDeployRequestSpec["prodGuard"];
   if (!targets.prod || !hasTestEnvironment(targets)) {
@@ -113,6 +130,7 @@ export async function resolveAuthoritativeDeploySpec(
   return {
     ...spec,
     targets,
+    ...(commands ? { commands } : {}),
     ...(state?.testSha ? { testSha: state.testSha } : {}),
     ...(state?.prodSha ? { prodSha: state.prodSha } : {}),
     prodGuard,
