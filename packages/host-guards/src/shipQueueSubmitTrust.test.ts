@@ -102,6 +102,35 @@ describe("isTrustedShipQueueSubmit", () => {
           argv: ["node", REAL_SCRIPT, "submit", "--no-start", `${HOME}/src/wt`, "feat/74"],
         }),
         802: submit({ exe: "/usr/bin/node-link" }),
+        803: submit({
+          argv: [
+            "node",
+            LINK_SCRIPT,
+            "submit",
+            "--review-thread",
+            "thread:x",
+            "wt",
+            "feat/74",
+            "t",
+            "b.md",
+          ],
+        }),
+        804: submit({
+          argv: [
+            "node",
+            LINK_SCRIPT,
+            "submit",
+            "--review",
+            "r.md",
+            "--review-thread=t",
+            "--",
+            "wt",
+            "feat/74",
+          ],
+        }),
+        805: submit({
+          argv: ["node", LINK_SCRIPT, "submit", "--review=r.md", "--no-start", "wt", "feat/74"],
+        }),
         // Probes: any other node, an agent-writable copy of the script, flags, or another shape.
         810: submit({ exe: "/usr/bin/node" }),
         811: submit({
@@ -125,12 +154,29 @@ describe("isTrustedShipQueueSubmit", () => {
         }),
         821: submit({ exe: `${NODE} (deleted)` }),
         822: submit({ argv: ["node"] }),
+        // A review option names no worktree or branch: its value is never read as one.
+        823: submit({ argv: ["node", LINK_SCRIPT, "submit", "--review-thread", "wt", "feat/74"] }),
+        824: submit({
+          argv: ["node", LINK_SCRIPT, "submit", "--review", "wt", "feat/74", "feat/74"],
+        }),
+        825: submit({ argv: ["node", LINK_SCRIPT, "submit", "--force", "wt", "feat/74"] }),
+        826: submit({ argv: ["node", LINK_SCRIPT, "submit", "--review-thread"] }),
+        827: submit({ argv: ["node", LINK_SCRIPT, "work", "submit", "wt", "feat/74"] }),
+        828: submit({ argv: ["node", LINK_SCRIPT, "submit", "--review", "", "wt", "feat/74"] }),
+        829: submit({ argv: ["node", LINK_SCRIPT, "submit", "--review=", "wt", "feat/74"] }),
+        830: submit({ argv: ["node", LINK_SCRIPT, "submit", "--review-thread=", "wt", "feat/74"] }),
       },
     });
     expect(isTrustedShipQueueSubmit(800, input, fs)).toBe(true);
     expect(isTrustedShipQueueSubmit(801, input, fs)).toBe(true);
     expect(isTrustedShipQueueSubmit(802, input, fs)).toBe(true);
-    for (const pid of [810, 811, 812, 813, 814, 815, 816, 817, 818, 819, 820, 821, 822, 999]) {
+    for (const pid of [803, 804, 805]) {
+      expect(isTrustedShipQueueSubmit(pid, input, fs), String(pid)).toBe(true);
+    }
+    for (const pid of [
+      810, 811, 812, 813, 814, 815, 816, 817, 818, 819, 820, 821, 822, 823, 824, 825, 826, 827, 828,
+      829, 830, 999,
+    ]) {
       expect(isTrustedShipQueueSubmit(pid, input, fs), String(pid)).toBe(false);
     }
   });

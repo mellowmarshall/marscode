@@ -78,6 +78,34 @@ function matchesStagedVersion(script: string, queueRoot: string, procFs: ProcFsR
 }
 
 /**
+ * What follows `submit` once its leading options are read as the queue's own parser reads them:
+ * `--no-start` anywhere, then `--review FILE`, `--review-thread ID` (or their `=` forms) and `--`.
+ * Any other leading option is not a submit the queue would run.
+ */
+function submitPositionals(args: ReadonlyArray<string>): ReadonlyArray<string> | null {
+  const rest = args.filter((a) => a !== "--no-start");
+  let i = 0;
+  while (i < rest.length) {
+    const arg = rest[i]!;
+    if (arg === "--review" || arg === "--review-thread") {
+      if (!rest[i + 1]) return null;
+      i += 2;
+    } else if (arg.startsWith("--review=") || arg.startsWith("--review-thread=")) {
+      if (arg.endsWith("=")) return null;
+      i += 1;
+    } else if (arg === "--") {
+      i += 1;
+      break;
+    } else if (arg.startsWith("-")) {
+      return null;
+    } else {
+      break;
+    }
+  }
+  return rest.slice(i);
+}
+
+/**
  * The installer's pinned node running its script (hashing like the staged version) as
  * `submit <worktree> <branch>`, from a clean env. The wrapper, script and versions are writable by
  * this uid, so this stops other threads' stray processes, not a same-uid attacker.
@@ -97,8 +125,11 @@ export function isTrustedShipQueueSubmit(
   const argv = readProcArgv(pid, procFs);
   if (!argv[1] || procFs.realpath(argv[1]) !== installed.script) return false;
   if (!matchesStagedVersion(installed.script, input.queueRoot, procFs)) return false;
-  const [sub, worktreeArg, branchArg] = argv.slice(2).filter((a) => a !== "--no-start");
-  if (sub !== "submit" || !worktreeArg || branchArg !== input.branch) return false;
+  if (argv[2] !== "submit") return false;
+  const positionals = submitPositionals(argv.slice(3));
+  if (!positionals) return false;
+  const [worktreeArg, branchArg] = positionals;
+  if (!worktreeArg || branchArg !== input.branch) return false;
   const procCwd = procFs.readLink(`/proc/${pid}/cwd`);
   if (!procCwd) return false;
   return procFs.realpath(NodePath.resolve(procCwd, worktreeArg)) === input.worktree;
