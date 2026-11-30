@@ -118,7 +118,6 @@ describe("drillTrust env values that end in '='", () => {
     expect(
       checkDrill([`${path}:${node}`], { ...shims, [node]: mine }, { realNode: `${node}/node` }),
     ).toBe(true);
-    // Owned by another user, writable by group or others, or absent: not trusted.
     expect(
       checkDrill([path], { ...shims, "/home/testuser/.local/bin": { uid: 1001, mode: 0o040755 } }),
     ).toBe(false);
@@ -129,7 +128,6 @@ describe("drillTrust env values that end in '='", () => {
       }),
     ).toBe(false);
     expect(checkDrill([path])).toBe(false);
-    // Any other directory under the home stays untrusted.
     expect(
       checkDrill([`${path}:/home/testuser/.cargo/bin`], {
         ...shims,

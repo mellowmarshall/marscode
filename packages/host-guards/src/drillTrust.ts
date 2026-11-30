@@ -113,8 +113,6 @@ function isUnsafePathValue(
   const trustedConfigured = new Set<string>();
   const realSourceRoot = procFs.realpath(config.sourceRoot);
   const realDataRoot = procFs.realpath(config.dataRoot);
-  // The guard installs its own shims in ~/.local/bin and ~/.local/guards, and a drill reaches the
-  // guard only through them; the configured node's directory is where that node's tools live.
   const home = procFs.canonicalHome();
   const ownDirs = [
     ...(home
