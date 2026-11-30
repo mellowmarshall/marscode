@@ -659,7 +659,7 @@ export function UsagePage() {
       {showingLimits || showingReviews || showingCerno ? null : (
         <UsageModelDialogHost
           models={merged.models}
-          environments={selectedEnvironments}
+          environments={shown?.environments ?? selectedEnvironments}
           metric={metric === "tokens" ? "tokens" : "cost"}
           chartWindow={{
             days,
