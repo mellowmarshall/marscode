@@ -1,9 +1,8 @@
 // @effect-diagnostics nodeBuiltinImport:off globalDate:off
 import * as NodeFS from "node:fs";
-import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
-import { normalizeDepRepoKey } from "./depsEcosystems.ts";
+import { normalizeDepRepoKey, resolveSafeTmpDir } from "./depsEcosystems.ts";
 import type { ExportPatchReceipt } from "./depsExportPatch.ts";
 import { runRenovatePrepare } from "./depsRenovateRun.ts";
 import { readRepoDependencyFilesAtRef, resolveRegisteredRepoPrimary } from "./depsRepoFiles.ts";
@@ -87,7 +86,7 @@ async function resolveWorktreeRoot(
   if (envDataRoot && NodePath.isAbsolute(envDataRoot)) {
     return NodePath.join(envDataRoot, repoDirName);
   }
-  return NodePath.join(NodeOS.tmpdir(), "ship-queue-deps-worktrees", repoDirName);
+  return NodePath.join(resolveSafeTmpDir(), "ship-queue-deps-worktrees", repoDirName);
 }
 
 async function cleanupWorktreeAndBranch(

@@ -10,6 +10,7 @@ import {
   detectActiveManagers,
   ensureRenovateCacheDir,
   renovateEcosystemPackageRules,
+  resolveSafeTmpDir,
 } from "./depsEcosystems.ts";
 import type { ExportPatchReceipt } from "./depsExportPatch.ts";
 import { defaultRenovateBin, MINIMUM_RELEASE_AGE } from "./depsRenovate.ts";
@@ -121,7 +122,7 @@ export async function runRenovatePrepare(input: {
   const hasPins = paths.includes("infra/ci-host/sq_pins.json");
   const enabledManagers = detectActiveManagers(paths, hasPins);
   const cacheDir = ensureRenovateCacheDir(input.queueRoot, renovateBin, input.repoSlug);
-  const work = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "sq-renovate-prep-"));
+  const work = NodeFS.mkdtempSync(NodePath.join(resolveSafeTmpDir(), "sq-renovate-prep-"));
   try {
     const template =
       '{ "errors": {{#if artifactErrors}}{{{toJSON artifactErrors}}}{{else}}[]{{/if}}, ' +

@@ -4,6 +4,7 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
 import { normalizeDepRepoKey } from "./depsEcosystems.ts";
+import { type DepsExceptionOptions, isDepsExemptRepo } from "./depsExceptions.ts";
 import type { renovateLookup } from "./depsRenovate.ts";
 import { defaultScanRepo, resolveRegisteredRepoPrimary } from "./depsRepoFiles.ts";
 import { SqliteDepsStore } from "./depsStore.ts";
@@ -39,6 +40,7 @@ export interface DepsScanOptions {
     | undefined;
   readonly lookup?: typeof renovateLookup | undefined;
   readonly concurrency?: number | undefined;
+  readonly exceptionOptions?: DepsExceptionOptions | undefined;
   readonly onClaim?:
     | ((claim: { readonly started: boolean; readonly reason?: string }) => void)
     | undefined;
@@ -88,6 +90,10 @@ export async function scanShipQueueDepsRepo(
   const repo = normalizeDepRepoKey(input.repo);
   if (!DEP_REPO_NAME_RE.test(repo)) {
     return { ok: false, error: "Invalid repository name" };
+  }
+  if (input.due && isDepsExemptRepo(repo, options.exceptionOptions)) {
+    options.onClaim?.({ started: false, reason: "exempt" });
+    return { ok: true, skipped: true };
   }
   const now = nowSec(options.nowEpochSec);
   const store = new SqliteDepsStore(options.queueRoot);
@@ -235,18 +241,26 @@ export async function scanDueDepsRepos(options: DepsScanOptions): Promise<{
     .map((e) => e.name)
     .toSorted();
 
-  if (names.length === 0) return { scanned, skipped, failed };
+  const eligible: string[] = [];
+  for (const name of names) {
+    if (isDepsExemptRepo(name, options.exceptionOptions)) {
+      skipped.push(name);
+    } else {
+      eligible.push(name);
+    }
+  }
+  if (eligible.length === 0) return { scanned, skipped: skipped.toSorted(), failed };
 
   const priorities = new Map<string, readonly [number, number]>();
   const store = new SqliteDepsStore(options.queueRoot);
   try {
-    for (const name of names) {
+    for (const name of eligible) {
       priorities.set(name, scanPriorityKey(store.getRepoState(name)));
     }
   } finally {
     store.close();
   }
-  const ordered = [...names].toSorted((a, b) => {
+  const ordered = [...eligible].toSorted((a, b) => {
     const pa = priorities.get(a) ?? [3, 0];
     const pb = priorities.get(b) ?? [3, 0];
     return pa[0] - pb[0] || pa[1] - pb[1] || a.localeCompare(b);
@@ -288,9 +302,13 @@ export function evaluateDepsGate(input: {
   readonly worktree: string;
   readonly files: Readonly<Record<string, string>>;
   readonly nowEpochSec?: (() => number) | undefined;
+  readonly exceptionOptions?: DepsExceptionOptions | undefined;
 }): { readonly allowed: boolean; readonly reason: string } {
   const now = nowSec(input.nowEpochSec);
   const repoKey = normalizeDepRepoKey(input.repo);
+  if (isDepsExemptRepo(repoKey, input.exceptionOptions)) {
+    return { allowed: true, reason: "exempt" };
+  }
   const store = new SqliteDepsStore(input.queueRoot);
   try {
     store.importLegacyJsonIfNeeded(now);

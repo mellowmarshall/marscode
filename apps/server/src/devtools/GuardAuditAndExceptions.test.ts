@@ -396,6 +396,36 @@ describe("Guard audit stats, refusals.jsonl, and privileged /guards/exceptions A
         },
       });
 
+      // Toggle dependencies exempt on -> writes "exempt"; toggle off -> removes key
+      const enableDeps = await handler(
+        new Request("http://127.0.0.1/api/devtools/guards/exceptions", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ repo: "marscode", scope: "dependencies", enabled: true }),
+        }),
+      );
+      expect(enableDeps.status).toBe(200);
+      expect(JSON.parse(NodeFS.readFileSync(excPath, "utf8"))).toEqual({
+        repos: {
+          "legacy-repo": { playbook: { "9/Repo evidence": "old verbose reason" } },
+          marscode: { dependencies: "exempt", guards: "exempt", playbook: { size: "waived" } },
+        },
+      });
+
+      await handler(
+        new Request("http://127.0.0.1/api/devtools/guards/exceptions", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ repo: "marscode", scope: "dependencies", enabled: false }),
+        }),
+      );
+      expect(JSON.parse(NodeFS.readFileSync(excPath, "utf8"))).toEqual({
+        repos: {
+          "legacy-repo": { playbook: { "9/Repo evidence": "old verbose reason" } },
+          marscode: { guards: "exempt", playbook: { size: "waived" } },
+        },
+      });
+
       // Toggle size off -> prunes empty playbook; toggle guards off -> prunes empty repo
       await handler(
         new Request("http://127.0.0.1/api/devtools/guards/exceptions", {

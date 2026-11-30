@@ -2,6 +2,7 @@
 import * as NodeCrypto from "node:crypto";
 
 import { normalizeDepRepoKey } from "./depsEcosystems.ts";
+import { type DepsExceptionOptions, isDepsExemptRepo } from "./depsExceptions.ts";
 import {
   computeReportDigest,
   readRegisteredRepoDependencyFiles,
@@ -186,6 +187,7 @@ function locateAndValidateReport(
 export function listShipQueueDeps(
   queueRoot: string,
   nowEpochSec?: () => number,
+  exceptionOptions?: DepsExceptionOptions,
 ): { readonly queueRoot: string; readonly repos: ReadonlyArray<DepRepoSummary> } {
   const store = new SqliteDepsStore(queueRoot);
   try {
@@ -193,7 +195,11 @@ export function listShipQueueDeps(
     const states = store.listRepoStates(now);
     return {
       queueRoot,
-      repos: states.map((s) => summarizeDepRepoState(s, now)),
+      repos: states.map((s) => {
+        const summary = summarizeDepRepoState(s, now);
+        if (!isDepsExemptRepo(s.repo, exceptionOptions)) return summary;
+        return { ...summary, exempt: true, active: false, holding: false };
+      }),
     };
   } finally {
     store.close();

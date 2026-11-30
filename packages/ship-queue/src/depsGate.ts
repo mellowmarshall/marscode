@@ -2,6 +2,7 @@
 import * as NodePath from "node:path";
 
 import { normalizeDepRepoKey } from "./depsEcosystems.ts";
+import { type DepsExceptionOptions, isDepsExemptRepo } from "./depsExceptions.ts";
 import { readRepoDependencyFilesAtRef } from "./depsRepoFiles.ts";
 import { evaluateDepsGate } from "./depsScan.ts";
 import { SqliteDepsStore } from "./depsStore.ts";
@@ -29,8 +30,16 @@ export async function checkJobDepsGate(
   deps: ShipQueueDeps,
   job: JobRecord,
   commitRef: string,
+  exceptionOptions?: DepsExceptionOptions,
 ): Promise<"go" | "blocked"> {
   const repoKey = normalizeDepRepoKey(job.repo);
+  if (isDepsExemptRepo(repoKey, exceptionOptions)) {
+    if (job.waiting_for === "dependencies") {
+      mark(deps.root, job.id, `DEPENDENCIES_CLEARED job=${job.id} repo=${repoKey} reason=exempt`);
+      updateJob(deps.root, job.id, { state: "running", waiting_for: undefined });
+    }
+    return "go";
+  }
   const now = clockEpochSec(deps);
   const store = new SqliteDepsStore(deps.root);
   let holding = false;
@@ -75,6 +84,7 @@ export async function checkJobDepsGate(
     worktree: job.worktree,
     files,
     nowEpochSec: () => now,
+    exceptionOptions,
   });
 
   if (!gate.allowed) {

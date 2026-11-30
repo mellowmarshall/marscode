@@ -103,6 +103,7 @@ export interface DepRepoSummary {
   readonly scannedAt: number | null;
   readonly active: boolean;
   readonly holding: boolean;
+  readonly exempt?: boolean | undefined;
   readonly pendingCount: number;
   readonly waitingCount: number;
   readonly heldCount: number;

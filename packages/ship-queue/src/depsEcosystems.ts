@@ -1,5 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off
 import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import { DEP_REPO_NAME_RE } from "./depsTypes.ts";
@@ -302,6 +303,20 @@ const RENOVATE_ENV_ALLOWLIST: ReadonlySet<string> = new Set([
   "NODE_EXTRA_CA_CERTS",
 ]);
 
+/**
+ * Returns `os.tmpdir()` when it exists as a directory, otherwise falls back to `/tmp`.
+ * Detached workers can outlive an ephemeral session `TMPDIR` whose parent directory was removed.
+ */
+export function resolveSafeTmpDir(): string {
+  const dir = NodeOS.tmpdir();
+  try {
+    if (NodeFS.statSync(dir).isDirectory()) return dir;
+  } catch {
+    // Ephemeral TMPDIR disappeared; fall back to /tmp.
+  }
+  return "/tmp";
+}
+
 export function buildSafeRenovateEnv(
   extra: Readonly<Record<string, string>>,
   sourceEnv: NodeJS.ProcessEnv = process.env,
@@ -310,6 +325,13 @@ export function buildSafeRenovateEnv(
   for (const key of RENOVATE_ENV_ALLOWLIST) {
     const value = sourceEnv[key];
     if (value !== undefined) env[key] = value;
+  }
+  if (env.TMPDIR) {
+    try {
+      if (!NodeFS.statSync(env.TMPDIR).isDirectory()) env.TMPDIR = resolveSafeTmpDir();
+    } catch {
+      env.TMPDIR = resolveSafeTmpDir();
+    }
   }
   return { ...env, ...extra };
 }
