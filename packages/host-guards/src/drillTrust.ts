@@ -113,7 +113,16 @@ function isUnsafePathValue(
   const trustedConfigured = new Set<string>();
   const realSourceRoot = procFs.realpath(config.sourceRoot);
   const realDataRoot = procFs.realpath(config.dataRoot);
-  for (const dir of config.trustedPathDirs) {
+  // The guard installs its own shims in ~/.local/bin and ~/.local/guards, and a drill reaches the
+  // guard only through them; the configured node's directory is where that node's tools live.
+  const home = procFs.canonicalHome();
+  const ownDirs = [
+    ...(home
+      ? [NodePath.join(home, ".local", "bin"), NodePath.join(home, ".local", "guards")]
+      : []),
+    ...(config.realNode ? [NodePath.dirname(config.realNode)] : []),
+  ];
+  for (const dir of [...ownDirs, ...config.trustedPathDirs]) {
     const resolved = procFs.realpath(dir);
     const withSlash = resolved.endsWith("/") ? resolved : `${resolved}/`;
     if (UNSAFE_PATH_PREFIXES.some((prefix) => withSlash.startsWith(prefix))) continue;

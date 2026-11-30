@@ -17,7 +17,13 @@ afterEach(() => {
 
 const SYSTEM_DIRS = new Set(["/usr/local/bin", "/usr/bin", "/bin"]);
 
-function drillProcFs(top: string, environ: ReadonlyArray<string>): ProcFsReader {
+type DirStat = { readonly uid: number; readonly mode: number };
+
+function drillProcFs(
+  top: string,
+  environ: ReadonlyArray<string>,
+  ownedDirs: Readonly<Record<string, DirStat>> = {},
+): ProcFsReader {
   return {
     hasProc: () => true,
     selfPid: () => 500,
@@ -46,6 +52,8 @@ function drillProcFs(top: string, environ: ReadonlyArray<string>): ProcFsReader 
         return { dev: 1, ino: 10, uid: 0, mode: 0o100755, isFile: true };
       if (SYSTEM_DIRS.has(target))
         return { dev: 1, ino: 20, uid: 0, mode: 0o040755, isFile: false };
+      const owned = ownedDirs[target];
+      if (owned) return { dev: 1, ino: 30, uid: owned.uid, mode: owned.mode, isFile: false };
       return null;
     },
     lstat: () => null,
@@ -54,7 +62,11 @@ function drillProcFs(top: string, environ: ReadonlyArray<string>): ProcFsReader 
   };
 }
 
-function checkDrill(environ: ReadonlyArray<string>): boolean {
+function checkDrill(
+  environ: ReadonlyArray<string>,
+  ownedDirs: Readonly<Record<string, DirStat>> = {},
+  extraConfig: Readonly<Record<string, unknown>> = {},
+): boolean {
   const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "hg-drill-"));
   tempDirs.push(root);
   const top = NodeFS.realpathSync(root);
@@ -70,6 +82,7 @@ function checkDrill(environ: ReadonlyArray<string>): boolean {
       stateDir: NodePath.join(top, "state"),
       realGit: "/usr/bin/git",
       realGh: "/usr/bin/gh",
+      ...extraConfig,
     }),
   );
   // Not a git repo: no default base ref, so the check skips the committed-blob comparison.
@@ -79,7 +92,7 @@ function checkDrill(environ: ReadonlyArray<string>): boolean {
     allowedPaths: ["scripts/drill.sh"],
     requireCleanMerged: false,
     config: loadHostConfig({ configPath }),
-    procFs: drillProcFs(top, environ),
+    procFs: drillProcFs(top, environ, ownedDirs),
   });
 }
 
@@ -93,6 +106,36 @@ describe("drillTrust env values that end in '='", () => {
     expect(checkDrill(["PATH=/usr/bin:/bin", "LD_PRELOAD=/opt/lib/x.so="])).toBe(false);
     expect(checkDrill(["PATH=/usr/bin:/bin", "BASH_ENV=="])).toBe(false);
     expect(checkDrill(["PATH=/usr/bin:/bin", "BASH_FUNC_ls%%=() { :; }="])).toBe(false);
+  });
+
+  it("trusts the guard's own shim directories and the configured node's directory on PATH", () => {
+    const mine = { uid: 1000, mode: 0o040755 };
+    const shims = { "/home/testuser/.local/bin": mine, "/home/testuser/.local/guards": mine };
+    const path = "PATH=/home/testuser/.local/bin:/home/testuser/.local/guards:/usr/bin:/bin";
+    expect(checkDrill([path], shims)).toBe(true);
+    const node = "/home/testuser/.nvm/versions/node/v1/bin";
+    expect(checkDrill([`${path}:${node}`], { ...shims, [node]: mine })).toBe(false);
+    expect(
+      checkDrill([`${path}:${node}`], { ...shims, [node]: mine }, { realNode: `${node}/node` }),
+    ).toBe(true);
+    // Owned by another user, writable by group or others, or absent: not trusted.
+    expect(
+      checkDrill([path], { ...shims, "/home/testuser/.local/bin": { uid: 1001, mode: 0o040755 } }),
+    ).toBe(false);
+    expect(
+      checkDrill([path], {
+        ...shims,
+        "/home/testuser/.local/guards": { uid: 1000, mode: 0o040775 },
+      }),
+    ).toBe(false);
+    expect(checkDrill([path])).toBe(false);
+    // Any other directory under the home stays untrusted.
+    expect(
+      checkDrill([`${path}:/home/testuser/.cargo/bin`], {
+        ...shims,
+        "/home/testuser/.cargo/bin": mine,
+      }),
+    ).toBe(false);
   });
 
   it("rejects PATH segments ending in '=' as untrusted or relative dirs", () => {
