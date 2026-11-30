@@ -43,6 +43,36 @@ export function shipGrantCommand(worktree: string, branch: string): ReadonlyArra
   return ["ship-queue", "submit", worktree, branch];
 }
 
+function shellQuote(arg: string): string {
+  return `'${arg.replace(/'/g, "'\\''")}'`;
+}
+
+/** Full runnable `marscode-guard override ship-queue` command for a protected diff. */
+export function shipOverrideCommand(input: {
+  readonly worktree: string;
+  readonly branch: string;
+  readonly protectedPaths: ReadonlyArray<string>;
+}): string {
+  const refusal = `protected diff: ${input.protectedPaths.join(", ")}`;
+  return [
+    "marscode-guard",
+    "override",
+    "ship-queue",
+    shellQuote(refusal),
+    "--cwd",
+    shellQuote(input.worktree),
+    "--worktree",
+    shellQuote(input.worktree),
+    "--branch",
+    shellQuote(input.branch),
+    "--",
+    "ship-queue",
+    "submit",
+    shellQuote(input.worktree),
+    shellQuote(input.branch),
+  ].join(" ");
+}
+
 /**
  * `#6` guard-protocol: bundle inspection and the grant lookup, with no local digest logic. The
  * worker names its job, so the broker binds the check to that job's recorded thread.
@@ -391,9 +421,14 @@ export async function houseStages(
       bundle,
       jobId: job.id,
     });
+    const overrideCmd = shipOverrideCommand({
+      worktree: job.worktree,
+      branch: job.branch,
+      protectedPaths: bundle.protected_paths,
+    });
     const window = asked?.ok
       ? "the queue opened the owner's approval window"
-      : `the queue could not open the owner's window (${asked?.reason ?? "no broker"}); run: marscode-guard override ship-queue`;
+      : `the queue could not open the owner's window (${asked?.reason ?? "no broker"}); run: ${overrideCmd}`;
     mark(
       deps.root,
       job.id,

@@ -19,6 +19,7 @@ import {
   readRepoDeployState,
   reconcileActiveDeployRun,
   recordPostMergeDeployState,
+  repoDeployApprovalsDir,
   repoDeployLockPath,
   repoDeployWorktreePath,
 } from "./deployState.ts";
@@ -487,5 +488,68 @@ describe("ship-queue generic deploy targets and prod-ahead-of-test guard", () =>
     );
     expect(blockedProd).toBe(1);
     expect(fixture.io.stderrText()).toContain("Nothing has been deployed to Test yet");
+  });
+
+  it("passes approval file, SHIP_QUEUE_ROOT, and SHIP_QUEUE_BASE_SHA to deploy steps, strips HOST_GUARDS_TEST, and sweeps stale approval files", async () => {
+    const fixture = createFixture(
+      ["ship_deploy_test=scripts/ship/ship-steps.sh deploy-test"],
+      [
+        "#!/usr/bin/env bash",
+        "set -euo pipefail",
+        'printf "%s|%s|%s|%s\\n" "$SHIP_QUEUE_ROOT" "$SHIP_QUEUE_BASE_SHA" "$SHIP_QUEUE_DEPLOY_APPROVAL_FILE" "${HOST_GUARDS_TEST:-}" >> "${SHIP_QUEUE_STATE}/env.log"',
+        'if [ -n "$SHIP_QUEUE_DEPLOY_APPROVAL_FILE" ]; then [ -f "$SHIP_QUEUE_DEPLOY_APPROVAL_FILE" ]; fi',
+        "",
+      ].join("\n"),
+    );
+    const sha = runGit(fixture.primary, ["rev-parse", "HEAD"]);
+    const approvalsDir = repoDeployApprovalsDir(fixture.root, "acme/demo");
+    NodeFS.mkdirSync(approvalsDir, { recursive: true, mode: 0o700 });
+    const managedApproval = NodePath.join(approvalsDir, "dep-managed.json");
+    NodeFS.writeFileSync(managedApproval, '{"ok":true}\n', { mode: 0o600 });
+    const staleApproval = NodePath.join(approvalsDir, "dep-stale.json");
+    NodeFS.writeFileSync(staleApproval, '{"stale":true}\n', { mode: 0o600 });
+    const oldTime = new Date("2020-01-01T00:00:00.000Z");
+    NodeFS.utimesSync(staleApproval, oldTime, oldTime);
+
+    const exit1 = await runDeploySubcommand(
+      fixture.root,
+      [fixture.primary, "--env", "test", "--approval-file", managedApproval],
+      {
+        ...fixture.io,
+        env: { ...fixture.io.env, HOST_GUARDS_TEST: "1" },
+      },
+      fixture.deps,
+    );
+    expect(exit1).toBe(0);
+    // Managed approval file and expired leftover files inside deploy-approvals/ are cleaned up.
+    expect(NodeFS.existsSync(managedApproval)).toBe(false);
+    expect(NodeFS.existsSync(staleApproval)).toBe(false);
+
+    // Without --approval-file, ambient SHIP_QUEUE_DEPLOY_APPROVAL_FILE is cleared.
+    const exit2 = await runDeploySubcommand(
+      fixture.root,
+      [fixture.primary, "--env", "test"],
+      {
+        ...fixture.io,
+        env: {
+          ...fixture.io.env,
+          HOST_GUARDS_TEST: "1",
+          SHIP_QUEUE_DEPLOY_APPROVAL_FILE: "/tmp/ambient-stale.json",
+        },
+      },
+      fixture.deps,
+    );
+    expect(exit2).toBe(0);
+
+    const lines = NodeFS.readFileSync(
+      NodePath.join(fixture.root, "repos", "acme", "demo", "env.log"),
+      "utf8",
+    )
+      .trim()
+      .split("\n");
+    expect(lines).toEqual([
+      `${fixture.root}|${sha}|${managedApproval}|`,
+      `${fixture.root}|${sha}||`,
+    ]);
   });
 });

@@ -71,6 +71,7 @@ export const handleShipQueueRoute = Effect.fn("DevtoolsShipQueueRoutes.handle")(
         sha,
         threadId,
         actor: `${session.method}:${session.subject}`,
+        signApproval: (req) => broker.signDeployApproval(req),
       }),
     );
     return jsonResponse(

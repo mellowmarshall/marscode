@@ -1,10 +1,11 @@
 // @effect-diagnostics nodeBuiltinImport:off globalDate:off - Server-side Ship Queue post-merge deploy prompt listing, dismissal, and background triggering.
-import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
-import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
-import * as NodeURL from "node:url";
 
+import type {
+  SignDeployApprovalInput,
+  SignDeployApprovalResult,
+} from "@t3tools/guard-protocol/deploy-approval";
 import { loadDeployRepo, resolveDeployTargetEnv } from "@t3tools/ship-queue/deployRunner";
 import {
   DEPLOY_SHA_RE,
@@ -28,6 +29,13 @@ import { defaultDeps } from "@t3tools/ship-queue/cli";
 import { isProcessAlive, processStartTicks } from "@t3tools/ship-queue/processIdentity";
 import { lockHolder } from "@t3tools/ship-queue/processLocks";
 import { discoverRegisteredRepos } from "@t3tools/ship-queue/repoRequirements";
+
+import {
+  recordDeploySpawnError,
+  spawnDetachedDeployProcess,
+  writeDeployApprovalFile,
+  type DeployProcessSpawner,
+} from "./ShipQueueDeploySpawner.ts";
 
 export interface ShipQueueDeployRunSummary {
   readonly runId: string;
@@ -76,16 +84,7 @@ export interface ShipQueueDeploysPayload {
   readonly repos: ReadonlyArray<ShipQueueDeployPromptSummary>;
 }
 
-export type DeployProcessSpawner = (input: {
-  readonly queueRoot: string;
-  readonly primary: string;
-  readonly env: DeployEnvTarget;
-  readonly sha: string;
-  readonly runId: string;
-  readonly logPath: string;
-  readonly threadId?: string | undefined;
-  readonly actor?: string | undefined;
-}) => { readonly pid: number | undefined };
+export type DeployApprovalSigner = (input: SignDeployApprovalInput) => SignDeployApprovalResult;
 
 function toRunSummary(run: RepoDeployRun | null | undefined): ShipQueueDeployRunSummary | null {
   if (!run) return null;
@@ -101,88 +100,6 @@ function toRunSummary(run: RepoDeployRun | null | undefined): ShipQueueDeployRun
     logPath: run.logPath,
     ...(run.threadId ? { threadId: run.threadId } : {}),
   };
-}
-
-function recordSpawnError(input: {
-  readonly queueRoot: string;
-  readonly repoKey: string;
-  readonly runId: string;
-  readonly logPath: string;
-  readonly err: Error;
-}): void {
-  const message = `failed to spawn deploy process: ${input.err.message}`;
-  try {
-    NodeFS.mkdirSync(NodePath.dirname(input.logPath), { recursive: true });
-    NodeFS.appendFileSync(input.logPath, `ship-queue: ${message}\n`, "utf8");
-  } catch {
-    // ignore log write failures during spawn error handling
-  }
-  try {
-    const fresh = readRepoDeployState(input.queueRoot, input.repoKey);
-    if (!fresh?.activeRun || fresh.activeRun.runId !== input.runId) return;
-    writeRepoDeployState(input.queueRoot, input.repoKey, {
-      ...fresh,
-      activeRun: null,
-      lastRun: {
-        ...fresh.activeRun,
-        status: "failed",
-        endedAt: new Date().toISOString(),
-        exitCode: 127,
-        error: message,
-      },
-    });
-  } catch {
-    // ignore state write failures during spawn error handling
-  }
-}
-
-function defaultSpawnDeploy(
-  input: Parameters<DeployProcessSpawner>[0] & {
-    readonly repoKey: string;
-    readonly spawnEnv?: Readonly<Record<string, string | undefined>> | undefined;
-  },
-): {
-  readonly pid: number | undefined;
-} {
-  const cliPath = NodeURL.fileURLToPath(import.meta.resolve("@t3tools/ship-queue/cli"));
-  const args = [
-    cliPath,
-    "deploy",
-    input.primary,
-    "--env",
-    input.env,
-    "--sha",
-    input.sha,
-    "--run-id",
-    input.runId,
-    "--log-file",
-    input.logPath,
-    ...(input.threadId ? ["--thread-id", input.threadId] : []),
-    ...(input.actor ? ["--actor", input.actor] : []),
-  ];
-  NodeFS.mkdirSync(NodePath.dirname(input.logPath), { recursive: true });
-  const logFd = NodeFS.openSync(input.logPath, "a", 0o600);
-  try {
-    const child = NodeChildProcess.spawn(process.execPath, args, {
-      cwd: input.primary,
-      env: { ...process.env, ...input.spawnEnv, SHIP_QUEUE_ROOT: input.queueRoot },
-      detached: true,
-      stdio: ["ignore", logFd, logFd],
-    });
-    child.on("error", (err) => {
-      recordSpawnError({
-        queueRoot: input.queueRoot,
-        repoKey: input.repoKey,
-        runId: input.runId,
-        logPath: input.logPath,
-        err,
-      });
-    });
-    child.unref();
-    return { pid: child.pid };
-  } finally {
-    NodeFS.closeSync(logFd);
-  }
 }
 
 function summarizePrompt(
@@ -270,6 +187,7 @@ export interface TriggerDeployResult {
         readonly env: DeployEnvTarget;
         readonly sha: string;
         readonly logPath: string;
+        readonly approvalId?: string | undefined;
       }
     | undefined;
   readonly error?: string | undefined;
@@ -283,6 +201,7 @@ export async function triggerShipQueueDeploy(
     readonly sha?: string | undefined;
     readonly threadId?: string | undefined;
     readonly actor?: string | undefined;
+    readonly signApproval?: DeployApprovalSigner | undefined;
     readonly spawnDeploy?: DeployProcessSpawner | undefined;
     readonly spawnEnv?: Readonly<Record<string, string | undefined>> | undefined;
   },
@@ -376,29 +295,69 @@ export async function triggerShipQueueDeploy(
     activeRun: preSpawnRun,
   });
 
-  const spawned = input.spawnDeploy
-    ? input.spawnDeploy({
-        queueRoot,
-        primary: loaded.primary,
+  let approvalFile: string | undefined;
+  let approvalId: string | undefined;
+  let spawned: { readonly pid: number | undefined };
+  try {
+    if (input.signApproval) {
+      const signed = input.signApproval({
+        repo: loaded.repoKey,
         env: resolved.env,
-        sha: loaded.sha,
-        runId,
-        logPath,
+        commitSha: loaded.sha,
         threadId: input.threadId,
-        actor: input.actor,
-      })
-    : defaultSpawnDeploy({
-        queueRoot,
-        repoKey: loaded.repoKey,
-        primary: loaded.primary,
-        env: resolved.env,
-        sha: loaded.sha,
-        runId,
-        logPath,
-        threadId: input.threadId,
-        actor: input.actor,
-        spawnEnv: input.spawnEnv,
+        approvedVia: input.actor || "t3-deploy-prompt",
       });
+      if (!signed.ok) {
+        const fresh = readRepoDeployState(queueRoot, loaded.repoKey);
+        if (fresh?.activeRun?.runId === runId) {
+          writeRepoDeployState(queueRoot, loaded.repoKey, { ...fresh, activeRun: null });
+        }
+        return { ok: false, status: 503, error: signed.error };
+      }
+      approvalId = signed.envelope.payload.approvalId;
+      approvalFile = writeDeployApprovalFile(queueRoot, loaded.repoKey, runId, signed.envelope);
+    }
+
+    spawned = input.spawnDeploy
+      ? input.spawnDeploy({
+          queueRoot,
+          primary: loaded.primary,
+          env: resolved.env,
+          sha: loaded.sha,
+          runId,
+          logPath,
+          approvalFile,
+          threadId: input.threadId,
+          actor: input.actor,
+        })
+      : spawnDetachedDeployProcess({
+          queueRoot,
+          repoKey: loaded.repoKey,
+          primary: loaded.primary,
+          env: resolved.env,
+          sha: loaded.sha,
+          runId,
+          logPath,
+          approvalFile,
+          threadId: input.threadId,
+          actor: input.actor,
+          spawnEnv: input.spawnEnv,
+        });
+  } catch (err) {
+    recordDeploySpawnError({
+      queueRoot,
+      repoKey: loaded.repoKey,
+      runId,
+      logPath,
+      approvalFile,
+      err: err instanceof Error ? err : new Error(String(err)),
+    });
+    return {
+      ok: false,
+      status: 500,
+      error: `Failed to start deploy process: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
 
   const holder =
     typeof spawned.pid === "number" && spawned.pid > 0
@@ -422,6 +381,13 @@ export async function triggerShipQueueDeploy(
   return {
     ok: true,
     status: 200,
-    data: { runId, repo: loaded.repoKey, env: resolved.env, sha: loaded.sha, logPath },
+    data: {
+      runId,
+      repo: loaded.repoKey,
+      env: resolved.env,
+      sha: loaded.sha,
+      logPath,
+      ...(approvalId ? { approvalId } : {}),
+    },
   };
 }

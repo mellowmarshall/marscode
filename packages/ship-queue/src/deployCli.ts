@@ -8,7 +8,7 @@ export { loadDeployRepo, type DeployRepo };
 
 const VALID_ENVS: ReadonlySet<string> = new Set(["default", "test", "prod", "both"]);
 const USAGE =
-  "ship-queue: usage: deploy REPO|DIR [--env default|test|prod|both] [--sha SHA] [--run-id ID] [--log-file PATH] [--thread-id ID] [--actor ACTOR] [--json]\n";
+  "ship-queue: usage: deploy REPO|DIR [--env default|test|prod|both] [--sha SHA] [--run-id ID] [--log-file PATH] [--approval-file PATH] [--thread-id ID] [--actor ACTOR] [--json]\n";
 
 interface ParsedDeployArgs {
   readonly where: string;
@@ -16,6 +16,7 @@ interface ParsedDeployArgs {
   readonly expectedSha?: string | undefined;
   readonly runId?: string | undefined;
   readonly logFile?: string | undefined;
+  readonly approvalFile?: string | undefined;
   readonly threadId?: string | undefined;
   readonly actor?: string | undefined;
   readonly json: boolean;
@@ -27,6 +28,7 @@ function parseDeployArgs(args: ReadonlyArray<string>): ParsedDeployArgs | string
   let expectedSha: string | undefined;
   let runId: string | undefined;
   let logFile: string | undefined;
+  let approvalFile: string | undefined;
   let threadId: string | undefined;
   let actor: string | undefined;
   let json = false;
@@ -81,6 +83,13 @@ function parseDeployArgs(args: ReadonlyArray<string>): ParsedDeployArgs | string
       i = taken.next;
       continue;
     }
+    if (arg === "--approval-file" || arg.startsWith("--approval-file=")) {
+      const taken = takeValue(arg, i);
+      if (typeof taken === "string") return taken;
+      approvalFile = taken.val;
+      i = taken.next;
+      continue;
+    }
     if (arg === "--thread-id" || arg.startsWith("--thread-id=")) {
       const taken = takeValue(arg, i);
       if (typeof taken === "string") return taken;
@@ -101,7 +110,7 @@ function parseDeployArgs(args: ReadonlyArray<string>): ParsedDeployArgs | string
   }
 
   if (!where) return "missing REPO|DIR";
-  return { where, env, expectedSha, runId, logFile, threadId, actor, json };
+  return { where, env, expectedSha, runId, logFile, approvalFile, threadId, actor, json };
 }
 
 export async function runDeploySubcommand(
@@ -126,6 +135,7 @@ export async function runDeploySubcommand(
     expectedSha: parsed.expectedSha,
     runId: parsed.runId,
     logFile: parsed.logFile,
+    approvalFile: parsed.approvalFile,
     threadId: parsed.threadId,
     actor: parsed.actor,
     io,

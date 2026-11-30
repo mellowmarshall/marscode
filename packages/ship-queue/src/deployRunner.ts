@@ -12,12 +12,15 @@ import {
   type DeployRepo,
 } from "./deployCheckout.ts";
 import {
+  cleanupManagedDeployApprovalFile,
   evaluateProdGuard,
+  failPrestartedDeployRun,
   readRepoDeployState,
   repoDeployLockPath,
   repoDeployLogsDir,
   repoDeployStateDir,
   repoDeployWorktreePath,
+  sweepExpiredDeployApprovalFiles,
   writeRepoDeployState,
   type DeployEnvTarget,
   type RepoDeployRun,
@@ -40,6 +43,7 @@ export interface ExecuteDeployInput {
   readonly expectedSha?: string | undefined;
   readonly runId?: string | undefined;
   readonly logFile?: string | undefined;
+  readonly approvalFile?: string | undefined;
   readonly threadId?: string | undefined;
   readonly actor?: string | undefined;
   readonly io: SubcommandIo;
@@ -70,6 +74,7 @@ function runDeployStepCommand(input: {
   readonly cmdline: string;
   readonly targetEnv: "default" | "test" | "prod";
   readonly logFile?: string | undefined;
+  readonly approvalFile?: string | undefined;
   readonly io: SubcommandIo;
 }): number {
   const resolved = resolveStepArgv(input.deployTree, input.cmdline);
@@ -83,21 +88,25 @@ function runDeployStepCommand(input: {
   const state = repoDeployStateDir(input.root, repoKey);
   NodeFS.mkdirSync(state, { recursive: true });
   const dataRoot = input.io.env.SHIP_QUEUE_DATA_ROOT?.trim() ?? "";
-  const env = {
+  const env: Record<string, string | undefined> = {
     ...buildToolchainEnv({ ...process.env, ...input.io.env }, { dataRoot: dataRoot || undefined }),
+    SHIP_QUEUE_ROOT: input.root,
     SHIP_QUEUE_JOB: "deploy",
     SHIP_QUEUE_REPO: decl.repo,
     SHIP_QUEUE_PRIMARY: input.repo.primary,
     SHIP_QUEUE_BASE_REF: decl.baseRef || input.repo.ref,
+    SHIP_QUEUE_BASE_SHA: input.repo.sha,
     SHIP_QUEUE_GH_REPO: decl.ghRepo,
     SHIP_QUEUE_BASE_TREE: input.deployTree,
     SHIP_QUEUE_DEPLOY_TREE: input.deployTree,
     SHIP_QUEUE_DEPLOY_ENV: input.targetEnv,
     SHIP_QUEUE_DEPLOY_SHA: input.repo.sha,
+    SHIP_QUEUE_DEPLOY_APPROVAL_FILE: input.approvalFile?.trim() ?? "",
     SHIP_QUEUE_STATE: state,
     SHIP_QUEUE_WORKTREE: "",
     SHIP_QUEUE_BRANCH: "",
   };
+  delete env.HOST_GUARDS_TEST;
   const [command, ...args] = resolved.argv;
   let logFd: number | undefined;
   try {
@@ -188,34 +197,6 @@ function finalizeDeployState(input: {
   });
 }
 
-function failPrestartedRun(input: {
-  readonly root: string;
-  readonly repoKey?: string | undefined;
-  readonly runId?: string | undefined;
-  readonly logFile?: string | undefined;
-  readonly exitCode: number;
-  readonly error: string;
-  readonly now: string;
-}): void {
-  appendLogText(input.logFile, `ship-queue: ${input.error}\n`);
-  const runId = input.runId?.trim();
-  const repoKey = input.repoKey?.trim();
-  if (!runId || !repoKey) return;
-  const existing = readRepoDeployState(input.root, repoKey);
-  if (!existing?.activeRun || existing.activeRun.runId !== runId) return;
-  writeRepoDeployState(input.root, repoKey, {
-    ...existing,
-    activeRun: null,
-    lastRun: {
-      ...existing.activeRun,
-      status: "failed",
-      endedAt: input.now,
-      exitCode: input.exitCode,
-      error: input.error,
-    },
-  });
-}
-
 async function runDeployGateIfDeclared(input: {
   readonly root: string;
   readonly repo: DeployRepo;
@@ -257,7 +238,8 @@ export async function executeRepoDeploy(input: ExecuteDeployInput): Promise<Exec
     },
   ): ExecuteDeployResult => {
     input.io.stderr(`ship-queue: ${error}\n`);
-    failPrestartedRun({
+    cleanupManagedDeployApprovalFile(input.root, meta?.repo, input.approvalFile);
+    failPrestartedDeployRun({
       root: input.root,
       repoKey: meta?.repo,
       runId: input.runId,
@@ -434,6 +416,7 @@ export async function executeRepoDeploy(input: ExecuteDeployInput): Promise<Exec
         cmdline: phase.cmdline,
         targetEnv: phase.env,
         logFile: input.logFile,
+        approvalFile: input.approvalFile,
         io: input.io,
       });
       if (exitCode !== 0) {
@@ -484,6 +467,8 @@ export async function executeRepoDeploy(input: ExecuteDeployInput): Promise<Exec
       logPath,
     };
   } finally {
+    cleanupManagedDeployApprovalFile(input.root, loaded.repoKey, input.approvalFile);
+    sweepExpiredDeployApprovalFiles(input.root, loaded.repoKey);
     releaseLock(lockPath, input.deps.self);
   }
 }

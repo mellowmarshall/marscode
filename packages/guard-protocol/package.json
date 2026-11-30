@@ -26,6 +26,10 @@
       "types": "./src/commandRedact.ts",
       "import": "./src/commandRedact.ts"
     },
+    "./deploy-approval": {
+      "types": "./src/deployApproval.ts",
+      "import": "./src/deployApproval.ts"
+    },
     "./digests": {
       "types": "./src/digests.ts",
       "import": "./src/digests.ts"

@@ -131,6 +131,91 @@ export function repoDeployLogsDir(root: string, repoSlug: string): string {
   return NodePath.join(repoDeployStateDir(root, repoSlug), "deploy-logs");
 }
 
+export function repoDeployApprovalsDir(root: string, repoSlug: string): string {
+  return NodePath.join(repoDeployStateDir(root, repoSlug), "deploy-approvals");
+}
+
+/** Removes a server-minted deploy approval file only when it lives inside the repo's managed approvals dir. */
+export function cleanupManagedDeployApprovalFile(
+  root: string,
+  repoSlug: string | undefined,
+  approvalFile: string | undefined,
+): void {
+  const file = approvalFile?.trim();
+  const slug = repoSlug?.trim();
+  if (!file || !slug || !isValidDeployRepoSlug(slug)) return;
+  const dir = NodePath.resolve(repoDeployApprovalsDir(root, slug));
+  const resolved = NodePath.resolve(file);
+  if (!resolved.startsWith(`${dir}${NodePath.sep}`)) return;
+  try {
+    if (NodeFS.lstatSync(resolved).isFile()) NodeFS.unlinkSync(resolved);
+  } catch {
+    // already removed or missing
+  }
+}
+
+const DEFAULT_APPROVAL_SWEEP_AGE_MS = 2 * 60 * 60 * 1000;
+
+/** Sweeps stale approval envelopes left behind if a previous deploy process died abruptly. */
+export function sweepExpiredDeployApprovalFiles(
+  root: string,
+  repoSlug: string | undefined,
+  maxAgeMs = DEFAULT_APPROVAL_SWEEP_AGE_MS,
+  nowMs = Date.now(),
+): void {
+  const slug = repoSlug?.trim();
+  if (!slug || !isValidDeployRepoSlug(slug)) return;
+  const dir = repoDeployApprovalsDir(root, slug);
+  let entries: string[];
+  try {
+    entries = NodeFS.readdirSync(dir);
+  } catch {
+    return;
+  }
+  for (const name of entries) {
+    const filePath = NodePath.join(dir, name);
+    try {
+      const st = NodeFS.lstatSync(filePath);
+      if (st.isFile() && nowMs - st.mtimeMs > maxAgeMs) {
+        NodeFS.unlinkSync(filePath);
+      }
+    } catch {
+      // ignore concurrent removals
+    }
+  }
+}
+
+export function failPrestartedDeployRun(input: {
+  readonly root: string;
+  readonly repoKey?: string | undefined;
+  readonly runId?: string | undefined;
+  readonly logFile?: string | undefined;
+  readonly exitCode: number;
+  readonly error: string;
+  readonly now: string;
+}): void {
+  if (input.logFile) {
+    NodeFS.mkdirSync(NodePath.dirname(input.logFile), { recursive: true });
+    NodeFS.appendFileSync(input.logFile, `ship-queue: ${input.error}\n`, "utf8");
+  }
+  const runId = input.runId?.trim();
+  const repoKey = input.repoKey?.trim();
+  if (!runId || !repoKey) return;
+  const existing = readRepoDeployState(input.root, repoKey);
+  if (!existing?.activeRun || existing.activeRun.runId !== runId) return;
+  writeRepoDeployState(input.root, repoKey, {
+    ...existing,
+    activeRun: null,
+    lastRun: {
+      ...existing.activeRun,
+      status: "failed",
+      endedAt: input.now,
+      exitCode: input.exitCode,
+      error: input.error,
+    },
+  });
+}
+
 export function readRepoDeployState(root: string, repoSlug: string): RepoDeployState | null {
   if (!isValidDeployRepoSlug(repoSlug)) return null;
   const filePath = repoDeployStatePath(root, repoSlug);
