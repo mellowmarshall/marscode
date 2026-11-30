@@ -4,7 +4,6 @@ import * as NodeOS from "node:os";
 import type {
   HostPressure,
   HostPressureAgent,
-  HostPressureLevel,
   HostPressureSevereSince,
   HostResourcesSnapshot,
 } from "@t3tools/contracts";
@@ -24,6 +23,17 @@ import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import * as Config from "../config.ts";
+import {
+  CALM,
+  diskLevel,
+  heaviestAgents,
+  nextPressureLevels,
+  PRESSURE_RANK,
+  psiAverage,
+  roundCoarsely,
+  type PressureLevels,
+  type PressureSample,
+} from "./HostPressureClassify.ts";
 import * as NativeTelemetryClient from "./NativeTelemetryClient.ts";
 
 export class HostResources extends Context.Service<
@@ -87,174 +97,11 @@ function darwinAvailableMemory(output: string): number | null {
   return Number.isSafeInteger(available) && Number(pageSize) > 0 ? available : null;
 }
 
-/** A PSI file's `some` or `full` average over 10 or 60 s, in percent. */
-export function psiAverage(
-  text: string,
-  kind: "some" | "full",
-  window: "avg10" | "avg60",
-): number | null {
-  const value = new RegExp(`^${kind} .*\\b${window}=(\\d+(?:\\.\\d+)?)`, "m").exec(text)?.[1];
-  return value === undefined ? null : Number(value);
-}
-
-export interface PressureSample {
-  /** Linux PSI avg10 percentages for memory. */
-  readonly memorySome: number | null;
-  readonly memoryFull: number | null;
-  readonly agentsMemoryFull: number | null;
-  /** Linux MemAvailable over MemTotal. */
-  readonly memoryAvailableShare: number | null;
-  /** macOS `kern.memorystatus_vm_pressure_level`: 1 normal, 2 warning, 4 critical. */
-  readonly darwinMemoryLevel: number | null;
-  /** Linux PSI avg60 percentages; a minute, so a build's burst is not an overload. */
-  readonly cpuSome: number | null;
-  readonly ioFull: number | null;
-  /** One-minute load average per CPU, where PSI is missing. */
-  readonly loadPerCpu: number | null;
-  /** Share of CPU time idle since the previous sample. */
-  readonly cpuIdle: number | null;
-  readonly diskFreeBytes: number | null;
-  readonly diskTotalBytes: number | null;
-}
-
-export interface PressureLevels {
-  readonly memory: HostPressureLevel;
-  readonly cpu: HostPressureLevel;
-  readonly io: HostPressureLevel;
-  readonly disk: HostPressureLevel;
-}
-
-export const CALM: PressureLevels = { memory: "none", cpu: "none", io: "none", disk: "none" };
-
-const RANK = { none: 0, elevated: 1, severe: 2 } as const;
-// A level is left only well below where it was entered, so it does not flicker.
-const EXIT_RATIO = 0.4;
-const SATURATED_CPU_IDLE = 0.1;
-const SHORT_MEMORY_SHARE = 0.1;
-const GiB = 1024 ** 3;
-
-const worst = (levels: ReadonlyArray<HostPressureLevel>): HostPressureLevel =>
-  levels.reduce((left, right) => (RANK[right] > RANK[left] ? right : left), "none");
-
-function grade(
-  previous: HostPressureLevel,
-  value: number | null,
-  elevated: number,
-  severe: number,
-): HostPressureLevel {
-  if (value === null) return "none";
-  const holds = (level: HostPressureLevel, threshold: number) =>
-    value >= (RANK[previous] >= RANK[level] ? threshold * EXIT_RATIO : threshold);
-  if (holds("severe", severe)) return "severe";
-  return holds("elevated", elevated) ? "elevated" : "none";
-}
-
-/** Load counts as CPU overload only while the CPUs are nearly all busy, with the same hysteresis. */
-function loadLevel(
-  previous: HostPressureLevel,
-  loadPerCpu: number,
-  idle: number,
-): HostPressureLevel {
-  const level = grade(previous, loadPerCpu, 1.5, 3);
-  const busy = (at: HostPressureLevel) =>
-    idle < (RANK[previous] >= RANK[at] ? SATURATED_CPU_IDLE / EXIT_RATIO : SATURATED_CPU_IDLE);
-  if (level === "severe" && busy("severe")) return "severe";
-  return level !== "none" && busy("elevated") ? "elevated" : "none";
-}
-
-function diskLevel(previous: HostPressureLevel, free: number, total: number): HostPressureLevel {
-  const below = (level: HostPressureLevel, limit: number) =>
-    free < (RANK[previous] >= RANK[level] ? limit * 1.25 : limit);
-  if (below("severe", Math.min(5 * GiB, total * 0.05))) return "severe";
-  return below("elevated", Math.min(20 * GiB, total * 0.15)) ? "elevated" : "none";
-}
-
-/**
- * `full` means every task waited. The agents slice is throttled first, so it gets looser
- * thresholds. Host PSI also rises for a cgroup outside T3 stalled at its own limit, so beside
- * the slice it counts only while memory is short. An unreadable kind keeps its level.
- */
-export function nextPressureLevels(
-  previous: PressureLevels,
-  sample: PressureSample,
-): PressureLevels {
-  const memoryRead =
-    sample.memorySome !== null ||
-    sample.memoryFull !== null ||
-    sample.agentsMemoryFull !== null ||
-    sample.darwinMemoryLevel !== null;
-  // No hysteresis: the memory level also follows the agents slice, so it cannot hold this gate open.
-  const hostMemoryCounts =
-    sample.agentsMemoryFull === null ||
-    sample.memoryAvailableShare === null ||
-    sample.memoryAvailableShare < SHORT_MEMORY_SHARE;
-  const memory = memoryRead
-    ? worst([
-        hostMemoryCounts
-          ? grade(previous.memory, sample.memorySome, 10, Number.POSITIVE_INFINITY)
-          : "none",
-        hostMemoryCounts ? grade(previous.memory, sample.memoryFull, 2, 10) : "none",
-        grade(previous.memory, sample.agentsMemoryFull, 5, 20),
-        sample.darwinMemoryLevel === null
-          ? "none"
-          : sample.darwinMemoryLevel >= 4
-            ? "severe"
-            : sample.darwinMemoryLevel >= 2
-              ? "elevated"
-              : "none",
-      ])
-    : previous.memory;
-  const cpu =
-    sample.cpuSome !== null
-      ? grade(previous.cpu, sample.cpuSome, 25, 60)
-      : sample.loadPerCpu !== null && sample.cpuIdle !== null
-        ? loadLevel(previous.cpu, sample.loadPerCpu, sample.cpuIdle)
-        : previous.cpu;
-  const io = sample.ioFull === null ? previous.io : grade(previous.io, sample.ioFull, 10, 30);
-  const disk =
-    sample.diskFreeBytes === null || sample.diskTotalBytes === null
-      ? previous.disk
-      : diskLevel(previous.disk, sample.diskFreeBytes, sample.diskTotalBytes);
-  return { memory, cpu, io, disk };
-}
-
 const PRESSURE_INTERVAL = "5 seconds";
 // Sampling stops while nobody listens; after a longer gap a problem may have cleared and returned.
 const EPISODE_GAP_MS = 30_000;
 const MAX_UNREAD_PRESSURE_SAMPLES = 6;
-const HEAVIEST_AGENT_COUNT = 3;
 const CPU_SAMPLE_MAX_AGE_MS = 30_000;
-
-/** Up to about an eighth coarser, so ordinary growth does not push an update every sample. */
-export function roundCoarsely(bytes: number): number {
-  if (!Number.isFinite(bytes) || bytes <= 0) return 0;
-  const step = 2 ** Math.max(20, Math.floor(Math.log2(bytes)) - 3);
-  return Math.ceil(bytes / step) * step;
-}
-
-/** Half a core below two cores, whole cores above; a busy agent never reads as 0 cores. */
-function roundCores(cores: number): number {
-  if (!Number.isFinite(cores) || cores <= 0) return 0;
-  return cores < 2 ? Math.max(0.5, Math.round(cores * 2) / 2) : Math.round(cores);
-}
-
-/** Ranked by exact size: rounding first would tie close agents and could drop the largest. */
-export function heaviestAgents(
-  agents: ReadonlyArray<HostPressureAgent>,
-  by: "memory" | "cpu",
-): ReadonlyArray<HostPressureAgent> {
-  const size = (agent: HostPressureAgent) =>
-    by === "memory" ? agent.memoryBytes : (agent.cpuCores ?? 0);
-  return agents
-    .filter((agent) => size(agent) > 0)
-    .toSorted((left, right) => size(right) - size(left))
-    .slice(0, HEAVIEST_AGENT_COUNT)
-    .map((agent) => ({
-      ...agent,
-      memoryBytes: roundCoarsely(agent.memoryBytes),
-      cpuCores: agent.cpuCores === null ? null : roundCores(agent.cpuCores),
-    }));
-}
 
 function cgroupNumber(text: string, pattern: RegExp): number | null {
   const value = pattern.exec(text)?.[1];
@@ -314,7 +161,7 @@ const make = Effect.fn("makeHostResources")(function* () {
       { concurrency: "unbounded" },
     );
     const rank = (volume: { free: number; total: number }) =>
-      RANK[diskLevel(previous, volume.free, volume.total)];
+      PRESSURE_RANK[diskLevel(previous, volume.free, volume.total)];
     return volumes.reduce<{ free: number; total: number } | null>(
       (chosen, volume) =>
         volume !== null &&
@@ -441,7 +288,7 @@ const make = Effect.fn("makeHostResources")(function* () {
     const rankBy =
       next.memory === "none" && next.cpu === "none"
         ? null
-        : RANK[next.cpu] > RANK[next.memory]
+        : PRESSURE_RANK[next.cpu] > PRESSURE_RANK[next.memory]
           ? "cpu"
           : "memory";
     const agentUsage =

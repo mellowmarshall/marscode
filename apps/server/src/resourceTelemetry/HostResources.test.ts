@@ -14,6 +14,7 @@ import * as TestClock from "effect/testing/TestClock";
 import { vi } from "vite-plus/test";
 
 import * as Config from "../config.ts";
+import * as HostPressureClassify from "./HostPressureClassify.ts";
 import * as HostResources from "./HostResources.ts";
 import * as NativeTelemetryClient from "./NativeTelemetryClient.ts";
 
@@ -265,7 +266,7 @@ describe("HostResources.layer", () => {
   );
 });
 
-const quiet: HostResources.PressureSample = {
+const quiet: HostPressureClassify.PressureSample = {
   memorySome: 0,
   memoryFull: 0,
   agentsMemoryFull: 0,
@@ -278,7 +279,7 @@ const quiet: HostResources.PressureSample = {
   diskFreeBytes: 500 * GiB,
   diskTotalBytes: 1000 * GiB,
 };
-const unread: HostResources.PressureSample = {
+const unread: HostPressureClassify.PressureSample = {
   memorySome: null,
   memoryFull: null,
   agentsMemoryFull: null,
@@ -291,8 +292,8 @@ const unread: HostResources.PressureSample = {
   diskFreeBytes: null,
   diskTotalBytes: null,
 };
-const levels = (overrides: Partial<HostResources.PressureLevels>) => ({
-  ...HostResources.CALM,
+const levels = (overrides: Partial<HostPressureClassify.PressureLevels>) => ({
+  ...HostPressureClassify.CALM,
   ...overrides,
 });
 
@@ -300,15 +301,15 @@ describe("pressure levels", () => {
   it("reads PSI averages", () => {
     const text =
       "some avg10=12.50 avg60=3.10 avg300=0.80 total=1\nfull avg10=4.00 avg60=1.00 avg300=0.10 total=1\n";
-    expect(HostResources.psiAverage(text, "some", "avg10")).toBe(12.5);
-    expect(HostResources.psiAverage(text, "full", "avg60")).toBe(1);
-    expect(HostResources.psiAverage("", "full", "avg10")).toBeNull();
+    expect(HostPressureClassify.psiAverage(text, "some", "avg10")).toBe(12.5);
+    expect(HostPressureClassify.psiAverage(text, "full", "avg60")).toBe(1);
+    expect(HostPressureClassify.psiAverage("", "full", "avg10")).toBeNull();
   });
 
   it("keeps small agents listed while rounding large ones coarsely", () => {
-    expect(HostResources.roundCoarsely(27_648_000)).toBe(28 * MiB);
-    expect(HostResources.roundCoarsely(3_200 * MiB + 1)).toBe(3_328 * MiB);
-    expect(HostResources.roundCoarsely(0)).toBe(0);
+    expect(HostPressureClassify.roundCoarsely(27_648_000)).toBe(28 * MiB);
+    expect(HostPressureClassify.roundCoarsely(3_200 * MiB + 1)).toBe(3_328 * MiB);
+    expect(HostPressureClassify.roundCoarsely(0)).toBe(0);
   });
 
   it("keeps a listed agent's small CPU use above zero cores", () => {
@@ -316,9 +317,9 @@ describe("pressure levels", () => {
       { threadId: null, agent: "codex", memoryBytes: 900 * MiB, cpuCores: 3.2 },
       { threadId: null, agent: "preview-browser", memoryBytes: 400 * MiB, cpuCores: 0.2 },
     ];
-    expect(HostResources.heaviestAgents(agents, "cpu").map((agent) => agent.cpuCores)).toEqual([
-      3, 0.5,
-    ]);
+    expect(
+      HostPressureClassify.heaviestAgents(agents, "cpu").map((agent) => agent.cpuCores),
+    ).toEqual([3, 0.5]);
   });
 
   it("ranks agents by exact size, so close ones cannot push out the largest", () => {
@@ -329,12 +330,10 @@ describe("pressure levels", () => {
       memoryBytes: size * MiB,
       cpuCores: 5_000 - size,
     }));
-    expect(HostResources.heaviestAgents(agents, "memory").map((agent) => agent.agent)).toEqual([
-      "agent-3204",
-      "agent-3203",
-      "agent-3202",
-    ]);
-    expect(HostResources.heaviestAgents(agents, "cpu").map((agent) => agent.agent)).toEqual([
+    expect(
+      HostPressureClassify.heaviestAgents(agents, "memory").map((agent) => agent.agent),
+    ).toEqual(["agent-3204", "agent-3203", "agent-3202"]);
+    expect(HostPressureClassify.heaviestAgents(agents, "cpu").map((agent) => agent.agent)).toEqual([
       "agent-3201",
       "agent-3202",
       "agent-3203",
@@ -458,24 +457,26 @@ describe("pressure levels", () => {
       expected: { memory: "severe", cpu: "elevated", io: "elevated", disk: "severe" },
     },
   ] as const)("reads $name", ({ previous, sample, expected }) => {
-    expect(HostResources.nextPressureLevels(levels(previous), sample)).toEqual(levels(expected));
+    expect(HostPressureClassify.nextPressureLevels(levels(previous), sample)).toEqual(
+      levels(expected),
+    );
   });
 
   it("does not say memory is slowing agents while only a job outside T3 stalls at its own limit", () => {
     // Host-wide `full` tracks one cgroup throttled at its own limit while the agents never wait.
     const sample = { ...quiet, memorySome: 35, memoryFull: 33, agentsMemoryFull: 0 };
-    expect(HostResources.nextPressureLevels(levels({}), sample).memory).not.toBe("severe");
+    expect(HostPressureClassify.nextPressureLevels(levels({}), sample).memory).not.toBe("severe");
   });
 
   it("stops blaming memory once the agents recover while a job outside T3 keeps stalling", () => {
     const outside = { ...quiet, memorySome: 35, memoryFull: 33, memoryAvailableShare: 0.18 };
-    let current = HostResources.nextPressureLevels(levels({}), {
+    let current = HostPressureClassify.nextPressureLevels(levels({}), {
       ...outside,
       agentsMemoryFull: 25,
     });
     expect(current.memory).toBe("severe");
     for (let sample = 0; sample < 3; sample++) {
-      current = HostResources.nextPressureLevels(current, outside);
+      current = HostPressureClassify.nextPressureLevels(current, outside);
     }
     expect(current.memory).toBe("none");
   });
