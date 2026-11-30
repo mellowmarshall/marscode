@@ -25,7 +25,7 @@ import { readRepoDependencyFilesAtRef } from "./depsRepoFiles.ts";
 import { evaluateDepsGate, scanDueDepsRepos } from "./depsScan.ts";
 import { SqliteDepsStore } from "./depsStore.ts";
 import type { DepReportRecord } from "./depsTypes.ts";
-import { createJob, mark, readJob, updateJob, writeRegistration } from "./jobStore.ts";
+import { createJob, mark, readJob, readLog, updateJob, writeRegistration } from "./jobStore.ts";
 import { isMarkerLine } from "./markers.ts";
 import { nodeProcessRunner } from "./nodeProcess.ts";
 import type { ShipQueueDeps } from "./types.ts";
@@ -826,6 +826,43 @@ describe("depsExportPatch, depsPrepare, and depsGate lifecycle", () => {
     });
     expect(gate).toEqual({ allowed: true, reason: "exempt" });
 
+    // Real worker merge gate clears a previously held exempt job and restores state to running.
+    const fakeClock = { now: () => "2026-11-30T00:00:00.000Z" };
+    const heldJob = createJob(
+      queueRoot,
+      {
+        repo: "acme/upstream-fork",
+        primary: forkRepo,
+        worktree: forkRepo,
+        branch: "feat/fork-change",
+        base_branch: "main",
+        remote: "origin",
+        title: "fork change",
+        head_sha: "0000000000000000000000000000000000000002",
+      },
+      "body",
+      fakeClock,
+    );
+    updateJob(queueRoot, heldJob.id, { state: "waiting", waiting_for: "dependencies" });
+    const fakeDeps = {
+      root: queueRoot,
+      clock: fakeClock,
+      run: nodeProcessRunner,
+    } as unknown as ShipQueueDeps;
+    const gateOutcome = await checkJobDepsGate(
+      fakeDeps,
+      readJob(queueRoot, heldJob.id)!,
+      "HEAD",
+      exceptionOptions,
+    );
+    expect(gateOutcome).toBe("go");
+    const clearedJob = readJob(queueRoot, heldJob.id)!;
+    expect(clearedJob.state).toBe("running");
+    expect(clearedJob.waiting_for).toBeUndefined();
+    expect(readLog(queueRoot, heldJob.id)).toContain(
+      `DEPENDENCIES_CLEARED job=${heldJob.id} repo=acme_upstream-fork reason=exempt`,
+    );
+
     // Summary marks exempt repo as non-holding and exempt=true.
     const listed = listShipQueueDeps(queueRoot, () => now, exceptionOptions);
     const forkSummary = listed.repos.find((r) => r.repo === "acme_upstream-fork");
@@ -899,6 +936,38 @@ describe("depsExportPatch, depsPrepare, and depsGate lifecycle", () => {
     expect(exitCode).toBe(WATCH_EXIT.actionRequired);
     expect(seenLines.some((l) => l.startsWith(`DEPENDENCIES_HOLD job=${job.id} `))).toBe(true);
     expect(seenLines.some((l) => l.includes("waits on the dependency gate"))).toBe(true);
+
+    // Re-arming watch while still held on the same hold stays attached instead of exiting 3 again.
+    let rearmPolls = 0;
+    const secondWatchExit = await watchJob({
+      root: queueRoot,
+      id: job.id,
+      self: { pid: process.pid, startTicks: null },
+      clock: { now: () => "2026-11-30T00:00:01.000Z" },
+      quietMs: 60_000,
+      write: () => undefined,
+      waitForChange: async () => {
+        rearmPolls += 1;
+        if (rearmPolls === 1) {
+          mark(
+            queueRoot,
+            job.id,
+            `DEPENDENCIES_CLEARED job=${job.id} repo=acme_app reason=decision`,
+          );
+          updateJob(queueRoot, job.id, { state: "running", waiting_for: undefined });
+        } else {
+          // A second hold with the exact same reason text must still exit with actionRequired (3).
+          mark(
+            queueRoot,
+            job.id,
+            `DEPENDENCIES_HOLD job=${job.id} repo=acme_app reason=decision_required`,
+          );
+          updateJob(queueRoot, job.id, { state: "waiting", waiting_for: "dependencies" });
+        }
+      },
+    });
+    expect(rearmPolls).toBe(2);
+    expect(secondWatchExit).toBe(WATCH_EXIT.actionRequired);
   });
 
   it("falls back to /tmp when TMPDIR points to a removed directory", () => {

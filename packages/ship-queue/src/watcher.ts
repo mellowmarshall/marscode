@@ -127,12 +127,16 @@ export async function watchJob(options: WatchOptions): Promise<number> {
   let lastBytes = -1;
   // Whether the last CHALLENGED marker read so far has an OVERRIDDEN after it.
   let challengeOverridden = false;
+  let depsHoldCount = 0;
   let lastDepsHold = "";
   const emit = (line: string) => {
     write(line);
     if (line.startsWith(`CHALLENGED job=${id} `)) challengeOverridden = false;
     else if (line.startsWith(`OVERRIDDEN job=${id} `)) challengeOverridden = true;
-    else if (line.startsWith(`DEPENDENCIES_HOLD job=${id} `)) lastDepsHold = line;
+    else if (line.startsWith(`DEPENDENCIES_HOLD job=${id} `)) {
+      depsHoldCount += 1;
+      lastDepsHold = line;
+    }
   };
   // Markers that arrived since the last read, so a just-logged OVERRIDDEN counts before exit 4.
   const tailShowsOverride = () => {
@@ -181,7 +185,9 @@ export async function watchJob(options: WatchOptions): Promise<number> {
       }
 
       if (job?.state === "waiting" && job.waiting_for === "dependencies") {
-        const holdKey = lastDepsHold || "dependencies";
+        // Poll once more so a DEPENDENCIES_HOLD written right before updateJob is included.
+        for (const line of tail.poll()) emit(line);
+        const holdKey = `${depsHoldCount}:${lastDepsHold || "dependencies"}`;
         if (readSeen(depsSeenPath(root, id)) !== holdKey) {
           NodeFS.writeFileSync(depsSeenPath(root, id), holdKey);
           write(
