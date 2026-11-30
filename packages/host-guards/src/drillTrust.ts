@@ -33,6 +33,7 @@ const TRUSTED_SYSTEM_INTERPRETERS: Readonly<Record<string, "bash" | "sh" | "node
   "/usr/bin/bash": "bash",
   "/bin/bash": "bash",
   "/usr/local/bin/bash": "bash",
+  "/usr/libexec/cerno-real/bash": "bash",
   "/usr/bin/sh": "sh",
   "/bin/sh": "sh",
   "/usr/bin/dash": "sh",
@@ -66,6 +67,22 @@ function isNonGroupWorldWritable(mode: number): boolean {
   return (mode & 0o022) === 0;
 }
 
+/**
+ * The node that the guard's own `node` shim runs (`REAL_NODE='<abs>'`, as install.sh renders it).
+ * A drill started through the shim runs under this binary, whatever `realNode` the config names.
+ */
+function nodeShimRealNode(procFs: ProcFsReader): string | null {
+  const home = procFs.canonicalHome();
+  if (!home) return null;
+  const shim = NodePath.join(home, ".local", "bin", "node");
+  const st = procFs.lstat(shim);
+  if (!st || !st.isFile || st.uid !== procFs.currentUid() || !isNonGroupWorldWritable(st.mode)) {
+    return null;
+  }
+  const line = /^REAL_NODE='(\/[^'\n]+)'$/m.exec(procFs.readText(shim) ?? "")?.[1];
+  return line ?? null;
+}
+
 function resolveTrustedInterpreter(
   rawExe: string,
   config: HostGuardsConfig,
@@ -85,9 +102,11 @@ function resolveTrustedInterpreter(
   // current uid, the same uid agents run as. These checks stop accidental or injected drill
   // spoofing (tmp paths, preload env, uncommitted scripts); they do not stop a same-uid agent
   // that rewrites those owner-writable files. Only root-owned paths resist that.
-  if (config.realNode) {
-    const configuredRealNode = procFs.realpath(config.realNode);
-    if (realExe === configuredRealNode) {
+  const trustedNodes = [config.realNode, nodeShimRealNode(procFs)]
+    .filter((candidate): candidate is string => Boolean(candidate))
+    .map((candidate) => procFs.realpath(candidate));
+  if (trustedNodes.length > 0) {
+    if (trustedNodes.includes(realExe)) {
       const st = procFs.stat(realExe);
       const curUid = procFs.currentUid();
       if (
