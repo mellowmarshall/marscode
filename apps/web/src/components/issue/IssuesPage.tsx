@@ -112,6 +112,7 @@ import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime"
 import { useProjects } from "~/state/entities";
 import { useEnvironments, useIssuesSupported, usePrimaryEnvironmentId } from "~/state/environments";
 import { Skeleton } from "~/components/ui/skeleton";
+import { DevtoolsErrorBoundary } from "~/devtools/DevtoolsErrorBoundary";
 import { useSharedJobs } from "~/devtools/jobs/jobsStore";
 import { isShipQueueJobLive } from "~/devtools/ShipQueueSteps";
 import { PluginSlot } from "~/plugins/PluginSlot";
@@ -782,9 +783,11 @@ export function IssuesPage() {
             <WorkspacePageContainer width="expanded" className="min-h-full gap-4">
               {activeView === "ship-queue" ? (
                 <PluginSlot plugin="shipQueue" environmentId={shipEnvId}>
-                  <Suspense fallback={<ShipQueuePanelSkeleton />}>
-                    <LazyShipQueuePanel environmentId={shipEnvId} />
-                  </Suspense>
+                  <DevtoolsErrorBoundary panelName="Ship Queue" resetKeys={[shipEnvId]}>
+                    <Suspense fallback={<ShipQueuePanelSkeleton />}>
+                      <LazyShipQueuePanel environmentId={shipEnvId} />
+                    </Suspense>
+                  </DevtoolsErrorBoundary>
                 </PluginSlot>
               ) : (
                 <>

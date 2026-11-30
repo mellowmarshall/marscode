@@ -322,22 +322,34 @@ function SecuritySettingsPanelInner() {
           </SettingsSection>
 
           <SettingsSection id="security-exceptions" title={gt("Policy exceptions")}>
-            <Suspense fallback={<SecuritySectionSkeleton />}>
-              <LazyPolicyExceptionsSection
-                environmentId={environmentId}
-                exceptions={exceptions}
-                onExceptionsChange={handleExceptionsChange}
-              />
-            </Suspense>
+            <DevtoolsErrorBoundary
+              compact
+              panelName="Policy Exceptions"
+              resetKeys={[environmentId]}
+            >
+              <Suspense fallback={<SecuritySectionSkeleton />}>
+                <LazyPolicyExceptionsSection
+                  environmentId={environmentId}
+                  exceptions={exceptions}
+                  onExceptionsChange={handleExceptionsChange}
+                />
+              </Suspense>
+            </DevtoolsErrorBoundary>
           </SettingsSection>
 
           <SettingsSection
             id="security-modal-stats"
             title={gt("Approval & secret prompt frequency")}
           >
-            <Suspense fallback={<SecuritySectionSkeleton />}>
-              <LazySecurityModalStatsSection environmentId={environmentId} />
-            </Suspense>
+            <DevtoolsErrorBoundary
+              compact
+              panelName="Prompt Frequency Stats"
+              resetKeys={[environmentId]}
+            >
+              <Suspense fallback={<SecuritySectionSkeleton />}>
+                <LazySecurityModalStatsSection environmentId={environmentId} />
+              </Suspense>
+            </DevtoolsErrorBoundary>
           </SettingsSection>
         </>
       )}

@@ -75,8 +75,12 @@ export function FleetGuardAuditTab({
   const [error, setError] = useState<string | null>(null);
   const [filter, setFilter] = useState<AuditFilterKind>("all");
   const [query, setQuery] = useState("");
-  const [visibleLimit, setVisibleLimit] = useState(AUDIT_PAGE_SIZE);
   const [reloadTick, setReloadTick] = useState(0);
+  const pageKey = `${environmentId}:${filter}:${query}:${reloadTick}`;
+  const [pageState, setPageState] = useState<{ readonly key: string; readonly limit: number }>(
+    () => ({ key: pageKey, limit: AUDIT_PAGE_SIZE }),
+  );
+  const visibleLimit = pageState.key === pageKey ? pageState.limit : AUDIT_PAGE_SIZE;
   const lastReloadTickRef = useRef(0);
   const onStatsLoadedRef = useRef(onStatsLoaded);
 
@@ -435,7 +439,12 @@ export function FleetGuardAuditTab({
               <Button
                 size="xs"
                 variant="outline"
-                onClick={() => setVisibleLimit((cur) => cur + AUDIT_PAGE_SIZE)}
+                onClick={() =>
+                  setPageState((cur) => ({
+                    key: pageKey,
+                    limit: (cur.key === pageKey ? cur.limit : AUDIT_PAGE_SIZE) + AUDIT_PAGE_SIZE,
+                  }))
+                }
               >
                 {gt("Show {count} more ({remaining} remaining)", {
                   count: Math.min(AUDIT_PAGE_SIZE, remainingEntries),

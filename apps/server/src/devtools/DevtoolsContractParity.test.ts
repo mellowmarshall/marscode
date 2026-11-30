@@ -41,7 +41,7 @@ import * as CernoStats from "./CernoStats.ts";
 import * as DevtoolsHttp from "./DevtoolsHttp.ts";
 import * as JobRegistry from "./jobs/JobRegistry.ts";
 import { stripJobSummaryCmdline } from "./jobs/managedJobHelpers.ts";
-import { adaptShipQueueJob } from "./jobs/ShipQueueBridge.ts";
+import { adaptShipQueueJob } from "./jobs/shipQueueJobAdapter.ts";
 import { SHIP_QUEUE_STAGE_AFTER, SHIP_QUEUE_STAGE_MARKERS } from "@t3tools/ship-queue/markers";
 
 import {

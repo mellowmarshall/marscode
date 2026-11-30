@@ -110,9 +110,11 @@ export function DevtoolsWorkspaceOutlet({ children }: { readonly children: React
   const consoleOpen = useDevtoolsSelector((s) => s.consoleOpen);
   if (consoleOpen) {
     return (
-      <Suspense fallback={<FleetConsoleShellFallback />}>
-        <LazyFleetConsoleView />
-      </Suspense>
+      <DevtoolsErrorBoundary panelName="Fleet Console" resetKeys={[consoleOpen]}>
+        <Suspense fallback={<FleetConsoleShellFallback />}>
+          <LazyFleetConsoleView />
+        </Suspense>
+      </DevtoolsErrorBoundary>
     );
   }
   return children;

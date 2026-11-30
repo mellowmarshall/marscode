@@ -98,15 +98,9 @@ import {
   tokenTypeSegments,
 } from "./usageBreakdown";
 import { useNavigate, useSearch } from "@tanstack/react-router";
+import { DevtoolsErrorBoundary } from "../../devtools/DevtoolsErrorBoundary";
 import { useAnyPluginEnabled, usePluginEnabledEnvironmentIds } from "../../plugins/usePlugin";
 import { usePrimaryEnvironmentId } from "../../state/environments";
-
-const LazyUsageReviewsPanel = lazy(() =>
-  import("../../devtools/UsageReviewsPanel").then((m) => ({ default: m.UsageReviewsPanel })),
-);
-const LazyCernoFindingsPanel = lazy(() =>
-  import("../../plugins/cerno/CernoFindingsPanel").then((m) => ({ default: m.CernoFindingsPanel })),
-);
 import {
   METRIC_OPTIONS,
   USAGE_TAB_OPTIONS,
@@ -126,6 +120,13 @@ import {
   readUsagePagePreferences,
   type UsagePagePreferences,
 } from "./usagePagePreferences";
+
+const LazyUsageReviewsPanel = lazy(() =>
+  import("../../devtools/UsageReviewsPanel").then((m) => ({ default: m.UsageReviewsPanel })),
+);
+const LazyCernoFindingsPanel = lazy(() =>
+  import("../../plugins/cerno/CernoFindingsPanel").then((m) => ({ default: m.CernoFindingsPanel })),
+);
 
 function isUsageMetric(value: string | null | undefined): value is UsageMetric {
   return USAGE_TAB_OPTIONS.some((option) => option.value === value);
@@ -587,19 +588,23 @@ export function UsagePage() {
         <ScrollArea className="min-h-0 flex-1" observeContent>
           <WorkspacePageContainer width="wide">
             {showingReviews ? (
-              <Suspense fallback={<UsageSkeleton />}>
-                <LazyUsageReviewsPanel
-                  environmentIds={filterPluginEnvironments(playbookEnvIds)}
-                  windowDays={windowDays}
-                />
-              </Suspense>
+              <DevtoolsErrorBoundary panelName="Reviews" resetKeys={[windowDays]}>
+                <Suspense fallback={<UsageSkeleton />}>
+                  <LazyUsageReviewsPanel
+                    environmentIds={filterPluginEnvironments(playbookEnvIds)}
+                    windowDays={windowDays}
+                  />
+                </Suspense>
+              </DevtoolsErrorBoundary>
             ) : showingCerno ? (
-              <Suspense fallback={<UsageSkeleton />}>
-                <LazyCernoFindingsPanel
-                  environmentIds={filterPluginEnvironments(cernoEnvIds)}
-                  windowDays={windowDays}
-                />
-              </Suspense>
+              <DevtoolsErrorBoundary panelName="Cerno Findings" resetKeys={[windowDays]}>
+                <Suspense fallback={<UsageSkeleton />}>
+                  <LazyCernoFindingsPanel
+                    environmentIds={filterPluginEnvironments(cernoEnvIds)}
+                    windowDays={windowDays}
+                  />
+                </Suspense>
+              </DevtoolsErrorBoundary>
             ) : selectedEnvironments.length === 0 ? (
               <p className="text-sm text-muted-foreground">
                 {environments.length === 0

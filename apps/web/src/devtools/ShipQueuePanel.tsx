@@ -20,7 +20,11 @@ import { refreshSharedShipQueueDeps, useSharedShipQueueDeps } from "./devtoolsDe
 import { DevtoolsErrorBoundary } from "./DevtoolsErrorBoundary";
 import { DevtoolsStateBanner } from "./DevtoolsStateBanner";
 import { cancelTrackedJob, refreshSharedJobs, useSharedJobs } from "./jobs/jobsStore";
-import { compareShipJobsNewestFirst, shipJobRepoName } from "./shipQueueJobFacts";
+import {
+  compareShipJobsNewestFirst,
+  compareShipJobsOldestFirst,
+  shipJobRepoName,
+} from "./shipQueueJobFacts";
 import { isShipQueueJobLive } from "./ShipQueueSteps";
 import {
   SHIP_QUEUE_GRID_COLUMNS,
@@ -39,7 +43,10 @@ function ShipQueuePanelInner({ environmentId }: { readonly environmentId: Enviro
   const [query, setQuery] = useState("");
   const deferredQuery = useDeferredValue(query);
   const [expandedId, setExpandedId] = useState<string | null>(null);
-  const [logModalJobId, setLogModalJobId] = useState<string | null>(null);
+  const [logModalTarget, setLogModalTarget] = useState<{
+    readonly id: string;
+    readonly job: ShipQueueJob;
+  } | null>(null);
   const [cancellingId, setCancellingId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
@@ -69,7 +76,7 @@ function ShipQueuePanelInner({ environmentId }: { readonly environmentId: Enviro
     return hay.includes(needle);
   });
 
-  const activeJobs = filtered.filter(isShipQueueJobLive).toSorted(compareShipJobsNewestFirst);
+  const activeJobs = filtered.filter(isShipQueueJobLive).toSorted(compareShipJobsOldestFirst);
   const recentJobs = filtered
     .filter((j) => !isShipQueueJobLive(j))
     .toSorted(compareShipJobsNewestFirst)
@@ -78,8 +85,10 @@ function ShipQueuePanelInner({ environmentId }: { readonly environmentId: Enviro
   const failedRecentCount = recentJobs.filter((j) =>
     (j.state ?? j.display_state ?? "").toLowerCase().includes("fail"),
   ).length;
-  const logModalJob = logModalJobId ? (jobsByRowId.get(logModalJobId) ?? null) : null;
-  const logModalRevision = logModalJobId ? (revisionsById.get(logModalJobId) ?? 0) : 0;
+  const logModalJob = logModalTarget
+    ? (jobsByRowId.get(logModalTarget.id) ?? logModalTarget.job)
+    : null;
+  const logModalRevision = logModalTarget ? (revisionsById.get(logModalTarget.id) ?? 0) : 0;
 
   const handleCancel = async (id: string) => {
     if (!environmentId) return;
@@ -256,7 +265,9 @@ function ShipQueuePanelInner({ environmentId }: { readonly environmentId: Enviro
                       expanded={expandedId === id}
                       cancelling={cancellingId === id}
                       onToggleExpand={() => setExpandedId((cur) => (cur === id ? null : id))}
-                      onOpenLogs={job.id ? () => setLogModalJobId(String(job.id)) : undefined}
+                      onOpenLogs={
+                        job.id ? () => setLogModalTarget({ id: String(job.id), job }) : undefined
+                      }
                       onCancel={() => job.id && void handleCancel(job.id)}
                       onOpenThread={handleOpenThread}
                     />
@@ -290,7 +301,9 @@ function ShipQueuePanelInner({ environmentId }: { readonly environmentId: Enviro
                       expanded={expandedId === id}
                       cancelling={cancellingId === id}
                       onToggleExpand={() => setExpandedId((cur) => (cur === id ? null : id))}
-                      onOpenLogs={job.id ? () => setLogModalJobId(String(job.id)) : undefined}
+                      onOpenLogs={
+                        job.id ? () => setLogModalTarget({ id: String(job.id), job }) : undefined
+                      }
                       onCancel={() => job.id && void handleCancel(job.id)}
                       onOpenThread={handleOpenThread}
                     />
@@ -302,18 +315,20 @@ function ShipQueuePanelInner({ environmentId }: { readonly environmentId: Enviro
         )}
       </div>
 
-      {logModalJobId !== null ? (
-        <Suspense fallback={null}>
-          <ShipQueueLogModal
-            open={logModalJob !== null}
-            onOpenChange={(open) => {
-              if (!open) setLogModalJobId(null);
-            }}
-            job={logModalJob}
-            environmentId={environmentId}
-            revision={logModalRevision}
-          />
-        </Suspense>
+      {logModalTarget !== null ? (
+        <DevtoolsErrorBoundary compact panelName="Ship Queue Logs" resetKeys={[logModalTarget.id]}>
+          <Suspense fallback={null}>
+            <ShipQueueLogModal
+              open={true}
+              onOpenChange={(open) => {
+                if (!open) setLogModalTarget(null);
+              }}
+              job={logModalJob}
+              environmentId={environmentId}
+              revision={logModalRevision}
+            />
+          </Suspense>
+        </DevtoolsErrorBoundary>
       ) : null}
     </div>
   );

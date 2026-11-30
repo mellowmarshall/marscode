@@ -243,7 +243,7 @@ describe("ShipQueuePanel at the default window size", () => {
     expect(ids).toEqual(["1002", "1001", "1000"]);
   });
 
-  it("shows status badges on running active jobs, differentiates Active vs Recent, and sorts active jobs newest first", async () => {
+  it("shows status badges on running active jobs, differentiates Active vs Recent, and sorts active jobs FIFO oldest first", async () => {
     activeMockSummaries = activeSummaries;
     try {
       await using _screen = await renderPanel();
@@ -251,8 +251,8 @@ describe("ShipQueuePanel at the default window size", () => {
       const ids = Array.from(
         document.querySelectorAll<HTMLElement>('[data-testid="ship-queue-row"]'),
       ).map((row) => /#(\d+)/.exec(row.textContent ?? "")?.[1]);
-      // Active jobs appear newest-first above recent jobs.
-      expect(ids).toEqual(["1004", "1003", "1002", "1001", "1000"]);
+      // Active jobs appear oldest-first (FIFO head of queue at top) above newest-first recent jobs.
+      expect(ids).toEqual(["1003", "1004", "1002", "1001", "1000"]);
       const runningRow = rowFor("1003");
       expect(runningRow.dataset.live).toBe("true");
       expect(runningRow.textContent).toContain("running");

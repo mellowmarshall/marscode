@@ -217,7 +217,7 @@ export function DeckHeaderStrip({
                     )}
                   </div>
                   {hasInlineStats ? (
-                    <div data-fd="host-stats" aria-hidden="true">
+                    <div data-fd="host-stats">
                       {hostCpu !== null ? (
                         <span>
                           {`${gt("CPU")} `}

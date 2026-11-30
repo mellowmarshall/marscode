@@ -16,6 +16,7 @@ import {
   type DelegateShellHealthOptions,
 } from "./delegateShellHealth.ts";
 import { JobEventBroadcaster } from "./JobEventStream.ts";
+import { BridgeTeardownGrace, raceWithTimeout } from "./jobRegistryLifecycle.ts";
 import { JobProcessLoadTracker, type ProcessTableRow } from "./jobProcessLoad.ts";
 import { buildJobRegistryLayerOptions } from "./JobRegistryRuntimeWiring.ts";
 import { stripJobSummaryCmdline } from "./managedJobHelpers.ts";
@@ -44,6 +45,7 @@ export interface JobRegistryOptions {
   readonly delegateHealth?: DelegateShellHealthOptions | undefined;
   readonly backgroundBridge?: BackgroundBridgeConfig | null | undefined;
   readonly shipWorktreeDetacher?: ShipQueueWorktreeDetacherOptions | null | undefined;
+  readonly teardownGraceMs?: number | undefined;
 }
 
 export interface JobRegistryService {
@@ -85,14 +87,6 @@ export function makeJobRegistry(options: JobRegistryOptions = {}): JobRegistrySe
   let lastShipRefreshAtMs = 0;
   let cernoEnabled = true;
   let shipQueueEnabled = true;
-  let teardownGraceTimer: ReturnType<typeof setTimeout> | null = null;
-
-  const cancelTeardownGrace = () => {
-    if (teardownGraceTimer !== null) {
-      clearTimeout(teardownGraceTimer);
-      teardownGraceTimer = null;
-    }
-  };
 
   const worktreeDetacher = options.shipWorktreeDetacher
     ? new ShipQueueWorktreeDetacher(options.shipWorktreeDetacher)
@@ -218,19 +212,27 @@ export function makeJobRegistry(options: JobRegistryOptions = {}): JobRegistrySe
     }
   };
 
+  const teardownGrace = new BridgeTeardownGrace({
+    graceMs: options.teardownGraceMs ?? SUBSCRIBER_TEARDOWN_GRACE_MS,
+    hasActiveSubscribers: () => broadcaster.subscriberCount > 0,
+    onTeardown: () => {
+      shipBridge?.stop();
+      cernoBridge?.stop();
+      shipJobs.clear();
+      queueMeta = {};
+      lastShipRefreshAtMs = 0;
+    },
+  });
+
   const ensureStreamLoaded = async (): Promise<void> => {
-    cancelTeardownGrace();
-    await ensureLoaded();
-    if (shipBridge && shipQueueEnabled && shipJobs.size === 0) {
-      let timeout: ReturnType<typeof setTimeout> | null = null;
-      await Promise.race([
-        shipBridge.ensureHydrated().catch(() => undefined),
-        new Promise<void>((resolve) => {
-          timeout = setTimeout(resolve, INITIAL_SHIP_HYDRATE_TIMEOUT_MS);
-          timeout.unref();
-        }),
-      ]);
-      if (timeout !== null) clearTimeout(timeout);
+    teardownGrace.beginConnect();
+    try {
+      await ensureLoaded();
+      if (shipBridge && shipQueueEnabled && shipJobs.size === 0) {
+        await raceWithTimeout(shipBridge.ensureHydrated(), INITIAL_SHIP_HYDRATE_TIMEOUT_MS);
+      }
+    } finally {
+      teardownGrace.endConnect();
     }
   };
 
@@ -264,25 +266,13 @@ export function makeJobRegistry(options: JobRegistryOptions = {}): JobRegistrySe
     },
     getQueueMeta: () => queueMeta,
     onFirstSubscriber: () => {
-      cancelTeardownGrace();
+      teardownGrace.markBridgesActive();
       if (shipQueueEnabled) shipBridge?.start();
       backgroundBridge?.start();
       if (cernoEnabled) cernoBridge?.start();
     },
-    onLastSubscriberGone: () => {
-      cancelTeardownGrace();
-      // Keep bridges warm across brief SSE mux reconnects so subscribers never flash empty.
-      teardownGraceTimer = setTimeout(() => {
-        teardownGraceTimer = null;
-        if (broadcaster.subscriberCount > 0) return;
-        shipBridge?.stop();
-        cernoBridge?.stop();
-        shipJobs.clear();
-        queueMeta = {};
-        lastShipRefreshAtMs = 0;
-      }, SUBSCRIBER_TEARDOWN_GRACE_MS);
-      teardownGraceTimer.unref();
-    },
+    onLastSubscriberGone: () => teardownGrace.schedule(),
+    onStartAborted: () => teardownGrace.schedule(),
   });
 
   if (backgroundBridge) {
@@ -425,7 +415,6 @@ export function makeJobRegistry(options: JobRegistryOptions = {}): JobRegistrySe
       shipQueueEnabled = enabled;
       if (!shipBridge) return;
       if (!enabled) {
-        cancelTeardownGrace();
         shipBridge.stop();
         const removedIds = [...shipJobs.keys()];
         shipJobs.clear();
@@ -433,6 +422,7 @@ export function makeJobRegistry(options: JobRegistryOptions = {}): JobRegistrySe
         lastShipRefreshAtMs = 0;
         for (const id of removedIds) broadcaster.markRemoved(id);
         broadcaster.markMetaDirty();
+        teardownGrace.schedule();
       } else if (broadcaster.subscriberCount > 0) {
         shipBridge.start();
       }
@@ -465,7 +455,7 @@ export function makeJobRegistry(options: JobRegistryOptions = {}): JobRegistrySe
     },
 
     async dispose() {
-      cancelTeardownGrace();
+      teardownGrace.markBridgesStopped();
       shipBridge?.stop();
       worktreeDetacher?.dispose();
       cernoBridge?.dispose();

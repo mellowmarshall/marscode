@@ -51,6 +51,11 @@ export function compareShipJobsNewestFirst(a: ShipQueueJob, b: ShipQueueJob): nu
   return (Number(b.id) || 0) - (Number(a.id) || 0);
 }
 
+/** Oldest submitted first (FIFO queue order); job ids break ties. */
+export function compareShipJobsOldestFirst(a: ShipQueueJob, b: ShipQueueJob): number {
+  return compareShipJobsNewestFirst(b, a);
+}
+
 /** A step's wall time: `420ms`, `38.9s`, `2m 05s`. */
 export function formatStepDuration(ms: number | undefined): string | null {
   if (typeof ms !== "number" || !Number.isFinite(ms) || ms < 0) return null;
