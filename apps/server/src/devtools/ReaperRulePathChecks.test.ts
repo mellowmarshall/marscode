@@ -136,6 +136,25 @@ it("allows untracked home caches even when $HOME holds a .git directory or dotfi
     { env: { PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" } },
   );
   expect(await checkHome(tritonCache)).toContain("contains tracked files");
+
+  // Symlinked $HOME/.git still runs the tracked-file check (never skipped).
+  const symlinkHome = NodePath.join(root, "symlink-home");
+  const symlinkCache = NodePath.join(symlinkHome, ".gradle", "caches");
+  NodeFS.mkdirSync(symlinkCache, { recursive: true });
+  NodeFS.symlinkSync(NodePath.join(dotfilesHome, ".git"), NodePath.join(symlinkHome, ".git"));
+  const symlinkRes = await validateReaperPolicyRules(
+    [{ path: symlinkCache, maxAgeDays: 7, keepLatest: 0, enabled: false }],
+    [],
+    symlinkHome,
+    gitCannotAnswer,
+    { agentProposal: true },
+  );
+  expect(symlinkRes.ok ? null : symlinkRes.error).toContain("could not check it for tracked files");
+
+  // A *-cache folder that mirrors an existing ~/Dev/<name> repo is still refused at depth 1.
+  const cacheRepo = NodePath.join(home, "Dev", "build-cache");
+  NodeFS.mkdirSync(cacheRepo, { recursive: true });
+  expect(await check(NodePath.join("/data", "Dev", "build-cache"))).toContain("repository root");
 });
 
 it("skips a saved rule at sweep time once its parent has become a repo", async () => {

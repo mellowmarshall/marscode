@@ -20,7 +20,9 @@ const SESSION_RE = /^.+-[0-9a-z]+$/;
 const HEX16_RE = /^[0-9a-f]{16}$/;
 const FLAT_BUILD_RE = /^(.+)-[0-9a-f]{16}$/;
 const DEPS_HASH_RE = /^(.+)-([0-9a-f]{16})(\..+)?$/;
-const KEEP_BUILD_HASHES_PER_CRATE = 2;
+const KEEP_NESTED_BUILD_HASHES = 3;
+const KEEP_FLAT_BUILD_HASHES = 4;
+const KEEP_DEPS_HASHES_PER_CRATE = 2;
 
 const lstatOrNull = (p: string) => NodeFSP.lstat(p).catch(() => null);
 const isPlainDir = async (p: string) => (await lstatOrNull(p))?.isDirectory() === true;
@@ -227,14 +229,15 @@ async function reapIncremental(
 
 async function pruneStaleBuildGroup(
   entries: Array<{ readonly path: string; readonly mtimeMs: number }>,
+  keepCount: number,
   cutoff: number,
   dryRun: boolean,
   totals: Totals,
 ): Promise<boolean> {
-  if (entries.length <= KEEP_BUILD_HASHES_PER_CRATE) return false;
+  if (entries.length <= keepCount) return false;
   entries.sort((a, b) => b.mtimeMs - a.mtimeMs);
   let removedAny = false;
-  for (const entry of entries.slice(KEEP_BUILD_HASHES_PER_CRATE)) {
+  for (const entry of entries.slice(keepCount)) {
     if (await hasRecentEntry(entry.path, cutoff)) continue;
     const bytes = await diskBytes(entry.path);
     if (!dryRun && !(await forceRemove(entry.path))) continue;
@@ -286,13 +289,15 @@ async function reapBuildScriptOutputs(
         if (subStat?.isDirectory() === true)
           nested.push({ path: subPath, mtimeMs: subStat.mtimeMs });
       }
-      if (await pruneStaleBuildGroup(nested, cutoff, dryRun, totals)) {
+      if (await pruneStaleBuildGroup(nested, KEEP_NESTED_BUILD_HASHES, cutoff, dryRun, totals)) {
         removedRoot = true;
         if (!dryRun) await restoreMtime(child, st);
       }
     }
     for (const group of flatGroups.values()) {
-      if (await pruneStaleBuildGroup(group, cutoff, dryRun, totals)) removedRoot = true;
+      if (await pruneStaleBuildGroup(group, KEEP_FLAT_BUILD_HASHES, cutoff, dryRun, totals)) {
+        removedRoot = true;
+      }
     }
     if (removedRoot && !dryRun) await restoreMtime(buildRoot, buildStat);
   }
@@ -301,7 +306,6 @@ async function reapBuildScriptOutputs(
 async function reapDepsArtifacts(
   profiles: ReadonlyArray<string>,
   cutIncr: number,
-  cutFull: number,
   dryRun: boolean,
   totals: Totals,
 ): Promise<void> {
@@ -313,37 +317,26 @@ async function reapDepsArtifacts(
       string,
       Array<{ readonly path: string; readonly mtimeMs: number; readonly bytes: number }>
     >();
-    const unhashed: Array<{
-      readonly path: string;
-      readonly mtimeMs: number;
-      readonly bytes: number;
-    }> = [];
     for (const name of (await NodeFSP.readdir(depsRoot).catch(() => [] as string[])).toSorted()) {
       if (name.startsWith(".")) continue;
       const filePath = NodePath.join(depsRoot, name);
       const st = await lstatOrNull(filePath);
-      if (st?.isFile() !== true) continue;
-      const item = { path: filePath, mtimeMs: st.mtimeMs, bytes: st.blocks * 512 };
+      // Skip non-files and hardlinked uplifted artifacts (nlink > 1) still linked at profile top-level.
+      if (st?.isFile() !== true || st.nlink > 1) continue;
       const match = DEPS_HASH_RE.exec(name);
-      if (match) {
-        const key = `${match[1]!}\0${match[3] ?? ""}`;
-        const list = groups.get(key) ?? [];
-        list.push(item);
-        groups.set(key, list);
-      } else {
-        unhashed.push(item);
-      }
+      if (!match) continue;
+      const key = `${match[1]!}\0${match[3] ?? ""}`;
+      const list = groups.get(key) ?? [];
+      list.push({ path: filePath, mtimeMs: st.mtimeMs, bytes: st.blocks * 512 });
+      groups.set(key, list);
     }
     const candidates: Array<{ readonly path: string; readonly bytes: number }> = [];
     for (const items of groups.values()) {
+      if (items.length <= KEEP_DEPS_HASHES_PER_CRATE) continue;
       items.sort((a, b) => b.mtimeMs - a.mtimeMs);
-      for (const [idx, item] of items.entries()) {
-        const limit = idx === 0 ? cutFull : cutIncr;
-        if (item.mtimeMs < limit) candidates.push(item);
+      for (const item of items.slice(KEEP_DEPS_HASHES_PER_CRATE)) {
+        if (item.mtimeMs < cutIncr) candidates.push(item);
       }
-    }
-    for (const item of unhashed) {
-      if (item.mtimeMs < cutFull) candidates.push(item);
     }
     let removedAny = false;
     for (const item of candidates) {
@@ -436,7 +429,7 @@ export async function reapCargo(options: CargoReapOptions): Promise<ReaperCargoR
       const profiles = await profileDirs(bd);
       await reapIncremental(profiles, cutIncr, options.dryRun, totals);
       await reapBuildScriptOutputs(profiles, cutIncr, options.dryRun, totals);
-      await reapDepsArtifacts(profiles, cutIncr, cutFull, options.dryRun, totals);
+      await reapDepsArtifacts(profiles, cutIncr, options.dryRun, totals);
       continue;
     }
     const kept = await keptPaths(bd);
@@ -466,7 +459,7 @@ export async function reapCargo(options: CargoReapOptions): Promise<ReaperCargoR
   }
   options.log(
     `Cargo${options.dryRun ? " (dry run)" : ""}: ${builds.length} build folders; ${totals.removed} emptied, ` +
-      `${totals.incremental} incremental removed, ${totals.skippedInUse} skipped in use`,
+      `${totals.incremental} stale artifacts removed, ${totals.skippedInUse} skipped in use`,
   );
   return result(options.dryRun, builds.length, totals, null);
 }

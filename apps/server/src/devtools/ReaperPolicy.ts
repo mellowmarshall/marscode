@@ -17,6 +17,7 @@ import {
 import {
   dataProposalRefusal,
   gitRuleRefusal,
+  hasChildGitCheckout,
   isTmpOrCacheName,
   type GitTracksFiles,
 } from "./ReaperRulePathChecks.ts";
@@ -155,9 +156,13 @@ async function checkAllowedReaperPath(
   const dataDevRoot = resolveCanonicalPath("/data/Dev", canonicalHome);
   if (canonicalPath === dataDevRoot || isRelativeSubpath(dataDevRoot, canonicalPath, 1)) {
     if (isRelativeSubpath(dataDevRoot, canonicalPath, 2)) return null;
+    const base = NodePath.basename(canonicalPath);
+    const matchingHomeRepo = NodePath.join(canonicalHome, "Dev", base);
     if (
       isRelativeSubpath(dataDevRoot, canonicalPath, 1) &&
-      isTmpOrCacheName(NodePath.basename(canonicalPath))
+      isTmpOrCacheName(base) &&
+      !NodeFS.existsSync(matchingHomeRepo) &&
+      !hasChildGitCheckout(canonicalPath)
     ) {
       return null;
     }

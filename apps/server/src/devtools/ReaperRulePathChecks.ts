@@ -42,11 +42,23 @@ export function isTmpOrCacheName(name: string): boolean {
 function isValidGitMarker(dotGitPath: string): boolean {
   try {
     const stat = NodeFS.lstatSync(dotGitPath);
-    if (stat.isFile()) return true;
+    if (stat.isFile() || stat.isSymbolicLink()) return true;
     return stat.isDirectory() && exists(NodePath.join(dotGitPath, "HEAD"));
   } catch {
     return false;
   }
+}
+
+export function hasChildGitCheckout(dir: string): boolean {
+  try {
+    for (const entry of NodeFS.readdirSync(dir, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      if (exists(NodePath.join(dir, entry.name, ".git"))) return true;
+    }
+  } catch {
+    // Missing or unreadable directory has no inspected child checkouts.
+  }
+  return false;
 }
 
 // Read-only git, with no hooks, fsmonitor, or user and system config.
