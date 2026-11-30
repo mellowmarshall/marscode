@@ -3,7 +3,11 @@ import { useStore } from "zustand";
 import { useResizableWidth } from "../../hooks/useResizableWidth";
 import { ChatCanvasContext } from "./ChatCanvasContext";
 import type { ChatCanvasPreview } from "./chatCanvasLayout";
-import { resolveChatCanvasModel, type ChatCanvasStore } from "./canvasStore";
+import {
+  resolveChatCanvasModel,
+  selectCanvasMeasurements,
+  type ChatCanvasStore,
+} from "./canvasStore";
 import {
   THREAD_DETAILS_CARD_DEFAULT_WIDTH,
   THREAD_DETAILS_CARD_MAX_WIDTH,
@@ -56,10 +60,13 @@ export function ChatCanvas({
   preview,
   composerOverlayElement,
   detailsCardTopInset = 0,
+  rightPanelOpen,
   children,
   ...props
 }: Omit<ComponentProps<"div">, "className" | "style" | "ref"> & {
   store: ChatCanvasStore;
+  /** Beside the canvas, so it decides which remembered width the first layout uses. */
+  rightPanelOpen: boolean;
   /** The thread whose details card sits on the canvas; other threads' measurements are stale. */
   threadRef: ScopedThreadRef | null;
   /** The thread's mini player while it renders on this canvas. */
@@ -70,7 +77,7 @@ export function ChatCanvas({
   const elementRef = useRef<HTMLDivElement | null>(null);
   const widthProbeRef = useRef<HTMLDivElement | null>(null);
   const [timelineElement, registerTimeline] = useState<HTMLElement | null>(null);
-  const measurements = useStore(store, (state) => state.measurements);
+  const measurements = useStore(store, (state) => selectCanvasMeasurements(state, rightPanelOpen));
   const detailsCardMeasurement = useStore(store, (state) => state.detailsCardMeasurement);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- observes canvas, find bar and timeline resizes and writes the measurements to the canvas store
   useLayoutEffect(() => {
@@ -110,26 +117,29 @@ export function ChatCanvas({
       const canvasBounds = element.getBoundingClientRect();
       const findBarBounds = findBar?.getBoundingClientRect();
       const styles = getComputedStyle(probe);
-      store.getState().setMeasurements({
-        findBar:
-          detailsCardTopInset > 0
-            ? {
-                left: findBarBounds ? findBarBounds.left - canvasBounds.left : 0,
-                right: findBarBounds ? findBarBounds.right - canvasBounds.left : 0,
-                bottom: findBarBounds ? findBarBounds.bottom - canvasBounds.top : 0,
-              }
-            : null,
-        width,
-        narrowestWidth: transitionWidths?.narrowestWidth ?? width,
-        height: element.clientHeight,
-        padding: Number.parseFloat(styles.paddingLeft),
-        maxChatWidth: Number.parseFloat(styles.width),
-        minChatWidth: Number.parseFloat(styles.minWidth),
-        composerHeight: composerOverlayElement?.getBoundingClientRect().height ?? 0,
-        timelineGutter: timelineElement
-          ? (timelineElement.offsetWidth - timelineElement.clientWidth) / 2
-          : 0,
-      });
+      store.getState().setMeasurements(
+        {
+          findBar:
+            detailsCardTopInset > 0
+              ? {
+                  left: findBarBounds ? findBarBounds.left - canvasBounds.left : 0,
+                  right: findBarBounds ? findBarBounds.right - canvasBounds.left : 0,
+                  bottom: findBarBounds ? findBarBounds.bottom - canvasBounds.top : 0,
+                }
+              : null,
+          width,
+          narrowestWidth: transitionWidths?.narrowestWidth ?? width,
+          height: element.clientHeight,
+          padding: Number.parseFloat(styles.paddingLeft),
+          maxChatWidth: Number.parseFloat(styles.width),
+          minChatWidth: Number.parseFloat(styles.minWidth),
+          composerHeight: composerOverlayElement?.getBoundingClientRect().height ?? 0,
+          timelineGutter: timelineElement
+            ? (timelineElement.offsetWidth - timelineElement.clientWidth) / 2
+            : 0,
+        },
+        rightPanelOpen,
+      );
     };
     measure();
     const observed: Element[] = [element, probe];
@@ -141,7 +151,7 @@ export function ChatCanvas({
       disposed = true;
       stopObserving();
     };
-  }, [store, composerOverlayElement, timelineElement, detailsCardTopInset]);
+  }, [store, composerOverlayElement, timelineElement, detailsCardTopInset, rightPanelOpen]);
   const detailsCardInlineOpen = useRightPanelStore((state) =>
     threadRef === null
       ? false
