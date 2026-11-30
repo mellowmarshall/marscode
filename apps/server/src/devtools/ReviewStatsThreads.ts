@@ -7,6 +7,33 @@ import { classifyModel, type ClassifiedModel } from "@t3tools/playbook/modelClas
 import { extractEffortFromOptions, parseStructuredReviewText } from "@t3tools/playbook/statsParse";
 import type { ReviewStatRecord } from "@t3tools/playbook/statsTypes";
 
+type ParsedReviewText = ReturnType<typeof parseStructuredReviewText>;
+
+const PARSED_REVIEW_CACHE_MAX = 3_000;
+const parsedReviewTextCache = new Map<
+  string,
+  { readonly result: string; readonly parsed: ParsedReviewText }
+>();
+
+function parseStructuredReviewTextCached(subagentId: string, result: string): ParsedReviewText {
+  const cached = parsedReviewTextCache.get(subagentId);
+  if (cached && cached.result === result) {
+    return cached.parsed;
+  }
+  const parsed = parseStructuredReviewText(result);
+  if (subagentId) {
+    if (
+      parsedReviewTextCache.size >= PARSED_REVIEW_CACHE_MAX &&
+      !parsedReviewTextCache.has(subagentId)
+    ) {
+      const oldest = parsedReviewTextCache.keys().next().value;
+      if (oldest !== undefined) parsedReviewTextCache.delete(oldest);
+    }
+    parsedReviewTextCache.set(subagentId, { result, parsed });
+  }
+  return parsed;
+}
+
 export interface DelegatedReviewSubagentRow {
   readonly subagentId: string;
   readonly parentThreadId: string;
@@ -166,7 +193,7 @@ export function buildRecordFromDelegatedReview(
   const result = row.result.trim();
   if (!reviewThreadId || !result) return null;
 
-  const parsedText = parseStructuredReviewText(result);
+  const parsedText = parseStructuredReviewTextCached(row.subagentId, result);
   const parentInfo = row.parentThreadId ? lookup?.byThreadId.get(row.parentThreadId) : undefined;
   const childInfo = lookup?.byThreadId.get(reviewThreadId);
 
@@ -223,7 +250,7 @@ export function buildRecordFromDelegatedReview(
   };
 }
 
-export interface RawSubagentProjectionRow {
+export interface SlimSubagentProjectionRow {
   readonly subagent_id: string;
   readonly thread_id: string;
   readonly child_thread_id: string | null;
@@ -234,47 +261,46 @@ export interface RawSubagentProjectionRow {
   readonly provider: string | null;
   readonly driver: string | null;
   readonly provider_instance_id: string | null;
-  readonly payload_json: string;
+  readonly prompt: string | null;
+  readonly result: string | null;
+  readonly model: string | null;
+  readonly model_selection_json: string | null;
 }
 
-export function mapRawDelegatedReviewRows(
-  rows: ReadonlyArray<RawSubagentProjectionRow>,
+export function mapSlimDelegatedReviewRows(
+  rows: ReadonlyArray<SlimSubagentProjectionRow>,
 ): ReadonlyArray<DelegatedReviewSubagentRow> {
   const mapped: DelegatedReviewSubagentRow[] = [];
   for (const r of rows) {
     if (!r.child_thread_id) continue;
-    try {
-      const p = JSON.parse(r.payload_json) as Record<string, unknown>;
-      const prompt = typeof p.prompt === "string" ? p.prompt : "";
-      const result = typeof p.result === "string" ? p.result : "";
-      if (!result.trim()) continue;
-      const ms =
-        p.modelSelection && typeof p.modelSelection === "object"
-          ? (p.modelSelection as {
-              readonly model?: string | null;
-              readonly provider?: string | null;
-              readonly instanceId?: string | null;
-              readonly options?: unknown;
-            })
-          : null;
-      mapped.push({
-        subagentId: r.subagent_id,
-        parentThreadId: r.thread_id,
-        childThreadId: r.child_thread_id,
-        status: r.status,
-        startedAt: r.started_at,
-        completedAt: r.completed_at,
-        updatedAt: r.updated_at,
-        prompt,
-        result,
-        model: typeof p.model === "string" ? p.model : null,
-        provider: r.driver ?? r.provider,
-        providerInstanceId: r.provider_instance_id,
-        modelSelection: ms,
-      });
-    } catch {
-      continue;
+    const result = typeof r.result === "string" ? r.result : "";
+    if (!result.trim()) continue;
+    let ms: NonNullable<DelegatedReviewSubagentRow["modelSelection"]> | null = null;
+    if (typeof r.model_selection_json === "string" && r.model_selection_json) {
+      try {
+        const parsed = JSON.parse(r.model_selection_json);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          ms = parsed as NonNullable<DelegatedReviewSubagentRow["modelSelection"]>;
+        }
+      } catch {
+        ms = null;
+      }
     }
+    mapped.push({
+      subagentId: r.subagent_id,
+      parentThreadId: r.thread_id,
+      childThreadId: r.child_thread_id,
+      status: r.status,
+      startedAt: r.started_at,
+      completedAt: r.completed_at,
+      updatedAt: r.updated_at,
+      prompt: typeof r.prompt === "string" ? r.prompt : "",
+      result,
+      model: typeof r.model === "string" ? r.model : null,
+      provider: r.driver ?? r.provider,
+      providerInstanceId: r.provider_instance_id,
+      modelSelection: ms,
+    });
   }
   return mapped;
 }

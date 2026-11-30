@@ -10,8 +10,13 @@ import {
   UsageLimitSourceId,
   type UsageLimitSourceSnapshot,
 } from "@t3tools/contracts";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import { isValidSshAlias } from "@t3tools/ship-queue/ciHosts";
+import { runMigrations } from "../persistence/Migrations.ts";
 
 import {
   readDevtoolsHostConfig,
@@ -37,6 +42,7 @@ import { parseAdversarialReviewCounts } from "@t3tools/playbook/statsParse";
 import { appendReviewStatRecord } from "@t3tools/playbook/statsStore";
 
 import { loadReviewRecords } from "./ReviewStats.ts";
+import { loadReviewSqlInputs } from "./ReviewStatsSqlCache.ts";
 import {
   buildRecordFromDelegatedReview,
   buildSubmitterLookupFromRows,
@@ -763,5 +769,105 @@ describe("DevtoolsFleetConfigCache startup warmup and drift refresh", () => {
     const afterTtlExpiry = await getCachedFleetConfigSnapshot({ maxAgeMs: 0, options: opts });
     expect(sshCalls).toBe(callsBeforeExpiry + 1);
     expect(afterTtlExpiry.hosts[1]?.config?.challenge_timeout_s).toBe(360);
+
+    // 6. Stale-while-revalidate returns cached snapshot immediately while refreshing SSH in background.
+    const swrGate = Promise.withResolvers<void>();
+    remoteTimeout = 420;
+    let swrCalls = 0;
+    const swrRunner: SshRunner = async () => {
+      swrCalls += 1;
+      await swrGate.promise;
+      return {
+        exitCode: 0,
+        stdout: JSON.stringify({ challenge_timeout_s: remoteTimeout }),
+        stderr: "",
+      };
+    };
+    const swrImmediate = await getCachedFleetConfigSnapshot({
+      maxAgeMs: 0,
+      allowStaleWhileRevalidate: true,
+      options: { ...opts, sshRunner: swrRunner },
+    });
+    expect(swrImmediate.hosts[1]?.config?.challenge_timeout_s).toBe(360);
+    expect(swrCalls).toBe(1);
+    // Joining the already-in-flight background refresh reuses the single SSH call.
+    const swrSettledPromise = getCachedFleetConfigSnapshot({
+      maxAgeMs: 0,
+      options: { ...opts, sshRunner: swrRunner },
+    });
+    swrGate.resolve();
+    const swrSettled = await swrSettledPromise;
+    expect(swrSettled.hosts[1]?.config?.challenge_timeout_s).toBe(420);
+    expect(swrCalls).toBe(1);
+    const swrUpdated = await getCachedFleetConfigSnapshot({ options: opts });
+    expect(swrUpdated.hosts[1]?.config?.challenge_timeout_s).toBe(420);
   });
+
+  it.effect(
+    "ReviewStatsSqlCache handles incremental inserts, same-timestamp updates, and delete reloads",
+    () => {
+      const t1 = "2026-11-28T10:00:00.000Z";
+      const t2 = "2026-11-28T10:05:00.000Z";
+      const reviewPayload = (verdict: string) =>
+        JSON.stringify({
+          prompt: "Act as the review sub-agent for this task.",
+          result: `Verdict: ${verdict}\n`,
+          model: "claude-opus-5-5",
+        });
+
+      return Effect.gen(function* () {
+        yield* runMigrations();
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`
+          INSERT INTO orchestration_v2_projection_threads (
+            thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
+            created_at, updated_at, payload_json
+          ) VALUES (
+            'thread-1', 'proj-1', 'T1', 'codex', 'full-access', 'default',
+            ${t1}, ${t1}, '{"branch":"feat/a","worktreePath":"/tmp/wt-a","modelSelection":{"model":"gpt-6-astra"}}'
+          )
+        `;
+        yield* sql`
+          INSERT INTO orchestration_v2_projection_subagents (
+            subagent_id, thread_id, parent_node_id, provider, child_thread_id, origin, status,
+            started_at, completed_at, updated_at, payload_json
+          ) VALUES (
+            'sub-1', 'thread-1', 'n1', 'claudeAgent', 'child-1', 'delegated', 'completed',
+            ${t1}, ${t1}, ${t1}, ${reviewPayload("approve")}
+          )
+        `;
+
+        const first = yield* loadReviewSqlInputs(Option.some(sql), true);
+        expect(first.lookup?.byThreadId.has("thread-1")).toBe(true);
+        expect(first.delegatedReviews?.map((r) => r.subagentId)).toEqual(["sub-1"]);
+
+        // Insert a second completed review with the EXACT SAME updated_at timestamp (`updated_at >= ?`).
+        yield* sql`
+          INSERT INTO orchestration_v2_projection_subagents (
+            subagent_id, thread_id, parent_node_id, provider, child_thread_id, origin, status,
+            started_at, completed_at, updated_at, payload_json
+          ) VALUES (
+            'sub-2', 'thread-1', 'n2', 'claudeAgent', 'child-2', 'delegated', 'completed',
+            ${t1}, ${t1}, ${t1}, ${reviewPayload("block")}
+          )
+        `;
+        const second = yield* loadReviewSqlInputs(Option.some(sql), true);
+        expect(second.delegatedReviews?.map((r) => r.subagentId).toSorted()).toEqual([
+          "sub-1",
+          "sub-2",
+        ]);
+
+        // Soft-deleting the thread and removing a subagent drops cnt below cached watermark -> full reload.
+        yield* sql`
+          UPDATE orchestration_v2_projection_threads
+          SET deleted_at = ${t2}, updated_at = ${t2}
+          WHERE thread_id = 'thread-1'
+        `;
+        yield* sql`DELETE FROM orchestration_v2_projection_subagents WHERE subagent_id = 'sub-2'`;
+        const third = yield* loadReviewSqlInputs(Option.some(sql), true);
+        expect(third.lookup?.byThreadId.has("thread-1")).toBe(false);
+        expect(third.delegatedReviews?.map((r) => r.subagentId)).toEqual(["sub-1"]);
+      }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" })));
+    },
+  );
 });

@@ -37,6 +37,12 @@ export function isGuardPrivilegedRoute(method: "GET" | "POST", subPath: string):
   );
 }
 
+const PROJECT_SHELLS_CACHE_TTL_MS = 15_000;
+const projectRepoBasenamesCache = new WeakMap<
+  ProjectStore.ProjectStoreV2["Service"],
+  { readonly atMs: number; readonly basenames: ReadonlyArray<string> }
+>();
+
 const collectKnownRepos = Effect.fn("DevtoolsGuardRoutes.collectKnownRepos")(function* (
   entries: unknown,
 ) {
@@ -52,10 +58,23 @@ const collectKnownRepos = Effect.fn("DevtoolsGuardRoutes.collectKnownRepos")(fun
   }
   const projectStoreOpt = yield* Effect.serviceOption(ProjectStore.ProjectStoreV2);
   if (Option.isSome(projectStoreOpt)) {
-    const shells = yield* projectStoreOpt.value.listShells().pipe(Effect.orElseSucceed(() => []));
-    for (const shell of shells) {
-      const base = NodePath.basename(shell.workspaceRoot).trim();
-      if (!base || base === "." || base === "/") continue;
+    const store = projectStoreOpt.value;
+    const nowMs = yield* Clock.currentTimeMillis;
+    const cached = projectRepoBasenamesCache.get(store);
+    let basenames: ReadonlyArray<string>;
+    if (cached && nowMs - cached.atMs < PROJECT_SHELLS_CACHE_TTL_MS) {
+      basenames = cached.basenames;
+    } else {
+      const shells = yield* store.listShells().pipe(Effect.orElseSucceed(() => []));
+      const next: string[] = [];
+      for (const shell of shells) {
+        const base = NodePath.basename(shell.workspaceRoot).trim();
+        if (base && base !== "." && base !== "/") next.push(base);
+      }
+      basenames = next;
+      projectRepoBasenamesCache.set(store, { atMs: nowMs, basenames });
+    }
+    for (const base of basenames) {
       const lower = base.toLowerCase();
       if (!byLower.has(lower)) {
         byLower.set(lower, base);

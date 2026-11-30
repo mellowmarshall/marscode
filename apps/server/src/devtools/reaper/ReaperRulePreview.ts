@@ -14,6 +14,7 @@ export async function previewRule(
   rule: Omit<ReaperPolicyRule, "enabled">,
   input: {
     readonly scan: ProcPathScan | null;
+    readonly guard?: PathGuard;
     readonly historyRoots: ReadonlyArray<string>;
     readonly uid: number;
     readonly nowMs: number;
@@ -26,7 +27,7 @@ export async function previewRule(
     {
       uid: input.uid,
       nowMs: input.nowMs,
-      guard: new PathGuard([...(input.scan?.paths ?? []), ...input.historyRoots]),
+      guard: input.guard ?? new PathGuard([...(input.scan?.paths ?? []), ...input.historyRoots]),
       dryRun: true,
       log: () => undefined,
       homeDir: input.homeDir,

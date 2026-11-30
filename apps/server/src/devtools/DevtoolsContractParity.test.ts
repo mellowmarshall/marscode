@@ -174,15 +174,12 @@ describe("Devtools server contract parity", () => {
         } as unknown as typeof ServerConfig.ServerConfig.Service),
       ),
       Layer.provideMerge(
-        Layer.succeed(ServerSettings.ServerSettingsService, {
-          getSettings: Effect.succeed({
-            providerInstances: {},
-            defaultModelSelection: {
-              instanceId: ProviderInstanceId.make("claudeAgent"),
-              model: "claude-opus-4-6",
-            },
-          }),
-        } as unknown as typeof ServerSettings.ServerSettingsService.Service),
+        ServerSettings.layerTest({
+          defaultModelSelection: {
+            instanceId: ProviderInstanceId.make("claudeAgent"),
+            model: "claude-opus-4-6",
+          },
+        }),
       ),
       Layer.provideMerge(
         Layer.succeed(ManagedProjectFolders.ManagedProjectFolders, {

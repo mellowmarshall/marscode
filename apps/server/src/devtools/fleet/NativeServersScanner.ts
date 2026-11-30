@@ -168,18 +168,29 @@ export function devListenerServiceLabel(
 export class NativeServersScanner {
   private readonly platform: NodeJS.Platform;
   private readonly homeDir: string;
+  private readonly onStatsUpdated: ((servers: ReadonlyArray<FleetServerItem>) => void) | undefined;
   private statsCache: {
     readonly at: number;
     readonly map: ReadonlyMap<string, { readonly cpuPct: number; readonly memBytes: number }>;
   } | null = null;
+  private statsRefreshInFlight: Promise<void> | null = null;
+  private lastDockerPsStdout = "";
+  private lastDevItems: ReadonlyArray<FleetServerItem> = [];
   private latestServers: ReadonlyArray<FleetServerItem> = [];
   private latestPortShadows: ReadonlyArray<FleetPortListener> = [];
   private devStartTicksByPid = new Map<number, string>();
   private lastScanAt = 0;
 
-  constructor(platform: NodeJS.Platform = "linux", homeDir: string = NodeOS.homedir()) {
+  constructor(
+    platform: NodeJS.Platform = "linux",
+    homeDir: string = NodeOS.homedir(),
+    options?: {
+      readonly onStatsUpdated?: ((servers: ReadonlyArray<FleetServerItem>) => void) | undefined;
+    },
+  ) {
     this.platform = platform;
     this.homeDir = homeDir;
+    this.onStatsUpdated = options?.onStatsUpdated;
   }
 
   getLatest(): ReadonlyArray<FleetServerItem> {
@@ -224,7 +235,26 @@ export class NativeServersScanner {
     return map;
   }
 
-  private async scanDocker(includeStats: boolean): Promise<ReadonlyArray<FleetServerItem>> {
+  private scheduleDockerStatsRefresh(): void {
+    const now = Date.now();
+    if (this.statsCache && now - this.statsCache.at < DOCKER_STATS_CACHE_MS) return;
+    if (this.statsRefreshInFlight) return;
+    const run = this.fetchDockerStats()
+      .then((stats) => {
+        if (!this.lastDockerPsStdout) return;
+        const dockerItems = parseDockerPsLines(this.lastDockerPsStdout, stats);
+        const merged = [...dockerItems, ...this.lastDevItems];
+        this.latestServers = merged;
+        this.onStatsUpdated?.(merged);
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        if (this.statsRefreshInFlight === run) this.statsRefreshInFlight = null;
+      });
+    this.statsRefreshInFlight = run;
+  }
+
+  private async readDockerPs(): Promise<string> {
     const ps = await execFileSafe(
       "docker",
       [
@@ -235,31 +265,21 @@ export class NativeServersScanner {
       ],
       DOCKER_PS_TIMEOUT_MS,
     );
-    if (!ps.ok || !ps.stdout.trim()) return [];
-    const hasRunning = ps.stdout.split("\n").some((line) => line.split("\t")[2] === "running");
-    const stats =
-      includeStats && hasRunning
-        ? await this.fetchDockerStats()
-        : (this.statsCache?.map ?? new Map());
-    return parseDockerPsLines(ps.stdout, stats);
+    return ps.ok && ps.stdout.trim() ? ps.stdout : "";
   }
 
-  private async scanLocalDevListeners(
+  private async resolveLocalDevListeners(
+    ssStdout: string,
+    protectedPids: ReadonlySet<number>,
     dockerPorts: ReadonlySet<number>,
   ): Promise<ReadonlyArray<FleetServerItem>> {
     this.latestPortShadows = [];
-    if (this.platform !== "linux") return [];
-    const [ssRes, protectedPids] = await Promise.all([
-      execFileSafe("ss", ["-Hltnp"], SOCKET_SCAN_TIMEOUT_MS),
-      collectProtectedSelfPids(this.platform),
-    ]);
-    if (!ssRes.ok || !ssRes.stdout.trim()) return [];
+    if (this.platform !== "linux" || !ssStdout.trim()) return [];
 
     const myUid = typeof process.getuid === "function" ? process.getuid() : null;
-    const listeners = parseSsListeners(ssRes.stdout);
-    const out: FleetServerItem[] = [];
-    const nextTicks = new Map<number, string>();
+    const listeners = parseSsListeners(ssStdout);
     const shadows: FleetPortListener[] = [];
+    const candidates: Array<FleetPortListener> = [];
 
     for (const item of listeners) {
       if (protectedPids.has(item.pid)) continue;
@@ -269,11 +289,22 @@ export class NativeServersScanner {
         continue;
       }
       if (IGNORED_DEV_PROCS.has(procLower)) continue;
+      candidates.push(item);
+    }
 
-      const [meta, startTicks] = await Promise.all([
-        readLinuxProcessMeta(item.pid),
-        readLinuxProcStartTicks(item.pid, this.platform),
-      ]);
+    const inspected = await Promise.all(
+      candidates.map(async (item) => {
+        const [meta, startTicks] = await Promise.all([
+          readLinuxProcessMeta(item.pid),
+          readLinuxProcStartTicks(item.pid, this.platform),
+        ]);
+        return { item, meta, startTicks };
+      }),
+    );
+
+    const out: FleetServerItem[] = [];
+    const nextTicks = new Map<number, string>();
+    for (const { item, meta, startTicks } of inspected) {
       if (!meta || !startTicks) continue;
       if (myUid !== null && meta.uid !== null && meta.uid !== myUid) continue;
       if (
@@ -311,16 +342,41 @@ export class NativeServersScanner {
   async scan(options?: {
     readonly includeStats?: boolean;
   }): Promise<ReadonlyArray<FleetServerItem>> {
-    const dockerItems = await this.scanDocker(options?.includeStats ?? false);
+    const [dockerPsStdout, ssRes, protectedPids] = await Promise.all([
+      this.readDockerPs(),
+      this.platform === "linux"
+        ? execFileSafe("ss", ["-Hltnp"], SOCKET_SCAN_TIMEOUT_MS)
+        : Promise.resolve({ ok: false, stdout: "", stderr: "" }),
+      this.platform === "linux"
+        ? collectProtectedSelfPids(this.platform)
+        : Promise.resolve(new Set<number>() as ReadonlySet<number>),
+    ]);
+
+    this.lastDockerPsStdout = dockerPsStdout;
+    const statsMap = this.statsCache?.map ?? new Map();
+    const dockerItems = dockerPsStdout ? parseDockerPsLines(dockerPsStdout, statsMap) : [];
+    const hasRunning =
+      dockerPsStdout.length > 0 &&
+      dockerPsStdout.split("\n").some((line) => line.split("\t")[2] === "running");
+
     const dockerPorts = new Set<number>();
     for (const item of dockerItems) {
       if (item.port) dockerPorts.add(item.port);
       for (const p of item.ports ?? []) dockerPorts.add(p.port);
     }
-    const devItems = await this.scanLocalDevListeners(dockerPorts);
+    const devItems = await this.resolveLocalDevListeners(
+      ssRes.ok ? ssRes.stdout : "",
+      protectedPids,
+      dockerPorts,
+    );
+    this.lastDevItems = devItems;
     const merged = [...dockerItems, ...devItems];
     this.latestServers = merged;
     this.lastScanAt = Date.now();
+    // Never block the hot scan path on `docker stats --no-stream` (~2.2s); refresh in background.
+    if ((options?.includeStats ?? false) && hasRunning) {
+      this.scheduleDockerStatsRefresh();
+    }
     return merged;
   }
 

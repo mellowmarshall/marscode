@@ -6,6 +6,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { toPersistenceSqlError, type SecurityModalEventsRepositoryError } from "./Errors.ts";
 import {
   buildSecurityModalRollup,
@@ -71,6 +72,7 @@ interface SecurityModalEventSqlRow {
 const DEFAULT_WINDOW_HOURS = 168;
 const MAX_WINDOW_HOURS = 24 * 365;
 const MAX_ROLLUP_ROWS = 5_000;
+const ROLLUP_CACHE_TTL_MS = 10_000;
 
 function parseStringArray(raw: string): ReadonlyArray<string> {
   try {
@@ -139,9 +141,14 @@ export class SecurityModalEventsRepository extends Context.Service<
 
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
+  const rollupCache = new Map<
+    number,
+    { readonly atMs: number; readonly rollup: SecurityModalRollup }
+  >();
 
   return SecurityModalEventsRepository.of({
     recordRequested: Effect.fn("SecurityModalEventsRepository.recordRequested")(function* (input) {
+      rollupCache.clear();
       const sourceKey = sanitizeModalText(input.sourceKey, 96) || "unknown";
       const bundleKind = sanitizeModalText(input.bundleKind ?? "", 64);
       const summary = sanitizeModalText(input.summary ?? "");
@@ -175,6 +182,7 @@ const make = Effect.gen(function* () {
     }),
 
     recordResolved: Effect.fn("SecurityModalEventsRepository.recordResolved")(function* (input) {
+      rollupCache.clear();
       const sourceKey = sanitizeModalText(input.sourceKey ?? "", 96) || "unknown";
       const bundleKind = sanitizeModalText(input.bundleKind ?? "", 64);
       const summary = sanitizeModalText(input.summary ?? "");
@@ -214,6 +222,12 @@ const make = Effect.gen(function* () {
             ? Math.min(Math.floor(rawHours), MAX_WINDOW_HOURS)
             : DEFAULT_WINDOW_HOURS;
         const nowMs = query.nowMs ?? (yield* Clock.currentTimeMillis);
+        if (query.nowMs === undefined) {
+          const cached = rollupCache.get(windowHours);
+          if (cached && nowMs - cached.atMs < ROLLUP_CACHE_TTL_MS) {
+            return cached.rollup;
+          }
+        }
         const generatedAt = DateTime.formatIso(DateTime.makeUnsafe(nowMs));
         const fetchLimit = MAX_ROLLUP_ROWS + 1;
 
@@ -227,7 +241,7 @@ const make = Effect.gen(function* () {
                 WHERE requested_at >= ${DateTime.formatIso(DateTime.makeUnsafe(nowMs - windowHours * 3_600_000))}
                 ORDER BY requested_at DESC
                 LIMIT ${fetchLimit}
-              `
+              `.pipe(NodeSqliteClient.readOnly)
             : yield* sql<SecurityModalEventSqlRow>`
                 SELECT
                   event_key, modal_kind, source_key, bundle_kind, summary, field_names_json,
@@ -235,17 +249,21 @@ const make = Effect.gen(function* () {
                 FROM security_modal_events
                 ORDER BY requested_at DESC
                 LIMIT ${fetchLimit}
-              `;
+              `.pipe(NodeSqliteClient.readOnly);
 
         const truncated = rows.length > MAX_ROLLUP_ROWS;
         const bounded = truncated ? rows.slice(0, MAX_ROLLUP_ROWS) : rows;
 
-        return buildSecurityModalRollup({
+        const rollup = buildSecurityModalRollup({
           events: bounded.map(toRecord),
           windowHours,
           truncated,
           generatedAt,
         });
+        if (query.nowMs === undefined) {
+          rollupCache.set(windowHours, { atMs: nowMs, rollup });
+        }
+        return rollup;
       },
       Effect.mapError(toPersistenceSqlError("SecurityModalEventsRepository.getRollup")),
     ),

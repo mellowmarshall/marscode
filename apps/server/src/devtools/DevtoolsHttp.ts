@@ -15,6 +15,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as SqlClient from "effect/sql/SqlClient";
 import { HttpRouter, HttpServerRequest } from "effect/http";
 
 import {
@@ -74,6 +75,7 @@ import { GuardGrantBroker } from "./GuardGrantBroker.ts";
 import { makeGuardThreadNotifier } from "./GuardThreadNotifier.ts";
 import * as JobRegistry from "./jobs/JobRegistry.ts";
 import * as Reaper from "./reaper/ReaperService.ts";
+import * as ReviewStatsSqlCache from "./ReviewStatsSqlCache.ts";
 import { startSecurityModalTracking } from "./SecurityModalTracker.ts";
 import { createShipQueueEventStream } from "./ShipQueueEventStream.ts";
 import * as TrustedProviderRegistry from "./TrustedProviderRegistry.ts";
@@ -451,6 +453,8 @@ export function makeLayer(deps: DevtoolsDeps = {}) {
 
       if (shouldStart) {
         DevtoolsFleetConfigCache.warmFleetConfigCache();
+        const sqlOpt = yield* Effect.serviceOption(SqlClient.SqlClient);
+        ReviewStatsSqlCache.scheduleReviewStatsWarmup(sqlOpt, runPromise);
         yield* registerShipQueueDepsScheduler();
         if (Option.isSome(serverConfig)) {
           yield* startStorageManifestPublisher(serverConfig.value, settingsService);

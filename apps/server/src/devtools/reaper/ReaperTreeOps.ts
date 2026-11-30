@@ -61,6 +61,115 @@ export async function hasRecentEntry(
 
 /** Entries a git-data check reads before it gives up and treats the tree as unsafe. */
 const GIT_DATA_SCAN_LIMIT = 200_000;
+const LSTAT_BATCH_SIZE = 64;
+
+export type InspectTreeResult =
+  | { readonly kind: "ok"; readonly bytes: number }
+  | { readonly kind: "missing" }
+  | { readonly kind: "other-device" }
+  | { readonly kind: "recent" }
+  | { readonly kind: "git"; readonly reason: string };
+
+/**
+ * Single-pass link-safe inspection combining mount-point guard, mtime recency check, git-data
+ * guard, and hardlink-deduplicated disk usage. Avoids walking the same subtree four times.
+ */
+export async function inspectTree(
+  target: string,
+  root: string,
+  options: {
+    readonly cutoffMs: number;
+    readonly deviceOf?: DeviceOf;
+    readonly rootDev?: number | null;
+    readonly computeBytes?: boolean;
+  },
+): Promise<InspectTreeResult> {
+  const customDevice = options.deviceOf !== undefined && options.deviceOf !== lstatDevice;
+  const deviceOf = options.deviceOf ?? lstatDevice;
+  const rootDev = options.rootDev !== undefined ? options.rootDev : await deviceOf(root);
+  const st = await NodeFSP.lstat(target).catch(() => null);
+  if (st === null) return { kind: "missing" };
+  const targetDev = customDevice ? await deviceOf(target) : st.dev;
+  if (rootDev === null || targetDev !== rootDev) return { kind: "other-device" };
+  if (st.mtimeMs >= options.cutoffMs) return { kind: "recent" };
+  if (gitDataName(NodePath.basename(target), st.isDirectory())) {
+    return { kind: "git", reason: `git data ${target}` };
+  }
+  const computeBytes = options.computeBytes !== false;
+  if (!st.isDirectory()) {
+    return { kind: "ok", bytes: computeBytes ? st.blocks * 512 : 0 };
+  }
+
+  let totalBytes = computeBytes ? st.blocks * 512 : 0;
+  const inodes = new Set<string>();
+  const stack = [target];
+  let seen = 0;
+
+  while (stack.length > 0) {
+    const dir = stack.pop()!;
+    let children: Array<NodeFS.Dirent>;
+    try {
+      children = await NodeFSP.readdir(dir, { withFileTypes: true });
+    } catch (cause) {
+      if ((cause as NodeJS.ErrnoException)?.code === "ENOENT") continue;
+      return { kind: "git", reason: `unreadable folder ${dir}` };
+    }
+    if (bareRepoLayout(children)) return { kind: "git", reason: `bare git repository ${dir}` };
+    for (const child of children) {
+      if (gitDataName(child.name, child.isDirectory())) {
+        return { kind: "git", reason: `git data ${NodePath.join(dir, child.name)}` };
+      }
+    }
+    seen += children.length;
+    if (seen > GIT_DATA_SCAN_LIMIT) {
+      return { kind: "git", reason: `more than ${GIT_DATA_SCAN_LIMIT} entries to check` };
+    }
+    for (let offset = 0; offset < children.length; offset += LSTAT_BATCH_SIZE) {
+      const slice = children.slice(offset, offset + LSTAT_BATCH_SIZE);
+      const paths = slice.map((child) => NodePath.join(dir, child.name));
+      const results = await Promise.all(
+        paths.map(async (childPath) => {
+          try {
+            return { stat: await NodeFSP.lstat(childPath), code: null as string | null };
+          } catch (cause) {
+            return {
+              stat: null,
+              code: (cause as NodeJS.ErrnoException)?.code ?? "UNKNOWN",
+            };
+          }
+        }),
+      );
+      for (let i = 0; i < slice.length; i += 1) {
+        const child = slice[i]!;
+        const childPath = paths[i]!;
+        const res = results[i]!;
+        if (res.stat === null) {
+          if (res.code === "ENOENT") continue;
+          return { kind: "git", reason: `unreadable entry ${childPath}` };
+        }
+        const childSt = res.stat;
+        if (childSt.isDirectory()) {
+          const childDev = customDevice ? await deviceOf(childPath) : childSt.dev;
+          if (childDev !== null && childDev !== targetDev) return { kind: "other-device" };
+        }
+        if (childSt.mtimeMs >= options.cutoffMs) return { kind: "recent" };
+        if (computeBytes) {
+          if (childSt.nlink > 1 && !childSt.isDirectory()) {
+            const key = `${childSt.dev}:${childSt.ino}`;
+            if (!inodes.has(key)) {
+              inodes.add(key);
+              totalBytes += childSt.blocks * 512;
+            }
+          } else {
+            totalBytes += childSt.blocks * 512;
+          }
+        }
+        if (child.isDirectory() || childSt.isDirectory()) stack.push(childPath);
+      }
+    }
+  }
+  return { kind: "ok", bytes: totalBytes };
+}
 
 /** Git's data by name: a `.git` entry or a `*.git` directory, in any case. */
 function gitDataName(name: string, isDirectory: boolean): boolean {
@@ -170,20 +279,6 @@ export async function holdsMount(root: string, deviceOf: DeviceOf = lstatDevice)
     const childDev = await deviceOf(entry.path);
     return childDev !== null && childDev !== dev;
   });
-}
-
-/**
- * True when target is on its sweep root's device and holds no mount point, so a walk or a
- * recursive removal of it can never reach into another file system.
- */
-export async function onRootDevice(
-  target: string,
-  root: string,
-  deviceOf: DeviceOf = lstatDevice,
-): Promise<boolean> {
-  const [rootDev, targetDev] = await Promise.all([deviceOf(root), deviceOf(target)]);
-  if (rootDev === null || targetDev !== rootDev) return false;
-  return !(await holdsMount(target, deviceOf));
 }
 
 async function exists(target: string): Promise<boolean> {

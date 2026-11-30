@@ -30,7 +30,7 @@ import {
   tmpCandidateRoots,
   type SweepContext,
 } from "./ReaperTempSweep.ts";
-import { gitDataIn } from "./ReaperTreeOps.ts";
+import { diskBytes, gitDataIn, inspectTree } from "./ReaperTreeOps.ts";
 
 const NOW_MS = Date.parse("2030-06-01T00:00:00.000Z");
 const HOUR = 3_600_000;
@@ -467,5 +467,77 @@ describe.skipIf(platform !== "linux" && platform !== "darwin")("reaper sweeps", 
     ]) {
       expect(isMktempName(name)).toBe(false);
     }
+  });
+
+  it("inspectTree matches diskBytes with hardlink dedup and aborts on mounts, recent entries, and git data", async () => {
+    const root = tempDir("t3-reaper-inspect-");
+    const target = NodePath.join(root, "stale-tree");
+    const fileA = NodePath.join(target, "sub", "a.bin");
+    const fileB = NodePath.join(target, "sub", "b.bin");
+    writeAged(fileA, 5 * DAY, "x".repeat(16_384));
+    NodeFS.linkSync(fileA, fileB);
+    ageTree(root, 5 * DAY);
+
+    const cutoff = NOW_MS - DAY;
+    const okRes = await inspectTree(target, root, { cutoffMs: cutoff });
+    expect(okRes.kind).toBe("ok");
+    if (okRes.kind === "ok") {
+      expect(okRes.bytes).toBe(await diskBytes(target));
+    }
+
+    // Recent nested file aborts with kind "recent".
+    writeAged(NodePath.join(target, "sub", "fresh.txt"), HOUR, "fresh");
+    expect((await inspectTree(target, root, { cutoffMs: cutoff })).kind).toBe("recent");
+    NodeFS.rmSync(NodePath.join(target, "sub", "fresh.txt"));
+    ageTree(root, 5 * DAY);
+
+    // Mount point aborts with kind "other-device".
+    const mountSub = NodePath.join(target, "sub");
+    const foreignDevice = async (p: string) => {
+      const dev = NodeFS.lstatSync(p, { throwIfNoEntry: false })?.dev;
+      return dev === undefined ? null : p === mountSub ? dev + 1 : dev;
+    };
+    expect(
+      (await inspectTree(target, root, { cutoffMs: cutoff, deviceOf: foreignDevice })).kind,
+    ).toBe("other-device");
+
+    // Nested .git aborts with kind "git".
+    writeAged(NodePath.join(target, "sub", ".git", "HEAD"), 5 * DAY, "ref: refs/heads/main\n");
+    ageTree(root, 5 * DAY);
+    const gitRes = await inspectTree(target, root, { cutoffMs: cutoff });
+    expect(gitRes.kind).toBe("git");
+  });
+
+  it("refuses to delete a stale tree containing an unreadable mode 0400 folder hiding nested .git", async () => {
+    if (process.getuid?.() === 0) return;
+    const root = tempDir("t3-reaper-locked-");
+    const cand = NodePath.join(root, "cand");
+    const locked = NodePath.join(cand, "locked");
+    const nestedGitHead = NodePath.join(locked, "sub", ".git", "HEAD");
+    writeAged(nestedGitHead, 10 * DAY, "ref: refs/heads/main\n");
+    ageTree(root, 10 * DAY);
+
+    NodeFS.chmodSync(locked, 0o400);
+    try {
+      const inspected = await inspectTree(cand, root, { cutoffMs: NOW_MS - DAY });
+      expect(inspected.kind).toBe("git");
+      if (inspected.kind === "git") {
+        expect(inspected.reason).toContain("unreadable");
+      }
+
+      const logs: string[] = [];
+      const sweep = {
+        ...ctx(new PathGuard([])),
+        dryRun: false,
+        log: (line: string) => void logs.push(line),
+      };
+      const result = await sweepTmpRoots([root], sweep);
+      expect(result.dirs).toBe(0);
+      expect(NodeFS.existsSync(cand)).toBe(true);
+      expect(logs.some((line) => line.includes("Kept stale temp"))).toBe(true);
+    } finally {
+      NodeFS.chmodSync(locked, 0o700);
+    }
+    expect(NodeFS.existsSync(nestedGitHead)).toBe(true);
   });
 });

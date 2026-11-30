@@ -37,6 +37,7 @@ import {
   setActiveGrantsForEnv,
   useDevtoolsSelector,
 } from "./devtoolsStore";
+import { readGuardExceptionsCache, writeGuardExceptionsCache } from "./guardAuditCache";
 import type { GuardExceptionsPayload } from "./guardAuditTypes";
 import { PolicyExceptionsSection } from "./PolicyExceptionsSection";
 import { SecurityModalStatsSection } from "./SecurityModalStatsSection";
@@ -77,7 +78,9 @@ function SecuritySettingsPanelInner() {
   const rawActiveGrants = useDevtoolsSelector((s) =>
     environmentId ? (s.activeGrantsByEnv.get(environmentId) ?? EMPTY_GRANTS) : EMPTY_GRANTS,
   );
-  const [exceptions, setExceptions] = useState<GuardExceptionsPayload | null>(null);
+  const [exceptions, setExceptions] = useState<GuardExceptionsPayload | null>(() =>
+    environmentId ? readGuardExceptionsCache(environmentId) : null,
+  );
   const [loading, setLoading] = useState(false);
   const [revokingId, setRevokingId] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -86,6 +89,7 @@ function SecuritySettingsPanelInner() {
 
   const handleExceptionsChange = (next: GuardExceptionsPayload) => {
     exceptionsSeqRef.current += 1;
+    if (environmentId) writeGuardExceptionsCache(environmentId, next);
     setExceptions(next);
   };
 
@@ -98,6 +102,7 @@ function SecuritySettingsPanelInner() {
           setActiveGrantsForEnv(envId, grantsRes.data.grants);
         }
         if (excRes && excRes.ok && excRes.data && exceptionsSeqRef.current === seq) {
+          writeGuardExceptionsCache(envId, excRes.data);
           setExceptions(excRes.data);
         }
       })
@@ -117,6 +122,7 @@ function SecuritySettingsPanelInner() {
         setActiveGrantsForEnv(environmentId, grantsRes.data.grants);
       }
       if (excRes && excRes.ok && excRes.data && exceptionsSeqRef.current === seq) {
+        writeGuardExceptionsCache(environmentId, excRes.data);
         setExceptions(excRes.data);
       }
     });

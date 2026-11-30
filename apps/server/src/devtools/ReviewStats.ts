@@ -7,8 +7,14 @@ import {
   defaultShipJobsDir,
   reviewStatsWriteGeneration,
 } from "@t3tools/playbook/statsStore";
-import { sortRecordsNewestFirst } from "@t3tools/playbook/statsAggregate";
-import type { ReviewStatRecord, ReviewStatsPaths } from "@t3tools/playbook/statsTypes";
+import { aggregateReviewStats, sortRecordsNewestFirst } from "@t3tools/playbook/statsAggregate";
+import type {
+  ReviewStatRecord,
+  ReviewStatsQuery,
+  ReviewStatsPaths,
+} from "@t3tools/playbook/statsTypes";
+
+type ReviewStatsResult = ReturnType<typeof aggregateReviewStats>;
 
 import {
   buildRecordFromDelegatedReview,
@@ -89,6 +95,9 @@ export function loadReviewRecords(
 }
 
 const REVIEW_RECORDS_CACHE_TTL_MS = 30_000;
+const AGGREGATE_CACHE_MAX_ENTRIES = 32;
+const AGGREGATE_NOW_BUCKET_MS = 30_000;
+
 let cachedReviewSnapshot: {
   readonly cacheKey: string;
   readonly generation: number;
@@ -97,35 +106,44 @@ let cachedReviewSnapshot: {
   readonly delegatedRef: ReadonlyArray<DelegatedReviewSubagentRow> | undefined;
   readonly records: ReadonlyArray<ReviewStatRecord>;
 } | null = null;
-let cachedSubmitterLookup: {
-  readonly fetchedAtMs: number;
-  readonly lookup: ThreadSubmitterLookup;
-} | null = null;
-let cachedDelegatedReviews: {
-  readonly fetchedAtMs: number;
-  readonly rows: ReadonlyArray<DelegatedReviewSubagentRow>;
-} | null = null;
 
-export function getCachedSubmitterLookup(forceRefresh = false): ThreadSubmitterLookup | null {
-  if (forceRefresh || !cachedSubmitterLookup) return null;
-  if (Date.now() - cachedSubmitterLookup.fetchedAtMs >= REVIEW_RECORDS_CACHE_TTL_MS) return null;
-  return cachedSubmitterLookup.lookup;
-}
+let aggregateCacheRecordsRef: ReadonlyArray<ReviewStatRecord> | null = null;
+const aggregateCache = new Map<string, ReviewStatsResult>();
 
-export function setCachedSubmitterLookup(lookup: ThreadSubmitterLookup): void {
-  cachedSubmitterLookup = { fetchedAtMs: Date.now(), lookup };
-}
-
-export function getCachedDelegatedReviews(
-  forceRefresh = false,
-): ReadonlyArray<DelegatedReviewSubagentRow> | null {
-  if (forceRefresh || !cachedDelegatedReviews) return null;
-  if (Date.now() - cachedDelegatedReviews.fetchedAtMs >= REVIEW_RECORDS_CACHE_TTL_MS) return null;
-  return cachedDelegatedReviews.rows;
-}
-
-export function setCachedDelegatedReviews(rows: ReadonlyArray<DelegatedReviewSubagentRow>): void {
-  cachedDelegatedReviews = { fetchedAtMs: Date.now(), rows };
+export function aggregateReviewStatsCached(
+  records: ReadonlyArray<ReviewStatRecord>,
+  query: ReviewStatsQuery,
+): ReviewStatsResult {
+  if (aggregateCacheRecordsRef !== records) {
+    aggregateCache.clear();
+    aggregateCacheRecordsRef = records;
+  }
+  const nowBucket =
+    query.days !== undefined && query.nowMs !== undefined
+      ? Math.floor(query.nowMs / AGGREGATE_NOW_BUCKET_MS)
+      : 0;
+  const key = [
+    query.side ?? "reviewer",
+    query.by ?? "model",
+    query.source ?? "all",
+    query.repo ?? "",
+    query.lab ?? "",
+    query.family ?? "",
+    query.host ?? "",
+    query.localHostName ?? "",
+    query.days ?? "",
+    query.includeBypasses ? 1 : 0,
+    nowBucket,
+  ].join("\0");
+  const hit = aggregateCache.get(key);
+  if (hit) return hit;
+  const result = aggregateReviewStats(records, query);
+  if (aggregateCache.size >= AGGREGATE_CACHE_MAX_ENTRIES) {
+    const oldest = aggregateCache.keys().next().value;
+    if (oldest !== undefined) aggregateCache.delete(oldest);
+  }
+  aggregateCache.set(key, result);
+  return result;
 }
 
 export function loadReviewRecordsCached(

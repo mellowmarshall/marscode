@@ -7,6 +7,16 @@ import { redactGuardCommand } from "@t3tools/guard-protocol/command-redact";
 import type { GuardGrantEventRecord } from "../persistence/GuardGrants.ts";
 
 const MAX_AUDIT_READ_BYTES = 256 * 1024;
+const AUDIT_TAIL_CACHE_MAX_ENTRIES = 24;
+const AUDIT_TAIL_CACHE_MIN_BYTES = 4_096;
+const AUDIT_TAIL_CACHE_SETTLE_MS = 1_000;
+
+interface CachedAuditTail {
+  readonly signature: string;
+  readonly entries: ReadonlyArray<Record<string, unknown>>;
+}
+
+const auditTailCache = new Map<string, CachedAuditTail>();
 
 export interface GuardAuditGuardCount {
   readonly guard: string;
@@ -83,8 +93,37 @@ function readAuditJsonlTail(
   },
 ): ReadonlyArray<Record<string, unknown>> {
   const cappedLimit = Math.max(1, Math.min(200, Math.floor(limit)));
+  const tagKey = tag
+    ? `${tag.source}:${tag.defaultEventType}:${tag.forceEventType ? 1 : 0}`
+    : "raw";
+  const cacheKey = `${logPath}\0${cappedLimit}\0${tagKey}`;
+  let cacheSig: string | null = null;
+  try {
+    const st = NodeFS.lstatSync(logPath);
+    if (!st.isFile() || st.isSymbolicLink()) {
+      auditTailCache.delete(cacheKey);
+      return [];
+    }
+    if (
+      st.size >= AUDIT_TAIL_CACHE_MIN_BYTES ||
+      Math.abs(Date.now() - st.mtimeMs) >= AUDIT_TAIL_CACHE_SETTLE_MS
+    ) {
+      cacheSig = `${st.dev}:${st.ino}:${st.size}:${st.mtimeMs}:${st.ctimeMs}`;
+      const cached = auditTailCache.get(cacheKey);
+      if (cached && cached.signature === cacheSig) {
+        return cached.entries;
+      }
+    }
+  } catch {
+    auditTailCache.delete(cacheKey);
+    return [];
+  }
+
   const result = readRegularFileRange(logPath, MAX_AUDIT_READ_BYTES, "tail");
-  if (!result || !result.text) return [];
+  if (!result || !result.text) {
+    auditTailCache.delete(cacheKey);
+    return [];
+  }
   let raw = result.text;
   if (result.truncated) {
     const firstNl = raw.indexOf("\n");
@@ -95,7 +134,7 @@ function readAuditJsonlTail(
     .map((l) => l.trim())
     .filter(Boolean);
   const tail = lines.slice(-cappedLimit);
-  return tail.map((line) => {
+  const parsedEntries = tail.map((line) => {
     try {
       const parsed = JSON.parse(line) as unknown;
       if (isPlainRecord(parsed)) {
@@ -139,6 +178,14 @@ function readAuditJsonlTail(
       ? { unparsed: true, source: tag.source, eventType: tag.defaultEventType }
       : { unparsed: true };
   });
+  if (cacheSig !== null) {
+    if (auditTailCache.size >= AUDIT_TAIL_CACHE_MAX_ENTRIES && !auditTailCache.has(cacheKey)) {
+      const oldest = auditTailCache.keys().next().value;
+      if (oldest !== undefined) auditTailCache.delete(oldest);
+    }
+    auditTailCache.set(cacheKey, { signature: cacheSig, entries: parsedEntries });
+  }
+  return parsedEntries;
 }
 
 export function readLegacyAuditTail(

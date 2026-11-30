@@ -26,69 +26,56 @@ import {
 } from "./ReaperRulesEditor";
 import { ReaperProposalsPanel } from "./ReaperProposalsPanel";
 import { ReaperStatusCards } from "./ReaperStatusCards";
+import {
+  patchReaperTabCache,
+  readReaperTabCache,
+  sanitizeReviewHost,
+  unwrapExecPayload,
+  type ExecJsonEnvelope,
+} from "./reaperTabCache";
 
-interface ExecJsonEnvelope<T> {
-  readonly ok?: boolean;
-  readonly exitCode?: number;
-  readonly data?: T | null;
-  readonly error?: string;
-}
-
-function unwrapExecPayload<T extends object>(
-  raw: unknown,
-): { readonly ok: boolean; readonly data: T | null; readonly error?: string } {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-    return { ok: false, data: null };
-  }
-  const obj = raw as Record<string, unknown>;
-  if ("exitCode" in obj || ("ok" in obj && "data" in obj)) {
-    const env = obj as ExecJsonEnvelope<T>;
-    const ok = env.ok !== false;
-    const inner =
-      env.data && typeof env.data === "object" && !Array.isArray(env.data) ? env.data : null;
-    return {
-      ok,
-      data: inner,
-      ...(typeof env.error === "string" && env.error ? { error: env.error } : {}),
-    };
-  }
-  return { ok: true, data: raw as T };
-}
-
-function sanitizeReviewHost(raw: string): string {
-  const cleaned = raw.trim().replace(/[^A-Za-z0-9._-]/g, "-");
-  return cleaned.slice(0, 64) || "local";
-}
-
-export function FleetReaperTab({
-  environmentId,
-  localHostName,
-  selectedHostName = null,
-  isSelectedHostLocal = true,
-  mergedWorktreesCount,
-  onFeedback,
-}: {
+interface FleetReaperTabProps {
   readonly environmentId: EnvironmentId;
   readonly localHostName: string;
   readonly selectedHostName?: string | null;
   readonly isSelectedHostLocal?: boolean;
   readonly mergedWorktreesCount: number;
   readonly onFeedback: (fb: ConsoleActionFeedback) => void;
-}) {
+}
+
+export function FleetReaperTab(props: FleetReaperTabProps) {
+  return <FleetReaperTabInner key={props.environmentId} {...props} />;
+}
+
+function FleetReaperTabInner({
+  environmentId,
+  localHostName,
+  selectedHostName = null,
+  isSelectedHostLocal = true,
+  mergedWorktreesCount,
+  onFeedback,
+}: FleetReaperTabProps) {
   const gt = useGT();
   const navigate = useNavigate();
 
-  const [scan, setScan] = useState<StorageScanPayload | null>(null);
-  const [reaper, setReaper] = useState<ReaperStatus | null>(null);
+  const initialCache = readReaperTabCache(environmentId);
+  const [scan, setScan] = useState<StorageScanPayload | null>(() => initialCache?.scan ?? null);
+  const [reaper, setReaper] = useState<ReaperStatus | null>(() => initialCache?.reaper ?? null);
   const [cargoDry, setCargoDry] = useState<ReaperCargoResult | null>(null);
-  const [policyDoc, setPolicyDoc] = useState<ReaperPolicyDocument | null>(null);
-  const [rulesDraft, setRulesDraft] = useState<RuleDraftItem[]>([]);
-  const [proposals, setProposals] = useState<ReadonlyArray<ReaperRuleProposalView>>([]);
+  const [policyDoc, setPolicyDoc] = useState<ReaperPolicyDocument | null>(
+    () => initialCache?.policyDoc ?? null,
+  );
+  const [rulesDraft, setRulesDraft] = useState<RuleDraftItem[]>(() =>
+    initialCache?.policyDoc?.rules ? toRuleDrafts(initialCache.policyDoc.rules) : [],
+  );
+  const [proposals, setProposals] = useState<ReadonlyArray<ReaperRuleProposalView>>(
+    () => initialCache?.proposals ?? [],
+  );
   const [loadError, setLoadError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [reloadTick, setReloadTick] = useState(0);
   const rulesDirtyRef = useRef(false);
-  const policyLoadedRef = useRef(false);
+  const policyLoadedRef = useRef(initialCache?.policyDoc != null);
 
   const parsedDrafts = parseRuleDrafts(rulesDraft);
   const rulesDirty =
@@ -99,70 +86,82 @@ export function FleetReaperTab({
     setRulesDraft(updater);
   };
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads reaper status, storage scan, and cleanup policy on tab open or manual refresh
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- progressively refreshes scan, status, policy, and proposals on tab open or manual refresh
   useEffect(() => {
     const controller = new AbortController();
     const query = reloadTick > 0 ? { _r: String(reloadTick) } : undefined;
-    void Promise.all([
-      fetchDevtoolsJson<StorageScanPayload>(environmentId, "/storage/scan", {
-        ...(query ? { query } : {}),
-        signal: controller.signal,
-      }),
-      fetchDevtoolsJson<ExecJsonEnvelope<ReaperStatus> | ReaperStatus>(
-        environmentId,
-        "/reaper/status",
-        {
-          ...(query ? { query } : {}),
-          signal: controller.signal,
-        },
-      ),
-      fetchDevtoolsJson<ReaperPolicyDocument>(environmentId, "/reaper/policy", {
-        ...(query ? { query } : {}),
-        signal: controller.signal,
-      }),
-      fetchDevtoolsJson<ReaperProposalList>(environmentId, "/reaper/proposals", {
-        ...(query ? { query } : {}),
-        signal: controller.signal,
-      }),
-    ]).then(([scanRes, reaperRes, policyRes, proposalsRes]) => {
-      if (controller.signal.aborted) return;
-      const errors: string[] = [];
-      if (scanRes.ok && scanRes.data) {
-        setScan(scanRes.data);
-      } else if (!scanRes.ok && scanRes.error) {
-        errors.push(`scan: ${scanRes.error}`);
-      }
+    const reqOpts = { ...(query ? { query } : {}), signal: controller.signal };
+    const sectionErrors = new Map<string, string>();
+    const syncError = () => {
+      setLoadError(sectionErrors.size > 0 ? [...sectionErrors.values()].join(" · ") : null);
+    };
 
+    void fetchDevtoolsJson<StorageScanPayload>(environmentId, "/storage/scan", reqOpts).then(
+      (scanRes) => {
+        if (controller.signal.aborted) return;
+        if (scanRes.ok && scanRes.data) {
+          setScan(scanRes.data);
+          patchReaperTabCache(environmentId, { scan: scanRes.data });
+          sectionErrors.delete("scan");
+        } else if (!scanRes.ok && scanRes.error) {
+          sectionErrors.set("scan", `scan: ${scanRes.error}`);
+        }
+        syncError();
+      },
+    );
+
+    void fetchDevtoolsJson<ExecJsonEnvelope<ReaperStatus> | ReaperStatus>(
+      environmentId,
+      "/reaper/status",
+      reqOpts,
+    ).then((reaperRes) => {
+      if (controller.signal.aborted) return;
       if (reaperRes.ok && reaperRes.data) {
         const unwrapped = unwrapExecPayload<ReaperStatus>(reaperRes.data);
         if (unwrapped.ok && unwrapped.data) {
           setReaper(unwrapped.data);
+          patchReaperTabCache(environmentId, { reaper: unwrapped.data });
+          sectionErrors.delete("reaper");
         } else if (unwrapped.error) {
-          errors.push(`reaper: ${unwrapped.error}`);
+          sectionErrors.set("reaper", `reaper: ${unwrapped.error}`);
         }
       } else if (!reaperRes.ok && reaperRes.error) {
-        errors.push(`reaper: ${reaperRes.error}`);
+        sectionErrors.set("reaper", `reaper: ${reaperRes.error}`);
       }
-
-      if (policyRes.ok && policyRes.data) {
-        setPolicyDoc(policyRes.data);
-        // Never overwrite unsaved user edits on background/post-action refresh.
-        if (!policyLoadedRef.current || !rulesDirtyRef.current) {
-          policyLoadedRef.current = true;
-          setRulesDraft(
-            toRuleDrafts(Array.isArray(policyRes.data.rules) ? policyRes.data.rules : []),
-          );
-        }
-      } else if (!policyRes.ok && policyRes.error) {
-        errors.push(`policy: ${policyRes.error}`);
-      }
-
-      if (proposalsRes.ok && Array.isArray(proposalsRes.data?.proposals)) {
-        setProposals(proposalsRes.data.proposals);
-      }
-
-      setLoadError(errors.length > 0 ? errors.join(" · ") : null);
+      syncError();
     });
+
+    void fetchDevtoolsJson<ReaperPolicyDocument>(environmentId, "/reaper/policy", reqOpts).then(
+      (policyRes) => {
+        if (controller.signal.aborted) return;
+        if (policyRes.ok && policyRes.data) {
+          setPolicyDoc(policyRes.data);
+          patchReaperTabCache(environmentId, { policyDoc: policyRes.data });
+          // Never overwrite unsaved user edits on background/post-action refresh.
+          if (!policyLoadedRef.current || !rulesDirtyRef.current) {
+            policyLoadedRef.current = true;
+            setRulesDraft(
+              toRuleDrafts(Array.isArray(policyRes.data.rules) ? policyRes.data.rules : []),
+            );
+          }
+          sectionErrors.delete("policy");
+        } else if (!policyRes.ok && policyRes.error) {
+          sectionErrors.set("policy", `policy: ${policyRes.error}`);
+        }
+        syncError();
+      },
+    );
+
+    void fetchDevtoolsJson<ReaperProposalList>(environmentId, "/reaper/proposals", reqOpts).then(
+      (proposalsRes) => {
+        if (controller.signal.aborted) return;
+        if (proposalsRes.ok && Array.isArray(proposalsRes.data?.proposals)) {
+          setProposals(proposalsRes.data.proposals);
+          patchReaperTabCache(environmentId, { proposals: proposalsRes.data.proposals });
+        }
+      },
+    );
+
     return () => controller.abort();
   }, [environmentId, reloadTick]);
 
@@ -184,6 +183,7 @@ export function FleetReaperTab({
       policyLoadedRef.current = true;
       rulesDirtyRef.current = false;
       setPolicyDoc(res.data);
+      patchReaperTabCache(environmentId, { policyDoc: res.data });
       setRulesDraft(toRuleDrafts(Array.isArray(res.data.rules) ? res.data.rules : []));
       onFeedback({ tone: "ok", text: gt("Cleanup policy saved") });
     } else {
@@ -213,6 +213,7 @@ export function FleetReaperTab({
       return;
     }
     setProposals(res.data.proposals);
+    patchReaperTabCache(environmentId, { proposals: res.data.proposals });
     if (decision === "accept") {
       const policyRes = await fetchDevtoolsJson<ReaperPolicyDocument>(
         environmentId,
@@ -221,6 +222,7 @@ export function FleetReaperTab({
       if (policyRes.ok && policyRes.data) {
         const saved = policyRes.data;
         setPolicyDoc(saved);
+        patchReaperTabCache(environmentId, { policyDoc: saved });
         // Keep unsaved edits and add only the accepted rule to them, so a later save keeps it.
         setRulesDraft((prev) =>
           rulesDirtyRef.current
@@ -308,13 +310,17 @@ export function FleetReaperTab({
     );
     if (res.ok && res.data) {
       setScan(res.data);
+      patchReaperTabCache(environmentId, { scan: res.data });
       const statusRes = await fetchDevtoolsJson<ExecJsonEnvelope<ReaperStatus> | ReaperStatus>(
         environmentId,
         "/reaper/status",
       );
       if (statusRes.ok && statusRes.data) {
         const unwrapped = unwrapExecPayload<ReaperStatus>(statusRes.data);
-        if (unwrapped.ok && unwrapped.data) setReaper(unwrapped.data);
+        if (unwrapped.ok && unwrapped.data) {
+          setReaper(unwrapped.data);
+          patchReaperTabCache(environmentId, { reaper: unwrapped.data });
+        }
       }
       onFeedback({ tone: "ok", text: gt("Storage scan refreshed") });
     } else {

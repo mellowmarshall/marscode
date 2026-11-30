@@ -7,11 +7,13 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
+import { challengeRecordFromJson, parseStructuredReviewText } from "./statsParse.ts";
 import {
-  challengeRecordFromJson,
-  parseJsonlRecords,
-  parseStructuredReviewText,
-} from "./statsParse.ts";
+  listDirEntries,
+  readRepoChallengeRecordsCached,
+  readReviewStatsJsonlCached,
+  readShipJobsDirRecordsCached,
+} from "./statsStoreCache.ts";
 import type { ReviewStatRecord, ReviewStatsPaths } from "./statsTypes.ts";
 
 function defaultStateHome(env: NodeJS.ProcessEnv = process.env): string {
@@ -203,22 +205,6 @@ export function readOverrideDecisions(shipJobsDir: string): ReadonlyArray<Overri
   return decisions;
 }
 
-function listDir(dir: string): ReadonlyArray<NodeFS.Dirent> {
-  try {
-    return NodeFS.readdirSync(dir, { withFileTypes: true });
-  } catch {
-    return [];
-  }
-}
-
-function readJsonl(path: string): ReadonlyArray<ReviewStatRecord> {
-  try {
-    return parseJsonlRecords(NodeFS.readFileSync(path, "utf8"));
-  } catch {
-    return [];
-  }
-}
-
 /**
  * Every stored record by id: challenges, ship-queue job reviews, then the
  * JSONL. A `t3-review:` record (a delegated review thread) for a ship job's
@@ -229,15 +215,19 @@ export function collectReviewRecords(
   paths: ReviewStatsPaths = {},
   extra: ReadonlyArray<ReviewStatRecord> = [],
 ): ReadonlyArray<ReviewStatRecord> {
+  const nowMs = Date.now();
   const byId = new Map<string, ReviewStatRecord>();
   const pbDir = paths.playbookStateDir ?? defaultPlaybookStateDir();
-  for (const repoEntry of listDir(pbDir)) {
+  for (const repoEntry of listDirEntries(pbDir)) {
     if (!repoEntry.isDirectory()) continue;
-    for (const file of listDir(NodePath.join(pbDir, repoEntry.name))) {
-      if (!file.name.endsWith(".challenge.json")) continue;
-      const full = NodePath.join(pbDir, repoEntry.name, file.name);
-      const rec = readChallengeFile(full, repoEntry.name, file.name);
-      if (rec) byId.set(rec.id, rec);
+    const repoPath = NodePath.join(pbDir, repoEntry.name);
+    for (const rec of readRepoChallengeRecordsCached(
+      repoPath,
+      repoEntry.name,
+      nowMs,
+      readChallengeFile,
+    )) {
+      byId.set(rec.id, rec);
     }
   }
   const shipIdByReviewThread = new Map<string, string>();
@@ -264,10 +254,7 @@ export function collectReviewRecords(
       byId.set(best.id, { ...current, overridden: true });
     }
   }
-  for (const entry of listDir(shipJobsDir)) {
-    if (!entry.isDirectory()) continue;
-    const rec = readShipJob(NodePath.join(shipJobsDir, entry.name), entry.name);
-    if (!rec) continue;
+  for (const rec of readShipJobsDirRecordsCached(shipJobsDir, nowMs, readShipJob)) {
     byId.set(rec.id, rec);
     if (rec.reviewThreadId) shipIdByReviewThread.set(rec.reviewThreadId, rec.id);
   }
@@ -286,7 +273,7 @@ export function collectReviewRecords(
     }
     if (!byId.has(rec.id)) byId.set(rec.id, rec);
   };
-  for (const rec of readJsonl(paths.jsonlPath ?? defaultReviewStatsJsonlPath())) {
+  for (const rec of readReviewStatsJsonlCached(paths.jsonlPath ?? defaultReviewStatsJsonlPath())) {
     if (rec.id.startsWith("t3-review:")) {
       mergeOrInsert(rec);
       continue;
@@ -309,7 +296,7 @@ export const reviewStatsWriteGeneration = () => writeGeneration;
 function writtenIds(jsonlPath: string): Set<string> {
   let seen = writtenIdsByPath.get(jsonlPath);
   if (seen) return seen;
-  seen = new Set(readJsonl(jsonlPath).map((r) => r.id));
+  seen = new Set(readReviewStatsJsonlCached(jsonlPath).map((r) => r.id));
   writtenIdsByPath.set(jsonlPath, seen);
   return seen;
 }

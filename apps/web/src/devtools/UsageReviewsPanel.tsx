@@ -20,8 +20,11 @@ import type { ReviewStatsPayload, ReviewStatsSide } from "./devtoolsReviewStatsT
 import { DevtoolsErrorBoundary } from "./DevtoolsErrorBoundary";
 import { DevtoolsStateBanner } from "./DevtoolsStateBanner";
 import { readCachedCapabilities } from "./devtoolsStreams";
+import { readUsageReviewsCache, writeUsageReviewsCache } from "./usageReviewsCache";
 import { mergeReviewStatsPayloads } from "./usageReviewsMerge";
 import { UsageReviewsTable } from "./UsageReviewsTable";
+
+const PEER_REVIEW_REQUEST_TIMEOUT_MS = 8_000;
 
 function UsageReviewsPanelInner({
   environmentIds,
@@ -38,16 +41,29 @@ function UsageReviewsPanelInner({
   const [family, setFamily] = useState<string>("all");
   const [reloadTick, setReloadTick] = useState(0);
   const lastManualRefreshTickRef = useRef(0);
-  const requestKey = `${envKey}|${side}|${source}|${machine}|${family}|${windowDays}|${reloadTick}`;
+  const cacheKey = `${envKey}|${side}|${source}|${machine}|${family}|${windowDays}`;
+  const requestKey = `${cacheKey}|${reloadTick}`;
+  const cachedForKey = readUsageReviewsCache(cacheKey);
   const [loadedRequestKey, setLoadedRequestKey] = useState<string | null>(null);
-  const [stats, setStats] = useState<ReviewStatsPayload | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const loading = environmentIds.length > 0 && loadedRequestKey !== requestKey;
+  const [statsState, setStatsState] = useState<{
+    readonly key: string;
+    readonly data: ReviewStatsPayload | null;
+  } | null>(() => (cachedForKey ? { key: cacheKey, data: cachedForKey } : null));
+  const [errorState, setErrorState] = useState<{
+    readonly key: string;
+    readonly message: string | null;
+  } | null>(null);
+  const stats =
+    statsState && statsState.key === cacheKey ? statsState.data : (cachedForKey ?? null);
+  const error = errorState && errorState.key === cacheKey ? errorState.message : null;
+  const refreshing = environmentIds.length > 0 && loadedRequestKey !== requestKey;
+  const tableLoading = stats === null && refreshing;
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- queries all candidate environments in parallel, merges responding hosts, and skips unpatched/unavailable hosts
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- progressively merges each connected environment as it responds while rendering cached stats immediately
   useEffect(() => {
     const rawCandidates = envKey ? (envKey.split("\0") as EnvironmentId[]) : [];
     if (rawCandidates.length === 0) return;
+    const cached = readUsageReviewsCache(cacheKey);
     // Skip environments already known to lack Devtools API (cached 404) when other candidates exist.
     const filtered = rawCandidates.filter((id) => readCachedCapabilities(id)?.unsupported !== true);
     const candidates = filtered.length > 0 ? filtered : rawCandidates;
@@ -66,35 +82,58 @@ function UsageReviewsPanelInner({
       ...(isManualRefresh ? { refresh: "1", _r: String(reloadTick) } : {}),
     };
 
-    void Promise.all(
-      candidates.map((envId) =>
-        fetchDevtoolsJson<ReviewStatsPayload>(envId, "/review-stats", {
-          query: reviewQuery,
-          signal: controller.signal,
-        }),
-      ),
-    ).then((results) => {
-      if (controller.signal.aborted) return;
-      const okReviews: ReviewStatsPayload[] = [];
-      let firstError: string | null = null;
-      for (const revRes of results) {
+    const okByEnv = new Map<EnvironmentId, ReviewStatsPayload>();
+    let firstError: string | null = null;
+    let remaining = candidates.length;
+    const peerTimers: Array<ReturnType<typeof setTimeout>> = [];
+
+    for (const envId of candidates) {
+      const reqController = new AbortController();
+      const abortReq = () => reqController.abort();
+      controller.signal.addEventListener("abort", abortReq, { once: true });
+      const timeoutId = setTimeout(abortReq, PEER_REVIEW_REQUEST_TIMEOUT_MS);
+      peerTimers.push(timeoutId);
+
+      void fetchDevtoolsJson<ReviewStatsPayload>(envId, "/review-stats", {
+        query: reviewQuery,
+        signal: reqController.signal,
+      }).then((revRes) => {
+        clearTimeout(timeoutId);
+        controller.signal.removeEventListener("abort", abortReq);
+        if (controller.signal.aborted) return;
+
         if (revRes.ok && revRes.data) {
-          okReviews.push(revRes.data);
+          okByEnv.set(envId, revRes.data);
+          const merged = mergeReviewStatsPayloads(
+            candidates
+              .map((id) => okByEnv.get(id))
+              .filter((item): item is ReviewStatsPayload => item !== undefined),
+          );
+          if (merged) {
+            writeUsageReviewsCache(cacheKey, merged);
+            setStatsState({ key: cacheKey, data: merged });
+            setErrorState({ key: cacheKey, message: null });
+          }
         } else if (firstError === null && revRes.error) {
           firstError = revRes.error;
         }
-      }
-      setLoadedRequestKey(requestKey);
-      if (okReviews.length > 0) {
-        setStats(mergeReviewStatsPayloads(okReviews));
-        setError(null);
-      } else {
-        setStats(null);
-        setError(firstError ?? "");
-      }
-    });
-    return () => controller.abort();
-  }, [envKey, side, source, machine, family, windowDays, reloadTick, requestKey]);
+
+        remaining -= 1;
+        if (remaining === 0) {
+          setLoadedRequestKey(requestKey);
+          if (okByEnv.size === 0 && !cached) {
+            setStatsState({ key: cacheKey, data: null });
+            setErrorState({ key: cacheKey, message: firstError ?? "" });
+          }
+        }
+      });
+    }
+
+    return () => {
+      for (const timer of peerTimers) clearTimeout(timer);
+      controller.abort();
+    };
+  }, [envKey, side, source, machine, family, windowDays, reloadTick, cacheKey, requestKey]);
 
   if (environmentIds.length === 0) {
     return (
@@ -203,10 +242,10 @@ function UsageReviewsPanelInner({
         <Button
           size="xs"
           variant="outline"
-          disabled={loading}
+          disabled={refreshing}
           onClick={() => setReloadTick((t) => t + 1)}
         >
-          <RefreshCwIcon className={`mr-1 size-3${loading ? " animate-spin" : ""}`} />
+          <RefreshCwIcon className={`mr-1 size-3${refreshing ? " animate-spin" : ""}`} />
           <T>Refresh</T>
         </Button>
       </div>
@@ -217,7 +256,7 @@ function UsageReviewsPanelInner({
           status={stats ? "degraded" : "error"}
           title={error || gt("Failed to load review statistics")}
           onRetry={() => setReloadTick((t) => t + 1)}
-          retrying={loading}
+          retrying={refreshing}
         />
       ) : null}
 
@@ -302,7 +341,7 @@ function UsageReviewsPanelInner({
         </div>
       ) : null}
 
-      <UsageReviewsTable stats={stats} side={side} loading={loading} />
+      <UsageReviewsTable stats={stats} side={side} loading={tableLoading} />
     </div>
   );
 }

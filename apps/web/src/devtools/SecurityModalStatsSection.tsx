@@ -5,6 +5,7 @@ import { T, Var, useGT } from "gt-react";
 
 import { Button } from "../components/ui/button";
 import { fetchDevtoolsJson } from "./devtoolsClient";
+import { readSecurityModalRollupCache, writeSecurityModalRollupCache } from "./guardAuditCache";
 
 type SecurityModalKind = "guard" | "secret" | "provider_approval";
 
@@ -81,19 +82,22 @@ export function SecurityModalStatsSection({
 }) {
   const gt = useGT();
   const [windowHours, setWindowHours] = useState<number>(168);
+  const requestKey = environmentId ? `${environmentId}:${windowHours}` : null;
+  const cachedRollup = requestKey ? readSecurityModalRollupCache(requestKey) : null;
   const [loaded, setLoaded] = useState<{
     readonly key: string;
     readonly data: SecurityModalRollupPayload | null;
     readonly failed: boolean;
-  } | null>(null);
+  } | null>(() =>
+    requestKey && cachedRollup ? { key: requestKey, data: cachedRollup, failed: false } : null,
+  );
 
-  const requestKey = environmentId ? `${environmentId}:${windowHours}` : null;
   const isCurrent = Boolean(requestKey && loaded?.key === requestKey);
-  const rollup = isCurrent ? (loaded?.data ?? null) : null;
+  const rollup = isCurrent ? (loaded?.data ?? null) : cachedRollup;
   const loadFailed = isCurrent && loaded?.failed === true;
-  const loading = Boolean(requestKey && !isCurrent);
+  const loading = Boolean(requestKey && !isCurrent && cachedRollup === null);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- fetches modal frequency rollup when environment or time window changes
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- fetches modal frequency rollup when environment or time window changes, hydrating from SWR cache first
   useEffect(() => {
     if (!environmentId || !requestKey) return;
     let cancelled = false;
@@ -104,6 +108,7 @@ export function SecurityModalStatsSection({
       .then((res) => {
         if (!cancelled) {
           if (res.ok && res.data) {
+            writeSecurityModalRollupCache(requestKey, res.data);
             setLoaded({ key: requestKey, data: res.data, failed: false });
           } else {
             setLoaded({ key: requestKey, data: null, failed: true });

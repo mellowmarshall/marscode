@@ -106,7 +106,13 @@ export class NativeFleetService {
       readHostResources: deps.readHostResources,
       readDesktopPower: deps.readDesktopPower,
     });
-    this.serversScanner = new NativeServersScanner(platform);
+    this.serversScanner = new NativeServersScanner(platform, undefined, {
+      onStatsUpdated: (servers) => {
+        if (this.closed) return;
+        this.emit("servers", servers);
+        this.emit("nodes", this.getNodesMap());
+      },
+    });
     this.sessionsScanner = new NativeSessionsScanner(platform);
     this.ciHosts = new NativeCiHosts({
       stateFile: NodePath.join(stateDir, "hosts-check.json"),
@@ -273,8 +279,12 @@ export class NativeFleetService {
     }
   }
 
-  private async ensureRecentWorkloadScan(): Promise<void> {
+  private async ensureRecentWorkloadScan(allowStale = false): Promise<void> {
     if (Date.now() - this.lastWorkloadScanAt < ON_DEMAND_SCAN_TTL_MS) return;
+    if (allowStale && this.lastWorkloadScanAt > 0) {
+      void this.scanLocalWorkloads(false).catch(() => undefined);
+      return;
+    }
     await this.scanLocalWorkloads(false);
   }
 
@@ -382,7 +392,7 @@ export class NativeFleetService {
     const wants = (panel: keyof FleetSnapshot) =>
       !requestedPanels || requestedPanels.size === 0 || requestedPanels.has(panel);
     if (wants("servers") || wants("sessions") || wants("alerts")) {
-      await this.ensureRecentWorkloadScan();
+      await this.ensureRecentWorkloadScan(true);
     }
     const full: FleetSnapshot = {
       host: this.buildLocalHostFallback(false),

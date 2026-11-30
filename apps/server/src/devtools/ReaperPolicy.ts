@@ -329,26 +329,67 @@ const isMissing = (cause: unknown) => (cause as NodeJS.ErrnoException)?.code ===
  * Strict, for writers that add to the rules: a file that cannot be read or parsed is an error,
  * so a rewrite never starts from an empty or partial list. A missing file holds no rules.
  */
-export async function readReaperPolicyStrict(
-  protectedHistoryRoots: ReadonlyArray<string>,
+async function readExistingPolicyTextStrict(policyPath: string): Promise<
+  | {
+      readonly ok: true;
+      readonly existingText: string | undefined;
+      readonly existingRules: ReadonlyArray<ReaperPolicyRule>;
+    }
+  | { readonly ok: false; readonly error: string }
+> {
+  // The file's other sections are kept, so one that cannot be read is not overwritten.
+  let existingText: string | undefined;
+  try {
+    existingText = await NodeFSP.readFile(policyPath, "utf8");
+  } catch (cause) {
+    if (!isMissing(cause)) {
+      return {
+        ok: false,
+        error: `Could not read the reaper policy ${policyPath}: ${String(cause)}`,
+      };
+    }
+  }
+  if (existingText === undefined) {
+    return { ok: true, existingText: undefined, existingRules: [] };
+  }
+  const current = parseReaperPolicyTomlStrict(existingText);
+  if (!current.ok) {
+    return {
+      ok: false,
+      error: `Could not parse the reaper policy ${policyPath}: ${current.error}`,
+    };
+  }
+  return { ok: true, existingText, existingRules: current.rules };
+}
+
+async function commitSerializedReaperPolicy(
+  rules: ReadonlyArray<ReaperPolicyRule>,
+  existingText: string | undefined,
   policyPath: string,
+  protectedHistoryRoots: ReadonlyArray<string>,
 ): Promise<
   | { readonly ok: true; readonly document: ReaperPolicyDocument }
   | { readonly ok: false; readonly error: string }
 > {
-  let text: string;
-  try {
-    text = await NodeFSP.readFile(policyPath, "utf8");
-  } catch (cause) {
-    if (isMissing(cause))
-      return { ok: true, document: { policyPath, rules: [], protectedHistoryRoots } };
-    return { ok: false, error: `Could not read the reaper policy ${policyPath}: ${String(cause)}` };
+  const output = serializeReaperPolicyToml(rules, existingText);
+  const reread = parseReaperPolicyTomlStrict(output);
+  if (!reread.ok || !sameReaperPolicyRules(reread.rules, rules)) {
+    return {
+      ok: false,
+      error: `Refused to write the reaper policy ${policyPath}: the rules do not read back unchanged`,
+    };
   }
-  const parsed = parseReaperPolicyTomlStrict(text);
-  if (!parsed.ok) {
-    return { ok: false, error: `Could not parse the reaper policy ${policyPath}: ${parsed.error}` };
-  }
-  return { ok: true, document: { policyPath, rules: parsed.rules, protectedHistoryRoots } };
+  await NodeFSP.mkdir(NodePath.dirname(policyPath), { recursive: true });
+  const tmpPath = `${policyPath}.tmp.${process.pid}.${NodeCrypto.randomUUID()}`;
+  await NodeFSP.writeFile(tmpPath, output, {
+    encoding: "utf8",
+    mode: 0o644,
+  });
+  await NodeFSP.rename(tmpPath, policyPath);
+  return {
+    ok: true,
+    document: { policyPath, rules, protectedHistoryRoots },
+  };
 }
 
 export async function writeReaperPolicy(
@@ -368,46 +409,69 @@ export async function writeReaperPolicy(
     tracksFiles,
   );
   if (!validated.ok) return validated;
-  // The file's other sections are kept, so one that cannot be read is not overwritten.
-  let existingText: string | undefined;
-  try {
-    existingText = await NodeFSP.readFile(policyPath, "utf8");
-  } catch (cause) {
-    if (!isMissing(cause)) {
-      return {
-        ok: false,
-        error: `Could not read the reaper policy ${policyPath}: ${String(cause)}`,
-      };
-    }
-  }
-  if (existingText !== undefined) {
-    const current = parseReaperPolicyTomlStrict(existingText);
-    if (!current.ok) {
-      return {
-        ok: false,
-        error: `Could not parse the reaper policy ${policyPath}: ${current.error}`,
-      };
-    }
-  }
-  const output = serializeReaperPolicyToml(validated.rules, existingText);
-  const reread = parseReaperPolicyTomlStrict(output);
-  if (!reread.ok || !sameReaperPolicyRules(reread.rules, validated.rules)) {
+  const existing = await readExistingPolicyTextStrict(policyPath);
+  if (!existing.ok) return existing;
+  return commitSerializedReaperPolicy(
+    validated.rules,
+    existing.existingText,
+    policyPath,
+    protectedHistoryRoots,
+  );
+}
+
+/**
+ * Append a strictly validated newly-accepted proposal rule (disabled by default) to `policy.toml`.
+ * Existing enabled rules are re-validated; untouched pre-existing disabled rules are preserved
+ * verbatim so an unrelated stale disabled rule cannot block accepting a valid proposal. If the
+ * canonical path is already present in `policy.toml`, returns idempotently without duplicating it.
+ */
+export async function appendAcceptedReaperPolicyRule(
+  newRule: ReaperPolicyRule,
+  protectedHistoryRoots: ReadonlyArray<string>,
+  policyPath: string,
+  homeDir: string,
+  tracksFiles: GitTracksFiles,
+): Promise<
+  | { readonly ok: true; readonly document: ReaperPolicyDocument }
+  | { readonly ok: false; readonly error: string }
+> {
+  const validatedNew = await validateReaperPolicyRules(
+    [{ ...newRule, enabled: false }],
+    protectedHistoryRoots,
+    homeDir,
+    tracksFiles,
+  );
+  if (!validatedNew.ok) return validatedNew;
+  const acceptedRule = validatedNew.rules[0]!;
+  const existing = await readExistingPolicyTextStrict(policyPath);
+  if (!existing.ok) return existing;
+  const alreadyPresent = existing.existingRules.some(
+    (rule) =>
+      rule.path.trim() === acceptedRule.path ||
+      resolveCanonicalPath(rule.path, homeDir) === acceptedRule.path,
+  );
+  if (alreadyPresent) {
     return {
-      ok: false,
-      error: `Refused to write the reaper policy ${policyPath}: the rules do not read back unchanged`,
+      ok: true,
+      document: { policyPath, rules: existing.existingRules, protectedHistoryRoots },
     };
   }
-  await NodeFSP.mkdir(NodePath.dirname(policyPath), { recursive: true });
-  const tmpPath = `${policyPath}.tmp.${process.pid}.${NodeCrypto.randomUUID()}`;
-  await NodeFSP.writeFile(tmpPath, output, {
-    encoding: "utf8",
-    mode: 0o644,
-  });
-  await NodeFSP.rename(tmpPath, policyPath);
-  return {
-    ok: true,
-    document: { policyPath, rules: validated.rules, protectedHistoryRoots },
-  };
+  const enabledExisting = existing.existingRules.filter((rule) => rule.enabled);
+  if (enabledExisting.length > 0) {
+    const validatedEnabled = await validateReaperPolicyRules(
+      enabledExisting,
+      protectedHistoryRoots,
+      homeDir,
+      tracksFiles,
+    );
+    if (!validatedEnabled.ok) return validatedEnabled;
+  }
+  return commitSerializedReaperPolicy(
+    [...existing.existingRules, acceptedRule],
+    existing.existingText,
+    policyPath,
+    protectedHistoryRoots,
+  );
 }
 
 export function nextStorageReviewRequestId(): string {

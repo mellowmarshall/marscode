@@ -8,20 +8,22 @@ import { m } from "~/i18n/messages";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
-import { fetchDevtoolsJson } from "./devtoolsClient";
 import { DevtoolsStateBanner } from "./DevtoolsStateBanner";
 import { useDevtoolsSelector, type ConsoleActionFeedback } from "./devtoolsStore";
+import {
+  loadGuardAuditShared,
+  readGuardAuditCache,
+  subscribeGuardAuditCache,
+} from "./guardAuditCache";
 import {
   auditEventBadgeVariant,
   auditEventDisplayLabel,
   auditSourceDisplayLabel,
-  deriveFallbackAuditStats,
   EMPTY_AUDIT_STATS,
   matchesAuditFilter,
   matchesAuditQuery,
   type AuditFilterKind,
   type GuardAuditEntry,
-  type GuardAuditPayload,
   type GuardAuditStats,
 } from "./guardAuditTypes";
 
@@ -41,23 +43,32 @@ export function useGuardAuditSummary(
   const [state, setState] = useState<{
     readonly envId: EnvironmentId;
     readonly stats: GuardAuditStats;
-  } | null>(null);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads lightweight guard audit summary for Fleet Console tab badge
+  } | null>(() => {
+    if (!environmentId) return null;
+    const cached = readGuardAuditCache(environmentId);
+    return cached ? { envId: environmentId, stats: cached.stats } : null;
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads and shares lightweight guard audit summary for Fleet Console tab badge and Guard Audit tab
   useEffect(() => {
     if (!environmentId) return;
-    const controller = new AbortController();
-    const query = refreshNonce > 0 ? { limit: "200", _r: String(refreshNonce) } : { limit: "200" };
-    void fetchDevtoolsJson<GuardAuditPayload>(environmentId, "/guards/audit", {
-      query,
-      signal: controller.signal,
+    let active = true;
+    const unsubscribe = subscribeGuardAuditCache(environmentId, (snap) => {
+      if (active) setState({ envId: environmentId, stats: snap.stats });
+    });
+    void loadGuardAuditShared(environmentId, {
+      nonce: refreshNonce,
     }).then((res) => {
-      if (!controller.signal.aborted && res.ok && res.data?.stats) {
-        setState({ envId: environmentId, stats: res.data.stats });
+      if (active && res.ok && res.snapshot) {
+        setState({ envId: environmentId, stats: res.snapshot.stats });
       }
     });
-    return () => controller.abort();
+    return () => {
+      active = false;
+      unsubscribe();
+    };
   }, [environmentId, refreshNonce]);
-  const stats = state && state.envId === environmentId ? state.stats : null;
+  const cachedStats = environmentId ? (readGuardAuditCache(environmentId)?.stats ?? null) : null;
+  const stats = (state && state.envId === environmentId ? state.stats : null) ?? cachedStats;
   const setStats = (next: GuardAuditStats) => {
     if (environmentId) setState({ envId: environmentId, stats: next });
   };
@@ -82,13 +93,24 @@ export function FleetGuardAuditTab({
       : null,
   );
 
-  const [entries, setEntries] = useState<ReadonlyArray<GuardAuditEntry>>([]);
-  const [stats, setStats] = useState<GuardAuditStats | null>(null);
-  const [loadedKey, setLoadedKey] = useState<string | null>(null);
+  const cachedForEnv = readGuardAuditCache(environmentId);
+  const [stateForEnv, setStateForEnv] = useState<{
+    readonly envId: EnvironmentId;
+    readonly entries: ReadonlyArray<GuardAuditEntry>;
+    readonly stats: GuardAuditStats;
+  } | null>(() =>
+    cachedForEnv
+      ? { envId: environmentId, entries: cachedForEnv.entries, stats: cachedForEnv.stats }
+      : null,
+  );
+  const [loadedKey, setLoadedKey] = useState<string | null>(() =>
+    cachedForEnv ? `${environmentId}:0:${refreshNonce}` : null,
+  );
   const [error, setError] = useState<string | null>(null);
   const [filter, setFilter] = useState<AuditFilterKind>("all");
   const [query, setQuery] = useState("");
   const [reloadTick, setReloadTick] = useState(0);
+  const lastReloadTickRef = useRef(0);
   const onStatsLoadedRef = useRef(onStatsLoaded);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps latest stats callback ref without retriggering audit fetch
@@ -97,31 +119,50 @@ export function FleetGuardAuditTab({
   }, [onStatsLoaded]);
 
   const requestKey = `${environmentId}:${reloadTick}:${refreshNonce}`;
+  const entries =
+    stateForEnv && stateForEnv.envId === environmentId
+      ? stateForEnv.entries
+      : (cachedForEnv?.entries ?? []);
+  const stats =
+    stateForEnv && stateForEnv.envId === environmentId
+      ? stateForEnv.stats
+      : (cachedForEnv?.stats ?? null);
   const loading = loadedKey !== requestKey;
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads unified guard audit events and stats on tab mount or manual refresh
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- shares cached guard audit state with FleetConsoleBody and refreshes on demand
   useEffect(() => {
-    const controller = new AbortController();
+    let active = true;
+    const unsubscribe = subscribeGuardAuditCache(environmentId, (snap) => {
+      if (!active) return;
+      setStateForEnv({ envId: environmentId, entries: snap.entries, stats: snap.stats });
+      setError(null);
+      onStatsLoadedRef.current?.(snap.stats);
+    });
+    const isManualTabRefresh = reloadTick !== lastReloadTickRef.current;
+    lastReloadTickRef.current = reloadTick;
     const bump = reloadTick + refreshNonce;
-    const reqQuery = bump > 0 ? { limit: "200", _r: String(bump) } : { limit: "200" };
-    void fetchDevtoolsJson<GuardAuditPayload>(environmentId, "/guards/audit", {
-      query: reqQuery,
-      signal: controller.signal,
+    void loadGuardAuditShared(environmentId, {
+      nonce: bump,
+      force: isManualTabRefresh,
     }).then((res) => {
-      if (controller.signal.aborted) return;
-      if (res.ok && res.data) {
-        const nextEntries = Array.isArray(res.data.entries) ? res.data.entries : [];
-        const nextStats = res.data.stats ?? deriveFallbackAuditStats(nextEntries, 0);
-        setEntries(nextEntries);
-        setStats(nextStats);
+      if (!active) return;
+      if (res.ok && res.snapshot) {
+        setStateForEnv({
+          envId: environmentId,
+          entries: res.snapshot.entries,
+          stats: res.snapshot.stats,
+        });
         setError(null);
-        onStatsLoadedRef.current?.(nextStats);
-      } else {
+        onStatsLoadedRef.current?.(res.snapshot.stats);
+      } else if (!res.ok) {
         setError(res.error ?? m(msg("Failed to load guard audit log")));
       }
       setLoadedKey(requestKey);
     });
-    return () => controller.abort();
+    return () => {
+      active = false;
+      unsubscribe();
+    };
   }, [environmentId, reloadTick, refreshNonce, requestKey]);
 
   const effectiveStats = stats ?? EMPTY_AUDIT_STATS;

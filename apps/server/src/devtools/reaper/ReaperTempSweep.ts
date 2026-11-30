@@ -4,19 +4,36 @@ import * as NodePath from "node:path";
 
 import { inside, type PathGuard } from "./ReaperPathGuard.ts";
 import {
-  diskBytes,
   forceRemove,
   gitDataAtRoot,
-  gitDataIn,
-  hasRecentEntry,
+  inspectTree,
   lstatDevice,
-  onRootDevice,
   type DeviceOf,
 } from "./ReaperTreeOps.ts";
 import type { ReaperLog } from "./ReaperTypes.ts";
 
 const HOUR_MS = 3_600_000;
 const DAY_MS = 24 * HOUR_MS;
+const LSTAT_BATCH_SIZE = 64;
+const TREE_INSPECT_CONCURRENCY = 8;
+
+async function mapWithConcurrency<T, R>(
+  items: ReadonlyArray<T>,
+  concurrency: number,
+  worker: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let next = 0;
+  const runWorker = async () => {
+    while (next < items.length) {
+      const idx = next;
+      next += 1;
+      results[idx] = await worker(items[idx]!, idx);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, () => runWorker()));
+  return results;
+}
 /**
  * mktemp's `.XXXXXX`: six random letters/digits. A digit, or an upper-case letter after the
  * first, marks it; a word in any case (`.backup`, `.Golden`, `.ASSETS`) never matches.
@@ -101,12 +118,20 @@ export async function tmpCandidateRoots(
     roots.push("/private/tmp");
     if (env.TMPDIR && (await isPlainDir(env.TMPDIR))) roots.push(env.TMPDIR);
   }
-  if (await isPlainDir("/data/tmp")) roots.push("/data/tmp");
-  for (const repo of await listSorted(devRoot)) {
-    const repoTmp = NodePath.join(devRoot, repo, "tmp");
-    if ((await isPlainDir(repoTmp)) && !(await lexists(NodePath.join(devRoot, repo, ".git")))) {
-      roots.push(repoTmp);
-    }
+  const [hasDataTmp, repos] = await Promise.all([isPlainDir("/data/tmp"), listSorted(devRoot)]);
+  if (hasDataTmp) roots.push("/data/tmp");
+  const repoTmps = await Promise.all(
+    repos.map(async (repo) => {
+      const repoTmp = NodePath.join(devRoot, repo, "tmp");
+      const [plain, hasGit] = await Promise.all([
+        isPlainDir(repoTmp),
+        lexists(NodePath.join(devRoot, repo, ".git")),
+      ]);
+      return plain && !hasGit ? repoTmp : null;
+    }),
+  );
+  for (const repoTmp of repoTmps) {
+    if (repoTmp !== null) roots.push(repoTmp);
   }
   return roots;
 }
@@ -124,37 +149,88 @@ export async function sweepTmpRoots(
   const seen = new Set<string>();
   const result: TmpSweepResult = { roots: [], dirs: 0, files: 0, bytes: 0, skippedActive: 0 };
   const scanned: string[] = [];
+  const deviceOf = ctx.deviceOf ?? lstatDevice;
   for (const root of roots) {
     const realRoot = await NodeFSP.realpath(root).catch(() => null);
     if (realRoot === null || seen.has(realRoot) || !(await isPlainDir(realRoot))) continue;
     seen.add(realRoot);
-    const rootGit = await gitDataAtRoot(realRoot);
+    const [rootGit, rootDev, names] = await Promise.all([
+      gitDataAtRoot(realRoot),
+      deviceOf(realRoot),
+      listSorted(realRoot),
+    ]);
     if (rootGit !== null) {
       ctx.log(`  Skipped temp root ${realRoot}: it holds ${rootGit}`);
       continue;
     }
     scanned.push(realRoot);
-    for (const name of await listSorted(realRoot)) {
-      const target = NodePath.join(realRoot, name);
-      const st = await NodeFSP.lstat(target).catch(() => null);
-      if (st === null || st.uid !== ctx.uid || st.mtimeMs >= cutoff) continue;
-      if (ctx.guard.isProtected(target)) {
-        result.skippedActive += 1;
+
+    interface StaleTmpEntry {
+      readonly target: string;
+      readonly isDir: boolean;
+      readonly blocksBytes: number;
+    }
+    const candidates: StaleTmpEntry[] = [];
+    for (let offset = 0; offset < names.length; offset += LSTAT_BATCH_SIZE) {
+      const slice = names.slice(offset, offset + LSTAT_BATCH_SIZE);
+      const stats = await Promise.all(
+        slice.map((name) => NodeFSP.lstat(NodePath.join(realRoot, name)).catch(() => null)),
+      );
+      for (let i = 0; i < slice.length; i += 1) {
+        const st = stats[i];
+        if (st === null || st === undefined || st.uid !== ctx.uid || st.mtimeMs >= cutoff) continue;
+        const target = NodePath.join(realRoot, slice[i]!);
+        if (ctx.guard.isProtected(target)) {
+          result.skippedActive += 1;
+          continue;
+        }
+        candidates.push({ target, isDir: st.isDirectory(), blocksBytes: st.blocks * 512 });
+      }
+    }
+
+    const outcomes = await mapWithConcurrency(
+      candidates,
+      TREE_INSPECT_CONCURRENCY,
+      async (entry) => {
+        const inspected = await inspectTree(entry.target, realRoot, {
+          cutoffMs: cutoff,
+          deviceOf,
+          rootDev,
+          computeBytes: true,
+        });
+        if (inspected.kind === "git") {
+          return { kind: "git" as const, entry, reason: inspected.reason };
+        }
+        if (inspected.kind !== "ok") return { kind: "skip" as const };
+        if (!ctx.dryRun) {
+          const freshSt = await NodeFSP.lstat(entry.target).catch(() => null);
+          if (
+            freshSt === null ||
+            freshSt.uid !== ctx.uid ||
+            freshSt.isDirectory() !== entry.isDir ||
+            freshSt.mtimeMs >= cutoff
+          ) {
+            return { kind: "skip" as const };
+          }
+          if (!(await forceRemove(entry.target))) return { kind: "skip" as const };
+        }
+        return {
+          kind: "reaped" as const,
+          entry,
+          bytes: entry.isDir ? inspected.bytes : entry.blocksBytes,
+        };
+      },
+    );
+
+    for (const outcome of outcomes) {
+      if (outcome.kind === "git") {
+        ctx.log(`  Kept stale temp ${outcome.entry.target}: it holds ${outcome.reason}`);
         continue;
       }
-      const isDir = st.isDirectory();
-      if (!(await onRootDevice(target, realRoot, ctx.deviceOf ?? lstatDevice))) continue;
-      if (isDir && (await hasRecentEntry(target, cutoff))) continue;
-      const gitData = await gitDataIn(target);
-      if (gitData !== null) {
-        ctx.log(`  Kept stale temp ${target}: it holds ${gitData}`);
-        continue;
-      }
-      const bytes = isDir ? await diskBytes(target) : st.blocks * 512;
-      if (!ctx.dryRun && !(await forceRemove(target))) continue;
-      if (isDir) result.dirs += 1;
+      if (outcome.kind !== "reaped") continue;
+      if (outcome.entry.isDir) result.dirs += 1;
       else result.files += 1;
-      result.bytes += bytes;
+      result.bytes += outcome.bytes;
     }
   }
   if (!ctx.dryRun) {
@@ -172,20 +248,24 @@ async function staleExhaustDir(
   root: string,
   ctx: SweepContext,
   cutoffs: { readonly tmp: number; readonly exhaust: number },
+  rootDev: number | null,
 ): Promise<boolean> {
   const st = await NodeFSP.lstat(target).catch(() => null);
   if (st === null || st.uid !== ctx.uid || !st.isDirectory()) return false;
-  if (!(await onRootDevice(target, root, ctx.deviceOf ?? lstatDevice))) return false;
   const cutoff = isMktempName(name) ? cutoffs.tmp : cutoffs.exhaust;
-  if (st.mtimeMs >= cutoff || (await hasRecentEntry(target, cutoff, { gitIsRecent: true }))) {
+  if (st.mtimeMs >= cutoff) return false;
+  if (ctx.guard.isProtected(await NodeFSP.realpath(target).catch(() => target))) return false;
+  const inspected = await inspectTree(target, root, {
+    cutoffMs: cutoff,
+    deviceOf: ctx.deviceOf ?? lstatDevice,
+    rootDev,
+    computeBytes: false,
+  });
+  if (inspected.kind === "git") {
+    ctx.log(`  Kept stale exhaust ${target}: it holds ${inspected.reason}`);
     return false;
   }
-  const gitData = await gitDataIn(target);
-  if (gitData !== null) {
-    ctx.log(`  Kept stale exhaust ${target}: it holds ${gitData}`);
-    return false;
-  }
-  return !ctx.guard.isProtected(await NodeFSP.realpath(target).catch(() => target));
+  return inspected.kind === "ok";
 }
 
 /**
@@ -208,6 +288,7 @@ export async function sweepDevExhaust(
     return rootGit !== null;
   };
   if (await skipRoot(devRoot)) return 0;
+  const rootDev = await (ctx.deviceOf ?? lstatDevice)(devRoot);
   let reaped = 0;
   const remove = async (target: string, label: string) => {
     if (ctx.dryRun || (await forceRemove(target))) {
@@ -227,7 +308,10 @@ export async function sweepDevExhaust(
         for (const child of await listSorted(target)) {
           if (child.startsWith(".") || SHARED_KEEP.has(child)) continue;
           const run = NodePath.join(target, child);
-          if (inside(run, target) && (await staleExhaustDir(run, child, devRoot, ctx, cutoffs))) {
+          if (
+            inside(run, target) &&
+            (await staleExhaustDir(run, child, devRoot, ctx, cutoffs, rootDev))
+          ) {
             await remove(run, "container run");
           }
         }
@@ -235,7 +319,7 @@ export async function sweepDevExhaust(
       }
       if (
         (isMktempName(name) || EXHAUST_RE.test(name)) &&
-        (await staleExhaustDir(target, name, devRoot, ctx, cutoffs))
+        (await staleExhaustDir(target, name, devRoot, ctx, cutoffs, rootDev))
       ) {
         await remove(target, "exhaust");
       }
