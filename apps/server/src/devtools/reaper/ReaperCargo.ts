@@ -17,6 +17,12 @@ const PRUNE = new Set(["node_modules", ".git", ".venv", "cargo-home", ".cargo", 
 /** A folder with one of these at its top is a project that also holds build output, never a build folder. */
 const SOURCE_MARKERS = ["Cargo.toml", "Cargo.lock", ".git", "src"];
 const SESSION_RE = /^.+-[0-9a-z]+$/;
+const HEX16_RE = /^[0-9a-f]{16}$/;
+const FLAT_BUILD_RE = /^(.+)-[0-9a-f]{16}$/;
+const DEPS_HASH_RE = /^(.+)-([0-9a-f]{16})(\..+)?$/;
+const KEEP_NESTED_BUILD_HASHES = 3;
+const KEEP_FLAT_BUILD_HASHES = 4;
+const KEEP_DEPS_HASHES_PER_CRATE = 2;
 
 const lstatOrNull = (p: string) => NodeFSP.lstat(p).catch(() => null);
 const isPlainDir = async (p: string) => (await lstatOrNull(p))?.isDirectory() === true;
@@ -177,13 +183,24 @@ interface Totals {
   items: ReaperCargoItem[];
 }
 
+function pushItem(totals: Totals, item: ReaperCargoItem): void {
+  if (totals.items.length < MAX_ITEMS) totals.items.push(item);
+}
+
+async function restoreMtime(
+  dir: string,
+  stat: { atimeMs: number; mtimeMs: number },
+): Promise<void> {
+  await NodeFSP.utimes(dir, stat.atimeMs / 1000, stat.mtimeMs / 1000).catch(() => undefined);
+}
+
 async function reapIncremental(
-  buildDir: string,
+  profiles: ReadonlyArray<string>,
   cutoff: number,
   dryRun: boolean,
   totals: Totals,
 ): Promise<void> {
-  for (const profile of await profileDirs(buildDir)) {
+  for (const profile of profiles) {
     const incr = NodePath.join(profile, "incremental");
     const incrStat = await lstatOrNull(incr);
     // A linked incremental/ is never followed: its sessions are not this folder's.
@@ -198,7 +215,7 @@ async function reapIncremental(
       removedAny = true;
       totals.incremental += 1;
       totals.incrementalBytes += bytes;
-      totals.items.push({
+      pushItem(totals, {
         kind: "incremental",
         action: dryRun ? "would-remove" : "removed",
         path: session,
@@ -206,11 +223,135 @@ async function reapIncremental(
       });
     }
     // Keep incremental/'s own mtime so the empty rule still sees when the folder was last built.
-    if (removedAny && !dryRun) {
-      await NodeFSP.utimes(incr, incrStat.atimeMs / 1000, incrStat.mtimeMs / 1000).catch(
-        () => undefined,
-      );
+    if (removedAny && !dryRun) await restoreMtime(incr, incrStat);
+  }
+}
+
+async function pruneStaleBuildGroup(
+  entries: Array<{ readonly path: string; readonly mtimeMs: number }>,
+  keepCount: number,
+  cutoff: number,
+  dryRun: boolean,
+  totals: Totals,
+): Promise<boolean> {
+  if (entries.length <= keepCount) return false;
+  entries.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  let removedAny = false;
+  for (const entry of entries.slice(keepCount)) {
+    if (await hasRecentEntry(entry.path, cutoff)) continue;
+    const bytes = await diskBytes(entry.path);
+    if (!dryRun && !(await forceRemove(entry.path))) continue;
+    removedAny = true;
+    totals.incremental += 1;
+    totals.incrementalBytes += bytes;
+    pushItem(totals, {
+      kind: "build-script",
+      action: dryRun ? "would-remove" : "removed",
+      path: entry.path,
+      bytes,
+    });
+  }
+  return removedAny;
+}
+
+async function reapBuildScriptOutputs(
+  profiles: ReadonlyArray<string>,
+  cutoff: number,
+  dryRun: boolean,
+  totals: Totals,
+): Promise<void> {
+  for (const profile of profiles) {
+    const buildRoot = NodePath.join(profile, "build");
+    const buildStat = await lstatOrNull(buildRoot);
+    if (buildStat?.isDirectory() !== true) continue;
+    let removedRoot = false;
+    const flatGroups = new Map<
+      string,
+      Array<{ readonly path: string; readonly mtimeMs: number }>
+    >();
+    for (const name of (await NodeFSP.readdir(buildRoot).catch(() => [] as string[])).toSorted()) {
+      const child = NodePath.join(buildRoot, name);
+      const st = await lstatOrNull(child);
+      if (st?.isDirectory() !== true) continue;
+      const flat = FLAT_BUILD_RE.exec(name);
+      if (flat) {
+        const list = flatGroups.get(flat[1]!) ?? [];
+        list.push({ path: child, mtimeMs: st.mtimeMs });
+        flatGroups.set(flat[1]!, list);
+        continue;
+      }
+      // Cargo new build-dir layout: build/<crate>/<16-hex-hash>/.
+      const nested: Array<{ readonly path: string; readonly mtimeMs: number }> = [];
+      for (const sub of (await NodeFSP.readdir(child).catch(() => [] as string[])).toSorted()) {
+        if (!HEX16_RE.test(sub)) continue;
+        const subPath = NodePath.join(child, sub);
+        const subStat = await lstatOrNull(subPath);
+        if (subStat?.isDirectory() === true)
+          nested.push({ path: subPath, mtimeMs: subStat.mtimeMs });
+      }
+      if (await pruneStaleBuildGroup(nested, KEEP_NESTED_BUILD_HASHES, cutoff, dryRun, totals)) {
+        removedRoot = true;
+        if (!dryRun) await restoreMtime(child, st);
+      }
     }
+    for (const group of flatGroups.values()) {
+      if (await pruneStaleBuildGroup(group, KEEP_FLAT_BUILD_HASHES, cutoff, dryRun, totals)) {
+        removedRoot = true;
+      }
+    }
+    if (removedRoot && !dryRun) await restoreMtime(buildRoot, buildStat);
+  }
+}
+
+async function reapDepsArtifacts(
+  profiles: ReadonlyArray<string>,
+  cutIncr: number,
+  dryRun: boolean,
+  totals: Totals,
+): Promise<void> {
+  for (const profile of profiles) {
+    const depsRoot = NodePath.join(profile, "deps");
+    const depsStat = await lstatOrNull(depsRoot);
+    if (depsStat?.isDirectory() !== true) continue;
+    const groups = new Map<
+      string,
+      Array<{ readonly path: string; readonly mtimeMs: number; readonly bytes: number }>
+    >();
+    for (const name of (await NodeFSP.readdir(depsRoot).catch(() => [] as string[])).toSorted()) {
+      if (name.startsWith(".")) continue;
+      const filePath = NodePath.join(depsRoot, name);
+      const st = await lstatOrNull(filePath);
+      // Skip non-files and hardlinked uplifted artifacts (nlink > 1) still linked at profile top-level.
+      if (st?.isFile() !== true || st.nlink > 1) continue;
+      const match = DEPS_HASH_RE.exec(name);
+      if (!match) continue;
+      const key = `${match[1]!}\0${match[3] ?? ""}`;
+      const list = groups.get(key) ?? [];
+      list.push({ path: filePath, mtimeMs: st.mtimeMs, bytes: st.blocks * 512 });
+      groups.set(key, list);
+    }
+    const candidates: Array<{ readonly path: string; readonly bytes: number }> = [];
+    for (const items of groups.values()) {
+      if (items.length <= KEEP_DEPS_HASHES_PER_CRATE) continue;
+      items.sort((a, b) => b.mtimeMs - a.mtimeMs);
+      for (const item of items.slice(KEEP_DEPS_HASHES_PER_CRATE)) {
+        if (item.mtimeMs < cutIncr) candidates.push(item);
+      }
+    }
+    let removedAny = false;
+    for (const item of candidates) {
+      if (!dryRun && !(await forceRemove(item.path))) continue;
+      removedAny = true;
+      totals.incremental += 1;
+      totals.incrementalBytes += item.bytes;
+      pushItem(totals, {
+        kind: "deps",
+        action: dryRun ? "would-remove" : "removed",
+        path: item.path,
+        bytes: item.bytes,
+      });
+    }
+    if (removedAny && !dryRun) await restoreMtime(depsRoot, depsStat);
   }
 }
 
@@ -285,7 +426,10 @@ export async function reapCargo(options: CargoReapOptions): Promise<ReaperCargoR
       continue;
     }
     if (await hasRecentEntry(bd, cutFull)) {
-      await reapIncremental(bd, cutIncr, options.dryRun, totals);
+      const profiles = await profileDirs(bd);
+      await reapIncremental(profiles, cutIncr, options.dryRun, totals);
+      await reapBuildScriptOutputs(profiles, cutIncr, options.dryRun, totals);
+      await reapDepsArtifacts(profiles, cutIncr, options.dryRun, totals);
       continue;
     }
     const kept = await keptPaths(bd);
@@ -315,7 +459,7 @@ export async function reapCargo(options: CargoReapOptions): Promise<ReaperCargoR
   }
   options.log(
     `Cargo${options.dryRun ? " (dry run)" : ""}: ${builds.length} build folders; ${totals.removed} emptied, ` +
-      `${totals.incremental} incremental removed, ${totals.skippedInUse} skipped in use`,
+      `${totals.incremental} stale artifacts removed, ${totals.skippedInUse} skipped in use`,
   );
   return result(options.dryRun, builds.length, totals, null);
 }

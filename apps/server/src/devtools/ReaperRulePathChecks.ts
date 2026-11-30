@@ -10,18 +10,56 @@ import * as ProcessRunner from "../processRunner.ts";
 /** Build output a checkout regenerates; the only rule targets allowed inside one. */
 const BUILD_OUTPUT_NAMES = new Set([
   "target",
+  "cargo-target",
   "node_modules",
   "dist",
   "build",
   ".next",
   ".turbo",
   ".cache",
+  ".lake",
   "out",
   "coverage",
   "__pycache__",
   ".venv",
 ]);
-const TMP_CACHE_NAMES = new Set(["tmp", "temp", ".tmp", "cache", "caches", ".cache"]);
+const TMP_CACHE_NAMES = new Set([
+  "tmp",
+  "temp",
+  ".tmp",
+  "cache",
+  "caches",
+  ".cache",
+  "gocache",
+  ".gocache",
+]);
+const NAMED_CACHE_RE = /^[a-z0-9._-]+-caches?$/i;
+
+export function isTmpOrCacheName(name: string): boolean {
+  return TMP_CACHE_NAMES.has(name) || NAMED_CACHE_RE.test(name);
+}
+
+function isValidGitMarker(dotGitPath: string): boolean {
+  try {
+    const stat = NodeFS.lstatSync(dotGitPath);
+    if (stat.isFile() || stat.isSymbolicLink()) return true;
+    return stat.isDirectory() && exists(NodePath.join(dotGitPath, "HEAD"));
+  } catch {
+    return false;
+  }
+}
+
+export function hasChildGitCheckout(dir: string): boolean {
+  try {
+    for (const entry of NodeFS.readdirSync(dir, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      if (exists(NodePath.join(dir, entry.name, ".git"))) return true;
+    }
+  } catch {
+    // Missing or unreadable directory has no inspected child checkouts.
+  }
+  return false;
+}
 
 // Read-only git, with no hooks, fsmonitor, or user and system config.
 const HARDENED_GIT_CONFIG = [
@@ -120,6 +158,7 @@ export const makeGitTracksFiles = Effect.fn("ReaperRulePathChecks.makeGitTracksF
 export async function gitRuleRefusal(
   canonicalPath: string,
   tracksFiles: GitTracksFiles,
+  options?: { readonly allowUntrackedCheckoutRoot?: string },
 ): Promise<string | null> {
   const gitData = ancestorsAndSelf(canonicalPath).find(isGitDataDir);
   if (gitData !== undefined) {
@@ -130,8 +169,12 @@ export async function gitRuleRefusal(
   if (checkout === canonicalPath) {
     return `Refusing active git checkout/worktree root: ${canonicalPath}`;
   }
-  if (!BUILD_OUTPUT_NAMES.has(NodePath.basename(canonicalPath))) {
+  const isAllowedHomeCache = options?.allowUntrackedCheckoutRoot === checkout;
+  if (!isAllowedHomeCache && !BUILD_OUTPUT_NAMES.has(NodePath.basename(canonicalPath))) {
     return `Refusing cleanup rule inside git checkout ${checkout}; only build output (${[...BUILD_OUTPUT_NAMES].join(", ")}) may be targeted there: ${canonicalPath}`;
+  }
+  if (isAllowedHomeCache && !isValidGitMarker(NodePath.join(checkout, ".git"))) {
+    return null;
   }
   const tracked = await tracksFiles(checkout, canonicalPath);
   if (tracked === null) {
@@ -146,6 +189,8 @@ export async function gitRuleRefusal(
 export function dataProposalRefusal(canonicalPath: string): string | null {
   if (!canonicalPath.startsWith("/data/")) return null;
   const last = NodePath.basename(canonicalPath);
-  if (BUILD_OUTPUT_NAMES.has(last) || TMP_CACHE_NAMES.has(last)) return null;
+  if (BUILD_OUTPUT_NAMES.has(last) || isTmpOrCacheName(last)) return null;
+  const parent = NodePath.basename(NodePath.dirname(canonicalPath));
+  if (last === "archive-v0" && (parent === "uv" || parent === "uv-cache")) return null;
   return `Refusing proposed rule under /data that is not build output, tmp, or cache: ${canonicalPath}`;
 }

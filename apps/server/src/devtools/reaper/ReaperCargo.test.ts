@@ -114,6 +114,83 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("reapCargo", ()
     expect(Math.abs(kept - incrMtime)).toBeLessThan(1);
   });
 
+  it("prunes stale nested/flat build-script hashes and superseded deps in an active build folder", async () => {
+    const root = tempDir("t3-cargo-active-");
+    const home = tempDir("t3-cargo-home-");
+    const target = makeBuildDir(root, "shared-target");
+    const debug = NodePath.join(target, "debug");
+    ageTree(target, 2 * DAY);
+
+    // New Cargo build-dir layout: build/<crate>/<16-hex-hash>/ (keep 3 newest, prune older >7d)
+    const nestedDirs = [
+      [NodePath.join(debug, "build", "acme-cli", "0000000000000001"), 12],
+      [NodePath.join(debug, "build", "acme-cli", "0000000000000002"), 10],
+      [NodePath.join(debug, "build", "acme-cli", "0000000000000003"), 9],
+      [NodePath.join(debug, "build", "acme-cli", "0000000000000004"), 1],
+    ] as const;
+    for (const [dir, ageDays] of nestedDirs) {
+      NodeFS.mkdirSync(dir, { recursive: true });
+      NodeFS.writeFileSync(NodePath.join(dir, "out.bin"), Buffer.alloc(4096, 3));
+      ageTree(dir, ageDays * DAY);
+    }
+
+    // Flat build layout: build/<crate>-<16-hex-hash>/ (keep 4 newest for 2 host/target configs, prune older >7d)
+    const flatDirs = [
+      [NodePath.join(debug, "build", "z3-aaaaaaaaaaaaaaaa"), 14],
+      [NodePath.join(debug, "build", "z3-bbbbbbbbbbbbbbbb"), 11],
+      [NodePath.join(debug, "build", "z3-cccccccccccccccc"), 10],
+      [NodePath.join(debug, "build", "z3-dddddddddddddddd"), 8],
+      [NodePath.join(debug, "build", "z3-eeeeeeeeeeeeeeee"), 1],
+    ] as const;
+    for (const [dir, ageDays] of flatDirs) {
+      NodeFS.mkdirSync(dir, { recursive: true });
+      NodeFS.writeFileSync(NodePath.join(dir, "out.bin"), Buffer.alloc(4096, 4));
+      ageTree(dir, ageDays * DAY);
+    }
+
+    // Deps: keep 2 newest per (stem, ext) for dual host/target feature sets; never delete single-version, unhashed, or hardlinked files.
+    const depOldest = NodePath.join(debug, "deps", "libserde-1111111111111111.rlib");
+    const depHost = NodePath.join(debug, "deps", "libserde-2222222222222222.rlib");
+    const depTarget = NodePath.join(debug, "deps", "libserde-3333333333333333.rlib");
+    const depStableOnly = NodePath.join(debug, "deps", "libstable-4444444444444444.rlib");
+    const depUnhashed = NodePath.join(debug, "deps", "plain.rlib");
+    const depHardlinked = NodePath.join(debug, "deps", "libserde-0000000000000000.rlib");
+    for (const [file, ageDays] of [
+      [depOldest, 12],
+      [depHost, 10],
+      [depTarget, 1],
+      [depStableOnly, 30],
+      [depUnhashed, 30],
+      [depHardlinked, 20],
+    ] as const) {
+      NodeFS.writeFileSync(file, Buffer.alloc(8192, 5));
+      const sec = (NOW_MS - ageDays * DAY) / 1000;
+      NodeFS.utimesSync(file, sec, sec);
+    }
+    NodeFS.linkSync(depHardlinked, NodePath.join(debug, "uplifted-serde.rlib"));
+
+    const result = await reapCargo(options([root], home));
+
+    expect(result.removed).toBe(0);
+    expect(result.incremental).toBe(3);
+    expect(result.incremental_bytes).toBeGreaterThan(0);
+    expect(NodeFS.existsSync(nestedDirs[0][0])).toBe(false);
+    expect(NodeFS.existsSync(nestedDirs[1][0])).toBe(true);
+    expect(NodeFS.existsSync(nestedDirs[2][0])).toBe(true);
+    expect(NodeFS.existsSync(nestedDirs[3][0])).toBe(true);
+    expect(NodeFS.existsSync(flatDirs[0][0])).toBe(false);
+    expect(NodeFS.existsSync(flatDirs[1][0])).toBe(true);
+    expect(NodeFS.existsSync(flatDirs[2][0])).toBe(true);
+    expect(NodeFS.existsSync(flatDirs[3][0])).toBe(true);
+    expect(NodeFS.existsSync(flatDirs[4][0])).toBe(true);
+    expect(NodeFS.existsSync(depOldest)).toBe(false);
+    expect(NodeFS.existsSync(depHost)).toBe(true);
+    expect(NodeFS.existsSync(depTarget)).toBe(true);
+    expect(NodeFS.existsSync(depStableOnly)).toBe(true);
+    expect(NodeFS.existsSync(depUnhashed)).toBe(true);
+    expect(NodeFS.existsSync(depHardlinked)).toBe(true);
+  });
+
   it("skips a folder a process, a systemd unit, the crontab or a command link uses", async () => {
     const root = tempDir("t3-cargo-use-");
     const home = tempDir("t3-cargo-home-");

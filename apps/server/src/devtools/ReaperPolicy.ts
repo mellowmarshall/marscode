@@ -17,6 +17,8 @@ import {
 import {
   dataProposalRefusal,
   gitRuleRefusal,
+  hasChildGitCheckout,
+  isTmpOrCacheName,
   type GitTracksFiles,
 } from "./ReaperRulePathChecks.ts";
 
@@ -83,30 +85,56 @@ function isRelativeSubpath(root: string, candidate: string, minDepth: number): b
   return rel.split(NodePath.sep).filter(Boolean).length >= minDepth;
 }
 
+function isAllowedHomeCache(canonicalPath: string, canonicalHome: string): boolean {
+  const cacheExactOrSub = [
+    NodePath.join(canonicalHome, ".npm", "_cacache"),
+    NodePath.join(canonicalHome, ".cargo", "registry"),
+    NodePath.join(canonicalHome, ".cargo", "git"),
+    NodePath.join(canonicalHome, ".pnpm-store"),
+    NodePath.join(canonicalHome, ".gradle", "caches"),
+    NodePath.join(canonicalHome, ".triton", "cache"),
+    NodePath.join(canonicalHome, ".local", "share", "Trash"),
+  ].map((p) => resolveCanonicalPath(p, canonicalHome));
+  if (
+    cacheExactOrSub.some((r) => canonicalPath === r || isRelativeSubpath(r, canonicalPath, 1)) ||
+    isRelativeSubpath(
+      resolveCanonicalPath(NodePath.join(canonicalHome, ".cache"), canonicalHome),
+      canonicalPath,
+      1,
+    )
+  ) {
+    return true;
+  }
+  const localState = resolveCanonicalPath(
+    NodePath.join(canonicalHome, ".local", "state"),
+    canonicalHome,
+  );
+  if (isRelativeSubpath(localState, canonicalPath, 2)) {
+    const relSegments = NodePath.relative(localState, canonicalPath).split(NodePath.sep);
+    if (relSegments[1] === "cache" || relSegments[1] === "caches") return true;
+  }
+  return false;
+}
+
 /** Allow-list safe cleanup roots matching `agent_reap_storage.py:_is_safe_reap_root` + user caches. */
 async function checkAllowedReaperPath(
   canonicalPath: string,
   canonicalHome: string,
   tracksFiles: GitTracksFiles,
 ): Promise<string | null> {
-  const gitRefusal = await gitRuleRefusal(canonicalPath, tracksFiles);
+  const allowedHomeCache =
+    isRelativeSubpath(canonicalHome, canonicalPath, 1) &&
+    isAllowedHomeCache(canonicalPath, canonicalHome);
+  const gitRefusal = await gitRuleRefusal(
+    canonicalPath,
+    tracksFiles,
+    allowedHomeCache ? { allowUntrackedCheckoutRoot: canonicalHome } : undefined,
+  );
   if (gitRefusal) return gitRefusal;
   // Evaluate $HOME rules first so an ephemeral/test $HOME under /tmp still enforces $HOME allow-listing.
   if (canonicalPath === canonicalHome || isRelativeSubpath(canonicalHome, canonicalPath, 1)) {
-    const cacheExactOrSub = [
-      NodePath.join(canonicalHome, ".npm", "_cacache"),
-      NodePath.join(canonicalHome, ".cargo", "registry"),
-      NodePath.join(canonicalHome, ".cargo", "git"),
-      NodePath.join(canonicalHome, ".pnpm-store"),
-      NodePath.join(canonicalHome, ".local", "share", "Trash"),
-    ].map((p) => resolveCanonicalPath(p, canonicalHome));
     if (
-      cacheExactOrSub.some((r) => canonicalPath === r || isRelativeSubpath(r, canonicalPath, 1)) ||
-      isRelativeSubpath(
-        resolveCanonicalPath(NodePath.join(canonicalHome, ".cache"), canonicalHome),
-        canonicalPath,
-        1,
-      ) ||
+      allowedHomeCache ||
       isRelativeSubpath(
         resolveCanonicalPath(NodePath.join(canonicalHome, "Dev"), canonicalHome),
         canonicalPath,
@@ -127,9 +155,18 @@ async function checkAllowedReaperPath(
   }
   const dataDevRoot = resolveCanonicalPath("/data/Dev", canonicalHome);
   if (canonicalPath === dataDevRoot || isRelativeSubpath(dataDevRoot, canonicalPath, 1)) {
-    return isRelativeSubpath(dataDevRoot, canonicalPath, 2)
-      ? null
-      : `Refusing repository root cleanup rule (target a subdirectory inside the repo): ${canonicalPath}`;
+    if (isRelativeSubpath(dataDevRoot, canonicalPath, 2)) return null;
+    const base = NodePath.basename(canonicalPath);
+    const matchingHomeRepo = NodePath.join(canonicalHome, "Dev", base);
+    if (
+      isRelativeSubpath(dataDevRoot, canonicalPath, 1) &&
+      isTmpOrCacheName(base) &&
+      !NodeFS.existsSync(matchingHomeRepo) &&
+      !hasChildGitCheckout(canonicalPath)
+    ) {
+      return null;
+    }
+    return `Refusing repository root cleanup rule (target a subdirectory inside the repo): ${canonicalPath}`;
   }
   if (isRelativeSubpath(resolveCanonicalPath("/data", canonicalHome), canonicalPath, 2)) {
     return null;
