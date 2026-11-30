@@ -10,6 +10,7 @@ import { ApprovalCountdown } from "../ApprovalCountdown";
 import { ProjectFavicon } from "../ProjectFavicon";
 import { ThreadTerminalStatusButton } from "../ThreadStatusIndicators";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { SidebarThreadHostPressureIcon } from "./SidebarThreadHostPressure";
 import {
   SidebarDraftIndicator,
   SidebarIssueBadge,
@@ -124,6 +125,10 @@ export function SidebarThreadRowCompact({
               showPin={state.showPin}
               canUnpin={state.canUnpin}
               onUnpinClick={state.handleUnpinClick}
+            />
+            <SidebarThreadHostPressureIcon
+              environmentId={thread.environmentId}
+              threadId={thread.id}
             />
             {multiline ? null : (
               <ThreadTerminalStatusButton

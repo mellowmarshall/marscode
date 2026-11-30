@@ -7,6 +7,7 @@ import { ApprovalCountdown } from "../ApprovalCountdown";
 import { ProjectFavicon } from "../ProjectFavicon";
 import { resolveWorkingStartedAt } from "../Sidebar.logic";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { SidebarThreadHostPressureIcon } from "./SidebarThreadHostPressure";
 import {
   SidebarDraftIndicator,
   SidebarPinIndicator,
@@ -94,6 +95,10 @@ export function SidebarThreadRowCard({
                 showPin={state.showPin}
                 canUnpin={state.canUnpin}
                 onUnpinClick={state.handleUnpinClick}
+              />
+              <SidebarThreadHostPressureIcon
+                environmentId={thread.environmentId}
+                threadId={thread.id}
               />
               {props.projectDisplayName ? (
                 <span
