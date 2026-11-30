@@ -12978,6 +12978,7 @@
   "9c015d3d034316cb": "Use arrow keys to adjust the focused value. Hold Shift for larger steps. Use Home and End for the minimum and maximum. Press Tab to move between saturation and brightness.",
   "8639d5532561f87f": "Close",
   "e1186ad82ee08b33": "Close",
+  "a4579e548b768663": "Show sidebar",
   "a1b11a1cf39c9dc9": "Resize Sidebar",
   "c557090df5722838": "Toggle Sidebar",
   "bbde430e56272901": "Drag to resize sidebar",
@@ -13663,5 +13664,13 @@
   "27d76249d09eb69f": "Review guide ready",
   "faa3bb26abb39c93": "Review guide failed",
   "b7df38b7d8792d78": "Open guide",
-  "9e91e9a77b664e4e": "Could not start a review guide"
+  "9e91e9a77b664e4e": "Could not start a review guide",
+  "5b9fda36b610d25c": "Stop",
+  "1d372f6d555dde3c": "Stop all devices",
+  "2461bdd8e58e0a72": "T3 Connect environments cannot be renamed here.",
+  "97b2dbeab0530a77": "Could not rename environment",
+  "dbb0d030f5ddf24d": "The label was not saved.",
+  "7a5b4572ef7aeae7": "Rename environment",
+  "12213bee093a9859": "Label",
+  "a7f525695195f5b3": "Rename…"
 }

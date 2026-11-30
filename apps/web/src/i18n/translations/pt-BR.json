@@ -3147,7 +3147,7 @@
   "f3c22fd9c4b24e51": "Processos com carga alta",
   "993e1bcf78a1d36f": "stopped",
   "b1687c7b2b91e569": "Abrir {name}",
-  "381ceed77cb8b2b3": "Stop {name}",
+  "381ceed77cb8b2b3": "Parar {name}",
   "4b4ef3f2e2ed2c56": "Iniciar {name}",
   "9015661a31598ba9": "Hide {n} stopped",
   "b941bdc90dc726e4": "Mostrar {n} parados",
@@ -12968,6 +12968,7 @@
   "9c015d3d034316cb": "Use as setas para ajustar o valor em foco. Segure Shift para passos maiores. Use Home e End para o mínimo e o máximo. Pressione Tab para alternar entre saturação e brilho.",
   "8639d5532561f87f": "Fechar",
   "e1186ad82ee08b33": "Fechar",
+  "a4579e548b768663": "Mostrar barra lateral",
   "a1b11a1cf39c9dc9": "Redimensionar barra lateral",
   "c557090df5722838": "Alternar barra lateral",
   "bbde430e56272901": "Arraste para redimensionar a barra lateral",
@@ -13654,5 +13655,13 @@
   "27d76249d09eb69f": "Guia de revisão pronto",
   "faa3bb26abb39c93": "O guia de revisão falhou",
   "b7df38b7d8792d78": "Abrir guia",
-  "9e91e9a77b664e4e": "Não foi possível iniciar um guia de revisão"
+  "9e91e9a77b664e4e": "Não foi possível iniciar um guia de revisão",
+  "5b9fda36b610d25c": "Parar",
+  "1d372f6d555dde3c": "Parar todos os dispositivos",
+  "2461bdd8e58e0a72": "Ambientes do T3 Connect não podem ser renomeados aqui.",
+  "97b2dbeab0530a77": "Não foi possível renomear o ambiente",
+  "dbb0d030f5ddf24d": "O rótulo não foi salvo.",
+  "7a5b4572ef7aeae7": "Renomear ambiente",
+  "12213bee093a9859": "Rótulo",
+  "a7f525695195f5b3": "Renomear…"
 }
