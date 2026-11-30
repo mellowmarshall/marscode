@@ -3,8 +3,10 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
 import { isParkedOnChallenge, supersedeChallengedJob } from "./challengeGate.ts";
+import { bindSubmittedDepAttempt } from "./depsGate.ts";
 import {
   createJob,
+  failJob,
   isEnded,
   listJobIds,
   mark,
@@ -370,6 +372,20 @@ export async function submitJob(deps: ShipQueueDeps, input: SubmitInput): Promis
     return refuse("queue versions lock is held by another live process; retry submit");
   }
   const { id, record } = created.value;
+  try {
+    await bindSubmittedDepAttempt({
+      queueRoot: deps.root,
+      jobId: id,
+      repo,
+      worktree,
+      headSha,
+      run: deps.run,
+    });
+  } catch (err) {
+    const why = err instanceof Error ? err.message : String(err);
+    failJob(deps.root, id, "dependency_binding", deps.clock);
+    return refuse(why);
+  }
   if (review) storeReviewLog(deps.root, id, review);
   mark(
     deps.root,

@@ -5,8 +5,12 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
+import { it as effectIt } from "@effect/vitest";
+import * as Effect from "effect/Effect";
 import { decideShipQueueDeps, listShipQueueDeps } from "@t3tools/ship-queue/depsEngine";
 import { SqliteDepsStore } from "@t3tools/ship-queue/depsStore";
+import * as Scheduler from "../../scheduling/Scheduler.ts";
+import { registerShipQueueDepsScheduler } from "../DevtoolsShipQueueRoutes.ts";
 import { setCiHostAvailability } from "@t3tools/ship-queue/hostProbe";
 import type { ProcessRunner } from "@t3tools/ship-queue/types";
 
@@ -385,4 +389,31 @@ describe("NativeCiHosts direct @t3tools/ship-queue integration (zero shell-out)"
     expect(after?.hasDrift).toBe(false);
     expect(after?.hasSingleHostStranding).toBe(false);
   });
+
+  effectIt.effect(
+    "registers ship-queue-deps-scan, ship-queue-deps-prepare, and ship-queue-tool-drift-reconcile with Scheduler",
+    () =>
+      Effect.gen(function* () {
+        const queueRoot = mkTempDir("t3-sched-");
+        const registered: string[] = [];
+        yield* Effect.scoped(
+          registerShipQueueDepsScheduler(queueRoot).pipe(
+            Effect.provideService(
+              Scheduler.Scheduler,
+              Scheduler.Scheduler.of({
+                register: (name) =>
+                  Effect.sync(() => {
+                    registered.push(name);
+                  }),
+              }),
+            ),
+          ),
+        );
+        expect(registered).toEqual([
+          "ship-queue-deps-scan",
+          "ship-queue-deps-prepare",
+          "ship-queue-tool-drift-reconcile",
+        ]);
+      }),
+  );
 });

@@ -5,55 +5,18 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
+import {
+  DEP_PATHSPECS,
+  DEP_PIN_EXACT_PATHS,
+  isTrackedDepPath,
+  normalizeDepRepoKey,
+} from "./depsEcosystems.ts";
 import { DEP_REPO_NAME_RE, type DepReportRecord } from "./depsTypes.ts";
 import { RENOVATE_LOOKUP, renovateLookup } from "./depsRenovate.ts";
 import { readRegistration } from "./jobStore.ts";
 import { nodeProcessRunner } from "./nodeProcess.ts";
 import { computePinDigests, validatePinsSpec } from "./pins.ts";
 import type { ProcessRunner } from "./types.ts";
-
-const DEP_FILE_BASENAMES = new Set([
-  "package.json",
-  // Renovate's npm manager also reads these, at any depth (workspace and Yarn catalogs, registry).
-  "pnpm-workspace.yaml",
-  ".yarnrc.yml",
-  // Legacy Yarn config: the npm extractor reads its registry lines from a sibling or parent.
-  ".yarnrc",
-  ".npmrc",
-  "pnpm-lock.yaml",
-  "package-lock.json",
-  "npm-shrinkwrap.json",
-  "yarn.lock",
-  "bun.lock",
-  "Cargo.toml",
-  "Cargo.lock",
-  "pyproject.toml",
-  "uv.lock",
-  "go.mod",
-  "go.sum",
-]);
-
-const DEP_EXACT_PATHS = new Set([
-  // The Node release Renovate reads besides the manifests: a change to one changes the report
-  // digest and invalidates a decision on an older lookup.
-  ".nvmrc",
-  ".node-version",
-  "infra/ci-host/sq_pins.json",
-  "infra/ci-host/ci-hosts.json",
-  "infra/ci-host/ci-fleet-tools.sh",
-]);
-
-/** Pathspecs that select every candidate dependency file; `isTrackedDepPath` still filters them. */
-const DEP_PATHSPECS: ReadonlyArray<string> = [
-  ...[...DEP_FILE_BASENAMES].map((name) => `:(glob)**/${name}`),
-  ...DEP_EXACT_PATHS,
-  // Git prunes these trees during the walk (the vendored .repos tree alone holds hundreds of
-  // manifests); isTrackedDepPath still filters what comes back.
-  ":(exclude,glob).repos/**",
-  ":(exclude,glob)**/node_modules/**",
-  ":(exclude,glob)**/fixtures/**",
-  ":(exclude,glob)**/vendor/**",
-];
 
 /**
  * Streams each path's blob at COMMIT from one `git cat-file --batch` process into its own file
@@ -184,21 +147,6 @@ async function listCommitFiles(
 
 const SAFE_GIT_REF_RE = /^[A-Za-z0-9._/@^{}-]+$/;
 
-function isTrackedDepPath(relPath: string): boolean {
-  if (!relPath || relPath.startsWith("/") || relPath.split("/").includes("..")) return false;
-  if (DEP_EXACT_PATHS.has(relPath)) return true;
-  const parts = relPath.split("/");
-  if (
-    parts[0] === ".repos" ||
-    parts.includes("node_modules") ||
-    parts.includes("fixtures") ||
-    parts.includes("vendor")
-  ) {
-    return false;
-  }
-  return DEP_FILE_BASENAMES.has(parts[parts.length - 1] ?? "");
-}
-
 function stableJsonValue(value: unknown): string {
   if (Array.isArray(value)) {
     return `[${value.map((item) => stableJsonValue(item)).join(",")}]`;
@@ -230,13 +178,14 @@ export function computeReportDigest(report: DepReportRecord): string {
  * (what `ship-queue submit` writes), else the legacy `<queueRoot>/repos/<repo>/primary` file.
  */
 export function resolveRegisteredRepoPrimary(queueRoot: string, repo: string): string | null {
-  if (!DEP_REPO_NAME_RE.test(repo)) return null;
-  const registered = readRegistration(queueRoot, repo)?.primary;
+  const key = normalizeDepRepoKey(repo);
+  if (!DEP_REPO_NAME_RE.test(key)) return null;
+  const registered = readRegistration(queueRoot, key)?.primary;
   let target = typeof registered === "string" ? registered.trim() : "";
   if (!target) {
     try {
       target = NodeFS.readFileSync(
-        NodePath.join(queueRoot, "repos", repo, "primary"),
+        NodePath.join(queueRoot, "repos", key, "primary"),
         "utf8",
       ).trim();
     } catch {
@@ -346,8 +295,7 @@ export async function readRepoDependencyFilesAtRef(input: {
   try {
     Object.assign(files, await extractBlobs(input.repoDir, commit, trackedPaths, tree));
     for (const relPath of trackedPaths) {
-      // The pin sources are three small fixed files.
-      if (DEP_EXACT_PATHS.has(relPath)) {
+      if (DEP_PIN_EXACT_PATHS.has(relPath)) {
         pinSourceTexts[relPath] = NodeFS.readFileSync(NodePath.join(tree, relPath), "utf8");
       }
     }
@@ -426,6 +374,12 @@ export async function defaultScanRepo(input: {
 
   let ref = "HEAD";
   if (!input.checkout) {
+    await run({
+      command: "git",
+      args: ["-C", targetDir, "fetch", "--no-tags", "--quiet", "origin", "main"],
+      cwd: targetDir,
+      timeoutMs: 30_000,
+    }).catch(() => undefined);
     const checkOrigin = await run({
       command: "git",
       args: ["-C", targetDir, "rev-parse", "--verify", "--end-of-options", "origin/main^{commit}"],
@@ -440,24 +394,35 @@ export async function defaultScanRepo(input: {
     run,
     keepTree: true,
   });
-  // Available updates come from the pinned Renovate CLI, never from comparing local digests.
   let lookup: Awaited<ReturnType<typeof renovateLookup>>;
   try {
-    lookup = await (input.lookup ?? renovateLookup)({ tree: tree ?? "", paths, pinsText, run });
+    lookup =
+      paths.length === 0
+        ? { updates: [], incomplete: [] }
+        : await (input.lookup ?? renovateLookup)({
+            tree: tree ?? "",
+            paths,
+            pinsText,
+            queueRoot: input.queueRoot,
+            run,
+          });
   } finally {
     if (tree) NodeFS.rmSync(tree, { recursive: true, force: true });
   }
   const updates = lookup.updates;
 
-  const idSeed = stableJsonValue({ repo: input.repo, commit, files, at: input.nowEpochSec });
+  const repoKey = normalizeDepRepoKey(input.repo);
+  const idSeed = stableJsonValue({ repo: repoKey, commit, files, at: input.nowEpochSec });
   const idSuffix = NodeCrypto.createHash("sha256").update(idSeed).digest("hex").slice(0, 16);
   return {
-    id: `${input.repo}:${idSuffix}`,
-    // A lookup that failed for any dependency never reads as clean: the gate admits only "clean".
+    id: `${repoKey}:${idSuffix}`,
     status: lookup.incomplete.length > 0 ? "incomplete" : updates.length > 0 ? "pending" : "clean",
     created: input.nowEpochSec,
     files,
     updates,
+    ...(lookup.managers ? { managers: lookup.managers } : {}),
+    ...(lookup.waiting && lookup.waiting.length > 0 ? { waiting: lookup.waiting } : {}),
+    ...(lookup.held && lookup.held.length > 0 ? { held: lookup.held } : {}),
     ...(lookup.incomplete.length > 0
       ? {
           incomplete: lookup.incomplete,
@@ -465,8 +430,6 @@ export async function defaultScanRepo(input: {
         }
       : {}),
     source: { kind: input.checkout ? "checkout" : "main", commit },
-    // Proof that this report asked upstream: reports without it (from the earlier, local-only
-    // scanner) are never treated as a fresh or clean assessment.
     lookup: RENOVATE_LOOKUP,
   };
 }

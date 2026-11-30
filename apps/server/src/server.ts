@@ -925,7 +925,7 @@ const layerMakeRoutes = Layer.mergeAll(
     GuestHttp.layer,
     LinkThreadHttp.layer,
     DeviceHubProxy.layer,
-    DevtoolsHttp.layer,
+    DevtoolsHttp.layer.pipe(Layer.provide(Scheduler.layer)),
     ServerBrowserStream.routeLayer,
     PreviewTunnel.routeLayer,
     ServerHttp.layerStaticAndDevRoute,

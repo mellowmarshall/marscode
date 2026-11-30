@@ -14,12 +14,8 @@ import { makeRemoteHostSyncChecker } from "./ciHostSync.ts";
 import { manifestCiPlacer } from "./ciPlacement.ts";
 import { EXTENDED_USAGE, runExtendedCommand } from "./cliCommands.ts";
 import { ghForge } from "./ghForge.ts";
-import {
-  runDepsSubcommand,
-  runHostsSubcommand,
-  runPinsSubcommand,
-  runVersionSubcommand,
-} from "./cliSubcommands.ts";
+import { runHostsSubcommand, runPinsSubcommand, runVersionSubcommand } from "./cliSubcommands.ts";
+import { runDepsSubcommand } from "./depsCli.ts";
 import {
   gitleaksScanner,
   guardProtocolGuard,

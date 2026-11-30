@@ -3,9 +3,6 @@ import * as NodePath from "node:path";
 
 import { hostsCommandManifestOverride, loadCiHostsManifest } from "./ciHosts.ts";
 import { runHostsSyncSubcommand } from "./ciHostSync.ts";
-import { decideShipQueueDeps, listShipQueueDeps } from "./depsEngine.ts";
-import { rollbackShipQueueDepsAttempt } from "./depsRollback.ts";
-import { scanShipQueueDepsRepo } from "./depsScan.ts";
 import { checkCiHosts, setCiHostAvailability, type HostExecDeps } from "./hostProbe.ts";
 import { provisionCiHost } from "./hostProvision.ts";
 import { buildRenovateCustomManagers, extractPinVersions, loadPinsSpec } from "./pins.ts";
@@ -213,89 +210,6 @@ export async function runHostsSubcommand(
   }
 
   io.stderr(`ship-queue hosts: unknown subcommand '${action}'\n${usage}`);
-  return 64;
-}
-
-export async function runDepsSubcommand(
-  root: string,
-  args: ReadonlyArray<string>,
-  io: SubcommandIo,
-): Promise<number> {
-  const [action, ...rest] = args;
-  const usage =
-    "ship-queue deps <status [--json] [REPO] | decide REPORT_ID approve|reject | scan REPO [--due] | rollback ATTEMPT_ID --reason TEXT>\n";
-
-  if (!action || action === "--help" || action === "-h") {
-    io.stdout(usage);
-    return 0;
-  }
-
-  if (action === "status") {
-    const json = rest.includes("--json");
-    const repo = rest.find((a) => a !== "--json");
-    const payload = listShipQueueDeps(root);
-    const repos = repo ? payload.repos.filter((r) => r.repo === repo) : payload.repos;
-    if (json) {
-      io.stdout(`${JSON.stringify({ queueRoot: payload.queueRoot, repos }, null, 2)}\n`);
-    } else {
-      for (const r of repos) {
-        io.stdout(
-          `${r.repo}: status=${r.status} holding=${r.holding} pending=${r.pendingCount} report=${r.reportId ?? "none"}\n`,
-        );
-      }
-    }
-    return 0;
-  }
-
-  if (action === "decide") {
-    const [reportId, decision] = rest;
-    if (!reportId || (decision !== "approve" && decision !== "reject")) {
-      io.stderr(usage);
-      return 64;
-    }
-    const res = await decideShipQueueDeps(
-      { queueRoot: root },
-      { reportId, decision, cwd: io.cwd, threadId: io.env.T3CODE_THREAD_ID },
-    );
-    (res.ok ? io.stdout : io.stderr)(`${res.ok ? res.message : res.error}\n`);
-    return res.ok ? 0 : 2;
-  }
-
-  if (action === "scan") {
-    const repo = rest.find((a) => !a.startsWith("--")) ?? "";
-    if (!repo) {
-      io.stderr(usage);
-      return 64;
-    }
-    const res = await scanShipQueueDepsRepo(
-      { queueRoot: root },
-      { repo, due: rest.includes("--due") },
-    );
-    if (!res.ok) {
-      io.stderr(`ship-queue deps scan: ${res.error ?? "failed"}\n`);
-      return 2;
-    }
-    io.stdout(`scan ${repo}: ${res.skipped ? "skipped" : "recorded"}\n`);
-    return 0;
-  }
-
-  if (action === "rollback") {
-    const attemptId = rest[0] ?? "";
-    const reasonIdx = rest.indexOf("--reason");
-    const reason = reasonIdx >= 0 ? (rest[reasonIdx + 1] ?? "") : "";
-    if (!attemptId || !reason) {
-      io.stderr(usage);
-      return 64;
-    }
-    const res = await rollbackShipQueueDepsAttempt(
-      { queueRoot: root },
-      { attemptId, reason, cwd: io.cwd, threadId: io.env.T3CODE_THREAD_ID },
-    );
-    (res.ok ? io.stdout : io.stderr)(`${res.ok ? res.message : res.error}\n`);
-    return res.ok ? 0 : 2;
-  }
-
-  io.stderr(`ship-queue deps: unknown subcommand '${action}'\n${usage}`);
   return 64;
 }
 
