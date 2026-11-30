@@ -126,7 +126,7 @@ export function DeckHeaderStrip({
         ? "warn"
         : undefined;
 
-  const disks = (tel?.disks ?? []).slice(0, 3);
+  const disks = (tel?.disks ?? []).slice(0, 4);
   const hotDisk = disks.some((d) => d.total && d.total > 0 && (d.used ?? 0) / d.total >= 0.8);
 
   return (
@@ -149,6 +149,30 @@ export function DeckHeaderStrip({
             const toggling = busyKeys.has(`ci:${probeName}`);
             const canToggleCi = Boolean(host.probeHostName);
             const hasRight = canToggleCi || Boolean(host.problem);
+
+            const hostCpu =
+              typeof host.telemetry?.cpu_pct === "number" && Number.isFinite(host.telemetry.cpu_pct)
+                ? Math.round(host.telemetry.cpu_pct)
+                : null;
+            const hostCpuTone =
+              hostCpu !== null && hostCpu >= 95
+                ? "bad"
+                : hostCpu !== null && hostCpu >= 85
+                  ? "warn"
+                  : undefined;
+            const hostMemTotal = host.telemetry?.mem?.total ?? 0;
+            const hostMemPct =
+              hostMemTotal > 0
+                ? Math.min(100, Math.round(((host.telemetry?.mem?.used ?? 0) / hostMemTotal) * 100))
+                : null;
+            const hostMemTone =
+              hostMemPct !== null && hostMemPct >= 95
+                ? "bad"
+                : hostMemPct !== null && hostMemPct >= 80
+                  ? "warn"
+                  : undefined;
+            const hasInlineStats =
+              host.status !== "offline" && (hostCpu !== null || hostMemPct !== null);
 
             return (
               <div
@@ -173,23 +197,41 @@ export function DeckHeaderStrip({
                   <span data-fd="dot" data-s={dotState} />
                   <span data-fd="host-name">{host.shortName}</span>
                 </div>
-                <div data-fd="host-meta">
-                  {host.status === "offline" ? (
-                    <span>{gt("offline")}</span>
-                  ) : (
-                    <>
-                      {up ? <span>{`up ${up}`}</span> : null}
-                      {up && load !== null ? <span aria-hidden>{"·"}</span> : null}
-                      {load !== null ? (
+                <div data-fd="host-bottom">
+                  <div data-fd="host-meta">
+                    {host.status === "offline" ? (
+                      <span>{gt("offline")}</span>
+                    ) : (
+                      <>
+                        {up ? <span>{`up ${up}`}</span> : null}
+                        {up && load !== null ? <span aria-hidden>{"·"}</span> : null}
+                        {load !== null ? (
+                          <span>
+                            {`${gt("load")} `}
+                            <b data-warn={loadHot}>{load.toFixed(2)}</b>
+                          </span>
+                        ) : !up ? (
+                          <span>{host.platform}</span>
+                        ) : null}
+                      </>
+                    )}
+                  </div>
+                  {hasInlineStats ? (
+                    <div data-fd="host-stats" aria-hidden="true">
+                      {hostCpu !== null ? (
                         <span>
-                          {`${gt("load")} `}
-                          <b data-warn={loadHot}>{load.toFixed(2)}</b>
+                          {`${gt("CPU")} `}
+                          <b data-tone={hostCpuTone}>{`${hostCpu}%`}</b>
                         </span>
-                      ) : !up ? (
-                        <span>{host.platform}</span>
                       ) : null}
-                    </>
-                  )}
+                      {hostMemPct !== null ? (
+                        <span>
+                          {`${gt("Mem")} `}
+                          <b data-tone={hostMemTone}>{`${hostMemPct}%`}</b>
+                        </span>
+                      ) : null}
+                    </div>
+                  ) : null}
                 </div>
 
                 {hasRight ? (

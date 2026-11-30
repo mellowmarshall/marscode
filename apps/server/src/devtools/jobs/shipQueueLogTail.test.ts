@@ -249,13 +249,25 @@ describe("ship-queue log tail", () => {
     );
   });
 
-  it("bumps a running job's revision when its log grows between markers", async () => {
-    const { bridge, queueJobs } = makeBridge([
-      { id: "5008", state: "running", branch: "fix/sample" },
-    ]);
+  it("bumps a running job's revision when its log grows between markers without marking it urgent", async () => {
+    const updates: Array<{
+      readonly changedIds: ReadonlyArray<string>;
+      readonly urgentChangedIds?: ReadonlyArray<string> | undefined;
+    }> = [];
+    const queueRoot = makeTempDir();
+    const queueJobs = NodePath.join(queueRoot, "jobs");
+    NodeFS.mkdirSync(queueJobs, { recursive: true });
+    statusRecord.current = {
+      queue_root: queueRoot,
+      jobs: [{ id: "5008", state: "running", branch: "fix/sample" }],
+    };
+    const bridge = new ShipQueueBridge((update) => {
+      updates.push({ changedIds: update.changedIds, urgentChangedIds: update.urgentChangedIds });
+    });
     writeLog(queueJobs, "5008", ["STARTED job=5008", "  step output 1"]);
     await bridge.refresh(true);
     const first = bridge.getSnapshot().jobs.get("ship:5008")!.revision;
+    expect(updates.at(-1)?.urgentChangedIds).toEqual(["ship:5008"]);
     await bridge.refresh(true);
     expect(bridge.getSnapshot().jobs.get("ship:5008")!.revision).toBe(first);
 
@@ -263,6 +275,8 @@ describe("ship-queue log tail", () => {
     await bridge.refresh(true);
     const after = bridge.getSnapshot().jobs.get("ship:5008")!;
     expect(after.revision).toBe(first + 1);
+    expect(updates.at(-1)?.changedIds).toEqual(["ship:5008"]);
+    expect(updates.at(-1)?.urgentChangedIds).toEqual([]);
     expect(bridge.getDetail(after).logTail.at(-1)).toBe("  step output 2");
   });
 

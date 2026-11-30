@@ -1,5 +1,6 @@
-/** DevDeck-style hairline Ship Queue table row with inline step strip and expandable job facts. */
-import type { EnvironmentId } from "@t3tools/contracts";
+/** DevDeck-style hairline Ship Queue table row with inline step strip, isolated timer, and modal logs trigger. */
+import { startTransition } from "react";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { T, useGT } from "gt-react";
 import {
   CheckIcon,
@@ -8,6 +9,7 @@ import {
   CircleDotIcon,
   CircleSlashIcon,
   ExternalLinkIcon,
+  FileTextIcon,
   TriangleAlertIcon,
   XCircleIcon,
 } from "lucide-react";
@@ -15,7 +17,9 @@ import {
 import { PullRequestGlyph } from "../components/pullRequest/pullRequestIcons";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
+import { useNowSecond } from "../hooks/useNowSecond";
 import { useClientSettings } from "../hooks/useSettings";
+import { useQuietThreadShells } from "../state/entities";
 import { formatDayAwareTimestamp } from "../timestampFormat";
 import type { ShipQueueJob } from "./devtoolsShipQueueTypes";
 import { openFleetConsole } from "./devtoolsStore";
@@ -29,7 +33,6 @@ import {
   resolveShipJobDisplayState,
   resolveShipJobGhRepo,
   shipQueueStatusVariant,
-  shouldHideRedundantStatusBadge,
 } from "./ShipQueueSteps";
 import { TruncatedText } from "./TruncatedText";
 
@@ -38,7 +41,7 @@ import { TruncatedText } from "./TruncatedText";
  * panel's `@container/sq`), PR and When move under the title so the Title column keeps its width.
  */
 export const SHIP_QUEUE_GRID_COLUMNS =
-  "grid grid-cols-[1.25rem_3.75rem_7.5rem_4rem_minmax(0,1fr)_5.75rem_4.5rem_2rem] gap-2 @max-[40rem]/sq:grid-cols-[1.25rem_3.75rem_6.5rem_minmax(0,1fr)_5.75rem_2rem]";
+  "grid grid-cols-[1.25rem_4rem_8.5rem_4.25rem_minmax(0,1fr)_5.75rem_4.75rem_3.75rem] gap-x-2.5 @max-[40rem]/sq:grid-cols-[1.25rem_3.5rem_6.25rem_minmax(0,1fr)_5.25rem_2.75rem] @max-[40rem]/sq:gap-x-2";
 /** Cells that only have their own column at 40rem of table width and up. */
 export const SHIP_QUEUE_WIDE_ONLY = "@max-[40rem]/sq:hidden";
 
@@ -59,6 +62,75 @@ function extractIssueRefs(
     num,
     url: safeRepo ? `https://github.com/${safeRepo}/issues/${num}` : null,
   }));
+}
+
+function LiveShipJobElapsed({ job }: { readonly job: ShipQueueJob }) {
+  const nowMs = useNowSecond(true);
+  const elapsed = formatShipJobElapsed(job, nowMs);
+  if (!elapsed) return null;
+  return <span className="font-mono text-3xs text-muted-foreground tabular-nums">{elapsed}</span>;
+}
+
+function ShipJobElapsed({ job, live }: { readonly job: ShipQueueJob; readonly live: boolean }) {
+  if (live) return <LiveShipJobElapsed job={job} />;
+  const elapsed = formatShipJobElapsed(job, 0);
+  if (!elapsed) return null;
+  return <span className="font-mono text-3xs text-muted-foreground tabular-nums">{elapsed}</span>;
+}
+
+/** Mounted only for jobs with an active dependency hold so normal rows never subscribe to thread shells. */
+function DepHoldStateCell({
+  job,
+  live,
+  status,
+  environmentId,
+  rawThreadId,
+  onOpenThread,
+}: {
+  readonly job: ShipQueueJob;
+  readonly live: boolean;
+  readonly status: string;
+  readonly environmentId: EnvironmentId;
+  readonly rawThreadId: string;
+  readonly onOpenThread: (threadId: ThreadId) => void;
+}) {
+  const allThreads = useQuietThreadShells();
+  const envThreads = allThreads.filter(
+    (t) => t.environmentId === environmentId && t.deletedAt === null && t.archivedAt === null,
+  );
+  let cur = envThreads.find((t) => t.id === rawThreadId);
+  if (!cur) {
+    return (
+      <>
+        <Badge size="sm" variant={shipQueueStatusVariant(status)}>
+          {status}
+        </Badge>
+        <ShipJobElapsed job={job} live={live} />
+      </>
+    );
+  }
+  const seen = new Set<ThreadId>([cur.id]);
+  while (cur.lineage.relationshipToParent === "subagent" && cur.lineage.parentThreadId !== null) {
+    const parent = envThreads.find((t) => t.id === cur!.lineage.parentThreadId);
+    if (!parent || seen.has(parent.id)) break;
+    seen.add(parent.id);
+    cur = parent;
+  }
+  const targetId = cur.id;
+  return (
+    <>
+      <Badge size="sm" variant="warning">
+        <T>Approval</T>
+      </Badge>
+      <button
+        type="button"
+        className="font-mono text-3xs text-info-foreground hover:underline"
+        onClick={() => onOpenThread(targetId)}
+      >
+        <T>Open thread</T>
+      </button>
+    </>
+  );
 }
 
 function ShipQueueInlineSteps({ job }: { readonly job: ShipQueueJob }) {
@@ -161,7 +233,7 @@ function ShipJobPr({ job, prUrl }: { readonly job: ShipQueueJob; readonly prUrl:
   if (job.pr !== undefined && String(job.pr).trim() !== "") {
     return <span className="font-mono text-2xs text-foreground/85">{`#${job.pr}`}</span>;
   }
-  return <span className="font-mono text-2xs text-muted-foreground/50">-</span>;
+  return <span className="font-mono text-2xs text-muted-foreground/45">-</span>;
 }
 
 function SyncWarning({ job }: { readonly job: ShipQueueJob }) {
@@ -181,26 +253,24 @@ function SyncWarning({ job }: { readonly job: ShipQueueJob }) {
 
 export function ShipQueueTableRow({
   job,
-  revision,
   environmentId,
   depHeld = false,
   expanded,
-  nowMs,
   cancelling,
   onToggleExpand,
+  onOpenLogs,
   onCancel,
   onOpenThread,
 }: {
   readonly job: ShipQueueJob;
-  readonly revision: number;
   readonly environmentId: EnvironmentId | null;
   readonly depHeld?: boolean;
   readonly expanded: boolean;
-  readonly nowMs: number;
   readonly cancelling: boolean;
   readonly onToggleExpand: () => void;
+  readonly onOpenLogs?: (() => void) | undefined;
   readonly onCancel: () => void;
-  readonly onOpenThread?: (() => void) | undefined;
+  readonly onOpenThread?: ((threadId: ThreadId) => void) | undefined;
 }) {
   const gt = useGT();
   const timestampFormat = useClientSettings((s) => s.timestampFormat);
@@ -208,20 +278,22 @@ export function ShipQueueTableRow({
   const live = isShipQueueJobLive(job);
   const cancellable = /^[0-9]{1,16}$/.test(id) && live;
   const status = resolveShipJobDisplayState(job);
-  const hideStatus = shouldHideRedundantStatusBadge(status);
   const prUrl = buildSafePrUrl(job);
   const issueRefs = extractIssueRefs(job);
-  const elapsed = formatShipJobElapsed(job, nowMs);
-  const when = job.submitted_at
-    ? formatDayAwareTimestamp(job.submitted_at, timestampFormat, nowMs)
-    : "";
+  const when = job.submitted_at ? formatDayAwareTimestamp(job.submitted_at, timestampFormat) : "";
   const repoName = shipJobRepoName(job);
   const ciHost = shipJobCiHost(job);
 
   return (
-    <div data-testid="ship-queue-row" className="border-b border-border/60 last:border-b-0">
+    <div
+      data-testid="ship-queue-row"
+      data-live={live}
+      className={`border-b border-border/60 border-l-2 last:border-b-0 ${
+        live ? "border-l-info/70 bg-info/[0.025]" : "border-l-transparent"
+      }`}
+    >
       <div
-        className={`${SHIP_QUEUE_GRID_COLUMNS} items-start px-3 py-2.5 text-xs hover:bg-muted/20`}
+        className={`${SHIP_QUEUE_GRID_COLUMNS} items-start px-3 py-2.5 text-xs transition-colors hover:bg-muted/25`}
       >
         <button
           type="button"
@@ -238,33 +310,37 @@ export function ShipQueueTableRow({
 
         <button
           type="button"
-          className="truncate text-left font-mono font-medium text-foreground tabular-nums hover:underline"
+          className="truncate pt-px text-left font-mono font-medium text-foreground tabular-nums hover:underline"
           onClick={onToggleExpand}
         >
           {`#${id}`}
         </button>
 
-        <div className="min-w-0 space-y-0.5 font-mono">
-          <div className="text-2xs text-foreground/85 wrap-anywhere">{repoName ?? "-"}</div>
+        <div className="min-w-0 space-y-0.5 pt-px font-mono">
+          <div className="text-2xs font-medium text-foreground/90 wrap-anywhere">
+            {repoName ?? "-"}
+          </div>
           {ciHost ? (
             <button
               type="button"
               data-testid="ship-queue-ci-host"
               className="block max-w-full text-left text-3xs text-muted-foreground wrap-anywhere hover:text-foreground hover:underline"
               aria-label={gt("CI host {host}", { host: ciHost })}
-              onClick={() => openFleetConsole({ section: "machines", host: ciHost })}
+              onClick={() =>
+                startTransition(() => openFleetConsole({ section: "machines", host: ciHost }))
+              }
             >
               {ciHost}
             </button>
           ) : null}
         </div>
 
-        <div className={`min-w-0 ${SHIP_QUEUE_WIDE_ONLY}`}>
+        <div className={`min-w-0 pt-px ${SHIP_QUEUE_WIDE_ONLY}`}>
           <ShipJobPr job={job} prUrl={prUrl} />
         </div>
 
         <div className="min-w-0 space-y-1">
-          <div className="flex flex-wrap items-center gap-1.5">
+          <div className="flex min-w-0 items-center gap-1.5">
             <button
               type="button"
               className="min-w-0 truncate text-left font-medium text-foreground hover:underline"
@@ -279,13 +355,16 @@ export function ShipQueueTableRow({
                   href={ref.url}
                   target="_blank"
                   rel="noreferrer"
-                  className="inline-flex shrink-0 items-center gap-0.5 font-mono text-3xs text-muted-foreground hover:text-info-foreground hover:underline"
+                  className="inline-flex shrink-0 items-center gap-0.5 rounded bg-muted/60 px-1 py-px font-mono text-3xs text-muted-foreground transition-colors hover:bg-muted hover:text-info-foreground"
                 >
                   <span>{`#${ref.num}`}</span>
                   <ExternalLinkIcon className="size-2.5" />
                 </a>
               ) : (
-                <span key={ref.num} className="font-mono text-3xs text-muted-foreground">
+                <span
+                  key={ref.num}
+                  className="shrink-0 rounded bg-muted/50 px-1 py-px font-mono text-3xs text-muted-foreground"
+                >
                   {`#${ref.num}`}
                 </span>
               ),
@@ -310,42 +389,51 @@ export function ShipQueueTableRow({
           )}
         </div>
 
-        <div className="flex flex-col items-end gap-0.5">
-          {depHeld ? (
-            <Badge size="sm" variant="warning">
-              <T>Approval</T>
-            </Badge>
-          ) : !hideStatus ? (
-            <Badge size="sm" variant={shipQueueStatusVariant(status)}>
-              {status}
-            </Badge>
-          ) : null}
-          {depHeld && onOpenThread ? (
-            <button
-              type="button"
-              className="font-mono text-3xs text-info-foreground hover:underline"
-              onClick={onOpenThread}
-            >
-              <T>Open thread</T>
-            </button>
-          ) : elapsed ? (
-            <span className="font-mono text-3xs text-muted-foreground tabular-nums">{elapsed}</span>
-          ) : null}
+        <div className="flex flex-col items-end gap-1">
+          {depHeld && environmentId && job.thread_id && onOpenThread ? (
+            <DepHoldStateCell
+              job={job}
+              live={live}
+              status={status}
+              environmentId={environmentId}
+              rawThreadId={job.thread_id}
+              onOpenThread={onOpenThread}
+            />
+          ) : (
+            <>
+              <Badge size="sm" variant={shipQueueStatusVariant(status)}>
+                {status}
+              </Badge>
+              <ShipJobElapsed job={job} live={live} />
+            </>
+          )}
         </div>
 
         <div
-          className={`text-right font-mono text-3xs text-muted-foreground tabular-nums ${SHIP_QUEUE_WIDE_ONLY}`}
+          className={`pt-0.5 text-right font-mono text-3xs text-muted-foreground tabular-nums ${SHIP_QUEUE_WIDE_ONLY}`}
         >
           {when || "-"}
         </div>
 
-        <div className="flex justify-end">
+        <div className="flex items-center justify-end gap-0.5">
+          {onOpenLogs && job.id ? (
+            <Button
+              size="icon-xs"
+              variant="ghost"
+              aria-label={gt("View logs for ship job #{id}", { id })}
+              title={gt("View logs")}
+              onClick={onOpenLogs}
+            >
+              <FileTextIcon className="size-3.5 text-muted-foreground" />
+            </Button>
+          ) : null}
           {cancellable ? (
             <Button
-              size="xs"
+              size="icon-xs"
               variant="ghost"
               disabled={cancelling}
               aria-label={gt("Cancel ship job #{id}", { id })}
+              title={gt("Cancel job")}
               onClick={onCancel}
             >
               <XCircleIcon className="size-3.5 text-destructive" />
@@ -354,9 +442,7 @@ export function ShipQueueTableRow({
         </div>
       </div>
 
-      {expanded ? (
-        <ShipQueueJobDetails job={job} environmentId={environmentId} revision={revision} />
-      ) : null}
+      {expanded ? <ShipQueueJobDetails job={job} onOpenLogs={onOpenLogs} /> : null}
     </div>
   );
 }

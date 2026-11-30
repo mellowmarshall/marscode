@@ -1,0 +1,96 @@
+/* Fleet Console status indicator dots (`[data-fd="dot"]`). */
+
+[data-fd="dot"] {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--fd-faint);
+}
+
+[data-fd="dot"][data-s="up"],
+[data-fd="dot"][data-s="ok"],
+[data-fd="dot"][data-s="done"] {
+  background: var(--fd-ok);
+}
+
+[data-fd="dot"][data-s="down"],
+[data-fd="dot"][data-s="stopped"],
+[data-fd="dot"][data-s="cancelled"],
+[data-fd="dot"][data-s="idle"] {
+  background: transparent;
+  border: 1.5px solid var(--fd-faint);
+}
+
+[data-fd="dot"][data-s="running"],
+[data-fd="dot"][data-s="act"] {
+  background: conic-gradient(var(--fd-act) 0 180deg, transparent 180deg 360deg);
+  box-shadow: inset 0 0 0 1.25px var(--fd-act);
+}
+
+[data-fd="dot"][data-s="queued"],
+[data-fd="dot"][data-s="waiting"] {
+  background: transparent;
+  border: 1.5px dashed var(--fd-dim);
+}
+
+[data-fd="dot"][data-s="ask"] {
+  background: transparent;
+  border: 1.5px dashed var(--fd-ask);
+}
+
+[data-fd="dot"][data-s="warn"],
+[data-fd="dot"][data-s="unhealthy"],
+[data-fd="dot"][data-s="degraded"] {
+  border-radius: 0;
+  width: 9px;
+  height: 8px;
+  background: var(--fd-warn);
+  clip-path: polygon(50% 4%, 100% 96%, 0 96%);
+}
+
+[data-fd="dot"][data-s="bad"],
+[data-fd="dot"][data-s="failed"],
+[data-fd="dot"][data-s="firing"],
+[data-fd="dot"][data-s="offline"] {
+  border-radius: 0;
+  width: 8px;
+  height: 8px;
+  background: var(--fd-bad);
+  clip-path: polygon(
+    18% 0,
+    50% 32%,
+    82% 0,
+    100% 18%,
+    68% 50%,
+    100% 82%,
+    82% 100%,
+    50% 68%,
+    18% 100%,
+    0 82%,
+    32% 50%,
+    0 18%
+  );
+}
+
+[data-fd="dot"][data-s="cleared"] {
+  border-radius: 0;
+  width: 8px;
+  height: 8px;
+  background: var(--fd-faint);
+  clip-path: polygon(
+    18% 0,
+    50% 32%,
+    82% 0,
+    100% 18%,
+    68% 50%,
+    100% 82%,
+    82% 100%,
+    50% 68%,
+    18% 100%,
+    0 82%,
+    32% 50%,
+    0 18%
+  );
+}

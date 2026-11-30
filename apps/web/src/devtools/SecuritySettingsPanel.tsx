@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { lazy, startTransition, Suspense, useEffect, useRef, useState } from "react";
 import type { EnvironmentId } from "@t3tools/contracts";
 import { Link } from "@tanstack/react-router";
 import { msg, T, useGT } from "gt-react";
@@ -20,6 +20,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "../components/ui/select";
+import { Skeleton } from "../components/ui/skeleton";
 import { toastManager } from "../components/ui/toast";
 import { useIsPluginDisabled } from "../plugins/usePlugin";
 import { usePrimaryEnvironmentId } from "../state/environments";
@@ -39,13 +40,27 @@ import {
 } from "./devtoolsStore";
 import { readGuardExceptionsCache, writeGuardExceptionsCache } from "./guardAuditCache";
 import type { GuardExceptionsPayload } from "./guardAuditTypes";
-import { PolicyExceptionsSection } from "./PolicyExceptionsSection";
-import { SecurityModalStatsSection } from "./SecurityModalStatsSection";
 import {
   formatGrantBriefSummary,
   formatGrantRemaining,
   isGrantActiveAt,
 } from "./ThreadGrantKeyBadge";
+
+const LazyPolicyExceptionsSection = lazy(() =>
+  import("./PolicyExceptionsSection").then((m) => ({ default: m.PolicyExceptionsSection })),
+);
+const LazySecurityModalStatsSection = lazy(() =>
+  import("./SecurityModalStatsSection").then((m) => ({ default: m.SecurityModalStatsSection })),
+);
+
+function SecuritySectionSkeleton() {
+  return (
+    <div className="space-y-2 p-4">
+      <Skeleton className="h-4 w-48" />
+      <Skeleton className="h-16 w-full" />
+    </div>
+  );
+}
 
 const EMPTY_GRANTS: ReadonlyArray<UnifiedActiveGrant> = [];
 
@@ -173,7 +188,7 @@ function SecuritySettingsPanelInner() {
               <Button
                 size="xs"
                 variant="outline"
-                onClick={() => openFleetConsole({ section: "audit" })}
+                onClick={() => startTransition(() => openFleetConsole({ section: "audit" }))}
               >
                 <ShieldIcon className="size-3.5" />
                 {gt("Guard Audit")}
@@ -307,18 +322,22 @@ function SecuritySettingsPanelInner() {
           </SettingsSection>
 
           <SettingsSection id="security-exceptions" title={gt("Policy exceptions")}>
-            <PolicyExceptionsSection
-              environmentId={environmentId}
-              exceptions={exceptions}
-              onExceptionsChange={handleExceptionsChange}
-            />
+            <Suspense fallback={<SecuritySectionSkeleton />}>
+              <LazyPolicyExceptionsSection
+                environmentId={environmentId}
+                exceptions={exceptions}
+                onExceptionsChange={handleExceptionsChange}
+              />
+            </Suspense>
           </SettingsSection>
 
           <SettingsSection
             id="security-modal-stats"
             title={gt("Approval & secret prompt frequency")}
           >
-            <SecurityModalStatsSection environmentId={environmentId} />
+            <Suspense fallback={<SecuritySectionSkeleton />}>
+              <LazySecurityModalStatsSection environmentId={environmentId} />
+            </Suspense>
           </SettingsSection>
         </>
       )}

@@ -27,6 +27,8 @@ import {
 import type { JobDetail, JobSummary, JobsQueueMeta } from "./types.ts";
 
 const SHIP_UNSUBSCRIBED_REFRESH_TTL_MS = 1_500;
+const SUBSCRIBER_TEARDOWN_GRACE_MS = 3_000;
+const INITIAL_SHIP_HYDRATE_TIMEOUT_MS = 2_000;
 
 export type BackgroundBridgeConfig = Omit<
   BackgroundTaskBridgeOptions,
@@ -83,6 +85,14 @@ export function makeJobRegistry(options: JobRegistryOptions = {}): JobRegistrySe
   let lastShipRefreshAtMs = 0;
   let cernoEnabled = true;
   let shipQueueEnabled = true;
+  let teardownGraceTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const cancelTeardownGrace = () => {
+    if (teardownGraceTimer !== null) {
+      clearTimeout(teardownGraceTimer);
+      teardownGraceTimer = null;
+    }
+  };
 
   const worktreeDetacher = options.shipWorktreeDetacher
     ? new ShipQueueWorktreeDetacher(options.shipWorktreeDetacher)
@@ -97,7 +107,10 @@ export function makeJobRegistry(options: JobRegistryOptions = {}): JobRegistrySe
           for (const [id, summary] of update.jobs) shipJobs.set(id, summary);
           queueMeta = update.queueMeta;
           lastShipRefreshAtMs = Date.now();
-          for (const id of update.changedIds) broadcaster.markDirty(id, true);
+          const urgentIds = update.urgentChangedIds ? new Set(update.urgentChangedIds) : null;
+          for (const id of update.changedIds) {
+            broadcaster.markDirty(id, urgentIds === null || urgentIds.has(id));
+          }
           for (const id of update.removedIds) broadcaster.markRemoved(id);
           if (update.queueMetaChanged) broadcaster.markMetaDirty();
           void worktreeDetacher?.handleUpdate(update);
@@ -205,8 +218,24 @@ export function makeJobRegistry(options: JobRegistryOptions = {}): JobRegistrySe
     }
   };
 
+  const ensureStreamLoaded = async (): Promise<void> => {
+    cancelTeardownGrace();
+    await ensureLoaded();
+    if (shipBridge && shipQueueEnabled && shipJobs.size === 0) {
+      let timeout: ReturnType<typeof setTimeout> | null = null;
+      await Promise.race([
+        shipBridge.ensureHydrated().catch(() => undefined),
+        new Promise<void>((resolve) => {
+          timeout = setTimeout(resolve, INITIAL_SHIP_HYDRATE_TIMEOUT_MS);
+          timeout.unref();
+        }),
+      ]);
+      if (timeout !== null) clearTimeout(timeout);
+    }
+  };
+
   const broadcaster = new JobEventBroadcaster({
-    ensureLoaded,
+    ensureLoaded: ensureStreamLoaded,
     getInitialSnapshot: (includeCmdline) => {
       visibility?.sync();
       return {
@@ -235,16 +264,24 @@ export function makeJobRegistry(options: JobRegistryOptions = {}): JobRegistrySe
     },
     getQueueMeta: () => queueMeta,
     onFirstSubscriber: () => {
+      cancelTeardownGrace();
       if (shipQueueEnabled) shipBridge?.start();
       backgroundBridge?.start();
       if (cernoEnabled) cernoBridge?.start();
     },
     onLastSubscriberGone: () => {
-      shipBridge?.stop();
-      cernoBridge?.stop();
-      shipJobs.clear();
-      queueMeta = {};
-      lastShipRefreshAtMs = 0;
+      cancelTeardownGrace();
+      // Keep bridges warm across brief SSE mux reconnects so subscribers never flash empty.
+      teardownGraceTimer = setTimeout(() => {
+        teardownGraceTimer = null;
+        if (broadcaster.subscriberCount > 0) return;
+        shipBridge?.stop();
+        cernoBridge?.stop();
+        shipJobs.clear();
+        queueMeta = {};
+        lastShipRefreshAtMs = 0;
+      }, SUBSCRIBER_TEARDOWN_GRACE_MS);
+      teardownGraceTimer.unref();
     },
   });
 
@@ -388,6 +425,7 @@ export function makeJobRegistry(options: JobRegistryOptions = {}): JobRegistrySe
       shipQueueEnabled = enabled;
       if (!shipBridge) return;
       if (!enabled) {
+        cancelTeardownGrace();
         shipBridge.stop();
         const removedIds = [...shipJobs.keys()];
         shipJobs.clear();
@@ -427,6 +465,7 @@ export function makeJobRegistry(options: JobRegistryOptions = {}): JobRegistrySe
     },
 
     async dispose() {
+      cancelTeardownGrace();
       shipBridge?.stop();
       worktreeDetacher?.dispose();
       cernoBridge?.dispose();

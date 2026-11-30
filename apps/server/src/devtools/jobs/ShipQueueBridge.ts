@@ -218,6 +218,7 @@ export function adaptShipQueueJob(
 export interface ShipQueueBridgeUpdate {
   readonly jobs: ReadonlyMap<string, JobSummary>;
   readonly changedIds: ReadonlyArray<string>;
+  readonly urgentChangedIds?: ReadonlyArray<string> | undefined;
   readonly removedIds: ReadonlyArray<string>;
   readonly queueMeta: JobsQueueMeta;
   readonly queueMetaChanged: boolean;
@@ -229,13 +230,19 @@ export class ShipQueueBridge {
   private readonly watchers = new Map<string, NodeFS.FSWatcher>();
   private readonly current = new Map<
     string,
-    { readonly recordFp: string; readonly fp: string; readonly summary: JobSummary }
+    {
+      readonly recordFp: string;
+      readonly summaryFp: string;
+      readonly fp: string;
+      readonly summary: JobSummary;
+    }
   >();
   private queueMeta: JobsQueueMeta = {};
   private queueMetaFp = "";
   private jobsRootDir = "";
   private running = false;
   private runGeneration = 0;
+  private initialRefreshPromise: Promise<void> | null = null;
   private debounceTimer: ReturnType<typeof setTimeout> | null = null;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
 
@@ -247,7 +254,7 @@ export class ShipQueueBridge {
     if (this.running) return;
     this.running = true;
     const gen = ++this.runGeneration;
-    void this.refresh(false).then(() => {
+    const initial = this.refresh(false).then(() => {
       if (!this.running || this.runGeneration !== gen) return;
       if (this.pollTimer !== null) {
         clearInterval(this.pollTimer);
@@ -259,12 +266,22 @@ export class ShipQueueBridge {
       }, pollMs);
       this.pollTimer.unref();
     });
+    this.initialRefreshPromise = initial.finally(() => {
+      if (this.initialRefreshPromise === initial) this.initialRefreshPromise = null;
+    });
+  }
+
+  ensureHydrated(): Promise<void> {
+    if (this.current.size > 0) return Promise.resolve();
+    if (this.initialRefreshPromise) return this.initialRefreshPromise;
+    return this.refresh(true);
   }
 
   stop(): void {
     if (!this.running) return;
     this.running = false;
     this.runGeneration += 1;
+    this.initialRefreshPromise = null;
     if (this.debounceTimer !== null) {
       clearTimeout(this.debounceTimer);
       this.debounceTimer = null;
@@ -362,6 +379,7 @@ export class ShipQueueBridge {
     const rawJobs = Array.isArray(record.jobs) ? record.jobs : [];
     const seen = new Set<string>();
     const changedIds: string[] = [];
+    const urgentChangedIds: string[] = [];
     for (const item of rawJobs) {
       if (!item || typeof item !== "object" || Array.isArray(item)) continue;
       const rec = item as Record<string, unknown>;
@@ -374,19 +392,23 @@ export class ShipQueueBridge {
         continue;
       }
       // One verified stat per job feeds the stage, the sync reason and the log signature; a live
-      // job's log grows between markers, and its size and mtime bump the revision so the row's log
-      // excerpt refreshes.
+      // job's log grows between markers, and its size and mtime bump the revision so an open log
+      // viewer refreshes without forcing urgent table churn.
       const facts = readShipJobLogFacts(rec, this.jobsRootDir);
       const probe = adaptShipQueueJob(rec, this.hostname, 1, facts);
       if (!probe) continue;
-      const fp = `${recordFp}\0${probe.phaseLabel}\0${String((probe.shipJob as { stage?: unknown } | undefined)?.stage ?? "")}\0${facts.signature}`;
+      const summaryFp = `${recordFp}\0${probe.phaseLabel}\0${String((probe.shipJob as { stage?: unknown } | undefined)?.stage ?? "")}`;
+      const fp = `${summaryFp}\0${facts.signature}`;
       seen.add(probe.id);
       const existing = this.current.get(probe.id);
       if (existing && existing.fp === fp) continue;
       const nextRev = existing ? existing.summary.revision + 1 : 1;
       const summary = { ...probe, revision: nextRev };
-      this.current.set(probe.id, { recordFp, fp, summary });
+      this.current.set(probe.id, { recordFp, summaryFp, fp, summary });
       changedIds.push(probe.id);
+      if (!existing || existing.summaryFp !== summaryFp) {
+        urgentChangedIds.push(probe.id);
+      }
     }
 
     const removedIds: string[] = [];
@@ -402,7 +424,14 @@ export class ShipQueueBridge {
       for (const [id, entry] of this.current) {
         jobs.set(id, entry.summary);
       }
-      this.onUpdate({ jobs, changedIds, removedIds, queueMeta: this.queueMeta, queueMetaChanged });
+      this.onUpdate({
+        jobs,
+        changedIds,
+        urgentChangedIds,
+        removedIds,
+        queueMeta: this.queueMeta,
+        queueMetaChanged,
+      });
     }
   }
 

@@ -91,4 +91,98 @@ describe("Fleet host chips at the default window size", () => {
       expect.arrayContaining(["build-host-linux-01", "gpu-workstation-03"]),
     );
   });
+
+  it("adaptively fills wide 4K viewports with host cards and telemetry gauges", async () => {
+    const previous = { width: window.innerWidth, height: window.innerHeight };
+    const wideWidth = 2400;
+    await page.viewport(wideWidth, 1000);
+    await using _viewport = {
+      [Symbol.asyncDispose]: () => page.viewport(previous.width, previous.height),
+    };
+    const wideHosts = mergeFleetHosts({
+      localHost: {
+        name: "workstation-01",
+        uptime_s: 360_000,
+        load1: 2.1,
+        cpus: 16,
+        cpu_pct: 42,
+        mem: { used: 32 * 1024 ** 3, total: 64 * 1024 ** 3 },
+        disks: [
+          { mount: "/", used: 100 * 1024 ** 3, total: 500 * 1024 ** 3 },
+          { mount: "/data", used: 400 * 1024 ** 3, total: 1000 * 1024 ** 3 },
+        ],
+      },
+      localServers: [],
+      localSessions: [],
+      localAlerts: [],
+      localWorktrees: null,
+      nodes: {
+        "builder-02": {
+          status: "online",
+          host: {
+            name: "builder-02",
+            uptime_s: 120_000,
+            load1: 1.2,
+            cpus: 8,
+            cpu_pct: 18,
+            mem: { used: 8 * 1024 ** 3, total: 32 * 1024 ** 3 },
+          },
+        },
+        "builder-03": {
+          status: "online",
+          host: {
+            name: "builder-03",
+            uptime_s: 90_000,
+            load1: 0.5,
+            cpus: 8,
+            cpu_pct: 5,
+            mem: { used: 4 * 1024 ** 3, total: 32 * 1024 ** 3 },
+          },
+        },
+      },
+      hostsReport: {
+        report: {
+          hosts: [
+            { name: "workstation-01", ssh: null, ci_off: false },
+            { name: "builder-02", ssh: "builder-02", ci_off: false },
+            { name: "builder-03", ssh: "builder-03", ci_off: false },
+          ],
+        },
+      },
+      shipPanel: null,
+    });
+    await using _screen = await render(
+      <div data-fd="root" style={{ width: wideWidth }}>
+        <DeckHeaderStrip
+          hosts={wideHosts}
+          selectedHost={wideHosts[0] ?? null}
+          busyKeys={new Set()}
+          onSelectHost={() => {}}
+          onToggleCi={() => {}}
+          onCheckHosts={() => {}}
+          onRunStorageReport={() => {}}
+          onStartCleanupReview={() => {}}
+        />
+      </div>,
+    );
+
+    await expect.element(page.getByText("workstation-01", { exact: true })).toBeVisible();
+    const hostGrid = document.querySelector<HTMLElement>('[data-fd="host-grid"]')!;
+    const chips = Array.from(hostGrid.querySelectorAll<HTMLElement>('[data-fd="host-badge"]'));
+    expect(chips).toHaveLength(3);
+    const gridBox = hostGrid.getBoundingClientRect();
+    const rightmostChip = Math.max(...chips.map((c) => c.getBoundingClientRect().right));
+    // auto-fit expands the 3 hosts across the full wide header instead of leaving empty tracks.
+    expect(rightmostChip).toBeGreaterThan(gridBox.right - 20);
+    // Wide host cards also reveal inline CPU/Mem stats cleanly.
+    const firstStats = chips[0]?.querySelector<HTMLElement>('[data-fd="host-stats"]');
+    expect(firstStats && getComputedStyle(firstStats).display).toBe("flex");
+
+    const gaugesGrid = document.querySelector<HTMLElement>('[data-fd="gauges"]')!;
+    const gauges = Array.from(gaugesGrid.querySelectorAll<HTMLElement>('[data-fd="gauge"]'));
+    expect(gauges.length).toBeGreaterThanOrEqual(4);
+    const gaugesBox = gaugesGrid.getBoundingClientRect();
+    const rightmostGauge = Math.max(...gauges.map((g) => g.getBoundingClientRect().right));
+    expect(rightmostGauge).toBeGreaterThan(gaugesBox.right - 20);
+  });
 });

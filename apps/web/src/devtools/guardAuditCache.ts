@@ -3,6 +3,7 @@
  * and Security Modal Stats. Eliminates duplicate `/guards/audit?limit=200` requests between
  * FleetConsoleBody's badge hook and FleetGuardAuditTab and enables 0 ms tab switches.
  */
+import { useEffect, useState } from "react";
 import type { EnvironmentId } from "@t3tools/contracts";
 
 import { fetchDevtoolsJson } from "./devtoolsClient";
@@ -159,6 +160,45 @@ export function writeSecurityModalRollupCache(
     if (oldest !== undefined) modalRollupCache.delete(oldest);
   }
   modalRollupCache.set(key, payload);
+}
+
+export function useGuardAuditSummary(
+  environmentId: EnvironmentId | null,
+  refreshNonce: number,
+): readonly [GuardAuditStats | null, (stats: GuardAuditStats) => void] {
+  const [state, setState] = useState<{
+    readonly envId: EnvironmentId;
+    readonly stats: GuardAuditStats;
+  } | null>(() => {
+    if (!environmentId) return null;
+    const cached = readGuardAuditCache(environmentId);
+    return cached ? { envId: environmentId, stats: cached.stats } : null;
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads and shares lightweight guard audit summary for Fleet Console tab badge and Guard Audit tab
+  useEffect(() => {
+    if (!environmentId) return;
+    let active = true;
+    const unsubscribe = subscribeGuardAuditCache(environmentId, (snap) => {
+      if (active) setState({ envId: environmentId, stats: snap.stats });
+    });
+    void loadGuardAuditShared(environmentId, {
+      nonce: refreshNonce,
+    }).then((res) => {
+      if (active && res.ok && res.snapshot) {
+        setState({ envId: environmentId, stats: res.snapshot.stats });
+      }
+    });
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [environmentId, refreshNonce]);
+  const cachedStats = environmentId ? (readGuardAuditCache(environmentId)?.stats ?? null) : null;
+  const stats = (state && state.envId === environmentId ? state.stats : null) ?? cachedStats;
+  const setStats = (next: GuardAuditStats) => {
+    if (environmentId) setState({ envId: environmentId, stats: next });
+  };
+  return [stats, setStats] as const;
 }
 
 export function _resetGuardAuditCachesForTests(): void {

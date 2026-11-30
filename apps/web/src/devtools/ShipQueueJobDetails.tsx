@@ -1,16 +1,15 @@
 /**
- * Expanded Ship Queue row: the facts the collapsed row lacks (per-step host and time, failure and
- * waiting reasons, the playbook challenge, the post-merge sync, commits) and a capped log excerpt.
+ * Expanded Ship Queue row: lightweight in-memory job facts (step timings, failure/waiting reasons,
+ * playbook challenge, post-merge sync, commits) plus an on-demand trigger for the logs modal.
  */
-import type { EnvironmentId } from "@t3tools/contracts";
 import { T, useGT } from "gt-react";
-import { useState, type ReactNode } from "react";
+import { FileTextIcon } from "lucide-react";
+import type { ReactNode } from "react";
 
 import { Button } from "../components/ui/button";
 import { useClientSettings } from "../hooks/useSettings";
 import { formatShortTimestamp } from "../timestampFormat";
 import type { ShipQueueJob } from "./devtoolsShipQueueTypes";
-import { useJobDetail } from "./jobs/jobsStore";
 import { isShipQueueJobLive } from "./ShipQueueSteps";
 import {
   formatStepDuration,
@@ -90,7 +89,6 @@ function JobFacts({ job }: { readonly job: ShipQueueJob }) {
   const challenge = shipJobChallenge(job);
   const sync = shipJobSync(job);
   const waitingFor = job.waiting_for?.trim().toLowerCase();
-  // The queue's current `waiting_for`, then the older free-text fields.
   const waiting =
     [
       waitingFor === "action"
@@ -198,81 +196,12 @@ function JobFacts({ job }: { readonly job: ShipQueueJob }) {
   );
 }
 
-function JobLogExcerpt({
-  job,
-  environmentId,
-  revision,
-}: {
-  readonly job: ShipQueueJob;
-  readonly environmentId: EnvironmentId | null;
-  readonly revision: number;
-}) {
-  const gt = useGT();
-  const [expanded, setExpanded] = useState(false);
-  const jobId = job.id ? `ship:${job.id}` : null;
-  const { detail, loading, error } = useJobDetail(environmentId, jobId, revision);
-  const lines = detail?.logTail ?? [];
-
-  return (
-    <section className="min-w-0 space-y-1 md:col-span-2">
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-3xs font-medium uppercase tracking-wide text-muted-foreground">
-          {lines.length > 0 ? gt("Log · last {count} lines", { count: lines.length }) : gt("Log")}
-        </span>
-        {lines.length > 0 ? (
-          <Button
-            size="xs"
-            variant="ghost"
-            aria-expanded={expanded}
-            onClick={() => setExpanded((cur) => !cur)}
-          >
-            {expanded ? gt("Collapse log") : gt("Expand log")}
-          </Button>
-        ) : null}
-      </div>
-      {lines.length > 0 ? (
-        // column-reverse keeps the scroll pinned to the newest line without a scroll effect.
-        <div
-          role="log"
-          tabIndex={0}
-          aria-label={gt("Job log excerpt")}
-          data-testid="ship-job-log"
-          data-expanded={expanded}
-          className={`flex flex-col-reverse overflow-auto rounded border border-border/60 bg-background/70 px-2 py-1.5 font-mono text-3xs leading-relaxed ${expanded ? "max-h-96" : "max-h-28"}`}
-        >
-          <div>
-            {lines.map((line, idx) => (
-              <div
-                // oxlint-disable-next-line react/no-array-index-key -- log lines repeat; position is their identity
-                key={idx}
-                className={
-                  line.startsWith(" ")
-                    ? "whitespace-pre-wrap text-muted-foreground wrap-anywhere"
-                    : "whitespace-pre-wrap text-foreground/90 wrap-anywhere"
-                }
-              >
-                {line}
-              </div>
-            ))}
-          </div>
-        </div>
-      ) : (
-        <p className="text-3xs text-muted-foreground">
-          {loading ? gt("Loading log…") : (error ?? gt("No log output for this job."))}
-        </p>
-      )}
-    </section>
-  );
-}
-
 export function ShipQueueJobDetails({
   job,
-  environmentId,
-  revision,
+  onOpenLogs,
 }: {
   readonly job: ShipQueueJob;
-  readonly environmentId: EnvironmentId | null;
-  readonly revision: number;
+  readonly onOpenLogs?: (() => void) | undefined;
 }) {
   return (
     <div
@@ -281,7 +210,14 @@ export function ShipQueueJobDetails({
     >
       <StepTimings job={job} />
       <JobFacts job={job} />
-      <JobLogExcerpt job={job} environmentId={environmentId} revision={revision} />
+      {onOpenLogs && job.id ? (
+        <div className="flex items-center justify-end border-t border-border/40 pt-2 md:col-span-2">
+          <Button size="xs" variant="outline" onClick={onOpenLogs}>
+            <FileTextIcon className="mr-1.5 size-3" />
+            <T>View logs</T>
+          </Button>
+        </div>
+      ) : null}
     </div>
   );
 }

@@ -11,7 +11,15 @@ import {
 } from "@t3tools/contracts";
 import { CircleAlertIcon, ChevronDownIcon, InfoIcon, SlidersHorizontalIcon } from "lucide-react";
 import { T, useGT, useLocale, useMessages, Var } from "gt-react";
-import { useEffect, useEffectEvent, useRef, useState } from "react";
+import {
+  lazy,
+  startTransition,
+  Suspense,
+  useEffect,
+  useEffectEvent,
+  useRef,
+  useState,
+} from "react";
 import { settlePromise } from "@t3tools/client-runtime/state/runtime";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Cause from "effect/Cause";
@@ -90,10 +98,15 @@ import {
   tokenTypeSegments,
 } from "./usageBreakdown";
 import { useNavigate, useSearch } from "@tanstack/react-router";
-import { UsageReviewsPanel } from "../../devtools/UsageReviewsPanel";
-import { CernoFindingsPanel } from "../../plugins/cerno/CernoFindingsPanel";
 import { useAnyPluginEnabled, usePluginEnabledEnvironmentIds } from "../../plugins/usePlugin";
 import { usePrimaryEnvironmentId } from "../../state/environments";
+
+const LazyUsageReviewsPanel = lazy(() =>
+  import("../../devtools/UsageReviewsPanel").then((m) => ({ default: m.UsageReviewsPanel })),
+);
+const LazyCernoFindingsPanel = lazy(() =>
+  import("../../plugins/cerno/CernoFindingsPanel").then((m) => ({ default: m.CernoFindingsPanel })),
+);
 import {
   METRIC_OPTIONS,
   USAGE_TAB_OPTIONS,
@@ -276,11 +289,13 @@ export function UsagePage() {
     });
   };
   const selectMetric = (nextMetric: UsageMetric) => {
-    if (nextMetric === "limits") setLimitsNow(Date.now());
-    updatePreferences({ metric: nextMetric });
-    if (usageSearch.metric !== undefined) {
-      void navigate({ to: "/usage", search: { metric: nextMetric }, replace: true });
-    }
+    startTransition(() => {
+      if (nextMetric === "limits") setLimitsNow(Date.now());
+      updatePreferences({ metric: nextMetric });
+      if (usageSearch.metric !== undefined) {
+        void navigate({ to: "/usage", search: { metric: nextMetric }, replace: true });
+      }
+    });
   };
   const refreshLimits = (automatic = false) =>
     // Settled so the timestamp still advances when a refresh throws.
@@ -572,15 +587,19 @@ export function UsagePage() {
         <ScrollArea className="min-h-0 flex-1" observeContent>
           <WorkspacePageContainer width="wide">
             {showingReviews ? (
-              <UsageReviewsPanel
-                environmentIds={filterPluginEnvironments(playbookEnvIds)}
-                windowDays={windowDays}
-              />
+              <Suspense fallback={<UsageSkeleton />}>
+                <LazyUsageReviewsPanel
+                  environmentIds={filterPluginEnvironments(playbookEnvIds)}
+                  windowDays={windowDays}
+                />
+              </Suspense>
             ) : showingCerno ? (
-              <CernoFindingsPanel
-                environmentIds={filterPluginEnvironments(cernoEnvIds)}
-                windowDays={windowDays}
-              />
+              <Suspense fallback={<UsageSkeleton />}>
+                <LazyCernoFindingsPanel
+                  environmentIds={filterPluginEnvironments(cernoEnvIds)}
+                  windowDays={windowDays}
+                />
+              </Suspense>
             ) : selectedEnvironments.length === 0 ? (
               <p className="text-sm text-muted-foreground">
                 {environments.length === 0

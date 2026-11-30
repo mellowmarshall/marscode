@@ -233,7 +233,7 @@ describe("README media: DevTools", () => {
       shipState.jobs = [jobFromShip(stages[stage]!), ...history];
       return (
         <TooltipProvider delay={0}>
-          <MediaFrame name="ship-queue" width={900} minHeight={336}>
+          <MediaFrame name="ship-queue" width={900} minHeight={384}>
             <ShipQueuePanel environmentId={ENV} />
           </MediaFrame>
         </TooltipProvider>
@@ -253,12 +253,12 @@ describe("README media: DevTools", () => {
     await using _screen = await render(
       <TooltipProvider delay={0}>
         <MediaFrame name="ship-steps" width={900}>
-          <ShipQueueJobDetails job={shipJobWithSteps(NOW)} environmentId={ENV} revision={1} />
+          <ShipQueueJobDetails job={shipJobWithSteps(NOW)} onOpenLogs={() => {}} />
         </MediaFrame>
       </TooltipProvider>,
     );
     await expect.element(page.getByText("ship_ci", { exact: true })).toBeVisible();
-    await expect.element(page.getByText("SYNC_EXIT=0")).toBeVisible();
+    await expect.element(page.getByRole("button", { name: "View logs" })).toBeVisible();
     await captureMedia("ship-steps");
   });
 
@@ -300,6 +300,8 @@ describe("README media: DevTools", () => {
       </TooltipProvider>,
     );
     await expect.element(page.getByText("Deploy key for project-a")).toBeVisible();
+    await expect.element(page.getByText("example-repo", { exact: true })).toBeVisible();
+    await expect.poll(() => document.querySelectorAll('[data-slot="skeleton"]').length).toBe(0);
     await captureMedia("security");
   });
 });

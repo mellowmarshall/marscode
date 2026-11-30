@@ -9,7 +9,6 @@ import {
   isShipQueueJobLive,
   resolveShipJobDisplayState,
   shipQueueStatusVariant,
-  shouldHideRedundantStatusBadge,
 } from "./ShipQueueSteps";
 import {
   matchThreadJobs,
@@ -713,14 +712,6 @@ describe("deriveShipJobSteps", () => {
         baseMs,
       ),
     ).toBeNull();
-
-    expect(shouldHideRedundantStatusBadge("running")).toBe(true);
-    expect(shouldHideRedundantStatusBadge("RUNNING")).toBe(true);
-    expect(shouldHideRedundantStatusBadge("queued")).toBe(false);
-    expect(shouldHideRedundantStatusBadge("parked")).toBe(false);
-    expect(shouldHideRedundantStatusBadge("needs-root")).toBe(false);
-    expect(shouldHideRedundantStatusBadge("failed")).toBe(false);
-    expect(shouldHideRedundantStatusBadge("done")).toBe(false);
   });
 
   it("renders a challenged job on hold with CI done, yellow push waiting, and shipJobCiHost badge", () => {
@@ -737,7 +728,6 @@ describe("deriveShipJobSteps", () => {
     };
     expect(resolveShipJobDisplayState(heldJob)).toBe("on hold");
     expect(shipQueueStatusVariant(resolveShipJobDisplayState(heldJob))).toBe("warning");
-    expect(shouldHideRedundantStatusBadge(resolveShipJobDisplayState(heldJob))).toBe(false);
 
     const steps = deriveShipJobSteps(heldJob, LABELS);
     expect(steps.map((s) => [s.id, s.state])).toEqual([

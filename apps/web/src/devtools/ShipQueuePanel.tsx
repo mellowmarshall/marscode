@@ -1,5 +1,5 @@
 /** DevDeck-style Ship Queue panel embedded in T3's Issues page (`Issues | Ship Queue`). */
-import { useState } from "react";
+import { lazy, Suspense, useDeferredValue, useState } from "react";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import { T, Var, useGT } from "gt-react";
@@ -15,12 +15,10 @@ import {
   SelectTrigger,
   SelectValue,
 } from "../components/ui/select";
-import { useQuietThreadShells } from "../state/entities";
 import type { ShipQueueJob } from "./devtoolsShipQueueTypes";
 import { refreshSharedShipQueueDeps, useSharedShipQueueDeps } from "./devtoolsDepsStore";
 import { DevtoolsErrorBoundary } from "./DevtoolsErrorBoundary";
 import { DevtoolsStateBanner } from "./DevtoolsStateBanner";
-import { useNowSecond } from "../hooks/useNowSecond";
 import { cancelTrackedJob, refreshSharedJobs, useSharedJobs } from "./jobs/jobsStore";
 import { compareShipJobsNewestFirst, shipJobRepoName } from "./shipQueueJobFacts";
 import { isShipQueueJobLive } from "./ShipQueueSteps";
@@ -31,51 +29,38 @@ import {
 } from "./ShipQueueTableRow";
 import { findActionableDepHoldForJob } from "./threadApprovals";
 
+const ShipQueueLogModal = lazy(() => import("./ShipQueueLogModal"));
+
 function ShipQueuePanelInner({ environmentId }: { readonly environmentId: EnvironmentId | null }) {
   const gt = useGT();
   const navigate = useNavigate();
-  const allThreads = useQuietThreadShells();
   const jobsState = useSharedJobs(environmentId);
-  const envThreads = environmentId
-    ? allThreads.filter(
-        (t) => t.environmentId === environmentId && t.deletedAt === null && t.archivedAt === null,
-      )
-    : [];
-  const resolveLiveThreadId = (rawThreadId: string | undefined): ThreadId | null => {
-    if (!rawThreadId) return null;
-    if (envThreads.length === 0) return null;
-    let cur = envThreads.find((t) => t.id === rawThreadId);
-    if (!cur) return null;
-    const seen = new Set<ThreadId>([cur.id]);
-    while (cur.lineage.relationshipToParent === "subagent" && cur.lineage.parentThreadId !== null) {
-      const parent = envThreads.find((t) => t.id === cur!.lineage.parentThreadId);
-      if (!parent || seen.has(parent.id)) break;
-      seen.add(parent.id);
-      cur = parent;
-    }
-    return cur.id;
-  };
   const [repoFilter, setRepoFilter] = useState<string>("all");
   const [query, setQuery] = useState("");
+  const deferredQuery = useDeferredValue(query);
   const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [logModalJobId, setLogModalJobId] = useState<string | null>(null);
   const [cancellingId, setCancellingId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
-  const revisions = new Map<ShipQueueJob, number>();
+  const revisionsById = new Map<string, number>();
+  const jobsByRowId = new Map<string, ShipQueueJob>();
   const shipJobs: ReadonlyArray<ShipQueueJob> = jobsState.jobs.flatMap((j) => {
     if (j.source !== "ship-queue" || !j.shipJob) return [];
-    revisions.set(j.shipJob, j.revision);
+    if (j.shipJob.id) {
+      revisionsById.set(String(j.shipJob.id), j.revision);
+      jobsByRowId.set(String(j.shipJob.id), j.shipJob);
+    }
     return [j.shipJob];
   });
   const hasLive = shipJobs.some(isShipQueueJobLive);
-  const nowMs = useNowSecond(hasLive);
   const depsState = useSharedShipQueueDeps(environmentId, !jobsState.unsupported && hasLive);
   const depsRepos = depsState.payload?.repos ?? [];
 
   const repos = Array.from(
     new Set(shipJobs.map((j) => j.repo).filter(Boolean) as string[]),
   ).toSorted();
-  const needle = query.trim().toLowerCase();
+  const needle = deferredQuery.trim().toLowerCase();
   const filtered = shipJobs.filter((j) => {
     if (repoFilter !== "all" && j.repo !== repoFilter) return false;
     if (!needle) return true;
@@ -84,7 +69,7 @@ function ShipQueuePanelInner({ environmentId }: { readonly environmentId: Enviro
     return hay.includes(needle);
   });
 
-  const activeJobs = filtered.filter(isShipQueueJobLive);
+  const activeJobs = filtered.filter(isShipQueueJobLive).toSorted(compareShipJobsNewestFirst);
   const recentJobs = filtered
     .filter((j) => !isShipQueueJobLive(j))
     .toSorted(compareShipJobsNewestFirst)
@@ -93,6 +78,8 @@ function ShipQueuePanelInner({ environmentId }: { readonly environmentId: Enviro
   const failedRecentCount = recentJobs.filter((j) =>
     (j.state ?? j.display_state ?? "").toLowerCase().includes("fail"),
   ).length;
+  const logModalJob = logModalJobId ? (jobsByRowId.get(logModalJobId) ?? null) : null;
+  const logModalRevision = logModalJobId ? (revisionsById.get(logModalJobId) ?? 0) : 0;
 
   const handleCancel = async (id: string) => {
     if (!environmentId) return;
@@ -107,11 +94,11 @@ function ShipQueuePanelInner({ environmentId }: { readonly environmentId: Enviro
     }
   };
 
-  const handleOpenThread = (threadId: string) => {
+  const handleOpenThread = (threadId: ThreadId) => {
     if (!environmentId) return;
     void navigate({
       to: "/$environmentId/$threadId",
-      params: { environmentId, threadId: threadId as ThreadId },
+      params: { environmentId, threadId },
     });
   };
 
@@ -129,14 +116,14 @@ function ShipQueuePanelInner({ environmentId }: { readonly environmentId: Enviro
         <div className="flex flex-wrap items-center gap-2">
           <Input
             size="sm"
-            className="w-56"
+            className="w-72 max-w-full"
             placeholder={gt("Filter jobs, PRs, branches…")}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
           {repos.length > 1 ? (
             <Select value={repoFilter} onValueChange={(v) => v && setRepoFilter(v)}>
-              <SelectTrigger size="sm" className="w-36" aria-label={gt("Filter by repository")}>
+              <SelectTrigger size="sm" className="w-40" aria-label={gt("Filter by repository")}>
                 <SelectValue>
                   {repoFilter === "all" ? gt("All repos") : repoLabel(repoFilter)}
                 </SelectValue>
@@ -200,7 +187,7 @@ function ShipQueuePanelInner({ environmentId }: { readonly environmentId: Enviro
 
       <div className="@container/sq overflow-hidden rounded-lg border border-border/70 bg-card/40">
         <div
-          className={`${SHIP_QUEUE_GRID_COLUMNS} items-center border-b border-border/70 bg-muted/25 px-3 py-1.5 text-3xs font-medium uppercase tracking-wide text-muted-foreground`}
+          className={`${SHIP_QUEUE_GRID_COLUMNS} items-center border-b border-border/70 border-l-2 border-l-transparent bg-muted/30 px-3 py-2 text-3xs font-medium uppercase tracking-wide text-muted-foreground`}
         >
           <span />
           <span>
@@ -221,7 +208,9 @@ function ShipQueuePanelInner({ environmentId }: { readonly environmentId: Enviro
           <span className={`text-right ${SHIP_QUEUE_WIDE_ONLY}`}>
             <T>When</T>
           </span>
-          <span />
+          <span className="text-right">
+            <T>Actions</T>
+          </span>
         </div>
 
         {jobsState.unsupported ? (
@@ -240,55 +229,70 @@ function ShipQueuePanelInner({ environmentId }: { readonly environmentId: Enviro
           </div>
         ) : (
           <>
-            {activeJobs.map((job, idx) => {
-              const id = job.id
-                ? String(job.id)
-                : `${job.repo ?? "repo"}:${job.branch ?? "job"}:${job.submitted_at ?? idx}`;
-              const liveThreadId = resolveLiveThreadId(job.thread_id);
-              const depHold =
-                liveThreadId !== null ? findActionableDepHoldForJob(job, depsRepos) : null;
-              return (
-                <ShipQueueTableRow
-                  key={id}
-                  job={job}
-                  revision={revisions.get(job) ?? 0}
-                  environmentId={environmentId}
-                  depHeld={depHold !== null}
-                  expanded={expandedId === id}
-                  nowMs={nowMs}
-                  cancelling={cancellingId === id}
-                  onToggleExpand={() => setExpandedId((cur) => (cur === id ? null : id))}
-                  onCancel={() => job.id && void handleCancel(job.id)}
-                  onOpenThread={
-                    liveThreadId !== null ? () => handleOpenThread(liveThreadId) : undefined
-                  }
-                />
-              );
-            })}
+            {activeJobs.length > 0 ? (
+              <>
+                <div className="flex items-center gap-2 border-b border-border/60 bg-info/8 px-3 py-1.5 text-3xs font-semibold uppercase tracking-wide text-info-foreground">
+                  <span className="size-1.5 rounded-full bg-info animate-pulse" aria-hidden />
+                  <span>
+                    <T>Active</T>
+                  </span>
+                  <span className="font-mono font-normal opacity-80 tabular-nums">
+                    {activeJobs.length}
+                  </span>
+                </div>
+                {activeJobs.map((job, idx) => {
+                  const id = job.id
+                    ? String(job.id)
+                    : `${job.repo ?? "repo"}:${job.branch ?? "job"}:${job.submitted_at ?? idx}`;
+                  const depHold = job.thread_id
+                    ? findActionableDepHoldForJob(job, depsRepos)
+                    : null;
+                  return (
+                    <ShipQueueTableRow
+                      key={id}
+                      job={job}
+                      environmentId={environmentId}
+                      depHeld={depHold !== null}
+                      expanded={expandedId === id}
+                      cancelling={cancellingId === id}
+                      onToggleExpand={() => setExpandedId((cur) => (cur === id ? null : id))}
+                      onOpenLogs={job.id ? () => setLogModalJobId(String(job.id)) : undefined}
+                      onCancel={() => job.id && void handleCancel(job.id)}
+                      onOpenThread={handleOpenThread}
+                    />
+                  );
+                })}
+              </>
+            ) : null}
             {recentJobs.length > 0 ? (
               <>
-                <div className="border-y border-border/60 bg-muted/20 px-3 py-1 text-3xs font-medium uppercase tracking-wide text-muted-foreground">
-                  <T>Recent</T>
+                <div
+                  className={`flex items-center gap-2 border-b border-border/60 bg-muted/25 px-3 py-1.5 text-3xs font-semibold uppercase tracking-wide text-muted-foreground ${
+                    activeJobs.length > 0 ? "border-t" : ""
+                  }`}
+                >
+                  <span>
+                    <T>Recent</T>
+                  </span>
+                  <span className="font-mono font-normal opacity-80 tabular-nums">
+                    {recentJobs.length}
+                  </span>
                 </div>
                 {recentJobs.map((job, idx) => {
                   const id = job.id
                     ? String(job.id)
                     : `${job.repo ?? "repo"}:${job.branch ?? "job"}:${job.submitted_at ?? idx}`;
-                  const liveThreadId = resolveLiveThreadId(job.thread_id);
                   return (
                     <ShipQueueTableRow
                       key={id}
                       job={job}
-                      revision={revisions.get(job) ?? 0}
                       environmentId={environmentId}
                       expanded={expandedId === id}
-                      nowMs={nowMs}
                       cancelling={cancellingId === id}
                       onToggleExpand={() => setExpandedId((cur) => (cur === id ? null : id))}
+                      onOpenLogs={job.id ? () => setLogModalJobId(String(job.id)) : undefined}
                       onCancel={() => job.id && void handleCancel(job.id)}
-                      onOpenThread={
-                        liveThreadId !== null ? () => handleOpenThread(liveThreadId) : undefined
-                      }
+                      onOpenThread={handleOpenThread}
                     />
                   );
                 })}
@@ -297,6 +301,20 @@ function ShipQueuePanelInner({ environmentId }: { readonly environmentId: Enviro
           </>
         )}
       </div>
+
+      {logModalJobId !== null ? (
+        <Suspense fallback={null}>
+          <ShipQueueLogModal
+            open={logModalJob !== null}
+            onOpenChange={(open) => {
+              if (!open) setLogModalJobId(null);
+            }}
+            job={logModalJob}
+            environmentId={environmentId}
+            revision={logModalRevision}
+          />
+        </Suspense>
+      ) : null}
     </div>
   );
 }
