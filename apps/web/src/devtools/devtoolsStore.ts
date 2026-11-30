@@ -17,7 +17,7 @@ export type {
   UnifiedActiveGrant,
 } from "@t3tools/guard-protocol/protocol";
 
-export type FleetConsoleSection = "machines" | "reaper" | "audit";
+export type FleetConsoleSection = "machines" | "reaper" | "audit" | "exceptions";
 
 export interface ConsoleActionFeedback {
   readonly tone: "ok" | "error" | "busy";

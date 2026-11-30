@@ -59,6 +59,7 @@ export interface GuardExceptionsPayload {
   }>;
   readonly sections?: ReadonlyArray<PlaybookExceptionSection>;
   readonly knownRepos?: ReadonlyArray<string>;
+  readonly playbookRepos?: ReadonlyArray<string>;
   readonly error?: string;
 }
 

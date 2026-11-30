@@ -46,6 +46,7 @@ const projectRepoBasenamesCache = new WeakMap<
 
 const collectKnownRepos = Effect.fn("DevtoolsGuardRoutes.collectKnownRepos")(function* (
   entries: unknown,
+  broker: GuardGrantBroker,
 ) {
   const byLower = new Map<string, string>();
   if (entries && typeof entries === "object" && !Array.isArray(entries)) {
@@ -57,10 +58,15 @@ const collectKnownRepos = Effect.fn("DevtoolsGuardRoutes.collectKnownRepos")(fun
       }
     }
   }
+  const nowMs = yield* Clock.currentTimeMillis;
+  const playbookRepos = broker.listPlaybookRepos(nowMs);
+  for (const repo of playbookRepos) {
+    const lower = repo.toLowerCase();
+    if (!byLower.has(lower)) byLower.set(lower, repo);
+  }
   const projectStoreOpt = yield* Effect.serviceOption(ProjectStore.ProjectStoreV2);
   if (Option.isSome(projectStoreOpt)) {
     const store = projectStoreOpt.value;
-    const nowMs = yield* Clock.currentTimeMillis;
     const cached = projectRepoBasenamesCache.get(store);
     let basenames: ReadonlyArray<string>;
     if (cached && nowMs - cached.atMs < PROJECT_SHELLS_CACHE_TTL_MS) {
@@ -82,11 +88,12 @@ const collectKnownRepos = Effect.fn("DevtoolsGuardRoutes.collectKnownRepos")(fun
       }
     }
   }
-  return Array.from(byLower.values()).toSorted((a, b) => {
+  const knownRepos = Array.from(byLower.values()).toSorted((a, b) => {
     if (a === "*") return -1;
     if (b === "*") return 1;
     return a.localeCompare(b);
   });
+  return { knownRepos, playbookRepos };
 });
 
 export const handleGuardRoute = Effect.fn("DevtoolsGuardRoutes.handle")(function* (
@@ -161,12 +168,13 @@ export const handleGuardRoute = Effect.fn("DevtoolsGuardRoutes.handle")(function
 
   if (method === "GET" && subPath === "/guards/exceptions") {
     const raw = broker.readExceptions();
-    const knownRepos = yield* collectKnownRepos(raw.entries);
+    const { knownRepos, playbookRepos } = yield* collectKnownRepos(raw.entries, broker);
     return helpers.jsonResponse({
       ...raw,
       waivers: normalizeExceptions(raw),
       sections: PLAYBOOK_EXCEPTION_SECTIONS,
       knownRepos,
+      playbookRepos,
     });
   }
 
@@ -179,7 +187,7 @@ export const handleGuardRoute = Effect.fn("DevtoolsGuardRoutes.handle")(function
     if (!writeRes.ok) {
       return helpers.jsonResponse({ error: writeRes.error }, writeRes.status);
     }
-    const knownRepos = yield* collectKnownRepos(writeRes.entries);
+    const { knownRepos, playbookRepos } = yield* collectKnownRepos(writeRes.entries, broker);
     return helpers.jsonResponse({
       ok: true,
       path: writeRes.path,
@@ -187,6 +195,7 @@ export const handleGuardRoute = Effect.fn("DevtoolsGuardRoutes.handle")(function
       waivers: normalizeExceptions(writeRes.entries),
       sections: PLAYBOOK_EXCEPTION_SECTIONS,
       knownRepos,
+      playbookRepos,
     });
   }
 

@@ -25,6 +25,7 @@ import { act, fakeTimers, render } from "../../test/render";
 import { TooltipProvider } from "../components/ui/tooltip";
 import { formatDayAwareTimestamp } from "../timestampFormat";
 import { closeFleetConsole, setActiveGrantsForEnv } from "./devtoolsStore";
+import { FleetExceptionsTab } from "./FleetExceptionsTab";
 import { FleetGuardAuditTab } from "./FleetGuardAuditTab";
 import { _resetGuardAuditCachesForTests, useGuardAuditSummary } from "./guardAuditCache";
 import { FALLBACK_PLAYBOOK_SECTIONS } from "./guardAuditTypes";
@@ -464,5 +465,160 @@ describe("FleetGuardAuditTab and SecuritySettingsPanel", () => {
     await screen.rerender(<CombinedHarness showTab />);
     await expect.element(page.getByText("deduped audit entry")).toBeVisible();
     expect(fetchSpy.mock.calls.filter((c) => c[1] === "/guards/audit")).toHaveLength(1);
+  });
+
+  it("renders FleetExceptionsTab with playbook repo filtering and toggles overall (*) and per-section waivers", async () => {
+    resetTestState();
+    const postCalls: Array<Record<string, unknown>> = [];
+    let currentEntries: Record<string, unknown> = {
+      repos: {
+        beta: { playbook: { size: "waived" } },
+      },
+    };
+
+    fetchSpy.mockImplementation(
+      (_env: string, subPath: string, options?: { method?: string; body?: unknown }) => {
+        if (subPath === "/guards/exceptions" && (!options?.method || options.method === "GET")) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            data: {
+              path: "/home/dev/.local/lib/exceptions.json",
+              entries: currentEntries,
+              waivers: [],
+              sections: FALLBACK_PLAYBOOK_SECTIONS,
+              knownRepos: ["alpha", "beta", "plain-repo"],
+              playbookRepos: ["alpha", "beta"],
+            },
+          });
+        }
+        if (subPath === "/guards/exceptions" && options?.method === "POST") {
+          const body = (options.body ?? {}) as {
+            repo: string;
+            scope: string;
+            key: string;
+            enabled: boolean;
+          };
+          postCalls.push(body);
+          const nextRepos = structuredClone(
+            (currentEntries.repos ?? {}) as Record<string, Record<string, unknown>>,
+          );
+          const entry = nextRepos[body.repo] ?? {};
+          if (body.scope === "playbook") {
+            const pb = ((entry.playbook as Record<string, string> | undefined) ?? {}) as Record<
+              string,
+              string
+            >;
+            if (body.enabled) pb[body.key] = "waived";
+            else delete pb[body.key];
+            if (Object.keys(pb).length > 0) entry.playbook = pb;
+            else delete entry.playbook;
+          }
+          if (Object.keys(entry).length > 0) nextRepos[body.repo] = entry;
+          else delete nextRepos[body.repo];
+          currentEntries = { repos: nextRepos };
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            data: {
+              ok: true,
+              path: "/home/dev/.local/lib/exceptions.json",
+              entries: currentEntries,
+              waivers: [],
+              sections: FALLBACK_PLAYBOOK_SECTIONS,
+              knownRepos: ["alpha", "beta", "plain-repo"],
+              playbookRepos: ["alpha", "beta"],
+            },
+          });
+        }
+        return Promise.resolve({ ok: false, status: 404, data: null, error: "Not found" });
+      },
+    );
+
+    await using _screen = await render(<FleetExceptionsTab environmentId={ENV} />);
+
+    // Playbook filter shows only playbook-configured repos.
+    await expect.element(page.getByText("2 playbook repos")).toBeVisible();
+    await expect.element(page.getByText("plain-repo")).toBeVisible();
+    await userEvent.click(page.getByRole("button", { name: "Playbook (2)" }));
+    await expect.element(page.getByText("plain-repo")).not.toBeInTheDocument();
+    await expect.element(page.getByText("alpha")).toBeVisible();
+    await expect.element(page.getByText("beta")).toBeVisible();
+
+    // Expand alpha and toggle overall "*" playbook waiver ON, then OFF.
+    await userEvent.click(page.getByRole("button", { name: /alpha/i }));
+    const alphaAllSwitch = page.getByRole("switch", {
+      name: "Waive all playbook sections for alpha",
+    });
+    const alphaSizeSwitch = page.getByRole("switch", { name: "Waive size for alpha" });
+    await expect.element(alphaAllSwitch).toHaveAttribute("aria-checked", "false");
+    await userEvent.click(alphaAllSwitch);
+    expect(postCalls[0]).toEqual({
+      repo: "alpha",
+      scope: "playbook",
+      key: "*",
+      enabled: true,
+    });
+    await expect.element(alphaAllSwitch).toHaveAttribute("aria-checked", "true");
+    await expect.element(alphaSizeSwitch).toBeDisabled();
+
+    // Toggling overall "*" playbook waiver OFF unlocks individual section switches again.
+    await userEvent.click(alphaAllSwitch);
+    expect(postCalls[1]).toEqual({
+      repo: "alpha",
+      scope: "playbook",
+      key: "*",
+      enabled: false,
+    });
+    await expect.element(alphaAllSwitch).toHaveAttribute("aria-checked", "false");
+    await expect.element(alphaSizeSwitch).toBeEnabled();
+
+    // Toggle an individual playbook section on beta (ci ON).
+    const betaCiSwitch = page.getByRole("switch", { name: "Waive ci for beta" });
+    await userEvent.click(betaCiSwitch);
+    expect(postCalls[2]).toEqual({
+      repo: "beta",
+      scope: "playbook",
+      key: "ci",
+      enabled: true,
+    });
+
+    // Waived filter shows only repos with active waivers (beta) and hides alpha.
+    await userEvent.click(page.getByRole("button", { name: "Waived (1)" }));
+    await expect.element(page.getByText("beta")).toBeVisible();
+    await expect.element(page.getByText("alpha")).not.toBeInTheDocument();
+
+    // Search filters visible repos, shows empty state on no match, and Clear restores results.
+    const filterInput = page.getByRole("textbox", { name: "Filter repositories" });
+    await userEvent.fill(filterInput, "nonexistent");
+    await expect.element(page.getByText("No repositories match the current filter.")).toBeVisible();
+    await userEvent.click(page.getByRole("button", { name: "Clear repository filter" }));
+    await expect.element(page.getByText("beta")).toBeVisible();
+
+    // Add repo while filtered resets filter & search and expands the new repo card.
+    await userEvent.fill(filterInput, "nonexistent");
+    await userEvent.fill(
+      page.getByRole("textbox", { name: "Add repository for policy exceptions" }),
+      "*",
+    );
+    await userEvent.click(page.getByRole("button", { name: "Add repo" }));
+    await expect.element(page.getByText("* (All repos)")).toBeVisible();
+
+    // Wildcard "*" repo overall playbook waiver asks for confirmation before posting.
+    const wildcardAllSwitch = page.getByRole("switch", {
+      name: "Waive all playbook sections for *",
+    });
+    await userEvent.click(wildcardAllSwitch);
+    expect(postCalls).toHaveLength(3);
+    await expect
+      .element(page.getByText("Waive every playbook section for every repository on this host?"))
+      .toBeVisible();
+    await userEvent.click(page.getByRole("button", { name: "Confirm waive all" }));
+    expect(postCalls[3]).toEqual({
+      repo: "*",
+      scope: "playbook",
+      key: "*",
+      enabled: true,
+    });
   });
 });

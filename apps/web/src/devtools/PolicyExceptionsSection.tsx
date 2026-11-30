@@ -2,28 +2,26 @@
 import { useState, type FormEvent } from "react";
 import type { EnvironmentId } from "@t3tools/contracts";
 import { T, useGT } from "gt-react";
-import { ChevronDownIcon, ChevronRightIcon, PlusIcon, ShieldAlertIcon } from "lucide-react";
+import { PlusIcon, SearchIcon, ShieldAlertIcon, XIcon } from "lucide-react";
 
-import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
-import { Switch } from "../components/ui/switch";
 import { toastManager } from "../components/ui/toast";
 import { fetchDevtoolsJson } from "./devtoolsClient";
 import {
   FALLBACK_PLAYBOOK_SECTIONS,
-  resolveCanonicalPlaybookSections,
   type GuardExceptionsPayload,
   type PlaybookExceptionSection,
 } from "./guardAuditTypes";
+import {
+  analyzeRepoPlaybook,
+  PolicyExceptionRepoCard,
+  type RepoExceptionState,
+} from "./PolicyExceptionRepoCard";
 
 const REPO_INPUT_RE = /^(?:\*|[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)?)$/;
 
-interface RepoExceptionState {
-  readonly guardsEnabled: boolean;
-  readonly dependenciesEnabled: boolean;
-  readonly playbookEntries: Readonly<Record<string, string>>;
-}
+type ExceptionRepoFilter = "all" | "playbook" | "waived";
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -73,6 +71,7 @@ function collectDisplayRepos(
   if (isPlainRecord(exceptions?.entries) && isPlainRecord(exceptions.entries.repos)) {
     for (const key of Object.keys(exceptions.entries.repos)) add(key);
   }
+  for (const repo of exceptions?.playbookRepos ?? []) add(repo);
   for (const known of exceptions?.knownRepos ?? []) add(known);
   for (const added of addedRepos) add(added);
 
@@ -83,32 +82,18 @@ function collectDisplayRepos(
   });
 }
 
-function analyzeRepoPlaybook(playbookEntries: Readonly<Record<string, string>>) {
-  const waivedSections = new Set<string>();
-  const extraRuleKeys: string[] = [];
-  let wildcardKey: string | null = null;
-
-  for (const key of Object.keys(playbookEntries)) {
-    const resolved = resolveCanonicalPlaybookSections(key);
-    if (resolved.length === 1 && resolved[0] === "*") {
-      wildcardKey = key;
-    } else if (resolved.length > 0) {
-      for (const sec of resolved) waivedSections.add(sec);
-    } else {
-      extraRuleKeys.push(key);
-    }
-  }
-  return { waivedSections, extraRuleKeys, wildcardKey };
-}
-
 export function PolicyExceptionsSection({
   environmentId,
   exceptions,
   onExceptionsChange,
+  defaultFilter = "all",
+  showFilterBar = false,
 }: {
   readonly environmentId: EnvironmentId | null | undefined;
   readonly exceptions: GuardExceptionsPayload | null;
   readonly onExceptionsChange: (next: GuardExceptionsPayload) => void;
+  readonly defaultFilter?: ExceptionRepoFilter;
+  readonly showFilterBar?: boolean;
 }) {
   const gt = useGT();
   const [newRepo, setNewRepo] = useState("");
@@ -116,6 +101,9 @@ export function PolicyExceptionsSection({
   const [expandedOverrides, setExpandedOverrides] = useState<Readonly<Record<string, boolean>>>({});
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [confirmWildcardGuards, setConfirmWildcardGuards] = useState(false);
+  const [confirmWildcardPlaybook, setConfirmWildcardPlaybook] = useState(false);
+  const [filter, setFilter] = useState<ExceptionRepoFilter>(defaultFilter);
+  const [query, setQuery] = useState("");
 
   const sections: ReadonlyArray<PlaybookExceptionSection> =
     exceptions?.sections && exceptions.sections.length > 0
@@ -123,6 +111,26 @@ export function PolicyExceptionsSection({
       : FALLBACK_PLAYBOOK_SECTIONS;
   const repoStates = extractRepoStates(exceptions?.entries);
   const repoNames = collectDisplayRepos(exceptions, addedRepos);
+  const playbookRepoSet = new Set(
+    (exceptions?.playbookRepos ?? []).map((r) => r.trim().toLowerCase()),
+  );
+
+  const hasWaiverForRepo = (lower: string): boolean => {
+    const st = repoStates.get(lower);
+    if (!st) return false;
+    if (st.guardsEnabled || st.dependenciesEnabled) return true;
+    const { waivedSections, extraRuleKeys, wildcardKey } = analyzeRepoPlaybook(st.playbookEntries);
+    return Boolean(wildcardKey) || waivedSections.size > 0 || extraRuleKeys.length > 0;
+  };
+
+  const trimmedQuery = query.trim().toLowerCase();
+  const visibleRepos = repoNames.filter((repo) => {
+    const lower = repo.toLowerCase();
+    if (filter === "playbook" && !playbookRepoSet.has(lower)) return false;
+    if (filter === "waived" && !hasWaiverForRepo(lower)) return false;
+    if (trimmedQuery && !lower.includes(trimmedQuery)) return false;
+    return true;
+  });
 
   const handleAddRepo = (event: FormEvent) => {
     event.preventDefault();
@@ -141,6 +149,8 @@ export function PolicyExceptionsSection({
     if (!existing) {
       setAddedRepos((prev) => [...prev, trimmed]);
     }
+    setFilter("all");
+    setQuery("");
     setExpandedOverrides((prev) => ({ ...prev, [targetName.toLowerCase()]: true }));
     setNewRepo("");
   };
@@ -179,6 +189,9 @@ export function PolicyExceptionsSection({
       });
   };
 
+  const playbookCount = repoNames.filter((r) => playbookRepoSet.has(r.toLowerCase())).length;
+  const waivedCount = repoNames.filter((r) => hasWaiverForRepo(r.toLowerCase())).length;
+
   return (
     <div className="space-y-3 p-3 sm:p-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -189,264 +202,109 @@ export function PolicyExceptionsSection({
         </p>
       </div>
 
-      <form className="flex flex-wrap items-center gap-2" onSubmit={handleAddRepo}>
-        <Input
-          size="sm"
-          className="min-w-[200px] flex-1 sm:max-w-xs"
-          value={newRepo}
-          aria-label={gt("Add repository for policy exceptions")}
-          placeholder={gt("Add repo (e.g. marscode, org/repo, or *)")}
-          onChange={(e) => setNewRepo(e.target.value)}
-        />
-        <Button size="sm" variant="outline" type="submit" disabled={!newRepo.trim()}>
-          <PlusIcon className="mr-1 size-3.5" />
-          <T>Add repo</T>
-        </Button>
-      </form>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <form className="flex flex-wrap items-center gap-2" onSubmit={handleAddRepo}>
+          <Input
+            size="sm"
+            className="min-w-[200px] flex-1 sm:max-w-xs"
+            value={newRepo}
+            aria-label={gt("Add repository for policy exceptions")}
+            placeholder={gt("Add repo (e.g. marscode, org/repo, or *)")}
+            onChange={(e) => setNewRepo(e.target.value)}
+          />
+          <Button size="sm" variant="outline" type="submit" disabled={!newRepo.trim()}>
+            <PlusIcon className="mr-1 size-3.5" />
+            <T>Add repo</T>
+          </Button>
+        </form>
 
-      {repoNames.length === 0 ? (
+        {showFilterBar ? (
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex items-center rounded-md border border-border bg-muted/30 p-0.5 text-xs">
+              {(
+                [
+                  { id: "all", label: gt("All ({count})", { count: repoNames.length }) },
+                  { id: "playbook", label: gt("Playbook ({count})", { count: playbookCount }) },
+                  { id: "waived", label: gt("Waived ({count})", { count: waivedCount }) },
+                ] as const
+              ).map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  aria-pressed={filter === item.id}
+                  className={
+                    filter === item.id
+                      ? "rounded px-2 py-1 font-medium bg-background text-foreground shadow-xs"
+                      : "rounded px-2 py-1 text-muted-foreground hover:text-foreground"
+                  }
+                  onClick={() => setFilter(item.id)}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
+            <div className="flex min-w-[180px] items-center gap-1.5">
+              <SearchIcon className="size-3.5 shrink-0 text-muted-foreground" />
+              <Input
+                size="sm"
+                className="w-full"
+                value={query}
+                aria-label={gt("Filter repositories")}
+                placeholder={gt("Filter repos…")}
+                onChange={(e) => setQuery(e.target.value)}
+              />
+              {query ? (
+                <Button
+                  size="icon-xs"
+                  variant="ghost"
+                  aria-label={gt("Clear repository filter")}
+                  onClick={() => setQuery("")}
+                >
+                  <XIcon className="size-3.5" />
+                </Button>
+              ) : null}
+            </div>
+          </div>
+        ) : null}
+      </div>
+
+      {visibleRepos.length === 0 ? (
         <div className="flex items-center gap-2 rounded-lg border border-border/60 bg-muted/20 px-4 py-4 text-sm text-muted-foreground">
           <ShieldAlertIcon className="size-4 shrink-0" />
-          <span>{gt("No repositories configured. Add a repo above to toggle exceptions.")}</span>
+          <span>
+            {repoNames.length === 0
+              ? gt("No repositories configured. Add a repo above to toggle exceptions.")
+              : gt("No repositories match the current filter.")}
+          </span>
         </div>
       ) : (
         <div className="flex flex-col gap-2">
-          {repoNames.map((repo) => {
+          {visibleRepos.map((repo) => {
             const lower = repo.toLowerCase();
             const state = repoStates.get(lower) ?? {
               guardsEnabled: false,
               dependenciesEnabled: false,
               playbookEntries: {},
             };
-            const { waivedSections, extraRuleKeys, wildcardKey } = analyzeRepoPlaybook(
-              state.playbookEntries,
-            );
-            const activeWaiverCount = wildcardKey
-              ? sections.length + extraRuleKeys.length
-              : waivedSections.size + extraRuleKeys.length;
-            const hasAnyWaiver =
-              state.guardsEnabled || state.dependenciesEnabled || activeWaiverCount > 0;
-            const isExpanded = expandedOverrides[lower] ?? hasAnyWaiver;
-
+            const isExpanded = expandedOverrides[lower] ?? hasWaiverForRepo(lower);
             return (
-              <div
+              <PolicyExceptionRepoCard
                 key={repo}
-                data-exception-repo={repo}
-                className="rounded-lg border border-border bg-card/60"
-              >
-                <button
-                  type="button"
-                  aria-expanded={isExpanded}
-                  className="flex w-full items-center justify-between gap-2 px-3 py-2.5 text-left text-sm hover:bg-muted/30"
-                  onClick={() =>
-                    setExpandedOverrides((prev) => ({ ...prev, [lower]: !isExpanded }))
-                  }
-                >
-                  <div className="flex min-w-0 items-center gap-2">
-                    {isExpanded ? (
-                      <ChevronDownIcon className="size-4 shrink-0 text-muted-foreground" />
-                    ) : (
-                      <ChevronRightIcon className="size-4 shrink-0 text-muted-foreground" />
-                    )}
-                    <span className="truncate font-mono text-xs font-semibold text-foreground">
-                      {repo === "*" ? gt("* (All repos)") : repo}
-                    </span>
-                  </div>
-                  <div className="flex shrink-0 items-center gap-1.5">
-                    {state.guardsEnabled ? (
-                      <Badge size="sm" variant="warning">
-                        <T>Guards exempt</T>
-                      </Badge>
-                    ) : null}
-                    {state.dependenciesEnabled ? (
-                      <Badge size="sm" variant="secondary">
-                        <T>Deps exempt</T>
-                      </Badge>
-                    ) : null}
-                    {wildcardKey ? (
-                      <Badge size="sm" variant="warning">
-                        <T>All sections waived</T>
-                      </Badge>
-                    ) : activeWaiverCount > 0 ? (
-                      <Badge size="sm" variant="secondary">
-                        {gt("{count} waived", { count: activeWaiverCount })}
-                      </Badge>
-                    ) : null}
-                    {!hasAnyWaiver ? (
-                      <span className="text-2xs text-muted-foreground">
-                        <T>Enforced</T>
-                      </span>
-                    ) : null}
-                  </div>
-                </button>
-
-                {isExpanded ? (
-                  <div className="space-y-3 border-t border-border/60 px-3 py-3">
-                    <div className="space-y-2 rounded-md border border-border/60 bg-muted/20 px-3 py-2">
-                      <div className="flex items-center justify-between gap-3">
-                        <div className="min-w-0">
-                          <div className="text-xs font-medium text-foreground">
-                            <T>Exempt from host guards & ship-queue</T>
-                          </div>
-                          <div className="font-mono text-2xs text-muted-foreground">guards</div>
-                        </div>
-                        <Switch
-                          checked={state.guardsEnabled}
-                          disabled={!environmentId || busyKey !== null}
-                          aria-label={gt("Exempt {repo} from host guards", { repo })}
-                          onCheckedChange={(checked) => {
-                            const nextEnabled = Boolean(checked);
-                            if (repo === "*" && nextEnabled) {
-                              setConfirmWildcardGuards(true);
-                              return;
-                            }
-                            setConfirmWildcardGuards(false);
-                            handleToggle(repo, "guards", "guards", nextEnabled);
-                          }}
-                        />
-                      </div>
-                      {repo === "*" && confirmWildcardGuards && !state.guardsEnabled ? (
-                        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/50 pt-2 text-xs">
-                          <span className="text-warning-foreground">
-                            <T>Exempt every repository on this host from host guards?</T>
-                          </span>
-                          <div className="flex items-center gap-1.5">
-                            <Button
-                              size="xs"
-                              variant="outline"
-                              onClick={() => setConfirmWildcardGuards(false)}
-                            >
-                              <T>Cancel</T>
-                            </Button>
-                            <Button
-                              size="xs"
-                              variant="destructive"
-                              disabled={!environmentId || busyKey !== null}
-                              onClick={() => {
-                                setConfirmWildcardGuards(false);
-                                handleToggle("*", "guards", "guards", true);
-                              }}
-                            >
-                              <T>Confirm exempt all</T>
-                            </Button>
-                          </div>
-                        </div>
-                      ) : null}
-                    </div>
-
-                    <div className="flex items-center justify-between gap-3 rounded-md border border-border/60 bg-muted/20 px-3 py-2">
-                      <div className="min-w-0">
-                        <div className="text-xs font-medium text-foreground">
-                          <T>Exempt from Renovate dependency gate</T>
-                        </div>
-                        <div className="font-mono text-2xs text-muted-foreground">dependencies</div>
-                      </div>
-                      <Switch
-                        checked={state.dependenciesEnabled}
-                        disabled={!environmentId || busyKey !== null}
-                        aria-label={gt("Exempt {repo} from Renovate dependency gate", { repo })}
-                        onCheckedChange={(checked) => {
-                          handleToggle(repo, "dependencies", "dependencies", Boolean(checked));
-                        }}
-                      />
-                    </div>
-
-                    {wildcardKey ? (
-                      <div className="flex items-center justify-between gap-3 rounded-md border border-warning/40 bg-warning/10 px-3 py-2">
-                        <div className="min-w-0">
-                          <div className="text-xs font-medium text-foreground">
-                            <T>All playbook sections waived</T>
-                          </div>
-                          <div className="font-mono text-2xs text-muted-foreground">
-                            {wildcardKey}
-                          </div>
-                        </div>
-                        <Switch
-                          checked
-                          disabled={!environmentId || busyKey !== null}
-                          aria-label={gt("Waive all playbook sections for {repo}", { repo })}
-                          onCheckedChange={(checked) => {
-                            if (!checked) handleToggle(repo, "playbook", wildcardKey, false);
-                          }}
-                        />
-                      </div>
-                    ) : null}
-
-                    <div className="space-y-1.5">
-                      <div className="text-2xs font-medium tracking-wide text-muted-foreground uppercase">
-                        <T>Playbook sections</T>
-                      </div>
-                      <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2 lg:grid-cols-3">
-                        {sections.map((sec) => {
-                          const isWaived = Boolean(wildcardKey) || waivedSections.has(sec.key);
-                          return (
-                            <div
-                              key={sec.key}
-                              className="flex items-center justify-between gap-2 rounded-md border border-border/50 bg-background/60 px-2.5 py-1.5"
-                            >
-                              <div className="min-w-0">
-                                <div className="truncate text-xs text-foreground">
-                                  <span className="mr-1 font-mono text-2xs text-muted-foreground">
-                                    §{sec.section}
-                                  </span>
-                                  {sec.label}
-                                </div>
-                                <div className="truncate font-mono text-2xs text-muted-foreground">
-                                  {sec.key}
-                                </div>
-                              </div>
-                              <Switch
-                                checked={isWaived}
-                                disabled={
-                                  !environmentId || busyKey !== null || Boolean(wildcardKey)
-                                }
-                                aria-label={gt("Waive {section} for {repo}", {
-                                  section: sec.key,
-                                  repo,
-                                })}
-                                onCheckedChange={(checked) => {
-                                  handleToggle(repo, "playbook", sec.key, Boolean(checked));
-                                }}
-                              />
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </div>
-
-                    {extraRuleKeys.length > 0 ? (
-                      <div className="space-y-1.5">
-                        <div className="text-2xs font-medium tracking-wide text-muted-foreground uppercase">
-                          <T>Rule-level waivers</T>
-                        </div>
-                        <div className="flex flex-col gap-1.5">
-                          {extraRuleKeys.map((ruleKey) => (
-                            <div
-                              key={ruleKey}
-                              className="flex items-center justify-between gap-2 rounded-md border border-border/50 bg-background/60 px-2.5 py-1.5"
-                            >
-                              <span className="truncate font-mono text-xs text-foreground">
-                                {ruleKey}
-                              </span>
-                              <Switch
-                                checked
-                                disabled={!environmentId || busyKey !== null}
-                                aria-label={gt("Waive {section} for {repo}", {
-                                  section: ruleKey,
-                                  repo,
-                                })}
-                                onCheckedChange={(checked) => {
-                                  handleToggle(repo, "playbook", ruleKey, Boolean(checked));
-                                }}
-                              />
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    ) : null}
-                  </div>
-                ) : null}
-              </div>
+                repo={repo}
+                state={state}
+                sections={sections}
+                isPlaybookRepo={playbookRepoSet.has(lower)}
+                isExpanded={isExpanded}
+                disabled={!environmentId || busyKey !== null}
+                confirmWildcardGuards={repo === "*" && confirmWildcardGuards}
+                confirmWildcardPlaybook={repo === "*" && confirmWildcardPlaybook}
+                onToggleExpand={() =>
+                  setExpandedOverrides((prev) => ({ ...prev, [lower]: !isExpanded }))
+                }
+                onConfirmWildcardGuardsChange={setConfirmWildcardGuards}
+                onConfirmWildcardPlaybookChange={setConfirmWildcardPlaybook}
+                onToggle={handleToggle}
+              />
             );
           })}
         </div>
