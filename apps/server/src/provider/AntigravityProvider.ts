@@ -15,6 +15,8 @@ import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as FiberHandle from "effect/FiberHandle";
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
@@ -263,40 +265,68 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
 
   // The quota read can take 30 seconds, so it never blocks readiness or a session start.
   // One read runs at a time; sign-in and sign-out interrupt it so a stale account never lands.
-  const usageRead = yield* FiberHandle.make();
+  const usageRead = yield* FiberHandle.make<ServerProviderUsageLimits | undefined>();
   const republish = yield* Deferred.make<Effect.Effect<ServerProvider>>();
   const scope = yield* Effect.scope;
+  const probeAndStoreUsage = Effect.fn("AntigravityProvider.probeAndStoreUsage")(function* (
+    republishAfter: boolean,
+  ) {
+    if (!options.probeUsage) return undefined;
+    const probed = yield* options.probeUsage;
+    const stored = yield* SubscriptionRef.modify(metadata, (state) => {
+      const usageLimits = resolveUsageLimitsAfterProbe({
+        published: state.draft.usageLimits,
+        probed,
+      });
+      return [
+        usageLimits,
+        {
+          ...state,
+          draft: {
+            ...state.draft,
+            usageLimits,
+          },
+        },
+      ] as const;
+    });
+    if (republishAfter) {
+      // Enrichment cannot change published limits; a health check publishes them.
+      yield* Deferred.await(republish).pipe(
+        Effect.flatten,
+        Effect.provideService(PublishingUsage, true),
+        Effect.ignoreCause({ log: true }),
+        Effect.forkIn(scope),
+      );
+    }
+    return stored;
+  });
   const refreshUsage = Effect.fn("AntigravityProvider.refreshUsage")(function* () {
     if (!options.probeUsage || (yield* PublishingUsage)) return;
     yield* FiberHandle.run(
       usageRead,
-      options.probeUsage.pipe(
-        Effect.flatMap((probed) =>
-          SubscriptionRef.update(metadata, (state) => ({
-            ...state,
-            draft: {
-              ...state.draft,
-              usageLimits: resolveUsageLimitsAfterProbe({
-                published: state.draft.usageLimits,
-                probed,
-              }),
-            },
-          })),
-        ),
-        // Enrichment cannot change published limits; a health check publishes them.
-        Effect.andThen(
-          Deferred.await(republish).pipe(
-            Effect.flatten,
-            Effect.provideService(PublishingUsage, true),
-            Effect.ignoreCause({ log: true }),
-            Effect.forkIn(scope),
-          ),
-        ),
-      ),
+      probeAndStoreUsage(true),
       // Store the fiber before it runs, so a sign-out during the read can interrupt it.
       { onlyIfMissing: true, startImmediately: false },
     );
   });
+  const checkUsageLimits = options.probeUsage
+    ? Effect.gen(function* () {
+        const before = yield* SubscriptionRef.get(metadata);
+        if (
+          !settings.enabled ||
+          !before.draft.installed ||
+          before.draft.auth.status === "unauthenticated"
+        ) {
+          return undefined;
+        }
+        const fiber = yield* FiberHandle.run(usageRead, probeAndStoreUsage(false), {
+          onlyIfMissing: true,
+          startImmediately: false,
+        });
+        const exit = yield* Fiber.await(fiber);
+        return Exit.isSuccess(exit) ? exit.value : undefined;
+      })
+    : undefined;
   const resetUsage = Effect.gen(function* () {
     yield* FiberHandle.clear(usageRead);
     if (options.clearUsage) yield* options.clearUsage;
@@ -393,6 +423,7 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
     haveSettingsChanged: () => false,
     initialSnapshot: () => getSnapshot,
     checkProvider: checkProvider(),
+    ...(checkUsageLimits ? { checkUsageLimits } : {}),
     enrichSnapshot: ({ publishSnapshot }) =>
       SubscriptionRef.changes(metadata).pipe(
         Stream.runForEach((state) =>
