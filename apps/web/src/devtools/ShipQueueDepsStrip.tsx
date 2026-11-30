@@ -22,14 +22,20 @@ interface ShipQueueDepsStripProps {
   readonly onError: (message: string | null) => void;
 }
 
+const ACTIVE_ATTEMPT_STATES: ReadonlySet<string> = new Set([
+  "preparing",
+  "ready",
+  "failed",
+  "merging",
+  "cancelling",
+]);
+
 function isRepoRelevant(repo: ShipQueueDepRepoSummary): boolean {
   return (
     repo.holding ||
     repo.pendingCount > 0 ||
     repo.failedCount > 0 ||
-    Boolean(
-      repo.attemptStatus && repo.attemptStatus !== "merged" && repo.attemptStatus !== "cancelled",
-    )
+    Boolean(repo.attemptStatus && ACTIVE_ATTEMPT_STATES.has(repo.attemptStatus))
   );
 }
 
@@ -108,7 +114,9 @@ export function ShipQueueDepsStrip({
           const scanning = scanningRepos[item.repo] === key;
           const deciding = decidingRepos[item.repo] === key;
           const busy = scanning || deciding;
-          const canDecide = Boolean(item.reportId) && !item.attemptStatus;
+          const hasActiveAttempt =
+            item.attemptStatus !== null && ACTIVE_ATTEMPT_STATES.has(item.attemptStatus);
+          const canDecide = Boolean(item.reportId) && !hasActiveAttempt;
           const canApprove = canDecide && item.status === "pending" && item.pendingCount > 0;
           return (
             <div

@@ -280,6 +280,37 @@ export function ensureRenovateCacheDir(
   }
 }
 
+const RENOVATE_ENV_ALLOWLIST: ReadonlySet<string> = new Set([
+  "HOME",
+  "USER",
+  "LOGNAME",
+  "LANG",
+  "LC_ALL",
+  "TZ",
+  "TMPDIR",
+  "PATH",
+  "http_proxy",
+  "https_proxy",
+  "no_proxy",
+  "HTTP_PROXY",
+  "HTTPS_PROXY",
+  "NO_PROXY",
+  "SSL_CERT_FILE",
+  "NODE_EXTRA_CA_CERTS",
+]);
+
+export function buildSafeRenovateEnv(
+  extra: Readonly<Record<string, string>>,
+  sourceEnv: NodeJS.ProcessEnv = process.env,
+): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const key of RENOVATE_ENV_ALLOWLIST) {
+    const value = sourceEnv[key];
+    if (value !== undefined) env[key] = value;
+  }
+  return { ...env, ...extra };
+}
+
 export function renovateEcosystemPackageRules(): ReadonlyArray<Record<string, unknown>> {
   return [{ matchDepTypes: ["indirect"], enabled: true }];
 }

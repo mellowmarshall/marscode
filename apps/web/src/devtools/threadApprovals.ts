@@ -83,12 +83,7 @@ export function shipJobMatchesDepRepo(job: ShipQueueJob, depRepo: string): boole
   if (!jobRepo) return false;
   const normalizedTarget = target.replaceAll("/", "_");
   const normalizedJob = jobRepo.replaceAll("/", "_");
-  return (
-    jobRepo === target ||
-    normalizedJob === normalizedTarget ||
-    jobRepo.endsWith(`/${target}`) ||
-    normalizedJob.endsWith(`_${normalizedTarget}`)
-  );
+  return jobRepo === target || normalizedJob === normalizedTarget || jobRepo.endsWith(`/${target}`);
 }
 
 export function isDepHoldActionable(hold: ShipQueueDepRepoSummary): boolean {

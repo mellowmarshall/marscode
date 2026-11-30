@@ -49,6 +49,8 @@ export interface DepAttemptRecord {
   readonly status: string;
   readonly created: number;
   readonly report: DepReportRecord;
+  readonly claimPid?: number | undefined;
+  readonly claimedAt?: number | undefined;
   readonly worktree?: string | undefined;
   readonly branch?: string | undefined;
   readonly job?: string | undefined;

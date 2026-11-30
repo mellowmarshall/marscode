@@ -13,12 +13,9 @@ import {
 } from "./depsEcosystems.ts";
 import { runDepPatchExport } from "./depsExportPatch.ts";
 import { bindSubmittedDepAttempt, checkJobDepsGate, recordDepAttemptOutcome } from "./depsGate.ts";
-import {
-  buildApprovedTargetRules,
-  prepareApprovedDepAttempt,
-  processPendingDepAttempts,
-} from "./depsPrepare.ts";
+import { prepareApprovedDepAttempt, processPendingDepAttempts } from "./depsPrepare.ts";
 import { parseRenovateLookupLog } from "./depsRenovate.ts";
+import { buildApprovedTargetRules, resolveExporterCommand } from "./depsRenovateRun.ts";
 import { readRepoDependencyFilesAtRef } from "./depsRepoFiles.ts";
 import { evaluateDepsGate, scanDueDepsRepos } from "./depsScan.ts";
 import { SqliteDepsStore } from "./depsStore.ts";
@@ -576,5 +573,104 @@ describe("depsExportPatch, depsPrepare, and depsGate lifecycle", () => {
     } finally {
       check.close();
     }
+  });
+
+  it("quotes exporter command safely and skips attempts already claimed by an alive pid", async () => {
+    const dirWithSpace = mkTemp("sq bin space ");
+    const fakeBin = NodePath.join(dirWithSpace, "ship-queue");
+    NodeFS.writeFileSync(fakeBin, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    expect(resolveExporterCommand(fakeBin)).toBe(`'${fakeBin}' deps export-patch`);
+
+    const queueRoot = mkTemp("sq-claim-");
+    const now = 1_800_000_000;
+    const report: DepReportRecord = {
+      id: "acme_race:r1",
+      status: "pending",
+      created: now,
+      files: {},
+      updates: [],
+      lookup: "renovate",
+    };
+    const store = new SqliteDepsStore(queueRoot);
+    try {
+      store.saveRepoState(
+        {
+          repo: "acme_race",
+          holding: true,
+          report,
+          attempt: {
+            id: "acme_race:tok1",
+            status: "preparing",
+            created: now,
+            claimPid: 424242,
+            claimedAt: now - 10,
+            report,
+          },
+        },
+        now,
+      );
+    } finally {
+      store.close();
+    }
+    const skipped = await prepareApprovedDepAttempt(
+      { queueRoot, nowEpochSec: () => now, isPidAlive: (pid) => pid === 424242 },
+      "acme_race:tok1",
+    );
+    expect(skipped.ok).toBe(true);
+    expect(skipped.skipped).toBe(true);
+  });
+
+  it("cleans up created worktree and branch when patch apply fails", async () => {
+    const queueRoot = mkTemp("sq-cleanup-root-");
+    const worktreeBase = mkTemp("sq-cleanup-wt-");
+    const repoDir = mkTemp("sq-cleanup-repo-");
+    git(repoDir, ["init", "-b", "main"]);
+    NodeFS.writeFileSync(
+      NodePath.join(repoDir, ".tree-guard.conf"),
+      `ship_worktree_root=${worktreeBase}\n`,
+    );
+    NodeFS.writeFileSync(NodePath.join(repoDir, "package.json"), '{"name":"x"}\n');
+    git(repoDir, ["add", "."]);
+    git(repoDir, ["commit", "-m", "init"]);
+    const baseCommit = git(repoDir, ["rev-parse", "HEAD"]);
+    writeRegistration(queueRoot, "acme/clean", { primary: repoDir, remoteUrl: "" });
+    const now = 1_800_000_000;
+    const report: DepReportRecord = {
+      id: "acme_clean:r1",
+      status: "pending",
+      created: now,
+      files: {},
+      updates: [],
+      lookup: "renovate",
+    };
+    const store = new SqliteDepsStore(queueRoot);
+    try {
+      store.saveRepoState(
+        {
+          repo: "acme_clean",
+          holding: true,
+          report,
+          attempt: { id: "acme_clean:tokbad", status: "preparing", created: now, report },
+        },
+        now,
+      );
+    } finally {
+      store.close();
+    }
+    const res = await prepareApprovedDepAttempt(
+      {
+        queueRoot,
+        nowEpochSec: () => now,
+        runPrepare: async ({ bundleDir }) => {
+          NodeFS.mkdirSync(bundleDir, { recursive: true });
+          NodeFS.writeFileSync(NodePath.join(bundleDir, "changes.patch"), "not a valid patch\n");
+          return { base: baseCommit, files: {}, patch: "unused", updates: [] };
+        },
+      },
+      "acme_clean:tokbad",
+    );
+    expect(res.ok).toBe(false);
+    expect(NodeFS.existsSync(NodePath.join(worktreeBase, "deps-tokbad"))).toBe(false);
+    expect(git(repoDir, ["branch", "--list", "deps-tokbad"])).toBe("");
   });
 });

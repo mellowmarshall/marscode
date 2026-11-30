@@ -4,6 +4,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import {
+  buildSafeRenovateEnv,
   DEP_ECOSYSTEM_BY_MANAGER,
   detectActiveManagers,
   ensureRenovateCacheDir,
@@ -436,14 +437,7 @@ export async function renovateLookup(input: {
       cwd: work,
       timeoutMs: 30_000,
     }).catch(() => ({ exitCode: 127, stdout: "", stderr: "gh is not installed" }));
-    const env: Record<string, string> = {};
-    for (const [key, value] of Object.entries(process.env)) {
-      if (value !== undefined && !key.startsWith("RENOVATE_") && !key.startsWith("LOG_")) {
-        env[key] = value;
-      }
-    }
-    Object.assign(env, {
-      // Renovate logs JSON to stdout; the shell sends it to a file, past the runner's output cap.
+    const env = buildSafeRenovateEnv({
       LOG_LEVEL: "debug",
       LOG_FORMAT: "json",
       RENOVATE_CONFIG: JSON.stringify(config),

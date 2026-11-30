@@ -1,26 +1,18 @@
 // @effect-diagnostics nodeBuiltinImport:off globalDate:off
-import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
-import * as NodeURL from "node:url";
 
-import {
-  detectActiveManagers,
-  ensureRenovateCacheDir,
-  normalizeDepRepoKey,
-  renovateEcosystemPackageRules,
-} from "./depsEcosystems.ts";
+import { normalizeDepRepoKey } from "./depsEcosystems.ts";
 import type { ExportPatchReceipt } from "./depsExportPatch.ts";
-import { defaultRenovateBin, MINIMUM_RELEASE_AGE } from "./depsRenovate.ts";
+import { runRenovatePrepare } from "./depsRenovateRun.ts";
 import { readRepoDependencyFilesAtRef, resolveRegisteredRepoPrimary } from "./depsRepoFiles.ts";
 import { SqliteDepsStore } from "./depsStore.ts";
-import { DEP_REPORT_ID_RE, type DepReportRecord, type DepUpdateItem } from "./depsTypes.ts";
+import { DEP_REPORT_ID_RE, type DepReportRecord } from "./depsTypes.ts";
 import { nodeProcessRunner } from "./nodeProcess.ts";
 import type { ProcessRunner } from "./types.ts";
 
-const RENOVATE_PREPARE_TIMEOUT_MS = 30 * 60_000;
-const inFlightAttempts = new Set<string>();
+const DEP_PREPARE_INFLIGHT_S = 3600;
 
 export interface DepsPrepareResult {
   readonly ok: boolean;
@@ -36,6 +28,8 @@ export interface DepsPrepareOptions {
   readonly nowEpochSec?: (() => number) | undefined;
   readonly run?: ProcessRunner | undefined;
   readonly renovateBin?: string | undefined;
+  readonly shipQueueBin?: string | undefined;
+  readonly isPidAlive?: ((pid: number) => boolean) | undefined;
   readonly runPrepare?:
     | ((input: {
         readonly primary: string;
@@ -51,35 +45,14 @@ function nowSec(fn?: () => number): number {
   return fn ? fn() : Math.floor(Date.now() / 1000);
 }
 
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-function exactAllowedVersion(u: DepUpdateItem): string {
-  const ver =
-    u.manager === "dockerfile" || u.manager === "docker-compose"
-      ? u.newValue
-      : (u.newVersion ?? u.newValue);
-  return `/^${escapeRegExp(ver)}$/`;
-}
-
-export function buildApprovedTargetRules(
-  updates: ReadonlyArray<DepUpdateItem>,
-): ReadonlyArray<Record<string, unknown>> {
-  const rules: Array<Record<string, unknown>> = [
-    ...renovateEcosystemPackageRules(),
-    { matchPackageNames: ["*"], enabled: false },
-  ];
-  for (const u of updates) {
-    const where = { matchDepNames: [u.depName], matchFileNames: [u.packageFile] };
-    if (u.updateType === "digest" || u.updateType === "pinDigest") {
-      rules.push({ ...where, enabled: true });
-      rules.push({ ...where, matchUpdateTypes: ["major", "minor", "patch"], enabled: false });
-    } else {
-      rules.push({ ...where, enabled: true, allowedVersions: exactAllowedVersion(u) });
-    }
+function defaultPidAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException)?.code === "EPERM";
   }
-  return rules;
 }
 
 function parseGitHubSlug(remoteUrl: string): string | null {
@@ -117,120 +90,28 @@ async function resolveWorktreeRoot(
   return NodePath.join(NodeOS.tmpdir(), "ship-queue-deps-worktrees", repoDirName);
 }
 
-async function defaultRenovatePrepare(input: {
-  readonly queueRoot: string;
-  readonly primary: string;
-  readonly repoSlug: string;
-  readonly baseBranch: string;
-  readonly report: DepReportRecord;
-  readonly bundleDir: string;
-  readonly renovateBin?: string | undefined;
-  readonly run: ProcessRunner;
-}): Promise<ExportPatchReceipt> {
-  const renovateBin = input.renovateBin ?? defaultRenovateBin();
-  if (!NodeFS.existsSync(renovateBin)) {
-    throw new Error(
-      `Renovate is not installed (${renovateBin}); run infra/ci-host/deps-install.sh`,
-    );
+async function cleanupWorktreeAndBranch(
+  run: ProcessRunner,
+  primary: string,
+  worktree: string | null,
+  branch: string | null,
+): Promise<void> {
+  if (worktree) {
+    await run({
+      command: "git",
+      args: ["-C", primary, "worktree", "remove", "--force", worktree],
+      cwd: primary,
+    }).catch(() => undefined);
+    if (NodeFS.existsSync(worktree)) {
+      NodeFS.rmSync(worktree, { recursive: true, force: true });
+    }
   }
-  NodeFS.mkdirSync(input.bundleDir, { recursive: true, mode: 0o700 });
-  NodeFS.writeFileSync(
-    NodePath.join(input.bundleDir, "approved.json"),
-    `${JSON.stringify(input.report, null, 2)}\n`,
-    { mode: 0o600 },
-  );
-  const exporterScript = NodePath.resolve(
-    NodePath.dirname(NodeURL.fileURLToPath(import.meta.url)),
-    "depsExportPatch.ts",
-  );
-  const exportCmd = `${process.execPath} ${exporterScript}`;
-  const paths = Object.keys(input.report.files ?? {});
-  const hasPins = paths.includes("infra/ci-host/sq_pins.json");
-  const enabledManagers = detectActiveManagers(paths, hasPins);
-  const cacheDir = ensureRenovateCacheDir(input.queueRoot, renovateBin);
-  const work = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "sq-renovate-prep-"));
-  try {
-    const template =
-      '{ "errors": {{#if artifactErrors}}{{{toJSON artifactErrors}}}{{else}}[]{{/if}}, ' +
-      '"updates": {{{toJSON upgrades}}}, "output": ' +
-      JSON.stringify(input.bundleDir) +
-      " }";
-    const config = {
-      platform: "github",
-      dryRun: "full",
-      repositories: [input.repoSlug],
-      baseBranchPatterns: [input.baseBranch],
-      onboarding: false,
-      requireConfig: "ignored",
-      automerge: false,
-      dependencyDashboard: false,
-      binarySource: "global",
-      executionTimeout: 25,
-      minimumReleaseAge: MINIMUM_RELEASE_AGE,
-      minimumReleaseAgeBehaviour: "timestamp-required",
-      internalChecksFilter: "strict",
-      groupName: "approved dependency update",
-      separateMajorMinor: false,
-      baseDir: NodePath.join(work, "base"),
-      ...(cacheDir ? { cacheDir } : {}),
-      enabledManagers,
-      packageRules: buildApprovedTargetRules(input.report.updates),
-      allowedCommands: [`^${escapeRegExp(exportCmd)}$`],
-      postUpgradeTasks: {
-        commands: [exportCmd],
-        executionMode: "branch",
-        dataFileTemplate: template,
-      },
-    };
-    const globalConfig = NodePath.join(work, "global.json");
-    NodeFS.writeFileSync(globalConfig, "{}\n");
-    const logFile = NodePath.join(work, "renovate.jsonl");
-    const token = await input.run({
-      command: "gh",
-      args: ["auth", "token"],
-      cwd: work,
-      timeoutMs: 30_000,
-    });
-    if (token.exitCode !== 0 || !token.stdout.trim()) {
-      throw new Error("gh auth token unavailable; cannot run Renovate preparation");
-    }
-    const env: Record<string, string> = {};
-    for (const [k, v] of Object.entries(process.env)) {
-      if (v !== undefined && !k.startsWith("RENOVATE_") && !k.startsWith("LOG_")) env[k] = v;
-    }
-    Object.assign(env, {
-      LOG_LEVEL: "debug",
-      LOG_FORMAT: "json",
-      RENOVATE_CONFIG: JSON.stringify(config),
-      RENOVATE_CONFIG_FILE: globalConfig,
-      RENOVATE_TOKEN: token.stdout.trim(),
-      GITHUB_COM_TOKEN: token.stdout.trim(),
-    });
-    const res = await input.run({
-      command: "bash",
-      args: ["-c", 'exec "$0" > "$1" 2>&1', renovateBin, logFile],
-      cwd: input.primary,
-      env,
-      replaceEnv: true,
-      timeoutMs: RENOVATE_PREPARE_TIMEOUT_MS,
-    });
-    const completePath = NodePath.join(input.bundleDir, "complete.json");
-    const errorPath = NodePath.join(input.bundleDir, "error.txt");
-    if (!NodeFS.existsSync(completePath)) {
-      const detail = NodeFS.existsSync(errorPath)
-        ? NodeFS.readFileSync(errorPath, "utf8").trim().slice(0, 1000)
-        : `Renovate exited ${res.exitCode} without producing an update bundle`;
-      throw new Error(detail);
-    }
-    const receipt = JSON.parse(NodeFS.readFileSync(completePath, "utf8")) as ExportPatchReceipt;
-    const patchBytes = NodeFS.readFileSync(NodePath.join(input.bundleDir, "changes.patch"));
-    const actualHash = NodeCrypto.createHash("sha256").update(patchBytes).digest("hex");
-    if (actualHash !== receipt.patch) {
-      throw new Error("exported patch hash differs from receipt");
-    }
-    return receipt;
-  } finally {
-    NodeFS.rmSync(work, { recursive: true, force: true });
+  if (branch) {
+    await run({
+      command: "git",
+      args: ["-C", primary, "branch", "-D", branch],
+      cwd: primary,
+    }).catch(() => undefined);
   }
 }
 
@@ -241,26 +122,46 @@ export async function prepareApprovedDepAttempt(
   if (!DEP_REPORT_ID_RE.test(attemptId)) {
     return { ok: false, attemptId, error: "Invalid attempt ID" };
   }
-  if (inFlightAttempts.has(attemptId)) {
-    return { ok: true, skipped: true, attemptId };
-  }
   const [rawRepo = "", token = ""] = attemptId.split(":", 2);
   const repo = normalizeDepRepoKey(rawRepo);
   const now = nowSec(options.nowEpochSec);
   const run = options.run ?? nodeProcessRunner;
-  const store = new SqliteDepsStore(options.queueRoot);
-  let report: DepReportRecord;
+  const isAlive = options.isPidAlive ?? defaultPidAlive;
+
+  const claimStore = new SqliteDepsStore(options.queueRoot);
+  let report: DepReportRecord | null = null;
   try {
-    const state = store.getRepoState(repo);
-    if (!state?.attempt || state.attempt.id !== attemptId || state.attempt.status !== "preparing") {
-      return { ok: true, skipped: true, attemptId };
-    }
-    report = state.attempt.report;
+    report = claimStore.runInImmediateTransaction(() => {
+      const state = claimStore.getRepoState(repo);
+      const attempt = state?.attempt;
+      if (!state || !attempt || attempt.id !== attemptId || attempt.status !== "preparing") {
+        return null;
+      }
+      const claimFresh =
+        attempt.claimedAt !== undefined && attempt.claimedAt > now - DEP_PREPARE_INFLIGHT_S;
+      if (claimFresh && attempt.claimPid !== undefined && isAlive(attempt.claimPid)) {
+        return null;
+      }
+      claimStore.saveRepoState(
+        {
+          ...state,
+          attempt: {
+            ...attempt,
+            claimPid: process.pid,
+            claimedAt: now,
+          },
+        },
+        now,
+      );
+      return attempt.report;
+    });
   } finally {
-    store.close();
+    claimStore.close();
+  }
+  if (!report) {
+    return { ok: true, skipped: true, attemptId };
   }
 
-  inFlightAttempts.add(attemptId);
   const bundleDir = NodePath.join(
     options.queueRoot,
     "dependencies",
@@ -269,8 +170,11 @@ export async function prepareApprovedDepAttempt(
     token,
     "bundle",
   );
+  let primary: string | null = null;
+  let createdWorktree: string | null = null;
+  let createdBranch: string | null = null;
   try {
-    const primary = resolveRegisteredRepoPrimary(options.queueRoot, repo);
+    primary = resolveRegisteredRepoPrimary(options.queueRoot, repo);
     if (!primary) throw new Error(`repository '${repo}' has no registered primary checkout`);
     const remote = await run({
       command: "git",
@@ -289,7 +193,7 @@ export async function prepareApprovedDepAttempt(
         : "main";
     const receipt = options.runPrepare
       ? await options.runPrepare({ primary, repoSlug, baseBranch, report, bundleDir })
-      : await defaultRenovatePrepare({
+      : await runRenovatePrepare({
           queueRoot: options.queueRoot,
           primary,
           repoSlug,
@@ -297,6 +201,7 @@ export async function prepareApprovedDepAttempt(
           report,
           bundleDir,
           renovateBin: options.renovateBin,
+          shipQueueBin: options.shipQueueBin,
           run,
         });
 
@@ -304,6 +209,26 @@ export async function prepareApprovedDepAttempt(
     if (!NodeFS.existsSync(patchPath)) {
       throw new Error("prepared bundle is missing changes.patch");
     }
+    await run({
+      command: "git",
+      args: ["-C", primary, "fetch", "--no-tags", "--quiet", "origin", baseBranch],
+      cwd: primary,
+      timeoutMs: 60_000,
+    }).catch(() => undefined);
+    const hasBase = await run({
+      command: "git",
+      args: ["-C", primary, "cat-file", "-e", `${receipt.base}^{commit}`],
+      cwd: primary,
+    });
+    if (hasBase.exitCode !== 0) {
+      await run({
+        command: "git",
+        args: ["-C", primary, "fetch", "--no-tags", "--quiet", "origin", receipt.base],
+        cwd: primary,
+        timeoutMs: 60_000,
+      }).catch(() => undefined);
+    }
+
     const worktreeRoot = await resolveWorktreeRoot(run, primary, receipt.base);
     NodeFS.mkdirSync(worktreeRoot, { recursive: true });
     const branch = `deps-${token}`;
@@ -316,6 +241,9 @@ export async function prepareApprovedDepAttempt(
     if (addWt.exitCode !== 0) {
       throw new Error(addWt.stderr.trim() || `git worktree add failed for ${branch}`);
     }
+    createdWorktree = worktree;
+    createdBranch = branch;
+
     const checkPatch = await run({
       command: "git",
       args: ["-C", worktree, "apply", "--check", patchPath],
@@ -349,11 +277,12 @@ export async function prepareApprovedDepAttempt(
         ) {
           return false;
         }
+        const { claimPid: _p, claimedAt: _c, ...restAttempt } = latest.attempt;
         commitStore.saveRepoState(
           {
             ...latest,
             attempt: {
-              ...latest.attempt,
+              ...restAttempt,
               status: "ready",
               worktree,
               branch,
@@ -365,6 +294,7 @@ export async function prepareApprovedDepAttempt(
         return true;
       });
       if (!done) {
+        await cleanupWorktreeAndBranch(run, primary, createdWorktree, createdBranch);
         return { ok: false, attemptId, error: "attempt was cancelled during preparation" };
       }
     } finally {
@@ -372,17 +302,21 @@ export async function prepareApprovedDepAttempt(
     }
     return { ok: true, attemptId, worktree, branch };
   } catch (err) {
+    if (primary && (createdWorktree || createdBranch)) {
+      await cleanupWorktreeAndBranch(run, primary, createdWorktree, createdBranch);
+    }
     const message = err instanceof Error ? err.message : String(err);
     const errStore = new SqliteDepsStore(options.queueRoot);
     try {
       errStore.runInImmediateTransaction(() => {
         const latest = errStore.getRepoState(repo);
         if (latest?.attempt?.id === attemptId && latest.attempt.status === "preparing") {
+          const { claimPid: _p, claimedAt: _c, ...restAttempt } = latest.attempt;
           errStore.saveRepoState(
             {
               ...latest,
               attempt: {
-                ...latest.attempt,
+                ...restAttempt,
                 status: "failed",
                 error: message,
               },
@@ -395,8 +329,6 @@ export async function prepareApprovedDepAttempt(
       errStore.close();
     }
     return { ok: false, attemptId, error: message };
-  } finally {
-    inFlightAttempts.delete(attemptId);
   }
 }
 
@@ -407,13 +339,17 @@ export async function processPendingDepAttempts(options: DepsPrepareOptions): Pr
   const prepared: string[] = [];
   const failed: string[] = [];
   const now = nowSec(options.nowEpochSec);
+  const isAlive = options.isPidAlive ?? defaultPidAlive;
   const pendingIds: string[] = [];
   const store = new SqliteDepsStore(options.queueRoot);
   try {
     for (const state of store.listRepoStates(now)) {
-      if (state.attempt?.status === "preparing" && !inFlightAttempts.has(state.attempt.id)) {
-        pendingIds.push(state.attempt.id);
-      }
+      const attempt = state.attempt;
+      if (attempt?.status !== "preparing") continue;
+      const claimFresh =
+        attempt.claimedAt !== undefined && attempt.claimedAt > now - DEP_PREPARE_INFLIGHT_S;
+      if (claimFresh && attempt.claimPid !== undefined && isAlive(attempt.claimPid)) continue;
+      pendingIds.push(attempt.id);
     }
   } finally {
     store.close();

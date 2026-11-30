@@ -3,7 +3,6 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
-import * as NodeURL from "node:url";
 
 import { isTrackedDepPath } from "./depsEcosystems.ts";
 import type { DepReportRecord, DepUpdateItem } from "./depsTypes.ts";
@@ -111,31 +110,4 @@ export function runDepPatchExport(cwd: string, dataFilePath: string): ExportPatc
   };
   atomicWriteJson(NodePath.join(outDir, "complete.json"), receipt);
   return receipt;
-}
-
-const isMain =
-  process.argv[1] !== undefined &&
-  NodePath.resolve(process.argv[1]) === NodePath.resolve(NodeURL.fileURLToPath(import.meta.url));
-
-if (isMain) {
-  const dataFile = process.env.RENOVATE_POST_UPGRADE_COMMAND_DATA_FILE ?? "";
-  try {
-    if (!dataFile) throw new Error("RENOVATE_POST_UPGRADE_COMMAND_DATA_FILE is not set");
-    runDepPatchExport(process.cwd(), dataFile);
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    try {
-      const parsed = JSON.parse(NodeFS.readFileSync(dataFile, "utf8")) as PostUpgradeData;
-      if (parsed.output && NodeFS.existsSync(parsed.output)) {
-        const complete = NodePath.join(parsed.output, "complete.json");
-        if (!NodeFS.existsSync(complete)) {
-          NodeFS.writeFileSync(NodePath.join(parsed.output, "error.txt"), `${msg}\n`);
-        }
-      }
-    } catch {
-      // ignore error recording failure
-    }
-    process.stderr.write(`${msg}\n`);
-    process.exit(1);
-  }
 }

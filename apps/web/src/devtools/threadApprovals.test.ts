@@ -93,6 +93,7 @@ describe("threadApprovals unified approval subroutine", () => {
       true,
     );
     expect(shipJobMatchesDepRepo({ repo: "acme-org/app-one" }, "app-one")).toBe(true);
+    expect(shipJobMatchesDepRepo({ repo: "acme-org/my_app" }, "app")).toBe(false);
     expect(shipJobMatchesDepRepo({ repo: "acme-org/other-app" }, "acme-org_app-one")).toBe(false);
   });
 

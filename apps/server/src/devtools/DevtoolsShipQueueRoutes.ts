@@ -2,10 +2,7 @@
 import { resolveQueueRoot } from "@t3tools/ship-queue/cli";
 import { normalizeDepRepoKey } from "@t3tools/ship-queue/depsEcosystems";
 import { decideShipQueueDeps, listShipQueueDeps } from "@t3tools/ship-queue/depsEngine";
-import {
-  prepareApprovedDepAttempt,
-  processPendingDepAttempts,
-} from "@t3tools/ship-queue/depsPrepare";
+import { processPendingDepAttempts } from "@t3tools/ship-queue/depsPrepare";
 import { resolveRegisteredRepoPrimary } from "@t3tools/ship-queue/depsRepoFiles";
 import { scanDueDepsRepos, scanShipQueueDepsRepo } from "@t3tools/ship-queue/depsScan";
 import { DEP_REPORT_ID_RE, DEP_REPO_NAME_RE } from "@t3tools/ship-queue/depsTypes";
@@ -150,9 +147,6 @@ export const handleShipQueueRoute = Effect.fn("DevtoolsShipQueueRoutes.handle")(
         },
       ),
     );
-    if (res.ok && decision === "approve" && res.attemptId && !res.idempotent) {
-      void prepareApprovedDepAttempt({ queueRoot }, res.attemptId).catch(() => undefined);
-    }
     return jsonResponse(
       {
         ok: res.ok,
