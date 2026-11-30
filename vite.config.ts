@@ -521,6 +521,14 @@ export default defineConfig({
       },
       {
         files: ["apps/web/src/**"],
+        excludeFiles: [
+          "apps/web/src/timestampFormat.ts",
+          "**/*.{test,spec}.{ts,tsx,js,jsx,mts,cts,mjs,cjs}",
+        ],
+        rules: { "t3code/no-raw-utc-timestamp": "error" },
+      },
+      {
+        files: ["apps/web/src/**"],
         rules: { "shadcn/no-unknown-classes": "error" },
       },
       {

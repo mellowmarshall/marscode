@@ -7,6 +7,8 @@ import { T, useGT } from "gt-react";
 import { useState, type ReactNode } from "react";
 
 import { Button } from "../components/ui/button";
+import { useClientSettings } from "../hooks/useSettings";
+import { formatShortTimestamp } from "../timestampFormat";
 import type { ShipQueueJob } from "./devtoolsShipQueueTypes";
 import { useJobDetail } from "./jobs/jobsStore";
 import { isShipQueueJobLive } from "./ShipQueueSteps";
@@ -18,14 +20,6 @@ import {
   shortSha,
 } from "./shipQueueJobFacts";
 import { TruncatedText } from "./TruncatedText";
-
-function formatClock(raw: string | null | undefined): string | null {
-  if (!raw) return null;
-  const ts = Date.parse(raw);
-  if (!Number.isFinite(ts)) return null;
-  const d = new Date(ts);
-  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
-}
 
 function Fact({ label, children }: { readonly label: string; readonly children: ReactNode }) {
   return (
@@ -90,6 +84,7 @@ function StepTimings({ job }: { readonly job: ShipQueueJob }) {
 
 function JobFacts({ job }: { readonly job: ShipQueueJob }) {
   const gt = useGT();
+  const timestampFormat = useClientSettings((s) => s.timestampFormat);
   const live = isShipQueueJobLive(job);
   const failed = /fail|cancel/.test((job.state ?? "").toLowerCase());
   const challenge = shipJobChallenge(job);
@@ -139,7 +134,7 @@ function JobFacts({ job }: { readonly job: ShipQueueJob }) {
               <div className="font-medium text-warning">
                 {challenge.at
                   ? gt("Resumed after review at {time}", {
-                      time: formatClock(challenge.at) ?? challenge.at,
+                      time: formatShortTimestamp(challenge.at, timestampFormat) || challenge.at,
                     })
                   : gt("Resumed after review")}
               </div>

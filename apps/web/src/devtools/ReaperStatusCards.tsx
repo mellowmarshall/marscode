@@ -3,6 +3,8 @@ import { T, useGT } from "gt-react";
 import { CopyIcon } from "lucide-react";
 
 import { Button } from "../components/ui/button";
+import { useClientSettings } from "../hooks/useSettings";
+import { formatDayAwareTimestamp } from "../timestampFormat";
 import type { ReaperCargoResult, ReaperStatus, StorageScanPayload } from "./devtoolsReaperTypes";
 import type { ConsoleActionFeedback } from "./devtoolsStore";
 import { formatJobBytes } from "./jobs/jobTypes";
@@ -36,6 +38,7 @@ export function ReaperStatusCards({
   readonly onFeedback: (fb: ConsoleActionFeedback) => void;
 }) {
   const gt = useGT();
+  const timestampFormat = useClientSettings((s) => s.timestampFormat);
   const mounts = Array.isArray(scan?.hostScan?.mounts) ? scan.hostScan.mounts : [];
   const staleTmp = reaper?.stale_tmp;
   const protectedSummary = reaper?.protected;
@@ -48,7 +51,8 @@ export function ReaperStatusCards({
           <T>Host Mounts</T>
           {scan?.hostScan?.scanned_at ? (
             <span className="font-mono text-3xs font-normal text-muted-foreground">
-              {scan.hostScan.scanned_at}
+              {formatDayAwareTimestamp(scan.hostScan.scanned_at, timestampFormat) ||
+                scan.hostScan.scanned_at}
             </span>
           ) : null}
         </div>
@@ -146,7 +150,9 @@ export function ReaperStatusCards({
               cargoDry
                 ? formatJobBytes((cargoDry.removed_bytes ?? 0) + (cargoDry.incremental_bytes ?? 0))
                 : cargoLastRun
-                  ? gt("last run {ts}", { ts: cargoLastRun.slice(0, 10) })
+                  ? gt("last run {ts}", {
+                      ts: formatDayAwareTimestamp(cargoLastRun, timestampFormat) || cargoLastRun,
+                    })
                   : "-"
             }
           />

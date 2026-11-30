@@ -7,6 +7,7 @@ import {
 } from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
+import { formatDayAwareTimestamp } from "../timestampFormat";
 
 const updateSettingsSpy = vi.fn<(patch: ServerSettingsPatch) => void>();
 const fetchSpy = vi.fn();
@@ -235,5 +236,9 @@ describe("CernoFindingsPanel", () => {
     await expect.element(page.getByText("2 tests failing")).toBeVisible();
     await expect.element(page.getByText("disagreed (PASS)")).toBeVisible();
     await expect.element(page.getByText("2 captures")).toBeVisible();
+    await expect
+      .element(page.getByText(formatDayAwareTimestamp("2026-11-28T10:00:00Z", "locale")))
+      .toBeVisible();
+    await expect.element(page.getByText("2026-11-28 10:00:00")).not.toBeInTheDocument();
   });
 });

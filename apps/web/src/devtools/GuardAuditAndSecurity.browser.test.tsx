@@ -23,6 +23,7 @@ vi.mock("../state/environments", async (importOriginal) => {
 import "~/index.css";
 import { act, fakeTimers, render } from "../../test/render";
 import { TooltipProvider } from "../components/ui/tooltip";
+import { formatDayAwareTimestamp } from "../timestampFormat";
 import { closeFleetConsole, setActiveGrantsForEnv } from "./devtoolsStore";
 import { FleetGuardAuditTab, useGuardAuditSummary } from "./FleetGuardAuditTab";
 import { _resetGuardAuditCachesForTests } from "./guardAuditCache";
@@ -102,6 +103,10 @@ describe("FleetGuardAuditTab and SecuritySettingsPanel", () => {
     await expect.element(page.getByText("blocked secret curl")).toBeVisible();
     await expect.element(page.getByText("owner force push override")).toBeVisible();
     await expect.element(page.getByText("Approved workflow change")).toBeVisible();
+    await expect
+      .element(page.getByText(formatDayAwareTimestamp("2026-11-28T10:15:00.000Z", "locale")))
+      .toBeVisible();
+    await expect.element(page.getByText("2026-11-28T10:15:00.000Z")).not.toBeInTheDocument();
     await expect.element(page.getByText("3 in 24h")).toBeVisible();
     await expect.element(page.getByRole("button", { name: /Refusals\s*1/ })).toBeVisible();
     await expect.element(page.getByRole("button", { name: /Overrides\s*1/ })).toBeVisible();

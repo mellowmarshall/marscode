@@ -29,6 +29,8 @@ import { formatJobBytes, type JobSummary } from "../../devtools/jobs/jobTypes";
 import { ManagedJobInspector } from "../../devtools/jobs/ManagedJobInspector";
 import { useLiveClockMs } from "../../devtools/liveClock";
 import { mergeCernoStatsPayloads } from "../../devtools/usageReviewsMerge";
+import { useClientSettings } from "../../hooks/useSettings";
+import { formatDayAwareTimestamp } from "../../timestampFormat";
 
 type OutcomeFilter = "all" | "PASS" | "FAIL" | "disagreement";
 
@@ -58,6 +60,7 @@ function CernoFindingsPanelInner({
 }) {
   const gt = useGT();
   const navigate = useNavigate();
+  const timestampFormat = useClientSettings((s) => s.timestampFormat);
   const envKey = environmentIds.join("\0");
   const primaryEnvId = environmentIds[0] ?? null;
 
@@ -442,7 +445,7 @@ function CernoFindingsPanelInner({
                       {f.alerts > 0 ? f.alerts : "-"}
                     </td>
                     <td className="px-3 py-1.5 text-right text-muted-foreground">
-                      {f.timestampUtc.slice(0, 19).replace("T", " ")}
+                      {formatDayAwareTimestamp(f.timestampUtc, timestampFormat) || f.timestampUtc}
                     </td>
                   </tr>
                 ))}
