@@ -24,7 +24,8 @@ import "~/index.css";
 import { act, fakeTimers, render } from "../../test/render";
 import { TooltipProvider } from "../components/ui/tooltip";
 import { closeFleetConsole, setActiveGrantsForEnv } from "./devtoolsStore";
-import { FleetGuardAuditTab } from "./FleetGuardAuditTab";
+import { FleetGuardAuditTab, useGuardAuditSummary } from "./FleetGuardAuditTab";
+import { _resetGuardAuditCachesForTests } from "./guardAuditCache";
 import { FALLBACK_PLAYBOOK_SECTIONS } from "./guardAuditTypes";
 import { SecuritySettingsPanel } from "./SecuritySettingsPanel";
 import { ThreadGrantKeyBadge } from "./ThreadGrantKeyBadge";
@@ -33,6 +34,7 @@ const ENV = EnvironmentId.make("env-local");
 
 function resetTestState(): void {
   fetchSpy.mockReset();
+  _resetGuardAuditCachesForTests();
   closeFleetConsole();
   setActiveGrantsForEnv(ENV, []);
 }
@@ -390,5 +392,61 @@ describe("FleetGuardAuditTab and SecuritySettingsPanel", () => {
       vi.advanceTimersByTime(5_100);
     });
     expect(document.querySelector("[data-testid='thread-grant-key-badge']")).toBeNull();
+  });
+
+  it("deduplicates /guards/audit fetches across useGuardAuditSummary and FleetGuardAuditTab and hydrates remounts instantly", async () => {
+    resetTestState();
+    fetchSpy.mockImplementation((_env: string, subPath: string) => {
+      if (subPath === "/guards/audit") {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          data: {
+            entries: [
+              {
+                ts: "2026-11-29T12:00:00.000Z",
+                eventType: "approved",
+                source: "t3-broker",
+                guard: "git-guard",
+                summary: "deduped audit entry",
+              },
+            ],
+            stats: {
+              total: 1,
+              approvals: 1,
+              denials: 0,
+              overrides: 0,
+              refusals: 0,
+              revocations: 0,
+              activeGrants: 0,
+              last24h: 1,
+              byGuard: [{ guard: "git-guard", count: 1 }],
+            },
+          },
+        });
+      }
+      return Promise.resolve({ ok: false, status: 404, data: null, error: "Not found" });
+    });
+
+    function CombinedHarness({ showTab }: { readonly showTab: boolean }) {
+      const [summary] = useGuardAuditSummary(ENV, 0);
+      return (
+        <div>
+          <span data-testid="summary-approvals">{summary?.approvals ?? -1}</span>
+          {showTab ? <FleetGuardAuditTab environmentId={ENV} /> : null}
+        </div>
+      );
+    }
+
+    await using screen = await render(<CombinedHarness showTab />);
+    await expect.element(page.getByText("deduped audit entry")).toBeVisible();
+    await expect.element(page.getByTestId("summary-approvals")).toHaveTextContent("1");
+    expect(fetchSpy.mock.calls.filter((c) => c[1] === "/guards/audit")).toHaveLength(1);
+
+    // Unmount and remount FleetGuardAuditTab: renders cached entries immediately without a second fetch.
+    await screen.rerender(<CombinedHarness showTab={false} />);
+    await screen.rerender(<CombinedHarness showTab />);
+    await expect.element(page.getByText("deduped audit entry")).toBeVisible();
+    expect(fetchSpy.mock.calls.filter((c) => c[1] === "/guards/audit")).toHaveLength(1);
   });
 });

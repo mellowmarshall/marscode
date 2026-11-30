@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Symlink-safe reading and atomic writing for ~/.local/lib/exceptions.json.
+// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Symlink-safe reading and atomic writing for ~/.local/lib/exceptions.json.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
@@ -9,7 +9,16 @@ import { resolveCanonicalPlaybookSections } from "@t3tools/playbook/bypass";
 import { readRegularFileRange } from "./GuardAuditFiles.ts";
 
 const MAX_EXCEPTIONS_READ_BYTES = 512 * 1024;
+const EXCEPTIONS_CACHE_MAX_ENTRIES = 16;
+const EXCEPTIONS_CACHE_SETTLE_MS = 1_000;
 const MAX_SLUG_LEN = 128;
+
+interface CachedExceptionsEntry {
+  readonly signature: string;
+  readonly entries: unknown;
+}
+
+const exceptionsFileCache = new Map<string, CachedExceptionsEntry>();
 const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 const REPO_SLUG_RE = /^[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)?$/;
 const PLAYBOOK_KEY_RE = /^(?:\*|[A-Za-z0-9§._ -]+(?:\/[A-Za-z0-9._ -]+)?)$/;
@@ -48,11 +57,49 @@ export function readExceptionsFile(exceptionsPathsOverride?: ReadonlyArray<strin
   readonly entries: unknown;
 } {
   for (const candidate of exceptionsCandidates(exceptionsPathsOverride)) {
-    const res = readRegularFileRange(candidate, MAX_EXCEPTIONS_READ_BYTES, "head");
-    if (!res || !res.text.trim()) continue;
+    let cacheSig: string | null = null;
     try {
-      return { path: candidate, entries: JSON.parse(res.text) as unknown };
+      const st = NodeFS.lstatSync(candidate);
+      if (
+        !st.isFile() ||
+        st.isSymbolicLink() ||
+        st.size === 0 ||
+        st.size > MAX_EXCEPTIONS_READ_BYTES
+      ) {
+        exceptionsFileCache.delete(candidate);
+        continue;
+      }
+      if (Math.abs(Date.now() - st.mtimeMs) >= EXCEPTIONS_CACHE_SETTLE_MS) {
+        cacheSig = `${st.dev}:${st.ino}:${st.size}:${st.mtimeMs}:${st.ctimeMs}`;
+        const cached = exceptionsFileCache.get(candidate);
+        if (cached && cached.signature === cacheSig) {
+          return { path: candidate, entries: cached.entries };
+        }
+      }
     } catch {
+      exceptionsFileCache.delete(candidate);
+      continue;
+    }
+    const res = readRegularFileRange(candidate, MAX_EXCEPTIONS_READ_BYTES, "head");
+    if (!res || !res.text.trim()) {
+      exceptionsFileCache.delete(candidate);
+      continue;
+    }
+    try {
+      const parsed = JSON.parse(res.text) as unknown;
+      if (cacheSig !== null) {
+        if (
+          exceptionsFileCache.size >= EXCEPTIONS_CACHE_MAX_ENTRIES &&
+          !exceptionsFileCache.has(candidate)
+        ) {
+          const oldest = exceptionsFileCache.keys().next().value;
+          if (oldest !== undefined) exceptionsFileCache.delete(oldest);
+        }
+        exceptionsFileCache.set(candidate, { signature: cacheSig, entries: parsed });
+      }
+      return { path: candidate, entries: parsed };
+    } catch {
+      exceptionsFileCache.delete(candidate);
       return { path: candidate, entries: null };
     }
   }
@@ -335,6 +382,7 @@ export function toggleExceptionInFile(
     }
     NodeFS.renameSync(tmpPath, targetPath);
     tmpPath = null;
+    exceptionsFileCache.delete(targetPath);
     return { ok: true, path: targetPath, entries: nextDoc };
   } catch (err) {
     if (tmpPath) {

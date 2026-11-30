@@ -8,18 +8,31 @@ import type { GitTracksFiles } from "../ReaperRulePathChecks.ts";
 import type { StorageManifestEntry } from "../StorageManifest.ts";
 import { overlapsAny, safeReapRoot } from "./ReaperPathGuard.ts";
 import type { SweepContext } from "./ReaperTempSweep.ts";
-import {
-  diskBytes,
-  forceRemove,
-  gitDataIn,
-  hasRecentEntry,
-  lstatDevice,
-  onRootDevice,
-} from "./ReaperTreeOps.ts";
+import { forceRemove, inspectTree, lstatDevice } from "./ReaperTreeOps.ts";
 
 const HOUR_MS = 3_600_000;
 const MIN_AGE_HOURS = 1;
 const DEFAULT_EPHEMERAL_AGE_HOURS = 24;
+const LSTAT_BATCH_SIZE = 64;
+const CANDIDATE_CONCURRENCY = 8;
+
+async function mapWithConcurrency<T, R>(
+  items: ReadonlyArray<T>,
+  concurrency: number,
+  worker: (item: T) => Promise<R>,
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let next = 0;
+  const runWorker = async () => {
+    while (next < items.length) {
+      const idx = next;
+      next += 1;
+      results[idx] = await worker(items[idx]!);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, () => runWorker()));
+  return results;
+}
 
 export interface EphemeralRoot {
   readonly path: string;
@@ -58,45 +71,87 @@ interface Candidate {
 }
 
 async function ownedChildren(root: string, uid: number): Promise<Candidate[]> {
-  const names = await NodeFSP.readdir(root).catch(() => [] as string[]);
+  const names = (await NodeFSP.readdir(root).catch(() => [] as string[]))
+    .filter((name) => !name.startsWith("."))
+    .toSorted();
   const out: Candidate[] = [];
-  for (const name of names.toSorted()) {
-    if (name.startsWith(".")) continue;
-    const target = NodePath.join(root, name);
-    const st = await NodeFSP.lstat(target).catch(() => null);
-    if (st === null || st.uid !== uid || st.isSymbolicLink()) continue;
-    out.push({ path: target, mtimeMs: st.mtimeMs, isDir: st.isDirectory() });
+  for (let offset = 0; offset < names.length; offset += LSTAT_BATCH_SIZE) {
+    const slice = names.slice(offset, offset + LSTAT_BATCH_SIZE);
+    const stats = await Promise.all(
+      slice.map((name) => NodeFSP.lstat(NodePath.join(root, name)).catch(() => null)),
+    );
+    for (let i = 0; i < slice.length; i += 1) {
+      const st = stats[i];
+      if (st === null || st === undefined || st.uid !== uid || st.isSymbolicLink()) continue;
+      out.push({
+        path: NodePath.join(root, slice[i]!),
+        mtimeMs: st.mtimeMs,
+        isDir: st.isDirectory(),
+      });
+    }
   }
   return out;
 }
 
-async function removeIfStale(
+type EvaluatedCandidate =
+  | { readonly kind: "skip" }
+  | { readonly kind: "git"; readonly candidate: Candidate; readonly reason: string }
+  | { readonly kind: "reap"; readonly candidate: Candidate; readonly bytes: number };
+
+async function evaluateCandidate(
   candidate: Candidate,
+  root: string,
+  rootDev: number | null,
+  cutoff: number,
+  ctx: EphemeralSweepContext,
+): Promise<EvaluatedCandidate> {
+  if (candidate.mtimeMs >= cutoff) return { kind: "skip" };
+  const real = await NodeFSP.realpath(candidate.path).catch(() => candidate.path);
+  if (overlapsAny(real, ctx.historyRoots) || ctx.guard.isProtectedUnder(real, root)) {
+    return { kind: "skip" };
+  }
+  const inspected = await inspectTree(candidate.path, root, {
+    cutoffMs: cutoff,
+    deviceOf: ctx.deviceOf ?? lstatDevice,
+    rootDev,
+    computeBytes: true,
+  });
+  if (inspected.kind === "git") {
+    return { kind: "git", candidate, reason: inspected.reason };
+  }
+  if (inspected.kind !== "ok") return { kind: "skip" };
+  return { kind: "reap", candidate, bytes: inspected.bytes };
+}
+
+async function applyCandidates(
+  candidates: ReadonlyArray<Candidate>,
   root: string,
   cutoff: number,
   ctx: EphemeralSweepContext,
   totals: EphemeralSweepTotals,
   label: string,
 ): Promise<void> {
-  if (candidate.mtimeMs >= cutoff) return;
-  const real = await NodeFSP.realpath(candidate.path).catch(() => candidate.path);
-  if (overlapsAny(real, ctx.historyRoots) || ctx.guard.isProtectedUnder(real, root)) return;
-  if (!(await onRootDevice(candidate.path, root, ctx.deviceOf ?? lstatDevice))) return;
-  const gitData = await gitDataIn(candidate.path);
-  if (gitData !== null) {
-    ctx.log(`  Kept stale ${label} ${candidate.path}: it holds ${gitData}`);
-    return;
+  const stale = candidates.filter((candidate) => candidate.mtimeMs < cutoff);
+  if (stale.length === 0) return;
+  const rootDev = await (ctx.deviceOf ?? lstatDevice)(root);
+  const evaluated = await mapWithConcurrency(stale, CANDIDATE_CONCURRENCY, (candidate) =>
+    evaluateCandidate(candidate, root, rootDev, cutoff, ctx),
+  );
+  for (const outcome of evaluated) {
+    if (outcome.kind === "git") {
+      ctx.log(`  Kept stale ${label} ${outcome.candidate.path}: it holds ${outcome.reason}`);
+      continue;
+    }
+    if (outcome.kind !== "reap") continue;
+    if (!ctx.dryRun && !(await forceRemove(outcome.candidate.path))) continue;
+    totals.removed += 1;
+    totals.bytes += outcome.bytes;
+    totals.oldestMtimeMs = Math.min(totals.oldestMtimeMs ?? Infinity, outcome.candidate.mtimeMs);
+    totals.newestMtimeMs = Math.max(totals.newestMtimeMs ?? -Infinity, outcome.candidate.mtimeMs);
+    ctx.log(
+      `  ${ctx.dryRun ? "Would remove" : "Removed"} stale ${label} ${outcome.candidate.path}`,
+    );
   }
-  if (candidate.isDir && (await hasRecentEntry(candidate.path, cutoff, { gitIsRecent: true }))) {
-    return;
-  }
-  const bytes = await diskBytes(candidate.path);
-  if (!ctx.dryRun && !(await forceRemove(candidate.path))) return;
-  totals.removed += 1;
-  totals.bytes += bytes;
-  totals.oldestMtimeMs = Math.min(totals.oldestMtimeMs ?? Infinity, candidate.mtimeMs);
-  totals.newestMtimeMs = Math.max(totals.newestMtimeMs ?? -Infinity, candidate.mtimeMs);
-  ctx.log(`  ${ctx.dryRun ? "Would remove" : "Removed"} stale ${label} ${candidate.path}`);
 }
 
 /** Stale children of each ephemeral root; a root that is or holds a history root is skipped whole. */
@@ -109,11 +164,11 @@ export async function sweepEphemeralRoots(
     const safe = await safeReapRoot(root.path, ctx.homeDir);
     if (safe === null || overlapsAny(safe, ctx.historyRoots)) continue;
     const cutoff = ctx.nowMs - root.maxAgeHours * HOUR_MS;
-    for (const candidate of await ownedChildren(safe, ctx.uid)) {
+    const candidates = (await ownedChildren(safe, ctx.uid)).filter((candidate) => {
       const base = NodePath.basename(candidate.path);
-      if (base.endsWith(".lock") || base.endsWith(".pid")) continue;
-      await removeIfStale(candidate, safe, cutoff, ctx, totals, root.label);
-    }
+      return !base.endsWith(".lock") && !base.endsWith(".pid");
+    });
+    await applyCandidates(candidates, safe, cutoff, ctx, totals, root.label);
   }
   if (totals.removed > 0) {
     ctx.log(
@@ -145,9 +200,14 @@ export async function sweepApprovedPolicy(
     const newestFirst = (await ownedChildren(safe, ctx.uid)).toSorted(
       (a, b) => b.mtimeMs - a.mtimeMs,
     );
-    for (const candidate of newestFirst.slice(Math.max(0, rule.keepLatest))) {
-      await removeIfStale(candidate, safe, cutoff, ctx, totals, "approved-policy item");
-    }
+    await applyCandidates(
+      newestFirst.slice(Math.max(0, rule.keepLatest)),
+      safe,
+      cutoff,
+      ctx,
+      totals,
+      "approved-policy item",
+    );
   }
   return totals;
 }

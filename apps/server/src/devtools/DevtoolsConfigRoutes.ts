@@ -1,7 +1,6 @@
 // Config, fleet host-config sync, review stats, and cerno stats routes for `/api/devtools/*`.
 import * as NodeOS from "node:os";
 
-import { aggregateReviewStats } from "@t3tools/playbook/statsAggregate";
 import type { ReviewStatsGroupBy, ReviewStatsSide } from "@t3tools/playbook/statsTypes";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as DateTime from "effect/DateTime";
@@ -20,7 +19,7 @@ import { jsonResponse, readJsonBody } from "./DevtoolsHttpContext.ts";
 import type { GuardGrantBroker } from "./GuardGrantBroker.ts";
 import type * as JobRegistry from "./jobs/JobRegistry.ts";
 import * as ReviewStats from "./ReviewStats.ts";
-import * as ReviewStatsThreads from "./ReviewStatsThreads.ts";
+import * as ReviewStatsSqlCache from "./ReviewStatsSqlCache.ts";
 
 export const handleConfigAndStatsRoute = Effect.fn("DevtoolsConfigRoutes.handle")(
   function* (input: {
@@ -44,7 +43,11 @@ export const handleConfigAndStatsRoute = Effect.fn("DevtoolsConfigRoutes.handle"
         : [];
       const refresh = url.searchParams.get("refresh") === "1";
       const snapshot = yield* Effect.promise((signal) =>
-        DevtoolsFleetConfigCache.getCachedFleetConfigSnapshot({ refresh, signal }),
+        DevtoolsFleetConfigCache.getCachedFleetConfigSnapshot({
+          refresh,
+          allowStaleWhileRevalidate: true,
+          signal,
+        }),
       );
       const resolved = {
         playbookChallenge: DevtoolsConfig.resolveReviewRolePlan(
@@ -239,78 +242,10 @@ export const handleConfigAndStatsRoute = Effect.fn("DevtoolsConfigRoutes.handle"
       const forceRefresh = sp.get("refresh") === "1" || sp.has("_r");
 
       const sqlOpt = yield* Effect.serviceOption(SqlClient.SqlClient);
-      let lookup: ReviewStatsThreads.ThreadSubmitterLookup | undefined;
-      let delegatedReviews:
-        | ReadonlyArray<ReviewStatsThreads.DelegatedReviewSubagentRow>
-        | undefined;
-      if (Option.isSome(sqlOpt)) {
-        const cachedLookup = ReviewStats.getCachedSubmitterLookup(forceRefresh);
-        if (cachedLookup) {
-          lookup = cachedLookup;
-        } else {
-          const rows = yield* sqlOpt.value<{
-            readonly thread_id: string;
-            readonly model: string | null;
-            readonly instance_id: string | null;
-            readonly provider: string | null;
-            readonly default_provider: string | null;
-            readonly options_json: string | null;
-            readonly branch: string | null;
-            readonly worktree_path: string | null;
-            readonly is_subagent: number;
-          }>`
-          SELECT
-            thread_id,
-            json_extract(payload_json, '$.modelSelection.model') AS model,
-            json_extract(payload_json, '$.modelSelection.instanceId') AS instance_id,
-            json_extract(payload_json, '$.modelSelection.provider') AS provider,
-            default_provider,
-            json_extract(payload_json, '$.modelSelection.options') AS options_json,
-            json_extract(payload_json, '$.branch') AS branch,
-            json_extract(payload_json, '$.worktreePath') AS worktree_path,
-            CASE
-              WHEN thread_id LIKE 'thread:delegated-task:%'
-                OR COALESCE(json_extract(payload_json, '$.lineage.relationshipToParent'), '') = 'subagent'
-              THEN 1
-              ELSE 0
-            END AS is_subagent
-          FROM orchestration_v2_projection_threads
-          WHERE deleted_at IS NULL
-          ORDER BY updated_at ASC
-        `.pipe(Effect.orElseSucceed(() => []));
-          lookup = ReviewStatsThreads.buildSubmitterLookupFromRows(rows);
-          ReviewStats.setCachedSubmitterLookup(lookup);
-        }
-
-        const cachedDelegated = ReviewStats.getCachedDelegatedReviews(forceRefresh);
-        if (cachedDelegated) {
-          delegatedReviews = cachedDelegated;
-        } else {
-          const subRows = yield* sqlOpt.value<ReviewStatsThreads.RawSubagentProjectionRow>`
-          SELECT
-            subagent_id,
-            thread_id,
-            child_thread_id,
-            status,
-            started_at,
-            completed_at,
-            updated_at,
-            provider,
-            driver,
-            provider_instance_id,
-            payload_json
-          FROM orchestration_v2_projection_subagents
-          WHERE status = 'completed'
-            AND child_thread_id IS NOT NULL
-            AND json_extract(payload_json, '$.prompt') LIKE 'Act as the review sub-agent%'
-          ORDER BY COALESCE(completed_at, updated_at) DESC
-          LIMIT 2000
-        `.pipe(Effect.orElseSucceed(() => []));
-          const mapped = ReviewStatsThreads.mapRawDelegatedReviewRows(subRows);
-          delegatedReviews = mapped;
-          ReviewStats.setCachedDelegatedReviews(mapped);
-        }
-      }
+      const { lookup, delegatedReviews } = yield* ReviewStatsSqlCache.loadReviewSqlInputs(
+        sqlOpt,
+        forceRefresh,
+      );
 
       const hostnameOpt = yield* Effect.serviceOption(HostProcess.Hostname);
       const localHostName = Option.getOrElse(hostnameOpt, () => NodeOS.hostname());
@@ -320,7 +255,7 @@ export const handleConfigAndStatsRoute = Effect.fn("DevtoolsConfigRoutes.handle"
         { forceRefresh, delegatedReviews },
       );
       return jsonResponse(
-        aggregateReviewStats(records, {
+        ReviewStats.aggregateReviewStatsCached(records, {
           side,
           by,
           source,

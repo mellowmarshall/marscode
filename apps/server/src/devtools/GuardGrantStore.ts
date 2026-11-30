@@ -7,20 +7,17 @@ import {
   type SignDeployApprovalInput,
   type SignDeployApprovalResult,
 } from "@t3tools/guard-protocol/deploy-approval";
-import { normalizeRepoSlug, normalizeSortedUnique } from "@t3tools/guard-protocol/digests";
+import { normalizeRepoSlug } from "@t3tools/guard-protocol/digests";
 import {
   sanitizeText,
   validateGuardAndCommand,
-  type ActiveGuardBundleGrant,
   type ActiveSecretGrant,
   type GuardBundleSpec,
   type UnifiedActiveGrant,
 } from "@t3tools/guard-protocol/protocol";
 import {
-  BUNDLE_GRANT_MAX_AGE_MS,
   ensureGuardSigningKeyPair,
   generateGuardSigningKeyPair,
-  signBundleGrant,
   verifyBundleGrant,
   type GuardSigningKeyPair,
 } from "@t3tools/guard-protocol/signing";
@@ -34,6 +31,7 @@ import {
   type GuardCombinedAuditResult,
 } from "./GuardAuditFiles.ts";
 import {
+  buildSignedBundleGrantInput,
   bundleKeyOf,
   onceGrantKey,
   toPublicBundleGrant,
@@ -42,6 +40,7 @@ import {
   type SecretGrantProvider,
   type StoredOnceGrant,
 } from "./GuardBrokerTypes.ts";
+import { GuardGrantStoreCache } from "./GuardGrantStoreCache.ts";
 import { GuardPlanGrants, PLAN_KEY_PREFIX } from "./GuardPlanGrants.ts";
 import { canonicalCwd, resolveConfiguredStateDir } from "./GuardSocketPath.ts";
 
@@ -53,6 +52,7 @@ export class GuardGrantStore {
   private readonly preapproved = new Map<string, StoredOnceGrant>();
   readonly plans = new GuardPlanGrants();
   private readonly memoryBundles = new Map<string, StoredGuardBundleGrant>();
+  private readonly readCache = new GuardGrantStoreCache();
   private readonly signingKeyPair: GuardSigningKeyPair | null;
   private readonly bundlePersistence: GuardBundlePersistence | undefined;
   private readonly secretGrants: SecretGrantProvider | undefined;
@@ -221,56 +221,22 @@ export class GuardGrantStore {
     if (!this.signingKeyPair) {
       return { signature: "", persisted: Promise.resolve(false) };
     }
-    const bKey = bundleKeyOf(input.guard, input.bundle);
-    const repoSlug = normalizeRepoSlug(input.bundle.repo);
-    const gateIds = normalizeSortedUnique(input.bundle.gates.map((g) => g.gateId));
-    const createdMs = Date.parse(input.nowIso);
-    const expiresAt = new Date(
-      (Number.isFinite(createdMs) ? createdMs : Date.now()) + BUNDLE_GRANT_MAX_AGE_MS,
-    ).toISOString();
-    const signature = signBundleGrant(
-      {
-        v: 1,
-        grantId: input.grantId,
-        bundleKey: bKey,
-        threadId: input.threadId,
-        repo: repoSlug,
-        branch: input.bundle.branch,
-        prOrIssue: input.bundle.prOrIssue,
-        guard: input.guard,
-        gateIds,
-        protectedPaths: input.bundle.protectedPaths,
-        protectedDiffSha256: input.bundle.protectedDiffSha256,
-        bodySha256: input.bundle.bodySha256,
-        approvedAt: input.nowIso,
-        expiresAt,
-        approvedVia: input.approvedVia,
-      },
-      this.signingKeyPair.privateKeyPem,
-    );
+    const grantInput = buildSignedBundleGrantInput({
+      grantId: input.grantId,
+      guard: input.guard,
+      threadId: input.threadId,
+      cwd: input.cwd,
+      bundle: input.bundle,
+      reason: input.reason,
+      approvedVia: input.approvedVia,
+      nowIso: input.nowIso,
+      privateKeyPem: this.signingKeyPair.privateKeyPem,
+    });
     if (this.bundlePersistence) {
       const persisted = this.bundlePersistence
-        .createBundleGrant({
-          grantId: input.grantId,
-          bundleKey: bKey,
-          threadId: input.threadId,
-          repo: repoSlug,
-          branch: input.bundle.branch,
-          worktree: input.cwd,
-          prOrIssue: input.bundle.prOrIssue,
-          guard: input.guard,
-          gateIds,
-          protectedPaths: input.bundle.protectedPaths,
-          protectedDiffSha256: input.bundle.protectedDiffSha256,
-          bodySha256: input.bundle.bodySha256,
-          summary: input.bundle.summary,
-          reason: input.reason,
-          approvedVia: input.approvedVia,
-          signature,
-          createdAt: input.nowIso,
-          expiresAt,
-        })
+        .createBundleGrant(grantInput)
         .then((superseded) => {
+          this.readCache.invalidateBundles();
           if (superseded > 0) {
             this.recordEvent({
               ts: input.nowIso,
@@ -280,7 +246,7 @@ export class GuardGrantStore {
               scope: "bundle",
               argvSha256: "",
               command: [],
-              summary: `${repoSlug} ${input.bundle.branch}`,
+              summary: `${grantInput.repo} ${input.bundle.branch}`,
               reason: "superseded",
             });
           }
@@ -288,46 +254,34 @@ export class GuardGrantStore {
           return true;
         })
         .catch(() => false);
-      return { signature, persisted };
+      return { signature: grantInput.signature, persisted };
     }
 
     for (const [key, item] of this.memoryBundles) {
-      if (normalizeRepoSlug(item.repo) === repoSlug && item.branch === input.bundle.branch) {
+      if (normalizeRepoSlug(item.repo) === grantInput.repo && item.branch === input.bundle.branch) {
         this.memoryBundles.delete(key);
       }
     }
-    this.memoryBundles.set(memoryBundleKey(bKey, input.threadId), {
+    this.memoryBundles.set(memoryBundleKey(grantInput.bundleKey, input.threadId), {
       kind: "guard_bundle",
-      grantId: input.grantId,
-      bundleKey: bKey,
-      threadId: input.threadId,
-      repo: repoSlug,
-      branch: input.bundle.branch,
-      worktree: input.cwd,
-      prOrIssue: input.bundle.prOrIssue,
-      guard: input.guard,
-      gateIds,
-      protectedPaths: input.bundle.protectedPaths,
-      protectedDiffSha256: input.bundle.protectedDiffSha256,
-      bodySha256: input.bundle.bodySha256,
-      summary: input.bundle.summary,
-      reason: input.reason,
-      approvedVia: input.approvedVia,
-      signature,
-      createdAt: input.nowIso,
-      expiresAt,
+      ...grantInput,
       useCount: input.initialUseCount,
       lastUsedAt: input.initialUseCount > 0 ? input.nowIso : null,
     });
+    this.readCache.invalidateBundles();
     input.onPersisted();
-    return { signature, persisted: Promise.resolve(true) };
+    return { signature: grantInput.signature, persisted: Promise.resolve(true) };
   }
 
   recordBundleUse(grant: StoredGuardBundleGrant, nowIso: string, onUpdated: () => void): void {
+    this.readCache.invalidateBundles();
     if (this.bundlePersistence) {
       void this.bundlePersistence
         .recordBundleUse(grant.grantId, nowIso)
-        .then(() => onUpdated())
+        .then(() => {
+          this.readCache.invalidateBundles();
+          onUpdated();
+        })
         .catch(() => {});
       return;
     }
@@ -340,16 +294,19 @@ export class GuardGrantStore {
   }
 
   async listActiveGrants(): Promise<ReadonlyArray<UnifiedActiveGrant>> {
-    const nowMs = Date.now();
-    const rawBundles: ReadonlyArray<StoredGuardBundleGrant> = this.bundlePersistence
-      ? await this.bundlePersistence.listActiveBundleGrants().catch(() => [])
-      : Array.from(this.memoryBundles.values());
-    const bundleGrants: ReadonlyArray<ActiveGuardBundleGrant> = rawBundles
-      .filter((row) => this.verifyStoredBundle(row, nowMs))
-      .map(toPublicBundleGrant);
-    const secretGrants: ReadonlyArray<ActiveSecretGrant> = this.secretGrants
-      ? await this.secretGrants.listActiveGrants().catch(() => [])
-      : [];
+    const [bundleGrants, secretGrants] = await Promise.all([
+      this.readCache.getOrLoadBundles(async (nowMs) => {
+        const rawBundles: ReadonlyArray<StoredGuardBundleGrant> = this.bundlePersistence
+          ? await this.bundlePersistence.listActiveBundleGrants().catch(() => [])
+          : Array.from(this.memoryBundles.values());
+        return rawBundles
+          .filter((row) => this.verifyStoredBundle(row, nowMs))
+          .map(toPublicBundleGrant);
+      }),
+      this.secretGrants
+        ? this.secretGrants.listActiveGrants().catch(() => [] as ReadonlyArray<ActiveSecretGrant>)
+        : Promise.resolve([] as ReadonlyArray<ActiveSecretGrant>),
+    ]);
     return [...bundleGrants, ...secretGrants].toSorted((a, b) =>
       a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : 0,
     );
@@ -375,6 +332,7 @@ export class GuardGrantStore {
       }
     }
     if (revoked) {
+      if (!isSecret) this.readCache.invalidateBundles();
       this.recordEvent({
         ts: nowIso,
         eventType: "revoked",
@@ -408,6 +366,7 @@ export class GuardGrantStore {
       }
     }
     if (count > 0) {
+      this.readCache.invalidateBundles();
       this.recordEvent({
         ts: nowIso,
         eventType: "revoked",
@@ -427,9 +386,11 @@ export class GuardGrantStore {
     const repoSlug = normalizeRepoSlug(repo);
     const nowIso = new Date().toISOString();
     if (this.bundlePersistence?.revokeByRepoPr) {
-      return await this.bundlePersistence
+      const count = await this.bundlePersistence
         .revokeByRepoPr(repoSlug, prNumber, nowIso, reason)
         .catch(() => 0);
+      if (count > 0) this.readCache.invalidateBundles();
+      return count;
     }
     const plain = String(prNumber);
     const hashed = `#${prNumber}`;
@@ -445,12 +406,17 @@ export class GuardGrantStore {
         count += 1;
       }
     }
+    if (count > 0) this.readCache.invalidateBundles();
     return count;
   }
 
   recordEvent(event: GuardGrantEventRecord): void {
+    this.readCache.invalidateEvents();
     if (!this.bundlePersistence) return;
-    void this.bundlePersistence.appendEvent(event).catch(() => {});
+    void this.bundlePersistence
+      .appendEvent(event)
+      .then(() => this.readCache.invalidateEvents())
+      .catch(() => {});
   }
 
   private resolveOverridesLogPath(): string {
@@ -464,8 +430,11 @@ export class GuardGrantStore {
   private async loadMergedAudit(
     sourceLimit: number,
   ): Promise<ReadonlyArray<Record<string, unknown>>> {
-    const dbEvents = this.bundlePersistence
-      ? await this.bundlePersistence.listRecentEvents(sourceLimit).catch(() => [])
+    const persistence = this.bundlePersistence;
+    const dbEvents = persistence
+      ? await this.readCache.getOrLoadEvents(sourceLimit, (lim) =>
+          persistence.listRecentEvents(lim).catch(() => []),
+        )
       : [];
     return mergeAuditSources(this.resolveOverridesLogPath(), dbEvents, sourceLimit);
   }

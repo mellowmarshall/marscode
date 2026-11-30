@@ -241,6 +241,31 @@ describe("review stats store", () => {
       reviewer: { family: "Opus" },
     });
   });
+
+  it("incrementally reads newly appended JSONL lines without re-parsing old bytes", () => {
+    const dir = makeTempDir("pb-stats-jsonl-");
+    const jsonlPath = NodePath.join(dir, "review-stats.jsonl");
+    const oldTimeSec = Date.parse("2026-11-01T00:00:00.000Z") / 1000;
+    const paths = {
+      playbookStateDir: NodePath.join(dir, "pb"),
+      shipJobsDir: NodePath.join(dir, "jobs"),
+      jsonlPath,
+    };
+    const r1 = record({ id: "ship:101", timestamp: "2026-11-01T00:00:00Z" });
+    const r2 = record({ id: "ship:102", timestamp: "2026-11-02T00:00:00Z" });
+    expect(appendReviewStatRecord(r1, jsonlPath)).toBe(true);
+    NodeFS.utimesSync(jsonlPath, oldTimeSec, oldTimeSec);
+    expect(collectReviewRecords(paths).map((r) => r.id)).toEqual(["ship:101"]);
+
+    // Append second record and verify incremental byte-offset read sees both records.
+    expect(appendReviewStatRecord(r2, jsonlPath)).toBe(true);
+    NodeFS.utimesSync(jsonlPath, oldTimeSec + 5, oldTimeSec + 5);
+    expect(
+      collectReviewRecords(paths)
+        .map((r) => r.id)
+        .toSorted(),
+    ).toEqual(["ship:101", "ship:102"]);
+  });
 });
 
 describe("review stats aggregation", () => {

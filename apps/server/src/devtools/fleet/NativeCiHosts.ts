@@ -105,6 +105,18 @@ function fileSignature(filePath: string | null): string {
   }
 }
 
+function hostsDirProbeSignature(hostsDir: string): string {
+  try {
+    const names = NodeFS.readdirSync(hostsDir).filter(
+      (name) => name.endsWith(".probe") || name.endsWith(".off"),
+    );
+    names.sort();
+    return names.map((name) => `${name}=${fileSignature(NodePath.join(hostsDir, name))}`).join(",");
+  } catch {
+    return "missing";
+  }
+}
+
 interface ToggleRecord {
   readonly at: number;
   readonly ciOff: boolean;
@@ -130,6 +142,12 @@ export class NativeCiHosts {
     readonly key: string;
     readonly source: FleetHostsReport | null;
     readonly report: FleetHostsReport | null;
+  } | null = null;
+  private toolDriftCache: {
+    readonly atMs: number;
+    readonly key: string;
+    readonly source: FleetHostsReport | null;
+    readonly report: ToolDriftReport | null;
   } | null = null;
 
   constructor(options?: {
@@ -175,7 +193,7 @@ export class NativeCiHosts {
   private reportWithManifestHosts(): FleetHostsReport | null {
     const manifestFile = this.manifestPath?.trim() || resolveCiHostsPath();
     const hostsDir = NodePath.dirname(hostOffFilePath(this.queueRoot, "_"));
-    const key = `${manifestFile ?? ""}|${fileSignature(manifestFile)}|${fileSignature(hostsDir)}`;
+    const key = `${manifestFile ?? ""}|${fileSignature(manifestFile)}|${fileSignature(hostsDir)}|${hostsDirProbeSignature(hostsDir)}`;
     const cached = this.panelCache;
     if (cached && cached.key === key && cached.source === this.report) return cached.report;
     const report = this.buildReportWithManifestHosts(manifestFile ?? undefined);
@@ -279,6 +297,7 @@ export class NativeCiHosts {
       targetHost && this.report ? mergeHostReports(this.report, wireReport) : wireReport;
     const finalRep = this.applyToggles(merged, startedAt);
     this.report = finalRep;
+    this.toolDriftCache = null;
     this.lastError = "";
     atomicWriteJson(this.stateFile, finalRep);
     return {
@@ -322,6 +341,7 @@ export class NativeCiHosts {
     };
     this.toggled.set(targetHost, rec);
     this.panelCache = null;
+    this.toolDriftCache = null;
     if (this.report) {
       this.report = this.applyToggles(this.report, 0);
       atomicWriteJson(this.stateFile, this.report);
@@ -371,11 +391,28 @@ export class NativeCiHosts {
   /**
    * Computes a fresh eligible-host tool-drift report using hot-reloaded `ci-hosts.json`,
    * cached `<queueRoot>/hosts/*.probe` inventories (falling back to `hosts-check.json`),
-   * and freshly read repository tool declarations.
+   * and freshly read repository tool declarations. Cached briefly while manifest and hosts
+   * directory signatures stay unchanged to avoid repeated sync disk reads on 5s ticks.
    */
   getToolDriftReport(nowIso?: string): ToolDriftReport | null {
+    const manifestFile = this.manifestPath?.trim() || resolveCiHostsPath();
+    const hostsDir = NodePath.dirname(hostOffFilePath(this.queueRoot, "_"));
+    const key = `${manifestFile ?? ""}|${fileSignature(manifestFile)}|${fileSignature(hostsDir)}|${hostsDirProbeSignature(hostsDir)}`;
+    const nowMs = Date.now();
+    const cached = this.toolDriftCache;
+    if (
+      cached &&
+      cached.key === key &&
+      cached.source === this.report &&
+      nowMs - cached.atMs < 15_000
+    ) {
+      return cached.report;
+    }
     const loaded = loadCiHostsManifest({ overridePath: this.manifestPath });
-    if (!loaded.ok || !loaded.manifest) return null;
+    if (!loaded.ok || !loaded.manifest) {
+      this.toolDriftCache = { atMs: nowMs, key, source: this.report, report: null };
+      return null;
+    }
     const cachedProbes = readCachedProbesByHost(this.queueRoot, loaded.manifest);
     const reportProbes = probesFromHostsReport(this.report);
     const mergedProbes: Record<string, Readonly<Record<string, string>> | null> = {};
@@ -385,18 +422,23 @@ export class NativeCiHosts {
       mergedProbes[host.name] = probe;
       if (probe) anyProbe = true;
     }
-    if (!anyProbe) return null;
+    if (!anyProbe) {
+      this.toolDriftCache = { atMs: nowMs, key, source: this.report, report: null };
+      return null;
+    }
     const repos = collectRepoToolRequirements({
       queueRoot: this.queueRoot,
       extraRepoDirs: this.repoDirs,
     });
-    return evaluateToolDrift({
+    const report = evaluateToolDrift({
       queueRoot: this.queueRoot,
       manifest: loaded.manifest,
       probesByHost: mergedProbes,
       repos,
       at: nowIso ?? this.hostExecDeps?.nowIso?.() ?? this.report?.at ?? new Date().toISOString(),
     });
+    this.toolDriftCache = { atMs: nowMs, key, source: this.report, report };
+    return report;
   }
 
   /** Bounded non-root convergence pass reusing `hostProvision.ts` with per-host backoff and dedup. */
@@ -405,6 +447,7 @@ export class NativeCiHosts {
     readonly onProgress?: ((line: string) => void) | undefined;
     readonly onChanged?: (() => void) | undefined;
   }): Promise<ReconcileToolDriftResult> {
+    this.toolDriftCache = null;
     const res = await reconcileToolDrift({
       queueRoot: this.queueRoot,
       manifestPath: this.manifestPath,

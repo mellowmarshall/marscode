@@ -12,7 +12,7 @@ import * as GitWorkflowService from "../../git/GitWorkflowService.ts";
 import * as GitVcsDriver from "../../vcs/GitVcsDriver.ts";
 import * as VcsDriverRegistry from "../../vcs/VcsDriverRegistry.ts";
 import * as VcsProcess from "../../vcs/VcsProcess.ts";
-import { makeFleetWorktreesCollector } from "./FleetWorktrees.ts";
+import { makeFleetWorktreesCollector, parseWorktreeListPorcelainZ } from "./FleetWorktrees.ts";
 
 const NOW = "2026-11-27T12:00:00Z";
 const NOW_MS = Date.parse(NOW);
@@ -20,6 +20,7 @@ const RECENT = "2026-11-27T11:00:00Z";
 const MONTH_AGO = "2026-10-27T12:00:00Z";
 
 const mergedHeads = new Map<string, string>();
+let branchPullRequestCalls = 0;
 
 const platformLayer = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer);
 const testLayer = GitWorkflowService.layer.pipe(
@@ -33,6 +34,7 @@ const testLayer = GitWorkflowService.layer.pipe(
     Layer.mock(GitManager.GitManager)({
       // Stands in for the GitHub host: the branch's pull request merged at a recorded head.
       branchPullRequest: ({ branch }) => {
+        branchPullRequestCalls += 1;
         const headSha = mergedHeads.get(branch);
         return Effect.succeed(
           headSha === undefined
@@ -137,7 +139,60 @@ it.layer(platformLayer)("FleetWorktrees", (it) => {
           { total: 3, dirty: 1, merged: 1, stale: 1 },
         );
         assert.strictEqual(panel.stuck, 1);
+
+        // Repeat collect reuses cached PR/commit facts without re-querying GitHub, while still seeing new dirty edits.
+        const prCallsAfterFirst = branchPullRequestCalls;
+        yield* fileSystem.writeFileString(`${tmp}/wt-old/new-edit.txt`, "changed\n");
+        const panel2 = yield* collector.collect({
+          projectRoots: [primary, `${tmp}/wt-dirty`, `${tmp}/not-a-repo`],
+          nowMs: NOW_MS + 10_000,
+        });
+        assert.strictEqual(branchPullRequestCalls, prCallsAfterFirst);
+        assert.strictEqual(panel2.dirty, 2);
+        assert.strictEqual(panel2.merged, 1);
       }).pipe(Effect.scoped, Effect.provide(testLayer)),
+  );
+
+  it.effect(
+    "parses NUL-delimited worktree porcelain output including detached and prunable entries",
+    () =>
+      Effect.sync(() => {
+        const sample = [
+          "worktree /repo/primary",
+          "HEAD aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "branch refs/heads/main",
+          "",
+          "worktree /repo/wt with spaces",
+          "HEAD bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "detached",
+          "",
+          "worktree /repo/wt-gone",
+          "HEAD cccccccccccccccccccccccccccccccccccccccc",
+          "branch refs/heads/feat/gone",
+          "prunable gitdir file points to non-existent location",
+          "",
+        ].join("\0");
+        assert.deepEqual(parseWorktreeListPorcelainZ(sample), [
+          {
+            path: "/repo/primary",
+            headSha: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            branch: "main",
+            prunable: false,
+          },
+          {
+            path: "/repo/wt with spaces",
+            headSha: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            branch: "",
+            prunable: false,
+          },
+          {
+            path: "/repo/wt-gone",
+            headSha: "cccccccccccccccccccccccccccccccccccccccc",
+            branch: "feat/gone",
+            prunable: true,
+          },
+        ]);
+      }),
   );
 
   it.effect("returns an empty panel when no project has linked worktrees", () =>

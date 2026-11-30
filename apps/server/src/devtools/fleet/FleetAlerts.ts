@@ -178,6 +178,108 @@ function parseFinding(raw: unknown): AuditFinding {
   };
 }
 
+interface ParsedAuditReport {
+  readonly at: string;
+  readonly atMs: number;
+  readonly pending: number;
+  readonly reposCount: number;
+  readonly scope: string;
+  readonly firstError: string | null;
+  readonly reportState: string;
+  readonly installation: AuditFinding;
+  readonly activeIssues: ReadonlyArray<AuditFinding>;
+}
+
+interface CachedAuditFile {
+  readonly signature: string;
+  readonly parsed: ParsedAuditReport | { readonly errorDetail: string };
+}
+
+const AUDIT_CACHE_MAX_ENTRIES = 16;
+const AUDIT_CACHE_MIN_BYTES = 8_192;
+const AUDIT_CACHE_SETTLE_MS = 1_000;
+const auditReportCache = new Map<string, CachedAuditFile>();
+
+function parseAuditReportText(text: string): ParsedAuditReport | { readonly errorDetail: string } {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return { errorDetail: "Audit report is invalid" };
+  }
+  const report = asRecord(parsed);
+  if (report.schema !== 1) {
+    return { errorDetail: "Audit report is invalid" };
+  }
+  const at = str(report.at);
+  const atMs = Date.parse(at);
+  const pending = typeof report.pending === "number" ? report.pending : 0;
+  const repos = Array.isArray(report.repos) ? report.repos : [];
+  const errors = Array.isArray(report.errors) ? report.errors.map(str).filter(Boolean) : [];
+  const rawIssues = Array.isArray(report.issues) ? report.issues : [];
+  const activeIssues: AuditFinding[] = [];
+  for (const rawIssue of rawIssues) {
+    const issue = parseFinding(rawIssue);
+    if (AUDIT_SETTLED_STATES.has(issue.state) || issue.detail === "Evidence check pending") {
+      continue;
+    }
+    activeIssues.push(issue);
+  }
+  return {
+    at,
+    atMs,
+    pending,
+    reposCount: repos.length,
+    scope: str(report.scope),
+    firstError: errors[0] ?? null,
+    reportState: str(report.state),
+    installation: parseFinding(report.installation),
+    activeIssues,
+  };
+}
+
+function loadParsedAuditReport(
+  auditPath: string,
+  nowMs: number,
+): ParsedAuditReport | { readonly errorDetail: string } {
+  let cacheSig: string | null = null;
+  try {
+    const st = NodeFS.lstatSync(auditPath);
+    if (!st.isFile() || st.isSymbolicLink()) {
+      auditReportCache.delete(auditPath);
+      return { errorDetail: "Audit report is not a regular file" };
+    }
+    if (st.size > AUDIT_MAX_BYTES) {
+      auditReportCache.delete(auditPath);
+      return { errorDetail: "Audit report is too large" };
+    }
+    if (st.size >= AUDIT_CACHE_MIN_BYTES || Math.abs(nowMs - st.mtimeMs) >= AUDIT_CACHE_SETTLE_MS) {
+      cacheSig = `${st.dev}:${st.ino}:${st.size}:${st.mtimeMs}:${st.ctimeMs}`;
+      const cached = auditReportCache.get(auditPath);
+      if (cached && cached.signature === cacheSig) {
+        return cached.parsed;
+      }
+    }
+  } catch {
+    auditReportCache.delete(auditPath);
+  }
+
+  const file = readBoundedRegularFile(auditPath, AUDIT_MAX_BYTES);
+  if (!file.ok) {
+    auditReportCache.delete(auditPath);
+    return { errorDetail: file.detail };
+  }
+  const result = parseAuditReportText(file.text);
+  if (cacheSig !== null) {
+    if (auditReportCache.size >= AUDIT_CACHE_MAX_ENTRIES && !auditReportCache.has(auditPath)) {
+      const oldest = auditReportCache.keys().next().value;
+      if (oldest !== undefined) auditReportCache.delete(oldest);
+    }
+    auditReportCache.set(auditPath, { signature: cacheSig, parsed: result });
+  }
+  return result;
+}
+
 /**
  * Reads the host-guards GitHub audit report. Missing, invalid, incomplete, or stale
  * evidence never yields an all-ok panel.
@@ -192,35 +294,22 @@ export function readGitHubAuditAlerts(
     state: "silent",
     detail: "No readable audit report",
   };
-  const file = readBoundedRegularFile(auditPath, AUDIT_MAX_BYTES);
-  if (!file.ok) return [{ ...missing, detail: file.detail }];
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(file.text);
-  } catch {
-    return [{ ...missing, detail: "Audit report is invalid" }];
+  const loaded = loadParsedAuditReport(auditPath, nowMs);
+  if ("errorDetail" in loaded) {
+    return [{ ...missing, detail: loaded.errorDetail }];
   }
-  const report = asRecord(parsed);
-  if (report.schema !== 1) {
-    return [{ ...missing, detail: "Audit report is invalid" }];
-  }
-  const at = str(report.at);
-  const atMs = Date.parse(at);
+  const { at, atMs, pending, reposCount, scope, firstError, reportState, installation } = loaded;
   const stale =
     !Number.isFinite(atMs) ||
     nowMs - atMs > AUDIT_STALE_AFTER_MS ||
     atMs > nowMs + AUDIT_FUTURE_SKEW_MS;
-  const pending = typeof report.pending === "number" ? report.pending : 0;
-  const repos = Array.isArray(report.repos) ? report.repos : [];
-  const errors = Array.isArray(report.errors) ? report.errors.map(str).filter(Boolean) : [];
-  const reportState = str(report.state);
 
-  let detail = `${pending} checks pending; ${repos.length} repositories; ${str(report.scope)}`;
-  if (errors.length > 0) detail += `; ${errors[0]}`;
+  let detail = `${pending} checks pending; ${reposCount} repositories; ${scope}`;
+  if (firstError) detail += `; ${firstError}`;
   const coverageOk =
     !stale &&
-    repos.length > 0 &&
-    errors.length === 0 &&
+    reposCount > 0 &&
+    firstError === null &&
     pending === 0 &&
     (reportState === "ok" || reportState === "findings");
   const items: FleetAlertItem[] = [
@@ -233,7 +322,6 @@ export function readGitHubAuditAlerts(
     },
   ];
 
-  const installation = parseFinding(report.installation);
   const installState: FleetAlertState = stale
     ? "silent"
     : installation.state === "verified"
@@ -250,11 +338,7 @@ export function readGitHubAuditAlerts(
   });
 
   const byRepo = new Map<string, { unverified: number; stale: number; firstNumber: number }>();
-  const issues = Array.isArray(report.issues) ? report.issues.map(parseFinding) : [];
-  for (const issue of issues) {
-    if (AUDIT_SETTLED_STATES.has(issue.state) || issue.detail === "Evidence check pending") {
-      continue;
-    }
+  for (const issue of loaded.activeIssues) {
     const tally = byRepo.get(issue.repo) ?? { unverified: 0, stale: 0, firstNumber: 0 };
     if (!stale && !issue.stale && issue.state === "unverified") {
       if (tally.unverified === 0) tally.firstNumber = issue.number;

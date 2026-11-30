@@ -100,13 +100,20 @@ export async function getCachedFleetConfigSnapshot(
   input: {
     readonly refresh?: boolean | undefined;
     readonly maxAgeMs?: number | undefined;
+    readonly allowStaleWhileRevalidate?: boolean | undefined;
     readonly signal?: AbortSignal | undefined;
     readonly options?: Omit<FleetConfigOptions, "signal"> | undefined;
   } = {},
 ): Promise<FleetConfigSnapshot> {
   const maxAgeMs = input.maxAgeMs ?? DEFAULT_CACHE_TTL_MS;
-  if (!input.refresh && cachedSnapshot && Date.now() - cachedAtMs < maxAgeMs) {
-    return mergeFreshLocalConfig(cachedSnapshot, input.options?.localConfigPath);
+  if (!input.refresh && cachedSnapshot) {
+    if (Date.now() - cachedAtMs < maxAgeMs) {
+      return mergeFreshLocalConfig(cachedSnapshot, input.options?.localConfigPath);
+    }
+    if (input.allowStaleWhileRevalidate) {
+      void startBackgroundRefresh(input.options).catch(() => undefined);
+      return mergeFreshLocalConfig(cachedSnapshot, input.options?.localConfigPath);
+    }
   }
   const promise = startBackgroundRefresh(input.options);
   return awaitWithSignal(promise, input.signal);

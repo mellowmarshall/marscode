@@ -763,5 +763,37 @@ describe("DevtoolsFleetConfigCache startup warmup and drift refresh", () => {
     const afterTtlExpiry = await getCachedFleetConfigSnapshot({ maxAgeMs: 0, options: opts });
     expect(sshCalls).toBe(callsBeforeExpiry + 1);
     expect(afterTtlExpiry.hosts[1]?.config?.challenge_timeout_s).toBe(360);
+
+    // 6. Stale-while-revalidate returns cached snapshot immediately while refreshing SSH in background.
+    const swrGate = Promise.withResolvers<void>();
+    remoteTimeout = 420;
+    let swrCalls = 0;
+    const swrRunner: SshRunner = async () => {
+      swrCalls += 1;
+      await swrGate.promise;
+      return {
+        exitCode: 0,
+        stdout: JSON.stringify({ challenge_timeout_s: remoteTimeout }),
+        stderr: "",
+      };
+    };
+    const swrImmediate = await getCachedFleetConfigSnapshot({
+      maxAgeMs: 0,
+      allowStaleWhileRevalidate: true,
+      options: { ...opts, sshRunner: swrRunner },
+    });
+    expect(swrImmediate.hosts[1]?.config?.challenge_timeout_s).toBe(360);
+    expect(swrCalls).toBe(1);
+    // Joining the already-in-flight background refresh reuses the single SSH call.
+    const swrSettledPromise = getCachedFleetConfigSnapshot({
+      maxAgeMs: 0,
+      options: { ...opts, sshRunner: swrRunner },
+    });
+    swrGate.resolve();
+    const swrSettled = await swrSettledPromise;
+    expect(swrSettled.hosts[1]?.config?.challenge_timeout_s).toBe(420);
+    expect(swrCalls).toBe(1);
+    const swrUpdated = await getCachedFleetConfigSnapshot({ options: opts });
+    expect(swrUpdated.hosts[1]?.config?.challenge_timeout_s).toBe(420);
   });
 });

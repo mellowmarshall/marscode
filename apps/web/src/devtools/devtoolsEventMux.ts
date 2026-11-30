@@ -362,7 +362,8 @@ export function subscribeMuxTopic(
         }
       });
     } else if (topic === "devdeck:active" || !ch.coalesceIsDowngrade) {
-      scheduleMuxSync(ch, MOUNT_COALESCE_MS, false);
+      // Explicit upgrade to active fleet console should reconnect immediately without mount coalescing delay.
+      scheduleMuxSync(ch, topic === "devdeck:active" ? 0 : MOUNT_COALESCE_MS, false);
     }
   }
 

@@ -24,7 +24,7 @@ import { readReaperDockerRulesSync } from "./ReaperDockerPolicy.ts";
 import { sweepHost, TMP_MAX_AGE_HOURS } from "./ReaperHostSweep.ts";
 import { findOrphans, signalVerified, type OrphanTarget } from "./ReaperOrphans.ts";
 import { manifestHistoryRoots, PathGuard } from "./ReaperPathGuard.ts";
-import { scanProcessPaths } from "./ReaperProcPaths.ts";
+import { scanProcessPaths, scanProcessPathsCached } from "./ReaperProcPaths.ts";
 import { collectHostScan } from "./ReaperScanSnapshot.ts";
 import { sweepTmpRoots, tmpCandidateRoots, type SweepContext } from "./ReaperTempSweep.ts";
 import type {
@@ -38,6 +38,7 @@ const HOUR_MS = 3_600_000;
 const SCAN_INTERVAL_MS = 15 * 60_000;
 const RUN_INTERVAL_MS = 4 * HOUR_MS;
 const CARGO_INTERVAL_MS = 24 * HOUR_MS;
+const STATUS_CACHE_TTL_MS = 15_000;
 
 export class ReaperService extends Context.Service<
   ReaperService,
@@ -89,6 +90,12 @@ const make = Effect.gen(function* () {
   const tracksFiles = yield* makeGitTracksFiles();
   const runFork = Effect.runForkWith(yield* Effect.context<never>());
   const log = (message: string) => void runFork(Effect.logInfo(`[reaper] ${message}`));
+  let cachedStatus: { readonly atMs: number; readonly value: ReaperStatus } | null = null;
+  let inFlightStatus: Promise<ReaperStatus> | null = null;
+
+  const invalidateStatusCache = () => {
+    cachedStatus = null;
+  };
 
   const context = Effect.gen(function* () {
     const settings = yield* settingsService.getSettings.pipe(
@@ -110,6 +117,7 @@ const make = Effect.gen(function* () {
     );
     yield* Ref.set(latest, scan);
     yield* Ref.set(lastScanAt, ctx.nowMs);
+    invalidateStatusCache();
     return scan;
   });
 
@@ -124,6 +132,7 @@ const make = Effect.gen(function* () {
     // A blind or failed scan removed nothing, so the daily gate stays open for the next pass.
     if (!dryRun && result.aborted_reason === null) {
       yield* Effect.promise(() => writeStamp(cargoStamp, ctx.iso));
+      invalidateStatusCache();
     }
     return result;
   });
@@ -201,40 +210,69 @@ const make = Effect.gen(function* () {
     } satisfies ReaperRunSummary;
   });
 
-  const status = Effect.gen(function* () {
-    const ctx = yield* context;
-    const scan = yield* liveScan;
+  const computeStatus = async (ctx: {
+    readonly manifest: StorageManifest.StorageManifest;
+    readonly historyRoots: ReadonlyArray<string>;
+    readonly nowMs: number;
+  }): Promise<ReaperStatus> => {
+    const [scan, orphans, tmpRoots, stamp, worktrees] = await Promise.all([
+      scanProcessPathsCached({ uid, platform }),
+      findOrphans(platform),
+      tmpCandidateRoots(platform, env),
+      stampAge(cargoStamp, ctx.nowMs),
+      NodeFSP.readdir(ctx.manifest.worktreesDir).catch(() => [] as string[]),
+    ]);
     const guard = new PathGuard([...(scan?.paths ?? []), ...ctx.historyRoots]);
     const livePaths = scan?.paths.size ?? 0;
-    return yield* Effect.promise(async (): Promise<ReaperStatus> => {
-      const orphans = await findOrphans(platform);
-      const sweep: SweepContext = { uid, nowMs: ctx.nowMs, guard, dryRun: true, log };
-      const tmp = await sweepTmpRoots(
-        await tmpCandidateRoots(platform, env),
-        sweep,
-        TMP_MAX_AGE_HOURS,
-      );
-      const stamp = await stampAge(cargoStamp, ctx.nowMs);
-      const worktrees = await NodeFSP.readdir(ctx.manifest.worktreesDir).catch(
-        () => [] as string[],
-      );
-      return {
-        protected: {
-          sessions: ctx.historyRoots.length,
-          worktrees: worktrees.length,
-          paths: livePaths,
-        },
-        orphan_candidates: orphans.map((o) => ({ pid: o.pid, cmd: o.cmd, age_s: o.ageS })),
-        stale_tmp: {
-          max_age_hours: TMP_MAX_AGE_HOURS,
-          roots: tmp.roots,
-          dirs: tmp.dirs,
-          files: tmp.files,
-          skipped_active: tmp.skippedActive,
-        },
-        cargo_last_run: { stamp_path: cargoStamp, last_run: stamp.text, age_s: stamp.ageS },
-      };
-    });
+    const sweep: SweepContext = { uid, nowMs: ctx.nowMs, guard, dryRun: true, log };
+    const tmp = await sweepTmpRoots(tmpRoots, sweep, TMP_MAX_AGE_HOURS);
+    return {
+      protected: {
+        sessions: ctx.historyRoots.length,
+        worktrees: worktrees.length,
+        paths: livePaths,
+      },
+      orphan_candidates: orphans.map((o) => ({ pid: o.pid, cmd: o.cmd, age_s: o.ageS })),
+      stale_tmp: {
+        max_age_hours: TMP_MAX_AGE_HOURS,
+        roots: tmp.roots,
+        dirs: tmp.dirs,
+        files: tmp.files,
+        skipped_active: tmp.skippedActive,
+      },
+      cargo_last_run: { stamp_path: cargoStamp, last_run: stamp.text, age_s: stamp.ageS },
+    };
+  };
+
+  const refreshStatusInFlight = (ctx: {
+    readonly manifest: StorageManifest.StorageManifest;
+    readonly historyRoots: ReadonlyArray<string>;
+    readonly nowMs: number;
+  }): Promise<ReaperStatus> => {
+    if (inFlightStatus !== null) return inFlightStatus;
+    const promise = computeStatus(ctx)
+      .then((value) => {
+        cachedStatus = { atMs: ctx.nowMs, value };
+        return value;
+      })
+      .finally(() => {
+        if (inFlightStatus === promise) inFlightStatus = null;
+      });
+    inFlightStatus = promise;
+    return promise;
+  };
+
+  const status = Effect.gen(function* () {
+    const nowMs = yield* Clock.currentTimeMillis;
+    if (cachedStatus !== null) {
+      if (nowMs - cachedStatus.atMs >= STATUS_CACHE_TTL_MS && inFlightStatus === null) {
+        const ctx = yield* context;
+        void refreshStatusInFlight(ctx).catch(() => undefined);
+      }
+      return cachedStatus.value;
+    }
+    const ctx = yield* context;
+    return yield* Effect.promise(() => refreshStatusInFlight(ctx));
   });
 
   const exclusive = <A>(effect: Effect.Effect<A>) => permit.withPermits(1)(effect);

@@ -185,18 +185,24 @@ export class NativeSessionsScanner {
     const items: FleetSessionItem[] = [];
     const canCloseOnPlatform = this.platform === "linux";
 
-    for (const p of candidates) {
-      const [startTicks, linuxComm, cwd] = await Promise.all([
-        readLinuxProcStartTicks(p.pid, this.platform),
-        this.platform === "linux"
-          ? NodeFSP.readFile(`/proc/${p.pid}/comm`, "utf8")
-              .then((s) => s.trim())
-              .catch(() => "")
-          : Promise.resolve(""),
-        this.platform === "linux"
-          ? NodeFSP.readlink(`/proc/${p.pid}/cwd`).catch(() => undefined)
-          : Promise.resolve(undefined),
-      ]);
+    const inspected = await Promise.all(
+      candidates.map(async (p) => {
+        const [startTicks, linuxComm, cwd] = await Promise.all([
+          readLinuxProcStartTicks(p.pid, this.platform),
+          this.platform === "linux"
+            ? NodeFSP.readFile(`/proc/${p.pid}/comm`, "utf8")
+                .then((s) => s.trim())
+                .catch(() => "")
+            : Promise.resolve(""),
+          this.platform === "linux"
+            ? NodeFSP.readlink(`/proc/${p.pid}/cwd`).catch(() => undefined)
+            : Promise.resolve(undefined),
+        ]);
+        return { p, startTicks, linuxComm, cwd };
+      }),
+    );
+
+    for (const { p, startTicks, linuxComm, cwd } of inspected) {
       const displayName = linuxComm || p.comm || `pid-${p.pid}`;
       if (PROTECTED_COMM_RE.test(displayName)) continue;
 

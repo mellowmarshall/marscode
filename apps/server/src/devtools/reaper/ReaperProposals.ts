@@ -28,8 +28,8 @@ import * as ReaperPolicy from "../ReaperPolicy.ts";
 import type { ReaperPolicyRule } from "../ReaperPolicyToml.ts";
 import { makeGitTracksFiles } from "../ReaperRulePathChecks.ts";
 import * as StorageManifest from "../StorageManifest.ts";
-import { manifestHistoryRoots } from "./ReaperPathGuard.ts";
-import { scanProcessPaths } from "./ReaperProcPaths.ts";
+import { manifestHistoryRoots, PathGuard } from "./ReaperPathGuard.ts";
+import { scanProcessPathsCached } from "./ReaperProcPaths.ts";
 import { previewRule } from "./ReaperRulePreview.ts";
 
 const MAX_PENDING = 50;
@@ -37,6 +37,7 @@ const MAX_PENDING_PER_THREAD = 20;
 const PREVIEW_TTL_MS = 60_000;
 // Each rule check may run git; a batch of them shares a few processes at a time.
 const RULE_CHECK_CONCURRENCY = 4;
+const PREVIEW_CONCURRENCY = 6;
 
 export class ReaperProposalNotFoundError extends Schema.TaggedError<ReaperProposalNotFoundError>()(
   "ReaperProposalNotFoundError",
@@ -175,20 +176,28 @@ const make = Effect.fn("ReaperProposals.make")(function* (options: {
     const stale = proposals.filter((p) => !previews.has(p.id));
     if (stale.length > 0) {
       const m = yield* manifest;
-      const historyRoots = yield* Effect.promise(() => manifestHistoryRoots(m));
-      const scan = yield* Effect.promise(() => scanProcessPaths({ uid, platform }));
-      for (const proposal of stale) {
-        const preview = yield* Effect.promise(() =>
-          previewRule(proposal, {
-            scan,
-            historyRoots,
-            uid,
-            nowMs,
-            homeDir: options.homeDir,
-            tracksFiles,
-          }).catch(() => null),
-        );
-        previews.set(proposal.id, { atMs: nowMs, preview });
+      const [historyRoots, scan] = yield* Effect.promise(() =>
+        Promise.all([manifestHistoryRoots(m), scanProcessPathsCached({ uid, platform })]),
+      );
+      const guard = new PathGuard([...(scan?.paths ?? []), ...historyRoots]);
+      const computed = yield* Effect.forEach(
+        stale,
+        (proposal) =>
+          Effect.promise(() =>
+            previewRule(proposal, {
+              scan,
+              guard,
+              historyRoots,
+              uid,
+              nowMs,
+              homeDir: options.homeDir,
+              tracksFiles,
+            }).catch(() => null),
+          ).pipe(Effect.map((preview) => ({ id: proposal.id, preview }))),
+        { concurrency: PREVIEW_CONCURRENCY },
+      );
+      for (const item of computed) {
+        previews.set(item.id, { atMs: nowMs, preview: item.preview });
       }
     }
     return proposals.map((proposal) => ({
@@ -271,23 +280,14 @@ const make = Effect.fn("ReaperProposals.make")(function* (options: {
           return yield* new ReaperProposalNotFoundError({ id: input.id });
         }
         if (input.decision === "accept") {
-          const current = yield* Effect.promise(() =>
-            ReaperPolicy.readReaperPolicyStrict(roots, options.policyPath),
-          );
-          if (!current.ok) {
-            return yield* new ReaperProposalRefusedError({ id: input.id, reason: current.error });
-          }
           const written = yield* Effect.promise(() =>
-            ReaperPolicy.writeReaperPolicy(
-              [
-                ...current.document.rules,
-                {
-                  path: proposal.path,
-                  maxAgeDays: proposal.maxAgeDays,
-                  keepLatest: proposal.keepLatest,
-                  enabled: false,
-                },
-              ],
+            ReaperPolicy.appendAcceptedReaperPolicyRule(
+              {
+                path: proposal.path,
+                maxAgeDays: proposal.maxAgeDays,
+                keepLatest: proposal.keepLatest,
+                enabled: false,
+              },
               roots,
               options.policyPath,
               options.homeDir,

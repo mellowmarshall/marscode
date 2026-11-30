@@ -1,14 +1,22 @@
-// @effect-diagnostics nodeBuiltinImport:off - Shared broker interfaces and key builders.
+// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Shared broker interfaces and key builders.
 import type * as NodeNet from "node:net";
 
-import { computeBundleKey } from "@t3tools/guard-protocol/digests";
+import {
+  computeBundleKey,
+  normalizeRepoSlug,
+  normalizeSortedUnique,
+} from "@t3tools/guard-protocol/digests";
 import type {
   ActiveGuardBundleGrant,
   ActiveSecretGrant,
   GuardBundleSpec,
   PendingGuardRequest,
 } from "@t3tools/guard-protocol/protocol";
-import type { SignedBundleGrantPayload } from "@t3tools/guard-protocol/signing";
+import {
+  BUNDLE_GRANT_MAX_AGE_MS,
+  signBundleGrant,
+  type SignedBundleGrantPayload,
+} from "@t3tools/guard-protocol/signing";
 
 import type {
   CreateGuardBundleGrantInput,
@@ -155,5 +163,65 @@ export function toSignedBundlePayload(row: StoredGuardBundleGrant): SignedBundle
     approvedAt: row.createdAt,
     expiresAt: row.expiresAt,
     approvedVia: row.approvedVia,
+  };
+}
+
+export function buildSignedBundleGrantInput(input: {
+  readonly grantId: string;
+  readonly guard: string;
+  readonly threadId: string;
+  readonly cwd: string;
+  readonly bundle: GuardBundleSpec;
+  readonly reason: string;
+  readonly approvedVia: string;
+  readonly nowIso: string;
+  readonly privateKeyPem: string;
+}): CreateGuardBundleGrantInput {
+  const bKey = bundleKeyOf(input.guard, input.bundle);
+  const repoSlug = normalizeRepoSlug(input.bundle.repo);
+  const gateIds = normalizeSortedUnique(input.bundle.gates.map((g) => g.gateId));
+  const createdMs = Date.parse(input.nowIso);
+  const expiresAt = new Date(
+    (Number.isFinite(createdMs) ? createdMs : Date.now()) + BUNDLE_GRANT_MAX_AGE_MS,
+  ).toISOString();
+  const signature = signBundleGrant(
+    {
+      v: 1,
+      grantId: input.grantId,
+      bundleKey: bKey,
+      threadId: input.threadId,
+      repo: repoSlug,
+      branch: input.bundle.branch,
+      prOrIssue: input.bundle.prOrIssue,
+      guard: input.guard,
+      gateIds,
+      protectedPaths: input.bundle.protectedPaths,
+      protectedDiffSha256: input.bundle.protectedDiffSha256,
+      bodySha256: input.bundle.bodySha256,
+      approvedAt: input.nowIso,
+      expiresAt,
+      approvedVia: input.approvedVia,
+    },
+    input.privateKeyPem,
+  );
+  return {
+    grantId: input.grantId,
+    bundleKey: bKey,
+    threadId: input.threadId,
+    repo: repoSlug,
+    branch: input.bundle.branch,
+    worktree: input.cwd,
+    prOrIssue: input.bundle.prOrIssue,
+    guard: input.guard,
+    gateIds,
+    protectedPaths: input.bundle.protectedPaths,
+    protectedDiffSha256: input.bundle.protectedDiffSha256,
+    bodySha256: input.bundle.bodySha256,
+    summary: input.bundle.summary,
+    reason: input.reason,
+    approvedVia: input.approvedVia,
+    signature,
+    createdAt: input.nowIso,
+    expiresAt,
   };
 }

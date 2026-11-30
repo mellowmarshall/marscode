@@ -220,3 +220,128 @@ it.effect("queues the agent's proposed rules and writes accepted ones into the p
     );
   }).pipe(Effect.scoped),
 );
+
+it.effect(
+  "accepts a valid proposal despite unrelated disabled rules and settles already-present rules idempotently",
+  () =>
+    Effect.gen(function* () {
+      const root = NodeFS.realpathSync(
+        NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "reaper-")),
+      );
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => NodeFS.rmSync(root, { recursive: true, force: true })),
+      );
+      const homeDir = NodePath.join(root, "home");
+      const policyPath = NodePath.join(root, "policy.toml");
+      const cacheA = NodePath.join(homeDir, ".cache", "tool-a");
+      const cacheB = NodePath.join(homeDir, ".cache", "tool-b");
+      const linkTarget = NodePath.join(root, "link-target");
+      const staleSymlink = NodePath.join(homeDir, ".cache", "stale-link");
+      NodeFS.mkdirSync(cacheA, { recursive: true });
+      NodeFS.mkdirSync(cacheB, { recursive: true });
+      NodeFS.mkdirSync(linkTarget, { recursive: true });
+      NodeFS.symlinkSync(linkTarget, staleSymlink);
+
+      // Existing policy holds an unrelated disabled rule pointing at a symlink (stale/disallowed).
+      NodeFS.writeFileSync(
+        policyPath,
+        [
+          "[[approved]]",
+          `path = "${staleSymlink}"`,
+          "max_age_days = 7",
+          "keep_latest = 1",
+          "enabled = false",
+          "",
+        ].join("\n"),
+      );
+
+      const layer = ReaperProposals.layerAt({ policyPath, homeDir }).pipe(
+        Layer.provideMerge(ServerSettings.layerTest()),
+        Layer.provideMerge(ServerConfig.layerTest(root, { prefix: "reaper-accept-hardened-" })),
+        Layer.provideMerge(ProcessRunner.layer),
+        Layer.provideMerge(NodeServices.layer),
+      );
+
+      yield* Effect.gen(function* () {
+        const proposals = yield* ReaperProposals.ReaperProposals;
+        const proposed = yield* proposals.propose({
+          rules: [
+            {
+              path: cacheA,
+              maxAgeDays: 14,
+              keepLatest: 2,
+              deletes: "Old tool-a cache entries.",
+              safeBecause: "Rebuilt on demand.",
+            },
+            {
+              path: cacheB,
+              maxAgeDays: 7,
+              keepLatest: 1,
+              deletes: "Old tool-b cache entries.",
+              safeBecause: "Rebuilt on demand.",
+            },
+          ],
+        });
+        expect(proposed.queued).toHaveLength(2);
+
+        // Accepting cacheA succeeds even though policy.toml has an unrelated disabled symlink rule.
+        const afterFirst = yield* proposals.decide({
+          id: proposed.queued[0]!.id,
+          decision: "accept",
+        });
+        expect(afterFirst.map((p) => p.path)).toEqual([cacheB]);
+        const rulesAfterFirst = ReaperPolicy.readReaperPolicySync([], policyPath).rules;
+        expect(rulesAfterFirst).toEqual([
+          { path: staleSymlink, maxAgeDays: 7, keepLatest: 1, enabled: false },
+          { path: cacheA, maxAgeDays: 14, keepLatest: 2, enabled: false },
+        ]);
+
+        // If cacheB is already added externally before accept, accept settles idempotently without duplicating.
+        NodeFS.appendFileSync(
+          policyPath,
+          [
+            "",
+            "[[approved]]",
+            `path = "${cacheB}"`,
+            "max_age_days = 30",
+            "keep_latest = 3",
+            "enabled = false",
+            "",
+          ].join("\n"),
+        );
+        const afterDup = yield* proposals.decide({
+          id: proposed.queued[1]!.id,
+          decision: "accept",
+        });
+        expect(afterDup).toEqual([]);
+        expect(
+          ReaperPolicy.readReaperPolicySync([], policyPath).rules.filter((r) => r.path === cacheB),
+        ).toHaveLength(1);
+
+        // An invalid ENABLED rule in policy.toml must still fail closed on accept.
+        const cacheC = NodePath.join(homeDir, ".cache", "tool-c");
+        NodeFS.mkdirSync(cacheC, { recursive: true });
+        const queuedC = (yield* proposals.propose({
+          rules: [
+            { path: cacheC, maxAgeDays: 7, keepLatest: 1, deletes: "old", safeBecause: "cache" },
+          ],
+        })).queued[0]!;
+        NodeFS.writeFileSync(
+          policyPath,
+          [
+            "[[approved]]",
+            `path = "${staleSymlink}"`,
+            "max_age_days = 7",
+            "keep_latest = 1",
+            "enabled = true",
+            "",
+          ].join("\n"),
+        );
+        const refusedEnabled = yield* proposals
+          .decide({ id: queuedC.id, decision: "accept" })
+          .pipe(Effect.flip);
+        expect(refusedEnabled._tag).toBe("ReaperProposalRefusedError");
+        expect(refusedEnabled.message).toContain("Refusing symlink cleanup rule path");
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.scoped),
+);

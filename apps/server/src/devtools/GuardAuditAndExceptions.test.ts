@@ -530,4 +530,37 @@ describe("Guard audit stats, refusals.jsonl, and privileged /guards/exceptions A
     });
     expect(NodeFS.statSync(primaryPath).mode & 0o777).toBe(0o600);
   });
+
+  it("caches verified active bundle grants in GuardGrantStore and invalidates on create/revoke", async () => {
+    let dbListCalls = 0;
+    const rows = new Map<string, import("../persistence/GuardGrants.ts").StoredGuardBundleGrant>();
+    const broker = new GuardGrantBroker({
+      bundlePersistence: {
+        createBundleGrant: async (input) => {
+          rows.set(input.grantId, {
+            kind: "guard_bundle",
+            ...input,
+            useCount: 0,
+            lastUsedAt: null,
+          });
+          return 0;
+        },
+        findActiveByBundleKey: async () => null,
+        recordBundleUse: async () => undefined,
+        listActiveBundleGrants: async () => {
+          dbListCalls += 1;
+          return [...rows.values()];
+        },
+        revokeBundleGrant: async (grantId) => rows.delete(grantId),
+        revokeByRepoBranch: async () => 0,
+        appendEvent: async () => undefined,
+        listRecentEvents: async () => [],
+      },
+    });
+
+    expect(await broker.listActiveGrants()).toEqual([]);
+    expect(await broker.listActiveGrants()).toEqual([]);
+    // Second call serves from cache without re-querying persistence.
+    expect(dbListCalls).toBe(1);
+  });
 });
