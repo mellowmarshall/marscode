@@ -3147,7 +3147,7 @@
   "f3c22fd9c4b24e51": "Procesos con carga alta",
   "993e1bcf78a1d36f": "stopped",
   "b1687c7b2b91e569": "Abrir {name}",
-  "381ceed77cb8b2b3": "Stop {name}",
+  "381ceed77cb8b2b3": "Detener {name}",
   "4b4ef3f2e2ed2c56": "Iniciar {name}",
   "9015661a31598ba9": "Hide {n} stopped",
   "b941bdc90dc726e4": "Mostrar {n} detenidos",
@@ -12963,6 +12963,7 @@
   "9c015d3d034316cb": "Usa las flechas para ajustar el valor enfocado. Mantén Shift para pasos más grandes. Usa Inicio y Fin para el mínimo y el máximo. Pulsa Tab para pasar entre saturación y brillo.",
   "8639d5532561f87f": "Cerrar",
   "e1186ad82ee08b33": "Cerrar",
+  "a4579e548b768663": "Mostrar barra lateral",
   "a1b11a1cf39c9dc9": "Cambiar el tamaño de la barra lateral",
   "c557090df5722838": "Alternar barra lateral",
   "bbde430e56272901": "Arrastra para cambiar el tamaño de la barra lateral",
@@ -13649,5 +13650,13 @@
   "27d76249d09eb69f": "Guía de revisión lista",
   "faa3bb26abb39c93": "Falló la guía de revisión",
   "b7df38b7d8792d78": "Abrir guía",
-  "9e91e9a77b664e4e": "No se pudo iniciar una guía de revisión"
+  "9e91e9a77b664e4e": "No se pudo iniciar una guía de revisión",
+  "5b9fda36b610d25c": "Detener",
+  "1d372f6d555dde3c": "Detener todos los dispositivos",
+  "2461bdd8e58e0a72": "No se puede cambiar el nombre de los entornos de T3 Connect aquí.",
+  "97b2dbeab0530a77": "No se pudo cambiar el nombre del entorno",
+  "dbb0d030f5ddf24d": "No se guardó la etiqueta.",
+  "7a5b4572ef7aeae7": "Cambiar nombre del entorno",
+  "12213bee093a9859": "Etiqueta",
+  "a7f525695195f5b3": "Cambiar nombre…"
 }
