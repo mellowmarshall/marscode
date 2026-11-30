@@ -32,8 +32,17 @@ export interface ChatCanvasMeasurements {
 
 interface ChatCanvasStoreState {
   readonly measurements: ChatCanvasMeasurements;
+  /**
+   * The last measurement taken with the right panel open and with it closed. A thread switch can
+   * open or close the panel, and laying out with the other state's width costs a second layout
+   * pass before the first paint.
+   */
+  readonly measurementsByRightPanel: {
+    readonly open?: ChatCanvasMeasurements;
+    readonly closed?: ChatCanvasMeasurements;
+  };
   readonly detailsCardMeasurement: DetailsCardMeasurement | null;
-  readonly setMeasurements: (next: ChatCanvasMeasurements) => void;
+  readonly setMeasurements: (next: ChatCanvasMeasurements, rightPanelOpen: boolean) => void;
   readonly setDetailsCardWidth: (next: number) => void;
   readonly measureDetailsCard: (next: DetailsCardMeasurement) => void;
 }
@@ -75,21 +84,35 @@ export const createChatCanvasStore = () =>
       ...INITIAL_MEASUREMENTS,
       detailsCardWidth: readSavedThreadDetailsCardWidth(),
     },
+    measurementsByRightPanel: {},
     detailsCardMeasurement: null,
-    setMeasurements: (next) =>
+    setMeasurements: (next, rightPanelOpen) =>
       set((state) => {
         const merged =
           next.detailsCardWidth === undefined && state.measurements.detailsCardWidth !== undefined
             ? { ...next, detailsCardWidth: state.measurements.detailsCardWidth }
             : next;
-        return sameMeasurements(state.measurements, merged) ? state : { measurements: merged };
+        const key = rightPanelOpen ? "open" : "closed";
+        const known = state.measurementsByRightPanel[key];
+        const measurements = known && sameMeasurements(known, merged) ? known : merged;
+        if (measurements === known && measurements === state.measurements) return state;
+        return {
+          measurements,
+          measurementsByRightPanel: { ...state.measurementsByRightPanel, [key]: measurements },
+        };
       }),
     setDetailsCardWidth: (next) =>
       set((state) => {
         const detailsCardWidth = clampThreadDetailsCardWidth(next);
-        return state.measurements.detailsCardWidth === detailsCardWidth
-          ? state
-          : { measurements: { ...state.measurements, detailsCardWidth } };
+        if (state.measurements.detailsCardWidth === detailsCardWidth) return state;
+        const { open, closed } = state.measurementsByRightPanel;
+        return {
+          measurements: { ...state.measurements, detailsCardWidth },
+          measurementsByRightPanel: {
+            ...(open ? { open: { ...open, detailsCardWidth } } : {}),
+            ...(closed ? { closed: { ...closed, detailsCardWidth } } : {}),
+          },
+        };
       }),
     measureDetailsCard: (next) =>
       set((state) => {
@@ -104,6 +127,9 @@ export const createChatCanvasStore = () =>
   }));
 
 export type ChatCanvasStore = ReturnType<typeof createChatCanvasStore>;
+
+export const selectCanvasMeasurements = (state: ChatCanvasStoreState, rightPanelOpen: boolean) =>
+  state.measurementsByRightPanel[rightPanelOpen ? "open" : "closed"] ?? state.measurements;
 
 export function resolveChatCanvasModel({
   measurements,

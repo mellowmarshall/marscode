@@ -27,7 +27,13 @@ function Workspace({ canvasWidth = 1280 }: { readonly canvasWidth?: number }) {
   return (
     <div style={{ display: "flex", width: canvasWidth, height: 600 }}>
       <div ref={anchor} />
-      <ChatCanvas store={store} threadRef={threadRef} preview={null} composerOverlayElement={null}>
+      <ChatCanvas
+        store={store}
+        rightPanelOpen={false}
+        threadRef={threadRef}
+        preview={null}
+        composerOverlayElement={null}
+      >
         <button type="button">Chat</button>
         <ThreadDetailsCard
           threadRef={threadRef}
