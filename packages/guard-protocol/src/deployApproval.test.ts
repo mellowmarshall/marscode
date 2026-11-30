@@ -304,6 +304,44 @@ describe("deployApproval", () => {
         ok: false,
         error: "deploy approval env 'test' does not cover 'prod'",
       });
+
+      // Zero-flag invocation reads SHIP_QUEUE_* bindings and fails closed on mismatch or missing vars.
+      const prevSqEnv = {
+        SHIP_QUEUE_GH_REPO: process.env.SHIP_QUEUE_GH_REPO,
+        SHIP_QUEUE_REPO: process.env.SHIP_QUEUE_REPO,
+        SHIP_QUEUE_DEPLOY_ENV: process.env.SHIP_QUEUE_DEPLOY_ENV,
+        SHIP_QUEUE_DEPLOY_SHA: process.env.SHIP_QUEUE_DEPLOY_SHA,
+      };
+      try {
+        delete process.env.SHIP_QUEUE_GH_REPO;
+        delete process.env.SHIP_QUEUE_REPO;
+        delete process.env.SHIP_QUEUE_DEPLOY_ENV;
+        delete process.env.SHIP_QUEUE_DEPLOY_SHA;
+
+        // Missing repo/env/sha fails closed with exit 64.
+        expect(await runGuardCli(["verify-deploy-approval"], { allowTestOverride: true })).toBe(64);
+
+        process.env.SHIP_QUEUE_GH_REPO = "acme/demo";
+        process.env.SHIP_QUEUE_DEPLOY_ENV = "test";
+        process.env.SHIP_QUEUE_DEPLOY_SHA = SHA_A;
+        stdoutChunks.length = 0;
+        expect(await runGuardCli(["verify-deploy-approval"], { allowTestOverride: true })).toBe(0);
+        expect(JSON.parse(stdoutChunks.join(""))).toMatchObject({ ok: true });
+
+        // Test approval fails when SHIP_QUEUE_DEPLOY_ENV=prod with no flags given.
+        process.env.SHIP_QUEUE_DEPLOY_ENV = "prod";
+        stdoutChunks.length = 0;
+        expect(await runGuardCli(["verify-deploy-approval"], { allowTestOverride: true })).toBe(1);
+        expect(JSON.parse(stdoutChunks.join(""))).toMatchObject({
+          ok: false,
+          error: "deploy approval env 'test' does not cover 'prod'",
+        });
+      } finally {
+        for (const [k, v] of Object.entries(prevSqEnv)) {
+          if (v === undefined) delete process.env[k];
+          else process.env[k] = v;
+        }
+      }
     } finally {
       process.stdout.write = origWrite;
       for (const [k, v] of Object.entries(prevEnv)) {

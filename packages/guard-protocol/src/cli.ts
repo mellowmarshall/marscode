@@ -319,9 +319,18 @@ function runVerifyDeployApproval(rest: ReadonlyArray<string>, allowTestOverride:
     parsed.values.get("--file")?.trim() ||
     process.env.SHIP_QUEUE_DEPLOY_APPROVAL_FILE?.trim() ||
     "";
-  if (!filePath) {
+  const repo =
+    parsed.values.get("--repo")?.trim() ||
+    process.env.SHIP_QUEUE_GH_REPO?.trim() ||
+    process.env.SHIP_QUEUE_REPO?.trim() ||
+    "";
+  const rawEnv =
+    parsed.values.get("--env")?.trim() || process.env.SHIP_QUEUE_DEPLOY_ENV?.trim() || "";
+  const sha = parsed.values.get("--sha")?.trim() || process.env.SHIP_QUEUE_DEPLOY_SHA?.trim() || "";
+  if (!filePath || !repo || !rawEnv || !sha) {
     process.stderr.write(
-      "usage: marscode-guard verify-deploy-approval [--file PATH] [--repo SLUG] [--env default|test|prod|both] [--sha SHA]\n",
+      "usage: marscode-guard verify-deploy-approval [--file PATH] [--repo SLUG] [--env default|test|prod|both] [--sha SHA]\n" +
+        "  missing required binding(s): provide flags or SHIP_QUEUE_DEPLOY_APPROVAL_FILE, SHIP_QUEUE_GH_REPO/SHIP_QUEUE_REPO, SHIP_QUEUE_DEPLOY_ENV, SHIP_QUEUE_DEPLOY_SHA\n",
     );
     return 64;
   }
@@ -332,17 +341,16 @@ function runVerifyDeployApproval(rest: ReadonlyArray<string>, allowTestOverride:
     );
     return 64;
   }
-  const rawEnv = parsed.values.get("--env")?.trim();
-  if (rawEnv !== undefined && !isValidDeployApprovalEnv(rawEnv)) {
+  if (!isValidDeployApprovalEnv(rawEnv)) {
     process.stdout.write(`${JSON.stringify({ ok: false, error: `invalid --env '${rawEnv}'` })}\n`);
     return 64;
   }
   const res = readAndVerifyDeployApprovalFile({
     filePath,
     pubkeyPath: allowTestOverride ? pubkey : undefined,
-    repo: parsed.values.get("--repo"),
+    repo,
     env: rawEnv,
-    commitSha: parsed.values.get("--sha"),
+    commitSha: sha,
     allowTestOverride,
   });
   process.stdout.write(
