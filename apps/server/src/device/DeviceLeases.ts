@@ -58,16 +58,27 @@ export const readOnlyEmulatorArgs = (env: NodeJS.ProcessEnv): string | undefined
     : undefined;
 
 /**
+ * The socket of a local X display (`:0`, `:1.0`); a forwarded or remote display (`localhost:10.0`)
+ * has none, and host GL through it is unusable.
+ */
+export const localX11Socket = (env: NodeJS.ProcessEnv): string | undefined => {
+  const display = /^:(\d+)(\.\d+)?$/.exec(env.DISPLAY ?? "");
+  return display ? `/tmp/.X11-unix/X${display[1]}` : undefined;
+};
+
+/**
  * The hub boots emulators with `-gpu auto -no-window`, which is software rendering when there is no
- * window; qemu has crashed there on apps that draw through Skia texture views. A Linux server with a
- * display can reach the host GPU instead. A `-gpu` the caller set is left alone.
+ * window; qemu has crashed there on apps that draw through Skia texture views. A Linux server whose
+ * local X display is live can reach the host GPU instead; with a stale display host GL leaves a qemu
+ * that never reaches adb. A `-gpu` the caller set is left alone.
  */
 export const hostGpuEmulatorArgs = (
   env: NodeJS.ProcessEnv,
   platform: NodeJS.Platform,
+  displayIsLive: boolean,
 ): string | undefined =>
   platform === "linux" &&
-  Boolean(env.DISPLAY || env.WAYLAND_DISPLAY) &&
+  displayIsLive &&
   !/(^|\s)-gpu(\s|$)/.test(env.EXPO_DEVICE_HUB_EMULATOR_EXTRA_ARGS ?? "")
     ? "-gpu host"
     : undefined;

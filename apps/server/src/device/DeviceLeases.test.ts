@@ -11,6 +11,7 @@ import {
   MAX_LOCAL_EMULATORS,
   makeDeviceLeases,
   hostGpuEmulatorArgs,
+  localX11Socket,
   readOnlyEmulatorArgs,
 } from "./DeviceLeases.ts";
 
@@ -96,23 +97,23 @@ describe("deviceLeaseOptions", () => {
     );
   });
 
-  it("puts emulators on the host GPU only on a Linux server with a display and no caller choice", () => {
-    expect(hostGpuEmulatorArgs({ DISPLAY: ":0" }, "linux")).toBe("-gpu host");
-    expect(hostGpuEmulatorArgs({ WAYLAND_DISPLAY: "wayland-0" }, "linux")).toBe("-gpu host");
-    expect(hostGpuEmulatorArgs({}, "linux")).toBeUndefined();
-    expect(hostGpuEmulatorArgs({ DISPLAY: "" }, "linux")).toBeUndefined();
-    expect(hostGpuEmulatorArgs({ DISPLAY: ":0" }, "darwin")).toBeUndefined();
-    expect(hostGpuEmulatorArgs({ DISPLAY: ":0" }, "win32")).toBeUndefined();
+  it("puts emulators on the host GPU only on a Linux server with a live local display and no caller choice", () => {
+    expect(localX11Socket({ DISPLAY: ":0" })).toBe("/tmp/.X11-unix/X0");
+    expect(localX11Socket({ DISPLAY: ":12.0" })).toBe("/tmp/.X11-unix/X12");
+    for (const DISPLAY of [undefined, "", "localhost:10.0", "host:0", "wayland-0"]) {
+      expect(localX11Socket({ DISPLAY })).toBeUndefined();
+    }
+    expect(hostGpuEmulatorArgs({}, "linux", true)).toBe("-gpu host");
+    expect(hostGpuEmulatorArgs({}, "linux", false)).toBeUndefined();
+    expect(hostGpuEmulatorArgs({}, "darwin", true)).toBeUndefined();
+    expect(hostGpuEmulatorArgs({}, "win32", true)).toBeUndefined();
     for (const extra of ["-gpu swiftshader_indirect", "-memory 4096 -gpu off", "-gpu"]) {
       expect(
-        hostGpuEmulatorArgs({ DISPLAY: ":0", EXPO_DEVICE_HUB_EMULATOR_EXTRA_ARGS: extra }, "linux"),
+        hostGpuEmulatorArgs({ EXPO_DEVICE_HUB_EMULATOR_EXTRA_ARGS: extra }, "linux", true),
       ).toBeUndefined();
     }
     expect(
-      hostGpuEmulatorArgs(
-        { DISPLAY: ":0", EXPO_DEVICE_HUB_EMULATOR_EXTRA_ARGS: "-memory 4096" },
-        "linux",
-      ),
+      hostGpuEmulatorArgs({ EXPO_DEVICE_HUB_EMULATOR_EXTRA_ARGS: "-memory 4096" }, "linux", true),
     ).toBe("-gpu host");
   });
 });

@@ -766,19 +766,29 @@ it.effect(
           Effect.provideService(FileSystem.FileSystem, FileSystem.makeNoop({})),
         );
       expect(missing.XDG_RUNTIME_DIR).toBeUndefined();
-      for (const [platform, display, extra, expected] of [
-        ["linux", ":0", undefined, "-gpu host"],
-        ["linux", ":0", "-memory 4096", "-gpu host -memory 4096"],
-        ["linux", ":0", "-gpu swiftshader_indirect", "-gpu swiftshader_indirect"],
-        ["linux", undefined, undefined, undefined],
-        ["darwin", ":0", undefined, undefined],
+      for (const [platform, display, socket, extra, expected] of [
+        ["linux", ":0", true, undefined, "-gpu host"],
+        ["linux", ":0", true, "-memory 4096", "-gpu host -memory 4096"],
+        ["linux", ":0", true, "-gpu swiftshader_indirect", "-gpu swiftshader_indirect"],
+        ["linux", ":0", false, undefined, undefined],
+        ["linux", "localhost:10.0", true, undefined, undefined],
+        ["linux", undefined, true, undefined, undefined],
+        ["darwin", ":0", true, undefined, undefined],
       ] as const) {
         const result = yield* LocalDeviceHost.__testing
           .hubEnvironment({ DISPLAY: display, EXPO_DEVICE_HUB_EMULATOR_EXTRA_ARGS: extra })
           .pipe(
             Effect.provideService(HostProcess.Platform, platform),
             Effect.provideService(HostProcess.UserId, undefined),
-            Effect.provideService(FileSystem.FileSystem, FileSystem.makeNoop({})),
+            Effect.provideService(
+              FileSystem.FileSystem,
+              FileSystem.makeNoop({
+                exists: (path) => {
+                  expect(path).toBe("/tmp/.X11-unix/X0");
+                  return Effect.succeed(socket);
+                },
+              }),
+            ),
           );
         expect(result.EXPO_DEVICE_HUB_EMULATOR_EXTRA_ARGS).toBe(expected);
       }
