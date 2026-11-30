@@ -80,7 +80,9 @@ function nodeShimRealNode(procFs: ProcFsReader): string | null {
     return null;
   }
   const line = /^REAL_NODE='(\/[^'\n]+)'$/m.exec(procFs.readText(shim) ?? "")?.[1];
-  return line ?? null;
+  if (!line) return null;
+  const real = procFs.realpath(line);
+  return UNSAFE_PATH_PREFIXES.some((prefix) => real.startsWith(prefix)) ? null : line;
 }
 
 function resolveTrustedInterpreter(

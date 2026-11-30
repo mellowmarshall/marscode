@@ -194,6 +194,23 @@ describe("drillTrust env values that end in '='", () => {
       ),
     ).toBe(false);
 
+    const tmpNode = "/tmp/node";
+    expect(
+      checkDrill(
+        path,
+        {},
+        {},
+        {
+          exe: tmpNode,
+          script: "scripts/drill.mjs",
+          files: {
+            [tmpNode]: { uid: 1000, mode: 0o100755 },
+            ...shim(`REAL_NODE='${tmpNode}'\n`),
+          },
+        },
+      ),
+    ).toBe(false);
+
     const realBash = "/usr/libexec/cerno-real/bash";
     expect(
       checkDrill(
