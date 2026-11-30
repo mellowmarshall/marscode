@@ -1,6 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off globalDate:off - Native dependency hold engine: content-bound pre-approval validation and atomic SQLite idempotency.
 import * as NodeCrypto from "node:crypto";
 
+import { normalizeDepRepoKey } from "./depsEcosystems.ts";
 import {
   computeReportDigest,
   readRegisteredRepoDependencyFiles,
@@ -218,7 +219,7 @@ export async function decideShipQueueDeps(
   if (!DEP_REPORT_ID_RE.test(input.reportId)) {
     return { ok: false, error: "Invalid dependency report ID", errorCode: "invalid_input" };
   }
-  const repo = input.reportId.split(":", 1)[0] ?? "";
+  const repo = normalizeDepRepoKey(input.reportId.split(":", 1)[0] ?? "");
   if (!DEP_REPO_NAME_RE.test(repo)) {
     return { ok: false, error: "Invalid repository name", errorCode: "invalid_input" };
   }

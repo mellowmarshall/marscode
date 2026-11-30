@@ -9,6 +9,7 @@ import {
   takeChallengeOverride,
 } from "./challengeGate.ts";
 import { cleanupMergedJob } from "./cleanup.ts";
+import { checkJobDepsGate, recordDepAttemptOutcome } from "./depsGate.ts";
 import { houseStages, protectedDiffDigest } from "./houseGate.ts";
 import {
   appendLog,
@@ -47,15 +48,9 @@ export interface DueWorkResult {
   readonly busyRepos: ReadonlyArray<string>;
 }
 
-/** How often a job parked on an owner action re-checks its grant (read-only) on the worker's tick. */
 const ACTION_RECHECK_MS = 10_000;
 const lastActionCheck = new Map<string, string>();
 
-/**
- * A parked job resumes on its own once the owner's grant lands: the worker peeks (never
- * consumes) the grant for the digest it waits on, so no watch re-arm is needed and no rebase
- * runs while nothing changed.
- */
 async function ownerActionGranted(deps: ShipQueueDeps, job: JobRecord): Promise<boolean> {
   const now = deps.clock.now();
   const last = lastActionCheck.get(job.id);
@@ -175,6 +170,12 @@ async function finishMergedJob(
     return "ended";
   }
   await runPostMergeSync(deps, requireJob(deps.root, job.id), pr);
+  recordDepAttemptOutcome({
+    queueRoot: deps.root,
+    repo: job.repo,
+    jobId: job.id,
+    outcome: "merged",
+  });
   endJob(
     deps.root,
     job.id,
@@ -184,10 +185,6 @@ async function finishMergedJob(
   return "ended";
 }
 
-/**
- * Whether a job's PR already landed: its record says so, or the forge does. The forge covers a
- * worker that died between the merge and recording it; a forge it cannot ask leaves it waiting.
- */
 async function mergedAlready(deps: ShipQueueDeps, job: JobRecord): Promise<boolean | null> {
   if (!job.pr) return false;
   if (job.merge_exit === 0) return true;
@@ -229,22 +226,22 @@ export async function runJob(deps: ShipQueueDeps, id: string): Promise<JobStep> 
   };
   const stop = (reason: string): JobStep => {
     if (!cancelled()) failJob(deps.root, id, reason, deps.clock);
+    recordDepAttemptOutcome({ queueRoot: deps.root, repo: job.repo, jobId: id, outcome: "failed" });
     return "ended";
   };
   if (cancelled()) return "ended";
   if (job.retry_after && Date.parse(deps.clock.now()) < Date.parse(job.retry_after)) {
     return "blocked";
   }
-
-  // The watch that started the job exits on ACTION_REQUIRED by design; the owner's approval
-  // (and the thread notice the broker sends) is what resumes it, not a re-armed watch.
   const parkedOnAction = job.state === "waiting" && job.waiting_for === "action";
+  const parkedOnDeps = job.state === "waiting" && job.waiting_for === "dependencies";
   if (parkedOnAction) {
     if (!(await ownerActionGranted(deps, job))) return "blocked";
     appendLog(deps.root, id, `owner approval landed at ${deps.clock.now()}; resuming`);
+  } else if (parkedOnDeps) {
+    if ((await checkJobDepsGate(deps, job, job.branch)) === "blocked") return "blocked";
+    job = requireJob(deps.root, id);
   } else if (isParkedOnChallenge(job)) {
-    // A challenged job waits on hold up to 60s without blocking later jobs in the repo;
-    // once resumed it advances, and once expired it fails and leaves the queue.
     if (!takeChallengeOverride(deps, job)) {
       if (!challengeUnanswered(deps, job)) return "blocked";
       appendLog(
@@ -288,6 +285,8 @@ export async function runJob(deps: ShipQueueDeps, id: string): Promise<JobStep> 
   }
   job = updateJob(deps.root, id, { rebased_onto: rebase.onto });
   if (cancelled()) return "ended";
+  if ((await checkJobDepsGate(deps, job, rebase.head)) === "blocked") return "blocked";
+  job = requireJob(deps.root, id);
 
   forgetStaleReview(deps.root, id, rebase.head);
 

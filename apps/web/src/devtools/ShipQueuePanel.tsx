@@ -31,6 +31,7 @@ import {
   SHIP_QUEUE_WIDE_ONLY,
   ShipQueueTableRow,
 } from "./ShipQueueTableRow";
+import { ShipQueueDepsStrip } from "./ShipQueueDepsStrip";
 import { findActionableDepHoldForJob } from "./threadApprovals";
 
 const ShipQueueLogModal = lazy(() => import("./ShipQueueLogModal"));
@@ -60,8 +61,7 @@ function ShipQueuePanelInner({ environmentId }: { readonly environmentId: Enviro
     }
     return [j.shipJob];
   });
-  const hasLive = shipJobs.some(isShipQueueJobLive);
-  const depsState = useSharedShipQueueDeps(environmentId, !jobsState.unsupported && hasLive);
+  const depsState = useSharedShipQueueDeps(environmentId, !jobsState.unsupported);
   const depsRepos = depsState.payload?.repos ?? [];
 
   const repos = Array.from(
@@ -193,6 +193,14 @@ function ShipQueuePanelInner({ environmentId }: { readonly environmentId: Enviro
           }}
         />
       ) : null}
+
+      <ShipQueueDepsStrip
+        environmentId={environmentId}
+        repos={depsRepos}
+        scanningRepos={depsState.scanningRepos}
+        decidingRepos={depsState.decidingRepos}
+        onError={setActionError}
+      />
 
       <div className="@container/sq overflow-hidden rounded-lg border border-border/70 bg-card/40">
         <div

@@ -1,11 +1,16 @@
 // @effect-diagnostics nodeBuiltinImport:off - Headless CLI subcommands for `ship-queue hosts`, `ship-queue deps`, and `ship-queue pins`.
+import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
 import { hostsCommandManifestOverride, loadCiHostsManifest } from "./ciHosts.ts";
 import { runHostsSyncSubcommand } from "./ciHostSync.ts";
+import { normalizeDepRepoKey } from "./depsEcosystems.ts";
 import { decideShipQueueDeps, listShipQueueDeps } from "./depsEngine.ts";
+import { prepareApprovedDepAttempt, processPendingDepAttempts } from "./depsPrepare.ts";
 import { rollbackShipQueueDepsAttempt } from "./depsRollback.ts";
-import { scanShipQueueDepsRepo } from "./depsScan.ts";
+import { scanDueDepsRepos, scanShipQueueDepsRepo } from "./depsScan.ts";
+import { writeRegistration } from "./jobStore.ts";
+import { nodeProcessRunner } from "./nodeProcess.ts";
 import { checkCiHosts, setCiHostAvailability, type HostExecDeps } from "./hostProbe.ts";
 import { provisionCiHost } from "./hostProvision.ts";
 import { buildRenovateCustomManagers, extractPinVersions, loadPinsSpec } from "./pins.ts";
@@ -223,7 +228,7 @@ export async function runDepsSubcommand(
 ): Promise<number> {
   const [action, ...rest] = args;
   const usage =
-    "ship-queue deps <status [--json] [REPO] | decide REPORT_ID approve|reject | scan REPO [--due] | rollback ATTEMPT_ID --reason TEXT>\n";
+    "ship-queue deps <status [--json] [REPO] | decide REPORT_ID approve|reject | scan REPO|--all [--due] | prepare [ATTEMPT_ID] | sync-repos [LEGACY_ROOT] | rollback ATTEMPT_ID --reason TEXT>\n";
 
   if (!action || action === "--help" || action === "-h") {
     io.stdout(usage);
@@ -232,7 +237,8 @@ export async function runDepsSubcommand(
 
   if (action === "status") {
     const json = rest.includes("--json");
-    const repo = rest.find((a) => a !== "--json");
+    const rawRepo = rest.find((a) => a !== "--json");
+    const repo = rawRepo ? normalizeDepRepoKey(rawRepo) : undefined;
     const payload = listShipQueueDeps(root);
     const repos = repo ? payload.repos.filter((r) => r.repo === repo) : payload.repos;
     if (json) {
@@ -240,7 +246,7 @@ export async function runDepsSubcommand(
     } else {
       for (const r of repos) {
         io.stdout(
-          `${r.repo}: status=${r.status} holding=${r.holding} pending=${r.pendingCount} report=${r.reportId ?? "none"}\n`,
+          `${r.repo}: status=${r.status} holding=${r.holding} pending=${r.pendingCount} waiting=${r.waitingCount} held=${r.heldCount} report=${r.reportId ?? "none"}${r.attemptStatus ? ` attempt=${r.attemptStatus}` : ""}\n`,
         );
       }
     }
@@ -258,10 +264,26 @@ export async function runDepsSubcommand(
       { reportId, decision, cwd: io.cwd, threadId: io.env.T3CODE_THREAD_ID },
     );
     (res.ok ? io.stdout : io.stderr)(`${res.ok ? res.message : res.error}\n`);
+    if (res.ok && decision === "approve" && res.attemptId) {
+      const prep = await prepareApprovedDepAttempt({ queueRoot: root }, res.attemptId);
+      if (prep.ok && !prep.skipped) {
+        io.stdout(`Prepared ${prep.attemptId}: branch=${prep.branch} worktree=${prep.worktree}\n`);
+      } else if (!prep.ok) {
+        io.stderr(`Preparation failed for ${prep.attemptId}: ${prep.error ?? "unknown error"}\n`);
+        return 2;
+      }
+    }
     return res.ok ? 0 : 2;
   }
 
   if (action === "scan") {
+    if (rest.includes("--all")) {
+      const res = await scanDueDepsRepos({ queueRoot: root });
+      io.stdout(
+        `scan all: scanned=${res.scanned.length} skipped=${res.skipped.length} failed=${res.failed.length}\n`,
+      );
+      return res.failed.length > 0 ? 2 : 0;
+    }
     const repo = rest.find((a) => !a.startsWith("--")) ?? "";
     if (!repo) {
       io.stderr(usage);
@@ -275,7 +297,63 @@ export async function runDepsSubcommand(
       io.stderr(`ship-queue deps scan: ${res.error ?? "failed"}\n`);
       return 2;
     }
-    io.stdout(`scan ${repo}: ${res.skipped ? "skipped" : "recorded"}\n`);
+    io.stdout(`scan ${normalizeDepRepoKey(repo)}: ${res.skipped ? "skipped" : "recorded"}\n`);
+    return 0;
+  }
+
+  if (action === "prepare") {
+    const attemptId = rest.find((a) => !a.startsWith("--"));
+    if (attemptId) {
+      const res = await prepareApprovedDepAttempt({ queueRoot: root }, attemptId);
+      if (!res.ok) {
+        io.stderr(`prepare ${attemptId}: ${res.error ?? "failed"}\n`);
+        return 2;
+      }
+      io.stdout(
+        res.skipped
+          ? `prepare ${attemptId}: skipped\n`
+          : `prepare ${attemptId}: branch=${res.branch} worktree=${res.worktree}\n`,
+      );
+      return 0;
+    }
+    const res = await processPendingDepAttempts({ queueRoot: root });
+    io.stdout(`prepare pending: prepared=${res.prepared.length} failed=${res.failed.length}\n`);
+    return res.failed.length > 0 ? 2 : 0;
+  }
+
+  if (action === "sync-repos") {
+    const legacyRoot = rest[0] || io.env.SHIP_QUEUE_LEGACY_ROOT || "";
+    if (!legacyRoot) {
+      io.stderr("usage: ship-queue deps sync-repos LEGACY_ROOT\n");
+      return 64;
+    }
+    const legacyReposDir = NodePath.join(legacyRoot, "repos");
+    if (!NodeFS.existsSync(legacyReposDir)) {
+      io.stderr(`legacy repos directory not found: ${legacyReposDir}\n`);
+      return 2;
+    }
+    let synced = 0;
+    for (const entry of NodeFS.readdirSync(legacyReposDir, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const primaryFile = NodePath.join(legacyReposDir, entry.name, "primary");
+      if (!NodeFS.existsSync(primaryFile)) continue;
+      const primary = NodeFS.readFileSync(primaryFile, "utf8").trim();
+      if (!primary || !NodeFS.existsSync(primary)) continue;
+      const remote = await nodeProcessRunner({
+        command: "git",
+        args: ["-C", primary, "remote", "get-url", "origin"],
+        cwd: primary,
+      });
+      const remoteUrl = remote.exitCode === 0 ? remote.stdout.trim() : "";
+      const slugMatch =
+        /(?:https:\/\/github\.com\/|git@github\.com:)([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+?)(?:\.git)?$/.exec(
+          remoteUrl,
+        );
+      const slug = slugMatch?.[1] ?? entry.name;
+      writeRegistration(root, slug, { primary, remoteUrl });
+      synced += 1;
+    }
+    io.stdout(`synced ${synced} repository registration(s) from ${legacyReposDir}\n`);
     return 0;
   }
 

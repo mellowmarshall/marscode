@@ -18,6 +18,7 @@ import {
   isDevtoolsApprovalRequestId,
   respondToDevtoolsApproval,
   sanitizeApprovalDisplayText,
+  shipJobMatchesDepRepo,
 } from "./threadApprovals";
 import {
   formatGrantBriefSummary,
@@ -84,6 +85,15 @@ describe("threadApprovals unified approval subroutine", () => {
     vi.restoreAllMocks();
     clearPendingGuardsForEnv(envId);
     _resetDepsStoreForTests();
+  });
+
+  it("matches owner/repo ship-queue jobs against owner_repo dep keys", () => {
+    expect(shipJobMatchesDepRepo({ repo: "acme-org/app-one" }, "acme-org_app-one")).toBe(true);
+    expect(shipJobMatchesDepRepo({ repo: "beta-org/service-two" }, "beta-org_service-two")).toBe(
+      true,
+    );
+    expect(shipJobMatchesDepRepo({ repo: "acme-org/app-one" }, "app-one")).toBe(true);
+    expect(shipJobMatchesDepRepo({ repo: "acme-org/other-app" }, "acme-org_app-one")).toBe(false);
   });
 
   it("attributes host-guard requests strictly to their originating thread and ignores orphan CLI runs", () => {

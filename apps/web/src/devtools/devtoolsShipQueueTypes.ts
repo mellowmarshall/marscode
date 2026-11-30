@@ -97,6 +97,9 @@ export interface ShipQueueDepRepoSummary {
   readonly failedCount: number;
   readonly attemptId: string | null;
   readonly attemptStatus: string | null;
+  readonly attemptWorktree?: string | null;
+  readonly attemptBranch?: string | null;
+  readonly attemptError?: string | null;
   readonly decisionKind: string | null;
   readonly decisionUntil: number | null;
   readonly error: string | null;

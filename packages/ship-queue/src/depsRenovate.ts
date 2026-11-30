@@ -3,6 +3,12 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
+import {
+  DEP_ECOSYSTEM_BY_MANAGER,
+  detectActiveManagers,
+  ensureRenovateCacheDir,
+  renovateEcosystemPackageRules,
+} from "./depsEcosystems.ts";
 import type { DepUpdateItem } from "./depsTypes.ts";
 import { nodeProcessRunner } from "./nodeProcess.ts";
 import { buildRenovateCustomManagers, type PinsSpec, validatePinsSpec } from "./pins.ts";
@@ -10,8 +16,8 @@ import type { ProcessRunner } from "./types.ts";
 
 const RENOVATE_TIMEOUT_MS = 30 * 60_000;
 const PINS_PATH = "infra/ci-host/sq_pins.json";
+export const MINIMUM_RELEASE_AGE = "7 days";
 
-/** The `lookup` a report carries when the pinned Renovate CLI assessed it upstream. */
 export const RENOVATE_LOOKUP = "renovate";
 
 /**
@@ -25,26 +31,45 @@ export function applyPinLimits(
 ): RenovateLookupResult {
   if (!pins) return result;
   const byDep = new Map(pins.pins.map((pin) => [`${pin.file}\0${pin.depName}`, pin]));
+  const held = [...(result.held ?? [])];
   const updates = result.updates.filter((update) => {
     const pin = byDep.get(`${update.packageFile}\0${update.depName}`);
     if (!pin) return true;
     const current = update.currentVersion ?? update.currentValue;
     const next = update.newVersion ?? update.newValue;
     if (!pin.major) {
-      const [curMajor = "", curMinor = ""] = current.split(".");
-      const [newMajor = "", newMinor = ""] = next.split(".");
-      if (curMajor !== newMajor) return false;
-      if (curMajor === "0" && curMinor !== newMinor) return false;
+      const [curMajor = "", curMinor = ""] = current.replace(/^v/, "").split(".");
+      const [newMajor = "", newMinor = ""] = next.replace(/^v/, "").split(".");
+      if (curMajor !== newMajor) {
+        held.push(`${pin.name} ${next}: a new major; raise it by hand`);
+        return false;
+      }
+      if (curMajor === "0" && curMinor !== newMinor) {
+        held.push(`${pin.name} ${next}: a new 0.x minor; raise it by hand`);
+        return false;
+      }
     }
     if (pin.monthEnd) {
       const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(next);
-      if (!m) return false;
+      if (!m) {
+        held.push(`${pin.name} ${next}: not a month-end build`);
+        return false;
+      }
       const lastDay = new Date(Date.UTC(Number(m[1]), Number(m[2]), 0)).getUTCDate();
-      if (Number(m[3]) !== lastDay) return false;
+      if (Number(m[3]) !== lastDay) {
+        held.push(`${pin.name} ${next}: not a month-end build`);
+        return false;
+      }
     }
     return true;
   });
-  return { updates, incomplete: result.incomplete };
+  return {
+    updates,
+    incomplete: result.incomplete,
+    ...(result.waiting ? { waiting: result.waiting } : {}),
+    ...(held.length > 0 ? { held } : {}),
+    ...(result.managers ? { managers: result.managers } : {}),
+  };
 }
 
 /**
@@ -93,16 +118,17 @@ const DELIBERATE_SKIPS: ReadonlySet<string> = new Set([
   "lockfile-only",
 ]);
 
-/** Renovate's records for a manifest or workspace file it could not parse, then dropped. */
 const UNPARSED_MESSAGES: ReadonlySet<string> = new Set([
   "Invalid JSON",
   "Error parsing package.json",
   "Failed to parse pnpm-workspace.yaml",
   "Failed to parse pnpm-workspace.yaml file",
-  // An unreadable .yarnrc.yml is a warning: its catalog and registry are then dropped.
   "Failed to load yarnrc file",
-  // An empty manifest is dropped before parsing ("No content found", extract/index.js).
   "No content found",
+  "Failed to parse Cargo.toml",
+  "Failed to parse pyproject.toml",
+  "Failed to parse go.mod",
+  "Failed to parse YAML",
 ]);
 
 /**
@@ -121,9 +147,11 @@ function isDeliberateSkip(skip: string, dep: { readonly currentValue?: string })
 export interface RenovateLookupResult {
   readonly updates: ReadonlyArray<DepUpdateItem>;
   readonly incomplete: ReadonlyArray<string>;
+  readonly waiting?: ReadonlyArray<string> | undefined;
+  readonly held?: ReadonlyArray<string> | undefined;
+  readonly managers?: Readonly<Record<string, string>> | undefined;
 }
 
-/** The pinned Renovate CLI that `infra/ci-host/deps-install.sh` installs on the queue host. */
 export function defaultRenovateBin(homeDir: string = NodeOS.homedir()): string {
   return NodePath.join(
     homeDir,
@@ -137,22 +165,37 @@ export function defaultRenovateBin(homeDir: string = NodeOS.homedir()): string {
   );
 }
 
+interface RenovateUpdate {
+  readonly newValue?: string;
+  readonly newVersion?: string;
+  readonly newDigest?: string;
+  readonly updateType?: string;
+  readonly releaseTimestamp?: string | null;
+  readonly pendingChecks?: ReadonlyArray<unknown>;
+  readonly pendingVersions?: ReadonlyArray<string>;
+}
+
 interface RenovateDep {
   readonly depName?: string;
+  readonly packageName?: string;
   readonly currentValue?: string;
   readonly currentVersion?: string;
+  readonly currentDigest?: string;
   readonly skipReason?: string;
   readonly warnings?: ReadonlyArray<unknown>;
-  readonly updates?: ReadonlyArray<{
-    readonly newValue?: string;
-    readonly newVersion?: string;
-    readonly releaseTimestamp?: string | null;
-  }>;
+  readonly updates?: ReadonlyArray<RenovateUpdate>;
 }
 
 interface RenovatePackageFile {
   readonly packageFile?: string;
   readonly deps?: ReadonlyArray<RenovateDep>;
+}
+
+const DIGEST_UPDATE_TYPES: ReadonlySet<string> = new Set(["digest", "pinDigest"]);
+
+function isZeroMinor(dep: RenovateDep, update: RenovateUpdate): boolean {
+  const cur = String(dep.currentVersion ?? dep.currentValue ?? "").replace(/^[\^~v=<> ]+/, "");
+  return cur.startsWith("0.") && update.updateType === "minor";
 }
 
 /**
@@ -200,36 +243,95 @@ function parseLookupLog(logText: string): {
   const byManager = (found[0]?.config ?? {}) as Record<string, ReadonlyArray<RenovatePackageFile>>;
 
   const updates: DepUpdateItem[] = [];
+  const waiting: string[] = [];
+  const held: string[] = [];
+  const managers: Record<string, string> = {};
   const incomplete: string[] = [...new Set(unreadable)];
   const assessed = new Map<string, string>();
-  for (const packageFiles of Object.values(byManager)) {
+  for (const [manager, packageFiles] of Object.entries(byManager)) {
+    const label =
+      manager === "regex" || manager === "custom.regex"
+        ? "CI tool pins"
+        : (DEP_ECOSYSTEM_BY_MANAGER.get(manager)?.label ?? manager);
+    let managerPending = 0;
     for (const pkg of packageFiles ?? []) {
       const packageFile = pkg.packageFile ?? "unknown";
+      const isCatalog = packageFile.endsWith("pnpm-workspace.yaml");
+      const isPinManager = manager === "regex" || manager === "custom.regex";
       for (const dep of pkg.deps ?? []) {
         const depName = dep.depName ?? "unknown";
         assessed.set(`${packageFile}\0${depName}`, dep.currentValue ?? dep.currentVersion ?? "");
-        // Only Renovate's deliberate skips (workspace and local references, disabled or ignored
-        // deps) are skips; any other skip reason, or a warning, is a failed assessment.
         const skip = dep.skipReason;
         if ((dep.warnings && dep.warnings.length > 0) || (skip && !isDeliberateSkip(skip, dep))) {
           incomplete.push(`${packageFile}: ${depName}${skip ? ` (${skip})` : ""}`);
           continue;
         }
+        const matureUpdates: RenovateUpdate[] = [];
         for (const update of dep.updates ?? []) {
+          const hasPendingChecks =
+            Array.isArray(update.pendingChecks) && update.pendingChecks.length > 0;
+          const undatedDigest = update.updateType === "digest" && !update.releaseTimestamp;
+          if (hasPendingChecks || undatedDigest) {
+            waiting.push(
+              `${depName} ${update.newVersion ?? update.newValue ?? ""}: released ${update.releaseTimestamp ?? "on no known date"}`,
+            );
+            continue;
+          }
+          for (const pendingVer of update.pendingVersions ?? []) {
+            waiting.push(`${depName} ${pendingVer}: younger than ${MINIMUM_RELEASE_AGE}`);
+          }
+          matureUpdates.push(update);
+        }
+        const eligible: RenovateUpdate[] = [];
+        for (const update of matureUpdates) {
+          if (!isPinManager && isCatalog) {
+            held.push(
+              `${depName} ${update.newVersion ?? update.newValue ?? ""}: pnpm catalog entry; raise it by hand`,
+            );
+            continue;
+          }
+          if (!isPinManager && (update.updateType === "major" || isZeroMinor(dep, update))) {
+            const kind = update.updateType === "major" ? "a new major" : "a new 0.x minor";
+            held.push(
+              `${depName} ${update.newVersion ?? update.newValue ?? ""}: ${kind}; raise it by hand`,
+            );
+            continue;
+          }
+          eligible.push(update);
+        }
+        const nonDigest = eligible.filter((u) => !DIGEST_UPDATE_TYPES.has(u.updateType ?? ""));
+        const chosen = nonDigest.length > 0 ? nonDigest : eligible;
+        for (const update of chosen) {
+          managerPending += 1;
           updates.push({
+            manager,
             packageFile,
             depName,
+            ...(dep.packageName ? { packageName: dep.packageName } : {}),
             currentValue: dep.currentValue ?? dep.currentVersion ?? "",
             newValue: update.newValue ?? update.newVersion ?? "",
             ...(dep.currentVersion ? { currentVersion: dep.currentVersion } : {}),
             ...(update.newVersion ? { newVersion: update.newVersion } : {}),
+            ...(dep.currentDigest ? { currentDigest: dep.currentDigest } : {}),
+            ...(update.newDigest ? { newDigest: update.newDigest } : {}),
+            ...(update.updateType ? { updateType: update.updateType } : {}),
             releaseTimestamp: update.releaseTimestamp ?? null,
           });
         }
       }
     }
+    managers[label] = managerPending > 0 ? "pending" : "clean";
   }
-  return { result: { updates, incomplete }, assessed };
+  return {
+    result: {
+      updates,
+      incomplete,
+      ...(waiting.length > 0 ? { waiting } : {}),
+      ...(held.length > 0 ? { held } : {}),
+      ...(Object.keys(managers).length > 0 ? { managers } : {}),
+    },
+    assessed,
+  };
 }
 
 /**
@@ -275,15 +377,13 @@ export function reconcileDeclaredPins(
  * reader extracted the exact digested bytes into, so the checkout's working tree never matters.
  */
 export async function renovateLookup(input: {
-  /** A directory holding each dependency file's exact digested bytes, by repo path. */
   readonly tree: string;
-  /** The dependency files in `tree`. */
   readonly paths: ReadonlyArray<string>;
   readonly pinsText?: string | undefined;
+  readonly queueRoot?: string | undefined;
   readonly renovateBin?: string | undefined;
   readonly run?: ProcessRunner | undefined;
 }): Promise<RenovateLookupResult> {
-  // No dependency files: nothing to look up.
   if (input.paths.length === 0) return { updates: [], incomplete: [] };
   const run = input.run ?? nodeProcessRunner;
   const renovateBin = input.renovateBin ?? defaultRenovateBin();
@@ -292,15 +392,18 @@ export async function renovateLookup(input: {
       `Renovate is not installed (${renovateBin}); run infra/ci-host/deps-install.sh`,
     );
   }
+  const pins =
+    input.pinsText !== undefined
+      ? validatePinsSpec(JSON.parse(input.pinsText), PINS_PATH)
+      : undefined;
+  const customManagers = pins ? buildRenovateCustomManagers(pins) : [];
+  const enabledManagers = detectActiveManagers(input.paths, customManagers.length > 0);
+  if (enabledManagers.length === 0) return { updates: [], incomplete: [] };
+
+  const cacheDir = ensureRenovateCacheDir(input.queueRoot, renovateBin);
   const work = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "sq-renovate-"));
   try {
     const tree = input.tree;
-
-    const pins =
-      input.pinsText !== undefined
-        ? validatePinsSpec(JSON.parse(input.pinsText), PINS_PATH)
-        : undefined;
-    const customManagers = pins ? buildRenovateCustomManagers(pins) : [];
     const config = {
       platform: "local",
       dryRun: "lookup",
@@ -308,10 +411,19 @@ export async function renovateLookup(input: {
       requireConfig: "ignored",
       automerge: false,
       dependencyDashboard: false,
+      binarySource: "global",
+      executionTimeout: 25,
+      minimumReleaseAge: MINIMUM_RELEASE_AGE,
+      minimumReleaseAgeBehaviour: "timestamp-required",
+      internalChecksFilter: "strict",
       baseDir: NodePath.join(work, "base"),
-      enabledManagers: ["npm", ...(customManagers.length > 0 ? ["custom.regex"] : [])],
+      ...(cacheDir ? { cacheDir } : {}),
+      enabledManagers,
       customManagers,
-      packageRules: pins ? buildPinPackageRules(pins) : [],
+      packageRules: [
+        ...renovateEcosystemPackageRules(),
+        ...(pins ? buildPinPackageRules(pins) : []),
+      ],
     };
     const globalConfig = NodePath.join(work, "global.json");
     NodeFS.writeFileSync(globalConfig, "{}\n");
@@ -363,7 +475,7 @@ export async function renovateLookup(input: {
     const unassessed = pins ? reconcileDeclaredPins(pins, pinFiles, assessed) : [];
     return applyPinLimits(
       unassessed.length > 0
-        ? { updates: result.updates, incomplete: [...result.incomplete, ...unassessed] }
+        ? { ...result, incomplete: [...result.incomplete, ...unassessed] }
         : result,
       pins,
     );

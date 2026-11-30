@@ -50,9 +50,21 @@
       "types": "./src/deployState.ts",
       "import": "./src/deployState.ts"
     },
+    "./depsEcosystems": {
+      "types": "./src/depsEcosystems.ts",
+      "import": "./src/depsEcosystems.ts"
+    },
     "./depsEngine": {
       "types": "./src/depsEngine.ts",
       "import": "./src/depsEngine.ts"
+    },
+    "./depsGate": {
+      "types": "./src/depsGate.ts",
+      "import": "./src/depsGate.ts"
+    },
+    "./depsPrepare": {
+      "types": "./src/depsPrepare.ts",
+      "import": "./src/depsPrepare.ts"
     },
     "./depsRepoFiles": {
       "types": "./src/depsRepoFiles.ts",

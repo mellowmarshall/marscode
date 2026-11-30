@@ -14,7 +14,7 @@ import type { WorkerRuntimeVersion } from "./workerVersion.ts";
 /** The record states the server's `ShipQueueBridge` maps; a cancel ends as `failed reason=cancelled`. */
 export type JobState = "queued" | "running" | "waiting" | "done" | "failed";
 
-export type JobWait = "watcher" | "action" | "challenge" | "deploy";
+export type JobWait = "watcher" | "action" | "challenge" | "deploy" | "dependencies";
 
 /** One declared step's run (PLAYBOOK §14): where it ran, its exit, and its wall time. */
 export interface StepTiming {

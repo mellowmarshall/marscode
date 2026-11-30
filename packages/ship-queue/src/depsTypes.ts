@@ -14,12 +14,17 @@ export const DEP_REPORT_ID_RE =
   /^[A-Za-z0-9][A-Za-z0-9_.-]{0,100}:[A-Za-z0-9][A-Za-z0-9_.-]{0,100}$/;
 
 export interface DepUpdateItem {
+  readonly manager?: string | undefined;
   readonly packageFile: string;
   readonly depName: string;
+  readonly packageName?: string | undefined;
   readonly currentValue: string;
   readonly newValue: string;
   readonly currentVersion?: string | undefined;
   readonly newVersion?: string | undefined;
+  readonly currentDigest?: string | undefined;
+  readonly newDigest?: string | undefined;
+  readonly updateType?: string | undefined;
   readonly releaseTimestamp?: string | null | undefined;
 }
 
@@ -29,6 +34,7 @@ export interface DepReportRecord {
   readonly created: number;
   readonly files: Readonly<Record<string, string>>;
   readonly updates: ReadonlyArray<DepUpdateItem>;
+  readonly managers?: Readonly<Record<string, string>> | undefined;
   readonly waiting?: ReadonlyArray<unknown> | undefined;
   readonly held?: ReadonlyArray<unknown> | undefined;
   readonly incomplete?: ReadonlyArray<unknown> | undefined;
@@ -101,6 +107,9 @@ export interface DepRepoSummary {
   readonly failedCount: number;
   readonly attemptId: string | null;
   readonly attemptStatus: string | null;
+  readonly attemptWorktree?: string | null | undefined;
+  readonly attemptBranch?: string | null | undefined;
+  readonly attemptError?: string | null | undefined;
   readonly decisionKind: string | null;
   readonly decisionUntil: number | null;
   readonly error: string | null;
@@ -183,6 +192,14 @@ export function summarizeDepRepoState(state: DepRepoState, nowEpochSec: number):
   const attemptId = typeof attempt?.id === "string" && attempt.id.trim() ? attempt.id.trim() : null;
   const attemptStatus =
     typeof attempt?.status === "string" && attempt.status.trim() ? attempt.status.trim() : null;
+  const attemptWorktree =
+    typeof attempt?.worktree === "string" && attempt.worktree.trim()
+      ? attempt.worktree.trim()
+      : null;
+  const attemptBranch =
+    typeof attempt?.branch === "string" && attempt.branch.trim() ? attempt.branch.trim() : null;
+  const attemptError =
+    typeof attempt?.error === "string" && attempt.error.trim() ? attempt.error.trim() : null;
   const attemptReportId =
     typeof attempt?.report?.id === "string" && attempt.report.id.trim()
       ? attempt.report.id.trim()
@@ -229,6 +246,9 @@ export function summarizeDepRepoState(state: DepRepoState, nowEpochSec: number):
     failedCount,
     attemptId,
     attemptStatus,
+    ...(attemptWorktree ? { attemptWorktree } : {}),
+    ...(attemptBranch ? { attemptBranch } : {}),
+    ...(attemptError ? { attemptError } : {}),
     decisionKind,
     decisionUntil: decided ? decisionUntil : null,
     error,

@@ -1,6 +1,11 @@
 // Native Ship Queue HTTP routes (deps, status, cancel) backed directly by `@t3tools/ship-queue` + SQLite + Scheduler.
 import { resolveQueueRoot } from "@t3tools/ship-queue/cli";
+import { normalizeDepRepoKey } from "@t3tools/ship-queue/depsEcosystems";
 import { decideShipQueueDeps, listShipQueueDeps } from "@t3tools/ship-queue/depsEngine";
+import {
+  prepareApprovedDepAttempt,
+  processPendingDepAttempts,
+} from "@t3tools/ship-queue/depsPrepare";
 import { resolveRegisteredRepoPrimary } from "@t3tools/ship-queue/depsRepoFiles";
 import { scanDueDepsRepos, scanShipQueueDepsRepo } from "@t3tools/ship-queue/depsScan";
 import { DEP_REPORT_ID_RE, DEP_REPO_NAME_RE } from "@t3tools/ship-queue/depsTypes";
@@ -145,6 +150,9 @@ export const handleShipQueueRoute = Effect.fn("DevtoolsShipQueueRoutes.handle")(
         },
       ),
     );
+    if (res.ok && decision === "approve" && res.attemptId && !res.idempotent) {
+      void prepareApprovedDepAttempt({ queueRoot }, res.attemptId).catch(() => undefined);
+    }
     return jsonResponse(
       {
         ok: res.ok,
@@ -166,7 +174,8 @@ export const handleShipQueueRoute = Effect.fn("DevtoolsShipQueueRoutes.handle")(
   if (method === "POST" && subPath === "/ship-queue/deps/scan") {
     const parsed = yield* readJsonBody;
     if (!parsed.ok) return jsonResponse({ error: parsed.error }, parsed.status);
-    const repo = typeof parsed.value.repo === "string" ? parsed.value.repo.trim() : "";
+    const rawRepo = typeof parsed.value.repo === "string" ? parsed.value.repo.trim() : "";
+    const repo = normalizeDepRepoKey(rawRepo);
     if (!repo || !DEP_REPO_NAME_RE.test(repo)) {
       return jsonResponse({ error: "Invalid repository name" }, 400);
     }
@@ -232,7 +241,12 @@ export const registerShipQueueDepsScheduler = Effect.fn(
   "DevtoolsShipQueueRoutes.registerScheduler",
 )(function* (queueRootOverride?: string) {
   const schedulerOpt = yield* Effect.serviceOption(Scheduler.Scheduler);
-  if (Option.isNone(schedulerOpt)) return;
+  if (Option.isNone(schedulerOpt)) {
+    yield* Effect.logWarning(
+      "DevtoolsShipQueueRoutes: Scheduler service unavailable; ship-queue periodic scans disabled",
+    );
+    return;
+  }
   const settingsOpt = yield* Effect.serviceOption(ServerSettingsSvc.ServerSettingsService);
   const isEnabled = Option.isSome(settingsOpt)
     ? settingsOpt.value.getSettings.pipe(
@@ -246,6 +260,14 @@ export const registerShipQueueDepsScheduler = Effect.fn(
     Effect.flatMap(isEnabled, (enabled) =>
       enabled
         ? Effect.promise(() => scanDueDepsRepos({ queueRoot })).pipe(Effect.asVoid)
+        : Effect.void,
+    ),
+  );
+  yield* schedulerOpt.value.register(
+    "ship-queue-deps-prepare",
+    Effect.flatMap(isEnabled, (enabled) =>
+      enabled
+        ? Effect.promise(() => processPendingDepAttempts({ queueRoot })).pipe(Effect.asVoid)
         : Effect.void,
     ),
   );

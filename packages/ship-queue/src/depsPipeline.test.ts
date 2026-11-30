@@ -1,0 +1,580 @@
+// @effect-diagnostics nodeBuiltinImport:off - Real git/SQLite behavioral tests for Renovate ecosystems, age/major policy, concurrency, preparation, and worker gate.
+import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+import { afterEach, describe, expect, it } from "vite-plus/test";
+
+import {
+  DEP_ECOSYSTEMS,
+  detectActiveManagers,
+  isTrackedDepPath,
+  normalizeDepRepoKey,
+} from "./depsEcosystems.ts";
+import { runDepPatchExport } from "./depsExportPatch.ts";
+import { bindSubmittedDepAttempt, checkJobDepsGate, recordDepAttemptOutcome } from "./depsGate.ts";
+import {
+  buildApprovedTargetRules,
+  prepareApprovedDepAttempt,
+  processPendingDepAttempts,
+} from "./depsPrepare.ts";
+import { parseRenovateLookupLog } from "./depsRenovate.ts";
+import { readRepoDependencyFilesAtRef } from "./depsRepoFiles.ts";
+import { evaluateDepsGate, scanDueDepsRepos } from "./depsScan.ts";
+import { SqliteDepsStore } from "./depsStore.ts";
+import type { DepReportRecord } from "./depsTypes.ts";
+import { createJob, readJob, writeRegistration } from "./jobStore.ts";
+import { nodeProcessRunner } from "./nodeProcess.ts";
+import type { ShipQueueDeps } from "./types.ts";
+
+const tempDirs: string[] = [];
+
+function mkTemp(prefix: string): string {
+  const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+function git(cwd: string, args: ReadonlyArray<string>): string {
+  return NodeChildProcess.execFileSync("git", ["-C", cwd, ...args], {
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      GIT_AUTHOR_NAME: "Test",
+      GIT_AUTHOR_EMAIL: "test@example.com",
+      GIT_COMMITTER_NAME: "Test",
+      GIT_COMMITTER_EMAIL: "test@example.com",
+    },
+  }).trim();
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop()!;
+    NodeFS.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+describe("depsEcosystems", () => {
+  it("covers all 15 ecosystems and prunes inactive managers per repo", () => {
+    expect(DEP_ECOSYSTEMS.map((e) => e.manager)).toEqual([
+      "npm",
+      "pep621",
+      "pip_requirements",
+      "cargo",
+      "rust-toolchain",
+      "gomod",
+      "gradle",
+      "gradle-wrapper",
+      "dockerfile",
+      "docker-compose",
+      "github-actions",
+      "mise",
+      "asdf",
+      "nvm",
+      "pyenv",
+    ]);
+
+    expect(detectActiveManagers(["package.json", "pnpm-lock.yaml"], false)).toEqual(["npm"]);
+    expect(
+      detectActiveManagers(
+        [
+          "package.json",
+          "Cargo.toml",
+          "pyproject.toml",
+          "requirements-dev.txt",
+          "go.mod",
+          "Dockerfile",
+          "docker-compose.yml",
+          ".github/workflows/ci.yml",
+          ".nvmrc",
+          ".python-version",
+          ".tool-versions",
+          "mise.toml",
+          "rust-toolchain.toml",
+          "android/build.gradle.kts",
+          "gradle/wrapper/gradle-wrapper.properties",
+        ],
+        true,
+      ),
+    ).toHaveLength(16);
+
+    expect(isTrackedDepPath("apps/api/package.json")).toBe(true);
+    expect(isTrackedDepPath(".github/workflows/ci.yml")).toBe(true);
+    expect(isTrackedDepPath("Dockerfile.prod")).toBe(true);
+    expect(isTrackedDepPath(".repos/alchemy/package.json")).toBe(false);
+    expect(isTrackedDepPath("apps/web/node_modules/foo/package.json")).toBe(false);
+    expect(isTrackedDepPath("tests/fixtures/Cargo.toml")).toBe(false);
+    expect(normalizeDepRepoKey("acme-org/app-one")).toBe("acme-org_app-one");
+  });
+});
+
+describe("depsRenovate age and major holding", () => {
+  it("separates mature updates from waiting (<7d) and held (major, 0.x minor, catalog)", () => {
+    const log = [
+      JSON.stringify({
+        level: 20,
+        msg: "packageFiles with updates",
+        config: {
+          npm: [
+            {
+              packageFile: "package.json",
+              deps: [
+                {
+                  depName: "safe-minor",
+                  currentValue: "2.1.0",
+                  currentVersion: "2.1.0",
+                  updates: [
+                    {
+                      newValue: "2.2.0",
+                      newVersion: "2.2.0",
+                      updateType: "minor",
+                      releaseTimestamp: "2026-11-10T00:00:00Z",
+                      pendingVersions: ["2.2.1"],
+                    },
+                  ],
+                },
+                {
+                  depName: "too-young",
+                  currentValue: "1.0.0",
+                  currentVersion: "1.0.0",
+                  updates: [
+                    {
+                      newValue: "1.0.1",
+                      newVersion: "1.0.1",
+                      updateType: "patch",
+                      releaseTimestamp: "2026-11-29T00:00:00Z",
+                      pendingChecks: ["minimumReleaseAge"],
+                    },
+                  ],
+                },
+                {
+                  depName: "major-bump",
+                  currentValue: "1.4.0",
+                  currentVersion: "1.4.0",
+                  updates: [
+                    {
+                      newValue: "2.0.0",
+                      newVersion: "2.0.0",
+                      updateType: "major",
+                      releaseTimestamp: "2026-11-01T00:00:00Z",
+                    },
+                  ],
+                },
+                {
+                  depName: "zero-minor",
+                  currentValue: "^0.12.1",
+                  currentVersion: "0.12.1",
+                  updates: [
+                    {
+                      newValue: "^0.13.0",
+                      newVersion: "0.13.0",
+                      updateType: "minor",
+                      releaseTimestamp: "2026-11-01T00:00:00Z",
+                    },
+                  ],
+                },
+              ],
+            },
+            {
+              packageFile: "pnpm-workspace.yaml",
+              deps: [
+                {
+                  depName: "catalog-dep",
+                  currentValue: "3.0.0",
+                  currentVersion: "3.0.0",
+                  updates: [
+                    {
+                      newValue: "3.1.0",
+                      newVersion: "3.1.0",
+                      updateType: "minor",
+                      releaseTimestamp: "2026-11-01T00:00:00Z",
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      }),
+      JSON.stringify({ level: 30, msg: "Repository finished" }),
+    ].join("\n");
+
+    const parsed = parseRenovateLookupLog(log);
+    expect(parsed.incomplete).toEqual([]);
+    expect(parsed.updates.map((u) => `${u.depName}@${u.newValue}`)).toEqual(["safe-minor@2.2.0"]);
+    expect(parsed.waiting).toHaveLength(2);
+    expect(parsed.held).toHaveLength(3);
+    expect(parsed.managers).toEqual({ "npm/pnpm": "pending" });
+  });
+});
+
+describe("depsScan concurrency and priority", () => {
+  it("scans due repos concurrently in priority order and normalizes owner/repo keys", async () => {
+    const queueRoot = mkTemp("sq-concurrent-");
+    const repoA = mkTemp("repo-a-");
+    const repoB = mkTemp("repo-b-");
+    const repoC = mkTemp("repo-c-");
+    writeRegistration(queueRoot, "org/alpha", { primary: repoA, remoteUrl: "" });
+    writeRegistration(queueRoot, "org/beta", { primary: repoB, remoteUrl: "" });
+    writeRegistration(queueRoot, "org/gamma", { primary: repoC, remoteUrl: "" });
+
+    const now = 1_800_000_000;
+    const store = new SqliteDepsStore(queueRoot);
+    try {
+      store.saveRepoState(
+        {
+          repo: "org_alpha",
+          holding: false,
+          report: {
+            id: "org_alpha:old",
+            status: "clean",
+            created: now - 100_000,
+            files: { "package.json": "a" },
+            updates: [],
+            lookup: "renovate",
+          },
+        },
+        now - 100_000,
+      );
+    } finally {
+      store.close();
+    }
+
+    const startedOrder: string[] = [];
+    let active = 0;
+    let maxActive = 0;
+    let releasePair: (() => void) | undefined;
+    const bothEntered = new Promise<void>((resolve) => {
+      releasePair = resolve;
+    });
+
+    const result = await scanDueDepsRepos({
+      queueRoot,
+      nowEpochSec: () => now,
+      concurrency: 2,
+      runRepoScan: async (repo) => {
+        startedOrder.push(repo);
+        active += 1;
+        maxActive = Math.max(maxActive, active);
+        if (startedOrder.length <= 2) {
+          if (active === 2) releasePair?.();
+          await bothEntered;
+        }
+        active -= 1;
+        return {
+          id: `${repo}:fresh`,
+          status: "clean",
+          created: now,
+          files: { "package.json": "ok" },
+          updates: [],
+          lookup: "renovate",
+        };
+      },
+    });
+
+    expect(result.scanned).toEqual(["org_alpha", "org_beta", "org_gamma"]);
+    expect(maxActive).toBe(2);
+    expect(startedOrder.slice(0, 2).toSorted()).toEqual(["org_beta", "org_gamma"]);
+
+    expect(
+      evaluateDepsGate({
+        queueRoot,
+        repo: "org/alpha",
+        jobId: "j1",
+        worktree: repoA,
+        files: { "package.json": "ok" },
+        nowEpochSec: () => now + 10,
+      }),
+    ).toEqual({ allowed: true, reason: "clean_report" });
+  });
+});
+
+describe("depsExportPatch, depsPrepare, and depsGate lifecycle", () => {
+  it("exports verified patch, prepares isolated worktree, enforces hold, and unblocks after updater merge", async () => {
+    const queueRoot = mkTemp("sq-prep-root-");
+    const worktreeBase = mkTemp("sq-prep-wt-");
+    const repoDir = mkTemp("sq-prep-repo-");
+
+    git(repoDir, ["init", "-b", "main"]);
+    NodeFS.writeFileSync(
+      NodePath.join(repoDir, ".tree-guard.conf"),
+      `ship_worktree_root=${worktreeBase}\n`,
+    );
+    NodeFS.writeFileSync(
+      NodePath.join(repoDir, "package.json"),
+      JSON.stringify({ name: "demo", dependencies: { foo: "1.0.0" } }, null, 2) + "\n",
+    );
+    git(repoDir, ["add", "."]);
+    git(repoDir, ["commit", "-m", "init"]);
+    const baseCommit = git(repoDir, ["rev-parse", "HEAD"]);
+
+    writeRegistration(queueRoot, "acme/demo", {
+      primary: repoDir,
+      remoteUrl: "https://github.com/acme/demo.git",
+    });
+
+    const baseRead = await readRepoDependencyFilesAtRef({
+      repoDir,
+      ref: "HEAD",
+      run: nodeProcessRunner,
+    });
+    const now = 1_800_000_000;
+    const report: DepReportRecord = {
+      id: "acme_demo:rep1",
+      status: "pending",
+      created: now,
+      files: baseRead.files,
+      updates: [
+        {
+          manager: "npm",
+          packageFile: "package.json",
+          depName: "foo",
+          currentValue: "1.0.0",
+          newValue: "1.1.0",
+          currentVersion: "1.0.0",
+          newVersion: "1.1.0",
+          updateType: "minor",
+          releaseTimestamp: "2026-11-01T00:00:00Z",
+        },
+      ],
+      source: { kind: "main", commit: baseCommit },
+      lookup: "renovate",
+    };
+
+    const rules = buildApprovedTargetRules(report.updates);
+    expect(rules).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ matchPackageNames: ["*"], enabled: false }),
+        expect.objectContaining({
+          matchDepNames: ["foo"],
+          matchFileNames: ["package.json"],
+          enabled: true,
+          allowedVersions: "/^1\\.1\\.0$/",
+        }),
+      ]),
+    );
+
+    const store = new SqliteDepsStore(queueRoot);
+    try {
+      store.saveRepoState(
+        {
+          repo: "acme_demo",
+          holding: true,
+          holdingSince: now,
+          report,
+          attempt: {
+            id: "acme_demo:tok12345",
+            status: "preparing",
+            created: now,
+            report,
+          },
+        },
+        now,
+      );
+    } finally {
+      store.close();
+    }
+
+    const prepRes = await processPendingDepAttempts({
+      queueRoot,
+      nowEpochSec: () => now + 5,
+      runPrepare: async ({ bundleDir }) => {
+        const scratch = mkTemp("sq-export-scratch-");
+        git(scratch, ["clone", "--quiet", repoDir, "."]);
+        NodeFS.mkdirSync(bundleDir, { recursive: true });
+        NodeFS.writeFileSync(NodePath.join(bundleDir, "approved.json"), JSON.stringify(report));
+        NodeFS.writeFileSync(
+          NodePath.join(scratch, "package.json"),
+          JSON.stringify({ name: "demo", dependencies: { foo: "1.1.0" } }, null, 2) + "\n",
+        );
+        const dataDir = mkTemp("sq-export-data-");
+        const dataFile = NodePath.join(dataDir, "renovate-data.json");
+        NodeFS.writeFileSync(
+          dataFile,
+          JSON.stringify({
+            errors: [],
+            updates: report.updates,
+            output: bundleDir,
+          }),
+        );
+        return runDepPatchExport(scratch, dataFile);
+      },
+    });
+
+    expect(prepRes.failed).toEqual([]);
+    expect(prepRes.prepared).toEqual(["acme_demo:tok12345"]);
+
+    const readyStore = new SqliteDepsStore(queueRoot);
+    let attemptWorktree = "";
+    try {
+      const state = readyStore.getRepoState("acme_demo");
+      expect(state?.attempt?.status).toBe("ready");
+      expect(state?.attempt?.branch).toBe("deps-tok12345");
+      attemptWorktree = state?.attempt?.worktree ?? "";
+    } finally {
+      readyStore.close();
+    }
+
+    expect(NodeFS.readFileSync(NodePath.join(attemptWorktree, "package.json"), "utf8")).toContain(
+      '"foo": "1.1.0"',
+    );
+
+    git(attemptWorktree, ["add", "package.json"]);
+    git(attemptWorktree, ["commit", "-m", "chore(deps): bump foo to 1.1.0"]);
+    const updaterSha = git(attemptWorktree, ["rev-parse", "HEAD"]);
+
+    const fakeClock = { now: () => "2027-01-15T08:00:20.000Z" };
+    const normalJob = createJob(
+      queueRoot,
+      {
+        repo: "acme/demo",
+        primary: repoDir,
+        worktree: repoDir,
+        branch: "main",
+        base_branch: "main",
+        remote: "origin",
+        title: "normal feature",
+        head_sha: baseCommit,
+      },
+      "body",
+      fakeClock,
+    );
+    const updaterJob = createJob(
+      queueRoot,
+      {
+        repo: "acme/demo",
+        primary: repoDir,
+        worktree: attemptWorktree,
+        branch: "deps-tok12345",
+        base_branch: "main",
+        remote: "origin",
+        title: "chore(deps): bump foo",
+        head_sha: updaterSha,
+      },
+      "body",
+      fakeClock,
+    );
+
+    await bindSubmittedDepAttempt({
+      queueRoot,
+      jobId: updaterJob.id,
+      repo: "acme/demo",
+      worktree: attemptWorktree,
+      headSha: updaterSha,
+      run: nodeProcessRunner,
+      nowEpochSec: () => now + 20,
+    });
+
+    const minDeps = {
+      root: queueRoot,
+      run: nodeProcessRunner,
+      clock: fakeClock,
+    } as ShipQueueDeps;
+
+    expect(await checkJobDepsGate(minDeps, normalJob.record, baseCommit)).toBe("blocked");
+    expect(readJob(queueRoot, normalJob.id)?.waiting_for).toBe("dependencies");
+
+    expect(await checkJobDepsGate(minDeps, updaterJob.record, updaterSha)).toBe("go");
+
+    recordDepAttemptOutcome({
+      queueRoot,
+      repo: "acme/demo",
+      jobId: updaterJob.id,
+      outcome: "merged",
+      nowEpochSec: () => now + 30,
+    });
+
+    expect(await checkJobDepsGate(minDeps, readJob(queueRoot, normalJob.id)!, updaterSha)).toBe(
+      "go",
+    );
+    expect(
+      evaluateDepsGate({
+        queueRoot,
+        repo: "acme/demo",
+        jobId: normalJob.id,
+        worktree: attemptWorktree,
+        files: (
+          await readRepoDependencyFilesAtRef({
+            repoDir: attemptWorktree,
+            ref: updaterSha,
+            run: nodeProcessRunner,
+          })
+        ).files,
+        nowEpochSec: () => now + 31,
+      }),
+    ).toEqual({ allowed: true, reason: "decision:updated" });
+
+    // Clean up extra worktree before temp removal.
+    git(repoDir, ["worktree", "remove", "--force", attemptWorktree]);
+  });
+
+  it("refuses non-dependency file edits during patch export", () => {
+    const scratch = mkTemp("sq-export-bad-");
+    const bundleDir = mkTemp("sq-export-bundle-");
+    git(scratch, ["init", "-b", "main"]);
+    NodeFS.writeFileSync(NodePath.join(scratch, "README.md"), "hello\n");
+    git(scratch, ["add", "."]);
+    git(scratch, ["commit", "-m", "init"]);
+    NodeFS.writeFileSync(NodePath.join(scratch, "README.md"), "tampered\n");
+    NodeFS.writeFileSync(
+      NodePath.join(bundleDir, "approved.json"),
+      JSON.stringify({ id: "r:1", status: "pending", created: 1, files: {}, updates: [] }),
+    );
+    const dataDir = mkTemp("sq-export-bad-data-");
+    const dataFile = NodePath.join(dataDir, "data.json");
+    NodeFS.writeFileSync(dataFile, JSON.stringify({ errors: [], updates: [], output: bundleDir }));
+    expect(() => runDepPatchExport(scratch, dataFile)).toThrow("non-dependency file changed");
+  });
+
+  it("marks attempt failed with error when preparation fails", async () => {
+    const queueRoot = mkTemp("sq-prep-fail-");
+    const repoDir = mkTemp("sq-prep-fail-repo-");
+    git(repoDir, ["init", "-b", "main"]);
+    writeRegistration(queueRoot, "acme/broken", { primary: repoDir, remoteUrl: "" });
+    const now = 1_800_000_000;
+    const report: DepReportRecord = {
+      id: "acme_broken:r1",
+      status: "pending",
+      created: now,
+      files: {},
+      updates: [],
+      lookup: "renovate",
+    };
+    const store = new SqliteDepsStore(queueRoot);
+    try {
+      store.saveRepoState(
+        {
+          repo: "acme_broken",
+          holding: true,
+          report,
+          attempt: { id: "acme_broken:bad1", status: "preparing", created: now, report },
+        },
+        now,
+      );
+    } finally {
+      store.close();
+    }
+    const res = await prepareApprovedDepAttempt(
+      {
+        queueRoot,
+        nowEpochSec: () => now + 2,
+        runPrepare: async () => {
+          throw new Error("simulated renovate failure");
+        },
+      },
+      "acme_broken:bad1",
+    );
+    expect(res.ok).toBe(false);
+    expect(res.error).toContain("simulated renovate failure");
+    const check = new SqliteDepsStore(queueRoot);
+    try {
+      expect(check.getRepoState("acme_broken")?.attempt?.status).toBe("failed");
+      expect(check.getRepoState("acme_broken")?.attempt?.error).toContain(
+        "simulated renovate failure",
+      );
+    } finally {
+      check.close();
+    }
+  });
+});

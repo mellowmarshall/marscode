@@ -3,6 +3,7 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
+import { normalizeDepRepoKey } from "./depsEcosystems.ts";
 import type { renovateLookup } from "./depsRenovate.ts";
 import { defaultScanRepo, resolveRegisteredRepoPrimary } from "./depsRepoFiles.ts";
 import { SqliteDepsStore } from "./depsStore.ts";
@@ -19,8 +20,8 @@ export const DEP_RESCAN_INTERVAL_S = 20 * 3600;
 export const DEP_RETRY_FAILED_S = 45 * 60;
 /** Retry cadence for a report with failed lookups: an incomplete report never admits a job. */
 export const DEP_RETRY_INCOMPLETE_S = 4 * 3600;
-/** How long a scan claim holds: past the Renovate lookup timeout (30 min) plus extract and git work. */
 export const DEP_SCAN_INFLIGHT_S = 3600;
+export const DEP_SCAN_DEFAULT_CONCURRENCY = 3;
 
 export interface DepsScanOutcome {
   readonly ok: boolean;
@@ -36,9 +37,8 @@ export interface DepsScanOptions {
   readonly runRepoScan?:
     | ((repo: string, checkout?: string) => Promise<DepReportRecord>)
     | undefined;
-  /** The update lookup the default scanner uses; the pinned Renovate CLI unless replaced. */
   readonly lookup?: typeof renovateLookup | undefined;
-  /** Told once whether this scan claimed the repo (and why not), before any lookup runs. */
+  readonly concurrency?: number | undefined;
   readonly onClaim?:
     | ((claim: { readonly started: boolean; readonly reason?: string }) => void)
     | undefined;
@@ -77,7 +77,6 @@ function clearScanStarted(
   });
 }
 
-/** Runs a dependency scan for one repo, respecting `--due` cadence and clearing `scanStarted` on failure. */
 export async function scanShipQueueDepsRepo(
   options: DepsScanOptions,
   input: {
@@ -86,7 +85,8 @@ export async function scanShipQueueDepsRepo(
     readonly due?: boolean | undefined;
   },
 ): Promise<DepsScanOutcome> {
-  if (!DEP_REPO_NAME_RE.test(input.repo)) {
+  const repo = normalizeDepRepoKey(input.repo);
+  if (!DEP_REPO_NAME_RE.test(repo)) {
     return { ok: false, error: "Invalid repository name" };
   }
   const now = nowSec(options.nowEpochSec);
@@ -102,7 +102,7 @@ export async function scanShipQueueDepsRepo(
             readonly report?: DepReportRecord | undefined;
           }
         | { readonly status: "claimed"; readonly current: DepRepoState } => {
-        const current = store.getRepoState(input.repo) ?? { repo: input.repo, holding: false };
+        const current = store.getRepoState(repo) ?? { repo, holding: false };
         const lastReport = current.report;
         // A scan that could not run retries soon; one whose lookup failed for some dependency
         // retries on a longer cadence, since a private or git dependency may fail every time.
@@ -139,10 +139,10 @@ export async function scanShipQueueDepsRepo(
     let scanError: string | undefined;
     try {
       report = options.runRepoScan
-        ? await options.runRepoScan(input.repo, input.checkout)
+        ? await options.runRepoScan(repo, input.checkout)
         : await defaultScanRepo({
             queueRoot: options.queueRoot,
-            repo: input.repo,
+            repo,
             checkout: input.checkout,
             nowEpochSec: now,
             run: options.run,
@@ -150,9 +150,9 @@ export async function scanShipQueueDepsRepo(
           });
     } catch (err) {
       scanError = err instanceof Error ? err.message : String(err);
-      const idSuffix = stableDigest({ repo: input.repo, errMsg: scanError, at: now }).slice(0, 16);
+      const idSuffix = stableDigest({ repo, errMsg: scanError, at: now }).slice(0, 16);
       report = {
-        id: `${input.repo}:${idSuffix}`,
+        id: `${repo}:${idSuffix}`,
         status: "unknown",
         created: now,
         files: {},
@@ -161,16 +161,13 @@ export async function scanShipQueueDepsRepo(
       };
     }
 
-    if (scanError && resolveRegisteredRepoPrimary(options.queueRoot, input.repo) === null) {
-      // An unregistered repo saves nothing; clearing the claim never locks out future scans.
-      clearScanStarted(store, input.repo, claim.current, now);
+    if (scanError && resolveRegisteredRepoPrimary(options.queueRoot, repo) === null) {
+      clearScanStarted(store, repo, claim.current, now);
       return { ok: false, error: scanError, report };
     }
-    // A registered repo's failed scan is saved below like any report (so status polling shows
-    // the error), under the same attempt and checkout guards; an error never turns the hold on.
 
     store.runInImmediateTransaction(() => {
-      const latest = store.getRepoState(input.repo) ?? claim.current;
+      const latest = store.getRepoState(repo) ?? claim.current;
       const { scanStarted: _cleared, ...withoutStarted } = latest;
       if (input.checkout) {
         const keptCheckouts: Record<string, DepReportRecord> = {};
@@ -208,10 +205,15 @@ export async function scanShipQueueDepsRepo(
   }
 }
 
-/**
- * Scheduler-compatible periodic pass (`Scheduler.register`): scans every registered repo in
- * `<queueRoot>/repos/*` whose report is due for refresh.
- */
+function scanPriorityKey(state: DepRepoState | null): readonly [number, number] {
+  if (!state?.report) return [0, 0];
+  if (state.report.status === "unknown" || state.report.status === "incomplete") {
+    return [1, state.report.created];
+  }
+  if (state.holding) return [2, state.report.created];
+  return [3, state.report.created];
+}
+
 export async function scanDueDepsRepos(options: DepsScanOptions): Promise<{
   readonly scanned: ReadonlyArray<string>;
   readonly skipped: ReadonlyArray<string>;
@@ -233,16 +235,52 @@ export async function scanDueDepsRepos(options: DepsScanOptions): Promise<{
     .map((e) => e.name)
     .toSorted();
 
-  for (const repo of names) {
-    const res = await scanShipQueueDepsRepo(options, { repo, due: true });
-    if (!res.ok) failed.push(repo);
-    else if (res.skipped) skipped.push(repo);
-    else scanned.push(repo);
+  if (names.length === 0) return { scanned, skipped, failed };
+
+  const priorities = new Map<string, readonly [number, number]>();
+  const store = new SqliteDepsStore(options.queueRoot);
+  try {
+    for (const name of names) {
+      priorities.set(name, scanPriorityKey(store.getRepoState(name)));
+    }
+  } finally {
+    store.close();
   }
-  return { scanned, skipped, failed };
+  const ordered = [...names].toSorted((a, b) => {
+    const pa = priorities.get(a) ?? [3, 0];
+    const pb = priorities.get(b) ?? [3, 0];
+    return pa[0] - pb[0] || pa[1] - pb[1] || a.localeCompare(b);
+  });
+
+  const requested = options.concurrency ?? DEP_SCAN_DEFAULT_CONCURRENCY;
+  const workerCount = Math.max(1, Math.min(6, Math.floor(requested), ordered.length));
+  let cursor = 0;
+
+  const worker = async (): Promise<void> => {
+    for (;;) {
+      const idx = cursor;
+      cursor += 1;
+      const repo = ordered[idx];
+      if (!repo) return;
+      try {
+        const res = await scanShipQueueDepsRepo(options, { repo, due: true });
+        if (!res.ok) failed.push(repo);
+        else if (res.skipped) skipped.push(repo);
+        else scanned.push(repo);
+      } catch {
+        failed.push(repo);
+      }
+    }
+  };
+
+  await Promise.all(Array.from({ length: workerCount }, () => worker()));
+  return {
+    scanned: scanned.toSorted(),
+    skipped: skipped.toSorted(),
+    failed: failed.toSorted(),
+  };
 }
 
-/** Evaluates whether a job passes the dependency hold gate for `repo` with its committed `files`. */
 export function evaluateDepsGate(input: {
   readonly queueRoot: string;
   readonly repo: string;
@@ -252,10 +290,11 @@ export function evaluateDepsGate(input: {
   readonly nowEpochSec?: (() => number) | undefined;
 }): { readonly allowed: boolean; readonly reason: string } {
   const now = nowSec(input.nowEpochSec);
+  const repoKey = normalizeDepRepoKey(input.repo);
   const store = new SqliteDepsStore(input.queueRoot);
   try {
     store.importLegacyJsonIfNeeded(now);
-    const state = store.getRepoState(input.repo);
+    const state = store.getRepoState(repoKey);
     if (!state || !state.holding) {
       return { allowed: true, reason: "hold_inactive" };
     }
