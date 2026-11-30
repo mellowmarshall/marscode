@@ -162,6 +162,9 @@ describe("isTrustedShipQueueSubmit", () => {
         825: submit({ argv: ["node", LINK_SCRIPT, "submit", "--force", "wt", "feat/74"] }),
         826: submit({ argv: ["node", LINK_SCRIPT, "submit", "--review-thread"] }),
         827: submit({ argv: ["node", LINK_SCRIPT, "work", "submit", "wt", "feat/74"] }),
+        828: submit({ argv: ["node", LINK_SCRIPT, "submit", "--review", "", "wt", "feat/74"] }),
+        829: submit({ argv: ["node", LINK_SCRIPT, "submit", "--review=", "wt", "feat/74"] }),
+        830: submit({ argv: ["node", LINK_SCRIPT, "submit", "--review-thread=", "wt", "feat/74"] }),
       },
     });
     expect(isTrustedShipQueueSubmit(800, input, fs)).toBe(true);
@@ -171,7 +174,8 @@ describe("isTrustedShipQueueSubmit", () => {
       expect(isTrustedShipQueueSubmit(pid, input, fs), String(pid)).toBe(true);
     }
     for (const pid of [
-      810, 811, 812, 813, 814, 815, 816, 817, 818, 819, 820, 821, 822, 823, 824, 825, 826, 827, 999,
+      810, 811, 812, 813, 814, 815, 816, 817, 818, 819, 820, 821, 822, 823, 824, 825, 826, 827, 828,
+      829, 830, 999,
     ]) {
       expect(isTrustedShipQueueSubmit(pid, input, fs), String(pid)).toBe(false);
     }

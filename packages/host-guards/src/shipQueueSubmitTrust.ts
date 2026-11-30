@@ -88,9 +88,10 @@ function submitPositionals(args: ReadonlyArray<string>): ReadonlyArray<string> |
   while (i < rest.length) {
     const arg = rest[i]!;
     if (arg === "--review" || arg === "--review-thread") {
-      if (rest[i + 1] === undefined) return null;
+      if (!rest[i + 1]) return null;
       i += 2;
     } else if (arg.startsWith("--review=") || arg.startsWith("--review-thread=")) {
+      if (arg.endsWith("=")) return null;
       i += 1;
     } else if (arg === "--") {
       i += 1;
