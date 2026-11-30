@@ -26,6 +26,7 @@ import { cmdMinimal, MINIMAL_DECLARATION } from "./declarationMinimal.ts";
 import { cmdDbDict } from "./dictionaryLookup.ts";
 import { cmdIntentAudit, cmdIntentDiff } from "./intentCommands.ts";
 import { gateBase, repoName, repoRoot } from "./git.ts";
+import { cmdPrimitives } from "./primitivesCli.ts";
 import { EXIT_FAIL, EXIT_USAGE, renderResult } from "./result.ts";
 import { aggregateReviewStats, sortRecordsNewestFirst } from "./statsAggregate.ts";
 import {
@@ -463,6 +464,7 @@ export async function runPlaybookCli(argv: ReadonlyArray<string>, io: CliIo): Pr
     if (cmd === "amend") return await cmdAmend(root, rest, io);
     if (cmd === "init") return cmdInit(root, rest, io);
     if (cmd === "db-dict") return cmdDbDict(root, rest, io);
+    if (cmd === "primitives") return cmdPrimitives(root, rest, io);
     if (cmd === "intent-diff") return cmdIntentDiff(root, rest, io);
     if (cmd === "intent-audit") return cmdIntentAudit(root, rest, io);
     if (cmd === "ci-files") return cmdCiFiles(root, rest, io);

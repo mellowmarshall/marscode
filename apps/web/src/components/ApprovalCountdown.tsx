@@ -1,6 +1,6 @@
 import { msg, useMessages } from "gt-react";
 
-import { useLiveClockMs } from "../devtools/liveClock";
+import { useNowSecond } from "../hooks/useNowSecond";
 import { m, type MessageResolver } from "../i18n/messages";
 import { cn } from "../lib/utils";
 
@@ -57,7 +57,7 @@ export function ApprovalCountdown({
 }) {
   const messages = useMessages();
   const hasExpiry = Boolean(expiresAt);
-  const nowMs = useLiveClockMs(hasExpiry);
+  const nowMs = useNowSecond(hasExpiry);
   const formatted = formatApprovalCountdown(expiresAt, nowMs, messages);
   if (!formatted) return null;
   return (

@@ -5,8 +5,10 @@
  */
 import { useSyncExternalStore } from "react";
 import type { EnvironmentId } from "@t3tools/contracts";
+import * as Schema from "effect/Schema";
 import { msg } from "gt-react";
 
+import { getLocalStorageItem, setLocalStorageItem } from "~/hooks/useLocalStorage";
 import { m } from "~/i18n/messages";
 import { fetchDevtoolsJson } from "./devtoolsClient";
 import type { DevtoolsConfigPayload, FleetConfigSnapshot } from "./devtoolsConfigTypes";
@@ -47,10 +49,8 @@ const entries = new Map<EnvironmentId, FleetConfigEntry>();
 
 function readPersistedSnapshot(environmentId: EnvironmentId): FleetConfigSnapshot | null {
   try {
-    if (typeof window === "undefined" || !window.localStorage) return null;
-    const raw = window.localStorage.getItem(`${STORAGE_KEY_PREFIX}${environmentId}`);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as unknown;
+    if (typeof window === "undefined") return null;
+    const parsed = getLocalStorageItem(`${STORAGE_KEY_PREFIX}${environmentId}`, Schema.Unknown);
     if (
       !parsed ||
       typeof parsed !== "object" ||
@@ -68,8 +68,8 @@ function readPersistedSnapshot(environmentId: EnvironmentId): FleetConfigSnapsho
 
 function writePersistedSnapshot(environmentId: EnvironmentId, snapshot: FleetConfigSnapshot): void {
   try {
-    if (typeof window === "undefined" || !window.localStorage) return;
-    window.localStorage.setItem(`${STORAGE_KEY_PREFIX}${environmentId}`, JSON.stringify(snapshot));
+    if (typeof window === "undefined") return;
+    setLocalStorageItem(`${STORAGE_KEY_PREFIX}${environmentId}`, snapshot, Schema.Unknown);
   } catch {
     // ignore storage quota/privacy failures
   }

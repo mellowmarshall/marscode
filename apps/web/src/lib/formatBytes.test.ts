@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { formatBytes } from "./formatBytes";
+import { formatBinaryBytes, formatBytes } from "./formatBytes";
 
 describe("formatBytes", () => {
   it.each([
@@ -22,5 +22,19 @@ describe("formatBytes", () => {
     [1_073_217_536, "1.00 GB"],
   ])("moves %d bytes to the next unit when rounding reaches 1024", (value, label) => {
     expect(formatBytes(value)).toBe(label);
+  });
+});
+
+describe("formatBinaryBytes", () => {
+  it.each([
+    [undefined, ""],
+    [0, ""],
+    [-10, ""],
+    [Number.NaN, ""],
+    [512 * 1_024, "512 KiB"],
+    [520 * 1_024 ** 2, "520 MiB"],
+    [6 * 1_024 ** 3, "6.0 GiB"],
+  ])("formats %s as %s", (value, label) => {
+    expect(formatBinaryBytes(value)).toBe(label);
   });
 });

@@ -20,6 +20,8 @@
     "icons:export": "node scripts/export-brand-icons.ts",
     "icons:check": "node scripts/export-brand-icons.ts --check",
     "readme:media": "node scripts/readme-media.ts",
+    "primitives": "node packages/playbook/src/bin.ts primitives",
+    "primitives:check": "node packages/playbook/src/bin.ts primitives --check",
     "i18n:check": "node scripts/i18n-check.ts",
     "licenses:sync": "node scripts/sync-third-party-license-notices.ts",
     "icons:export:android": "node scripts/export-android-icons.ts",

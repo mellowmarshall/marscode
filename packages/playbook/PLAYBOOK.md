@@ -66,8 +66,10 @@ The playbook does **not** run checks, lint source files, or scan code itself. Fo
 | **Vendor / HTTP Clients**   | `createVendorClient('fly' \| 'stripe' \| ...)` factory                    | Registers egress vendors, timeouts, retries, and secrets automatically                              |
 | **CI Suites / Harnesses**   | `runTier` / `runSuite` runner wrapper                                     | Emits tier wall time, work budgets, setup vs test duration, and pass receipt (`pb_ci_scan.py` gone) |
 | **Feature Capabilities**    | `defineFeature` capability registry                                       | Drives `user`/`admin` product doc triggers deterministically                                        |
+| **Platform Primitives**     | Canonical wrappers in `primitives.json` + lint banning raw platform APIs  | `playbook primitives --check` proves exports exist and diffs do not duplicate them                  |
 
-- **4.3 Evidence:** Repo generation `--check` pass receipt proving zero drift between code chokes, JSON declarations, and generated artifacts, plus any scoped exceptions.
+- **4.3 Primitives index and platform-API chokes:** Maintain a checked root `primitives.json` grouping canonical reusable helpers by capability (`path`, `exports`, `useFor`, `replaces`) with three layers of defense: (1) agent discovery via `playbook primitives [term]` paired with CI verification (`playbook primitives --check --base <ref>`) proving every listed file and export exists and changed files do not re-declare or copy-paste them; (2) deterministic lint chokes banning raw platform APIs (`Intl.DateTimeFormat`, `navigator.clipboard`, `ResizeObserver`/`IntersectionObserver`, `localStorage`) outside canonical wrappers with zero baseline debt; and (3) automatic injection of `primitives.json` into `playbook challenge` review context as a semantic backstop.
+- **4.4 Evidence:** Repo generation `--check` and `primitives --check` pass receipts proving zero drift between code chokes, JSON declarations, canonical primitives, and generated artifacts, plus any scoped exceptions.
 
 ---
 
@@ -127,7 +129,7 @@ The playbook does **not** run checks, lint source files, or scan code itself. Fo
 
 ## 12. System maps
 
-- **12.1 Live self-describing maps:** Maintain interactive, self-describing architecture maps (`fleet`, `routes`, `db`, `actions`, `jobs`) continuously from codebase chokes and generated declarations—never stale post-merge HTML files—so agents and humans can inspect repo structure and flows directly at any time.
+- **12.1 Live self-describing maps:** Maintain interactive, self-describing architecture maps (`fleet`, `routes`, `db`, `actions`, `jobs`, `primitives`) continuously from codebase chokes and generated declarations—never stale post-merge HTML files—so agents and humans can inspect repo structure, canonical helpers, and flows directly at any time.
 - **12.2 Evidence:** Declaration/map index stays valid and synchronized with choke-generated artifacts on every change.
 
 ---

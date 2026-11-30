@@ -233,13 +233,6 @@ export function formatMetricNumber(value: number | null, anomaly?: "nan" | "inf"
   return value.toFixed(4);
 }
 
-export function formatJobBytes(bytes: number | undefined): string {
-  if (!bytes || !Number.isFinite(bytes) || bytes <= 0) return "";
-  if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(1)} GiB`;
-  if (bytes >= 1024 ** 2) return `${Math.round(bytes / 1024 ** 2)} MiB`;
-  return `${Math.round(bytes / 1024)} KiB`;
-}
-
 export function jobStateBadgeVariant(
   state: TrackedJobState,
 ): "info" | "success" | "warning" | "error" | "secondary" | "outline" {

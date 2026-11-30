@@ -17,7 +17,8 @@ import type {
 } from "./devtoolsReaperTypes";
 import { DevtoolsStateBanner } from "./DevtoolsStateBanner";
 import { closeFleetConsole, type ConsoleActionFeedback } from "./devtoolsStore";
-import { formatJobBytes } from "./jobs/jobTypes";
+import { writeTextToClipboard } from "../hooks/useCopyToClipboard";
+import { formatBinaryBytes } from "../lib/formatBytes";
 import {
   parseRuleDrafts,
   ReaperRulesEditor,
@@ -263,7 +264,7 @@ function FleetReaperTabInner({
       onFeedback({
         tone: "ok",
         text: gt("Dry-run: {bytes} reclaimable across {dirs} build dirs", {
-          bytes: formatJobBytes(freed),
+          bytes: formatBinaryBytes(freed),
           dirs: unwrapped.data.build_dirs ?? 0,
         }),
       });
@@ -349,7 +350,7 @@ function FleetReaperTabInner({
         params: { environmentId, threadId: res.data.threadId },
       });
     } else if (res.ok && res.data?.prompt) {
-      void navigator.clipboard?.writeText(res.data.prompt).catch(() => undefined);
+      void writeTextToClipboard(res.data.prompt).catch(() => undefined);
       onFeedback({
         tone: "ok",
         text: gt("Copied cleanup review prompt to clipboard (no default provider ready)"),

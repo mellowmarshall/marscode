@@ -1,0 +1,172 @@
+{
+  "schema": 1,
+  "groups": [
+    {
+      "id": "time-and-clocks",
+      "title": "Time, timestamps & clocks",
+      "entries": [
+        {
+          "path": "apps/web/src/timestampFormat.ts",
+          "exports": [
+            "formatDayAwareTimestamp",
+            "formatDateTimeTimestamp",
+            "formatShortTimestamp",
+            "formatFullTimestamp",
+            "formatRelativeTimeLabel",
+            "formatExpiresInLabel"
+          ],
+          "useFor": "Format ISO timestamps, dates, clocks, and relative durations honoring the user's timezone and timestampFormat setting.",
+          "replaces": [
+            "Intl.DateTimeFormat",
+            "Date.prototype.toLocaleTimeString",
+            "Date.prototype.toLocaleDateString",
+            "Date.prototype.toISOString().slice"
+          ]
+        },
+        {
+          "path": "apps/web/src/components/RelativeTime.tsx",
+          "exports": ["RelativeTime"],
+          "useFor": "Render a live-updating relative time label with accessible full-timestamp tooltip.",
+          "replaces": ["ad-hoc relative-age spans"]
+        },
+        {
+          "path": "apps/web/src/hooks/useNowSecond.ts",
+          "exports": ["useNowSecond"],
+          "useFor": "Subscribe to the shared 1-second reactive clock tick (pass enabled=false to pause without allocating a timer).",
+          "replaces": ["setInterval(..., 1000)", "useLiveClockMs"]
+        },
+        {
+          "path": "apps/web/src/hooks/useNowMinute.ts",
+          "exports": ["useNowMinute"],
+          "useFor": "Subscribe to the shared 1-minute reactive clock tick for coarse relative ages.",
+          "replaces": ["setInterval(..., 60000)"]
+        },
+        {
+          "path": "apps/web/src/hooks/useRelativeTimeState.ts",
+          "exports": ["useRelativeTimeState"],
+          "useFor": "Compute memoized relative-time label and full tooltip text that ticks only at the needed cadence.",
+          "replaces": ["ad-hoc Date.now() diff timers"]
+        }
+      ]
+    },
+    {
+      "id": "formatting",
+      "title": "Human formatting (bytes, paths, usage)",
+      "entries": [
+        {
+          "path": "apps/web/src/lib/formatBytes.ts",
+          "exports": ["formatBytes", "formatBinaryBytes"],
+          "useFor": "Format byte counts into decimal (KB/MB/GB) or binary IEC (KiB/MiB/GiB) display strings.",
+          "replaces": ["formatJobBytes", "ad-hoc byte division helpers"]
+        },
+        {
+          "path": "apps/web/src/filePathDisplay.ts",
+          "exports": ["formatWorkspaceRelativePath"],
+          "useFor": "Display file paths relative to a workspace root without leaking absolute machine prefixes.",
+          "replaces": ["ad-hoc path prefix stripping"]
+        },
+        {
+          "path": "packages/shared/src/usageFormat.ts",
+          "exports": [
+            "formatUsd",
+            "formatCount",
+            "formatTokens",
+            "formatPercent",
+            "formatDayShort"
+          ],
+          "useFor": "Format USD cost, compact counts, token totals, percentages, and short day labels.",
+          "replaces": ["ad-hoc toFixed/K/M formatters"]
+        }
+      ]
+    },
+    {
+      "id": "clipboard-and-storage",
+      "title": "Clipboard & local persistence",
+      "entries": [
+        {
+          "path": "apps/web/src/hooks/useCopyToClipboard.ts",
+          "exports": ["useCopyToClipboard", "writeTextToClipboard", "readTextFromClipboard"],
+          "useFor": "Copy or read clipboard text with Electron desktopBridge fallback and safe error handling.",
+          "replaces": ["navigator.clipboard.writeText", "navigator.clipboard.readText"]
+        },
+        {
+          "path": "apps/web/src/hooks/useLocalStorage.ts",
+          "exports": [
+            "useLocalStorage",
+            "getLocalStorageItem",
+            "setLocalStorageItem",
+            "removeLocalStorageItem"
+          ],
+          "useFor": "Read, write, and subscribe to schema-validated localStorage keys safely across tabs and storage errors.",
+          "replaces": ["window.localStorage.getItem", "window.localStorage.setItem"]
+        },
+        {
+          "path": "apps/web/src/lib/storage.ts",
+          "exports": ["createMemoryStorage", "resolveStorage", "createDeferredStorage"],
+          "useFor": "Build safe StateStorage adapters with memory fallback and debounced persistence for stores.",
+          "replaces": ["raw localStorage store adapters"]
+        }
+      ]
+    },
+    {
+      "id": "observers-and-viewport",
+      "title": "DOM observers & viewport queries",
+      "entries": [
+        {
+          "path": "apps/web/src/lib/observeResize.ts",
+          "exports": ["observeResize"],
+          "useFor": "Observe element resize changes with batched paint-aligned React state flushes.",
+          "replaces": ["new ResizeObserver"]
+        },
+        {
+          "path": "apps/web/src/lib/observeIntersection.ts",
+          "exports": ["observeIntersection"],
+          "useFor": "Observe viewport visibility using shared option-keyed IntersectionObserver instances.",
+          "replaces": ["new IntersectionObserver"]
+        },
+        {
+          "path": "apps/web/src/hooks/useMediaQuery.ts",
+          "exports": ["useMediaQuery"],
+          "useFor": "Subscribe to CSS media queries safely in React components.",
+          "replaces": ["window.matchMedia listeners"]
+        }
+      ]
+    },
+    {
+      "id": "fs-and-concurrency",
+      "title": "Caching, atomic files & concurrency",
+      "entries": [
+        {
+          "path": "apps/web/src/lib/lruCache.ts",
+          "exports": ["LRUCache"],
+          "useFor": "Bounded least-recently-used in-memory cache with optional byte/entry eviction.",
+          "replaces": ["unbounded Map caches"]
+        },
+        {
+          "path": "packages/shared/src/atomicWrite.ts",
+          "exports": ["writeFileStringAtomically"],
+          "useFor": "Write UTF-8 files via temp file + rename so concurrent readers never observe torn writes.",
+          "replaces": ["fs.writeFileSync on shared state files"]
+        },
+        {
+          "path": "packages/shared/src/symlink.ts",
+          "exports": ["resolveSymlinkTarget"],
+          "useFor": "Resolve symlink targets safely within path boundaries.",
+          "replaces": ["ad-hoc realpath/readlink checks"]
+        },
+        {
+          "path": "packages/shared/src/KeyedLock.ts",
+          "exports": ["make", "makeRunner"],
+          "useFor": "Serialize Effect tasks per string key without blocking unrelated keys.",
+          "replaces": ["ad-hoc Map<string, Promise> mutexes"]
+        },
+        {
+          "path": "packages/shared/src/KeyedCoalescingWorker.ts",
+          "exports": ["makeKeyedCoalescingWorker"],
+          "useFor": "Coalesce bursty per-key Effect work so at most one run and one trailing rerun execute per key.",
+          "replaces": ["ad-hoc debounce/in-flight maps"]
+        }
+      ]
+    }
+  ]
+}

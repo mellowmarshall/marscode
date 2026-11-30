@@ -14,3 +14,11 @@ export function formatBytes(value: number): string {
   }
   return `${formatScaled(next)} ${units[unitIndex]}`;
 }
+
+/** Binary IEC byte labels (`KiB` / `MiB` / `GiB`) for RAM, VRAM, and disk telemetry; `""` when empty. */
+export function formatBinaryBytes(bytes: number | undefined): string {
+  if (!bytes || !Number.isFinite(bytes) || bytes <= 0) return "";
+  if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(1)} GiB`;
+  if (bytes >= 1024 ** 2) return `${Math.round(bytes / 1024 ** 2)} MiB`;
+  return `${Math.round(bytes / 1024)} KiB`;
+}

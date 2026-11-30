@@ -86,6 +86,8 @@ ci() {
   if [ ! -d node_modules ]; then
     VP_GIT_HOOKS=0 timed install vp install --frozen-lockfile || return $?
   fi
+  # PLAYBOOK §4.3: primitives.json exports exist and changed files do not re-implement them.
+  timed primitives node packages/playbook/src/bin.ts primitives --check --base "$base_ref" || return $?
   timed check-changed vp run check:changed "$base_ref"
 }
 

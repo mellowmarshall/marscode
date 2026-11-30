@@ -23,6 +23,7 @@ import requireRegisteredListScroll from "./rules/require-registered-list-scroll.
 import noOutsetStateIndicators from "./rules/no-outset-state-indicators.ts";
 import noPollingLoopInTests from "./rules/no-polling-loop-in-tests.ts";
 import noRawMcpRegistration from "./rules/no-raw-mcp-registration.ts";
+import noRawPlatformPrimitive from "./rules/no-raw-platform-primitive.ts";
 import noRawResizeObserver from "./rules/no-raw-resize-observer.ts";
 import noRawUtcTimestamp from "./rules/no-raw-utc-timestamp.ts";
 import noRealTimeWaitInTests from "./rules/no-real-time-wait-in-tests.ts";
@@ -65,6 +66,7 @@ export default definePlugin({
     "no-outset-state-indicators": noOutsetStateIndicators,
     "no-polling-loop-in-tests": noPollingLoopInTests,
     "no-raw-mcp-registration": noRawMcpRegistration,
+    "no-raw-platform-primitive": noRawPlatformPrimitive,
     "no-raw-resize-observer": noRawResizeObserver,
     "no-raw-utc-timestamp": noRawUtcTimestamp,
     "no-real-time-wait-in-tests": noRealTimeWaitInTests,

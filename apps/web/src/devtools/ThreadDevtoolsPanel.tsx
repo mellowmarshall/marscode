@@ -37,8 +37,8 @@ import {
   useSharedJobs,
 } from "./jobs/jobsStore";
 import { isHostJob, isJobLive } from "./jobs/jobTypes";
+import { useNowSecond } from "../hooks/useNowSecond";
 import { ThreadManagedJobCard } from "./jobs/ThreadManagedJobCard";
-import { useLiveClockMs } from "./liveClock";
 import { ShipQueueMiniCard } from "./ShipQueueMiniCard";
 import { isShipQueueJobLive } from "./ShipQueueSteps";
 import { TruncatedText } from "./TruncatedText";
@@ -108,7 +108,7 @@ function ThreadDevtoolsPanelInner({
   );
 
   const hasLiveJob = matchedManagedJobs.some(isJobLive) || matchedShipJobs.some(isShipQueueJobLive);
-  const liveNowMs = useLiveClockMs(hasLiveJob);
+  const liveNowMs = useNowSecond(hasLiveJob);
   const nowMs = Math.max(liveNowMs, lingerClockMs);
 
   const [shipLingerMinutes] = useCompletedShipLingerMinutes();

@@ -10,6 +10,8 @@ export const USAGE = `usage: playbook [-C DIR] <command>
   init [--dry-run]                                write the minimal evidence-only playbook.json
   minimal [--merge JSON]                          print the minimal valid playbook.json
   db-dict <term>                                  find the dictionary's concepts, tables and columns
+  primitives [term] [--check] [--base REF] [--json]
+                                                  list, search, or verify the repo's canonical primitives.json
   intent-diff [--base REF] [--contract NAME]... [--json]
                                                   the contract changes intent would judge
   intent-audit --base SHA --merged SHA [--body FILE]
@@ -36,6 +38,8 @@ export const SUBCOMMAND_USAGE: Readonly<Record<string, string>> = {
     "usage: playbook minimal [--merge JSON]\n  print the minimal valid playbook.json (JSON object of contracts merged into it: an object merges, null removes)",
   "db-dict":
     "usage: playbook [-C DIR] db-dict <term>\n  search the DB dictionary's concepts, tables and columns",
+  primitives:
+    "usage: playbook [-C DIR] primitives [term] [--check] [--base REF] [--json]\n  list or search canonical helpers in primitives.json, or verify paths, exports, and changed-file duplicates with --check",
   "intent-diff":
     "usage: playbook [-C DIR] intent-diff [--base REF] [--contract NAME]... [--json]\n  the contract changes playbook check intent would judge",
   "intent-audit":

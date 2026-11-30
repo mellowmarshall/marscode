@@ -14,7 +14,8 @@ import type { MergedFleetHost } from "./devdeckTypes";
 import type { DevdeckSessionItem } from "./devdeckTypes";
 import { fleetHostTokens, normalizeFleetHostToken } from "./fleetHostEnvironment";
 import { FleetPanel } from "./FleetPanel";
-import { formatJobBytes, isHostJob, isJobLive, type JobSummary } from "./jobs/jobTypes";
+import { formatBinaryBytes } from "../lib/formatBytes";
+import { isHostJob, isJobLive, type JobSummary } from "./jobs/jobTypes";
 
 // Below a 32rem panel the time column and load bars drop so the name keeps room.
 const COLS =
@@ -180,7 +181,7 @@ export function FleetJobsAndProcsPanel({
             share={live ? cpuShare(job.load?.cpuPct) : null}
           />
           <FleetPanel.Meter
-            text={live && job.load ? formatJobBytes(job.load.memBytes) || "0" : "-"}
+            text={live && job.load ? formatBinaryBytes(job.load.memBytes) || "0" : "-"}
             share={live ? memShare(job.load?.memBytes) : null}
           />
           <span
@@ -269,7 +270,7 @@ export function FleetJobsAndProcsPanel({
           </div>
           <FleetPanel.Meter text={cpuText(sess.cpu_pct)} share={cpuShare(sess.cpu_pct)} />
           <FleetPanel.Meter
-            text={formatJobBytes(sess.mem_bytes) || "-"}
+            text={formatBinaryBytes(sess.mem_bytes) || "-"}
             share={memShare(sess.mem_bytes)}
           />
           <span

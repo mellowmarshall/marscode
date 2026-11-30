@@ -54,6 +54,14 @@
       "types": "./src/modelClassify.ts",
       "import": "./src/modelClassify.ts"
     },
+    "./primitivesIndex": {
+      "types": "./src/primitivesIndex.ts",
+      "import": "./src/primitivesIndex.ts"
+    },
+    "./primitivesSchema": {
+      "types": "./src/primitivesSchema.ts",
+      "import": "./src/primitivesSchema.ts"
+    },
     "./ratchet": {
       "types": "./src/ratchet.ts",
       "import": "./src/ratchet.ts"

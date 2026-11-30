@@ -25,11 +25,12 @@ import { DevtoolsErrorBoundary } from "../../devtools/DevtoolsErrorBoundary";
 import { DevtoolsStateBanner } from "../../devtools/DevtoolsStateBanner";
 import { readCachedCapabilities } from "../../devtools/devtoolsStreams";
 import { useSharedJobs } from "../../devtools/jobs/jobsStore";
-import { formatJobBytes, type JobSummary } from "../../devtools/jobs/jobTypes";
+import { type JobSummary } from "../../devtools/jobs/jobTypes";
 import { ManagedJobInspector } from "../../devtools/jobs/ManagedJobInspector";
-import { useLiveClockMs } from "../../devtools/liveClock";
 import { mergeCernoStatsPayloads } from "../../devtools/usageReviewsMerge";
+import { useNowSecond } from "../../hooks/useNowSecond";
 import { useClientSettings } from "../../hooks/useSettings";
+import { formatBinaryBytes } from "../../lib/formatBytes";
 import { formatDayAwareTimestamp } from "../../timestampFormat";
 
 type OutcomeFilter = "all" | "PASS" | "FAIL" | "disagreement";
@@ -82,7 +83,7 @@ function CernoFindingsPanelInner({
   const selectedJob = selectedJobId
     ? (liveWatchers.find((j) => j.id === selectedJobId) ?? null)
     : null;
-  const nowMs = useLiveClockMs(liveWatchers.length > 0 || selectedJob !== null);
+  const nowMs = useNowSecond(liveWatchers.length > 0 || selectedJob !== null);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- queries all cerno-enabled environments in parallel and merges their telemetry payloads
   useEffect(() => {
@@ -305,7 +306,7 @@ function CernoFindingsPanelInner({
               <span className="text-destructive">
                 {gt("{n} disagreements", { n: cerno.totals.disagreements })}
               </span>
-              <span>{formatJobBytes(cerno.totals.streamBytes)}</span>
+              <span>{formatBinaryBytes(cerno.totals.streamBytes)}</span>
             </div>
           ) : null}
         </div>
@@ -401,7 +402,7 @@ function CernoFindingsPanelInner({
                     <td className="px-2 py-1.5 text-right text-warning">{row.alerts}</td>
                     <td className="px-2 py-1.5 text-right text-destructive">{row.disagreements}</td>
                     <td className="px-3 py-1.5 text-right text-muted-foreground">
-                      {formatJobBytes(row.streamBytes)}
+                      {formatBinaryBytes(row.streamBytes)}
                     </td>
                   </tr>
                 ))}

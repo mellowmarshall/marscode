@@ -13,12 +13,12 @@ import {
 
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
+import { formatBinaryBytes } from "../lib/formatBytes";
 import type { MergedFleetHost } from "./devdeckTypes";
 import { DevtoolsStateBanner } from "./DevtoolsStateBanner";
 import type { DevtoolsResourceStatus } from "./devtoolsState";
 import { refreshSharedDevdeck } from "./devtoolsStreams";
 import {
-  formatJobBytes,
   formatJobElapsed,
   isJobLive,
   jobKindLabel,
@@ -237,7 +237,7 @@ export function FleetStorageReportBanner({
             {gt("{mount}: {pct}% ({free} free)", {
               mount: m.mount,
               pct: m.usedPct.toFixed(1),
-              free: formatJobBytes(m.availBytes),
+              free: formatBinaryBytes(m.availBytes),
             })}
           </span>
         ))}

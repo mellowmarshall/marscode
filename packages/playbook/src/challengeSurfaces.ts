@@ -10,6 +10,7 @@ export const DECLARATION_PATTERNS = [
   ".tree-guard.conf",
   "playbook.json",
   "fleet-shape.json",
+  "primitives.json",
   "config/contracts",
   "config/schema",
   "config/baselines",
