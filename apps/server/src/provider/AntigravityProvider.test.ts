@@ -886,6 +886,65 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
       expect((yield* republished)?.usageLimits).toEqual(failed);
     }),
   );
+
+  it.effect(
+    "refreshUsage loads limits after sign-in without running a full health probe and drops them on sign-out",
+    () =>
+      Effect.gen(function* () {
+        const freshLimits = {
+          checkedAt: "2026-10-09T12:05:00.000Z",
+          windows: [
+            { id: "gemini-5h", kind: "session", label: "Gemini · 5-hour", usedPercent: 25 },
+          ],
+        } satisfies ServerProviderUsageLimits;
+        const usage = yield* Ref.make<Effect.Effect<ServerProviderUsageLimits>>(
+          Effect.succeed({
+            checkedAt: "2026-10-09T12:00:00.000Z",
+            windows: [],
+          }),
+        );
+        const harness = yield* makeHarness({ probeUsage: Ref.get(usage).pipe(Effect.flatten) });
+        const initialPublished = yield* harness.nextPublish((snapshot) => !!snapshot.usageLimits);
+        yield* harness.initialize;
+        expect((yield* initialPublished)?.usageLimits).toBeDefined();
+
+        // onSignedIn clears usageLimits; limits-only refresh must still probe usage without a full health check.
+        yield* harness.provider.onSignedIn;
+        expect((yield* harness.provider.snapshot.getSnapshot).usageLimits).toBeUndefined();
+        const probesBefore = yield* Ref.get(harness.probeCalls);
+        yield* Ref.set(usage, Effect.succeed(freshLimits));
+        const published = yield* Ref.make<ReadonlyArray<ServerProvider>>([]);
+        yield* harness.provider.snapshot.streamChanges.pipe(
+          Stream.runForEach((snapshot) => Ref.update(published, (all) => [...all, snapshot])),
+          Effect.forkChild,
+        );
+        yield* Effect.yieldNow;
+        yield* harness.provider.snapshot.refreshUsage!;
+        yield* Effect.yieldNow;
+        expect((yield* Ref.get(published)).at(-1)?.usageLimits).toEqual(freshLimits);
+        expect((yield* harness.provider.snapshot.getSnapshot).usageLimits).toEqual(freshLimits);
+        expect(yield* Ref.get(harness.probeCalls)).toBe(probesBefore);
+
+        // Sign-out during an in-flight limits-only refresh must not restore limits.
+        const readStarted = yield* Deferred.make<void>();
+        const readResult = yield* Deferred.make<ServerProviderUsageLimits>();
+        yield* Ref.set(
+          usage,
+          Deferred.succeed(readStarted, undefined).pipe(Effect.andThen(Deferred.await(readResult))),
+        );
+        const inFlight = yield* harness.provider.snapshot.refreshUsage!.pipe(Effect.forkChild);
+        yield* Deferred.await(readStarted);
+        yield* harness.provider.onSignedOut;
+        yield* Deferred.succeed(readResult, {
+          checkedAt: "2026-10-09T12:06:00.000Z",
+          windows: [
+            { id: "gemini-5h", kind: "session", label: "Gemini · 5-hour", usedPercent: 50 },
+          ],
+        });
+        yield* Fiber.join(inFlight);
+        expect((yield* harness.provider.snapshot.getSnapshot).usageLimits).toBeUndefined();
+      }),
+  );
 });
 
 it.layer(makeLayerTest(true))("Antigravity periodic health checks", (it) => {
