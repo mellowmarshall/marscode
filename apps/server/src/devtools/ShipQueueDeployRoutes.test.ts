@@ -518,7 +518,7 @@ describe("Devtools Ship Queue deploy HTTP routes", () => {
       .poll(
         async () => {
           const r = (await listShipQueueDeploys(queueRoot)).repos[0]?.lastRun;
-          return r?.runId === forgedRes.data?.runId ? r.status : null;
+          return r && r.runId === forgedRes.data?.runId ? r.status : null;
         },
         { timeout: 10_000, interval: 100 },
       )
@@ -538,7 +538,7 @@ describe("Devtools Ship Queue deploy HTTP routes", () => {
       .poll(
         async () => {
           const r = (await listShipQueueDeploys(queueRoot)).repos[0]?.lastRun;
-          return r?.runId === validRes.data?.runId ? r.status : null;
+          return r && r.runId === validRes.data?.runId ? r.status : null;
         },
         { timeout: 10_000, interval: 100 },
       )
