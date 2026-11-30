@@ -394,6 +394,7 @@ export async function defaultScanRepo(input: {
     run,
     keepTree: true,
   });
+  const repoKey = normalizeDepRepoKey(input.repo);
   let lookup: Awaited<ReturnType<typeof renovateLookup>>;
   try {
     lookup =
@@ -404,6 +405,7 @@ export async function defaultScanRepo(input: {
             paths,
             pinsText,
             queueRoot: input.queueRoot,
+            repoKey,
             run,
           });
   } finally {
@@ -411,7 +413,6 @@ export async function defaultScanRepo(input: {
   }
   const updates = lookup.updates;
 
-  const repoKey = normalizeDepRepoKey(input.repo);
   const idSeed = stableJsonValue({ repo: repoKey, commit, files, at: input.nowEpochSec });
   const idSuffix = NodeCrypto.createHash("sha256").update(idSeed).digest("hex").slice(0, 16);
   return {

@@ -137,12 +137,27 @@ const UNPARSED_MESSAGES: ReadonlySet<string> = new Set([
  * (for example an external git reference): only `workspace:` and `catalog:` references, and a
  * pnpm override that removes a dependency (`-`), are deliberate.
  */
-function isDeliberateSkip(skip: string, dep: { readonly currentValue?: string }): boolean {
-  // A pnpm override of "-" removes that dependency on purpose.
-  if (skip === "unspecified-version") {
-    return /^(workspace|catalog):/.test(dep.currentValue ?? "") || dep.currentValue === "-";
+const FAILED_SKIPS: ReadonlySet<string> = new Set(["internal-error", "invalid-config"]);
+
+function isDeliberateSkip(
+  skip: string,
+  dep: { readonly depName?: string; readonly currentValue?: string },
+  manager: string,
+): boolean {
+  if (FAILED_SKIPS.has(skip)) return false;
+  if (manager === "regex" || manager === "custom.regex" || manager === "gomod") {
+    return skip !== "unspecified-version" && DELIBERATE_SKIPS.has(skip);
   }
-  return DELIBERATE_SKIPS.has(skip);
+  if (manager === "npm") {
+    if (skip === "unspecified-version") {
+      return /^(workspace|catalog):/.test(dep.currentValue ?? "") || dep.currentValue === "-";
+    }
+    if (skip === "invalid-value" && dep.depName === "patchedDependencies") {
+      return true;
+    }
+    return DELIBERATE_SKIPS.has(skip);
+  }
+  return true;
 }
 
 export interface RenovateLookupResult {
@@ -263,7 +278,10 @@ function parseLookupLog(logText: string): {
         const depName = dep.depName ?? "unknown";
         assessed.set(`${packageFile}\0${depName}`, dep.currentValue ?? dep.currentVersion ?? "");
         const skip = dep.skipReason;
-        if ((dep.warnings && dep.warnings.length > 0) || (skip && !isDeliberateSkip(skip, dep))) {
+        if (
+          (dep.warnings && dep.warnings.length > 0) ||
+          (skip && !isDeliberateSkip(skip, dep, manager))
+        ) {
           incomplete.push(`${packageFile}: ${depName}${skip ? ` (${skip})` : ""}`);
           continue;
         }
@@ -382,6 +400,7 @@ export async function renovateLookup(input: {
   readonly paths: ReadonlyArray<string>;
   readonly pinsText?: string | undefined;
   readonly queueRoot?: string | undefined;
+  readonly repoKey?: string | undefined;
   readonly renovateBin?: string | undefined;
   readonly run?: ProcessRunner | undefined;
 }): Promise<RenovateLookupResult> {
@@ -401,7 +420,7 @@ export async function renovateLookup(input: {
   const enabledManagers = detectActiveManagers(input.paths, customManagers.length > 0);
   if (enabledManagers.length === 0) return { updates: [], incomplete: [] };
 
-  const cacheDir = ensureRenovateCacheDir(input.queueRoot, renovateBin);
+  const cacheDir = ensureRenovateCacheDir(input.queueRoot, renovateBin, input.repoKey);
   const work = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "sq-renovate-"));
   try {
     const tree = input.tree;

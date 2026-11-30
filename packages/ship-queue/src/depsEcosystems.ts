@@ -258,19 +258,22 @@ export function isValidDepRepoKey(repo: string): boolean {
 export function ensureRenovateCacheDir(
   queueRoot?: string,
   renovateBin?: string,
+  repoKey?: string,
 ): string | undefined {
-  let target: string | undefined;
+  let base: string | undefined;
   if (queueRoot) {
-    target = NodePath.join(queueRoot, "dependencies", "renovate-cache");
+    base = NodePath.join(queueRoot, "dependencies", "renovate-cache");
   } else if (renovateBin) {
     try {
       const runtimeRoot = NodePath.resolve(NodeFS.realpathSync(renovateBin), "../../..");
-      target = NodePath.join(runtimeRoot, "renovate-cache");
+      base = NodePath.join(runtimeRoot, "renovate-cache");
     } catch {
-      target = undefined;
+      base = undefined;
     }
   }
-  if (!target) return undefined;
+  if (!base) return undefined;
+  const safeRepo = repoKey ? normalizeDepRepoKey(repoKey) : "";
+  const target = safeRepo && DEP_REPO_NAME_RE.test(safeRepo) ? NodePath.join(base, safeRepo) : base;
   try {
     NodeFS.mkdirSync(target, { recursive: true, mode: 0o700 });
     NodeFS.chmodSync(target, 0o700);
