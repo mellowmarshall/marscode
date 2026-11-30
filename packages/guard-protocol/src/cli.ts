@@ -12,6 +12,7 @@ import {
   requestGuardGrant,
   useGuardGrant,
 } from "./client.ts";
+import { isValidDeployApprovalEnv, readAndVerifyDeployApprovalFile } from "./deployApproval.ts";
 import { PLAN_GUARD, readPlanFile } from "./plan.ts";
 import { verifyBundleGrant, type SignedBundleGrantPayload } from "./signing.ts";
 
@@ -63,6 +64,10 @@ function parseFlagMap(flags: ReadonlyArray<string>): {
     "--payload",
     "--sig",
     "--plan",
+    "--file",
+    "--repo",
+    "--env",
+    "--sha",
   ]);
   for (let i = 0; i < flags.length; i += 1) {
     const arg = flags[i] ?? "";
@@ -308,6 +313,36 @@ function runVerify(rest: ReadonlyArray<string>): number {
   return valid ? 0 : 1;
 }
 
+function runVerifyDeployApproval(rest: ReadonlyArray<string>): number {
+  const parsed = parseFlagMap(rest);
+  const filePath =
+    parsed.values.get("--file")?.trim() ||
+    process.env.SHIP_QUEUE_DEPLOY_APPROVAL_FILE?.trim() ||
+    "";
+  if (!filePath) {
+    process.stderr.write(
+      "usage: marscode-guard verify-deploy-approval [--file PATH] [--repo SLUG] [--env default|test|prod|both] [--sha SHA] [--pubkey PATH]\n",
+    );
+    return 64;
+  }
+  const rawEnv = parsed.values.get("--env")?.trim();
+  if (rawEnv !== undefined && !isValidDeployApprovalEnv(rawEnv)) {
+    process.stdout.write(`${JSON.stringify({ ok: false, error: `invalid --env '${rawEnv}'` })}\n`);
+    return 64;
+  }
+  const res = readAndVerifyDeployApprovalFile({
+    filePath,
+    pubkeyPath: parsed.values.get("--pubkey"),
+    repo: parsed.values.get("--repo"),
+    env: rawEnv,
+    commitSha: parsed.values.get("--sha"),
+  });
+  process.stdout.write(
+    `${JSON.stringify(res.ok ? { ok: true, approval: res.payload } : { ok: false, error: res.error })}\n`,
+  );
+  return res.ok ? 0 : 1;
+}
+
 export async function runGuardCli(
   argv: ReadonlyArray<string>,
   options?: { readonly allowTestOverride?: boolean },
@@ -316,7 +351,7 @@ export async function runGuardCli(
   const [sub, ...rest] = argv;
   if (!sub || sub === "--help" || sub === "-h") {
     process.stdout.write(
-      "marscode-guard <override|owner-check|inspect-bundle|peek|check|identify|verify> [...]\n",
+      "marscode-guard <override|owner-check|inspect-bundle|peek|check|identify|verify|verify-deploy-approval> [...]\n",
     );
     return 0;
   }
@@ -324,6 +359,7 @@ export async function runGuardCli(
   if (sub === "owner-check") return runOwnerCheck(rest, allowTestOverride);
   if (sub === "inspect-bundle") return runInspectBundle(rest);
   if (sub === "verify") return runVerify(rest);
+  if (sub === "verify-deploy-approval") return runVerifyDeployApproval(rest);
   if (sub === "identify") {
     const res = await identifyGuardThread({ allowTestOverride });
     process.stdout.write(`${JSON.stringify(res)}\n`);

@@ -12,6 +12,7 @@ import {
   AuthTerminalOperateScope,
   type AuthEnvironmentScope,
 } from "@t3tools/contracts";
+import { verifyDeployApproval } from "@t3tools/guard-protocol/deploy-approval";
 import { tempHomeEnv } from "@t3tools/guard-protocol/testing/cli-home";
 import { parseShipDeclaration } from "@t3tools/ship-queue/declaration";
 import { readRepoDeployState, recordPostMergeDeployState } from "@t3tools/ship-queue/deployState";
@@ -303,5 +304,121 @@ describe("Devtools Ship Queue deploy HTTP routes", () => {
     expect(finalState?.testSha).toBe(sha);
     expect(NodeFS.existsSync(logPath)).toBe(true);
     expect(NodeFS.readFileSync(logPath, "utf8")).toContain("env=test");
+  });
+
+  it("mints an Ed25519 owner deploy approval via GuardGrantBroker, delivers it to the spawned deploy step, and cleans it up", async () => {
+    const { queueRoot, primary } = createRepoWithConf([
+      "ship_deploy_test=scripts/ship/ship-steps.sh deploy-test",
+      "ship_deploy_prod=scripts/ship/ship-steps.sh deploy-prod",
+    ]);
+    // Override ship-steps.sh to capture the approval file contents during the real deploy run.
+    NodeFS.writeFileSync(
+      NodePath.join(primary, "scripts", "ship", "ship-steps.sh"),
+      [
+        "#!/usr/bin/env bash",
+        "set -euo pipefail",
+        'cp "$SHIP_QUEUE_DEPLOY_APPROVAL_FILE" "${SHIP_QUEUE_STATE}/captured-approval.json"',
+        'printf "%s\\n" "$SHIP_QUEUE_DEPLOY_APPROVAL_FILE" > "${SHIP_QUEUE_STATE}/approval-path.txt"',
+        "",
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+    runGit(primary, ["add", "scripts/ship/ship-steps.sh"]);
+    runGit(primary, ["commit", "-q", "-m", "capture deploy approval"]);
+    runGit(primary, ["push", "-q", "origin", "HEAD:refs/heads/main"]);
+    const updatedSha = runGit(primary, ["rev-parse", "HEAD"]);
+
+    const decl = parseShipDeclaration(
+      NodeFS.readFileSync(NodePath.join(primary, ".tree-guard.conf"), "utf8"),
+    );
+    recordPostMergeDeployState({
+      root: queueRoot,
+      repo: "acme/demo",
+      primary,
+      baseRef: "origin/main",
+      baseSha: updatedSha,
+      decl,
+      jobId: "960",
+      pr: 89,
+      threadId: "thread-89",
+      title: "Signed deploy approval test",
+      postMergeRan: false,
+      now: "2026-11-29T18:00:00.000Z",
+    });
+
+    const broker = new GuardGrantBroker();
+    const triggered = await triggerShipQueueDeploy(queueRoot, {
+      repo: "acme/demo",
+      env: "both",
+      sha: updatedSha,
+      threadId: "thread-89",
+      actor: "bearer:owner-ui",
+      signApproval: (req) => broker.signDeployApproval(req),
+      spawnEnv: tempHomeEnv(),
+    });
+    expect(triggered.ok).toBe(true);
+    expect(triggered.data?.approvalId).toMatch(/^t3d_/);
+
+    await expect
+      .poll(
+        async () => {
+          const listed = await listShipQueueDeploys(queueRoot);
+          return listed.repos[0]?.lastRun?.status ?? listed.repos[0]?.activeRun?.status ?? null;
+        },
+        { timeout: 10_000, interval: 100 },
+      )
+      .toBe("done");
+
+    const capturedPath = NodePath.join(
+      queueRoot,
+      "repos",
+      "acme",
+      "demo",
+      "captured-approval.json",
+    );
+    const envelope = JSON.parse(NodeFS.readFileSync(capturedPath, "utf8")) as unknown;
+    const verifiedTest = verifyDeployApproval(envelope, broker.publicKeyPem, {
+      repo: "acme/demo",
+      env: "test",
+      commitSha: updatedSha,
+    });
+    expect(verifiedTest).toMatchObject({
+      ok: true,
+      payload: {
+        approvalId: triggered.data!.approvalId,
+        repo: "acme/demo",
+        env: "both",
+        commitSha: updatedSha,
+        threadId: "thread-89",
+        approvedBy: "human",
+      },
+    });
+    expect(
+      verifyDeployApproval(envelope, broker.publicKeyPem, {
+        repo: "acme/demo",
+        env: "prod",
+        commitSha: updatedSha,
+      }).ok,
+    ).toBe(true);
+
+    // Managed approval file was removed once the deploy finished.
+    const approvalPath = NodeFS.readFileSync(
+      NodePath.join(queueRoot, "repos", "acme", "demo", "approval-path.txt"),
+      "utf8",
+    ).trim();
+    expect(NodeFS.existsSync(approvalPath)).toBe(false);
+
+    // Fail-closed 503 when signer refuses.
+    const failedSign = await triggerShipQueueDeploy(queueRoot, {
+      repo: "acme/demo",
+      env: "test",
+      sha: updatedSha,
+      signApproval: () => ({ ok: false, error: "guard signing keypair unavailable" }),
+    });
+    expect(failedSign).toMatchObject({
+      ok: false,
+      status: 503,
+      error: "guard signing keypair unavailable",
+    });
   });
 });

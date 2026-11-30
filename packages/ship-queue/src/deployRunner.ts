@@ -12,6 +12,7 @@ import {
   type DeployRepo,
 } from "./deployCheckout.ts";
 import {
+  cleanupManagedDeployApprovalFile,
   evaluateProdGuard,
   readRepoDeployState,
   repoDeployLockPath,
@@ -40,6 +41,7 @@ export interface ExecuteDeployInput {
   readonly expectedSha?: string | undefined;
   readonly runId?: string | undefined;
   readonly logFile?: string | undefined;
+  readonly approvalFile?: string | undefined;
   readonly threadId?: string | undefined;
   readonly actor?: string | undefined;
   readonly io: SubcommandIo;
@@ -70,6 +72,7 @@ function runDeployStepCommand(input: {
   readonly cmdline: string;
   readonly targetEnv: "default" | "test" | "prod";
   readonly logFile?: string | undefined;
+  readonly approvalFile?: string | undefined;
   readonly io: SubcommandIo;
 }): number {
   const resolved = resolveStepArgv(input.deployTree, input.cmdline);
@@ -85,15 +88,18 @@ function runDeployStepCommand(input: {
   const dataRoot = input.io.env.SHIP_QUEUE_DATA_ROOT?.trim() ?? "";
   const env = {
     ...buildToolchainEnv({ ...process.env, ...input.io.env }, { dataRoot: dataRoot || undefined }),
+    SHIP_QUEUE_ROOT: input.root,
     SHIP_QUEUE_JOB: "deploy",
     SHIP_QUEUE_REPO: decl.repo,
     SHIP_QUEUE_PRIMARY: input.repo.primary,
     SHIP_QUEUE_BASE_REF: decl.baseRef || input.repo.ref,
+    SHIP_QUEUE_BASE_SHA: input.repo.sha,
     SHIP_QUEUE_GH_REPO: decl.ghRepo,
     SHIP_QUEUE_BASE_TREE: input.deployTree,
     SHIP_QUEUE_DEPLOY_TREE: input.deployTree,
     SHIP_QUEUE_DEPLOY_ENV: input.targetEnv,
     SHIP_QUEUE_DEPLOY_SHA: input.repo.sha,
+    SHIP_QUEUE_DEPLOY_APPROVAL_FILE: input.approvalFile?.trim() ?? "",
     SHIP_QUEUE_STATE: state,
     SHIP_QUEUE_WORKTREE: "",
     SHIP_QUEUE_BRANCH: "",
@@ -257,6 +263,7 @@ export async function executeRepoDeploy(input: ExecuteDeployInput): Promise<Exec
     },
   ): ExecuteDeployResult => {
     input.io.stderr(`ship-queue: ${error}\n`);
+    cleanupManagedDeployApprovalFile(input.root, meta?.repo, input.approvalFile);
     failPrestartedRun({
       root: input.root,
       repoKey: meta?.repo,
@@ -434,6 +441,7 @@ export async function executeRepoDeploy(input: ExecuteDeployInput): Promise<Exec
         cmdline: phase.cmdline,
         targetEnv: phase.env,
         logFile: input.logFile,
+        approvalFile: input.approvalFile,
         io: input.io,
       });
       if (exitCode !== 0) {
@@ -484,6 +492,7 @@ export async function executeRepoDeploy(input: ExecuteDeployInput): Promise<Exec
       logPath,
     };
   } finally {
+    cleanupManagedDeployApprovalFile(input.root, loaded.repoKey, input.approvalFile);
     releaseLock(lockPath, input.deps.self);
   }
 }

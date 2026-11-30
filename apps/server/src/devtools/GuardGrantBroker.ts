@@ -3,6 +3,10 @@ import * as NodeFS from "node:fs";
 import * as NodeNet from "node:net";
 
 import type {
+  SignDeployApprovalInput,
+  SignDeployApprovalResult,
+} from "@t3tools/guard-protocol/deploy-approval";
+import type {
   GuardBrokerEvent,
   PendingGuardRequest,
   UnifiedActiveGrant,
@@ -350,6 +354,26 @@ export class GuardGrantBroker {
       ...input,
       ttlMs: input.ttlMs ?? this.defaultGrantTtlMs,
     });
+  }
+
+  /** Mints an offline-verifiable Ed25519 owner deploy approval bound to repo, env, and commit SHA. */
+  signDeployApproval(input: SignDeployApprovalInput): SignDeployApprovalResult {
+    const signed = this.store.signDeployApproval(input);
+    if (!signed.ok) return signed;
+    const p = signed.envelope.payload;
+    this.store.recordEvent({
+      ts: p.approvedAt,
+      eventType: "approved",
+      grantId: p.approvalId,
+      threadId: p.threadId,
+      guard: "ship-queue-deploy",
+      scope: "once",
+      argvSha256: "",
+      command: ["ship-queue", "deploy", p.repo, "--env", p.env, "--sha", p.commitSha],
+      summary: `${p.repo} deploy ${p.env} ${p.commitSha.slice(0, 7)}`,
+      reason: `deploy approved in T3 Code (${p.env})`,
+    });
+    return signed;
   }
 
   resolveRequest(requestId: string, input: GuardResolveInput): GuardResolveResult {

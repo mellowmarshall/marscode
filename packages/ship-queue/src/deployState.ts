@@ -131,6 +131,29 @@ export function repoDeployLogsDir(root: string, repoSlug: string): string {
   return NodePath.join(repoDeployStateDir(root, repoSlug), "deploy-logs");
 }
 
+export function repoDeployApprovalsDir(root: string, repoSlug: string): string {
+  return NodePath.join(repoDeployStateDir(root, repoSlug), "deploy-approvals");
+}
+
+/** Removes a server-minted deploy approval file only when it lives inside the repo's managed approvals dir. */
+export function cleanupManagedDeployApprovalFile(
+  root: string,
+  repoSlug: string | undefined,
+  approvalFile: string | undefined,
+): void {
+  const file = approvalFile?.trim();
+  const slug = repoSlug?.trim();
+  if (!file || !slug || !isValidDeployRepoSlug(slug)) return;
+  const dir = NodePath.resolve(repoDeployApprovalsDir(root, slug));
+  const resolved = NodePath.resolve(file);
+  if (!resolved.startsWith(`${dir}${NodePath.sep}`)) return;
+  try {
+    if (NodeFS.lstatSync(resolved).isFile()) NodeFS.unlinkSync(resolved);
+  } catch {
+    // already removed or missing
+  }
+}
+
 export function readRepoDeployState(root: string, repoSlug: string): RepoDeployState | null {
   if (!isValidDeployRepoSlug(repoSlug)) return null;
   const filePath = repoDeployStatePath(root, repoSlug);

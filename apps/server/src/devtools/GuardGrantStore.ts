@@ -2,6 +2,11 @@
 import * as NodeCrypto from "node:crypto";
 import * as NodePath from "node:path";
 
+import {
+  createSignedDeployApprovalEnvelope,
+  type SignDeployApprovalInput,
+  type SignDeployApprovalResult,
+} from "@t3tools/guard-protocol/deploy-approval";
 import { normalizeRepoSlug, normalizeSortedUnique } from "@t3tools/guard-protocol/digests";
 import {
   sanitizeText,
@@ -85,6 +90,14 @@ export class GuardGrantStore {
 
   get publicKeyPem(): string {
     return this.signingKeyPair?.publicKeyPem ?? "";
+  }
+
+  signDeployApproval(input: SignDeployApprovalInput): SignDeployApprovalResult {
+    if (!this.signingKeyPair) return { ok: false, error: "guard signing keypair unavailable" };
+    return createSignedDeployApprovalEnvelope({
+      ...input,
+      privateKeyPem: this.signingKeyPair.privateKeyPem,
+    });
   }
 
   private verifyStoredBundle(row: StoredGuardBundleGrant, nowMs = Date.now()): boolean {

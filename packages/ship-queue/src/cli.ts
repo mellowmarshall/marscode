@@ -61,13 +61,13 @@ export interface CliOptions {
   readonly waitForChange?: ((root: string, id: string) => () => Promise<void>) | undefined;
   /** The submitter's kernel-verified thread ("" when none); the default asks the guard broker. */
   readonly identifyThread?: (() => Promise<string>) | undefined;
-  /** Records the job's verified thread, worktree and branch with the broker; true when bound. */
+  /** Records the job's verified thread, worktree and branch with the broker; ok when bound. */
   readonly bindJob?:
     | ((input: {
         readonly jobId: string;
         readonly worktree: string;
         readonly branch: string;
-      }) => Promise<boolean>)
+      }) => Promise<boolean | { readonly ok: boolean; readonly error?: string | undefined }>)
     | undefined;
   readonly quietMs?: number | undefined;
   readonly workTickMs?: number | undefined;
@@ -359,12 +359,13 @@ export async function runShipQueueCli(
     for (const warning of res.warnings) io.stderr(`ship-queue: warning: ${warning}\n`);
     if (thread) {
       const bind =
-        options.bindJob ??
-        (async (input) => (await bindGuardJob({ ...input, env: { ...io.env } })).ok);
-      const bound = await bind({ jobId: res.id, worktree: res.record.worktree, branch });
-      if (!bound) {
+        options.bindJob ?? (async (input) => bindGuardJob({ ...input, env: { ...io.env } }));
+      const raw = await bind({ jobId: res.id, worktree: res.record.worktree, branch });
+      const bound = typeof raw === "boolean" ? { ok: raw } : raw;
+      if (!bound.ok) {
+        const reason = bound.error?.trim() ? ` (${bound.error.trim()})` : "";
         io.stderr(
-          "ship-queue: warning: the guard broker did not bind this job to your thread; a protected diff in it cannot use owner approvals\n",
+          `ship-queue: warning: the guard broker did not bind this job to your thread${reason}; a protected diff in it cannot use owner approvals\n`,
         );
       }
     }

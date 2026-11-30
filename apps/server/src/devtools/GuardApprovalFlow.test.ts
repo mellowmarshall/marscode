@@ -13,7 +13,11 @@ import {
   useGuardGrant,
 } from "@t3tools/guard-protocol/client";
 import { runHostGuardCli } from "@t3tools/host-guards/cli";
-import { makeGuardProtocolGuard, protectedDiffDigest } from "@t3tools/ship-queue/houseGate";
+import {
+  makeGuardProtocolGuard,
+  protectedDiffDigest,
+  shipOverrideCommand,
+} from "@t3tools/ship-queue/houseGate";
 import { runShipQueueCli } from "@t3tools/ship-queue/cli";
 import { createJob, readJob } from "@t3tools/ship-queue/jobStore";
 import type { ShipForge } from "@t3tools/ship-queue/types";
@@ -370,7 +374,10 @@ describe("owner approval flows against a real broker", () => {
     git(primary, ["commit", "-q", "-m", "init"]);
     git(primary, ["push", "-q", "origin", "HEAD:refs/heads/main"]);
     git(primary, ["remote", "set-head", "origin", "main"]);
-    NodeFS.writeFileSync(NodePath.join(dir, "body.md"), "Changes CI.\n\nCloses #74\n");
+    NodeFS.writeFileSync(
+      NodePath.join(dir, "body.md"),
+      "Changes CI.\n\n## Adversarial Review\n\nVerdict: ready to ship.\n\nCloses #74\n",
+    );
 
     const submit = async (branch: string, identifyThread: () => Promise<string>) => {
       const wt = NodePath.join(dir, branch.replace(/\//g, "-"));
@@ -409,5 +416,54 @@ describe("owner approval flows against a real broker", () => {
       "";
     const orphan = await submit("feat/74-orphan", unreachable);
     expect(orphan?.thread_id).toBeUndefined();
+
+    // Failed bind prints the broker's error string instead of hiding it.
+    const failWt = NodePath.join(dir, "feat-74-bind-err");
+    git(primary, ["worktree", "add", "-q", "-b", "feat/74-bind-err", failWt, "origin/main"]);
+    NodeFS.writeFileSync(NodePath.join(failWt, "note.txt"), "hi\n");
+    git(failWt, ["add", "-A"]);
+    git(failWt, ["commit", "-q", "-m", "work"]);
+    const errOut: string[] = [];
+    const reviewFile = NodePath.join(dir, "review.md");
+    NodeFS.writeFileSync(reviewFile, "Verdict: ready to ship.\n");
+    const errCode = await runShipQueueCli(
+      [
+        "submit",
+        "--review",
+        reviewFile,
+        failWt,
+        "feat/74-bind-err",
+        "title",
+        "body.md",
+        "--no-start",
+      ],
+      {
+        deps: { root: NodePath.join(dir, "queue"), forge: unusedForge },
+        io: {
+          stdout: (t) => errOut.push(t),
+          stderr: (t) => errOut.push(t),
+          env: {},
+          cwd: dir,
+        },
+        identifyThread: viaBroker,
+        bindJob: async () => ({ ok: false, error: "caller is not this job's ship-queue submit" }),
+      },
+    );
+    expect(errCode).toBe(0);
+    expect(errOut.join("")).toContain(
+      "did not bind this job to your thread (caller is not this job's ship-queue submit)",
+    );
+
+    // Complete override command includes --cwd, --worktree, --branch, and `-- ship-queue submit`.
+    const cmd = shipOverrideCommand({
+      worktree: failWt,
+      branch: "feat/74-bind-err",
+      protectedPaths: [".github/workflows/ci.yml"],
+    });
+    expect(cmd).toContain("marscode-guard override ship-queue");
+    expect(cmd).toContain(`--cwd '${failWt}'`);
+    expect(cmd).toContain(`--worktree '${failWt}'`);
+    expect(cmd).toContain("--branch 'feat/74-bind-err'");
+    expect(cmd).toContain(`-- ship-queue submit '${failWt}' 'feat/74-bind-err'`);
   });
 });
