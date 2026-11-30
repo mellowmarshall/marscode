@@ -59,6 +59,9 @@ export function verifyQueueWorkerJob(
     bindings.release(input.jobId);
     return { ok: false, error: "job is not open" };
   }
+  if (job.merge_exit === 0) {
+    return { ok: false, error: "job has already merged" };
+  }
   const binding = bindings.get(input.jobId);
   if (!binding) return { ok: false, error: "job is not bound to a verified thread" };
   if (input.guard !== SHIP_QUEUE_GUARD) {
@@ -103,7 +106,9 @@ export type QueueWorkerMergedVerdict =
 
 /**
  * Verifies that a trusted ship-queue worker merged `jobId` (on-disk record shows `merge_exit === 0`
- * or `state === "done"`), releases the job's thread binding, and returns its `(repo, branch, pr)`.
+ * or `state === "done"`), releases the job's thread binding once the job ends, and returns its
+ * `(repo, branch, pr)`. Keeping the binding alive while post-merge steps run lets the worker
+ * request deploy approval in the submitter's thread before `endJob` finishes.
  */
 export function verifyQueueWorkerMergedJob(
   trust: QueueWorkerTrust,
@@ -121,7 +126,7 @@ export function verifyQueueWorkerMergedJob(
   if (!job || (job.merge_exit !== 0 && job.state !== "done")) {
     return { ok: false, error: "job has not merged" };
   }
-  bindings.release(input.jobId);
+  if (isEnded(job)) bindings.release(input.jobId);
   const pr =
     typeof job.pr === "number" && Number.isInteger(job.pr) && job.pr > 0 ? job.pr : undefined;
   return {
@@ -130,4 +135,45 @@ export function verifyQueueWorkerMergedJob(
     branch: job.branch,
     ...(pr !== undefined ? { pr } : {}),
   };
+}
+
+export type QueueWorkerDeployVerdict =
+  | { readonly ok: true; readonly threadId: string; readonly primary: string }
+  | { readonly ok: false; readonly error: string };
+
+/**
+ * Verifies that a trusted ship-queue worker is requesting a post-merge deploy approval for an open,
+ * already-merged job bound to a verified thread.
+ */
+export function verifyQueueWorkerDeployJob(
+  trust: QueueWorkerTrust,
+  bindings: GuardJobBindings,
+  input: {
+    readonly peerPid: number | undefined;
+    readonly jobId: string;
+    readonly repo: string;
+  },
+): QueueWorkerDeployVerdict {
+  if (!input.peerPid || !trust.isTrustedWorker(input.peerPid)) {
+    return { ok: false, error: "caller is not a trusted ship-queue worker" };
+  }
+  if (!isJobId(input.jobId)) return { ok: false, error: "invalid job_id" };
+  const job = readJob(trust.queueRoot, input.jobId);
+  if (!job || isEnded(job)) {
+    bindings.release(input.jobId);
+    return { ok: false, error: "job is not open" };
+  }
+  if (job.merge_exit !== 0) {
+    return { ok: false, error: "job has not merged" };
+  }
+  const binding = bindings.get(input.jobId);
+  if (!binding) return { ok: false, error: "job is not bound to a verified thread" };
+  const worktree = canonicalCwd(job.worktree);
+  if (binding.worktree !== worktree || binding.branch !== job.branch) {
+    return { ok: false, error: "job record does not match its verified binding" };
+  }
+  if (normalizeRepoSlug(input.repo) !== normalizeRepoSlug(job.repo)) {
+    return { ok: false, error: "deploy request repo does not match the job" };
+  }
+  return { ok: true, threadId: binding.threadId, primary: job.primary };
 }

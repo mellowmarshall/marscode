@@ -4,13 +4,10 @@ import * as NodePath from "node:path";
 
 import { parseShipDeclaration } from "./declaration.ts";
 import { extractBaseStepTree } from "./declarationValidation.ts";
-import {
-  declaredDeployTargets,
-  hasAnyDeployTarget,
-  recordPostMergeDeployState,
-} from "./deployState.ts";
+import { declaredDeployTargets, hasAnyDeployTarget } from "./deployState.ts";
 import { currentBranch, git, gitOut, revParse, worktreeChanges } from "./gitQueries.ts";
 import { appendLog, jobDir, listJobIds, mark, readJob, readLog, updateJob } from "./jobStore.ts";
+import { hasPostMergeDeployOutcome, runPostMergeDeploy } from "./postMergeDeploy.ts";
 import { parseSafeStepCommand, runLocalStep } from "./stepRunner.ts";
 import type { JobRecord, ProcessRunner, ShipQueueDeps } from "./types.ts";
 
@@ -109,15 +106,22 @@ export async function runPostMergeSync(
   job: JobRecord,
   pr: number,
 ): Promise<void> {
-  if (typeof job.sync_exit === "number") return;
-
-  const existingMatch = SYNC_EXIT_RE.exec(readLog(deps.root, job.id));
-  if (existingMatch?.[1] !== undefined) {
-    const parsedExit = Number.parseInt(existingMatch[1], 10);
-    if (Number.isFinite(parsedExit)) {
-      updateJob(deps.root, job.id, { sync_exit: parsedExit });
-      return;
+  let recordedSyncExit: number | undefined =
+    typeof job.sync_exit === "number" ? job.sync_exit : undefined;
+  const existingLog = readLog(deps.root, job.id);
+  if (recordedSyncExit === undefined) {
+    const existingMatch = SYNC_EXIT_RE.exec(existingLog);
+    if (existingMatch?.[1] !== undefined) {
+      const parsedExit = Number.parseInt(existingMatch[1], 10);
+      if (Number.isFinite(parsedExit)) {
+        updateJob(deps.root, job.id, { sync_exit: parsedExit });
+        recordedSyncExit = parsedExit;
+      }
     }
+  }
+  if (recordedSyncExit !== undefined && hasPostMergeDeployOutcome(existingLog)) {
+    if (job.waiting_for === "deploy") updateJob(deps.root, job.id, { waiting_for: undefined });
+    return;
   }
 
   let stepTree: string | null = null;
@@ -134,21 +138,33 @@ export async function runPostMergeSync(
     const cmdline = decl.postMerge.trim();
     const deployTargets = declaredDeployTargets(decl);
     const hasDeployTargets = hasAnyDeployTarget(deployTargets);
-    if (!cmdline) {
+    if (recordedSyncExit !== undefined) {
       if (!base.fetchFailed && hasDeployTargets) {
-        recordPostMergeDeployState({
-          root: deps.root,
-          repo: job.repo,
-          primary: job.primary,
+        await runPostMergeDeploy({
+          deps,
+          job,
+          pr,
           baseRef: base.baseRef,
           baseSha: base.baseSha,
           decl,
-          jobId: job.id,
+          postMergeRan: true,
+          postMergeExit: recordedSyncExit,
+        });
+      } else if (job.waiting_for === "deploy") {
+        updateJob(deps.root, job.id, { waiting_for: undefined });
+      }
+      return;
+    }
+    if (!cmdline) {
+      if (!base.fetchFailed && hasDeployTargets) {
+        await runPostMergeDeploy({
+          deps,
+          job,
           pr,
-          threadId: job.thread_id,
-          title: job.title,
+          baseRef: base.baseRef,
+          baseSha: base.baseSha,
+          decl,
           postMergeRan: false,
-          now: deps.clock.now(),
         });
       }
       return;
@@ -242,20 +258,15 @@ export async function runPostMergeSync(
     recordSyncStep(deps.root, job.id, res.exitCode, ms);
     recordSyncExit(deps.root, job.id, res.exitCode);
     if (hasDeployTargets) {
-      recordPostMergeDeployState({
-        root: deps.root,
-        repo: job.repo,
-        primary: job.primary,
+      await runPostMergeDeploy({
+        deps,
+        job,
+        pr,
         baseRef: base.baseRef,
         baseSha: base.baseSha,
         decl,
-        jobId: job.id,
-        pr,
-        threadId: job.thread_id,
-        title: job.title,
         postMergeRan: true,
         postMergeExit: res.exitCode,
-        now: deps.clock.now(),
       });
     }
   } catch (err) {

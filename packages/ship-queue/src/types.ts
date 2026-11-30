@@ -1,4 +1,8 @@
 import type { WireGuardBundle } from "@t3tools/guard-protocol/bundle-inspect";
+import type {
+  DeployApprovalRequestReply,
+  GuardDeployRequestSpec,
+} from "@t3tools/guard-protocol/deploy-request";
 
 import type { CiHostEntry } from "./ciHosts.ts";
 import type { CiPlacer } from "./ciPlacement.ts";
@@ -10,7 +14,7 @@ import type { WorkerRuntimeVersion } from "./workerVersion.ts";
 /** The record states the server's `ShipQueueBridge` maps; a cancel ends as `failed reason=cancelled`. */
 export type JobState = "queued" | "running" | "waiting" | "done" | "failed";
 
-export type JobWait = "watcher" | "action" | "challenge";
+export type JobWait = "watcher" | "action" | "challenge" | "deploy";
 
 /** One declared step's run (PLAYBOOK §14): where it ran, its exit, and its wall time. */
 export interface StepTiming {
@@ -290,4 +294,13 @@ export interface ShipQueueDeps {
   readonly workerVersion?: WorkerRuntimeVersion | undefined;
   /** Post-merge subscribers (`subscribeMerges`); a throwing subscriber is logged, never fatal. */
   readonly onMerged?: ReadonlyArray<(merged: MergedJob) => Promise<void> | void> | undefined;
+  /** Interactive post-merge deploy approval hook (MarsCode GuardGrantBroker modal). */
+  readonly requestDeployApproval?:
+    | ((input: {
+        readonly deploy: GuardDeployRequestSpec;
+        readonly cwd: string;
+        readonly jobId: string;
+        readonly timeoutMs?: number | undefined;
+      }) => Promise<DeployApprovalRequestReply>)
+    | undefined;
 }

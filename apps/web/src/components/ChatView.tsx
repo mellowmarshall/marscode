@@ -54,7 +54,6 @@ import { useProjectScriptEditing } from "./chat/useProjectScriptEditing";
 import { RightPanelSurfaceContent } from "./chat/RightPanelSurfaceContent";
 import { usePendingThreadRequests } from "./chat/usePendingThreadRequests";
 import { respondToDevtoolsApproval } from "../devtools/threadApprovals";
-import { ThreadDeployPromptCard } from "../devtools/ThreadDeployPromptCard";
 import {
   useChildThreadDevtoolsApprovals,
   useThreadDevtoolsApprovals,
@@ -3804,11 +3803,6 @@ export default function ChatView(props: ChatViewProps) {
                       threadRef={activeThreadRef}
                       devtoolsApprovals={childDevtoolsApprovals}
                       onRespondToDevtoolsApproval={respondToDevtoolsApproval}
-                    />
-                    <ThreadDeployPromptCard
-                      environmentId={environmentId}
-                      threadId={activeThreadId}
-                      repoSlug={activeProjectRepository}
                     />
                     <div className="relative">
                       <ComposerSurface.Shell contextRow={showComposerContextStrip}>

@@ -8,20 +8,12 @@ import { useEffect, useRef, useState } from "react";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import { msg } from "gt-react";
-import { ShieldQuestionIcon } from "lucide-react";
 
-import { toastManager } from "../components/ui/toast";
-import { getClientSettings } from "../hooks/useSettings";
 import { m } from "~/i18n/messages";
 import { useQuietThreadShells } from "../state/entities";
 import { useIsPluginEnabled } from "../plugins/usePlugin";
 import { useConnectedEnvironmentIds, useEnvironments } from "../state/environments";
-import {
-  hasDesktopNotifications,
-  hasNotificationSound,
-  playNotificationSound,
-  threadNotificationTag,
-} from "../threadNotifications";
+import { notifyThreadApproval, resolveNavigationThreadId } from "./approvalNotification";
 import {
   buildDevtoolsStreamUrl,
   fetchDevtoolsJson,
@@ -33,7 +25,6 @@ import type { ShipQueueJob } from "./devtoolsShipQueueTypes";
 import { refreshSharedShipQueueDeps, useSharedShipQueueDeps } from "./devtoolsDepsStore";
 import { warmFleetConfigInBackground } from "./devtoolsFleetConfigStore";
 import { subscribeMuxTopic } from "./devtoolsEventMux";
-import { readGuardNotificationMode } from "./devtoolsPreferences";
 import {
   applyGuardBrokerEvent,
   clearPendingGuardsForEnv,
@@ -57,133 +48,6 @@ interface DepHoldAlert {
   readonly threadTitle: string;
   readonly repoLabel: string;
   readonly body: string;
-}
-
-const alertedKeys = new Set<string>();
-const MAX_ALERTED_KEYS = 250;
-
-function markAlerted(key: string): boolean {
-  if (alertedKeys.has(key)) return false;
-  alertedKeys.add(key);
-  while (alertedKeys.size > MAX_ALERTED_KEYS) {
-    const first = alertedKeys.values().next().value;
-    if (first === undefined) break;
-    alertedKeys.delete(first);
-  }
-  return true;
-}
-
-function notifyThreadApproval(input: {
-  readonly alertKey: string;
-  readonly environmentId: EnvironmentId;
-  readonly threadId: ThreadId;
-  readonly threadTitle: string;
-  readonly title: string;
-  readonly body: string;
-  readonly isGuard: boolean;
-  readonly isViewingThread: boolean;
-  readonly onOpenThread: (envId: EnvironmentId, tid: ThreadId) => void;
-}): void {
-  if (!markAlerted(input.alertKey)) return;
-
-  const { notificationMode, inAppNotificationsEnabled } = getClientSettings();
-  const guardPref = input.isGuard ? readGuardNotificationMode() : "follow";
-  if (guardPref === "off") return;
-
-  const shouldPlaySound =
-    guardPref === "always" || (guardPref !== "silent" && hasNotificationSound(notificationMode));
-  if (shouldPlaySound) {
-    void playNotificationSound("input", () => {
-      const currentMode = getClientSettings().notificationMode;
-      const currentGuard = input.isGuard ? readGuardNotificationMode() : "follow";
-      return currentGuard === "always"
-        ? true
-        : currentGuard === "follow" && hasNotificationSound(currentMode);
-    });
-  }
-
-  const visibleAndFocused =
-    typeof document !== "undefined" &&
-    document.visibilityState === "visible" &&
-    document.hasFocus();
-
-  if (visibleAndFocused) {
-    if (inAppNotificationsEnabled && !input.isViewingThread) {
-      const toastId = toastManager.add({
-        type: "warning",
-        title: input.title,
-        description: input.threadTitle || input.body,
-        data: {
-          hideCopyButton: true,
-          leadingIcon: (
-            <ShieldQuestionIcon aria-hidden className="size-4 text-warning-foreground" />
-          ),
-        },
-        actionProps: {
-          children: m(msg("Open thread")),
-          onClick: () => {
-            toastManager.close(toastId);
-            input.onOpenThread(input.environmentId, input.threadId);
-          },
-        },
-      });
-    }
-    return;
-  }
-
-  const shouldShowDesktop =
-    guardPref === "always" || guardPref === "silent"
-      ? true
-      : hasDesktopNotifications(notificationMode);
-
-  if (
-    shouldShowDesktop &&
-    typeof Notification !== "undefined" &&
-    Notification.permission === "granted"
-  ) {
-    try {
-      const notice = new Notification(input.title, {
-        body: input.threadTitle ? `${input.threadTitle}: ${input.body}` : input.body,
-        tag: threadNotificationTag(input.environmentId, input.threadId),
-        silent: true,
-      });
-      notice.addEventListener("click", () => {
-        notice.close();
-        window.focus();
-        void window.desktopBridge?.revealWindow().catch(() => undefined);
-        input.onOpenThread(input.environmentId, input.threadId);
-      });
-    } catch {
-      // ignore browser notification failures
-    }
-  }
-}
-
-function resolveNavigationThreadId(
-  threadList: ReadonlyArray<{
-    readonly id: ThreadId;
-    readonly lineage: {
-      readonly parentThreadId: ThreadId | null;
-      readonly relationshipToParent: string | null;
-    };
-  }>,
-  thread: {
-    readonly id: ThreadId;
-    readonly lineage: {
-      readonly parentThreadId: ThreadId | null;
-      readonly relationshipToParent: string | null;
-    };
-  },
-): ThreadId {
-  let cur = thread;
-  const seen = new Set<ThreadId>([cur.id]);
-  while (cur.lineage.relationshipToParent === "subagent" && cur.lineage.parentThreadId !== null) {
-    const parent = threadList.find((t) => t.id === cur.lineage.parentThreadId);
-    if (!parent || seen.has(parent.id)) break;
-    seen.add(parent.id);
-    cur = parent;
-  }
-  return cur.id;
 }
 
 function SingleEnvApprovalWatcher({
@@ -264,10 +128,16 @@ function SingleEnvApprovalWatcher({
         environmentId,
         threadId: navThreadId,
         threadTitle: sanitizeApprovalDisplayText(thread.title, 100),
-        title: m(msg("Approval needed ({guard})"), {
-          guard: sanitizeApprovalDisplayText(req.guard, 64) || "host-guard",
-        }),
-        body: formatSafeCommandArgv(req.command).slice(0, 140),
+        title: req.deploy
+          ? m(msg("Deploy approval needed ({repo})"), {
+              repo: sanitizeApprovalDisplayText(req.deploy.repo, 64),
+            })
+          : m(msg("Approval needed ({guard})"), {
+              guard: sanitizeApprovalDisplayText(req.guard, 64) || "host-guard",
+            }),
+        body: req.deploy
+          ? `${sanitizeApprovalDisplayText(req.deploy.repo, 64)} @ ${req.deploy.sha.slice(0, 7)}`
+          : formatSafeCommandArgv(req.command).slice(0, 140),
         isGuard: true,
         isViewingThread,
         onOpenThread: (e, t) => openThreadRef.current(e, t),

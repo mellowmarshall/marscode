@@ -30,6 +30,10 @@
       "types": "./src/deployApproval.ts",
       "import": "./src/deployApproval.ts"
     },
+    "./deploy-request": {
+      "types": "./src/deployRequest.ts",
+      "import": "./src/deployRequest.ts"
+    },
     "./digests": {
       "types": "./src/digests.ts",
       "import": "./src/digests.ts"

@@ -14,6 +14,10 @@ import {
 import { msg } from "gt-react";
 
 import { m } from "~/i18n/messages";
+import {
+  buildGuardDeployApprovalPayload,
+  mapDeployApprovalDecision,
+} from "./deployApprovalBuilder";
 import { fetchDevtoolsJson } from "./devtoolsClient";
 import type { PendingGuardRequest } from "@t3tools/guard-protocol/protocol";
 import type { ShipQueueDepRepoSummary, ShipQueueJob } from "./devtoolsShipQueueTypes";
@@ -130,6 +134,17 @@ export const EMPTY_DEVTOOLS_APPROVALS: ReadonlyArray<ThreadDevtoolsApproval> = [
 
 function buildGuardApproval(req: PendingGuardRequest): ThreadDevtoolsApproval {
   const requestId = RuntimeRequestId.make(`${DEVTOOLS_GUARD_REQUEST_PREFIX}${req.requestId}`);
+  if (req.deploy) {
+    return {
+      kind: "guard",
+      requestId,
+      guard: req,
+      scanning: false,
+      deciding: false,
+      busy: false,
+      approval: buildGuardDeployApprovalPayload(req, requestId, sanitizeApprovalDisplayText),
+    };
+  }
   const cmdText = formatSafeCommandArgv(req.command);
   const guardName = sanitizeApprovalDisplayText(req.guard, 80) || "host-guard";
   const cwd = sanitizeApprovalDisplayText(req.cwd, 120);
@@ -347,23 +362,28 @@ export async function respondToDevtoolsApproval(
   decision: ProviderApprovalDecision,
 ): Promise<{ readonly ok: true } | { readonly ok: false; readonly error: string }> {
   if (entry.kind === "guard") {
-    const apiDecision =
-      decision === "accept" || decision === "acceptForSession" ? "approve" : "deny";
-    const scope = apiDecision === "approve" && entry.guard.bundleEligible ? "bundle" : "once";
+    const body = entry.guard.deploy
+      ? mapDeployApprovalDecision(entry.guard.deploy, decision)
+      : (() => {
+          const apiDecision =
+            decision === "accept" || decision === "acceptForSession" ? "approve" : "deny";
+          const scope = apiDecision === "approve" && entry.guard.bundleEligible ? "bundle" : "once";
+          return {
+            decision: apiDecision,
+            ...(apiDecision === "approve"
+              ? {
+                  scope,
+                  reason: entry.guard.proposedReason || "Approved via T3 thread approval",
+                }
+              : {}),
+          };
+        })();
     const res = await fetchDevtoolsJson<{ readonly ok?: boolean; readonly error?: string }>(
       environmentId,
       `/guards/requests/${encodeURIComponent(entry.guard.requestId)}/resolve`,
       {
         method: "POST",
-        body: {
-          decision: apiDecision,
-          ...(apiDecision === "approve"
-            ? {
-                scope,
-                reason: entry.guard.proposedReason || "Approved via T3 thread approval",
-              }
-            : {}),
-        },
+        body,
       },
     );
     if (!res.ok || res.data?.ok === false) {

@@ -26,6 +26,16 @@ export function guardThreadNoticeText(
 ): string {
   const cwd = sanitizeText(req.cwd, 260);
   const where = cwd ? ` from ${cwd}` : "";
+  if (req.deploy) {
+    const ref = `${req.deploy.repo}@${req.deploy.sha.slice(0, 7)}`;
+    if (decision === "approved") {
+      return `Host guard: the owner approved the deploy for ${ref} (${reason}).`;
+    }
+    if (decision === "denied") {
+      return `Host guard: the owner skipped the deploy for ${ref}: ${reason}.`;
+    }
+    return `Host guard: the deploy approval request for ${ref} expired without an owner decision.`;
+  }
   if (req.plan && req.plan.length > 0) {
     const list = req.plan.map((e) => `- ${showCommand(e.command)}`).join("\n");
     if (decision === "approved") {

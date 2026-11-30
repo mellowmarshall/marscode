@@ -569,4 +569,173 @@ describe("threadApprovals unified approval subroutine", () => {
       }),
     ).toBe("Sudo password");
   });
+
+  it("maps interactive deploy approval requests to color-coded primary buttons and posts deployEnv", async () => {
+    const fetchSpy = vi
+      .spyOn(devtoolsClient, "fetchDevtoolsJson")
+      .mockResolvedValue({ ok: true, status: 200, data: { ok: true } });
+
+    const testProdBlocked = makeGuard({
+      requestId: "req-deploy-1",
+      guard: "ship-queue-deploy",
+      command: ["ship-queue", "deploy", "acme/demo", "--sha", "a".repeat(40)],
+      deploy: {
+        repo: "acme/demo",
+        sha: "a".repeat(40),
+        baseRef: "origin/main",
+        pr: 42,
+        title: "Ship feature",
+        targets: { default: false, test: true, prod: true, postMergeTest: false },
+        prodGuard: {
+          allowed: false,
+          reason: "Nothing has been deployed to Test yet.",
+        },
+      },
+    });
+    const autoTestSucceeded = makeGuard({
+      requestId: "req-deploy-2",
+      guard: "ship-queue-deploy",
+      command: ["ship-queue", "deploy", "acme/auto", "--sha", "b".repeat(40)],
+      deploy: {
+        repo: "acme/auto",
+        sha: "b".repeat(40),
+        baseRef: "origin/main",
+        targets: { default: false, test: false, prod: true, postMergeTest: true },
+        testSha: "b".repeat(40),
+        postMergeSync: { ran: true, exitCode: 0 },
+        prodGuard: { allowed: true },
+      },
+    });
+    const autoTestFailed = makeGuard({
+      requestId: "req-deploy-3",
+      guard: "ship-queue-deploy",
+      command: ["ship-queue", "deploy", "acme/auto", "--sha", "c".repeat(40)],
+      deploy: {
+        repo: "acme/auto",
+        sha: "c".repeat(40),
+        baseRef: "origin/main",
+        targets: { default: false, test: false, prod: true, postMergeTest: true },
+        postMergeSync: { ran: true, exitCode: 1 },
+        prodGuard: { allowed: false, reason: "Test failed for ccccccc." },
+      },
+    });
+    const singleEnv = makeGuard({
+      requestId: "req-deploy-4",
+      guard: "ship-queue-deploy",
+      command: ["ship-queue", "deploy", "acme/simple", "--sha", "d".repeat(40)],
+      deploy: {
+        repo: "acme/simple",
+        sha: "d".repeat(40),
+        baseRef: "origin/main",
+        targets: { default: true, test: false, prod: false, postMergeTest: false },
+        prodGuard: { allowed: true },
+      },
+    });
+
+    const entries = deriveThreadDevtoolsApprovals({
+      threadId: "thread-A",
+      pendingGuards: [testProdBlocked, autoTestSucceeded, autoTestFailed, singleEnv],
+      shipJobs: [],
+      depsRepos: [],
+      nowMs,
+    });
+    expect(entries).toHaveLength(4);
+
+    // 1. Test+Prod blocked: Skip (muted), Deploy Test (info), Deploy Both (success), Deploy Prod (warning, disabled)
+    expect(
+      entries[0]!.approval.options?.map((o) => ({
+        decision: o.decision,
+        label: o.label,
+        tone: o.tone,
+        disabled: o.disabled ?? false,
+        inlinePrimary: o.inlinePrimary ?? false,
+      })),
+    ).toEqual([
+      { decision: "decline", label: "Skip", tone: "muted", disabled: false, inlinePrimary: true },
+      {
+        decision: "acceptForSession",
+        label: "Deploy Test",
+        tone: "info",
+        disabled: false,
+        inlinePrimary: true,
+      },
+      {
+        decision: "accept",
+        label: "Deploy Both (Test -> Prod)",
+        tone: "success",
+        disabled: false,
+        inlinePrimary: true,
+      },
+      {
+        decision: "acceptAlways",
+        label: "Deploy Prod",
+        tone: "warning",
+        disabled: true,
+        inlinePrimary: true,
+      },
+    ]);
+
+    // 2. Auto-Test succeeded: Skip + enabled Deploy Prod
+    expect(entries[1]!.approval.options?.map((o) => `${o.label}:${o.disabled ?? false}`)).toEqual([
+      "Skip:false",
+      "Deploy Prod:false",
+    ]);
+
+    // 3. Auto-Test failed: Skip + Retry Test + Deploy Both + disabled Deploy Prod
+    expect(entries[2]!.approval.options?.map((o) => `${o.label}:${o.disabled ?? false}`)).toEqual([
+      "Skip:false",
+      "Retry Test:false",
+      "Deploy Both (Test -> Prod):false",
+      "Deploy Prod:true",
+    ]);
+
+    // 4. Single-env default: Skip + Deploy
+    expect(entries[3]!.approval.options?.map((o) => o.label)).toEqual(["Skip", "Deploy"]);
+
+    // Verify wire payloads sent to /guards/requests/:id/resolve
+    await respondToDevtoolsApproval(envId, entries[0]!, "accept");
+    expect(fetchSpy).toHaveBeenLastCalledWith(envId, "/guards/requests/req-deploy-1/resolve", {
+      method: "POST",
+      body: {
+        decision: "approve",
+        deployEnv: "both",
+        reason: "Approved deploy (both) via T3 thread approval",
+      },
+    });
+    await respondToDevtoolsApproval(envId, entries[0]!, "acceptForSession");
+    expect(fetchSpy).toHaveBeenLastCalledWith(envId, "/guards/requests/req-deploy-1/resolve", {
+      method: "POST",
+      body: {
+        decision: "approve",
+        deployEnv: "test",
+        reason: "Approved deploy (test) via T3 thread approval",
+      },
+    });
+    await respondToDevtoolsApproval(envId, entries[1]!, "acceptAlways");
+    expect(fetchSpy).toHaveBeenLastCalledWith(envId, "/guards/requests/req-deploy-2/resolve", {
+      method: "POST",
+      body: {
+        decision: "approve",
+        deployEnv: "prod",
+        reason: "Approved deploy (prod) via T3 thread approval",
+      },
+    });
+    await respondToDevtoolsApproval(envId, entries[3]!, "accept");
+    expect(fetchSpy).toHaveBeenLastCalledWith(envId, "/guards/requests/req-deploy-4/resolve", {
+      method: "POST",
+      body: {
+        decision: "approve",
+        deployEnv: "default",
+        reason: "Approved deploy (default) via T3 thread approval",
+      },
+    });
+    await respondToDevtoolsApproval(envId, entries[3]!, "decline");
+    expect(fetchSpy).toHaveBeenLastCalledWith(envId, "/guards/requests/req-deploy-4/resolve", {
+      method: "POST",
+      body: {
+        decision: "deny",
+        reason: "Skipped by owner in T3 Code",
+      },
+    });
+  });
 });

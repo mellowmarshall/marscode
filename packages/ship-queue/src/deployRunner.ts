@@ -67,7 +67,7 @@ function appendLogText(logPath: string | undefined, text: string): void {
   NodeFS.appendFileSync(logPath, text, "utf8");
 }
 
-function runDeployStepCommand(input: {
+async function runDeployStepCommand(input: {
   readonly repo: DeployRepo;
   readonly root: string;
   readonly deployTree: string;
@@ -76,7 +76,7 @@ function runDeployStepCommand(input: {
   readonly logFile?: string | undefined;
   readonly approvalFile?: string | undefined;
   readonly io: SubcommandIo;
-}): number {
+}): Promise<number> {
   const resolved = resolveStepArgv(input.deployTree, input.cmdline);
   if (!resolved.ok) {
     const msg = `ship-queue: ${resolved.error}\n`;
@@ -114,18 +114,28 @@ function runDeployStepCommand(input: {
       NodeFS.mkdirSync(NodePath.dirname(input.logFile), { recursive: true });
       logFd = NodeFS.openSync(input.logFile, "a", 0o600);
     }
-    const child = NodeChildProcess.spawnSync(command!, args, {
-      cwd: input.deployTree,
-      stdio: logFd !== undefined ? ["ignore", logFd, logFd] : "inherit",
-      env,
+    return await new Promise<number>((resolve) => {
+      const child = NodeChildProcess.spawn(command!, args, {
+        cwd: input.deployTree,
+        stdio: logFd !== undefined ? ["ignore", logFd, logFd] : "inherit",
+        env,
+      });
+      let settled = false;
+      const done = (code: number) => {
+        if (settled) return;
+        settled = true;
+        resolve(code);
+      };
+      child.once("error", (err) => {
+        const msg = `ship-queue: cannot run ${input.cmdline}: ${err.message}\n`;
+        input.io.stderr(msg);
+        appendLogText(input.logFile, msg);
+        done(127);
+      });
+      child.once("close", (code, signal) => {
+        done(code ?? (signal ? 128 : 1));
+      });
     });
-    if (child.error) {
-      const msg = `ship-queue: cannot run ${input.cmdline}: ${child.error.message}\n`;
-      input.io.stderr(msg);
-      appendLogText(input.logFile, msg);
-      return 127;
-    }
-    return child.status ?? 1;
   } finally {
     if (logFd !== undefined) NodeFS.closeSync(logFd);
   }
@@ -409,7 +419,7 @@ export async function executeRepoDeploy(input: ExecuteDeployInput): Promise<Exec
         input.logFile,
         `=== ship-queue deploy ${loaded.repoKey} env=${phase.env} sha=${loaded.sha.slice(0, 12)} ===\n`,
       );
-      const exitCode = runDeployStepCommand({
+      const exitCode = await runDeployStepCommand({
         repo: loaded,
         root: input.root,
         deployTree,

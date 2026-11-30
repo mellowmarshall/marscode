@@ -7,6 +7,7 @@ import {
   sha256Hex,
 } from "./digests.ts";
 import { redactGuardCommand } from "./commandRedact.ts";
+import type { GuardDeployRequestSpec } from "./deployRequest.ts";
 import { redactArgvCommand } from "./redaction.ts";
 
 export const GUARD_NAME_RE = /^[A-Za-z0-9._-]{1,64}$/;
@@ -108,6 +109,8 @@ export interface PendingGuardRequest {
   readonly wholeCommitGates?: ReadonlyArray<string> | undefined;
   /** A batch request: one approval covers each listed command once. */
   readonly plan?: ReadonlyArray<GuardPlanEntry> | undefined;
+  /** A post-merge or on-demand deploy approval request with color-coded target choices. */
+  readonly deploy?: GuardDeployRequestSpec | undefined;
 }
 
 export interface ActiveGuardBundleGrant {

@@ -1,8 +1,8 @@
-import {
-  type ProviderApprovalDecision,
-  type ProviderApprovalOption,
-  type RuntimeRequestId,
-} from "@t3tools/contracts";
+import type {
+  ThreadApprovalOptionTone,
+  ThreadPendingApprovalOption,
+} from "@t3tools/client-runtime/state/thread-requests";
+import { type ProviderApprovalDecision, type RuntimeRequestId } from "@t3tools/contracts";
 import { msg, useGT, useMessages } from "gt-react";
 import { memo } from "react";
 import { EllipsisIcon, TriangleAlertIcon } from "lucide-react";
@@ -17,7 +17,7 @@ interface ComposerPendingApprovalActionsProps {
   isResponding: boolean;
   canRespond: boolean;
   disabled?: boolean;
-  options?: ReadonlyArray<ProviderApprovalOption> | undefined;
+  options?: ReadonlyArray<ThreadPendingApprovalOption> | undefined;
   onRespondToApproval: (
     requestId: RuntimeRequestId,
     decision: ProviderApprovalDecision,
@@ -38,7 +38,16 @@ const DEFAULT_APPROVAL_OPTIONS = [
     decision: "accept",
     label: msg("Approve", { $context: "verb, response to an approval request" }),
   },
-] satisfies ReadonlyArray<ProviderApprovalOption>;
+] satisfies ReadonlyArray<ThreadPendingApprovalOption>;
+
+function toneButtonVariant(
+  tone: ThreadApprovalOptionTone,
+): "info-outline" | "success-outline" | "warning-outline" | "outline" {
+  if (tone === "info") return "info-outline";
+  if (tone === "success") return "success-outline";
+  if (tone === "warning") return "warning-outline";
+  return "outline";
+}
 
 export const ComposerPendingApprovalActions = memo(function ComposerPendingApprovalActions({
   presentation = "composer",
@@ -54,20 +63,27 @@ export const ComposerPendingApprovalActions = memo(function ComposerPendingAppro
   // Provider options carry server-authored labels; only the built-in defaults are translated.
   const optionLabel = (label: string) => (options === DEFAULT_APPROVAL_OPTIONS ? m(label) : label);
   const primaryOptions = options.filter(
-    (option) => option.decision === "decline" || option.decision === "accept",
+    (option) =>
+      option.inlinePrimary === true ||
+      option.decision === "decline" ||
+      option.decision === "accept",
   );
   const moreOptions = options.filter(
-    (option) => option.decision !== "decline" && option.decision !== "accept",
+    (option) =>
+      option.inlinePrimary !== true &&
+      option.decision !== "decline" &&
+      option.decision !== "accept",
   );
 
   return (
     <>
       {primaryOptions.map((option) => {
+        const optionDisabled = disabled || option.disabled === true || isResponding || !canRespond;
         const buttonProps = {
-          disabled: disabled || isResponding || !canRespond,
+          disabled: optionDisabled,
           "aria-description": option.warning,
           onClick: () => {
-            if (!disabled && !isResponding && canRespond) {
+            if (!optionDisabled) {
               void onRespondToApproval(requestId, option.decision);
             }
           },
@@ -75,37 +91,60 @@ export const ComposerPendingApprovalActions = memo(function ComposerPendingAppro
         const content = (
           <>
             {option.warning ? <TriangleAlertIcon className="size-3 shrink-0" /> : null}
-            <span className={presentation === "inline" ? "whitespace-normal" : "max-w-40 truncate"}>
+            <span
+              className={
+                presentation === "inline"
+                  ? "whitespace-normal"
+                  : option.tone
+                    ? "whitespace-nowrap"
+                    : "max-w-40 truncate"
+              }
+            >
               {optionLabel(option.label)}
             </span>
           </>
         );
-        const button =
-          presentation === "inline" ? (
-            <InlineButton
-              key={option.decision}
-              {...buttonProps}
-              tone={option.decision === "accept" ? "default" : "muted"}
-            >
-              {content}
-            </InlineButton>
-          ) : (
-            <Button
-              key={option.decision}
-              {...buttonProps}
-              size="sm"
-              variant={option.decision === "accept" ? "default" : "outline"}
-            >
-              {content}
-            </Button>
+        const button = option.tone ? (
+          <Button
+            key={option.decision}
+            {...buttonProps}
+            size={presentation === "inline" ? "xs" : "sm"}
+            variant={toneButtonVariant(option.tone)}
+          >
+            {content}
+          </Button>
+        ) : presentation === "inline" ? (
+          <InlineButton
+            key={option.decision}
+            {...buttonProps}
+            tone={option.decision === "accept" ? "default" : "muted"}
+          >
+            {content}
+          </InlineButton>
+        ) : (
+          <Button
+            key={option.decision}
+            {...buttonProps}
+            size="sm"
+            variant={option.decision === "accept" ? "default" : "outline"}
+          >
+            {content}
+          </Button>
+        );
+        if (!option.warning) return button;
+        if (optionDisabled) {
+          return (
+            <Tooltip key={option.decision}>
+              <TooltipTrigger render={<span className="inline-flex" />}>{button}</TooltipTrigger>
+              <TooltipPopup side="top">{option.warning}</TooltipPopup>
+            </Tooltip>
           );
-        return option.warning ? (
+        }
+        return (
           <Tooltip key={option.decision}>
             <TooltipTrigger render={button} />
             <TooltipPopup side="top">{option.warning}</TooltipPopup>
           </Tooltip>
-        ) : (
-          button
         );
       })}
       {moreOptions.length > 0 ? (
