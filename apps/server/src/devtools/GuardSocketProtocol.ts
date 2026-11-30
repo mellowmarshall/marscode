@@ -31,7 +31,11 @@ import {
   verifyQueueWorkerMergedJob,
   type QueueWorkerTrust,
 } from "./GuardQueueWorker.ts";
-import { attachGuardLineReader, writeAndCloseSocket } from "./GuardSocketFraming.ts";
+import {
+  attachGuardLineReader,
+  attachPendingSocketClose,
+  writeAndCloseSocket,
+} from "./GuardSocketFraming.ts";
 import { canonicalCwd } from "./GuardSocketPath.ts";
 
 const MIN_REQUEST_TIMEOUT_MS = 5_000;
@@ -193,27 +197,36 @@ async function handleGuardProtocolMessage(
     return;
   }
   let effectiveThreadId = peer.threadId;
+  let deployPrimary: string | undefined;
   if (jobId) {
     // A verified worker may ask for its own job's bundle or post-merge deploy in the job's thread.
-    const worker = parsedDeploy.deploy
-      ? verifyQueueWorkerDeployJob(ctx.queueWorkerTrust, ctx.jobBindings, {
-          peerPid: peer.peerPid,
-          jobId,
-          repo: parsedDeploy.deploy.repo,
-        })
-      : verifyQueueWorkerJob(ctx.queueWorkerTrust, ctx.jobBindings, {
-          peerPid: peer.peerPid,
-          jobId,
-          guard: validated.guard,
-          command: validated.command,
-          cwd,
-          bundle: parsedBundle.bundle,
-        });
-    if (!worker.ok) {
-      writeAndCloseSocket(socket, { ok: false, error: worker.error });
-      return;
+    if (parsedDeploy.deploy) {
+      const worker = verifyQueueWorkerDeployJob(ctx.queueWorkerTrust, ctx.jobBindings, {
+        peerPid: peer.peerPid,
+        jobId,
+        repo: parsedDeploy.deploy.repo,
+      });
+      if (!worker.ok) {
+        writeAndCloseSocket(socket, { ok: false, error: worker.error });
+        return;
+      }
+      effectiveThreadId = worker.threadId;
+      deployPrimary = worker.primary;
+    } else {
+      const worker = verifyQueueWorkerJob(ctx.queueWorkerTrust, ctx.jobBindings, {
+        peerPid: peer.peerPid,
+        jobId,
+        guard: validated.guard,
+        command: validated.command,
+        cwd,
+        bundle: parsedBundle.bundle,
+      });
+      if (!worker.ok) {
+        writeAndCloseSocket(socket, { ok: false, error: worker.error });
+        return;
+      }
+      effectiveThreadId = worker.threadId;
     }
-    effectiveThreadId = worker.threadId;
   }
   if (reqThreadId && reqThreadId !== effectiveThreadId) {
     writeAndCloseSocket(socket, { ok: false, error: "thread_id does not match caller process" });
@@ -221,7 +234,11 @@ async function handleGuardProtocolMessage(
   }
 
   const deploy = parsedDeploy.deploy
-    ? await resolveAuthoritativeDeploySpec(ctx.queueWorkerTrust.queueRoot, parsedDeploy.deploy)
+    ? await resolveAuthoritativeDeploySpec(
+        ctx.queueWorkerTrust.queueRoot,
+        parsedDeploy.deploy,
+        deployPrimary,
+      )
     : undefined;
   if (ctx.isClosed() || socket.destroyed) return;
 
@@ -356,8 +373,7 @@ async function handleGuardProtocolMessage(
   for (const existing of ctx.pending.values()) {
     if (!existing.settled && existing.coalesceKey === coalesceKey) {
       if (wait) {
-        existing.sockets.add(socket);
-        socket.once("close", () => existing.sockets.delete(socket));
+        attachPendingSocketClose(socket, existing, ctx.store, ctx.finishPending);
       } else {
         writeAndCloseSocket(socket, {
           ok: true,
@@ -433,7 +449,6 @@ async function handleGuardProtocolMessage(
   }, timeoutMs);
 
   const sockets = new Set<NodeNet.Socket>();
-  if (wait) sockets.add(socket);
   const entry: PendingEntry = {
     request,
     coalesceKey,
@@ -445,31 +460,7 @@ async function handleGuardProtocolMessage(
   ctx.pending.set(requestId, entry);
 
   if (wait) {
-    socket.once("close", () => {
-      entry.sockets.delete(socket);
-      if (!entry.settled && entry.sockets.size === 0) {
-        ctx.store.recordEvent({
-          ts: new Date().toISOString(),
-          eventType: "disconnected",
-          requestId,
-          threadId: effectiveThreadId,
-          guard: validated.guard,
-          scope,
-          argvSha256: validated.digest,
-          command: validated.displayCommand,
-          summary,
-          reason: "client socket closed while awaiting owner approval",
-        });
-        if (deploy) {
-          ctx.finishPending(
-            entry,
-            "disconnected",
-            { ok: false, denied: false, error: "deploy caller disconnected" },
-            "deploy caller disconnected",
-          );
-        }
-      }
-    });
+    attachPendingSocketClose(socket, entry, ctx.store, ctx.finishPending);
   } else {
     writeAndCloseSocket(socket, { ok: true, queued: true, request_id: requestId });
   }

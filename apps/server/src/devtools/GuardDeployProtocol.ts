@@ -3,16 +3,21 @@ import { DEPLOY_APPROVAL_GUARD } from "@t3tools/guard-protocol/deploy-approval";
 import {
   parseGuardDeploySpec,
   type GuardDeployRequestSpec,
+  type GuardDeployTargetsSpec,
 } from "@t3tools/guard-protocol/deploy-request";
 import { normalizeRepoSlug } from "@t3tools/guard-protocol/digests";
 import { defaultDeps } from "@t3tools/ship-queue/cli";
+import { parseShipDeclaration } from "@t3tools/ship-queue/declaration";
 import {
+  declaredDeployTargets,
   evaluateProdGuard,
+  hasAnyDeployTarget,
   hasTestEnvironment,
   listRepoDeployStates,
   readRepoDeployState,
   type RepoDeployState,
 } from "@t3tools/ship-queue/deployState";
+import type { ProcessRunner } from "@t3tools/ship-queue/types";
 
 export function parseDeployRequestMessage(
   op: string,
@@ -33,6 +38,9 @@ export function parseDeployRequestMessage(
   if (msg.wait === false) {
     return { ok: false, error: "deploy requests must wait for the owner decision" };
   }
+  if (typeof msg.job_id !== "string" || !msg.job_id.trim()) {
+    return { ok: false, error: "deploy requests require a verified ship-queue job_id" };
+  }
   return parseGuardDeploySpec(msg.deploy);
 }
 
@@ -43,17 +51,49 @@ function findRepoDeployState(queueRoot: string, repoSlug: string): RepoDeploySta
   return listRepoDeployStates(queueRoot).find((s) => normalizeRepoSlug(s.repo) === target) ?? null;
 }
 
+async function readDeclaredTargetsAtCommit(
+  run: ProcessRunner,
+  primary: string,
+  sha: string,
+): Promise<GuardDeployTargetsSpec | null> {
+  if (!primary) return null;
+  const confRes = await run({
+    command: "git",
+    args: ["show", `${sha}:.tree-guard.conf`],
+    cwd: primary,
+  });
+  if (confRes.exitCode !== 0 || !confRes.stdout.trim()) return null;
+  const pbRes = await run({
+    command: "git",
+    args: ["show", `${sha}:playbook.json`],
+    cwd: primary,
+  });
+  const decl = parseShipDeclaration(
+    confRes.stdout,
+    pbRes.exitCode === 0 ? pbRes.stdout : "",
+    ".tree-guard.conf",
+  );
+  const targets = declaredDeployTargets(decl);
+  return hasAnyDeployTarget(targets) ? targets : null;
+}
+
 /**
- * Recomputes `prodGuard` and current Test/Prod SHAs from the server's authoritative ship-queue
- * state on disk so a caller cannot spoof `prodGuard.allowed = true` to bypass prod-ahead-of-test.
+ * Recomputes declared deploy targets, `prodGuard`, and current Test/Prod SHAs from the server's
+ * authoritative primary checkout and ship-queue state on disk so a caller cannot spoof targets or
+ * `prodGuard.allowed = true` to bypass prod-ahead-of-test.
  */
 export async function resolveAuthoritativeDeploySpec(
   queueRoot: string,
   spec: GuardDeployRequestSpec,
+  primaryOverride?: string | undefined,
 ): Promise<GuardDeployRequestSpec> {
   const state = findRepoDeployState(queueRoot, spec.repo);
+  const primary = primaryOverride?.trim() || state?.primary || "";
+  const run = defaultDeps(queueRoot).run;
+  const targets = (await readDeclaredTargetsAtCommit(run, primary, spec.sha)) ?? spec.targets;
+
   let prodGuard: GuardDeployRequestSpec["prodGuard"];
-  if (!spec.targets.prod || !hasTestEnvironment(spec.targets)) {
+  if (!targets.prod || !hasTestEnvironment(targets)) {
     prodGuard = { allowed: true };
   } else if (!state) {
     prodGuard = {
@@ -62,16 +102,17 @@ export async function resolveAuthoritativeDeploySpec(
     };
   } else {
     prodGuard = await evaluateProdGuard({
-      primary: state.primary,
+      primary: primary || state.primary,
       targetSha: spec.sha,
-      targets: spec.targets,
+      targets,
       testSha: state.testSha,
-      run: defaultDeps(queueRoot).run,
+      run,
     });
   }
 
   return {
     ...spec,
+    targets,
     ...(state?.testSha ? { testSha: state.testSha } : {}),
     ...(state?.prodSha ? { prodSha: state.prodSha } : {}),
     prodGuard,

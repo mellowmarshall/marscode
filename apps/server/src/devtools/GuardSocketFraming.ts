@@ -1,6 +1,9 @@
-// @effect-diagnostics nodeBuiltinImport:off globalTimers:off - Bounded NDJSON line framing and reply writes for GuardGrantBroker sockets.
+// @effect-diagnostics nodeBuiltinImport:off globalTimers:off globalDate:off - Bounded NDJSON line framing and reply writes for GuardGrantBroker sockets.
 import type * as NodeNet from "node:net";
 import * as NodeStringDecoder from "node:string_decoder";
+
+import type { PendingEntry } from "./GuardBrokerTypes.ts";
+import type { GuardGrantStore } from "./GuardGrantStore.ts";
 
 const MAX_LINE_BYTES = 64 * 1024;
 const HEADER_TIMEOUT_MS = 5_000;
@@ -73,5 +76,47 @@ export function attachGuardLineReader(
     void onLine(line).catch(() => {
       writeAndCloseSocket(socket, { ok: false, error: "internal broker error" });
     });
+  });
+}
+
+/** Tracks a waiting client socket on a pending request and cleans up deploy modals when the last waiter disconnects. */
+export function attachPendingSocketClose(
+  socket: NodeNet.Socket,
+  targetEntry: PendingEntry,
+  store: GuardGrantStore,
+  finishPending: (
+    entry: PendingEntry,
+    decision: "approved" | "denied" | "expired" | "disconnected",
+    payload: Record<string, unknown>,
+    reason?: string,
+  ) => void,
+): void {
+  targetEntry.sockets.add(socket);
+  socket.once("close", () => {
+    targetEntry.sockets.delete(socket);
+    if (targetEntry.settled || targetEntry.sockets.size > 0) return;
+    const req = targetEntry.request;
+    store.recordEvent({
+      ts: new Date().toISOString(),
+      eventType: "disconnected",
+      requestId: req.requestId,
+      threadId: req.threadId,
+      guard: req.guard,
+      scope: req.bundleEligible && !req.deploy ? "bundle" : "once",
+      argvSha256: req.argvSha256,
+      command: req.command,
+      summary: req.deploy
+        ? `${req.deploy.repo} deploy ${req.deploy.sha.slice(0, 7)}`
+        : (req.bundle?.summary ?? req.command.slice(0, 3).join(" ")),
+      reason: "client socket closed while awaiting owner approval",
+    });
+    if (req.deploy) {
+      finishPending(
+        targetEntry,
+        "disconnected",
+        { ok: false, denied: false, error: "deploy caller disconnected" },
+        "deploy caller disconnected",
+      );
+    }
   });
 }

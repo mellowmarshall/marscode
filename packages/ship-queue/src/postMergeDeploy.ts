@@ -27,7 +27,12 @@ import type { JobRecord, ShipQueueDeps } from "./types.ts";
 
 const DEPLOY_APPROVAL_TIMEOUT_MS = 600_000;
 const DEPLOY_DONE_RE = /^(?:DEPLOY_EXIT=-?\d+|DEPLOY_SKIPPED )/m;
+const DEPLOY_APPROVED_RE = /^DEPLOY_APPROVED /m;
 const MAX_DEPLOY_LOG_TAIL_BYTES = 8 * 1024;
+
+export function hasPostMergeDeployOutcome(logText: string): boolean {
+  return DEPLOY_DONE_RE.test(logText);
+}
 
 function writeApprovalEnvelopeFile(
   root: string,
@@ -103,7 +108,25 @@ export async function runPostMergeDeploy(input: {
   });
 
   if (!deps.requestDeployApproval) return;
-  if (DEPLOY_DONE_RE.test(readLog(deps.root, job.id))) return;
+  const existingLog = readLog(deps.root, job.id);
+  if (DEPLOY_DONE_RE.test(existingLog)) {
+    if (job.waiting_for === "deploy") updateJob(deps.root, job.id, { waiting_for: undefined });
+    return;
+  }
+  if (DEPLOY_APPROVED_RE.test(existingLog)) {
+    appendLog(
+      deps.root,
+      job.id,
+      "post-merge deploy was already approved before worker recovery; refusing to re-run automatically",
+    );
+    mark(
+      deps.root,
+      job.id,
+      `DEPLOY_EXIT=1 sha=${baseSha.slice(0, 12)} error=interrupted_during_deploy`,
+    );
+    if (job.waiting_for === "deploy") updateJob(deps.root, job.id, { waiting_for: undefined });
+    return;
+  }
 
   const prodGuard = await evaluateProdGuard({
     primary: job.primary,

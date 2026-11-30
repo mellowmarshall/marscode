@@ -59,6 +59,9 @@ export function verifyQueueWorkerJob(
     bindings.release(input.jobId);
     return { ok: false, error: "job is not open" };
   }
+  if (job.merge_exit === 0) {
+    return { ok: false, error: "job has already merged" };
+  }
   const binding = bindings.get(input.jobId);
   if (!binding) return { ok: false, error: "job is not bound to a verified thread" };
   if (input.guard !== SHIP_QUEUE_GUARD) {
@@ -134,6 +137,10 @@ export function verifyQueueWorkerMergedJob(
   };
 }
 
+export type QueueWorkerDeployVerdict =
+  | { readonly ok: true; readonly threadId: string; readonly primary: string }
+  | { readonly ok: false; readonly error: string };
+
 /**
  * Verifies that a trusted ship-queue worker is requesting a post-merge deploy approval for an open,
  * already-merged job bound to a verified thread.
@@ -146,7 +153,7 @@ export function verifyQueueWorkerDeployJob(
     readonly jobId: string;
     readonly repo: string;
   },
-): QueueWorkerVerdict {
+): QueueWorkerDeployVerdict {
   if (!input.peerPid || !trust.isTrustedWorker(input.peerPid)) {
     return { ok: false, error: "caller is not a trusted ship-queue worker" };
   }
@@ -168,5 +175,5 @@ export function verifyQueueWorkerDeployJob(
   if (normalizeRepoSlug(input.repo) !== normalizeRepoSlug(job.repo)) {
     return { ok: false, error: "deploy request repo does not match the job" };
   }
-  return { ok: true, threadId: binding.threadId };
+  return { ok: true, threadId: binding.threadId, primary: job.primary };
 }

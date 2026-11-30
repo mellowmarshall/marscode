@@ -602,11 +602,51 @@ describe("owner approval flows against a real broker", () => {
       await bindGuardJob({ jobId, worktree, branch: "feat/deploy-modal", socketPath }),
     ).toMatchObject({ ok: true, threadId: "thread-deploy" });
 
-    // Worker marks job merged and runs job_merged hook; binding remains alive until job ends.
+    // Caller without job_id cannot spoof a deploy modal even from a verified thread (M1).
+    peer.threadId = "thread-deploy";
+    peer.pid = 9500;
+    const noJobReply = await requestDeployApproval({
+      deploy: {
+        repo: "example-org/example-repo",
+        sha: commitSha,
+        baseRef: "origin/main",
+        targets: { default: false, test: false, prod: true, postMergeTest: false },
+        prodGuard: { allowed: true },
+      },
+      cwd: worktree,
+      socketPath,
+      timeoutMs: 30_000,
+    });
+    expect(noJobReply).toMatchObject({
+      ok: false,
+      error: "deploy requests require a verified ship-queue job_id",
+    });
+
+    // Worker marks job merged and runs job_merged hook; binding remains alive for deploy,
+    // while pre-merge bundle checks are refused once merge_exit === 0 (L4).
     updateJob(queueRoot, jobId, { merge_exit: 0, pr: 99 });
     peer.threadId = "";
     peer.pid = 9600;
     expect(await notifyGuardJobMerged({ jobId, socketPath })).toMatchObject({ ok: true });
+    const postMergeGuard = makeGuardProtocolGuard({ socketPath });
+    expect(
+      await postMergeGuard.check({
+        worktree,
+        branch: "feat/deploy-modal",
+        jobId,
+        consume: false,
+        bundle: {
+          repo: "example-org/example-repo",
+          branch: "feat/deploy-modal",
+          pr_or_issue: "#99",
+          gates: [{ gate_id: "playbook", reason: "test" }],
+          protected_paths: ["playbook.json"],
+          protected_diff_sha256: "d".repeat(64),
+          body_sha256: "",
+          commit_sha: commitSha,
+        },
+      }),
+    ).toMatchObject({ ok: false, reason: "job has already merged" });
 
     // Caller tries to spoof prodGuard.allowed = true on a test+prod repo with no testSha on disk.
     const nextReq = new Promise<string>((resolve) => pendingWaiters.push(resolve));

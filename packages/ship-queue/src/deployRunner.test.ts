@@ -28,7 +28,7 @@ import {
   repoDeployLockPath,
   repoDeployWorktreePath,
 } from "./deployState.ts";
-import { createJob, readLog } from "./jobStore.ts";
+import { createJob, mark, readJob, readLog, updateJob } from "./jobStore.ts";
 import { nodeProcessRunner } from "./nodeProcess.ts";
 import { runPostMergeSync } from "./postMergeSync.ts";
 import { claimLock, releaseLock } from "./processLocks.ts";
@@ -663,5 +663,110 @@ describe("ship-queue generic deploy targets and prod-ahead-of-test guard", () =>
     expect(state2?.testSha).toBe(sha);
     expect(state2?.prodSha).toBe(sha);
     expect(state2?.prompt).toBeNull();
+  });
+
+  it("recovers post-merge deploy after a crash following SYNC_EXIT without re-running ship_post_merge, and refuses duplicate deploys after DEPLOY_APPROVED", async () => {
+    const fixture = createFixture(
+      [
+        "ship_post_merge=scripts/ship/ship-steps.sh sync",
+        "ship_deploy_prod=scripts/ship/ship-steps.sh deploy-prod",
+      ],
+      [
+        "#!/usr/bin/env bash",
+        "set -euo pipefail",
+        'case "${1:-}" in',
+        '  sync) printf "sync\\n" >> "${SHIP_QUEUE_STATE}/sync-count.log" ;;',
+        '  deploy-prod) printf "prod:%s\\n" "$SHIP_QUEUE_DEPLOY_SHA" >> "${SHIP_QUEUE_STATE}/prod-count.log" ;;',
+        "  *) exit 2 ;;",
+        "esac",
+        "",
+      ].join("\n"),
+    );
+    const sha = runGit(fixture.primary, ["rev-parse", "HEAD"]);
+    const keys = generateGuardSigningKeyPair();
+
+    // 1. Crash after ship_post_merge succeeded (sync_exit=0) during DEPLOY_APPROVAL wait.
+    const job1 = makeJob(fixture, "601", "thread-recover", sha);
+    recordPostMergeDeployState({
+      root: fixture.root,
+      repo: "acme/demo",
+      primary: fixture.primary,
+      baseRef: "origin/main",
+      baseSha: sha,
+      decl: parseShipDeclaration(
+        NodeFS.readFileSync(NodePath.join(fixture.primary, ".tree-guard.conf"), "utf8"),
+      ),
+      jobId: job1.id,
+      pr: 81,
+      threadId: "thread-recover",
+      postMergeRan: true,
+      postMergeExit: 0,
+      now: fixture.deps.clock.now(),
+    });
+    updateJob(fixture.root, job1.id, { sync_exit: 0, waiting_for: "deploy" });
+    mark(fixture.root, job1.id, "SYNC_EXIT=0");
+    mark(
+      fixture.root,
+      job1.id,
+      `DEPLOY_APPROVAL job=${job1.id} repo=acme/demo sha=${sha.slice(0, 12)}`,
+    );
+
+    let approvalCalls = 0;
+    const recoverDeps: ShipQueueDeps = {
+      ...fixture.deps,
+      requestDeployApproval: async ({ deploy }) => {
+        approvalCalls += 1;
+        expect(deploy.postMergeSync).toEqual({ ran: true, exitCode: 0 });
+        expect(deploy.prodGuard.allowed).toBe(true);
+        const signed = createSignedDeployApprovalEnvelope({
+          repo: deploy.repo,
+          env: "prod",
+          commitSha: deploy.sha,
+          threadId: "thread-recover",
+          approvedVia: "test:owner",
+          privateKeyPem: keys.privateKeyPem,
+          nowMs: Date.parse("2026-11-30T12:00:00.000Z"),
+        });
+        if (!signed.ok) throw new Error(signed.error);
+        return { ok: true, env: "prod", approval: signed.envelope };
+      },
+    };
+
+    await runPostMergeSync(recoverDeps, readJob(fixture.root, job1.id)!, 81);
+    expect(approvalCalls).toBe(1);
+    expect(
+      NodeFS.existsSync(NodePath.join(fixture.root, "repos", "acme", "demo", "sync-count.log")),
+    ).toBe(false);
+    expect(readLog(fixture.root, job1.id)).toContain(
+      `DEPLOY_EXIT=0 env=prod sha=${sha.slice(0, 12)}`,
+    );
+    expect(readJob(fixture.root, job1.id)?.waiting_for).toBeUndefined();
+
+    // 2. Crash after DEPLOY_APPROVED before DEPLOY_EXIT= must NOT prompt or deploy a second time.
+    const job2 = makeJob(fixture, "602", "thread-recover", sha);
+    updateJob(fixture.root, job2.id, { sync_exit: 0, waiting_for: "deploy" });
+    mark(fixture.root, job2.id, "SYNC_EXIT=0");
+    mark(
+      fixture.root,
+      job2.id,
+      `DEPLOY_APPROVED job=${job2.id} env=prod sha=${sha.slice(0, 12)} approval=dep_mid_crash`,
+    );
+    let duplicateCalls = 0;
+    await runPostMergeSync(
+      {
+        ...fixture.deps,
+        requestDeployApproval: async () => {
+          duplicateCalls += 1;
+          return { ok: false, skipped: true };
+        },
+      },
+      readJob(fixture.root, job2.id)!,
+      82,
+    );
+    expect(duplicateCalls).toBe(0);
+    expect(readLog(fixture.root, job2.id)).toContain(
+      `DEPLOY_EXIT=1 sha=${sha.slice(0, 12)} error=interrupted_during_deploy`,
+    );
+    expect(readJob(fixture.root, job2.id)?.waiting_for).toBeUndefined();
   });
 });
