@@ -39,7 +39,7 @@ export function resolveExporterCommand(
   shipQueueBin?: string,
   env: NodeJS.ProcessEnv = process.env,
 ): string {
-  const explicit = shipQueueBin?.trim() || env.SHIP_QUEUE_BIN?.trim();
+  const explicit = shipQueueBin?.trim();
   if (explicit && isExecutableFile(explicit)) {
     return `${shellQuote(explicit)} deps export-patch`;
   }

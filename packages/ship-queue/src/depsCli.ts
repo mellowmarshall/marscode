@@ -139,7 +139,7 @@ export async function runDepsSubcommand(
   }
 
   if (action === "sync-repos") {
-    const legacyRoot = rest[0] || io.env.SHIP_QUEUE_LEGACY_ROOT || "";
+    const legacyRoot = rest[0] ?? "";
     if (!legacyRoot) {
       io.stderr("usage: ship-queue deps sync-repos LEGACY_ROOT\n");
       return 64;
