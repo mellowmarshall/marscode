@@ -15,6 +15,8 @@ import {
 import { PullRequestGlyph } from "../components/pullRequest/pullRequestIcons";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
+import { useClientSettings } from "../hooks/useSettings";
+import { formatDayAwareTimestamp } from "../timestampFormat";
 import type { ShipQueueJob } from "./devtoolsShipQueueTypes";
 import { openFleetConsole } from "./devtoolsStore";
 import { shipJobCiHost, shipJobRepoName, shipJobSync } from "./shipQueueJobFacts";
@@ -57,22 +59,6 @@ function extractIssueRefs(
     num,
     url: safeRepo ? `https://github.com/${safeRepo}/issues/${num}` : null,
   }));
-}
-
-function formatWhenStamp(raw: string | undefined): string {
-  if (!raw) return "";
-  const ts = Date.parse(raw);
-  if (!Number.isFinite(ts)) return "";
-  const d = new Date(ts);
-  const now = new Date();
-  const hh = String(d.getHours()).padStart(2, "0");
-  const mm = String(d.getMinutes()).padStart(2, "0");
-  const sameDay =
-    d.getFullYear() === now.getFullYear() &&
-    d.getMonth() === now.getMonth() &&
-    d.getDate() === now.getDate();
-  if (sameDay) return `${hh}:${mm}`;
-  return `${d.getMonth() + 1}/${d.getDate()} ${hh}:${mm}`;
 }
 
 function ShipQueueInlineSteps({ job }: { readonly job: ShipQueueJob }) {
@@ -217,6 +203,7 @@ export function ShipQueueTableRow({
   readonly onOpenThread?: (() => void) | undefined;
 }) {
   const gt = useGT();
+  const timestampFormat = useClientSettings((s) => s.timestampFormat);
   const id = job.id ?? `${job.repo ?? "repo"}:${job.branch ?? "job"}`;
   const live = isShipQueueJobLive(job);
   const cancellable = /^[0-9]{1,16}$/.test(id) && live;
@@ -225,7 +212,9 @@ export function ShipQueueTableRow({
   const prUrl = buildSafePrUrl(job);
   const issueRefs = extractIssueRefs(job);
   const elapsed = formatShipJobElapsed(job, nowMs);
-  const when = formatWhenStamp(job.submitted_at);
+  const when = job.submitted_at
+    ? formatDayAwareTimestamp(job.submitted_at, timestampFormat, nowMs)
+    : "";
   const repoName = shipJobRepoName(job);
   const ciHost = shipJobCiHost(job);
 

@@ -11,6 +11,7 @@ vi.mock("./devtoolsClient", async (importOriginal) => {
 
 import "~/index.css";
 import { render } from "../../test/render";
+import { formatDayAwareTimestamp } from "../timestampFormat";
 import { FleetReaperTab } from "./FleetReaperTab";
 
 const CACHE_RULE: ReaperRuleProposalView = {
@@ -118,6 +119,10 @@ it("shows proposed rules in plain words and moves an accepted one into the appro
 
   const panel = page.getByRole("region", { name: "Proposed cleanup rules" });
   await expect.element(panel.getByText("Proposed cleanup rules (2)")).toBeVisible();
+  await expect
+    .element(page.getByText(formatDayAwareTimestamp("2026-11-20T10:00:00Z", "locale")))
+    .toBeVisible();
+  await expect.element(page.getByText("2026-11-20T10:00:00Z")).not.toBeInTheDocument();
   await expect.element(panel.getByText(CACHE_RULE.deletes)).toBeVisible();
   await expect.element(panel.getByText(CACHE_RULE.safeBecause)).toBeVisible();
   await expect

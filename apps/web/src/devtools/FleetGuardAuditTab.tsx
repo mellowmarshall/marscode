@@ -8,6 +8,8 @@ import { m } from "~/i18n/messages";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
+import { useClientSettings } from "../hooks/useSettings";
+import { formatDayAwareTimestamp } from "../timestampFormat";
 import { DevtoolsStateBanner } from "./DevtoolsStateBanner";
 import { useDevtoolsSelector, type ConsoleActionFeedback } from "./devtoolsStore";
 import {
@@ -87,6 +89,7 @@ export function FleetGuardAuditTab({
   readonly onStatsLoaded?: (stats: GuardAuditStats) => void;
 }) {
   const gt = useGT();
+  const timestampFormat = useClientSettings((s) => s.timestampFormat);
   const liveActiveGrantCount = useDevtoolsSelector((s) =>
     s.activeGrantsByEnv.has(environmentId)
       ? (s.activeGrantsByEnv.get(environmentId)?.length ?? 0)
@@ -446,7 +449,9 @@ export function FleetGuardAuditTab({
                     ) : null}
                   </div>
                   {ts ? (
-                    <span className="shrink-0 font-mono text-2xs text-muted-foreground">{ts}</span>
+                    <span className="shrink-0 font-mono text-2xs text-muted-foreground">
+                      {formatDayAwareTimestamp(ts, timestampFormat) || ts}
+                    </span>
                   ) : null}
                 </div>
                 {commandText && commandText !== headline ? (
