@@ -2,7 +2,6 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
-import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import {
@@ -10,6 +9,7 @@ import {
   DEP_PIN_EXACT_PATHS,
   isTrackedDepPath,
   normalizeDepRepoKey,
+  resolveSafeTmpDir,
 } from "./depsEcosystems.ts";
 import { DEP_REPO_NAME_RE, type DepReportRecord } from "./depsTypes.ts";
 import { RENOVATE_LOOKUP, renovateLookup } from "./depsRenovate.ts";
@@ -251,7 +251,7 @@ export async function readRepoDependencyFilesAtRef(input: {
   }
   // The path list goes to a file, never through the runner's capped stdout, so a repository
   // with megabytes of dependency paths is never read as a shorter list.
-  const listDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "sq-deps-paths-"));
+  const listDir = NodeFS.mkdtempSync(NodePath.join(resolveSafeTmpDir(), "sq-deps-paths-"));
   let listing: string;
   try {
     const listFile = NodePath.join(listDir, "paths");
@@ -290,7 +290,7 @@ export async function readRepoDependencyFilesAtRef(input: {
   // Blobs go straight to files and are hashed as streams, so a scan's memory stays bounded
   // however large or many the dependency files are. The tree is removed on any failure, and
   // otherwise unless the caller takes it (keepTree).
-  const tree = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "sq-deps-tree-"));
+  const tree = NodeFS.mkdtempSync(NodePath.join(resolveSafeTmpDir(), "sq-deps-tree-"));
   let handedOver = false;
   try {
     Object.assign(files, await extractBlobs(input.repoDir, commit, trackedPaths, tree));

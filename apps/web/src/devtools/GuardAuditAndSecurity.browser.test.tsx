@@ -254,6 +254,17 @@ describe("FleetGuardAuditTab and SecuritySettingsPanel", () => {
       key: "ci",
       enabled: true,
     });
+
+    const newRepoDepsSwitch = page.getByRole("switch", {
+      name: "Exempt new-service from Renovate dependency gate",
+    });
+    await userEvent.click(newRepoDepsSwitch);
+    expect(postCalls[3]).toEqual({
+      repo: "new-service",
+      scope: "dependencies",
+      key: "dependencies",
+      enabled: true,
+    });
   });
 
   it("reflects numeric/alias/wildcard waivers, requires confirm for wildcard guards, and survives POST rejection", async () => {

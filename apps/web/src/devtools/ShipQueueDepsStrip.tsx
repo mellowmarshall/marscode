@@ -31,6 +31,7 @@ const ACTIVE_ATTEMPT_STATES: ReadonlySet<string> = new Set([
 ]);
 
 function isRepoRelevant(repo: ShipQueueDepRepoSummary): boolean {
+  if (repo.exempt) return false;
   return (
     repo.holding ||
     repo.pendingCount > 0 ||

@@ -21,6 +21,7 @@ const REPO_INPUT_RE = /^(?:\*|[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)?)$/;
 
 interface RepoExceptionState {
   readonly guardsEnabled: boolean;
+  readonly dependenciesEnabled: boolean;
   readonly playbookEntries: Readonly<Record<string, string>>;
 }
 
@@ -41,6 +42,7 @@ function extractRepoStates(entries: unknown): ReadonlyMap<string, RepoExceptionS
     const trimmedRepo = repo.trim();
     if (!trimmedRepo || !isPlainRecord(rawSpec)) continue;
     const guardsVal = normalizeToggleValue(rawSpec.guards, "exempt");
+    const dependenciesVal = normalizeToggleValue(rawSpec.dependencies, "exempt");
     const playbookEntries: Record<string, string> = {};
     if (isPlainRecord(rawSpec.playbook)) {
       for (const [key, val] of Object.entries(rawSpec.playbook)) {
@@ -50,6 +52,7 @@ function extractRepoStates(entries: unknown): ReadonlyMap<string, RepoExceptionS
     }
     out.set(trimmedRepo.toLowerCase(), {
       guardsEnabled: guardsVal !== null,
+      dependenciesEnabled: dependenciesVal !== null,
       playbookEntries,
     });
   }
@@ -144,7 +147,7 @@ export function PolicyExceptionsSection({
 
   const handleToggle = (
     repo: string,
-    scope: "guards" | "playbook",
+    scope: "guards" | "playbook" | "dependencies",
     key: string,
     enabled: boolean,
   ) => {
@@ -212,6 +215,7 @@ export function PolicyExceptionsSection({
             const lower = repo.toLowerCase();
             const state = repoStates.get(lower) ?? {
               guardsEnabled: false,
+              dependenciesEnabled: false,
               playbookEntries: {},
             };
             const { waivedSections, extraRuleKeys, wildcardKey } = analyzeRepoPlaybook(
@@ -220,7 +224,8 @@ export function PolicyExceptionsSection({
             const activeWaiverCount = wildcardKey
               ? sections.length + extraRuleKeys.length
               : waivedSections.size + extraRuleKeys.length;
-            const hasAnyWaiver = state.guardsEnabled || activeWaiverCount > 0;
+            const hasAnyWaiver =
+              state.guardsEnabled || state.dependenciesEnabled || activeWaiverCount > 0;
             const isExpanded = expandedOverrides[lower] ?? hasAnyWaiver;
 
             return (
@@ -251,6 +256,11 @@ export function PolicyExceptionsSection({
                     {state.guardsEnabled ? (
                       <Badge size="sm" variant="warning">
                         <T>Guards exempt</T>
+                      </Badge>
+                    ) : null}
+                    {state.dependenciesEnabled ? (
+                      <Badge size="sm" variant="secondary">
+                        <T>Deps exempt</T>
                       </Badge>
                     ) : null}
                     {wildcardKey ? (
@@ -322,6 +332,23 @@ export function PolicyExceptionsSection({
                           </div>
                         </div>
                       ) : null}
+                    </div>
+
+                    <div className="flex items-center justify-between gap-3 rounded-md border border-border/60 bg-muted/20 px-3 py-2">
+                      <div className="min-w-0">
+                        <div className="text-xs font-medium text-foreground">
+                          <T>Exempt from Renovate dependency gate</T>
+                        </div>
+                        <div className="font-mono text-2xs text-muted-foreground">dependencies</div>
+                      </div>
+                      <Switch
+                        checked={state.dependenciesEnabled}
+                        disabled={!environmentId || busyKey !== null}
+                        aria-label={gt("Exempt {repo} from Renovate dependency gate", { repo })}
+                        onCheckedChange={(checked) => {
+                          handleToggle(repo, "dependencies", "dependencies", Boolean(checked));
+                        }}
+                      />
                     </div>
 
                     {wildcardKey ? (

@@ -91,6 +91,7 @@ export interface ShipQueueDepRepoSummary {
   readonly scannedAt: number | null;
   readonly active: boolean;
   readonly holding: boolean;
+  readonly exempt?: boolean;
   readonly pendingCount: number;
   readonly waitingCount: number;
   readonly heldCount: number;

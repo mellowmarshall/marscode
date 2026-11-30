@@ -6,12 +6,16 @@ import * as NodePath from "node:path";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import {
+  buildSafeRenovateEnv,
   DEP_ECOSYSTEMS,
   detectActiveManagers,
   ensureRenovateCacheDir,
   isTrackedDepPath,
   normalizeDepRepoKey,
+  resolveSafeTmpDir,
 } from "./depsEcosystems.ts";
+import { listShipQueueDeps } from "./depsEngine.ts";
+import { isDepsExemptRepo, resolveDepsException } from "./depsExceptions.ts";
 import { runDepPatchExport } from "./depsExportPatch.ts";
 import { bindSubmittedDepAttempt, checkJobDepsGate, recordDepAttemptOutcome } from "./depsGate.ts";
 import { prepareApprovedDepAttempt, processPendingDepAttempts } from "./depsPrepare.ts";
@@ -21,9 +25,11 @@ import { readRepoDependencyFilesAtRef } from "./depsRepoFiles.ts";
 import { evaluateDepsGate, scanDueDepsRepos } from "./depsScan.ts";
 import { SqliteDepsStore } from "./depsStore.ts";
 import type { DepReportRecord } from "./depsTypes.ts";
-import { createJob, readJob, writeRegistration } from "./jobStore.ts";
+import { createJob, mark, readJob, updateJob, writeRegistration } from "./jobStore.ts";
+import { isMarkerLine } from "./markers.ts";
 import { nodeProcessRunner } from "./nodeProcess.ts";
 import type { ShipQueueDeps } from "./types.ts";
+import { WATCH_EXIT, watchJob } from "./watcher.ts";
 
 const tempDirs: string[] = [];
 
@@ -737,5 +743,169 @@ describe("depsExportPatch, depsPrepare, and depsGate lifecycle", () => {
     expect(res.ok).toBe(false);
     expect(NodeFS.existsSync(NodePath.join(worktreeBase, "deps-tokbad"))).toBe(false);
     expect(git(repoDir, ["branch", "--list", "deps-tokbad"])).toBe("");
+  });
+
+  it("honors per-repo dependencies/guards exceptions and host exemptRepos across gate, scan, and status", async () => {
+    const root = mkTemp("sq-deps-exc-");
+    const excFile = NodePath.join(root, "exceptions.json");
+    NodeFS.writeFileSync(
+      excFile,
+      JSON.stringify({
+        repos: {
+          "upstream-fork": { dependencies: "upstream fork" },
+          "acme/full-exempt": { guards: "exempt" },
+        },
+      }),
+    );
+    const exceptionOptions = {
+      exceptionsPaths: [excFile],
+      exemptRepos: new Set(["host-exempt"]),
+    };
+
+    expect(resolveDepsException("acme_upstream-fork", exceptionOptions)).toBe("upstream fork");
+    expect(isDepsExemptRepo("acme/upstream-fork", exceptionOptions)).toBe(true);
+    expect(isDepsExemptRepo("acme_full-exempt", exceptionOptions)).toBe(true);
+    expect(isDepsExemptRepo("acme_host-exempt", exceptionOptions)).toBe(true);
+    expect(isDepsExemptRepo("acme_normal-app", exceptionOptions)).toBe(false);
+
+    // Symlinked exceptions.json is refused.
+    const symPath = NodePath.join(root, "sym-exceptions.json");
+    NodeFS.symlinkSync(excFile, symPath);
+    expect(
+      isDepsExemptRepo("acme_upstream-fork", {
+        exceptionsPaths: [symPath],
+        exemptRepos: new Set(),
+      }),
+    ).toBe(false);
+
+    const queueRoot = NodePath.join(root, "queue");
+    const forkRepo = mkTemp("sq-fork-");
+    const normalRepo = mkTemp("sq-normal-");
+    writeRegistration(queueRoot, "acme/upstream-fork", { primary: forkRepo, remoteUrl: "" });
+    writeRegistration(queueRoot, "acme/normal-app", { primary: normalRepo, remoteUrl: "" });
+
+    const now = 1_800_000_000;
+    const store = new SqliteDepsStore(queueRoot);
+    try {
+      store.saveRepoState(
+        {
+          repo: "acme_upstream-fork",
+          holding: true,
+          holdingSince: now - 100,
+          report: {
+            id: "acme_upstream-fork:r1",
+            status: "pending",
+            created: now - 50,
+            files: { "package.json": "h1" },
+            updates: [
+              {
+                packageFile: "package.json",
+                depName: "zod",
+                currentValue: "3.22.0",
+                newValue: "3.23.0",
+              },
+            ],
+            lookup: "renovate",
+          },
+        },
+        now,
+      );
+    } finally {
+      store.close();
+    }
+
+    // Gate admits exempt repo even while holding=true with undecided report.
+    const gate = evaluateDepsGate({
+      queueRoot,
+      repo: "acme/upstream-fork",
+      jobId: "j-exc",
+      worktree: forkRepo,
+      files: { "package.json": "h1" },
+      nowEpochSec: () => now,
+      exceptionOptions,
+    });
+    expect(gate).toEqual({ allowed: true, reason: "exempt" });
+
+    // Summary marks exempt repo as non-holding and exempt=true.
+    const listed = listShipQueueDeps(queueRoot, () => now, exceptionOptions);
+    const forkSummary = listed.repos.find((r) => r.repo === "acme_upstream-fork");
+    expect(forkSummary?.exempt).toBe(true);
+    expect(forkSummary?.holding).toBe(false);
+    expect(forkSummary?.active).toBe(false);
+
+    // Scheduled fleet scan skips exempt repos without running Renovate on them.
+    const scannedRepos: string[] = [];
+    const batch = await scanDueDepsRepos({
+      queueRoot,
+      nowEpochSec: () => now,
+      exceptionOptions,
+      runRepoScan: async (repo) => {
+        scannedRepos.push(repo);
+        return {
+          id: `${repo}:clean`,
+          status: "clean",
+          created: now,
+          files: {},
+          updates: [],
+          lookup: "renovate",
+        };
+      },
+    });
+    expect(scannedRepos).toEqual(["acme_normal-app"]);
+    expect(batch.scanned).toEqual(["acme_normal-app"]);
+    expect(batch.skipped).toEqual(["acme_upstream-fork"]);
+  });
+
+  it("surfaces DEPENDENCIES_HOLD in markers and exits watchJob with actionRequired on first sighting", async () => {
+    expect(isMarkerLine("DEPENDENCIES_HOLD job=j1 repo=acme_app reason=decision_required")).toBe(
+      true,
+    );
+    expect(isMarkerLine("DEPENDENCIES_CLEARED job=j1 repo=acme_app reason=exempt")).toBe(true);
+
+    const queueRoot = mkTemp("sq-deps-watch-");
+    const worktree = mkTemp("sq-deps-wt-");
+    const job = createJob(
+      queueRoot,
+      {
+        repo: "acme/app",
+        primary: worktree,
+        worktree,
+        branch: "feat/demo",
+        base_branch: "main",
+        remote: "origin",
+        title: "Demo",
+        head_sha: "0000000000000000000000000000000000000001",
+      },
+      "Demo body",
+      { now: () => "2026-11-30T00:00:00.000Z" },
+    );
+    mark(
+      queueRoot,
+      job.id,
+      `DEPENDENCIES_HOLD job=${job.id} repo=acme_app reason=decision_required`,
+    );
+    updateJob(queueRoot, job.id, { state: "waiting", waiting_for: "dependencies" });
+
+    const seenLines: string[] = [];
+    const exitCode = await watchJob({
+      root: queueRoot,
+      id: job.id,
+      self: { pid: process.pid, startTicks: null },
+      clock: { now: () => "2026-11-30T00:00:00.000Z" },
+      quietMs: 60_000,
+      write: (line) => seenLines.push(line),
+      waitForChange: async () => undefined,
+    });
+    expect(exitCode).toBe(WATCH_EXIT.actionRequired);
+    expect(seenLines.some((l) => l.startsWith(`DEPENDENCIES_HOLD job=${job.id} `))).toBe(true);
+    expect(seenLines.some((l) => l.includes("waits on the dependency gate"))).toBe(true);
+  });
+
+  it("falls back to /tmp when TMPDIR points to a removed directory", () => {
+    const ghostDir = NodePath.join(mkTemp("sq-ghost-parent-"), "deleted-tmpdir");
+    const env = buildSafeRenovateEnv({}, { TMPDIR: ghostDir, PATH: "/usr/bin" });
+    expect(env.TMPDIR).not.toBe(ghostDir);
+    expect(NodeFS.statSync(env.TMPDIR!).isDirectory()).toBe(true);
+    expect(NodeFS.statSync(resolveSafeTmpDir()).isDirectory()).toBe(true);
   });
 });

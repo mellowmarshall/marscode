@@ -9,6 +9,7 @@ import {
   detectActiveManagers,
   ensureRenovateCacheDir,
   renovateEcosystemPackageRules,
+  resolveSafeTmpDir,
 } from "./depsEcosystems.ts";
 import type { DepUpdateItem } from "./depsTypes.ts";
 import { nodeProcessRunner } from "./nodeProcess.ts";
@@ -421,7 +422,7 @@ export async function renovateLookup(input: {
   if (enabledManagers.length === 0) return { updates: [], incomplete: [] };
 
   const cacheDir = ensureRenovateCacheDir(input.queueRoot, renovateBin, input.repoKey);
-  const work = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "sq-renovate-"));
+  const work = NodeFS.mkdtempSync(NodePath.join(resolveSafeTmpDir(), "sq-renovate-"));
   try {
     const tree = input.tree;
     const config = {

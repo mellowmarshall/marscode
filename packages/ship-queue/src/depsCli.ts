@@ -63,7 +63,7 @@ export async function runDepsSubcommand(
     } else {
       for (const r of repos) {
         io.stdout(
-          `${r.repo}: status=${r.status} holding=${r.holding} pending=${r.pendingCount} waiting=${r.waitingCount} held=${r.heldCount} report=${r.reportId ?? "none"}${r.attemptStatus ? ` attempt=${r.attemptStatus}` : ""}\n`,
+          `${r.repo}: status=${r.status} holding=${r.holding}${r.exempt ? " exempt=true" : ""} pending=${r.pendingCount} waiting=${r.waitingCount} held=${r.heldCount} report=${r.reportId ?? "none"}${r.attemptStatus ? ` attempt=${r.attemptStatus}` : ""}\n`,
         );
       }
     }

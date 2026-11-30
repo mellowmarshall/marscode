@@ -85,6 +85,7 @@ export interface WatchOptions {
 }
 
 const actionSeenPath = (root: string, id: string) => NodePath.join(jobDir(root, id), "action_seen");
+const depsSeenPath = (root: string, id: string) => NodePath.join(jobDir(root, id), "deps_seen");
 
 function readSeen(path: string): string {
   try {
@@ -126,10 +127,12 @@ export async function watchJob(options: WatchOptions): Promise<number> {
   let lastBytes = -1;
   // Whether the last CHALLENGED marker read so far has an OVERRIDDEN after it.
   let challengeOverridden = false;
+  let lastDepsHold = "";
   const emit = (line: string) => {
     write(line);
     if (line.startsWith(`CHALLENGED job=${id} `)) challengeOverridden = false;
     else if (line.startsWith(`OVERRIDDEN job=${id} `)) challengeOverridden = true;
+    else if (line.startsWith(`DEPENDENCIES_HOLD job=${id} `)) lastDepsHold = line;
   };
   // Markers that arrived since the last read, so a just-logged OVERRIDDEN counts before exit 4.
   const tailShowsOverride = () => {
@@ -172,6 +175,17 @@ export async function watchJob(options: WatchOptions): Promise<number> {
           NodeFS.writeFileSync(actionSeenPath(root, id), job.action_digest);
           write(
             `watch: job ${id} waits for the owner; once approved it resumes on its own and your thread is told (after a MarsCode restart, cancel and resubmit instead). To follow it: ship-queue watch ${id}`,
+          );
+          return WATCH_EXIT.actionRequired;
+        }
+      }
+
+      if (job?.state === "waiting" && job.waiting_for === "dependencies") {
+        const holdKey = lastDepsHold || "dependencies";
+        if (readSeen(depsSeenPath(root, id)) !== holdKey) {
+          NodeFS.writeFileSync(depsSeenPath(root, id), holdKey);
+          write(
+            `watch: job ${id} waits on the dependency gate; approve or reject in MarsCode or run ship-queue deps status. Once cleared, it resumes on its own. To follow it: ship-queue watch ${id}`,
           );
           return WATCH_EXIT.actionRequired;
         }

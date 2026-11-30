@@ -26,7 +26,7 @@ const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
 
 export interface ExceptionToggleInput {
   readonly repo: string;
-  readonly scope: "guards" | "playbook";
+  readonly scope: "guards" | "playbook" | "dependencies";
   readonly key: string;
   readonly enabled: boolean;
 }
@@ -123,22 +123,25 @@ export function validateExceptionToggleInput(
   }
 
   const scope = body.scope;
-  if (scope !== "guards" && scope !== "playbook") {
-    return { ok: false, error: "scope must be 'guards' or 'playbook'" };
+  if (scope !== "guards" && scope !== "playbook" && scope !== "dependencies") {
+    return { ok: false, error: "scope must be 'guards', 'dependencies', or 'playbook'" };
   }
 
   if (typeof body.enabled !== "boolean") {
     return { ok: false, error: "enabled must be a boolean" };
   }
 
-  if (scope === "guards") {
+  if (scope === "guards" || scope === "dependencies") {
     const rawKey = typeof body.key === "string" ? body.key.trim() : "";
-    if (rawKey && rawKey !== "guards") {
-      return { ok: false, error: "key must be 'guards' or omitted when scope is 'guards'" };
+    if (rawKey && rawKey !== scope) {
+      return {
+        ok: false,
+        error: `key must be '${scope}' or omitted when scope is '${scope}'`,
+      };
     }
     return {
       ok: true,
-      value: { repo: rawRepo, scope: "guards", key: "guards", enabled: body.enabled },
+      value: { repo: rawRepo, scope, key: scope, enabled: body.enabled },
     };
   }
 
@@ -325,11 +328,11 @@ export function toggleExceptionInFile(
     ? copySafeRecord(nextRepos[matchedRepoKey] as Record<string, unknown>, new Set(["_doc"]))
     : {};
 
-  if (input.scope === "guards") {
+  if (input.scope === "guards" || input.scope === "dependencies") {
     if (input.enabled) {
-      existingEntry.guards = "exempt";
+      existingEntry[input.scope] = "exempt";
     } else {
-      delete existingEntry.guards;
+      delete existingEntry[input.scope];
     }
   } else {
     const existingPlaybook = isPlainRecord(existingEntry.playbook)
