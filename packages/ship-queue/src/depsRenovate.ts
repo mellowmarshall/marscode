@@ -146,7 +146,7 @@ function isDeliberateSkip(
 ): boolean {
   if (FAILED_SKIPS.has(skip)) return false;
   if (manager === "regex" || manager === "custom.regex" || manager === "gomod") {
-    return skip === "disabled";
+    return skip !== "unspecified-version" && DELIBERATE_SKIPS.has(skip);
   }
   if (manager === "npm") {
     if (skip === "unspecified-version") {

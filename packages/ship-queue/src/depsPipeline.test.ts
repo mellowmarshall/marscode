@@ -249,6 +249,12 @@ describe("depsRenovate age and major holding", () => {
               ],
             },
           ],
+          gomod: [
+            {
+              packageFile: "go.mod",
+              deps: [{ depName: "local/mod", skipReason: "local-dependency", updates: [] }],
+            },
+          ],
           npm: [
             {
               packageFile: "package.json",
