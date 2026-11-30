@@ -24,6 +24,7 @@ import type {
   StoredGuardBundleGrant,
 } from "../persistence/GuardGrants.ts";
 import type { PeerThreadResolution } from "./GuardPeerIdentity.ts";
+import type { PlaybookDiscoveryRoots } from "./PlaybookRepoDiscovery.ts";
 import type { QueueWorkerTrust } from "./GuardQueueWorker.ts";
 import type { GuardThreadNotice } from "./GuardThreadNotice.ts";
 import { canonicalCwd } from "./GuardSocketPath.ts";
@@ -72,6 +73,7 @@ export interface GuardGrantBrokerOptions {
   readonly maxPreapproved?: number | undefined;
   readonly auditLogPath?: string | undefined;
   readonly exceptionsPaths?: ReadonlyArray<string> | undefined;
+  readonly playbookDiscoveryRoots?: PlaybookDiscoveryRoots | undefined;
   readonly signingStateDir?: string | undefined;
   readonly bundlePersistence?: GuardBundlePersistence | undefined;
   readonly secretGrants?: SecretGrantProvider | undefined;

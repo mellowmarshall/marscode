@@ -132,6 +132,7 @@ const TAB_LABELS: Record<DefaultFleetConsoleTab, string> = {
   machines: msg("Machines (default)"),
   reaper: msg("Reaper & Sweep"),
   audit: msg("Guard Audit"),
+  exceptions: msg("Exceptions"),
 };
 
 function buildProviderChoices(

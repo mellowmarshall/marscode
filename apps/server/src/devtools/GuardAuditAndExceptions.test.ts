@@ -28,6 +28,7 @@ import * as GuardGrants from "../persistence/GuardGrants.ts";
 import { runMigrations } from "../persistence/Migrations.ts";
 import * as Sqlite from "../persistence/Sqlite.ts";
 import * as DevtoolsHttp from "./DevtoolsHttp.ts";
+import { discoverPlaybookRepos } from "./PlaybookRepoDiscovery.ts";
 import { isGuardPrivilegedRoute } from "./DevtoolsGuardRoutes.ts";
 import { GuardGrantBroker } from "./GuardGrantBroker.ts";
 import { GuardGrantStore } from "./GuardGrantStore.ts";
@@ -685,6 +686,111 @@ describe("Guard audit stats, refusals.jsonl, and privileged /guards/exceptions A
       expect(loads).toBe(2);
     } finally {
       nowSpy.mockRestore();
+    }
+  });
+
+  it("discovers playbook.json repos from sourceRoot and registered queue checkouts and exposes them via /guards/exceptions", async () => {
+    const root = mkTempDir("t3-pb-discover-");
+    const sourceRoot = NodePath.join(root, "Dev");
+    const queueRoot = NodePath.join(root, "queue");
+    const excPath = NodePath.join(root, "exceptions.json");
+
+    NodeFS.mkdirSync(NodePath.join(sourceRoot, "app-a"), { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(sourceRoot, "app-a", "playbook.json"), "{}\n");
+    NodeFS.mkdirSync(NodePath.join(sourceRoot, "plain-b"), { recursive: true });
+    const nestedRepo = NodePath.join(sourceRoot, "lab", "projects", "nested-c");
+    NodeFS.mkdirSync(nestedRepo, { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(nestedRepo, "playbook.json"), "{}\n");
+    NodeFS.mkdirSync(NodePath.join(queueRoot, "repos", "acme_nested-c"), { recursive: true });
+    NodeFS.writeFileSync(
+      NodePath.join(queueRoot, "repos", "acme_nested-c", "registration.json"),
+      JSON.stringify({ primary: nestedRepo }),
+    );
+    NodeFS.writeFileSync(excPath, JSON.stringify({ repos: {} }));
+
+    expect(discoverPlaybookRepos({ sourceRoot, queueRoot })).toEqual(["app-a", "nested-c"]);
+
+    const broker = new GuardGrantBroker({
+      exceptionsPaths: [excPath],
+      playbookDiscoveryRoots: { sourceRoot, queueRoot },
+    });
+    const registry = JobRegistry.makeJobRegistry({ enableShipBridge: false });
+    const makeSession = () =>
+      Effect.succeed({
+        sessionId: "sess-pb",
+        subject: "owner-local",
+        method: "browser-session-cookie" as const,
+        scopes: [
+          AuthDiagnosticsReadScope,
+          AuthOrchestrationReadScope,
+          AuthTerminalOperateScope,
+          AuthAccessWriteScope,
+        ],
+        issuedAt: "2026-01-01T00:00:00.000Z",
+        expiresAt: "2099-01-01T00:00:00.000Z",
+      });
+    const routeLayer = HttpRouter.use((router) =>
+      Effect.gen(function* () {
+        const handler = DevtoolsHttp.makeHandler(broker, registry);
+        yield* router.add("GET", "/api/devtools/*", handler);
+        yield* router.add("POST", "/api/devtools/*", handler);
+      }),
+    ).pipe(
+      Layer.provideMerge(
+        Layer.succeed(EnvironmentAuth.EnvironmentAuth, {
+          authenticateHttpRequest: makeSession,
+          authenticateWebSocketUpgrade: makeSession,
+        } as unknown as typeof EnvironmentAuth.EnvironmentAuth.Service),
+      ),
+      Layer.provideMerge(
+        Layer.succeed(SessionStore.SessionStore, {
+          cookieName: "t3_session",
+          legacyCookieName: undefined,
+          awaitInvalidation: () => Effect.never,
+        } as unknown as typeof SessionStore.SessionStore.Service),
+      ),
+      Layer.provideMerge(Layer.succeed(HostProcess.Platform, "linux")),
+      Layer.provideMerge(Path.layer),
+      Layer.provide(HttpPlatform.layer),
+      Layer.provide(Etag.layerWeak),
+      Layer.provide(NodeServices.layer),
+    );
+
+    const { handler, dispose } = HttpRouter.toWebHandler(routeLayer, { disableLogger: true });
+    try {
+      const getRes = await handler(new Request("http://127.0.0.1/api/devtools/guards/exceptions"));
+      expect(getRes.status).toBe(200);
+      const getJson = (await getRes.json()) as {
+        knownRepos: string[];
+        playbookRepos: string[];
+      };
+      expect(getJson.playbookRepos).toEqual(["app-a", "nested-c"]);
+      expect(getJson.knownRepos).toEqual(["app-a", "nested-c"]);
+
+      // Toggle overall "*" playbook waiver ON then OFF for a discovered playbook repo.
+      const onRes = await handler(
+        new Request("http://127.0.0.1/api/devtools/guards/exceptions", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ repo: "app-a", scope: "playbook", key: "*", enabled: true }),
+        }),
+      );
+      expect(onRes.status).toBe(200);
+      expect(JSON.parse(NodeFS.readFileSync(excPath, "utf8"))).toEqual({
+        repos: { "app-a": { playbook: { "*": "waived" } } },
+      });
+
+      const offRes = await handler(
+        new Request("http://127.0.0.1/api/devtools/guards/exceptions", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ repo: "app-a", scope: "playbook", key: "*", enabled: false }),
+        }),
+      );
+      expect(offRes.status).toBe(200);
+      expect(JSON.parse(NodeFS.readFileSync(excPath, "utf8"))).toEqual({ repos: {} });
+    } finally {
+      await dispose();
     }
   });
 });

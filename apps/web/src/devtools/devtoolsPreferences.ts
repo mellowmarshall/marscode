@@ -7,7 +7,7 @@ export type GuardNotificationMode = typeof GuardNotificationModeSchema.Type;
 export const CompletedShipLingerMinutesSchema = Schema.Literals(["0", "5", "15"]);
 export type CompletedShipLingerMinutes = typeof CompletedShipLingerMinutesSchema.Type;
 
-const DefaultFleetConsoleTabSchema = Schema.Literals(["machines", "reaper", "audit"]);
+const DefaultFleetConsoleTabSchema = Schema.Literals(["machines", "reaper", "audit", "exceptions"]);
 export type DefaultFleetConsoleTab = typeof DefaultFleetConsoleTabSchema.Type;
 
 export const DEFAULT_GUARD_NOTIFICATION_MODE: GuardNotificationMode = "follow";

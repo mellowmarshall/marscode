@@ -1,4 +1,4 @@
-/** Fullscreen Fleet Console workspace (`Machines | Reaper & Sweep | Guard Audit`), code-split from root. */
+/** Fullscreen Fleet Console workspace (`Machines | Reaper & Sweep | Guard Audit | Exceptions`), code-split from root. */
 import { lazy, startTransition, Suspense, useEffect, useState } from "react";
 import type { EnvironmentId } from "@t3tools/contracts";
 import { useLocation, useNavigate } from "@tanstack/react-router";
@@ -9,6 +9,7 @@ import {
   ServerIcon,
   SettingsIcon,
   ShieldIcon,
+  SlidersHorizontalIcon,
   XIcon,
 } from "lucide-react";
 
@@ -49,6 +50,9 @@ const LazyFleetReaperTab = lazy(() =>
 const LazyFleetGuardAuditTab = lazy(() =>
   import("./FleetGuardAuditTab").then((m) => ({ default: m.FleetGuardAuditTab })),
 );
+const LazyFleetExceptionsTab = lazy(() =>
+  import("./FleetExceptionsTab").then((m) => ({ default: m.FleetExceptionsTab })),
+);
 
 const OPEN_OVERLAY_SELECTOR =
   "[role='menu'], [data-slot='menu-popup'], [data-slot='popover-popup'], [data-slot='dialog-popup'], [role='dialog'], [role='alertdialog'], [data-slot='select-popup']";
@@ -76,7 +80,9 @@ function FleetConsoleBody({ environmentId }: { readonly environmentId: Environme
   const hostGuardsEnabled = useIsPluginEnabled("hostGuards", environmentId);
   const rawSection = useDevtoolsSelector((s) => s.consoleSection);
   const section: FleetConsoleSection =
-    rawSection === "audit" && !hostGuardsEnabled ? "machines" : rawSection;
+    (rawSection === "audit" || rawSection === "exceptions") && !hostGuardsEnabled
+      ? "machines"
+      : rawSection;
   const selectedHostId = useDevtoolsSelector((s) => s.selectedHost);
   const selectedJobId = useDevtoolsSelector((s) => s.selectedJobId);
   const capsState = useSharedCapabilities(environmentId);
@@ -182,6 +188,11 @@ function FleetConsoleBody({ environmentId }: { readonly environmentId: Environme
             icon: ShieldIcon,
             badge: auditAttentionCount > 0 ? String(auditAttentionCount) : undefined,
             badgeTone: auditStats && auditStats.refusals > 0 ? ("warn" as const) : undefined,
+          },
+          {
+            id: "exceptions" as const,
+            label: gt("Exceptions"),
+            icon: SlidersHorizontalIcon,
           },
         ]
       : []),
@@ -329,6 +340,18 @@ function FleetConsoleBody({ environmentId }: { readonly environmentId: Environme
                 refreshNonce={auditRefreshNonce}
                 onFeedback={setFeedback}
                 onStatsLoaded={setAuditStats}
+              />
+            </Suspense>
+          </DevtoolsErrorBoundary>
+        </div>
+      ) : section === "exceptions" ? (
+        <div className="min-h-0 flex-1 overflow-y-auto">
+          <DevtoolsErrorBoundary panelName="Exceptions" resetKeys={[environmentId, section]}>
+            <Suspense fallback={<FleetTabSkeleton />}>
+              <LazyFleetExceptionsTab
+                environmentId={environmentId}
+                refreshNonce={auditRefreshNonce}
+                onFeedback={setFeedback}
               />
             </Suspense>
           </DevtoolsErrorBoundary>

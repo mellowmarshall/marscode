@@ -27,6 +27,7 @@ import type {
 } from "./GuardBrokerTypes.ts";
 import { GuardGrantStore } from "./GuardGrantStore.ts";
 import { defaultResolvePeerThreadId, type PeerThreadResolution } from "./GuardPeerIdentity.ts";
+import { readCachedPlaybookRepos, type PlaybookDiscoveryRoots } from "./PlaybookRepoDiscovery.ts";
 import { GuardJobBindings } from "./GuardJobBindings.ts";
 import { defaultQueueWorkerTrust, type QueueWorkerTrust } from "./GuardQueueWorker.ts";
 import {
@@ -69,6 +70,7 @@ export class GuardGrantBroker {
   private defaultRequestTimeoutMs: number;
   private readonly maxPending: number;
   private readonly exceptionsPathsOverride: ReadonlyArray<string> | undefined;
+  private readonly playbookDiscoveryRoots: PlaybookDiscoveryRoots | undefined;
   private readonly store: GuardGrantStore;
   private readonly resolvePeerThreadId: (
     socket: NodeNet.Socket,
@@ -96,6 +98,7 @@ export class GuardGrantBroker {
     this.defaultRequestTimeoutMs = options.defaultRequestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
     this.maxPending = options.maxPending ?? MAX_PENDING_DEFAULT;
     this.exceptionsPathsOverride = options.exceptionsPaths;
+    this.playbookDiscoveryRoots = options.playbookDiscoveryRoots;
     this.store = new GuardGrantStore({
       maxPreapproved: options.maxPreapproved ?? MAX_PREAPPROVED_DEFAULT,
       signingStateDir: options.signingStateDir,
@@ -411,6 +414,14 @@ export class GuardGrantBroker {
 
   toggleException(input: ExceptionToggleInput): ExceptionToggleWriteResult {
     return toggleExceptionInFile(input, this.exceptionsPathsOverride);
+  }
+
+  listPlaybookRepos(nowMs: number): ReadonlyArray<string> {
+    if (this.playbookDiscoveryRoots) {
+      return readCachedPlaybookRepos(nowMs, this.playbookDiscoveryRoots);
+    }
+    if (this.exceptionsPathsOverride) return [];
+    return readCachedPlaybookRepos(nowMs);
   }
 
   private finishPending(
