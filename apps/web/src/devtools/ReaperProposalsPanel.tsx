@@ -5,7 +5,7 @@ import { BotIcon, CheckIcon, GitBranchIcon, XIcon } from "lucide-react";
 
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
-import { formatJobBytes } from "./jobs/jobTypes";
+import { formatBinaryBytes } from "../lib/formatBytes";
 
 function PreviewLine({ preview }: { readonly preview: ReaperRulePreview | null }) {
   if (preview === null) {
@@ -17,7 +17,7 @@ function PreviewLine({ preview }: { readonly preview: ReaperRulePreview | null }
   return (
     <T>
       Would remove now: <Var>{preview.entries}</Var> entries,{" "}
-      <Var>{formatJobBytes(preview.bytes)}</Var>, from <Var>{preview.oldestAgeDays}</Var> to{" "}
+      <Var>{formatBinaryBytes(preview.bytes)}</Var>, from <Var>{preview.oldestAgeDays}</Var> to{" "}
       <Var>{preview.newestAgeDays}</Var> days old
     </T>
   );

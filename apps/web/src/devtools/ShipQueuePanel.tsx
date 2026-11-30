@@ -20,8 +20,8 @@ import type { ShipQueueJob } from "./devtoolsShipQueueTypes";
 import { refreshSharedShipQueueDeps, useSharedShipQueueDeps } from "./devtoolsDepsStore";
 import { DevtoolsErrorBoundary } from "./DevtoolsErrorBoundary";
 import { DevtoolsStateBanner } from "./DevtoolsStateBanner";
+import { useNowSecond } from "../hooks/useNowSecond";
 import { cancelTrackedJob, refreshSharedJobs, useSharedJobs } from "./jobs/jobsStore";
-import { useLiveClockMs } from "./liveClock";
 import { compareShipJobsNewestFirst, shipJobRepoName } from "./shipQueueJobFacts";
 import { isShipQueueJobLive } from "./ShipQueueSteps";
 import {
@@ -68,7 +68,7 @@ function ShipQueuePanelInner({ environmentId }: { readonly environmentId: Enviro
     return [j.shipJob];
   });
   const hasLive = shipJobs.some(isShipQueueJobLive);
-  const nowMs = useLiveClockMs(hasLive);
+  const nowMs = useNowSecond(hasLive);
   const depsState = useSharedShipQueueDeps(environmentId, !jobsState.unsupported && hasLive);
   const depsRepos = depsState.payload?.repos ?? [];
 

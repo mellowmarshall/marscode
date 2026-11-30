@@ -31,8 +31,9 @@ import { FleetJobsAndProcsPanel } from "./FleetJobsAndProcsPanel";
 import { FleetLocalhostsPanel, serverActionBody, serverActionPath } from "./FleetLocalhostsPanel";
 import { cancelTrackedJob, refreshSharedJobs } from "./jobs/jobsStore";
 import { isJobLive, type JobSummary } from "./jobs/jobTypes";
+import { writeTextToClipboard } from "../hooks/useCopyToClipboard";
+import { useNowSecond } from "../hooks/useNowSecond";
 import { ManagedJobInspector } from "./jobs/ManagedJobInspector";
-import { useLiveClockMs } from "./liveClock";
 
 export function FleetMachinesView({
   environmentId,
@@ -78,7 +79,7 @@ export function FleetMachinesView({
   const [reportBanner, setReportBanner] = useState<FleetStorageBannerData | null>(null);
 
   const hasLiveJob = hostJobs.some(isJobLive);
-  const nowMs = useLiveClockMs(hasLiveJob);
+  const nowMs = useNowSecond(hasLiveJob);
   const inspectedJob = selectedJobId
     ? (hostJobs.find((j) => j.id === selectedJobId) ?? null)
     : null;
@@ -314,7 +315,7 @@ export function FleetMachinesView({
         params: { environmentId, threadId: res.data.threadId },
       });
     } else if (res.ok && res.data?.prompt) {
-      void navigator.clipboard?.writeText(res.data.prompt).catch(() => undefined);
+      void writeTextToClipboard(res.data.prompt).catch(() => undefined);
       onFeedback({
         tone: "ok",
         text: gt("Copied agent cleanup prompt to clipboard"),

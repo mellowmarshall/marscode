@@ -19,13 +19,13 @@ import {
 
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
+import { formatBinaryBytes } from "../../lib/formatBytes";
 import type { DevdeckHostTelemetry, MergedFleetHost } from "../devdeckTypes";
 import { DevtoolsStateBanner } from "../DevtoolsStateBanner";
 import { isPlottableSeries, JobMetricChart } from "./JobCharts";
 import { useJobDetail } from "./jobsStore";
 import { JobArtifactsSection, JobStepsSection } from "./JobStepsAndArtifacts";
 import {
-  formatJobBytes,
   formatJobDuration,
   formatJobElapsed,
   formatMetricNumber,
@@ -56,7 +56,7 @@ function findCorrelatedGpuInfo(
     typeof gpu.vram_total === "number" &&
     gpu.vram_total > 0
   ) {
-    parts.push(`${formatJobBytes(gpu.vram_used)}/${formatJobBytes(gpu.vram_total)} VRAM`);
+    parts.push(`${formatBinaryBytes(gpu.vram_used)}/${formatBinaryBytes(gpu.vram_total)} VRAM`);
   }
   return parts.length > 0 ? parts.join(" · ") : null;
 }
@@ -223,7 +223,7 @@ export function ManagedJobInspector({
           ) : null}
           {pidStats ? (
             <span>
-              {`pid ${pidStats.pid}${pidStats.rssBytes ? ` · ${formatJobBytes(pidStats.rssBytes)} RSS` : ""}`}
+              {`pid ${pidStats.pid}${pidStats.rssBytes ? ` · ${formatBinaryBytes(pidStats.rssBytes)} RSS` : ""}`}
             </span>
           ) : null}
           {gpuSummary ? (

@@ -7,7 +7,7 @@ import { BotIcon, FileSearchIcon, RefreshCwIcon } from "lucide-react";
 
 import { Button } from "../components/ui/button";
 import type { MergedFleetHost } from "./devdeckTypes";
-import { formatJobBytes } from "./jobs/jobTypes";
+import { formatBinaryBytes } from "../lib/formatBytes";
 
 function formatUptimeShort(seconds: number | undefined): string {
   if (!seconds || !Number.isFinite(seconds) || seconds < 60) return "";
@@ -274,7 +274,7 @@ export function DeckHeaderStrip({
                 </div>
                 <div data-fd="gauge-sub">
                   {memTotal > 0
-                    ? `${formatJobBytes(memUsed)} / ${formatJobBytes(memTotal)}`
+                    ? `${formatBinaryBytes(memUsed)} / ${formatBinaryBytes(memTotal)}`
                     : "\u00a0"}
                 </div>
               </div>
@@ -310,7 +310,7 @@ export function DeckHeaderStrip({
                     </span>
                   </div>
                   <div data-fd="gauge-sub">
-                    {`${formatJobBytes(vramUsed)} / ${formatJobBytes(vramTotal)}`}
+                    {`${formatBinaryBytes(vramUsed)} / ${formatBinaryBytes(vramTotal)}`}
                   </div>
                 </div>
                 <div data-fd="bar" data-tone={vramTone}>
@@ -340,7 +340,7 @@ export function DeckHeaderStrip({
                       </span>
                     </div>
                     <div data-fd="gauge-sub">
-                      {total > 0 ? gt("{free} free", { free: formatJobBytes(free) }) : "\u00a0"}
+                      {total > 0 ? gt("{free} free", { free: formatBinaryBytes(free) }) : "\u00a0"}
                     </div>
                   </div>
                   <div data-fd="bar" data-tone={tone}>

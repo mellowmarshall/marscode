@@ -528,6 +528,13 @@ export default defineConfig({
         rules: { "t3code/no-raw-utc-timestamp": "error" },
       },
       {
+        // MarsCode-owned UI panels must route clock/date formatting, clipboard, localStorage, and
+        // IntersectionObserver through canonical wrappers in primitives.json (PLAYBOOK §4.3).
+        files: ["apps/web/src/devtools/**", "apps/web/src/plugins/**"],
+        excludeFiles: ["**/*.{test,spec}.{ts,tsx,js,jsx,mts,cts,mjs,cjs}"],
+        rules: { "t3code/no-raw-platform-primitive": "error" },
+      },
+      {
         files: ["apps/web/src/**"],
         rules: { "shadcn/no-unknown-classes": "error" },
       },

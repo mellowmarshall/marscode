@@ -3,11 +3,12 @@ import { T, useGT } from "gt-react";
 import { CopyIcon } from "lucide-react";
 
 import { Button } from "../components/ui/button";
+import { writeTextToClipboard } from "../hooks/useCopyToClipboard";
 import { useClientSettings } from "../hooks/useSettings";
+import { formatBinaryBytes } from "../lib/formatBytes";
 import { formatDayAwareTimestamp } from "../timestampFormat";
 import type { ReaperCargoResult, ReaperStatus, StorageScanPayload } from "./devtoolsReaperTypes";
 import type { ConsoleActionFeedback } from "./devtoolsStore";
-import { formatJobBytes } from "./jobs/jobTypes";
 
 function ReaperMetricTile({
   label,
@@ -80,7 +81,7 @@ export function ReaperStatusCards({
                     >
                       {gt("{pct}% · {free} free", {
                         pct: usedPct.toFixed(1),
-                        free: formatJobBytes(m.avail_bytes),
+                        free: formatBinaryBytes(m.avail_bytes),
                       })}
                     </span>
                   </div>
@@ -110,9 +111,7 @@ export function ReaperStatusCards({
             size="xs"
             variant="ghost"
             onClick={() => {
-              void navigator.clipboard
-                ?.writeText("ship-queue sweep --dry-run")
-                .catch(() => undefined);
+              void writeTextToClipboard("ship-queue sweep --dry-run").catch(() => undefined);
               onFeedback({ tone: "ok", text: gt("Copied: ship-queue sweep --dry-run") });
             }}
           >
@@ -148,7 +147,9 @@ export function ReaperStatusCards({
             label={gt("Cargo reclaimable")}
             value={
               cargoDry
-                ? formatJobBytes((cargoDry.removed_bytes ?? 0) + (cargoDry.incremental_bytes ?? 0))
+                ? formatBinaryBytes(
+                    (cargoDry.removed_bytes ?? 0) + (cargoDry.incremental_bytes ?? 0),
+                  )
                 : cargoLastRun
                   ? gt("last run {ts}", {
                       ts: formatDayAwareTimestamp(cargoLastRun, timestampFormat) || cargoLastRun,

@@ -30,6 +30,8 @@ import {
   formatSurfacesSummary,
   sqlChangedPaths,
 } from "./challengeSurfaces.ts";
+import { readPrimitivesIndex } from "./primitivesIndex.ts";
+import { formatPrimitivesIndex } from "./primitivesSchema.ts";
 import {
   changedFiles,
   commitMessages,
@@ -253,11 +255,20 @@ export async function runChallenge(options: ChallengeOptions): Promise<Challenge
     const standards = playbookStandards(standardsSource.text, bypasses);
     const templateFile = options.templatePath ?? null;
     const ciOutput = (options.ciOutput ?? "").replace(/\x1b\[[0-9;]*m/g, "").trim();
+    const baseSurfaces = formatSurfacesSummary(
+      changed,
+      declaredRouteFiles(root, [base, tip]),
+      sqlPaths,
+    );
+    const primitives = readPrimitivesIndex(root, tip);
+    const surfaces = primitives
+      ? `${baseSurfaces}\n\nCanonical Primitives (primitives.json):\n${formatPrimitivesIndex(primitives.groups, { compact: true })}`
+      : baseSurfaces;
     prompt = renderChallengePrompt(readChallengeTemplate(templateFile), {
       playbook: standards,
       base: base.slice(0, 12),
       tip: tip.slice(0, 12),
-      surfaces: formatSurfacesSummary(changed, declaredRouteFiles(root, [base, tip]), sqlPaths),
+      surfaces,
       rises,
       diff: cap(
         diffText(root, base, tip, DECLARATION_PATTERNS).trim() || "(no declaration files modified)",

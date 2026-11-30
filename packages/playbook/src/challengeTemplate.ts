@@ -12,7 +12,7 @@ export const DEFAULT_CHALLENGE_TEMPLATE = `You are the read-only playbook compli
   - scoped exceptions and waivers (§1.3, §3.2); a new one-file \`size.exceptions\` entry whose issue is an open issue of this repository needs no owner approval (§1.3), so judge only that its issue really is the file's refactor
   - justified growth, new env/roles/stores/deps, or budget rises (§1.5, §11.2)
   - file sizes, named logical domain-seam splits for >500 LOC files, and catching syntax compacting / dense single-line cramming (§3.1–§3.3)
-  - choke integrity and declaration/generation drift (§4.1–§4.3)
+  - choke integrity, reuse of declared \`primitives.json\` helpers, and declaration/generation drift (§4.1–§4.4)
   - contract-change intent (§5.1–§5.2)
   - dead-code honesty (§13.2–§13.3)
   - CI step timing, granular >30s sub-step breakdowns, tier bounds, and \`Every check earns its place\` (§14.1–§14.3)
