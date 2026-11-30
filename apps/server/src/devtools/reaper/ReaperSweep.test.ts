@@ -507,4 +507,37 @@ describe.skipIf(platform !== "linux" && platform !== "darwin")("reaper sweeps", 
     const gitRes = await inspectTree(target, root, { cutoffMs: cutoff });
     expect(gitRes.kind).toBe("git");
   });
+
+  it("refuses to delete a stale tree containing an unreadable mode 0400 folder hiding nested .git", async () => {
+    if (process.getuid?.() === 0) return;
+    const root = tempDir("t3-reaper-locked-");
+    const cand = NodePath.join(root, "cand");
+    const locked = NodePath.join(cand, "locked");
+    const nestedGitHead = NodePath.join(locked, "sub", ".git", "HEAD");
+    writeAged(nestedGitHead, 10 * DAY, "ref: refs/heads/main\n");
+    ageTree(root, 10 * DAY);
+
+    NodeFS.chmodSync(locked, 0o400);
+    try {
+      const inspected = await inspectTree(cand, root, { cutoffMs: NOW_MS - DAY });
+      expect(inspected.kind).toBe("git");
+      if (inspected.kind === "git") {
+        expect(inspected.reason).toContain("unreadable");
+      }
+
+      const logs: string[] = [];
+      const sweep = {
+        ...ctx(new PathGuard([])),
+        dryRun: false,
+        log: (line: string) => void logs.push(line),
+      };
+      const result = await sweepTmpRoots([root], sweep);
+      expect(result.dirs).toBe(0);
+      expect(NodeFS.existsSync(cand)).toBe(true);
+      expect(logs.some((line) => line.includes("Kept stale temp"))).toBe(true);
+    } finally {
+      NodeFS.chmodSync(locked, 0o700);
+    }
+    expect(NodeFS.existsSync(nestedGitHead)).toBe(true);
+  });
 });

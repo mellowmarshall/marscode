@@ -265,6 +265,12 @@ describe("review stats store", () => {
         .map((r) => r.id)
         .toSorted(),
     ).toEqual(["ship:101", "ship:102"]);
+
+    // Truncating/rewriting the file with fewer bytes invalidates the offset cache and drops old rows.
+    const r3 = record({ id: "ship:103", timestamp: "2026-11-03T00:00:00Z" });
+    NodeFS.writeFileSync(jsonlPath, `${JSON.stringify(r3)}\n`, "utf8");
+    NodeFS.utimesSync(jsonlPath, oldTimeSec + 10, oldTimeSec + 10);
+    expect(collectReviewRecords(paths).map((r) => r.id)).toEqual(["ship:103"]);
   });
 });
 

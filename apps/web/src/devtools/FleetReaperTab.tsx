@@ -34,21 +34,27 @@ import {
   type ExecJsonEnvelope,
 } from "./reaperTabCache";
 
-export function FleetReaperTab({
-  environmentId,
-  localHostName,
-  selectedHostName = null,
-  isSelectedHostLocal = true,
-  mergedWorktreesCount,
-  onFeedback,
-}: {
+interface FleetReaperTabProps {
   readonly environmentId: EnvironmentId;
   readonly localHostName: string;
   readonly selectedHostName?: string | null;
   readonly isSelectedHostLocal?: boolean;
   readonly mergedWorktreesCount: number;
   readonly onFeedback: (fb: ConsoleActionFeedback) => void;
-}) {
+}
+
+export function FleetReaperTab(props: FleetReaperTabProps) {
+  return <FleetReaperTabInner key={props.environmentId} {...props} />;
+}
+
+function FleetReaperTabInner({
+  environmentId,
+  localHostName,
+  selectedHostName = null,
+  isSelectedHostLocal = true,
+  mergedWorktreesCount,
+  onFeedback,
+}: FleetReaperTabProps) {
   const gt = useGT();
   const navigate = useNavigate();
 

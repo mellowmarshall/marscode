@@ -127,13 +127,27 @@ export async function inspectTree(
     for (let offset = 0; offset < children.length; offset += LSTAT_BATCH_SIZE) {
       const slice = children.slice(offset, offset + LSTAT_BATCH_SIZE);
       const paths = slice.map((child) => NodePath.join(dir, child.name));
-      const stats = await Promise.all(
-        paths.map((childPath) => NodeFSP.lstat(childPath).catch(() => null)),
+      const results = await Promise.all(
+        paths.map(async (childPath) => {
+          try {
+            return { stat: await NodeFSP.lstat(childPath), code: null as string | null };
+          } catch (cause) {
+            return {
+              stat: null,
+              code: (cause as NodeJS.ErrnoException)?.code ?? "UNKNOWN",
+            };
+          }
+        }),
       );
       for (let i = 0; i < slice.length; i += 1) {
-        const childSt = stats[i];
-        if (childSt === null || childSt === undefined) continue;
+        const child = slice[i]!;
         const childPath = paths[i]!;
+        const res = results[i]!;
+        if (res.stat === null) {
+          if (res.code === "ENOENT") continue;
+          return { kind: "git", reason: `unreadable entry ${childPath}` };
+        }
+        const childSt = res.stat;
         if (childSt.isDirectory()) {
           const childDev = customDevice ? await deviceOf(childPath) : childSt.dev;
           if (childDev !== null && childDev !== targetDev) return { kind: "other-device" };
@@ -150,7 +164,7 @@ export async function inspectTree(
             totalBytes += childSt.blocks * 512;
           }
         }
-        if (childSt.isDirectory()) stack.push(childPath);
+        if (child.isDirectory() || childSt.isDirectory()) stack.push(childPath);
       }
     }
   }

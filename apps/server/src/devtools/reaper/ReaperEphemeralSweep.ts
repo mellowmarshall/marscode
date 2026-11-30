@@ -120,6 +120,19 @@ async function evaluateCandidate(
     return { kind: "git", candidate, reason: inspected.reason };
   }
   if (inspected.kind !== "ok") return { kind: "skip" };
+  if (!ctx.dryRun) {
+    const freshSt = await NodeFSP.lstat(candidate.path).catch(() => null);
+    if (
+      freshSt === null ||
+      freshSt.uid !== ctx.uid ||
+      freshSt.isSymbolicLink() ||
+      freshSt.isDirectory() !== candidate.isDir ||
+      freshSt.mtimeMs >= cutoff
+    ) {
+      return { kind: "skip" };
+    }
+    if (!(await forceRemove(candidate.path))) return { kind: "skip" };
+  }
   return { kind: "reap", candidate, bytes: inspected.bytes };
 }
 
@@ -143,7 +156,6 @@ async function applyCandidates(
       continue;
     }
     if (outcome.kind !== "reap") continue;
-    if (!ctx.dryRun && !(await forceRemove(outcome.candidate.path))) continue;
     totals.removed += 1;
     totals.bytes += outcome.bytes;
     totals.oldestMtimeMs = Math.min(totals.oldestMtimeMs ?? Infinity, outcome.candidate.mtimeMs);

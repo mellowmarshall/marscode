@@ -188,30 +188,49 @@ export async function sweepTmpRoots(
       }
     }
 
-    const inspections = await mapWithConcurrency(
+    const outcomes = await mapWithConcurrency(
       candidates,
       TREE_INSPECT_CONCURRENCY,
-      async (entry) => ({
-        entry,
-        inspected: await inspectTree(entry.target, realRoot, {
+      async (entry) => {
+        const inspected = await inspectTree(entry.target, realRoot, {
           cutoffMs: cutoff,
           deviceOf,
           rootDev,
           computeBytes: true,
-        }),
-      }),
+        });
+        if (inspected.kind === "git") {
+          return { kind: "git" as const, entry, reason: inspected.reason };
+        }
+        if (inspected.kind !== "ok") return { kind: "skip" as const };
+        if (!ctx.dryRun) {
+          const freshSt = await NodeFSP.lstat(entry.target).catch(() => null);
+          if (
+            freshSt === null ||
+            freshSt.uid !== ctx.uid ||
+            freshSt.isDirectory() !== entry.isDir ||
+            freshSt.mtimeMs >= cutoff
+          ) {
+            return { kind: "skip" as const };
+          }
+          if (!(await forceRemove(entry.target))) return { kind: "skip" as const };
+        }
+        return {
+          kind: "reaped" as const,
+          entry,
+          bytes: entry.isDir ? inspected.bytes : entry.blocksBytes,
+        };
+      },
     );
 
-    for (const { entry, inspected } of inspections) {
-      if (inspected.kind === "git") {
-        ctx.log(`  Kept stale temp ${entry.target}: it holds ${inspected.reason}`);
+    for (const outcome of outcomes) {
+      if (outcome.kind === "git") {
+        ctx.log(`  Kept stale temp ${outcome.entry.target}: it holds ${outcome.reason}`);
         continue;
       }
-      if (inspected.kind !== "ok") continue;
-      if (!ctx.dryRun && !(await forceRemove(entry.target))) continue;
-      if (entry.isDir) result.dirs += 1;
+      if (outcome.kind !== "reaped") continue;
+      if (outcome.entry.isDir) result.dirs += 1;
       else result.files += 1;
-      result.bytes += entry.isDir ? inspected.bytes : entry.blocksBytes;
+      result.bytes += outcome.bytes;
     }
   }
   if (!ctx.dryRun) {

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Real filesystem, SQLite, and HTTP tests for guard audit stats, refusals.jsonl, and privileged exceptions toggle API.
+// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Real filesystem, SQLite, and HTTP tests for guard audit stats, refusals.jsonl, and privileged exceptions toggle API.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -12,7 +12,7 @@ import {
   ProjectId,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import { afterEach, describe, expect, it } from "@effect/vitest";
+import { afterEach, describe, expect, it, vi } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
@@ -30,6 +30,8 @@ import * as Sqlite from "../persistence/Sqlite.ts";
 import * as DevtoolsHttp from "./DevtoolsHttp.ts";
 import { isGuardPrivilegedRoute } from "./DevtoolsGuardRoutes.ts";
 import { GuardGrantBroker } from "./GuardGrantBroker.ts";
+import { GuardGrantStore } from "./GuardGrantStore.ts";
+import { GuardGrantStoreCache } from "./GuardGrantStoreCache.ts";
 import * as JobRegistry from "./jobs/JobRegistry.ts";
 
 const cleanupDirs: string[] = [];
@@ -531,10 +533,11 @@ describe("Guard audit stats, refusals.jsonl, and privileged /guards/exceptions A
     expect(NodeFS.statSync(primaryPath).mode & 0o777).toBe(0o600);
   });
 
-  it("caches verified active bundle grants in GuardGrantStore and invalidates on create/revoke", async () => {
+  it("caches verified active bundle grants in GuardGrantStore, invalidates on create/revoke, and respects expiresAt", async () => {
     let dbListCalls = 0;
-    const rows = new Map<string, import("../persistence/GuardGrants.ts").StoredGuardBundleGrant>();
-    const broker = new GuardGrantBroker({
+    const rows = new Map<string, GuardGrants.StoredGuardBundleGrant>();
+    const store = new GuardGrantStore({
+      maxPreapproved: 32,
       bundlePersistence: {
         createBundleGrant: async (input) => {
           rows.set(input.grantId, {
@@ -558,9 +561,100 @@ describe("Guard audit stats, refusals.jsonl, and privileged /guards/exceptions A
       },
     });
 
-    expect(await broker.listActiveGrants()).toEqual([]);
-    expect(await broker.listActiveGrants()).toEqual([]);
-    // Second call serves from cache without re-querying persistence.
-    expect(dbListCalls).toBe(1);
+    let nowMs = Date.parse("2026-11-30T10:00:00.000Z");
+    const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => nowMs);
+    try {
+      expect(await store.listActiveGrants()).toEqual([]);
+      expect(await store.listActiveGrants()).toEqual([]);
+      expect(dbListCalls).toBe(1);
+
+      // Creating a signed bundle grant invalidates the cache immediately.
+      const nowIso = "2026-11-30T10:00:00.000Z";
+      const created = store.createSignedBundle({
+        grantId: "t3gb_cache_test",
+        guard: "git",
+        threadId: "thread-1",
+        cwd: "/tmp/sample",
+        bundle: {
+          repo: "sample",
+          branch: "feat",
+          prOrIssue: "PR #1",
+          gates: [{ gateId: "protected_paths", reason: "test" }],
+          protectedPaths: [],
+          protectedDiffSha256: "",
+          bodySha256: "",
+          commitSha: "",
+          summary: "Ship feat",
+        },
+        reason: "test",
+        approvedVia: "test",
+        nowIso,
+        initialUseCount: 0,
+        onPersisted: () => undefined,
+      });
+      expect(await created.persisted).toBe(true);
+
+      const afterCreate = await store.listActiveGrants();
+      expect(afterCreate).toHaveLength(1);
+      expect(afterCreate[0]?.grantId).toBe("t3gb_cache_test");
+      expect(dbListCalls).toBe(2);
+
+      // Second read hits cache.
+      expect(await store.listActiveGrants()).toHaveLength(1);
+      expect(dbListCalls).toBe(2);
+
+      // Revoking invalidates the cache immediately so the revoked grant is never served.
+      expect(await store.revokeGrant("t3gb_cache_test", "test")).toBe(true);
+      expect(await store.listActiveGrants()).toEqual([]);
+      expect(dbListCalls).toBe(3);
+
+      // Expiry bound: GuardGrantStoreCache never serves a cached grant past its earliest expiresAt.
+      const cache = new GuardGrantStoreCache();
+      let loads = 0;
+      const expiringGrant = {
+        kind: "guard_bundle" as const,
+        grantId: "t3gb_short",
+        threadId: "thread-1",
+        repo: "sample",
+        branch: "short",
+        prOrIssue: "PR #2",
+        guard: "git",
+        gateIds: ["protected_paths"],
+        protectedPaths: [],
+        protectedDiffSha256: "",
+        bodySha256: "",
+        summary: "Short",
+        reason: "test",
+        approvedVia: "test",
+        createdAt: nowIso,
+        expiresAt: "2026-11-30T10:00:02.000Z",
+        useCount: 0,
+        lastUsedAt: null,
+      };
+      const first = await cache.getOrLoadBundles(async () => {
+        loads += 1;
+        return [expiringGrant];
+      });
+      expect(first).toHaveLength(1);
+      expect(loads).toBe(1);
+
+      nowMs += 1_000;
+      await cache.getOrLoadBundles(async () => {
+        loads += 1;
+        return [expiringGrant];
+      });
+      expect(loads).toBe(1);
+
+      // Advance past grant expiresAt (2s < 15s TTL): cache must miss and reload.
+      nowMs += 1_500;
+      const afterExpiry = await cache.getOrLoadBundles(async () => {
+        loads += 1;
+        return [];
+      });
+      expect(afterExpiry).toEqual([]);
+      expect(loads).toBe(2);
+    } finally {
+      nowSpy.mockRestore();
+    }
   });
 });
