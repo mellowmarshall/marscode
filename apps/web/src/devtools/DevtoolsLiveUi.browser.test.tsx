@@ -478,8 +478,6 @@ describe("Devtools live browser UI", () => {
       <TooltipProvider delay={0}>
         <div style={{ width: "200px" }}>
           <ShipQueueJobDetails
-            environmentId={null}
-            revision={0}
             job={{
               id: "10962",
               state: "running",

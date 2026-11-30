@@ -1,5 +1,6 @@
 /* DevDeck-inspired instrument layout & visual grammar scoped to Fleet Console.
  * Uses T3 Code semantic theme CSS variables and [data-fd] selectors so Tailwind & oxlint stay clean. */
+@import "./fleetDeckDots.css";
 
 [data-fd="root"] {
   --fd-bg: var(--background);
@@ -112,18 +113,19 @@
 
 [data-fd="host-grid"] {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(232px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(232px, 1fr));
   gap: 8px;
   width: 100%;
 }
 
-/* Name and CI switch share the first line; uptime and load get the chip's full width below. */
+/* Name and CI switch share the first line; uptime, load, and wide-card stats share the bottom row. */
 [data-fd="host-badge"] {
+  container-type: inline-size;
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   grid-template-areas:
     "line right"
-    "meta meta";
+    "bottom bottom";
   column-gap: 12px;
   row-gap: 3px;
   align-items: center;
@@ -146,7 +148,47 @@
   grid-template-columns: minmax(0, 1fr);
   grid-template-areas:
     "line"
-    "meta";
+    "bottom";
+}
+
+[data-fd="host-bottom"] {
+  grid-area: bottom;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+[data-fd="host-stats"] {
+  display: none;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.25;
+  color: var(--fd-dim);
+  white-space: nowrap;
+}
+
+[data-fd="host-stats"] b {
+  font-weight: 600;
+  color: var(--fd-ink);
+}
+
+[data-fd="host-stats"] b[data-tone="warn"] {
+  color: var(--fd-warn);
+}
+
+[data-fd="host-stats"] b[data-tone="bad"] {
+  color: var(--fd-bad);
+}
+
+@container (min-width: 340px) {
+  [data-fd="host-stats"] {
+    display: inline-flex;
+  }
 }
 
 [data-fd="host-right"] {
@@ -187,7 +229,6 @@
 
 /* Each part stays whole; a narrow chip wraps between parts, never cutting a number. */
 [data-fd="host-meta"] {
-  grid-area: meta;
   display: flex;
   flex-wrap: wrap;
   column-gap: 0.5ch;
@@ -230,7 +271,7 @@
 [data-fd="gauges"] {
   display: grid;
   flex: 1 1 auto;
-  grid-template-columns: repeat(auto-fill, minmax(164px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(164px, 1fr));
   gap: 8px;
   min-width: 0;
 }
@@ -388,99 +429,4 @@
 [data-fd="bar"][data-tone="bad"] > i {
   background: var(--fd-bad);
   opacity: 1;
-}
-
-[data-fd="dot"] {
-  display: inline-block;
-  width: 8px;
-  height: 8px;
-  flex: none;
-  border-radius: 50%;
-  background: var(--fd-faint);
-}
-
-[data-fd="dot"][data-s="up"],
-[data-fd="dot"][data-s="ok"],
-[data-fd="dot"][data-s="done"] {
-  background: var(--fd-ok);
-}
-
-[data-fd="dot"][data-s="down"],
-[data-fd="dot"][data-s="stopped"],
-[data-fd="dot"][data-s="cancelled"],
-[data-fd="dot"][data-s="idle"] {
-  background: transparent;
-  border: 1.5px solid var(--fd-faint);
-}
-
-[data-fd="dot"][data-s="running"],
-[data-fd="dot"][data-s="act"] {
-  background: conic-gradient(var(--fd-act) 0 180deg, transparent 180deg 360deg);
-  box-shadow: inset 0 0 0 1.25px var(--fd-act);
-}
-
-[data-fd="dot"][data-s="queued"],
-[data-fd="dot"][data-s="waiting"] {
-  background: transparent;
-  border: 1.5px dashed var(--fd-dim);
-}
-
-[data-fd="dot"][data-s="ask"] {
-  background: transparent;
-  border: 1.5px dashed var(--fd-ask);
-}
-
-[data-fd="dot"][data-s="warn"],
-[data-fd="dot"][data-s="unhealthy"],
-[data-fd="dot"][data-s="degraded"] {
-  border-radius: 0;
-  width: 9px;
-  height: 8px;
-  background: var(--fd-warn);
-  clip-path: polygon(50% 4%, 100% 96%, 0 96%);
-}
-
-[data-fd="dot"][data-s="bad"],
-[data-fd="dot"][data-s="failed"],
-[data-fd="dot"][data-s="firing"],
-[data-fd="dot"][data-s="offline"] {
-  border-radius: 0;
-  width: 8px;
-  height: 8px;
-  background: var(--fd-bad);
-  clip-path: polygon(
-    18% 0,
-    50% 32%,
-    82% 0,
-    100% 18%,
-    68% 50%,
-    100% 82%,
-    82% 100%,
-    50% 68%,
-    18% 100%,
-    0 82%,
-    32% 50%,
-    0 18%
-  );
-}
-
-[data-fd="dot"][data-s="cleared"] {
-  border-radius: 0;
-  width: 8px;
-  height: 8px;
-  background: var(--fd-faint);
-  clip-path: polygon(
-    18% 0,
-    50% 32%,
-    82% 0,
-    100% 18%,
-    68% 50%,
-    100% 82%,
-    82% 100%,
-    50% 68%,
-    18% 100%,
-    0 82%,
-    32% 50%,
-    0 18%
-  );
 }

@@ -46,10 +46,6 @@ export function isShipQueueJobLive(job: ShipQueueJob): boolean {
   return /^(queued|pending|running|active|waiting|ci|pushed|parked|needs-root|deploy)/.test(raw);
 }
 
-export function shouldHideRedundantStatusBadge(status: string): boolean {
-  return status.trim().toLowerCase() === "running";
-}
-
 function formatDurationSeconds(totalSeconds: number): string {
   const secs = Math.max(0, Math.floor(totalSeconds));
   if (secs < 60) return `${secs}s`;

@@ -8,11 +8,21 @@ import { vi } from "vite-plus/test";
 
 const statusRecord: { current: Record<string, unknown> } = { current: {} };
 
+let statusCallCount = 0;
+let statusGate: (() => void) | null = null;
+let statusDelayPromise: Promise<void> | null = null;
+
 vi.mock("../ShipQueueEventStream.ts", () => ({
-  getShipQueueStatus: () => Promise.resolve({ ok: true, data: statusRecord.current }),
+  getShipQueueStatus: async () => {
+    statusCallCount += 1;
+    if (statusDelayPromise) await statusDelayPromise;
+    return { ok: true, data: statusRecord.current };
+  },
 }));
 
-import { adaptShipQueueJob, readShipJobLogFacts, ShipQueueBridge } from "./ShipQueueBridge.ts";
+import { makeJobRegistry } from "./JobRegistry.ts";
+import { ShipQueueBridge } from "./ShipQueueBridge.ts";
+import { adaptShipQueueJob, readShipJobLogFacts } from "./shipQueueJobAdapter.ts";
 import { openShipJobLog, statShipJobLog } from "./shipQueueJobLogFile.ts";
 import { readShipJobLogInfo } from "./shipQueueLogParser.ts";
 import { postMergeSyncReason, readShipJobLogTail } from "./shipQueueLogTail.ts";
@@ -249,13 +259,25 @@ describe("ship-queue log tail", () => {
     );
   });
 
-  it("bumps a running job's revision when its log grows between markers", async () => {
-    const { bridge, queueJobs } = makeBridge([
-      { id: "5008", state: "running", branch: "fix/sample" },
-    ]);
+  it("bumps a running job's revision when its log grows between markers without marking it urgent", async () => {
+    const updates: Array<{
+      readonly changedIds: ReadonlyArray<string>;
+      readonly urgentChangedIds?: ReadonlyArray<string> | undefined;
+    }> = [];
+    const queueRoot = makeTempDir();
+    const queueJobs = NodePath.join(queueRoot, "jobs");
+    NodeFS.mkdirSync(queueJobs, { recursive: true });
+    statusRecord.current = {
+      queue_root: queueRoot,
+      jobs: [{ id: "5008", state: "running", branch: "fix/sample" }],
+    };
+    const bridge = new ShipQueueBridge((update) => {
+      updates.push({ changedIds: update.changedIds, urgentChangedIds: update.urgentChangedIds });
+    });
     writeLog(queueJobs, "5008", ["STARTED job=5008", "  step output 1"]);
     await bridge.refresh(true);
     const first = bridge.getSnapshot().jobs.get("ship:5008")!.revision;
+    expect(updates.at(-1)?.urgentChangedIds).toEqual(["ship:5008"]);
     await bridge.refresh(true);
     expect(bridge.getSnapshot().jobs.get("ship:5008")!.revision).toBe(first);
 
@@ -263,6 +285,8 @@ describe("ship-queue log tail", () => {
     await bridge.refresh(true);
     const after = bridge.getSnapshot().jobs.get("ship:5008")!;
     expect(after.revision).toBe(first + 1);
+    expect(updates.at(-1)?.changedIds).toEqual(["ship:5008"]);
+    expect(updates.at(-1)?.urgentChangedIds).toEqual([]);
     expect(bridge.getDetail(after).logTail.at(-1)).toBe("  step output 2");
   });
 
@@ -290,5 +314,80 @@ describe("ship-queue log tail", () => {
     };
     await bridge.refresh(true);
     expect(reasonOf()).toBe("hook: a different failure");
+  });
+
+  it("hydrates once on cold stream open, keeps shipJobs warm across brief reconnects, and tears down if a reconnect aborts mid-hydrate", async () => {
+    vi.useFakeTimers();
+    const queueRoot = makeTempDir();
+    NodeFS.mkdirSync(NodePath.join(queueRoot, "jobs"), { recursive: true });
+    statusRecord.current = {
+      queue_root: queueRoot,
+      jobs: [{ id: "6001", state: "running", branch: "feat/keep-warm" }],
+    };
+    statusCallCount = 0;
+
+    const registry = makeJobRegistry({
+      enableShipBridge: true,
+      enableCernoBridge: false,
+      teardownGraceMs: 500,
+    });
+    const decoder = new TextDecoder();
+    try {
+      // 1. Cold open: hydrates once and first snapshot already contains ship:6001.
+      const ctrl1 = new AbortController();
+      const reader1 = registry.createEventsStream(ctrl1.signal).getReader();
+      const firstFrame = await reader1.read();
+      expect(firstFrame.done).toBe(false);
+      const snap1 = decoder.decode(firstFrame.value);
+      expect(snap1).toContain("event: snapshot");
+      expect(snap1).toContain('"ship:6001"');
+      expect(statusCallCount).toBe(1);
+
+      // 2. Disconnect + immediate reconnect within grace window: stays warm without flashing empty.
+      ctrl1.abort();
+      await reader1.cancel();
+      const ctrl2 = new AbortController();
+      const reader2 = registry.createEventsStream(ctrl2.signal).getReader();
+      const secondFrame = await reader2.read();
+      expect(decoder.decode(secondFrame.value)).toContain('"ship:6001"');
+      expect(statusCallCount).toBe(1);
+
+      // 3. Disconnect and let grace expire, then abort a reconnect mid-hydrate:
+      //    teardown must re-arm and clear shipJobs cleanly instead of leaking bridges.
+      ctrl2.abort();
+      await reader2.cancel();
+      await vi.advanceTimersByTimeAsync(600);
+
+      statusDelayPromise = new Promise<void>((resolve) => {
+        statusGate = resolve;
+      });
+      const ctrl3 = new AbortController();
+      const reader3 = registry.createEventsStream(ctrl3.signal).getReader();
+      const read3 = reader3.read();
+      await Promise.resolve();
+      expect(statusCallCount).toBe(2);
+      ctrl3.abort();
+      statusGate?.();
+      statusGate = null;
+      statusDelayPromise = null;
+      await read3;
+      await reader3.cancel();
+
+      await vi.advanceTimersByTimeAsync(600);
+      const beforeFinal = statusCallCount;
+      const ctrl4 = new AbortController();
+      const reader4 = registry.createEventsStream(ctrl4.signal).getReader();
+      const frame4 = await reader4.read();
+      expect(decoder.decode(frame4.value)).toContain('"ship:6001"');
+      expect(statusCallCount).toBe(beforeFinal + 1);
+      ctrl4.abort();
+      await reader4.cancel();
+    } finally {
+      statusGate?.();
+      statusGate = null;
+      statusDelayPromise = null;
+      await registry.dispose();
+      vi.useRealTimers();
+    }
   });
 });

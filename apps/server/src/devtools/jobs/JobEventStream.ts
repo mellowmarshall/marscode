@@ -26,6 +26,7 @@ export interface JobEventBroadcasterHooks {
   readonly getQueueMeta: () => JobsQueueMeta;
   readonly onFirstSubscriber: () => void;
   readonly onLastSubscriberGone: () => void;
+  readonly onStartAborted?: (() => void) | undefined;
 }
 
 /**
@@ -138,6 +139,7 @@ export class JobEventBroadcaster {
         await this.hooks.ensureLoaded();
         if (signal.aborted || client.closed) {
           cleanup();
+          this.hooks.onStartAborted?.();
           try {
             controller.close();
           } catch {

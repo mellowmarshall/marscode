@@ -34,7 +34,16 @@ import {
   UsersIcon,
 } from "lucide-react";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
-import { Fragment, useEffect, useEffectEvent, useState, type ReactNode } from "react";
+import {
+  Fragment,
+  lazy,
+  startTransition,
+  Suspense,
+  useEffect,
+  useEffectEvent,
+  useState,
+  type ReactNode,
+} from "react";
 
 import { RefreshIcon } from "~/components/ui/refresh-icon";
 import { IssueDetailPanel } from "~/components/issue/IssueDetailPanel";
@@ -102,7 +111,8 @@ import { useAtomCommand } from "~/state/use-atom-command";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { useProjects } from "~/state/entities";
 import { useEnvironments, useIssuesSupported, usePrimaryEnvironmentId } from "~/state/environments";
-import { ShipQueuePanel } from "~/devtools/ShipQueuePanel";
+import { Skeleton } from "~/components/ui/skeleton";
+import { DevtoolsErrorBoundary } from "~/devtools/DevtoolsErrorBoundary";
 import { useSharedJobs } from "~/devtools/jobs/jobsStore";
 import { isShipQueueJobLive } from "~/devtools/ShipQueueSteps";
 import { PluginSlot } from "~/plugins/PluginSlot";
@@ -110,6 +120,30 @@ import { useIsPluginEnabled } from "~/plugins/usePlugin";
 import { issueEnvironment, useIssueList } from "~/state/issues";
 import { useDebouncedValue } from "~/state/queries";
 import { primaryServerKeybindingsAtom } from "~/state/server";
+
+const LazyShipQueuePanel = lazy(() =>
+  import("~/devtools/ShipQueuePanel").then((m) => ({ default: m.ShipQueuePanel })),
+);
+
+function ShipQueuePanelSkeleton() {
+  return (
+    <div className="space-y-3">
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <Skeleton className="h-8 w-72" />
+          <Skeleton className="h-8 w-36" />
+        </div>
+        <Skeleton className="h-7 w-20" />
+      </div>
+      <div className="space-y-2 rounded-lg border border-border/70 bg-card/40 p-3">
+        <Skeleton className="h-6 w-full" />
+        <Skeleton className="h-14 w-full" />
+        <Skeleton className="h-14 w-full" />
+        <Skeleton className="h-14 w-full" />
+      </div>
+    </div>
+  );
+}
 
 export interface IssuesSearch extends IssueListPreferences {
   readonly view?: "ship-queue" | undefined;
@@ -251,14 +285,15 @@ export function IssuesPage() {
   const everyProjectHidden =
     filterProjects.length > 0 &&
     filterProjects.every((project) => hiddenProjects.has(pullRequestProjectKey(project)));
-  const targets = everyProjectHidden
-    ? []
-    : issueListTargets(
-        capableEnvironments.map((e) => e.environmentId),
-        filterProjects,
-        search.hideProjects,
-        listInput,
-      );
+  const targets =
+    activeView === "ship-queue" || everyProjectHidden
+      ? []
+      : issueListTargets(
+          capableEnvironments.map((e) => e.environmentId),
+          filterProjects,
+          search.hideProjects,
+          listInput,
+        );
   const list = useIssueList(targets);
   // Refreshing a list still loading would cancel it and start over, losing the scopes already read.
   useLiveRefresh(
@@ -696,7 +731,7 @@ export function IssuesPage() {
                       ? "cursor-pointer rounded bg-background px-2 py-0.5 text-xs font-medium text-foreground shadow-xs [-webkit-app-region:no-drag]"
                       : "cursor-pointer rounded px-2 py-0.5 text-xs text-muted-foreground hover:text-foreground [-webkit-app-region:no-drag]"
                   }
-                  onClick={() => updateSearch({ view: undefined })}
+                  onClick={() => startTransition(() => updateSearch({ view: undefined }))}
                 >
                   <T context="page title, list of issues">Issues</T>
                 </button>
@@ -708,7 +743,7 @@ export function IssuesPage() {
                       ? "inline-flex cursor-pointer items-center gap-1.5 rounded bg-background px-2 py-0.5 text-xs font-medium text-foreground shadow-xs [-webkit-app-region:no-drag]"
                       : "inline-flex cursor-pointer items-center gap-1.5 rounded px-2 py-0.5 text-xs text-muted-foreground hover:text-foreground [-webkit-app-region:no-drag]"
                   }
-                  onClick={() => updateSearch({ view: "ship-queue" })}
+                  onClick={() => startTransition(() => updateSearch({ view: "ship-queue" }))}
                 >
                   <T>Ship Queue</T>
                   {activeShipCount > 0 ? (
@@ -748,7 +783,11 @@ export function IssuesPage() {
             <WorkspacePageContainer width="expanded" className="min-h-full gap-4">
               {activeView === "ship-queue" ? (
                 <PluginSlot plugin="shipQueue" environmentId={shipEnvId}>
-                  <ShipQueuePanel environmentId={shipEnvId} />
+                  <DevtoolsErrorBoundary panelName="Ship Queue" resetKeys={[shipEnvId]}>
+                    <Suspense fallback={<ShipQueuePanelSkeleton />}>
+                      <LazyShipQueuePanel environmentId={shipEnvId} />
+                    </Suspense>
+                  </DevtoolsErrorBoundary>
                 </PluginSlot>
               ) : (
                 <>

@@ -86,7 +86,7 @@ import {
   stripJobSummaryCmdline,
 } from "./managedJobHelpers.ts";
 import { extractGenericProgress } from "./progressExtractor.ts";
-import { adaptShipQueueJob, readShipJobLogFacts } from "./ShipQueueBridge.ts";
+import { adaptShipQueueJob, readShipJobLogFacts } from "./shipQueueJobAdapter.ts";
 import { statShipJobLog } from "./shipQueueJobLogFile.ts";
 import {
   parseDevdeckLogStageInfo,

@@ -78,6 +78,28 @@ const JOBS: ReadonlyArray<ShipQueueJob> = [
   },
 ];
 
+const ACTIVE_JOBS: ReadonlyArray<ShipQueueJob> = [
+  {
+    id: "1003",
+    repo: "acme-fixture/sample-repo",
+    branch: "feat/101-older-active",
+    title: "feat: older active running job (#101)",
+    state: "running",
+    submitted_at: "2026-01-02T12:00:00.000Z",
+    ci_lease: { host: "ci-host-builder-01" },
+  },
+  {
+    id: "1004",
+    repo: "acme-fixture/sample-repo",
+    branch: "feat/102-newer-active",
+    title: "feat: newer active queued job (#102)",
+    state: "queued",
+    submitted_at: "2026-01-02T12:05:00.000Z",
+  },
+];
+
+let activeMockSummaries: ReadonlyArray<JobSummary> = [];
+
 const summaries: ReadonlyArray<JobSummary> = JOBS.map((job) => ({
   id: `ship:${job.id}`,
   revision: 1,
@@ -92,6 +114,20 @@ const summaries: ReadonlyArray<JobSummary> = JOBS.map((job) => ({
   shipJob: job,
 }));
 
+const activeSummaries: ReadonlyArray<JobSummary> = ACTIVE_JOBS.map((job) => ({
+  id: `ship:${job.id}`,
+  revision: 1,
+  source: "ship-queue",
+  kind: "ship",
+  title: job.title ?? "",
+  phaseLabel: "Shipping",
+  state: job.state === "queued" ? "queued" : "running",
+  binding: { host: "queue-host" },
+  timing: { startedAt: job.submitted_at ?? "" },
+  cancellable: true,
+  shipJob: job,
+}));
+
 vi.mock("./devtoolsClient", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./devtoolsClient")>();
   return {
@@ -100,27 +136,35 @@ vi.mock("./devtoolsClient", async (importOriginal) => {
   };
 });
 
+const jobDetailSpy = vi.fn();
+
 vi.mock("./jobs/jobsStore", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./jobs/jobsStore")>();
   return {
     ...actual,
-    useSharedJobs: () => ({
-      jobs: summaries,
-      jobsById: new Map(summaries.map((s) => [s.id, s])),
-      queueMeta: {},
-      live: true,
-      error: null,
-      unsupported: false,
-      legacyFallback: false,
-      status: "ready" as const,
-    }),
-    useJobDetail: (_env: unknown, jobId: string | null) => ({
-      detail: jobId ? { id: jobId, revision: 1, series: [], logTail: LOG_TAIL } : null,
-      loading: false,
-      error: null,
-      status: "ready" as const,
-      retry: () => {},
-    }),
+    useSharedJobs: () => {
+      const all = [...activeMockSummaries, ...summaries];
+      return {
+        jobs: all,
+        jobsById: new Map(all.map((s) => [s.id, s])),
+        queueMeta: {},
+        live: true,
+        error: null,
+        unsupported: false,
+        legacyFallback: false,
+        status: "ready" as const,
+      };
+    },
+    useJobDetail: (env: unknown, jobId: string | null, revision: number) => {
+      jobDetailSpy(env, jobId, revision);
+      return {
+        detail: jobId ? { id: jobId, revision: 1, series: [], logTail: LOG_TAIL } : null,
+        loading: false,
+        error: null,
+        status: "ready" as const,
+        retry: () => {},
+      };
+    },
   };
 });
 
@@ -190,12 +234,33 @@ describe("ShipQueuePanel at the default window size", () => {
   });
 
   it("lists recent jobs newest first", async () => {
+    activeMockSummaries = [];
     await using _screen = await renderPanel();
     await expect.element(page.getByText("#1002", { exact: true })).toBeVisible();
     const ids = Array.from(
       document.querySelectorAll<HTMLElement>('[data-testid="ship-queue-row"]'),
     ).map((row) => /#(\d+)/.exec(row.textContent ?? "")?.[1]);
     expect(ids).toEqual(["1002", "1001", "1000"]);
+  });
+
+  it("shows status badges on running active jobs, differentiates Active vs Recent, and sorts active jobs FIFO oldest first", async () => {
+    activeMockSummaries = activeSummaries;
+    try {
+      await using _screen = await renderPanel();
+      await expect.element(page.getByText("#1004", { exact: true })).toBeVisible();
+      const ids = Array.from(
+        document.querySelectorAll<HTMLElement>('[data-testid="ship-queue-row"]'),
+      ).map((row) => /#(\d+)/.exec(row.textContent ?? "")?.[1]);
+      // Active jobs appear oldest-first (FIFO head of queue at top) above newest-first recent jobs.
+      expect(ids).toEqual(["1003", "1004", "1002", "1001", "1000"]);
+      const runningRow = rowFor("1003");
+      expect(runningRow.dataset.live).toBe("true");
+      expect(runningRow.textContent).toContain("running");
+      const recentRow = rowFor("1002");
+      expect(recentRow.dataset.live).toBe("false");
+    } finally {
+      activeMockSummaries = [];
+    }
   });
 
   it("shows a done job's failed post-merge sync as a warning with its reason, not as a failure", async () => {
@@ -218,15 +283,22 @@ describe("ShipQueuePanel at the default window size", () => {
     expect(sync.className).toContain("text-warning");
   });
 
-  it("expands to step hosts and timings, the challenge override, and a capped log excerpt", async () => {
+  it("expands to step hosts and timings without loading logs, and opens logs lazily in a spacious modal", async () => {
+    jobDetailSpy.mockClear();
     await using _screen = await renderPanel();
     await expect.element(page.getByText("#1001", { exact: true })).toBeVisible();
+    // Opening Ship Queue loads zero job log details.
+    expect(jobDetailSpy).not.toHaveBeenCalled();
+
     await userEvent.click(page.getByRole("button", { name: "Expand job details" }).nth(1));
 
     const details = rowFor("1001").querySelector<HTMLElement>('[data-testid="ship-job-details"]')!;
     // The pipeline steps stay in the collapsed row; the expansion does not list them again.
     expect(details.textContent).not.toContain("CI & Checks");
     expect(details.textContent).not.toContain("Merge Gate");
+    // Expanding a row shows step timings & facts without eagerly fetching logs.
+    expect(jobDetailSpy).not.toHaveBeenCalled();
+    expect(details.querySelector('[role="log"]')).toBeNull();
 
     const table = page.getByRole("table", { name: "Step timings" });
     await expect.element(table).toBeVisible();
@@ -241,26 +313,24 @@ describe("ShipQueuePanel at the default window size", () => {
     expect(details.textContent).toContain("onto 92ff054");
     expect(details.textContent).toContain("pushed b58f67e");
 
-    const log = page.getByRole("log", { name: "Job log excerpt" });
+    // Clicking View logs lazily opens the spacious logs modal and fetches log lines on demand.
+    await userEvent.click(page.getByRole("button", { name: "View logs", exact: true }));
+    const modal = page.getByTestId("ship-queue-log-modal");
+    await expect.element(modal).toBeVisible();
+    expect(jobDetailSpy).toHaveBeenCalledWith("env-local", "ship:1001", 1);
+
+    const log = page.getByRole("log", { name: "Job log" });
     await expect.element(log).toBeVisible();
     const logEl = log.element() as HTMLElement;
-    const collapsedHeight = logEl.getBoundingClientRect().height;
-    expect(collapsedHeight).toBeLessThanOrEqual(WINDOW.height * 0.16);
+    expect(logEl.getBoundingClientRect().height).toBeGreaterThan(WINDOW.height * 0.4);
     expect(logEl.scrollHeight).toBeGreaterThan(logEl.clientHeight);
-    // The excerpt opens on the newest lines.
+    // The modal opens pinned to the newest lines.
     const lastLine = Array.from(logEl.querySelectorAll("div > div")).at(-1)!;
     expect(lastLine.textContent).toBe("DONE job=1001 pr=63 at=2026-01-02T10:00:42.000Z");
     const logBox = logEl.getBoundingClientRect();
     const lastBox = lastLine.getBoundingClientRect();
     expect(lastBox.bottom).toBeLessThanOrEqual(logBox.bottom + 1);
     expect(lastBox.top).toBeGreaterThanOrEqual(logBox.top - 1);
-
-    const toggle = page.getByRole("button", { name: "Expand log" });
-    await userEvent.click(toggle);
-    await expect
-      .element(page.getByRole("button", { name: "Collapse log" }))
-      .toHaveAttribute("aria-expanded", "true");
-    expect(logEl.getBoundingClientRect().height).toBeGreaterThan(collapsedHeight * 2);
   });
 
   it("shows a failed job's reason and the host of its failing step", async () => {
@@ -331,16 +401,12 @@ describe("ShipQueuePanel at the default window size", () => {
       ci_wait: { reason: "no CI host has room" },
     });
     {
-      await using _screen = await render(
-        <ShipQueueJobDetails job={waitingJob("action")} environmentId={null} revision={0} />,
-      );
+      await using _screen = await render(<ShipQueueJobDetails job={waitingJob("action")} />);
       await expect
         .element(page.getByText("the owner's approval · no CI host has room", { exact: true }))
         .toBeVisible();
     }
-    await using _screen = await render(
-      <ShipQueueJobDetails job={waitingJob("challenge")} environmentId={null} revision={0} />,
-    );
+    await using _screen = await render(<ShipQueueJobDetails job={waitingJob("challenge")} />);
     await expect
       .element(
         page.getByText("on hold pending agent review · no CI host has room", {

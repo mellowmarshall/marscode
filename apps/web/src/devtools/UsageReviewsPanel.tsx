@@ -2,7 +2,7 @@
  * Review + Ship stats panel mounted inside T3's Usage page (`Cost | Tokens | Limits | Reviews`).
  * Queries connected environments in parallel and merges multi-host data; UsageReviewsTable shows it.
  */
-import { useEffect, useRef, useState } from "react";
+import { startTransition, useDeferredValue, useEffect, useRef, useState } from "react";
 import type { EnvironmentId } from "@t3tools/contracts";
 import { T, Var, useGT } from "gt-react";
 import { AwardIcon, BugIcon, RefreshCwIcon } from "lucide-react";
@@ -55,9 +55,10 @@ function UsageReviewsPanelInner({
   } | null>(null);
   const stats =
     statsState && statsState.key === cacheKey ? statsState.data : (cachedForKey ?? null);
+  const deferredStats = useDeferredValue(stats);
   const error = errorState && errorState.key === cacheKey ? errorState.message : null;
   const refreshing = environmentIds.length > 0 && loadedRequestKey !== requestKey;
-  const tableLoading = stats === null && refreshing;
+  const tableLoading = deferredStats === null && refreshing;
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- progressively merges each connected environment as it responds while rendering cached stats immediately
   useEffect(() => {
@@ -171,14 +172,14 @@ function UsageReviewsPanelInner({
                     ? "rounded bg-background px-2 py-1 font-medium text-foreground shadow-xs"
                     : "rounded px-2 py-1 text-muted-foreground hover:text-foreground"
                 }
-                onClick={() => setSide(val)}
+                onClick={() => startTransition(() => setSide(val))}
               >
                 {label}
               </button>
             ))}
           </div>
 
-          <Select value={machine} onValueChange={(v) => v && setMachine(v)}>
+          <Select value={machine} onValueChange={(v) => v && startTransition(() => setMachine(v))}>
             <SelectTrigger
               size="sm"
               className="w-auto min-w-40"
@@ -196,7 +197,7 @@ function UsageReviewsPanelInner({
             </SelectPopup>
           </Select>
 
-          <Select value={family} onValueChange={(v) => v && setFamily(v)}>
+          <Select value={family} onValueChange={(v) => v && startTransition(() => setFamily(v))}>
             <SelectTrigger
               size="sm"
               className="w-auto min-w-48"
@@ -218,7 +219,7 @@ function UsageReviewsPanelInner({
             value={source}
             onValueChange={(v) => {
               if (v === "all" || v === "playbook_challenge" || v === "ship_queue_review") {
-                setSource(v);
+                startTransition(() => setSource(v));
               }
             }}
           >
@@ -341,7 +342,7 @@ function UsageReviewsPanelInner({
         </div>
       ) : null}
 
-      <UsageReviewsTable stats={stats} side={side} loading={tableLoading} />
+      <UsageReviewsTable stats={deferredStats} side={side} loading={tableLoading} />
     </div>
   );
 }

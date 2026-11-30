@@ -1,5 +1,5 @@
 /** Dedicated `Guard Audit` tab inside Fleet Console (stats badges + unified broker/override/refusal log). */
-import { useEffect, useRef, useState } from "react";
+import { useDeferredValue, useEffect, useRef, useState } from "react";
 import type { EnvironmentId } from "@t3tools/contracts";
 import { msg, T, useGT, Var } from "gt-react";
 import { RefreshCwIcon, SearchIcon, ShieldIcon, XIcon } from "lucide-react";
@@ -29,6 +29,8 @@ import {
   type GuardAuditStats,
 } from "./guardAuditTypes";
 
+const AUDIT_PAGE_SIZE = 60;
+
 const FILTER_LABELS: ReadonlyArray<{ readonly id: AuditFilterKind; readonly label: string }> = [
   { id: "all", label: msg("All") },
   { id: "approvals", label: msg("Approvals") },
@@ -37,45 +39,6 @@ const FILTER_LABELS: ReadonlyArray<{ readonly id: AuditFilterKind; readonly labe
   { id: "denials", label: msg("Denials") },
   { id: "revocations", label: msg("Revocations") },
 ];
-
-export function useGuardAuditSummary(
-  environmentId: EnvironmentId | null,
-  refreshNonce: number,
-): readonly [GuardAuditStats | null, (stats: GuardAuditStats) => void] {
-  const [state, setState] = useState<{
-    readonly envId: EnvironmentId;
-    readonly stats: GuardAuditStats;
-  } | null>(() => {
-    if (!environmentId) return null;
-    const cached = readGuardAuditCache(environmentId);
-    return cached ? { envId: environmentId, stats: cached.stats } : null;
-  });
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads and shares lightweight guard audit summary for Fleet Console tab badge and Guard Audit tab
-  useEffect(() => {
-    if (!environmentId) return;
-    let active = true;
-    const unsubscribe = subscribeGuardAuditCache(environmentId, (snap) => {
-      if (active) setState({ envId: environmentId, stats: snap.stats });
-    });
-    void loadGuardAuditShared(environmentId, {
-      nonce: refreshNonce,
-    }).then((res) => {
-      if (active && res.ok && res.snapshot) {
-        setState({ envId: environmentId, stats: res.snapshot.stats });
-      }
-    });
-    return () => {
-      active = false;
-      unsubscribe();
-    };
-  }, [environmentId, refreshNonce]);
-  const cachedStats = environmentId ? (readGuardAuditCache(environmentId)?.stats ?? null) : null;
-  const stats = (state && state.envId === environmentId ? state.stats : null) ?? cachedStats;
-  const setStats = (next: GuardAuditStats) => {
-    if (environmentId) setState({ envId: environmentId, stats: next });
-  };
-  return [stats, setStats] as const;
-}
 
 export function FleetGuardAuditTab({
   environmentId,
@@ -113,6 +76,11 @@ export function FleetGuardAuditTab({
   const [filter, setFilter] = useState<AuditFilterKind>("all");
   const [query, setQuery] = useState("");
   const [reloadTick, setReloadTick] = useState(0);
+  const pageKey = `${environmentId}:${filter}:${query}:${reloadTick}`;
+  const [pageState, setPageState] = useState<{ readonly key: string; readonly limit: number }>(
+    () => ({ key: pageKey, limit: AUDIT_PAGE_SIZE }),
+  );
+  const visibleLimit = pageState.key === pageKey ? pageState.limit : AUDIT_PAGE_SIZE;
   const lastReloadTickRef = useRef(0);
   const onStatsLoadedRef = useRef(onStatsLoaded);
 
@@ -170,10 +138,14 @@ export function FleetGuardAuditTab({
 
   const effectiveStats = stats ?? EMPTY_AUDIT_STATS;
   const activeGrantsCount = liveActiveGrantCount ?? effectiveStats.activeGrants;
-  const needle = query.trim().toLowerCase();
+  const deferredFilter = useDeferredValue(filter);
+  const deferredQuery = useDeferredValue(query);
+  const needle = deferredQuery.trim().toLowerCase();
   const filteredEntries = entries.filter(
-    (entry) => matchesAuditFilter(entry, filter) && matchesAuditQuery(entry, needle),
+    (entry) => matchesAuditFilter(entry, deferredFilter) && matchesAuditQuery(entry, needle),
   );
+  const visibleEntries = filteredEntries.slice(0, visibleLimit);
+  const remainingEntries = Math.max(0, filteredEntries.length - visibleEntries.length);
 
   const statBadges: ReadonlyArray<{
     readonly id: string;
@@ -409,7 +381,7 @@ export function FleetGuardAuditTab({
         </div>
       ) : (
         <div className="flex flex-col gap-1.5" data-audit-list="">
-          {filteredEntries.map((entry, idx) => {
+          {visibleEntries.map((entry, idx) => {
             const ts = entry.ts ?? entry.at ?? "";
             const headline = entry.unparsed
               ? gt("Unparsed audit entry")
@@ -462,6 +434,25 @@ export function FleetGuardAuditTab({
               </div>
             );
           })}
+          {remainingEntries > 0 ? (
+            <div className="flex justify-center pt-1">
+              <Button
+                size="xs"
+                variant="outline"
+                onClick={() =>
+                  setPageState((cur) => ({
+                    key: pageKey,
+                    limit: (cur.key === pageKey ? cur.limit : AUDIT_PAGE_SIZE) + AUDIT_PAGE_SIZE,
+                  }))
+                }
+              >
+                {gt("Show {count} more ({remaining} remaining)", {
+                  count: Math.min(AUDIT_PAGE_SIZE, remainingEntries),
+                  remaining: remainingEntries,
+                })}
+              </Button>
+            </div>
+          ) : null}
         </div>
       )}
     </div>
