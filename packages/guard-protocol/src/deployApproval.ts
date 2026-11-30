@@ -1,19 +1,20 @@
 // @effect-diagnostics nodeBuiltinImport:off globalDate:off - Offline-verifiable Ed25519 owner deploy approval tokens bound to repo, env, and commit SHA.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
-import { canonicalConfigHomeDir } from "./configHome.ts";
 import { normalizeRepoSlug } from "./digests.ts";
 
 export type DeployApprovalEnv = "default" | "test" | "prod" | "both";
 
 export const DEPLOY_APPROVAL_KIND = "deploy_approval" as const;
-export const DEPLOY_APPROVAL_DEFAULT_TTL_MS = 4 * 60 * 60 * 1000;
+export const DEPLOY_APPROVAL_DEFAULT_TTL_MS = 30 * 60 * 1000;
 export const DEPLOY_APPROVAL_MIN_TTL_MS = 60 * 1000;
-export const DEPLOY_APPROVAL_MAX_TTL_MS = 24 * 60 * 60 * 1000;
+export const DEPLOY_APPROVAL_MAX_TTL_MS = 2 * 60 * 60 * 1000;
 export const DEPLOY_APPROVAL_SHA_RE = /^[0-9a-f]{40}$/i;
 
+const DEPLOY_APPROVAL_DOMAIN_PREFIX = "marscode-deploy-approval-v1\n";
 const VALID_DEPLOY_ENVS: ReadonlySet<string> = new Set(["default", "test", "prod", "both"]);
 const MAX_CLOCK_SKEW_MS = 60_000;
 const MAX_APPROVAL_FILE_BYTES = 16 * 1024;
@@ -56,7 +57,7 @@ export function deployApprovalCoversEnv(
 
 function canonicalDeployApprovalBytes(payload: SignedDeployApprovalPayload): Buffer {
   return Buffer.from(
-    JSON.stringify({
+    `${DEPLOY_APPROVAL_DOMAIN_PREFIX}${JSON.stringify({
       v: payload.v,
       kind: payload.kind,
       approvalId: payload.approvalId,
@@ -68,7 +69,7 @@ function canonicalDeployApprovalBytes(payload: SignedDeployApprovalPayload): Buf
       expiresAt: payload.expiresAt,
       approvedBy: payload.approvedBy,
       approvedVia: payload.approvedVia,
-    }),
+    })}`,
     "utf8",
   );
 }
@@ -276,23 +277,32 @@ export function verifyDeployApproval(
   return { ok: true, payload };
 }
 
+function passwdHomeDir(): string {
+  try {
+    return NodeOS.userInfo().homedir || NodeOS.homedir();
+  } catch {
+    return NodeOS.homedir();
+  }
+}
+
 /**
  * Canonical location of MarsCode's Ed25519 guard public key (`~/.t3/userdata/guards/guard-grant-ed25519.pub`).
- * Ignores caller-controlled HOME/T3CODE_HOME unless `HOST_GUARDS_TEST=1`.
+ * Always resolves from OS passwd home; ignores `T3CODE_HOME`/`HOME` unless BOTH an in-process
+ * `allowTestOverride: true` flag and `HOST_GUARDS_TEST=1` are set.
  */
 export function defaultGuardSigningPublicKeyPath(
   env: Readonly<Record<string, string | undefined>> = process.env,
+  options?: { readonly allowTestOverride?: boolean | undefined },
 ): string {
-  if (env.HOST_GUARDS_TEST === "1" && env.T3CODE_HOME?.trim()) {
-    return NodePath.join(env.T3CODE_HOME.trim(), "userdata", "guards", "guard-grant-ed25519.pub");
+  if (options?.allowTestOverride === true && env.HOST_GUARDS_TEST === "1") {
+    if (env.T3CODE_HOME?.trim()) {
+      return NodePath.join(env.T3CODE_HOME.trim(), "userdata", "guards", "guard-grant-ed25519.pub");
+    }
+    if (env.HOME?.trim()) {
+      return NodePath.join(env.HOME.trim(), ".t3", "userdata", "guards", "guard-grant-ed25519.pub");
+    }
   }
-  return NodePath.join(
-    canonicalConfigHomeDir(env),
-    ".t3",
-    "userdata",
-    "guards",
-    "guard-grant-ed25519.pub",
-  );
+  return NodePath.join(passwdHomeDir(), ".t3", "userdata", "guards", "guard-grant-ed25519.pub");
 }
 
 function readRegularOwnedFile(
@@ -331,6 +341,7 @@ export function readAndVerifyDeployApprovalFile(input: {
   readonly env?: DeployApprovalEnv | undefined;
   readonly commitSha?: string | undefined;
   readonly envMap?: Readonly<Record<string, string | undefined>> | undefined;
+  readonly allowTestOverride?: boolean | undefined;
   readonly nowMs?: number | undefined;
 }): DeployApprovalVerifyResult {
   const filePath = input.filePath.trim();
@@ -347,7 +358,9 @@ export function readAndVerifyDeployApprovalFile(input: {
 
   const pubPath = input.pubkeyPath?.trim()
     ? NodePath.resolve(input.pubkeyPath.trim())
-    : defaultGuardSigningPublicKeyPath(input.envMap);
+    : defaultGuardSigningPublicKeyPath(input.envMap, {
+        allowTestOverride: input.allowTestOverride,
+      });
   const rawPub = readRegularOwnedFile(pubPath, "guard public key");
   if (!rawPub.ok) return rawPub;
   if (!rawPub.text.includes("PUBLIC KEY")) {

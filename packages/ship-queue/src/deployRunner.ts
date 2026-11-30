@@ -14,11 +14,13 @@ import {
 import {
   cleanupManagedDeployApprovalFile,
   evaluateProdGuard,
+  failPrestartedDeployRun,
   readRepoDeployState,
   repoDeployLockPath,
   repoDeployLogsDir,
   repoDeployStateDir,
   repoDeployWorktreePath,
+  sweepExpiredDeployApprovalFiles,
   writeRepoDeployState,
   type DeployEnvTarget,
   type RepoDeployRun,
@@ -86,7 +88,7 @@ function runDeployStepCommand(input: {
   const state = repoDeployStateDir(input.root, repoKey);
   NodeFS.mkdirSync(state, { recursive: true });
   const dataRoot = input.io.env.SHIP_QUEUE_DATA_ROOT?.trim() ?? "";
-  const env = {
+  const env: Record<string, string | undefined> = {
     ...buildToolchainEnv({ ...process.env, ...input.io.env }, { dataRoot: dataRoot || undefined }),
     SHIP_QUEUE_ROOT: input.root,
     SHIP_QUEUE_JOB: "deploy",
@@ -104,6 +106,7 @@ function runDeployStepCommand(input: {
     SHIP_QUEUE_WORKTREE: "",
     SHIP_QUEUE_BRANCH: "",
   };
+  delete env.HOST_GUARDS_TEST;
   const [command, ...args] = resolved.argv;
   let logFd: number | undefined;
   try {
@@ -194,34 +197,6 @@ function finalizeDeployState(input: {
   });
 }
 
-function failPrestartedRun(input: {
-  readonly root: string;
-  readonly repoKey?: string | undefined;
-  readonly runId?: string | undefined;
-  readonly logFile?: string | undefined;
-  readonly exitCode: number;
-  readonly error: string;
-  readonly now: string;
-}): void {
-  appendLogText(input.logFile, `ship-queue: ${input.error}\n`);
-  const runId = input.runId?.trim();
-  const repoKey = input.repoKey?.trim();
-  if (!runId || !repoKey) return;
-  const existing = readRepoDeployState(input.root, repoKey);
-  if (!existing?.activeRun || existing.activeRun.runId !== runId) return;
-  writeRepoDeployState(input.root, repoKey, {
-    ...existing,
-    activeRun: null,
-    lastRun: {
-      ...existing.activeRun,
-      status: "failed",
-      endedAt: input.now,
-      exitCode: input.exitCode,
-      error: input.error,
-    },
-  });
-}
-
 async function runDeployGateIfDeclared(input: {
   readonly root: string;
   readonly repo: DeployRepo;
@@ -264,7 +239,7 @@ export async function executeRepoDeploy(input: ExecuteDeployInput): Promise<Exec
   ): ExecuteDeployResult => {
     input.io.stderr(`ship-queue: ${error}\n`);
     cleanupManagedDeployApprovalFile(input.root, meta?.repo, input.approvalFile);
-    failPrestartedRun({
+    failPrestartedDeployRun({
       root: input.root,
       repoKey: meta?.repo,
       runId: input.runId,
@@ -493,6 +468,7 @@ export async function executeRepoDeploy(input: ExecuteDeployInput): Promise<Exec
     };
   } finally {
     cleanupManagedDeployApprovalFile(input.root, loaded.repoKey, input.approvalFile);
+    sweepExpiredDeployApprovalFiles(input.root, loaded.repoKey);
     releaseLock(lockPath, input.deps.self);
   }
 }

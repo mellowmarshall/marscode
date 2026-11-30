@@ -279,24 +279,6 @@ export async function triggerShipQueueDeploy(
 
   const runId = `dep-${Date.now()}-${NodeCrypto.randomBytes(3).toString("hex")}`;
   const logPath = NodePath.join(repoDeployLogsDir(queueRoot, loaded.repoKey), `${runId}.log`);
-
-  let approvalFile: string | undefined;
-  let approvalId: string | undefined;
-  if (input.signApproval) {
-    const signed = input.signApproval({
-      repo: loaded.repoKey,
-      env: resolved.env,
-      commitSha: loaded.sha,
-      threadId: input.threadId,
-      approvedVia: input.actor || "t3-deploy-prompt",
-    });
-    if (!signed.ok) {
-      return { ok: false, status: 503, error: signed.error };
-    }
-    approvalId = signed.envelope.payload.approvalId;
-    approvalFile = writeDeployApprovalFile(queueRoot, loaded.repoKey, runId, signed.envelope);
-  }
-
   const preSpawnRun: RepoDeployRun = {
     runId,
     env: resolved.env,
@@ -313,8 +295,29 @@ export async function triggerShipQueueDeploy(
     activeRun: preSpawnRun,
   });
 
+  let approvalFile: string | undefined;
+  let approvalId: string | undefined;
   let spawned: { readonly pid: number | undefined };
   try {
+    if (input.signApproval) {
+      const signed = input.signApproval({
+        repo: loaded.repoKey,
+        env: resolved.env,
+        commitSha: loaded.sha,
+        threadId: input.threadId,
+        approvedVia: input.actor || "t3-deploy-prompt",
+      });
+      if (!signed.ok) {
+        const fresh = readRepoDeployState(queueRoot, loaded.repoKey);
+        if (fresh?.activeRun?.runId === runId) {
+          writeRepoDeployState(queueRoot, loaded.repoKey, { ...fresh, activeRun: null });
+        }
+        return { ok: false, status: 503, error: signed.error };
+      }
+      approvalId = signed.envelope.payload.approvalId;
+      approvalFile = writeDeployApprovalFile(queueRoot, loaded.repoKey, runId, signed.envelope);
+    }
+
     spawned = input.spawnDeploy
       ? input.spawnDeploy({
           queueRoot,

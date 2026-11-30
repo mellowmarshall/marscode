@@ -12,7 +12,11 @@ import {
   AuthTerminalOperateScope,
   type AuthEnvironmentScope,
 } from "@t3tools/contracts";
-import { verifyDeployApproval } from "@t3tools/guard-protocol/deploy-approval";
+import {
+  createSignedDeployApprovalEnvelope,
+  verifyDeployApproval,
+} from "@t3tools/guard-protocol/deploy-approval";
+import { generateGuardSigningKeyPair } from "@t3tools/guard-protocol/signing";
 import { tempHomeEnv } from "@t3tools/guard-protocol/testing/cli-home";
 import { parseShipDeclaration } from "@t3tools/ship-queue/declaration";
 import { readRepoDeployState, recordPostMergeDeployState } from "@t3tools/ship-queue/deployState";
@@ -408,7 +412,7 @@ describe("Devtools Ship Queue deploy HTTP routes", () => {
     ).trim();
     expect(NodeFS.existsSync(approvalPath)).toBe(false);
 
-    // Fail-closed 503 when signer refuses.
+    // Fail-closed 503 when signer refuses, leaving activeRun cleared.
     const failedSign = await triggerShipQueueDeploy(queueRoot, {
       repo: "acme/demo",
       env: "test",
@@ -420,5 +424,125 @@ describe("Devtools Ship Queue deploy HTTP routes", () => {
       status: 503,
       error: "guard signing keypair unavailable",
     });
+    expect(readRepoDeployState(queueRoot, "acme/demo")?.activeRun ?? null).toBeNull();
+  });
+
+  it("real deploy gate step enforces signed deploy approval and refuses missing or forged approvals", async () => {
+    const { queueRoot, primary } = createRepoWithConf([
+      "ship_deploy_test=scripts/ship/ship-steps.sh deploy-test",
+    ]);
+    const broker = new GuardGrantBroker();
+    const pubKeyPath = NodePath.join(queueRoot, "broker.pub");
+    NodeFS.writeFileSync(pubKeyPath, broker.publicKeyPem, { mode: 0o644 });
+
+    const verifierScript = NodePath.join(primary, "scripts", "ship", "verify-gate.mjs");
+    NodeFS.writeFileSync(
+      verifierScript,
+      [
+        'import crypto from "node:crypto";',
+        'import fs from "node:fs";',
+        'const file = process.env.SHIP_QUEUE_DEPLOY_APPROVAL_FILE || "";',
+        'if (!file || !fs.existsSync(file)) { console.error("missing deploy approval"); process.exit(1); }',
+        'const env = JSON.parse(fs.readFileSync(file, "utf8"));',
+        'const pub = fs.readFileSync(process.argv[2], "utf8");',
+        'const bytes = Buffer.from(`marscode-deploy-approval-v1\\n${JSON.stringify(env.payload)}`, "utf8");',
+        'const ok = crypto.verify(null, bytes, pub, Buffer.from(env.signature, "base64"));',
+        'if (!ok || env.payload.repo !== "acme/demo" || env.payload.commitSha !== process.env.SHIP_QUEUE_DEPLOY_SHA) {',
+        '  console.error("forged or mismatched deploy approval");',
+        "  process.exit(1);",
+        "}",
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+    NodeFS.writeFileSync(
+      NodePath.join(primary, "scripts", "ship", "ship-steps.sh"),
+      [
+        "#!/usr/bin/env bash",
+        "set -euo pipefail",
+        `exec ${JSON.stringify(process.execPath)} "$SHIP_QUEUE_DEPLOY_TREE/scripts/ship/verify-gate.mjs" ${JSON.stringify(pubKeyPath)}`,
+        "",
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+    runGit(primary, ["add", "scripts/ship/verify-gate.mjs", "scripts/ship/ship-steps.sh"]);
+    runGit(primary, ["commit", "-q", "-m", "require signed deploy approval"]);
+    runGit(primary, ["push", "-q", "origin", "HEAD:refs/heads/main"]);
+    const gatedSha = runGit(primary, ["rev-parse", "HEAD"]);
+    const decl = parseShipDeclaration(
+      NodeFS.readFileSync(NodePath.join(primary, ".tree-guard.conf"), "utf8"),
+    );
+    recordPostMergeDeployState({
+      root: queueRoot,
+      repo: "acme/demo",
+      primary,
+      baseRef: "origin/main",
+      baseSha: gatedSha,
+      decl,
+      jobId: "970",
+      pr: 90,
+      threadId: "thread-90",
+      title: "Gate enforcement test",
+      postMergeRan: false,
+      now: "2026-11-29T18:00:00.000Z",
+    });
+
+    // 1. Missing approval fails the deploy step and does NOT advance testSha.
+    const noApproval = await triggerShipQueueDeploy(queueRoot, {
+      repo: "acme/demo",
+      env: "test",
+      sha: gatedSha,
+      spawnEnv: tempHomeEnv(),
+    });
+    expect(noApproval.ok).toBe(true);
+    await expect
+      .poll(async () => (await listShipQueueDeploys(queueRoot)).repos[0]?.lastRun?.status ?? null, {
+        timeout: 10_000,
+        interval: 100,
+      })
+      .toBe("failed");
+    expect(readRepoDeployState(queueRoot, "acme/demo")?.testSha).toBeUndefined();
+
+    // 2. Forged approval signed by another key fails the deploy step and does NOT advance testSha.
+    const attackerPair = generateGuardSigningKeyPair();
+    const forgedRes = await triggerShipQueueDeploy(queueRoot, {
+      repo: "acme/demo",
+      env: "test",
+      sha: gatedSha,
+      signApproval: (req) =>
+        createSignedDeployApprovalEnvelope({ ...req, privateKeyPem: attackerPair.privateKeyPem }),
+      spawnEnv: tempHomeEnv(),
+    });
+    expect(forgedRes.ok).toBe(true);
+    await expect
+      .poll(
+        async () => {
+          const r = (await listShipQueueDeploys(queueRoot)).repos[0]?.lastRun;
+          return r?.runId === forgedRes.data?.runId ? r.status : null;
+        },
+        { timeout: 10_000, interval: 100 },
+      )
+      .toBe("failed");
+    expect(readRepoDeployState(queueRoot, "acme/demo")?.testSha).toBeUndefined();
+
+    // 3. Broker-signed owner approval passes the gate and advances testSha.
+    const validRes = await triggerShipQueueDeploy(queueRoot, {
+      repo: "acme/demo",
+      env: "test",
+      sha: gatedSha,
+      signApproval: (req) => broker.signDeployApproval(req),
+      spawnEnv: tempHomeEnv(),
+    });
+    expect(validRes.ok).toBe(true);
+    await expect
+      .poll(
+        async () => {
+          const r = (await listShipQueueDeploys(queueRoot)).repos[0]?.lastRun;
+          return r?.runId === validRes.data?.runId ? r.status : null;
+        },
+        { timeout: 10_000, interval: 100 },
+      )
+      .toBe("done");
+    expect(readRepoDeployState(queueRoot, "acme/demo")?.testSha).toBe(gatedSha);
   });
 });

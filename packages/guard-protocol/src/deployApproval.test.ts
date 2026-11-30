@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it } from "vite-plus/test";
 import { runGuardCli } from "./cli.ts";
 import {
   createSignedDeployApprovalEnvelope,
+  defaultGuardSigningPublicKeyPath,
   DEPLOY_APPROVAL_MAX_TTL_MS,
   deployApprovalCoversEnv,
   readAndVerifyDeployApprovalFile,
@@ -132,7 +133,7 @@ describe("deployApproval", () => {
       }),
     ).toMatchObject({ ok: false, error: "deploy approval timestamp is in the future" });
 
-    // Oversized TTL cannot bypass the 24h ceiling even if self-signed.
+    // Oversized TTL cannot bypass the 2h ceiling even if self-signed.
     const longLived = {
       ...envelope,
       payload: {
@@ -143,6 +144,92 @@ describe("deployApproval", () => {
     expect(
       verifyDeployApproval(longLived, pair.publicKeyPem, { nowMs: FIXED_NOW + 1_000 }),
     ).toMatchObject({ ok: false, error: "deploy approval lifetime is out of bounds" });
+  });
+
+  it("ignores HOST_GUARDS_TEST/T3CODE_HOME/HOME and refuses --pubkey unless allowTestOverride is enabled", async () => {
+    const dir = makeTempDir("deploy-approval-trust-");
+    const attackerHome = NodePath.join(dir, "attacker-t3");
+    const attackerGuards = NodePath.join(attackerHome, "userdata", "guards");
+    const attackerPair = ensureGuardSigningKeyPair(attackerGuards);
+
+    // Without in-process allowTestOverride, env vars cannot redirect the public key path.
+    const resolvedProd = defaultGuardSigningPublicKeyPath({
+      HOST_GUARDS_TEST: "1",
+      T3CODE_HOME: attackerHome,
+      HOME: attackerHome,
+    });
+    expect(resolvedProd).not.toContain(attackerHome);
+    expect(
+      resolvedProd.endsWith(NodePath.join(".t3", "userdata", "guards", "guard-grant-ed25519.pub")),
+    ).toBe(true);
+
+    const forged = createSignedDeployApprovalEnvelope({
+      repo: "acme/demo",
+      env: "prod",
+      commitSha: SHA_A,
+      approvedVia: "forged",
+      privateKeyPem: attackerPair.privateKeyPem,
+    });
+    expect(forged.ok).toBe(true);
+    if (!forged.ok) return;
+
+    const forgedFile = NodePath.join(dir, "forged.json");
+    NodeFS.writeFileSync(forgedFile, JSON.stringify(forged.envelope), { mode: 0o600 });
+
+    const prevEnv = {
+      HOST_GUARDS_TEST: process.env.HOST_GUARDS_TEST,
+      T3CODE_HOME: process.env.T3CODE_HOME,
+      HOME: process.env.HOME,
+      SHIP_QUEUE_DEPLOY_APPROVAL_FILE: process.env.SHIP_QUEUE_DEPLOY_APPROVAL_FILE,
+    };
+    const stdoutChunks: string[] = [];
+    const origWrite = process.stdout.write.bind(process.stdout);
+    process.stdout.write = ((chunk: string | Uint8Array) => {
+      stdoutChunks.push(String(chunk));
+      return true;
+    }) as typeof process.stdout.write;
+    try {
+      process.env.HOST_GUARDS_TEST = "1";
+      process.env.T3CODE_HOME = attackerHome;
+      process.env.HOME = attackerHome;
+      process.env.SHIP_QUEUE_DEPLOY_APPROVAL_FILE = forgedFile;
+
+      // Production CLI (allowTestOverride=false) refuses --pubkey outright.
+      const pubkeyCode = await runGuardCli(
+        [
+          "verify-deploy-approval",
+          "--repo",
+          "acme/demo",
+          "--env",
+          "prod",
+          "--sha",
+          SHA_A,
+          "--pubkey",
+          NodePath.join(attackerGuards, "guard-grant-ed25519.pub"),
+        ],
+        { allowTestOverride: false },
+      );
+      expect(pubkeyCode).toBe(64);
+      expect(JSON.parse(stdoutChunks.join(""))).toMatchObject({
+        ok: false,
+        error: "--pubkey is only allowed in test mode",
+      });
+
+      // Production CLI ignores HOST_GUARDS_TEST + T3CODE_HOME and rejects attacker-signed approval.
+      stdoutChunks.length = 0;
+      const envSpoofCode = await runGuardCli(
+        ["verify-deploy-approval", "--repo", "acme/demo", "--env", "prod", "--sha", SHA_A],
+        { allowTestOverride: false },
+      );
+      expect(envSpoofCode).toBe(1);
+      expect(JSON.parse(stdoutChunks.join(""))).toMatchObject({ ok: false });
+    } finally {
+      process.stdout.write = origWrite;
+      for (const [k, v] of Object.entries(prevEnv)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
   });
 
   it("verifies from regular files, rejects symlinks, and works through `marscode-guard verify-deploy-approval`", async () => {
@@ -192,15 +279,10 @@ describe("deployApproval", () => {
       process.env.T3CODE_HOME = t3Home;
       process.env.SHIP_QUEUE_DEPLOY_APPROVAL_FILE = approvalFile;
 
-      const okCode = await runGuardCli([
-        "verify-deploy-approval",
-        "--repo",
-        "acme/demo",
-        "--env",
-        "test",
-        "--sha",
-        SHA_A,
-      ]);
+      const okCode = await runGuardCli(
+        ["verify-deploy-approval", "--repo", "acme/demo", "--env", "test", "--sha", SHA_A],
+        { allowTestOverride: true },
+      );
       expect(okCode).toBe(0);
       expect(JSON.parse(stdoutChunks.join(""))).toMatchObject({
         ok: true,
@@ -213,15 +295,10 @@ describe("deployApproval", () => {
       });
 
       stdoutChunks.length = 0;
-      const wrongEnvCode = await runGuardCli([
-        "verify-deploy-approval",
-        "--repo",
-        "acme/demo",
-        "--env",
-        "prod",
-        "--sha",
-        SHA_A,
-      ]);
+      const wrongEnvCode = await runGuardCli(
+        ["verify-deploy-approval", "--repo", "acme/demo", "--env", "prod", "--sha", SHA_A],
+        { allowTestOverride: true },
+      );
       expect(wrongEnvCode).toBe(1);
       expect(JSON.parse(stdoutChunks.join(""))).toMatchObject({
         ok: false,

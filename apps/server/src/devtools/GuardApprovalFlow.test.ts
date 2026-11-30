@@ -14,12 +14,13 @@ import {
 } from "@t3tools/guard-protocol/client";
 import { runHostGuardCli } from "@t3tools/host-guards/cli";
 import {
+  houseStages,
   makeGuardProtocolGuard,
   protectedDiffDigest,
   shipOverrideCommand,
 } from "@t3tools/ship-queue/houseGate";
-import { runShipQueueCli } from "@t3tools/ship-queue/cli";
-import { createJob, readJob } from "@t3tools/ship-queue/jobStore";
+import { defaultDeps, runShipQueueCli } from "@t3tools/ship-queue/cli";
+import { createJob, readJob, readLog } from "@t3tools/ship-queue/jobStore";
 import type { ShipForge } from "@t3tools/ship-queue/types";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
@@ -454,16 +455,94 @@ describe("owner approval flows against a real broker", () => {
       "did not bind this job to your thread (caller is not this job's ship-queue submit)",
     );
 
-    // Complete override command includes --cwd, --worktree, --branch, and `-- ship-queue submit`.
+    // Complete override command survives real POSIX shell parsing even with apostrophes and is logged by houseStages.
+    const trickyWt = NodePath.join(dir, "o'brien wt");
+    const trickyBranch = "feat/o'brien";
     const cmd = shipOverrideCommand({
-      worktree: failWt,
-      branch: "feat/74-bind-err",
+      worktree: trickyWt,
+      branch: trickyBranch,
       protectedPaths: [".github/workflows/ci.yml"],
     });
-    expect(cmd).toContain("marscode-guard override ship-queue");
-    expect(cmd).toContain(`--cwd '${failWt}'`);
-    expect(cmd).toContain(`--worktree '${failWt}'`);
-    expect(cmd).toContain("--branch 'feat/74-bind-err'");
-    expect(cmd).toContain(`-- ship-queue submit '${failWt}' 'feat/74-bind-err'`);
+    const parsedArgv = NodeChildProcess.execFileSync(
+      "/bin/sh",
+      ["-c", `set -- ${cmd}; for a in "$@"; do printf '%s\\0' "$a"; done`],
+      { encoding: "utf8" },
+    )
+      .split("\0")
+      .slice(0, -1);
+    expect(parsedArgv).toEqual([
+      "marscode-guard",
+      "override",
+      "ship-queue",
+      "protected diff: .github/workflows/ci.yml",
+      "--cwd",
+      trickyWt,
+      "--worktree",
+      trickyWt,
+      "--branch",
+      trickyBranch,
+      "--",
+      "ship-queue",
+      "submit",
+      trickyWt,
+      trickyBranch,
+    ]);
+
+    const houseRoot = NodePath.join(dir, "house-queue");
+    const ontoSha = NodeChildProcess.execFileSync("git", ["rev-parse", "origin/main"], {
+      cwd: primary,
+      encoding: "utf8",
+    }).trim();
+    const headSha = NodeChildProcess.execFileSync("git", ["rev-parse", "HEAD"], {
+      cwd: failWt,
+      encoding: "utf8",
+    }).trim();
+    const houseJob = createJob(
+      houseRoot,
+      {
+        repo: "example-org/example-repo",
+        primary,
+        worktree: failWt,
+        branch: "feat/74-bind-err",
+        base_branch: "main",
+        remote: "origin",
+        title: "house",
+        head_sha: headSha,
+      },
+      "body\n",
+      { now: () => new Date(FIXED_NOW).toISOString() },
+    );
+    const fakeBundle = {
+      repo: "example-org/example-repo",
+      branch: "feat/74-bind-err",
+      commit_sha: headSha,
+      pr_or_issue: "#74",
+      gates: [{ gate_id: "host-guards", reason: "protected" }],
+      protected_paths: [".github/workflows/ci.yml"],
+      protected_diff_sha256: "e".repeat(64),
+      body_sha256: "f".repeat(64),
+      summary: "protected",
+    };
+    const houseRes = await houseStages(
+      {
+        ...defaultDeps(houseRoot),
+        forge: unusedForge,
+        secretScan: async () => [],
+        hygieneScan: async () => ({ kind: "pass", log: "clean" }),
+        guard: {
+          inspect: async () => fakeBundle,
+          check: async () => ({ ok: false, reason: "job is not bound to a verified thread" }),
+          request: async () => ({ ok: false, reason: "job is not bound to a verified thread" }),
+        },
+        clock: { now: () => new Date(FIXED_NOW).toISOString() },
+      },
+      houseJob.record,
+      ontoSha,
+      headSha,
+    );
+    expect(houseRes, readLog(houseRoot, houseJob.id)).toMatchObject({ kind: "action" });
+    expect(readLog(houseRoot, houseJob.id)).toContain(
+      `run: ${shipOverrideCommand({ worktree: failWt, branch: "feat/74-bind-err", protectedPaths: [".github/workflows/ci.yml"] })}`,
+    );
   });
 });

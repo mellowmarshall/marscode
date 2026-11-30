@@ -154,6 +154,68 @@ export function cleanupManagedDeployApprovalFile(
   }
 }
 
+const DEFAULT_APPROVAL_SWEEP_AGE_MS = 2 * 60 * 60 * 1000;
+
+/** Sweeps stale approval envelopes left behind if a previous deploy process died abruptly. */
+export function sweepExpiredDeployApprovalFiles(
+  root: string,
+  repoSlug: string | undefined,
+  maxAgeMs = DEFAULT_APPROVAL_SWEEP_AGE_MS,
+  nowMs = Date.now(),
+): void {
+  const slug = repoSlug?.trim();
+  if (!slug || !isValidDeployRepoSlug(slug)) return;
+  const dir = repoDeployApprovalsDir(root, slug);
+  let entries: string[];
+  try {
+    entries = NodeFS.readdirSync(dir);
+  } catch {
+    return;
+  }
+  for (const name of entries) {
+    const filePath = NodePath.join(dir, name);
+    try {
+      const st = NodeFS.lstatSync(filePath);
+      if (st.isFile() && nowMs - st.mtimeMs > maxAgeMs) {
+        NodeFS.unlinkSync(filePath);
+      }
+    } catch {
+      // ignore concurrent removals
+    }
+  }
+}
+
+export function failPrestartedDeployRun(input: {
+  readonly root: string;
+  readonly repoKey?: string | undefined;
+  readonly runId?: string | undefined;
+  readonly logFile?: string | undefined;
+  readonly exitCode: number;
+  readonly error: string;
+  readonly now: string;
+}): void {
+  if (input.logFile) {
+    NodeFS.mkdirSync(NodePath.dirname(input.logFile), { recursive: true });
+    NodeFS.appendFileSync(input.logFile, `ship-queue: ${input.error}\n`, "utf8");
+  }
+  const runId = input.runId?.trim();
+  const repoKey = input.repoKey?.trim();
+  if (!runId || !repoKey) return;
+  const existing = readRepoDeployState(input.root, repoKey);
+  if (!existing?.activeRun || existing.activeRun.runId !== runId) return;
+  writeRepoDeployState(input.root, repoKey, {
+    ...existing,
+    activeRun: null,
+    lastRun: {
+      ...existing.activeRun,
+      status: "failed",
+      endedAt: input.now,
+      exitCode: input.exitCode,
+      error: input.error,
+    },
+  });
+}
+
 export function readRepoDeployState(root: string, repoSlug: string): RepoDeployState | null {
   if (!isValidDeployRepoSlug(repoSlug)) return null;
   const filePath = repoDeployStatePath(root, repoSlug);

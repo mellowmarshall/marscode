@@ -313,7 +313,7 @@ function runVerify(rest: ReadonlyArray<string>): number {
   return valid ? 0 : 1;
 }
 
-function runVerifyDeployApproval(rest: ReadonlyArray<string>): number {
+function runVerifyDeployApproval(rest: ReadonlyArray<string>, allowTestOverride: boolean): number {
   const parsed = parseFlagMap(rest);
   const filePath =
     parsed.values.get("--file")?.trim() ||
@@ -321,7 +321,14 @@ function runVerifyDeployApproval(rest: ReadonlyArray<string>): number {
     "";
   if (!filePath) {
     process.stderr.write(
-      "usage: marscode-guard verify-deploy-approval [--file PATH] [--repo SLUG] [--env default|test|prod|both] [--sha SHA] [--pubkey PATH]\n",
+      "usage: marscode-guard verify-deploy-approval [--file PATH] [--repo SLUG] [--env default|test|prod|both] [--sha SHA]\n",
+    );
+    return 64;
+  }
+  const pubkey = parsed.values.get("--pubkey");
+  if (pubkey !== undefined && !allowTestOverride) {
+    process.stdout.write(
+      `${JSON.stringify({ ok: false, error: "--pubkey is only allowed in test mode" })}\n`,
     );
     return 64;
   }
@@ -332,10 +339,11 @@ function runVerifyDeployApproval(rest: ReadonlyArray<string>): number {
   }
   const res = readAndVerifyDeployApprovalFile({
     filePath,
-    pubkeyPath: parsed.values.get("--pubkey"),
+    pubkeyPath: allowTestOverride ? pubkey : undefined,
     repo: parsed.values.get("--repo"),
     env: rawEnv,
     commitSha: parsed.values.get("--sha"),
+    allowTestOverride,
   });
   process.stdout.write(
     `${JSON.stringify(res.ok ? { ok: true, approval: res.payload } : { ok: false, error: res.error })}\n`,
@@ -359,7 +367,7 @@ export async function runGuardCli(
   if (sub === "owner-check") return runOwnerCheck(rest, allowTestOverride);
   if (sub === "inspect-bundle") return runInspectBundle(rest);
   if (sub === "verify") return runVerify(rest);
-  if (sub === "verify-deploy-approval") return runVerifyDeployApproval(rest);
+  if (sub === "verify-deploy-approval") return runVerifyDeployApproval(rest, allowTestOverride);
   if (sub === "identify") {
     const res = await identifyGuardThread({ allowTestOverride });
     process.stdout.write(`${JSON.stringify(res)}\n`);
