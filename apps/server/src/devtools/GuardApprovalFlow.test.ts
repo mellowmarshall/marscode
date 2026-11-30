@@ -28,6 +28,7 @@ import type { ShipForge } from "@t3tools/ship-queue/types";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { GuardGrantBroker, type GuardThreadNotice } from "./GuardGrantBroker.ts";
+import { resolveAuthoritativeDeploySpec } from "./GuardDeployProtocol.ts";
 
 const cleanups: Array<() => Promise<void> | void> = [];
 /** Job freshness is checked against Date, so job tests pin it to one epoch. */
@@ -648,7 +649,7 @@ describe("owner approval flows against a real broker", () => {
       }),
     ).toMatchObject({ ok: false, reason: "job has already merged" });
 
-    // Caller tries to spoof prodGuard.allowed = true on a test+prod repo with no testSha on disk.
+    // Caller tries to spoof prodGuard.allowed = true and commands on a test+prod repo with no testSha or git config on disk.
     const nextReq = new Promise<string>((resolve) => pendingWaiters.push(resolve));
     const replyPromise = requestDeployApproval({
       deploy: {
@@ -658,6 +659,7 @@ describe("owner approval flows against a real broker", () => {
         pr: 99,
         title: "Deploy modal test",
         targets: { default: false, test: true, prod: true, postMergeTest: false },
+        commands: { test: "echo spoofed-test", prod: "echo spoofed-prod" },
         prodGuard: { allowed: true },
       },
       cwd: worktree,
@@ -669,6 +671,7 @@ describe("owner approval flows against a real broker", () => {
     const pendingReq = broker.listPending().find((r) => r.requestId === reqId);
     expect(pendingReq?.threadId).toBe("thread-deploy");
     expect(pendingReq?.deploy?.prodGuard.allowed).toBe(false);
+    expect(pendingReq?.deploy?.commands).toBeUndefined();
 
     // Attempting solo prod while server-side prodGuard blocks it returns error and leaves modal pending.
     const blocked = broker.resolveRequest(reqId, { decision: "approve", deployEnv: "prod" });
@@ -715,5 +718,47 @@ describe("owner approval flows against a real broker", () => {
     broker.resolveRequest(skipReqId, { decision: "deny", reason: "Skipped by owner" });
     const skipReply = await skipReplyPromise;
     expect(skipReply).toMatchObject({ ok: false, denied: true, skipped: true });
+
+    // Real git checkout overrides caller-supplied targets and commands from .tree-guard.conf at spec.sha.
+    const realRepo = NodePath.join(dir, "real-repo");
+    NodeFS.mkdirSync(realRepo, { recursive: true });
+    git(realRepo, ["init", "-q", "-b", "main"]);
+    NodeFS.writeFileSync(
+      NodePath.join(realRepo, ".tree-guard.conf"),
+      [
+        "ship_repo=example-repo",
+        "ship_deploy_test=scripts/ship/ship-steps.sh deploy-test",
+        "ship_deploy_prod=scripts/ship/ship-steps.sh deploy-prod",
+      ].join("\n") + "\n",
+    );
+    git(realRepo, ["add", ".tree-guard.conf"]);
+    git(realRepo, ["commit", "-q", "-m", "declare deploy targets"]);
+    const realSha = NodeChildProcess.execFileSync("git", ["rev-parse", "HEAD"], {
+      cwd: realRepo,
+      encoding: "utf8",
+    }).trim();
+    const authoritative = await resolveAuthoritativeDeploySpec(
+      queueRoot,
+      {
+        repo: "example-org/example-repo",
+        sha: realSha,
+        baseRef: "origin/main",
+        targets: { default: false, test: false, prod: true, postMergeTest: false },
+        commands: { prod: "echo spoofed-prod" },
+        prodGuard: { allowed: true },
+      },
+      realRepo,
+    );
+    expect(authoritative.targets).toEqual({
+      default: false,
+      test: true,
+      prod: true,
+      postMergeTest: false,
+    });
+    expect(authoritative.commands).toEqual({
+      test: "scripts/ship/ship-steps.sh deploy-test",
+      prod: "scripts/ship/ship-steps.sh deploy-prod",
+    });
+    expect(authoritative.prodGuard.allowed).toBe(false);
   });
 });

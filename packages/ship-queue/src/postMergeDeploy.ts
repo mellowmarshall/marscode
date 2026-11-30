@@ -11,6 +11,7 @@ import type { ShipDeclaration } from "./declaration.ts";
 import { executeRepoDeploy } from "./deployRunner.ts";
 import {
   cleanupManagedDeployApprovalFile,
+  declaredDeployCommands,
   declaredDeployTargets,
   dismissRepoDeployPrompt,
   evaluateProdGuard,
@@ -136,6 +137,8 @@ export async function runPostMergeDeploy(input: {
     run: deps.run,
   });
 
+  const commands = declaredDeployCommands(decl);
+
   const deploySpec: GuardDeployRequestSpec = {
     repo: repoKey,
     sha: baseSha,
@@ -143,6 +146,7 @@ export async function runPostMergeDeploy(input: {
     pr,
     ...(job.title ? { title: job.title } : {}),
     targets,
+    ...(commands ? { commands } : {}),
     ...(state?.testSha ? { testSha: state.testSha } : {}),
     ...(state?.prodSha ? { prodSha: state.prodSha } : {}),
     ...(input.postMergeRan

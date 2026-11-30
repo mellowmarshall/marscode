@@ -50,6 +50,7 @@ export const TimelinePendingApprovalRow = memo(function TimelinePendingApprovalR
   const m = useMessages();
   const presentation = APPROVAL_PRESENTATION[approval.requestKind];
   const canRespond = approval.responseCapability === "live";
+  const hasTonedActions = approval.options?.some((option) => option.tone !== undefined) === true;
   return (
     <WorkLogRow
       role="group"
@@ -99,7 +100,7 @@ export const TimelinePendingApprovalRow = memo(function TimelinePendingApprovalR
                   />
                 ) : null}
               </span>
-              {onRespondToApproval ? (
+              {onRespondToApproval && !hasTonedActions ? (
                 <>
                   <span aria-hidden className="text-muted-foreground">
                     ·
@@ -137,6 +138,19 @@ export const TimelinePendingApprovalRow = memo(function TimelinePendingApprovalR
             </Popover>
           ) : null}
         </div>
+        {canRespond && onRespondToApproval && hasTonedActions ? (
+          <div className="flex flex-wrap items-center gap-2 pt-0.5">
+            <ComposerPendingApprovalActions
+              presentation="inline"
+              requestId={approval.requestId}
+              disabled={!canOperateThread}
+              isResponding={respondingRequestIds.includes(approval.requestId)}
+              canRespond={canRespond}
+              options={approval.options}
+              onRespondToApproval={onRespondToApproval}
+            />
+          </div>
+        ) : null}
       </div>
     </WorkLogRow>
   );
