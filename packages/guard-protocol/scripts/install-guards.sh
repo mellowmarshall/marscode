@@ -87,6 +87,7 @@ MODULES=(
   client.ts
   commandRedact.ts
   deployApproval.ts
+  deployRequest.ts
   digests.ts
   plan.ts
   protocol.ts

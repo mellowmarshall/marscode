@@ -1,6 +1,11 @@
 // @effect-diagnostics nodeBuiltinImport:off globalTimers:off globalDate:off - Owner decisions on pending guard requests: once, bundle, and plan grants.
 import * as NodeCrypto from "node:crypto";
 
+import {
+  isValidDeployApprovalEnv,
+  type DeployApprovalEnv,
+} from "@t3tools/guard-protocol/deploy-approval";
+import { deployTargetAllowed } from "@t3tools/guard-protocol/deploy-request";
 import { PLAN_GRANT_TTL_MS } from "@t3tools/guard-protocol/plan";
 import {
   sanitizeText,
@@ -35,6 +40,7 @@ export interface GuardResolverContext {
 export interface GuardResolveInput {
   readonly decision: "approve" | "deny";
   readonly scope?: GuardGrantScope | undefined;
+  readonly deployEnv?: DeployApprovalEnv | undefined;
   readonly reason?: string | undefined;
   readonly approvedVia?: string | undefined;
 }
@@ -43,6 +49,8 @@ export interface GuardResolveResult {
   readonly found: boolean;
   readonly grantId?: string;
   readonly scope?: GuardGrantScope;
+  readonly deployEnv?: DeployApprovalEnv;
+  readonly error?: string;
   readonly persisted?: Promise<boolean>;
 }
 
@@ -65,11 +73,82 @@ function recordDecisionEvent(
     scope,
     argvSha256: req.argvSha256,
     command: req.command,
-    summary:
-      req.bundle?.summary ??
-      (req.plan ? `plan of ${req.plan.length} commands` : req.command.slice(0, 3).join(" ")),
+    summary: req.deploy
+      ? `${req.deploy.repo} deploy ${req.deploy.sha.slice(0, 7)}`
+      : (req.bundle?.summary ??
+        (req.plan ? `plan of ${req.plan.length} commands` : req.command.slice(0, 3).join(" "))),
     reason,
   });
+}
+
+function resolveDeployGuardRequest(
+  ctx: GuardResolverContext,
+  entry: PendingEntry,
+  input: GuardResolveInput,
+  nowIso: string,
+): GuardResolveResult {
+  const req = entry.request;
+  const deploy = req.deploy!;
+  if (input.decision === "deny") {
+    const reason = sanitizeText(input.reason, 400) || "Skipped by owner in T3 Code";
+    recordDecisionEvent(ctx.store, req, "denied", "once", nowIso, reason);
+    ctx.finishPending(
+      entry,
+      "denied",
+      { ok: false, denied: true, skipped: true, error: reason },
+      reason,
+    );
+    return { found: true };
+  }
+  const deployEnv = input.deployEnv;
+  if (!isValidDeployApprovalEnv(deployEnv)) {
+    return { found: true, error: "deployEnv must be 'default', 'test', 'prod', or 'both'" };
+  }
+  if (!deployTargetAllowed(deploy.targets, deployEnv)) {
+    return {
+      found: true,
+      error: `deploy target '${deployEnv}' is not declared for ${deploy.repo}`,
+    };
+  }
+  if (deployEnv === "prod" && !deploy.prodGuard.allowed) {
+    return {
+      found: true,
+      error:
+        deploy.prodGuard.reason ||
+        `Prod deploy is blocked until Test succeeds for ${deploy.sha.slice(0, 7)}`,
+    };
+  }
+  const approvedVia = input.approvedVia ?? "t3-input-request";
+  const signed = ctx.store.signDeployApproval({
+    repo: deploy.repo,
+    env: deployEnv,
+    commitSha: deploy.sha,
+    threadId: req.threadId,
+    approvedVia,
+  });
+  if (!signed.ok) {
+    return { found: true, error: signed.error };
+  }
+  const approvalId = signed.envelope.payload.approvalId;
+  const reason = sanitizeText(input.reason, 400) || `deploy approved in T3 Code (${deployEnv})`;
+  recordDecisionEvent(ctx.store, req, "approved", "once", nowIso, reason, approvalId);
+  ctx.finishPending(
+    entry,
+    "approved",
+    {
+      ok: true,
+      grant_id: approvalId,
+      scope: "once",
+      env: deployEnv,
+      approval: signed.envelope,
+      reason,
+      approved_by: "human",
+      ...(input.approvedVia ? { approved_via: input.approvedVia } : {}),
+      thread_id: req.threadId,
+    },
+    reason,
+  );
+  return { found: true, grantId: approvalId, scope: "once", deployEnv };
 }
 
 export function resolveGuardRequest(
@@ -81,6 +160,10 @@ export function resolveGuardRequest(
   if (!entry || entry.settled) return { found: false };
   const req = entry.request;
   const nowIso = new Date().toISOString();
+
+  if (req.deploy) {
+    return resolveDeployGuardRequest(ctx, entry, input, nowIso);
+  }
 
   if (input.decision === "deny") {
     const reason = sanitizeText(input.reason, 400) || "denied by owner in T3 Code";

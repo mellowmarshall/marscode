@@ -6,6 +6,11 @@ import * as NodePath from "node:path";
 
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
+import {
+  createSignedDeployApprovalEnvelope,
+  verifyDeployApproval,
+} from "@t3tools/guard-protocol/deploy-approval";
+import { generateGuardSigningKeyPair } from "@t3tools/guard-protocol/signing";
 import { defaultDeps } from "./cli.ts";
 
 import type { SubcommandIo } from "./cliSubcommands.ts";
@@ -23,7 +28,7 @@ import {
   repoDeployLockPath,
   repoDeployWorktreePath,
 } from "./deployState.ts";
-import { createJob } from "./jobStore.ts";
+import { createJob, readLog } from "./jobStore.ts";
 import { nodeProcessRunner } from "./nodeProcess.ts";
 import { runPostMergeSync } from "./postMergeSync.ts";
 import { claimLock, releaseLock } from "./processLocks.ts";
@@ -126,6 +131,7 @@ function createFixture(confLines: ReadonlyArray<string>, scriptBody: string): Te
     },
     isProcessAlive: (id) => id.pid === process.pid,
     self: { pid: process.pid, startTicks: "1" },
+    requestDeployApproval: undefined,
   };
 
   return { root, bare, primary, markerDir, deps, io, commitFile };
@@ -551,5 +557,111 @@ describe("ship-queue generic deploy targets and prod-ahead-of-test guard", () =>
       `${fixture.root}|${sha}|${managedApproval}|`,
       `${fixture.root}|${sha}||`,
     ]);
+  });
+
+  it("requests interactive deploy approval during post-merge, waits for deploy, passes signed envelope, and streams markers", async () => {
+    const fixture = createFixture(
+      [
+        "ship_deploy_test=scripts/ship/ship-steps.sh deploy-test",
+        "ship_deploy_prod=scripts/ship/ship-steps.sh deploy-prod",
+      ],
+      [
+        "#!/usr/bin/env bash",
+        "set -euo pipefail",
+        'case "${1:-}" in',
+        "  deploy-test|deploy-prod)",
+        '    cp "$SHIP_QUEUE_DEPLOY_APPROVAL_FILE" "${SHIP_QUEUE_STATE}/captured-${SHIP_QUEUE_DEPLOY_ENV}.json"',
+        '    printf "deployed %s %s\\n" "$SHIP_QUEUE_DEPLOY_ENV" "$SHIP_QUEUE_DEPLOY_SHA"',
+        "    ;;",
+        "  *) exit 2 ;;",
+        "esac",
+        "",
+      ].join("\n"),
+    );
+    const sha = runGit(fixture.primary, ["rev-parse", "HEAD"]);
+    const keys = generateGuardSigningKeyPair();
+    const job = makeJob(fixture, "501", "thread-modal", sha);
+    let requestedRepo = "";
+    let requestedProdAllowed = true;
+
+    const deps: ShipQueueDeps = {
+      ...fixture.deps,
+      requestDeployApproval: async ({ deploy }) => {
+        requestedRepo = deploy.repo;
+        requestedProdAllowed = deploy.prodGuard.allowed;
+        const signed = createSignedDeployApprovalEnvelope({
+          repo: deploy.repo,
+          env: "both",
+          commitSha: deploy.sha,
+          threadId: "thread-modal",
+          approvedVia: "test:owner",
+          privateKeyPem: keys.privateKeyPem,
+          nowMs: Date.parse("2026-11-30T12:00:00.000Z"),
+        });
+        if (!signed.ok) throw new Error(signed.error);
+        return {
+          ok: true,
+          env: "both",
+          approval: signed.envelope,
+          grantId: signed.envelope.payload.approvalId,
+          threadId: "thread-modal",
+        };
+      },
+    };
+
+    await runPostMergeSync(deps, job, 71);
+
+    expect(requestedRepo).toBe("acme/demo");
+    expect(requestedProdAllowed).toBe(false);
+    const log = readLog(fixture.root, job.id);
+    expect(log).toContain(`DEPLOY_APPROVAL job=${job.id} repo=acme/demo sha=${sha.slice(0, 12)}`);
+    expect(log).toContain(`DEPLOY_APPROVED job=${job.id} env=both sha=${sha.slice(0, 12)}`);
+    expect(log).toContain(`DEPLOY_EXIT=0 env=both sha=${sha.slice(0, 12)}`);
+    expect(log).toContain(`deployed test ${sha}`);
+    expect(log).toContain(`deployed prod ${sha}`);
+
+    const state = readRepoDeployState(fixture.root, "acme/demo");
+    expect(state?.testSha).toBe(sha);
+    expect(state?.prodSha).toBe(sha);
+    expect(state?.prompt).toBeNull();
+
+    // Verify captured Ed25519 approval envelope matches both phases and was cleaned up from deploy-approvals/.
+    const capturedProd = NodePath.join(fixture.root, "repos", "acme", "demo", "captured-prod.json");
+    const verified = verifyDeployApproval(
+      JSON.parse(NodeFS.readFileSync(capturedProd, "utf8")),
+      keys.publicKeyPem,
+      {
+        repo: "acme/demo",
+        env: "prod",
+        commitSha: sha,
+        nowMs: Date.parse("2026-11-30T12:01:00.000Z"),
+      },
+    );
+    expect(verified.ok).toBe(true);
+    expect(NodeFS.readdirSync(repoDeployApprovalsDir(fixture.root, "acme/demo"))).toEqual([]);
+
+    // Owner clicking Skip records DEPLOY_SKIPPED and executes zero deploys.
+    const sha2 = fixture.commitFile("skip.txt", "skip\n", "skip commit");
+    const job2 = makeJob(fixture, "502", "thread-modal", sha2);
+    const skipDeps: ShipQueueDeps = {
+      ...fixture.deps,
+      requestDeployApproval: async () => ({
+        ok: false,
+        denied: true,
+        skipped: true,
+        error: "Skipped by owner in T3 Code",
+      }),
+    };
+    await runPostMergeSync(skipDeps, job2, 72);
+    const log2 = readLog(fixture.root, job2.id);
+    expect(log2).toContain(
+      `DEPLOY_APPROVAL job=${job2.id} repo=acme/demo sha=${sha2.slice(0, 12)}`,
+    );
+    expect(log2).toContain(`DEPLOY_SKIPPED job=${job2.id} reason=owner_skipped`);
+    expect(log2).not.toContain("DEPLOY_EXIT=");
+    const state2 = readRepoDeployState(fixture.root, "acme/demo");
+    expect(state2?.testSha).toBe(sha);
+    expect(state2?.prodSha).toBe(sha);
+    expect(state2?.prompt).toBeNull();
   });
 });

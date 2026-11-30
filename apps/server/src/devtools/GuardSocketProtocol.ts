@@ -18,10 +18,15 @@ import {
   type PendingEntry,
   type StoredOnceGrant,
 } from "./GuardBrokerTypes.ts";
+import {
+  parseDeployRequestMessage,
+  resolveAuthoritativeDeploySpec,
+} from "./GuardDeployProtocol.ts";
 import type { GuardGrantStore } from "./GuardGrantStore.ts";
 import type { PeerThreadResolution } from "./GuardPeerIdentity.ts";
 import type { GuardJobBindings } from "./GuardJobBindings.ts";
 import {
+  verifyQueueWorkerDeployJob,
   verifyQueueWorkerJob,
   verifyQueueWorkerMergedJob,
   type QueueWorkerTrust,
@@ -172,6 +177,12 @@ async function handleGuardProtocolMessage(
     return;
   }
 
+  const parsedDeploy = parseDeployRequestMessage(op, validated.guard, msg);
+  if (!parsedDeploy.ok) {
+    writeAndCloseSocket(socket, { ok: false, error: parsedDeploy.error });
+    return;
+  }
+
   const cwd = typeof msg.cwd === "string" ? canonicalCwd(msg.cwd) : "";
   const reqThreadId = sanitizeText(msg.thread_id, 128);
   const jobId = typeof msg.job_id === "string" ? msg.job_id : "";
@@ -183,15 +194,21 @@ async function handleGuardProtocolMessage(
   }
   let effectiveThreadId = peer.threadId;
   if (jobId) {
-    // A verified worker may ask for its own job's bundle: the window opens in the job's thread.
-    const worker = verifyQueueWorkerJob(ctx.queueWorkerTrust, ctx.jobBindings, {
-      peerPid: peer.peerPid,
-      jobId,
-      guard: validated.guard,
-      command: validated.command,
-      cwd,
-      bundle: parsedBundle.bundle,
-    });
+    // A verified worker may ask for its own job's bundle or post-merge deploy in the job's thread.
+    const worker = parsedDeploy.deploy
+      ? verifyQueueWorkerDeployJob(ctx.queueWorkerTrust, ctx.jobBindings, {
+          peerPid: peer.peerPid,
+          jobId,
+          repo: parsedDeploy.deploy.repo,
+        })
+      : verifyQueueWorkerJob(ctx.queueWorkerTrust, ctx.jobBindings, {
+          peerPid: peer.peerPid,
+          jobId,
+          guard: validated.guard,
+          command: validated.command,
+          cwd,
+          bundle: parsedBundle.bundle,
+        });
     if (!worker.ok) {
       writeAndCloseSocket(socket, { ok: false, error: worker.error });
       return;
@@ -203,12 +220,23 @@ async function handleGuardProtocolMessage(
     return;
   }
 
+  const deploy = parsedDeploy.deploy
+    ? await resolveAuthoritativeDeploySpec(ctx.queueWorkerTrust.queueRoot, parsedDeploy.deploy)
+    : undefined;
+  if (ctx.isClosed() || socket.destroyed) return;
+
   // A job-bound worker check is satisfied only by the job's bundle grant, never a once grant.
-  const matchedOnce = jobId
-    ? null
-    : ctx.store.lookupOnce(validated.guard, validated.digest, cwd, effectiveThreadId);
+  // Deploy approvals are always interactive and never satisfied by stored once/bundle grants.
+  const matchedOnce =
+    jobId || deploy
+      ? null
+      : ctx.store.lookupOnce(validated.guard, validated.digest, cwd, effectiveThreadId);
   const matchedBundle =
-    !matchedOnce && parsedBundle.bundleEligible && parsedBundle.bundle && effectiveThreadId
+    !deploy &&
+    !matchedOnce &&
+    parsedBundle.bundleEligible &&
+    parsedBundle.bundle &&
+    effectiveThreadId
       ? await ctx.store.lookupBundle(validated.guard, parsedBundle.bundle, effectiveThreadId)
       : null;
 
@@ -317,11 +345,13 @@ async function handleGuardProtocolMessage(
     return;
   }
 
-  const coalesceKey = plan
-    ? `plan\0${plan.map((c) => JSON.stringify(c)).join("\0")}\0${cwd}\0${effectiveThreadId}`
-    : parsedBundle.bundleEligible && parsedBundle.bundle
-      ? `bundle\0${bundleKeyOf(validated.guard, parsedBundle.bundle)}\0${effectiveThreadId}`
-      : `${storeGrant ? "stored" : "once"}\0${onceGrantKey(validated.guard, validated.digest, cwd, effectiveThreadId)}`;
+  const coalesceKey = deploy
+    ? `deploy\0${deploy.repo}\0${deploy.sha}\0${effectiveThreadId}`
+    : plan
+      ? `plan\0${plan.map((c) => JSON.stringify(c)).join("\0")}\0${cwd}\0${effectiveThreadId}`
+      : parsedBundle.bundleEligible && parsedBundle.bundle
+        ? `bundle\0${bundleKeyOf(validated.guard, parsedBundle.bundle)}\0${effectiveThreadId}`
+        : `${storeGrant ? "stored" : "once"}\0${onceGrantKey(validated.guard, validated.digest, cwd, effectiveThreadId)}`;
 
   for (const existing of ctx.pending.values()) {
     if (!existing.settled && existing.coalesceKey === coalesceKey) {
@@ -371,13 +401,16 @@ async function handleGuardProtocolMessage(
     createdAt: new Date(nowMs).toISOString(),
     expiresAt: new Date(nowMs + timeoutMs).toISOString(),
     ...(parsedBundle.bundle ? { bundle: parsedBundle.bundle } : {}),
-    bundleEligible: plan ? false : parsedBundle.bundleEligible,
+    bundleEligible: plan || deploy ? false : parsedBundle.bundleEligible,
     wholeCommitGates: parsedBundle.wholeCommitGates,
     ...(plan ? { plan } : {}),
+    ...(deploy ? { deploy } : {}),
   };
 
-  const summary = parsedBundle.bundle?.summary ?? validated.displayCommand.slice(0, 3).join(" ");
-  const scope = parsedBundle.bundleEligible ? "bundle" : "once";
+  const summary = deploy
+    ? `${deploy.repo} deploy ${deploy.sha.slice(0, 7)}`
+    : (parsedBundle.bundle?.summary ?? validated.displayCommand.slice(0, 3).join(" "));
+  const scope = parsedBundle.bundleEligible && !deploy ? "bundle" : "once";
   const timer = setTimeout(() => {
     ctx.store.recordEvent({
       ts: new Date().toISOString(),
@@ -427,6 +460,14 @@ async function handleGuardProtocolMessage(
           summary,
           reason: "client socket closed while awaiting owner approval",
         });
+        if (deploy) {
+          ctx.finishPending(
+            entry,
+            "disconnected",
+            { ok: false, denied: false, error: "deploy caller disconnected" },
+            "deploy caller disconnected",
+          );
+        }
       }
     });
   } else {

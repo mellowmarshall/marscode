@@ -51,6 +51,14 @@ export async function declinePendingApprovals(
   return true;
 }
 
+export type ThreadApprovalOptionTone = "info" | "success" | "warning" | "muted";
+
+export interface ThreadPendingApprovalOption extends ProviderApprovalOption {
+  readonly tone?: ThreadApprovalOptionTone | undefined;
+  readonly disabled?: boolean | undefined;
+  readonly inlinePrimary?: boolean | undefined;
+}
+
 export interface ThreadPendingApproval {
   readonly requestId: RuntimeRequestId;
   readonly requestKind: ProviderRequestKind;
@@ -60,7 +68,7 @@ export interface ThreadPendingApproval {
   readonly reason?: string;
   readonly fullAccessOverride?: ProviderApprovalFullAccessOverride;
   readonly appName?: string;
-  readonly options?: ReadonlyArray<ProviderApprovalOption>;
+  readonly options?: ReadonlyArray<ThreadPendingApprovalOption>;
   readonly responseCapability: "live" | "not_resumable";
   readonly supportsFeedback?: boolean;
 }

@@ -8,6 +8,7 @@ import { normalizeRepoSlug } from "./digests.ts";
 
 export type DeployApprovalEnv = "default" | "test" | "prod" | "both";
 
+export const DEPLOY_APPROVAL_GUARD = "ship-queue-deploy" as const;
 export const DEPLOY_APPROVAL_KIND = "deploy_approval" as const;
 export const DEPLOY_APPROVAL_DEFAULT_TTL_MS = 30 * 60 * 1000;
 export const DEPLOY_APPROVAL_MIN_TTL_MS = 60 * 1000;

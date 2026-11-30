@@ -5,10 +5,13 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import { canonicalProtectedDiffSha256 } from "@t3tools/guard-protocol/digests";
+import { verifyDeployApproval } from "@t3tools/guard-protocol/deploy-approval";
+import { requestDeployApproval } from "@t3tools/guard-protocol/deploy-request";
 import { runGuardCli } from "@t3tools/guard-protocol/cli";
 import {
   bindGuardJob,
   identifyGuardThread,
+  notifyGuardJobMerged,
   requestGuardGrant,
   useGuardGrant,
 } from "@t3tools/guard-protocol/client";
@@ -20,7 +23,7 @@ import {
   shipOverrideCommand,
 } from "@t3tools/ship-queue/houseGate";
 import { defaultDeps, runShipQueueCli } from "@t3tools/ship-queue/cli";
-import { createJob, readJob, readLog } from "@t3tools/ship-queue/jobStore";
+import { createJob, readJob, readLog, updateJob } from "@t3tools/ship-queue/jobStore";
 import type { ShipForge } from "@t3tools/ship-queue/types";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
@@ -544,5 +547,133 @@ describe("owner approval flows against a real broker", () => {
     expect(readLog(houseRoot, houseJob.id)).toContain(
       `run: ${shipOverrideCommand({ worktree: failWt, branch: "feat/74-bind-err", protectedPaths: [".github/workflows/ci.yml"] })}`,
     );
+  });
+
+  it("brokers live deploy approval requests over the socket, enforces server-side prodGuard, signs Ed25519 envelopes, and handles Skip", async () => {
+    freezeDate();
+    const dir = tempDir("guard-flow-deploy-");
+    const queueRoot = NodePath.join(dir, "queue");
+    const worktree = NodePath.join(dir, "wt");
+    NodeFS.mkdirSync(worktree, { recursive: true });
+    const socketPath = NodePath.join(dir, "guard.sock");
+    const peer = { threadId: "thread-deploy", pid: 9500 };
+    const pendingWaiters: Array<(id: string) => void> = [];
+    const broker = new GuardGrantBroker({
+      socketPath,
+      signingStateDir: dir,
+      resolvePeerThreadId: async () => ({
+        verified: true,
+        threadId: peer.threadId,
+        peerPid: peer.pid,
+      }),
+      queueWorkerTrust: {
+        queueRoot,
+        isTrustedWorker: (pid) => pid === 9600,
+        isTrustedSubmitter: (pid) => pid === 9500,
+      },
+    });
+    broker.subscribe((ev) => {
+      if (ev.type === "pending_added") {
+        for (const w of pendingWaiters.splice(0)) w(ev.request.requestId);
+      }
+    });
+    await broker.start("linux");
+    cleanups.push(() => broker.close());
+
+    const commitSha = "a".repeat(40);
+    const { id: jobId } = createJob(
+      queueRoot,
+      {
+        repo: "example-org/example-repo",
+        primary: worktree,
+        worktree,
+        branch: "feat/deploy-modal",
+        base_branch: "main",
+        remote: "origin",
+        title: "Deploy modal test",
+        head_sha: commitSha,
+        thread_id: "thread-deploy",
+      },
+      "body\n",
+      { now: () => new Date(FIXED_NOW).toISOString() },
+    );
+
+    expect(
+      await bindGuardJob({ jobId, worktree, branch: "feat/deploy-modal", socketPath }),
+    ).toMatchObject({ ok: true, threadId: "thread-deploy" });
+
+    // Worker marks job merged and runs job_merged hook; binding remains alive until job ends.
+    updateJob(queueRoot, jobId, { merge_exit: 0, pr: 99 });
+    peer.threadId = "";
+    peer.pid = 9600;
+    expect(await notifyGuardJobMerged({ jobId, socketPath })).toMatchObject({ ok: true });
+
+    // Caller tries to spoof prodGuard.allowed = true on a test+prod repo with no testSha on disk.
+    const nextReq = new Promise<string>((resolve) => pendingWaiters.push(resolve));
+    const replyPromise = requestDeployApproval({
+      deploy: {
+        repo: "example-org/example-repo",
+        sha: commitSha,
+        baseRef: "origin/main",
+        pr: 99,
+        title: "Deploy modal test",
+        targets: { default: false, test: true, prod: true, postMergeTest: false },
+        prodGuard: { allowed: true },
+      },
+      cwd: worktree,
+      jobId,
+      socketPath,
+      timeoutMs: 30_000,
+    });
+    const reqId = await nextReq;
+    const pendingReq = broker.listPending().find((r) => r.requestId === reqId);
+    expect(pendingReq?.threadId).toBe("thread-deploy");
+    expect(pendingReq?.deploy?.prodGuard.allowed).toBe(false);
+
+    // Attempting solo prod while server-side prodGuard blocks it returns error and leaves modal pending.
+    const blocked = broker.resolveRequest(reqId, { decision: "approve", deployEnv: "prod" });
+    expect(blocked.found).toBe(true);
+    expect(blocked.error).toContain("Test");
+    expect(broker.listPending()).toHaveLength(1);
+
+    // Approving "both" signs an Ed25519 envelope and delivers it to the waiting worker socket.
+    const approved = broker.resolveRequest(reqId, {
+      decision: "approve",
+      deployEnv: "both",
+      approvedVia: "test:owner",
+    });
+    expect(approved).toMatchObject({ found: true, deployEnv: "both" });
+    const reply = await replyPromise;
+    expect(reply.ok).toBe(true);
+    expect(reply.env).toBe("both");
+    expect(reply.approval).toBeDefined();
+
+    const verified = verifyDeployApproval(reply.approval, broker.publicKeyPem, {
+      repo: "example-org/example-repo",
+      env: "prod",
+      commitSha,
+      nowMs: FIXED_NOW + 1_000,
+    });
+    expect(verified.ok).toBe(true);
+
+    // Skip path returns denied + skipped cleanly.
+    const skipReq = new Promise<string>((resolve) => pendingWaiters.push(resolve));
+    const skipReplyPromise = requestDeployApproval({
+      deploy: {
+        repo: "example-org/example-repo",
+        sha: "b".repeat(40),
+        baseRef: "origin/main",
+        targets: { default: true, test: false, prod: false, postMergeTest: false },
+        prodGuard: { allowed: true },
+      },
+      cwd: worktree,
+      jobId,
+      socketPath,
+      timeoutMs: 30_000,
+    });
+    const skipReqId = await skipReq;
+    broker.resolveRequest(skipReqId, { decision: "deny", reason: "Skipped by owner" });
+    const skipReply = await skipReplyPromise;
+    expect(skipReply).toMatchObject({ ok: false, denied: true, skipped: true });
   });
 });

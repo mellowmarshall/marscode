@@ -7,6 +7,7 @@ import * as NodeURL from "node:url";
 
 import { bindGuardJob, identifyGuardThread } from "@t3tools/guard-protocol/client";
 import { migrateLegacyMarscodeConfig } from "@t3tools/guard-protocol/config-home";
+import { requestDeployApproval } from "@t3tools/guard-protocol/deploy-request";
 
 import { isParkedOnChallenge, requestChallengeOverride } from "./challengeGate.ts";
 import { makeRemoteHostSyncChecker } from "./ciHostSync.ts";
@@ -94,6 +95,7 @@ export function defaultDeps(root: string): ShipQueueDeps {
     self: currentProcessIdentity(),
     watcherWaitMs: WATCHER_WAIT_MS,
     onMerged: [makeGuardMergedHook()],
+    requestDeployApproval: (input) => requestDeployApproval(input),
   };
 }
 

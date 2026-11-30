@@ -4,13 +4,10 @@ import * as NodePath from "node:path";
 
 import { parseShipDeclaration } from "./declaration.ts";
 import { extractBaseStepTree } from "./declarationValidation.ts";
-import {
-  declaredDeployTargets,
-  hasAnyDeployTarget,
-  recordPostMergeDeployState,
-} from "./deployState.ts";
+import { declaredDeployTargets, hasAnyDeployTarget } from "./deployState.ts";
 import { currentBranch, git, gitOut, revParse, worktreeChanges } from "./gitQueries.ts";
 import { appendLog, jobDir, listJobIds, mark, readJob, readLog, updateJob } from "./jobStore.ts";
+import { runPostMergeDeploy } from "./postMergeDeploy.ts";
 import { parseSafeStepCommand, runLocalStep } from "./stepRunner.ts";
 import type { JobRecord, ProcessRunner, ShipQueueDeps } from "./types.ts";
 
@@ -136,19 +133,14 @@ export async function runPostMergeSync(
     const hasDeployTargets = hasAnyDeployTarget(deployTargets);
     if (!cmdline) {
       if (!base.fetchFailed && hasDeployTargets) {
-        recordPostMergeDeployState({
-          root: deps.root,
-          repo: job.repo,
-          primary: job.primary,
+        await runPostMergeDeploy({
+          deps,
+          job,
+          pr,
           baseRef: base.baseRef,
           baseSha: base.baseSha,
           decl,
-          jobId: job.id,
-          pr,
-          threadId: job.thread_id,
-          title: job.title,
           postMergeRan: false,
-          now: deps.clock.now(),
         });
       }
       return;
@@ -242,20 +234,15 @@ export async function runPostMergeSync(
     recordSyncStep(deps.root, job.id, res.exitCode, ms);
     recordSyncExit(deps.root, job.id, res.exitCode);
     if (hasDeployTargets) {
-      recordPostMergeDeployState({
-        root: deps.root,
-        repo: job.repo,
-        primary: job.primary,
+      await runPostMergeDeploy({
+        deps,
+        job,
+        pr,
         baseRef: base.baseRef,
         baseSha: base.baseSha,
         decl,
-        jobId: job.id,
-        pr,
-        threadId: job.thread_id,
-        title: job.title,
         postMergeRan: true,
         postMergeExit: res.exitCode,
-        now: deps.clock.now(),
       });
     }
   } catch (err) {

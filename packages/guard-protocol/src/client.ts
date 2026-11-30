@@ -94,7 +94,7 @@ export function resolveGuardSocketPath(
   }
 }
 
-function resolveRequestTimeoutMs(
+export function resolveGuardRequestTimeoutMs(
   env: NodeJS.ProcessEnv = process.env,
   explicitMs?: number,
 ): number {
@@ -115,7 +115,7 @@ function resolveRequestTimeoutMs(
   return DEFAULT_REQUEST_TIMEOUT_MS;
 }
 
-function sendGuardRpc(
+export function sendGuardRpc(
   socketPath: string,
   payload: Record<string, unknown>,
   timeoutMs: number,
@@ -245,7 +245,7 @@ export interface GuardGrantQuery {
   readonly allowTestOverride?: boolean | undefined;
 }
 
-function buildBasePayload(
+export function buildGuardBasePayload(
   input: GuardGrantQuery & { readonly op: GrantOp },
 ): Record<string, unknown> {
   const env = input.env ?? process.env;
@@ -275,7 +275,7 @@ function socketFor(input: GuardGrantQuery): string | null {
 async function queryGrant(op: "check" | "use", input: GuardGrantQuery): Promise<GuardGrantReply> {
   const sock = socketFor(input);
   if (!sock) return { ok: false, errCode: "unreachable", error: "guard socket unavailable" };
-  const res = await sendGuardRpc(sock, buildBasePayload({ ...input, op }), CHECK_TIMEOUT_MS);
+  const res = await sendGuardRpc(sock, buildGuardBasePayload({ ...input, op }), CHECK_TIMEOUT_MS);
   if (!res.ok) return { ok: false, errCode: res.errCode, error: res.errCode };
   return parseGrantReply(res.data);
 }
@@ -286,7 +286,7 @@ export async function peekGuardGrant(input: GuardGrantQuery): Promise<boolean> {
   if (!sock) return false;
   const res = await sendGuardRpc(
     sock,
-    buildBasePayload({ ...input, op: "peek" }),
+    buildGuardBasePayload({ ...input, op: "peek" }),
     CHECK_TIMEOUT_MS,
   );
   return res.ok && res.data.ok === true;
@@ -317,9 +317,9 @@ export async function requestGuardGrant(
 ): Promise<GuardGrantReply> {
   const sock = socketFor(input);
   if (!sock) return { ok: false, errCode: "unreachable", error: "guard socket unavailable" };
-  const timeoutMs = resolveRequestTimeoutMs(input.env, input.timeoutMs);
+  const timeoutMs = resolveGuardRequestTimeoutMs(input.env, input.timeoutMs);
   const payload: Record<string, unknown> = {
-    ...buildBasePayload({ ...input, op: "request" }),
+    ...buildGuardBasePayload({ ...input, op: "request" }),
     refusal: input.refusal,
     proposed_reason: input.proposedReason ?? "",
     timeout: Math.ceil(timeoutMs / 1_000),

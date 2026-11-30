@@ -1,6 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off - Extracts registered repo basenames for exception toggles.
 import * as NodePath from "node:path";
 
+import { isValidDeployApprovalEnv } from "@t3tools/guard-protocol/deploy-approval";
 import { normalizeExceptions, PLAYBOOK_EXCEPTION_SECTIONS } from "@t3tools/playbook/bypass";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
@@ -199,10 +200,19 @@ export const handleGuardRoute = Effect.fn("DevtoolsGuardRoutes.handle")(function
     }
     const rawScope = parsed.value.scope;
     const scope = rawScope === "bundle" ? "bundle" : rawScope === "once" ? "once" : undefined;
+    const rawDeployEnv = parsed.value.deployEnv;
+    if (rawDeployEnv !== undefined && !isValidDeployApprovalEnv(rawDeployEnv)) {
+      return helpers.jsonResponse(
+        { error: "deployEnv must be 'default', 'test', 'prod', or 'both'" },
+        400,
+      );
+    }
+    const deployEnv = isValidDeployApprovalEnv(rawDeployEnv) ? rawDeployEnv : undefined;
     const reason = typeof parsed.value.reason === "string" ? parsed.value.reason : undefined;
     const result = broker.resolveRequest(resolveMatch[1], {
       decision,
       scope,
+      deployEnv,
       reason,
       approvedVia: `${helpers.session.method}:${helpers.session.subject}`,
     });
@@ -211,6 +221,9 @@ export const handleGuardRoute = Effect.fn("DevtoolsGuardRoutes.handle")(function
         { error: "Pending guard request not found or already resolved" },
         404,
       );
+    }
+    if (result.error) {
+      return helpers.jsonResponse({ error: result.error }, 400);
     }
     if (result.persisted) {
       const ok = yield* Effect.promise(() => result.persisted!);
@@ -222,6 +235,7 @@ export const handleGuardRoute = Effect.fn("DevtoolsGuardRoutes.handle")(function
       ok: true,
       decision,
       ...(result.scope ? { scope: result.scope } : {}),
+      ...(result.deployEnv ? { deployEnv: result.deployEnv } : {}),
       ...(result.grantId ? { grantId: result.grantId } : {}),
     });
   }
