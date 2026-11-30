@@ -35,7 +35,7 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import * as ServerConfig from "../config.ts";
-import { readOnlyEmulatorArgs } from "./DeviceLeases.ts";
+import { hostGpuEmulatorArgs, readOnlyEmulatorArgs } from "./DeviceLeases.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import { releaseAgentDeviceSession } from "./AgentDeviceTarget.ts";
 import * as DeviceHost from "./DeviceHost.ts";
@@ -209,6 +209,11 @@ const hubEnvironment = Effect.fn("LocalDeviceHost.hubEnvironment")(function* (
       .join(" ");
   const platform = yield* HostProcess.Platform;
   const uid = yield* HostProcess.UserId;
+  const hostGpu = hostGpuEmulatorArgs(env, platform);
+  if (hostGpu)
+    env.EXPO_DEVICE_HUB_EMULATOR_EXTRA_ARGS = [hostGpu, env.EXPO_DEVICE_HUB_EMULATOR_EXTRA_ARGS]
+      .filter(Boolean)
+      .join(" ");
   if (env.ANDROID_HOME) {
     const path = yield* Path.Path;
     const runner = yield* ProcessRunner.ProcessRunner;

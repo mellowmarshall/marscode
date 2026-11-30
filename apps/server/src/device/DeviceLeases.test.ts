@@ -10,6 +10,7 @@ import {
   MAX_DEVICE_LEASE_TTL_SECONDS,
   MAX_LOCAL_EMULATORS,
   makeDeviceLeases,
+  hostGpuEmulatorArgs,
   readOnlyEmulatorArgs,
 } from "./DeviceLeases.ts";
 
@@ -93,6 +94,26 @@ describe("deviceLeaseOptions", () => {
     expect(readOnlyEmulatorArgs({ ...optIn, T3CODE_DEVICE_MAX_LOCAL_EMULATORS: "2" })).toBe(
       "-read-only -no-snapshot",
     );
+  });
+
+  it("puts emulators on the host GPU only on a Linux server with a display and no caller choice", () => {
+    expect(hostGpuEmulatorArgs({ DISPLAY: ":0" }, "linux")).toBe("-gpu host");
+    expect(hostGpuEmulatorArgs({ WAYLAND_DISPLAY: "wayland-0" }, "linux")).toBe("-gpu host");
+    expect(hostGpuEmulatorArgs({}, "linux")).toBeUndefined();
+    expect(hostGpuEmulatorArgs({ DISPLAY: "" }, "linux")).toBeUndefined();
+    expect(hostGpuEmulatorArgs({ DISPLAY: ":0" }, "darwin")).toBeUndefined();
+    expect(hostGpuEmulatorArgs({ DISPLAY: ":0" }, "win32")).toBeUndefined();
+    for (const extra of ["-gpu swiftshader_indirect", "-memory 4096 -gpu off", "-gpu"]) {
+      expect(
+        hostGpuEmulatorArgs({ DISPLAY: ":0", EXPO_DEVICE_HUB_EMULATOR_EXTRA_ARGS: extra }, "linux"),
+      ).toBeUndefined();
+    }
+    expect(
+      hostGpuEmulatorArgs(
+        { DISPLAY: ":0", EXPO_DEVICE_HUB_EMULATOR_EXTRA_ARGS: "-memory 4096" },
+        "linux",
+      ),
+    ).toBe("-gpu host");
   });
 });
 

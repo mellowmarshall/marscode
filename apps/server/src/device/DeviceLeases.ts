@@ -57,6 +57,21 @@ export const readOnlyEmulatorArgs = (env: NodeJS.ProcessEnv): string | undefined
     ? "-read-only -no-snapshot"
     : undefined;
 
+/**
+ * The hub boots emulators with `-gpu auto -no-window`, which is software rendering when there is no
+ * window; qemu has crashed there on apps that draw through Skia texture views. A Linux server with a
+ * display can reach the host GPU instead. A `-gpu` the caller set is left alone.
+ */
+export const hostGpuEmulatorArgs = (
+  env: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform,
+): string | undefined =>
+  platform === "linux" &&
+  Boolean(env.DISPLAY || env.WAYLAND_DISPLAY) &&
+  !/(^|\s)-gpu(\s|$)/.test(env.EXPO_DEVICE_HUB_EMULATOR_EXTRA_ARGS ?? "")
+    ? "-gpu host"
+    : undefined;
+
 export interface DeviceLeaseRequest {
   readonly threadId: ThreadId;
   readonly hostId: DeviceHostId;
