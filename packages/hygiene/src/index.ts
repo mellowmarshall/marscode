@@ -20,5 +20,10 @@ export type {
   ScanOptions,
 } from "./hygieneTypes.ts";
 export { checkIdentity } from "./identity.ts";
+export {
+  isPrivateRepoHygieneEnforced,
+  parseHygieneSetting,
+  type PrivateHygienePolicyOptions,
+} from "./privateHygienePolicy.ts";
 export { formatFinding, scanText, type TextScanOptions } from "./textScan.ts";
 export { scanTree } from "./treeScan.ts";

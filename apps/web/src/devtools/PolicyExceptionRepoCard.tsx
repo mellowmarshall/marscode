@@ -10,6 +10,7 @@ import { resolveCanonicalPlaybookSections, type PlaybookExceptionSection } from 
 export interface RepoExceptionState {
   readonly guardsEnabled: boolean;
   readonly dependenciesEnabled: boolean;
+  readonly hygieneEnforced: boolean;
   readonly playbookEntries: Readonly<Record<string, string>>;
 }
 
@@ -36,6 +37,7 @@ export function PolicyExceptionRepoCard({
   state,
   sections,
   isPlaybookRepo,
+  wildcardHygieneEnforced = false,
   isExpanded,
   disabled,
   confirmWildcardGuards,
@@ -49,6 +51,7 @@ export function PolicyExceptionRepoCard({
   readonly state: RepoExceptionState;
   readonly sections: ReadonlyArray<PlaybookExceptionSection>;
   readonly isPlaybookRepo: boolean;
+  readonly wildcardHygieneEnforced?: boolean;
   readonly isExpanded: boolean;
   readonly disabled: boolean;
   readonly confirmWildcardGuards: boolean;
@@ -58,7 +61,7 @@ export function PolicyExceptionRepoCard({
   readonly onConfirmWildcardPlaybookChange: (next: boolean) => void;
   readonly onToggle: (
     repo: string,
-    scope: "guards" | "playbook" | "dependencies",
+    scope: "guards" | "playbook" | "dependencies" | "hygiene",
     key: string,
     enabled: boolean,
   ) => void;
@@ -69,6 +72,8 @@ export function PolicyExceptionRepoCard({
     ? sections.length + extraRuleKeys.length
     : waivedSections.size + extraRuleKeys.length;
   const hasAnyWaiver = state.guardsEnabled || state.dependenciesEnabled || activeWaiverCount > 0;
+  const inheritedWildcardHygiene = repo !== "*" && wildcardHygieneEnforced;
+  const isHygieneEffective = state.hygieneEnforced || inheritedWildcardHygiene;
 
   return (
     <div data-exception-repo={repo} className="rounded-lg border border-border bg-card/60">
@@ -102,6 +107,11 @@ export function PolicyExceptionRepoCard({
           {state.dependenciesEnabled ? (
             <Badge size="sm" variant="secondary">
               <T>Deps exempt</T>
+            </Badge>
+          ) : null}
+          {isHygieneEffective ? (
+            <Badge size="sm" variant="info">
+              <T>Public hygiene</T>
             </Badge>
           ) : null}
           {wildcardKey ? (
@@ -188,6 +198,29 @@ export function PolicyExceptionRepoCard({
               aria-label={gt("Enforce Renovate dependency gate for {repo}", { repo })}
               onCheckedChange={(checked) => {
                 onToggle(repo, "dependencies", "dependencies", !Boolean(checked));
+              }}
+            />
+          </div>
+
+          <div className="flex items-center justify-between gap-3 rounded-md border border-border/60 bg-muted/20 px-3 py-2">
+            <div className="min-w-0">
+              <div className="text-xs font-medium text-foreground">
+                <T>Public hygiene (private repo)</T>
+              </div>
+              <div className="font-mono text-2xs text-muted-foreground">
+                {repo === "*"
+                  ? gt("hygiene · enforce on all private repos")
+                  : inheritedWildcardHygiene
+                    ? gt("hygiene · enforced via * (all repos)")
+                    : gt("hygiene · public repos always enforced")}
+              </div>
+            </div>
+            <Switch
+              checked={isHygieneEffective}
+              disabled={disabled || inheritedWildcardHygiene}
+              aria-label={gt("Enforce public hygiene for {repo}", { repo })}
+              onCheckedChange={(checked) => {
+                onToggle(repo, "hygiene", "hygiene", Boolean(checked));
               }}
             />
           </div>

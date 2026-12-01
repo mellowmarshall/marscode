@@ -20,9 +20,14 @@ export function fullScan(input: {
   readonly denylist: ReadonlyArray<DenyRule> | null;
   readonly policy: HygienePolicy;
   readonly githubTexts: ReadonlyArray<GithubText>;
+  readonly targetRepo?: string | undefined;
 }): HygieneRun {
   const started = NodePerfHooks.performance.now();
-  const options = { denylist: input.denylist, policy: input.policy };
+  const options = {
+    denylist: input.denylist,
+    policy: input.policy,
+    ...(input.targetRepo ? { targetRepo: input.targetRepo } : {}),
+  };
   const findings: Finding[] = [
     ...scanTree(input.root, options),
     ...scanRange(input.root, input.baseSha, options),

@@ -619,4 +619,79 @@ describe("issue toolkit handlers", () => {
         expect(error.message).not.toContain("/home/dev");
       }),
   );
+
+  it.effect(
+    "enforces hygiene and neutral attribution on a private repository opted in via exceptions.json",
+    () =>
+      Effect.gen(function* () {
+        const denylist = yield* GitHubProseTestkit.tempDenylist(
+          [
+            "@class host-names",
+            "widget-box-[0-9]+",
+            "@class private-repos",
+            "t3tools/(?!public-repo\\b)[a-z0-9._-]+",
+            "\\bt3code\\b",
+            "\\bother-private\\b",
+          ].join("\n"),
+        );
+        const excFile = yield* GitHubProseTestkit.tempDenylist(
+          JSON.stringify({ repos: { "t3tools/t3code": { hygiene: "enforced" } } }),
+        );
+        const posted: Array<string> = [];
+        const issueLayer = Layer.mock(IssueService.IssueService)({
+          detail: () => Effect.succeed(detail),
+          linkMetadata: () => Effect.succeed(detail),
+          projectScope: (projectId) =>
+            Effect.succeed({
+              projectId,
+              tracker: GITHUB,
+              host: "github.com",
+              scope: "t3tools/t3code",
+            }),
+          resolveUrl: (url) =>
+            Effect.succeed({
+              projectId: PROJECT_ID,
+              tracker: GITHUB,
+              host: "github.com",
+              scope: "t3tools/t3code",
+              key: url.split("/").at(-1)!,
+              writable: true,
+            }),
+          comment: (input) => Effect.sync(() => void posted.push(input.body)),
+        });
+        const harness = yield* makeHarness([], issueLayer, {
+          visibility: { "t3tools/t3code": "private" },
+          env: {
+            HOME: "/home/dev",
+            MARSCODE_HYGIENE_DENYLIST: denylist,
+          },
+          exceptionsPaths: [excFile],
+        });
+
+        // Sensitive text and other private repos are rejected.
+        const rejected = yield* harness
+          .call("comment_on_issue", {
+            key: "42",
+            body: "On widget-box-9 referencing t3tools/other-private",
+          })
+          .pipe(Effect.flip);
+        expect(rejected).toMatchObject({
+          _tag: "GitHubTextRejectedError",
+          findings: [
+            "host-names body:1 (private:host-names)",
+            "private-repos body:1 (private:private-repos)",
+          ],
+        });
+        expect(rejected.message).toContain("private with hygiene enforced");
+        expect(rejected.message).not.toContain("t3tools/t3code");
+        expect(posted).toEqual([]);
+
+        // Self-reference passes and gets neutral public attribution (drops non-UUID thread title/ids).
+        yield* harness.call("comment_on_issue", {
+          key: "42",
+          body: "Fix issue in t3code (t3tools/t3code).",
+        });
+        expect(posted).toEqual(["Fix issue in t3code (t3tools/t3code)."]);
+      }),
+  );
 });

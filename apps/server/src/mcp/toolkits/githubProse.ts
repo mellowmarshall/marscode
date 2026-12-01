@@ -3,7 +3,13 @@ import {
   type OrchestrationV2ThreadShell,
   SourceControlProviderKind,
 } from "@t3tools/contracts";
-import { displayPath, formatFinding, loadDenylist, scanText } from "@t3tools/hygiene";
+import {
+  displayPath,
+  formatFinding,
+  isPrivateRepoHygieneEnforced,
+  loadDenylist,
+  scanText,
+} from "@t3tools/hygiene";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { stampAgentProse } from "@t3tools/shared/githubAttribution";
 import * as Context from "effect/Context";
@@ -115,24 +121,35 @@ const stamp = Effect.fn("McpGitHubProse.stamp")(function* (
   );
 });
 
-const make = Effect.gen(function* () {
+const make = Effect.fn("McpGitHubProse.make")(function* (options?: {
+  readonly exceptionsPaths?: ReadonlyArray<string> | undefined;
+}) {
   const visibility = yield* RepositoryVisibility.RepositoryVisibility;
 
   const scan = Effect.fn("McpGitHubProse.scan")(function* (
     where: string,
     scope: string,
     texts: ReadonlyArray<{ readonly source: string; readonly text: string | undefined }>,
+    targetRepo?: string,
   ) {
     const env = yield* HostProcess.Environment;
     const denylist = loadDenylist(env);
     if (denylist.kind !== "loaded") {
+      const repoDesc = targetRepo ? "a hygiene-enforced private repository" : "a public repository";
       return yield* new GitHubTextRejectedError({
         findings: [],
-        detail: `Text for ${where} (${scope}) was not posted: the private denylist at ${displayPath(denylist.path, env)} is ${denylist.kind}; it is required before text posts to a public repository (PLAYBOOK §16.3/§16.5).`,
+        detail: `Text for ${where} (${scope}) was not posted: the private denylist at ${displayPath(denylist.path, env)} is ${denylist.kind}; it is required before text posts to ${repoDesc} (PLAYBOOK §16.3/§16.5).`,
       });
     }
     const findings = texts.flatMap(({ source, text }) =>
-      text ? scanText(text, { source, surface: "github-text", denylist: denylist.rules }) : [],
+      text
+        ? scanText(text, {
+            source,
+            surface: "github-text",
+            denylist: denylist.rules,
+            ...(targetRepo ? { targetRepo } : {}),
+          })
+        : [],
     );
     if (findings.length > 0) {
       return yield* new GitHubTextRejectedError({
@@ -146,21 +163,34 @@ const make = Effect.gen(function* () {
     input: GitHubProseInput<Body>,
   ) {
     const audience = input.target === null ? "private" : yield* visibility.of(input.target);
-    if (audience !== "private") {
+    const repoSlug = input.target?.repository?.trim() || "";
+    const privateHygiene =
+      audience === "private" &&
+      Boolean(repoSlug) &&
+      isPrivateRepoHygieneEnforced(
+        repoSlug,
+        options?.exceptionsPaths ? { exceptionsPaths: options.exceptionsPaths } : undefined,
+      );
+    if (audience !== "private" || privateHygiene) {
       yield* scan(
-        input.target?.repository ?? "the repository",
-        audience === "public" ? "public" : "visibility unknown, treated as public",
+        privateHygiene ? "the repository" : (input.target?.repository ?? "the repository"),
+        privateHygiene
+          ? "private with hygiene enforced"
+          : audience === "public"
+            ? "public"
+            : "visibility unknown, treated as public",
         [
           { source: "title", text: input.title },
           { source: "body", text: input.body },
           ...(input.comments ?? []).map((text, i) => ({ source: `comment-${i + 1}`, text })),
         ],
+        privateHygiene ? repoSlug : undefined,
       );
     }
     if (input.body === undefined) return input.body;
     const stamped: string = yield* stamp(
       input.body,
-      audience === "private" ? "private" : "public",
+      audience === "private" && !privateHygiene ? "private" : "public",
       input.thread,
     );
     return stamped as Body;
@@ -169,4 +199,8 @@ const make = Effect.gen(function* () {
   return McpGitHubProse.of({ prepare });
 });
 
-export const layer = Layer.effect(McpGitHubProse, make);
+export const makeLayer = (options?: {
+  readonly exceptionsPaths?: ReadonlyArray<string> | undefined;
+}) => Layer.effect(McpGitHubProse, make(options));
+
+export const layer = makeLayer();

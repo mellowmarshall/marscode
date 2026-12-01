@@ -16,6 +16,7 @@ import {
 } from "./jobStore.ts";
 import { markerValue } from "./markers.ts";
 import { releaseRepoLock, tryAcquireRepoLock } from "./processLocks.ts";
+import { reviewContainsSecret } from "./submitReview.ts";
 import type { Clock, JobRecord, ShipQueueDeps } from "./types.ts";
 
 const MAX_REASON_CHARS = 1_000;
@@ -161,12 +162,35 @@ export async function postOverrideComment(
   const key = `${pr}.${override.at.replace(/[^0-9A-Za-z]/g, "")}`;
   const posted = NodePath.join(jobDir(deps.root, job.id), "work", `override-posted.${key}`);
   if (NodeFS.existsSync(posted)) return;
+  const body = overrideBodySection(override.reason);
+  if (await reviewContainsSecret(deps, job.worktree, body)) {
+    appendLog(
+      deps.root,
+      job.id,
+      `override: withheld from PR #${pr}: secret scanner flagged output`,
+    );
+    return;
+  }
+  const hygiene = await deps.commentHygieneScan({
+    jobId: job.id,
+    queueRoot: deps.root,
+    worktree: job.worktree,
+    repo: job.repo,
+    baseSha: job.rebased_onto,
+    source: "challenge-override",
+    text: body,
+  });
+  if (!hygiene.ok) {
+    const details = hygiene.findings.length > 0 ? `\n${hygiene.findings.join("\n")}` : "";
+    appendLog(deps.root, job.id, `override: withheld from PR #${pr}: ${hygiene.reason}${details}`);
+    return;
+  }
   try {
     await deps.forge.commentOnPullRequest({
       cwd: job.worktree,
       repo: job.repo,
       number: pr,
-      body: overrideBodySection(override.reason),
+      body,
     });
     NodeFS.mkdirSync(NodePath.dirname(posted), { recursive: true });
     NodeFS.writeFileSync(posted, "");

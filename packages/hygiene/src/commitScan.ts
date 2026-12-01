@@ -36,6 +36,7 @@ function patchFindings(patch: string, options: Scoped, prefix: string): Finding[
         denylist: options.denylist,
         policy: options.policy,
         file,
+        targetRepo: options.targetRepo,
       }),
     );
   }
@@ -74,6 +75,7 @@ export function identityFindings(
     surface: "commit-metadata",
     denylist: options.denylist,
     policy: options.policy,
+    targetRepo: options.targetRepo,
   });
   return [...out, ...meta.map((finding) => ({ ...finding, line: 0 }))];
 }
@@ -85,7 +87,12 @@ export function messageFindings(
   options: ScanOptions,
 ): ReadonlyArray<Finding> {
   const out: Finding[] = [
-    ...scanText(message, { source, surface: "history", denylist: options.denylist }),
+    ...scanText(message, {
+      source,
+      surface: "history",
+      denylist: options.denylist,
+      targetRepo: options.targetRepo,
+    }),
   ];
   for (const trailer of trailerEmails(message)) {
     if (checkTrailerEmail(trailer.email)) continue;

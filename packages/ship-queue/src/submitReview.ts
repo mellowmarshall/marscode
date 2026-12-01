@@ -308,6 +308,7 @@ export async function postAdversarialReview(
     appendLog(deps.root, job.id, `adversarial-review: no forge comments; kept at ${review}`);
     return;
   }
+  const body = formatAdversarialReviewComment(text, job.id, job.branch);
   if (await reviewContainsSecret(deps, job.worktree, text)) {
     appendLog(
       deps.root,
@@ -316,12 +317,30 @@ export async function postAdversarialReview(
     );
     return;
   }
+  const hygiene = await deps.commentHygieneScan({
+    jobId: job.id,
+    queueRoot: deps.root,
+    worktree: job.worktree,
+    repo: job.repo,
+    baseSha: job.rebased_onto,
+    source: "adversarial-review",
+    text: body,
+  });
+  if (!hygiene.ok) {
+    const details = hygiene.findings.length > 0 ? `\n${hygiene.findings.join("\n")}` : "";
+    appendLog(
+      deps.root,
+      job.id,
+      `adversarial-review: withheld from PR #${pr}: ${hygiene.reason}; kept at ${review}${details}`,
+    );
+    return;
+  }
   try {
     await deps.forge.commentOnPullRequest({
       cwd: job.worktree,
       repo: job.repo,
       number: pr,
-      body: formatAdversarialReviewComment(text, job.id, job.branch),
+      body,
     });
     NodeFS.mkdirSync(workDir, { recursive: true });
     NodeFS.writeFileSync(posted, "");

@@ -162,6 +162,7 @@ describe("ship-queue worker cross-repo concurrency", () => {
         return [];
       },
       hygieneScan: async () => ({ kind: "pass", log: "hygiene: clean" }),
+      commentHygieneScan: async () => ({ ok: true }),
       declarationChallenge: undefined,
       ciPlacer: undefined,
       ensureRemoteHostCurrent: undefined,

@@ -1,5 +1,11 @@
 // PLAYBOOK §16 text guard: scans every text a gh (or glab/tea) call would post before it reaches a public repo.
-import { displayPath, formatFinding, loadDenylist, scanText } from "@t3tools/hygiene";
+import {
+  displayPath,
+  formatFinding,
+  isPrivateRepoHygieneEnforced,
+  loadDenylist,
+  scanText,
+} from "@t3tools/hygiene";
 
 import { normalizeApiPath } from "./ghApiGuard.ts";
 import {
@@ -22,6 +28,10 @@ import { inspectRepo, parseRepoSlugArg } from "./repoScope.ts";
 
 export interface GhTextGuardOptions extends TextReadOptions {
   readonly env: NodeJS.ProcessEnv;
+  /** Programmatic test-only flag (never populated from CLI/env in production). */
+  readonly testMode?: boolean | undefined;
+  /** Programmatic test-only exceptions.json paths override. */
+  readonly exceptionsPaths?: ReadonlyArray<string> | undefined;
 }
 
 function apiTarget(
@@ -140,10 +150,40 @@ export function decideGhText(
   const effective = expandNonShellGhAliases(args, cwd, config) ?? args;
   const posted = postedTexts(effective, cwd, config, options);
   if (!posted || isEmptyPost(posted)) return ALLOW_VERDICT;
-  if (posted.slugs.length === 0 && posted.creating !== undefined) return ALLOW_VERDICT;
+  const policyOptions = {
+    ...(options.exceptionsPaths ? { exceptionsPaths: options.exceptionsPaths } : {}),
+    ...(options.testMode === true ? { env: options.env, allowEnvOverride: true } : {}),
+  };
+  if (posted.slugs.length === 0 && posted.creating !== undefined) {
+    const enforcedCreating = posted.creating.filter((slug) =>
+      isPrivateRepoHygieneEnforced(slug, policyOptions),
+    );
+    if (enforcedCreating.length === 0) return ALLOW_VERDICT;
+    return judgePosted(
+      "gh",
+      posted,
+      "private",
+      options,
+      "",
+      enforcedCreating.length === 1 ? enforcedCreating[0] : undefined,
+    );
+  }
   // Any public or unknown candidate makes the whole call public.
   const visibilities = posted.slugs.map((slug) => resolveRepoVisibility(slug, config, options.env));
-  if (visibilities.length > 0 && visibilities.every(isPrivateVisibility)) return ALLOW_VERDICT;
+  if (visibilities.length > 0 && visibilities.every(isPrivateVisibility)) {
+    const enforcedPrivate = posted.slugs.filter((slug) =>
+      isPrivateRepoHygieneEnforced(slug, policyOptions),
+    );
+    if (enforcedPrivate.length === 0) return ALLOW_VERDICT;
+    return judgePosted(
+      "gh",
+      posted,
+      "private",
+      options,
+      "",
+      posted.slugs.length === 1 ? posted.slugs[0] : undefined,
+    );
+  }
   const visibility = visibilities.includes("public") ? "public" : "unknown";
   // Name only the public candidates: a private one's name must not reach the refusal text.
   const where = posted.slugs.filter((_, i) => visibilities[i] === "public").join(", ");
@@ -161,10 +201,16 @@ function judgePosted(
   visibility: RepoVisibility,
   options: GhTextGuardOptions,
   publicTargets: string,
+  targetRepo?: string,
 ): GuardVerdict {
   if (isEmptyPost(posted)) return ALLOW_VERDICT;
   const where = publicTargets || "the target repo";
-  const scope = visibility === "public" ? "public" : "of unknown visibility, so treated as public";
+  const scope =
+    visibility === "public"
+      ? "public"
+      : isPrivateVisibility(visibility)
+        ? "private with hygiene enforced"
+        : "of unknown visibility, so treated as public";
   const head = `host guard text-guard: refusing ${tool} text for ${where} (${scope})`;
   if (posted.editor) {
     return {
@@ -180,13 +226,21 @@ function judgePosted(
   }
   const denylist = loadDenylist(options.env);
   if (denylist.kind !== "loaded") {
+    const repoDesc = isPrivateVisibility(visibility)
+      ? "a hygiene-enforced private repo"
+      : "a public repo";
     return {
       verdict: "deny",
-      reason: `${head}: the private denylist at ${displayPath(denylist.path, options.env)} is ${denylist.kind}; it is required before text posts to a public repo (PLAYBOOK §16.3/§16.5).`,
+      reason: `${head}: the private denylist at ${displayPath(denylist.path, options.env)} is ${denylist.kind}; it is required before text posts to ${repoDesc} (PLAYBOOK §16.3/§16.5).`,
     };
   }
   const findings = posted.texts.flatMap(({ source, text }) =>
-    scanText(text, { source, surface: "github-text", denylist: denylist.rules }),
+    scanText(text, {
+      source,
+      surface: "github-text",
+      denylist: denylist.rules,
+      ...(targetRepo ? { targetRepo } : {}),
+    }),
   );
   if (findings.length === 0) return ALLOW_VERDICT;
   return {

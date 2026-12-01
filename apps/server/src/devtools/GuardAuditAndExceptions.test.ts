@@ -789,6 +789,29 @@ describe("Guard audit stats, refusals.jsonl, and privileged /guards/exceptions A
       );
       expect(offRes.status).toBe(200);
       expect(JSON.parse(NodeFS.readFileSync(excPath, "utf8"))).toEqual({ repos: {} });
+
+      // Toggle private-repo public hygiene ON then OFF.
+      const hygieneOnRes = await handler(
+        new Request("http://127.0.0.1/api/devtools/guards/exceptions", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ repo: "app-a", scope: "hygiene", key: "hygiene", enabled: true }),
+        }),
+      );
+      expect(hygieneOnRes.status).toBe(200);
+      expect(JSON.parse(NodeFS.readFileSync(excPath, "utf8"))).toEqual({
+        repos: { "app-a": { hygiene: "enforced" } },
+      });
+
+      const hygieneOffRes = await handler(
+        new Request("http://127.0.0.1/api/devtools/guards/exceptions", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ repo: "app-a", scope: "hygiene", key: "hygiene", enabled: false }),
+        }),
+      );
+      expect(hygieneOffRes.status).toBe(200);
+      expect(JSON.parse(NodeFS.readFileSync(excPath, "utf8"))).toEqual({ repos: {} });
     } finally {
       await dispose();
     }

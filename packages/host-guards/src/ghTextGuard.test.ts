@@ -561,4 +561,111 @@ describe("gh text guard", () => {
     expect(titled).toContain("Fix Login Bug");
     expect(titled).toContain(`Agent Thread: ${THREAD}`);
   });
+
+  it("enforces hygiene and neutral attribution on an opted-in private repo while allowing its own slug", async () => {
+    const fx = makeFixture();
+    const denylistPath = NodePath.join(fx.root, "public-hygiene.denylist");
+    NodeFS.writeFileSync(
+      denylistPath,
+      [
+        "@class host-names",
+        "widget-box-[0-9]+",
+        "@class private-repos",
+        "example-org/(?!public-app\\b)[a-z0-9._-]+",
+        "\\bdemo-app\\b",
+        "\\bsecret-app\\b",
+      ].join("\n"),
+      { mode: 0o600 },
+    );
+    const excPath = NodePath.join(fx.root, "exceptions.json");
+    NodeFS.writeFileSync(
+      excPath,
+      JSON.stringify({ repos: { [REPO]: { hygiene: "enforced" } } }),
+      "utf8",
+    );
+    const optedEnv = (extra: NodeJS.ProcessEnv = {}) =>
+      fx.env("private", {
+        HOST_GUARDS_TEST: "1",
+        DEVTOOLS_EXCEPTIONS: excPath,
+        ...extra,
+      });
+
+    // Mentioning the private repo's own name/slug is allowed.
+    expect(
+      decideGhText(comment(`Fix parser in demo-app (${REPO}).`), fx.root, fx.config, {
+        env: fx.env("private"),
+        exceptionsPaths: [excPath],
+      }).verdict,
+    ).toBe("allow");
+
+    // Mentioning another private repo, hostname, or local path is refused without leaking the repo slug.
+    const denied = decideGhText(
+      comment(`See /data/Dev/demo-app on ${BANNED_HOST} and example-org/secret-app`),
+      fx.root,
+      fx.config,
+      { env: fx.env("private"), exceptionsPaths: [excPath] },
+    );
+    expect(denied.verdict).toBe("deny");
+    expect(denied.reason).toContain("private with hygiene enforced");
+    expect(denied.reason).toContain("data-layout body:1 (public:data-dev-root)");
+    expect(denied.reason).toContain("host-names body:1 (private:host-names)");
+    expect(denied.reason).toContain("private-repos body:1 (private:private-repos)");
+    expect(denied.reason).not.toContain(REPO);
+    expect(denied.reason).not.toMatch(/widget|secret-app/);
+
+    // Forged HOST_GUARDS_TEST + DEVTOOLS_EXCEPTIONS in caller env cannot bypass hygiene outside testMode.
+    const emptyExcPath = NodePath.join(fx.root, "empty-exceptions.json");
+    NodeFS.writeFileSync(emptyExcPath, JSON.stringify({ repos: {} }), "utf8");
+    const forgedBypass = decideGhText(comment(`On ${BANNED_HOST}`), fx.root, fx.config, {
+      env: fx.env("private", {
+        HOST_GUARDS_TEST: "1",
+        DEVTOOLS_EXCEPTIONS: emptyExcPath,
+      }),
+      exceptionsPaths: [excPath],
+    });
+    expect(forgedBypass.verdict).toBe("deny");
+    const forgedEnable = decideGhText(comment(`On ${BANNED_HOST}`), fx.root, fx.config, {
+      env: fx.env("private", {
+        HOST_GUARDS_TEST: "1",
+        DEVTOOLS_EXCEPTIONS: excPath,
+      }),
+    });
+    expect(forgedEnable.verdict).toBe("allow");
+
+    // gh repo create --private also enforces hygiene when opted in.
+    const createDenied = decideGhText(
+      ["repo", "create", REPO, "--private", "--description", `Runs on ${BANNED_HOST}`],
+      fx.root,
+      fx.config,
+      { env: fx.env("private"), exceptionsPaths: [excPath] },
+    );
+    expect(createDenied.verdict).toBe("deny");
+    expect(createDenied.reason).toContain("host-names");
+
+    // gh-run stamps the neutral public form on an opted-in private repo (never the thread title).
+    const code = await runHostGuardCli(
+      ["gh-run", "--real-gh", fx.fakeGh, "--", ...comment("Done.")],
+      {
+        cwd: fx.root,
+        env: optedEnv({
+          CLAUDECODE: "1",
+          CLAUDE_SESSION_ID: SESSION,
+          T3CODE_THREAD_ID: THREAD,
+          MARSCODE_AGENT_NAME: "Fix Login Bug",
+        }),
+        configPath: fx.configPath,
+        socketPath: "",
+        allowEnvThreadId: true,
+        testMode: true,
+        out: () => {},
+        err: () => {},
+      },
+    );
+    expect(code).toBe(0);
+    const recorded = JSON.parse(NodeFS.readFileSync(fx.recordPath, "utf8")) as { args: string[] };
+    expect(recorded.args.at(-1)).toContain(
+      `Co-authored-by: MarsCode Agent <${THREAD}@agents.local>`,
+    );
+    expect(recorded.args.at(-1)).not.toContain("Fix Login Bug");
+  });
 });

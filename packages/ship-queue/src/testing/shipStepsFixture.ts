@@ -153,6 +153,7 @@ export function makeFixture(options: { readonly declaration?: string } = {}) {
     guard: { inspect: () => undefined, check: async () => ({ ok: false }) },
     secretScan: async () => [],
     hygieneScan: async () => ({ kind: "skip", log: "house hygiene: skipped (fixture)" }),
+    commentHygieneScan: async () => ({ ok: true }),
     // Reads CI output where `playbook challenge` reads it: beside SHIP_QUEUE_BODYFILE.
     declarationChallenge: async ({ bodyFile, outFile }) => {
       let ciOutput: string | null = null;

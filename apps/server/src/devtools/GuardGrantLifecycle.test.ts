@@ -155,6 +155,7 @@ describe("PR bundle grant lifecycle (#147)", () => {
           guard: makeGuardProtocolGuard({ socketPath }),
           secretScan: async () => [],
           hygieneScan: async () => ({ kind: "pass", log: "" }),
+          commentHygieneScan: async () => ({ ok: true }),
           clock,
           isProcessAlive: () => true,
           self: SELF,

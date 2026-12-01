@@ -515,6 +515,9 @@ describe("FleetGuardAuditTab and SecuritySettingsPanel", () => {
             else delete pb[body.key];
             if (Object.keys(pb).length > 0) entry.playbook = pb;
             else delete entry.playbook;
+          } else if (body.scope === "hygiene") {
+            if (body.enabled) entry.hygiene = "enforced";
+            else delete entry.hygiene;
           }
           if (Object.keys(entry).length > 0) nextRepos[body.repo] = entry;
           else delete nextRepos[body.repo];
@@ -582,11 +585,35 @@ describe("FleetGuardAuditTab and SecuritySettingsPanel", () => {
     await expect.element(alphaAllSwitch).toHaveAttribute("aria-checked", "true");
     await expect.element(alphaSizeSwitch).toBeEnabled();
 
+    // Toggle private-repo public hygiene ON then OFF on alpha (not counted as a waiver).
+    const alphaHygieneSwitch = page.getByRole("switch", {
+      name: "Enforce public hygiene for alpha",
+    });
+    await expect.element(alphaHygieneSwitch).toHaveAttribute("aria-checked", "false");
+    await userEvent.click(alphaHygieneSwitch);
+    expect(postCalls[2]).toEqual({
+      repo: "alpha",
+      scope: "hygiene",
+      key: "hygiene",
+      enabled: true,
+    });
+    await expect.element(alphaHygieneSwitch).toHaveAttribute("aria-checked", "true");
+    await expect.element(page.getByText("Public hygiene", { exact: true })).toBeVisible();
+    await expect.element(page.getByRole("button", { name: "Waived (1)" })).toBeVisible();
+    await userEvent.click(alphaHygieneSwitch);
+    expect(postCalls[3]).toEqual({
+      repo: "alpha",
+      scope: "hygiene",
+      key: "hygiene",
+      enabled: false,
+    });
+    await expect.element(alphaHygieneSwitch).toHaveAttribute("aria-checked", "false");
+
     // Toggle an individual playbook section on beta OFF to waive ci.
     const betaCiSwitch = page.getByRole("switch", { name: "Enforce ci for beta" });
     await expect.element(betaCiSwitch).toHaveAttribute("aria-checked", "true");
     await userEvent.click(betaCiSwitch);
-    expect(postCalls[2]).toEqual({
+    expect(postCalls[4]).toEqual({
       repo: "beta",
       scope: "playbook",
       key: "ci",
@@ -620,16 +647,33 @@ describe("FleetGuardAuditTab and SecuritySettingsPanel", () => {
     });
     await expect.element(wildcardAllSwitch).toHaveAttribute("aria-checked", "true");
     await userEvent.click(wildcardAllSwitch);
-    expect(postCalls).toHaveLength(3);
+    expect(postCalls).toHaveLength(5);
     await expect
       .element(page.getByText("Disable every playbook section for every repository on this host?"))
       .toBeVisible();
     await userEvent.click(page.getByRole("button", { name: "Confirm disable all" }));
-    expect(postCalls[3]).toEqual({
+    expect(postCalls[5]).toEqual({
       repo: "*",
       scope: "playbook",
       key: "*",
       enabled: true,
     });
+
+    // Toggling "*" public hygiene ON reflects inherited enforcement on individual repo cards.
+    const wildcardHygieneSwitch = page.getByRole("switch", {
+      name: "Enforce public hygiene for *",
+    });
+    await userEvent.click(wildcardHygieneSwitch);
+    expect(postCalls[6]).toEqual({
+      repo: "*",
+      scope: "hygiene",
+      key: "hygiene",
+      enabled: true,
+    });
+    await expect.element(alphaHygieneSwitch).toHaveAttribute("aria-checked", "true");
+    await expect.element(alphaHygieneSwitch).toBeDisabled();
+    await expect
+      .element(page.getByText("hygiene · enforced via * (all repos)").first())
+      .toBeVisible();
   });
 });

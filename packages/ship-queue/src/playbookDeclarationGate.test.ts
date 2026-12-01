@@ -89,6 +89,7 @@ function makeHouseDeps(
     guard,
     secretScan: async () => [],
     hygieneScan: async () => ({ kind: "pass", log: "hygiene: clean" }),
+    commentHygieneScan: async () => ({ ok: true }),
     clock: { now: () => "2026-01-01T00:00:00.000Z" },
     isProcessAlive: () => true,
     self: currentProcessIdentity(),

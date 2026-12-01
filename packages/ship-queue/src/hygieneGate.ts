@@ -8,18 +8,21 @@ import {
   displayPath,
   formatFinding,
   fullScan,
+  isPrivateRepoHygieneEnforced,
   loadDenylist,
   readPolicyFile,
+  scanText,
   treeOf,
   writeReceipt,
   type DenyRule,
+  type PrivateHygienePolicyOptions,
 } from "@t3tools/hygiene";
 
 import { parseShipDeclaration } from "./declaration.ts";
 import { gitOut } from "./gitQueries.ts";
 import { jobDir, jobEvidenceDir } from "./jobStore.ts";
 import { isPrivateVisibility, readRepoVisibility } from "./repoVisibility.ts";
-import type { HygieneGate, HygieneVerdict, ProcessRunner } from "./types.ts";
+import type { CommentHygieneGate, HygieneGate, HygieneVerdict, ProcessRunner } from "./types.ts";
 
 const PROBE_TIMEOUT_MS = 30_000;
 
@@ -43,6 +46,7 @@ function scanJob(
   denylist: ReadonlyArray<DenyRule>,
   title: string,
   body: string,
+  targetRepo?: string,
 ) {
   try {
     const policy = readPolicyFile(worktree);
@@ -55,6 +59,7 @@ function scanJob(
         { source: "pr-title", text: title },
         { source: "pr-body", text: body },
       ],
+      ...(targetRepo ? { targetRepo } : {}),
     });
     return { kind: "ok" as const, scan, policy };
   } catch (cause) {
@@ -65,34 +70,51 @@ function scanJob(
   }
 }
 
+async function resolveTargetSlug(
+  run: ProcessRunner,
+  worktree: string,
+  repo: string,
+  baseSha?: string,
+): Promise<string> {
+  if (!baseSha) return repo;
+  const conf = (await gitOut(run, worktree, ["show", `${baseSha}:.tree-guard.conf`])) ?? "";
+  return parseShipDeclaration(conf).ghRepo || repo;
+}
+
 function fail(reason: string, lines: ReadonlyArray<string>): HygieneVerdict {
   return { kind: "fail", reason, log: lines.join("\n") };
 }
 
 /**
- * The §16 house stage. A public repo (or one whose visibility cannot be read) is scanned over
- * its tree, `base..HEAD`, commit metadata, and the PR title and body, with the host-local
- * denylist mandatory; a pass writes the hygiene receipt. Logs carry class ids and locations only.
+ * The §16 house stage. A public repo (or one whose visibility cannot be read), plus any private
+ * repo with owner-configured `hygiene: "enforced"` in `exceptions.json`, is scanned over its tree,
+ * `base..HEAD`, commit metadata, and the PR title and body, with the host-local denylist
+ * mandatory; a pass writes the hygiene receipt. Logs carry class ids and locations only.
  */
 export function scannerHygieneGate(
   run: ProcessRunner,
   env: Readonly<Record<string, string | undefined>> = process.env,
+  policyOptions?: PrivateHygienePolicyOptions,
 ): HygieneGate {
   return async (input) => {
     const work = NodePath.join(jobDir(input.queueRoot, input.jobId), "work");
-    const conf =
-      (await gitOut(run, input.worktree, ["show", `${input.baseSha}:.tree-guard.conf`])) ?? "";
-    const slug = parseShipDeclaration(conf).ghRepo || input.repo;
+    const slug = await resolveTargetSlug(run, input.worktree, input.repo, input.baseSha);
     const visibility = await readRepoVisibility(
       run,
       input.worktree,
       slug,
       NodePath.join(work, "hygiene-visibility"),
     );
-    if (isPrivateVisibility(visibility)) {
+    const privateOptIn =
+      isPrivateVisibility(visibility) && isPrivateRepoHygieneEnforced(slug, policyOptions);
+    if (isPrivateVisibility(visibility) && !privateOptIn) {
       return { kind: "skip", log: `house hygiene: skipped (${slug} is ${visibility})` };
     }
-    const scope = visibility === "public" ? "public" : "visibility unknown, scanned as public";
+    const scope = privateOptIn
+      ? "private (hygiene enforced)"
+      : visibility === "public"
+        ? "public"
+        : "visibility unknown, scanned as public";
     const denylist = loadDenylist(env);
     if (denylist.kind !== "loaded") {
       const where = displayPath(denylist.path, env);
@@ -106,7 +128,14 @@ export function scannerHygieneGate(
     } catch {
       body = "";
     }
-    const scanned = scanJob(input.worktree, input.baseSha, denylist.rules, input.title, body);
+    const scanned = scanJob(
+      input.worktree,
+      input.baseSha,
+      denylist.rules,
+      input.title,
+      body,
+      privateOptIn ? slug : undefined,
+    );
     if (scanned.kind === "error") {
       return fail("house_hygiene_scan_error", [
         `house hygiene (${scope}): scan failed (${scanned.why})`,
@@ -137,6 +166,56 @@ export function scannerHygieneGate(
     return {
       kind: "pass",
       log: `house hygiene (${scope}): clean in ${scan.durationMs}ms; receipt layers=${Array.isArray(layers) ? layers.join(",") : ""}`,
+    };
+  };
+}
+
+/**
+ * PLAYBOOK §16 hygiene scan for PR comments posted by ship-queue (`postAdversarialReview`,
+ * `postReviewComment`, `postOverrideComment`). Enforced on all public/unknown-visibility repos and
+ * any private repo with `hygiene: "enforced"` in `exceptions.json`. Fails closed when the
+ * host-local denylist is missing or invalid; reports class ids and locations only.
+ */
+export function scannerCommentHygieneGate(
+  run: ProcessRunner,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+  policyOptions?: PrivateHygienePolicyOptions,
+): CommentHygieneGate {
+  return async (input) => {
+    const work = NodePath.join(jobDir(input.queueRoot, input.jobId), "work");
+    const slug = await resolveTargetSlug(run, input.worktree, input.repo, input.baseSha);
+    const visibility = await readRepoVisibility(
+      run,
+      input.worktree,
+      slug,
+      NodePath.join(work, "hygiene-visibility"),
+    );
+    const privateOptIn =
+      isPrivateVisibility(visibility) && isPrivateRepoHygieneEnforced(slug, policyOptions);
+    if (isPrivateVisibility(visibility) && !privateOptIn) {
+      return { ok: true };
+    }
+    const denylist = loadDenylist(env);
+    if (denylist.kind !== "loaded") {
+      const where = displayPath(denylist.path, env);
+      return {
+        ok: false,
+        reason: `hygiene denylist ${denylist.kind} at ${where}`,
+        findings: [],
+      };
+    }
+    const findings = scanText(input.text, {
+      source: input.source,
+      surface: "github-text",
+      denylist: denylist.rules,
+      ...(privateOptIn ? { targetRepo: slug } : {}),
+    });
+    if (findings.length === 0) return { ok: true };
+    const classes = [...new Set(findings.map((f) => f.classId))].toSorted();
+    return {
+      ok: false,
+      reason: `hygiene scanner flagged output (${classes.join(",")})`,
+      findings: findings.map(formatFinding),
     };
   };
 }

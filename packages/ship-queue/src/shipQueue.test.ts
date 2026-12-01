@@ -146,6 +146,7 @@ function makeFixture(options?: { readonly grant?: () => GuardCheck }) {
     },
     secretScan: async () => [],
     hygieneScan: async () => ({ kind: "skip", log: "house hygiene: skipped (fixture)" }),
+    commentHygieneScan: async () => ({ ok: true }),
     clock,
     isProcessAlive,
     self: SELF,
