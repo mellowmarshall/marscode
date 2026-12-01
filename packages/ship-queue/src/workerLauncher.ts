@@ -107,6 +107,19 @@ export function withoutTestOverrides(
   return out;
 }
 
+const EPHEMERAL_TEMP_ENV_KEYS = ["TMPDIR", "TEMP", "TMP"] as const;
+
+export function withoutEphemeralTempDir(
+  env: Readonly<Record<string, string | undefined>>,
+  platform: NodeJS.Platform,
+): Record<string, string | undefined> {
+  const out = { ...env };
+  if (platform !== "win32") {
+    for (const key of EPHEMERAL_TEMP_ENV_KEYS) delete out[key];
+  }
+  return out;
+}
+
 /**
  * A transient `systemd-run --user --scope` moves the worker out of the caller's cgroup, so a
  * desktop or service manager stopping MarsCode's unit cannot take the worker with it.
@@ -215,7 +228,10 @@ export function launchDetachedWorker(input: LaunchInput): LaunchResult {
 
   const node = input.nodePath ?? process.execPath;
   const env: Record<string, string | undefined> = {
-    ...withoutTestOverrides(withoutAppImageRuntime(input.env)),
+    ...withoutEphemeralTempDir(
+      withoutTestOverrides(withoutAppImageRuntime(input.env)),
+      input.platform,
+    ),
     SHIP_QUEUE_ROOT: input.root,
     SHIP_QUEUE_WORKER_VERSION: target.version,
     SHIP_QUEUE_WORKER_ENTRY: target.entryPath,

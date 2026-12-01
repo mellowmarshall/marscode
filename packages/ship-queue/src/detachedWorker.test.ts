@@ -11,7 +11,11 @@ import { afterEach, describe, expect, it } from "vite-plus/test";
 import { runShipQueueCli } from "./cli.ts";
 import { jobsDir, readJob, readLog } from "./jobStore.ts";
 import { workerLockPath } from "./processLocks.ts";
-import { withoutAppImageRuntime, withoutTestOverrides } from "./workerLauncher.ts";
+import {
+  withoutAppImageRuntime,
+  withoutEphemeralTempDir,
+  withoutTestOverrides,
+} from "./workerLauncher.ts";
 import { stageWorkerVersion } from "./workerVersion.ts";
 
 const CLI = NodePath.join(import.meta.dirname, "cli.ts");
@@ -286,6 +290,9 @@ describe("detached worker", () => {
       // MarsCode's AppImage runtime: the worker must not carry it past a restart.
       LD_LIBRARY_PATH: "/tmp/.mount_MarsCoTest/usr/lib",
       APPDIR: "/tmp/.mount_MarsCoTest",
+      TMPDIR: NodePath.join(lane.tmp, "vanished-submitter-tmp"),
+      TEMP: NodePath.join(lane.tmp, "vanished-submitter-tmp"),
+      TMP: NodePath.join(lane.tmp, "vanished-submitter-tmp"),
     };
 
     const submitter = submit(lane, branch, "Add z", env);
@@ -327,6 +334,9 @@ describe("detached worker", () => {
       "DEVTOOLS_EXCEPTIONS",
       "PLAYBOOK_HOST_CONFIG",
       "T3_GUARD_GRANT_SOCKET",
+      "TMPDIR",
+      "TEMP",
+      "TMP",
     ]) {
       expect(workerEnv).not.toMatch(new RegExp(`^${key}=`, "m"));
     }
@@ -399,5 +409,28 @@ describe("worker environment", () => {
         HOME: "/srv/lane",
       }),
     ).toEqual({ PATH: "/usr/bin", HOME: "/srv/lane" });
+  });
+
+  it("drops caller temp directory overrides on POSIX while keeping them on Windows", () => {
+    expect(
+      withoutEphemeralTempDir(
+        {
+          HOME: "/srv/lane",
+          TMPDIR: "/tmp/ephemeral-agent-run",
+          TEMP: "/tmp/ephemeral-agent-run",
+          TMP: "/tmp/ephemeral-agent-run",
+        },
+        "linux",
+      ),
+    ).toEqual({ HOME: "/srv/lane" });
+    expect(
+      withoutEphemeralTempDir({ HOME: "/srv/lane", TMPDIR: "/var/folders/ephemeral" }, "darwin"),
+    ).toEqual({ HOME: "/srv/lane" });
+    expect(
+      withoutEphemeralTempDir(
+        { HOME: "C:\\Users\\dev", TEMP: "C:\\Temp", TMP: "C:\\Temp" },
+        "win32",
+      ),
+    ).toEqual({ HOME: "C:\\Users\\dev", TEMP: "C:\\Temp", TMP: "C:\\Temp" });
   });
 });
