@@ -37,6 +37,7 @@ export function PolicyExceptionRepoCard({
   state,
   sections,
   isPlaybookRepo,
+  wildcardHygieneEnforced = false,
   isExpanded,
   disabled,
   confirmWildcardGuards,
@@ -50,6 +51,7 @@ export function PolicyExceptionRepoCard({
   readonly state: RepoExceptionState;
   readonly sections: ReadonlyArray<PlaybookExceptionSection>;
   readonly isPlaybookRepo: boolean;
+  readonly wildcardHygieneEnforced?: boolean;
   readonly isExpanded: boolean;
   readonly disabled: boolean;
   readonly confirmWildcardGuards: boolean;
@@ -70,6 +72,8 @@ export function PolicyExceptionRepoCard({
     ? sections.length + extraRuleKeys.length
     : waivedSections.size + extraRuleKeys.length;
   const hasAnyWaiver = state.guardsEnabled || state.dependenciesEnabled || activeWaiverCount > 0;
+  const inheritedWildcardHygiene = repo !== "*" && wildcardHygieneEnforced;
+  const isHygieneEffective = state.hygieneEnforced || inheritedWildcardHygiene;
 
   return (
     <div data-exception-repo={repo} className="rounded-lg border border-border bg-card/60">
@@ -105,7 +109,7 @@ export function PolicyExceptionRepoCard({
               <T>Deps exempt</T>
             </Badge>
           ) : null}
-          {state.hygieneEnforced ? (
+          {isHygieneEffective ? (
             <Badge size="sm" variant="info">
               <T>Public hygiene</T>
             </Badge>
@@ -206,12 +210,14 @@ export function PolicyExceptionRepoCard({
               <div className="font-mono text-2xs text-muted-foreground">
                 {repo === "*"
                   ? gt("hygiene · enforce on all private repos")
-                  : gt("hygiene · public repos always enforced")}
+                  : inheritedWildcardHygiene
+                    ? gt("hygiene · enforced via * (all repos)")
+                    : gt("hygiene · public repos always enforced")}
               </div>
             </div>
             <Switch
-              checked={state.hygieneEnforced}
-              disabled={disabled}
+              checked={isHygieneEffective}
+              disabled={disabled || inheritedWildcardHygiene}
               aria-label={gt("Enforce public hygiene for {repo}", { repo })}
               onCheckedChange={(checked) => {
                 onToggle(repo, "hygiene", "hygiene", Boolean(checked));

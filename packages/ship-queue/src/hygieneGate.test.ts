@@ -71,10 +71,15 @@ function runner(visibility: string | null): ProcessRunner {
   };
 }
 
-function gate(visibility: string | null, env?: Record<string, string>): HygieneGate {
+function gate(
+  visibility: string | null,
+  env?: Record<string, string>,
+  exceptionsPaths?: ReadonlyArray<string>,
+): HygieneGate {
   return scannerHygieneGate(
     runner(visibility),
     env ?? { MARSCODE_HYGIENE_DENYLIST: denyFile, HOME: "/home/dev" },
+    exceptionsPaths ? { exceptionsPaths } : undefined,
   );
 }
 
@@ -204,22 +209,19 @@ describe("scannerHygieneGate", () => {
     const env = {
       MARSCODE_HYGIENE_DENYLIST: writePrivateRepoDenylist(),
       HOME: "/home/dev",
-      HOST_GUARDS_TEST: "1",
-      DEVTOOLS_EXCEPTIONS: excFile,
     };
 
     // Mentioning the private repo's own name/slug passes and writes a hygiene receipt.
     commitFile("notes.md", "Docs for sample-repo (acme-fixture/sample-repo)\n");
-    const clean = await gate(
-      "private",
-      env,
-    )(input("feat: sample-repo docs", "Update acme-fixture/sample-repo notes.\n"));
+    const clean = await gate("private", env, [excFile])(
+      input("feat: sample-repo docs", "Update acme-fixture/sample-repo notes.\n"),
+    );
     expect(clean.kind).toBe("pass");
     expect(clean.log).toContain("private (hygiene enforced)");
 
     // Another private repo or local path still fails.
     commitFile("leak.md", "See /data/Dev/widget-lab and acme-fixture/other-private\n");
-    const leaked = await gate("private", env)(input("feat: leak", "On widget-box-9\n"));
+    const leaked = await gate("private", env, [excFile])(input("feat: leak", "On widget-box-9\n"));
     expect(leaked.kind).toBe("fail");
     if (leaked.kind !== "fail") return;
     expect(leaked.reason).toBe("house_hygiene classes=data-layout,host-names,private-repos");
@@ -233,6 +235,7 @@ describe("scannerCommentHygieneGate and PR comment enforcement", () => {
     env: Record<string, string>,
     posted: string[],
     jobId = JOB,
+    exceptionsPaths?: ReadonlyArray<string>,
   ): { readonly deps: ShipQueueDeps; readonly job: JobRecord } {
     const queueRoot = NodePath.join(tmp, "queue");
     const procRunner: ProcessRunner = async (proc) => {
@@ -254,7 +257,11 @@ describe("scannerCommentHygieneGate and PR comment enforcement", () => {
       guard: { inspect: () => undefined, check: async () => ({ ok: true }) },
       secretScan: async () => [],
       hygieneScan: async () => ({ kind: "pass", log: "clean" }),
-      commentHygieneScan: scannerCommentHygieneGate(procRunner, env),
+      commentHygieneScan: scannerCommentHygieneGate(
+        procRunner,
+        env,
+        exceptionsPaths ? { exceptionsPaths } : undefined,
+      ),
       clock: { now: () => "2026-01-01T00:00:00.000Z" },
       isProcessAlive: () => true,
       self: { pid: process.pid, startTicks: "0" },
@@ -338,10 +345,10 @@ describe("scannerCommentHygieneGate and PR comment enforcement", () => {
       {
         MARSCODE_HYGIENE_DENYLIST: "/nonexistent/deny",
         HOME: "/home/dev",
-        HOST_GUARDS_TEST: "1",
-        DEVTOOLS_EXCEPTIONS: emptyExc,
       },
       privatePosted,
+      JOB,
+      [emptyExc],
     );
     NodeFS.writeFileSync(adversarialReviewPath(defaultDeps.root, JOB), "Seen on widget-box-9.\n");
     await postAdversarialReview(defaultDeps, defaultJob, 12);
@@ -358,11 +365,10 @@ describe("scannerCommentHygieneGate and PR comment enforcement", () => {
       {
         MARSCODE_HYGIENE_DENYLIST: writePrivateRepoDenylist(),
         HOME: "/home/dev",
-        HOST_GUARDS_TEST: "1",
-        DEVTOOLS_EXCEPTIONS: optedInExc,
       },
       optedPosted,
       optedJobId,
+      [optedInExc],
     );
     const { deps: optedDeps, job: optedJob } = optedDepsAndJob;
     // Clean self-reference comment posts.

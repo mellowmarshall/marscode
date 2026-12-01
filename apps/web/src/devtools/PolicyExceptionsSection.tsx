@@ -123,6 +123,7 @@ export function PolicyExceptionsSection({
       ? exceptions.sections
       : FALLBACK_PLAYBOOK_SECTIONS;
   const repoStates = extractRepoStates(exceptions?.entries);
+  const wildcardHygieneEnforced = repoStates.get("*")?.hygieneEnforced ?? false;
   const repoNames = collectDisplayRepos(exceptions, addedRepos);
   const playbookRepoSet = new Set(
     (exceptions?.playbookRepos ?? []).map((r) => r.trim().toLowerCase()),
@@ -313,6 +314,7 @@ export function PolicyExceptionsSection({
                 state={state}
                 sections={sections}
                 isPlaybookRepo={playbookRepoSet.has(lower)}
+                wildcardHygieneEnforced={wildcardHygieneEnforced}
                 isExpanded={isExpanded}
                 disabled={!environmentId || busyKey !== null}
                 confirmWildcardGuards={repo === "*" && confirmWildcardGuards}

@@ -15,6 +15,7 @@ import {
   treeOf,
   writeReceipt,
   type DenyRule,
+  type PrivateHygienePolicyOptions,
 } from "@t3tools/hygiene";
 
 import { parseShipDeclaration } from "./declaration.ts";
@@ -93,6 +94,7 @@ function fail(reason: string, lines: ReadonlyArray<string>): HygieneVerdict {
 export function scannerHygieneGate(
   run: ProcessRunner,
   env: Readonly<Record<string, string | undefined>> = process.env,
+  policyOptions?: PrivateHygienePolicyOptions,
 ): HygieneGate {
   return async (input) => {
     const work = NodePath.join(jobDir(input.queueRoot, input.jobId), "work");
@@ -104,7 +106,7 @@ export function scannerHygieneGate(
       NodePath.join(work, "hygiene-visibility"),
     );
     const privateOptIn =
-      isPrivateVisibility(visibility) && isPrivateRepoHygieneEnforced(slug, { env });
+      isPrivateVisibility(visibility) && isPrivateRepoHygieneEnforced(slug, policyOptions);
     if (isPrivateVisibility(visibility) && !privateOptIn) {
       return { kind: "skip", log: `house hygiene: skipped (${slug} is ${visibility})` };
     }
@@ -177,6 +179,7 @@ export function scannerHygieneGate(
 export function scannerCommentHygieneGate(
   run: ProcessRunner,
   env: Readonly<Record<string, string | undefined>> = process.env,
+  policyOptions?: PrivateHygienePolicyOptions,
 ): CommentHygieneGate {
   return async (input) => {
     const work = NodePath.join(jobDir(input.queueRoot, input.jobId), "work");
@@ -188,7 +191,7 @@ export function scannerCommentHygieneGate(
       NodePath.join(work, "hygiene-visibility"),
     );
     const privateOptIn =
-      isPrivateVisibility(visibility) && isPrivateRepoHygieneEnforced(slug, { env });
+      isPrivateVisibility(visibility) && isPrivateRepoHygieneEnforced(slug, policyOptions);
     if (isPrivateVisibility(visibility) && !privateOptIn) {
       return { ok: true };
     }

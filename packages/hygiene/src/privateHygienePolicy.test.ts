@@ -58,7 +58,7 @@ describe("privateHygienePolicy", () => {
     ).toBe(false);
   });
 
-  it("refuses symlinked exceptions.json and honors DEVTOOLS_EXCEPTIONS only under HOST_GUARDS_TEST", () => {
+  it("refuses symlinked exceptions.json and honors DEVTOOLS_EXCEPTIONS only under programmatic allowEnvOverride", () => {
     const real = writeExceptions({ repos: { "acme/app": { hygiene: "enforced" } } });
     const link = NodePath.join(NodePath.dirname(real), "symlink-exceptions.json");
     NodeFS.symlinkSync(real, link);
@@ -67,12 +67,20 @@ describe("privateHygienePolicy", () => {
     expect(
       isPrivateRepoHygieneEnforced("acme/app", {
         env: { HOST_GUARDS_TEST: "1", DEVTOOLS_EXCEPTIONS: real },
+        allowEnvOverride: true,
       }),
     ).toBe(true);
+    // Without programmatic allowEnvOverride, forged HOST_GUARDS_TEST + DEVTOOLS_EXCEPTIONS are ignored.
+    expect(
+      isPrivateRepoHygieneEnforced("acme/app", {
+        env: { HOST_GUARDS_TEST: "1", DEVTOOLS_EXCEPTIONS: real },
+      }),
+    ).toBe(false);
     expect(
       isPrivateRepoHygieneEnforced("acme/app", {
         exceptionsPaths: [NodePath.join(NodePath.dirname(real), "absent.json")],
-        env: { DEVTOOLS_EXCEPTIONS: real },
+        env: { HOST_GUARDS_TEST: "1", DEVTOOLS_EXCEPTIONS: real },
+        allowEnvOverride: true,
       }),
     ).toBe(false);
   });

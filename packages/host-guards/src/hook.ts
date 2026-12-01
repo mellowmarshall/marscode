@@ -141,7 +141,11 @@ export async function enforceDirectGuard(
       : decideGh(args, cwd, runtime.config, { procFs, env });
   const verdict =
     tool === "gh" && ruleVerdict.verdict === "allow"
-      ? decideGhText(args, cwd, runtime.config, { env, readStdin: options?.readStdin })
+      ? decideGhText(args, cwd, runtime.config, {
+          env,
+          readStdin: options?.readStdin,
+          testMode: runtime.testMode,
+        })
       : ruleVerdict;
   if (verdict.verdict === "allow") return 0;
 

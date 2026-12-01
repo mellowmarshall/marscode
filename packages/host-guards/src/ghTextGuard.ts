@@ -28,6 +28,10 @@ import { inspectRepo, parseRepoSlugArg } from "./repoScope.ts";
 
 export interface GhTextGuardOptions extends TextReadOptions {
   readonly env: NodeJS.ProcessEnv;
+  /** Programmatic test-only flag (never populated from CLI/env in production). */
+  readonly testMode?: boolean | undefined;
+  /** Programmatic test-only exceptions.json paths override. */
+  readonly exceptionsPaths?: ReadonlyArray<string> | undefined;
 }
 
 function apiTarget(
@@ -146,9 +150,13 @@ export function decideGhText(
   const effective = expandNonShellGhAliases(args, cwd, config) ?? args;
   const posted = postedTexts(effective, cwd, config, options);
   if (!posted || isEmptyPost(posted)) return ALLOW_VERDICT;
+  const policyOptions = {
+    ...(options.exceptionsPaths ? { exceptionsPaths: options.exceptionsPaths } : {}),
+    ...(options.testMode === true ? { env: options.env, allowEnvOverride: true } : {}),
+  };
   if (posted.slugs.length === 0 && posted.creating !== undefined) {
     const enforcedCreating = posted.creating.filter((slug) =>
-      isPrivateRepoHygieneEnforced(slug, { env: options.env }),
+      isPrivateRepoHygieneEnforced(slug, policyOptions),
     );
     if (enforcedCreating.length === 0) return ALLOW_VERDICT;
     return judgePosted(
@@ -164,7 +172,7 @@ export function decideGhText(
   const visibilities = posted.slugs.map((slug) => resolveRepoVisibility(slug, config, options.env));
   if (visibilities.length > 0 && visibilities.every(isPrivateVisibility)) {
     const enforcedPrivate = posted.slugs.filter((slug) =>
-      isPrivateRepoHygieneEnforced(slug, { env: options.env }),
+      isPrivateRepoHygieneEnforced(slug, policyOptions),
     );
     if (enforcedPrivate.length === 0) return ALLOW_VERDICT;
     return judgePosted(

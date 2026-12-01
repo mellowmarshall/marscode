@@ -26,6 +26,7 @@ export interface GitHubBoundary {
   readonly fallback?: SourceControlRepositoryVisibility | null;
   readonly reads?: Array<string>;
   readonly env?: NodeJS.ProcessEnv;
+  readonly exceptionsPaths?: ReadonlyArray<string>;
 }
 
 /**
@@ -53,7 +54,7 @@ export const layer = (boundary: GitHubBoundary = {}) => {
       },
     });
   return Layer.mergeAll(
-    McpGitHubProse.layer.pipe(
+    McpGitHubProse.makeLayer({ exceptionsPaths: boundary.exceptionsPaths }).pipe(
       Layer.provide(RepositoryVisibility.layer),
       Layer.provide(
         Layer.mergeAll(

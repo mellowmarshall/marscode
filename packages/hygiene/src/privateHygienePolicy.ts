@@ -14,6 +14,8 @@ const DISABLED_VALUES = new Set(["off", "exempt", "false", "disabled", "none"]);
 export interface PrivateHygienePolicyOptions {
   readonly exceptionsPaths?: ReadonlyArray<string> | undefined;
   readonly env?: Readonly<Record<string, string | undefined>> | undefined;
+  /** Programmatic test-only flag allowing `HOST_GUARDS_TEST` + `DEVTOOLS_EXCEPTIONS`. Never enabled in production. */
+  readonly allowEnvOverride?: boolean | undefined;
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -60,9 +62,11 @@ export function repoHygieneKeys(repo: string): {
 
 function candidateExceptionsPaths(options?: PrivateHygienePolicyOptions): ReadonlyArray<string> {
   if (options?.exceptionsPaths) return options.exceptionsPaths;
-  const env = options?.env ?? process.env;
-  const testOverride = env.DEVTOOLS_EXCEPTIONS?.trim();
-  if (env.HOST_GUARDS_TEST && testOverride) return [testOverride];
+  if (options?.allowEnvOverride === true) {
+    const env = options.env ?? process.env;
+    const testOverride = env.DEVTOOLS_EXCEPTIONS?.trim();
+    if (env.HOST_GUARDS_TEST && testOverride) return [testOverride];
+  }
   const home = canonicalHomeDir();
   return [
     NodePath.join(home, ".local", "lib", "exceptions.json"),

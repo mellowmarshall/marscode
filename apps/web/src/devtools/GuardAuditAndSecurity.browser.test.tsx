@@ -658,5 +658,22 @@ describe("FleetGuardAuditTab and SecuritySettingsPanel", () => {
       key: "*",
       enabled: true,
     });
+
+    // Toggling "*" public hygiene ON reflects inherited enforcement on individual repo cards.
+    const wildcardHygieneSwitch = page.getByRole("switch", {
+      name: "Enforce public hygiene for *",
+    });
+    await userEvent.click(wildcardHygieneSwitch);
+    expect(postCalls[6]).toEqual({
+      repo: "*",
+      scope: "hygiene",
+      key: "hygiene",
+      enabled: true,
+    });
+    await expect.element(alphaHygieneSwitch).toHaveAttribute("aria-checked", "true");
+    await expect.element(alphaHygieneSwitch).toBeDisabled();
+    await expect
+      .element(page.getByText("hygiene · enforced via * (all repos)").first())
+      .toBeVisible();
   });
 });

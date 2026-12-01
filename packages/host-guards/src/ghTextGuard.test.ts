@@ -593,7 +593,8 @@ describe("gh text guard", () => {
     // Mentioning the private repo's own name/slug is allowed.
     expect(
       decideGhText(comment(`Fix parser in demo-app (${REPO}).`), fx.root, fx.config, {
-        env: optedEnv(),
+        env: fx.env("private"),
+        exceptionsPaths: [excPath],
       }).verdict,
     ).toBe("allow");
 
@@ -602,7 +603,7 @@ describe("gh text guard", () => {
       comment(`See /data/Dev/demo-app on ${BANNED_HOST} and example-org/secret-app`),
       fx.root,
       fx.config,
-      { env: optedEnv() },
+      { env: fx.env("private"), exceptionsPaths: [excPath] },
     );
     expect(denied.verdict).toBe("deny");
     expect(denied.reason).toContain("private with hygiene enforced");
@@ -612,12 +613,31 @@ describe("gh text guard", () => {
     expect(denied.reason).not.toContain(REPO);
     expect(denied.reason).not.toMatch(/widget|secret-app/);
 
+    // Forged HOST_GUARDS_TEST + DEVTOOLS_EXCEPTIONS in caller env cannot bypass hygiene outside testMode.
+    const emptyExcPath = NodePath.join(fx.root, "empty-exceptions.json");
+    NodeFS.writeFileSync(emptyExcPath, JSON.stringify({ repos: {} }), "utf8");
+    const forgedBypass = decideGhText(comment(`On ${BANNED_HOST}`), fx.root, fx.config, {
+      env: fx.env("private", {
+        HOST_GUARDS_TEST: "1",
+        DEVTOOLS_EXCEPTIONS: emptyExcPath,
+      }),
+      exceptionsPaths: [excPath],
+    });
+    expect(forgedBypass.verdict).toBe("deny");
+    const forgedEnable = decideGhText(comment(`On ${BANNED_HOST}`), fx.root, fx.config, {
+      env: fx.env("private", {
+        HOST_GUARDS_TEST: "1",
+        DEVTOOLS_EXCEPTIONS: excPath,
+      }),
+    });
+    expect(forgedEnable.verdict).toBe("allow");
+
     // gh repo create --private also enforces hygiene when opted in.
     const createDenied = decideGhText(
       ["repo", "create", REPO, "--private", "--description", `Runs on ${BANNED_HOST}`],
       fx.root,
       fx.config,
-      { env: optedEnv() },
+      { env: fx.env("private"), exceptionsPaths: [excPath] },
     );
     expect(createDenied.verdict).toBe("deny");
     expect(createDenied.reason).toContain("host-names");

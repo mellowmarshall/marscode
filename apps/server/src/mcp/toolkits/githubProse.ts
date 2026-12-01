@@ -121,7 +121,9 @@ const stamp = Effect.fn("McpGitHubProse.stamp")(function* (
   );
 });
 
-const make = Effect.gen(function* () {
+const make = Effect.fn("McpGitHubProse.make")(function* (options?: {
+  readonly exceptionsPaths?: ReadonlyArray<string> | undefined;
+}) {
   const visibility = yield* RepositoryVisibility.RepositoryVisibility;
 
   const scan = Effect.fn("McpGitHubProse.scan")(function* (
@@ -161,12 +163,14 @@ const make = Effect.gen(function* () {
     input: GitHubProseInput<Body>,
   ) {
     const audience = input.target === null ? "private" : yield* visibility.of(input.target);
-    const env = yield* HostProcess.Environment;
     const repoSlug = input.target?.repository?.trim() || "";
     const privateHygiene =
       audience === "private" &&
       Boolean(repoSlug) &&
-      isPrivateRepoHygieneEnforced(repoSlug, { env });
+      isPrivateRepoHygieneEnforced(
+        repoSlug,
+        options?.exceptionsPaths ? { exceptionsPaths: options.exceptionsPaths } : undefined,
+      );
     if (audience !== "private" || privateHygiene) {
       yield* scan(
         privateHygiene ? "the repository" : (input.target?.repository ?? "the repository"),
@@ -195,4 +199,8 @@ const make = Effect.gen(function* () {
   return McpGitHubProse.of({ prepare });
 });
 
-export const layer = Layer.effect(McpGitHubProse, make);
+export const makeLayer = (options?: {
+  readonly exceptionsPaths?: ReadonlyArray<string> | undefined;
+}) => Layer.effect(McpGitHubProse, make(options));
+
+export const layer = makeLayer();

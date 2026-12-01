@@ -143,10 +143,15 @@ function stampOptionsFor(
   slug: string,
   config: HostGuardsConfig,
   env: NodeJS.ProcessEnv,
+  testMode?: boolean,
 ): StampAgentProseOptions {
   const visibility = resolveRepoVisibility(slug, config, env);
   const privateHygiene =
-    isPrivateVisibility(visibility) && isPrivateRepoHygieneEnforced(slug, { env });
+    isPrivateVisibility(visibility) &&
+    isPrivateRepoHygieneEnforced(
+      slug,
+      testMode === true ? { env, allowEnvOverride: true } : undefined,
+    );
   return { audience: isPrivateVisibility(visibility) && !privateHygiene ? "private" : "public" };
 }
 
@@ -159,6 +164,7 @@ function stampHighLevelGhArgs(
   identity: AgentAttributionIdentity,
   env: NodeJS.ProcessEnv,
   stdinOverride?: string,
+  testMode?: boolean,
 ): GhStampResult {
   const { slug } = inspectGhCommandTarget(args, cwd, config, env);
   if (!slug || !isSlugInScope(slug, config)) return NO_OP(args);
@@ -186,7 +192,7 @@ function stampHighLevelGhArgs(
     }
   }
 
-  const stampOptions = stampOptionsFor(slug, config, env);
+  const stampOptions = stampOptionsFor(slug, config, env, testMode);
   const out = [...args];
   const tempDirs: string[] = [];
   let stamped = false;
@@ -277,6 +283,7 @@ function stampGhApiArgs(
   identity: AgentAttributionIdentity,
   env: NodeJS.ProcessEnv,
   stdinOverride?: string,
+  testMode?: boolean,
 ): GhStampResult {
   const parsedApi = scanGhApiInvocation(args);
   if (!parsedApi) return NO_OP(args);
@@ -306,7 +313,7 @@ function stampGhApiArgs(
     return NO_OP(args);
   }
 
-  const stampOptions = stampOptionsFor(`${owner}/${name}`, config, env);
+  const stampOptions = stampOptionsFor(`${owner}/${name}`, config, env, testMode);
   const tempDirs: string[] = [];
   let stamped = false;
   let consumedStdin = false;
@@ -384,7 +391,15 @@ export function prepareStampedGhArgs(
   const words = extractLeadingGhCommands(effectiveArgs);
   let res: GhStampResult = NO_OP(effectiveArgs);
   if (words[0] === "api") {
-    res = stampGhApiArgs(effectiveArgs, cwd, config, identity, env, options?.stdin);
+    res = stampGhApiArgs(
+      effectiveArgs,
+      cwd,
+      config,
+      identity,
+      env,
+      options?.stdin,
+      options?.testMode,
+    );
   } else if (
     (words[0] === "issue" && words[1] && STAMPABLE_ISSUE_SUBS.has(words[1])) ||
     (words[0] === "pr" && words[1] && STAMPABLE_PR_SUBS.has(words[1]))
@@ -398,6 +413,7 @@ export function prepareStampedGhArgs(
       identity,
       env,
       options?.stdin,
+      options?.testMode,
     );
   }
   return res.stamped || res.tempDirs.length > 0 ? res : NO_OP(args);

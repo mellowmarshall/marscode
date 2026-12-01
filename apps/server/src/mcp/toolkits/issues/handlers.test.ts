@@ -664,9 +664,8 @@ describe("issue toolkit handlers", () => {
           env: {
             HOME: "/home/dev",
             MARSCODE_HYGIENE_DENYLIST: denylist,
-            HOST_GUARDS_TEST: "1",
-            DEVTOOLS_EXCEPTIONS: excFile,
           },
+          exceptionsPaths: [excFile],
         });
 
         // Sensitive text and other private repos are rejected.
