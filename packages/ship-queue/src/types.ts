@@ -248,6 +248,25 @@ export type HygieneGate = (input: {
   readonly bodyFile: string;
 }) => Promise<HygieneVerdict>;
 
+export type CommentHygieneVerdict =
+  | { readonly ok: true }
+  | {
+      readonly ok: false;
+      readonly reason: string;
+      readonly findings: ReadonlyArray<string>;
+    };
+
+/** PLAYBOOK §16 hygiene check for PR comments posted by ship-queue. */
+export type CommentHygieneGate = (input: {
+  readonly jobId: string;
+  readonly queueRoot: string;
+  readonly worktree: string;
+  readonly repo: string;
+  readonly baseSha?: string | undefined;
+  readonly source: string;
+  readonly text: string;
+}) => Promise<CommentHygieneVerdict>;
+
 /** Advisory post-check playbook declaration challenge writing its report to `outFile`. */
 export type DeclarationChallenger = (input: {
   readonly jobId: string;
@@ -272,6 +291,7 @@ export interface ShipQueueDeps {
   readonly guard: ShipGuard;
   readonly secretScan: SecretScanner;
   readonly hygieneScan: HygieneGate;
+  readonly commentHygieneScan: CommentHygieneGate;
   readonly declarationChallenge?: DeclarationChallenger | undefined;
   readonly clock: Clock;
   readonly isProcessAlive: (identity: ProcessIdentity) => boolean;

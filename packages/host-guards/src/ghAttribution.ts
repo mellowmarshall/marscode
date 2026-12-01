@@ -2,6 +2,7 @@
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import { isPrivateRepoHygieneEnforced } from "@t3tools/hygiene";
 import {
   stampAgentProse,
   type AgentAttributionIdentity,
@@ -137,14 +138,16 @@ function resolveGhAgentIdentity(options?: GhStampOptions): AgentAttributionIdent
   };
 }
 
-/** Unknown visibility stamps the neutral form (fail closed). */
+/** Unknown visibility or private repos with hygiene enforced stamp the neutral form (fail closed). */
 function stampOptionsFor(
   slug: string,
   config: HostGuardsConfig,
   env: NodeJS.ProcessEnv,
 ): StampAgentProseOptions {
   const visibility = resolveRepoVisibility(slug, config, env);
-  return { audience: isPrivateVisibility(visibility) ? "private" : "public" };
+  const privateHygiene =
+    isPrivateVisibility(visibility) && isPrivateRepoHygieneEnforced(slug, { env });
+  return { audience: isPrivateVisibility(visibility) && !privateHygiene ? "private" : "public" };
 }
 
 function stampHighLevelGhArgs(

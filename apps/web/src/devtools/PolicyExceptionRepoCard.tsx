@@ -10,6 +10,7 @@ import { resolveCanonicalPlaybookSections, type PlaybookExceptionSection } from 
 export interface RepoExceptionState {
   readonly guardsEnabled: boolean;
   readonly dependenciesEnabled: boolean;
+  readonly hygieneEnforced: boolean;
   readonly playbookEntries: Readonly<Record<string, string>>;
 }
 
@@ -58,7 +59,7 @@ export function PolicyExceptionRepoCard({
   readonly onConfirmWildcardPlaybookChange: (next: boolean) => void;
   readonly onToggle: (
     repo: string,
-    scope: "guards" | "playbook" | "dependencies",
+    scope: "guards" | "playbook" | "dependencies" | "hygiene",
     key: string,
     enabled: boolean,
   ) => void;
@@ -102,6 +103,11 @@ export function PolicyExceptionRepoCard({
           {state.dependenciesEnabled ? (
             <Badge size="sm" variant="secondary">
               <T>Deps exempt</T>
+            </Badge>
+          ) : null}
+          {state.hygieneEnforced ? (
+            <Badge size="sm" variant="info">
+              <T>Public hygiene</T>
             </Badge>
           ) : null}
           {wildcardKey ? (
@@ -188,6 +194,27 @@ export function PolicyExceptionRepoCard({
               aria-label={gt("Enforce Renovate dependency gate for {repo}", { repo })}
               onCheckedChange={(checked) => {
                 onToggle(repo, "dependencies", "dependencies", !Boolean(checked));
+              }}
+            />
+          </div>
+
+          <div className="flex items-center justify-between gap-3 rounded-md border border-border/60 bg-muted/20 px-3 py-2">
+            <div className="min-w-0">
+              <div className="text-xs font-medium text-foreground">
+                <T>Public hygiene (private repo)</T>
+              </div>
+              <div className="font-mono text-2xs text-muted-foreground">
+                {repo === "*"
+                  ? gt("hygiene · enforce on all private repos")
+                  : gt("hygiene · public repos always enforced")}
+              </div>
+            </div>
+            <Switch
+              checked={state.hygieneEnforced}
+              disabled={disabled}
+              aria-label={gt("Enforce public hygiene for {repo}", { repo })}
+              onCheckedChange={(checked) => {
+                onToggle(repo, "hygiene", "hygiene", Boolean(checked));
               }}
             />
           </div>

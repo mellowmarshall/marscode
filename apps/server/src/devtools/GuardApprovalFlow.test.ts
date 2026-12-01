@@ -533,6 +533,7 @@ describe("owner approval flows against a real broker", () => {
         forge: unusedForge,
         secretScan: async () => [],
         hygieneScan: async () => ({ kind: "pass", log: "clean" }),
+        commentHygieneScan: async () => ({ ok: true }),
         guard: {
           inspect: async () => fakeBundle,
           check: async () => ({ ok: false, reason: "job is not bound to a verified thread" }),

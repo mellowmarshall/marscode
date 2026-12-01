@@ -124,6 +124,7 @@ function makePostMergeFixture(options?: {
     },
     secretScan: async () => [],
     hygieneScan: async () => ({ kind: "skip", log: "house hygiene: skipped (fixture)" }),
+    commentHygieneScan: async () => ({ ok: true }),
     clock: makeClock(),
     isProcessAlive,
     self: SELF,

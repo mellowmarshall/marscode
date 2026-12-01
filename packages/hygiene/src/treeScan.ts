@@ -37,6 +37,7 @@ export function pathFindings(
     denylist: options.denylist,
     policy: options.policy,
     file: path,
+    targetRepo: options.targetRepo,
   });
   return [...local, ...named];
 }
@@ -51,7 +52,13 @@ export function scanTree(root: string, options: ScanOptions): ReadonlyArray<Find
     const text = readTextFile(NodePath.join(root, file));
     if (text === null) continue;
     out.push(
-      ...scanText(text, { source: file, surface: "tree", denylist: options.denylist, policy }),
+      ...scanText(text, {
+        source: file,
+        surface: "tree",
+        denylist: options.denylist,
+        policy,
+        targetRepo: options.targetRepo,
+      }),
     );
   }
   out.push(...ignoreCoverageFindings(root));

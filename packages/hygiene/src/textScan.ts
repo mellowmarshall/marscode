@@ -5,6 +5,7 @@ import * as NodeCrypto from "node:crypto";
 import type { HygieneSurface } from "./hygieneCatalog.ts";
 import { isExcepted } from "./hygienePolicy.ts";
 import { EMPTY_POLICY, type DenyRule, type Finding, type HygienePolicy } from "./hygieneTypes.ts";
+import { repoHygieneKeys } from "./privateHygienePolicy.ts";
 import { rulesFor } from "./publicRules.ts";
 
 export interface TextScanOptions {
@@ -14,6 +15,31 @@ export interface TextScanOptions {
   readonly policy?: HygienePolicy | undefined;
   /** Repo-relative file the text came from, for scoped exceptions; defaults to `source`. */
   readonly file?: string | undefined;
+  /** Optional private target repo (`owner/name` or `name`) whose own slug/name is allowed for `private-repos` hits. */
+  readonly targetRepo?: string | undefined;
+}
+
+function selfRepoTokens(targetRepo: string | undefined): ReadonlySet<string> {
+  if (!targetRepo) return new Set();
+  const keys = repoHygieneKeys(targetRepo);
+  const out = new Set<string>();
+  if (keys.full) out.add(keys.full);
+  if (keys.name) out.add(keys.name);
+  return out;
+}
+
+function denyMatchesText(deny: DenyRule, text: string, selfTokens: ReadonlySet<string>): boolean {
+  if (deny.classId !== "private-repos" || selfTokens.size === 0) {
+    return deny.pattern.test(text);
+  }
+  const flags = deny.pattern.flags.includes("g") ? deny.pattern.flags : `${deny.pattern.flags}g`;
+  const re = new RegExp(deny.pattern.source, flags);
+  for (;;) {
+    const match = re.exec(text);
+    if (!match) return false;
+    if (!selfTokens.has(match[0].toLowerCase())) return true;
+    if (match[0].length === 0) re.lastIndex += 1;
+  }
 }
 
 export interface NumberedLine {
@@ -33,6 +59,7 @@ export function scanLines(
   const policy = options.policy ?? EMPTY_POLICY;
   const file = options.file ?? options.source;
   const rules = rulesFor(options.surface);
+  const selfTokens = selfRepoTokens(options.targetRepo);
   const seen = new Set<string>();
   const out: Finding[] = [];
   const push = (finding: Finding) => {
@@ -53,7 +80,7 @@ export function scanLines(
       }
     }
     for (const deny of options.denylist ?? []) {
-      if (!deny.pattern.test(text)) continue;
+      if (!denyMatchesText(deny, text, selfTokens)) continue;
       push({
         classId: deny.classId,
         source: options.source,

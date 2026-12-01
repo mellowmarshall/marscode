@@ -33,6 +33,17 @@ function normalizeToggleValue(value: unknown, fallback: string): string | null {
   return null;
 }
 
+const HYGIENE_DISABLED_VALUES = new Set(["off", "exempt", "false", "disabled", "none"]);
+
+function isHygieneEnforcedValue(value: unknown): boolean {
+  if (typeof value === "boolean") return value;
+  if (typeof value === "string") {
+    const trimmed = value.trim().toLowerCase();
+    return Boolean(trimmed) && !HYGIENE_DISABLED_VALUES.has(trimmed);
+  }
+  return false;
+}
+
 function extractRepoStates(entries: unknown): ReadonlyMap<string, RepoExceptionState> {
   const out = new Map<string, RepoExceptionState>();
   if (!isPlainRecord(entries) || !isPlainRecord(entries.repos)) return out;
@@ -41,6 +52,7 @@ function extractRepoStates(entries: unknown): ReadonlyMap<string, RepoExceptionS
     if (!trimmedRepo || !isPlainRecord(rawSpec)) continue;
     const guardsVal = normalizeToggleValue(rawSpec.guards, "exempt");
     const dependenciesVal = normalizeToggleValue(rawSpec.dependencies, "exempt");
+    const hygieneEnforced = isHygieneEnforcedValue(rawSpec.hygiene);
     const playbookEntries: Record<string, string> = {};
     if (isPlainRecord(rawSpec.playbook)) {
       for (const [key, val] of Object.entries(rawSpec.playbook)) {
@@ -51,6 +63,7 @@ function extractRepoStates(entries: unknown): ReadonlyMap<string, RepoExceptionS
     out.set(trimmedRepo.toLowerCase(), {
       guardsEnabled: guardsVal !== null,
       dependenciesEnabled: dependenciesVal !== null,
+      hygieneEnforced,
       playbookEntries,
     });
   }
@@ -163,7 +176,7 @@ export function PolicyExceptionsSection({
 
   const handleToggle = (
     repo: string,
-    scope: "guards" | "playbook" | "dependencies",
+    scope: "guards" | "playbook" | "dependencies" | "hygiene",
     key: string,
     enabled: boolean,
   ) => {
@@ -289,6 +302,7 @@ export function PolicyExceptionsSection({
             const state = repoStates.get(lower) ?? {
               guardsEnabled: false,
               dependenciesEnabled: false,
+              hygieneEnforced: false,
               playbookEntries: {},
             };
             const isExpanded = expandedOverrides[lower] ?? hasWaiverForRepo(lower);

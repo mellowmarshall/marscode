@@ -27,6 +27,7 @@ const deps: ShipQueueDeps = {
   guard: { inspect: () => undefined, check: unused },
   secretScan: unused,
   hygieneScan: unused,
+  commentHygieneScan: unused,
   clock: { now: () => new Date().toISOString() },
   isProcessAlive,
   self: currentProcessIdentity(),

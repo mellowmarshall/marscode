@@ -53,4 +53,10 @@ export interface ScanOptions {
   /** Loaded denylist rules, or `null` to run the public rules only. */
   readonly denylist: ReadonlyArray<DenyRule> | null;
   readonly policy?: HygienePolicy | undefined;
+  /**
+   * Optional private target repo (`owner/name` or `name`) opting into public hygiene: allows
+   * `private-repos` denylist hits matching only the repo's own slug/name while keeping every
+   * other class and every other private repo enforced.
+   */
+  readonly targetRepo?: string | undefined;
 }

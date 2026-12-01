@@ -22,7 +22,7 @@ import {
   makeGuardMergedHook,
   playbookDeclarationChallenger,
 } from "./houseGate.ts";
-import { scannerHygieneGate } from "./hygieneGate.ts";
+import { scannerCommentHygieneGate, scannerHygieneGate } from "./hygieneGate.ts";
 import { isEnded, isJobId, jobLogPath, listJobIds, readJob, readLog } from "./jobStore.ts";
 import { lastMarker, SHIP_QUEUE_STAGE_AFTER, SHIP_QUEUE_STAGE_MARKERS } from "./markers.ts";
 import { nodeProcessRunner } from "./nodeProcess.ts";
@@ -83,6 +83,7 @@ export function defaultDeps(root: string): ShipQueueDeps {
     guard: guardProtocolGuard,
     secretScan: gitleaksScanner(nodeProcessRunner),
     hygieneScan: scannerHygieneGate(nodeProcessRunner),
+    commentHygieneScan: scannerCommentHygieneGate(nodeProcessRunner),
     declarationChallenge: playbookDeclarationChallenger(nodeProcessRunner),
     ciPlacer: manifestCiPlacer({ queueRoot: root }),
     ensureRemoteHostCurrent: makeRemoteHostSyncChecker(root),

@@ -26,7 +26,7 @@ const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
 
 export interface ExceptionToggleInput {
   readonly repo: string;
-  readonly scope: "guards" | "playbook" | "dependencies";
+  readonly scope: "guards" | "playbook" | "dependencies" | "hygiene";
   readonly key: string;
   readonly enabled: boolean;
 }
@@ -123,15 +123,20 @@ export function validateExceptionToggleInput(
   }
 
   const scope = body.scope;
-  if (scope !== "guards" && scope !== "playbook" && scope !== "dependencies") {
-    return { ok: false, error: "scope must be 'guards', 'dependencies', or 'playbook'" };
+  if (
+    scope !== "guards" &&
+    scope !== "playbook" &&
+    scope !== "dependencies" &&
+    scope !== "hygiene"
+  ) {
+    return { ok: false, error: "scope must be 'guards', 'dependencies', 'hygiene', or 'playbook'" };
   }
 
   if (typeof body.enabled !== "boolean") {
     return { ok: false, error: "enabled must be a boolean" };
   }
 
-  if (scope === "guards" || scope === "dependencies") {
+  if (scope === "guards" || scope === "dependencies" || scope === "hygiene") {
     const rawKey = typeof body.key === "string" ? body.key.trim() : "";
     if (rawKey && rawKey !== scope) {
       return {
@@ -333,6 +338,12 @@ export function toggleExceptionInFile(
       existingEntry[input.scope] = "exempt";
     } else {
       delete existingEntry[input.scope];
+    }
+  } else if (input.scope === "hygiene") {
+    if (input.enabled) {
+      existingEntry.hygiene = "enforced";
+    } else {
+      delete existingEntry.hygiene;
     }
   } else {
     const existingPlaybook = isPlainRecord(existingEntry.playbook)

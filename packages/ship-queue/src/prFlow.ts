@@ -49,8 +49,23 @@ export async function postReviewComment(
   const workDir = NodePath.join(jobDir(deps.root, job.id), "work");
   const markerPath = NodePath.join(workDir, `review-posted.${tipSha}`);
   if (NodeFS.existsSync(markerPath)) return;
+  const body = formatReviewComment(tipSha, job.id, reviewText);
   if (await reviewContainsSecret(deps, job.worktree, reviewText)) {
     appendLog(deps.root, job.id, `review: withheld from PR #${pr}: secret scanner flagged output`);
+    return;
+  }
+  const hygiene = await deps.commentHygieneScan({
+    jobId: job.id,
+    queueRoot: deps.root,
+    worktree: job.worktree,
+    repo: job.repo,
+    baseSha: job.rebased_onto,
+    source: "playbook-review",
+    text: body,
+  });
+  if (!hygiene.ok) {
+    const details = hygiene.findings.length > 0 ? `\n${hygiene.findings.join("\n")}` : "";
+    appendLog(deps.root, job.id, `review: withheld from PR #${pr}: ${hygiene.reason}${details}`);
     return;
   }
   try {
@@ -58,7 +73,7 @@ export async function postReviewComment(
       cwd: job.worktree,
       repo: job.repo,
       number: pr,
-      body: formatReviewComment(tipSha, job.id, reviewText),
+      body,
     });
     NodeFS.mkdirSync(workDir, { recursive: true });
     NodeFS.writeFileSync(markerPath, "");

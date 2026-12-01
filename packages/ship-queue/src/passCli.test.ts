@@ -143,6 +143,7 @@ function makePassRepo(options: { readonly declaration?: string } = {}) {
     guard: { inspect: () => undefined, check: async () => ({ ok: false }) },
     secretScan: async () => [],
     hygieneScan: async () => ({ kind: "skip", log: "" }),
+    commentHygieneScan: async () => ({ ok: true }),
     clock: { now: () => "2026-01-01T00:00:00.000Z" },
     isProcessAlive,
     self: SELF,
