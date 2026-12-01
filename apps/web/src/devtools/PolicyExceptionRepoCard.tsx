@@ -127,29 +127,29 @@ export function PolicyExceptionRepoCard({
             <div className="flex items-center justify-between gap-3">
               <div className="min-w-0">
                 <div className="text-xs font-medium text-foreground">
-                  <T>Exempt from host guards & ship-queue</T>
+                  <T>Host guards & ship-queue</T>
                 </div>
                 <div className="font-mono text-2xs text-muted-foreground">guards</div>
               </div>
               <Switch
-                checked={state.guardsEnabled}
+                checked={!state.guardsEnabled}
                 disabled={disabled}
-                aria-label={gt("Exempt {repo} from host guards", { repo })}
+                aria-label={gt("Enforce host guards for {repo}", { repo })}
                 onCheckedChange={(checked) => {
-                  const nextEnabled = Boolean(checked);
-                  if (repo === "*" && nextEnabled) {
+                  const nextEnforced = Boolean(checked);
+                  if (repo === "*" && !nextEnforced) {
                     onConfirmWildcardGuardsChange(true);
                     return;
                   }
                   onConfirmWildcardGuardsChange(false);
-                  onToggle(repo, "guards", "guards", nextEnabled);
+                  onToggle(repo, "guards", "guards", !nextEnforced);
                 }}
               />
             </div>
             {repo === "*" && confirmWildcardGuards && !state.guardsEnabled ? (
               <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/50 pt-2 text-xs">
                 <span className="text-warning-foreground">
-                  <T>Exempt every repository on this host from host guards?</T>
+                  <T>Disable host guards for every repository on this host?</T>
                 </span>
                 <div className="flex items-center gap-1.5">
                   <Button
@@ -168,7 +168,7 @@ export function PolicyExceptionRepoCard({
                       onToggle("*", "guards", "guards", true);
                     }}
                   >
-                    <T>Confirm exempt all</T>
+                    <T>Confirm disable all</T>
                   </Button>
                 </div>
               </div>
@@ -178,16 +178,16 @@ export function PolicyExceptionRepoCard({
           <div className="flex items-center justify-between gap-3 rounded-md border border-border/60 bg-muted/20 px-3 py-2">
             <div className="min-w-0">
               <div className="text-xs font-medium text-foreground">
-                <T>Exempt from Renovate dependency gate</T>
+                <T>Renovate dependency gate</T>
               </div>
               <div className="font-mono text-2xs text-muted-foreground">dependencies</div>
             </div>
             <Switch
-              checked={state.dependenciesEnabled}
+              checked={!state.dependenciesEnabled}
               disabled={disabled}
-              aria-label={gt("Exempt {repo} from Renovate dependency gate", { repo })}
+              aria-label={gt("Enforce Renovate dependency gate for {repo}", { repo })}
               onCheckedChange={(checked) => {
-                onToggle(repo, "dependencies", "dependencies", Boolean(checked));
+                onToggle(repo, "dependencies", "dependencies", !Boolean(checked));
               }}
             />
           </div>
@@ -203,9 +203,9 @@ export function PolicyExceptionRepoCard({
               <div className="min-w-0">
                 <div className="text-xs font-medium text-foreground">
                   {wildcardKey ? (
-                    <T>All playbook sections waived</T>
+                    <T>All playbook sections disabled</T>
                   ) : (
-                    <T>Waive all playbook sections</T>
+                    <T>Playbook enforcement (all sections)</T>
                   )}
                 </div>
                 <div className="font-mono text-2xs text-muted-foreground">
@@ -213,24 +213,24 @@ export function PolicyExceptionRepoCard({
                 </div>
               </div>
               <Switch
-                checked={Boolean(wildcardKey)}
+                checked={!wildcardKey}
                 disabled={disabled}
-                aria-label={gt("Waive all playbook sections for {repo}", { repo })}
+                aria-label={gt("Enforce all playbook sections for {repo}", { repo })}
                 onCheckedChange={(checked) => {
-                  const nextEnabled = Boolean(checked);
-                  if (repo === "*" && nextEnabled) {
+                  const nextEnforced = Boolean(checked);
+                  if (repo === "*" && !nextEnforced) {
                     onConfirmWildcardPlaybookChange(true);
                     return;
                   }
                   onConfirmWildcardPlaybookChange(false);
-                  onToggle(repo, "playbook", wildcardKey ?? "*", nextEnabled);
+                  onToggle(repo, "playbook", wildcardKey ?? "*", !nextEnforced);
                 }}
               />
             </div>
             {repo === "*" && confirmWildcardPlaybook && !wildcardKey ? (
               <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/50 pt-2 text-xs">
                 <span className="text-warning-foreground">
-                  <T>Waive every playbook section for every repository on this host?</T>
+                  <T>Disable every playbook section for every repository on this host?</T>
                 </span>
                 <div className="flex items-center gap-1.5">
                   <Button
@@ -249,7 +249,7 @@ export function PolicyExceptionRepoCard({
                       onToggle("*", "playbook", "*", true);
                     }}
                   >
-                    <T>Confirm waive all</T>
+                    <T>Confirm disable all</T>
                   </Button>
                 </div>
               </div>
@@ -262,7 +262,7 @@ export function PolicyExceptionRepoCard({
             </div>
             <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2 lg:grid-cols-3">
               {sections.map((sec) => {
-                const isWaived = Boolean(wildcardKey) || waivedSections.has(sec.key);
+                const isEnforced = !wildcardKey && !waivedSections.has(sec.key);
                 return (
                   <div
                     key={sec.key}
@@ -280,14 +280,14 @@ export function PolicyExceptionRepoCard({
                       </div>
                     </div>
                     <Switch
-                      checked={isWaived}
+                      checked={isEnforced}
                       disabled={disabled || Boolean(wildcardKey)}
-                      aria-label={gt("Waive {section} for {repo}", {
+                      aria-label={gt("Enforce {section} for {repo}", {
                         section: sec.key,
                         repo,
                       })}
                       onCheckedChange={(checked) => {
-                        onToggle(repo, "playbook", sec.key, Boolean(checked));
+                        onToggle(repo, "playbook", sec.key, !Boolean(checked));
                       }}
                     />
                   </div>
@@ -309,14 +309,14 @@ export function PolicyExceptionRepoCard({
                   >
                     <span className="truncate font-mono text-xs text-foreground">{ruleKey}</span>
                     <Switch
-                      checked
+                      checked={false}
                       disabled={disabled}
-                      aria-label={gt("Waive {section} for {repo}", {
+                      aria-label={gt("Enforce {section} for {repo}", {
                         section: ruleKey,
                         repo,
                       })}
                       onCheckedChange={(checked) => {
-                        onToggle(repo, "playbook", ruleKey, Boolean(checked));
+                        if (checked) onToggle(repo, "playbook", ruleKey, false);
                       }}
                     />
                   </div>

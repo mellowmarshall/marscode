@@ -93,8 +93,8 @@ export function FleetExceptionsTab({
           </div>
           <p className="text-xs text-muted-foreground">
             <T>
-              Toggle individual playbook sections, overall playbook waivers, or guard and dependency
-              exemptions per repository.
+              Toggle playbook sections, overall playbook enforcement, host guards, and dependency
+              checks per repository (ON = enforced, OFF = waived).
             </T>
           </p>
         </div>
@@ -133,6 +133,7 @@ export function FleetExceptionsTab({
             environmentId={environmentId}
             exceptions={exceptions}
             onExceptionsChange={handleExceptionsChange}
+            defaultFilter="playbook"
             showFilterBar
           />
         </div>
