@@ -211,20 +211,20 @@ describe("FleetGuardAuditTab and SecuritySettingsPanel", () => {
       false,
     );
 
-    // Existing repo marscode is expanded and shows switches for guards, sections, and rule-level waiver
-    const guardsSwitch = page.getByRole("switch", { name: "Exempt marscode from host guards" });
+    // Existing repo marscode is expanded and shows switches (ON = enforced, OFF = waived/exempt)
+    const guardsSwitch = page.getByRole("switch", { name: "Enforce host guards for marscode" });
     await expect.element(guardsSwitch).toBeVisible();
-    await expect.element(guardsSwitch).toHaveAttribute("aria-checked", "false");
-
-    const sizeSwitch = page.getByRole("switch", { name: "Waive size for marscode" });
-    await expect.element(sizeSwitch).toHaveAttribute("aria-checked", "true");
-
-    const ruleSwitch = page.getByRole("switch", { name: "Waive 9/Repo evidence for marscode" });
-    await expect.element(ruleSwitch).toHaveAttribute("aria-checked", "true");
-
-    // Toggle guards on
-    await userEvent.click(guardsSwitch);
     await expect.element(guardsSwitch).toHaveAttribute("aria-checked", "true");
+
+    const sizeSwitch = page.getByRole("switch", { name: "Enforce size for marscode" });
+    await expect.element(sizeSwitch).toHaveAttribute("aria-checked", "false");
+
+    const ruleSwitch = page.getByRole("switch", { name: "Enforce 9/Repo evidence for marscode" });
+    await expect.element(ruleSwitch).toHaveAttribute("aria-checked", "false");
+
+    // Toggle guards OFF -> records guards exemption
+    await userEvent.click(guardsSwitch);
+    await expect.element(guardsSwitch).toHaveAttribute("aria-checked", "false");
     expect(postCalls[0]).toEqual({
       repo: "marscode",
       scope: "guards",
@@ -232,7 +232,7 @@ describe("FleetGuardAuditTab and SecuritySettingsPanel", () => {
       enabled: true,
     });
 
-    // Toggle rule-level waiver off
+    // Toggle rule-level waiver back ON -> removes waiver
     await userEvent.click(ruleSwitch);
     await expect.element(ruleSwitch).not.toBeInTheDocument();
     expect(postCalls[1]).toEqual({
@@ -242,12 +242,13 @@ describe("FleetGuardAuditTab and SecuritySettingsPanel", () => {
       enabled: false,
     });
 
-    // Add a new repo and toggle a section on it
+    // Add a new repo and toggle ci & dependencies OFF to waive them
     const addInput = page.getByLabelText("Add repository for policy exceptions");
     await userEvent.fill(addInput, "new-service");
     await userEvent.click(page.getByRole("button", { name: "Add repo" }));
-    const newRepoCiSwitch = page.getByRole("switch", { name: "Waive ci for new-service" });
+    const newRepoCiSwitch = page.getByRole("switch", { name: "Enforce ci for new-service" });
     await expect.element(newRepoCiSwitch).toBeVisible();
+    await expect.element(newRepoCiSwitch).toHaveAttribute("aria-checked", "true");
     await userEvent.click(newRepoCiSwitch);
     expect(postCalls[2]).toEqual({
       repo: "new-service",
@@ -257,8 +258,9 @@ describe("FleetGuardAuditTab and SecuritySettingsPanel", () => {
     });
 
     const newRepoDepsSwitch = page.getByRole("switch", {
-      name: "Exempt new-service from Renovate dependency gate",
+      name: "Enforce Renovate dependency gate for new-service",
     });
+    await expect.element(newRepoDepsSwitch).toHaveAttribute("aria-checked", "true");
     await userEvent.click(newRepoDepsSwitch);
     expect(postCalls[3]).toEqual({
       repo: "new-service",
@@ -326,23 +328,23 @@ describe("FleetGuardAuditTab and SecuritySettingsPanel", () => {
 
     await using _screen = await render(<SecuritySettingsPanel />);
 
-    // Numeric "3" and alias "ci-standards" light up the canonical size & ci switches.
-    const legacySize = page.getByRole("switch", { name: "Waive size for legacy-num" });
-    const legacyCi = page.getByRole("switch", { name: "Waive ci for legacy-num" });
-    await expect.element(legacySize).toHaveAttribute("aria-checked", "true");
-    await expect.element(legacyCi).toHaveAttribute("aria-checked", "true");
+    // Numeric "3" and alias "ci-standards" show canonical size & ci switches as OFF (waived).
+    const legacySize = page.getByRole("switch", { name: "Enforce size for legacy-num" });
+    const legacyCi = page.getByRole("switch", { name: "Enforce ci for legacy-num" });
+    await expect.element(legacySize).toHaveAttribute("aria-checked", "false");
+    await expect.element(legacyCi).toHaveAttribute("aria-checked", "false");
 
-    // Wildcard playbook "*" shows the banner switch and disables individual section switches.
+    // Wildcard playbook "*" shows overall switch OFF and disables individual section switches.
     await expect
-      .element(page.getByRole("switch", { name: "Waive all playbook sections for *" }))
-      .toHaveAttribute("aria-checked", "true");
-    await expect.element(page.getByRole("switch", { name: "Waive size for *" })).toBeDisabled();
+      .element(page.getByRole("switch", { name: "Enforce all playbook sections for *" }))
+      .toHaveAttribute("aria-checked", "false");
+    await expect.element(page.getByRole("switch", { name: "Enforce size for *" })).toBeDisabled();
 
-    // Toggling wildcard guards ON asks for confirmation instead of posting immediately.
-    await userEvent.click(page.getByRole("switch", { name: "Exempt * from host guards" }));
+    // Toggling wildcard guards OFF asks for confirmation instead of posting immediately.
+    await userEvent.click(page.getByRole("switch", { name: "Enforce host guards for *" }));
     expect(postCalls).toHaveLength(0);
-    await expect.element(page.getByRole("button", { name: "Confirm exempt all" })).toBeVisible();
-    await userEvent.click(page.getByRole("button", { name: "Confirm exempt all" }));
+    await expect.element(page.getByRole("button", { name: "Confirm disable all" })).toBeVisible();
+    await userEvent.click(page.getByRole("button", { name: "Confirm disable all" }));
     expect(postCalls[0]).toEqual({
       repo: "*",
       scope: "guards",
@@ -537,21 +539,27 @@ describe("FleetGuardAuditTab and SecuritySettingsPanel", () => {
 
     await using _screen = await render(<FleetExceptionsTab environmentId={ENV} />);
 
-    // Playbook filter shows only playbook-configured repos.
+    // Defaults to Playbook filter (showing playbook repos only); All reveals non-playbook repos.
     await expect.element(page.getByText("2 playbook repos")).toBeVisible();
-    await expect.element(page.getByText("plain-repo")).toBeVisible();
-    await userEvent.click(page.getByRole("button", { name: "Playbook (2)" }));
+    await expect
+      .element(page.getByRole("button", { name: "Playbook (2)" }))
+      .toHaveAttribute("aria-pressed", "true");
     await expect.element(page.getByText("plain-repo")).not.toBeInTheDocument();
     await expect.element(page.getByText("alpha")).toBeVisible();
     await expect.element(page.getByText("beta")).toBeVisible();
+    await userEvent.click(page.getByRole("button", { name: "All (3)" }));
+    await expect.element(page.getByText("plain-repo")).toBeVisible();
+    await userEvent.click(page.getByRole("button", { name: "Playbook (2)" }));
+    await expect.element(page.getByText("plain-repo")).not.toBeInTheDocument();
 
-    // Expand alpha and toggle overall "*" playbook waiver ON, then OFF.
+    // Expand alpha and toggle overall playbook enforcement OFF (waive all), then back ON.
     await userEvent.click(page.getByRole("button", { name: /alpha/i }));
     const alphaAllSwitch = page.getByRole("switch", {
-      name: "Waive all playbook sections for alpha",
+      name: "Enforce all playbook sections for alpha",
     });
-    const alphaSizeSwitch = page.getByRole("switch", { name: "Waive size for alpha" });
-    await expect.element(alphaAllSwitch).toHaveAttribute("aria-checked", "false");
+    const alphaSizeSwitch = page.getByRole("switch", { name: "Enforce size for alpha" });
+    await expect.element(alphaAllSwitch).toHaveAttribute("aria-checked", "true");
+    await expect.element(alphaSizeSwitch).toHaveAttribute("aria-checked", "true");
     await userEvent.click(alphaAllSwitch);
     expect(postCalls[0]).toEqual({
       repo: "alpha",
@@ -559,10 +567,11 @@ describe("FleetGuardAuditTab and SecuritySettingsPanel", () => {
       key: "*",
       enabled: true,
     });
-    await expect.element(alphaAllSwitch).toHaveAttribute("aria-checked", "true");
+    await expect.element(alphaAllSwitch).toHaveAttribute("aria-checked", "false");
+    await expect.element(alphaSizeSwitch).toHaveAttribute("aria-checked", "false");
     await expect.element(alphaSizeSwitch).toBeDisabled();
 
-    // Toggling overall "*" playbook waiver OFF unlocks individual section switches again.
+    // Toggling overall playbook enforcement back ON unlocks individual section switches again.
     await userEvent.click(alphaAllSwitch);
     expect(postCalls[1]).toEqual({
       repo: "alpha",
@@ -570,11 +579,12 @@ describe("FleetGuardAuditTab and SecuritySettingsPanel", () => {
       key: "*",
       enabled: false,
     });
-    await expect.element(alphaAllSwitch).toHaveAttribute("aria-checked", "false");
+    await expect.element(alphaAllSwitch).toHaveAttribute("aria-checked", "true");
     await expect.element(alphaSizeSwitch).toBeEnabled();
 
-    // Toggle an individual playbook section on beta (ci ON).
-    const betaCiSwitch = page.getByRole("switch", { name: "Waive ci for beta" });
+    // Toggle an individual playbook section on beta OFF to waive ci.
+    const betaCiSwitch = page.getByRole("switch", { name: "Enforce ci for beta" });
+    await expect.element(betaCiSwitch).toHaveAttribute("aria-checked", "true");
     await userEvent.click(betaCiSwitch);
     expect(postCalls[2]).toEqual({
       repo: "beta",
@@ -604,16 +614,17 @@ describe("FleetGuardAuditTab and SecuritySettingsPanel", () => {
     await userEvent.click(page.getByRole("button", { name: "Add repo" }));
     await expect.element(page.getByText("* (All repos)")).toBeVisible();
 
-    // Wildcard "*" repo overall playbook waiver asks for confirmation before posting.
+    // Wildcard "*" repo disabling overall playbook asks for confirmation before posting.
     const wildcardAllSwitch = page.getByRole("switch", {
-      name: "Waive all playbook sections for *",
+      name: "Enforce all playbook sections for *",
     });
+    await expect.element(wildcardAllSwitch).toHaveAttribute("aria-checked", "true");
     await userEvent.click(wildcardAllSwitch);
     expect(postCalls).toHaveLength(3);
     await expect
-      .element(page.getByText("Waive every playbook section for every repository on this host?"))
+      .element(page.getByText("Disable every playbook section for every repository on this host?"))
       .toBeVisible();
-    await userEvent.click(page.getByRole("button", { name: "Confirm waive all" }));
+    await userEvent.click(page.getByRole("button", { name: "Confirm disable all" }));
     expect(postCalls[3]).toEqual({
       repo: "*",
       scope: "playbook",

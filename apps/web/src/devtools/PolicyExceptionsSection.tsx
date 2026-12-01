@@ -102,7 +102,7 @@ export function PolicyExceptionsSection({
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [confirmWildcardGuards, setConfirmWildcardGuards] = useState(false);
   const [confirmWildcardPlaybook, setConfirmWildcardPlaybook] = useState(false);
-  const [filter, setFilter] = useState<ExceptionRepoFilter>(defaultFilter);
+  const [filterOverride, setFilterOverride] = useState<ExceptionRepoFilter | null>(null);
   const [query, setQuery] = useState("");
 
   const sections: ReadonlyArray<PlaybookExceptionSection> =
@@ -114,6 +114,12 @@ export function PolicyExceptionsSection({
   const playbookRepoSet = new Set(
     (exceptions?.playbookRepos ?? []).map((r) => r.trim().toLowerCase()),
   );
+  const playbookCount = repoNames.filter((r) => playbookRepoSet.has(r.toLowerCase())).length;
+  const filter: ExceptionRepoFilter =
+    filterOverride ??
+    (defaultFilter === "playbook" && playbookCount === 0 && repoNames.length > 0
+      ? "all"
+      : defaultFilter);
 
   const hasWaiverForRepo = (lower: string): boolean => {
     const st = repoStates.get(lower);
@@ -149,7 +155,7 @@ export function PolicyExceptionsSection({
     if (!existing) {
       setAddedRepos((prev) => [...prev, trimmed]);
     }
-    setFilter("all");
+    setFilterOverride("all");
     setQuery("");
     setExpandedOverrides((prev) => ({ ...prev, [targetName.toLowerCase()]: true }));
     setNewRepo("");
@@ -189,7 +195,6 @@ export function PolicyExceptionsSection({
       });
   };
 
-  const playbookCount = repoNames.filter((r) => playbookRepoSet.has(r.toLowerCase())).length;
   const waivedCount = repoNames.filter((r) => hasWaiverForRepo(r.toLowerCase())).length;
 
   return (
@@ -237,7 +242,7 @@ export function PolicyExceptionsSection({
                       ? "rounded px-2 py-1 font-medium bg-background text-foreground shadow-xs"
                       : "rounded px-2 py-1 text-muted-foreground hover:text-foreground"
                   }
-                  onClick={() => setFilter(item.id)}
+                  onClick={() => setFilterOverride(item.id)}
                 >
                   {item.label}
                 </button>
