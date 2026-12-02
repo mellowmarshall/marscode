@@ -10286,6 +10286,14 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         ) {
           const restartRequired = yield* Ref.get(runtimeRestartRequired);
           if (!restartRequired) return false;
+          yield* runtimeCallbackPermit.withPermit(
+            Effect.gen(function* () {
+              const previousGeneration = yield* Ref.get(runtimeCallbackGeneration);
+              yield* quarantineNativeTransportAtGeneration(previousGeneration);
+              yield* advanceRuntimeCallbackGeneration;
+              yield* cancelPendingRuntimeRequests();
+            }),
+          );
           yield* restartAcpRuntime(threadId);
           yield* Ref.set(runtimeRestartRequired, false);
           yield* Ref.set(activeSessionId, null);

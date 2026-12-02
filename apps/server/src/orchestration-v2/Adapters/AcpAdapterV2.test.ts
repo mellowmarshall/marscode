@@ -2498,6 +2498,7 @@ describe("AcpAdapterV2", () => {
           retryable: true,
         } as const;
         const configureStarted = yield* Deferred.make<void>();
+        const releaseConfigureInterrupt = yield* Deferred.make<void>();
         const configureInterrupted = yield* Deferred.make<void>();
         let checks = 0;
         let makeRuntimeCount = 0;
@@ -2510,10 +2511,17 @@ describe("AcpAdapterV2", () => {
             return {
               ...runtime,
               prompt: () =>
-                Effect.sync(() => {
-                  promptCalls.push(runtimeOrdinal);
-                  return { stopReason: "end_turn" as const };
-                }),
+                (runtimeOrdinal === 3
+                  ? Deferred.succeed(releaseConfigureInterrupt, undefined).pipe(Effect.asVoid)
+                  : Effect.void
+                ).pipe(
+                  Effect.andThen(
+                    Effect.sync(() => {
+                      promptCalls.push(runtimeOrdinal);
+                      return { stopReason: "end_turn" as const };
+                    }),
+                  ),
+                ),
             };
           },
         });
@@ -2530,7 +2538,10 @@ describe("AcpAdapterV2", () => {
                 ? Deferred.succeed(configureStarted, undefined).pipe(
                     Effect.andThen(Effect.never),
                     Effect.onInterrupt(() =>
-                      Deferred.succeed(configureInterrupted, undefined).pipe(Effect.asVoid),
+                      Deferred.await(releaseConfigureInterrupt).pipe(
+                        Effect.andThen(Deferred.succeed(configureInterrupted, undefined)),
+                        Effect.asVoid,
+                      ),
                     ),
                   )
                 : Effect.succeed(modelSelection.model),
