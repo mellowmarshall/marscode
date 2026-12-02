@@ -13,9 +13,13 @@ import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Stream from "effect/Stream";
+import * as ChildProcess from "effect/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as ServerConfig from "../config.ts";
 import * as ProviderProcesses from "./providerProcesses.ts";
+import * as ProcessLauncher from "./ProcessLauncher.ts";
 
 // Real child processes stand in for servers and CLIs; only PIDs captured at spawn are signalled.
 const ownedProcess = Effect.gen(function* () {
@@ -56,6 +60,54 @@ const ownedProcess = Effect.gen(function* () {
 });
 
 describe.runIf(HostProcess.Platform.defaultValue() === "linux")("ProviderProcesses", () => {
+  it.live("records a live launcher child and rejects processes it did not launch", () =>
+    Effect.gen(function* () {
+      const context = yield* Layer.build(ProviderProcesses.layer);
+      const ownership = Context.get(context, ProviderProcesses.ProviderProcesses);
+      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const child = yield* spawner.spawn(ChildProcess.make("/bin/cat", [], { stdin: "pipe" }));
+      const observed = AcpSessionRuntime.makePosixProcessTreeController("linux").identity(
+        child.pid,
+      );
+      assert(observed !== undefined);
+      expect(observed.ppid).not.toBe(process.pid);
+      expect(ProcessLauncher.ownsLaunchedProcess(child.pid, observed.ppid)).toBe(true);
+      expect(ProcessLauncher.ownsLaunchedProcess(child.pid, process.pid)).toBe(false);
+      expect(() => ownership.register?.(process.pid)).toThrow("Cannot identify spawned provider");
+      const forget = ownership.register?.(child.pid);
+      assert(forget !== undefined);
+      const config = yield* ServerConfig.ServerConfig;
+      const directory = NodePath.join(config.stateDir, "provider-processes");
+      const recorded = () =>
+        NodeFS.readdirSync(directory).flatMap(
+          (file) =>
+            JSON.parse(NodeFS.readFileSync(NodePath.join(directory, file), "utf8")).processes,
+        );
+      expect(recorded()).toContainEqual({
+        pid: child.pid,
+        pgid: observed.pgid,
+        startTime: `${NodeFS.readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim()}:${observed.startTime}`,
+      });
+      forget();
+      expect(recorded()).toEqual([]);
+      yield* Stream.run(Stream.empty, child.stdin);
+      yield* child.exitCode;
+      expect(ProcessLauncher.ownsLaunchedProcess(child.pid, observed.ppid)).toBe(false);
+      expect(() => ownership.register?.(child.pid)).toThrow("Cannot identify spawned provider");
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        ProcessLauncher.layerServer.pipe(
+          Layer.provideMerge(
+            ServerConfig.layerTest(process.cwd(), { prefix: "t3-launcher-ownership-" }).pipe(
+              Layer.provideMerge(NodeServices.layer),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+
   it.live("reaps only recorded CLIs of dead servers before startup completes", () =>
     Effect.gen(function* () {
       const config = yield* ServerConfig.ServerConfig;
