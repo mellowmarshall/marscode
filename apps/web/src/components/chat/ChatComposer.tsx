@@ -3009,6 +3009,16 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       insertAttachmentReferences,
     });
 
+  const addComposerAttachmentsAndFocus = (files: File[]) => {
+    const draftKey = attachmentTargetKeyRef.current;
+    // Inserting a chip refocuses the editor after the draft renders. Intake can finish after a
+    // switch to another chat; leave that chat's focus alone.
+    void addComposerAttachments(files).then((inserted) => {
+      const sameDraft = composerMountedRef.current && attachmentTargetKeyRef.current === draftKey;
+      if (!inserted && sameDraft) focusComposer();
+    });
+  };
+
   const onComposerCommandKeyStable = useStableCallback(onComposerCommandKey);
   const isPathQueryActiveStable = useStableCallback(
     () => resolveActiveComposerTrigger().trigger?.kind === "path",
@@ -3388,11 +3398,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       focusAt: (cursor: number) => {
         composerEditorRef.current?.focusAt(cursor);
       },
-      addDroppedFiles: (files: File[]) => {
-        void addComposerAttachments(files).then((inserted) => {
-          if (!inserted) focusComposer();
-        });
-      },
+      addDroppedFiles: addComposerAttachmentsAndFocus,
       attachFilesToThread: (threadRef, files) => {
         if (!composerBelongsToThread(threadRef)) return null;
         const draftKey = attachmentTargetKeyRef.current;
@@ -3846,8 +3852,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       {showComposerAttachAction ? (
         <ComposerAttachInput
           ref={composerAttachInputRef}
-          addComposerAttachments={addComposerAttachments}
-          focusComposer={focusComposer}
+          onPickFiles={addComposerAttachmentsAndFocus}
         />
       ) : null}
       <div className="relative">
