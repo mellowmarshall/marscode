@@ -123,6 +123,7 @@ export async function runHostsSubcommand(
         marscodeRoot,
         sourceRef,
         targetRepo,
+        maxHostsPerPass: force ? Number.MAX_SAFE_INTEGER : undefined,
         force,
         freshProbe: true,
         onProgress: json ? undefined : (line) => io.stdout(`${line}\n`),
