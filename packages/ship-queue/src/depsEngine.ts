@@ -1,11 +1,13 @@
 // @effect-diagnostics nodeBuiltinImport:off globalDate:off - Native dependency hold engine: content-bound pre-approval validation and atomic SQLite idempotency.
 import * as NodeCrypto from "node:crypto";
+import * as NodeFS from "node:fs";
 
 import { normalizeDepRepoKey } from "./depsEcosystems.ts";
 import { type DepsExceptionOptions, isDepsExemptRepo } from "./depsExceptions.ts";
 import {
   computeReportDigest,
   readRegisteredRepoDependencyFiles,
+  readRepoDependencyFilesAtRef,
   resolveRegisteredRepoPrimary,
 } from "./depsRepoFiles.ts";
 import { guardProtocolOwnerApproval, type DepsEngineOptions } from "./depsRollback.ts";
@@ -84,6 +86,7 @@ function locateAndValidateReport(
       readonly state: DepRepoState;
       readonly report: DepReportRecord;
       readonly isCheckoutReport: boolean;
+      readonly checkoutPath?: string | undefined;
     }
   | { readonly ok: false; readonly result: DepsDecideResult } {
   if (!state) {
@@ -100,11 +103,13 @@ function locateAndValidateReport(
   let report: DepReportRecord | undefined =
     state.report?.id === reportId ? state.report : undefined;
   let isCheckoutReport = false;
+  let checkoutPath: string | undefined;
   if (!report && state.checkouts) {
-    for (const candidate of Object.values(state.checkouts)) {
+    for (const [candidatePath, candidate] of Object.entries(state.checkouts)) {
       if (candidate.id === reportId) {
         report = candidate;
         isCheckoutReport = true;
+        checkoutPath = candidatePath;
         break;
       }
     }
@@ -180,7 +185,7 @@ function locateAndValidateReport(
       };
     }
   }
-  return { ok: true, state, report, isCheckoutReport };
+  return { ok: true, state, report, isCheckoutReport, checkoutPath };
 }
 
 /** Reads every repo's dependency summary directly from SQLite (importing legacy state.json if present). */
@@ -245,19 +250,23 @@ export async function decideShipQueueDeps(
       now,
     );
     if (!checked.ok) return checked.result;
-    const { report, isCheckoutReport } = checked;
+    const { report, isCheckoutReport, checkoutPath } = checked;
 
     const fileReader =
       options.readCurrentFiles ??
-      (resolveRegisteredRepoPrimary(options.queueRoot, repo)
-        ? (r: string, ref: string) =>
-            readRegisteredRepoDependencyFiles({
-              queueRoot: options.queueRoot,
-              repo: r,
-              ref,
-              run: options.run,
-            })
-        : undefined);
+      (isCheckoutReport && checkoutPath && NodeFS.existsSync(checkoutPath)
+        ? async (_r: string, ref: string) =>
+            (await readRepoDependencyFilesAtRef({ repoDir: checkoutPath, ref, run: options.run }))
+              .files
+        : resolveRegisteredRepoPrimary(options.queueRoot, repo)
+          ? (r: string, ref: string) =>
+              readRegisteredRepoDependencyFiles({
+                queueRoot: options.queueRoot,
+                repo: r,
+                ref,
+                run: options.run,
+              })
+          : undefined);
 
     if (fileReader && report.files && Object.keys(report.files).length > 0) {
       // Main reports always validate against live `origin/main` to catch post-scan drift.

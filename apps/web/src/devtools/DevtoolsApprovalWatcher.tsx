@@ -29,6 +29,7 @@ import {
   applyGuardBrokerEvent,
   clearPendingGuardsForEnv,
   pruneExpiredGuards,
+  setDepHoldThreadIdsForEnv,
   useDevtoolsSelector,
   type GuardBrokerEvent,
 } from "./devtoolsStore";
@@ -304,6 +305,24 @@ function SingleEnvApprovalWatcher({
     }
   }
   const depAlertsJson = depAlerts.length > 0 ? JSON.stringify(depAlerts) : "";
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- publishes attributed dep-hold thread ids to devtoolsStore for sidebar shelf promotion
+  useEffect(() => {
+    const ids = depAlertsJson
+      ? [
+          ...new Set(
+            (JSON.parse(depAlertsJson) as ReadonlyArray<DepHoldAlert>).flatMap((alert) => [
+              alert.threadId,
+              alert.navThreadId,
+            ]),
+          ),
+        ].toSorted()
+      : [];
+    setDepHoldThreadIdsForEnv(environmentId, ids);
+    return () => {
+      setDepHoldThreadIdsForEnv(environmentId, []);
+    };
+  }, [environmentId, depAlertsJson]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- emits native T3 thread alerts only when the attributed dep-hold alert set changes
   useEffect(() => {

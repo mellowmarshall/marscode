@@ -40,9 +40,11 @@ export function notifyThreadApproval(input: {
 }): void {
   if (!markAlerted(input.alertKey)) return;
 
-  const { notificationMode, inAppNotificationsEnabled } = getClientSettings();
+  const { notificationMode } = getClientSettings();
   const guardPref = input.isGuard ? readGuardNotificationMode() : "follow";
   if (guardPref === "off") return;
+
+  void window.desktopBridge?.setWindowAttention?.(true).catch(() => undefined);
 
   const shouldPlaySound =
     guardPref === "always" || (guardPref !== "silent" && hasNotificationSound(notificationMode));
@@ -62,7 +64,7 @@ export function notifyThreadApproval(input: {
     document.hasFocus();
 
   if (visibleAndFocused) {
-    if (inAppNotificationsEnabled && !input.isViewingThread) {
+    if (!input.isViewingThread) {
       const toastId = toastManager.add({
         type: "warning",
         title: input.title,

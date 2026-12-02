@@ -86,6 +86,14 @@ export function shipJobMatchesDepRepo(job: ShipQueueJob, depRepo: string): boole
   return jobRepo === target || normalizedJob === normalizedTarget || jobRepo.endsWith(`/${target}`);
 }
 
+export function shipJobMatchesDepHold(job: ShipQueueJob, hold: ShipQueueDepRepoSummary): boolean {
+  if (!shipJobMatchesDepRepo(job, hold.repo)) return false;
+  if (hold.reportScope === "checkout" && hold.checkoutPath && job.worktree) {
+    return job.worktree.replace(/\/+$/, "") === hold.checkoutPath.replace(/\/+$/, "");
+  }
+  return true;
+}
+
 export function isDepHoldActionable(hold: ShipQueueDepRepoSummary): boolean {
   if (hold.holding !== true) return false;
   if (hold.attemptStatus && ACTIVE_DEP_ATTEMPT_STATES.has(hold.attemptStatus)) return false;
@@ -99,7 +107,7 @@ export function findActionableDepHoldForJob(
   if (!isShipQueueJobLive(job)) return null;
   for (const hold of depsRepos) {
     if (!isDepHoldActionable(hold)) continue;
-    if (shipJobMatchesDepRepo(job, hold.repo)) return hold;
+    if (shipJobMatchesDepHold(job, hold)) return hold;
   }
   return null;
 }
@@ -248,8 +256,10 @@ function buildDepHoldApproval(
     `${DEVTOOLS_DEP_REQUEST_PREFIX}${hold.repo}:${hold.reportId ?? "missing"}`,
   );
   const isFresh = hold.scannedAt !== null && nowMs / 1000 - hold.scannedAt < 86_400;
+  const isCheckout = hold.reportScope === "checkout";
   const canReject = Boolean(hold.reportId) && isFresh;
-  const canApprove = canReject && hold.status === "pending" && hold.updates.length > 0;
+  const canApprove =
+    !isCheckout && canReject && hold.status === "pending" && hold.updates.length > 0;
   const reportKey = depScanKey(hold);
   const scanning = scanningRepos[hold.repo] === reportKey;
   const deciding = decidingRepos[hold.repo] === reportKey;
@@ -266,7 +276,7 @@ function buildDepHoldApproval(
       : m(msg("Ship Queue · {repo}"), { repo: repoLabel });
 
   let reason: string;
-  if (canApprove) {
+  if (canApprove || (isCheckout && hold.status === "pending" && hold.updates.length > 0)) {
     reason = summarizeDepUpdates(hold);
   } else if (hold.error) {
     reason = sanitizeApprovalDisplayText(hold.error, 260);
@@ -348,7 +358,7 @@ export function deriveThreadDevtoolsApprovals(input: {
       const decidingRepos = input.decidingRepos ?? {};
       for (const hold of input.depsRepos) {
         if (!isDepHoldActionable(hold) || seenRepos.has(hold.repo)) continue;
-        if (!matchedLiveJobs.some((job) => shipJobMatchesDepRepo(job, hold.repo))) continue;
+        if (!matchedLiveJobs.some((job) => shipJobMatchesDepHold(job, hold))) continue;
         seenRepos.add(hold.repo);
         results.push(buildDepHoldApproval(hold, scanningRepos, decidingRepos, nowMs));
       }
@@ -416,7 +426,12 @@ export async function respondToDevtoolsApproval(
       readonly data?: { readonly started?: boolean; readonly reason?: string } | null;
     }>(environmentId, "/ship-queue/deps/scan", {
       method: "POST",
-      body: { repo: hold.repo },
+      body: {
+        repo: hold.repo,
+        ...(hold.reportScope === "checkout" && hold.checkoutPath
+          ? { checkout: hold.checkoutPath }
+          : {}),
+      },
     });
     if (!res.ok || res.data?.ok === false) {
       return {

@@ -2,25 +2,27 @@
  * React hook bindings for thread-native DevTools approvals (`threadApprovals.ts`).
  * Includes descendant subagent roll-up (M6) and lazy jobs-stream subscription for sidebar rows (L12).
  */
+import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 
 import { useQuietThreadShells } from "../state/entities";
 import { useIsPluginDisabled } from "../plugins/usePlugin";
 import type { PendingGuardRequest } from "@t3tools/guard-protocol/protocol";
+import { resolveNavigationThreadId } from "./approvalNotification";
 import type { ShipQueueDepRepoSummary, ShipQueueJob } from "./devtoolsShipQueueTypes";
 import {
   useHasPassiveShipQueueDepHold,
   usePassiveShipQueueDeps,
   useSharedShipQueueDeps,
 } from "./devtoolsDepsStore";
-import { useDevtoolsSelector } from "./devtoolsStore";
+import { useDevtoolsSelector, type FleetGuardRequest } from "./devtoolsStore";
 import { useSharedJobs } from "./jobs/jobsStore";
 import { isShipQueueJobLive } from "./ShipQueueSteps";
 import {
   deriveThreadDevtoolsApprovals,
   EMPTY_DEVTOOLS_APPROVALS,
   isDepHoldActionable,
-  shipJobMatchesDepRepo,
+  shipJobMatchesDepHold,
   type ChildThreadDevtoolsApproval,
   type ThreadDevtoolsApproval,
 } from "./threadApprovals";
@@ -207,7 +209,7 @@ function summarizeThreadGroupDevtoolsApprovals(input: {
       for (const hold of input.depsRepos) {
         if (
           isDepHoldActionable(hold) &&
-          matchedLiveJobs.some((job) => shipJobMatchesDepRepo(job, hold.repo))
+          matchedLiveJobs.some((job) => shipJobMatchesDepHold(job, hold))
         ) {
           return { hasApproval: true, earliestExpiresAt: null };
         }
@@ -216,6 +218,87 @@ function summarizeThreadGroupDevtoolsApprovals(input: {
   }
 
   return hasApproval ? { hasApproval: true, earliestExpiresAt } : NO_DEVTOOLS_APPROVAL_STATUS;
+}
+
+const EMPTY_THREAD_KEY_SET: ReadonlySet<string> = new Set();
+
+export function collectPendingDevtoolsApprovalThreadKeys(input: {
+  readonly threads: ReadonlyArray<{
+    readonly id: ThreadId;
+    readonly environmentId: EnvironmentId;
+    readonly lineage: {
+      readonly parentThreadId: ThreadId | null;
+      readonly relationshipToParent: string | null;
+    };
+  }>;
+  readonly pendingByEnv: ReadonlyMap<EnvironmentId, ReadonlyArray<FleetGuardRequest>>;
+  readonly depHoldThreadIdsByEnv: ReadonlyMap<EnvironmentId, ReadonlyArray<string>>;
+  readonly nowMs?: number | undefined;
+}): ReadonlySet<string> {
+  if (input.pendingByEnv.size === 0 && input.depHoldThreadIdsByEnv.size === 0) {
+    return EMPTY_THREAD_KEY_SET;
+  }
+  const nowMs = input.nowMs ?? Date.now();
+  const keys = new Set<string>();
+  const threadsByEnv = new Map<
+    EnvironmentId,
+    Array<{
+      readonly id: ThreadId;
+      readonly lineage: {
+        readonly parentThreadId: ThreadId | null;
+        readonly relationshipToParent: string | null;
+      };
+    }>
+  >();
+
+  for (const [envId, list] of input.pendingByEnv.entries()) {
+    for (const item of list) {
+      const tid = item.request.threadId;
+      if (!tid) continue;
+      const expMs = Date.parse(item.request.expiresAt);
+      if (Number.isFinite(expMs) && expMs <= nowMs) continue;
+      const threadId = tid as ThreadId;
+      keys.add(scopedThreadKey(scopeThreadRef(envId, threadId)));
+      let envThreads = threadsByEnv.get(envId);
+      if (!envThreads) {
+        envThreads = input.threads.filter((t) => t.environmentId === envId);
+        threadsByEnv.set(envId, envThreads);
+      }
+      const matched = envThreads.find((t) => t.id === threadId);
+      if (matched) {
+        const navThreadId = resolveNavigationThreadId(envThreads, matched);
+        keys.add(scopedThreadKey(scopeThreadRef(envId, navThreadId)));
+      }
+    }
+  }
+
+  for (const [envId, ids] of input.depHoldThreadIdsByEnv.entries()) {
+    for (const tid of ids) {
+      if (!tid) continue;
+      keys.add(scopedThreadKey(scopeThreadRef(envId, tid as ThreadId)));
+    }
+  }
+
+  return keys.size === 0 ? EMPTY_THREAD_KEY_SET : keys;
+}
+
+export function usePendingDevtoolsApprovalThreadKeys(
+  threads: ReadonlyArray<{
+    readonly id: ThreadId;
+    readonly environmentId: EnvironmentId;
+    readonly lineage: {
+      readonly parentThreadId: ThreadId | null;
+      readonly relationshipToParent: string | null;
+    };
+  }>,
+): ReadonlySet<string> {
+  const pendingByEnv = useDevtoolsSelector((s) => s.pendingByEnv);
+  const depHoldThreadIdsByEnv = useDevtoolsSelector((s) => s.depHoldThreadIdsByEnv);
+  return collectPendingDevtoolsApprovalThreadKeys({
+    threads,
+    pendingByEnv,
+    depHoldThreadIdsByEnv,
+  });
 }
 
 /**
@@ -228,8 +311,8 @@ export function useThreadDevtoolsApprovalStatus(input: {
   readonly threadId: ThreadId | null;
   readonly enabled?: boolean;
 }): ThreadDevtoolsApprovalStatus {
-  const active = Boolean(input.enabled !== false && input.environmentId && input.threadId);
-  const envId = active ? input.environmentId : null;
+  const envId = input.environmentId && input.threadId ? input.environmentId : null;
+  const active = Boolean(input.enabled !== false && envId);
   const hostGuardsEnabled = !useIsPluginDisabled("hostGuards", envId);
   const shipQueueEnabled = !useIsPluginDisabled("shipQueue", envId);
   const depApprovalsEnabled = hostGuardsEnabled && shipQueueEnabled;
@@ -247,9 +330,11 @@ export function useThreadDevtoolsApprovalStatus(input: {
   const depsRepos = depApprovalsEnabled ? (depsState.payload?.repos ?? []) : [];
   const jobsState = useSharedJobs(active && depApprovalsEnabled && hasHoldingDep ? envId : null);
 
-  if (!active || !input.environmentId || !input.threadId) return NO_DEVTOOLS_APPROVAL_STATUS;
+  if (!input.environmentId || !input.threadId) return NO_DEVTOOLS_APPROVAL_STATUS;
   const pendingGuards = envGuards ? envGuards.map((item) => item.request) : [];
-  if (pendingGuards.length === 0 && !hasHoldingDep) return NO_DEVTOOLS_APPROVAL_STATUS;
+  if (pendingGuards.length === 0 && (!active || !hasHoldingDep)) {
+    return NO_DEVTOOLS_APPROVAL_STATUS;
+  }
 
   const targetThreadIds = new Set<string>([
     input.threadId,
