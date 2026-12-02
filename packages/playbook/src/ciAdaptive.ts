@@ -86,8 +86,11 @@ export function adaptiveCiErrors(
       );
     }
   }
-  const limit =
-    typeof settings.maxTier1Ms === "number" ? settings.maxTier1Ms : DEFAULT_MAX_TIER1_MS;
+  // A declared ceiling can tighten this limit and never raise it: no approval lifts it.
+  const limit = Math.min(
+    typeof settings.maxTier1Ms === "number" ? settings.maxTier1Ms : DEFAULT_MAX_TIER1_MS,
+    DEFAULT_MAX_TIER1_MS,
+  );
   const sum = always.reduce((total, [, ms]) => total + ms, 0);
   if (sum > limit) {
     const slowest = always

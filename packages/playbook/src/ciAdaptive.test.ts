@@ -177,6 +177,11 @@ describe("adaptive ci: always is tier 1", () => {
     expect((await checkCi(tight.repo, tight.base)).errors[0]).toContain(
       "over the tier 1 ceiling 30000ms",
     );
+    const raised = shellScriptChange({ adaptive: true, maxTier1Ms: 120_000 });
+    writeEvidence(raised.repo, "ci", { checks: always(25_000), ...tier3(76_000) });
+    expect((await checkCi(raised.repo, raised.base)).errors[0]).toContain(
+      "over the tier 1 ceiling 60000ms",
+    );
   });
 
   it("is not lifted by a declared scoped exception", async () => {
