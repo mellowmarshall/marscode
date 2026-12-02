@@ -188,6 +188,7 @@ interface InvokeRecord {
 }
 
 const NATIVE_ID = /^[A-Za-z0-9-]{1,64}$/;
+const SUBAGENT_IDLE_NOTICE = /^Subagent ([A-Za-z0-9-]{1,64}) has gone idle\./;
 
 /** Undefined for steps this reader cannot decode, so they never count as proof. */
 const safely =
@@ -1579,9 +1580,10 @@ export const readAntigravityChildrenAtWork = Effect.fn("readAntigravityChildrenA
             reported = new Set(
               (await readInbox(profileRoot, input.rootSessionId)).map((message) =>
                 // A child that ends its turn without send_message is reported by the runtime's
-                // "has gone idle" notice, which names the child only in its metadata.
+                // "has gone idle" notice; agy 1.5.18 names the child only in its content.
                 message.sender === "system"
-                  ? message.sourceMetadata?.conversationId
+                  ? (message.sourceMetadata?.conversationId ??
+                    SUBAGENT_IDLE_NOTICE.exec(message.content ?? "")?.[1])
                   : message.sender,
               ),
             );
