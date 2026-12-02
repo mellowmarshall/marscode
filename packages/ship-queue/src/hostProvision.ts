@@ -35,6 +35,25 @@ const BUNDLED_PACKAGE_CANDIDATES: ReadonlyArray<string> = [
   "packages/playbook",
 ];
 
+const GUARD_SHIMMED_TOOLS: ReadonlySet<string> = new Set([
+  "node",
+  "git",
+  "gh",
+  "pnpm",
+  "npm",
+  "yarn",
+  "bun",
+  "pip",
+  "pip3",
+  "vp",
+  "docker",
+  "python3",
+  "uv",
+  "fly",
+  "flyctl",
+  "doppler",
+]);
+
 /**
  * The MarsCode paths to archive for `hosts sync`, read from the synced commit itself (never the
  * checkout's working tree): `infra/ci-host` and each bundled package that commit has. The commit
@@ -333,9 +352,15 @@ export async function provisionCiHost(input: {
     }
   }
 
-  // The host guards install last, after node is in place, on every full provision.
   const guards = loaded.manifest.guards;
-  if (guards && !onlyNames) {
+  const targetLacking = onlyNames
+    ? [...lackingNames].filter((name) => onlyNames.has(name))
+    : [...lackingNames];
+  const shouldRefreshGuards =
+    guards !== undefined &&
+    (!onlyNames || targetLacking.some((name) => GUARD_SHIMMED_TOOLS.has(name)));
+  let guardsRefreshed = false;
+  if (shouldRefreshGuards) {
     const res = await execOnHost(host, `${envPrefix}\n${guards.install}`, input.deps, {
       timeoutMs: 15 * 60_000,
     });
@@ -347,11 +372,15 @@ export async function provisionCiHost(input: {
           ? `PROVISION host=${host.name} guards result=skipped: ${guardsSkipped}`
           : `PROVISION host=${host.name} guards result=installed`;
     input.onProgress?.(line);
-    if (res.exitCode !== 0 && !failed) failed = line;
+    if (res.exitCode !== 0) {
+      if (!failed) failed = line;
+    } else if (!guardsSkipped) {
+      guardsRefreshed = true;
+    }
   }
 
-  if (installedTools.length > 0) {
-    await probeCiHost({
+  if (installedTools.length > 0 || guardsRefreshed) {
+    const afterProbe = await probeCiHost({
       queueRoot: input.queueRoot,
       manifest: loaded.manifest,
       manifestPath: loaded.path ?? undefined,
@@ -359,6 +388,29 @@ export async function provisionCiHost(input: {
       fresh: true,
       deps: input.deps,
     });
+    if (!failed) {
+      if (!afterProbe) {
+        failed = `PROVISION host=${host.name} result=failed: host unreachable after install`;
+        input.onProgress?.(failed);
+      } else {
+        const verifiedTools = new Set<string>([
+          ...installedTools,
+          ...(guardsRefreshed ? targetLacking.filter((name) => GUARD_SHIMMED_TOOLS.has(name)) : []),
+        ]);
+        if (verifiedTools.size > 0) {
+          const remainingLacks = onlySpecs
+            ? computeHostLacks(loaded.manifest, afterProbe, "base", onlySpecs)
+            : computeHostLacks(loaded.manifest, afterProbe, "all");
+          const stillDrifted = remainingLacks.filter((lack) =>
+            verifiedTools.has(lack.split("@", 1)[0] ?? ""),
+          );
+          if (stillDrifted.length > 0) {
+            failed = `PROVISION host=${host.name} result=failed: still drifted after install (${stillDrifted.join(", ")})`;
+            input.onProgress?.(failed);
+          }
+        }
+      }
+    }
   }
 
   return failed
