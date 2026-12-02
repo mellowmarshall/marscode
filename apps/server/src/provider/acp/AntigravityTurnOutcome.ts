@@ -91,8 +91,9 @@ const lastStepIndex = (database: NodeSqlite.DatabaseSync) => {
   return typeof index === "number" ? index : -1;
 };
 
+// The final step is the current prompt's own; whether the model answered spans the whole turn.
 const lastStepAfter =
-  (index: number) =>
+  (index: number, turnStartIndex: number) =>
   (database: NodeSqlite.DatabaseSync): LastStep | undefined => {
     const hasStatus =
       database.prepare("SELECT 1 FROM pragma_table_info('steps') WHERE name = 'status'").get() !==
@@ -108,7 +109,7 @@ const lastStepAfter =
     const reachedModel =
       database
         .prepare("SELECT 1 FROM steps WHERE idx > ? AND step_type = ? LIMIT 1")
-        .get(index, PLANNER_RESPONSE_STEP_TYPE) !== undefined;
+        .get(turnStartIndex, PLANNER_RESPONSE_STEP_TYPE) !== undefined;
     return {
       type: row.type,
       status: typeof row.status === "number" ? row.status : null,
@@ -145,6 +146,7 @@ function turnFailure(
       readonly failure: OrchestrationV2ProviderFailure;
       readonly threadDisposition: "reusable" | "broken";
       readonly resumeWith?: string;
+      readonly restartRuntimeBeforeResume?: boolean;
     }
   | undefined {
   const errorText =
@@ -192,19 +194,44 @@ function turnFailure(
   const rateLimited = httpStatus === "429" || status === "RESOURCE_EXHAUSTED";
   // A 404 before the model answered is an unknown or unentitled model; after, a transient edge error.
   const transientNotFound = httpStatus === "404" && step?.reachedModel === true;
+  // Antigravity can fail a prompt with 401 across an hourly OAuth token refresh; recycling the
+  // process re-runs `authenticate` so it reloads or refreshes the token before resuming.
+  const unauthenticated = httpStatus === "401" || status === "UNAUTHENTICATED";
   const failure = makeProviderFailure({
     class: rateLimited ? "usage_limit" : "provider_error",
     message: message!.trim(),
     code: status ?? null,
-    retryable: rateLimited || transientNotFound || Number(httpStatus) >= 500,
+    retryable: rateLimited || transientNotFound || unauthenticated || Number(httpStatus) >= 500,
     resetAt: resetAtFrom(text, now) ?? null,
   });
   return transientNotFound
     ? { failure, threadDisposition: "reusable", resumeWith: "continue" }
-    : reusable(failure);
+    : unauthenticated
+      ? {
+          failure,
+          threadDisposition: "reusable",
+          resumeWith: "continue",
+          restartRuntimeBeforeResume: true,
+        }
+      : reusable(failure);
 }
 
 const conversationSegments = ["antigravity-acp", "conversations"];
+
+type PromptOutcomeCheck = (
+  result: EffectAcpSchema.PromptResponse,
+  options?: { readonly retired?: boolean },
+) => Effect.Effect<ReturnType<typeof turnFailure> | "completed">;
+
+interface PromptBaseline {
+  readonly root: string;
+  readonly sessionId: string;
+  readonly identity: { readonly dev: number; readonly ino: number } | undefined;
+  readonly startIndex: number;
+}
+
+// Where each check's prompt started, so a prompt-steer can read the whole turn.
+const promptBaselines = new WeakMap<PromptOutcomeCheck, PromptBaseline>();
 
 /**
  * Antigravity reports an upstream API failure as a chat message and `end_turn`. Its
@@ -215,8 +242,9 @@ const conversationSegments = ["antigravity-acp", "conversations"];
 export const watchAntigravityPromptOutcome = Effect.fn("AntigravityTurnOutcome.watch")(function* (
   profileDirectory: string,
   sessionId: string,
+  turnStart?: PromptOutcomeCheck,
 ) {
-  const typedOnly = (result: EffectAcpSchema.PromptResponse) =>
+  const typedOnly: PromptOutcomeCheck = (result) =>
     DateTime.now.pipe(Effect.map((now) => turnFailure(result.stopReason, undefined, now)));
   if (!NATIVE_SESSION_ID.test(sessionId)) return typedOnly;
   const segments = [...conversationSegments, `${sessionId}.db`];
@@ -254,7 +282,20 @@ export const watchAntigravityPromptOutcome = Effect.fn("AntigravityTurnOutcome.w
     yield* Effect.logWarning("Could not read the Antigravity session log before the prompt.");
     return typedOnly;
   }
-  return Effect.fn("AntigravityTurnOutcome.check")(function* (
+  // A turn baseline from an earlier copy of this session's log has no bearing on this one.
+  const turnBaseline = turnStart === undefined ? undefined : promptBaselines.get(turnStart);
+  const turnStartIndex =
+    turnBaseline !== undefined &&
+    turnBaseline.root === before.root &&
+    turnBaseline.sessionId === sessionId &&
+    turnBaseline.startIndex <= startIndex &&
+    (turnBaseline.identity === undefined ||
+      (before.identity !== undefined &&
+        turnBaseline.identity.dev === before.identity.dev &&
+        turnBaseline.identity.ino === before.identity.ino))
+      ? turnBaseline.startIndex
+      : startIndex;
+  const check: PromptOutcomeCheck = Effect.fn("AntigravityTurnOutcome.check")(function* (
     result: EffectAcpSchema.PromptResponse,
     options?: { readonly retired?: boolean },
   ) {
@@ -268,7 +309,7 @@ export const watchAntigravityPromptOutcome = Effect.fn("AntigravityTurnOutcome.w
       (before.identity === undefined ||
         (after.info.dev === before.identity.dev && after.info.ino === before.identity.ino));
     const step = sameFile
-      ? yield* readSteps(after.path, lastStepAfter(startIndex)).pipe(
+      ? yield* readSteps(after.path, lastStepAfter(startIndex, turnStartIndex)).pipe(
           Effect.tapError(() =>
             Effect.logWarning("Could not read the Antigravity session log after the prompt."),
           ),
@@ -287,4 +328,11 @@ export const watchAntigravityPromptOutcome = Effect.fn("AntigravityTurnOutcome.w
       step.status === DONE_STEP_STATUS;
     return finished ? ("completed" as const) : failure;
   });
+  promptBaselines.set(check, {
+    root: before.root,
+    sessionId,
+    identity: before.identity,
+    startIndex,
+  });
+  return check;
 });

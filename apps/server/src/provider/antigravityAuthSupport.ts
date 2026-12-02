@@ -35,7 +35,6 @@ const maxBrowserHelperLineLength =
   Math.max(ANTIGRAVITY_AUTH_BROWSER_MARKER.length, ANTIGRAVITY_AUTH_STDOUT_PREFIX.length) +
   maxAuthorizationUrlLength +
   2;
-const maxStdoutLineBytes = 16 * 1024 * 1024;
 const authPrefixBytes = new TextEncoder().encode(ANTIGRAVITY_AUTH_STDOUT_PREFIX);
 const decodeUrl = Schema.decodeUnknownEffect(Schema.URLFromString);
 const decodeBrowserHelperUrl = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.String));
@@ -86,7 +85,6 @@ export interface AntigravityProfile {
   readonly geminiHome: string;
   readonly acpDirectory: string;
   readonly tokenPath: string;
-  readonly tempDirectory: string;
   readonly browserCommand: string;
   readonly caBundlePath?: string;
 }
@@ -176,9 +174,45 @@ export function isAntigravitySignInRequiredError(error: unknown): boolean {
   );
 }
 
+export const ANTIGRAVITY_SIGN_IN_UNVERIFIED_MESSAGE =
+  "Antigravity could not verify your Google sign-in because Google did not answer. Check your connection and try again.";
+
+const CLI_LOG_NAME = /^acp-server-\d{8}_\d{6}-\d+\.log$/;
+const MAX_CLI_LOG_BYTES = 4 * 1024 * 1024;
+
+/**
+ * The 1.5 CLI answers `authenticate` identically for no sign-in, a token Google rejected and a
+ * refresh that never reached Google. Only the log of the newest process says which.
+ */
+export const antigravityTokenRefreshUnreachable = Effect.fn("antigravityTokenRefreshUnreachable")(
+  function* (profileDirectory: string) {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const logDirectory = path.join(profileDirectory, "antigravity-acp", "log");
+    // Names start with the process start time, so the newest is the process that just failed.
+    const newest = (yield* fs.readDirectory(logDirectory))
+      .filter((name) => CLI_LOG_NAME.test(name))
+      .toSorted()
+      .at(-1);
+    if (newest === undefined) return false;
+    const logPath = path.join(logDirectory, newest);
+    if (Number((yield* fs.stat(logPath)).size) > MAX_CLI_LOG_BYTES) return false;
+    const verdict = (yield* fs.readFileString(logPath))
+      .split("\n")
+      .findLast(
+        (line) =>
+          line.includes("keyringAuth: timed out after") ||
+          line.includes("keyringAuth: saved token invalid: "),
+      );
+    // Google's own refusals come from Go's oauth2 package; transport failures do not.
+    return verdict !== undefined && !verdict.includes("keyringAuth: saved token invalid: oauth2:");
+  },
+  Effect.orElseSucceed(() => false),
+);
+
 export interface AntigravityInstanceDirectories {
   readonly profile: string;
-  /** Keep beside the profile: 120-character archive members under its longer name would exceed Windows' 260-character limit. */
+  /** Per-process temp folders from earlier releases; the driver only sweeps leftovers here. */
   readonly runtimeTemp: string;
 }
 
@@ -203,7 +237,6 @@ function antigravityEnvironment(
   profile: AntigravityProfile,
   baseEnv: NodeJS.ProcessEnv,
   auth: AntigravityAuthConfig,
-  runtimeTempDirectory?: string,
 ) {
   const environment: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(baseEnv)) {
@@ -217,8 +250,6 @@ function antigravityEnvironment(
       : auth.authMethod === "agent-platform" && auth.apiKey
         ? { GOOGLE_API_KEY: auth.apiKey }
         : {};
-  // Each launch unpacks about 1 GB; use T3-owned temp so the driver can reclaim files after force-kill.
-  const tempDirectory = runtimeTempDirectory ?? profile.tempDirectory;
   return {
     ...environment,
     ...credential,
@@ -238,9 +269,6 @@ function antigravityEnvironment(
     BROWSER: profile.browserCommand,
     PYTHONUNBUFFERED: "1",
     ELECTRON_RUN_AS_NODE: "1",
-    ...(profile.platform === "win32"
-      ? { TEMP: tempDirectory, TMP: tempDirectory }
-      : { TMPDIR: tempDirectory }),
   };
 }
 
@@ -397,7 +425,6 @@ export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(
   readonly platform?: NodeJS.Platform;
   readonly auth?: AntigravityAuthConfig;
   readonly userHome?: string;
-  readonly tempDirectory?: string;
 }) {
   const auth = input.auth ?? ANTIGRAVITY_PERSONAL_AUTH;
   const fs = yield* FileSystem.FileSystem;
@@ -440,7 +467,6 @@ export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(
 
   const geminiHome = path.resolve(input.profileDirectory);
   const acpDirectory = path.join(geminiHome, "antigravity-acp");
-  const tempDirectory = input.tempDirectory ?? path.join(acpDirectory, "tmp");
   let caBundlePath: string | undefined;
   if (platform === "linux") {
     // Bundled Python may look for certificates at paths absent on this distribution.
@@ -467,7 +493,6 @@ export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(
     geminiHome,
     acpDirectory,
     tokenPath: path.join(acpDirectory, "acp_token.json"),
-    tempDirectory,
     browserCommand,
     ...(caBundlePath === undefined ? {} : { caBundlePath }),
   };
@@ -511,7 +536,7 @@ export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(
     ),
   );
 
-  for (const directory of [geminiHome, acpDirectory, tempDirectory]) {
+  for (const directory of [geminiHome, acpDirectory]) {
     yield* fs
       .makeDirectory(directory, { recursive: true, mode: 0o700 })
       .pipe(
@@ -549,7 +574,6 @@ export function buildAntigravityAcpSpawnInput(input: {
   readonly cwd: string;
   readonly baseEnv?: NodeJS.ProcessEnv;
   readonly auth?: AntigravityAuthConfig;
-  readonly runtimeTempDirectory?: string;
 }): AcpSessionRuntime.AcpSpawnInput {
   return {
     command: input.installation.executablePath,
@@ -566,7 +590,6 @@ export function buildAntigravityAcpSpawnInput(input: {
       input.profile,
       input.baseEnv ?? process.env,
       input.auth ?? ANTIGRAVITY_PERSONAL_AUTH,
-      input.runtimeTempDirectory,
     ),
     extendEnv: false,
   };
@@ -643,6 +666,10 @@ export function antigravityLoginResponse(
   return value;
 }
 
+type StdoutSegment =
+  | { readonly _tag: "pass"; readonly bytes: Uint8Array }
+  | { readonly _tag: "auth"; readonly line: Uint8Array };
+
 export function makeAntigravityStdoutTransform(
   input: {
     readonly onAuthorizationUrl?: (
@@ -650,10 +677,9 @@ export function makeAntigravityStdoutTransform(
     ) => Effect.Effect<void, AcpErrors.AcpError>;
   } = {},
 ) {
-  const handleLine = Effect.fn("antigravityAuthSupport.handleStdoutLine")(function* (
+  const handleAuthLine = Effect.fn("antigravityAuthSupport.handleStdoutLine")(function* (
     line: Uint8Array,
   ) {
-    if (!authPrefixBytes.every((byte, index) => line[index] === byte)) return [line];
     const message = new TextDecoder().decode(line).replace(/\r?\n$/, "");
     const request = yield* parseAntigravityAuthorizationUrl(
       message.slice(ANTIGRAVITY_AUTH_STDOUT_PREFIX.length),
@@ -662,48 +688,118 @@ export function makeAntigravityStdoutTransform(
       return yield* authSupportError(ANTIGRAVITY_SIGN_IN_REQUIRED_MESSAGE);
     }
     yield* input.onAuthorizationUrl(request.authorizationUrl);
-    return [];
   });
 
   return (
     stdout: ChildProcessSpawner.ChildProcessHandle["stdout"],
   ): Stream.Stream<Uint8Array, PlatformError.PlatformError | AcpErrors.AcpError> =>
     Stream.suspend(() => {
+      let state: "prefix" | "passthrough" | "auth" = "prefix";
       let pending: Uint8Array[] = [];
       let pendingBytes = 0;
-      const finishLine = () => {
-        const line = Buffer.concat(pending, pendingBytes);
+
+      const drainPending = () => {
+        const chunks = pending;
         pending = [];
         pendingBytes = 0;
-        return line;
+        return chunks;
       };
+
+      const finishPending = () => {
+        const bytes = Buffer.concat(pending, pendingBytes);
+        pending = [];
+        pendingBytes = 0;
+        return bytes;
+      };
+
+      const emitPendingAsPass = (segments: StdoutSegment[]) => {
+        for (const bytes of drainPending()) {
+          segments.push({ _tag: "pass", bytes });
+        }
+      };
+
       return stdout.pipe(
         Stream.mapEffect(
           Effect.fn("antigravityAuthSupport.splitStdoutLines")(function* (chunk: Uint8Array) {
-            const lines: Uint8Array[] = [];
+            const segments: StdoutSegment[] = [];
             let offset = 0;
             while (offset < chunk.byteLength) {
               const newline = chunk.indexOf(10, offset);
               const end = newline === -1 ? chunk.byteLength : newline + 1;
               const part = chunk.subarray(offset, end);
-              if (pendingBytes + part.byteLength > maxStdoutLineBytes) {
-                return yield* authSupportError(
-                  "Antigravity sent a protocol line that is too large.",
-                );
+              const endsLine = newline !== -1;
+
+              if (state === "passthrough") {
+                segments.push({ _tag: "pass", bytes: part });
+                if (endsLine) state = "prefix";
+              } else if (state === "prefix") {
+                const prefixRemaining = authPrefixBytes.byteLength - pendingBytes;
+                const checkLen = Math.min(prefixRemaining, part.byteLength);
+                let matched = true;
+                for (let index = 0; index < checkLen; index++) {
+                  if (part[index] !== authPrefixBytes[pendingBytes + index]) {
+                    matched = false;
+                    break;
+                  }
+                }
+                if (!matched) {
+                  emitPendingAsPass(segments);
+                  segments.push({ _tag: "pass", bytes: part });
+                  state = endsLine ? "prefix" : "passthrough";
+                } else if (pendingBytes + part.byteLength < authPrefixBytes.byteLength) {
+                  pending.push(part);
+                  pendingBytes += part.byteLength;
+                } else {
+                  if (pendingBytes + part.byteLength > maxBrowserHelperLineLength) {
+                    return yield* authSupportError(
+                      "Antigravity returned an invalid Google sign-in URL.",
+                    );
+                  }
+                  pending.push(part);
+                  pendingBytes += part.byteLength;
+                  if (endsLine) {
+                    segments.push({ _tag: "auth", line: finishPending() });
+                    state = "prefix";
+                  } else {
+                    state = "auth";
+                  }
+                }
+              } else {
+                if (pendingBytes + part.byteLength > maxBrowserHelperLineLength) {
+                  return yield* authSupportError(
+                    "Antigravity returned an invalid Google sign-in URL.",
+                  );
+                }
+                pending.push(part);
+                pendingBytes += part.byteLength;
+                if (endsLine) {
+                  segments.push({ _tag: "auth", line: finishPending() });
+                  state = "prefix";
+                }
               }
-              pending.push(part);
-              pendingBytes += part.byteLength;
-              if (newline !== -1) lines.push(finishLine());
+
               offset = end;
             }
-            return lines;
+            return segments;
           }),
         ),
         Stream.flatMap(Stream.fromIterable),
         Stream.concat(
-          Stream.suspend(() => (pendingBytes > 0 ? Stream.succeed(finishLine()) : Stream.empty)),
+          Stream.suspend(() => {
+            if (pendingBytes === 0) return Stream.empty;
+            if (state === "auth") {
+              return Stream.succeed<StdoutSegment>({ _tag: "auth", line: finishPending() });
+            }
+            return Stream.fromIterable(
+              drainPending().map((bytes): StdoutSegment => ({ _tag: "pass", bytes })),
+            );
+          }),
         ),
-        Stream.mapEffect(handleLine),
+        Stream.mapEffect((segment) =>
+          segment._tag === "pass"
+            ? Effect.succeed([segment.bytes])
+            : handleAuthLine(segment.line).pipe(Effect.as<ReadonlyArray<Uint8Array>>([])),
+        ),
         Stream.flatMap(Stream.fromIterable),
       );
     });

@@ -60,6 +60,15 @@ const STATUS_NOT_FOUND_ERROR = Buffer.concat([
     'NOT_FOUND (code 404): Requested entity was not found.\u001a\u0080\u0001HTTP 404 Not Found\n\n{"error":{"code":404,"message":"Requested entity was not found.","status":"NOT_FOUND"}}',
   ),
 ]);
+const UNAUTHENTICATED_API_ERROR = errorPayload(
+  "Error 401, Message: Request had invalid authentication credentials., Status: UNAUTHENTICATED, Details: []",
+);
+const STATUS_UNAUTHENTICATED_ERROR = Buffer.concat([
+  Buffer.from([0x12, 0xc8, 0x01]),
+  Buffer.from(
+    "UNAUTHENTICATED (code 401): Request had invalid authentication credentials. Expected OAuth 2 access token, login cookie or other valid authentication credential.\u001aHTTP 401 Unauthorized\n",
+  ),
+]);
 // The model's reply quoting the agent's quota notice is an ordinary planner response.
 const QUOTED_NOTICE = Buffer.from(
   "Usage Limit Reached\n\nYou have reached your current quota for this period. Your limit will reset in 1 hour.",
@@ -224,6 +233,96 @@ describe("watchAntigravityPromptOutcome", () => {
         ]))?.failure.retryable,
         false,
       );
+      // A 401 across an hourly OAuth token refresh restarts the runtime and resumes,
+      // both before and after the model answered within the turn.
+      for (const [steps, expectedMessage] of [
+        [
+          [
+            [USER_INPUT, input],
+            [ERROR_MESSAGE, STATUS_UNAUTHENTICATED_ERROR],
+          ],
+          "Request had invalid authentication credentials. Expected OAuth 2 access token, login cookie or other valid authentication credential.",
+        ],
+        [
+          [
+            [USER_INPUT, input],
+            [PLANNER_RESPONSE, reply],
+            [TOOL, reply],
+            [ERROR_MESSAGE, UNAUTHENTICATED_API_ERROR],
+          ],
+          "Request had invalid authentication credentials.",
+        ],
+      ] as const) {
+        assert.deepEqual(yield* turn(steps), {
+          ...reusable({
+            class: "provider_error",
+            message: expectedMessage,
+            code: "UNAUTHENTICATED",
+            retryable: true,
+          }),
+          resumeWith: "continue",
+          restartRuntimeBeforeResume: true,
+        });
+      }
+      // A prompt-steer reads its own final step, but the model answering earlier in the turn counts.
+      const steered = (
+        beforeSteer: ReadonlyArray<readonly [number, Uint8Array]>,
+        afterSteer: ReadonlyArray<readonly [number, Uint8Array]>,
+      ) =>
+        Effect.gen(function* () {
+          const turnStart = yield* watchAntigravityPromptOutcome(profileDirectory, sessionId);
+          appendSteps(beforeSteer);
+          const check = yield* watchAntigravityPromptOutcome(
+            profileDirectory,
+            sessionId,
+            turnStart,
+          );
+          appendSteps(afterSteer);
+          return failureOf(yield* check({ stopReason: "end_turn" }));
+        });
+      assert.deepEqual(
+        yield* steered(
+          [
+            [USER_INPUT, input],
+            [PLANNER_RESPONSE, reply],
+          ],
+          [
+            [USER_INPUT, input],
+            [ERROR_MESSAGE, NOT_FOUND_ERROR],
+          ],
+        ),
+        {
+          ...reusable({
+            class: "provider_error",
+            message: "Requested entity was not found.",
+            code: "NOT_FOUND",
+            retryable: true,
+          }),
+          resumeWith: "continue",
+        },
+      );
+      assert.equal(
+        (yield* steered(
+          [[USER_INPUT, input]],
+          [
+            [USER_INPUT, input],
+            [ERROR_MESSAGE, NOT_FOUND_ERROR],
+          ],
+        ))?.failure.retryable,
+        false,
+      );
+      const errorBeforeSteer = [
+        [USER_INPUT, input],
+        [PLANNER_RESPONSE, reply],
+        [ERROR_MESSAGE, NOT_FOUND_ERROR],
+      ] as const;
+      assert.isUndefined(
+        yield* steered(errorBeforeSteer, [
+          [USER_INPUT, input],
+          [PLANNER_RESPONSE, reply],
+        ]),
+      );
+      assert.isUndefined(yield* steered(errorBeforeSteer, []));
       // A saved thinking block without a valid signature fails every later prompt.
       for (const error of [MISSING_SIGNATURE_ERROR, INVALID_SIGNATURE_ERROR]) {
         const outcome = yield* turn([

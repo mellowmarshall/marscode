@@ -52,7 +52,6 @@ describe("Antigravity process environment", () => {
     geminiHome: "/t3/userdata/providers/antigravity/profile",
     acpDirectory: "/t3/userdata/providers/antigravity/profile/antigravity-acp",
     tokenPath: "/t3/userdata/providers/antigravity/profile/antigravity-acp/acp_token.json",
-    tempDirectory: "/t3/userdata/providers/antigravity/profile/antigravity-acp/tmp",
     browserCommand: "managed-browser-helper",
   };
 
@@ -60,6 +59,7 @@ describe("Antigravity process environment", () => {
     const baseEnv = {
       HOME: "/home/developer",
       PATH: "/usr/bin",
+      TMPDIR: "/var/folders/xy/T/",
       GEMINI_API_KEY: "do-not-use-api-billing",
       google_api_key: "case-insensitive-api-key",
       GOOGLE_CLOUD_PROJECT: "do-not-use-project",
@@ -98,6 +98,7 @@ describe("Antigravity process environment", () => {
       env: {
         HOME: "/home/developer",
         PATH: "/usr/bin",
+        TMPDIR: "/var/folders/xy/T/",
         CUSTOM_SETTING: "keep-this",
         SSH_CONNECTION: "127.0.0.1 0 127.0.0.1 0",
         GEMINI_HOME: profile.geminiHome,
@@ -106,7 +107,6 @@ describe("Antigravity process environment", () => {
         BROWSER: profile.browserCommand,
         PYTHONUNBUFFERED: "1",
         ELECTRON_RUN_AS_NODE: "1",
-        TMPDIR: profile.tempDirectory,
       },
     });
   });
@@ -158,32 +158,6 @@ describe("Antigravity process environment", () => {
     ).toBe("127.0.0.1 0 127.0.0.1 0");
   });
 
-  it("isolates TEMP and TMP to the profile directory on Windows", () => {
-    const windowsProfile: AntigravityProfile = {
-      platform: "win32",
-      geminiHome: "C:\\state\\providers\\antigravity\\profile",
-      acpDirectory: "C:\\state\\providers\\antigravity\\profile\\antigravity-acp",
-      tokenPath: "C:\\state\\providers\\antigravity\\profile\\antigravity-acp\\acp_token.json",
-      tempDirectory: "C:\\state\\providers\\antigravity\\profile\\antigravity-acp\\tmp",
-      browserCommand: "managed-browser-helper",
-    };
-    const input = {
-      installation: { executablePath: "C:\\release\\agy.exe" },
-      profile: windowsProfile,
-      cwd: "C:\\project",
-      baseEnv: { PATH: "C:\\Windows\\system32", TEMP: "C:\\Users\\user\\AppData\\Local\\Temp" },
-    };
-    const shared = buildAntigravityAcpSpawnInput(input);
-    expect(shared.env?.TEMP).toBe(windowsProfile.tempDirectory);
-    expect(shared.env?.TMP).toBe(windowsProfile.tempDirectory);
-    const perRun = buildAntigravityAcpSpawnInput({
-      ...input,
-      runtimeTempDirectory: `${windowsProfile.tempDirectory}\\run-1`,
-    });
-    expect(perRun.env?.TEMP).toBe(`${windowsProfile.tempDirectory}\\run-1`);
-    expect(perRun.env?.TMP).toBe(`${windowsProfile.tempDirectory}\\run-1`);
-  });
-
   it.effect("keeps accounts separate even when instance IDs differ only by case", () =>
     Effect.gen(function* () {
       const first = yield* resolveAntigravityInstanceDirectories(
@@ -200,26 +174,6 @@ describe("Antigravity process environment", () => {
       expect(first.profile.toLowerCase()).not.toBe(second.profile.toLowerCase());
       expect(first.runtimeTemp.toLowerCase()).not.toBe(second.runtimeTemp.toLowerCase());
     }).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodePath.layerPosix))),
-  );
-
-  it.effect("keeps the unpacked Windows runtime under MAX_PATH for long user names", () =>
-    Effect.gen(function* () {
-      const path = yield* Path.Path;
-      // Deepest member of the official agy_acp_server_1.1.1 windows-x86_64 bundle.
-      const deepestMember =
-        "google3\\cloud\\developer_experience\\antigravity_extensions\\acp_server\\_private__agy_acp_server_bin.lazy_imports_info.json";
-      const directories = yield* resolveAntigravityInstanceDirectories(
-        "C:\\Users\\a-twenty-char-person\\.t3\\userdata",
-        ProviderInstanceId.make("antigravity"),
-      );
-      const extracted = (tempDirectory: string) =>
-        path.join(tempDirectory, "run-AbC123", "_MEI000012ab2", deepestMember);
-      // MAX_PATH is 260 including the terminating NUL.
-      expect(extracted(directories.runtimeTemp).length).toBeLessThan(260);
-      expect(
-        extracted(path.join(directories.profile, "antigravity-acp", "tmp")).length,
-      ).toBeGreaterThanOrEqual(260);
-    }).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodePath.layerWin32))),
   );
 });
 
@@ -411,16 +365,68 @@ describe("Antigravity stdout compatibility", () => {
     }),
   );
 
-  it.effect("bounds unfinished protocol lines", () =>
+  it.effect("streams protocol lines larger than 16 MiB without buffering or rejecting them", () =>
     Effect.gen(function* () {
-      const result = yield* makeAntigravityStdoutTransform()(
-        Stream.make(new Uint8Array(16 * 1024 * 1024), encode("x")),
-      ).pipe(Stream.runDrain, Effect.result);
+      const urls: string[] = [];
+      const payloadChunk = new Uint8Array(1024 * 1024).fill(97); // 1 MiB of "a"
+      const prefix = encode('{"jsonrpc":"2.0","method":"session/update","params":{"text":"');
+      const suffix = encode('"}}\n');
+      const after = encode('{"jsonrpc":"2.0","id":3,"result":{}}\n');
+      const chunks: Uint8Array[] = [prefix];
+      for (let index = 0; index < 17; index++) chunks.push(payloadChunk);
+      chunks.push(suffix, encode(authLine), after);
+
+      let totalBytes = 0;
+      let trailing = "";
+      yield* makeAntigravityStdoutTransform({
+        onAuthorizationUrl: (url) => Effect.sync(() => void urls.push(url)),
+      })(Stream.fromIterable(chunks)).pipe(
+        Stream.runForEach((chunk) =>
+          Effect.sync(() => {
+            totalBytes += chunk.byteLength;
+            trailing = (trailing + new TextDecoder().decode(chunk)).slice(-128);
+          }),
+        ),
+      );
+
+      expect(totalBytes).toBe(
+        prefix.byteLength + 17 * payloadChunk.byteLength + suffix.byteLength + after.byteLength,
+      );
+      expect(trailing.endsWith('"}}\n{"jsonrpc":"2.0","id":3,"result":{}}\n')).toBe(true);
+      expect(urls).toEqual([authorizationUrl]);
+    }),
+  );
+
+  it.effect("preserves non-auth lines that partially match the login prefix across chunks", () =>
+    Effect.gen(function* () {
+      const chunks = [
+        encode(ANTIGRAVITY_AUTH_STDOUT_PREFIX.slice(0, 12)),
+        encode("different text\n"),
+        encode(ANTIGRAVITY_AUTH_STDOUT_PREFIX.slice(0, 8)),
+      ];
+      const output = yield* makeAntigravityStdoutTransform()(Stream.fromIterable(chunks)).pipe(
+        Stream.decodeText(),
+        Stream.mkString,
+      );
+      expect(output).toBe(
+        `${ANTIGRAVITY_AUTH_STDOUT_PREFIX.slice(0, 12)}different text\n${ANTIGRAVITY_AUTH_STDOUT_PREFIX.slice(0, 8)}`,
+      );
+    }),
+  );
+
+  it.effect("bounds oversized login lines without waiting for a newline", () =>
+    Effect.gen(function* () {
+      const result = yield* makeAntigravityStdoutTransform({
+        onAuthorizationUrl: () => Effect.void,
+      })(Stream.make(encode(ANTIGRAVITY_AUTH_STDOUT_PREFIX), new Uint8Array(20_000).fill(97))).pipe(
+        Stream.runDrain,
+        Effect.result,
+      );
       expect(Result.isFailure(result)).toBe(true);
       if (Result.isSuccess(result)) return;
       expect(result.failure).toMatchObject({
         _tag: "AcpTransportError",
-        detail: "Antigravity sent a protocol line that is too large.",
+        detail: "Antigravity returned an invalid Google sign-in URL.",
       });
     }),
   );
