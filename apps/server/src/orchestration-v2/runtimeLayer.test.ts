@@ -2639,6 +2639,141 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
       }),
   );
 
+  it.effect(
+    "clears an orphaned message-mode user_input request whose card was overwritten by a later turn",
+    () =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const eventSink = yield* EventSink.EventSinkV2;
+        const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+        const recovery = yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService;
+        const threadId = ThreadId.make("runtime-orphaned-message-question");
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make("runtime-orphaned-message-question-create"),
+          createdBy: "user",
+          creationSource: "web",
+          threadId,
+          projectId: ProjectId.make("runtime-orphaned-message-question-project"),
+          title: "Orphaned message question",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: process.cwd(),
+        });
+        const {
+          requestId: staleRequestId,
+          nodeId,
+          itemId,
+        } = yield* seedPendingQuestion(threadId, null, { type: "message" });
+        const now = yield* DateTime.now;
+        const newerRequestId = RuntimeRequestId.make(`${threadId}:newer-request`);
+        yield* eventSink.write({
+          commandId: CommandId.make(`${threadId}:overwrite-card`),
+          events: [
+            {
+              id: EventId.make(`${threadId}:newer-node`),
+              type: "node.updated",
+              threadId,
+              nodeId,
+              occurredAt: now,
+              payload: {
+                id: nodeId,
+                threadId,
+                runId: null,
+                parentNodeId: null,
+                rootNodeId: nodeId,
+                kind: "user_input_request",
+                status: "completed",
+                countsForRun: false,
+                providerThreadId: null,
+                providerTurnId: null,
+                nativeItemRef: null,
+                runtimeRequestId: newerRequestId,
+                checkpointScopeId: null,
+                startedAt: now,
+                completedAt: now,
+              },
+            },
+            {
+              id: EventId.make(`${threadId}:newer-request`),
+              type: "runtime-request.updated",
+              threadId,
+              nodeId,
+              occurredAt: now,
+              payload: {
+                id: newerRequestId,
+                nodeId,
+                providerTurnId: null,
+                nativeRequestRef: null,
+                kind: "user_input",
+                status: "resolved",
+                responseCapability: { type: "message" },
+                createdAt: now,
+                resolvedAt: now,
+                answers: { color: "Blue" },
+              },
+            },
+            {
+              id: EventId.make(`${threadId}:newer-item`),
+              type: "turn-item.updated",
+              threadId,
+              nodeId,
+              occurredAt: now,
+              payload: {
+                id: itemId,
+                threadId,
+                runId: null,
+                nodeId,
+                providerThreadId: null,
+                providerTurnId: null,
+                nativeItemRef: null,
+                parentItemId: null,
+                ordinal: 2,
+                status: "completed",
+                title: null,
+                startedAt: now,
+                completedAt: now,
+                updatedAt: now,
+                type: "user_input_request",
+                requestId: newerRequestId,
+                questions: [
+                  { id: "color", header: "Color", question: "Which color?", options: [] },
+                ],
+              },
+            },
+          ],
+        });
+
+        const beforeShell = (yield* projectionStore.getShellSnapshot()).threads.find(
+          (thread) => thread.id === threadId,
+        );
+        assert.equal(beforeShell?.pendingRuntimeRequest?.id, staleRequestId);
+
+        const summary = yield* recovery.reconcile("startup");
+        assert.equal(summary.closedRequests, 1);
+
+        const afterProjection = yield* orchestrator.getThreadProjection(threadId);
+        const stale = afterProjection.runtimeRequests.find((row) => row.id === staleRequestId);
+        assert.equal(stale?.status, "expired");
+        assert.equal(stale?.responseCapability.type, "not_resumable");
+        assert.equal(afterProjection.nodes.find((row) => row.id === nodeId)?.status, "completed");
+        assert.equal(
+          afterProjection.turnItems.find((row) => row.id === itemId)?.status,
+          "completed",
+        );
+
+        const afterShell = (yield* projectionStore.getShellSnapshot()).threads.find(
+          (thread) => thread.id === threadId,
+        );
+        assert.isNull(afterShell?.pendingRuntimeRequest ?? null);
+        assert.isNull(
+          ProjectionStore.threadShellFromProjection(afterProjection).pendingRuntimeRequest,
+        );
+      }),
+  );
+
   it.effect("answers an async question after its provider exits and commits the answer once", () =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;

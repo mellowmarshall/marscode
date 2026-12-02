@@ -7256,14 +7256,17 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             nativeResponseAcknowledgement,
           );
           const now = yield* DateTime.now;
-          const nodeId = providerNodeId(request.nativeItemId);
-          const turnItemId = providerTurnItemId(request.nativeItemId);
+          const nodeId = idAllocator.derive.approvalNode({ requestId });
+          const turnItemId = idAllocator.derive.approvalTurnItem({ requestId });
           const nativeItemRef = {
             driver,
             nativeId: request.nativeItemId,
             strength: "weak" as const,
           };
-          const ordinal = yield* resolveItemOrdinal(context, request.nativeItemId);
+          const ordinal = yield* resolveItemOrdinal(
+            context,
+            `${context.nativeTurnId}:user-input:${request.nativeItemId}`,
+          );
           const runtimeRequest: OrchestrationV2RuntimeRequest = {
             id: requestId,
             nodeId,
