@@ -2,6 +2,14 @@
  * Evidence-only validator (`playbook-evidence/v1`): checks schema, HEAD tree binding,
  * declared scoped exceptions, §3.1 named split seams, and §14 granular CI step timings.
  */
+import {
+  ADAPTIVE_FIX,
+  ADAPTIVE_FIX_FOR,
+  adaptiveCiErrors,
+  ciChangedPaths,
+  DEFAULT_MAX_TIER1_MS,
+} from "./ciAdaptive.ts";
+import { receiptProbeErrors } from "./ciProbes.ts";
 import { readReceiptCandidate, type EvidenceSourceInput } from "./evidenceSource.ts";
 import { hasTrackedChanges, resolveCommit, resolveTree } from "./git.ts";
 import { failed, passed, unproven, type CheckResult } from "./result.ts";
@@ -49,7 +57,10 @@ export interface EvidenceReceipt {
   readonly exceptions?: ReadonlyArray<EvidenceException> | undefined;
 }
 
-export type ValidateEvidenceInput = EvidenceSourceInput;
+export interface ValidateEvidenceInput extends EvidenceSourceInput {
+  /** The gate's base commit: the adaptive `ci` rules judge the diff from it to HEAD (§14.2). */
+  readonly baseSha?: string | null | undefined;
+}
 
 function declaredExceptionMap(
   settings: Readonly<Record<string, unknown>>,
@@ -184,7 +195,7 @@ function validateCiSpecifics(
     errors.push("ci evidence measurements.selectedSuites must be a string array (§14.3)");
   }
   const tierChecks: ReadonlyArray<readonly [string, string, number]> = [
-    ["tier1Ms", "maxTier1Ms", 60_000],
+    ["tier1Ms", "maxTier1Ms", DEFAULT_MAX_TIER1_MS],
     ["tier2Ms", "maxTier2Ms", 180_000],
     ["tier3Ms", "maxTier3Ms", 300_000],
   ];
@@ -382,7 +393,25 @@ export function validateSectionEvidence(input: ValidateEvidenceInput): CheckResu
   const declared = declaredExceptionMap(settings);
   const excCount = validateExceptions(section, raw.exceptions, declared, errors);
   const measurements = isRecord(raw.measurements) ? raw.measurements : null;
-  if (section === "ci") validateCiSpecifics(checks, measurements, settings, errors);
+  let adaptive: ReadonlyArray<string> = [];
+  if (section === "ci") {
+    validateCiSpecifics(checks, measurements, settings, errors);
+    adaptive = receiptProbeErrors(settings, raw);
+    if (settings.adaptive === true) {
+      const changed = ciChangedPaths(root, input.baseSha, raw);
+      if (changed === null && errors.length === 0) {
+        return unproven(section, "cannot tell which files the CI run was judged against (§14.2)", {
+          files: [candidate.source],
+          fix: "git fetch origin, or record changedFiles[] in the ci receipt",
+        });
+      }
+      adaptive =
+        changed === null
+          ? ["cannot tell which files the CI run was judged against (§14.2)", ...adaptive]
+          : [...adaptiveCiErrors(checks, settings, changed), ...adaptive];
+    }
+    errors.push(...adaptive);
+  }
   if (section === "size") validateSizeSpecifics(measurements, errors);
 
   if (status === "unproven" && errors.length === 0) {
@@ -401,7 +430,10 @@ export function validateSectionEvidence(input: ValidateEvidenceInput): CheckResu
     return failed(section, errors[0]!, {
       errors,
       files: [candidate.source],
-      fix: `fix the failing ${section} check and regenerate ${candidate.source}`,
+      fix:
+        errors.length === adaptive.length && errors.every((e) => ADAPTIVE_FIX_FOR.test(e))
+          ? ADAPTIVE_FIX
+          : `fix the failing ${section} check and regenerate ${candidate.source}`,
     });
   }
 

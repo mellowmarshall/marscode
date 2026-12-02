@@ -1,0 +1,425 @@
+// @effect-diagnostics nodeBuiltinImport:off - Adaptive CI (§14.2) over real temp git checkouts, receipts on disk and the real `playbook` bin.
+import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
+import * as NodeURL from "node:url";
+
+import { afterEach, describe, expect, it } from "vite-plus/test";
+
+import { runCheck } from "./checks.ts";
+import { ADAPTIVE_FIX } from "./ciAdaptive.ts";
+import { validateDeclaration } from "./declaration.ts";
+import { DEFAULT_EVIDENCE_DIR, validateSectionEvidence } from "./evidence.ts";
+import { declarationRatchet, reportedCommandChanges } from "./ratchet.ts";
+import { renderResult } from "./result.ts";
+import {
+  cleanupTempDirs,
+  evidenceDeclaration,
+  FIXED_TODAY,
+  makeFixtureRepo,
+  NO_BROKER_ENV,
+  writeEvidence,
+  type FixtureRepo,
+} from "./testing/fixtureRepo.ts";
+
+afterEach(cleanupTempDirs);
+
+const BIN = NodeURL.fileURLToPath(new URL("./bin.ts", import.meta.url));
+const RECEIPT = `${DEFAULT_EVIDENCE_DIR}/ci.json`;
+
+const ciDeclaration = (ci: object) => evidenceDeclaration({}, { evidence: RECEIPT, ...ci });
+
+/** A repo whose branch changes one shell script against its base. */
+function shellScriptChange(ci: object): { repo: FixtureRepo; base: string } {
+  const repo = makeFixtureRepo();
+  repo.write(".gitignore", `${DEFAULT_EVIDENCE_DIR}/\n`);
+  repo.writeJson("playbook.json", ciDeclaration(ci));
+  repo.write("scripts/deploy.sh", "echo one\n");
+  const base = repo.commit("base");
+  repo.branch("feat/change");
+  repo.write("scripts/deploy.sh", "echo two\n");
+  repo.commit("change one shell script");
+  return { repo, base };
+}
+
+async function checkCi(repo: FixtureRepo, base: string) {
+  const report = await runCheck({
+    root: repo.root,
+    repo: "sample-repo",
+    contracts: ["ci"],
+    bypasses: {},
+    today: FIXED_TODAY,
+    base: { sha: base, name: "trunk", problem: null },
+    env: NO_BROKER_ENV,
+  });
+  return report.results.find((r) => r.check === "ci")!;
+}
+
+const pass = (name: string, durationMs: number, extra: object = {}) => ({
+  name,
+  status: "pass",
+  durationMs,
+  ...extra,
+});
+
+describe("adaptive ci: declared inputs", () => {
+  it("judges a repository that has not opted in exactly as before", async () => {
+    const { repo, base } = shellScriptChange({});
+    writeEvidence(repo, "ci");
+    expect(await checkCi(repo, base)).toMatchObject({
+      status: "PASS",
+      summary: "1 check(s) passed in 500ms: ci checks passed",
+    });
+    // The new fields are not read until the repository opts in.
+    writeEvidence(repo, "ci", {
+      checks: [pass("web-e2e", 42, { inputs: ["^apps/web/"] }), pass("lint", 5)],
+    });
+    expect((await checkCi(repo, base)).status).toBe("PASS");
+
+    const opted = shellScriptChange({ adaptive: true });
+    writeEvidence(opted.repo, "ci");
+    const result = await checkCi(opted.repo, opted.base);
+    expect(result.status).toBe("FAIL");
+    expect(result.errors).toEqual([
+      "ci check 'ci-check' declares neither inputs nor always: give it inputs, or always: true (§14.2)",
+    ]);
+  });
+
+  it("refuses an inputs pattern that selects every diff", async () => {
+    const { repo, base } = shellScriptChange({ adaptive: true });
+    for (const pattern of [".", "^", ".*", "x?", "a|.", "^apps/|."]) {
+      writeEvidence(repo, "ci", { checks: [pass("heavy", 40, { inputs: [pattern] })] });
+      const result = await checkCi(repo, base);
+      expect(result.status).toBe("FAIL");
+      expect(result.errors[0]).toContain("matches paths that no input names");
+    }
+  });
+
+  it("does not take the receipt's own file list when the base's diff cannot be read", async () => {
+    const { repo } = shellScriptChange({ adaptive: true });
+    writeEvidence(repo, "ci", {
+      checks: [pass("web-typecheck", 90, { inputs: ["^apps/web/"] })],
+      changedFiles: ["apps/web/page.tsx"],
+    });
+    const result = await checkCi(repo, "0000000000000000000000000000000000000000");
+    expect(result.status).not.toBe("PASS");
+    expect(JSON.stringify(result)).toContain("cannot tell which files");
+  });
+
+  it("passes checks whose inputs are in the diff or that are always", async () => {
+    const { repo, base } = shellScriptChange({ adaptive: true });
+    writeEvidence(repo, "ci", {
+      checks: [
+        pass("shellcheck", 40, { inputs: ["\\.sh$", "^scripts/"] }),
+        pass("lint", 5, { always: true }),
+      ],
+    });
+    expect((await checkCi(repo, base)).status).toBe("PASS");
+  });
+
+  it("fails a check that ran when no changed file matches its inputs, and says what to do", async () => {
+    const { repo, base } = shellScriptChange({ adaptive: true });
+    writeEvidence(repo, "ci", {
+      checks: [
+        pass("shellcheck", 40, { inputs: ["\\.sh$"] }),
+        pass("web-typecheck", 90, { inputs: ["^apps/web/", "^pnpm-lock\\.yaml$"] }),
+        pass("migrations-replay", 70, { inputs: [] }),
+        pass("both", 1, { inputs: ["\\.sh$"], always: true }),
+      ],
+    });
+    const result = await checkCi(repo, base);
+    expect(result.status).toBe("FAIL");
+    expect(result.errors).toEqual([
+      "ci check 'web-typecheck' ran, and no changed file matches its inputs (^apps/web/, ^pnpm-lock\\.yaml$) (§14.2)",
+      "ci check 'migrations-replay' inputs must be a non-empty array of path patterns (§14.2)",
+      "ci check 'both' declares both inputs and always: keep one (§14.2)",
+    ]);
+    expect(result.fix).not.toBe(ADAPTIVE_FIX);
+    writeEvidence(repo, "ci", {
+      checks: [pass("web-typecheck", 90, { inputs: ["^apps/web/", "^pnpm-lock\\.yaml$"] })],
+    });
+    const wide = await checkCi(repo, base);
+    expect(wide.fix).toBe(ADAPTIVE_FIX);
+    const fix = wide.fix ?? "";
+    const order = ["narrow the check's inputs", "attach it to the step", "replace the check"];
+    expect(order.map((step) => fix.indexOf(step))).toEqual(
+      order.map((step) => fix.indexOf(step)).toSorted((a, b) => a - b),
+    );
+    expect(order.every((step) => fix.includes(step))).toBe(true);
+    expect(renderResult(result).split("\n").length).toBeLessThanOrEqual(6);
+  });
+
+  it("judges the diff git gives, and the receipt's changedFiles only when there is no base", () => {
+    const { repo, base } = shellScriptChange({ adaptive: true });
+    const settings = { evidence: RECEIPT, adaptive: true };
+    const validate = (baseSha: string | null) =>
+      validateSectionEvidence({
+        root: repo.root,
+        section: "ci",
+        settings,
+        evidenceDir: DEFAULT_EVIDENCE_DIR,
+        env: NO_BROKER_ENV,
+        baseSha,
+      });
+    const web = [pass("web-typecheck", 90, { inputs: ["^apps/web/"] })];
+    writeEvidence(repo, "ci", { checks: web });
+    expect(validate(null)).toMatchObject({
+      status: "UNPROVEN",
+      summary: "cannot tell which files the CI run was judged against (§14.2)",
+    });
+    writeEvidence(repo, "ci", { checks: web, changedFiles: ["apps/web/src/main.ts"] });
+    expect(validate(null).status).toBe("PASS");
+    // With a base, git's diff decides: the receipt cannot name files the branch did not change.
+    expect(validate(base).status).toBe("FAIL");
+  });
+});
+
+describe("adaptive ci: always is tier 1", () => {
+  const always = (ms: number) => [
+    pass("lint", ms, { always: true }),
+    pass("format", ms, { always: true }),
+    pass("size", ms, { always: true }),
+    pass("shellcheck", 100, { inputs: ["\\.sh$"] }),
+  ];
+  const tier3 = (ms: number) => ({
+    durationMs: ms,
+    measurements: { setupMs: 100, testMs: ms - 100, tier3Ms: ms, selectedSuites: ["unit"] },
+  });
+
+  it("holds the always checks to the tier 1 ceiling whatever tier the run was", async () => {
+    const { repo, base } = shellScriptChange({ adaptive: true });
+    writeEvidence(repo, "ci", { checks: always(20_000), ...tier3(61_000) });
+    expect((await checkCi(repo, base)).status).toBe("PASS");
+    writeEvidence(repo, "ci", { checks: always(25_000), ...tier3(80_000) });
+    const result = await checkCi(repo, base);
+    expect(result.status).toBe("FAIL");
+    expect(result.errors).toEqual([
+      "ci always checks take 75000ms, over the tier 1 ceiling 60000ms (slowest: 'lint' 25000ms, 'format' 25000ms, 'size' 25000ms); no exception lifts this (§14.2)",
+    ]);
+    expect(result.fix).toBe(ADAPTIVE_FIX);
+
+    const tight = shellScriptChange({ adaptive: true, maxTier1Ms: 30_000 });
+    writeEvidence(tight.repo, "ci", { checks: always(20_000), ...tier3(61_000) });
+    expect((await checkCi(tight.repo, tight.base)).errors[0]).toContain(
+      "over the tier 1 ceiling 30000ms",
+    );
+    const raised = shellScriptChange({ adaptive: true, maxTier1Ms: 120_000 });
+    writeEvidence(raised.repo, "ci", { checks: always(25_000), ...tier3(76_000) });
+    expect((await checkCi(raised.repo, raised.base)).errors[0]).toContain(
+      "over the tier 1 ceiling 60000ms",
+    );
+  });
+
+  it("is not lifted by a declared scoped exception", async () => {
+    const exception = {
+      subject: "always-over-tier-1",
+      reason: "The always checks are slow on this runner",
+      issue: "#12",
+    };
+    const { repo, base } = shellScriptChange({ adaptive: true, exceptions: [exception] });
+    writeEvidence(repo, "ci", {
+      checks: always(25_000),
+      exceptions: [exception],
+      ...tier3(80_000),
+    });
+    const result = await checkCi(repo, base);
+    expect(result.status).toBe("FAIL");
+    expect(result.summary).toContain("ci always checks take 75000ms");
+  });
+});
+
+describe("adaptive ci: probe diffs", () => {
+  const probes = [
+    {
+      name: "one-shell-script",
+      files: ["scripts/deploy.sh"],
+      maxChecks: 2,
+      maxTier: 1,
+      forbid: ["typecheck", "e2e-.*"],
+    },
+    { name: "lockfile", files: ["pnpm-lock.yaml"], maxChecks: 3, maxTier: 2 },
+  ];
+  const lint = { name: "lint", tier: 1, always: true };
+  const shellcheck = { name: "shellcheck", tier: 1, always: false };
+  const typecheck = { name: "typecheck", tier: 2, always: false };
+  const e2e = { name: "e2e-web", tier: 3, always: false };
+  const selection = (shell: object[], lock: object[]) => [
+    { name: "one-shell-script", files: ["scripts/deploy.sh"], checks: shell },
+    { name: "lockfile", files: ["pnpm-lock.yaml"], checks: lock },
+  ];
+
+  it("accepts the declaration fields and refuses an unknown probe key", () => {
+    const ci = { adaptive: true, planner: "node scripts/ci/plan.mjs", probes };
+    expect(validateDeclaration(ciDeclaration(ci))).toEqual([]);
+    const bad = { probes: [{ name: "x", files: ["a.sh"], maxTier: 4, limit: 1 }] };
+    expect(validateDeclaration(ciDeclaration(bad))).toEqual([
+      "ci.probes[0]: unknown key 'limit' (allowed: name, files, maxChecks, maxTier, forbid)",
+      "ci.probes[0].maxTier: 4 is not one of: 1, 2, 3",
+    ]);
+  });
+
+  it("validates the planner's selection the receipt records for each declared probe", async () => {
+    const { repo, base } = shellScriptChange({ probes });
+    writeEvidence(repo, "ci");
+    expect((await checkCi(repo, base)).errors).toEqual([
+      "ci evidence must record probes[] {name, files, checks}: the planner's selection for each declared probe, as `playbook ci-probes --json` prints it (§14.3)",
+    ]);
+    writeEvidence(repo, "ci", { probes: selection([lint, shellcheck], [lint, typecheck]) });
+    expect((await checkCi(repo, base)).status).toBe("PASS");
+
+    writeEvidence(repo, "ci", {
+      probes: selection([lint, shellcheck, typecheck, e2e], [lint, typecheck, e2e]),
+    });
+    const over = await checkCi(repo, base);
+    expect(over.status).toBe("FAIL");
+    expect(over.errors).toEqual([
+      "ci probe 'one-shell-script' selects 4 checks, over maxChecks 2: lint, shellcheck, typecheck, e2e-web (§14.2)",
+      "ci probe 'one-shell-script' selects check 'typecheck' at tier 2, over maxTier 1 (§14.2)",
+      "ci probe 'one-shell-script' selects forbidden check 'typecheck' (§14.2)",
+      "ci probe 'one-shell-script' selects check 'e2e-web' at tier 3, over maxTier 1 (§14.2)",
+      "ci probe 'one-shell-script' selects forbidden check 'e2e-web' (§14.2)",
+      "ci probe 'lockfile' selects check 'e2e-web' at tier 3, over maxTier 2 (§14.2)",
+    ]);
+    expect(over.fix).toBe(ADAPTIVE_FIX);
+
+    writeEvidence(repo, "ci", {
+      probes: [
+        { name: "one-shell-script", files: ["README.md"], checks: [lint] },
+        { name: "lockfile", files: ["pnpm-lock.yaml"], checks: [{ name: "lint", tier: 9 }] },
+      ],
+    });
+    expect((await checkCi(repo, base)).errors).toEqual([
+      "ci probe 'one-shell-script' was planned for other files than playbook.json declares (§14.3)",
+      "ci probe 'lockfile': checks[0] ('lint') tier must be 1, 2 or 3 (§14.3)",
+    ]);
+    writeEvidence(repo, "ci", { probes: selection([lint], [lint]).slice(0, 1) });
+    expect((await checkCi(repo, base)).errors).toEqual([
+      "ci probe 'lockfile' has no planner selection in the receipt: write the output of playbook ci-probes --json into it (§14.3)",
+    ]);
+  });
+
+  const PLANNER = `import * as fs from "node:fs";
+const files = fs.readFileSync(0, "utf8").split("\\n").filter(Boolean);
+const checks = [{ name: "lint", tier: 1, always: true }];
+if (files.some((f) => f.endsWith(".sh"))) checks.push({ name: "shellcheck", tier: 1, always: false });
+if (files.includes("pnpm-lock.yaml")) {
+  checks.push({ name: "typecheck", tier: 2, always: false });
+  checks.push({ name: process.env.PLAN_E2E ?? "unit", tier: process.env.PLAN_E2E ? 3 : 2, always: false });
+}
+console.log(JSON.stringify({ checks }));
+`;
+
+  function playbook(cwd: string, args: ReadonlyArray<string>, env: NodeJS.ProcessEnv = {}) {
+    const res = NodeChildProcess.spawnSync(process.execPath, [BIN, ...args], {
+      cwd,
+      encoding: "utf8",
+      env: { ...NO_BROKER_ENV, ...env },
+    });
+    return { code: res.status, out: res.stdout, err: res.stderr };
+  }
+
+  it("`playbook ci-probes` runs the declared planner on each probe, and its --json is the receipt's probes[]", async () => {
+    const hostile = "scripts/$(touch pwned).sh";
+    const planner = `"${process.execPath}" scripts/ci/plan.mjs`;
+    const declared = [...probes, { name: "odd-name", files: [hostile], maxChecks: 2 }];
+    const { repo, base } = shellScriptChange({ planner, probes: declared });
+    repo.write("scripts/ci/plan.mjs", PLANNER);
+    repo.commit("add the planner");
+
+    const ok = playbook(repo.root, ["ci-probes"]);
+    expect(ok.out.trim().split("\n")).toEqual([
+      "PASS ci probe one-shell-script: 2 check(s) selected",
+      "PASS ci probe lockfile: 3 check(s) selected",
+      "PASS ci probe odd-name: 2 check(s) selected",
+    ]);
+    expect(ok.code).toBe(0);
+    // A probe path reaches the planner on stdin: it is never part of a command line.
+    expect(NodeFS.existsSync(NodePath.join(repo.root, "pwned"))).toBe(false);
+
+    const json = playbook(repo.root, ["ci-probes", "--json"]);
+    expect(json.code).toBe(0);
+    const recorded = JSON.parse(json.out) as { probes: Array<{ name: string; files: string[] }> };
+    expect(recorded.probes.map((p) => p.name)).toEqual([
+      "one-shell-script",
+      "lockfile",
+      "odd-name",
+    ]);
+    expect(recorded.probes[2]!.files).toEqual([hostile]);
+    writeEvidence(repo, "ci", { probes: recorded.probes });
+    expect((await checkCi(repo, base)).status).toBe("PASS");
+
+    const over = playbook(repo.root, ["ci-probes"], { PLAN_E2E: "e2e-web" });
+    expect(over.code).toBe(1);
+    expect(over.out).toContain(
+      "FAIL ci probe lockfile: ci probe 'lockfile' selects check 'e2e-web' at tier 3, over maxTier 2 (§14.2)",
+    );
+    expect(over.out).toContain(`  fix: ${ADAPTIVE_FIX}`);
+
+    repo.write("scripts/ci/plan.mjs", "process.exit(3);\n");
+    repo.commit("break the planner");
+    const broken = playbook(repo.root, ["ci-probes"]);
+    expect(broken.code).toBe(1);
+    expect(broken.out).toContain("FAIL ci probe lockfile: the planner exited 3");
+
+    const none = makeFixtureRepo();
+    none.writeJson("playbook.json", ciDeclaration({}));
+    expect(playbook(none.root, ["ci-probes"])).toMatchObject({
+      code: 2,
+      err: "playbook ci-probes: playbook.json must declare ci.planner and ci.probes\n",
+    });
+  });
+});
+
+describe("adaptive ci: the ratchet", () => {
+  const probe = {
+    name: "one-shell-script",
+    files: ["scripts/deploy.sh"],
+    maxChecks: 2,
+    maxTier: 1,
+  };
+  const strict = ciDeclaration({
+    adaptive: true,
+    planner: "node scripts/ci/plan.mjs",
+    probes: [{ ...probe, forbid: ["typecheck", "e2e-.*"] }],
+  });
+  const problems = (head: object, base: object) =>
+    declarationRatchet(head as never, base as never).problems;
+
+  it("holds turning the opt-in off, removing probes and raising their limits", () => {
+    expect(problems(ciDeclaration({}), strict)).toEqual([
+      "ci.adaptive turned off (§14.2)",
+      "ci.planner removed (§14.2)",
+      "ci.probes removed probe 'one-shell-script' (§14.2)",
+    ]);
+    const raised = ciDeclaration({
+      adaptive: false,
+      planner: "node scripts/ci/plan2.mjs",
+      probes: [
+        { ...probe, files: ["README.md"], maxChecks: 5, maxTier: undefined, forbid: ["typecheck"] },
+      ],
+    });
+    expect(problems(raised, strict)).toEqual([
+      "ci.adaptive turned off (§14.2)",
+      'ci.probes \'one-shell-script\' files changed: ["scripts/deploy.sh"] -> ["README.md"]',
+      "ci.probes 'one-shell-script' maxChecks raised: 2 -> 5 (§14.2)",
+      "ci.probes 'one-shell-script' maxTier raised: 1 -> None (§14.2)",
+      "ci.probes 'one-shell-script' forbid removed: e2e-.* (§14.2)",
+    ]);
+    expect(reportedCommandChanges(raised as never, strict as never)).toEqual([
+      'ci.planner: "node scripts/ci/plan.mjs" -> "node scripts/ci/plan2.mjs"',
+    ]);
+  });
+
+  it("lets a branch turn it on, add probes and lower limits", () => {
+    expect(problems(strict, ciDeclaration({}))).toEqual([]);
+    const tighter = ciDeclaration({
+      adaptive: true,
+      planner: "node scripts/ci/plan.mjs",
+      probes: [
+        { ...probe, maxChecks: 1, forbid: ["typecheck", "e2e-.*", "migrations"] },
+        { name: "lockfile", files: ["pnpm-lock.yaml"], maxTier: 2 },
+      ],
+    });
+    expect(problems(tighter, strict)).toEqual([]);
+  });
+});

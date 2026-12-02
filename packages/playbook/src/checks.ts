@@ -275,6 +275,7 @@ export async function runCheck(options: CheckOptions): Promise<CheckReport> {
             settings: ciSettings,
             evidenceDir,
             env: options.env,
+            baseSha: base.sha,
           }),
         );
       }

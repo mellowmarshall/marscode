@@ -226,25 +226,29 @@ function spawnFailure(root: string, cause: NodeJS.ErrnoException): string {
   return cause.message;
 }
 
-/** COMMAND in ROOT through bash with ENV added to the scrubbed environment; exit 126 or 127 did not run. */
-function runStep(
+/**
+ * COMMAND in ROOT through bash with ENV added to the scrubbed environment; exit 126 or 127 did
+ * not run. OPTIONS: text for its stdin (never part of the command line), and a time limit.
+ */
+export function runStep(
   base: NodeJS.ProcessEnv,
   root: string,
   command: string,
   env: Record<string, string>,
+  options: { readonly input?: string; readonly limitSeconds?: number } = {},
 ): Promise<Ran> {
   const full: NodeJS.ProcessEnv = {
     ...Object.fromEntries(Object.entries(base).filter(([k]) => !SECRET_NAMES.test(k))),
     ...env,
   };
-  const limit = stepLimit(base);
+  const limit = options.limitSeconds ?? stepLimit(base);
   return new Promise((done) => {
     let child: NodeChildProcess.ChildProcess;
     try {
       child = NodeChildProcess.spawn("bash", ["-c", command], {
         cwd: root,
         env: full,
-        stdio: ["ignore", "pipe", "pipe"],
+        stdio: [options.input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
         detached: true,
       });
     } catch (cause) {
@@ -252,6 +256,9 @@ function runStep(
       done({ code: null, stdout: "", stderr: "", why: `it could not start: ${why}` });
       return;
     }
+    // A command that does not read its stdin closes the pipe: not a failure.
+    child.stdin?.on("error", () => {});
+    child.stdin?.end(options.input);
     const out: Buffer[] = [];
     const err: Buffer[] = [];
     let timedOut = false;
