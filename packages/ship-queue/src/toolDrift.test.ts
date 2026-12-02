@@ -9,6 +9,7 @@ import { runHostsSubcommand } from "./cliSubcommands.ts";
 import { dataRootUnderHome } from "./dataRootPolicy.ts";
 import { setCiHostAvailability, writeProbeFile, type HostExecDeps } from "./hostProbe.ts";
 import { writeRegistration } from "./jobStore.ts";
+import { PAYLOAD_BUNDLE_PATHS, payloadBundleCacheDir } from "./payloadBundles.ts";
 import { collectRepoToolRequirements } from "./repoRequirements.ts";
 import { evaluateToolDrift, formatToolDriftReport } from "./toolDrift.ts";
 import {
@@ -99,6 +100,7 @@ function makeFakeHostEnv(
   return {
     commands,
     deps: {
+      homeDir: NodePath.join(NodeOS.tmpdir(), "sq-no-marscode-home"),
       nowMs: options?.nowMs ?? (() => 1_760_000_000_000),
       nowIso: options?.nowIso ?? (() => "2026-11-27T12:00:00.000Z"),
       runLocal: async (input) => handleScript("ci-x86-1", input.args[1] ?? ""),
@@ -556,6 +558,7 @@ describe("eligible-host tool drift detection and single-host stranding", () => {
       return { exitCode: 0, stdout: "", stderr: "" };
     };
     const deps: HostExecDeps = {
+      homeDir: tmp,
       nowMs: () => 1_760_000_000_000,
       nowIso: () => "2026-11-27T12:00:00.000Z",
       runLocal: async (input) => execHost("ci-x86-1", input.args[1] ?? ""),
@@ -683,6 +686,7 @@ describe("eligible-host tool drift detection and single-host stranding", () => {
       return { exitCode: 0, stdout: "", stderr: "" };
     };
     const deps: HostExecDeps = {
+      homeDir: tmp,
       nowMs: () => 1_760_000_000_000,
       nowIso: () => "2026-11-27T12:00:00.000Z",
       runLocal: async (input) => execHost("ci-x86-1", input.args[1] ?? ""),
@@ -717,5 +721,184 @@ describe("eligible-host tool drift detection and single-host stranding", () => {
     expect(stillStuck.failed[0]?.error).toContain("jdk");
     const persisted = readToolDriftReconcileState(queueRoot);
     expect(persisted.hosts["ci-x86-2"]?.consecutiveFailures).toBe(1);
+  });
+
+  it("auto-resolves marscode checkout to sync stale payloads, skips current ones, warns on sync failure, and honors null", async () => {
+    const tmp = mkTempDir("sq-drift-payload-sync-");
+    const queueRoot = NodePath.join(tmp, "queue");
+    const dataRoot = NodePath.join(tmp, "data");
+    const marscodeRoot = NodePath.join(tmp, "Dev", "marscode");
+    const manifestPath = NodePath.join(tmp, "ci-hosts.json");
+    const repoDir = NodePath.join(tmp, "repo");
+    NodeFS.mkdirSync(repoDir, { recursive: true });
+    NodeFS.mkdirSync(NodePath.join(marscodeRoot, ".git"), { recursive: true });
+    NodeFS.mkdirSync(NodePath.join(marscodeRoot, "infra", "ci-host"), { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(marscodeRoot, "infra", "ci-host", "ci-hosts.json"), "{}\n");
+
+    const manifest: CiHostsManifest = {
+      schema: 1,
+      hosts: [
+        { name: "ci-x86-1", ssh: null, role: "ci", data_root: dataRoot },
+        { name: "ci-x86-2", ssh: "ci-x86-2", role: "ci", data_root: dataRoot },
+      ],
+      toolchain: {
+        git: { version: ">=2.0", probe: "git --version", install: null, base: true },
+        pnpm: {
+          version: ">=9.15 <10",
+          probe: "pnpm --version",
+          install: "echo install-pnpm",
+        },
+      },
+    };
+    const targetSha = "a".repeat(40);
+    const cacheDir = NodePath.join(payloadBundleCacheDir(manifest.hosts, tmp)!, targetSha);
+    for (const rel of PAYLOAD_BUNDLE_PATHS) {
+      const full = NodePath.join(cacheDir, rel);
+      NodeFS.mkdirSync(NodePath.dirname(full), { recursive: true });
+      NodeFS.writeFileSync(full, "// bundle\n");
+    }
+    NodeFS.writeFileSync(NodePath.join(cacheDir, ".complete"), `${targetSha}\n`);
+    NodeFS.writeFileSync(manifestPath, JSON.stringify(manifest));
+    NodeFS.writeFileSync(
+      NodePath.join(repoDir, ".tree-guard.conf"),
+      "ship_repo=acme-fixture/payload-sync\nship_ci_tool=pnpm@>=9.15 <10\nship_ci_arch=x86_64\n",
+    );
+    writeRegistration(queueRoot, "acme-fixture/payload-sync", {
+      primary: repoDir,
+      remoteUrl: "https://example.invalid/acme-fixture/payload-sync.git",
+    });
+
+    const hostState: Record<string, Record<string, string>> = {
+      "ci-x86-1": { __os: "linux", __arch: "x86_64", __home: tmp, git: "2.45.0", pnpm: "9.15.9" },
+      "ci-x86-2": { __os: "linux", __arch: "x86_64", __home: tmp, git: "2.45.0", pnpm: "12.25.1" },
+    };
+    let remotePayloadSha = "";
+    let unpackCalls = 0;
+    let failArchive = false;
+
+    const execHost = async (host: string, script: string) => {
+      if (script.includes(".marscode-payload-sha") && script.startsWith("cat ")) {
+        return { exitCode: 0, stdout: remotePayloadSha ? `${remotePayloadSha}\n` : "", stderr: "" };
+      }
+      if (script.includes("tar -x -C")) {
+        unpackCalls += 1;
+        remotePayloadSha = targetSha;
+        return { exitCode: 0, stdout: "", stderr: "" };
+      }
+      if (script.includes('printf "__os\\t%s\\n"')) {
+        return {
+          exitCode: 0,
+          stdout: `${Object.entries(hostState[host]!)
+            .map(([k, v]) => `${k}\t${v}`)
+            .join("\n")}\n`,
+          stderr: "",
+        };
+      }
+      if (script.includes("echo install-pnpm")) {
+        hostState[host]!.pnpm = "9.15.9";
+        return { exitCode: 0, stdout: "installed\n", stderr: "" };
+      }
+      return { exitCode: 0, stdout: "", stderr: "" };
+    };
+
+    const deps: HostExecDeps = {
+      homeDir: tmp,
+      nowMs: () => 1_760_000_000_000,
+      nowIso: () => "2026-11-27T12:00:00.000Z",
+      runLocal: async (input) => {
+        if (input.command === "git" && input.args.includes("rev-parse")) {
+          return { exitCode: 0, stdout: `${targetSha}\n`, stderr: "" };
+        }
+        if (input.command === "git" && input.args.includes("ls-tree")) {
+          return {
+            exitCode: 0,
+            stdout: "infra/ci-host\npackages/playbook\npackages/runlog\npackages/host-guards\n",
+            stderr: "",
+          };
+        }
+        if (
+          input.command === "bash" &&
+          input.args[0] === "-c" &&
+          input.args[1]?.includes("base64")
+        ) {
+          if (failArchive) {
+            return { exitCode: 1, stdout: "", stderr: "archive failed" };
+          }
+          const outFile = input.args[6]!;
+          NodeFS.writeFileSync(outFile, "ZmFrZS10YXI=", "utf8");
+          return { exitCode: 0, stdout: "", stderr: "" };
+        }
+        return execHost("ci-x86-1", input.args[1] ?? "");
+      },
+      runRemote: async (alias, script) => execHost(alias, script),
+    };
+
+    const prevMarscodeRoot = process.env.MARSCODE_ROOT;
+    delete process.env.MARSCODE_ROOT;
+    try {
+      const progress: string[] = [];
+      const first = await reconcileToolDrift({
+        queueRoot,
+        manifestPath,
+        freshProbe: true,
+        onProgress: (line) => progress.push(line),
+        deps,
+      });
+      expect(first.ok).toBe(true);
+      expect(unpackCalls).toBe(1);
+      expect(remotePayloadSha).toBe(targetSha);
+
+      progress.length = 0;
+      hostState["ci-x86-2"]!.pnpm = "12.25.1";
+      const second = await reconcileToolDrift({
+        queueRoot,
+        manifestPath,
+        force: true,
+        freshProbe: true,
+        onProgress: (line) => progress.push(line),
+        deps,
+      });
+      expect(second.ok).toBe(true);
+      expect(unpackCalls).toBe(1);
+      expect(progress.some((l) => l.includes("sync result=current"))).toBe(true);
+
+      progress.length = 0;
+      remotePayloadSha = "";
+      failArchive = true;
+      hostState["ci-x86-2"]!.pnpm = "12.25.1";
+      const warnContinue = await reconcileToolDrift({
+        queueRoot,
+        manifestPath,
+        force: true,
+        freshProbe: true,
+        onProgress: (line) => progress.push(line),
+        deps,
+      });
+      expect(warnContinue.ok).toBe(true);
+      expect(hostState["ci-x86-2"]!.pnpm).toBe("9.15.9");
+      expect(progress.some((l) => l.includes("sync result=warning: archive failed"))).toBe(true);
+
+      progress.length = 0;
+      failArchive = false;
+      hostState["ci-x86-2"]!.pnpm = "12.25.1";
+      const skippedByNull = await reconcileToolDrift({
+        queueRoot,
+        manifestPath,
+        marscodeRoot: null,
+        force: true,
+        freshProbe: true,
+        onProgress: (line) => progress.push(line),
+        deps,
+      });
+      expect(skippedByNull.ok).toBe(true);
+      expect(unpackCalls).toBe(1);
+      expect(progress.some((l) => l.includes("sync result="))).toBe(false);
+    } finally {
+      if (prevMarscodeRoot === undefined) {
+        delete process.env.MARSCODE_ROOT;
+      } else {
+        process.env.MARSCODE_ROOT = prevMarscodeRoot;
+      }
+    }
   });
 });

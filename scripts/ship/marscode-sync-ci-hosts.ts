@@ -1,5 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off - Standalone post-merge CI-host sync module runs from extracted base tree without Effect/node_modules.
-// Syncs MarsCode's CI payload (playbook, runlog, host-guards, infra/ci-host) to remote CI hosts listed in ci-hosts.json.
+// Syncs MarsCode's CI payload (playbook, runlog, host-guards, infra/ci-host) to CI hosts listed in ci-hosts.json.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 
@@ -24,13 +24,13 @@ const CI_HOST_PREFIXES = [
   "packages/contracts/",
 ];
 
-export interface RemoteCiHostConfig {
+export interface CiHostSyncConfig {
   readonly name: string;
-  readonly ssh: string;
+  readonly ssh: string | null;
 }
 
 export interface CiHostPlan {
-  readonly host: RemoteCiHostConfig;
+  readonly host: CiHostSyncConfig;
   readonly decision: TargetDecision;
 }
 
@@ -77,37 +77,44 @@ export function parseCiHostsState(parsed: Partial<SyncState>): {
   return Object.keys(out).length > 0 ? { ciHosts: out } : {};
 }
 
-/** Parses remote (`ssh !== null`) entries from `ci-hosts.json`. */
-export function parseRemoteCiHostsConfig(raw: string): ReadonlyArray<RemoteCiHostConfig> {
+/** Parses local (`ssh: null`) and remote (`ssh: string`) entries from `ci-hosts.json`. */
+export function parseCiHostsConfig(raw: string): ReadonlyArray<CiHostSyncConfig> {
   const parsed = JSON.parse(raw) as { readonly hosts?: unknown };
   if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.hosts)) {
     throw new Error("ci-hosts.json must contain a hosts array");
   }
-  const out: RemoteCiHostConfig[] = [];
+  const out: CiHostSyncConfig[] = [];
   const seen = new Set<string>();
   for (const entry of parsed.hosts) {
     if (!entry || typeof entry !== "object") continue;
     const obj = entry as { readonly name?: unknown; readonly ssh?: unknown };
     const name = typeof obj.name === "string" ? obj.name.trim() : "";
-    const ssh = typeof obj.ssh === "string" ? obj.ssh.trim() : "";
-    if (!name || !ssh || seen.has(name)) continue;
+    if (!name || seen.has(name)) continue;
+    let ssh: string | null;
+    if (obj.ssh === null) {
+      ssh = null;
+    } else if (typeof obj.ssh === "string" && obj.ssh.trim().length > 0) {
+      ssh = obj.ssh.trim();
+    } else {
+      continue;
+    }
     seen.add(name);
     out.push({ name, ssh });
   }
   return out;
 }
 
-/** Loads remote CI hosts from `ci-hosts.json`; missing file is normal (returns `[]`). */
-export function loadRemoteCiHostsForSync(input: {
+/** Loads CI hosts from `ci-hosts.json`; missing file is normal (returns `[]`). */
+export function loadCiHostsForSync(input: {
   readonly configPath: string;
   readonly skipCiHosts: boolean;
   readonly only?: ReadonlySet<string> | undefined;
   readonly warn: (message: string) => void;
-}): ReadonlyArray<RemoteCiHostConfig> {
+}): ReadonlyArray<CiHostSyncConfig> {
   if (input.skipCiHosts) return [];
   if (!NodeFS.existsSync(input.configPath)) return [];
   try {
-    return parseRemoteCiHostsConfig(NodeFS.readFileSync(input.configPath, "utf8"));
+    return parseCiHostsConfig(NodeFS.readFileSync(input.configPath, "utf8"));
   } catch (err) {
     const targeted = input.only !== undefined && input.only.has(CI_HOSTS_TARGET_ID);
     if (targeted) throw err;
@@ -118,7 +125,7 @@ export function loadRemoteCiHostsForSync(input: {
 
 export function planCiHostsSync(input: {
   readonly state: SyncState;
-  readonly hosts: ReadonlyArray<RemoteCiHostConfig>;
+  readonly hosts: ReadonlyArray<CiHostSyncConfig>;
   readonly only: ReadonlySet<string> | null;
   readonly skipCiHosts: boolean;
   readonly force: boolean;
@@ -161,7 +168,7 @@ export function formatCiHostsDryRunLines(
       decision.action === "build"
         ? `sync (${decision.reason})`
         : `skip (${decision.reason}${decision.detail ? `: ${decision.detail}` : ""})`;
-    return `[dry-run] ci-host ${host.name} (${host.ssh}): ${desc}`;
+    return `[dry-run] ci-host ${host.name} (${host.ssh ?? "local"}): ${desc}`;
   });
 }
 
@@ -190,8 +197,9 @@ function defaultRunSyncCmd(
 
 /**
  * Syncs MarsCode's CI payload (`playbook`, `runlog`, `host-guards`, `infra/ci-host`) to each
- * planned remote CI host via `ship-queue hosts sync --reconcile-marscode`. Per-host failures warn
- * without aborting remaining hosts or advancing that host's persisted SHA.
+ * planned CI host via `ship-queue hosts sync` (with `--reconcile-marscode` for remote hosts;
+ * local CLIs and host-guards are already installed directly by `marscode-sync`). Per-host
+ * failures warn without aborting remaining hosts or advancing that host's persisted SHA.
  */
 export function runCiHostsSync(input: {
   readonly planned: ReadonlyArray<CiHostPlan>;
@@ -209,20 +217,21 @@ export function runCiHostsSync(input: {
     [];
   for (const { host, decision } of input.planned) {
     if (decision.action !== "build") continue;
-    const res = run(
-      input.shipQueueBin,
-      [
-        "hosts",
-        "sync",
-        host.name,
-        "--source",
-        input.primary,
-        "--ref",
-        input.headSha,
-        "--reconcile-marscode",
-      ],
-      { cwd: input.primary, env: input.env, timeoutMs: CI_HOST_SYNC_TIMEOUT_MS },
-    );
+    const args = [
+      "hosts",
+      "sync",
+      host.name,
+      "--source",
+      input.primary,
+      "--ref",
+      input.headSha,
+      ...(host.ssh !== null ? ["--reconcile-marscode"] : []),
+    ];
+    const res = run(input.shipQueueBin, args, {
+      cwd: input.primary,
+      env: input.env,
+      timeoutMs: CI_HOST_SYNC_TIMEOUT_MS,
+    });
     if (res.status === 0) {
       input.onHostSynced(host.name, input.headSha);
       input.log(`marscode-sync: synced CI host ${host.name} at ${input.headSha.slice(0, 10)}`);

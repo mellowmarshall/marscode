@@ -7,9 +7,10 @@ import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import {
   CI_HOSTS_TARGET_ID,
-  loadRemoteCiHostsForSync,
+  formatCiHostsDryRunLines,
+  loadCiHostsForSync,
   matchesCiHostPayloadSource,
-  parseRemoteCiHostsConfig,
+  parseCiHostsConfig,
   planCiHostsSync,
   runCiHostsSync,
 } from "./marscode-sync-ci-hosts.ts";
@@ -30,8 +31,8 @@ afterEach(() => {
 });
 
 describe("marscode-sync-ci-hosts", () => {
-  it("parses only remote hosts from ci-hosts.json and deduplicates by name", () => {
-    const hosts = parseRemoteCiHostsConfig(
+  it("parses local and remote hosts from ci-hosts.json and deduplicates by name", () => {
+    const hosts = parseCiHostsConfig(
       JSON.stringify({
         schema: 1,
         hosts: [
@@ -39,12 +40,29 @@ describe("marscode-sync-ci-hosts", () => {
           { name: "worker-a", ssh: "worker-a-ssh" },
           { name: "worker-a", ssh: "worker-a-dup" },
           { name: "worker-b", ssh: "worker-b-ssh" },
+          { name: "invalid-ssh", ssh: "" },
         ],
       }),
     );
     expect(hosts).toEqual([
+      { name: "local", ssh: null },
       { name: "worker-a", ssh: "worker-a-ssh" },
       { name: "worker-b", ssh: "worker-b-ssh" },
+    ]);
+    expect(
+      formatCiHostsDryRunLines([
+        {
+          host: { name: "local", ssh: null },
+          decision: { action: "build", reason: "initial", sinceSha: null },
+        },
+        {
+          host: { name: "worker-a", ssh: "worker-a-ssh" },
+          decision: { action: "skip", reason: "unchanged" },
+        },
+      ]),
+    ).toEqual([
+      "[dry-run] ci-host local (local): sync (initial)",
+      "[dry-run] ci-host worker-a (worker-a-ssh): skip (unchanged)",
     ]);
   });
 
@@ -114,6 +132,10 @@ describe("marscode-sync-ci-hosts", () => {
     const warnings: string[] = [];
     const planned = [
       {
+        host: { name: "local", ssh: null },
+        decision: { action: "build" as const, reason: "initial" as const, sinceSha: null },
+      },
+      {
         host: { name: "worker-a", ssh: "worker-a-ssh" },
         decision: { action: "build" as const, reason: "changed" as const, sinceSha: "sha-1" },
       },
@@ -132,6 +154,10 @@ describe("marscode-sync-ci-hosts", () => {
       warn: (m) => warnings.push(m),
       onHostSynced: (h, s) => synced.push([h, s]),
       runCmd: (_cmd, args) => {
+        if (args.includes("local")) {
+          expect(args).not.toContain("--reconcile-marscode");
+          return { status: 0, stdout: "synced local", stderr: "" };
+        }
         expect(args).toContain("--reconcile-marscode");
         if (args.includes("worker-a")) {
           return { status: 1, stdout: "", stderr: "ssh timeout" };
@@ -140,11 +166,16 @@ describe("marscode-sync-ci-hosts", () => {
       },
     });
     expect(results).toEqual([
+      { host: "local", ok: true },
       { host: "worker-a", ok: false, detail: "ssh timeout" },
       { host: "worker-b", ok: true },
     ]);
-    expect(synced).toEqual([["worker-b", "abcdef1234567890"]]);
+    expect(synced).toEqual([
+      ["local", "abcdef1234567890"],
+      ["worker-b", "abcdef1234567890"],
+    ]);
     expect(warnings.join("\n")).toContain("worker-a");
+    expect(logs.join("\n")).toContain("synced CI host local");
     expect(logs.join("\n")).toContain("synced CI host worker-b");
   });
 
@@ -152,7 +183,7 @@ describe("marscode-sync-ci-hosts", () => {
     const dir = mkTempDir();
     const warnings: string[] = [];
     expect(
-      loadRemoteCiHostsForSync({
+      loadCiHostsForSync({
         configPath: NodePath.join(dir, "missing.json"),
         skipCiHosts: false,
         warn: (m) => warnings.push(m),
@@ -163,7 +194,7 @@ describe("marscode-sync-ci-hosts", () => {
     const bad = NodePath.join(dir, "bad.json");
     NodeFS.writeFileSync(bad, "{bad json", "utf8");
     expect(
-      loadRemoteCiHostsForSync({
+      loadCiHostsForSync({
         configPath: bad,
         skipCiHosts: false,
         warn: (m) => warnings.push(m),

@@ -15,6 +15,10 @@ import {
   PAYLOAD_BUNDLE_PACKAGES,
   PAYLOAD_BUNDLE_PATHS,
   payloadBundleCacheDir,
+  readRemotePayloadSha,
+  REMOTE_PAYLOAD_DIR,
+  REMOTE_PAYLOAD_SHA_FILE,
+  resolveTargetPayloadSha,
 } from "./payloadBundles.ts";
 import {
   buildWslRootLines,
@@ -25,9 +29,6 @@ import {
 import { buildToolchainShellSetup, formatDataRootShell } from "./toolchainEnv.ts";
 import type { ProcessRunner } from "./types.ts";
 
-export const REMOTE_PAYLOAD_DIR = "$HOME/.local/share/ship-queue-ci/marscode-ci-host";
-/** Commit SHA stamped atomically inside `REMOTE_PAYLOAD_DIR` when `syncCiHostPayload` unpacks. */
-export const REMOTE_PAYLOAD_SHA_FILE = ".marscode-payload-sha";
 const BUNDLED_PACKAGE_CANDIDATES: ReadonlyArray<string> = [
   "packages/runlog",
   "packages/guard-protocol",
@@ -219,6 +220,8 @@ export async function provisionCiHost(input: {
   readonly manifestPath?: string | undefined;
   readonly marscodeRoot?: string | undefined;
   readonly sourceRef?: string | undefined;
+  /** When true with `marscodeRoot`, skip payload upload if `.marscode-payload-sha` already matches and warn-continue on sync failure. */
+  readonly syncPayloadIfStale?: boolean | undefined;
   /** Restrict provisioning to this subset of tool names (used by automated drift convergence). */
   readonly onlyTools?: ReadonlyArray<string> | undefined;
   /** When false, never executes root/sudo/WSL-root commands; owner root-grant approval remains required. */
@@ -241,25 +244,62 @@ export async function provisionCiHost(input: {
   if (!host) return { ok: false, message: `no CI host ${input.hostName} in manifest` };
 
   if (input.marscodeRoot) {
-    const bundleCacheDir = payloadBundleCacheDir(loaded.manifest.hosts);
+    const bundleCacheDir = payloadBundleCacheDir(
+      loaded.manifest.hosts,
+      input.deps?.homeDir ?? NodeOS.homedir(),
+    );
     if (!bundleCacheDir) {
-      const msg = `PROVISION host=${host.name} sync result=failed: the manifest has no local (ssh: null) host to build payload bundles on`;
-      input.onProgress?.(msg);
-      return { ok: false, message: msg };
+      const detail = "the manifest has no local (ssh: null) host to build payload bundles on";
+      if (input.syncPayloadIfStale) {
+        input.onProgress?.(`PROVISION host=${host.name} sync result=warning: ${detail}`);
+      } else {
+        const msg = `PROVISION host=${host.name} sync result=failed: ${detail}`;
+        input.onProgress?.(msg);
+        return { ok: false, message: msg };
+      }
+    } else {
+      let needsSync = true;
+      let resolvedRef = input.sourceRef;
+      if (input.syncPayloadIfStale) {
+        const targetSha = await resolveTargetPayloadSha(
+          input.marscodeRoot,
+          input.sourceRef,
+          input.deps,
+        );
+        if (targetSha) {
+          resolvedRef = targetSha;
+          const remoteSha = await readRemotePayloadSha(host, input.deps);
+          if (remoteSha === targetSha) {
+            needsSync = false;
+            input.onProgress?.(
+              `PROVISION host=${host.name} sync result=current (${targetSha.slice(0, 10)})`,
+            );
+          }
+        }
+      }
+      if (needsSync) {
+        const synced = await syncCiHostPayload({
+          host,
+          marscodeRoot: input.marscodeRoot,
+          sourceRef: resolvedRef,
+          bundleCacheDir,
+          deps: input.deps,
+        });
+        if (!synced.ok) {
+          if (input.syncPayloadIfStale) {
+            input.onProgress?.(`PROVISION host=${host.name} sync result=warning: ${synced.error}`);
+          } else {
+            const msg = `PROVISION host=${host.name} sync result=failed: ${synced.error}`;
+            input.onProgress?.(msg);
+            return { ok: false, message: msg };
+          }
+        } else {
+          input.onProgress?.(
+            `PROVISION host=${host.name} sync result=ok (${synced.paths.join(", ")})`,
+          );
+        }
+      }
     }
-    const synced = await syncCiHostPayload({
-      host,
-      marscodeRoot: input.marscodeRoot,
-      sourceRef: input.sourceRef,
-      bundleCacheDir,
-      deps: input.deps,
-    });
-    if (!synced.ok) {
-      const msg = `PROVISION host=${host.name} sync result=failed: ${synced.error}`;
-      input.onProgress?.(msg);
-      return { ok: false, message: msg };
-    }
-    input.onProgress?.(`PROVISION host=${host.name} sync result=ok (${synced.paths.join(", ")})`);
   }
 
   const probe = await probeCiHost({

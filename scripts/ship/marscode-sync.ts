@@ -29,7 +29,7 @@ import {
 import { syncInstalledDesignScan } from "./marscode-sync-design-scan.ts";
 import {
   formatCiHostsDryRunLines,
-  loadRemoteCiHostsForSync,
+  loadCiHostsForSync,
   runCiHostsSync,
 } from "./marscode-sync-ci-hosts.ts";
 import { parityFingerprint } from "./marscode-sync-parity.ts";
@@ -117,7 +117,7 @@ export function runSync(options: SyncCliOptions): void {
       only: options.only,
       warn: logErr,
     });
-    const ciHosts = loadRemoteCiHostsForSync({
+    const ciHosts = loadCiHostsForSync({
       configPath: options.ciHostsConfigPath,
       skipCiHosts: options.skipCiHosts,
       only: options.only,

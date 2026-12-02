@@ -4,6 +4,7 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
 import { resolveCiHostsPath } from "./ciHosts.ts";
+import { resolveMarscodePrimary } from "./ciHostSync.ts";
 import type { HostExecDeps } from "./hostProbe.ts";
 import { provisionCiHost } from "./hostProvision.ts";
 import { checkHostsToolDrift, type HostToolDrift, type ToolDriftReport } from "./toolDrift.ts";
@@ -31,7 +32,8 @@ export interface ToolDriftReconcilePersistedState {
 export interface ReconcileToolDriftInput {
   readonly queueRoot: string;
   readonly manifestPath?: string | undefined;
-  readonly marscodeRoot?: string | undefined;
+  /** MarsCode checkout for stale-payload sync; omit to auto-resolve, or pass `null` to skip payload sync. */
+  readonly marscodeRoot?: string | null | undefined;
   readonly sourceRef?: string | undefined;
   readonly targetRepo?: string | undefined;
   readonly extraRepoDirs?:
@@ -254,12 +256,17 @@ export async function reconcileToolDrift(
 
     attempted.push(hostDrift.host);
     try {
+      const resolvedMarscodeRoot =
+        input.marscodeRoot !== undefined
+          ? (input.marscodeRoot ?? undefined)
+          : (resolveMarscodePrimary(process.env, input.deps?.homeDir) ?? undefined);
       const prov = await provisionCiHost({
         queueRoot: input.queueRoot,
         hostName: hostDrift.host,
         manifestPath: input.manifestPath,
-        marscodeRoot: input.marscodeRoot,
+        marscodeRoot: resolvedMarscodeRoot,
         sourceRef: input.sourceRef,
+        syncPayloadIfStale: true,
         onlyTools: autoSpecs,
         allowRoot: false,
         onProgress: input.onProgress,
