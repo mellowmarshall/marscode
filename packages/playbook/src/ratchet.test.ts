@@ -80,6 +80,21 @@ describe("declaration ratchet", () => {
     );
   });
 
+  it("lets an adaptive repository drop ci.full entries, and still reports adaptive turned off", () => {
+    const ci = (extra: Record<string, unknown>) => ({
+      ...evidenceDeclaration(),
+      ci: { evidence: ".playbook/evidence/ci.json", ...extra },
+    });
+    const base = ci({ full: ["package.json", "pnpm-lock.yaml"] });
+    const mentionsFull = (problems: ReadonlyArray<string>) =>
+      problems.some((p) => p.includes("ci.full"));
+    expect(mentionsFull(loosenedDeclaration(ci({ full: [], adaptive: true }), base))).toBe(false);
+    expect(mentionsFull(loosenedDeclaration(ci({ adaptive: true }), base))).toBe(false);
+    expect(mentionsFull(loosenedDeclaration(ci({ full: [] }), base))).toBe(true);
+    const traded = loosenedDeclaration(ci({ full: [] }), ci({ full: [], adaptive: true }));
+    expect(traded.some((p) => p.includes("adaptive"))).toBe(true);
+  });
+
   it("reports evidence path changes without refusing them", () => {
     const head = evidenceDeclaration({ size: { evidence: ".playbook/custom-size.json" } });
     expect(loosenedDeclaration(head, evidenceDeclaration())).toEqual([]);
