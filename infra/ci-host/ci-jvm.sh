@@ -17,12 +17,13 @@
 # ktlint-<version>, each built in a temporary directory beside it and moved
 # into place whole. ~/.local/share/ship-queue-ci/jdk links to the JDK's home
 # (on macOS its Contents/Home), and java, javac and ktlint are links in
-# ~/.local/share/ship-queue-ci/bin, on every CI step's PATH (CI_PATH_SETUP),
-# never ~/.local/bin.
+# ~/.local/share/ship-queue-ci/bin, on every CI step's PATH (CI_PATH_SETUP).
+# Stale symlinks at ~/.local/bin/{java,javac,ktlint} that shadow the pinned
+# CI binaries are removed.
 set -euo pipefail
 
 ci_tool_name="ci-jvm"
-# shellcheck source=ship-queue/ci-download.sh
+# shellcheck source=infra/ci-host/ci-download.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/ci-download.sh"
 die() { ci_say "$*"; exit 1; }
 
@@ -66,7 +67,15 @@ install_jdk() {
   fi
   mkdir -p "$bin"
   switch_to jdk "$store/$name$home" "$ci/jdk"
-  for b in java javac; do [ "$(readlink "$bin/$b" 2>/dev/null)" = "$ci/jdk/bin/$b" ] || swap_link "$ci/jdk/bin/$b" "$bin/$b"; done
+  for b in java javac; do
+    [ "$(readlink "$bin/$b" 2>/dev/null)" = "$ci/jdk/bin/$b" ] || swap_link "$ci/jdk/bin/$b" "$bin/$b"
+    if [ -L "$HOME/.local/bin/$b" ]; then
+      case "$(readlink "$HOME/.local/bin/$b" 2>/dev/null)" in
+        "$ci/jdk/bin/$b"|"$store/$name$home/bin/$b") ;;
+        *) rm -f "$HOME/.local/bin/$b" ;;
+      esac
+    fi
+  done
   echo "installed jdk: $("$bin/java" -version 2>&1 | head -1) in $store/$name"
 }
 
@@ -89,6 +98,12 @@ install_ktlint() {
   fi
   mkdir -p "$bin"
   switch_to ktlint "$store/$name/ktlint" "$bin/ktlint"
+  if [ -L "$HOME/.local/bin/ktlint" ]; then
+    case "$(readlink "$HOME/.local/bin/ktlint" 2>/dev/null)" in
+      "$bin/ktlint"|"$store/$name/ktlint") ;;
+      *) rm -f "$HOME/.local/bin/ktlint" ;;
+    esac
+  fi
   echo "installed ktlint: $("$bin/ktlint" --version 2>/dev/null | tail -1) in $store/$name"
 }
 

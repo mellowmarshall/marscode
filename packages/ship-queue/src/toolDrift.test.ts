@@ -596,4 +596,126 @@ describe("eligible-host tool drift detection and single-host stranding", () => {
     expect(zeroInstall.attempted).toEqual(["ci-x86-3"]);
     expect(zeroInstall.provisioned).toEqual([]);
   });
+
+  it("refreshes host-guard shims during targeted drift reconcile and fails if a tool stays drifted", async () => {
+    const tmp = mkTempDir("sq-drift-guards-");
+    const queueRoot = NodePath.join(tmp, "queue");
+    const manifestPath = NodePath.join(tmp, "ci-hosts.json");
+    const repoDir = NodePath.join(tmp, "repo");
+    NodeFS.mkdirSync(repoDir, { recursive: true });
+
+    const manifest: CiHostsManifest = {
+      schema: 1,
+      hosts: [
+        { name: "ci-x86-1", ssh: null, role: "ci", data_root: "~/data" },
+        { name: "ci-x86-2", ssh: "ci-x86-2", role: "ci", data_root: "~/data" },
+      ],
+      toolchain: {
+        git: { version: ">=2.0", probe: "git --version", install: null, base: true },
+        pnpm: {
+          version: ">=9.15 <10",
+          probe: "pnpm --version",
+          install: "echo install-pnpm",
+        },
+        jdk: {
+          version: "=17.0.21",
+          probe: "java -version",
+          install: "echo install-jdk",
+        },
+      },
+      guards: {
+        install: "echo refresh-guards --refresh-real",
+      },
+    };
+    NodeFS.writeFileSync(manifestPath, JSON.stringify(manifest));
+    NodeFS.writeFileSync(
+      NodePath.join(repoDir, ".tree-guard.conf"),
+      "ship_repo=acme-fixture/guarded-tools\nship_ci_tool=pnpm@>=9.15 <10\nship_ci_tool=jdk@=17.0.21\nship_ci_arch=x86_64\n",
+    );
+    writeRegistration(queueRoot, "acme-fixture/guarded-tools", {
+      primary: repoDir,
+      remoteUrl: "https://example.invalid/acme-fixture/guarded-tools.git",
+    });
+
+    const hostState: Record<string, Record<string, string>> = {
+      "ci-x86-1": {
+        __os: "linux",
+        __arch: "x86_64",
+        __home: "/srv/ci",
+        git: "2.45.0",
+        pnpm: "9.15.9",
+        jdk: "17.0.21",
+      },
+      "ci-x86-2": {
+        __os: "linux",
+        __arch: "x86_64",
+        __home: "/srv/ci",
+        git: "2.45.0",
+        pnpm: "12.25.1",
+        jdk: "17.0.21",
+      },
+    };
+    const commandsRun: string[] = [];
+    let guardFixesPnpm = true;
+    const execHost = async (host: string, script: string) => {
+      if (script.includes('printf "__os\\t%s\\n"')) {
+        return {
+          exitCode: 0,
+          stdout: `${Object.entries(hostState[host]!)
+            .map(([k, v]) => `${k}\t${v}`)
+            .join("\n")}\n`,
+          stderr: "",
+        };
+      }
+      if (script.includes("echo install-pnpm")) {
+        commandsRun.push(`${host}:install-pnpm`);
+        return { exitCode: 0, stdout: "install-pnpm\n", stderr: "" };
+      }
+      if (script.includes("echo install-jdk")) {
+        commandsRun.push(`${host}:install-jdk`);
+        return { exitCode: 0, stdout: "install-jdk\n", stderr: "" };
+      }
+      if (script.includes("echo refresh-guards --refresh-real")) {
+        commandsRun.push(`${host}:refresh-guards`);
+        if (guardFixesPnpm) hostState[host]!.pnpm = "9.15.9";
+        return { exitCode: 0, stdout: "refresh-guards --refresh-real\n", stderr: "" };
+      }
+      return { exitCode: 0, stdout: "", stderr: "" };
+    };
+    const deps: HostExecDeps = {
+      nowMs: () => 1_760_000_000_000,
+      nowIso: () => "2026-11-27T12:00:00.000Z",
+      runLocal: async (input) => execHost("ci-x86-1", input.args[1] ?? ""),
+      runRemote: async (alias, script) => execHost(alias, script),
+    };
+
+    const rec = await reconcileToolDrift({ queueRoot, manifestPath, deps });
+    expect(rec.ok).toBe(true);
+    expect(commandsRun).toEqual(["ci-x86-2:install-pnpm", "ci-x86-2:refresh-guards"]);
+    expect(rec.after?.hasDrift).toBe(false);
+
+    commandsRun.length = 0;
+    guardFixesPnpm = false;
+    hostState["ci-x86-2"]!.pnpm = "12.25.1";
+    hostState["ci-x86-2"]!.jdk = "17.0.19";
+    const stillStuck = await reconcileToolDrift({
+      queueRoot,
+      manifestPath,
+      force: true,
+      freshProbe: true,
+      deps,
+    });
+    expect(stillStuck.ok).toBe(false);
+    expect(commandsRun).toEqual([
+      "ci-x86-2:install-pnpm",
+      "ci-x86-2:install-jdk",
+      "ci-x86-2:refresh-guards",
+    ]);
+    expect(stillStuck.failed).toHaveLength(1);
+    expect(stillStuck.failed[0]?.error).toContain("still drifted after install");
+    expect(stillStuck.failed[0]?.error).toContain("pnpm");
+    expect(stillStuck.failed[0]?.error).toContain("jdk");
+    const persisted = readToolDriftReconcileState(queueRoot);
+    expect(persisted.hosts["ci-x86-2"]?.consecutiveFailures).toBe(1);
+  });
 });

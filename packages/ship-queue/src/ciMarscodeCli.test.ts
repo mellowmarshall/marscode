@@ -303,4 +303,59 @@ describe("hosts provision with a CLI the installer keeps", () => {
     expect(NodeFS.lstatSync(runlogLink.link).isSymbolicLink()).toBe(false);
     expect(runBin("runlog", ["--ci-suite", "x", "--", "true"]).status).toBe(0);
   });
+
+  it("ci-jvm.sh removes a shadowing ~/.local/bin/java symlink pointing to an older JDK", () => {
+    const dataRoot = NodePath.join(tmp, "data");
+    const release = "17.0.21+9";
+    const sum = "0".repeat(64);
+    const jdkDir = NodePath.join(dataRoot, "ship-queue-ci", `jdk-${release}`);
+    NodeFS.mkdirSync(jdkDir, { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(jdkDir, ".ship-queue-sha256"), `${sum}\n`);
+    for (const jdkBinDir of [
+      NodePath.join(jdkDir, "bin"),
+      NodePath.join(jdkDir, "Contents", "Home", "bin"),
+    ]) {
+      NodeFS.mkdirSync(jdkBinDir, { recursive: true });
+      NodeFS.writeFileSync(
+        NodePath.join(jdkBinDir, "java"),
+        "#!/bin/sh\necho 'openjdk version \"17.0.21\" 2026-10-20' >&2\n",
+        { mode: 0o755 },
+      );
+      NodeFS.writeFileSync(NodePath.join(jdkBinDir, "javac"), "#!/bin/sh\necho 'javac 17.0.21'\n", {
+        mode: 0o755,
+      });
+    }
+
+    const oldJavaDir = NodePath.join(home, ".local", "share", "old-jdk", "jdk-17", "bin");
+    NodeFS.mkdirSync(oldJavaDir, { recursive: true });
+    const oldJava = NodePath.join(oldJavaDir, "java");
+    NodeFS.writeFileSync(
+      oldJava,
+      "#!/bin/sh\necho 'openjdk version \"17.0.19\" 2026-04-21' >&2\n",
+      {
+        mode: 0o755,
+      },
+    );
+    const localBin = NodePath.join(home, ".local", "bin");
+    NodeFS.mkdirSync(localBin, { recursive: true });
+    const shadowLink = NodePath.join(localBin, "java");
+    NodeFS.symlinkSync(oldJava, shadowLink);
+
+    const scriptPath = NodePath.join(REPO, "infra", "ci-host", "ci-jvm.sh");
+    const res = NodeChildProcess.spawnSync(
+      "bash",
+      [scriptPath, "jdk", release, `linux-x64=${sum}`, `linux-arm64=${sum}`, `darwin-arm64=${sum}`],
+      {
+        env: { ...homeEnvAt(home), SHIP_QUEUE_DATA_ROOT: dataRoot },
+        encoding: "utf8",
+      },
+    );
+    expect(res.status, res.stderr).toBe(0);
+    expect(NodeFS.existsSync(shadowLink)).toBe(false);
+    expect(
+      NodeFS.lstatSync(
+        NodePath.join(home, ".local", "share", "ship-queue-ci", "bin", "java"),
+      ).isSymbolicLink(),
+    ).toBe(true);
+  });
 });

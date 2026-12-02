@@ -69,6 +69,7 @@ export function runSync(options: SyncCliOptions): void {
   const appShaPath = NodePath.join(options.appDir, `.${DEFAULT_APP_IMAGE_NAME}.sha`);
 
   const toolPath = prependPathDirs(process.env.PATH, [
+    NodePath.join(homeDir, ".local", "share", "ship-queue-ci", "npm", "bin"),
     NodePath.join(homeDir, ".local", "share", "ship-queue-ci", "bin"),
     NodePath.join(homeDir, ".local", "share", "vite-plus", "bin"),
     NodePath.join(homeDir, ".vite-plus", "bin"),
