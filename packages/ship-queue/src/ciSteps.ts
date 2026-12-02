@@ -261,8 +261,12 @@ export async function runCiSteps(input: {
     return waitForCiHost(deps, job, placement.reason, input.ctx.tipSha, prevWaitSince, log);
   }
   const placed =
-    placement.kind === "local" && placement.dataRoot
-      ? { ...input.ctx, dataRoot: placement.dataRoot }
+    placement.kind === "local"
+      ? {
+          ...input.ctx,
+          ...(placement.dataRoot ? { dataRoot: placement.dataRoot } : {}),
+          ...(placement.ipcFactor !== undefined ? { hostIpcFactor: placement.ipcFactor } : {}),
+        }
       : input.ctx;
   let ctx = {
     ...placed,
@@ -406,8 +410,12 @@ export async function runCiSteps(input: {
           log(`local fallback unavailable: ${localCheck.reason}`);
           return waitForCiHost(deps, job, localCheck.reason, input.ctx.tipSha, prevWaitSince, log);
         }
-        if (localCheck.kind === "local" && localCheck.dataRoot) {
-          ctx = { ...ctx, dataRoot: localCheck.dataRoot };
+        if (localCheck.kind === "local") {
+          ctx = {
+            ...ctx,
+            ...(localCheck.dataRoot ? { dataRoot: localCheck.dataRoot } : {}),
+            ...(localCheck.ipcFactor !== undefined ? { hostIpcFactor: localCheck.ipcFactor } : {}),
+          };
         }
       }
       const missing = await pathsFor(false);

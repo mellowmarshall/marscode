@@ -18,6 +18,7 @@ export type CiPlacement =
       readonly kind: "local";
       readonly host: string;
       readonly dataRoot: string;
+      readonly ipcFactor?: number | undefined;
       readonly note: string;
     }
   | { readonly kind: "remote"; readonly host: CiHostEntry; readonly note: string }
@@ -130,6 +131,7 @@ export function manifestCiPlacer(options: {
         kind: "local",
         host: host.name,
         dataRoot: expandDataRoot(host.data_root, options.deps?.homeDir ?? NodeOS.homedir()),
+        ...(host.ipc_factor !== undefined ? { ipcFactor: host.ipc_factor } : {}),
         note,
       };
     }

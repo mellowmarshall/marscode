@@ -230,7 +230,10 @@ export async function runRemoteCi(input: RemoteCiInput): Promise<RemoteCiResult>
     worktree,
   });
   try {
-    let stepCtx: StepJobContext & { readonly ontoSha: string; readonly tipSha: string } = ctx;
+    let stepCtx: StepJobContext & { readonly ontoSha: string; readonly tipSha: string } = {
+      ...ctx,
+      ...(host.ipc_factor !== undefined ? { hostIpcFactor: host.ipc_factor } : {}),
+    };
     if (services) {
       const started = await startCiServices(serviceShell, services, input.log);
       input.onServiceTiming?.("ci_services_up", started.setupMs, started.kind === "up");
@@ -238,7 +241,7 @@ export async function runRemoteCi(input: RemoteCiInput): Promise<RemoteCiResult>
       if (started.kind === "failed") {
         return { kind: "infra", detail: `services on ${host.name}: ${started.reason}` };
       }
-      stepCtx = { ...ctx, ciServiceEnv: started.env };
+      stepCtx = { ...stepCtx, ciServiceEnv: started.env };
     }
     input.log(`running CI on ${host.name} (worktree ${worktree} of ${cloneDir})`);
     for (const [index, step] of input.steps.entries()) {

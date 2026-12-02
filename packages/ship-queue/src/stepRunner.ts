@@ -55,6 +55,8 @@ export interface StepJobContext {
   readonly bodyFile?: string | undefined;
   /** What the job's started services give a CI step (`SHIP_QUEUE_CI_SERVICES`, the project). */
   readonly ciServiceEnv?: Readonly<Record<string, string>> | undefined;
+  /** Host single-thread speed factor from `ci-hosts.json` (`PLAYBOOK_HOST_IPC_FACTOR`). */
+  readonly hostIpcFactor?: number | undefined;
 }
 
 export interface LocalStepInput {
@@ -135,6 +137,23 @@ export function resolveStepArgv(
   return { ok: true, argv: ["bash", scriptPath, ...parsed.args, ...extraArgs] };
 }
 
+/** Scales a CI step timeout inversely for slower hosts (`ipc_factor < 1`). */
+export function effectiveCiTimeoutMs(
+  timeoutMs: number | undefined,
+  hostIpcFactor: number | undefined,
+): number | undefined {
+  if (
+    timeoutMs === undefined ||
+    hostIpcFactor === undefined ||
+    !Number.isFinite(hostIpcFactor) ||
+    hostIpcFactor <= 0 ||
+    hostIpcFactor >= 1
+  ) {
+    return timeoutMs;
+  }
+  return Math.round(timeoutMs / hostIpcFactor);
+}
+
 /** Short per-job Unix socket path (fits macOS's 104-byte `sun_path` limit). */
 export function buildSccacheSocketPath(jobId: string): string {
   const safeId = jobId.replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 32) || "job";
@@ -199,6 +218,9 @@ export function buildLocalStepEnv(input: {
       env.CARGO_INCREMENTAL = "0";
     }
     if (input.ctx.bodyFile) env.SHIP_QUEUE_BODYFILE = input.ctx.bodyFile;
+    if (input.ctx.hostIpcFactor !== undefined) {
+      env.PLAYBOOK_HOST_IPC_FACTOR = String(input.ctx.hostIpcFactor);
+    }
     // An empty Doppler config dir: the CLI never falls back to this host's own login.
     env.DOPPLER_CONFIG_DIR = NodePath.join(
       input.ctx.queueRoot,
@@ -255,7 +277,10 @@ export async function runLocalStep(input: LocalStepInput): Promise<ProcessResult
     cwd: input.cwd ?? input.ctx.worktree,
     env,
     replaceEnv: true,
-    timeoutMs: input.timeoutMs,
+    timeoutMs:
+      input.mode === "ci"
+        ? effectiveCiTimeoutMs(input.timeoutMs, input.ctx.hostIpcFactor)
+        : input.timeoutMs,
     ...(input.hook ? { stdin: input.hook.stdin } : {}),
   });
 }
@@ -297,6 +322,9 @@ export function buildRemoteStepScript(input: {
       ? [`SHIP_QUEUE_PR=${shellSingleQuote(String(input.ctx.pr))}`]
       : []),
     ...(input.ctx.ownerApproved ? ["SHIP_QUEUE_OWNER_APPROVED=1"] : []),
+    ...(input.ctx.hostIpcFactor !== undefined
+      ? [`PLAYBOOK_HOST_IPC_FACTOR=${shellSingleQuote(String(input.ctx.hostIpcFactor))}`]
+      : []),
     ...Object.entries(input.ctx.ciServiceEnv ?? {})
       .filter(([key]) => isStepEnvName(key))
       .map(([key, value]) => `${key}=${shellSingleQuote(value)}`),
@@ -343,7 +371,7 @@ export async function runRemoteStep(input: RemoteStepInput): Promise<ProcessResu
   const stdin = formatSecretStdinPayload(input.secrets ?? {}, input.withholdSecrets);
   return runner(input.sshAlias, script, {
     stdin,
-    timeoutMs: input.timeoutMs ?? 60 * 60_000,
+    timeoutMs: effectiveCiTimeoutMs(input.timeoutMs, input.ctx.hostIpcFactor) ?? 60 * 60_000,
   });
 }
 

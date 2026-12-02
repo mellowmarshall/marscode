@@ -7,7 +7,7 @@ import * as NodeURL from "node:url";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import { runCheck } from "./checks.ts";
-import { ADAPTIVE_FIX } from "./ciAdaptive.ts";
+import { ADAPTIVE_FIX, adaptiveCiErrors } from "./ciAdaptive.ts";
 import { validateDeclaration } from "./declaration.ts";
 import { DEFAULT_EVIDENCE_DIR, validateSectionEvidence } from "./evidence.ts";
 import { declarationRatchet, reportedCommandChanges } from "./ratchet.ts";
@@ -225,6 +225,17 @@ describe("adaptive ci: always is tier 1", () => {
     const result = await checkCi(repo, base);
     expect(result.status).toBe("FAIL");
     expect(result.summary).toContain("ci always checks take 75000ms");
+  });
+
+  it("scales the always floor by PLAYBOOK_HOST_IPC_FACTOR and rejects invalid factors", () => {
+    const checks = always(35_000); // sum = 105,000 ms
+    const changed = ["scripts/deploy.sh"];
+    // At ipc_factor=0.5, normalized sum is 52,500 ms <= 60,000 ms.
+    expect(adaptiveCiErrors(checks, { adaptive: true }, changed, 0.5)).toEqual([]);
+    // At ipc_factor=0.6, normalized sum is 63,000 ms > 60,000 ms.
+    const over = adaptiveCiErrors(checks, { adaptive: true }, changed, 0.6);
+    expect(over).toHaveLength(1);
+    expect(over[0]).toContain("normalized 63000ms at ipc_factor=0.6");
   });
 });
 
