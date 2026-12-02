@@ -2,6 +2,8 @@
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
+import { isPrivateRepoHygieneEnforced } from "@t3tools/hygiene";
+
 import { isParkedOnChallenge, supersedeChallengedJob } from "./challengeGate.ts";
 import { bindSubmittedDepAttempt } from "./depsGate.ts";
 import {
@@ -336,8 +338,13 @@ export async function submitJob(deps: ShipQueueDeps, input: SubmitInput): Promis
     );
   }
   writeRegistration(deps.root, repo, { primary, remoteUrl: checked.value.remoteUrl });
-  const visibility = (await deps.forge.repoVisibility?.({ cwd: worktree, repo })) ?? "unknown";
-  const audience = isPrivateVisibility(visibility) ? "private" : "public";
+  const slug = decl?.ghRepo || repo;
+  const visibility =
+    (await deps.forge.repoVisibility?.({ cwd: worktree, repo: slug })) ?? "unknown";
+  const audience =
+    isPrivateVisibility(visibility) && !isPrivateRepoHygieneEnforced(slug, deps.hygienePolicy)
+      ? "private"
+      : "public";
   const stampedBody = stampBody(input.body, input.identity, audience);
   const reviewFields: JobReviewFields = review ? reviewJobFields(review) : {};
   const created = withVersionsLock(

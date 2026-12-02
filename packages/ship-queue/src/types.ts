@@ -3,6 +3,7 @@ import type {
   DeployApprovalRequestReply,
   GuardDeployRequestSpec,
 } from "@t3tools/guard-protocol/deploy-request";
+import type { PrivateHygienePolicyOptions } from "@t3tools/hygiene";
 
 import type { CiHostEntry } from "./ciHosts.ts";
 import type { CiPlacer } from "./ciPlacement.ts";
@@ -292,6 +293,7 @@ export interface ShipQueueDeps {
   readonly secretScan: SecretScanner;
   readonly hygieneScan: HygieneGate;
   readonly commentHygieneScan: CommentHygieneGate;
+  readonly hygienePolicy?: PrivateHygienePolicyOptions | undefined;
   readonly declarationChallenge?: DeclarationChallenger | undefined;
   readonly clock: Clock;
   readonly isProcessAlive: (identity: ProcessIdentity) => boolean;
