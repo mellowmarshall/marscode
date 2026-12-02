@@ -1,6 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off globalDate:off - Native dependency hold engine: content-bound pre-approval validation and atomic SQLite idempotency.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
 
 import { normalizeDepRepoKey } from "./depsEcosystems.ts";
 import { type DepsExceptionOptions, isDepsExemptRepo } from "./depsExceptions.ts";
@@ -23,6 +24,7 @@ import {
   type DepRepoSummary,
   type RecordedReportDecision,
 } from "./depsTypes.ts";
+import { isEnded, listJobIds, readJob } from "./jobStore.ts";
 
 export interface DepsDecideResult {
   readonly ok: boolean;
@@ -188,6 +190,24 @@ function locateAndValidateReport(
   return { ok: true, state, report, isCheckoutReport, checkoutPath };
 }
 
+const EMPTY_ACTIVE_WORKTREES: ReadonlySet<string> = new Set();
+
+function listOpenWorktreesByRepo(queueRoot: string): ReadonlyMap<string, ReadonlySet<string>> {
+  const byRepo = new Map<string, Set<string>>();
+  for (const id of listJobIds(queueRoot, { open: true })) {
+    const job = readJob(queueRoot, id);
+    if (!job || isEnded(job) || !job.worktree?.trim()) continue;
+    const repoKey = normalizeDepRepoKey(job.repo);
+    let set = byRepo.get(repoKey);
+    if (!set) {
+      set = new Set<string>();
+      byRepo.set(repoKey, set);
+    }
+    set.add(NodePath.resolve(job.worktree));
+  }
+  return byRepo;
+}
+
 /** Reads every repo's dependency summary directly from SQLite (importing legacy state.json if present). */
 export function listShipQueueDeps(
   queueRoot: string,
@@ -198,10 +218,15 @@ export function listShipQueueDeps(
   try {
     const now = nowSec(nowEpochSec);
     const states = store.listRepoStates(now);
+    const activeByRepo = listOpenWorktreesByRepo(queueRoot);
     return {
       queueRoot,
       repos: states.map((s) => {
-        const summary = summarizeDepRepoState(s, now);
+        const summary = summarizeDepRepoState(
+          s,
+          now,
+          activeByRepo.get(s.repo) ?? EMPTY_ACTIVE_WORKTREES,
+        );
         if (!isDepsExemptRepo(s.repo, exceptionOptions)) return summary;
         return { ...summary, exempt: true, active: false, holding: false };
       }),

@@ -44,8 +44,6 @@ export function notifyThreadApproval(input: {
   const guardPref = input.isGuard ? readGuardNotificationMode() : "follow";
   if (guardPref === "off") return;
 
-  void window.desktopBridge?.setWindowAttention?.(true).catch(() => undefined);
-
   const shouldPlaySound =
     guardPref === "always" || (guardPref !== "silent" && hasNotificationSound(notificationMode));
   if (shouldPlaySound) {
@@ -85,6 +83,10 @@ export function notifyThreadApproval(input: {
       });
     }
     return;
+  }
+
+  if (guardPref !== "silent") {
+    void window.desktopBridge?.setWindowAttention?.(true).catch(() => undefined);
   }
 
   const shouldShowDesktop =

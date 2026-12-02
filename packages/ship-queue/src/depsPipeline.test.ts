@@ -1322,5 +1322,154 @@ describe("depsExportPatch, depsPrepare, and depsGate lifecycle", () => {
     );
     expect(second).toBe("blocked");
     expect(scanCalls).toBe(1);
+
+    // After DEP_RETRY_FAILED_S (45m), a transient checkout scan error retries automatically.
+    const laterDeps = {
+      root: queueRoot,
+      run: nodeProcessRunner,
+      clock: { now: () => new Date((now + 46 * 60) * 1000).toISOString() },
+    } as ShipQueueDeps;
+    const retried = await checkJobDepsGate(
+      laterDeps,
+      readJob(queueRoot, job.id)!,
+      branchSha,
+      undefined,
+      {
+        lookup: async () => {
+          scanCalls += 1;
+          return { updates: [], incomplete: [] };
+        },
+      },
+    );
+    expect(retried).toBe("go");
+    expect(scanCalls).toBe(2);
+  });
+
+  it("surfaces multiple simultaneous blocking checkout holds for open jobs and ignores stale ended worktrees", async () => {
+    const queueRoot = mkTemp("sq-multi-checkout-q-");
+    const repoA = initGitRepo(mkTemp("sq-multi-checkout-a-"), {
+      "Cargo.toml": '[package]\nname = "demo"\nversion = "0.1.0"\n',
+    });
+    const repoB = initGitRepo(mkTemp("sq-multi-checkout-b-"), {
+      "Cargo.toml": '[package]\nname = "demo"\nversion = "0.1.0"\n',
+    });
+    const endedDir = mkTemp("sq-multi-checkout-ended-");
+    const now = 1_800_000_000;
+    const clock = { now: () => new Date(now * 1000).toISOString() };
+
+    const jobA = createJob(
+      queueRoot,
+      {
+        repo: "acme/demo",
+        primary: repoA,
+        worktree: repoA,
+        branch: "feat/a",
+        base_branch: "main",
+        remote: "origin",
+        head_sha: "1".repeat(40),
+        title: "Branch A",
+      },
+      "Body",
+      clock,
+    );
+    const jobB = createJob(
+      queueRoot,
+      {
+        repo: "acme/demo",
+        primary: repoA,
+        worktree: repoB,
+        branch: "feat/b",
+        base_branch: "main",
+        remote: "origin",
+        head_sha: "2".repeat(40),
+        title: "Branch B",
+      },
+      "Body",
+      clock,
+    );
+    expect(jobA.id).not.toBe(jobB.id);
+
+    const store = new SqliteDepsStore(queueRoot);
+    try {
+      store.saveRepoState(
+        {
+          repo: "acme_demo",
+          holding: true,
+          holdingSince: now - 100,
+          report: {
+            id: "acme_demo:cleanmain",
+            status: "clean",
+            created: now - 50,
+            files: { "Cargo.toml": "base" },
+            updates: [],
+            source: { kind: "main", commit: "0".repeat(40) },
+            lookup: "renovate",
+          },
+          checkouts: {
+            [NodePath.resolve(repoA)]: {
+              id: "acme_demo:wt-a",
+              status: "pending",
+              created: now - 30,
+              files: { "Cargo.toml": "a" },
+              updates: [
+                {
+                  packageFile: "Cargo.toml",
+                  depName: "serde",
+                  currentValue: "1.0.100",
+                  newValue: "1.0.210",
+                },
+              ],
+              source: { kind: "checkout", commit: "1".repeat(40) },
+              lookup: "renovate",
+            },
+            [NodePath.resolve(repoB)]: {
+              id: "acme_demo:wt-b",
+              status: "pending",
+              created: now - 20,
+              files: { "Cargo.toml": "b" },
+              updates: [
+                {
+                  packageFile: "Cargo.toml",
+                  depName: "tokio",
+                  currentValue: "1.0.0",
+                  newValue: "1.40.0",
+                },
+              ],
+              source: { kind: "checkout", commit: "2".repeat(40) },
+              lookup: "renovate",
+            },
+            [NodePath.resolve(endedDir)]: {
+              id: "acme_demo:wt-ended",
+              status: "pending",
+              created: now - 10,
+              files: { "Cargo.toml": "ended" },
+              updates: [
+                {
+                  packageFile: "Cargo.toml",
+                  depName: "anyhow",
+                  currentValue: "1.0.0",
+                  newValue: "1.0.95",
+                },
+              ],
+              source: { kind: "checkout", commit: "3".repeat(40) },
+              lookup: "renovate",
+            },
+          },
+        },
+        now,
+      );
+    } finally {
+      store.close();
+    }
+
+    const summary = listShipQueueDeps(queueRoot, () => now).repos.find(
+      (r) => r.repo === "acme_demo",
+    );
+    expect(summary?.holding).toBe(true);
+    expect(summary?.reportId).toBe("acme_demo:wt-b");
+    expect(summary?.checkoutHolds?.map((h) => h.reportId)).toEqual([
+      "acme_demo:wt-b",
+      "acme_demo:wt-a",
+    ]);
   });
 });

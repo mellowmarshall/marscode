@@ -119,6 +119,7 @@ export interface DepRepoSummary {
   readonly decisionUntil: number | null;
   readonly error: string | null;
   readonly updates: ReadonlyArray<DepUpdateSummary>;
+  readonly checkoutHolds?: ReadonlyArray<DepRepoSummary> | undefined;
 }
 
 export interface DepClearanceRecord {
@@ -195,13 +196,15 @@ export function depFilesEqual(
   return keysA.every((k, i) => k === keysB[i] && a[k] === b[k]);
 }
 
-function findBlockingCheckoutReport(
+function findBlockingCheckoutReports(
   state: DepRepoState,
   nowEpochSec: number,
-): readonly [string, DepReportRecord] | null {
-  if (!state.checkouts) return null;
-  let newest: readonly [string, DepReportRecord] | null = null;
+  activeWorktrees?: ReadonlySet<string>,
+): ReadonlyArray<readonly [string, DepReportRecord]> {
+  if (!state.checkouts) return [];
+  const matches: Array<readonly [string, DepReportRecord]> = [];
   for (const [checkoutPath, rep] of Object.entries(state.checkouts)) {
+    if (activeWorktrees !== undefined && !activeWorktrees.has(checkoutPath)) continue;
     if (!Number.isFinite(rep.created) || rep.created <= nowEpochSec - DEP_DAY_S) continue;
     const isClean = rep.status === "clean" && Boolean(rep.lookup);
     if (isClean) continue;
@@ -209,14 +212,16 @@ function findBlockingCheckoutReport(
       (d) => d.until > nowEpochSec && depFilesEqual(d.files, rep.files),
     );
     if (clearedByDecision) continue;
-    if (!newest || rep.created > newest[1].created) {
-      newest = [checkoutPath, rep];
-    }
+    matches.push([checkoutPath, rep]);
   }
-  return newest;
+  return matches.toSorted((a, b) => b[1].created - a[1].created);
 }
 
-export function summarizeDepRepoState(state: DepRepoState, nowEpochSec: number): DepRepoSummary {
+export function summarizeDepRepoState(
+  state: DepRepoState,
+  nowEpochSec: number,
+  activeWorktrees?: ReadonlySet<string>,
+): DepRepoSummary {
   const report = state.report;
   const attempt = state.attempt;
   const decision = state.decision;
@@ -271,45 +276,50 @@ export function summarizeDepRepoState(state: DepRepoState, nowEpochSec: number):
     typeof report?.error === "string" && report.error.trim() ? report.error.trim() : null;
 
   if (active && !mainHolding && !activeAttempt) {
-    const blockingCheckout = findBlockingCheckoutReport(state, nowEpochSec);
-    if (blockingCheckout) {
-      const [checkoutPath, checkoutReport] = blockingCheckout;
-      const checkoutRawUpdates = Array.isArray(checkoutReport.updates)
-        ? checkoutReport.updates
-        : [];
-      const checkoutUpdates = checkoutRawUpdates
-        .slice(0, 50)
-        .map(parseDepUpdateSummary)
-        .filter((u): u is DepUpdateSummary => u !== null);
-      const checkoutError =
-        typeof checkoutReport.error === "string" && checkoutReport.error.trim()
-          ? checkoutReport.error.trim()
-          : null;
-      return {
-        repo: state.repo,
-        reportId: checkoutReport.id.trim() || null,
-        reportScope: "checkout",
-        checkoutPath,
-        status: checkoutReport.status.trim() || "unknown",
-        scannedAt: Number.isFinite(checkoutReport.created) ? checkoutReport.created : null,
-        active,
-        holding: true,
-        pendingCount: checkoutRawUpdates.length,
-        waitingCount: Array.isArray(checkoutReport.waiting) ? checkoutReport.waiting.length : 0,
-        heldCount: Array.isArray(checkoutReport.held) ? checkoutReport.held.length : 0,
-        failedCount: Array.isArray(checkoutReport.incomplete)
-          ? checkoutReport.incomplete.length
-          : 0,
-        attemptId,
-        attemptStatus,
-        ...(attemptWorktree ? { attemptWorktree } : {}),
-        ...(attemptBranch ? { attemptBranch } : {}),
-        ...(attemptError ? { attemptError } : {}),
-        decisionKind: null,
-        decisionUntil: null,
-        error: checkoutError,
-        updates: checkoutUpdates,
-      };
+    const blockingCheckouts = findBlockingCheckoutReports(state, nowEpochSec, activeWorktrees);
+    if (blockingCheckouts.length > 0) {
+      const summaries: DepRepoSummary[] = blockingCheckouts.map(
+        ([checkoutPath, checkoutReport]) => {
+          const checkoutRawUpdates = Array.isArray(checkoutReport.updates)
+            ? checkoutReport.updates
+            : [];
+          const checkoutUpdates = checkoutRawUpdates
+            .slice(0, 50)
+            .map(parseDepUpdateSummary)
+            .filter((u): u is DepUpdateSummary => u !== null);
+          const checkoutError =
+            typeof checkoutReport.error === "string" && checkoutReport.error.trim()
+              ? checkoutReport.error.trim()
+              : null;
+          return {
+            repo: state.repo,
+            reportId: checkoutReport.id.trim() || null,
+            reportScope: "checkout",
+            checkoutPath,
+            status: checkoutReport.status.trim() || "unknown",
+            scannedAt: Number.isFinite(checkoutReport.created) ? checkoutReport.created : null,
+            active,
+            holding: true,
+            pendingCount: checkoutRawUpdates.length,
+            waitingCount: Array.isArray(checkoutReport.waiting) ? checkoutReport.waiting.length : 0,
+            heldCount: Array.isArray(checkoutReport.held) ? checkoutReport.held.length : 0,
+            failedCount: Array.isArray(checkoutReport.incomplete)
+              ? checkoutReport.incomplete.length
+              : 0,
+            attemptId,
+            attemptStatus,
+            ...(attemptWorktree ? { attemptWorktree } : {}),
+            ...(attemptBranch ? { attemptBranch } : {}),
+            ...(attemptError ? { attemptError } : {}),
+            decisionKind: null,
+            decisionUntil: null,
+            error: checkoutError,
+            updates: checkoutUpdates,
+          };
+        },
+      );
+      const primary = summaries[0]!;
+      return summaries.length > 1 ? { ...primary, checkoutHolds: summaries } : primary;
     }
   }
 

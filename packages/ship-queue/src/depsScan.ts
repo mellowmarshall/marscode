@@ -65,9 +65,11 @@ function findMatchingCheckoutReport(
   const resolved = worktree.trim() ? NodePath.resolve(worktree) : "";
   const direct = resolved ? state.checkouts[resolved] : undefined;
   if (direct && Number.isFinite(direct.created) && direct.created > now - DEP_DAY_S) {
+    if (depFilesEqual(direct.files, files)) return direct;
     if (
-      depFilesEqual(direct.files, files) ||
-      (direct.status === "unknown" && Boolean(direct.error))
+      direct.status === "unknown" &&
+      Boolean(direct.error) &&
+      direct.created > now - DEP_RETRY_FAILED_S
     ) {
       return direct;
     }

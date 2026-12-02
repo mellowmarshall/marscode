@@ -18,6 +18,14 @@ import {
   buildGuardDeployApprovalPayload,
   mapDeployApprovalDecision,
 } from "./deployApprovalBuilder";
+import {
+  buildDepHoldApproval,
+  DEVTOOLS_DEP_REQUEST_PREFIX,
+  expandDepHolds,
+  isDepHoldActionable,
+  shipJobMatchesDepHold,
+  type DepHoldApprovalEntry,
+} from "./depHoldApprovalBuilder";
 import { fetchDevtoolsJson } from "./devtoolsClient";
 import type { PendingGuardRequest } from "@t3tools/guard-protocol/protocol";
 import type { ShipQueueDepRepoSummary, ShipQueueJob } from "./devtoolsShipQueueTypes";
@@ -32,16 +40,7 @@ import { refreshSharedJobs } from "./jobs/jobsStore";
 import { isShipQueueJobLive } from "./ShipQueueSteps";
 
 const DEVTOOLS_GUARD_REQUEST_PREFIX = "devtools:guard:";
-const DEVTOOLS_DEP_REQUEST_PREFIX = "devtools:dep:";
 
-// Matches server `CliRunners.ts:20` and `ship-queue/sq_deps_store.py:16` (`ACTIVE`) verbatim (H2).
-const ACTIVE_DEP_ATTEMPT_STATES = new Set([
-  "preparing",
-  "ready",
-  "failed",
-  "merging",
-  "cancelling",
-]);
 const UNSAFE_SHELL_RE = /[^A-Za-z0-9_./:@=+-]/;
 // Strips C0/C1 controls, soft hyphen, Mongolian vowel sep, bidi marks/isolates/overrides,
 // invisible formatters (U+200B..U+200F, U+2060..U+2069, U+FEFF), and Unicode Tag chars (U+E0000..U+E007F).
@@ -76,42 +75,6 @@ export function sanitizeApprovalDisplayText(raw: string | null | undefined, maxL
   return cleaned.length > maxLen ? `${cleaned.slice(0, maxLen - 1)}…` : cleaned;
 }
 
-export function shipJobMatchesDepRepo(job: ShipQueueJob, depRepo: string): boolean {
-  const target = depRepo.trim().toLowerCase();
-  if (!target) return false;
-  const jobRepo = (job.repo ?? "").trim().toLowerCase();
-  if (!jobRepo) return false;
-  const normalizedTarget = target.replaceAll("/", "_");
-  const normalizedJob = jobRepo.replaceAll("/", "_");
-  return jobRepo === target || normalizedJob === normalizedTarget || jobRepo.endsWith(`/${target}`);
-}
-
-export function shipJobMatchesDepHold(job: ShipQueueJob, hold: ShipQueueDepRepoSummary): boolean {
-  if (!shipJobMatchesDepRepo(job, hold.repo)) return false;
-  if (hold.reportScope === "checkout" && hold.checkoutPath && job.worktree) {
-    return job.worktree.replace(/\/+$/, "") === hold.checkoutPath.replace(/\/+$/, "");
-  }
-  return true;
-}
-
-export function isDepHoldActionable(hold: ShipQueueDepRepoSummary): boolean {
-  if (hold.holding !== true) return false;
-  if (hold.attemptStatus && ACTIVE_DEP_ATTEMPT_STATES.has(hold.attemptStatus)) return false;
-  return true;
-}
-
-export function findActionableDepHoldForJob(
-  job: ShipQueueJob,
-  depsRepos: ReadonlyArray<ShipQueueDepRepoSummary>,
-): ShipQueueDepRepoSummary | null {
-  if (!isShipQueueJobLive(job)) return null;
-  for (const hold of depsRepos) {
-    if (!isDepHoldActionable(hold)) continue;
-    if (shipJobMatchesDepHold(job, hold)) return hold;
-  }
-  return null;
-}
-
 export type ThreadDevtoolsApproval =
   | {
       readonly kind: "guard";
@@ -122,17 +85,7 @@ export type ThreadDevtoolsApproval =
       readonly deciding: false;
       readonly busy: false;
     }
-  | {
-      readonly kind: "dep";
-      readonly requestId: RuntimeRequestId;
-      readonly approval: ThreadPendingApproval;
-      readonly hold: ShipQueueDepRepoSummary;
-      readonly canApprove: boolean;
-      readonly canReject: boolean;
-      readonly scanning: boolean;
-      readonly deciding: boolean;
-      readonly busy: boolean;
-    };
+  | DepHoldApprovalEntry;
 
 export interface ChildThreadDevtoolsApproval {
   readonly childThreadId: ThreadId;
@@ -229,100 +182,6 @@ function buildGuardApproval(req: PendingGuardRequest): ThreadDevtoolsApproval {
   };
 }
 
-function summarizeDepUpdates(hold: ShipQueueDepRepoSummary): string {
-  const preview = hold.updates
-    .slice(0, 3)
-    .map((u) => {
-      const name = sanitizeApprovalDisplayText(u.depName, 64);
-      const cur = sanitizeApprovalDisplayText(u.currentValue, 32);
-      const next = sanitizeApprovalDisplayText(u.newValue, 32);
-      return `${name} ${cur}→${next}`;
-    })
-    .join(", ");
-  const extra = hold.updates.length > 3 ? ` +${hold.updates.length - 3}` : "";
-  return m(msg("{count} updates blocking ship: {preview}"), {
-    count: hold.updates.length,
-    preview: `${preview}${extra}`,
-  });
-}
-
-function buildDepHoldApproval(
-  hold: ShipQueueDepRepoSummary,
-  scanningRepos: Readonly<Record<string, string | null>>,
-  decidingRepos: Readonly<Record<string, string | null>>,
-  nowMs: number,
-): ThreadDevtoolsApproval {
-  const requestId = RuntimeRequestId.make(
-    `${DEVTOOLS_DEP_REQUEST_PREFIX}${hold.repo}:${hold.reportId ?? "missing"}`,
-  );
-  const isFresh = hold.scannedAt !== null && nowMs / 1000 - hold.scannedAt < 86_400;
-  const isCheckout = hold.reportScope === "checkout";
-  const canReject = Boolean(hold.reportId) && isFresh;
-  const canApprove =
-    !isCheckout && canReject && hold.status === "pending" && hold.updates.length > 0;
-  const reportKey = depScanKey(hold);
-  const scanning = scanningRepos[hold.repo] === reportKey;
-  const deciding = decidingRepos[hold.repo] === reportKey;
-  const repoLabel = sanitizeApprovalDisplayText(hold.repo, 80);
-  const reportLabel = sanitizeApprovalDisplayText(hold.reportId, 120);
-
-  const detail = reportLabel
-    ? m(msg("Dependency hold · {reportId}"), { reportId: reportLabel })
-    : m(msg("Dependency hold · {repo}"), { repo: repoLabel });
-  const appName = scanning
-    ? m(msg("Ship Queue · {repo} (scanning…)"), { repo: repoLabel })
-    : deciding
-      ? m(msg("Ship Queue · {repo} (updating…)"), { repo: repoLabel })
-      : m(msg("Ship Queue · {repo}"), { repo: repoLabel });
-
-  let reason: string;
-  if (canApprove || (isCheckout && hold.status === "pending" && hold.updates.length > 0)) {
-    reason = summarizeDepUpdates(hold);
-  } else if (hold.error) {
-    reason = sanitizeApprovalDisplayText(hold.error, 260);
-  } else if (!isFresh && hold.scannedAt !== null) {
-    reason = m(msg("Dependency report is older than 24h; rescan before deciding."));
-  } else {
-    reason = m(msg("Dependency report is incomplete or unknown; rescan before approving."));
-  }
-
-  const options: ProviderApprovalOption[] = [];
-  if (canReject) {
-    options.push({ decision: "decline", label: m(msg("Reject (24h)")) });
-  }
-  if (canApprove) {
-    options.push({ decision: "accept", label: m(msg("Approve")) });
-    options.push({ decision: "cancel", label: m(msg("Rescan")) });
-  } else {
-    options.push({ decision: "accept", label: scanning ? m(msg("Scanning…")) : m(msg("Rescan")) });
-  }
-
-  return {
-    kind: "dep",
-    requestId,
-    hold,
-    canApprove,
-    canReject,
-    scanning,
-    deciding,
-    busy: scanning || deciding,
-    approval: {
-      requestId,
-      requestKind: "permission",
-      createdAt:
-        hold.scannedAt !== null
-          ? new Date(hold.scannedAt * 1000).toISOString()
-          : new Date(0).toISOString(),
-      detail,
-      appName,
-      reason,
-      options,
-      responseCapability: "live",
-      supportsFeedback: false,
-    },
-  };
-}
-
 /**
  * Derives DevTools approvals strictly attributed to `threadId` (no worktree/branch heuristics, M5).
  * Orphan requests started outside T3 Code (`threadId === ""` or missing `job.thread_id`) are excluded.
@@ -353,14 +212,23 @@ export function deriveThreadDevtoolsApprovals(input: {
       (job) => job.thread_id === threadId && isShipQueueJobLive(job),
     );
     if (matchedLiveJobs.length > 0) {
-      const seenRepos = new Set<string>();
+      const seenKeys = new Set<string>();
       const scanningRepos = input.scanningRepos ?? {};
       const decidingRepos = input.decidingRepos ?? {};
-      for (const hold of input.depsRepos) {
-        if (!isDepHoldActionable(hold) || seenRepos.has(hold.repo)) continue;
+      for (const hold of expandDepHolds(input.depsRepos)) {
+        const key = `${hold.repo}:${hold.checkoutPath ?? ""}`;
+        if (!isDepHoldActionable(hold) || seenKeys.has(key)) continue;
         if (!matchedLiveJobs.some((job) => shipJobMatchesDepHold(job, hold))) continue;
-        seenRepos.add(hold.repo);
-        results.push(buildDepHoldApproval(hold, scanningRepos, decidingRepos, nowMs));
+        seenKeys.add(key);
+        results.push(
+          buildDepHoldApproval(
+            hold,
+            scanningRepos,
+            decidingRepos,
+            nowMs,
+            sanitizeApprovalDisplayText,
+          ),
+        );
       }
     }
   }

@@ -12,13 +12,13 @@ import {
 } from "./devtoolsDepsStore";
 import * as devtoolsStore from "./devtoolsStore";
 import { applyGuardBrokerEvent, clearPendingGuardsForEnv } from "./devtoolsStore";
+import { shipJobMatchesDepRepo } from "./depHoldApprovalBuilder";
 import {
   deriveThreadDevtoolsApprovals,
   formatSafeCommandArgv,
   isDevtoolsApprovalRequestId,
   respondToDevtoolsApproval,
   sanitizeApprovalDisplayText,
-  shipJobMatchesDepRepo,
 } from "./threadApprovals";
 import {
   formatGrantBriefSummary,
@@ -835,6 +835,45 @@ describe("threadApprovals unified approval subroutine", () => {
         checkout: "/data/Dev/example-repo/branch-a",
       },
     });
+
+    // Simultaneous checkout holds on two worktrees match each thread independently; fatal scan errors hide Reject.
+    const checkoutHoldB = makeHold({
+      repo: "example-repo",
+      reportId: "example-repo:branch456",
+      reportScope: "checkout",
+      checkoutPath: "/data/Dev/example-repo/branch-b",
+      status: "unknown",
+      error: "renovate offline",
+      updates: [],
+      holding: true,
+    });
+    const combinedSummary: ShipQueueDepRepoSummary = {
+      ...checkoutHold,
+      checkoutHolds: [checkoutHold, checkoutHoldB],
+    };
+    const bothA = deriveThreadDevtoolsApprovals({
+      threadId: "thread-A",
+      pendingGuards: [],
+      shipJobs: [jobA, jobB],
+      depsRepos: [combinedSummary],
+      nowMs,
+    });
+    const bothB = deriveThreadDevtoolsApprovals({
+      threadId: "thread-B",
+      pendingGuards: [],
+      shipJobs: [jobA, jobB],
+      depsRepos: [combinedSummary],
+      nowMs,
+    });
+    expect(bothA).toHaveLength(1);
+    expect(bothA[0]!.kind === "dep" ? bothA[0]!.hold.reportId : null).toBe(
+      "example-repo:branch123",
+    );
+    expect(bothB).toHaveLength(1);
+    expect(bothB[0]!.kind === "dep" ? bothB[0]!.hold.reportId : null).toBe(
+      "example-repo:branch456",
+    );
+    expect(bothB[0]!.approval.options?.map((o) => o.label)).toEqual(["Rescan"]);
   });
 
   it("collects pending guard, subagent-parent, and dep-hold thread keys while skipping expired guards", () => {

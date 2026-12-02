@@ -698,10 +698,12 @@ describe("sidebar settled pagination", () => {
       await expect.element(screen.getByText("Working on host guard")).toBeInTheDocument();
       expect(screen.container.querySelectorAll(".sidebar-approval-glow").length).toBe(2);
 
-      // Default client settings (inAppNotificationsEnabled: false) still surface the warning toast + window attention.
+      // Default client settings (inAppNotificationsEnabled: false) still surface the warning toast on a focused window
+      // without flashing taskbar attention, and request taskbar attention only when unfocused.
       const addSpy = vi.spyOn(toastManager, "add");
       const setWindowAttention = vi.fn().mockResolvedValue(undefined);
       const prevBridge = window.desktopBridge;
+      const hasFocusSpy = vi.spyOn(document, "hasFocus").mockReturnValue(true);
       (window as { desktopBridge?: unknown }).desktopBridge = {
         ...prevBridge,
         setWindowAttention,
@@ -718,14 +720,29 @@ describe("sidebar settled pagination", () => {
           isViewingThread: false,
           onOpenThread: vi.fn(),
         });
-        expect(setWindowAttention).toHaveBeenCalledWith(true);
+        expect(setWindowAttention).not.toHaveBeenCalled();
         expect(addSpy).toHaveBeenCalledWith(
           expect.objectContaining({
             type: "warning",
             title: "Deploy approval needed (acme/demo)",
           }),
         );
+
+        hasFocusSpy.mockReturnValue(false);
+        notifyThreadApproval({
+          alertKey: `guard:${envId}:req-deploy-sidebar-unfocused`,
+          environmentId: envId,
+          threadId: waitingThread.id,
+          threadTitle: waitingThread.title,
+          title: "Deploy approval needed (acme/demo)",
+          body: "acme/demo @ abcdef1",
+          isGuard: true,
+          isViewingThread: false,
+          onOpenThread: vi.fn(),
+        });
+        expect(setWindowAttention).toHaveBeenCalledWith(true);
       } finally {
+        hasFocusSpy.mockRestore();
         addSpy.mockRestore();
         (window as { desktopBridge?: unknown }).desktopBridge = prevBridge;
       }

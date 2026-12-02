@@ -36,11 +36,8 @@ import {
 import { ensureCapabilities, useSharedCapabilities } from "./devtoolsStreams";
 import { useSharedJobs } from "./jobs/jobsStore";
 import { isShipQueueJobLive } from "./ShipQueueSteps";
-import {
-  findActionableDepHoldForJob,
-  formatSafeCommandArgv,
-  sanitizeApprovalDisplayText,
-} from "./threadApprovals";
+import { findActionableDepHoldForJob } from "./depHoldApprovalBuilder";
+import { formatSafeCommandArgv, sanitizeApprovalDisplayText } from "./threadApprovals";
 
 interface DepHoldAlert {
   readonly alertKey: string;

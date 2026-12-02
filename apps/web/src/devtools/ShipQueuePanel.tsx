@@ -32,7 +32,7 @@ import {
   ShipQueueTableRow,
 } from "./ShipQueueTableRow";
 import { ShipQueueDepsStrip } from "./ShipQueueDepsStrip";
-import { findActionableDepHoldForJob } from "./threadApprovals";
+import { findActionableDepHoldForJob } from "./depHoldApprovalBuilder";
 
 const ShipQueueLogModal = lazy(() => import("./ShipQueueLogModal"));
 

@@ -19,10 +19,13 @@ import { useDevtoolsSelector, type FleetGuardRequest } from "./devtoolsStore";
 import { useSharedJobs } from "./jobs/jobsStore";
 import { isShipQueueJobLive } from "./ShipQueueSteps";
 import {
-  deriveThreadDevtoolsApprovals,
-  EMPTY_DEVTOOLS_APPROVALS,
+  expandDepHolds,
   isDepHoldActionable,
   shipJobMatchesDepHold,
+} from "./depHoldApprovalBuilder";
+import {
+  deriveThreadDevtoolsApprovals,
+  EMPTY_DEVTOOLS_APPROVALS,
   type ChildThreadDevtoolsApproval,
   type ThreadDevtoolsApproval,
 } from "./threadApprovals";
@@ -206,7 +209,7 @@ function summarizeThreadGroupDevtoolsApprovals(input: {
         isShipQueueJobLive(job),
     );
     if (matchedLiveJobs.length > 0) {
-      for (const hold of input.depsRepos) {
+      for (const hold of expandDepHolds(input.depsRepos)) {
         if (
           isDepHoldActionable(hold) &&
           matchedLiveJobs.some((job) => shipJobMatchesDepHold(job, hold))
