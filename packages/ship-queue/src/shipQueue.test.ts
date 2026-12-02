@@ -147,6 +147,7 @@ function makeFixture(options?: { readonly grant?: () => GuardCheck }) {
     secretScan: async () => [],
     hygieneScan: async () => ({ kind: "skip", log: "house hygiene: skipped (fixture)" }),
     commentHygieneScan: async () => ({ ok: true }),
+    hygienePolicy: { exceptionsPaths: [] },
     clock,
     isProcessAlive,
     self: SELF,
@@ -650,6 +651,50 @@ describe("submit gates", () => {
     const neutral = `Closes #8\n\nAgent Thread: ${identity.thread}\n`;
     expect(await submitWith("public", "feat/17-public")).toBe(neutral);
     expect(await submitWith(undefined, "feat/18-unknown")).toBe(neutral);
+  });
+
+  it("uses public stamp audience for private repos with enforced hygiene", async () => {
+    const fx = makeFixture();
+    const wt = fx.worktree("feat/19-private-enforced", { "v.txt": "enforced\n" });
+    const exceptionsFile = NodePath.join(fx.tmp, "exceptions.json");
+    NodeFS.writeFileSync(
+      exceptionsFile,
+      JSON.stringify({ repos: { [REPO]: { hygiene: "enforced" } } }),
+    );
+    const forge: ShipForge = { ...fx.deps.forge, repoVisibility: async () => "private" };
+    const res = await submitJob(
+      { ...fx.deps, forge, hygienePolicy: { exceptionsPaths: [exceptionsFile] } },
+      {
+        worktree: wt,
+        branch: "feat/19-private-enforced",
+        title: "t",
+        body: "Closes #8\n",
+        identity: {
+          session: "sess-raw-1",
+          thread: "mcp:00000000-0000-4000-8000-00000000b002",
+        },
+      },
+    );
+    if (!res.ok) throw new Error(res.reason);
+    expect(NodeFS.readFileSync(jobBodyPath(fx.root, res.id), "utf8")).toBe("Closes #8\n");
+    expect(res.record.thread_id).toBe("mcp:00000000-0000-4000-8000-00000000b002");
+
+    const wtUuid = fx.worktree("feat/20-private-enforced-uuid", { "u.txt": "uuid\n" });
+    const uuid = "00000000-0000-4000-8000-00000000c003";
+    const resUuid = await submitJob(
+      { ...fx.deps, forge, hygienePolicy: { exceptionsPaths: [exceptionsFile] } },
+      {
+        worktree: wtUuid,
+        branch: "feat/20-private-enforced-uuid",
+        title: "t",
+        body: "Closes #8\n",
+        identity: { session: "sess-raw-1", thread: uuid },
+      },
+    );
+    if (!resUuid.ok) throw new Error(resUuid.reason);
+    expect(NodeFS.readFileSync(jobBodyPath(fx.root, resUuid.id), "utf8")).toBe(
+      `Closes #8\n\nAgent Thread: ${uuid}\n`,
+    );
   });
 });
 
