@@ -5,15 +5,13 @@ import * as NodePath from "node:path";
 
 import { loadCiHostsManifest, type CiHostEntry, type CiHostsManifest } from "./ciHosts.ts";
 import { execOnHost, type HostExecDeps } from "./hostProbe.ts";
+import { provisionCiHost, SKIPPED_INSTALL, syncCiHostPayload } from "./hostProvision.ts";
 import {
-  provisionCiHost,
+  payloadBundleCacheDir,
+  readRemotePayloadSha,
   REMOTE_PAYLOAD_DIR,
-  REMOTE_PAYLOAD_SHA_FILE,
-  SKIPPED_INSTALL,
-  syncCiHostPayload,
-} from "./hostProvision.ts";
-import { nodeProcessRunner } from "./nodeProcess.ts";
-import { payloadBundleCacheDir } from "./payloadBundles.ts";
+  resolveTargetPayloadSha,
+} from "./payloadBundles.ts";
 import { buildToolchainShellSetup, formatDataRootShell } from "./toolchainEnv.ts";
 
 export const MARSCODE_PAYLOAD_TOOLS = ["playbook", "runlog"] as const;
@@ -101,22 +99,6 @@ export async function reconcileMarscodeToolsOnHost(input: {
       };
 }
 
-/** Reads the stamped commit SHA inside `REMOTE_PAYLOAD_DIR` on `host`, or `null` if absent. */
-export async function readRemotePayloadSha(
-  host: CiHostEntry,
-  deps?: HostExecDeps,
-): Promise<string | null> {
-  const res = await execOnHost(
-    host,
-    `cat "${REMOTE_PAYLOAD_DIR}/${REMOTE_PAYLOAD_SHA_FILE}" 2>/dev/null || true`,
-    deps,
-    { timeoutMs: 15_000 },
-  ).catch(() => null);
-  if (!res || res.exitCode !== 0) return null;
-  const sha = res.stdout.trim();
-  return SHA_RE.test(sha) ? sha : null;
-}
-
 /** Resolves the local MarsCode primary repository if present on this host. */
 export function resolveMarscodePrimary(
   env: Readonly<Record<string, string | undefined>> = process.env,
@@ -170,25 +152,6 @@ function writeStamp(path: string, sha: string, failedAtMs?: number): void {
   }
 }
 
-async function resolveTargetMarscodeSha(
-  marscodeRoot: string,
-  sourceRef: string | undefined,
-  deps?: HostExecDeps,
-): Promise<string | null> {
-  const runLocal = deps?.runLocal ?? nodeProcessRunner;
-  const refs = sourceRef ? [sourceRef] : ["refs/remotes/origin/main", "HEAD"];
-  for (const ref of refs) {
-    const rev = await runLocal({
-      command: "git",
-      args: ["-C", marscodeRoot, "rev-parse", "--verify", "--end-of-options", `${ref}^{commit}`],
-      cwd: marscodeRoot,
-    });
-    const sha = rev.exitCode === 0 ? rev.stdout.trim() : "";
-    if (SHA_RE.test(sha)) return sha;
-  }
-  return null;
-}
-
 export type RemoteHostSyncOutcome =
   | { readonly status: "skipped"; readonly reason: string }
   | { readonly status: "already_checked"; readonly sha: string }
@@ -238,7 +201,7 @@ async function runEnsureRemoteHostCurrent(input: {
       : resolveMarscodePrimary(process.env, input.deps?.homeDir ?? NodeOS.homedir());
   if (!marscodeRoot) return { status: "skipped", reason: "no local marscode checkout" };
 
-  const targetSha = await resolveTargetMarscodeSha(marscodeRoot, input.sourceRef, input.deps);
+  const targetSha = await resolveTargetPayloadSha(marscodeRoot, input.sourceRef, input.deps);
   if (!targetSha) return { status: "skipped", reason: "cannot resolve marscode target commit" };
 
   const nowMs = input.nowMs ?? Date.now();

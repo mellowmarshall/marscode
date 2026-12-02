@@ -5,8 +5,8 @@ import * as NodePath from "node:path";
 import {
   parseCiHostsState,
   planCiHostsSync,
+  type CiHostSyncConfig,
   type CiHostsSyncPlan,
-  type RemoteCiHostConfig,
 } from "./marscode-sync-ci-hosts.ts";
 import {
   parseFleetState,
@@ -124,7 +124,7 @@ export interface SyncState {
   readonly fleetArtifact?: FleetArtifactRecord | undefined;
   /** Per-host last synced commit and version. */
   readonly fleetHosts?: Readonly<Record<string, FleetHostSyncRecord>> | undefined;
-  /** Per-remote-CI-host last synced MarsCode payload commit SHA. */
+  /** Per-CI-host last synced MarsCode payload commit SHA. */
   readonly ciHosts?: Readonly<Record<string, string>> | undefined;
 }
 
@@ -266,7 +266,7 @@ export interface PlanSyncInput {
   readonly skipFleet?: boolean | undefined;
   readonly fleetHosts?: ReadonlyArray<FleetHostConfig> | undefined;
   readonly skipCiHosts?: boolean | undefined;
-  readonly ciHosts?: ReadonlyArray<RemoteCiHostConfig> | undefined;
+  readonly ciHosts?: ReadonlyArray<CiHostSyncConfig> | undefined;
   readonly only?: ReadonlySet<string> | undefined;
   readonly desktopHost: DesktopHostStatus;
   /** Returns changed repo-relative files between `fromSha` and `headSha`, or `null` if unknown. */

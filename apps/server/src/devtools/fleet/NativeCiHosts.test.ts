@@ -356,6 +356,7 @@ describe("NativeCiHosts direct @t3tools/ship-queue integration (zero shell-out)"
       manifestPath,
       repoDirs: [{ repo: "acme-fixture/server-app", primary: repoDir }],
       hostExecDeps: {
+        homeDir: dir,
         nowMs: () => 1_760_000_000_000,
         nowIso: () => "2026-11-27T12:00:00.000Z",
         runLocal: async (input) => exec("ci-x86-1", input.args[1] ?? ""),

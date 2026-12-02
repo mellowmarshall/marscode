@@ -10,7 +10,6 @@ import {
   ensureRemoteHostCurrent,
   FAILED_RETRY_COOLDOWN_MS,
   makeRemoteHostSyncChecker,
-  readRemotePayloadSha,
   reconcileMarscodeToolsOnHost,
   runHostsSyncSubcommand,
 } from "./ciHostSync.ts";
@@ -18,8 +17,11 @@ import { runCiSteps } from "./ciSteps.ts";
 import type { CiHostEntry, CiHostsManifest } from "./ciHosts.ts";
 import { parseShipDeclaration } from "./declaration.ts";
 import type { HostExecDeps } from "./hostProbe.ts";
-import { REMOTE_PAYLOAD_SHA_FILE } from "./hostProvision.ts";
-import { PAYLOAD_BUNDLE_PATHS } from "./payloadBundles.ts";
+import {
+  PAYLOAD_BUNDLE_PATHS,
+  readRemotePayloadSha,
+  REMOTE_PAYLOAD_SHA_FILE,
+} from "./payloadBundles.ts";
 import { fixtureCleanups, makeFixture } from "./testing/shipStepsFixture.ts";
 
 const tempDirs: string[] = [];

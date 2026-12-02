@@ -4,9 +4,15 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import { expandDataRoot, type CiHostEntry } from "./ciHosts.ts";
+import { execOnHost, type HostExecDeps } from "./hostProbe.ts";
 import { nodeProcessRunner } from "./nodeProcess.ts";
 import { buildToolchainEnv } from "./toolchainEnv.ts";
 import type { ProcessRunner } from "./types.ts";
+
+export const REMOTE_PAYLOAD_DIR = "$HOME/.local/share/ship-queue-ci/marscode-ci-host";
+/** Commit SHA stamped atomically inside `REMOTE_PAYLOAD_DIR` when `syncCiHostPayload` unpacks. */
+export const REMOTE_PAYLOAD_SHA_FILE = ".marscode-payload-sha";
+const PAYLOAD_SHA_RE = /^[0-9a-f]{40,64}$/;
 
 /** Packages whose `dist/bin.mjs` the payload carries: runlog and playbook CLIs, and the host guards. */
 export const PAYLOAD_BUNDLE_PACKAGES: ReadonlyArray<string> = ["runlog", "playbook", "host-guards"];
@@ -155,4 +161,40 @@ export async function buildPayloadBundles(input: {
     return { ok: false, dir, error: `bundle build for ${input.sha} lacks ${missing.join(", ")}` };
   }
   return { ok: true, dir };
+}
+
+/** Reads the stamped commit SHA inside `REMOTE_PAYLOAD_DIR` on `host`, or `null` if absent. */
+export async function readRemotePayloadSha(
+  host: CiHostEntry,
+  deps?: HostExecDeps,
+): Promise<string | null> {
+  const res = await execOnHost(
+    host,
+    `cat "${REMOTE_PAYLOAD_DIR}/${REMOTE_PAYLOAD_SHA_FILE}" 2>/dev/null || true`,
+    deps,
+    { timeoutMs: 15_000 },
+  ).catch(() => null);
+  if (!res || res.exitCode !== 0) return null;
+  const sha = res.stdout.trim();
+  return PAYLOAD_SHA_RE.test(sha) ? sha : null;
+}
+
+/** Resolves the target MarsCode commit SHA (`sourceRef`, or `origin/main` falling back to `HEAD`). */
+export async function resolveTargetPayloadSha(
+  marscodeRoot: string,
+  sourceRef: string | undefined,
+  deps?: HostExecDeps,
+): Promise<string | null> {
+  const runLocal = deps?.runLocal ?? nodeProcessRunner;
+  const refs = sourceRef ? [sourceRef] : ["refs/remotes/origin/main", "HEAD"];
+  for (const ref of refs) {
+    const rev = await runLocal({
+      command: "git",
+      args: ["-C", marscodeRoot, "rev-parse", "--verify", "--end-of-options", `${ref}^{commit}`],
+      cwd: marscodeRoot,
+    });
+    const sha = rev.exitCode === 0 ? rev.stdout.trim() : "";
+    if (PAYLOAD_SHA_RE.test(sha)) return sha;
+  }
+  return null;
 }
