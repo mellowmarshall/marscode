@@ -2,7 +2,8 @@
  * The declaration ratchet: a branch may tighten, adopt, or remove scoped exceptions, never drop a
  * contract, widen CI ceilings, or add an unapproved exception. A new one-file size exception that
  * names an issue is returned apart: it needs no owner when the issue is open (§1.3).
- */ import { contractsOf, optedOut, type DeclarationData } from "./declaration.ts";
+ */ import { adaptiveCiProblems } from "./ciAdaptiveRatchet.ts";
+import { contractsOf, optedOut, type DeclarationData } from "./declaration.ts";
 import { exceptionIssueRefs, type IssueRef } from "./exceptionIssues.ts";
 import { isRecord } from "./strictJson.ts";
 
@@ -284,6 +285,7 @@ function ciProblems(
     problems.push(`ci.parallel lowered: ${oldCi.parallel} -> ${nextCi.parallel} (§14.2)`);
   }
   checkCiCaps(oldCi, nextCi, problems);
+  problems.push(...adaptiveCiProblems(oldCi, nextCi));
   if (Array.isArray(oldCi.always)) {
     if (!Array.isArray(nextCi.always)) {
       problems.push("ci.always removed (§14.2)");
@@ -401,5 +403,10 @@ export function reportedCommandChanges(
   const ciBefore = asRecord(base.ci).evidence;
   const ciAfter = asRecord(head.ci).evidence;
   if (!same(ciBefore, ciAfter)) out.push(`ci.evidence: ${show(ciBefore)} -> ${show(ciAfter)}`);
+  const plannerBefore = asRecord(base.ci).planner;
+  const plannerAfter = asRecord(head.ci).planner;
+  if (!same(plannerBefore, plannerAfter)) {
+    out.push(`ci.planner: ${show(plannerBefore)} -> ${show(plannerAfter)}`);
+  }
   return out;
 }

@@ -84,6 +84,47 @@
           "minimum": 1000,
           "description": "Tier 3 wall-time ceiling in ms (default 300000)."
         },
+        "adaptive": {
+          "type": "boolean",
+          "description": "Opt in to the adaptive CI check (§14.2). Each check in the ci receipt then carries inputs (portable regexes, searched in each changed repo path) or always: true. A check that ran needs a changed file that matches its inputs, and the always checks together fit maxTier1Ms."
+        },
+        "planner": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Repo command that reads changed file paths on stdin, one per line, and prints JSON {\"checks\": [{\"name\": \"...\", \"tier\": 1|2|3, \"always\": bool}]} for that diff. `playbook ci-probes` runs it through bash from the repo root; `playbook check` never runs it."
+        },
+        "probes": {
+          "type": "array",
+          "description": "Sample diffs with a limit each (§14.2). The ci receipt's probes[] holds the planner's selection for each: {name, files, checks}.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "files"],
+            "properties": {
+              "name": { "type": "string", "minLength": 1 },
+              "files": {
+                "type": "array",
+                "minItems": 1,
+                "items": { "$ref": "#/$defs/path" },
+                "description": "The changed paths of the sample diff."
+              },
+              "maxChecks": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "The most checks the planner may select for this diff."
+              },
+              "maxTier": {
+                "enum": [1, 2, 3],
+                "description": "The highest tier a selected check may have."
+              },
+              "forbid": {
+                "type": "array",
+                "items": { "type": "string", "minLength": 1, "format": "regex" },
+                "description": "Checks the planner must not select: a name, or a portable regex that matches the whole name."
+              }
+            }
+          }
+        },
         "paths": {
           "type": "array",
           "items": {

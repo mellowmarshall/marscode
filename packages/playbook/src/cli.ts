@@ -15,6 +15,7 @@ import { createCliChallengeModel } from "./challengeRunner.ts";
 import { runChallenge, type ChallengeModel } from "./challenger.ts";
 import { ALL_GATE_NAMES, runCheck, type OverrideAsk } from "./checks.ts";
 import { ciFiles } from "./ciFiles.ts";
+import { cmdCiProbes } from "./ciProbesCli.ts";
 import { choiceError, SUBCOMMAND_USAGE, USAGE } from "./cliUsage.ts";
 import {
   DECLARATION,
@@ -468,6 +469,7 @@ export async function runPlaybookCli(argv: ReadonlyArray<string>, io: CliIo): Pr
     if (cmd === "intent-diff") return cmdIntentDiff(root, rest, io);
     if (cmd === "intent-audit") return cmdIntentAudit(root, rest, io);
     if (cmd === "ci-files") return cmdCiFiles(root, rest, io);
+    if (cmd === "ci-probes") return await cmdCiProbes(root, rest, io);
   } catch (cause) {
     io.err(`playbook ${cmd}: ${cause instanceof Error ? cause.message : String(cause)}`);
     return EXIT_USAGE;
