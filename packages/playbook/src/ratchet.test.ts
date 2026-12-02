@@ -93,6 +93,12 @@ describe("declaration ratchet", () => {
     expect(mentionsFull(loosenedDeclaration(ci({ full: [] }), base))).toBe(true);
     const traded = loosenedDeclaration(ci({ full: [] }), ci({ full: [], adaptive: true }));
     expect(traded.some((p) => p.includes("adaptive"))).toBe(true);
+    const both = loosenedDeclaration(
+      ci({ full: [] }),
+      ci({ full: ["package.json"], adaptive: true }),
+    );
+    expect(mentionsFull(both)).toBe(true);
+    expect(both.some((p) => p.includes("adaptive"))).toBe(true);
   });
 
   it("reports evidence path changes without refusing them", () => {
