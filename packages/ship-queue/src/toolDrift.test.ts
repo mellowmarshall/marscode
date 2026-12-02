@@ -901,4 +901,130 @@ describe("eligible-host tool drift detection and single-host stranding", () => {
       }
     }
   });
+
+  it("converges lagging installed manifest tools across all hosts even when repo ranges are looser", async () => {
+    const tmp = mkTempDir("sq-drift-manifest-pins-");
+    const queueRoot = NodePath.join(tmp, "queue");
+    const manifestPath = NodePath.join(tmp, "ci-hosts.json");
+    const repoDir = NodePath.join(tmp, "repo");
+    NodeFS.mkdirSync(repoDir, { recursive: true });
+
+    const manifest: CiHostsManifest = {
+      schema: 1,
+      hosts: [
+        { name: "ci-x86-1", ssh: null, role: "ci", data_root: "~/data" },
+        { name: "ci-x86-2", ssh: "ci-x86-2", role: "ci", data_root: "~/data" },
+        { name: "ci-arm-1", ssh: "ci-arm-1", role: "ci", data_root: "~/data" },
+      ],
+      toolchain: {
+        git: { version: ">=2.0", probe: "git --version", install: null, base: true },
+        pnpm: {
+          version: ">=9.15.9 <10",
+          probe: "pnpm --version",
+          install: "echo install-pnpm-9.15.9",
+        },
+        fly: {
+          version: ">=0.4.117",
+          probe: "fly version",
+          install: "echo install-fly-0.4.117",
+        },
+      },
+    };
+    NodeFS.writeFileSync(manifestPath, JSON.stringify(manifest));
+    // Repo declares a looser pnpm range (>=9.15 <10) and does not declare fly at all.
+    NodeFS.writeFileSync(
+      NodePath.join(repoDir, ".tree-guard.conf"),
+      "ship_repo=acme-fixture/loose-range\nship_ci_tool=pnpm@>=9.15 <10\n",
+    );
+    writeRegistration(queueRoot, "acme-fixture/loose-range", {
+      primary: repoDir,
+      remoteUrl: "https://example.invalid/acme-fixture/loose-range.git",
+    });
+
+    const hostState: Record<string, Record<string, string>> = {
+      "ci-x86-1": {
+        __os: "linux",
+        __arch: "x86_64",
+        __home: tmp,
+        git: "2.45.0",
+        pnpm: "9.15.9",
+        fly: "0.4.117",
+      },
+      "ci-x86-2": {
+        __os: "linux",
+        __arch: "x86_64",
+        __home: tmp,
+        git: "2.45.0",
+        pnpm: "9.15.0",
+        fly: "0.4.108",
+      },
+      "ci-arm-1": {
+        __os: "linux",
+        __arch: "aarch64",
+        __home: tmp,
+        git: "2.45.0",
+        pnpm: "9.15.0",
+        fly: "0.4.117",
+      },
+    };
+    const execHost = async (host: string, script: string) => {
+      if (script.includes('printf "__os\\t%s\\n"')) {
+        return {
+          exitCode: 0,
+          stdout: `${Object.entries(hostState[host]!)
+            .map(([k, v]) => `${k}\t${v}`)
+            .join("\n")}\n`,
+          stderr: "",
+        };
+      }
+      if (script.includes("install-pnpm-9.15.9")) {
+        hostState[host]!.pnpm = "9.15.9";
+        return { exitCode: 0, stdout: "installed pnpm 9.15.9\n", stderr: "" };
+      }
+      if (script.includes("install-fly-0.4.117")) {
+        hostState[host]!.fly = "0.4.117";
+        return { exitCode: 0, stdout: "installed fly 0.4.117\n", stderr: "" };
+      }
+      return { exitCode: 0, stdout: "", stderr: "" };
+    };
+    const deps: HostExecDeps = {
+      homeDir: tmp,
+      nowMs: () => 1_760_000_000_000,
+      nowIso: () => "2026-11-27T12:00:00.000Z",
+      runLocal: async (input) => execHost("ci-x86-1", input.args[1] ?? ""),
+      runRemote: async (alias, script) => execHost(alias, script),
+    };
+
+    // Repo routing still sees all 3 hosts as satisfying pnpm@>=9.15 <10, while fleet-toolchain flags the 2 lagging hosts.
+    const before = evaluateToolDrift({
+      queueRoot,
+      manifest,
+      probesByHost: hostState,
+      repos: collectRepoToolRequirements({ queueRoot }),
+      at: "2026-11-27T12:00:00.000Z",
+    });
+    expect(before.repos[0]?.satisfyingHosts).toEqual(["ci-arm-1", "ci-x86-1", "ci-x86-2"]);
+    expect(before.hosts.map((h) => h.host)).toEqual(["ci-arm-1", "ci-x86-2"]);
+    expect(before.hosts.find((h) => h.host === "ci-x86-2")?.autoProvisionableTools).toEqual([
+      "fly",
+      "pnpm",
+    ]);
+    expect(before.hosts.find((h) => h.host === "ci-arm-1")?.autoProvisionableTools).toEqual([
+      "pnpm",
+    ]);
+
+    const rec = await reconcileToolDrift({
+      queueRoot,
+      manifestPath,
+      marscodeRoot: null,
+      maxHostsPerPass: 10,
+      freshProbe: true,
+      deps,
+    });
+    expect(rec.ok).toBe(true);
+    expect(rec.after?.hasDrift).toBe(false);
+    expect(hostState["ci-x86-2"]!.pnpm).toBe("9.15.9");
+    expect(hostState["ci-x86-2"]!.fly).toBe("0.4.117");
+    expect(hostState["ci-arm-1"]!.pnpm).toBe("9.15.9");
+  });
 });

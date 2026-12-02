@@ -12,6 +12,7 @@ import {
   evaluateToolState,
   isToolOutOfScope,
   parseToolSpec,
+  versionMatchesRange,
   type ToolCheckState,
 } from "./ciToolVersion.ts";
 import { isHostOff, probeCiHost, readProbeFile, type HostExecDeps } from "./hostProbe.ts";
@@ -300,6 +301,19 @@ export function evaluateToolDrift(input: {
       zeroSatisfyingHosts,
       ...(strandedOnSingleHost && satisfyingNames[0] ? { strandedHost: satisfyingNames[0] } : {}),
     });
+  }
+
+  if (input.includeManifestNonOptionalWhenNoRepos !== false) {
+    for (const h of probedHosts) {
+      for (const [toolName, spec] of Object.entries(input.manifest.toolchain)) {
+        if (spec.optional || !spec.install || isToolOutOfScope(spec, h.os)) continue;
+        const have = h.probe[toolName];
+        if (have === undefined || (have === "missing" && !spec.base)) continue;
+        if (!versionMatchesRange(have, spec.version)) {
+          recordHostLack(h, "fleet-toolchain", `${toolName}@${spec.version} (has ${have})`);
+        }
+      }
+    }
   }
 
   const hosts: HostToolDrift[] = [...hostMissingMap.values()]
