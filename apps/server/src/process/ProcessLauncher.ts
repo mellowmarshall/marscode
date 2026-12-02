@@ -114,6 +114,18 @@ interface Launcher {
   heard: number;
 }
 
+const liveLaunchers = new Set<Launcher>();
+
+export const ownsLaunchedProcess = (pid: number, parentPid: number): boolean =>
+  [...liveLaunchers].some(
+    (launcher) =>
+      !launcher.closed &&
+      launcher.worker.pid === parentPid &&
+      [...launcher.children.values()].some(
+        (child) => child.pid === pid && child.started && !child.settled,
+      ),
+  );
+
 const syncRef = (launcher: Launcher) => {
   if ([...launcher.children.values()].some((child) => child.referenced)) {
     launcher.worker.channel?.ref();
@@ -166,6 +178,7 @@ export const make = Effect.fn("ProcessLauncher.make")(function* (
   const close = (launcher: Launcher, hung = false) => {
     if (launcher.closed) return;
     launcher.closed = true;
+    liveLaunchers.delete(launcher);
     if (current === launcher) current = undefined;
     const ready = Deferred.isDoneUnsafe(launcher.ready);
     if (!ready) unavailable = true;
@@ -273,6 +286,7 @@ export const make = Effect.fn("ProcessLauncher.make")(function* (
       closed: false,
       heard: 0,
     };
+    liveLaunchers.add(launcher);
     worker.unref();
     worker.channel?.unref();
     worker.on("message", (event: LauncherEvent, socket: NodeNet.Socket | undefined) =>
