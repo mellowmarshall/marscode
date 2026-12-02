@@ -303,7 +303,8 @@ function ciProblems(
   ) {
     problems.push(`ci.select changed: ${show(oldCi.select)} -> ${show(nextCi.select)} (§14.2)`);
   }
-  if (Array.isArray(oldCi.full)) {
+  // An adaptive repository selects by each check's declared inputs, so a file needs no forced full run.
+  if (Array.isArray(oldCi.full) && nextCi.adaptive !== true) {
     if (!Array.isArray(nextCi.full)) {
       problems.push("ci.full removed (§14.2)");
     } else {
