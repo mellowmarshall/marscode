@@ -1,7 +1,12 @@
 // @effect-diagnostics nodeBuiltinImport:off globalDate:off - Picks the CI host for a job's install and CI steps through `routeCiJob`.
 import * as NodeOS from "node:os";
 
-import { expandDataRoot, loadCiHostsManifest, type CiHostEntry } from "./ciHosts.ts";
+import {
+  expandDataRoot,
+  loadCiHostsManifest,
+  readCiHostEntries,
+  type CiHostEntry,
+} from "./ciHosts.ts";
 import {
   routeCiJob,
   type ActiveRouteLease,
@@ -18,6 +23,7 @@ export type CiPlacement =
       readonly kind: "local";
       readonly host: string;
       readonly dataRoot: string;
+      readonly ipcFactor?: number | undefined;
       readonly note: string;
     }
   | { readonly kind: "remote"; readonly host: CiHostEntry; readonly note: string }
@@ -32,6 +38,19 @@ export type CiPlacer = (input: {
   readonly services?: ReadonlyArray<string> | undefined;
   readonly activeLeases: ReadonlyArray<ActiveRouteLease>;
 }) => Promise<CiPlacement>;
+
+/** Default local placement when remote routing is disabled or unconfigured. */
+export function localFallbackPlacement(readLocalIpc: boolean): CiPlacement {
+  return {
+    kind: "local",
+    host: "local",
+    dataRoot: process.env.SHIP_QUEUE_DATA_ROOT?.trim() ?? "",
+    ipcFactor: readLocalIpc
+      ? readCiHostEntries().find((h) => h.ssh === null)?.ipc_factor
+      : undefined,
+    note: "",
+  };
+}
 
 /** One load sample per host: "LOAD1 CORES BATTERY(0|1)", the legacy queue's fleet_load reading. */
 const HOST_LOAD_SH = [
@@ -130,6 +149,7 @@ export function manifestCiPlacer(options: {
         kind: "local",
         host: host.name,
         dataRoot: expandDataRoot(host.data_root, options.deps?.homeDir ?? NodeOS.homedir()),
+        ...(host.ipc_factor !== undefined ? { ipcFactor: host.ipc_factor } : {}),
         note,
       };
     }

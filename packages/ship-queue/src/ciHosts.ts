@@ -23,6 +23,7 @@ const HOST_FIELDS = new Set([
   "role",
   "data_root",
   "priority",
+  "ipc_factor",
   "wsl",
   "sudo",
   "on",
@@ -48,12 +49,16 @@ const ARCH_ALIASES: Readonly<Record<string, string>> = {
   amd64: "x86_64",
 };
 
+const isValidIpcFactor = (v: unknown): v is number =>
+  typeof v === "number" && Number.isFinite(v) && v >= 0.1 && v <= 10;
+
 export interface CiHostEntry {
   readonly name: string;
   readonly ssh: string | null;
   readonly role: string;
   readonly data_root: string;
   readonly priority?: number | undefined;
+  readonly ipc_factor?: number | undefined;
   readonly wsl?: string | undefined;
   readonly sudo?: boolean | undefined;
   readonly on?: string | undefined;
@@ -198,6 +203,7 @@ export function extractCiHostEntries(raw: unknown): ReadonlyArray<CiHostEntry> {
       ...(typeof rec.priority === "number" && Number.isInteger(rec.priority) && rec.priority >= 1
         ? { priority: rec.priority }
         : {}),
+      ...(isValidIpcFactor(rec.ipc_factor) ? { ipc_factor: rec.ipc_factor } : {}),
       ...(typeof rec.wsl === "string" && rec.wsl.trim() ? { wsl: rec.wsl.trim() } : {}),
       ...(rec.sudo === true ? { sudo: true } : {}),
       ...(typeof rec.on === "string" && rec.on.trim() ? { on: rec.on.trim() } : {}),
@@ -288,6 +294,9 @@ export function validateCiHostsManifest(
     ) {
       errors.push(`host ${name}: priority is not a positive integer`);
     }
+    if ("ipc_factor" in h && !isValidIpcFactor(h.ipc_factor)) {
+      errors.push(`host ${name}: ipc_factor must be a finite number in [0.1, 10]`);
+    }
 
     let dataRoot: string;
     if (!("data_root" in h)) {
@@ -313,6 +322,7 @@ export function validateCiHostsManifest(
       role: "ci",
       data_root: dataRoot,
       ...(typeof h.priority === "number" ? { priority: h.priority } : {}),
+      ...(isValidIpcFactor(h.ipc_factor) ? { ipc_factor: h.ipc_factor } : {}),
       ...(typeof h.wsl === "string" ? { wsl: h.wsl } : {}),
       ...(h.sudo === true ? { sudo: true } : {}),
       ...(typeof h.on === "string" ? { on: h.on } : {}),

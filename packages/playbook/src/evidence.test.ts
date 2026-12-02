@@ -473,4 +473,92 @@ describe("playbook-evidence/v1 validation", () => {
     });
     expect(escaped.status).toBe("UNPROVEN");
   });
+
+  it("normalizes CI tier ceilings and granular substep threshold by PLAYBOOK_HOST_IPC_FACTOR", () => {
+    const repo = makeFixtureRepo();
+    repo.commit("base");
+    writeEvidence(repo, "ci", {
+      durationMs: 300_000,
+      checks: [{ name: "root", status: "pass", durationMs: 50_000 }],
+      measurements: {
+        setupMs: 1_000,
+        testMs: 299_000,
+        selectedSuites: ["root"],
+        tier2Ms: 300_000,
+      },
+    });
+    // Without ipc_factor, both granularThresholdMs (50s > 30s) and tier2Ms (300s > 180s) fail.
+    const unscaled = validateSectionEvidence({
+      root: repo.root,
+      section: "ci",
+      settings: { maxTier2Ms: 180_000, granularThresholdMs: 30_000 },
+      evidenceDir: DEFAULT_EVIDENCE_DIR,
+      env: NO_BROKER_ENV,
+    });
+    expect(unscaled.status).toBe("FAIL");
+
+    // With PLAYBOOK_HOST_IPC_FACTOR=0.5, normalized 50s -> 25s (<= 30s) and 300s -> 150s (<= 180s).
+    const scaled = validateSectionEvidence({
+      root: repo.root,
+      section: "ci",
+      settings: { maxTier2Ms: 180_000, granularThresholdMs: 30_000 },
+      evidenceDir: DEFAULT_EVIDENCE_DIR,
+      env: { ...NO_BROKER_ENV, PLAYBOOK_HOST_IPC_FACTOR: "0.5" },
+    });
+    expect(scaled.status).toBe("PASS");
+
+    // Still fails when normalized time exceeds ceiling, reporting raw and normalized ms.
+    const stillOver = validateSectionEvidence({
+      root: repo.root,
+      section: "ci",
+      settings: { maxTier2Ms: 180_000, granularThresholdMs: 30_000 },
+      evidenceDir: DEFAULT_EVIDENCE_DIR,
+      env: { ...NO_BROKER_ENV, PLAYBOOK_HOST_IPC_FACTOR: "0.7" },
+    });
+    expect(stillOver.status).toBe("FAIL");
+    expect(stillOver.errors.some((e) => e.includes("normalized 210000ms at ipc_factor=0.7"))).toBe(
+      true,
+    );
+
+    // Faster host (ipc_factor > 1) tightens ceilings: 100s * 2 = 200s > 180s.
+    writeEvidence(repo, "ci", {
+      durationMs: 100_000,
+      checks: [
+        {
+          name: "root",
+          status: "pass",
+          durationMs: 100_000,
+          substeps: [
+            { name: "setup", durationMs: 40_000 },
+            { name: "test", durationMs: 60_000 },
+          ],
+        },
+      ],
+      measurements: { setupMs: 40_000, testMs: 60_000, selectedSuites: ["root"], tier2Ms: 100_000 },
+    });
+    const tightened = validateSectionEvidence({
+      root: repo.root,
+      section: "ci",
+      settings: { maxTier2Ms: 180_000, granularThresholdMs: 30_000 },
+      evidenceDir: DEFAULT_EVIDENCE_DIR,
+      env: { ...NO_BROKER_ENV, PLAYBOOK_HOST_IPC_FACTOR: "2" },
+    });
+    expect(tightened.status).toBe("FAIL");
+    expect(tightened.errors.some((e) => e.includes("normalized 200000ms at ipc_factor=2"))).toBe(
+      true,
+    );
+
+    // Invalid / out-of-range PLAYBOOK_HOST_IPC_FACTOR fails closed.
+    for (const bad of ["0.01", "0", "-0.5", "11", "NaN", "Infinity"]) {
+      const invalid = validateSectionEvidence({
+        root: repo.root,
+        section: "ci",
+        settings: { maxTier2Ms: 180_000 },
+        evidenceDir: DEFAULT_EVIDENCE_DIR,
+        env: { ...NO_BROKER_ENV, PLAYBOOK_HOST_IPC_FACTOR: bad },
+      });
+      expect(invalid.status).toBe("FAIL");
+      expect(invalid.errors.some((e) => e.includes("PLAYBOOK_HOST_IPC_FACTOR"))).toBe(true);
+    }
+  });
 });

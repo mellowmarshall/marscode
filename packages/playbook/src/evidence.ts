@@ -8,6 +8,7 @@ import {
   adaptiveCiErrors,
   ciChangedPaths,
   DEFAULT_MAX_TIER1_MS,
+  parseHostIpcFactor,
 } from "./ciAdaptive.ts";
 import { receiptProbeErrors } from "./ciProbes.ts";
 import { readReceiptCandidate, type EvidenceSourceInput } from "./evidenceSource.ts";
@@ -132,6 +133,7 @@ function validateCiSpecifics(
   measurements: Readonly<Record<string, unknown>> | null,
   settings: Readonly<Record<string, unknown>>,
   errors: string[],
+  ipcFactor: number,
 ): void {
   const thresholdMs =
     typeof settings.granularThresholdMs === "number" && settings.granularThresholdMs >= 1_000
@@ -142,11 +144,15 @@ function validateCiSpecifics(
     const name = typeof item.name === "string" ? item.name : "(unnamed)";
     const dur = item.durationMs;
     if (!isNonNegativeNumber(dur)) continue;
-    if (dur > thresholdMs) {
+    if (dur * ipcFactor > thresholdMs) {
       const substeps = item.substeps;
       if (!Array.isArray(substeps) || substeps.length < 2) {
+        const normNote =
+          ipcFactor === 1
+            ? ""
+            : `; normalized ${Math.round(dur * ipcFactor)}ms at ipc_factor=${ipcFactor}`;
         errors.push(
-          `ci check '${name}' took ${Math.round(dur)}ms (> ${thresholdMs}ms) without granular substeps[] breakdown (>= 2 substeps required, §14.2/§14.3)`,
+          `ci check '${name}' took ${Math.round(dur)}ms (> ${thresholdMs}ms${normNote}) without granular substeps[] breakdown (>= 2 substeps required, §14.2/§14.3)`,
         );
         continue;
       }
@@ -207,8 +213,14 @@ function validateCiSpecifics(
     const limit = typeof settings[limitKey] === "number" ? settings[limitKey] : defaultLimit;
     if (!isNonNegativeNumber(actual)) {
       errors.push(`ci evidence measurements.${metricKey} must be a non-negative number (§14.2)`);
-    } else if (actual > limit) {
-      errors.push(`ci ${metricKey} (${Math.round(actual)}ms) exceeds ceiling ${limit}ms (§14.2)`);
+    } else if (actual * ipcFactor > limit) {
+      const normNote =
+        ipcFactor === 1
+          ? ""
+          : `; normalized ${Math.round(actual * ipcFactor)}ms at ipc_factor=${ipcFactor}`;
+      errors.push(
+        `ci ${metricKey} (${Math.round(actual)}ms${normNote}) exceeds ceiling ${limit}ms (§14.2)`,
+      );
     }
   }
   if (!sawTier) {
@@ -395,7 +407,10 @@ export function validateSectionEvidence(input: ValidateEvidenceInput): CheckResu
   const measurements = isRecord(raw.measurements) ? raw.measurements : null;
   let adaptive: ReadonlyArray<string> = [];
   if (section === "ci") {
-    validateCiSpecifics(checks, measurements, settings, errors);
+    const ipc = parseHostIpcFactor(input.env ?? process.env);
+    const ipcFactor = ipc.ok ? ipc.factor : 1;
+    if (!ipc.ok) errors.push(ipc.error);
+    validateCiSpecifics(checks, measurements, settings, errors, ipcFactor);
     adaptive = receiptProbeErrors(settings, raw);
     if (settings.adaptive === true) {
       const changed = ciChangedPaths(root, input.baseSha, raw);
@@ -408,7 +423,7 @@ export function validateSectionEvidence(input: ValidateEvidenceInput): CheckResu
       adaptive =
         changed === null
           ? ["cannot tell which files the CI run was judged against (§14.2)", ...adaptive]
-          : [...adaptiveCiErrors(checks, settings, changed), ...adaptive];
+          : [...adaptiveCiErrors(checks, settings, changed, ipcFactor), ...adaptive];
     }
     errors.push(...adaptive);
   }

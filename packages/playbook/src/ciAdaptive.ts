@@ -7,6 +7,24 @@ import { portableRegexProblem } from "./declarationSchema.ts";
 import { changedFiles } from "./git.ts";
 
 export const DEFAULT_MAX_TIER1_MS = 60_000;
+const MIN_HOST_IPC_FACTOR = 0.1;
+const MAX_HOST_IPC_FACTOR = 10;
+
+/** Host single-thread speed factor from `PLAYBOOK_HOST_IPC_FACTOR` (1.0 = reference; <1 = slower). */
+export function parseHostIpcFactor(
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): { readonly ok: true; readonly factor: number } | { readonly ok: false; readonly error: string } {
+  const raw = env.PLAYBOOK_HOST_IPC_FACTOR?.trim();
+  if (!raw) return { ok: true, factor: 1 };
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed < MIN_HOST_IPC_FACTOR || parsed > MAX_HOST_IPC_FACTOR) {
+    return {
+      ok: false,
+      error: `PLAYBOOK_HOST_IPC_FACTOR '${raw}' must be a finite number in [${MIN_HOST_IPC_FACTOR}, ${MAX_HOST_IPC_FACTOR}] (§14.2)`,
+    };
+  }
+  return { ok: true, factor: parsed };
+}
 
 /** What to do about a check that is not adaptive, in the order to try it. */
 export const ADAPTIVE_FIX =
@@ -74,6 +92,7 @@ export function adaptiveCiErrors(
   checks: ReadonlyArray<Readonly<Record<string, unknown>>>,
   settings: Readonly<Record<string, unknown>>,
   changed: ReadonlyArray<string>,
+  ipcFactor = 1,
 ): string[] {
   const errors: string[] = [];
   const always: Array<readonly [string, number]> = [];
@@ -113,14 +132,19 @@ export function adaptiveCiErrors(
     DEFAULT_MAX_TIER1_MS,
   );
   const sum = always.reduce((total, [, ms]) => total + ms, 0);
-  if (sum > limit) {
+  const normalizedSum = sum * ipcFactor;
+  if (normalizedSum > limit) {
     const slowest = always
       .toSorted((a, b) => b[1] - a[1])
       .slice(0, 3)
       .map(([name, ms]) => `'${name}' ${Math.round(ms)}ms`)
       .join(", ");
+    const normNote =
+      ipcFactor === 1
+        ? ""
+        : ` (normalized ${Math.round(normalizedSum)}ms at ipc_factor=${ipcFactor})`;
     errors.push(
-      `ci always checks take ${Math.round(sum)}ms, over the tier 1 ceiling ${limit}ms (slowest: ${slowest}); no exception lifts this (§14.2)`,
+      `ci always checks take ${Math.round(sum)}ms${normNote}, over the tier 1 ceiling ${limit}ms (slowest: ${slowest}); no exception lifts this (§14.2)`,
     );
   }
   return errors;

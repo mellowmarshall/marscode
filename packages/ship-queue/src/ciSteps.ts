@@ -3,7 +3,7 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
 import type { ActiveRouteLease } from "./ciRouter.ts";
-import type { CiPlacement } from "./ciPlacement.ts";
+import { localFallbackPlacement, type CiPlacement } from "./ciPlacement.ts";
 import { mintJobDopplerTokens, revokeJobDopplerTokens } from "./ciDopplerTokens.ts";
 import { runRemoteCi, type RemoteStep } from "./ciRemote.ts";
 import { planCiServices, plannedServiceNames, type CiServicePlan } from "./ciServicesPlan.ts";
@@ -171,13 +171,9 @@ async function placeCi(
   tip: string | undefined,
   services: ReadonlyArray<string>,
 ): Promise<CiPlacement | null> {
-  const fallback: CiPlacement = {
-    kind: "local",
-    host: "local",
-    dataRoot: process.env.SHIP_QUEUE_DATA_ROOT?.trim() ?? "",
-    note: "",
-  };
-  if (!remoteAllowed || !deps.ciPlacer) return fallback;
+  if (!remoteAllowed || !deps.ciPlacer) {
+    return localFallbackPlacement(!remoteAllowed && Boolean(deps.ciPlacer));
+  }
   const lastTry = job.ci_wait && job.ci_wait.tip === tip ? Date.parse(job.ci_wait.at) : Number.NaN;
   if (Number.isFinite(lastTry) && Date.parse(deps.clock.now()) - lastTry < CI_WAIT_RETRY_MS) {
     return null;
@@ -261,8 +257,12 @@ export async function runCiSteps(input: {
     return waitForCiHost(deps, job, placement.reason, input.ctx.tipSha, prevWaitSince, log);
   }
   const placed =
-    placement.kind === "local" && placement.dataRoot
-      ? { ...input.ctx, dataRoot: placement.dataRoot }
+    placement.kind === "local"
+      ? {
+          ...input.ctx,
+          ...(placement.dataRoot ? { dataRoot: placement.dataRoot } : {}),
+          hostIpcFactor: placement.ipcFactor,
+        }
       : input.ctx;
   let ctx = {
     ...placed,
@@ -406,8 +406,12 @@ export async function runCiSteps(input: {
           log(`local fallback unavailable: ${localCheck.reason}`);
           return waitForCiHost(deps, job, localCheck.reason, input.ctx.tipSha, prevWaitSince, log);
         }
-        if (localCheck.kind === "local" && localCheck.dataRoot) {
-          ctx = { ...ctx, dataRoot: localCheck.dataRoot };
+        if (localCheck.kind === "local") {
+          ctx = {
+            ...ctx,
+            ...(localCheck.dataRoot ? { dataRoot: localCheck.dataRoot } : {}),
+            hostIpcFactor: localCheck.ipcFactor,
+          };
         }
       }
       const missing = await pathsFor(false);

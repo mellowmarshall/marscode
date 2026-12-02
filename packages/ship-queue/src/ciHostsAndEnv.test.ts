@@ -31,7 +31,7 @@ import {
   mergeRootCommands,
   validateRootCommand,
 } from "./rootGrant.ts";
-import { buildLocalStepEnv, buildRemoteStepScript } from "./stepRunner.ts";
+import { buildLocalStepEnv, buildRemoteStepScript, effectiveCiTimeoutMs } from "./stepRunner.ts";
 import {
   buildToolchainEnv,
   buildToolchainPath,
@@ -461,5 +461,95 @@ describe("tool version comparison, lacks, and root grants", () => {
     } finally {
       NodeFS.rmSync(forgedHome, { recursive: true, force: true });
     }
+  });
+
+  it("validates ipc_factor in ci-hosts.json, exports PLAYBOOK_HOST_IPC_FACTOR, and scales CI timeouts", () => {
+    const baseToolchain = {
+      git: { version: ">=2.40", probe: "git --version", install: null, base: true },
+    };
+    const valid = validateCiHostsManifest({
+      schema: 1,
+      hosts: [
+        { name: "local", ssh: null, role: "ci", data_root: "~/data", ipc_factor: 1 },
+        {
+          name: "slow-ci",
+          ssh: "slow-ci.example",
+          role: "ci",
+          data_root: "~/data",
+          ipc_factor: 0.45,
+        },
+      ],
+      toolchain: baseToolchain,
+    });
+    expect(valid.ok).toBe(true);
+    expect(valid.manifest?.hosts[1]?.ipc_factor).toBe(0.45);
+
+    const invalid = validateCiHostsManifest({
+      schema: 1,
+      hosts: [
+        { name: "local", ssh: null, role: "ci", data_root: "~/data", ipc_factor: 0.05 },
+        { name: "bad-ci", ssh: "bad-ci.example", role: "ci", data_root: "~/data", ipc_factor: 15 },
+      ],
+      toolchain: baseToolchain,
+    });
+    expect(invalid.ok).toBe(false);
+    expect(invalid.errors.some((e) => e.includes("host local: ipc_factor"))).toBe(true);
+    expect(invalid.errors.some((e) => e.includes("host bad-ci: ipc_factor"))).toBe(true);
+
+    const stepCtx = {
+      jobId: "job-ipc",
+      repo: "demo",
+      primary: "/tmp/demo",
+      worktree: "/tmp/demo-wt",
+      branch: "feat/ipc",
+      baseRef: "origin/main",
+      baseSha: "a".repeat(40),
+      queueRoot: "/tmp/sq",
+      stepTree: "/tmp/base",
+      dataRoot: "/tmp/data",
+      hostIpcFactor: 0.45,
+    };
+    const localEnv = buildLocalStepEnv({
+      mode: "ci",
+      ctx: stepCtx,
+      baseEnv: { PATH: "/usr/bin:/bin" },
+    });
+    expect(localEnv.PLAYBOOK_HOST_IPC_FACTOR).toBe("0.45");
+    const nonCiEnv = buildLocalStepEnv({
+      mode: "stage",
+      ctx: stepCtx,
+      baseEnv: { PATH: "/usr/bin:/bin" },
+    });
+    expect(nonCiEnv.PLAYBOOK_HOST_IPC_FACTOR).toBeUndefined();
+
+    const remoteScript = buildRemoteStepScript({
+      remoteWorktree: "/tmp/remote-wt",
+      remoteDataRootDeclared: "~/Dev-data",
+      ctx: stepCtx,
+      cmdline: "scripts/ci.sh",
+    });
+    expect(remoteScript).toContain("PLAYBOOK_HOST_IPC_FACTOR='0.45'");
+
+    // Hosts that omit ipc_factor still export PLAYBOOK_HOST_IPC_FACTOR=1 so ship_ci_env cannot spoof it.
+    const defaultCtx = { ...stepCtx, hostIpcFactor: undefined };
+    const defaultLocalEnv = buildLocalStepEnv({
+      mode: "ci",
+      ctx: defaultCtx,
+      baseEnv: { PATH: "/usr/bin:/bin" },
+    });
+    expect(defaultLocalEnv.PLAYBOOK_HOST_IPC_FACTOR).toBe("1");
+    const defaultRemoteScript = buildRemoteStepScript({
+      remoteWorktree: "/tmp/remote-wt",
+      remoteDataRootDeclared: "~/Dev-data",
+      ctx: defaultCtx,
+      cmdline: "scripts/ci.sh",
+    });
+    expect(defaultRemoteScript).toContain("PLAYBOOK_HOST_IPC_FACTOR='1'");
+
+    expect(effectiveCiTimeoutMs(450_000, 0.45)).toBe(1_000_000);
+    expect(effectiveCiTimeoutMs(450_000, 0.05)).toBe(450_000);
+    expect(effectiveCiTimeoutMs(450_000, 1)).toBe(450_000);
+    expect(effectiveCiTimeoutMs(450_000, 1.5)).toBe(450_000);
+    expect(effectiveCiTimeoutMs(undefined, 0.45)).toBeUndefined();
   });
 });
