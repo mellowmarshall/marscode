@@ -520,15 +520,45 @@ describe("playbook-evidence/v1 validation", () => {
       true,
     );
 
-    // Invalid / out-of-range PLAYBOOK_HOST_IPC_FACTOR fails closed.
-    const invalid = validateSectionEvidence({
+    // Faster host (ipc_factor > 1) tightens ceilings: 100s * 2 = 200s > 180s.
+    writeEvidence(repo, "ci", {
+      durationMs: 100_000,
+      checks: [
+        {
+          name: "root",
+          status: "pass",
+          durationMs: 100_000,
+          substeps: [
+            { name: "setup", durationMs: 40_000 },
+            { name: "test", durationMs: 60_000 },
+          ],
+        },
+      ],
+      measurements: { setupMs: 40_000, testMs: 60_000, selectedSuites: ["root"], tier2Ms: 100_000 },
+    });
+    const tightened = validateSectionEvidence({
       root: repo.root,
       section: "ci",
-      settings: { maxTier2Ms: 180_000 },
+      settings: { maxTier2Ms: 180_000, granularThresholdMs: 30_000 },
       evidenceDir: DEFAULT_EVIDENCE_DIR,
-      env: { ...NO_BROKER_ENV, PLAYBOOK_HOST_IPC_FACTOR: "0.01" },
+      env: { ...NO_BROKER_ENV, PLAYBOOK_HOST_IPC_FACTOR: "2" },
     });
-    expect(invalid.status).toBe("FAIL");
-    expect(invalid.errors.some((e) => e.includes("PLAYBOOK_HOST_IPC_FACTOR"))).toBe(true);
+    expect(tightened.status).toBe("FAIL");
+    expect(tightened.errors.some((e) => e.includes("normalized 200000ms at ipc_factor=2"))).toBe(
+      true,
+    );
+
+    // Invalid / out-of-range PLAYBOOK_HOST_IPC_FACTOR fails closed.
+    for (const bad of ["0.01", "0", "-0.5", "11", "NaN", "Infinity"]) {
+      const invalid = validateSectionEvidence({
+        root: repo.root,
+        section: "ci",
+        settings: { maxTier2Ms: 180_000 },
+        evidenceDir: DEFAULT_EVIDENCE_DIR,
+        env: { ...NO_BROKER_ENV, PLAYBOOK_HOST_IPC_FACTOR: bad },
+      });
+      expect(invalid.status).toBe("FAIL");
+      expect(invalid.errors.some((e) => e.includes("PLAYBOOK_HOST_IPC_FACTOR"))).toBe(true);
+    }
   });
 });

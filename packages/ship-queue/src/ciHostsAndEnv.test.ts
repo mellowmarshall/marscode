@@ -530,7 +530,24 @@ describe("tool version comparison, lacks, and root grants", () => {
     });
     expect(remoteScript).toContain("PLAYBOOK_HOST_IPC_FACTOR='0.45'");
 
+    // Hosts that omit ipc_factor still export PLAYBOOK_HOST_IPC_FACTOR=1 so ship_ci_env cannot spoof it.
+    const defaultCtx = { ...stepCtx, hostIpcFactor: undefined };
+    const defaultLocalEnv = buildLocalStepEnv({
+      mode: "ci",
+      ctx: defaultCtx,
+      baseEnv: { PATH: "/usr/bin:/bin" },
+    });
+    expect(defaultLocalEnv.PLAYBOOK_HOST_IPC_FACTOR).toBe("1");
+    const defaultRemoteScript = buildRemoteStepScript({
+      remoteWorktree: "/tmp/remote-wt",
+      remoteDataRootDeclared: "~/Dev-data",
+      ctx: defaultCtx,
+      cmdline: "scripts/ci.sh",
+    });
+    expect(defaultRemoteScript).toContain("PLAYBOOK_HOST_IPC_FACTOR='1'");
+
     expect(effectiveCiTimeoutMs(450_000, 0.45)).toBe(1_000_000);
+    expect(effectiveCiTimeoutMs(450_000, 0.05)).toBe(450_000);
     expect(effectiveCiTimeoutMs(450_000, 1)).toBe(450_000);
     expect(effectiveCiTimeoutMs(450_000, 1.5)).toBe(450_000);
     expect(effectiveCiTimeoutMs(undefined, 0.45)).toBeUndefined();

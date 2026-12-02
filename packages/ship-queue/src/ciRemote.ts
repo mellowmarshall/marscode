@@ -232,7 +232,7 @@ export async function runRemoteCi(input: RemoteCiInput): Promise<RemoteCiResult>
   try {
     let stepCtx: StepJobContext & { readonly ontoSha: string; readonly tipSha: string } = {
       ...ctx,
-      ...(host.ipc_factor !== undefined ? { hostIpcFactor: host.ipc_factor } : {}),
+      hostIpcFactor: host.ipc_factor,
     };
     if (services) {
       const started = await startCiServices(serviceShell, services, input.log);

@@ -146,7 +146,7 @@ export function effectiveCiTimeoutMs(
     timeoutMs === undefined ||
     hostIpcFactor === undefined ||
     !Number.isFinite(hostIpcFactor) ||
-    hostIpcFactor <= 0 ||
+    hostIpcFactor < 0.1 ||
     hostIpcFactor >= 1
   ) {
     return timeoutMs;
@@ -218,9 +218,7 @@ export function buildLocalStepEnv(input: {
       env.CARGO_INCREMENTAL = "0";
     }
     if (input.ctx.bodyFile) env.SHIP_QUEUE_BODYFILE = input.ctx.bodyFile;
-    if (input.ctx.hostIpcFactor !== undefined) {
-      env.PLAYBOOK_HOST_IPC_FACTOR = String(input.ctx.hostIpcFactor);
-    }
+    env.PLAYBOOK_HOST_IPC_FACTOR = String(input.ctx.hostIpcFactor ?? 1);
     // An empty Doppler config dir: the CLI never falls back to this host's own login.
     env.DOPPLER_CONFIG_DIR = NodePath.join(
       input.ctx.queueRoot,
@@ -322,9 +320,7 @@ export function buildRemoteStepScript(input: {
       ? [`SHIP_QUEUE_PR=${shellSingleQuote(String(input.ctx.pr))}`]
       : []),
     ...(input.ctx.ownerApproved ? ["SHIP_QUEUE_OWNER_APPROVED=1"] : []),
-    ...(input.ctx.hostIpcFactor !== undefined
-      ? [`PLAYBOOK_HOST_IPC_FACTOR=${shellSingleQuote(String(input.ctx.hostIpcFactor))}`]
-      : []),
+    `PLAYBOOK_HOST_IPC_FACTOR=${shellSingleQuote(String(input.ctx.hostIpcFactor ?? 1))}`,
     ...Object.entries(input.ctx.ciServiceEnv ?? {})
       .filter(([key]) => isStepEnvName(key))
       .map(([key, value]) => `${key}=${shellSingleQuote(value)}`),
@@ -371,7 +367,7 @@ export async function runRemoteStep(input: RemoteStepInput): Promise<ProcessResu
   const stdin = formatSecretStdinPayload(input.secrets ?? {}, input.withholdSecrets);
   return runner(input.sshAlias, script, {
     stdin,
-    timeoutMs: effectiveCiTimeoutMs(input.timeoutMs, input.ctx.hostIpcFactor) ?? 60 * 60_000,
+    timeoutMs: effectiveCiTimeoutMs(input.timeoutMs ?? 60 * 60_000, input.ctx.hostIpcFactor),
   });
 }
 
