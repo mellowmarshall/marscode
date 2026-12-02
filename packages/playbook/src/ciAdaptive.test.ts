@@ -81,8 +81,29 @@ describe("adaptive ci: declared inputs", () => {
     const result = await checkCi(opted.repo, opted.base);
     expect(result.status).toBe("FAIL");
     expect(result.errors).toEqual([
-      "ci check 'ci-check' declares neither inputs nor always (§14.2)",
+      "ci check 'ci-check' declares neither inputs nor always: give it inputs, or always: true (§14.2)",
     ]);
+  });
+
+  it("refuses an inputs pattern that selects every diff", async () => {
+    const { repo, base } = shellScriptChange({ adaptive: true });
+    for (const pattern of [".", "^", ".*", "x?", "a|.", "^apps/|."]) {
+      writeEvidence(repo, "ci", { checks: [pass("heavy", 40, { inputs: [pattern] })] });
+      const result = await checkCi(repo, base);
+      expect(result.status).toBe("FAIL");
+      expect(result.errors[0]).toContain("matches paths that no input names");
+    }
+  });
+
+  it("does not take the receipt's own file list when the base's diff cannot be read", async () => {
+    const { repo } = shellScriptChange({ adaptive: true });
+    writeEvidence(repo, "ci", {
+      checks: [pass("web-typecheck", 90, { inputs: ["^apps/web/"] })],
+      changedFiles: ["apps/web/page.tsx"],
+    });
+    const result = await checkCi(repo, "0000000000000000000000000000000000000000");
+    expect(result.status).not.toBe("PASS");
+    expect(JSON.stringify(result)).toContain("cannot tell which files");
   });
 
   it("passes checks whose inputs are in the diff or that are always", async () => {
@@ -113,8 +134,13 @@ describe("adaptive ci: declared inputs", () => {
       "ci check 'migrations-replay' inputs must be a non-empty array of path patterns (§14.2)",
       "ci check 'both' declares both inputs and always: keep one (§14.2)",
     ]);
-    expect(result.fix).toBe(ADAPTIVE_FIX);
-    const fix = result.fix ?? "";
+    expect(result.fix).not.toBe(ADAPTIVE_FIX);
+    writeEvidence(repo, "ci", {
+      checks: [pass("web-typecheck", 90, { inputs: ["^apps/web/", "^pnpm-lock\\.yaml$"] })],
+    });
+    const wide = await checkCi(repo, base);
+    expect(wide.fix).toBe(ADAPTIVE_FIX);
+    const fix = wide.fix ?? "";
     const order = ["narrow the check's inputs", "attach it to the step", "replace the check"];
     expect(order.map((step) => fix.indexOf(step))).toEqual(
       order.map((step) => fix.indexOf(step)).toSorted((a, b) => a - b),
@@ -268,7 +294,7 @@ describe("adaptive ci: probe diffs", () => {
     ]);
     writeEvidence(repo, "ci", { probes: selection([lint], [lint]).slice(0, 1) });
     expect((await checkCi(repo, base)).errors).toEqual([
-      "ci probe 'lockfile' has no planner selection in the receipt (§14.3)",
+      "ci probe 'lockfile' has no planner selection in the receipt: write the output of playbook ci-probes --json into it (§14.3)",
     ]);
   });
 

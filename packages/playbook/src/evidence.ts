@@ -4,6 +4,7 @@
  */
 import {
   ADAPTIVE_FIX,
+  ADAPTIVE_FIX_FOR,
   adaptiveCiErrors,
   ciChangedPaths,
   DEFAULT_MAX_TIER1_MS,
@@ -404,7 +405,10 @@ export function validateSectionEvidence(input: ValidateEvidenceInput): CheckResu
           fix: "git fetch origin, or record changedFiles[] in the ci receipt",
         });
       }
-      adaptive = [...adaptiveCiErrors(checks, settings, changed ?? []), ...adaptive];
+      adaptive =
+        changed === null
+          ? ["cannot tell which files the CI run was judged against (§14.2)", ...adaptive]
+          : [...adaptiveCiErrors(checks, settings, changed), ...adaptive];
     }
     errors.push(...adaptive);
   }
@@ -427,7 +431,7 @@ export function validateSectionEvidence(input: ValidateEvidenceInput): CheckResu
       errors,
       files: [candidate.source],
       fix:
-        errors.length === adaptive.length
+        errors.length === adaptive.length && errors.every((e) => ADAPTIVE_FIX_FOR.test(e))
           ? ADAPTIVE_FIX
           : `fix the failing ${section} check and regenerate ${candidate.source}`,
     });

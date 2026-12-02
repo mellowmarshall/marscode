@@ -121,7 +121,9 @@ export function receiptProbeErrors(
     seen.add(probe.name);
     const entry = recorded.get(probe.name);
     if (!entry) {
-      errors.push(`ci probe '${probe.name}' has no planner selection in the receipt (§14.3)`);
+      errors.push(
+        `ci probe '${probe.name}' has no planner selection in the receipt: write the output of playbook ci-probes --json into it (§14.3)`,
+      );
       continue;
     }
     if (!sameFiles(strings(entry.files), probe.files)) {
