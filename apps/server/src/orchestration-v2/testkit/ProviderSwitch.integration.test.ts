@@ -17,6 +17,7 @@ import {
   ProjectId,
   ProviderInstanceId,
   ProviderSessionId,
+  ProviderSetupError,
   ProviderThreadId,
   ProviderTurnId,
   ScheduledTaskId,
@@ -2345,6 +2346,57 @@ describe("orchestration v2 provider switching", () => {
               assert.equal(turns.length, 2);
               assert.notEqual(turns[1]!.nativeThreadId, turns[0]!.nativeThreadId);
               assert.isNotEmpty(replacementRecordsFor(projection, run2.id));
+            }),
+        );
+      }),
+  );
+
+  it.live(
+    "keeps the native session when startTurn fails with an AcpTransportError caused by ProviderSetupError",
+    () =>
+      Effect.gen(function* () {
+        const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+        const loseNativeSessionOnce = yield* Ref.make(false);
+        yield* unverifiedReplacementHarness(
+          "provider-setup-transport-error",
+          [
+            makeTestAdapter({
+              instanceId: GROK_MODEL_SELECTION.instanceId,
+              driver: GROK_DRIVER,
+              capabilities: AcpProviderCapabilitiesV2,
+              modelSelection: GROK_MODEL_SELECTION,
+              responseByRunOrdinal: {},
+              capturedTurns,
+              loseNativeSessionOnce,
+              lostNativeSessionCause: new EffectAcpErrors.AcpTransportError({
+                detail: "Could not verify Antigravity sign-in right now.",
+                cause: new ProviderSetupError({
+                  instanceId: GROK_MODEL_SELECTION.instanceId,
+                  operation: "runtime",
+                  detail: "Could not verify Antigravity sign-in right now.",
+                }),
+              }),
+              nativeThreadGeneration: yield* Ref.make(0),
+            }),
+          ],
+          ({ orchestrator, dispatchRequest, awaitSettled }) =>
+            Effect.gen(function* () {
+              yield* dispatchRequest(1, GROK_MODEL_SELECTION);
+              yield* awaitSettled(1);
+              yield* Ref.set(loseNativeSessionOnce, true);
+              yield* dispatchRequest(2, GROK_MODEL_SELECTION);
+              yield* awaitSettled(2);
+
+              const projection = yield* orchestrator.getThreadProjection(threadId);
+              const run2 = projection.runs.at(-1)!;
+              assert.equal(run2.status, "failed");
+              assert.isEmpty(replacementRecordsFor(projection, run2.id));
+
+              yield* dispatchRequest(3, GROK_MODEL_SELECTION);
+              yield* awaitSettled(3);
+              const turns = yield* Ref.get(capturedTurns);
+              assert.equal(turns.length, 2);
+              assert.equal(turns[1]!.nativeThreadId, turns[0]!.nativeThreadId);
             }),
         );
       }),

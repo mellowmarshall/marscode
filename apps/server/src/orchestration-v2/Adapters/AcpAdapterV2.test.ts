@@ -2484,6 +2484,170 @@ describe("AcpAdapterV2", () => {
       }).pipe(Effect.provide(layerTest)),
   );
 
+  it.live(
+    "forces a fresh runtime on the next turn after soft Stop interrupts 401 recovery configureSession",
+    () =>
+      Effect.gen(function* () {
+        const instanceId = ProviderInstanceId.make("acp-test-prompt-restart-stop-configure");
+        const threadId = ThreadId.make("thread-acp-prompt-restart-stop-configure");
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const unauthenticated = {
+          class: "provider_error",
+          message: "Request had invalid authentication credentials.",
+          code: "UNAUTHENTICATED",
+          retryable: true,
+        } as const;
+        const configureStarted = yield* Deferred.make<void>();
+        const configureInterrupted = yield* Deferred.make<void>();
+        let checks = 0;
+        let makeRuntimeCount = 0;
+        const promptCalls: Array<number> = [];
+        const innerMakeRuntime = makeMockRuntime({
+          childProcessSpawner: yield* ChildProcessSpawner.ChildProcessSpawner,
+          mockAgentPath: yield* bundledMockAgentPath,
+          wrapRuntime: (runtime, runtimeOrdinal) => {
+            makeRuntimeCount = runtimeOrdinal;
+            return {
+              ...runtime,
+              prompt: () =>
+                Effect.sync(() => {
+                  promptCalls.push(runtimeOrdinal);
+                  return { stopReason: "end_turn" as const };
+                }),
+            };
+          },
+        });
+        const adapter = yield* makeAcpAdapterV2({
+          instanceId,
+          selfInvocation: yield* resolveSelfInvocation(),
+          flavor: {
+            driver: ACP_TEST_DRIVER,
+            capabilities: AcpProviderCapabilitiesV2,
+            steersWithPrompt: () => true,
+            preserveRuntimeOnSettledInterrupt: true,
+            applyModelSelection: ({ modelSelection }) =>
+              makeRuntimeCount === 2
+                ? Deferred.succeed(configureStarted, undefined).pipe(
+                    Effect.andThen(Effect.never),
+                    Effect.onInterrupt(() =>
+                      Deferred.succeed(configureInterrupted, undefined).pipe(Effect.asVoid),
+                    ),
+                  )
+                : Effect.succeed(modelSelection.model),
+            watchPromptOutcome: () =>
+              Effect.sync(() => {
+                checks += 1;
+                const outcome =
+                  checks === 1
+                    ? {
+                        failure: unauthenticated,
+                        threadDisposition: "reusable" as const,
+                        resumeWith: "continue",
+                        restartRuntimeBeforeResume: true,
+                      }
+                    : undefined;
+                return () => Effect.succeed(outcome);
+              }),
+            makeRuntime: innerMakeRuntime,
+          },
+        });
+        const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          cwd: process.cwd(),
+        });
+        const modelSelection = { instanceId, model: "default" } as const;
+        const runtime = yield* adapter.openSession({
+          threadId,
+          providerSessionId: ProviderSessionId.make("provider-session-acp-restart-stop-configure"),
+          modelSelection,
+          runtimePolicy,
+        });
+        const providerThread = yield* runtime.ensureThread({
+          threadId,
+          modelSelection,
+          runtimePolicy,
+        });
+        const nativeSessionId = providerThread.nativeThreadRef!.nativeId;
+        const turn1EventsFiber = yield* runtime.events.pipe(
+          Stream.takeUntil((event) => event.type === "turn.terminal"),
+          Stream.runCollect,
+          Effect.forkChild,
+        );
+        yield* runtime.startTurn(
+          makeTurnInput({
+            threadId,
+            providerThread,
+            instanceId,
+            runtimePolicy,
+            now: yield* DateTime.now,
+            ordinal: 1,
+          }),
+        );
+        yield* Deferred.await(configureStarted);
+        yield* runtime.interruptTurn({
+          providerThread,
+          providerTurnId: idAllocator.derive.providerTurn({
+            driver: ACP_TEST_DRIVER,
+            nativeTurnId: acpScopedNativeId(instanceId, `${nativeSessionId}:turn:1`),
+          }),
+        });
+        const turn1Events = Array.from(yield* Fiber.join(turn1EventsFiber));
+        const turn1Terminal = turn1Events.at(-1);
+        assert.equal(
+          turn1Terminal?.type === "turn.terminal" ? turn1Terminal.status : null,
+          "interrupted",
+        );
+
+        const turn2EventsFiber = yield* runtime.events.pipe(
+          Stream.takeUntil((event) => event.type === "turn.terminal"),
+          Stream.runCollect,
+          Effect.forkChild,
+        );
+        yield* runtime.startTurn(
+          makeTurnInput({
+            threadId,
+            providerThread,
+            instanceId,
+            runtimePolicy,
+            now: yield* DateTime.now,
+            ordinal: 2,
+          }),
+        );
+        const turn2Events = Array.from(yield* Fiber.join(turn2EventsFiber));
+        const turn2Terminal = turn2Events.at(-1);
+        assert.equal(
+          turn2Terminal?.type === "turn.terminal" ? turn2Terminal.status : null,
+          "completed",
+        );
+        yield* Deferred.await(configureInterrupted);
+
+        const turn3EventsFiber = yield* runtime.events.pipe(
+          Stream.takeUntil((event) => event.type === "turn.terminal"),
+          Stream.runCollect,
+          Effect.forkChild,
+        );
+        yield* runtime.startTurn(
+          makeTurnInput({
+            threadId,
+            providerThread,
+            instanceId,
+            runtimePolicy,
+            now: yield* DateTime.now,
+            ordinal: 3,
+          }),
+        );
+        const turn3Events = Array.from(yield* Fiber.join(turn3EventsFiber));
+        const turn3Terminal = turn3Events.at(-1);
+        assert.equal(
+          turn3Terminal?.type === "turn.terminal" ? turn3Terminal.status : null,
+          "completed",
+        );
+        // Turn 2 restarted cleanly to runtime 3, and runtime 2's late onInterrupt did not poison turn 3.
+        assert.deepEqual(promptCalls, [1, 3, 3]);
+      }).pipe(Effect.provide(layerTest)),
+  );
+
   it.live("retains returned usage when Stop finalizes before the prompt callback", () =>
     Effect.gen(function* () {
       const instanceId = ProviderInstanceId.make("acp-test-prompt-usage-stop");

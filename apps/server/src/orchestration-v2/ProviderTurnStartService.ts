@@ -189,10 +189,15 @@ const ACP_CONNECTION_LOST_TAGS = [
   "AcpInputStreamEndedError",
 ] as const;
 
+const hasProviderSetupCause = (error: unknown): boolean =>
+  Predicate.isTagged(error, "ProviderSetupError") ||
+  (Predicate.hasProperty(error, "cause") && hasProviderSetupCause(error.cause));
+
 const nativeSessionLoadFailed = (error: unknown): boolean =>
-  (isAcpRequestError(error) && NATIVE_SESSION_LOAD_METHODS.has(error.method)) ||
-  ACP_CONNECTION_LOST_TAGS.some((tag) => Predicate.isTagged(error, tag)) ||
-  (Predicate.hasProperty(error, "cause") && nativeSessionLoadFailed(error.cause));
+  !hasProviderSetupCause(error) &&
+  ((isAcpRequestError(error) && NATIVE_SESSION_LOAD_METHODS.has(error.method)) ||
+    ACP_CONNECTION_LOST_TAGS.some((tag) => Predicate.isTagged(error, tag)) ||
+    (Predicate.hasProperty(error, "cause") && nativeSessionLoadFailed(error.cause)));
 
 /**
  * Whether a non-truncating provider's native session lost the conversation kept before `run`.

@@ -1874,6 +1874,8 @@ interface ActiveAcpTurn {
   outcomeRecoveryFiber: Fiber.Fiber<void> | undefined;
   /** True from recovery admission until `continue` dispatches or recovery exits. */
   outcomeRecoveryPending: boolean;
+  /** True while restart-before-resume is replacing or reconfiguring the runtime outside the permit. */
+  outcomeRecoveryRestarting: boolean;
 }
 
 const PROMPT_OUTCOME_CHECK_TIMEOUT = Duration.seconds(5);
@@ -5425,6 +5427,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             return true;
           }
           if ((yield* Ref.get(runningBackgroundTaskIds)).size > 0) return true;
+          if ((yield* Ref.get(pendingRuntimeRequests)).size > 0) return true;
           for (const [taskId, owner] of yield* Ref.get(detachedBackgroundCommands)) {
             const toolCallId = owner.toolCallIdsByBackgroundTaskId.get(taskId);
             const tool = toolCallId === undefined ? undefined : owner.tools.get(toolCallId);
@@ -10461,6 +10464,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                     context.outcomeResumed = true;
                     context.outcomeRecoveryPending = true;
                     if (restartBeforeResume) {
+                      context.outcomeRecoveryRestarting = true;
                       yield* Ref.set(runtimeRestartRequired, true);
                     }
                     yield* reportProviderRetry({
@@ -10469,6 +10473,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                     });
                     if (context.interrupted || context.finalized) {
                       context.outcomeRecoveryPending = false;
+                      context.outcomeRecoveryRestarting = false;
                       if (!context.finalized) {
                         yield* finalizeTurn(context, "interrupted");
                       }
@@ -10527,8 +10532,17 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                           policyForConfigure,
                         ).pipe(
                           Effect.timeout(ACP_OUTCOME_CONFIGURE_TIMEOUT),
-                          Effect.onInterrupt(() => Ref.set(runtimeRestartRequired, true)),
+                          Effect.onInterrupt(() =>
+                            Ref.get(runtimeCallbackGeneration).pipe(
+                              Effect.flatMap((generation) =>
+                                generation === replacementGeneration
+                                  ? Ref.set(runtimeRestartRequired, true)
+                                  : Effect.void,
+                              ),
+                            ),
+                          ),
                         );
+                        context.outcomeRecoveryRestarting = false;
                         configureAfterRestart = {
                           expectedGeneration: replacementGeneration,
                           interactionMode: policyForConfigure.interactionMode,
@@ -10584,6 +10598,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                             context.outcomeRecoveryFiber = undefined;
                           }
                           context.outcomeRecoveryPending = false;
+                          context.outcomeRecoveryRestarting = false;
                         }),
                       ),
                       Effect.forkIn(sessionScope),
@@ -10592,6 +10607,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                     if (context.interrupted) {
                       context.outcomeRecoveryFiber = undefined;
                       context.outcomeRecoveryPending = false;
+                      if (context.outcomeRecoveryRestarting) {
+                        context.outcomeRecoveryRestarting = false;
+                        yield* Ref.set(runtimeRestartRequired, true);
+                      }
                       yield* Fiber.interrupt(recoveryFiber).pipe(Effect.forkDetach, Effect.asVoid);
                       if (!context.finalized) {
                         yield* finalizeTurn(context, "interrupted");
@@ -10934,6 +10953,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               turnOutcomeCheck: undefined,
               outcomeRecoveryFiber: undefined,
               outcomeRecoveryPending: false,
+              outcomeRecoveryRestarting: false,
             };
             const carryover = yield* Ref.getAndSet(carryoverSubagents, null);
             let rehydratedCarryoverSubagents: ReadonlyArray<ActiveAcpSubagent> = [];
@@ -12000,7 +12020,12 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                       const recoveryFiber = context.outcomeRecoveryFiber;
                       const recoveryPending =
                         context.outcomeRecoveryPending || recoveryFiber !== undefined;
+                      const recoveryRestarting = context.outcomeRecoveryRestarting;
                       context.outcomeRecoveryPending = false;
+                      context.outcomeRecoveryRestarting = false;
+                      if (recoveryRestarting) {
+                        yield* Ref.set(runtimeRestartRequired, true);
+                      }
                       if (recoveryFiber !== undefined) {
                         context.outcomeRecoveryFiber = undefined;
                         yield* Fiber.interrupt(recoveryFiber).pipe(
