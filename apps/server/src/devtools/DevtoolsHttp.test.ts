@@ -2214,6 +2214,14 @@ describe("DevtoolsHttp routes", () => {
         });
         expect(scanUnregistered.status).toBe(400);
 
+        // An unrecorded checkout path is refused instead of scanning arbitrary paths.
+        const scanUnrecordedCheckout = yield* runHandler(handler, {
+          method: "POST",
+          url: "/api/devtools/ship-queue/deps/scan",
+          body: { repo: "project-c", checkout: "/tmp/not-a-recorded-checkout" },
+        });
+        expect(scanUnrecordedCheckout.status).toBe(400);
+
         // The legacy DevDeck daemon start route is retired.
         const retiredStart = yield* runHandler(handler, {
           method: "POST",

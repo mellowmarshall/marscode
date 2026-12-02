@@ -12,20 +12,24 @@ import {
 } from "./devtoolsDepsStore";
 import * as devtoolsStore from "./devtoolsStore";
 import { applyGuardBrokerEvent, clearPendingGuardsForEnv } from "./devtoolsStore";
+import { shipJobMatchesDepRepo } from "./depHoldApprovalBuilder";
 import {
   deriveThreadDevtoolsApprovals,
   formatSafeCommandArgv,
   isDevtoolsApprovalRequestId,
   respondToDevtoolsApproval,
   sanitizeApprovalDisplayText,
-  shipJobMatchesDepRepo,
 } from "./threadApprovals";
 import {
   formatGrantBriefSummary,
   formatGrantRemaining,
   isGrantActiveAt,
 } from "./ThreadGrantKeyBadge";
-import { collectDescendantSubagentIds } from "./useThreadDevtoolsApprovals";
+import {
+  collectDescendantSubagentIds,
+  collectPendingDevtoolsApprovalThreadKeys,
+} from "./useThreadDevtoolsApprovals";
+import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 
 const envId = EnvironmentId.make("env-local");
 const nowMs = Date.parse("2026-11-22T18:00:00Z");
@@ -764,5 +768,161 @@ describe("threadApprovals unified approval subroutine", () => {
         reason: "Skipped by owner in T3 Code",
       },
     });
+  });
+
+  it("scopes checkout dependency holds to the matching worktree, hides Approve, and forwards checkout on Rescan", async () => {
+    const fetchSpy = vi.spyOn(devtoolsClient, "fetchDevtoolsJson").mockResolvedValue({
+      ok: true,
+      status: 200,
+      data: { ok: true, data: { started: true } },
+    });
+    const checkoutHold = makeHold({
+      repo: "example-repo",
+      reportId: "example-repo:branch123",
+      reportScope: "checkout",
+      checkoutPath: "/data/Dev/example-repo/branch-a",
+      status: "pending",
+      holding: true,
+    });
+    const jobA: ShipQueueJob = {
+      id: "201",
+      repo: "example-repo",
+      worktree: "/data/Dev/example-repo/branch-a",
+      thread_id: "thread-A",
+      state: "waiting",
+      waiting_for: "dependencies",
+    };
+    const jobB: ShipQueueJob = {
+      id: "202",
+      repo: "example-repo",
+      worktree: "/data/Dev/example-repo/branch-b",
+      thread_id: "thread-B",
+      state: "running",
+    };
+
+    const entriesB = deriveThreadDevtoolsApprovals({
+      threadId: "thread-B",
+      pendingGuards: [],
+      shipJobs: [jobA, jobB],
+      depsRepos: [checkoutHold],
+      nowMs,
+    });
+    expect(entriesB).toHaveLength(0);
+
+    const entriesA = deriveThreadDevtoolsApprovals({
+      threadId: "thread-A",
+      pendingGuards: [],
+      shipJobs: [jobA, jobB],
+      depsRepos: [checkoutHold],
+      nowMs,
+    });
+    expect(entriesA).toHaveLength(1);
+    const depEntry = entriesA[0]!;
+    expect(depEntry.kind).toBe("dep");
+    if (depEntry.kind === "dep") {
+      expect(depEntry.canApprove).toBe(false);
+      expect(depEntry.canReject).toBe(true);
+    }
+    expect(depEntry.approval.options?.map((o) => o.label)).toEqual(["Reject (24h)", "Rescan"]);
+    expect(depEntry.approval.reason).toContain("vite");
+
+    const scanRes = await respondToDevtoolsApproval(envId, depEntry, "accept");
+    expect(scanRes.ok).toBe(true);
+    expect(fetchSpy).toHaveBeenCalledWith(envId, "/ship-queue/deps/scan", {
+      method: "POST",
+      body: {
+        repo: "example-repo",
+        checkout: "/data/Dev/example-repo/branch-a",
+      },
+    });
+
+    // Simultaneous checkout holds on two worktrees match each thread independently; fatal scan errors hide Reject.
+    const checkoutHoldB = makeHold({
+      repo: "example-repo",
+      reportId: "example-repo:branch456",
+      reportScope: "checkout",
+      checkoutPath: "/data/Dev/example-repo/branch-b",
+      status: "unknown",
+      error: "renovate offline",
+      updates: [],
+      holding: true,
+    });
+    const combinedSummary: ShipQueueDepRepoSummary = {
+      ...checkoutHold,
+      checkoutHolds: [checkoutHold, checkoutHoldB],
+    };
+    const bothA = deriveThreadDevtoolsApprovals({
+      threadId: "thread-A",
+      pendingGuards: [],
+      shipJobs: [jobA, jobB],
+      depsRepos: [combinedSummary],
+      nowMs,
+    });
+    const bothB = deriveThreadDevtoolsApprovals({
+      threadId: "thread-B",
+      pendingGuards: [],
+      shipJobs: [jobA, jobB],
+      depsRepos: [combinedSummary],
+      nowMs,
+    });
+    expect(bothA).toHaveLength(1);
+    expect(bothA[0]!.kind === "dep" ? bothA[0]!.hold.reportId : null).toBe(
+      "example-repo:branch123",
+    );
+    expect(bothB).toHaveLength(1);
+    expect(bothB[0]!.kind === "dep" ? bothB[0]!.hold.reportId : null).toBe(
+      "example-repo:branch456",
+    );
+    expect(bothB[0]!.approval.options?.map((o) => o.label)).toEqual(["Rescan"]);
+  });
+
+  it("collects pending guard, subagent-parent, and dep-hold thread keys while skipping expired guards", () => {
+    const parentId = ThreadId.make("t-parent");
+    const childId = ThreadId.make("t-subagent");
+    const depThreadId = ThreadId.make("t-dep");
+    const expiredId = ThreadId.make("t-expired");
+
+    const keys = collectPendingDevtoolsApprovalThreadKeys({
+      threads: [
+        {
+          id: parentId,
+          environmentId: envId,
+          lineage: { parentThreadId: null, relationshipToParent: null },
+        },
+        {
+          id: childId,
+          environmentId: envId,
+          lineage: { parentThreadId: parentId, relationshipToParent: "subagent" },
+        },
+      ],
+      pendingByEnv: new Map([
+        [
+          envId,
+          [
+            {
+              environmentId: envId,
+              environmentLabel: "Local",
+              request: makeGuard({ requestId: "r-child", threadId: childId }),
+            },
+            {
+              environmentId: envId,
+              environmentLabel: "Local",
+              request: makeGuard({
+                requestId: "r-expired",
+                threadId: expiredId,
+                expiresAt: new Date(nowMs - 10_000).toISOString(),
+              }),
+            },
+          ],
+        ],
+      ]),
+      depHoldThreadIdsByEnv: new Map([[envId, [depThreadId]]]),
+      nowMs,
+    });
+
+    expect(keys.has(scopedThreadKey(scopeThreadRef(envId, childId)))).toBe(true);
+    expect(keys.has(scopedThreadKey(scopeThreadRef(envId, parentId)))).toBe(true);
+    expect(keys.has(scopedThreadKey(scopeThreadRef(envId, depThreadId)))).toBe(true);
+    expect(keys.has(scopedThreadKey(scopeThreadRef(envId, expiredId)))).toBe(false);
   });
 });

@@ -37,6 +37,7 @@ export interface DevtoolsState {
   readonly selectedJobId: string | null;
   readonly selectedEnvId: EnvironmentId | null;
   readonly pendingByEnv: ReadonlyMap<EnvironmentId, ReadonlyArray<FleetGuardRequest>>;
+  readonly depHoldThreadIdsByEnv: ReadonlyMap<EnvironmentId, ReadonlyArray<string>>;
   readonly activeGrantsByEnv: ReadonlyMap<EnvironmentId, ReadonlyArray<UnifiedActiveGrant>>;
   readonly totalPendingCount: number;
 }
@@ -48,6 +49,7 @@ let state: DevtoolsState = {
   selectedJobId: null,
   selectedEnvId: null,
   pendingByEnv: new Map(),
+  depHoldThreadIdsByEnv: new Map(),
   activeGrantsByEnv: new Map(),
   totalPendingCount: 0,
 };
@@ -157,6 +159,27 @@ export function removeActiveGrant(environmentId: EnvironmentId, grantId: string)
   const remaining = existing.filter((g) => g.grantId !== grantId);
   if (remaining.length === existing.length) return;
   setActiveGrantsForEnv(environmentId, remaining);
+}
+
+export function setDepHoldThreadIdsForEnv(
+  environmentId: EnvironmentId,
+  threadIds: ReadonlyArray<string>,
+): void {
+  const existing = state.depHoldThreadIdsByEnv.get(environmentId) ?? [];
+  if (
+    existing.length === threadIds.length &&
+    existing.every((id, index) => id === threadIds[index])
+  ) {
+    return;
+  }
+  const next = new Map(state.depHoldThreadIdsByEnv);
+  if (threadIds.length === 0) {
+    next.delete(environmentId);
+  } else {
+    next.set(environmentId, threadIds);
+  }
+  state = { ...state, depHoldThreadIdsByEnv: next };
+  notify();
 }
 
 export function clearPendingGuardsForEnv(environmentId: EnvironmentId): void {

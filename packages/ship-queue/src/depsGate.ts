@@ -4,22 +4,11 @@ import * as NodePath from "node:path";
 import { normalizeDepRepoKey } from "./depsEcosystems.ts";
 import { type DepsExceptionOptions, isDepsExemptRepo } from "./depsExceptions.ts";
 import { readRepoDependencyFilesAtRef } from "./depsRepoFiles.ts";
-import { evaluateDepsGate } from "./depsScan.ts";
+import { type DepsScanOptions, evaluateDepsGate, scanShipQueueDepsRepo } from "./depsScan.ts";
 import { SqliteDepsStore } from "./depsStore.ts";
-import { DEP_DAY_S } from "./depsTypes.ts";
+import { DEP_DAY_S, depFilesEqual } from "./depsTypes.ts";
 import { appendLog, mark, updateJob } from "./jobStore.ts";
 import type { JobRecord, ShipQueueDeps } from "./types.ts";
-
-function filesEqual(
-  a: Readonly<Record<string, string>> | undefined,
-  b: Readonly<Record<string, string>> | undefined,
-): boolean {
-  if (!a || !b) return false;
-  const keysA = Object.keys(a).toSorted();
-  const keysB = Object.keys(b).toSorted();
-  if (keysA.length !== keysB.length) return false;
-  return keysA.every((k, i) => k === keysB[i] && a[k] === b[k]);
-}
 
 function clockEpochSec(deps: ShipQueueDeps): number {
   const ms = Date.parse(deps.clock.now());
@@ -31,6 +20,7 @@ export async function checkJobDepsGate(
   job: JobRecord,
   commitRef: string,
   exceptionOptions?: DepsExceptionOptions,
+  scanOptions?: Pick<DepsScanOptions, "runRepoScan" | "lookup">,
 ): Promise<"go" | "blocked"> {
   const repoKey = normalizeDepRepoKey(job.repo);
   if (isDepsExemptRepo(repoKey, exceptionOptions)) {
@@ -77,7 +67,7 @@ export async function checkJobDepsGate(
     return "blocked";
   }
 
-  const gate = evaluateDepsGate({
+  let gate = evaluateDepsGate({
     queueRoot: deps.root,
     repo: repoKey,
     jobId: job.id,
@@ -86,6 +76,33 @@ export async function checkJobDepsGate(
     nowEpochSec: () => now,
     exceptionOptions,
   });
+
+  if (!gate.allowed && gate.reason === "checkout_scan_required") {
+    appendLog(
+      deps.root,
+      job.id,
+      `dependency gate scanning checkout (${repoKey}) because branch dependency files differ from main`,
+    );
+    await scanShipQueueDepsRepo(
+      {
+        queueRoot: deps.root,
+        run: deps.run,
+        nowEpochSec: () => now,
+        exceptionOptions,
+        ...scanOptions,
+      },
+      { repo: repoKey, checkout: job.worktree, checkoutRef: commitRef },
+    );
+    gate = evaluateDepsGate({
+      queueRoot: deps.root,
+      repo: repoKey,
+      jobId: job.id,
+      worktree: job.worktree,
+      files,
+      nowEpochSec: () => now,
+      exceptionOptions,
+    });
+  }
 
   if (!gate.allowed) {
     if (job.waiting_for !== "dependencies") {
@@ -164,7 +181,7 @@ export async function bindSubmittedDepAttempt(input: {
       ) {
         return;
       }
-      if (!filesEqual(files, attempt.expected)) {
+      if (!depFilesEqual(files, attempt.expected)) {
         throw new Error("update job dependencies differ from the prepared update");
       }
       commitStore.saveRepoState(

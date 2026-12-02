@@ -87,6 +87,8 @@ export interface ShipQueueDepUpdateSummary {
 export interface ShipQueueDepRepoSummary {
   readonly repo: string;
   readonly reportId: string | null;
+  readonly reportScope?: "main" | "checkout";
+  readonly checkoutPath?: string;
   readonly status: string;
   readonly scannedAt: number | null;
   readonly active: boolean;
@@ -105,6 +107,7 @@ export interface ShipQueueDepRepoSummary {
   readonly decisionUntil: number | null;
   readonly error: string | null;
   readonly updates: ReadonlyArray<ShipQueueDepUpdateSummary>;
+  readonly checkoutHolds?: ReadonlyArray<ShipQueueDepRepoSummary>;
 }
 
 export interface ShipQueueDepsPayload {

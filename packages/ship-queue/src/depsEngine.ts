@@ -1,11 +1,14 @@
 // @effect-diagnostics nodeBuiltinImport:off globalDate:off - Native dependency hold engine: content-bound pre-approval validation and atomic SQLite idempotency.
 import * as NodeCrypto from "node:crypto";
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
 
 import { normalizeDepRepoKey } from "./depsEcosystems.ts";
 import { type DepsExceptionOptions, isDepsExemptRepo } from "./depsExceptions.ts";
 import {
   computeReportDigest,
   readRegisteredRepoDependencyFiles,
+  readRepoDependencyFilesAtRef,
   resolveRegisteredRepoPrimary,
 } from "./depsRepoFiles.ts";
 import { guardProtocolOwnerApproval, type DepsEngineOptions } from "./depsRollback.ts";
@@ -21,6 +24,7 @@ import {
   type DepRepoSummary,
   type RecordedReportDecision,
 } from "./depsTypes.ts";
+import { isEnded, listJobIds, readJob } from "./jobStore.ts";
 
 export interface DepsDecideResult {
   readonly ok: boolean;
@@ -84,6 +88,7 @@ function locateAndValidateReport(
       readonly state: DepRepoState;
       readonly report: DepReportRecord;
       readonly isCheckoutReport: boolean;
+      readonly checkoutPath?: string | undefined;
     }
   | { readonly ok: false; readonly result: DepsDecideResult } {
   if (!state) {
@@ -100,11 +105,13 @@ function locateAndValidateReport(
   let report: DepReportRecord | undefined =
     state.report?.id === reportId ? state.report : undefined;
   let isCheckoutReport = false;
+  let checkoutPath: string | undefined;
   if (!report && state.checkouts) {
-    for (const candidate of Object.values(state.checkouts)) {
+    for (const [candidatePath, candidate] of Object.entries(state.checkouts)) {
       if (candidate.id === reportId) {
         report = candidate;
         isCheckoutReport = true;
+        checkoutPath = candidatePath;
         break;
       }
     }
@@ -180,7 +187,25 @@ function locateAndValidateReport(
       };
     }
   }
-  return { ok: true, state, report, isCheckoutReport };
+  return { ok: true, state, report, isCheckoutReport, checkoutPath };
+}
+
+const EMPTY_ACTIVE_WORKTREES: ReadonlySet<string> = new Set();
+
+function listOpenWorktreesByRepo(queueRoot: string): ReadonlyMap<string, ReadonlySet<string>> {
+  const byRepo = new Map<string, Set<string>>();
+  for (const id of listJobIds(queueRoot, { open: true })) {
+    const job = readJob(queueRoot, id);
+    if (!job || isEnded(job) || !job.worktree?.trim()) continue;
+    const repoKey = normalizeDepRepoKey(job.repo);
+    let set = byRepo.get(repoKey);
+    if (!set) {
+      set = new Set<string>();
+      byRepo.set(repoKey, set);
+    }
+    set.add(NodePath.resolve(job.worktree));
+  }
+  return byRepo;
 }
 
 /** Reads every repo's dependency summary directly from SQLite (importing legacy state.json if present). */
@@ -193,10 +218,15 @@ export function listShipQueueDeps(
   try {
     const now = nowSec(nowEpochSec);
     const states = store.listRepoStates(now);
+    const activeByRepo = listOpenWorktreesByRepo(queueRoot);
     return {
       queueRoot,
       repos: states.map((s) => {
-        const summary = summarizeDepRepoState(s, now);
+        const summary = summarizeDepRepoState(
+          s,
+          now,
+          activeByRepo.get(s.repo) ?? EMPTY_ACTIVE_WORKTREES,
+        );
         if (!isDepsExemptRepo(s.repo, exceptionOptions)) return summary;
         return { ...summary, exempt: true, active: false, holding: false };
       }),
@@ -245,19 +275,23 @@ export async function decideShipQueueDeps(
       now,
     );
     if (!checked.ok) return checked.result;
-    const { report, isCheckoutReport } = checked;
+    const { report, isCheckoutReport, checkoutPath } = checked;
 
     const fileReader =
       options.readCurrentFiles ??
-      (resolveRegisteredRepoPrimary(options.queueRoot, repo)
-        ? (r: string, ref: string) =>
-            readRegisteredRepoDependencyFiles({
-              queueRoot: options.queueRoot,
-              repo: r,
-              ref,
-              run: options.run,
-            })
-        : undefined);
+      (isCheckoutReport && checkoutPath && NodeFS.existsSync(checkoutPath)
+        ? async (_r: string, ref: string) =>
+            (await readRepoDependencyFilesAtRef({ repoDir: checkoutPath, ref, run: options.run }))
+              .files
+        : resolveRegisteredRepoPrimary(options.queueRoot, repo)
+          ? (r: string, ref: string) =>
+              readRegisteredRepoDependencyFiles({
+                queueRoot: options.queueRoot,
+                repo: r,
+                ref,
+                run: options.run,
+              })
+          : undefined);
 
     if (fileReader && report.files && Object.keys(report.files).length > 0) {
       // Main reports always validate against live `origin/main` to catch post-scan drift.

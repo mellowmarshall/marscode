@@ -5,6 +5,7 @@ import { decideShipQueueDeps, listShipQueueDeps } from "@t3tools/ship-queue/deps
 import { processPendingDepAttempts } from "@t3tools/ship-queue/depsPrepare";
 import { resolveRegisteredRepoPrimary } from "@t3tools/ship-queue/depsRepoFiles";
 import { scanDueDepsRepos, scanShipQueueDepsRepo } from "@t3tools/ship-queue/depsScan";
+import { SqliteDepsStore } from "@t3tools/ship-queue/depsStore";
 import { DEP_REPORT_ID_RE, DEP_REPO_NAME_RE } from "@t3tools/ship-queue/depsTypes";
 import { reconcileDueToolDrift } from "@t3tools/ship-queue/toolDriftReconcile";
 import * as Config from "effect/Config";
@@ -173,7 +174,31 @@ export const handleShipQueueRoute = Effect.fn("DevtoolsShipQueueRoutes.handle")(
     if (!repo || !DEP_REPO_NAME_RE.test(repo)) {
       return jsonResponse({ error: "Invalid repository name" }, 400);
     }
-    if (!resolveRegisteredRepoPrimary(queueRoot, repo)) {
+    const rawCheckout =
+      typeof parsed.value.checkout === "string" ? parsed.value.checkout.trim() : "";
+    let verifiedCheckout: string | undefined;
+    if (rawCheckout) {
+      const store = new SqliteDepsStore(queueRoot);
+      try {
+        const state = store.getRepoState(repo);
+        if (state?.checkouts && Object.hasOwn(state.checkouts, rawCheckout)) {
+          verifiedCheckout = rawCheckout;
+        }
+      } finally {
+        store.close();
+      }
+      if (!verifiedCheckout) {
+        return jsonResponse(
+          {
+            ok: false,
+            exitCode: 2,
+            data: null,
+            error: "checkout path is not an active dependency hold checkout for this repository",
+          },
+          400,
+        );
+      }
+    } else if (!resolveRegisteredRepoPrimary(queueRoot, repo)) {
       return jsonResponse(
         {
           ok: false,
@@ -193,7 +218,10 @@ export const handleShipQueueRoute = Effect.fn("DevtoolsShipQueueRoutes.handle")(
           readonly reason?: string;
           readonly error?: string;
         }>((resolve) => {
-          scanShipQueueDepsRepo({ queueRoot, onClaim: resolve }, { repo })
+          scanShipQueueDepsRepo(
+            { queueRoot, onClaim: resolve },
+            { repo, ...(verifiedCheckout ? { checkout: verifiedCheckout } : {}) },
+          )
             .then((res) =>
               resolve({ started: false, error: res.error ?? "the scan could not start" }),
             )

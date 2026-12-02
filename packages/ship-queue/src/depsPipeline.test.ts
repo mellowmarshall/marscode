@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Real git/SQLite behavioral tests for Renovate ecosystems, age/major policy, concurrency, preparation, and worker gate.
+// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Real git/SQLite behavioral tests for Renovate ecosystems, age/major policy, concurrency, preparation, and worker gate.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
@@ -14,7 +14,7 @@ import {
   normalizeDepRepoKey,
   resolveSafeTmpDir,
 } from "./depsEcosystems.ts";
-import { listShipQueueDeps } from "./depsEngine.ts";
+import { decideShipQueueDeps, listShipQueueDeps } from "./depsEngine.ts";
 import { isDepsExemptRepo, resolveDepsException } from "./depsExceptions.ts";
 import { runDepPatchExport } from "./depsExportPatch.ts";
 import { bindSubmittedDepAttempt, checkJobDepsGate, recordDepAttemptOutcome } from "./depsGate.ts";
@@ -50,6 +50,18 @@ function git(cwd: string, args: ReadonlyArray<string>): string {
       GIT_COMMITTER_EMAIL: "test@example.com",
     },
   }).trim();
+}
+
+function initGitRepo(dir: string, files: Readonly<Record<string, string>>): string {
+  git(dir, ["init", "-b", "main"]);
+  for (const [rel, content] of Object.entries(files)) {
+    const abs = NodePath.join(dir, rel);
+    NodeFS.mkdirSync(NodePath.dirname(abs), { recursive: true });
+    NodeFS.writeFileSync(abs, content);
+  }
+  git(dir, ["add", "."]);
+  git(dir, ["commit", "-m", "initial"]);
+  return dir;
 }
 
 afterEach(() => {
@@ -976,5 +988,488 @@ describe("depsExportPatch, depsPrepare, and depsGate lifecycle", () => {
     expect(env.TMPDIR).not.toBe(ghostDir);
     expect(NodeFS.statSync(env.TMPDIR!).isDirectory()).toBe(true);
     expect(NodeFS.statSync(resolveSafeTmpDir()).isDirectory()).toBe(true);
+  });
+
+  it("auto-scans PR checkout when clean main differs from branch deps and clears immediately if clean", async () => {
+    const queueRoot = mkTemp("sq-checkout-clean-q-");
+    const repo = initGitRepo(mkTemp("sq-checkout-clean-repo-"), {
+      "Cargo.toml": '[package]\nname = "demo"\nversion = "0.1.0"\n',
+    });
+    const baseCommit = git(repo, ["rev-parse", "HEAD"]);
+    writeRegistration(queueRoot, "acme/demo", { primary: repo, remoteUrl: "" });
+    git(repo, ["checkout", "-b", "feat/add-crate"]);
+    NodeFS.writeFileSync(
+      NodePath.join(repo, "Cargo.toml"),
+      '[package]\nname = "demo"\nversion = "0.1.0"\n[dependencies]\nserde = "1.0.210"\n',
+    );
+    git(repo, ["add", "Cargo.toml"]);
+    git(repo, ["commit", "-m", "add serde"]);
+    const branchSha = git(repo, ["rev-parse", "HEAD"]);
+    const baseFiles = (await readRepoDependencyFilesAtRef({ repoDir: repo, ref: baseCommit }))
+      .files;
+    const branchFiles = (await readRepoDependencyFilesAtRef({ repoDir: repo, ref: branchSha }))
+      .files;
+    const now = 1_800_000_000;
+
+    const store = new SqliteDepsStore(queueRoot);
+    try {
+      store.saveRepoState(
+        {
+          repo: "acme_demo",
+          holding: true,
+          holdingSince: now - 60,
+          report: {
+            id: "acme_demo:cleanmain",
+            status: "clean",
+            created: now - 30,
+            files: baseFiles,
+            updates: [],
+            source: { kind: "main", commit: baseCommit },
+            lookup: "renovate",
+          },
+        },
+        now,
+      );
+    } finally {
+      store.close();
+    }
+
+    expect(
+      evaluateDepsGate({
+        queueRoot,
+        repo: "acme/demo",
+        jobId: "j-clean",
+        worktree: repo,
+        files: branchFiles,
+        nowEpochSec: () => now,
+      }),
+    ).toEqual({ allowed: false, reason: "checkout_scan_required" });
+
+    const clock = { now: () => new Date(now * 1000).toISOString() };
+    const job = createJob(
+      queueRoot,
+      {
+        repo: "acme/demo",
+        primary: repo,
+        worktree: repo,
+        branch: "feat/add-crate",
+        base_branch: "main",
+        remote: "origin",
+        head_sha: branchSha,
+        title: "Add crate",
+      },
+      "Body",
+      clock,
+    );
+    const fakeDeps = {
+      root: queueRoot,
+      run: nodeProcessRunner,
+      clock,
+    } as ShipQueueDeps;
+
+    let scanCalls = 0;
+    const outcome = await checkJobDepsGate(fakeDeps, job.record, branchSha, undefined, {
+      lookup: async () => {
+        scanCalls += 1;
+        return { updates: [], incomplete: [] };
+      },
+    });
+    expect(outcome).toBe("go");
+    expect(scanCalls).toBe(1);
+    expect(readJob(queueRoot, job.id)?.waiting_for).toBeUndefined();
+    const summary = listShipQueueDeps(queueRoot, () => now).repos.find(
+      (r) => r.repo === "acme_demo",
+    );
+    expect(summary?.holding).toBe(false);
+  });
+
+  it("surfaces checkout hold with checkout report ID on outdated branch deps and unblocks on reject", async () => {
+    const queueRoot = mkTemp("sq-checkout-hold-q-");
+    const repo = initGitRepo(mkTemp("sq-checkout-hold-repo-"), {
+      "Cargo.toml": '[package]\nname = "demo"\nversion = "0.1.0"\n',
+    });
+    const baseCommit = git(repo, ["rev-parse", "HEAD"]);
+    writeRegistration(queueRoot, "acme/demo", { primary: repo, remoteUrl: "" });
+    git(repo, ["checkout", "-b", "feat/outdated-crate"]);
+    NodeFS.writeFileSync(
+      NodePath.join(repo, "Cargo.toml"),
+      '[package]\nname = "demo"\nversion = "0.1.0"\n[dependencies]\nserde = "1.0.100"\n',
+    );
+    git(repo, ["add", "Cargo.toml"]);
+    git(repo, ["commit", "-m", "add older serde"]);
+    const branchSha = git(repo, ["rev-parse", "HEAD"]);
+    const baseFiles = (await readRepoDependencyFilesAtRef({ repoDir: repo, ref: baseCommit }))
+      .files;
+    const now = 1_800_000_000;
+
+    const store = new SqliteDepsStore(queueRoot);
+    try {
+      store.saveRepoState(
+        {
+          repo: "acme_demo",
+          holding: true,
+          holdingSince: now - 60,
+          report: {
+            id: "acme_demo:cleanmain",
+            status: "clean",
+            created: now - 30,
+            files: baseFiles,
+            updates: [],
+            source: { kind: "main", commit: baseCommit },
+            lookup: "renovate",
+          },
+        },
+        now,
+      );
+    } finally {
+      store.close();
+    }
+
+    const clock = { now: () => new Date(now * 1000).toISOString() };
+    const job = createJob(
+      queueRoot,
+      {
+        repo: "acme/demo",
+        primary: repo,
+        worktree: repo,
+        branch: "feat/outdated-crate",
+        base_branch: "main",
+        remote: "origin",
+        head_sha: branchSha,
+        title: "Add outdated crate",
+      },
+      "Body",
+      clock,
+    );
+    const fakeDeps = {
+      root: queueRoot,
+      run: nodeProcessRunner,
+      clock,
+    } as ShipQueueDeps;
+
+    let scanCalls = 0;
+    const first = await checkJobDepsGate(fakeDeps, job.record, branchSha, undefined, {
+      lookup: async () => {
+        scanCalls += 1;
+        return {
+          updates: [
+            {
+              manager: "cargo",
+              packageFile: "Cargo.toml",
+              depName: "serde",
+              currentValue: "1.0.100",
+              newValue: "1.0.210",
+            },
+          ],
+          incomplete: [],
+        };
+      },
+    });
+    expect(first).toBe("blocked");
+    expect(scanCalls).toBe(1);
+    expect(readJob(queueRoot, job.id)?.waiting_for).toBe("dependencies");
+
+    const listed = listShipQueueDeps(queueRoot, () => now).repos.find(
+      (r) => r.repo === "acme_demo",
+    );
+    expect(listed?.holding).toBe(true);
+    expect(listed?.reportScope).toBe("checkout");
+    expect(listed?.checkoutPath).toBe(NodePath.resolve(repo));
+    expect(listed?.reportId).not.toBe("acme_demo:cleanmain");
+    expect(listed?.updates).toHaveLength(1);
+    expect(readLog(queueRoot, job.id)).toContain(`decision_required:${listed?.reportId}`);
+
+    // Subsequent worker tick must reuse the recorded checkout report without re-scanning.
+    const second = await checkJobDepsGate(
+      fakeDeps,
+      readJob(queueRoot, job.id)!,
+      branchSha,
+      undefined,
+      {
+        lookup: async () => {
+          scanCalls += 1;
+          return { updates: [], incomplete: [] };
+        },
+      },
+    );
+    expect(second).toBe("blocked");
+    expect(scanCalls).toBe(1);
+
+    // Owner rejects the checkout report (24h); summary clears and the held job resumes.
+    const decided = await decideShipQueueDeps(
+      {
+        queueRoot,
+        run: nodeProcessRunner,
+        nowEpochSec: () => now + 5,
+        requestOwnerApproval: async () => ({
+          ok: true,
+          approved: true,
+          actor: "owner",
+          reason: "allow branch dep",
+        }),
+      },
+      {
+        reportId: listed!.reportId!,
+        decision: "reject",
+        cwd: repo,
+        reason: "allow branch dep",
+      },
+    );
+    expect(decided.ok).toBe(true);
+    const afterReject = listShipQueueDeps(queueRoot, () => now + 5).repos.find(
+      (r) => r.repo === "acme_demo",
+    );
+    expect(afterReject?.holding).toBe(false);
+
+    const resumed = await checkJobDepsGate(fakeDeps, readJob(queueRoot, job.id)!, branchSha);
+    expect(resumed).toBe("go");
+    expect(readJob(queueRoot, job.id)?.waiting_for).toBeUndefined();
+  });
+
+  it("caches a failed checkout scan without looping and exposes the checkout error hold", async () => {
+    const queueRoot = mkTemp("sq-checkout-err-q-");
+    const repo = initGitRepo(mkTemp("sq-checkout-err-repo-"), {
+      "Cargo.toml": '[package]\nname = "demo"\nversion = "0.1.0"\n',
+    });
+    const baseCommit = git(repo, ["rev-parse", "HEAD"]);
+    writeRegistration(queueRoot, "acme/demo", { primary: repo, remoteUrl: "" });
+    git(repo, ["checkout", "-b", "feat/err-crate"]);
+    NodeFS.writeFileSync(
+      NodePath.join(repo, "Cargo.toml"),
+      '[package]\nname = "demo"\nversion = "0.1.0"\n[dependencies]\ntokio = "1.0"\n',
+    );
+    git(repo, ["add", "Cargo.toml"]);
+    git(repo, ["commit", "-m", "add tokio"]);
+    const branchSha = git(repo, ["rev-parse", "HEAD"]);
+    const baseFiles = (await readRepoDependencyFilesAtRef({ repoDir: repo, ref: baseCommit }))
+      .files;
+    const now = 1_800_000_000;
+
+    const store = new SqliteDepsStore(queueRoot);
+    try {
+      store.saveRepoState(
+        {
+          repo: "acme_demo",
+          holding: true,
+          holdingSince: now - 60,
+          report: {
+            id: "acme_demo:cleanmain",
+            status: "clean",
+            created: now - 30,
+            files: baseFiles,
+            updates: [],
+            source: { kind: "main", commit: baseCommit },
+            lookup: "renovate",
+          },
+        },
+        now,
+      );
+    } finally {
+      store.close();
+    }
+
+    const clock = { now: () => new Date(now * 1000).toISOString() };
+    const job = createJob(
+      queueRoot,
+      {
+        repo: "acme/demo",
+        primary: repo,
+        worktree: repo,
+        branch: "feat/err-crate",
+        base_branch: "main",
+        remote: "origin",
+        head_sha: branchSha,
+        title: "Err crate",
+      },
+      "Body",
+      clock,
+    );
+    const fakeDeps = {
+      root: queueRoot,
+      run: nodeProcessRunner,
+      clock,
+    } as ShipQueueDeps;
+
+    let scanCalls = 0;
+    const first = await checkJobDepsGate(fakeDeps, job.record, branchSha, undefined, {
+      lookup: async () => {
+        scanCalls += 1;
+        throw new Error("renovate offline");
+      },
+    });
+    expect(first).toBe("blocked");
+    expect(scanCalls).toBe(1);
+
+    const listed = listShipQueueDeps(queueRoot, () => now).repos.find(
+      (r) => r.repo === "acme_demo",
+    );
+    expect(listed?.holding).toBe(true);
+    expect(listed?.reportScope).toBe("checkout");
+    expect(listed?.status).toBe("unknown");
+    expect(listed?.error).toContain("renovate offline");
+
+    const second = await checkJobDepsGate(
+      fakeDeps,
+      readJob(queueRoot, job.id)!,
+      branchSha,
+      undefined,
+      {
+        lookup: async () => {
+          scanCalls += 1;
+          return { updates: [], incomplete: [] };
+        },
+      },
+    );
+    expect(second).toBe("blocked");
+    expect(scanCalls).toBe(1);
+
+    // After DEP_RETRY_FAILED_S (45m), a transient checkout scan error retries automatically.
+    const laterDeps = {
+      root: queueRoot,
+      run: nodeProcessRunner,
+      clock: { now: () => new Date((now + 46 * 60) * 1000).toISOString() },
+    } as ShipQueueDeps;
+    const retried = await checkJobDepsGate(
+      laterDeps,
+      readJob(queueRoot, job.id)!,
+      branchSha,
+      undefined,
+      {
+        lookup: async () => {
+          scanCalls += 1;
+          return { updates: [], incomplete: [] };
+        },
+      },
+    );
+    expect(retried).toBe("go");
+    expect(scanCalls).toBe(2);
+  });
+
+  it("surfaces multiple simultaneous blocking checkout holds for open jobs and ignores stale ended worktrees", async () => {
+    const queueRoot = mkTemp("sq-multi-checkout-q-");
+    const repoA = initGitRepo(mkTemp("sq-multi-checkout-a-"), {
+      "Cargo.toml": '[package]\nname = "demo"\nversion = "0.1.0"\n',
+    });
+    const repoB = initGitRepo(mkTemp("sq-multi-checkout-b-"), {
+      "Cargo.toml": '[package]\nname = "demo"\nversion = "0.1.0"\n',
+    });
+    const endedDir = mkTemp("sq-multi-checkout-ended-");
+    const now = 1_800_000_000;
+    const clock = { now: () => new Date(now * 1000).toISOString() };
+
+    const jobA = createJob(
+      queueRoot,
+      {
+        repo: "acme/demo",
+        primary: repoA,
+        worktree: repoA,
+        branch: "feat/a",
+        base_branch: "main",
+        remote: "origin",
+        head_sha: "1".repeat(40),
+        title: "Branch A",
+      },
+      "Body",
+      clock,
+    );
+    const jobB = createJob(
+      queueRoot,
+      {
+        repo: "acme/demo",
+        primary: repoA,
+        worktree: repoB,
+        branch: "feat/b",
+        base_branch: "main",
+        remote: "origin",
+        head_sha: "2".repeat(40),
+        title: "Branch B",
+      },
+      "Body",
+      clock,
+    );
+    expect(jobA.id).not.toBe(jobB.id);
+
+    const store = new SqliteDepsStore(queueRoot);
+    try {
+      store.saveRepoState(
+        {
+          repo: "acme_demo",
+          holding: true,
+          holdingSince: now - 100,
+          report: {
+            id: "acme_demo:cleanmain",
+            status: "clean",
+            created: now - 50,
+            files: { "Cargo.toml": "base" },
+            updates: [],
+            source: { kind: "main", commit: "0".repeat(40) },
+            lookup: "renovate",
+          },
+          checkouts: {
+            [NodePath.resolve(repoA)]: {
+              id: "acme_demo:wt-a",
+              status: "pending",
+              created: now - 30,
+              files: { "Cargo.toml": "a" },
+              updates: [
+                {
+                  packageFile: "Cargo.toml",
+                  depName: "serde",
+                  currentValue: "1.0.100",
+                  newValue: "1.0.210",
+                },
+              ],
+              source: { kind: "checkout", commit: "1".repeat(40) },
+              lookup: "renovate",
+            },
+            [NodePath.resolve(repoB)]: {
+              id: "acme_demo:wt-b",
+              status: "pending",
+              created: now - 20,
+              files: { "Cargo.toml": "b" },
+              updates: [
+                {
+                  packageFile: "Cargo.toml",
+                  depName: "tokio",
+                  currentValue: "1.0.0",
+                  newValue: "1.40.0",
+                },
+              ],
+              source: { kind: "checkout", commit: "2".repeat(40) },
+              lookup: "renovate",
+            },
+            [NodePath.resolve(endedDir)]: {
+              id: "acme_demo:wt-ended",
+              status: "pending",
+              created: now - 10,
+              files: { "Cargo.toml": "ended" },
+              updates: [
+                {
+                  packageFile: "Cargo.toml",
+                  depName: "anyhow",
+                  currentValue: "1.0.0",
+                  newValue: "1.0.95",
+                },
+              ],
+              source: { kind: "checkout", commit: "3".repeat(40) },
+              lookup: "renovate",
+            },
+          },
+        },
+        now,
+      );
+    } finally {
+      store.close();
+    }
+
+    const summary = listShipQueueDeps(queueRoot, () => now).repos.find(
+      (r) => r.repo === "acme_demo",
+    );
+    expect(summary?.holding).toBe(true);
+    expect(summary?.reportId).toBe("acme_demo:wt-b");
+    expect(summary?.checkoutHolds?.map((h) => h.reportId)).toEqual([
+      "acme_demo:wt-b",
+      "acme_demo:wt-a",
+    ]);
   });
 });

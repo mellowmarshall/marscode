@@ -40,7 +40,7 @@ export function notifyThreadApproval(input: {
 }): void {
   if (!markAlerted(input.alertKey)) return;
 
-  const { notificationMode, inAppNotificationsEnabled } = getClientSettings();
+  const { notificationMode } = getClientSettings();
   const guardPref = input.isGuard ? readGuardNotificationMode() : "follow";
   if (guardPref === "off") return;
 
@@ -62,7 +62,7 @@ export function notifyThreadApproval(input: {
     document.hasFocus();
 
   if (visibleAndFocused) {
-    if (inAppNotificationsEnabled && !input.isViewingThread) {
+    if (!input.isViewingThread) {
       const toastId = toastManager.add({
         type: "warning",
         title: input.title,
@@ -83,6 +83,10 @@ export function notifyThreadApproval(input: {
       });
     }
     return;
+  }
+
+  if (guardPref !== "silent") {
+    void window.desktopBridge?.setWindowAttention?.(true).catch(() => undefined);
   }
 
   const shouldShowDesktop =

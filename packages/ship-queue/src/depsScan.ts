@@ -12,6 +12,7 @@ import {
   ACTIVE_DEP_ATTEMPT_STATES,
   DEP_DAY_S,
   DEP_REPO_NAME_RE,
+  depFilesEqual,
   type DepReportRecord,
   type DepRepoState,
 } from "./depsTypes.ts";
@@ -54,15 +55,32 @@ function stableDigest(value: unknown): string {
   return NodeCrypto.createHash("sha256").update(JSON.stringify(value)).digest("hex");
 }
 
-function filesEqual(
-  a: Readonly<Record<string, string>> | undefined,
-  b: Readonly<Record<string, string>> | undefined,
-): boolean {
-  if (!a || !b) return false;
-  const keysA = Object.keys(a).toSorted();
-  const keysB = Object.keys(b).toSorted();
-  if (keysA.length !== keysB.length) return false;
-  return keysA.every((k, i) => k === keysB[i] && a[k] === b[k]);
+function findMatchingCheckoutReport(
+  state: DepRepoState,
+  worktree: string,
+  files: Readonly<Record<string, string>>,
+  now: number,
+): DepReportRecord | null {
+  if (!state.checkouts) return null;
+  const resolved = worktree.trim() ? NodePath.resolve(worktree) : "";
+  const direct = resolved ? state.checkouts[resolved] : undefined;
+  if (direct && Number.isFinite(direct.created) && direct.created > now - DEP_DAY_S) {
+    if (depFilesEqual(direct.files, files)) return direct;
+    if (
+      direct.status === "unknown" &&
+      Boolean(direct.error) &&
+      direct.created > now - DEP_RETRY_FAILED_S
+    ) {
+      return direct;
+    }
+  }
+  let newest: DepReportRecord | null = null;
+  for (const rep of Object.values(state.checkouts)) {
+    if (!Number.isFinite(rep.created) || rep.created <= now - DEP_DAY_S) continue;
+    if (!depFilesEqual(rep.files, files)) continue;
+    if (!newest || rep.created > newest.created) newest = rep;
+  }
+  return newest;
 }
 
 function clearScanStarted(
@@ -84,6 +102,7 @@ export async function scanShipQueueDepsRepo(
   input: {
     readonly repo: string;
     readonly checkout?: string | undefined;
+    readonly checkoutRef?: string | undefined;
     readonly due?: boolean | undefined;
   },
 ): Promise<DepsScanOutcome> {
@@ -150,6 +169,7 @@ export async function scanShipQueueDepsRepo(
             queueRoot: options.queueRoot,
             repo,
             checkout: input.checkout,
+            checkoutRef: input.checkoutRef,
             nowEpochSec: now,
             run: options.run,
             lookup: options.lookup,
@@ -163,11 +183,18 @@ export async function scanShipQueueDepsRepo(
         created: now,
         files: {},
         updates: [],
+        ...(input.checkout
+          ? { source: { kind: "checkout" as const, commit: input.checkoutRef?.trim() || "HEAD" } }
+          : {}),
         error: scanError,
       };
     }
 
-    if (scanError && resolveRegisteredRepoPrimary(options.queueRoot, repo) === null) {
+    if (
+      scanError &&
+      !input.checkout &&
+      resolveRegisteredRepoPrimary(options.queueRoot, repo) === null
+    ) {
       clearScanStarted(store, repo, claim.current, now);
       return { ok: false, error: scanError, report };
     }
@@ -323,7 +350,7 @@ export function evaluateDepsGate(input: {
         (attempt.status === "ready" ||
           attempt.status === "failed" ||
           attempt.status === "merging") &&
-        filesEqual(input.files, attempt.expected);
+        depFilesEqual(input.files, attempt.expected);
       return ok
         ? { allowed: true, reason: "approved_updater" }
         : { allowed: false, reason: `active_attempt:${attempt.id}` };
@@ -331,21 +358,36 @@ export function evaluateDepsGate(input: {
     if (
       state.decision &&
       state.decision.until > now &&
-      filesEqual(state.decision.files, input.files)
+      depFilesEqual(state.decision.files, input.files)
     ) {
       return { allowed: true, reason: `decision:${state.decision.kind}` };
     }
-    if (state.checkoutDecisions?.some((d) => d.until > now && filesEqual(d.files, input.files))) {
+    if (
+      state.checkoutDecisions?.some((d) => d.until > now && depFilesEqual(d.files, input.files))
+    ) {
       return { allowed: true, reason: "checkout_decision:reject" };
     }
-    if (
+    const mainCleanAndFresh =
       state.report?.status === "clean" &&
-      // Only a report that asked upstream proves there is nothing to update.
       Boolean(state.report.lookup) &&
-      state.report.created > now - DEP_DAY_S &&
-      filesEqual(state.report.files, input.files)
-    ) {
+      state.report.created > now - DEP_DAY_S;
+    if (mainCleanAndFresh && depFilesEqual(state.report?.files, input.files)) {
       return { allowed: true, reason: "clean_report" };
+    }
+    const checkoutReport = findMatchingCheckoutReport(state, input.worktree, input.files, now);
+    if (checkoutReport) {
+      if (
+        checkoutReport.status === "clean" &&
+        Boolean(checkoutReport.lookup) &&
+        depFilesEqual(checkoutReport.files, input.files)
+      ) {
+        return { allowed: true, reason: "clean_checkout_report" };
+      }
+      return { allowed: false, reason: `decision_required:${checkoutReport.id}` };
+    }
+    const mainDecided = Boolean(state.decision && state.decision.until > now);
+    if (mainCleanAndFresh || mainDecided) {
+      return { allowed: false, reason: "checkout_scan_required" };
     }
     return {
       allowed: false,

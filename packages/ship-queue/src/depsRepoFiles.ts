@@ -360,6 +360,7 @@ export async function defaultScanRepo(input: {
   readonly queueRoot: string;
   readonly repo: string;
   readonly checkout?: string | undefined;
+  readonly checkoutRef?: string | undefined;
   readonly nowEpochSec: number;
   readonly run?: ProcessRunner | undefined;
   readonly lookup?: typeof renovateLookup | undefined;
@@ -372,7 +373,7 @@ export async function defaultScanRepo(input: {
     throw new Error(`repository '${input.repo}' has no registered primary checkout`);
   }
 
-  let ref = "HEAD";
+  let ref = input.checkout ? input.checkoutRef?.trim() || "HEAD" : "HEAD";
   if (!input.checkout) {
     await run({
       command: "git",
