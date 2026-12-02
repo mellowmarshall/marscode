@@ -289,34 +289,45 @@ export const make = Effect.gen(function* () {
       const pendingRequests = projection.runtimeRequests.filter(
         (request) => request.status === "pending",
       );
+      const hasAnswerableQuestionCard = (
+        request: OrchestrationV2ThreadProjection["runtimeRequests"][number],
+      ) =>
+        request.kind === "user_input" &&
+        (projection.turnItems ?? []).some(
+          (item) =>
+            item.type === "user_input_request" &&
+            item.requestId === request.id &&
+            item.nodeId === request.nodeId &&
+            item.questions.length > 0 &&
+            item.questions.every((question) => question.question.trim().length > 0),
+        ) &&
+        !isProviderNativeSubagentThread(projection.thread);
       // The lost provider callback cannot resume; persisted questions can be
       // answered by a new user message in threads that accept messages.
       const questions = pendingRequests.filter(
         (request) =>
-          request.kind === "user_input" &&
-          request.responseCapability.type === "live" &&
-          projection.turnItems.some(
-            (item) =>
-              item.type === "user_input_request" &&
-              item.requestId === request.id &&
-              item.nodeId === request.nodeId &&
-              item.questions.length > 0 &&
-              item.questions.every((question) => question.question.trim().length > 0),
-          ) &&
-          !isProviderNativeSubagentThread(projection.thread),
+          request.responseCapability.type === "live" && hasAnswerableQuestionCard(request),
+      );
+      const retainedMessageRequestIds = new Set(
+        pendingRequests
+          .filter(
+            (request) =>
+              request.responseCapability.type === "message" && hasAnswerableQuestionCard(request),
+          )
+          .map((request) => request.id),
       );
       const recoveredRequestIds = new Set(questions.map((request) => request.id));
       const messageRequestNodeIds = new Set(
         pendingRequests
           .filter(
             (request) =>
-              request.responseCapability.type === "message" || recoveredRequestIds.has(request.id),
+              retainedMessageRequestIds.has(request.id) || recoveredRequestIds.has(request.id),
           )
           .map((request) => request.nodeId),
       );
       const requests = pendingRequests.filter(
         (request) =>
-          request.responseCapability.type !== "message" && !recoveredRequestIds.has(request.id),
+          !retainedMessageRequestIds.has(request.id) && !recoveredRequestIds.has(request.id),
       );
       // Delegated task rows, items and nodes stay open: the child settles them.
       const delegatedTaskNodeIds = new Set<string>([
@@ -673,6 +684,41 @@ export const make = Effect.gen(function* () {
             resolvedAt: now,
           },
         });
+        const orphanedNode = (projection.nodes ?? []).find(
+          (node) =>
+            node.id === request.nodeId &&
+            node.runtimeRequestId === request.id &&
+            (node.runId === null || !runs.some((run) => run.id === node.runId)) &&
+            isNonterminalTurnItemStatus(node.status),
+        );
+        if (orphanedNode !== undefined) {
+          events.push({
+            id: yield* allocateEventId(),
+            type: "node.updated",
+            threadId: projection.thread.id,
+            ...(orphanedNode.runId === null ? {} : { runId: orphanedNode.runId }),
+            nodeId: orphanedNode.id,
+            occurredAt: now,
+            payload: { ...orphanedNode, status: "cancelled", completedAt: now },
+          });
+        }
+        for (const item of (projection.turnItems ?? []).filter(
+          (candidate) =>
+            candidate.type === "user_input_request" &&
+            candidate.requestId === request.id &&
+            (candidate.runId === null || !runs.some((run) => run.id === candidate.runId)) &&
+            isNonterminalTurnItemStatus(candidate.status),
+        )) {
+          events.push({
+            id: yield* allocateEventId(),
+            type: "turn-item.updated",
+            threadId: projection.thread.id,
+            ...(item.runId === null ? {} : { runId: item.runId }),
+            ...(item.nodeId === null ? {} : { nodeId: item.nodeId }),
+            occurredAt: now,
+            payload: cancelledItem(item, now),
+          });
+        }
       }
       for (const run of runs) {
         events.push({

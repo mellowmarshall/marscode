@@ -37,7 +37,11 @@ it.effect("expires orphaned runtime requests before command readiness", () => {
     },
   );
   const projection = {
-    thread: { id: threadId },
+    thread: {
+      id: threadId,
+      lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
+      creationSource: "web",
+    },
     runtimeRequests: [
       {
         id: RuntimeRequestId.make("request_orphaned"),
@@ -86,12 +90,18 @@ it.effect("expires orphaned runtime requests before command readiness", () => {
 it.effect("preserves async questions across startup and shutdown", () => {
   const threadId = ThreadId.make("async-recovery-thread");
   const nodeId = NodeId.make("async-recovery-node");
+  const requestId = RuntimeRequestId.make("async-recovery-request");
   const projection = {
-    thread: { id: threadId },
+    thread: {
+      id: threadId,
+      lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
+      creationSource: "web",
+    },
     runtimeRequests: [
       {
-        id: RuntimeRequestId.make("async-recovery-request"),
+        id: requestId,
         nodeId,
+        kind: "user_input",
         status: "pending",
         responseCapability: { type: "message" },
       },
@@ -100,7 +110,16 @@ it.effect("preserves async questions across startup and shutdown", () => {
     providerThreads: [],
     runs: [],
     nodes: [],
-    turnItems: [],
+    turnItems: [
+      {
+        id: TurnItemId.make("async-recovery-item"),
+        nodeId,
+        type: "user_input_request",
+        requestId,
+        status: "waiting",
+        questions: [{ id: "q1", header: "Q1", question: "Continue?", options: [] }],
+      },
+    ],
   } as unknown as OrchestrationV2ThreadProjection;
   const commitCommand = vi.fn(() => Effect.die("an async question needs no process-loss write"));
   const layer = ProviderRuntimeRecovery.layer.pipe(
@@ -366,7 +385,11 @@ it.effect("cancels a stale waiting run when no checkpoint capture can finish it"
   let committedInput: Parameters<EventSink.EventSinkV2["Service"]["commitCommand"]>[0] | null =
     null;
   const projection = {
-    thread: { id: threadId },
+    thread: {
+      id: threadId,
+      lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
+      creationSource: "web",
+    },
     runtimeRequests: [],
     providerSessions: [],
     providerThreads: [],
@@ -705,7 +728,22 @@ it.effect.each([
               status: "completed",
             },
           ]
-        : [],
+        : scenario.endsWith("request")
+          ? [
+              {
+                id: TurnItemId.make("turn_item_pending_recovery_request"),
+                type: "user_input_request",
+                runId: scenario === "starting-own-request" ? runId : RunId.make("earlier-run"),
+                nodeId:
+                  scenario === "starting-own-request"
+                    ? rootNodeId
+                    : NodeId.make("other-run-request"),
+                requestId: RuntimeRequestId.make("pending-recovery-request"),
+                status: "waiting",
+                questions: [{ id: "q1", header: "Q1", question: "Continue?", options: [] }],
+              },
+            ]
+          : [],
   } as unknown as OrchestrationV2ThreadProjection;
   const layer = ProviderRuntimeRecovery.layer.pipe(
     Layer.provide(ServerSettings.layerTest()),
@@ -1700,3 +1738,110 @@ it.effect("leaves delegated tasks to their own child threads after process loss"
     assert.deepEqual(noted, [`subagent ${nativeSubagentId}`]);
   }).pipe(Effect.provide(layer));
 });
+
+it.effect(
+  "expires orphaned message-mode user_input requests without touching a newer request's node",
+  () => {
+    const threadId = ThreadId.make("orphaned-async-question-thread");
+    const collidedNodeId = NodeId.make("collided-elicitation-node");
+    const ownedNodeId = NodeId.make("orphaned-owned-node");
+    const staleCollidedRequestId = RuntimeRequestId.make("stale-collided-request");
+    const newerRequestId = RuntimeRequestId.make("newer-completed-request");
+    const staleOwnedRequestId = RuntimeRequestId.make("stale-owned-request");
+    let committedInput: Parameters<EventSink.EventSinkV2["Service"]["commitCommand"]>[0] | null =
+      null;
+    const projection = {
+      thread: {
+        id: threadId,
+        lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
+        creationSource: "web",
+      },
+      runtimeRequests: [
+        {
+          id: staleCollidedRequestId,
+          nodeId: collidedNodeId,
+          kind: "user_input",
+          status: "pending",
+          responseCapability: { type: "message" },
+        },
+        {
+          id: staleOwnedRequestId,
+          nodeId: ownedNodeId,
+          kind: "user_input",
+          status: "pending",
+          responseCapability: { type: "message" },
+        },
+      ],
+      providerSessions: [],
+      providerThreads: [],
+      runs: [],
+      attempts: [],
+      providerTurns: [],
+      messages: [],
+      subagents: [],
+      nodes: [
+        {
+          id: collidedNodeId,
+          runId: RunId.make("completed-run"),
+          runtimeRequestId: newerRequestId,
+          status: "completed",
+        },
+        {
+          id: ownedNodeId,
+          runId: RunId.make("cancelled-run"),
+          runtimeRequestId: staleOwnedRequestId,
+          status: "waiting",
+        },
+      ],
+      turnItems: [],
+    } as unknown as OrchestrationV2ThreadProjection;
+    const layer = ProviderRuntimeRecovery.layer.pipe(
+      Layer.provide(ServerSettings.layerTest()),
+      Layer.provide(
+        Layer.mergeAll(
+          Layer.mock(ProjectionStore.ProjectionStoreV2)({
+            getRecoveryThreadIds: () => Effect.succeed([threadId]),
+            getRuntimeRecoveryProjection: () => Effect.succeed(projection),
+          }),
+          Layer.mock(EventSink.EventSinkV2)({
+            commitCommand: (input) => {
+              committedInput = input;
+              return Effect.succeed({ committed: true, cancelledEffectCount: 0 } as never);
+            },
+          }),
+          IdAllocator.layer,
+          Layer.mock(EffectWorker.OrchestrationEffectWorkerV2)({
+            runRecoveryOnce: Effect.succeed(false),
+          }),
+          Layer.mock(EffectOutbox.EffectOutboxV2)({
+            reconcileAfterProcessLoss: Effect.succeed({ requeued: 0, cancelled: 0 }),
+            cancelUnsettled: () => Effect.succeed([]),
+            signalCancellations: () => Effect.void,
+          }),
+        ),
+      ),
+    );
+    return Effect.gen(function* () {
+      const recovery = yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService;
+      const summary = yield* recovery.reconcile("startup");
+      assert.equal(summary.closedRequests, 2);
+      const events = committedInput?.events ?? [];
+      for (const id of [staleCollidedRequestId, staleOwnedRequestId]) {
+        const updated = events.find(
+          (event) => event.type === "runtime-request.updated" && event.payload.id === id,
+        );
+        assert.isDefined(updated);
+        if (updated?.type === "runtime-request.updated") {
+          assert.equal(updated.payload.status, "expired");
+          assert.equal(updated.payload.responseCapability.type, "not_resumable");
+        }
+      }
+      const nodeEvents = events.filter((event) => event.type === "node.updated");
+      assert.lengthOf(nodeEvents, 1);
+      if (nodeEvents[0]?.type === "node.updated") {
+        assert.equal(nodeEvents[0].payload.id, ownedNodeId);
+        assert.equal(nodeEvents[0].payload.status, "cancelled");
+      }
+    }).pipe(Effect.provide(layer));
+  },
+);

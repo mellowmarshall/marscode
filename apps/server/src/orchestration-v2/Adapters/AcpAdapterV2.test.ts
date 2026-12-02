@@ -13408,6 +13408,126 @@ describe("AcpAdapterV2", () => {
         assert.notInclude(prompts.at(-1) ?? "", "external_mcp_app_item-1");
       }).pipe(Effect.provide(layerTest)),
   );
+
+  it.live(
+    "assigns distinct node and turn item ids to elicitations across resumed ACP sessions",
+    () =>
+      Effect.gen(function* () {
+        const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const mockAgentPath = yield* bundledMockAgentPath;
+        const instanceId = ProviderInstanceId.make("acp-test-elicitation-resumed-ids");
+        const threadId = ThreadId.make("thread-acp-elicitation-resumed-ids");
+        const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+          runtimeMode: "approval-required",
+          interactionMode: "default",
+          cwd: process.cwd(),
+        });
+        const modelSelection = { instanceId, model: "default" } as const;
+        const requestedSchema = {
+          type: "object",
+          properties: {
+            choice: {
+              type: "string",
+              title: "Choice",
+              description: "Pick an option",
+              enum: ["yes", "no"],
+            },
+          },
+          required: ["choice"],
+        };
+        const adapter = yield* makeAcpAdapterV2({
+          instanceId,
+          flavor: {
+            driver: ACP_TEST_DRIVER,
+            capabilities: AcpProviderCapabilitiesV2,
+            makeRuntime: makeMockRuntime({
+              childProcessSpawner,
+              mockAgentPath,
+              environment: {
+                T3_ACP_EMIT_ELICITATION: "1",
+                T3_ACP_ELICITATION_SCHEMA: JSON.stringify(requestedSchema),
+              },
+            }),
+          },
+          selfInvocation: yield* resolveSelfInvocation(),
+        });
+
+        const runElicitationTurn = (
+          sessionSuffix: string,
+          ordinal: number,
+          initialNativeThreadId?: string,
+        ) =>
+          Effect.scoped(
+            Effect.gen(function* () {
+              const runtime = yield* adapter.openSession({
+                threadId,
+                providerSessionId: ProviderSessionId.make(
+                  `provider-session-acp-elicitation-resumed-${sessionSuffix}`,
+                ),
+                modelSelection,
+                runtimePolicy,
+                ...(initialNativeThreadId === undefined
+                  ? {}
+                  : { initialNativeThreadId, initialProviderItemIdentityVersion: 2 as const }),
+              });
+              const providerThread = yield* runtime.ensureThread({
+                threadId,
+                modelSelection,
+                runtimePolicy,
+              });
+              yield* runtime.startTurn(
+                makeTurnInput({
+                  threadId,
+                  providerThread,
+                  instanceId,
+                  runtimePolicy,
+                  now: yield* DateTime.now,
+                  ordinal,
+                }),
+              );
+              const itemEvent = Option.getOrThrow(
+                yield* runtime.events.pipe(
+                  Stream.filter(
+                    (event) =>
+                      event.type === "turn_item.updated" &&
+                      event.turnItem.type === "user_input_request",
+                  ),
+                  Stream.runHead,
+                ),
+              );
+              if (
+                itemEvent.type !== "turn_item.updated" ||
+                itemEvent.turnItem.type !== "user_input_request"
+              ) {
+                return yield* Effect.die("Expected user_input_request turn item");
+              }
+              yield* runtime.respondToRuntimeRequest({
+                requestId: itemEvent.turnItem.requestId,
+                answers: { choice: "yes" },
+              });
+              yield* runtime.events.pipe(
+                Stream.filter((event) => event.type === "turn.terminal"),
+                Stream.runHead,
+              );
+              return {
+                nativeThreadId: providerThread.nativeThreadRef?.nativeId,
+                turnItem: itemEvent.turnItem,
+              };
+            }),
+          );
+
+        const first = yield* runElicitationTurn("s1", 1);
+        if (!first.nativeThreadId) {
+          return yield* Effect.die("Expected native thread id from first ACP elicitation turn");
+        }
+        const second = yield* runElicitationTurn("s2", 2, first.nativeThreadId);
+
+        assert.equal(second.nativeThreadId, first.nativeThreadId);
+        assert.notEqual(second.turnItem.requestId, first.turnItem.requestId);
+        assert.notEqual(second.turnItem.id, first.turnItem.id);
+        assert.notEqual(second.turnItem.nodeId, first.turnItem.nodeId);
+      }).pipe(Effect.provide(layerTest)),
+  );
 });
 
 describe("acpPostSettleContinuationOfferEvidence", () => {
