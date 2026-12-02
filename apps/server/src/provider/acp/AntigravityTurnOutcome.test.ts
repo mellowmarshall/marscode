@@ -224,6 +224,65 @@ describe("watchAntigravityPromptOutcome", () => {
         ]))?.failure.retryable,
         false,
       );
+      // A prompt-steer reads its own final step, but the model answering earlier in the turn counts.
+      const steered = (
+        beforeSteer: ReadonlyArray<readonly [number, Uint8Array]>,
+        afterSteer: ReadonlyArray<readonly [number, Uint8Array]>,
+      ) =>
+        Effect.gen(function* () {
+          const turnStart = yield* watchAntigravityPromptOutcome(profileDirectory, sessionId);
+          appendSteps(beforeSteer);
+          const check = yield* watchAntigravityPromptOutcome(
+            profileDirectory,
+            sessionId,
+            turnStart,
+          );
+          appendSteps(afterSteer);
+          return failureOf(yield* check({ stopReason: "end_turn" }));
+        });
+      assert.deepEqual(
+        yield* steered(
+          [
+            [USER_INPUT, input],
+            [PLANNER_RESPONSE, reply],
+          ],
+          [
+            [USER_INPUT, input],
+            [ERROR_MESSAGE, NOT_FOUND_ERROR],
+          ],
+        ),
+        {
+          ...reusable({
+            class: "provider_error",
+            message: "Requested entity was not found.",
+            code: "NOT_FOUND",
+            retryable: true,
+          }),
+          resumeWith: "continue",
+        },
+      );
+      assert.equal(
+        (yield* steered(
+          [[USER_INPUT, input]],
+          [
+            [USER_INPUT, input],
+            [ERROR_MESSAGE, NOT_FOUND_ERROR],
+          ],
+        ))?.failure.retryable,
+        false,
+      );
+      const errorBeforeSteer = [
+        [USER_INPUT, input],
+        [PLANNER_RESPONSE, reply],
+        [ERROR_MESSAGE, NOT_FOUND_ERROR],
+      ] as const;
+      assert.isUndefined(
+        yield* steered(errorBeforeSteer, [
+          [USER_INPUT, input],
+          [PLANNER_RESPONSE, reply],
+        ]),
+      );
+      assert.isUndefined(yield* steered(errorBeforeSteer, []));
       // A saved thinking block without a valid signature fails every later prompt.
       for (const error of [MISSING_SIGNATURE_ERROR, INVALID_SIGNATURE_ERROR]) {
         const outcome = yield* turn([
