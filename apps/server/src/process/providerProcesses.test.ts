@@ -96,10 +96,13 @@ describe.runIf(HostProcess.Platform.defaultValue() === "linux")("ProviderProcess
       expect(() => ownership.register?.(child.pid)).toThrow("Cannot identify spawned provider");
     }).pipe(
       Effect.scoped,
-      Effect.provide(ProcessLauncher.layerServer),
       Effect.provide(
-        ServerConfig.layerTest(process.cwd(), { prefix: "t3-launcher-ownership-" }).pipe(
-          Layer.provideMerge(NodeServices.layer),
+        ProcessLauncher.layerServer.pipe(
+          Layer.provideMerge(
+            ServerConfig.layerTest(process.cwd(), { prefix: "t3-launcher-ownership-" }).pipe(
+              Layer.provideMerge(NodeServices.layer),
+            ),
+          ),
         ),
       ),
     ),
