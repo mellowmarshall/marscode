@@ -101,11 +101,13 @@ function SecuritySettingsPanelInner() {
     environmentId ? readGuardExceptionsCache(environmentId) : null,
   );
   const [deployAuto, setDeployAuto] = useState<DeployAutoPayload | null>(null);
+  const [deployAutoError, setDeployAutoError] = useState(false);
   const [loading, setLoading] = useState(false);
   const [revokingId, setRevokingId] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const activeGrants = rawActiveGrants.filter((g) => isGrantActiveAt(g, nowMs));
   const exceptionsSeqRef = useRef(0);
+  const deployAutoSeqRef = useRef(0);
 
   const handleExceptionsChange = (next: GuardExceptionsPayload) => {
     exceptionsSeqRef.current += 1;
@@ -113,26 +115,32 @@ function SecuritySettingsPanelInner() {
     setExceptions(next);
   };
 
+  const handleDeployAutoChange = (next: DeployAutoPayload) => {
+    deployAutoSeqRef.current += 1;
+    setDeployAutoError(false);
+    setDeployAuto(next);
+  };
+
   const refreshAll = (envId: EnvironmentId) => {
-    const seq = ++exceptionsSeqRef.current;
+    const excSeq = ++exceptionsSeqRef.current;
+    const autoSeq = ++deployAutoSeqRef.current;
     setLoading(true);
     void fetchSecurityData(envId, !hostGuardsDisabled)
       .then(({ grantsRes, excRes, deployAutoRes }) => {
         if (grantsRes?.ok && Array.isArray(grantsRes.data?.grants)) {
           setActiveGrantsForEnv(envId, grantsRes.data.grants);
         }
-        if (excRes && excRes.ok && excRes.data && exceptionsSeqRef.current === seq) {
+        if (excRes && excRes.ok && excRes.data && exceptionsSeqRef.current === excSeq) {
           writeGuardExceptionsCache(envId, excRes.data);
           setExceptions(excRes.data);
         }
-        if (
-          deployAutoRes &&
-          deployAutoRes.ok &&
-          deployAutoRes.data &&
-          Array.isArray(deployAutoRes.data.rules) &&
-          exceptionsSeqRef.current === seq
-        ) {
-          setDeployAuto(deployAutoRes.data);
+        if (!hostGuardsDisabled && deployAutoSeqRef.current === autoSeq) {
+          if (deployAutoRes?.ok && deployAutoRes.data && Array.isArray(deployAutoRes.data.rules)) {
+            setDeployAuto(deployAutoRes.data);
+            setDeployAutoError(false);
+          } else {
+            setDeployAutoError(true);
+          }
         }
       })
       .finally(() => {
@@ -140,10 +148,11 @@ function SecuritySettingsPanelInner() {
       });
   };
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads active grants (always core) and policy exceptions (when Host guards is enabled)
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads active grants (always core) and policy exceptions/auto-deploy (when Host guards is enabled)
   useEffect(() => {
     if (!environmentId) return;
-    const seq = ++exceptionsSeqRef.current;
+    const excSeq = ++exceptionsSeqRef.current;
+    const autoSeq = ++deployAutoSeqRef.current;
     let cancelled = false;
     void fetchSecurityData(environmentId, !hostGuardsDisabled).then(
       ({ grantsRes, excRes, deployAutoRes }) => {
@@ -151,18 +160,17 @@ function SecuritySettingsPanelInner() {
         if (grantsRes?.ok && Array.isArray(grantsRes.data?.grants)) {
           setActiveGrantsForEnv(environmentId, grantsRes.data.grants);
         }
-        if (excRes && excRes.ok && excRes.data && exceptionsSeqRef.current === seq) {
+        if (excRes && excRes.ok && excRes.data && exceptionsSeqRef.current === excSeq) {
           writeGuardExceptionsCache(environmentId, excRes.data);
           setExceptions(excRes.data);
         }
-        if (
-          deployAutoRes &&
-          deployAutoRes.ok &&
-          deployAutoRes.data &&
-          Array.isArray(deployAutoRes.data.rules) &&
-          exceptionsSeqRef.current === seq
-        ) {
-          setDeployAuto(deployAutoRes.data);
+        if (!hostGuardsDisabled && deployAutoSeqRef.current === autoSeq) {
+          if (deployAutoRes?.ok && deployAutoRes.data && Array.isArray(deployAutoRes.data.rules)) {
+            setDeployAuto(deployAutoRes.data);
+            setDeployAutoError(false);
+          } else {
+            setDeployAutoError(true);
+          }
         }
       },
     );
@@ -351,7 +359,14 @@ function SecuritySettingsPanelInner() {
               <DeployAutoSettingsSection
                 environmentId={environmentId}
                 deployAuto={deployAuto}
-                onDeployAutoChange={setDeployAuto}
+                loading={
+                  Boolean(environmentId) &&
+                  !hostGuardsDisabled &&
+                  deployAuto === null &&
+                  !deployAutoError
+                }
+                loadError={deployAutoError}
+                onDeployAutoChange={handleDeployAutoChange}
               />
             </DevtoolsErrorBoundary>
           </SettingsSection>

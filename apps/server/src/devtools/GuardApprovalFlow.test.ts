@@ -985,12 +985,44 @@ describe("owner approval flows against a real broker", () => {
     broker.resolveRequest(manualReqId, { decision: "deny", reason: "manual check" });
     expect(await manualPromise).toMatchObject({ ok: false, skipped: true });
 
-    // 5. Dangling symlink at deployAutoPath is refused fail-closed with 403.
+    // 6. Dangling symlink, group-writable mode, and corrupt JSON fail closed without wiping rules.
     const linkPath = NodePath.join(dir, "dangling-auto.json");
     NodeFS.symlinkSync(NodePath.join(dir, "missing-target.json"), linkPath);
     const linkBroker = new GuardGrantBroker({ deployAutoPath: linkPath });
     expect(
       linkBroker.setDeployAuto({ repo: "example-org/example-repo", env: "test", enabled: true }),
+    ).toMatchObject({ ok: false, status: 403 });
+
+    const corruptPath = NodePath.join(dir, "corrupt-auto.json");
+    NodeFS.writeFileSync(corruptPath, "{broken-json", { mode: 0o600 });
+    const corruptBroker = new GuardGrantBroker({ deployAutoPath: corruptPath });
+    expect(corruptBroker.readDeployAuto().rules).toEqual([]);
+    expect(
+      corruptBroker.setDeployAuto({ repo: "example-org/example-repo", env: "test", enabled: true }),
+    ).toMatchObject({ ok: false, status: 500 });
+    expect(NodeFS.readFileSync(corruptPath, "utf8")).toBe("{broken-json");
+
+    const wideModePath = NodePath.join(dir, "wide-auto.json");
+    NodeFS.writeFileSync(
+      wideModePath,
+      JSON.stringify({
+        version: 1,
+        rules: [
+          {
+            repo: "example-org/example-repo",
+            env: "test",
+            enabledAt: new Date(FIXED_NOW).toISOString(),
+            enabledVia: "test",
+          },
+        ],
+      }),
+      { mode: 0o660 },
+    );
+    NodeFS.chmodSync(wideModePath, 0o660);
+    const wideBroker = new GuardGrantBroker({ deployAutoPath: wideModePath });
+    expect(wideBroker.readDeployAuto().rules).toEqual([]);
+    expect(
+      wideBroker.setDeployAuto({ repo: "example-org/example-repo", env: "test", enabled: false }),
     ).toMatchObject({ ok: false, status: 403 });
   });
 });

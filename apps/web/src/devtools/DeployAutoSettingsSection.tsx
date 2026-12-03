@@ -74,10 +74,14 @@ function mergeTargetRows(payload: DeployAutoPayload | null): ReadonlyArray<Merge
 export function DeployAutoSettingsSection({
   environmentId,
   deployAuto,
+  loading = false,
+  loadError = false,
   onDeployAutoChange,
 }: {
   readonly environmentId: EnvironmentId | null;
   readonly deployAuto: DeployAutoPayload | null;
+  readonly loading?: boolean | undefined;
+  readonly loadError?: boolean | undefined;
   readonly onDeployAutoChange: (next: DeployAutoPayload) => void;
 }) {
   const gt = useGT();
@@ -130,9 +134,17 @@ export function DeployAutoSettingsSection({
       </p>
       {rows.length === 0 ? (
         <p className="rounded-lg border border-border/60 bg-muted/20 px-4 py-5 text-sm text-muted-foreground">
-          {gt(
-            "No eligible deploy targets found yet. Click Auto on a default or test deploy approval card to enable auto-deploy for a repository.",
-          )}
+          {deployAuto === null
+            ? loadError
+              ? gt("Could not load auto-deploy settings.")
+              : loading
+                ? gt("Loading auto-deploy targets…")
+                : gt(
+                    "No eligible deploy targets found yet. Click Auto on a default or test deploy approval card to enable auto-deploy for a repository.",
+                  )
+            : gt(
+                "No eligible deploy targets found yet. Click Auto on a default or test deploy approval card to enable auto-deploy for a repository.",
+              )}
         </p>
       ) : (
         <div className="flex flex-col gap-2">
@@ -176,7 +188,7 @@ export function DeployAutoSettingsSection({
               <Button
                 size="xs"
                 variant={row.enabled ? "outline" : "success-outline"}
-                disabled={!environmentId || busyKey === row.key}
+                disabled={!environmentId || busyKey !== null}
                 onClick={() => handleToggle(row)}
               >
                 {row.enabled ? gt("Turn off") : gt("Enable Auto")}

@@ -882,7 +882,7 @@ describe("ship-queue generic deploy targets and prod-ahead-of-test guard", () =>
       `DEPLOY_SKIPPED job=${job2.id} reason=owner_skipped`,
     );
 
-    // 3. Defense-in-depth: refuse any broker reply claiming auto=true for prod.
+    // 3. Defense-in-depth: refuse any broker reply claiming auto=true OR approvedVia=t3-auto-deploy for prod.
     const sha3 = fixture.commitFile("prod-block.txt", "prod\n", "prod block commit");
     const job3 = makeJob(fixture, "703", "thread-auto", sha3);
     const badAutoProd = createSignedDeployApprovalEnvelope({
@@ -901,7 +901,6 @@ describe("ship-queue generic deploy targets and prod-ahead-of-test guard", () =>
         requestDeployApproval: async () => ({
           ok: true,
           env: "prod",
-          auto: true,
           approval: badAutoProd.envelope,
         }),
       },
@@ -910,6 +909,46 @@ describe("ship-queue generic deploy targets and prod-ahead-of-test guard", () =>
     );
     expect(readLog(fixture.root, job3.id)).toContain(
       `DEPLOY_EXIT=1 env=prod sha=${sha3.slice(0, 12)} error=auto_deploy_blocked_for_prod`,
+    );
+
+    // 4. Recovery after DEPLOY_PHASE_EXIT=0 refuses a duplicate auto=true test phase.
+    const sha4 = fixture.commitFile("dup-phase.txt", "dup\n", "dup phase commit");
+    const job4 = makeJob(fixture, "704", "thread-auto", sha4);
+    mark(
+      fixture.root,
+      job4.id,
+      `DEPLOY_APPROVED job=${job4.id} env=test sha=${sha4.slice(0, 12)} approval=t3d_p1 auto=true`,
+    );
+    mark(
+      fixture.root,
+      job4.id,
+      `DEPLOY_PHASE_EXIT=0 env=test sha=${sha4.slice(0, 12)} log=/tmp/p1.log`,
+    );
+    const dupAutoTest = createSignedDeployApprovalEnvelope({
+      repo: "acme/demo",
+      env: "test",
+      commitSha: sha4,
+      threadId: "thread-auto",
+      approvedVia: "t3-auto-deploy",
+      privateKeyPem: keys.privateKeyPem,
+      nowMs: Date.parse("2026-11-30T12:00:00.000Z"),
+    });
+    if (!dupAutoTest.ok) throw new Error(dupAutoTest.error);
+    await runPostMergeSync(
+      {
+        ...fixture.deps,
+        requestDeployApproval: async () => ({
+          ok: true,
+          env: "test",
+          auto: true,
+          approval: dupAutoTest.envelope,
+        }),
+      },
+      job4,
+      94,
+    );
+    expect(readLog(fixture.root, job4.id)).toContain(
+      `DEPLOY_EXIT=1 env=test sha=${sha4.slice(0, 12)} error=duplicate_auto_deploy_phase`,
     );
   });
 });

@@ -131,15 +131,13 @@ function resolveDeployGuardRequest(
     if (!isAutoDeployAllowedEnv(deployEnv)) {
       return { found: true, error: AUTO_DEPLOY_PROD_BLOCKED_ERROR };
     }
-    const saved = ctx.deployAuto.setEnabled({
-      repo: deploy.repo,
-      env: deployEnv,
-      enabled: true,
-      actor: approvedVia,
-      nowIso,
-    });
-    if (!saved.ok) {
-      return { found: true, error: saved.error };
+    const explicitTargetDeclared =
+      deployEnv === "default" ? deploy.targets.default : deploy.targets.test;
+    if (!explicitTargetDeclared) {
+      return {
+        found: true,
+        error: `Auto-deploy requires an explicit ${deployEnv === "default" ? "ship_deploy" : "ship_deploy_test"} target for ${deploy.repo}`,
+      };
     }
   }
   const signed = ctx.store.signDeployApproval({
@@ -151,6 +149,18 @@ function resolveDeployGuardRequest(
   });
   if (!signed.ok) {
     return { found: true, error: signed.error };
+  }
+  if (input.setAuto === true) {
+    const saved = ctx.deployAuto.setEnabled({
+      repo: deploy.repo,
+      env: deployEnv,
+      enabled: true,
+      actor: approvedVia,
+      nowIso,
+    });
+    if (!saved.ok) {
+      return { found: true, error: saved.error };
+    }
   }
   const approvalId = signed.envelope.payload.approvalId;
   const reason = sanitizeText(input.reason, 400) || `deploy approved in T3 Code (${deployEnv})`;

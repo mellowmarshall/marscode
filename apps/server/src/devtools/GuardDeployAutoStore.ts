@@ -1,8 +1,10 @@
 // @effect-diagnostics nodeBuiltinImport:off globalDate:off - Owner-controlled Auto-Deploy policy store (`0600`) for `default` and `test` targets (hard-blocking `prod`).
+import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
 import {
+  AUTO_DEPLOY_APPROVED_VIA,
   DEPLOY_APPROVAL_GUARD,
   isAutoDeployAllowedEnv,
   type AutoDeployEnv,
@@ -24,6 +26,7 @@ export const AUTO_DEPLOY_PROD_BLOCKED_ERROR =
   "Auto-deploy is blocked for prod; only 'default' and 'test' targets may use auto-deploy";
 
 const REPO_SLUG_RE = /^[a-z0-9._-]+(?:\/[a-z0-9._-]+)?$/;
+const CONTROL_AND_BIDI_RE = /[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g;
 const MAX_POLICY_BYTES = 64 * 1024;
 const MAX_CONF_BYTES = 128 * 1024;
 const DEPLOY_AUTO_FILENAME = "deploy-auto.json";
@@ -85,22 +88,34 @@ function sortRules(rules: Iterable<AutoDeployRule>): ReadonlyArray<AutoDeployRul
   );
 }
 
-function isOwnedRegularFile(filePath: string, maxBytes: number): boolean {
+function cleanCommandText(raw: string | undefined): string | undefined {
+  if (!raw) return undefined;
+  const cleaned = raw.replace(CONTROL_AND_BIDI_RE, " ").trim();
+  if (!cleaned) return undefined;
+  return cleaned.length > 240 ? cleaned.slice(0, 240) : cleaned;
+}
+
+function isOwnedRegularFile(
+  filePath: string,
+  maxBytes: number,
+  options?: { readonly rejectGroupWorldWrite?: boolean | undefined },
+): boolean {
   try {
     const st = NodeFS.lstatSync(filePath);
     if (!st.isFile() || st.isSymbolicLink() || st.size > maxBytes) return false;
     if (typeof process.getuid === "function" && st.uid !== process.getuid()) return false;
+    if (options?.rejectGroupWorldWrite === true && (st.mode & 0o022) !== 0) return false;
     return true;
   } catch {
     return false;
   }
 }
 
-function parsePolicyJson(raw: unknown): Map<string, AutoDeployRule> {
-  const map = new Map<string, AutoDeployRule>();
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return map;
+function parsePolicyJson(raw: unknown): Map<string, AutoDeployRule> | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const rec = raw as Record<string, unknown>;
-  if (rec.version !== 1 || !Array.isArray(rec.rules)) return map;
+  if (rec.version !== 1 || !Array.isArray(rec.rules)) return null;
+  const map = new Map<string, AutoDeployRule>();
   for (const item of rec.rules) {
     if (!item || typeof item !== "object" || Array.isArray(item)) continue;
     const entry = item as Record<string, unknown>;
@@ -136,14 +151,80 @@ export class GuardDeployAutoStore {
         : null;
   }
 
-  private loadMap(): Map<string, AutoDeployRule> {
+  private loadMapForRead(): Map<string, AutoDeployRule> {
     if (!this.filePath) return new Map(this.memoryRules);
-    if (!isOwnedRegularFile(this.filePath, MAX_POLICY_BYTES)) return new Map();
+    if (!isOwnedRegularFile(this.filePath, MAX_POLICY_BYTES, { rejectGroupWorldWrite: true })) {
+      return new Map();
+    }
     try {
       const text = NodeFS.readFileSync(this.filePath, "utf8");
-      return parsePolicyJson(JSON.parse(text));
+      return parsePolicyJson(JSON.parse(text)) ?? new Map();
     } catch {
       return new Map();
+    }
+  }
+
+  private loadMapForWrite():
+    | { readonly ok: true; readonly map: Map<string, AutoDeployRule> }
+    | { readonly ok: false; readonly status: number; readonly error: string } {
+    if (!this.filePath) return { ok: true, map: new Map(this.memoryRules) };
+    let st: NodeFS.Stats;
+    try {
+      st = NodeFS.lstatSync(this.filePath);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
+        return { ok: true, map: new Map() };
+      }
+      return {
+        ok: false,
+        status: 500,
+        error: `Cannot inspect auto-deploy policy file: ${err instanceof Error ? err.message : String(err)}`,
+      };
+    }
+    if (st.isSymbolicLink() || !st.isFile()) {
+      return {
+        ok: false,
+        status: 403,
+        error: "Refusing to write non-regular auto-deploy policy file",
+      };
+    }
+    if (typeof process.getuid === "function" && st.uid !== process.getuid()) {
+      return {
+        ok: false,
+        status: 403,
+        error: "Auto-deploy policy file is not owned by the current user",
+      };
+    }
+    if ((st.mode & 0o022) !== 0) {
+      return {
+        ok: false,
+        status: 403,
+        error: "Auto-deploy policy file has unsafe group or world write permissions",
+      };
+    }
+    if (st.size > MAX_POLICY_BYTES) {
+      return {
+        ok: false,
+        status: 500,
+        error: "Auto-deploy policy file exceeds maximum size",
+      };
+    }
+    try {
+      const parsed = parsePolicyJson(JSON.parse(NodeFS.readFileSync(this.filePath, "utf8")));
+      if (!parsed) {
+        return {
+          ok: false,
+          status: 500,
+          error: "Auto-deploy policy file is corrupted; refusing to overwrite existing rules",
+        };
+      }
+      return { ok: true, map: parsed };
+    } catch {
+      return {
+        ok: false,
+        status: 500,
+        error: "Auto-deploy policy file contains malformed JSON; refusing to overwrite",
+      };
     }
   }
 
@@ -158,10 +239,15 @@ export class GuardDeployAutoStore {
       return { ok: true };
     }
     const dir = NodePath.dirname(this.filePath);
+    let tmpPath: string | null = null;
     try {
       NodeFS.mkdirSync(dir, { recursive: true, mode: 0o700 });
       const dirStat = NodeFS.lstatSync(dir);
-      if (!dirStat.isDirectory() || dirStat.isSymbolicLink()) {
+      if (
+        !dirStat.isDirectory() ||
+        dirStat.isSymbolicLink() ||
+        (typeof process.getuid === "function" && dirStat.uid !== process.getuid())
+      ) {
         return { ok: false, status: 403, error: "Auto-deploy policy directory is unsafe" };
       }
       try {
@@ -180,15 +266,41 @@ export class GuardDeployAutoStore {
             error: "Auto-deploy policy file is not owned by the current user",
           };
         }
+        if ((existing.mode & 0o022) !== 0) {
+          return {
+            ok: false,
+            status: 403,
+            error: "Auto-deploy policy file has unsafe group or world write permissions",
+          };
+        }
       } catch (statErr) {
         if ((statErr as NodeJS.ErrnoException)?.code !== "ENOENT") throw statErr;
       }
-      const payload = { version: 1, rules: sortRules(map.values()) };
-      const tmp = `${this.filePath}.${process.pid}.${Date.now()}.tmp`;
-      NodeFS.writeFileSync(tmp, `${JSON.stringify(payload, null, 2)}\n`, { mode: 0o600 });
-      NodeFS.renameSync(tmp, this.filePath);
+      const serialized = `${JSON.stringify({ version: 1, rules: sortRules(map.values()) }, null, 2)}\n`;
+      tmpPath = `${this.filePath}.${process.pid}.${NodeCrypto.randomBytes(6).toString("hex")}.tmp`;
+      const flags =
+        NodeFS.constants.O_CREAT |
+        NodeFS.constants.O_EXCL |
+        NodeFS.constants.O_WRONLY |
+        (NodeFS.constants.O_NOFOLLOW ?? 0);
+      const fd = NodeFS.openSync(tmpPath, flags, 0o600);
+      try {
+        NodeFS.writeSync(fd, serialized, undefined, "utf8");
+        NodeFS.fchmodSync(fd, 0o600);
+      } finally {
+        NodeFS.closeSync(fd);
+      }
+      NodeFS.renameSync(tmpPath, this.filePath);
+      tmpPath = null;
       return { ok: true };
     } catch (err) {
+      if (tmpPath) {
+        try {
+          NodeFS.unlinkSync(tmpPath);
+        } catch {
+          // best-effort cleanup
+        }
+      }
       return {
         ok: false,
         status: 500,
@@ -198,13 +310,13 @@ export class GuardDeployAutoStore {
   }
 
   listRules(): ReadonlyArray<AutoDeployRule> {
-    return sortRules(this.loadMap().values());
+    return sortRules(this.loadMapForRead().values());
   }
 
   isEnabled(repo: string, env: AutoDeployEnv): boolean {
     const normalized = normalizeValidRepo(repo);
     if (!normalized || !isAutoDeployAllowedEnv(env)) return false;
-    return this.loadMap().has(ruleKey(normalized, env));
+    return this.loadMapForRead().has(ruleKey(normalized, env));
   }
 
   setEnabled(input: SetAutoDeployInput): SetAutoDeployResult {
@@ -221,7 +333,9 @@ export class GuardDeployAutoStore {
     if (typeof input.enabled !== "boolean") {
       return { ok: false, status: 400, error: "enabled must be a boolean" };
     }
-    const map = this.loadMap();
+    const loaded = this.loadMapForWrite();
+    if (!loaded.ok) return loaded;
+    const map = loaded.map;
     const key = ruleKey(repo, input.env);
     if (input.enabled) {
       map.set(key, {
@@ -245,7 +359,8 @@ export class GuardDeployAutoStore {
     if (deploy.targets.test) {
       if (
         deploy.targets.prod &&
-        deploy.testSha?.trim().toLowerCase() === deploy.sha.trim().toLowerCase()
+        (deploy.prodGuard.allowed ||
+          deploy.testSha?.trim().toLowerCase() === deploy.sha.trim().toLowerCase())
       ) {
         return null;
       }
@@ -273,7 +388,7 @@ export function tryAutoApproveDeployRequest(input: {
     env: autoEnv,
     commitSha: input.deploy.sha,
     threadId: input.effectiveThreadId,
-    approvedVia: "t3-auto-deploy",
+    approvedVia: AUTO_DEPLOY_APPROVED_VIA,
   });
   if (!signed.ok) {
     input.writeReply({ ok: false, error: signed.error });
@@ -310,7 +425,7 @@ export function tryAutoApproveDeployRequest(input: {
     auto: true,
     reason,
     approved_by: "human",
-    approved_via: "t3-auto-deploy",
+    approved_via: AUTO_DEPLOY_APPROVED_VIA,
     thread_id: input.effectiveThreadId,
   });
   return true;
@@ -339,18 +454,20 @@ function listKnownAutoDeployTargets(queueRoot: string): ReadonlyArray<KnownAutoD
       if (!repo) continue;
       const targets = declaredDeployTargets(decl);
       const commands = declaredDeployCommands(decl);
+      const defaultCmd = cleanCommandText(commands?.default);
+      const testCmd = cleanCommandText(commands?.test);
       if (targets.default) {
         byKey.set(ruleKey(repo, "default"), {
           repo,
           env: "default",
-          ...(commands?.default ? { command: commands.default } : {}),
+          ...(defaultCmd ? { command: defaultCmd } : {}),
         });
       }
       if (targets.test) {
         byKey.set(ruleKey(repo, "test"), {
           repo,
           env: "test",
-          ...(commands?.test ? { command: commands.test } : {}),
+          ...(testCmd ? { command: testCmd } : {}),
         });
       }
     } catch {

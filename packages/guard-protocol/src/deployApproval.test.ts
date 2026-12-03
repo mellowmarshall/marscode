@@ -359,5 +359,27 @@ describe("deployApproval", () => {
     expect(isAutoDeployAllowedEnv("both")).toBe(false);
     expect(isAutoDeployAllowedEnv("")).toBe(false);
     expect(isAutoDeployAllowedEnv(undefined)).toBe(false);
+
+    // Offline verification also refuses t3-auto-deploy envelopes targeting prod or both.
+    const pair = generateGuardSigningKeyPair();
+    const autoProd = createSignedDeployApprovalEnvelope({
+      repo: "acme/demo",
+      env: "prod",
+      commitSha: SHA_A,
+      threadId: "thread-1",
+      approvedVia: "t3-auto-deploy",
+      privateKeyPem: pair.privateKeyPem,
+      nowMs: FIXED_NOW,
+    });
+    expect(autoProd.ok).toBe(true);
+    if (!autoProd.ok) return;
+    expect(
+      verifyDeployApproval(autoProd.envelope, pair.publicKeyPem, {
+        repo: "acme/demo",
+        env: "prod",
+        commitSha: SHA_A,
+        nowMs: FIXED_NOW + 1_000,
+      }),
+    ).toMatchObject({ ok: false, error: "auto-deploy approval is not allowed for env 'prod'" });
   });
 });

@@ -4,6 +4,7 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
 import {
+  AUTO_DEPLOY_APPROVED_VIA,
   isAutoDeployAllowedEnv,
   type SignedDeployApprovalEnvelope,
 } from "@t3tools/guard-protocol/deploy-approval";
@@ -138,8 +139,17 @@ export async function runPostMergeDeploy(input: {
   }
 
   const commands = declaredDeployCommands(decl);
+  if (phaseDoneCount >= MAX_DEPLOY_PHASES) {
+    mark(
+      deps.root,
+      job.id,
+      `DEPLOY_EXIT=1 sha=${baseSha.slice(0, 12)} error=deploy_phase_limit_exceeded`,
+    );
+    if (job.waiting_for === "deploy") updateJob(deps.root, job.id, { waiting_for: undefined });
+    return;
+  }
   try {
-    for (let phase = 0; phase < MAX_DEPLOY_PHASES; phase += 1) {
+    for (let phase = phaseDoneCount; phase < MAX_DEPLOY_PHASES; phase += 1) {
       const currentState = phase === 0 ? state : readRepoDeployState(deps.root, repoKey);
       const prodGuard = await evaluateProdGuard({
         primary: job.primary,
@@ -197,7 +207,9 @@ export async function runPostMergeDeploy(input: {
           mark(deps.root, job.id, `DEPLOY_SKIPPED job=${job.id} reason=${markerValue(reason)}`);
           return;
         }
-        if (reply.auto === true && !isAutoDeployAllowedEnv(reply.env)) {
+        const isAutoReply =
+          reply.auto === true || reply.approval.payload.approvedVia === AUTO_DEPLOY_APPROVED_VIA;
+        if (isAutoReply && !isAutoDeployAllowedEnv(reply.env)) {
           appendLog(
             deps.root,
             job.id,
@@ -210,9 +222,22 @@ export async function runPostMergeDeploy(input: {
           );
           return;
         }
+        if (phase > 0 && isAutoReply) {
+          appendLog(
+            deps.root,
+            job.id,
+            `refusing duplicate auto-deploy phase for env '${reply.env}' after prior phase completed`,
+          );
+          mark(
+            deps.root,
+            job.id,
+            `DEPLOY_EXIT=1 env=${reply.env} sha=${baseSha.slice(0, 12)} error=duplicate_auto_deploy_phase`,
+          );
+          return;
+        }
 
         const approvalId = reply.approval.payload.approvalId;
-        const autoSuffix = reply.auto === true ? " auto=true" : "";
+        const autoSuffix = isAutoReply ? " auto=true" : "";
         mark(
           deps.root,
           job.id,
