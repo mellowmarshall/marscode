@@ -221,6 +221,55 @@ describe("Devtools Ship Queue deploy HTTP routes", () => {
         });
         expect(mcpDismiss.status).toBe(403);
 
+        // Auto-deploy routes require owner scopes (reject MCP/peer) and block prod.
+        const mcpAutoGet = yield* runHttp(handler, {
+          method: "GET",
+          url: "/api/devtools/guards/deploy-auto",
+          scopes: [AuthTerminalOperateScope, AuthAccessWriteScope],
+          subject: "mcp-agent-1",
+        });
+        expect(mcpAutoGet.status).toBe(403);
+
+        const autoEnableTest = yield* runHttp(handler, {
+          method: "POST",
+          url: "/api/devtools/guards/deploy-auto",
+          body: { repo: "acme/demo", env: "test", enabled: true },
+          scopes: [AuthTerminalOperateScope, AuthAccessWriteScope],
+        });
+        expect(autoEnableTest.status).toBe(200);
+        expect(autoEnableTest.json).toMatchObject({
+          ok: true,
+          rules: [expect.objectContaining({ repo: "acme/demo", env: "test" })],
+        });
+
+        const autoRejectProd = yield* runHttp(handler, {
+          method: "POST",
+          url: "/api/devtools/guards/deploy-auto",
+          body: { repo: "acme/demo", env: "prod", enabled: true },
+          scopes: [AuthTerminalOperateScope, AuthAccessWriteScope],
+        });
+        expect(autoRejectProd.status).toBe(400);
+        expect(String(autoRejectProd.json.error)).toContain("blocked for prod");
+
+        const autoList = yield* runHttp(handler, {
+          method: "GET",
+          url: "/api/devtools/guards/deploy-auto",
+          scopes: [AuthTerminalOperateScope, AuthAccessWriteScope],
+        });
+        expect(autoList.status).toBe(200);
+        expect(autoList.json).toMatchObject({
+          rules: [expect.objectContaining({ repo: "acme/demo", env: "test" })],
+        });
+
+        const autoDisableTest = yield* runHttp(handler, {
+          method: "POST",
+          url: "/api/devtools/guards/deploy-auto",
+          body: { repo: "acme/demo", env: "test", enabled: false },
+          scopes: [AuthTerminalOperateScope, AuthAccessWriteScope],
+        });
+        expect(autoDisableTest.status).toBe(200);
+        expect(autoDisableTest.json).toMatchObject({ ok: true, rules: [] });
+
         const blockedProd = yield* runHttp(handler, {
           method: "POST",
           url: "/api/devtools/ship-queue/deploys/trigger",

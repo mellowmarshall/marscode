@@ -25,6 +25,13 @@ import type {
   PendingEntry,
   SecretGrantProvider,
 } from "./GuardBrokerTypes.ts";
+import {
+  GuardDeployAutoStore,
+  readDeployAutoSnapshot,
+  type DeployAutoSnapshot,
+  type SetAutoDeployInput,
+  type SetAutoDeployResult,
+} from "./GuardDeployAutoStore.ts";
 import { GuardGrantStore } from "./GuardGrantStore.ts";
 import { defaultResolvePeerThreadId, type PeerThreadResolution } from "./GuardPeerIdentity.ts";
 import { readCachedPlaybookRepos, type PlaybookDiscoveryRoots } from "./PlaybookRepoDiscovery.ts";
@@ -72,6 +79,7 @@ export class GuardGrantBroker {
   private readonly exceptionsPathsOverride: ReadonlyArray<string> | undefined;
   private readonly playbookDiscoveryRoots: PlaybookDiscoveryRoots | undefined;
   private readonly store: GuardGrantStore;
+  private readonly deployAuto: GuardDeployAutoStore;
   private readonly resolvePeerThreadId: (
     socket: NodeNet.Socket,
     platform: NodeJS.Platform,
@@ -105,6 +113,10 @@ export class GuardGrantBroker {
       bundlePersistence: options.bundlePersistence,
       secretGrants: options.secretGrants,
       auditLogPath: options.auditLogPath,
+    });
+    this.deployAuto = new GuardDeployAutoStore({
+      signingStateDir: options.signingStateDir,
+      filePath: options.deployAutoPath,
     });
     this.hasCustomResolver = options.resolvePeerThreadId !== undefined;
     this.queueWorkerTrust = options.queueWorkerTrust ?? defaultQueueWorkerTrust();
@@ -193,6 +205,7 @@ export class GuardGrantBroker {
       maxPending: this.maxPending,
       pending: this.pending,
       store: this.store,
+      deployAuto: this.deployAuto,
       resolvePeer: (sock: NodeNet.Socket) => this.resolvePeerThreadId(sock, this.platform),
       emit: (ev: GuardBrokerEvent) => this.emit(ev),
       broadcastGrantsChanged: () => void this.broadcastGrantsChanged(),
@@ -384,6 +397,7 @@ export class GuardGrantBroker {
       {
         pending: this.pending,
         store: this.store,
+        deployAuto: this.deployAuto,
         grantTtlMs: this.defaultGrantTtlMs,
         broadcastGrantsChanged: () => void this.broadcastGrantsChanged(),
         flushPendingSockets: (entry, decision, payload, reason) =>
@@ -394,6 +408,14 @@ export class GuardGrantBroker {
       requestId,
       input,
     );
+  }
+
+  readDeployAuto(): DeployAutoSnapshot {
+    return readDeployAutoSnapshot(this.deployAuto, this.queueWorkerTrust.queueRoot);
+  }
+
+  setDeployAuto(input: SetAutoDeployInput): SetAutoDeployResult {
+    return this.deployAuto.setEnabled(input);
   }
 
   readAuditTail(limit = 50): ReadonlyArray<Record<string, unknown>> {

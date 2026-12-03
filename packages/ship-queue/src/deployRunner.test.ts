@@ -27,6 +27,7 @@ import {
   repoDeployApprovalsDir,
   repoDeployLockPath,
   repoDeployWorktreePath,
+  writeRepoDeployState,
 } from "./deployState.ts";
 import { createJob, mark, readJob, readLog, updateJob } from "./jobStore.ts";
 import { nodeProcessRunner } from "./nodeProcess.ts";
@@ -776,5 +777,178 @@ describe("ship-queue generic deploy targets and prod-ahead-of-test guard", () =>
       `DEPLOY_EXIT=1 sha=${sha.slice(0, 12)} error=interrupted_during_deploy`,
     );
     expect(readJob(fixture.root, job2.id)?.waiting_for).toBeUndefined();
+  });
+
+  it("auto-runs test then prompts prod on two-target repos, recovers after DEPLOY_PHASE_EXIT, and refuses auto prod", async () => {
+    const fixture = createFixture(
+      [
+        "ship_deploy_test=scripts/ship/ship-steps.sh deploy-test",
+        "ship_deploy_prod=scripts/ship/ship-steps.sh deploy-prod",
+      ],
+      [
+        "#!/usr/bin/env bash",
+        "set -euo pipefail",
+        'case "${1:-}" in',
+        '  deploy-test) printf "test:%s\\n" "$SHIP_QUEUE_DEPLOY_SHA" >> "${SHIP_QUEUE_STATE}/phase.log" ;;',
+        '  deploy-prod) printf "prod:%s\\n" "$SHIP_QUEUE_DEPLOY_SHA" >> "${SHIP_QUEUE_STATE}/phase.log" ;;',
+        "  *) exit 2 ;;",
+        "esac",
+        "",
+      ].join("\n"),
+    );
+    const sha = runGit(fixture.primary, ["rev-parse", "HEAD"]);
+    const keys = generateGuardSigningKeyPair();
+
+    // 1. Auto-approved test phase runs silently, writes DEPLOY_PHASE_EXIT=0, then prompts prod with prodGuard.allowed=true.
+    const job1 = makeJob(fixture, "701", "thread-auto", sha);
+    const seenPhases: Array<{ testSha?: string | undefined; prodAllowed: boolean }> = [];
+    let call = 0;
+    const autoThenProdDeps: ShipQueueDeps = {
+      ...fixture.deps,
+      requestDeployApproval: async ({ deploy }) => {
+        call += 1;
+        seenPhases.push({ testSha: deploy.testSha, prodAllowed: deploy.prodGuard.allowed });
+        const env = call === 1 ? "test" : "prod";
+        const signed = createSignedDeployApprovalEnvelope({
+          repo: deploy.repo,
+          env,
+          commitSha: deploy.sha,
+          threadId: "thread-auto",
+          approvedVia: call === 1 ? "t3-auto-deploy" : "test:owner",
+          privateKeyPem: keys.privateKeyPem,
+          nowMs: Date.parse("2026-11-30T12:00:00.000Z"),
+        });
+        if (!signed.ok) throw new Error(signed.error);
+        return {
+          ok: true,
+          env,
+          approval: signed.envelope,
+          ...(call === 1 ? { auto: true } : {}),
+        };
+      },
+    };
+
+    await runPostMergeSync(autoThenProdDeps, job1, 91);
+    expect(seenPhases).toEqual([
+      { testSha: undefined, prodAllowed: false },
+      { testSha: sha, prodAllowed: true },
+    ]);
+    const log1 = readLog(fixture.root, job1.id);
+    expect(log1).toContain(`DEPLOY_APPROVED job=${job1.id} env=test sha=${sha.slice(0, 12)}`);
+    expect(log1).toContain(" auto=true");
+    expect(log1).toContain(`DEPLOY_PHASE_EXIT=0 env=test sha=${sha.slice(0, 12)}`);
+    expect(log1).toContain(`DEPLOY_EXIT=0 env=prod sha=${sha.slice(0, 12)}`);
+    const state1 = readRepoDeployState(fixture.root, "acme/demo");
+    expect(state1?.testSha).toBe(sha);
+    expect(state1?.prodSha).toBe(sha);
+
+    // 2. Crash after DEPLOY_PHASE_EXIT=0 recovers cleanly into the prod prompt without re-running test.
+    const sha2 = fixture.commitFile("phase2.txt", "phase2\n", "phase2 commit");
+    const job2 = makeJob(fixture, "702", "thread-auto", sha2);
+    writeRepoDeployState(fixture.root, "acme/demo", {
+      version: 1,
+      repo: "acme/demo",
+      primary: fixture.primary,
+      testSha: sha2,
+      testDeployedAt: fixture.deps.clock.now(),
+      lastRecordedJobId: job2.id,
+    });
+    mark(
+      fixture.root,
+      job2.id,
+      `DEPLOY_APPROVED job=${job2.id} env=test sha=${sha2.slice(0, 12)} approval=t3d_auto auto=true`,
+    );
+    mark(
+      fixture.root,
+      job2.id,
+      `DEPLOY_PHASE_EXIT=0 env=test sha=${sha2.slice(0, 12)} log=/tmp/test.log`,
+    );
+    let recoveryCalls = 0;
+    await runPostMergeSync(
+      {
+        ...fixture.deps,
+        requestDeployApproval: async ({ deploy }) => {
+          recoveryCalls += 1;
+          expect(deploy.testSha).toBe(sha2);
+          expect(deploy.prodGuard.allowed).toBe(true);
+          return { ok: false, denied: true, skipped: true, error: "Skipped by owner" };
+        },
+      },
+      job2,
+      92,
+    );
+    expect(recoveryCalls).toBe(1);
+    expect(readLog(fixture.root, job2.id)).toContain(
+      `DEPLOY_SKIPPED job=${job2.id} reason=owner_skipped`,
+    );
+
+    // 3. Defense-in-depth: refuse any broker reply claiming auto=true OR approvedVia=t3-auto-deploy for prod.
+    const sha3 = fixture.commitFile("prod-block.txt", "prod\n", "prod block commit");
+    const job3 = makeJob(fixture, "703", "thread-auto", sha3);
+    const badAutoProd = createSignedDeployApprovalEnvelope({
+      repo: "acme/demo",
+      env: "prod",
+      commitSha: sha3,
+      threadId: "thread-auto",
+      approvedVia: "t3-auto-deploy",
+      privateKeyPem: keys.privateKeyPem,
+      nowMs: Date.parse("2026-11-30T12:00:00.000Z"),
+    });
+    if (!badAutoProd.ok) throw new Error(badAutoProd.error);
+    await runPostMergeSync(
+      {
+        ...fixture.deps,
+        requestDeployApproval: async () => ({
+          ok: true,
+          env: "prod",
+          approval: badAutoProd.envelope,
+        }),
+      },
+      job3,
+      93,
+    );
+    expect(readLog(fixture.root, job3.id)).toContain(
+      `DEPLOY_EXIT=1 env=prod sha=${sha3.slice(0, 12)} error=auto_deploy_blocked_for_prod`,
+    );
+
+    // 4. Recovery after DEPLOY_PHASE_EXIT=0 refuses a duplicate auto=true test phase.
+    const sha4 = fixture.commitFile("dup-phase.txt", "dup\n", "dup phase commit");
+    const job4 = makeJob(fixture, "704", "thread-auto", sha4);
+    mark(
+      fixture.root,
+      job4.id,
+      `DEPLOY_APPROVED job=${job4.id} env=test sha=${sha4.slice(0, 12)} approval=t3d_p1 auto=true`,
+    );
+    mark(
+      fixture.root,
+      job4.id,
+      `DEPLOY_PHASE_EXIT=0 env=test sha=${sha4.slice(0, 12)} log=/tmp/p1.log`,
+    );
+    const dupAutoTest = createSignedDeployApprovalEnvelope({
+      repo: "acme/demo",
+      env: "test",
+      commitSha: sha4,
+      threadId: "thread-auto",
+      approvedVia: "t3-auto-deploy",
+      privateKeyPem: keys.privateKeyPem,
+      nowMs: Date.parse("2026-11-30T12:00:00.000Z"),
+    });
+    if (!dupAutoTest.ok) throw new Error(dupAutoTest.error);
+    await runPostMergeSync(
+      {
+        ...fixture.deps,
+        requestDeployApproval: async () => ({
+          ok: true,
+          env: "test",
+          auto: true,
+          approval: dupAutoTest.envelope,
+        }),
+      },
+      job4,
+      94,
+    );
+    expect(readLog(fixture.root, job4.id)).toContain(
+      `DEPLOY_EXIT=1 env=test sha=${sha4.slice(0, 12)} error=duplicate_auto_deploy_phase`,
+    );
   });
 });

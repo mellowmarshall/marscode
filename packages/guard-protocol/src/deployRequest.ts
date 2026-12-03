@@ -53,6 +53,7 @@ export interface DeployApprovalRequestReply {
   readonly ok: boolean;
   readonly env?: DeployApprovalEnv | undefined;
   readonly approval?: SignedDeployApprovalEnvelope | undefined;
+  readonly auto?: boolean | undefined;
   readonly grantId?: string | undefined;
   readonly denied?: boolean | undefined;
   readonly skipped?: boolean | undefined;
@@ -230,6 +231,7 @@ export async function requestDeployApproval(input: {
     ok,
     ...(env ? { env } : {}),
     ...(approval ? { approval } : {}),
+    ...(raw.auto === true ? { auto: true } : {}),
     ...(typeof raw.grant_id === "string" ? { grantId: raw.grant_id } : {}),
     ...(typeof raw.denied === "boolean" ? { denied: raw.denied } : {}),
     ...(typeof raw.skipped === "boolean" ? { skipped: raw.skipped } : {}),

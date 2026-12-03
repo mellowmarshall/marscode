@@ -23,6 +23,7 @@ import {
   shipOverrideCommand,
 } from "@t3tools/ship-queue/houseGate";
 import { defaultDeps, runShipQueueCli } from "@t3tools/ship-queue/cli";
+import { writeRepoDeployState } from "@t3tools/ship-queue/deployState";
 import { createJob, readJob, readLog, updateJob } from "@t3tools/ship-queue/jobStore";
 import type { ShipForge } from "@t3tools/ship-queue/types";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
@@ -761,5 +762,267 @@ describe("owner approval flows against a real broker", () => {
       prod: "scripts/ship/ship-steps.sh deploy-prod",
     });
     expect(authoritative.prodGuard.allowed).toBe(false);
+  });
+
+  it("supports per-repo Auto-Deploy for default/test via modal and policy store while hard-blocking prod and symlinks", async () => {
+    freezeDate();
+    const dir = tempDir("guard-flow-auto-deploy-");
+    const queueRoot = NodePath.join(dir, "queue");
+    const worktree = NodePath.join(dir, "wt");
+    NodeFS.mkdirSync(worktree, { recursive: true });
+    const socketPath = NodePath.join(dir, "guard.sock");
+    const stateDir = NodePath.join(dir, "guards");
+    const peer = { threadId: "thread-auto", pid: 9700 };
+    const pendingWaiters: Array<(id: string) => void> = [];
+    const broker = new GuardGrantBroker({
+      socketPath,
+      signingStateDir: stateDir,
+      resolvePeerThreadId: async () => ({
+        verified: true,
+        threadId: peer.threadId,
+        peerPid: peer.pid,
+      }),
+      queueWorkerTrust: {
+        queueRoot,
+        isTrustedWorker: (pid) => pid === 9800,
+        isTrustedSubmitter: (pid) => pid === 9700,
+      },
+    });
+    broker.subscribe((ev) => {
+      if (ev.type === "pending_added") {
+        for (const w of pendingWaiters.splice(0)) w(ev.request.requestId);
+      }
+    });
+    await broker.start("linux");
+    cleanups.push(() => broker.close());
+
+    const sha1 = "1".repeat(40);
+    const sha2 = "2".repeat(40);
+    const sha3 = "3".repeat(40);
+    const { id: jobId } = createJob(
+      queueRoot,
+      {
+        repo: "example-org/example-repo",
+        primary: worktree,
+        worktree,
+        branch: "feat/auto-deploy",
+        base_branch: "main",
+        remote: "origin",
+        title: "Auto deploy flow",
+        head_sha: sha1,
+        thread_id: "thread-auto",
+      },
+      "body\n",
+      { now: () => new Date(FIXED_NOW).toISOString() },
+    );
+    expect(
+      await bindGuardJob({ jobId, worktree, branch: "feat/auto-deploy", socketPath }),
+    ).toMatchObject({ ok: true, threadId: "thread-auto" });
+    updateJob(queueRoot, jobId, { merge_exit: 0, pr: 120 });
+    peer.threadId = "";
+    peer.pid = 9800;
+
+    // 1. Default is manual: first merge opens modal. Resolving with setAuto=true saves deploy-auto.json (0600).
+    const firstReq = new Promise<string>((resolve) => pendingWaiters.push(resolve));
+    const firstReplyPromise = requestDeployApproval({
+      deploy: {
+        repo: "example-org/example-repo",
+        sha: sha1,
+        baseRef: "origin/main",
+        targets: { default: false, test: true, prod: false, postMergeTest: false },
+        prodGuard: { allowed: true },
+      },
+      cwd: worktree,
+      jobId,
+      socketPath,
+      timeoutMs: 30_000,
+    });
+    const firstReqId = await firstReq;
+    const resolved = broker.resolveRequest(firstReqId, {
+      decision: "approve",
+      deployEnv: "test",
+      setAuto: true,
+      approvedVia: "test:owner",
+    });
+    expect(resolved).toMatchObject({ found: true, deployEnv: "test", autoEnabled: true });
+    const firstReply = await firstReplyPromise;
+    expect(firstReply).toMatchObject({ ok: true, env: "test" });
+
+    const autoFile = NodePath.join(stateDir, "deploy-auto.json");
+    expect(NodeFS.statSync(autoFile).mode & 0o777).toBe(0o600);
+    expect(broker.readDeployAuto().rules).toEqual([
+      expect.objectContaining({ repo: "example-org/example-repo", env: "test" }),
+    ]);
+
+    // 2. Subsequent merge auto-approves immediately without opening a pending modal.
+    const autoReply = await requestDeployApproval({
+      deploy: {
+        repo: "example-org/example-repo",
+        sha: sha2,
+        baseRef: "origin/main",
+        targets: { default: false, test: true, prod: false, postMergeTest: false },
+        prodGuard: { allowed: true },
+      },
+      cwd: worktree,
+      jobId,
+      socketPath,
+      timeoutMs: 30_000,
+    });
+    expect(autoReply).toMatchObject({ ok: true, env: "test", auto: true });
+    expect(broker.listPending()).toHaveLength(0);
+    expect(
+      verifyDeployApproval(autoReply.approval, broker.publicKeyPem, {
+        repo: "example-org/example-repo",
+        env: "test",
+        commitSha: sha2,
+        nowMs: FIXED_NOW + 1_000,
+      }),
+    ).toMatchObject({ ok: true });
+
+    // 3. Prod and both are hard-blocked from Auto-Deploy both directly and via modal resolve.
+    expect(
+      broker.setDeployAuto({ repo: "example-org/example-repo", env: "prod", enabled: true }),
+    ).toMatchObject({ ok: false, status: 400 });
+    expect(
+      broker.setDeployAuto({ repo: "example-org/example-repo", env: "both", enabled: true }),
+    ).toMatchObject({ ok: false, status: 400 });
+
+    const prodReq = new Promise<string>((resolve) => pendingWaiters.push(resolve));
+    const prodReplyPromise = requestDeployApproval({
+      deploy: {
+        repo: "example-org/example-repo",
+        sha: sha3,
+        baseRef: "origin/main",
+        targets: { default: false, test: false, prod: true, postMergeTest: false },
+        prodGuard: { allowed: true },
+      },
+      cwd: worktree,
+      jobId,
+      socketPath,
+      timeoutMs: 30_000,
+    });
+    const prodReqId = await prodReq;
+    const prodAutoReject = broker.resolveRequest(prodReqId, {
+      decision: "approve",
+      deployEnv: "prod",
+      setAuto: true,
+    });
+    expect(prodAutoReject.error).toContain("blocked for prod");
+    expect(broker.listPending()).toHaveLength(1);
+    broker.resolveRequest(prodReqId, { decision: "deny", reason: "skip prod" });
+    expect(await prodReplyPromise).toMatchObject({ ok: false, skipped: true });
+
+    // 4. Two-target (test+prod) with test on Auto: Phase 1 auto-approves test; Phase 2 (once testSha===sha) opens modal for prod.
+    const shaPhase = "4".repeat(40);
+    const phase1Reply = await requestDeployApproval({
+      deploy: {
+        repo: "example-org/example-repo",
+        sha: shaPhase,
+        baseRef: "origin/main",
+        targets: { default: false, test: true, prod: true, postMergeTest: false },
+        prodGuard: { allowed: false, reason: "Test not deployed yet" },
+      },
+      cwd: worktree,
+      jobId,
+      socketPath,
+      timeoutMs: 30_000,
+    });
+    expect(phase1Reply).toMatchObject({ ok: true, env: "test", auto: true });
+    expect(broker.listPending()).toHaveLength(0);
+
+    writeRepoDeployState(queueRoot, "example-org/example-repo", {
+      version: 1,
+      repo: "example-org/example-repo",
+      primary: worktree,
+      testSha: shaPhase,
+      testDeployedAt: new Date(FIXED_NOW).toISOString(),
+    });
+    const phase2Req = new Promise<string>((resolve) => pendingWaiters.push(resolve));
+    const phase2Promise = requestDeployApproval({
+      deploy: {
+        repo: "example-org/example-repo",
+        sha: shaPhase,
+        baseRef: "origin/main",
+        targets: { default: false, test: true, prod: true, postMergeTest: false },
+        testSha: shaPhase,
+        prodGuard: { allowed: true },
+      },
+      cwd: worktree,
+      jobId,
+      socketPath,
+      timeoutMs: 30_000,
+    });
+    const phase2ReqId = await phase2Req;
+    const phase2Pending = broker.listPending().find((r) => r.requestId === phase2ReqId);
+    expect(phase2Pending?.deploy?.testSha).toBe(shaPhase);
+    expect(phase2Pending?.deploy?.prodGuard.allowed).toBe(true);
+    broker.resolveRequest(phase2ReqId, {
+      decision: "approve",
+      deployEnv: "prod",
+      approvedVia: "test:owner",
+    });
+    expect(await phase2Promise).toMatchObject({ ok: true, env: "prod" });
+
+    // 5. Turning Auto off returns test deploys to manual approval.
+    expect(
+      broker.setDeployAuto({ repo: "example-org/example-repo", env: "test", enabled: false }),
+    ).toMatchObject({ ok: true, rules: [] });
+    const manualAgain = new Promise<string>((resolve) => pendingWaiters.push(resolve));
+    const manualPromise = requestDeployApproval({
+      deploy: {
+        repo: "example-org/example-repo",
+        sha: sha3,
+        baseRef: "origin/main",
+        targets: { default: false, test: true, prod: false, postMergeTest: false },
+        prodGuard: { allowed: true },
+      },
+      cwd: worktree,
+      jobId,
+      socketPath,
+      timeoutMs: 30_000,
+    });
+    const manualReqId = await manualAgain;
+    broker.resolveRequest(manualReqId, { decision: "deny", reason: "manual check" });
+    expect(await manualPromise).toMatchObject({ ok: false, skipped: true });
+
+    // 6. Dangling symlink, group-writable mode, and corrupt JSON fail closed without wiping rules.
+    const linkPath = NodePath.join(dir, "dangling-auto.json");
+    NodeFS.symlinkSync(NodePath.join(dir, "missing-target.json"), linkPath);
+    const linkBroker = new GuardGrantBroker({ deployAutoPath: linkPath });
+    expect(
+      linkBroker.setDeployAuto({ repo: "example-org/example-repo", env: "test", enabled: true }),
+    ).toMatchObject({ ok: false, status: 403 });
+
+    const corruptPath = NodePath.join(dir, "corrupt-auto.json");
+    NodeFS.writeFileSync(corruptPath, "{broken-json", { mode: 0o600 });
+    const corruptBroker = new GuardGrantBroker({ deployAutoPath: corruptPath });
+    expect(corruptBroker.readDeployAuto().rules).toEqual([]);
+    expect(
+      corruptBroker.setDeployAuto({ repo: "example-org/example-repo", env: "test", enabled: true }),
+    ).toMatchObject({ ok: false, status: 500 });
+    expect(NodeFS.readFileSync(corruptPath, "utf8")).toBe("{broken-json");
+
+    const wideModePath = NodePath.join(dir, "wide-auto.json");
+    NodeFS.writeFileSync(
+      wideModePath,
+      JSON.stringify({
+        version: 1,
+        rules: [
+          {
+            repo: "example-org/example-repo",
+            env: "test",
+            enabledAt: new Date(FIXED_NOW).toISOString(),
+            enabledVia: "test",
+          },
+        ],
+      }),
+      { mode: 0o660 },
+    );
+    NodeFS.chmodSync(wideModePath, 0o660);
+    const wideBroker = new GuardGrantBroker({ deployAutoPath: wideModePath });
+    expect(wideBroker.readDeployAuto().rules).toEqual([]);
+    expect(
+      wideBroker.setDeployAuto({ repo: "example-org/example-repo", env: "test", enabled: false }),
+    ).toMatchObject({ ok: false, status: 403 });
   });
 });

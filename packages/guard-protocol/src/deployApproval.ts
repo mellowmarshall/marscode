@@ -7,7 +7,10 @@ import * as NodePath from "node:path";
 import { normalizeRepoSlug } from "./digests.ts";
 
 export type DeployApprovalEnv = "default" | "test" | "prod" | "both";
+export type AutoDeployEnv = "default" | "test";
 
+export const AUTO_DEPLOY_ENVS: ReadonlyArray<AutoDeployEnv> = ["default", "test"];
+export const AUTO_DEPLOY_APPROVED_VIA = "t3-auto-deploy" as const;
 export const DEPLOY_APPROVAL_GUARD = "ship-queue-deploy" as const;
 export const DEPLOY_APPROVAL_KIND = "deploy_approval" as const;
 export const DEPLOY_APPROVAL_DEFAULT_TTL_MS = 30 * 60 * 1000;
@@ -45,6 +48,11 @@ export type DeployApprovalVerifyResult =
 
 export function isValidDeployApprovalEnv(value: unknown): value is DeployApprovalEnv {
   return typeof value === "string" && VALID_DEPLOY_ENVS.has(value);
+}
+
+/** Auto-deploy is restricted to `default` and `test`; `prod` and `both` always require interactive approval. */
+export function isAutoDeployAllowedEnv(value: unknown): value is AutoDeployEnv {
+  return value === "default" || value === "test";
 }
 
 /** Whether an owner approval for `approvedEnv` authorizes running `requestedEnv`. */
@@ -227,6 +235,13 @@ export function verifyDeployApproval(
   }
   if (expiresMs <= nowMs) {
     return { ok: false, error: "deploy approval has expired" };
+  }
+
+  if (payload.approvedVia === AUTO_DEPLOY_APPROVED_VIA && !isAutoDeployAllowedEnv(payload.env)) {
+    return {
+      ok: false,
+      error: `auto-deploy approval is not allowed for env '${payload.env}'`,
+    };
   }
 
   let verified = false;

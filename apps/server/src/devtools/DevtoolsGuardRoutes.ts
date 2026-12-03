@@ -32,6 +32,7 @@ export function isGuardPrivilegedRoute(method: "GET" | "POST", subPath: string):
     subPath === "/guards/grants" ||
     subPath === "/guards/modal-stats" ||
     subPath === "/guards/preapprove" ||
+    subPath === "/guards/deploy-auto" ||
     (method === "POST" && subPath === "/guards/exceptions") ||
     /^\/guards\/requests\/[A-Za-z0-9_-]+\/resolve$/.test(subPath) ||
     (method === "POST" && /^\/guards\/grants\/[^/?#]+\/revoke$/.test(subPath))
@@ -199,6 +200,26 @@ export const handleGuardRoute = Effect.fn("DevtoolsGuardRoutes.handle")(function
     });
   }
 
+  if (method === "GET" && subPath === "/guards/deploy-auto") {
+    return helpers.jsonResponse(broker.readDeployAuto());
+  }
+
+  if (method === "POST" && subPath === "/guards/deploy-auto") {
+    const parsed = yield* helpers.readJsonBody;
+    if (!parsed.ok) return helpers.jsonResponse({ error: parsed.error }, parsed.status);
+    const res = broker.setDeployAuto({
+      repo: parsed.value.repo,
+      env: parsed.value.env,
+      enabled: parsed.value.enabled,
+      actor: `${helpers.session.method}:${helpers.session.subject}`,
+    });
+    if (!res.ok) return helpers.jsonResponse({ error: res.error }, res.status);
+    return helpers.jsonResponse({
+      ok: true,
+      ...broker.readDeployAuto(),
+    });
+  }
+
   const resolveMatch = /^\/guards\/requests\/([A-Za-z0-9_-]+)\/resolve$/.exec(subPath);
   if (method === "POST" && resolveMatch?.[1]) {
     const parsed = yield* helpers.readJsonBody;
@@ -217,11 +238,13 @@ export const handleGuardRoute = Effect.fn("DevtoolsGuardRoutes.handle")(function
       );
     }
     const deployEnv = isValidDeployApprovalEnv(rawDeployEnv) ? rawDeployEnv : undefined;
+    const setAuto = parsed.value.setAuto === true;
     const reason = typeof parsed.value.reason === "string" ? parsed.value.reason : undefined;
     const result = broker.resolveRequest(resolveMatch[1], {
       decision,
       scope,
       deployEnv,
+      ...(setAuto ? { setAuto: true } : {}),
       reason,
       approvedVia: `${helpers.session.method}:${helpers.session.subject}`,
     });
@@ -245,6 +268,7 @@ export const handleGuardRoute = Effect.fn("DevtoolsGuardRoutes.handle")(function
       decision,
       ...(result.scope ? { scope: result.scope } : {}),
       ...(result.deployEnv ? { deployEnv: result.deployEnv } : {}),
+      ...(result.autoEnabled ? { autoEnabled: true } : {}),
       ...(result.grantId ? { grantId: result.grantId } : {}),
     });
   }
