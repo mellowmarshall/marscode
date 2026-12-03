@@ -650,15 +650,48 @@ describe("threadApprovals unified approval subroutine", () => {
         prodGuard: { allowed: true },
       },
     });
+    const singleTestOnly = makeGuard({
+      requestId: "req-deploy-5",
+      guard: "ship-queue-deploy",
+      command: ["ship-queue", "deploy", "acme/sandbox", "--sha", "e".repeat(40)],
+      deploy: {
+        repo: "acme/sandbox",
+        sha: "e".repeat(40),
+        baseRef: "origin/main",
+        targets: { default: false, test: true, prod: false, postMergeTest: false },
+        commands: { test: "scripts/drills/ship-steps.sh deploy" },
+        prodGuard: { allowed: true },
+      },
+    });
+    const testAutoDonePromptProd = makeGuard({
+      requestId: "req-deploy-6",
+      guard: "ship-queue-deploy",
+      command: ["ship-queue", "deploy", "acme/demo", "--sha", "f".repeat(40)],
+      deploy: {
+        repo: "acme/demo",
+        sha: "f".repeat(40),
+        baseRef: "origin/main",
+        targets: { default: false, test: true, prod: true, postMergeTest: false },
+        testSha: "f".repeat(40),
+        prodGuard: { allowed: true },
+      },
+    });
 
     const entries = deriveThreadDevtoolsApprovals({
       threadId: "thread-A",
-      pendingGuards: [testProdBlocked, autoTestSucceeded, autoTestFailed, singleEnv],
+      pendingGuards: [
+        testProdBlocked,
+        autoTestSucceeded,
+        autoTestFailed,
+        singleEnv,
+        singleTestOnly,
+        testAutoDonePromptProd,
+      ],
       shipJobs: [],
       depsRepos: [],
       nowMs,
     });
-    expect(entries).toHaveLength(4);
+    expect(entries).toHaveLength(6);
 
     // 1. Test+Prod blocked: Skip (muted), Deploy Test (info), Deploy Both (success), Deploy Prod (warning, disabled)
     expect(
@@ -720,8 +753,18 @@ describe("threadApprovals unified approval subroutine", () => {
       "Deploy Prod:true",
     ]);
 
-    // 4. Single-env default: Skip + Deploy
-    expect(entries[3]!.approval.options?.map((o) => o.label)).toEqual(["Skip", "Deploy"]);
+    // 4. Single-env default: Skip + Deploy + Auto
+    expect(entries[3]!.approval.options?.map((o) => o.label)).toEqual(["Skip", "Deploy", "Auto"]);
+
+    // 5. Single-env test only: Skip + Deploy Test + Auto
+    expect(entries[4]!.approval.options?.map((o) => o.label)).toEqual([
+      "Skip",
+      "Deploy Test",
+      "Auto",
+    ]);
+
+    // 6. Test+Prod after auto-test matched sha: Skip + Deploy Prod only (no Auto on prod)
+    expect(entries[5]!.approval.options?.map((o) => o.label)).toEqual(["Skip", "Deploy Prod"]);
 
     // Verify wire payloads sent to /guards/requests/:id/resolve
     await respondToDevtoolsApproval(envId, entries[0]!, "accept");
@@ -758,6 +801,44 @@ describe("threadApprovals unified approval subroutine", () => {
         decision: "approve",
         deployEnv: "default",
         reason: "Approved deploy (default) via T3 thread approval",
+      },
+    });
+    await respondToDevtoolsApproval(envId, entries[3]!, "acceptAlways");
+    expect(fetchSpy).toHaveBeenLastCalledWith(envId, "/guards/requests/req-deploy-4/resolve", {
+      method: "POST",
+      body: {
+        decision: "approve",
+        deployEnv: "default",
+        setAuto: true,
+        reason: "Approved deploy (default) and enabled Auto via T3 thread approval",
+      },
+    });
+    await respondToDevtoolsApproval(envId, entries[4]!, "accept");
+    expect(fetchSpy).toHaveBeenLastCalledWith(envId, "/guards/requests/req-deploy-5/resolve", {
+      method: "POST",
+      body: {
+        decision: "approve",
+        deployEnv: "test",
+        reason: "Approved deploy (test) via T3 thread approval",
+      },
+    });
+    await respondToDevtoolsApproval(envId, entries[4]!, "acceptAlways");
+    expect(fetchSpy).toHaveBeenLastCalledWith(envId, "/guards/requests/req-deploy-5/resolve", {
+      method: "POST",
+      body: {
+        decision: "approve",
+        deployEnv: "test",
+        setAuto: true,
+        reason: "Approved deploy (test) and enabled Auto via T3 thread approval",
+      },
+    });
+    await respondToDevtoolsApproval(envId, entries[5]!, "acceptAlways");
+    expect(fetchSpy).toHaveBeenLastCalledWith(envId, "/guards/requests/req-deploy-6/resolve", {
+      method: "POST",
+      body: {
+        decision: "approve",
+        deployEnv: "prod",
+        reason: "Approved deploy (prod) via T3 thread approval",
       },
     });
     await respondToDevtoolsApproval(envId, entries[3]!, "decline");

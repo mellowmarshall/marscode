@@ -11,6 +11,7 @@ import {
   defaultGuardSigningPublicKeyPath,
   DEPLOY_APPROVAL_MAX_TTL_MS,
   deployApprovalCoversEnv,
+  isAutoDeployAllowedEnv,
   readAndVerifyDeployApprovalFile,
   verifyDeployApproval,
 } from "./deployApproval.ts";
@@ -349,5 +350,14 @@ describe("deployApproval", () => {
         else process.env[k] = v;
       }
     }
+  });
+
+  it("allows auto-deploy only for default and test targets and hard-blocks prod and both", () => {
+    expect(isAutoDeployAllowedEnv("default")).toBe(true);
+    expect(isAutoDeployAllowedEnv("test")).toBe(true);
+    expect(isAutoDeployAllowedEnv("prod")).toBe(false);
+    expect(isAutoDeployAllowedEnv("both")).toBe(false);
+    expect(isAutoDeployAllowedEnv("")).toBe(false);
+    expect(isAutoDeployAllowedEnv(undefined)).toBe(false);
   });
 });

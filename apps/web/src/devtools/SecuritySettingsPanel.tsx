@@ -26,6 +26,7 @@ import { useIsPluginDisabled } from "../plugins/usePlugin";
 import { usePrimaryEnvironmentId } from "../state/environments";
 import { fetchDevtoolsJson } from "./devtoolsClient";
 import type { UnifiedActiveGrant } from "@t3tools/guard-protocol/protocol";
+import { DeployAutoSettingsSection, type DeployAutoPayload } from "./DeployAutoSettingsSection";
 import { DevtoolsErrorBoundary } from "./DevtoolsErrorBoundary";
 import {
   DEFAULT_GUARD_NOTIFICATION_MODE,
@@ -72,7 +73,7 @@ const GUARD_ALERT_LABELS: Record<GuardNotificationMode, string> = {
 };
 
 async function fetchSecurityData(envId: EnvironmentId, includeExceptions: boolean) {
-  const [grantsRes, excRes] = await Promise.all([
+  const [grantsRes, excRes, deployAutoRes] = await Promise.all([
     fetchDevtoolsJson<{ readonly grants?: ReadonlyArray<UnifiedActiveGrant> }>(
       envId,
       "/guards/grants",
@@ -80,8 +81,11 @@ async function fetchSecurityData(envId: EnvironmentId, includeExceptions: boolea
     includeExceptions
       ? fetchDevtoolsJson<GuardExceptionsPayload>(envId, "/guards/exceptions")
       : Promise.resolve(null),
+    includeExceptions
+      ? fetchDevtoolsJson<DeployAutoPayload>(envId, "/guards/deploy-auto")
+      : Promise.resolve(null),
   ]);
-  return { grantsRes, excRes };
+  return { grantsRes, excRes, deployAutoRes };
 }
 
 function SecuritySettingsPanelInner() {
@@ -96,6 +100,7 @@ function SecuritySettingsPanelInner() {
   const [exceptions, setExceptions] = useState<GuardExceptionsPayload | null>(() =>
     environmentId ? readGuardExceptionsCache(environmentId) : null,
   );
+  const [deployAuto, setDeployAuto] = useState<DeployAutoPayload | null>(null);
   const [loading, setLoading] = useState(false);
   const [revokingId, setRevokingId] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -112,13 +117,22 @@ function SecuritySettingsPanelInner() {
     const seq = ++exceptionsSeqRef.current;
     setLoading(true);
     void fetchSecurityData(envId, !hostGuardsDisabled)
-      .then(({ grantsRes, excRes }) => {
-        if (grantsRes.ok && Array.isArray(grantsRes.data?.grants)) {
+      .then(({ grantsRes, excRes, deployAutoRes }) => {
+        if (grantsRes?.ok && Array.isArray(grantsRes.data?.grants)) {
           setActiveGrantsForEnv(envId, grantsRes.data.grants);
         }
         if (excRes && excRes.ok && excRes.data && exceptionsSeqRef.current === seq) {
           writeGuardExceptionsCache(envId, excRes.data);
           setExceptions(excRes.data);
+        }
+        if (
+          deployAutoRes &&
+          deployAutoRes.ok &&
+          deployAutoRes.data &&
+          Array.isArray(deployAutoRes.data.rules) &&
+          exceptionsSeqRef.current === seq
+        ) {
+          setDeployAuto(deployAutoRes.data);
         }
       })
       .finally(() => {
@@ -131,16 +145,27 @@ function SecuritySettingsPanelInner() {
     if (!environmentId) return;
     const seq = ++exceptionsSeqRef.current;
     let cancelled = false;
-    void fetchSecurityData(environmentId, !hostGuardsDisabled).then(({ grantsRes, excRes }) => {
-      if (cancelled) return;
-      if (grantsRes.ok && Array.isArray(grantsRes.data?.grants)) {
-        setActiveGrantsForEnv(environmentId, grantsRes.data.grants);
-      }
-      if (excRes && excRes.ok && excRes.data && exceptionsSeqRef.current === seq) {
-        writeGuardExceptionsCache(environmentId, excRes.data);
-        setExceptions(excRes.data);
-      }
-    });
+    void fetchSecurityData(environmentId, !hostGuardsDisabled).then(
+      ({ grantsRes, excRes, deployAutoRes }) => {
+        if (cancelled) return;
+        if (grantsRes?.ok && Array.isArray(grantsRes.data?.grants)) {
+          setActiveGrantsForEnv(environmentId, grantsRes.data.grants);
+        }
+        if (excRes && excRes.ok && excRes.data && exceptionsSeqRef.current === seq) {
+          writeGuardExceptionsCache(environmentId, excRes.data);
+          setExceptions(excRes.data);
+        }
+        if (
+          deployAutoRes &&
+          deployAutoRes.ok &&
+          deployAutoRes.data &&
+          Array.isArray(deployAutoRes.data.rules) &&
+          exceptionsSeqRef.current === seq
+        ) {
+          setDeployAuto(deployAutoRes.data);
+        }
+      },
+    );
     return () => {
       cancelled = true;
     };
@@ -319,6 +344,16 @@ function SecuritySettingsPanelInner() {
                 </div>
               }
             />
+          </SettingsSection>
+
+          <SettingsSection id="security-deploy-auto" title={gt("Auto-deploy")}>
+            <DevtoolsErrorBoundary compact panelName="Auto-Deploy" resetKeys={[environmentId]}>
+              <DeployAutoSettingsSection
+                environmentId={environmentId}
+                deployAuto={deployAuto}
+                onDeployAutoChange={setDeployAuto}
+              />
+            </DevtoolsErrorBoundary>
           </SettingsSection>
 
           <SettingsSection id="security-exceptions" title={gt("Policy exceptions")}>

@@ -3,7 +3,10 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
-import type { SignedDeployApprovalEnvelope } from "@t3tools/guard-protocol/deploy-approval";
+import {
+  isAutoDeployAllowedEnv,
+  type SignedDeployApprovalEnvelope,
+} from "@t3tools/guard-protocol/deploy-approval";
 import type { GuardDeployRequestSpec } from "@t3tools/guard-protocol/deploy-request";
 
 import type { SubcommandIo } from "./cliSubcommands.ts";
@@ -18,6 +21,7 @@ import {
   hasAnyDeployTarget,
   isValidDeployRepoSlug,
   normalizeDeployRepoKey,
+  readRepoDeployState,
   recordPostMergeDeployState,
   repoDeployApprovalsDir,
   repoDeployLogsDir,
@@ -28,7 +32,9 @@ import type { JobRecord, ShipQueueDeps } from "./types.ts";
 
 const DEPLOY_APPROVAL_TIMEOUT_MS = 600_000;
 const DEPLOY_DONE_RE = /^(?:DEPLOY_EXIT=-?\d+|DEPLOY_SKIPPED )/m;
-const DEPLOY_APPROVED_RE = /^DEPLOY_APPROVED /m;
+const DEPLOY_APPROVED_RE = /^DEPLOY_APPROVED /gm;
+const DEPLOY_PHASE_EXIT_RE = /^DEPLOY_PHASE_EXIT=/gm;
+const MAX_DEPLOY_PHASES = 2;
 const MAX_DEPLOY_LOG_TAIL_BYTES = 8 * 1024;
 
 export function hasPostMergeDeployOutcome(logText: string): boolean {
@@ -114,7 +120,9 @@ export async function runPostMergeDeploy(input: {
     if (job.waiting_for === "deploy") updateJob(deps.root, job.id, { waiting_for: undefined });
     return;
   }
-  if (DEPLOY_APPROVED_RE.test(existingLog)) {
+  const approvedCount = (existingLog.match(DEPLOY_APPROVED_RE) ?? []).length;
+  const phaseDoneCount = (existingLog.match(DEPLOY_PHASE_EXIT_RE) ?? []).length;
+  if (approvedCount > phaseDoneCount) {
     appendLog(
       deps.root,
       job.id,
@@ -129,109 +137,145 @@ export async function runPostMergeDeploy(input: {
     return;
   }
 
-  const prodGuard = await evaluateProdGuard({
-    primary: job.primary,
-    targetSha: baseSha,
-    targets,
-    testSha: state?.testSha,
-    run: deps.run,
-  });
-
   const commands = declaredDeployCommands(decl);
-
-  const deploySpec: GuardDeployRequestSpec = {
-    repo: repoKey,
-    sha: baseSha,
-    baseRef,
-    pr,
-    ...(job.title ? { title: job.title } : {}),
-    targets,
-    ...(commands ? { commands } : {}),
-    ...(state?.testSha ? { testSha: state.testSha } : {}),
-    ...(state?.prodSha ? { prodSha: state.prodSha } : {}),
-    ...(input.postMergeRan
-      ? {
-          postMergeSync: {
-            ran: true,
-            ...(input.postMergeExit !== undefined ? { exitCode: input.postMergeExit } : {}),
-          },
-        }
-      : {}),
-    prodGuard,
-  };
-
-  mark(
-    deps.root,
-    job.id,
-    `DEPLOY_APPROVAL job=${job.id} repo=${repoKey} sha=${baseSha.slice(0, 12)}`,
-  );
-  updateJob(deps.root, job.id, { waiting_for: "deploy" });
-  let approvalFile: string | undefined;
   try {
-    const reply = await deps.requestDeployApproval({
-      deploy: deploySpec,
-      cwd: job.primary,
-      jobId: job.id,
-      timeoutMs: DEPLOY_APPROVAL_TIMEOUT_MS,
-    });
-    if (!reply.ok || !reply.env || !reply.approval) {
-      const skippedByOwner = reply.skipped === true || reply.denied === true;
-      if (skippedByOwner) {
-        dismissRepoDeployPrompt({
-          root: deps.root,
-          repo: repoKey,
-          now: deps.clock.now(),
+    for (let phase = 0; phase < MAX_DEPLOY_PHASES; phase += 1) {
+      const currentState = phase === 0 ? state : readRepoDeployState(deps.root, repoKey);
+      const prodGuard = await evaluateProdGuard({
+        primary: job.primary,
+        targetSha: baseSha,
+        targets,
+        testSha: currentState?.testSha,
+        run: deps.run,
+      });
+
+      const deploySpec: GuardDeployRequestSpec = {
+        repo: repoKey,
+        sha: baseSha,
+        baseRef,
+        pr,
+        ...(job.title ? { title: job.title } : {}),
+        targets,
+        ...(commands ? { commands } : {}),
+        ...(currentState?.testSha ? { testSha: currentState.testSha } : {}),
+        ...(currentState?.prodSha ? { prodSha: currentState.prodSha } : {}),
+        ...(input.postMergeRan
+          ? {
+              postMergeSync: {
+                ran: true,
+                ...(input.postMergeExit !== undefined ? { exitCode: input.postMergeExit } : {}),
+              },
+            }
+          : {}),
+        prodGuard,
+      };
+
+      mark(
+        deps.root,
+        job.id,
+        `DEPLOY_APPROVAL job=${job.id} repo=${repoKey} sha=${baseSha.slice(0, 12)}`,
+      );
+      updateJob(deps.root, job.id, { waiting_for: "deploy" });
+      let approvalFile: string | undefined;
+      try {
+        const reply = await deps.requestDeployApproval({
+          deploy: deploySpec,
+          cwd: job.primary,
+          jobId: job.id,
+          timeoutMs: DEPLOY_APPROVAL_TIMEOUT_MS,
         });
+        if (!reply.ok || !reply.env || !reply.approval) {
+          const skippedByOwner = reply.skipped === true || reply.denied === true;
+          if (skippedByOwner) {
+            dismissRepoDeployPrompt({
+              root: deps.root,
+              repo: repoKey,
+              now: deps.clock.now(),
+            });
+          }
+          const reason = skippedByOwner ? "owner_skipped" : reply.error || "not_approved";
+          mark(deps.root, job.id, `DEPLOY_SKIPPED job=${job.id} reason=${markerValue(reason)}`);
+          return;
+        }
+        if (reply.auto === true && !isAutoDeployAllowedEnv(reply.env)) {
+          appendLog(
+            deps.root,
+            job.id,
+            `refusing auto-deploy approval for disallowed env '${reply.env}'`,
+          );
+          mark(
+            deps.root,
+            job.id,
+            `DEPLOY_EXIT=1 env=${reply.env} sha=${baseSha.slice(0, 12)} error=auto_deploy_blocked_for_prod`,
+          );
+          return;
+        }
+
+        const approvalId = reply.approval.payload.approvalId;
+        const autoSuffix = reply.auto === true ? " auto=true" : "";
+        mark(
+          deps.root,
+          job.id,
+          `DEPLOY_APPROVED job=${job.id} env=${reply.env} sha=${baseSha.slice(0, 12)} approval=${markerValue(approvalId)}${autoSuffix}`,
+        );
+
+        const runId = `dep-${Date.now()}-${NodeCrypto.randomBytes(3).toString("hex")}`;
+        const logFile = NodePath.join(repoDeployLogsDir(deps.root, repoKey), `${runId}.log`);
+        approvalFile = writeApprovalEnvelopeFile(deps.root, repoKey, runId, reply.approval);
+        let capturedErr = "";
+        const io: SubcommandIo = {
+          stdout: () => {},
+          stderr: (text) => {
+            capturedErr += text;
+          },
+          env: process.env,
+          cwd: job.primary,
+        };
+
+        const res = await executeRepoDeploy({
+          root: deps.root,
+          where: job.primary,
+          env: reply.env,
+          expectedSha: baseSha,
+          runId,
+          logFile,
+          approvalFile,
+          threadId: job.thread_id,
+          actor: reply.approval.payload.approvedVia,
+          io,
+          deps,
+        });
+
+        const tail = readLogTail(res.logPath ?? logFile);
+        if (tail) appendLog(deps.root, job.id, tail);
+        else if (capturedErr.trim()) appendLog(deps.root, job.id, capturedErr.trim());
+
+        if (
+          reply.auto === true &&
+          reply.env === "test" &&
+          targets.prod &&
+          res.exitCode === 0 &&
+          phase + 1 < MAX_DEPLOY_PHASES
+        ) {
+          mark(
+            deps.root,
+            job.id,
+            `DEPLOY_PHASE_EXIT=0 env=test sha=${baseSha.slice(0, 12)} log=${markerValue(res.logPath ?? logFile)}`,
+          );
+          continue;
+        }
+
+        const errSuffix = res.error ? ` error=${markerValue(res.error)}` : "";
+        mark(
+          deps.root,
+          job.id,
+          `DEPLOY_EXIT=${res.exitCode} env=${reply.env} sha=${baseSha.slice(0, 12)} log=${markerValue(res.logPath ?? logFile)}${errSuffix}`,
+        );
+        return;
+      } finally {
+        cleanupManagedDeployApprovalFile(deps.root, repoKey, approvalFile);
       }
-      const reason = skippedByOwner ? "owner_skipped" : reply.error || "not_approved";
-      mark(deps.root, job.id, `DEPLOY_SKIPPED job=${job.id} reason=${markerValue(reason)}`);
-      return;
     }
-
-    const approvalId = reply.approval.payload.approvalId;
-    mark(
-      deps.root,
-      job.id,
-      `DEPLOY_APPROVED job=${job.id} env=${reply.env} sha=${baseSha.slice(0, 12)} approval=${markerValue(approvalId)}`,
-    );
-
-    const runId = `dep-${Date.now()}-${NodeCrypto.randomBytes(3).toString("hex")}`;
-    const logFile = NodePath.join(repoDeployLogsDir(deps.root, repoKey), `${runId}.log`);
-    approvalFile = writeApprovalEnvelopeFile(deps.root, repoKey, runId, reply.approval);
-    let capturedErr = "";
-    const io: SubcommandIo = {
-      stdout: () => {},
-      stderr: (text) => {
-        capturedErr += text;
-      },
-      env: process.env,
-      cwd: job.primary,
-    };
-
-    const res = await executeRepoDeploy({
-      root: deps.root,
-      where: job.primary,
-      env: reply.env,
-      expectedSha: baseSha,
-      runId,
-      logFile,
-      approvalFile,
-      threadId: job.thread_id,
-      actor: reply.approval.payload.approvedVia,
-      io,
-      deps,
-    });
-
-    const tail = readLogTail(res.logPath ?? logFile);
-    if (tail) appendLog(deps.root, job.id, tail);
-    else if (capturedErr.trim()) appendLog(deps.root, job.id, capturedErr.trim());
-
-    const errSuffix = res.error ? ` error=${markerValue(res.error)}` : "";
-    mark(
-      deps.root,
-      job.id,
-      `DEPLOY_EXIT=${res.exitCode} env=${reply.env} sha=${baseSha.slice(0, 12)} log=${markerValue(res.logPath ?? logFile)}${errSuffix}`,
-    );
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     appendLog(deps.root, job.id, `post-merge deploy error: ${message}`);
@@ -241,7 +285,6 @@ export async function runPostMergeDeploy(input: {
       `DEPLOY_EXIT=1 sha=${baseSha.slice(0, 12)} error=${markerValue(message)}`,
     );
   } finally {
-    cleanupManagedDeployApprovalFile(deps.root, repoKey, approvalFile);
     updateJob(deps.root, job.id, { waiting_for: undefined });
   }
 }

@@ -676,4 +676,113 @@ describe("FleetGuardAuditTab and SecuritySettingsPanel", () => {
       .element(page.getByText("hygiene · enforced via * (all repos)").first())
       .toBeVisible();
   });
+
+  it("renders Auto-deploy rules in SecuritySettingsPanel and toggles Auto off and on", async () => {
+    resetTestState();
+    let currentRules: Array<{
+      repo: string;
+      env: "default" | "test";
+      enabledAt: string;
+      enabledVia: string;
+    }> = [
+      {
+        repo: "example-org/sandbox-app",
+        env: "test",
+        enabledAt: "2026-12-02T19:00:00.000Z",
+        enabledVia: "session:owner",
+      },
+    ];
+    const knownTargets = [
+      {
+        repo: "example-org/sandbox-app",
+        env: "test" as const,
+        command: "scripts/drills/ship-steps.sh deploy",
+      },
+      {
+        repo: "example-org/web-site",
+        env: "default" as const,
+        command: "scripts/ship/steps/ship-steps.sh deploy",
+      },
+    ];
+    const deployAutoPosts: Array<Record<string, unknown>> = [];
+
+    fetchSpy.mockImplementation(
+      (_env: string, subPath: string, options?: { method?: string; body?: unknown }) => {
+        if (subPath === "/guards/grants") {
+          return Promise.resolve({ ok: true, status: 200, data: { grants: [] } });
+        }
+        if (subPath === "/guards/exceptions") {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            data: {
+              path: "/tmp/exceptions.json",
+              entries: { repos: {} },
+              waivers: [],
+              sections: FALLBACK_PLAYBOOK_SECTIONS,
+              knownRepos: [],
+            },
+          });
+        }
+        if (subPath === "/guards/deploy-auto" && (!options?.method || options.method === "GET")) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            data: { path: "/tmp/deploy-auto.json", rules: currentRules, knownTargets },
+          });
+        }
+        if (subPath === "/guards/deploy-auto" && options?.method === "POST") {
+          const body = options.body as {
+            repo: string;
+            env: "default" | "test";
+            enabled: boolean;
+          };
+          deployAutoPosts.push(body);
+          currentRules = currentRules.filter((r) => !(r.repo === body.repo && r.env === body.env));
+          if (body.enabled) {
+            currentRules.push({
+              repo: body.repo,
+              env: body.env,
+              enabledAt: "2026-12-02T19:10:00.000Z",
+              enabledVia: "session:owner",
+            });
+          }
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            data: { ok: true, path: "/tmp/deploy-auto.json", rules: currentRules, knownTargets },
+          });
+        }
+        return Promise.resolve({ ok: false, status: 404, error: "not found" });
+      },
+    );
+
+    render(
+      <TooltipProvider>
+        <SecuritySettingsPanel />
+      </TooltipProvider>,
+    );
+
+    const section = page.getByTestId("security-deploy-auto");
+    await expect.element(section).toBeVisible();
+    await expect.element(section.getByText("example-org/sandbox-app")).toBeVisible();
+    await expect.element(section.getByText("example-org/web-site")).toBeVisible();
+    await expect.element(section.getByText(/Production targets are always blocked/)).toBeVisible();
+
+    await userEvent.click(section.getByRole("button", { name: "Turn off" }));
+    expect(deployAutoPosts[0]).toEqual({
+      repo: "example-org/sandbox-app",
+      env: "test",
+      enabled: false,
+    });
+    await expect.element(section.getByRole("button", { name: "Turn off" })).not.toBeInTheDocument();
+
+    await userEvent.click(section.getByRole("button", { name: "Enable Auto" }).last());
+    expect(deployAutoPosts[1]).toEqual({
+      repo: "example-org/web-site",
+      env: "default",
+      enabled: true,
+    });
+    await expect.element(section.getByRole("button", { name: "Turn off" })).toBeVisible();
+  });
 });

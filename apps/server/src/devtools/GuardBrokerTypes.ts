@@ -75,6 +75,7 @@ export interface GuardGrantBrokerOptions {
   readonly exceptionsPaths?: ReadonlyArray<string> | undefined;
   readonly playbookDiscoveryRoots?: PlaybookDiscoveryRoots | undefined;
   readonly signingStateDir?: string | undefined;
+  readonly deployAutoPath?: string | undefined;
   readonly bundlePersistence?: GuardBundlePersistence | undefined;
   readonly secretGrants?: SecretGrantProvider | undefined;
   readonly getTrustedCodexAppServers?: (() => ReadonlyArray<TrustedCodexAppServer>) | undefined;

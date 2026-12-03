@@ -18,6 +18,7 @@ import {
   type PendingEntry,
   type StoredOnceGrant,
 } from "./GuardBrokerTypes.ts";
+import { tryAutoApproveDeployRequest, type GuardDeployAutoStore } from "./GuardDeployAutoStore.ts";
 import {
   parseDeployRequestMessage,
   resolveAuthoritativeDeploySpec,
@@ -47,6 +48,7 @@ export interface GuardProtocolContext {
   readonly maxPending: number;
   readonly pending: Map<string, PendingEntry>;
   readonly store: GuardGrantStore;
+  readonly deployAuto: GuardDeployAutoStore;
   readonly resolvePeer: (socket: NodeNet.Socket) => Promise<PeerThreadResolution>;
   readonly emit: (event: GuardBrokerEvent) => void;
   readonly broadcastGrantsChanged: () => void;
@@ -241,6 +243,18 @@ async function handleGuardProtocolMessage(
       )
     : undefined;
   if (ctx.isClosed() || socket.destroyed) return;
+  if (
+    deploy &&
+    tryAutoApproveDeployRequest({
+      deploy,
+      effectiveThreadId,
+      store: ctx.store,
+      deployAuto: ctx.deployAuto,
+      writeReply: (payload) => writeAndCloseSocket(socket, payload),
+    })
+  ) {
+    return;
+  }
 
   // A job-bound worker check is satisfied only by the job's bundle grant, never a once grant.
   // Deploy approvals are always interactive and never satisfied by stored once/bundle grants.

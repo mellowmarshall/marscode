@@ -2,6 +2,7 @@
 import * as NodeCrypto from "node:crypto";
 
 import {
+  isAutoDeployAllowedEnv,
   isValidDeployApprovalEnv,
   type DeployApprovalEnv,
 } from "@t3tools/guard-protocol/deploy-approval";
@@ -14,6 +15,10 @@ import {
 } from "@t3tools/guard-protocol/protocol";
 
 import type { PendingEntry } from "./GuardBrokerTypes.ts";
+import {
+  AUTO_DEPLOY_PROD_BLOCKED_ERROR,
+  type GuardDeployAutoStore,
+} from "./GuardDeployAutoStore.ts";
 import type { GuardGrantStore } from "./GuardGrantStore.ts";
 
 export type PendingDecision = "approved" | "denied" | "expired" | "disconnected";
@@ -21,6 +26,7 @@ export type PendingDecision = "approved" | "denied" | "expired" | "disconnected"
 export interface GuardResolverContext {
   readonly pending: Map<string, PendingEntry>;
   readonly store: GuardGrantStore;
+  readonly deployAuto: GuardDeployAutoStore;
   readonly grantTtlMs: number;
   readonly broadcastGrantsChanged: () => void;
   readonly flushPendingSockets: (
@@ -41,6 +47,7 @@ export interface GuardResolveInput {
   readonly decision: "approve" | "deny";
   readonly scope?: GuardGrantScope | undefined;
   readonly deployEnv?: DeployApprovalEnv | undefined;
+  readonly setAuto?: boolean | undefined;
   readonly reason?: string | undefined;
   readonly approvedVia?: string | undefined;
 }
@@ -50,6 +57,7 @@ export interface GuardResolveResult {
   readonly grantId?: string;
   readonly scope?: GuardGrantScope;
   readonly deployEnv?: DeployApprovalEnv;
+  readonly autoEnabled?: boolean;
   readonly error?: string;
   readonly persisted?: Promise<boolean>;
 }
@@ -119,6 +127,21 @@ function resolveDeployGuardRequest(
     };
   }
   const approvedVia = input.approvedVia ?? "t3-input-request";
+  if (input.setAuto === true) {
+    if (!isAutoDeployAllowedEnv(deployEnv)) {
+      return { found: true, error: AUTO_DEPLOY_PROD_BLOCKED_ERROR };
+    }
+    const saved = ctx.deployAuto.setEnabled({
+      repo: deploy.repo,
+      env: deployEnv,
+      enabled: true,
+      actor: approvedVia,
+      nowIso,
+    });
+    if (!saved.ok) {
+      return { found: true, error: saved.error };
+    }
+  }
   const signed = ctx.store.signDeployApproval({
     repo: deploy.repo,
     env: deployEnv,
@@ -148,7 +171,13 @@ function resolveDeployGuardRequest(
     },
     reason,
   );
-  return { found: true, grantId: approvalId, scope: "once", deployEnv };
+  return {
+    found: true,
+    grantId: approvalId,
+    scope: "once",
+    deployEnv,
+    ...(input.setAuto === true ? { autoEnabled: true } : {}),
+  };
 }
 
 export function resolveGuardRequest(

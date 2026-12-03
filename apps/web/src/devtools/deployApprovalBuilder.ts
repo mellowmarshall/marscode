@@ -67,7 +67,12 @@ export function buildGuardDeployApprovalPayload(
   ];
 
   const { targets } = deploy;
-  if (targets.default) {
+  const singleDefault = targets.default;
+  const singleTestOnly = !targets.default && targets.test && !targets.prod;
+  const testAlreadyMatchesSha =
+    Boolean(deploy.testSha) && deploy.testSha?.toLowerCase() === deploy.sha.toLowerCase();
+
+  if (singleDefault) {
     options.push({
       decision: "accept",
       label: m(msg("Deploy")),
@@ -77,8 +82,60 @@ export function buildGuardDeployApprovalPayload(
         ? m(msg("Run: {cmd}"), { cmd: defaultCmd })
         : m(msg("Run the declared ship_deploy step.")),
     });
+    options.push({
+      decision: "acceptAlways",
+      label: m(msg("Auto")),
+      tone: "info",
+      inlinePrimary: true,
+      tooltip: defaultCmd
+        ? m(
+            msg(
+              "Run {cmd} now and auto-deploy future merges (turn off anytime in Settings -> Security).",
+            ),
+            {
+              cmd: defaultCmd,
+            },
+          )
+        : m(
+            msg(
+              "Deploy now and auto-deploy future merges (turn off anytime in Settings -> Security).",
+            ),
+          ),
+    });
+  } else if (singleTestOnly) {
+    options.push({
+      decision: "accept",
+      label: m(msg("Deploy Test")),
+      tone: "info",
+      inlinePrimary: true,
+      tooltip: testCmd
+        ? m(msg("Run: {cmd}"), { cmd: testCmd })
+        : m(msg("Run the declared ship_deploy_test step.")),
+    });
+    options.push({
+      decision: "acceptAlways",
+      label: m(msg("Auto")),
+      tone: "success",
+      inlinePrimary: true,
+      tooltip: testCmd
+        ? m(
+            msg(
+              "Run {cmd} now and auto-deploy Test on future merges (turn off anytime in Settings -> Security).",
+            ),
+            {
+              cmd: testCmd,
+            },
+          )
+        : m(
+            msg(
+              "Deploy Test now and auto-deploy Test on future merges (turn off anytime in Settings -> Security).",
+            ),
+          ),
+    });
   } else {
-    const showTest = targets.test || (targets.postMergeTest && prodBlocked);
+    const showTest =
+      (targets.test && !(targets.prod && !prodBlocked && testAlreadyMatchesSha)) ||
+      (targets.postMergeTest && prodBlocked);
     if (showTest) {
       options.push({
         decision: "acceptForSession",
@@ -150,19 +207,28 @@ export function mapDeployApprovalDecision(
   | {
       readonly decision: "approve";
       readonly deployEnv: DeployApprovalEnv;
+      readonly setAuto?: true | undefined;
       readonly reason: string;
     } {
   if (decision === "decline" || decision === "cancel") {
     return { decision: "deny", reason: "Skipped by owner in T3 Code" };
   }
+  const singleDefault = deploy.targets.default;
+  const singleTestOnly = !deploy.targets.default && deploy.targets.test && !deploy.targets.prod;
+  if (singleDefault || singleTestOnly) {
+    const deployEnv: DeployApprovalEnv = singleDefault ? "default" : "test";
+    const setAuto = decision === "acceptAlways";
+    return {
+      decision: "approve",
+      deployEnv,
+      ...(setAuto ? { setAuto: true as const } : {}),
+      reason: setAuto
+        ? `Approved deploy (${deployEnv}) and enabled Auto via T3 thread approval`
+        : `Approved deploy (${deployEnv}) via T3 thread approval`,
+    };
+  }
   const deployEnv: DeployApprovalEnv =
-    decision === "acceptForSession"
-      ? "test"
-      : decision === "acceptAlways"
-        ? "prod"
-        : deploy.targets.default
-          ? "default"
-          : "both";
+    decision === "acceptForSession" ? "test" : decision === "acceptAlways" ? "prod" : "both";
   return {
     decision: "approve",
     deployEnv,

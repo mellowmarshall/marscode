@@ -523,6 +523,14 @@ export const SETTINGS_SEARCH_ITEMS = [
     targetId: "security-host-guards",
   },
   {
+    id: "security-deploy-auto",
+    title: msg("Auto-deploy"),
+    to: "/settings/security",
+    requiredPlugin: "hostGuards",
+    searchTerms: [msg("auto deploy post merge test sandbox ship queue approval")],
+    targetId: "security-deploy-auto",
+  },
+  {
     id: "devtools-guard-timeout",
     title: msg("Host guard approval timeout"),
     to: "/settings/devtools",
