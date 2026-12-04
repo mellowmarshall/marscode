@@ -64,8 +64,9 @@ export function runProcessLauncher(): void {
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(signal, () => {});
   process.on("disconnect", () => {
     for (const child of children.values()) {
+      if (child.pid === undefined) continue;
       try {
-        process.kill(-child.pid!, "SIGKILL");
+        process.kill(-child.pid, "SIGKILL");
       } catch {
         child.kill("SIGKILL");
       }
@@ -82,6 +83,7 @@ export function runProcessLauncher(): void {
       send({ type: "error", id, error: toLauncherError(cause) });
       return;
     }
+    if (child.pid !== undefined) children.set(id, child);
     const stdio = child.stdio.map((socket) => socket as NodeNet.Socket | null);
     // The server reads and writes these pipes itself, so no byte may be consumed here.
     for (const socket of stdio) if (socket) stopReading(socket);
@@ -91,7 +93,10 @@ export function runProcessLauncher(): void {
     child.stderr = null;
     child.stdio.fill(null);
     child.on("error", (cause) => {
-      if (child.pid === undefined) for (const socket of stdio) socket?.destroy();
+      if (child.pid === undefined) {
+        children.delete(id);
+        for (const socket of stdio) socket?.destroy();
+      }
       send({ type: "error", id, error: toLauncherError(cause) });
     });
     child.once("spawn", () => {

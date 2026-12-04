@@ -3,7 +3,6 @@
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
-import * as Schema from "effect/Schema";
 
 // CI's lint and knip also read Astro components' frontmatter.
 export const CODE = /\.(?:[cm]?[jt]sx?|astro)$/;
@@ -12,17 +11,6 @@ const TEST = /\.test\.[cm]?[jt]sx?$/;
 const NODE_TEST = /^\.github[/\\]scripts[/\\]/;
 
 const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-
-const decodeRootPackageJson = Schema.decodeEffect(
-  Schema.fromJsonString(
-    Schema.Struct({
-      scripts: Schema.Struct({
-        "knip:check:files": Schema.String,
-        "knip:check:exports": Schema.String,
-      }),
-    }),
-  ),
-);
 
 export const splitTests = (tests: Iterable<string>) => {
   const all = [...tests];
@@ -110,34 +98,12 @@ export const selectCompilerApps = (
 
 // knip:check cannot be scoped to a package. Any code change can leave a file,
 // export, or dependency unused (removing the last import of a helper does), so
-// it runs whenever code or a manifest changes.
+// it runs whenever code or a manifest changes. It reparses only what changed
+// since its last run in this checkout.
 export const shouldRunKnip = (files: ReadonlyArray<string>, basename: (file: string) => string) =>
   files.some(
     (file) => CODE.test(file) || basename(file) === "package.json" || file === "knip.jsonc",
   );
-
-// CI runs knip:check as a task that depends on one script per pass. The passes
-// do not depend on each other, so they run side by side here.
-export const readKnipPasses = Effect.fn("checkChanged.readKnipPasses")(function* (root: string) {
-  const fs = yield* FileSystem.FileSystem;
-  const path = yield* Path.Path;
-  const rootPackage = yield* fs
-    .readFileString(path.join(root, "package.json"))
-    .pipe(Effect.flatMap(decodeRootPackageJson), Effect.orDie);
-  const knipPasses: Array<Array<string>> = [];
-  for (const command of [
-    rootPackage.scripts["knip:check:files"],
-    rootPackage.scripts["knip:check:exports"],
-  ]) {
-    const [bin, ...args] = command.trim().split(/\s+/);
-    if (bin !== "knip" || /["'$\\|;&<>]/.test(command)) {
-      return yield* Effect.fail(`check:changed cannot split knip:check: ${command}`);
-    }
-    // --performance prints knip's per-function timing table (PLAYBOOK §14.3 breakdown, ~0 cost).
-    knipPasses.push(["exec", "knip", ...args, "--performance"]);
-  }
-  return knipPasses;
-});
 
 // A version bump can leave a patch unused, causing pnpm to reject the install
 // with ERR_PNPM_UNUSED_PATCH. Check it here as Release Smoke does in CI.
