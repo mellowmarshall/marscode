@@ -26,11 +26,8 @@ import {
 } from "./SnapShotAttachmentDetails";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { ZoomableImage, type ZoomableImageHandle } from "./ZoomableImage";
-import {
-  type EditedImage,
-  ImageAnnotationOverlay,
-  type ImageAnnotationStatus,
-} from "./ImageAnnotationOverlay";
+import { ImageAnnotationOverlay } from "./ImageAnnotationOverlay";
+import type { EditedImage, ImageAnnotationStatus } from "./imageAnnotationCanvas";
 import { composerFloatingLayerProps } from "./composerEventScope";
 import { useAtomValue } from "@effect/atom-react";
 import { Atom } from "effect/reactivity";

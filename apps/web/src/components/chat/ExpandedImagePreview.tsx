@@ -21,7 +21,7 @@ import { resolveExternalWebLinkHost } from "./externalLinkContextMenu";
 import type { MediaActionSource } from "../media/MediaActions";
 import { resolveProtocolRelativeMediaUrl } from "../media/mediaContent";
 import { isHeicImageFile } from "../../lib/imageCompression";
-import type { EditedImage, ImageAnnotationTarget } from "./ImageAnnotationOverlay";
+import type { EditedImage, ImageAnnotationTarget } from "./imageAnnotationCanvas";
 
 export interface ExpandedImageItem {
   src: string | null;
