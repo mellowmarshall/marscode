@@ -159,7 +159,7 @@ export const knipCheck = Effect.fn("knipCheck")(function* (input: {
     Effect.gen(function* () {
       const handle = yield* spawner.spawn(
         ChildProcess.make(
-          "node",
+          process.execPath,
           [
             cli,
             "--include",
