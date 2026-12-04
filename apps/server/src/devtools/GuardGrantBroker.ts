@@ -52,7 +52,8 @@ import {
 import {
   defaultGuardSocketPath,
   ensurePrivateParentDir,
-  probeSocketAlive,
+  removeStaleGuardSocket,
+  unlinkOwnedGuardSocket,
 } from "./GuardSocketPath.ts";
 import { attachGuardSocketReader, type GuardProtocolContext } from "./GuardSocketProtocol.ts";
 import type { GuardThreadNotice } from "./GuardThreadNotice.ts";
@@ -184,25 +185,10 @@ export class GuardGrantBroker {
 
   private async doStart(gen: number): Promise<void> {
     ensurePrivateParentDir(this.socketPath);
-    try {
-      const existing = NodeFS.lstatSync(this.socketPath);
-      if (!existing.isSocket()) {
-        throw new Error(`Refusing to replace non-socket path at ${this.socketPath}`);
-      }
-      const alive = await probeSocketAlive(this.socketPath);
-      if (alive) {
-        throw new Error(`Guard socket ${this.socketPath} is already owned by a live broker`);
-      }
-      if (this.closed || gen !== this.listenGeneration) return;
-      const recheck = NodeFS.lstatSync(this.socketPath);
-      if (recheck.isSocket() && recheck.dev === existing.dev && recheck.ino === existing.ino) {
-        NodeFS.unlinkSync(this.socketPath);
-      } else {
-        throw new Error(`Guard socket ${this.socketPath} was replaced during startup`);
-      }
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") throw err;
-    }
+    await removeStaleGuardSocket(
+      this.socketPath,
+      () => this.closed || gen !== this.listenGeneration,
+    );
     if (this.closed || gen !== this.listenGeneration) return;
 
     const protocolCtx: GuardProtocolContext = {
@@ -267,15 +253,7 @@ export class GuardGrantBroker {
   private unlinkOwnedSocket(): void {
     const owned = this.boundStat;
     this.boundStat = null;
-    if (!owned) return;
-    try {
-      const st = NodeFS.lstatSync(this.socketPath);
-      if (st.isSocket() && st.dev === owned.dev && st.ino === owned.ino) {
-        NodeFS.unlinkSync(this.socketPath);
-      }
-    } catch {
-      // ignore
-    }
+    unlinkOwnedGuardSocket(this.socketPath, owned);
   }
 
   private async stopListening(reason: string): Promise<void> {
@@ -479,7 +457,7 @@ export class GuardGrantBroker {
     entry.settled = true;
     clearTimeout(entry.timer);
     this.pending.delete(entry.request.requestId);
-    if (decision === "denied" || decision === "expired") {
+    if ((decision === "denied" || decision === "expired") && entry.request.threadId) {
       this.requestStatuses.record(
         entry.request.requestId,
         decision,

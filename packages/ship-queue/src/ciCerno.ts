@@ -4,30 +4,20 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
-import { jobDir } from "./jobStore.ts";
+import {
+  BoundedOutputCollector,
+  createVerifiedLiveLogFd,
+  readVerifiedBoundedLog,
+  verifiedLiveLogSize,
+} from "./ciLiveLog.ts";
 import type { ProcessResult, StepSuperviseOptions } from "./types.ts";
 
-const MAX_OUTPUT_BYTES = 4 * 1024 * 1024;
 const KILL_GRACE_MS = 5_000;
 const TIMEOUT_EXIT_CODE = 124;
 const CANCEL_EXIT_CODE = 143;
 const CANCEL_POLL_MS = 2_000;
-export const DEFAULT_PROGRESS_INTERVAL_MS = 60_000;
-export const DEFAULT_CERNO_STALL_TIMEOUT_SEC = 180;
-
-/** Live streaming output log inside `jobs/<id>/` so T3's CernoProcessBridge pairs it to `ship:<id>`. */
-export function ciLiveLogPath(queueRoot: string, jobId: string): string {
-  return NodePath.join(jobDir(queueRoot, jobId), "ci-live.log");
-}
-
-/** Removes a job's transient live step log once a CI or post-merge pass finishes. */
-export function clearCiLiveLog(queueRoot: string, jobId: string): void {
-  try {
-    NodeFS.rmSync(ciLiveLogPath(queueRoot, jobId), { force: true });
-  } catch {
-    // ignore cleanup errors
-  }
-}
+const DEFAULT_PROGRESS_INTERVAL_MS = 60_000;
+const DEFAULT_CERNO_STALL_TIMEOUT_SEC = 180;
 
 function isExecutableFile(filePath: string): boolean {
   try {
@@ -82,47 +72,6 @@ function formatByteDelta(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
-
-function prepareLiveLogFile(liveLogPath: string): void {
-  NodeFS.mkdirSync(NodePath.dirname(liveLogPath), { recursive: true, mode: 0o700 });
-  const fd = NodeFS.openSync(
-    liveLogPath,
-    NodeFS.constants.O_WRONLY | NodeFS.constants.O_CREAT | NodeFS.constants.O_TRUNC,
-    0o600,
-  );
-  NodeFS.closeSync(fd);
-}
-
-function readBoundedLogFile(liveLogPath: string): string {
-  let fd: number | undefined;
-  try {
-    fd = NodeFS.openSync(liveLogPath, NodeFS.constants.O_RDONLY);
-    const size = NodeFS.fstatSync(fd).size;
-    if (size <= 0) return "";
-    const toRead = Math.min(size, MAX_OUTPUT_BYTES);
-    const buf = Buffer.allocUnsafe(toRead);
-    const bytesRead = NodeFS.readSync(fd, buf, 0, toRead, 0);
-    return buf.subarray(0, bytesRead).toString("utf8");
-  } catch {
-    return "";
-  } finally {
-    if (fd !== undefined) {
-      try {
-        NodeFS.closeSync(fd);
-      } catch {
-        // ignore
-      }
-    }
-  }
-}
-
-function fileSizeSafe(filePath: string): number {
-  try {
-    return NodeFS.statSync(filePath).size;
-  } catch {
-    return 0;
-  }
 }
 
 export interface CernoMonitorEvent {
@@ -270,7 +219,7 @@ function buildCernoSpawnArgs(input: SupervisedSpawnInput): {
     : baseEnv;
   const envBin = isExecutableFile("/usr/bin/env") ? "/usr/bin/env" : "env";
   const innerArgv = needsXdgUnset
-    ? [envBin, "-u", "XDG_RUNTIME_DIR", input.command, ...input.args]
+    ? [envBin, "-u", "XDG_RUNTIME_DIR", "--", input.command, ...input.args]
     : [input.command, ...input.args];
   return {
     args: [
@@ -290,10 +239,10 @@ function buildCernoSpawnArgs(input: SupervisedSpawnInput): {
 function spawnStreamingFallback(input: SupervisedSpawnInput): Promise<ProcessResult> {
   return new Promise((resolve, reject) => {
     const { supervise } = input;
-    prepareLiveLogFile(supervise.liveLogPath);
+    const logFd = createVerifiedLiveLogFd(supervise.liveLogPath);
     const logStream = NodeFS.createWriteStream(supervise.liveLogPath, {
-      flags: "a",
-      mode: 0o600,
+      fd: logFd,
+      autoClose: true,
     });
     logStream.on("error", () => {});
 
@@ -305,23 +254,19 @@ function spawnStreamingFallback(input: SupervisedSpawnInput): Promise<ProcessRes
       stdio: ["pipe", "pipe", "pipe"],
     });
 
-    const out: Buffer[] = [];
-    const err: Buffer[] = [];
-    let outBytes = 0;
-    let errBytes = 0;
+    const out = new BoundedOutputCollector();
+    const err = new BoundedOutputCollector();
     let totalBytes = 0;
     const lifecycle = attachStepLifecycle(child, input, () => totalBytes);
 
     child.stdout.on("data", (chunk: Buffer) => {
       totalBytes += chunk.length;
-      if (outBytes < MAX_OUTPUT_BYTES) out.push(chunk);
-      outBytes += chunk.length;
+      out.push(chunk);
       logStream.write(chunk);
     });
     child.stderr.on("data", (chunk: Buffer) => {
       totalBytes += chunk.length;
-      if (errBytes < MAX_OUTPUT_BYTES) err.push(chunk);
-      errBytes += chunk.length;
+      err.push(chunk);
       logStream.write(chunk);
     });
     child.on("error", (error) => {
@@ -332,7 +277,7 @@ function spawnStreamingFallback(input: SupervisedSpawnInput): Promise<ProcessRes
     child.on("close", (code, signal) => {
       lifecycle.clear();
       logStream.end();
-      const stderrText = Buffer.concat(err).toString("utf8");
+      const stderrText = err.toString();
       const note = lifecycle.isTimedOut()
         ? `ship-queue: process timed out after ${input.timeoutMs}ms\n`
         : lifecycle.isCancelled()
@@ -345,7 +290,7 @@ function spawnStreamingFallback(input: SupervisedSpawnInput): Promise<ProcessRes
           : lifecycle.isCancelled()
             ? CANCEL_EXIT_CODE
             : (code ?? (signal ? 128 : 1)),
-        stdout: Buffer.concat(out).toString("utf8"),
+        stdout: out.toString(),
         stderr: `${stderrText}${sep}${note}`,
       });
     });
@@ -357,7 +302,7 @@ function spawnStreamingFallback(input: SupervisedSpawnInput): Promise<ProcessRes
 function spawnWithCerno(cernoBin: string, input: SupervisedSpawnInput): Promise<ProcessResult> {
   return new Promise((resolve, reject) => {
     const { supervise } = input;
-    prepareLiveLogFile(supervise.liveLogPath);
+    NodeFS.closeSync(createVerifiedLiveLogFd(supervise.liveLogPath));
     const { args, env } = buildCernoSpawnArgs(input);
     const child = NodeChildProcess.spawn(cernoBin, [...args], {
       cwd: input.cwd,
@@ -375,7 +320,9 @@ function spawnWithCerno(cernoBin: string, input: SupervisedSpawnInput): Promise<
     let reportedExitCode: number | undefined;
     let deadlockNote = "";
     let settled = false;
-    const lifecycle = attachStepLifecycle(child, input, () => fileSizeSafe(supervise.liveLogPath));
+    const lifecycle = attachStepLifecycle(child, input, () =>
+      verifiedLiveLogSize(supervise.liveLogPath),
+    );
 
     const handleEventLine = (line: string) => {
       const ev = parseCernoMonitorLine(line);
@@ -398,7 +345,7 @@ function spawnWithCerno(cernoBin: string, input: SupervisedSpawnInput): Promise<
         lifecycle.terminate();
         return;
       }
-      const seenBytes = ev.bytes_processed ?? fileSizeSafe(supervise.liveLogPath);
+      const seenBytes = ev.bytes_processed ?? verifiedLiveLogSize(supervise.liveLogPath);
       if (stallWarnedAtBytes !== seenBytes) {
         stallWarnedAtBytes = seenBytes;
         const kind = ev.has_remote_socket
@@ -435,8 +382,22 @@ function spawnWithCerno(cernoBin: string, input: SupervisedSpawnInput): Promise<
       settled = true;
       lifecycle.clear();
       if (stdoutCarry.trim()) handleEventLine(stdoutCarry);
-      const rawLog = readBoundedLogFile(supervise.liveLogPath);
+      const rawLog = readVerifiedBoundedLog(supervise.liveLogPath);
       const extraErr = Buffer.concat(cernoStderr).toString("utf8");
+      // If cerno itself exited before running the child (e.g. incompatible binary/flag), fall back cleanly.
+      if (
+        reportedExitCode === undefined &&
+        rawLog.length === 0 &&
+        !deadlockNote &&
+        !lifecycle.isTimedOut() &&
+        !lifecycle.isCancelled() &&
+        (code ?? 1) !== 0
+      ) {
+        reject(
+          new Error(extraErr.trim() || `cerno exited ${code ?? signal ?? 1} before child ran`),
+        );
+        return;
+      }
       const exitCode = deadlockNote
         ? TIMEOUT_EXIT_CODE
         : lifecycle.isTimedOut()
@@ -450,12 +411,7 @@ function spawnWithCerno(cernoBin: string, input: SupervisedSpawnInput): Promise<
         lifecycle.isTimedOut() ? `ship-queue: process timed out after ${input.timeoutMs}ms` : "",
         lifecycle.isCancelled() ? "ship-queue: step terminated on job cancellation" : "",
       ].filter(Boolean);
-      const stderr =
-        notes.length > 0
-          ? `${notes.join("\n")}\n`
-          : exitCode === 255 || exitCode === 99
-            ? rawLog.trimEnd().split("\n").slice(-5).join("\n")
-            : "";
+      const stderr = notes.length > 0 ? `${notes.join("\n")}\n` : "";
       resolve({ exitCode, stdout: rawLog, stderr });
     });
     child.stdin.on("error", () => {});
@@ -465,7 +421,7 @@ function spawnWithCerno(cernoBin: string, input: SupervisedSpawnInput): Promise<
 
 /**
  * Runs a CI or post-merge step under `cerno watch --monitor --log <liveLogPath>` when available,
- * falling back cleanly to direct streaming execution when `cerno` is absent or fails to spawn.
+ * falling back cleanly to direct streaming execution when `cerno` is absent or fails to start.
  * Replaces blind wall-clock heartbeats with output-driven progress and real deadlock/stall detection.
  */
 export async function runSupervisedSpawn(input: SupervisedSpawnInput): Promise<ProcessResult> {

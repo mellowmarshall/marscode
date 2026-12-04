@@ -26,7 +26,7 @@ import {
   resolveCernoTailLines,
   resolveThreadIdForPid,
 } from "./cernoSnapshotReader.ts";
-import { classifyCommandTracking, extractShipQueueJobIdFromLogPath } from "./commandJobParser.ts";
+import { classifyCommandTracking, extractShipQueueLiveCiJobId } from "./commandJobParser.ts";
 import { loadFleetHosts } from "./fleetHostInference.ts";
 import { formatRedactedCommand } from "./jobMetricFilter.ts";
 import {
@@ -307,7 +307,10 @@ export class CernoProcessBridge {
     const now = this.nowMs();
     const fleetHosts = loadFleetHosts(this.localHostname, this.ciHostsPath);
     const seenIds = new Set<string>();
-    const seenShipJobIds = new Set<string>();
+    const nextShipJobCerno = new Map<
+      string,
+      ShipJobCernoAttachment & { readonly updatedAtMs: number }
+    >();
     const changedIds: string[] = [];
     const changedShipJobIds: string[] = [];
     const observedTicks = new Map<number, number | null>();
@@ -338,10 +341,17 @@ export class CernoProcessBridge {
         }
 
         const fullCommand = reconstructFullCernoCommand(snap);
-        const shipJobId = extractShipQueueJobIdFromLogPath(snap.log_path);
+        const shipJobId = extractShipQueueLiveCiJobId(snap.log_path);
         if (shipJobId) {
-          seenShipJobIds.add(shipJobId);
           observedTicks.set(snap.pid, actualTicks);
+          const prev = nextShipJobCerno.get(shipJobId);
+          if (
+            prev &&
+            (prev.updatedAtMs > snap.updated_at_ms ||
+              (prev.updatedAtMs === snap.updated_at_ms && prev.pidStats.pid >= snap.pid))
+          ) {
+            continue;
+          }
           const rssBytes = await this.readProcRssBytesFn(snap.pid);
           if (this.disposed || gen !== this.scanGeneration) return;
           const cerno = buildCernoVerdict(snap);
@@ -364,15 +374,13 @@ export class CernoProcessBridge {
             anomaly ?? "",
             snap.pid,
           ]);
-          if (this.shipJobCerno.get(shipJobId)?.fp !== fp) {
-            this.shipJobCerno.set(shipJobId, {
-              cerno,
-              ...(anomaly ? { anomaly } : {}),
-              pidStats,
-              fp,
-            });
-            changedShipJobIds.push(shipJobId);
-          }
+          nextShipJobCerno.set(shipJobId, {
+            cerno,
+            ...(anomaly ? { anomaly } : {}),
+            pidStats,
+            fp,
+            updatedAtMs: snap.updated_at_ms,
+          });
           continue;
         }
         if (
@@ -425,8 +433,19 @@ export class CernoProcessBridge {
       finalizeCernoRecord(rec, now);
       changedIds.push(rec.id);
     }
+    for (const [shipJobId, next] of nextShipJobCerno) {
+      if (this.shipJobCerno.get(shipJobId)?.fp !== next.fp) {
+        this.shipJobCerno.set(shipJobId, {
+          cerno: next.cerno,
+          ...(next.anomaly ? { anomaly: next.anomaly } : {}),
+          pidStats: next.pidStats,
+          fp: next.fp,
+        });
+        changedShipJobIds.push(shipJobId);
+      }
+    }
     for (const oldShipId of this.shipJobCerno.keys()) {
-      if (!seenShipJobIds.has(oldShipId)) {
+      if (!nextShipJobCerno.has(oldShipId)) {
         this.shipJobCerno.delete(oldShipId);
         changedShipJobIds.push(oldShipId);
       }

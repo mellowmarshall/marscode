@@ -165,6 +165,45 @@ describe("GuardGrantBroker system owner approval", () => {
       });
       expect(isolated.ok).toBe(false);
       expect(isolated.requestStatus).toBeUndefined();
+
+      // An unthreaded caller (threadId: "") must NOT be able to probe server-internal system approvals.
+      const sysAdded: string[] = [];
+      const unsub = broker.subscribe((ev) => {
+        if (ev.type === "pending_added" && ev.request.threadId === "") {
+          sysAdded.push(ev.request.requestId);
+        }
+      });
+      const sysPromise = broker.requestSystemOwnerApproval({
+        guard: "ship-queue-system",
+        command: ["apt-get", "install", "-y", "poppler-utils"],
+        cwd: dir,
+        refusal: "system drift",
+        proposedReason: "system drift",
+      });
+      const sysReqId = sysAdded[0]!;
+      peerThread = "";
+      const probePending = await checkGuardGrant({
+        guard: "ship-queue-system",
+        command: ["apt-get", "install", "-y", "poppler-utils"],
+        cwd: dir,
+        requestId: sysReqId,
+        socketPath,
+      });
+      expect(probePending.ok).toBe(false);
+      expect(probePending.requestStatus).toBeUndefined();
+
+      broker.resolveRequest(sysReqId, { decision: "deny", reason: "internal deny" });
+      await sysPromise;
+      const probeDenied = await checkGuardGrant({
+        guard: "ship-queue-system",
+        command: ["apt-get", "install", "-y", "poppler-utils"],
+        cwd: dir,
+        requestId: sysReqId,
+        socketPath,
+      });
+      expect(probeDenied.ok).toBe(false);
+      expect(probeDenied.requestStatus).toBeUndefined();
+      unsub();
     } finally {
       await broker.close();
     }

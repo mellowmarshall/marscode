@@ -887,4 +887,61 @@ describe("CernoProcessBridge", () => {
       bridge.dispose();
     }
   });
+
+  it("ignores concurrent cerno tail on jobs/<id>/log so ci-live.log attachment stays stable without churn", async () => {
+    const snapDir = mkTempDir("t3-cerno-ship-dedup-");
+    const ciLiveLog = NodePath.join(snapDir, "ship-queue", "jobs", "1963", "ci-live.log");
+    const jobLog = NodePath.join(snapDir, "ship-queue", "jobs", "1963", "log");
+    NodeFS.mkdirSync(NodePath.dirname(ciLiveLog), { recursive: true });
+    NodeFS.writeFileSync(ciLiveLog, "running tests\n", "utf8");
+    NodeFS.writeFileSync(jobLog, "queued\n", "utf8");
+
+    writeSnapshot(snapDir, "5201.json", {
+      pid: 5201,
+      proc_start_ticks: 52010,
+      mode: "watch-monitor",
+      command: "ssh ci-worker bash -c 'scripts/ship/ship-steps.sh ci'",
+      log_path: ciLiveLog,
+      state: "RUNNING",
+      updated_at_ms: FIXED_NOW_MS,
+    });
+    writeSnapshot(snapDir, "5202.json", {
+      pid: 5202,
+      proc_start_ticks: 52020,
+      mode: "tail-monitor",
+      command: jobLog,
+      log_path: jobLog,
+      state: "HEALTHY",
+      updated_at_ms: FIXED_NOW_MS + 1000,
+    });
+
+    const shipChanged: Array<ReadonlyArray<string>> = [];
+    const bridge = new CernoProcessBridge({
+      snapshotDirs: [snapDir],
+      platform: "linux",
+      localHostname: "host-a",
+      ciHostsPath: null,
+      expectedUid: null,
+      nowMs: () => FIXED_NOW_MS,
+      isPidAlive: (pid) => pid === 5201 || pid === 5202,
+      readProcStartTicks: async (pid) => pid * 10,
+      resolveThreadId: async () => undefined,
+      isWorkspaceAllowed: async () => false,
+      onShipJobCernoChanged: (ids) => shipChanged.push(ids),
+    });
+
+    try {
+      await bridge.refresh();
+      expect(bridge.listSummaries()).toEqual([]);
+      expect(bridge.getShipJobCerno("1963")?.pidStats.pid).toBe(5201);
+      expect(shipChanged).toEqual([["1963"]]);
+
+      // Second refresh with unchanged snapshots must emit ZERO shipJobCerno change notifications.
+      await bridge.refresh();
+      expect(bridge.getShipJobCerno("1963")?.pidStats.pid).toBe(5201);
+      expect(shipChanged).toEqual([["1963"]]);
+    } finally {
+      bridge.dispose();
+    }
+  });
 });

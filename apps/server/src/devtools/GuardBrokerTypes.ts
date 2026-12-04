@@ -149,6 +149,7 @@ export class GuardRequestStatusCache {
   }
 
   get(requestId: string, threadId: string): GuardRequestStatusLookup | undefined {
+    if (!threadId) return undefined;
     const entry = this.entries.get(requestId);
     if (!entry) return undefined;
     if (Date.now() - entry.atMs > REQUEST_STATUS_TTL_MS) {
@@ -164,6 +165,7 @@ export class GuardRequestStatusCache {
     requestId: string,
     threadId: string,
   ): GuardRequestStatusLookup | undefined {
+    if (!threadId) return undefined;
     if (pending.get(requestId)?.request.threadId === threadId) return { status: "pending" };
     return this.get(requestId, threadId);
   }

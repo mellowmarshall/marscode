@@ -195,6 +195,7 @@ export async function runJob(deps: ShipQueueDeps, id: string): Promise<JobStep> 
   }
   const cancelled = () => {
     if (!cancelRequested(deps.root, id)) return false;
+    clearActionCheckState(id);
     failJob(deps.root, id, "cancelled", deps.clock);
     return true;
   };

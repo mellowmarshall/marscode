@@ -2,21 +2,12 @@
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
-import { ciLiveLogPath, clearCiLiveLog } from "./ciCerno.ts";
+import { ciLiveLogPath, clearCiLiveLog } from "./ciLiveLog.ts";
 import { parseShipDeclaration } from "./declaration.ts";
 import { extractBaseStepTree } from "./declarationValidation.ts";
 import { declaredDeployTargets, hasAnyDeployTarget } from "./deployState.ts";
 import { currentBranch, git, gitOut, revParse, worktreeChanges } from "./gitQueries.ts";
-import {
-  appendLog,
-  cancelRequested,
-  jobDir,
-  listJobIds,
-  mark,
-  readJob,
-  readLog,
-  updateJob,
-} from "./jobStore.ts";
+import { appendLog, jobDir, listJobIds, mark, readJob, readLog, updateJob } from "./jobStore.ts";
 import { hasPostMergeDeployOutcome, runPostMergeDeploy } from "./postMergeDeploy.ts";
 import { parseSafeStepCommand, runLocalStep } from "./stepRunner.ts";
 import type { JobRecord, ProcessRunner, ShipQueueDeps } from "./types.ts";
@@ -257,7 +248,6 @@ export async function runPostMergeSync(
         jobId: job.id,
         label: "post-merge sync",
         log: (text) => appendLog(deps.root, job.id, text),
-        isCancelled: () => cancelRequested(deps.root, job.id),
       },
       run: deps.run,
     });

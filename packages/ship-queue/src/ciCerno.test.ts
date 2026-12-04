@@ -5,13 +5,18 @@ import * as NodePath from "node:path";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import {
-  ciLiveLogPath,
-  clearCiLiveLog,
   isConfirmedLocalDeadlock,
   parseCernoMonitorLine,
   resolveCernoBinary,
   runSupervisedSpawn,
 } from "./ciCerno.ts";
+import {
+  BoundedOutputCollector,
+  ciLiveLogPath,
+  clearCiLiveLog,
+  createVerifiedLiveLogFd,
+  readVerifiedBoundedLog,
+} from "./ciLiveLog.ts";
 
 const tmpDirs: string[] = [];
 function makeTmp(prefix: string): string {
@@ -53,6 +58,51 @@ describe("ciCerno helpers", () => {
   it("honors SHIP_QUEUE_CERNO=0 to disable cerno supervision", () => {
     expect(resolveCernoBinary({ SHIP_QUEUE_CERNO: "0", PATH: process.env.PATH })).toBeNull();
   });
+
+  it("rejects symlinks and hardlinks on ci-live.log and never truncates symlink targets", () => {
+    const root = makeTmp("sq-cerno-link-");
+    const secretTarget = NodePath.join(root, "secret.txt");
+    NodeFS.writeFileSync(secretTarget, "DO_NOT_LEAK_OR_TRUNCATE\n", "utf8");
+
+    const symLog = ciLiveLogPath(root, "301");
+    NodeFS.mkdirSync(NodePath.dirname(symLog), { recursive: true });
+    NodeFS.symlinkSync(secretTarget, symLog);
+    expect(readVerifiedBoundedLog(symLog)).toBe("");
+
+    const fd = createVerifiedLiveLogFd(symLog);
+    NodeFS.writeSync(fd, "fresh-ci-line\n");
+    NodeFS.closeSync(fd);
+    expect(NodeFS.readFileSync(secretTarget, "utf8")).toBe("DO_NOT_LEAK_OR_TRUNCATE\n");
+    expect(readVerifiedBoundedLog(symLog)).toBe("fresh-ci-line\n");
+
+    const hardLog = ciLiveLogPath(root, "302");
+    NodeFS.mkdirSync(NodePath.dirname(hardLog), { recursive: true });
+    NodeFS.linkSync(secretTarget, hardLog);
+    expect(readVerifiedBoundedLog(hardLog)).toBe("");
+  });
+
+  it("retains head and tail with a truncation marker when output exceeds maxBytes", () => {
+    const root = makeTmp("sq-cerno-bounded-");
+    const logPath = ciLiveLogPath(root, "303");
+    const fd = createVerifiedLiveLogFd(logPath);
+    const body = `START_HEADER\n${"m".repeat(500)}\nFINAL_EOF_FAILURE\n`;
+    NodeFS.writeSync(fd, body);
+    NodeFS.closeSync(fd);
+
+    const fromDisk = readVerifiedBoundedLog(logPath, 160);
+    expect(fromDisk).toContain("START_HEADER");
+    expect(fromDisk).toContain("... [truncated ");
+    expect(fromDisk).toContain("FINAL_EOF_FAILURE");
+
+    const collector = new BoundedOutputCollector(160);
+    collector.push(Buffer.from("START_HEADER\n", "utf8"));
+    for (let i = 0; i < 10; i += 1) collector.push(Buffer.from("m".repeat(50), "utf8"));
+    collector.push(Buffer.from("\nFINAL_EOF_FAILURE\n", "utf8"));
+    const fromStream = collector.toString();
+    expect(fromStream).toContain("START_HEADER");
+    expect(fromStream).toContain("... [truncated ");
+    expect(fromStream).toContain("FINAL_EOF_FAILURE");
+  });
 });
 
 describe("runSupervisedSpawn", () => {
@@ -68,7 +118,7 @@ describe("runSupervisedSpawn", () => {
       command: "bash",
       args: ["-c", "sleep 0.45"],
       cwd: root,
-      timeoutMs: 5_000,
+      timeoutMs: 20_000,
       supervise: {
         liveLogPath: liveLog,
         jobId: "101",
@@ -90,7 +140,7 @@ describe("runSupervisedSpawn", () => {
       ],
       cwd: root,
       stdin: "SECRET_HANDOFF\n",
-      timeoutMs: 5_000,
+      timeoutMs: 20_000,
       supervise: {
         liveLogPath: liveLog,
         jobId: "101",
@@ -109,6 +159,56 @@ describe("runSupervisedSpawn", () => {
     clearCiLiveLog(root, "101");
     expect(NodeFS.existsSync(liveLog)).toBe(false);
   });
+
+  it("falls back to direct streaming when cerno exits non-zero before running the child", async () => {
+    const root = makeTmp("sq-cerno-badbin-");
+    const liveLog = ciLiveLogPath(root, "102");
+    const fakeCerno = NodePath.join(root, "broken-cerno.sh");
+    NodeFS.writeFileSync(fakeCerno, "#!/usr/bin/env bash\necho 'unknown flag' >&2\nexit 2\n", {
+      mode: 0o700,
+    });
+    const logs: string[] = [];
+    const res = await runSupervisedSpawn({
+      command: "bash",
+      args: ["-c", "echo fallback-ran"],
+      cwd: root,
+      timeoutMs: 20_000,
+      supervise: {
+        liveLogPath: liveLog,
+        jobId: "102",
+        label: "ship_ci on local",
+        log: (line) => logs.push(line),
+        cernoBin: fakeCerno,
+      },
+    });
+    expect(res.exitCode).toBe(0);
+    expect(res.stdout).toContain("fallback-ran");
+    expect(logs.some((l) => l.includes("falling back to direct streaming"))).toBe(true);
+  });
+
+  it.skipIf(!realCerno)(
+    "preserves silent non-zero child exit codes under real cerno without triggering fallback",
+    async () => {
+      const root = makeTmp("sq-cerno-silent-fail-");
+      const liveLog = ciLiveLogPath(root, "205");
+      const logs: string[] = [];
+      const res = await runSupervisedSpawn({
+        command: "bash",
+        args: ["-c", "exit 42"],
+        cwd: root,
+        timeoutMs: 20_000,
+        supervise: {
+          liveLogPath: liveLog,
+          jobId: "205",
+          label: "ship_ci on local",
+          log: (line) => logs.push(line),
+          cernoBin: realCerno,
+        },
+      });
+      expect(res.exitCode).toBe(42);
+      expect(logs.some((l) => l.includes("falling back to direct streaming"))).toBe(false);
+    },
+  );
 
   it.skipIf(!realCerno)(
     "runs under real cerno watch, forwards stdin, keeps XDG_RUNTIME_DIR out of replaceEnv child, and logs zero blind heartbeats on silence",

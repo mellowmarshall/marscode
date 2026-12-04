@@ -2,7 +2,7 @@
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
-import { ciLiveLogPath, clearCiLiveLog } from "./ciCerno.ts";
+import { ciLiveLogPath, clearCiLiveLog } from "./ciLiveLog.ts";
 import type { ActiveRouteLease } from "./ciRouter.ts";
 import { localFallbackPlacement, type CiPlacement } from "./ciPlacement.ts";
 import { mintJobDopplerTokens, revokeJobDopplerTokens } from "./ciDopplerTokens.ts";

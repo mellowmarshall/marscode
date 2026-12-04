@@ -93,7 +93,7 @@ export function ensurePrivateParentDir(socketPath: string): void {
   }
 }
 
-export function probeSocketAlive(socketPath: string): Promise<boolean> {
+function probeSocketAlive(socketPath: string): Promise<boolean> {
   return new Promise((resolve) => {
     let settled = false;
     const done = (alive: boolean) => {
@@ -108,4 +108,44 @@ export function probeSocketAlive(socketPath: string): Promise<boolean> {
     conn.once("connect", () => done(true));
     conn.once("error", () => done(false));
   });
+}
+
+export async function removeStaleGuardSocket(
+  socketPath: string,
+  isAborted: () => boolean,
+): Promise<void> {
+  try {
+    const existing = NodeFS.lstatSync(socketPath);
+    if (!existing.isSocket()) {
+      throw new Error(`Refusing to replace non-socket path at ${socketPath}`);
+    }
+    const alive = await probeSocketAlive(socketPath);
+    if (alive) {
+      throw new Error(`Guard socket ${socketPath} is already owned by a live broker`);
+    }
+    if (isAborted()) return;
+    const recheck = NodeFS.lstatSync(socketPath);
+    if (recheck.isSocket() && recheck.dev === existing.dev && recheck.ino === existing.ino) {
+      NodeFS.unlinkSync(socketPath);
+    } else {
+      throw new Error(`Guard socket ${socketPath} was replaced during startup`);
+    }
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") throw err;
+  }
+}
+
+export function unlinkOwnedGuardSocket(
+  socketPath: string,
+  owned: { readonly dev: number; readonly ino: number } | null,
+): void {
+  if (!owned) return;
+  try {
+    const st = NodeFS.lstatSync(socketPath);
+    if (st.isSocket() && st.dev === owned.dev && st.ino === owned.ino) {
+      NodeFS.unlinkSync(socketPath);
+    }
+  } catch {
+    // ignore
+  }
 }

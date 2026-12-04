@@ -1,7 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off - A job's install and CI on a remote CI host: the run's refs, worktree, steps, and drop.
 import { shellSingleQuote } from "@t3tools/ssh/command";
 
-import { ciLiveLogPath } from "./ciCerno.ts";
+import { ciLiveLogPath } from "./ciLiveLog.ts";
 import type { CiHostEntry } from "./ciHosts.ts";
 import type { CiServicePlan } from "./ciServicesPlan.ts";
 import { evidenceDir, evidencePackScript, unpackEvidence } from "./ciEvidence.ts";
@@ -277,9 +277,10 @@ export async function runRemoteCi(input: RemoteCiInput): Promise<RemoteCiResult>
         runRemote,
       });
       if (res.exitCode === SSH_LOST_EXIT || (index === 0 && res.exitCode === REMOTE_INFRA_EXIT)) {
+        const lastErr = (res.stderr.trim() || res.stdout.trim()).split("\n").at(-1) ?? "";
         return {
           kind: "infra",
-          detail: `${host.name} lost ${step.name} (exit ${res.exitCode}): ${res.stderr.trim().split("\n").at(-1) ?? ""}`,
+          detail: `${host.name} lost ${step.name} (exit ${res.exitCode}): ${lastErr}`,
         };
       }
       const passed = input.onStep(step, res, input.nowMs() - started);

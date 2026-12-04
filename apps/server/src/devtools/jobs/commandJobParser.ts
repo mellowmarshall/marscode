@@ -40,13 +40,9 @@ const CERNO_VALUE_FLAGS = new Set([
 const SHIP_JOB_LOG_PATH_RE = /\/\.?ship-queue\/jobs\/(\d+)(?:\/|$)/iu;
 const SHIP_JOB_LIVE_LOG_RE = /\/jobs\/(\d+)\/ci-live\.log$/iu;
 
-/** Extracts the numeric ship-queue job id when a log path belongs to a `ship-queue` job directory. */
-export function extractShipQueueJobIdFromLogPath(
-  logPath: string | null | undefined,
-): string | null {
+/** Extracts the numeric ship-queue job id only for a worker's supervised `jobs/<id>/ci-live.log` stream. */
+export function extractShipQueueLiveCiJobId(logPath: string | null | undefined): string | null {
   if (!logPath) return null;
-  const direct = SHIP_JOB_LOG_PATH_RE.exec(logPath);
-  if (direct?.[1]) return direct[1];
   const liveMatch = SHIP_JOB_LIVE_LOG_RE.exec(logPath);
   return liveMatch?.[1] ?? null;
 }

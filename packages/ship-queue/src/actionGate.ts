@@ -132,10 +132,11 @@ export async function checkParkedAction(
   }
   if (grant.requestStatus === "expired" || expired) {
     clearActionCheckState(job.id);
+    const at = grant.requestStatus === "expired" ? now : (deadlineIso ?? now);
     return {
       kind: "fail",
       reason: "action_expired",
-      detail: `owner approval window expired at ${deadlineIso ?? now}; failing job (resubmit when ready)`,
+      detail: `owner approval window expired at ${at}; failing job (resubmit when ready)`,
     };
   }
   return { kind: "blocked" };

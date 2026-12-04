@@ -317,7 +317,8 @@ async function handleGuardProtocolMessage(
     if (matchedOnce) return replyOnce(matchedOnce.key, matchedOnce.grant, consume);
     if (matchedBundle) return replyBundle(matchedBundle, consume);
     const rid = typeof msg.request_id === "string" ? msg.request_id.trim() : "";
-    const st = rid ? ctx.lookupRequestStatus?.(rid, effectiveThreadId) : undefined;
+    const st =
+      rid && effectiveThreadId ? ctx.lookupRequestStatus?.(rid, effectiveThreadId) : undefined;
     writeAndCloseSocket(
       socket,
       st
