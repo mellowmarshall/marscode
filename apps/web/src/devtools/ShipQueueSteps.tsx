@@ -54,6 +54,7 @@ export type StepState =
 
 const STOPPED_REASONS = new Set(["cancelled", "superseded"]);
 const CI_STEP_NAME = "ship_ci";
+const POST_PUSH_STEP_NAMES = new Set(["ship_merge_gate", "ship_merge", "ship_post_merge"]);
 
 export interface DerivedShipStep {
   readonly id: string;
@@ -116,12 +117,15 @@ export function deriveShipJobSteps(
   );
   const hasFailedPreMergeStep = recordedSteps.some(
     (step) =>
-      step.name !== "ship_merge" &&
-      step.name !== "ship_post_merge" &&
-      typeof step.exit === "number" &&
-      step.exit !== 0,
+      !POST_PUSH_STEP_NAMES.has(step.name) && typeof step.exit === "number" && step.exit !== 0,
   );
   const lastCiStep = recordedSteps.findLast((step) => step.name === CI_STEP_NAME);
+  const isPostPushMergeReason =
+    lowerReason.startsWith("merge ") ||
+    lowerReason.startsWith("merge_gate ") ||
+    lowerReason.startsWith("dependency_refresh ") ||
+    lowerReason.startsWith("precondition ") ||
+    lowerReason.startsWith("head_moved_during_ci");
   const hasRound2CiSignal =
     hasFailedPreMergeStep ||
     lowerReason.startsWith("ci ") ||
@@ -131,7 +135,7 @@ export function deriveShipJobSteps(
   const isFailedPr = isFailed && pushExit === 0 && isPrFailureReason;
   const isFailedRound2BeforeMerge =
     isFailed &&
-    !lowerReason.startsWith("merge ") &&
+    !isPostPushMergeReason &&
     (mergeExit === 75 || (mergeRetries > 0 && mergeExit === null && hasRound2CiSignal));
   const isFailedRound2Ci =
     isFailedRound2BeforeMerge && !isFailedPr && (pushExit === null || pushExit === 0);

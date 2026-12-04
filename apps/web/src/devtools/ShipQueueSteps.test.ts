@@ -981,15 +981,29 @@ describe("deriveShipJobSteps", () => {
       ["merge", "pending"],
     ]);
 
-    // Merge-gate / precondition failures after a transient merge retry blame Merge Gate, never CI.
-    for (const mergeReason of ["merge_gate pr=38", "precondition pr=38"]) {
+    // Merge-gate / precondition failures after a merge retry (including failed ship_merge_gate) blame Merge Gate, never CI.
+    const mergeGateCases = [
+      {
+        reason: "merge_gate pr=38",
+        extraStep: { name: "ship_merge_gate", host: "local", exit: 1, ms: 400 },
+      },
+      {
+        reason: "dependency_refresh pr=38",
+        extraStep: { name: "ship_merge_gate", host: "local", exit: 1, ms: 400 },
+      },
+      {
+        reason: "precondition pr=38",
+        extraStep: { name: "ship_merge", host: "local", exit: 76, ms: 200 },
+      },
+    ];
+    for (const { reason: mergeReason, extraStep } of mergeGateCases) {
       const mergeGateFail = deriveShipJobSteps(
         {
           id: "2004",
           state: "failed",
           rebased_onto: baseOnto,
           steps_tip: `${baseOnto} ${headSha}`,
-          steps: [...passedSteps, { name: "ship_merge", host: "local", exit: 76, ms: 200 }],
+          steps: [...passedSteps, extraStep],
           push_exit: 0,
           pr: 38,
           merge_retries: 1,
