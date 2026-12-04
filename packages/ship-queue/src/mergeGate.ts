@@ -7,6 +7,7 @@ import type { ShipDeclaration } from "./declaration.ts";
 import { failureExcerpt } from "./failureExcerpt.ts";
 import { checkoutIsPinned, passKey } from "./gitQueries.ts";
 import { appendLog, jobDir, updateJob } from "./jobStore.ts";
+import type { RemotePassProof } from "./remotePassProof.ts";
 import {
   CI_TIMEOUT_MS,
   declaredInstallSteps,
@@ -67,6 +68,7 @@ export async function runMergeGate(
   log(`=== merge gate for PR #${pr} at ${rebase.head.slice(0, 12)}`);
   const timings: StepTiming[] = [...(job.steps ?? [])];
   let gateOutputs: ReadonlyMap<string, string> | undefined;
+  let remoteProof: RemotePassProof | undefined;
   const baseDecl = await readShipDeclaration(deps, job, rebase.onto);
   try {
     const gate = await runCiSteps({
@@ -85,7 +87,10 @@ export async function runMergeGate(
       outputFile: mergeGateOutputPath(deps.root, job.id),
       withholdBody: withhold,
     });
-    if (gate.kind === "pass") gateOutputs = gate.outputs;
+    if (gate.kind === "pass") {
+      gateOutputs = gate.outputs;
+      remoteProof = gate.remotePassProof;
+    }
     if (gate.kind === "wait") return { kind: "wait" };
     if (gate.kind === "cancelled") return { kind: "fail", reason: "cancelled" };
     if (gate.kind === "fail") {
@@ -109,6 +114,8 @@ export async function runMergeGate(
   updateJob(deps.root, job.id, { gate_tip: passKey(rebase) });
   const ran = timings.findLast((t) => t.name === "ship_merge_gate");
   const output = gateOutputs?.get("ship_merge_gate");
-  if (ran && output !== undefined) await jobPassRecord({ ...passRef, host: ran.host, output });
+  if (ran && output !== undefined) {
+    await jobPassRecord({ ...passRef, host: ran.host, output, remoteProof });
+  }
   return { kind: "pass" };
 }
