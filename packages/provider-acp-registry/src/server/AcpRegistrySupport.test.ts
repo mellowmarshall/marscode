@@ -847,9 +847,8 @@ describe("AcpRegistrySupport", () => {
         );
         yield* resolver.prepare({ agentId: agent.id });
         agent = { ...agent, version: "1.2.4" };
-        yield* resolver.refreshIndex();
 
-        const first = yield* resolver.resolve(settings(), cacheDir).pipe(Effect.forkChild);
+        const first = yield* resolver.prepare({ agentId: agent.id }).pipe(Effect.forkChild);
         yield* Deferred.await(lockCreated);
         const interruptor = yield* Effect.fiberId;
         first.interruptUnsafe(interruptor);
