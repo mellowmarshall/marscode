@@ -17,7 +17,8 @@ import { buildHostProbeScript, parseProbeOutput, type HostExecDeps } from "./hos
 import { nodeProcessRunner } from "./nodeProcess.ts";
 import { loadPassRepo } from "./passRepo.ts";
 import type { PassContext } from "./passTypes.ts";
-import { runLocalStep } from "./stepRunner.ts";
+import { buildRemoteStepScript, runLocalStep } from "./stepRunner.ts";
+import { resolveSystemPostgresBinDir } from "./toolchainEnv.ts";
 import {
   reconcileToolDrift,
   releaseInFlightHost,
@@ -80,24 +81,188 @@ describe("ci-hosts catalog bins, pdftoppm, and tesseract", () => {
     expect(tc.linux?.bins).toEqual([]);
   });
 
-  it("enforces postgres/redis/nginx/versitygw confinement and probes OpenSSL 3.5+ on nginx", () => {
+  it("executes native postgres server/client bins when declared in both local and remote confinement and blocks undeclared", async () => {
     const tc = trackedCatalogToolchain();
     const emptyPlan = resolveConfinedCiToolPlan({ toolchain: tc, declaredTools: [] });
-    expect(emptyPlan.blockedBins.psql).toBe("postgres");
-    expect(emptyPlan.blockedBins.pg_dump).toBe("postgres");
+    for (const bin of [
+      "psql",
+      "pg_dump",
+      "pg_restore",
+      "pg_isready",
+      "initdb",
+      "pg_ctl",
+      "postgres",
+    ]) {
+      expect(emptyPlan.blockedBins[bin]).toBe("postgres");
+    }
     expect(emptyPlan.blockedBins["redis-server"]).toBe("redis");
     expect(emptyPlan.blockedBins.nginx).toBe("nginx");
     expect(emptyPlan.blockedBins.versitygw).toBe("versitygw");
 
-    const nativePlan = resolveConfinedCiToolPlan({
-      toolchain: tc,
-      declaredTools: ["postgres", "redis", "nginx", "versitygw"],
-    });
-    for (const bin of ["psql", "pg_dump", "initdb", "redis-server", "nginx", "versitygw"]) {
-      expect(nativePlan.allowedBins).toContain(bin);
-      expect(nativePlan.blockedBins[bin]).toBeUndefined();
-    }
+    const root = makeTmp("sq-pg-confine-");
+    const pgLib = NodePath.join(root, "lib", "postgresql");
+    const pgShare = NodePath.join(root, "share", "postgresql");
+    const pg16Bin = NodePath.join(pgLib, "16", "bin");
+    const pg18Bin = NodePath.join(pgLib, "18", "bin");
+    const pg19Bin = NodePath.join(pgLib, "19", "bin");
+    const fakeUsrBin = NodePath.join(root, "fake-usr-bin");
+    const stepTree = NodePath.join(root, "step-tree");
+    const wt = NodePath.join(root, "wt");
+    const queueRoot = NodePath.join(root, "queue");
+    NodeFS.mkdirSync(NodePath.join(pgShare, "18", "extension"), { recursive: true });
+    NodeFS.writeFileSync(
+      NodePath.join(pgShare, "18", "extension", "vector.control"),
+      "# pgvector\n",
+    );
+    NodeFS.mkdirSync(stepTree, { recursive: true });
+    NodeFS.mkdirSync(queueRoot, { recursive: true });
 
+    const pgBins = ["psql", "pg_dump", "pg_restore", "pg_isready", "initdb", "pg_ctl", "postgres"];
+    for (const bin of pgBins) {
+      writeExec(pg16Bin, bin, `echo "pg16-${bin}"`);
+      writeExec(pg18Bin, bin, `echo "pg18-${bin}"`);
+      writeExec(pg19Bin, bin, `echo "pg19-${bin}"`);
+    }
+    // Simulate Ubuntu pg_wrapper in /usr/bin (only client commands exist there).
+    writeExec(fakeUsrBin, "psql", 'echo "wrapper-psql"');
+    writeExec(fakeUsrBin, "redis-server", 'echo "redis-ok"');
+    writeExec(fakeUsrBin, "nginx", 'echo "nginx-ok"');
+    writeExec(fakeUsrBin, "versitygw", 'echo "versitygw-ok"');
+
+    // Selection prefers highest version that has vector.control (18 over vector-less 19 and 16).
+    expect(resolveSystemPostgresBinDir({ libDir: pgLib, shareDir: pgShare })).toBe(pg18Bin);
+
+    // Initialize a real git repo for remote script execution (`git rev-parse --absolute-git-dir`).
+    const gitSync = (cwd: string, args: string[]) => {
+      const res = NodeChildProcess.spawnSync("git", args, { cwd, encoding: "utf8" });
+      if (res.status !== 0) throw new Error(`git ${args.join(" ")}: ${res.stderr}`);
+    };
+    NodeFS.mkdirSync(wt, { recursive: true });
+    gitSync(wt, ["init", "-b", "main"]);
+    gitSync(wt, ["config", "user.email", "ci@example.test"]);
+    gitSync(wt, ["config", "user.name", "CI"]);
+    NodeFS.writeFileSync(NodePath.join(wt, "README"), "ok\n");
+    gitSync(wt, ["add", "."]);
+    gitSync(wt, ["commit", "-m", "init"]);
+
+    const scriptBody = [
+      "#!/usr/bin/env bash",
+      "set -u",
+      'case "$1" in',
+      '  run) for b in postgres initdb pg_ctl psql pg_dump pg_restore pg_isready redis-server nginx versitygw; do out=$($b 2>&1) || exit $?; printf "%s\\n" "$out"; done ;;',
+      '  blocked) for b in postgres initdb pg_ctl psql; do ($b >/dev/null 2>&1); rc=$?; echo "$b=$rc"; [ "$rc" -eq 127 ] || exit 1; done ;;',
+      "esac",
+      "",
+    ].join("\n");
+    NodeFS.writeFileSync(NodePath.join(stepTree, "check.sh"), scriptBody, { mode: 0o755 });
+    const gitDir = NodeChildProcess.spawnSync(
+      "git",
+      ["-C", wt, "rev-parse", "--absolute-git-dir"],
+      {
+        encoding: "utf8",
+      },
+    ).stdout.trim();
+    const remoteBaseTree = NodePath.join(gitDir, "ship-queue-base");
+    NodeFS.mkdirSync(remoteBaseTree, { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(remoteBaseTree, "check.sh"), scriptBody, { mode: 0o755 });
+
+    const baseCtx = {
+      jobId: "job-pg-confine",
+      repo: "demo",
+      primary: wt,
+      worktree: wt,
+      branch: "feat/test",
+      baseRef: "origin/main",
+      baseSha: "1".repeat(40),
+      queueRoot,
+      stepTree,
+      dataRoot: root,
+      toolchain: tc,
+    };
+    const searchPath = `${fakeUsrBin}:${process.env.PATH ?? "/usr/bin:/bin"}`;
+    const declaredTools = ["postgres", "redis", "nginx", "versitygw"];
+
+    // 1. Local execution: declared runs all 7 PG18 binaries + redis + nginx + versitygw; undeclared exits 127.
+    const localOk = await runLocalStep({
+      mode: "ci",
+      ctx: { ...baseCtx, confinedPathTools: declaredTools },
+      cmdline: "check.sh run",
+      baseEnv: { PATH: searchPath, HOME: root },
+      homeDir: root,
+      postgresLibDir: pgLib,
+      postgresShareDir: pgShare,
+      run: nodeProcessRunner,
+    });
+    expect(localOk.exitCode, localOk.stderr).toBe(0);
+    for (const bin of pgBins) {
+      expect(localOk.stdout).toContain(`pg18-${bin}`);
+    }
+    expect(localOk.stdout).toContain("redis-ok");
+    expect(localOk.stdout).toContain("nginx-ok");
+    expect(localOk.stdout).toContain("versitygw-ok");
+
+    const localBlocked = await runLocalStep({
+      mode: "ci",
+      ctx: { ...baseCtx, confinedPathTools: [] },
+      cmdline: "check.sh blocked",
+      baseEnv: { PATH: searchPath, HOME: root },
+      homeDir: root,
+      postgresLibDir: pgLib,
+      postgresShareDir: pgShare,
+      run: nodeProcessRunner,
+    });
+    expect(localBlocked.exitCode, localBlocked.stderr).toBe(0);
+    expect(localBlocked.stdout).toContain("postgres=127");
+    expect(localBlocked.stdout).toContain("initdb=127");
+    expect(localBlocked.stdout).toContain("pg_ctl=127");
+    expect(localBlocked.stdout).toContain("psql=127");
+
+    // 2. Remote script execution: identical parity through buildRemoteStepScript!
+    const remoteScriptOk = buildRemoteStepScript({
+      remoteWorktree: wt,
+      remoteDataRootDeclared: root,
+      ctx: { ...baseCtx, confinedPathTools: declaredTools },
+      cmdline: "check.sh run",
+      postgresLibDir: pgLib,
+      postgresShareDir: pgShare,
+    });
+    const remoteOk = NodeChildProcess.spawnSync("bash", ["-c", remoteScriptOk], {
+      cwd: wt,
+      encoding: "utf8",
+      env: { HOME: root, PATH: searchPath },
+      input: "",
+    });
+    expect(remoteOk.status, remoteOk.stderr).toBe(0);
+    for (const bin of pgBins) {
+      expect(remoteOk.stdout).toContain(`pg18-${bin}`);
+    }
+    expect(remoteOk.stdout).toContain("redis-ok");
+    expect(remoteOk.stdout).toContain("nginx-ok");
+    expect(remoteOk.stdout).toContain("versitygw-ok");
+
+    const remoteScriptBlocked = buildRemoteStepScript({
+      remoteWorktree: wt,
+      remoteDataRootDeclared: root,
+      ctx: { ...baseCtx, confinedPathTools: [] },
+      cmdline: "check.sh blocked",
+      postgresLibDir: pgLib,
+      postgresShareDir: pgShare,
+    });
+    const remoteBlocked = NodeChildProcess.spawnSync("bash", ["-c", remoteScriptBlocked], {
+      cwd: wt,
+      encoding: "utf8",
+      env: { HOME: root, PATH: searchPath },
+      input: "",
+    });
+    expect(remoteBlocked.status, remoteBlocked.stderr).toBe(0);
+    expect(remoteBlocked.stdout).toContain("postgres=127");
+    expect(remoteBlocked.stdout).toContain("initdb=127");
+    expect(remoteBlocked.stdout).toContain("pg_ctl=127");
+    expect(remoteBlocked.stdout).toContain("psql=127");
+  });
+
+  it("checks runtime OpenSSL 3.5+ before build-time OpenSSL in nginx probe", () => {
+    const tc = trackedCatalogToolchain();
     const probeNginx = (configureArgs: string, verLine: string) => {
       const root = makeTmp("sq-nginx-probe-");
       const binDir = NodePath.join(root, "bin");
@@ -109,6 +274,7 @@ describe("ci-hosts catalog bins, pdftoppm, and tesseract", () => {
         "head",
         "mktemp",
         "rm",
+        "sed",
         "timeout",
         "tr",
         "uname",
@@ -143,6 +309,18 @@ describe("ci-hosts catalog bins, pdftoppm, and tesseract", () => {
     expect(probeNginx("built with OpenSSL 3.5.5 27 Jan 2026", "nginx version: nginx/1.28.3")).toBe(
       "1.28.3",
     );
+    expect(
+      probeNginx(
+        "built with OpenSSL 3.5.5 27 Jan 2026 (running with OpenSSL 3.4.0 22 Oct 2024)",
+        "nginx version: nginx/1.28.3",
+      ),
+    ).toBe("missing");
+    expect(
+      probeNginx(
+        "built with OpenSSL 3.0.13 30 Jan 2024 (running with OpenSSL 3.5.5 27 Jan 2026)",
+        "nginx version: nginx/1.28.3",
+      ),
+    ).toBe("1.28.3");
     expect(probeNginx("built with OpenSSL 3.0.13 30 Jan 2024", "nginx version: nginx/1.28.3")).toBe(
       "missing",
     );

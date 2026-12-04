@@ -45,6 +45,74 @@ export interface ToolchainEnvOptions {
   readonly includeGnuDir?: boolean | undefined;
   readonly hasSccache?: boolean | undefined;
   readonly pathSeparator?: string | undefined;
+  readonly postgresLibDir?: string | undefined;
+  readonly postgresShareDir?: string | undefined;
+}
+
+export const SYSTEM_POSTGRES_LIB_DIR = "/usr/lib/postgresql";
+export const SYSTEM_POSTGRES_SHARE_DIR = "/usr/share/postgresql";
+
+function compareVersionNames(a: string, b: string): number {
+  const pa = a.split(/([0-9]+)/);
+  const pb = b.split(/([0-9]+)/);
+  const len = Math.max(pa.length, pb.length);
+  for (let i = 0; i < len; i += 1) {
+    const sa = pa[i] ?? "";
+    const sb = pb[i] ?? "";
+    if (sa === sb) continue;
+    if (/^[0-9]+$/.test(sa) && /^[0-9]+$/.test(sb)) {
+      const diff = Number(sa) - Number(sb);
+      if (diff !== 0) return diff;
+    }
+    return sa < sb ? -1 : 1;
+  }
+  return 0;
+}
+
+/**
+ * Finds the highest installed system PostgreSQL `bin` directory (preferring a release that also
+ * has the `pgvector` extension's `vector.control`), matching `buildToolchainShellSetup` parity.
+ */
+export function resolveSystemPostgresBinDir(options?: {
+  readonly libDir?: string | undefined;
+  readonly shareDir?: string | undefined;
+}): string | null {
+  const libDir = options?.libDir ?? SYSTEM_POSTGRES_LIB_DIR;
+  const shareDir = options?.shareDir ?? SYSTEM_POSTGRES_SHARE_DIR;
+  let entries: NodeFS.Dirent[];
+  try {
+    entries = NodeFS.readdirSync(libDir, { withFileTypes: true });
+  } catch {
+    return null;
+  }
+  const versions = entries
+    .filter((entry) => entry.isDirectory() || entry.isSymbolicLink())
+    .map((entry) => entry.name)
+    .toSorted(compareVersionNames);
+
+  let bestAny: string | null = null;
+  let bestWithVector: string | null = null;
+  for (const ver of versions) {
+    const binDir = NodePath.posix.join(libDir, ver, "bin");
+    const pgBin = NodePath.posix.join(binDir, "postgres");
+    try {
+      const st = NodeFS.statSync(pgBin);
+      if (!st.isFile()) continue;
+      NodeFS.accessSync(pgBin, NodeFS.constants.X_OK);
+    } catch {
+      continue;
+    }
+    bestAny = binDir;
+    const vectorControl = NodePath.posix.join(shareDir, ver, "extension", "vector.control");
+    try {
+      if (NodeFS.statSync(vectorControl).isFile()) {
+        bestWithVector = binDir;
+      }
+    } catch {
+      // ignore missing vector.control
+    }
+  }
+  return bestWithVector ?? bestAny;
 }
 
 function joinHomeRel(homeDir: string, rel: string): string {
@@ -84,14 +152,18 @@ export function buildToolchainPath(
     ...TOOLCHAIN_PREPEND_REL_DIRS.map((rel) => joinHomeRel(homeDir, rel)),
   ];
   const append = TOOLCHAIN_APPEND_REL_DIRS.map((rel) => joinHomeRel(homeDir, rel));
+  const pgBinDir = resolveSystemPostgresBinDir({
+    libDir: options.postgresLibDir,
+    shareDir: options.postgresShareDir,
+  });
 
-  const managed = new Set<string>([gnuDir, ...prepend]);
+  const managed = new Set<string>([gnuDir, ...prepend, ...(pgBinDir ? [pgBinDir] : [])]);
   const existingEntries = (existingPath ?? "")
     .split(sep)
     .map((entry) => entry.trim())
     .filter((entry) => entry.length > 0 && !managed.has(entry));
 
-  const result: string[] = [...prepend, ...existingEntries];
+  const result: string[] = [...prepend, ...(pgBinDir ? [pgBinDir] : []), ...existingEntries];
   for (const dir of append) {
     if (!result.includes(dir)) result.push(dir);
   }
@@ -170,12 +242,21 @@ export function formatDataRootShell(declaredDataRoot: string): string {
   return declaredDataRoot;
 }
 
+function validateSafePosixDir(dir: string, label: string): string {
+  if (!SAFE_DECLARED_DATA_ROOT_RE.test(dir) || hasDotSegment(dir) || dir.startsWith("~")) {
+    throw new Error(`unsafe ${label} expression: ${JSON.stringify(dir)}`);
+  }
+  return dir;
+}
+
 /**
  * Emits a POSIX bash setup snippet (containing NO single quotes so it embeds safely inside
  * single-quoted remote commands) used by BOTH host probes AND remote/shell CI step execution.
  */
 export function buildToolchainShellSetup(options?: {
   readonly dataRootShell?: string | undefined;
+  readonly postgresLibDir?: string | undefined;
+  readonly postgresShareDir?: string | undefined;
 }): string {
   if (
     options?.dataRootShell !== undefined &&
@@ -183,6 +264,14 @@ export function buildToolchainShellSetup(options?: {
   ) {
     throw new Error(`unsafe dataRootShell expression: ${JSON.stringify(options.dataRootShell)}`);
   }
+  const pgLibDir = validateSafePosixDir(
+    options?.postgresLibDir ?? SYSTEM_POSTGRES_LIB_DIR,
+    "postgresLibDir",
+  );
+  const pgShareDir = validateSafePosixDir(
+    options?.postgresShareDir ?? SYSTEM_POSTGRES_SHARE_DIR,
+    "postgresShareDir",
+  );
   const gnuExpr = `"$HOME/${TOOLCHAIN_GNU_REL_DIR}"`;
   const prependExprs = TOOLCHAIN_PREPEND_REL_DIRS.map((rel) => `"$HOME/${rel}"`);
   const appendExprs = TOOLCHAIN_APPEND_REL_DIRS.map((rel) => `"$HOME/${rel}"`);
@@ -194,11 +283,12 @@ export function buildToolchainShellSetup(options?: {
   const parts: string[] = [
     `sq_path=":$PATH:"`,
     `sq_gnu=${gnuExpr}`,
-    `for sq_path_dir in "$sq_gnu" ${prependExprs.join(" ")}; do while case "$sq_path" in *":$sq_path_dir:"*) true ;; *) false ;; esac; do sq_path=\${sq_path/":$sq_path_dir:"/:}; done; done`,
+    `sq_pg_vec=""; sq_pg_any=""; if [ -d "${pgLibDir}" ]; then while IFS= read -r sq_pg; do [ -n "$sq_pg" ] && [ -f "$sq_pg" ] && [ -x "$sq_pg" ] || continue; sq_pg_v="\${sq_pg%/bin/postgres}"; sq_pg_v="\${sq_pg_v##*/}"; sq_pg_any="\${sq_pg%/postgres}"; [ -f "${pgShareDir}/$sq_pg_v/extension/vector.control" ] && sq_pg_vec="$sq_pg_any"; done < <(ls -1d "${pgLibDir}"/*/bin/postgres 2>/dev/null | sort -V); fi; sq_pg_dir="\${sq_pg_vec:-$sq_pg_any}"`,
+    `for sq_path_dir in "$sq_gnu" ${prependExprs.join(" ")} \${sq_pg_dir:+"$sq_pg_dir"}; do while case "$sq_path" in *":$sq_path_dir:"*) true ;; *) false ;; esac; do sq_path=\${sq_path/":$sq_path_dir:"/:}; done; done`,
     `sq_path=\${sq_path#:}`,
     `sq_path=\${sq_path%:}`,
     `[ -d "$sq_gnu" ] || sq_gnu=""`,
-    `PATH="\${sq_gnu:+$sq_gnu:}${prependColon}\${sq_path:+:$sq_path}"`,
+    `PATH="\${sq_gnu:+$sq_gnu:}${prependColon}\${sq_pg_dir:+:$sq_pg_dir}\${sq_path:+:$sq_path}"`,
   ];
 
   for (const appendExpr of appendExprs) {
@@ -207,7 +297,7 @@ export function buildToolchainShellSetup(options?: {
   }
 
   parts.push(
-    `unset sq_path sq_path_dir sq_gnu`,
+    `unset sq_path sq_path_dir sq_gnu sq_pg sq_pg_v sq_pg_vec sq_pg_any sq_pg_dir`,
     `export PATH ${staticExports} VP_HOME="$HOME/${TOOLCHAIN_VP_HOME_REL_DIR}"`,
   );
 
