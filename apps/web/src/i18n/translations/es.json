@@ -7197,7 +7197,6 @@
   "849af2fa824fea55": "No se puede iniciar la grabación",
   "a271b4b0bc0bba8e": "Captura de pantalla guardada",
   "796eb1e3dbd2359e": "No se puede copiar la ruta de la captura de pantalla",
-  "ae32c462968b0f93": "No se puede copiar la captura de pantalla",
   "d96a16d699f1a6df": "No se puede capturar la pantalla",
   "b18dda39d9585f3e": "No se pudo capturar el elemento seleccionado",
   "cd312dae87fc794f": "La anotación se conservó sin la captura de pantalla.",
@@ -13718,5 +13717,7 @@
   "3382cbb90327e90a": "Dibujar una flecha (A)",
   "e8e7d2cfbcb6b0df": "Flecha",
   "7aa35bf615bee310": "Añadir una etiqueta de texto (T)",
-  "c0d2a2bfa7216eb5": "Etiqueta de texto"
+  "c0d2a2bfa7216eb5": "Etiqueta de texto",
+  "0ab16faca23d31b4": "Adjuntar al chat",
+  "5fa1bf9356566f49": "Abre el chat del que procede esta captura e inténtalo de nuevo."
 }

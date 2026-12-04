@@ -7196,7 +7196,6 @@
   "849af2fa824fea55": "Aufnahme kann nicht gestartet werden",
   "a271b4b0bc0bba8e": "Screenshot gespeichert",
   "796eb1e3dbd2359e": "Screenshot-Pfad kann nicht kopiert werden",
-  "ae32c462968b0f93": "Screenshot kann nicht kopiert werden",
   "d96a16d699f1a6df": "Screenshot kann nicht erstellt werden",
   "b18dda39d9585f3e": "Das ausgewählte Element konnte nicht erfasst werden",
   "cd312dae87fc794f": "Die Anmerkung wurde ohne Screenshot behalten.",
@@ -13723,5 +13722,7 @@
   "3382cbb90327e90a": "Pfeil zeichnen (A)",
   "e8e7d2cfbcb6b0df": "Pfeil",
   "7aa35bf615bee310": "Textbeschriftung hinzufügen (T)",
-  "c0d2a2bfa7216eb5": "Textbeschriftung"
+  "c0d2a2bfa7216eb5": "Textbeschriftung",
+  "0ab16faca23d31b4": "An Chat anhängen",
+  "5fa1bf9356566f49": "Öffne den Chat, aus dem diese Aufnahme stammt, und versuche es erneut."
 }

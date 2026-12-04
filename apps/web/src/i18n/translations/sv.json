@@ -7199,7 +7199,6 @@
   "849af2fa824fea55": "Det gick inte att starta inspelningen",
   "a271b4b0bc0bba8e": "Skärmbilden sparades",
   "796eb1e3dbd2359e": "Det gick inte att kopiera skärmbildens sökväg",
-  "ae32c462968b0f93": "Det gick inte att kopiera skärmbilden",
   "d96a16d699f1a6df": "Det gick inte att ta en skärmbild",
   "b18dda39d9585f3e": "Kunde inte fånga det valda elementet",
   "cd312dae87fc794f": "Anteckningen behölls utan skärmbilden.",
@@ -13730,5 +13729,7 @@
   "3382cbb90327e90a": "Rita en pil (A)",
   "e8e7d2cfbcb6b0df": "Pil",
   "7aa35bf615bee310": "Lägg till en textetikett (T)",
-  "c0d2a2bfa7216eb5": "Textetikett"
+  "c0d2a2bfa7216eb5": "Textetikett",
+  "0ab16faca23d31b4": "Bifoga i chatten",
+  "5fa1bf9356566f49": "Öppna chatten som den här skärmbilden eller inspelningen kommer från och försök igen."
 }

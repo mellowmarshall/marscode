@@ -7198,7 +7198,6 @@
   "849af2fa824fea55": "Impossible de démarrer l’enregistrement",
   "a271b4b0bc0bba8e": "Capture d’écran enregistrée",
   "796eb1e3dbd2359e": "Impossible de copier le chemin de la capture d’écran",
-  "ae32c462968b0f93": "Impossible de copier la capture d’écran",
   "d96a16d699f1a6df": "Impossible de prendre la capture d’écran",
   "b18dda39d9585f3e": "Impossible de capturer l’élément sélectionné",
   "cd312dae87fc794f": "L’annotation a été conservée sans la capture d’écran.",
@@ -13723,5 +13722,7 @@
   "3382cbb90327e90a": "Tracer une flèche (A)",
   "e8e7d2cfbcb6b0df": "Flèche",
   "7aa35bf615bee310": "Ajouter une étiquette de texte (T)",
-  "c0d2a2bfa7216eb5": "Étiquette de texte"
+  "c0d2a2bfa7216eb5": "Étiquette de texte",
+  "0ab16faca23d31b4": "Joindre au chat",
+  "5fa1bf9356566f49": "Ouvrez le chat d’où provient cette capture, puis réessayez."
 }
