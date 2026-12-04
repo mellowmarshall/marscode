@@ -25,7 +25,7 @@ import {
   buildToolchainShellSetup,
   formatDataRootShell,
 } from "./toolchainEnv.ts";
-import type { ProcessResult, ProcessRunner } from "./types.ts";
+import type { ProcessResult, ProcessRunner, StepSuperviseOptions } from "./types.ts";
 
 export type StepMode = "plain" | "stage" | "ci" | "post-merge";
 
@@ -91,6 +91,7 @@ export interface LocalStepInput {
   readonly stamp?: boolean | undefined;
   readonly postgresLibDir?: string | undefined;
   readonly postgresShareDir?: string | undefined;
+  readonly supervise?: StepSuperviseOptions | undefined;
   readonly run: ProcessRunner;
 }
 
@@ -111,6 +112,7 @@ export interface RemoteStepInput {
   readonly withholdSecrets?: boolean | undefined;
   readonly timeoutMs?: number | undefined;
   readonly stamp?: boolean | undefined;
+  readonly supervise?: StepSuperviseOptions | undefined;
   readonly runRemote?: RemoteCommandRunner | undefined;
 }
 
@@ -319,6 +321,7 @@ export async function runLocalStep(input: LocalStepInput): Promise<ProcessResult
         ? effectiveCiTimeoutMs(input.timeoutMs, input.ctx.hostIpcFactor)
         : input.timeoutMs,
     ...(input.hook ? { stdin: input.hook.stdin } : {}),
+    ...(input.supervise ? { supervise: input.supervise } : {}),
   });
 }
 
@@ -431,6 +434,7 @@ export async function runRemoteStep(input: RemoteStepInput): Promise<ProcessResu
   return runner(input.sshAlias, script, {
     stdin,
     timeoutMs: effectiveCiTimeoutMs(input.timeoutMs ?? 60 * 60_000, input.ctx.hostIpcFactor),
+    ...(input.supervise ? { supervise: input.supervise } : {}),
   });
 }
 

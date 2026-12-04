@@ -114,6 +114,61 @@ export interface PendingEntry {
   settled: boolean;
 }
 
+export interface GuardRequestStatusLookup {
+  readonly status: "pending" | "denied" | "expired";
+  readonly reason?: string | undefined;
+}
+
+const REQUEST_STATUS_MAX = 512;
+const REQUEST_STATUS_TTL_MS = 30 * 60_000;
+
+/** Bounded thread-scoped cache of terminal request outcomes so non-blocking waiters detect denial/expiry fast. */
+export class GuardRequestStatusCache {
+  private readonly entries = new Map<
+    string,
+    {
+      readonly status: "denied" | "expired";
+      readonly reason: string;
+      readonly threadId: string;
+      readonly atMs: number;
+    }
+  >();
+
+  record(requestId: string, status: "denied" | "expired", reason: string, threadId: string): void {
+    const now = Date.now();
+    this.entries.set(requestId, { status, reason, threadId, atMs: now });
+    if (this.entries.size > REQUEST_STATUS_MAX) {
+      for (const [k, v] of this.entries) {
+        if (now - v.atMs > REQUEST_STATUS_TTL_MS || this.entries.size > REQUEST_STATUS_MAX) {
+          this.entries.delete(k);
+        } else {
+          break;
+        }
+      }
+    }
+  }
+
+  get(requestId: string, threadId: string): GuardRequestStatusLookup | undefined {
+    const entry = this.entries.get(requestId);
+    if (!entry) return undefined;
+    if (Date.now() - entry.atMs > REQUEST_STATUS_TTL_MS) {
+      this.entries.delete(requestId);
+      return undefined;
+    }
+    if (entry.threadId !== threadId) return undefined;
+    return { status: entry.status, ...(entry.reason ? { reason: entry.reason } : {}) };
+  }
+
+  lookup(
+    pending: ReadonlyMap<string, PendingEntry>,
+    requestId: string,
+    threadId: string,
+  ): GuardRequestStatusLookup | undefined {
+    if (pending.get(requestId)?.request.threadId === threadId) return { status: "pending" };
+    return this.get(requestId, threadId);
+  }
+}
+
 export function onceGrantKey(guard: string, digest: string, cwd: string, threadId = ""): string {
   return `${guard}\0${digest}\0${canonicalCwd(cwd)}\0${threadId}`;
 }

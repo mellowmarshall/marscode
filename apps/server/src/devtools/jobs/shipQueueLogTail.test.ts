@@ -390,4 +390,91 @@ describe("ship-queue log tail", () => {
       vi.useRealTimers();
     }
   });
+
+  it("streams live ci-live.log tail on running ship jobs and attaches live cerno verdict in JobRegistry without duplicating rows", async () => {
+    const queueRoot = makeTempDir();
+    const jobsRoot = NodePath.join(queueRoot, "jobs");
+    const snapDir = makeTempDir();
+    NodeFS.chmodSync(snapDir, 0o700);
+    writeLog(jobsRoot, "6101", [
+      "QUEUED job=6101 branch=feat/live-ci at=2026-01-01T00:00:00.000Z",
+      "STARTED job=6101 branch=feat/live-ci at=2026-01-01T00:00:05.000Z",
+    ]);
+    const liveCiLog = NodePath.join(jobsRoot, "6101", "ci-live.log");
+    NodeFS.writeFileSync(liveCiLog, "step 1 running\npytest passed 42 tests\n", "utf8");
+    NodeFS.writeFileSync(
+      NodePath.join(snapDir, "7777.json"),
+      JSON.stringify({
+        schema_version: 1,
+        pid: 7777,
+        child_pid: 7778,
+        proc_start_ticks: 77770,
+        started_at_ms: 1_795_636_700_000,
+        updated_at_ms: 1_795_636_790_000,
+        elapsed_sec: 90,
+        mode: "watch-monitor",
+        engine: "cernibundus_c11_avx2_int8",
+        cwd: queueRoot,
+        command: "ssh ci-worker bash -c 'scripts/ship/ship-steps.sh ci'",
+        log_path: liveCiLog,
+        state: "RUNNING",
+        confidence: 0.99,
+        outcome: "IN_PROGRESS",
+        prompt: false,
+        hang_loop: false,
+        server_ready: false,
+        auth_required: false,
+        resource_kill: "NORMAL",
+        git_conflict: "NORMAL",
+        cpu_active: false,
+        has_remote_socket: true,
+        silence_sec: 195,
+        alert: "stall:warning",
+        tail: "pytest passed 42 tests\n",
+      }),
+      "utf8",
+    );
+
+    statusRecord.current = {
+      queue_root: queueRoot,
+      jobs: [
+        {
+          id: "6101",
+          repo: "acme-fixture/sample-repo",
+          branch: "feat/live-ci",
+          state: "running",
+        },
+      ],
+    };
+
+    const registry = makeJobRegistry({
+      enableShipBridge: true,
+      cernoBridge: {
+        snapshotDirs: [snapDir],
+        platform: "linux",
+        localHostname: "host-a",
+        ciHostsPath: null,
+        expectedUid: null,
+        nowMs: () => 1_795_636_790_000,
+        isPidAlive: (pid) => pid === 7777,
+        readProcStartTicks: async (pid) => (pid === 7777 ? 77770 : null),
+        resolveThreadId: async () => undefined,
+        isWorkspaceAllowed: async () => false,
+      },
+    });
+    try {
+      const jobs = await registry.listJobs({ refresh: true });
+      // Exactly one ship:6101 row and ZERO duplicate cerno:7777 background rows.
+      expect(jobs.map((j) => j.id)).toEqual(["ship:6101"]);
+      expect(jobs[0]?.cerno?.state).toBe("RUNNING");
+      expect(jobs[0]?.anomaly).toBeTruthy();
+
+      const detail = await registry.getJobDetail("ship:6101");
+      expect(detail?.cerno?.state).toBe("RUNNING");
+      expect(detail?.logTail.join("\n")).toContain("--- live CI output ---");
+      expect(detail?.logTail.join("\n")).toContain("pytest passed 42 tests");
+    } finally {
+      await registry.dispose();
+    }
+  });
 });

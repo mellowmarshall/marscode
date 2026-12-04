@@ -2,6 +2,7 @@
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import { checkGuardGrant, requestGuardGrant } from "@t3tools/guard-protocol/client";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import { GuardGrantBroker } from "./GuardGrantBroker.ts";
@@ -95,5 +96,77 @@ describe("GuardGrantBroker system owner approval", () => {
     });
     expect(broker.listPending()).toHaveLength(0);
     await broker.close();
+  });
+
+  it("returns expires_at on non-blocking request and thread-scoped pending/denied request_status on check", async () => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-req-status-"));
+    tmpDirs.push(dir);
+    const socketPath = NodePath.join(dir, "guard.sock");
+    let peerThread = "thread-owner";
+    const broker = new GuardGrantBroker({
+      socketPath,
+      auditLogPath: NodePath.join(dir, "audit.jsonl"),
+      signingStateDir: NodePath.join(dir, "signing"),
+      resolvePeerThreadId: async () => ({
+        verified: true,
+        peerPid: process.pid,
+        threadId: peerThread,
+      }),
+    });
+    await broker.start("linux");
+    try {
+      const requested = await requestGuardGrant({
+        guard: "ship-queue",
+        command: ["ship-queue", "submit", dir, "feat/test"],
+        cwd: dir,
+        refusal: "protected diff: .github/workflows/ci.yml",
+        wait: false,
+        socketPath,
+      });
+      expect(requested.ok).toBe(true);
+      expect(requested.queued).toBe(true);
+      expect(requested.requestId).toMatch(/^t3r_/);
+      expect(Number.isFinite(Date.parse(requested.expiresAt ?? ""))).toBe(true);
+
+      const pendingCheck = await checkGuardGrant({
+        guard: "ship-queue",
+        command: ["ship-queue", "submit", dir, "feat/test"],
+        cwd: dir,
+        requestId: requested.requestId,
+        socketPath,
+      });
+      expect(pendingCheck.ok).toBe(false);
+      expect(pendingCheck.requestStatus).toBe("pending");
+
+      broker.resolveRequest(requested.requestId!, {
+        decision: "deny",
+        reason: "rejected in modal",
+      });
+
+      const deniedCheck = await checkGuardGrant({
+        guard: "ship-queue",
+        command: ["ship-queue", "submit", dir, "feat/test"],
+        cwd: dir,
+        requestId: requested.requestId,
+        socketPath,
+      });
+      expect(deniedCheck.ok).toBe(false);
+      expect(deniedCheck.requestStatus).toBe("denied");
+      expect(deniedCheck.reason).toBe("rejected in modal");
+
+      // Another thread must NOT be able to probe this thread's request_id status.
+      peerThread = "thread-other";
+      const isolated = await checkGuardGrant({
+        guard: "ship-queue",
+        command: ["ship-queue", "submit", dir, "feat/test"],
+        cwd: dir,
+        requestId: requested.requestId,
+        socketPath,
+      });
+      expect(isolated.ok).toBe(false);
+      expect(isolated.requestStatus).toBeUndefined();
+    } finally {
+      await broker.close();
+    }
   });
 });

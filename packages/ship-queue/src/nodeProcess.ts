@@ -1,6 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off globalTimers:off - Node child-process runner for the headless CLI's process port.
 import * as NodeChildProcess from "node:child_process";
 
+import { runSupervisedSpawn } from "./ciCerno.ts";
 import type { ProcessRunner } from "./types.ts";
 
 const MAX_OUTPUT_BYTES = 4 * 1024 * 1024;
@@ -25,8 +26,11 @@ function killProcessTree(child: NodeChildProcess.ChildProcess, signal: NodeJS.Si
   }
 }
 
-export const nodeProcessRunner: ProcessRunner = (input) =>
-  new Promise((resolve, reject) => {
+export const nodeProcessRunner: ProcessRunner = (input) => {
+  if (input.supervise) {
+    return runSupervisedSpawn({ ...input, supervise: input.supervise });
+  }
+  return new Promise((resolve, reject) => {
     const hasTimeout = input.timeoutMs !== undefined && input.timeoutMs > 0;
     // oxlint-disable-next-line t3code/no-global-process-runtime -- Standalone CLI has no Effect runtime.
     const useProcessGroup = hasTimeout && process.platform !== "win32";
@@ -94,3 +98,4 @@ export const nodeProcessRunner: ProcessRunner = (input) =>
     child.stdin.on("error", () => {});
     child.stdin.end(input.stdin ?? "");
   });
+};

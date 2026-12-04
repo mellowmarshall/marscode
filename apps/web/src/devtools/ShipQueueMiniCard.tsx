@@ -2,11 +2,13 @@
  * Ultra-compact 2-line Ship Queue status card for the narrow Thread Details right rail.
  */
 import { useGT } from "gt-react";
-import { ExternalLinkIcon, ServerIcon, XCircleIcon, XIcon } from "lucide-react";
+import { ExternalLinkIcon, ServerIcon, TriangleAlertIcon, XCircleIcon, XIcon } from "lucide-react";
 
 import { Button } from "../components/ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
 import type { ShipQueueJob } from "./devtoolsShipQueueTypes";
+import { CernoSignalBars } from "./jobs/CernoSignalBars";
+import type { JobCernoVerdict } from "./jobs/jobTypes";
 import { shipJobCiHost } from "./shipQueueJobFacts";
 import {
   buildSafePrUrl,
@@ -18,6 +20,8 @@ import {
 
 export function ShipQueueMiniCard({
   job,
+  cerno,
+  anomaly,
   nowMs,
   cancelling,
   actionError,
@@ -25,6 +29,8 @@ export function ShipQueueMiniCard({
   onDismiss,
 }: {
   readonly job: ShipQueueJob;
+  readonly cerno?: JobCernoVerdict | undefined;
+  readonly anomaly?: string | undefined;
   readonly nowMs: number;
   readonly cancelling: boolean;
   readonly actionError: string | null;
@@ -100,6 +106,7 @@ export function ShipQueueMiniCard({
           </TooltipPopup>
         </Tooltip>
         <div className="flex shrink-0 items-center gap-1">
+          {live && cerno?.pips ? <CernoSignalBars cerno={cerno} /> : null}
           {activeElapsed ? (
             <span className="font-mono text-3xs text-muted-foreground tabular-nums">
               {activeElapsed}
@@ -146,6 +153,16 @@ export function ShipQueueMiniCard({
           <span data-testid="ship-queue-host" className="truncate font-mono">
             {ciHost}
           </span>
+        </div>
+      ) : null}
+
+      {live && anomaly ? (
+        <div
+          data-testid="ship-queue-mini-anomaly"
+          className="flex items-center gap-1 text-3xs text-warning"
+        >
+          <TriangleAlertIcon className="size-2.5 shrink-0" />
+          <span className="truncate font-mono">{anomaly}</span>
         </div>
       ) : null}
 

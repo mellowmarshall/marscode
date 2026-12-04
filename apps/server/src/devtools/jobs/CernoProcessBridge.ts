@@ -12,8 +12,10 @@ import {
   type CernoJobRecord,
 } from "./cernoJobProjection.ts";
 import {
+  buildCernoVerdict,
   defaultCernoSnapshotDirs,
   defaultIsPidAlive,
+  deriveCernoAnomaly,
   isCernoProcessPid,
   isSafeCernoSnapshotDir,
   readCernoSnapshotFile,
@@ -24,9 +26,16 @@ import {
   resolveCernoTailLines,
   resolveThreadIdForPid,
 } from "./cernoSnapshotReader.ts";
-import { classifyCommandTracking } from "./commandJobParser.ts";
+import { classifyCommandTracking, extractShipQueueJobIdFromLogPath } from "./commandJobParser.ts";
 import { loadFleetHosts } from "./fleetHostInference.ts";
-import { isTerminalJobState, type JobDetail, type JobSummary } from "./types.ts";
+import { formatRedactedCommand } from "./jobMetricFilter.ts";
+import {
+  isTerminalJobState,
+  type JobCernoVerdict,
+  type JobDetail,
+  type JobPidStats,
+  type JobSummary,
+} from "./types.ts";
 
 export { cernoMatchesBackgroundJob, type CernoJobMatchCandidate } from "./cernoJobMatcher.ts";
 
@@ -36,6 +45,13 @@ const MAX_SCAN_ENTRIES = 512;
 const MAX_SNAPSHOT_FILES = 64;
 const MAX_COMPLETED_JOBS = 20;
 const STALE_NO_TICKS_MS = 60_000;
+
+export interface ShipJobCernoAttachment {
+  readonly cerno: JobCernoVerdict;
+  readonly anomaly?: string | undefined;
+  readonly pidStats: JobPidStats;
+  readonly fp: string;
+}
 
 export interface CernoProcessBridgeOptions {
   readonly localHostname?: string | undefined;
@@ -57,6 +73,7 @@ export interface CernoProcessBridgeOptions {
   readonly onChanged?:
     | ((changedIds: ReadonlyArray<string>, removedIds: ReadonlyArray<string>) => void)
     | undefined;
+  readonly onShipJobCernoChanged?: ((changedShipJobIds: ReadonlyArray<string>) => void) | undefined;
 }
 
 export class CernoProcessBridge {
@@ -79,8 +96,12 @@ export class CernoProcessBridge {
   private readonly onChanged?:
     | ((changedIds: ReadonlyArray<string>, removedIds: ReadonlyArray<string>) => void)
     | undefined;
+  private readonly onShipJobCernoChanged?:
+    | ((changedShipJobIds: ReadonlyArray<string>) => void)
+    | undefined;
 
   private readonly jobs = new Map<string, CernoJobRecord>();
+  private readonly shipJobCerno = new Map<string, ShipJobCernoAttachment>();
   private readonly threadIdCache = new Map<string, string | null>();
   private observedTicks: ReadonlyMap<number, number | null> = new Map();
   private timer: ReturnType<typeof setInterval> | null = null;
@@ -116,6 +137,7 @@ export class CernoProcessBridge {
     this.killPid = options.killPid ?? ((pid, signal) => process.kill(pid, signal));
     this.hasShipJobId = options.hasShipJobId;
     this.onChanged = options.onChanged;
+    this.onShipJobCernoChanged = options.onShipJobCernoChanged;
   }
 
   start(): void {
@@ -139,10 +161,13 @@ export class CernoProcessBridge {
     this.scanGeneration += 1;
     this.stop();
     const removedIds = [...this.jobs.keys()];
+    const removedShipIds = [...this.shipJobCerno.keys()];
     this.jobs.clear();
+    this.shipJobCerno.clear();
     this.threadIdCache.clear();
     this.observedTicks = new Map();
     this.lastRefreshAtMs = 0;
+    if (removedShipIds.length > 0) this.onShipJobCernoChanged?.(removedShipIds);
     return removedIds;
   }
 
@@ -228,6 +253,11 @@ export class CernoProcessBridge {
     return rec ? buildCernoDetail(rec) : null;
   }
 
+  /** Live cerno verdict attached to an in-flight `ship-queue` job (never shown as a duplicate row). */
+  getShipJobCerno(jobId: string): ShipJobCernoAttachment | undefined {
+    return this.shipJobCerno.get(jobId);
+  }
+
   async cancelJob(
     id: string,
   ): Promise<{ readonly ok: boolean; readonly error?: string | undefined }> {
@@ -277,7 +307,9 @@ export class CernoProcessBridge {
     const now = this.nowMs();
     const fleetHosts = loadFleetHosts(this.localHostname, this.ciHostsPath);
     const seenIds = new Set<string>();
+    const seenShipJobIds = new Set<string>();
     const changedIds: string[] = [];
+    const changedShipJobIds: string[] = [];
     const observedTicks = new Map<number, number | null>();
     let filesRead = 0;
 
@@ -306,6 +338,43 @@ export class CernoProcessBridge {
         }
 
         const fullCommand = reconstructFullCernoCommand(snap);
+        const shipJobId = extractShipQueueJobIdFromLogPath(snap.log_path);
+        if (shipJobId) {
+          seenShipJobIds.add(shipJobId);
+          observedTicks.set(snap.pid, actualTicks);
+          const rssBytes = await this.readProcRssBytesFn(snap.pid);
+          if (this.disposed || gen !== this.scanGeneration) return;
+          const cerno = buildCernoVerdict(snap);
+          const anomaly = deriveCernoAnomaly(snap);
+          const pidStats: JobPidStats = {
+            pid: snap.pid,
+            alive: true,
+            ...(rssBytes !== undefined ? { rssBytes } : {}),
+            cmdline: formatRedactedCommand(fullCommand),
+          };
+          const fp = JSON.stringify([
+            cerno.state ?? "",
+            cerno.tone ?? "",
+            cerno.pips ?? 0,
+            cerno.label ?? "",
+            cerno.outcome ?? "",
+            Boolean(cerno.hangLoop),
+            Boolean(cerno.needsInput),
+            cerno.summary ?? "",
+            anomaly ?? "",
+            snap.pid,
+          ]);
+          if (this.shipJobCerno.get(shipJobId)?.fp !== fp) {
+            this.shipJobCerno.set(shipJobId, {
+              cerno,
+              ...(anomaly ? { anomaly } : {}),
+              pidStats,
+              fp,
+            });
+            changedShipJobIds.push(shipJobId);
+          }
+          continue;
+        }
         if (
           classifyCommandTracking(fullCommand, undefined, this.hasShipJobId) === "skip" ||
           classifyCommandTracking(snap.command, undefined, this.hasShipJobId) === "skip"
@@ -356,6 +425,12 @@ export class CernoProcessBridge {
       finalizeCernoRecord(rec, now);
       changedIds.push(rec.id);
     }
+    for (const oldShipId of this.shipJobCerno.keys()) {
+      if (!seenShipJobIds.has(oldShipId)) {
+        this.shipJobCerno.delete(oldShipId);
+        changedShipJobIds.push(oldShipId);
+      }
+    }
     const removedIds = this.pruneCompleted();
     this.observedTicks = observedTicks;
     // Stamp the end of the scan: a slow scan must not read as stale right after it finishes.
@@ -366,6 +441,9 @@ export class CernoProcessBridge {
       (changedIds.length > 0 || removedIds.length > 0)
     ) {
       this.onChanged?.(changedIds, removedIds);
+    }
+    if (!this.disposed && gen === this.scanGeneration && changedShipJobIds.length > 0) {
+      this.onShipJobCernoChanged?.(changedShipJobIds);
     }
   }
 

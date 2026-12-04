@@ -37,7 +37,19 @@ const CERNO_VALUE_FLAGS = new Set([
   "--lines",
   "--interval",
 ]);
-const SHIP_JOB_LOG_PATH_RE = /\/\.?ship-queue\/jobs\/\d+(?:\/|$)/iu;
+const SHIP_JOB_LOG_PATH_RE = /\/\.?ship-queue\/jobs\/(\d+)(?:\/|$)/iu;
+const SHIP_JOB_LIVE_LOG_RE = /\/jobs\/(\d+)\/ci-live\.log$/iu;
+
+/** Extracts the numeric ship-queue job id when a log path belongs to a `ship-queue` job directory. */
+export function extractShipQueueJobIdFromLogPath(
+  logPath: string | null | undefined,
+): string | null {
+  if (!logPath) return null;
+  const direct = SHIP_JOB_LOG_PATH_RE.exec(logPath);
+  if (direct?.[1]) return direct[1];
+  const liveMatch = SHIP_JOB_LIVE_LOG_RE.exec(logPath);
+  return liveMatch?.[1] ?? null;
+}
 const ASSIGN_SHIP_SUBSHELL_RE =
   /^[A-Za-z_][A-Za-z0-9_]*=\$\(\s*(?:[^\s/]*\/)*ship-queue(?:\.sh)?(?:\s|$|\))/iu;
 
@@ -181,6 +193,10 @@ function segmentRunsShipQueue(segment: ReadonlyArray<string>, depth: number): bo
     if (sub === "tail" && rest.slice(2).some((tok) => SHIP_JOB_LOG_PATH_RE.test(tok))) return true;
     if (sub === "watch") {
       const dashDash = rest.indexOf("--", 2);
+      const flags = dashDash >= 0 ? rest.slice(2, dashDash) : rest.slice(2);
+      if (flags.some((tok) => SHIP_JOB_LOG_PATH_RE.test(tok) || SHIP_JOB_LIVE_LOG_RE.test(tok))) {
+        return true;
+      }
       const next = dashDash >= 0 ? dashDash + 1 : skipPrefixedFlags(rest, 2, CERNO_VALUE_FLAGS);
       return next < rest.length && segmentRunsShipQueue(rest.slice(next), depth + 1);
     }

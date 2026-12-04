@@ -96,8 +96,18 @@ function ThreadDevtoolsPanelInner({
     (job) =>
       isHostJob(job) && matchJobToThread(job, threadId, branch, dedicatedWorktree, normGitCwd),
   );
+  const shipCernoById = new Map<string, (typeof jobsState.jobs)[number]["cerno"]>();
+  const shipAnomalyById = new Map<string, string>();
   const allShipJobs: ReadonlyArray<ShipQueueJob> = shipQueueEnabled
-    ? jobsState.jobs.flatMap((j) => (j.source === "ship-queue" && j.shipJob ? [j.shipJob] : []))
+    ? jobsState.jobs.flatMap((j) => {
+        if (j.source !== "ship-queue" || !j.shipJob) return [];
+        if (j.shipJob.id) {
+          const key = String(j.shipJob.id);
+          if (j.cerno) shipCernoById.set(key, j.cerno);
+          if (j.anomaly) shipAnomalyById.set(key, j.anomaly);
+        }
+        return [j.shipJob];
+      })
     : [];
   const matchedShipJobs = matchThreadJobs(
     allShipJobs,
@@ -303,6 +313,8 @@ function ThreadDevtoolsPanelInner({
             {activeJob ? (
               <ShipQueueMiniCard
                 job={activeJob}
+                cerno={activeJob.id ? shipCernoById.get(String(activeJob.id)) : undefined}
+                anomaly={activeJob.id ? shipAnomalyById.get(String(activeJob.id)) : undefined}
                 nowMs={nowMs}
                 cancelling={cancellingId === activeJob.id}
                 actionError={actionError}

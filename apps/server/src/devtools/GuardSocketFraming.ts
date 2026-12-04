@@ -2,7 +2,8 @@
 import type * as NodeNet from "node:net";
 import * as NodeStringDecoder from "node:string_decoder";
 
-import type { PendingEntry } from "./GuardBrokerTypes.ts";
+import type { StoredGuardBundleGrant } from "../persistence/GuardGrants.ts";
+import type { PendingEntry, StoredOnceGrant } from "./GuardBrokerTypes.ts";
 import type { GuardGrantStore } from "./GuardGrantStore.ts";
 
 const MAX_LINE_BYTES = 64 * 1024;
@@ -118,5 +119,83 @@ export function attachPendingSocketClose(
         "deploy caller disconnected",
       );
     }
+  });
+}
+
+export function writeOnceGrantReply(input: {
+  readonly socket: NodeNet.Socket;
+  readonly store: GuardGrantStore;
+  readonly key: string;
+  readonly grant: StoredOnceGrant;
+  readonly consume: boolean;
+  readonly effectiveThreadId: string;
+  readonly guard: string;
+  readonly digest: string;
+  readonly displayCommand: ReadonlyArray<string>;
+}): void {
+  const { socket, store, key, grant, consume, effectiveThreadId } = input;
+  if (consume) {
+    store.deleteOnce(key);
+    store.recordEvent({
+      ts: new Date().toISOString(),
+      eventType: "used",
+      grantId: grant.grantId,
+      threadId: grant.threadId || effectiveThreadId,
+      guard: input.guard,
+      scope: "once",
+      argvSha256: input.digest,
+      command: input.displayCommand,
+      summary: input.displayCommand.slice(0, 3).join(" "),
+      reason: grant.reason,
+    });
+  }
+  writeAndCloseSocket(socket, {
+    ok: true,
+    grant_id: grant.grantId,
+    scope: "once",
+    reason: grant.reason,
+    approved_by: grant.approvedBy,
+    ...(grant.approvedVia ? { approved_via: grant.approvedVia } : {}),
+    thread_id: grant.threadId || effectiveThreadId,
+  });
+}
+
+export function writeBundleGrantReply(input: {
+  readonly socket: NodeNet.Socket;
+  readonly store: GuardGrantStore;
+  readonly grant: StoredGuardBundleGrant;
+  readonly recordUse: boolean;
+  readonly broadcastGrantsChanged: () => void;
+  readonly effectiveThreadId: string;
+  readonly guard: string;
+  readonly digest: string;
+  readonly displayCommand: ReadonlyArray<string>;
+}): void {
+  const { socket, store, grant, recordUse, broadcastGrantsChanged, effectiveThreadId } = input;
+  const nowIso = new Date().toISOString();
+  if (recordUse) {
+    store.recordBundleUse(grant, nowIso, broadcastGrantsChanged);
+    store.recordEvent({
+      ts: nowIso,
+      eventType: "used",
+      grantId: grant.grantId,
+      threadId: effectiveThreadId || grant.threadId,
+      guard: input.guard,
+      scope: "bundle",
+      argvSha256: input.digest,
+      command: input.displayCommand,
+      summary: grant.summary,
+      reason: grant.reason,
+    });
+  }
+  writeAndCloseSocket(socket, {
+    ok: true,
+    grant_id: grant.grantId,
+    scope: "bundle",
+    reason: grant.reason,
+    approved_by: "human",
+    approved_via: grant.approvedVia,
+    signature: grant.signature,
+    thread_id: effectiveThreadId || grant.threadId,
   });
 }

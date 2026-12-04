@@ -499,6 +499,92 @@ describe("ship-queue engine", () => {
     expect(checks.map((c) => c.consume)).toEqual([true, false, false, true]);
   });
 
+  it("auto-fails an ACTION_REQUIRED job when the owner approval window expires without approval", async () => {
+    const fx = makeFixture();
+    const deps: ShipQueueDeps = {
+      ...fx.deps,
+      guard: {
+        inspect: fx.deps.guard.inspect,
+        check: async () => ({ ok: false }),
+        request: async () => ({
+          ok: true,
+          requestId: "t3r_expire_test",
+          expiresAt: iso(300),
+        }),
+      },
+    };
+    const wt = fx.worktree("feat/12-action-expire", { ".github/workflows/ci.yml": "on: push\n" });
+    const id = await fx.submitOk(wt, "feat/12-action-expire");
+    registerWatcher(fx.root, id, SELF);
+
+    expect((await runDueWork(deps)).blocked).toEqual([id]);
+    const parked = readJob(fx.root, id);
+    expect(parked).toMatchObject({
+      state: "waiting",
+      waiting_for: "action",
+      action_request_id: "t3r_expire_test",
+    });
+    expect(parked?.action_expires_at).toBeTruthy();
+
+    // Still parked inside the 5-minute approval window.
+    fx.clock.advance(290);
+    expect((await runDueWork(deps)).blocked).toEqual([id]);
+    expect(readJob(fx.root, id)?.state).toBe("waiting");
+
+    // Past action_expires_at (300s + 5s grace), auto-fails cleanly instead of hanging forever.
+    fx.clock.advance(20);
+    expect((await runDueWork(deps)).ended).toEqual([id]);
+    expect(readJob(fx.root, id)).toMatchObject({
+      state: "failed",
+      reason: "action_expired",
+    });
+    expect(readJob(fx.root, id)?.waiting_for).toBeUndefined();
+    expect(readLog(fx.root, id)).toContain("FAILED reason=action_expired");
+  });
+
+  it("fails an ACTION_REQUIRED job immediately when the owner denies the approval request", async () => {
+    let status: "pending" | "denied" = "pending";
+    const fx = makeFixture();
+    const seenRequestIds: Array<string | undefined> = [];
+    const deps: ShipQueueDeps = {
+      ...fx.deps,
+      guard: {
+        inspect: fx.deps.guard.inspect,
+        check: async ({ requestId }) => {
+          seenRequestIds.push(requestId);
+          return {
+            ok: false,
+            requestStatus: status,
+            ...(status === "denied" ? { reason: "not approved" } : {}),
+          };
+        },
+        request: async () => ({
+          ok: true,
+          requestId: "t3r_deny_test",
+          expiresAt: iso(300),
+        }),
+      },
+    };
+    const wt = fx.worktree("feat/13-action-deny", { ".github/workflows/ci.yml": "on: push\n" });
+    const id = await fx.submitOk(wt, "feat/13-action-deny");
+    registerWatcher(fx.root, id, SELF);
+
+    expect((await runDueWork(deps)).blocked).toEqual([id]);
+    fx.clock.advance(15);
+    expect((await runDueWork(deps)).blocked).toEqual([id]);
+
+    status = "denied";
+    fx.clock.advance(15);
+    expect((await runDueWork(deps)).ended).toEqual([id]);
+    expect(readJob(fx.root, id)).toMatchObject({
+      state: "failed",
+      reason: "action_denied",
+    });
+    expect(seenRequestIds).toContain("t3r_deny_test");
+    expect(readLog(fx.root, id)).toContain("owner denied protected diff approval");
+    expect(readLog(fx.root, id)).toContain("FAILED reason=action_denied");
+  });
+
   it("fails the house stage on a secret-scan finding before anything is pushed", async () => {
     const fx = makeFixture();
     const deps: ShipQueueDeps = {

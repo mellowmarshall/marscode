@@ -21,6 +21,7 @@ import { JobProcessLoadTracker, type ProcessTableRow } from "./jobProcessLoad.ts
 import { buildJobRegistryLayerOptions } from "./JobRegistryRuntimeWiring.ts";
 import { stripJobSummaryCmdline } from "./managedJobHelpers.ts";
 import { ShipQueueBridge } from "./ShipQueueBridge.ts";
+import { attachShipJobCernoDetail, attachShipJobCernoSummary } from "./shipQueueJobAdapter.ts";
 import {
   ShipQueueWorktreeDetacher,
   type ShipQueueWorktreeDetacherOptions,
@@ -156,6 +157,12 @@ export function makeJobRegistry(options: JobRegistryOptions = {}): JobRegistrySe
           onChanged: (changedIds, removedIds) => {
             visibility?.sync(new Set(changedIds), removedIds);
           },
+          onShipJobCernoChanged: (changedShipJobIds) => {
+            for (const rawId of changedShipJobIds) {
+              const id = `ship:${rawId}`;
+              if (shipJobs.has(id)) broadcaster.markDirty(id, true);
+            }
+          },
         })
       : null;
 
@@ -190,6 +197,13 @@ export function makeJobRegistry(options: JobRegistryOptions = {}): JobRegistrySe
     const withCerno = visibility?.withLiveCerno(summary) ?? summary;
     return formatSummaryForScope(delegateHealth.attach(withCerno), includeCmdline);
   };
+
+  const liveShipCerno = (id: string) =>
+    cernoBridge && cernoEnabled && id.startsWith("ship:")
+      ? cernoBridge.getShipJobCerno(id.slice("ship:".length))
+      : undefined;
+  const formatShipSummary = (summary: JobSummary, includeCmdline: boolean): JobSummary =>
+    attachShipJobCernoSummary(summary, liveShipCerno(summary.id), includeCmdline);
 
   const readVisibleCernoSummaries = (includeCmdline: boolean): JobSummary[] => {
     if (!cernoBridge || !visibility) return [];
@@ -249,7 +263,7 @@ export function makeJobRegistry(options: JobRegistryOptions = {}): JobRegistrySe
                 .map((s) => formatBgSummary(s, includeCmdline))
             : []),
           ...readVisibleCernoSummaries(includeCmdline),
-          ...shipJobs.values(),
+          ...[...shipJobs.values()].map((s) => formatShipSummary(s, includeCmdline)),
         ],
         queueMeta,
       };
@@ -262,7 +276,8 @@ export function makeJobRegistry(options: JobRegistryOptions = {}): JobRegistrySe
         const cerno = cernoBridge.getSummary(id);
         return cerno ? formatSummaryForScope(cerno, includeCmdline) : undefined;
       }
-      return shipJobs.get(id);
+      const ship = shipJobs.get(id);
+      return ship ? formatShipSummary(ship, includeCmdline) : undefined;
     },
     getQueueMeta: () => queueMeta,
     onFirstSubscriber: () => {
@@ -318,7 +333,7 @@ export function makeJobRegistry(options: JobRegistryOptions = {}): JobRegistrySe
         ) {
           continue;
         }
-        out.push(job);
+        out.push(formatShipSummary(job, includeCmdline));
       }
       return out.filter((j) => {
         if (filter?.state && j.state !== filter.state) return false;
@@ -359,14 +374,13 @@ export function makeJobRegistry(options: JobRegistryOptions = {}): JobRegistrySe
       }
       const ship = shipJobs.get(id);
       if (!ship) return null;
-      return (
-        shipBridge?.getDetail(ship) ?? {
-          id: ship.id,
-          revision: ship.revision,
-          series: [],
-          logTail: [],
-        }
-      );
+      const detail = shipBridge?.getDetail(ship) ?? {
+        id: ship.id,
+        revision: ship.revision,
+        series: [],
+        logTail: [],
+      };
+      return attachShipJobCernoDetail(detail, ship, liveShipCerno(id));
     },
 
     async cancelJob(id, signal) {

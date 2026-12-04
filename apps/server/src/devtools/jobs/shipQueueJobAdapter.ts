@@ -1,8 +1,16 @@
 // @effect-diagnostics globalDate:off - Pure Ship Queue job record adaptation and log-fact extraction.
+import { stripJobSummaryCmdline } from "./managedJobHelpers.ts";
 import { shipJobLogSignature, statShipJobLog } from "./shipQueueJobLogFile.ts";
 import { readShipJobLogInfo } from "./shipQueueLogParser.ts";
 import { postMergeSyncReason, readShipJobLogTail } from "./shipQueueLogTail.ts";
-import { sanitizeJobText, type JobSummary, type TrackedJobState } from "./types.ts";
+import {
+  sanitizeJobText,
+  type JobCernoVerdict,
+  type JobDetail,
+  type JobPidStats,
+  type JobSummary,
+  type TrackedJobState,
+} from "./types.ts";
 
 const JOB_KEY_EPOCH_RE = /^(\d{9,11})-j/;
 const MARKER_AT_RE = /\bat=(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:[+-]\d{2}:?\d{2}|Z))/;
@@ -123,15 +131,17 @@ export function readShipJobLogFacts(
   const syncFailed = hasFailedSync(raw);
   if (!rawId || !(live || failedAfterMergeWithoutSync || syncFailed)) return NO_LOG_FACTS;
   const log = statShipJobLog(jobsRootDir, rawId);
+  const liveCiLog = live ? statShipJobLog(jobsRootDir, rawId, "ci-live.log") : null;
   const info =
     live || failedAfterMergeWithoutSync
       ? readShipJobLogInfo(log)
       : { stage: "", hasPostMerge: false };
   const tail = syncFailed ? readShipJobLogTail(log) : null;
+  const liveSig = liveCiLog ? shipJobLogSignature(liveCiLog) : "";
   return {
     ...info,
     syncReason: tail ? postMergeSyncReason(tail) : undefined,
-    signature: live ? shipJobLogSignature(log) : "",
+    signature: live ? `${shipJobLogSignature(log)}|${liveSig}` : "",
   };
 }
 
@@ -199,4 +209,36 @@ export function adaptShipQueueJob(
     cancellable: live && /^[0-9]{1,16}$/.test(rawId),
     shipJob: enrichedShipJob,
   };
+}
+
+export interface LiveShipCernoAttachment {
+  readonly cerno: JobCernoVerdict;
+  readonly anomaly?: string | undefined;
+  readonly pidStats: JobPidStats;
+}
+
+/** Attaches live `cerno` supervision state onto a live `ship:<id>` summary without creating a duplicate job row. */
+export function attachShipJobCernoSummary(
+  summary: JobSummary,
+  attached: LiveShipCernoAttachment | undefined,
+  includeCmdline: boolean,
+): JobSummary {
+  if (!attached || !isLiveShipState(summary.state)) return summary;
+  const enriched: JobSummary = {
+    ...summary,
+    cerno: attached.cerno,
+    ...(attached.anomaly ? { anomaly: attached.anomaly } : {}),
+    pidStats: attached.pidStats,
+  };
+  return includeCmdline ? enriched : stripJobSummaryCmdline(enriched);
+}
+
+/** Attaches live `cerno` verdict and PID stats onto a live `ship:<id>` detail payload. */
+export function attachShipJobCernoDetail(
+  detail: JobDetail,
+  summary: JobSummary,
+  attached: LiveShipCernoAttachment | undefined,
+): JobDetail {
+  if (!attached || !isLiveShipState(summary.state)) return detail;
+  return { ...detail, cerno: attached.cerno, pidStats: attached.pidStats };
 }

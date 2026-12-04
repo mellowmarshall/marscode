@@ -11,12 +11,11 @@ import {
   type PendingGuardRequest,
 } from "@t3tools/guard-protocol/protocol";
 
-import type { StoredGuardBundleGrant } from "../persistence/GuardGrants.ts";
 import {
   bundleKeyOf,
   onceGrantKey,
+  type GuardRequestStatusLookup,
   type PendingEntry,
-  type StoredOnceGrant,
 } from "./GuardBrokerTypes.ts";
 import { tryAutoApproveDeployRequest, type GuardDeployAutoStore } from "./GuardDeployAutoStore.ts";
 import {
@@ -36,6 +35,8 @@ import {
   attachGuardLineReader,
   attachPendingSocketClose,
   writeAndCloseSocket,
+  writeBundleGrantReply,
+  writeOnceGrantReply,
 } from "./GuardSocketFraming.ts";
 import { canonicalCwd } from "./GuardSocketPath.ts";
 
@@ -60,6 +61,10 @@ export interface GuardProtocolContext {
   ) => void;
   readonly queueWorkerTrust: QueueWorkerTrust;
   readonly jobBindings: GuardJobBindings;
+  readonly lookupRequestStatus?: (
+    id: string,
+    threadId: string,
+  ) => GuardRequestStatusLookup | undefined;
   readonly onJobMerged: (input: {
     readonly repo: string;
     readonly branch: string;
@@ -276,66 +281,49 @@ async function handleGuardProtocolMessage(
     return;
   }
 
-  const replyOnce = (key: string, grant: StoredOnceGrant, consume: boolean) => {
-    if (consume) ctx.store.deleteOnce(key);
-    if (consume)
-      ctx.store.recordEvent({
-        ts: new Date().toISOString(),
-        eventType: "used",
-        grantId: grant.grantId,
-        threadId: grant.threadId || effectiveThreadId,
-        guard: validated.guard,
-        scope: "once",
-        argvSha256: validated.digest,
-        command: validated.displayCommand,
-        summary: validated.displayCommand.slice(0, 3).join(" "),
-        reason: grant.reason,
-      });
-    writeAndCloseSocket(socket, {
-      ok: true,
-      grant_id: grant.grantId,
-      scope: "once",
-      reason: grant.reason,
-      approved_by: grant.approvedBy,
-      ...(grant.approvedVia ? { approved_via: grant.approvedVia } : {}),
-      thread_id: grant.threadId || effectiveThreadId,
+  const replyOnce = (
+    key: string,
+    grant: NonNullable<typeof matchedOnce>["grant"],
+    consume: boolean,
+  ) =>
+    writeOnceGrantReply({
+      socket,
+      store: ctx.store,
+      key,
+      grant,
+      consume,
+      effectiveThreadId,
+      guard: validated.guard,
+      digest: validated.digest,
+      displayCommand: validated.displayCommand,
     });
-  };
 
-  const replyBundle = (grant: StoredGuardBundleGrant, recordUse = true) => {
-    const nowIso = new Date().toISOString();
-    if (recordUse) ctx.store.recordBundleUse(grant, nowIso, ctx.broadcastGrantsChanged);
-    if (recordUse)
-      ctx.store.recordEvent({
-        ts: nowIso,
-        eventType: "used",
-        grantId: grant.grantId,
-        threadId: effectiveThreadId || grant.threadId,
-        guard: validated.guard,
-        scope: "bundle",
-        argvSha256: validated.digest,
-        command: validated.displayCommand,
-        summary: grant.summary,
-        reason: grant.reason,
-      });
-    writeAndCloseSocket(socket, {
-      ok: true,
-      grant_id: grant.grantId,
-      scope: "bundle",
-      reason: grant.reason,
-      approved_by: "human",
-      approved_via: grant.approvedVia,
-      signature: grant.signature,
-      thread_id: effectiveThreadId || grant.threadId,
+  const replyBundle = (grant: NonNullable<typeof matchedBundle>, recordUse = true) =>
+    writeBundleGrantReply({
+      socket,
+      store: ctx.store,
+      grant,
+      recordUse,
+      broadcastGrantsChanged: ctx.broadcastGrantsChanged,
+      effectiveThreadId,
+      guard: validated.guard,
+      digest: validated.digest,
+      displayCommand: validated.displayCommand,
     });
-  };
 
   if (op === "check" || op === "use") {
     // v2 `check` is read-only; v1 `check` keeps consuming so older installed hooks stay single-use.
     const consume = op === "use" || msg.v === 1;
     if (matchedOnce) return replyOnce(matchedOnce.key, matchedOnce.grant, consume);
     if (matchedBundle) return replyBundle(matchedBundle, consume);
-    writeAndCloseSocket(socket, { ok: false });
+    const rid = typeof msg.request_id === "string" ? msg.request_id.trim() : "";
+    const st = rid ? ctx.lookupRequestStatus?.(rid, effectiveThreadId) : undefined;
+    writeAndCloseSocket(
+      socket,
+      st
+        ? { ok: false, request_status: st.status, ...(st.reason ? { reason: st.reason } : {}) }
+        : { ok: false },
+    );
     return;
   }
 
@@ -394,6 +382,7 @@ async function handleGuardProtocolMessage(
           queued: true,
           coalesced: true,
           request_id: existing.request.requestId,
+          expires_at: existing.request.expiresAt,
         });
       }
       return;
@@ -476,7 +465,12 @@ async function handleGuardProtocolMessage(
   if (wait) {
     attachPendingSocketClose(socket, entry, ctx.store, ctx.finishPending);
   } else {
-    writeAndCloseSocket(socket, { ok: true, queued: true, request_id: requestId });
+    writeAndCloseSocket(socket, {
+      ok: true,
+      queued: true,
+      request_id: requestId,
+      expires_at: request.expiresAt,
+    });
   }
 
   ctx.store.recordEvent({

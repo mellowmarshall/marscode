@@ -181,6 +181,9 @@ export function endJob(
       state: outcome.state,
       ended_at: clock.now(),
       waiting_for: undefined,
+      waiting_since: undefined,
+      action_request_id: undefined,
+      action_expires_at: undefined,
       ...(reason ? { reason } : {}),
     });
   }

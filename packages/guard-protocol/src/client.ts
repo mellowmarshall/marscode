@@ -27,6 +27,9 @@ export interface GuardGrantReply {
   readonly approvedVia?: string | undefined;
   readonly signature?: string | undefined;
   readonly threadId?: string | undefined;
+  readonly requestId?: string | undefined;
+  readonly expiresAt?: string | undefined;
+  readonly requestStatus?: "pending" | "denied" | "expired" | undefined;
   readonly queued?: boolean | undefined;
   readonly coalesced?: boolean | undefined;
   readonly alreadyApproved?: boolean | undefined;
@@ -202,6 +205,12 @@ function parseGrantReply(
   const queued = data.queued === true;
   const alreadyApproved = data.already_approved === true;
   const scope = data.scope === "bundle" ? "bundle" : data.scope === "once" ? "once" : undefined;
+  const requestStatus =
+    data.request_status === "pending" ||
+    data.request_status === "denied" ||
+    data.request_status === "expired"
+      ? data.request_status
+      : undefined;
 
   if (rawOk && !(options?.allowQueued && (queued || alreadyApproved))) {
     const grantId = typeof data.grant_id === "string" ? data.grant_id.trim() : "";
@@ -221,6 +230,9 @@ function parseGrantReply(
     ...(typeof data.approved_via === "string" ? { approvedVia: data.approved_via } : {}),
     ...(typeof data.signature === "string" ? { signature: data.signature } : {}),
     ...(typeof data.thread_id === "string" ? { threadId: data.thread_id } : {}),
+    ...(typeof data.request_id === "string" ? { requestId: data.request_id.trim() } : {}),
+    ...(typeof data.expires_at === "string" ? { expiresAt: data.expires_at } : {}),
+    ...(requestStatus ? { requestStatus } : {}),
     ...(queued ? { queued: true } : {}),
     ...(data.coalesced === true ? { coalesced: true } : {}),
     ...(alreadyApproved ? { alreadyApproved: true } : {}),
@@ -240,6 +252,8 @@ export interface GuardGrantQuery {
   readonly session?: string | undefined;
   /** A ship-queue worker names the job it checks for; the broker binds the grant to that job's record. */
   readonly jobId?: string | undefined;
+  /** Optional pending broker request id returned by an earlier non-blocking `request`, for denial/expiry polling. */
+  readonly requestId?: string | undefined;
   readonly socketPath?: string | undefined;
   readonly env?: NodeJS.ProcessEnv | undefined;
   readonly allowTestOverride?: boolean | undefined;
@@ -261,6 +275,7 @@ export function buildGuardBasePayload(
     session: input.session ?? "",
     pid: process.pid,
     ...(input.jobId ? { job_id: input.jobId } : {}),
+    ...(input.requestId ? { request_id: input.requestId } : {}),
     ...(input.bundle ? { bundle: input.bundle } : {}),
   };
 }

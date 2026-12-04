@@ -22,13 +22,17 @@ const OPEN_FLAGS =
   (NodeFS.constants.O_NONBLOCK ?? 0);
 
 /**
- * `jobs/<id>/log` for a queue job id, when the job directory is a real directory and the log a
+ * `jobs/<id>/<fileName>` for a queue job id, when the job directory is a real directory and the log a
  * regular file with one link: a symlink at either step, or a hardlinked log, is refused.
  */
-export function statShipJobLog(jobsRootDir: string, jobId: string): ShipJobLogStat | null {
+export function statShipJobLog(
+  jobsRootDir: string,
+  jobId: string,
+  fileName: "log" | "ci-live.log" = "log",
+): ShipJobLogStat | null {
   if (!jobsRootDir || !isJobId(jobId)) return null;
   const dirPath = NodePath.join(jobsRootDir, jobId);
-  const path = NodePath.join(dirPath, "log");
+  const path = NodePath.join(dirPath, fileName);
   try {
     const dir = NodeFS.lstatSync(dirPath);
     if (!dir.isDirectory()) return null;

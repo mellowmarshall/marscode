@@ -129,8 +129,8 @@ function watcherBlock(id: string): string {
     `  ship-queue watch ${id}`,
     "The watch prints each marker as it lands and exits on DONE job= (0) or FAILED reason= (1).",
     "It exits 2 on QUIET job= (the job keeps running; look, then re-arm or cancel), 3 on",
-    "ACTION_REQUIRED job= (the owner approves the protected diff; the job then resumes on its own;",
-    "if MarsCode restarts first, it cannot resume: cancel it and resubmit), and 4 on CHALLENGED job=",
+    "ACTION_REQUIRED job= (the owner approves the protected diff; the job then resumes on its own,",
+    "and fails automatically if the approval window expires or is denied), and 4 on CHALLENGED job=",
     `(the playbook review placed it on a 60s hold without blocking the queue: cancel with ship-queue cancel ${id}, fix, and resubmit, or resume and watch until completion with ship-queue resume ${id} --reason "<why>").`,
     "Outcome lines: REBASED, STEP name=, PUSH_EXIT=, PR=, MERGE_EXIT=, CLEANED, then DONE or FAILED reason=.",
   ].join("\n");

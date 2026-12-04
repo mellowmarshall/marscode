@@ -1,0 +1,142 @@
+// @effect-diagnostics globalDate:off - Bounded owner-action wait (`ACTION_REQUIRED`) with expiry and explicit denial handling.
+import { protectedDiffDigest } from "./houseGate.ts";
+import { updateJob } from "./jobStore.ts";
+import type { JobRecord, ShipQueueDeps } from "./types.ts";
+
+/** Default owner approval window when the broker does not return an explicit `expires_at` (matches GuardGrantBroker's 5m timeout). */
+export const DEFAULT_ACTION_WAIT_MS = 5 * 60_000;
+/** Grace past the broker's `expires_at` so a last-second approval click never races auto-expiry. */
+export const ACTION_EXPIRY_GRACE_MS = 5_000;
+const ACTION_RECHECK_MS = 10_000;
+
+const lastActionCheck = new Map<string, string>();
+
+export type ParkedActionOutcome =
+  | { readonly kind: "approved" }
+  | { readonly kind: "blocked" }
+  | {
+      readonly kind: "fail";
+      readonly reason: "action_denied" | "action_expired";
+      readonly detail: string;
+    };
+
+function elapsedMs(from: string | undefined, to: string): number {
+  const a = from ? Date.parse(from) : Number.NaN;
+  const b = Date.parse(to);
+  return Number.isFinite(a) && Number.isFinite(b) ? b - a : 0;
+}
+
+/** Clears per-job poll throttling state once a job leaves `waiting_for: "action"`. */
+export function clearActionCheckState(jobId: string): void {
+  lastActionCheck.delete(jobId);
+}
+
+/** Computes the effective ISO deadline for a job parked on `waiting_for: "action"`. */
+export function resolveActionDeadlineIso(job: JobRecord): string | null {
+  if (job.action_expires_at && Number.isFinite(Date.parse(job.action_expires_at))) {
+    return job.action_expires_at;
+  }
+  const anchor = job.waiting_since ?? job.submitted_at;
+  const anchorMs = Date.parse(anchor);
+  if (!Number.isFinite(anchorMs)) return null;
+  return new Date(anchorMs + DEFAULT_ACTION_WAIT_MS).toISOString();
+}
+
+/** Parks a job on `waiting_for: "action"` with an explicit deadline so missed approvals auto-fail. */
+export function parkJobOnAction(
+  deps: ShipQueueDeps,
+  job: JobRecord,
+  action: {
+    readonly digestChanged: boolean;
+    readonly requestId?: string | undefined;
+    readonly expiresAt?: string | undefined;
+  },
+): JobRecord {
+  if (job.waiting_for === "action" && !action.digestChanged && job.action_expires_at) {
+    return updateJob(deps.root, job.id, {
+      state: "waiting",
+      waiting_for: "action",
+      ...(action.requestId ? { action_request_id: action.requestId } : {}),
+    });
+  }
+  const now = deps.clock.now();
+  const nowMs = Date.parse(now);
+  const brokerExpiresMs = action.expiresAt ? Date.parse(action.expiresAt) : Number.NaN;
+  const deadlineMs = Number.isFinite(brokerExpiresMs)
+    ? brokerExpiresMs + ACTION_EXPIRY_GRACE_MS
+    : (Number.isFinite(nowMs) ? nowMs : Date.now()) + DEFAULT_ACTION_WAIT_MS;
+  return updateJob(deps.root, job.id, {
+    state: "waiting",
+    waiting_for: "action",
+    waiting_since: now,
+    action_request_id: action.requestId,
+    action_expires_at: new Date(deadlineMs).toISOString(),
+  });
+}
+
+/**
+ * Checks a job parked on `waiting_for: "action"`.
+ * Resumes immediately once granted, fails immediately on explicit owner denial (`action_denied`),
+ * and auto-fails once the approval window expires (`action_expired`) after one final grant check.
+ */
+export async function checkParkedAction(
+  deps: ShipQueueDeps,
+  job: JobRecord,
+): Promise<ParkedActionOutcome> {
+  const now = deps.clock.now();
+  const deadlineIso = resolveActionDeadlineIso(job);
+  const nowMs = Date.parse(now);
+  const deadlineMs = deadlineIso ? Date.parse(deadlineIso) : Number.NaN;
+  const expired = Number.isFinite(nowMs) && Number.isFinite(deadlineMs) && nowMs >= deadlineMs;
+
+  const last = lastActionCheck.get(job.id);
+  if (!expired && last !== undefined && elapsedMs(last, now) < ACTION_RECHECK_MS) {
+    return { kind: "blocked" };
+  }
+  lastActionCheck.set(job.id, now);
+
+  if (!job.rebased_onto || !job.action_digest) {
+    clearActionCheckState(job.id);
+    return { kind: "approved" };
+  }
+  const bundle = await deps.guard.inspect({
+    worktree: job.worktree,
+    branch: job.branch,
+    baseRef: job.rebased_onto,
+    repo: job.repo,
+  });
+  if (!bundle || protectedDiffDigest(bundle) !== job.action_digest) {
+    clearActionCheckState(job.id);
+    return { kind: "approved" };
+  }
+  const grant = await deps.guard.check({
+    worktree: job.worktree,
+    branch: job.branch,
+    bundle,
+    jobId: job.id,
+    consume: false,
+    ...(job.action_request_id ? { requestId: job.action_request_id } : {}),
+  });
+  if (grant.ok) {
+    clearActionCheckState(job.id);
+    return { kind: "approved" };
+  }
+  if (grant.requestStatus === "denied") {
+    clearActionCheckState(job.id);
+    const why = grant.reason ? `: ${grant.reason}` : "";
+    return {
+      kind: "fail",
+      reason: "action_denied",
+      detail: `owner denied protected diff approval at ${now}${why}; failing job`,
+    };
+  }
+  if (grant.requestStatus === "expired" || expired) {
+    clearActionCheckState(job.id);
+    return {
+      kind: "fail",
+      reason: "action_expired",
+      detail: `owner approval window expired at ${deadlineIso ?? now}; failing job (resubmit when ready)`,
+    };
+  }
+  return { kind: "blocked" };
+}
