@@ -26,6 +26,7 @@ export interface SystemOwnerApprovalDeps {
   readonly store: GuardGrantStore;
   readonly maxPending: number;
   readonly isClosed: () => boolean;
+  readonly isListening: () => boolean;
   readonly getDefaultRequestTimeoutMs: () => number;
   readonly emit: (event: GuardBrokerEvent) => void;
   readonly finishPending: (
@@ -55,6 +56,13 @@ export function requestSystemOwnerApproval(
       approved: false,
       transient: true,
       error: "guard grant broker is closed",
+    });
+  }
+  if (!deps.isListening()) {
+    return Promise.resolve({
+      approved: false,
+      transient: true,
+      error: "guard grant broker is not listening",
     });
   }
   const cwd = canonicalCwd(input.cwd);

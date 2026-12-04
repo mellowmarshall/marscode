@@ -365,6 +365,7 @@ export class GuardGrantBroker {
         store: this.store,
         maxPending: this.maxPending,
         isClosed: () => this.closed,
+        isListening: () => this.listening,
         getDefaultRequestTimeoutMs: () => this.defaultRequestTimeoutMs,
         emit: (e) => this.emit(e),
         finishPending: (entry, dec, payload, r) => this.finishPending(entry, dec, payload, r),

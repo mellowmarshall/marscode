@@ -306,6 +306,26 @@ describe("strict POSIX PATH confinement", () => {
     expect(auditPlan.allowedBins).toContain("cc");
     expect(auditPlan.allowedBins).toContain("make");
     expect(auditPlan.blockedBins.pdftoppm).toBe("pdftoppm");
+
+    const webkitPlan = resolveConfinedCiToolPlan({
+      toolchain: tc,
+      declaredTools: ["webkit-video"],
+    });
+    expect(webkitPlan.allowedTools).toContain("playwright-webkit");
+    expect(webkitPlan.allowedBins).toContain("dbus-run-session");
+    expect(webkitPlan.allowedBins).toContain("dbus-daemon");
+
+    const xvfbPlan = resolveConfinedCiToolPlan({ toolchain: tc, declaredTools: ["xvfb"] });
+    expect(xvfbPlan.allowedBins).toContain("Xvfb");
+    expect(xvfbPlan.allowedBins).toContain("xvfb-run");
+    expect(xvfbPlan.allowedBins).toContain("xauth");
+    expect(xvfbPlan.allowedBins).toContain("mcookie");
+    expect(xvfbPlan.allowedBins).toContain("getopt");
+
+    const clangPlan = resolveConfinedCiToolPlan({ toolchain: tc, declaredTools: ["clang"] });
+    expect(clangPlan.allowedTools).toContain("cc");
+    expect(clangPlan.allowedBins).toContain("clang");
+    expect(clangPlan.allowedBins).toContain("ld");
   });
 
   it("ignores relative PATH entries when materializing confined bin dirs", () => {

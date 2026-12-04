@@ -56,6 +56,16 @@ describe("GuardGrantBroker system owner approval", () => {
       reason: "Install cataloged CI apt tools (pdftoppm) on wsl-worker",
     };
 
+    // Fails fast without queuing when the broker is not listening (e.g. hostGuards off or non-Linux).
+    expect(await approveFn(input)).toEqual({
+      approved: false,
+      transient: true,
+      error: "guard grant broker is not listening",
+    });
+    expect(addedIds).toHaveLength(0);
+    expect(broker.listPending()).toHaveLength(0);
+
+    await broker.start("linux");
     const p1 = approveFn(input);
     const p2 = approveFn(input);
     expect(addedIds).toHaveLength(1);
@@ -75,6 +85,15 @@ describe("GuardGrantBroker system owner approval", () => {
     const denyId = addedIds[1]!;
     broker.resolveRequest(denyId, { decision: "deny", reason: "not now" });
     expect(await p3).toEqual({ approved: false, transient: false, error: "not now" });
+
+    // Stopping the listener returns fast-fail again without leaving pending requests.
+    await broker.stop();
+    expect(await approveFn(input)).toEqual({
+      approved: false,
+      transient: true,
+      error: "guard grant broker is not listening",
+    });
+    expect(broker.listPending()).toHaveLength(0);
     await broker.close();
   });
 });

@@ -64,6 +64,7 @@ export const POSIX_CI_BINS: ReadonlyArray<string> = [
   "fuser",
   "gawk",
   "getconf",
+  "getopt",
   "grep",
   "groups",
   "gunzip",
