@@ -89,6 +89,8 @@ export interface LocalStepInput {
   readonly timeoutMs?: number | undefined;
   /** The step's output stamped line by line, stdout and stderr merged, for the CI run judge. */
   readonly stamp?: boolean | undefined;
+  readonly postgresLibDir?: string | undefined;
+  readonly postgresShareDir?: string | undefined;
   readonly run: ProcessRunner;
 }
 
@@ -185,6 +187,8 @@ export function buildLocalStepEnv(input: {
   readonly secrets?: Readonly<Record<string, string>> | undefined;
   readonly withholdSecrets?: boolean | undefined;
   readonly forge?: boolean | undefined;
+  readonly postgresLibDir?: string | undefined;
+  readonly postgresShareDir?: string | undefined;
 }): Record<string, string> {
   const base = allowlistedStepBaseEnv(input.baseEnv ?? process.env, { forge: input.forge });
   const env = buildToolchainEnv(base, {
@@ -192,6 +196,8 @@ export function buildLocalStepEnv(input: {
     dataRoot: input.ctx.dataRoot,
     worktreeDir: input.ctx.worktree,
     sccacheSocketPath: buildSccacheSocketPath(input.ctx.jobId),
+    postgresLibDir: input.postgresLibDir,
+    postgresShareDir: input.postgresShareDir,
   });
 
   env.SHIP_QUEUE_JOB = input.ctx.jobId;
@@ -270,6 +276,8 @@ export async function runLocalStep(input: LocalStepInput): Promise<ProcessResult
     secrets: input.secrets,
     withholdSecrets: input.withholdSecrets,
     forge: input.forge,
+    postgresLibDir: input.postgresLibDir,
+    postgresShareDir: input.postgresShareDir,
   });
   if (input.mode === "ci" && input.ctx.confinedPathTools !== undefined) {
     const plan = resolveConfinedCiToolPlan({
@@ -325,9 +333,15 @@ export function buildRemoteStepScript(input: {
   readonly cmdline: string;
   readonly extraArgs?: ReadonlyArray<string> | undefined;
   readonly stamp?: boolean | undefined;
+  readonly postgresLibDir?: string | undefined;
+  readonly postgresShareDir?: string | undefined;
 }): string {
   const dataRootShell = formatDataRootShell(input.remoteDataRootDeclared);
-  const setup = buildToolchainShellSetup({ dataRootShell });
+  const setup = buildToolchainShellSetup({
+    dataRootShell,
+    postgresLibDir: input.postgresLibDir,
+    postgresShareDir: input.postgresShareDir,
+  });
   const parsed = parseSafeStepCommand(input.cmdline);
   if (!parsed.ok) {
     throw new Error(`ship-queue: ${parsed.error}`);

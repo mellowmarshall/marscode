@@ -1042,6 +1042,10 @@ describe("sq_pins.json specification validation, version extraction, digests, an
     expect(sccachePin).toBeDefined();
     expect(sccachePin?.depName).toBe("mozilla/sccache");
 
+    const versitygwPin = spec.pins.find((p) => p.name === "versitygw");
+    expect(versitygwPin).toBeDefined();
+    expect(versitygwPin?.depName).toBe("versity/versitygw");
+
     const catalogText = NodeFS.readFileSync(
       NodePath.join(repoRoot, "infra", "ci-host", "ci-hosts.json"),
       "utf8",
