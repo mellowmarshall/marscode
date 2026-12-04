@@ -2,6 +2,7 @@
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
+import { ciLiveLogPath, clearCiLiveLog } from "./ciLiveLog.ts";
 import type { ActiveRouteLease } from "./ciRouter.ts";
 import { localFallbackPlacement, type CiPlacement } from "./ciPlacement.ts";
 import { mintJobDopplerTokens, revokeJobDopplerTokens } from "./ciDopplerTokens.ts";
@@ -33,7 +34,6 @@ import { remotePassProbeScriptFor, type RemotePassProof } from "./remotePassProo
 import { runLocalStep, type StepHook, type StepJobContext } from "./stepRunner.ts";
 import type { JobRecord, ProcessResult, ShipQueueDeps, StepTiming } from "./types.ts";
 
-const HEARTBEAT_MS = 60_000;
 /** How often a job no CI host can take asks routing again; each ask logs, so its watch stays live. */
 const CI_WAIT_RETRY_MS = 60_000;
 /** A job no CI host takes within this stops holding its repo's queue. */
@@ -115,23 +115,6 @@ async function runLocalSteps(
 
 /** Records a services setup or teardown as a timed entry of the job (PLAYBOOK §14.2). */
 export type ServiceTiming = (name: string, ms: number, ok: boolean) => void;
-
-/** A step's run with a log line every minute, so a watch never reads a long CI as QUIET. */
-async function withHeartbeat<T>(
-  log: (text: string) => void,
-  label: string,
-  run: Promise<T>,
-): Promise<T> {
-  const started = Date.now();
-  const timer = setInterval(() => {
-    log(`${label} still running (${Math.round((Date.now() - started) / 1000)}s)`);
-  }, HEARTBEAT_MS);
-  try {
-    return await run;
-  } finally {
-    clearInterval(timer);
-  }
-}
 
 async function placeCi(
   deps: ShipQueueDeps,
@@ -342,37 +325,28 @@ export async function runCiSteps(input: {
       const remoteHost = placement.host.name;
       const remoteEntry = { ...placement.host, ssh: placement.host.ssh };
       if (deps.ensureRemoteHostCurrent) {
-        await withHeartbeat(
-          log,
-          `syncing MarsCode tools on ${remoteHost}`,
-          deps.ensureRemoteHostCurrent({ host: remoteEntry, log }),
-        );
+        await deps.ensureRemoteHostCurrent({ host: remoteEntry, log });
       }
-      const remote = await withHeartbeat(
-        log,
-        `CI on ${remoteHost}`,
-        runRemoteCi({
-          host: remoteEntry,
-          decl,
-          ctx: { ...ctx, ontoSha: ctx.ontoSha ?? ctx.baseSha, tipSha: ctx.tipSha ?? "" },
-          body: input.withholdBody
-            ? ""
-            : NodeFS.readFileSync(jobBodyPath(deps.root, job.id), "utf8"),
-          steps,
-          secrets,
-          services,
-          onServiceTiming: serviceTiming(remoteHost),
-          passProbeScript: remotePassProbeScriptFor(decl, {
-            manifestPath: input.manifestPath,
-            env: process.env,
-          }),
-          run: deps.run,
-          runRemote: deps.runRemote,
-          log,
-          nowMs: () => Date.now(),
-          onStep: (step, res, ms) => record(step.name, remoteHost, res, ms) && !cancelled(),
+      const remote = await runRemoteCi({
+        host: remoteEntry,
+        decl,
+        ctx: { ...ctx, ontoSha: ctx.ontoSha ?? ctx.baseSha, tipSha: ctx.tipSha ?? "" },
+        body: input.withholdBody ? "" : NodeFS.readFileSync(jobBodyPath(deps.root, job.id), "utf8"),
+        steps,
+        secrets,
+        services,
+        onServiceTiming: serviceTiming(remoteHost),
+        passProbeScript: remotePassProbeScriptFor(decl, {
+          manifestPath: input.manifestPath,
+          env: process.env,
         }),
-      );
+        run: deps.run,
+        runRemote: deps.runRemote,
+        log,
+        isCancelled: cancelled,
+        nowMs: () => Date.now(),
+        onStep: (step, res, ms) => record(step.name, remoteHost, res, ms) && !cancelled(),
+      });
       if (remote.kind === "refused") {
         log(`${CI_SERVICES_HEADER}\n  ${remote.detail}; the CI did not run`);
         return { kind: "fail", reason: `ci_services ${remote.detail}` };
@@ -422,21 +396,24 @@ export async function runCiSteps(input: {
           for (const step of steps) {
             if (cancelled()) break;
             const started = Date.now();
-            const res = await withHeartbeat(
-              log,
-              step.name,
-              runLocalStep({
-                mode: "ci",
-                ctx: { ...ctx, ...stepCtx },
-                cmdline: step.cmdline,
-                secrets,
-                withholdSecrets: step.withholdSecrets,
-                hook: step.hook,
-                timeoutMs: step.timeoutMs,
-                stamp: step.stamp,
-                run: deps.run,
-              }),
-            );
+            const res = await runLocalStep({
+              mode: "ci",
+              ctx: { ...ctx, ...stepCtx },
+              cmdline: step.cmdline,
+              secrets,
+              withholdSecrets: step.withholdSecrets,
+              hook: step.hook,
+              timeoutMs: step.timeoutMs,
+              stamp: step.stamp,
+              supervise: {
+                liveLogPath: ciLiveLogPath(deps.root, job.id),
+                jobId: job.id,
+                label: `${step.name} on local`,
+                log,
+                isCancelled: cancelled,
+              },
+              run: deps.run,
+            });
             if (!record(step.name, "local", res, Date.now() - started)) break;
           }
         },
@@ -483,6 +460,7 @@ export async function runCiSteps(input: {
     const own = new Map([...results].map(([name, res]) => [name, combinedOutput(res)] as const));
     return { kind: "pass", outputs: own, ...(remotePassProof ? { remotePassProof } : {}) };
   } finally {
+    clearCiLiveLog(deps.root, job.id);
     await revokeJobDopplerTokens({ deps: doppler, root: deps.root, jobId: job.id, log });
     if (readJob(deps.root, job.id)?.ci_lease) updateJob(deps.root, job.id, { ci_lease: undefined });
   }

@@ -55,6 +55,8 @@ export interface JobRecord {
   readonly waiting_for?: JobWait | undefined;
   readonly waiting_since?: string | undefined;
   readonly action_digest?: string | undefined;
+  readonly action_request_id?: string | undefined;
+  readonly action_expires_at?: string | undefined;
   readonly rebased_onto?: string | undefined;
   readonly pushed_sha?: string | undefined;
   readonly push_exit?: number | undefined;
@@ -120,6 +122,25 @@ export interface ProcessResult {
   readonly stderr: string;
 }
 
+export interface StepSuperviseOptions {
+  /** Live raw output file written incrementally (mode 0o600) while the step runs. */
+  readonly liveLogPath: string;
+  /** Job id associated with this supervised step. */
+  readonly jobId: string;
+  /** Step/host label used in output-driven progress and stall diagnostics. */
+  readonly label: string;
+  /** Writes output-driven progress and stall diagnostics into the job log. */
+  readonly log: (text: string) => void;
+  /** Seconds of silence before cerno emits a stall alert or kills confirmed local deadlocks. */
+  readonly stallTimeoutSec?: number | undefined;
+  /** Polled while running so cancelling a job promptly terminates an active step. */
+  readonly isCancelled?: (() => boolean) | undefined;
+  /** Progress heartbeat interval in ms (defaults to 60s; only logs when output bytes grew). */
+  readonly progressIntervalMs?: number | undefined;
+  /** Explicit cerno binary path (`null` forces streaming fallback without cerno). */
+  readonly cernoBin?: string | null | undefined;
+}
+
 export interface ProcessInput {
   readonly command: string;
   readonly args: ReadonlyArray<string>;
@@ -130,6 +151,8 @@ export interface ProcessInput {
   /** Optional wall-clock limit in milliseconds; kills the child and returns exitCode 124 on expiry. */
   readonly timeoutMs?: number | undefined;
   readonly stdin?: string | undefined;
+  /** Optional live cerno / output-driven step supervision (used for CI and post-merge steps). */
+  readonly supervise?: StepSuperviseOptions | undefined;
 }
 
 /** Runs one host process to completion. Non-zero exits resolve; only a spawn failure rejects. */
@@ -195,6 +218,9 @@ export interface ShipForge {
 export interface GuardCheck {
   readonly ok: boolean;
   readonly reason?: string | undefined;
+  readonly requestId?: string | undefined;
+  readonly expiresAt?: string | undefined;
+  readonly requestStatus?: "pending" | "denied" | "expired" | undefined;
 }
 
 /** The `#6` owner-grant broker: a protected-diff bundle ships only on an approved grant. */
@@ -213,6 +239,7 @@ export interface ShipGuard {
     readonly bundle: WireGuardBundle;
     readonly jobId: string;
     readonly consume: boolean;
+    readonly requestId?: string | undefined;
   }) => Promise<GuardCheck>;
   /** Opens the owner's approval window for the job's bundle, in the job's thread; never waits. */
   readonly request?: (input: {

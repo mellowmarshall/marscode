@@ -19,6 +19,7 @@ import type { ShipQueueJob } from "./devtoolsShipQueueTypes";
 import { refreshSharedShipQueueDeps, useSharedShipQueueDeps } from "./devtoolsDepsStore";
 import { DevtoolsErrorBoundary } from "./DevtoolsErrorBoundary";
 import { DevtoolsStateBanner } from "./DevtoolsStateBanner";
+import type { JobCernoVerdict } from "./jobs/jobTypes";
 import { cancelTrackedJob, refreshSharedJobs, useSharedJobs } from "./jobs/jobsStore";
 import {
   compareShipJobsNewestFirst,
@@ -53,11 +54,16 @@ function ShipQueuePanelInner({ environmentId }: { readonly environmentId: Enviro
 
   const revisionsById = new Map<string, number>();
   const jobsByRowId = new Map<string, ShipQueueJob>();
+  const cernoByRowId = new Map<string, JobCernoVerdict>();
+  const anomalyByRowId = new Map<string, string>();
   const shipJobs: ReadonlyArray<ShipQueueJob> = jobsState.jobs.flatMap((j) => {
     if (j.source !== "ship-queue" || !j.shipJob) return [];
     if (j.shipJob.id) {
-      revisionsById.set(String(j.shipJob.id), j.revision);
-      jobsByRowId.set(String(j.shipJob.id), j.shipJob);
+      const key = String(j.shipJob.id);
+      revisionsById.set(key, j.revision);
+      jobsByRowId.set(key, j.shipJob);
+      if (j.cerno) cernoByRowId.set(key, j.cerno);
+      if (j.anomaly) anomalyByRowId.set(key, j.anomaly);
     }
     return [j.shipJob];
   });
@@ -89,6 +95,8 @@ function ShipQueuePanelInner({ environmentId }: { readonly environmentId: Enviro
     ? (jobsByRowId.get(logModalTarget.id) ?? logModalTarget.job)
     : null;
   const logModalRevision = logModalTarget ? (revisionsById.get(logModalTarget.id) ?? 0) : 0;
+  const logModalCerno = logModalTarget ? cernoByRowId.get(logModalTarget.id) : undefined;
+  const logModalAnomaly = logModalTarget ? anomalyByRowId.get(logModalTarget.id) : undefined;
 
   const handleCancel = async (id: string) => {
     if (!environmentId) return;
@@ -270,6 +278,8 @@ function ShipQueuePanelInner({ environmentId }: { readonly environmentId: Enviro
                       job={job}
                       environmentId={environmentId}
                       depHeld={depHold !== null}
+                      cerno={cernoByRowId.get(id)}
+                      anomaly={anomalyByRowId.get(id)}
                       expanded={expandedId === id}
                       cancelling={cancellingId === id}
                       onToggleExpand={() => setExpandedId((cur) => (cur === id ? null : id))}
@@ -332,6 +342,8 @@ function ShipQueuePanelInner({ environmentId }: { readonly environmentId: Enviro
                 if (!open) setLogModalTarget(null);
               }}
               job={logModalJob}
+              cerno={logModalCerno}
+              anomaly={logModalAnomaly}
               environmentId={environmentId}
               revision={logModalRevision}
             />

@@ -19,11 +19,12 @@ import {
   type ExceptionToggleInput,
   type ExceptionToggleWriteResult,
 } from "./GuardExceptionsFile.ts";
-import type {
-  GuardBundlePersistence,
-  GuardGrantBrokerOptions,
-  PendingEntry,
-  SecretGrantProvider,
+import {
+  GuardRequestStatusCache,
+  type GuardBundlePersistence,
+  type GuardGrantBrokerOptions,
+  type PendingEntry,
+  type SecretGrantProvider,
 } from "./GuardBrokerTypes.ts";
 import {
   GuardDeployAutoStore,
@@ -51,7 +52,8 @@ import {
 import {
   defaultGuardSocketPath,
   ensurePrivateParentDir,
-  probeSocketAlive,
+  removeStaleGuardSocket,
+  unlinkOwnedGuardSocket,
 } from "./GuardSocketPath.ts";
 import { attachGuardSocketReader, type GuardProtocolContext } from "./GuardSocketProtocol.ts";
 import type { GuardThreadNotice } from "./GuardThreadNotice.ts";
@@ -100,6 +102,7 @@ export class GuardGrantBroker {
   private boundStat: { readonly dev: number; readonly ino: number } | null = null;
   private readonly activeSockets = new Set<NodeNet.Socket>();
   private readonly pending = new Map<string, PendingEntry>();
+  private readonly requestStatuses = new GuardRequestStatusCache();
   private readonly subscribers = new Set<(event: GuardBrokerEvent) => void>();
   private unsubscribeSecrets: (() => void) | null = null;
   private closed = false;
@@ -182,25 +185,10 @@ export class GuardGrantBroker {
 
   private async doStart(gen: number): Promise<void> {
     ensurePrivateParentDir(this.socketPath);
-    try {
-      const existing = NodeFS.lstatSync(this.socketPath);
-      if (!existing.isSocket()) {
-        throw new Error(`Refusing to replace non-socket path at ${this.socketPath}`);
-      }
-      const alive = await probeSocketAlive(this.socketPath);
-      if (alive) {
-        throw new Error(`Guard socket ${this.socketPath} is already owned by a live broker`);
-      }
-      if (this.closed || gen !== this.listenGeneration) return;
-      const recheck = NodeFS.lstatSync(this.socketPath);
-      if (recheck.isSocket() && recheck.dev === existing.dev && recheck.ino === existing.ino) {
-        NodeFS.unlinkSync(this.socketPath);
-      } else {
-        throw new Error(`Guard socket ${this.socketPath} was replaced during startup`);
-      }
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") throw err;
-    }
+    await removeStaleGuardSocket(
+      this.socketPath,
+      () => this.closed || gen !== this.listenGeneration,
+    );
     if (this.closed || gen !== this.listenGeneration) return;
 
     const protocolCtx: GuardProtocolContext = {
@@ -221,6 +209,7 @@ export class GuardGrantBroker {
       ) => this.finishPending(entry, decision, payload, reason),
       queueWorkerTrust: this.queueWorkerTrust,
       jobBindings: this.jobBindings,
+      lookupRequestStatus: (reqId, tid) => this.requestStatuses.lookup(this.pending, reqId, tid),
       onJobMerged: async ({ repo, branch, pr }) => {
         const byBranch = await this.invalidateRepoBranch(repo, branch, "pr-merged");
         const byPr = pr !== undefined ? await this.invalidateRepoPr(repo, pr, "pr-merged") : 0;
@@ -264,15 +253,7 @@ export class GuardGrantBroker {
   private unlinkOwnedSocket(): void {
     const owned = this.boundStat;
     this.boundStat = null;
-    if (!owned) return;
-    try {
-      const st = NodeFS.lstatSync(this.socketPath);
-      if (st.isSocket() && st.dev === owned.dev && st.ino === owned.ino) {
-        NodeFS.unlinkSync(this.socketPath);
-      }
-    } catch {
-      // ignore
-    }
+    unlinkOwnedGuardSocket(this.socketPath, owned);
   }
 
   private async stopListening(reason: string): Promise<void> {
@@ -476,6 +457,14 @@ export class GuardGrantBroker {
     entry.settled = true;
     clearTimeout(entry.timer);
     this.pending.delete(entry.request.requestId);
+    if ((decision === "denied" || decision === "expired") && entry.request.threadId) {
+      this.requestStatuses.record(
+        entry.request.requestId,
+        decision,
+        reason,
+        entry.request.threadId,
+      );
+    }
     this.flushPendingSockets(entry, decision, payload, reason);
   }
 

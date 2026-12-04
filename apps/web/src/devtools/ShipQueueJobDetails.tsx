@@ -89,10 +89,15 @@ function JobFacts({ job }: { readonly job: ShipQueueJob }) {
   const challenge = shipJobChallenge(job);
   const sync = shipJobSync(job);
   const waitingFor = job.waiting_for?.trim().toLowerCase();
+  const actionExpiresText = job.action_expires_at
+    ? formatShortTimestamp(job.action_expires_at, timestampFormat) || job.action_expires_at
+    : null;
   const waiting =
     [
       waitingFor === "action"
-        ? gt("the owner's approval")
+        ? actionExpiresText
+          ? `${gt("the owner's approval")} (${gt("Expires {date}", { date: actionExpiresText })})`
+          : gt("the owner's approval")
         : waitingFor === "challenge"
           ? gt("on hold pending agent review")
           : waitingFor === "watcher"

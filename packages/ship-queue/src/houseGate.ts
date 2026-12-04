@@ -36,7 +36,13 @@ import type {
 export type HouseResult =
   | { readonly kind: "pass" }
   | { readonly kind: "fail"; readonly reason: string }
-  | { readonly kind: "action"; readonly digest: string };
+  | {
+      readonly kind: "action";
+      readonly digest: string;
+      readonly digestChanged: boolean;
+      readonly requestId?: string | undefined;
+      readonly expiresAt?: string | undefined;
+    };
 
 /** The grant command a bundled approval binds to, as the broker's inspector reads it. */
 export function shipGrantCommand(worktree: string, branch: string): ReadonlyArray<string> {
@@ -168,16 +174,21 @@ export function makeGuardProtocolGuard(options?: {
         ),
       };
     },
-    check: async ({ worktree, branch, bundle, jobId, consume }) => {
+    check: async ({ worktree, branch, bundle, jobId, consume, requestId }) => {
       const reply = await (consume ? useGuardGrant : checkGuardGrant)({
         guard: "ship-queue",
         command: shipGrantCommand(worktree, branch),
         cwd: worktree,
         bundle,
         jobId,
+        ...(requestId ? { requestId } : {}),
         ...(options?.socketPath ? { socketPath: options.socketPath } : {}),
       });
-      return { ok: reply.ok, reason: reply.error ?? reply.reason };
+      return {
+        ok: reply.ok,
+        reason: reply.error ?? reply.reason,
+        ...(reply.requestStatus ? { requestStatus: reply.requestStatus } : {}),
+      };
     },
     request: async ({ worktree, branch, bundle, jobId }) => {
       const reply = await requestGuardGrant({
@@ -190,7 +201,12 @@ export function makeGuardProtocolGuard(options?: {
         wait: false,
         ...(options?.socketPath ? { socketPath: options.socketPath } : {}),
       });
-      return { ok: reply.ok, reason: reply.error ?? reply.reason };
+      return {
+        ok: reply.ok,
+        reason: reply.error ?? reply.reason,
+        ...(reply.requestId ? { requestId: reply.requestId } : {}),
+        ...(reply.expiresAt ? { expiresAt: reply.expiresAt } : {}),
+      };
     },
   };
 }
@@ -412,6 +428,8 @@ export async function houseStages(
     mark(deps.root, job.id, `protected diff ${how}: ${bundle.protected_paths.join(", ")}`);
     return { kind: "pass" };
   }
+  let requestId: string | undefined;
+  let expiresAt: string | undefined;
   if (digestChanged || job.waiting_for !== "action") {
     const gates = bundle.gates.map((g) => g.gate_id).join(",");
     // The queue opens the owner's window itself; the agent only watches.
@@ -421,6 +439,8 @@ export async function houseStages(
       bundle,
       jobId: job.id,
     });
+    requestId = asked?.requestId;
+    expiresAt = asked?.expiresAt;
     const overrideCmd = shipOverrideCommand({
       worktree: job.worktree,
       branch: job.branch,
@@ -432,8 +452,14 @@ export async function houseStages(
     mark(
       deps.root,
       job.id,
-      `ACTION_REQUIRED job=${job.id} gates=${gates} paths=${bundle.protected_paths.join(",")} digest=${digest}: the owner approves this protected diff; ${window}. The job resumes on its own once approved. If MarsCode restarts before then, the job cannot resume: cancel it and resubmit`,
+      `ACTION_REQUIRED job=${job.id} gates=${gates} paths=${bundle.protected_paths.join(",")} digest=${digest}: the owner approves this protected diff; ${window}. The job resumes on its own once approved, and fails automatically if the approval window expires or is denied`,
     );
   }
-  return { kind: "action", digest };
+  return {
+    kind: "action",
+    digest,
+    digestChanged,
+    ...(requestId ? { requestId } : {}),
+    ...(expiresAt ? { expiresAt } : {}),
+  };
 }

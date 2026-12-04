@@ -116,16 +116,27 @@ export class ShipQueueBridge {
     this.queueMetaFp = "";
   }
 
-  /** The job's redacted log tail for the Ship Queue log modal. */
+  /** The job's redacted log tail for the Ship Queue log modal (including live CI output when running). */
   getDetail(summary: JobSummary): JobDetail {
     const rawId = summary.id.startsWith("ship:") ? summary.id.slice("ship:".length) : "";
     const tail = readShipJobLogTail(statShipJobLog(this.jobsRootDir, rawId));
+    const liveTail = isLiveShipState(summary.state)
+      ? readShipJobLogTail(statShipJobLog(this.jobsRootDir, rawId, "ci-live.log"))
+      : null;
+    const combined =
+      liveTail && liveTail.length > 0
+        ? [
+            ...(tail ?? []),
+            "--- live CI output ---",
+            ...liveTail.map((l) => (l.startsWith("  ") ? l : `  ${l}`)),
+          ]
+        : tail;
     return {
       id: summary.id,
       revision: summary.revision,
-      logState: tail === null ? "unreadable" : tail.length > 0 ? "attached" : "no_output",
+      logState: combined === null ? "unreadable" : combined.length > 0 ? "attached" : "no_output",
       series: [],
-      logTail: tail ?? [],
+      logTail: combined ?? [],
     };
   }
 

@@ -10,6 +10,8 @@ import { Skeleton } from "../components/ui/skeleton";
 import { useCopyToClipboard } from "../hooks/useCopyToClipboard";
 import type { ShipQueueJob } from "./devtoolsShipQueueTypes";
 import { DevtoolsStateBanner } from "./DevtoolsStateBanner";
+import { CernoSignalBars } from "./jobs/CernoSignalBars";
+import type { JobCernoVerdict } from "./jobs/jobTypes";
 import { useJobDetail } from "./jobs/jobsStore";
 import { shipJobRepoName } from "./shipQueueJobFacts";
 import {
@@ -22,6 +24,8 @@ export interface ShipQueueLogModalProps {
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
   readonly job: ShipQueueJob | null;
+  readonly cerno?: JobCernoVerdict | undefined;
+  readonly anomaly?: string | undefined;
   readonly environmentId: EnvironmentId | null;
   readonly revision: number;
 }
@@ -30,6 +34,8 @@ export default function ShipQueueLogModal({
   open,
   onOpenChange,
   job,
+  cerno,
+  anomaly,
   environmentId,
   revision,
 }: ShipQueueLogModalProps) {
@@ -49,6 +55,7 @@ export default function ShipQueueLogModal({
   });
 
   const lines = detail?.logTail ?? [];
+  const activeCerno = detail?.cerno ?? cerno;
   const status = job ? resolveShipJobDisplayState(job) : "";
   const live = job ? isShipQueueJobLive(job) : false;
   const repoName = job ? shipJobRepoName(job) : null;
@@ -75,6 +82,12 @@ export default function ShipQueueLogModal({
               {status ? (
                 <Badge size="sm" variant={shipQueueStatusVariant(status)}>
                   {status}
+                </Badge>
+              ) : null}
+              {live && activeCerno?.pips ? <CernoSignalBars cerno={activeCerno} /> : null}
+              {live && anomaly ? (
+                <Badge size="sm" variant="warning">
+                  {anomaly}
                 </Badge>
               ) : null}
               {lines.length > 0 ? (

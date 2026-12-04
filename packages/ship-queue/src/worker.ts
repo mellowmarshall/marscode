@@ -1,4 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off globalDate:off - Serialized per-repo merge queue: one job of a repo lands at a time, in submit order.
+import { checkParkedAction, clearActionCheckState, parkJobOnAction } from "./actionGate.ts";
 import {
   challengeGate,
   challengeUnanswered,
@@ -10,7 +11,7 @@ import {
 } from "./challengeGate.ts";
 import { cleanupMergedJob } from "./cleanup.ts";
 import { checkJobDepsGate, recordDepAttemptOutcome } from "./depsGate.ts";
-import { houseStages, protectedDiffDigest } from "./houseGate.ts";
+import { houseStages } from "./houseGate.ts";
 import {
   appendLog,
   cancelRequested,
@@ -46,33 +47,6 @@ export interface DueWorkResult {
   readonly blocked: ReadonlyArray<string>;
   /** Repos whose landing lock another live worker holds. */
   readonly busyRepos: ReadonlyArray<string>;
-}
-
-const ACTION_RECHECK_MS = 10_000;
-const lastActionCheck = new Map<string, string>();
-
-async function ownerActionGranted(deps: ShipQueueDeps, job: JobRecord): Promise<boolean> {
-  const now = deps.clock.now();
-  const last = lastActionCheck.get(job.id);
-  if (last !== undefined && elapsedMs(last, now) < ACTION_RECHECK_MS) return false;
-  lastActionCheck.set(job.id, now);
-  if (!job.rebased_onto || !job.action_digest) return true;
-  const bundle = await deps.guard.inspect({
-    worktree: job.worktree,
-    branch: job.branch,
-    baseRef: job.rebased_onto,
-    repo: job.repo,
-  });
-  if (!bundle || protectedDiffDigest(bundle) !== job.action_digest) return true;
-  const grant = await deps.guard.check({
-    worktree: job.worktree,
-    branch: job.branch,
-    bundle,
-    jobId: job.id,
-    consume: false,
-  });
-  if (grant.ok) lastActionCheck.delete(job.id);
-  return grant.ok;
 }
 
 function elapsedMs(from: string | undefined, to: string): number {
@@ -221,10 +195,12 @@ export async function runJob(deps: ShipQueueDeps, id: string): Promise<JobStep> 
   }
   const cancelled = () => {
     if (!cancelRequested(deps.root, id)) return false;
+    clearActionCheckState(id);
     failJob(deps.root, id, "cancelled", deps.clock);
     return true;
   };
   const stop = (reason: string): JobStep => {
+    clearActionCheckState(id);
     if (!cancelled()) failJob(deps.root, id, reason, deps.clock);
     recordDepAttemptOutcome({ queueRoot: deps.root, repo: job.repo, jobId: id, outcome: "failed" });
     return "ended";
@@ -236,7 +212,12 @@ export async function runJob(deps: ShipQueueDeps, id: string): Promise<JobStep> 
   const parkedOnAction = job.state === "waiting" && job.waiting_for === "action";
   const parkedOnDeps = job.state === "waiting" && job.waiting_for === "dependencies";
   if (parkedOnAction) {
-    if (!(await ownerActionGranted(deps, job))) return "blocked";
+    const action = await checkParkedAction(deps, job);
+    if (action.kind === "blocked") return "blocked";
+    if (action.kind === "fail") {
+      appendLog(deps.root, id, action.detail);
+      return stop(action.reason);
+    }
     appendLog(deps.root, id, `owner approval landed at ${deps.clock.now()}; resuming`);
   } else if (parkedOnDeps) {
     if ((await checkJobDepsGate(deps, job, job.branch)) === "blocked") return "blocked";
@@ -296,13 +277,16 @@ export async function runJob(deps: ShipQueueDeps, id: string): Promise<JobStep> 
     const house = await houseStages(deps, job, rebase.onto, rebase.head);
     if (house.kind === "fail") return stop(house.reason);
     if (house.kind === "action") {
-      updateJob(deps.root, id, { state: "waiting", waiting_for: "action" });
+      parkJobOnAction(deps, job, house);
       return "blocked";
     }
   }
   job = updateJob(deps.root, id, {
     state: "running",
     waiting_for: undefined,
+    waiting_since: undefined,
+    action_request_id: undefined,
+    action_expires_at: undefined,
     worker: deps.self,
     house_tip: rebase.head,
   });

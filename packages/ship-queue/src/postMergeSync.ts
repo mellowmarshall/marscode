@@ -2,6 +2,7 @@
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
+import { ciLiveLogPath, clearCiLiveLog } from "./ciLiveLog.ts";
 import { parseShipDeclaration } from "./declaration.ts";
 import { extractBaseStepTree } from "./declarationValidation.ts";
 import { declaredDeployTargets, hasAnyDeployTarget } from "./deployState.ts";
@@ -242,6 +243,12 @@ export async function runPostMergeSync(
       // The base's sync fetches the merged base from the forge.
       forge: true,
       timeoutMs: deps.postMergeTimeoutMs ?? DEFAULT_POST_MERGE_TIMEOUT_MS,
+      supervise: {
+        liveLogPath: ciLiveLogPath(deps.root, job.id),
+        jobId: job.id,
+        label: "post-merge sync",
+        log: (text) => appendLog(deps.root, job.id, text),
+      },
       run: deps.run,
     });
 
@@ -277,6 +284,7 @@ export async function runPostMergeSync(
     );
     recordSyncExit(deps.root, job.id, 1);
   } finally {
+    clearCiLiveLog(deps.root, job.id);
     if (stepTree) {
       NodeFS.rmSync(stepTree, { recursive: true, force: true });
     }

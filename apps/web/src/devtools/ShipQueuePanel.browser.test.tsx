@@ -406,6 +406,16 @@ describe("ShipQueuePanel at the default window size", () => {
         .element(page.getByText("the owner's approval · no CI host has room", { exact: true }))
         .toBeVisible();
     }
+    {
+      await using _screen = await render(
+        <ShipQueueJobDetails
+          job={{ ...waitingJob("action"), action_expires_at: "2026-01-02T10:15:00.000Z" }}
+        />,
+      );
+      await expect
+        .element(page.getByText(/the owner's approval \(Expires .+\) · no CI host has room/))
+        .toBeVisible();
+    }
     await using _screen = await render(<ShipQueueJobDetails job={waitingJob("challenge")} />);
     await expect
       .element(
@@ -570,5 +580,47 @@ describe("ShipQueuePanel at the default window size", () => {
     );
     await expect.element(page.getByText("Merge", { exact: true })).toBeVisible();
     expect(countBars()).toHaveLength(6);
+  });
+
+  it("renders live cerno signal bars and stall anomaly on ShipQueueMiniCard without duplicating jobs", async () => {
+    const runningJob: ShipQueueJob = {
+      id: "1990",
+      repo: "acme/demo-repo",
+      branch: "feat/cerno-ship",
+      state: "running",
+      title: "Run supervised CI",
+      submitted_at: "2026-01-02T10:00:00.000Z",
+      ci_lease: { host: "ci-worker" },
+    };
+
+    await using _screen = await render(
+      <TooltipProvider delay={0}>
+        <div style={{ width: 240 }}>
+          <ShipQueueMiniCard
+            job={runningJob}
+            cerno={{
+              checkedAt: "2026-01-02T10:03:00.000Z",
+              state: "RUNNING",
+              tone: "warning",
+              pips: 2,
+              label: "Stalled",
+              confidence: 0.92,
+              summary: "Silent for 185s (futex_do_wait)",
+            }}
+            anomaly="Silent for 185s (futex_do_wait)"
+            nowMs={Date.parse("2026-01-02T10:03:05.000Z")}
+            cancelling={false}
+            actionError={null}
+            onCancel={() => {}}
+            onDismiss={() => {}}
+          />
+        </div>
+      </TooltipProvider>,
+    );
+
+    await expect.element(page.getByTestId("cerno-signal-bars")).toBeVisible();
+    await expect
+      .element(page.getByTestId("ship-queue-mini-anomaly"))
+      .toHaveTextContent("Silent for 185s (futex_do_wait)");
   });
 });

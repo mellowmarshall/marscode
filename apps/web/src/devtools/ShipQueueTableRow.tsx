@@ -23,6 +23,8 @@ import { useQuietThreadShells } from "../state/entities";
 import { formatDayAwareTimestamp } from "../timestampFormat";
 import type { ShipQueueJob } from "./devtoolsShipQueueTypes";
 import { openFleetConsole } from "./devtoolsStore";
+import { CernoSignalBars } from "./jobs/CernoSignalBars";
+import type { JobCernoVerdict } from "./jobs/jobTypes";
 import { shipJobCiHost, shipJobRepoName, shipJobSync } from "./shipQueueJobFacts";
 import { ShipQueueJobDetails } from "./ShipQueueJobDetails";
 import {
@@ -255,6 +257,8 @@ export function ShipQueueTableRow({
   job,
   environmentId,
   depHeld = false,
+  cerno,
+  anomaly,
   expanded,
   cancelling,
   onToggleExpand,
@@ -265,6 +269,8 @@ export function ShipQueueTableRow({
   readonly job: ShipQueueJob;
   readonly environmentId: EnvironmentId | null;
   readonly depHeld?: boolean;
+  readonly cerno?: JobCernoVerdict | undefined;
+  readonly anomaly?: string | undefined;
   readonly expanded: boolean;
   readonly cancelling: boolean;
   readonly onToggleExpand: () => void;
@@ -387,6 +393,15 @@ export function ShipQueueTableRow({
           ) : (
             <SyncWarning job={job} />
           )}
+          {live && anomaly ? (
+            <div
+              data-testid="ship-queue-cerno-anomaly"
+              className="flex min-w-0 items-center gap-1 font-mono text-3xs text-warning"
+            >
+              <TriangleAlertIcon className="size-2.5 shrink-0" />
+              <TruncatedText as="span" text={anomaly} variant="code" className="min-w-0 truncate" />
+            </div>
+          ) : null}
         </div>
 
         <div className="flex flex-col items-end gap-1">
@@ -401,9 +416,12 @@ export function ShipQueueTableRow({
             />
           ) : (
             <>
-              <Badge size="sm" variant={shipQueueStatusVariant(status)}>
-                {status}
-              </Badge>
+              <div className="flex items-center gap-1.5">
+                {live && cerno?.pips ? <CernoSignalBars cerno={cerno} /> : null}
+                <Badge size="sm" variant={shipQueueStatusVariant(status)}>
+                  {status}
+                </Badge>
+              </div>
               <ShipJobElapsed job={job} live={live} />
             </>
           )}
