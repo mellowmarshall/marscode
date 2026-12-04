@@ -165,7 +165,15 @@ export function makeAntigravityAcpAdapterFlavor(
       const scope = yield* Scope.fork(yield* Effect.scope);
       const spawnedAt = yield* Clock.currentTimeMillis;
       let profileMcpChecked = profileDirectory === undefined;
-      let stopProfileMcpWait: Deferred.Deferred<void> | undefined;
+      const stopProfileMcpWaits = new Set<Deferred.Deferred<void>>();
+      const profileMcpGate = yield* Semaphore.make(1);
+      let profileMcpFirstPrompt:
+        | {
+            readonly dispatched: Deferred.Deferred<void> | undefined;
+            readonly entered: Deferred.Deferred<void>;
+            readonly done: Deferred.Deferred<void>;
+          }
+        | undefined;
       const runtime = yield* options
         .withProcess(
           Scope.close(scope, Exit.void),
@@ -208,35 +216,94 @@ export function makeAntigravityAcpAdapterFlavor(
           payload: Parameters<typeof runtime.prompt>[0],
           promptOptions?: Parameters<typeof runtime.prompt>[1],
         ) {
-          if (!profileMcpChecked && profileDirectory !== undefined) {
-            const stopped = yield* Deferred.make<void>();
-            stopProfileMcpWait = stopped;
-            const ready = yield* waitForAntigravityProfileMcpServers(
-              profileDirectory,
-              spawnedAt,
-            ).pipe(
-              Effect.provideService(FileSystem.FileSystem, options.fileSystem),
-              Effect.provideService(Path.Path, options.path),
-              Effect.as(true),
-              Effect.raceFirst(Deferred.await(stopped).pipe(Effect.as(false))),
-              Effect.ensuring(Effect.sync(() => (stopProfileMcpWait = undefined))),
-            );
-            if (!ready) {
-              // Stop came before the prompt reached agy, so its cancel had nothing to target.
-              if (promptOptions?.dispatched) {
-                yield* Deferred.succeed(promptOptions.dispatched, undefined);
+          let createdFirst:
+            | {
+                readonly entered: Deferred.Deferred<void>;
+                readonly done: Deferred.Deferred<void>;
               }
-              return { stopReason: "cancelled" as const };
+            | undefined;
+          return yield* Effect.gen(function* () {
+            if (
+              profileDirectory !== undefined &&
+              (!profileMcpChecked || profileMcpFirstPrompt !== undefined)
+            ) {
+              const stopped = Deferred.makeUnsafe<void>();
+              stopProfileMcpWaits.add(stopped);
+              const ready = yield* profileMcpGate
+                .withPermit(
+                  Effect.suspend(() => {
+                    if (profileMcpChecked) {
+                      return Effect.succeed(profileMcpFirstPrompt);
+                    }
+                    return waitForAntigravityProfileMcpServers(profileDirectory, spawnedAt).pipe(
+                      Effect.provideService(FileSystem.FileSystem, options.fileSystem),
+                      Effect.provideService(Path.Path, options.path),
+                      Effect.map(() => {
+                        const entered = Deferred.makeUnsafe<void>();
+                        const done = Deferred.makeUnsafe<void>();
+                        createdFirst = { entered, done };
+                        profileMcpFirstPrompt = {
+                          dispatched: promptOptions?.dispatched,
+                          entered,
+                          done,
+                        };
+                        profileMcpChecked = true;
+                        return undefined;
+                      }),
+                    );
+                  }),
+                )
+                .pipe(
+                  Effect.flatMap((firstPrompt) => {
+                    if (firstPrompt === undefined) return Effect.succeed(true);
+                    const firstReady =
+                      firstPrompt.dispatched !== undefined
+                        ? Deferred.await(firstPrompt.dispatched).pipe(
+                            Effect.raceFirst(Deferred.await(firstPrompt.done)),
+                          )
+                        : Deferred.await(firstPrompt.entered).pipe(
+                            Effect.raceFirst(Deferred.await(firstPrompt.done)),
+                          );
+                    return firstReady.pipe(Effect.as(true));
+                  }),
+                  Effect.raceFirst(Deferred.await(stopped).pipe(Effect.as(false))),
+                  Effect.ensuring(Effect.sync(() => void stopProfileMcpWaits.delete(stopped))),
+                );
+              if (!ready) {
+                // Stop came before the prompt reached agy, so its cancel had nothing to target.
+                if (promptOptions?.dispatched) {
+                  yield* Deferred.succeed(promptOptions.dispatched, undefined);
+                }
+                return { stopReason: "cancelled" as const };
+              }
             }
-            profileMcpChecked = true;
-          }
-          reads.reset();
-          return yield* runtime.prompt(payload, promptOptions);
+            reads.reset();
+            if (createdFirst !== undefined) {
+              Deferred.doneUnsafe(createdFirst.entered, Effect.void);
+            }
+            return yield* runtime.prompt(payload, promptOptions);
+          }).pipe(
+            Effect.ensuring(
+              Effect.suspend(() => {
+                if (createdFirst === undefined) return Effect.void;
+                if (profileMcpFirstPrompt?.done === createdFirst.done) {
+                  profileMcpFirstPrompt = undefined;
+                }
+                return Deferred.succeed(createdFirst.entered, undefined).pipe(
+                  Effect.andThen(Deferred.succeed(createdFirst.done, undefined)),
+                );
+              }),
+            ),
+          );
         }),
         cancel: Effect.suspend(() =>
-          stopProfileMcpWait === undefined
+          stopProfileMcpWaits.size === 0
             ? Effect.void
-            : Deferred.succeed(stopProfileMcpWait, undefined),
+            : Effect.forEach(
+                [...stopProfileMcpWaits],
+                (stopped) => Deferred.succeed(stopped, undefined),
+                { discard: true },
+              ),
         ).pipe(Effect.andThen(runtime.cancel)),
         handleSessionUpdate: (handler) => {
           projectUpdate = handler;

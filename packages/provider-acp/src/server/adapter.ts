@@ -193,25 +193,35 @@ function mergeAcpAppContext(
   return merged;
 }
 
-function sendPromptWhenIdle<A>(
+function sendPromptWhenIdle(
   turn: { readonly interrupted: boolean; readonly finalized: boolean },
-  prompt: () => Effect.Effect<A, EffectAcpErrors.AcpError>,
+  prompt: () => Effect.Effect<EffectAcpSchema.PromptResponse, EffectAcpErrors.AcpError>,
   superseded: () => boolean = () => false,
-): Effect.Effect<A, EffectAcpErrors.AcpError> {
-  // A Stop or a prompt-steer can land during the wait, so both are rechecked before each resend.
+  dispatched?: Deferred.Deferred<void>,
+): Effect.Effect<EffectAcpSchema.PromptResponse, EffectAcpErrors.AcpError> {
+  // A Stop or a prompt-steer can land before or during the wait, so stop state is checked
+  // before the first send and both stop and steer supersession are rechecked before retries.
   const stopped = () => turn.interrupted || turn.finalized || superseded();
-  return prompt().pipe(
-    Effect.catchIf(
-      (error) => isAgentBusyPromptError(error) && !stopped(),
-      (error) =>
-        Effect.sleep(ACP_BUSY_PROMPT_RETRY_INTERVAL).pipe(
-          Effect.andThen(
-            Effect.suspend(() =>
-              stopped() ? Effect.fail(error) : sendPromptWhenIdle(turn, prompt, superseded),
-            ),
+  return Effect.suspend(() =>
+    turn.interrupted || turn.finalized
+      ? (dispatched === undefined ? Effect.void : Deferred.succeed(dispatched, undefined)).pipe(
+          Effect.as({ stopReason: "cancelled" as const }),
+        )
+      : prompt().pipe(
+          Effect.catchIf(
+            (error) => isAgentBusyPromptError(error) && !stopped(),
+            (error) =>
+              Effect.sleep(ACP_BUSY_PROMPT_RETRY_INTERVAL).pipe(
+                Effect.andThen(
+                  Effect.suspend(() =>
+                    stopped()
+                      ? Effect.fail(error)
+                      : sendPromptWhenIdle(turn, prompt, superseded, dispatched),
+                  ),
+                ),
+              ),
           ),
         ),
-    ),
   );
 }
 
@@ -11157,6 +11167,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                       context,
                       () => runtime.prompt({ prompt: promptParts!.prompt }, promptOptions),
                       superseded,
+                      promptOptions.dispatched,
                     )
                   : Deferred.succeed(context.promptDispatched, undefined).pipe(
                       Effect.andThen(compactSession.compact(runtime, requestedSessionId)),
@@ -11342,6 +11353,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                             { dispatched, released: releasedForSteer },
                           ),
                         superseded,
+                        dispatched,
                       ),
                     {
                       generation,
