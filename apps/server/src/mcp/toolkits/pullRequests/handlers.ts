@@ -1063,6 +1063,7 @@ const make = Effect.gen(function* () {
         const created = yield* git
           .createPullRequest({
             cwd: thread.worktreePath ?? project.workspaceRoot,
+            headBranch: input.head,
             projectId: project.id,
             title: input.title,
             body,
@@ -1081,6 +1082,7 @@ const make = Effect.gen(function* () {
         yield* linkToThread(thread, target);
         return {
           ...identityOf(target),
+          headBranch: created.headBranch,
           created: created.status === "created",
           ...(thread.lineage.relationshipToParent === "subagent"
             ? { next: CHILD_PULL_REQUEST_REPORT_NEXT }
