@@ -40,7 +40,7 @@ import { isHostJob, isJobLive } from "./jobs/jobTypes";
 import { useNowSecond } from "../hooks/useNowSecond";
 import { ThreadManagedJobCard } from "./jobs/ThreadManagedJobCard";
 import { ShipQueueMiniCard } from "./ShipQueueMiniCard";
-import { isShipQueueJobLive } from "./ShipQueueSteps";
+import { isShipQueueJobLive } from "./shipQueueJobDisplay";
 import { TruncatedText } from "./TruncatedText";
 import {
   addBoundedDismiss,

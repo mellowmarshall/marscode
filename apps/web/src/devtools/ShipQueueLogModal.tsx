@@ -18,7 +18,7 @@ import {
   isShipQueueJobLive,
   resolveShipJobDisplayState,
   shipQueueStatusVariant,
-} from "./ShipQueueSteps";
+} from "./shipQueueJobDisplay";
 
 export interface ShipQueueLogModalProps {
   readonly open: boolean;

@@ -63,7 +63,8 @@ export interface JobRecord {
   readonly pr?: number | undefined;
   readonly merge_exit?: number | undefined;
   readonly sync_exit?: number | undefined;
-  /** Whether the repository's base declaration defines `ship_post_merge` (deploy step). */
+  readonly deploy_exit?: number | undefined;
+  /** Whether the repository's base declaration defines `ship_post_merge` or `ship_deploy*` (deploy step). */
   readonly has_post_merge?: boolean | undefined;
   /** The rebased head the house stages passed on; a resume skips them on the same head. */
   readonly house_tip?: string | undefined;

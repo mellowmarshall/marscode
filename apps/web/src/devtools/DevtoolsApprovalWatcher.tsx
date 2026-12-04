@@ -35,7 +35,7 @@ import {
 } from "./devtoolsStore";
 import { ensureCapabilities, useSharedCapabilities } from "./devtoolsStreams";
 import { useSharedJobs } from "./jobs/jobsStore";
-import { isShipQueueJobLive } from "./ShipQueueSteps";
+import { isShipQueueJobLive } from "./shipQueueJobDisplay";
 import { findActionableDepHoldForJob } from "./depHoldApprovalBuilder";
 import { SystemApprovalDialog } from "./SystemApprovalDialog";
 import { formatSafeCommandArgv, sanitizeApprovalDisplayText } from "./threadApprovals";

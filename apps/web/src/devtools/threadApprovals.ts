@@ -37,7 +37,7 @@ import {
 } from "./devtoolsDepsStore";
 import { removePendingGuard } from "./devtoolsStore";
 import { refreshSharedJobs } from "./jobs/jobsStore";
-import { isShipQueueJobLive } from "./ShipQueueSteps";
+import { isShipQueueJobLive } from "./shipQueueJobDisplay";
 
 const DEVTOOLS_GUARD_REQUEST_PREFIX = "devtools:guard:";
 

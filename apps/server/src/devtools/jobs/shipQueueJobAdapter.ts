@@ -47,20 +47,24 @@ function mapShipPhaseLabel(
   const hasSync =
     (typeof syncExit === "number" && Number.isFinite(syncExit)) ||
     (typeof syncExit === "string" && syncExit.trim() !== "");
+  const deployExit = raw.deploy_exit;
+  const hasDeployExit =
+    (typeof deployExit === "number" && Number.isFinite(deployExit)) ||
+    (typeof deployExit === "string" && deployExit.trim() !== "");
   const rawState = String(raw.state ?? "").toLowerCase();
   const rawDisplay = String(raw.display_state ?? "").toLowerCase();
   const effectiveStage = (stage || String(raw.stage ?? "")).trim().toLowerCase();
-  if (
-    state === "running" &&
-    !hasSync &&
+  const activeDeployPhase =
+    !hasDeployExit &&
     (effectiveStage === "deploy" ||
       effectiveStage === "deploying" ||
-      /^POST_MERGE\b/i.test(marker) ||
+      /^DEPLOY_(?:APPROVAL|APPROVED|PHASE_EXIT)\b/i.test(marker) ||
+      (!hasSync && /^POST_MERGE\b/i.test(marker)) ||
       rawState === "deploy" ||
       rawState === "deploying" ||
       rawDisplay === "deploy" ||
-      rawDisplay === "deploying")
-  ) {
+      rawDisplay === "deploying");
+  if (state === "running" && activeDeployPhase) {
     return "Deploying";
   }
   return "Shipping";

@@ -48,6 +48,11 @@ export const SHIP_QUEUE_STAGE_MARKERS = [
   "CLEANED",
   "POST_MERGE job=",
   "SYNC_EXIT=",
+  "DEPLOY_APPROVAL ",
+  "DEPLOY_APPROVED ",
+  "DEPLOY_PHASE_EXIT=",
+  "DEPLOY_SKIPPED ",
+  "DEPLOY_EXIT=",
   "FAILED reason=",
   "DONE job=",
 ] as const;
@@ -66,6 +71,11 @@ export const SHIP_QUEUE_STAGE_AFTER: Readonly<Record<string, string>> = {
   CLEANED: "post-merge",
   "POST_MERGE job=": "deploy",
   "SYNC_EXIT=": "deployed",
+  "DEPLOY_APPROVAL ": "deploy",
+  "DEPLOY_APPROVED ": "deploy",
+  "DEPLOY_PHASE_EXIT=": "deploy",
+  "DEPLOY_SKIPPED ": "deployed",
+  "DEPLOY_EXIT=": "deployed",
 };
 
 export function isMarkerLine(line: string): boolean {

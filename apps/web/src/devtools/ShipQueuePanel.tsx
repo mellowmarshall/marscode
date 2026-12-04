@@ -26,7 +26,7 @@ import {
   compareShipJobsOldestFirst,
   shipJobRepoName,
 } from "./shipQueueJobFacts";
-import { isShipQueueJobLive } from "./ShipQueueSteps";
+import { isShipQueueJobLive } from "./shipQueueJobDisplay";
 import {
   SHIP_QUEUE_GRID_COLUMNS,
   SHIP_QUEUE_WIDE_ONLY,

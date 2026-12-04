@@ -950,5 +950,91 @@ describe("ship-queue generic deploy targets and prod-ahead-of-test guard", () =>
     expect(readLog(fixture.root, job4.id)).toContain(
       `DEPLOY_EXIT=1 env=test sha=${sha4.slice(0, 12)} error=duplicate_auto_deploy_phase`,
     );
+    expect(readJob(fixture.root, job4.id)?.deploy_exit).toBe(1);
+    expect(readJob(fixture.root, job1.id)?.deploy_exit).toBe(0);
+  });
+
+  it("clears waiting_for before executeRepoDeploy runs and never sets waiting_for on immediate auto-deploy", async () => {
+    const fixture = createFixture(
+      ["ship_deploy=scripts/ship/ship-steps.sh deploy"],
+      [
+        "#!/usr/bin/env bash",
+        "set -euo pipefail",
+        'node -e \'const fs=require("node:fs"); const root=process.env.SHIP_QUEUE_ROOT+"/jobs"; const entries=fs.readdirSync(root).filter((d)=>/^[0-9]+$/.test(d)).sort(); const id=entries.at(-1); const j=JSON.parse(fs.readFileSync(root+"/"+id+"/job.json","utf8")); fs.appendFileSync(process.env.SHIP_QUEUE_STATE+"/waiting-during-deploy.log", id+":"+String(j.waiting_for ?? "none")+"\\n");\'',
+        'printf "deployed %s\\n" "$SHIP_QUEUE_DEPLOY_SHA" >> "${SHIP_QUEUE_STATE}/auto.log"',
+        "",
+      ].join("\n"),
+    );
+    const sha = runGit(fixture.primary, ["rev-parse", "HEAD"]);
+    const keys = generateGuardSigningKeyPair();
+
+    // 1. Immediate auto-deploy: waiting_for stays undefined during approval and during deploy execution.
+    const autoJob = makeJob(fixture, "801", "thread-auto-clean", sha);
+    let waitingInsideAutoApproval: string | undefined = "sentinel";
+    const autoDeps: ShipQueueDeps = {
+      ...fixture.deps,
+      requestDeployApproval: async ({ deploy }) => {
+        waitingInsideAutoApproval = readJob(fixture.root, autoJob.id)?.waiting_for;
+        const signed = createSignedDeployApprovalEnvelope({
+          repo: deploy.repo,
+          env: "default",
+          commitSha: deploy.sha,
+          threadId: "thread-auto-clean",
+          approvedVia: "t3-auto-deploy",
+          privateKeyPem: keys.privateKeyPem,
+          nowMs: Date.parse("2026-11-30T12:00:00.000Z"),
+        });
+        if (!signed.ok) throw new Error(signed.error);
+        return { ok: true, env: "default", auto: true, approval: signed.envelope };
+      },
+    };
+    await runPostMergeSync(autoDeps, autoJob, 95);
+    expect(waitingInsideAutoApproval).toBeUndefined();
+    expect(readJob(fixture.root, autoJob.id)?.deploy_exit).toBe(0);
+    expect(readJob(fixture.root, autoJob.id)?.waiting_for).toBeUndefined();
+
+    // 2. Slow manual approval (>250ms): waiting_for becomes "deploy" while waiting, then clears BEFORE deploy runs.
+    const manualJob = makeJob(fixture, "802", "thread-manual-clean", sha);
+    let waitingInsideManualApproval: string | undefined;
+    const manualDeps: ShipQueueDeps = {
+      ...fixture.deps,
+      requestDeployApproval: async ({ deploy }) => {
+        const jobDirPath = NodePath.join(fixture.root, "jobs", manualJob.id);
+        await new Promise<void>((resolve) => {
+          if (readJob(fixture.root, manualJob.id)?.waiting_for === "deploy") {
+            resolve();
+            return;
+          }
+          const watcher = NodeFS.watch(jobDirPath, () => {
+            if (readJob(fixture.root, manualJob.id)?.waiting_for === "deploy") {
+              watcher.close();
+              resolve();
+            }
+          });
+        });
+        waitingInsideManualApproval = readJob(fixture.root, manualJob.id)?.waiting_for;
+        const signed = createSignedDeployApprovalEnvelope({
+          repo: deploy.repo,
+          env: "default",
+          commitSha: deploy.sha,
+          threadId: "thread-manual-clean",
+          approvedVia: "test:owner",
+          privateKeyPem: keys.privateKeyPem,
+          nowMs: Date.parse("2026-11-30T12:00:00.000Z"),
+        });
+        if (!signed.ok) throw new Error(signed.error);
+        return { ok: true, env: "default", approval: signed.envelope };
+      },
+    };
+    await runPostMergeSync(manualDeps, manualJob, 96);
+    expect(waitingInsideManualApproval).toBe("deploy");
+    expect(
+      NodeFS.readFileSync(
+        NodePath.join(fixture.root, "repos", "acme", "demo", "waiting-during-deploy.log"),
+        "utf8",
+      ),
+    ).toBe(`${autoJob.id}:none\n${manualJob.id}:none\n`);
+    expect(readJob(fixture.root, manualJob.id)?.deploy_exit).toBe(0);
+    expect(readJob(fixture.root, manualJob.id)?.waiting_for).toBeUndefined();
   });
 });

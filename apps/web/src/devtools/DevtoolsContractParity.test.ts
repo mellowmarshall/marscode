@@ -16,7 +16,7 @@ import {
   deriveStreamResourceStatus,
   parseDevtoolsErrorCode,
 } from "./devtoolsState";
-import { resolveShipJobDisplayState } from "./ShipQueueSteps";
+import { resolveShipJobDisplayState } from "./shipQueueJobDisplay";
 import { isActionableDevdeckSession, selectVisibleThreadManagedJobs } from "./threadShipStatus";
 import { groupRowsByModelAndEffort } from "./usageReviewsMerge";
 

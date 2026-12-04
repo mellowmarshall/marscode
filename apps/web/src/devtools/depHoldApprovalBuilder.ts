@@ -5,7 +5,7 @@ import { msg } from "gt-react";
 import { m } from "~/i18n/messages";
 import { depScanKey } from "./devtoolsDepsStore";
 import type { ShipQueueDepRepoSummary, ShipQueueJob } from "./devtoolsShipQueueTypes";
-import { isShipQueueJobLive } from "./ShipQueueSteps";
+import { isShipQueueJobLive } from "./shipQueueJobDisplay";
 
 export const DEVTOOLS_DEP_REQUEST_PREFIX = "devtools:dep:";
 

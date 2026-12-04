@@ -5,7 +5,7 @@ import type { DevdeckSessionItem } from "./devdeckTypes";
 import type { ShipQueueJob } from "./devtoolsShipQueueTypes";
 import { isJobLive, type JobSummary } from "./jobs/jobTypes";
 import { parseShipJobStartMs, resolveShipJobEndMs } from "./shipJobTiming";
-import { isShipQueueJobLive } from "./ShipQueueSteps";
+import { isShipQueueJobLive } from "./shipQueueJobDisplay";
 
 const DEFAULT_BRANCHES = new Set(["main", "master", "develop", "HEAD"]);
 const DEFAULT_JOB_DONE_LINGER_MS = 5 * 60 * 1000;
@@ -60,9 +60,9 @@ export function matchThreadJobs(
   });
 }
 
-function hasSyncExit(job: ShipQueueJob): boolean {
-  if (typeof job.sync_exit === "number") return Number.isFinite(job.sync_exit);
-  if (typeof job.sync_exit === "string") return job.sync_exit.trim() !== "";
+function hasRecordedExit(value: number | string | undefined): boolean {
+  if (typeof value === "number") return Number.isFinite(value);
+  if (typeof value === "string") return value.trim() !== "";
   return false;
 }
 
@@ -75,8 +75,8 @@ function resolveJobStartedAt(job: ShipQueueJob): string | null {
 }
 
 /**
- * Classifies a live ship-queue job into "deploying" (in the repo's post-merge deploy step,
- * between `POST_MERGE job=` and `SYNC_EXIT=`) or "shipping" (any other live phase).
+ * Classifies a live ship-queue job into "deploying" (in `ship_post_merge` or `ship_deploy*`),
+ * "hold" (challenge hold), or "shipping" (any other live phase).
  * Returns `null` for completed, failed, or cancelled jobs.
  */
 export function resolveShipJobPhase(job: ShipQueueJob): ThreadShipPhase | null {
@@ -85,19 +85,19 @@ export function resolveShipJobPhase(job: ShipQueueJob): ThreadShipPhase | null {
   const rawState = (job.state ?? "").trim().toLowerCase();
   const rawDisplay = (job.display_state ?? "").trim().toLowerCase();
   const rawStage = (job.stage ?? "").trim().toLowerCase();
-  if (!hasSyncExit(job)) {
-    const marker = (job.last_marker ?? "").trim();
-    if (
-      rawStage === "deploy" ||
+  const marker = (job.last_marker ?? "").trim();
+  if (
+    !hasRecordedExit(job.deploy_exit) &&
+    (rawStage === "deploy" ||
       rawStage === "deploying" ||
-      /^POST_MERGE\b/i.test(marker) ||
+      /^DEPLOY_(?:APPROVAL|APPROVED|PHASE_EXIT)\b/i.test(marker) ||
+      (!hasRecordedExit(job.sync_exit) && /^POST_MERGE\b/i.test(marker)) ||
       rawState === "deploy" ||
       rawState === "deploying" ||
       rawDisplay === "deploy" ||
-      rawDisplay === "deploying"
-    ) {
-      return "deploying";
-    }
+      rawDisplay === "deploying")
+  ) {
+    return "deploying";
   }
   return "shipping";
 }

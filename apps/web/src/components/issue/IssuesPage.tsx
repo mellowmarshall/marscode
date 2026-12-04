@@ -114,7 +114,7 @@ import { useEnvironments, useIssuesSupported, usePrimaryEnvironmentId } from "~/
 import { Skeleton } from "~/components/ui/skeleton";
 import { DevtoolsErrorBoundary } from "~/devtools/DevtoolsErrorBoundary";
 import { useSharedJobs } from "~/devtools/jobs/jobsStore";
-import { isShipQueueJobLive } from "~/devtools/ShipQueueSteps";
+import { isShipQueueJobLive } from "~/devtools/shipQueueJobDisplay";
 import { PluginSlot } from "~/plugins/PluginSlot";
 import { useIsPluginEnabled } from "~/plugins/usePlugin";
 import { issueEnvironment, useIssueList } from "~/state/issues";

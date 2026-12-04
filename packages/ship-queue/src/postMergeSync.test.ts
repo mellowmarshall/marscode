@@ -474,11 +474,20 @@ describe("ship_post_merge execution and SYNC_EXIT markers", () => {
     }
   });
 
-  it("omits has_post_merge on submitted jobs when the repo declares no ship_post_merge", async () => {
+  it("omits has_post_merge on submitted jobs when the repo declares neither ship_post_merge nor ship_deploy", async () => {
     const fixture = makePostMergeFixture({ confText: "ship_repo=plain-repo\n" });
     const wt = fixture.makeWorktree("feat/no-post-merge", { "plain.txt": "ok\n" });
     const id = await fixture.submitOk(wt, "feat/no-post-merge");
     expect(readJob(fixture.root, id)?.has_post_merge).toBeUndefined();
+  });
+
+  it("sets has_post_merge on submitted jobs when the repo declares ship_deploy without ship_post_merge", async () => {
+    const fixture = makePostMergeFixture({
+      confText: "ship_repo=deploy-repo\nship_deploy=scripts/deploy.sh\n",
+    });
+    const wt = fixture.makeWorktree("feat/ship-deploy", { "deploy.txt": "ok\n" });
+    const id = await fixture.submitOk(wt, "feat/ship-deploy");
+    expect(readJob(fixture.root, id)?.has_post_merge).toBe(true);
   });
 });
 

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Interactive post-merge deploy approval and synchronous deploy execution inside ship-queue.
+// @effect-diagnostics nodeBuiltinImport:off globalDate:off globalTimers:off - Interactive post-merge deploy approval and synchronous deploy execution inside ship-queue.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
@@ -8,7 +8,10 @@ import {
   isAutoDeployAllowedEnv,
   type SignedDeployApprovalEnvelope,
 } from "@t3tools/guard-protocol/deploy-approval";
-import type { GuardDeployRequestSpec } from "@t3tools/guard-protocol/deploy-request";
+import type {
+  DeployApprovalRequestReply,
+  GuardDeployRequestSpec,
+} from "@t3tools/guard-protocol/deploy-request";
 
 import type { SubcommandIo } from "./cliSubcommands.ts";
 import type { ShipDeclaration } from "./declaration.ts";
@@ -27,16 +30,23 @@ import {
   repoDeployApprovalsDir,
   repoDeployLogsDir,
 } from "./deployState.ts";
-import { appendLog, mark, readLog, updateJob } from "./jobStore.ts";
+import { appendLog, mark, readJob, readLog, updateJob } from "./jobStore.ts";
 import { markerValue } from "./markers.ts";
 import type { JobRecord, ShipQueueDeps } from "./types.ts";
 
 const DEPLOY_APPROVAL_TIMEOUT_MS = 600_000;
+const DEPLOY_WAIT_STATE_DELAY_MS = 250;
 const DEPLOY_DONE_RE = /^(?:DEPLOY_EXIT=-?\d+|DEPLOY_SKIPPED )/m;
+const DEPLOY_EXIT_RE = /^DEPLOY_EXIT=(-?\d+)\b/m;
 const DEPLOY_APPROVED_RE = /^DEPLOY_APPROVED /gm;
 const DEPLOY_PHASE_EXIT_RE = /^DEPLOY_PHASE_EXIT=/gm;
 const MAX_DEPLOY_PHASES = 2;
 const MAX_DEPLOY_LOG_TAIL_BYTES = 8 * 1024;
+
+function recordDeployExit(root: string, jobId: string, exitCode: number, line: string): void {
+  updateJob(root, jobId, { deploy_exit: exitCode });
+  mark(root, jobId, line);
+}
 
 export function hasPostMergeDeployOutcome(logText: string): boolean {
   return DEPLOY_DONE_RE.test(logText);
@@ -118,6 +128,11 @@ export async function runPostMergeDeploy(input: {
   if (!deps.requestDeployApproval) return;
   const existingLog = readLog(deps.root, job.id);
   if (DEPLOY_DONE_RE.test(existingLog)) {
+    const match = DEPLOY_EXIT_RE.exec(existingLog);
+    const parsedExit = match?.[1] !== undefined ? Number.parseInt(match[1], 10) : Number.NaN;
+    if (job.deploy_exit === undefined && Number.isFinite(parsedExit)) {
+      updateJob(deps.root, job.id, { deploy_exit: parsedExit });
+    }
     if (job.waiting_for === "deploy") updateJob(deps.root, job.id, { waiting_for: undefined });
     return;
   }
@@ -129,9 +144,10 @@ export async function runPostMergeDeploy(input: {
       job.id,
       "post-merge deploy was already approved before worker recovery; refusing to re-run automatically",
     );
-    mark(
+    recordDeployExit(
       deps.root,
       job.id,
+      1,
       `DEPLOY_EXIT=1 sha=${baseSha.slice(0, 12)} error=interrupted_during_deploy`,
     );
     if (job.waiting_for === "deploy") updateJob(deps.root, job.id, { waiting_for: undefined });
@@ -140,9 +156,10 @@ export async function runPostMergeDeploy(input: {
 
   const commands = declaredDeployCommands(decl);
   if (phaseDoneCount >= MAX_DEPLOY_PHASES) {
-    mark(
+    recordDeployExit(
       deps.root,
       job.id,
+      1,
       `DEPLOY_EXIT=1 sha=${baseSha.slice(0, 12)} error=deploy_phase_limit_exceeded`,
     );
     if (job.waiting_for === "deploy") updateJob(deps.root, job.id, { waiting_for: undefined });
@@ -185,15 +202,28 @@ export async function runPostMergeDeploy(input: {
         job.id,
         `DEPLOY_APPROVAL job=${job.id} repo=${repoKey} sha=${baseSha.slice(0, 12)}`,
       );
-      updateJob(deps.root, job.id, { waiting_for: "deploy" });
+      let markedWaiting = false;
+      const waitTimer = setTimeout(() => {
+        markedWaiting = true;
+        updateJob(deps.root, job.id, { waiting_for: "deploy" });
+      }, DEPLOY_WAIT_STATE_DELAY_MS);
+      waitTimer.unref();
       let approvalFile: string | undefined;
       try {
-        const reply = await deps.requestDeployApproval({
-          deploy: deploySpec,
-          cwd: job.primary,
-          jobId: job.id,
-          timeoutMs: DEPLOY_APPROVAL_TIMEOUT_MS,
-        });
+        let reply: DeployApprovalRequestReply;
+        try {
+          reply = await deps.requestDeployApproval({
+            deploy: deploySpec,
+            cwd: job.primary,
+            jobId: job.id,
+            timeoutMs: DEPLOY_APPROVAL_TIMEOUT_MS,
+          });
+        } finally {
+          clearTimeout(waitTimer);
+          if (markedWaiting || readJob(deps.root, job.id)?.waiting_for === "deploy") {
+            updateJob(deps.root, job.id, { waiting_for: undefined });
+          }
+        }
         if (!reply.ok || !reply.env || !reply.approval) {
           const skippedByOwner = reply.skipped === true || reply.denied === true;
           if (skippedByOwner) {
@@ -215,9 +245,10 @@ export async function runPostMergeDeploy(input: {
             job.id,
             `refusing auto-deploy approval for disallowed env '${reply.env}'`,
           );
-          mark(
+          recordDeployExit(
             deps.root,
             job.id,
+            1,
             `DEPLOY_EXIT=1 env=${reply.env} sha=${baseSha.slice(0, 12)} error=auto_deploy_blocked_for_prod`,
           );
           return;
@@ -228,9 +259,10 @@ export async function runPostMergeDeploy(input: {
             job.id,
             `refusing duplicate auto-deploy phase for env '${reply.env}' after prior phase completed`,
           );
-          mark(
+          recordDeployExit(
             deps.root,
             job.id,
+            1,
             `DEPLOY_EXIT=1 env=${reply.env} sha=${baseSha.slice(0, 12)} error=duplicate_auto_deploy_phase`,
           );
           return;
@@ -291,9 +323,10 @@ export async function runPostMergeDeploy(input: {
         }
 
         const errSuffix = res.error ? ` error=${markerValue(res.error)}` : "";
-        mark(
+        recordDeployExit(
           deps.root,
           job.id,
+          res.exitCode,
           `DEPLOY_EXIT=${res.exitCode} env=${reply.env} sha=${baseSha.slice(0, 12)} log=${markerValue(res.logPath ?? logFile)}${errSuffix}`,
         );
         return;
@@ -304,12 +337,15 @@ export async function runPostMergeDeploy(input: {
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     appendLog(deps.root, job.id, `post-merge deploy error: ${message}`);
-    mark(
+    recordDeployExit(
       deps.root,
       job.id,
+      1,
       `DEPLOY_EXIT=1 sha=${baseSha.slice(0, 12)} error=${markerValue(message)}`,
     );
   } finally {
-    updateJob(deps.root, job.id, { waiting_for: undefined });
+    if (readJob(deps.root, job.id)?.waiting_for === "deploy") {
+      updateJob(deps.root, job.id, { waiting_for: undefined });
+    }
   }
 }
