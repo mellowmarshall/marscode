@@ -18,6 +18,7 @@ import {
 import { passAttested, passReportOf } from "./passOutput.ts";
 import { planCiServices } from "./ciServicesPlan.ts";
 import { localServiceShell, startCiServices, stopCiServices } from "./ciServicesRun.ts";
+import { resolveJobDynamicCiTools } from "./ciStepsPrep.ts";
 import { createPassClaim, writePassRecord } from "./passRecord.ts";
 import { loadPassRepo, passGitOf, type PassRepo } from "./passRepo.ts";
 import {
@@ -243,6 +244,18 @@ async function runPassStep(
       ciEnvFile: decl.ciEnv || undefined,
     };
     if (stage !== "deploy") {
+      const dynamicTools = await resolveJobDynamicCiTools({
+        decl,
+        stepTree,
+        worktree: repo.wt,
+        baseRef: repo.baseSha,
+        run: ctx.deps.run,
+        log: (line) => ctx.io.stderr(`ship-queue: ${line}\n`),
+      });
+      if (!dynamicTools.ok) {
+        ctx.io.stderr(`pass-record ${stage}: not recorded (${dynamicTools.reason})\n`);
+        return 1;
+      }
       const planned = await planCiServices({
         run: ctx.deps.run,
         worktree: repo.wt,

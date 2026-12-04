@@ -601,6 +601,40 @@ describe("strict POSIX PATH confinement", () => {
     expect(goPlan.allowedBins).toContain("gcc");
   });
 
+  it("ignores relative PATH entries when materializing confined bin dirs", () => {
+    const root = makeTmp("sq-rel-path-");
+    const relBin = NodePath.join(root, "relbin");
+    writeExec(relBin, "jq", 'echo "relative"');
+    const tc = trackedCatalogToolchain();
+    const plan = resolveConfinedCiToolPlan({ toolchain: tc, declaredTools: ["jq"] });
+    const outDir = materializeConfinedBinDir({
+      binDir: NodePath.join(root, "confined"),
+      searchPath: ".:./relbin",
+      plan,
+    });
+    expect(NodeFS.existsSync(NodePath.join(outDir, "jq"))).toBe(false);
+  });
+
+  it("materializes confined bin dir directly from a custom searchPath", () => {
+    const root = makeTmp("sq-mat-");
+    const customBin = NodePath.join(root, "bin");
+    writeExec(customBin, "jq", 'echo "1.7"');
+    const tc = trackedCatalogToolchain();
+    const plan = resolveConfinedCiToolPlan({ toolchain: tc, declaredTools: ["jq"] });
+    const outDir = materializeConfinedBinDir({
+      binDir: NodePath.join(root, "confined"),
+      searchPath: `${customBin}:/usr/bin:/bin`,
+      plan,
+    });
+    expect(NodeFS.lstatSync(NodePath.join(outDir, "jq")).isSymbolicLink()).toBe(true);
+    expect(NodeFS.readFileSync(NodePath.join(outDir, "pdftoppm"), "utf8")).toContain(
+      "add ship_ci_tool=%s to .tree-guard.conf",
+    );
+    expect(NodeFS.readFileSync(NodePath.join(outDir, "pdftoppm"), "utf8")).toContain("'pdftoppm'");
+  });
+});
+
+describe("live CI steps without PATH confinement", () => {
   it("does not apply strict PATH confinement during live runCiSteps (local or remote)", async () => {
     const fx = makeFixture();
     const helperDir = makeTmp("sq-live-ci-helper-");
@@ -646,7 +680,6 @@ describe("strict POSIX PATH confinement", () => {
       key: `1-j${id}`,
     };
 
-    // Local live CI keeps host PATH helpers (e.g., arch-triplet compilers) and creates no ci-bin dir.
     const prevPath = process.env.PATH;
     process.env.PATH = `${helperDir}:${prevPath ?? "/usr/bin:/bin"}`;
     let localRes;
@@ -673,7 +706,6 @@ describe("strict POSIX PATH confinement", () => {
     }
     expect(NodeFS.existsSync(NodePath.join(fx.root, "jobs", id, "work", "ci-bin"))).toBe(false);
 
-    // Remote live CI script does NOT strip PATH into ship-queue-bin.
     const remoteScripts: string[] = [];
     await runCiSteps({
       deps: {
@@ -716,38 +748,6 @@ describe("strict POSIX PATH confinement", () => {
     expect(ciStepScript).toBeDefined();
     expect(ciStepScript).not.toContain("ship-queue-bin");
     expect(ciStepScript).not.toContain('export PATH="$sq_bin"');
-  });
-
-  it("ignores relative PATH entries when materializing confined bin dirs", () => {
-    const root = makeTmp("sq-rel-path-");
-    const relBin = NodePath.join(root, "relbin");
-    writeExec(relBin, "jq", 'echo "relative"');
-    const tc = trackedCatalogToolchain();
-    const plan = resolveConfinedCiToolPlan({ toolchain: tc, declaredTools: ["jq"] });
-    const outDir = materializeConfinedBinDir({
-      binDir: NodePath.join(root, "confined"),
-      searchPath: ".:./relbin",
-      plan,
-    });
-    expect(NodeFS.existsSync(NodePath.join(outDir, "jq"))).toBe(false);
-  });
-
-  it("materializes confined bin dir directly from a custom searchPath", () => {
-    const root = makeTmp("sq-mat-");
-    const customBin = NodePath.join(root, "bin");
-    writeExec(customBin, "jq", 'echo "1.7"');
-    const tc = trackedCatalogToolchain();
-    const plan = resolveConfinedCiToolPlan({ toolchain: tc, declaredTools: ["jq"] });
-    const outDir = materializeConfinedBinDir({
-      binDir: NodePath.join(root, "confined"),
-      searchPath: `${customBin}:/usr/bin:/bin`,
-      plan,
-    });
-    expect(NodeFS.lstatSync(NodePath.join(outDir, "jq")).isSymbolicLink()).toBe(true);
-    expect(NodeFS.readFileSync(NodePath.join(outDir, "pdftoppm"), "utf8")).toContain(
-      "add ship_ci_tool=%s to .tree-guard.conf",
-    );
-    expect(NodeFS.readFileSync(NodePath.join(outDir, "pdftoppm"), "utf8")).toContain("'pdftoppm'");
   });
 });
 
