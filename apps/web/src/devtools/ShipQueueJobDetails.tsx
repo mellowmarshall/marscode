@@ -10,7 +10,7 @@ import { Button } from "../components/ui/button";
 import { useClientSettings } from "../hooks/useSettings";
 import { formatShortTimestamp } from "../timestampFormat";
 import type { ShipQueueJob } from "./devtoolsShipQueueTypes";
-import { isShipQueueJobLive } from "./ShipQueueSteps";
+import { isShipQueueJobLive } from "./shipQueueJobDisplay";
 import {
   formatStepDuration,
   shipJobChallenge,
@@ -100,9 +100,11 @@ function JobFacts({ job }: { readonly job: ShipQueueJob }) {
           : gt("the owner's approval")
         : waitingFor === "challenge"
           ? gt("on hold pending agent review")
-          : waitingFor === "watcher"
-            ? gt("a watcher")
-            : waitingFor || null,
+          : waitingFor === "deploy"
+            ? gt("Post-merge deploy approval")
+            : waitingFor === "watcher"
+              ? gt("a watcher")
+              : waitingFor || null,
       job.waiting?.trim() || job.ci_wait?.reason?.trim() || null,
     ]
       .filter(Boolean)

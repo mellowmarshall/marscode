@@ -208,6 +208,8 @@ describe("challenge gate", () => {
     expect(fx.merged).toEqual([1]);
     expect(fx.ciRuns()).toBe(1);
     expect(fx.reviews).toHaveLength(1);
+    // Resuming from a challenge hold without the base moving never emits a duplicate REBASED marker.
+    expect(fx.markers(id).filter((l) => l.startsWith("REBASED"))).toHaveLength(1);
     // Resume applies only to an open job on hold (or already resumed and running).
     expect(await cli(["resume", id, "--reason", "again"])).toBe(1);
   });

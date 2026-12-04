@@ -25,17 +25,17 @@ import type { ShipQueueJob } from "./devtoolsShipQueueTypes";
 import { openFleetConsole } from "./devtoolsStore";
 import { CernoSignalBars } from "./jobs/CernoSignalBars";
 import type { JobCernoVerdict } from "./jobs/jobTypes";
-import { shipJobCiHost, shipJobRepoName, shipJobSync } from "./shipQueueJobFacts";
-import { ShipQueueJobDetails } from "./ShipQueueJobDetails";
 import {
   buildSafePrUrl,
-  deriveShipJobSteps,
   formatShipJobElapsed,
   isShipQueueJobLive,
   resolveShipJobDisplayState,
   resolveShipJobGhRepo,
   shipQueueStatusVariant,
-} from "./ShipQueueSteps";
+} from "./shipQueueJobDisplay";
+import { shipJobCiHost, shipJobRepoName, shipJobSync } from "./shipQueueJobFacts";
+import { ShipQueueJobDetails } from "./ShipQueueJobDetails";
+import { deriveShipJobSteps } from "./ShipQueueSteps";
 import { TruncatedText } from "./TruncatedText";
 
 /**

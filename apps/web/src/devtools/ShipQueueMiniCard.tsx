@@ -9,14 +9,14 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip"
 import type { ShipQueueJob } from "./devtoolsShipQueueTypes";
 import { CernoSignalBars } from "./jobs/CernoSignalBars";
 import type { JobCernoVerdict } from "./jobs/jobTypes";
-import { shipJobCiHost } from "./shipQueueJobFacts";
 import {
   buildSafePrUrl,
-  deriveShipJobSteps,
   formatShipJobElapsed,
   isShipQueueJobLive,
   resolveShipJobDisplayState,
-} from "./ShipQueueSteps";
+} from "./shipQueueJobDisplay";
+import { shipJobCiHost } from "./shipQueueJobFacts";
+import { deriveShipJobSteps } from "./ShipQueueSteps";
 
 export function ShipQueueMiniCard({
   job,

@@ -4,12 +4,12 @@ import { aggregateFleetAlerts, isAlertFiring, mergeFleetHosts } from "./devdeckT
 import type { ShipQueueJob } from "./devtoolsShipQueueTypes";
 import {
   buildSafePrUrl,
-  deriveShipJobSteps,
   formatShipJobElapsed,
   isShipQueueJobLive,
   resolveShipJobDisplayState,
   shipQueueStatusVariant,
-} from "./ShipQueueSteps";
+} from "./shipQueueJobDisplay";
+import { deriveShipJobSteps } from "./ShipQueueSteps";
 import {
   matchThreadJobs,
   matchThreadSessions,
@@ -751,6 +751,279 @@ describe("deriveShipJobSteps", () => {
       LABELS,
     );
     expect(leasedSteps.find((s) => s.id === "ci")?.badge).toBe("ci-host-builder-03");
+  });
+
+  it("keeps steps strictly monotonic across CI pass, challenge hold, resume, merge, and auto-deploy", () => {
+    const baseOnto = "f337bab64060d48b77c089d2521a86cf7b596152";
+    const headSha = "9c6552004615496efc8b3feef3c0e735437f1f54";
+    const passedSteps = [
+      { name: "ship_body_check", host: "local", exit: 0, ms: 480 },
+      { name: "ship_ci", host: "ci-host-a", exit: 0, ms: 3859 },
+    ];
+    const frames: ReadonlyArray<{
+      readonly label: string;
+      readonly job: ShipQueueJob;
+      readonly expected: ReadonlyArray<string>;
+    }> = [
+      {
+        label: "queued",
+        job: { id: "2002", state: "queued", has_post_merge: true },
+        expected: ["active", "pending", "pending", "pending", "pending", "pending", "pending"],
+      },
+      {
+        label: "waiting_watcher",
+        job: {
+          id: "2002",
+          state: "queued",
+          has_post_merge: true,
+          last_marker: "WAITING_WATCHER job=2002 (up to 60s)",
+        },
+        expected: ["done", "waiting", "pending", "pending", "pending", "pending", "pending"],
+      },
+      {
+        label: "running CI",
+        job: {
+          id: "2002",
+          state: "running",
+          has_post_merge: true,
+          rebased_onto: baseOnto,
+          last_marker: "REBASED 9c65520 fix",
+        },
+        expected: ["done", "done", "active", "pending", "pending", "pending", "pending"],
+      },
+      {
+        label: "CI passed (steps_tip recorded, playbook review running)",
+        job: {
+          id: "2002",
+          state: "running",
+          has_post_merge: true,
+          rebased_onto: baseOnto,
+          steps_tip: `${baseOnto} ${headSha}`,
+          steps: passedSteps,
+          stage: "ci",
+        },
+        expected: ["done", "done", "done", "active", "pending", "pending", "pending"],
+      },
+      {
+        label: "challenge hold",
+        job: {
+          id: "2002",
+          state: "waiting",
+          waiting_for: "challenge",
+          has_post_merge: true,
+          rebased_onto: baseOnto,
+          steps_tip: `${baseOnto} ${headSha}`,
+          challenged_tip: headSha,
+          steps: passedSteps,
+          stage: "ci",
+        },
+        expected: ["done", "done", "done", "waiting", "pending", "pending", "pending"],
+      },
+      {
+        label: "resumed after challenge hold (push_exit still unset — must NOT revert to CI)",
+        job: {
+          id: "2002",
+          state: "running",
+          has_post_merge: true,
+          rebased_onto: baseOnto,
+          steps_tip: `${baseOnto} ${headSha}`,
+          challenge_override: { reason: "low-value finding", at: "2026-12-04T22:13:26.160Z" },
+          steps: passedSteps,
+          stage: "ci",
+          last_marker: "OVERRIDDEN job=2002 reason=low-value finding",
+        },
+        expected: ["done", "done", "done", "active", "pending", "pending", "pending"],
+      },
+      {
+        label: "pushed",
+        job: {
+          id: "2002",
+          state: "running",
+          has_post_merge: true,
+          rebased_onto: baseOnto,
+          steps_tip: `${baseOnto} ${headSha}`,
+          steps: passedSteps,
+          push_exit: 0,
+          stage: "pr",
+        },
+        expected: ["done", "done", "done", "done", "active", "pending", "pending"],
+      },
+      {
+        label: "PR open",
+        job: {
+          id: "2002",
+          state: "running",
+          has_post_merge: true,
+          rebased_onto: baseOnto,
+          steps_tip: `${baseOnto} ${headSha}`,
+          steps: passedSteps,
+          push_exit: 0,
+          pr: 38,
+          stage: "github",
+        },
+        expected: ["done", "done", "done", "done", "done", "active", "pending"],
+      },
+      {
+        label: "merged and auto-deploying",
+        job: {
+          id: "2002",
+          state: "running",
+          has_post_merge: true,
+          rebased_onto: baseOnto,
+          steps_tip: `${baseOnto} ${headSha}`,
+          steps: [...passedSteps, { name: "ship_merge", host: "local", exit: 0, ms: 3510 }],
+          push_exit: 0,
+          pr: 38,
+          merge_exit: 0,
+          stage: "deploy",
+          last_marker:
+            "DEPLOY_APPROVED job=2002 env=default sha=c971631a6320 approval=t3d_auto auto=true",
+        },
+        expected: ["done", "done", "done", "done", "done", "done", "active"],
+      },
+      {
+        label: "done",
+        job: {
+          id: "2002",
+          state: "done",
+          has_post_merge: true,
+          rebased_onto: baseOnto,
+          steps_tip: `${baseOnto} ${headSha}`,
+          steps: [...passedSteps, { name: "ship_merge", host: "local", exit: 0, ms: 3510 }],
+          push_exit: 0,
+          pr: 38,
+          merge_exit: 0,
+          deploy_exit: 0,
+          stage: "deployed",
+        },
+        expected: ["done", "done", "done", "done", "done", "done", "done"],
+      },
+    ];
+
+    const rank: Record<string, number> = { pending: 0, waiting: 1, active: 2, done: 3 };
+    let prev: ReadonlyArray<string> | null = null;
+    for (const frame of frames) {
+      const states = deriveShipJobSteps(frame.job, LABELS).map((s) => s.state);
+      expect(states, frame.label).toEqual(frame.expected);
+      if (prev) {
+        for (let i = 0; i < states.length; i += 1) {
+          if (prev[i] === "done") expect(states[i], `${frame.label} step ${i}`).toBe("done");
+          expect(
+            rank[states[i]!]!,
+            `${frame.label} step ${i} never reverts to pending`,
+          ).toBeGreaterThanOrEqual(prev[i] === "pending" ? 0 : 1);
+        }
+      }
+      prev = states;
+    }
+
+    // Manual deploy approval waits in yellow on Deploy, and a failed deploy_exit on a done job warns on Deploy.
+    const manualDeployWait = deriveShipJobSteps(
+      {
+        id: "2003",
+        state: "running",
+        waiting_for: "deploy",
+        has_post_merge: true,
+        push_exit: 0,
+        pr: 39,
+        merge_exit: 0,
+        stage: "deploy",
+        last_marker: "DEPLOY_APPROVAL job=2003 repo=acme/app sha=abc1234",
+      },
+      LABELS,
+    );
+    expect(manualDeployWait.find((s) => s.id === "land")).toMatchObject({
+      state: "waiting",
+      detail: "Post-merge deploy approval",
+    });
+    const failedDeployDone = deriveShipJobSteps(
+      {
+        id: "2000",
+        state: "done",
+        has_post_merge: true,
+        push_exit: 0,
+        pr: 36,
+        merge_exit: 0,
+        deploy_exit: 1,
+        stage: "deployed",
+      },
+      LABELS,
+    );
+    expect(failedDeployDone.find((s) => s.id === "land")).toMatchObject({
+      state: "warning",
+      detail: "exit 1",
+    });
+
+    // Round-2 CI failure recorded via merge_retries (without merge_exit=75) blames CI, not Merge.
+    const round2CiFail = deriveShipJobSteps(
+      {
+        id: "2001",
+        state: "failed",
+        rebased_onto: baseOnto,
+        steps_tip: `4c7f33cc9a16d54b92918e036340758d1b00487d ${headSha}`,
+        steps: [
+          { name: "ship_body_check", host: "local", exit: 0, ms: 476 },
+          { name: "ship_ci", host: "ci-host-a", exit: 1, ms: 2581 },
+        ],
+        push_exit: 0,
+        pr: 38,
+        merge_retries: 1,
+        reason: "ci step=ship_ci exit=1",
+      },
+      LABELS,
+    );
+    expect(round2CiFail.map((s) => [s.id, s.state])).toEqual([
+      ["queued", "done"],
+      ["watcher", "done"],
+      ["ci", "failed"],
+      ["push", "pending"],
+      ["pr", "pending"],
+      ["merge", "pending"],
+    ]);
+
+    // Merge-gate / precondition failures after a merge retry (including failed ship_merge_gate) blame Merge Gate, never CI.
+    const mergeGateCases = [
+      {
+        reason: "merge_gate pr=38",
+        extraStep: { name: "ship_merge_gate", host: "local", exit: 1, ms: 400 },
+      },
+      {
+        reason: "dependency_refresh pr=38",
+        extraStep: { name: "ship_merge_gate", host: "local", exit: 1, ms: 400 },
+      },
+      {
+        reason: "precondition pr=38",
+        extraStep: { name: "ship_merge", host: "local", exit: 76, ms: 200 },
+      },
+    ];
+    for (const { reason: mergeReason, extraStep } of mergeGateCases) {
+      const mergeGateFail = deriveShipJobSteps(
+        {
+          id: "2004",
+          state: "failed",
+          rebased_onto: baseOnto,
+          steps_tip: `${baseOnto} ${headSha}`,
+          steps: [...passedSteps, extraStep],
+          push_exit: 0,
+          pr: 38,
+          merge_retries: 1,
+          reason: mergeReason,
+        },
+        LABELS,
+      );
+      expect(
+        mergeGateFail.map((s) => [s.id, s.state]),
+        mergeReason,
+      ).toEqual([
+        ["queued", "done"],
+        ["watcher", "done"],
+        ["ci", "done"],
+        ["push", "done"],
+        ["pr", "done"],
+        ["merge", "failed"],
+      ]);
+      expect(mergeGateFail.find((s) => s.id === "merge")?.detail).toBe(mergeReason);
+    }
   });
 });
 

@@ -129,6 +129,33 @@ describe("Devtools server contract parity", () => {
       ].join("\n"),
     );
     expect(withPostMergeInfo.hasPostMerge).toBe(true);
+
+    // ship_deploy-only repo (no POST_MERGE) and post-sync ship_deploy stay in "deploy" / Deploying until DEPLOY_EXIT=.
+    const deployOnlyInfo = parseDevdeckLogStageInfo(
+      [
+        "QUEUED job=2002",
+        "MERGE_EXIT=0",
+        "CLEANED worktree=/tmp/wt",
+        "DEPLOY_APPROVAL job=2002 repo=acme/app sha=abc1234",
+        "DEPLOY_APPROVED job=2002 env=default sha=abc1234 approval=t3d_auto auto=true",
+      ].join("\n"),
+    );
+    expect(deployOnlyInfo).toEqual({ stage: "deploy", hasPostMerge: true });
+    const postSyncDeploy = adaptShipQueueJob(
+      {
+        id: "2002",
+        repo: "acme/app",
+        branch: "fix/release",
+        state: "running",
+        merge_exit: 0,
+        sync_exit: 0,
+        last_marker: "DEPLOY_APPROVED job=2002 env=default sha=abc1234 approval=t3d_auto auto=true",
+      },
+      "host-a",
+      1,
+      { ...deployOnlyInfo, signature: "1:1" },
+    );
+    expect(postSyncDeploy?.phaseLabel).toBe("Deploying");
   });
 
   it("wires DevtoolsHttp via JobRegistry DI, enforces /storage/review owner auth + validation, and launches cleanly via threadId", async () => {

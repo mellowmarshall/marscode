@@ -31,7 +31,16 @@ function scanMarkerLine(
   state: { lastMarker: string; hasPostMerge: boolean },
 ): void {
   if (!rawLine || rawLine[0] === " " || rawLine[0] === "\t") return;
-  if (rawLine.startsWith("POST_MERGE job=")) state.hasPostMerge = true;
+  if (
+    rawLine.startsWith("POST_MERGE job=") ||
+    rawLine.startsWith("DEPLOY_APPROVAL ") ||
+    rawLine.startsWith("DEPLOY_APPROVED ") ||
+    rawLine.startsWith("DEPLOY_PHASE_EXIT=") ||
+    rawLine.startsWith("DEPLOY_EXIT=") ||
+    rawLine.startsWith("DEPLOY_SKIPPED ")
+  ) {
+    state.hasPostMerge = true;
+  }
   for (const prefix of SHIP_QUEUE_STAGE_MARKERS) {
     if (rawLine.startsWith(prefix)) {
       state.lastMarker = prefix;

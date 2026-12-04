@@ -261,7 +261,7 @@ export async function runJob(deps: ShipQueueDeps, id: string): Promise<JobStep> 
     const files = rebase.conflicts.length > 0 ? ` files=${rebase.conflicts.join(",")}` : "";
     return stop(`${rebase.reason}${files}`);
   }
-  if (job.rebased_onto !== rebase.onto || job.waiting_for !== "action") {
+  if (job.rebased_onto !== rebase.onto) {
     mark(deps.root, id, `REBASED ${markerValue(rebase.oneline)}`);
   }
   job = updateJob(deps.root, id, { rebased_onto: rebase.onto });

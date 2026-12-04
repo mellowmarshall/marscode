@@ -17,7 +17,7 @@ import {
 } from "./devtoolsDepsStore";
 import { useDevtoolsSelector, type FleetGuardRequest } from "./devtoolsStore";
 import { useSharedJobs } from "./jobs/jobsStore";
-import { isShipQueueJobLive } from "./ShipQueueSteps";
+import { isShipQueueJobLive } from "./shipQueueJobDisplay";
 import {
   expandDepHolds,
   isDepHoldActionable,

@@ -5,6 +5,7 @@ import * as NodePath from "node:path";
 import { isPrivateRepoHygieneEnforced } from "@t3tools/hygiene";
 
 import { isParkedOnChallenge, supersedeChallengedJob } from "./challengeGate.ts";
+import { declaredDeployTargets, hasAnyDeployTarget } from "./deployState.ts";
 import { bindSubmittedDepAttempt } from "./depsGate.ts";
 import {
   createJob,
@@ -363,7 +364,9 @@ export async function submitJob(deps: ShipQueueDeps, input: SubmitInput): Promis
           remote,
           title: input.title.trim(),
           head_sha: headSha,
-          ...(decl?.postMerge.trim() ? { has_post_merge: true } : {}),
+          ...(decl && (decl.postMerge.trim() || hasAnyDeployTarget(declaredDeployTargets(decl)))
+            ? { has_post_merge: true }
+            : {}),
           ...(input.identity.thread?.trim() ? { thread_id: input.identity.thread.trim() } : {}),
           ...reviewFields,
           ...(pinnedVersion

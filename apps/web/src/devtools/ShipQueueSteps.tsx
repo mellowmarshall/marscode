@@ -1,16 +1,14 @@
 /**
- * Pipeline step derivation and state helpers for ship-queue jobs.
- * Matches exact `sq_job.py`, `ship-queue-pipeline.sh`, `ship-queue-ci.sh`, `ship-queue-land.sh`,
- * and DevDeck post-merge (deploy) semantics.
+ * Pipeline step derivation for ship-queue jobs.
+ * Keeps rendered step progression monotonic across CI, holds, resumes, merges, and post-merge deploys.
  */
 import { msg } from "gt-react";
 
 import { m } from "~/i18n/messages";
 import type { ShipQueueJob } from "./devtoolsShipQueueTypes";
-import { parseShipJobStartMs, resolveShipJobEndMs } from "./shipJobTiming";
+import { buildSafePrUrl, exitNum } from "./shipQueueJobDisplay";
 import { shipJobCiHost } from "./shipQueueJobFacts";
 
-const SAFE_GH_REPO_RE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
 // Log stages a worker reaches only after STARTED (`@t3tools/ship-queue/markers`).
 const STARTED_STAGES = new Set([
   "rebase",
@@ -23,53 +21,6 @@ const STARTED_STAGES = new Set([
   "deployed",
 ]);
 const MARKER_REBASED_RE = /^REBASED\s+([0-9a-f]{7,40})\b/i;
-
-/** The job's GitHub `owner/name`: its `pr_repo`, else its queue `repo`, which the queue keys by `owner/name`. */
-export function resolveShipJobGhRepo(job: ShipQueueJob): string | null {
-  for (const candidate of [job.pr_repo, job.repo]) {
-    const value = candidate?.trim();
-    if (value && SAFE_GH_REPO_RE.test(value)) return value;
-  }
-  return null;
-}
-
-export function buildSafePrUrl(job: ShipQueueJob): string | null {
-  const ghRepo = resolveShipJobGhRepo(job);
-  if (!ghRepo) return null;
-  const prNum = typeof job.pr === "number" ? job.pr : Number(job.pr);
-  if (!Number.isInteger(prNum) || prNum <= 0) return null;
-  return `https://github.com/${ghRepo}/pull/${prNum}`;
-}
-
-export function isShipQueueJobLive(job: ShipQueueJob): boolean {
-  const raw = (job.state ?? job.display_state ?? "").toLowerCase();
-  return /^(queued|pending|running|active|waiting|ci|pushed|parked|needs-root|deploy)/.test(raw);
-}
-
-function formatDurationSeconds(totalSeconds: number): string {
-  const secs = Math.max(0, Math.floor(totalSeconds));
-  if (secs < 60) return `${secs}s`;
-  const mins = Math.floor(secs / 60);
-  const remSecs = secs % 60;
-  if (mins < 60) {
-    return `${mins}m ${String(remSecs).padStart(2, "0")}s`;
-  }
-  const hours = Math.floor(mins / 60);
-  const remMins = mins % 60;
-  return `${hours}h ${String(remMins).padStart(2, "0")}m`;
-}
-
-export function formatShipJobElapsed(job: ShipQueueJob, nowMs: number): string | null {
-  const startMs = parseShipJobStartMs(job);
-  if (startMs === null) return null;
-  if (isShipQueueJobLive(job)) {
-    return formatDurationSeconds((nowMs - startMs) / 1000);
-  }
-  const endMs = resolveShipJobEndMs(job);
-  return endMs !== null && endMs >= startMs
-    ? formatDurationSeconds((endMs - startMs) / 1000)
-    : null;
-}
 
 function formatActiveCiDetail(
   waiting: string | undefined,
@@ -88,49 +39,8 @@ function formatActiveCiDetail(
   return raw;
 }
 
-export function resolveShipJobDisplayState(job: ShipQueueJob): string {
-  const raw = (job.display_state ?? job.state ?? "unknown").trim();
-  const lower = raw.toLowerCase();
-  const stageLower = (job.stage ?? "").trim().toLowerCase();
-  const syncExit = exitNum(job.sync_exit);
-  if (isShipQueueJobLive(job)) {
-    if ((job.waiting_for ?? "").trim().toLowerCase() === "challenge") {
-      return "on hold";
-    }
-    // Match DevDeck: "deploying" only from POST_MERGE until SYNC_EXIT=,
-    // never merely from MERGE_EXIT=0; after SYNC_EXIT= while still live, show "post-merge".
-    if (stageLower === "deployed" || syncExit === 0) {
-      return "post-merge";
-    }
-    const marker = (job.last_marker ?? "").trim();
-    if (
-      syncExit === null &&
-      (stageLower === "deploy" ||
-        stageLower === "deploying" ||
-        /^POST_MERGE\b/i.test(marker) ||
-        lower.startsWith("deploy"))
-    ) {
-      return "deploying";
-    }
-  } else if (lower.startsWith("deploy")) {
-    return "deploying";
-  }
-  return raw || "unknown";
-}
-
-export function shipQueueStatusVariant(
-  status: string,
-): "info" | "success" | "warning" | "error" | "secondary" | "outline" {
-  const s = status.toLowerCase();
-  if (/fail|error|refus|cancel/.test(s)) return "error";
-  if (/done|merged|pass/.test(s)) return "success";
-  if (/wait|queue|park|hold|root|approv/.test(s)) return "warning";
-  if (/run|active|ci|merge|deploy|ship|push/.test(s)) return "info";
-  return "outline";
-}
-
 /**
- * `warning`: the step failed after the job's outcome was already settled (a merged PR's post-merge sync).
+ * `warning`: the step failed after the job's outcome was already settled (a merged PR's post-merge sync or deploy).
  * `stopped`: the job was cancelled or superseded there, with no recorded step failing.
  */
 export type StepState =
@@ -144,6 +54,7 @@ export type StepState =
 
 const STOPPED_REASONS = new Set(["cancelled", "superseded"]);
 const CI_STEP_NAME = "ship_ci";
+const POST_PUSH_STEP_NAMES = new Set(["ship_merge_gate", "ship_merge", "ship_post_merge"]);
 
 export interface DerivedShipStep {
   readonly id: string;
@@ -152,15 +63,6 @@ export interface DerivedShipStep {
   readonly detail?: string | undefined;
   readonly badge?: string | undefined;
   readonly href?: string | undefined;
-}
-
-function exitNum(value: number | string | undefined): number | null {
-  if (typeof value === "number" && Number.isFinite(value)) return value;
-  if (typeof value === "string" && value.trim() !== "") {
-    const n = Number(value);
-    if (Number.isFinite(n)) return n;
-  }
-  return null;
 }
 
 function isTruthyFlag(value: boolean | number | string | undefined): boolean {
@@ -183,8 +85,9 @@ export function deriveShipJobSteps(
   const isDone = rawState === "done";
   const isFailed = rawState === "failed" || rawState === "cancelled";
   const isQueued = rawState === "queued";
-  const isOnChallengeHold =
-    !isDone && !isFailed && (job.waiting_for ?? "").trim().toLowerCase() === "challenge";
+  const waitingFor = (job.waiting_for ?? "").trim().toLowerCase();
+  const isOnChallengeHold = !isDone && !isFailed && waitingFor === "challenge";
+  const isWaitingDeployApproval = !isDone && !isFailed && waitingFor === "deploy";
   const isParked = !isDone && !isFailed && Boolean(job.parked?.for);
   const needsRoot =
     !isDone &&
@@ -197,7 +100,9 @@ export function deriveShipJobSteps(
 
   const pushExit = exitNum(job.push_exit);
   const mergeExit = exitNum(job.merge_exit);
+  const mergeRetries = exitNum(job.merge_retries) ?? 0;
   const syncExit = exitNum(job.sync_exit);
+  const deployExit = exitNum(job.deploy_exit);
   const prUrl = buildSafePrUrl(job);
   const hasPr = job.pr !== undefined && String(job.pr).trim() !== "";
   const isRetryingRound2 = rawState === "running" && mergeExit === 75;
@@ -206,23 +111,54 @@ export function deriveShipJobSteps(
     !lowerReason.startsWith("merge ") &&
     !lowerReason.includes("(merged)") &&
     /(?:^|[\s_-])pr(?:_|\s|$)/i.test(lowerReason);
-  // First- or second-round PR failure (e.g. `pr_head_stale` after push_exit=0).
+  const recordedSteps = job.steps ?? [];
+  const hasFailedStep = recordedSteps.some(
+    (step) => typeof step.exit === "number" && step.exit !== 0,
+  );
+  const hasFailedPreMergeStep = recordedSteps.some(
+    (step) =>
+      !POST_PUSH_STEP_NAMES.has(step.name) && typeof step.exit === "number" && step.exit !== 0,
+  );
+  const lastCiStep = recordedSteps.findLast((step) => step.name === CI_STEP_NAME);
+  const isPostPushMergeReason =
+    lowerReason.startsWith("merge ") ||
+    lowerReason.startsWith("merge_gate ") ||
+    lowerReason.startsWith("dependency_refresh ") ||
+    lowerReason.startsWith("precondition ") ||
+    lowerReason.startsWith("head_moved_during_ci");
+  const hasRound2CiSignal =
+    hasFailedPreMergeStep ||
+    lowerReason.startsWith("ci ") ||
+    lowerReason.startsWith("rebase") ||
+    lowerReason.startsWith("steps_extract") ||
+    lowerReason.startsWith("declaration ");
   const isFailedPr = isFailed && pushExit === 0 && isPrFailureReason;
-  // Round 1 sets merge_exit=75 then loops back to phase_push/CI; if Round 2 fails before
-  // phase_merge runs again, reason does NOT start with "merge ", so Round-1 push/PR/merge fields may be stale.
   const isFailedRound2BeforeMerge =
-    isFailed && mergeExit === 75 && !lowerReason.startsWith("merge ");
+    isFailed &&
+    !isPostPushMergeReason &&
+    (mergeExit === 75 || (mergeRetries > 0 && mergeExit === null && hasRound2CiSignal));
   const isFailedRound2Ci =
     isFailedRound2BeforeMerge && !isFailedPr && (pushExit === null || pushExit === 0);
 
+  const stepsTip = job.steps_tip?.trim() ?? "";
+  const rebasedOnto = job.rebased_onto?.trim() ?? "";
+  const tipSpace = stepsTip.indexOf(" ");
+  const stepsTipCurrent =
+    stepsTip !== "" &&
+    (!rebasedOnto || tipSpace < 0 || stepsTip.slice(0, tipSpace) === rebasedOnto);
+  const stepsTipStale = stepsTip !== "" && !stepsTipCurrent;
   const reachedPostCi =
     !isFailedRound2Ci && (pushExit !== null || hasPr || mergeExit !== null || isDone);
-  const ciCompletedForHold =
-    isOnChallengeHold &&
-    (Boolean(job.steps_tip) ||
+  const ciRecordedPassed =
+    !isFailedRound2Ci &&
+    !isRetryingRound2 &&
+    !hasFailedPreMergeStep &&
+    !stepsTipStale &&
+    (stepsTipCurrent ||
       Boolean(job.challenged_tip) ||
-      (job.steps ?? []).some((step) => step.name === CI_STEP_NAME && step.exit === 0));
-  const ciPassed = reachedPostCi || ciCompletedForHold || (isTruthyFlag(job.ci_done) && !isFailed);
+      Boolean(job.challenge_override) ||
+      lastCiStep?.exit === 0);
+  const ciPassed = reachedPostCi || ciRecordedPassed || (isTruthyFlag(job.ci_done) && !isFailed);
   const started =
     !isParked &&
     !isQueued &&
@@ -239,7 +175,10 @@ export function deriveShipJobSteps(
   const waitingWatcher =
     !isParked &&
     (rawState === "waiting_watcher" ||
-      (!started && !isDone && !isFailed && marker.startsWith("WAITING_WATCHER")));
+      (!started &&
+        !isDone &&
+        !isFailed &&
+        (waitingFor === "watcher" || marker.startsWith("WAITING_WATCHER"))));
 
   const states: StepState[] = [
     "done",
@@ -253,7 +192,7 @@ export function deriveShipJobSteps(
 
   if (isParked) {
     states[0] = "waiting";
-  } else if (isQueued) {
+  } else if (isQueued && !waitingWatcher) {
     states[0] = "active";
   } else if (
     isFailed &&
@@ -293,6 +232,8 @@ export function deriveShipJobSteps(
     states[3] = "failed";
   } else if ((pushExit === 0 || hasPr || mergeExit !== null || isDone) && !isRetryingRound2) {
     states[3] = "done";
+  } else if (ciPassed && isFailed && !reachedPostCi) {
+    states[3] = "failed";
   } else if (ciPassed && !isFailed && !isDone && !isRetryingRound2) {
     states[3] = "active";
   }
@@ -310,9 +251,15 @@ export function deriveShipJobSteps(
   }
 
   const stageLower = (job.stage ?? "").trim().toLowerCase();
-  const hasPostMergeMarker = /^POST_MERGE\b/i.test(marker.trim()) || job.post_merge === true;
+  const trimmedMarker = marker.trim();
+  const hasPostMergeMarker =
+    /^POST_MERGE\b/i.test(trimmedMarker) ||
+    /^DEPLOY_(?:APPROVAL|APPROVED|PHASE_EXIT|EXIT|SKIPPED)\b/i.test(trimmedMarker) ||
+    job.post_merge === true;
   const hasPostMergeEvidence =
     syncExit !== null ||
+    deployExit !== null ||
+    isWaitingDeployApproval ||
     stageLower === "deploy" ||
     stageLower === "deploying" ||
     stageLower === "deployed" ||
@@ -322,7 +269,12 @@ export function deriveShipJobSteps(
 
   if (isFailedRound2Ci || isFailedPr || states[3] === "failed") {
     // keep Merge Gate pending when failure occurred in CI, Push, or Pull Request
-  } else if (isDone || syncExit !== null || (mergeExit === 0 && (hasDeployStep || isFailed))) {
+  } else if (
+    isDone ||
+    syncExit !== null ||
+    deployExit !== null ||
+    (mergeExit === 0 && (hasDeployStep || isFailed))
+  ) {
     states[5] = "done";
   } else if (isRetryingRound2) {
     states[5] = "waiting";
@@ -334,20 +286,19 @@ export function deriveShipJobSteps(
     states[5] = "failed";
   }
 
-  // Match DevDeck: a repo with no post-merge step never shows Deploy,
-  // and Deploy stays strictly monotonic (pending -> active -> done/warning/failed).
+  const deployOutcomeFailed =
+    (syncExit !== null && syncExit !== 0) || (deployExit !== null && deployExit !== 0);
   if (hasDeployStep) {
     const mergeCompleted =
       !isFailedRound2Ci && !isFailedPr && states[3] !== "failed" && mergeExit === 0;
-    if (syncExit !== null && syncExit !== 0) {
-      // The PR stays merged whatever the sync does: a done job's failed sync is a warning, not a failure.
+    if (deployOutcomeFailed) {
       states[6] = isDone ? "warning" : "failed";
     } else if (isDone) {
       states[6] = "done";
+    } else if (isWaitingDeployApproval) {
+      states[6] = "waiting";
     } else if (hasPostMergeEvidence || mergeCompleted) {
       if (isFailed) {
-        // Only mark Deploy failed when failure happened after POST_MERGE started;
-        // pre-POST_MERGE cleanup failures (e.g. remote_branch_left) land on Merge below.
         if (hasPostMergeEvidence) states[6] = "failed";
       } else {
         states[6] = "active";
@@ -355,8 +306,6 @@ export function deriveShipJobSteps(
     }
   }
 
-  // Ensure a failed/cancelled job (e.g. remote_branch_left / pre_cleanup_failed / post-merge cancel
-  // on a repo with no Deploy step) never shows every rendered step green (M2).
   const renderedStepCount = hasDeployStep ? 7 : 6;
   if (isFailed && !states.slice(0, renderedStepCount).includes("failed")) {
     let lastReached = 0;
@@ -369,18 +318,11 @@ export function deriveShipJobSteps(
     states[lastReached] = "failed";
   }
 
-  // A job cancelled or superseded while every recorded step passed did not fail: it stopped at the
-  // stage after the last one that passed (a passed ship_ci step means CI passed).
-  const recordedSteps = job.steps ?? [];
   const stopped =
     isFailed &&
     (rawState === "cancelled" || STOPPED_REASONS.has(lowerReason.trim())) &&
-    recordedSteps.every((step) => step.exit === 0);
+    !hasFailedStep;
   if (stopped) {
-    if (states[2] === "failed" && recordedSteps.some((step) => step.name === CI_STEP_NAME)) {
-      states[2] = "done";
-      states[3] = "stopped";
-    }
     for (let i = 0; i < states.length; i += 1) {
       if (states[i] === "failed") states[i] = "stopped";
     }
@@ -463,17 +405,22 @@ export function deriveShipJobSteps(
         ? job.sync_reason
           ? m(msg("exit {code}: {reason}"), { code: syncExit, reason: job.sync_reason })
           : m(msg("exit {code}"), { code: syncExit })
-        : undefined;
+        : deployExit !== null && deployExit !== 0
+          ? m(msg("exit {code}"), { code: deployExit })
+          : undefined;
     steps.push({
       id: "land",
       label: labels.land,
       state: states[6]!,
       detail:
-        states[6] === "warning"
-          ? syncDetail
-          : states[6] === "failed"
-            ? (syncDetail ?? (reason || m(msg("exit {code}"), { code: syncExit ?? "" })))
-            : undefined,
+        states[6] === "waiting"
+          ? m(msg("Post-merge deploy approval"))
+          : states[6] === "warning"
+            ? syncDetail
+            : states[6] === "failed"
+              ? (syncDetail ??
+                (reason || m(msg("exit {code}"), { code: syncExit ?? deployExit ?? "" })))
+              : undefined,
     });
   }
   return stopped

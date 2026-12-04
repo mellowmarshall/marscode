@@ -623,4 +623,114 @@ describe("ShipQueuePanel at the default window size", () => {
       .element(page.getByTestId("ship-queue-mini-anomaly"))
       .toHaveTextContent("Silent for 185s (futex_do_wait)");
   });
+
+  it("keeps ShipQueueMiniCard monotonic from On hold -> Push (resumed) -> Deploy (auto-deploy) with 7 bars", async () => {
+    const baseOnto = "f337bab64060d48b77c089d2521a86cf7b596152";
+    const headSha = "9c6552004615496efc8b3feef3c0e735437f1f54";
+    const ciSteps = [
+      { name: "ship_body_check", host: "local", exit: 0, ms: 480 },
+      { name: "ship_ci", host: "ci-host-a", exit: 0, ms: 3859 },
+    ];
+    const countBars = () => document.querySelectorAll(".h-1.flex-1.rounded-full");
+
+    // 1. On hold after CI passed: CI green, Push yellow, label "On hold".
+    const heldJob: ShipQueueJob = {
+      id: "2002",
+      state: "waiting",
+      waiting_for: "challenge",
+      has_post_merge: true,
+      rebased_onto: baseOnto,
+      steps_tip: `${baseOnto} ${headSha}`,
+      challenged_tip: headSha,
+      steps: ciSteps,
+      submitted_at: "2026-01-02T10:00:00.000Z",
+    };
+    await using s1 = await render(
+      <TooltipProvider delay={0}>
+        <div style={{ width: 220 }}>
+          <ShipQueueMiniCard
+            job={heldJob}
+            nowMs={Date.parse("2026-01-02T10:01:00.000Z")}
+            cancelling={false}
+            actionError={null}
+            onCancel={() => {}}
+            onDismiss={() => {}}
+          />
+        </div>
+      </TooltipProvider>,
+    );
+    await expect.element(page.getByText("On hold", { exact: true })).toBeVisible();
+    expect(countBars()).toHaveLength(7);
+    expect(countBars()[2]?.className).toContain("bg-success");
+    expect(countBars()[3]?.className).toContain("bg-warning");
+    await s1[Symbol.asyncDispose]();
+
+    // 2. Resumed before PUSH_EXIT=0 lands: CI stays green, Push turns blue (never regresses back to CI).
+    const resumedJob: ShipQueueJob = {
+      id: "2002",
+      state: "running",
+      has_post_merge: true,
+      rebased_onto: baseOnto,
+      steps_tip: `${baseOnto} ${headSha}`,
+      challenge_override: { reason: "low-value finding", at: "2026-01-02T10:01:20.000Z" },
+      steps: ciSteps,
+      stage: "ci",
+      last_marker: "OVERRIDDEN job=2002 reason=low-value finding",
+      submitted_at: "2026-01-02T10:00:00.000Z",
+    };
+    await using s2 = await render(
+      <TooltipProvider delay={0}>
+        <div style={{ width: 220 }}>
+          <ShipQueueMiniCard
+            job={resumedJob}
+            nowMs={Date.parse("2026-01-02T10:01:25.000Z")}
+            cancelling={false}
+            actionError={null}
+            onCancel={() => {}}
+            onDismiss={() => {}}
+          />
+        </div>
+      </TooltipProvider>,
+    );
+    await expect.element(page.getByText("Push", { exact: true })).toBeVisible();
+    expect(countBars()).toHaveLength(7);
+    expect(countBars()[2]?.className).toContain("bg-success");
+    expect(countBars()[3]?.className).toContain("bg-info");
+    await s2[Symbol.asyncDispose]();
+
+    // 3. Auto-deploy running after merge: Merge green, Deploy blue pulsing, label "Deploy".
+    const autoDeployJob: ShipQueueJob = {
+      id: "2002",
+      state: "running",
+      has_post_merge: true,
+      rebased_onto: baseOnto,
+      steps_tip: `${baseOnto} ${headSha}`,
+      steps: ciSteps,
+      push_exit: 0,
+      pr: 38,
+      merge_exit: 0,
+      stage: "deploy",
+      last_marker:
+        "DEPLOY_APPROVED job=2002 env=default sha=c971631a6320 approval=t3d_auto auto=true",
+      submitted_at: "2026-01-02T10:00:00.000Z",
+    };
+    await using _s3 = await render(
+      <TooltipProvider delay={0}>
+        <div style={{ width: 220 }}>
+          <ShipQueueMiniCard
+            job={autoDeployJob}
+            nowMs={Date.parse("2026-01-02T10:02:00.000Z")}
+            cancelling={false}
+            actionError={null}
+            onCancel={() => {}}
+            onDismiss={() => {}}
+          />
+        </div>
+      </TooltipProvider>,
+    );
+    await expect.element(page.getByText("Deploy", { exact: true })).toBeVisible();
+    expect(countBars()).toHaveLength(7);
+    expect(countBars()[5]?.className).toContain("bg-success");
+    expect(countBars()[6]?.className).toContain("bg-info");
+  });
 });
