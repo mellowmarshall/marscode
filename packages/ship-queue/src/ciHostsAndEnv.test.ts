@@ -1,5 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off - Real behavioral tests for canonical ci-hosts loader, toolchain env, and root grants.
+import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
+import * as NodeNet from "node:net";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { migrateLegacyMarscodeConfig } from "@t3tools/guard-protocol/config-home";
@@ -26,10 +28,13 @@ import {
 import { buildHostProbeScript } from "./hostProbe.ts";
 import {
   buildGrantLines,
+  buildWslProvisionLines,
   buildWslRootLines,
   formatNeedsRootMarks,
   mergeRootCommands,
+  SELF_SUDO_TOKEN,
   validateRootCommand,
+  wrapWslInteropScript,
 } from "./rootGrant.ts";
 import { buildLocalStepEnv, buildRemoteStepScript, effectiveCiTimeoutMs } from "./stepRunner.ts";
 import {
@@ -437,6 +442,90 @@ describe("tool version comparison, lacks, and root grants", () => {
       ],
     });
     expect(marks.join("\n")).toContain("NEEDS_ROOT job=job-1 host=ci-host-1");
+  });
+
+  it("buildWslProvisionLines chains apt-get update before all install groups and resolves WSL_INTEROP", async () => {
+    const wslLines = buildWslProvisionLines("Ubuntu-24.04", [
+      "/usr/bin/apt-get install -y poppler-utils",
+      "/usr/bin/apt-get install -y tesseract-ocr",
+      "/usr/bin/apt-get install -y --no-install-recommends docker-compose-v2",
+      "/usr/bin/apt-get update",
+      "/usr/bin/systemctl restart docker",
+    ]);
+    expect(wslLines).toHaveLength(2);
+    expect(wslLines[0]).toContain(
+      "/mnt/c/Windows/System32/wsl.exe -d Ubuntu-24.04 -u root -e /usr/bin/apt-get update && /mnt/c/Windows/System32/wsl.exe -d Ubuntu-24.04 -u root -e /usr/bin/apt-get install -y poppler-utils tesseract-ocr && /mnt/c/Windows/System32/wsl.exe -d Ubuntu-24.04 -u root -e /usr/bin/apt-get install -y --no-install-recommends docker-compose-v2",
+    );
+    expect(wslLines[1]).toContain(
+      "/mnt/c/Windows/System32/wsl.exe -d Ubuntu-24.04 -u root -e /usr/bin/systemctl restart docker",
+    );
+
+    const sudoLines = buildWslProvisionLines(SELF_SUDO_TOKEN, [
+      "/usr/bin/apt-get install -y poppler-utils",
+      "/usr/bin/apt-get install -y tesseract-ocr",
+      "/usr/bin/apt-get install -y --no-install-recommends docker-compose-v2",
+    ]);
+    expect(sudoLines).toEqual([
+      "/usr/bin/sudo -n /usr/bin/apt-get update && /usr/bin/sudo -n /usr/bin/apt-get install -y poppler-utils tesseract-ocr && /usr/bin/sudo -n /usr/bin/apt-get install -y --no-install-recommends docker-compose-v2",
+    ]);
+
+    const tmp = mkTempDir("sq-wsl-interop-");
+    const staleSock = NodePath.join(tmp, "1_interop");
+    const targetSock = NodePath.join(tmp, "target.sock");
+    const symlinkSock = NodePath.join(tmp, "2_interop");
+    const servers: NodeNet.Server[] = [];
+    for (const sock of [staleSock, targetSock]) {
+      const server = NodeNet.createServer();
+      await new Promise<void>((resolve, reject) => {
+        server.once("error", reject);
+        server.listen(sock, () => resolve());
+      });
+      servers.push(server);
+    }
+    NodeFS.symlinkSync(targetSock, symlinkSock);
+    try {
+      const fakeWsl = NodePath.join(tmp, "fake-wsl.sh");
+      NodeFS.writeFileSync(
+        fakeWsl,
+        `#!/usr/bin/env bash
+if [ "\${WSL_INTEROP:-}" != ${JSON.stringify(symlinkSock)} ]; then
+  echo "Invalid argument" >&2
+  exit 1
+fi
+exit 0
+`,
+        { mode: 0o755 },
+      );
+      const script = wrapWslInteropScript(
+        "Ubuntu-24.04",
+        `${fakeWsl} -d Ubuntu-24.04 -u root -e /usr/bin/true && printf 'FOUND=%s\\n' "$WSL_INTEROP"`,
+        { wslExe: fakeWsl, interopGlob: `${tmp}/*_interop` },
+      );
+
+      for (const initialInterop of ["", staleSock]) {
+        const res = NodeChildProcess.spawnSync("bash", ["-c", script], {
+          encoding: "utf8",
+          env: { PATH: process.env.PATH, WSL_INTEROP: initialInterop },
+        });
+        expect(res.status, res.stderr).toBe(0);
+        expect(res.stdout.trim()).toBe(`FOUND=${symlinkSock}`);
+      }
+
+      // When no interop socket works, the command still runs and surfaces wsl.exe's error.
+      const noneScript = wrapWslInteropScript(
+        "Ubuntu-24.04",
+        `${fakeWsl} -d Ubuntu-24.04 -u root -e /usr/bin/true`,
+        { wslExe: fakeWsl, interopGlob: `${tmp}/missing_*_interop` },
+      );
+      const missingRes = NodeChildProcess.spawnSync("bash", ["-c", noneScript], {
+        encoding: "utf8",
+        env: { PATH: process.env.PATH, WSL_INTEROP: "" },
+      });
+      expect(missingRes.status).toBe(1);
+      expect(missingRes.stderr).toContain("Invalid argument");
+    } finally {
+      for (const s of servers) s.close();
+    }
   });
 
   it("ignores forged HOME when resolving ci-hosts.json outside HOST_GUARDS_TEST", () => {

@@ -7,6 +7,11 @@ import { evidenceDir, evidencePackScript, unpackEvidence } from "./ciEvidence.ts
 import { remoteServiceShell, startCiServices, stopCiServices } from "./ciServicesRun.ts";
 import { declaredStepPaths, type ShipDeclaration } from "./declaration.ts";
 import { git } from "./gitQueries.ts";
+import {
+  buildRemotePassProofScript,
+  parseRemotePassProof,
+  type RemotePassProof,
+} from "./remotePassProof.ts";
 import { runRemoteStep, type StepJobContext } from "./stepRunner.ts";
 import { sshRemoteCommandRunner, type RemoteCommandRunner } from "./sshExec.ts";
 import { buildToolchainShellSetup, formatDataRootShell } from "./toolchainEnv.ts";
@@ -32,7 +37,7 @@ export type RemoteCiResult =
   | { readonly kind: "infra"; readonly detail: string }
   /** The job's own files refuse its services there: no other host would start them either. */
   | { readonly kind: "refused"; readonly detail: string }
-  | { readonly kind: "ran" };
+  | { readonly kind: "ran"; readonly passProof?: RemotePassProof | undefined };
 
 export interface RemoteCiInput {
   readonly host: CiHostEntry & { readonly ssh: string };
@@ -45,6 +50,8 @@ export interface RemoteCiInput {
   readonly services?: CiServicePlan | null | undefined;
   /** Each services setup and teardown, timed, for the job's own record. */
   readonly onServiceTiming?: ((name: string, ms: number, ok: boolean) => void) | undefined;
+  /** Host probe script to capture remote checkout + tool proof before teardown when steps pass. */
+  readonly passProbeScript?: string | undefined;
   readonly run: ProcessRunner;
   readonly runRemote?: RemoteCommandRunner | undefined;
   readonly log: (text: string) => void;
@@ -244,6 +251,7 @@ export async function runRemoteCi(input: RemoteCiInput): Promise<RemoteCiResult>
       stepCtx = { ...stepCtx, ciServiceEnv: started.env };
     }
     input.log(`running CI on ${host.name} (worktree ${worktree} of ${cloneDir})`);
+    let stopped = false;
     for (const [index, step] of input.steps.entries()) {
       const started = input.nowMs();
       const res = await runRemoteStep({
@@ -268,9 +276,27 @@ export async function runRemoteCi(input: RemoteCiInput): Promise<RemoteCiResult>
       if (res.exitCode !== 0) {
         await fetchEvidence(input, runRemote, setup, worktree, res.exitCode);
       }
-      if (!passed) break;
+      if (!passed) {
+        stopped = true;
+        break;
+      }
     }
-    return { kind: "ran" };
+    let passProof: RemotePassProof | undefined;
+    if (!stopped && input.steps.length > 0 && input.passProbeScript) {
+      const proofScript = buildRemotePassProofScript({
+        setup,
+        worktree,
+        excludes: input.decl.passExcludes,
+        probeScript: input.passProbeScript,
+      });
+      const proofRes = await runRemote(host.ssh, proofScript, { timeoutMs: 120_000 }).catch(
+        () => null,
+      );
+      if (proofRes && proofRes.exitCode === 0) {
+        passProof = parseRemotePassProof(proofRes.stdout);
+      }
+    }
+    return { kind: "ran", ...(passProof ? { passProof } : {}) };
   } finally {
     // Pass, fail, a lost step or a cancel: the job's project goes before its worktree.
     if (services) {

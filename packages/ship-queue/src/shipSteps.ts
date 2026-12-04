@@ -12,6 +12,7 @@ import { failureStageSummary } from "./failureSummary.ts";
 import { jobPassRecord, jobPassReuse } from "./jobPassRecords.ts";
 import { checkoutIsPinned, git, gitOut, passKey } from "./gitQueries.ts";
 import { planPrePush, prePushStep } from "./prePushCi.ts";
+import type { RemotePassProof } from "./remotePassProof.ts";
 import { appendLog, jobBodyPath, jobDir, mark, readJob, updateJob } from "./jobStore.ts";
 import { runLocalStep, type StepJobContext } from "./stepRunner.ts";
 import type { JobRecord, ShipQueueDeps, StepTiming } from "./types.ts";
@@ -183,6 +184,7 @@ export async function runDeclaredSteps(
     }
     // Each step's own output: a pass record is attested only by its own stage's word.
     const stepOutputs = new Map<string, string>();
+    let remoteProof: RemotePassProof | undefined;
     const runSteps = async (
       steps: ReadonlyArray<CiStep>,
       remoteAllowed: boolean,
@@ -199,7 +201,10 @@ export async function runDeclaredSteps(
         timings,
         appendOutput,
       });
-      if (ci.kind === "pass") for (const [name, out] of ci.outputs) stepOutputs.set(name, out);
+      if (ci.kind === "pass") {
+        for (const [name, out] of ci.outputs) stepOutputs.set(name, out);
+        remoteProof = ci.remotePassProof;
+      }
       if (ci.kind === "wait") return { kind: "wait" };
       if (ci.kind === "cancelled") return { kind: "fail", reason: "cancelled" };
       if (ci.kind === "fail") {
@@ -228,7 +233,9 @@ export async function runDeclaredSteps(
       if (stopped) return stopped;
       const ran = timings.findLast((t) => t.name === "ship_ci");
       const output = stepOutputs.get("ship_ci");
-      if (ran && output !== undefined) await jobPassRecord({ ...passRef, host: ran.host, output });
+      if (ran && output !== undefined) {
+        await jobPassRecord({ ...passRef, host: ran.host, output, remoteProof });
+      }
     }
     if (hook.kind === "hook") {
       // Install ran here: the hook judges the pinned commit only, never files install rewrote.

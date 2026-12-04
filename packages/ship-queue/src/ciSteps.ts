@@ -30,6 +30,7 @@ import {
   readJob,
   updateJob,
 } from "./jobStore.ts";
+import { remotePassProbeScriptFor, type RemotePassProof } from "./remotePassProof.ts";
 import { runLocalStep, type StepHook, type StepJobContext } from "./stepRunner.ts";
 import type { JobRecord, ProcessResult, ShipQueueDeps, StepTiming } from "./types.ts";
 
@@ -45,7 +46,11 @@ export const ciOutputPath = (root: string, id: string) =>
 
 export type CiStepsOutcome =
   /** `outputs`: each step's own combined output, by step name (its pass record reads only its own). */
-  | { readonly kind: "pass"; readonly outputs: ReadonlyMap<string, string> }
+  | {
+      readonly kind: "pass";
+      readonly outputs: ReadonlyMap<string, string>;
+      readonly remotePassProof?: RemotePassProof | undefined;
+    }
   | { readonly kind: "wait" }
   | { readonly kind: "cancelled" }
   | { readonly kind: "fail"; readonly reason: string; readonly failed?: FailedStep | undefined };
@@ -190,6 +195,7 @@ export async function runCiSteps(input: {
   readonly appendOutput?: boolean | undefined;
   /** A recorded or token-less merge gate: no PR body reaches the steps, here or remote. */
   readonly withholdBody?: boolean | undefined;
+  readonly manifestPath?: string | undefined;
 }): Promise<CiStepsOutcome> {
   const { deps, job, decl, timings } = input;
   const log = (text: string) => appendLog(deps.root, job.id, text);
@@ -328,6 +334,7 @@ export async function runCiSteps(input: {
       }),
     );
     let ranRemote = false;
+    let remotePassProof: RemotePassProof | undefined;
     if (
       placement.kind === "remote" &&
       placement.host.ssh &&
@@ -357,6 +364,10 @@ export async function runCiSteps(input: {
           secrets,
           services,
           onServiceTiming: serviceTiming(remoteHost),
+          passProbeScript: remotePassProbeScriptFor(decl, {
+            manifestPath: input.manifestPath,
+            env: process.env,
+          }),
           run: deps.run,
           runRemote: deps.runRemote,
           log,
@@ -372,6 +383,7 @@ export async function runCiSteps(input: {
         log(`CI host ${remoteHost} unavailable (${remote.detail}); CI runs on this host`);
       } else {
         ranRemote = true;
+        remotePassProof = remote.passProof;
       }
     }
     if (!ranRemote && placement.kind === "remote") {
@@ -471,7 +483,7 @@ export async function runCiSteps(input: {
     }
     if (cancelled()) return { kind: "cancelled" };
     const own = new Map([...results].map(([name, res]) => [name, combinedOutput(res)] as const));
-    return { kind: "pass", outputs: own };
+    return { kind: "pass", outputs: own, ...(remotePassProof ? { remotePassProof } : {}) };
   } finally {
     await revokeJobDopplerTokens({ deps: doppler, root: deps.root, jobId: job.id, log });
     if (readJob(deps.root, job.id)?.ci_lease) updateJob(deps.root, job.id, { ci_lease: undefined });

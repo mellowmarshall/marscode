@@ -140,6 +140,38 @@ export function mergeRootCommands(cmds: ReadonlyArray<string>): ReadonlyArray<st
   return merged.map((m) => m.filter(Boolean).join(" "));
 }
 
+const APT_UPDATE_CMD = "/usr/bin/apt-get update";
+const APT_INSTALL_PREFIX = "/usr/bin/apt-get install ";
+
+/** Wraps a WSL root command so non-interactive SSH shells resolve a working `WSL_INTEROP` socket. */
+export function wrapWslInteropScript(
+  distro: string,
+  commandExpr: string,
+  options: {
+    readonly wslExe?: string | undefined;
+    readonly interopGlob?: string | undefined;
+  } = {},
+): string {
+  if (!DISTRO_RE.test(distro)) {
+    throw new Error(`the WSL distro ${JSON.stringify(distro)} is not a name of [A-Za-z0-9._-]`);
+  }
+  const wslExe = options.wslExe ?? WSL_EXE;
+  const interopGlob = options.interopGlob ?? "/run/WSL/*_interop";
+  return [
+    `_sq_wsl_ok() { ${wslExe} -d ${distro} -u root -e /usr/bin/true >/dev/null 2>&1; }`,
+    'if [ -z "${WSL_INTEROP:-}" ] || ! _sq_wsl_ok; then',
+    `  for _sq_sock in $(ls -dt ${interopGlob} 2>/dev/null); do`,
+    '    [ -S "$_sq_sock" ] || continue',
+    '    if WSL_INTEROP="$_sq_sock" _sq_wsl_ok; then',
+    '      export WSL_INTEROP="$_sq_sock"',
+    "      break",
+    "    fi",
+    "  done",
+    "fi",
+    commandExpr,
+  ].join("\n");
+}
+
 /** Formats root commands for direct execution on a WSL host or passwordless-sudo Linux guest. */
 export function buildWslRootLines(
   distro: string,
@@ -152,6 +184,44 @@ export function buildWslRootLines(
     throw new Error(`the WSL distro ${JSON.stringify(distro)} is not a name of [A-Za-z0-9._-]`);
   }
   return mergeRootCommands(cmds).map((line) => `${WSL_EXE} -d ${distro} -u root -e ${line}`);
+}
+
+/**
+ * Formats root provisioning scripts for WSL hosts and passwordless-sudo guests: chains
+ * `apt-get update` ahead of all `apt-get install` groups inside one ordered shell command so no
+ * install runs after a failed update, and discovers a live `WSL_INTEROP` socket over SSH.
+ */
+export function buildWslProvisionLines(
+  distro: string,
+  cmds: ReadonlyArray<string>,
+): ReadonlyArray<string> {
+  const merged = mergeRootCommands(cmds);
+  if (distro !== SELF_SUDO_TOKEN && !DISTRO_RE.test(distro)) {
+    throw new Error(`the WSL distro ${JSON.stringify(distro)} is not a name of [A-Za-z0-9._-]`);
+  }
+  const prefixLine = (line: string) =>
+    distro === SELF_SUDO_TOKEN
+      ? `/usr/bin/sudo -n ${line}`
+      : `${WSL_EXE} -d ${distro} -u root -e ${line}`;
+
+  const installs = merged.filter((line) => line.startsWith(APT_INSTALL_PREFIX));
+  const aptSteps =
+    installs.length > 0
+      ? [APT_UPDATE_CMD, ...installs]
+      : merged.includes(APT_UPDATE_CMD)
+        ? [APT_UPDATE_CMD]
+        : [];
+  const otherSteps = merged.filter(
+    (line) => line !== APT_UPDATE_CMD && !line.startsWith(APT_INSTALL_PREFIX),
+  );
+  const exprs = [
+    ...(aptSteps.length > 0 ? [aptSteps.map(prefixLine).join(" && ")] : []),
+    ...otherSteps.map(prefixLine),
+  ];
+
+  return exprs.map((expr) =>
+    distro === SELF_SUDO_TOKEN ? expr : wrapWslInteropScript(distro, expr),
+  );
 }
 
 /** Formats owner-run grant commands (with `ssh -t` when `ssh` is non-empty). */

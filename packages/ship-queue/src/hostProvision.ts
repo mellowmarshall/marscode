@@ -21,7 +21,7 @@ import {
   resolveTargetPayloadSha,
 } from "./payloadBundles.ts";
 import {
-  buildWslRootLines,
+  buildWslProvisionLines,
   expandRootCommand,
   rootCommandOf,
   SELF_SUDO_TOKEN,
@@ -384,7 +384,7 @@ export async function provisionCiHost(input: {
       }
       if (rootCmds.length > 0) {
         let rootOk = true;
-        for (const cmd of buildWslRootLines(selfRootToken, rootCmds)) {
+        for (const cmd of buildWslProvisionLines(selfRootToken, rootCmds)) {
           const res = await execOnHost(host, cmd, input.deps, { timeoutMs: 15 * 60_000 });
           const line =
             res.exitCode === 0
@@ -394,6 +394,7 @@ export async function provisionCiHost(input: {
           if (res.exitCode !== 0) {
             rootOk = false;
             if (!failed) failed = line;
+            break;
           }
         }
         if (rootOk) {

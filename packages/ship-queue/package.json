@@ -134,6 +134,10 @@
       "types": "./src/processLocks.ts",
       "import": "./src/processLocks.ts"
     },
+    "./remotePassProof": {
+      "types": "./src/remotePassProof.ts",
+      "import": "./src/remotePassProof.ts"
+    },
     "./repoRequirements": {
       "types": "./src/repoRequirements.ts",
       "import": "./src/repoRequirements.ts"
