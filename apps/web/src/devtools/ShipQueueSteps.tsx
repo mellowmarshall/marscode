@@ -110,31 +110,46 @@ export function deriveShipJobSteps(
     !lowerReason.startsWith("merge ") &&
     !lowerReason.includes("(merged)") &&
     /(?:^|[\s_-])pr(?:_|\s|$)/i.test(lowerReason);
-  const isFailedPr = isFailed && pushExit === 0 && isPrFailureReason;
-  const isFailedRound2BeforeMerge =
-    isFailed &&
-    (mergeExit === 75 || (mergeRetries > 0 && mergeExit === null)) &&
-    !lowerReason.startsWith("merge ");
-  const isFailedRound2Ci =
-    isFailedRound2BeforeMerge && !isFailedPr && (pushExit === null || pushExit === 0);
-
   const recordedSteps = job.steps ?? [];
   const hasFailedStep = recordedSteps.some(
     (step) => typeof step.exit === "number" && step.exit !== 0,
   );
+  const hasFailedPreMergeStep = recordedSteps.some(
+    (step) =>
+      step.name !== "ship_merge" &&
+      step.name !== "ship_post_merge" &&
+      typeof step.exit === "number" &&
+      step.exit !== 0,
+  );
   const lastCiStep = recordedSteps.findLast((step) => step.name === CI_STEP_NAME);
+  const hasRound2CiSignal =
+    hasFailedPreMergeStep ||
+    lowerReason.startsWith("ci ") ||
+    lowerReason.startsWith("rebase") ||
+    lowerReason.startsWith("steps_extract") ||
+    lowerReason.startsWith("declaration ");
+  const isFailedPr = isFailed && pushExit === 0 && isPrFailureReason;
+  const isFailedRound2BeforeMerge =
+    isFailed &&
+    !lowerReason.startsWith("merge ") &&
+    (mergeExit === 75 || (mergeRetries > 0 && mergeExit === null && hasRound2CiSignal));
+  const isFailedRound2Ci =
+    isFailedRound2BeforeMerge && !isFailedPr && (pushExit === null || pushExit === 0);
+
   const stepsTip = job.steps_tip?.trim() ?? "";
   const rebasedOnto = job.rebased_onto?.trim() ?? "";
   const tipSpace = stepsTip.indexOf(" ");
   const stepsTipCurrent =
     stepsTip !== "" &&
     (!rebasedOnto || tipSpace < 0 || stepsTip.slice(0, tipSpace) === rebasedOnto);
+  const stepsTipStale = stepsTip !== "" && !stepsTipCurrent;
   const reachedPostCi =
     !isFailedRound2Ci && (pushExit !== null || hasPr || mergeExit !== null || isDone);
   const ciRecordedPassed =
     !isFailedRound2Ci &&
     !isRetryingRound2 &&
-    !hasFailedStep &&
+    !hasFailedPreMergeStep &&
+    !stepsTipStale &&
     (stepsTipCurrent ||
       Boolean(job.challenged_tip) ||
       Boolean(job.challenge_override) ||

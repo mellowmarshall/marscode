@@ -980,6 +980,36 @@ describe("deriveShipJobSteps", () => {
       ["pr", "pending"],
       ["merge", "pending"],
     ]);
+
+    // Merge-gate / precondition failures after a transient merge retry blame Merge Gate, never CI.
+    for (const mergeReason of ["merge_gate pr=38", "precondition pr=38"]) {
+      const mergeGateFail = deriveShipJobSteps(
+        {
+          id: "2004",
+          state: "failed",
+          rebased_onto: baseOnto,
+          steps_tip: `${baseOnto} ${headSha}`,
+          steps: [...passedSteps, { name: "ship_merge", host: "local", exit: 76, ms: 200 }],
+          push_exit: 0,
+          pr: 38,
+          merge_retries: 1,
+          reason: mergeReason,
+        },
+        LABELS,
+      );
+      expect(
+        mergeGateFail.map((s) => [s.id, s.state]),
+        mergeReason,
+      ).toEqual([
+        ["queued", "done"],
+        ["watcher", "done"],
+        ["ci", "done"],
+        ["push", "done"],
+        ["pr", "done"],
+        ["merge", "failed"],
+      ]);
+      expect(mergeGateFail.find((s) => s.id === "merge")?.detail).toBe(mergeReason);
+    }
   });
 });
 
