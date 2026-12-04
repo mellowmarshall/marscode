@@ -300,6 +300,10 @@ export const make = (
       }
 
       if (updates.length > 0) {
+        // Restore the timestamp Git's racy check reads; update-index advances it.
+        const { mtime } = yield* fileSystem.stat(input.indexFile);
+        const indexTime = Option.isSome(mtime) ? Math.floor((mtime.value.getTime() - 1) / 1000) : 0;
+        if (indexTime <= 0) return undefined;
         yield* execute({
           operation,
           cwd: input.topLevel,
@@ -307,6 +311,7 @@ export const make = (
           stdin: `${updates.join("\0")}\0`,
           env: input.env,
         });
+        yield* fileSystem.utimes(input.indexFile, indexTime, indexTime);
       }
       return meta.tree;
     },
