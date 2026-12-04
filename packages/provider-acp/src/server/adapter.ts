@@ -10455,7 +10455,17 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   } else {
                     rollbackOfferedAppContext();
                   }
-                  if (context.finalized || followsAgentWorkState || superseded()) return;
+                  if (context.finalized || superseded()) return;
+                  if (followsAgentWorkState) {
+                    if (
+                      context.interrupted &&
+                      !context.workAccepted &&
+                      result.stopReason === "cancelled"
+                    ) {
+                      yield* finalizeTurn(context, "interrupted");
+                    }
+                    return;
+                  }
                   // ACP v2 reports a failed prompt through its idle stop reason, not an RPC error.
                   const outcome =
                     settle.checkPromptOutcome === undefined ||
