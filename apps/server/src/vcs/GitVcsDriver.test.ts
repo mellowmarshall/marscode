@@ -2709,6 +2709,7 @@ it.effect("restores and deletes checkpoints inside populated submodules", () =>
       path.join(root, file),
     );
     const checkpointRef = CheckpointRef.make("refs/t3/checkpoints/submodules");
+    const copyRef = CheckpointRef.make("refs/t3/checkpoints/submodules-copy");
     yield* fileSystem.writeFileString(files[1]!, "captured\n");
     yield* driver.checkpoints.captureCheckpoint({ cwd: root, checkpointRef });
 

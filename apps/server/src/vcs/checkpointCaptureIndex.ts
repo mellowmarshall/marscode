@@ -243,7 +243,7 @@ export const make = (
       // Records are ":<old mode> <new mode> <old oid> <new oid> <status> NUL <path> NUL".
       const fields = diff.stdout.split("\0");
       const updates: string[] = [];
-      const candidates: Array<{ path: string; mode: string; oid: string }> = [];
+      const candidates: Array<{ path: string; oid: string }> = [];
       const kept = new Set<string>();
       for (let field = 0; field + 1 < fields.length; field += 2) {
         const [oldMode = "", newMode = "", oldOid = "", newOid = ""] =
@@ -251,7 +251,12 @@ export const make = (
         const entryPath = fields[field + 1]!;
         // U+FFFD marks a name that is not UTF-8 and so cannot be fed back to Git from here.
         if (entryPath.includes("�")) return undefined;
-        if (!staged(entryPath) || oldMode === "000000") {
+        if (
+          !staged(entryPath) ||
+          oldMode === "000000" ||
+          // A kept gitlink HEAD lacks makes add -A run git status inside that nested checkout.
+          (oldMode === "160000" && newMode === "000000")
+        ) {
           // HEAD's entry, as a rebuilt index holds it; add -A then decides as it would there.
           updates.push(
             newMode === "000000"
@@ -259,7 +264,7 @@ export const make = (
               : `${newMode} ${newOid}\t${entryPath}`,
           );
         } else if (newMode === "000000") {
-          candidates.push({ path: entryPath, mode: oldMode, oid: oldOid });
+          candidates.push({ path: entryPath, oid: oldOid });
         } else if (oldMode !== "160000") {
           kept.add(oldOid);
         }
@@ -274,7 +279,7 @@ export const make = (
         for (const entry of candidates) {
           if (dropped.has(entry.path)) {
             updates.push(`0 ${entry.oid}\t${entry.path}`);
-          } else if (entry.mode !== "160000") {
+          } else {
             kept.add(entry.oid);
           }
         }
