@@ -573,6 +573,35 @@
       "floor": {
         "tools": ["sccache"]
       }
+    },
+    {
+      "name": "versitygw",
+      "file": "infra/ci-host/ci-hosts.json",
+      "lines": ["versitygw"],
+      "datasource": "github-releases",
+      "depName": "versity/versitygw",
+      "extractVersion": "^v(?<version>.+)$",
+      "match": "\"versitygw\": \\{[^\\n]*?\"install\": \"v=(?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+);",
+      "assets": {
+        "linux-x64": "https://github.com/versity/versitygw/releases/download/v{v}/versitygw_v{v}_Linux_x86_64.tar.gz",
+        "linux-arm64": "https://github.com/versity/versitygw/releases/download/v{v}/versitygw_v{v}_Linux_arm64.tar.gz",
+        "darwin-arm64": "https://github.com/versity/versitygw/releases/download/v{v}/versitygw_v{v}_Darwin_arm64.tar.gz"
+      },
+      "sums": {
+        "kind": "list",
+        "url": "https://github.com/versity/versitygw/releases/download/v{v}/checksums.txt"
+      },
+      "writer": {
+        "kind": "case",
+        "labels": {
+          "linux-x64": "'Linux x86_64')",
+          "linux-arm64": "'Linux aarch64')",
+          "darwin-arm64": "'Darwin arm64')"
+        }
+      },
+      "floor": {
+        "tools": ["versitygw"]
+      }
     }
   ],
   "unmanaged": [
@@ -632,6 +661,7 @@
     "pnpm": "npm checks the package's integrity; its registry signatures need the npm CLI (npm audit signatures)",
     "fly": "flyctl's release publishes checksums and no signature",
     "vp": "the release publishes vp-checksums.txt and no GPG signature of it",
-    "sccache": "mozilla/sccache releases publish per-asset .sha256 sidecars and no GPG signature"
+    "sccache": "mozilla/sccache releases publish per-asset .sha256 sidecars and no GPG signature",
+    "versitygw": "the release publishes checksums.txt and no signature of it"
   }
 }

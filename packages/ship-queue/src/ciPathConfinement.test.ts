@@ -59,7 +59,93 @@ describe("ci-hosts catalog bins, pdftoppm, and tesseract", () => {
     expect(tc.pdftoppm?.bins).toContain("pdfinfo");
     expect(tc.tesseract?.root?.linux).toBe("/usr/bin/apt-get install -y tesseract-ocr");
     expect(tc.tesseract?.bins).toEqual(["tesseract"]);
+    expect(tc.postgres?.root?.linux).toBe(
+      "/usr/bin/apt-get install -y postgresql-18 postgresql-18-pgvector",
+    );
+    expect(tc.postgres?.bins).toEqual([
+      "psql",
+      "pg_dump",
+      "pg_restore",
+      "pg_isready",
+      "initdb",
+      "pg_ctl",
+      "postgres",
+    ]);
+    expect(tc.redis?.root?.linux).toBe("/usr/bin/apt-get install -y redis-server");
+    expect(tc.redis?.bins).toEqual(["redis-server", "redis-cli"]);
+    expect(tc.nginx?.root?.linux).toBe("/usr/bin/apt-get install -y nginx");
+    expect(tc.nginx?.bins).toEqual(["nginx"]);
+    expect(tc.versitygw?.install).toContain("versitygw_v");
+    expect(tc.versitygw?.bins).toEqual(["versitygw"]);
     expect(tc.linux?.bins).toEqual([]);
+  });
+
+  it("enforces postgres/redis/nginx/versitygw confinement and probes OpenSSL 3.5+ on nginx", () => {
+    const tc = trackedCatalogToolchain();
+    const emptyPlan = resolveConfinedCiToolPlan({ toolchain: tc, declaredTools: [] });
+    expect(emptyPlan.blockedBins.psql).toBe("postgres");
+    expect(emptyPlan.blockedBins.pg_dump).toBe("postgres");
+    expect(emptyPlan.blockedBins["redis-server"]).toBe("redis");
+    expect(emptyPlan.blockedBins.nginx).toBe("nginx");
+    expect(emptyPlan.blockedBins.versitygw).toBe("versitygw");
+
+    const nativePlan = resolveConfinedCiToolPlan({
+      toolchain: tc,
+      declaredTools: ["postgres", "redis", "nginx", "versitygw"],
+    });
+    for (const bin of ["psql", "pg_dump", "initdb", "redis-server", "nginx", "versitygw"]) {
+      expect(nativePlan.allowedBins).toContain(bin);
+      expect(nativePlan.blockedBins[bin]).toBeUndefined();
+    }
+
+    const probeNginx = (configureArgs: string, verLine: string) => {
+      const root = makeTmp("sq-nginx-probe-");
+      const binDir = NodePath.join(root, "bin");
+      NodeFS.mkdirSync(binDir, { recursive: true });
+      for (const util of [
+        "bash",
+        "cat",
+        "grep",
+        "head",
+        "mktemp",
+        "rm",
+        "timeout",
+        "tr",
+        "uname",
+      ]) {
+        for (const dir of ["/usr/bin", "/bin"]) {
+          const cand = NodePath.join(dir, util);
+          if (NodeFS.existsSync(cand)) {
+            NodeFS.symlinkSync(cand, NodePath.join(binDir, util));
+            break;
+          }
+        }
+      }
+      writeExec(
+        binDir,
+        "nginx",
+        `if [ "\${1:-}" = "-V" ]; then echo ${JSON.stringify(configureArgs)} >&2; else echo ${JSON.stringify(verLine)} >&2; fi`,
+      );
+      const miniManifest: CiHostsManifest = {
+        schema: 1,
+        hosts: [{ name: "hub", ssh: null, role: "ci", priority: 1, data_root: "/data/Dev" }],
+        toolchain: { nginx: tc.nginx! },
+      };
+      const res = NodeChildProcess.spawnSync("bash", ["-c", buildHostProbeScript(miniManifest)], {
+        cwd: root,
+        encoding: "utf8",
+        env: { HOME: root, PATH: binDir },
+      });
+      expect(res.status).toBe(0);
+      return parseProbeOutput(res.stdout).nginx;
+    };
+
+    expect(probeNginx("built with OpenSSL 3.5.5 27 Jan 2026", "nginx version: nginx/1.28.3")).toBe(
+      "1.28.3",
+    );
+    expect(probeNginx("built with OpenSSL 3.0.13 30 Jan 2024", "nginx version: nginx/1.28.3")).toBe(
+      "missing",
+    );
   });
 
   it("reports missing (never 1) when pdftoppm and tesseract are absent on PATH", () => {
