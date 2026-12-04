@@ -8,6 +8,13 @@ import * as Schema from "effect/Schema";
 
 import type * as VcsDriver from "./VcsDriver.ts";
 import * as VcsProcess from "./VcsProcess.ts";
+import {
+  LIST_MAX_OUTPUT_BYTES,
+  makeCaptureIndexUnchanged,
+  makeNoLongerStaged,
+  stagedPaths,
+  type CaptureIndexLocation,
+} from "./checkpointCaptureIndexProbe.ts";
 
 /**
  * Each checkpoint scope keeps the scratch index of its last capture, so the next capture's
@@ -18,7 +25,6 @@ const DIRECTORY = "t3-checkpoint-indexes";
 // Archived threads stop capturing; their indexes age out instead of waiting for a delete.
 const IDLE_MS = 14 * 24 * 60 * 60 * 1000;
 const MAX_INDEXES = 32;
-const LIST_MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
 
 const operation = VcsProcess.CHECKPOINT_CAPTURE_OPERATION;
 
@@ -121,7 +127,14 @@ export const make = (
     );
     return { scope, cwd: input.cwd, directory };
   };
-  type Location = ReturnType<typeof locate>;
+  const noLongerStaged = makeNoLongerStaged(execute, fileSystem, path);
+  const unchanged = makeCaptureIndexUnchanged(
+    execute,
+    fileSystem,
+    path,
+    decodeMeta,
+    noLongerStaged,
+  );
 
   /**
    * What decides the blob `git add` records for a file whose stat is unchanged, outside the files
@@ -181,7 +194,7 @@ export const make = (
    */
   const claim = Effect.fn("GitVcsDriver.checkpoints.claimCaptureIndex")(
     function* (input: {
-      readonly location: Location;
+      readonly location: CaptureIndexLocation;
       readonly fingerprint: string;
       readonly topLevel: string;
       readonly prefix: string;
@@ -208,15 +221,8 @@ export const make = (
       ) {
         return undefined;
       }
-      const excluded = input.excludePaths.map(
-        (entry) => `${input.prefix}${entry.replace(/^\.\//, "").replace(/\/+$/, "")}`,
-      );
-      if (excluded.some((entry) => entry === input.prefix || /(?:^|\/)\.\.(?:\/|$)/.test(entry))) {
-        return undefined;
-      }
-      const staged = (entryPath: string) =>
-        entryPath.startsWith(input.prefix) &&
-        !excluded.some((entry) => entryPath === entry || entryPath.startsWith(`${entry}/`));
+      const staged = stagedPaths(input);
+      if (staged === undefined) return undefined;
 
       const diff = yield* execute({
         operation,
@@ -260,62 +266,13 @@ export const make = (
       }
 
       if (candidates.length > 0) {
-        // Paths HEAD lacks are untracked to a rebuilt index: add -A skips them once ignored,
-        // and stages a directory that became a repository as one gitlink.
-        // ./ avoids leading : pathspec magic; check-ignore rejects --literal-pathspecs.
-        const stdin = candidates.map((entry) => `./${entry.path}\0`).join("");
-        const ignored = yield* execute({
-          operation,
-          cwd: input.topLevel,
-          args: ["check-ignore", "--no-index", "-z", "--stdin"],
-          stdin,
-          allowNonZeroExit: true,
-          maxOutputBytes: Buffer.byteLength(stdin),
-          outputMode: "error",
-        });
-        if (ignored.exitCode > 1) return undefined;
-        const ignoredPaths = new Set(
-          ignored.stdout.split("\0").map((entryPath) => entryPath.replace(/^\.\//, "")),
+        const dropped = yield* noLongerStaged(
+          input.topLevel,
+          candidates.map((entry) => entry.path),
         );
-        const directories = new Set<string>();
+        if (dropped === undefined) return undefined;
         for (const entry of candidates) {
-          for (
-            let end = entry.path.lastIndexOf("/");
-            end > 0 && !directories.has(entry.path.slice(0, end));
-            end = entry.path.lastIndexOf("/", end - 1)
-          ) {
-            directories.add(entry.path.slice(0, end));
-          }
-        }
-        // A gitlink whose directory lost its repository is a plain folder that add -A descends into.
-        for (const entry of candidates) if (entry.mode === "160000") directories.add(entry.path);
-        const repositories = new Set<string>();
-        yield* Effect.forEach(
-          directories,
-          (directory) =>
-            fileSystem.exists(path.join(input.topLevel, directory, ".git")).pipe(
-              Effect.map((exists) => {
-                if (exists) repositories.add(directory);
-              }),
-            ),
-          { concurrency: 64, discard: true },
-        );
-        const insideRepository = (entryPath: string) => {
-          for (
-            let end = entryPath.lastIndexOf("/");
-            end > 0;
-            end = entryPath.lastIndexOf("/", end - 1)
-          ) {
-            if (repositories.has(entryPath.slice(0, end))) return true;
-          }
-          return false;
-        };
-        for (const entry of candidates) {
-          if (
-            ignoredPaths.has(entry.path) ||
-            insideRepository(entry.path) ||
-            (entry.mode === "160000" && !repositories.has(entry.path))
-          ) {
+          if (dropped.has(entry.path)) {
             updates.push(`0 ${entry.oid}\t${entry.path}`);
           } else if (entry.mode !== "160000") {
             kept.add(entry.oid);
@@ -381,7 +338,7 @@ export const make = (
   /** Keeps a published capture's index, hard-linked before anything else rewrote it, for the next. */
   const save = Effect.fn("GitVcsDriver.checkpoints.saveCaptureIndex")(
     function* (input: {
-      readonly location: Location;
+      readonly location: CaptureIndexLocation;
       readonly indexFile: string;
       readonly tree: string;
       readonly fingerprint: string;
@@ -444,5 +401,5 @@ export const make = (
       ),
   );
 
-  return { locate, fingerprint, claim, attributesChanged, save };
+  return { locate, fingerprint, claim, unchanged, attributesChanged, save };
 };
