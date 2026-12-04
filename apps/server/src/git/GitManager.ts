@@ -2114,17 +2114,13 @@ export const make = Effect.gen(function* () {
     },
   ) {
     const headContext = yield* resolveBranchHeadContext(cwd, details);
-    if (details.upstreamRef === null || headContext.remoteName === null) {
+    if (details.upstreamRef === null) {
       const remoteName = yield* findPublishedBranchRemote(cwd, details.branch).pipe(
         Effect.orElseSucceed(() => null),
       );
       if (remoteName !== null && remoteName !== headContext.remoteName) {
         return {
-          headContext: yield* resolveBranchHeadContext(cwd, {
-            branch: details.branch,
-            upstreamRef: null,
-            remoteName,
-          }),
+          headContext: yield* resolveBranchHeadContext(cwd, { ...details, remoteName }),
           lookup: true,
         };
       }
@@ -3345,11 +3341,9 @@ export const make = Effect.gen(function* () {
           detail: `Saved upstream for ${branch} is incomplete.`,
         });
       }
-      remoteName = publishedRemoteName(savedRemoteName);
-      if (remoteName !== null) {
-        const upstreamBranch = savedRemoteRef.replace(/^refs\/heads\//, "");
-        upstreamRef = `${remoteName}/${upstreamBranch}`;
-      }
+      remoteName = savedRemoteName;
+      const upstreamBranch = savedRemoteRef.replace(/^refs\/heads\//, "");
+      upstreamRef = `${remoteName}/${upstreamBranch}`;
     } else if (!localBranchExists) {
       const trackingRemotes = yield* remember(
         `trackingRemotes\u0000${branch}`,
@@ -3767,7 +3761,6 @@ export const make = Effect.gen(function* () {
           Effect.flatMap((target) =>
             gitCore.refreshCheckedOutBranch({
               cwd: worktreePath,
-              branch: localPullRequestBranch,
               targetCommit: target.commitSha,
               resetWhenHeadCommit: upstreamCommitBeforeFetch,
             }),
@@ -3896,7 +3889,6 @@ export const make = Effect.gen(function* () {
         return yield* gitCore
           .refreshCheckedOutBranch({
             cwd,
-            branch: localPullRequestBranch,
             targetCommit: target.commitSha,
             resetWhenHeadCommit: publishedHead ? headCommit : upstreamCommitBeforeFetch,
           })
