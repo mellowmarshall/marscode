@@ -38,19 +38,23 @@ import { readCachedPlaybookRepos, type PlaybookDiscoveryRoots } from "./Playbook
 import { GuardJobBindings } from "./GuardJobBindings.ts";
 import { defaultQueueWorkerTrust, type QueueWorkerTrust } from "./GuardQueueWorker.ts";
 import {
+  flushPendingEntry,
   resolveGuardRequest,
   type GuardResolveInput,
   type GuardResolveResult,
   type PendingDecision,
 } from "./GuardRequestResolver.ts";
 import {
+  requestSystemOwnerApproval as enqueueSystemApproval,
+  type SystemOwnerApprovalInput,
+} from "./GuardSystemApproval.ts";
+import {
   defaultGuardSocketPath,
   ensurePrivateParentDir,
   probeSocketAlive,
 } from "./GuardSocketPath.ts";
-import { writeAndCloseSocket } from "./GuardSocketFraming.ts";
 import { attachGuardSocketReader, type GuardProtocolContext } from "./GuardSocketProtocol.ts";
-import { guardThreadNoticeText, type GuardThreadNotice } from "./GuardThreadNotice.ts";
+import type { GuardThreadNotice } from "./GuardThreadNotice.ts";
 
 export type {
   GuardThreadNotice,
@@ -354,6 +358,21 @@ export class GuardGrantBroker {
     this.emit({ type: "grants_changed", grants });
   }
 
+  requestSystemOwnerApproval(input: SystemOwnerApprovalInput) {
+    return enqueueSystemApproval(
+      {
+        pending: this.pending,
+        store: this.store,
+        maxPending: this.maxPending,
+        isClosed: () => this.closed,
+        getDefaultRequestTimeoutMs: () => this.defaultRequestTimeoutMs,
+        emit: (e) => this.emit(e),
+        finishPending: (entry, dec, payload, r) => this.finishPending(entry, dec, payload, r),
+      },
+      input,
+    );
+  }
+
   preapprove(input: {
     readonly guard: string;
     readonly command: ReadonlyArray<string>;
@@ -465,25 +484,9 @@ export class GuardGrantBroker {
     payload: Record<string, unknown>,
     reason = "",
   ): void {
-    // A caller still waiting on the socket gets the decision itself; otherwise wake the thread.
-    const nobodyWaiting = entry.sockets.size === 0;
-    for (const sock of entry.sockets) {
-      writeAndCloseSocket(sock, payload);
-    }
-    entry.sockets.clear();
-    this.emit({ type: "pending_resolved", requestId: entry.request.requestId, decision });
-    const threadId = entry.request.threadId;
-    if (nobodyWaiting && threadId && decision !== "disconnected" && this.notifyThread) {
-      try {
-        this.notifyThread({
-          threadId,
-          requestId: entry.request.requestId,
-          decision,
-          text: guardThreadNoticeText(entry.request, decision, reason),
-        });
-      } catch {
-        // notification is best-effort; the decision already stands
-      }
-    }
+    flushPendingEntry(entry, decision, payload, reason, {
+      emit: (event) => this.emit(event),
+      notifyThread: this.notifyThread,
+    });
   }
 }

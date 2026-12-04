@@ -233,10 +233,6 @@ export function resolveConfinedCiToolPlan(input: {
     const name = toolNameOfSpec(spec);
     if (name && name in input.toolchain) allowedTools.add(name);
   }
-  // Rust toolchains wire `RUSTC_WRAPPER=sccache` automatically in toolchainEnv.ts when installed.
-  if ((allowedTools.has("cargo") || allowedTools.has("rust")) && "sccache" in input.toolchain) {
-    allowedTools.add("sccache");
-  }
   // Expand transitive `needs` dependencies of every allowed tool.
   let expanded = true;
   while (expanded) {
@@ -249,6 +245,10 @@ export function resolveConfinedCiToolPlan(input: {
         }
       }
     }
+  }
+  // Rust toolchains wire `RUSTC_WRAPPER=sccache` automatically in toolchainEnv.ts when installed.
+  if ((allowedTools.has("cargo") || allowedTools.has("rust")) && "sccache" in input.toolchain) {
+    allowedTools.add("sccache");
   }
 
   const allowedBins = new Set<string>(POSIX_CI_BINS);
@@ -285,7 +285,7 @@ function findExecutableOnPath(
 ): string | null {
   for (const rawDir of searchPath.split(sep)) {
     const dir = rawDir.trim();
-    if (!dir) continue;
+    if (!dir || !NodePath.isAbsolute(dir)) continue;
     const candidate = NodePath.join(dir, binName);
     try {
       const st = NodeFS.statSync(candidate);
@@ -350,18 +350,21 @@ export function buildRemotePathConfinementScript(input: {
   return [
     `sq_bin=${input.binDirShellExpr}`,
     `rm -rf "$sq_bin" && mkdir -p "$sq_bin" || exit 99`,
-    `sq_resolve_bin() { local IFS=: d; for d in $PATH; do [ -n "$d" ] && [ -f "$d/$1" ] && [ -x "$d/$1" ] && { printf '%s\\n' "$d/$1"; return 0; }; done; return 1; }`,
+    `IFS=: read -r -a sq_dirs <<< "$PATH"`,
+    `sq_resolve_bin() { local sq_d; sq_t=""; for sq_d in "\${sq_dirs[@]}"; do case "$sq_d" in /*) [ -f "$sq_d/$1" ] && [ -x "$sq_d/$1" ] && { sq_t="$sq_d/$1"; return 0; } ;; esac; done; return 1; }`,
     ...(allowedWords
       ? [
-          `for sq_b in ${allowedWords}; do sq_t=$(sq_resolve_bin "$sq_b") && ln -s "$sq_t" "$sq_bin/$sq_b"; done`,
+          `for sq_b in ${allowedWords}; do sq_resolve_bin "$sq_b" && ln -s "$sq_t" "$sq_bin/$sq_b"; done`,
         ]
       : []),
     ...(blockedPairs
       ? [
-          `for sq_p in ${blockedPairs}; do sq_b=\${sq_p%%:*}; sq_n=\${sq_p#*:}; printf '#!/bin/sh\\nprintf "ship-queue: undeclared CI tool %s (catalog tool %s); add ship_ci_tool=%s to .tree-guard.conf\\\\n" >&2\\nexit 127\\n' "$sq_b" "$sq_n" "$sq_n" > "$sq_bin/$sq_b" && chmod 0755 "$sq_bin/$sq_b"; done`,
+          `sq_stubs=()`,
+          `for sq_p in ${blockedPairs}; do sq_b=\${sq_p%%:*}; sq_n=\${sq_p#*:}; printf '#!/bin/sh\\nprintf "ship-queue: undeclared CI tool %s (catalog tool %s); add ship_ci_tool=%s to .tree-guard.conf\\\\n" >&2\\nexit 127\\n' "$sq_b" "$sq_n" "$sq_n" > "$sq_bin/$sq_b" && sq_stubs+=("$sq_bin/$sq_b"); done`,
+          `[ "\${#sq_stubs[@]}" -eq 0 ] || chmod 0755 "\${sq_stubs[@]}"`,
         ]
       : []),
-    `unset -f sq_resolve_bin; unset sq_b sq_t sq_p sq_n`,
     `export PATH="$sq_bin"`,
+    `unset -f sq_resolve_bin; unset sq_bin sq_dirs sq_b sq_t sq_p sq_n sq_stubs`,
   ].join("\n");
 }

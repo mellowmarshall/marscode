@@ -23,6 +23,7 @@ import type {
   GuardGrantEventRecord,
   StoredGuardBundleGrant,
 } from "../persistence/GuardGrants.ts";
+import type { PendingDecision } from "./GuardRequestResolver.ts";
 import type { PeerThreadResolution } from "./GuardPeerIdentity.ts";
 import type { PlaybookDiscoveryRoots } from "./PlaybookRepoDiscovery.ts";
 import type { QueueWorkerTrust } from "./GuardQueueWorker.ts";
@@ -106,6 +107,10 @@ export interface PendingEntry {
   readonly timer: ReturnType<typeof setTimeout>;
   /** Approval is stored for the guarded command to consume, never handed to the waiting caller. */
   readonly storeGrant: boolean;
+  /** Optional in-process waiter callbacks for server-initiated owner approval requests. */
+  readonly waiters?:
+    | Set<(decision: PendingDecision, payload: Record<string, unknown>, reason: string) => void>
+    | undefined;
   settled: boolean;
 }
 

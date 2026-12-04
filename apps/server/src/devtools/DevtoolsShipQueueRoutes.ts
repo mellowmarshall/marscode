@@ -8,7 +8,6 @@ import { scanDueDepsRepos, scanShipQueueDepsRepo } from "@t3tools/ship-queue/dep
 import { SqliteDepsStore } from "@t3tools/ship-queue/depsStore";
 import { DEP_REPORT_ID_RE, DEP_REPO_NAME_RE } from "@t3tools/ship-queue/depsTypes";
 import { reconcileDueToolDrift } from "@t3tools/ship-queue/toolDriftReconcile";
-import { guardProtocolRootDriftApproval } from "@t3tools/ship-queue/toolDriftRootApproval";
 import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -17,6 +16,7 @@ import * as Scheduler from "../scheduling/Scheduler.ts";
 import * as ServerSettingsSvc from "../serverSettings.ts";
 import { jsonResponse, readJsonBody } from "./DevtoolsHttpContext.ts";
 import type { GuardGrantBroker } from "./GuardGrantBroker.ts";
+import { makeBrokerRootDriftApproval } from "./GuardSystemApproval.ts";
 import {
   dismissShipQueueDeploy,
   listShipQueueDeploys,
@@ -262,7 +262,7 @@ export const handleShipQueueRoute = Effect.fn("DevtoolsShipQueueRoutes.handle")(
  */
 export const registerShipQueueDepsScheduler = Effect.fn(
   "DevtoolsShipQueueRoutes.registerScheduler",
-)(function* (queueRootOverride?: string) {
+)(function* (queueRootOverride?: string, broker?: GuardGrantBroker) {
   const schedulerOpt = yield* Effect.serviceOption(Scheduler.Scheduler);
   if (Option.isNone(schedulerOpt)) {
     yield* Effect.logWarning(
@@ -309,7 +309,7 @@ export const registerShipQueueDepsScheduler = Effect.fn(
             reconcileDueToolDrift({
               queueRoot,
               marscodeRoot,
-              requestRootApproval: guardProtocolRootDriftApproval,
+              ...(broker ? { requestRootApproval: makeBrokerRootDriftApproval(broker) } : {}),
             }),
           ).pipe(Effect.asVoid)
         : Effect.void,

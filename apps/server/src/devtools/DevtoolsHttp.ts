@@ -455,7 +455,7 @@ export function makeLayer(deps: DevtoolsDeps = {}) {
         DevtoolsFleetConfigCache.warmFleetConfigCache();
         const sqlOpt = yield* Effect.serviceOption(SqlClient.SqlClient);
         ReviewStatsSqlCache.scheduleReviewStatsWarmup(sqlOpt, runPromise);
-        yield* registerShipQueueDepsScheduler();
+        yield* registerShipQueueDepsScheduler(undefined, broker);
         if (Option.isSome(serverConfig)) {
           yield* startStorageManifestPublisher(serverConfig.value, settingsService);
         }

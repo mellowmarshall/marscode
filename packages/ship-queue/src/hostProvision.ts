@@ -226,6 +226,8 @@ export async function provisionCiHost(input: {
   readonly onlyTools?: ReadonlyArray<string> | undefined;
   /** When false, never executes root/sudo/WSL-root commands; owner root-grant approval remains required. */
   readonly allowRoot?: boolean | undefined;
+  /** When set, only these catalog tools may run their `root` command (never co-drifted tools). */
+  readonly allowedRootTools?: ReadonlyArray<string> | undefined;
   readonly onProgress?: ((line: string) => void) | undefined;
   readonly deps?: HostExecDeps | undefined;
 }): Promise<{
@@ -365,6 +367,7 @@ export async function provisionCiHost(input: {
   }
 
   const allowRoot = input.allowRoot !== false;
+  const allowedRootSet = input.allowedRootTools ? new Set(input.allowedRootTools) : null;
   const selfRootToken = allowRoot ? (host.wsl ?? (host.sudo ? SELF_SUDO_TOKEN : "")) : "";
   if (selfRootToken && probe.__os && probe.__home) {
     const rootCmds: string[] = [];
@@ -372,6 +375,7 @@ export async function provisionCiHost(input: {
     try {
       for (const toolName of lackingNames) {
         if (onlyNames && !onlyNames.has(toolName)) continue;
+        if (allowedRootSet && !allowedRootSet.has(toolName)) continue;
         const rcmd = rootCommandOf(loaded.manifest.toolchain[toolName], probe.__os);
         if (rcmd) {
           rootCmds.push(expandRootCommand(rcmd, probe.__home));

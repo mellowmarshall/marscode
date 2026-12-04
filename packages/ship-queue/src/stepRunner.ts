@@ -66,6 +66,8 @@ export interface StepJobContext {
   readonly hostIpcFactor?: number | undefined;
   /** Declared CI tool specs for strict POSIX PATH confinement (`[]` confines to POSIX + base). */
   readonly confinedPathTools?: ReadonlyArray<string> | undefined;
+  /** Optional explicit directory for the confined PATH bin dir (default: job work `ci-bin`). */
+  readonly confinedBinDir?: string | undefined;
   /** Toolchain catalog governing confined PATH binaries (defaults to tracked `ci-hosts.json`). */
   readonly toolchain?: Readonly<Record<string, CiToolEntry>> | undefined;
 }
@@ -274,7 +276,9 @@ export async function runLocalStep(input: LocalStepInput): Promise<ProcessResult
       toolchain: input.ctx.toolchain ?? trackedCatalogToolchain(),
       declaredTools: input.ctx.confinedPathTools,
     });
-    const binDir = NodePath.join(input.ctx.queueRoot, "jobs", input.ctx.jobId, "work", "ci-bin");
+    const binDir =
+      input.ctx.confinedBinDir ??
+      NodePath.join(input.ctx.queueRoot, "jobs", input.ctx.jobId, "work", "ci-bin");
     env.PATH = materializeConfinedBinDir({
       binDir,
       searchPath: env.PATH ?? "",
@@ -282,6 +286,7 @@ export async function runLocalStep(input: LocalStepInput): Promise<ProcessResult
     });
     if (env.RUSTC_WRAPPER === "sccache" && !plan.allowedTools.includes("sccache")) {
       delete env.RUSTC_WRAPPER;
+      delete env.CARGO_INCREMENTAL;
     }
   }
   const stateDir = env.SHIP_QUEUE_STATE;

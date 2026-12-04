@@ -14,7 +14,10 @@ import {
   type PendingGuardRequest,
 } from "@t3tools/guard-protocol/protocol";
 
+import type { GuardBrokerEvent } from "@t3tools/guard-protocol/protocol";
 import type { PendingEntry } from "./GuardBrokerTypes.ts";
+import { writeAndCloseSocket } from "./GuardSocketFraming.ts";
+import { guardThreadNoticeText, type GuardThreadNotice } from "./GuardThreadNotice.ts";
 import {
   AUTO_DEPLOY_PROD_BLOCKED_ERROR,
   type GuardDeployAutoStore,
@@ -276,7 +279,7 @@ export function resolveGuardRequest(
     return { found: true, grantId, scope: "bundle", persisted };
   }
 
-  if (entry.storeGrant || entry.sockets.size === 0) {
+  if (entry.storeGrant || (entry.sockets.size === 0 && (entry.waiters?.size ?? 0) === 0)) {
     if (!req.threadId) {
       ctx.finishPending(entry, "denied", {
         ok: false,
@@ -335,4 +338,38 @@ export function resolveGuardRequest(
     reason,
   );
   return { found: true, grantId, scope: "once" };
+}
+
+/** Notifies every waiting socket, in-process waiter, subscriber, and idle thread for a settled entry. */
+export function flushPendingEntry(
+  entry: PendingEntry,
+  decision: PendingDecision,
+  payload: Record<string, unknown>,
+  reason: string,
+  deps: {
+    readonly emit: (event: GuardBrokerEvent) => void;
+    readonly notifyThread?: ((notice: GuardThreadNotice) => void) | undefined;
+  },
+): void {
+  const nobodyWaiting = entry.sockets.size === 0 && (entry.waiters?.size ?? 0) === 0;
+  for (const sock of entry.sockets) writeAndCloseSocket(sock, payload);
+  entry.sockets.clear();
+  if (entry.waiters) {
+    for (const waiter of entry.waiters) waiter(decision, payload, reason);
+    entry.waiters.clear();
+  }
+  deps.emit({ type: "pending_resolved", requestId: entry.request.requestId, decision });
+  const threadId = entry.request.threadId;
+  if (nobodyWaiting && threadId && decision !== "disconnected" && deps.notifyThread) {
+    try {
+      deps.notifyThread({
+        threadId,
+        requestId: entry.request.requestId,
+        decision,
+        text: guardThreadNoticeText(entry.request, decision, reason),
+      });
+    } catch {
+      // notification is best-effort; the decision already stands
+    }
+  }
 }

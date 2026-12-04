@@ -378,7 +378,7 @@ export async function runCiSteps(input: {
       if (deps.ciPlacer) {
         const localCheck = await deps.ciPlacer({
           jobId: job.id,
-          decl: { ...decl, ciLocalOnly: true },
+          decl: { ...effectiveDecl, ciLocalOnly: true },
           services: services ? plannedServiceNames(services) : [],
           activeLeases: activeLeases(deps.root, job.id),
         });

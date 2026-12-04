@@ -253,8 +253,60 @@ export async function reconcileToolDrift(
 
   for (const hostDrift of prioritizeDriftedHosts(beforeRes.report)) {
     const prevHostState = updatedHosts[hostDrift.host] ?? state.hosts[hostDrift.host];
-    let approvedRootSpecs: string[] = [];
-    let allowRootForHost = false;
+    const autoSpecs = hostDrift.missing
+      .filter((m) => m.autoProvisionable)
+      .map((m) => m.spec)
+      .toSorted();
+
+    const hostEntry = manifest?.hosts.find((h) => h.name === hostDrift.host);
+    const hostProbe = cachedProbes[hostDrift.host] ?? null;
+    const grantPlan =
+      hostDrift.rootRequiredTools.length > 0 && manifest && hostEntry && hostProbe
+        ? buildHostRootGrantPlan({
+            manifest,
+            host: hostEntry,
+            probe: hostProbe,
+            rootTools: hostDrift.rootRequiredTools,
+          })
+        : null;
+    if (grantPlan) rootGrantRequests.push(grantPlan.request);
+
+    const rootCooledDown =
+      !grantPlan ||
+      (!input.force &&
+        prevHostState?.lastRootRequestId === grantPlan.request.request &&
+        prevHostState.lastRootRequestAtMs !== undefined &&
+        nowMs - prevHostState.lastRootRequestAtMs < maxBackoffMs);
+    const canAskRoot = Boolean(grantPlan && input.requestRootApproval && !rootCooledDown);
+    const hasWork = autoSpecs.length > 0 || canAskRoot;
+
+    if (!hasWork) {
+      if (hostDrift.rootRequiredTools.length > 0) {
+        skippedRootRequired.push({ host: hostDrift.host, tools: hostDrift.rootRequiredTools });
+      }
+      continue;
+    }
+    if (attempted.length >= maxHosts) {
+      if (hostDrift.rootRequiredTools.length > 0) {
+        skippedRootRequired.push({ host: hostDrift.host, tools: hostDrift.rootRequiredTools });
+      }
+      break;
+    }
+    if (!input.force && prevHostState && nowMs < prevHostState.nextEligibleAtMs) {
+      skippedBackoff.push(hostDrift.host);
+      if (hostDrift.rootRequiredTools.length > 0) {
+        skippedRootRequired.push({ host: hostDrift.host, tools: hostDrift.rootRequiredTools });
+      }
+      continue;
+    }
+    if (!tryClaimInFlightHost(input.queueRoot, hostDrift.host)) {
+      skippedInFlight.push(hostDrift.host);
+      if (hostDrift.rootRequiredTools.length > 0) {
+        skippedRootRequired.push({ host: hostDrift.host, tools: hostDrift.rootRequiredTools });
+      }
+      continue;
+    }
+
     let nextRootMeta: {
       readonly lastRootRequestId?: string | undefined;
       readonly lastRootRequestAtMs?: number | undefined;
@@ -267,36 +319,20 @@ export async function reconcileToolDrift(
         : {}),
     };
 
-    if (hostDrift.rootRequiredTools.length > 0) {
-      const hostEntry = manifest?.hosts.find((h) => h.name === hostDrift.host);
-      const hostProbe = cachedProbes[hostDrift.host] ?? null;
-      const grantPlan =
-        manifest && hostEntry && hostProbe
-          ? buildHostRootGrantPlan({
-              manifest,
-              host: hostEntry,
-              probe: hostProbe,
-              rootTools: hostDrift.rootRequiredTools,
-            })
-          : null;
-      if (grantPlan) rootGrantRequests.push(grantPlan.request);
-
-      let handledByRoot = false;
-      if (grantPlan && input.requestRootApproval) {
-        const cooledDown =
-          !input.force &&
-          prevHostState?.lastRootRequestId === grantPlan.request.request &&
-          prevHostState.lastRootRequestAtMs !== undefined &&
-          nowMs - prevHostState.lastRootRequestAtMs < maxBackoffMs;
-        if (!cooledDown) {
-          const approval = await input.requestRootApproval({
-            host: hostDrift.host,
-            request: grantPlan.request,
-            grantLines: grantPlan.grantLines,
-            tools: grantPlan.tools,
-            automatedRoot: grantPlan.automatedRoot,
-            reason: `Install cataloged CI apt tools (${grantPlan.tools.join(", ")}) on ${hostDrift.host} for ${hostDrift.affectedRepos.join(", ")}`,
-          });
+    try {
+      let approvedRootTools: string[] = [];
+      let approvedRootSpecs: string[] = [];
+      if (canAskRoot && grantPlan && input.requestRootApproval) {
+        const approval = await input.requestRootApproval({
+          host: hostDrift.host,
+          queueRoot: input.queueRoot,
+          request: grantPlan.request,
+          grantLines: grantPlan.grantLines,
+          tools: grantPlan.tools,
+          automatedRoot: grantPlan.automatedRoot,
+          reason: `Install cataloged CI apt tools (${grantPlan.tools.join(", ")}) on ${hostDrift.host} for ${hostDrift.affectedRepos.join(", ")}`,
+        });
+        if (!approval.transient) {
           nextRootMeta = {
             lastRootRequestId: grantPlan.request.request,
             lastRootRequestAtMs: nowMs,
@@ -311,48 +347,31 @@ export async function reconcileToolDrift(
               : {}),
             ...nextRootMeta,
           };
-          if (approval.approved && grantPlan.automatedRoot) {
-            approvedRootSpecs = hostDrift.missing
-              .filter((m) => grantPlan.tools.includes(m.tool))
-              .map((m) => m.spec)
-              .toSorted();
-            allowRootForHost = approvedRootSpecs.length > 0;
-            handledByRoot = allowRootForHost;
-          } else {
-            for (const line of formatNeedsRootMarks("drift-reconcile", grantPlan.request)) {
-              input.onProgress?.(line);
-            }
+        }
+        if (approval.approved && grantPlan.automatedRoot) {
+          approvedRootTools = [...grantPlan.tools];
+          approvedRootSpecs = hostDrift.missing
+            .filter((m) => approvedRootTools.includes(m.tool))
+            .map((m) => m.spec)
+            .toSorted();
+        } else {
+          for (const line of formatNeedsRootMarks("drift-reconcile", grantPlan.request)) {
+            input.onProgress?.(line);
           }
         }
       }
-      if (!handledByRoot) {
+
+      if (hostDrift.rootRequiredTools.length > 0 && approvedRootSpecs.length === 0) {
         skippedRootRequired.push({
           host: hostDrift.host,
           tools: hostDrift.rootRequiredTools,
         });
       }
-    }
 
-    const autoSpecs = hostDrift.missing
-      .filter((m) => m.autoProvisionable)
-      .map((m) => m.spec)
-      .toSorted();
-    const targetSpecs = [...new Set([...autoSpecs, ...approvedRootSpecs])].toSorted();
-    if (targetSpecs.length === 0) continue;
-    if (attempted.length >= maxHosts) break;
+      const targetSpecs = [...new Set([...autoSpecs, ...approvedRootSpecs])].toSorted();
+      if (targetSpecs.length === 0) continue;
 
-    if (!input.force && prevHostState && nowMs < prevHostState.nextEligibleAtMs) {
-      skippedBackoff.push(hostDrift.host);
-      continue;
-    }
-
-    if (!tryClaimInFlightHost(input.queueRoot, hostDrift.host)) {
-      skippedInFlight.push(hostDrift.host);
-      continue;
-    }
-
-    attempted.push(hostDrift.host);
-    try {
+      attempted.push(hostDrift.host);
       const resolvedMarscodeRoot =
         input.marscodeRoot !== undefined
           ? (input.marscodeRoot ?? undefined)
@@ -365,7 +384,8 @@ export async function reconcileToolDrift(
         sourceRef: input.sourceRef,
         syncPayloadIfStale: true,
         onlyTools: targetSpecs,
-        allowRoot: allowRootForHost,
+        allowRoot: approvedRootTools.length > 0,
+        ...(approvedRootTools.length > 0 ? { allowedRootTools: approvedRootTools } : {}),
         onProgress: input.onProgress,
         deps: input.deps,
       });
@@ -385,12 +405,13 @@ export async function reconcileToolDrift(
         const failures = (prevHostState?.consecutiveFailures ?? 0) + 1;
         const backoff = Math.min(maxBackoffMs, minBackoffMs * 2 ** (failures - 1));
         failed.push({ host: hostDrift.host, error: prov.message });
+        // Do not suppress root re-approval longer than retry backoff after a transient install failure.
         updatedHosts[hostDrift.host] = {
           lastAttemptAtMs: nowMs,
           consecutiveFailures: failures,
           nextEligibleAtMs: nowMs + backoff,
           lastError: prov.message,
-          ...nextRootMeta,
+          ...(approvedRootTools.length === 0 ? nextRootMeta : {}),
         };
       }
     } finally {

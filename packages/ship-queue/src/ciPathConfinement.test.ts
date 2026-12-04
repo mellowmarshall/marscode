@@ -13,12 +13,16 @@ import {
   resolveConfinedCiToolPlan,
   trackedCatalogToolchain,
 } from "./ciPathConfinement.ts";
+import { buildHostProbeScript, parseProbeOutput, type HostExecDeps } from "./hostProbe.ts";
 import { nodeProcessRunner } from "./nodeProcess.ts";
 import { loadPassRepo } from "./passRepo.ts";
 import type { PassContext } from "./passTypes.ts";
 import { runLocalStep } from "./stepRunner.ts";
-import { reconcileToolDrift } from "./toolDriftReconcile.ts";
-import type { HostExecDeps } from "./hostProbe.ts";
+import {
+  reconcileToolDrift,
+  releaseInFlightHost,
+  tryClaimInFlightHost,
+} from "./toolDriftReconcile.ts";
 
 const tmpDirs: string[] = [];
 afterEach(() => {
@@ -56,6 +60,39 @@ describe("ci-hosts catalog bins, pdftoppm, and tesseract", () => {
     expect(tc.tesseract?.root?.linux).toBe("/usr/bin/apt-get install -y tesseract-ocr");
     expect(tc.tesseract?.bins).toEqual(["tesseract"]);
     expect(tc.linux?.bins).toEqual([]);
+  });
+
+  it("reports missing (never 1) when pdftoppm and tesseract are absent on PATH", () => {
+    const root = makeTmp("sq-probe-missing-");
+    const minBin = NodePath.join(root, "min-bin");
+    NodeFS.mkdirSync(minBin, { recursive: true });
+    for (const util of ["bash", "cat", "grep", "head", "mktemp", "rm", "timeout", "tr", "uname"]) {
+      for (const dir of ["/usr/bin", "/bin"]) {
+        const cand = NodePath.join(dir, util);
+        if (NodeFS.existsSync(cand)) {
+          NodeFS.symlinkSync(cand, NodePath.join(minBin, util));
+          break;
+        }
+      }
+    }
+    const tc = trackedCatalogToolchain();
+    const miniManifest: CiHostsManifest = {
+      schema: 1,
+      hosts: [{ name: "hub", ssh: null, role: "ci", priority: 1, data_root: "/data/Dev" }],
+      toolchain: {
+        pdftoppm: tc.pdftoppm!,
+        tesseract: tc.tesseract!,
+      },
+    };
+    const res = NodeChildProcess.spawnSync("bash", ["-c", buildHostProbeScript(miniManifest)], {
+      cwd: root,
+      encoding: "utf8",
+      env: { HOME: root, PATH: minBin },
+    });
+    expect(res.status).toBe(0);
+    const parsed = parseProbeOutput(res.stdout);
+    expect(parsed.pdftoppm).toBe("missing");
+    expect(parsed.tesseract).toBe("missing");
   });
 
   it("rejects unsafe or duplicate bins entries in ci-hosts.json", () => {
@@ -244,16 +281,42 @@ describe("strict POSIX PATH confinement", () => {
     expect(res.stdout).toContain("uncataloged_rc=127");
   });
 
-  it("expands transitive needs and adds sccache automatically for cargo/rust", () => {
+  it("expands transitive needs across cargo/rust/pnpm/typescript/ktlint/cargo-audit and adds sccache", () => {
     const tc = trackedCatalogToolchain();
-    const semgrepPlan = resolveConfinedCiToolPlan({ toolchain: tc, declaredTools: ["semgrep"] });
-    expect(semgrepPlan.allowedTools).toContain("uv");
-    expect(semgrepPlan.allowedBins).toContain("uv");
+    expect(
+      resolveConfinedCiToolPlan({ toolchain: tc, declaredTools: ["semgrep"] }).allowedTools,
+    ).toContain("uv");
+    expect(
+      resolveConfinedCiToolPlan({ toolchain: tc, declaredTools: ["pnpm"] }).allowedTools,
+    ).toContain("node");
+    expect(
+      resolveConfinedCiToolPlan({ toolchain: tc, declaredTools: ["typescript"] }).allowedTools,
+    ).toContain("node");
+    expect(
+      resolveConfinedCiToolPlan({ toolchain: tc, declaredTools: ["ktlint"] }).allowedTools,
+    ).toContain("jdk");
 
-    const rustPlan = resolveConfinedCiToolPlan({ toolchain: tc, declaredTools: ["cargo"] });
-    expect(rustPlan.allowedTools).toContain("sccache");
-    expect(rustPlan.allowedBins).toContain("sccache");
-    expect(rustPlan.blockedBins.pdftoppm).toBe("pdftoppm");
+    const auditPlan = resolveConfinedCiToolPlan({ toolchain: tc, declaredTools: ["cargo-audit"] });
+    expect(auditPlan.allowedTools).toContain("cargo");
+    expect(auditPlan.allowedTools).toContain("cc");
+    expect(auditPlan.allowedTools).toContain("sccache");
+    expect(auditPlan.allowedBins).toContain("cc");
+    expect(auditPlan.allowedBins).toContain("make");
+    expect(auditPlan.blockedBins.pdftoppm).toBe("pdftoppm");
+  });
+
+  it("ignores relative PATH entries when materializing confined bin dirs", () => {
+    const root = makeTmp("sq-rel-path-");
+    const relBin = NodePath.join(root, "relbin");
+    writeExec(relBin, "jq", 'echo "relative"');
+    const tc = trackedCatalogToolchain();
+    const plan = resolveConfinedCiToolPlan({ toolchain: tc, declaredTools: ["jq"] });
+    const outDir = materializeConfinedBinDir({
+      binDir: NodePath.join(root, "confined"),
+      searchPath: ".:./relbin",
+      plan,
+    });
+    expect(NodeFS.existsSync(NodePath.join(outDir, "jq"))).toBe(false);
   });
 
   it("materializes confined bin dir directly from a custom searchPath", () => {
@@ -423,6 +486,123 @@ describe("root drift reconciliation with owner sudo approval", () => {
       },
     });
     expect(secondPrompts).toEqual([]);
+  });
+
+  it("never executes unapproved root commands for co-drifted install+root tools and respects in-flight claims", async () => {
+    const root = makeTmp("sq-root-boundary-");
+    const queueRoot = NodePath.join(root, "queue");
+    const repoDir = NodePath.join(root, "repo-web");
+    NodeFS.mkdirSync(NodePath.join(queueRoot, "repos", "web"), { recursive: true });
+    NodeFS.mkdirSync(repoDir, { recursive: true });
+    NodeFS.writeFileSync(
+      NodePath.join(queueRoot, "repos", "web", "registration.json"),
+      JSON.stringify({ primary: repoDir }),
+    );
+    NodeFS.writeFileSync(
+      NodePath.join(repoDir, ".tree-guard.conf"),
+      "ship_repo=web\nship_ci_tool=pdftoppm\nship_ci_tool=playwright-chromium\n",
+    );
+
+    const manifest: CiHostsManifest = {
+      schema: 1,
+      hosts: [
+        { name: "hub", ssh: null, role: "ci", priority: 1, data_root: "/data/Dev" },
+        {
+          name: "guest",
+          ssh: "guest",
+          role: "ci",
+          priority: 2,
+          data_root: "~/data",
+          sudo: true,
+        },
+      ],
+      toolchain: {
+        git: { version: ">=2.40", probe: "git --version", install: null, base: true },
+        pdftoppm: {
+          version: "*",
+          probe: "pdftoppm -v",
+          install: null,
+          root: { linux: "/usr/bin/apt-get install -y poppler-utils" },
+          os: ["linux"],
+        },
+        "playwright-chromium": {
+          version: "*",
+          probe: "echo 1.50.0",
+          install: "echo install-pw",
+          root: { linux: "/usr/bin/apt-get install -y unapproved-pw-deps" },
+          os: ["linux"],
+        },
+      },
+    };
+    const manifestPath = NodePath.join(root, "ci-hosts.json");
+    NodeFS.writeFileSync(manifestPath, JSON.stringify(manifest));
+
+    const installed = new Set<string>(["git"]);
+    const guestCommands: string[] = [];
+    const deps: HostExecDeps = {
+      nowMs: () => 1_700_000_000_000,
+      nowIso: () => "2026-12-03T00:00:00.000Z",
+      runLocal: async () => ({
+        exitCode: 0,
+        stdout:
+          "__os\tlinux\n__arch\tx86_64\n__home\t/home/ci\ngit\t2.45.0\npdftoppm\t26.01.0\nplaywright-chromium\t1.50.0\n",
+        stderr: "",
+      }),
+      runRemote: async (_ssh, script) => {
+        guestCommands.push(script);
+        if (script.includes('printf "__os\\t%s\\n"')) {
+          return {
+            exitCode: 0,
+            stdout: [
+              "__os\tlinux",
+              "__arch\tx86_64",
+              "__home\t/home/ci",
+              "git\t2.45.0",
+              `pdftoppm\t${installed.has("pdftoppm") ? "26.01.0" : "missing"}`,
+              `playwright-chromium\t${installed.has("playwright-chromium") ? "1.50.0" : "missing"}`,
+            ].join("\n"),
+            stderr: "",
+          };
+        }
+        if (script.includes("echo install-pw")) installed.add("playwright-chromium");
+        if (script.includes("poppler-utils")) installed.add("pdftoppm");
+        return { exitCode: 0, stdout: "", stderr: "" };
+      },
+    };
+
+    // Claimed host must NOT trigger requestRootApproval.
+    expect(tryClaimInFlightHost(queueRoot, "guest")).toBe(true);
+    let promptedWhileClaimed = 0;
+    try {
+      const skipped = await reconcileToolDrift({
+        queueRoot,
+        manifestPath,
+        marscodeRoot: null,
+        freshProbe: true,
+        deps,
+        requestRootApproval: async () => {
+          promptedWhileClaimed += 1;
+          return { approved: true };
+        },
+      });
+      expect(promptedWhileClaimed).toBe(0);
+      expect(skipped.skippedInFlight).toEqual(["guest"]);
+    } finally {
+      releaseInFlightHost(queueRoot, "guest");
+    }
+
+    // Once released, approving pdftoppm installs poppler-utils as root, NEVER unapproved-pw-deps.
+    const approved = await reconcileToolDrift({
+      queueRoot,
+      manifestPath,
+      marscodeRoot: null,
+      freshProbe: true,
+      deps,
+      requestRootApproval: async () => ({ approved: true, approvedBy: "owner" }),
+    });
+    expect(approved.ok).toBe(true);
+    expect(guestCommands.some((s) => s.includes("poppler-utils"))).toBe(true);
+    expect(guestCommands.some((s) => s.includes("unapproved-pw-deps"))).toBe(false);
   });
 });
 

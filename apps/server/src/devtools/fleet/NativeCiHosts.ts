@@ -30,10 +30,7 @@ import {
   tryClaimInFlightHost,
   type ReconcileToolDriftResult,
 } from "@t3tools/ship-queue/toolDriftReconcile";
-import {
-  guardProtocolRootDriftApproval,
-  type RootDriftApprovalFn,
-} from "@t3tools/ship-queue/toolDriftRootApproval";
+import type { RootDriftApprovalFn } from "@t3tools/ship-queue/toolDriftRootApproval";
 
 import { probesFromHostsReport } from "./FleetToolDriftAlerts.ts";
 import type { CiHostManifestEntry, FleetHostsPanel, FleetHostsReport } from "./FleetTypes.ts";
@@ -459,7 +456,7 @@ export class NativeCiHosts {
       marscodeRoot: process.env.MARSCODE_ROOT?.trim() || undefined,
       extraRepoDirs: this.repoDirs,
       force: options?.force,
-      requestRootApproval: options?.requestRootApproval ?? guardProtocolRootDriftApproval,
+      ...(options?.requestRootApproval ? { requestRootApproval: options.requestRootApproval } : {}),
       onProgress: options?.onProgress,
       deps: this.hostExecDeps,
     });
