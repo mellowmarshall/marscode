@@ -1,7 +1,6 @@
 import type { PreviewAnnotationPoint, PreviewAnnotationRect } from "@t3tools/contracts";
 
-import { createCanvas, readImageColorSpace } from "../../lib/imageCanvas";
-import { encodeCanvas } from "../../lib/imageCompression";
+import { createCanvas, encodeCanvas, readImageColorSpace } from "../../lib/imageCompression";
 
 /** The stored result of an edit: the new bytes and a URL that shows them. */
 export interface EditedImage {
@@ -187,7 +186,7 @@ export async function flattenAnnotatedImage(
       target.mimeType === "image/jpeg" || target.mimeType === "image/webp"
         ? target.mimeType
         : "image/png";
-    const blob = await encodeCanvas(surface.canvas, colorSpace, 0.92, mimeType);
+    const blob = await encodeCanvas(surface.canvas, 0.92, mimeType);
     if (!blob) return null;
     return new File([blob], annotatedFileName(target.name, mimeType), {
       type: mimeType,
