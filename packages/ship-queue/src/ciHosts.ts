@@ -7,7 +7,8 @@ import { canonicalConfigHomeDir, marscodeConfigPath } from "@t3tools/guard-proto
 
 import { VERSION_RANGE_RE } from "./ciToolVersion.ts";
 import { applyToolCatalog } from "./ciHostsCatalog.ts";
-import { validateRootCommand } from "./rootGrant.ts";
+import { validateToolBins } from "./ciPathConfinement.ts";
+import { validateToolRootCommands } from "./rootGrant.ts";
 
 const TOOL_NAME_RE = /^[a-z0-9][a-z0-9._-]*$/;
 const HOST_NAME_RE = /^[A-Za-z0-9._-]+$/;
@@ -39,6 +40,7 @@ const TOOL_FIELDS = new Set([
   "os",
   "needs",
   "root",
+  "bins",
   "note",
 ]);
 const GUARDS_FIELDS = new Set(["install", "note"]);
@@ -75,6 +77,7 @@ export interface CiToolEntry {
   readonly os?: ReadonlyArray<string> | undefined;
   readonly needs?: ReadonlyArray<string> | undefined;
   readonly root?: Readonly<Record<string, string>> | undefined;
+  readonly bins?: ReadonlyArray<string> | undefined;
   readonly note?: string | undefined;
 }
 
@@ -397,27 +400,18 @@ export function validateCiHostsManifest(
       }
     }
     if ("root" in t) {
-      const rootObj = t.root;
-      if (
-        !rootObj ||
-        typeof rootObj !== "object" ||
-        Array.isArray(rootObj) ||
-        Object.keys(rootObj).length === 0
-      ) {
-        errors.push(`tool ${toolName}: root is an object of system -> command (darwin, linux)`);
-      } else {
-        for (const [osKey, cmd] of Object.entries(rootObj as Record<string, unknown>)) {
-          const allowedOses = Array.isArray(t.os) ? t.os : null;
-          if (!OS_NAMES.has(osKey) || (allowedOses && !allowedOses.includes(osKey))) {
-            errors.push(
-              `tool ${toolName}: root names ${JSON.stringify(osKey)}, not a system the tool applies to`,
-            );
-            continue;
-          }
-          const why = validateRootCommand(cmd);
-          if (why) errors.push(`tool ${toolName}: root command for ${osKey} ${why}`);
-        }
-      }
+      errors.push(
+        ...validateToolRootCommands(
+          toolName,
+          t.root,
+          Array.isArray(t.os) ? (t.os as string[]) : null,
+          OS_NAMES,
+        ),
+      );
+    }
+    if ("bins" in t) {
+      const binsWhy = validateToolBins(toolName, t.bins);
+      if (binsWhy) errors.push(binsWhy);
     }
     toolchain[toolName] = {
       version: typeof t.version === "string" ? t.version : "*",
@@ -431,6 +425,7 @@ export function validateCiHostsManifest(
       ...(t.root && typeof t.root === "object" && !Array.isArray(t.root)
         ? { root: t.root as Record<string, string> }
         : {}),
+      ...(Array.isArray(t.bins) ? { bins: t.bins as string[] } : {}),
       ...(typeof t.note === "string" ? { note: t.note } : {}),
     };
   }

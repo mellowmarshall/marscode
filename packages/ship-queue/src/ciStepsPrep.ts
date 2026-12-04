@@ -1,14 +1,51 @@
 // @effect-diagnostics nodeBuiltinImport:off - What a job's CI steps need before and after they run on the routed host: the declared data paths, and the CI run judge (PLAYBOOK §14) for the step it judges.
 import { shellSingleQuote } from "@t3tools/ssh/command";
 
-import type { CiHostEntry } from "./ciHosts.ts";
+import type { CiHostEntry, CiHostsManifest } from "./ciHosts.ts";
 import { dataPathsScript, readDataPathsResult } from "./ciDataPaths.ts";
+import { evaluateJobCiNeeds } from "./ciNeeds.ts";
+import { trackedCatalogToolchain } from "./ciPathConfinement.ts";
 import { ciRunIsJudged, judgeCiRun } from "./ciRunJudge.ts";
 import type { ShipDeclaration } from "./declaration.ts";
 import type { RemoteCommandRunner } from "./sshExec.ts";
 import { sshRemoteCommandRunner } from "./sshExec.ts";
 import { buildToolchainShellSetup, formatDataRootShell } from "./toolchainEnv.ts";
 import type { ProcessResult, ProcessRunner } from "./types.ts";
+
+/** Evaluates `ship_ci_needs` when declared, returning extra tool specs for routing and PATH confinement. */
+export async function resolveJobDynamicCiTools(input: {
+  readonly decl: ShipDeclaration;
+  readonly stepTree: string;
+  readonly worktree: string;
+  readonly baseRef: string;
+  readonly run: ProcessRunner;
+  readonly log: (text: string) => void;
+}): Promise<
+  | { readonly ok: true; readonly toolSpecs: ReadonlyArray<string> }
+  | { readonly ok: false; readonly reason: string }
+> {
+  if (!input.decl.ciNeeds) return { ok: true, toolSpecs: [] };
+  const manifest: CiHostsManifest = {
+    schema: 1,
+    hosts: [],
+    toolchain: trackedCatalogToolchain(),
+  };
+  const evaluated = await evaluateJobCiNeeds({
+    decl: input.decl,
+    manifest,
+    stepTree: input.stepTree,
+    worktree: input.worktree,
+    baseRef: input.baseRef,
+    run: input.run,
+  });
+  if (!evaluated.ok) return evaluated;
+  if (evaluated.settings.length > 0) {
+    input.log(
+      `ship_ci_needs settings=${evaluated.settings.join(",")} tools=${evaluated.toolSpecs.join(",")}`,
+    );
+  }
+  return { ok: true, toolSpecs: evaluated.toolSpecs };
+}
 
 /**
  * Makes the declared `ship_ci_path` directories on the host. Null when they are there; `admin`
@@ -90,6 +127,47 @@ export async function judgeThisRun(input: {
   const verdict = await ciRunIsJudged(input);
   if (verdict.line) input.log(verdict.line);
   return verdict.judged;
+}
+
+/** Only CI secrets and Doppler configs already declared on the base may be sent or minted. */
+export function secretAuthorizedDecl(
+  decl: ShipDeclaration,
+  baseDecl: ShipDeclaration | null | undefined,
+  log: (text: string) => void,
+): ShipDeclaration {
+  if (baseDecl === undefined) return decl;
+  const allowedSecrets = new Set(baseDecl?.ciSecrets ?? []);
+  const allowedDoppler = new Set(baseDecl?.ciDoppler ?? []);
+  const ciSecrets = decl.ciSecrets.filter((name) => {
+    if (allowedSecrets.has(name)) return true;
+    log(`refusing branch-added ship_ci_secret ${name} (not declared on base)`);
+    return false;
+  });
+  const ciDoppler = decl.ciDoppler.filter((pair) => {
+    if (allowedDoppler.has(pair)) return true;
+    log(`refusing branch-added ship_ci_doppler ${pair} (not declared on base)`);
+    return false;
+  });
+  return { ...decl, ciSecrets, ciDoppler };
+}
+
+/** Declared CI secrets this worker holds in its own environment; the rest are said, never invented. */
+export function declaredSecrets(
+  decl: ShipDeclaration,
+  log: (text: string) => void,
+): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const name of decl.ciSecrets) {
+    // The Doppler login never goes to a CI: the broker mints read tokens for it (ciDopplerTokens).
+    if (name === "DOPPLER_TOKEN") continue;
+    const value = process.env[name];
+    if (value && !/[\r\n\0]/.test(value)) out[name] = value;
+    else
+      log(
+        `UNPROVEN: ci secret ${name}: not in this worker's environment, not sent; the CI runs without it`,
+      );
+  }
+  return out;
 }
 
 /** Judges the stamped output of the judged step; null when it passes, else the failure reason. */

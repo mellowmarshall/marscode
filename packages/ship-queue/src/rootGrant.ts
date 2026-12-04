@@ -68,6 +68,35 @@ export function validateRootCommand(cmd: unknown): string | null {
   return null;
 }
 
+/** Validates a manifest tool's `root` OS -> command mapping; returns error strings. */
+export function validateToolRootCommands(
+  toolName: string,
+  rootObj: unknown,
+  allowedOses: ReadonlyArray<string> | null,
+  knownOses: ReadonlySet<string>,
+): ReadonlyArray<string> {
+  if (
+    !rootObj ||
+    typeof rootObj !== "object" ||
+    Array.isArray(rootObj) ||
+    Object.keys(rootObj).length === 0
+  ) {
+    return [`tool ${toolName}: root is an object of system -> command (darwin, linux)`];
+  }
+  const errors: string[] = [];
+  for (const [osKey, cmd] of Object.entries(rootObj as Record<string, unknown>)) {
+    if (!knownOses.has(osKey) || (allowedOses && !allowedOses.includes(osKey))) {
+      errors.push(
+        `tool ${toolName}: root names ${JSON.stringify(osKey)}, not a system the tool applies to`,
+      );
+      continue;
+    }
+    const why = validateRootCommand(cmd);
+    if (why) errors.push(`tool ${toolName}: root command for ${osKey} ${why}`);
+  }
+  return errors;
+}
+
 /** Replaces leading/prefixed `~/` tokens in a validated root command with `home/`. */
 export function expandRootCommand(cmd: string, home: string): string {
   if (!HOME_RE.test(home)) {

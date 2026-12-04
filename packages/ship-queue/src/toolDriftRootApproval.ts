@@ -1,0 +1,143 @@
+// @effect-diagnostics nodeBuiltinImport:off - Owner sudo/root approval planning and guard-protocol client for CI host tool-drift reconciliation.
+import { requestGuardGrant, useGuardGrant } from "@t3tools/guard-protocol/client";
+
+import type { CiHostEntry, CiHostsManifest } from "./ciHosts.ts";
+import {
+  buildRootGrantRequest,
+  rootCommandOf,
+  SELF_SUDO_TOKEN,
+  type RootGrantRequest,
+} from "./rootGrant.ts";
+
+export interface HostRootGrantPlan {
+  readonly request: RootGrantRequest;
+  readonly grantLines: ReadonlyArray<string>;
+  readonly tools: ReadonlyArray<string>;
+  readonly automatedRoot: boolean;
+}
+
+export interface RootDriftApprovalInput {
+  readonly host: string;
+  readonly queueRoot: string;
+  readonly request: RootGrantRequest;
+  readonly grantLines: ReadonlyArray<string>;
+  readonly tools: ReadonlyArray<string>;
+  readonly automatedRoot: boolean;
+  readonly reason: string;
+}
+
+export interface RootDriftApprovalResult {
+  readonly approved: boolean;
+  readonly approvedBy?: string | undefined;
+  /** True when approval failed due to broker unavailability or missing thread context (never suppress retries). */
+  readonly transient?: boolean | undefined;
+  readonly error?: string | undefined;
+}
+
+/** Injectable owner root-approval hook for CI host drift reconciliation. */
+export type RootDriftApprovalFn = (
+  input: RootDriftApprovalInput,
+) => Promise<RootDriftApprovalResult>;
+
+/** Plans a deterministic root-grant request for one drifted host's root-required tools. */
+export function buildHostRootGrantPlan(input: {
+  readonly manifest: CiHostsManifest;
+  readonly host: CiHostEntry;
+  readonly probe: Readonly<Record<string, string>>;
+  readonly rootTools: ReadonlyArray<string>;
+}): HostRootGrantPlan | null {
+  const hostOs = (input.probe.__os ?? "").trim().toLowerCase();
+  const home = input.probe.__home?.trim() ?? "";
+  const grantableTools: string[] = [];
+  for (const tool of input.rootTools) {
+    const cmd = rootCommandOf(input.manifest.toolchain[tool], hostOs);
+    if (!cmd) continue;
+    if (cmd.includes("~/") && !home) return null;
+    grantableTools.push(tool);
+  }
+  if (grantableTools.length === 0) return null;
+  const wslToken = input.host.wsl ?? (input.host.sudo ? SELF_SUDO_TOKEN : "");
+  const request = buildRootGrantRequest(input.manifest.toolchain, [
+    {
+      host: input.host.name,
+      ssh: input.host.ssh ?? "",
+      home: home || "/nonexistent",
+      os: hostOs,
+      tools: grantableTools,
+      ...(wslToken ? { wsl: wslToken } : {}),
+    },
+  ]);
+  const entry = request.hosts[0];
+  if (!entry) return null;
+  const grantLines = entry.ssh ? entry.grant : entry.local;
+  return {
+    request,
+    grantLines,
+    tools: grantableTools,
+    automatedRoot: Boolean(input.host.wsl || input.host.sudo),
+  };
+}
+
+/** Canonical command argv representing one host root-drift approval grant. */
+export function rootDriftApprovalCommand(
+  input: Pick<RootDriftApprovalInput, "host" | "request" | "tools">,
+): ReadonlyArray<string> {
+  return [
+    "ship-queue",
+    "hosts",
+    "root-provision",
+    input.host,
+    input.request.request,
+    ...input.tools,
+  ];
+}
+
+/** Human-readable refusal prompt describing the exact sudo/apt commands to approve. */
+export function rootDriftApprovalRefusal(
+  input: Pick<RootDriftApprovalInput, "host" | "tools" | "automatedRoot" | "grantLines">,
+): string {
+  const modeNote = input.automatedRoot
+    ? "Approve to run automatically on this host"
+    : "Approve and run these sudo commands on this host";
+  return `Root apt package install needed on CI host ${input.host} (${input.tools.join(", ")}). ${modeNote}: ${input.grantLines.join("; ")}`;
+}
+
+/** Owner root-grant approval via `@t3tools/guard-protocol` (`owner-check` content-bound grant). */
+export function makeGuardProtocolRootDriftApproval(options?: {
+  readonly socketPath?: string | undefined;
+}): RootDriftApprovalFn {
+  const socket = options?.socketPath ? { socketPath: options.socketPath } : {};
+  return async (input) => {
+    const command = rootDriftApprovalCommand(input);
+    const cwd = input.queueRoot;
+    const used = await useGuardGrant({
+      guard: "owner-check",
+      command,
+      cwd,
+      ...socket,
+    });
+    if (used.ok) {
+      return { approved: true, approvedBy: used.approvedBy ?? "human" };
+    }
+    const requested = await requestGuardGrant({
+      guard: "owner-check",
+      command,
+      cwd,
+      refusal: rootDriftApprovalRefusal(input),
+      proposedReason: input.reason,
+      ...socket,
+    });
+    if (requested.ok) {
+      return { approved: true, approvedBy: requested.approvedBy ?? "human" };
+    }
+    const err = requested.error ?? requested.reason ?? "owner root approval denied or unavailable";
+    const transient =
+      requested.errCode === "unreachable" ||
+      requested.errCode === "timeout" ||
+      err.includes("verified thread_id");
+    return { approved: false, transient, error: err };
+  };
+}
+
+export const guardProtocolRootDriftApproval: RootDriftApprovalFn =
+  makeGuardProtocolRootDriftApproval();

@@ -16,6 +16,7 @@ import * as Scheduler from "../scheduling/Scheduler.ts";
 import * as ServerSettingsSvc from "../serverSettings.ts";
 import { jsonResponse, readJsonBody } from "./DevtoolsHttpContext.ts";
 import type { GuardGrantBroker } from "./GuardGrantBroker.ts";
+import { makeBrokerRootDriftApproval } from "./GuardSystemApproval.ts";
 import {
   dismissShipQueueDeploy,
   listShipQueueDeploys,
@@ -261,7 +262,7 @@ export const handleShipQueueRoute = Effect.fn("DevtoolsShipQueueRoutes.handle")(
  */
 export const registerShipQueueDepsScheduler = Effect.fn(
   "DevtoolsShipQueueRoutes.registerScheduler",
-)(function* (queueRootOverride?: string) {
+)(function* (queueRootOverride?: string, broker?: GuardGrantBroker) {
   const schedulerOpt = yield* Effect.serviceOption(Scheduler.Scheduler);
   if (Option.isNone(schedulerOpt)) {
     yield* Effect.logWarning(
@@ -308,6 +309,7 @@ export const registerShipQueueDepsScheduler = Effect.fn(
             reconcileDueToolDrift({
               queueRoot,
               marscodeRoot,
+              ...(broker ? { requestRootApproval: makeBrokerRootDriftApproval(broker) } : {}),
             }),
           ).pipe(Effect.asVoid)
         : Effect.void,

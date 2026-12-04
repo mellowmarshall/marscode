@@ -30,6 +30,7 @@ import {
   tryClaimInFlightHost,
   type ReconcileToolDriftResult,
 } from "@t3tools/ship-queue/toolDriftReconcile";
+import type { RootDriftApprovalFn } from "@t3tools/ship-queue/toolDriftRootApproval";
 
 import { probesFromHostsReport } from "./FleetToolDriftAlerts.ts";
 import type { CiHostManifestEntry, FleetHostsPanel, FleetHostsReport } from "./FleetTypes.ts";
@@ -444,6 +445,7 @@ export class NativeCiHosts {
   /** Bounded non-root convergence pass reusing `hostProvision.ts` with per-host backoff and dedup. */
   async reconcileToolDrift(options?: {
     readonly force?: boolean | undefined;
+    readonly requestRootApproval?: RootDriftApprovalFn | undefined;
     readonly onProgress?: ((line: string) => void) | undefined;
     readonly onChanged?: (() => void) | undefined;
   }): Promise<ReconcileToolDriftResult> {
@@ -454,6 +456,7 @@ export class NativeCiHosts {
       marscodeRoot: process.env.MARSCODE_ROOT?.trim() || undefined,
       extraRepoDirs: this.repoDirs,
       force: options?.force,
+      ...(options?.requestRootApproval ? { requestRootApproval: options.requestRootApproval } : {}),
       onProgress: options?.onProgress,
       deps: this.hostExecDeps,
     });

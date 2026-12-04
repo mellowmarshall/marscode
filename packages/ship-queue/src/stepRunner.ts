@@ -5,7 +5,14 @@ import * as NodePath from "node:path";
 
 import { shellSingleQuote } from "@t3tools/ssh/command";
 
+import type { CiToolEntry } from "./ciHosts.ts";
 import { ciEnvSourceShell, isStepEnvName, wrapArgvWithCiEnv } from "./ciEnvFile.ts";
+import {
+  buildRemotePathConfinementScript,
+  materializeConfinedBinDir,
+  resolveConfinedCiToolPlan,
+  trackedCatalogToolchain,
+} from "./ciPathConfinement.ts";
 import { STAMP_PY, stampedArgv } from "./ciStageStamp.ts";
 import type { ShipDeclaration } from "./declaration.ts";
 import { formatSecretStdinPayload } from "./dopplerBroker.ts";
@@ -57,6 +64,12 @@ export interface StepJobContext {
   readonly ciServiceEnv?: Readonly<Record<string, string>> | undefined;
   /** Host single-thread speed factor from `ci-hosts.json` (`PLAYBOOK_HOST_IPC_FACTOR`). */
   readonly hostIpcFactor?: number | undefined;
+  /** Declared CI tool specs for strict POSIX PATH confinement (`[]` confines to POSIX + base). */
+  readonly confinedPathTools?: ReadonlyArray<string> | undefined;
+  /** Optional explicit directory for the confined PATH bin dir (default: job work `ci-bin`). */
+  readonly confinedBinDir?: string | undefined;
+  /** Toolchain catalog governing confined PATH binaries (defaults to tracked `ci-hosts.json`). */
+  readonly toolchain?: Readonly<Record<string, CiToolEntry>> | undefined;
 }
 
 export interface LocalStepInput {
@@ -258,6 +271,24 @@ export async function runLocalStep(input: LocalStepInput): Promise<ProcessResult
     withholdSecrets: input.withholdSecrets,
     forge: input.forge,
   });
+  if (input.mode === "ci" && input.ctx.confinedPathTools !== undefined) {
+    const plan = resolveConfinedCiToolPlan({
+      toolchain: input.ctx.toolchain ?? trackedCatalogToolchain(),
+      declaredTools: input.ctx.confinedPathTools,
+    });
+    const binDir =
+      input.ctx.confinedBinDir ??
+      NodePath.join(input.ctx.queueRoot, "jobs", input.ctx.jobId, "work", "ci-bin");
+    env.PATH = materializeConfinedBinDir({
+      binDir,
+      searchPath: env.PATH ?? "",
+      plan,
+    });
+    if (env.RUSTC_WRAPPER === "sccache" && !plan.allowedTools.includes("sccache")) {
+      delete env.RUSTC_WRAPPER;
+      delete env.CARGO_INCREMENTAL;
+    }
+  }
   const stateDir = env.SHIP_QUEUE_STATE;
   if (stateDir) NodeFS.mkdirSync(stateDir, { recursive: true });
   const evidenceDir = env.PLAYBOOK_EVIDENCE_DIR;
@@ -327,13 +358,31 @@ export function buildRemoteStepScript(input: {
   ].join(" ");
 
   const remoteSocketPath = buildSccacheSocketPath(input.ctx.jobId);
+  const confinedPlan =
+    input.ctx.confinedPathTools !== undefined
+      ? resolveConfinedCiToolPlan({
+          toolchain: input.ctx.toolchain ?? trackedCatalogToolchain(),
+          declaredTools: input.ctx.confinedPathTools,
+        })
+      : null;
   return [
     buildRemoteEnvAllowlistScript(),
     setup,
     HOST_MEDIA_ENV_SH,
+    ...(confinedPlan && !confinedPlan.allowedTools.includes("sccache")
+      ? ['if [ "${RUSTC_WRAPPER:-}" = sccache ]; then unset RUSTC_WRAPPER; fi']
+      : []),
     `if [ "\${RUSTC_WRAPPER:-}" = sccache ]; then export CARGO_INCREMENTAL=0 SCCACHE_BASEDIRS=${shellSingleQuote(`${input.remoteWorktree}:`)}"${dataRootShell}" SCCACHE_SERVER_UDS=${shellSingleQuote(remoteSocketPath)}; fi`,
     `cd ${shellSingleQuote(input.remoteWorktree)} || exit 99`,
     `sq_g=$(git rev-parse --absolute-git-dir) || exit 99`,
+    ...(confinedPlan
+      ? [
+          buildRemotePathConfinementScript({
+            plan: confinedPlan,
+            binDirShellExpr: '"$sq_g/ship-queue-bin"',
+          }),
+        ]
+      : []),
     `mkdir -p "$sq_g/ship-queue-playbook-evidence" || exit 99`,
     `export ${exports} DOPPLER_CONFIG_DIR="$sq_g/ship-queue-doppler-config" SHIP_QUEUE_BASE_TREE="$sq_g/ship-queue-base" PLAYBOOK_EVIDENCE_DIR="$sq_g/ship-queue-playbook-evidence" PLAYBOOK_EVIDENCE_JOB=${shellSingleQuote(input.ctx.jobId)}`,
     `[ ! -f "$sq_g/ship-queue-body.md" ] || export SHIP_QUEUE_BODYFILE="$sq_g/ship-queue-body.md"`,

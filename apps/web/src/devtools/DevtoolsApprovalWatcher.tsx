@@ -37,6 +37,7 @@ import { ensureCapabilities, useSharedCapabilities } from "./devtoolsStreams";
 import { useSharedJobs } from "./jobs/jobsStore";
 import { isShipQueueJobLive } from "./ShipQueueSteps";
 import { findActionableDepHoldForJob } from "./depHoldApprovalBuilder";
+import { SystemApprovalDialog } from "./SystemApprovalDialog";
 import { formatSafeCommandArgv, sanitizeApprovalDisplayText } from "./threadApprovals";
 
 interface DepHoldAlert {
@@ -380,6 +381,7 @@ export function DevtoolsApprovalWatcher() {
           label={env.label}
         />
       ))}
+      <SystemApprovalDialog />
     </>
   );
 }

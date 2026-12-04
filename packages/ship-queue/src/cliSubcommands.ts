@@ -14,6 +14,7 @@ import {
   readCachedProbesByHost,
 } from "./toolDrift.ts";
 import { reconcileToolDrift } from "./toolDriftReconcile.ts";
+import { guardProtocolRootDriftApproval } from "./toolDriftRootApproval.ts";
 import type { ShipQueueDeps } from "./types.ts";
 import {
   pruneUnreferencedWorkerVersions,
@@ -126,6 +127,7 @@ export async function runHostsSubcommand(
         maxHostsPerPass: force ? Number.MAX_SAFE_INTEGER : undefined,
         force,
         freshProbe: true,
+        requestRootApproval: guardProtocolRootDriftApproval,
         onProgress: json ? undefined : (line) => io.stdout(`${line}\n`),
         deps: hostDeps,
       });

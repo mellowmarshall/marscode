@@ -226,6 +226,8 @@ export async function provisionCiHost(input: {
   readonly onlyTools?: ReadonlyArray<string> | undefined;
   /** When false, never executes root/sudo/WSL-root commands; owner root-grant approval remains required. */
   readonly allowRoot?: boolean | undefined;
+  /** When set, only these catalog tools may run their `root` command (never co-drifted tools). */
+  readonly allowedRootTools?: ReadonlyArray<string> | undefined;
   readonly onProgress?: ((line: string) => void) | undefined;
   readonly deps?: HostExecDeps | undefined;
 }): Promise<{
@@ -365,16 +367,23 @@ export async function provisionCiHost(input: {
   }
 
   const allowRoot = input.allowRoot !== false;
+  const allowedRootSet = input.allowedRootTools ? new Set(input.allowedRootTools) : null;
   const selfRootToken = allowRoot ? (host.wsl ?? (host.sudo ? SELF_SUDO_TOKEN : "")) : "";
   if (selfRootToken && probe.__os && probe.__home) {
     const rootCmds: string[] = [];
+    const rootToolsAttempted: string[] = [];
     try {
       for (const toolName of lackingNames) {
         if (onlyNames && !onlyNames.has(toolName)) continue;
+        if (allowedRootSet && !allowedRootSet.has(toolName)) continue;
         const rcmd = rootCommandOf(loaded.manifest.toolchain[toolName], probe.__os);
-        if (rcmd) rootCmds.push(expandRootCommand(rcmd, probe.__home));
+        if (rcmd) {
+          rootCmds.push(expandRootCommand(rcmd, probe.__home));
+          rootToolsAttempted.push(toolName);
+        }
       }
       if (rootCmds.length > 0) {
+        let rootOk = true;
         for (const cmd of buildWslRootLines(selfRootToken, rootCmds)) {
           const res = await execOnHost(host, cmd, input.deps, { timeoutMs: 15 * 60_000 });
           const line =
@@ -382,7 +391,15 @@ export async function provisionCiHost(input: {
               ? `PROVISION host=${host.name} root result=ran`
               : `PROVISION host=${host.name} root result=failed: ${res.stderr.trim() || `exit ${res.exitCode}`}`;
           input.onProgress?.(line);
-          if (res.exitCode !== 0 && !failed) failed = line;
+          if (res.exitCode !== 0) {
+            rootOk = false;
+            if (!failed) failed = line;
+          }
+        }
+        if (rootOk) {
+          for (const toolName of rootToolsAttempted) {
+            if (!installedTools.includes(toolName)) installedTools.push(toolName);
+          }
         }
       }
     } catch (err) {

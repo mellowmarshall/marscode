@@ -3,11 +3,18 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
-import { resolveCiHostsPath } from "./ciHosts.ts";
+import { loadCiHostsManifest, resolveCiHostsPath } from "./ciHosts.ts";
 import { resolveMarscodePrimary } from "./ciHostSync.ts";
 import type { HostExecDeps } from "./hostProbe.ts";
 import { provisionCiHost } from "./hostProvision.ts";
-import { checkHostsToolDrift, type HostToolDrift, type ToolDriftReport } from "./toolDrift.ts";
+import { formatNeedsRootMarks, type RootGrantRequest } from "./rootGrant.ts";
+import {
+  checkHostsToolDrift,
+  readCachedProbesByHost,
+  type HostToolDrift,
+  type ToolDriftReport,
+} from "./toolDrift.ts";
+import { buildHostRootGrantPlan, type RootDriftApprovalFn } from "./toolDriftRootApproval.ts";
 
 export const DEFAULT_DRIFT_SWEEP_INTERVAL_MS = 5 * 60_000;
 export const DEFAULT_MIN_RETRY_BACKOFF_MS = 5 * 60_000;
@@ -21,6 +28,8 @@ export interface HostReconcileState {
   readonly nextEligibleAtMs: number;
   readonly lastError?: string | undefined;
   readonly lastInstalledTools?: ReadonlyArray<string> | undefined;
+  readonly lastRootRequestId?: string | undefined;
+  readonly lastRootRequestAtMs?: number | undefined;
 }
 
 export interface ToolDriftReconcilePersistedState {
@@ -45,6 +54,8 @@ export interface ReconcileToolDriftInput {
   readonly cooldownAfterSuccessMs?: number | undefined;
   readonly force?: boolean | undefined;
   readonly freshProbe?: boolean | undefined;
+  /** Optional owner approval hook for cataloged root/apt tools; omitted skips root execution. */
+  readonly requestRootApproval?: RootDriftApprovalFn | undefined;
   readonly onProgress?: ((line: string) => void) | undefined;
   readonly deps?: HostExecDeps | undefined;
 }
@@ -67,6 +78,7 @@ export interface ReconcileToolDriftResult {
     readonly host: string;
     readonly tools: ReadonlyArray<string>;
   }>;
+  readonly rootGrantRequests?: ReadonlyArray<RootGrantRequest> | undefined;
   readonly error?: string | undefined;
 }
 
@@ -117,6 +129,12 @@ export function readToolDriftReconcileState(queueRoot: string): ToolDriftReconci
                 (t): t is string => typeof t === "string",
               ),
             }
+          : {}),
+        ...(typeof rec.lastRootRequestId === "string"
+          ? { lastRootRequestId: rec.lastRootRequestId }
+          : {}),
+        ...(typeof rec.lastRootRequestAtMs === "number" && Number.isFinite(rec.lastRootRequestAtMs)
+          ? { lastRootRequestAtMs: rec.lastRootRequestAtMs }
           : {}),
       };
     }
@@ -218,6 +236,9 @@ export async function reconcileToolDrift(
   }
 
   const state = readToolDriftReconcileState(input.queueRoot);
+  const loadedManifest = loadCiHostsManifest({ overridePath: input.manifestPath });
+  const manifest = loadedManifest.ok ? loadedManifest.manifest : undefined;
+  const cachedProbes = manifest ? readCachedProbesByHost(input.queueRoot, manifest) : {};
   const updatedHosts: Record<string, HostReconcileState> = {};
   const attempted: string[] = [];
   const provisioned: Array<{ readonly host: string; readonly tools: ReadonlyArray<string> }> = [];
@@ -228,34 +249,129 @@ export async function reconcileToolDrift(
     readonly host: string;
     readonly tools: ReadonlyArray<string>;
   }> = [];
+  const rootGrantRequests: RootGrantRequest[] = [];
 
   for (const hostDrift of prioritizeDriftedHosts(beforeRes.report)) {
-    if (hostDrift.rootRequiredTools.length > 0) {
-      skippedRootRequired.push({
-        host: hostDrift.host,
-        tools: hostDrift.rootRequiredTools,
-      });
-    }
+    const prevHostState = updatedHosts[hostDrift.host] ?? state.hosts[hostDrift.host];
     const autoSpecs = hostDrift.missing
       .filter((m) => m.autoProvisionable)
       .map((m) => m.spec)
       .toSorted();
-    if (autoSpecs.length === 0) continue;
-    if (attempted.length >= maxHosts) break;
 
-    const prevHostState = updatedHosts[hostDrift.host] ?? state.hosts[hostDrift.host];
+    const hostEntry = manifest?.hosts.find((h) => h.name === hostDrift.host);
+    const hostProbe = cachedProbes[hostDrift.host] ?? null;
+    const grantPlan =
+      hostDrift.rootRequiredTools.length > 0 && manifest && hostEntry && hostProbe
+        ? buildHostRootGrantPlan({
+            manifest,
+            host: hostEntry,
+            probe: hostProbe,
+            rootTools: hostDrift.rootRequiredTools,
+          })
+        : null;
+    if (grantPlan) rootGrantRequests.push(grantPlan.request);
+
+    const rootCooledDown =
+      !grantPlan ||
+      (!input.force &&
+        prevHostState?.lastRootRequestId === grantPlan.request.request &&
+        prevHostState.lastRootRequestAtMs !== undefined &&
+        nowMs - prevHostState.lastRootRequestAtMs < maxBackoffMs);
+    const canAskRoot = Boolean(grantPlan && input.requestRootApproval && !rootCooledDown);
+    const hasWork = autoSpecs.length > 0 || canAskRoot;
+
+    if (!hasWork) {
+      if (hostDrift.rootRequiredTools.length > 0) {
+        skippedRootRequired.push({ host: hostDrift.host, tools: hostDrift.rootRequiredTools });
+      }
+      continue;
+    }
+    if (attempted.length >= maxHosts) {
+      if (hostDrift.rootRequiredTools.length > 0) {
+        skippedRootRequired.push({ host: hostDrift.host, tools: hostDrift.rootRequiredTools });
+      }
+      break;
+    }
     if (!input.force && prevHostState && nowMs < prevHostState.nextEligibleAtMs) {
       skippedBackoff.push(hostDrift.host);
+      if (hostDrift.rootRequiredTools.length > 0) {
+        skippedRootRequired.push({ host: hostDrift.host, tools: hostDrift.rootRequiredTools });
+      }
       continue;
     }
-
     if (!tryClaimInFlightHost(input.queueRoot, hostDrift.host)) {
       skippedInFlight.push(hostDrift.host);
+      if (hostDrift.rootRequiredTools.length > 0) {
+        skippedRootRequired.push({ host: hostDrift.host, tools: hostDrift.rootRequiredTools });
+      }
       continue;
     }
 
-    attempted.push(hostDrift.host);
+    let nextRootMeta: {
+      readonly lastRootRequestId?: string | undefined;
+      readonly lastRootRequestAtMs?: number | undefined;
+    } = {
+      ...(prevHostState?.lastRootRequestId
+        ? { lastRootRequestId: prevHostState.lastRootRequestId }
+        : {}),
+      ...(prevHostState?.lastRootRequestAtMs !== undefined
+        ? { lastRootRequestAtMs: prevHostState.lastRootRequestAtMs }
+        : {}),
+    };
+
     try {
+      let approvedRootTools: string[] = [];
+      let approvedRootSpecs: string[] = [];
+      if (canAskRoot && grantPlan && input.requestRootApproval) {
+        const approval = await input.requestRootApproval({
+          host: hostDrift.host,
+          queueRoot: input.queueRoot,
+          request: grantPlan.request,
+          grantLines: grantPlan.grantLines,
+          tools: grantPlan.tools,
+          automatedRoot: grantPlan.automatedRoot,
+          reason: `Install cataloged CI apt tools (${grantPlan.tools.join(", ")}) on ${hostDrift.host} for ${hostDrift.affectedRepos.join(", ")}`,
+        });
+        if (!approval.transient) {
+          nextRootMeta = {
+            lastRootRequestId: grantPlan.request.request,
+            lastRootRequestAtMs: nowMs,
+          };
+          updatedHosts[hostDrift.host] = {
+            lastAttemptAtMs: prevHostState?.lastAttemptAtMs ?? 0,
+            consecutiveFailures: prevHostState?.consecutiveFailures ?? 0,
+            nextEligibleAtMs: prevHostState?.nextEligibleAtMs ?? 0,
+            ...(prevHostState?.lastError ? { lastError: prevHostState.lastError } : {}),
+            ...(prevHostState?.lastInstalledTools
+              ? { lastInstalledTools: prevHostState.lastInstalledTools }
+              : {}),
+            ...nextRootMeta,
+          };
+        }
+        if (approval.approved && grantPlan.automatedRoot) {
+          approvedRootTools = [...grantPlan.tools];
+          approvedRootSpecs = hostDrift.missing
+            .filter((m) => approvedRootTools.includes(m.tool))
+            .map((m) => m.spec)
+            .toSorted();
+        } else {
+          for (const line of formatNeedsRootMarks("drift-reconcile", grantPlan.request)) {
+            input.onProgress?.(line);
+          }
+        }
+      }
+
+      if (hostDrift.rootRequiredTools.length > 0 && approvedRootSpecs.length === 0) {
+        skippedRootRequired.push({
+          host: hostDrift.host,
+          tools: hostDrift.rootRequiredTools,
+        });
+      }
+
+      const targetSpecs = [...new Set([...autoSpecs, ...approvedRootSpecs])].toSorted();
+      if (targetSpecs.length === 0) continue;
+
+      attempted.push(hostDrift.host);
       const resolvedMarscodeRoot =
         input.marscodeRoot !== undefined
           ? (input.marscodeRoot ?? undefined)
@@ -267,8 +383,9 @@ export async function reconcileToolDrift(
         marscodeRoot: resolvedMarscodeRoot,
         sourceRef: input.sourceRef,
         syncPayloadIfStale: true,
-        onlyTools: autoSpecs,
-        allowRoot: false,
+        onlyTools: targetSpecs,
+        allowRoot: approvedRootTools.length > 0,
+        ...(approvedRootTools.length > 0 ? { allowedRootTools: approvedRootTools } : {}),
         onProgress: input.onProgress,
         deps: input.deps,
       });
@@ -282,16 +399,19 @@ export async function reconcileToolDrift(
           consecutiveFailures: 0,
           nextEligibleAtMs: nowMs + successCooldownMs,
           lastInstalledTools: installed,
+          ...nextRootMeta,
         };
       } else {
         const failures = (prevHostState?.consecutiveFailures ?? 0) + 1;
         const backoff = Math.min(maxBackoffMs, minBackoffMs * 2 ** (failures - 1));
         failed.push({ host: hostDrift.host, error: prov.message });
+        // Do not suppress root re-approval longer than retry backoff after a transient install failure.
         updatedHosts[hostDrift.host] = {
           lastAttemptAtMs: nowMs,
           consecutiveFailures: failures,
           nextEligibleAtMs: nowMs + backoff,
           lastError: prov.message,
+          ...(approvedRootTools.length === 0 ? nextRootMeta : {}),
         };
       }
     } finally {
@@ -326,6 +446,7 @@ export async function reconcileToolDrift(
     skippedBackoff,
     skippedInFlight,
     skippedRootRequired,
+    ...(rootGrantRequests.length > 0 ? { rootGrantRequests } : {}),
   };
 }
 
