@@ -12,7 +12,7 @@ import { sshRemoteCommandRunner } from "./sshExec.ts";
 import { buildToolchainShellSetup, formatDataRootShell } from "./toolchainEnv.ts";
 import type { ProcessResult, ProcessRunner } from "./types.ts";
 
-/** Evaluates `ship_ci_needs` when declared, returning extra tool specs for routing and PATH confinement. */
+/** Evaluates `ship_ci_needs` when declared, returning extra tool specs for host routing. */
 export async function resolveJobDynamicCiTools(input: {
   readonly decl: ShipDeclaration;
   readonly stepTree: string;

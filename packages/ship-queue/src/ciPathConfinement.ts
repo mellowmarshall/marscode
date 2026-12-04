@@ -6,8 +6,6 @@ import { shellSingleQuote } from "@t3tools/ssh/command";
 
 import type { CiToolEntry } from "./ciHosts.ts";
 import { trackedToolCatalog } from "./ciHostsCatalog.ts";
-import { serviceToolSpecs } from "./ciServicesPlan.ts";
-import type { ShipDeclaration } from "./declaration.ts";
 
 const BIN_NAME_RE = /^[A-Za-z0-9._+-]+$/;
 
@@ -205,17 +203,6 @@ export function trackedCatalogToolchain(): Readonly<Record<string, CiToolEntry>>
   const tc = (catalog as { readonly toolchain?: unknown }).toolchain;
   if (!tc || typeof tc !== "object" || Array.isArray(tc)) return {};
   return tc as Readonly<Record<string, CiToolEntry>>;
-}
-
-/** Computes declared tool specs (static `ship_ci_tool`, services, and dynamic `ship_ci_needs`). */
-export function declaredCiToolsForConfinement(
-  decl: ShipDeclaration,
-  services: ReadonlyArray<string>,
-  extraToolSpecs: ReadonlyArray<string> = [],
-): ReadonlyArray<string> {
-  const base = serviceToolSpecs(decl.ciTools, services);
-  if (extraToolSpecs.length === 0) return base;
-  return [...new Set([...base, ...extraToolSpecs])];
 }
 
 /**

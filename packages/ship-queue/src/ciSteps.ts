@@ -17,7 +17,6 @@ import {
   resolveJobDynamicCiTools,
   secretAuthorizedDecl,
 } from "./ciStepsPrep.ts";
-import { declaredCiToolsForConfinement } from "./ciPathConfinement.ts";
 import type { ShipDeclaration } from "./declaration.ts";
 import {
   appendLog,
@@ -255,7 +254,6 @@ export async function runCiSteps(input: {
       : input.ctx;
   let ctx = {
     ...placed,
-    confinedPathTools: declaredCiToolsForConfinement(effectiveDecl, serviceNames),
     ...(decl.ciEnv ? { ciEnvFile: decl.ciEnv } : {}),
     ...(input.withholdBody ? {} : { bodyFile: jobBodyPath(deps.root, job.id) }),
   };

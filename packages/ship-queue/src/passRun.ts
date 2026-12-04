@@ -16,8 +16,7 @@ import {
   probeThisHost,
 } from "./passHosts.ts";
 import { passAttested, passReportOf } from "./passOutput.ts";
-import { declaredCiToolsForConfinement } from "./ciPathConfinement.ts";
-import { planCiServices, plannedServiceNames } from "./ciServicesPlan.ts";
+import { planCiServices } from "./ciServicesPlan.ts";
 import { localServiceShell, startCiServices, stopCiServices } from "./ciServicesRun.ts";
 import { resolveJobDynamicCiTools } from "./ciStepsPrep.ts";
 import { createPassClaim, writePassRecord } from "./passRecord.ts";
@@ -269,16 +268,6 @@ async function runPassStep(
         ctx.io.stderr(`pass-record ${stage}: not recorded (${planned.reason})\n`);
         return 1;
       }
-      const serviceNames = planned.plan ? plannedServiceNames(planned.plan) : [];
-      stepCtx = {
-        ...stepCtx,
-        confinedPathTools: declaredCiToolsForConfinement(
-          decl,
-          serviceNames,
-          dynamicTools.toolSpecs,
-        ),
-        confinedBinDir: NodePath.join(tmp, "ci-bin"),
-      };
       if (planned.plan) {
         const plan = planned.plan;
         const shell = localServiceShell(ctx.deps.run, repo.wt, ctx.io.env);
