@@ -14,6 +14,10 @@
       "types": "./src/ciNeeds.ts",
       "import": "./src/ciNeeds.ts"
     },
+    "./ciPathConfinement": {
+      "types": "./src/ciPathConfinement.ts",
+      "import": "./src/ciPathConfinement.ts"
+    },
     "./ciRouter": {
       "types": "./src/ciRouter.ts",
       "import": "./src/ciRouter.ts"
@@ -157,6 +161,10 @@
     "./toolDriftReconcile": {
       "types": "./src/toolDriftReconcile.ts",
       "import": "./src/toolDriftReconcile.ts"
+    },
+    "./toolDriftRootApproval": {
+      "types": "./src/toolDriftRootApproval.ts",
+      "import": "./src/toolDriftRootApproval.ts"
     },
     "./toolchainEnv": {
       "types": "./src/toolchainEnv.ts",

@@ -2,6 +2,8 @@
 import * as NodePath from "node:path";
 
 import { declaredStepPaths, parseShipDeclaration, type ShipDeclaration } from "./declaration.ts";
+import { loadCiHostsManifest, type CiHostsManifest } from "./ciHosts.ts";
+import { trackedCatalogToolchain } from "./ciPathConfinement.ts";
 import { validateShipDeclaration } from "./declarationValidation.ts";
 import { resolveRepoSlug } from "./gitQueries.ts";
 import { PASS_NET_TIMEOUT_MS, passGit, passGitOut, type PassGit } from "./passTree.ts";
@@ -175,8 +177,14 @@ export async function loadPassRepo(ctx: PassContext, wt: string): Promise<PassRe
     checkPaths.length > 0
       ? await passGit(g, primary, ["ls-tree", "-r", "--name-only", baseSha, "--", ...checkPaths])
       : { exitCode: 0, stdout: "", stderr: "" };
+  const loadedManifest = loadCiHostsManifest({ overridePath: ctx.pass.manifestPath });
+  const manifest: CiHostsManifest =
+    loadedManifest.ok && loadedManifest.manifest
+      ? loadedManifest.manifest
+      : { schema: 1, hosts: [], toolchain: trackedCatalogToolchain() };
   const checked = validateShipDeclaration(decl, {
     existingFiles: files.exitCode === 0 ? new Set(files.stdout.split("\n")) : undefined,
+    manifest,
   });
   if (!checked.ok) throw new PassRefusal(checked.errors[0] ?? "the declaration is not valid");
   const slug = (await resolveRepoSlug(ctx.deps.run, wt, "origin")) ?? decl.ghRepo.toLowerCase();

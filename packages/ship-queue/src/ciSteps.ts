@@ -9,11 +9,15 @@ import { runRemoteCi, type RemoteStep } from "./ciRemote.ts";
 import { planCiServices, plannedServiceNames, type CiServicePlan } from "./ciServicesPlan.ts";
 import { localServiceShell, startCiServices, stopCiServices } from "./ciServicesRun.ts";
 import {
+  declaredSecrets,
   ensureCiDataPaths,
   judgedStepNames,
   judgeStepOutput,
   judgeThisRun,
+  resolveJobDynamicCiTools,
+  secretAuthorizedDecl,
 } from "./ciStepsPrep.ts";
+import { declaredCiToolsForConfinement } from "./ciPathConfinement.ts";
 import type { ShipDeclaration } from "./declaration.ts";
 import {
   appendLog,
@@ -71,44 +75,6 @@ function activeLeases(root: string, selfId: string): ReadonlyArray<ActiveRouteLe
       { jobId: id, host: job.ci_lease.host, routedAtSec: Math.floor(at / 1000), ciDone: false },
     ];
   });
-}
-
-/** Only CI secrets and Doppler configs already declared on the base may be sent or minted. */
-function secretAuthorizedDecl(
-  decl: ShipDeclaration,
-  baseDecl: ShipDeclaration | null | undefined,
-  log: (text: string) => void,
-): ShipDeclaration {
-  if (baseDecl === undefined) return decl;
-  const allowedSecrets = new Set(baseDecl?.ciSecrets ?? []);
-  const allowedDoppler = new Set(baseDecl?.ciDoppler ?? []);
-  const ciSecrets = decl.ciSecrets.filter((name) => {
-    if (allowedSecrets.has(name)) return true;
-    log(`refusing branch-added ship_ci_secret ${name} (not declared on base)`);
-    return false;
-  });
-  const ciDoppler = decl.ciDoppler.filter((pair) => {
-    if (allowedDoppler.has(pair)) return true;
-    log(`refusing branch-added ship_ci_doppler ${pair} (not declared on base)`);
-    return false;
-  });
-  return { ...decl, ciSecrets, ciDoppler };
-}
-
-/** Declared CI secrets this worker holds in its own environment; the rest are said, never invented. */
-function declaredSecrets(decl: ShipDeclaration, log: (text: string) => void) {
-  const out: Record<string, string> = {};
-  for (const name of decl.ciSecrets) {
-    // The Doppler login never goes to a CI: the broker mints read tokens for it (ciDopplerTokens).
-    if (name === "DOPPLER_TOKEN") continue;
-    const value = process.env[name];
-    if (value && !/[\r\n\0]/.test(value)) out[name] = value;
-    else
-      log(
-        `UNPROVEN: ci secret ${name}: not in this worker's environment, not sent; the CI runs without it`,
-      );
-  }
-  return out;
 }
 
 /** The stage header a services failure prints (the legacy queue's `ci-services` stage). */
@@ -242,13 +208,30 @@ export async function runCiSteps(input: {
     return { kind: "fail", reason: `ci_services ${planned.reason}` };
   }
   const services = planned.plan;
+  const serviceNames = services ? plannedServiceNames(services) : [];
+  const dynamicTools = await resolveJobDynamicCiTools({
+    decl,
+    stepTree: input.ctx.stepTree,
+    worktree: input.ctx.worktree,
+    baseRef: input.ctx.ontoSha ?? input.ctx.baseSha,
+    run: deps.run,
+    log,
+  });
+  if (!dynamicTools.ok) {
+    log(`ship_ci_needs: ${dynamicTools.reason}`);
+    return { kind: "fail", reason: `ci_needs ${dynamicTools.reason}` };
+  }
+  const effectiveDecl =
+    dynamicTools.toolSpecs.length > 0
+      ? { ...decl, ciTools: [...new Set([...decl.ciTools, ...dynamicTools.toolSpecs])] }
+      : decl;
   const placement = await placeCi(
     deps,
     job,
-    decl,
+    effectiveDecl,
     input.remoteAllowed,
     input.ctx.tipSha,
-    services ? plannedServiceNames(services) : [],
+    serviceNames,
   );
   if (!placement) return { kind: "wait" };
   if (placement.kind === "fail") return { kind: "fail", reason: placement.reason };
@@ -266,6 +249,7 @@ export async function runCiSteps(input: {
       : input.ctx;
   let ctx = {
     ...placed,
+    confinedPathTools: declaredCiToolsForConfinement(effectiveDecl, serviceNames),
     ...(decl.ciEnv ? { ciEnvFile: decl.ciEnv } : {}),
     ...(input.withholdBody ? {} : { bodyFile: jobBodyPath(deps.root, job.id) }),
   };

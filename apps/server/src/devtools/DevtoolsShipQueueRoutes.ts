@@ -8,6 +8,7 @@ import { scanDueDepsRepos, scanShipQueueDepsRepo } from "@t3tools/ship-queue/dep
 import { SqliteDepsStore } from "@t3tools/ship-queue/depsStore";
 import { DEP_REPORT_ID_RE, DEP_REPO_NAME_RE } from "@t3tools/ship-queue/depsTypes";
 import { reconcileDueToolDrift } from "@t3tools/ship-queue/toolDriftReconcile";
+import { guardProtocolRootDriftApproval } from "@t3tools/ship-queue/toolDriftRootApproval";
 import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -308,6 +309,7 @@ export const registerShipQueueDepsScheduler = Effect.fn(
             reconcileDueToolDrift({
               queueRoot,
               marscodeRoot,
+              requestRootApproval: guardProtocolRootDriftApproval,
             }),
           ).pipe(Effect.asVoid)
         : Effect.void,
