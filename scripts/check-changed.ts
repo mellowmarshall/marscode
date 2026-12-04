@@ -52,7 +52,6 @@ import {
 import {
   CODE,
   collectAffectedTests,
-  readKnipPasses,
   selectCompilerApps,
   selectGraphqlPackages,
   shouldRunKnip,
@@ -166,7 +165,6 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   const { vitestTests, nodeTests } = splitTests(tests);
   const compilerApps = selectCompilerApps(files, present, tests);
   const runKnip = shouldRunKnip(files, (file) => path.basename(file));
-  const knipPasses = yield* readKnipPasses(root);
   const runPatchCheck = shouldRunPatchCheck(files, (file) => path.basename(file));
   const graphql = selectGraphqlPackages(files);
 
@@ -201,9 +199,7 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     ...(runPatchCheck
       ? [{ name: "unused patches", run: checkUnusedPatches(root, packages, vp) }]
       : []),
-    ...(runKnip
-      ? knipPasses.map((args, index) => command(`knip ${index + 1}/${knipPasses.length}`, args))
-      : []),
+    ...(runKnip ? [command("knip", ["run", "knip:check"])] : []),
     ...graphql.map((dir) =>
       command(`graphql (${dir})`, ["run", "--filter", `./${dir}`, "generate", "--check"]),
     ),

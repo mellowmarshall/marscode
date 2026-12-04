@@ -671,6 +671,80 @@ describe("ProcessRunner.layer", () => {
         expect(second).toBe(first);
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
+
+  it.live.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
+    "retires a stalled helper while keeping its running child alive and closes it once that child exits",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const spawner = Context.get(
+          yield* Layer.build(
+            Layer.effect(ChildProcessSpawner.ChildProcessSpawner, ProcessLauncher.make("1 second")),
+          ),
+          ChildProcessSpawner.ChildProcessSpawner,
+        );
+        const dir = yield* fs.makeTempDirectoryScoped();
+        const fifo = `${dir}/pids`;
+        NodeChildProcess.execFileSync("mkfifo", [fifo]);
+
+        const running = yield* spawner.spawn(
+          ChildProcess.make("sh", ["-c", `echo "$$ $PPID" > "$0"; exec sleep 600`, fifo], {
+            detached: true,
+          }),
+        );
+        const [childPid, helperPid] = (yield* fs.readFileString(fifo))
+          .trim()
+          .split(" ")
+          .map(Number);
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            try {
+              process.kill(helperPid!, "SIGCONT");
+            } catch {}
+            try {
+              process.kill(-childPid!, "SIGKILL");
+            } catch {}
+          }),
+        );
+        expect(helperPid).not.toBe(process.pid);
+        expect(ProcessLauncher.ownsLaunchedProcess(childPid!, helperPid!)).toBe(true);
+
+        // Stall the helper past the reply deadline while another spawn waits.
+        process.kill(helperPid!, "SIGSTOP");
+        const stalled = yield* spawner
+          .spawn(ChildProcess.make("true", []))
+          .pipe(Effect.scoped, Effect.flip);
+        expect(stalled._tag).toBe("PlatformError");
+
+        // Future spawns use a replacement helper while the retired helper keeps the live child.
+        const replacement = yield* spawner
+          .spawn(ChildProcess.make("sh", ["-c", "echo $PPID"]))
+          .pipe(
+            Effect.flatMap((handle) => handle.stdout.pipe(Stream.decodeText(), Stream.mkString)),
+            Effect.scoped,
+          );
+        expect(expectHelperPid(replacement)).not.toBe(helperPid);
+        expect(ProcessLauncher.ownsLaunchedProcess(childPid!, helperPid!)).toBe(true);
+
+        // Resume the retired helper and terminate its only live child; the retired helper exits too.
+        process.kill(helperPid!, "SIGCONT");
+        yield* running.kill({ killSignal: "SIGKILL" });
+        const exitError = yield* Effect.flip(running.exitCode);
+        expect(exitError._tag).toBe("PlatformError");
+
+        yield* Effect.promise(() =>
+          expect
+            .poll(() =>
+              NodeFS.promises.readFile(`/proc/${helperPid}/stat`, "utf8").then(
+                (stat) => stat.slice(stat.lastIndexOf(")") + 2).split(" ")[0],
+                () => "gone",
+              ),
+            )
+            .toMatch(/^(?:Z|X|gone)$/),
+        );
+        expect(ProcessLauncher.ownsLaunchedProcess(childPid!, helperPid!)).toBe(false);
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
 });
 
 describe("isWindowsCommandNotFound", () => {
