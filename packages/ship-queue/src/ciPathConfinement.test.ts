@@ -287,6 +287,9 @@ describe("strict POSIX PATH confinement", () => {
       resolveConfinedCiToolPlan({ toolchain: tc, declaredTools: ["semgrep"] }).allowedTools,
     ).toContain("uv");
     expect(
+      resolveConfinedCiToolPlan({ toolchain: tc, declaredTools: ["biome"] }).allowedTools,
+    ).toContain("node");
+    expect(
       resolveConfinedCiToolPlan({ toolchain: tc, declaredTools: ["pnpm"] }).allowedTools,
     ).toContain("node");
     expect(
@@ -371,7 +374,7 @@ describe("root drift reconciliation with owner sudo approval", () => {
         git: { version: ">=2.40", probe: "git --version", install: null, base: true },
         pdftoppm: {
           version: "*",
-          probe: "pdftoppm -v 2>&1 | head -n 1",
+          probe: "pdftoppm -v",
           install: null,
           root: { linux: "/usr/bin/apt-get install -y poppler-utils" },
           os: ["linux"],
@@ -379,7 +382,7 @@ describe("root drift reconciliation with owner sudo approval", () => {
         },
         tesseract: {
           version: "*",
-          probe: "tesseract --version 2>&1 | head -n 1",
+          probe: "tesseract --version",
           install: null,
           root: { linux: "/usr/bin/apt-get install -y tesseract-ocr" },
           os: ["linux"],
