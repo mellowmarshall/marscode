@@ -406,6 +406,16 @@ describe("ShipQueuePanel at the default window size", () => {
         .element(page.getByText("the owner's approval · no CI host has room", { exact: true }))
         .toBeVisible();
     }
+    {
+      await using _screen = await render(
+        <ShipQueueJobDetails
+          job={{ ...waitingJob("action"), action_expires_at: "2026-01-02T10:15:00.000Z" }}
+        />,
+      );
+      await expect
+        .element(page.getByText(/the owner's approval \(Expires .+\) · no CI host has room/))
+        .toBeVisible();
+    }
     await using _screen = await render(<ShipQueueJobDetails job={waitingJob("challenge")} />);
     await expect
       .element(

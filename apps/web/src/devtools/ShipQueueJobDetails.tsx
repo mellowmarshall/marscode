@@ -96,7 +96,7 @@ function JobFacts({ job }: { readonly job: ShipQueueJob }) {
     [
       waitingFor === "action"
         ? actionExpiresText
-          ? gt("the owner's approval (expires {time})", { time: actionExpiresText })
+          ? `${gt("the owner's approval")} (${gt("Expires {date}", { date: actionExpiresText })})`
           : gt("the owner's approval")
         : waitingFor === "challenge"
           ? gt("on hold pending agent review")
