@@ -13,11 +13,14 @@ import {
   resolveConfinedCiToolPlan,
   trackedCatalogToolchain,
 } from "./ciPathConfinement.ts";
+import { runCiSteps } from "./ciSteps.ts";
+import { parseShipDeclaration } from "./declaration.ts";
 import { buildHostProbeScript, parseProbeOutput, type HostExecDeps } from "./hostProbe.ts";
 import { nodeProcessRunner } from "./nodeProcess.ts";
 import { loadPassRepo } from "./passRepo.ts";
 import type { PassContext } from "./passTypes.ts";
 import { buildRemoteStepScript, runLocalStep } from "./stepRunner.ts";
+import { fixtureCleanups, makeFixture } from "./testing/shipStepsFixture.ts";
 import { resolveSystemPostgresBinDir } from "./toolchainEnv.ts";
 import {
   reconcileToolDrift,
@@ -27,6 +30,7 @@ import {
 
 const tmpDirs: string[] = [];
 afterEach(() => {
+  while (fixtureCleanups.length > 0) fixtureCleanups.pop()?.();
   for (const dir of tmpDirs.splice(0).toReversed()) {
     NodeFS.rmSync(dir, { recursive: true, force: true });
   }
@@ -590,6 +594,128 @@ describe("strict POSIX PATH confinement", () => {
     expect(clangPlan.allowedTools).toContain("cc");
     expect(clangPlan.allowedBins).toContain("clang");
     expect(clangPlan.allowedBins).toContain("ld");
+
+    const goPlan = resolveConfinedCiToolPlan({ toolchain: tc, declaredTools: ["go"] });
+    expect(goPlan.allowedTools).toContain("cc");
+    expect(goPlan.allowedBins).toContain("go");
+    expect(goPlan.allowedBins).toContain("gcc");
+  });
+
+  it("does not apply strict PATH confinement during live runCiSteps (local or remote)", async () => {
+    const fx = makeFixture();
+    const helperDir = makeTmp("sq-live-ci-helper-");
+    writeExec(helperDir, "aarch64-linux-gnu-gcc", 'echo "triplet-cc-ok"');
+    const wt = fx.worktree("feat/live-path", {
+      "ci.sh": "#!/usr/bin/env bash\nset -euo pipefail\naarch64-linux-gnu-gcc\n",
+    });
+    const id = await fx.submit(wt, "feat/live-path");
+    const baseSha = NodeChildProcess.spawnSync("git", ["-C", wt, "rev-parse", "HEAD"], {
+      encoding: "utf8",
+    }).stdout.trim();
+    const decl = parseShipDeclaration(
+      "ship_repo=demo\nship_gh_repo=o/demo\nship_ci=ci.sh\nship_ci_tool=go\n",
+    );
+    const baseCtx = {
+      queueRoot: fx.root,
+      dataRoot: "",
+      jobId: id,
+      repo: "demo",
+      ghRepo: "o/demo",
+      worktree: wt,
+      primary: fx.primary,
+      baseRef: "origin/main",
+      baseSha,
+      ontoSha: baseSha,
+      tipSha: baseSha,
+      branch: "feat/live-path",
+      bodyFile: NodePath.join(fx.root, "jobs", id, "body.md"),
+      stepTree: wt,
+    };
+    const job = {
+      id,
+      repo: "o/demo",
+      primary: fx.primary,
+      worktree: wt,
+      branch: "feat/live-path",
+      base_branch: "main",
+      remote: "origin",
+      title: "t",
+      head_sha: baseSha,
+      state: "running" as const,
+      submitted_at: fx.deps.clock.now(),
+      key: `1-j${id}`,
+    };
+
+    // Local live CI keeps host PATH helpers (e.g., arch-triplet compilers) and creates no ci-bin dir.
+    const prevPath = process.env.PATH;
+    process.env.PATH = `${helperDir}:${prevPath ?? "/usr/bin:/bin"}`;
+    let localRes;
+    try {
+      localRes = await runCiSteps({
+        deps: {
+          ...fx.deps,
+          ciPlacer: async () => ({ kind: "local", host: "local", dataRoot: "", note: "" }),
+        },
+        job,
+        decl,
+        ctx: baseCtx,
+        steps: [{ name: "ship_ci", cmdline: "ci.sh", withholdSecrets: false, timeoutMs: 30_000 }],
+        remoteAllowed: false,
+        timings: [],
+      });
+    } finally {
+      if (prevPath === undefined) delete process.env.PATH;
+      else process.env.PATH = prevPath;
+    }
+    expect(localRes.kind).toBe("pass");
+    if (localRes.kind === "pass") {
+      expect(localRes.outputs.get("ship_ci")).toContain("triplet-cc-ok");
+    }
+    expect(NodeFS.existsSync(NodePath.join(fx.root, "jobs", id, "work", "ci-bin"))).toBe(false);
+
+    // Remote live CI script does NOT strip PATH into ship-queue-bin.
+    const remoteScripts: string[] = [];
+    await runCiSteps({
+      deps: {
+        ...fx.deps,
+        ciPlacer: async () => ({
+          kind: "remote",
+          host: {
+            name: "remote-arm64",
+            priority: 1,
+            ssh: "remote-arm64-ssh",
+            role: "ci",
+            data_root: "/srv/ci",
+          },
+          note: "",
+        }),
+        ensureRemoteHostCurrent: async () => {},
+        runRemote: async (_ssh, script) => {
+          remoteScripts.push(script);
+          if (script.includes('echo "ok $d"'))
+            return { exitCode: 0, stdout: "ok /tmp/clone\n", stderr: "" };
+          if (script.includes('echo "wt $wt"'))
+            return { exitCode: 0, stdout: "wt /tmp/wt\n", stderr: "" };
+          return { exitCode: 0, stdout: "triplet-cc-ok\n", stderr: "" };
+        },
+        run: async (req) => {
+          if (req.command === "git" && req.args.includes("push")) {
+            return { exitCode: 0, stdout: "", stderr: "" };
+          }
+          return nodeProcessRunner(req);
+        },
+      },
+      job,
+      decl,
+      ctx: baseCtx,
+      steps: [{ name: "ship_ci", cmdline: "ci.sh", withholdSecrets: false, timeoutMs: 30_000 }],
+      remoteAllowed: true,
+      timings: [],
+    });
+    const ciStepScript = remoteScripts.find((s) => s.includes("SHIP_QUEUE_CI=1"));
+    expect(ciStepScript).toBeDefined();
+    expect(ciStepScript).not.toContain("ship-queue-bin");
+    expect(ciStepScript).not.toContain('export PATH="$sq_bin"');
   });
 
   it("ignores relative PATH entries when materializing confined bin dirs", () => {
