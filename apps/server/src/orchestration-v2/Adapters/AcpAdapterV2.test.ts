@@ -7162,6 +7162,44 @@ describe("AcpAdapterV2", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect(
+    "settles an early soft interruptTurn on a followAgentWorkState session before work is accepted",
+    () =>
+      Effect.gen(function* () {
+        let promptCalls = 0;
+        const harness = yield* makePromptInactivityHarness({
+          environment: () => ({}),
+          followAgentWorkState: true,
+          wrapPrompt: (prompt) => (payload, options) =>
+            Effect.sync(() => {
+              promptCalls += 1;
+            }).pipe(Effect.andThen(prompt(payload, options))),
+        });
+        const eventsFiber = yield* harness.runtime.events.pipe(
+          Stream.takeUntil((event) => event.type === "turn.terminal"),
+          Stream.runCollect,
+          Effect.forkChild,
+        );
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const providerTurnId = idAllocator.derive.providerTurn({
+          driver: harness.providerThread.driver,
+          nativeTurnId: acpScopedNativeId(
+            harness.providerThread.providerInstanceId,
+            `${harness.providerThread.nativeThreadRef!.nativeId}:turn:1`,
+          ),
+        });
+        yield* harness.startTurn(1);
+        yield* harness.runtime.interruptTurn({
+          providerThread: harness.providerThread,
+          providerTurnId,
+        });
+        const events = Array.from(yield* Fiber.join(eventsFiber));
+        const terminal = events.at(-1);
+        assert.equal(terminal?.type === "turn.terminal" ? terminal.status : null, "interrupted");
+        assert.equal(promptCalls, 0);
+      }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect.each(
     [false, true].flatMap((followAgentWorkState) => [
       { ending: "agent process exits mid-prompt", followAgentWorkState },

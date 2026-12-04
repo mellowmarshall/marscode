@@ -8,6 +8,8 @@ import {
 } from "@t3tools/contracts";
 import type { SelfInvocation } from "@t3tools/shared/nodeRuntime";
 import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as Clock from "effect/Clock";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
@@ -29,6 +31,7 @@ import {
   applyAntigravityAcpModelSelection,
   buildAntigravityPrompt,
   type AntigravityAcpRuntimeInput,
+  waitForAntigravityProfileMcpServers,
 } from "../../provider/acp/AntigravityAcpSupport.ts";
 import {
   ANTIGRAVITY_SUBAGENT_BATCH_TITLE,
@@ -160,6 +163,17 @@ export function makeAntigravityAcpAdapterFlavor(
   const makeRuntime = Effect.fn("AntigravityAdapterV2.makeRuntime")(
     function* (input: AcpAdapterV2RuntimeInput) {
       const scope = yield* Scope.fork(yield* Effect.scope);
+      const spawnedAt = yield* Clock.currentTimeMillis;
+      let profileMcpChecked = profileDirectory === undefined;
+      const stopProfileMcpWaits = new Set<Deferred.Deferred<void>>();
+      const profileMcpGate = yield* Semaphore.make(1);
+      let profileMcpFirstPrompt:
+        | {
+            readonly dispatched: Deferred.Deferred<void> | undefined;
+            readonly entered: Deferred.Deferred<void>;
+            readonly done: Deferred.Deferred<void>;
+          }
+        | undefined;
       const runtime = yield* options
         .withProcess(
           Scope.close(scope, Exit.void),
@@ -198,8 +212,99 @@ export function makeAntigravityAcpAdapterFlavor(
               }),
             ),
           ),
-        prompt: (payload, promptOptions) =>
-          Effect.sync(reads.reset).pipe(Effect.andThen(runtime.prompt(payload, promptOptions))),
+        prompt: Effect.fn("AntigravityAdapterV2.prompt")(function* (
+          payload: Parameters<typeof runtime.prompt>[0],
+          promptOptions?: Parameters<typeof runtime.prompt>[1],
+        ) {
+          let createdFirst:
+            | {
+                readonly entered: Deferred.Deferred<void>;
+                readonly done: Deferred.Deferred<void>;
+              }
+            | undefined;
+          return yield* Effect.gen(function* () {
+            if (
+              profileDirectory !== undefined &&
+              (!profileMcpChecked || profileMcpFirstPrompt !== undefined)
+            ) {
+              const stopped = Deferred.makeUnsafe<void>();
+              stopProfileMcpWaits.add(stopped);
+              const ready = yield* profileMcpGate
+                .withPermit(
+                  Effect.suspend(() => {
+                    if (profileMcpChecked) {
+                      return Effect.succeed(profileMcpFirstPrompt);
+                    }
+                    return waitForAntigravityProfileMcpServers(profileDirectory, spawnedAt).pipe(
+                      Effect.provideService(FileSystem.FileSystem, options.fileSystem),
+                      Effect.provideService(Path.Path, options.path),
+                      Effect.map(() => {
+                        const entered = Deferred.makeUnsafe<void>();
+                        const done = Deferred.makeUnsafe<void>();
+                        createdFirst = { entered, done };
+                        profileMcpFirstPrompt = {
+                          dispatched: promptOptions?.dispatched,
+                          entered,
+                          done,
+                        };
+                        profileMcpChecked = true;
+                        return undefined;
+                      }),
+                    );
+                  }),
+                )
+                .pipe(
+                  Effect.flatMap((firstPrompt) => {
+                    if (firstPrompt === undefined) return Effect.succeed(true);
+                    const firstReady =
+                      firstPrompt.dispatched !== undefined
+                        ? Deferred.await(firstPrompt.dispatched).pipe(
+                            Effect.raceFirst(Deferred.await(firstPrompt.done)),
+                          )
+                        : Deferred.await(firstPrompt.entered).pipe(
+                            Effect.raceFirst(Deferred.await(firstPrompt.done)),
+                          );
+                    return firstReady.pipe(Effect.as(true));
+                  }),
+                  Effect.raceFirst(Deferred.await(stopped).pipe(Effect.as(false))),
+                  Effect.ensuring(Effect.sync(() => void stopProfileMcpWaits.delete(stopped))),
+                );
+              if (!ready) {
+                // Stop came before the prompt reached agy, so its cancel had nothing to target.
+                if (promptOptions?.dispatched) {
+                  yield* Deferred.succeed(promptOptions.dispatched, undefined);
+                }
+                return { stopReason: "cancelled" as const };
+              }
+            }
+            reads.reset();
+            if (createdFirst !== undefined) {
+              Deferred.doneUnsafe(createdFirst.entered, Effect.void);
+            }
+            return yield* runtime.prompt(payload, promptOptions);
+          }).pipe(
+            Effect.ensuring(
+              Effect.suspend(() => {
+                if (createdFirst === undefined) return Effect.void;
+                if (profileMcpFirstPrompt?.done === createdFirst.done) {
+                  profileMcpFirstPrompt = undefined;
+                }
+                return Deferred.succeed(createdFirst.entered, undefined).pipe(
+                  Effect.andThen(Deferred.succeed(createdFirst.done, undefined)),
+                );
+              }),
+            ),
+          );
+        }),
+        cancel: Effect.suspend(() =>
+          stopProfileMcpWaits.size === 0
+            ? Effect.void
+            : Effect.forEach(
+                [...stopProfileMcpWaits],
+                (stopped) => Deferred.succeed(stopped, undefined),
+                { discard: true },
+              ),
+        ).pipe(Effect.andThen(runtime.cancel)),
         handleSessionUpdate: (handler) => {
           projectUpdate = handler;
           return runtime.handleSessionUpdate((notification) =>
