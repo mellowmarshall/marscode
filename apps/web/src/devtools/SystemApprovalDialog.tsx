@@ -86,20 +86,26 @@ export function SystemApprovalDialog() {
       if (!res.ok || res.data?.ok === false) {
         if (res.status === 404) {
           removePendingGuard(environmentId, request.requestId);
-          return;
+        } else {
+          setErrorState({
+            requestId: request.requestId,
+            text:
+              sanitizeApprovalDisplayText(res.data?.error ?? res.error, 240) ||
+              gt(msg("Failed to resolve system approval request.")),
+          });
         }
-        setErrorState({
-          requestId: request.requestId,
-          text:
-            sanitizeApprovalDisplayText(res.data?.error ?? res.error, 240) ||
-            gt(msg("Failed to resolve system approval request.")),
-        });
-        return;
+      } else {
+        removePendingGuard(environmentId, request.requestId);
       }
-      removePendingGuard(environmentId, request.requestId);
-    } finally {
-      setSubmittingId((curr) => (curr === request.requestId ? null : curr));
+    } catch (err) {
+      setErrorState({
+        requestId: request.requestId,
+        text:
+          sanitizeApprovalDisplayText(err instanceof Error ? err.message : String(err), 240) ||
+          gt(msg("Failed to resolve system approval request.")),
+      });
     }
+    setSubmittingId((curr) => (curr === request.requestId ? null : curr));
   };
 
   return (
