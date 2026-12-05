@@ -61,6 +61,7 @@ import {
   probeAcpRegistryConfiguration,
   setAcpRegistryProvider,
 } from "./probe.ts";
+import { makeAcpRegistrySessionPages } from "./sessionPages.ts";
 import * as AcpRegistrySupport from "./AcpRegistrySupport.ts";
 import * as AcpRegistryRuntimeCoordinator from "./AcpRegistryRuntimeCoordinator.ts";
 import * as AcpRegistryAuth from "./auth.ts";
@@ -931,6 +932,9 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
       ),
     );
 
+    const sessionPages = yield* makeAcpRegistrySessionPages.pipe(
+      Effect.provideService(SecureRandom.SecureRandom, random),
+    );
     const provideAcpManagementServices = <A, E>(
       effect: Effect.Effect<
         A,
@@ -1014,15 +1018,17 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
       orchestrationAdapter,
       textGeneration: makeUnsupportedTextGeneration(),
       acpSessionManagement: {
-        listSessions: ({ cwd, cursor }) =>
+        listSessions: (input) =>
           provideAcpManagementServices(
-            listAcpRegistrySessions({
-              instanceId,
-              settings: effectiveConfig,
-              cwd,
-              environment: processEnvironment,
-              ...(cursor === undefined ? {} : { cursor }),
-            }),
+            sessionPages.list(input, (cursor) =>
+              listAcpRegistrySessions({
+                instanceId,
+                settings: effectiveConfig,
+                cwd: input.cwd,
+                environment: processEnvironment,
+                ...(cursor === undefined ? {} : { cursor }),
+              }),
+            ),
           ),
         deleteSession: ({ cwd, sessionId }) =>
           provideAcpManagementServices(
@@ -1033,7 +1039,7 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
               environment: processEnvironment,
               sessionId,
             }),
-          ),
+          ).pipe(Effect.tap(() => sessionPages.forgetSession(sessionId))),
         listProviders: (cwd) =>
           provideAcpManagementServices(
             listAcpRegistryProviders({

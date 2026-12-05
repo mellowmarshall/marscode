@@ -21,12 +21,34 @@ export const TrimmedString = Schema.String.pipe(
   ),
 );
 // `make` and encode see untrimmed values; `isNonEmpty` would accept whitespace that encodes to an invalid empty string.
-const isNonBlank = Schema.makeFilter((value: string) => value.trim().length > 0, {
+export const isNonBlank = Schema.makeFilter((value: string) => value.trim().length > 0, {
   expected: "a non-blank string",
   toJsonSchema: () => [{ minLength: 1 }, true],
   arbitraryConstraint: { minLength: 1 },
 });
 export const TrimmedNonEmptyString = TrimmedString.check(isNonBlank);
+
+export const NonBlankString = Schema.String.pipe(
+  Schema.decodeTo(Schema.toType(TrimmedNonEmptyString)),
+);
+
+function trimUnescapedCliArgEdges(launchArgs: string): string {
+  const start = launchArgs.trimStart();
+  const trimmed = start.trimEnd();
+  return trimmed.length < start.length && trimmed.endsWith("\\")
+    ? start.slice(0, trimmed.length + 1)
+    : trimmed;
+}
+
+export const CliArgsString = Schema.String.pipe(
+  Schema.decodeTo(
+    Schema.String,
+    SchemaTransformation.transformEffect({
+      decode: (value) => Effect.succeed(trimUnescapedCliArgEdges(value)),
+      encode: (value) => Effect.succeed(trimUnescapedCliArgEdges(value)),
+    }),
+  ),
+);
 
 // Git forbids ASCII space and control characters in ref names but allows Unicode whitespace such
 // as U+00A0 and U+3000, which `String.prototype.trim` would strip from a name's edges.
