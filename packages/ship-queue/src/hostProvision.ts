@@ -6,6 +6,7 @@ import * as NodePath from "node:path";
 import { shellSingleQuote } from "@t3tools/ssh/command";
 
 import { loadCiHostsManifest, type CiHostEntry } from "./ciHosts.ts";
+import { expandManifestWithObservedDeps, isObservedAptToolName } from "./ciObservedDeps.ts";
 import { computeHostLacks, isToolOutOfScope } from "./ciToolVersion.ts";
 import { execOnHost, probeCiHost, type HostExecDeps } from "./hostProbe.ts";
 import { nodeProcessRunner } from "./nodeProcess.ts";
@@ -242,7 +243,8 @@ export async function provisionCiHost(input: {
   if (!loaded.ok || !loaded.manifest) {
     return { ok: false, message: loaded.errors.join("; ") };
   }
-  const host = loaded.manifest.hosts.find((h) => h.name === input.hostName);
+  const manifest = expandManifestWithObservedDeps(loaded.manifest, input.queueRoot);
+  const host = manifest.hosts.find((h) => h.name === input.hostName);
   if (!host) return { ok: false, message: `no CI host ${input.hostName} in manifest` };
 
   if (input.marscodeRoot) {
@@ -306,7 +308,7 @@ export async function provisionCiHost(input: {
 
   const probe = await probeCiHost({
     queueRoot: input.queueRoot,
-    manifest: loaded.manifest,
+    manifest,
     manifestPath: loaded.path ?? undefined,
     host,
     fresh: true,
@@ -321,8 +323,8 @@ export async function provisionCiHost(input: {
     ? new Set(onlySpecs.map((spec) => spec.split("@", 1)[0] ?? spec).filter(Boolean))
     : null;
   const lacks = onlySpecs
-    ? computeHostLacks(loaded.manifest, probe, "base", onlySpecs)
-    : computeHostLacks(loaded.manifest, probe, "all");
+    ? computeHostLacks(manifest, probe, "base", onlySpecs)
+    : computeHostLacks(manifest, probe, "all");
   const lackingNames = new Set(lacks.map((l) => l.split("@", 1)[0] ?? ""));
   const setup = buildToolchainShellSetup({ dataRootShell: formatDataRootShell(host.data_root) });
   const envPrefix = `${setup}; export CI_HOST_PAYLOAD=${REMOTE_PAYLOAD_DIR} CI_DEVTOOLS=${REMOTE_PAYLOAD_DIR}`;
@@ -331,7 +333,7 @@ export async function provisionCiHost(input: {
   const skippedTools: string[] = [];
   let failed = "";
 
-  for (const [toolName, spec] of Object.entries(loaded.manifest.toolchain)) {
+  for (const [toolName, spec] of Object.entries(manifest.toolchain)) {
     if (onlyNames && !onlyNames.has(toolName)) continue;
     // A tool for another OS is never installed, refresh or not (its installer refuses this OS).
     if (isToolOutOfScope(spec, probe.__os)) continue;
@@ -376,7 +378,15 @@ export async function provisionCiHost(input: {
       for (const toolName of lackingNames) {
         if (onlyNames && !onlyNames.has(toolName)) continue;
         if (allowedRootSet && !allowedRootSet.has(toolName)) continue;
-        const rcmd = rootCommandOf(loaded.manifest.toolchain[toolName], probe.__os);
+        // Synthetic observed `apt:<pkg>` entries always require explicit owner approval via allowedRootTools.
+        if (isObservedAptToolName(toolName) && !allowedRootSet?.has(toolName)) {
+          skippedRootTools.push(toolName);
+          input.onProgress?.(
+            `PROVISION host=${host.name} tool=${toolName} result=skipped_needs_root`,
+          );
+          continue;
+        }
+        const rcmd = rootCommandOf(manifest.toolchain[toolName], probe.__os);
         if (rcmd) {
           rootCmds.push(expandRootCommand(rcmd, probe.__home));
           rootToolsAttempted.push(toolName);
@@ -440,7 +450,7 @@ export async function provisionCiHost(input: {
   if (installedTools.length > 0 || guardsRefreshed) {
     const afterProbe = await probeCiHost({
       queueRoot: input.queueRoot,
-      manifest: loaded.manifest,
+      manifest,
       manifestPath: loaded.path ?? undefined,
       host,
       fresh: true,
@@ -457,8 +467,8 @@ export async function provisionCiHost(input: {
         ]);
         if (verifiedTools.size > 0) {
           const remainingLacks = onlySpecs
-            ? computeHostLacks(loaded.manifest, afterProbe, "base", onlySpecs)
-            : computeHostLacks(loaded.manifest, afterProbe, "all");
+            ? computeHostLacks(manifest, afterProbe, "base", onlySpecs)
+            : computeHostLacks(manifest, afterProbe, "all");
           const stillDrifted = remainingLacks.filter((lack) =>
             verifiedTools.has(lack.split("@", 1)[0] ?? ""),
           );

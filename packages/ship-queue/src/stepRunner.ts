@@ -7,6 +7,8 @@ import { shellSingleQuote } from "@t3tools/ssh/command";
 
 import type { CiToolEntry } from "./ciHosts.ts";
 import { ciEnvSourceShell, isStepEnvName, wrapArgvWithCiEnv } from "./ciEnvFile.ts";
+import { PTRACE_INCOMPATIBLE_OUTPUT_RE, wrapLocalArgvWithExecveTrace } from "./ciExecveCapture.ts";
+import { buildRemoteExecveTraceWrapperLine } from "./ciExecveRemote.ts";
 import {
   buildRemotePathConfinementScript,
   materializeConfinedBinDir,
@@ -92,6 +94,8 @@ export interface LocalStepInput {
   readonly postgresLibDir?: string | undefined;
   readonly postgresShareDir?: string | undefined;
   readonly supervise?: StepSuperviseOptions | undefined;
+  /** Optional local file path for passive `strace --seccomp-bpf` execve capture in `ci` mode. */
+  readonly traceFile?: string | undefined;
   readonly run: ProcessRunner;
 }
 
@@ -113,6 +117,8 @@ export interface RemoteStepInput {
   readonly timeoutMs?: number | undefined;
   readonly stamp?: boolean | undefined;
   readonly supervise?: StepSuperviseOptions | undefined;
+  /** Optional basename under `$sq_g` for passive `strace --seccomp-bpf` execve capture. */
+  readonly traceFileName?: string | undefined;
   readonly runRemote?: RemoteCommandRunner | undefined;
 }
 
@@ -308,21 +314,48 @@ export async function runLocalStep(input: LocalStepInput): Promise<ProcessResult
     input.mode === "ci" && input.ctx.ciEnvFile
       ? wrapArgvWithCiEnv(NodePath.join(input.ctx.worktree, input.ctx.ciEnvFile), resolved.argv)
       : resolved.argv;
-  const argv = input.stamp ? stampedArgv(sourced) : sourced;
-  const [command, ...args] = argv;
-  return input.run({
-    command: command!,
-    args,
-    cwd: input.cwd ?? input.ctx.worktree,
-    env,
-    replaceEnv: true,
-    timeoutMs:
-      input.mode === "ci"
-        ? effectiveCiTimeoutMs(input.timeoutMs, input.ctx.hostIpcFactor)
-        : input.timeoutMs,
-    ...(input.hook ? { stdin: input.hook.stdin } : {}),
-    ...(input.supervise ? { supervise: input.supervise } : {}),
-  });
+  const stamped = input.stamp ? stampedArgv(sourced) : sourced;
+  const allowTrace =
+    input.mode === "ci" &&
+    Boolean(input.traceFile) &&
+    !input.hook &&
+    (input.baseEnv ?? process.env).SHIP_QUEUE_CAPTURE_DEPS !== "0";
+  const wrapped =
+    allowTrace && input.traceFile
+      ? wrapLocalArgvWithExecveTrace(stamped, input.traceFile)
+      : { argv: stamped, traced: false };
+  const execArgv = (argvToRun: ReadonlyArray<string>) => {
+    const [command, ...args] = argvToRun;
+    return input.run({
+      command: command!,
+      args,
+      cwd: input.cwd ?? input.ctx.worktree,
+      env,
+      replaceEnv: true,
+      timeoutMs:
+        input.mode === "ci"
+          ? effectiveCiTimeoutMs(input.timeoutMs, input.ctx.hostIpcFactor)
+          : input.timeoutMs,
+      ...(input.hook ? { stdin: input.hook.stdin } : {}),
+      ...(input.supervise ? { supervise: input.supervise } : {}),
+    });
+  };
+  const res = await execArgv(wrapped.argv);
+  if (
+    wrapped.traced &&
+    res.exitCode !== 0 &&
+    PTRACE_INCOMPATIBLE_OUTPUT_RE.test(`${res.stdout}\n${res.stderr}`)
+  ) {
+    if (input.traceFile) {
+      try {
+        NodeFS.rmSync(input.traceFile, { force: true });
+      } catch {
+        // ignore cleanup error
+      }
+    }
+    return execArgv(stamped);
+  }
+  return res;
 }
 
 /**
@@ -338,6 +371,7 @@ export function buildRemoteStepScript(input: {
   readonly stamp?: boolean | undefined;
   readonly postgresLibDir?: string | undefined;
   readonly postgresShareDir?: string | undefined;
+  readonly traceFileName?: string | undefined;
 }): string {
   const dataRootShell = formatDataRootShell(input.remoteDataRootDeclared);
   const setup = buildToolchainShellSetup({
@@ -415,6 +449,7 @@ export function buildRemoteStepScript(input: {
         ]
       : []),
     `if [ "$(uname -s 2>/dev/null)" = Darwin ] && command -v caffeinate >/dev/null 2>&1; then sq_cmd=(caffeinate -i -s "\${sq_cmd[@]}"); fi`,
+    ...(input.traceFileName ? [buildRemoteExecveTraceWrapperLine(input.traceFileName)] : []),
     `"\${sq_cmd[@]}" <&0`,
   ].join("\n");
 }
@@ -422,20 +457,32 @@ export function buildRemoteStepScript(input: {
 /** Runs one declared CI step on a remote host via `@t3tools/ssh/command`, piping secrets over stdin. */
 export async function runRemoteStep(input: RemoteStepInput): Promise<ProcessResult> {
   const runner = input.runRemote ?? sshRemoteCommandRunner;
-  const script = buildRemoteStepScript({
-    remoteWorktree: input.remoteWorktree,
-    remoteDataRootDeclared: input.remoteDataRootDeclared,
-    ctx: input.ctx,
-    cmdline: input.cmdline,
-    extraArgs: input.extraArgs,
-    stamp: input.stamp,
-  });
   const stdin = formatSecretStdinPayload(input.secrets ?? {}, input.withholdSecrets);
-  return runner(input.sshAlias, script, {
-    stdin,
-    timeoutMs: effectiveCiTimeoutMs(input.timeoutMs ?? 60 * 60_000, input.ctx.hostIpcFactor),
-    ...(input.supervise ? { supervise: input.supervise } : {}),
-  });
+  const runOnce = (traceFileName?: string) => {
+    const script = buildRemoteStepScript({
+      remoteWorktree: input.remoteWorktree,
+      remoteDataRootDeclared: input.remoteDataRootDeclared,
+      ctx: input.ctx,
+      cmdline: input.cmdline,
+      extraArgs: input.extraArgs,
+      stamp: input.stamp,
+      traceFileName,
+    });
+    return runner(input.sshAlias, script, {
+      stdin,
+      timeoutMs: effectiveCiTimeoutMs(input.timeoutMs ?? 60 * 60_000, input.ctx.hostIpcFactor),
+      ...(input.supervise ? { supervise: input.supervise } : {}),
+    });
+  };
+  const res = await runOnce(input.traceFileName);
+  if (
+    input.traceFileName &&
+    res.exitCode !== 0 &&
+    PTRACE_INCOMPATIBLE_OUTPUT_RE.test(`${res.stdout}\n${res.stderr}`)
+  ) {
+    return runOnce(undefined);
+  }
+  return res;
 }
 
 /** Checks whether a repository declaration withholds CI secrets for a given stage (e.g. recorded merge gate). */

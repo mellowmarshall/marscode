@@ -7,6 +7,7 @@ import {
   type CiHostEntry,
   type CiHostsManifest,
 } from "./ciHosts.ts";
+import { expandManifestWithObservedDeps } from "./ciObservedDeps.ts";
 import {
   computeHostLacks,
   evaluateToolState,
@@ -174,12 +175,13 @@ export function evaluateToolDrift(input: {
   readonly ignoreOffState?: boolean | undefined;
   readonly at?: string | undefined;
 }): ToolDriftReport {
+  const manifest = expandManifestWithObservedDeps(input.manifest, input.queueRoot);
   const at = input.at ?? new Date().toISOString();
   const probedHosts: ProbedHostInfo[] = [];
   const unreachableHosts: string[] = [];
   const offHosts: string[] = [];
 
-  for (const host of input.manifest.hosts) {
+  for (const host of manifest.hosts) {
     if (!input.ignoreOffState && isHostOff(input.queueRoot, host.name)) {
       offHosts.push(host.name);
       continue;
@@ -199,7 +201,7 @@ export function evaluateToolDrift(input: {
 
   let effectiveRepos: ReadonlyArray<RepoToolRequirement> = input.repos ?? [];
   if (effectiveRepos.length === 0 && input.includeManifestNonOptionalWhenNoRepos !== false) {
-    const synth = synthesizeFleetToolchainRequirement(input.manifest, probedHosts);
+    const synth = synthesizeFleetToolchainRequirement(manifest, probedHosts);
     if (synth) effectiveRepos = [synth];
   }
 
@@ -215,7 +217,7 @@ export function evaluateToolDrift(input: {
   >();
 
   const recordHostLack = (info: ProbedHostInfo, repoName: string, lackLine: string) => {
-    const detail = buildMissingToolDetail(input.manifest, info.probe, lackLine);
+    const detail = buildMissingToolDetail(manifest, info.probe, lackLine);
     let rec = hostMissingMap.get(info.entry.name);
     if (!rec) {
       rec = { info, missingByTool: new Map(), affectedRepos: new Set() };
@@ -229,17 +231,17 @@ export function evaluateToolDrift(input: {
       const mergedRange = mergeVersionRanges(existing.range, detail.range);
       rec.missingByTool.set(
         detail.tool,
-        buildMissingToolDetail(input.manifest, info.probe, lackLine, mergedRange),
+        buildMissingToolDetail(manifest, info.probe, lackLine, mergedRange),
       );
     }
-    // If a missing tool waits on a user-installable dependency, include that dependency too.
-    const toolEntry = input.manifest.toolchain[detail.tool];
+    // If a missing tool waits on a user-installable or root dependency, include that dependency too.
+    const toolEntry = manifest.toolchain[detail.tool];
     for (const depName of toolEntry?.needs ?? []) {
-      const depSpec = input.manifest.toolchain[depName];
-      if (!depSpec?.install) continue;
-      if (evaluateToolState(depName, input.manifest.toolchain, info.probe) !== "ok") {
+      const depSpec = manifest.toolchain[depName];
+      if (!depSpec || (!depSpec.install && !rootCommandOf(depSpec, info.os))) continue;
+      if (evaluateToolState(depName, manifest.toolchain, info.probe) !== "ok") {
         const depDetail = buildMissingToolDetail(
-          input.manifest,
+          manifest,
           info.probe,
           `${depName}@${depSpec.version} (has ${info.probe[depName] ?? "missing"})`,
         );
@@ -251,14 +253,17 @@ export function evaluateToolDrift(input: {
   };
 
   for (const repo of effectiveRepos) {
+    const repoObserved = repo.observedTools ?? [];
     for (const spec of repo.requiredTools) requiredToolsUnion.add(spec);
+    for (const spec of repoObserved) requiredToolsUnion.add(spec);
     const reqArches = (repo.requiredArch ?? []).map(normalizeArch).filter(Boolean);
     const archFilter = new Set(reqArches);
 
+    // Only declared requiredTools exclude an OS (Linux-only observed deps never drop macOS hosts).
     const eligible = probedHosts.filter((h) => {
       if (repo.ciLocalOnly && h.entry.ssh !== null) return false;
       if (archFilter.size > 0 && (!h.arch || !archFilter.has(h.arch))) return false;
-      if (repoExcludedByToolOs(input.manifest, repo.requiredTools, h.os)) return false;
+      if (repoExcludedByToolOs(manifest, repo.requiredTools, h.os)) return false;
       return true;
     });
 
@@ -267,7 +272,15 @@ export function evaluateToolDrift(input: {
       [];
 
     for (const h of eligible) {
-      const lacks = computeHostLacks(input.manifest, h.probe, "base", repo.requiredTools);
+      const hostObserved = repoObserved.filter((spec) => {
+        const name = spec.split("@", 1)[0] ?? "";
+        const entry = manifest.toolchain[name];
+        return entry !== undefined && !isToolOutOfScope(entry, h.os);
+      });
+      const lacks = computeHostLacks(manifest, h.probe, "base", [
+        ...repo.requiredTools,
+        ...hostObserved,
+      ]);
       if (lacks.length === 0) satisfying.push(h);
       else drifted.push({ info: h, lacks });
     }
@@ -283,6 +296,20 @@ export function evaluateToolDrift(input: {
         recordHostLack(item.info, repo.repo, lackLine);
       }
     }
+    // Dynamically observed deps sync across all eligible host architectures (unless pinned by ship_ci_arch).
+    const observedSet = new Set(repoObserved);
+    if (observedSet.size > 0) {
+      const sameArchHostNames = new Set(sameArchDrifted.map((d) => d.info.entry.name));
+      for (const item of drifted) {
+        if (sameArchHostNames.has(item.info.entry.name)) continue;
+        for (const lackLine of item.lacks) {
+          const toolName = (lackLine.split(" (", 1)[0] ?? lackLine).split("@", 1)[0] ?? "";
+          if (observedSet.has(toolName)) {
+            recordHostLack(item.info, repo.repo, lackLine);
+          }
+        }
+      }
+    }
 
     const satisfyingNames = satisfying.map((h) => h.entry.name).toSorted();
     const driftedNames = sameArchDrifted.map((d) => d.info.entry.name).toSorted();
@@ -292,7 +319,7 @@ export function evaluateToolDrift(input: {
 
     repoStatuses.push({
       repo: repo.repo,
-      requiredTools: [...repo.requiredTools].toSorted(),
+      requiredTools: [...new Set([...repo.requiredTools, ...repoObserved])].toSorted(),
       requiredArch: reqArches.toSorted(),
       eligibleHosts: eligible.map((h) => h.entry.name).toSorted(),
       satisfyingHosts: satisfyingNames,
@@ -305,7 +332,7 @@ export function evaluateToolDrift(input: {
 
   if (input.includeManifestNonOptionalWhenNoRepos !== false) {
     for (const h of probedHosts) {
-      for (const [toolName, spec] of Object.entries(input.manifest.toolchain)) {
+      for (const [toolName, spec] of Object.entries(manifest.toolchain)) {
         if (spec.optional || !spec.install || isToolOutOfScope(spec, h.os)) continue;
         const have = h.probe[toolName];
         if (have === undefined || (have === "missing" && !spec.base)) continue;
@@ -372,7 +399,7 @@ export async function checkHostsToolDrift(input: {
   if (!loaded.ok || !loaded.manifest) {
     return { ok: false, error: loaded.errors.join("; ") };
   }
-  const manifest = loaded.manifest;
+  const manifest = expandManifestWithObservedDeps(loaded.manifest, input.queueRoot);
   const probesByHost: Record<string, Readonly<Record<string, string>> | null> = {};
   for (const host of manifest.hosts) {
     if (isHostOff(input.queueRoot, host.name)) {

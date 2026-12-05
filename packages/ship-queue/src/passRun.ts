@@ -16,6 +16,8 @@ import {
   probeThisHost,
 } from "./passHosts.ts";
 import { passAttested, passReportOf } from "./passOutput.ts";
+import { recordPassedCiObservedDeps } from "./ciExecveCapture.ts";
+import { canonicalObservedRepoKey } from "./ciObservedDeps.ts";
 import { planCiServices } from "./ciServicesPlan.ts";
 import { localServiceShell, startCiServices, stopCiServices } from "./ciServicesRun.ts";
 import { resolveJobDynamicCiTools } from "./ciStepsPrep.ts";
@@ -290,7 +292,8 @@ async function runPassStep(
     // A run whose record lets the queue skip the CI is judged as the queue's own CI run is (PLAYBOOK §14):
     // every ci run, and a merge run of a repo that has no CI step. Its output is stamped for the judge.
     const judged = stage === "ci" || (stage === "merge" && !decl.ci.trim());
-    const step = (cmdline: string, run: ProcessRunner, stamp = false) =>
+    const ciTraceFile = stage === "ci" ? NodePath.join(tmp, "execve-ci.trace") : undefined;
+    const step = (cmdline: string, run: ProcessRunner, stamp = false, traceFile?: string) =>
       runLocalStep({
         stamp,
         mode,
@@ -299,6 +302,7 @@ async function runPassStep(
         baseEnv: ctx.io.env,
         homeDir: ctx.io.env.HOME,
         withholdSecrets: true,
+        traceFile,
         run: withNames(run, names),
       });
     if (decl.install.trim() && stage !== "deploy") {
@@ -309,7 +313,12 @@ async function runPassStep(
       }
     }
     const command = passStageCommand(decl, stage);
-    const res = await step(command.trim(), ctx.pass.teeRun, judged && Boolean(ctx.pass.judgeCiRun));
+    const res = await step(
+      command.trim(),
+      ctx.pass.teeRun,
+      judged && Boolean(ctx.pass.judgeCiRun),
+      ciTraceFile,
+    );
     const output = res.stdout + res.stderr;
     let rc = res.exitCode;
     let why = "";
@@ -361,6 +370,14 @@ async function runPassStep(
       ctx.io.stderr(`pass-record ${stage}: not recorded (${why})\n`);
       if (rc === 0 && !entered) rc = 1;
       return rc;
+    }
+    if (ciTraceFile) {
+      await recordPassedCiObservedDeps({
+        queueRoot: ctx.root,
+        repo: canonicalObservedRepoKey(decl, repo.slug),
+        worktree: repo.wt,
+        localTraceFiles: [ciTraceFile],
+      });
     }
     // The queue host takes the claim now when it can be asked; else at its next lookup.
     const queueHost = passLocalHost(hosts);

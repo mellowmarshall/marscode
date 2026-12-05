@@ -2,6 +2,11 @@
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
+import {
+  canonicalObservedRepoKey,
+  observedAptToolName,
+  readObservedRepoDeps,
+} from "./ciObservedDeps.ts";
 import { serviceToolSpecs } from "./ciServicesPlan.ts";
 import { loadRepoDeclarationFromDir } from "./policyReload.ts";
 
@@ -14,6 +19,8 @@ export interface RepoToolRequirement {
   readonly repo: string;
   readonly primary?: string | undefined;
   readonly requiredTools: ReadonlyArray<string>;
+  /** Tools and `apt:<pkg>` entries dynamically captured in `observed-deps.json` (sync across all eligible arches). */
+  readonly observedTools?: ReadonlyArray<string> | undefined;
   readonly requiredArch?: ReadonlyArray<string> | undefined;
   readonly ciLocalOnly?: boolean | undefined;
 }
@@ -106,10 +113,38 @@ export function collectRepoToolRequirements(input: {
         NodePath.basename(item.primary).toLowerCase() === filter;
       if (!matches) continue;
     }
+    const declaredTools = serviceToolSpecs(decl.ciTools, decl.ciServices);
+    const canonicalKey = canonicalObservedRepoKey(decl, item.repo);
+    const observed =
+      readObservedRepoDeps(input.queueRoot, canonicalKey) ??
+      readObservedRepoDeps(input.queueRoot, item.repo);
+    const observedTools: string[] = [];
+    if (observed) {
+      const seenNames = new Set(
+        declaredTools.map((spec) => {
+          const at = spec.indexOf("@");
+          return (at >= 0 ? spec.slice(0, at) : spec).trim();
+        }),
+      );
+      for (const tool of observed.tools) {
+        if (!seenNames.has(tool)) {
+          seenNames.add(tool);
+          observedTools.push(tool);
+        }
+      }
+      for (const pkg of observed.aptPackages) {
+        const spec = observedAptToolName(pkg);
+        if (!seenNames.has(spec)) {
+          seenNames.add(spec);
+          observedTools.push(spec);
+        }
+      }
+    }
     out.push({
       repo: repoName,
       primary: item.primary,
-      requiredTools: serviceToolSpecs(decl.ciTools, decl.ciServices),
+      requiredTools: declaredTools,
+      ...(observedTools.length > 0 ? { observedTools } : {}),
       requiredArch: decl.ciArch,
       ciLocalOnly: decl.ciLocalOnly,
     });
