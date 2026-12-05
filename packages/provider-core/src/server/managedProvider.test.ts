@@ -13,6 +13,7 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
+import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
@@ -448,6 +449,41 @@ describe("makeManagedServerProvider", () => {
         assert.strictEqual(yield* Ref.get(usageChecks), 0);
       }),
     ).pipe(Effect.provide(Layer.mergeAll(layerAlwaysRunTest, TestClock.layer()))),
+  );
+
+  it.effect(
+    "runs each periodic check in its own trace, not the trace that built the provider",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const owner = yield* Effect.makeSpan("owner");
+          const checkTraceIds = yield* Queue.unbounded<string>();
+          const provider = yield* makeManagedServerProvider<TestSettings>({
+            resolveMaintenance: () => Effect.succeed(maintenanceCapabilities),
+            getSettings: Effect.succeed({ enabled: true }),
+            streamSettings: Stream.empty,
+            haveSettingsChanged: () => false,
+            initialSnapshot: () => Effect.succeed(initialSnapshot),
+            checkProvider: Effect.currentSpan.pipe(
+              Effect.orDie,
+              Effect.flatMap((span) => Queue.offer(checkTraceIds, span.traceId)),
+              Effect.as(refreshedSnapshot),
+            ),
+            refreshInterval: "1 second",
+          }).pipe(Effect.withParentSpan(owner));
+          yield* provider.streamChanges.pipe(Stream.take(1), Stream.runDrain);
+          yield* Queue.take(checkTraceIds);
+
+          yield* TestClock.adjust("1 second");
+          const first = yield* Queue.take(checkTraceIds);
+          yield* TestClock.adjust("1 second");
+          const second = yield* Queue.take(checkTraceIds);
+
+          assert.notStrictEqual(first, owner.traceId);
+          assert.notStrictEqual(second, owner.traceId);
+          assert.notStrictEqual(first, second);
+        }),
+      ).pipe(Effect.provide(Layer.mergeAll(layerAlwaysRunTest, TestClock.layer()))),
   );
 
   it.effect("rechecks a ready provider after one failed periodic check before publishing it", () =>
