@@ -61,6 +61,8 @@ describe("embeddedScripts", () => {
     [`ruby -I lib -e 'puts 1'`, "ruby", "puts 1"],
     [`perl -E 'say 1'`, "perl", "say 1"],
     [`sqlite3 app.db "select * from users"`, "sql", "select * from users"],
+    [`duckdb -s 'SELECT 42'`, "sql", "SELECT 42"],
+    [`duckdb -newline -s app.db 'SELECT 42'`, "sql", "SELECT 42"],
     [`pwsh -NoProfile -Command "Get-ChildItem"`, "powershell", "Get-ChildItem"],
     [`env FOO=1 sudo -u bob python3 -c 'print(1)'`, "python", "print(1)"],
     [`env -- FOO=1 python3 -c 'print(1)'`, "python", "print(1)"],
