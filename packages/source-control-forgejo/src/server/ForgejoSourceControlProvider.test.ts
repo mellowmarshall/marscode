@@ -1140,7 +1140,7 @@ it.effect("reads a Gitea pull request list at most once for branches that have n
 
 it.effect("reads only the changed front of a Gitea pull request list it has read before", () => {
   const repo = { full_name: "maria/project", owner: { login: "maria" } };
-  const fork = { full_name: "alice/renamed", owner: { login: "alice" } };
+  const fork = { full_name: "Alice/renamed", owner: { login: "Alice" } };
   const pull = (number: number, updatedSecond: number, head: string, state = "open") => ({
     number,
     title: `PR ${number}`,
