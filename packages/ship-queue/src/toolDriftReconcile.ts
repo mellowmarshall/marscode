@@ -5,6 +5,7 @@ import * as NodePath from "node:path";
 
 import { loadCiHostsManifest, resolveCiHostsPath } from "./ciHosts.ts";
 import { resolveMarscodePrimary } from "./ciHostSync.ts";
+import { expandManifestWithObservedDeps } from "./ciObservedDeps.ts";
 import type { HostExecDeps } from "./hostProbe.ts";
 import { provisionCiHost } from "./hostProvision.ts";
 import { formatNeedsRootMarks, type RootGrantRequest } from "./rootGrant.ts";
@@ -237,7 +238,10 @@ export async function reconcileToolDrift(
 
   const state = readToolDriftReconcileState(input.queueRoot);
   const loadedManifest = loadCiHostsManifest({ overridePath: input.manifestPath });
-  const manifest = loadedManifest.ok ? loadedManifest.manifest : undefined;
+  const manifest =
+    loadedManifest.ok && loadedManifest.manifest
+      ? expandManifestWithObservedDeps(loadedManifest.manifest, input.queueRoot)
+      : undefined;
   const cachedProbes = manifest ? readCachedProbesByHost(input.queueRoot, manifest) : {};
   const updatedHosts: Record<string, HostReconcileState> = {};
   const attempted: string[] = [];
