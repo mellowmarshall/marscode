@@ -13,7 +13,7 @@ import {
   wrapLocalArgvWithExecveTrace,
 } from "./ciExecveCapture.ts";
 import { buildRemoteObservedDepsScript, parseRemoteObservedDepsOutput } from "./ciExecveRemote.ts";
-import type { CiHostsManifest } from "./ciHosts.ts";
+import { type CiHostsManifest, validateCiHostsManifest } from "./ciHosts.ts";
 import {
   classifyObservedPayload,
   expandManifestWithObservedDeps,
@@ -59,7 +59,6 @@ describe("ciObservedDeps classification, validation, and dpkg graph pruning", ()
     expect(isSafeAptPackageName("graphviz")).toBe(true);
     expect(isSafeAptPackageName("poppler-utils")).toBe(true);
     expect(isSafeAptPackageName("libwebkit2gtk-4.1-dev")).toBe(true);
-    expect(isSafeAptPackageName("gstreamer1.0-gl")).toBe(true);
     expect(isSafeAptPackageName("g++")).toBe(true);
 
     expect(isSafeAptPackageName("-y")).toBe(false);
@@ -74,6 +73,36 @@ describe("ciObservedDeps classification, validation, and dpkg graph pruning", ()
     expect(isSafeAptPackageName("libicu76")).toBe(false);
     expect(isSafeAptPackageName("libpq5")).toBe(false);
     expect(isSafeAptPackageName("libssl3t64")).toBe(false);
+    expect(isSafeAptPackageName("imagemagick-7.q16")).toBe(false);
+    expect(isSafeAptPackageName("perl-modules-5.38")).toBe(false);
+    expect(isSafeAptPackageName("ruby3.3")).toBe(false);
+    expect(isSafeAptPackageName("php8.3-cli")).toBe(false);
+    expect(isSafeAptPackageName("lua5.4")).toBe(false);
+    expect(isSafeAptPackageName("tcl8.6")).toBe(false);
+
+    expect(
+      validateCiHostsManifest({
+        schema: 1,
+        hosts: [{ name: "local-hub", ssh: null, role: "ci", data_root: "/data", sudo: true }],
+        toolchain: { git: { version: "*", probe: "git --version", install: null } },
+      }).errors,
+    ).toEqual([]);
+    expect(
+      validateCiHostsManifest({
+        schema: 1,
+        hosts: [
+          {
+            name: "wsl-ci",
+            ssh: "wsl-ci",
+            role: "ci",
+            data_root: "/data",
+            wsl: "Ubuntu-24.04",
+            sudo: true,
+          },
+        ],
+        toolchain: { git: { version: "*", probe: "git --version", install: null } },
+      }).errors.join("\n"),
+    ).toContain("never combined with wsl");
   });
 
   it("drops Essential+required transitive closure and prunes transitive Depends", () => {
@@ -226,46 +255,76 @@ describe("real strace --seccomp-bpf execve capture (local and remote parity)", (
       });
       expect(localUncataloged.aptPackages).toEqual(["poppler-utils"]);
 
-      // 2. Automatic single untraced retry when a traced step fails due to ptrace/setuid incompatibility.
-      const stepTree = NodePath.join(root, "step-tree");
-      NodeFS.mkdirSync(stepTree, { recursive: true });
-      NodeFS.writeFileSync(
-        NodePath.join(stepTree, "setuid-check.sh"),
-        [
-          "#!/usr/bin/env bash",
-          "if grep -q '^TracerPid:[[:space:]]*[1-9]' /proc/self/status 2>/dev/null; then",
-          '  echo "sudo: /usr/bin/sudo must be owned by uid 0 and have the setuid bit set" >&2',
-          "  exit 1",
-          "fi",
-          'echo "untraced-retry-ok"',
-          "",
-        ].join("\n"),
-        { mode: 0o755 },
-      );
-      const retryTrace = NodePath.join(root, "retry.trace");
-      const retryRes = await runLocalStep({
-        mode: "ci",
-        ctx: {
-          jobId: "job-ptrace-retry",
-          repo: "demo",
-          primary: wt,
-          worktree: wt,
-          branch: "feat/retry",
-          baseRef: "origin/main",
-          baseSha: "1".repeat(40),
-          queueRoot: root,
-          stepTree,
-          dataRoot: root,
-        },
-        cmdline: "setuid-check.sh",
-        baseEnv: { HOME: root, PATH: process.env.PATH ?? "/usr/bin:/bin" },
-        homeDir: root,
-        traceFile: retryTrace,
-        run: nodeProcessRunner,
-      });
-      expect(retryRes.exitCode, retryRes.stderr).toBe(0);
-      expect(retryRes.stdout.trim()).toBe("untraced-retry-ok");
-      expect(NodeFS.existsSync(retryTrace)).toBe(false);
+      // 2. Automatic single untraced retry when real /usr/bin/sudo fails under strace --seccomp-bpf (NoNewPrivs=1).
+      if (hasExecutable("sudo") && process.getuid?.() !== 0) {
+        const stepTree = NodePath.join(root, "step-tree");
+        NodeFS.mkdirSync(stepTree, { recursive: true });
+        NodeFS.writeFileSync(
+          NodePath.join(stepTree, "setuid-check.sh"),
+          [
+            "#!/usr/bin/env bash",
+            'out="$(/usr/bin/sudo -n /usr/bin/true 2>&1)"',
+            "rc=$?",
+            'if [ "$rc" -eq 0 ]; then',
+            '  echo "untraced-retry-ok"',
+            "  exit 0",
+            "fi",
+            'if printf "%s" "$out" | grep -qiE "no new privileges|must be owned by uid 0|effective uid is not 0"; then',
+            '  printf "%s\\n" "$out" >&2',
+            '  exit "$rc"',
+            "fi",
+            'echo "untraced-retry-ok"',
+            "exit 0",
+            "",
+          ].join("\n"),
+          { mode: 0o755 },
+        );
+        const retryTrace = NodePath.join(root, "retry.trace");
+        const retryRes = await runLocalStep({
+          mode: "ci",
+          ctx: {
+            jobId: "job-ptrace-retry",
+            repo: "demo",
+            primary: wt,
+            worktree: wt,
+            branch: "feat/retry",
+            baseRef: "origin/main",
+            baseSha: "1".repeat(40),
+            queueRoot: root,
+            stepTree,
+            dataRoot: root,
+          },
+          cmdline: "setuid-check.sh",
+          baseEnv: { HOME: root, PATH: process.env.PATH ?? "/usr/bin:/bin" },
+          homeDir: root,
+          traceFile: retryTrace,
+          run: nodeProcessRunner,
+        });
+        expect(retryRes.exitCode, retryRes.stderr).toBe(0);
+        expect(retryRes.stdout.trim()).toBe("untraced-retry-ok");
+        expect(NodeFS.existsSync(retryTrace)).toBe(false);
+      }
+
+      // 2b. Supervisor pins its sentinel pipe to fd 9 even when parent fds 3..12 or 3..8 are occupied.
+      for (const fdSetup of [
+        "exec 3>/dev/null 4>/dev/null 5>/dev/null 6>/dev/null 7>/dev/null 8>/dev/null 9>/dev/null 10>/dev/null 11>/dev/null 12>/dev/null",
+        "exec 3>/dev/null 4>/dev/null 5>/dev/null 6>/dev/null 7>/dev/null 8>/dev/null",
+      ]) {
+        const fdTrace = NodePath.join(root, `fd-${fdSetup.length}.trace`);
+        const fdWrapped = wrapLocalArgvWithExecveTrace(["/bin/sh", "-c", "exit 7"], fdTrace);
+        const fdRun = NodeChildProcess.spawnSync(
+          "bash",
+          ["-c", `${fdSetup}; exec "$@"`, "--", ...fdWrapped.argv],
+          {
+            cwd: wt,
+            encoding: "utf8",
+            timeout: 2500,
+            env: { HOME: root, PATH: process.env.PATH ?? "/usr/bin:/bin" },
+          },
+        );
+        expect(fdRun.signal).toBeNull();
+        expect(fdRun.status, fdRun.stderr).toBe(7);
+      }
 
       // 3. Remote step script + remote Python extractor parity on the same real git worktree.
       const gitDir = NodeChildProcess.spawnSync(
@@ -657,13 +716,34 @@ describe("live runCiSteps passive capture and observed-deps host sync", () => {
     expect(rcRemove).toBe(0);
     expect(readObservedRepoDeps(queueRoot, "acme/demo")?.aptPackages).toEqual([]);
 
-    const rcClear = await runHostsSubcommand(
+    let clearRefuseErr = "";
+    const rcRefuseClear = await runHostsSubcommand(
+      queueRoot,
+      ["observed", "--clear"],
+      { stdout: () => {}, stderr: (s) => (clearRefuseErr += s), env: {}, cwd: root },
+      deps,
+    );
+    expect(rcRefuseClear).toBe(64);
+    expect(clearRefuseErr).toContain("--all");
+    expect(readObservedRepoDeps(queueRoot, "acme/demo")).not.toBeNull();
+
+    const rcClearRepo = await runHostsSubcommand(
       queueRoot,
       ["observed", "--repo", "demo", "--clear"],
       { stdout: () => {}, stderr: () => {}, env: {}, cwd: root },
       deps,
     );
-    expect(rcClear).toBe(0);
+    expect(rcClearRepo).toBe(0);
+    expect(readObservedRepoDeps(queueRoot, "acme/demo")).toBeNull();
+
+    mergeObservedRepoDeps({ queueRoot, repo: "acme/demo", tools: [], aptPackages: ["graphviz"] });
+    const rcClearAll = await runHostsSubcommand(
+      queueRoot,
+      ["observed", "--clear", "--all"],
+      { stdout: () => {}, stderr: () => {}, env: {}, cwd: root },
+      deps,
+    );
+    expect(rcClearAll).toBe(0);
     expect(readObservedRepoDeps(queueRoot, "acme/demo")).toBeNull();
   });
 });

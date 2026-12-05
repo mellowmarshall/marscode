@@ -43,9 +43,9 @@ const CATALOG_INTERNAL_DIR_RULES: ReadonlyArray<readonly [RegExp, string]> = [
   [/^\/usr\/lib\/gnupg\//, "gpg"],
 ];
 
-/** Errors indicating ptrace prevented a setuid helper or sanitizer from running (triggers untraced retry). */
+/** Errors indicating ptrace/seccomp prevented a setuid helper or sanitizer from running (triggers untraced retry). */
 export const PTRACE_INCOMPATIBLE_OUTPUT_RE =
-  /must be owned by uid 0 and have the setuid bit set|LeakSanitizer has encountered a fatal error|cannot be run under ptrace|ASan.*ptrace|Operation not permitted.*ptrace/i;
+  /must be owned by uid 0 and have the setuid bit set|no new privileges|effective uid is not 0|LeakSanitizer has encountered a fatal error|cannot be run under ptrace|ASan.*ptrace|Operation not permitted.*ptrace/i;
 
 interface LocalTraceTools {
   readonly straceBin: string;

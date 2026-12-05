@@ -18,8 +18,14 @@ cmd = sys.argv[3:]
 fd = os.open(trace_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
 os.close(fd)
 r_fd, w_fd = os.pipe()
-os.set_inheritable(w_fd, True)
-sh_wrapper = f'"$@"; _rc=$?; printf "%s\\\\n" "$_rc" >&{w_fd}; exec {w_fd}>&-; exit "$_rc"'
+if r_fd == 9:
+    r_fd = os.dup(r_fd)
+    os.close(9)
+if w_fd != 9:
+    os.dup2(w_fd, 9)
+    os.close(w_fd)
+os.set_inheritable(9, True)
+sh_wrapper = '"$@" 9>&-; _rc=$?; printf "%s\\\\n" "$_rc" >&9; exec 9>&-; exit "$_rc"'
 p = subprocess.Popen(
     [
         strace_bin, "--seccomp-bpf", "-f", "-qq", "-s", "0", "-I", "1",
@@ -27,9 +33,9 @@ p = subprocess.Popen(
         "-o", trace_file, "--",
         "/bin/sh", "-c", sh_wrapper, "--", *cmd,
     ],
-    pass_fds=(w_fd,),
+    pass_fds=(9,),
 )
-os.close(w_fd)
+os.close(9)
 def _fwd(signum, _frame):
     try:
         p.send_signal(signum)

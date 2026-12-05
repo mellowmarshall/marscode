@@ -24,6 +24,7 @@ const VERSIONED_COMPILER_RE = /^(gcc|g\+\+|cpp|clang|clang\+\+)-[0-9]+$/;
 const IGNORED_APT_PKG_RE =
   /^(?:strace|cerno|dpkg|apt|marscode-.*|linux-.*|python3\.[0-9]+.*|libpython3\.[0-9]+.*|postgresql-[0-9]+.*|gcc-[0-9]+.*|g\+\+-[0-9]+.*|cpp-[0-9]+.*|clang-[0-9]+.*|llvm-[0-9]+.*|golang-[0-9.]+.*|openjdk-[0-9]+.*|.*-(?:aarch64|x86-64|amd64|arm64|i386|riscv64)-linux-gnu(?:eabi(?:hf)?)?)$/;
 const ABI_SONAME_LIB_RE = /^lib[a-z0-9.+_-]*[0-9](?:t64)?$/;
+const DOTTED_VERSIONED_PKG_RE = /[a-z]-?[0-9]+\.[0-9a-z]+/;
 
 export interface ObservedRepoDeps {
   readonly schema: 1;
@@ -40,7 +41,9 @@ export interface RawObservedTracePayload {
 export function isSafeAptPackageName(pkg: string): boolean {
   if (!APT_PKG_RE.test(pkg)) return false;
   if (IGNORED_APT_PKG_RE.test(pkg)) return false;
-  if (ABI_SONAME_LIB_RE.test(pkg) && !pkg.endsWith("-dev")) return false;
+  if (!pkg.endsWith("-dev") && (ABI_SONAME_LIB_RE.test(pkg) || DOTTED_VERSIONED_PKG_RE.test(pkg))) {
+    return false;
+  }
   return true;
 }
 

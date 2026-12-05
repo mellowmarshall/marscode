@@ -280,9 +280,9 @@ export function validateCiHostsManifest(
     if ("wsl" in h && (typeof h.wsl !== "string" || !HOST_NAME_RE.test(h.wsl))) {
       errors.push(`host ${name}: wsl is not a WSL distro name`);
     }
-    if ("sudo" in h && (h.sudo !== true || "wsl" in h || h.ssh === null)) {
+    if ("sudo" in h && (h.sudo !== true || "wsl" in h)) {
       errors.push(
-        `host ${name}: sudo is true, for another machine's Linux guest whose CI user has sudo with no password, and never with wsl`,
+        `host ${name}: sudo must be true (passwordless sudo for CI apt installs) and never combined with wsl`,
       );
     }
     if (
