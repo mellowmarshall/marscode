@@ -144,6 +144,7 @@ import {
   dedupeShellEnrichment,
   loadOlderSettledThreadsPage,
   loadShellSnapshotParts,
+  guardShellChains,
   shellStreamItemFromEnrichmentRefresh,
   shellStreamItemFromThreadShell,
   shellStreamItemsFromInitialSnapshot,
@@ -1283,7 +1284,6 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
         Stream.groupedWithin(512, Duration.millis(50)),
         Stream.mapEffect((events) => projectShellItems(Array.from(events))),
         Stream.flatMap(Stream.fromIterable),
-        skipUnchangedThreadShells,
       );
 
     const liveFrom = (afterSequence: number) =>
@@ -1431,7 +1431,23 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
       ),
     );
 
-    return stream.pipe(
+    // Trimmed snapshots leave out chains that a child waking later needs again.
+    const guarded =
+      input.omitIdleSubagents === true || input.omitOlderSettled === true
+        ? stream.pipe(
+            guardShellChains(
+              loadSnapshot().pipe(
+                Effect.map((loaded) => loaded.snapshot),
+                Effect.provideService(
+                  ProjectEnrichmentService.ProjectEnrichmentService,
+                  projectEnrichment,
+                ),
+              ),
+            ),
+          )
+        : stream;
+    return guarded.pipe(
+      skipUnchangedThreadShells,
       dedupeShellEnrichment,
       Stream.mapError(
         (cause) =>

@@ -488,16 +488,17 @@ const make = Effect.gen(function* () {
         .pipe(Effect.mapError(forgeFailure));
       for (const comment of unplaced()) {
         const side = comment.side ?? "new";
-        const position = reviewPositionInPatch(diff.patch, comment.path, comment.line, side);
+        const end = reviewPositionInPatch(diff.patch, comment.path, comment.line, side);
         const start =
           comment.startLine === undefined
             ? undefined
             : reviewPositionInPatch(diff.patch, comment.path, comment.startLine, side);
-        if (position === null || start === null) continue;
+        if (end === null || start === null) continue;
         placed.set(comment, {
           path: comment.path,
-          position,
-          ...(start === undefined ? {} : { startPosition: start }),
+          ...(end.oldPath === undefined ? {} : { oldPath: end.oldPath }),
+          position: end.position,
+          ...(start === undefined ? {} : { startPosition: start.position }),
           body: comment.body,
         });
       }
