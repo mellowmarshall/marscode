@@ -3,6 +3,7 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import * as NodeUtil from "node:util";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import {
@@ -73,5 +74,15 @@ describe("spawned CLI home guard (test setup)", () => {
     expect(
       realHomeCliSpawnProblem("bash", ["-c", 'printf %q "$1"', "_", scripts[2]!], realEnv),
     ).toBeNull();
+  });
+
+  it("preserves util.promisify.custom on execFile while still enforcing the real HOME guard", async () => {
+    const { binary } = standIns();
+    const execFileAsync = NodeUtil.promisify(NodeChildProcess.execFile);
+    await expect(execFileAsync(binary, [], { env: { HOME: REAL_HOME_DIR } })).rejects.toThrow(
+      /real HOME/,
+    );
+    const result = await execFileAsync(process.execPath, ["-e", 'process.stdout.write("ok")']);
+    expect(result).toEqual({ stdout: "ok", stderr: "" });
   });
 });
