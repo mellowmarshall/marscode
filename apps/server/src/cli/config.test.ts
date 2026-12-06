@@ -35,6 +35,7 @@ import {
 import { deriveServerPaths } from "../config.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import { acquireServerOwnership } from "../serverOwnership.ts";
+import { resolveHeadlessConnectionString } from "../startupAccess.ts";
 import { resolveServerConfig } from "./config.ts";
 
 const deriveExplicitServerPaths = (baseDir: string, devUrl: URL | undefined) =>
@@ -867,6 +868,29 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
     lan: Option.none<boolean>(),
   });
 
+  it.effect("binds and announces 127.0.0.1 when the host is localhost", () =>
+    Effect.gen(function* () {
+      const baseDir = yield* FileSystem.FileSystem.pipe(
+        Effect.flatMap((fs) => fs.makeTempDirectoryScoped({ prefix: "t3-cli-localhost-host-" })),
+      );
+      const config = yield* resolveServerConfig(
+        { ...minimalWebFlags(baseDir), port: Option.none(), host: Option.some("localhost") },
+        Option.none(),
+        {
+          selectAutomaticPort: () => Effect.succeed(50_123),
+        },
+      ).pipe(
+        Effect.provide(
+          Layer.merge(NetService.layer, ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} }))),
+        ),
+      );
+
+      expect(config.host).toBe("127.0.0.1");
+      expect(resolveHeadlessConnectionString(config.host, config.port, { platform: "linux" })).toBe(
+        "http://127.0.0.1:50123",
+      );
+    }),
+  );
   it.effect("uses the automatic port selector only when no port is configured", () =>
     Effect.gen(function* () {
       const baseDir = yield* FileSystem.FileSystem.pipe(
