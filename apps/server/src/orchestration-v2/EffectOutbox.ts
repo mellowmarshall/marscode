@@ -379,6 +379,12 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
                 AND active.effect_type != 'thread-title.generate'
               )
             )
+            -- A provider can hold a steer for minutes (Cursor while subagents run); Stop must
+            -- not wait for it. A steer the interrupt overtakes is requeued as unread.
+            AND NOT (
+              candidate.effect_type = 'provider-turn.interrupt'
+              AND active.effect_type = 'provider-turn.steer'
+            )
         )
         AND ${
           maxRunningTitleGenerations === undefined
