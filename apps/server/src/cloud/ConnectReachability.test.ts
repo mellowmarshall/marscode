@@ -13,7 +13,13 @@ import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
-import { HttpClient, HttpClientError, HttpClientRequest, HttpClientResponse } from "effect/http";
+import {
+  FetchHttpClient,
+  HttpClient,
+  HttpClientError,
+  HttpClientRequest,
+  HttpClientResponse,
+} from "effect/http";
 import { ChildProcessSpawner } from "effect/process";
 import { vi } from "vite-plus/test";
 
@@ -129,6 +135,9 @@ type Served = Effect.Effect<ServedResponse, HttpClientError.HttpClientError>;
 const reachabilityLayer = (
   respond: Served | ((request: HttpClientRequest.HttpClientRequest) => Served),
   restartConnector: (pid: number, stillDead: Effect.Effect<boolean>) => Effect.Effect<boolean>,
+  options: {
+    readonly httpClient?: Layer.Layer<HttpClient.HttpClient>;
+  } = {},
 ) =>
   ConnectReachability.layer.pipe(
     Layer.provide(
@@ -141,24 +150,25 @@ const reachabilityLayer = (
         Layer.mock(ServerSecretStore.ServerSecretStore)({
           get: () => Effect.succeedSome(new Uint8Array()),
         }),
-        Layer.succeed(
-          HttpClient.HttpClient,
-          HttpClient.make((request) =>
-            (Effect.isEffect(respond) ? respond : respond(request)).pipe(
-              Effect.map(({ status, body }) =>
-                HttpClientResponse.fromWeb(
-                  request,
-                  new Response(
-                    typeof body === "object" && "cloudflareError" in body
-                      ? cloudflareErrorPage(request, body.cloudflareError)
-                      : body,
-                    { status },
+        options.httpClient ??
+          Layer.succeed(
+            HttpClient.HttpClient,
+            HttpClient.make((request) =>
+              (Effect.isEffect(respond) ? respond : respond(request)).pipe(
+                Effect.map(({ status, body }) =>
+                  HttpClientResponse.fromWeb(
+                    request,
+                    new Response(
+                      typeof body === "object" && "cloudflareError" in body
+                        ? cloudflareErrorPage(request, body.cloudflareError)
+                        : body,
+                      { status },
+                    ),
                   ),
                 ),
               ),
             ),
           ),
-        ),
         Layer.succeed(
           ChildProcessSpawner.ChildProcessSpawner,
           ChildProcessSpawner.make(() => Effect.die("no tailscale")),
@@ -445,6 +455,34 @@ describe("ConnectReachability DNS failures", () => {
           reason: expect.stringContaining(reason),
         });
       }
+    }),
+  );
+});
+
+describe("ConnectReachability endpoint probe", () => {
+  it.effect("reports a redirect as the endpoint's answer without following it", () =>
+    Effect.gen(function* () {
+      using _connect = mockEdgeConnect();
+      const redirectModes: Array<RequestInit["redirect"]> = [];
+      // Following the redirect would reach a host that answers 200.
+      const fetch: typeof globalThis.fetch = async (_url, init) => {
+        redirectModes.push(init?.redirect);
+        return init?.redirect === "manual"
+          ? new Response(null, { status: 302, headers: { location: "https://elsewhere.test/" } })
+          : new Response("{}", { status: 200 });
+      };
+      const result = yield* ConnectReachability.ConnectReachability.use(
+        (reachability) => reachability.check,
+      ).pipe(
+        Effect.provide(
+          reachabilityLayer(Effect.die("unused"), () => Effect.succeed(false), {
+            httpClient: FetchHttpClient.layer,
+          }),
+        ),
+        Effect.provideService(FetchHttpClient.Fetch, fetch),
+      );
+      expect(redirectModes).toEqual(["manual"]);
+      expect(result.status).not.toBe("reachable");
     }),
   );
 });
