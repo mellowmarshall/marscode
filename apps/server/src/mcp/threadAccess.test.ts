@@ -118,6 +118,17 @@ it.effect("points an unencoded delegated-task id at the encoded thread it belong
   }),
 );
 
+it.effect("points an attached thread's thread_ context id at the thread it names", () =>
+  Effect.gen(function* () {
+    const error = yield* readBare([bareId], client, ThreadId.make(`thread_${bareId}`));
+
+    expect(error.code).toBe("thread_not_found");
+    expect(error.message).toBe(
+      `The thread was not found. Did you mean \`${bareId}\`? ${linksHint}`,
+    );
+  }),
+);
+
 it.effect("identifies the target and effective caller ceiling when a thread write is refused", () =>
   Effect.gen(function* () {
     for (const [runtimeMode, interactionMode, code] of [
