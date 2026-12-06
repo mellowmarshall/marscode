@@ -94,6 +94,7 @@ function layerTestFor(state: {
   pullCurrentBranch?: GitWorkflowService.GitWorkflowService["Service"]["pullCurrentBranch"];
   headPath?: string;
   headPathCalls?: number;
+  beforeHeadPath?: Effect.Effect<void>;
   failLocalStatus?: boolean;
   onLocalStatusFailure?: Effect.Effect<void>;
 }) {
@@ -208,10 +209,14 @@ function layerTestFor(state: {
           }),
         ...(state.pullCurrentBranch ? { pullCurrentBranch: state.pullCurrentBranch } : {}),
         headPath: () =>
-          Effect.sync(() => {
-            state.headPathCalls = (state.headPathCalls ?? 0) + 1;
-            return state.headPath ?? null;
-          }),
+          (state.beforeHeadPath ?? Effect.void).pipe(
+            Effect.andThen(
+              Effect.sync(() => {
+                state.headPathCalls = (state.headPathCalls ?? 0) + 1;
+                return state.headPath ?? null;
+              }),
+            ),
+          ),
       }),
     ),
   );
@@ -246,6 +251,49 @@ function layerBackgroundPolicy(shouldRunScopeWork: (scope: BackgroundScope) => b
 }
 
 describe("VcsStatusBroadcaster", () => {
+  it.effect("does not replay an older status over the initial snapshot while connecting", () => {
+    const state: Parameters<typeof layerTestFor>[0] = {
+      currentLocalStatus: baseLocalStatus,
+      currentRemoteStatus: null,
+      localStatusCalls: 0,
+      remoteStatusCalls: 0,
+      localInvalidationCalls: 0,
+      remoteInvalidationCalls: 0,
+      fileSystem: FileSystem.makeNoop({ realPath: (cwd) => Effect.succeed(cwd) }),
+    };
+    return Effect.gen(function* () {
+      const broadcaster = yield* VcsStatusBroadcaster.VcsStatusBroadcaster;
+      const startingWatch = yield* Deferred.make<void>();
+      const resumeWatch = yield* Deferred.make<void>();
+      state.beforeHeadPath = Deferred.succeed(startingWatch, undefined).pipe(
+        Effect.andThen(Deferred.await(resumeWatch)),
+      );
+      const messages = yield* Queue.unbounded<VcsStatusStreamEvent>();
+      yield* broadcaster.streamStatus({ cwd: "/repo", includeRemote: false }).pipe(
+        Stream.runForEach((event) => Queue.offer(messages, event)),
+        Effect.forkScoped,
+      );
+      yield* Deferred.await(startingWatch);
+      yield* broadcaster.refreshLocalStatus("/repo");
+      state.currentLocalStatus = { ...baseLocalStatus, refName: "feature/new-branch" };
+      yield* Deferred.succeed(resumeWatch, undefined);
+
+      const snapshot = yield* Queue.take(messages);
+      assert.equal(snapshot._tag, "snapshot");
+      let displayed = applyGitStatusStreamEvent(null, snapshot);
+      assert.equal(displayed?.refName, "feature/new-branch");
+      // A later refresh also gives the stream an observable end to the queued setup events.
+      state.currentLocalStatus = { ...state.currentLocalStatus, hasWorkingTreeChanges: true };
+      yield* broadcaster.refreshLocalStatus("/repo");
+      let update = yield* Queue.take(messages);
+      while (true) {
+        displayed = applyGitStatusStreamEvent(displayed, update);
+        assert.equal(displayed?.refName, "feature/new-branch");
+        if (update._tag === "localUpdated" && update.local.hasWorkingTreeChanges) break;
+        update = yield* Queue.take(messages);
+      }
+    }).pipe(Effect.provide(layerTestFor(state)));
+  });
   it.effect.each(["passive subscriptions", "status reads", "local refreshes", "full refreshes"])(
     "bounds historical snapshots from %s while retaining recently read entries",
     (source) => {

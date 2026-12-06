@@ -136,6 +136,8 @@ with its default.
   settings, and Settings shows the control as managed by your organization. Removing the policy
   brings back the user's own value.
 
+Locking `linkedEnvironmentsEnabled` to `false` also disables existing links. T3 Code stops reading, waiting on, or interrupting threads through those links and stops checking whether linked machines are reachable. You can still unlink and revoke access. Saved links work again after removing the policy and restarting T3 Code if the links are still valid and linked environments are enabled.
+
 A few settings need care:
 
 - A default cannot add an entry, such as a provider instance, because users could never remove it.

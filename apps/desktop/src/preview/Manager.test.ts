@@ -705,6 +705,7 @@ describe("PreviewManager", () => {
               Layer.mock(DesktopBrowserHost.DesktopBrowserHost)({
                 attach: () => {},
                 detach: () => {},
+                isShown: () => false,
                 setShown: () => {},
                 setCaptureDrawn: () => {},
                 loadFailed: () => {},
