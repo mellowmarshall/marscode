@@ -1425,6 +1425,8 @@ const server = http.createServer((request, response) => {
   // Closes the listener but stays up, like a server stuck in its teardown.
   if (request.url === "/stop") {
     server.close();
+    // A server in its teardown has already acted on SIGTERM; another one changes nothing.
+    process.on("SIGTERM", () => {});
     setInterval(() => {}, 1 << 30);
     response.setHeader("connection", "close");
   }
@@ -1505,6 +1507,42 @@ server.listen(Number(flag("--port") ?? 0), "127.0.0.1", () => {
       };
     });
 
+  it.live("a reconnect replaces a previous server stuck shutting down", () =>
+    Effect.gen(function* () {
+      const { fs, fakeServer, sshAsLocalShell, stateDir } = yield* prepare("an unrelated process");
+      const launch = SshTunnel.launchOrReuseRemoteServer(target, undefined, {
+        nodeScriptPath: fakeServer,
+      }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, sshAsLocalShell));
+
+      const first = yield* launch;
+      const stuckPid = Number((yield* fs.readFileString(`${stateDir}/pid`)).trim());
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          try {
+            process.kill(stuckPid, "SIGKILL");
+          } catch {}
+        }),
+      );
+      yield* HttpClient.get(`http://127.0.0.1:${first.remotePort}/stop`).pipe(
+        Effect.flatMap((response) => response.text),
+        Effect.provide(FetchHttpClient.layer),
+      );
+
+      const second = yield* launch;
+      const newPid = Number((yield* fs.readFileString(`${stateDir}/pid`)).trim());
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          try {
+            process.kill(newPid, "SIGKILL");
+          } catch {}
+        }),
+      );
+      assert.equal(second.remoteServerKind, "managed");
+      assert.notEqual(newPid, stuckPid);
+      assert.isFalse(yield* isRunning(stuckPid), "the stuck server was left running");
+    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
   it.live.each(staleIds)("launches a fresh server when the managed pid file names %s", (kind) =>
     Effect.gen(function* () {
       const { fs, home, fakeServer, holderPort, sshAsLocalShell, staleId, stateDir } =
@@ -1548,36 +1586,6 @@ server.listen(Number(flag("--port") ?? 0), "127.0.0.1", () => {
         `the launcher kept ${kind} as its running server`,
       );
       assert.isTrue(yield* isRunning(pid));
-    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
-  );
-
-  it.live("a reconnect names the previous server while it is still shutting down", () =>
-    Effect.gen(function* () {
-      const { fs, fakeServer, sshAsLocalShell, stateDir } = yield* prepare("an unrelated process");
-      const launch = SshTunnel.launchOrReuseRemoteServer(target, undefined, {
-        nodeScriptPath: fakeServer,
-      }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, sshAsLocalShell));
-
-      const first = yield* launch;
-      const pid = Number((yield* fs.readFileString(`${stateDir}/pid`)).trim());
-      yield* Effect.addFinalizer(() =>
-        Effect.sync(() => {
-          try {
-            process.kill(pid, "SIGKILL");
-          } catch {}
-        }),
-      );
-      yield* HttpClient.get(`http://127.0.0.1:${first.remotePort}/stop`).pipe(
-        Effect.flatMap((response) => response.text),
-        Effect.provide(FetchHttpClient.layer),
-      );
-
-      const error = yield* Effect.flip(launch);
-      assert.include(
-        error.message,
-        `The previous remote T3 server (PID ${pid}) is still shutting down.`,
-      );
-      assert.isTrue(yield* isRunning(pid), "the launcher signalled the stopping server");
     }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 

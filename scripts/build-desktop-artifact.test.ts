@@ -10,6 +10,7 @@ import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
+import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as PlatformError from "effect/PlatformError";
@@ -49,6 +50,7 @@ import {
   copyDirectoryPreservingSymlinks,
   LinuxBrowserSecretHostError,
   LinuxPackagedAppMissingError,
+  LINUX_REQUIRED_RESOURCE_EXECUTABLES,
   MacPackagedAppMissingError,
   stageBrowserSecret,
   validateLinuxPackagedPayload,
@@ -241,6 +243,41 @@ const makePackagedAppFixture = Effect.fn("test.makePackagedAppFixture")(function
   );
   return { stageDistDir } as const;
 });
+
+const elfHeader = (machine: number) => {
+  const header = new Uint8Array(64);
+  header.set([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1]);
+  header[16] = 3;
+  header[18] = machine & 0xff;
+  header[19] = machine >> 8;
+  return header;
+};
+const ELF_MACHINE_AARCH64 = 0xb7;
+
+const makeLinuxPackagedAppFixture = Effect.fn("test.makeLinuxPackagedAppFixture")(
+  function* (input: { readonly nativeElfMachine: number }) {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const tempDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-linux-payload-test-" });
+    const sourceDir = path.join(tempDir, "app-source");
+    const serverEntryPath = path.join(sourceDir, "apps/server/dist/bin.mjs");
+    yield* fs.makeDirectory(path.dirname(serverEntryPath), { recursive: true });
+    yield* fs.writeFileString(serverEntryPath, "console.log('server');\n");
+    const nativePath = path.join(sourceDir, "node_modules/native/addon.node");
+    yield* fs.makeDirectory(path.dirname(nativePath), { recursive: true });
+    yield* fs.writeFile(nativePath, elfHeader(input.nativeElfMachine));
+
+    // x64 is electron-builder's default Linux arch, staged as plain linux-unpacked.
+    const stageDistDir = path.join(tempDir, "dist");
+    const resourcesDir = path.join(stageDistDir, "linux-unpacked/resources");
+    yield* fs.makeDirectory(resourcesDir, { recursive: true });
+    const asarPath = path.join(resourcesDir, "app.asar");
+    yield* Effect.promise(() =>
+      createPackageWithOptions(sourceDir, asarPath, { unpack: "*.node" }),
+    );
+    return { stageDistDir } as const;
+  },
+);
 
 it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
   it.effect("rejects overlapping builds from another process until restoration finishes", () =>
@@ -1407,6 +1444,24 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     ),
   );
 
+  it.effect("rejects a Linux x64 app whose unpacked native is an aarch64 ELF", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fixture = yield* makeLinuxPackagedAppFixture({
+          nativeElfMachine: ELF_MACHINE_AARCH64,
+        });
+        const exit = yield* validateLinuxPackagedPayload({
+          stageDistDir: fixture.stageDistDir,
+        }).pipe(Effect.exit);
+
+        assert.isTrue(Exit.isFailure(exit), "validation accepted an aarch64 native in the x64 app");
+        if (Exit.isFailure(exit)) {
+          assert.include(Cause.pretty(exit.cause), "node_modules/native/addon.node");
+        }
+      }),
+    ),
+  );
+
   it.effect("rejects a macOS app whose packaged server bundle cannot resolve", () =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -1514,13 +1569,23 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     Effect.scoped(
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
         const fixture = yield* makePackagedAppFixture({
           resourcesPath: "linux-arm64-unpacked/resources",
           serverEntrySource: 'import "t3code-deliberately-missing-package";\n',
         });
+        for (const helper of LINUX_REQUIRED_RESOURCE_EXECUTABLES) {
+          const helperPath = path.join(
+            fixture.stageDistDir,
+            "linux-arm64-unpacked/resources",
+            ...helper.split("/"),
+          );
+          yield* fs.makeDirectory(path.dirname(helperPath), { recursive: true });
+          yield* fs.writeFile(helperPath, elfHeader(ELF_MACHINE_AARCH64));
+        }
         const error = yield* validateLinuxPackagedPayload({
           stageDistDir: fixture.stageDistDir,
-        }).pipe(Effect.flip);
+        }).pipe(Effect.provideService(HostProcess.Architecture, "arm64"), Effect.flip);
         assert.instanceOf(error, BundleNotSelfContainedError);
         assert.include(error.output, "t3code-deliberately-missing-package");
 
