@@ -1661,12 +1661,14 @@ export const layerWithOptions = (
           }
           // Capture runtime identity before yielding; replacements can reuse the session id.
           const probedRuntime = entry.runtime;
-          const hasPendingWork =
-            (probedRuntime.hasPendingBackgroundWork === undefined
+          const hasPendingRuntimeWork =
+            probedRuntime.hasPendingBackgroundWork === undefined
               ? false
               : yield* probedRuntime.hasPendingBackgroundWork.pipe(
                   Effect.catchCause(() => Effect.succeed(false)),
-                )) ||
+                );
+          const hasPendingWork =
+            hasPendingRuntimeWork ||
             (probedRuntime.hasExternalKeepAlive === undefined
               ? false
               : yield* probedRuntime.hasExternalKeepAlive.pipe(
@@ -1683,7 +1685,10 @@ export const layerWithOptions = (
           if (hasPendingWork) {
             const now = yield* Clock.currentTimeMillis;
             const pinnedSinceMs = entry.pinnedSinceMs ?? now;
-            if (now - pinnedSinceMs < maxIdlePinMs) {
+            // Closing the process would kill work that ends with it, so only cap pins it would survive.
+            const processBound =
+              hasPendingRuntimeWork && probedRuntime.backgroundTasksEndWithProcess === true;
+            if (processBound || now - pinnedSinceMs < maxIdlePinMs) {
               const shouldContinuePin = yield* Ref.modify(sessions, (latest) => {
                 const latestEntry = latest.get(key);
                 if (
@@ -1760,8 +1765,8 @@ export const layerWithOptions = (
         );
 
       // Provider activity restarts the pin budget, so background work that keeps
-      // reporting progress (a long Claude workflow) is never cut off; only work
-      // that went silent for maxIdlePinMs is released. Progress events can be
+      // reporting progress is never cut off; only work that outlives the process
+      // and went silent for maxIdlePinMs is released. Progress events can be
       // frequent, so keep this untraced.
       const scheduleIdleReleaseInternal = Effect.fnUntraced(function* (
         providerSessionId: ProviderSessionId,
