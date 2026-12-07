@@ -136,18 +136,19 @@ function tagFindings(root: string, commits: ReadonlySet<string>, options: Scoped
   return out;
 }
 
-/** Every commit in `base..HEAD`: added lines, new paths, message, identities, and tags. */
-export function scanRange(
+/** Every commit in `rangeArgs`: added lines, new paths, message, identities, and tags. */
+export function scanCommits(
   root: string,
-  baseSha: string,
+  rangeArgs: ReadonlyArray<string>,
   options: ScanOptions,
 ): ReadonlyArray<Finding> {
+  if (rangeArgs.length === 0) return [];
   const opts = scoped(root, options);
   const log = git(root, [
     "log",
     "--reverse",
     "--format=%H%x00%an%x00%ae%x00%cn%x00%ce%x00%B%x1e",
-    `${baseSha}..HEAD`,
+    ...rangeArgs,
   ]);
   const out: Finding[] = [];
   const commits = new Set<string>();
@@ -172,4 +173,13 @@ export function scanRange(
   }
   out.push(...tagFindings(root, commits, opts));
   return out;
+}
+
+/** Every commit in `base..HEAD`: added lines, new paths, message, identities, and tags. */
+export function scanRange(
+  root: string,
+  baseSha: string,
+  options: ScanOptions,
+): ReadonlyArray<Finding> {
+  return scanCommits(root, [`${baseSha}..HEAD`], options);
 }

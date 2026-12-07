@@ -270,11 +270,14 @@ export function gitleaksScanner(run: ProcessRunner): SecretScanner {
           cwd: worktree,
         }),
       );
-    } catch {
-      return null;
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      return [{ summary: `gitleaks is not installed or failed to run (fail-closed): ${detail}` }];
     }
     if (res.exitCode === 0) return [];
-    if (res.exitCode === 127) return null;
+    if (res.exitCode === 127) {
+      return [{ summary: "gitleaks is not installed on this host (fail-closed)" }];
+    }
     const summary = `${res.stdout}${res.stderr}`.trim().split("\n").slice(-3).join(" ");
     if (res.exitCode === GITLEAKS_LEAKS_EXIT) {
       return [{ summary: summary || "gitleaks reported leaks" }];
@@ -394,8 +397,10 @@ export async function houseStages(
 ): Promise<HouseResult> {
   const findings = await deps.secretScan({ worktree: job.worktree, baseSha: onto });
   if (findings === null) {
-    appendLog(deps.root, job.id, "secret scan skipped: no scanner on this host");
-  } else if (findings.length > 0) {
+    appendLog(deps.root, job.id, "secret scan failed (fail-closed): no scanner on this host");
+    return { kind: "fail", reason: "house_secret_scan" };
+  }
+  if (findings.length > 0) {
     appendLog(deps.root, job.id, findings.map((f) => f.summary).join("\n"));
     return { kind: "fail", reason: "house_secret_scan" };
   }

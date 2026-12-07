@@ -3,8 +3,9 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
-import { gitleaksScanner } from "./houseGate.ts";
+import { gitleaksScanner, houseStages } from "./houseGate.ts";
 import { houseSecretScan } from "./houseSecretScan.ts";
+import { createJob } from "./jobStore.ts";
 import { reviewContainsSecret } from "./submitReview.ts";
 import { fixtureCleanups, makeFixture, sh } from "./testing/shipStepsFixture.ts";
 
@@ -115,5 +116,49 @@ describe("Tailscale key detection in ship-queue secret scanning", () => {
       false,
     );
     expect(await reviewContainsSecret(fx.deps, wt, "No secrets in this review.\n")).toBe(false);
+  });
+
+  it("fails closed in gitleaksScanner and houseStages when gitleaks is missing or returns null", async () => {
+    const fx = makeFixture();
+    const wt = fx.worktree("feat/fail-closed", { "a.txt": "ok\n" });
+    const base = sh(wt, ["rev-parse", "origin/main"]);
+
+    const missingScanner = gitleaksScanner(async (req) =>
+      req.command === "gitleaks"
+        ? { exitCode: 127, stdout: "", stderr: "gitleaks: not found" }
+        : fx.deps.run(req),
+    );
+    const missingFindings = await missingScanner({ worktree: wt, baseSha: base });
+    expect(missingFindings?.length).toBeGreaterThan(0);
+
+    const throwingScanner = gitleaksScanner(async (req) => {
+      if (req.command === "gitleaks") throw new Error("ENOENT");
+      return fx.deps.run(req);
+    });
+    const throwingFindings = await throwingScanner({ worktree: wt, baseSha: base });
+    expect(throwingFindings?.length).toBeGreaterThan(0);
+
+    const headSha = sh(wt, ["rev-parse", "HEAD"]);
+    const created = createJob(
+      fx.deps.root,
+      {
+        repo: "o/r",
+        primary: fx.primary,
+        worktree: wt,
+        branch: "feat/fail-closed",
+        base_branch: "main",
+        remote: "origin",
+        title: "test fail closed",
+        head_sha: headSha,
+      },
+      "Closes #1\n",
+      fx.deps.clock,
+    );
+    const res = await houseStages(
+      { ...fx.deps, secretScan: async () => null },
+      created.record,
+      base,
+    );
+    expect(res).toEqual({ kind: "fail", reason: "house_secret_scan" });
   });
 });

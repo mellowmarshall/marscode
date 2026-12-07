@@ -1,4 +1,6 @@
-// PLAYBOOK §16 text guard: scans every text a gh (or glab/tea) call would post before it reaches a public repo.
+// @effect-diagnostics nodeBuiltinImport:off
+import * as NodePath from "node:path";
+
 import {
   displayPath,
   formatFinding,
@@ -22,6 +24,11 @@ import {
   type TextReadOptions,
 } from "./ghTextSources.ts";
 import { isPrivateVisibility, resolveRepoVisibility, type RepoVisibility } from "./ghVisibility.ts";
+import {
+  BINARY_STRINGS_GITLEAKS_CONFIG,
+  scanFileWithGitleaks,
+  scanTextWithGitleaks,
+} from "./gitleaksRun.ts";
 import type { HostGuardsConfig } from "./hostConfig.ts";
 import { ALLOW_VERDICT, type GuardVerdict } from "./pushGuard.ts";
 import { inspectRepo, parseRepoSlugArg } from "./repoScope.ts";
@@ -32,6 +39,7 @@ export interface GhTextGuardOptions extends TextReadOptions {
   readonly testMode?: boolean | undefined;
   /** Programmatic test-only exceptions.json paths override. */
   readonly exceptionsPaths?: ReadonlyArray<string> | undefined;
+  readonly gitleaksBin?: string | null | undefined;
 }
 
 function apiTarget(
@@ -158,7 +166,9 @@ export function decideGhText(
     const enforcedCreating = posted.creating.filter((slug) =>
       isPrivateRepoHygieneEnforced(slug, policyOptions),
     );
-    if (enforcedCreating.length === 0) return ALLOW_VERDICT;
+    if (enforcedCreating.length === 0) {
+      return scanPostedSecrets("gh", posted, options, "private repo");
+    }
     return judgePosted(
       "gh",
       posted,
@@ -174,7 +184,9 @@ export function decideGhText(
     const enforcedPrivate = posted.slugs.filter((slug) =>
       isPrivateRepoHygieneEnforced(slug, policyOptions),
     );
-    if (enforcedPrivate.length === 0) return ALLOW_VERDICT;
+    if (enforcedPrivate.length === 0) {
+      return scanPostedSecrets("gh", posted, options, "private repo");
+    }
     return judgePosted(
       "gh",
       posted,
@@ -193,7 +205,54 @@ export function decideGhText(
 const isEmptyPost = (posted: Posted) =>
   !posted.editor &&
   posted.unreadable.length === 0 &&
+  posted.files.length === 0 &&
   posted.texts.every((entry) => !entry.text.trim());
+
+function scanPostedSecrets(
+  tool: string,
+  posted: Posted,
+  options: GhTextGuardOptions,
+  where: string,
+): GuardVerdict {
+  const normalText = posted.texts
+    .filter((entry) => entry.source !== "file(strings)" && entry.text.trim().length > 0)
+    .map((entry) => entry.text)
+    .join("\n");
+  if (normalText.length > 0) {
+    const res = scanTextWithGitleaks({
+      text: normalText,
+      context: `${tool} text for ${where}`,
+      env: options.env,
+      gitleaksBin: options.gitleaksBin,
+    });
+    if (res.verdict === "deny") return res;
+  }
+  const binaryStrings = posted.texts
+    .filter((entry) => entry.source === "file(strings)" && entry.text.trim().length > 0)
+    .map((entry) => entry.text)
+    .join("\n");
+  if (binaryStrings.length > 0) {
+    const res = scanTextWithGitleaks({
+      text: binaryStrings,
+      context: `${tool} binary asset for ${where}`,
+      env: options.env,
+      gitleaksBin: options.gitleaksBin,
+      configText: BINARY_STRINGS_GITLEAKS_CONFIG,
+    });
+    if (res.verdict === "deny") return res;
+  }
+  for (const filePath of posted.files) {
+    const res = scanFileWithGitleaks({
+      filePath,
+      label: NodePath.basename(filePath),
+      context: `${tool} upload for ${where}`,
+      env: options.env,
+      gitleaksBin: options.gitleaksBin,
+    });
+    if (res.verdict === "deny") return res;
+  }
+  return ALLOW_VERDICT;
+}
 
 function judgePosted(
   tool: string,
@@ -224,6 +283,8 @@ function judgePosted(
       reason: `${head}: the guard cannot read ${posted.unreadable.join(", ")}. Write the text to a regular file first (PLAYBOOK §16).`,
     };
   }
+  const secretVerdict = scanPostedSecrets(tool, posted, options, where);
+  if (secretVerdict.verdict === "deny") return secretVerdict;
   const denylist = loadDenylist(options.env);
   if (denylist.kind !== "loaded") {
     const repoDesc = isPrivateVisibility(visibility)
@@ -234,10 +295,10 @@ function judgePosted(
       reason: `${head}: the private denylist at ${displayPath(denylist.path, options.env)} is ${denylist.kind}; it is required before text posts to ${repoDesc} (PLAYBOOK §16.3/§16.5).`,
     };
   }
-  const findings = posted.texts.flatMap(({ source, text }) =>
+  const findings = posted.texts.flatMap(({ source, text, surface }) =>
     scanText(text, {
       source,
-      surface: "github-text",
+      surface: surface ?? "github-text",
       denylist: denylist.rules,
       ...(targetRepo ? { targetRepo } : {}),
     }),
