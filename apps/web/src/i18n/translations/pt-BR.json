@@ -513,7 +513,6 @@
   "0c0150a90b582a7a": "A URL do ambiente é inválida.",
   "693cb5c4fb40f109": "Só é possível editar ambientes bearer salvos.",
   "5f5844b910cb1544": "A credencial bearer salva não está disponível.",
-  "51b0133f1ed3cf5c": "O rótulo do ambiente não pode ficar vazio.",
   "3aa15bfbe1920376": "Atualize o T3 Code em {host} manualmente; ele não consegue se atualizar sozinho.",
   "71907f57b7ec64d5": "{host} não voltou em uma versão compatível do T3 Code.",
   "e77ac580a4ddcd3b": "Disponível",
@@ -13663,11 +13662,7 @@
   "9e91e9a77b664e4e": "Não foi possível iniciar um guia de revisão",
   "5b9fda36b610d25c": "Parar",
   "1d372f6d555dde3c": "Parar todos os dispositivos",
-  "2461bdd8e58e0a72": "Ambientes do T3 Connect não podem ser renomeados aqui.",
-  "97b2dbeab0530a77": "Não foi possível renomear o ambiente",
-  "dbb0d030f5ddf24d": "O rótulo não foi salvo.",
   "7a5b4572ef7aeae7": "Renomear ambiente",
-  "12213bee093a9859": "Rótulo",
   "a7f525695195f5b3": "Renomear…",
   "447d5aeabd07566d": "Quase sem espaço em disco",
   "84930cd1713e96e5": "Máquina sobrecarregada",
@@ -13733,5 +13728,8 @@
   "0247ca63e9085a98": "Os agentes falham quando o disco enche. Libere espaço ou remova worktrees sem uso.",
   "4adf8db79c3c1022": "Pouco espaço em disco · {free} livres",
   "ee0b344322fd2f53": "Pouco espaço em disco",
-  "217bb4b1a2a8ac0b": "{used} de {total} usados, {free} livres"
+  "217bb4b1a2a8ac0b": "{used} de {total} usados, {free} livres",
+  "a0b14e52396a93d0": "Conecte-se a este ambiente para renomeá-lo.",
+  "f76a7c78528e7ddd": "Atualize o T3 Code neste ambiente para renomeá-lo.",
+  "5f08f0994dfe385a": "Nome da máquina"
 }

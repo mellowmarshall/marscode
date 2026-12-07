@@ -513,7 +513,6 @@
   "0c0150a90b582a7a": "Die URL der Umgebung ist ungültig.",
   "693cb5c4fb40f109": "Nur gespeicherte Bearer-Umgebungen können bearbeitet werden.",
   "5f5844b910cb1544": "Die gespeicherten Bearer-Zugangsdaten sind nicht verfügbar.",
-  "51b0133f1ed3cf5c": "Die Bezeichnung der Umgebung darf nicht leer sein.",
   "3aa15bfbe1920376": "Aktualisiere T3 Code auf {host} manuell; es kann sich nicht selbst aktualisieren.",
   "71907f57b7ec64d5": "{host} ist nicht mit einer kompatiblen T3-Code-Version zurückgekommen.",
   "e77ac580a4ddcd3b": "Verfügbar",
@@ -13663,11 +13662,7 @@
   "9e91e9a77b664e4e": "Review-Leitfaden konnte nicht gestartet werden",
   "5b9fda36b610d25c": "Stoppen",
   "1d372f6d555dde3c": "Alle Geräte stoppen",
-  "2461bdd8e58e0a72": "T3 Connect-Umgebungen können hier nicht umbenannt werden.",
-  "97b2dbeab0530a77": "Umgebung konnte nicht umbenannt werden",
-  "dbb0d030f5ddf24d": "Die Bezeichnung wurde nicht gespeichert.",
   "7a5b4572ef7aeae7": "Umgebung umbenennen",
-  "12213bee093a9859": "Bezeichnung",
   "a7f525695195f5b3": "Umbenennen…",
   "447d5aeabd07566d": "Speicherplatz fast voll",
   "84930cd1713e96e5": "Rechner überlastet",
@@ -13733,5 +13728,8 @@
   "0247ca63e9085a98": "Agents schlagen fehl, sobald die Festplatte voll ist. Schaffe freien Speicherplatz oder entferne ungenutzte Worktrees.",
   "4adf8db79c3c1022": "Wenig Speicherplatz · {free} frei",
   "ee0b344322fd2f53": "Wenig Speicherplatz",
-  "217bb4b1a2a8ac0b": "{used} von {total} belegt, {free} frei"
+  "217bb4b1a2a8ac0b": "{used} von {total} belegt, {free} frei",
+  "a0b14e52396a93d0": "Verbinde dich mit dieser Umgebung, um sie umzubenennen.",
+  "f76a7c78528e7ddd": "Aktualisiere T3 Code in dieser Umgebung, um sie umzubenennen.",
+  "5f08f0994dfe385a": "Rechnername"
 }

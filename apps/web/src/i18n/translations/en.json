@@ -513,7 +513,6 @@
   "0c0150a90b582a7a": "The environment URL is invalid.",
   "693cb5c4fb40f109": "Only saved bearer environments can be edited.",
   "5f5844b910cb1544": "The saved bearer credential is unavailable.",
-  "51b0133f1ed3cf5c": "Environment label cannot be empty.",
   "3aa15bfbe1920376": "Update T3 Code on {host} manually; it cannot update itself.",
   "71907f57b7ec64d5": "{host} did not come back on a compatible T3 Code version.",
   "e77ac580a4ddcd3b": "Available",
@@ -13672,11 +13671,7 @@
   "9e91e9a77b664e4e": "Could not start a review guide",
   "5b9fda36b610d25c": "Stop",
   "1d372f6d555dde3c": "Stop all devices",
-  "2461bdd8e58e0a72": "T3 Connect environments cannot be renamed here.",
-  "97b2dbeab0530a77": "Could not rename environment",
-  "dbb0d030f5ddf24d": "The label was not saved.",
   "7a5b4572ef7aeae7": "Rename environment",
-  "12213bee093a9859": "Label",
   "a7f525695195f5b3": "Rename…",
   "447d5aeabd07566d": "Almost out of disk space",
   "84930cd1713e96e5": "Machine overloaded",
@@ -13742,5 +13737,8 @@
   "0247ca63e9085a98": "Agents fail once the disk is full. Free space or remove unused worktrees.",
   "4adf8db79c3c1022": "Running low on disk space · {free} free",
   "ee0b344322fd2f53": "Running low on disk space",
-  "217bb4b1a2a8ac0b": "{used} of {total} used, {free} free"
+  "217bb4b1a2a8ac0b": "{used} of {total} used, {free} free",
+  "a0b14e52396a93d0": "Connect to this environment to rename it.",
+  "f76a7c78528e7ddd": "Update T3 Code on this environment to rename it.",
+  "5f08f0994dfe385a": "Machine name"
 }
