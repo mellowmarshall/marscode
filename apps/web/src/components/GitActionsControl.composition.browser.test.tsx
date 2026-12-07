@@ -1,3 +1,4 @@
+import "~/index.css";
 import { SourceControlProviderKind } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import { expect, it, vi } from "vite-plus/test";

@@ -402,3 +402,22 @@ describe("resolveChangesTotals", () => {
     );
   });
 });
+
+describe("resolveChangesTotals", () => {
+  it("omits the file breakdown when workingTree.files are omitted and no branch preview is cached", () => {
+    assert.deepEqual(
+      resolveChangesTotals(
+        status({
+          workingTree: {
+            files: [],
+            filesOmitted: true,
+            fileCount: 3,
+            insertions: 7,
+            deletions: 2,
+          },
+        }),
+      ),
+      { insertions: 7, deletions: 2, baseRef: null, breakdown: null },
+    );
+  });
+});

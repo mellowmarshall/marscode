@@ -294,7 +294,7 @@ function GitOverviewSheetContent(props: GitOverviewSheetProps) {
       return undefined;
     }
     if (item.dialogAction === "commit" && status.hasWorkingTreeChanges) {
-      const fileCount = status.workingTree?.files.length ?? 0;
+      const fileCount = status.workingTree?.fileCount ?? status.workingTree?.files.length ?? 0;
       return gt("{count, plural, one {{count} file changed} other {{count} files changed}}", {
         count: fileCount,
       });
