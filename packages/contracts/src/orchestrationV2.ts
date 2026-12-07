@@ -1774,6 +1774,12 @@ const OrchestrationV2TurnItemBaseFields = {
       cursor: TrimmedNonEmptyString,
       itemCount: PositiveInt,
       lastOrdinal: NonNegativeInt,
+      /**
+       * Present when the deferred range omits assistant messages or subagents (checkpoint-only
+       * folds may omit a non-work row without setting it). The cursor independently encodes the
+       * expansion mode (`dt`) used when loading the deferred range.
+       */
+      deferredTurn: Schema.optionalKey(Schema.Literal(true)),
     }),
   ),
   toolNonExecutionKind: Schema.optional(Schema.String),
@@ -4545,6 +4551,7 @@ export const OrchestrationV2SubscribeThreadInput = Schema.Struct({
   requestCompletionMarker: Schema.optionalKey(Schema.Boolean),
   acceptBoundedSnapshot: Schema.optionalKey(Schema.Boolean),
   acceptDeferredWork: Schema.optionalKey(Schema.Boolean),
+  acceptDeferredTurns: Schema.optionalKey(Schema.Boolean),
   acceptCompactTurnItems: Schema.optionalKey(Schema.Boolean),
   /** The client restores `*Omitted` bodies from records it already holds. */
   acceptDedupedBodies: Schema.optionalKey(Schema.Boolean),
@@ -4602,6 +4609,10 @@ export const OrchestrationV2ThreadHistoryPage = withRecordIdTable(
     hasMoreHistory: Schema.Boolean,
     /** Records of the page's subagent items, which a bounded snapshot can omit. */
     subagents: Schema.optionalKey(Schema.Array(OrchestrationV2Subagent)),
+    /** Records of the page's message items, which a bounded snapshot can omit. */
+    messages: Schema.optionalKey(Schema.Array(OrchestrationV2ConversationMessage)),
+    /** Present when a `view=work` page honored a deferred-turn (`dt`) cursor. */
+    deferredTurn: Schema.optionalKey(Schema.Literal(true)),
     idTable: IdTableMarker,
   }),
   () => null,

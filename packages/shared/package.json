@@ -694,6 +694,10 @@
     "./githubAttribution": {
       "types": "./src/githubAttribution.ts",
       "import": "./src/githubAttribution.ts"
+    },
+    "./turnFoldReplies": {
+      "types": "./src/turnFoldReplies.ts",
+      "import": "./src/turnFoldReplies.ts"
     }
   },
   "scripts": {
