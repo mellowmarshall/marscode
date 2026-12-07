@@ -328,13 +328,19 @@ const make = Effect.gen(function* () {
         .pipe(Effect.mapError(fail(operation, "The project's worktree layout command failed"))),
     );
 
+  const real = (target: string) =>
+    fileSystem.realPath(target).pipe(Effect.orElseSucceed(() => target));
+
   /** Where a folder's `.git` file points, or null when `.git` is a directory or absent. */
   const gitDirPointer = Effect.fnUntraced(function* (folder: string) {
     const pointer = yield* fileSystem
       .readFileString(path.join(folder, ".git"))
       .pipe(Effect.orElseSucceed(() => ""));
-    const gitDir = /^gitdir:\s*(.+?)\s*$/m.exec(pointer)?.[1];
-    return gitDir === undefined ? null : path.resolve(folder, gitDir);
+    const prefix = "gitdir: ";
+    const gitDir = pointer.startsWith(prefix)
+      ? pointer.slice(prefix.length).replace(/[\r\n]+$/u, "")
+      : "";
+    return gitDir === "" ? null : path.resolve(yield* real(folder), gitDir);
   });
   // A repository that is itself a linked worktree registers worktrees under the Git dir it shares.
   const commonGitDir = Effect.fnUntraced(function* (repositoryPath: string) {
@@ -350,14 +356,13 @@ const make = Effect.gen(function* () {
   // rename: a worktree linked to the repository, on the thread's branch. Null when it is.
   /** The checkout's own Git directory when it is a worktree linked to its repository. */
   const linkedGitDir = Effect.fnUntraced(function* (checkout: TaskFolderCheckout) {
-    const real = (target: string) =>
-      fileSystem.realPath(target).pipe(Effect.orElseSucceed(() => target));
     const resolved = yield* gitDirPointer(checkout.worktreePath);
+    if (resolved === null) return null;
+    const realResolved = yield* real(resolved);
     if (
-      resolved === null ||
       !isWithinRoot(
         path,
-        yield* real(resolved),
+        realResolved,
         path.join(yield* real(yield* commonGitDir(checkout.repositoryPath)), "worktrees"),
       )
     )
@@ -367,7 +372,8 @@ const make = Effect.gen(function* () {
       .readFileString(path.join(resolved, "gitdir"))
       .pipe(Effect.orElseSucceed(() => ""))).trim();
     return registered !== "" &&
-      (yield* real(path.dirname(registered))) === (yield* real(checkout.worktreePath))
+      (yield* real(path.dirname(path.resolve(realResolved, registered)))) ===
+        (yield* real(checkout.worktreePath))
       ? resolved
       : null;
   });

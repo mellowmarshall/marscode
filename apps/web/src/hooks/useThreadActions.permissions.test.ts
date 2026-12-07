@@ -35,7 +35,7 @@ const state = vi.hoisted(() => ({
     worktreePath: string | null;
     lineage: {
       parentThreadId: ThreadId | null;
-      relationshipToParent: "fork" | null;
+      relationshipToParent: "fork" | "subagent" | null;
       rootThreadId: ThreadId;
       sideChat?: boolean;
     };
@@ -44,8 +44,13 @@ const state = vi.hoisted(() => ({
   }[],
   familyThreads: [] as {
     id: ThreadId;
-    lineage: { parentThreadId: ThreadId | null; sideChat?: boolean };
+    lineage: {
+      parentThreadId: ThreadId | null;
+      relationshipToParent?: "fork" | "subagent" | null;
+      sideChat?: boolean;
+    };
   }[],
+  worktreeThreadIds: [] as ThreadId[],
   requests: [] as { action: string; environmentId: string; input: { threadId?: string } }[],
   localEffects: [] as string[],
   confirm: vi.fn<(message: string) => Promise<boolean>>(),
@@ -91,16 +96,21 @@ vi.mock("../state/use-atom-query-runner", () => ({
       ? state.familyLookupFails
         ? AsyncResult.failure(Cause.fail(new Error("Family lookup failed")))
         : AsyncResult.success({ threads: state.familyThreads })
-      : state.sessionLookupFails
-        ? AsyncResult.failure(Cause.fail(new Error("Session lookup failed")))
-        : AsyncResult.success({
-            authenticated: true,
-            scopes: [...(state.scopes.get(environmentId) ?? [])],
-            auth: { serverUpdateScope: "environment:maintain" },
-          }),
+      : family === "worktreeThreadIds"
+        ? AsyncResult.success({ threadIds: state.worktreeThreadIds })
+        : state.sessionLookupFails
+          ? AsyncResult.failure(Cause.fail(new Error("Session lookup failed")))
+          : AsyncResult.success({
+              authenticated: true,
+              scopes: [...(state.scopes.get(environmentId) ?? [])],
+              auth: { serverUpdateScope: "environment:maintain" },
+            }),
 }));
 vi.mock("../state/orchestration", () => ({
-  orchestrationEnvironment: { threadFamily: "threadFamily" },
+  orchestrationEnvironment: {
+    threadFamily: "threadFamily",
+    worktreeThreadIds: "worktreeThreadIds",
+  },
 }));
 vi.mock("../state/server", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../state/server")>();
@@ -264,6 +274,7 @@ beforeEach(() => {
   state.serverConfig.shellThreadFamilies = false;
   state.familyLookupFails = false;
   state.familyThreads = [];
+  state.worktreeThreadIds = [];
   state.scopes = new Map([
     [primary, new Set([AuthOrchestrationOperateScope])],
     [secondary, new Set<string>()],
@@ -430,30 +441,93 @@ describe("thread action permissions", () => {
     expect(threadPanelStatePresence(target)).toEqual(panelStateCleared);
   });
 
-  it("offers to delete the worktree that only its side chats share", async () => {
+  function seedWorktreeThread(
+    children: ReadonlyArray<{
+      id: ThreadId;
+      parentId?: ThreadId;
+      relationship: "fork" | "subagent";
+      sideChat?: boolean;
+    }> = [],
+  ) {
     state.scopes
       .get(secondary)!
       .add(AuthOrchestrationOperateScope)
       .add(AuthSourceControlWriteScope);
     state.threads[0]!.worktreePath = "/worktrees/thread";
-    state.threads.push({
-      ...state.threads[0]!,
-      id: ThreadId.make("side-chat"),
-      lineage: {
-        parentThreadId: target.threadId,
-        relationshipToParent: "fork",
-        rootThreadId: target.threadId,
+    for (const child of children) {
+      state.threads.push({
+        ...state.threads[0]!,
+        id: child.id,
+        lineage: {
+          parentThreadId: child.parentId ?? target.threadId,
+          relationshipToParent: child.relationship,
+          rootThreadId: target.threadId,
+          ...(child.sideChat ? { sideChat: true } : {}),
+        },
+      });
+    }
+  }
+
+  async function expectWorktreeDelete(expected: "removed" | "kept") {
+    expect((await useThreadActions().deleteThread(target))._tag).toBe("Success");
+    if (expected === "removed") {
+      expect(state.confirm).toHaveBeenCalledOnce();
+      expect(state.requests.map((request) => request.action)).toEqual([
+        "stopSession",
+        "delete",
+        "removeWorktree",
+        "refreshStatus",
+      ]);
+      return;
+    }
+    expect(state.confirm).not.toHaveBeenCalled();
+    expect(state.requests.map((request) => request.action)).toEqual(["stopSession", "delete"]);
+  }
+
+  it("offers to delete the worktree that only its side chats and subagents share", async () => {
+    const sideChatId = ThreadId.make("side-chat");
+    const subagentId = ThreadId.make("subagent");
+    seedWorktreeThread([
+      { id: sideChatId, relationship: "fork", sideChat: true },
+      { id: subagentId, relationship: "subagent" },
+      { id: ThreadId.make("nested-subagent"), parentId: subagentId, relationship: "subagent" },
+      {
+        id: ThreadId.make("nested-side-chat"),
+        parentId: subagentId,
+        relationship: "fork",
         sideChat: true,
       },
-    });
-    expect((await useThreadActions().deleteThread(target))._tag).toBe("Success");
-    expect(state.confirm).toHaveBeenCalledOnce();
-    expect(state.requests.map((request) => request.action)).toEqual([
-      "stopSession",
-      "delete",
-      "removeWorktree",
-      "refreshStatus",
     ]);
+    await expectWorktreeDelete("removed");
+  });
+
+  it("offers to delete the worktree when idle subagents are omitted from the shell, and keeps it if family lookup fails", async () => {
+    state.serverConfig.shellThreadFamilies = true;
+    seedWorktreeThread();
+    const subagentId = ThreadId.make("idle-subagent");
+    const nestedId = ThreadId.make("idle-nested-subagent");
+    state.worktreeThreadIds = [target.threadId, subagentId, nestedId];
+    state.familyThreads = [
+      {
+        id: subagentId,
+        lineage: { parentThreadId: target.threadId, relationshipToParent: "subagent" },
+      },
+      {
+        id: nestedId,
+        lineage: { parentThreadId: subagentId, relationshipToParent: "subagent" },
+      },
+    ];
+    await expectWorktreeDelete("removed");
+
+    state.familyLookupFails = true;
+    state.confirm.mockClear();
+    state.requests = [];
+    await expectWorktreeDelete("kept");
+  });
+
+  it("keeps the worktree when a regular fork child shares it", async () => {
+    seedWorktreeThread([{ id: ThreadId.make("fork"), relationship: "fork" }]);
+    await expectWorktreeDelete("kept");
   });
 
   it("clears the drafts of the side chats deleted with it", async () => {
