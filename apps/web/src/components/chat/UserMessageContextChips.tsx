@@ -591,13 +591,8 @@ function UserMessageReviewCommentCard({ comment }: { comment: ReviewCommentConte
   const m = useMessages();
   const renderedAppearance = useRenderedAppearance();
   const ctx = use(TimelineRowCtx);
-  const fenceLanguage = comment.fenceLanguage ?? "diff";
-  const renderablePatch = getRenderablePatch(
-    buildReviewCommentRenderablePatch(comment),
-    `review-comment:${comment.id}`,
-    undefined,
-    m,
-  );
+  const patch = buildReviewCommentRenderablePatch(comment);
+  const renderablePatch = getRenderablePatch(patch, `review-comment:${comment.id}`, undefined, m);
 
   return (
     <div className="space-y-2 rounded-lg border border-border/70 bg-background/70 p-3">
@@ -623,9 +618,9 @@ function UserMessageReviewCommentCard({ comment }: { comment: ReviewCommentConte
           />
         </div>
       )}
-      {fenceLanguage !== "diff" && comment.diff.trim().length > 0 && (
+      {patch.length === 0 && comment.diff.trim().length > 0 && (
         <ChatMarkdown
-          text={formatReviewCommentFence(fenceLanguage, comment.diff)}
+          text={formatReviewCommentFence(comment.fenceLanguage ?? "diff", comment.diff)}
           cwd={ctx.markdownCwd}
           threadRef={ctx.threadRef ?? undefined}
           skills={ctx.skills}

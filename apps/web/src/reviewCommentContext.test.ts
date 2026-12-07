@@ -2,6 +2,7 @@ import { hydratePartialDiff } from "@pierre/diffs";
 import { parsePatchFiles } from "@pierre/diffs/utils/parsePatchFiles";
 import { describe, expect, it } from "vite-plus/test";
 
+import { reviewCommentContextLabel } from "./lib/composerContextRecords";
 import {
   buildDiffReviewComment,
   buildFileReviewComment,
@@ -44,6 +45,19 @@ describe("review comment context parsing", () => {
       });
       expect(comment.diff).toBe("const b = 2;\nconst c = 3;");
     }
+  });
+  it("does not render a file comment on a .diff file as a patch", () => {
+    const comment = buildFileReviewComment({
+      id: "comment-patch-file",
+      filePath: "patches/fix.diff",
+      startLine: 5,
+      endLine: 6,
+      text: "Is this still needed?",
+      contents:
+        "diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -1 +1 @@\n-const retries = 1;\n+const retries = 3;\n",
+    });
+    expect(comment.diff).toBe("-const retries = 1;\n+const retries = 3;");
+    expect(buildReviewCommentRenderablePatch(comment)).toBe("");
   });
   it("formats mixed diff-side selections with the mobile review-comment contract", () => {
     const [fileDiff] = parsePatchFiles(
@@ -162,6 +176,39 @@ describe("review comment context parsing", () => {
       end: 2,
       endSide: "additions",
     });
+  });
+
+  it("labels a comment on an unchanged diff line with its line number, as for changed lines", () => {
+    const [fileDiff] = parsePatchFiles(
+      [
+        "diff --git a/src/app.ts b/src/app.ts",
+        "--- a/src/app.ts",
+        "+++ b/src/app.ts",
+        "@@ -1,4 +1,4 @@",
+        " one",
+        "-two",
+        "+TWO",
+        " three",
+        " four",
+      ].join("\n"),
+      { cacheKeyPrefix: "review-comment-context-line-label" },
+    )[0]!.files;
+    const label = (start: number, end: number) => {
+      const comment = buildDiffReviewComment({
+        id: `comment-${start}-${end}`,
+        sectionId: "turn:2",
+        sectionTitle: "Turn 2",
+        filePath: "src/app.ts",
+        fileDiff: fileDiff!,
+        range: { start, side: "additions", end, endSide: "additions" },
+        text: "Check this.",
+      });
+      return comment && reviewCommentContextLabel(comment);
+    };
+
+    expect(label(2, 2)).toBe("app.ts L2");
+    expect(label(3, 3)).toBe("app.ts L3");
+    expect(label(3, 4)).toBe("app.ts L3 to L4");
   });
 
   it("anchors review comments only on lines inside the host's hunks", () => {
