@@ -13740,5 +13740,6 @@
   "217bb4b1a2a8ac0b": "{used} of {total} used, {free} free",
   "a0b14e52396a93d0": "Connect to this environment to rename it.",
   "f76a7c78528e7ddd": "Update T3 Code on this environment to rename it.",
-  "5f08f0994dfe385a": "Machine name"
+  "5f08f0994dfe385a": "Machine name",
+  "d49726c0ebc32dae": "Keep open"
 }
