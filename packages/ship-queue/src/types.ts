@@ -5,6 +5,7 @@ import type {
 } from "@t3tools/guard-protocol/deploy-request";
 import type { PrivateHygienePolicyOptions } from "@t3tools/hygiene";
 
+import type { RemoteExceptionsSyncResult } from "./ciExceptionsSync.ts";
 import type { CiHostEntry } from "./ciHosts.ts";
 import type { CiPlacer } from "./ciPlacement.ts";
 import type { ProcessIdentity } from "./processIdentity.ts";
@@ -343,6 +344,14 @@ export interface ShipQueueDeps {
         readonly host: CiHostEntry & { readonly ssh: string };
         readonly log: (text: string) => void;
       }) => Promise<void>)
+    | undefined;
+  /** Pre-route sync ensuring a remote CI host has the owner's current `~/.local/lib/exceptions.json`. */
+  readonly syncRemoteExceptions?:
+    | ((input: {
+        readonly host: CiHostEntry & { readonly ssh: string };
+        readonly log: (text: string) => void;
+        readonly runRemote?: RemoteCommandRunner | undefined;
+      }) => Promise<RemoteExceptionsSyncResult>)
     | undefined;
   /** SSH runner for remote CI hosts (tests inject one). */
   readonly runRemote?: RemoteCommandRunner | undefined;

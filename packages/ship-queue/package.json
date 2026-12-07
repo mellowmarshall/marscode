@@ -6,6 +6,10 @@
   },
   "type": "module",
   "exports": {
+    "./ciExceptionsSync": {
+      "types": "./src/ciExceptionsSync.ts",
+      "import": "./src/ciExceptionsSync.ts"
+    },
     "./ciHosts": {
       "types": "./src/ciHosts.ts",
       "import": "./src/ciHosts.ts"

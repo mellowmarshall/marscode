@@ -10,6 +10,7 @@ import { migrateLegacyMarscodeConfig } from "@t3tools/guard-protocol/config-home
 import { requestDeployApproval } from "@t3tools/guard-protocol/deploy-request";
 
 import { isParkedOnChallenge, requestChallengeOverride } from "./challengeGate.ts";
+import { makeRemoteExceptionsSyncer } from "./ciExceptionsSync.ts";
 import { makeRemoteHostSyncChecker } from "./ciHostSync.ts";
 import { manifestCiPlacer } from "./ciPlacement.ts";
 import { EXTENDED_USAGE, runExtendedCommand } from "./cliCommands.ts";
@@ -89,6 +90,7 @@ export function defaultDeps(root: string): ShipQueueDeps {
     declarationChallenge: playbookDeclarationChallenger(nodeProcessRunner),
     ciPlacer: manifestCiPlacer({ queueRoot: root }),
     ensureRemoteHostCurrent: makeRemoteHostSyncChecker(root),
+    syncRemoteExceptions: makeRemoteExceptionsSyncer(),
     clock: { now: () => new Date().toISOString() },
     isProcessAlive,
     self: currentProcessIdentity(),

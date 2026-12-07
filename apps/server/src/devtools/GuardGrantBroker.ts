@@ -12,6 +12,10 @@ import type {
   UnifiedActiveGrant,
 } from "@t3tools/guard-protocol/protocol";
 
+import {
+  createRemoteExceptionsSyncScheduler,
+  type RemoteExceptionsSyncScheduler,
+} from "@t3tools/ship-queue/ciExceptionsSync";
 import type { GuardCombinedAuditResult } from "./GuardAuditFiles.ts";
 import {
   readExceptionsFile,
@@ -83,6 +87,7 @@ export class GuardGrantBroker {
   private defaultRequestTimeoutMs: number;
   private readonly maxPending: number;
   private readonly exceptionsPathsOverride: ReadonlyArray<string> | undefined;
+  private readonly exceptionsSync: RemoteExceptionsSyncScheduler | null;
   private readonly playbookDiscoveryRoots: PlaybookDiscoveryRoots | undefined;
   private readonly store: GuardGrantStore;
   private readonly deployAuto: GuardDeployAutoStore;
@@ -113,6 +118,12 @@ export class GuardGrantBroker {
     this.defaultRequestTimeoutMs = options.defaultRequestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
     this.maxPending = options.maxPending ?? MAX_PENDING_DEFAULT;
     this.exceptionsPathsOverride = options.exceptionsPaths;
+    this.exceptionsSync =
+      options.exceptionsSync !== undefined
+        ? options.exceptionsSync
+        : this.exceptionsPathsOverride === undefined
+          ? createRemoteExceptionsSyncScheduler()
+          : null;
     this.playbookDiscoveryRoots = options.playbookDiscoveryRoots;
     this.store = new GuardGrantStore({
       maxPreapproved: options.maxPreapproved ?? MAX_PREAPPROVED_DEFAULT,
@@ -286,6 +297,7 @@ export class GuardGrantBroker {
 
   async close(): Promise<void> {
     this.closed = true;
+    this.exceptionsSync?.close();
     this.unsubscribeSecrets?.();
     this.unsubscribeSecrets = null;
     this.store.clearOnceGrants();
@@ -436,7 +448,9 @@ export class GuardGrantBroker {
   }
 
   toggleException(input: ExceptionToggleInput): ExceptionToggleWriteResult {
-    return toggleExceptionInFile(input, this.exceptionsPathsOverride);
+    const res = toggleExceptionInFile(input, this.exceptionsPathsOverride);
+    if (res.ok) this.exceptionsSync?.schedule();
+    return res;
   }
 
   listPlaybookRepos(nowMs: number): ReadonlyArray<string> {

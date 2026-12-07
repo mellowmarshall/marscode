@@ -3,6 +3,7 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
+import { syncExceptionsToRemoteHost } from "./ciExceptionsSync.ts";
 import { loadCiHostsManifest, type CiHostEntry, type CiHostsManifest } from "./ciHosts.ts";
 import { execOnHost, type HostExecDeps } from "./hostProbe.ts";
 import { provisionCiHost, SKIPPED_INSTALL, syncCiHostPayload } from "./hostProvision.ts";
@@ -298,7 +299,7 @@ export function makeRemoteHostSyncChecker(
   };
 }
 
-/** Implements `ship-queue hosts sync <HOST|--all> [--source DIR] [--ref REF] [--reconcile-tools|--reconcile-marscode]`. */
+/** Implements `ship-queue hosts sync <HOST|--all> [--source DIR] [--ref REF] [--reconcile-tools|--reconcile-marscode|--exceptions-only]`. */
 export async function runHostsSyncSubcommand(input: {
   readonly root: string;
   readonly rest: ReadonlyArray<string>;
@@ -314,6 +315,7 @@ export async function runHostsSyncSubcommand(input: {
 }): Promise<number> {
   const { root, rest, manifestPath, usage, io, hostDeps } = input;
   const syncAll = rest.includes("--all");
+  const exceptionsOnly = rest.includes("--exceptions-only");
   const reconcileTools = rest.includes("--reconcile-tools");
   const reconcileMarscode = rest.includes("--reconcile-marscode");
   const srcIdx = rest.indexOf("--source");
@@ -341,6 +343,30 @@ export async function runHostsSyncSubcommand(input: {
     io.stderr(`ship-queue hosts sync: no CI host ${hostName}\n`);
     return 1;
   }
+
+  if (exceptionsOnly) {
+    let anyFailed = false;
+    for (const host of targets) {
+      if (host.ssh === null) {
+        io.stdout(`skipped ${host.name}: local host already owns ~/.local/lib/exceptions.json\n`);
+        continue;
+      }
+      const excRes = await syncExceptionsToRemoteHost({
+        host,
+        runRemote: hostDeps?.runRemote,
+        homeDir: hostDeps?.homeDir,
+      });
+      if (!excRes.ok) {
+        io.stderr(`ship-queue hosts sync: ${host.name}: exceptions.json: ${excRes.error}\n`);
+        anyFailed = true;
+        continue;
+      }
+      const label = excRes.status === "synced" ? excRes.sha256.slice(0, 10) : excRes.status;
+      io.stdout(`synced ${host.name}: ~/.local/lib/exceptions.json (${label})\n`);
+    }
+    return anyFailed ? 1 : 0;
+  }
+
   const bundleCacheDir = payloadBundleCacheDir(
     loaded.manifest.hosts,
     hostDeps?.homeDir ?? NodeOS.homedir(),
@@ -367,6 +393,20 @@ export async function runHostsSyncSubcommand(input: {
       continue;
     }
     io.stdout(`synced ${host.name}: ${res.paths.join(", ")}\n`);
+    if (host.ssh !== null) {
+      const excRes = await syncExceptionsToRemoteHost({
+        host,
+        runRemote: hostDeps?.runRemote,
+        homeDir: hostDeps?.homeDir,
+      });
+      if (!excRes.ok) {
+        io.stderr(`ship-queue hosts sync: ${host.name}: exceptions.json: ${excRes.error}\n`);
+        anyFailed = true;
+        continue;
+      }
+      const label = excRes.status === "synced" ? excRes.sha256.slice(0, 10) : excRes.status;
+      io.stdout(`synced ${host.name}: ~/.local/lib/exceptions.json (${label})\n`);
+    }
     if (reconcileMarscode) {
       const rec = await reconcileMarscodeToolsOnHost({
         host,

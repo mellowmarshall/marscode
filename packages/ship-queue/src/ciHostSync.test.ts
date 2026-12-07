@@ -223,18 +223,23 @@ describe("ciHostSync", () => {
     expect(remoteCalls.length).toBe(callsAfterFirst);
   });
 
-  it("runHostsSyncSubcommand supports --all --reconcile-marscode with per-host failure isolation", async () => {
+  it("runHostsSyncSubcommand supports --all --reconcile-marscode with per-host failure isolation and syncs exceptions.json", async () => {
     const { root: marscodeRoot, sha } = makeFakeMarscodeRepo();
     const work = mkTempDir("sq-sync-all-");
+    const localHome = mkTempDir("sq-sync-all-home-");
     const queueRoot = NodePath.join(work, "queue");
     const dataRoot = NodePath.join(work, "data");
     const manifestPath = NodePath.join(work, "ci-hosts.json");
     seedPayloadCache(dataRoot, sha);
     writeManifest(manifestPath, dataRoot);
+    const localExc = NodePath.join(localHome, ".local", "lib", "exceptions.json");
+    NodeFS.mkdirSync(NodePath.dirname(localExc), { recursive: true });
+    NodeFS.writeFileSync(localExc, '{"repos":{"demo":{"playbook":{"*":"waived"}}}}\n', "utf8");
 
     const out: string[] = [];
     const err: string[] = [];
     const syncedHosts: string[] = [];
+    const excSyncedHosts: string[] = [];
     const code = await runHostsSyncSubcommand({
       root: queueRoot,
       rest: ["--all", "--source", marscodeRoot, "--ref", sha, "--reconcile-marscode"],
@@ -247,11 +252,16 @@ describe("ciHostSync", () => {
         cwd: marscodeRoot,
       },
       hostDeps: {
+        homeDir: localHome,
         runRemote: async (ssh, script) => {
           if (ssh === "remote-a-ssh") {
             return { exitCode: 255, stdout: "", stderr: "ssh unreachable" };
           }
           if (script.includes("tar -x")) syncedHosts.push(ssh);
+          if (script.includes("MARSCODE_EXCEPTIONS_SYNC=")) {
+            excSyncedHosts.push(ssh);
+            return { exitCode: 0, stdout: "MARSCODE_EXCEPTIONS_SYNC=synced\n", stderr: "" };
+          }
           return { exitCode: 0, stdout: "", stderr: "" };
         },
       },
@@ -259,7 +269,64 @@ describe("ciHostSync", () => {
     expect(code).toBe(1);
     expect(err.join("")).toContain("remote-a");
     expect(syncedHosts).toEqual(["remote-b-ssh"]);
+    expect(excSyncedHosts).toEqual(["remote-b-ssh"]);
     expect(out.join("")).toContain("synced remote-b:");
+    expect(out.join("")).toContain("~/.local/lib/exceptions.json");
+  });
+
+  it("runHostsSyncSubcommand supports --all --exceptions-only against real remote homes", async () => {
+    const work = mkTempDir("sq-sync-exc-only-");
+    const localHome = mkTempDir("sq-sync-exc-local-");
+    const remoteHomeA = mkTempDir("sq-sync-exc-rem-a-");
+    const remoteHomeB = mkTempDir("sq-sync-exc-rem-b-");
+    const manifestPath = NodePath.join(work, "ci-hosts.json");
+    writeManifest(manifestPath, work);
+
+    const localExc = NodePath.join(localHome, ".local", "lib", "exceptions.json");
+    NodeFS.mkdirSync(NodePath.dirname(localExc), { recursive: true });
+    const doc = '{"repos":{"sample":{"playbook":{"*":"waived"}}}}\n';
+    NodeFS.writeFileSync(localExc, doc, "utf8");
+
+    const homes: Record<string, string> = {
+      "remote-a-ssh": remoteHomeA,
+      "remote-b-ssh": remoteHomeB,
+    };
+    const out: string[] = [];
+    const err: string[] = [];
+    const code = await runHostsSyncSubcommand({
+      root: NodePath.join(work, "queue"),
+      rest: ["--all", "--exceptions-only"],
+      manifestPath,
+      usage: "usage\n",
+      io: {
+        stdout: (t) => out.push(t),
+        stderr: (t) => err.push(t),
+        env: {},
+        cwd: work,
+      },
+      hostDeps: {
+        homeDir: localHome,
+        runRemote: async (ssh, script, opts) => {
+          const res = NodeChildProcess.spawnSync("bash", ["-c", script], {
+            cwd: homes[ssh]!,
+            env: { ...process.env, HOME: homes[ssh]! },
+            input: opts?.stdin ?? "",
+            encoding: "utf8",
+          });
+          return { exitCode: res.status ?? 1, stdout: res.stdout ?? "", stderr: res.stderr ?? "" };
+        },
+      },
+    });
+    expect(code).toBe(0);
+    expect(err).toEqual([]);
+    expect(out.join("")).toContain("synced remote-a: ~/.local/lib/exceptions.json");
+    expect(out.join("")).toContain("synced remote-b: ~/.local/lib/exceptions.json");
+    expect(
+      NodeFS.readFileSync(NodePath.join(remoteHomeA, ".local", "lib", "exceptions.json"), "utf8"),
+    ).toBe(doc);
+    expect(
+      NodeFS.readFileSync(NodePath.join(remoteHomeB, ".local", "lib", "exceptions.json"), "utf8"),
+    ).toBe(doc);
   });
 
   it("skips payload sync when remote SHA already matches target (current path)", async () => {
