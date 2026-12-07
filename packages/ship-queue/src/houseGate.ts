@@ -20,7 +20,12 @@ import {
 
 import type { ShipDeclaration } from "./declaration.ts";
 import { revParse } from "./gitQueries.ts";
-import { runDeclaredSecretScan } from "./houseSecretScan.ts";
+import {
+  GITLEAKS_LEAKS_EXIT,
+  resolveHouseGitleaksConfig,
+  runDeclaredSecretScan,
+  withGitleaksConfig,
+} from "./houseSecretScan.ts";
 import { appendLog, jobBodyPath, mark, updateJob } from "./jobStore.ts";
 import { houseTrackedJunk, junkAllowProblem } from "./junkGate.ts";
 import { prepareStepTree, readShipDeclaration, removeStepTree } from "./shipSteps.ts";
@@ -242,23 +247,39 @@ export function protectedDiffDigest(bundle: WireGuardBundle): string {
   });
 }
 
-/** `gitleaks` over the job's own commits; `null` when the host has no scanner. */
+/** `gitleaks` over the job's own commits using `BASE:.gitleaks.toml` plus house rules; `null` when absent. */
 export function gitleaksScanner(run: ProcessRunner): SecretScanner {
   return async ({ worktree, baseSha }) => {
     let res;
     try {
-      res = await run({
-        command: "gitleaks",
-        args: ["git", `--log-opts=${baseSha}..HEAD`, "--no-banner", "--redact", "--exit-code", "1"],
-        cwd: worktree,
-      });
+      const conf = await resolveHouseGitleaksConfig(run, worktree, baseSha);
+      res = await withGitleaksConfig(conf, (confPath) =>
+        run({
+          command: "gitleaks",
+          args: [
+            "git",
+            `--log-opts=${baseSha}..HEAD`,
+            "--no-banner",
+            "--redact",
+            "--config",
+            confPath,
+            "--exit-code",
+            String(GITLEAKS_LEAKS_EXIT),
+            ".",
+          ],
+          cwd: worktree,
+        }),
+      );
     } catch {
       return null;
     }
     if (res.exitCode === 0) return [];
-    if (res.exitCode !== 1) return null;
+    if (res.exitCode === 127) return null;
     const summary = `${res.stdout}${res.stderr}`.trim().split("\n").slice(-3).join(" ");
-    return [{ summary: summary || "gitleaks reported leaks" }];
+    if (res.exitCode === GITLEAKS_LEAKS_EXIT) {
+      return [{ summary: summary || "gitleaks reported leaks" }];
+    }
+    return [{ summary: summary || `gitleaks could not scan (exit ${res.exitCode})` }];
   };
 }
 

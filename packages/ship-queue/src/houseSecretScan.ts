@@ -8,7 +8,7 @@ import { runLocalStep, type StepJobContext, type StepMode } from "./stepRunner.t
 import type { ProcessResult, ProcessRunner } from "./types.ts";
 
 /** gitleaks' exit for "found secrets", distinct from its own errors. */
-const LEAKS_EXIT = 99;
+export const GITLEAKS_LEAKS_EXIT = 99;
 
 /**
  * The rules when the base commits no `.gitleaks.toml`: gitleaks' defaults plus narrow
@@ -43,6 +43,52 @@ secretGroup = 1
 entropy = 3
 keywords = ["sourcegraph"]
 `;
+
+/** House rule layered onto every gitleaks scan; default gitleaks 8.30 has no Tailscale rule. */
+export const TAILSCALE_GITLEAKS_RULE = `[[rules]]
+id = "tailscale-key"
+description = "Tailscale API, Auth, OAuth Client, Webhook, or SCIM Key"
+regex = '''\\btskey-(?:(?:auth|api|client|webhook|scim)-[A-Za-z0-9_-]{8,}|[A-Za-z0-9]{20,})\\b'''
+keywords = ["tskey-"]
+[[rules.allowlists]]
+description = "Known upstream synthetic test fixture"
+regexTarget = "match"
+regexes = ['''^tskey[-]auth-secret-token-value$''']
+`;
+
+/** Appends the house Tailscale rule without adding an `[extend]` nesting level. */
+export function buildHouseGitleaksConfig(baseToml?: string): string {
+  const base = baseToml && baseToml.length > 0 ? baseToml : DEFAULT_GITLEAKS_CONFIG;
+  const sep = base.endsWith("\n") ? "\n" : "\n\n";
+  return `${base}${sep}${TAILSCALE_GITLEAKS_RULE}`;
+}
+
+/** Reads `BASE:.gitleaks.toml` (falling back to the default house config) and appends house rules. */
+export async function resolveHouseGitleaksConfig(
+  run: ProcessRunner,
+  cwd: string,
+  base: string,
+): Promise<string> {
+  const baseConf = await run({ command: "git", args: ["show", `${base}:.gitleaks.toml`], cwd });
+  return buildHouseGitleaksConfig(
+    baseConf.exitCode === 0 && baseConf.stdout.length > 0 ? baseConf.stdout : undefined,
+  );
+}
+
+/** Writes `conf` to a private temp file for the duration of `fn`, always cleaning it up. */
+export async function withGitleaksConfig<T>(
+  conf: string,
+  fn: (confPath: string) => Promise<T>,
+): Promise<T> {
+  const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "house-gitleaks-"));
+  const confPath = NodePath.join(dir, "gitleaks.toml");
+  NodeFS.writeFileSync(confPath, conf, { mode: 0o600 });
+  try {
+    return await fn(confPath);
+  } finally {
+    NodeFS.rmSync(dir, { recursive: true, force: true });
+  }
+}
 
 export interface HouseVerdict {
   readonly ok: boolean;
@@ -84,41 +130,34 @@ export async function houseSecretScan(
       `house secret-scan: this job changes the scanner's allowlist (${changed.join(" ")}); that is the owner's to approve: submit it with HOST_GUARD_OVERRIDE="<why, in words>" (opens the T3 approval prompt in T3 Code, or run from a terminal)`,
     );
   }
-  const baseConf = await run({ command: "git", args: ["show", `${base}:.gitleaks.toml`], cwd });
-  const conf =
-    baseConf.exitCode === 0 && baseConf.stdout.length > 0
-      ? baseConf.stdout
-      : DEFAULT_GITLEAKS_CONFIG;
-  const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "house-gitleaks-"));
-  const confPath = NodePath.join(dir, "gitleaks.toml");
-  NodeFS.writeFileSync(confPath, conf, { mode: 0o600 });
+  const conf = await resolveHouseGitleaksConfig(run, cwd, base);
   let res: ProcessResult;
   try {
-    res = await run({
-      command: "gitleaks",
-      args: [
-        "git",
-        `--log-opts=${base}..${tip}`,
-        "--redact",
-        "--no-banner",
-        "--config",
-        confPath,
-        "--exit-code",
-        String(LEAKS_EXIT),
-        ".",
-      ],
-      cwd,
-    });
+    res = await withGitleaksConfig(conf, (confPath) =>
+      run({
+        command: "gitleaks",
+        args: [
+          "git",
+          `--log-opts=${base}..${tip}`,
+          "--redact",
+          "--no-banner",
+          "--config",
+          confPath,
+          "--exit-code",
+          String(GITLEAKS_LEAKS_EXIT),
+          ".",
+        ],
+        cwd,
+      }),
+    );
   } catch {
     return missing;
-  } finally {
-    NodeFS.rmSync(dir, { recursive: true, force: true });
   }
   const scanned = combinedOutput(res).trim();
   const prefix = scanned ? `${scanned}\n` : "";
   if (res.exitCode === 0)
     return { ok: true, output: `${prefix}house secret-scan: no secret in ${base}..${tip}` };
-  if (res.exitCode === LEAKS_EXIT) {
+  if (res.exitCode === GITLEAKS_LEAKS_EXIT) {
     return fail(
       `${prefix}house secret-scan: gitleaks found secrets in ${base}..${tip}; remove them from the history before shipping`,
     );
