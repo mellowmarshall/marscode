@@ -90,6 +90,13 @@ function withItem(
   };
 }
 
+function withOpens(
+  projection: OrchestrationV2ThreadProjection,
+  opens: NonNullable<OrchestrationV2ThreadProjection["thread"]["opens"]>,
+): OrchestrationV2ThreadProjection {
+  return { ...projection, thread: { ...projection.thread, opens } };
+}
+
 describe("sameThreadStructure", () => {
   const before = withItem(assistant);
 
@@ -122,6 +129,19 @@ describe("sameThreadStructure", () => {
   it("holds through a visit mark", () => {
     const thread = { ...before.thread, lastVisitedAt: later, updatedAt: later };
     expect(sameThreadStructure(before, { ...before, thread })).toBe(true);
+  });
+
+  it("holds through a recorded open", () => {
+    const opened = withOpens(before, { openedAt: 1_000, score: 1, picks: [] });
+    const reopened = withOpens(before, {
+      openedAt: 2_000,
+      score: 1.9,
+      picks: [{ query: "bench", at: 2_000 }],
+    });
+    expect(sameThreadStructure(opened, reopened)).toBe(true);
+    // The server answers an open with its visit mark in the same update.
+    const thread = { ...reopened.thread, lastVisitedAt: later, updatedAt: later };
+    expect(sameThreadStructure(opened, { ...reopened, thread })).toBe(true);
   });
 
   it("sees other thread changes", () => {
