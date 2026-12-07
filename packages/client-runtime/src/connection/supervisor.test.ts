@@ -2805,135 +2805,152 @@ describe("EnvironmentSupervisor routes", () => {
     }),
   );
 
-  it.effect.each(["initial", "late", "withdrawn", "withdrawn-upgrade", "omitted"] as const)(
-    "learns the %s direct endpoint over T3 Connect",
-    (discovery) =>
-      Effect.gen(function* () {
-        const relayEntry: ConnectionCatalogEntry =
-          discovery.startsWith("withdrawn") || discovery === "omitted"
-            ? {
-                target: LAN_ROUTE.target,
-                profile: Option.some(
-                  new BearerConnectionProfile({
-                    ...Option.getOrThrow(LAN_ROUTE.profile),
-                    ...(discovery === "withdrawn-upgrade"
-                      ? {
-                          httpBaseUrl: "https://old.example.test/",
-                          wsBaseUrl: "wss://old.example.test/",
-                        }
-                      : {}),
-                    learned: true,
-                    authorization: "t3-connect",
-                  }),
-                ),
-                alternateRoutes: [{ target: RELAY_TARGET, profile: Option.none() }],
-                enabled: true,
-              }
-            : {
-                target: RELAY_TARGET,
-                profile: Option.none(),
-                enabled: true,
-              };
-        const initialProcessed = yield* Deferred.make<void>();
-        const discoveryProcessed = yield* Deferred.make<void>();
-        const discoveryStarted = yield* Deferred.make<void>();
-        const finishDiscovery = yield* Deferred.make<void>();
-        const lateAddress = "https://fixture.tail1234.ts.net/";
-        const learned = yield* Ref.make<ReadonlyArray<string>>([]);
-        const harness = yield* makeHarness({
-          configEvents:
-            discovery !== "initial"
-              ? Stream.concat(
-                  Stream.make({
-                    version: 1 as const,
-                    type: "snapshot" as const,
-                    config: (discovery === "omitted"
-                      ? {}
-                      : { directEndpoints: [] }) as unknown as ServerConfig,
-                  }).pipe(Stream.ensuring(Deferred.succeed(initialProcessed, undefined))),
-                  Stream.fromEffect(
-                    Deferred.await(finishDiscovery).pipe(
-                      Effect.as({
-                        version: 1 as const,
-                        type: "snapshot" as const,
-                        config: {
-                          directEndpoints: [{ kind: "tailnet", httpBaseUrl: lateAddress }],
-                        } as unknown as ServerConfig,
-                      }),
+  it.effect.each([
+    "initial",
+    "late",
+    "late-delta",
+    "withdrawn",
+    "withdrawn-upgrade",
+    "omitted",
+  ] as const)("learns the %s direct endpoint over T3 Connect", (discovery) =>
+    Effect.gen(function* () {
+      const relayEntry: ConnectionCatalogEntry =
+        discovery.startsWith("withdrawn") || discovery === "omitted"
+          ? {
+              target: LAN_ROUTE.target,
+              profile: Option.some(
+                new BearerConnectionProfile({
+                  ...Option.getOrThrow(LAN_ROUTE.profile),
+                  ...(discovery === "withdrawn-upgrade"
+                    ? {
+                        httpBaseUrl: "https://old.example.test/",
+                        wsBaseUrl: "wss://old.example.test/",
+                      }
+                    : {}),
+                  learned: true,
+                  authorization: "t3-connect",
+                }),
+              ),
+              alternateRoutes: [{ target: RELAY_TARGET, profile: Option.none() }],
+              enabled: true,
+            }
+          : {
+              target: RELAY_TARGET,
+              profile: Option.none(),
+              enabled: true,
+            };
+      const initialProcessed = yield* Deferred.make<void>();
+      const discoveryProcessed = yield* Deferred.make<void>();
+      const discoveryStarted = yield* Deferred.make<void>();
+      const finishDiscovery = yield* Deferred.make<void>();
+      const lateAddress = "https://fixture.tail1234.ts.net/";
+      const learned = yield* Ref.make<ReadonlyArray<string>>([]);
+      const harness = yield* makeHarness({
+        configEvents:
+          discovery !== "initial"
+            ? Stream.concat(
+                Stream.make({
+                  version: 1 as const,
+                  type: "snapshot" as const,
+                  config: (discovery === "omitted"
+                    ? {}
+                    : { directEndpoints: [] }) as unknown as ServerConfig,
+                }).pipe(Stream.ensuring(Deferred.succeed(initialProcessed, undefined))),
+                Stream.fromEffect(
+                  Deferred.await(finishDiscovery).pipe(
+                    Effect.as(
+                      discovery === "late-delta"
+                        ? ({
+                            version: 1 as const,
+                            type: "discoveryUpdated" as const,
+                            payload: {
+                              directEndpoints: [
+                                { kind: "tailnet" as const, httpBaseUrl: lateAddress },
+                              ],
+                            },
+                          } satisfies ServerConfigStreamEvent)
+                        : {
+                            version: 1 as const,
+                            type: "snapshot" as const,
+                            config: {
+                              directEndpoints: [{ kind: "tailnet", httpBaseUrl: lateAddress }],
+                            } as unknown as ServerConfig,
+                          },
                     ),
                   ),
-                ).pipe(Stream.ensuring(Deferred.succeed(discoveryProcessed, undefined)))
-              : undefined,
-          checkRoute: (route) =>
-            route.target._tag === "BearerConnectionTarget"
-              ? Effect.succeed("answered")
-              : Effect.succeed("unchecked"),
-          prepare: (_attempt, target) => Effect.succeed(preparedFor(target)),
-          initialConfig: () =>
-            Effect.succeed({
-              directEndpoints:
-                discovery !== "initial"
-                  ? []
-                  : [{ kind: "lan", httpBaseUrl: "http://192.168.1.10:3773/" }],
-            } as unknown as ServerConfig),
-        });
-        const current = yield* Ref.make(relayEntry);
-        const supervisor = yield* EnvironmentSupervisor.make(relayEntry, {
-          initiallyDesired: true,
-          learnRoutes: ({ activeRoute, reported }) =>
-            Effect.gen(function* () {
-              yield* Deferred.succeed(discoveryStarted, undefined);
-              const entry = yield* Ref.get(current);
-              const routes = mergeLearnedRoutes({
-                entry,
-                activeRoute,
-                reported,
-                allowInsecure: true,
-              });
-              if (routes === null) return Option.none();
-              const next = entryWithRoutes(entry, routes);
-              yield* Ref.set(current, next);
-              yield* Ref.update(learned, (all) => [
-                ...all,
-                ...routes.filter(isLearned).map((route) => connectionRouteId(route.target)),
-              ]);
-              return Option.some(next);
-            }),
-        }).pipe(Effect.provide(harness.dependencies));
+                ),
+              ).pipe(Stream.ensuring(Deferred.succeed(discoveryProcessed, undefined)))
+            : undefined,
+        checkRoute: (route) =>
+          route.target._tag === "BearerConnectionTarget"
+            ? Effect.succeed("answered")
+            : Effect.succeed("unchecked"),
+        prepare: (_attempt, target) => Effect.succeed(preparedFor(target)),
+        initialConfig: () =>
+          Effect.succeed({
+            directEndpoints:
+              discovery !== "initial"
+                ? []
+                : [{ kind: "lan", httpBaseUrl: "http://192.168.1.10:3773/" }],
+          } as unknown as ServerConfig),
+      });
+      const current = yield* Ref.make(relayEntry);
+      const supervisor = yield* EnvironmentSupervisor.make(relayEntry, {
+        initiallyDesired: true,
+        learnRoutes: ({ activeRoute, reported }) =>
+          Effect.gen(function* () {
+            yield* Deferred.succeed(discoveryStarted, undefined);
+            const entry = yield* Ref.get(current);
+            const routes = mergeLearnedRoutes({
+              entry,
+              activeRoute,
+              reported,
+              allowInsecure: true,
+            });
+            if (routes === null) return Option.none();
+            const next = entryWithRoutes(entry, routes);
+            yield* Ref.set(current, next);
+            yield* Ref.update(learned, (all) => [
+              ...all,
+              ...routes.filter(isLearned).map((route) => connectionRouteId(route.target)),
+            ]);
+            return Option.some(next);
+          }),
+      }).pipe(Effect.provide(harness.dependencies));
 
-        if (discovery === "omitted") {
-          yield* Deferred.await(initialProcessed);
-          expect(yield* Ref.get(current)).toEqual(relayEntry);
-          expect(yield* Ref.get(learned)).toEqual([]);
-        } else {
-          yield* Deferred.await(discoveryStarted);
-        }
-        yield* Deferred.succeed(finishDiscovery, undefined);
-        if (discovery === "withdrawn-upgrade") {
-          yield* Deferred.await(discoveryProcessed);
-          yield* TestClock.adjust("60 seconds");
-          expect((yield* SubscriptionRef.get(supervisor.state)).generation).toBe(2);
-          return;
-        }
-        if (discovery === "withdrawn" || discovery === "omitted") {
-          yield* Deferred.await(discoveryProcessed);
-          expect(yield* Ref.get(learned)).toContain(
-            `learned:${TARGET.environmentId}:https://fixture.tail1234.ts.net`,
-          );
-          expect((yield* SubscriptionRef.get(supervisor.state)).generation).toBe(1);
-          return;
-        }
-        yield* awaitState(
-          supervisor.state,
-          (state) => state.phase === "connected" && state.generation === 2,
+      if (discovery === "omitted") {
+        yield* Deferred.await(initialProcessed);
+        expect(yield* Ref.get(current)).toEqual(relayEntry);
+        expect(yield* Ref.get(learned)).toEqual([]);
+      } else {
+        yield* Deferred.await(discoveryStarted);
+      }
+      yield* Deferred.succeed(finishDiscovery, undefined);
+      if (discovery === "withdrawn-upgrade") {
+        yield* Deferred.await(discoveryProcessed);
+        yield* TestClock.adjust("60 seconds");
+        expect((yield* SubscriptionRef.get(supervisor.state)).generation).toBe(2);
+        return;
+      }
+      if (discovery === "withdrawn" || discovery === "omitted") {
+        yield* Deferred.await(discoveryProcessed);
+        expect(yield* Ref.get(learned)).toContain(
+          `learned:${TARGET.environmentId}:https://fixture.tail1234.ts.net`,
         );
-        expect(Option.getOrThrow(yield* SubscriptionRef.get(supervisor.prepared)).target._tag).toBe(
-          "BearerConnectionTarget",
-        );
-        expect(yield* Ref.get(learned)).toEqual([
-          `learned:${TARGET.environmentId}:${discovery !== "initial" ? "https://fixture.tail1234.ts.net" : "http://192.168.1.10:3773"}`,
-        ]);
-      }),
+        expect((yield* SubscriptionRef.get(supervisor.state)).generation).toBe(1);
+        return;
+      }
+      yield* awaitState(
+        supervisor.state,
+        (state) => state.phase === "connected" && state.generation === 2,
+      );
+      expect(Option.getOrThrow(yield* SubscriptionRef.get(supervisor.prepared)).target._tag).toBe(
+        "BearerConnectionTarget",
+      );
+      expect(yield* Ref.get(learned)).toEqual([
+        `learned:${TARGET.environmentId}:${discovery !== "initial" ? "https://fixture.tail1234.ts.net" : "http://192.168.1.10:3773"}`,
+      ]);
+    }),
   );
 });
 

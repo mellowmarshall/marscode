@@ -1,4 +1,9 @@
-import type { EnvironmentConnectionPhase } from "@t3tools/client-runtime/connection";
+import {
+  BearerConnectionTarget,
+  PrimaryConnectionTarget,
+  RelayConnectionTarget,
+  type EnvironmentConnectionPhase,
+} from "@t3tools/client-runtime/connection";
 import { EnvironmentId, type KeybindingRule, type ServerConfig } from "@t3tools/contracts";
 import {
   DEFAULT_KEYBINDINGS,
@@ -7,10 +12,19 @@ import {
 } from "@t3tools/shared/keybindings";
 import { extractKeybindingOverrides } from "@t3tools/shared/keybindingOverrides";
 import { Atom, AtomRegistry } from "effect/reactivity";
-import { afterEach, describe, expect, it } from "vite-plus/test";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
+import {
+  shouldSubscribeEnvironmentThemes,
+  WEB_SERVER_CONFIG_SUBSCRIPTION_OPTIONS,
+} from "../connection/runtime";
 import { resolveShortcutCommand } from "../keybindings";
-import { createShortcutKeybindingsAtom } from "./server";
+import {
+  createProviderLastCheckedAtAtom,
+  createShortcutKeybindingsAtom,
+  latestProviderCheckedAt,
+  providerManualRefreshStampAtom,
+} from "./server";
 
 const PRIMARY = EnvironmentId.make("primary");
 const A = EnvironmentId.make("a");
@@ -226,5 +240,108 @@ describe("createShortcutKeybindingsAtom", () => {
         ).toBe("composer.sendBackground");
       }
     }
+  });
+});
+describe("web server config subscription options", () => {
+  it("enables on-demand provider catalogs, digests, and status deltas for web and desktop", () => {
+    expect(WEB_SERVER_CONFIG_SUBSCRIPTION_OPTIONS).toMatchObject({
+      usageLimitSources: true,
+      hostPressure: true,
+      usageLimitsCommand: true,
+      providerCatalogsOnDemand: true,
+      providerCatalogDigests: true,
+      providerStatusDeltas: true,
+    });
+  });
+
+  it("subscribes to environmentThemes only for the primary target unless desktop local env is disabled", () => {
+    const primaryTarget = new PrimaryConnectionTarget({
+      environmentId: PRIMARY,
+      label: "Local",
+      httpBaseUrl: "http://127.0.0.1:3773",
+      wsBaseUrl: "ws://127.0.0.1:3773",
+    });
+    const bearerTarget = new BearerConnectionTarget({
+      environmentId: A,
+      label: "Remote LAN",
+      connectionId: "bearer:remote",
+    });
+    const relayTarget = new RelayConnectionTarget({
+      environmentId: B,
+      label: "Remote Relay",
+    });
+
+    expect(shouldSubscribeEnvironmentThemes(primaryTarget)).toBe(true);
+    expect(shouldSubscribeEnvironmentThemes(bearerTarget)).toBe(false);
+    expect(shouldSubscribeEnvironmentThemes(relayTarget)).toBe(false);
+
+    vi.stubGlobal("window", {
+      desktopBridge: { getLocalEnvironmentEnabled: () => false },
+    });
+    try {
+      expect(shouldSubscribeEnvironmentThemes(primaryTarget)).toBe(true);
+      expect(shouldSubscribeEnvironmentThemes(bearerTarget)).toBe(true);
+      expect(shouldSubscribeEnvironmentThemes(relayTarget)).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe("provider last checked timestamp", () => {
+  it("reflects manual refresh when server checkedAt stays unchanged and yields to newer server updates", () => {
+    const registry = AtomRegistry.make();
+    const providersAtom = Atom.make<ReadonlyArray<{ readonly checkedAt: string }> | null>([
+      { checkedAt: "2026-10-25T00:00:00.000Z" },
+      { checkedAt: "2026-10-25T01:00:00.000Z" },
+    ]);
+    const manualStampAtom = providerManualRefreshStampAtom(A);
+    const lastCheckedAtAtom = createProviderLastCheckedAtAtom(providersAtom, manualStampAtom);
+
+    expect(registry.get(lastCheckedAtAtom)).toBe("2026-10-25T01:00:00.000Z");
+
+    const beforeRefresh = latestProviderCheckedAt(registry.get(providersAtom) ?? []);
+    registry.set(manualStampAtom, {
+      refreshedAt: "2026-10-25T04:00:00.000Z",
+      serverCheckedAt: beforeRefresh,
+    });
+    expect(registry.get(lastCheckedAtAtom)).toBe("2026-10-25T04:00:00.000Z");
+
+    // Survives Settings unmount/remount while serverCheckedAt is unchanged.
+    const unmount = registry.subscribe(lastCheckedAtAtom, () => {});
+    unmount();
+    expect(registry.get(lastCheckedAtAtom)).toBe("2026-10-25T04:00:00.000Z");
+
+    // A later manual refresh while serverCheckedAt is still unchanged advances the label again.
+    registry.set(manualStampAtom, {
+      refreshedAt: "2026-10-25T04:20:00.000Z",
+      serverCheckedAt: beforeRefresh,
+    });
+    expect(registry.get(lastCheckedAtAtom)).toBe("2026-10-25T04:20:00.000Z");
+
+    // Once a real provider change pushes a new server checkedAt, prefer the authoritative server stamp.
+    registry.set(providersAtom, [
+      { checkedAt: "2026-10-25T00:00:00.000Z" },
+      { checkedAt: "2026-10-25T04:25:00.000Z" },
+    ]);
+    expect(registry.get(lastCheckedAtAtom)).toBe("2026-10-25T04:25:00.000Z");
+
+    // A manual stamp recorded on completion after a concurrent push uses the latest serverCheckedAt
+    // without stepping backwards if the server clock is ahead of the client clock.
+    const latestOnSuccess = latestProviderCheckedAt(registry.get(providersAtom) ?? []);
+    registry.set(manualStampAtom, {
+      refreshedAt: "2026-10-25T04:24:00.000Z",
+      serverCheckedAt: latestOnSuccess,
+    });
+    expect(registry.get(lastCheckedAtAtom)).toBe("2026-10-25T04:25:00.000Z");
+
+    registry.set(manualStampAtom, {
+      refreshedAt: "2026-10-25T04:30:00.000Z",
+      serverCheckedAt: latestOnSuccess,
+    });
+    expect(registry.get(lastCheckedAtAtom)).toBe("2026-10-25T04:30:00.000Z");
+
+    registry.set(providersAtom, []);
+    expect(registry.get(lastCheckedAtAtom)).toBeNull();
   });
 });
