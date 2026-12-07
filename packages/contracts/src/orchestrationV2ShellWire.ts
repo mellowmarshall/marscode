@@ -1,0 +1,432 @@
+import * as Schema from "effect/Schema";
+import * as SchemaGetter from "effect/SchemaGetter";
+
+import type { OrchestrationProjectShell } from "./orchestrationProject.ts";
+import type {
+  OrchestrationV2AppThreadLineage,
+  OrchestrationV2ThreadShell,
+} from "./orchestrationV2.ts";
+import { expandSnapshotStrings, internSnapshotStrings } from "./orchestrationV2ShellWireStrings.ts";
+
+/**
+ * Opt-in v1 shell wire compaction: omits documented default/derived fields and interns repeated
+ * strings in `ids`. Changing an existing field's rule needs a new opt-in (`compactShell=2` / WS flag).
+ */
+type JsonObject = { [key: string]: unknown };
+
+type ThreadShellEncoded = typeof OrchestrationV2ThreadShell.Encoded;
+type ProjectShellEncoded = typeof OrchestrationProjectShell.Encoded;
+type ThreadLineageEncoded = typeof OrchestrationV2AppThreadLineage.Encoded;
+
+type ScalarDefault = string | number | boolean;
+type ThreadShellDerivedKey = "providerInstanceId" | "visibleItemCount" | "updatedAt" | "lineage";
+type ProjectShellDerivedKey = "updatedAt";
+
+type ShellFieldPolicy<V, Derived extends boolean> =
+  | "keep"
+  | (null extends V ? "null" : never)
+  | (readonly [] extends V ? "empty-array" : never)
+  | (Extract<V, ScalarDefault> extends never
+      ? never
+      : { readonly default: Extract<V, ScalarDefault> })
+  | (Derived extends true ? "derived" : never);
+
+type ShellWirePolicy<T, DerivedKeys extends keyof T> = {
+  readonly [K in keyof T]-?: ShellFieldPolicy<T[K], K extends DerivedKeys ? true : false>;
+};
+
+type ShellWireTarget =
+  | {
+      readonly kind: "snapshot";
+      readonly key: string | null;
+      readonly emptyArrays: ReadonlyArray<string>;
+    }
+  | { readonly kind: "thread"; readonly key: string }
+  | { readonly kind: "project"; readonly key: string };
+
+const isObject = (value: unknown): value is JsonObject =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+// Exhaustive against OrchestrationV2ThreadShell.Encoded; matches ProjectionStore.shellFromState defaults.
+export const THREAD_SHELL_WIRE_POLICY = {
+  createdBy: { default: "user" },
+  creationSource: { default: "web" },
+  id: "keep",
+  projectId: "keep",
+  title: "keep",
+  providerInstanceId: "derived",
+  modelSelection: "keep",
+  runtimeMode: { default: "full-access" },
+  interactionMode: { default: "default" },
+  branch: "null",
+  worktreePath: "null",
+  linkedPullRequest: "keep",
+  pullRequests: "keep",
+  branchPullRequest: "keep",
+  issues: "keep",
+  lineage: "derived",
+  forkedFrom: "null",
+  activeProviderThreadId: "null",
+  historyOrigin: "keep",
+  linkOrigin: "keep",
+  delegatedFrom: "keep",
+  workflowRun: "keep",
+  latestRunId: "null",
+  latestRunRequestedAt: "null",
+  latestRunStartedAt: "null",
+  latestRunCompletedAt: "null",
+  latestRunStopRequested: { default: false },
+  latestRunBackgroundWake: { default: false },
+  activeRunId: "null",
+  activityRunStartedAt: "null",
+  activityRunStatus: "null",
+  blockedOnThreadWait: { default: false },
+  status: { default: "idle" },
+  lastError: "null",
+  lastErrorClass: "null",
+  lastErrorCode: "null",
+  usageLimitResetAt: "null",
+  pendingRuntimeRequest: "null",
+  pendingGuestMessageCount: { default: 0 },
+  latestVisibleMessage: "null",
+  latestUserMessageAt: "null",
+  latestUserAuthoredMessageAt: "null",
+  hasActionableProposedPlan: { default: false },
+  pendingBackgroundTasks: "empty-array",
+  providerInstanceHistory: "empty-array",
+  goal: "null",
+  itemCount: { default: 0 },
+  visibleItemCount: "derived",
+  createdAt: "keep",
+  updatedAt: "derived",
+  archivedAt: "null",
+  settledOverride: "null",
+  settledAt: "null",
+  unsettledAt: "null",
+  snoozedUntil: "null",
+  snoozedAt: "null",
+  limitRecovery: "null",
+  pinnedAt: "null",
+  autoSettleDisabledAt: "null",
+  pinOrderKey: "null",
+  activeOrderKey: "keep",
+  tags: "keep",
+  lastVisitedAt: "null",
+  opens: "null",
+  titleRegeneration: "null",
+  lastTitleRegeneration: "null",
+  deletedAt: "null",
+} as const satisfies ShellWirePolicy<ThreadShellEncoded, ThreadShellDerivedKey>;
+
+export const PROJECT_SHELL_WIRE_POLICY = {
+  id: "keep",
+  title: "keep",
+  hasCustomTitle: "keep",
+  workspaceRoot: "keep",
+  repositoryIdentity: "keep",
+  defaultModelSelection: "null",
+  defaultThreadEnvMode: "keep",
+  autoPull: "keep",
+  faviconPath: "keep",
+  projectIcon: "keep",
+  scripts: "empty-array",
+  trackedFolders: "keep",
+  pinnedAt: "keep",
+  archivedAt: "keep",
+  createdAt: "keep",
+  updatedAt: "derived",
+} as const satisfies ShellWirePolicy<ProjectShellEncoded, ProjectShellDerivedKey>;
+
+type PolicyEntry =
+  | "keep"
+  | "null"
+  | "empty-array"
+  | "derived"
+  | { readonly default: ScalarDefault };
+
+interface CompiledShellDefaults {
+  readonly nullKeys: ReadonlyArray<string>;
+  readonly valueDefaults: ReadonlyArray<readonly [string, ScalarDefault]>;
+  readonly emptyArrayKeys: ReadonlyArray<string>;
+}
+
+function compilePolicyDefaults(
+  policy: Readonly<Record<string, PolicyEntry>>,
+): CompiledShellDefaults {
+  const nullKeys: Array<string> = [];
+  const valueDefaults: Array<readonly [string, ScalarDefault]> = [];
+  const emptyArrayKeys: Array<string> = [];
+  for (const [key, entry] of Object.entries(policy)) {
+    if (entry === "null") {
+      nullKeys.push(key);
+    } else if (entry === "empty-array") {
+      emptyArrayKeys.push(key);
+    } else if (typeof entry === "object") {
+      valueDefaults.push([key, entry.default]);
+    }
+  }
+  return { nullKeys, valueDefaults, emptyArrayKeys };
+}
+
+const THREAD_SHELL_DEFAULTS = compilePolicyDefaults(THREAD_SHELL_WIRE_POLICY);
+const PROJECT_SHELL_DEFAULTS = compilePolicyDefaults(PROJECT_SHELL_WIRE_POLICY);
+const LINEAGE_NULL_KEYS: ReadonlyArray<keyof ThreadLineageEncoded> = [
+  "parentThreadId",
+  "relationshipToParent",
+];
+
+function compactByDefaults(out: JsonObject, defaults: CompiledShellDefaults): void {
+  for (const key of defaults.nullKeys) {
+    if (out[key] === null) delete out[key];
+  }
+  for (const [key, fallback] of defaults.valueDefaults) {
+    if (out[key] === fallback) delete out[key];
+  }
+  for (const key of defaults.emptyArrayKeys) {
+    const value = out[key];
+    if (Array.isArray(value) && value.length === 0) delete out[key];
+  }
+}
+
+function expandByDefaults(row: JsonObject, defaults: CompiledShellDefaults): void {
+  for (const key of defaults.nullKeys) {
+    if (!(key in row)) row[key] = null;
+  }
+  for (const [key, fallback] of defaults.valueDefaults) {
+    if (!(key in row)) row[key] = fallback;
+  }
+  for (const key of defaults.emptyArrayKeys) {
+    if (!(key in row)) row[key] = [];
+  }
+}
+
+function compactThreadShell(row: JsonObject): JsonObject {
+  const out: JsonObject = { ...row };
+  const itemCount = typeof row.itemCount === "number" ? row.itemCount : 0;
+  const updatedAtBaseline = typeof row.settledAt === "string" ? row.settledAt : row.createdAt;
+
+  compactByDefaults(out, THREAD_SHELL_DEFAULTS);
+  if (
+    isObject(out.modelSelection) &&
+    typeof out.modelSelection.instanceId === "string" &&
+    out.providerInstanceId === out.modelSelection.instanceId
+  ) {
+    delete out.providerInstanceId;
+  }
+  if (out.visibleItemCount === itemCount) {
+    delete out.visibleItemCount;
+  }
+  if (typeof updatedAtBaseline === "string" && out.updatedAt === updatedAtBaseline) {
+    delete out.updatedAt;
+  }
+  if (isObject(out.lineage)) {
+    const lineage: JsonObject = { ...out.lineage };
+    for (const key of LINEAGE_NULL_KEYS) {
+      if (lineage[key] === null) delete lineage[key];
+    }
+    if (lineage.rootThreadId === out.id) delete lineage.rootThreadId;
+    if (Object.keys(lineage).some((key) => lineage[key] !== undefined)) {
+      out.lineage = lineage;
+    } else {
+      delete out.lineage;
+    }
+  }
+  return out;
+}
+
+function expandThreadShell(row: JsonObject): void {
+  expandByDefaults(row, THREAD_SHELL_DEFAULTS);
+  if (
+    !("providerInstanceId" in row) &&
+    isObject(row.modelSelection) &&
+    typeof row.modelSelection.instanceId === "string"
+  ) {
+    row.providerInstanceId = row.modelSelection.instanceId;
+  }
+  if (!("visibleItemCount" in row) && typeof row.itemCount === "number") {
+    row.visibleItemCount = row.itemCount;
+  }
+  if (!("updatedAt" in row)) {
+    const baseline = typeof row.settledAt === "string" ? row.settledAt : row.createdAt;
+    if (typeof baseline === "string") row.updatedAt = baseline;
+  }
+  if (!("lineage" in row)) {
+    if (typeof row.id === "string") {
+      row.lineage = {
+        parentThreadId: null,
+        relationshipToParent: null,
+        rootThreadId: row.id,
+      };
+    }
+  } else if (isObject(row.lineage)) {
+    for (const key of LINEAGE_NULL_KEYS) {
+      if (!(key in row.lineage)) row.lineage[key] = null;
+    }
+    if (!("rootThreadId" in row.lineage) && typeof row.id === "string") {
+      row.lineage.rootThreadId = row.id;
+    }
+  }
+}
+
+function compactProjectShell(row: JsonObject): JsonObject {
+  const out: JsonObject = { ...row };
+  compactByDefaults(out, PROJECT_SHELL_DEFAULTS);
+  if (typeof out.createdAt === "string" && out.updatedAt === out.createdAt) {
+    delete out.updatedAt;
+  }
+  return out;
+}
+
+function expandProjectShell(row: JsonObject): void {
+  expandByDefaults(row, PROJECT_SHELL_DEFAULTS);
+  if (!("updatedAt" in row) && typeof row.createdAt === "string") {
+    row.updatedAt = row.createdAt;
+  }
+}
+
+function compactSnapshotContainer(
+  container: JsonObject,
+  emptyArrays: ReadonlyArray<string>,
+): JsonObject {
+  const out: JsonObject = { ...container };
+  if (Array.isArray(out.projects)) {
+    out.projects = out.projects.map((project) =>
+      isObject(project) ? compactProjectShell(project) : project,
+    );
+  }
+  if (Array.isArray(out.threads)) {
+    out.threads = out.threads.map((thread) =>
+      isObject(thread) ? compactThreadShell(thread) : thread,
+    );
+  }
+  if (Array.isArray(out.archivedThreads)) {
+    out.archivedThreads = out.archivedThreads.map((thread) =>
+      isObject(thread) ? compactThreadShell(thread) : thread,
+    );
+  }
+  for (const key of emptyArrays) {
+    const value = out[key];
+    if (Array.isArray(value) && value.length === 0) delete out[key];
+  }
+  return out;
+}
+
+function expandSnapshotContainer(container: JsonObject, emptyArrays: ReadonlyArray<string>): void {
+  for (const key of emptyArrays) {
+    if (!(key in container)) container[key] = [];
+  }
+  if (Array.isArray(container.projects)) {
+    for (const project of container.projects) {
+      if (isObject(project)) expandProjectShell(project);
+    }
+  }
+  if (Array.isArray(container.threads)) {
+    for (const thread of container.threads) {
+      if (isObject(thread)) expandThreadShell(thread);
+    }
+  }
+  if (Array.isArray(container.archivedThreads)) {
+    for (const thread of container.archivedThreads) {
+      if (isObject(thread)) expandThreadShell(thread);
+    }
+  }
+}
+
+// `toCodecJson` turns `Schema.Unknown` into a recursive JSON check of the whole
+// tree. The input is parsed JSON and the inner codec validates it anyway.
+const ParsedJson = Schema.declare((_: unknown): _ is unknown => true, {
+  toCodecJson: () => undefined,
+});
+
+/**
+ * Adds opt-in compact shell row encoding (omitting default/derived fields) and
+ * frequency-gated string interning (`ids`) to shell snapshot and stream schemas.
+ */
+export const withCompactShellWire = <S extends Schema.Top>(
+  schema: S,
+  target: (value: JsonObject) => ShellWireTarget | undefined,
+) => {
+  const codec = Schema.toCodecJson(schema);
+  type Encoded = typeof codec.Encoded;
+  return ParsedJson.pipe(
+    Schema.decodeTo(codec, {
+      decode: SchemaGetter.transform((raw: unknown): Encoded => {
+        if (!isObject(raw)) return raw as Encoded;
+        const hasIds = Array.isArray(raw.ids);
+        const hasCompact = raw.compactShell === true;
+        if (!hasIds && !hasCompact) return raw as Encoded;
+        const spec = target(raw);
+        if (hasIds) {
+          const ids: ReadonlyArray<unknown> = raw.ids as ReadonlyArray<unknown>;
+          delete raw.ids;
+          if (spec?.kind === "snapshot") {
+            const container = spec.key === null ? raw : raw[spec.key];
+            if (isObject(container)) expandSnapshotStrings(container, ids);
+          }
+        }
+        if (hasCompact) {
+          delete raw.compactShell;
+          if (spec?.kind === "snapshot") {
+            const container = spec.key === null ? raw : raw[spec.key];
+            if (isObject(container)) expandSnapshotContainer(container, spec.emptyArrays);
+          } else if (spec?.kind === "thread") {
+            const row = raw[spec.key];
+            if (isObject(row)) expandThreadShell(row);
+          } else if (spec?.kind === "project") {
+            const row = raw[spec.key];
+            if (isObject(row)) expandProjectShell(row);
+          }
+        }
+        return raw as Encoded;
+      }),
+      encode: SchemaGetter.transform((encoded: Encoded): unknown => {
+        if (!isObject(encoded)) return encoded;
+        const wantCompact = encoded.compactShell === true;
+        const wantIds = encoded.idTable === true;
+        if (!wantCompact && !wantIds) return encoded;
+        const { compactShell: _compactShell, idTable: _idTable, ...rest } = encoded;
+        const spec = target(rest);
+        if (spec === undefined) return rest;
+
+        let out: JsonObject = rest;
+        if (wantCompact) {
+          if (spec.kind === "snapshot") {
+            if (spec.key === null) {
+              out = compactSnapshotContainer(out, spec.emptyArrays);
+            } else {
+              const container = out[spec.key];
+              if (isObject(container)) {
+                out = {
+                  ...out,
+                  [spec.key]: compactSnapshotContainer(container, spec.emptyArrays),
+                };
+              }
+            }
+          } else if (spec.kind === "thread") {
+            const row = out[spec.key];
+            if (isObject(row)) out = { ...out, [spec.key]: compactThreadShell(row) };
+          } else if (spec.kind === "project") {
+            const row = out[spec.key];
+            if (isObject(row)) out = { ...out, [spec.key]: compactProjectShell(row) };
+          }
+          out = { ...out, compactShell: true };
+        }
+
+        if (wantIds && spec.kind === "snapshot") {
+          const container = spec.key === null ? out : out[spec.key];
+          if (isObject(container)) {
+            const interned = internSnapshotStrings(container);
+            if (interned.ids.length > 0) {
+              out =
+                spec.key === null
+                  ? { ...interned.container, ids: interned.ids }
+                  : { ...out, [spec.key]: interned.container, ids: interned.ids };
+            }
+          }
+        }
+
+        return out;
+      }),
+    }),
+  );
+};
