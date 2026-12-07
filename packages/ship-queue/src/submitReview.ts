@@ -3,6 +3,7 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
 import { reviewStatsThread } from "./reviewStatsLookup.ts";
+import { buildHouseGitleaksConfig, withGitleaksConfig } from "./houseSecretScan.ts";
 import { appendLog, jobDir } from "./jobStore.ts";
 import {
   extractReviewSection,
@@ -266,13 +267,15 @@ export async function reviewContainsSecret(
   text: string,
 ): Promise<boolean> {
   try {
-    const res = await deps.run({
-      command: "gitleaks",
-      args: ["stdin", "--no-banner", "--redact", "--exit-code", "1"],
-      cwd,
-      stdin: text,
-      timeoutMs: 15_000,
-    });
+    const res = await withGitleaksConfig(buildHouseGitleaksConfig(), (confPath) =>
+      deps.run({
+        command: "gitleaks",
+        args: ["stdin", "--no-banner", "--redact", "--config", confPath, "--exit-code", "1"],
+        cwd,
+        stdin: text,
+        timeoutMs: 15_000,
+      }),
+    );
     return res.exitCode !== 0;
   } catch {
     return true;
