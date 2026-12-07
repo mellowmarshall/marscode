@@ -146,7 +146,8 @@ export async function runDeclaredSteps(
     log(`declared steps passed on ${rebase.head.slice(0, 12)} already`);
     return { kind: "pass" };
   }
-  if (!decl.bodyCheck.trim() && ciSteps.length === 0 && hook.kind === "none") {
+  const runBodyCheck = Boolean(decl.bodyCheck.trim()) && !job.auto_deps;
+  if (!runBodyCheck && ciSteps.length === 0 && hook.kind === "none") {
     return { kind: "pass" };
   }
   const prepared = await prepareStepTree(deps, job, decl, rebase, {
@@ -159,7 +160,7 @@ export async function runDeclaredSteps(
   if (!waiting) NodeFS.rmSync(ciOutputPath(deps.root, job.id), { force: true });
   try {
     // A job waiting for a CI host passed its body check already; it is not run on every retry.
-    if (decl.bodyCheck.trim() && !waiting) {
+    if (runBodyCheck && !waiting) {
       const started = Date.now();
       const res = await runLocalStep({
         mode: "stage",
