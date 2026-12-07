@@ -119,10 +119,10 @@ const LONG_TURN_PAGE_BUDGET = {
   rows: 75,
 };
 
-// About 7% above the observed 290 KB. The window holds 75 rows, but every message of a running
-// turn rides along with it: 196 KB here. Without body dedupe or the ID table it is 354 KB.
+// About 11% above the observed 103 KB. The window holds 75 rows and prunes off-window completed
+// assistant prose from running turns; without pruning it is 290 KB (357 KB without dedupe/IDs).
 const LONG_TURN_RUNNING_BUDGET = {
-  decodedBytes: 310_000,
+  decodedBytes: 115_000,
   rows: 75,
 };
 
@@ -227,7 +227,7 @@ export function formatTransferBudgetResult(runs: ReadonlyArray<TransferBudgetRun
   )}\n`;
 }
 
-function formatBytes(bytes: number): string {
+function formatTransferBytes(bytes: number): string {
   if (bytes < 1_024) return `${bytes} B`;
   if (bytes >= 1_024 * 1_024) {
     return `${(bytes / 1_024 / 1_024).toFixed(2)} MiB (${bytes.toLocaleString("en-US")} B)`;
@@ -241,7 +241,7 @@ function row(
   metric: string,
   observed: number,
   maximum: number,
-  format: (value: number) => string = formatBytes,
+  format: (value: number) => string = formatTransferBytes,
 ): string {
   const status = observed <= maximum ? "PASS" : "FAIL";
   return `| ${provider} | ${phase} | ${metric} | ${format(observed)} | ${format(maximum)} | ${status} |`;
@@ -253,7 +253,7 @@ function infoRow(
   phase: string,
   metric: string,
   observed: number,
-  format: (value: number) => string = formatBytes,
+  format: (value: number) => string = formatTransferBytes,
 ): string {
   return `| ${provider} | ${phase} | ${metric} | ${format(observed)} | none | INFO |`;
 }
@@ -450,7 +450,7 @@ export function formatTransferBudgetReport(runs: ReadonlyArray<TransferBudgetRun
     "",
     "Wire values are thread data bytes read from local HTTP and WebSocket sockets. HTTP includes response headers; WebSocket measurement starts after the resumed thread subscription synchronizes. TCP/IP, TLS framing, and the WebSocket upgrade are excluded. WebSocket permessage-deflate is negotiated.",
     "The measured turn is observed on three sockets at once: one with only the thread subscription (the capped rows), one with only the shell subscription, and a second client holding both. Server egress is the sum of the three. After the turn the second client disconnects and new sockets resubscribe from the cursor it held before the turn, which is the cursor a backgrounded phone would hold. SQL statements are the SQL client's per-statement spans, counted across V2 persistence and the HTTP/WebSocket handlers.",
-    `Scenario: ${TRANSFER_HISTORY_TURN_COUNT} historical turns with ${TRANSFER_HISTORY_TOOLS_PER_TURN} command tools and one retained ${formatBytes(TRANSFER_HISTORY_MCP_RESULT_BYTES)} MCP result each, followed by one measured turn with ${TRANSFER_MEASURED_TOOLS} command tools and a retained ${formatBytes(TRANSFER_MEASURED_MCP_RESULT_BYTES)} MCP result. Synthetic V2 domain events exercise persistence, wire projection, and production HTTP/subscription handlers; this does not measure provider adapter ingestion. Payloads contain no user data.`,
+    `Scenario: ${TRANSFER_HISTORY_TURN_COUNT} historical turns with ${TRANSFER_HISTORY_TOOLS_PER_TURN} command tools and one retained ${formatTransferBytes(TRANSFER_HISTORY_MCP_RESULT_BYTES)} MCP result each, followed by one measured turn with ${TRANSFER_MEASURED_TOOLS} command tools and a retained ${formatTransferBytes(TRANSFER_MEASURED_MCP_RESULT_BYTES)} MCP result. Synthetic V2 domain events exercise persistence, wire projection, and production HTTP/subscription handlers; this does not measure provider adapter ingestion. Payloads contain no user data.`,
     `The long turn rows read a second thread whose last user turn holds ${LONG_TURN_WORK_ROWS} rows of reasoning, commands, file changes, MCP calls, progress messages, checkpoints, and subagents. While that turn runs, web and mobile load the compact bounded snapshot and then one older page. Once it finishes, its work is deferred: the cold open is read over HTTP as web does and over the socket alone as mobile does, then the first page of the deferred work is loaded as an expanded work group does.`,
     "The resume rows open a new socket from a cursor the client already holds: the first thread after one more ordinary turn, the long-turn thread with nothing new, and the shell from a cursor too old to replay. A client that holds shell rows first names their cursor to the HTTP shell route: the resume check row is the answer that keeps the rows, and the stale shell reload row is the snapshot that replaces them.",
     `The fleet shell rows read the cold-connect shell after ${SHELL_SETTLED_THREADS} settled threads and ${SHELL_IDLE_SUBAGENTS} idle subagent children are added, then subscribe from that snapshot's cursor and name its project identities, so the project's repository identity is not sent again. Budgeted reads send the opt-ins current clients send; "older client" rows show the same read without the opt-ins added since row budgets.`,
@@ -463,7 +463,7 @@ export function formatTransferBudgetReport(runs: ReadonlyArray<TransferBudgetRun
       if (!budget) return [];
       const observed = observedTransfer(run).totalWireBytes;
       return [
-        `| ${run.provider} | ${formatBytes(observed)} | ${formatBytes(budget.totalWireBytes)} | ${observed <= budget.totalWireBytes ? "PASS" : "FAIL"} |`,
+        `| ${run.provider} | ${formatTransferBytes(observed)} | ${formatTransferBytes(budget.totalWireBytes)} | ${observed <= budget.totalWireBytes ? "PASS" : "FAIL"} |`,
       ];
     }),
     "",
@@ -533,7 +533,7 @@ export function formatTransferBudgetReport(runs: ReadonlyArray<TransferBudgetRun
       ),
       infoRow(run.provider, "reconnect", "SQL statements", run.reconnectSqlStatements, String),
       ...scenarioRows(run).map(({ phase, metric, unit, observed, maximum }) => {
-        const format = unit === "bytes" ? formatBytes : String;
+        const format = unit === "bytes" ? formatTransferBytes : String;
         return maximum === undefined
           ? infoRow(run.provider, phase, metric, observed, format)
           : row(run.provider, phase, metric, observed, maximum, format);
@@ -544,8 +544,8 @@ export function formatTransferBudgetReport(runs: ReadonlyArray<TransferBudgetRun
   lines.push("", "## Compression diagnostics", "");
   for (const run of runs) {
     lines.push(
-      `- ${run.provider}: thread snapshot ${formatBytes(run.threadSnapshot.decodedBodyBytes)} decoded to ${formatBytes(run.threadSnapshot.encodedBodyBytes)} gzip.`,
-      `- ${run.provider}: shell snapshot ${formatBytes(run.shellSnapshot.decodedBodyBytes)} decoded to ${formatBytes(run.shellSnapshot.encodedBodyBytes)} gzip.`,
+      `- ${run.provider}: thread snapshot ${formatTransferBytes(run.threadSnapshot.decodedBodyBytes)} decoded to ${formatTransferBytes(run.threadSnapshot.encodedBodyBytes)} gzip.`,
+      `- ${run.provider}: shell snapshot ${formatTransferBytes(run.shellSnapshot.decodedBodyBytes)} decoded to ${formatTransferBytes(run.shellSnapshot.encodedBodyBytes)} gzip.`,
     );
   }
 

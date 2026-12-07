@@ -1149,6 +1149,14 @@ describe("EnvironmentThreads", () => {
         });
         expect(yield* harness.loadEarlier()).toEqual({ _tag: "loaded" });
         expect(requests).toEqual(expected);
+        if ((expected as ReadonlyArray<string>).includes("1")) {
+          const after = yield* SubscriptionRef.get(harness.threadState);
+          expect(
+            Option.getOrThrow(after.data).messages.some(
+              (entry) => entry.id === MessageId.make("opener") && entry.text === "Run every check",
+            ),
+          ).toBe(true);
+        }
       }),
     );
     it.effect("loads deferred work on demand and resumes a failed page", () =>
@@ -1433,6 +1441,7 @@ describe("EnvironmentThreads", () => {
           ).toBe(true);
         }),
     );
+
     // A fork's parent row keeps its own source; the child's Stop must not touch it.
     const inheritedRow = {
       position: 0,
