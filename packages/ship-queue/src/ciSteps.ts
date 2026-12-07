@@ -17,6 +17,7 @@ import {
   judgedStepNames,
   judgeStepOutput,
   judgeThisRun,
+  prepareRemoteHostBeforeCi,
   resolveJobDynamicCiTools,
   secretAuthorizedDecl,
 } from "./ciStepsPrep.ts";
@@ -328,29 +329,33 @@ export async function runCiSteps(input: {
     ) {
       const remoteHost = placement.host.name;
       const remoteEntry = { ...placement.host, ssh: placement.host.ssh };
-      if (deps.ensureRemoteHostCurrent) {
-        await deps.ensureRemoteHostCurrent({ host: remoteEntry, log });
-      }
-      const remote = await runRemoteCi({
-        host: remoteEntry,
-        decl,
-        ctx: { ...ctx, ontoSha: ctx.ontoSha ?? ctx.baseSha, tipSha: ctx.tipSha ?? "" },
-        body: input.withholdBody ? "" : NodeFS.readFileSync(jobBodyPath(deps.root, job.id), "utf8"),
-        steps,
-        secrets,
-        services,
-        onServiceTiming: serviceTiming(remoteHost),
-        passProbeScript: remotePassProbeScriptFor(decl, {
-          manifestPath: input.manifestPath,
-          env: process.env,
-        }),
-        run: deps.run,
-        runRemote: deps.runRemote,
-        log,
-        isCancelled: cancelled,
-        nowMs: () => Date.now(),
-        onStep: (step, res, ms) => record(step.name, remoteHost, res, ms) && !cancelled(),
-      });
+      const prepped = await prepareRemoteHostBeforeCi({ deps, host: remoteEntry, log });
+      if (prepped.kind === "fail") return prepped;
+      const remote =
+        prepped.kind === "infra"
+          ? prepped
+          : await runRemoteCi({
+              host: remoteEntry,
+              decl,
+              ctx: { ...ctx, ontoSha: ctx.ontoSha ?? ctx.baseSha, tipSha: ctx.tipSha ?? "" },
+              body: input.withholdBody
+                ? ""
+                : NodeFS.readFileSync(jobBodyPath(deps.root, job.id), "utf8"),
+              steps,
+              secrets,
+              services,
+              onServiceTiming: serviceTiming(remoteHost),
+              passProbeScript: remotePassProbeScriptFor(decl, {
+                manifestPath: input.manifestPath,
+                env: process.env,
+              }),
+              run: deps.run,
+              runRemote: deps.runRemote,
+              log,
+              isCancelled: cancelled,
+              nowMs: () => Date.now(),
+              onStep: (step, res, ms) => record(step.name, remoteHost, res, ms) && !cancelled(),
+            });
       if (remote.kind === "refused") {
         log(`${CI_SERVICES_HEADER}\n  ${remote.detail}; the CI did not run`);
         return { kind: "fail", reason: `ci_services ${remote.detail}` };

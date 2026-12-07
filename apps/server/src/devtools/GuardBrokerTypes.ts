@@ -18,6 +18,7 @@ import {
   type SignedBundleGrantPayload,
 } from "@t3tools/guard-protocol/signing";
 
+import type { RemoteExceptionsSyncScheduler } from "@t3tools/ship-queue/ciExceptionsSync";
 import type {
   CreateGuardBundleGrantInput,
   GuardGrantEventRecord,
@@ -74,6 +75,7 @@ export interface GuardGrantBrokerOptions {
   readonly maxPreapproved?: number | undefined;
   readonly auditLogPath?: string | undefined;
   readonly exceptionsPaths?: ReadonlyArray<string> | undefined;
+  readonly exceptionsSync?: RemoteExceptionsSyncScheduler | null | undefined;
   readonly playbookDiscoveryRoots?: PlaybookDiscoveryRoots | undefined;
   readonly signingStateDir?: string | undefined;
   readonly deployAutoPath?: string | undefined;

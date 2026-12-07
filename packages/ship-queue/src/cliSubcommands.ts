@@ -42,7 +42,7 @@ export async function runHostsSubcommand(
   const [action, ...rest] = args;
   const manifestPath = hostsCommandManifestOverride(io.env);
   const usage =
-    "ship-queue hosts <check [--json] [--drift] [HOST] | drift [--json] [--reconcile] [--force] [--repo REPO] [--source DIR] [--ref REF] | observed [--repo REPO] [--json | --clear [--all] | --remove ENTRY] | off NAME [--reason TEXT] | on NAME | provision HOST | sync <HOST|--all> [--source DIR] [--ref REF] [--reconcile-tools|--reconcile-marscode]>\n";
+    "ship-queue hosts <check [--json] [--drift] [HOST] | drift [--json] [--reconcile] [--force] [--repo REPO] [--source DIR] [--ref REF] | observed [--repo REPO] [--json | --clear [--all] | --remove ENTRY] | off NAME [--reason TEXT] | on NAME | provision HOST | sync <HOST|--all> [--source DIR] [--ref REF] [--reconcile-tools|--reconcile-marscode|--exceptions-only]>\n";
 
   if (!action || action === "--help" || action === "-h") {
     io.stdout(usage);

@@ -1,4 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off globalDate:off - Real filesystem, SQLite, and HTTP tests for guard audit stats, refusals.jsonl, and privileged exceptions toggle API.
+import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -12,6 +13,7 @@ import {
   ProjectId,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { createRemoteExceptionsSyncScheduler } from "@t3tools/ship-queue/ciExceptionsSync";
 import { afterEach, describe, expect, it, vi } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -814,6 +816,114 @@ describe("Guard audit stats, refusals.jsonl, and privileged /guards/exceptions A
       expect(JSON.parse(NodeFS.readFileSync(excPath, "utf8"))).toEqual({ repos: {} });
     } finally {
       await dispose();
+    }
+  });
+
+  it("propagates Policy Exceptions UI toggles to remote CI hosts atomically via GuardGrantBroker", async () => {
+    const dir = mkTempDir("t3-exc-remote-sync-");
+    const excPath = NodePath.join(dir, "exceptions.json");
+    const remoteHome = mkTempDir("t3-exc-remote-home-");
+    const ciHostsPath = NodePath.join(dir, "ci-hosts.json");
+    NodeFS.writeFileSync(
+      ciHostsPath,
+      JSON.stringify({
+        schema: 1,
+        hosts: [
+          { name: "local-box", ssh: null, role: "ci", data_root: "/srv/local" },
+          { name: "remote-ci", ssh: "remote-ci-ssh", role: "ci", data_root: "/srv/ci" },
+        ],
+      }),
+    );
+
+    const exceptionsSync = createRemoteExceptionsSyncScheduler({
+      ciHostsPath,
+      exceptionsPaths: [excPath],
+      runRemote: async (_ssh, script, opts) => {
+        const res = NodeChildProcess.spawnSync("bash", ["-c", script], {
+          cwd: remoteHome,
+          env: { ...process.env, HOME: remoteHome },
+          input: opts?.stdin ?? "",
+          encoding: "utf8",
+        });
+        return { exitCode: res.status ?? 1, stdout: res.stdout ?? "", stderr: res.stderr ?? "" };
+      },
+    });
+
+    const broker = new GuardGrantBroker({ exceptionsPaths: [excPath], exceptionsSync });
+    const registry = JobRegistry.makeJobRegistry({ enableShipBridge: false });
+    const makeSession = () =>
+      Effect.succeed({
+        sessionId: "sess-remote-sync",
+        subject: "owner-local",
+        method: "browser-session-cookie" as const,
+        scopes: [
+          AuthDiagnosticsReadScope,
+          AuthOrchestrationReadScope,
+          AuthTerminalOperateScope,
+          AuthAccessWriteScope,
+        ],
+        issuedAt: "2026-01-01T00:00:00.000Z",
+        expiresAt: "2099-01-01T00:00:00.000Z",
+      });
+    const routeLayer = HttpRouter.use((router) =>
+      Effect.gen(function* () {
+        const handler = DevtoolsHttp.makeHandler(broker, registry);
+        yield* router.add("POST", "/api/devtools/*", handler);
+      }),
+    ).pipe(
+      Layer.provideMerge(
+        Layer.succeed(EnvironmentAuth.EnvironmentAuth, {
+          authenticateHttpRequest: makeSession,
+          authenticateWebSocketUpgrade: makeSession,
+        } as unknown as typeof EnvironmentAuth.EnvironmentAuth.Service),
+      ),
+      Layer.provideMerge(
+        Layer.succeed(SessionStore.SessionStore, {
+          cookieName: "t3_session",
+          legacyCookieName: undefined,
+          awaitInvalidation: () => Effect.never,
+        } as unknown as typeof SessionStore.SessionStore.Service),
+      ),
+      Layer.provideMerge(Layer.succeed(HostProcess.Platform, "linux")),
+      Layer.provideMerge(Path.layer),
+      Layer.provide(HttpPlatform.layer),
+      Layer.provide(Etag.layerWeak),
+      Layer.provide(NodeServices.layer),
+    );
+
+    const { handler, dispose } = HttpRouter.toWebHandler(routeLayer, { disableLogger: true });
+    try {
+      const onRes = await handler(
+        new Request("http://127.0.0.1/api/devtools/guards/exceptions", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ repo: "demo-repo", scope: "playbook", key: "*", enabled: true }),
+        }),
+      );
+      expect(onRes.status).toBe(200);
+      await exceptionsSync.flush();
+
+      const remoteExcPath = NodePath.join(remoteHome, ".local", "lib", "exceptions.json");
+      expect(JSON.parse(NodeFS.readFileSync(remoteExcPath, "utf8"))).toEqual({
+        repos: { "demo-repo": { playbook: { "*": "waived" } } },
+      });
+      expect(NodeFS.statSync(remoteExcPath).mode & 0o777).toBe(0o644);
+
+      const offRes = await handler(
+        new Request("http://127.0.0.1/api/devtools/guards/exceptions", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ repo: "demo-repo", scope: "playbook", key: "*", enabled: false }),
+        }),
+      );
+      expect(offRes.status).toBe(200);
+      await exceptionsSync.flush();
+
+      expect(JSON.parse(NodeFS.readFileSync(remoteExcPath, "utf8"))).toEqual({ repos: {} });
+    } finally {
+      await broker.close();
+      await dispose();
+      await registry.dispose();
     }
   });
 });

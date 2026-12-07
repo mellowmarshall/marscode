@@ -1,9 +1,9 @@
 // @effect-diagnostics nodeBuiltinImport:off globalDate:off - Symlink-safe reading and atomic writing for ~/.local/lib/exceptions.json.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
-import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
+import { canonicalConfigHomeDir } from "@t3tools/guard-protocol/config-home";
 import { resolveCanonicalPlaybookSections } from "@t3tools/playbook/bypass";
 
 import { readRegularFileRange } from "./GuardAuditFiles.ts";
@@ -45,7 +45,7 @@ function exceptionsCandidates(
   if (exceptionsPathsOverride && exceptionsPathsOverride.length > 0) {
     return exceptionsPathsOverride;
   }
-  const home = NodeOS.homedir();
+  const home = canonicalConfigHomeDir();
   return [
     NodePath.join(home, ".local", "lib", "exceptions.json"),
     NodePath.join(home, ".local", "lib", "host-guards", "exceptions.json"),

@@ -10,7 +10,7 @@ import type { ShipDeclaration } from "./declaration.ts";
 import type { RemoteCommandRunner } from "./sshExec.ts";
 import { sshRemoteCommandRunner } from "./sshExec.ts";
 import { buildToolchainShellSetup, formatDataRootShell } from "./toolchainEnv.ts";
-import type { ProcessResult, ProcessRunner } from "./types.ts";
+import type { ProcessResult, ProcessRunner, ShipQueueDeps } from "./types.ts";
 
 /** Evaluates `ship_ci_needs` when declared, returning extra tool specs for host routing. */
 export async function resolveJobDynamicCiTools(input: {
@@ -189,4 +189,30 @@ export async function judgeStepOutput(input: {
   });
   for (const line of verdict.lines) input.log(line);
   return verdict.ok ? null : verdict.reason;
+}
+
+/** Ensures remote MarsCode tools and owner `exceptions.json` are current before running remote CI. */
+export async function prepareRemoteHostBeforeCi(input: {
+  readonly deps: Pick<
+    ShipQueueDeps,
+    "ensureRemoteHostCurrent" | "syncRemoteExceptions" | "runRemote"
+  >;
+  readonly host: CiHostEntry & { readonly ssh: string };
+  readonly log: (text: string) => void;
+}): Promise<
+  | { readonly kind: "ready" }
+  | { readonly kind: "fail"; readonly reason: string }
+  | { readonly kind: "infra"; readonly detail: string }
+> {
+  await input.deps.ensureRemoteHostCurrent?.({ host: input.host, log: input.log });
+  const exc = await input.deps.syncRemoteExceptions?.({
+    host: input.host,
+    log: input.log,
+    runRemote: input.deps.runRemote,
+  });
+  if (!exc || exc.ok) return { kind: "ready" };
+  if (exc.status === "local_refused") {
+    return { kind: "fail", reason: `exceptions_sync_refused ${exc.error}` };
+  }
+  return { kind: "infra", detail: `exceptions sync: ${exc.error}` };
 }
