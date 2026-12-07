@@ -69,6 +69,7 @@ export interface SubmitInput {
    * every `ship-queue submit` presents a review log; an engine caller that omits it skips the gate.
    */
   readonly review?: SubmitReviewInput | undefined;
+  readonly autoDeps?: boolean | undefined;
 }
 
 export interface SubmitReviewInput extends ReviewFlags {
@@ -372,6 +373,7 @@ export async function submitJob(deps: ShipQueueDeps, input: SubmitInput): Promis
           ...(pinnedVersion
             ? { worker_version: pinnedVersion.version, worker_entry: pinnedVersion.entryPath }
             : {}),
+          ...(input.autoDeps ? { auto_deps: true } : {}),
         },
         stampedBody,
         deps.clock,

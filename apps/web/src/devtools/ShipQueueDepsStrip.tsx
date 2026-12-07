@@ -33,10 +33,7 @@ const ACTIVE_ATTEMPT_STATES: ReadonlySet<string> = new Set([
 function isRepoRelevant(repo: ShipQueueDepRepoSummary): boolean {
   if (repo.exempt) return false;
   return (
-    repo.holding ||
-    repo.pendingCount > 0 ||
-    repo.failedCount > 0 ||
-    Boolean(repo.attemptStatus && ACTIVE_ATTEMPT_STATES.has(repo.attemptStatus))
+    repo.holding || Boolean(repo.attemptStatus && ACTIVE_ATTEMPT_STATES.has(repo.attemptStatus))
   );
 }
 
@@ -129,8 +126,14 @@ export function ShipQueueDepsStrip({
           const scanning = scanningRepos[item.repo] === key;
           const deciding = decidingRepos[item.repo] === key;
           const busy = scanning || deciding;
+          const failedAutoCanDecide =
+            Boolean(item.attemptAuto) &&
+            item.attemptStatus === "failed" &&
+            item.attemptReportId !== item.reportId;
           const hasActiveAttempt =
-            item.attemptStatus !== null && ACTIVE_ATTEMPT_STATES.has(item.attemptStatus);
+            item.attemptStatus !== null &&
+            ACTIVE_ATTEMPT_STATES.has(item.attemptStatus) &&
+            !failedAutoCanDecide;
           const canDecide = Boolean(item.reportId) && !hasActiveAttempt;
           const canApprove = canDecide && item.status === "pending" && item.pendingCount > 0;
           return (

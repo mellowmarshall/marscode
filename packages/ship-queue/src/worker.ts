@@ -81,7 +81,23 @@ export function hasOpenJobsForWorker(
   return false;
 }
 
+function failJobAndAttempt(
+  deps: ShipQueueDeps,
+  job: Pick<JobRecord, "id" | "repo">,
+  reason: string,
+): void {
+  failJob(deps.root, job.id, reason, deps.clock);
+  recordDepAttemptOutcome({
+    queueRoot: deps.root,
+    repo: job.repo,
+    jobId: job.id,
+    outcome: "failed",
+    error: reason,
+  });
+}
+
 async function awaitWatcher(deps: ShipQueueDeps, job: JobRecord): Promise<JobStep | "go"> {
+  if (job.auto_deps) return "go";
   if (hasLiveWatcher(deps.root, job.id, deps.isProcessAlive)) {
     if (job.waiting_for === "watcher" && job.state !== "queued") {
       mark(deps.root, job.id, `WATCHER_BACK job=${job.id} at=${deps.clock.now()}`);
@@ -196,13 +212,12 @@ export async function runJob(deps: ShipQueueDeps, id: string): Promise<JobStep> 
   const cancelled = () => {
     if (!cancelRequested(deps.root, id)) return false;
     clearActionCheckState(id);
-    failJob(deps.root, id, "cancelled", deps.clock);
+    failJobAndAttempt(deps, job, "cancelled");
     return true;
   };
   const stop = (reason: string): JobStep => {
     clearActionCheckState(id);
-    if (!cancelled()) failJob(deps.root, id, reason, deps.clock);
-    recordDepAttemptOutcome({ queueRoot: deps.root, repo: job.repo, jobId: id, outcome: "failed" });
+    if (!cancelled()) failJobAndAttempt(deps, job, reason);
     return "ended";
   };
   if (cancelled()) return "ended";
@@ -356,11 +371,10 @@ async function drainRepo(
     try {
       step = await runJob(deps, head.id);
     } catch (err) {
-      failJob(
-        deps.root,
-        head.id,
+      failJobAndAttempt(
+        deps,
+        head,
         `internal: ${err instanceof Error ? err.message : String(err)}`,
-        deps.clock,
       );
       step = "ended";
     }
@@ -475,7 +489,7 @@ export function cancelJob(
     const fresh = readJob(deps.root, id);
     if (!fresh || isEnded(fresh)) return { ok: true, message: `job ${id}: already ended` };
     if (fresh.merge_exit === 0) return pending;
-    failJob(deps.root, id, "cancelled", deps.clock);
+    failJobAndAttempt(deps, fresh, "cancelled");
     return { ok: true, message: `job ${id}: cancelled` };
   } finally {
     releaseRepoLock(deps.root, job.repo, deps.self);

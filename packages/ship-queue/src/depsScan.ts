@@ -143,7 +143,11 @@ export async function scanShipQueueDepsRepo(
         if (input.due && lastReport && assessed && lastReport.created > now - retryAfter) {
           return { status: "skip", reason: "scanned recently", report: lastReport };
         }
-        if (current.attempt && ACTIVE_DEP_ATTEMPT_STATES.has(current.attempt.status)) {
+        const blocksScan =
+          current.attempt !== undefined &&
+          ACTIVE_DEP_ATTEMPT_STATES.has(current.attempt.status) &&
+          !(current.attempt.auto && current.attempt.status === "failed");
+        if (blocksScan) {
           return { status: "skip", reason: "an update attempt is active", report: lastReport };
         }
         if (current.scanStarted && current.scanStarted > now - DEP_SCAN_INFLIGHT_S) {
@@ -209,16 +213,24 @@ export async function scanShipQueueDepsRepo(
         }
         keptCheckouts[NodePath.resolve(input.checkout)] = report;
         store.saveRepoState({ ...withoutStarted, checkouts: keptCheckouts }, now);
-      } else if (!latest.attempt || !ACTIVE_DEP_ATTEMPT_STATES.has(latest.attempt.status)) {
+      } else if (
+        !latest.attempt ||
+        !ACTIVE_DEP_ATTEMPT_STATES.has(latest.attempt.status) ||
+        (latest.attempt.auto && latest.attempt.status === "failed")
+      ) {
         const shouldDropMerged =
           latest.attempt?.status === "merged" && latest.attempt.report.id !== report.id;
+        const shouldDropFailedAuto =
+          Boolean(latest.attempt?.auto) &&
+          latest.attempt?.status === "failed" &&
+          !depFilesEqual(latest.attempt.report.files, report.files);
         // The hold is a pilot the owner turns on: a repo holds once the owner decides a report
         // (depsEngine sets holding), or once a scan finds it clean. Until then the gate admits
         // jobs with reason hold_inactive, whatever a scan found.
         const becameHolding = latest.holding || report.status === "clean";
         const next: DepRepoState = {
           ...withoutStarted,
-          ...(shouldDropMerged ? { attempt: undefined } : {}),
+          ...(shouldDropMerged || shouldDropFailedAuto ? { attempt: undefined } : {}),
           report,
           holding: becameHolding,
           ...(becameHolding ? { holdingSince: latest.holdingSince ?? now } : {}),
@@ -344,7 +356,11 @@ export function evaluateDepsGate(input: {
       return { allowed: true, reason: "hold_inactive" };
     }
     const attempt = state.attempt;
-    if (attempt && ACTIVE_DEP_ATTEMPT_STATES.has(attempt.status)) {
+    if (
+      attempt &&
+      ACTIVE_DEP_ATTEMPT_STATES.has(attempt.status) &&
+      !(attempt.auto && attempt.status === "failed")
+    ) {
       const ok =
         attempt.job === input.jobId &&
         (attempt.status === "ready" ||
