@@ -292,10 +292,15 @@ export function CommandPalette(props: {
     triageEnvironmentId !== null &&
     serverConfigs.get(triageEnvironmentId)?.environment.capabilities.triage === true;
   const canShareWithGuest = useCanShareWithGuest(activeThreadRef?.environmentId ?? null);
-  const contentMatchByKey = new Map(
-    search.matches
-      .filter((match) => match.source === "user" || match.source === "assistant")
-      .map((match) => [scopedThreadKey(match.environmentId, match.threadId), match]),
+  const contentMatchByKey = useMemo(
+    () =>
+      new Map(
+        search.matches.map((match) => [
+          scopedThreadKey(match.environmentId, match.threadId),
+          match,
+        ]),
+      ),
+    [search.matches],
   );
   const items = useMemo(() => {
     const actions: CommandPaletteItem[] = [
@@ -539,13 +544,19 @@ export function CommandPalette(props: {
     [messageOrder.keys, messageOrder.shown],
   );
   const results = useMemo(() => {
-    const ranked = filterCommandPaletteItems(items, query, messageMatchKeys, now);
+    const ranked = filterCommandPaletteItems(
+      items,
+      query,
+      messageMatchKeys,
+      now,
+      search.query === query.trim() ? contentMatchByKey : undefined,
+    );
     // Recent threads leave out the open one, which would always lead them.
     const activeKey = activeThread
       ? scopedThreadKey(activeThread.environmentId, activeThread.id)
       : null;
     return query.trim() ? ranked : ranked.filter((item) => item.key !== activeKey);
-  }, [activeThread, items, messageMatchKeys, now, query]);
+  }, [activeThread, contentMatchByKey, items, messageMatchKeys, now, query, search.query]);
   const runResult = (item: CommandPaletteResult) => {
     const thread =
       item.kind === "thread" && query.trim() && !query.startsWith(">")
@@ -572,7 +583,6 @@ export function CommandPalette(props: {
     }
     item.run();
   };
-  const firstMessageIndex = results.findIndex((item) => item.fromMessages);
   const selectedIndex = Math.max(
     0,
     results.findIndex((item) => item.key === selection),
@@ -705,14 +715,16 @@ export function CommandPalette(props: {
                 data={results}
                 extraData={{
                   selectedKey,
-                  firstMessageIndex,
                   contentMatchByKey,
                   query: search.query,
                 }}
                 keyboardShouldPersistTaps="handled"
                 keyExtractor={(item) => item.key}
-                getFixedItemSize={(_, index) =>
-                  ROW_HEIGHT + (index === firstMessageIndex ? SECTION_LABEL_HEIGHT : 0)
+                getFixedItemSize={(item, index) =>
+                  ROW_HEIGHT +
+                  (item.fromMessages && !results[index - 1]?.fromMessages
+                    ? SECTION_LABEL_HEIGHT
+                    : 0)
                 }
                 recycleItems
                 contentContainerStyle={{ paddingBottom: 8 }}
@@ -735,7 +747,7 @@ export function CommandPalette(props: {
                 }
                 renderItem={({ item, index }) => (
                   <>
-                    {index === firstMessageIndex ? (
+                    {item.fromMessages && !results[index - 1]?.fromMessages ? (
                       <Text
                         className="px-5 pt-2 text-xs text-foreground-muted"
                         style={{ height: SECTION_LABEL_HEIGHT }}
