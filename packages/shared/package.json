@@ -271,6 +271,10 @@
       "types": "./src/keybindingMatching.ts",
       "import": "./src/keybindingMatching.ts"
     },
+    "./keybindingOverrides": {
+      "types": "./src/keybindingOverrides.ts",
+      "import": "./src/keybindingOverrides.ts"
+    },
     "./threadTranscript": {
       "types": "./src/threadTranscript.ts",
       "import": "./src/threadTranscript.ts"

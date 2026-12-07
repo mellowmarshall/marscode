@@ -37,12 +37,15 @@ type ConnectionLayerSource =
 const layerProvidedClientConnection = layerSnapshotLoader.pipe(
   Layer.provideMerge(
     Connection.layerWithOptions({
+      omitKeybindings: true,
+      sparseSettings: true,
       usageLimitSources: true,
       hostPressure: true,
       usageLimitsCommand: true,
       providerCatalogsOnDemand: true,
       providerCatalogDigests: true,
       providerStatusDeltas: true,
+      modelCapabilityProfiles: true,
     }),
   ),
   Layer.provideMerge(
