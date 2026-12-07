@@ -6,7 +6,9 @@ import { userEvent } from "vite-plus/test/browser";
 import { render } from "../../../test/render";
 import type { PendingUserInput } from "../../session-logic";
 import { Select, SelectTrigger } from "../ui/select";
+import type { ChatComposerHandle } from "./ChatComposer";
 import { ComposerPendingUserInputPanel } from "./ComposerPendingUserInputPanel";
+import { useChatShortcuts } from "./useChatShortcuts";
 
 const threadRef = { environmentId: EnvironmentId.make("env"), threadId: ThreadId.make("thread") };
 
@@ -113,3 +115,84 @@ it.each<{ focus: string; control: ReactNode; toggles: boolean }>([
     expect(onToggleOption.mock.calls).toEqual(toggles ? [["question", "Incremental"]] : []);
   },
 );
+function panel(onToggleOption: (questionId: string, optionValue: string) => void) {
+  return (
+    <ComposerPendingUserInputPanel
+      pendingUserInputs={[prompt]}
+      cwd={undefined}
+      threadRef={threadRef}
+      respondingRequestIds={[]}
+      answers={{}}
+      questionIndex={0}
+      onToggleOption={onToggleOption}
+      onAdvance={vi.fn()}
+      onDismiss={vi.fn()}
+    />
+  );
+}
+
+function PanelWithChatShortcuts({
+  composerKeys,
+  onToggleOption,
+}: {
+  composerKeys: string[];
+  onToggleOption: (questionId: string, optionValue: string) => boolean;
+}) {
+  useChatShortcuts({
+    enabled: true,
+    keybindings: [],
+    scriptKeybindings: [],
+    getShortcutContext: () => ({
+      terminalFocus: false,
+      terminalOpen: false,
+      previewFocus: false,
+      previewOpen: false,
+      isWeb: true,
+      isDesktop: false,
+      modelPickerOpen: false,
+    }),
+    threadFindActive: false,
+    composerRef: {
+      current: {
+        insertTextAtEnd: (key: string) => {
+          composerKeys.push(key);
+          return true;
+        },
+      } as Partial<ChatComposerHandle> as ChatComposerHandle,
+    },
+    branchToolbarRef: { current: null },
+    closeThreadFind: () => {},
+    commands: {},
+    fallback: () => undefined,
+  });
+  return (
+    <>
+      <div tabIndex={0} aria-label="Timeline">
+        Timeline
+      </div>
+      {panel(onToggleOption)}
+    </>
+  );
+}
+
+it("lets active option digits answer the question before type-to-focus types into the composer", async () => {
+  const composerKeys: string[] = [];
+  const onToggleOption = vi.fn(() => true);
+  await using screen = await render(
+    <PanelWithChatShortcuts composerKeys={composerKeys} onToggleOption={onToggleOption} />,
+  );
+  await expect.element(screen.getByText("Incremental")).toBeVisible();
+
+  await userEvent.click(screen.getByLabelText("Timeline"));
+  await userEvent.keyboard("12a");
+
+  expect(onToggleOption.mock.calls).toEqual([["question", "Incremental"]]);
+  expect(composerKeys).toEqual(["2", "a"]);
+
+  await userEvent.click(screen.getByTitle("Hide the question and its options"));
+  await userEvent.click(screen.getByLabelText("Timeline"));
+  await userEvent.keyboard("1");
+
+  expect(onToggleOption.mock.calls).toEqual([["question", "Incremental"]]);
+  expect(composerKeys).toEqual(["2", "a", "1"]);
+});
