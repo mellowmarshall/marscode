@@ -11,6 +11,7 @@ import {
 } from "@t3tools/contracts";
 
 export {
+  createKeybindingShortcutMatcher,
   EVENT_CODE_SHORTCUT_KEYS,
   isMacPlatform,
   matchesKeybindingShortcut,
