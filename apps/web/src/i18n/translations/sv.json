@@ -513,7 +513,6 @@
   "0c0150a90b582a7a": "Miljöns URL är ogiltig.",
   "693cb5c4fb40f109": "Bara sparade bearer-miljöer kan redigeras.",
   "5f5844b910cb1544": "Den sparade bearer-uppgiften är inte tillgänglig.",
-  "51b0133f1ed3cf5c": "Miljöns etikett får inte vara tom.",
   "3aa15bfbe1920376": "Uppdatera T3 Code på {host} manuellt; det kan inte uppdatera sig självt.",
   "71907f57b7ec64d5": "{host} kom inte tillbaka med en kompatibel version av T3 Code.",
   "e77ac580a4ddcd3b": "Tillgänglig",
@@ -13670,11 +13669,7 @@
   "9e91e9a77b664e4e": "Kunde inte starta en granskningsguide",
   "5b9fda36b610d25c": "Stoppa",
   "1d372f6d555dde3c": "Stoppa alla enheter",
-  "2461bdd8e58e0a72": "T3 Connect-miljöer kan inte byta namn här.",
-  "97b2dbeab0530a77": "Det gick inte att byta namn på miljön",
-  "dbb0d030f5ddf24d": "Etiketten sparades inte.",
   "7a5b4572ef7aeae7": "Byt namn på miljö",
-  "12213bee093a9859": "Etikett",
   "a7f525695195f5b3": "Byt namn…",
   "447d5aeabd07566d": "Nästan slut på diskutrymme",
   "84930cd1713e96e5": "Datorn är överbelastad",
@@ -13740,5 +13735,8 @@
   "0247ca63e9085a98": "Agenterna misslyckas när disken är full. Frigör utrymme eller ta bort oanvända worktrees.",
   "4adf8db79c3c1022": "Ont om diskutrymme · {free} ledigt",
   "ee0b344322fd2f53": "Ont om diskutrymme",
-  "217bb4b1a2a8ac0b": "{used} av {total} använt, {free} ledigt"
+  "217bb4b1a2a8ac0b": "{used} av {total} använt, {free} ledigt",
+  "a0b14e52396a93d0": "Anslut till den här miljön för att byta namn på den.",
+  "f76a7c78528e7ddd": "Uppdatera T3 Code i den här miljön för att byta namn på den.",
+  "5f08f0994dfe385a": "Datornamn"
 }

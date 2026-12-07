@@ -513,7 +513,6 @@
   "0c0150a90b582a7a": "La URL del entorno no es válida.",
   "693cb5c4fb40f109": "Solo se pueden editar los entornos bearer guardados.",
   "5f5844b910cb1544": "La credencial bearer guardada no está disponible.",
-  "51b0133f1ed3cf5c": "La etiqueta del entorno no puede estar vacía.",
   "3aa15bfbe1920376": "Actualiza T3 Code en {host} manualmente; no puede actualizarse solo.",
   "71907f57b7ec64d5": "{host} no volvió con una versión compatible de T3 Code.",
   "e77ac580a4ddcd3b": "Disponible",
@@ -13658,11 +13657,7 @@
   "9e91e9a77b664e4e": "No se pudo iniciar una guía de revisión",
   "5b9fda36b610d25c": "Detener",
   "1d372f6d555dde3c": "Detener todos los dispositivos",
-  "2461bdd8e58e0a72": "No se puede cambiar el nombre de los entornos de T3 Connect aquí.",
-  "97b2dbeab0530a77": "No se pudo cambiar el nombre del entorno",
-  "dbb0d030f5ddf24d": "No se guardó la etiqueta.",
   "7a5b4572ef7aeae7": "Cambiar nombre del entorno",
-  "12213bee093a9859": "Etiqueta",
   "a7f525695195f5b3": "Cambiar nombre…",
   "447d5aeabd07566d": "Casi sin espacio en disco",
   "84930cd1713e96e5": "Equipo sobrecargado",
@@ -13728,5 +13723,8 @@
   "0247ca63e9085a98": "Los agentes fallan cuando el disco se llena. Libera espacio o elimina los worktrees sin usar.",
   "4adf8db79c3c1022": "Poco espacio en disco · {free} libres",
   "ee0b344322fd2f53": "Poco espacio en disco",
-  "217bb4b1a2a8ac0b": "{used} de {total} usados, {free} libres"
+  "217bb4b1a2a8ac0b": "{used} de {total} usados, {free} libres",
+  "a0b14e52396a93d0": "Conéctate a este entorno para cambiarle el nombre.",
+  "f76a7c78528e7ddd": "Actualiza T3 Code en este entorno para cambiarle el nombre.",
+  "5f08f0994dfe385a": "Nombre del equipo"
 }

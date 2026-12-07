@@ -5,6 +5,7 @@ import {
   ORCHESTRATION_PROTOCOL_VERSION,
   type ExecutionEnvironmentDescriptor,
   type ServerConfig,
+  type ServerConfigStreamEvent,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
 import * as Context from "effect/Context";
@@ -168,6 +169,7 @@ const makeHarness = Effect.fn("TestEnvironmentRegistry.makeHarness")(function* (
     ) => Effect.Effect<ConnectionBlockedError | undefined>;
     readonly initialDisabled?: ReadonlyArray<EnvironmentId>;
     readonly directEndpoints?: ServerConfig["directEndpoints"];
+    readonly configEvents?: Stream.Stream<ServerConfigStreamEvent>;
   },
 ) {
   const storedTargets = yield* Ref.make<ReadonlyArray<ConnectionTarget>>(initialTargets);
@@ -428,13 +430,14 @@ const makeHarness = Effect.fn("TestEnvironmentRegistry.makeHarness")(function* (
               ? Effect.die(new Error("Config is not used by registry tests."))
               : Effect.succeed({ directEndpoints: options.directEndpoints } as ServerConfig),
           subscribeServerConfig: () =>
-            options?.directEndpoints === undefined
+            options?.configEvents ??
+            (options?.directEndpoints === undefined
               ? Stream.never
               : Stream.make({
                   version: 1 as const,
                   type: "snapshot" as const,
                   config: { directEndpoints: options.directEndpoints } as ServerConfig,
-                }),
+                })),
           ready: Effect.void,
           probe: Effect.void,
           inboundFrames: Effect.succeed(0),
@@ -2310,84 +2313,21 @@ describe("EnvironmentRegistry routes", () => {
     }),
   );
 
-  it.effect("renames every route and keeps profiles and credentials", () =>
+  it.effect("a server rename updates every route's label without reconnecting", () =>
     Effect.gen(function* () {
       const environmentId = LAN_TARGET.environmentId;
-      const learnedId = `learned:${environmentId}:http://100.64.0.9:3773@${LAN_TARGET.connectionId}`;
-      const sshProfile = new SshConnectionProfile({ ...SSH_PROFILE, environmentId });
+      const named = (label: string) =>
+        ({
+          version: 1,
+          type: "snapshot",
+          config: { environment: { label } } as unknown as ServerConfig,
+        }) satisfies ServerConfigStreamEvent;
+      const config = yield* SubscriptionRef.make<ServerConfigStreamEvent>(named(LAN_TARGET.label));
       const harness = yield* makeHarness(
-        [
-          new BearerConnectionTarget({ ...LAN_TARGET, connectionId: learnedId }),
-          LAN_TARGET,
-          new SshConnectionTarget({ ...SSH_CONNECTION, environmentId }),
-          SECOND_RELAY_TARGET,
-        ],
-        [
-          new BearerConnectionProfile({ ...LAN_PROFILE, connectionId: learnedId, learned: true }),
-          LAN_PROFILE,
-          sshProfile,
-        ],
-        [[LAN_TARGET.connectionId, BEARER_CREDENTIAL]],
-      );
-      yield* Effect.gen(function* () {
-        const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
-        yield* awaitConnectionState(
-          registry,
-          environmentId,
-          (state) => state.phase === "connected",
-        );
-        const profiles = yield* Ref.get(harness.storedProfiles);
-
-        yield* registry.setLabel(environmentId, "  Studio  ");
-
-        expect(
-          routesOf(yield* Ref.get(harness.storedTargets), environmentId).map(
-            (target) => target.label,
-          ),
-        ).toEqual(["Studio", "Studio", "Studio"]);
-        expect(
-          (yield* SubscriptionRef.get(registry.entries)).get(environmentId)?.target.label,
-        ).toBe("Studio");
-        expect(
-          yield* registry.run(
-            environmentId,
-            EnvironmentSupervisor.EnvironmentSupervisor.pipe(
-              Effect.map((supervisor) => supervisor.target.label),
-            ),
-          ),
-        ).toBe("Studio");
-        yield* awaitConnectionState(
-          registry,
-          environmentId,
-          (state) => state.phase === "connected",
-        );
-        expect(yield* Ref.get(harness.storedProfiles)).toEqual(profiles);
-        expect((yield* Ref.get(harness.storedCredentials)).get(LAN_TARGET.connectionId)).toEqual(
-          BEARER_CREDENTIAL,
-        );
-
-        const error = yield* registry.setLabel(environmentId, "   ").pipe(Effect.flip);
-        expect(error._tag).toBe("ConnectionBlockedError");
-        const relayError = yield* registry
-          .setLabel(SECOND_RELAY_TARGET.environmentId, "Studio")
-          .pipe(Effect.flip);
-        expect(relayError._tag).toBe("ConnectionBlockedError");
-        expect(
-          routesOf(yield* Ref.get(harness.storedTargets), SECOND_RELAY_TARGET.environmentId).map(
-            (target) => target.label,
-          ),
-        ).toEqual([SECOND_RELAY_TARGET.label]);
-      }).pipe(Effect.provide(harness.layer), Effect.scoped);
-    }),
-  );
-
-  it.effect("a renamed environment keeps its label when a route is added or re-paired", () =>
-    Effect.gen(function* () {
-      const environmentId = LAN_TARGET.environmentId;
-      const harness = yield* makeHarness(
-        [LAN_TARGET],
+        [LAN_TARGET, RELAY_TARGET],
         [LAN_PROFILE],
         [[LAN_TARGET.connectionId, BEARER_CREDENTIAL]],
+        { configEvents: SubscriptionRef.changes(config) },
       );
       yield* Effect.gen(function* () {
         const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
@@ -2396,40 +2336,19 @@ describe("EnvironmentRegistry routes", () => {
           environmentId,
           (state) => state.phase === "connected",
         );
-        yield* registry.setLabel(environmentId, "Studio");
 
-        const secondTarget = new BearerConnectionTarget({
-          ...LAN_TARGET,
-          label: "server-name",
-          connectionId: "bearer:lan-2",
-        });
-        yield* registry.register(
-          lanRegistration(
-            secondTarget,
-            new BearerConnectionProfile({
-              ...LAN_PROFILE,
-              connectionId: secondTarget.connectionId,
-              label: secondTarget.label,
-              httpBaseUrl: "http://192.168.1.11:3773/",
-              wsBaseUrl: "ws://192.168.1.11:3773/",
-            }),
-          ),
+        yield* SubscriptionRef.set(config, named("Big Box"));
+        yield* SubscriptionRef.changes(registry.entries).pipe(
+          Stream.filter((entries) => entries.get(environmentId)?.target.label === "Big Box"),
+          Stream.runHead,
+          Effect.timeout("1 second"),
         );
-        yield* registry.register(
-          lanRegistration(
-            new BearerConnectionTarget({ ...LAN_TARGET, label: "server-name" }),
-            new BearerConnectionProfile({ ...LAN_PROFILE, label: "server-name" }),
-          ),
-        );
-
         expect(
           routesOf(yield* Ref.get(harness.storedTargets), environmentId).map(
             (target) => target.label,
           ),
-        ).toEqual(["Studio", "Studio"]);
-        expect(
-          (yield* SubscriptionRef.get(registry.entries)).get(environmentId)?.target.label,
-        ).toBe("Studio");
+        ).toEqual(["Big Box", "Big Box"]);
+        expect(yield* Ref.get(harness.sessions)).toHaveLength(1);
       }).pipe(Effect.provide(harness.layer), Effect.scoped);
     }),
   );

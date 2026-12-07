@@ -63,7 +63,8 @@ export function makeHeadlessGenerateLayer(configLayer: Layer.Layer<ServerConfig.
     Layer.provideMerge(layerRoot),
   );
 
-  const layerSettings = Layer.mergeAll(ServerSettings.layer, ServerEnvironment.layer).pipe(
+  const layerSettings = ServerEnvironment.layer.pipe(
+    Layer.provideMerge(ServerSettings.layer),
     Layer.provideMerge(layerStorage),
   );
 
