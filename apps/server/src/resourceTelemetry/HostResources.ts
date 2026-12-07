@@ -1,5 +1,3 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Effect has no free-space query.
-import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import type {
   HostPressure,
@@ -22,10 +20,8 @@ import * as Schedule from "effect/Schedule";
 import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
-import * as Config from "../config.ts";
 import {
   CALM,
-  diskLevel,
   heaviestAgents,
   nextPressureLevels,
   PRESSURE_RANK,
@@ -34,6 +30,7 @@ import {
   type PressureLevels,
   type PressureSample,
 } from "./HostPressureClassify.ts";
+import { makeHostDiskSampler } from "./HostDiskSampler.ts";
 import * as NativeTelemetryClient from "./NativeTelemetryClient.ts";
 
 export class HostResources extends Context.Service<
@@ -114,7 +111,6 @@ const make = Effect.fn("makeHostResources")(function* () {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const agentScope = yield* AgentScope.AgentScope;
   const nativeTelemetry = yield* NativeTelemetryClient.NativeTelemetryClient;
-  const config = yield* Config.ServerConfig;
   const levels = yield* Ref.make(CALM);
   const severeSince = yield* Ref.make<HostPressureSevereSince>({});
   const lastSampledAt = yield* Ref.make<number | null>(null);
@@ -129,50 +125,7 @@ const make = Effect.fn("makeHostResources")(function* () {
 
   const readFile = (path: string) => fs.readFileString(path).pipe(Effect.orElseSucceed(() => ""));
 
-  // libuv cannot cancel a started `statfs`, so a hung mount gets at most one in flight.
-  const pendingStatfs = new Set<string>();
-  const readDiskSpace = (directory: string) =>
-    Effect.promise(() => {
-      if (pendingStatfs.has(directory)) return Promise.resolve(null);
-      pendingStatfs.add(directory);
-      // An unreadable volume is reported as unknown, not as an error.
-      return NodeFSP.statfs(directory)
-        .catch(() => null)
-        .finally(() => pendingStatfs.delete(directory));
-    }).pipe(
-      // A hung network mount must not hold the sample.
-      Effect.timeoutOption("1 second"),
-      Effect.map((stats) =>
-        stats._tag === "Some" && stats.value !== null
-          ? {
-              free: stats.value.bavail * stats.value.bsize,
-              total: stats.value.blocks * stats.value.bsize,
-            }
-          : null,
-      ),
-    );
-
-  // The volume under the most pressure decides, so a severe small volume is not hidden by a larger one.
-  const diskSpace = Effect.gen(function* () {
-    const previous = (yield* Ref.get(levels)).disk;
-    const volumes = yield* Effect.forEach(
-      [...new Set([config.baseDir, config.worktreesDir])],
-      readDiskSpace,
-      { concurrency: "unbounded" },
-    );
-    const rank = (volume: { free: number; total: number }) =>
-      PRESSURE_RANK[diskLevel(previous, volume.free, volume.total)];
-    return volumes.reduce<{ free: number; total: number } | null>(
-      (chosen, volume) =>
-        volume !== null &&
-        (chosen === null ||
-          rank(volume) > rank(chosen) ||
-          (rank(volume) === rank(chosen) && volume.free < chosen.free))
-          ? volume
-          : chosen,
-      null,
-    );
-  });
+  const { diskSpace, sampleDisks } = yield* makeHostDiskSampler({ levels, readFile });
 
   // Untraced: it runs every few seconds while a client listens.
   const samplePressure = Effect.fnUntraced(function* () {
@@ -418,7 +371,7 @@ const make = Effect.fn("makeHostResources")(function* () {
         memoryMax - (memoryCurrent - reclaimable),
       );
     }
-    const disk = yield* diskSpace;
+    const { disk, disks } = yield* sampleDisks;
     return {
       sampledAt: DateTime.toEpochMillis(yield* DateTime.now),
       cpuUtilization,
@@ -427,6 +380,7 @@ const make = Effect.fn("makeHostResources")(function* () {
       totalMemoryBytes,
       diskFreeBytes: disk?.free ?? null,
       diskTotalBytes: disk?.total ?? null,
+      ...(disks.length > 0 ? { disks } : {}),
     };
   });
 

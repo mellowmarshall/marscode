@@ -26,6 +26,7 @@ import {
 } from "../../lib/diffRendering";
 import { PREFERRED_HIGHLIGHTER } from "../../lib/syntaxHighlighting";
 import ChatMarkdown from "../ChatMarkdown";
+import type { MarkdownExtensions } from "../../markdown/wordsHast";
 import { EnvironmentContextChip } from "../EnvironmentContextChip";
 import { ThreadContextChip } from "../ThreadContextChip";
 import { ResponseReplyCard } from "./AssistantCitationChip";
@@ -53,6 +54,7 @@ import {
   reviewCommentSectionText,
 } from "~/lib/composerContextRecords";
 import { formatComposerContextReference } from "@t3tools/shared/composerContextReferences";
+import { isUserAuthoredReviewComment } from "@t3tools/shared/reviewCommentFormat";
 import { ContextChip, ContextChipLabel, type ContextChipKind } from "../ContextChip";
 import { createContextPresentationRegistry } from "../contextPresentationRegistry";
 import type { ChatMarkdownContextReference } from "../ChatMarkdown";
@@ -587,6 +589,8 @@ export function UserMessageContextReferenceChip(props: {
   });
 }
 
+const USER_MESSAGE_MARKDOWN: MarkdownExtensions = { userMessage: true };
+
 function UserMessageReviewCommentCard({ comment }: { comment: ReviewCommentContext }) {
   const m = useMessages();
   const renderedAppearance = useRenderedAppearance();
@@ -615,6 +619,7 @@ function UserMessageReviewCommentCard({ comment }: { comment: ReviewCommentConte
             parseRawHtml={false}
             lineBreaks
             outputHighlightingMode="off"
+            extensions={isUserAuthoredReviewComment(comment) ? USER_MESSAGE_MARKDOWN : undefined}
           />
         </div>
       )}

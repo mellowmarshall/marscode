@@ -323,6 +323,10 @@
       "types": "./src/composerContextClipboard.ts",
       "import": "./src/composerContextClipboard.ts"
     },
+    "./reviewCommentFormat": {
+      "types": "./src/reviewCommentFormat.ts",
+      "import": "./src/reviewCommentFormat.ts"
+    },
     "./terminalLabels": {
       "types": "./src/terminalLabels.ts",
       "import": "./src/terminalLabels.ts"
