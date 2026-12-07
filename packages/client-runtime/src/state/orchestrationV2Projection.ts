@@ -38,7 +38,7 @@ export function getProjectionArrayReplacementIndex(
   return arrayReplacements.get(previous)?.get(next);
 }
 
-function replaceProjectionArrayItem<T>(
+export function replaceProjectionArrayItem<T>(
   items: ReadonlyArray<T>,
   index: number,
   item: T,
@@ -75,7 +75,7 @@ function latestBodies(projection: OrchestrationV2ThreadProjection): DedupedBodyS
   };
 }
 
-function removeVisibleItem(
+export function removeVisibleItem(
   rows: OrchestrationV2ThreadProjection["visibleTurnItems"],
   sourceItemId: OrchestrationV2TurnItem["id"],
 ): OrchestrationV2ThreadProjection["visibleTurnItems"] {
@@ -90,7 +90,7 @@ function renumberVisibleItems(
   return rows.map((row, position) => (row.position === position ? row : { ...row, position }));
 }
 
-function shouldShowLocalTurnItem(
+export function shouldShowLocalTurnItem(
   projection: OrchestrationV2ThreadProjection,
   item: OrchestrationV2TurnItem,
 ): boolean {
@@ -194,7 +194,7 @@ function isBelowPartialWindow(
   return oldest !== null && item.ordinal < oldest;
 }
 
-function upsertVisibleTurnItem(
+export function upsertVisibleTurnItem(
   projection: OrchestrationV2ThreadProjection,
   item: OrchestrationV2TurnItem,
   partialTimeline: boolean,

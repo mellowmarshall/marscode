@@ -6,6 +6,7 @@ import type {
 import { boundedSnapshotProjection } from "@t3tools/shared/orchestrationV2BoundedSnapshot";
 
 import { applyOrchestrationV2ProjectionEvent } from "./orchestrationV2Projection.ts";
+import { applyOrchestrationV2ThreadTextDelta } from "./orchestrationV2TextDelta.ts";
 import {
   mergeOlderHistoryIntoProjection,
   mergeOlderSubagentsIntoProjection,
@@ -54,6 +55,19 @@ export function applyThreadStreamItem(
   }
   if (item.kind === "synchronized" || item.sequence <= state.sequence) return state;
   if (item.kind === "unknown-event") return { ...state, sequence: item.sequence };
+  if (item.kind === "text-delta") {
+    const projection = applyOrchestrationV2ThreadTextDelta(
+      state.projection,
+      item,
+      state.partial === null ? undefined : { partialTimeline: true, ...state.partial },
+    );
+    if (projection === null) return state;
+    return {
+      ...state,
+      projection,
+      sequence: item.sequence,
+    };
+  }
   const projection =
     applyOrchestrationV2ProjectionEvent(
       state.projection,
