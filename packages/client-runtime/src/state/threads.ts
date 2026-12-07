@@ -46,10 +46,8 @@ import {
   subscriptionRetryDelay,
 } from "../rpc/client.ts";
 import { parseThreadKey, threadKey } from "./entities.ts";
-import {
-  applyOrchestrationV2ProjectionEvent,
-  applyOrchestrationV2ThreadTextDelta,
-} from "./orchestrationV2Projection.ts";
+import { applyOrchestrationV2ProjectionEvent } from "./orchestrationV2Projection.ts";
+import { applyOrchestrationV2ThreadTextDelta } from "./orchestrationV2TextDelta.ts";
 import { THREAD_SNAPSHOT_IDLE_TTL_MS } from "./threadRetention.ts";
 import { followStreamInEnvironment } from "./runtime.ts";
 import * as ThreadHistoryController from "./threadHistoryController.ts";

@@ -23,9 +23,9 @@ import * as DateTime from "effect/DateTime";
 
 import {
   applyOrchestrationV2ProjectionEvent,
-  applyOrchestrationV2ThreadTextDelta,
   getProjectionArrayReplacementIndex,
 } from "./orchestrationV2Projection.ts";
+import { applyOrchestrationV2ThreadTextDelta } from "./orchestrationV2TextDelta.ts";
 
 const now = DateTime.makeUnsafe("2026-06-20T00:00:00.000Z");
 const threadId = ThreadId.make("thread-reducer");

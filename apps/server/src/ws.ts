@@ -168,8 +168,8 @@ import {
   isThreadReplayRawPayloadSafe,
   threadReplayEncodedBytes,
   THREAD_RESUME_MAX_REPLAY_EVENTS,
-  withLiveTextDeltas,
 } from "./orchestration-v2/ThreadStream.ts";
+import { withLiveTextDeltas } from "./orchestration-v2/ThreadStreamTextDeltas.ts";
 import {
   buildBoundedThreadProjection,
   THREAD_HISTORY_PAGE_POLICY,

@@ -27,10 +27,8 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { boundedSnapshotProjection } from "@t3tools/shared/orchestrationV2BoundedSnapshot";
 
-import {
-  applyOrchestrationV2ProjectionEvent,
-  applyOrchestrationV2ThreadTextDelta,
-} from "../../../../packages/client-runtime/src/state/orchestrationV2Projection.ts";
+import { applyOrchestrationV2ProjectionEvent } from "../../../../packages/client-runtime/src/state/orchestrationV2Projection.ts";
+import { applyOrchestrationV2ThreadTextDelta } from "../../../../packages/client-runtime/src/state/orchestrationV2TextDelta.ts";
 import {
   buildBoundedThreadStreamSnapshot,
   decideThreadResume,
@@ -39,8 +37,8 @@ import {
   THREAD_RESUME_MAX_RAW_PAYLOAD_BYTES,
   THREAD_RESUME_MAX_REPLAY_ENCODED_BYTES,
   THREAD_RESUME_MAX_REPLAY_EVENTS,
-  withLiveTextDeltas,
 } from "./ThreadStream.ts";
+import { withLiveTextDeltas } from "./ThreadStreamTextDeltas.ts";
 import { makeLiveBodyDeduper, projectDomainEventForWire } from "./WireProjection.ts";
 
 const NOW = DateTime.makeUnsafe("2026-09-08T00:00:00.000Z");
