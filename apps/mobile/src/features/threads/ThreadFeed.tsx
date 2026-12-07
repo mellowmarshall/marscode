@@ -56,6 +56,7 @@ import {
 } from "./worktree-setup-card";
 import * as Haptics from "expo-haptics";
 import { KeyboardAwareLegendList } from "@legendapp/list/keyboard";
+import { KeyboardController } from "react-native-keyboard-controller";
 import { useViewabilityAmount, type LegendListRef } from "@legendapp/list/react-native";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { HandoffEndpoints } from "@t3tools/client-runtime/handoff";
@@ -339,6 +340,10 @@ import {
   THREAD_FEED_MAINTAIN_SCROLL_AT_END_THRESHOLD,
 } from "./threadFeedEndFollow";
 import { useMessageTimeFormatter } from "./useMessageTimeFormatter";
+
+// iOS interactive dismissal starts only once the finger reaches the keyboard, below the floating
+// composer, so a drag toward older messages dismisses it explicitly.
+const KEYBOARD_DISMISS_DRAG_DISTANCE = 16;
 
 const WIDE_MARKDOWN_BLOCK_OPTIONS = {
   // iOS blockquotes and selectable text measure separately; definite bubble width matches UIKit's drawing width.
@@ -3771,11 +3776,20 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     onIsAtEndChange?.(settling || state.isAtEnd || state.isFollowingEnd);
   };
   const handleMetricsChange = () => reportMetrics(loadedListKey === feedThreadKey);
+  const keyboardDismissDragOriginRef = useRef<number | null>(null);
   const handleScroll = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
     reportHeaderMaterialVisibility(
       event.nativeEvent.contentOffset.y + (usesNativeAutomaticInsets ? barInset : 0) > 6,
     );
     handleMetricsChange();
+    const dragOrigin = keyboardDismissDragOriginRef.current;
+    if (
+      dragOrigin !== null &&
+      dragOrigin - event.nativeEvent.contentOffset.y > KEYBOARD_DISMISS_DRAG_DISTANCE
+    ) {
+      keyboardDismissDragOriginRef.current = null;
+      void KeyboardController.dismiss();
+    }
   };
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to the list's end state to report it to the parent
   useLayoutEffect(() => {
@@ -4351,6 +4365,15 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             onLayout={handleMetricsChange}
             onItemSizeChanged={handleItemSizeChanged}
             onScroll={handleScroll}
+            onScrollBeginDrag={(event) => {
+              keyboardDismissDragOriginRef.current =
+                Platform.OS === "ios" && KeyboardController.isVisible()
+                  ? event.nativeEvent.contentOffset.y
+                  : null;
+            }}
+            onScrollEndDrag={() => {
+              keyboardDismissDragOriginRef.current = null;
+            }}
             scrollEventThrottle={16}
             ListHeaderComponent={
               <>

@@ -38,7 +38,6 @@ export function ModelRowContent(
   props: ModelRowProps &
     RowSelectionProps & {
       readonly labelNumberOfLines: number;
-      readonly selectedClassName?: string;
     },
 ) {
   const gt = useGT();
@@ -46,10 +45,9 @@ export function ModelRowContent(
     <View
       style={props.minimumHeight === undefined ? undefined : { minHeight: props.minimumHeight }}
       className={cn(
-        "mx-4 min-h-[44px] flex-row items-center gap-2 bg-grouped-card px-4 android:min-h-[48px]",
-        props.selectedClassName,
-        props.isFirst && "rounded-t-2xl",
-        props.isLast ? "rounded-b-2xl" : "border-b border-border-subtle",
+        "mx-4 min-h-[44px] flex-row items-center bg-grouped-card pl-4 pr-1 android:min-h-[48px] android:pr-0.5",
+        props.isFirst && "rounded-t-2xl pt-1",
+        props.isLast ? "rounded-b-2xl pb-1" : "border-b border-border-subtle",
       )}
     >
       <Pressable
@@ -64,7 +62,7 @@ export function ModelRowContent(
         onPress={props.onPress}
       >
         {props.leadingSelection}
-        <View className="min-w-0 flex-1">
+        <View className="min-w-0 flex-1 py-1.5">
           <View className="flex-row items-center gap-2">
             <Text
               className="min-w-0 shrink text-base font-t3-medium text-foreground"
