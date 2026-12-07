@@ -230,7 +230,7 @@ function ProviderSetupActions({
                 <T>Uses the custom binary path below. Installation keeps that path.</T>
               </p>
             ) : null}
-            {!installed && !provider.setup?.canInstall ? (
+            {!installed && !provider.setup?.canInstall && !usesCustomBinary ? (
               <p className="text-muted-foreground">
                 <T>
                   Automatic installation unavailable. Set a binary path or use another environment.
@@ -284,7 +284,7 @@ function ProviderSetupActions({
                   >
                     <T>Cancel installation</T>
                   </Button>
-                ) : !installActive && provider.setup?.canInstall ? (
+                ) : !installActive && provider.setup?.canInstall && !usesCustomBinary ? (
                   <Button
                     size="sm"
                     variant="outline"
