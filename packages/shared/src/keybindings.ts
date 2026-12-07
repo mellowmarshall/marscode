@@ -1,4 +1,5 @@
 import {
+  canonicalJsonDigest,
   type KeybindingRule,
   type KeybindingShortcut,
   type KeybindingWhenNode,
@@ -392,6 +393,12 @@ export function compileResolvedKeybindingsConfig(
 }
 
 export const DEFAULT_RESOLVED_KEYBINDINGS = compileResolvedKeybindingsConfig(DEFAULT_KEYBINDINGS);
+
+/** Compiled defaults digest gating overrides-only wire keybindings; mismatches fall back to full rules. */
+export const KEYBINDINGS_DEFAULTS_DIGEST = canonicalJsonDigest({
+  maxCount: MAX_KEYBINDINGS_COUNT,
+  defaults: DEFAULT_RESOLVED_KEYBINDINGS,
+});
 
 export function mergeWithDefaultKeybindings(
   custom: ResolvedKeybindingsConfig,
