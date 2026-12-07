@@ -65,6 +65,8 @@ describe("ciObservedDeps classification, validation, and dpkg graph pruning", ()
     expect(isSafeAptPackageName("foo;rm")).toBe(false);
     expect(isSafeAptPackageName("strace")).toBe(false);
     expect(isSafeAptPackageName("cerno")).toBe(false);
+    expect(isSafeAptPackageName("tailscale")).toBe(false);
+    expect(isSafeAptPackageName("tailscale-archive-keyring")).toBe(false);
     expect(isSafeAptPackageName("gcc-15-aarch64-linux-gnu")).toBe(false);
     expect(isSafeAptPackageName("linux-image-generic")).toBe(false);
     expect(isSafeAptPackageName("python3.12")).toBe(false);
@@ -147,7 +149,14 @@ describe("ciObservedDeps classification, validation, and dpkg graph pruning", ()
           "vp",
           "marscode-host-guard",
         ],
-        aptPackages: ["poppler-utils", "tesseract-ocr", "golang-go", "graphviz"],
+        aptPackages: [
+          "poppler-utils",
+          "tesseract-ocr",
+          "golang-go",
+          "graphviz",
+          "tailscale",
+          "tailscale-archive-keyring",
+        ],
       },
     });
     expect(res.tools).toEqual(["cc", "go", "pdftoppm", "tesseract", "vp"]);

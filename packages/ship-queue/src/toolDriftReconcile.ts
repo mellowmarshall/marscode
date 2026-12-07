@@ -1,6 +1,4 @@
 // @effect-diagnostics nodeBuiltinImport:off globalDate:off - Bounded, non-root automated CI host tool-drift convergence loop with per-host backoff and dedup.
-import * as NodeCrypto from "node:crypto";
-import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
 import { loadCiHostsManifest, resolveCiHostsPath } from "./ciHosts.ts";
@@ -15,6 +13,12 @@ import {
   type HostToolDrift,
   type ToolDriftReport,
 } from "./toolDrift.ts";
+import {
+  isPermanentRootProvisionError,
+  mergeAndWriteReconcileState,
+  readToolDriftReconcileState,
+  type HostReconcileState,
+} from "./toolDriftReconcileState.ts";
 import { buildHostRootGrantPlan, type RootDriftApprovalFn } from "./toolDriftRootApproval.ts";
 
 export const DEFAULT_DRIFT_SWEEP_INTERVAL_MS = 5 * 60_000;
@@ -22,22 +26,6 @@ export const DEFAULT_MIN_RETRY_BACKOFF_MS = 5 * 60_000;
 export const DEFAULT_MAX_RETRY_BACKOFF_MS = 60 * 60_000;
 export const DEFAULT_SUCCESS_COOLDOWN_MS = 10 * 60_000;
 export const DEFAULT_MAX_HOSTS_PER_PASS = 2;
-
-export interface HostReconcileState {
-  readonly lastAttemptAtMs: number;
-  readonly consecutiveFailures: number;
-  readonly nextEligibleAtMs: number;
-  readonly lastError?: string | undefined;
-  readonly lastInstalledTools?: ReadonlyArray<string> | undefined;
-  readonly lastRootRequestId?: string | undefined;
-  readonly lastRootRequestAtMs?: number | undefined;
-}
-
-export interface ToolDriftReconcilePersistedState {
-  readonly schema: 1;
-  readonly lastSweepAtMs: number;
-  readonly hosts: Readonly<Record<string, HostReconcileState>>;
-}
 
 export interface ReconcileToolDriftInput {
   readonly queueRoot: string;
@@ -85,84 +73,6 @@ export interface ReconcileToolDriftResult {
 
 const inFlightHosts = new Set<string>();
 
-export function toolDriftReconcileStatePath(queueRoot: string): string {
-  return NodePath.join(queueRoot, "hosts", "tool-drift-reconcile.json");
-}
-
-export function readToolDriftReconcileState(queueRoot: string): ToolDriftReconcilePersistedState {
-  const filePath = toolDriftReconcileStatePath(queueRoot);
-  if (!NodeFS.existsSync(filePath)) {
-    return { schema: 1, lastSweepAtMs: 0, hosts: {} };
-  }
-  try {
-    const raw = JSON.parse(NodeFS.readFileSync(filePath, "utf8")) as Record<string, unknown>;
-    const lastSweepAtMs =
-      typeof raw.lastSweepAtMs === "number" && Number.isFinite(raw.lastSweepAtMs)
-        ? raw.lastSweepAtMs
-        : 0;
-    const rawHosts =
-      raw.hosts && typeof raw.hosts === "object" && !Array.isArray(raw.hosts)
-        ? (raw.hosts as Record<string, unknown>)
-        : {};
-    const hosts: Record<string, HostReconcileState> = {};
-    for (const [name, item] of Object.entries(rawHosts)) {
-      if (!item || typeof item !== "object" || Array.isArray(item)) continue;
-      const rec = item as Record<string, unknown>;
-      hosts[name] = {
-        lastAttemptAtMs:
-          typeof rec.lastAttemptAtMs === "number" && Number.isFinite(rec.lastAttemptAtMs)
-            ? rec.lastAttemptAtMs
-            : 0,
-        consecutiveFailures:
-          typeof rec.consecutiveFailures === "number" &&
-          Number.isInteger(rec.consecutiveFailures) &&
-          rec.consecutiveFailures >= 0
-            ? rec.consecutiveFailures
-            : 0,
-        nextEligibleAtMs:
-          typeof rec.nextEligibleAtMs === "number" && Number.isFinite(rec.nextEligibleAtMs)
-            ? rec.nextEligibleAtMs
-            : 0,
-        ...(typeof rec.lastError === "string" ? { lastError: rec.lastError } : {}),
-        ...(Array.isArray(rec.lastInstalledTools)
-          ? {
-              lastInstalledTools: rec.lastInstalledTools.filter(
-                (t): t is string => typeof t === "string",
-              ),
-            }
-          : {}),
-        ...(typeof rec.lastRootRequestId === "string"
-          ? { lastRootRequestId: rec.lastRootRequestId }
-          : {}),
-        ...(typeof rec.lastRootRequestAtMs === "number" && Number.isFinite(rec.lastRootRequestAtMs)
-          ? { lastRootRequestAtMs: rec.lastRootRequestAtMs }
-          : {}),
-      };
-    }
-    return { schema: 1, lastSweepAtMs, hosts };
-  } catch {
-    return { schema: 1, lastSweepAtMs: 0, hosts: {} };
-  }
-}
-
-function mergeAndWriteReconcileState(
-  queueRoot: string,
-  sweepAtMs: number,
-  updatedHosts: Readonly<Record<string, HostReconcileState>>,
-): void {
-  const latest = readToolDriftReconcileState(queueRoot);
-  const merged: ToolDriftReconcilePersistedState = {
-    schema: 1,
-    lastSweepAtMs: Math.max(latest.lastSweepAtMs, sweepAtMs),
-    hosts: { ...latest.hosts, ...updatedHosts },
-  };
-  const filePath = toolDriftReconcileStatePath(queueRoot);
-  NodeFS.mkdirSync(NodePath.dirname(filePath), { recursive: true, mode: 0o700 });
-  const tmp = `${filePath}.tmp.${process.pid}.${NodeCrypto.randomUUID()}`;
-  NodeFS.writeFileSync(tmp, `${JSON.stringify(merged, null, 2)}\n`, { mode: 0o600 });
-  NodeFS.renameSync(tmp, filePath);
-}
-
 function prioritizeDriftedHosts(report: ToolDriftReport): ReadonlyArray<HostToolDrift> {
   const urgentHosts = new Set<string>();
   for (const repo of report.repos) {
@@ -206,7 +116,8 @@ export function releaseInFlightHost(queueRoot: string, hostName: string): void {
 export async function reconcileToolDrift(
   input: ReconcileToolDriftInput,
 ): Promise<ReconcileToolDriftResult> {
-  const nowMs = (input.deps?.nowMs ?? (() => Date.now()))();
+  const nowFn = input.deps?.nowMs ?? (() => Date.now());
+  const sweepStartMs = nowFn();
   const maxHosts = Math.max(1, input.maxHostsPerPass ?? DEFAULT_MAX_HOSTS_PER_PASS);
   const minBackoffMs = Math.max(1_000, input.minRetryBackoffMs ?? DEFAULT_MIN_RETRY_BACKOFF_MS);
   const maxBackoffMs = Math.max(minBackoffMs, input.maxBackoffMs ?? DEFAULT_MAX_RETRY_BACKOFF_MS);
@@ -275,12 +186,18 @@ export async function reconcileToolDrift(
         : null;
     if (grantPlan) rootGrantRequests.push(grantPlan.request);
 
+    const hostCheckMs = nowFn();
+    const rootBlocked =
+      Boolean(grantPlan) &&
+      !input.force &&
+      prevHostState?.blockedRootRequestId === grantPlan?.request.request;
     const rootCooledDown =
       !grantPlan ||
+      rootBlocked ||
       (!input.force &&
         prevHostState?.lastRootRequestId === grantPlan.request.request &&
         prevHostState.lastRootRequestAtMs !== undefined &&
-        nowMs - prevHostState.lastRootRequestAtMs < maxBackoffMs);
+        hostCheckMs - prevHostState.lastRootRequestAtMs < maxBackoffMs);
     const canAskRoot = Boolean(grantPlan && input.requestRootApproval && !rootCooledDown);
     const hasWork = autoSpecs.length > 0 || canAskRoot;
 
@@ -296,7 +213,7 @@ export async function reconcileToolDrift(
       }
       break;
     }
-    if (!input.force && prevHostState && nowMs < prevHostState.nextEligibleAtMs) {
+    if (!input.force && prevHostState && hostCheckMs < prevHostState.nextEligibleAtMs) {
       skippedBackoff.push(hostDrift.host);
       if (hostDrift.rootRequiredTools.length > 0) {
         skippedRootRequired.push({ host: hostDrift.host, tools: hostDrift.rootRequiredTools });
@@ -314,12 +231,16 @@ export async function reconcileToolDrift(
     let nextRootMeta: {
       readonly lastRootRequestId?: string | undefined;
       readonly lastRootRequestAtMs?: number | undefined;
+      readonly blockedRootRequestId?: string | undefined;
     } = {
       ...(prevHostState?.lastRootRequestId
         ? { lastRootRequestId: prevHostState.lastRootRequestId }
         : {}),
       ...(prevHostState?.lastRootRequestAtMs !== undefined
         ? { lastRootRequestAtMs: prevHostState.lastRootRequestAtMs }
+        : {}),
+      ...(prevHostState?.blockedRootRequestId
+        ? { blockedRootRequestId: prevHostState.blockedRootRequestId }
         : {}),
     };
 
@@ -336,10 +257,11 @@ export async function reconcileToolDrift(
           automatedRoot: grantPlan.automatedRoot,
           reason: `Install cataloged CI apt tools (${grantPlan.tools.join(", ")}) on ${hostDrift.host} for ${hostDrift.affectedRepos.join(", ")}`,
         });
+        const approvalAtMs = nowFn();
         if (!approval.transient) {
           nextRootMeta = {
             lastRootRequestId: grantPlan.request.request,
-            lastRootRequestAtMs: nowMs,
+            lastRootRequestAtMs: approvalAtMs,
           };
           updatedHosts[hostDrift.host] = {
             lastAttemptAtMs: prevHostState?.lastAttemptAtMs ?? 0,
@@ -393,29 +315,59 @@ export async function reconcileToolDrift(
         onProgress: input.onProgress,
         deps: input.deps,
       });
+      const finishedAtMs = nowFn();
       if (prov.ok) {
         const installed = prov.installedTools ?? [];
         if (installed.length > 0) {
           provisioned.push({ host: hostDrift.host, tools: installed });
         }
+        const clearBlocked = approvedRootTools.length > 0 || !grantPlan;
+        const successRootMeta = clearBlocked
+          ? {
+              ...(nextRootMeta.lastRootRequestId
+                ? { lastRootRequestId: nextRootMeta.lastRootRequestId }
+                : {}),
+              ...(nextRootMeta.lastRootRequestAtMs !== undefined
+                ? { lastRootRequestAtMs: nextRootMeta.lastRootRequestAtMs }
+                : {}),
+            }
+          : nextRootMeta;
         updatedHosts[hostDrift.host] = {
-          lastAttemptAtMs: nowMs,
+          lastAttemptAtMs: finishedAtMs,
           consecutiveFailures: 0,
-          nextEligibleAtMs: nowMs + successCooldownMs,
+          nextEligibleAtMs: finishedAtMs + successCooldownMs,
           lastInstalledTools: installed,
-          ...nextRootMeta,
+          ...successRootMeta,
         };
       } else {
         const failures = (prevHostState?.consecutiveFailures ?? 0) + 1;
         const backoff = Math.min(maxBackoffMs, minBackoffMs * 2 ** (failures - 1));
         failed.push({ host: hostDrift.host, error: prov.message });
-        // Do not suppress root re-approval longer than retry backoff after a transient install failure.
+        const rootPermanentFailure =
+          approvedRootTools.length > 0 &&
+          Boolean(grantPlan) &&
+          isPermanentRootProvisionError(prov.message);
+        if (rootPermanentFailure) {
+          input.onProgress?.(
+            `PROVISION host=${hostDrift.host} root result=blocked_until_changed: ${prov.message}`,
+          );
+        }
+        const failedRootMeta =
+          approvedRootTools.length > 0 && grantPlan
+            ? {
+                lastRootRequestId: grantPlan.request.request,
+                lastRootRequestAtMs: finishedAtMs,
+                ...(rootPermanentFailure
+                  ? { blockedRootRequestId: grantPlan.request.request }
+                  : {}),
+              }
+            : nextRootMeta;
         updatedHosts[hostDrift.host] = {
-          lastAttemptAtMs: nowMs,
+          lastAttemptAtMs: finishedAtMs,
           consecutiveFailures: failures,
-          nextEligibleAtMs: nowMs + backoff,
+          nextEligibleAtMs: finishedAtMs + backoff,
           lastError: prov.message,
-          ...(approvedRootTools.length === 0 ? nextRootMeta : {}),
+          ...failedRootMeta,
         };
       }
     } finally {
@@ -423,7 +375,7 @@ export async function reconcileToolDrift(
     }
   }
 
-  mergeAndWriteReconcileState(input.queueRoot, nowMs, updatedHosts);
+  mergeAndWriteReconcileState(input.queueRoot, Math.max(sweepStartMs, nowFn()), updatedHosts);
 
   let afterReport = beforeRes.report;
   if (provisioned.length > 0) {
