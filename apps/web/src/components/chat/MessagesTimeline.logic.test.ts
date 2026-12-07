@@ -37,6 +37,7 @@ import {
   resolveTimelineMinimapHitStrip,
   type MessagesTimelineRow,
   workEntryDisplayLabel,
+  workEntryIsVisibleInGroup,
   workEntryReadOutput,
 } from "./MessagesTimeline.logic";
 import { workEntryIconName } from "./TimelineWorkEntryRow.logic";
@@ -5492,4 +5493,46 @@ describe("workEntryReadOutput", () => {
       ),
     ).toBe("/workspace/t3code/src/app.ts\n~/.claude/CLAUDE.md\n~/.gitconfig");
   });
+});
+
+it("keeps compacted reasoning entries visible in work groups when textOmitted is set", () => {
+  const threadId = ThreadId.make("thread-reasoning-visible");
+  const now = DateTime.makeUnsafe("2026-06-20T00:00:00.000Z");
+  const item: OrchestrationV2TurnItem = {
+    id: TurnItemId.make("reasoning-omitted"),
+    threadId,
+    runId: null,
+    nodeId: null,
+    providerThreadId: null,
+    providerTurnId: null,
+    nativeItemRef: null,
+    parentItemId: null,
+    ordinal: 1,
+    status: "completed",
+    title: null,
+    startedAt: now,
+    completedAt: now,
+    updatedAt: now,
+    type: "reasoning",
+    text: "",
+    textOmitted: true,
+    streaming: false,
+  };
+  const projected: OrchestrationV2ProjectedTurnItem = {
+    position: 0,
+    visibility: "local",
+    sourceThreadId: threadId,
+    sourceItemId: item.id,
+    item,
+  };
+  expect(
+    workEntryIsVisibleInGroup({
+      id: String(item.id),
+      createdAt: "2026-06-20T00:00:00.000Z",
+      label: "Thinking",
+      tone: "thinking",
+      itemType: "reasoning",
+      projectedItem: projected,
+    }),
+  ).toBe(true);
 });

@@ -22,6 +22,11 @@ import {
   omitToolOutputImageData,
   toolOutputImages,
 } from "@t3tools/shared/toolOutput";
+import {
+  compactSubagentRecordForWire,
+  compactTurnItemBodyForWire,
+  computeCheckpointFilesTotal,
+} from "./WireProjectionPreviews.ts";
 
 // A checkpoint over vendored or generated trees can list 15k+ files; the card needs a prefix.
 const MAX_WIRE_CHECKPOINT_FILES = 200;
@@ -30,6 +35,10 @@ const MAX_DYNAMIC_VALUE_BYTES = 16_384;
 const MAX_ON_DEMAND_BYTES = 256 * 1024;
 const TRUNCATION_MARKER = "\n… output truncated for transport";
 const TRUNCATION_MARKER_BYTES = Buffer.byteLength(TRUNCATION_MARKER, "utf8");
+
+interface WireProjectionOptions {
+  readonly compactItemBodies?: boolean;
+}
 
 function truncateDetail(
   value: string | undefined,
@@ -117,16 +126,10 @@ function capCheckpointFiles<T extends CheckpointFiles>(value: T): T {
   }
   const cached = cappedCheckpointFiles.get(value);
   if (cached !== undefined) return cached as T;
-  let additions = 0;
-  let deletions = 0;
-  for (const file of value.files) {
-    additions += file.additions;
-    deletions += file.deletions;
-  }
   const capped = {
     ...value,
     files: value.files.slice(0, MAX_WIRE_CHECKPOINT_FILES),
-    filesTotal: { count: value.files.length, additions, deletions },
+    filesTotal: computeCheckpointFilesTotal(value.files),
   };
   cappedCheckpointFiles.set(value, capped);
   return capped;
@@ -155,7 +158,7 @@ function capCheckpointItemFiles(item: OrchestrationV2TurnItem): OrchestrationV2T
   return item.type === "checkpoint" ? capCheckpointFiles(item) : item;
 }
 
-export function projectTurnItemForWire(item: OrchestrationV2TurnItem): OrchestrationV2TurnItem {
+function projectTurnItemForWireBase(item: OrchestrationV2TurnItem): OrchestrationV2TurnItem {
   switch (item.type) {
     case "checkpoint":
       return capCheckpointFiles(item);
@@ -200,6 +203,14 @@ export function projectTurnItemForWire(item: OrchestrationV2TurnItem): Orchestra
     default:
       return item;
   }
+}
+
+export function projectTurnItemForWire(
+  item: OrchestrationV2TurnItem,
+  options?: WireProjectionOptions,
+): OrchestrationV2TurnItem {
+  const projected = projectTurnItemForWireBase(item);
+  return options?.compactItemBodies === true ? compactTurnItemBodyForWire(projected) : projected;
 }
 
 function hasDynamicValue(value: unknown): boolean {
@@ -266,14 +277,26 @@ export function projectTurnItemForDetail(item: OrchestrationV2TurnItem): Orchest
         input: boundDynamicValue(item.input),
         output: boundToolOutput(item.output),
       };
-    case "subagent":
+    case "reasoning": {
+      if (item.textOmitted === undefined) return item;
+      const { textOmitted: _textOmitted, ...detail } = item;
+      return detail;
+    }
+    case "checkpoint": {
+      if (item.filesOmitted === undefined) return item;
+      const { filesOmitted: _filesOmitted, ...detail } = item;
+      return detail;
+    }
+    case "subagent": {
+      const { promptOmitted: _promptOmitted, resultOmitted: _resultOmitted, ...detail } = item;
       return {
-        ...item,
+        ...detail,
         prompt: truncateDetail(item.prompt, MAX_ON_DEMAND_BYTES) ?? "",
         progress: truncateDetail(item.progress, MAX_ON_DEMAND_BYTES),
         result:
           item.result === null ? null : (truncateDetail(item.result, MAX_ON_DEMAND_BYTES) ?? null),
       };
+    }
     case "file_change":
       return {
         ...projectTurnItemForWire(item),
@@ -303,13 +326,14 @@ export function projectContextHandoffForWire(
 
 export function projectThreadProjectionForWire(
   projection: OrchestrationV2ThreadProjection,
+  options?: WireProjectionOptions,
 ): OrchestrationV2ThreadProjection {
   const projectedById = new Map<string, OrchestrationV2TurnItem>();
   const project = (item: OrchestrationV2TurnItem) => {
     const key = `${item.threadId}:${item.id}`;
     const existing = projectedById.get(key);
     if (existing !== undefined) return existing;
-    const projected = projectTurnItemForWire(item);
+    const projected = projectTurnItemForWire(item, options);
     projectedById.set(key, projected);
     return projected;
   };
@@ -317,6 +341,9 @@ export function projectThreadProjectionForWire(
     ...projection,
     checkpoints: projection.checkpoints.map(capCheckpointFiles),
     contextHandoffs: projection.contextHandoffs.map(projectContextHandoffForWire),
+    ...(options?.compactItemBodies === true
+      ? { subagents: projection.subagents.map(compactSubagentRecordForWire) }
+      : {}),
     turnItems: projection.turnItems.map(project),
     visibleTurnItems: projection.visibleTurnItems.map((row) => ({
       ...row,
