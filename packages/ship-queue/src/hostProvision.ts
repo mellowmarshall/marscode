@@ -5,6 +5,7 @@ import * as NodePath from "node:path";
 
 import { shellSingleQuote } from "@t3tools/ssh/command";
 
+import { syncProvisionHostExceptions } from "./ciExceptionsSync.ts";
 import { loadCiHostsManifest, type CiHostEntry } from "./ciHosts.ts";
 import { expandManifestWithObservedDeps, isObservedAptToolName } from "./ciObservedDeps.ts";
 import { computeHostLacks, isToolOutOfScope } from "./ciToolVersion.ts";
@@ -479,6 +480,11 @@ export async function provisionCiHost(input: {
         }
       }
     }
+  }
+
+  if (host.ssh !== null && !onlyNames) {
+    const excErr = await syncProvisionHostExceptions(host, input.onProgress, input.deps);
+    if (excErr && !failed) failed = excErr;
   }
 
   return failed

@@ -6,6 +6,7 @@ import * as NodePath from "node:path";
 
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
+import { syncExceptionsToRemoteHost } from "./ciExceptionsSync.ts";
 import { defaultPassDeps, runPass } from "./passCli.ts";
 import { mergeIntentBlocks } from "./passCiBody.ts";
 import { passAttested, passReportOf } from "./passOutput.ts";
@@ -536,5 +537,102 @@ describe("pass output and the CI body", () => {
     expect(merged).toBe(
       "Closes #1\n\n## Contract Intent\n- REMOVE fleet b (gone)\n- ADD surface /a (why)\n\n## Surface Intent\n+ api /c\n",
     );
+  });
+
+  it("remote pass run asks the queue host to sync exceptions.json before running CI, fails closed on refusal, and warns when unreachable", async () => {
+    const fx = makePassRepo();
+    const workerHome = fx.env.HOME!;
+    const manifestPath = fx.env.SHIP_QUEUE_CI_HOSTS!;
+    const dataRoot = NodePath.join(fx.tmp, "data");
+    const queueHome = NodePath.join(fx.tmp, "queue-home");
+    const remoteExc = NodePath.join(workerHome, ".local", "lib", "exceptions.json");
+    const queueExc = NodePath.join(queueHome, ".local", "lib", "exceptions.json");
+    const payload = '{"repos":{"sample-repo":{"playbook":{"*":"waived"}}}}\n';
+    NodeFS.mkdirSync(NodePath.dirname(queueExc), { recursive: true });
+    NodeFS.writeFileSync(queueExc, payload, { mode: 0o644 });
+
+    // Manifest declares a separate queue host (ssh: null) and this host as a remote worker (ssh: worker-ssh).
+    NodeFS.writeFileSync(
+      manifestPath,
+      JSON.stringify({
+        schema: 1,
+        hosts: [
+          { name: "queue-ctrl", ssh: null, role: "ci", data_root: dataRoot },
+          { name: HOST, ssh: "worker-ssh", role: "ci", data_root: dataRoot },
+        ],
+        toolchain: {
+          git: { version: "*", probe: "git --version", install: null, base: true },
+        },
+      }),
+    );
+
+    const wt = fx.lane("feat/remote-pass-exc", { "README.md": "# updated\n" });
+    const bodyFile = NodePath.join(fx.tmp, "body.md");
+    NodeFS.writeFileSync(bodyFile, "Closes #1\n");
+
+    // 1. Queue host online: syncs exceptions.json onto this host before CI runs.
+    const remoteCmds: string[] = [];
+    const okRes = await fx.pass(wt, ["run", "ci", wt, bodyFile], {
+      runRemote: async (alias, script) => {
+        remoteCmds.push(`${alias}:${script}`);
+        if (script.includes("hosts sync") && script.includes("--exceptions-only")) {
+          const synced = await syncExceptionsToRemoteHost({
+            host: { name: HOST, ssh: "worker-ssh" },
+            homeDir: queueHome,
+            runRemote: async (_ssh, pyScript, opts) => {
+              const r = NodeChildProcess.spawnSync("bash", ["-c", pyScript], {
+                cwd: workerHome,
+                env: { ...process.env, HOME: workerHome },
+                input: opts?.stdin ?? "",
+                encoding: "utf8",
+              });
+              return { exitCode: r.status ?? 1, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
+            },
+          });
+          return synced.ok
+            ? { exitCode: 0, stdout: `synced ${HOST}: ~/.local/lib/exceptions.json\n`, stderr: "" }
+            : { exitCode: 1, stdout: "", stderr: `exceptions.json: ${synced.error}\n` };
+        }
+        return { exitCode: 0, stdout: "", stderr: "" };
+      },
+    });
+    expect(okRes.code, okRes.err + okRes.out).toBe(0);
+    expect(
+      remoteCmds.some(
+        (c) =>
+          c.startsWith("queue-ctrl:") &&
+          c.includes(`ship-queue hosts sync '${HOST}' --exceptions-only`),
+      ),
+    ).toBe(true);
+    expect(NodeFS.readFileSync(remoteExc, "utf8")).toBe(payload);
+
+    // 2. Queue host refuses sync (e.g. symlink tampering): fails closed without running CI.
+    NodeFS.rmSync(fx.events, { force: true });
+    const refusedRes = await fx.pass(wt, ["run", "ci", wt, bodyFile], {
+      runRemote: async (_alias, script) => {
+        if (script.includes("hosts sync") && script.includes("--exceptions-only")) {
+          return {
+            exitCode: 1,
+            stdout: "",
+            stderr: `ship-queue hosts sync: ${HOST}: exceptions.json: Refusing symlinked exceptions file\n`,
+          };
+        }
+        return { exitCode: 0, stdout: "", stderr: "" };
+      },
+    });
+    expect(refusedRes.code).toBe(1);
+    expect(refusedRes.err).toContain("exceptions sync refused");
+    expect(NodeFS.existsSync(fx.events)).toBe(false);
+
+    // 3. Queue host unreachable: warns clearly and continues with this host's existing copy.
+    const offlineRes = await fx.pass(wt, ["run", "ci", wt, bodyFile], {
+      runRemote: async () => ({
+        exitCode: 255,
+        stdout: "",
+        stderr: "ssh: connect to host queue-ctrl: Connection timed out",
+      }),
+    });
+    expect(offlineRes.code, offlineRes.err + offlineRes.out).toBe(0);
+    expect(offlineRes.err).toContain("queue-ctrl could not sync exceptions.json from here");
   });
 });
