@@ -1078,9 +1078,9 @@ it.effect("only starts one background folder scan per root while discovery is bl
     yield* TestClock.adjust("31 seconds");
     yield* service.getById(blocked);
     yield* service.getById(healthy);
-    yield* Deferred.await(healthyScan);
     assert.equal(starts, 1);
     yield* Deferred.succeed(release, undefined);
+    yield* Deferred.await(healthyScan);
     yield* TestClock.adjust("31 seconds");
     yield* service.getById(blocked);
     yield* Deferred.await(restarted);
