@@ -59,7 +59,7 @@ export const layer = (boundary: GitHubBoundary = {}) => {
       Layer.provide(
         Layer.mergeAll(
           Layer.mock(SourceControlProviderRegistry.SourceControlProviderRegistry)({
-            resolveLink: () => undefined,
+            resolveLink: () => Effect.undefined,
             get: (kind) => Effect.succeed(provider(kind)),
           }),
           ServerConfig.layerTest("/workspace/project", { prefix: "mcp-prose-test-" }).pipe(
