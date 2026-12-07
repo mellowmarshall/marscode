@@ -84,11 +84,17 @@ export function buildApprovedTargetRules(
   ];
   for (const u of updates) {
     const where = { matchDepNames: [u.depName], matchFileNames: [u.packageFile] };
+    const securityAge = u.isVulnerabilityAlert ? { minimumReleaseAge: null } : {};
     if (u.updateType === "digest" || u.updateType === "pinDigest") {
-      rules.push({ ...where, enabled: true });
+      rules.push({ ...where, enabled: true, ...securityAge });
       rules.push({ ...where, matchUpdateTypes: ["major", "minor", "patch"], enabled: false });
     } else {
-      rules.push({ ...where, enabled: true, allowedVersions: exactAllowedVersion(u) });
+      rules.push({
+        ...where,
+        enabled: true,
+        allowedVersions: exactAllowedVersion(u),
+        ...securityAge,
+      });
     }
   }
   return rules;

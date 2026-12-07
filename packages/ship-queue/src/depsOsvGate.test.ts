@@ -1,0 +1,423 @@
+// @effect-diagnostics nodeBuiltinImport:off - Tests for centralized OSV vulnerability scanning, base-vs-head diff gating, Renovate OSV alerts, and CVE prioritization.
+import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+import { afterEach, describe, expect, it } from "vite-plus/test";
+
+import { autoApproveDueDepReports } from "./depsAutoUpdate.ts";
+import {
+  findIntroducedVulnerabilities,
+  formatOsvFinding,
+  parseOsvScannerJson,
+  scanTreeWithOsv,
+} from "./depsOsv.ts";
+import { parseRenovateLookupLog } from "./depsRenovate.ts";
+import { buildApprovedTargetRules } from "./depsRenovateRun.ts";
+import { defaultScanRepo } from "./depsRepoFiles.ts";
+import { SqliteDepsStore } from "./depsStore.ts";
+import { summarizeDepRepoState, type DepVulnerabilitySummary } from "./depsTypes.ts";
+import { houseStages } from "./houseGate.ts";
+import { makeOsvVulnerabilityGate } from "./houseOsvGate.ts";
+import { createJob, readLog, writeRegistration } from "./jobStore.ts";
+import { nodeProcessRunner } from "./nodeProcess.ts";
+import type { ShipQueueDeps } from "./types.ts";
+
+const tempDirs: string[] = [];
+const TEST_GIT = NodeFS.existsSync("/usr/bin/git") ? "/usr/bin/git" : "git";
+
+function mkTemp(prefix: string): string {
+  const dir = NodeFS.realpathSync(NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), prefix)));
+  tempDirs.push(dir);
+  return dir;
+}
+
+function git(cwd: string, args: ReadonlyArray<string>): string {
+  const res = NodeChildProcess.spawnSync(TEST_GIT, args, { cwd, encoding: "utf8" });
+  if (res.status !== 0) {
+    throw new Error(`git ${args.join(" ")} failed: ${res.stderr || res.stdout}`);
+  }
+  return res.stdout.trim();
+}
+
+function makeGitRepo(root: string): { readonly dir: string; readonly baseSha: string } {
+  const dir = NodePath.join(root, "repo");
+  NodeFS.mkdirSync(dir, { recursive: true });
+  git(dir, ["init", "-b", "main"]);
+  git(dir, ["config", "user.email", "ci@example.test"]);
+  git(dir, ["config", "user.name", "CI"]);
+  NodeFS.writeFileSync(
+    NodePath.join(dir, "package.json"),
+    `${JSON.stringify({ name: "demo", version: "1.0.0", dependencies: { foo: "1.0.0" } }, null, 2)}\n`,
+  );
+  NodeFS.writeFileSync(NodePath.join(dir, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n");
+  NodeFS.writeFileSync(NodePath.join(dir, "README.md"), "# Demo\n");
+  git(dir, ["add", "."]);
+  git(dir, ["commit", "-m", "init"]);
+  const baseSha = git(dir, ["rev-parse", "HEAD"]);
+  git(dir, ["update-ref", "refs/remotes/origin/main", baseSha]);
+  return { dir, baseSha };
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    NodeFS.rmSync(tempDirs.pop()!, { recursive: true, force: true });
+  }
+});
+
+describe("depsOsv and houseOsvGate", () => {
+  it("parses osv-scanner JSON output, normalizes paths, and diffs base vs head across aliases", () => {
+    const rootDir = "/tmp/sq-osv-tree-123";
+    const json = JSON.stringify({
+      results: [
+        {
+          source: { path: `${rootDir}/pnpm-lock.yaml`, type: "lockfile" },
+          packages: [
+            {
+              package: { name: "astro", version: "7.3.5", ecosystem: "npm" },
+              groups: [
+                {
+                  ids: ["GHSA-1111-2222-3333"],
+                  aliases: ["CVE-2026-10001", "GHSA-1111-2222-3333"],
+                  max_severity: "6.3",
+                },
+              ],
+              vulnerabilities: [
+                {
+                  id: "GHSA-1111-2222-3333",
+                  summary: "Example XSS in astro",
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+
+    const parsed = parseOsvScannerJson(json, rootDir);
+    expect(parsed).toEqual([
+      {
+        id: "GHSA-1111-2222-3333",
+        aliases: ["CVE-2026-10001"],
+        packageName: "astro",
+        packageVersion: "7.3.5",
+        ecosystem: "npm",
+        sourcePath: "pnpm-lock.yaml",
+        maxSeverity: "6.3",
+        summary: "Example XSS in astro",
+      },
+    ]);
+    expect(formatOsvFinding(parsed[0]!)).toContain("GHSA-1111-2222-3333 (CVE-2026-10001)");
+    expect(formatOsvFinding(parsed[0]!)).toContain("astro@7.3.5 in pnpm-lock.yaml");
+
+    const sameViaAlias: DepVulnerabilitySummary = {
+      id: "CVE-2026-10001",
+      aliases: ["GHSA-1111-2222-3333"],
+      packageName: "astro",
+      packageVersion: "7.3.6",
+      ecosystem: "npm",
+      sourcePath: "pnpm-lock.yaml",
+    };
+    const brandNew: DepVulnerabilitySummary = {
+      id: "GHSA-9999-8888-7777",
+      aliases: ["CVE-2026-99999"],
+      packageName: "lodash",
+      packageVersion: "4.17.20",
+      ecosystem: "npm",
+      sourcePath: "pnpm-lock.yaml",
+      maxSeverity: "9.1",
+      summary: "Prototype pollution",
+    };
+
+    expect(findIntroducedVulnerabilities(parsed, [sameViaAlias])).toEqual([]);
+    expect(findIntroducedVulnerabilities(parsed, [sameViaAlias, brandNew])).toEqual([brandNew]);
+  });
+
+  it("skips non-dependency diffs, allows pre-existing CVEs, blocks introduced CVEs, and fails closed on scanner errors", async () => {
+    const root = mkTemp("sq-osv-gate-");
+    const { dir, baseSha } = makeGitRepo(root);
+
+    // Non-dependency change skips OSV scan completely.
+    NodeFS.writeFileSync(NodePath.join(dir, "README.md"), "# Updated\n");
+    git(dir, ["add", "README.md"]);
+    git(dir, ["commit", "-m", "docs only"]);
+    let scanCalls = 0;
+    const skipGate = makeOsvVulnerabilityGate(nodeProcessRunner, {
+      scanTree: async () => {
+        scanCalls += 1;
+        return { ok: true, findings: [] };
+      },
+    });
+    const skipped = await skipGate({ worktree: dir, baseSha });
+    expect(skipped.kind).toBe("skip");
+    expect(scanCalls).toBe(0);
+
+    // Dependency change with a newly introduced CVE fails in houseStages.
+    NodeFS.writeFileSync(
+      NodePath.join(dir, "pnpm-lock.yaml"),
+      "lockfileVersion: '9.0'\n# bumped\n",
+    );
+    git(dir, ["add", "pnpm-lock.yaml"]);
+    git(dir, ["commit", "-m", "update lockfile"]);
+
+    const preExisting: DepVulnerabilitySummary = {
+      id: "GHSA-old-1",
+      packageName: "old-pkg",
+      packageVersion: "1.0.0",
+      ecosystem: "npm",
+      sourcePath: "pnpm-lock.yaml",
+    };
+    const introduced: DepVulnerabilitySummary = {
+      id: "GHSA-new-2",
+      aliases: ["CVE-2026-22222"],
+      packageName: "bad-pkg",
+      packageVersion: "2.0.0",
+      ecosystem: "npm",
+      sourcePath: "pnpm-lock.yaml",
+      maxSeverity: "8.8",
+      summary: "Remote code execution",
+    };
+
+    // Only pre-existing CVE on both base and head -> passes.
+    const preExistingGate = makeOsvVulnerabilityGate(nodeProcessRunner, {
+      scanTree: async () => ({ ok: true, findings: [preExisting] }),
+    });
+    const preRes = await preExistingGate({ worktree: dir, baseSha });
+    expect(preRes.kind).toBe("pass");
+    expect(preRes.log).toContain("0 new vulnerabilities introduced");
+
+    // Scanner error -> fails closed.
+    const errorGate = makeOsvVulnerabilityGate(nodeProcessRunner, {
+      scanTree: async () => ({ ok: false, reason: "network timeout" }),
+    });
+    const errRes = await errorGate({ worktree: dir, baseSha });
+    expect(errRes.kind).toBe("fail");
+    if (errRes.kind === "fail") expect(errRes.reason).toBe("house_osv_scan");
+
+    // Exit 127 from osv-scanner v2 is a general scanner error (not ENOENT / unavailable).
+    const exit127 = await scanTreeWithOsv({
+      tree: dir,
+      osvBin: "osv-scanner",
+      run: async () => ({ exitCode: 127, stdout: "", stderr: "OSV API unreachable" }),
+    });
+    expect(exit127.ok).toBe(false);
+    if (!exit127.ok) {
+      expect(exit127.unavailable).toBeUndefined();
+      expect(exit127.reason).toContain("OSV API unreachable");
+    }
+
+    // Introduced CVE -> blocked inside houseStages.
+    let callIdx = 0;
+    const blockingGate = makeOsvVulnerabilityGate(nodeProcessRunner, {
+      scanTree: async () => {
+        callIdx += 1;
+        // First call scans HEAD, second call scans BASE.
+        return callIdx === 1
+          ? { ok: true, findings: [preExisting, introduced] }
+          : { ok: true, findings: [preExisting] };
+      },
+    });
+    const queueRoot = NodePath.join(root, "queue");
+    const created = createJob(
+      queueRoot,
+      {
+        repo: "acme/demo",
+        primary: dir,
+        worktree: dir,
+        branch: "deps/test",
+        base_branch: "main",
+        remote: "origin",
+        title: "chore(deps): update bad-pkg",
+        head_sha: git(dir, ["rev-parse", "HEAD"]),
+      },
+      "Automated dependency update.\n",
+      { now: () => "2026-12-07T12:00:00.000Z" },
+    );
+    const shipDeps: ShipQueueDeps = {
+      root: queueRoot,
+      run: nodeProcessRunner,
+      forge: {
+        findOpenPullRequest: async () => null,
+        createPullRequest: async () => ({ number: 1 }),
+        isPullRequestMerged: async () => false,
+        mergePullRequest: async () => ({ exitCode: 0, message: "" }),
+      },
+      guard: { inspect: () => undefined, check: async () => ({ ok: true }) },
+      secretScan: async () => [],
+      vulnerabilityScan: blockingGate,
+      hygieneScan: async () => ({ kind: "pass", log: "hygiene: clean\n" }),
+      commentHygieneScan: async () => ({ ok: true }),
+      clock: { now: () => "2026-12-07T12:00:00.000Z" },
+      isProcessAlive: () => false,
+      self: { pid: process.pid, startTicks: "1" },
+      watcherWaitMs: 60_000,
+    };
+
+    const house = await houseStages(shipDeps, created.record, baseSha);
+    expect(house).toEqual({ kind: "fail", reason: "house_osv_scan" });
+    const log = readLog(queueRoot, created.id);
+    expect(log).toContain("GHSA-new-2 (CVE-2026-22222)");
+    expect(log).toContain("bad-pkg@2.0.0");
+  });
+
+  it("propagates Renovate isVulnerabilityAlert, bypasses 7d age only for security fixes, and prioritizes vulnerable repos", async () => {
+    const log = [
+      JSON.stringify({
+        level: 20,
+        msg: "packageFiles with updates",
+        config: {
+          npm: [
+            {
+              packageFile: "package.json",
+              deps: [
+                {
+                  depName: "vuln-lib",
+                  currentValue: "1.0.0",
+                  currentVersion: "1.0.0",
+                  updates: [
+                    {
+                      newValue: "1.0.1",
+                      newVersion: "1.0.1",
+                      updateType: "patch",
+                      branchName: "renovate/npm-vuln-lib-vulnerability",
+                      releaseTimestamp: "2026-12-07T10:00:00.000Z",
+                    },
+                  ],
+                },
+                {
+                  depName: "routine-lib",
+                  currentValue: "2.0.0",
+                  currentVersion: "2.0.0",
+                  updates: [
+                    {
+                      newValue: "2.1.0",
+                      newVersion: "2.1.0",
+                      updateType: "minor",
+                      branchName: "renovate/routine-lib-2.x",
+                      releaseTimestamp: "2026-11-20T10:00:00.000Z",
+                    },
+                  ],
+                },
+                {
+                  depName: "major-vuln",
+                  currentValue: "1.0.0",
+                  currentVersion: "1.0.0",
+                  updates: [
+                    {
+                      newValue: "2.0.0",
+                      newVersion: "2.0.0",
+                      updateType: "major",
+                      branchName: "renovate/npm-major-vuln-vulnerability",
+                      releaseTimestamp: "2026-12-07T10:00:00.000Z",
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      }),
+      JSON.stringify({ level: 20, msg: "Repository finished" }),
+    ].join("\n");
+
+    const parsed = parseRenovateLookupLog(log);
+    expect(parsed.updates).toHaveLength(2);
+    expect(parsed.updates.find((u) => u.depName === "vuln-lib")?.isVulnerabilityAlert).toBe(true);
+    expect(parsed.updates.find((u) => u.depName === "routine-lib")?.isVulnerabilityAlert).toBe(
+      undefined,
+    );
+    expect(parsed.held).toEqual(["major-vuln 2.0.0: a new major (security fix); raise it by hand"]);
+
+    const rules = buildApprovedTargetRules(parsed.updates);
+    const vulnRule = rules.find(
+      (r) => Array.isArray(r.matchDepNames) && r.matchDepNames[0] === "vuln-lib",
+    );
+    const routineRule = rules.find(
+      (r) => Array.isArray(r.matchDepNames) && r.matchDepNames[0] === "routine-lib",
+    );
+    expect(vulnRule?.minimumReleaseAge).toBeNull();
+    expect(routineRule?.minimumReleaseAge).toBeUndefined();
+
+    // Verify defaultScanRepo attaches OSV vulnerabilities, summarizeDepRepoState exposes them,
+    // and autoApproveDueDepReports prioritizes a vulnerable repo ahead of a holding repo.
+    const root = mkTemp("sq-osv-prio-");
+    const queueRoot = NodePath.join(root, "queue");
+    const repoHold = makeGitRepo(NodePath.join(root, "hold"));
+    const repoVuln = makeGitRepo(NodePath.join(root, "vuln"));
+    writeRegistration(queueRoot, "acme/hold", {
+      primary: repoHold.dir,
+      remoteUrl: "https://github.com/acme/hold.git",
+    });
+    writeRegistration(queueRoot, "acme/vuln", {
+      primary: repoVuln.dir,
+      remoteUrl: "https://github.com/acme/vuln.git",
+    });
+
+    const now = 1_796_650_000;
+    const holdReport = await defaultScanRepo({
+      queueRoot,
+      repo: "acme_hold",
+      nowEpochSec: now - 100,
+      run: nodeProcessRunner,
+      lookup: async () => ({
+        updates: [
+          { packageFile: "package.json", depName: "foo", currentValue: "1.0.0", newValue: "1.0.1" },
+        ],
+        incomplete: [],
+      }),
+      osvScan: async () => ({ ok: true, findings: [] }),
+    });
+    const vulnFinding: DepVulnerabilitySummary = {
+      id: "GHSA-prio-1",
+      aliases: ["CVE-2026-55555"],
+      packageName: "foo",
+      packageVersion: "1.0.0",
+      ecosystem: "npm",
+      sourcePath: "pnpm-lock.yaml",
+      maxSeverity: "9.8",
+    };
+    const vulnReport = await defaultScanRepo({
+      queueRoot,
+      repo: "acme_vuln",
+      nowEpochSec: now - 10,
+      run: nodeProcessRunner,
+      lookup: async () => ({
+        updates: [
+          {
+            packageFile: "package.json",
+            depName: "foo",
+            currentValue: "1.0.0",
+            newValue: "1.0.1",
+            isVulnerabilityAlert: true,
+          },
+        ],
+        incomplete: [],
+      }),
+      osvScan: async () => ({ ok: true, findings: [vulnFinding] }),
+    });
+
+    expect(vulnReport.vulnerabilities).toEqual([vulnFinding]);
+    const summary = summarizeDepRepoState(
+      { repo: "acme_vuln", holding: false, report: vulnReport },
+      now,
+    );
+    expect(summary.vulnerabilityCount).toBe(1);
+    expect(summary.vulnerabilities).toEqual([vulnFinding]);
+
+    const store = new SqliteDepsStore(queueRoot);
+    try {
+      store.saveRepoState({ repo: "acme_hold", holding: true, report: holdReport }, now);
+      store.saveRepoState({ repo: "acme_vuln", holding: false, report: vulnReport }, now);
+    } finally {
+      store.close();
+    }
+
+    const approved = await autoApproveDueDepReports({
+      queueRoot,
+      nowEpochSec: () => now,
+      maxActiveAutoUpdates: 1,
+    });
+    expect(approved.approved).toHaveLength(1);
+    expect(approved.approved[0]).toMatch(/^acme_vuln:/);
+  });
+});

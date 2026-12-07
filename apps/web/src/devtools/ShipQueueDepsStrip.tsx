@@ -33,8 +33,20 @@ const ACTIVE_ATTEMPT_STATES: ReadonlySet<string> = new Set([
 function isRepoRelevant(repo: ShipQueueDepRepoSummary): boolean {
   if (repo.exempt) return false;
   return (
-    repo.holding || Boolean(repo.attemptStatus && ACTIVE_ATTEMPT_STATES.has(repo.attemptStatus))
+    repo.holding ||
+    (repo.vulnerabilityCount ?? 0) > 0 ||
+    Boolean(repo.attemptStatus && ACTIVE_ATTEMPT_STATES.has(repo.attemptStatus))
   );
+}
+
+function formatVulnSummary(repo: ShipQueueDepRepoSummary): string | null {
+  const vulns = repo.vulnerabilities;
+  if (!vulns || vulns.length === 0) return null;
+  const shown = vulns.slice(0, 2).map((v) => {
+    const cve = v.aliases?.find((a) => a.startsWith("CVE-"));
+    return `${v.packageName} (${cve ?? v.id})`;
+  });
+  return vulns.length > 2 ? `${shown.join(", ")} +${vulns.length - 2}` : shown.join(", ");
 }
 
 export function ShipQueueDepsStrip({
@@ -97,13 +109,16 @@ export function ShipQueueDepsStrip({
     refreshSharedShipQueueDeps(environmentId);
   };
 
+  const hasVulns = visible.some((item) => (item.vulnerabilityCount ?? 0) > 0);
   const holding = visible.some((item) => item.holding);
   const pending = visible.some((item) => item.pendingCount > 0);
-  const accent = holding
-    ? "border-warning/40 bg-linear-to-r from-warning/12 via-card to-card"
-    : pending
-      ? "border-info/35 bg-linear-to-r from-info/12 via-card to-card"
-      : "border-border bg-card";
+  const accent = hasVulns
+    ? "border-destructive/40 bg-linear-to-r from-destructive/12 via-card to-card"
+    : holding
+      ? "border-warning/40 bg-linear-to-r from-warning/12 via-card to-card"
+      : pending
+        ? "border-info/35 bg-linear-to-r from-info/12 via-card to-card"
+        : "border-border bg-card";
 
   return (
     <div
@@ -111,7 +126,7 @@ export function ShipQueueDepsStrip({
     >
       <div className="flex items-center gap-2 border-b border-border/75 px-3 py-1.5 text-3xs font-semibold uppercase tracking-wider text-muted-foreground">
         <PackageIcon
-          className={`size-3 ${holding ? "text-warning" : pending ? "text-info-foreground" : ""}`}
+          className={`size-3 ${hasVulns ? "text-destructive-foreground" : holding ? "text-warning" : pending ? "text-info-foreground" : ""}`}
         />
         <span>
           <T>Dependencies</T>
@@ -136,6 +151,7 @@ export function ShipQueueDepsStrip({
             !failedAutoCanDecide;
           const canDecide = Boolean(item.reportId) && !hasActiveAttempt;
           const canApprove = canDecide && item.status === "pending" && item.pendingCount > 0;
+          const vulnSummary = formatVulnSummary(item);
           return (
             <div
               key={item.repo}
@@ -145,6 +161,11 @@ export function ShipQueueDepsStrip({
                 <span className="rounded-md border border-border bg-muted/60 px-1.5 py-px font-mono text-2xs font-medium text-foreground dark:bg-code">
                   {item.repo}
                 </span>
+                {(item.vulnerabilityCount ?? 0) > 0 ? (
+                  <Badge size="sm" variant="error">
+                    {item.vulnerabilityCount} CVE
+                  </Badge>
+                ) : null}
                 {item.holding ? (
                   <Badge size="sm" variant="warning">
                     <T>Holding</T>
@@ -179,6 +200,11 @@ export function ShipQueueDepsStrip({
                 {item.attemptBranch ? (
                   <span className="truncate font-mono text-2xs text-muted-foreground">
                     {item.attemptBranch}
+                  </span>
+                ) : null}
+                {vulnSummary ? (
+                  <span className="truncate font-mono text-2xs text-destructive-foreground">
+                    {sanitizeApprovalDisplayText(vulnSummary, 120)}
                   </span>
                 ) : null}
                 {item.error || item.attemptError ? (

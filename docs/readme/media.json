@@ -27,7 +27,7 @@
       "apps/web/src/index.css",
       "apps/web/src/components/ui/*.tsx"
     ],
-    "hash": "c88ccf5d1a732dcd"
+    "hash": "289d671ee33bc5fe"
   },
   "ship-queue.gif": {
     "sources": [
@@ -38,7 +38,7 @@
       "apps/web/src/index.css",
       "apps/web/src/components/ui/*.tsx"
     ],
-    "hash": "c88ccf5d1a732dcd"
+    "hash": "289d671ee33bc5fe"
   },
   "reaper.webp": {
     "sources": [

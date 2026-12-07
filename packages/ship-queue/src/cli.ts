@@ -16,6 +16,7 @@ import { EXTENDED_USAGE, runExtendedCommand } from "./cliCommands.ts";
 import { ghForge } from "./ghForge.ts";
 import { runHostsSubcommand, runPinsSubcommand, runVersionSubcommand } from "./cliSubcommands.ts";
 import { runDepsSubcommand } from "./depsCli.ts";
+import { makeOsvVulnerabilityGate } from "./houseOsvGate.ts";
 import {
   gitleaksScanner,
   guardProtocolGuard,
@@ -82,6 +83,7 @@ export function defaultDeps(root: string): ShipQueueDeps {
     forge: ghForge(nodeProcessRunner),
     guard: guardProtocolGuard,
     secretScan: gitleaksScanner(nodeProcessRunner),
+    vulnerabilityScan: makeOsvVulnerabilityGate(nodeProcessRunner),
     hygieneScan: scannerHygieneGate(nodeProcessRunner),
     commentHygieneScan: scannerCommentHygieneGate(nodeProcessRunner),
     declarationChallenge: playbookDeclarationChallenger(nodeProcessRunner),

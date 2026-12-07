@@ -162,6 +162,9 @@ export async function autoApproveDueDepReports(options: DepsAutoUpdateOptions): 
         return isReportEligibleForAutoApprove(s, now, store);
       })
       .toSorted((a, b) => {
+        const aSec = a.report.updates.some((u) => u.isVulnerabilityAlert);
+        const bSec = b.report.updates.some((u) => u.isVulnerabilityAlert);
+        if (aSec !== bSec) return aSec ? -1 : 1;
         if (a.holding !== b.holding) return a.holding ? -1 : 1;
         if (a.report.created !== b.report.created) return a.report.created - b.report.created;
         return a.repo.localeCompare(b.repo);

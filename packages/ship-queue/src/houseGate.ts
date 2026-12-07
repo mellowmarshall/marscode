@@ -402,6 +402,12 @@ export async function houseStages(
   const repoStages = await repoHouseStages(deps, job, onto);
   if (repoStages) return repoStages;
 
+  if (deps.vulnerabilityScan) {
+    const osv = await deps.vulnerabilityScan({ worktree: job.worktree, baseSha: onto });
+    if (osv.log) appendLog(deps.root, job.id, osv.log);
+    if (osv.kind === "fail") return { kind: "fail", reason: osv.reason };
+  }
+
   const hygiene = await deps.hygieneScan({
     jobId: job.id,
     queueRoot: deps.root,

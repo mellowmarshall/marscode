@@ -5,7 +5,8 @@ import * as NodePath from "node:path";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import { decideShipQueueDeps, listShipQueueDeps } from "./depsEngine.ts";
-import { applyPinLimits, buildPinPackageRules, reconcileDeclaredPins } from "./depsRenovate.ts";
+import { applyPinLimits } from "./depsRenovate.ts";
+import { buildPinPackageRules, reconcileDeclaredPins } from "./pins.ts";
 import { computeReportDigest, resolveRegisteredRepoPrimary } from "./depsRepoFiles.ts";
 import { rollbackShipQueueDepsAttempt, type OwnerApprovalInput } from "./depsRollback.ts";
 import { evaluateDepsGate, scanDueDepsRepos, scanShipQueueDepsRepo } from "./depsScan.ts";

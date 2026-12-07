@@ -79,12 +79,24 @@ export interface ShipQueueStatusPayload {
   readonly jobs?: ReadonlyArray<ShipQueueJob>;
 }
 
+export interface ShipQueueDepVulnerabilitySummary {
+  readonly id: string;
+  readonly aliases?: ReadonlyArray<string>;
+  readonly packageName: string;
+  readonly packageVersion: string;
+  readonly ecosystem: string;
+  readonly sourcePath: string;
+  readonly maxSeverity?: string;
+  readonly summary?: string;
+}
+
 export interface ShipQueueDepUpdateSummary {
   readonly packageFile: string;
   readonly depName: string;
   readonly currentValue: string;
   readonly newValue: string;
   readonly releaseTimestamp: string | null;
+  readonly isVulnerabilityAlert?: boolean;
 }
 
 export interface ShipQueueDepRepoSummary {
@@ -101,6 +113,8 @@ export interface ShipQueueDepRepoSummary {
   readonly waitingCount: number;
   readonly heldCount: number;
   readonly failedCount: number;
+  readonly vulnerabilityCount?: number;
+  readonly vulnerabilities?: ReadonlyArray<ShipQueueDepVulnerabilitySummary>;
   readonly attemptId: string | null;
   readonly attemptStatus: string | null;
   readonly attemptAuto?: boolean;

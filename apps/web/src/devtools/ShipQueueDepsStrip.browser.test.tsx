@@ -107,4 +107,50 @@ describe("ShipQueueDepsStrip", () => {
     expect(document.body.textContent).not.toContain("acme_quiet_pending");
     expect(document.body.textContent).not.toContain("acme_quiet_incomplete");
   });
+
+  it("shows non-holding repos with active OSV vulnerabilities and displays the CVE badge and package hint", async () => {
+    const repos: ReadonlyArray<ShipQueueDepRepoSummary> = [
+      makeSummary({
+        repo: "acme_vuln_clean_updates",
+        status: "clean",
+        holding: false,
+        pendingCount: 0,
+        waitingCount: 0,
+        vulnerabilityCount: 2,
+        vulnerabilities: [
+          {
+            id: "GHSA-mh32-jxcr-mh9f",
+            aliases: ["CVE-2026-126361"],
+            packageName: "astro",
+            packageVersion: "7.3.5",
+            ecosystem: "npm",
+            sourcePath: "pnpm-lock.yaml",
+            maxSeverity: "6.3",
+          },
+          {
+            id: "GHSA-r3h5-4585-7x3w",
+            aliases: ["CVE-2026-126364"],
+            packageName: "astro",
+            packageVersion: "7.3.5",
+            ecosystem: "npm",
+            sourcePath: "pnpm-lock.yaml",
+          },
+        ],
+      }),
+    ];
+
+    await using _screen = await render(
+      <ShipQueueDepsStrip
+        environmentId={ENV_ID}
+        repos={repos}
+        scanningRepos={{}}
+        decidingRepos={{}}
+        onError={() => {}}
+      />,
+    );
+
+    await expect.element(page.getByText("acme_vuln_clean_updates")).toBeVisible();
+    await expect.element(page.getByText("2 CVE")).toBeVisible();
+    expect(document.body.textContent).toContain("astro (CVE-2026-126361)");
+  });
 });

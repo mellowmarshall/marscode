@@ -5,6 +5,7 @@ import * as NodePath from "node:path";
 
 import { normalizeDepRepoKey } from "./depsEcosystems.ts";
 import { type DepsExceptionOptions, isDepsExemptRepo } from "./depsExceptions.ts";
+import type { OsvTreeScanResult } from "./depsOsv.ts";
 import type { renovateLookup } from "./depsRenovate.ts";
 import { defaultScanRepo, resolveRegisteredRepoPrimary } from "./depsRepoFiles.ts";
 import { SqliteDepsStore } from "./depsStore.ts";
@@ -40,6 +41,7 @@ export interface DepsScanOptions {
     | ((repo: string, checkout?: string) => Promise<DepReportRecord>)
     | undefined;
   readonly lookup?: typeof renovateLookup | undefined;
+  readonly osvScan?: ((input: { readonly tree: string }) => Promise<OsvTreeScanResult>) | undefined;
   readonly concurrency?: number | undefined;
   readonly exceptionOptions?: DepsExceptionOptions | undefined;
   readonly onClaim?:
@@ -177,6 +179,7 @@ export async function scanShipQueueDepsRepo(
             nowEpochSec: now,
             run: options.run,
             lookup: options.lookup,
+            osvScan: options.osvScan,
           });
     } catch (err) {
       scanError = err instanceof Error ? err.message : String(err);

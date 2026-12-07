@@ -13,6 +13,17 @@ export const DEP_REPO_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,100}$/;
 export const DEP_REPORT_ID_RE =
   /^[A-Za-z0-9][A-Za-z0-9_.-]{0,100}:[A-Za-z0-9][A-Za-z0-9_.-]{0,100}$/;
 
+export interface DepVulnerabilitySummary {
+  readonly id: string;
+  readonly aliases?: ReadonlyArray<string> | undefined;
+  readonly packageName: string;
+  readonly packageVersion: string;
+  readonly ecosystem: string;
+  readonly sourcePath: string;
+  readonly maxSeverity?: string | undefined;
+  readonly summary?: string | undefined;
+}
+
 export interface DepUpdateItem {
   readonly manager?: string | undefined;
   readonly packageFile: string;
@@ -26,6 +37,7 @@ export interface DepUpdateItem {
   readonly newDigest?: string | undefined;
   readonly updateType?: string | undefined;
   readonly releaseTimestamp?: string | null | undefined;
+  readonly isVulnerabilityAlert?: boolean | undefined;
 }
 
 export interface DepReportRecord {
@@ -38,6 +50,7 @@ export interface DepReportRecord {
   readonly waiting?: ReadonlyArray<unknown> | undefined;
   readonly held?: ReadonlyArray<unknown> | undefined;
   readonly incomplete?: ReadonlyArray<unknown> | undefined;
+  readonly vulnerabilities?: ReadonlyArray<DepVulnerabilitySummary> | undefined;
   readonly source?: { readonly kind: "main" | "checkout"; readonly commit: string } | undefined;
   readonly error?: string | undefined;
   /** How updates were assessed (`"renovate"`); absent on reports that never asked upstream. */
@@ -95,6 +108,7 @@ export interface DepUpdateSummary {
   readonly currentValue: string;
   readonly newValue: string;
   readonly releaseTimestamp: string | null;
+  readonly isVulnerabilityAlert?: boolean | undefined;
 }
 
 export interface DepRepoSummary {
@@ -111,6 +125,8 @@ export interface DepRepoSummary {
   readonly waitingCount: number;
   readonly heldCount: number;
   readonly failedCount: number;
+  readonly vulnerabilityCount: number;
+  readonly vulnerabilities?: ReadonlyArray<DepVulnerabilitySummary> | undefined;
   readonly attemptId: string | null;
   readonly attemptStatus: string | null;
   readonly attemptAuto?: boolean | undefined;
@@ -153,7 +169,45 @@ function parseDepUpdateSummary(item: unknown): DepUpdateSummary | null {
     typeof rec.releaseTimestamp === "string" && rec.releaseTimestamp.trim()
       ? rec.releaseTimestamp
       : null;
-  return { packageFile, depName, currentValue, newValue, releaseTimestamp };
+  const isVulnerabilityAlert = rec.isVulnerabilityAlert === true;
+  return {
+    packageFile,
+    depName,
+    currentValue,
+    newValue,
+    releaseTimestamp,
+    ...(isVulnerabilityAlert ? { isVulnerabilityAlert: true } : {}),
+  };
+}
+
+function parseDepVulnerabilities(raw: unknown): ReadonlyArray<DepVulnerabilitySummary> {
+  if (!Array.isArray(raw)) return [];
+  const out: DepVulnerabilitySummary[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const rec = item as Record<string, unknown>;
+    const id = typeof rec.id === "string" ? rec.id.trim() : "";
+    const packageName = typeof rec.packageName === "string" ? rec.packageName.trim() : "";
+    if (!id || !packageName) continue;
+    const aliases = Array.isArray(rec.aliases)
+      ? rec.aliases.filter((a): a is string => typeof a === "string" && a.trim().length > 0)
+      : [];
+    out.push({
+      id,
+      ...(aliases.length > 0 ? { aliases } : {}),
+      packageName,
+      packageVersion: typeof rec.packageVersion === "string" ? rec.packageVersion : "",
+      ecosystem: typeof rec.ecosystem === "string" ? rec.ecosystem : "",
+      sourcePath: typeof rec.sourcePath === "string" ? rec.sourcePath : "",
+      ...(typeof rec.maxSeverity === "string" && rec.maxSeverity.trim()
+        ? { maxSeverity: rec.maxSeverity.trim() }
+        : {}),
+      ...(typeof rec.summary === "string" && rec.summary.trim()
+        ? { summary: rec.summary.trim() }
+        : {}),
+    });
+  }
+  return out;
 }
 
 export function parseLegacyStateFile(repo: string, statePath: string): DepRepoState | null {
@@ -263,6 +317,8 @@ export function summarizeDepRepoState(
   const waitingCount = Array.isArray(report?.waiting) ? report.waiting.length : 0;
   const heldCount = Array.isArray(report?.held) ? report.held.length : 0;
   const failedCount = Array.isArray(report?.incomplete) ? report.incomplete.length : 0;
+  const vulnerabilities = superseded ? [] : parseDepVulnerabilities(report?.vulnerabilities);
+  const vulnerabilityCount = vulnerabilities.length;
 
   const decisionUntil =
     typeof decision?.until === "number" && Number.isFinite(decision.until) ? decision.until : null;
@@ -294,6 +350,7 @@ export function summarizeDepRepoState(
             typeof checkoutReport.error === "string" && checkoutReport.error.trim()
               ? checkoutReport.error.trim()
               : null;
+          const checkoutVulns = parseDepVulnerabilities(checkoutReport.vulnerabilities);
           return {
             repo: state.repo,
             reportId: checkoutReport.id.trim() || null,
@@ -309,6 +366,8 @@ export function summarizeDepRepoState(
             failedCount: Array.isArray(checkoutReport.incomplete)
               ? checkoutReport.incomplete.length
               : 0,
+            vulnerabilityCount: checkoutVulns.length,
+            ...(checkoutVulns.length > 0 ? { vulnerabilities: checkoutVulns.slice(0, 50) } : {}),
             attemptId,
             attemptStatus,
             ...(attemptWorktree ? { attemptWorktree } : {}),
@@ -337,6 +396,8 @@ export function summarizeDepRepoState(
     waitingCount,
     heldCount,
     failedCount,
+    vulnerabilityCount,
+    ...(vulnerabilities.length > 0 ? { vulnerabilities: vulnerabilities.slice(0, 50) } : {}),
     attemptId,
     attemptStatus,
     ...(attempt?.auto ? { attemptAuto: true } : {}),

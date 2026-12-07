@@ -333,3 +333,65 @@ export function buildRenovateCustomManagers(spec: PinsSpec): ReadonlyArray<Renov
     ...(pin.versioning ? { versioningTemplate: pin.versioning } : {}),
   }));
 }
+
+/**
+ * Package rules so Renovate picks the newest release `sq_pins.json` allows (allowedVersions; no
+ * new major or 0.x minor without `major`; monthEnd pins: last days of a month only).
+ */
+export function buildPinPackageRules(pins: PinsSpec): ReadonlyArray<Record<string, unknown>> {
+  const rules: Array<Record<string, unknown>> = [];
+  for (const pin of pins.pins) {
+    const match = { matchFileNames: [pin.file], matchDepNames: [pin.depName] };
+    if (pin.allowedVersions) rules.push({ ...match, allowedVersions: pin.allowedVersions });
+    if (pin.monthEnd && !pin.allowedVersions) {
+      rules.push({ ...match, allowedVersions: "/^\\d{4}-\\d{2}-(28|29|30|31)-/" });
+    }
+    if (!pin.major) {
+      rules.push({ ...match, separateMinorPatch: true });
+      rules.push({ ...match, matchUpdateTypes: ["major"], enabled: false });
+      rules.push({
+        ...match,
+        matchCurrentVersion: "/^v?0\\./",
+        matchUpdateTypes: ["minor"],
+        enabled: false,
+      });
+    }
+  }
+  return rules;
+}
+
+/**
+ * A declared tool pin Renovate never reported is not assessed: its file is missing from the
+ * commit, its pattern no longer matches, or Renovate read another value than the pattern does.
+ */
+export function reconcileDeclaredPins(
+  pins: PinsSpec,
+  files: ReadonlyMap<string, Uint8Array>,
+  assessed: ReadonlyMap<string, string>,
+): ReadonlyArray<string> {
+  const missing: string[] = [];
+  for (const pin of pins.pins) {
+    const label = `${pin.file}: ${pin.depName}`;
+    const blob = files.get(pin.file);
+    if (!blob) {
+      missing.push(`${label} (the pin's file is not in the commit)`);
+      continue;
+    }
+    let matched: string | undefined;
+    try {
+      const found = new RegExp(pin.match, "m").exec(new TextDecoder().decode(blob));
+      matched = found?.groups?.currentValue ?? found?.groups?.currentDigest;
+    } catch {
+      matched = undefined;
+    }
+    if (!matched) {
+      missing.push(`${label} (the pin's pattern matches no version)`);
+      continue;
+    }
+    const read = assessed.get(`${pin.file}\0${pin.depName}`);
+    if (read === undefined) missing.push(`${label} (Renovate reported no lookup for this pin)`);
+    else if (read !== matched)
+      missing.push(`${label} (Renovate read ${read}, the pin says ${matched})`);
+  }
+  return missing;
+}

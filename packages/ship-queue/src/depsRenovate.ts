@@ -13,7 +13,13 @@ import {
 } from "./depsEcosystems.ts";
 import type { DepUpdateItem } from "./depsTypes.ts";
 import { nodeProcessRunner } from "./nodeProcess.ts";
-import { buildRenovateCustomManagers, type PinsSpec, validatePinsSpec } from "./pins.ts";
+import {
+  buildPinPackageRules,
+  buildRenovateCustomManagers,
+  reconcileDeclaredPins,
+  type PinsSpec,
+  validatePinsSpec,
+} from "./pins.ts";
 import type { ProcessRunner } from "./types.ts";
 
 const RENOVATE_TIMEOUT_MS = 30 * 60_000;
@@ -72,36 +78,6 @@ export function applyPinLimits(
     ...(held.length > 0 ? { held } : {}),
     ...(result.managers ? { managers: result.managers } : {}),
   };
-}
-
-/**
- * Package rules so Renovate picks the newest release `sq_pins.json` allows (allowedVersions; no
- * new major or 0.x minor without `major`; monthEnd pins: last days of a month only), not a newer
- * one that `applyPinLimits` would then drop.
- */
-export function buildPinPackageRules(pins: PinsSpec): ReadonlyArray<Record<string, unknown>> {
-  const rules: Array<Record<string, unknown>> = [];
-  for (const pin of pins.pins) {
-    const match = { matchFileNames: [pin.file], matchDepNames: [pin.depName] };
-    if (pin.allowedVersions) rules.push({ ...match, allowedVersions: pin.allowedVersions });
-    // A later rule replaces an earlier one's allowedVersions, so the window applies only when
-    // the pin declares no exact range of its own.
-    if (pin.monthEnd && !pin.allowedVersions) {
-      rules.push({ ...match, allowedVersions: "/^\\d{4}-\\d{2}-(28|29|30|31)-/" });
-    }
-    if (!pin.major) {
-      // A patch candidate apart from a minor one, so a pin held off the next minor sees patches.
-      rules.push({ ...match, separateMinorPatch: true });
-      rules.push({ ...match, matchUpdateTypes: ["major"], enabled: false });
-      rules.push({
-        ...match,
-        matchCurrentVersion: "/^v?0\\./",
-        matchUpdateTypes: ["minor"],
-        enabled: false,
-      });
-    }
-  }
-  return rules;
 }
 
 /** Skip reasons that are Renovate's deliberate choice, not a failed assessment. */
@@ -190,6 +166,8 @@ interface RenovateUpdate {
   readonly releaseTimestamp?: string | null;
   readonly pendingChecks?: ReadonlyArray<unknown>;
   readonly pendingVersions?: ReadonlyArray<string>;
+  readonly isVulnerabilityAlert?: boolean;
+  readonly branchName?: string;
 }
 
 interface RenovateDep {
@@ -200,6 +178,7 @@ interface RenovateDep {
   readonly currentDigest?: string;
   readonly skipReason?: string;
   readonly warnings?: ReadonlyArray<unknown>;
+  readonly isVulnerabilityAlert?: boolean;
   readonly updates?: ReadonlyArray<RenovateUpdate>;
 }
 
@@ -213,6 +192,11 @@ const DIGEST_UPDATE_TYPES: ReadonlySet<string> = new Set(["digest", "pinDigest"]
 function isZeroMinor(dep: RenovateDep, update: RenovateUpdate): boolean {
   const cur = String(dep.currentVersion ?? dep.currentValue ?? "").replace(/^[\^~v=<> ]+/, "");
   return cur.startsWith("0.") && update.updateType === "minor";
+}
+
+function isVulnerabilityUpdate(dep: RenovateDep, update: RenovateUpdate): boolean {
+  if (update.isVulnerabilityAlert || dep.isVulnerabilityAlert) return true;
+  return typeof update.branchName === "string" && update.branchName.endsWith("-vulnerability");
 }
 
 /**
@@ -304,16 +288,18 @@ function parseLookupLog(logText: string): {
         }
         const eligible: RenovateUpdate[] = [];
         for (const update of matureUpdates) {
+          const isSecurityFix = isVulnerabilityUpdate(dep, update);
+          const secSuffix = isSecurityFix ? " (security fix)" : "";
           if (!isPinManager && isCatalog) {
             held.push(
-              `${depName} ${update.newVersion ?? update.newValue ?? ""}: pnpm catalog entry; raise it by hand`,
+              `${depName} ${update.newVersion ?? update.newValue ?? ""}: pnpm catalog entry${secSuffix}; raise it by hand`,
             );
             continue;
           }
           if (!isPinManager && (update.updateType === "major" || isZeroMinor(dep, update))) {
             const kind = update.updateType === "major" ? "a new major" : "a new 0.x minor";
             held.push(
-              `${depName} ${update.newVersion ?? update.newValue ?? ""}: ${kind}; raise it by hand`,
+              `${depName} ${update.newVersion ?? update.newValue ?? ""}: ${kind}${secSuffix}; raise it by hand`,
             );
             continue;
           }
@@ -322,6 +308,7 @@ function parseLookupLog(logText: string): {
         const nonDigest = eligible.filter((u) => !DIGEST_UPDATE_TYPES.has(u.updateType ?? ""));
         const chosen = nonDigest.length > 0 ? nonDigest : eligible;
         for (const update of chosen) {
+          const isSecurityFix = isVulnerabilityUpdate(dep, update);
           managerPending += 1;
           updates.push({
             manager,
@@ -336,6 +323,7 @@ function parseLookupLog(logText: string): {
             ...(update.newDigest ? { newDigest: update.newDigest } : {}),
             ...(update.updateType ? { updateType: update.updateType } : {}),
             releaseTimestamp: update.releaseTimestamp ?? null,
+            ...(isSecurityFix ? { isVulnerabilityAlert: true } : {}),
           });
         }
       }
@@ -352,43 +340,6 @@ function parseLookupLog(logText: string): {
     },
     assessed,
   };
-}
-
-/**
- * A declared tool pin Renovate never reported is not assessed: its file is missing from the
- * commit, its pattern no longer matches, or Renovate read another value than the pattern does.
- * Each such pin makes the report incomplete, so it is never clean or approvable.
- */
-export function reconcileDeclaredPins(
-  pins: PinsSpec,
-  files: ReadonlyMap<string, Uint8Array>,
-  assessed: AssessedDeps,
-): ReadonlyArray<string> {
-  const missing: string[] = [];
-  for (const pin of pins.pins) {
-    const label = `${pin.file}: ${pin.depName}`;
-    const blob = files.get(pin.file);
-    if (!blob) {
-      missing.push(`${label} (the pin's file is not in the commit)`);
-      continue;
-    }
-    let matched: string | undefined;
-    try {
-      const found = new RegExp(pin.match, "m").exec(new TextDecoder().decode(blob));
-      matched = found?.groups?.currentValue ?? found?.groups?.currentDigest;
-    } catch {
-      matched = undefined;
-    }
-    if (!matched) {
-      missing.push(`${label} (the pin's pattern matches no version)`);
-      continue;
-    }
-    const read = assessed.get(`${pin.file}\0${pin.depName}`);
-    if (read === undefined) missing.push(`${label} (Renovate reported no lookup for this pin)`);
-    else if (read !== matched)
-      missing.push(`${label} (Renovate read ${read}, the pin says ${matched})`);
-  }
-  return missing;
 }
 
 /**
@@ -437,6 +388,11 @@ export async function renovateLookup(input: {
       minimumReleaseAge: MINIMUM_RELEASE_AGE,
       minimumReleaseAgeBehaviour: "timestamp-required",
       internalChecksFilter: "strict",
+      osvVulnerabilityAlerts: true,
+      vulnerabilityAlerts: {
+        enabled: true,
+        minimumReleaseAge: null,
+      },
       baseDir: NodePath.join(work, "base"),
       ...(cacheDir ? { cacheDir } : {}),
       enabledManagers,
