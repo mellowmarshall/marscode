@@ -54,6 +54,10 @@
       "types": "./src/deployState.ts",
       "import": "./src/deployState.ts"
     },
+    "./depsAutoUpdate": {
+      "types": "./src/depsAutoUpdate.ts",
+      "import": "./src/depsAutoUpdate.ts"
+    },
     "./depsEcosystems": {
       "types": "./src/depsEcosystems.ts",
       "import": "./src/depsEcosystems.ts"

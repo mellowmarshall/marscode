@@ -1,8 +1,8 @@
 // Native Ship Queue HTTP routes (deps, status, cancel) backed directly by `@t3tools/ship-queue` + SQLite + Scheduler.
 import { resolveQueueRoot } from "@t3tools/ship-queue/cli";
+import { runDueDepAutoUpdates } from "@t3tools/ship-queue/depsAutoUpdate";
 import { normalizeDepRepoKey } from "@t3tools/ship-queue/depsEcosystems";
 import { decideShipQueueDeps, listShipQueueDeps } from "@t3tools/ship-queue/depsEngine";
-import { processPendingDepAttempts } from "@t3tools/ship-queue/depsPrepare";
 import { resolveRegisteredRepoPrimary } from "@t3tools/ship-queue/depsRepoFiles";
 import { scanDueDepsRepos, scanShipQueueDepsRepo } from "@t3tools/ship-queue/depsScan";
 import { SqliteDepsStore } from "@t3tools/ship-queue/depsStore";
@@ -290,7 +290,7 @@ export const registerShipQueueDepsScheduler = Effect.fn(
     "ship-queue-deps-prepare",
     Effect.flatMap(isEnabled, (enabled) =>
       enabled
-        ? Effect.promise(() => processPendingDepAttempts({ queueRoot })).pipe(Effect.asVoid)
+        ? Effect.promise(() => runDueDepAutoUpdates({ queueRoot })).pipe(Effect.asVoid)
         : Effect.void,
     ),
   );

@@ -103,6 +103,8 @@ export interface ShipQueueDepRepoSummary {
   readonly failedCount: number;
   readonly attemptId: string | null;
   readonly attemptStatus: string | null;
+  readonly attemptAuto?: boolean;
+  readonly attemptReportId?: string | null;
   readonly attemptWorktree?: string | null;
   readonly attemptBranch?: string | null;
   readonly attemptError?: string | null;

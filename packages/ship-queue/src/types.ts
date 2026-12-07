@@ -115,6 +115,7 @@ export interface JobRecord {
   readonly review_thread_id?: string | undefined;
   /** A root grant the job waits for on a CI host; `refuse-grant` refuses it. */
   readonly needs_root?: RootGrantRequest | null | undefined;
+  readonly auto_deps?: boolean | undefined;
 }
 
 export interface ProcessResult {

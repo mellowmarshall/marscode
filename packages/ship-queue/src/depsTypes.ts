@@ -49,6 +49,7 @@ export interface DepAttemptRecord {
   readonly status: string;
   readonly created: number;
   readonly report: DepReportRecord;
+  readonly auto?: boolean | undefined;
   readonly claimPid?: number | undefined;
   readonly claimedAt?: number | undefined;
   readonly worktree?: string | undefined;
@@ -112,6 +113,8 @@ export interface DepRepoSummary {
   readonly failedCount: number;
   readonly attemptId: string | null;
   readonly attemptStatus: string | null;
+  readonly attemptAuto?: boolean | undefined;
+  readonly attemptReportId?: string | null | undefined;
   readonly attemptWorktree?: string | null | undefined;
   readonly attemptBranch?: string | null | undefined;
   readonly attemptError?: string | null | undefined;
@@ -336,6 +339,8 @@ export function summarizeDepRepoState(
     failedCount,
     attemptId,
     attemptStatus,
+    ...(attempt?.auto ? { attemptAuto: true } : {}),
+    ...(attemptReportId ? { attemptReportId } : {}),
     ...(attemptWorktree ? { attemptWorktree } : {}),
     ...(attemptBranch ? { attemptBranch } : {}),
     ...(attemptError ? { attemptError } : {}),

@@ -206,6 +206,7 @@ export function recordDepAttemptOutcome(input: {
   readonly repo: string;
   readonly jobId: string;
   readonly outcome: "merged" | "failed";
+  readonly error?: string | undefined;
   readonly nowEpochSec?: (() => number) | undefined;
 }): void {
   const repoKey = normalizeDepRepoKey(input.repo);
@@ -236,7 +237,11 @@ export function recordDepAttemptOutcome(input: {
         store.saveRepoState(
           {
             ...state,
-            attempt: { ...attempt, status: "failed" },
+            attempt: {
+              ...attempt,
+              status: "failed",
+              ...(input.error ? { error: input.error } : {}),
+            },
           },
           now,
         );

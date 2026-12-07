@@ -127,7 +127,11 @@ function locateAndValidateReport(
       },
     };
   }
-  if (state.attempt && ACTIVE_DEP_ATTEMPT_STATES.has(state.attempt.status)) {
+  if (
+    state.attempt &&
+    ACTIVE_DEP_ATTEMPT_STATES.has(state.attempt.status) &&
+    !(state.attempt.auto && state.attempt.status === "failed")
+  ) {
     return {
       ok: false,
       result: {
@@ -250,6 +254,8 @@ export async function decideShipQueueDeps(
     readonly reason?: string | undefined;
     readonly threadId?: string | undefined;
     readonly actor?: string | undefined;
+    readonly preserveHolding?: boolean | undefined;
+    readonly auto?: boolean | undefined;
   },
 ): Promise<DepsDecideResult> {
   if (!DEP_REPORT_ID_RE.test(input.reportId)) {
@@ -402,17 +408,21 @@ export async function decideShipQueueDeps(
             : NodeCrypto.randomBytes(8).toString("hex");
           attemptId = `${repo}:${token}`;
           const { decision: _dropped, ...rest } = fresh.state;
+          const nextHolding = input.preserveHolding ? fresh.state.holding : true;
           nextState = {
             ...rest,
-            holding: true,
+            holding: nextHolding,
             attempt: {
               id: attemptId,
               status: "preparing",
               created: commitNow,
               report: fresh.report,
+              ...(input.auto ? { auto: true } : {}),
             },
           };
-          message = `Approved ${attemptId}; shipping stays blocked.`;
+          message = nextHolding
+            ? `Approved ${attemptId}; shipping stays blocked.`
+            : `Auto-approved ${attemptId}; preparing update in background.`;
         }
 
         const decisionRecord: RecordedReportDecision = {
