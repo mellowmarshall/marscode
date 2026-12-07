@@ -138,7 +138,16 @@ describe("ciExceptionsSync", () => {
     expect(NodeFS.readFileSync(remotePath, "utf8")).toBe(payload2);
     expect(NodeFS.statSync(remotePath).mode & 0o777).toBe(0o644);
 
-    // Deleting local exceptions.json removes the stale remote file; repeating is unchanged.
+    // Deleting local exceptions.json removes both primary and legacy remote copies; repeating is unchanged.
+    const remoteLegacyPath = NodePath.join(
+      remoteHome,
+      ".local",
+      "lib",
+      "host-guards",
+      "exceptions.json",
+    );
+    NodeFS.mkdirSync(NodePath.dirname(remoteLegacyPath), { recursive: true });
+    NodeFS.writeFileSync(remoteLegacyPath, '{"repos":{"stale":{"guards":"exempt"}}}\n', "utf8");
     NodeFS.unlinkSync(NodePath.join(localHome, ".local", "lib", "exceptions.json"));
     const removed = await syncExceptionsToRemoteHost({
       host: REMOTE_HOST,
@@ -147,6 +156,7 @@ describe("ciExceptionsSync", () => {
     });
     expect(removed).toEqual({ ok: true, status: "removed" });
     expect(NodeFS.existsSync(remotePath)).toBe(false);
+    expect(NodeFS.existsSync(remoteLegacyPath)).toBe(false);
 
     const alreadyAbsent = await syncExceptionsToRemoteHost({
       host: REMOTE_HOST,
@@ -154,6 +164,17 @@ describe("ciExceptionsSync", () => {
       runRemote,
     });
     expect(alreadyAbsent).toEqual({ ok: true, status: "unchanged" });
+
+    // Empty 0-byte local primary file matches local readers: falls back to legacy or removes stale remote waivers.
+    writeLocalExceptions(remoteHome, payload1, 0o644);
+    writeLocalExceptions(localHome, "", 0o644);
+    const removedOnEmpty = await syncExceptionsToRemoteHost({
+      host: REMOTE_HOST,
+      homeDir: localHome,
+      runRemote,
+    });
+    expect(removedOnEmpty).toEqual({ ok: true, status: "removed" });
+    expect(NodeFS.existsSync(remotePath)).toBe(false);
   });
 
   it("syncs legacy ~/.local/lib/host-guards/exceptions.json fallback when primary is absent", async () => {
@@ -178,7 +199,7 @@ describe("ciExceptionsSync", () => {
     ).toBe(legacyDoc);
   });
 
-  it("fails closed locally on symlinks, symlinked dirs, world-writable, malformed, non-object, empty, oversized files, and invalid SSH aliases without touching SSH", async () => {
+  it("fails closed locally on symlinks, symlinked dirs, world-writable, malformed, non-object, oversized files, and invalid SSH aliases without touching SSH", async () => {
     const remoteHome = mkTempDir("sq-exc-sec-remote-");
     const { runRemote, calls } = makeLocalBashRemoteRunner({ [REMOTE_HOST.ssh]: remoteHome });
 
@@ -219,19 +240,13 @@ describe("ciExceptionsSync", () => {
     const r5 = await syncExceptionsToRemoteHost({ host: REMOTE_HOST, homeDir: h5, runRemote });
     expect(r5).toMatchObject({ ok: false, status: "local_refused" });
 
-    // 6. Empty file
-    const h6 = mkTempDir("sq-exc-empty-");
-    writeLocalExceptions(h6, "", 0o644);
-    const r6 = await syncExceptionsToRemoteHost({ host: REMOTE_HOST, homeDir: h6, runRemote });
-    expect(r6).toMatchObject({ ok: false, status: "local_refused" });
-
-    // 7. Oversized (> 512 KiB)
+    // 6. Oversized (> 512 KiB)
     const h7 = mkTempDir("sq-exc-big-");
     writeLocalExceptions(h7, `{"pad":"${"x".repeat(520 * 1024)}"}\n`, 0o644);
     const r7 = await syncExceptionsToRemoteHost({ host: REMOTE_HOST, homeDir: h7, runRemote });
     expect(r7).toMatchObject({ ok: false, status: "local_refused" });
 
-    // 8. Invalid SSH alias
+    // 7. Invalid SSH alias
     const h8 = mkTempDir("sq-exc-alias-");
     writeLocalExceptions(h8, '{"repos":{}}\n', 0o644);
     const r8 = await syncExceptionsToRemoteHost({
@@ -298,7 +313,7 @@ describe("ciExceptionsSync", () => {
       '{"repos":{"keep":{"guards":"exempt"}}}\n',
     );
 
-    // 4. Remove mode refuses symlinked remote target
+    // 4. Remove mode refuses symlinked remote primary and symlinked remote legacy targets
     NodeFS.unlinkSync(NodePath.join(localHome, ".local", "lib", "exceptions.json"));
     const res4 = await syncExceptionsToRemoteHost({
       host: REMOTE_HOST,
@@ -307,6 +322,23 @@ describe("ciExceptionsSync", () => {
     });
     expect(res4).toMatchObject({ ok: false, status: "remote_refused" });
     expect(NodeFS.readFileSync(victim1, "utf8")).toBe('{"untouched":true}\n');
+
+    const rem5 = mkTempDir("sq-exc-rem5-");
+    const victim5 = NodePath.join(rem5, "victim-legacy.json");
+    NodeFS.writeFileSync(victim5, '{"untouched":true}\n');
+    NodeFS.mkdirSync(NodePath.join(rem5, ".local", "lib", "host-guards"), { recursive: true });
+    NodeFS.symlinkSync(
+      victim5,
+      NodePath.join(rem5, ".local", "lib", "host-guards", "exceptions.json"),
+    );
+    const runner5 = makeLocalBashRemoteRunner({ [REMOTE_HOST.ssh]: rem5 });
+    const res5 = await syncExceptionsToRemoteHost({
+      host: REMOTE_HOST,
+      homeDir: localHome,
+      runRemote: runner5.runRemote,
+    });
+    expect(res5).toMatchObject({ ok: false, status: "remote_refused" });
+    expect(NodeFS.readFileSync(victim5, "utf8")).toBe('{"untouched":true}\n');
   });
 
   it("runCiSteps syncs exceptions before remote CI, fails closed on local_refused, and falls back to local on remote_refused", async () => {

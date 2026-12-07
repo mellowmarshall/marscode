@@ -359,10 +359,10 @@ export async function runHostsSyncSubcommand(input: {
       if (!excRes.ok) {
         io.stderr(`ship-queue hosts sync: ${host.name}: exceptions.json: ${excRes.error}\n`);
         anyFailed = true;
-        continue;
+      } else {
+        const label = excRes.status === "synced" ? excRes.sha256.slice(0, 10) : excRes.status;
+        io.stdout(`synced ${host.name}: ~/.local/lib/exceptions.json (${label})\n`);
       }
-      const label = excRes.status === "synced" ? excRes.sha256.slice(0, 10) : excRes.status;
-      io.stdout(`synced ${host.name}: ~/.local/lib/exceptions.json (${label})\n`);
     }
     return anyFailed ? 1 : 0;
   }
@@ -402,10 +402,10 @@ export async function runHostsSyncSubcommand(input: {
       if (!excRes.ok) {
         io.stderr(`ship-queue hosts sync: ${host.name}: exceptions.json: ${excRes.error}\n`);
         anyFailed = true;
-        continue;
+      } else {
+        const label = excRes.status === "synced" ? excRes.sha256.slice(0, 10) : excRes.status;
+        io.stdout(`synced ${host.name}: ~/.local/lib/exceptions.json (${label})\n`);
       }
-      const label = excRes.status === "synced" ? excRes.sha256.slice(0, 10) : excRes.status;
-      io.stdout(`synced ${host.name}: ~/.local/lib/exceptions.json (${label})\n`);
     }
     if (reconcileMarscode) {
       const rec = await reconcileMarscodeToolsOnHost({

@@ -103,7 +103,7 @@ function readCandidateNoFollow(filePath: string): LocalExceptionsSnapshot | null
       return { kind: "refused", error: `Refusing world-writable exceptions file at ${filePath}` };
     }
     if (st.size === 0) {
-      return { kind: "refused", error: `Refusing empty exceptions file at ${filePath}` };
+      return null;
     }
     if (st.size > MAX_EXCEPTIONS_BYTES) {
       return {
@@ -118,10 +118,13 @@ function readCandidateNoFollow(filePath: string): LocalExceptionsSnapshot | null
       if (n <= 0) break;
       total += n;
     }
-    if (total === 0 || total > MAX_EXCEPTIONS_BYTES) {
+    if (total === 0) {
+      return null;
+    }
+    if (total > MAX_EXCEPTIONS_BYTES) {
       return {
         kind: "refused",
-        error: `Refusing empty or oversized exceptions file at ${filePath}`,
+        error: `Refusing oversized exceptions file at ${filePath}`,
       };
     }
     const slice = buf.subarray(0, total);
