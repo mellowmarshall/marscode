@@ -274,6 +274,26 @@ describe("composerContextRecords", () => {
     expect(decodeMessageContext({ version: 1, records: [record] }).records).toEqual([record]);
   });
 
+  it("clamps oversized annotation style values so the record still decodes", () => {
+    const longStyleValue = "8px ".repeat(2_100);
+    const record = previewAnnotationContextRecord({
+      ...annotation,
+      styleChanges: annotation.styleChanges.map((change) => ({
+        ...change,
+        previousValue: longStyleValue,
+        value: longStyleValue,
+      })),
+    });
+
+    expect(decodeMessageContext({ version: 1, records: [record] }).records).toEqual([record]);
+    const clampedStyleValue = `${longStyleValue.slice(0, 7_999)}…`;
+    expect(record.styleChangeDetails?.[0]).toMatchObject({
+      previousValue: clampedStyleValue,
+      value: clampedStyleValue,
+    });
+    expect(record.styleChanges[0]).toBe(`font-size: ${longStyleValue.slice(0, 2_036)}…`);
+  });
+
   it("removes an expired terminal chip by its kind-scoped id, not the producer id", () => {
     const context = {
       id: "term-1",
