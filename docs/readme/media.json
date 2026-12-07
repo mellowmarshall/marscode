@@ -109,7 +109,7 @@
       "apps/web/src/components/ui/*.tsx",
       "apps/web/test/readme/readmeMediaCapture.tsx"
     ],
-    "hash": "aa80d468edb97896"
+    "hash": "135bbea91f654d2e"
   },
   "approval-glow.gif": {
     "sources": [
@@ -131,7 +131,7 @@
       "apps/web/src/components/ui/*.tsx",
       "apps/web/test/readme/readmeMediaCapture.tsx"
     ],
-    "hash": "aa80d468edb97896"
+    "hash": "135bbea91f654d2e"
   },
   "permission-key.webp": {
     "sources": [
@@ -153,7 +153,7 @@
       "apps/web/src/components/ui/*.tsx",
       "apps/web/test/readme/readmeMediaCapture.tsx"
     ],
-    "hash": "aa80d468edb97896"
+    "hash": "135bbea91f654d2e"
   },
   "fleet-icon.webp": {
     "sources": [
