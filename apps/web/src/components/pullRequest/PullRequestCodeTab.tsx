@@ -409,6 +409,15 @@ function isRemovedLine(fileDiff: FileDiffMetadata, oldLine: number): boolean {
   });
 }
 
+function newestCommitsFirst({ commits, provider }: PullRequestDetailView) {
+  // GitHub already lists a PR's commits oldest first, even ones that share a timestamp.
+  if (provider === "github") return commits.toReversed();
+  // GitLab preserves UTC offsets, so compare instants.
+  return commits.toSorted(
+    (left, right) => Date.parse(right.committedDate) - Date.parse(left.committedDate),
+  );
+}
+
 function PullRequestCodeTab({
   scrollerRef,
   environmentId,
@@ -1069,10 +1078,7 @@ function PullRequestCodeTab({
     );
   };
 
-  const orderedCommits = // GitLab preserves UTC offsets, so compare instants.
-    detail.commits.toSorted(
-      (left, right) => Date.parse(right.committedDate) - Date.parse(left.committedDate),
-    );
+  const orderedCommits = newestCommitsFirst(detail);
 
   const beginComment = (
     range: SelectedLineRange | null,

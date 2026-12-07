@@ -648,7 +648,7 @@ it("keeps an unsent reply when the appearance switches between light and dark", 
         viewerPermissions: { ...detail.viewerPermissions, comment: true },
         reviewThreads: [
           {
-            id: "thread",
+            id: "thread-appearance",
             path: "a.ts",
             line: 3,
             side: "right",
@@ -698,7 +698,7 @@ it("hands panel focus from the loading diff to the diff once the diff workers st
     ...detail,
     reviewThreads: [
       {
-        id: "thread",
+        id: "thread-orphan",
         path: "gone.ts",
         line: 1,
         side: "right",
@@ -741,4 +741,75 @@ it("hands panel focus from the loading diff to the diff once the diff workers st
   await vi.waitFor(() =>
     expect(document.activeElement).toBe(container.querySelector(".diff-render-surface")),
   );
+});
+
+// An agent's push re-keys every file, which remounts the conversations drawn on their lines.
+it("keeps an unsent reply to a review conversation when a background refresh changes the diff", async () => {
+  setup({ paged: false });
+  mocks.withTestFile = true;
+  __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, diffFilesCollapsed: false });
+  using _preferences = {
+    [Symbol.dispose]() {
+      __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
+    },
+  };
+  const reviewable: PullRequestDetailView = {
+    ...detail,
+    reviewThreads: [
+      {
+        id: "thread-1",
+        path: "early-0.ts",
+        line: 1,
+        side: "right",
+        isResolved: false,
+        isOutdated: false,
+        comments: [
+          {
+            id: "comment-1",
+            author: { login: "reviewer", name: null, avatarUrl: null },
+            body: "Please rename this.",
+            createdAt: "2026-09-01T00:00:00Z",
+            url: null,
+          },
+        ],
+      },
+    ],
+    capabilities: {
+      ...detail.capabilities,
+      review: { ...detail.capabilities.review, reply: true },
+    },
+    viewerPermissions: { ...detail.viewerPermissions, comment: true },
+  };
+  const reviewTab = (backgroundRefreshToken: number) => (
+    <PullRequestCodeTab
+      scrollerRef={() => {}}
+      environmentId={EnvironmentId.make("environment")}
+      reference={reviewable}
+      detail={reviewable}
+      selectedCommitOid={null}
+      onSelectedCommitChange={() => {}}
+      onRefresh={() => {}}
+      backgroundRefreshToken={backgroundRefreshToken}
+    />
+  );
+  const container = document.createElement("div");
+  container.className = "flex h-[700px] w-[900px]";
+  await using screen = await render(reviewTab(0), { container });
+  await screen.getByRole("button", { name: "Reply", exact: true }).click();
+  const input = () => screen.getByRole("textbox", { name: "Reply to this conversation" });
+  await input().fill("Unsent reply");
+
+  mocks.refreshed = true;
+  await screen.rerender(reviewTab(1));
+
+  await expect.element(screen.getByText("4 files", { exact: true })).toBeVisible();
+  await expect.element(input()).toHaveValue("Unsent reply");
+
+  // A reply the user cancelled stays closed through the next refresh.
+  await screen.getByRole("button", { name: "Cancel", exact: true }).click();
+  mocks.refreshed = false;
+  await screen.rerender(reviewTab(2));
+  await expect.element(screen.getByText("3 files", { exact: true })).toBeVisible();
+  await expect.element(screen.getByRole("button", { name: "Reply", exact: true })).toBeVisible();
+  await expect.element(input()).not.toBeInTheDocument();
 });

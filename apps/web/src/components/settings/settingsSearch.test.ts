@@ -453,4 +453,12 @@ describe("plugin nav and search gating", () => {
     expect(ids).toContain("devtools-playbook-models");
     expect(ids).toContain("plugin-ship-queue-sidebar-pills");
   });
+
+  it("opens commit and pull request writing targets from project and checkout scopes", () => {
+    for (const id of ["source-control-writing-style", "follow-change-request-templates"]) {
+      const scope = getSettingsSearchTargetScope(id)!.scope;
+      expect(isSettingsSearchScopeAvailable(scope, "project")).toBe(true);
+      expect(isSettingsSearchScopeAvailable(scope, "checkout")).toBe(true);
+    }
+  });
 });

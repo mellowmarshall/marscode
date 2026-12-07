@@ -249,7 +249,7 @@ describe("MessagesTimeline work rows", () => {
       window.addEventListener("message", onMessage);
     });
     function Preview() {
-      const [height, setHeight] = useState(1437);
+      const [height, setHeight] = useState(1439);
       return (
         <div style={{ height }}>
           <HtmlRenderDocument
@@ -283,7 +283,7 @@ describe("MessagesTimeline work rows", () => {
     const viewport = props.listRef.current!.getScrollableNode()!;
     const frame = screen.getByTitle("Tall preview").element() as HTMLIFrameElement;
     await vi.waitFor(() => {
-      expect(frame.clientHeight).toBe(1437);
+      expect(frame.clientHeight).toBe(1439);
       expect(viewport.scrollTop).toBeGreaterThan(0);
       expect(viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop).toBeLessThan(2);
     });
@@ -292,12 +292,12 @@ describe("MessagesTimeline work rows", () => {
     frame.focus();
     frame.contentWindow!.postMessage("toggle", "*");
     await vi.waitFor(() => {
-      expect(frame.clientHeight).toBe(2337);
+      expect(frame.clientHeight).toBe(2339);
       expect(frame.getBoundingClientRect().top).toBeCloseTo(top, 0);
     });
     frame.contentWindow!.postMessage("toggle", "*");
     await vi.waitFor(() => {
-      expect(frame.clientHeight).toBe(1437);
+      expect(frame.clientHeight).toBe(1439);
       expect(frame.getBoundingClientRect().top).toBeCloseTo(top, 0);
     });
   });
