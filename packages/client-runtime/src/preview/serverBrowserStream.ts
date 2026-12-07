@@ -7,6 +7,7 @@ import {
 } from "@t3tools/contracts";
 import { mFallback, msg } from "gt-i18n";
 import type { MFunctionType } from "gt-i18n/types";
+import { decodeHostSetup, dispatchPreviewStreamServerMessage } from "./serverBrowserStreamWire.ts";
 
 export const PREVIEW_STREAM_BASE_PATH = "/api/preview-stream";
 
@@ -22,6 +23,7 @@ export interface PreviewStreamControl {
   readonly controller: "agent" | "you" | "another-viewer" | "unclaimed";
   readonly generation: number;
   readonly dialog: null | {
+    readonly dialogId?: string;
     readonly type: string;
     readonly message: string;
     readonly defaultValue: string;
@@ -45,16 +47,6 @@ export const previewStreamControlLabel = (
             : resolve(
                 msg("Watching", { $context: "preview stream status, viewing without control" }),
               );
-
-const isPreviewStreamDialog = (value: unknown): value is PreviewStreamControl["dialog"] =>
-  value === null ||
-  (typeof value === "object" &&
-    "type" in value &&
-    typeof value.type === "string" &&
-    "message" in value &&
-    typeof value.message === "string" &&
-    "defaultValue" in value &&
-    typeof value.defaultValue === "string");
 
 /** Coordinates are page CSS px. */
 export type PreviewStreamInput =
@@ -114,19 +106,6 @@ export interface PreviewStreamFileChooser {
   readonly uploadUrl: string;
   readonly credentials: boolean;
 }
-
-const previewStreamUploadUrl = (
-  target: Pick<PreviewStreamTarget, "access" | "threadId" | "tabId">,
-  chooser: string,
-): string =>
-  withDeviceHubQuery(
-    `${target.access.httpBase}/upload?${new URLSearchParams({
-      threadId: target.threadId,
-      tabId: target.tabId,
-      chooser,
-    }).toString()}`,
-    target.access,
-  );
 
 export async function uploadPreviewStreamFiles(
   chooser: PreviewStreamFileChooser,
@@ -188,6 +167,8 @@ export interface PreviewStreamTarget {
   readonly maxHeight: number;
   /** Passive viewers reduce their own access, including automatic control grants. */
   readonly interactive?: boolean;
+  /** Starts with frame streaming paused while keeping viewer presence attached. */
+  readonly paused?: boolean;
 }
 
 export interface PreviewStreamEvents {
@@ -209,28 +190,37 @@ export interface PreviewStreamEvents {
 
 export interface PreviewStreamClient {
   readonly send: (input: PreviewStreamInput) => boolean;
+  readonly setPaused: (paused: boolean) => void;
   readonly stop: () => void;
 }
 
 const ACK_MESSAGE = JSON.stringify({ type: "ack" });
+const PAUSE_MESSAGE = JSON.stringify({ type: "pause" });
+const RESUME_MESSAGE = JSON.stringify({ type: "resume" });
 export function createPreviewStreamClient(
   target: PreviewStreamTarget,
   events: PreviewStreamEvents,
 ): PreviewStreamClient {
-  const query = new URLSearchParams({
-    threadId: target.threadId,
-    tabId: target.tabId,
-    maxWidth: String(Math.max(1, Math.round(target.maxWidth))),
-    maxHeight: String(Math.max(1, Math.round(target.maxHeight))),
-  });
-  if (target.interactive === false) query.set("interactive", "false");
-  const url = withDeviceHubQuery(`${target.access.wsBase}/ws?${query.toString()}`, target.access);
+  let paused = target.paused === true;
+  const streamUrl = () => {
+    const query = new URLSearchParams({
+      threadId: target.threadId,
+      tabId: target.tabId,
+      maxWidth: String(Math.max(1, Math.round(target.maxWidth))),
+      maxHeight: String(Math.max(1, Math.round(target.maxHeight))),
+    });
+    if (target.interactive === false) query.set("interactive", "false");
+    if (paused) query.set("paused", "true");
+    return withDeviceHubQuery(`${target.access.wsBase}/ws?${query.toString()}`, target.access);
+  };
   let stopped = false;
   let socket: WebSocket | null = null;
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
   let failures = 0;
   let control: PreviewStreamControl | null = null;
   let fileChooser: string | null = null;
+  // Older servers ignore pause; their latest frame paints on resume so an idle page is not stale.
+  let pausedFrame: ArrayBuffer | null = null;
 
   // The server re-offers a picker still open, under a new id, when this viewer reattaches.
   const withdrawFileChooser = () => {
@@ -241,13 +231,15 @@ export function createPreviewStreamClient(
 
   const connect = () => {
     if (stopped) return;
-    const ws = new WebSocket(url);
+    const connectedPaused = paused;
+    const ws = new WebSocket(streamUrl());
     ws.binaryType = "arraybuffer";
     socket = ws;
     let opened = false;
     ws.addEventListener("open", () => {
       if (socket !== ws) return;
       opened = true;
+      if (paused !== connectedPaused) ws.send(paused ? PAUSE_MESSAGE : RESUME_MESSAGE);
       events.onConnectedChange(true);
     });
     ws.addEventListener("message", (event) => {
@@ -256,112 +248,37 @@ export function createPreviewStreamClient(
         failures = 0;
         ws.send(ACK_MESSAGE);
         // An empty message is the server timing the link by its ack.
-        if (event.data.byteLength > 0) events.onFrame(event.data);
+        if (event.data.byteLength === 0) return;
+        if (paused) pausedFrame = event.data;
+        else events.onFrame(event.data);
         return;
       }
       if (typeof event.data !== "string") return;
-      let message: unknown;
-      try {
-        message = JSON.parse(event.data);
-      } catch {
-        return;
-      }
-      if (typeof message !== "object" || message === null) return;
-      const {
-        type,
-        x,
-        y,
-        width,
-        height,
-        editable,
-        canOperate,
-        controller,
-        generation,
-        dialog,
-        text,
-        id,
-        fileName,
-        sizeBytes,
-        multiple,
-        accept,
-        phase,
-        sequence,
-        tabId,
-      } = message as Record<string, unknown>;
-      if (
-        type === "fileChooser" &&
-        typeof id === "string" &&
-        typeof multiple === "boolean" &&
-        typeof accept === "string"
-      ) {
-        fileChooser = id;
-        events.onFileChooser?.({
-          multiple,
-          accept,
-          uploadUrl: previewStreamUploadUrl(target, id),
-          credentials: target.access.credentials,
-        });
-      } else if (type === "fileChooserClosed" && typeof id === "string") {
-        if (fileChooser !== id) return;
-        fileChooser = null;
-        events.onFileChooser?.(null);
-      } else if (
-        type === "pointer" &&
-        (phase === "move" || phase === "click") &&
-        typeof x === "number" &&
-        typeof y === "number" &&
-        typeof sequence === "number"
-      ) {
-        events.onPointer?.({ phase, x, y, sequence });
-      } else if (type === "popup" && typeof tabId === "string") {
-        events.onPopup?.(tabId);
-      } else if (type === "clipboard" && typeof text === "string") {
-        events.onClipboard?.(text);
-      } else if (
-        type === "download" &&
-        typeof id === "string" &&
-        typeof fileName === "string" &&
-        typeof sizeBytes === "number"
-      ) {
-        events.onDownload?.({
-          fileName,
-          sizeBytes,
-          url: previewStreamDownloadUrl(target, id),
-        });
-      } else if (type === "viewport" && typeof width === "number" && typeof height === "number") {
-        failures = 0;
-        events.onViewport({ width, height });
-      } else if (
-        type === "probe" &&
-        typeof x === "number" &&
-        typeof y === "number" &&
-        typeof editable === "boolean"
-      ) {
-        events.onProbe?.({ x, y, editable });
-      } else if (
-        type === "control" &&
-        typeof canOperate === "boolean" &&
-        (controller === "agent" ||
-          controller === "you" ||
-          controller === "another-viewer" ||
-          controller === "unclaimed") &&
-        typeof generation === "number" &&
-        isPreviewStreamDialog(dialog)
-      ) {
-        const nextControl: PreviewStreamControl = {
-          canOperate,
-          controller,
-          generation,
-          dialog,
-        };
-        control = nextControl;
-        events.onControl?.(nextControl);
-      }
+      dispatchPreviewStreamServerMessage(event.data, {
+        target,
+        events,
+        resolveDownloadUrl: (id) => previewStreamDownloadUrl(target, id),
+        onResetFailures: () => {
+          failures = 0;
+        },
+        onSetControl: (nextControl) => {
+          control = nextControl;
+        },
+        onFileChooserOpen: (id) => {
+          fileChooser = id;
+        },
+        onFileChooserClose: (id) => {
+          if (fileChooser !== id) return;
+          fileChooser = null;
+          events.onFileChooser?.(null);
+        },
+      });
     });
     ws.addEventListener("close", (event) => {
       if (socket !== ws) return;
       socket = null;
       control = null;
+      pausedFrame = null;
       withdrawFileChooser();
       if (opened) events.onConnectedChange(false);
       if (stopped) return;
@@ -396,12 +313,23 @@ export function createPreviewStreamClient(
       socket.send(JSON.stringify(input));
       return true;
     },
+    setPaused: (nextPaused) => {
+      if (stopped || paused === nextPaused) return;
+      paused = nextPaused;
+      if (socket?.readyState === WebSocket.OPEN) {
+        socket.send(nextPaused ? PAUSE_MESSAGE : RESUME_MESSAGE);
+      }
+      const frame = pausedFrame;
+      pausedFrame = null;
+      if (!nextPaused && frame) events.onFrame(frame);
+    },
     stop: () => {
       stopped = true;
       if (retryTimer !== null) clearTimeout(retryTimer);
       const ws = socket;
       socket = null;
       control = null;
+      pausedFrame = null;
       withdrawFileChooser();
       ws?.close();
     },
@@ -458,19 +386,6 @@ export function createPreviewFramePainter(
     },
   };
 }
-
-const decodeHostSetup = (reason: string): PreviewStreamHostSetup => {
-  try {
-    const value = JSON.parse(reason) as Partial<PreviewStreamHostSetup>;
-    if (
-      (value.need === "sandbox" || value.need === "libraries") &&
-      typeof value.command === "string"
-    ) {
-      return { need: value.need, command: value.command };
-    }
-  } catch {}
-  return { need: "sandbox", command: "sudo npx t3 browser setup" };
-};
 
 export const previewStreamHostSetupMessage = (
   setup: PreviewStreamHostSetup,
