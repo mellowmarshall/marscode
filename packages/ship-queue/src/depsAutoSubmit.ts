@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Commits prepared dependency worktrees, opens tracking issues, and submits to ship-queue.
+// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Commits prepared dependency worktrees and submits to ship-queue without creating issues.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -8,7 +8,7 @@ import { defaultDeps } from "./cli.ts";
 import { resolveRegisteredRepoPrimary } from "./depsRepoFiles.ts";
 import { SqliteDepsStore } from "./depsStore.ts";
 import type { DepReportRecord, DepRepoState } from "./depsTypes.ts";
-import { resolveRepoSlug, worktreeChanges } from "./gitQueries.ts";
+import { worktreeChanges } from "./gitQueries.ts";
 import { nodeProcessRunner } from "./nodeProcess.ts";
 import { isProcessAlive } from "./processIdentity.ts";
 import { submitJob } from "./submit.ts";
@@ -21,22 +21,6 @@ export interface DepsAutoSubmitOptions {
   readonly nowEpochSec?: (() => number) | undefined;
   readonly run?: ProcessRunner | undefined;
   readonly shipDeps?: ShipQueueDeps | undefined;
-  readonly createIssue?:
-    | ((input: {
-        readonly repoSlug: string;
-        readonly title: string;
-        readonly body: string;
-        readonly cwd: string;
-      }) => Promise<number>)
-    | undefined;
-  readonly closeIssue?:
-    | ((input: {
-        readonly repoSlug: string;
-        readonly issueNumber: number;
-        readonly comment: string;
-        readonly cwd: string;
-      }) => Promise<void>)
-    | undefined;
   readonly launchWorker?: ((queueRoot: string, jobId: string) => void) | undefined;
   readonly isPidAlive?: ((pid: number) => boolean) | undefined;
 }
@@ -45,10 +29,8 @@ export interface SubmittedDepAttempt {
   readonly repo: string;
   readonly attemptId: string;
   readonly jobId: string;
-  readonly issueNumber: number;
 }
 
-const ISSUE_URL_NUMBER_RE = /\/issues\/([0-9]+)\b/;
 const DEP_SUBMIT_INFLIGHT_S = 900;
 
 function defaultPidAlive(pid: number): boolean {
@@ -158,63 +140,6 @@ function defaultLaunchWorker(queueRoot: string, jobId: string): void {
   });
 }
 
-async function defaultCreateIssue(
-  run: ProcessRunner,
-  input: {
-    readonly repoSlug: string;
-    readonly title: string;
-    readonly body: string;
-    readonly cwd: string;
-  },
-): Promise<number> {
-  const res = await run({
-    command: "gh",
-    args: ["issue", "create", "-R", input.repoSlug, "--title", input.title, "--body", input.body],
-    cwd: input.cwd,
-    env: cleanProcessEnv(),
-    replaceEnv: true,
-    timeoutMs: 30_000,
-  });
-  if (res.exitCode !== 0) {
-    throw new Error(
-      res.stderr.trim() || res.stdout.trim() || `gh issue create failed (${res.exitCode})`,
-    );
-  }
-  const match = ISSUE_URL_NUMBER_RE.exec(res.stdout.trim());
-  const num = match?.[1] ? Number.parseInt(match[1], 10) : Number.NaN;
-  if (!Number.isInteger(num) || num <= 0) {
-    throw new Error(`could not parse issue number from gh output: ${res.stdout.trim()}`);
-  }
-  return num;
-}
-
-async function defaultCloseIssue(
-  run: ProcessRunner,
-  input: {
-    readonly repoSlug: string;
-    readonly issueNumber: number;
-    readonly comment: string;
-    readonly cwd: string;
-  },
-): Promise<void> {
-  await run({
-    command: "gh",
-    args: [
-      "issue",
-      "close",
-      String(input.issueNumber),
-      "-R",
-      input.repoSlug,
-      "--comment",
-      input.comment,
-    ],
-    cwd: input.cwd,
-    env: cleanProcessEnv(),
-    replaceEnv: true,
-    timeoutMs: 30_000,
-  }).catch(() => undefined);
-}
-
 async function cleanupAttemptWorktree(
   run: ProcessRunner,
   primary: string | null,
@@ -321,8 +246,6 @@ export async function submitReadyDepAttempts(options: DepsAutoSubmitOptions): Pr
   const run = options.run ?? nodeProcessRunner;
   const isAlive = options.isPidAlive ?? defaultPidAlive;
   const shipDeps = options.shipDeps ?? { ...defaultDeps(options.queueRoot), run };
-  const createIssue = options.createIssue ?? ((input) => defaultCreateIssue(run, input));
-  const closeIssue = options.closeIssue ?? ((input) => defaultCloseIssue(run, input));
   const launchWorker = options.launchWorker ?? defaultLaunchWorker;
   const cleanEnv = cleanProcessEnv();
 
@@ -357,8 +280,6 @@ export async function submitReadyDepAttempts(options: DepsAutoSubmitOptions): Pr
     const attempt = claimed?.attempt;
     if (!claimed || !attempt || !attempt.worktree || !attempt.branch) continue;
     const primary = resolveRegisteredRepoPrimary(options.queueRoot, claimed.repo);
-    let createdIssueNumber: number | null = null;
-    let resolvedSlug: string | null = null;
     let submittedJobId: string | null = null;
     try {
       if (!NodeFS.existsSync(attempt.worktree)) {
@@ -395,26 +316,13 @@ export async function submitReadyDepAttempts(options: DepsAutoSubmitOptions): Pr
         }
       }
 
-      const repoSlug = await resolveRepoSlug(run, attempt.worktree, "origin");
-      if (!repoSlug) throw new Error(`cannot resolve repository slug for ${claimed.repo}`);
-      resolvedSlug = repoSlug;
-
       const summary = formatUpdateSummary(attempt.report);
-      const issueBody = `Automated dependency update prepared by Renovate.\n\n${summary}\n`;
-      const issueNumber = await createIssue({
-        repoSlug,
-        title,
-        body: issueBody,
-        cwd: attempt.worktree,
-      });
-      createdIssueNumber = issueNumber;
-
-      const prBody = `Closes #${issueNumber}\n\nAutomated dependency update prepared by Renovate.\n\n${summary}\n`;
+      const body = `Automated dependency update prepared by Renovate.\n\n${summary}\n`;
       const sub = await submitJob(shipDeps, {
         worktree: attempt.worktree,
         branch: attempt.branch,
-        title: `${title} (#${issueNumber})`,
-        body: prBody,
+        title,
+        body,
         identity: {},
         autoDeps: true,
       });
@@ -427,18 +335,9 @@ export async function submitReadyDepAttempts(options: DepsAutoSubmitOptions): Pr
         repo: claimed.repo,
         attemptId: attempt.id,
         jobId: sub.id,
-        issueNumber,
       });
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
-      if (createdIssueNumber !== null && resolvedSlug) {
-        await closeIssue({
-          repoSlug: resolvedSlug,
-          issueNumber: createdIssueNumber,
-          comment: `Closing automatically: dependency update submission failed (${message}).`,
-          cwd: primary ?? options.queueRoot,
-        });
-      }
       await cleanupAttemptWorktree(run, primary, attempt.worktree, attempt.branch);
       markAttemptFailed(
         options.queueRoot,

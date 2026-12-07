@@ -6,7 +6,6 @@ import {
   isChallengeHoldIdle,
   isParkedOnChallenge,
   overrideMatchesPatch,
-  postOverrideComment,
   takeChallengeOverride,
 } from "./challengeGate.ts";
 import { cleanupMergedJob } from "./cleanup.ts";
@@ -29,12 +28,11 @@ import {
 import { markerValue } from "./markers.ts";
 import { forgetStaleReview, reviewHead } from "./playbookReview.ts";
 import { runPostMergeSync } from "./postMergeSync.ts";
-import { landPhase, postReviewComment, pullRequestPhase, pushPhase } from "./prFlow.ts";
+import { deliverRebasedHead } from "./prFlow.ts";
 import { sameProcess } from "./processIdentity.ts";
 import { mergedJobDeclaration, runPreCleanup } from "./afterMergeSteps.ts";
 import { releaseRepoLock, repoLockHolder, tryAcquireRepoLock } from "./processLocks.ts";
 import { declaredRebaseResolver } from "./rebaseResolvers.ts";
-import { postAdversarialReview } from "./submitReview.ts";
 import { rebaseJob } from "./rebaseEngine.ts";
 import { runDeclaredSteps } from "./shipSteps.ts";
 import type { JobRecord, ShipQueueDeps } from "./types.ts";
@@ -176,8 +174,8 @@ async function finishMergedJob(
 }
 
 async function mergedAlready(deps: ShipQueueDeps, job: JobRecord): Promise<boolean | null> {
-  if (!job.pr) return false;
   if (job.merge_exit === 0) return true;
+  if (!job.pr) return false;
   try {
     return await deps.forge.isPullRequestMerged({
       cwd: job.primary,
@@ -200,8 +198,8 @@ export async function runJob(deps: ShipQueueDeps, id: string): Promise<JobStep> 
   if (isEnded(job)) return "ended";
   const merged = await mergedAlready(deps, job);
   if (merged === null) return "blocked";
-  const mergedPr = merged ? job.pr : undefined;
-  if (mergedPr) {
+  if (merged) {
+    const mergedPr = job.pr ?? 0;
     if (job.merge_exit !== 0) {
       appendLog(deps.root, id, `PR #${mergedPr} merged before this worker recorded it; recovering`);
       job = updateJob(deps.root, id, { merge_exit: 0 });
@@ -325,23 +323,12 @@ export async function runJob(deps: ShipQueueDeps, id: string): Promise<JobStep> 
   }
   if (cancelled()) return "ended";
 
-  const push = await pushPhase(deps, requireJob(deps.root, id), rebase.head, rebase.remoteTip);
-  if (!push.ok) return stop(push.reason);
-  if (cancelled()) return "ended";
+  const landed = await deliverRebasedHead(deps, id, rebase, cancelled);
+  if (landed.kind === "cancelled") return "ended";
+  if (landed.kind === "retry") return "blocked";
+  if (landed.kind === "fail") return stop(landed.reason);
 
-  const pr = await pullRequestPhase(deps, requireJob(deps.root, id));
-  if (!pr.ok) return stop(pr.reason);
-  const overridden = requireJob(deps.root, id);
-  if (overridden.challenge_override?.comment) await postOverrideComment(deps, overridden, pr.value);
-  await postReviewComment(deps, requireJob(deps.root, id), pr.value, rebase.head);
-  await postAdversarialReview(deps, requireJob(deps.root, id), pr.value);
-  if (cancelled()) return "ended";
-
-  const merge = await landPhase(deps, requireJob(deps.root, id), pr.value, rebase);
-  if (merge.kind === "retry") return "blocked";
-  if (merge.kind === "fail") return stop(merge.reason);
-
-  return finishMergedJob(deps, requireJob(deps.root, id), pr.value, rebase.head);
+  return finishMergedJob(deps, requireJob(deps.root, id), landed.pr, rebase.head);
 }
 
 /**

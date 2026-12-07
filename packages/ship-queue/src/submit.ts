@@ -88,7 +88,10 @@ export type SubmitResult =
     }
   | { readonly ok: false; readonly reason: string };
 
-export function bodyProblem(body: string): string | null {
+export function bodyProblem(
+  body: string,
+  options?: { readonly requireIssue?: boolean | undefined },
+): string | null {
   const chars = Array.from(body).length;
   if (chars > BODY_LIMIT - BODY_STAMP_ROOM) {
     return `body is ${chars} characters; GitHub allows ${BODY_LIMIT} and the stamp needs ${BODY_STAMP_ROOM}`;
@@ -96,7 +99,7 @@ export function bodyProblem(body: string): string | null {
   if (/\[no-issue\]/i.test(body)) {
     return "[no-issue] is not allowed; open an issue describing your changes and reference it with 'Closes #N'";
   }
-  if (!CLOSING_ISSUE_RE.test(body)) {
+  if (options?.requireIssue !== false && !CLOSING_ISSUE_RE.test(body)) {
     return "body names no issue; write 'Closes #N' for the issue this work completes";
   }
   return null;
@@ -207,6 +210,7 @@ export async function checkSubmission(
     readonly title?: string | undefined;
     readonly body?: string | undefined;
     readonly remote?: string | undefined;
+    readonly autoDeps?: boolean | undefined;
   },
 ): Promise<CheckResult> {
   const refuse = (reason: string): CheckResult => ({ ok: false, reason });
@@ -221,7 +225,7 @@ export async function checkSubmission(
   }
   if (input.title !== undefined && !input.title.trim()) return refuse("empty title");
   if (input.body !== undefined) {
-    const bodyWhy = bodyProblem(input.body);
+    const bodyWhy = bodyProblem(input.body, { requireIssue: !input.autoDeps });
     if (bodyWhy) return refuse(bodyWhy);
   }
 

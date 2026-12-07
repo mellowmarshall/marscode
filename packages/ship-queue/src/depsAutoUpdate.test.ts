@@ -12,8 +12,9 @@ import { readRepoDependencyFilesAtRef } from "./depsRepoFiles.ts";
 import { evaluateDepsGate, scanShipQueueDepsRepo } from "./depsScan.ts";
 import { SqliteDepsStore } from "./depsStore.ts";
 import type { DepReportRecord } from "./depsTypes.ts";
-import { readJob, writeRegistration } from "./jobStore.ts";
+import { readJob, updateJob, writeRegistration } from "./jobStore.ts";
 import { nodeProcessRunner } from "./nodeProcess.ts";
+import { bodyProblem } from "./submit.ts";
 import type { ShipQueueDeps } from "./types.ts";
 import { cancelJob, runJob } from "./worker.ts";
 
@@ -25,8 +26,10 @@ function mkTemp(prefix: string): string {
   return dir;
 }
 
+const TEST_GIT = NodeFS.existsSync("/usr/bin/git") ? "/usr/bin/git" : "git";
+
 function git(cwd: string, args: ReadonlyArray<string>): string {
-  const res = NodeChildProcess.spawnSync("git", args, { cwd, encoding: "utf8" });
+  const res = NodeChildProcess.spawnSync(TEST_GIT, args, { cwd, encoding: "utf8" });
   if (res.status !== 0) {
     throw new Error(`git ${args.join(" ")} failed: ${res.stderr || res.stdout}`);
   }
@@ -63,16 +66,27 @@ function makeFixtureRepo(
   return { bare, primary, head: git(primary, ["rev-parse", "HEAD"]) };
 }
 
-function makeShipDeps(queueRoot: string, bareRepo: string): ShipQueueDeps {
+function makeShipDeps(
+  queueRoot: string,
+  bareRepo: string,
+  spies?: {
+    readonly onCreatePr?: () => void;
+    readonly onMergePr?: () => void;
+  },
+): ShipQueueDeps {
   return {
     root: queueRoot,
     run: nodeProcessRunner,
     forge: {
       repoVisibility: async () => "private",
       findOpenPullRequest: async () => null,
-      createPullRequest: async () => ({ number: 99 }),
+      createPullRequest: async () => {
+        spies?.onCreatePr?.();
+        return { number: 99 };
+      },
       isPullRequestMerged: async () => false,
       mergePullRequest: async ({ headSha }) => {
+        spies?.onMergePr?.();
         git(bareRepo, ["update-ref", "refs/heads/main", headSha]);
         return { exitCode: 0, message: "merged" };
       },
@@ -102,8 +116,36 @@ describe("depsAutoUpdate", () => {
   it("auto-approves, prepares, commits, submits, and executes unattended without enabling a blocking hold", async () => {
     const root = mkTemp("sq-deps-auto-");
     const queueRoot = NodePath.join(root, "queue");
+    const ciMarker = NodePath.join(root, "ci-ran.txt");
     const repoA = makeFixtureRepo(root, "repo-a", "acme/repo-a");
     const repoB = makeFixtureRepo(root, "repo-b", "acme/repo-b");
+
+    // Declare both ship_body_check (which requires Closes #N) and ship_ci to prove auto_deps
+    // skips ship_body_check while still running ship_ci before direct fast-forward landing.
+    git(repoA.primary, ["remote", "set-url", "origin", repoA.bare]);
+    NodeFS.mkdirSync(NodePath.join(repoA.primary, "scripts"), { recursive: true });
+    NodeFS.writeFileSync(
+      NodePath.join(repoA.primary, "scripts", "body-check.sh"),
+      '#!/bin/sh\ngrep -q "Closes #" "$1" || { echo "missing Closes #"; exit 1; }\n',
+      { mode: 0o755 },
+    );
+    NodeFS.writeFileSync(
+      NodePath.join(repoA.primary, "scripts", "ci.sh"),
+      `#!/bin/sh\necho "ran" > "${ciMarker}"\n`,
+      { mode: 0o755 },
+    );
+    NodeFS.writeFileSync(
+      NodePath.join(repoA.primary, ".tree-guard.conf"),
+      "ship_body_check=scripts/body-check.sh\nship_ci=scripts/ci.sh\n",
+    );
+    git(repoA.primary, ["add", ".tree-guard.conf", "scripts/body-check.sh", "scripts/ci.sh"]);
+    git(repoA.primary, ["commit", "-m", "add ship steps"]);
+    git(repoA.primary, ["push", "origin", "main"]);
+    const repoAHead = git(repoA.primary, ["rev-parse", "HEAD"]);
+    git(repoA.primary, ["remote", "set-url", "origin", "https://github.com/acme/repo-a.git"]);
+    git(repoA.primary, ["remote", "set-url", "--push", "origin", repoA.bare]);
+    git(repoA.primary, ["update-ref", "refs/remotes/origin/main", repoAHead]);
+
     writeRegistration(queueRoot, "acme/repo-a", {
       primary: repoA.primary,
       remoteUrl: "https://github.com/acme/repo-a.git",
@@ -185,8 +227,16 @@ describe("depsAutoUpdate", () => {
     ].join("\n");
 
     const launchedJobs: string[] = [];
-    const createdIssues: Array<{ slug: string; title: string }> = [];
-    const shipDeps = makeShipDeps(queueRoot, repoA.bare);
+    let prCreates = 0;
+    let prMerges = 0;
+    const shipDeps = makeShipDeps(queueRoot, repoA.bare, {
+      onCreatePr: () => {
+        prCreates += 1;
+      },
+      onMergePr: () => {
+        prMerges += 1;
+      },
+    });
 
     const res = await runDueDepAutoUpdates({
       queueRoot,
@@ -200,15 +250,11 @@ describe("depsAutoUpdate", () => {
           c.createHash("sha256").update(updatedPkg).digest("hex"),
         );
         return {
-          base: repoA.head,
+          base: repoAHead,
           files: { "package.json": expectedSha },
           patch: "changes.patch",
           updates: [],
         };
-      },
-      createIssue: async ({ repoSlug, title }) => {
-        createdIssues.push({ slug: repoSlug, title });
-        return 77;
       },
       launchWorker: (_root, jobId) => {
         launchedJobs.push(jobId);
@@ -220,8 +266,6 @@ describe("depsAutoUpdate", () => {
     expect(res.prepared).toHaveLength(1);
     expect(res.submitted).toHaveLength(1);
     expect(res.submitted[0]?.repo).toBe("acme_repo-a");
-    expect(res.submitted[0]?.issueNumber).toBe(77);
-    expect(createdIssues).toEqual([{ slug: "acme/repo-a", title: "chore(deps): update foo" }]);
     expect(launchedJobs).toEqual([res.submitted[0]!.jobId]);
 
     const afterStore = new SqliteDepsStore(queueRoot);
@@ -260,9 +304,18 @@ describe("depsAutoUpdate", () => {
     const endedJob = readJob(queueRoot, job!.id);
     expect(endedJob?.state).toBe("done");
     expect(endedJob?.reason).toBeUndefined();
+    expect(endedJob?.pr).toBeUndefined();
+    expect(endedJob?.merge_exit).toBe(0);
+    expect(prCreates).toBe(0);
+    expect(prMerges).toBe(0);
+    expect(NodeFS.existsSync(ciMarker)).toBe(true);
+    expect(git(repoA.bare, ["show", "refs/heads/main:package.json"])).toContain('"foo": "1.1.0"');
+    expect(NodeFS.readFileSync(NodePath.join(repoA.primary, "package.json"), "utf8")).toContain(
+      '"foo": "1.1.0"',
+    );
   });
 
-  it("cleans up worktree and closes tracking issue on submit failure and never loops on failed dependency files", async () => {
+  it("cleans up worktree on submit failure and never loops on failed dependency files", async () => {
     const root = mkTemp("sq-deps-autofail-");
     const queueRoot = NodePath.join(root, "queue");
     const repoA = makeFixtureRepo(root, "repo-a", "acme/repo-a");
@@ -312,7 +365,6 @@ describe("depsAutoUpdate", () => {
       "",
     ].join("\n");
 
-    const closedIssues: number[] = [];
     const res = await runDueDepAutoUpdates({
       queueRoot,
       nowEpochSec: () => now,
@@ -329,16 +381,11 @@ describe("depsAutoUpdate", () => {
           updates: [],
         };
       },
-      createIssue: async () => 88,
-      closeIssue: async ({ issueNumber }) => {
-        closedIssues.push(issueNumber);
-      },
       launchWorker: () => {},
     });
 
     expect(res.submitted).toEqual([]);
     expect(res.failed).toHaveLength(1);
-    expect(closedIssues).toEqual([88]);
 
     const checkStore = new SqliteDepsStore(queueRoot);
     let failedWorktree = "";
@@ -458,7 +505,6 @@ describe("depsAutoUpdate", () => {
     ].join("\n");
 
     const shipDeps = makeShipDeps(queueRoot, repoA.bare);
-    const closedIssues: number[] = [];
     const res = await runDueDepAutoUpdates({
       queueRoot,
       nowEpochSec: () => now,
@@ -477,10 +523,6 @@ describe("depsAutoUpdate", () => {
           updates: [],
         };
       },
-      createIssue: async () => 91,
-      closeIssue: async ({ issueNumber }) => {
-        closedIssues.push(issueNumber);
-      },
       launchWorker: () => {
         throw new Error("simulated worker launch failure");
       },
@@ -488,7 +530,6 @@ describe("depsAutoUpdate", () => {
 
     expect(res.submitted).toHaveLength(1);
     expect(res.failed[0]?.error).toContain("worker launch failed");
-    expect(closedIssues).toEqual([]);
     const jobA = readJob(queueRoot, res.submitted[0]!.jobId);
     expect(jobA).not.toBeNull();
     expect(NodeFS.existsSync(jobA!.worktree)).toBe(true);
@@ -550,5 +591,175 @@ describe("depsAutoUpdate", () => {
       nowEpochSec: () => now + 40,
     });
     expect(gateAfterReject.allowed).toBe(true);
+  });
+
+  it("retries non-fast-forward direct pushes, falls back to PR on branch protection, recovers crash-after-direct-push, and keeps human body rules strict", async () => {
+    expect(bodyProblem("Automated update")).toContain("Closes #N");
+    expect(bodyProblem("Automated update", { requireIssue: false })).toBeNull();
+    expect(bodyProblem("[no-issue]", { requireIssue: false })).toContain("[no-issue]");
+
+    const root = mkTemp("sq-deps-direct-edge-");
+    const queueRoot = NodePath.join(root, "queue");
+    const repoA = makeFixtureRepo(root, "repo-a", "acme/repo-a");
+    writeRegistration(queueRoot, "acme/repo-a", {
+      primary: repoA.primary,
+      remoteUrl: "https://github.com/acme/repo-a.git",
+    });
+
+    const filesA = (
+      await readRepoDependencyFilesAtRef({
+        repoDir: repoA.primary,
+        ref: "origin/main",
+        run: nodeProcessRunner,
+      })
+    ).files;
+    const now = 1_796_650_000;
+    const store = new SqliteDepsStore(queueRoot);
+    try {
+      store.saveRepoState(
+        {
+          repo: "acme_repo-a",
+          holding: false,
+          report: {
+            id: "acme_repo-a:rep-ff",
+            status: "pending",
+            created: now - 10,
+            files: filesA,
+            updates: [
+              {
+                packageFile: "package.json",
+                depName: "foo",
+                currentValue: "1.0.0",
+                newValue: "1.1.0",
+              },
+            ],
+            lookup: "renovate",
+          },
+        },
+        now,
+      );
+    } finally {
+      store.close();
+    }
+
+    const updatedPkg = `${JSON.stringify({ name: "repo-a", version: "1.0.0", dependencies: { foo: "1.1.0" } }, null, 2)}\n`;
+    const patchText = [
+      "diff --git a/package.json b/package.json",
+      "--- a/package.json",
+      "+++ b/package.json",
+      "@@ -2,5 +2,5 @@",
+      '   "name": "repo-a",',
+      '   "version": "1.0.0",',
+      '   "dependencies": {',
+      '-    "foo": "1.0.0"',
+      '+    "foo": "1.1.0"',
+      "   }",
+      " }",
+      "",
+    ].join("\n");
+
+    let prCreates = 0;
+    let prMerges = 0;
+    const shipDeps = makeShipDeps(queueRoot, repoA.bare, {
+      onCreatePr: () => {
+        prCreates += 1;
+      },
+      onMergePr: () => {
+        prMerges += 1;
+      },
+    });
+    const res = await runDueDepAutoUpdates({
+      queueRoot,
+      nowEpochSec: () => now,
+      shipDeps,
+      runPrepare: async ({ bundleDir }) => {
+        NodeFS.mkdirSync(bundleDir, { recursive: true });
+        NodeFS.writeFileSync(NodePath.join(bundleDir, "changes.patch"), patchText);
+        const expectedSha = await import("node:crypto").then((c) =>
+          c.createHash("sha256").update(updatedPkg).digest("hex"),
+        );
+        return {
+          base: repoA.head,
+          files: { "package.json": expectedSha },
+          patch: "changes.patch",
+          updates: [],
+        };
+      },
+      launchWorker: () => {},
+    });
+    expect(res.submitted).toHaveLength(1);
+    const job = readJob(queueRoot, res.submitted[0]!.jobId)!;
+    git(repoA.primary, ["remote", "set-url", "origin", repoA.bare]);
+    git(job.worktree, ["remote", "set-url", "origin", repoA.bare]);
+
+    // Simulate a concurrent push moving origin/main right after rebase, before direct push.
+    const sideClone = NodePath.join(root, "side");
+    git(root, ["clone", repoA.bare, sideClone]);
+    git(sideClone, ["config", "user.email", "side@example.test"]);
+    git(sideClone, ["config", "user.name", "Side"]);
+    NodeFS.writeFileSync(NodePath.join(sideClone, "other.txt"), "hello\n");
+    git(sideClone, ["add", "other.txt"]);
+    git(sideClone, ["commit", "-m", "concurrent commit"]);
+    let movedBaseOnce = false;
+    const racingDeps: ShipQueueDeps = {
+      ...shipDeps,
+      run: async (input) => {
+        if (
+          !movedBaseOnce &&
+          input.command === "git" &&
+          input.args.includes("push") &&
+          input.args.some((a) => a.endsWith(":refs/heads/main"))
+        ) {
+          movedBaseOnce = true;
+          git(sideClone, ["push", "origin", "main"]);
+        }
+        return nodeProcessRunner(input);
+      },
+    };
+
+    const firstTick = await runJob(racingDeps, job.id);
+    expect(movedBaseOnce).toBe(true);
+    expect(firstTick).toBe("blocked");
+    expect(readJob(queueRoot, job.id)?.merge_retries).toBe(1);
+    expect(prCreates).toBe(0);
+
+    // Install a pre-receive hook simulating GitHub branch protection on refs/heads/main.
+    const hookPath = NodePath.join(repoA.bare, "hooks", "pre-receive");
+    NodeFS.writeFileSync(
+      hookPath,
+      [
+        "#!/bin/sh",
+        "while read oldrev newrev refname; do",
+        '  if [ "$refname" = "refs/heads/main" ]; then',
+        '    echo "error: GH006: Protected branch update failed for refs/heads/main." >&2',
+        "    exit 1",
+        "  fi",
+        "done",
+        "exit 0",
+        "",
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+
+    const secondTick = await runJob(shipDeps, job.id);
+    expect(secondTick).toBe("ended");
+    const afterFallback = readJob(queueRoot, job.id);
+    expect(afterFallback?.state).toBe("done");
+    expect(afterFallback?.pr).toBe(99);
+    expect(prCreates).toBe(1);
+    expect(prMerges).toBe(1);
+
+    // Verify crash recovery when merge_exit === 0 with no PR (direct push landed before crash).
+    const recoverJob = updateJob(queueRoot, job.id, {
+      state: "running",
+      ended_at: undefined,
+      pr: undefined,
+      merge_exit: 0,
+    });
+    expect(recoverJob.pr).toBeUndefined();
+    const recoveredStep = await runJob(shipDeps, job.id);
+    expect(recoveredStep).toBe("ended");
+    expect(readJob(queueRoot, job.id)?.state).toBe("done");
+    expect(prCreates).toBe(1);
   });
 });

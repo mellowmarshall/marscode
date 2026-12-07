@@ -18,7 +18,7 @@ import { markerValue } from "./markers.ts";
 import { runMergeGate } from "./mergeGate.ts";
 import { recordPush } from "./rebaseEngine.ts";
 import { readShipDeclaration, runMergeStep } from "./shipSteps.ts";
-import { prCreatedByJobPath, reviewContainsSecret } from "./submitReview.ts";
+import { postAdversarialReview, prCreatedByJobPath, reviewContainsSecret } from "./submitReview.ts";
 import type { JobRecord, ShipQueueDeps } from "./types.ts";
 
 const MAX_REVIEW_COMMENT_CHARS = 60_000;
@@ -163,6 +163,114 @@ export async function pullRequestPhase(
 
 const MAX_MERGE_RETRIES = 5;
 const TRANSIENT_WAIT_MS = 60_000;
+const DIRECT_PUSH_RETRY_RE = /\b(?:non-fast-forward|fetch first|cannot lock ref)\b/i;
+const DIRECT_PUSH_PROTECTED_RE =
+  /\b(?:GH006|GH013)\b|protected branch|repository rule violations|through a pull request|required status check/i;
+
+export type DirectPushResult =
+  | { readonly kind: "landed" }
+  | { readonly kind: "retry" }
+  | { readonly kind: "fallback_pr" }
+  | { readonly kind: "fail"; readonly reason: string };
+
+export type DeliveryResult =
+  | { readonly kind: "merged"; readonly pr: number }
+  | { readonly kind: "retry" }
+  | { readonly kind: "cancelled" }
+  | { readonly kind: "fail"; readonly reason: string };
+
+export async function directFastForwardPushPhase(
+  deps: ShipQueueDeps,
+  job: JobRecord,
+  rebase: { readonly onto: string; readonly head: string },
+): Promise<DirectPushResult> {
+  const decl = await readShipDeclaration(deps, job, rebase.head);
+  if (decl) {
+    const before = await checkPreconditions(deps, job, decl, rebase, 0);
+    if (before.kind !== "hold") return before.kind === "wait" ? { kind: "retry" } : before;
+    const gate = await runMergeGate(deps, job, decl, rebase, 0);
+    if (gate.kind === "wait") return { kind: "retry" };
+    if (gate.kind === "fail") return { kind: "fail", reason: gate.reason };
+    if (decl.mergeGate.trim()) {
+      const after = await checkPreconditions(deps, requireJob(deps.root, job.id), decl, rebase, 0);
+      if (after.kind !== "hold") return after.kind === "wait" ? { kind: "retry" } : after;
+    }
+  }
+  const res = await git(deps.run, job.worktree, [
+    "push",
+    "--porcelain",
+    job.remote,
+    `${rebase.head}:refs/heads/${job.base_branch}`,
+  ]);
+  const output = `${res.stdout}${res.stderr}`;
+  appendLog(deps.root, job.id, output);
+  if (res.exitCode === 0) {
+    updateJob(deps.root, job.id, {
+      push_exit: 0,
+      pushed_sha: rebase.head,
+      merge_exit: 0,
+    });
+    mark(deps.root, job.id, "PUSH_EXIT=0");
+    mark(deps.root, job.id, "MERGE_EXIT=0");
+    return { kind: "landed" };
+  }
+  if (DIRECT_PUSH_RETRY_RE.test(output)) {
+    const latest = requireJob(deps.root, job.id);
+    const retries = (latest.merge_retries ?? 0) + 1;
+    if (retries > MAX_MERGE_RETRIES) {
+      updateJob(deps.root, job.id, { push_exit: res.exitCode });
+      mark(deps.root, job.id, `PUSH_EXIT=${res.exitCode}`);
+      return { kind: "fail", reason: `direct_push: base moved ${retries} times` };
+    }
+    updateJob(deps.root, job.id, { merge_retries: retries });
+    appendLog(deps.root, job.id, "direct push rejected (base moved); rebasing and retrying");
+    return { kind: "retry" };
+  }
+  if (DIRECT_PUSH_PROTECTED_RE.test(output)) {
+    appendLog(
+      deps.root,
+      job.id,
+      "direct push refused by remote branch protection; falling back to pull request",
+    );
+    return { kind: "fallback_pr" };
+  }
+  updateJob(deps.root, job.id, { push_exit: res.exitCode });
+  mark(deps.root, job.id, `PUSH_EXIT=${res.exitCode}`);
+  return { kind: "fail", reason: "push" };
+}
+
+export async function deliverRebasedHead(
+  deps: ShipQueueDeps,
+  id: string,
+  rebase: { readonly onto: string; readonly head: string; readonly remoteTip: string | null },
+  cancelled: () => boolean,
+): Promise<DeliveryResult> {
+  const current = requireJob(deps.root, id);
+  if (current.auto_deps && !current.pr) {
+    const direct = await directFastForwardPushPhase(deps, current, rebase);
+    if (direct.kind === "landed") return { kind: "merged", pr: 0 };
+    if (direct.kind === "retry") return { kind: "retry" };
+    if (direct.kind === "fail") return { kind: "fail", reason: direct.reason };
+    if (cancelled()) return { kind: "cancelled" };
+  }
+
+  const push = await pushPhase(deps, requireJob(deps.root, id), rebase.head, rebase.remoteTip);
+  if (!push.ok) return { kind: "fail", reason: push.reason };
+  if (cancelled()) return { kind: "cancelled" };
+
+  const pr = await pullRequestPhase(deps, requireJob(deps.root, id));
+  if (!pr.ok) return { kind: "fail", reason: pr.reason };
+  const overridden = requireJob(deps.root, id);
+  if (overridden.challenge_override?.comment) await postOverrideComment(deps, overridden, pr.value);
+  await postReviewComment(deps, requireJob(deps.root, id), pr.value, rebase.head);
+  await postAdversarialReview(deps, requireJob(deps.root, id), pr.value);
+  if (cancelled()) return { kind: "cancelled" };
+
+  const merge = await landPhase(deps, requireJob(deps.root, id), pr.value, rebase);
+  if (merge.kind === "retry") return { kind: "retry" };
+  if (merge.kind === "fail") return { kind: "fail", reason: merge.reason };
+  return { kind: "merged", pr: pr.value };
+}
 
 export type LandResult =
   | { readonly kind: "merged" }
