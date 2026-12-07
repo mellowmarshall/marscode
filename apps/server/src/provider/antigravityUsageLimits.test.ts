@@ -296,10 +296,10 @@ describe("Antigravity subscription limits", () => {
       });
       expect((yield* probe).windows.map(({ id, resetsAt }) => ({ id, resetsAt }))).toEqual([
         { id: "described", resetsAt: "2026-10-21T15:16:04.000Z" },
+        { id: "distant", resetsAt: "2026-10-28T12:16:04.000Z" },
         { id: "empty-description", resetsAt: "2026-10-21T15:16:04.000Z" },
         { id: "overfull", resetsAt: "2026-10-21T15:16:04.000Z" },
         { id: "spent", resetsAt: "2026-10-21T15:16:04.000Z" },
-        { id: "distant", resetsAt: "2026-10-28T12:16:04.000Z" },
       ]);
     }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
@@ -895,6 +895,57 @@ describe("Antigravity subscription limits", () => {
       expect(healed.unavailable).toBeUndefined();
       expect(healed.windows.length).toBeGreaterThan(0);
       expect(requests.filter((r) => r.url.endsWith("/token"))).toHaveLength(2);
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.effect("groups Gemini 5-hour and weekly ahead of Claude and GPT windows", () =>
+    Effect.gen(function* () {
+      const { probe } = yield* fixture({
+        summary: {
+          groups: [
+            {
+              displayName: "Claude and GPT models",
+              buckets: [
+                {
+                  bucketId: "3p-weekly",
+                  window: "weekly",
+                  remainingFraction: 0.6,
+                  resetTime: "2026-10-12T19:41:43Z",
+                },
+                {
+                  bucketId: "3p-5h",
+                  window: "5h",
+                  remainingFraction: 0.9,
+                  resetTime: "2026-10-09T16:06:01Z",
+                },
+              ],
+            },
+            {
+              displayName: "Gemini Models",
+              buckets: [
+                {
+                  bucketId: "gemini-weekly",
+                  window: "weekly",
+                  remainingFraction: 0.43,
+                  resetTime: "2026-10-12T19:41:43Z",
+                },
+                {
+                  bucketId: "gemini-5h",
+                  window: "5h",
+                  remainingFraction: 0,
+                  resetTime: "2026-10-09T16:06:01Z",
+                },
+              ],
+            },
+          ],
+        },
+      });
+      expect((yield* probe).windows.map((window) => [window.id, window.label])).toEqual([
+        ["gemini-5h", "Gemini · 5-hour"],
+        ["gemini-weekly", "Gemini · Weekly"],
+        ["3p-5h", "Claude & GPT (shared) · 5-hour"],
+        ["3p-weekly", "Claude & GPT (shared) · Weekly"],
+      ]);
     }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 
