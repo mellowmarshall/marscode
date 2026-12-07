@@ -33,6 +33,7 @@ import { selectManagedRelease } from "./managedRelease.ts";
 import * as ModelManifest from "./ModelManifest.ts";
 
 const DRIVER = ProviderDriverKind.make("codex");
+const LOCAL_FAILURE_RETRY_MS = 60_000;
 const STAGING_STALE_AFTER_MS = 24 * 60 * 60_000;
 const UPDATE_CHECK_INTERVAL_MS = 60 * 60_000;
 const UPDATE_CHECK_TIMEOUT = "20 seconds";
@@ -494,7 +495,10 @@ export const makeCodexInstallation = Effect.fn("makeCodexInstallation")(function
     }
     return null;
   });
-  const localCache = new Map<string, { fingerprint: string; executable: CodexExecutable | null }>();
+  const localCache = new Map<
+    string,
+    { fingerprint: string; executable: CodexExecutable | null; expiresAt: number | null }
+  >();
   const resolveLocal = Effect.fn("CodexInstallation.resolveLocal")(
     function* () {
       const executablePath = yield* resolveCommandPath("codex", { env: environment }).pipe(
@@ -554,11 +558,19 @@ export const makeCodexInstallation = Effect.fn("makeCodexInstallation")(function
         Effect.timeout("5 seconds"),
         Effect.orElseSucceed(() => null),
       );
-      const executable =
-        cached?.fingerprint === fingerprint
-          ? cached.executable
-          : ((yield* persisted) ?? (yield* probe));
-      localCache.set(executablePath, { fingerprint, executable });
+      const now = yield* Clock.currentTimeMillis;
+      let executable: CodexExecutable | null;
+      if (
+        cached?.fingerprint === fingerprint &&
+        (cached.expiresAt === null || now < cached.expiresAt)
+      ) {
+        executable = cached.executable;
+      } else {
+        executable = (yield* persisted) ?? (yield* probe);
+        const expiresAt =
+          executable === null ? (yield* Clock.currentTimeMillis) + LOCAL_FAILURE_RETRY_MS : null;
+        localCache.set(executablePath, { fingerprint, executable, expiresAt });
+      }
       if (!executable) return null;
       const advisory = yield* compatibility(executable.version);
       return advisory?.status === "supported" ? executable : null;
