@@ -233,7 +233,7 @@ describe("README media: DevTools", () => {
       shipState.jobs = [jobFromShip(stages[stage]!), ...history];
       return (
         <TooltipProvider delay={0}>
-          <MediaFrame name="ship-queue" width={900} minHeight={384}>
+          <MediaFrame name="ship-queue" width={900} minHeight={401}>
             <ShipQueuePanel environmentId={ENV} />
           </MediaFrame>
         </TooltipProvider>

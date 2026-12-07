@@ -1,7 +1,7 @@
 /**
  * Ultra-compact right-rail row for a background job bound to the active thread.
  * Designed for the narrow (~180-220px) Thread Details rail: 1-3 glanceable lines with
- * semantic status dot, thin blue progress bar, and click-to-open slide-over Job Inspector.
+ * semantic status dot, thin gradient progress bar, and click-to-open slide-over Job Inspector.
  */
 import { T, useGT } from "gt-react";
 import { XCircleIcon, XIcon } from "lucide-react";
@@ -69,8 +69,7 @@ export function ThreadManagedJobCard({
     : gt("Inspect job: {title}", { title: label });
 
   return (
-    <div className="group space-y-1.5 rounded-md border border-border/70 bg-card/60 px-2 py-1.5 text-2xs transition-colors hover:border-border hover:bg-muted/30">
-      {/* Row 1: clickable inspect trigger + sibling action button (zero nested interactive elements, L11) */}
+    <div className="group space-y-1.5 rounded-lg border border-border bg-card px-2 py-1.5 text-2xs shadow-xs inset-shadow-2xs inset-shadow-foreground/8 transition-colors duration-150 hover:border-border hover:bg-muted/30">
       <div className="flex items-center justify-between gap-1">
         <button
           type="button"
@@ -116,7 +115,7 @@ export function ThreadManagedJobCard({
         {live && (job.cancellable || job.state === "cancelling") ? (
           <Button
             size="icon-micro"
-            variant="ghost"
+            variant="ghost-destructive"
             disabled={cancelling || job.state === "cancelling"}
             aria-label={
               stopsWholeThread
@@ -133,17 +132,22 @@ export function ThreadManagedJobCard({
               }
             }}
           >
-            <XCircleIcon className="size-3 text-muted-foreground hover:text-destructive" />
+            <XCircleIcon className="size-3" />
           </Button>
         ) : onDismiss ? (
-          <Button size="icon-micro" variant="ghost" aria-label={gt("Dismiss")} onClick={onDismiss}>
-            <XIcon className="size-3 text-muted-foreground hover:text-foreground" />
+          <Button
+            size="icon-micro"
+            variant="ghost-muted"
+            aria-label={gt("Dismiss")}
+            onClick={onDismiss}
+          >
+            <XIcon className="size-3" />
           </Button>
         ) : null}
       </div>
 
       {confirmingStop ? (
-        <div className="flex flex-wrap items-center justify-between gap-1 rounded border border-destructive/40 bg-destructive/10 px-1.5 py-1 text-3xs">
+        <div className="flex flex-wrap items-center justify-between gap-1 rounded-md border border-destructive/40 bg-destructive/12 px-1.5 py-1 text-3xs dark:bg-destructive/20">
           <span className="text-foreground">
             {isCernoProcessJob ? <T>Stop process?</T> : <T>Stop thread?</T>}
           </span>
@@ -166,17 +170,20 @@ export function ThreadManagedJobCard({
         </div>
       ) : null}
 
-      {/* Row 2: thin 4px blue progress bar (only when progress exists) */}
       {pct !== null ? (
-        <div className="h-1 w-full overflow-hidden rounded-full bg-muted" onClick={onInspect}>
+        <div
+          className="h-1.5 w-full overflow-hidden rounded-full bg-muted/80 dark:bg-code"
+          onClick={onInspect}
+        >
           <div
-            className="h-full rounded-full bg-info transition-[width] duration-300"
+            className={`h-full rounded-full bg-info bg-linear-to-r from-background/40 to-transparent transition-[width] duration-500 ease-out ${
+              live ? "shadow-sm shadow-info/60" : "opacity-70"
+            }`}
             style={{ width: `${pct}%` }}
           />
         </div>
       ) : null}
 
-      {/* Row 3: anomaly chip (warning amber for stalls, error red for failures) OR mini sparkline */}
       {job.anomaly ? (
         <div
           className={`truncate font-mono text-3xs ${

@@ -4,6 +4,7 @@ import type { EnvironmentId } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import { T, useGT } from "gt-react";
 
+import "./devtoolsSurface.css";
 import { Sheet, SheetHeader, SheetPopup, SheetTitle } from "../components/ui/sheet";
 import { DeckHeaderStrip } from "./DeckHeaderStrip";
 import type { MergedFleetHost } from "./devdeckTypes";
@@ -362,7 +363,7 @@ export function FleetMachinesView({
     : null;
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+    <div data-devtools-surface="" className="flex min-h-0 flex-1 flex-col overflow-hidden">
       <DeckHeaderStrip
         hosts={hosts}
         selectedHost={selectedHost}
@@ -446,7 +447,7 @@ export function FleetMachinesView({
               <T>Job Inspector</T>
             </SheetTitle>
           </SheetHeader>
-          <div className="min-h-0 flex-1 overflow-y-auto border-t border-border/60 p-4">
+          <div className="min-h-0 flex-1 overflow-y-auto border-t border-border/75 p-4">
             {inspectedJob && inspectedTarget ? (
               <DevtoolsErrorBoundary
                 panelName="Job Inspector"

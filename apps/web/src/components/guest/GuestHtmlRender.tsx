@@ -12,7 +12,7 @@ import {
 } from "@t3tools/shared/htmlRender";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
-import { useHtmlRenderTheme } from "~/hooks/useHtmlRenderTheme";
+import { useHtmlRenderBaseScale, useHtmlRenderTheme } from "~/hooks/useHtmlRenderTheme";
 import { observeResize } from "~/lib/observeResize";
 
 /**
@@ -29,10 +29,11 @@ export function GuestHtmlRender({
   readonly reference: HtmlRenderReference;
   readonly shareId: string;
 }) {
-  const theme = useHtmlRenderTheme();
   const boxRef = useRef<HTMLDivElement>(null);
   const frameRef = useRef<HTMLIFrameElement>(null);
   const [width, setWidth] = useState(HTML_RENDER_COLUMN_WIDTH);
+  const scale = useHtmlRenderBaseScale(width);
+  const theme = useHtmlRenderTheme({ scale });
   const [contentHeight, setContentHeight] = useState<number>();
   // The theme rides in the fragment for the first paint; later changes are posted. The page sits
   // inline among the shared messages, so its scrollIntoView calls are contained.
@@ -83,7 +84,10 @@ export function GuestHtmlRender({
     <div
       ref={boxRef}
       style={{
-        height: htmlRenderFrameHeight(reference, width, contentHeight),
+        height:
+          contentHeight !== undefined
+            ? htmlRenderFrameHeight(reference, width, contentHeight)
+            : Math.round(htmlRenderFrameHeight(reference, width / scale) * scale),
       }}
     >
       <iframe

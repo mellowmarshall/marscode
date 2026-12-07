@@ -26,6 +26,7 @@ import { useIsPluginDisabled } from "../plugins/usePlugin";
 import { usePrimaryEnvironmentId } from "../state/environments";
 import { fetchDevtoolsJson } from "./devtoolsClient";
 import type { UnifiedActiveGrant } from "@t3tools/guard-protocol/protocol";
+import "./devtoolsSurface.css";
 import { DeployAutoSettingsSection, type DeployAutoPayload } from "./DeployAutoSettingsSection";
 import { DevtoolsErrorBoundary } from "./DevtoolsErrorBoundary";
 import {
@@ -211,199 +212,210 @@ function SecuritySettingsPanelInner() {
   };
 
   return (
-    <SettingsPageContainer>
-      <SettingsSection
-        id="security-active-grants"
-        title={gt("Active approvals & password access")}
-        headerAction={
-          <div className="flex items-center gap-1.5">
-            {!hostGuardsDisabled ? (
+    <div data-devtools-surface="" className="contents">
+      <SettingsPageContainer>
+        <SettingsSection
+          id="security-active-grants"
+          title={gt("Active approvals & password access")}
+          headerAction={
+            <div className="flex items-center gap-1.5">
+              {!hostGuardsDisabled ? (
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  onClick={() => startTransition(() => openFleetConsole({ section: "audit" }))}
+                >
+                  <ShieldIcon className="size-3.5" />
+                  {gt("Guard Audit")}
+                </Button>
+              ) : null}
               <Button
                 size="xs"
-                variant="outline"
-                onClick={() => startTransition(() => openFleetConsole({ section: "audit" }))}
+                variant="ghost"
+                disabled={!environmentId || loading}
+                onClick={() => {
+                  if (environmentId) refreshAll(environmentId);
+                }}
               >
-                <ShieldIcon className="size-3.5" />
-                {gt("Guard Audit")}
+                <RefreshCwIcon className="size-3.5" />
+                {gt("Refresh")}
               </Button>
-            ) : null}
-            <Button
-              size="xs"
-              variant="outline"
-              disabled={!environmentId || loading}
-              onClick={() => {
-                if (environmentId) refreshAll(environmentId);
-              }}
-            >
-              <RefreshCwIcon className="size-3.5" />
-              {gt("Refresh")}
-            </Button>
-          </div>
-        }
-      >
-        <div className="space-y-3 p-3 sm:p-4">
-          <p className="text-xs text-muted-foreground">
-            {gt(
-              "All live T3 approvals on this environment: bundled protected-diff guard grants and 24-hour password or secret access.",
-            )}
-          </p>
-          {activeGrants.length === 0 ? (
-            <p className="rounded-lg border border-border/60 bg-muted/20 px-4 py-5 text-sm text-muted-foreground">
-              {gt("No active approval grants or 24-hour secret access on this environment.")}
+            </div>
+          }
+        >
+          <div className="overflow-hidden rounded-[inherit]">
+            <p className="px-3 py-3 text-xs text-muted-foreground sm:px-4">
+              {gt(
+                "All live T3 approvals on this environment: bundled protected-diff guard grants and 24-hour password or secret access.",
+              )}
             </p>
-          ) : (
-            <div className="flex flex-col gap-2">
-              {activeGrants.map((grant) => (
-                <div
-                  key={grant.grantId}
-                  className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-card px-3.5 py-2.5 text-sm"
-                >
-                  <div className="flex min-w-0 flex-1 items-start gap-2.5">
-                    <KeyRoundIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-warning" />
-                    <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-medium text-foreground wrap-anywhere">
-                          {formatGrantBriefSummary(grant)}
-                        </span>
-                        <span className="rounded-sm bg-secondary px-1.5 py-0.5 font-mono text-2xs text-muted-foreground">
-                          {grant.kind === "secret_access" ? gt("24h Secret") : gt("Protected Diff")}
-                        </span>
-                      </div>
-                      <div className="mt-0.5 flex flex-wrap gap-x-3 gap-y-0.5 font-mono text-xs text-muted-foreground">
-                        <span>{formatGrantRemaining(grant, nowMs)}</span>
-                        {grant.kind === "guard_bundle" ? (
-                          <span>
-                            {grant.repo} · {grant.branch}
-                            {grant.useCount > 0
-                              ? ` · ${gt("{count}× used", { count: grant.useCount })}`
-                              : ""}
+            {activeGrants.length === 0 ? (
+              <div className="flex items-center gap-2.5 border-t border-border/75 px-3 py-4 text-xs text-muted-foreground sm:px-4">
+                <span className="flex size-7 shrink-0 items-center justify-center rounded-full border border-border bg-muted/50 text-muted-foreground/80">
+                  <KeyRoundIcon aria-hidden className="size-3.5" />
+                </span>
+                {gt("No active approval grants or 24-hour secret access on this environment.")}
+              </div>
+            ) : (
+              <div className="divide-y divide-border/75 border-t border-border/75">
+                {activeGrants.map((grant) => (
+                  <div
+                    key={grant.grantId}
+                    className="flex flex-wrap items-center justify-between gap-3 px-3 py-2.5 text-sm transition-colors duration-150 hover:bg-muted/25 sm:px-4"
+                  >
+                    <div className="flex min-w-0 flex-1 items-start gap-2.5">
+                      <span className="mt-0.5 flex size-6 shrink-0 items-center justify-center rounded-md border border-warning/30 bg-warning/16 text-warning-foreground dark:bg-warning/20">
+                        <KeyRoundIcon aria-hidden className="size-3.5" />
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-medium text-foreground wrap-anywhere">
+                            {formatGrantBriefSummary(grant)}
                           </span>
-                        ) : null}
-                        {grant.threadId ? <span>thread: {grant.threadId.slice(0, 12)}</span> : null}
+                          <span className="rounded-full bg-muted/80 px-1.5 py-0.5 font-mono text-3xs text-muted-foreground dark:bg-code">
+                            {grant.kind === "secret_access"
+                              ? gt("24h Secret")
+                              : gt("Protected Diff")}
+                          </span>
+                        </div>
+                        <div className="mt-0.5 flex flex-wrap gap-x-3 gap-y-0.5 font-mono text-2xs text-muted-foreground tabular-nums">
+                          <span>{formatGrantRemaining(grant, nowMs)}</span>
+                          {grant.kind === "guard_bundle" ? (
+                            <span>
+                              {grant.repo} · {grant.branch}
+                              {grant.useCount > 0
+                                ? ` · ${gt("{count}× used", { count: grant.useCount })}`
+                                : ""}
+                            </span>
+                          ) : null}
+                          {grant.threadId ? (
+                            <span>thread: {grant.threadId.slice(0, 12)}</span>
+                          ) : null}
+                        </div>
                       </div>
                     </div>
+                    <Button
+                      size="xs"
+                      variant="destructive-outline"
+                      disabled={revokingId === grant.grantId}
+                      onClick={() => handleRevoke(grant.grantId)}
+                    >
+                      <Trash2Icon className="size-3.5" />
+                      {gt("Revoke")}
+                    </Button>
                   </div>
-                  <Button
-                    size="xs"
-                    variant="outline"
-                    disabled={revokingId === grant.grantId}
-                    onClick={() => handleRevoke(grant.grantId)}
-                  >
-                    <Trash2Icon className="size-3.5" />
-                    {gt("Revoke")}
-                  </Button>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-      </SettingsSection>
-
-      {hostGuardsDisabled ? (
-        <SettingsSection id="security-host-guards" title={gt("Host guards")}>
-          <div className="space-y-3 p-3 sm:p-4">
-            <p className="text-xs text-muted-foreground">
-              {gt(
-                "Host guards is disabled for this environment. Active 24-hour password and secret grants above remain revocable; enable the Host guards plugin to manage guard alerts, policy exceptions, and audit history.",
-              )}
-            </p>
-            <Button size="sm" variant="outline" render={<Link to="/settings/plugins" />}>
-              <T>Open Plugins</T>
-            </Button>
+                ))}
+              </div>
+            )}
           </div>
         </SettingsSection>
-      ) : (
-        <>
-          <SettingsSection id="security-host-guards" title={gt("Host-guard alerts")}>
-            <SettingsRow
-              {...searchableSetting("security-guard-alerts")}
-              description={gt(
-                "Control desktop notifications and sounds when an agent requests a host-guard override.",
-              )}
-              resetAction={
-                guardAlerts !== DEFAULT_GUARD_NOTIFICATION_MODE ? (
-                  <SettingResetButton
-                    ariaLabel={gt("Reset guard alerts to default")}
-                    onClick={() => setGuardAlerts(DEFAULT_GUARD_NOTIFICATION_MODE)}
-                  />
-                ) : null
-              }
-              control={
-                <div className="w-full sm:w-56">
-                  <Select
-                    value={guardAlerts}
-                    onValueChange={(v) => {
-                      if (v === "follow" || v === "always" || v === "silent" || v === "off") {
-                        setGuardAlerts(v);
-                      }
-                    }}
-                  >
-                    <SelectTrigger size="sm" className="w-full" aria-label={gt("Guard alerts")}>
-                      <SelectValue>{m(GUARD_ALERT_LABELS[guardAlerts])}</SelectValue>
-                    </SelectTrigger>
-                    <SelectPopup align="end">
-                      {(Object.keys(GUARD_ALERT_LABELS) as GuardNotificationMode[]).map((k) => (
-                        <SelectItem key={k} value={k}>
-                          {m(GUARD_ALERT_LABELS[k])}
-                        </SelectItem>
-                      ))}
-                    </SelectPopup>
-                  </Select>
-                </div>
-              }
-            />
-          </SettingsSection>
 
-          <SettingsSection id="security-deploy-auto" title={gt("Auto-deploy")}>
-            <DevtoolsErrorBoundary compact panelName="Auto-Deploy" resetKeys={[environmentId]}>
-              <DeployAutoSettingsSection
-                environmentId={environmentId}
-                deployAuto={deployAuto}
-                loading={
-                  Boolean(environmentId) &&
-                  !hostGuardsDisabled &&
-                  deployAuto === null &&
-                  !deployAutoError
+        {hostGuardsDisabled ? (
+          <SettingsSection id="security-host-guards" title={gt("Host guards")}>
+            <div className="space-y-3 p-3 sm:p-4">
+              <p className="text-xs text-muted-foreground">
+                {gt(
+                  "Host guards is disabled for this environment. Active 24-hour password and secret grants above remain revocable; enable the Host guards plugin to manage guard alerts, policy exceptions, and audit history.",
+                )}
+              </p>
+              <Button size="sm" variant="outline" render={<Link to="/settings/plugins" />}>
+                <T>Open Plugins</T>
+              </Button>
+            </div>
+          </SettingsSection>
+        ) : (
+          <>
+            <SettingsSection id="security-host-guards" title={gt("Host-guard alerts")}>
+              <SettingsRow
+                {...searchableSetting("security-guard-alerts")}
+                description={gt(
+                  "Control desktop notifications and sounds when an agent requests a host-guard override.",
+                )}
+                resetAction={
+                  guardAlerts !== DEFAULT_GUARD_NOTIFICATION_MODE ? (
+                    <SettingResetButton
+                      ariaLabel={gt("Reset guard alerts to default")}
+                      onClick={() => setGuardAlerts(DEFAULT_GUARD_NOTIFICATION_MODE)}
+                    />
+                  ) : null
                 }
-                loadError={deployAutoError}
-                onDeployAutoChange={handleDeployAutoChange}
+                control={
+                  <div className="w-full sm:w-56">
+                    <Select
+                      value={guardAlerts}
+                      onValueChange={(v) => {
+                        if (v === "follow" || v === "always" || v === "silent" || v === "off") {
+                          setGuardAlerts(v);
+                        }
+                      }}
+                    >
+                      <SelectTrigger size="sm" className="w-full" aria-label={gt("Guard alerts")}>
+                        <SelectValue>{m(GUARD_ALERT_LABELS[guardAlerts])}</SelectValue>
+                      </SelectTrigger>
+                      <SelectPopup align="end">
+                        {(Object.keys(GUARD_ALERT_LABELS) as GuardNotificationMode[]).map((k) => (
+                          <SelectItem key={k} value={k}>
+                            {m(GUARD_ALERT_LABELS[k])}
+                          </SelectItem>
+                        ))}
+                      </SelectPopup>
+                    </Select>
+                  </div>
+                }
               />
-            </DevtoolsErrorBoundary>
-          </SettingsSection>
+            </SettingsSection>
 
-          <SettingsSection id="security-exceptions" title={gt("Policy exceptions")}>
-            <DevtoolsErrorBoundary
-              compact
-              panelName="Policy Exceptions"
-              resetKeys={[environmentId]}
-            >
-              <Suspense fallback={<SecuritySectionSkeleton />}>
-                <LazyPolicyExceptionsSection
+            <SettingsSection id="security-deploy-auto" title={gt("Auto-deploy")}>
+              <DevtoolsErrorBoundary compact panelName="Auto-Deploy" resetKeys={[environmentId]}>
+                <DeployAutoSettingsSection
                   environmentId={environmentId}
-                  exceptions={exceptions}
-                  onExceptionsChange={handleExceptionsChange}
+                  deployAuto={deployAuto}
+                  loading={
+                    Boolean(environmentId) &&
+                    !hostGuardsDisabled &&
+                    deployAuto === null &&
+                    !deployAutoError
+                  }
+                  loadError={deployAutoError}
+                  onDeployAutoChange={handleDeployAutoChange}
                 />
-              </Suspense>
-            </DevtoolsErrorBoundary>
-          </SettingsSection>
+              </DevtoolsErrorBoundary>
+            </SettingsSection>
 
-          <SettingsSection
-            id="security-modal-stats"
-            title={gt("Approval & secret prompt frequency")}
-          >
-            <DevtoolsErrorBoundary
-              compact
-              panelName="Prompt Frequency Stats"
-              resetKeys={[environmentId]}
+            <SettingsSection id="security-exceptions" title={gt("Policy exceptions")}>
+              <DevtoolsErrorBoundary
+                compact
+                panelName="Policy Exceptions"
+                resetKeys={[environmentId]}
+              >
+                <Suspense fallback={<SecuritySectionSkeleton />}>
+                  <LazyPolicyExceptionsSection
+                    environmentId={environmentId}
+                    exceptions={exceptions}
+                    onExceptionsChange={handleExceptionsChange}
+                  />
+                </Suspense>
+              </DevtoolsErrorBoundary>
+            </SettingsSection>
+
+            <SettingsSection
+              id="security-modal-stats"
+              title={gt("Approval & secret prompt frequency")}
             >
-              <Suspense fallback={<SecuritySectionSkeleton />}>
-                <LazySecurityModalStatsSection environmentId={environmentId} />
-              </Suspense>
-            </DevtoolsErrorBoundary>
-          </SettingsSection>
-        </>
-      )}
-    </SettingsPageContainer>
+              <DevtoolsErrorBoundary
+                compact
+                panelName="Prompt Frequency Stats"
+                resetKeys={[environmentId]}
+              >
+                <Suspense fallback={<SecuritySectionSkeleton />}>
+                  <LazySecurityModalStatsSection environmentId={environmentId} />
+                </Suspense>
+              </DevtoolsErrorBoundary>
+            </SettingsSection>
+          </>
+        )}
+      </SettingsPageContainer>
+    </div>
   );
 }
 

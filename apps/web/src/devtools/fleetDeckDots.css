@@ -15,6 +15,37 @@
   background: var(--fd-ok);
 }
 
+[data-fd="dot"][data-s="up"] {
+  background: var(--success);
+  box-shadow:
+    0 0 0 3px color-mix(in srgb, var(--success) 16%, transparent),
+    0 0 9px 1px color-mix(in srgb, var(--success) 50%, transparent);
+}
+
+[data-fd="dot"][data-s="live"] {
+  width: 6px;
+  height: 6px;
+  background: var(--info);
+  animation: fd-live-pulse 2.4s ease-in-out infinite;
+}
+
+@keyframes fd-live-pulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--info) 26%, transparent);
+  }
+  50% {
+    box-shadow: 0 0 0 4px color-mix(in srgb, var(--info) 6%, transparent);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-fd="dot"][data-s="live"] {
+    animation: none;
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--info) 18%, transparent);
+  }
+}
+
 [data-fd="dot"][data-s="down"],
 [data-fd="dot"][data-s="stopped"],
 [data-fd="dot"][data-s="cancelled"],

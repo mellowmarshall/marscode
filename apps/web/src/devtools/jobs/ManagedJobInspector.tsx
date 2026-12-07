@@ -131,7 +131,6 @@ export function ManagedJobInspector({
 
   return (
     <div className="space-y-4">
-      {/* Header */}
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0 flex-1 space-y-1">
           <div className="flex flex-wrap items-center gap-1.5">
@@ -140,7 +139,7 @@ export function ManagedJobInspector({
             {job.anomaly ? <Badge variant="error">{job.anomaly}</Badge> : null}
             <span className="font-mono text-3xs text-muted-foreground">{job.id}</span>
           </div>
-          <h2 className="line-clamp-2 break-words text-sm font-semibold text-foreground">
+          <h2 className="line-clamp-2 break-words text-sm font-semibold tracking-tight text-foreground">
             {job.title}
           </h2>
           {job.subtitle ? (
@@ -210,8 +209,7 @@ export function ManagedJobInspector({
         </div>
       </div>
 
-      {/* Host / Worktree / PID / GPU metadata strip */}
-      <div className="space-y-1.5 rounded-md border bg-muted/15 px-3 py-2">
+      <div className="space-y-1.5 rounded-lg border border-border/60 bg-muted/20 px-3 py-2">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-3xs text-muted-foreground tabular-nums">
           <span>{job.binding.host}</span>
           {job.binding.branch ? <span>{job.binding.branch}</span> : null}
@@ -253,8 +251,8 @@ export function ManagedJobInspector({
             <pre
               className={
                 isMultilineCommand && !commandExpanded
-                  ? "max-h-12 overflow-hidden rounded bg-background/70 px-2 py-1 font-mono text-3xs text-foreground/85"
-                  : "max-h-40 overflow-auto rounded bg-background/70 px-2 py-1.5 font-mono text-3xs whitespace-pre-wrap break-all text-foreground/85"
+                  ? "max-h-12 overflow-hidden rounded-md bg-background/70 px-2 py-1 font-mono text-3xs text-foreground/85"
+                  : "max-h-40 overflow-auto rounded-md bg-background/70 px-2 py-1.5 font-mono text-3xs whitespace-pre-wrap break-all text-foreground/85"
               }
             >
               {commandText}
@@ -263,16 +261,15 @@ export function ManagedJobInspector({
         ) : null}
       </div>
 
-      {/* Summary & Cerno verdict */}
       {job.summary ? (
-        <div className="rounded-md border bg-muted/25 px-3 py-2 text-xs text-foreground">
+        <div className="rounded-lg border border-border/60 bg-muted/20 px-3 py-2 text-xs text-foreground">
           {job.summary}
         </div>
       ) : null}
 
       {detail?.cerno &&
       (detail.cerno.hangLoop || detail.cerno.needsInput || detail.cerno.summary) ? (
-        <div className="flex items-center gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-warning-foreground">
+        <div className="flex items-center gap-2 rounded-lg border border-warning/30 bg-warning/8 px-3 py-2 text-xs text-warning-foreground">
           <AlertTriangleIcon className="size-3.5 shrink-0 text-warning" />
           <span className="min-w-0 truncate">
             {detail.cerno.summary ||
@@ -283,12 +280,11 @@ export function ManagedJobInspector({
         </div>
       ) : null}
 
-      {/* Progress bar + rate + ETA */}
       {job.progress ? (
-        <div className="space-y-1.5 rounded-md border bg-muted/20 p-3">
+        <div className="space-y-2 rounded-lg border border-border/60 bg-muted/20 p-3">
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs tabular-nums">
             <div className="flex items-center gap-2 font-mono">
-              <span className="font-semibold text-foreground">{`${pct ?? 0}%`}</span>
+              <span className="text-sm font-semibold tracking-tight text-foreground">{`${pct ?? 0}%`}</span>
               <span className="text-muted-foreground">
                 {`${Math.round(job.progress.current)}/${Math.round(job.progress.total)}${job.progress.unit ? ` ${job.progress.unit}` : ""}`}
               </span>
@@ -311,16 +307,15 @@ export function ManagedJobInspector({
               ) : null}
             </div>
           </div>
-          <div className="h-2 w-full overflow-hidden rounded-full bg-muted">
+          <div className="h-1.5 w-full overflow-hidden rounded-full bg-foreground/8">
             <div
-              className="h-full rounded-full bg-info transition-[width] duration-300"
+              className="h-full rounded-full bg-info bg-linear-to-r from-info/55 to-info transition-[width] duration-300"
               style={{ width: `${Math.max(0, Math.min(100, pct ?? 0))}%` }}
             />
           </div>
         </div>
       ) : null}
 
-      {/* Detail fetch state */}
       {error ? (
         <DevtoolsStateBanner
           compact
@@ -337,16 +332,21 @@ export function ManagedJobInspector({
         />
       ) : null}
 
-      {/* Bounded Log Tail & Explicit Log State (shown BEFORE charts so useful output is immediate) */}
       <div
         data-testid="job-inspector-log-section"
         data-log-state={logState}
-        className="space-y-1.5 rounded-md border bg-muted/20 p-3"
+        className="overflow-hidden rounded-xl border border-border bg-card shadow-xs inset-shadow-2xs inset-shadow-foreground/8"
       >
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-1.5 text-2xs font-semibold uppercase tracking-wide text-muted-foreground">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/75 bg-muted/60 px-3 py-1.5 dark:bg-card">
+          <div className="flex items-center gap-1.5 text-3xs font-semibold tracking-wider text-muted-foreground uppercase">
             <TerminalIcon className="size-3" />
             <T>Output & Log Tail</T>
+            {live ? (
+              <span
+                aria-hidden
+                className="ml-0.5 size-1.5 rounded-full bg-info motion-safe:animate-pulse"
+              />
+            ) : null}
           </div>
           <span className="truncate font-mono text-3xs text-muted-foreground tabular-nums">
             {detail?.logPath
@@ -363,14 +363,16 @@ export function ManagedJobInspector({
         {logTail.length > 0 ? (
           <>
             {logStateReason ? (
-              <div className="text-3xs text-muted-foreground">{logStateReason}</div>
+              <div className="border-b border-border/40 px-3 py-1 text-3xs text-muted-foreground">
+                {logStateReason}
+              </div>
             ) : null}
-            <pre className="max-h-72 overflow-auto rounded bg-background/80 p-2.5 font-mono text-3xs leading-relaxed text-foreground/90">
+            <pre className="max-h-72 overflow-auto bg-background/70 px-3 py-2.5 font-mono text-3xs leading-relaxed text-foreground/90 dark:bg-code">
               {logTail.slice(-120).join("\n")}
             </pre>
           </>
         ) : (
-          <div className="rounded bg-background/60 px-3 py-2.5 text-2xs text-muted-foreground">
+          <div className="bg-background/70 px-3 py-3 text-2xs text-muted-foreground dark:bg-code">
             <div className="font-medium text-foreground/85">{logStateTitle(logState, gt)}</div>
             {logStateReason ? (
               <div className="mt-0.5 font-mono text-3xs">{logStateReason}</div>
@@ -379,19 +381,24 @@ export function ManagedJobInspector({
         )}
       </div>
 
-      {/* Compact Scalar KPI Strip */}
       {job.kpis && job.kpis.length > 0 ? (
         <div className="flex flex-wrap gap-1.5">
           {job.kpis.map((kpi) => (
             <div
               key={kpi.key}
-              className="inline-flex items-baseline gap-1.5 rounded-md border bg-muted/20 px-2.5 py-1 text-2xs"
+              className={
+                kpi.anomaly
+                  ? "inline-flex items-baseline gap-1.5 rounded-full border border-destructive/40 bg-destructive/12 px-2.5 py-1 text-2xs dark:bg-destructive/20"
+                  : "inline-flex items-baseline gap-1.5 rounded-full border border-border bg-card px-2.5 py-1 text-2xs shadow-xs inset-shadow-2xs inset-shadow-foreground/8"
+              }
             >
-              <span className="text-muted-foreground">{kpi.label}</span>
+              <span className="text-3xs font-medium tracking-wider text-muted-foreground uppercase">
+                {kpi.label}
+              </span>
               <span
                 className={
                   kpi.anomaly
-                    ? "font-mono font-semibold text-destructive tabular-nums"
+                    ? "font-mono font-semibold text-destructive-foreground tabular-nums"
                     : "font-mono font-semibold text-foreground tabular-nums"
                 }
               >
@@ -407,7 +414,6 @@ export function ManagedJobInspector({
         </div>
       ) : null}
 
-      {/* Plottable Metric Series Charts Only (never empty 1-point or flat-constant boxes) */}
       {plottableSeries.length > 0 ? (
         <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
           {plottableSeries.map((series) => (

@@ -1,17 +1,10 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import type { EnvironmentId } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
-import { T, useGT } from "gt-react";
-import {
-  ActivityIcon,
-  ArrowUpRightIcon,
-  RefreshCwIcon,
-  ShieldAlertIcon,
-  XIcon,
-} from "lucide-react";
+import { T, Var, useGT } from "gt-react";
+import { SearchXIcon, ShieldAlertIcon } from "lucide-react";
 
 import { Badge } from "../../components/ui/badge";
-import { Button } from "../../components/ui/button";
 import {
   Select,
   SelectItem,
@@ -19,6 +12,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "../../components/ui/select";
+import "../../devtools/devtoolsSurface.css";
 import { fetchDevtoolsJson } from "../../devtools/devtoolsClient";
 import type { CernoStatsPayload } from "../../devtools/devtoolsReviewStatsTypes";
 import { DevtoolsErrorBoundary } from "../../devtools/DevtoolsErrorBoundary";
@@ -26,30 +20,37 @@ import { DevtoolsStateBanner } from "../../devtools/DevtoolsStateBanner";
 import { readCachedCapabilities } from "../../devtools/devtoolsStreams";
 import { useSharedJobs } from "../../devtools/jobs/jobsStore";
 import { type JobSummary } from "../../devtools/jobs/jobTypes";
-import { ManagedJobInspector } from "../../devtools/jobs/ManagedJobInspector";
 import { mergeCernoStatsPayloads } from "../../devtools/usageReviewsMerge";
 import { useNowSecond } from "../../hooks/useNowSecond";
 import { useClientSettings } from "../../hooks/useSettings";
 import { formatBinaryBytes } from "../../lib/formatBytes";
 import { formatDayAwareTimestamp } from "../../timestampFormat";
+import { CernoLiveWatchersSection } from "./CernoLiveWatchersSection";
 
 type OutcomeFilter = "all" | "PASS" | "FAIL" | "disagreement";
 
-function cernoBadgeVariant(
-  tone: NonNullable<JobSummary["cerno"]>["tone"],
-): "success" | "warning" | "error" | "info" | "secondary" {
-  switch (tone) {
-    case "success":
-      return "success";
-    case "warning":
-      return "warning";
-    case "destructive":
-      return "error";
-    case "info":
-      return "info";
-    default:
-      return "secondary";
-  }
+const SURFACE =
+  "overflow-hidden rounded-xl border border-border bg-card shadow-xs inset-shadow-2xs inset-shadow-foreground/8";
+const TABLE_HEAD =
+  "border-y border-border/75 bg-muted/60 text-left font-mono text-3xs tracking-wider uppercase text-muted-foreground dark:bg-code";
+const QUIET = "text-muted-foreground/40";
+
+const KPI_FIGURE = "font-mono text-xl leading-none font-semibold tabular-nums";
+const KPI_LABEL = "text-3xs font-medium tracking-wider text-muted-foreground uppercase";
+
+function CernoKpi({
+  children,
+  detail,
+}: {
+  readonly children: ReactNode;
+  readonly detail?: ReactNode;
+}) {
+  return (
+    <div className="space-y-1.5 px-3.5 py-3">
+      <div className="flex flex-col-reverse gap-1">{children}</div>
+      {detail}
+    </div>
+  );
 }
 
 function CernoFindingsPanelInner({
@@ -132,7 +133,10 @@ function CernoFindingsPanelInner({
 
   if (environmentIds.length === 0) {
     return (
-      <div className="py-8 text-center text-xs text-muted-foreground">
+      <div
+        data-devtools-surface=""
+        className="rounded-xl border border-dashed border-border bg-card/75 p-8 text-center text-xs text-muted-foreground"
+      >
         <T>Enable Cerno on a connected environment to inspect stream findings and live watchers.</T>
       </div>
     );
@@ -172,112 +176,23 @@ function CernoFindingsPanelInner({
     });
   };
 
+  const totals = cerno?.totals ?? null;
+  const passPct = totals && totals.captures > 0 ? (100 * totals.pass) / totals.captures : 0;
+
   return (
-    <div className="space-y-6">
-      {/* Live Watchers from JobRegistry */}
-      <section className="space-y-2.5 rounded-lg border border-border/70 bg-card/40 p-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
-            <ActivityIcon className="size-3.5 text-info-foreground" />
-            <T>Live Cerno Watchers</T>
-            <Badge size="sm" variant="secondary">
-              {liveWatchers.length}
-            </Badge>
-          </div>
-          <Button
-            size="xs"
-            variant="ghost"
-            onClick={() => setReloadTick((tick) => tick + 1)}
-            disabled={loading}
-          >
-            <RefreshCwIcon className={loading ? "size-3 animate-spin" : "size-3"} />
-            <T>Refresh</T>
-          </Button>
-        </div>
-
-        {liveWatchers.length === 0 ? (
-          <p className="text-xs text-muted-foreground">
-            <T>No active cerno watchers detected on the selected environment.</T>
-          </p>
-        ) : (
-          <div className="divide-y divide-border/50 rounded-md border border-border/60 bg-background/50">
-            {liveWatchers.map((job) => {
-              const verdict = job.cerno;
-              const isSelected = selectedJob?.id === job.id;
-              return (
-                <div
-                  key={job.id}
-                  className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs"
-                >
-                  <button
-                    type="button"
-                    onClick={() => setSelectedJobId(isSelected ? null : job.id)}
-                    className="flex min-w-0 flex-1 flex-wrap items-center gap-2 text-left hover:underline"
-                  >
-                    <span className="truncate font-medium text-foreground">{job.title}</span>
-                    {verdict ? (
-                      <Badge size="sm" variant={cernoBadgeVariant(verdict.tone)}>
-                        {verdict.label ?? verdict.state}
-                      </Badge>
-                    ) : null}
-                    {verdict?.hangLoop ? (
-                      <Badge size="sm" variant="error">
-                        {gt("Hang loop")}
-                      </Badge>
-                    ) : null}
-                    {verdict?.needsInput ? (
-                      <Badge size="sm" variant="warning">
-                        {gt("Waiting for input")}
-                      </Badge>
-                    ) : null}
-                    {verdict?.summary ? (
-                      <span className="truncate font-mono text-2xs text-muted-foreground">
-                        {verdict.summary}
-                      </span>
-                    ) : null}
-                  </button>
-                  {job.binding.threadId ? (
-                    <Button
-                      size="xs"
-                      variant="ghost"
-                      onClick={() => handleOpenThread(job.binding.threadId!)}
-                    >
-                      <T>Thread</T>
-                      <ArrowUpRightIcon className="size-3" />
-                    </Button>
-                  ) : null}
-                </div>
-              );
-            })}
-          </div>
-        )}
-
-        {selectedJob && primaryEnvId ? (
-          <div className="rounded-md border border-border/70 bg-background p-3">
-            <div className="mb-2 flex items-center justify-between">
-              <span className="text-xs font-medium text-foreground">{selectedJob.title}</span>
-              <Button
-                size="xs"
-                variant="ghost"
-                aria-label={gt("Close inspector")}
-                onClick={() => setSelectedJobId(null)}
-              >
-                <XIcon className="size-3.5" />
-              </Button>
-            </div>
-            <ManagedJobInspector
-              environmentId={primaryEnvId}
-              job={selectedJob}
-              nowMs={nowMs}
-              localHost={null}
-              hosts={[]}
-              cancelling={cancellingJobId === selectedJob.id}
-              onCancel={() => handleCancelJob(selectedJob)}
-              onOpenThread={handleOpenThread}
-            />
-          </div>
-        ) : null}
-      </section>
+    <div data-devtools-surface="" className="@container/cerno space-y-4">
+      <CernoLiveWatchersSection
+        environmentId={primaryEnvId}
+        watchers={liveWatchers}
+        selectedJob={selectedJob}
+        nowMs={nowMs}
+        loading={loading}
+        cancelling={selectedJob !== null && cancellingJobId === selectedJob.id}
+        onRefresh={() => setReloadTick((tick) => tick + 1)}
+        onSelect={setSelectedJobId}
+        onCancel={handleCancelJob}
+        onOpenThread={handleOpenThread}
+      />
 
       {error ? (
         <DevtoolsStateBanner
@@ -287,11 +202,75 @@ function CernoFindingsPanelInner({
         />
       ) : null}
 
-      {/* Finished Captures & Recent Findings */}
-      <section className="space-y-3 rounded-lg border border-border/70 bg-card/40 p-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
+      {totals ? (
+        <div
+          className={`${SURFACE} grid grid-cols-2 *:border-border/75 [&>*:nth-child(even)]:border-l [&>*:nth-child(n+3)]:border-t @xl/cerno:grid-cols-4 @xl/cerno:[&>*:nth-child(n+2)]:border-l @xl/cerno:[&>*:nth-child(n+3)]:border-t-0`}
+        >
+          <CernoKpi
+            detail={
+              totals.captures > 0 ? (
+                <>
+                  <div
+                    aria-hidden
+                    className="flex h-1.5 gap-px overflow-hidden rounded-full bg-muted/80 dark:bg-code"
+                  >
+                    <span
+                      className="h-full bg-linear-to-r from-success/60 to-success"
+                      style={{ width: `${passPct}%` }}
+                    />
+                    <span className="h-full flex-1 bg-destructive/70" />
+                  </div>
+                  <div className="font-mono text-3xs text-muted-foreground tabular-nums">
+                    {gt("{pass} pass · {fail} fail", { pass: totals.pass, fail: totals.fail })}
+                  </div>
+                </>
+              ) : null
+            }
+          >
+            <T>
+              <span className={`${KPI_FIGURE} text-foreground`}>
+                <Var>{totals.captures}</Var>
+              </span>{" "}
+              <span className={KPI_LABEL}>captures</span>
+            </T>
+          </CernoKpi>
+          <CernoKpi>
+            <T>
+              <span
+                className={`${KPI_FIGURE} ${totals.alerts > 0 ? "text-warning-foreground" : "text-foreground"}`}
+              >
+                <Var>{totals.alerts}</Var>
+              </span>{" "}
+              <span className={KPI_LABEL}>alerts</span>
+            </T>
+          </CernoKpi>
+          <CernoKpi>
+            <T>
+              <span
+                className={`${KPI_FIGURE} ${totals.disagreements > 0 ? "text-destructive-foreground" : "text-foreground"}`}
+              >
+                <Var>{totals.disagreements}</Var>
+              </span>{" "}
+              <span className={KPI_LABEL}>disagreements</span>
+            </T>
+          </CernoKpi>
+          <CernoKpi>
+            <T>
+              <span className={`${KPI_FIGURE} text-foreground`}>
+                <Var>{formatBinaryBytes(totals.streamBytes) || "0"}</Var>
+              </span>{" "}
+              <span className={KPI_LABEL}>stream volume</span>
+            </T>
+          </CernoKpi>
+        </div>
+      ) : null}
+
+      <section className={SURFACE}>
+        <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
           <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
-            <ShieldAlertIcon className="size-3.5 text-warning" />
+            <span className="flex size-5 items-center justify-center rounded-md border border-warning/35 bg-warning/14 text-warning-foreground dark:bg-warning/20">
+              <ShieldAlertIcon className="size-3" />
+            </span>
             <T>Finished Captures</T>
             {cerno?.host ? (
               <Badge size="sm" variant="secondary">
@@ -299,78 +278,79 @@ function CernoFindingsPanelInner({
               </Badge>
             ) : null}
           </div>
-          {cerno ? (
-            <div className="flex flex-wrap items-center gap-3 font-mono text-2xs text-muted-foreground tabular-nums">
-              <span>{gt("{n} captures", { n: cerno.totals.captures })}</span>
-              <span className="text-warning">{gt("{n} alerts", { n: cerno.totals.alerts })}</span>
-              <span className="text-destructive">
-                {gt("{n} disagreements", { n: cerno.totals.disagreements })}
-              </span>
-              <span>{formatBinaryBytes(cerno.totals.streamBytes)}</span>
-            </div>
-          ) : null}
-        </div>
 
-        {/* Filters for Host, Harness, and Outcome */}
-        <div className="flex flex-wrap items-center gap-2">
-          <Select value={hostFilter} onValueChange={(v) => v && setHostFilter(v)}>
-            <SelectTrigger className="w-40" size="sm" aria-label={gt("Filter by host")}>
-              <SelectValue>{hostFilter === "all" ? gt("All hosts") : hostFilter}</SelectValue>
-            </SelectTrigger>
-            <SelectPopup>
-              <SelectItem value="all">{gt("All hosts")}</SelectItem>
-              {hostOptions.map((host) => (
-                <SelectItem key={host} value={host}>
-                  {host}
-                </SelectItem>
-              ))}
-            </SelectPopup>
-          </Select>
+          <div className="flex flex-wrap items-center gap-2">
+            <Select value={hostFilter} onValueChange={(v) => v && setHostFilter(v)}>
+              <SelectTrigger
+                className="w-auto min-w-36"
+                size="sm"
+                aria-label={gt("Filter by host")}
+              >
+                <SelectValue>{hostFilter === "all" ? gt("All hosts") : hostFilter}</SelectValue>
+              </SelectTrigger>
+              <SelectPopup>
+                <SelectItem value="all">{gt("All hosts")}</SelectItem>
+                {hostOptions.map((host) => (
+                  <SelectItem key={host} value={host}>
+                    {host}
+                  </SelectItem>
+                ))}
+              </SelectPopup>
+            </Select>
 
-          <Select value={harnessFilter} onValueChange={(v) => v && setHarnessFilter(v)}>
-            <SelectTrigger className="w-40" size="sm" aria-label={gt("Filter by harness")}>
-              <SelectValue>
-                {harnessFilter === "all" ? gt("All harnesses") : harnessFilter}
-              </SelectValue>
-            </SelectTrigger>
-            <SelectPopup>
-              <SelectItem value="all">{gt("All harnesses")}</SelectItem>
-              {harnessOptions.map((harness) => (
-                <SelectItem key={harness} value={harness}>
-                  {harness}
-                </SelectItem>
-              ))}
-            </SelectPopup>
-          </Select>
+            <Select value={harnessFilter} onValueChange={(v) => v && setHarnessFilter(v)}>
+              <SelectTrigger
+                className="w-auto min-w-36"
+                size="sm"
+                aria-label={gt("Filter by harness")}
+              >
+                <SelectValue>
+                  {harnessFilter === "all" ? gt("All harnesses") : harnessFilter}
+                </SelectValue>
+              </SelectTrigger>
+              <SelectPopup>
+                <SelectItem value="all">{gt("All harnesses")}</SelectItem>
+                {harnessOptions.map((harness) => (
+                  <SelectItem key={harness} value={harness}>
+                    {harness}
+                  </SelectItem>
+                ))}
+              </SelectPopup>
+            </Select>
 
-          <Select
-            value={outcomeFilter}
-            onValueChange={(v) => {
-              if (v === "all" || v === "PASS" || v === "FAIL" || v === "disagreement") {
-                setOutcomeFilter(v);
-              }
-            }}
-          >
-            <SelectTrigger className="w-40" size="sm" aria-label={gt("Filter by outcome")}>
-              <SelectValue>
-                {outcomeFilter === "all"
-                  ? gt("All outcomes")
-                  : outcomeFilter === "disagreement"
-                    ? gt("Disagreements")
-                    : outcomeFilter}
-              </SelectValue>
-            </SelectTrigger>
-            <SelectPopup>
-              <SelectItem value="all">{gt("All outcomes")}</SelectItem>
-              <SelectItem value="PASS">{gt("PASS")}</SelectItem>
-              <SelectItem value="FAIL">{gt("FAIL")}</SelectItem>
-              <SelectItem value="disagreement">{gt("Disagreements")}</SelectItem>
-            </SelectPopup>
-          </Select>
+            <Select
+              value={outcomeFilter}
+              onValueChange={(v) => {
+                if (v === "all" || v === "PASS" || v === "FAIL" || v === "disagreement") {
+                  setOutcomeFilter(v);
+                }
+              }}
+            >
+              <SelectTrigger
+                className="w-auto min-w-36"
+                size="sm"
+                aria-label={gt("Filter by outcome")}
+              >
+                <SelectValue>
+                  {outcomeFilter === "all"
+                    ? gt("All outcomes")
+                    : outcomeFilter === "disagreement"
+                      ? gt("Disagreements")
+                      : outcomeFilter}
+                </SelectValue>
+              </SelectTrigger>
+              <SelectPopup>
+                <SelectItem value="all">{gt("All outcomes")}</SelectItem>
+                <SelectItem value="PASS">{gt("PASS")}</SelectItem>
+                <SelectItem value="FAIL">{gt("FAIL")}</SelectItem>
+                <SelectItem value="disagreement">{gt("Disagreements")}</SelectItem>
+              </SelectPopup>
+            </Select>
+          </div>
         </div>
 
         {cerno && !cerno.enabled ? (
-          <p className="text-xs text-muted-foreground">
+          <p className="border-t border-border/50 px-3 py-4 text-xs text-muted-foreground">
             <T>
               No Cerno capture index detected on the selected environment
               (~/.config/cerno/telemetry.json).
@@ -379,28 +359,44 @@ function CernoFindingsPanelInner({
         ) : null}
 
         {cerno && cerno.byHarness.length > 0 ? (
-          <div className="overflow-x-auto rounded-md border border-border/60">
+          <div className="overflow-x-auto">
             <table className="w-full border-collapse text-xs">
               <thead>
-                <tr className="border-b border-border/60 bg-muted/15 text-left font-mono text-3xs uppercase text-muted-foreground">
-                  <th className="px-3 py-1.5">{gt("Harness")}</th>
-                  <th className="px-2 py-1.5 text-right">{gt("Captures")}</th>
-                  <th className="px-2 py-1.5 text-right">{gt("Pass")}</th>
-                  <th className="px-2 py-1.5 text-right">{gt("Fail")}</th>
-                  <th className="px-2 py-1.5 text-right">{gt("Alerts")}</th>
-                  <th className="px-2 py-1.5 text-right">{gt("Disagree")}</th>
-                  <th className="px-3 py-1.5 text-right">{gt("Bytes")}</th>
+                <tr className={TABLE_HEAD}>
+                  <th className="px-3 py-1.5 font-medium">{gt("Harness")}</th>
+                  <th className="px-2 py-1.5 text-right font-medium">{gt("Captures")}</th>
+                  <th className="px-2 py-1.5 text-right font-medium">{gt("Pass")}</th>
+                  <th className="px-2 py-1.5 text-right font-medium">{gt("Fail")}</th>
+                  <th className="px-2 py-1.5 text-right font-medium">{gt("Alerts")}</th>
+                  <th className="px-2 py-1.5 text-right font-medium">{gt("Disagree")}</th>
+                  <th className="px-3 py-1.5 text-right font-medium">{gt("Bytes")}</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-border/50 font-mono tabular-nums">
+              <tbody className="divide-y divide-border/75 font-mono tabular-nums">
                 {cerno.byHarness.map((row) => (
-                  <tr key={row.key} className="hover:bg-muted/20">
+                  <tr key={row.key} className="transition-colors hover:bg-muted/20">
                     <td className="px-3 py-1.5 font-sans font-medium">{row.key}</td>
                     <td className="px-2 py-1.5 text-right">{row.captures}</td>
-                    <td className="px-2 py-1.5 text-right text-success">{row.pass}</td>
-                    <td className="px-2 py-1.5 text-right text-destructive">{row.fail}</td>
-                    <td className="px-2 py-1.5 text-right text-warning">{row.alerts}</td>
-                    <td className="px-2 py-1.5 text-right text-destructive">{row.disagreements}</td>
+                    <td
+                      className={`px-2 py-1.5 text-right ${row.pass ? "text-success-foreground" : QUIET}`}
+                    >
+                      {row.pass}
+                    </td>
+                    <td
+                      className={`px-2 py-1.5 text-right ${row.fail ? "text-destructive-foreground" : QUIET}`}
+                    >
+                      {row.fail}
+                    </td>
+                    <td
+                      className={`px-2 py-1.5 text-right ${row.alerts ? "text-warning-foreground" : QUIET}`}
+                    >
+                      {row.alerts}
+                    </td>
+                    <td
+                      className={`px-2 py-1.5 text-right ${row.disagreements ? "text-destructive-foreground" : QUIET}`}
+                    >
+                      {row.disagreements}
+                    </td>
                     <td className="px-3 py-1.5 text-right text-muted-foreground">
                       {formatBinaryBytes(row.streamBytes)}
                     </td>
@@ -412,24 +408,24 @@ function CernoFindingsPanelInner({
         ) : null}
 
         {filteredFindings.length > 0 ? (
-          <div className="overflow-x-auto rounded-md border border-border/60 bg-background/50">
+          <div className="overflow-x-auto">
             <table className="w-full border-collapse text-xs">
               <thead>
-                <tr className="border-b border-border/60 bg-muted/15 text-left font-mono text-3xs uppercase text-muted-foreground">
-                  <th className="px-3 py-1.5">{gt("Outcome")}</th>
-                  <th className="px-2 py-1.5">{gt("Host")}</th>
-                  <th className="px-2 py-1.5">{gt("Harness")}</th>
-                  <th className="px-2 py-1.5">{gt("Mode")}</th>
-                  <th className="px-2 py-1.5 text-right">{gt("Alerts")}</th>
-                  <th className="px-3 py-1.5 text-right">{gt("Time")}</th>
+                <tr className={TABLE_HEAD}>
+                  <th className="px-3 py-1.5 font-medium">{gt("Outcome")}</th>
+                  <th className="px-2 py-1.5 font-medium">{gt("Host")}</th>
+                  <th className="px-2 py-1.5 font-medium">{gt("Harness")}</th>
+                  <th className="px-2 py-1.5 font-medium">{gt("Mode")}</th>
+                  <th className="px-2 py-1.5 text-right font-medium">{gt("Alerts")}</th>
+                  <th className="px-3 py-1.5 text-right font-medium">{gt("Time")}</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-border/50 font-mono text-3xs tabular-nums">
+              <tbody className="divide-y divide-border/75 font-mono text-3xs tabular-nums">
                 {filteredFindings.slice(0, 50).map((f) => (
-                  <tr key={f.sourceId} className="hover:bg-muted/20">
+                  <tr key={f.sourceId} className="transition-colors hover:bg-muted/20">
                     <td className="px-3 py-1.5">
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <Badge size="sm" variant={f.finalOutcome === "FAIL" ? "error" : "outline"}>
+                        <Badge size="sm" variant={f.finalOutcome === "FAIL" ? "error" : "success"}>
                           {f.finalOutcome}
                         </Badge>
                         {f.disagreement ? (
@@ -442,7 +438,9 @@ function CernoFindingsPanelInner({
                     <td className="px-2 py-1.5 text-muted-foreground">{f.host}</td>
                     <td className="px-2 py-1.5 text-foreground">{f.harness}</td>
                     <td className="px-2 py-1.5 text-muted-foreground">{f.mode}</td>
-                    <td className="px-2 py-1.5 text-right text-warning">
+                    <td
+                      className={`px-2 py-1.5 text-right ${f.alerts > 0 ? "text-warning-foreground" : QUIET}`}
+                    >
                       {f.alerts > 0 ? f.alerts : "-"}
                     </td>
                     <td className="px-3 py-1.5 text-right text-muted-foreground">
@@ -454,9 +452,12 @@ function CernoFindingsPanelInner({
             </table>
           </div>
         ) : cerno?.enabled ? (
-          <p className="text-xs text-muted-foreground">
-            <T>No recent findings match the current filters.</T>
-          </p>
+          <div className="flex items-center gap-2 border-t border-border/50 px-3 py-4 text-xs text-muted-foreground">
+            <SearchXIcon aria-hidden className="size-4 shrink-0 text-muted-foreground/45" />
+            <span>
+              <T>No recent findings match the current filters.</T>
+            </span>
+          </div>
         ) : null}
       </section>
     </div>

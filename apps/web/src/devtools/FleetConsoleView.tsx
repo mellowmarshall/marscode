@@ -205,13 +205,14 @@ function FleetConsoleBody({ environmentId }: { readonly environmentId: Environme
         reserveNativeControls
         className="relative justify-between border-b bg-background"
       >
-        <div className="flex min-w-0 items-center gap-3 [-webkit-app-region:no-drag]">
+        <div className="flex min-w-0 items-center gap-3.5 [-webkit-app-region:no-drag]">
           <div className="flex items-center gap-2">
             <FleetIcon className="size-4 shrink-0 text-muted-foreground" />
-            <h1 className="truncate text-sm font-semibold leading-none">
+            <h1 className="truncate text-sm font-semibold leading-none tracking-tight">
               <T>Fleet Console</T>
             </h1>
           </div>
+          <span aria-hidden className="h-4 w-px shrink-0 bg-border/70" />
 
           <div data-fd="views" role="tablist" aria-label={gt("Fleet Console views")}>
             {navItems.map((item) => {
@@ -248,8 +249,8 @@ function FleetConsoleBody({ environmentId }: { readonly environmentId: Environme
             <span
               className={
                 feedback.tone === "error"
-                  ? "mr-2 max-w-64 truncate text-2xs text-destructive"
-                  : "mr-2 max-w-64 truncate text-2xs text-muted-foreground"
+                  ? "mr-2 max-w-64 truncate rounded-full bg-destructive/10 px-2 py-0.5 text-2xs text-destructive-foreground"
+                  : "mr-2 max-w-64 truncate rounded-full bg-muted/50 px-2 py-0.5 text-2xs text-muted-foreground"
               }
             >
               {feedback.text}
@@ -474,7 +475,8 @@ export default function FleetConsoleView() {
               </Button>
             </div>
           </WorkspacePageHeader>
-          <div className="flex flex-1 items-center justify-center p-6 text-xs text-muted-foreground">
+          <div className="flex flex-1 flex-col items-center justify-center gap-2.5 p-6 text-xs text-muted-foreground">
+            <FleetIcon className="size-5 text-muted-foreground/60" />
             <T>No connected environment.</T>
           </div>
         </div>

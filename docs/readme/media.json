@@ -2,68 +2,83 @@
   "fleet-console.webp": {
     "sources": [
       "apps/web/src/devtools/FleetMachinesView.tsx",
+      "apps/web/src/devtools/FleetHostCard.tsx",
+      "apps/web/src/devtools/FleetTelemetryGauges.tsx",
       "apps/web/src/devtools/DeckHeaderStrip.tsx",
       "apps/web/src/devtools/FleetJobsAndProcsPanel.tsx",
       "apps/web/src/devtools/FleetPanel.tsx",
       "apps/web/src/devtools/FleetLocalhostsPanel.tsx",
       "apps/web/src/devtools/fleetDeck.css",
+      "apps/web/src/devtools/fleetDeckGauges.css",
+      "apps/web/src/devtools/devtoolsSurface.css",
       "apps/web/test/readme/devtools.media.tsx",
       "apps/web/test/readme/readmeMediaFixtures.ts",
       "apps/web/src/index.css",
       "apps/web/src/components/ui/*.tsx"
     ],
-    "hash": "3629b47308f239e7"
+    "hash": "b3652a350cf66ffd"
   },
   "ship-queue.webp": {
     "sources": [
       "apps/web/src/devtools/ShipQueue*.tsx",
+      "apps/web/src/devtools/devtoolsSurface.css",
       "apps/web/test/readme/devtools.media.tsx",
       "apps/web/test/readme/readmeMediaFixtures.ts",
       "apps/web/src/index.css",
       "apps/web/src/components/ui/*.tsx"
     ],
-    "hash": "53221eda7c8ea4c8"
+    "hash": "a3557bc96673c352"
   },
   "ship-queue.gif": {
     "sources": [
       "apps/web/src/devtools/ShipQueue*.tsx",
+      "apps/web/src/devtools/devtoolsSurface.css",
       "apps/web/test/readme/devtools.media.tsx",
       "apps/web/test/readme/readmeMediaFixtures.ts",
       "apps/web/src/index.css",
       "apps/web/src/components/ui/*.tsx"
     ],
-    "hash": "53221eda7c8ea4c8"
+    "hash": "a3557bc96673c352"
   },
   "reaper.webp": {
     "sources": [
       "apps/web/src/devtools/FleetReaperTab.tsx",
+      "apps/web/src/devtools/ReaperActionBar.tsx",
       "apps/web/src/devtools/ReaperRulesEditor.tsx",
       "apps/web/src/devtools/ReaperStatusCards.tsx",
+      "apps/web/src/devtools/devtoolsSurface.css",
       "apps/web/test/readme/devtools.media.tsx",
       "apps/web/src/index.css",
       "apps/web/src/components/ui/*.tsx"
     ],
-    "hash": "a2328ce4a41ed0a3"
+    "hash": "7a1946e5d50b8cb4"
   },
   "reviews.webp": {
     "sources": [
       "apps/web/src/devtools/UsageReviewsPanel.tsx",
+      "apps/web/src/devtools/UsageSeverityBar.tsx",
+      "apps/web/src/devtools/UsagePassRateBar.tsx",
+      "apps/web/src/devtools/devtoolsSurface.css",
       "apps/web/test/readme/devtools.media.tsx",
       "apps/web/src/index.css",
       "apps/web/src/components/ui/*.tsx",
       "apps/web/src/devtools/UsageReviews*.tsx"
     ],
-    "hash": "1ab281974865a0e4"
+    "hash": "50d207ede876d316"
   },
   "security.webp": {
     "sources": [
       "apps/web/src/devtools/SecuritySettingsPanel.tsx",
+      "apps/web/src/devtools/SecurityModalStatsSection.tsx",
+      "apps/web/src/devtools/PolicyExceptionsSection.tsx",
+      "apps/web/src/devtools/PolicyExceptionRepoCard.tsx",
+      "apps/web/src/devtools/devtoolsSurface.css",
       "apps/web/test/readme/devtools.media.tsx",
       "apps/web/test/readme/readmeMediaFixtures.ts",
       "apps/web/src/index.css",
       "apps/web/src/components/ui/*.tsx"
     ],
-    "hash": "3e33148015e4b46f"
+    "hash": "2159f89a937ccb8c"
   },
   "cite.gif": {
     "sources": [
@@ -155,27 +170,31 @@
     "sources": [
       "apps/web/src/devtools/ThreadDevtoolsPanel.tsx",
       "apps/web/src/devtools/jobs/ThreadManagedJobCard.tsx",
+      "apps/web/src/devtools/jobs/CernoSignalBars.tsx",
       "apps/web/src/devtools/ShipQueueMiniCard.tsx",
+      "apps/web/src/devtools/devtoolsSurface.css",
       "apps/web/test/readme/sidebar.media.tsx",
       "apps/web/test/readme/readmeMediaFixtures.ts",
       "apps/web/src/index.css",
       "apps/web/src/components/ui/*.tsx",
       "apps/web/test/readme/readmeMediaCapture.tsx"
     ],
-    "hash": "0dbff7ab8a6e5558"
+    "hash": "a6a789972e523737"
   },
   "job-health.gif": {
     "sources": [
       "apps/web/src/devtools/ThreadDevtoolsPanel.tsx",
       "apps/web/src/devtools/jobs/ThreadManagedJobCard.tsx",
+      "apps/web/src/devtools/jobs/CernoSignalBars.tsx",
       "apps/web/src/devtools/ShipQueueMiniCard.tsx",
+      "apps/web/src/devtools/devtoolsSurface.css",
       "apps/web/test/readme/sidebar.media.tsx",
       "apps/web/test/readme/readmeMediaFixtures.ts",
       "apps/web/src/index.css",
       "apps/web/src/components/ui/*.tsx",
       "apps/web/test/readme/readmeMediaCapture.tsx"
     ],
-    "hash": "0dbff7ab8a6e5558"
+    "hash": "a6a789972e523737"
   },
   "approval-plan.webp": {
     "sources": [
@@ -193,13 +212,15 @@
   "ship-steps.webp": {
     "sources": [
       "apps/web/src/devtools/ShipQueueJobDetails.tsx",
+      "apps/web/src/devtools/ShipQueueStepWaterfall.tsx",
       "apps/web/src/devtools/shipQueueJobFacts.ts",
+      "apps/web/src/devtools/devtoolsSurface.css",
       "apps/web/test/readme/devtools.media.tsx",
       "apps/web/test/readme/readmeMediaFixtures.ts",
       "apps/web/src/index.css",
       "apps/web/src/components/ui/*.tsx",
       "apps/web/test/readme/readmeMediaCapture.tsx"
     ],
-    "hash": "7f602ba309b95455"
+    "hash": "bf46691a8f299a96"
   }
 }

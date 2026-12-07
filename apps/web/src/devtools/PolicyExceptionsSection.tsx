@@ -212,16 +212,14 @@ export function PolicyExceptionsSection({
   const waivedCount = repoNames.filter((r) => hasWaiverForRepo(r.toLowerCase())).length;
 
   return (
-    <div className="space-y-3 p-3 sm:p-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="text-xs text-muted-foreground">
+    <div className="overflow-hidden rounded-[inherit]">
+      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 px-3 py-3 sm:px-4">
+        <p className="basis-full text-2xs text-muted-foreground">
           {exceptions?.path
             ? gt("Loaded from {path}", { path: exceptions.path })
             : gt("No exceptions.json file found on this host; toggling a switch will create it.")}
         </p>
-      </div>
 
-      <div className="flex flex-wrap items-center justify-between gap-2">
         <form className="flex flex-wrap items-center gap-2" onSubmit={handleAddRepo}>
           <Input
             size="sm"
@@ -232,14 +230,14 @@ export function PolicyExceptionsSection({
             onChange={(e) => setNewRepo(e.target.value)}
           />
           <Button size="sm" variant="outline" type="submit" disabled={!newRepo.trim()}>
-            <PlusIcon className="mr-1 size-3.5" />
+            <PlusIcon />
             <T>Add repo</T>
           </Button>
         </form>
 
         {showFilterBar ? (
           <div className="flex flex-wrap items-center gap-2">
-            <div className="inline-flex items-center rounded-md border border-border bg-muted/30 p-0.5 text-xs">
+            <div className="inline-flex items-center gap-0.5 rounded-lg border border-border bg-muted/60 p-0.5 text-xs dark:bg-code">
               {(
                 [
                   { id: "all", label: gt("All ({count})", { count: repoNames.length }) },
@@ -253,8 +251,8 @@ export function PolicyExceptionsSection({
                   aria-pressed={filter === item.id}
                   className={
                     filter === item.id
-                      ? "rounded px-2 py-1 font-medium bg-background text-foreground shadow-xs"
-                      : "rounded px-2 py-1 text-muted-foreground hover:text-foreground"
+                      ? "cursor-pointer rounded-md bg-card px-2.5 py-1 font-medium text-foreground shadow-xs outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+                      : "cursor-pointer rounded-md px-2.5 py-1 text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
                   }
                   onClick={() => setFilterOverride(item.id)}
                 >
@@ -288,8 +286,10 @@ export function PolicyExceptionsSection({
       </div>
 
       {visibleRepos.length === 0 ? (
-        <div className="flex items-center gap-2 rounded-lg border border-border/60 bg-muted/20 px-4 py-4 text-sm text-muted-foreground">
-          <ShieldAlertIcon className="size-4 shrink-0" />
+        <div className="flex flex-col items-center gap-2.5 border-t border-border/75 px-4 py-8 text-center text-xs text-muted-foreground">
+          <span className="flex size-9 items-center justify-center rounded-full border border-border bg-muted/50 text-muted-foreground/80">
+            <ShieldAlertIcon className="size-4" />
+          </span>
           <span>
             {repoNames.length === 0
               ? gt("No repositories configured. Add a repo above to toggle exceptions.")
@@ -297,7 +297,7 @@ export function PolicyExceptionsSection({
           </span>
         </div>
       ) : (
-        <div className="flex flex-col gap-2">
+        <div className="divide-y divide-border/75 border-t border-border/75">
           {visibleRepos.map((repo) => {
             const lower = repo.toLowerCase();
             const state = repoStates.get(lower) ?? {

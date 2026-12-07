@@ -100,16 +100,30 @@ export function ShipQueueDepsStrip({
     refreshSharedShipQueueDeps(environmentId);
   };
 
+  const holding = visible.some((item) => item.holding);
+  const pending = visible.some((item) => item.pendingCount > 0);
+  const accent = holding
+    ? "border-warning/40 bg-linear-to-r from-warning/12 via-card to-card"
+    : pending
+      ? "border-info/35 bg-linear-to-r from-info/12 via-card to-card"
+      : "border-border bg-card";
+
   return (
-    <div className="overflow-hidden rounded-lg border border-border/70 bg-card/40">
-      <div className="flex items-center gap-2 border-b border-border/60 bg-muted/30 px-3 py-1.5 text-3xs font-semibold uppercase tracking-wide text-muted-foreground">
-        <PackageIcon className="size-3" />
+    <div
+      className={`overflow-hidden rounded-xl border shadow-xs inset-shadow-2xs inset-shadow-foreground/8 ${accent}`}
+    >
+      <div className="flex items-center gap-2 border-b border-border/75 px-3 py-1.5 text-3xs font-semibold uppercase tracking-wider text-muted-foreground">
+        <PackageIcon
+          className={`size-3 ${holding ? "text-warning" : pending ? "text-info-foreground" : ""}`}
+        />
         <span>
           <T>Dependencies</T>
         </span>
-        <span className="font-mono font-normal opacity-80 tabular-nums">{visible.length}</span>
+        <span className="rounded-full bg-muted/80 px-1.5 font-mono font-medium tabular-nums dark:bg-code">
+          {visible.length}
+        </span>
       </div>
-      <div className="divide-y divide-border/50">
+      <div className="divide-y divide-border/75">
         {visible.map((item) => {
           const key = depScanKey(item);
           const scanning = scanningRepos[item.repo] === key;
@@ -122,10 +136,12 @@ export function ShipQueueDepsStrip({
           return (
             <div
               key={item.repo}
-              className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs"
+              className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs transition-colors hover:bg-muted/20"
             >
               <div className="flex min-w-0 flex-wrap items-center gap-2">
-                <span className="font-mono text-xs font-medium text-foreground">{item.repo}</span>
+                <span className="rounded-md border border-border bg-muted/60 px-1.5 py-px font-mono text-2xs font-medium text-foreground dark:bg-code">
+                  {item.repo}
+                </span>
                 {item.holding ? (
                   <Badge size="sm" variant="warning">
                     <T>Holding</T>
@@ -163,16 +179,16 @@ export function ShipQueueDepsStrip({
                   </span>
                 ) : null}
                 {item.error || item.attemptError ? (
-                  <span className="truncate text-2xs text-destructive">
+                  <span className="truncate text-2xs text-destructive-foreground">
                     {sanitizeApprovalDisplayText(item.attemptError ?? item.error, 120)}
                   </span>
                 ) : null}
               </div>
-              <div className="flex items-center gap-1.5">
+              <div className="flex items-center gap-1">
                 {canApprove ? (
                   <Button
                     size="xs"
-                    variant="default"
+                    variant="success-outline"
                     disabled={busy}
                     onClick={() => void triggerDecision(item, "approve")}
                   >
@@ -191,11 +207,11 @@ export function ShipQueueDepsStrip({
                 ) : null}
                 <Button
                   size="xs"
-                  variant="ghost"
+                  variant="ghost-muted"
                   disabled={busy}
                   onClick={() => void triggerScan(item)}
                 >
-                  <RefreshCwIcon className={`mr-1 size-3 ${scanning ? "animate-spin" : ""}`} />
+                  <RefreshCwIcon className={`size-3 ${scanning ? "animate-spin" : ""}`} />
                   {scanning ? <T>Scanning…</T> : <T>Rescan</T>}
                 </Button>
               </div>

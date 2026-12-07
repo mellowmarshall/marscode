@@ -9,6 +9,7 @@ import { m } from "~/i18n/messages";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import { Skeleton } from "../components/ui/skeleton";
+import "./devtoolsSurface.css";
 import { fetchDevtoolsJson } from "./devtoolsClient";
 import { DevtoolsStateBanner } from "./DevtoolsStateBanner";
 import type { ConsoleActionFeedback } from "./devtoolsStore";
@@ -77,12 +78,12 @@ export function FleetExceptionsTab({
   };
 
   return (
-    <div className="mx-auto max-w-6xl space-y-4 p-4">
+    <div data-devtools-surface="" className="mx-auto max-w-6xl space-y-4 p-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="space-y-1">
           <div className="flex items-center gap-2">
             <SlidersHorizontalIcon className="size-4 text-muted-foreground" />
-            <h2 className="text-sm font-semibold text-foreground">
+            <h2 className="text-sm font-semibold tracking-tight text-foreground">
               <T>Policy Exceptions</T>
             </h2>
             {playbookRepoCount > 0 ? (
@@ -100,12 +101,12 @@ export function FleetExceptionsTab({
         </div>
 
         <Button
-          size="sm"
-          variant="outline"
+          size="xs"
+          variant="ghost"
           disabled={loading}
           onClick={() => setReloadTick((t) => t + 1)}
         >
-          <RefreshCwIcon className="mr-1.5 size-3.5" />
+          <RefreshCwIcon />
           <T>Refresh</T>
         </Button>
       </div>
@@ -121,14 +122,14 @@ export function FleetExceptionsTab({
       ) : null}
 
       {loading && !exceptions ? (
-        <div className="space-y-2 rounded-lg border border-border bg-card/40 p-4">
+        <div className="space-y-2 rounded-xl border border-border bg-card p-4 shadow-xs inset-shadow-2xs inset-shadow-foreground/8">
           <Skeleton className="h-9 w-72" />
           <Skeleton className="h-14 w-full" />
           <Skeleton className="h-14 w-full" />
           <Skeleton className="h-14 w-full" />
         </div>
       ) : (
-        <div className="rounded-lg border border-border bg-card/40">
+        <div className="rounded-xl border border-border bg-card shadow-xs inset-shadow-2xs inset-shadow-foreground/8">
           <PolicyExceptionsSection
             environmentId={environmentId}
             exceptions={exceptions}

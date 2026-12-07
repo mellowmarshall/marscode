@@ -89,8 +89,8 @@ export function FleetOfflineJobsFallback({
   if (sortedJobs.length === 0) return null;
 
   return (
-    <section className="overflow-hidden rounded-lg border border-border/70 bg-card/40">
-      <div className="flex items-center justify-between gap-2 border-b border-border/60 bg-muted/20 px-3 py-2 text-xs font-semibold text-foreground">
+    <section className="overflow-hidden rounded-xl border border-border bg-card shadow-xs inset-shadow-2xs inset-shadow-foreground/8">
+      <div className="flex items-center justify-between gap-2 border-b border-border/75 px-3 py-2 text-xs font-semibold tracking-tight text-foreground">
         <div className="flex items-center gap-2">
           <CpuIcon className="size-3.5 text-muted-foreground" />
           <T>Tracked Background Jobs</T>
@@ -99,11 +99,14 @@ export function FleetOfflineJobsFallback({
           </Badge>
         </div>
       </div>
-      <div className="divide-y divide-border/50">
+      <div className="divide-y divide-border/75">
         {sortedJobs.map((job) => {
           const elapsed = formatJobElapsed(job.timing, nowMs);
           return (
-            <div key={job.id} className="flex items-center justify-between gap-2 px-3 py-2 text-xs">
+            <div
+              key={job.id}
+              className="flex items-center justify-between gap-2 px-3 py-2 text-xs transition-colors duration-150 hover:bg-muted/30"
+            >
               <div className="min-w-0 flex-1 space-y-0.5">
                 <div className="flex flex-wrap items-center gap-1.5">
                   <Badge size="sm" variant="outline">
@@ -159,8 +162,8 @@ export function FleetHostProblemBanner({
       data-testid="host-problem-banner"
       className={
         isBad
-          ? "flex shrink-0 flex-wrap items-start justify-between gap-3 rounded-lg border border-destructive/45 bg-destructive/10 p-3 text-xs"
-          : "flex shrink-0 flex-wrap items-start justify-between gap-3 rounded-lg border border-warning/45 bg-warning/10 p-3 text-xs"
+          ? "flex shrink-0 flex-wrap items-start justify-between gap-3 rounded-xl border border-destructive/40 bg-destructive/12 p-3 text-xs inset-shadow-2xs inset-shadow-foreground/8 dark:bg-destructive/20"
+          : "flex shrink-0 flex-wrap items-start justify-between gap-3 rounded-xl border border-warning/40 bg-warning/12 p-3 text-xs inset-shadow-2xs inset-shadow-foreground/8 dark:bg-warning/20"
       }
     >
       <div className="min-w-0 flex-1 space-y-1">
@@ -173,7 +176,7 @@ export function FleetHostProblemBanner({
           </Badge>
           <span className="font-semibold text-foreground">{host.shortName}</span>
         </div>
-        <ul className="space-y-0.5 pl-6 font-mono text-2xs text-foreground/90">
+        <ul className="space-y-0.5 pl-6 font-mono text-2xs text-foreground/85">
           {host.problem.details.map((detail) => (
             <li key={detail}>{detail}</li>
           ))}
@@ -214,31 +217,40 @@ export function FleetStorageReportBanner({
 }) {
   const gt = useGT();
   return (
-    <div className="shrink-0 space-y-2 rounded-lg border border-border bg-card/60 p-3 text-xs">
+    <div className="shrink-0 space-y-2 rounded-xl border border-border bg-card px-3 py-2.5 text-xs shadow-xs inset-shadow-2xs inset-shadow-foreground/8">
       <div className="flex items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
-          <span className="font-semibold text-foreground">
+          <span className="font-semibold tracking-tight text-foreground">
             <T>
               Storage report: <Var>{report.hostName}</Var>
             </T>
           </span>
-          <span className="text-3xs text-muted-foreground">{report.sourceLabel}</span>
+          <span className="rounded-full bg-muted/50 px-2 py-0.5 text-3xs text-muted-foreground">
+            {report.sourceLabel}
+          </span>
         </div>
         <Button size="xs" variant="ghost" aria-label={gt("Close storage report")} onClick={onClose}>
           <XIcon className="size-3.5" />
         </Button>
       </div>
-      <div className="flex flex-wrap gap-3 font-mono text-2xs tabular-nums">
+      <div className="flex flex-wrap gap-x-5 gap-y-1.5 font-mono text-2xs tabular-nums">
         {report.mounts.map((m) => (
-          <span
-            key={m.mount}
-            className="rounded border border-border/60 bg-background/60 px-2 py-1"
-          >
-            {gt("{mount}: {pct}% ({free} free)", {
-              mount: m.mount,
-              pct: m.usedPct.toFixed(1),
-              free: formatBinaryBytes(m.availBytes),
-            })}
+          <span key={m.mount} className="inline-flex items-baseline gap-1.5">
+            <span className="font-medium text-foreground">{m.mount}</span>
+            <span
+              className={
+                m.usedPct >= 95
+                  ? "font-semibold text-destructive-foreground"
+                  : m.usedPct >= 80
+                    ? "font-semibold text-warning-foreground"
+                    : "font-semibold text-foreground/85"
+              }
+            >
+              {`${m.usedPct.toFixed(1)}%`}
+            </span>
+            <span className="text-muted-foreground">
+              {gt("{free} free", { free: formatBinaryBytes(m.availBytes) })}
+            </span>
           </span>
         ))}
       </div>

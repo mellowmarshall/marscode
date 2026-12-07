@@ -81,25 +81,25 @@ export function ReaperRulesEditor({
   const [showProtected, setShowProtected] = useState(false);
 
   return (
-    <section className="overflow-hidden rounded-lg border border-border/70 bg-card/40">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 bg-muted/20 px-3 py-2">
-        <div className="space-y-0.5">
-          <div className="text-xs font-semibold text-foreground">
+    <section className="overflow-hidden rounded-xl border border-border bg-card shadow-xs inset-shadow-2xs inset-shadow-foreground/8">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/75 px-3 py-2">
+        <div className="min-w-0 space-y-0.5">
+          <div className="text-xs font-semibold tracking-tight text-foreground">
             <T>Approved Cleanup Rules</T>
           </div>
           {policyPath ? (
-            <div className="font-mono text-3xs text-muted-foreground">{policyPath}</div>
+            <div className="truncate font-mono text-3xs text-muted-foreground">{policyPath}</div>
           ) : null}
         </div>
         <div className="flex items-center gap-1.5">
           {!rulesValid ? (
-            <span className="text-3xs text-destructive">
+            <span className="rounded-full bg-destructive/16 px-2 py-0.5 text-3xs text-destructive-foreground dark:bg-destructive/22">
               <T>Min 1 day · keep 0–1000</T>
             </span>
           ) : null}
           <Button
             size="xs"
-            variant="outline"
+            variant="ghost"
             disabled={readOnly || busy}
             onClick={() => {
               const draftKey = allocateRuleDraftKey();
@@ -115,30 +115,35 @@ export function ReaperRulesEditor({
               ]);
             }}
           >
-            <PlusIcon className="mr-1 size-3" />
+            <PlusIcon />
             <T>Add rule</T>
           </Button>
           <Button
             size="xs"
+            variant={rulesDirty && rulesValid ? "info-outline" : "outline"}
             disabled={readOnly || !rulesDirty || !rulesValid || busy}
             onClick={onSave}
           >
-            <SaveIcon className="mr-1 size-3" />
+            <SaveIcon />
             <T>Save rules</T>
           </Button>
         </div>
       </div>
 
-      <div className="divide-y divide-border/50">
+      <div className="divide-y divide-border/75">
         {rulesDraft.length === 0 ? (
-          <div className="px-3 py-4 text-xs text-muted-foreground">
+          <div className="px-3 py-6 text-center text-xs text-muted-foreground">
             <T>No custom cleanup rules configured yet.</T>
           </div>
         ) : (
           rulesDraft.map((rule) => (
             <div
               key={rule.draftKey}
-              className="flex flex-wrap items-center gap-2 px-3 py-2 text-xs"
+              className={
+                rule.enabled
+                  ? "flex flex-wrap items-center gap-x-3 gap-y-2 px-3 py-2 text-xs transition-colors duration-150 hover:bg-muted/30"
+                  : "flex flex-wrap items-center gap-x-3 gap-y-2 bg-muted/10 px-3 py-2 text-xs transition-colors duration-150 hover:bg-muted/30"
+              }
             >
               <Switch
                 checked={rule.enabled}
@@ -166,7 +171,7 @@ export function ReaperRulesEditor({
                   )
                 }
               />
-              <label className="flex items-center gap-1 text-2xs text-muted-foreground">
+              <label className="flex items-center gap-1.5 text-3xs font-medium tracking-wider text-muted-foreground uppercase">
                 <span>
                   <T>Max days</T>
                 </span>
@@ -186,7 +191,7 @@ export function ReaperRulesEditor({
                   }
                 />
               </label>
-              <label className="flex items-center gap-1 text-2xs text-muted-foreground">
+              <label className="flex items-center gap-1.5 text-3xs font-medium tracking-wider text-muted-foreground uppercase">
                 <span>
                   <T>Keep latest</T>
                 </span>
@@ -207,15 +212,15 @@ export function ReaperRulesEditor({
                 />
               </label>
               <Button
-                size="xs"
-                variant="ghost"
+                size="icon-xs"
+                variant="ghost-destructive"
                 disabled={readOnly}
                 aria-label={gt("Delete rule")}
                 onClick={() =>
                   onChangeRules((prev) => prev.filter((r) => r.draftKey !== rule.draftKey))
                 }
               >
-                <Trash2Icon className="size-3.5 text-muted-foreground hover:text-destructive" />
+                <Trash2Icon />
               </Button>
             </div>
           ))
@@ -223,13 +228,14 @@ export function ReaperRulesEditor({
       </div>
 
       {protectedRoots.length > 0 ? (
-        <div className="border-t border-border/60 bg-muted/15 px-3 py-2 text-2xs">
+        <div className="border-t border-border/75 bg-muted/40 px-3 py-2 text-2xs dark:bg-code">
           <button
             type="button"
-            className="flex items-center gap-1.5 font-medium text-muted-foreground hover:text-foreground"
+            aria-expanded={showProtected}
+            className="flex cursor-pointer items-center gap-1.5 font-medium text-muted-foreground transition-colors hover:text-foreground"
             onClick={() => setShowProtected((v) => !v)}
           >
-            <ShieldIcon className="size-3 text-success" />
+            <ShieldIcon className="size-3 text-success-foreground" />
             <T>
               <Var>{protectedRoots.length}</Var> hard-protected T3 history roots (never deleted)
             </T>

@@ -309,8 +309,10 @@ export function HtmlRenderDocument(props: {
   readonly containScroll?: boolean | undefined;
   /** Reports fullscreen changes so virtualized rows can stay mounted. */
   readonly onFullscreenChange?: ((fullscreen: boolean) => void) | undefined;
+  /** Zooms the whole page inside the frame; defaults to the reader's HTML scale. */
+  readonly scale?: number | undefined;
 }) {
-  const theme = useHtmlRenderTheme();
+  const theme = useHtmlRenderTheme({ scale: props.scale });
   const frameRef = useRef<HTMLIFrameElement>(null);
   const [src] = useState(
     () =>
