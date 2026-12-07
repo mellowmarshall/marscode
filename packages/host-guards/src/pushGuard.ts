@@ -2,6 +2,7 @@
 import * as NodeChildProcess from "node:child_process";
 
 import type { HostGuardsConfig } from "./hostConfig.ts";
+import { checkPushContent, type PushContentOptions } from "./pushContentScan.ts";
 import {
   FALLBACK_BASES,
   formatMergeRefusal,
@@ -16,6 +17,12 @@ export interface GuardVerdict {
   readonly reason: string;
 }
 
+export interface PushRefUpdate {
+  readonly flag: string;
+  readonly srcRef: string;
+  readonly dstRef: string;
+}
+
 export const ALLOW_VERDICT: GuardVerdict = { verdict: "allow", reason: "" };
 
 const PUSH_VALUE_OPTS = new Set([
@@ -27,13 +34,14 @@ const PUSH_VALUE_OPTS = new Set([
   "--recurse-submodules",
 ]);
 
-function runPushGit(
+export function runPushGit(
   cwd: string,
   configs: ReadonlyArray<string>,
   args: ReadonlyArray<string>,
   env: NodeJS.ProcessEnv,
   config: HostGuardsConfig,
   timeoutMs = 60_000,
+  input?: string,
 ): { readonly status: number; readonly stdout: string; readonly stderr: string } | null {
   const argv: string[] = ["-C", cwd];
   for (const pair of configs) {
@@ -49,6 +57,7 @@ function runPushGit(
     timeout: timeoutMs,
     maxBuffer: 8 * 1024 * 1024,
     env: runEnv,
+    ...(input !== undefined ? { input } : {}),
   });
   if (res.error || res.status === null) return null;
   return { status: res.status, stdout: res.stdout ?? "", stderr: res.stderr ?? "" };
@@ -58,13 +67,16 @@ function parsePushParts(args: ReadonlyArray<string>): {
   readonly positionals: ReadonlyArray<string>;
   readonly flags: ReadonlySet<string>;
   readonly repoOpt: string | null;
+  readonly endOfOptionsIndex: number;
 } {
   const positionals: string[] = [];
   const flags = new Set<string>();
   let repoOpt: string | null = null;
+  let endOfOptionsIndex = args.length;
   for (let i = 0; i < args.length; i += 1) {
     const a = args[i]!;
     if (a === "--") {
+      endOfOptionsIndex = i;
       positionals.push(...args.slice(i + 1));
       break;
     }
@@ -91,7 +103,7 @@ function parsePushParts(args: ReadonlyArray<string>): {
       positionals.push(a);
     }
   }
-  return { positionals, flags, repoOpt };
+  return { positionals, flags, repoOpt, endOfOptionsIndex };
 }
 
 function readGitConfigKey(
@@ -114,8 +126,8 @@ function resolvePushRemote(
   args: ReadonlyArray<string>,
 ): string {
   const { positionals, repoOpt } = parsePushParts(args);
-  if (repoOpt) return repoOpt;
   if (positionals.length > 0) return positionals[0]!;
+  if (repoOpt) return repoOpt;
   const cur = repo?.headBranch;
   if (cur) {
     for (const key of [`branch.${cur}.pushRemote`, "remote.pushDefault", `branch.${cur}.remote`]) {
@@ -209,22 +221,51 @@ function globMatch(text: string, pattern: string): boolean {
   return new RegExp(`^${escaped}$`).test(text);
 }
 
-function dryRunPushRefs(
+function collectPushUrls(
+  cwd: string,
+  configs: ReadonlyArray<string>,
+  env: NodeJS.ProcessEnv,
+  config: HostGuardsConfig,
+  remote: string,
+): ReadonlyArray<string> {
+  const out = runPushGit(
+    cwd,
+    configs,
+    ["remote", "get-url", "--push", "--all", remote],
+    env,
+    config,
+    10_000,
+  );
+  if (out && out.status === 0) {
+    const list = out.stdout
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (list.length > 0) return list;
+  }
+  return [remote];
+}
+
+function dryRunPushUpdates(
   cwd: string,
   configs: ReadonlyArray<string>,
   env: NodeJS.ProcessEnv,
   config: HostGuardsConfig,
   args: ReadonlyArray<string>,
-): ReadonlyArray<string> | null {
-  const out = runPushGit(
-    cwd,
-    configs,
-    ["push", "--dry-run", "--porcelain", "--no-verify", ...args],
-    env,
-    config,
-  );
+): ReadonlyArray<PushRefUpdate> | null {
+  const { endOfOptionsIndex } = parsePushParts(args);
+  const dryArgs = [
+    "push",
+    ...args.slice(0, endOfOptionsIndex),
+    "--dry-run",
+    "--porcelain",
+    "--no-verify",
+    "--no-quiet",
+    ...args.slice(endOfOptionsIndex),
+  ];
+  const out = runPushGit(cwd, configs, dryArgs, env, config);
   if (!out) return null;
-  const refs: string[] = [];
+  const updates: PushRefUpdate[] = [];
   for (const line of out.stdout.split(/\r?\n/)) {
     const parts = line.split("\t");
     const flag = parts[0] ?? "";
@@ -235,10 +276,14 @@ function dryRunPushRefs(
       refPart.includes(":")
     ) {
       const colonIdx = refPart.indexOf(":");
-      refs.push(refPart.slice(colonIdx + 1));
+      updates.push({
+        flag,
+        srcRef: refPart.slice(0, colonIdx),
+        dstRef: refPart.slice(colonIdx + 1),
+      });
     }
   }
-  if (refs.length > 0 || out.status === 0) return refs;
+  if (updates.length > 0 || out.status === 0) return updates;
   return null;
 }
 
@@ -248,6 +293,7 @@ export function decidePush(
   env: NodeJS.ProcessEnv,
   configs: ReadonlyArray<string>,
   config: HostGuardsConfig,
+  options?: PushContentOptions,
 ): GuardVerdict {
   const repo = inspectRepo(cwd, config, env);
   const remote = resolvePushRemote(cwd, configs, env, config, repo, args);
@@ -256,9 +302,9 @@ export function decidePush(
     return ALLOW_VERDICT;
   }
   const bases = resolveProtectedBases(cwd, configs, env, config, repo, urls);
-  const refs = dryRunPushRefs(cwd, configs, env, config, args);
+  const updates = dryRunPushUpdates(cwd, configs, env, config, args);
   const target = repo !== null && repo.inScope ? repo : null;
-  if (refs === null) {
+  if (updates === null) {
     return {
       verdict: "deny",
       reason: formatMergeRefusal(
@@ -268,7 +314,8 @@ export function decidePush(
       ),
     };
   }
-  for (const ref of refs) {
+  for (const update of updates) {
+    const ref = update.dstRef;
     for (const base of bases) {
       const baseRef = `refs/heads/${base}`;
       if (ref === baseRef || (ref.includes("*") && globMatch(baseRef, ref))) {
@@ -283,5 +330,16 @@ export function decidePush(
       }
     }
   }
-  return ALLOW_VERDICT;
+  const pushUrls = collectPushUrls(cwd, configs, env, config, remote);
+  return checkPushContent({
+    cwd,
+    configs,
+    env,
+    config,
+    remote,
+    urls,
+    pushUrls,
+    updates,
+    options,
+  });
 }

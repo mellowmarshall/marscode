@@ -38,9 +38,14 @@ const PROTECTED_RULES: ReadonlyArray<ProtectedRule> = [
     reason: "host-guards exceptions modified",
   },
   {
-    test: (p) => p === ".gitleaks.toml" || p === ".gitleaksignore" || p.endsWith("/.gitleaks.toml"),
+    test: (p) =>
+      p === ".gitleaks.toml" ||
+      p === ".gitleaksignore" ||
+      p.endsWith("/.gitleaks.toml") ||
+      p === ".osv-scanner.toml" ||
+      p.endsWith("/.osv-scanner.toml"),
     gateId: "allowlist",
-    reason: "secret-scanner allowlist modified",
+    reason: "security-scanner allowlist modified",
   },
   {
     test: (p) => p === "hygiene.exceptions.json",
@@ -292,6 +297,7 @@ function listPlaybookCandidateProtectedPaths(topLevel: string, mergeBase: string
       "playbook.json",
       ".gitleaks.toml",
       ".gitleaksignore",
+      ".osv-scanner.toml",
     ]) ?? "";
   const untrackedNestedRaw =
     runGit(topLevel, [
@@ -302,6 +308,7 @@ function listPlaybookCandidateProtectedPaths(topLevel: string, mergeBase: string
       "--",
       ":(glob)**/exceptions.json",
       ":(glob)**/.gitleaks.toml",
+      ":(glob)**/.osv-scanner.toml",
     ]) ?? "";
   const all = normalizeSortedUnique([
     ...committedRaw.split(/\r?\n/),

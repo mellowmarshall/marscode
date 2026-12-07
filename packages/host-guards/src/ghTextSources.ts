@@ -1,4 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off - PLAYBOOK §16 text guard: collects every text a forge CLI call would send, inline or from files.
+import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
@@ -23,11 +24,13 @@ const BODY_FILE_COMMANDS = new Set(["issue", "pr", "release"]);
 export interface PostedText {
   readonly source: string;
   readonly text: string;
+  readonly surface?: "github-text" | "tree" | undefined;
 }
 
 /** Text a call would post, plus whatever the guard could not read and so must refuse. */
 export interface CollectedText {
   readonly texts: PostedText[];
+  readonly files: string[];
   readonly unreadable: string[];
   editor: boolean;
 }
@@ -37,7 +40,12 @@ export interface TextReadOptions {
   readonly readStdin?: (() => string) | undefined;
 }
 
-const emptyCollected = (): CollectedText => ({ texts: [], unreadable: [], editor: false });
+const emptyCollected = (): CollectedText => ({
+  texts: [],
+  files: [],
+  unreadable: [],
+  editor: false,
+});
 
 /** Adds a referenced file (`-` for stdin); anything not a small regular file is unreadable. */
 function addFile(
@@ -159,6 +167,7 @@ function flagSource(flag: string): string {
 /** The text-file reference a flag carries, if any. */
 function fileRefFlag(cmd: string, flag: string, value: string): string | null {
   if (flag === "--input" || flag.endsWith("-file")) return value;
+  if (cmd === "gist" && (flag === "-a" || flag === "--add")) return value;
   if (flag !== "-F" && flag !== "--field") return null;
   if (BODY_FILE_COMMANDS.has(cmd)) return value;
   const sep = value.indexOf("=");
@@ -184,10 +193,99 @@ const VALUELESS_FLAGS = new Set([
 
 const isPlainFlag = (a: string) => /^-{1,2}[A-Za-z][A-Za-z0-9-]*$/.test(a);
 
-/**
- * A positional that names a local file posts its contents and basename, never the local path
- * GitHub does not see; a non-regular file (FIFO, device) is refused; anything else is text.
- */
+const TAR_EXT_RE = /\.(?:tar|tar\.gz|tgz|tar\.xz|txz|tar\.bz2|tbz2)$/i;
+const ZIP_EXT_RE = /\.(?:zip|apk|jar|whl)$/i;
+const MAX_ARCHIVE_STREAM_BYTES = 32 * 1024 * 1024;
+
+function isExistingRegularFile(cwd: string, ref: string): boolean {
+  try {
+    return NodeFS.statSync(NodePath.resolve(cwd, ref)).isFile();
+  } catch {
+    return false;
+  }
+}
+
+const PY_ZIP_LIST =
+  'import sys,zipfile\nwith zipfile.ZipFile(sys.argv[1]) as z:\n print("\\n".join(z.namelist()))';
+const PY_ZIP_STREAM = `import sys,zipfile
+rem=${MAX_ARCHIVE_STREAM_BYTES}
+with zipfile.ZipFile(sys.argv[1]) as z:
+ for i in z.infolist():
+  if i.is_dir(): continue
+  with z.open(i) as f:
+   chunk=f.read(rem+1)
+   if len(chunk)>rem: sys.exit(2)
+   sys.stdout.buffer.write(chunk)
+   rem-=len(chunk)`;
+
+function collectArchiveTexts(out: CollectedText, abs: string): boolean {
+  const isTar = TAR_EXT_RE.test(abs);
+  const isZip = !isTar && ZIP_EXT_RE.test(abs);
+  if (!isTar && !isZip) return false;
+  const name = NodePath.basename(abs);
+  let listRes = isTar
+    ? NodeChildProcess.spawnSync("tar", ["-tf", abs], {
+        encoding: "utf8",
+        timeout: 30_000,
+        maxBuffer: 8 * 1024 * 1024,
+      })
+    : NodeChildProcess.spawnSync("unzip", ["-Z1", abs], {
+        encoding: "utf8",
+        timeout: 30_000,
+        maxBuffer: 8 * 1024 * 1024,
+      });
+  let usePythonZip = false;
+  if (isZip && listRes.error && (listRes.error as NodeJS.ErrnoException).code === "ENOENT") {
+    usePythonZip = true;
+    listRes = NodeChildProcess.spawnSync("python3", ["-c", PY_ZIP_LIST, abs], {
+      encoding: "utf8",
+      timeout: 30_000,
+      maxBuffer: 8 * 1024 * 1024,
+    });
+  }
+  if (
+    listRes.error ||
+    (listRes.status !== 0 && !(isZip && !usePythonZip && listRes.status === 1))
+  ) {
+    out.unreadable.push(`file (unreadable archive ${name})`);
+    return true;
+  }
+  if (listRes.stdout.trim()) {
+    out.texts.push({ source: "file(archive-entries)", text: listRes.stdout, surface: "tree" });
+  }
+  const streamRes = isTar
+    ? NodeChildProcess.spawnSync("tar", ["-xOf", abs], {
+        timeout: 60_000,
+        maxBuffer: MAX_ARCHIVE_STREAM_BYTES,
+      })
+    : usePythonZip
+      ? NodeChildProcess.spawnSync("python3", ["-c", PY_ZIP_STREAM, abs], {
+          timeout: 60_000,
+          maxBuffer: MAX_ARCHIVE_STREAM_BYTES,
+        })
+      : NodeChildProcess.spawnSync("unzip", ["-p", abs], {
+          timeout: 60_000,
+          maxBuffer: MAX_ARCHIVE_STREAM_BYTES,
+        });
+  if (
+    streamRes.error ||
+    (streamRes.status !== 0 && !(isZip && !usePythonZip && streamRes.status === 1))
+  ) {
+    out.unreadable.push(`file (unreadable archive contents ${name})`);
+    return true;
+  }
+  const buf = Buffer.isBuffer(streamRes.stdout)
+    ? streamRes.stdout
+    : Buffer.from(streamRes.stdout ?? "", "utf8");
+  if (buf.length > 0) {
+    const text = buf.includes(0) ? printableRuns(buf) : buf.toString("utf8");
+    if (text.trim()) {
+      out.texts.push({ source: "file(archive)", text, surface: "tree" });
+    }
+  }
+  return true;
+}
+
 function addPositional(
   out: CollectedText,
   source: string,
@@ -195,12 +293,25 @@ function addPositional(
   cwd: string,
   options: TextReadOptions,
   textOnly = false,
+  allowAssetLabel = false,
 ): void {
   if (arg === "-") {
     addFile(out, source, arg, cwd, options);
     return;
   }
-  const abs = NodePath.resolve(cwd, arg);
+  let targetArg = arg;
+  if (allowAssetLabel) {
+    const hashIdx = arg.indexOf("#");
+    if (hashIdx > 0) {
+      const left = arg.slice(0, hashIdx);
+      const label = arg.slice(hashIdx + 1);
+      if (isExistingRegularFile(cwd, left)) {
+        if (label.trim()) out.texts.push({ source: "asset-label", text: label });
+        targetArg = left;
+      }
+    }
+  }
+  const abs = NodePath.resolve(cwd, targetArg);
   let stat: NodeFS.Stats | null = null;
   try {
     stat = NodeFS.statSync(abs);
@@ -223,7 +334,13 @@ function addPositional(
     );
     return;
   }
-  out.texts.push({ source: "file(strings)", text: printableRuns(NodeFS.readFileSync(abs)) });
+  out.files.push(abs);
+  if (collectArchiveTexts(out, abs)) return;
+  out.texts.push({
+    source: "file(strings)",
+    text: printableRuns(NodeFS.readFileSync(abs)),
+    surface: "tree",
+  });
 }
 
 const MAX_BINARY_BYTES = 512 * 1024 * 1024;
@@ -303,7 +420,7 @@ export function collectArgvTexts(
       if (separate) i += 1;
     } else if (eq !== -1) {
       out.texts.push({ source: flagSource(flag), text: value! });
-    } else if (!isPlainFlag(a) && !/^\d+$/.test(a)) {
+    } else if (!isPlainFlag(a) && (!/^\d+$/.test(a) || isExistingRegularFile(cwd, a))) {
       const prev = args[i - 1] ?? "";
       // After a flag this may be the flag's posted value, so its raw text is always scanned.
       if (isPlainFlag(prev) && !VALUELESS_FLAGS.has(prev)) {
@@ -316,6 +433,7 @@ export function collectArgvTexts(
         cwd,
         options,
         cmd === "gist",
+        cmd === "release",
       );
     }
   }
