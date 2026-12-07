@@ -166,6 +166,37 @@ export async function passPull(
   return total;
 }
 
+export type PassExceptionsSyncResult =
+  | { readonly kind: "ok" }
+  | { readonly kind: "unreachable"; readonly detail: string }
+  | { readonly kind: "refused"; readonly detail: string };
+
+/** A hand run on another host asks the queue host to push its owner `exceptions.json` here first. */
+export async function askQueueHostToSyncExceptions(
+  ctx: PassContext,
+  queueHost: string,
+  self: string,
+): Promise<PassExceptionsSyncResult> {
+  const res = await ctx.pass
+    .runRemote(
+      queueHost,
+      `${buildToolchainShellSetup()}; ship-queue hosts sync ${shellSingleQuote(self)} --exceptions-only`,
+      { stdin: "", timeoutMs: PASS_PULL_TIMEOUT_MS },
+    )
+    .catch((err: unknown) => ({
+      exitCode: 255,
+      stdout: "",
+      stderr: err instanceof Error ? err.message : String(err),
+    }));
+  if (res.exitCode === 0) return { kind: "ok" };
+  const detail =
+    (res.stderr.trim() || res.stdout.trim() || `exit ${res.exitCode}`).split("\n").at(-1) ?? "";
+  if (/exceptions\.json:/i.test(res.stderr)) {
+    return { kind: "refused", detail };
+  }
+  return { kind: "unreachable", detail };
+}
+
 /** A hand run on another host asks the queue host to take its claim now. */
 export async function askQueueHostToPull(
   ctx: PassContext,

@@ -6,6 +6,7 @@ import * as NodePath from "node:path";
 import { passCiBodyFile } from "./passCiBody.ts";
 import {
   askQueueHostToPull,
+  askQueueHostToSyncExceptions,
   loadPassHosts,
   manifestName,
   passDataRoot,
@@ -199,6 +200,7 @@ async function runPassStep(
     return 1;
   }
   const hosts = loadPassHosts(ctx);
+  const queueHost = passLocalHost(hosts);
   const pinRef = `${PIN_NS}/pass-run-${ctx.deps.self.pid}`;
   const unmark = markPassRun(ctx.root, ctx.deps.self);
   // The declared services, up for the install and the step as a job's CI has them; always stopped.
@@ -226,6 +228,20 @@ async function runPassStep(
     if (!probe) {
       say("cannot probe this host's tools");
       return 1;
+    }
+    if (queueHost && self !== queueHost) {
+      const excSync = await askQueueHostToSyncExceptions(ctx, queueHost, self);
+      if (excSync.kind === "refused") {
+        ctx.io.stderr(
+          `pass-record ${stage}: not recorded (exceptions sync refused: ${excSync.detail})\n`,
+        );
+        return 1;
+      }
+      if (excSync.kind === "unreachable") {
+        ctx.io.stderr(
+          `pass-record ${stage}: ${queueHost} could not sync exceptions.json from here (${excSync.detail}); using this host's current copy\n`,
+        );
+      }
     }
     const branch = (await passGitOut(g, repo.wt, ["rev-parse", "--abbrev-ref", "HEAD"])) ?? "";
     let stepCtx: StepJobContext = {
@@ -380,7 +396,6 @@ async function runPassStep(
       });
     }
     // The queue host takes the claim now when it can be asked; else at its next lookup.
-    const queueHost = passLocalHost(hosts);
     if (self === queueHost) {
       await passPull(ctx, hosts, self).catch(() => 0);
     } else if (!(await askQueueHostToPull(ctx, queueHost, self))) {

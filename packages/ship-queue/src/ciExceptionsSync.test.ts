@@ -14,6 +14,7 @@ import {
 import { runCiSteps } from "./ciSteps.ts";
 import type { CiHostEntry } from "./ciHosts.ts";
 import { parseShipDeclaration } from "./declaration.ts";
+import { provisionCiHost } from "./hostProvision.ts";
 import type { RemoteCommandRunner } from "./sshExec.ts";
 import { fixtureCleanups, makeFixture } from "./testing/shipStepsFixture.ts";
 
@@ -551,5 +552,109 @@ describe("ciExceptionsSync", () => {
       { host: "offline-box", ok: false },
       { host: "online-box", ok: true },
     ]);
+  });
+
+  it("provisionCiHost syncs exceptions.json on full remote provision, refuses remote symlinks, and skips when onlyTools is set", async () => {
+    const work = mkTempDir("sq-prov-exc-");
+    const localHome = mkTempDir("sq-prov-exc-local-");
+    const remoteHome = mkTempDir("sq-prov-exc-remote-");
+    const queueRoot = NodePath.join(work, "queue");
+    const manifestPath = NodePath.join(work, "ci-hosts.json");
+    const payload = '{"repos":{"sample-repo":{"playbook":{"*":"waived"}}}}\n';
+    writeLocalExceptions(localHome, payload, 0o644);
+    NodeFS.writeFileSync(
+      manifestPath,
+      JSON.stringify({
+        schema: 1,
+        hosts: [
+          { name: "local-box", ssh: null, role: "ci", data_root: "/srv/local" },
+          { name: "ci-remote-a", ssh: "ci-remote-a-ssh", role: "ci", data_root: "/srv/ci" },
+        ],
+      }),
+    );
+
+    const { runRemote: realRemote } = makeLocalBashRemoteRunner({
+      "ci-remote-a-ssh": remoteHome,
+    });
+    const hybridRemote: RemoteCommandRunner = async (ssh, script, opts) => {
+      if (script.includes("MARSCODE_EXCEPTIONS_SYNC=")) {
+        return realRemote(ssh, script, opts);
+      }
+      if (script.includes('printf "__os')) {
+        return {
+          exitCode: 0,
+          stdout: "__os\tlinux\n__arch\tx86_64\n__home\t/home/ci\n",
+          stderr: "",
+        };
+      }
+      return { exitCode: 0, stdout: "ok\n", stderr: "" };
+    };
+
+    // 1. Drift-only provision (`onlyTools`) skips exceptions sync.
+    const driftProgress: string[] = [];
+    await provisionCiHost({
+      queueRoot,
+      hostName: "ci-remote-a",
+      manifestPath,
+      onlyTools: ["git"],
+      allowRoot: false,
+      onProgress: (line) => driftProgress.push(line),
+      deps: { homeDir: localHome, runRemote: hybridRemote },
+    });
+    expect(driftProgress.some((l) => l.includes("exceptions result="))).toBe(false);
+    expect(NodeFS.existsSync(NodePath.join(remoteHome, ".local", "lib", "exceptions.json"))).toBe(
+      false,
+    );
+
+    // 2. Full provision syncs exceptions.json atomically to the remote host.
+    const fullProgress: string[] = [];
+    const fullRes = await provisionCiHost({
+      queueRoot,
+      hostName: "ci-remote-a",
+      manifestPath,
+      allowRoot: false,
+      onProgress: (line) => fullProgress.push(line),
+      deps: { homeDir: localHome, runRemote: hybridRemote },
+    });
+    expect(fullProgress).toContain("PROVISION host=ci-remote-a exceptions result=synced");
+    expect(
+      NodeFS.readFileSync(NodePath.join(remoteHome, ".local", "lib", "exceptions.json"), "utf8"),
+    ).toBe(payload);
+    expect(fullRes.message).not.toContain("exceptions result=failed");
+
+    // 3. Full provision fails closed when remote exceptions.json is a symlink.
+    const symRemoteHome = mkTempDir("sq-prov-exc-sym-");
+    NodeFS.mkdirSync(NodePath.join(symRemoteHome, ".local", "lib"), { recursive: true });
+    NodeFS.symlinkSync(
+      NodePath.join(symRemoteHome, "victim.json"),
+      NodePath.join(symRemoteHome, ".local", "lib", "exceptions.json"),
+    );
+    const { runRemote: symRemote } = makeLocalBashRemoteRunner({
+      "ci-remote-a-ssh": symRemoteHome,
+    });
+    const symProgress: string[] = [];
+    const symRes = await provisionCiHost({
+      queueRoot,
+      hostName: "ci-remote-a",
+      manifestPath,
+      allowRoot: false,
+      onProgress: (line) => symProgress.push(line),
+      deps: {
+        homeDir: localHome,
+        runRemote: async (ssh, script, opts) => {
+          if (script.includes("MARSCODE_EXCEPTIONS_SYNC=")) return symRemote(ssh, script, opts);
+          if (script.includes('printf "__os')) {
+            return {
+              exitCode: 0,
+              stdout: "__os\tlinux\n__arch\tx86_64\n__home\t/home/ci\n",
+              stderr: "",
+            };
+          }
+          return { exitCode: 0, stdout: "ok\n", stderr: "" };
+        },
+      },
+    });
+    expect(symRes.ok).toBe(false);
+    expect(symProgress.some((l) => l.includes("exceptions result=failed:"))).toBe(true);
   });
 });

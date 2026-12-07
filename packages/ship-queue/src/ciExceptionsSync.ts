@@ -278,6 +278,30 @@ export async function syncExceptionsToRemoteHost(input: {
   });
 }
 
+/** Syncs owner `exceptions.json` during full remote host provisioning and emits one `PROVISION` line. */
+export async function syncProvisionHostExceptions(
+  host: Pick<CiHostEntry, "name" | "ssh">,
+  onProgress?: ((line: string) => void) | undefined,
+  deps?:
+    | {
+        readonly runRemote?: RemoteCommandRunner | undefined;
+        readonly homeDir?: string | undefined;
+      }
+    | undefined,
+): Promise<string | null> {
+  if (!host.ssh) return null;
+  const res = await syncExceptionsToRemoteHost({
+    host,
+    runRemote: deps?.runRemote,
+    homeDir: deps?.homeDir,
+  });
+  const line = res.ok
+    ? `PROVISION host=${host.name} exceptions result=${res.status}`
+    : `PROVISION host=${host.name} exceptions result=failed: ${res.error}`;
+  onProgress?.(line);
+  return res.ok ? null : line;
+}
+
 /** Wires `syncExceptionsToRemoteHost` for `ShipQueueDeps`, logging synced/removed/refused outcomes. */
 export function makeRemoteExceptionsSyncer(options?: {
   readonly homeDir?: string | undefined;
