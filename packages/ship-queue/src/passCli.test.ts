@@ -606,7 +606,7 @@ describe("pass output and the CI body", () => {
     ).toBe(true);
     expect(NodeFS.readFileSync(remoteExc, "utf8")).toBe(payload);
 
-    // 2. Queue host refuses sync (e.g. symlink tampering): fails closed without running CI.
+    // 2. Queue host refuses sync (even with OpenSSH warnings before `refused:`): fails closed without running CI.
     NodeFS.rmSync(fx.events, { force: true });
     const refusedRes = await fx.pass(wt, ["run", "ci", wt, bodyFile], {
       runRemote: async (_alias, script) => {
@@ -614,7 +614,7 @@ describe("pass output and the CI body", () => {
           return {
             exitCode: 1,
             stdout: "",
-            stderr: `ship-queue hosts sync: ${HOST}: exceptions.json: Refusing symlinked exceptions file\n`,
+            stderr: `ship-queue hosts sync: ${HOST}: exceptions.json: ** WARNING: connection is not using a post-quantum key exchange\nrefused: /home/ci/.local/lib/exceptions.json is a symlink or non-regular file\n`,
           };
         }
         return { exitCode: 0, stdout: "", stderr: "" };

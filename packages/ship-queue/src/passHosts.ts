@@ -191,7 +191,7 @@ export async function askQueueHostToSyncExceptions(
   if (res.exitCode === 0) return { kind: "ok" };
   const detail =
     (res.stderr.trim() || res.stdout.trim() || `exit ${res.exitCode}`).split("\n").at(-1) ?? "";
-  if (/exceptions\.json:\s*(?:Refusing|refused:)/i.test(res.stderr)) {
+  if (/exceptions\.json:/i.test(res.stderr)) {
     return { kind: "refused", detail };
   }
   return { kind: "unreachable", detail };
