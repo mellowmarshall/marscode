@@ -23,7 +23,6 @@ const WIDE_FRAME_MAX_BOOST = 1.22;
 const FIT_MIN_INLINE_WIDTH = 620;
 const FIT_MAX_INLINE_WIDTH = 960;
 const FIT_MIN_LAYOUT_WIDTH = 740;
-const FIT_MIN_SCALE = 1.15;
 const FIT_MIN_BOOST = 1.12;
 const FIT_MAX_BOOST = 1.65;
 
@@ -86,14 +85,18 @@ export function htmlRenderFitScale(input: {
   const referenceWidth = clamp(input.inlineWidth, FIT_MIN_INLINE_WIDTH, FIT_MAX_INLINE_WIDTH);
   const widthRatio = input.width / referenceWidth;
   const layoutBound = input.width / FIT_MIN_LAYOUT_WIDTH;
-  const minScale = Math.max(input.inlineScale, FIT_MIN_SCALE);
+  const minScale = clampHtmlRenderZoom(input.inlineScale);
   const maxScale = Math.min(
     HTML_RENDER_MAX_SCALE,
-    Math.max(minScale, Math.min(input.inlineScale * FIT_MAX_BOOST, layoutBound)),
+    Math.max(minScale, Math.min(minScale * FIT_MAX_BOOST, layoutBound)),
   );
   return roundHtmlRenderScale(clamp(widthRatio, minScale, maxScale));
 }
 
 export function shouldFitHtmlRender(width: number, inlineWidth: number, inlineScale = 1): boolean {
-  return htmlRenderFitScale({ width, inlineWidth, inlineScale }) >= inlineScale * FIT_MIN_BOOST;
+  const baseScale = clampHtmlRenderZoom(inlineScale);
+  return (
+    htmlRenderFitScale({ width, inlineWidth, inlineScale: baseScale }) + 1e-9 >=
+    baseScale * FIT_MIN_BOOST
+  );
 }

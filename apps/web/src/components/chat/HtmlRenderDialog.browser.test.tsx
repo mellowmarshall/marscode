@@ -235,3 +235,32 @@ it("widens and zooms cleanly on 4K chat-width-full displays and backs off under 
   expect(zoomedCard.scrollWidth).toBeLessThanOrEqual(zoomedCard.clientWidth);
   await zoomed.unmount();
 });
+
+it("keeps default scale on narrow desktop and phone popouts without auto-fitting", async () => {
+  using fixture = scalingPage();
+  for (const [vw, vh, inlineWidth] of [
+    [800, 800, 728],
+    [390, 844, 340],
+  ] as const) {
+    await page.viewport(vw, vh);
+    await using screen = await render(
+      <HtmlRenderDialog
+        src={fixture.url}
+        htmlRender={{ attachmentId: "html", title: "Diagram", height: 400 }}
+        inlineWidth={inlineWidth}
+        inlineScale={1}
+        onClose={() => {}}
+      />,
+    );
+    const { frame, card } = frameAndCard();
+    await expect
+      .element(page.getByRole("button", { name: "Fit to window" }))
+      .toHaveAttribute("aria-pressed", "false");
+    await expect
+      .element(page.getByRole("button", { name: "Reset zoom" }))
+      .toHaveTextContent("100%");
+    await settled(frame, "1");
+    expect(card.scrollWidth).toBeLessThanOrEqual(card.clientWidth);
+    await screen.unmount();
+  }
+});
