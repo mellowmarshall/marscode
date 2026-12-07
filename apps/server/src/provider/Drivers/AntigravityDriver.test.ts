@@ -32,6 +32,7 @@ import {
 } from "../antigravityAuthSupport.ts";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
+import * as ModelCatalog from "@t3tools/provider-core/server/ModelCatalog";
 import * as ModelManifest from "../ModelManifest.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
@@ -72,6 +73,8 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
     /** Provider status saved by an earlier server run. */
     readonly statusCache?: (instanceId: ProviderInstanceId) => ServerProvider;
     readonly pathRuntime?: boolean;
+    /** Replaces the chat default that the bundled manifest names. */
+    readonly defaultChatModel?: string;
   } = {},
 ) {
   const fs = yield* FileSystem.FileSystem;
@@ -80,6 +83,7 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const nodePath = yield* HostProcess.ExecutablePath;
   const baseEnv = yield* HostProcess.Environment;
+  const bundledCatalog = yield* ModelCatalog.ModelCatalog;
   const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-antigravity-driver-" });
   const instanceId = ProviderInstanceId.make(path.basename(root));
   const mockAgentPath = yield* path.fromFileUrl(
@@ -237,12 +241,16 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
       provider: options.statusCache(instanceId),
     });
   }
+  const userHome = path.join(root, "home");
+  yield* fs.makeDirectory(userHome, { recursive: true });
   const instance = yield* AntigravityDriver.create({
     instanceId,
     displayName: "Google test account",
     enabled: options.enabled ?? true,
     config: { ...AntigravityDriver.defaultConfig(), ...options.config },
     environment: [
+      { name: "HOME", value: userHome },
+      { name: "USERPROFILE", value: userHome },
       { name: "PATH", value: instancePath },
       { name: "T3_ACP_ANTIGRAVITY", value: "1" },
       { name: "T3_ACP_REQUEST_LOG_PATH", value: requestLog },
@@ -256,7 +264,18 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
     ].map((variable) => ({ ...variable, sensitive: false })),
   }).pipe(
     Effect.provide(layerInstallation),
+    Effect.provideService(HostProcess.HomeDirectory, userHome),
     Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, observedSpawner),
+    Effect.provideService(
+      ModelCatalog.ModelCatalog,
+      options.defaultChatModel === undefined
+        ? bundledCatalog
+        : ModelCatalog.ModelCatalog.of({
+            ...bundledCatalog,
+            current: () =>
+              Effect.succeed({ models: [], defaultChatModel: options.defaultChatModel }),
+          }),
+    ),
   );
   const refresh = instance.refreshModels;
   if (!refresh) return yield* Effect.die("Antigravity does not expose model refresh.");
@@ -407,13 +426,27 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
         for (const launch of h.launches) expect(launch.credentialKeys).toEqual([]);
         expect(h.releases).toEqual([h.first.version, h.second.version]);
         const requests = yield* h.readRequests;
+        const refreshMethods = [
+          "initialize",
+          "auth/login",
+          "session/new",
+          "session/set_config_option",
+          "session/set_config_option",
+        ];
         expect(requests.map((request) => request.method)).toEqual([
-          "initialize",
-          "auth/login",
-          "session/new",
-          "initialize",
-          "auth/login",
-          "session/new",
+          ...refreshMethods,
+          ...refreshMethods,
+        ]);
+        // Each refresh reads the other model's levels, then restores the model it started on.
+        expect(
+          requests
+            .filter((request) => request.method === "session/set_config_option")
+            .map((request) => [request.params?.configId, request.params?.value]),
+        ).toEqual([
+          ["model", "gemini-test-high"],
+          ["model", "gemini-test-low"],
+          ["model", "gemini-test-high"],
+          ["model", "gemini-test-low"],
         ]);
         expect(
           requests
@@ -728,6 +761,25 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
   );
 
   it.effect.skipIf(windowsHost)(
+    "shows a missing Node.js runtime on the provider instead of asking for the API key",
+    () =>
+      Effect.gen(function* () {
+        const h = yield* makeHarness({
+          config: { authMethod: "gemini-api-key", apiKey: "test-key" },
+          environment: [{ name: "PATH", value: "/nonexistent-t3-node-free-bin" }],
+        });
+        yield* h.instance.snapshot.refresh;
+        const error = yield* h
+          .refresh()
+          .pipe(Effect.provideService(HostProcess.IsExecutable, true), Effect.flip);
+        expect(error.detail).toContain("requires Node.js");
+        const snapshot = yield* h.instance.snapshot.getSnapshot;
+        expect(snapshot.message).toContain("requires Node.js");
+        expect(snapshot.status).toBe("error");
+      }),
+  );
+
+  it.effect.skipIf(windowsHost)(
     "never copies unrecognized agent error details into the refresh error",
     () =>
       Effect.gen(function* () {
@@ -799,6 +851,98 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
         );
         expect(yield* fs.exists(directories.runtimeTemp)).toBe(false);
         expect(yield* fs.exists(legacyRoot)).toBe(false);
+      }),
+  );
+
+  it.effect.skipIf(windowsHost)(
+    "shows and requests the listed family of a runtime 1.3 manifest default for the default alias",
+    () =>
+      Effect.gen(function* () {
+        // The mock agent starts on `gemini-test-low` and also lists `gemini-test-high`.
+        const h = yield* makeHarness({ defaultChatModel: "gemini-test-high-high" });
+        yield* h.refresh();
+        const snapshot = yield* h.instance.snapshot.getSnapshot;
+        expect(
+          snapshot.models
+            .filter((model) => model.isDefault || model.aliases !== undefined)
+            .map((model) => [model.slug, model.aliases]),
+        ).toEqual([["gemini-test-high", [ANTIGRAVITY_DEFAULT_MODEL]]]);
+
+        const threadId = ThreadId.make("thread-antigravity-default-alias");
+        const modelSelection = {
+          instanceId: h.instance.instanceId,
+          model: ANTIGRAVITY_DEFAULT_MODEL,
+        };
+        const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+          runtimeMode: "approval-required",
+          interactionMode: "default",
+          cwd: yield* h.fs.makeTempDirectoryScoped({ prefix: "t3-ag-default-" }),
+        });
+        const refreshRequestCount = (yield* h.readRequests).length;
+        const session = yield* h.instance.orchestrationAdapter.openSession({
+          threadId,
+          providerSessionId: ProviderSessionId.make("provider-session-default-alias"),
+          modelSelection,
+          runtimePolicy,
+        });
+        yield* session.ensureThread({ threadId, modelSelection, runtimePolicy });
+        const requests = yield* h.readRequests;
+        const modelRequests = (from: number, to?: number) =>
+          requests
+            .slice(from, to)
+            .filter(
+              (request) =>
+                request.method === "session/set_config_option" &&
+                request.params?.configId === "model",
+            )
+            .map((request) => request.params?.value);
+        // The refresh probe returns to the model the agent started on.
+        expect(modelRequests(0, refreshRequestCount)).toEqual([
+          "gemini-test-high",
+          "gemini-test-low",
+        ]);
+        expect(modelRequests(refreshRequestCount)).toEqual(["gemini-test-high"]);
+      }),
+  );
+
+  it.effect.skipIf(windowsHost)(
+    "discovers thinking levels when the default model has no effort selector",
+    () =>
+      Effect.gen(function* () {
+        const h = yield* makeHarness({
+          environment: [
+            { name: "T3_ACP_ANTIGRAVITY_THOUGHT_LEVEL", value: "1" },
+            { name: "T3_ACP_ANTIGRAVITY_DEFAULT_WITHOUT_THOUGHT_LEVEL", value: "1" },
+          ],
+        });
+        yield* h.refresh();
+
+        const { models } = yield* h.instance.snapshot.getSnapshot;
+        expect(models.find((model) => model.slug === "gemini-test-low")).toMatchObject({
+          isDefault: true,
+          aliases: [ANTIGRAVITY_DEFAULT_MODEL],
+          capabilities: { optionDescriptors: [] },
+        });
+        expect(models.find((model) => model.slug === "gemini-test-high")).toMatchObject({
+          capabilities: {
+            optionDescriptors: [
+              {
+                id: "thought_level",
+                currentValue: "medium",
+                options: [{ id: "low" }, { id: "medium" }, { id: "high" }],
+              },
+            ],
+          },
+        });
+        expect(
+          (yield* h.readRequests)
+            .filter((request) => request.method === "session/set_config_option")
+            .map((request) => [request.params?.configId, request.params?.value]),
+        ).toEqual([
+          ["model", "gemini-test-high"],
+          ["model", "gemini-test-low"],
+        ]);
+        yield* h.assertClosed;
       }),
   );
 });
