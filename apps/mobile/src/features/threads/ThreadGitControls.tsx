@@ -55,10 +55,11 @@ function compactMenuStatus(gitStatus: VcsStatusResult | null, resolve: MessageRe
 
   const parts: string[] = [];
   if (gitStatus.hasWorkingTreeChanges) {
+    const fileCount = gitStatus.workingTree.fileCount ?? gitStatus.workingTree.files.length;
     parts.push(
       resolve(
         msg("{count, plural, one {{count} changed} other {{count} changed}}", {
-          count: gitStatus.workingTree.files.length,
+          count: fileCount,
         }),
       ),
     );

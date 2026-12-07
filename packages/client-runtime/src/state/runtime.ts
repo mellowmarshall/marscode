@@ -945,7 +945,7 @@ export function createEnvironmentSubscriptionAtomFamily<R, ER, Input, A, E>(
     Input,
     A,
     E,
-    EnvironmentSupervisor.EnvironmentSupervisor | R
+    EnvironmentSupervisor.EnvironmentSupervisor | AtomRegistry.AtomRegistry | R
   >,
 ) {
   const idleTtlMs = options.idleTtlMs ?? 5 * 60_000;
@@ -1080,12 +1080,12 @@ export function createEnvironmentRpcSubscriptionAtomFamily<
       stream: Stream.Stream<
         EnvironmentRpcStreamValue<TTag>,
         EnvironmentRpcStreamFailure<TTag>,
-        EnvironmentSupervisor.EnvironmentSupervisor | R
+        EnvironmentSupervisor.EnvironmentSupervisor | AtomRegistry.AtomRegistry | R
       >,
     ) => Stream.Stream<
       B,
       EnvironmentRpcStreamFailure<TTag>,
-      EnvironmentSupervisor.EnvironmentSupervisor | R
+      EnvironmentSupervisor.EnvironmentSupervisor | AtomRegistry.AtomRegistry | R
     >;
   },
 ) {
@@ -1100,7 +1100,7 @@ export function createEnvironmentRpcSubscriptionAtomFamily<
         ? (stream as Stream.Stream<
             B,
             EnvironmentRpcStreamFailure<TTag>,
-            EnvironmentSupervisor.EnvironmentSupervisor | R
+            EnvironmentSupervisor.EnvironmentSupervisor | AtomRegistry.AtomRegistry | R
           >)
         : options.transform(stream);
     },

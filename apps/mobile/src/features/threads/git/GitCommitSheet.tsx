@@ -4,7 +4,7 @@ import { Button } from "../../../components/ui/Button";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { T, useGT, Var } from "gt-react-native";
 import { useState } from "react";
-import { Pressable, View } from "react-native";
+import { ActivityIndicator, Pressable, View } from "react-native";
 import { formatDiffCount } from "@t3tools/client-runtime/diff-count";
 
 import { SymbolView } from "../../../components/ui/AppSymbol";
@@ -39,7 +39,7 @@ export function GitCommitSheet(props: GitCommitSheetProps) {
   const gitActions = useSelectedThreadGitActions(repository);
   const { canWriteSourceControl, canCreateFeatureBranch } = gitActions;
 
-  const gitStatus = useEnvironmentQuery(
+  const slimGitStatus = useEnvironmentQuery(
     selectedThread !== null && selectedThreadCwd !== null
       ? vcsEnvironment.status({
           environmentId: selectedThread.environmentId,
@@ -47,10 +47,33 @@ export function GitCommitSheet(props: GitCommitSheetProps) {
         })
       : null,
   );
+  const gitStatus = useEnvironmentQuery(
+    selectedThread !== null && selectedThreadCwd !== null
+      ? vcsEnvironment.status({
+          environmentId: selectedThread.environmentId,
+          input: { cwd: selectedThreadCwd, omitWorkingTreeFiles: false },
+        })
+      : null,
+  );
 
   const busy = gitState.gitOperationLabel !== null;
-  const isDefaultRef = gitStatus.data?.isDefaultRef ?? false;
-  const allFiles = gitStatus.data?.workingTree?.files ?? [];
+  // Retained full-file status can lag behind slim status across the idle TTL after a branch change.
+  const hasStaleBranchFullStatus =
+    gitStatus.data !== null &&
+    slimGitStatus.data !== null &&
+    gitStatus.data.refName !== slimGitStatus.data.refName;
+  const commitStatus = hasStaleBranchFullStatus
+    ? slimGitStatus.data
+    : (gitStatus.data ?? slimGitStatus.data);
+  const hasFullFiles = commitStatus !== null && commitStatus.workingTree.filesOmitted !== true;
+  const rawFilesError = gitStatus.error ?? (!hasFullFiles ? slimGitStatus.error : null) ?? null;
+  const isFilesLoading =
+    (Boolean(gitStatus.isPending) && (!hasFullFiles || rawFilesError !== null)) ||
+    (commitStatus !== null && !hasFullFiles && rawFilesError === null);
+  const filesError = isFilesLoading ? null : rawFilesError;
+  const hasCurrentFiles = hasFullFiles && rawFilesError === null;
+  const isDefaultRef = commitStatus?.isDefaultRef ?? false;
+  const allFiles = hasCurrentFiles ? commitStatus.workingTree.files : [];
 
   const [dialogCommitMessage, setDialogCommitMessage] = useState("");
   const [excludedFiles, setExcludedFiles] = useState<ReadonlySet<string>>(new Set());
@@ -62,7 +85,14 @@ export function GitCommitSheet(props: GitCommitSheetProps) {
   const selectedDeletions = selectedFiles.reduce((sum, file) => sum + file.deletions, 0);
 
   const runCommitAction = async (featureBranch: boolean) => {
-    if (!canWriteSourceControl || (featureBranch && !canCreateFeatureBranch)) return;
+    if (
+      !canWriteSourceControl ||
+      (featureBranch && !canCreateFeatureBranch) ||
+      !hasCurrentFiles ||
+      noneSelected ||
+      busy
+    )
+      return;
     const commitMessage = dialogCommitMessage.trim();
     navigation.goBack();
     await gitActions.onRunSelectedThreadGitAction({
@@ -78,7 +108,10 @@ export function GitCommitSheet(props: GitCommitSheetProps) {
       header={
         <SheetHeader
           title={gt("Commit changes")}
-          subtitle={[repository?.name, gitStatus.data?.refName ?? gt("(detached HEAD)")]
+          subtitle={[
+            repository?.name,
+            commitStatus !== null ? (commitStatus.refName ?? gt("(detached HEAD)")) : null,
+          ]
             .filter(Boolean)
             .join(" · ")}
           onCancel={() => navigation.goBack()}
@@ -118,13 +151,15 @@ export function GitCommitSheet(props: GitCommitSheetProps) {
             <Text className="text-base font-t3-bold text-foreground">
               <T>Changed files</T>
             </Text>
-            <Text className="text-xs text-foreground-muted">
-              <T>
-                <Var>{selectedFiles.length}</Var> of <Var>{allFiles.length}</Var> selected · +
-                <Var>{formatDiffCount(selectedInsertions)}</Var> −
-                <Var>{formatDiffCount(selectedDeletions)}</Var>
-              </T>
-            </Text>
+            {hasCurrentFiles ? (
+              <Text className="text-xs text-foreground-muted">
+                <T>
+                  <Var>{selectedFiles.length}</Var> of <Var>{allFiles.length}</Var> selected · +
+                  <Var>{formatDiffCount(selectedInsertions)}</Var> −
+                  <Var>{formatDiffCount(selectedDeletions)}</Var>
+                </T>
+              </Text>
+            ) : null}
           </View>
           {allFiles.length > 0 ? (
             <Button
@@ -142,7 +177,26 @@ export function GitCommitSheet(props: GitCommitSheetProps) {
             />
           ) : null}
         </View>
-        {allFiles.length === 0 ? (
+        {isFilesLoading ? (
+          <View className="items-center py-4">
+            <ActivityIndicator />
+          </View>
+        ) : filesError !== null ? (
+          <View className="gap-3 py-3">
+            <Text accessibilityRole="alert" className="text-sm text-danger-foreground">
+              {filesError}
+            </Text>
+            <Button
+              label={gt("Try again")}
+              tone="secondary"
+              size="compact"
+              onPress={() => {
+                gitStatus.refresh();
+                if (slimGitStatus.error !== null) slimGitStatus.refresh();
+              }}
+            />
+          </View>
+        ) : !hasCurrentFiles || allFiles.length === 0 ? (
           <Text className="py-4 text-sm text-foreground-muted">
             <T>No changed files to commit.</T>
           </Text>
