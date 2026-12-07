@@ -11,7 +11,12 @@ import {
   normalizeDepRepoKey,
   resolveSafeTmpDir,
 } from "./depsEcosystems.ts";
-import { DEP_REPO_NAME_RE, type DepReportRecord } from "./depsTypes.ts";
+import { scanTreeWithOsv, type OsvTreeScanResult } from "./depsOsv.ts";
+import {
+  DEP_REPO_NAME_RE,
+  type DepReportRecord,
+  type DepVulnerabilitySummary,
+} from "./depsTypes.ts";
 import { RENOVATE_LOOKUP, renovateLookup } from "./depsRenovate.ts";
 import { readRegistration } from "./jobStore.ts";
 import { nodeProcessRunner } from "./nodeProcess.ts";
@@ -364,6 +369,7 @@ export async function defaultScanRepo(input: {
   readonly nowEpochSec: number;
   readonly run?: ProcessRunner | undefined;
   readonly lookup?: typeof renovateLookup | undefined;
+  readonly osvScan?: ((input: { readonly tree: string }) => Promise<OsvTreeScanResult>) | undefined;
 }): Promise<DepReportRecord> {
   const run = input.run ?? nodeProcessRunner;
   const targetDir = input.checkout
@@ -397,6 +403,12 @@ export async function defaultScanRepo(input: {
   });
   const repoKey = normalizeDepRepoKey(input.repo);
   let lookup: Awaited<ReturnType<typeof renovateLookup>>;
+  let vulnerabilities: ReadonlyArray<DepVulnerabilitySummary> = [];
+  const runOsv =
+    input.osvScan ??
+    (input.lookup
+      ? undefined
+      : (arg: { readonly tree: string }) => scanTreeWithOsv({ tree: arg.tree, run }));
   try {
     lookup =
       paths.length === 0
@@ -409,6 +421,10 @@ export async function defaultScanRepo(input: {
             repoKey,
             run,
           });
+    if (paths.length > 0 && tree && runOsv) {
+      const osv = await runOsv({ tree });
+      if (osv.ok) vulnerabilities = osv.findings;
+    }
   } finally {
     if (tree) NodeFS.rmSync(tree, { recursive: true, force: true });
   }
@@ -425,6 +441,7 @@ export async function defaultScanRepo(input: {
     ...(lookup.managers ? { managers: lookup.managers } : {}),
     ...(lookup.waiting && lookup.waiting.length > 0 ? { waiting: lookup.waiting } : {}),
     ...(lookup.held && lookup.held.length > 0 ? { held: lookup.held } : {}),
+    ...(vulnerabilities.length > 0 ? { vulnerabilities } : {}),
     ...(lookup.incomplete.length > 0
       ? {
           incomplete: lookup.incomplete,

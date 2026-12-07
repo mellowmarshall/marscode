@@ -267,6 +267,12 @@ export type HygieneVerdict =
   | { readonly kind: "pass"; readonly log: string }
   | { readonly kind: "fail"; readonly reason: string; readonly log: string };
 
+/** Centralized house OSV vulnerability diff gate over `baseSha..HEAD` dependency changes. */
+export type VulnerabilityGate = (input: {
+  readonly worktree: string;
+  readonly baseSha: string;
+}) => Promise<HygieneVerdict>;
+
 /** PLAYBOOK §16 house hygiene stage over the job's tree, commits, and PR text. */
 export type HygieneGate = (input: {
   readonly jobId: string;
@@ -320,6 +326,7 @@ export interface ShipQueueDeps {
   readonly forge: ShipForge;
   readonly guard: ShipGuard;
   readonly secretScan: SecretScanner;
+  readonly vulnerabilityScan?: VulnerabilityGate | undefined;
   readonly hygieneScan: HygieneGate;
   readonly commentHygieneScan: CommentHygieneGate;
   readonly hygienePolicy?: PrivateHygienePolicyOptions | undefined;
