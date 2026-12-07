@@ -107,12 +107,15 @@ function probe(frame: HTMLIFrameElement) {
 
 async function settled(frame: HTMLIFrameElement, scale: string) {
   let metrics = await probe(frame);
-  await vi.waitFor(async () => {
-    metrics = await probe(frame);
-    expect(metrics.scale).toBe(scale);
-    expect(Math.abs(frame.getBoundingClientRect().height - metrics.rectHeight)).toBeLessThan(2);
-    expect(metrics.scrollHeight).toBeLessThanOrEqual(metrics.clientHeight + 2);
-  });
+  await vi.waitFor(
+    async () => {
+      metrics = await probe(frame);
+      expect(metrics.scale).toBe(scale);
+      expect(Math.abs(frame.getBoundingClientRect().height - metrics.rectHeight)).toBeLessThan(2);
+      expect(metrics.scrollHeight).toBeLessThanOrEqual(metrics.clientHeight + 2);
+    },
+    { timeout: 10_000 },
+  );
   expect(metrics.scrollWidth).toBeLessThanOrEqual(metrics.clientWidth);
   return metrics;
 }

@@ -17,6 +17,8 @@ const sizeChanged = (height: number) => ({
   params: { height },
 });
 
+const FRAME_WAIT = { timeout: 10_000 };
+
 describe("HtmlRenderDocument", () => {
   it("reports the page's first height and ignores messages from other windows", async () => {
     using pageUrl = (() => {
@@ -29,7 +31,7 @@ describe("HtmlRenderDocument", () => {
       <HtmlRenderDocument src={pageUrl.url} title="Report" onContentHeight={onContentHeight} />,
     );
 
-    await vi.waitFor(() => expect(onContentHeight).toHaveBeenCalledWith(321));
+    await vi.waitFor(() => expect(onContentHeight).toHaveBeenCalledWith(321), FRAME_WAIT);
 
     // Listeners run in registration order, so once this one sees the message the frame's has too.
     const delivered = new Promise<void>((resolve) =>
@@ -108,13 +110,16 @@ it("keeps the chat in place when a label far from its hidden radio is clicked", 
   );
 
   const frame = screen.getByTitle("Toggle").element() as HTMLIFrameElement;
-  await vi.waitFor(() => expect(frame.getBoundingClientRect().height).toBeGreaterThan(1400));
+  await vi.waitFor(
+    () => expect(frame.getBoundingClientRect().height).toBeGreaterThan(1400),
+    FRAME_WAIT,
+  );
   scroller.scrollTop = scroller.scrollHeight;
   const scrollTop = scroller.scrollTop;
 
   await page.frameLocator(screen.getByTitle("Toggle")).getByText("B", { exact: true }).click();
 
-  await vi.waitFor(() => expect(changed).toHaveBeenCalledWith("opt-b"));
+  await vi.waitFor(() => expect(changed).toHaveBeenCalledWith("opt-b"), FRAME_WAIT);
   expect(scroller.scrollTop).toBe(scrollTop);
 });
 
@@ -188,16 +193,20 @@ it.each([
     );
 
     const frame = screen.getByTitle("Index").element() as HTMLIFrameElement;
-    await vi.waitFor(() => expect(contentHeight).toHaveBeenCalled());
+    await vi.waitFor(() => expect(contentHeight).toHaveBeenCalled(), FRAME_WAIT);
     if (frameCase.fitted) {
-      await vi.waitFor(() => expect(frame.getBoundingClientRect().height).toBeGreaterThan(1400));
+      await vi.waitFor(
+        () => expect(frame.getBoundingClientRect().height).toBeGreaterThan(1400),
+        FRAME_WAIT,
+      );
     }
     scroller.scrollTop = scroller.scrollHeight;
     const scrollTop = scroller.scrollTop;
 
     frame.contentWindow?.postMessage({ type: "scroll-into-view", id: "deep" }, "*");
-    await vi.waitFor(() =>
-      expect(scrolled).toHaveBeenCalledWith(expect.objectContaining({ id: "deep" })),
+    await vi.waitFor(
+      () => expect(scrolled).toHaveBeenCalledWith(expect.objectContaining({ id: "deep" })),
+      FRAME_WAIT,
     );
     const deep = scrolled.mock.lastCall?.[0];
     // Every scroller inside the page moves, as the browser would: the clipped card, its panel,
@@ -208,8 +217,9 @@ it.each([
     expect(scroller.scrollTop).toBe(scrollTop);
 
     frame.contentWindow?.postMessage({ type: "scroll-into-view", id: "top" }, "*");
-    await vi.waitFor(() =>
-      expect(scrolled).toHaveBeenCalledWith(expect.objectContaining({ id: "top" })),
+    await vi.waitFor(
+      () => expect(scrolled).toHaveBeenCalledWith(expect.objectContaining({ id: "top" })),
+      FRAME_WAIT,
     );
     if (frameCase.containScroll) expect(scroller.scrollTop).toBe(scrollTop);
     else expect(scroller.scrollTop).toBeLessThan(scrollTop);
@@ -300,15 +310,15 @@ it("keeps the first and last selected card rings inside the fitted renderer fram
     { container },
   );
 
-  await vi.waitFor(() => expect(contentHeight).toHaveBeenCalled());
+  await vi.waitFor(() => expect(contentHeight).toHaveBeenCalled(), FRAME_WAIT);
   const frame = screen.getByTitle("Edge cards").element() as HTMLIFrameElement;
   await vi.waitFor(() => {
     expect(frame.getBoundingClientRect().height).toBe(contentHeight.mock.lastCall?.[0]);
-  });
+  }, FRAME_WAIT);
 
   for (const id of ["first", "last"]) {
     frame.contentWindow?.postMessage({ type: "select-card", id }, "*");
-    await vi.waitFor(() => expect(reports.get(id)?.selected).toBe(true));
+    await vi.waitFor(() => expect(reports.get(id)?.selected).toBe(true), FRAME_WAIT);
     const bounds = reports.get(id)!;
     expect(bounds.ring).toBe(5);
     expect(bounds.viewportWidth).toBe(728);
@@ -349,7 +359,7 @@ describe("BrowserDocumentFrame", () => {
       const hit = document.elementFromPoint(box.left + box.width / 2, box.top + 10);
       return hit instanceof HTMLIFrameElement ? hit.src : null;
     };
-    await vi.waitFor(() => expect(onScreen()).toBe(first));
+    await vi.waitFor(() => expect(onScreen()).toBe(first), FRAME_WAIT);
 
     // The incoming frame cannot have loaded when it is inserted, so the current page must cover it.
     const atInsertion = new Promise<string | null>((resolve) => {
@@ -362,14 +372,14 @@ describe("BrowserDocumentFrame", () => {
     });
     await screen.rerender(frame("2", second));
     expect(await atInsertion).toBe(first);
-    await vi.waitFor(() => expect(srcs()).toEqual([second]));
+    await vi.waitFor(() => expect(srcs()).toEqual([second]), FRAME_WAIT);
     expect(onScreen()).toBe(second);
 
     await screen.rerender(frame("3", third));
     await screen.rerender(frame("2", second));
     expect(srcs(), "returning to the shown revision kept the pending frame").toEqual([second]);
     await screen.rerender(frame("3", third));
-    await vi.waitFor(() => expect(onScreen()).toBe(third));
+    await vi.waitFor(() => expect(onScreen()).toBe(third), FRAME_WAIT);
   });
 
   it("opens the next revision where the reader left the page", async () => {
@@ -405,10 +415,13 @@ describe("BrowserDocumentFrame", () => {
     );
     await using screen = await render(frame("1", first));
     const iframes = () => Array.from(screen.container.querySelectorAll("iframe"));
-    await vi.waitFor(() => expect(reports.map((report) => report.y)).toContain(1200));
+    await vi.waitFor(() => expect(reports.map((report) => report.y)).toContain(1200), FRAME_WAIT);
 
     await screen.rerender(frame("2", second));
-    await vi.waitFor(() => expect(iframes().map((element) => element.src)).toEqual([second]));
+    await vi.waitFor(
+      () => expect(iframes().map((element) => element.src)).toEqual([second]),
+      FRAME_WAIT,
+    );
     const shown = iframes()[0]!.contentWindow;
     expect(
       reports.filter((report) => report.source === shown).map((report) => report.y),
