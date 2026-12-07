@@ -21,6 +21,7 @@ import {
 } from "../pullRequest/PullRequestListRow";
 import { PullRequestActorLabel } from "../pullRequest/pullRequestPresentation";
 import { ThreadDetailsControl, ThreadDetailsMoreButton } from "./ThreadDetailsControl";
+import { preloadIssueDetailPanel } from "./rightPanelSurfacePreload";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 
 function LinkedIssueRow({
@@ -48,6 +49,8 @@ function LinkedIssueRow({
     target: "_blank",
     rel: "noopener noreferrer",
     "aria-label": gt("Issue {key}: {title}", { key: link.displayKey, title }),
+    onPointerEnter: preloadIssueDetailPanel,
+    onFocus: preloadIssueDetailPanel,
     onClick: (event: MouseEvent<HTMLElement>) => {
       event.stopPropagation();
       if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
