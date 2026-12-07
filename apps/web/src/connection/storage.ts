@@ -9,6 +9,7 @@ import {
   putRemoteDpopTokenInCatalog,
   registerConnectionInCatalog,
   removeCatalogValue,
+  forgetRemovedConnectionsInCatalog,
   removeConnectionFromCatalog,
   setConnectionEnabledInCatalog,
   setRoutesInCatalog,
@@ -553,6 +554,8 @@ export function makeCatalogBackend(database: DatabaseHandle): CatalogBackend {
 
 interface CatalogStore {
   readonly read: Effect.Effect<ConnectionCatalogDocumentType, ConnectionTransientError>;
+  /** Reads the stored document again, past this tab's cached copy. */
+  readonly readStored: Effect.Effect<ConnectionCatalogDocumentType, ConnectionTransientError>;
   readonly update: (
     transform: (catalog: ConnectionCatalogDocumentType) => ConnectionCatalogDocumentType,
   ) => Effect.Effect<void, ConnectionTransientError>;
@@ -564,9 +567,11 @@ export const makeCatalogStore = Effect.fn("web.connectionStorage.makeCatalogStor
   const state = yield* Ref.make<Option.Option<ConnectionCatalogDocumentType>>(Option.none());
   const lock = yield* Semaphore.make(1);
 
-  const loadUnlocked = Effect.fn("web.connectionStorage.loadCatalog")(function* () {
+  // Other tabs and windows write this document too. `stored` skips the cached copy, so a write
+  // here starts from their changes and does not undo them, such as a removal record.
+  const loadUnlocked = Effect.fn("web.connectionStorage.loadCatalog")(function* (stored = false) {
     const cached = yield* Ref.get(state);
-    if (Option.isSome(cached)) {
+    if (!stored && Option.isSome(cached)) {
       return cached.value;
     }
     const raw = yield* backend.read;
@@ -605,11 +610,12 @@ export const makeCatalogStore = Effect.fn("web.connectionStorage.makeCatalogStor
   });
 
   const read = lock.withPermits(1)(loadUnlocked());
+  const readStored = lock.withPermits(1)(loadUnlocked(true));
   const update: CatalogStore["update"] = Effect.fn("web.connectionStorage.updateCatalog")(
     function* (transform) {
       yield* lock.withPermits(1)(
         Effect.gen(function* () {
-          const next = transform(yield* loadUnlocked());
+          const next = transform(yield* loadUnlocked(true));
           yield* backend.write(yield* encodeCatalog(next));
           yield* Ref.set(state, Option.some(next));
         }),
@@ -617,7 +623,7 @@ export const makeCatalogStore = Effect.fn("web.connectionStorage.makeCatalogStor
     },
   );
 
-  return { read, update } satisfies CatalogStore;
+  return { read, readStored, update } satisfies CatalogStore;
 });
 
 // The stored names predate the rename and stay, so a tab still on an older version and an
@@ -768,6 +774,10 @@ export const layer = Layer.effectContext(
         Effect.map((document) => document.disabledEnvironmentIds),
         Effect.mapError((cause) => persistenceError("list-disabled-targets", cause)),
       ),
+      listRemoved: catalog.readStored.pipe(
+        Effect.map((document) => document.removedEnvironmentIds ?? []),
+        Effect.mapError((cause) => persistenceError("list-targets", cause)),
+      ),
     });
     const registrationStore = Persistence.ConnectionRegistrationStore.of({
       register: Effect.fn("Persistence.ConnectionRegistrationStore.register")(
@@ -796,6 +806,9 @@ export const layer = Layer.effectContext(
             .pipe(Effect.mapError((cause) => persistenceError("set-connection-enabled", cause)));
         },
       ),
+      forgetRemoved: catalog
+        .update(forgetRemovedConnectionsInCatalog)
+        .pipe(Effect.mapError((cause) => persistenceError("remove-connection", cause))),
     });
     const profileStore = ProfileStore.make({
       get: (connectionId) =>

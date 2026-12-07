@@ -9,6 +9,11 @@ T3 Connect makes an environment available to your other devices without setting
 up router forwarding. In the desktop app on the host, open **Settings →
 Sharing & access**, sign in, and enable **T3 Connect** for that environment.
 
+On other devices, sign in to the same T3 Connect account. Every environment on
+the account is added and connects by itself. To leave one out on a device,
+switch it off or remove it in **Settings → Environments**. A removed environment
+stays removed on that device until you add it again or sign out.
+
 For a command-line host, run:
 
 ```bash
