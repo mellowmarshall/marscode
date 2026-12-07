@@ -2,7 +2,7 @@ import {
   type EnvironmentId,
   type VcsListRefsInput,
   type VcsListRefsResult,
-  type VcsRefreshStatusResult,
+  type VcsRefreshStatusResponse,
   type VcsStatusResult,
   WS_METHODS,
 } from "@t3tools/contracts";
@@ -299,7 +299,7 @@ export function createVcsEnvironmentAtoms<R, E>(
   const invalidateRefsIfChanged = (
     target: { readonly environmentId: EnvironmentId; readonly input: { readonly cwd: string } },
     registry: AtomRegistry.AtomRegistry,
-    exit: Exit.Exit<VcsRefreshStatusResult, unknown>,
+    exit: Exit.Exit<VcsRefreshStatusResponse, unknown>,
   ) =>
     invalidateCachedVcsRefsIfChanged(
       registry,
