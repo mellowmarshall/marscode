@@ -10,6 +10,8 @@ const UPPERCASE = /\p{Lu}/u;
 const DIGIT = /\p{N}/u;
 const LETTER = /\p{L}/u;
 const COMBINING_MARKS = /\p{M}/gu;
+// A decomposed accent ("e\u0301") stays in folded text; a query is folded composed, without it.
+const COMBINING_ACCENT = /[\u0300-\u036f\u1ab0-\u1aff\u1dc0-\u1dff\ufe20-\ufe2f]/;
 // Emoji and other symbols can be searched for, so they start words too.
 const SYMBOL = /\p{So}/u;
 const APOSTROPHE = /['’]/;
@@ -328,7 +330,14 @@ function matchJoinedWords(field: SearchField, token: string): TokenMatch | null 
         runs.push({ start: at, end });
         rest = rest.slice(end - at);
         at = end;
-        while (at < field.text.length && !field.wordStarts[at]) at++;
+        // "dont" ends in the letters after the apostrophe of "Don't"; a longer query
+        // ("vscodesettings" for "VS Code's settings") goes on at the next word.
+        const endsAfterApostrophe =
+          field.text[at] === "'" &&
+          rest.length <= wordEnd(field, at + 1) - at - 1 &&
+          field.text.startsWith(rest, at + 1);
+        if (endsAfterApostrophe) at++;
+        else while (at < field.text.length && !field.wordStarts[at]) at++;
       } else {
         break;
       }
@@ -622,13 +631,22 @@ const NON_ASCII = /[\u0080-\uffff]/;
 const MESSAGE_WORD_START_LENGTH = 4;
 const MESSAGE_PREFIX = 0.8;
 
+// The last position at or before `from` that is not a combining accent, keeping
+// index 0 for leading marks as `foldSearchField` does so "Cafe\u0301Tools" splits like "CaféTools".
+function skipAccentsBack(text: string, from: number): number {
+  let position = from;
+  while (position > 0 && COMBINING_ACCENT.test(text[position]!)) position--;
+  return position;
+}
+
 function startsWordAt(text: string, index: number): boolean {
   const character = text[index]!;
   // A token that opens with punctuation (such as ".ts") brings its own boundary.
   if (!ALPHANUMERIC.test(character) && !SYMBOL.test(character)) return true;
+  const previousIndex = skipAccentsBack(text, index - 1);
   return isWordStart(
-    text[index - 2] ?? "",
-    text[index - 1] ?? "",
+    text[skipAccentsBack(text, previousIndex - 1)] ?? "",
+    text[previousIndex] ?? "",
     character,
     text[index + 1] ?? "",
   );

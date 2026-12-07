@@ -202,6 +202,21 @@ describe("wordsHast", () => {
     };
     visit(tree);
     expect(slices).toEqual(["[a](u)", "- [ ] task", "```sh\nls\n```", "-      [b](./b.ts)"]);
+
+    const withInsight = "★ Insight ─────\nInside $x^2$ and\n\n$$\ny = 1\n$$\n─────\n\nAfter $z$.";
+    const mathSlices: string[] = [];
+    const visitMath = (node: Root | Element) => {
+      for (const child of node.children) {
+        if (child.type !== "element") continue;
+        const { dataMathStart, dataMathEnd } = child.properties;
+        if (typeof dataMathStart === "number" && typeof dataMathEnd === "number") {
+          mathSlices.push(withInsight.slice(dataMathStart, dataMathEnd));
+        }
+        visitMath(child);
+      }
+    };
+    visitMath(wordsHast(withInsight, { ...ASSISTANT, math: true, insights: true }));
+    expect(mathSlices).toEqual(["$x^2$", "$$\ny = 1\n$$", "$z$"]);
   });
 
   it("renders insight blocks as remarkAssistantInsights did", () => {
@@ -230,6 +245,19 @@ describe("wordsHast", () => {
     const [paragraph, pre] = quote.children.filter((child) => child.type === "element");
     const link = paragraph!.children.find((child): child is Element => child.type === "element")!;
     expect([sliced(link), sliced(pre!)]).toEqual(["[a](./a.ts)", "```sh\nls\n```"]);
+  });
+
+  it("drops the line ending right after a raw HTML <pre>, as an HTML parser does", () => {
+    const preText = (markdown: string) => {
+      const pre = wordsHast(markdown, ASSISTANT).children.find(
+        (node): node is Element => node.type === "element" && node.tagName === "pre",
+      );
+      return pre?.children.map((node) => (node.type === "text" ? node.value : "")).join("");
+    };
+    expect(preText("<pre>\n$ npm install\n</pre>")).toBe("$ npm install\n");
+    expect(preText("<pre>\r\n$ npm install\r\n</pre>")).toBe("$ npm install\n");
+    expect(preText("<pre>\n\nafter a blank line\n</pre>")).toBe("\nafter a blank line\n");
+    expect(preText("<pre>  kept indent\n</pre>")).toBe("  kept indent\n");
   });
 
   it("shows raw HTML as its text when asked", () => {
@@ -331,6 +359,11 @@ describe("wordsHast", () => {
       "Hard  \nbreak and a\\\nbackslash",
       '<p dir="ltr">Hard<br>\nbreak and a<br>\nbackslash</p>',
       '<p dir="ltr">Hard<br>\nbreak and a<br>\nbackslash</p>',
+    ],
+    [
+      "First<br>Second\nThird",
+      '<p dir="ltr">First<br>Second\nThird</p>',
+      '<p dir="ltr">First<br>Second<br>\nThird</p>',
     ],
   ])(
     "breaks lines next to images and hard breaks as remark did: %j",

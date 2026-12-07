@@ -212,6 +212,10 @@ function tokenize(html: string, offsetOf: (byte: number) => number): Tokenized {
       stack.push(element);
       if (tagName === "svg") svgDepth++;
     }
+    // An HTML parser drops the line ending right after `<pre>` and `<listing>`.
+    if (!inSvg && (tagName === "pre" || tagName === "listing")) {
+      last += /^(?:\r\n?|\n)/.exec(html.slice(last, last + 2))?.[0].length ?? 0;
+    }
   }
   text(html.length);
   for (const anchor of anchors) {
@@ -783,7 +787,7 @@ function breakLines(paragraph: Element, breaks: boolean) {
     lines.forEach((line, index) => {
       // A hard break's own line ending follows its <br>, and adds no second one;
       // structural line endings around a list item's block children stay breaks between blocks.
-      const afterHardBreak = index === 1 && isElement(items[at - 1], "br");
+      const afterHardBreak = index === 1 && lines[0] === "" && isElement(items[at - 1], "br");
       const blockBoundary =
         (index === 1 && lines[0] === "" && afterBlock) ||
         (index === lines.length - 1 && line === "" && beforeBlock);
@@ -834,20 +838,27 @@ const MATH_SCROLL = [
 function mathWrapper(svg: Element): Element {
   const tex = String(svg.properties.ariaLabel ?? "").trim();
   const display = /display:\s*block/.test(String(svg.properties.style ?? ""));
+  const source = svg.position && {
+    dataMathStart: svg.position.start.offset,
+    dataMathEnd: svg.position.end.offset,
+  };
   return {
     type: "element",
     tagName: "span",
-    properties: display
-      ? {
-          className: ["chat-markdown-math-display", "block", ...MATH_SCROLL],
-          dataMarkdownMath: "display",
-          dataMarkdownCopy: `\\[\n${tex}\n\\]\n\n`,
-        }
-      : {
-          className: ["inline-block", "align-middle", ...MATH_SCROLL],
-          dataMarkdownMath: "inline",
-          dataMarkdownCopy: `\\(${tex}\\)`,
-        },
+    properties: {
+      ...source,
+      ...(display
+        ? {
+            className: ["chat-markdown-math-display", "block", ...MATH_SCROLL],
+            dataMarkdownMath: "display",
+            dataMarkdownCopy: `\\[\n${tex}\n\\]\n\n`,
+          }
+        : {
+            className: ["inline-block", "align-middle", ...MATH_SCROLL],
+            dataMarkdownMath: "inline",
+            dataMarkdownCopy: `\\(${tex}\\)`,
+          }),
+    },
     children: [svg],
   };
 }
@@ -1141,8 +1152,12 @@ export function wordsHast(text: string, options: WordsHastOptions): Root {
   preserveImageSourceMeta(tree as never);
   normalizeLocalEditorLinks(tree as never);
   const hast = sanitizeChatHast(tree);
+  if (insights) {
+    restorePositions(hast, insights.toOriginal);
+    // Stashed math sits outside the tree, and its wrapper copies the offsets when restored.
+    restorePositions({ type: "root", children: [...walk.math.values()] }, insights.toOriginal);
+  }
   if (walk.math.size > 0) restoreMath(hast, walk.math);
-  if (insights) restorePositions(hast, insights.toOriginal);
   if (extensions.inert) makeInert(hast);
   if (extensions.preview) return flattenPreview(hast, extensions.preview);
   addHeadingIds(hast);

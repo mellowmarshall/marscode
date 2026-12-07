@@ -304,6 +304,16 @@ describe("workflowSaidStart", () => {
   });
 });
 
+describe("workflowSaidStart", () => {
+  it("cuts at a paragraph whatever the line endings", () => {
+    const first = "Reproduced on main.";
+    const rest = "The fix normalizes line endings before it splits the reply.";
+    expect(workflowSaidStart(`${first}\n\n${rest}`, 30)).toBe(first);
+    expect(workflowSaidStart(`${first}\r\n\r\n${rest}`, 30)).toBe(first);
+    expect(workflowSaidStart(`${first}\r\r${rest}`, 30)).toBe(first);
+  });
+});
+
 describe("buildWorkflowTimeline", () => {
   it("keeps the beats of a run and folds the bookkeeping between them", () => {
     const parent = run("r", { startedAt: at(0), endedAt: at(10) });
