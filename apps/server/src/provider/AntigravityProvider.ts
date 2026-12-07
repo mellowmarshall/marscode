@@ -11,6 +11,7 @@ import {
   type ServerProviderUsageLimits,
 } from "@t3tools/contracts";
 import { createModelCapabilities } from "@t3tools/shared/model";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -42,6 +43,7 @@ import {
   isCommandMissingCause,
   type ServerProviderDraft,
 } from "@t3tools/provider-core/server/snapshotProbe";
+import type { ManagedServerProvider } from "@t3tools/provider-core/server/snapshot";
 import { resolveUsageLimitsAfterProbe } from "@t3tools/provider-core/server/usageLimits";
 
 import { antigravityThinkingConfig } from "./acp/AntigravityAcpSupport.ts";
@@ -49,6 +51,7 @@ import { antigravityThinkingConfig } from "./acp/AntigravityAcpSupport.ts";
 const EMPTY_MODEL_CAPABILITIES = createModelCapabilities({ optionDescriptors: [] });
 const MAX_WORKSPACE_SNAPSHOTS = 32;
 const HEALTH_CHECK_TIMEOUT_MS = 90_000;
+const USAGE_REFRESH_INTERVAL_MS = 5 * 60_000;
 const SIGN_IN_MESSAGE = "Sign in with Google to use Antigravity.";
 const AUTH_UNCHECKED_MESSAGE =
   "Antigravity is installed. Google account access is not checked yet.";
@@ -271,46 +274,85 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
   const usageRead = yield* FiberHandle.make<ServerProviderUsageLimits | undefined>();
   const republish = yield* Deferred.make<Effect.Effect<ServerProvider>>();
   const scope = yield* Effect.scope;
+  let lastUsageReadAt: number | undefined;
+  let usageReadGeneration = 0;
+  let usageReadInFlight = false;
   const probeAndStoreUsage = Effect.fn("AntigravityProvider.probeAndStoreUsage")(function* (
     republishAfter: boolean,
+    generation: number,
   ) {
     if (!options.probeUsage) return undefined;
-    const probed = yield* options.probeUsage;
-    const stored = yield* SubscriptionRef.modify(metadata, (state) => {
-      const usageLimits = resolveUsageLimitsAfterProbe({
-        published: state.draft.usageLimits,
-        probed,
-      });
-      return [
-        usageLimits,
-        {
-          ...state,
-          draft: {
-            ...state.draft,
+    return yield* Effect.ensuring(
+      Effect.gen(function* () {
+        const probed = yield* options.probeUsage!;
+        const stored = yield* SubscriptionRef.modify(metadata, (state) => {
+          const usageLimits = resolveUsageLimitsAfterProbe({
+            published: state.draft.usageLimits,
+            probed,
+          });
+          return [
             usageLimits,
-          },
-        },
-      ] as const;
-    });
-    if (republishAfter) {
-      // Enrichment cannot change published limits; a health check publishes them.
-      yield* Deferred.await(republish).pipe(
-        Effect.flatten,
-        Effect.provideService(PublishingUsage, true),
-        Effect.ignoreCause({ log: true }),
-        Effect.forkIn(scope),
+            {
+              ...state,
+              draft: {
+                ...state.draft,
+                usageLimits,
+              },
+            },
+          ] as const;
+        });
+        if (republishAfter) {
+          // Enrichment cannot change published limits; a health check publishes them.
+          yield* Deferred.await(republish).pipe(
+            Effect.flatten,
+            Effect.provideService(PublishingUsage, true),
+            Effect.ignoreCause({ log: true }),
+            Effect.forkIn(scope),
+          );
+        }
+        return stored;
+      }),
+      Effect.sync(() => {
+        if (usageReadGeneration === generation) usageReadInFlight = false;
+      }),
+    );
+  });
+  const ensureUsageFiber = Effect.fn("AntigravityProvider.ensureUsageFiber")(function* ({
+    republishAfter,
+    throttled,
+  }: {
+    readonly republishAfter: boolean;
+    readonly throttled: boolean;
+  }) {
+    if (!options.probeUsage) return undefined;
+    if (!usageReadInFlight) {
+      const now = yield* Clock.currentTimeMillis;
+      if (
+        throttled &&
+        lastUsageReadAt !== undefined &&
+        now - lastUsageReadAt < USAGE_REFRESH_INTERVAL_MS
+      ) {
+        return undefined;
+      }
+      lastUsageReadAt = now;
+      const generation = ++usageReadGeneration;
+      usageReadInFlight = true;
+      return yield* FiberHandle.run(
+        usageRead,
+        probeAndStoreUsage(republishAfter, generation),
+        // Store the fiber before it runs, so a sign-out during the read can interrupt it.
+        { onlyIfMissing: true, startImmediately: false },
       );
     }
-    return stored;
-  });
-  const refreshUsage = Effect.fn("AntigravityProvider.refreshUsage")(function* () {
-    if (!options.probeUsage || (yield* PublishingUsage)) return;
-    yield* FiberHandle.run(
+    return yield* FiberHandle.run(
       usageRead,
-      probeAndStoreUsage(true),
-      // Store the fiber before it runs, so a sign-out during the read can interrupt it.
+      probeAndStoreUsage(republishAfter, usageReadGeneration),
       { onlyIfMissing: true, startImmediately: false },
     );
+  });
+  const refreshUsage = Effect.fn("AntigravityProvider.refreshUsage")(function* (throttled = false) {
+    if (!options.probeUsage || (yield* PublishingUsage)) return;
+    yield* ensureUsageFiber({ republishAfter: true, throttled });
   });
   const checkUsageLimits = options.probeUsage
     ? Effect.gen(function* () {
@@ -322,15 +364,16 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
         ) {
           return undefined;
         }
-        const fiber = yield* FiberHandle.run(usageRead, probeAndStoreUsage(false), {
-          onlyIfMissing: true,
-          startImmediately: false,
-        });
+        const fiber = yield* ensureUsageFiber({ republishAfter: false, throttled: true });
+        if (!fiber) return undefined;
         const exit = yield* Fiber.await(fiber);
         return Exit.isSuccess(exit) ? exit.value : undefined;
       })
     : undefined;
   const resetUsage = Effect.gen(function* () {
+    lastUsageReadAt = undefined;
+    usageReadGeneration += 1;
+    usageReadInFlight = false;
     yield* FiberHandle.clear(usageRead);
     if (options.clearUsage) yield* options.clearUsage;
   });
@@ -409,7 +452,7 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
       const stored = deferFailure && state.draft.status === "ready" ? state : checked;
       return [checked, stored === state ? Option.none() : Option.some(stored)];
     });
-    if (initialized !== undefined) yield* refreshUsage();
+    if (initialized !== undefined) yield* refreshUsage(true);
     return yield* options.stampIdentity(next.draft);
   });
 
@@ -600,7 +643,17 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
   });
 
   return {
-    snapshot: { ...managed, getSnapshot },
+    snapshot: {
+      ...managed,
+      getSnapshot,
+      // Each read launches agy, so only a user's refresh skips the interval, and it joins a read
+      // already running.
+      refreshUsage: ({ fresh = false } = {}) =>
+        Effect.suspend(() => {
+          if (fresh && !usageReadInFlight) lastUsageReadAt = undefined;
+          return managed.refreshUsage?.() ?? Effect.void;
+        }),
+    } satisfies ManagedServerProvider,
     onSessionStarted,
     onConfigOptionsUpdated,
     onAvailableCommands,

@@ -1,5 +1,10 @@
-import type { AntigravitySettings, ServerProviderUsageWindow } from "@t3tools/contracts";
+import {
+  ProviderDriverKind,
+  type AntigravitySettings,
+  type ServerProviderUsageWindow,
+} from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { sortUsageWindows } from "@t3tools/shared/usageLimits";
 import * as Clock from "effect/Clock";
 import * as Digest from "effect/crypto/Digest";
 import * as DateTime from "effect/DateTime";
@@ -16,10 +21,7 @@ import {
   HttpClientResponse,
 } from "effect/http";
 
-import {
-  makeUnavailableUsageLimits,
-  makeUsageLimits,
-} from "@t3tools/provider-core/server/usageLimits";
+import { makeUnavailableUsageLimits } from "@t3tools/provider-core/server/usageLimits";
 import { type AntigravityKeyringError, readCliKeyringSecret } from "./antigravityKeyring.ts";
 
 export function antigravityUserAgent(platform: NodeJS.Platform, architecture: NodeJS.Architecture) {
@@ -453,7 +455,11 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
         message: "Antigravity did not return usable quota information.",
       });
     }
-    return { ...makeUsageLimits({ checkedAt, windows }), credentialFingerprint: account };
+    return {
+      checkedAt,
+      windows: sortUsageWindows(ProviderDriverKind.make("antigravity"), windows),
+      credentialFingerprint: account,
+    };
   });
   const probe = read.pipe(
     Effect.provideService(Digest.Digest, crypto),
