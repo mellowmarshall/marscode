@@ -442,15 +442,15 @@ function terminalContextMenuItems(options: {
 }
 
 /**
- * A writable session's output generation. A new one is a fresh PTY (or a
- * reconnect) that has not seen the surface's grid yet.
+ * A writable session's attachment identity. A new one is a fresh PTY or
+ * reconnect/re-attach that has not seen the surface's grid yet.
  */
 function writableSessionGeneration(
   session: TerminalSessionState,
   canOperate: boolean,
-): number | null {
+): string | null {
   return canOperate && session.version > 0 && session.status === "running"
-    ? session.output.generation
+    ? `${session.output.generation}:${session.attachGeneration}`
     : null;
 }
 
@@ -634,7 +634,7 @@ function TerminalSessionViewport({
       appAtomRegistry.subscribe(terminalSessionAtom, listener),
   );
   // The surface reports a resent grid like any other, so the next report is the retry.
-  const resizeRetryGenerationRef = useRef<number | null>(null);
+  const resizeRetryGenerationRef = useRef<string | null>(null);
   const resizeTerminal = useEffectEvent(async (cols: number, rows: number) => {
     const generation = writableSessionGeneration(readTerminalSession(), hasTerminalWriteAccess());
     const retry = generation !== null && generation === resizeRetryGenerationRef.current;
@@ -790,6 +790,14 @@ function TerminalSessionViewport({
             if (nextResizeGeneration !== null) terminal.resendSize();
           }
           const previous = previousSession;
+          if (
+            previous.version > 0 &&
+            session.version === 0 &&
+            session.error === null &&
+            session.status !== "error"
+          ) {
+            return;
+          }
           previousSession = session;
           terminal.setSharedGrid(session.grid);
           synchronizeTerminalStatus(terminal, session.status, session.version);
@@ -996,8 +1004,20 @@ function TerminalSessionViewport({
             }
             const result = await writeInputChunk(chunk, kind);
             if (result._tag === "Success") return true;
-            if (terminalRef.current === terminal && !isAtomCommandInterrupted(result)) {
-              const error = squashAtomCommandFailure(result);
+            const error = squashAtomCommandFailure(result);
+            const latestSession =
+              terminalRef.current === terminal ? appAtomRegistry.get(terminalSessionAtom) : null;
+            const staleSession =
+              latestSession !== null &&
+              latestSession.version > 0 &&
+              (latestSession.lifecycleVersion !== lifecycleVersion ||
+                latestSession.status === "closed" ||
+                latestSession.status === "exited");
+            if (
+              terminalRef.current === terminal &&
+              !isAtomCommandInterrupted(result) &&
+              !staleSession
+            ) {
               report(thrownErrorMessage(error, m) ?? fallbackError);
             }
             return false;

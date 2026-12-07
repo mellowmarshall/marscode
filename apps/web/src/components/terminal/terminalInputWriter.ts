@@ -33,15 +33,20 @@ export function createTerminalInputWriter(onIdle = () => {}) {
     const bracketed =
       chunks.length > 1 && data.startsWith("\x1b[200~") && data.endsWith("\x1b[201~");
     let opened = false;
+    let dispatched = false;
     try {
       for (const chunk of chunks) {
         const result = await send(chunk);
         if (result !== true) {
-          if (result !== "not-dispatched") opened = bracketed;
-          if (chunks.length > 1) interrupted();
+          if (result !== "not-dispatched") {
+            opened = bracketed;
+            dispatched = true;
+          }
+          if (chunks.length > 1 && dispatched) interrupted();
           return;
         }
         opened = bracketed;
+        dispatched = true;
       }
       opened = false;
     } finally {
