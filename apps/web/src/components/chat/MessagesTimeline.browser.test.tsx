@@ -2351,6 +2351,51 @@ describe("MessagesTimeline thread find", () => {
       ).toBeLessThanOrEqual(2);
     });
   });
+  it("prefetches earlier turns when scrolling up toward the top without clicking Load earlier turns", async () => {
+    setup();
+    const replies = Array.from({ length: 16 }, (_, index) =>
+      message(
+        `Turn ${index + 1}\n\n${"body line\n\n".repeat(4)}`,
+        { role: index % 2 === 0 ? "user" : "assistant" },
+        `auto-top-${index}`,
+      ),
+    );
+    const onLoadEarlier = vi.fn();
+    await using screen = await renderElement(
+      <div style={{ height: 480, width: 720 }}>
+        <MessagesTimeline
+          {...baseProps()}
+          routeThreadKey="environment-local:thread-auto-top"
+          timelineEntries={replies}
+          historyControls={{
+            hasMoreHistory: true,
+            loading: false,
+            error: null,
+            onLoadEarlier,
+          }}
+        />
+      </div>,
+    );
+    const scroller = await vi.waitFor(() => {
+      const node = screen.container.querySelector<HTMLElement>(".messages-timeline-scroll");
+      expect(node).not.toBeNull();
+      expect(node!.scrollTop).toBeGreaterThan(200);
+      expect(screen.container.querySelector('[data-in-view="true"]')).not.toBeNull();
+      return node!;
+    });
+    expect(onLoadEarlier).not.toHaveBeenCalled();
+
+    // Scroll upward into the prefetch zone while staying well below the top wall.
+    const nextTop = Math.max(120, Math.min(scroller.scrollTop - 300, 500));
+    await act(() => {
+      scroller.scrollTop = nextTop;
+      scroller.dispatchEvent(new Event("scroll"));
+    });
+    await vi.waitFor(() => {
+      expect(onLoadEarlier).toHaveBeenCalledTimes(1);
+    });
+    expect(scroller.scrollTop).toBeGreaterThan(0);
+  });
   it("reveals find's match, not the remembered row, on a thread it switches to", async () => {
     setup();
     const base = baseProps();
