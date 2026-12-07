@@ -33,7 +33,11 @@ import {
 } from "@t3tools/shared/projectSettings";
 import { getActiveLocale, m, type MessageResolver } from "../../i18n/messages";
 import type { ProviderInstanceEntry } from "../../providerInstances";
-import { formatDateTimeTimestamp, formatTimeOfDay } from "../../timestampFormat";
+import {
+  formatDateTimeTimestamp,
+  formatRelativeTime,
+  formatTimeOfDay,
+} from "../../timestampFormat";
 
 import type { ResolvedSettingsScope } from "./settingsScope";
 
@@ -479,4 +483,25 @@ export function defaultScheduledTaskProjectId<
       (scopedToProject ? scopedProjects[0] : undefined)
     )?.id ?? ""
   );
+}
+
+/** formatRelativeTime handles only the past; upcoming runs need future labels. */
+export function scheduledRelativeLabel(
+  value: string | null,
+  nowMs: number,
+  resolve: MessageResolver = m,
+): string {
+  if (!value) return resolve(msg("Not scheduled"));
+  const diffMs = new Date(value).getTime() - nowMs;
+  if (diffMs <= 0) {
+    const relative = formatRelativeTime(value, nowMs, resolve);
+    if (!relative) return resolve(msg("Not scheduled"));
+    return relative.label;
+  }
+  const minutes = Math.ceil(diffMs / 60_000);
+  if (minutes < 2) return resolve(msg("in under a minute"));
+  if (minutes < 60) return resolve(msg("in {minutes}m", { minutes }));
+  const hours = Math.round(minutes / 60);
+  if (hours < 24) return resolve(msg("in {hours}h", { hours }));
+  return resolve(msg("in {days}d", { days: Math.round(hours / 24) }));
 }
