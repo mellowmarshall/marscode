@@ -13695,7 +13695,6 @@
   "7bf57d0b2a7d6fa1": "Rechnerauslastung",
   "393308c663f983cb": "Rechnerauslastung",
   "236911500e5aff7c": "Agents warten immer wieder, während das System Arbeitsspeicher freigibt.",
-  "81aafe06d7fede9a": "Wo T3 Code seine Daten und Worktrees speichert",
   "9429f8ff8866edac": "CPU",
   "79a21371b8db96da": "Die Arbeit wartet auf eine freie CPU oder auf die Festplatte, daher laufen Agents langsam.",
   "4845d80ee1fe19a3": "Bis es behoben ist",
@@ -13724,5 +13723,15 @@
   "7aa35bf615bee310": "Textbeschriftung hinzufügen (T)",
   "c0d2a2bfa7216eb5": "Textbeschriftung",
   "0ab16faca23d31b4": "An Chat anhängen",
-  "5fa1bf9356566f49": "Öffne den Chat, aus dem diese Aufnahme stammt, und versuche es erneut."
+  "5fa1bf9356566f49": "Öffne den Chat, aus dem diese Aufnahme stammt, und versuche es erneut.",
+  "39ee93efb5adf9e9": "{free} frei auf {count, plural, one {{count} Festplatte} other {{count} Festplatten}}",
+  "b798f9eff84e8645": "{used} / {total} belegt ({percent}%)",
+  "1dc5027f9ca46697": "{free} frei von {total}",
+  "8d374009ed0eec37": "{percent}% belegt · 1 Festplatte · {name}",
+  "060b77448f13f63a": "{percent}% belegt",
+  "b998dd998672a01f": "Speicherplatz fast voll · {free} frei",
+  "0247ca63e9085a98": "Agents schlagen fehl, sobald die Festplatte voll ist. Schaffe freien Speicherplatz oder entferne ungenutzte Worktrees.",
+  "4adf8db79c3c1022": "Wenig Speicherplatz · {free} frei",
+  "ee0b344322fd2f53": "Wenig Speicherplatz",
+  "217bb4b1a2a8ac0b": "{used} von {total} belegt, {free} frei"
 }

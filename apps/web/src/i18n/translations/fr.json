@@ -13695,7 +13695,6 @@
   "7bf57d0b2a7d6fa1": "Charge de la machine",
   "393308c663f983cb": "Charge de la machine",
   "236911500e5aff7c": "Les agents attendent sans cesse que le système libère de la mémoire.",
-  "81aafe06d7fede9a": "Là où T3 Code conserve ses données et ses worktrees",
   "9429f8ff8866edac": "Processeur",
   "79a21371b8db96da": "Le travail attend un processeur libre ou le disque, les agents sont donc lents.",
   "4845d80ee1fe19a3": "Jusqu’à résolution",
@@ -13724,5 +13723,15 @@
   "7aa35bf615bee310": "Ajouter une étiquette de texte (T)",
   "c0d2a2bfa7216eb5": "Étiquette de texte",
   "0ab16faca23d31b4": "Joindre au chat",
-  "5fa1bf9356566f49": "Ouvrez le chat d’où provient cette capture, puis réessayez."
+  "5fa1bf9356566f49": "Ouvrez le chat d’où provient cette capture, puis réessayez.",
+  "39ee93efb5adf9e9": "{free} libres sur {count, plural, one {{count} disque} other {{count} disques}}",
+  "b798f9eff84e8645": "{used} / {total} utilisés ({percent}%)",
+  "1dc5027f9ca46697": "{free} libres sur {total}",
+  "8d374009ed0eec37": "{percent} % utilisé · 1 disque · {name}",
+  "060b77448f13f63a": "{percent} % utilisé",
+  "b998dd998672a01f": "Espace disque presque plein · {free} libres",
+  "0247ca63e9085a98": "Les agents échouent une fois le disque plein. Libérez de l’espace ou supprimez les worktrees inutilisés.",
+  "4adf8db79c3c1022": "Espace disque faible · {free} libres",
+  "ee0b344322fd2f53": "Espace disque faible",
+  "217bb4b1a2a8ac0b": "{used} sur {total} utilisés, {free} libres"
 }

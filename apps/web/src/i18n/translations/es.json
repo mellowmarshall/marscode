@@ -13690,7 +13690,6 @@
   "7bf57d0b2a7d6fa1": "Carga del equipo",
   "393308c663f983cb": "Carga del equipo",
   "236911500e5aff7c": "Los agentes esperan una y otra vez mientras el sistema libera memoria.",
-  "81aafe06d7fede9a": "Donde T3 Code guarda sus datos y worktrees",
   "9429f8ff8866edac": "CPU",
   "79a21371b8db96da": "El trabajo espera una CPU libre o el disco, así que los agentes van lentos.",
   "4845d80ee1fe19a3": "Hasta que se resuelva",
@@ -13719,5 +13718,15 @@
   "7aa35bf615bee310": "Añadir una etiqueta de texto (T)",
   "c0d2a2bfa7216eb5": "Etiqueta de texto",
   "0ab16faca23d31b4": "Adjuntar al chat",
-  "5fa1bf9356566f49": "Abre el chat del que procede esta captura e inténtalo de nuevo."
+  "5fa1bf9356566f49": "Abre el chat del que procede esta captura e inténtalo de nuevo.",
+  "39ee93efb5adf9e9": "{free} libres en {count, plural, one {{count} disco} other {{count} discos}}",
+  "b798f9eff84e8645": "{used} / {total} usados ({percent}%)",
+  "1dc5027f9ca46697": "{free} libres de {total}",
+  "8d374009ed0eec37": "{percent}% usado · 1 disco · {name}",
+  "060b77448f13f63a": "{percent}% usado",
+  "b998dd998672a01f": "Casi sin espacio en disco · {free} libres",
+  "0247ca63e9085a98": "Los agentes fallan cuando el disco se llena. Libera espacio o elimina los worktrees sin usar.",
+  "4adf8db79c3c1022": "Poco espacio en disco · {free} libres",
+  "ee0b344322fd2f53": "Poco espacio en disco",
+  "217bb4b1a2a8ac0b": "{used} de {total} usados, {free} libres"
 }
