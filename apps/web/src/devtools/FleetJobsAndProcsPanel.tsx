@@ -21,7 +21,7 @@ import { isHostJob, isJobLive, type JobSummary } from "./jobs/jobTypes";
 const COLS =
   "grid-cols-[minmax(6rem,1fr)_3.5rem_4.5rem_3.75rem] @lg:grid-cols-[minmax(0,1fr)_6rem_7rem_4rem_3.75rem]";
 const WIDE = "hidden @lg:block";
-const ROW = `grid ${COLS} items-center gap-x-3 px-3 py-2`;
+const ROW = `grid ${COLS} items-center gap-x-3 px-3 py-2 transition-colors duration-150`;
 
 function compactAge(seconds: number | undefined): string {
   if (seconds === undefined || !Number.isFinite(seconds) || seconds < 0) return "-";
@@ -76,7 +76,9 @@ function byLoad(a: JobSummary, b: JobSummary): number {
 }
 
 function stateDotClass(job: JobSummary): string {
-  if (job.state === "running") return "bg-info";
+  if (job.state === "running") {
+    return "bg-info ring-3 ring-info/18";
+  }
   if (job.state === "cancelling" || job.state === "failed") return "bg-destructive";
   if (job.state === "queued" || job.state === "waiting") return "bg-warning";
   return "bg-muted-foreground/40";
@@ -128,7 +130,7 @@ export function FleetJobsAndProcsPanel({
     .toSorted((a, b) => (b.cpu_pct ?? 0) - (a.cpu_pct ?? 0));
 
   const renderConfirm = (label: string, detail: string, onConfirm: () => void) => (
-    <div className="flex flex-wrap items-center justify-end gap-2 bg-destructive/6 px-3 py-1.5 text-sm">
+    <div className="flex flex-wrap items-center justify-end gap-2 border-t border-destructive/20 bg-destructive/6 px-3 py-1.5 text-xs">
       <span className="mr-auto min-w-0 truncate text-muted-foreground">{detail}</span>
       <Button size="xs" variant="ghost" onClick={() => setConfirmKillId(null)}>
         <T>Cancel</T>
@@ -157,11 +159,11 @@ export function FleetJobsAndProcsPanel({
     return (
       <div key={job.id} data-testid="fleet-job-row" data-live={live}>
         <div
-          className={`${ROW} ${selectedJobId === job.id ? "bg-muted/40" : "hover:bg-muted/20"} ${live ? "" : "opacity-70"}`}
+          className={`${ROW} ${selectedJobId === job.id ? "relative bg-info/6 before:absolute before:inset-y-0 before:left-0 before:w-0.5 before:bg-info" : "hover:bg-muted/30"} ${live ? "" : "opacity-65"}`}
         >
           <button
             type="button"
-            className="flex min-w-0 cursor-pointer items-center gap-2.5 text-left"
+            className="flex min-w-0 cursor-pointer items-center gap-2.5 rounded-sm text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
             onClick={() => onInspectJob(job.id)}
           >
             <span className={`size-2 shrink-0 rounded-full ${stateDotClass(job)}`} />
@@ -170,7 +172,7 @@ export function FleetJobsAndProcsPanel({
                 {job.title}
               </span>
               {subLine ? (
-                <span className="block truncate font-mono text-xs text-muted-foreground">
+                <span className="block truncate font-mono text-2xs text-muted-foreground">
                   {subLine}
                 </span>
               ) : null}
@@ -236,12 +238,12 @@ export function FleetJobsAndProcsPanel({
       .join(" · ");
     return (
       <div key={sid} data-testid="fleet-proc-row">
-        <div className={`${ROW} hover:bg-muted/20`}>
+        <div className={`${ROW} hover:bg-muted/30`}>
           <div className="flex min-w-0 items-center gap-2.5">
             {watchdog || sess.runaway ? (
               <FlameIcon className="size-3.5 shrink-0 text-destructive" />
             ) : (
-              <span className="size-2 shrink-0 rounded-full bg-warning" />
+              <span className="size-2 shrink-0 rounded-full bg-warning ring-3 ring-warning/16" />
             )}
             <span className="min-w-0">
               <span className="flex min-w-0 items-center gap-1.5">
@@ -262,7 +264,7 @@ export function FleetJobsAndProcsPanel({
                 )}
               </span>
               {meta ? (
-                <span className="block truncate font-mono text-xs text-muted-foreground">
+                <span className="block truncate font-mono text-2xs text-muted-foreground">
                   {meta}
                 </span>
               ) : null}
@@ -311,6 +313,10 @@ export function FleetJobsAndProcsPanel({
           <T context="panel heading: CPU and memory use of jobs and processes">Load</T>
           {liveJobs.length > 0 ? (
             <Badge variant="info">
+              <span
+                aria-hidden
+                className="mr-1 size-1.5 rounded-full bg-info motion-safe:animate-pulse"
+              />
               <T>
                 <Var>{liveJobs.length}</Var> live
               </T>
@@ -353,7 +359,7 @@ export function FleetJobsAndProcsPanel({
         </FleetPanel.Columns>
       )}
       {shownJobs.length === 0 && sessions.length === 0 ? (
-        <FleetPanel.Empty>
+        <FleetPanel.Empty icon={<ActivityIcon />}>
           <T>No running jobs or hot processes on this host.</T>
         </FleetPanel.Empty>
       ) : (

@@ -1,10 +1,13 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  HTML_RENDER_DEFAULT_FONTS,
+  htmlRenderTheme,
   injectHtmlRenderBootstrap,
   readHtmlRenderImageRequest,
   readHtmlRenderLinkRequest,
 } from "./htmlRender.ts";
+import { T3_CODE_DARK_THEME_COLORS } from "./themePalettes.ts";
 import { htmlRenderFromToolItem } from "./toolOutput.ts";
 
 const reference = { attachmentId: "thread-abc-123.html", title: "Chart", height: 420 };
@@ -76,6 +79,42 @@ describe("injectHtmlRenderBootstrap", () => {
       injected.indexOf("<html><head>"),
     );
     expect(injected).toContain('<meta name="viewport" content="width=device-width');
+  });
+});
+
+describe("htmlRenderTheme", () => {
+  const variables = (options?: Parameters<typeof htmlRenderTheme>[3]) =>
+    htmlRenderTheme(T3_CODE_DARK_THEME_COLORS, "dark", HTML_RENDER_DEFAULT_FONTS, options)
+      .variables;
+
+  it("defaults to an unzoomed page with readable base and code sizes", () => {
+    expect(htmlRenderTheme(T3_CODE_DARK_THEME_COLORS, "dark").variables).toMatchObject({
+      "--t3-scale": "1",
+      "--font-size-base": "15px",
+      "--font-size-code": "13px",
+      "--t3-font-smoothing": "antialiased",
+    });
+  });
+
+  it("clamps the zoom and keeps font sizes unzoomed, since the zoom scales every unit", () => {
+    expect(variables({ scale: 1.25, codeFontSizePx: 10.4 })).toMatchObject({
+      "--t3-scale": "1.25",
+      "--font-size-base": "15px",
+      "--font-size-code": "10.4px",
+    });
+    expect(variables({ scale: 1 / 3 })["--t3-scale"]).toBe("0.5");
+    expect(variables({ scale: 9 })["--t3-scale"]).toBe("3");
+    expect(variables({ scale: Number.NaN })["--t3-scale"]).toBe("1");
+    expect(variables({ codeFontSizePx: 1 })["--font-size-code"]).toBe("8px");
+    expect(variables({ fontSmoothing: false })["--t3-font-smoothing"]).toBe("auto");
+  });
+
+  it("zooms the whole page and sizes text from the theme in the base sheet", () => {
+    const injected = injectHtmlRenderBootstrap("<p>x</p>");
+    expect(injected).toContain("zoom:var(--t3-scale,1)");
+    expect(injected).toContain("font-size:var(--font-size-base,15px)");
+    expect(injected).toContain(":where(code,kbd,pre,samp){font-size:var(--font-size-code,.92em)}");
+    expect(injected).not.toContain("font-size:14px");
   });
 });
 

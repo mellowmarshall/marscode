@@ -3,10 +3,9 @@ import { useEffect, useRef, useState } from "react";
 import type { EnvironmentId, ReaperProposalList, ReaperRuleProposalView } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import { T, Var, useGT } from "gt-react";
-import { BotIcon, FileSearchIcon, HardDriveIcon, PlayIcon } from "lucide-react";
+import { TriangleAlertIcon } from "lucide-react";
 
-import { Badge } from "../components/ui/badge";
-import { Button } from "../components/ui/button";
+import "./devtoolsSurface.css";
 import { fetchDevtoolsJson } from "./devtoolsClient";
 import type {
   ReaperCargoResult,
@@ -19,6 +18,7 @@ import { DevtoolsStateBanner } from "./DevtoolsStateBanner";
 import { closeFleetConsole, type ConsoleActionFeedback } from "./devtoolsStore";
 import { writeTextToClipboard } from "../hooks/useCopyToClipboard";
 import { formatBinaryBytes } from "../lib/formatBytes";
+import { ReaperActionBar } from "./ReaperActionBar";
 import {
   parseRuleDrafts,
   ReaperRulesEditor,
@@ -365,7 +365,7 @@ function FleetReaperTabInner({
     : [];
 
   return (
-    <div className="space-y-4 p-4">
+    <div data-devtools-surface="" className="space-y-4 p-4">
       {loadError ? (
         <DevtoolsStateBanner
           compact
@@ -377,69 +377,28 @@ function FleetReaperTabInner({
       ) : null}
 
       {!isSelectedHostLocal ? (
-        <div className="rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-warning">
-          <T>
-            Reaper & policy edits run only on local host <Var>{localHostName}</Var>. Local actions
-            are disabled while remote machine <Var>{selectedHostName ?? "remote"}</Var> is selected.
-            Use Agent cleanup review to audit that remote machine.
-          </T>
+        <div className="flex items-start gap-2 rounded-lg border border-warning/40 bg-warning/12 px-3 py-2 text-xs text-warning-foreground dark:bg-warning/20">
+          <TriangleAlertIcon className="mt-0.5 size-3.5 shrink-0" />
+          <span>
+            <T>
+              Reaper & policy edits run only on local host <Var>{localHostName}</Var>. Local actions
+              are disabled while remote machine <Var>{selectedHostName ?? "remote"}</Var> is
+              selected. Use Agent cleanup review to audit that remote machine.
+            </T>
+          </span>
         </div>
       ) : null}
 
-      {/* Top action strip */}
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/70 bg-card/40 p-3">
-        <div className="space-y-0.5">
-          <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
-            <HardDriveIcon className="size-3.5 text-muted-foreground" />
-            <T>
-              Reaper & Sweep: <Var>{localHostName}</Var>
-            </T>
-            {scan?.hostScan?.high_pressure ? (
-              <Badge size="sm" variant="error">
-                <T>High disk pressure</T>
-              </Badge>
-            ) : null}
-          </div>
-          <p className="text-2xs text-muted-foreground">
-            <T>
-              Automated stale tmp/Cargo/worktree cleanup plus approved per-host cleanup rules.
-              History paths are hard-protected.
-            </T>
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-1.5">
-          <Button
-            size="xs"
-            variant="outline"
-            disabled={busy !== null || localActionsDisabled}
-            onClick={() => void handleRefreshScan()}
-          >
-            <FileSearchIcon className="mr-1 size-3" />
-            <T>Refresh scan</T>
-          </Button>
-          <Button
-            size="xs"
-            variant="outline"
-            disabled={busy !== null || localActionsDisabled}
-            onClick={() => void handleCargoDryRun()}
-          >
-            <T>Cargo dry-run</T>
-          </Button>
-          <Button
-            size="xs"
-            variant="outline"
-            disabled={busy !== null || localActionsDisabled}
-            onClick={() => void handleRunReaper(false)}
-          >
-            <PlayIcon className="mr-1 size-3" />
-            <T>Run reaper</T>
-          </Button>
-          <Button size="xs" disabled={busy !== null} onClick={() => void handleStartAgentReview()}>
-            <BotIcon className="mr-1 size-3" />
-            <T>Agent cleanup review</T>
-          </Button>
-        </div>
-      </div>
+      <ReaperActionBar
+        localHostName={localHostName}
+        highPressure={Boolean(scan?.hostScan?.high_pressure)}
+        busy={busy !== null}
+        localActionsDisabled={localActionsDisabled}
+        onRefreshScan={() => void handleRefreshScan()}
+        onCargoDryRun={() => void handleCargoDryRun()}
+        onRunReaper={() => void handleRunReaper(false)}
+        onAgentReview={() => void handleStartAgentReview()}
+      />
 
       <ReaperStatusCards
         scan={scan}

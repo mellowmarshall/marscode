@@ -3,7 +3,7 @@
  * - `<JobSparkline />`: compact right-rail metric curve
  * - `<JobMetricChart />`: fullscreen Fleet Console curve with hover crosshair, log toggle, and NaN/Inf markers
  */
-import { useState } from "react";
+import { useId, useState } from "react";
 import { T, useGT } from "gt-react";
 
 import {
@@ -22,6 +22,7 @@ function computeCoords(
   useLog: boolean,
 ): {
   readonly pathD: string;
+  readonly areaD: string;
   readonly mapped: ReadonlyArray<{
     readonly idx: number;
     readonly cx: number;
@@ -34,7 +35,7 @@ function computeCoords(
   readonly canLog: boolean;
 } {
   if (points.length === 0) {
-    return { pathD: "", mapped: [], minVal: null, maxVal: null, canLog: false };
+    return { pathD: "", areaD: "", mapped: [], minVal: null, maxVal: null, canLog: false };
   }
   const finiteValues: number[] = [];
   let allPositive = true;
@@ -68,23 +69,47 @@ function computeCoords(
     readonly anomaly: boolean;
   }> = [];
 
+  const baseY = (height - padY).toFixed(1);
   let pathD = "";
+  let areaD = "";
   let penDown = false;
+  let lastX = "";
   for (let i = 0; i < points.length; i += 1) {
     const pt = points[i]!;
     const cx = padX + (i / denom) * innerW;
     if (pt.anomaly || pt.v === null || !Number.isFinite(pt.v)) {
+      if (penDown) areaD += ` L${lastX},${baseY} Z`;
       penDown = false;
       mapped.push({ idx: i, cx, cy: padY + 4, point: pt, anomaly: true });
       continue;
     }
     const cy = projectY(pt.v);
     mapped.push({ idx: i, cx, cy, point: pt, anomaly: false });
-    pathD += `${penDown ? " L" : " M"}${cx.toFixed(1)},${cy.toFixed(1)}`;
+    const x = cx.toFixed(1);
+    const y = cy.toFixed(1);
+    pathD += `${penDown ? " L" : " M"}${x},${y}`;
+    areaD += penDown ? ` L${x},${y}` : ` M${x},${baseY} L${x},${y}`;
     penDown = true;
+    lastX = x;
   }
+  if (penDown) areaD += ` L${lastX},${baseY} Z`;
 
-  return { pathD: pathD.trim(), mapped, minVal, maxVal, canLog };
+  return { pathD: pathD.trim(), areaD: areaD.trim(), mapped, minVal, maxVal, canLog };
+}
+
+function useChartGradientId(): string {
+  return `job-chart-${useId().replace(/[^a-zA-Z0-9_-]/g, "")}`;
+}
+
+function AreaGradient({ id, opacity }: { readonly id: string; readonly opacity: number }) {
+  return (
+    <defs>
+      <linearGradient id={id} x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0" stopColor="currentColor" stopOpacity={opacity} />
+        <stop offset="1" stopColor="currentColor" stopOpacity="0" />
+      </linearGradient>
+    </defs>
+  );
 }
 
 export function isPlottableSeries(series: Pick<JobMetricSeries, "points">): boolean {
@@ -111,13 +136,14 @@ export function JobSparkline({
   readonly width?: number;
   readonly height?: number;
 }) {
+  const gradientId = useChartGradientId();
   const points: JobMetricPoint[] = sparkline.values.map((v, i) => ({
     t: i,
     v,
     ...(v === null ? { anomaly: "nan" as const } : {}),
   }));
   if (!isPlottableSeries({ points })) return null;
-  const { pathD, mapped } = computeCoords(points, width, height, 1, 1, false);
+  const { pathD, areaD, mapped } = computeCoords(points, width, height, 1, 1, false);
   const latest = points.at(-1);
 
   return (
@@ -135,6 +161,8 @@ export function JobSparkline({
         className="shrink-0 overflow-visible text-info-foreground"
         aria-hidden
       >
+        <AreaGradient id={gradientId} opacity={0.3} />
+        {areaD ? <path d={areaD} fill={`url(#${gradientId})`} stroke="none" /> : null}
         {pathD ? (
           <path
             d={pathD}
@@ -159,13 +187,14 @@ export function JobMetricChart({ series }: { readonly series: JobMetricSeries })
   const gt = useGT();
   const [logScale, setLogScale] = useState(false);
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+  const gradientId = useChartGradientId();
   if (!isPlottableSeries(series)) return null;
 
   const width = 440;
   const height = 148;
   const padX = 10;
   const padY = 12;
-  const { pathD, mapped, minVal, maxVal, canLog } = computeCoords(
+  const { pathD, areaD, mapped, minVal, maxVal, canLog } = computeCoords(
     series.points,
     width,
     height,
@@ -176,13 +205,16 @@ export function JobMetricChart({ series }: { readonly series: JobMetricSeries })
   const activeEntry = hoverIdx !== null ? (mapped[hoverIdx] ?? null) : null;
   const latest = series.points.at(-1);
   const displayPoint = activeEntry?.point ?? latest ?? null;
+  const lastEntry = mapped.at(-1);
 
   return (
-    <div className="rounded-lg border bg-card/40 p-3">
+    <div className="rounded-xl border border-border bg-card p-3 shadow-xs inset-shadow-2xs inset-shadow-foreground/8">
       <div className="mb-2 flex items-center justify-between gap-2">
         <div className="min-w-0">
           <div className="flex items-center gap-1.5">
-            <span className="truncate text-xs font-medium text-foreground">{series.label}</span>
+            <span className="truncate text-xs font-semibold tracking-tight text-foreground">
+              {series.label}
+            </span>
             {series.unit ? (
               <span className="font-mono text-3xs text-muted-foreground">{series.unit}</span>
             ) : null}
@@ -198,8 +230,8 @@ export function JobMetricChart({ series }: { readonly series: JobMetricSeries })
             <div
               className={
                 displayPoint?.anomaly
-                  ? "text-sm font-semibold text-destructive"
-                  : "text-sm font-semibold text-foreground"
+                  ? "text-sm font-semibold tracking-tight text-destructive-foreground"
+                  : "text-sm font-semibold tracking-tight text-foreground"
               }
             >
               {formatMetricNumber(displayPoint?.v ?? null, displayPoint?.anomaly)}
@@ -216,8 +248,8 @@ export function JobMetricChart({ series }: { readonly series: JobMetricSeries })
               aria-label={gt("Toggle log scale for {label}", { label: series.label })}
               className={
                 logScale
-                  ? "rounded border bg-secondary px-1.5 py-0.5 font-mono text-3xs text-foreground"
-                  : "rounded border px-1.5 py-0.5 font-mono text-3xs text-muted-foreground hover:text-foreground"
+                  ? "cursor-pointer rounded-full border border-info/40 bg-info/12 px-2 py-0.5 font-mono text-3xs text-info-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+                  : "cursor-pointer rounded-full border border-border/60 px-2 py-0.5 font-mono text-3xs text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
               }
             >
               <T>log</T>
@@ -239,6 +271,7 @@ export function JobMetricChart({ series }: { readonly series: JobMetricSeries })
           setHoverIdx(idx);
         }}
       >
+        <AreaGradient id={gradientId} opacity={0.26} />
         <line
           x1={padX}
           y1={height - padY}
@@ -247,15 +280,20 @@ export function JobMetricChart({ series }: { readonly series: JobMetricSeries })
           className="stroke-border"
           strokeWidth="1"
         />
-        <line
-          x1={padX}
-          y1={padY}
-          x2={width - padX}
-          y2={padY}
-          className="stroke-border/50"
-          strokeWidth="1"
-          strokeDasharray="3 3"
-        />
+        {[padY, height / 2].map((y) => (
+          <line
+            key={y}
+            x1={padX}
+            y1={y}
+            x2={width - padX}
+            y2={y}
+            className="stroke-foreground/12"
+            strokeWidth="1"
+            strokeLinecap="round"
+            strokeDasharray="1 4"
+          />
+        ))}
+        {areaD ? <path d={areaD} fill={`url(#${gradientId})`} stroke="none" /> : null}
         {pathD ? (
           <path
             d={pathD}
@@ -265,6 +303,12 @@ export function JobMetricChart({ series }: { readonly series: JobMetricSeries })
             strokeLinecap="round"
             strokeLinejoin="round"
           />
+        ) : null}
+        {lastEntry && !lastEntry.anomaly && !activeEntry ? (
+          <>
+            <circle cx={lastEntry.cx} cy={lastEntry.cy} r="6" fill="currentColor" opacity="0.18" />
+            <circle cx={lastEntry.cx} cy={lastEntry.cy} r="2.75" fill="currentColor" />
+          </>
         ) : null}
         {mapped
           .filter((m) => m.anomaly)

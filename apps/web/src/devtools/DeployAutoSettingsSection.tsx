@@ -126,14 +126,15 @@ export function DeployAutoSettingsSection({
   };
 
   return (
-    <div className="space-y-3 p-3 sm:p-4" data-testid="security-deploy-auto">
-      <p className="text-xs text-muted-foreground">
+    <div className="overflow-hidden rounded-[inherit]" data-testid="security-deploy-auto">
+      <p className="px-3 py-3 text-xs text-muted-foreground sm:px-4">
         {gt(
           "Declared deploy steps require manual approval by default. Enable Auto per repository for default or test targets to run after merge without prompting. Production targets are always blocked from auto-deploy.",
         )}
       </p>
       {rows.length === 0 ? (
-        <p className="rounded-lg border border-border/60 bg-muted/20 px-4 py-5 text-sm text-muted-foreground">
+        <p className="flex items-start gap-2.5 border-t border-border/50 px-3 py-4 text-xs text-muted-foreground sm:px-4">
+          <RocketIcon aria-hidden className="mt-px size-3.5 shrink-0 text-muted-foreground/60" />
           {deployAuto === null
             ? loadError
               ? gt("Could not load auto-deploy settings.")
@@ -147,39 +148,40 @@ export function DeployAutoSettingsSection({
               )}
         </p>
       ) : (
-        <div className="flex flex-col gap-2">
+        <div className="divide-y divide-border/50 border-t border-border/50">
           {rows.map((row) => (
             <div
               key={row.key}
-              className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-card px-3.5 py-2.5 text-sm"
+              className="flex flex-wrap items-center justify-between gap-3 px-3 py-2.5 text-sm transition-colors duration-150 hover:bg-muted/25 sm:px-4"
             >
               <div className="flex min-w-0 flex-1 items-start gap-2.5">
-                <RocketIcon
-                  aria-hidden
+                <span
                   className={
                     row.enabled
-                      ? "mt-0.5 size-4 shrink-0 text-success"
-                      : "mt-0.5 size-4 shrink-0 text-muted-foreground"
+                      ? "mt-0.5 flex size-6 shrink-0 items-center justify-center rounded-md bg-success/12 text-success-foreground"
+                      : "mt-0.5 flex size-6 shrink-0 items-center justify-center rounded-md bg-muted/50 text-muted-foreground"
                   }
-                />
+                >
+                  <RocketIcon aria-hidden className="size-3.5" />
+                </span>
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-medium text-foreground wrap-anywhere">{row.repo}</span>
-                    <span className="rounded-sm bg-secondary px-1.5 py-0.5 font-mono text-2xs text-muted-foreground">
+                    <span className="rounded-full bg-muted/60 px-1.5 py-0.5 font-mono text-3xs text-muted-foreground">
                       {row.env}
                     </span>
                     <span
                       className={
                         row.enabled
-                          ? "rounded-sm bg-success/15 px-1.5 py-0.5 font-mono text-2xs text-success"
-                          : "rounded-sm bg-muted px-1.5 py-0.5 font-mono text-2xs text-muted-foreground"
+                          ? "rounded-full bg-success/12 px-1.5 py-0.5 font-mono text-3xs font-medium text-success-foreground"
+                          : "rounded-full bg-muted/60 px-1.5 py-0.5 font-mono text-3xs text-muted-foreground"
                       }
                     >
                       {row.enabled ? gt("Auto") : gt("Manual")}
                     </span>
                   </div>
                   {row.command ? (
-                    <div className="mt-0.5 truncate font-mono text-xs text-muted-foreground">
+                    <div className="mt-0.5 truncate font-mono text-2xs text-muted-foreground">
                       {row.command}
                     </div>
                   ) : null}
@@ -187,7 +189,7 @@ export function DeployAutoSettingsSection({
               </div>
               <Button
                 size="xs"
-                variant={row.enabled ? "outline" : "success-outline"}
+                variant={row.enabled ? "ghost" : "success-outline"}
                 disabled={!environmentId || busyKey !== null}
                 onClick={() => handleToggle(row)}
               >

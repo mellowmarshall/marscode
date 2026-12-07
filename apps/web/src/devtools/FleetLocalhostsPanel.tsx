@@ -79,7 +79,7 @@ function serverRowKey(srv: DevdeckServerItem, idx: number): string {
 const COLS =
   "grid-cols-[minmax(6rem,1fr)_3.5rem_4rem_3.5rem] @lg:grid-cols-[minmax(0,1fr)_3.5rem_3.5rem_4rem_3rem_3.5rem]";
 const WIDE = "hidden @lg:block";
-const ROW = `grid ${COLS} items-center gap-x-3 py-2 pr-3`;
+const ROW = `grid ${COLS} items-center gap-x-3 py-2 pr-3 transition-colors duration-150`;
 
 export function FleetLocalhostsPanel({
   host,
@@ -139,14 +139,14 @@ export function FleetLocalhostsPanel({
     return (
       <div
         key={key}
-        className={`${ROW} hover:bg-muted/20 ${indented ? "bg-muted/10 pl-9" : "pl-3"}`}
+        className={`${ROW} hover:bg-muted/30 ${indented ? "bg-muted/15 pl-9" : "pl-3"}`}
       >
         <div className="flex min-w-0 items-center gap-2.5">
           <span
             className={
               up
-                ? "size-2 shrink-0 rounded-full bg-success"
-                : "size-2 shrink-0 rounded-full bg-muted-foreground/35"
+                ? "size-2 shrink-0 rounded-full bg-success ring-3 ring-success/16"
+                : "size-2 shrink-0 rounded-full border border-muted-foreground/45"
             }
           />
           <span className="truncate text-sm font-medium text-foreground">{name}</span>
@@ -184,7 +184,7 @@ export function FleetLocalhostsPanel({
               {up ? (
                 <SquareIcon className="size-3 fill-current" />
               ) : (
-                <PlayIcon className="size-3.5 fill-current text-success" />
+                <PlayIcon className="size-3.5 fill-current text-success-foreground" />
               )}
             </Button>
           ) : null}
@@ -235,7 +235,7 @@ export function FleetLocalhostsPanel({
       )}
 
       {visibleServers.length === 0 ? (
-        <FleetPanel.Empty>
+        <FleetPanel.Empty icon={<GlobeIcon />}>
           <T>No running localhosts or containers on this host.</T>
         </FleetPanel.Empty>
       ) : (
@@ -253,21 +253,21 @@ export function FleetLocalhostsPanel({
                 <button
                   type="button"
                   aria-expanded={expanded}
-                  className={`${ROW} w-full pl-3 text-left hover:bg-muted/20`}
+                  className={`${ROW} w-full cursor-pointer pl-3 text-left outline-none hover:bg-muted/30 focus-visible:bg-muted/30`}
                   onClick={() => toggleGroup(project)}
                 >
                   <span className="flex min-w-0 items-center gap-2.5">
                     <span
                       className={
                         runningInGroup > 0
-                          ? "size-2 shrink-0 rounded-full bg-success"
-                          : "size-2 shrink-0 rounded-full bg-muted-foreground/35"
+                          ? "size-2 shrink-0 rounded-full bg-success ring-3 ring-success/16"
+                          : "size-2 shrink-0 rounded-full border border-muted-foreground/45"
                       }
                     />
                     <span className="truncate text-sm font-semibold text-foreground">
                       {project}
                     </span>
-                    <span className="font-mono text-xs text-muted-foreground">
+                    <span className="rounded-full bg-muted/80 px-1.5 py-px font-mono text-3xs text-muted-foreground tabular-nums dark:bg-code">
                       {`${runningInGroup}/${items.length}`}
                     </span>
                   </span>
@@ -275,11 +275,11 @@ export function FleetLocalhostsPanel({
                   <span className={metric}>{totalCpu > 0 ? `${totalCpu.toFixed(0)}%` : "-"}</span>
                   <span className={metric}>{formatBytesShort(totalMem)}</span>
                   <span className={`${WIDE} ${metric}`} />
-                  <span className="flex justify-end text-muted-foreground">
+                  <span className="flex justify-end text-muted-foreground/70">
                     {expanded ? (
-                      <ChevronDownIcon className="size-4" />
+                      <ChevronDownIcon className="size-3.5" />
                     ) : (
-                      <ChevronRightIcon className="size-4" />
+                      <ChevronRightIcon className="size-3.5" />
                     )}
                   </span>
                 </button>

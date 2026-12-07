@@ -40,11 +40,11 @@ export function ReaperProposalsPanel({
   return (
     <section
       aria-label={gt("Proposed cleanup rules")}
-      className="overflow-hidden rounded-lg border border-primary/40 bg-card/40"
+      className="overflow-hidden rounded-xl border border-info/40 bg-card shadow-xs inset-shadow-2xs inset-shadow-foreground/8"
     >
-      <div className="space-y-0.5 border-b border-border/60 bg-primary/5 px-3 py-2">
-        <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
-          <BotIcon className="size-3.5 text-primary" />
+      <div className="space-y-0.5 border-b border-info/25 bg-info/10 px-3 py-2 dark:bg-info/14">
+        <div className="flex items-center gap-1.5 text-xs font-semibold tracking-tight text-foreground">
+          <BotIcon className="size-3.5 text-info-foreground" />
           <T>
             Proposed cleanup rules (<Var>{proposals.length}</Var>)
           </T>
@@ -57,46 +57,50 @@ export function ReaperProposalsPanel({
           </T>
         </p>
       </div>
-      <ul className="divide-y divide-border/50">
+      <ul className="divide-y divide-border/75">
         {proposals.map((proposal) => (
-          <li key={proposal.id} className="space-y-1.5 px-3 py-2.5 text-xs">
+          <li
+            key={proposal.id}
+            className="space-y-1.5 px-3 py-2.5 text-xs transition-colors duration-150 hover:bg-muted/20"
+          >
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <code className="min-w-0 break-all font-mono text-2xs text-foreground">
+              <code className="min-w-0 break-all font-mono text-xs font-medium text-foreground">
                 {proposal.path}
               </code>
               <div className="flex items-center gap-1.5">
                 <Button
                   size="xs"
-                  variant="outline"
+                  variant="ghost"
                   disabled={readOnly || busy}
                   aria-label={gt("Reject rule for {path}", { path: proposal.path })}
                   onClick={() => onDecide(proposal, "reject")}
                 >
-                  <XIcon className="mr-1 size-3" />
+                  <XIcon />
                   <T>Reject</T>
                 </Button>
                 <Button
                   size="xs"
+                  variant="success-outline"
                   disabled={readOnly || busy}
                   aria-label={gt("Accept rule for {path}", { path: proposal.path })}
                   onClick={() => onDecide(proposal, "accept")}
                 >
-                  <CheckIcon className="mr-1 size-3" />
+                  <CheckIcon />
                   <T>Accept</T>
                 </Button>
               </div>
             </div>
             <dl className="grid gap-x-3 gap-y-1 text-2xs sm:grid-cols-[auto_1fr]">
-              <dt className="font-medium text-muted-foreground">
+              <dt className="text-3xs font-medium tracking-wider text-muted-foreground uppercase sm:pt-px">
                 <T>Deletes</T>
               </dt>
               <dd className="text-foreground">{proposal.deletes}</dd>
-              <dt className="font-medium text-muted-foreground">
+              <dt className="text-3xs font-medium tracking-wider text-muted-foreground uppercase sm:pt-px">
                 <T>Why it is safe</T>
               </dt>
               <dd className="text-foreground">{proposal.safeBecause}</dd>
             </dl>
-            <div className="text-3xs text-muted-foreground">
+            <div className="font-mono text-3xs text-muted-foreground">
               <T>
                 Entries older than <Var>{proposal.maxAgeDays}</Var> days, keeping the newest{" "}
                 <Var>{proposal.keepLatest}</Var>

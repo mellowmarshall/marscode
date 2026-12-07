@@ -1,28 +1,45 @@
 import type { ScopedThreadRef } from "@t3tools/contracts";
 import {
   HTML_RENDER_COLUMN_WIDTH,
+  HTML_RENDER_MAX_SCALE,
+  HTML_RENDER_MIN_SCALE,
   htmlRenderFrameHeight,
   type HtmlRenderReference,
 } from "@t3tools/shared/htmlRender";
 import { useGT } from "gt-react";
-import { MinusIcon, PlusIcon, XIcon } from "lucide-react";
-import { useRef, useState } from "react";
+import { MinusIcon, PlusIcon, ScanIcon, XIcon } from "lucide-react";
+import { type KeyboardEvent, useEffect, useEffectEvent, useRef, useState } from "react";
 
+import {
+  htmlRenderFitScale,
+  shouldFitHtmlRender,
+  stepHtmlRenderZoom,
+} from "~/lib/htmlRenderPreferences";
 import { observeResize } from "~/lib/observeResize";
 
 import { HtmlRenderDocument } from "../files/BrowserDocumentFrame";
 import { Button } from "../ui/button";
 import { Dialog, DialogPopup, DialogTitle } from "../ui/dialog";
 
+const WHEEL_STEP_DELTA = 60;
+
+const isTextEntry = (target: EventTarget | null) =>
+  target instanceof HTMLElement &&
+  (target.isContentEditable || /^(?:INPUT|TEXTAREA|SELECT)$/.test(target.tagName));
+
 export function HtmlRenderDialog(props: {
   readonly src: string;
   readonly htmlRender: HtmlRenderReference;
   readonly threadRef?: ScopedThreadRef | undefined;
+  readonly inlineWidth?: number | undefined;
+  readonly inlineScale?: number | undefined;
   readonly onClose: () => void;
 }) {
   const gt = useGT();
   const { title } = props.htmlRender;
-  const [zoom, setZoom] = useState(1);
+  const inlineWidth = props.inlineWidth ?? HTML_RENDER_COLUMN_WIDTH;
+  const inlineScale = props.inlineScale ?? 1;
+  const [zoom, setZoom] = useState<"auto" | "fit" | number>("auto");
   const closeButtonRef = useRef<HTMLButtonElement>(null);
   const [width, setWidth] = useState(HTML_RENDER_COLUMN_WIDTH);
   // A callback ref, since the popup can mount after this component's first commit.
@@ -33,10 +50,59 @@ export function HtmlRenderDialog(props: {
       if (entry) setWidth(Math.round(entry.contentRect.width));
     });
   };
+  const fitting =
+    zoom === "fit" || (zoom === "auto" && shouldFitHtmlRender(width, inlineWidth, inlineScale));
+  const scale = fitting
+    ? htmlRenderFitScale({ width, inlineWidth, inlineScale })
+    : typeof zoom === "number"
+      ? zoom
+      : inlineScale;
   const [contentHeight, setContentHeight] = useState<number>();
-  // Zoom divides the page's layout width, so the page reflows to fill the card
-  // at every level, and the frame is as tall as the page so only the card scrolls.
-  const height = htmlRenderFrameHeight(props.htmlRender, width / zoom, contentHeight);
+  // The page zooms inside its frame and reflows to the card's width, and the frame is as tall
+  // as the page so only the card scrolls.
+  const height =
+    contentHeight !== undefined
+      ? htmlRenderFrameHeight(props.htmlRender, width, contentHeight)
+      : Math.round(htmlRenderFrameHeight(props.htmlRender, width / scale) * scale);
+  const zoomBy = (direction: 1 | -1) => setZoom(stepHtmlRenderZoom(scale, direction));
+  const resetZoom = () => setZoom(inlineScale);
+  const toggleFit = () => setZoom(fitting ? inlineScale : "fit");
+
+  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.metaKey || event.ctrlKey || event.altKey || isTextEntry(event.target)) return;
+    const action =
+      event.key === "+" || event.key === "="
+        ? () => zoomBy(1)
+        : event.key === "-" || event.key === "_"
+          ? () => zoomBy(-1)
+          : event.key === "0"
+            ? resetZoom
+            : event.key.toLowerCase() === "f"
+              ? toggleFit
+              : null;
+    if (action === null) return;
+    event.preventDefault();
+    action();
+  };
+
+  const [card, setCard] = useState<HTMLDivElement | null>(null);
+  const wheelDelta = useRef(0);
+  const onWheel = useEffectEvent((event: WheelEvent) => {
+    if (!(event.ctrlKey || event.metaKey)) return;
+    event.preventDefault();
+    wheelDelta.current += event.deltaY;
+    if (Math.abs(wheelDelta.current) < WHEEL_STEP_DELTA) return;
+    zoomBy(wheelDelta.current < 0 ? 1 : -1);
+    wheelDelta.current = 0;
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a non-passive wheel listener, so Ctrl/Cmd+wheel zooms the page instead of the app
+  useEffect(() => {
+    if (card === null) return;
+    const listener = (event: WheelEvent) => onWheel(event);
+    card.addEventListener("wheel", listener, { passive: false });
+    return () => card.removeEventListener("wheel", listener);
+  }, [card]);
+
   return (
     <Dialog open onOpenChange={(open) => !open && props.onClose()}>
       <DialogPopup
@@ -47,8 +113,7 @@ export function HtmlRenderDialog(props: {
         initialFocus={closeButtonRef}
       >
         <DialogTitle className="sr-only">{gt("Expanded {title} preview", { title })}</DialogTitle>
-        {/* 1144px is the widest the server measures a page; pages are written for the reply column and stretch badly beyond it. */}
-        <div className="relative w-[min(92vw,1176px)]">
+        <div className="relative w-[min(95vw,140rem)]" onKeyDown={onKeyDown}>
           <Button
             ref={closeButtonRef}
             aria-label={gt("Close")}
@@ -59,45 +124,59 @@ export function HtmlRenderDialog(props: {
           >
             <XIcon />
           </Button>
-          <div className="max-h-[min(86vh,calc(100vh-160px))] overflow-y-auto overscroll-contain rounded-lg bg-background p-4 shadow-2xl ring-1 ring-border/70">
-            <div ref={measureBox}>
-              <div style={{ zoom, height }}>
-                <HtmlRenderDocument
-                  src={props.src}
-                  title={title}
-                  threadRef={props.threadRef}
-                  className="block size-full"
-                  onContentHeight={setContentHeight}
-                />
-              </div>
+          <div
+            ref={setCard}
+            className="max-h-[min(88vh,calc(100vh-116px))] overflow-y-auto overscroll-contain rounded-xl border border-border bg-background p-4 shadow-2xl"
+          >
+            <div ref={measureBox} style={{ height }}>
+              <HtmlRenderDocument
+                src={props.src}
+                title={title}
+                threadRef={props.threadRef}
+                className="block size-full"
+                scale={scale}
+                onContentHeight={setContentHeight}
+              />
             </div>
           </div>
-          <div className="mt-2 flex min-w-0 items-center justify-center gap-3 text-xs text-white/80">
-            <span className="truncate">{title}</span>
-            <div className="flex shrink-0 items-center gap-1">
+          <div className="mx-auto mt-3 flex w-fit max-w-full min-w-0 items-center gap-2 rounded-full border border-border bg-card/85 py-1 ps-4 pe-1 text-card-foreground text-xs shadow-lg backdrop-blur-md">
+            <span className="min-w-0 truncate text-muted-foreground">{title}</span>
+            <div className="flex shrink-0 items-center gap-0.5">
+              <Button
+                aria-label={gt("Fit to window")}
+                aria-pressed={fitting}
+                data-pressed={fitting ? "" : undefined}
+                size="sm-pill"
+                variant="ghost"
+                onClick={toggleFit}
+              >
+                <ScanIcon />
+                {gt("Fit")}
+              </Button>
               <Button
                 aria-label={gt("Zoom out")}
-                size="icon-sm"
-                variant="overlay"
-                disabled={zoom === 0.5}
-                onClick={() => setZoom((value) => value - 0.25)}
+                size="icon-sm-pill"
+                variant="ghost"
+                disabled={scale <= HTML_RENDER_MIN_SCALE}
+                onClick={() => zoomBy(-1)}
               >
                 <MinusIcon />
               </Button>
               <Button
                 aria-label={gt("Reset zoom")}
-                size="sm"
-                variant="overlay"
-                onClick={() => setZoom(1)}
+                size="sm-pill"
+                variant="ghost"
+                className="min-w-14 justify-center"
+                onClick={resetZoom}
               >
-                {Math.round(zoom * 100)}%
+                <span className="tabular-nums">{Math.round(scale * 100)}%</span>
               </Button>
               <Button
                 aria-label={gt("Zoom in")}
-                size="icon-sm"
-                variant="overlay"
-                disabled={zoom === 2}
-                onClick={() => setZoom((value) => value + 0.25)}
+                size="icon-sm-pill"
+                variant="ghost"
+                disabled={scale >= HTML_RENDER_MAX_SCALE}
+                onClick={() => zoomBy(1)}
               >
                 <PlusIcon />
               </Button>

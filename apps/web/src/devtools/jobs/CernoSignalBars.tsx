@@ -2,6 +2,8 @@
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
 import type { JobCernoTone, JobCernoVerdict } from "./jobTypes";
 
+const CERNO_BAR_HEIGHTS = ["h-1", "h-1.5", "h-2", "h-2.5"] as const;
+
 function cernoToneBarClass(tone: JobCernoTone | undefined): string {
   switch (tone) {
     case "destructive":
@@ -49,18 +51,14 @@ export function CernoSignalBars({ cerno }: { readonly cerno: JobCernoVerdict }) 
             aria-hidden
             className="inline-flex h-2.5 shrink-0 items-end gap-0.5"
           >
-            <span
-              className={`h-1 w-0.5 rounded-xs ${pips >= 1 ? activeClass : "bg-muted-foreground/25"}`}
-            />
-            <span
-              className={`h-1.5 w-0.5 rounded-xs ${pips >= 2 ? activeClass : "bg-muted-foreground/25"}`}
-            />
-            <span
-              className={`h-2 w-0.5 rounded-xs ${pips >= 3 ? activeClass : "bg-muted-foreground/25"}`}
-            />
-            <span
-              className={`h-2.5 w-0.5 rounded-xs ${pips >= 4 ? activeClass : "bg-muted-foreground/25"}`}
-            />
+            {CERNO_BAR_HEIGHTS.map((height, index) => (
+              <span
+                key={height}
+                className={`${height} w-0.5 rounded-full transition-colors duration-300 ${
+                  pips > index ? activeClass : "bg-muted-foreground/25"
+                }`}
+              />
+            ))}
           </span>
         }
       />

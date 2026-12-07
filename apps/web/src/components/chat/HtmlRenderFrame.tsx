@@ -1,16 +1,20 @@
 import type { EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
 import {
   HTML_RENDER_COLUMN_WIDTH,
+  HTML_RENDER_MAX_SCALE,
+  HTML_RENDER_MIN_SCALE,
   htmlRenderFileName,
   htmlRenderFrameHeight,
   type HtmlRenderReference,
 } from "@t3tools/shared/htmlRender";
 import { T, useGT, Var } from "gt-react";
-import { Maximize2Icon } from "lucide-react";
+import { Maximize2Icon, MinusIcon, PlusIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { useAssetUrlRefresh } from "~/assets/assetUrls";
 import { useLongLivedAssetUrl } from "~/assets/longLivedAssetUrls";
+import { useHtmlRenderBaseScale } from "~/hooks/useHtmlRenderTheme";
+import { stepHtmlRenderZoom } from "~/lib/htmlRenderPreferences";
 
 import { HtmlRenderDocument } from "../files/BrowserDocumentFrame";
 import { Button } from "../ui/button";
@@ -22,12 +26,16 @@ import { observeResize } from "~/lib/observeResize";
 const MIN_URL_LIFE_MS = 5 * 60_000;
 const MAX_MEASURED_CONTENT_HEIGHTS = 200;
 
-// The height each render's page last reported, so a remounted frame opens at it before its page loads.
+// The height each render's page last reported at a scale and width, so a remounted frame opens at it
+// before its page loads.
 const measuredContentHeights = new Map<string, number>();
 
-function rememberContentHeight(attachmentId: string, height: number) {
-  measuredContentHeights.delete(attachmentId);
-  measuredContentHeights.set(attachmentId, height);
+const contentHeightKey = (attachmentId: string, scale: number, width: number) =>
+  `${attachmentId}:${scale.toFixed(2)}:${Math.round(width / 40)}`;
+
+function rememberContentHeight(key: string, height: number) {
+  measuredContentHeights.delete(key);
+  measuredContentHeights.set(key, height);
   if (measuredContentHeights.size > MAX_MEASURED_CONTENT_HEIGHTS) {
     const oldest = measuredContentHeights.keys().next().value;
     if (oldest !== undefined) measuredContentHeights.delete(oldest);
@@ -49,11 +57,17 @@ export function HtmlRenderFrame(props: {
       if (entry) setWidth(entry.contentRect.width);
     });
   };
+  const baseScale = useHtmlRenderBaseScale(width);
+  const [manualScale, setManualScale] = useState<number | null>(null);
+  const scale = manualScale ?? baseScale;
+  const heightKey = contentHeightKey(attachmentId, scale, width);
   // Client fonts can exceed the server-measured height and cause nested scrolling.
-  const [contentHeight, setContentHeight] = useState(() =>
-    measuredContentHeights.get(attachmentId),
-  );
-  const height = htmlRenderFrameHeight(props.htmlRender, width, contentHeight);
+  const [lastContentHeight, setLastContentHeight] = useState<number>();
+  const contentHeight = measuredContentHeights.get(heightKey) ?? lastContentHeight;
+  const height =
+    contentHeight !== undefined
+      ? htmlRenderFrameHeight(props.htmlRender, width, contentHeight)
+      : Math.round(htmlRenderFrameHeight(props.htmlRender, width / scale) * scale);
   const fileName = htmlRenderFileName(title);
   const resource = {
     _tag: "attachment" as const,
@@ -93,13 +107,42 @@ export function HtmlRenderFrame(props: {
             threadRef={props.threadRef}
             className="block size-full"
             containScroll
+            scale={scale}
             onContentHeight={(height) => {
-              rememberContentHeight(attachmentId, height);
-              setContentHeight(height);
+              rememberContentHeight(heightKey, height);
+              setLastContentHeight(height);
             }}
             onFullscreenChange={onFullscreenChange}
           />
-          <div className="absolute end-2 top-2 flex gap-1 opacity-0 transition-opacity duration-150 focus-within:opacity-100 group-hover/html-render:opacity-100 pointer-coarse:opacity-100">
+          <div className="absolute end-2 top-2 flex items-center gap-1 opacity-0 transition-opacity duration-150 focus-within:opacity-100 group-hover/html-render:opacity-100 pointer-coarse:opacity-100">
+            <Button
+              aria-label={gt("Zoom out")}
+              size="icon-xs"
+              variant="glass"
+              disabled={scale <= HTML_RENDER_MIN_SCALE}
+              onClick={() => setManualScale(stepHtmlRenderZoom(scale, -1))}
+            >
+              <MinusIcon className="size-3.5" />
+            </Button>
+            {manualScale !== null ? (
+              <Button
+                aria-label={gt("Reset zoom")}
+                size="xs"
+                variant="glass"
+                onClick={() => setManualScale(null)}
+              >
+                <span className="tabular-nums">{Math.round(scale * 100)}%</span>
+              </Button>
+            ) : null}
+            <Button
+              aria-label={gt("Zoom in")}
+              size="icon-xs"
+              variant="glass"
+              disabled={scale >= HTML_RENDER_MAX_SCALE}
+              onClick={() => setManualScale(stepHtmlRenderZoom(scale, 1))}
+            >
+              <PlusIcon className="size-3.5" />
+            </Button>
             <Tooltip>
               <TooltipTrigger
                 render={
@@ -135,6 +178,8 @@ export function HtmlRenderFrame(props: {
               src={expandedSrc}
               htmlRender={props.htmlRender}
               threadRef={props.threadRef}
+              inlineWidth={width}
+              inlineScale={scale}
               onClose={() => setExpandedSrc(null)}
             />
           ) : null}

@@ -1,13 +1,9 @@
-/** DevDeck-style hairline Ship Queue table row with inline step strip, isolated timer, and modal logs trigger. */
+/** DevDeck-style hairline Ship Queue table row with a connected pipeline lane, isolated timer, and modal logs trigger. */
 import { startTransition } from "react";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { T, useGT } from "gt-react";
 import {
-  CheckIcon,
-  ChevronDownIcon,
   ChevronRightIcon,
-  CircleDotIcon,
-  CircleSlashIcon,
   ExternalLinkIcon,
   FileTextIcon,
   TriangleAlertIcon,
@@ -35,17 +31,17 @@ import {
 } from "./shipQueueJobDisplay";
 import { shipJobCiHost, shipJobRepoName, shipJobSync } from "./shipQueueJobFacts";
 import { ShipQueueJobDetails } from "./ShipQueueJobDetails";
-import { deriveShipJobSteps } from "./ShipQueueSteps";
+import { ShipQueueStepper } from "./ShipQueueStepper";
 import { TruncatedText } from "./TruncatedText";
 
 /**
- * Shared by the table header (`ShipQueuePanel`) and every row. Below 40rem of table width (the
+ * Shared by the table header (`ShipQueuePanel`) and every row. Below 44rem of table width (the
  * panel's `@container/sq`), PR and When move under the title so the Title column keeps its width.
  */
 export const SHIP_QUEUE_GRID_COLUMNS =
-  "grid grid-cols-[1.25rem_4rem_8.5rem_4.25rem_minmax(0,1fr)_5.75rem_4.75rem_3.75rem] gap-x-2.5 @max-[40rem]/sq:grid-cols-[1.25rem_3.5rem_6.25rem_minmax(0,1fr)_5.25rem_2.75rem] @max-[40rem]/sq:gap-x-2";
-/** Cells that only have their own column at 40rem of table width and up. */
-export const SHIP_QUEUE_WIDE_ONLY = "@max-[40rem]/sq:hidden";
+  "grid grid-cols-[1rem_3.5rem_7.5rem_3.75rem_minmax(0,1fr)_5.75rem_4.75rem_3.25rem] gap-x-2.5 @max-[44rem]/sq:grid-cols-[1rem_3.25rem_6.25rem_minmax(0,1fr)_5.25rem_2.75rem] @max-[44rem]/sq:gap-x-2";
+/** Cells that only have their own column at 44rem of table width and up. */
+export const SHIP_QUEUE_WIDE_ONLY = "@max-[44rem]/sq:hidden";
 
 function extractIssueRefs(
   job: ShipQueueJob,
@@ -135,89 +131,6 @@ function DepHoldStateCell({
   );
 }
 
-function ShipQueueInlineSteps({ job }: { readonly job: ShipQueueJob }) {
-  const gt = useGT();
-  const steps = deriveShipJobSteps(job, {
-    queued: gt("queued"),
-    watcher: gt("watcher"),
-    ci: gt("CI"),
-    push: gt("push"),
-    pr: gt("PR"),
-    merge: gt("merge"),
-    land: gt("deploy"),
-  });
-  return (
-    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 font-mono text-3xs">
-      {steps.map((step) => {
-        if (step.state === "done") {
-          return (
-            <span key={step.id} className="inline-flex items-center gap-0.5 text-muted-foreground">
-              <CheckIcon className="size-2.5 text-success" />
-              <span>{step.label}</span>
-            </span>
-          );
-        }
-        if (step.state === "active") {
-          return (
-            <span
-              key={step.id}
-              className="inline-flex items-center gap-1 font-semibold text-foreground"
-            >
-              <CircleDotIcon className="size-2.5 animate-pulse text-info-foreground" />
-              <span>{step.label}</span>
-            </span>
-          );
-        }
-        if (step.state === "waiting") {
-          return (
-            <span key={step.id} className="inline-flex items-center gap-1 font-medium text-warning">
-              <span>{step.label}</span>
-            </span>
-          );
-        }
-        if (step.state === "stopped") {
-          return (
-            <span
-              key={step.id}
-              className="inline-flex items-center gap-0.5 font-medium text-muted-foreground"
-            >
-              <CircleSlashIcon className="size-2.5" />
-              <span>{step.label}</span>
-            </span>
-          );
-        }
-        if (step.state === "warning") {
-          return (
-            <span
-              key={step.id}
-              className="inline-flex items-center gap-0.5 font-medium text-warning"
-            >
-              <TriangleAlertIcon className="size-2.5" />
-              <span>{step.label}</span>
-            </span>
-          );
-        }
-        if (step.state === "failed") {
-          return (
-            <span
-              key={step.id}
-              className="inline-flex items-center gap-0.5 font-semibold text-destructive"
-            >
-              <XCircleIcon className="size-2.5" />
-              <span>{step.label}</span>
-            </span>
-          );
-        }
-        return (
-          <span key={step.id} className="text-muted-foreground/45">
-            {step.label}
-          </span>
-        );
-      })}
-    </div>
-  );
-}
-
 function ShipJobPr({ job, prUrl }: { readonly job: ShipQueueJob; readonly prUrl: string | null }) {
   if (prUrl) {
     return (
@@ -225,7 +138,7 @@ function ShipJobPr({ job, prUrl }: { readonly job: ShipQueueJob; readonly prUrl:
         href={prUrl}
         target="_blank"
         rel="noreferrer"
-        className="inline-flex items-center gap-0.5 font-mono text-2xs text-info-foreground hover:underline"
+        className="inline-flex max-w-full items-center gap-0.5 rounded-full border border-info/25 bg-info/8 px-1.5 py-px font-mono text-2xs font-medium text-info-foreground tabular-nums transition-colors hover:border-info/50 hover:bg-info/16 dark:bg-info/14 dark:hover:bg-info/24"
       >
         <PullRequestGlyph.pullRequest className="size-3 shrink-0" />
         <span>{`#${job.pr}`}</span>
@@ -233,9 +146,11 @@ function ShipJobPr({ job, prUrl }: { readonly job: ShipQueueJob; readonly prUrl:
     );
   }
   if (job.pr !== undefined && String(job.pr).trim() !== "") {
-    return <span className="font-mono text-2xs text-foreground/85">{`#${job.pr}`}</span>;
+    return (
+      <span className="inline-flex items-center rounded-full border border-border/60 bg-muted/30 px-1.5 py-px font-mono text-2xs text-foreground/85 tabular-nums">{`#${job.pr}`}</span>
+    );
   }
-  return <span className="font-mono text-2xs text-muted-foreground/45">-</span>;
+  return <span className="font-mono text-2xs text-muted-foreground/40">-</span>;
 }
 
 function SyncWarning({ job }: { readonly job: ShipQueueJob }) {
@@ -290,28 +205,30 @@ export function ShipQueueTableRow({
   const repoName = shipJobRepoName(job);
   const ciHost = shipJobCiHost(job);
 
+  const showPipeline = live || status.toLowerCase().includes("fail");
+
   return (
     <div
       data-testid="ship-queue-row"
       data-live={live}
-      className={`border-b border-border/60 border-l-2 last:border-b-0 ${
-        live ? "border-l-info/70 bg-info/[0.025]" : "border-l-transparent"
+      className={`border-b border-border/75 border-l-2 last:border-b-0 ${
+        live
+          ? "border-l-info bg-linear-to-r from-info/10 via-info/4 to-transparent dark:from-info/14 dark:via-info/5"
+          : "border-l-transparent"
       }`}
     >
       <div
-        className={`${SHIP_QUEUE_GRID_COLUMNS} items-start px-3 py-2.5 text-xs transition-colors hover:bg-muted/25`}
+        className={`${SHIP_QUEUE_GRID_COLUMNS} items-start gap-y-1.5 px-3 py-2.5 text-xs transition-colors duration-150 hover:bg-muted/25`}
       >
         <button
           type="button"
-          className="mt-0.5 text-muted-foreground hover:text-foreground"
+          className="mt-0.5 rounded-sm text-muted-foreground/70 transition-colors hover:text-foreground"
           aria-label={expanded ? gt("Collapse job details") : gt("Expand job details")}
           onClick={onToggleExpand}
         >
-          {expanded ? (
-            <ChevronDownIcon className="size-3.5" />
-          ) : (
-            <ChevronRightIcon className="size-3.5" />
-          )}
+          <ChevronRightIcon
+            className={`size-3.5 transition-transform duration-150 ${expanded ? "rotate-90" : ""}`}
+          />
         </button>
 
         <button
@@ -330,7 +247,7 @@ export function ShipQueueTableRow({
             <button
               type="button"
               data-testid="ship-queue-ci-host"
-              className="block max-w-full text-left text-3xs text-muted-foreground wrap-anywhere hover:text-foreground hover:underline"
+              className="block max-w-full text-left text-3xs text-muted-foreground transition-colors wrap-anywhere hover:text-foreground hover:underline"
               aria-label={gt("CI host {host}", { host: ciHost })}
               onClick={() =>
                 startTransition(() => openFleetConsole({ section: "machines", host: ciHost }))
@@ -341,7 +258,7 @@ export function ShipQueueTableRow({
           ) : null}
         </div>
 
-        <div className={`min-w-0 pt-px ${SHIP_QUEUE_WIDE_ONLY}`}>
+        <div className={`min-w-0 ${SHIP_QUEUE_WIDE_ONLY}`}>
           <ShipJobPr job={job} prUrl={prUrl} />
         </div>
 
@@ -361,15 +278,15 @@ export function ShipQueueTableRow({
                   href={ref.url}
                   target="_blank"
                   rel="noreferrer"
-                  className="inline-flex shrink-0 items-center gap-0.5 rounded bg-muted/60 px-1 py-px font-mono text-3xs text-muted-foreground transition-colors hover:bg-muted hover:text-info-foreground"
+                  className="inline-flex shrink-0 items-center gap-0.5 rounded-full border border-border bg-muted/60 px-1.5 py-px font-mono text-3xs text-muted-foreground tabular-nums transition-colors hover:border-info/45 hover:bg-info/12 hover:text-info-foreground dark:bg-code"
                 >
                   <span>{`#${ref.num}`}</span>
-                  <ExternalLinkIcon className="size-2.5" />
+                  <ExternalLinkIcon className="size-2.5 opacity-70" />
                 </a>
               ) : (
                 <span
                   key={ref.num}
-                  className="shrink-0 rounded bg-muted/50 px-1 py-px font-mono text-3xs text-muted-foreground"
+                  className="shrink-0 rounded-full border border-border bg-muted/60 px-1.5 py-px font-mono text-3xs text-muted-foreground tabular-nums dark:bg-code"
                 >
                   {`#${ref.num}`}
                 </span>
@@ -381,24 +298,20 @@ export function ShipQueueTableRow({
           ) : null}
           <div
             data-testid="ship-queue-narrow-meta"
-            className="hidden items-center gap-2 font-mono text-3xs text-muted-foreground tabular-nums @max-[40rem]/sq:flex"
+            className="hidden items-center gap-2 font-mono text-3xs text-muted-foreground tabular-nums @max-[44rem]/sq:flex"
           >
             {job.pr !== undefined && String(job.pr).trim() !== "" ? (
               <ShipJobPr job={job} prUrl={prUrl} />
             ) : null}
             <span>{when || "-"}</span>
           </div>
-          {live || status.toLowerCase().includes("fail") ? (
-            <ShipQueueInlineSteps job={job} />
-          ) : (
-            <SyncWarning job={job} />
-          )}
+          {showPipeline ? null : <SyncWarning job={job} />}
           {live && anomaly ? (
             <div
               data-testid="ship-queue-cerno-anomaly"
-              className="flex min-w-0 items-center gap-1 font-mono text-3xs text-warning"
+              className="flex min-w-0 items-center gap-1 font-mono text-3xs text-warning-foreground"
             >
-              <TriangleAlertIcon className="size-2.5 shrink-0" />
+              <TriangleAlertIcon className="size-2.5 shrink-0 text-warning" />
               <TruncatedText as="span" text={anomaly} variant="code" className="min-w-0 truncate" />
             </div>
           ) : null}
@@ -437,27 +350,29 @@ export function ShipQueueTableRow({
           {onOpenLogs && job.id ? (
             <Button
               size="icon-xs"
-              variant="ghost"
+              variant="ghost-muted"
               aria-label={gt("View logs for ship job #{id}", { id })}
               title={gt("View logs")}
               onClick={onOpenLogs}
             >
-              <FileTextIcon className="size-3.5 text-muted-foreground" />
+              <FileTextIcon className="size-3.5" />
             </Button>
           ) : null}
           {cancellable ? (
             <Button
               size="icon-xs"
-              variant="ghost"
+              variant="ghost-destructive"
               disabled={cancelling}
               aria-label={gt("Cancel ship job #{id}", { id })}
               title={gt("Cancel job")}
               onClick={onCancel}
             >
-              <XCircleIcon className="size-3.5 text-destructive" />
+              <XCircleIcon className="size-3.5" />
             </Button>
           ) : null}
         </div>
+
+        {showPipeline ? <ShipQueueStepper job={job} className="col-[3/-1]" /> : null}
       </div>
 
       {expanded ? <ShipQueueJobDetails job={job} onOpenLogs={onOpenLogs} /> : null}

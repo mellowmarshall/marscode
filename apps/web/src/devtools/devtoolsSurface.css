@@ -1,0 +1,53 @@
+/* Scoped high-contrast surface depth and vivid telemetry colors for DevTools and Cerno views. */
+
+:root {
+  --devtools-base-card: var(--card);
+  --devtools-base-border: var(--border);
+}
+
+[data-devtools-surface],
+[data-fd="root"] {
+  --warning: var(--color-amber-500);
+  --warning-foreground: var(--color-amber-700);
+  --warning-surface: color-mix(in srgb, var(--color-amber-500) 12%, transparent);
+  --error: var(--color-red-500);
+  --error-foreground: var(--color-red-700);
+  --error-surface: color-mix(in srgb, var(--color-red-500) 12%, transparent);
+  --destructive: var(--error);
+  --destructive-foreground: var(--error-foreground);
+  --contrast-border: color-mix(
+    in srgb,
+    color-mix(
+      in srgb,
+      var(--devtools-base-border) var(--appearance-contrast-base, 100%),
+      transparent
+    ),
+    var(--foreground) calc(var(--appearance-contrast-border-boost, 0%) + 4%)
+  );
+}
+
+.dark [data-devtools-surface],
+.dark [data-fd="root"],
+.dark[data-devtools-surface],
+.dark[data-fd="root"] {
+  --card: color-mix(in srgb, var(--foreground) 4%, var(--devtools-base-card));
+  --surface-raised: color-mix(in srgb, var(--foreground) 7.5%, var(--devtools-base-card));
+  --code-background: color-mix(in srgb, black 36%, var(--background));
+  --contrast-border: color-mix(
+    in srgb,
+    color-mix(
+      in srgb,
+      var(--devtools-base-border) var(--appearance-contrast-base, 100%),
+      transparent
+    ),
+    var(--foreground) calc(var(--appearance-contrast-border-boost, 0%) + 10%)
+  );
+  --warning: var(--color-amber-500);
+  --warning-foreground: var(--color-amber-400);
+  --warning-surface: color-mix(in srgb, var(--color-amber-500) 20%, transparent);
+  --error: color-mix(in srgb, var(--color-red-500) 90%, var(--color-white));
+  --error-foreground: var(--color-red-400);
+  --error-surface: color-mix(in srgb, var(--color-red-500) 20%, transparent);
+  --destructive: var(--error);
+  --destructive-foreground: var(--error-foreground);
+}

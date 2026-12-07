@@ -22,6 +22,7 @@ import { readIssueListPreferences } from "../components/issue/issueListPreferenc
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import { useQuietThreadShell } from "../state/entities";
+import "./devtoolsSurface.css";
 import { runTrackedDevdeckAction } from "./devtoolsClient";
 import type { ShipQueueJob } from "./devtoolsShipQueueTypes";
 import { DevtoolsErrorBoundary } from "./DevtoolsErrorBoundary";
@@ -52,6 +53,9 @@ import {
   selectVisibleThreadShipJobs,
   shipJobKey,
 } from "./threadShipStatus";
+
+const RAIL_CARD_CLASS =
+  "rounded-lg border border-border bg-card px-2 py-1.5 shadow-xs inset-shadow-2xs inset-shadow-foreground/8 transition-colors hover:border-border";
 
 const dismissedShipJobKeys = new Set<string>();
 const dismissedManagedJobIds = new Set<string>();
@@ -224,7 +228,7 @@ function ThreadDevtoolsPanelInner({
   }
 
   return (
-    <>
+    <div data-devtools-surface="" className="contents">
       {hasManagedJobs ? (
         <ThreadDetailsSection
           data-thread-devtools-panel
@@ -244,7 +248,7 @@ function ThreadDevtoolsPanelInner({
         >
           <div className="space-y-1.5 px-2.5">
             {actionError && !activeJob ? (
-              <div className="text-3xs text-destructive">{actionError}</div>
+              <div className="text-3xs text-destructive-foreground">{actionError}</div>
             ) : null}
             {threadManagedJobs.map((job) => (
               <ThreadManagedJobCard
@@ -281,7 +285,7 @@ function ThreadDevtoolsPanelInner({
           actions={
             <div className="flex items-center gap-1">
               {threadJobs.length > 1 ? (
-                <div className="flex items-center gap-0.5 text-3xs text-muted-foreground tabular-nums">
+                <div className="flex items-center gap-0.5 rounded-full border border-border bg-muted/60 text-3xs text-muted-foreground tabular-nums dark:bg-code">
                   <Button
                     size="xs"
                     variant="ghost"
@@ -338,14 +342,11 @@ function ThreadDevtoolsPanelInner({
         >
           <div className="space-y-2 px-2.5 text-2xs">
             {!activeJob && actionError ? (
-              <div className="text-3xs text-destructive">{actionError}</div>
+              <div className="text-3xs text-destructive-foreground">{actionError}</div>
             ) : null}
 
             {threadLeases.map((lease) => (
-              <div
-                key={lease.key}
-                className="space-y-0.5 rounded-md border bg-muted/20 px-2 py-1.5"
-              >
+              <div key={lease.key} className={`space-y-0.5 ${RAIL_CARD_CLASS}`}>
                 <div className="flex items-center justify-between gap-1.5">
                   <div className="flex min-w-0 items-center gap-1.5">
                     <SmartphoneIcon className="size-3 shrink-0 text-muted-foreground" />
@@ -375,7 +376,7 @@ function ThreadDevtoolsPanelInner({
               return (
                 <div
                   key={sid}
-                  className="flex items-center justify-between gap-1.5 rounded-md border bg-muted/20 px-2 py-1.5"
+                  className={`flex items-center justify-between gap-1.5 ${RAIL_CARD_CLASS}`}
                 >
                   <div className="min-w-0">
                     <div className="flex items-center gap-1">
@@ -387,7 +388,7 @@ function ThreadDevtoolsPanelInner({
                       {cpu ? <span>{cpu}</span> : null}
                       {mem ? <span>{mem}</span> : null}
                       {sess.orphaned ? (
-                        <span className="text-warning">
+                        <span className="text-warning-foreground">
                           <T>orphaned</T>
                         </span>
                       ) : sess.idle ? (
@@ -400,12 +401,12 @@ function ThreadDevtoolsPanelInner({
                   {sess.id && sess.close_allowed ? (
                     <Button
                       size="xs"
-                      variant="ghost"
+                      variant="ghost-destructive"
                       disabled={closingSessionId === sess.id}
                       aria-label={gt("Close session")}
                       onClick={() => void handleCloseSession(sess.id!)}
                     >
-                      <XCircleIcon className="size-3 text-muted-foreground hover:text-destructive" />
+                      <XCircleIcon className="size-3" />
                     </Button>
                   ) : null}
                 </div>
@@ -414,7 +415,7 @@ function ThreadDevtoolsPanelInner({
           </div>
         </ThreadDetailsSection>
       ) : null}
-    </>
+    </div>
   );
 }
 

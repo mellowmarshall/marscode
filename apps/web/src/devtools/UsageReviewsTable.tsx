@@ -13,6 +13,7 @@ import type {
   ReviewStatsPayload,
   ReviewStatsSide,
 } from "./devtoolsReviewStatsTypes";
+import { UsagePassRateBar } from "./UsagePassRateBar";
 import { groupRowsByModelAndEffort } from "./usageReviewsMerge";
 
 type SeverityMetricRow = Pick<
@@ -34,6 +35,23 @@ const NUM = "w-px whitespace-nowrap px-2 text-right";
 const AVG_COL = "hidden @md/reviews:table-cell";
 const SEV_COL = "hidden @xl/reviews:table-cell";
 const BODY = "font-mono tabular-nums";
+const SEVERITY_PILL = "inline-block min-w-4.5 rounded-sm px-1 text-center font-medium";
+const SEVERITY_PILL_TONE = {
+  breaking: "bg-destructive/16 text-destructive-foreground dark:bg-destructive/26",
+  critical: "bg-destructive/12 text-destructive-foreground dark:bg-destructive/18",
+  high: "bg-warning/16 text-warning-foreground dark:bg-warning/24",
+} as const;
+
+function SeverityPill({
+  count,
+  tone,
+}: {
+  readonly count: number;
+  readonly tone: keyof typeof SEVERITY_PILL_TONE;
+}) {
+  if (!count) return <span className="text-muted-foreground/40">·</span>;
+  return <span className={cn(SEVERITY_PILL, SEVERITY_PILL_TONE[tone])}>{count}</span>;
+}
 
 function SeverityRowCells({
   row,
@@ -47,16 +65,36 @@ function SeverityRowCells({
   return (
     <>
       <td className={cn(NUM, pad, tone)}>{row.reviews}</td>
-      <td className={cn(NUM, pad, tone)}>{`${row.passRatePct.toFixed(0)}%`}</td>
+      <td className={cn(NUM, pad, tone)}>
+        <UsagePassRateBar
+          pct={row.passRatePct}
+          className={cn("mr-1.5 h-1 w-7", sub && "opacity-70")}
+        />
+        {`${row.passRatePct.toFixed(0)}%`}
+      </td>
       <td className={cn(NUM, pad, tone, AVG_COL)}>{row.avgIssues.toFixed(2)}</td>
       <td className={cn(NUM, pad, tone, AVG_COL)}>
-        {row.challenges ? `${row.overrides ?? 0}/${row.challenges}` : "·"}
+        {row.challenges ? (
+          `${row.overrides ?? 0}/${row.challenges}`
+        ) : (
+          <span className="text-muted-foreground/40">·</span>
+        )}
       </td>
-      <td className={cn(NUM, pad, SEV_COL, "text-destructive")}>{row.breaking || "·"}</td>
-      <td className={cn(NUM, pad, SEV_COL, "text-destructive")}>{row.critical || "·"}</td>
-      <td className={cn(NUM, pad, SEV_COL, "text-warning")}>{row.high || "·"}</td>
-      <td className={cn(NUM, pad, SEV_COL)}>{row.medium || "·"}</td>
-      <td className={cn(NUM, pad, SEV_COL, "text-muted-foreground")}>{row.low || "·"}</td>
+      <td className={cn(NUM, pad, SEV_COL)}>
+        <SeverityPill count={row.breaking} tone="breaking" />
+      </td>
+      <td className={cn(NUM, pad, SEV_COL)}>
+        <SeverityPill count={row.critical} tone="critical" />
+      </td>
+      <td className={cn(NUM, pad, SEV_COL)}>
+        <SeverityPill count={row.high} tone="high" />
+      </td>
+      <td className={cn(NUM, pad, SEV_COL, tone)}>
+        {row.medium || <span className="text-muted-foreground/40">·</span>}
+      </td>
+      <td className={cn(NUM, pad, SEV_COL, "text-muted-foreground")}>
+        {row.low || <span className="text-muted-foreground/40">·</span>}
+      </td>
       <td className={cn(NUM, pad, "pr-3", sub ? tone : "font-semibold")}>{row.total}</td>
     </>
   );
@@ -86,10 +124,10 @@ export function UsageReviewsTable({
     });
 
   return (
-    <section className="@container/reviews overflow-hidden rounded-lg border border-border/70 bg-card/40">
-      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b border-border/60 bg-muted/20 px-3 py-2 text-xs font-semibold">
+    <section className="@container/reviews overflow-hidden rounded-xl border border-border bg-card shadow-xs inset-shadow-2xs inset-shadow-foreground/8">
+      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b border-border/75 px-3 py-2.5 text-xs font-semibold">
         <T>Review & Ship Stats (grouped by model & effort)</T>
-        <span className="font-mono text-3xs font-normal text-muted-foreground">
+        <span className="rounded-full bg-muted/80 px-1.5 py-px font-mono text-3xs font-medium text-muted-foreground tabular-nums dark:bg-code">
           {loading
             ? gt("Loading…")
             : side === "pair"
@@ -103,7 +141,7 @@ export function UsageReviewsTable({
       <div className="overflow-x-auto">
         <table className="w-full border-collapse text-xs">
           <thead>
-            <tr className="border-b border-border/60 bg-muted/15 text-left font-mono text-3xs uppercase text-muted-foreground">
+            <tr className="border-b border-border/75 bg-muted/60 text-left font-mono text-3xs tracking-wider uppercase text-muted-foreground dark:bg-code">
               <th scope="col" className="px-3 py-2 font-medium">
                 {side === "pair" ? gt("Pair") : gt("Model")}
               </th>
@@ -150,7 +188,10 @@ export function UsageReviewsTable({
           ) : side === "pair" ? (
             <tbody className={BODY}>
               {stats.groups.map((row) => (
-                <tr key={row.key} className="hover:bg-muted/20">
+                <tr
+                  key={row.key}
+                  className="border-t border-border/75 transition-colors first:border-t-0 hover:bg-muted/25"
+                >
                   <td className="px-3 py-2 font-sans font-medium text-foreground wrap-anywhere">
                     {row.key}
                   </td>
@@ -166,20 +207,22 @@ export function UsageReviewsTable({
               const avgIssues = grp.reviews > 0 ? grp.total / grp.reviews : 0;
               return (
                 <Fragment key={grp.model}>
-                  <tbody className={cn(BODY, "border-t border-border/50")}>
-                    <tr className="hover:bg-muted/20">
+                  <tbody className={cn(BODY, "border-t border-border/75")}>
+                    <tr
+                      className={cn("transition-colors hover:bg-muted/25", open && "bg-muted/35")}
+                    >
                       <td className="px-1.5 py-1 font-sans">
                         <button
                           type="button"
                           aria-expanded={open}
                           aria-controls={effortsId}
-                          className="flex w-full min-w-0 cursor-pointer items-start gap-1 rounded px-1.5 py-1 text-left font-medium text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                          className="flex w-full min-w-0 cursor-pointer items-start gap-1 rounded-md px-1.5 py-1 text-left font-medium text-foreground focus-visible:outline-2 focus-visible:outline-ring"
                           onClick={() => toggle(grp.model)}
                         >
                           <ChevronRightIcon
                             aria-hidden
                             className={cn(
-                              "mt-px size-3.5 shrink-0 text-muted-foreground",
+                              "mt-px size-3.5 shrink-0 text-muted-foreground transition-transform duration-150",
                               open && "rotate-90",
                             )}
                           />
@@ -196,8 +239,11 @@ export function UsageReviewsTable({
                   </tbody>
                   <tbody id={effortsId} hidden={!open} className={BODY}>
                     {grp.efforts.map((eff) => (
-                      <tr key={eff.effort} className="border-t border-border/50 bg-muted/10">
-                        <td className="py-1.5 pr-3 pl-8 font-sans text-2xs text-muted-foreground">
+                      <tr
+                        key={eff.effort}
+                        className="bg-muted/10 transition-colors hover:bg-muted/25"
+                      >
+                        <td className="relative py-1.5 pr-3 pl-8 font-sans text-2xs text-muted-foreground before:absolute before:inset-y-0 before:left-[1.1875rem] before:w-px before:bg-border">
                           <Badge size="sm" variant="outline">
                             {eff.effort && eff.effort !== "default"
                               ? eff.effort

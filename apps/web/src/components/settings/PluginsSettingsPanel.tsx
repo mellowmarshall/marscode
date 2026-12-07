@@ -1,6 +1,7 @@
 import type { PluginId, ServerSettingsPatch } from "@t3tools/contracts";
 import { T, useGT, useMessages } from "gt-react";
 
+import "../../devtools/devtoolsSurface.css";
 import { PLUGIN_REGISTRY, type PluginDefinition } from "../../plugins/pluginRegistry";
 import { Badge } from "../ui/badge";
 import { Switch } from "../ui/switch";
@@ -60,16 +61,33 @@ function PluginCard({
   const searchMeta = searchableSetting(`plugin-${plugin.id}`);
   const SettingsComponent = plugin.Settings;
 
+  const active = serverHasPlugins && (enabled || mixed);
+
   return (
     <div
       id={searchMeta.id}
       data-settings-target={searchMeta.id}
-      className="rounded-lg border border-border/70 bg-card/40 p-4"
+      data-active={active}
+      className={`overflow-hidden rounded-xl border shadow-xs inset-shadow-2xs inset-shadow-foreground/8 transition-colors duration-200 ${
+        active
+          ? mixed
+            ? "border-warning/40 bg-linear-to-b from-warning/10 to-card"
+            : "border-success/35 bg-linear-to-b from-success/10 to-card"
+          : "border-border bg-card/75"
+      }`}
     >
-      <div className="flex items-start justify-between gap-4">
+      <div className="flex items-start justify-between gap-4 p-4">
         <div className="flex min-w-0 items-start gap-3">
-          <div className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-md border border-border/60 bg-muted/40">
-            <Icon className="size-4 text-foreground" />
+          <div
+            className={`mt-0.5 flex size-9 shrink-0 items-center justify-center rounded-lg border shadow-xs inset-shadow-2xs inset-shadow-foreground/8 transition-colors duration-200 ${
+              active
+                ? mixed
+                  ? "border-warning/40 bg-warning/16 text-warning-foreground dark:bg-warning/20"
+                  : "border-success/40 bg-success/16 text-success-foreground dark:bg-success/20"
+                : "border-border bg-muted/60 text-muted-foreground dark:bg-code"
+            }`}
+          >
+            <Icon className="size-4" />
           </div>
           <div className="min-w-0 space-y-1">
             <div className="flex flex-wrap items-center gap-2">
@@ -78,9 +96,9 @@ function PluginCard({
                 {badge.label}
               </Badge>
             </div>
-            <p className="text-xs text-muted-foreground">{m(plugin.description)}</p>
+            <p className="text-xs leading-relaxed text-muted-foreground">{m(plugin.description)}</p>
             {blockedByGuards ? (
-              <p className="text-2xs text-warning">
+              <p className="rounded-md border border-warning/25 bg-warning-surface px-2 py-1 text-2xs text-warning-foreground">
                 <T>
                   Host guards route merges through Ship Queue. Disable Host guards first before
                   turning off Ship Queue.
@@ -102,8 +120,8 @@ function PluginCard({
         />
       </div>
 
-      {serverHasPlugins && (enabled || mixed) ? (
-        <div className="mt-3 border-t border-border/60 pt-2">
+      {active ? (
+        <div className="border-t border-border/75 bg-muted/40 px-4 pt-2 pb-3 dark:bg-code/75">
           <SettingsComponent />
         </div>
       ) : null}
@@ -127,24 +145,26 @@ export function PluginsSettingsPanel() {
       : settings.plugins.hostGuards.enabled;
 
   return (
-    <SettingsPageContainer>
-      <SettingsSection id="plugins" title={gt("Plugins")}>
-        <div className="space-y-3 p-3 sm:p-4">
-          <p className="text-xs text-muted-foreground">
-            {gt(
-              "Enable, disable, and configure MarsCode features per environment. Disabling a plugin preserves its settings so re-enabling restores them.",
-            )}
-          </p>
-          {PLUGIN_REGISTRY.map((plugin) => (
-            <PluginCard
-              key={plugin.id}
-              plugin={plugin}
-              serverHasPlugins={serverHasPlugins}
-              hostGuardsEnabled={hostGuardsEnabled}
-            />
-          ))}
-        </div>
-      </SettingsSection>
-    </SettingsPageContainer>
+    <div data-devtools-surface="" className="contents">
+      <SettingsPageContainer>
+        <SettingsSection id="plugins" title={gt("Plugins")}>
+          <div className="space-y-3 p-3 sm:p-4">
+            <p className="text-xs text-muted-foreground">
+              {gt(
+                "Enable, disable, and configure MarsCode features per environment. Disabling a plugin preserves its settings so re-enabling restores them.",
+              )}
+            </p>
+            {PLUGIN_REGISTRY.map((plugin) => (
+              <PluginCard
+                key={plugin.id}
+                plugin={plugin}
+                serverHasPlugins={serverHasPlugins}
+                hostGuardsEnabled={hostGuardsEnabled}
+              />
+            ))}
+          </div>
+        </SettingsSection>
+      </SettingsPageContainer>
+    </div>
   );
 }

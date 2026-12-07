@@ -1,7 +1,12 @@
+import { DEFAULT_INTERFACE_FONT_SIZE } from "@t3tools/contracts/settings";
 import { HTML_RENDER_DEFAULT_FONTS, htmlRenderTheme } from "@t3tools/shared/htmlRender";
 import { useSyncExternalStore } from "react";
 
 import { appearanceFontStack } from "../appearanceFonts";
+import {
+  resolveHtmlRenderBaseScale,
+  useHtmlRenderScalePreference,
+} from "../lib/htmlRenderPreferences";
 import {
   getStandardThemeColors,
   getThemeColorsForMode,
@@ -27,7 +32,13 @@ function resolveActiveThemeColors(
     : (getThemeColorsForMode(definition, appearance) ?? definition.colors);
 }
 
-export function useHtmlRenderTheme() {
+export function useHtmlRenderBaseScale(containerWidth?: number) {
+  const [preference] = useHtmlRenderScalePreference();
+  const fontSizeInterface = useClientSettings((settings) => settings.fontSizeInterface);
+  return resolveHtmlRenderBaseScale({ preference, fontSizeInterface, containerWidth });
+}
+
+export function useHtmlRenderTheme(options: { readonly scale?: number | undefined } = {}) {
   const { theme, resolvedTheme, themeHalves } = useTheme();
   // Custom and published palettes can be edited in place, under an unchanged preference.
   const colors = useSyncExternalStore(
@@ -37,6 +48,10 @@ export function useHtmlRenderTheme() {
   );
   const sans = useClientSettings((settings) => settings.fontFamilySans);
   const mono = useClientSettings((settings) => settings.fontFamilyCode);
+  const fontSizeInterface = useClientSettings((settings) => settings.fontSizeInterface);
+  const fontSizeCode = useClientSettings((settings) => settings.fontSizeCode);
+  const fontSmoothing = useClientSettings((settings) => settings.fontSmoothing);
+  const baseScale = useHtmlRenderBaseScale();
   return htmlRenderTheme(
     Object.fromEntries(
       Object.entries(colors).map(([role, color]) => [role, themeColorToHex(color) ?? color]),
@@ -45,6 +60,11 @@ export function useHtmlRenderTheme() {
     {
       sans: appearanceFontStack(sans, HTML_RENDER_DEFAULT_FONTS.sans),
       mono: appearanceFontStack(mono, HTML_RENDER_DEFAULT_FONTS.mono),
+    },
+    {
+      scale: options.scale ?? baseScale,
+      codeFontSizePx: (fontSizeCode * DEFAULT_INTERFACE_FONT_SIZE) / fontSizeInterface,
+      fontSmoothing,
     },
   );
 }

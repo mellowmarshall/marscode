@@ -30,10 +30,10 @@ export function DevtoolsStateBanner({
 }) {
   const toneClass =
     status === "error"
-      ? "border-destructive/40 bg-destructive/5"
+      ? "border-destructive/40 bg-destructive/12 dark:bg-destructive/18"
       : status === "offline" || status === "degraded"
-        ? "border-warning/40 bg-warning/5"
-        : "border-border/70 bg-muted/20";
+        ? "border-warning/40 bg-warning/12 dark:bg-warning/18"
+        : "border-border bg-card";
 
   const icon =
     status === "connecting" ? (
@@ -54,15 +54,15 @@ export function DevtoolsStateBanner({
       data-devtools-state={status}
       className={
         compact
-          ? `flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 text-xs ${toneClass}`
-          : `flex flex-wrap items-center justify-between gap-3 rounded-lg border px-4 py-3 text-xs ${toneClass}`
+          ? `flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs shadow-xs inset-shadow-2xs inset-shadow-foreground/8 ${toneClass}`
+          : `flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 text-xs shadow-xs inset-shadow-2xs inset-shadow-foreground/8 ${toneClass}`
       }
     >
       <div className="flex min-w-0 items-start gap-2.5">
         {icon}
         <div className="min-w-0 space-y-0.5">
           <div className="font-medium text-foreground">{title}</div>
-          {detail ? <div className="text-3xs text-muted-foreground">{detail}</div> : null}
+          {detail ? <div className="text-2xs text-muted-foreground">{detail}</div> : null}
         </div>
       </div>
 

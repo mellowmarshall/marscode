@@ -1,0 +1,253 @@
+/* Fleet Console telemetry gauges: one balanced row of cards, area sparklines, and capacity bars. */
+
+[data-fd="gauge-row"] {
+  container-type: inline-size;
+}
+
+[data-fd="gauges"] {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(138px, 100%), 1fr));
+  gap: 8px;
+  min-width: 0;
+}
+
+/* Where auto-fit would strand one gauge on a second row, split the gauges into two even rows. */
+@container (max-width: 721px) {
+  [data-fd="gauges"][data-count="5"] {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@container (max-width: 867px) {
+  [data-fd="gauges"][data-count="6"] {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@container (max-width: 1013px) {
+  [data-fd="gauges"][data-count="7"] {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+@container (max-width: 1159px) {
+  [data-fd="gauges"][data-count="8"] {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+@container (max-width: 575px) {
+  [data-fd="gauges"][data-count="4"],
+  [data-fd="gauges"][data-count="7"],
+  [data-fd="gauges"][data-count="8"] {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@container (max-width: 437px) {
+  [data-fd="gauges"][data-count] {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+[data-fd="gauge"] {
+  --fd-tone: var(--info);
+  --fd-tone-ink: var(--fd-text);
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+  min-height: 78px;
+  padding: 9px 12px 10px;
+  border: 1px solid var(--fd-line);
+  border-radius: 10px;
+  background: var(--fd-panel);
+  box-shadow: var(--fd-sheen), var(--fd-shadow);
+  overflow: hidden;
+  white-space: nowrap;
+  transition:
+    border-color 0.2s ease,
+    background 0.2s ease;
+}
+
+[data-fd="gauge"][data-tone="warn"] {
+  --fd-tone: var(--warning);
+  --fd-tone-ink: var(--fd-warn);
+}
+
+[data-fd="gauge"][data-tone="bad"] {
+  --fd-tone: var(--destructive);
+  --fd-tone-ink: var(--fd-bad);
+}
+
+[data-fd="gauge"][data-tone] {
+  border-color: color-mix(in srgb, var(--fd-tone) 34%, var(--fd-line-2));
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--fd-tone) 9%, var(--fd-panel)),
+    color-mix(in srgb, var(--fd-tone) 2%, var(--fd-panel))
+  );
+}
+
+[data-fd="gauge-head"] {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+[data-fd="gauge-top"] {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+[data-fd="gauge-lbl"] {
+  font-size: 12px;
+  color: var(--fd-dim);
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+[data-fd="gauge-val"] {
+  font-size: 19px;
+  line-height: 1;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  color: var(--fd-tone-ink);
+  text-align: right;
+  flex: none;
+}
+
+[data-fd="gauge-sub"] {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.2;
+  color: var(--fd-faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+[data-fd="gauge"][data-tone="warn"] [data-fd="gauge-val"]::before,
+[data-fd="gauge"][data-tone="bad"] [data-fd="gauge-val"]::before {
+  content: "";
+  display: inline-block;
+  width: 0.625rem;
+  height: 0.5625rem;
+  margin-right: 0.25rem;
+  background: currentColor;
+  clip-path: polygon(50% 4%, 100% 96%, 0 96%);
+  vertical-align: 0.0625rem;
+}
+
+[data-fd="gauge-spark"] {
+  position: relative;
+  z-index: 0;
+  width: 100%;
+  height: 24px;
+  margin-top: auto;
+  pointer-events: none;
+}
+
+[data-fd="gauge-spark"] > svg {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+[data-fd="spark-base"] {
+  fill: none;
+  stroke: var(--fd-track);
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+}
+
+[data-fd="spark-grid"] {
+  fill: none;
+  stroke: var(--fd-track);
+  stroke-width: 1;
+  stroke-dasharray: 1 3;
+  stroke-linecap: round;
+  vector-effect: non-scaling-stroke;
+}
+
+[data-fd="spark-stop"] {
+  stop-color: var(--fd-tone);
+}
+
+[data-fd="spark-line"] {
+  fill: none;
+  stroke: var(--fd-tone);
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;
+}
+
+[data-fd="gauge"][data-tone] [data-fd="spark-line"] {
+  stroke-width: 1.75;
+}
+
+[data-fd="spark-dot"] {
+  position: absolute;
+  left: 100%;
+  width: 5px;
+  height: 5px;
+  margin: -2.5px 0 0 -2.5px;
+  border-radius: 50%;
+  background: var(--fd-tone);
+  box-shadow:
+    0 0 0 2px color-mix(in srgb, var(--fd-tone) 24%, transparent),
+    0 0 8px 1px color-mix(in srgb, var(--fd-tone) 60%, transparent);
+}
+
+[data-fd="bar"][data-tone="warn"] {
+  --fd-tone: var(--warning);
+}
+
+[data-fd="bar"][data-tone="bad"] {
+  --fd-tone: var(--destructive);
+}
+
+[data-fd="bar"] {
+  position: relative;
+  z-index: 1;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--fd-track);
+  overflow: hidden;
+  margin-top: 2px;
+}
+
+[data-fd="bar"] > i {
+  position: absolute;
+  inset: 0 auto 0 0;
+  display: block;
+  min-width: 5px;
+  border-radius: 999px;
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--fd-tone, var(--info)) 55%, transparent),
+    var(--fd-tone, var(--info))
+  );
+  transition: width 0.45s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+[data-fd="bar"] > i[data-empty="true"] {
+  min-width: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-fd="bar"] > i {
+    transition: none;
+  }
+}

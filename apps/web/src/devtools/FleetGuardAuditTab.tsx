@@ -10,6 +10,7 @@ import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import { useClientSettings } from "../hooks/useSettings";
 import { formatDayAwareTimestamp } from "../timestampFormat";
+import "./devtoolsSurface.css";
 import { DevtoolsStateBanner } from "./DevtoolsStateBanner";
 import { useDevtoolsSelector, type ConsoleActionFeedback } from "./devtoolsStore";
 import {
@@ -17,10 +18,9 @@ import {
   readGuardAuditCache,
   subscribeGuardAuditCache,
 } from "./guardAuditCache";
+import { GuardAuditEventRow } from "./GuardAuditEventRow";
+import { GuardAuditStatStrip } from "./GuardAuditStatStrip";
 import {
-  auditEventBadgeVariant,
-  auditEventDisplayLabel,
-  auditSourceDisplayLabel,
   EMPTY_AUDIT_STATS,
   matchesAuditFilter,
   matchesAuditQuery,
@@ -147,55 +147,7 @@ export function FleetGuardAuditTab({
   const visibleEntries = filteredEntries.slice(0, visibleLimit);
   const remainingEntries = Math.max(0, filteredEntries.length - visibleEntries.length);
 
-  const statBadges: ReadonlyArray<{
-    readonly id: string;
-    readonly label: string;
-    readonly count: number;
-    readonly variant: "success" | "warning" | "error" | "info" | "secondary";
-    readonly targetFilter?: AuditFilterKind;
-  }> = [
-    {
-      id: "approvals",
-      label: gt("Approvals"),
-      count: effectiveStats.approvals,
-      variant: "success",
-      targetFilter: "approvals",
-    },
-    {
-      id: "overrides",
-      label: gt("Overrides"),
-      count: effectiveStats.overrides,
-      variant: "warning",
-      targetFilter: "overrides",
-    },
-    {
-      id: "refusals",
-      label: gt("Refusals"),
-      count: effectiveStats.refusals,
-      variant: "error",
-      targetFilter: "refusals",
-    },
-    {
-      id: "denials",
-      label: gt("Denials"),
-      count: effectiveStats.denials,
-      variant: "error",
-      targetFilter: "denials",
-    },
-    {
-      id: "revocations",
-      label: gt("Revocations"),
-      count: effectiveStats.revocations,
-      variant: "secondary",
-      targetFilter: "revocations",
-    },
-    {
-      id: "active-grants",
-      label: gt("Active Grants"),
-      count: activeGrantsCount,
-      variant: "info",
-    },
-  ];
+  const rowOccurrences = new Map<string, number>();
 
   const handleRefresh = () => {
     setReloadTick((n) => n + 1);
@@ -203,12 +155,15 @@ export function FleetGuardAuditTab({
   };
 
   return (
-    <div className="mx-auto flex w-full max-w-6xl flex-col gap-4 p-4 sm:p-5">
-      <div className="flex flex-wrap items-start justify-between gap-3">
+    <div
+      data-devtools-surface=""
+      className="mx-auto flex w-full max-w-6xl flex-col gap-4 p-4 sm:p-5"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="space-y-0.5">
           <div className="flex items-center gap-2">
             <ShieldIcon className="size-4 text-muted-foreground" />
-            <h2 className="text-sm font-semibold text-foreground">
+            <h2 className="text-sm font-semibold tracking-tight text-foreground">
               <T>Guard Audit</T>
             </h2>
             {effectiveStats.last24h > 0 ? (
@@ -229,7 +184,7 @@ export function FleetGuardAuditTab({
 
         <Button
           size="xs"
-          variant="outline"
+          variant="ghost"
           disabled={loading}
           aria-label={gt("Refresh guard audit")}
           onClick={handleRefresh}
@@ -239,93 +194,39 @@ export function FleetGuardAuditTab({
         </Button>
       </div>
 
-      <div
-        className="flex flex-wrap items-center gap-2 rounded-lg border border-border/70 bg-card/50 p-3"
-        aria-label={gt("Guard audit statistics")}
-      >
-        {statBadges.map((item) => {
-          const isSelected = item.targetFilter !== undefined && filter === item.targetFilter;
-          const badgeNode = (
-            <Badge variant={item.variant} size="lg">
-              <span>{item.label}</span>
-              <span className="ml-1 font-mono font-semibold">{item.count}</span>
-            </Badge>
-          );
-          if (!item.targetFilter) {
-            return (
-              <span key={item.id} data-audit-stat={item.id}>
-                {badgeNode}
-              </span>
-            );
-          }
-          const nextFilter = item.targetFilter;
-          return (
-            <button
-              key={item.id}
-              type="button"
-              data-audit-stat={item.id}
-              aria-pressed={isSelected}
-              className={
-                isSelected
-                  ? "rounded-sm outline-none ring-1 ring-inset ring-ring focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-                  : "rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-              }
-              onClick={() => setFilter((cur) => (cur === nextFilter ? "all" : nextFilter))}
-            >
-              {badgeNode}
-            </button>
-          );
-        })}
-
-        {effectiveStats.byGuard.length > 0 ? (
-          <div className="flex flex-wrap items-center gap-1.5 border-l border-border/60 pl-2">
-            <span className="text-2xs font-medium text-muted-foreground">
-              <T>Top guards:</T>
-            </span>
-            {effectiveStats.byGuard.slice(0, 4).map((g) => {
-              const active = needle === g.guard.toLowerCase();
-              return (
-                <button
-                  key={g.guard}
-                  type="button"
-                  data-audit-top-guard={g.guard}
-                  aria-pressed={active}
-                  className="rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-                  onClick={() =>
-                    setQuery((cur) =>
-                      cur.trim().toLowerCase() === g.guard.toLowerCase() ? "" : g.guard,
-                    )
-                  }
-                >
-                  <Badge variant={active ? "default" : "outline"} size="sm">
-                    <span className="font-mono">{g.guard}</span>
-                    <span className="ml-0.5 font-mono opacity-80">{g.count}</span>
-                  </Badge>
-                </button>
-              );
-            })}
-          </div>
-        ) : null}
-      </div>
+      <GuardAuditStatStrip
+        stats={effectiveStats}
+        activeGrantsCount={activeGrantsCount}
+        filter={filter}
+        activeGuardNeedle={needle}
+        onToggleFilter={(target) => setFilter((cur) => (cur === target ? "all" : target))}
+        onToggleGuard={(guard) =>
+          setQuery((cur) => (cur.trim().toLowerCase() === guard.toLowerCase() ? "" : guard))
+        }
+      />
 
       <div className="flex flex-wrap items-center justify-between gap-2.5">
         <div
-          className="flex flex-wrap items-center gap-1"
+          className="inline-flex flex-wrap items-center gap-0.5 rounded-lg border border-border bg-muted/60 p-0.5 dark:bg-code"
           role="group"
           aria-label={gt("Filter audit events by type")}
         >
           {FILTER_LABELS.map((item) => {
             const active = filter === item.id;
             return (
-              <Button
+              <button
                 key={item.id}
-                size="xs"
-                variant={active ? "default" : "outline"}
+                type="button"
                 aria-pressed={active}
+                className={
+                  active
+                    ? "cursor-pointer rounded-md bg-card px-2.5 py-1 text-xs font-medium text-foreground shadow-xs inset-shadow-2xs inset-shadow-foreground/8 outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+                    : "cursor-pointer rounded-md px-2.5 py-1 text-xs text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+                }
                 onClick={() => setFilter(item.id)}
               >
                 {m(item.label)}
-              </Button>
+              </button>
             );
           })}
         </div>
@@ -350,7 +251,7 @@ export function FleetGuardAuditTab({
               <XIcon className="size-3.5" />
             </Button>
           ) : null}
-          <span className="shrink-0 font-mono text-2xs text-muted-foreground">
+          <span className="shrink-0 rounded-full bg-muted/70 px-1.5 py-0.5 font-mono text-3xs text-muted-foreground tabular-nums dark:bg-code">
             {filteredEntries.length}/{entries.length}
           </span>
         </div>
@@ -370,7 +271,10 @@ export function FleetGuardAuditTab({
           title={<T>Loading guard audit events…</T>}
         />
       ) : filteredEntries.length === 0 ? (
-        <div className="rounded-lg border border-border/60 bg-muted/15 px-4 py-8 text-center text-xs text-muted-foreground">
+        <div className="flex flex-col items-center gap-2.5 rounded-xl border border-dashed border-border bg-card/75 px-4 py-9 text-center text-xs text-muted-foreground">
+          <span className="flex size-9 items-center justify-center rounded-full border border-border bg-muted/50 text-muted-foreground/80">
+            <ShieldIcon className="size-4" />
+          </span>
           {entries.length === 0 ? (
             <T>No guard audit events recorded on this environment.</T>
           ) : (
@@ -380,65 +284,28 @@ export function FleetGuardAuditTab({
           )}
         </div>
       ) : (
-        <div className="flex flex-col gap-1.5" data-audit-list="">
-          {visibleEntries.map((entry, idx) => {
+        <div
+          className="divide-y divide-border/75 overflow-hidden rounded-xl border border-border bg-card shadow-xs inset-shadow-2xs inset-shadow-foreground/8"
+          data-audit-list=""
+        >
+          {visibleEntries.map((entry) => {
             const ts = entry.ts ?? entry.at ?? "";
-            const headline = entry.unparsed
-              ? gt("Unparsed audit entry")
-              : entry.summary || entry.reason || entry.refusal || "";
-            const commandText =
-              Array.isArray(entry.command) && entry.command.length > 0
-                ? entry.command.join(" ")
-                : "";
-            const sourceLabel = auditSourceDisplayLabel(entry.source);
-            const rowKey = `${ts}|${entry.eventType ?? ""}|${entry.source ?? ""}|${entry.guard ?? ""}|${entry.thread_id ?? ""}|${idx}`;
+            const identity = `${ts}|${entry.eventType ?? ""}|${entry.source ?? ""}|${entry.guard ?? ""}|${entry.thread_id ?? ""}`;
+            const occurrence = rowOccurrences.get(identity) ?? 0;
+            rowOccurrences.set(identity, occurrence + 1);
             return (
-              <div
-                key={rowKey}
-                data-audit-row=""
-                className="flex flex-col gap-1 rounded-md border border-border/60 bg-card/50 px-3 py-2 text-xs"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
-                    <Badge size="sm" variant={auditEventBadgeVariant(entry)}>
-                      <span className="font-mono">{auditEventDisplayLabel(entry)}</span>
-                    </Badge>
-                    <span className="rounded-sm bg-secondary px-1.5 py-0.5 font-mono text-2xs text-foreground">
-                      {entry.guard ?? "guard"}
-                    </span>
-                    {sourceLabel ? (
-                      <span className="font-mono text-2xs text-muted-foreground">
-                        {sourceLabel}
-                      </span>
-                    ) : null}
-                    {entry.thread_id ? (
-                      <span className="rounded-sm bg-muted/60 px-1.5 py-0.5 font-mono text-2xs text-muted-foreground">
-                        thread:{entry.thread_id.slice(0, 12)}
-                      </span>
-                    ) : null}
-                    {headline ? (
-                      <span className="text-foreground/90 wrap-anywhere">{headline}</span>
-                    ) : null}
-                  </div>
-                  {ts ? (
-                    <span className="shrink-0 font-mono text-2xs text-muted-foreground">
-                      {formatDayAwareTimestamp(ts, timestampFormat) || ts}
-                    </span>
-                  ) : null}
-                </div>
-                {commandText && commandText !== headline ? (
-                  <div className="truncate font-mono text-2xs text-muted-foreground">
-                    $ {commandText}
-                  </div>
-                ) : null}
-              </div>
+              <GuardAuditEventRow
+                key={`${identity}|${occurrence}`}
+                entry={entry}
+                timestampLabel={ts ? formatDayAwareTimestamp(ts, timestampFormat) || ts : ""}
+              />
             );
           })}
           {remainingEntries > 0 ? (
-            <div className="flex justify-center pt-1">
+            <div className="flex justify-center bg-muted/15 py-2">
               <Button
                 size="xs"
-                variant="outline"
+                variant="ghost"
                 onClick={() =>
                   setPageState((cur) => ({
                     key: pageKey,

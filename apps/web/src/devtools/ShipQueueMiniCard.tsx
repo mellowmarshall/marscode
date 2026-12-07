@@ -16,7 +16,17 @@ import {
   resolveShipJobDisplayState,
 } from "./shipQueueJobDisplay";
 import { shipJobCiHost } from "./shipQueueJobFacts";
-import { deriveShipJobSteps } from "./ShipQueueSteps";
+import { deriveShipJobSteps, type StepState } from "./ShipQueueSteps";
+
+const STAGE_SEGMENT_CLASS: Record<StepState, string> = {
+  done: "bg-success/85",
+  active: "bg-info shadow-sm shadow-info/60",
+  waiting: "bg-warning",
+  warning: "bg-warning",
+  failed: "bg-destructive",
+  stopped: "bg-muted-foreground/40",
+  pending: "bg-muted",
+};
 
 export function ShipQueueMiniCard({
   job,
@@ -90,7 +100,7 @@ export function ShipQueueMiniCard({
       : (current?.detail ?? statusLabel);
 
   return (
-    <div className="space-y-1.5 rounded-md border border-border/70 bg-card/60 px-2 py-1.5">
+    <div className="space-y-1.5 rounded-lg border border-border bg-card px-2 py-1.5 shadow-xs inset-shadow-2xs inset-shadow-foreground/8 transition-colors hover:border-border">
       <div className="flex items-center justify-between gap-1.5 text-2xs">
         <Tooltip>
           <TooltipTrigger
@@ -117,7 +127,7 @@ export function ShipQueueMiniCard({
               href={prUrl}
               target="_blank"
               rel="noreferrer"
-              className="inline-flex items-center gap-0.5 font-mono text-3xs text-info-foreground hover:underline"
+              className="inline-flex items-center gap-0.5 rounded-full border border-info/35 bg-info/12 px-1.5 font-mono text-3xs text-info-foreground tabular-nums transition-colors hover:border-info/55 hover:bg-info/20 dark:bg-info/20"
               aria-label={gt("Open Pull Request")}
             >
               <span>{job.pr ? `#${job.pr}` : ""}</span>
@@ -127,21 +137,21 @@ export function ShipQueueMiniCard({
           {job.id && /^[0-9]{1,16}$/.test(job.id) && live ? (
             <Button
               size="icon-micro"
-              variant="ghost"
+              variant="ghost-destructive"
               disabled={cancelling}
               aria-label={gt("Cancel job")}
               onClick={onCancel}
             >
-              <XCircleIcon className="size-3 text-muted-foreground hover:text-destructive" />
+              <XCircleIcon className="size-3" />
             </Button>
           ) : !live ? (
             <Button
               size="icon-micro"
-              variant="ghost"
+              variant="ghost-muted"
               aria-label={gt("Dismiss")}
               onClick={onDismiss}
             >
-              <XIcon className="size-3 text-muted-foreground hover:text-foreground" />
+              <XIcon className="size-3" />
             </Button>
           ) : null}
         </div>
@@ -149,7 +159,7 @@ export function ShipQueueMiniCard({
 
       {ciHost ? (
         <div className="flex items-center gap-1 text-3xs text-muted-foreground">
-          <ServerIcon className="size-2.5 shrink-0" />
+          <ServerIcon className="size-2.5 shrink-0 opacity-70" />
           <span data-testid="ship-queue-host" className="truncate font-mono">
             {ciHost}
           </span>
@@ -159,31 +169,33 @@ export function ShipQueueMiniCard({
       {live && anomaly ? (
         <div
           data-testid="ship-queue-mini-anomaly"
-          className="flex items-center gap-1 text-3xs text-warning"
+          className="flex items-center gap-1 rounded-sm bg-warning-surface px-1 py-px text-3xs text-warning-foreground"
         >
-          <TriangleAlertIcon className="size-2.5 shrink-0" />
+          <TriangleAlertIcon className="size-2.5 shrink-0 text-warning" />
           <span className="truncate font-mono">{anomaly}</span>
         </div>
       ) : null}
 
-      {actionError ? <div className="text-3xs text-destructive">{actionError}</div> : null}
+      {actionError ? (
+        <div className="text-3xs text-destructive-foreground">{actionError}</div>
+      ) : null}
 
-      <div className="flex gap-0.5" aria-hidden>
+      <div className="-my-1 flex gap-0.5">
         {steps.map((step) => (
-          <span
-            key={step.id}
-            className={
-              step.state === "done"
-                ? "h-1 flex-1 rounded-full bg-success"
-                : step.state === "active"
-                  ? "h-1 flex-1 rounded-full bg-info"
-                  : step.state === "waiting" || step.state === "warning"
-                    ? "h-1 flex-1 rounded-full bg-warning"
-                    : step.state === "failed"
-                      ? "h-1 flex-1 rounded-full bg-destructive"
-                      : "h-1 flex-1 rounded-full bg-muted"
-            }
-          />
+          <Tooltip key={step.id}>
+            <TooltipTrigger
+              render={
+                <span aria-hidden className="flex flex-1 py-1">
+                  <span
+                    className={`h-1 flex-1 rounded-full transition-colors duration-300 ${STAGE_SEGMENT_CLASS[step.state]}`}
+                  />
+                </span>
+              }
+            />
+            <TooltipPopup side="bottom" className="max-w-xs break-words">
+              {step.detail ? `${step.label} · ${step.detail}` : step.label}
+            </TooltipPopup>
+          </Tooltip>
         ))}
       </div>
     </div>

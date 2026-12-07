@@ -4,8 +4,8 @@
  */
 import { startTransition, useDeferredValue, useEffect, useRef, useState } from "react";
 import type { EnvironmentId } from "@t3tools/contracts";
-import { T, Var, useGT } from "gt-react";
-import { AwardIcon, BugIcon, RefreshCwIcon } from "lucide-react";
+import { T, useGT } from "gt-react";
+import { RefreshCwIcon } from "lucide-react";
 
 import { Button } from "../components/ui/button";
 import {
@@ -15,6 +15,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "../components/ui/select";
+import "./devtoolsSurface.css";
 import { fetchDevtoolsJson } from "./devtoolsClient";
 import type { ReviewStatsPayload, ReviewStatsSide } from "./devtoolsReviewStatsTypes";
 import { DevtoolsErrorBoundary } from "./DevtoolsErrorBoundary";
@@ -22,6 +23,7 @@ import { DevtoolsStateBanner } from "./DevtoolsStateBanner";
 import { readCachedCapabilities } from "./devtoolsStreams";
 import { readUsageReviewsCache, writeUsageReviewsCache } from "./usageReviewsCache";
 import { mergeReviewStatsPayloads } from "./usageReviewsMerge";
+import { UsageReviewsSummary } from "./UsageReviewsSummary";
 import { UsageReviewsTable } from "./UsageReviewsTable";
 
 const PEER_REVIEW_REQUEST_TIMEOUT_MS = 8_000;
@@ -138,7 +140,10 @@ function UsageReviewsPanelInner({
 
   if (environmentIds.length === 0) {
     return (
-      <div className="py-8 text-center text-xs text-muted-foreground">
+      <div
+        data-devtools-surface=""
+        className="rounded-xl border border-dashed border-border bg-card/75 p-8 text-center text-xs text-muted-foreground"
+      >
         <T>Connect an environment to see review statistics.</T>
       </div>
     );
@@ -152,11 +157,10 @@ function UsageReviewsPanelInner({
   const totals = stats?.totals ?? null;
 
   return (
-    <div className="@container/reviews-panel space-y-6">
-      {/* Filter Controls: Machine + Model Family dropdowns + Side + Source */}
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/70 bg-card/40 p-3">
+    <div data-devtools-surface="" className="@container/reviews-panel space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-card px-2.5 py-2 shadow-xs inset-shadow-2xs inset-shadow-foreground/8">
         <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center gap-1 rounded-md border border-border/70 bg-muted/30 p-0.5 text-xs">
+          <div className="flex items-center gap-0.5 rounded-lg border border-border bg-muted/60 p-0.5 text-xs dark:bg-code">
             {(
               [
                 ["reviewer", gt("Reviewer")],
@@ -167,10 +171,11 @@ function UsageReviewsPanelInner({
               <button
                 key={val}
                 type="button"
+                aria-pressed={side === val}
                 className={
                   side === val
-                    ? "rounded bg-background px-2 py-1 font-medium text-foreground shadow-xs"
-                    : "rounded px-2 py-1 text-muted-foreground hover:text-foreground"
+                    ? "rounded-md bg-card px-2 py-1 font-medium text-foreground shadow-xs ring-1 ring-border transition-colors dark:bg-background"
+                    : "rounded-md px-2 py-1 text-muted-foreground transition-colors hover:bg-background/50 hover:text-foreground"
                 }
                 onClick={() => startTransition(() => setSide(val))}
               >
@@ -242,11 +247,11 @@ function UsageReviewsPanelInner({
 
         <Button
           size="xs"
-          variant="outline"
+          variant="ghost"
           disabled={refreshing}
           onClick={() => setReloadTick((t) => t + 1)}
         >
-          <RefreshCwIcon className={`mr-1 size-3${refreshing ? " animate-spin" : ""}`} />
+          <RefreshCwIcon className={`size-3${refreshing ? " animate-spin" : ""}`} />
           <T>Refresh</T>
         </Button>
       </div>
@@ -261,85 +266,12 @@ function UsageReviewsPanelInner({
         />
       ) : null}
 
-      {/* Top KPI Summary Cards */}
       {totals ? (
-        <div className="grid grid-cols-1 gap-3 @sm/reviews-panel:grid-cols-2 @3xl/reviews-panel:grid-cols-4">
-          <div className="rounded-lg border border-border/70 bg-card/40 p-3">
-            <div className="text-2xs text-muted-foreground">
-              {windowDays === 0 ? (
-                <T>Reviews (All)</T>
-              ) : (
-                <T>
-                  Reviews (<Var>{windowDays}</Var>d)
-                </T>
-              )}
-            </div>
-            <div className="mt-1 font-mono text-2xl font-semibold tabular-nums">
-              {totals.reviews}
-            </div>
-            <div className="text-2xs text-muted-foreground tabular-nums">
-              <T>
-                <Var>{totals.passRatePct.toFixed(1)}</Var>% pass · <Var>{totals.flagged}</Var>{" "}
-                flagged · <Var>{totals.overrides ?? 0}</Var> of <Var>{totals.challenges ?? 0}</Var>{" "}
-                challenges overridden
-              </T>
-            </div>
-          </div>
-
-          <div className="rounded-lg border border-border/70 bg-card/40 p-3">
-            <div className="text-2xs text-muted-foreground">
-              <T>Findings</T>
-            </div>
-            <div className="mt-1 font-mono text-2xl font-semibold tabular-nums">{totals.total}</div>
-            <div className="font-mono text-3xs text-muted-foreground tabular-nums">
-              {`B:${totals.breaking} C:${totals.critical} H:${totals.high} M:${totals.medium} L:${totals.low}`}
-            </div>
-          </div>
-
-          <div className="rounded-lg border border-border/70 bg-card/40 p-3">
-            <div className="flex items-center gap-1.5 text-2xs text-muted-foreground">
-              <BugIcon className="size-3.5 text-destructive" />
-              <T>Top bug submitter</T>
-            </div>
-            {stats?.highlights.topBugSubmitter ? (
-              <>
-                <div className="mt-1 text-sm font-semibold wrap-anywhere">
-                  {stats.highlights.topBugSubmitter.label}
-                </div>
-                <div className="font-mono text-3xs text-muted-foreground tabular-nums">
-                  {gt("{issues} issues ({avg}/rev)", {
-                    issues: stats.highlights.topBugSubmitter.totalIssues,
-                    avg: stats.highlights.topBugSubmitter.avgIssues,
-                  })}
-                </div>
-              </>
-            ) : (
-              <div className="mt-1 text-xs text-muted-foreground">-</div>
-            )}
-          </div>
-
-          <div className="rounded-lg border border-border/70 bg-card/40 p-3">
-            <div className="flex items-center gap-1.5 text-2xs text-muted-foreground">
-              <AwardIcon className="size-3.5 text-success" />
-              <T>Top bug catcher</T>
-            </div>
-            {stats?.highlights.topBugCatcher ? (
-              <>
-                <div className="mt-1 text-sm font-semibold wrap-anywhere">
-                  {stats.highlights.topBugCatcher.label}
-                </div>
-                <div className="font-mono text-3xs text-muted-foreground tabular-nums">
-                  {gt("{issues} caught ({avg}/rev)", {
-                    issues: stats.highlights.topBugCatcher.totalIssues,
-                    avg: stats.highlights.topBugCatcher.avgIssues,
-                  })}
-                </div>
-              </>
-            ) : (
-              <div className="mt-1 text-xs text-muted-foreground">-</div>
-            )}
-          </div>
-        </div>
+        <UsageReviewsSummary
+          totals={totals}
+          highlights={stats?.highlights}
+          windowDays={windowDays}
+        />
       ) : null}
 
       <UsageReviewsTable stats={deferredStats} side={side} loading={tableLoading} />

@@ -3,11 +3,10 @@ import { lazy, Suspense, useDeferredValue, useState } from "react";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import { T, Var, useGT } from "gt-react";
-import { RefreshCwIcon } from "lucide-react";
+import { InboxIcon, RefreshCwIcon, SearchIcon } from "lucide-react";
 
-import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
-import { Input } from "../components/ui/input";
+import { InputGroup, InputGroupAddon, InputGroupInput } from "../components/ui/input-group";
 import {
   Select,
   SelectItem,
@@ -15,6 +14,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "../components/ui/select";
+import "./devtoolsSurface.css";
 import type { ShipQueueJob } from "./devtoolsShipQueueTypes";
 import { refreshSharedShipQueueDeps, useSharedShipQueueDeps } from "./devtoolsDepsStore";
 import { DevtoolsErrorBoundary } from "./DevtoolsErrorBoundary";
@@ -121,23 +121,31 @@ function ShipQueuePanelInner({ environmentId }: { readonly environmentId: Enviro
 
   if (!environmentId) {
     return (
-      <div className="rounded-lg border border-border/60 p-6 text-center text-xs text-muted-foreground">
+      <div
+        data-devtools-surface=""
+        className="rounded-xl border border-dashed border-border bg-card/75 p-8 text-center text-xs text-muted-foreground"
+      >
         <T>Connect an environment to view Ship Queue jobs.</T>
       </div>
     );
   }
 
   return (
-    <div className="space-y-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-2">
-          <Input
-            size="sm"
-            className="w-72 max-w-full"
-            placeholder={gt("Filter jobs, PRs, branches…")}
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-          />
+    <div data-devtools-surface="" className="space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-card px-2.5 py-2 shadow-xs inset-shadow-2xs inset-shadow-foreground/8">
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+          <InputGroup className="max-w-80 min-w-52 flex-1">
+            <InputGroupAddon>
+              <SearchIcon aria-hidden />
+            </InputGroupAddon>
+            <InputGroupInput
+              size="sm"
+              type="search"
+              placeholder={gt("Filter jobs, PRs, branches…")}
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+          </InputGroup>
           {repos.length > 1 ? (
             <Select value={repoFilter} onValueChange={(v) => v && setRepoFilter(v)}>
               <SelectTrigger size="sm" className="w-40" aria-label={gt("Filter by repository")}>
@@ -156,29 +164,38 @@ function ShipQueuePanelInner({ environmentId }: { readonly environmentId: Enviro
             </Select>
           ) : null}
           {activeJobs.length > 0 ? (
-            <Badge size="sm" variant="info">
-              <T>
-                <Var>{activeJobs.length}</Var> active
-              </T>
-            </Badge>
+            <span className="inline-flex h-6 items-center gap-1.5 rounded-full border border-info/35 bg-info/12 px-2 text-2xs font-medium text-info-foreground tabular-nums dark:bg-info/20">
+              <span className="relative flex size-1.5" aria-hidden>
+                <span className="absolute inset-0 animate-ping rounded-full bg-info/60" />
+                <span className="relative size-1.5 rounded-full bg-info" />
+              </span>
+              <span>
+                <T>
+                  <Var>{activeJobs.length}</Var> active
+                </T>
+              </span>
+            </span>
           ) : null}
           {failedRecentCount > 0 ? (
-            <Badge size="sm" variant="error">
-              <T>
-                <Var>{failedRecentCount}</Var> failed
-              </T>
-            </Badge>
+            <span className="inline-flex h-6 items-center gap-1.5 rounded-full border border-destructive/35 bg-destructive/12 px-2 text-2xs font-medium text-destructive-foreground tabular-nums dark:bg-destructive/22">
+              <span className="size-1.5 rounded-full bg-destructive/80" aria-hidden />
+              <span>
+                <T>
+                  <Var>{failedRecentCount}</Var> failed
+                </T>
+              </span>
+            </span>
           ) : null}
         </div>
         <Button
           size="xs"
-          variant="outline"
+          variant="ghost"
           onClick={() => {
             void refreshSharedJobs(environmentId);
             refreshSharedShipQueueDeps(environmentId);
           }}
         >
-          <RefreshCwIcon className="mr-1 size-3" />
+          <RefreshCwIcon className="size-3" />
           <T>Refresh</T>
         </Button>
       </div>
@@ -210,9 +227,9 @@ function ShipQueuePanelInner({ environmentId }: { readonly environmentId: Enviro
         onError={setActionError}
       />
 
-      <div className="@container/sq overflow-hidden rounded-lg border border-border/70 bg-card/40">
+      <div className="@container/sq overflow-hidden rounded-xl border border-border bg-card shadow-xs inset-shadow-2xs inset-shadow-foreground/8">
         <div
-          className={`${SHIP_QUEUE_GRID_COLUMNS} items-center border-b border-border/70 border-l-2 border-l-transparent bg-muted/30 px-3 py-2 text-3xs font-medium uppercase tracking-wide text-muted-foreground`}
+          className={`${SHIP_QUEUE_GRID_COLUMNS} items-center border-b border-border/75 border-l-2 border-l-transparent bg-muted/60 px-3 py-2 text-3xs font-medium uppercase tracking-wider text-muted-foreground dark:bg-code`}
         >
           <span />
           <span>
@@ -239,31 +256,41 @@ function ShipQueuePanelInner({ environmentId }: { readonly environmentId: Enviro
         </div>
 
         {jobsState.unsupported ? (
-          <div className="px-4 py-8 text-center text-xs text-muted-foreground">
-            <T>Devtools API is not supported on this host.</T>
+          <div className="flex flex-col items-center gap-2 px-4 py-10 text-center text-xs text-muted-foreground">
+            <InboxIcon aria-hidden className="size-5 text-muted-foreground/45" />
+            <span>
+              <T>Devtools API is not supported on this host.</T>
+            </span>
           </div>
         ) : activeJobs.length === 0 && recentJobs.length === 0 ? (
-          <div className="px-4 py-8 text-center text-xs text-muted-foreground">
-            {!jobsState.live && jobsState.error ? (
-              <T>Disconnected from Ship Queue.</T>
-            ) : !jobsState.live ? (
-              <T>Connecting to Ship Queue…</T>
-            ) : (
-              <T>No Ship Queue jobs match the current filter.</T>
-            )}
+          <div className="flex flex-col items-center gap-2 px-4 py-10 text-center text-xs text-muted-foreground">
+            <InboxIcon aria-hidden className="size-5 text-muted-foreground/45" />
+            <span>
+              {!jobsState.live && jobsState.error ? (
+                <T>Disconnected from Ship Queue.</T>
+              ) : !jobsState.live ? (
+                <T>Connecting to Ship Queue…</T>
+              ) : (
+                <T>No Ship Queue jobs match the current filter.</T>
+              )}
+            </span>
           </div>
         ) : (
           <>
             {activeJobs.length > 0 ? (
               <>
-                <div className="flex items-center gap-2 border-b border-border/60 bg-info/8 px-3 py-1.5 text-3xs font-semibold uppercase tracking-wide text-info-foreground">
-                  <span className="size-1.5 rounded-full bg-info animate-pulse" aria-hidden />
+                <div className="flex items-center gap-2 border-b border-border/75 border-l-2 border-l-info bg-linear-to-r from-info/16 via-info/7 to-transparent px-3 py-1.5 text-3xs font-semibold uppercase tracking-wider text-info-foreground">
+                  <span className="size-1.5 animate-pulse rounded-full bg-info" aria-hidden />
                   <span>
                     <T>Active</T>
                   </span>
-                  <span className="font-mono font-normal opacity-80 tabular-nums">
+                  <span className="rounded-full bg-info/16 px-1.5 font-mono font-medium tabular-nums dark:bg-info/24">
                     {activeJobs.length}
                   </span>
+                  <span
+                    className="h-px flex-1 bg-linear-to-r from-info/25 to-transparent"
+                    aria-hidden
+                  />
                 </div>
                 {activeJobs.map((job, idx) => {
                   const id = job.id
@@ -295,17 +322,14 @@ function ShipQueuePanelInner({ environmentId }: { readonly environmentId: Enviro
             ) : null}
             {recentJobs.length > 0 ? (
               <>
-                <div
-                  className={`flex items-center gap-2 border-b border-border/60 bg-muted/25 px-3 py-1.5 text-3xs font-semibold uppercase tracking-wide text-muted-foreground ${
-                    activeJobs.length > 0 ? "border-t" : ""
-                  }`}
-                >
+                <div className="flex items-center gap-2 border-b border-border/75 border-l-2 border-l-transparent bg-muted/45 px-3 py-1.5 text-3xs font-semibold uppercase tracking-wider text-muted-foreground dark:bg-code/75">
                   <span>
                     <T>Recent</T>
                   </span>
-                  <span className="font-mono font-normal opacity-80 tabular-nums">
+                  <span className="rounded-full bg-muted/80 px-1.5 font-mono font-medium tabular-nums dark:bg-muted">
                     {recentJobs.length}
                   </span>
+                  <span className="h-px flex-1 bg-border/75" aria-hidden />
                 </div>
                 {recentJobs.map((job, idx) => {
                   const id = job.id
