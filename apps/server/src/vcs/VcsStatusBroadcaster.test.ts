@@ -448,6 +448,99 @@ describe("VcsStatusBroadcaster", () => {
     }).pipe(Effect.provide(layerTestFor(state)));
   });
 
+  it.effect("a subscriber that stops reading does not keep every change it missed", () => {
+    const state: Parameters<typeof layerTestFor>[0] = {
+      currentLocalStatus: baseLocalStatus,
+      currentRemoteStatus: null,
+      localStatusCalls: 0,
+      remoteStatusCalls: 0,
+      localInvalidationCalls: 0,
+      remoteInvalidationCalls: 0,
+      fileSystem: FileSystem.makeNoop({ realPath: (cwd) => Effect.succeed(cwd) }),
+    };
+    const statusWithInsertions = (insertions: number): VcsStatusLocalResult => ({
+      ...baseLocalStatus,
+      hasWorkingTreeChanges: true,
+      workingTree: { files: [], insertions, deletions: 0 },
+    });
+    return Effect.gen(function* () {
+      const broadcaster = yield* VcsStatusBroadcaster.VcsStatusBroadcaster;
+      const snapshotSeen = yield* Deferred.make<void>();
+      const resumeReading = yield* Deferred.make<void>();
+      const updates = yield* Queue.unbounded<VcsStatusStreamEvent>();
+      yield* broadcaster.streamStatus({ cwd: "/repo", includeRemote: false }).pipe(
+        Stream.runForEach((event) =>
+          event._tag === "snapshot"
+            ? Deferred.succeed(snapshotSeen, undefined).pipe(
+                Effect.andThen(Deferred.await(resumeReading)),
+              )
+            : Queue.offer(updates, event),
+        ),
+        Effect.forkScoped,
+      );
+      yield* Deferred.await(snapshotSeen);
+
+      // Like a client that stopped acknowledging chunks while its repository kept changing.
+      const missed = 200;
+      for (let insertions = 1; insertions <= missed; insertions++) {
+        state.currentLocalStatus = statusWithInsertions(insertions);
+        yield* broadcaster.refreshLocalStatus("/repo");
+      }
+      const latest = missed + 1;
+      state.currentLocalStatus = statusWithInsertions(latest);
+      yield* broadcaster.refreshLocalStatus("/repo");
+      yield* Deferred.succeed(resumeReading, undefined);
+
+      let delivered = 0;
+      while (true) {
+        const update = yield* Queue.take(updates);
+        delivered += 1;
+        if (update._tag === "localUpdated" && update.local.workingTree.insertions === latest) {
+          break;
+        }
+      }
+      // The reader only needs the newest status; holding every missed change grows without bound.
+      assert.isAtMost(delivered, 2);
+    }).pipe(Effect.provide(layerTestFor(state)));
+  });
+
+  it.effect("a subscriber blocked on its snapshot does not keep the changes it missed", () => {
+    const state: Parameters<typeof layerTestFor>[0] = {
+      currentLocalStatus: baseLocalStatus,
+      currentRemoteStatus: null,
+      localStatusCalls: 0,
+      remoteStatusCalls: 0,
+      localInvalidationCalls: 0,
+      remoteInvalidationCalls: 0,
+      fileSystem: FileSystem.makeNoop({ realPath: (cwd) => Effect.succeed(cwd) }),
+    };
+    return Effect.gen(function* () {
+      const broadcaster = yield* VcsStatusBroadcaster.VcsStatusBroadcaster;
+      const snapshotSeen = yield* Deferred.make<void>();
+      yield* broadcaster.streamStatus({ cwd: "/repo", includeRemote: false }).pipe(
+        Stream.runForEach(() =>
+          Deferred.succeed(snapshotSeen, undefined).pipe(Effect.andThen(Effect.never)),
+        ),
+        Effect.forkScoped,
+      );
+      yield* Deferred.await(snapshotSeen);
+
+      const published: Array<WeakRef<VcsStatusLocalResult["workingTree"]>> = [];
+      for (let insertions = 1; insertions <= 200; insertions++) {
+        const workingTree = { files: [], insertions, deletions: 0 };
+        published.push(new WeakRef(workingTree));
+        state.currentLocalStatus = { ...baseLocalStatus, hasWorkingTreeChanges: true, workingTree };
+        yield* broadcaster.refreshLocalStatus("/repo");
+      }
+      yield* eventLoopTurn;
+      collectGarbage();
+
+      const retained = published.filter((ref) => ref.deref() !== undefined).length;
+      // At most the recent changes kept for a reader that keeps up, plus the cached status.
+      assert.isAtMost(retained, 20);
+    }).pipe(Effect.provide(layerTestFor(state)));
+  });
+
   it.effect("keeps a watched cwd's snapshot until its last subscriber leaves", () => {
     const state = {
       currentLocalStatus: baseLocalStatus,
