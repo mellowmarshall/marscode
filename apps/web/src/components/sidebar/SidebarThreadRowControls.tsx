@@ -23,7 +23,7 @@ import { useRef, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from
 import { T, useGT, useMessages } from "gt-react";
 import { cn } from "~/lib/utils";
 import { useJobProgressPercent } from "../../devtools/jobs/jobsStore";
-import { requestCustomSnooze } from "../CustomSnoozeDialog";
+import { requestCustomSnooze } from "../customSnoozeDialogStore";
 import type { SidebarDropVerb } from "../Sidebar.logic";
 import { pickSnoozePreset, resolveSnoozePresets, type SnoozePreset } from "../Sidebar.snooze";
 import { Kbd } from "../ui/kbd";
