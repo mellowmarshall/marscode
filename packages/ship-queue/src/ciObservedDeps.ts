@@ -22,7 +22,7 @@ const VERSIONED_COMPILER_RE = /^(gcc|g\+\+|cpp|clang|clang\+\+)-[0-9]+$/;
  * whose package names differ across Ubuntu 24.04 and 26.04 (keeps `-dev` headers and plugin pkgs).
  */
 const IGNORED_APT_PKG_RE =
-  /^(?:strace|cerno|dpkg|apt|marscode-.*|linux-.*|python3\.[0-9]+.*|libpython3\.[0-9]+.*|postgresql-[0-9]+.*|gcc-[0-9]+.*|g\+\+-[0-9]+.*|cpp-[0-9]+.*|clang-[0-9]+.*|llvm-[0-9]+.*|golang-[0-9.]+.*|openjdk-[0-9]+.*|.*-(?:aarch64|x86-64|amd64|arm64|i386|riscv64)-linux-gnu(?:eabi(?:hf)?)?)$/;
+  /^(?:strace|cerno|dpkg|apt|tailscale|tailscale-archive-keyring|marscode-.*|linux-.*|python3\.[0-9]+.*|libpython3\.[0-9]+.*|postgresql-[0-9]+.*|gcc-[0-9]+.*|g\+\+-[0-9]+.*|cpp-[0-9]+.*|clang-[0-9]+.*|llvm-[0-9]+.*|golang-[0-9.]+.*|openjdk-[0-9]+.*|.*-(?:aarch64|x86-64|amd64|arm64|i386|riscv64)-linux-gnu(?:eabi(?:hf)?)?)$/;
 const ABI_SONAME_LIB_RE = /^lib[a-z0-9.+_-]*[0-9](?:t64)?$/;
 const DOTTED_VERSIONED_PKG_RE = /[a-z]-?[0-9]+\.[0-9a-z]+/;
 

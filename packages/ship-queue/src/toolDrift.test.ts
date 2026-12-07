@@ -13,12 +13,12 @@ import { PAYLOAD_BUNDLE_PATHS, payloadBundleCacheDir } from "./payloadBundles.ts
 import { collectRepoToolRequirements } from "./repoRequirements.ts";
 import { evaluateToolDrift, formatToolDriftReport } from "./toolDrift.ts";
 import {
-  readToolDriftReconcileState,
   reconcileDueToolDrift,
   reconcileToolDrift,
   releaseInFlightHost,
   tryClaimInFlightHost,
 } from "./toolDriftReconcile.ts";
+import { readToolDriftReconcileState } from "./toolDriftReconcileState.ts";
 
 const tempDirs: string[] = [];
 
@@ -1026,5 +1026,302 @@ describe("eligible-host tool drift detection and single-host stranding", () => {
     expect(hostState["ci-x86-2"]!.pnpm).toBe("9.15.9");
     expect(hostState["ci-x86-2"]!.fly).toBe("0.4.117");
     expect(hostState["ci-arm-1"]!.pnpm).toBe("9.15.9");
+  });
+
+  it("blocks repeated root prompts on permanent apt failures and preserves cooldown on transient failures", async () => {
+    const tmp = mkTempDir("sq-root-reprompt-");
+    const queueRoot = NodePath.join(tmp, "queue");
+    const repoDir = NodePath.join(tmp, "repo-app");
+    NodeFS.mkdirSync(repoDir, { recursive: true });
+    writeRegistration(queueRoot, "app", {
+      primary: repoDir,
+      remoteUrl: "https://example.invalid/acme/app.git",
+    });
+    NodeFS.writeFileSync(
+      NodePath.join(repoDir, ".tree-guard.conf"),
+      "ship_repo=app\nship_ci_tool=pdftoppm\nship_ci_tool=vp\n",
+    );
+
+    const manifest: CiHostsManifest = {
+      schema: 1,
+      hosts: [
+        { name: "hub", ssh: null, role: "ci", priority: 1, data_root: "/data/Dev" },
+        {
+          name: "guest",
+          ssh: "guest",
+          role: "ci",
+          priority: 2,
+          data_root: "/srv/ci",
+          sudo: true,
+        },
+      ],
+      toolchain: {
+        git: { version: ">=2.40", probe: "git --version", install: null, base: true },
+        vp: { version: ">=1.0.0", probe: "vp --version", install: "install-vp" },
+        pdftoppm: {
+          version: "*",
+          probe: "pdftoppm -v",
+          install: null,
+          root: { linux: "/usr/bin/apt-get install -y missing-thirdparty-pkg" },
+          os: ["linux"],
+        },
+      },
+    };
+    const manifestPath = NodePath.join(tmp, "ci-hosts.json");
+    NodeFS.writeFileSync(manifestPath, JSON.stringify(manifest));
+
+    let nowMs = 1_760_000_000_000;
+    let aptMode: "permanent" | "transient" | "ok" = "permanent";
+    let guestVp = "1.0.0";
+    let guestPdftoppm = "missing";
+    let approvalCount = 0;
+
+    const deps: HostExecDeps = {
+      homeDir: tmp,
+      nowMs: () => nowMs,
+      nowIso: () => "2026-12-07T12:00:00.000Z",
+      runLocal: async () => ({
+        exitCode: 0,
+        stdout:
+          "__os\tlinux\n__arch\taarch64\n__home\t/home/ci\ngit\t2.53.0\nvp\t1.0.0\npdftoppm\t26.01.0\n",
+        stderr: "",
+      }),
+      runRemote: async (_ssh, script) => {
+        if (script.includes('printf "__os\\t%s\\n"')) {
+          return {
+            exitCode: 0,
+            stdout: `__os\tlinux\n__arch\taarch64\n__home\t/home/ci\ngit\t2.53.0\nvp\t${guestVp}\npdftoppm\t${guestPdftoppm}\n`,
+            stderr: "",
+          };
+        }
+        if (script.includes("install-vp")) {
+          guestVp = "1.0.0";
+          return { exitCode: 0, stdout: "ok\n", stderr: "" };
+        }
+        if (script.includes("missing-thirdparty-pkg")) {
+          if (aptMode === "permanent") {
+            return {
+              exitCode: 100,
+              stdout: "",
+              stderr: "E: Unable to locate package missing-thirdparty-pkg\n",
+            };
+          }
+          if (aptMode === "transient") {
+            return {
+              exitCode: 100,
+              stdout: "",
+              stderr: "E: Could not get lock /var/lib/dpkg/lock-frontend\n",
+            };
+          }
+          guestPdftoppm = "26.01.0";
+          return { exitCode: 0, stdout: "ok\n", stderr: "" };
+        }
+        return { exitCode: 0, stdout: "", stderr: "" };
+      },
+    };
+
+    const requestRootApproval = async () => {
+      approvalCount += 1;
+      nowMs += 180_000;
+      return { approved: true, approvedBy: "owner" };
+    };
+
+    const progress: string[] = [];
+    const first = await reconcileToolDrift({
+      queueRoot,
+      manifestPath,
+      marscodeRoot: null,
+      minRetryBackoffMs: 300_000,
+      maxBackoffMs: 3_600_000,
+      freshProbe: true,
+      deps,
+      onProgress: (line) => progress.push(line),
+      requestRootApproval,
+    });
+    expect(first.ok).toBe(false);
+    expect(approvalCount).toBe(1);
+    expect(progress.some((l) => l.includes("result=blocked_until_changed"))).toBe(true);
+
+    const stateAfterPermanent = readToolDriftReconcileState(queueRoot).hosts.guest;
+    expect(stateAfterPermanent?.blockedRootRequestId).toBeTruthy();
+    expect(stateAfterPermanent?.lastRootRequestId).toBe(stateAfterPermanent?.blockedRootRequestId);
+    expect(stateAfterPermanent?.lastRootRequestAtMs).toBe(nowMs);
+    expect(stateAfterPermanent?.nextEligibleAtMs).toBe(nowMs + 300_000);
+
+    nowMs += 7_200_000;
+    const suppressed = await reconcileToolDrift({
+      queueRoot,
+      manifestPath,
+      marscodeRoot: null,
+      minRetryBackoffMs: 300_000,
+      maxBackoffMs: 3_600_000,
+      freshProbe: false,
+      deps,
+      requestRootApproval,
+    });
+    expect(suppressed.ok).toBe(true);
+    expect(approvalCount).toBe(1);
+    expect(suppressed.skippedRootRequired).toEqual([{ host: "guest", tools: ["pdftoppm"] }]);
+
+    guestVp = "missing";
+    const userOnlyWhileBlocked = await reconcileToolDrift({
+      queueRoot,
+      manifestPath,
+      marscodeRoot: null,
+      minRetryBackoffMs: 300_000,
+      maxBackoffMs: 3_600_000,
+      freshProbe: true,
+      deps,
+      requestRootApproval,
+    });
+    expect(userOnlyWhileBlocked.ok).toBe(true);
+    expect(approvalCount).toBe(1);
+    expect(userOnlyWhileBlocked.provisioned).toEqual([{ host: "guest", tools: ["vp"] }]);
+    expect(readToolDriftReconcileState(queueRoot).hosts.guest?.blockedRootRequestId).toBe(
+      stateAfterPermanent?.blockedRootRequestId,
+    );
+
+    aptMode = "transient";
+    const forcedTransient = await reconcileToolDrift({
+      queueRoot,
+      manifestPath,
+      marscodeRoot: null,
+      minRetryBackoffMs: 300_000,
+      maxBackoffMs: 3_600_000,
+      force: true,
+      freshProbe: false,
+      deps,
+      requestRootApproval,
+    });
+    expect(forcedTransient.ok).toBe(false);
+    expect(approvalCount).toBe(2);
+    const stateAfterTransient = readToolDriftReconcileState(queueRoot).hosts.guest;
+    expect(stateAfterTransient?.blockedRootRequestId).toBeUndefined();
+    expect(stateAfterTransient?.lastRootRequestId).toBeTruthy();
+
+    nowMs += 600_000;
+    const cooledDownTransient = await reconcileToolDrift({
+      queueRoot,
+      manifestPath,
+      marscodeRoot: null,
+      minRetryBackoffMs: 300_000,
+      maxBackoffMs: 3_600_000,
+      freshProbe: false,
+      deps,
+      requestRootApproval,
+    });
+    expect(cooledDownTransient.ok).toBe(true);
+    expect(approvalCount).toBe(2);
+
+    aptMode = "ok";
+    nowMs += 3_600_000;
+    const recovered = await reconcileToolDrift({
+      queueRoot,
+      manifestPath,
+      marscodeRoot: null,
+      minRetryBackoffMs: 300_000,
+      maxBackoffMs: 3_600_000,
+      freshProbe: false,
+      deps,
+      requestRootApproval,
+    });
+    expect(recovered.ok).toBe(true);
+    expect(approvalCount).toBe(3);
+    expect(recovered.provisioned).toEqual([{ host: "guest", tools: ["pdftoppm"] }]);
+    expect(
+      readToolDriftReconcileState(queueRoot).hosts.guest?.blockedRootRequestId,
+    ).toBeUndefined();
+  });
+
+  it("does not block the root grant when a co-drifted user-level installer fails", async () => {
+    const tmp = mkTempDir("sq-mixed-user-fail-");
+    const queueRoot = NodePath.join(tmp, "queue");
+    const repoDir = NodePath.join(tmp, "repo-app");
+    NodeFS.mkdirSync(repoDir, { recursive: true });
+    writeRegistration(queueRoot, "app", {
+      primary: repoDir,
+      remoteUrl: "https://example.invalid/acme/app.git",
+    });
+    NodeFS.writeFileSync(
+      NodePath.join(repoDir, ".tree-guard.conf"),
+      "ship_repo=app\nship_ci_tool=pdftoppm\nship_ci_tool=vp\n",
+    );
+
+    const manifest: CiHostsManifest = {
+      schema: 1,
+      hosts: [
+        { name: "hub", ssh: null, role: "ci", priority: 1, data_root: "/data/Dev" },
+        {
+          name: "guest",
+          ssh: "guest",
+          role: "ci",
+          priority: 2,
+          data_root: "/srv/ci",
+          sudo: true,
+        },
+      ],
+      toolchain: {
+        git: { version: ">=2.40", probe: "git --version", install: null, base: true },
+        vp: { version: ">=1.0.0", probe: "vp --version", install: "install-vp" },
+        pdftoppm: {
+          version: "*",
+          probe: "pdftoppm -v",
+          install: null,
+          root: { linux: "/usr/bin/apt-get install -y poppler-utils" },
+          os: ["linux"],
+        },
+      },
+    };
+    const manifestPath = NodePath.join(tmp, "ci-hosts.json");
+    NodeFS.writeFileSync(manifestPath, JSON.stringify(manifest));
+
+    const nowMs = 1_760_000_000_000;
+    let guestPdftoppm = "missing";
+    const deps: HostExecDeps = {
+      homeDir: tmp,
+      nowMs: () => nowMs,
+      nowIso: () => "2026-12-07T12:00:00.000Z",
+      runLocal: async () => ({
+        exitCode: 0,
+        stdout:
+          "__os\tlinux\n__arch\taarch64\n__home\t/home/ci\ngit\t2.53.0\nvp\t1.0.0\npdftoppm\t26.01.0\n",
+        stderr: "",
+      }),
+      runRemote: async (_ssh, script) => {
+        if (script.includes('printf "__os\\t%s\\n"')) {
+          return {
+            exitCode: 0,
+            stdout: `__os\tlinux\n__arch\taarch64\n__home\t/home/ci\ngit\t2.53.0\nvp\tmissing\npdftoppm\t${guestPdftoppm}\n`,
+            stderr: "",
+          };
+        }
+        if (script.includes("install-vp")) {
+          return {
+            exitCode: 1,
+            stdout: "",
+            stderr: "Permission denied: Unable to locate package cache\n",
+          };
+        }
+        if (script.includes("poppler-utils")) {
+          guestPdftoppm = "26.01.0";
+          return { exitCode: 0, stdout: "ok\n", stderr: "" };
+        }
+        return { exitCode: 0, stdout: "", stderr: "" };
+      },
+    };
+
+    const res = await reconcileToolDrift({
+      queueRoot,
+      manifestPath,
+      marscodeRoot: null,
+      freshProbe: true,
+      deps,
+      requestRootApproval: async () => ({ approved: true, approvedBy: "owner" }),
+    });
+    expect(res.ok).toBe(false);
+    expect(res.failed[0]?.error).toContain("tool=vp result=failed:");
+    expect(
+      readToolDriftReconcileState(queueRoot).hosts.guest?.blockedRootRequestId,
+    ).toBeUndefined();
   });
 });
