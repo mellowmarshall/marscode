@@ -112,7 +112,7 @@ export default function ShipQueueLogModal({
                         {displayId}
                       </span>
                     ) : null}
-                    <span>{job?.title || job?.branch || gt("Job logs")}</span>
+                    <span>{job?.title || job?.branch || gt`Job logs`}</span>
                   </span>
                 </DialogTitle>
                 {status ? (
@@ -165,7 +165,7 @@ export default function ShipQueueLogModal({
               size="xs"
               variant="outline"
               disabled={loading || !jobId}
-              aria-label={gt("Refresh job logs")}
+              aria-label={gt`Refresh job logs`}
               onClick={retry}
             >
               <RefreshCwIcon className={`size-3${loading ? " animate-spin" : ""}`} />
@@ -202,21 +202,21 @@ export default function ShipQueueLogModal({
                   font="mono"
                   type="search"
                   className="min-w-0 flex-1"
-                  aria-label={gt("Filter logs")}
-                  placeholder={gt("Filter logs…")}
+                  aria-label={gt`Filter logs`}
+                  placeholder={gt`Filter logs…`}
                   value={filter}
                   onChange={(e) => setFilter(e.target.value)}
                 />
                 <span className="shrink-0 font-mono text-3xs text-muted-foreground tabular-nums">
                   {needle
-                    ? gt("{shown} / {count} lines", { shown: visible.length, count: lines.length })
-                    : gt("{count} lines", { count: lines.length })}
+                    ? gt`${{ shown: visible.length }} / ${{ count: lines.length }} lines`
+                    : gt`${{ count: lines.length }} lines`}
                 </span>
               </div>
               <div
                 role="log"
                 tabIndex={0}
-                aria-label={gt("Job log")}
+                aria-label={gt`Job log`}
                 data-testid="ship-job-log"
                 className={`flex min-h-0 flex-1 overflow-auto py-2 font-mono text-xs leading-relaxed outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 ${
                   needle ? "flex-col" : "flex-col-reverse"

@@ -3,7 +3,7 @@
  * Severity columns appear only when the container has room, so it never scrolls sideways.
  */
 import { Fragment, useId, useState } from "react";
-import { T, useGT } from "gt-react";
+import { T, useGT, plural, part } from "gt-react";
 import { ChevronRightIcon } from "lucide-react";
 
 import { Badge } from "../components/ui/badge";
@@ -129,12 +129,10 @@ export function UsageReviewsTable({
         <T>Review & Ship Stats (grouped by model & effort)</T>
         <span className="rounded-full bg-muted/80 px-1.5 py-px font-mono text-3xs font-medium text-muted-foreground tabular-nums dark:bg-code">
           {loading
-            ? gt("Loading…")
+            ? gt`Loading…`
             : side === "pair"
-              ? gt("{n} rows", { n: rowCount })
-              : gt("{count, plural, one {{count} model} other {{count} models}}", {
-                  count: rowCount,
-                })}
+              ? gt`${{ n: rowCount }} rows`
+              : gt`${plural({ count: rowCount }, { one: part`${{ count: rowCount }} model`, other: part`${{ count: rowCount }} models` })}`}
         </span>
       </div>
 
@@ -143,37 +141,37 @@ export function UsageReviewsTable({
           <thead>
             <tr className="border-b border-border/75 bg-muted/60 text-left font-mono text-3xs tracking-wider uppercase text-muted-foreground dark:bg-code">
               <th scope="col" className="px-3 py-2 font-medium">
-                {side === "pair" ? gt("Pair") : gt("Model")}
+                {side === "pair" ? gt`Pair` : gt`Model`}
               </th>
               <th scope="col" className={cn(NUM, "py-2 font-medium")}>
-                {gt("Rev")}
+                {gt`Rev`}
               </th>
               <th scope="col" className={cn(NUM, "py-2 font-medium")}>
-                {gt("Pass%")}
+                {gt`Pass%`}
               </th>
               <th scope="col" className={cn(NUM, "py-2 font-medium", AVG_COL)}>
-                {gt("Avg")}
+                {gt`Avg`}
               </th>
               <th scope="col" className={cn(NUM, "py-2 font-medium", AVG_COL)}>
-                {gt("Ovr")}
+                {gt`Ovr`}
               </th>
               <th scope="col" className={cn(NUM, "py-2 font-medium", SEV_COL)}>
-                {gt("Brk")}
+                {gt`Brk`}
               </th>
               <th scope="col" className={cn(NUM, "py-2 font-medium", SEV_COL)}>
-                {gt("Crit")}
+                {gt`Crit`}
               </th>
               <th scope="col" className={cn(NUM, "py-2 font-medium", SEV_COL)}>
-                {gt("High")}
+                {gt`High`}
               </th>
               <th scope="col" className={cn(NUM, "py-2 font-medium", SEV_COL)}>
-                {gt("Med")}
+                {gt`Med`}
               </th>
               <th scope="col" className={cn(NUM, "py-2 font-medium", SEV_COL)}>
-                {gt("Low")}
+                {gt`Low`}
               </th>
               <th scope="col" className={cn(NUM, "py-2 pr-3 font-medium")}>
-                {gt("Total")}
+                {gt`Total`}
               </th>
             </tr>
           </thead>
@@ -247,7 +245,7 @@ export function UsageReviewsTable({
                           <Badge size="sm" variant="outline">
                             {eff.effort && eff.effort !== "default"
                               ? eff.effort
-                              : gt("default", { $context: "reasoning effort not set" })}
+                              : gt({ context: "reasoning effort not set" })`default`}
                           </Badge>
                         </td>
                         <SeverityRowCells row={eff} sub />

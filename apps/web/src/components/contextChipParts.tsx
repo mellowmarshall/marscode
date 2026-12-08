@@ -87,7 +87,7 @@ export function ContextChipPopover(props: {
                 : undefined
             }
             render={<button type="button" />}
-            aria-label={gt("{label}. Show details", { label: props.accessibleLabel })}
+            aria-label={gt`${{ label: props.accessibleLabel }}. Show details`}
             data-markdown-copy={props.copyMarkdown}
             onPointerEnter={props.onPreload}
             onFocus={props.onPreload}
@@ -123,11 +123,7 @@ export function PullRequestChip(props: {
     <ContextChip
       kind={props.kind}
       render={<button type="button" />}
-      aria-label={gt("Open {kind} {label}: {title}", {
-        kind: props.kindLabel,
-        label: props.label,
-        title: props.metadata.title,
-      })}
+      aria-label={gt`Open ${{ kind: props.kindLabel }} ${{ label: props.label }}: ${{ title: props.metadata.title }}`}
       data-markdown-copy={props.copyMarkdown}
       onPointerEnter={preloadPullRequestDetailPanel}
       onFocus={preloadPullRequestDetailPanel}
@@ -180,7 +176,7 @@ export function ImageChipButton({
     <ContextChip
       kind="image"
       render={<button type="button" disabled={disabled} />}
-      aria-label={gt("Image attachment, {name}, {size}", { name, size })}
+      aria-label={gt`Image attachment, ${{ name }}, ${{ size }}`}
       {...props}
     >
       {previewUrl ? (
@@ -361,7 +357,7 @@ export function UnresolvedChip(props: { label: string; tooltip: string; copyMark
       icon={<CircleDashedIcon />}
       label={props.label}
       state="unresolved"
-      aria-label={gt("Unavailable context, {label}", { label: props.label })}
+      aria-label={gt`Unavailable context, ${{ label: props.label }}`}
       data-markdown-copy={props.copyMarkdown}
       tooltip={props.tooltip}
     />

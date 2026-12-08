@@ -159,7 +159,7 @@ export function PolicyExceptionsSection({
     if (!REPO_INPUT_RE.test(trimmed) || trimmed.includes("..")) {
       toastManager.add({
         type: "error",
-        title: gt("Enter a valid repo slug (e.g. marscode, org/repo, or *)."),
+        title: gt`Enter a valid repo slug (e.g. marscode, org/repo, or *).`,
       });
       return;
     }
@@ -194,14 +194,14 @@ export function PolicyExceptionsSection({
         } else {
           toastManager.add({
             type: "error",
-            title: res.data?.error ?? res.error ?? gt("Could not update policy exception"),
+            title: res.data?.error ?? res.error ?? gt`Could not update policy exception`,
           });
         }
       })
       .catch(() => {
         toastManager.add({
           type: "error",
-          title: gt("Could not update policy exception"),
+          title: gt`Could not update policy exception`,
         });
       })
       .finally(() => {
@@ -216,8 +216,8 @@ export function PolicyExceptionsSection({
       <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 px-3 py-3 sm:px-4">
         <p className="basis-full text-2xs text-muted-foreground">
           {exceptions?.path
-            ? gt("Loaded from {path}", { path: exceptions.path })
-            : gt("No exceptions.json file found on this host; toggling a switch will create it.")}
+            ? gt`Loaded from ${{ path: exceptions.path }}`
+            : gt`No exceptions.json file found on this host; toggling a switch will create it.`}
         </p>
 
         <form className="flex flex-wrap items-center gap-2" onSubmit={handleAddRepo}>
@@ -225,8 +225,8 @@ export function PolicyExceptionsSection({
             size="sm"
             className="min-w-[200px] flex-1 sm:max-w-xs"
             value={newRepo}
-            aria-label={gt("Add repository for policy exceptions")}
-            placeholder={gt("Add repo (e.g. marscode, org/repo, or *)")}
+            aria-label={gt`Add repository for policy exceptions`}
+            placeholder={gt`Add repo (e.g. marscode, org/repo, or *)`}
             onChange={(e) => setNewRepo(e.target.value)}
           />
           <Button size="sm" variant="outline" type="submit" disabled={!newRepo.trim()}>
@@ -240,9 +240,9 @@ export function PolicyExceptionsSection({
             <div className="inline-flex items-center gap-0.5 rounded-lg border border-border bg-muted/60 p-0.5 text-xs dark:bg-code">
               {(
                 [
-                  { id: "all", label: gt("All ({count})", { count: repoNames.length }) },
-                  { id: "playbook", label: gt("Playbook ({count})", { count: playbookCount }) },
-                  { id: "waived", label: gt("Waived ({count})", { count: waivedCount }) },
+                  { id: "all", label: gt`All (${{ count: repoNames.length }})` },
+                  { id: "playbook", label: gt`Playbook (${{ count: playbookCount }})` },
+                  { id: "waived", label: gt`Waived (${{ count: waivedCount }})` },
                 ] as const
               ).map((item) => (
                 <button
@@ -266,15 +266,15 @@ export function PolicyExceptionsSection({
                 size="sm"
                 className="w-full"
                 value={query}
-                aria-label={gt("Filter repositories")}
-                placeholder={gt("Filter repos…")}
+                aria-label={gt`Filter repositories`}
+                placeholder={gt`Filter repos…`}
                 onChange={(e) => setQuery(e.target.value)}
               />
               {query ? (
                 <Button
                   size="icon-xs"
                   variant="ghost"
-                  aria-label={gt("Clear repository filter")}
+                  aria-label={gt`Clear repository filter`}
                   onClick={() => setQuery("")}
                 >
                   <XIcon className="size-3.5" />
@@ -292,8 +292,8 @@ export function PolicyExceptionsSection({
           </span>
           <span>
             {repoNames.length === 0
-              ? gt("No repositories configured. Add a repo above to toggle exceptions.")
-              : gt("No repositories match the current filter.")}
+              ? gt`No repositories configured. Add a repo above to toggle exceptions.`
+              : gt`No repositories match the current filter.`}
           </span>
         </div>
       ) : (

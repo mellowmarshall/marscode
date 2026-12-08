@@ -59,9 +59,7 @@ function RedeemCreditButton({
         className="ms-auto"
       >
         <TicketIcon className="size-3" aria-hidden />
-        {redeem.busy
-          ? gt("Using…")
-          : gt("Use reset credit ({count})", { count: nextChoice.availableCount })}
+        {redeem.busy ? gt`Using…` : gt`Use reset credit (${{ count: nextChoice.availableCount }})`}
       </Button>
       <ResetCreditDialog
         open={redeem.confirming}
@@ -115,14 +113,12 @@ function AccountRow({
       : null;
     const resetsIn = formatResetsIn(window, now, m, "in");
     const parts = [
-      gt("{remaining}% left", { remaining: h.remainingPercent }),
-      h.paceRemainingPercent !== null
-        ? gt("even pace {pace}%", { pace: h.paceRemainingPercent })
-        : null,
+      gt`${{ remaining: h.remainingPercent }}% left`,
+      h.paceRemainingPercent !== null ? gt`even pace ${{ pace: h.paceRemainingPercent }}%` : null,
       resetsAt
         ? resetsIn
-          ? gt("resets {at} ({in})", { at: resetsAt, in: resetsIn })
-          : gt("resets {at}", { at: resetsAt })
+          ? gt`resets ${{ at: resetsAt }} (${{ in: resetsIn }})`
+          : gt`resets ${{ at: resetsAt }}`
         : null,
     ].filter(Boolean);
     onInspect({ key, title, summary: parts.join(" · ") });
@@ -152,9 +148,7 @@ function AccountRow({
             {primaryHealth.remainingPercent}%
           </span>
           <span className="text-xs text-muted-foreground">
-            {showIdentity
-              ? gt("left · {label}", { label: primaryLabel.toLowerCase() })
-              : gt("left")}
+            {showIdentity ? gt`left · ${{ label: primaryLabel.toLowerCase() }}` : gt`left`}
           </span>
         </div>
         {primaryHealth.burnoutMs !== null ? (
@@ -166,13 +160,11 @@ function AccountRow({
                 : "text-warning-foreground",
             )}
           >
-            {gt("Runs out in ~{duration} at pace", {
-              duration: formatDuration(primaryHealth.burnoutMs, m),
-            })}
+            {gt`Runs out in ~${{ duration: formatDuration(primaryHealth.burnoutMs, m) }} at pace`}
           </span>
         ) : primaryHealth.level === "off" && primaryResetFull ? (
           <span className="text-2xs text-muted-foreground">
-            {gt("Resets {at}", { at: primaryResetFull })}
+            {gt`Resets ${{ at: primaryResetFull }}`}
           </span>
         ) : null}
       </div>
@@ -183,10 +175,7 @@ function AccountRow({
           level={primaryHealth.level}
           paceRemainingPercent={primaryHealth.paceRemainingPercent}
           resetLabel={primaryReset}
-          ariaLabel={gt("{label}: {remaining}% left", {
-            label: primaryLabel,
-            remaining: primaryHealth.remainingPercent,
-          })}
+          ariaLabel={gt`${{ label: primaryLabel }}: ${{ remaining: primaryHealth.remainingPercent }}% left`}
           selected={inspected?.key === primaryKey}
           onClick={() => toggleInspect(primaryKey, primaryLabel, primary)}
         />
@@ -199,9 +188,9 @@ function AccountRow({
               const effectiveRem = blockedByPrimary ? 0 : subHealth.remainingPercent;
               const effectiveLevel = blockedByPrimary ? "off" : subHealth.level;
               const subReset = blockedByPrimary
-                ? gt("blocked")
+                ? gt`blocked`
                 : (formatResetsIn(window, now, m, "refill") ??
-                  (effectiveRem >= 100 ? gt("idle") : null));
+                  (effectiveRem >= 100 ? gt`idle` : null));
               const subKey = `${rowPrefix}:${window.id}`;
               return (
                 <SemanticSubBar
@@ -211,10 +200,7 @@ function AccountRow({
                   level={effectiveLevel}
                   paceRemainingPercent={blockedByPrimary ? null : subHealth.paceRemainingPercent}
                   resetLabel={subReset}
-                  ariaLabel={gt("{label}: {remaining}% left", {
-                    label: subLabel,
-                    remaining: effectiveRem,
-                  })}
+                  ariaLabel={gt`${{ label: subLabel }}: ${{ remaining: effectiveRem }}% left`}
                   selected={inspected?.key === subKey}
                   onClick={() => toggleInspect(subKey, subLabel, window)}
                 />
@@ -274,14 +260,14 @@ export function ProviderLimitsCard({
         </h2>
         {multiAccount ? (
           <span className="text-xs text-muted-foreground">
-            {gt("{count} accounts", { count: pool.accounts.length })}
+            {gt`${{ count: pool.accounts.length }} accounts`}
           </span>
         ) : null}
         {redeemableAccount ? <RedeemCreditButton account={redeemableAccount} now={now} /> : null}
         {multiAccount ? (
           <div
             role="group"
-            aria-label={gt("{provider} account layout", { provider: label })}
+            aria-label={gt`${{ provider: label }} account layout`}
             className="ms-auto inline-flex items-center gap-0.5 rounded-md border border-border bg-secondary p-0.5"
           >
             <button

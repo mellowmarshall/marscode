@@ -1,7 +1,7 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { type FileTabMode, useRightPanelStore } from "~/rightPanelStore";
 import { DownloadIcon, CopyIcon, CheckIcon, Code2Icon, EyeIcon, Table2Icon } from "lucide-react";
-import { msg, T, useGT, useMessages, Var } from "gt-react";
+import { msg, T, useGT, useMessages, Var, plural, part } from "gt-react";
 import { m, type MessageResolver } from "~/i18n/messages";
 import { namedClipboardTarget, useCopyToClipboard } from "~/hooks/useCopyToClipboard";
 import { Spinner } from "~/components/ui/spinner";
@@ -377,15 +377,15 @@ function WorkspacePdfSaveAction(props: {
   const refreshAssetUrl = useAssetUrlRefresh(props.environmentId, props.resource);
   return (
     <FileSurfaceAction
-      label={saving ? gt("Preparing file…") : gt("Save file")}
+      label={saving ? gt`Preparing file…` : gt`Save file`}
       disabled={saving}
       onPress={() => {
         setSaving(true);
         void (async () => {
           const url = await refreshAssetUrl();
-          if (!url) throw new Error(gt("Reconnect to the environment and try again."));
+          if (!url) throw new Error(gt`Reconnect to the environment and try again.`);
           const response = await fetch(url);
-          if (!response.ok) throw new Error(gt("The file could not be loaded. Try again."));
+          if (!response.ok) throw new Error(gt`The file could not be loaded. Try again.`);
           // Blob downloads keep desktop's custom app scheme from navigating to an external browser.
           const downloadUrl = URL.createObjectURL(await response.blob());
           setTimeout(() => URL.revokeObjectURL(downloadUrl), 30_000);
@@ -397,8 +397,8 @@ function WorkspacePdfSaveAction(props: {
           .catch((cause: unknown) =>
             toastManager.add({
               type: "error",
-              title: gt("Could not save file"),
-              description: thrownErrorMessage(cause, m) ?? gt("Please try again."),
+              title: gt`Could not save file`,
+              description: thrownErrorMessage(cause, m) ?? gt`Please try again.`,
             }),
           )
           .finally(() => setSaving(false));
@@ -500,7 +500,7 @@ function WorkspaceAudioPreview(props: {
   if (assetUrl._tag === "Failure" || (url !== null && failedUrl === url)) {
     return (
       <FileSurfaceFailure
-        message={gt("Unable to load audio.")}
+        message={gt`Unable to load audio.`}
         onRetry={() => {
           setFailedUrl(null);
           void refreshAssetUrl().catch(() => undefined);
@@ -573,7 +573,7 @@ function WorkspaceDocumentPreview(props: {
       mimeType="application/octet-stream"
       sizeBytes={0}
       asset={{ environmentId: props.environmentId, resource }}
-      origin={gt("File", { $context: "label for a file opened from the workspace" })}
+      origin={gt({ context: "label for a file opened from the workspace" })`File`}
     />
   );
 }
@@ -1449,7 +1449,7 @@ export default function FilePreviewPanel({
     onError: (error) =>
       toastManager.add({
         type: "error",
-        title: gt("Could not copy file"),
+        title: gt`Could not copy file`,
         description: error.message,
       }),
   });
@@ -1582,8 +1582,8 @@ export default function FilePreviewPanel({
       toastManager.add(
         stackedThreadToast({
           type: "error",
-          title: gt("Unable to open file in browser"),
-          description: thrownErrorMessage(error, m) ?? gt("An error occurred."),
+          title: gt`Unable to open file in browser`,
+          description: thrownErrorMessage(error, m) ?? gt`An error occurred.`,
         }),
       );
     })();
@@ -1600,7 +1600,7 @@ export default function FilePreviewPanel({
     }
     return (
       <div className="p-4 text-sm text-muted-foreground">
-        {fileAccess.error ?? gt("This connection cannot read host files.")}
+        {fileAccess.error ?? gt`This connection cannot read host files.`}
       </div>
     );
   }
@@ -1670,7 +1670,7 @@ export default function FilePreviewPanel({
           ) : null}
           {showsRawText ? (
             <FileSurfaceAction
-              label={wordWrap ? gt("Disable word wrap") : gt("Enable word wrap")}
+              label={wordWrap ? gt`Disable word wrap` : gt`Enable word wrap`}
               pressed={wordWrap}
               onPress={() => setWordWrapOverride(!wordWrap)}
             >
@@ -1679,7 +1679,7 @@ export default function FilePreviewPanel({
           ) : null}
           {copyableContents !== null ? (
             <FileSurfaceAction
-              label={isCopied ? gt("Copied") : gt("Copy contents")}
+              label={isCopied ? gt`Copied` : gt`Copy contents`}
               onPress={() => copyToClipboard(copyableContents, undefined)}
             >
               {isCopied ? <CheckIcon className="size-3.5" /> : <CopyIcon className="size-3.5" />}
@@ -1697,7 +1697,7 @@ export default function FilePreviewPanel({
           ) : null}
           {canOpenInBrowser ? (
             <FileSurfaceAction
-              label={gt("Open file in preview browser")}
+              label={gt`Open file in preview browser`}
               onPress={handleOpenInBrowser}
             >
               <Globe2 className="size-3.5" />
@@ -1705,7 +1705,7 @@ export default function FilePreviewPanel({
           ) : null}
           {!isHostFile && previewPath !== null ? (
             <FileSurfaceAction
-              label={explorerOpen ? gt("Hide file explorer") : gt("Show file explorer")}
+              label={explorerOpen ? gt`Hide file explorer` : gt`Show file explorer`}
               pressed={explorerOpen}
               onPress={toggleExplorer}
             >
@@ -1726,10 +1726,7 @@ export default function FilePreviewPanel({
       file.data?.truncated &&
       renderMermaid ? (
         <div className="shrink-0 border-b border-warning/20 bg-warning-surface px-3 py-1.5 text-2xs text-warning-foreground">
-          {gt(
-            "{count, plural, one {Preview limited to the first 1 MB of a {formatted} byte file.} other {Preview limited to the first 1 MB of a {formatted} byte file.}}",
-            { count: file.data.byteLength, formatted: file.data.byteLength.toLocaleString() },
-          )}
+          {gt`${plural({ count: file.data.byteLength }, { one: part`Preview limited to the first 1 MB of a ${{ formatted: file.data.byteLength.toLocaleString() }} byte file.`, other: part`Preview limited to the first 1 MB of a ${{ formatted: file.data.byteLength.toLocaleString() }} byte file.` })}`}
         </div>
       ) : null}
       <div className="flex min-h-0 flex-1 overflow-hidden">
@@ -1745,7 +1742,7 @@ export default function FilePreviewPanel({
               tabIndex={-1}
               data-workspace-focus-default
               data-file-content-focus
-              aria-label={gt("File contents")}
+              aria-label={gt`File contents`}
               className="sr-only"
               onFocus={() => queueMicrotask(focusEditorFromContent)}
             />
@@ -2010,14 +2007,14 @@ function LargeFileActions(props: {
   const showError = (cause: unknown) => {
     toastManager.add({
       type: "error",
-      title: gt("Could not read file"),
-      description: thrownErrorMessage(cause, m) ?? gt("Try again."),
+      title: gt`Could not read file`,
+      description: thrownErrorMessage(cause, m) ?? gt`Try again.`,
     });
   };
   return (
     <>
       <FileSurfaceAction
-        label={isCopied ? gt("Copied") : gt("Copy contents")}
+        label={isCopied ? gt`Copied` : gt`Copy contents`}
         onPress={() => {
           const copy = props.copyContents.current;
           if (!copy) return;
@@ -2029,15 +2026,15 @@ function LargeFileActions(props: {
         {isCopied ? <CheckIcon className="size-3.5" /> : <CopyIcon className="size-3.5" />}
       </FileSurfaceAction>
       <FileSurfaceAction
-        label={saving ? gt("Preparing file…") : gt("Save file")}
+        label={saving ? gt`Preparing file…` : gt`Save file`}
         disabled={saving}
         onPress={() => {
           setSaving(true);
           void (async () => {
             const url = await refreshAssetUrl();
-            if (!url) throw new Error(gt("Reconnect to the environment and try again."));
+            if (!url) throw new Error(gt`Reconnect to the environment and try again.`);
             const response = await fetch(url);
-            if (!response.ok) throw new Error(gt("The file could not be loaded. Try again."));
+            if (!response.ok) throw new Error(gt`The file could not be loaded. Try again.`);
             const downloadUrl = URL.createObjectURL(await response.blob());
             setTimeout(() => URL.revokeObjectURL(downloadUrl), 30_000);
             const anchor = document.createElement("a");
@@ -2081,8 +2078,8 @@ export function WorkspaceLargeTextPreview(props: {
   const showError = (cause: unknown) => {
     toastManager.add({
       type: "error",
-      title: gt("Could not read file"),
-      description: thrownErrorMessage(cause, m) ?? gt("Try again."),
+      title: gt`Could not read file`,
+      description: thrownErrorMessage(cause, m) ?? gt`Try again.`,
     });
   };
   // Each workspace mutation re-mints the URL, so an edited file loads its new bytes.
@@ -2105,7 +2102,7 @@ export function WorkspaceLargeTextPreview(props: {
   if (assetUrl._tag === "Failure")
     return (
       <FileSurfaceFailure
-        message={gt("Unable to load file preview.")}
+        message={gt`Unable to load file preview.`}
         onRetry={() => {
           setRevision((value) => value + 1);
           void refreshAssetUrl().catch(showError);

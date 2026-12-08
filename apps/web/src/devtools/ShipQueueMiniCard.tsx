@@ -51,13 +51,13 @@ export function ShipQueueMiniCard({
   const activeElapsed = formatShipJobElapsed(job, nowMs);
   const prUrl = buildSafePrUrl(job);
   const steps = deriveShipJobSteps(job, {
-    queued: gt("Queued"),
-    watcher: gt("Watcher"),
-    ci: gt("CI"),
-    push: gt("Push"),
-    pr: gt("PR"),
-    merge: gt("Merge"),
-    land: gt("Deploy"),
+    queued: gt`Queued`,
+    watcher: gt`Watcher`,
+    ci: gt`CI`,
+    push: gt`Push`,
+    pr: gt`PR`,
+    merge: gt`Merge`,
+    land: gt`Deploy`,
   });
   const current =
     steps.find((s) => s.state === "failed") ??
@@ -89,9 +89,7 @@ export function ShipQueueMiniCard({
             : "text-muted-foreground";
   const live = isShipQueueJobLive(job);
   const isOnHold = live && (job.waiting_for ?? "").trim().toLowerCase() === "challenge";
-  const statusLabel = isOnHold
-    ? gt("On hold")
-    : (current?.label ?? resolveShipJobDisplayState(job));
+  const statusLabel = isOnHold ? gt`On hold` : (current?.label ?? resolveShipJobDisplayState(job));
   const ciHost = shipJobCiHost(job);
 
   const tooltipDetail =
@@ -128,7 +126,7 @@ export function ShipQueueMiniCard({
               target="_blank"
               rel="noreferrer"
               className="inline-flex items-center gap-0.5 rounded-full border border-info/35 bg-info/12 px-1.5 font-mono text-3xs text-info-foreground tabular-nums transition-colors hover:border-info/55 hover:bg-info/20 dark:bg-info/20"
-              aria-label={gt("Open Pull Request")}
+              aria-label={gt`Open Pull Request`}
             >
               <span>{job.pr ? `#${job.pr}` : ""}</span>
               <ExternalLinkIcon className="size-2.5" />
@@ -139,7 +137,7 @@ export function ShipQueueMiniCard({
               size="icon-micro"
               variant="ghost-destructive"
               disabled={cancelling}
-              aria-label={gt("Cancel job")}
+              aria-label={gt`Cancel job`}
               onClick={onCancel}
             >
               <XCircleIcon className="size-3" />
@@ -148,7 +146,7 @@ export function ShipQueueMiniCard({
             <Button
               size="icon-micro"
               variant="ghost-muted"
-              aria-label={gt("Dismiss")}
+              aria-label={gt`Dismiss`}
               onClick={onDismiss}
             >
               <XIcon className="size-3" />

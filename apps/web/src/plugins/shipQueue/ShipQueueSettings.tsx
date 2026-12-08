@@ -37,23 +37,19 @@ export function ShipQueueSettings() {
       <SettingsRow
         {...searchableSetting("plugin-ship-queue-sidebar-pills")}
         className="px-0 py-2.5 sm:px-0"
-        description={gt(
-          "Show live ship-queue and background job badges on threads in the sidebar on this device.",
-        )}
+        description={gt`Show live ship-queue and background job badges on threads in the sidebar on this device.`}
         control={
           <Switch
             checked={showSidebarJobs}
             onCheckedChange={(checked) => setShowSidebarJobs(Boolean(checked))}
-            aria-label={gt("Show sidebar job pills")}
+            aria-label={gt`Show sidebar job pills`}
           />
         }
       />
       <SettingsRow
         {...searchableSetting("plugin-ship-queue-linger")}
         className="px-0 py-2.5 sm:px-0"
-        description={gt(
-          "How long finished Ship Queue jobs stay visible in the sidebar on this device.",
-        )}
+        description={gt`How long finished Ship Queue jobs stay visible in the sidebar on this device.`}
         control={
           <Select
             value={lingerMinutes}

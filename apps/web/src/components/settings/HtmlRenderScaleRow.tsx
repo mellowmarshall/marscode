@@ -15,12 +15,12 @@ export function HtmlRenderScaleRow() {
   return (
     <SettingsRow
       id="html-render-scale"
-      title={gt("HTML visual scale")}
-      description={gt("Scale text, charts, and diagrams in HTML visuals the agent renders.")}
+      title={gt`HTML visual scale`}
+      description={gt`Scale text, charts, and diagrams in HTML visuals the agent renders.`}
       resetAction={
         htmlRenderScale !== DEFAULT_HTML_RENDER_SCALE ? (
           <SettingResetButton
-            ariaLabel={gt("Reset HTML visual scale to default")}
+            ariaLabel={gt`Reset HTML visual scale to default`}
             onClick={() => setHtmlRenderScale(DEFAULT_HTML_RENDER_SCALE)}
           />
         ) : null
@@ -34,19 +34,15 @@ export function HtmlRenderScaleRow() {
               setHtmlRenderScale(choice ?? DEFAULT_HTML_RENDER_SCALE);
             }}
           >
-            <SelectTrigger
-              size="sm"
-              className="w-full min-w-0"
-              aria-label={gt("HTML visual scale")}
-            >
+            <SelectTrigger size="sm" className="w-full min-w-0" aria-label={gt`HTML visual scale`}>
               <SelectValue>
                 {htmlRenderScale === "auto"
-                  ? gt("Auto (default)")
+                  ? gt`Auto (default)`
                   : `${Math.round(htmlRenderScale * 100)}%`}
               </SelectValue>
             </SelectTrigger>
             <SelectPopup align="end" alignItemWithTrigger={false}>
-              <SelectItem value="auto">{gt("Auto (default)")}</SelectItem>
+              <SelectItem value="auto">{gt`Auto (default)`}</SelectItem>
               {HTML_RENDER_SCALE_CHOICES.map((scale) => (
                 <SelectItem key={scale} value={String(scale)}>
                   {Math.round(scale * 100)}%

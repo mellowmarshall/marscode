@@ -112,21 +112,21 @@ function TimelineComment({
             {approved ? (
               <T>
                 <Text className="font-t3-medium">
-                  <Var>{comment.author?.login ?? gt("Unknown author")}</Var>
+                  <Var>{comment.author?.login ?? gt`Unknown author`}</Var>
                 </Text>
                 <Text className="text-foreground-muted"> approved</Text>
               </T>
             ) : changes ? (
               <T>
                 <Text className="font-t3-medium">
-                  <Var>{comment.author?.login ?? gt("Unknown author")}</Var>
+                  <Var>{comment.author?.login ?? gt`Unknown author`}</Var>
                 </Text>
                 <Text className="text-foreground-muted"> requested changes</Text>
               </T>
             ) : (
               <T>
                 <Text className="font-t3-medium">
-                  <Var>{comment.author?.login ?? gt("Unknown author")}</Var>
+                  <Var>{comment.author?.login ?? gt`Unknown author`}</Var>
                 </Text>
                 <Text className="text-foreground-muted"> commented</Text>
               </T>
@@ -216,7 +216,7 @@ function TimelineComment({
               className="flex-row items-center justify-center gap-1 py-2 active:opacity-70"
             >
               <Text className="text-xs font-t3-medium text-foreground">
-                {expanded ? gt("Show less") : gt("Show more")}
+                {expanded ? gt`Show less` : gt`Show more`}
               </Text>
               <SymbolView
                 name={expanded ? "chevron.up" : "chevron.down"}
@@ -299,8 +299,8 @@ export function pullRequestTimelineRows(
                   ? resolve(msg("Open resolved discussion in the overview"))
                   : resolve(msg("Open unresolved discussion in the overview"))
                 : thread.isResolved
-                  ? resolve(msg("Open resolved discussion in {path}", { path: thread.path }))
-                  : resolve(msg("Open unresolved discussion in {path}", { path: thread.path }))
+                  ? resolve(msg`Open resolved discussion in ${{ path: thread.path }}`)
+                  : resolve(msg`Open unresolved discussion in ${{ path: thread.path }}`)
             }
             onPress={() =>
               navigation.navigate("PullRequestDiscussion", { ...params, discussionId: thread.id })
@@ -325,10 +325,10 @@ export function pullRequestTimelineRows(
             </View>
             <Text className="text-xs text-foreground-muted">
               {thread.isResolved
-                ? resolve(msg("Resolved", { $context: "review thread state" }))
-                : resolve(msg("Unresolved", { $context: "review thread state" }))}
+                ? resolve(msg({ context: "review thread state" })`Resolved`)
+                : resolve(msg({ context: "review thread state" })`Unresolved`)}
               {thread.isOutdated
-                ? ` · ${resolve(msg("Outdated", { $context: "review thread state" }))}`
+                ? ` · ${resolve(msg({ context: "review thread state" })`Outdated`)}`
                 : ""}{" "}
               ·{" "}
               {discussionCommentCountLabel(thread.commentCount ?? thread.comments.length, resolve)}
@@ -345,10 +345,7 @@ export function pullRequestTimelineRows(
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={resolve(
-              msg("View commit {sha}, {headline}", {
-                sha: commit.oid.slice(0, 7),
-                headline: commit.messageHeadline,
-              }),
+              msg`View commit ${{ sha: commit.oid.slice(0, 7) }}, ${{ headline: commit.messageHeadline }}`,
             )}
             onPress={() =>
               navigation.dispatch(

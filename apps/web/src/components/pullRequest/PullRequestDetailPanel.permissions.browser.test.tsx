@@ -10,7 +10,7 @@ import {
   type PullRequestDetailView,
 } from "@t3tools/contracts";
 import { expect, it, vi } from "vite-plus/test";
-import { page, userEvent } from "vite-plus/test/browser";
+import { page } from "vite-plus/test/browser";
 import appCss from "~/index.css?inline";
 import { DraftId, useComposerDraftStore } from "~/composerDraftStore";
 import { act, fakeTimers, render } from "../../../test/render";
@@ -207,11 +207,15 @@ it("can still add conflict resolution to an existing composer without checkout s
 it("reads the first diff page once the pointer rests on the Code tab", async () => {
   setup();
   await using screen = await render(panel());
-  using _timers = fakeTimers({ now: 0 });
   const code = screen.getByRole("button", { name: "Code", exact: true });
   await expect.element(code).toBeVisible();
+  using _timers = fakeTimers({ now: 0 });
 
-  await userEvent.hover(code);
+  await act(() => {
+    code
+      .element()
+      .dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" }));
+  });
   await act(() => vi.advanceTimersByTime(149));
   expect(reads.diff).toEqual([]);
   await act(() => vi.advanceTimersByTime(1));

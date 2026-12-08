@@ -354,6 +354,7 @@ describe("FileBrowserPanel", () => {
   });
 
   it("keeps expanded folders when the panel remounts", async () => {
+    writeExpandedDirectories("env-files:/repo", []);
     const panel = () => (
       <FileBrowserPanel
         environmentId={EnvironmentId.make("env-files")}

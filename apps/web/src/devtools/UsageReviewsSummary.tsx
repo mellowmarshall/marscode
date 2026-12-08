@@ -132,10 +132,7 @@ export function UsageReviewsSummary({
         highlight={submitter}
         stat={
           submitter
-            ? gt("{issues} issues ({avg}/rev)", {
-                issues: submitter.totalIssues,
-                avg: submitter.avgIssues,
-              })
+            ? gt`${{ issues: submitter.totalIssues }} issues (${{ avg: submitter.avgIssues }}/rev)`
             : null
         }
         empty={<T>No flagged submissions in this window</T>}
@@ -148,10 +145,7 @@ export function UsageReviewsSummary({
         highlight={catcher}
         stat={
           catcher
-            ? gt("{issues} caught ({avg}/rev)", {
-                issues: catcher.totalIssues,
-                avg: catcher.avgIssues,
-              })
+            ? gt`${{ issues: catcher.totalIssues }} caught (${{ avg: catcher.avgIssues }}/rev)`
             : null
         }
         empty={<T>No findings caught in this window</T>}

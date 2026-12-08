@@ -1,5 +1,5 @@
-import { mFallback, msg } from "gt-i18n";
-import type { MFunctionType } from "gt-i18n/types";
+import { mFallback, msg, plural, part } from "gt-i18n";
+import type { M } from "gt-i18n";
 import type { T3McpToolSummaryAction } from "@t3tools/shared/t3McpToolPresentation";
 
 export interface T3ToolSummaryCall {
@@ -99,7 +99,7 @@ function pullRequestCount(
 export function summarizeT3ToolCalls(
   action: T3McpToolSummaryAction,
   calls: ReadonlyArray<T3ToolSummaryCall>,
-  resolve: MFunctionType = mFallback,
+  resolve: M = mFallback,
 ): { label: string; failedCount: number } {
   const results = calls.map((call) => {
     const result = readResult(call.output);
@@ -130,15 +130,10 @@ export function summarizeT3ToolCalls(
       const count = countEntities(entityIds("taskId"));
       label = done
         ? resolve(
-            msg("{count, plural, one {Delegated {count} task} other {Delegated {count} tasks}}", {
-              count,
-            }),
+            msg`${plural({ count }, { one: part`Delegated ${{ count }} task`, other: part`Delegated ${{ count }} tasks` })}`,
           )
         : resolve(
-            msg(
-              "{count, plural, one {Tried to delegate {count} task} other {Tried to delegate {count} tasks}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Tried to delegate ${{ count }} task`, other: part`Tried to delegate ${{ count }} tasks` })}`,
           );
       break;
     }
@@ -146,16 +141,10 @@ export function summarizeT3ToolCalls(
       const count = countEntities(threadIds);
       label = done
         ? resolve(
-            msg(
-              "{count, plural, one {Requested interrupts for {count} thread} other {Requested interrupts for {count} threads}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Requested interrupts for ${{ count }} thread`, other: part`Requested interrupts for ${{ count }} threads` })}`,
           )
         : resolve(
-            msg(
-              "{count, plural, one {Tried to interrupt {count} thread} other {Tried to interrupt {count} threads}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Tried to interrupt ${{ count }} thread`, other: part`Tried to interrupt ${{ count }} threads` })}`,
           );
       break;
     }
@@ -163,16 +152,10 @@ export function summarizeT3ToolCalls(
       const count = countEntities(entityIds("subagentId"));
       label = done
         ? resolve(
-            msg(
-              "{count, plural, one {Requested stops for {count} workflow} other {Requested stops for {count} workflows}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Requested stops for ${{ count }} workflow`, other: part`Requested stops for ${{ count }} workflows` })}`,
           )
         : resolve(
-            msg(
-              "{count, plural, one {Tried to stop {count} workflow} other {Tried to stop {count} workflows}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Tried to stop ${{ count }} workflow`, other: part`Tried to stop ${{ count }} workflows` })}`,
           );
       break;
     }
@@ -180,16 +163,10 @@ export function summarizeT3ToolCalls(
       const count = countEntities(entityIds("taskId"));
       label = done
         ? resolve(
-            msg(
-              "{count, plural, one {Requested cancellation of {count} task} other {Requested cancellation of {count} tasks}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Requested cancellation of ${{ count }} task`, other: part`Requested cancellation of ${{ count }} tasks` })}`,
           )
         : resolve(
-            msg(
-              "{count, plural, one {Tried to cancel {count} task} other {Tried to cancel {count} tasks}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Tried to cancel ${{ count }} task`, other: part`Tried to cancel ${{ count }} tasks` })}`,
           );
       break;
     }
@@ -197,15 +174,10 @@ export function summarizeT3ToolCalls(
       const count = countEntities(entityIds("scheduledTaskId"));
       label = done
         ? resolve(
-            msg("{count, plural, one {Scheduled {count} task} other {Scheduled {count} tasks}}", {
-              count,
-            }),
+            msg`${plural({ count }, { one: part`Scheduled ${{ count }} task`, other: part`Scheduled ${{ count }} tasks` })}`,
           )
         : resolve(
-            msg(
-              "{count, plural, one {Tried to schedule {count} task} other {Tried to schedule {count} tasks}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Tried to schedule ${{ count }} task`, other: part`Tried to schedule ${{ count }} tasks` })}`,
           );
       break;
     }
@@ -213,16 +185,10 @@ export function summarizeT3ToolCalls(
       const count = countEntities(entityIds("scheduledTaskId"));
       label = done
         ? resolve(
-            msg(
-              "{count, plural, one {Updated {count} scheduled task} other {Updated {count} scheduled tasks}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Updated ${{ count }} scheduled task`, other: part`Updated ${{ count }} scheduled tasks` })}`,
           )
         : resolve(
-            msg(
-              "{count, plural, one {Tried to update {count} scheduled task} other {Tried to update {count} scheduled tasks}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Tried to update ${{ count }} scheduled task`, other: part`Tried to update ${{ count }} scheduled tasks` })}`,
           );
       break;
     }
@@ -230,16 +196,10 @@ export function summarizeT3ToolCalls(
       const count = countEntities(entityIds("scheduledTaskId"));
       label = done
         ? resolve(
-            msg(
-              "{count, plural, one {Requested deletion of {count} scheduled task} other {Requested deletion of {count} scheduled tasks}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Requested deletion of ${{ count }} scheduled task`, other: part`Requested deletion of ${{ count }} scheduled tasks` })}`,
           )
         : resolve(
-            msg(
-              "{count, plural, one {Tried to delete {count} scheduled task} other {Tried to delete {count} scheduled tasks}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Tried to delete ${{ count }} scheduled task`, other: part`Tried to delete ${{ count }} scheduled tasks` })}`,
           );
       break;
     }
@@ -247,16 +207,10 @@ export function summarizeT3ToolCalls(
       const count = selected.length;
       label = done
         ? resolve(
-            msg(
-              "{count, plural, one {Requested {count} scheduled task run} other {Requested {count} scheduled task runs}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Requested ${{ count }} scheduled task run`, other: part`Requested ${{ count }} scheduled task runs` })}`,
           )
         : resolve(
-            msg(
-              "{count, plural, one {Tried to request {count} scheduled task run} other {Tried to request {count} scheduled task runs}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Tried to request ${{ count }} scheduled task run`, other: part`Tried to request ${{ count }} scheduled task runs` })}`,
           );
       break;
     }
@@ -264,16 +218,10 @@ export function summarizeT3ToolCalls(
       const count = selected.length;
       label = done
         ? resolve(
-            msg(
-              "{count, plural, one {Requested {count} thread fork} other {Requested {count} thread forks}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Requested ${{ count }} thread fork`, other: part`Requested ${{ count }} thread forks` })}`,
           )
         : resolve(
-            msg(
-              "{count, plural, one {Tried to request {count} thread fork} other {Tried to request {count} thread forks}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Tried to request ${{ count }} thread fork`, other: part`Tried to request ${{ count }} thread forks` })}`,
           );
       break;
     }
@@ -281,16 +229,10 @@ export function summarizeT3ToolCalls(
       const count = selected.length;
       label = done
         ? resolve(
-            msg(
-              "{count, plural, one {Requested {count} context merge} other {Requested {count} context merges}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Requested ${{ count }} context merge`, other: part`Requested ${{ count }} context merges` })}`,
           )
         : resolve(
-            msg(
-              "{count, plural, one {Tried to request {count} context merge} other {Tried to request {count} context merges}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Tried to request ${{ count }} context merge`, other: part`Tried to request ${{ count }} context merges` })}`,
           );
       break;
     }
@@ -298,15 +240,10 @@ export function summarizeT3ToolCalls(
       const count = countEntities(threadIds);
       label = done
         ? resolve(
-            msg("{count, plural, one {Updated {count} thread} other {Updated {count} threads}}", {
-              count,
-            }),
+            msg`${plural({ count }, { one: part`Updated ${{ count }} thread`, other: part`Updated ${{ count }} threads` })}`,
           )
         : resolve(
-            msg(
-              "{count, plural, one {Tried to update {count} thread} other {Tried to update {count} threads}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Tried to update ${{ count }} thread`, other: part`Tried to update ${{ count }} threads` })}`,
           );
       break;
     }
@@ -314,16 +251,10 @@ export function summarizeT3ToolCalls(
       const count = countEntities(entityIds("queuedRunId"));
       label = done
         ? resolve(
-            msg(
-              "{count, plural, one {Read {count} queued message} other {Read {count} queued messages}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Read ${{ count }} queued message`, other: part`Read ${{ count }} queued messages` })}`,
           )
         : resolve(
-            msg(
-              "{count, plural, one {Tried to read {count} queued message} other {Tried to read {count} queued messages}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Tried to read ${{ count }} queued message`, other: part`Tried to read ${{ count }} queued messages` })}`,
           );
       break;
     }
@@ -331,16 +262,10 @@ export function summarizeT3ToolCalls(
       const count = countEntities(entityIds("queuedRunId"));
       label = done
         ? resolve(
-            msg(
-              "{count, plural, one {Edited {count} queued message} other {Edited {count} queued messages}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Edited ${{ count }} queued message`, other: part`Edited ${{ count }} queued messages` })}`,
           )
         : resolve(
-            msg(
-              "{count, plural, one {Tried to edit {count} queued message} other {Tried to edit {count} queued messages}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Tried to edit ${{ count }} queued message`, other: part`Tried to edit ${{ count }} queued messages` })}`,
           );
       break;
     }
@@ -348,16 +273,10 @@ export function summarizeT3ToolCalls(
       const count = countEntities(entityIds("queuedRunId"));
       label = done
         ? resolve(
-            msg(
-              "{count, plural, one {Requested cancellation of {count} queued run} other {Requested cancellation of {count} queued runs}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Requested cancellation of ${{ count }} queued run`, other: part`Requested cancellation of ${{ count }} queued runs` })}`,
           )
         : resolve(
-            msg(
-              "{count, plural, one {Tried to cancel {count} queued run} other {Tried to cancel {count} queued runs}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Tried to cancel ${{ count }} queued run`, other: part`Tried to cancel ${{ count }} queued runs` })}`,
           );
       break;
     }
@@ -365,16 +284,10 @@ export function summarizeT3ToolCalls(
       const count = countEntities(entityIds("queuedRunId"));
       label = done
         ? resolve(
-            msg(
-              "{count, plural, one {Reordered {count} queued run} other {Reordered {count} queued runs}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Reordered ${{ count }} queued run`, other: part`Reordered ${{ count }} queued runs` })}`,
           )
         : resolve(
-            msg(
-              "{count, plural, one {Tried to reorder {count} queued run} other {Tried to reorder {count} queued runs}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Tried to reorder ${{ count }} queued run`, other: part`Tried to reorder ${{ count }} queued runs` })}`,
           );
       break;
     }
@@ -382,16 +295,10 @@ export function summarizeT3ToolCalls(
       const count = countEntities(entityIds("queuedRunId"));
       label = done
         ? resolve(
-            msg(
-              "{count, plural, one {Requested steering with {count} queued message} other {Requested steering with {count} queued messages}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Requested steering with ${{ count }} queued message`, other: part`Requested steering with ${{ count }} queued messages` })}`,
           )
         : resolve(
-            msg(
-              "{count, plural, one {Tried to steer with {count} queued message} other {Tried to steer with {count} queued messages}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Tried to steer with ${{ count }} queued message`, other: part`Tried to steer with ${{ count }} queued messages` })}`,
           );
       break;
     }
@@ -399,16 +306,10 @@ export function summarizeT3ToolCalls(
       const count = countEntities(entityIds("requestId"));
       label = done
         ? resolve(
-            msg(
-              "{count, plural, one {Read {count} pending question request} other {Read {count} pending question requests}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Read ${{ count }} pending question request`, other: part`Read ${{ count }} pending question requests` })}`,
           )
         : resolve(
-            msg(
-              "{count, plural, one {Tried to read {count} pending question request} other {Tried to read {count} pending question requests}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Tried to read ${{ count }} pending question request`, other: part`Tried to read ${{ count }} pending question requests` })}`,
           );
       break;
     }
@@ -416,16 +317,10 @@ export function summarizeT3ToolCalls(
       const count = countEntities(entityIds("requestId"));
       label = done
         ? resolve(
-            msg(
-              "{count, plural, one {Answered {count} pending question request} other {Answered {count} pending question requests}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Answered ${{ count }} pending question request`, other: part`Answered ${{ count }} pending question requests` })}`,
           )
         : resolve(
-            msg(
-              "{count, plural, one {Tried to answer {count} pending question request} other {Tried to answer {count} pending question requests}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Tried to answer ${{ count }} pending question request`, other: part`Tried to answer ${{ count }} pending question requests` })}`,
           );
       break;
     }
@@ -433,16 +328,10 @@ export function summarizeT3ToolCalls(
       const count = selected.length;
       label = done
         ? resolve(
-            msg(
-              "{count, plural, one {Asked for {count} secret} other {Asked for {count} secrets}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Asked for ${{ count }} secret`, other: part`Asked for ${{ count }} secrets` })}`,
           )
         : resolve(
-            msg(
-              "{count, plural, one {Tried to ask for {count} secret} other {Tried to ask for {count} secrets}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Tried to ask for ${{ count }} secret`, other: part`Tried to ask for ${{ count }} secrets` })}`,
           );
       break;
     }
@@ -450,16 +339,10 @@ export function summarizeT3ToolCalls(
       const count = countEntities(entityIds("worktreePath"));
       label = done
         ? resolve(
-            msg(
-              "{count, plural, one {Handed off to {count} worktree} other {Handed off to {count} worktrees}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Handed off to ${{ count }} worktree`, other: part`Handed off to ${{ count }} worktrees` })}`,
           )
         : resolve(
-            msg(
-              "{count, plural, one {Tried to hand off to {count} worktree} other {Tried to hand off to {count} worktrees}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Tried to hand off to ${{ count }} worktree`, other: part`Tried to hand off to ${{ count }} worktrees` })}`,
           );
       break;
     }
@@ -467,15 +350,10 @@ export function summarizeT3ToolCalls(
       const count = countEntities(projectIds);
       label = done
         ? resolve(
-            msg("{count, plural, one {Read {count} project} other {Read {count} projects}}", {
-              count,
-            }),
+            msg`${plural({ count }, { one: part`Read ${{ count }} project`, other: part`Read ${{ count }} projects` })}`,
           )
         : resolve(
-            msg(
-              "{count, plural, one {Tried to read {count} project} other {Tried to read {count} projects}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Tried to read ${{ count }} project`, other: part`Tried to read ${{ count }} projects` })}`,
           );
       break;
     }
@@ -483,16 +361,10 @@ export function summarizeT3ToolCalls(
       const count = countEntities(projectIds);
       label = done
         ? resolve(
-            msg(
-              "{count, plural, one {Registered {count} project} other {Registered {count} projects}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Registered ${{ count }} project`, other: part`Registered ${{ count }} projects` })}`,
           )
         : resolve(
-            msg(
-              "{count, plural, one {Tried to register {count} project} other {Tried to register {count} projects}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Tried to register ${{ count }} project`, other: part`Tried to register ${{ count }} projects` })}`,
           );
       break;
     }
@@ -500,15 +372,10 @@ export function summarizeT3ToolCalls(
       const count = countEntities(projectIds);
       label = done
         ? resolve(
-            msg("{count, plural, one {Updated {count} project} other {Updated {count} projects}}", {
-              count,
-            }),
+            msg`${plural({ count }, { one: part`Updated ${{ count }} project`, other: part`Updated ${{ count }} projects` })}`,
           )
         : resolve(
-            msg(
-              "{count, plural, one {Tried to update {count} project} other {Tried to update {count} projects}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Tried to update ${{ count }} project`, other: part`Tried to update ${{ count }} projects` })}`,
           );
       break;
     }
@@ -516,15 +383,10 @@ export function summarizeT3ToolCalls(
       const count = countEntities(projectIds);
       label = done
         ? resolve(
-            msg("{count, plural, one {Deleted {count} project} other {Deleted {count} projects}}", {
-              count,
-            }),
+            msg`${plural({ count }, { one: part`Deleted ${{ count }} project`, other: part`Deleted ${{ count }} projects` })}`,
           )
         : resolve(
-            msg(
-              "{count, plural, one {Tried to delete {count} project} other {Tried to delete {count} projects}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Tried to delete ${{ count }} project`, other: part`Tried to delete ${{ count }} projects` })}`,
           );
       break;
     }
@@ -532,16 +394,10 @@ export function summarizeT3ToolCalls(
       const count = countEntities(entityIds("cwd"));
       label = done
         ? resolve(
-            msg(
-              "{count, plural, one {Cloned {count} repository} other {Cloned {count} repositories}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Cloned ${{ count }} repository`, other: part`Cloned ${{ count }} repositories` })}`,
           )
         : resolve(
-            msg(
-              "{count, plural, one {Tried to clone {count} repository} other {Tried to clone {count} repositories}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Tried to clone ${{ count }} repository`, other: part`Tried to clone ${{ count }} repositories` })}`,
           );
       break;
     }
@@ -549,16 +405,10 @@ export function summarizeT3ToolCalls(
       const count = selected.length;
       label = done
         ? resolve(
-            msg(
-              "{count, plural, one {Asked to link {count} environment} other {Asked to link {count} environments}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Asked to link ${{ count }} environment`, other: part`Asked to link ${{ count }} environments` })}`,
           )
         : resolve(
-            msg(
-              "{count, plural, one {Tried to ask to link {count} environment} other {Tried to ask to link {count} environments}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Tried to ask to link ${{ count }} environment`, other: part`Tried to ask to link ${{ count }} environments` })}`,
           );
       break;
     }
@@ -566,16 +416,10 @@ export function summarizeT3ToolCalls(
       const count = countEntities(entityIds("environmentId"));
       label = done
         ? resolve(
-            msg(
-              "{count, plural, one {Forgot {count} linked environment} other {Forgot {count} linked environments}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Forgot ${{ count }} linked environment`, other: part`Forgot ${{ count }} linked environments` })}`,
           )
         : resolve(
-            msg(
-              "{count, plural, one {Tried to forget {count} linked environment} other {Tried to forget {count} linked environments}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Tried to forget ${{ count }} linked environment`, other: part`Tried to forget ${{ count }} linked environments` })}`,
           );
       break;
     }
@@ -583,16 +427,10 @@ export function summarizeT3ToolCalls(
       const count = countEntities(entityIds("attachmentId"));
       label = done
         ? resolve(
-            msg(
-              "{count, plural, one {Prepared {count} attachment upload} other {Prepared {count} attachment uploads}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Prepared ${{ count }} attachment upload`, other: part`Prepared ${{ count }} attachment uploads` })}`,
           )
         : resolve(
-            msg(
-              "{count, plural, one {Tried to prepare {count} attachment upload} other {Tried to prepare {count} attachment uploads}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Tried to prepare ${{ count }} attachment upload`, other: part`Tried to prepare ${{ count }} attachment uploads` })}`,
           );
       break;
     }
@@ -600,16 +438,10 @@ export function summarizeT3ToolCalls(
       const count = countEntities(entityIds("attachmentId"));
       label = done
         ? resolve(
-            msg(
-              "{count, plural, one {Discarded {count} pending attachment} other {Discarded {count} pending attachments}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Discarded ${{ count }} pending attachment`, other: part`Discarded ${{ count }} pending attachments` })}`,
           )
         : resolve(
-            msg(
-              "{count, plural, one {Tried to discard {count} pending attachment} other {Tried to discard {count} pending attachments}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Tried to discard ${{ count }} pending attachment`, other: part`Tried to discard ${{ count }} pending attachments` })}`,
           );
       break;
     }
@@ -617,16 +449,10 @@ export function summarizeT3ToolCalls(
       const count = selected.length;
       label = done
         ? resolve(
-            msg(
-              "{count, plural, one {Watching {count} pull request} other {Watching {count} pull requests}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Watching ${{ count }} pull request`, other: part`Watching ${{ count }} pull requests` })}`,
           )
         : resolve(
-            msg(
-              "{count, plural, one {Tried to watch {count} pull request} other {Tried to watch {count} pull requests}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Tried to watch ${{ count }} pull request`, other: part`Tried to watch ${{ count }} pull requests` })}`,
           );
       break;
     }
@@ -634,16 +460,10 @@ export function summarizeT3ToolCalls(
       const count = selected.length;
       label = done
         ? resolve(
-            msg(
-              "{count, plural, one {Stopped watching {count} pull request} other {Stopped watching {count} pull requests}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Stopped watching ${{ count }} pull request`, other: part`Stopped watching ${{ count }} pull requests` })}`,
           )
         : resolve(
-            msg(
-              "{count, plural, one {Tried to stop watching {count} pull request} other {Tried to stop watching {count} pull requests}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Tried to stop watching ${{ count }} pull request`, other: part`Tried to stop watching ${{ count }} pull requests` })}`,
           );
       break;
     }
@@ -651,16 +471,10 @@ export function summarizeT3ToolCalls(
       const count = selected.length;
       label = done
         ? resolve(
-            msg(
-              "{count, plural, one {Read {count} review guide} other {Read {count} review guides}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Read ${{ count }} review guide`, other: part`Read ${{ count }} review guides` })}`,
           )
         : resolve(
-            msg(
-              "{count, plural, one {Tried to read {count} review guide} other {Tried to read {count} review guides}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Tried to read ${{ count }} review guide`, other: part`Tried to read ${{ count }} review guides` })}`,
           );
       break;
     }
@@ -668,16 +482,10 @@ export function summarizeT3ToolCalls(
       const count = selected.length;
       label = done
         ? resolve(
-            msg(
-              "{count, plural, one {Listed issues {count} time} other {Listed issues {count} times}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Listed issues ${{ count }} time`, other: part`Listed issues ${{ count }} times` })}`,
           )
         : resolve(
-            msg(
-              "{count, plural, one {Tried to list issues {count} time} other {Tried to list issues {count} times}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Tried to list issues ${{ count }} time`, other: part`Tried to list issues ${{ count }} times` })}`,
           );
       break;
     }
@@ -685,13 +493,10 @@ export function summarizeT3ToolCalls(
       const count = selected.length;
       label = done
         ? resolve(
-            msg("{count, plural, one {Read {count} issue} other {Read {count} issues}}", { count }),
+            msg`${plural({ count }, { one: part`Read ${{ count }} issue`, other: part`Read ${{ count }} issues` })}`,
           )
         : resolve(
-            msg(
-              "{count, plural, one {Tried to read {count} issue} other {Tried to read {count} issues}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Tried to read ${{ count }} issue`, other: part`Tried to read ${{ count }} issues` })}`,
           );
       break;
     }
@@ -699,15 +504,10 @@ export function summarizeT3ToolCalls(
       const count = selected.length;
       label = done
         ? resolve(
-            msg("{count, plural, one {Filed {count} issue} other {Filed {count} issues}}", {
-              count,
-            }),
+            msg`${plural({ count }, { one: part`Filed ${{ count }} issue`, other: part`Filed ${{ count }} issues` })}`,
           )
         : resolve(
-            msg(
-              "{count, plural, one {Tried to file {count} issue} other {Tried to file {count} issues}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Tried to file ${{ count }} issue`, other: part`Tried to file ${{ count }} issues` })}`,
           );
       break;
     }
@@ -715,16 +515,10 @@ export function summarizeT3ToolCalls(
       const count = selected.length;
       label = done
         ? resolve(
-            msg(
-              "{count, plural, one {Commented on {count} issue} other {Commented on {count} issues}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Commented on ${{ count }} issue`, other: part`Commented on ${{ count }} issues` })}`,
           )
         : resolve(
-            msg(
-              "{count, plural, one {Tried to comment on {count} issue} other {Tried to comment on {count} issues}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Tried to comment on ${{ count }} issue`, other: part`Tried to comment on ${{ count }} issues` })}`,
           );
       break;
     }
@@ -732,16 +526,10 @@ export function summarizeT3ToolCalls(
       const count = selected.length;
       label = done
         ? resolve(
-            msg(
-              "{count, plural, one {Changed the state of {count} issue} other {Changed the state of {count} issues}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Changed the state of ${{ count }} issue`, other: part`Changed the state of ${{ count }} issues` })}`,
           )
         : resolve(
-            msg(
-              "{count, plural, one {Tried to change the state of {count} issue} other {Tried to change the state of {count} issues}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Tried to change the state of ${{ count }} issue`, other: part`Tried to change the state of ${{ count }} issues` })}`,
           );
       break;
     }
@@ -749,15 +537,10 @@ export function summarizeT3ToolCalls(
       const count = selected.length;
       label = done
         ? resolve(
-            msg("{count, plural, one {Linked {count} issue} other {Linked {count} issues}}", {
-              count,
-            }),
+            msg`${plural({ count }, { one: part`Linked ${{ count }} issue`, other: part`Linked ${{ count }} issues` })}`,
           )
         : resolve(
-            msg(
-              "{count, plural, one {Tried to link {count} issue} other {Tried to link {count} issues}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Tried to link ${{ count }} issue`, other: part`Tried to link ${{ count }} issues` })}`,
           );
       break;
     }
@@ -765,15 +548,10 @@ export function summarizeT3ToolCalls(
       const count = selected.length;
       label = done
         ? resolve(
-            msg("{count, plural, one {Unlinked {count} issue} other {Unlinked {count} issues}}", {
-              count,
-            }),
+            msg`${plural({ count }, { one: part`Unlinked ${{ count }} issue`, other: part`Unlinked ${{ count }} issues` })}`,
           )
         : resolve(
-            msg(
-              "{count, plural, one {Tried to unlink {count} issue} other {Tried to unlink {count} issues}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Tried to unlink ${{ count }} issue`, other: part`Tried to unlink ${{ count }} issues` })}`,
           );
       break;
     }
@@ -786,16 +564,10 @@ export function summarizeT3ToolCalls(
       } else {
         label = done
           ? resolve(
-              msg(
-                "{count, plural, one {Checked linked issues {count} time} other {Checked linked issues {count} times}}",
-                { count },
-              ),
+              msg`${plural({ count }, { one: part`Checked linked issues ${{ count }} time`, other: part`Checked linked issues ${{ count }} times` })}`,
             )
           : resolve(
-              msg(
-                "{count, plural, one {Tried to check linked issues {count} time} other {Tried to check linked issues {count} times}}",
-                { count },
-              ),
+              msg`${plural({ count }, { one: part`Tried to check linked issues ${{ count }} time`, other: part`Tried to check linked issues ${{ count }} times` })}`,
             );
       }
       break;
@@ -804,16 +576,10 @@ export function summarizeT3ToolCalls(
       const count = selected.length;
       label = done
         ? resolve(
-            msg(
-              "{count, plural, one {Previewed {count} HTML page} other {Previewed {count} HTML pages}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Previewed ${{ count }} HTML page`, other: part`Previewed ${{ count }} HTML pages` })}`,
           )
         : resolve(
-            msg(
-              "{count, plural, one {Tried to preview {count} HTML page} other {Tried to preview {count} HTML pages}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Tried to preview ${{ count }} HTML page`, other: part`Tried to preview ${{ count }} HTML pages` })}`,
           );
       break;
     }
@@ -821,16 +587,10 @@ export function summarizeT3ToolCalls(
       const count = selected.length;
       label = done
         ? resolve(
-            msg(
-              "{count, plural, one {Rendered {count} HTML page} other {Rendered {count} HTML pages}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Rendered ${{ count }} HTML page`, other: part`Rendered ${{ count }} HTML pages` })}`,
           )
         : resolve(
-            msg(
-              "{count, plural, one {Tried to render {count} HTML page} other {Tried to render {count} HTML pages}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Tried to render ${{ count }} HTML page`, other: part`Tried to render ${{ count }} HTML pages` })}`,
           );
       break;
     }
@@ -838,15 +598,10 @@ export function summarizeT3ToolCalls(
       const count = selected.length;
       label = done
         ? resolve(
-            msg("{count, plural, one {Sent {count} message} other {Sent {count} messages}}", {
-              count,
-            }),
+            msg`${plural({ count }, { one: part`Sent ${{ count }} message`, other: part`Sent ${{ count }} messages` })}`,
           )
         : resolve(
-            msg(
-              "{count, plural, one {Tried to send {count} message} other {Tried to send {count} messages}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Tried to send ${{ count }} message`, other: part`Tried to send ${{ count }} messages` })}`,
           );
       break;
     }
@@ -854,16 +609,10 @@ export function summarizeT3ToolCalls(
       const count = selected.length;
       label = done
         ? resolve(
-            msg(
-              "{count, plural, one {Listed threads {count} time} other {Listed threads {count} times}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Listed threads ${{ count }} time`, other: part`Listed threads ${{ count }} times` })}`,
           )
         : resolve(
-            msg(
-              "{count, plural, one {Tried to list threads {count} time} other {Tried to list threads {count} times}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Tried to list threads ${{ count }} time`, other: part`Tried to list threads ${{ count }} times` })}`,
           );
       break;
     }
@@ -871,16 +620,10 @@ export function summarizeT3ToolCalls(
       const count = selected.length;
       label = done
         ? resolve(
-            msg(
-              "{count, plural, one {Checked task status {count} time} other {Checked task status {count} times}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Checked task status ${{ count }} time`, other: part`Checked task status ${{ count }} times` })}`,
           )
         : resolve(
-            msg(
-              "{count, plural, one {Tried to check task status {count} time} other {Tried to check task status {count} times}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Tried to check task status ${{ count }} time`, other: part`Tried to check task status ${{ count }} times` })}`,
           );
       break;
     }
@@ -888,16 +631,10 @@ export function summarizeT3ToolCalls(
       const count = selected.length;
       label = done
         ? resolve(
-            msg(
-              "{count, plural, one {Updated background waits {count} time} other {Updated background waits {count} times}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Updated background waits ${{ count }} time`, other: part`Updated background waits ${{ count }} times` })}`,
           )
         : resolve(
-            msg(
-              "{count, plural, one {Tried to update background waits {count} time} other {Tried to update background waits {count} times}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Tried to update background waits ${{ count }} time`, other: part`Tried to update background waits ${{ count }} times` })}`,
           );
       break;
     }
@@ -905,16 +642,10 @@ export function summarizeT3ToolCalls(
       const count = selected.length;
       label = done
         ? resolve(
-            msg(
-              "{count, plural, one {Listed scheduled tasks {count} time} other {Listed scheduled tasks {count} times}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Listed scheduled tasks ${{ count }} time`, other: part`Listed scheduled tasks ${{ count }} times` })}`,
           )
         : resolve(
-            msg(
-              "{count, plural, one {Tried to list scheduled tasks {count} time} other {Tried to list scheduled tasks {count} times}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Tried to list scheduled tasks ${{ count }} time`, other: part`Tried to list scheduled tasks ${{ count }} times` })}`,
           );
       break;
     }
@@ -922,16 +653,10 @@ export function summarizeT3ToolCalls(
       const count = selected.length;
       label = done
         ? resolve(
-            msg(
-              "{count, plural, one {Checked thread configuration {count} time} other {Checked thread configuration {count} times}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Checked thread configuration ${{ count }} time`, other: part`Checked thread configuration ${{ count }} times` })}`,
           )
         : resolve(
-            msg(
-              "{count, plural, one {Tried to check thread configuration {count} time} other {Tried to check thread configuration {count} times}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Tried to check thread configuration ${{ count }} time`, other: part`Tried to check thread configuration ${{ count }} times` })}`,
           );
       break;
     }
@@ -939,16 +664,10 @@ export function summarizeT3ToolCalls(
       const count = selected.length;
       label = done
         ? resolve(
-            msg(
-              "{count, plural, one {Set thread model {count} time} other {Set thread model {count} times}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Set thread model ${{ count }} time`, other: part`Set thread model ${{ count }} times` })}`,
           )
         : resolve(
-            msg(
-              "{count, plural, one {Tried to set thread model {count} time} other {Tried to set thread model {count} times}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Tried to set thread model ${{ count }} time`, other: part`Tried to set thread model ${{ count }} times` })}`,
           );
       break;
     }
@@ -956,16 +675,10 @@ export function summarizeT3ToolCalls(
       const count = selected.length;
       label = done
         ? resolve(
-            msg(
-              "{count, plural, one {Searched threads {count} time} other {Searched threads {count} times}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Searched threads ${{ count }} time`, other: part`Searched threads ${{ count }} times` })}`,
           )
         : resolve(
-            msg(
-              "{count, plural, one {Tried to search threads {count} time} other {Tried to search threads {count} times}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Tried to search threads ${{ count }} time`, other: part`Tried to search threads ${{ count }} times` })}`,
           );
       break;
     }
@@ -973,16 +686,10 @@ export function summarizeT3ToolCalls(
       const count = selected.length;
       label = done
         ? resolve(
-            msg(
-              "{count, plural, one {Checked thread transfers {count} time} other {Checked thread transfers {count} times}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Checked thread transfers ${{ count }} time`, other: part`Checked thread transfers ${{ count }} times` })}`,
           )
         : resolve(
-            msg(
-              "{count, plural, one {Tried to check thread transfers {count} time} other {Tried to check thread transfers {count} times}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Tried to check thread transfers ${{ count }} time`, other: part`Tried to check thread transfers ${{ count }} times` })}`,
           );
       break;
     }
@@ -990,16 +697,10 @@ export function summarizeT3ToolCalls(
       const count = selected.length;
       label = done
         ? resolve(
-            msg(
-              "{count, plural, one {Organized threads {count} time} other {Organized threads {count} times}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Organized threads ${{ count }} time`, other: part`Organized threads ${{ count }} times` })}`,
           )
         : resolve(
-            msg(
-              "{count, plural, one {Tried to organize threads {count} time} other {Tried to organize threads {count} times}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Tried to organize threads ${{ count }} time`, other: part`Tried to organize threads ${{ count }} times` })}`,
           );
       break;
     }
@@ -1007,16 +708,10 @@ export function summarizeT3ToolCalls(
       const count = selected.length;
       label = done
         ? resolve(
-            msg(
-              "{count, plural, one {Listed queued messages {count} time} other {Listed queued messages {count} times}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Listed queued messages ${{ count }} time`, other: part`Listed queued messages ${{ count }} times` })}`,
           )
         : resolve(
-            msg(
-              "{count, plural, one {Tried to list queued messages {count} time} other {Tried to list queued messages {count} times}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Tried to list queued messages ${{ count }} time`, other: part`Tried to list queued messages ${{ count }} times` })}`,
           );
       break;
     }
@@ -1024,16 +719,10 @@ export function summarizeT3ToolCalls(
       const count = selected.length;
       label = done
         ? resolve(
-            msg(
-              "{count, plural, one {Listed pending questions {count} time} other {Listed pending questions {count} times}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Listed pending questions ${{ count }} time`, other: part`Listed pending questions ${{ count }} times` })}`,
           )
         : resolve(
-            msg(
-              "{count, plural, one {Tried to list pending questions {count} time} other {Tried to list pending questions {count} times}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Tried to list pending questions ${{ count }} time`, other: part`Tried to list pending questions ${{ count }} times` })}`,
           );
       break;
     }
@@ -1041,16 +730,10 @@ export function summarizeT3ToolCalls(
       const count = selected.length;
       label = done
         ? resolve(
-            msg(
-              "{count, plural, one {Listed workspace branches {count} time} other {Listed workspace branches {count} times}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Listed workspace branches ${{ count }} time`, other: part`Listed workspace branches ${{ count }} times` })}`,
           )
         : resolve(
-            msg(
-              "{count, plural, one {Tried to list workspace branches {count} time} other {Tried to list workspace branches {count} times}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Tried to list workspace branches ${{ count }} time`, other: part`Tried to list workspace branches ${{ count }} times` })}`,
           );
       break;
     }
@@ -1058,16 +741,10 @@ export function summarizeT3ToolCalls(
       const count = selected.length;
       label = done
         ? resolve(
-            msg(
-              "{count, plural, one {Checked worktree status {count} time} other {Checked worktree status {count} times}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Checked worktree status ${{ count }} time`, other: part`Checked worktree status ${{ count }} times` })}`,
           )
         : resolve(
-            msg(
-              "{count, plural, one {Tried to check worktree status {count} time} other {Tried to check worktree status {count} times}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Tried to check worktree status ${{ count }} time`, other: part`Tried to check worktree status ${{ count }} times` })}`,
           );
       break;
     }
@@ -1075,16 +752,10 @@ export function summarizeT3ToolCalls(
       const count = selected.length;
       label = done
         ? resolve(
-            msg(
-              "{count, plural, one {Listed projects {count} time} other {Listed projects {count} times}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Listed projects ${{ count }} time`, other: part`Listed projects ${{ count }} times` })}`,
           )
         : resolve(
-            msg(
-              "{count, plural, one {Tried to list projects {count} time} other {Tried to list projects {count} times}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Tried to list projects ${{ count }} time`, other: part`Tried to list projects ${{ count }} times` })}`,
           );
       break;
     }
@@ -1092,16 +763,10 @@ export function summarizeT3ToolCalls(
       const count = selected.length;
       label = done
         ? resolve(
-            msg(
-              "{count, plural, one {Checked environment preferences {count} time} other {Checked environment preferences {count} times}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Checked environment preferences ${{ count }} time`, other: part`Checked environment preferences ${{ count }} times` })}`,
           )
         : resolve(
-            msg(
-              "{count, plural, one {Tried to check environment preferences {count} time} other {Tried to check environment preferences {count} times}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Tried to check environment preferences ${{ count }} time`, other: part`Tried to check environment preferences ${{ count }} times` })}`,
           );
       break;
     }
@@ -1109,16 +774,10 @@ export function summarizeT3ToolCalls(
       const count = selected.length;
       label = done
         ? resolve(
-            msg(
-              "{count, plural, one {Updated environment preferences {count} time} other {Updated environment preferences {count} times}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Updated environment preferences ${{ count }} time`, other: part`Updated environment preferences ${{ count }} times` })}`,
           )
         : resolve(
-            msg(
-              "{count, plural, one {Tried to update environment preferences {count} time} other {Tried to update environment preferences {count} times}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Tried to update environment preferences ${{ count }} time`, other: part`Tried to update environment preferences ${{ count }} times` })}`,
           );
       break;
     }
@@ -1126,16 +785,10 @@ export function summarizeT3ToolCalls(
       const count = selected.length;
       label = done
         ? resolve(
-            msg(
-              "{count, plural, one {Checked themes {count} time} other {Checked themes {count} times}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Checked themes ${{ count }} time`, other: part`Checked themes ${{ count }} times` })}`,
           )
         : resolve(
-            msg(
-              "{count, plural, one {Tried to check themes {count} time} other {Tried to check themes {count} times}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Tried to check themes ${{ count }} time`, other: part`Tried to check themes ${{ count }} times` })}`,
           );
       break;
     }
@@ -1143,16 +796,10 @@ export function summarizeT3ToolCalls(
       const count = selected.length;
       label = done
         ? resolve(
-            msg(
-              "{count, plural, one {Set the theme {count} time} other {Set the theme {count} times}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Set the theme ${{ count }} time`, other: part`Set the theme ${{ count }} times` })}`,
           )
         : resolve(
-            msg(
-              "{count, plural, one {Tried to set the theme {count} time} other {Tried to set the theme {count} times}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Tried to set the theme ${{ count }} time`, other: part`Tried to set the theme ${{ count }} times` })}`,
           );
       break;
     }
@@ -1160,16 +807,10 @@ export function summarizeT3ToolCalls(
       const count = selected.length;
       label = done
         ? resolve(
-            msg(
-              "{count, plural, one {Listed linked environments {count} time} other {Listed linked environments {count} times}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Listed linked environments ${{ count }} time`, other: part`Listed linked environments ${{ count }} times` })}`,
           )
         : resolve(
-            msg(
-              "{count, plural, one {Tried to list linked environments {count} time} other {Tried to list linked environments {count} times}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Tried to list linked environments ${{ count }} time`, other: part`Tried to list linked environments ${{ count }} times` })}`,
           );
       break;
     }
@@ -1177,16 +818,10 @@ export function summarizeT3ToolCalls(
       const count = selected.length;
       label = done
         ? resolve(
-            msg(
-              "{count, plural, one {Used browser {count} time} other {Used browser {count} times}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Used browser ${{ count }} time`, other: part`Used browser ${{ count }} times` })}`,
           )
         : resolve(
-            msg(
-              "{count, plural, one {Tried to use browser {count} time} other {Tried to use browser {count} times}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Tried to use browser ${{ count }} time`, other: part`Tried to use browser ${{ count }} times` })}`,
           );
       break;
     }
@@ -1194,16 +829,10 @@ export function summarizeT3ToolCalls(
       const count = selected.length;
       label = done
         ? resolve(
-            msg(
-              "{count, plural, one {Used device controls {count} time} other {Used device controls {count} times}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Used device controls ${{ count }} time`, other: part`Used device controls ${{ count }} times` })}`,
           )
         : resolve(
-            msg(
-              "{count, plural, one {Tried to use device controls {count} time} other {Tried to use device controls {count} times}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Tried to use device controls ${{ count }} time`, other: part`Tried to use device controls ${{ count }} times` })}`,
           );
       break;
     }
@@ -1211,16 +840,10 @@ export function summarizeT3ToolCalls(
       const count = selected.length;
       label = done
         ? resolve(
-            msg(
-              "{count, plural, one {Checked orchestration capabilities {count} time} other {Checked orchestration capabilities {count} times}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Checked orchestration capabilities ${{ count }} time`, other: part`Checked orchestration capabilities ${{ count }} times` })}`,
           )
         : resolve(
-            msg(
-              "{count, plural, one {Tried to check orchestration capabilities {count} time} other {Tried to check orchestration capabilities {count} times}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Tried to check orchestration capabilities ${{ count }} time`, other: part`Tried to check orchestration capabilities ${{ count }} times` })}`,
           );
       break;
     }
@@ -1229,30 +852,19 @@ export function summarizeT3ToolCalls(
         const count = new Set(threadIds).size;
         label = done
           ? resolve(
-              msg("{count, plural, one {Read {count} thread} other {Read {count} threads}}", {
-                count,
-              }),
+              msg`${plural({ count }, { one: part`Read ${{ count }} thread`, other: part`Read ${{ count }} threads` })}`,
             )
           : resolve(
-              msg(
-                "{count, plural, one {Tried to read {count} thread} other {Tried to read {count} threads}}",
-                { count },
-              ),
+              msg`${plural({ count }, { one: part`Tried to read ${{ count }} thread`, other: part`Tried to read ${{ count }} threads` })}`,
             );
       } else {
         const count = selected.length;
         label = done
           ? resolve(
-              msg(
-                "{count, plural, one {Read threads {count} time} other {Read threads {count} times}}",
-                { count },
-              ),
+              msg`${plural({ count }, { one: part`Read threads ${{ count }} time`, other: part`Read threads ${{ count }} times` })}`,
             )
           : resolve(
-              msg(
-                "{count, plural, one {Tried to read threads {count} time} other {Tried to read threads {count} times}}",
-                { count },
-              ),
+              msg`${plural({ count }, { one: part`Tried to read threads ${{ count }} time`, other: part`Tried to read threads ${{ count }} times` })}`,
             );
       }
       break;
@@ -1262,31 +874,19 @@ export function summarizeT3ToolCalls(
         const count = new Set(threadIds).size;
         label = done
           ? resolve(
-              msg(
-                "{count, plural, one {Waited on {count} thread} other {Waited on {count} threads}}",
-                { count },
-              ),
+              msg`${plural({ count }, { one: part`Waited on ${{ count }} thread`, other: part`Waited on ${{ count }} threads` })}`,
             )
           : resolve(
-              msg(
-                "{count, plural, one {Tried to wait on {count} thread} other {Tried to wait on {count} threads}}",
-                { count },
-              ),
+              msg`${plural({ count }, { one: part`Tried to wait on ${{ count }} thread`, other: part`Tried to wait on ${{ count }} threads` })}`,
             );
       } else {
         const count = selected.length;
         label = done
           ? resolve(
-              msg(
-                "{count, plural, one {Waited on threads {count} time} other {Waited on threads {count} times}}",
-                { count },
-              ),
+              msg`${plural({ count }, { one: part`Waited on threads ${{ count }} time`, other: part`Waited on threads ${{ count }} times` })}`,
             )
           : resolve(
-              msg(
-                "{count, plural, one {Tried to wait on threads {count} time} other {Tried to wait on threads {count} times}}",
-                { count },
-              ),
+              msg`${plural({ count }, { one: part`Tried to wait on threads ${{ count }} time`, other: part`Tried to wait on threads ${{ count }} times` })}`,
             );
       }
       break;
@@ -1298,43 +898,26 @@ export function summarizeT3ToolCalls(
         const count = messages;
         label = done
           ? resolve(
-              msg("{count, plural, one {Sent {count} message} other {Sent {count} messages}}", {
-                count,
-              }),
+              msg`${plural({ count }, { one: part`Sent ${{ count }} message`, other: part`Sent ${{ count }} messages` })}`,
             )
           : resolve(
-              msg(
-                "{count, plural, one {Tried to send {count} message} other {Tried to send {count} messages}}",
-                { count },
-              ),
+              msg`${plural({ count }, { one: part`Tried to send ${{ count }} message`, other: part`Tried to send ${{ count }} messages` })}`,
             );
       } else if (messages === threads && messages > 1) {
         label = done
           ? resolve(
-              msg(
-                "{threads, plural, one {Sent messages to {threads} thread} other {Sent messages to {threads} threads}}",
-                { threads },
-              ),
+              msg`${plural({ threads }, { one: part`Sent messages to ${{ threads }} thread`, other: part`Sent messages to ${{ threads }} threads` })}`,
             )
           : resolve(
-              msg(
-                "{threads, plural, one {Tried to send messages to {threads} thread} other {Tried to send messages to {threads} threads}}",
-                { threads },
-              ),
+              msg`${plural({ threads }, { one: part`Tried to send messages to ${{ threads }} thread`, other: part`Tried to send messages to ${{ threads }} threads` })}`,
             );
       } else {
         label = done
           ? resolve(
-              msg(
-                "{messages, plural, one {Sent {messages} message to {threads, plural, one {{threads} thread} other {{threads} threads}}} other {Sent {messages} messages to {threads, plural, one {{threads} thread} other {{threads} threads}}}}",
-                { messages, threads },
-              ),
+              msg`${plural({ messages }, { one: part`Sent ${{ messages }} message to ${plural({ threads }, { one: part`${{ threads }} thread`, other: part`${{ threads }} threads` })}`, other: part`Sent ${{ messages }} messages to ${plural({ threads }, { one: part`${{ threads }} thread`, other: part`${{ threads }} threads` })}` })}`,
             )
           : resolve(
-              msg(
-                "{messages, plural, one {Tried to send {messages} message to {threads, plural, one {{threads} thread} other {{threads} threads}}} other {Tried to send {messages} messages to {threads, plural, one {{threads} thread} other {{threads} threads}}}}",
-                { messages, threads },
-              ),
+              msg`${plural({ messages }, { one: part`Tried to send ${{ messages }} message to ${plural({ threads }, { one: part`${{ threads }} thread`, other: part`${{ threads }} threads` })}`, other: part`Tried to send ${{ messages }} messages to ${plural({ threads }, { one: part`${{ threads }} thread`, other: part`${{ threads }} threads` })}` })}`,
             );
       }
       break;
@@ -1357,17 +940,12 @@ export function summarizeT3ToolCalls(
       if (resultsKnown) {
         const count = new Set(createdIds).size;
         label = resolve(
-          msg("{count, plural, one {Created {count} thread} other {Created {count} threads}}", {
-            count,
-          }),
+          msg`${plural({ count }, { one: part`Created ${{ count }} thread`, other: part`Created ${{ count }} threads` })}`,
         );
       } else {
         const count = selected.length;
         label = resolve(
-          msg(
-            "{count, plural, one {Requested thread creation {count} time} other {Requested thread creation {count} times}}",
-            { count },
-          ),
+          msg`${plural({ count }, { one: part`Requested thread creation ${{ count }} time`, other: part`Requested thread creation ${{ count }} times` })}`,
         );
       }
       break;
@@ -1391,57 +969,33 @@ export function summarizeT3ToolCalls(
         label = countsKnown
           ? done
             ? resolve(
-                msg(
-                  "{attachments, plural, one {Sent {attachments} attachment to {threads, plural, one {{threads} thread} other {{threads} threads}}} other {Sent {attachments} attachments to {threads, plural, one {{threads} thread} other {{threads} threads}}}}",
-                  { attachments, threads },
-                ),
+                msg`${plural({ attachments }, { one: part`Sent ${{ attachments }} attachment to ${plural({ threads }, { one: part`${{ threads }} thread`, other: part`${{ threads }} threads` })}`, other: part`Sent ${{ attachments }} attachments to ${plural({ threads }, { one: part`${{ threads }} thread`, other: part`${{ threads }} threads` })}` })}`,
               )
             : resolve(
-                msg(
-                  "{attachments, plural, one {Tried to send {attachments} attachment to {threads, plural, one {{threads} thread} other {{threads} threads}}} other {Tried to send {attachments} attachments to {threads, plural, one {{threads} thread} other {{threads} threads}}}}",
-                  { attachments, threads },
-                ),
+                msg`${plural({ attachments }, { one: part`Tried to send ${{ attachments }} attachment to ${plural({ threads }, { one: part`${{ threads }} thread`, other: part`${{ threads }} threads` })}`, other: part`Tried to send ${{ attachments }} attachments to ${plural({ threads }, { one: part`${{ threads }} thread`, other: part`${{ threads }} threads` })}` })}`,
               )
           : done
             ? resolve(
-                msg(
-                  "{count, plural, one {Sent attachments to {threads, plural, one {{threads} thread} other {{threads} threads}} {count} time} other {Sent attachments to {threads, plural, one {{threads} thread} other {{threads} threads}} {count} times}}",
-                  { threads, count },
-                ),
+                msg`${plural({ count }, { one: part`Sent attachments to ${plural({ threads }, { one: part`${{ threads }} thread`, other: part`${{ threads }} threads` })} ${{ count }} time`, other: part`Sent attachments to ${plural({ threads }, { one: part`${{ threads }} thread`, other: part`${{ threads }} threads` })} ${{ count }} times` })}`,
               )
             : resolve(
-                msg(
-                  "{count, plural, one {Tried to send attachments to {threads, plural, one {{threads} thread} other {{threads} threads}} {count} time} other {Tried to send attachments to {threads, plural, one {{threads} thread} other {{threads} threads}} {count} times}}",
-                  { threads, count },
-                ),
+                msg`${plural({ count }, { one: part`Tried to send attachments to ${plural({ threads }, { one: part`${{ threads }} thread`, other: part`${{ threads }} threads` })} ${{ count }} time`, other: part`Tried to send attachments to ${plural({ threads }, { one: part`${{ threads }} thread`, other: part`${{ threads }} threads` })} ${{ count }} times` })}`,
               );
       } else {
         label = countsKnown
           ? done
             ? resolve(
-                msg(
-                  "{attachments, plural, one {Sent {attachments} attachment} other {Sent {attachments} attachments}}",
-                  { attachments },
-                ),
+                msg`${plural({ attachments }, { one: part`Sent ${{ attachments }} attachment`, other: part`Sent ${{ attachments }} attachments` })}`,
               )
             : resolve(
-                msg(
-                  "{attachments, plural, one {Tried to send {attachments} attachment} other {Tried to send {attachments} attachments}}",
-                  { attachments },
-                ),
+                msg`${plural({ attachments }, { one: part`Tried to send ${{ attachments }} attachment`, other: part`Tried to send ${{ attachments }} attachments` })}`,
               )
           : done
             ? resolve(
-                msg(
-                  "{count, plural, one {Sent attachments {count} time} other {Sent attachments {count} times}}",
-                  { count },
-                ),
+                msg`${plural({ count }, { one: part`Sent attachments ${{ count }} time`, other: part`Sent attachments ${{ count }} times` })}`,
               )
             : resolve(
-                msg(
-                  "{count, plural, one {Tried to send attachments {count} time} other {Tried to send attachments {count} times}}",
-                  { count },
-                ),
+                msg`${plural({ count }, { one: part`Tried to send attachments ${{ count }} time`, other: part`Tried to send attachments ${{ count }} times` })}`,
               );
       }
       break;
@@ -1455,16 +1009,10 @@ export function summarizeT3ToolCalls(
       } else {
         label = done
           ? resolve(
-              msg(
-                "{count, plural, one {Linked {count} pull request} other {Linked {count} pull requests}}",
-                { count },
-              ),
+              msg`${plural({ count }, { one: part`Linked ${{ count }} pull request`, other: part`Linked ${{ count }} pull requests` })}`,
             )
           : resolve(
-              msg(
-                "{count, plural, one {Tried to link {count} pull request} other {Tried to link {count} pull requests}}",
-                { count },
-              ),
+              msg`${plural({ count }, { one: part`Tried to link ${{ count }} pull request`, other: part`Tried to link ${{ count }} pull requests` })}`,
             );
       }
       break;
@@ -1478,16 +1026,10 @@ export function summarizeT3ToolCalls(
       } else {
         label = done
           ? resolve(
-              msg(
-                "{count, plural, one {Unlinked {count} pull request} other {Unlinked {count} pull requests}}",
-                { count },
-              ),
+              msg`${plural({ count }, { one: part`Unlinked ${{ count }} pull request`, other: part`Unlinked ${{ count }} pull requests` })}`,
             )
           : resolve(
-              msg(
-                "{count, plural, one {Tried to unlink {count} pull request} other {Tried to unlink {count} pull requests}}",
-                { count },
-              ),
+              msg`${plural({ count }, { one: part`Tried to unlink ${{ count }} pull request`, other: part`Tried to unlink ${{ count }} pull requests` })}`,
             );
       }
       break;
@@ -1501,16 +1043,10 @@ export function summarizeT3ToolCalls(
       } else {
         label = done
           ? resolve(
-              msg(
-                "{count, plural, one {Checked linked pull requests {count} time} other {Checked linked pull requests {count} times}}",
-                { count },
-              ),
+              msg`${plural({ count }, { one: part`Checked linked pull requests ${{ count }} time`, other: part`Checked linked pull requests ${{ count }} times` })}`,
             )
           : resolve(
-              msg(
-                "{count, plural, one {Tried to check linked pull requests {count} time} other {Tried to check linked pull requests {count} times}}",
-                { count },
-              ),
+              msg`${plural({ count }, { one: part`Tried to check linked pull requests ${{ count }} time`, other: part`Tried to check linked pull requests ${{ count }} times` })}`,
             );
       }
       break;
@@ -1534,51 +1070,30 @@ export function summarizeT3ToolCalls(
               : resolve(msg("Tried to start writing review guides"))
             : done
               ? resolve(
-                  msg(
-                    "{count, plural, one {Started writing review guides {count} time} other {Started writing review guides {count} times}}",
-                    { count },
-                  ),
+                  msg`${plural({ count }, { one: part`Started writing review guides ${{ count }} time`, other: part`Started writing review guides ${{ count }} times` })}`,
                 )
               : resolve(
-                  msg(
-                    "{count, plural, one {Tried to start writing review guides {count} time} other {Tried to start writing review guides {count} times}}",
-                    { count },
-                  ),
+                  msg`${plural({ count }, { one: part`Tried to start writing review guides ${{ count }} time`, other: part`Tried to start writing review guides ${{ count }} times` })}`,
                 );
       } else if (started === 0) {
         label = resolve(
-          msg(
-            "{failed, plural, one {Could not start {failed} review guide} other {Could not start {failed} review guides}}",
-            { failed },
-          ),
+          msg`${plural({ failed }, { one: part`Could not start ${{ failed }} review guide`, other: part`Could not start ${{ failed }} review guides` })}`,
         );
       } else if (failed > 0) {
         label = done
           ? resolve(
-              msg(
-                "{started, plural, one {Started {started} review guide, {failed} failed} other {Started {started} review guides, {failed} failed}}",
-                { started, failed },
-              ),
+              msg`${plural({ started }, { one: part`Started ${{ started }} review guide, ${{ failed }} failed`, other: part`Started ${{ started }} review guides, ${{ failed }} failed` })}`,
             )
           : resolve(
-              msg(
-                "{started, plural, one {Tried to start {started} review guide, {failed} failed} other {Tried to start {started} review guides, {failed} failed}}",
-                { started, failed },
-              ),
+              msg`${plural({ started }, { one: part`Tried to start ${{ started }} review guide, ${{ failed }} failed`, other: part`Tried to start ${{ started }} review guides, ${{ failed }} failed` })}`,
             );
       } else {
         label = done
           ? resolve(
-              msg(
-                "{started, plural, one {Started {started} review guide} other {Started {started} review guides}}",
-                { started },
-              ),
+              msg`${plural({ started }, { one: part`Started ${{ started }} review guide`, other: part`Started ${{ started }} review guides` })}`,
             )
           : resolve(
-              msg(
-                "{started, plural, one {Tried to start {started} review guide} other {Tried to start {started} review guides}}",
-                { started },
-              ),
+              msg`${plural({ started }, { one: part`Tried to start ${{ started }} review guide`, other: part`Tried to start ${{ started }} review guides` })}`,
             );
       }
       break;
@@ -1587,16 +1102,10 @@ export function summarizeT3ToolCalls(
       const count = selected.length;
       label = done
         ? resolve(
-            msg(
-              "{count, plural, one {Read {count} pull request} other {Read {count} pull requests}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Read ${{ count }} pull request`, other: part`Read ${{ count }} pull requests` })}`,
           )
         : resolve(
-            msg(
-              "{count, plural, one {Tried to read {count} pull request} other {Tried to read {count} pull requests}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Tried to read ${{ count }} pull request`, other: part`Tried to read ${{ count }} pull requests` })}`,
           );
       break;
     }
@@ -1604,16 +1113,10 @@ export function summarizeT3ToolCalls(
       const count = selected.length;
       label = done
         ? resolve(
-            msg(
-              "{count, plural, one {Listed pull requests {count} time} other {Listed pull requests {count} times}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Listed pull requests ${{ count }} time`, other: part`Listed pull requests ${{ count }} times` })}`,
           )
         : resolve(
-            msg(
-              "{count, plural, one {Tried to list pull requests {count} time} other {Tried to list pull requests {count} times}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Tried to list pull requests ${{ count }} time`, other: part`Tried to list pull requests ${{ count }} times` })}`,
           );
       break;
     }
@@ -1623,30 +1126,18 @@ export function summarizeT3ToolCalls(
       const opened = selected.length - existing;
       label = !done
         ? resolve(
-            msg(
-              "{count, plural, one {Tried to open {count} pull request} other {Tried to open {count} pull requests}}",
-              { count: selected.length },
-            ),
+            msg`${plural({ count: selected.length }, { one: part`Tried to open ${{ count: selected.length }} pull request`, other: part`Tried to open ${{ count: selected.length }} pull requests` })}`,
           )
         : opened === 0
           ? resolve(
-              msg(
-                "{count, plural, one {Found {count} open pull request} other {Found {count} open pull requests}}",
-                { count: existing },
-              ),
+              msg`${plural({ count: existing }, { one: part`Found ${{ count: existing }} open pull request`, other: part`Found ${{ count: existing }} open pull requests` })}`,
             )
           : existing === 0
             ? resolve(
-                msg(
-                  "{count, plural, one {Opened {count} pull request} other {Opened {count} pull requests}}",
-                  { count: opened },
-                ),
+                msg`${plural({ count: opened }, { one: part`Opened ${{ count: opened }} pull request`, other: part`Opened ${{ count: opened }} pull requests` })}`,
               )
             : resolve(
-                msg(
-                  "{opened, plural, one {Opened {opened} pull request, found {existing} open} other {Opened {opened} pull requests, found {existing} open}}",
-                  { opened, existing },
-                ),
+                msg`${plural({ opened }, { one: part`Opened ${{ opened }} pull request, found ${{ existing }} open`, other: part`Opened ${{ opened }} pull requests, found ${{ existing }} open` })}`,
               );
       break;
     }
@@ -1654,16 +1145,10 @@ export function summarizeT3ToolCalls(
       const count = selected.length;
       label = done
         ? resolve(
-            msg(
-              "{count, plural, one {Updated {count} pull request} other {Updated {count} pull requests}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Updated ${{ count }} pull request`, other: part`Updated ${{ count }} pull requests` })}`,
           )
         : resolve(
-            msg(
-              "{count, plural, one {Tried to update {count} pull request} other {Tried to update {count} pull requests}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Tried to update ${{ count }} pull request`, other: part`Tried to update ${{ count }} pull requests` })}`,
           );
       break;
     }
@@ -1671,16 +1156,10 @@ export function summarizeT3ToolCalls(
       const count = selected.length;
       label = done
         ? resolve(
-            msg(
-              "{count, plural, one {Responded on pull requests {count} time} other {Responded on pull requests {count} times}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Responded on pull requests ${{ count }} time`, other: part`Responded on pull requests ${{ count }} times` })}`,
           )
         : resolve(
-            msg(
-              "{count, plural, one {Tried to respond on pull requests {count} time} other {Tried to respond on pull requests {count} times}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Tried to respond on pull requests ${{ count }} time`, other: part`Tried to respond on pull requests ${{ count }} times` })}`,
           );
       break;
     }
@@ -1694,30 +1173,18 @@ export function summarizeT3ToolCalls(
       const merged = selected.length - queued;
       label = !done
         ? resolve(
-            msg(
-              "{count, plural, one {Tried to merge {count} pull request} other {Tried to merge {count} pull requests}}",
-              { count: selected.length },
-            ),
+            msg`${plural({ count: selected.length }, { one: part`Tried to merge ${{ count: selected.length }} pull request`, other: part`Tried to merge ${{ count: selected.length }} pull requests` })}`,
           )
         : merged === 0
           ? resolve(
-              msg(
-                "{count, plural, one {Queued {count} pull request to merge} other {Queued {count} pull requests to merge}}",
-                { count: queued },
-              ),
+              msg`${plural({ count: queued }, { one: part`Queued ${{ count: queued }} pull request to merge`, other: part`Queued ${{ count: queued }} pull requests to merge` })}`,
             )
           : queued === 0
             ? resolve(
-                msg(
-                  "{count, plural, one {Merged {count} pull request} other {Merged {count} pull requests}}",
-                  { count: merged },
-                ),
+                msg`${plural({ count: merged }, { one: part`Merged ${{ count: merged }} pull request`, other: part`Merged ${{ count: merged }} pull requests` })}`,
               )
             : resolve(
-                msg(
-                  "{merged, plural, one {Merged {merged} pull request, queued {queued}} other {Merged {merged} pull requests, queued {queued}}}",
-                  { merged, queued },
-                ),
+                msg`${plural({ merged }, { one: part`Merged ${{ merged }} pull request, queued ${{ queued }}`, other: part`Merged ${{ merged }} pull requests, queued ${{ queued }}` })}`,
               );
       break;
     }
@@ -1725,16 +1192,10 @@ export function summarizeT3ToolCalls(
       const count = selected.length;
       label = done
         ? resolve(
-            msg(
-              "{count, plural, one {Read CI logs {count} time} other {Read CI logs {count} times}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Read CI logs ${{ count }} time`, other: part`Read CI logs ${{ count }} times` })}`,
           )
         : resolve(
-            msg(
-              "{count, plural, one {Tried to read CI logs {count} time} other {Tried to read CI logs {count} times}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Tried to read CI logs ${{ count }} time`, other: part`Tried to read CI logs ${{ count }} times` })}`,
           );
       break;
     }
@@ -1750,39 +1211,26 @@ export function summarizeT3ToolCalls(
       failedCount += refused;
       if (!done) {
         label = resolve(
-          msg(
-            "{count, plural, one {Tried to re-run CI {count} time} other {Tried to re-run CI {count} times}}",
-            { count: selected.length },
-          ),
+          msg`${plural({ count: selected.length }, { one: part`Tried to re-run CI ${{ count: selected.length }} time`, other: part`Tried to re-run CI ${{ count: selected.length }} times` })}`,
         );
       } else if (outcomes.length === 0) {
         // An empty list means no check had failed, so nothing was asked of the host.
         label = selected.some((call) => Array.isArray(call.output?.checks))
           ? resolve(msg("Found no failed checks to re-run"))
           : resolve(
-              msg("{count, plural, one {Re-ran CI {count} time} other {Re-ran CI {count} times}}", {
-                count: selected.length,
-              }),
+              msg`${plural({ count: selected.length }, { one: part`Re-ran CI ${{ count: selected.length }} time`, other: part`Re-ran CI ${{ count: selected.length }} times` })}`,
             );
       } else if (rerun === 0) {
         label = resolve(
-          msg(
-            "{count, plural, one {Could not re-run {count} check} other {Could not re-run {count} checks}}",
-            { count: refused },
-          ),
+          msg`${plural({ count: refused }, { one: part`Could not re-run ${{ count: refused }} check`, other: part`Could not re-run ${{ count: refused }} checks` })}`,
         );
       } else if (refused === 0) {
         label = resolve(
-          msg("{count, plural, one {Re-ran {count} check} other {Re-ran {count} checks}}", {
-            count: rerun,
-          }),
+          msg`${plural({ count: rerun }, { one: part`Re-ran ${{ count: rerun }} check`, other: part`Re-ran ${{ count: rerun }} checks` })}`,
         );
       } else {
         label = resolve(
-          msg(
-            "{rerun, plural, one {Re-ran {rerun} check, {refused} refused} other {Re-ran {rerun} checks, {refused} refused}}",
-            { rerun, refused },
-          ),
+          msg`${plural({ rerun }, { one: part`Re-ran ${{ rerun }} check, ${{ refused }} refused`, other: part`Re-ran ${{ rerun }} checks, ${{ refused }} refused` })}`,
         );
       }
       break;
@@ -1791,16 +1239,10 @@ export function summarizeT3ToolCalls(
       const count = selected.length;
       label = done
         ? resolve(
-            msg(
-              "{count, plural, one {Reviewed {count} pull request} other {Reviewed {count} pull requests}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Reviewed ${{ count }} pull request`, other: part`Reviewed ${{ count }} pull requests` })}`,
           )
         : resolve(
-            msg(
-              "{count, plural, one {Tried to review {count} pull request} other {Tried to review {count} pull requests}}",
-              { count },
-            ),
+            msg`${plural({ count }, { one: part`Tried to review ${{ count }} pull request`, other: part`Tried to review ${{ count }} pull requests` })}`,
           );
       break;
     }

@@ -40,7 +40,7 @@ export function mobileClientNotificationDetail(
     device.notifications[preference] ? [resolve(label)] : [],
   );
   return enabledPreferences.length > 0
-    ? resolve(msg("Alerts enabled for {alerts}.", { alerts: enabledPreferences.join(", ") }))
+    ? resolve(msg`Alerts enabled for ${{ alerts: enabledPreferences.join(", ") }}.`)
     : resolve(msg("Push notifications are enabled, but no alert types are selected."));
 }
 
@@ -51,5 +51,5 @@ export function mobileClientUpdatedAtLabel(
   const date = new Date(updatedAt);
   return Number.isNaN(date.getTime())
     ? resolve(msg("Update time unavailable"))
-    : resolve(msg("Updated {date}", { date: mobileClientUpdatedAtFormatter.format(date) }));
+    : resolve(msg`Updated ${{ date: mobileClientUpdatedAtFormatter.format(date) }}`);
 }

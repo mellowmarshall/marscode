@@ -148,7 +148,7 @@ export function PolicyExceptionRepoCard({
             <ChevronRightIcon className="size-3.5 shrink-0 text-muted-foreground" />
           )}
           <span className="truncate font-mono text-xs font-semibold text-foreground">
-            {repo === "*" ? gt("* (All repos)") : repo}
+            {repo === "*" ? gt`* (All repos)` : repo}
           </span>
           {isPlaybookRepo ? (
             <Badge size="sm" variant="outline">
@@ -178,7 +178,7 @@ export function PolicyExceptionRepoCard({
             </Badge>
           ) : activeWaiverCount > 0 ? (
             <Badge size="sm" variant="secondary">
-              {gt("{count} waived", { count: activeWaiverCount })}
+              {gt`${{ count: activeWaiverCount }} waived`}
             </Badge>
           ) : null}
           {!hasAnyWaiver ? (
@@ -201,7 +201,7 @@ export function PolicyExceptionRepoCard({
                 <Switch
                   checked={!state.guardsEnabled}
                   disabled={disabled}
-                  aria-label={gt("Enforce host guards for {repo}", { repo })}
+                  aria-label={gt`Enforce host guards for ${{ repo }}`}
                   onCheckedChange={(checked) => {
                     const nextEnforced = Boolean(checked);
                     if (repo === "*" && !nextEnforced) {
@@ -235,7 +235,7 @@ export function PolicyExceptionRepoCard({
                 <Switch
                   checked={!state.dependenciesEnabled}
                   disabled={disabled}
-                  aria-label={gt("Enforce Renovate dependency gate for {repo}", { repo })}
+                  aria-label={gt`Enforce Renovate dependency gate for ${{ repo }}`}
                   onCheckedChange={(checked) => {
                     onToggle(repo, "dependencies", "dependencies", !checked);
                   }}
@@ -247,16 +247,16 @@ export function PolicyExceptionRepoCard({
               title={<T>Public hygiene (private repo)</T>}
               code={
                 repo === "*"
-                  ? gt("hygiene · enforce on all private repos")
+                  ? gt`hygiene · enforce on all private repos`
                   : inheritedWildcardHygiene
-                    ? gt("hygiene · enforced via * (all repos)")
-                    : gt("hygiene · public repos always enforced")
+                    ? gt`hygiene · enforced via * (all repos)`
+                    : gt`hygiene · public repos always enforced`
               }
               control={
                 <Switch
                   checked={isHygieneEffective}
                   disabled={disabled || inheritedWildcardHygiene}
-                  aria-label={gt("Enforce public hygiene for {repo}", { repo })}
+                  aria-label={gt`Enforce public hygiene for ${{ repo }}`}
                   onCheckedChange={(checked) => {
                     onToggle(repo, "hygiene", "hygiene", Boolean(checked));
                   }}
@@ -278,7 +278,7 @@ export function PolicyExceptionRepoCard({
                 <Switch
                   checked={!wildcardKey}
                   disabled={disabled}
-                  aria-label={gt("Enforce all playbook sections for {repo}", { repo })}
+                  aria-label={gt`Enforce all playbook sections for ${{ repo }}`}
                   onCheckedChange={(checked) => {
                     const nextEnforced = Boolean(checked);
                     if (repo === "*" && !nextEnforced) {
@@ -335,10 +335,7 @@ export function PolicyExceptionRepoCard({
                       size="sm"
                       checked={isEnforced}
                       disabled={disabled || Boolean(wildcardKey)}
-                      aria-label={gt("Enforce {section} for {repo}", {
-                        section: sec.key,
-                        repo,
-                      })}
+                      aria-label={gt`Enforce ${{ section: sec.key }} for ${{ repo }}`}
                       onCheckedChange={(checked) => {
                         onToggle(repo, "playbook", sec.key, !checked);
                       }}
@@ -365,10 +362,7 @@ export function PolicyExceptionRepoCard({
                       size="sm"
                       checked={false}
                       disabled={disabled}
-                      aria-label={gt("Enforce {section} for {repo}", {
-                        section: ruleKey,
-                        repo,
-                      })}
+                      aria-label={gt`Enforce ${{ section: ruleKey }} for ${{ repo }}`}
                       onCheckedChange={(checked) => {
                         if (checked) onToggle(repo, "playbook", ruleKey, false);
                       }}

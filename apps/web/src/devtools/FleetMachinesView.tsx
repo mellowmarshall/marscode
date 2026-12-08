@@ -132,8 +132,8 @@ export function FleetMachinesView({
     onFeedback({
       tone: "busy",
       text: enabled
-        ? gt("Enabling CI on {host}…", { host: host.shortName })
-        : gt("Disabling CI on {host}…", { host: host.shortName }),
+        ? gt`Enabling CI on ${{ host: host.shortName }}…`
+        : gt`Disabling CI on ${{ host: host.shortName }}…`,
     });
     const res = await withBusyKey(`ci:${probeName}`, () =>
       runTrackedDevdeckAction(environmentId, `/hosts/${encodeURIComponent(probeName)}/ci`, {
@@ -145,24 +145,24 @@ export function FleetMachinesView({
       onFeedback({
         tone: "ok",
         text: enabled
-          ? gt("CI enabled on {host}", { host: host.shortName })
-          : gt("CI disabled on {host}", { host: host.shortName }),
+          ? gt`CI enabled on ${{ host: host.shortName }}`
+          : gt`CI disabled on ${{ host: host.shortName }}`,
       });
     } else {
-      onFeedback({ tone: "error", text: res.error ?? gt("Failed to toggle CI host state") });
+      onFeedback({ tone: "error", text: res.error ?? gt`Failed to toggle CI host state` });
     }
   };
 
   const handleCheckHosts = async () => {
-    onFeedback({ tone: "busy", text: gt("Checking fleet hosts…") });
+    onFeedback({ tone: "busy", text: gt`Checking fleet hosts…` });
     const res = await withBusyKey("hosts-check", () =>
       runTrackedDevdeckAction(environmentId, "/hosts/check"),
     );
     if (res.ok) {
       void refreshSharedDevdeck(environmentId);
-      onFeedback({ tone: "ok", text: gt("Host probe check triggered") });
+      onFeedback({ tone: "ok", text: gt`Host probe check triggered` });
     } else {
-      onFeedback({ tone: "error", text: res.error ?? gt("Failed to check hosts") });
+      onFeedback({ tone: "error", text: res.error ?? gt`Failed to check hosts` });
     }
   };
 
@@ -170,7 +170,7 @@ export function FleetMachinesView({
     const probeName = host.probeHostName ?? host.id;
     onFeedback({
       tone: "busy",
-      text: gt("Provisioning {host}…", { host: host.shortName }),
+      text: gt`Provisioning ${{ host: host.shortName }}…`,
     });
     const res = await withBusyKey(`provision:${probeName}`, () =>
       runTrackedDevdeckAction(environmentId, `/hosts/${encodeURIComponent(probeName)}/provision`),
@@ -179,10 +179,10 @@ export function FleetMachinesView({
       void refreshSharedDevdeck(environmentId);
       onFeedback({
         tone: "ok",
-        text: gt("Provisioning completed for {host}", { host: host.shortName }),
+        text: gt`Provisioning completed for ${{ host: host.shortName }}`,
       });
     } else {
-      onFeedback({ tone: "error", text: res.error ?? gt("Host provisioning failed") });
+      onFeedback({ tone: "error", text: res.error ?? gt`Host provisioning failed` });
     }
   };
 
@@ -199,11 +199,11 @@ export function FleetMachinesView({
         tone: "ok",
         text:
           verb === "stop"
-            ? gt("Stopped {name}", { name: srv.service || srv.container || key })
-            : gt("Started {name}", { name: srv.service || srv.container || key }),
+            ? gt`Stopped ${{ name: srv.service || srv.container || key }}`
+            : gt`Started ${{ name: srv.service || srv.container || key }}`,
       });
     } else {
-      onFeedback({ tone: "error", text: res.error ?? gt("Server action failed") });
+      onFeedback({ tone: "error", text: res.error ?? gt`Server action failed` });
     }
   };
 
@@ -214,9 +214,9 @@ export function FleetMachinesView({
     );
     if (res.ok) {
       void refreshSharedJobs(target.environmentId);
-      onFeedback({ tone: "ok", text: gt("Sent cancel/kill signal to job") });
+      onFeedback({ tone: "ok", text: gt`Sent cancel/kill signal to job` });
     } else {
-      onFeedback({ tone: "error", text: res.error ?? gt("Failed to kill job") });
+      onFeedback({ tone: "error", text: res.error ?? gt`Failed to kill job` });
     }
   };
 
@@ -228,9 +228,9 @@ export function FleetMachinesView({
     );
     if (res.ok) {
       void refreshSharedDevdeck(environmentId);
-      onFeedback({ tone: "ok", text: gt("Killed {name}", { name: sess.name || sid }) });
+      onFeedback({ tone: "ok", text: gt`Killed ${{ name: sess.name || sid }}` });
     } else {
-      onFeedback({ tone: "error", text: res.error ?? gt("Failed to kill process") });
+      onFeedback({ tone: "error", text: res.error ?? gt`Failed to kill process` });
     }
   };
 
@@ -245,19 +245,19 @@ export function FleetMachinesView({
         }));
       setReportBanner({
         hostName: host.shortName,
-        sourceLabel: gt("Live DevDeck telemetry (use Agent cleanup review for remote deep audit)"),
+        sourceLabel: gt`Live DevDeck telemetry (use Agent cleanup review for remote deep audit)`,
         mounts,
       });
       onFeedback({
         tone: "ok",
-        text: gt("Showing live mount report for {host}", { host: host.shortName }),
+        text: gt`Showing live mount report for ${{ host: host.shortName }}`,
       });
       return;
     }
 
     onFeedback({
       tone: "busy",
-      text: gt("Running storage scan for {host}…", { host: host.shortName }),
+      text: gt`Running storage scan for ${{ host: host.shortName }}…`,
     });
     const res = await withBusyKey(`storage-report:${host.id}`, () =>
       fetchDevtoolsJson<StorageScanPayload>(environmentId, "/storage/scan/refresh", {
@@ -268,23 +268,23 @@ export function FleetMachinesView({
     if (res.ok && res.data?.hostScan) {
       setReportBanner({
         hostName: res.data.hostScan.host ?? host.shortName,
-        sourceLabel: gt("Local reaper scan"),
+        sourceLabel: gt`Local reaper scan`,
         mounts: (res.data.hostScan.mounts ?? []).map((m) => ({
           mount: m.mount,
           usedPct: m.used_pct,
           ...(m.avail_bytes !== undefined ? { availBytes: m.avail_bytes } : {}),
         })),
       });
-      onFeedback({ tone: "ok", text: gt("Storage scan refreshed") });
+      onFeedback({ tone: "ok", text: gt`Storage scan refreshed` });
     } else {
-      onFeedback({ tone: "error", text: res.error ?? gt("Failed to run storage scan") });
+      onFeedback({ tone: "error", text: res.error ?? gt`Failed to run storage scan` });
     }
   };
 
   const handleStartCleanupReview = async (host: MergedFleetHost) => {
     onFeedback({
       tone: "busy",
-      text: gt("Starting agent cleanup review for {host}…", { host: host.shortName }),
+      text: gt`Starting agent cleanup review for ${{ host: host.shortName }}…`,
     });
     const mounts = (host.telemetry?.disks ?? [])
       .filter((d) => d.total && d.total > 0)
@@ -309,7 +309,7 @@ export function FleetMachinesView({
       }),
     );
     if (res.ok && res.data?.launched && res.data.threadId) {
-      onFeedback({ tone: "ok", text: gt("Opened agent cleanup review thread") });
+      onFeedback({ tone: "ok", text: gt`Opened agent cleanup review thread` });
       closeFleetConsole();
       void navigate({
         to: "/$environmentId/$threadId",
@@ -319,10 +319,10 @@ export function FleetMachinesView({
       void writeTextToClipboard(res.data.prompt).catch(() => undefined);
       onFeedback({
         tone: "ok",
-        text: gt("Copied agent cleanup prompt to clipboard"),
+        text: gt`Copied agent cleanup prompt to clipboard`,
       });
     } else {
-      onFeedback({ tone: "error", text: res.error ?? gt("Failed to start cleanup review") });
+      onFeedback({ tone: "error", text: res.error ?? gt`Failed to start cleanup review` });
     }
   };
 

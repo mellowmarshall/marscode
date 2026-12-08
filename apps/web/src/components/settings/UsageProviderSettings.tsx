@@ -51,7 +51,7 @@ export function UsageProviderSettings({
         }
       >
         {entries.length === 0 ? (
-          <SettingsRow title={gt("No hubs configured.")} />
+          <SettingsRow title={gt`No hubs configured.`} />
         ) : (
           entries.map(([id, source]) => {
             const label = source.label?.trim() || source.url;
@@ -61,9 +61,7 @@ export function UsageProviderSettings({
                 title={label}
                 description={
                   <span className="break-all">
-                    {source.enabled
-                      ? CLI_PROXY_NAME
-                      : gt("{name} · Disabled", { name: CLI_PROXY_NAME })}
+                    {source.enabled ? CLI_PROXY_NAME : gt`${{ name: CLI_PROXY_NAME }} · Disabled`}
                     {label !== source.url ? ` · ${source.url}` : ""}
                   </span>
                 }

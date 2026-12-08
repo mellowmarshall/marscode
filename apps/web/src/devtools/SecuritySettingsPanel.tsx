@@ -197,12 +197,12 @@ function SecuritySettingsPanelInner() {
       .then((res) => {
         if (res.ok) {
           removeActiveGrant(environmentId, grantId);
-          toastManager.add({ type: "success", title: gt("Grant revoked") });
+          toastManager.add({ type: "success", title: gt`Grant revoked` });
           refreshAll(environmentId);
         } else {
           toastManager.add({
             type: "error",
-            title: res.data?.error ?? res.error ?? gt("Could not revoke grant"),
+            title: res.data?.error ?? res.error ?? gt`Could not revoke grant`,
           });
         }
       })
@@ -216,7 +216,7 @@ function SecuritySettingsPanelInner() {
       <SettingsPageContainer>
         <SettingsSection
           id="security-active-grants"
-          title={gt("Active approvals & password access")}
+          title={gt`Active approvals & password access`}
           headerAction={
             <div className="flex items-center gap-1.5">
               {!hostGuardsDisabled ? (
@@ -226,7 +226,7 @@ function SecuritySettingsPanelInner() {
                   onClick={() => startTransition(() => openFleetConsole({ section: "audit" }))}
                 >
                   <ShieldIcon className="size-3.5" />
-                  {gt("Guard Audit")}
+                  {gt`Guard Audit`}
                 </Button>
               ) : null}
               <Button
@@ -238,23 +238,21 @@ function SecuritySettingsPanelInner() {
                 }}
               >
                 <RefreshCwIcon className="size-3.5" />
-                {gt("Refresh")}
+                {gt`Refresh`}
               </Button>
             </div>
           }
         >
           <div className="overflow-hidden rounded-[inherit]">
             <p className="px-3 py-3 text-xs text-muted-foreground sm:px-4">
-              {gt(
-                "All live T3 approvals on this environment: scoped 30-minute task grants, bundled protected-diff guard grants, and 24-hour password or secret access.",
-              )}
+              {gt`All live T3 approvals on this environment: scoped 30-minute task grants, bundled protected-diff guard grants, and 24-hour password or secret access.`}
             </p>
             {activeGrants.length === 0 ? (
               <div className="flex items-center gap-2.5 border-t border-border/75 px-3 py-4 text-xs text-muted-foreground sm:px-4">
                 <span className="flex size-7 shrink-0 items-center justify-center rounded-full border border-border bg-muted/50 text-muted-foreground/80">
                   <KeyRoundIcon aria-hidden className="size-3.5" />
                 </span>
-                {gt("No active approval grants or 24-hour secret access on this environment.")}
+                {gt`No active approval grants or 24-hour secret access on this environment.`}
               </div>
             ) : (
               <div className="divide-y divide-border/75 border-t border-border/75">
@@ -274,10 +272,10 @@ function SecuritySettingsPanelInner() {
                           </span>
                           <span className="rounded-full bg-muted/80 px-1.5 py-0.5 font-mono text-3xs text-muted-foreground dark:bg-code">
                             {grant.kind === "secret_access"
-                              ? gt("24h Secret")
+                              ? gt`24h Secret`
                               : grant.kind === "task_grant"
-                                ? gt("30m Task")
-                                : gt("Protected Diff")}
+                                ? gt`30m Task`
+                                : gt`Protected Diff`}
                           </span>
                         </div>
                         <div className="mt-0.5 flex flex-wrap gap-x-3 gap-y-0.5 font-mono text-2xs text-muted-foreground tabular-nums">
@@ -286,7 +284,7 @@ function SecuritySettingsPanelInner() {
                             <span>
                               {grant.repo} · {grant.branch}
                               {grant.useCount > 0
-                                ? ` · ${gt("{count}× used", { count: grant.useCount })}`
+                                ? ` · ${gt`${{ count: grant.useCount }}× used`}`
                                 : ""}
                             </span>
                           ) : grant.kind === "task_grant" ? (
@@ -294,7 +292,7 @@ function SecuritySettingsPanelInner() {
                               {grant.repo} · {grant.capabilities.join(", ")}
                               {grant.targets.length > 0 ? ` (${grant.targets.join(", ")})` : ""}
                               {grant.useCount > 0
-                                ? ` · ${gt("{count}× used", { count: grant.useCount })}`
+                                ? ` · ${gt`${{ count: grant.useCount }}× used`}`
                                 : ""}
                             </span>
                           ) : null}
@@ -311,7 +309,7 @@ function SecuritySettingsPanelInner() {
                       onClick={() => handleRevoke(grant.grantId)}
                     >
                       <Trash2Icon className="size-3.5" />
-                      {gt("Revoke")}
+                      {gt`Revoke`}
                     </Button>
                   </div>
                 ))}
@@ -321,12 +319,10 @@ function SecuritySettingsPanelInner() {
         </SettingsSection>
 
         {hostGuardsDisabled ? (
-          <SettingsSection id="security-host-guards" title={gt("Host guards")}>
+          <SettingsSection id="security-host-guards" title={gt`Host guards`}>
             <div className="space-y-3 p-3 sm:p-4">
               <p className="text-xs text-muted-foreground">
-                {gt(
-                  "Host guards is disabled for this environment. Active 24-hour password and secret grants above remain revocable; enable the Host guards plugin to manage guard alerts, policy exceptions, and audit history.",
-                )}
+                {gt`Host guards is disabled for this environment. Active 24-hour password and secret grants above remain revocable; enable the Host guards plugin to manage guard alerts, policy exceptions, and audit history.`}
               </p>
               <Button size="sm" variant="outline" render={<Link to="/settings/plugins" />}>
                 <T>Open Plugins</T>
@@ -335,16 +331,14 @@ function SecuritySettingsPanelInner() {
           </SettingsSection>
         ) : (
           <>
-            <SettingsSection id="security-host-guards" title={gt("Host-guard alerts")}>
+            <SettingsSection id="security-host-guards" title={gt`Host-guard alerts`}>
               <SettingsRow
                 {...searchableSetting("security-guard-alerts")}
-                description={gt(
-                  "Control desktop notifications and sounds when an agent requests a host-guard override.",
-                )}
+                description={gt`Control desktop notifications and sounds when an agent requests a host-guard override.`}
                 resetAction={
                   guardAlerts !== DEFAULT_GUARD_NOTIFICATION_MODE ? (
                     <SettingResetButton
-                      ariaLabel={gt("Reset guard alerts to default")}
+                      ariaLabel={gt`Reset guard alerts to default`}
                       onClick={() => setGuardAlerts(DEFAULT_GUARD_NOTIFICATION_MODE)}
                     />
                   ) : null
@@ -359,7 +353,7 @@ function SecuritySettingsPanelInner() {
                         }
                       }}
                     >
-                      <SelectTrigger size="sm" className="w-full" aria-label={gt("Guard alerts")}>
+                      <SelectTrigger size="sm" className="w-full" aria-label={gt`Guard alerts`}>
                         <SelectValue>{m(GUARD_ALERT_LABELS[guardAlerts])}</SelectValue>
                       </SelectTrigger>
                       <SelectPopup align="end">
@@ -375,7 +369,7 @@ function SecuritySettingsPanelInner() {
               />
             </SettingsSection>
 
-            <SettingsSection id="security-deploy-auto" title={gt("Auto-deploy")}>
+            <SettingsSection id="security-deploy-auto" title={gt`Auto-deploy`}>
               <DevtoolsErrorBoundary compact panelName="Auto-Deploy" resetKeys={[environmentId]}>
                 <DeployAutoSettingsSection
                   environmentId={environmentId}
@@ -392,7 +386,7 @@ function SecuritySettingsPanelInner() {
               </DevtoolsErrorBoundary>
             </SettingsSection>
 
-            <SettingsSection id="security-exceptions" title={gt("Policy exceptions")}>
+            <SettingsSection id="security-exceptions" title={gt`Policy exceptions`}>
               <DevtoolsErrorBoundary
                 compact
                 panelName="Policy Exceptions"
@@ -410,7 +404,7 @@ function SecuritySettingsPanelInner() {
 
             <SettingsSection
               id="security-modal-stats"
-              title={gt("Approval & secret prompt frequency")}
+              title={gt`Approval & secret prompt frequency`}
             >
               <DevtoolsErrorBoundary
                 compact

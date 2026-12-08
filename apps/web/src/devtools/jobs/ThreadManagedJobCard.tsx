@@ -65,8 +65,8 @@ export function ThreadManagedJobCard({
   const isStallAnomaly = Boolean(job.anomaly && job.anomaly.startsWith("No output for "));
   const cernoAriaStatus = live ? formatCernoAriaStatus(job.cerno) : null;
   const inspectAriaLabel = cernoAriaStatus
-    ? gt("Inspect job: {title} ({status})", { title: label, status: cernoAriaStatus })
-    : gt("Inspect job: {title}", { title: label });
+    ? gt`Inspect job: ${{ title: label }} (${{ status: cernoAriaStatus }})`
+    : gt`Inspect job: ${{ title: label }}`;
 
   return (
     <div className="group space-y-1.5 rounded-lg border border-border bg-card px-2 py-1.5 text-2xs shadow-xs inset-shadow-2xs inset-shadow-foreground/8 transition-colors duration-150 hover:border-border hover:bg-muted/30">
@@ -119,10 +119,10 @@ export function ThreadManagedJobCard({
             disabled={cancelling || job.state === "cancelling"}
             aria-label={
               stopsWholeThread
-                ? gt("Stop thread (stops active turn and background commands)")
+                ? gt`Stop thread (stops active turn and background commands)`
                 : isCernoProcessJob
-                  ? gt("Stop process")
-                  : gt("Cancel job")
+                  ? gt`Stop process`
+                  : gt`Cancel job`
             }
             onClick={() => {
               if (job.source === "background") {
@@ -138,7 +138,7 @@ export function ThreadManagedJobCard({
           <Button
             size="icon-micro"
             variant="ghost-muted"
-            aria-label={gt("Dismiss")}
+            aria-label={gt`Dismiss`}
             onClick={onDismiss}
           >
             <XIcon className="size-3" />

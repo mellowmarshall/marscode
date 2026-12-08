@@ -262,12 +262,12 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
   const onAutoEnvironmentStable = useStableCallback(onAutoEnvironment);
   const autoEnvironmentLabel = automaticEnvironment
     ? draftThread?.loadBalancedEnvironmentId
-      ? gt("Auto balance")
+      ? gt`Auto balance`
       : loadBalancing.pending
-        ? gt("Checking machines…")
+        ? gt`Checking machines…`
         : loadBalancing.failed
-          ? gt("Auto balance unavailable")
-          : gt("Auto balance")
+          ? gt`Auto balance unavailable`
+          : gt`Auto balance`
     : undefined;
 
   // A change in flight belongs to the draft and project it started on.

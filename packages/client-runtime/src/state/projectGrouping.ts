@@ -12,7 +12,7 @@ import type { EnvironmentProject } from "./models.ts";
 import { qualifyCollidingGroupLabels } from "./projectGroupLabel.ts";
 import { normalizeProjectPathForComparison } from "./projects.ts";
 import { mFallback, msg } from "gt-i18n";
-import type { MFunctionType } from "gt-i18n/types";
+import type { M } from "gt-i18n";
 
 const SCRATCH_PROJECT_SCOPE_KEY = "\0no-project";
 
@@ -366,7 +366,7 @@ export function buildProjectGroups<TProject extends EnvironmentProject>(
     readonly preferredEnvironmentId?: EnvironmentId | null;
     readonly groupScratchProjects?: boolean;
   },
-  resolve: MFunctionType = mFallback,
+  resolve: M = mFallback,
 ): ReadonlyArray<ProjectGroup<TProject>> {
   const projectsByPhysicalKey = new Map<string, TProject[]>();
   for (const project of input.projects) {

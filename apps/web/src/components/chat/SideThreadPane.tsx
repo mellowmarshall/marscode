@@ -101,8 +101,8 @@ export default function SideThreadPane(props: {
       const confirmed = await settlePromise(() =>
         api.dialogs.confirm(
           [
-            gt('Delete side chat "{title}"?', { title: shell.title }),
-            gt("This permanently clears its conversation history."),
+            gt`Delete side chat "${{ title: shell.title }}"?`,
+            gt`This permanently clears its conversation history.`,
           ].join("\n"),
           { variant: "destructive" },
         ),
@@ -123,7 +123,7 @@ export default function SideThreadPane(props: {
       const error = squashAtomCommandFailure(result);
       toastManager.add({
         type: "error",
-        title: gt("Could not delete the side chat"),
+        title: gt`Could not delete the side chat`,
         ...(error instanceof Error ? { description: error.message } : {}),
       });
     }
@@ -132,8 +132,8 @@ export default function SideThreadPane(props: {
   const title =
     thread === null
       ? isSideChat
-        ? gt("Side chat")
-        : gt("Subagent")
+        ? gt`Side chat`
+        : gt`Subagent`
       : isSideChat
         ? thread.title
         : formatSubagentDisplayTitle(thread.title);
@@ -162,14 +162,14 @@ export default function SideThreadPane(props: {
             />
             <TooltipPopup side="bottom">
               {canAddToChat
-                ? gt("Adds this side chat to the main thread's next message.")
-                : gt("Available after the first message.")}
+                ? gt`Adds this side chat to the main thread's next message.`
+                : gt`Available after the first message.`}
             </TooltipPopup>
           </Tooltip>
           <Button
             variant="ghost"
             size="icon-xs"
-            aria-label={gt("Delete side chat")}
+            aria-label={gt`Delete side chat`}
             disabled={!canOperate || shell === null || deleting}
             onClick={() => void deleteSideChat()}
           >
@@ -178,7 +178,7 @@ export default function SideThreadPane(props: {
           <Button
             variant="ghost"
             size="icon-xs"
-            aria-label={gt("Close side chat")}
+            aria-label={gt`Close side chat`}
             onClick={props.onClose}
           >
             <XIcon />

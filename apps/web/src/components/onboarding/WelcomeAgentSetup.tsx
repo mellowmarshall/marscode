@@ -152,8 +152,8 @@ export function SetupAgentRow({
     const installing = isInstallRunning(install);
     const installedLine =
       phase === "signIn" || phase === "terminalSignIn"
-        ? gt("Installed · up next")
-        : gt("Up next", { $context: "agent setup status" });
+        ? gt`Installed · up next`
+        : gt({ context: "agent setup status" })`Up next`;
     const detail =
       state === "ready" ? (
         <span className="inline-flex items-center gap-1.5">
@@ -168,24 +168,24 @@ export function SetupAgentRow({
         provider.message ??
         null)
       ) : phase === "wait" ? (
-        gt("Checking…")
+        gt`Checking…`
       ) : waiting ? (
         installedLine
       ) : (
-        gt("Not set up")
+        gt`Not set up`
       );
     const trailing =
       state === "ready" || waiting ? null : phase === "done" ? (
         settingsLink(
           provider.installed && provider.compatibilityAdvisory?.status === "broken"
-            ? gt("Update", { $context: "verb, updates an agent CLI" })
-            : gt("Details"),
+            ? gt({ context: "verb, updates an agent CLI" })`Update`
+            : gt`Details`,
         )
       ) : phase === "wait" ? null : (
         <Button
           size="xs"
           variant={primary ? "default" : "outline"}
-          aria-label={gt("Set up {agent}", { agent: name })}
+          aria-label={gt`Set up ${{ agent: name }}`}
           disabled={!canSetUp}
           onClick={() => setup.start([instanceId])}
         >
@@ -260,7 +260,7 @@ function OpenAgentSetup({
         provider={provider}
         detail={
           <span className="inline-flex items-center gap-2">
-            {gt("Step {step} of {total}", { step: shown + 1, total: steps.length })}
+            {gt`Step ${{ step: shown + 1 }} of ${{ total: steps.length }}`}
             <span className="inline-flex gap-0.5" aria-hidden>
               {steps.map((step, index) => (
                 <span
@@ -282,7 +282,7 @@ function OpenAgentSetup({
           <Button
             size="xs"
             variant="outline"
-            aria-label={gt("Cancel setup: {agent}", { agent: name })}
+            aria-label={gt`Cancel setup: ${{ agent: name }}`}
             onClick={() => setup.cancel(instanceId)}
           >
             <T>Cancel</T>

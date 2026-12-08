@@ -1,4 +1,4 @@
-import { msg, T, useGT, useMessages } from "gt-react";
+import { msg, T, useGT, useMessages, plural, part } from "gt-react";
 import { useEffect, useImperativeHandle, useRef, useState, type RefObject } from "react";
 import { m } from "~/i18n/messages";
 import { Spinner } from "~/components/ui/spinner";
@@ -260,19 +260,10 @@ export default function LargeTextViewer(props: {
         {!meta.complete
           ? null
           : props.delimiter
-            ? `${gt("{count, plural, one {{formatted} row} other {{formatted} rows}}", {
-                count: rowCount,
-                formatted: rowCount.toLocaleString(),
-              })} · ${gt("{count, plural, one {{formatted} column} other {{formatted} columns}}", {
-                count: columnCount,
-                formatted: columnCount.toLocaleString(),
-              })}`
-            : gt("{count, plural, one {{formatted} line} other {{formatted} lines}}", {
-                count: meta.count,
-                formatted: meta.count.toLocaleString(),
-              })}
+            ? `${gt`${plural({ count: rowCount }, { one: part`${{ formatted: rowCount.toLocaleString() }} row`, other: part`${{ formatted: rowCount.toLocaleString() }} rows` })}`} · ${gt`${plural({ count: columnCount }, { one: part`${{ formatted: columnCount.toLocaleString() }} column`, other: part`${{ formatted: columnCount.toLocaleString() }} columns` })}`}`
+            : gt`${plural({ count: meta.count }, { one: part`${{ formatted: meta.count.toLocaleString() }} line`, other: part`${{ formatted: meta.count.toLocaleString() }} lines` })}`}
         {meta.complete && meta.sizeBytes !== undefined
-          ? ` · ${meta.sizeBytes === 0 ? gt("0 bytes") : formatAttachmentSize(meta.sizeBytes, messages)}`
+          ? ` · ${meta.sizeBytes === 0 ? gt`0 bytes` : formatAttachmentSize(meta.sizeBytes, messages)}`
           : null}
       </div>
       {!meta.complete ? (

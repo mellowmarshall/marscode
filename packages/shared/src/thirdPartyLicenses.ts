@@ -1,5 +1,5 @@
 import { mFallback, msg } from "gt-i18n";
-import type { MFunctionType } from "gt-i18n/types";
+import type { M } from "gt-i18n";
 
 export interface ThirdPartyLicenseEntry {
   readonly bundles: ReadonlyArray<string>;
@@ -34,15 +34,9 @@ function isHttpUrl(value: unknown): value is string {
   }
 }
 
-function decodeEntry(
-  value: unknown,
-  index: number,
-  resolve: MFunctionType,
-): ThirdPartyLicenseEntry {
+function decodeEntry(value: unknown, index: number, resolve: M): ThirdPartyLicenseEntry {
   if (!isRecord(value)) {
-    throw new Error(
-      resolve(msg("License entry {number} is not an object.", { number: String(index + 1) })),
-    );
+    throw new Error(resolve(msg`License entry ${{ number: String(index + 1) }} is not an object.`));
   }
   if (
     !isStringArray(value.bundles) ||
@@ -55,7 +49,7 @@ function decodeEntry(
     (value.version !== null && typeof value.version !== "string")
   ) {
     throw new Error(
-      resolve(msg("License entry {number} has an invalid shape.", { number: String(index + 1) })),
+      resolve(msg`License entry ${{ number: String(index + 1) }} has an invalid shape.`),
     );
   }
   return {
@@ -71,7 +65,7 @@ function decodeEntry(
 
 export function decodeThirdPartyLicenseManifest(
   value: unknown,
-  resolve: MFunctionType = mFallback,
+  resolve: M = mFallback,
 ): ThirdPartyLicenseManifest {
   if (!isRecord(value) || value.schemaVersion !== 1 || !Array.isArray(value.entries)) {
     throw new Error(resolve(msg("The open-source license manifest has an unsupported format.")));
@@ -82,7 +76,7 @@ export function decodeThirdPartyLicenseManifest(
     const key = thirdPartyLicenseEntryKey(entry);
     if (entryKeys.has(key)) {
       throw new Error(
-        resolve(msg("The open-source license manifest contains a duplicate entry: {key}", { key })),
+        resolve(msg`The open-source license manifest contains a duplicate entry: ${{ key }}`),
       );
     }
     entryKeys.add(key);
@@ -125,7 +119,7 @@ const BUNDLE_LABELS: Readonly<Record<string, string>> = {
 
 export function formatLicenseBundles(
   bundles: ReadonlyArray<string>,
-  resolve: MFunctionType = mFallback,
+  resolve: M = mFallback,
 ): string {
   return bundles
     .map((bundle) =>

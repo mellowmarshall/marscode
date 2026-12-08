@@ -1,7 +1,7 @@
 import type { EnvironmentShellStatus } from "@t3tools/client-runtime/state/shell";
 import type { EnvironmentId, MessageId, ProjectId } from "@t3tools/contracts";
 
-import { msg } from "gt-react-native";
+import { msg, plural, part } from "gt-react-native";
 import { m, type MessageResolver } from "../i18n/messages";
 import { deriveThreadTitleFromPrompt } from "../lib/projectThreadStartTurn";
 import {
@@ -52,9 +52,7 @@ function draftTitle(draft: ComposerDraft, resolve: MessageResolver): string {
     return deriveThreadTitleFromPrompt(draft.text);
   }
   return resolve(
-    msg("{count, plural, one {{count} attachment} other {{count} attachments}}", {
-      count: draft.attachments.length,
-    }),
+    msg`${plural({ count: draft.attachments.length }, { one: part`${{ count: draft.attachments.length }} attachment`, other: part`${{ count: draft.attachments.length }} attachments` })}`,
   );
 }
 

@@ -99,17 +99,17 @@ export function BeatCard(props: {
           )}
         >
           {running
-            ? gt("Working", { $context: "workflow step status" })
+            ? gt({ context: "workflow step status" })`Working`
             : beat.status === "failed"
-              ? gt("Failed", { $context: "workflow step status" })
-              : gt("Done", { $context: "workflow step status" })}
+              ? gt({ context: "workflow step status" })`Failed`
+              : gt({ context: "workflow step status" })`Done`}
         </Text>
       </View>
       {answer === null ? null : (
         <Text className="text-sm text-foreground">
           {answer.reason === null
-            ? gt("Answered {choice}", { choice: answer.choice })
-            : gt("Answered {choice}: {reason}", { choice: answer.choice, reason: answer.reason })}
+            ? gt`Answered ${{ choice: answer.choice }}`
+            : gt`Answered ${{ choice: answer.choice }}: ${{ reason: answer.reason }}`}
         </Text>
       )}
       {child === null ? null : (
@@ -131,8 +131,8 @@ export function BeatCard(props: {
               size="compact"
               label={
                 running
-                  ? gt("Watch live")
-                  : gt("Transcript", { $context: "button, opens the agent's conversation" })
+                  ? gt`Watch live`
+                  : gt({ context: "button, opens the agent's conversation" })`Transcript`
               }
               onPress={() => opener?.(thread)}
             />
@@ -140,7 +140,7 @@ export function BeatCard(props: {
           {child === null ? null : (
             <Button
               size="compact"
-              label={gt("Open run")}
+              label={gt`Open run`}
               onPress={() => props.onOpenRun(child.runId)}
             />
           )}

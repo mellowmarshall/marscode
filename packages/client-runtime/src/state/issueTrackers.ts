@@ -10,8 +10,8 @@ import {
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import { Atom } from "effect/reactivity";
-import { mFallback, msg } from "gt-i18n";
-import type { MFunctionType } from "gt-i18n/types";
+import { mFallback, msg, plural, part, type Msg } from "gt-i18n";
+import type { M } from "gt-i18n";
 
 import {
   createAtomCommandScheduler,
@@ -68,8 +68,8 @@ export function createIssueTrackerEnvironmentAtoms<R, E>(
 // when it matches a known tracker's whole sentence; any other tracker keeps the English one.
 function knownTrackerSentence(
   english: string,
-  candidates: ReadonlyArray<string>,
-  resolve: MFunctionType,
+  candidates: ReadonlyArray<string | Msg>,
+  resolve: M,
 ): string {
   const known = candidates.find((candidate) => mFallback(candidate) === english);
   return known === undefined ? english : resolve(known);
@@ -78,7 +78,7 @@ function knownTrackerSentence(
 const SERVER_TRACKER_DETAILS = [msg("Issues cannot be browsed for this host yet.")];
 
 /** A tracker's `detail` from the issue list, translated when it is a fixed server line. */
-export function issueTrackerDetailText(detail: string, resolve: MFunctionType = mFallback): string {
+export function issueTrackerDetailText(detail: string, resolve: M = mFallback): string {
   return knownTrackerSentence(detail, SERVER_TRACKER_DETAILS, resolve);
 }
 
@@ -104,7 +104,7 @@ function issueTrackerBindingIsFor(
 export function issueTrackerSummary(
   tracker: IssueTrackerConnection,
   bindings: IssueTrackerConnectionList["bindings"],
-  resolve: MFunctionType = mFallback,
+  resolve: M = mFallback,
 ): string {
   if (!tracker.connected)
     return knownTrackerSentence(
@@ -121,18 +121,12 @@ export function issueTrackerSummary(
     ? knownTrackerSentence(
         `Connected as ${tracker.account} · no projects linked yet. Pick a ${tracker.scopeNoun} for a project to list its issues.`,
         [
-          msg(
-            "Connected as {account} · no projects linked yet. Pick a team for a project to list its issues.",
-            { account: tracker.account },
-          ),
+          msg`Connected as ${{ account: tracker.account }} · no projects linked yet. Pick a team for a project to list its issues.`,
         ],
         resolve,
       )
     : resolve(
-        msg(
-          "{count, plural, one {Connected as {account} · {count} project linked} other {Connected as {account} · {count} projects linked}}",
-          { account: tracker.account, count: linked },
-        ),
+        msg`${plural({ count: linked }, { one: part`Connected as ${{ account: tracker.account }} · ${{ count: linked }} project linked`, other: part`Connected as ${{ account: tracker.account }} · ${{ count: linked }} projects linked` })}`,
       );
 }
 

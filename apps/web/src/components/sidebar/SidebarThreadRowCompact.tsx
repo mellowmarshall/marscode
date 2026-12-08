@@ -180,7 +180,7 @@ export function SidebarThreadRowCompact({
                         render={
                           <button
                             type="button"
-                            aria-label={gt("Dismiss Woke notification")}
+                            aria-label={gt`Dismiss Woke notification`}
                             onClick={state.handleAcknowledgeWokeClick}
                             className="inline-flex cursor-pointer items-center gap-1 rounded-sm text-xs font-medium text-warning-foreground outline-none hover:underline focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                           >
@@ -240,7 +240,7 @@ export function SidebarThreadRowCompact({
                   !props.snoozeSupported ? null : (
                     <button
                       type="button"
-                      aria-label={gt("Wake thread now")}
+                      aria-label={gt`Wake thread now`}
                       onClick={state.handleUnsnoozeClick}
                       onPointerDown={state.handleActionPointerDown}
                       className={cn(
@@ -257,7 +257,7 @@ export function SidebarThreadRowCompact({
                       render={
                         <button
                           type="button"
-                          aria-label={gt("Un-settle thread")}
+                          aria-label={gt`Un-settle thread`}
                           onClick={state.handleUnsettleClick}
                           onPointerDown={state.handleActionPointerDown}
                           className={cn(
@@ -279,7 +279,7 @@ export function SidebarThreadRowCompact({
                       render={
                         <button
                           type="button"
-                          aria-label={gt("Settle thread")}
+                          aria-label={gt`Settle thread`}
                           onClick={state.handleSettleClick}
                           onPointerDown={state.handleActionPointerDown}
                           className={cn(

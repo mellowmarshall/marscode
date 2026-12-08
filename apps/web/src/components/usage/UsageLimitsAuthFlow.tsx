@@ -164,7 +164,7 @@ export function UsageLimitsAuthFlow({
         setError(null);
       } else if (!isAtomCommandInterrupted(result)) {
         const failure = squashAtomCommandFailure(result);
-        setError(failure instanceof Error ? failure.message : gt("Could not start sign-in."));
+        setError(failure instanceof Error ? failure.message : gt`Could not start sign-in.`);
       }
     });
   }, [
@@ -228,7 +228,7 @@ export function UsageLimitsAuthFlow({
     });
     if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
       const failure = squashAtomCommandFailure(result);
-      setError(failure instanceof Error ? failure.message : gt("Sign-in response failed."));
+      setError(failure instanceof Error ? failure.message : gt`Sign-in response failed.`);
       return false;
     }
     return result._tag === "Success";
@@ -236,7 +236,7 @@ export function UsageLimitsAuthFlow({
 
   async function openInOsBrowser() {
     if (!url || !isWebUrl(url)) {
-      setError(gt("This sign-in link is not a valid web address."));
+      setError(gt`This sign-in link is not a valid web address.`);
       return;
     }
     setError(null);
@@ -263,9 +263,7 @@ export function UsageLimitsAuthFlow({
         if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
           const failure = squashAtomCommandFailure(result);
           setError(
-            failure instanceof Error
-              ? failure.message
-              : gt("Could not complete sign-in. Try again."),
+            failure instanceof Error ? failure.message : gt`Could not complete sign-in. Try again.`,
           );
         }
         return;
@@ -273,13 +271,13 @@ export function UsageLimitsAuthFlow({
       await ensureLocalApi().shell.openExternal(url);
     } catch {
       receivingCallbackRef.current = null;
-      setError(gt("Could not open the sign-in link. Copy it and open it in your browser."));
+      setError(gt`Could not open the sign-in link. Copy it and open it in your browser.`);
     }
   }
 
   async function openInInternalBrowser() {
     if (!url || !isWebUrl(url)) {
-      setError(gt("This sign-in link is not a valid web address."));
+      setError(gt`This sign-in link is not a valid web address.`);
       return;
     }
     if (interaction?.type === "browser" && interaction.requiresConsent) {
@@ -332,21 +330,18 @@ export function UsageLimitsAuthFlow({
     <div className="mt-2 flex flex-col gap-2.5 rounded-md border border-border bg-secondary/70 p-3 text-xs">
       <div className="flex flex-wrap items-center gap-2">
         <span className="font-medium text-foreground">
-          {gt("Sign in · {provider} on {environment}", {
-            provider: target.displayName,
-            environment: target.environmentLabel,
-          })}
+          {gt`Sign in · ${{ provider: target.displayName }} on ${{ environment: target.environmentLabel }}`}
         </span>
         <span className="text-muted-foreground">
           {ownedSucceeded
-            ? gt("Signed in. Refreshing limits…")
+            ? gt`Signed in. Refreshing limits…`
             : auth?.phase === "verifying"
-              ? gt("Verifying account…")
+              ? gt`Verifying account…`
               : !querySettled || auth?.phase === "starting"
-                ? gt("Starting sign-in…")
+                ? gt`Starting sign-in…`
                 : url
-                  ? gt("Complete sign-in below or in your browser.")
-                  : (auth?.message ?? gt("Waiting for provider…"))}
+                  ? gt`Complete sign-in below or in your browser.`
+                  : (auth?.message ?? gt`Waiting for provider…`)}
         </span>
         <Button size="xs" variant="ghost-muted" className="ms-auto" onClick={handleCancel}>
           {ownedSucceeded ? <T>Done</T> : <T>Cancel</T>}
@@ -427,9 +422,7 @@ export function UsageLimitsAuthFlow({
       ) : null}
 
       {interaction?.type === "terminal" && auth?.flowId ? (
-        <Suspense
-          fallback={<span className="text-muted-foreground">{gt("Loading terminal…")}</span>}
-        >
+        <Suspense fallback={<span className="text-muted-foreground">{gt`Loading terminal…`}</span>}>
           <ProviderAuthTerminal
             key={`${auth.flowId}:${interaction.id}`}
             output={interaction.output}

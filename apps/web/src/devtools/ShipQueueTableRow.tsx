@@ -158,8 +158,8 @@ function SyncWarning({ job }: { readonly job: ShipQueueJob }) {
   const sync = shipJobSync(job);
   if (!sync || sync.exit === 0 || !sync.merged) return null;
   const text = sync.reason
-    ? gt("post-merge sync exit {code}: {reason}", { code: sync.exit, reason: sync.reason })
-    : gt("post-merge sync exit {code}", { code: sync.exit });
+    ? gt`post-merge sync exit ${{ code: sync.exit }}: ${{ reason: sync.reason }}`
+    : gt`post-merge sync exit ${{ code: sync.exit }}`;
   return (
     <div className="flex min-w-0 items-center gap-1 font-mono text-3xs text-warning">
       <TriangleAlertIcon className="size-2.5 shrink-0" />
@@ -223,7 +223,7 @@ export function ShipQueueTableRow({
         <button
           type="button"
           className="mt-0.5 rounded-sm text-muted-foreground/70 transition-colors hover:text-foreground"
-          aria-label={expanded ? gt("Collapse job details") : gt("Expand job details")}
+          aria-label={expanded ? gt`Collapse job details` : gt`Expand job details`}
           onClick={onToggleExpand}
         >
           <ChevronRightIcon
@@ -248,7 +248,7 @@ export function ShipQueueTableRow({
               type="button"
               data-testid="ship-queue-ci-host"
               className="block max-w-full text-left text-3xs text-muted-foreground transition-colors wrap-anywhere hover:text-foreground hover:underline"
-              aria-label={gt("CI host {host}", { host: ciHost })}
+              aria-label={gt`CI host ${{ host: ciHost }}`}
               onClick={() =>
                 startTransition(() => openFleetConsole({ section: "machines", host: ciHost }))
               }
@@ -351,8 +351,8 @@ export function ShipQueueTableRow({
             <Button
               size="icon-xs"
               variant="ghost-muted"
-              aria-label={gt("View logs for ship job #{id}", { id })}
-              title={gt("View logs")}
+              aria-label={gt`View logs for ship job #${{ id }}`}
+              title={gt`View logs`}
               onClick={onOpenLogs}
             >
               <FileTextIcon className="size-3.5" />
@@ -363,8 +363,8 @@ export function ShipQueueTableRow({
               size="icon-xs"
               variant="ghost-destructive"
               disabled={cancelling}
-              aria-label={gt("Cancel ship job #{id}", { id })}
-              title={gt("Cancel job")}
+              aria-label={gt`Cancel ship job #${{ id }}`}
+              title={gt`Cancel job`}
               onClick={onCancel}
             >
               <XCircleIcon className="size-3.5" />

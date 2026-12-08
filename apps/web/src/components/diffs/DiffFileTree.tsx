@@ -210,7 +210,7 @@ export function DiffFileTree({
                   size="icon-xs"
                   variant="ghost"
                   aria-label={
-                    allDirectoriesExpanded ? gt("Collapse all folders") : gt("Expand all folders")
+                    allDirectoriesExpanded ? gt`Collapse all folders` : gt`Expand all folders`
                   }
                   onClick={() =>
                     setAllDirectoriesExpanded(model, directoryPaths, !allDirectoriesExpanded)
@@ -225,7 +225,7 @@ export function DiffFileTree({
               )}
             </TooltipTrigger>
             <TooltipPopup>
-              {allDirectoriesExpanded ? gt("Collapse all folders") : gt("Expand all folders")}
+              {allDirectoriesExpanded ? gt`Collapse all folders` : gt`Expand all folders`}
             </TooltipPopup>
           </Tooltip>
         ) : null}

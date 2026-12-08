@@ -28,7 +28,7 @@ export function MarkdownTable({ children, ...props }: ComponentProps<"table">) {
     onError: (cause, format) =>
       reportMarkdownActionFailure({ operation: "copy-table", format }, cause),
   });
-  const copyLabel = copied ? gt("Copied") : gt("Copy table");
+  const copyLabel = copied ? gt`Copied` : gt`Copy table`;
 
   const handleCopy = (format: TableCopyFormat) => {
     const table = containerRef.current?.querySelector("table");

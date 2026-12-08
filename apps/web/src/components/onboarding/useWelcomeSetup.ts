@@ -211,7 +211,7 @@ export function useWelcomeSetup({
     if (signal.aborted) return false;
     if (result._tag !== "Success") {
       if (!isAtomCommandInterrupted(result)) {
-        const message = commandFailureMessage(result) ?? gt("Could not install.");
+        const message = commandFailureMessage(result) ?? gt`Could not install.`;
         setInstallErrors((current) => withEntry(current, instanceId, message));
       }
       return false;
@@ -327,7 +327,7 @@ export function useWelcomeSetup({
     if (result._tag === "Success" || isAtomCommandInterrupted(result)) return;
     const message =
       commandFailureMessage(result) ??
-      gt("Could not start sign-in to {agent}.", { agent: agentName(provider) });
+      gt`Could not start sign-in to ${{ agent: agentName(provider) }}.`;
     setSignInErrors((current) => withEntry(current, instanceId, message));
   };
 
@@ -347,7 +347,7 @@ export function useWelcomeSetup({
     const result = await cancelAuth({ environmentId, input: { instanceId, flowId: state.flowId } });
     return result._tag === "Success" || isAtomCommandInterrupted(result)
       ? null
-      : (commandFailureMessage(result) ?? gt("Could not sign in. Try again."));
+      : (commandFailureMessage(result) ?? gt`Could not sign in. Try again.`);
   };
 
   // Resolves true once nothing runs in the app and the agent is still open; a failure shows on the row.

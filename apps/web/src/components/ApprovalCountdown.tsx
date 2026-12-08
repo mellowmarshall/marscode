@@ -27,7 +27,7 @@ export function formatApprovalCountdown(
     const hours = Math.floor(totalSeconds / 3_600);
     const minutes = Math.floor((totalSeconds % 3_600) / 60);
     return {
-      label: resolve(msg("{hours}h {minutes}m"), { hours, minutes }),
+      label: resolve(msg`${{ hours }}h ${{ minutes }}m`),
       expired: false,
       remainingMs,
     };
@@ -36,13 +36,13 @@ export function formatApprovalCountdown(
     const minutes = Math.floor(totalSeconds / 60);
     const seconds = totalSeconds % 60;
     return {
-      label: resolve(msg("{minutes}m {seconds}s"), { minutes, seconds }),
+      label: resolve(msg`${{ minutes }}m ${{ seconds }}s`),
       expired: false,
       remainingMs,
     };
   }
   return {
-    label: resolve(msg("{count}s"), { count: totalSeconds }),
+    label: resolve(msg`${{ count: totalSeconds }}s`),
     expired: false,
     remainingMs,
   };

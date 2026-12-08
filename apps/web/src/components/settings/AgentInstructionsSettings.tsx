@@ -47,13 +47,11 @@ export function AgentInstructionsSettings() {
       serverScoped
       settingKeys={["agentInstructions"]}
       {...searchableSetting("agent-instructions")}
-      description={gt(
-        "The instructions T3 adds to every agent's system prompt. Edits replace the built-in text and apply when an agent session next starts.",
-      )}
+      description={gt`The instructions T3 adds to every agent's system prompt. Edits replace the built-in text and apply when an agent session next starts.`}
       resetAction={
         mixed || current !== "" ? (
           <SettingResetButton
-            ariaLabel={gt("Reset agent instructions to default")}
+            ariaLabel={gt`Reset agent instructions to default`}
             onClick={() => updateSettings({ agentInstructions: "" })}
           />
         ) : null
@@ -62,7 +60,7 @@ export function AgentInstructionsSettings() {
       <div className="mt-3 max-w-3xl pb-3.5">
         <Textarea
           key={`${scopeKey}:${mixed}:${current}:${defaultText !== null}`}
-          aria-label={gt("Agent instructions")}
+          aria-label={gt`Agent instructions`}
           disabled={blocked}
           rows={16}
           spellCheck={false}
@@ -72,9 +70,9 @@ export function AgentInstructionsSettings() {
           defaultValue={mixed ? "" : current !== "" ? current : (defaultText ?? "")}
           placeholder={
             mixed
-              ? gt("Mixed. Enter instructions to apply to all selected targets.")
+              ? gt`Mixed. Enter instructions to apply to all selected targets.`
               : defaults.isPending
-                ? gt("Loading the built-in instructions…")
+                ? gt`Loading the built-in instructions…`
                 : undefined
           }
           onBlur={(event) => {
@@ -89,7 +87,7 @@ export function AgentInstructionsSettings() {
         />
         {blocked && defaults.error !== null ? (
           <p className="mt-2 text-destructive text-xs">
-            {gt("This server did not send its built-in instructions. Update it to edit them here.")}
+            {gt`This server did not send its built-in instructions. Update it to edit them here.`}
           </p>
         ) : null}
       </div>

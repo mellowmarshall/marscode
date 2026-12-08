@@ -5,8 +5,7 @@ import {
   type ProviderApprovalOption,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
-import { mFallback, msg } from "gt-i18n";
-import type { MFunctionType } from "gt-i18n/types";
+import { mFallback, msg, type M } from "gt-i18n";
 import {
   buildGuardDeployApprovalPayload,
   mapDeployApprovalDecision,
@@ -142,7 +141,7 @@ export function buildGuardApprovalPayload(
   requestId: RuntimeRequestId = RuntimeRequestId.make(
     `${DEVTOOLS_GUARD_REQUEST_PREFIX}${req.requestId}`,
   ),
-  resolve: MFunctionType = mFallback,
+  resolve: M = mFallback,
 ): ThreadPendingApproval {
   if (req.deploy) {
     return buildGuardDeployApprovalPayload(req, requestId, sanitizeApprovalDisplayText, resolve);
@@ -165,15 +164,12 @@ export function buildGuardApprovalPayload(
     if (summaryText) lines.unshift(summaryText);
     const reason =
       sanitizeApprovalDisplayText(req.proposedReason || req.refusal, 280) ||
-      resolve(msg("Approve scoped {mins}-minute task grant for {repo}."), {
-        mins,
-        repo: repoLabel,
-      });
+      resolve(msg`Approve scoped ${{ mins }}-minute task grant for ${{ repo: repoLabel }}.`);
     const options: ReadonlyArray<ThreadPendingApprovalOption> = [
       { decision: "decline", label: resolve(msg("Deny")), tone: "muted", inlinePrimary: true },
       {
         decision: "accept",
-        label: resolve(msg("Approve task ({mins}m)"), { mins }),
+        label: resolve(msg`Approve task (${{ mins }}m)`),
         tone: "success",
         inlinePrimary: true,
       },
@@ -184,7 +180,7 @@ export function buildGuardApprovalPayload(
       createdAt: req.createdAt,
       ...(req.expiresAt ? { expiresAt: req.expiresAt } : {}),
       detail: lines.join("\n"),
-      appName: resolve(msg("Task grant ({repo})"), { repo: repoLabel }),
+      appName: resolve(msg`Task grant (${{ repo: repoLabel }})`),
       reason,
       options,
       responseCapability: "live",
@@ -225,8 +221,8 @@ export function buildGuardApprovalPayload(
       ...(req.expiresAt ? { expiresAt: req.expiresAt } : {}),
       detail: lines.join("\n"),
       appName: cwd
-        ? resolve(msg("OSV waiver ({guard}) · {cwd}"), { guard: guardName, cwd })
-        : resolve(msg("OSV waiver ({guard})"), { guard: guardName }),
+        ? resolve(msg`OSV waiver (${{ guard: guardName }}) · ${{ cwd }}`)
+        : resolve(msg`OSV waiver (${{ guard: guardName }})`),
       reason,
       options,
       responseCapability: "live",
@@ -235,13 +231,12 @@ export function buildGuardApprovalPayload(
   }
 
   const appName = cwd
-    ? resolve(msg("Host guard ({guard}) · {cwd}"), { guard: guardName, cwd })
-    : resolve(msg("Host guard ({guard})"), { guard: guardName });
+    ? resolve(msg`Host guard (${{ guard: guardName }}) · ${{ cwd }}`)
+    : resolve(msg`Host guard (${{ guard: guardName }})`);
   let detail = cmdText;
   if (req.plan && req.plan.length > 0) {
     const header = resolve(
-      msg("One approval covers these {count} commands, each usable once for 30 minutes:"),
-      { count: req.plan.length },
+      msg`One approval covers these ${{ count: req.plan.length }} commands, each usable once for 30 minutes:`,
     );
     detail = [header, "", ...req.plan.map((e) => formatSafeCommandArgv(e.command))].join("\n");
   } else if (req.bundle) {

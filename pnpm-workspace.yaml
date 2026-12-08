@@ -129,7 +129,6 @@ overrides:
   react-native-pdf-jsi: 6.1.0
   react-native-webview: 14.0.1
   react-native-svg: 15.16.1
-  gt-react-native: 11.4.18
   app-builder-lib: 26.16.1
   electron-updater: 6.8.9
   expo-modules-core: 58.0.30
@@ -287,9 +286,6 @@ patchedDependencies:
   react-native-svg@15.16.1: patches/react-native-svg@15.16.1.patch
   # Android: double-tap zoom no longer cancels itself, and taps near a link open it.
   react-native-pdf-jsi@6.1.0: patches/react-native-pdf-jsi@6.1.0.patch
-  # Android: a language change applies at once instead of reading back the old locale
-  # before the async native write lands.
-  gt-react-native@11.4.18: patches/gt-react-native@11.4.18.patch
   # The MCP Events extension (SEP-3415) on effect/ai, until Effect ships it.
   effect@4.2.0: patches/effect@4.2.0.patch
   # A browser test's first tester socket can close before opening on a busy runner; the
@@ -371,3 +367,18 @@ minimumReleaseAgeExclude:
   - "@voidzero-dev/vite-plus-win32-x64-msvc@1.9.0"
   - vite-plus@1.9.0
   - knip@6.53.0
+  - "@generaltranslation/api@0.7.0-samsara.4"
+  - "@generaltranslation/auth@0.1.0-samsara.3"
+  - "@generaltranslation/compiler@2.0.0-samsara.14"
+  - "@generaltranslation/format@1.0.0-samsara.13"
+  - "@generaltranslation/icu@1.0.0-samsara.11"
+  - "@generaltranslation/python-extractor@1.0.0-samsara.8"
+  - "@generaltranslation/react-core@12.0.0-samsara.15"
+  - "@generaltranslation/supported-locales@2.1.49-samsara.6"
+  - "@generaltranslation/svelte-extractor@1.0.0-samsara.15"
+  - "@generaltranslation/vue-extractor@1.0.0-samsara.7"
+  - generaltranslation@10.0.0-samsara.14
+  - gt-i18n@2.0.0-samsara.15
+  - gt-react-native@12.0.0-samsara.15
+  - gt-react@12.0.0-samsara.15
+  - gt@3.0.0-samsara.16

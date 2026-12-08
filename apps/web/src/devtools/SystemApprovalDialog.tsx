@@ -89,7 +89,7 @@ export function SystemApprovalDialog() {
             requestId: request.requestId,
             text:
               sanitizeApprovalDisplayText(res.data?.error ?? res.error, 240) ||
-              gt("Failed to resolve system approval request."),
+              gt`Failed to resolve system approval request.`,
           });
         }
       } else {
@@ -100,7 +100,7 @@ export function SystemApprovalDialog() {
         requestId: request.requestId,
         text:
           sanitizeApprovalDisplayText(err instanceof Error ? err.message : String(err), 240) ||
-          gt("Failed to resolve system approval request."),
+          gt`Failed to resolve system approval request.`,
       });
     }
     setSubmittingId((curr) => (curr === request.requestId ? null : curr));

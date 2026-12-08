@@ -74,7 +74,7 @@ export function FleetExceptionsTab({
     writeGuardExceptionsCache(environmentId, next);
     setStateForEnv({ envId: environmentId, payload: next });
     setError(null);
-    onFeedback?.({ tone: "ok", text: gt("Policy exceptions updated") });
+    onFeedback?.({ tone: "ok", text: gt`Policy exceptions updated` });
   };
 
   return (
@@ -88,7 +88,7 @@ export function FleetExceptionsTab({
             </h2>
             {playbookRepoCount > 0 ? (
               <Badge size="sm" variant="secondary">
-                {gt("{count} playbook repos", { count: playbookRepoCount })}
+                {gt`${{ count: playbookRepoCount }} playbook repos`}
               </Badge>
             ) : null}
           </div>
@@ -114,7 +114,7 @@ export function FleetExceptionsTab({
       {error ? (
         <DevtoolsStateBanner
           status="error"
-          title={gt("Unable to load policy exceptions")}
+          title={gt`Unable to load policy exceptions`}
           detail={error}
           onRetry={() => setReloadTick((t) => t + 1)}
           retrying={loading}

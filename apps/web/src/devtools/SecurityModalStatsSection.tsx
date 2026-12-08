@@ -125,16 +125,16 @@ export function SecurityModalStatsSection({
   }, [environmentId, requestKey, windowHours]);
 
   const kindLabel = (kind: SecurityModalKind): string => {
-    if (kind === "guard") return gt("Host guards");
-    if (kind === "secret") return gt("Secret prompts");
-    return gt("Provider approvals");
+    if (kind === "guard") return gt`Host guards`;
+    if (kind === "secret") return gt`Secret prompts`;
+    return gt`Provider approvals`;
   };
 
   const windowLabel = (hours: number): string => {
-    if (hours === 24) return gt("24h");
-    if (hours === 168) return gt("7d");
-    if (hours === 720) return gt("30d");
-    return gt("All");
+    if (hours === 24) return gt`24h`;
+    if (hours === 168) return gt`7d`;
+    if (hours === 720) return gt`30d`;
+    return gt`All`;
   };
 
   const maxDaily =
@@ -154,7 +154,7 @@ export function SecurityModalStatsSection({
         <div
           className="inline-flex items-center gap-0.5 rounded-lg border border-border bg-muted/60 p-0.5 dark:bg-code"
           role="group"
-          aria-label={gt("Time window")}
+          aria-label={gt`Time window`}
         >
           {WINDOW_CHOICES.map((hours) => (
             <button

@@ -195,7 +195,7 @@ export function FleetJobsAndProcsPanel({
             <Button
               size="icon-xs"
               variant="ghost"
-              aria-label={gt("Inspect job")}
+              aria-label={gt`Inspect job`}
               onClick={() => onInspectJob(job.id)}
             >
               <Maximize2Icon />
@@ -205,8 +205,8 @@ export function FleetJobsAndProcsPanel({
                 size="icon-xs"
                 variant="ghost-destructive"
                 disabled={stopping}
-                aria-label={gt("Stop thread for {title}", { title: job.title })}
-                title={gt("Stop owning thread and all its running background commands")}
+                aria-label={gt`Stop thread for ${{ title: job.title }}`}
+                title={gt`Stop owning thread and all its running background commands`}
                 onClick={() => setConfirmKillId(`job:${job.id}`)}
               >
                 <SquareIcon className="size-3 fill-current" />
@@ -216,10 +216,8 @@ export function FleetJobsAndProcsPanel({
         </div>
         {confirming
           ? renderConfirm(
-              gt("Confirm stop"),
-              gt("Stop {title}? This stops its thread and every background command it runs.", {
-                title: job.title,
-              }),
+              gt`Confirm stop`,
+              gt`Stop ${{ title: job.title }}? This stops its thread and every background command it runs.`,
               () => onCancelJob(job.id),
             )
           : null}
@@ -257,7 +255,7 @@ export function FleetJobsAndProcsPanel({
                   <Badge
                     size="sm"
                     variant="secondary"
-                    title={sess.close_blocked_reason ?? gt("Close it from its own host")}
+                    title={sess.close_blocked_reason ?? gt`Close it from its own host`}
                   >
                     <T>View only</T>
                   </Badge>
@@ -286,7 +284,7 @@ export function FleetJobsAndProcsPanel({
                 size="icon-xs"
                 variant="ghost-destructive"
                 disabled={killing}
-                aria-label={watchdog ? gt("Kill -9 {name}", { name }) : gt("Kill {name}", { name })}
+                aria-label={watchdog ? gt`Kill -9 ${{ name }}` : gt`Kill ${{ name }}`}
                 onClick={() => (watchdog ? setConfirmKillId(sid) : onCloseSession(sess))}
               >
                 <SquareIcon className="size-3 fill-current" />
@@ -295,10 +293,8 @@ export function FleetJobsAndProcsPanel({
           </div>
         </div>
         {confirmKillId === sid
-          ? renderConfirm(
-              gt("Confirm kill"),
-              gt("Kill {name} and its process tree?", { name }),
-              () => onCloseSession(sess),
+          ? renderConfirm(gt`Confirm kill`, gt`Kill ${{ name }} and its process tree?`, () =>
+              onCloseSession(sess),
             )
           : null}
       </div>
@@ -326,8 +322,8 @@ export function FleetJobsAndProcsPanel({
         {finishedJobs.length > 0 ? (
           <Button size="xs" variant="ghost" onClick={() => setShowFinished((v) => !v)}>
             {showFinished
-              ? gt("Hide {n} finished", { n: finishedJobs.length })
-              : gt("Show {n} finished", { n: finishedJobs.length })}
+              ? gt`Hide ${{ n: finishedJobs.length }} finished`
+              : gt`Show ${{ n: finishedJobs.length }} finished`}
           </Button>
         ) : null}
       </FleetPanel.Header>
@@ -341,16 +337,14 @@ export function FleetJobsAndProcsPanel({
               <T>Avg CPU</T>
             </TooltipTrigger>
             <TooltipPopup side="top">
-              {gt(
-                "Average share of the host's CPU over each process's lifetime, not its use right now",
-              )}
+              {gt`Average share of the host's CPU over each process's lifetime, not its use right now`}
             </TooltipPopup>
           </Tooltip>
           <Tooltip>
             <TooltipTrigger render={<span />}>
               <T>Memory</T>
             </TooltipTrigger>
-            <TooltipPopup side="top">{gt("Share of the host's memory")}</TooltipPopup>
+            <TooltipPopup side="top">{gt`Share of the host's memory`}</TooltipPopup>
           </Tooltip>
           <span className={WIDE}>
             <T>Time</T>

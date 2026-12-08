@@ -1,5 +1,5 @@
 import { type EnvironmentId, type WorkflowRunReference } from "@t3tools/contracts";
-import { msg, T, useGT, useMessages } from "gt-react";
+import { msg, T, useGT, useMessages, type Msg } from "gt-react";
 import { WorkflowIcon } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
@@ -35,13 +35,13 @@ import {
 
 const WORKFLOWS_GUIDE_URL = "https://github.com/pingdotgg/t3code/blob/main/docs/user/workflows.md";
 const EVERY_WORKFLOW = "";
-const TABS: ReadonlyArray<{ readonly value: WorkflowListTab; readonly label: string }> = [
+const TABS: ReadonlyArray<{ readonly value: WorkflowListTab; readonly label: string | Msg }> = [
   {
     value: "needs-you",
-    label: msg("Needs you", { $context: "tab: workflow runs that wait on the user" }),
+    label: msg({ context: "tab: workflow runs that wait on the user" })`Needs you`,
   },
-  { value: "running", label: msg("Running", { $context: "tab: workflow runs under way" }) },
-  { value: "all", label: msg("All", { $context: "tab: every workflow run" }) },
+  { value: "running", label: msg({ context: "tab: workflow runs under way" })`Running` },
+  { value: "all", label: msg({ context: "tab: every workflow run" })`All` },
 ];
 const NOTHING: Record<WorkflowListTab, string> = {
   "needs-you": msg("Nothing waits on you."),
@@ -101,7 +101,7 @@ export function WorkflowRunsView({
   const [showSkipped, setShowSkipped] = useState(false);
   const snapshot = live.data;
   if (live.error) {
-    return <WorkflowsEmpty title={gt("Could not load workflow runs")} description={live.error} />;
+    return <WorkflowsEmpty title={gt`Could not load workflow runs`} description={live.error} />;
   }
   if (!snapshot) {
     return (
@@ -141,7 +141,7 @@ export function WorkflowRunsView({
     );
   const notHere = (
     <WorkflowsEmpty
-      title={gt("This run is not here")}
+      title={gt`This run is not here`}
       description={
         <T>
           This environment has no run with that link.{" "}
@@ -163,7 +163,7 @@ export function WorkflowRunsView({
   if (snapshot.runs.length === 0 && snapshot.workflows.length === 0) {
     return withProblem(
       <WorkflowsEmpty
-        title={gt("No workflow runs yet")}
+        title={gt`No workflow runs yet`}
         description={
           <T>
             A workflow ties agents, code, schedules and questions to you into one run that survives
@@ -235,7 +235,7 @@ export function WorkflowRunsView({
         >
           <div className="space-y-2 p-2 pb-1">
             <ToggleGroup
-              aria-label={gt("Which runs")}
+              aria-label={gt`Which runs`}
               className="w-full *:flex-1"
               value={[tab]}
               onValueChange={(next) => {
@@ -256,11 +256,11 @@ export function WorkflowRunsView({
               >
                 <SelectTrigger
                   size="sm"
-                  aria-label={gt("Workflow", { $context: "picker that filters runs by workflow" })}
+                  aria-label={gt({ context: "picker that filters runs by workflow" })`Workflow`}
                 >
                   <SelectValue>
                     {section === null
-                      ? gt("All {count} workflows", { count: groups.workflows.length })
+                      ? gt`All ${{ count: groups.workflows.length }} workflows`
                       : section.name}
                   </SelectValue>
                 </SelectTrigger>
@@ -286,10 +286,10 @@ export function WorkflowRunsView({
             )}
           </div>
           <ScrollArea className="min-h-0 flex-1">
-            <nav aria-label={gt("Workflow runs")} className="p-2 pt-1">
+            <nav aria-label={gt`Workflow runs`} className="p-2 pt-1">
               {listed.length === 0 ? (
                 <p className="px-2 py-6 text-center text-xs text-muted-foreground">
-                  {section?.neverRan ? gt("Has not run yet.") : m(NOTHING[tab])}
+                  {section?.neverRan ? gt`Has not run yet.` : m(NOTHING[tab])}
                 </p>
               ) : (
                 <ul className="space-y-0.5">
@@ -307,8 +307,8 @@ export function WorkflowRunsView({
                 <div className="flex justify-center pt-2">
                   <Button size="xs" variant="ghost" onClick={() => setShowSkipped(!showSkipped)}>
                     {showSkipped
-                      ? gt("Hide skipped")
-                      : gt("Show {count} skipped", { count: visible.skipped })}
+                      ? gt`Hide skipped`
+                      : gt`Show ${{ count: visible.skipped }} skipped`}
                   </Button>
                 </div>
               ) : null}

@@ -64,20 +64,20 @@ function findCorrelatedGpuInfo(
 function logStateTitle(logState: JobLogState, gt: ReturnType<typeof useGT>): string {
   switch (logState) {
     case "pending_file":
-      return gt("Waiting for log file to appear");
+      return gt`Waiting for log file to appear`;
     case "restricted":
-      return gt("Log file blocked by log path policy");
+      return gt`Log file blocked by log path policy`;
     case "unreadable":
-      return gt("Log file could not be read");
+      return gt`Log file could not be read`;
     case "remote_unavailable":
-      return gt("Log file lives on a remote host");
+      return gt`Log file lives on a remote host`;
     case "attached":
-      return gt("Log file attached (no lines yet)");
+      return gt`Log file attached (no lines yet)`;
     case "stream_only":
-      return gt("Live command output");
+      return gt`Live command output`;
     case "no_output":
     default:
-      return gt("No command output captured yet");
+      return gt`No command output captured yet`;
   }
 }
 
@@ -167,7 +167,7 @@ export function ManagedJobInspector({
                   size="xs"
                   variant="destructive"
                   disabled={cancelling}
-                  title={gt("Stop owning thread, active turn, and all running background commands")}
+                  title={gt`Stop owning thread, active turn, and all running background commands`}
                   onClick={() => {
                     setConfirmStopJobId(null);
                     onCancel();
@@ -184,9 +184,9 @@ export function ManagedJobInspector({
                 disabled={cancelling || job.state === "cancelling"}
                 title={
                   stopsWholeThread
-                    ? gt("Stop owning thread, active turn, and all running background commands")
+                    ? gt`Stop owning thread, active turn, and all running background commands`
                     : isCernoProcessJob
-                      ? gt("Stop running cerno process (SIGTERM)")
+                      ? gt`Stop running cerno process (SIGTERM)`
                       : undefined
                 }
                 onClick={() =>
@@ -245,7 +245,7 @@ export function ManagedJobInspector({
                 ) : (
                   <ChevronRightIcon className="size-3" />
                 )}
-                <span>{commandExpanded ? gt("Hide command") : gt("Show full command")}</span>
+                <span>{commandExpanded ? gt`Hide command` : gt`Show full command`}</span>
               </button>
             ) : null}
             <pre
@@ -274,8 +274,8 @@ export function ManagedJobInspector({
           <span className="min-w-0 truncate">
             {detail.cerno.summary ||
               (detail.cerno.hangLoop
-                ? gt("Log analyzer flagged a possible hang loop.")
-                : gt("Log analyzer flagged a process waiting for input."))}
+                ? gt`Log analyzer flagged a possible hang loop.`
+                : gt`Log analyzer flagged a process waiting for input.`)}
           </span>
         </div>
       ) : null}
@@ -350,12 +350,9 @@ export function ManagedJobInspector({
           </div>
           <span className="truncate font-mono text-3xs text-muted-foreground tabular-nums">
             {detail?.logPath
-              ? gt("{path} ({count} lines)", {
-                  path: detail.logPath,
-                  count: detail.linesParsed ?? logTail.length,
-                })
+              ? gt`${{ path: detail.logPath }} (${{ count: detail.linesParsed ?? logTail.length }} lines)`
               : logTail.length > 0
-                ? gt("{count} lines", { count: logTail.length })
+                ? gt`${{ count: logTail.length }} lines`
                 : logStateTitle(logState, gt)}
           </span>
         </div>

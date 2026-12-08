@@ -96,11 +96,7 @@ const RepositorySection = memo(function RepositorySection(props: {
   const gt = useGT();
 
   return (
-    <div
-      role="group"
-      aria-label={gt("Repository {name}", { name: props.name })}
-      className="flex flex-col"
-    >
+    <div role="group" aria-label={gt`Repository ${{ name: props.name }}`} className="flex flex-col">
       <ThreadDetailsControl
         size="sm"
         variant="ghost"
@@ -116,8 +112,8 @@ const RepositorySection = memo(function RepositorySection(props: {
             {summary === null
               ? (status.error ?? "")
               : !summary.isRepository
-                ? gt("Not a Git repository")
-                : (summary.branch ?? gt("Detached HEAD"))}
+                ? gt`Not a Git repository`
+                : (summary.branch ?? gt`Detached HEAD`)}
           </span>
           {summary?.isRepository ? (
             <span className="ml-auto flex shrink-0 items-baseline gap-2 ps-2 font-mono tabular-nums">
@@ -188,7 +184,7 @@ function OtherRepositoryItems(props: {
   if (folders.data === null) {
     return (
       <MenuItem disabled>
-        <MenuItemLabel>{folders.error ?? gt("Loading repositories...")}</MenuItemLabel>
+        <MenuItemLabel>{folders.error ?? gt`Loading repositories...`}</MenuItemLabel>
       </MenuItem>
     );
   }
@@ -270,7 +266,7 @@ export function ThreadRepositorySections(props: ThreadRepositorySectionsProps) {
       toastManager.add(
         stackedThreadToast({
           type: "error",
-          title: m(msg("Could not add {name}", { name: repository.name })),
+          title: m(msg`Could not add ${{ name: repository.name }}`),
           description: error instanceof Error ? error.message : String(error),
         }),
       );
@@ -306,8 +302,8 @@ export function ThreadRepositorySections(props: ThreadRepositorySectionsProps) {
       {sections.visible.length === 0 && props.explainsEmpty && props.reachesTracked ? (
         <p className="px-2.5 py-1.5 text-xs text-muted-foreground">
           {taskFolder === null
-            ? gt("Repositories appear here once this thread changes them.")
-            : gt("This thread has no repository worktrees yet.")}
+            ? gt`Repositories appear here once this thread changes them.`
+            : gt`This thread has no repository worktrees yet.`}
         </p>
       ) : null}
       {sections.visible.map(renderSection)}
@@ -322,9 +318,7 @@ export function ThreadRepositorySections(props: ThreadRepositorySectionsProps) {
           onClick={() => setShowAll((current) => !current)}
         >
           <span className={cn("ms-6.5", THREAD_DETAILS_PANEL_LABEL_CLASS)}>
-            {showAll
-              ? gt("Show fewer")
-              : gt("Show {count} more", { count: sections.hidden.length })}
+            {showAll ? gt`Show fewer` : gt`Show ${{ count: sections.hidden.length }} more`}
           </span>
         </ThreadDetailsControl>
       ) : null}
@@ -339,8 +333,8 @@ export function ThreadRepositorySections(props: ThreadRepositorySectionsProps) {
             <PlusIcon className={THREAD_DETAILS_PANEL_ICON_CLASS} aria-hidden />
             <span className={THREAD_DETAILS_PANEL_LABEL_CLASS}>
               {addingName === null
-                ? gt("Other repositories...")
-                : gt("Adding a worktree of {name}...", { name: addingName })}
+                ? gt`Other repositories...`
+                : gt`Adding a worktree of ${{ name: addingName }}...`}
             </span>
           </MenuTrigger>
           <MenuPopup align="start">

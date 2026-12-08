@@ -30,14 +30,14 @@ export function ShipQueueStepWaterfall({ job }: { readonly job: ShipQueueJob }) 
     <div className="min-w-0 self-start overflow-x-auto">
       <table
         className="w-full table-auto border-collapse font-mono text-3xs"
-        aria-label={gt("Step timings")}
+        aria-label={gt`Step timings`}
       >
         <thead>
           <tr className="text-left uppercase tracking-wider text-muted-foreground/80">
-            <th className={`${TH} pr-3`}>{gt("Step")}</th>
-            <th className={`${TH} pr-3`}>{gt("Host")}</th>
-            <th className={`${TH} w-full pr-3 text-right`}>{gt("Time")}</th>
-            <th className={`${TH} text-right`}>{gt("Exit")}</th>
+            <th className={`${TH} pr-3`}>{gt`Step`}</th>
+            <th className={`${TH} pr-3`}>{gt`Host`}</th>
+            <th className={`${TH} w-full pr-3 text-right`}>{gt`Time`}</th>
+            <th className={`${TH} text-right`}>{gt`Exit`}</th>
           </tr>
         </thead>
         <tbody>

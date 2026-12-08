@@ -356,7 +356,7 @@ export function RenderedMarkdownFind(props: {
     activeIndex += search.active?.occurrence ?? 0;
   }
   const cannotStep = counting || total === 0;
-  const label = gt("Find in file");
+  const label = gt`Find in file`;
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col" onKeyDown={handleKeyDown}>
@@ -409,13 +409,13 @@ export function RenderedMarkdownFind(props: {
                     cannotStep && !counting ? "text-destructive" : "text-muted-foreground",
                   )}
                 >
-                  {counting ? gt("Searching…") : formatThreadFindCount(activeIndex, total)}
+                  {counting ? gt`Searching…` : formatThreadFindCount(activeIndex, total)}
                 </span>
               ) : null}
               <Button
                 size="icon-xs"
                 variant="ghost"
-                aria-label={gt("Previous match")}
+                aria-label={gt`Previous match`}
                 disabled={cannotStep}
                 onClick={() => step(-1)}
               >
@@ -424,7 +424,7 @@ export function RenderedMarkdownFind(props: {
               <Button
                 size="icon-xs"
                 variant="ghost"
-                aria-label={gt("Next match")}
+                aria-label={gt`Next match`}
                 disabled={cannotStep}
                 onClick={() => step(1)}
               >
@@ -433,7 +433,7 @@ export function RenderedMarkdownFind(props: {
               <Button
                 size="icon-xs"
                 variant="ghost"
-                aria-label={gt("Close find")}
+                aria-label={gt`Close find`}
                 onClick={closeFind}
               >
                 <XIcon />

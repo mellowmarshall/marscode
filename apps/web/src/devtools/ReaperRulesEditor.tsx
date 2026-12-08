@@ -148,7 +148,7 @@ export function ReaperRulesEditor({
               <Switch
                 checked={rule.enabled}
                 disabled={readOnly}
-                aria-label={gt("Enable rule for {path}", { path: rule.path })}
+                aria-label={gt`Enable rule for ${{ path: rule.path }}`}
                 onCheckedChange={(checked) =>
                   onChangeRules((prev) =>
                     prev.map((r) =>
@@ -162,7 +162,7 @@ export function ReaperRulesEditor({
                 className="min-w-56 flex-1"
                 disabled={readOnly}
                 value={rule.path}
-                aria-label={gt("Cleanup directory path")}
+                aria-label={gt`Cleanup directory path`}
                 onChange={(e) =>
                   onChangeRules((prev) =>
                     prev.map((r) =>
@@ -215,7 +215,7 @@ export function ReaperRulesEditor({
                 size="icon-xs"
                 variant="ghost-destructive"
                 disabled={readOnly}
-                aria-label={gt("Delete rule")}
+                aria-label={gt`Delete rule`}
                 onClick={() =>
                   onChangeRules((prev) => prev.filter((r) => r.draftKey !== rule.draftKey))
                 }

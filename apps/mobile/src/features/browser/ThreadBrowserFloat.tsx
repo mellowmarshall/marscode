@@ -103,10 +103,8 @@ function FloatingBrowserPlayer(props: {
     >
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel={gt("Open browser, {title}", {
-          title: browserTabTitle(props.tab, resolveMessage),
-        })}
-        accessibilityHint={gt("Opens the browser tab full screen")}
+        accessibilityLabel={gt`Open browser, ${{ title: browserTabTitle(props.tab, resolveMessage) }}`}
+        accessibilityHint={gt`Opens the browser tab full screen`}
         onPress={props.onOpen}
         className="flex-1"
       >
@@ -131,7 +129,7 @@ function FloatingBrowserPlayer(props: {
       </Pressable>
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel={gt("Close floating preview")}
+        accessibilityLabel={gt`Close floating preview`}
         hitSlop={8}
         onPress={props.onClose}
         className="absolute right-1.5 top-1.5 size-6 items-center justify-center rounded-full bg-black/55"

@@ -12,7 +12,7 @@ import {
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
 } from "react";
-import { useGT, useMessages } from "gt-react";
+import { useMessages } from "gt-react";
 import { useDeadlinePassed } from "~/hooks/useDeadline";
 import { useSupportsMultiplePullRequests } from "~/hooks/useSupportsMultiplePullRequests";
 import { useThreadHasUnsentDraft } from "../../composerDraftStore";
@@ -55,7 +55,6 @@ import {
 import { useSidebarThreadGitAndModel } from "./SidebarThreadRowTooltip";
 
 export function useSidebarThreadRowState(props: SidebarThreadRowProps) {
-  const gt = useGT();
   const messages = useMessages();
   const {
     isRenaming,
@@ -169,7 +168,14 @@ export function useSidebarThreadRowState(props: SidebarThreadRowProps) {
     isActive: props.isActive,
     isSelected,
   });
-  const topStatus = resolveSidebarTopStatus({ gt, status, thread, jobStatus, isWoke, isUnread });
+  const topStatus = resolveSidebarTopStatus({
+    resolve: messages,
+    status,
+    thread,
+    jobStatus,
+    isWoke,
+    isUnread,
+  });
   const isWokeStatus = topStatus?.icon === "woke";
   const prStatus = prStatusIndicator(pr, linkedPullRequestStatus?.sourceControlProvider, messages);
 

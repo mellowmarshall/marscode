@@ -160,7 +160,7 @@ export default function ProjectScriptsControl({
       toastManager.add(
         stackedThreadToast({
           type: "error",
-          title: gt("Failed to import {name}.", { name: fileScript.name }),
+          title: gt`Failed to import ${{ name: fileScript.name }}.`,
           ...(message ? { description: message } : {}),
         }),
       );
@@ -169,7 +169,7 @@ export default function ProjectScriptsControl({
     setEditorRequest({
       scriptId: null,
       initial: payload,
-      error: message ?? gt("Failed to import action."),
+      error: message ?? gt`Failed to import action.`,
     });
   };
 
@@ -193,7 +193,7 @@ export default function ProjectScriptsControl({
             <MenuShortcut>
               <DownloadIcon
                 className="size-3.5"
-                aria-label={gt("Import", { $context: "verb, import an action from t3.json" })}
+                aria-label={gt({ context: "verb, import an action from t3.json" })`Import`}
               />
             </MenuShortcut>
           </MenuItem>
@@ -236,7 +236,7 @@ export default function ProjectScriptsControl({
                   variant="ghost"
                   size="icon-xs"
                   className="size-6"
-                  aria-label={gt("Edit {name}", { name: script.name })}
+                  aria-label={gt`Edit ${{ name: script.name }}`}
                   onPointerDown={(event) => {
                     event.preventDefault();
                     event.stopPropagation();
@@ -257,7 +257,7 @@ export default function ProjectScriptsControl({
       {importMenuItems}
       <MenuItem density={presentation === "menu" ? "touch" : "default"} onClick={openAddDialog}>
         <PlusIcon className="size-4" />
-        <MenuItemLabel>{isPanel ? gt("Add project script") : gt("Add action")}</MenuItemLabel>
+        <MenuItemLabel>{isPanel ? gt`Add project script` : gt`Add action`}</MenuItemLabel>
       </MenuItem>
     </>
   );
@@ -313,7 +313,7 @@ export default function ProjectScriptsControl({
       ) : primaryScript ? (
         <ActionGroup
           role="group"
-          aria-label={gt("Project scripts")}
+          aria-label={gt`Project scripts`}
           {...(isPanel
             ? { className: THREAD_DETAILS_PANEL_SPLIT_GROUP_CLASS, ref: panelAnchorRef }
             : {})}
@@ -327,7 +327,7 @@ export default function ProjectScriptsControl({
                   part="primary"
                   panel={isPanel}
                   className={isPanel ? undefined : "w-7 sm:w-6 @3xl/header-actions:w-auto!"}
-                  aria-label={gt("Run {name}", { name: primaryScript.name })}
+                  aria-label={gt`Run ${{ name: primaryScript.name }}`}
                   // Tooltip replaces the button data-slot, so toolbar theming needs a separate hook.
                   data-toolbar-control=""
                   aria-disabled={!onRunScript || undefined}
@@ -350,8 +350,8 @@ export default function ProjectScriptsControl({
             </TooltipTrigger>
             <TooltipPopup side="top">
               {onRunScript
-                ? gt("Run {name}", { name: primaryScript.name })
-                : gt("Pair this client again with permission to run terminal commands.")}
+                ? gt`Run ${{ name: primaryScript.name }}`
+                : gt`Pair this client again with permission to run terminal commands.`}
             </TooltipPopup>
           </Tooltip>
           {isPanel ? (
@@ -375,7 +375,7 @@ export default function ProjectScriptsControl({
                         variant={isPanel ? "ghost" : "outline"}
                         part="secondary"
                         panel={isPanel}
-                        aria-label={gt("Script actions")}
+                        aria-label={gt`Script actions`}
                         data-toolbar-control=""
                       />
                     }
@@ -403,7 +403,7 @@ export default function ProjectScriptsControl({
         isPanel ? (
           <div
             role="group"
-            aria-label={gt("Project actions")}
+            aria-label={gt`Project actions`}
             className={THREAD_DETAILS_PANEL_SPLIT_GROUP_CLASS}
             ref={panelAnchorRef}
           >
@@ -411,7 +411,7 @@ export default function ProjectScriptsControl({
               size="sm"
               variant="ghost"
               part="primary"
-              aria-label={gt("Project actions")}
+              aria-label={gt`Project actions`}
               onClick={() => setActionsMenuOpen({ presentation, scripts: false, imports: true })}
             >
               <WrenchIcon className={THREAD_DETAILS_PANEL_ICON_CLASS} />
@@ -433,7 +433,7 @@ export default function ProjectScriptsControl({
                     size="sm"
                     variant="ghost"
                     part="secondary"
-                    aria-label={gt("Choose project action")}
+                    aria-label={gt`Choose project action`}
                   />
                 }
               >
@@ -453,7 +453,7 @@ export default function ProjectScriptsControl({
             }
           >
             <MenuTrigger
-              render={<Button size="xs" variant="outline" aria-label={gt("Project actions")} />}
+              render={<Button size="xs" variant="outline" aria-label={gt`Project actions`} />}
             >
               <WrenchIcon className="size-3.5" />
               <span className="sr-only @3xl/header-actions:not-sr-only @3xl/header-actions:ml-0.5">
@@ -474,7 +474,7 @@ export default function ProjectScriptsControl({
                 part="row"
                 panel={isPanel}
                 className={isPanel ? undefined : "w-7 sm:w-6 @3xl/header-actions:w-auto!"}
-                aria-label={isPanel ? gt("Add project script") : gt("Add action")}
+                aria-label={isPanel ? gt`Add project script` : gt`Add action`}
                 data-toolbar-control=""
                 onClick={openAddDialog}
               />
@@ -487,11 +487,11 @@ export default function ProjectScriptsControl({
                 isPanel && cn("not-sr-only ml-0.5", THREAD_DETAILS_PANEL_LABEL_CLASS),
               )}
             >
-              {isPanel ? gt("Add project script") : gt("Add action")}
+              {isPanel ? gt`Add project script` : gt`Add action`}
             </span>
           </TooltipTrigger>
           <TooltipPopup side="top">
-            {isPanel ? gt("Add project script") : gt("Add action")}
+            {isPanel ? gt`Add project script` : gt`Add action`}
           </TooltipPopup>
         </Tooltip>
       )}

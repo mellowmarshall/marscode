@@ -51,12 +51,12 @@ function PluginCard({
   const blockedByGuards = plugin.id === "shipQueue" && enabled && hostGuardsEnabled;
 
   const badge = !serverHasPlugins
-    ? { label: gt("Server has no plugins"), variant: "outline" as const }
+    ? { label: gt`Server has no plugins`, variant: "outline" as const }
     : mixed
-      ? { label: gt("Mixed"), variant: "warning" as const }
+      ? { label: gt`Mixed`, variant: "warning" as const }
       : enabled
-        ? { label: gt("On"), variant: "success" as const }
-        : { label: gt("Off"), variant: "secondary" as const };
+        ? { label: gt`On`, variant: "success" as const }
+        : { label: gt`Off`, variant: "secondary" as const };
 
   const searchMeta = searchableSetting(`plugin-${plugin.id}`);
   const SettingsComponent = plugin.Settings;
@@ -147,12 +147,10 @@ export function PluginsSettingsPanel() {
   return (
     <div data-devtools-surface="" className="contents">
       <SettingsPageContainer>
-        <SettingsSection id="plugins" title={gt("Plugins")}>
+        <SettingsSection id="plugins" title={gt`Plugins`}>
           <div className="space-y-3 p-3 sm:p-4">
             <p className="text-xs text-muted-foreground">
-              {gt(
-                "Enable, disable, and configure MarsCode features per environment. Disabling a plugin preserves its settings so re-enabling restores them.",
-              )}
+              {gt`Enable, disable, and configure MarsCode features per environment. Disabling a plugin preserves its settings so re-enabling restores them.`}
             </p>
             {PLUGIN_REGISTRY.map((plugin) => (
               <PluginCard

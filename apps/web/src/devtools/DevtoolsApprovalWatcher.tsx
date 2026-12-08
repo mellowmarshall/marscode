@@ -121,20 +121,18 @@ function SingleEnvApprovalWatcher({
     const currentThreads = envThreadsRef.current;
     for (const req of added) {
       const title = req.deploy
-        ? m(msg("Deploy approval needed ({repo})"), {
-            repo: sanitizeApprovalDisplayText(req.deploy.repo, 64),
-          })
+        ? m(
+            msg`Deploy approval needed (${{ repo: sanitizeApprovalDisplayText(req.deploy.repo, 64) }})`,
+          )
         : req.task
-          ? m(msg("Task approval needed ({repo})"), {
-              repo: sanitizeApprovalDisplayText(req.task.repo, 64),
-            })
+          ? m(
+              msg`Task approval needed (${{ repo: sanitizeApprovalDisplayText(req.task.repo, 64) }})`,
+            )
           : req.osvAdvisories && req.osvAdvisories.length > 0
-            ? m(msg("OSV waiver approval needed ({count})"), {
-                count: req.osvAdvisories.length,
-              })
-            : m(msg("Approval needed ({guard})"), {
-                guard: sanitizeApprovalDisplayText(req.guard, 64) || "host-guard",
-              });
+            ? m(msg`OSV waiver approval needed (${{ count: req.osvAdvisories.length }})`)
+            : m(
+                msg`Approval needed (${{ guard: sanitizeApprovalDisplayText(req.guard, 64) || "host-guard" }})`,
+              );
       const body = req.deploy
         ? `${sanitizeApprovalDisplayText(req.deploy.repo, 64)} @ ${req.deploy.sha.slice(0, 7)}`
         : req.task
@@ -364,7 +362,7 @@ function SingleEnvApprovalWatcher({
         environmentId,
         threadId: alert.navThreadId,
         threadTitle: alert.threadTitle,
-        title: m(msg("Dependency approval needed ({repo})"), { repo: alert.repoLabel }),
+        title: m(msg`Dependency approval needed (${{ repo: alert.repoLabel }})`),
         body: alert.body,
         isGuard: false,
         isViewingThread,

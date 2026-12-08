@@ -29,7 +29,7 @@ function ChildApproval({ entry }: { entry: ChildThreadApproval }) {
   const { approval } = entry;
   return (
     <section
-      aria-label={gt("Approval from {title}", { title: entry.title })}
+      aria-label={gt`Approval from ${{ title: entry.title }}`}
       className="rounded-lg border border-destructive/40 bg-background p-3.5 text-sm leading-6"
     >
       <p className="mb-2 text-sm font-semibold text-destructive">
@@ -73,7 +73,7 @@ function ChildApproval({ entry }: { entry: ChildThreadApproval }) {
               setError(
                 failure instanceof Error
                   ? failure.message
-                  : gt("Failed to submit approval decision."),
+                  : gt`Failed to submit approval decision.`,
               );
             }
             setResponding(false);
@@ -114,7 +114,7 @@ function ChildDevtoolsApproval({
   const isBusy = responding || item.entry.busy;
   return (
     <section
-      aria-label={gt("Approval from {title}", { title: item.childTitle })}
+      aria-label={gt`Approval from ${{ title: item.childTitle }}`}
       className="rounded-lg border border-destructive/40 bg-background p-3.5 text-sm leading-6"
     >
       <p className="mb-2 flex items-center gap-2 text-sm font-semibold text-destructive">

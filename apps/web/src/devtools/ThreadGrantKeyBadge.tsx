@@ -1,5 +1,5 @@
 import type { EnvironmentId } from "@t3tools/contracts";
-import { msg, useGT } from "gt-react";
+import { msg, useGT, plural, part } from "gt-react";
 import { KeyRoundIcon, XIcon } from "lucide-react";
 import { memo, useEffect, useState } from "react";
 
@@ -30,8 +30,8 @@ export function formatGrantRemaining(grant: UnifiedActiveGrant, nowMs: number): 
       const totalMinutes = Math.ceil(remainingMs / 60_000);
       const hours = Math.floor(totalMinutes / 60);
       const minutes = totalMinutes % 60;
-      if (hours > 0) return m(msg("{hours}h {minutes}m left", { hours, minutes }));
-      return m(msg("{minutes}m left", { minutes }));
+      if (hours > 0) return m(msg`${{ hours }}h ${{ minutes }}m left`);
+      return m(msg`${{ minutes }}m left`);
     }
   }
   if (grant.kind === "guard_bundle") {
@@ -105,7 +105,7 @@ export const ThreadGrantKeyBadge = memo(function ThreadGrantKeyBadge(props: {
         } else {
           toastManager.add({
             type: "error",
-            title: res.data?.error ?? res.error ?? gt("Could not revoke grant"),
+            title: res.data?.error ?? res.error ?? gt`Could not revoke grant`,
           });
         }
       })
@@ -122,12 +122,7 @@ export const ThreadGrantKeyBadge = memo(function ThreadGrantKeyBadge(props: {
             role="img"
             tabIndex={0}
             data-testid="thread-grant-key-badge"
-            aria-label={gt(
-              "{count, plural, one {1 active approval grant} other {{count} active approval grants}}",
-              {
-                count: threadGrants.length,
-              },
-            )}
+            aria-label={gt`${plural({ count: threadGrants.length }, { one: "1 active approval grant", other: part`${{ count: threadGrants.length }} active approval grants` })}`}
             onPointerDown={(e) => e.stopPropagation()}
             onClick={(e) => e.stopPropagation()}
             className="inline-flex shrink-0 items-center gap-0.5 rounded-sm px-0.5 text-warning outline-none hover:text-warning/80 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
@@ -162,14 +157,14 @@ export const ThreadGrantKeyBadge = memo(function ThreadGrantKeyBadge(props: {
               <InlineButton
                 tone="muted"
                 disabled={revokingId === grant.grantId}
-                aria-label={gt("Revoke grant")}
+                aria-label={gt`Revoke grant`}
                 onClick={(e) => {
                   e.stopPropagation();
                   handleRevoke(grant.grantId);
                 }}
               >
                 <XIcon aria-hidden className="size-3" />
-                {gt("Revoke")}
+                {gt`Revoke`}
               </InlineButton>
             </div>
           ))}

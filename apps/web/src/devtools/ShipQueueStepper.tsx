@@ -82,17 +82,17 @@ export function ShipQueueStepper({
 }) {
   const gt = useGT();
   const steps = deriveShipJobSteps(job, {
-    queued: gt("queued"),
-    watcher: gt("watcher"),
-    ci: gt("CI"),
-    push: gt("push"),
-    pr: gt("PR"),
-    merge: gt("merge"),
-    land: gt("deploy"),
+    queued: gt`queued`,
+    watcher: gt`watcher`,
+    ci: gt`CI`,
+    push: gt`push`,
+    pr: gt`PR`,
+    merge: gt`merge`,
+    land: gt`deploy`,
   });
   return (
     <ol
-      aria-label={gt("Pipeline")}
+      aria-label={gt`Pipeline`}
       data-testid="ship-queue-stepper"
       className={`flex w-full max-w-[31rem] flex-nowrap items-center gap-1 font-mono text-3xs leading-4 whitespace-nowrap ${className ?? ""}`}
     >

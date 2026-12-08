@@ -374,7 +374,7 @@ export function adaptLegacyShipQueuePayload(payload: ShipQueueStatusPayload): {
       title:
         raw.title?.trim() ||
         raw.branch?.trim() ||
-        (rawId ? m(msg("Ship #{id}"), { id: rawId }) : m(msg("Ship job"))),
+        (rawId ? m(msg`Ship #${{ id: rawId }}`) : m(msg("Ship job"))),
       ...(raw.branch?.trim() ? { subtitle: raw.branch.trim() } : {}),
       phaseLabel,
       state,

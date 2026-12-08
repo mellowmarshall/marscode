@@ -116,7 +116,7 @@ export function HtmlRenderFrame(props: {
           />
           <div className="absolute end-2 top-2 flex items-center gap-1 opacity-0 transition-opacity duration-150 focus-within:opacity-100 group-hover/html-render:opacity-100 pointer-coarse:opacity-100">
             <Button
-              aria-label={gt("Zoom out")}
+              aria-label={gt`Zoom out`}
               size="icon-xs"
               variant="glass"
               disabled={scale <= HTML_RENDER_MIN_SCALE}
@@ -126,7 +126,7 @@ export function HtmlRenderFrame(props: {
             </Button>
             {manualScale !== null ? (
               <Button
-                aria-label={gt("Reset zoom")}
+                aria-label={gt`Reset zoom`}
                 size="xs"
                 variant="glass"
                 onClick={() => setManualScale(null)}
@@ -135,7 +135,7 @@ export function HtmlRenderFrame(props: {
               </Button>
             ) : null}
             <Button
-              aria-label={gt("Zoom in")}
+              aria-label={gt`Zoom in`}
               size="icon-xs"
               variant="glass"
               disabled={scale >= HTML_RENDER_MAX_SCALE}
@@ -147,7 +147,7 @@ export function HtmlRenderFrame(props: {
               <TooltipTrigger
                 render={
                   <Button
-                    aria-label={gt("Open full screen")}
+                    aria-label={gt`Open full screen`}
                     size="icon-xs"
                     variant="glass"
                     onClick={async () => {
@@ -159,8 +159,8 @@ export function HtmlRenderFrame(props: {
                       else
                         toastManager.add({
                           type: "error",
-                          title: gt("Page unavailable"),
-                          description: gt("Reconnect to the environment and try again."),
+                          title: gt`Page unavailable`,
+                          description: gt`Reconnect to the environment and try again.`,
                         });
                     }}
                   />

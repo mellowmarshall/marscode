@@ -40,7 +40,7 @@ export function InspectionStrip({
       <button
         type="button"
         onClick={onClose}
-        aria-label={gt("Close details")}
+        aria-label={gt`Close details`}
         className="ms-auto inline-flex size-5 cursor-pointer items-center justify-center rounded-sm text-muted-foreground hover:bg-background hover:text-foreground"
       >
         <span aria-hidden>×</span>
@@ -86,7 +86,7 @@ export function CombinedPoolView({
       const custom = customNames[member.account.key]?.trim();
       const display = member.account.displayName?.trim();
       const safeDisplay = display && !display.includes("@") ? display : null;
-      const name = custom || safeDisplay || gt("Account {index}", { index: index + 1 });
+      const name = custom || safeDisplay || gt`Account ${{ index: index + 1 }}`;
       return `${name}: ${remainingPercent(member.window)}%`;
     });
     onInspect({ key, title, summary: breakdown.join(" · ") });
@@ -98,10 +98,7 @@ export function CombinedPoolView({
     <div className="grid items-center gap-x-5 gap-y-2 md:grid-cols-[11rem_minmax(0,1fr)]">
       <div className="flex min-w-0 flex-col gap-0.5">
         <span className="text-xs font-medium text-muted-foreground">
-          {gt("{label} · {count} accounts", {
-            label: primaryLabel,
-            count: pool.accounts.length,
-          })}
+          {gt`${{ label: primaryLabel }} · ${{ count: pool.accounts.length }} accounts`}
         </span>
         <div className="flex items-baseline gap-1.5">
           <span
@@ -125,13 +122,11 @@ export function CombinedPoolView({
                 : "text-warning-foreground",
             )}
           >
-            {gt("Runs out in ~{duration} at pace", {
-              duration: formatDuration(combinedPrimary.burnoutMs, m),
-            })}
+            {gt`Runs out in ~${{ duration: formatDuration(combinedPrimary.burnoutMs, m) }} at pace`}
           </span>
         ) : (
           <span className="text-2xs text-muted-foreground">
-            {combinedPrimary.level === "off" ? gt("All accounts depleted") : gt("Combined pool")}
+            {combinedPrimary.level === "off" ? gt`All accounts depleted` : gt`Combined pool`}
           </span>
         )}
       </div>
@@ -143,10 +138,7 @@ export function CombinedPoolView({
           paceRemainingPercent={combinedPrimary.paceRemainingPercent}
           resetLabel={primaryReset}
           dividerPositions={combinedPrimary.dividerPositions}
-          ariaLabel={gt("{label} combined: {remaining}% left", {
-            label: primaryLabel,
-            remaining: combinedPrimary.remainingPercent,
-          })}
+          ariaLabel={gt`${{ label: primaryLabel }} combined: ${{ remaining: combinedPrimary.remainingPercent }}% left`}
           selected={inspected?.key === primaryKey}
           onClick={() => inspectPoolWindow(primaryKey, primaryLabel, primary)}
         />
@@ -168,10 +160,7 @@ export function CombinedPoolView({
                   paceRemainingPercent={subCombined.paceRemainingPercent}
                   resetLabel={subReset}
                   dividerPositions={subCombined.dividerPositions}
-                  ariaLabel={gt("{label} combined: {remaining}% left", {
-                    label: subLabel,
-                    remaining: subCombined.remainingPercent,
-                  })}
+                  ariaLabel={gt`${{ label: subLabel }} combined: ${{ remaining: subCombined.remainingPercent }}% left`}
                   selected={inspected?.key === subKey}
                   onClick={() => inspectPoolWindow(subKey, subLabel, subPool)}
                 />

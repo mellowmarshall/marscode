@@ -10,11 +10,9 @@ export function PlaybookSettings() {
   return (
     <div className="space-y-1">
       <SettingsRow
-        title={gt("Review & challenger models")}
+        title={gt`Review & challenger models`}
         className="px-0 py-2.5 sm:px-0"
-        description={gt(
-          "Reviewer and challenger model preferences stay in the host config file so external CLIs and MarsCode share one source of truth.",
-        )}
+        description={gt`Reviewer and challenger model preferences stay in the host config file so external CLIs and MarsCode share one source of truth.`}
         control={
           <Button size="sm" variant="outline" render={<Link to="/settings/devtools" />}>
             <T>Open host config</T>
@@ -23,11 +21,9 @@ export function PlaybookSettings() {
         }
       />
       <SettingsRow
-        title={gt("Review statistics")}
+        title={gt`Review statistics`}
         className="px-0 py-2.5 sm:px-0"
-        description={gt(
-          "Inspect pass rates, challenge overrides, and model latency in Usage → Reviews.",
-        )}
+        description={gt`Inspect pass rates, challenge overrides, and model latency in Usage → Reviews.`}
         control={
           <Button
             size="sm"
