@@ -4,6 +4,7 @@ import * as NodeFS from "node:fs";
 import type * as NodeNet from "node:net";
 
 import { sanitizeText } from "@t3tools/guard-protocol/protocol";
+import * as ProcessLauncher from "../process/ProcessLauncher.ts";
 import type { TrustedCodexAppServer } from "./TrustedProviderRegistry.ts";
 
 export type PeerThreadResolution =
@@ -22,6 +23,7 @@ if len(sys.argv) > 3 and sys.argv[3]:
             k, v = pair.split(":", 1)
             if k.isdigit() and v.isdigit():
                 trusted_codex[int(k)] = v
+trusted_launchers = {int(x) for x in sys.argv[4].split(",") if x.isdigit()} if len(sys.argv) > 4 and sys.argv[4] else set()
 s = socket.socket(socket.AF_NETLINK, socket.SOCK_DGRAM, 4)
 s.settimeout(1.0)
 body = struct.pack("=BBHIIIII", socket.AF_UNIX, 0, 0, 0xFFFFFFFF, ino, 0x04, 0xFFFFFFFF, 0xFFFFFFFF)
@@ -157,6 +159,8 @@ def is_t3_process_launcher(p, server_exe):
             argv = [a.decode("utf-8", errors="replace") for a in fh.read().split(b"\\0") if a]
     except OSError:
         return False
+    if p in trusted_launchers:
+        return True
     if len(argv) == 2 and argv[1] == "__process-launcher":
         return True
     if len(argv) == 2 and os.path.basename(argv[1]) == "process-launcher.mjs":
@@ -240,10 +244,11 @@ export function defaultResolvePeerThreadId(
   }
   const pythonBin = NodeFS.existsSync("/usr/bin/python3") ? "/usr/bin/python3" : "python3";
   const trustedArg = formatTrustedCodexArg(trustedCodexAppServers);
+  const launchersArg = [...ProcessLauncher.activeLauncherPids()].join(",");
   return new Promise((resolve) => {
     NodeChildProcess.execFile(
       pythonBin,
-      ["-I", "-c", LINUX_PEER_THREAD_PY, serverIno, String(process.pid), trustedArg],
+      ["-I", "-c", LINUX_PEER_THREAD_PY, serverIno, String(process.pid), trustedArg, launchersArg],
       { timeout: 2_000, maxBuffer: 4096 },
       (err, stdout) => {
         if (err) {

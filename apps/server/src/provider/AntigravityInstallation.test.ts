@@ -1252,6 +1252,9 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("Antigravity inst
               stderr: Stream.empty,
               all: Stream.empty,
               exitCode: shouldHang ? Effect.never : Effect.succeed(ChildProcessSpawner.ExitCode(0)),
+              exitStatus: shouldHang
+                ? Effect.never
+                : Effect.succeed({ _tag: "Exited", code: ChildProcessSpawner.ExitCode(0) }),
               isRunning: Effect.succeed(shouldHang),
               kill: () => Effect.void,
               unref: Effect.succeed(Effect.void),
@@ -1308,6 +1311,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("Antigravity inst
               stderr: Stream.empty,
               all: Stream.empty,
               exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(0)),
+              exitStatus: Effect.succeed({ _tag: "Exited", code: ChildProcessSpawner.ExitCode(0) }),
               isRunning: Effect.succeed(false),
               kill: () => Effect.void,
               unref: Effect.succeed(Effect.void),

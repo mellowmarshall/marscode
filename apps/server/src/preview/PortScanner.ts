@@ -30,6 +30,7 @@ import * as Semaphore from "effect/Semaphore";
 import { FetchHttpClient, HttpClient } from "effect/http";
 
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
+import * as ProcessLauncher from "../process/ProcessLauncher.ts";
 import * as WindowsTcpListeners from "../process/windowsTcpListeners.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import { withoutParentSpan } from "../serverActivation.ts";
@@ -595,10 +596,14 @@ export const make = Effect.gen(function* PortDiscoveryMake() {
           Effect.orElseSucceed(() => null),
         );
         if (grandParent === process.pid) {
-          isAgentCli = yield* fileSystem.readFileString(`/proc/${parent}/cmdline`).pipe(
-            Effect.map(isProcessLauncherCmdline),
-            Effect.orElseSucceed(() => false),
-          );
+          const launcherPid = yield* (yield* ProcessLauncher.ProcessLauncher).currentPid;
+          isAgentCli =
+            parent === launcherPid ||
+            ProcessLauncher.activeLauncherPids().has(parent) ||
+            (yield* fileSystem.readFileString(`/proc/${parent}/cmdline`).pipe(
+              Effect.map(isProcessLauncherCmdline),
+              Effect.orElseSucceed(() => false),
+            ));
         }
       }
       return [pid, { threadId, isAgentCli }] as const;
