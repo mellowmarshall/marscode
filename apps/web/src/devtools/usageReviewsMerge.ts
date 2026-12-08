@@ -76,10 +76,8 @@ export function groupRowsByModelAndEffort(
     grp.total += row.total;
     grp.efforts.push({ ...row, model, effort });
   }
-  const sortDesc = (
-    a: { total: number; reviews: number },
-    b: { total: number; reviews: number },
-  ) => (b.total !== a.total ? b.total - a.total : b.reviews - a.reviews);
+  const sortDesc = (a: { total: number; reviews: number }, b: { total: number; reviews: number }) =>
+    b.total !== a.total ? b.total - a.total : b.reviews - a.reviews;
   return Array.from(byModel.values())
     .map((g) => ({ ...g, efforts: g.efforts.toSorted(sortDesc) }))
     .toSorted(sortDesc);

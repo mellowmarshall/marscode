@@ -108,6 +108,7 @@ export function UsageLimitsAuthFlow({
 
   const [error, setError] = useState<string | null>(null);
   const [showInternalBrowser, setShowInternalBrowser] = useState(false);
+  const [ownedFlowId, setOwnedFlowId] = useState<string | null>(null);
 
   const startedRef = useRef(false);
   const ownedFlowIdRef = useRef<string | null>(null);
@@ -135,7 +136,10 @@ export function UsageLimitsAuthFlow({
     target.driver !== "codex" &&
     Boolean(auth?.flowId);
 
-  activeFlowRef.current = auth?.flowId ? { flowId: auth.flowId, active } : null;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps latest active flowId available to the unmount cleanup effect
+  useEffect(() => {
+    activeFlowRef.current = auth?.flowId ? { flowId: auth.flowId, active } : null;
+  }, [active, auth?.flowId]);
 
   // Wait for the initial auth-state snapshot before starting a flow so we never clobber an active
   // sign-in from Settings or another window, and record the flowId we started.
@@ -145,6 +149,8 @@ export function UsageLimitsAuthFlow({
     startedRef.current = true;
     if (active && auth?.flowId) {
       ownedFlowIdRef.current = auth.flowId;
+      // oxlint-disable-next-line react/set-state-in-effect -- adopts an existing active flow once after the initial auth query settles
+      setOwnedFlowId(auth.flowId);
       return;
     }
     void start({
@@ -152,7 +158,9 @@ export function UsageLimitsAuthFlow({
       input: { instanceId: target.instanceId },
     }).then((result) => {
       if (result._tag === "Success") {
-        ownedFlowIdRef.current = result.value.flowId ?? null;
+        const nextFlowId = result.value.flowId ?? null;
+        ownedFlowIdRef.current = nextFlowId;
+        setOwnedFlowId(nextFlowId);
         setError(null);
       } else if (!isAtomCommandInterrupted(result)) {
         const failure = squashAtomCommandFailure(result);
@@ -226,23 +234,6 @@ export function UsageLimitsAuthFlow({
     return result._tag === "Success";
   }
 
-  async function openInInternalBrowser() {
-    if (!url || !isWebUrl(url)) {
-      setError(gt("This sign-in link is not a valid web address."));
-      return;
-    }
-    if (interaction?.type === "browser" && interaction.requiresConsent) {
-      const ok = await sendInteraction({ type: "browser", action: "accept" });
-      if (!ok) return;
-    }
-    setError(null);
-    if (canEmbedWebview) {
-      setShowInternalBrowser(true);
-    } else {
-      await openInOsBrowser();
-    }
-  }
-
   async function openInOsBrowser() {
     if (!url || !isWebUrl(url)) {
       setError(gt("This sign-in link is not a valid web address."));
@@ -286,6 +277,23 @@ export function UsageLimitsAuthFlow({
     }
   }
 
+  async function openInInternalBrowser() {
+    if (!url || !isWebUrl(url)) {
+      setError(gt("This sign-in link is not a valid web address."));
+      return;
+    }
+    if (interaction?.type === "browser" && interaction.requiresConsent) {
+      const ok = await sendInteraction({ type: "browser", action: "accept" });
+      if (!ok) return;
+    }
+    setError(null);
+    if (canEmbedWebview) {
+      setShowInternalBrowser(true);
+    } else {
+      await openInOsBrowser();
+    }
+  }
+
   function handleCancel() {
     setShowInternalBrowser(false);
     const pendingUrl = receivingCallbackRef.current;
@@ -310,15 +318,15 @@ export function UsageLimitsAuthFlow({
         const next = terminalQueue.current.shift()!;
         await respond({ environmentId: target.environmentId, input: next });
       }
-    } finally {
+    } catch (caught) {
       terminalSending.current = false;
+      throw caught;
     }
+    terminalSending.current = false;
   };
 
   const ownedSucceeded =
-    auth?.phase === "succeeded" &&
-    ownedFlowIdRef.current !== null &&
-    auth.flowId === ownedFlowIdRef.current;
+    auth?.phase === "succeeded" && ownedFlowId !== null && auth.flowId === ownedFlowId;
 
   return (
     <div className="mt-2 flex flex-col gap-2.5 rounded-md border border-border bg-secondary/70 p-3 text-xs">

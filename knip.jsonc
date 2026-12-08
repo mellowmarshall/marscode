@@ -193,6 +193,8 @@
     },
     "packages/playbook": {
       "includeEntryExports": true,
+      // Standalone CLI bundle whose helper exports mirror the upstream vendored scan.
+      "ignoreIssues": { "vendor/design-scan/pb_design_scan.mjs": ["exports"] },
     },
     "packages/ship-queue": {
       "includeEntryExports": true,

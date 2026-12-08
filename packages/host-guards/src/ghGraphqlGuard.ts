@@ -240,14 +240,12 @@ function findGraphqlBaseRetarget(
     for (let i = 0; i + 1 < tokens.length; i += 1) {
       const t0 = tokens[i]!;
       const t1 = tokens[i + 1]!;
-      if (
-        !(
-          t0.kind === "name" &&
-          t0.value === "baseRefName" &&
-          t1.kind === "punct" &&
-          t1.value === ":"
-        )
-      ) {
+      if (!(
+        t0.kind === "name" &&
+        t0.value === "baseRefName" &&
+        t1.kind === "punct" &&
+        t1.value === ":"
+      )) {
         continue;
       }
       const valTok = tokens[i + 2];
