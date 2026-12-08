@@ -17,6 +17,7 @@ import * as TestClock from "effect/testing/TestClock";
 
 import { comparisonBase, gitLines, ignoredCheckInputs } from "./check-changed-git.ts";
 import {
+  browserTestRetries,
   browserTestWorkerBudget,
   defaultConcurrency,
   runSteps,
@@ -56,6 +57,10 @@ describe("check:changed", () => {
     assert.strictEqual(unitTestWorkerBudget(1), 2);
     assert.strictEqual(unitTestWorkerBudget(3), 6);
     assert.strictEqual(unitTestWorkerBudget(6), 12);
+    assert.strictEqual(browserTestRetries(0), 0);
+    assert.strictEqual(browserTestRetries(19), 0);
+    assert.strictEqual(browserTestRetries(20), 1);
+    assert.strictEqual(browserTestRetries(181), 1);
   });
 
   it.effect("overlaps a long test step with knip and typecheck at concurrency 2", () =>

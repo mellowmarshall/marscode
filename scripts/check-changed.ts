@@ -42,6 +42,7 @@ import {
   writeCacheEntry,
 } from "./check-changed-git.ts";
 import {
+  browserTestRetries,
   browserTestWorkerBudget,
   checkUnusedPatches,
   defaultConcurrency,
@@ -185,6 +186,7 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   const typecheckWorkers = typecheckWorkerBudget(concurrency, affected.length, hasConcurrentTests);
   const unitWorkers = unitTestWorkerBudget(concurrency);
   const browserWorkers = browserTestWorkerBudget(concurrency);
+  const browserRetries = browserTestRetries(browserTests.length);
   const command = (name: string, args: ReadonlyArray<string>) => ({ name, run: vp(args) });
   const compilerFiles = compilerApps.reduce((count, app) => count + app.names.length, 0);
   const browserStep: ReadonlyArray<Step<FileSystem.FileSystem | Path.Path>> =
@@ -201,6 +203,7 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
                 "--passWithNoTests",
                 "--maxWorkers",
                 String(browserWorkers),
+                ...(browserRetries > 0 ? ["--retry", String(browserRetries)] : []),
                 ...browserTests,
               ],
             ),
