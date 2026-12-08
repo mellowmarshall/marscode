@@ -14,6 +14,7 @@ import {
   installTreeTargetDigest,
   normalizeRepoSlug,
 } from "./digests.ts";
+import { parsePlanEntries } from "./plan.ts";
 import { parseBundleSpec, validateGuardAndCommand } from "./protocol.ts";
 import { redactArgvCommand } from "./redaction.ts";
 import {
@@ -353,6 +354,22 @@ describe("@t3tools/guard-protocol", () => {
       expect(() => ensureGuardSigningKeyPair(tmpDir)).toThrow(/incomplete/);
     } finally {
       NodeFS.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("infers fly-deploy and cloud-cli guards for bare fly, flyctl, and doppler plan commands", () => {
+    const parsed = parsePlanEntries([
+      ["fly", "secrets", "import", "-a", "example-api"],
+      ["flyctl", "secrets", "deploy", "-a", "example-api"],
+      ["doppler", "secrets", "upload", "/dev/stdin", "--project", "example", "--config", "sbx"],
+    ]);
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) {
+      expect(parsed.entries.map((entry) => entry.guard)).toEqual([
+        "fly-deploy",
+        "fly-deploy",
+        "cloud-cli",
+      ]);
     }
   });
 });

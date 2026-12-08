@@ -1,10 +1,9 @@
 // @effect-diagnostics nodeBuiltinImport:off - Standalone `marscode-host-guard` CLI entry point dispatching all host guards.
 import * as NodeFS from "node:fs";
-import * as NodePath from "node:path";
 import { resolveGuardSocketPath } from "@t3tools/guard-protocol/client";
 
 import { checkArgvSecrets } from "./argvGuard.ts";
-import { decideCloudCli } from "./cloudCliGuard.ts";
+import { cloudCliGuardName, decideCloudCli } from "./cloudCliGuard.ts";
 import { runGhSubcommand } from "./ghRun.ts";
 import { enforceDirectGuard, REFUSED_EXIT_CODE, runPreToolUseHook } from "./hook.ts";
 import { loadHostConfig, type HostGuardsConfig } from "./hostConfig.ts";
@@ -388,12 +387,7 @@ export async function runHostGuardCli(argv: ReadonlyArray<string>, io: CliIo): P
     }
     const decision = decideCloudCli(rest, cwd, config, io.procFs);
     if (decision.verdict === "allow") return 0;
-    const guardName = NodePath.basename(rest[0] ?? "")
-      .toLowerCase()
-      .startsWith("fly")
-      ? "fly-deploy"
-      : "cloud-cli";
-    return enforceVerdict(guardName, rest, cwd, decision.reason, runtime);
+    return enforceVerdict(cloudCliGuardName(rest[0] ?? ""), rest, cwd, decision.reason, runtime);
   }
 
   if (sub === "override") {

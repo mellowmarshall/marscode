@@ -3,7 +3,7 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
 import { checkArgvSecrets } from "./argvGuard.ts";
-import { decideCloudCli } from "./cloudCliGuard.ts";
+import { cloudCliGuardName, decideCloudCli } from "./cloudCliGuard.ts";
 import { decideForgeText, decideGhText } from "./ghTextGuard.ts";
 import { decideGit } from "./gitGuard.ts";
 import { safeRealpath, type HostGuardsConfig } from "./hostConfig.ts";
@@ -403,7 +403,7 @@ async function checkLineRecursive(
     if (cloudVerdict.verdict === "deny") {
       const ok = await handleRefusal(
         {
-          guard: forge ? "text-guard" : "cloud-cli",
+          guard: forge ? "text-guard" : cloudCliGuardName(program),
           command: words,
           cwd,
           reason: cloudVerdict.reason,
