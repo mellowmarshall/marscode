@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import { runHostGuardCli } from "./cli.ts";
 import { cleanupGhStampTempDirs, prepareStampedGhArgs } from "./ghAttribution.ts";
-import { REFUSED_EXIT_CODE } from "./hook.ts";
+import { REFUSED_EXIT_CODE } from "./hookEnforce.ts";
 import { loadHostConfig, type HostGuardsConfig } from "./hostConfig.ts";
 
 const PKG_ROOT = NodePath.resolve(NodePath.dirname(NodeURL.fileURLToPath(import.meta.url)), "..");

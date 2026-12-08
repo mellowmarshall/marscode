@@ -89,8 +89,16 @@ while [ "$git_shim_i" -lt "$#" ]; do
       esac
     fi
     if [ "$git_shim_sub" = "config" ]; then
-      case "${git_shim_a,,}" in
-        core.hookspath|include.path|includeif.*) git_shim_ask=1 ;;
+      git_shim_lc="$(printf '%s' "$git_shim_a" | tr '[:upper:]' '[:lower:]')"
+      case "$git_shim_lc" in
+        core.hookspath|include.path|includeif.*|rename-section|remove-section|edit|--rename-section*|--remove-section*|--edit|--ed|--edi|--ren*|--rem*|-e)
+          git_shim_ask=1
+          ;;
+        -[a-z]*)
+          case "$git_shim_a" in
+            -*e*) git_shim_ask=1 ;;
+          esac
+          ;;
       esac
     fi
     case "$git_shim_a" in
@@ -105,6 +113,10 @@ while [ "$git_shim_i" -lt "$#" ]; do
   fi
   git_shim_i=$((git_shim_i + 1))
 done
+
+if [ "$git_shim_cfg" = 1 ]; then
+  git_shim_ask=1
+fi
 
 if [ -n "${SKIP_CI:-}" ]; then
   case "$git_shim_sub" in

@@ -1,5 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off - Binds a trusted ship-queue worker's grant check to one job record's thread, worktree, branch, and digest.
-import { normalizeRepoSlug } from "@t3tools/guard-protocol/digests";
+import { computeOsvWaiverKey, normalizeRepoSlug } from "@t3tools/guard-protocol/digests";
 import type { GuardBundleSpec } from "@t3tools/guard-protocol/protocol";
 import { isTrustedShipQueueSubmit } from "@t3tools/host-guards/ship-queue-submit-trust";
 import { isRecordedQueueWorker } from "@t3tools/host-guards/t3-server-trust";
@@ -47,7 +47,9 @@ export function verifyQueueWorkerJob(
     readonly guard: string;
     readonly command: ReadonlyArray<string>;
     readonly cwd: string;
+    readonly digest?: string | undefined;
     readonly bundle: GuardBundleSpec | undefined;
+    readonly osvAdvisories?: ReadonlyArray<string> | undefined;
   },
 ): QueueWorkerVerdict {
   if (!input.peerPid || !trust.isTrustedWorker(input.peerPid)) {
@@ -82,15 +84,22 @@ export function verifyQueueWorkerJob(
   ) {
     return { ok: false, error: "grant check does not match the job's worktree and branch" };
   }
-  if (
-    !input.bundle ||
-    input.bundle.branch !== job.branch ||
-    normalizeRepoSlug(input.bundle.repo) !== normalizeRepoSlug(job.repo)
-  ) {
+  if (input.bundle) {
+    if (
+      input.bundle.branch !== job.branch ||
+      normalizeRepoSlug(input.bundle.repo) !== normalizeRepoSlug(job.repo)
+    ) {
+      return { ok: false, error: "grant check does not match the job's repo and branch" };
+    }
+    if (!job.action_digest || bundleKeyOf(SHIP_QUEUE_GUARD, input.bundle) !== job.action_digest) {
+      return { ok: false, error: "protected diff digest does not match the job" };
+    }
+  } else if (input.osvAdvisories && input.osvAdvisories.length > 0) {
+    if (!job.action_digest || computeOsvWaiverKey(input.osvAdvisories) !== job.action_digest) {
+      return { ok: false, error: "OSV advisory waiver digest does not match the job" };
+    }
+  } else {
     return { ok: false, error: "grant check does not match the job's repo and branch" };
-  }
-  if (!job.action_digest || bundleKeyOf(SHIP_QUEUE_GUARD, input.bundle) !== job.action_digest) {
-    return { ok: false, error: "protected diff digest does not match the job" };
   }
   return { ok: true, threadId: binding.threadId };
 }
@@ -100,6 +109,7 @@ export type QueueWorkerMergedVerdict =
       readonly ok: true;
       readonly repo: string;
       readonly branch: string;
+      readonly worktree?: string | undefined;
       readonly pr?: number | undefined;
     }
   | { readonly ok: false; readonly error: string };
@@ -126,6 +136,8 @@ export function verifyQueueWorkerMergedJob(
   if (!job || (job.merge_exit !== 0 && job.state !== "done")) {
     return { ok: false, error: "job has not merged" };
   }
+  const binding = bindings.get(input.jobId);
+  const worktree = binding?.worktree || (job.worktree ? canonicalCwd(job.worktree) : undefined);
   if (isEnded(job)) bindings.release(input.jobId);
   const pr =
     typeof job.pr === "number" && Number.isInteger(job.pr) && job.pr > 0 ? job.pr : undefined;
@@ -133,6 +145,7 @@ export function verifyQueueWorkerMergedJob(
     ok: true,
     repo: job.repo,
     branch: job.branch,
+    ...(worktree ? { worktree } : {}),
     ...(pr !== undefined ? { pr } : {}),
   };
 }

@@ -12,7 +12,7 @@ import {
 } from "./devtoolsDepsStore";
 import * as devtoolsStore from "./devtoolsStore";
 import { applyGuardBrokerEvent, clearPendingGuardsForEnv } from "./devtoolsStore";
-import { shipJobMatchesDepRepo } from "./depHoldApprovalBuilder";
+import { shipJobMatchesDepRepo } from "@t3tools/client-runtime/state/devtools-dep-holds";
 import {
   deriveThreadDevtoolsApprovals,
   formatSafeCommandArgv,
@@ -1005,5 +1005,83 @@ describe("threadApprovals unified approval subroutine", () => {
     expect(keys.has(scopedThreadKey(scopeThreadRef(envId, parentId)))).toBe(true);
     expect(keys.has(scopedThreadKey(scopeThreadRef(envId, depThreadId)))).toBe(true);
     expect(keys.has(scopedThreadKey(scopeThreadRef(envId, expiredId)))).toBe(false);
+  });
+
+  it("renders scoped 30m task grants and OSV advisory waivers and resolves them with the right scope", async () => {
+    const fetchSpy = vi
+      .spyOn(devtoolsClient, "fetchDevtoolsJson")
+      .mockResolvedValue({ ok: true, status: 200, data: { ok: true } });
+
+    const taskReq = makeGuard({
+      requestId: "req-task-1",
+      guard: "task",
+      command: ["marscode-guard", "task-grant"],
+      task: {
+        repo: "acme/demo",
+        capabilities: ["fly-deploy", "cloud-cli"],
+        targets: ["demo-api"],
+        summary: "Deploy demo services",
+        ttlMs: 30 * 60 * 1000,
+      },
+    });
+    const osvReq = makeGuard({
+      requestId: "req-osv-1",
+      guard: "ship-queue",
+      jobId: "job-77",
+      osvAdvisories: ["GHSA-1111-2222-3333"],
+      proposedReason: "Waive advisory for lockfile sync",
+    });
+
+    const entries = deriveThreadDevtoolsApprovals({
+      threadId: "thread-A",
+      pendingGuards: [taskReq, osvReq],
+      shipJobs: [],
+      depsRepos: [],
+      nowMs,
+    });
+    expect(entries).toHaveLength(2);
+    expect(entries[0]!.approval.options?.map((o) => o.label)).toEqual([
+      "Deny",
+      "Approve task (30m)",
+    ]);
+    expect(entries[1]!.approval.options?.map((o) => o.label)).toEqual(["Deny", "Waive advisories"]);
+
+    await respondToDevtoolsApproval(envId, entries[0]!, "accept");
+    expect(fetchSpy).toHaveBeenCalledWith(envId, "/guards/requests/req-task-1/resolve", {
+      method: "POST",
+      body: {
+        decision: "approve",
+        scope: "task",
+        reason: "Rebase approved by owner",
+      },
+    });
+
+    await respondToDevtoolsApproval(envId, entries[1]!, "accept");
+    expect(fetchSpy).toHaveBeenCalledWith(envId, "/guards/requests/req-osv-1/resolve", {
+      method: "POST",
+      body: {
+        decision: "approve",
+        scope: "once",
+        reason: "Waive advisory for lockfile sync",
+      },
+    });
+
+    expect(
+      formatGrantBriefSummary({
+        kind: "task_grant",
+        grantId: "t3t_abc",
+        threadId: "thread-A",
+        repo: "acme/demo",
+        capabilities: ["fly-deploy", "cloud-cli"],
+        targets: ["demo-api"],
+        summary: "",
+        reason: "Deploy",
+        approvedVia: "modal",
+        createdAt: "2026-11-22T17:50:00Z",
+        expiresAt: "2026-11-22T18:20:00Z",
+        useCount: 2,
+        lastUsedAt: "2026-11-22T17:55:00Z",
+      }),
+    ).toBe("acme/demo: fly-deploy, cloud-cli");
   });
 });

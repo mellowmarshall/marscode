@@ -101,12 +101,19 @@ describe("declaration ratchet", () => {
     expect(both.some((p) => p.includes("adaptive"))).toBe(true);
   });
 
-  it("reports evidence path changes without refusing them", () => {
+  it("ratchets and reports evidence path changes and ci.parallel removals", () => {
     const head = evidenceDeclaration({ size: { evidence: ".playbook/custom-size.json" } });
-    expect(loosenedDeclaration(head, evidenceDeclaration())).toEqual([]);
+    expect(loosenedDeclaration(head, evidenceDeclaration())).toEqual([
+      'size.evidence changed: ".playbook/evidence/size.json" -> ".playbook/custom-size.json"',
+    ]);
     expect(reportedCommandChanges(head, evidenceDeclaration())).toEqual([
       'size.evidence: ".playbook/evidence/size.json" -> ".playbook/custom-size.json"',
     ]);
+    const removedParallel = loosenedDeclaration(
+      { contracts: {}, ci: { always: ["lint"] } },
+      { contracts: {}, ci: { parallel: 4, always: ["lint"] } },
+    );
+    expect(removedParallel.some((p) => p.includes("ci.parallel removed"))).toBe(true);
   });
 
   it("refuses a first size allowlist that already holds entries and catches growth on an existing allowlist", () => {

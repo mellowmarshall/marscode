@@ -94,12 +94,24 @@ export function handleGuardBrokerModalEvent(
 ): Effect.Effect<void> {
   if (ev.type === "pending_added") {
     const req = ev.request;
-    const bundleKind = req.bundle ? "bundle" : req.plan && req.plan.length > 0 ? "plan" : "command";
-    const summary = req.bundle
-      ? sanitizeModalText(
-          `${req.bundle.gates.map((g) => g.gateId).join(", ")} · ${req.bundle.protectedPaths.slice(0, 3).join(", ")}`,
-        )
-      : sanitizeModalCommand(req.command);
+    const bundleKind = req.task
+      ? "task"
+      : req.osvAdvisories && req.osvAdvisories.length > 0
+        ? "osv"
+        : req.bundle
+          ? "bundle"
+          : req.plan && req.plan.length > 0
+            ? "plan"
+            : "command";
+    const summary = req.task
+      ? sanitizeModalText(req.task.summary)
+      : req.osvAdvisories && req.osvAdvisories.length > 0
+        ? sanitizeModalText(`OSV waiver: ${req.osvAdvisories.slice(0, 4).join(", ")}`)
+        : req.bundle
+          ? sanitizeModalText(
+              `${req.bundle.gates.map((g) => g.gateId).join(", ")} · ${req.bundle.protectedPaths.slice(0, 3).join(", ")}`,
+            )
+          : sanitizeModalCommand(req.command);
     const projectId = req.threadId ? (threadProjects?.get(req.threadId) ?? "") : "";
     return resolveNowIso(nowIso).pipe(
       Effect.flatMap((fallbackIso) =>

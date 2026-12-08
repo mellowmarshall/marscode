@@ -188,6 +188,8 @@ export interface TriggerDeployResult {
         readonly sha: string;
         readonly logPath: string;
         readonly approvalId?: string | undefined;
+        readonly holderPid?: number | undefined;
+        readonly holderStartTicks?: string | undefined;
       }
     | undefined;
   readonly error?: string | undefined;
@@ -388,6 +390,12 @@ export async function triggerShipQueueDeploy(
       sha: loaded.sha,
       logPath,
       ...(approvalId ? { approvalId } : {}),
+      ...(holder
+        ? {
+            holderPid: holder.pid,
+            ...(holder.startTicks ? { holderStartTicks: holder.startTicks } : {}),
+          }
+        : {}),
     },
   };
 }

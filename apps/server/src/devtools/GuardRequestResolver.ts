@@ -7,6 +7,7 @@ import {
   type DeployApprovalEnv,
 } from "@t3tools/guard-protocol/deploy-approval";
 import { deployTargetAllowed } from "@t3tools/guard-protocol/deploy-request";
+import { computeOsvWaiverKey } from "@t3tools/guard-protocol/digests";
 import { PLAN_GRANT_TTL_MS } from "@t3tools/guard-protocol/plan";
 import {
   sanitizeText,
@@ -15,7 +16,7 @@ import {
 } from "@t3tools/guard-protocol/protocol";
 
 import type { GuardBrokerEvent } from "@t3tools/guard-protocol/protocol";
-import type { PendingEntry } from "./GuardBrokerTypes.ts";
+import { bundleKeyOf, type PendingEntry } from "./GuardBrokerTypes.ts";
 import { writeAndCloseSocket } from "./GuardSocketFraming.ts";
 import { guardThreadNoticeText, type GuardThreadNotice } from "./GuardThreadNotice.ts";
 import {
@@ -86,8 +87,12 @@ function recordDecisionEvent(
     command: req.command,
     summary: req.deploy
       ? `${req.deploy.repo} deploy ${req.deploy.sha.slice(0, 7)}`
-      : (req.bundle?.summary ??
-        (req.plan ? `plan of ${req.plan.length} commands` : req.command.slice(0, 3).join(" "))),
+      : req.task
+        ? req.task.summary
+        : req.osvAdvisories
+          ? `OSV waiver (${req.osvAdvisories.length} advisories)`
+          : (req.bundle?.summary ??
+            (req.plan ? `plan of ${req.plan.length} commands` : req.command.slice(0, 3).join(" "))),
     reason,
   });
 }
@@ -167,6 +172,15 @@ function resolveDeployGuardRequest(
   }
   const approvalId = signed.envelope.payload.approvalId;
   const reason = sanitizeText(input.reason, 400) || `deploy approved in T3 Code (${deployEnv})`;
+  ctx.store.tasks.registerDeployGrant({
+    repo: deploy.repo,
+    env: deployEnv,
+    approvedVia,
+    reason,
+    ownerWorkerPid: req.pid,
+    nowIso,
+  });
+  ctx.broadcastGrantsChanged();
   recordDecisionEvent(ctx.store, req, "approved", "once", nowIso, reason, approvalId);
   ctx.finishPending(
     entry,
@@ -213,7 +227,7 @@ export function resolveGuardRequest(
       ctx.store,
       req,
       "denied",
-      req.bundleEligible ? "bundle" : "once",
+      req.task ? "task" : req.bundleEligible ? "bundle" : "once",
       nowIso,
       reason,
     );
@@ -221,9 +235,55 @@ export function resolveGuardRequest(
     return { found: true };
   }
 
-  const grantId = `t3g_${NodeCrypto.randomBytes(12).toString("hex")}`;
   const reason = sanitizeText(input.reason, 400) || req.proposedReason || "approved in T3 Code";
   const approvedVia = input.approvedVia ?? "t3-input-request";
+
+  if (req.task) {
+    if (!req.threadId) {
+      ctx.finishPending(entry, "denied", {
+        ok: false,
+        denied: true,
+        error: "task grants require a verified thread_id",
+      });
+      return { found: true };
+    }
+    const storedTask = ctx.store.tasks.put({
+      threadId: req.threadId,
+      cwd: req.cwd,
+      task: req.task,
+      reason,
+      approvedVia,
+      nowIso,
+    });
+    if (!storedTask) {
+      ctx.finishPending(entry, "denied", {
+        ok: false,
+        denied: false,
+        error: "too many active task grants",
+      });
+      return { found: true };
+    }
+    ctx.broadcastGrantsChanged();
+    recordDecisionEvent(ctx.store, req, "approved", "task", nowIso, reason, storedTask.grantId);
+    ctx.finishPending(
+      entry,
+      "approved",
+      {
+        ok: true,
+        grant_id: storedTask.grantId,
+        scope: "task",
+        reason,
+        approved_by: "human",
+        ...(input.approvedVia ? { approved_via: input.approvedVia } : {}),
+        stored: true,
+        thread_id: req.threadId,
+      },
+      reason,
+    );
+    return { found: true, grantId: storedTask.grantId, scope: "task" };
+  }
+
+  const grantId = `t3g_${NodeCrypto.randomBytes(12).toString("hex")}`;
   const wantBundle =
     input.scope === "bundle" &&
     ctx.store.canSignBundles &&
@@ -307,6 +367,13 @@ export function resolveGuardRequest(
         expiresAtMs: Date.now() + PLAN_GRANT_TTL_MS,
       });
     } else {
+      const actionDigest = req.jobId
+        ? req.bundle
+          ? bundleKeyOf(req.guard, req.bundle)
+          : req.osvAdvisories && req.osvAdvisories.length > 0
+            ? computeOsvWaiverKey(req.osvAdvisories)
+            : req.argvSha256
+        : undefined;
       ctx.store.putOnceGrant({
         grantId,
         guard: req.guard,
@@ -316,6 +383,7 @@ export function resolveGuardRequest(
         approvedBy: "human",
         approvedVia: input.approvedVia,
         threadId: req.threadId,
+        ...(req.jobId && actionDigest ? { jobId: req.jobId, actionDigest } : {}),
         expiresAtMs: Date.now() + ctx.grantTtlMs,
       });
     }

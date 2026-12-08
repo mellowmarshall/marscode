@@ -7,7 +7,7 @@ import { shellSingleQuote } from "@t3tools/ssh/command";
 
 import { syncProvisionHostExceptions } from "./ciExceptionsSync.ts";
 import { loadCiHostsManifest, type CiHostEntry } from "./ciHosts.ts";
-import { expandManifestWithObservedDeps, isObservedAptToolName } from "./ciObservedDeps.ts";
+import { expandManifestWithObservedDeps } from "./ciObservedDeps.ts";
 import { computeHostLacks, isToolOutOfScope } from "./ciToolVersion.ts";
 import { execOnHost, probeCiHost, type HostExecDeps } from "./hostProbe.ts";
 import { nodeProcessRunner } from "./nodeProcess.ts";
@@ -22,12 +22,7 @@ import {
   REMOTE_PAYLOAD_SHA_FILE,
   resolveTargetPayloadSha,
 } from "./payloadBundles.ts";
-import {
-  buildWslProvisionLines,
-  expandRootCommand,
-  rootCommandOf,
-  SELF_SUDO_TOKEN,
-} from "./rootGrant.ts";
+import { runHostRootProvision, type RootDriftApprovalFn } from "./toolDriftRootApproval.ts";
 import { buildToolchainShellSetup, formatDataRootShell } from "./toolchainEnv.ts";
 import type { ProcessRunner } from "./types.ts";
 
@@ -230,6 +225,8 @@ export async function provisionCiHost(input: {
   readonly allowRoot?: boolean | undefined;
   /** When set, only these catalog tools may run their `root` command (never co-drifted tools). */
   readonly allowedRootTools?: ReadonlyArray<string> | undefined;
+  /** When set, requires broker/owner approval before running any root provisioning commands. */
+  readonly requestRootApproval?: RootDriftApprovalFn | undefined;
   readonly onProgress?: ((line: string) => void) | undefined;
   readonly deps?: HostExecDeps | undefined;
 }): Promise<{
@@ -369,57 +366,24 @@ export async function provisionCiHost(input: {
     }
   }
 
-  const allowRoot = input.allowRoot !== false;
-  const allowedRootSet = input.allowedRootTools ? new Set(input.allowedRootTools) : null;
-  const selfRootToken = allowRoot ? (host.wsl ?? (host.sudo ? SELF_SUDO_TOKEN : "")) : "";
-  if (selfRootToken && probe.__os && probe.__home) {
-    const rootCmds: string[] = [];
-    const rootToolsAttempted: string[] = [];
-    try {
-      for (const toolName of lackingNames) {
-        if (onlyNames && !onlyNames.has(toolName)) continue;
-        if (allowedRootSet && !allowedRootSet.has(toolName)) continue;
-        // Synthetic observed `apt:<pkg>` entries always require explicit owner approval via allowedRootTools.
-        if (isObservedAptToolName(toolName) && !allowedRootSet?.has(toolName)) {
-          skippedRootTools.push(toolName);
-          input.onProgress?.(
-            `PROVISION host=${host.name} tool=${toolName} result=skipped_needs_root`,
-          );
-          continue;
-        }
-        const rcmd = rootCommandOf(manifest.toolchain[toolName], probe.__os);
-        if (rcmd) {
-          rootCmds.push(expandRootCommand(rcmd, probe.__home));
-          rootToolsAttempted.push(toolName);
-        }
-      }
-      if (rootCmds.length > 0) {
-        let rootOk = true;
-        for (const cmd of buildWslProvisionLines(selfRootToken, rootCmds)) {
-          const res = await execOnHost(host, cmd, input.deps, { timeoutMs: 15 * 60_000 });
-          const line =
-            res.exitCode === 0
-              ? `PROVISION host=${host.name} root result=ran`
-              : `PROVISION host=${host.name} root result=failed: ${res.stderr.trim() || `exit ${res.exitCode}`}`;
-          input.onProgress?.(line);
-          if (res.exitCode !== 0) {
-            rootOk = false;
-            if (!failed) failed = line;
-            break;
-          }
-        }
-        if (rootOk) {
-          for (const toolName of rootToolsAttempted) {
-            if (!installedTools.includes(toolName)) installedTools.push(toolName);
-          }
-        }
-      }
-    } catch (err) {
-      const line = `PROVISION host=${host.name} root result=failed: ${err instanceof Error ? err.message : String(err)}`;
-      input.onProgress?.(line);
-      if (!failed) failed = line;
-    }
+  const rootRes = await runHostRootProvision({
+    queueRoot: input.queueRoot,
+    manifest,
+    host,
+    probe,
+    lackingNames,
+    onlyNames,
+    allowRoot: input.allowRoot !== false,
+    allowedRootSet: input.allowedRootTools ? new Set(input.allowedRootTools) : null,
+    requestRootApproval: input.requestRootApproval,
+    execCmd: (cmd) => execOnHost(host, cmd, input.deps, { timeoutMs: 15 * 60_000 }),
+    onProgress: input.onProgress,
+  });
+  for (const toolName of rootRes.installedTools) {
+    if (!installedTools.includes(toolName)) installedTools.push(toolName);
   }
+  skippedRootTools.push(...rootRes.skippedRootTools);
+  if (rootRes.failed && !failed) failed = rootRes.failed;
 
   const guards = loaded.manifest.guards;
   const targetLacking = onlyNames

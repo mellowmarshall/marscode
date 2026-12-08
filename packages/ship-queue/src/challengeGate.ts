@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - The playbook challenge as a pre-merge review hold: a CHALLENGED review parks for up to 60s without blocking the repo queue, until resumed or expired.
+// @effect-diagnostics nodeBuiltinImport:off globalDate:off - The playbook challenge as a pre-merge review hold: a CHALLENGED review parks for up to 30m without blocking the repo queue, until resumed or expired.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
@@ -78,7 +78,7 @@ export function requestChallengeOverride(
   if (!insideOverrideWindow(job, clock.now())) {
     return {
       ok: false,
-      message: `job ${id}: the 60s review hold is over; it fails as challenged. Fix the findings and resubmit`,
+      message: `job ${id}: the ${formatChallengeWaitLabel()} review hold is over; it fails as challenged. Fix the findings and resubmit`,
     };
   }
   NodeFS.writeFileSync(
@@ -104,13 +104,17 @@ export function overrideBodySection(reason: string): string {
   return `## Playbook challenge overridden\n\n${reason}\n`;
 }
 
-/** How long a CHALLENGED job stays on hold for `ship-queue resume` before expiring as challenged. */
-export const CHALLENGE_WAIT_MS = 60_000;
+/** How long a CHALLENGED job stays on hold for `ship-queue resume` before expiring as challenged (30m). */
+export const CHALLENGE_WAIT_MS = 30 * 60_000;
+
+export function formatChallengeWaitLabel(ms = CHALLENGE_WAIT_MS): string {
+  return ms % 60_000 === 0 ? `${Math.round(ms / 60_000)}m` : `${Math.round(ms / 1000)}s`;
+}
 
 const HOLD_INSTRUCTION_HEADING = "HOLD INSTRUCTION:";
 
 export function challengeHoldInstruction(id: string): string {
-  return `This job has been placed on hold pending your review (${CHALLENGE_WAIT_MS / 1000}s TTL). Evaluate each finding. Answer the question "what would a high level SWE do here?"; if you agree with the severity, cancel your job (\`ship-queue cancel ${id}\`), make the appropriate change, and resubmit along with your answer. When in question, favor simplifying the build to its core objective over adding additional coverage or complexity. If you disagree with the findings or they are low-value, use \`ship-queue resume ${id} --reason "<brief rationale>"\` to resume the merge (this also watches until completion).`;
+  return `This job has been placed on hold pending your review (${formatChallengeWaitLabel()} TTL). Evaluate each finding. Answer the question "what would a high level SWE do here?"; if you agree with the severity, cancel your job (\`ship-queue cancel ${id}\`), make the appropriate change, and resubmit along with your answer. When in question, favor simplifying the build to its core objective over adding additional coverage or complexity. If you disagree with the findings or they are low-value, use \`ship-queue resume ${id} --reason "<brief rationale>"\` to resume the merge (this also watches until completion).`;
 }
 
 export function withoutHoldInstruction(report: string): string {
@@ -129,14 +133,22 @@ function insideOverrideWindow(job: JobRecord, at: string): boolean {
 export const challengeOverrideIndexPath = (root: string) =>
   NodePath.join(root, "challenge-overrides.jsonl");
 
-/** `git patch-id` of the job's change on its base: what a resume covers, across rebases. */
+/** `git patch-id` of the job's change on its base; falls back to tree OID for empty/binary diffs so resume never loops. */
 async function changePatchId(deps: ShipQueueDeps, job: JobRecord, onto: string, tip: string) {
   const res = await deps.run({
     command: "bash",
     args: ["-c", 'git diff --no-color "$1" "$2" | git patch-id --stable', "--", onto, tip],
     cwd: job.worktree,
   });
-  return res.exitCode === 0 ? (res.stdout.trim().split(/\s+/)[0] ?? "") : "";
+  const patchId = res.exitCode === 0 ? (res.stdout.trim().split(/\s+/)[0] ?? "") : "";
+  if (patchId) return patchId;
+  const tree = await deps.run({
+    command: "git",
+    args: ["-C", job.worktree, "rev-parse", `${tip}^{tree}`],
+    cwd: job.worktree,
+  });
+  const treeOid = tree.exitCode === 0 ? tree.stdout.trim() : "";
+  return treeOid ? `tree:${treeOid}` : `tip:${tip}`;
 }
 
 /** True when the rebased commit still matches the patch-id already resumed by the agent. */
@@ -223,7 +235,11 @@ export function takeChallengeOverride(deps: ShipQueueDeps, job: JobRecord): bool
   // never does.
   if (!insideOverrideWindow(job, at)) {
     NodeFS.rmSync(file, { force: true });
-    appendLog(deps.root, job.id, `resume requested at ${at}, after the 60s hold; ignored`);
+    appendLog(
+      deps.root,
+      job.id,
+      `resume requested at ${at}, after the ${formatChallengeWaitLabel()} hold; ignored`,
+    );
     return false;
   }
   const bodyFile = jobBodyPath(deps.root, job.id);

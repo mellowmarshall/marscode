@@ -175,6 +175,7 @@ function checkCiTurnContention(
     if (Number.isFinite(load1) && load1 >= 8) {
       return {
         verdict: "deny",
+        noOwnerModal: true,
         reason:
           `tree-guard: refusing this ${kind} run: the host is busy (load1=${Math.floor(load1)}, limit is below 8).\n` +
           `  tree: ${repo.top} (${repo.headBranch ?? "DETACHED"})\n` +
@@ -212,6 +213,7 @@ function checkCiTurnContention(
       const holder = (res.stdout ?? "").trim() || "unknown";
       return {
         verdict: "deny",
+        noOwnerModal: true,
         reason:
           `tree-guard: refusing this ${kind} run: the CI turn of ${repo.slug} is held by ${holder}.\n` +
           `  tree: ${repo.top} (${repo.headBranch ?? "DETACHED"})\n` +
@@ -310,6 +312,7 @@ export function decideTreeGuard(
       : NodePath.basename(repo.primary);
     return {
       verdict: "deny",
+      noOwnerModal: true,
       reason:
         `tree-guard: refusing this ${kind} run: refusing run in primary checkout ${repo.top}.\n` +
         `  tree: ${repo.top} (${branch})\n` +
@@ -318,68 +321,76 @@ export function decideTreeGuard(
     };
   }
 
-  if (!baseRef) {
-    return {
-      verdict: "deny",
-      reason:
-        `tree-guard: refusing this ${kind} run: origin/HEAD is not set, so this repo's default branch (the base) is unknown.\n` +
-        `  tree: ${repo.top} (${branch})\n` +
-        "  Fix: git remote set-head origin -a, then run again.",
-    };
-  }
-
-  const fullRemoteRef = baseRef.startsWith("refs/") ? baseRef : `refs/remotes/${baseRef}`;
-  const fix = `git fetch && git rebase ${baseRef}`;
-  if (
-    runHardenedGit(
-      repo.top,
-      ["rev-parse", "-q", "--verify", `${fullRemoteRef}^{commit}`],
-      config,
-      env,
-    ) === null
-  ) {
-    return {
-      verdict: "deny",
-      reason:
-        `tree-guard: refusing this ${kind} run: ${baseRef} does not resolve in this checkout.\n` +
-        `  tree: ${repo.top} (${branch})\n` +
-        `  Fix: git fetch ${baseRef.split("/")[0] ?? "origin"}, then run again (${fix}).`,
-    };
-  }
-
-  if (
-    runHardenedGit(
-      repo.top,
-      ["merge-base", "--is-ancestor", fullRemoteRef, "HEAD"],
-      config,
-      env,
-    ) === null
-  ) {
-    return {
-      verdict: "deny",
-      reason:
-        `tree-guard: refusing this ${kind} run: HEAD does not contain ${baseRef} (the tree is not rebased).\n` +
-        `  tree: ${repo.top} (${branch})\n` +
-        `  Fix: ${fix}`,
-    };
-  }
-
-  const isPrimaryTrunk = isPrimary && branch === trunk;
-  if ((kind === "gate" || kind === "push") && !isPrimaryTrunk) {
-    const dirtyOut = runHardenedGit(repo.top, ["status", "--porcelain"], config, env) ?? "";
-    const dirtyLines = dirtyOut
-      .split(/\r?\n/)
-      .filter((l) => l.length > 0)
-      .slice(0, 5);
-    if (dirtyLines.length > 0) {
+  // Routine isolated unit tests (`kind === "test"`) in feature worktrees do not need to rebase on
+  // every trunk commit; full gates and pushes still enforce base freshness and a clean worktree.
+  if (kind === "gate" || kind === "push") {
+    if (!baseRef) {
       return {
         verdict: "deny",
+        noOwnerModal: true,
         reason:
-          `tree-guard: refusing this ${kind} run: the tree has uncommitted or untracked files:\n` +
-          dirtyLines.map((l) => `  ${l}`).join("\n") +
-          `\n  tree: ${repo.top} (${branch})\n` +
-          `  Fix: commit them (never stash), then: ${fix}`,
+          `tree-guard: refusing this ${kind} run: origin/HEAD is not set, so this repo's default branch (the base) is unknown.\n` +
+          `  tree: ${repo.top} (${branch})\n` +
+          "  Fix: git remote set-head origin -a, then run again.",
       };
+    }
+
+    const fullRemoteRef = baseRef.startsWith("refs/") ? baseRef : `refs/remotes/${baseRef}`;
+    const fix = `git fetch && git rebase ${baseRef}`;
+    if (
+      runHardenedGit(
+        repo.top,
+        ["rev-parse", "-q", "--verify", `${fullRemoteRef}^{commit}`],
+        config,
+        env,
+      ) === null
+    ) {
+      return {
+        verdict: "deny",
+        noOwnerModal: true,
+        reason:
+          `tree-guard: refusing this ${kind} run: ${baseRef} does not resolve in this checkout.\n` +
+          `  tree: ${repo.top} (${branch})\n` +
+          `  Fix: git fetch ${baseRef.split("/")[0] ?? "origin"}, then run again (${fix}).`,
+      };
+    }
+
+    if (
+      runHardenedGit(
+        repo.top,
+        ["merge-base", "--is-ancestor", fullRemoteRef, "HEAD"],
+        config,
+        env,
+      ) === null
+    ) {
+      return {
+        verdict: "deny",
+        noOwnerModal: true,
+        reason:
+          `tree-guard: refusing this ${kind} run: HEAD does not contain ${baseRef} (the tree is not rebased).\n` +
+          `  tree: ${repo.top} (${branch})\n` +
+          `  Fix: ${fix}`,
+      };
+    }
+
+    const isPrimaryTrunk = isPrimary && branch === trunk;
+    if (!isPrimaryTrunk) {
+      const dirtyOut = runHardenedGit(repo.top, ["status", "--porcelain"], config, env) ?? "";
+      const dirtyLines = dirtyOut
+        .split(/\r?\n/)
+        .filter((l) => l.length > 0)
+        .slice(0, 5);
+      if (dirtyLines.length > 0) {
+        return {
+          verdict: "deny",
+          noOwnerModal: true,
+          reason:
+            `tree-guard: refusing this ${kind} run: the tree has uncommitted or untracked files:\n` +
+            dirtyLines.map((l) => `  ${l}`).join("\n") +
+            `\n  tree: ${repo.top} (${branch})\n` +
+            `  Fix: commit them (never stash), then: ${fix}`,
+        };
+      }
     }
   }
 

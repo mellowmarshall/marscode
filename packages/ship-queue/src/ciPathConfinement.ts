@@ -356,3 +356,25 @@ export function buildRemotePathConfinementScript(input: {
     `unset -f sq_resolve_bin; unset sq_bin sq_dirs sq_b sq_t sq_p sq_n sq_stubs`,
   ].join("\n");
 }
+
+/** Applies local CI PATH confinement onto `env` (mutating `PATH` and stripping undeclared `sccache`). */
+export function applyLocalConfinedCiPath(input: {
+  readonly env: Record<string, string>;
+  readonly declaredTools: ReadonlyArray<string>;
+  readonly binDir: string;
+  readonly toolchain?: Readonly<Record<string, CiToolEntry>> | undefined;
+}): void {
+  const plan = resolveConfinedCiToolPlan({
+    toolchain: input.toolchain ?? trackedCatalogToolchain(),
+    declaredTools: input.declaredTools,
+  });
+  input.env.PATH = materializeConfinedBinDir({
+    binDir: input.binDir,
+    searchPath: input.env.PATH ?? "",
+    plan,
+  });
+  if (input.env.RUSTC_WRAPPER === "sccache" && !plan.allowedTools.includes("sccache")) {
+    delete input.env.RUSTC_WRAPPER;
+    delete input.env.CARGO_INCREMENTAL;
+  }
+}

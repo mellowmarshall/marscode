@@ -77,9 +77,9 @@ export function splitShellSegments(command: string): ReadonlyArray<ShellSegment>
       continue;
     }
 
-    if (ch === "$" && next === "(") {
+    if ((ch === "$" || ch === "<" || ch === ">") && next === "(") {
       let depth = 1;
-      buf += "$(";
+      buf += `${ch}(`;
       i += 2;
       while (i < text.length && depth > 0) {
         const c = text[i]!;

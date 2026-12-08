@@ -238,22 +238,28 @@ function isTrackedHooksDir(repo: RepoInfo, value: string, config: HostGuardsConf
 }
 
 export function checkGitConfigWrite(
-  repo: RepoInfo,
+  repo: RepoInfo | null,
   sub: ReadonlyArray<string>,
   config: HostGuardsConfig,
 ): GuardVerdict {
   const rest = sub.slice(1);
   const parsed = parseConfigArgs(rest);
+  const targetLabel = repo ? repo.slug : "git config";
+  const touchesHostConfig = parsed.options.some(
+    (o) => o === "global" || o === "system" || o === "file",
+  );
+  if (!repo && !touchesHostConfig) return ALLOW_VERDICT;
+
   if (parsed.sectionEdit) {
     return {
       verdict: "deny",
-      reason: `host git guard: refusing git config ${parsed.sectionEdit} in ${repo.slug}: a section edit can switch its hooks off; owner approval required.`,
+      reason: `host git guard: refusing git config ${parsed.sectionEdit} in ${targetLabel}: a section edit can switch its hooks off; owner approval required.`,
     };
   }
   if (parsed.bad) {
     return {
       verdict: "deny",
-      reason: `host git guard: refusing git config ${parsed.bad} in ${repo.slug}: the option is unknown or ambiguous; owner approval required.`,
+      reason: `host git guard: refusing git config ${parsed.bad} in ${targetLabel}: the option is unknown or ambiguous; owner approval required.`,
     };
   }
   const keys = rest.filter((a) => GUARDED_CONFIG_RE.test(a));
@@ -264,14 +270,14 @@ export function checkGitConfigWrite(
   if (firstKey.toLowerCase() !== "core.hookspath") {
     return {
       verdict: "deny",
-      reason: `host git guard: refusing to write ${firstKey} in ${repo.slug}: an included file can switch its hooks off.`,
+      reason: `host git guard: refusing to write ${firstKey} in ${targetLabel}: an included file can switch its hooks off.`,
     };
   }
   const subcommand = parsed.positionals[0] ?? "";
   if (parsed.options.some((o) => o === "unset" || o === "unset-all") || subcommand === "unset") {
     return {
       verdict: "deny",
-      reason: `host git guard: refusing to unset core.hooksPath in ${repo.slug}: it drops the repo's hooks.`,
+      reason: `host git guard: refusing to unset core.hooksPath in ${targetLabel}: it drops the repo's hooks.`,
     };
   }
   // Only `[set] core.hooksPath <dir>` with no other flag may set it, to a tracked hooks dir.
@@ -281,10 +287,10 @@ export function checkGitConfigWrite(
     parsed.positionals.length === keyAt + 2 &&
     parsed.positionals[keyAt] === firstKey;
   const value = plainSet ? (parsed.positionals.at(-1) ?? "") : "";
-  if (!isTrackedHooksDir(repo, value, config)) {
+  if (!repo || !isTrackedHooksDir(repo, value, config)) {
     return {
       verdict: "deny",
-      reason: `host git guard: refusing core.hooksPath=${value} in ${repo.slug}: only a hooks directory the repo tracks may be set.`,
+      reason: `host git guard: refusing core.hooksPath=${value} in ${targetLabel}: only a hooks directory the repo tracks may be set.`,
     };
   }
   return ALLOW_VERDICT;

@@ -23,6 +23,7 @@ export interface ObservedMessage {
   readonly interface: string | undefined;
   readonly member: string | undefined;
   readonly sender: string | undefined;
+  readonly path?: string | undefined;
   readonly body: ReadonlyArray<unknown>;
 }
 
@@ -69,6 +70,14 @@ export const classifySecretMessage = (
       sender,
       interface: message.interface,
       paths: itemPaths(message.body),
+    };
+  }
+  if (member === "GetSecret" && message.interface === "org.freedesktop.Secret.Item") {
+    return {
+      kind: "getSecrets",
+      sender,
+      interface: message.interface,
+      paths: typeof message.path === "string" && message.path.length > 0 ? [message.path] : [],
     };
   }
   if (member === undefined || ROUTINE_MEMBERS.has(member)) return { kind: "routine", sender };

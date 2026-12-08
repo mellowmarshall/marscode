@@ -539,6 +539,64 @@ describe("Pi tool discovery permissions", () => {
     assert.match(first!, /\n\.\.\. \d+ more characters not shown \(sha256 [0-9a-f]{64}\)$/);
     assert.equal(short, JSON.stringify({ command: "ls" }, null, 2));
   });
+
+  it("fails closed to approval-required when T3_PI_RUNTIME_MODE is unset or invalid, and blocks mutations in plan mode", async () => {
+    const source = NodeModule.stripTypeScriptTypes(
+      PI_T3_MCP_EXTENSION_SOURCE.replace(/^import .*;$/gm, "").replace(
+        "export default async function",
+        "async function",
+      ),
+    );
+    type LocalToolCallHook = (
+      event: { toolName: string; input: unknown },
+      ctx: { ui: { confirm: (title: string) => Promise<boolean> } },
+    ) => Promise<{ block: true; reason: string } | undefined>;
+    const loadToolCall = async (env: Record<string, string>) => {
+      let toolCall: LocalToolCallHook | undefined;
+      await NodeVM.runInNewContext(`${source}\nt3McpExtension(pi)`, {
+        process: { env },
+        pi: {
+          on: (name: string, handler: LocalToolCallHook) => {
+            if (name === "tool_call") toolCall = handler;
+          },
+          registerCommand: () => {},
+          getAllTools: () => [],
+          getActiveTools: () => [],
+          setActiveTools: () => {},
+        },
+      });
+      return toolCall!;
+    };
+
+    const confirmations: string[] = [];
+    const ctx = {
+      ui: {
+        confirm: async (title: string) => {
+          confirmations.push(title);
+          return false;
+        },
+      },
+    };
+    const unsetHook = await loadToolCall({});
+    const unsetResult = await unsetHook(
+      { toolName: "bash", input: { command: "rm -rf /tmp/x" } },
+      ctx,
+    );
+    assert.equal(unsetResult?.block, true);
+    assert.deepEqual(confirmations, ["Allow bash?"]);
+
+    confirmations.length = 0;
+    const planHook = await loadToolCall({
+      T3_PI_RUNTIME_MODE: "full-access",
+      T3_PI_INTERACTION_MODE: "plan",
+    });
+    const planRead = await planHook({ toolName: "read", input: { path: "README.md" } }, ctx);
+    assert.isUndefined(planRead);
+    const planWrite = await planHook({ toolName: "write", input: { path: "x.ts" } }, ctx);
+    assert.equal(planWrite?.block, true);
+    assert.include(planWrite?.reason ?? "", "Plan mode is read-only");
+    assert.deepEqual(confirmations, []);
+  });
 });
 
 async function loadRequestHook() {

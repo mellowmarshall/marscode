@@ -259,6 +259,17 @@ export const assertFullAccess = (context: Caller, message: string) =>
     ? Effect.void
     : Effect.fail(new OrchestratorMcpFailure({ code: "capability_denied", message }));
 
+export const assertNotPlanMode = (context: Caller) =>
+  context.limits.interactionMode === "plan"
+    ? Effect.fail(
+        new OrchestratorMcpFailure({
+          code: "interaction_mode_escalation_denied",
+          message:
+            "Plan mode is read-only; switch to Default mode before running mutating MCP tools.",
+        }),
+      )
+    : Effect.void;
+
 export const resolveProjectId = (context: Caller, projectId: ProjectId | undefined) =>
   projectId !== undefined
     ? Effect.succeed(projectId)

@@ -332,6 +332,7 @@ function resolveMergeBaseSha(root: string, baseRef: string, tipRef: string): str
 export interface PlaybookDeclarationApprovalDecision {
   readonly requiresApproval: boolean;
   readonly reasons: ReadonlyArray<string>;
+  readonly accepted?: ReadonlyArray<string> | undefined;
 }
 
 /**
@@ -426,5 +427,9 @@ export async function evaluatePlaybookDeclarationApproval(input: {
     ownRepo: input.ownRepo,
   });
   const problems = [...ratchet.problems, ...issues.problems];
-  return { requiresApproval: problems.length > 0, reasons: problems };
+  return {
+    requiresApproval: problems.length > 0,
+    reasons: problems,
+    ...(issues.accepted.length > 0 ? { accepted: issues.accepted } : {}),
+  };
 }

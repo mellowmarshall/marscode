@@ -59,6 +59,7 @@ export interface CreateMuxStreamOptions {
   readonly devdeckApiPath: string;
   readonly nativeFleet?: NativeFleetService | undefined;
   readonly shipQueueSignal?: AbortSignal | undefined;
+  readonly hostGuardsSignal?: AbortSignal | undefined;
 }
 
 export function createMultiplexedEventStream(
@@ -68,6 +69,7 @@ export function createMultiplexedEventStream(
   const innerCtrl = new AbortController();
   const readers: Array<ReadableStreamDefaultReader<Uint8Array>> = [];
   let unsubGuards: (() => void) | null = null;
+  let onHostGuardsAbortRef: (() => void) | null = null;
   let onOuterAbortRef: (() => void) | null = null;
   let closed = false;
 
@@ -77,6 +79,10 @@ export function createMultiplexedEventStream(
     if (onOuterAbortRef) {
       outerSignal.removeEventListener("abort", onOuterAbortRef);
       onOuterAbortRef = null;
+    }
+    if (onHostGuardsAbortRef && options.hostGuardsSignal) {
+      options.hostGuardsSignal.removeEventListener("abort", onHostGuardsAbortRef);
+      onHostGuardsAbortRef = null;
     }
     if (unsubGuards) {
       const fn = unsubGuards;
@@ -170,35 +176,61 @@ export function createMultiplexedEventStream(
           // Subscribe first and buffer events until the initial snapshot is enqueued so snapshot is
           // strictly frame #1 and no events emitted during listActiveGrants() are lost.
           let snapshotSent = false;
+          let guardsStopped = options.hostGuardsSignal?.aborted === true;
           const buffered: Array<unknown> = [];
-          if (!innerCtrl.signal.aborted) {
-            unsubGuards = options.broker.subscribe((event) => {
-              if (!snapshotSent) {
-                buffered.push(event);
-                return;
-              }
-              enqueueText(`event: guards:event\ndata: ${JSON.stringify(event)}\n\n`);
-            });
-          }
-          void options.broker
-            .listActiveGrants()
-            .catch(() => [])
-            .then((grants) => {
-              if (closed) return;
+          const stopGuardsTopic = () => {
+            if (guardsStopped) return;
+            guardsStopped = true;
+            if (unsubGuards) {
+              const fn = unsubGuards;
+              unsubGuards = null;
+              fn();
+            }
+            if (!closed && !innerCtrl.signal.aborted) {
               enqueueText(
-                `event: guards:event\ndata: ${JSON.stringify({
-                  type: "snapshot",
-                  pending: options.broker.listPending(),
-                  grants,
-                })}\n\n`,
+                `event: guards:unavailable\ndata: {"error":"hostGuards plugin disabled"}\n\n`,
               );
-              snapshotSent = true;
-              for (const ev of buffered) {
-                if (closed) break;
-                enqueueText(`event: guards:event\ndata: ${JSON.stringify(ev)}\n\n`);
-              }
-              buffered.length = 0;
-            });
+            }
+          };
+          if (guardsStopped) {
+            enqueueText(
+              `event: guards:unavailable\ndata: {"error":"hostGuards plugin disabled"}\n\n`,
+            );
+          } else {
+            if (options.hostGuardsSignal) {
+              onHostGuardsAbortRef = stopGuardsTopic;
+              options.hostGuardsSignal.addEventListener("abort", stopGuardsTopic, { once: true });
+            }
+            if (!innerCtrl.signal.aborted) {
+              unsubGuards = options.broker.subscribe((event) => {
+                if (guardsStopped) return;
+                if (!snapshotSent) {
+                  buffered.push(event);
+                  return;
+                }
+                enqueueText(`event: guards:event\ndata: ${JSON.stringify(event)}\n\n`);
+              });
+            }
+            void options.broker
+              .listActiveGrants()
+              .catch(() => [])
+              .then((grants) => {
+                if (closed || guardsStopped) return;
+                enqueueText(
+                  `event: guards:event\ndata: ${JSON.stringify({
+                    type: "snapshot",
+                    pending: options.broker.listPending(),
+                    grants,
+                  })}\n\n`,
+                );
+                snapshotSent = true;
+                for (const ev of buffered) {
+                  if (closed || guardsStopped) break;
+                  enqueueText(`event: guards:event\ndata: ${JSON.stringify(ev)}\n\n`);
+                }
+                buffered.length = 0;
+              });
+          }
         }
 
         if (!innerCtrl.signal.aborted && options.topics.has("jobs")) {

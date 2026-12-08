@@ -135,6 +135,38 @@ describe("SystemApprovalDialog", () => {
       }),
     );
     await expect.element(page.getByTestId("system-approval-dialog")).not.toBeInTheDocument();
+
+    // Threadless auto_deps OSV waiver (threadId === "ship-queue-system") also surfaces in SystemApprovalDialog.
+    const osvReq = makeGuardReq({
+      requestId: "t3r_auto_osv_1",
+      guard: "ship-queue",
+      threadId: SYSTEM_APPROVAL_SESSION,
+      session: SYSTEM_APPROVAL_SESSION,
+      jobId: "job-2327",
+      osvAdvisories: ["GHSA-1111-2222-3333"],
+      proposedReason: "Waive unwaived OSV advisory for auto_deps job",
+      refusal: "Unwaived OSV advisory GHSA-1111-2222-3333",
+    });
+    await act(async () => {
+      applyGuardBrokerEvent(ENV, "Local", { type: "pending_added", request: osvReq });
+    });
+    await expect.element(page.getByText("OSV advisory waiver needed")).toBeVisible();
+    await expect.element(page.getByText("GHSA-1111-2222-3333")).toBeVisible();
+    fetchSpy.mockResolvedValueOnce({ ok: true, status: 200, data: { ok: true } });
+    await userEvent.click(page.getByRole("button", { name: "Waive advisories" }));
+    expect(fetchSpy).toHaveBeenLastCalledWith(
+      ENV,
+      "/guards/requests/t3r_auto_osv_1/resolve",
+      expect.objectContaining({
+        method: "POST",
+        body: {
+          decision: "approve",
+          scope: "once",
+          reason: osvReq.proposedReason,
+        },
+      }),
+    );
+    await expect.element(page.getByTestId("system-approval-dialog")).not.toBeInTheDocument();
     await screen.unmount();
   });
 });

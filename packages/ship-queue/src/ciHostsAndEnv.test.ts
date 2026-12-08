@@ -544,9 +544,10 @@ exit 0
         JSON.stringify({ schema: 1, hosts: [{ name: "evil", ssh: null, data_root: "/tmp" }] }),
       );
       expect(resolveCiHostsPath({ env: { HOME: forgedHome } })).not.toBe(forgedManifest);
-      expect(resolveCiHostsPath({ env: { HOME: forgedHome, HOST_GUARDS_TEST: "1" } })).toBe(
+      expect(resolveCiHostsPath({ env: { HOME: forgedHome, HOST_GUARDS_TEST: "1" } })).not.toBe(
         forgedManifest,
       );
+      expect(resolveCiHostsPath({ homeDir: forgedHome })).toBe(forgedManifest);
     } finally {
       NodeFS.rmSync(forgedHome, { recursive: true, force: true });
     }

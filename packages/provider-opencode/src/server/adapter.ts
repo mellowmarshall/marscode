@@ -667,7 +667,13 @@ export function openCodePermissionRules(
   const implicitFullAccess =
     sandboxType === undefined && runtimePolicy.runtimeMode === "full-access";
 
-  if (!requiresApproval && (externallySandboxed || dangerFullAccess || implicitFullAccess)) {
+  const isPlanMode = runtimePolicy.interactionMode === "plan";
+
+  if (
+    !isPlanMode &&
+    !requiresApproval &&
+    (externallySandboxed || dangerFullAccess || implicitFullAccess)
+  ) {
     // Task children copy only external_directory and deny rules before their first tool call.
     return [
       { permission: "*", pattern: "*", action: "allow" },
@@ -707,10 +713,18 @@ export function openCodePermissionRules(
   );
 
   if (
-    runtimePolicy.runtimeMode === "auto-accept-edits" ||
-    (!requiresApproval && sandboxType === "workspaceWrite")
+    !isPlanMode &&
+    (runtimePolicy.runtimeMode === "auto-accept-edits" ||
+      (!requiresApproval && sandboxType === "workspaceWrite"))
   ) {
     rules.push({ permission: "edit", pattern: "*", action: "allow" });
+  }
+
+  if (isPlanMode) {
+    rules.push(
+      { permission: "edit", pattern: "*", action: "deny" },
+      { permission: "bash", pattern: "*", action: "deny" },
+    );
   }
 
   if (!requiresApproval && recordValue(sandboxPolicy, "networkAccess") === true) {

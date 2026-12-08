@@ -99,6 +99,16 @@ describe("pi T3 MCP injection", () => {
       permissionOnly.env[T3_PI_MCP_EXTENSION_PATH_ENV],
       "/tmp/cache/pi-t3-mcp-extension.ts",
     );
+
+    const planLaunch = buildPiRpcLaunch({
+      launchArgs: [],
+      environment: {},
+      mcpSession: undefined,
+      extensionPath: "/tmp/cache/pi-t3-mcp-extension.ts",
+      runtimeMode: "full-access",
+      interactionMode: "plan",
+    });
+    assert.equal(planLaunch.env.T3_PI_INTERACTION_MODE, "plan");
   });
 
   it("hands Pi the instructions edited in settings, and nothing extra for the built-in text", () => {

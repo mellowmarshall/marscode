@@ -22,11 +22,22 @@ import {
 export function normalizeApiPath(endpoint: string): string {
   const stripped = endpoint.trim().replace(/^https?:\/\/[^/]+\/(?:api\/v3\/)?/i, "");
   const noQuery = stripped.replace(/^\/+/, "").split("?", 1)[0] ?? "";
+  let decoded: string;
   try {
-    return decodeURIComponent(noQuery).replace(/\/+$/, "");
+    decoded = decodeURIComponent(noQuery);
   } catch {
-    return noQuery.replace(/\/+$/, "");
+    decoded = noQuery;
   }
+  const segments: string[] = [];
+  for (const part of decoded.split("/")) {
+    if (!part || part === ".") continue;
+    if (part === "..") {
+      segments.pop();
+      continue;
+    }
+    segments.push(part);
+  }
+  return segments.join("/");
 }
 
 export function decideGhApiCall(

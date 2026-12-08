@@ -110,10 +110,10 @@ export function hasNoVerifyFlag(sub: ReadonlyArray<string>): boolean {
     if (base.length >= 6 && base.startsWith("--no-v") && "--no-verify".startsWith(base)) {
       return true;
     }
-    if (name === "commit" && /^-[A-Za-z]+$/.test(a)) {
+    if (name === "commit" && a.startsWith("-") && !a.startsWith("--") && a.length > 1) {
       for (const ch of a.slice(1)) {
         if (ch === "n") return true;
-        if (COMMIT_VALUE_SHORTS.has(ch)) break;
+        if (COMMIT_VALUE_SHORTS.has(ch) || !/[A-Za-z]/.test(ch)) break;
       }
     }
   }

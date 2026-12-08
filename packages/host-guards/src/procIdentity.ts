@@ -34,13 +34,30 @@ const AI_PROC_NAMES = new Set([
   "open-interpreter",
   "copilot",
   "devin",
+  "opencode",
+  "pi",
+  "fx",
+  "kiro",
+  "kiro-cli",
+  "kimi",
+  "droid",
+  "vibe",
+  "hermes",
   "agy_acp_server.",
   "agy_acp_server.par",
   "localharness_external",
   "agy_acp_shim.py",
 ]);
 
-const AI_PROC_PREFIXES = ["claude", "codex", "antigravity", "cursor", "agy_acp"];
+const AI_PROC_PREFIXES = [
+  "claude",
+  "codex",
+  "antigravity",
+  "cursor",
+  "agy_acp",
+  "opencode",
+  "kiro",
+];
 const AGENT_ENV_KEYS = [
   "CLAUDECODE",
   "CLAUDE_CODE",

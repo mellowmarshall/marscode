@@ -33,6 +33,7 @@ import {
 import {
   buildSignedBundleGrantInput,
   bundleKeyOf,
+  jobOnceGrantKey,
   onceGrantKey,
   toPublicBundleGrant,
   toSignedBundlePayload,
@@ -43,6 +44,7 @@ import {
 import { GuardGrantStoreCache } from "./GuardGrantStoreCache.ts";
 import { GuardPlanGrants, PLAN_KEY_PREFIX } from "./GuardPlanGrants.ts";
 import { canonicalCwd, resolveConfiguredStateDir } from "./GuardSocketPath.ts";
+import { GuardTaskGrants, TASK_GRANT_PREFIX } from "./GuardTaskGrants.ts";
 
 function memoryBundleKey(bundleKey: string, threadId: string): string {
   return `${bundleKey}\0${threadId}`;
@@ -51,6 +53,7 @@ function memoryBundleKey(bundleKey: string, threadId: string): string {
 export class GuardGrantStore {
   private readonly preapproved = new Map<string, StoredOnceGrant>();
   readonly plans = new GuardPlanGrants();
+  readonly tasks = new GuardTaskGrants();
   private readonly memoryBundles = new Map<string, StoredGuardBundleGrant>();
   private readonly readCache = new GuardGrantStoreCache();
   private readonly signingKeyPair: GuardSigningKeyPair | null;
@@ -113,6 +116,7 @@ export class GuardGrantStore {
   clearOnceGrants(): void {
     this.preapproved.clear();
     this.plans.clear();
+    this.tasks.clear();
   }
 
   pruneExpiredOnce(): void {
@@ -161,10 +165,25 @@ export class GuardGrantStore {
   }
 
   putOnceGrant(grant: StoredOnceGrant): void {
-    this.preapproved.set(
-      onceGrantKey(grant.guard, grant.argvSha256, grant.cwd, grant.threadId),
-      grant,
-    );
+    const key =
+      grant.jobId && grant.actionDigest
+        ? jobOnceGrantKey(grant.guard, grant.actionDigest, grant.cwd, grant.threadId, grant.jobId)
+        : onceGrantKey(grant.guard, grant.argvSha256, grant.cwd, grant.threadId);
+    this.preapproved.set(key, grant);
+  }
+
+  lookupJobOnce(
+    guard: string,
+    actionDigest: string,
+    cwd: string,
+    threadId: string,
+    jobId: string,
+  ): { readonly key: string; readonly grant: StoredOnceGrant } | null {
+    if (!threadId || !jobId || !actionDigest) return null;
+    this.pruneExpiredOnce();
+    const key = jobOnceGrantKey(guard, actionDigest, cwd, threadId, jobId);
+    const exact = this.preapproved.get(key);
+    return exact ? { key, grant: exact } : null;
   }
 
   lookupOnce(
@@ -307,7 +326,8 @@ export class GuardGrantStore {
         ? this.secretGrants.listActiveGrants().catch(() => [] as ReadonlyArray<ActiveSecretGrant>)
         : Promise.resolve([] as ReadonlyArray<ActiveSecretGrant>),
     ]);
-    return [...bundleGrants, ...secretGrants].toSorted((a, b) =>
+    const taskGrants = this.tasks.listActive();
+    return [...bundleGrants, ...secretGrants, ...taskGrants].toSorted((a, b) =>
       a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : 0,
     );
   }
@@ -316,7 +336,10 @@ export class GuardGrantStore {
     const nowIso = new Date().toISOString();
     let revoked = false;
     const isSecret = grantId.startsWith(SECRET_GRANT_PREFIX);
-    if (isSecret && this.secretGrants) {
+    const isTask = grantId.startsWith(TASK_GRANT_PREFIX);
+    if (isTask) {
+      revoked = this.tasks.revoke(grantId);
+    } else if (isSecret && this.secretGrants) {
       revoked = await this.secretGrants.revokeGrant(grantId).catch(() => false);
     } else if (!isSecret && this.bundlePersistence) {
       revoked = await this.bundlePersistence
@@ -332,17 +355,21 @@ export class GuardGrantStore {
       }
     }
     if (revoked) {
-      if (!isSecret) this.readCache.invalidateBundles();
+      if (!isSecret && !isTask) this.readCache.invalidateBundles();
       this.recordEvent({
         ts: nowIso,
         eventType: "revoked",
         grantId,
         threadId: "",
-        guard: isSecret ? "secret-access" : "guard-bundle",
-        scope: isSecret ? "secret" : "bundle",
+        guard: isTask ? "task" : isSecret ? "secret-access" : "guard-bundle",
+        scope: isTask ? "task" : isSecret ? "secret" : "bundle",
         argvSha256: "",
         command: [],
-        summary: isSecret ? "Revoked 24h secret access" : "Revoked bundled diff grant",
+        summary: isTask
+          ? "Revoked scoped task grant"
+          : isSecret
+            ? "Revoked 24h secret access"
+            : "Revoked bundled diff grant",
         reason: revokedVia,
       });
     }

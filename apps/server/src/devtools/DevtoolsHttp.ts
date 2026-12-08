@@ -7,7 +7,6 @@ import * as NodeOS from "node:os";
 import {
   AuthAccessWriteScope,
   AuthDiagnosticsReadScope,
-  AuthOrchestrationReadScope,
   AuthTerminalOperateScope,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -18,20 +17,12 @@ import * as Path from "effect/Path";
 import * as SqlClient from "effect/sql/SqlClient";
 import { HttpRouter, HttpServerRequest } from "effect/http";
 
-import {
-  authenticateMediaRequest,
-  failEnvironmentInternal,
-  failEnvironmentScopeRequired,
-} from "../auth/http.ts";
-import * as SessionStore from "../auth/SessionStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as GuardGrants from "../persistence/GuardGrants.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import {
   checkDevtoolsPluginRoute,
-  filterEnabledMuxTopics,
   makePluginStreamAbortGate,
-  pluginDisabledResponse,
   startPluginGatedBroker,
   type PluginStreamAbortGate,
 } from "../plugins/PluginGate.ts";
@@ -42,7 +33,6 @@ import { discoverTools } from "./CliProcessExec.ts";
 import * as DevtoolsConfig from "./DevtoolsConfig.ts";
 import { handleConfigAndStatsRoute } from "./DevtoolsConfigRoutes.ts";
 import * as DevtoolsErrors from "./DevtoolsErrors.ts";
-import * as DevtoolsEventMux from "./DevtoolsEventMux.ts";
 import * as DevtoolsFleetConfigCache from "./DevtoolsFleetConfigCache.ts";
 import { handleGuardRoute } from "./DevtoolsGuardRoutes.ts";
 import {
@@ -54,14 +44,13 @@ import {
   authenticateJsonRequest,
   createSseLimiter,
   decodeSafeJobIdParam,
-  guardEventsSseResponse,
   isPeerOrMcpSubject,
   jsonResponse,
   readJsonBody,
   requiredScopesForJsonRoute,
-  webStreamToSseResponse,
   type SseLimiter,
 } from "./DevtoolsHttpContext.ts";
+import { handleDevtoolsSseRoute, isDevtoolsSseRoute } from "./DevtoolsHttpSse.ts";
 import { handleShipQueueRoute, registerShipQueueDepsScheduler } from "./DevtoolsShipQueueRoutes.ts";
 import {
   handleStorageAndToolRoute,
@@ -77,7 +66,6 @@ import * as JobRegistry from "./jobs/JobRegistry.ts";
 import * as Reaper from "./reaper/ReaperService.ts";
 import * as ReviewStatsSqlCache from "./ReviewStatsSqlCache.ts";
 import { startSecurityModalTracking } from "./SecurityModalTracker.ts";
-import { createShipQueueEventStream } from "./ShipQueueEventStream.ts";
 import * as TrustedProviderRegistry from "./TrustedProviderRegistry.ts";
 
 const DEVTOOLS_ROUTE_PREFIX = "/api/devtools";
@@ -109,16 +97,6 @@ function shouldAutoStartBroker(
   return config.value.devUrl === undefined;
 }
 
-function buildDevdeckEventPath(incoming: URLSearchParams): string {
-  const forward = new URLSearchParams();
-  for (const key of ["panels", "passive", "delta", "node"]) {
-    const val = incoming.get(key);
-    if (val !== null) forward.set(key, val);
-  }
-  const qs = forward.toString();
-  return qs ? `/api/events?${qs}` : "/api/events";
-}
-
 export const makeHandler = Effect.fn("DevtoolsHttp.makeHandler")(function* (
   broker: GuardGrantBroker,
   jobRegistry: JobRegistry.JobRegistryService,
@@ -126,6 +104,7 @@ export const makeHandler = Effect.fn("DevtoolsHttp.makeHandler")(function* (
   shipQueueRootOverride?: string,
   nativeFleet?: NativeFleetService,
   shipQueueGate?: PluginStreamAbortGate,
+  hostGuardsGate?: PluginStreamAbortGate,
 ) {
   const request = yield* HttpServerRequest.HttpServerRequest;
   const url = requestUrl(request);
@@ -139,127 +118,17 @@ export const makeHandler = Effect.fn("DevtoolsHttp.makeHandler")(function* (
     return jsonResponse({ error: "Method Not Allowed" }, 405);
   }
 
-  const isSseRoute =
-    method === "GET" &&
-    (subPath === "/events" ||
-      subPath === "/guards/events" ||
-      subPath === "/devdeck/events" ||
-      subPath === "/ship-queue/events" ||
-      subPath === "/jobs/events");
-
-  if (isSseRoute) {
-    if (subPath === "/events") {
-      const session = yield* authenticateMediaRequest(AuthOrchestrationReadScope);
-      const incoming = new URLSearchParams(url.value.search);
-      const rawTopics = DevtoolsEventMux.parseMuxTopics(incoming.get("topics"));
-      if (!rawTopics) {
-        return jsonResponse({ error: "Invalid or missing topics parameter" }, 400);
-      }
-      if (rawTopics.has("guards")) {
-        if (!session.scopes.includes(AuthTerminalOperateScope)) {
-          return yield* failEnvironmentScopeRequired(AuthTerminalOperateScope);
-        }
-        if (!session.scopes.includes(AuthAccessWriteScope) || isPeerOrMcpSubject(session.subject)) {
-          return yield* failEnvironmentScopeRequired(AuthAccessWriteScope);
-        }
-      }
-      if (rawTopics.has("devdeck") && !session.scopes.includes(AuthDiagnosticsReadScope)) {
-        return yield* failEnvironmentScopeRequired(AuthDiagnosticsReadScope);
-      }
-      const topics = yield* filterEnabledMuxTopics(rawTopics);
-      if (topics.size === 0) {
-        return pluginDisabledResponse(rawTopics.has("guards") ? "hostGuards" : "shipQueue");
-      }
-      const devdeckApiPath = buildDevdeckEventPath(incoming);
-      if (topics.has("devdeck") && !isAllowedFleetPath("GET", devdeckApiPath)) {
-        return jsonResponse({ error: "Invalid DevDeck event parameters" }, 400);
-      }
-      const sessions = yield* SessionStore.SessionStore;
-      const invalidated = sessions.awaitInvalidation(session.sessionId).pipe(
-        Effect.catchTags({
-          SessionCredentialVerificationError: (error) =>
-            failEnvironmentInternal("internal_error", error).pipe(Effect.ignore),
-        }),
-      );
-      const includeCmdline =
-        session.scopes.includes(AuthDiagnosticsReadScope) && !isPeerOrMcpSubject(session.subject);
-      return webStreamToSseResponse(
-        sseLimiter.mux,
-        (signal) =>
-          DevtoolsEventMux.createMultiplexedEventStream(signal, {
-            topics,
-            broker,
-            jobRegistry,
-            includeCmdline,
-            devdeckApiPath,
-            nativeFleet,
-            shipQueueSignal: shipQueueGate?.getSignal(),
-          }),
-        invalidated,
-        true,
-      );
-    }
-
-    const primaryScope =
-      subPath === "/guards/events"
-        ? AuthTerminalOperateScope
-        : subPath === "/devdeck/events"
-          ? AuthDiagnosticsReadScope
-          : AuthOrchestrationReadScope;
-    const session = yield* authenticateMediaRequest(primaryScope);
-    if (
-      subPath === "/guards/events" &&
-      (!session.scopes.includes(AuthAccessWriteScope) || isPeerOrMcpSubject(session.subject))
-    ) {
-      return yield* failEnvironmentScopeRequired(AuthAccessWriteScope);
-    }
-    const sessions = yield* SessionStore.SessionStore;
-    const invalidated = sessions.awaitInvalidation(session.sessionId).pipe(
-      Effect.catchTags({
-        SessionCredentialVerificationError: (error) =>
-          failEnvironmentInternal("internal_error", error).pipe(Effect.ignore),
-      }),
-    );
-
-    if (subPath === "/guards/events") {
-      const disabledRes = yield* checkDevtoolsPluginRoute(subPath);
-      if (disabledRes !== null) return disabledRes;
-      return guardEventsSseResponse(sseLimiter.guards, broker, invalidated);
-    }
-
-    if (subPath === "/devdeck/events") {
-      const devdeckApiPath = buildDevdeckEventPath(new URLSearchParams(url.value.search));
-      if (!isAllowedFleetPath("GET", devdeckApiPath)) {
-        return jsonResponse({ error: "Invalid DevDeck event parameters" }, 400);
-      }
-      if (!nativeFleet) {
-        return jsonResponse({ error: "Native fleet telemetry unavailable" }, 503);
-      }
-      return webStreamToSseResponse(
-        sseLimiter.devdeck,
-        (signal) => nativeFleet.createEventStream(signal, devdeckApiPath),
-        invalidated,
-      );
-    }
-
-    if (subPath === "/jobs/events") {
-      const includeCmdline =
-        session.scopes.includes(AuthDiagnosticsReadScope) && !isPeerOrMcpSubject(session.subject);
-      return webStreamToSseResponse(
-        sseLimiter.jobs,
-        (signal) => jobRegistry.createEventsStream(signal, { includeCmdline }),
-        invalidated,
-      );
-    }
-
-    const disabledShipSse = yield* checkDevtoolsPluginRoute(subPath);
-    if (disabledShipSse !== null) return disabledShipSse;
-    return webStreamToSseResponse(
-      sseLimiter.shipQueue,
-      (signal) =>
-        createShipQueueEventStream(shipQueueGate ? shipQueueGate.combineSignal(signal) : signal),
-      invalidated,
-    );
+  if (isDevtoolsSseRoute(method, subPath)) {
+    return yield* handleDevtoolsSseRoute({
+      subPath,
+      url: url.value,
+      broker,
+      jobRegistry,
+      sseLimiter,
+      nativeFleet,
+      shipQueueGate,
+      hostGuardsGate,
+    });
   }
 
   const routeAuth = requiredScopesForJsonRoute(method, subPath);
@@ -472,11 +341,20 @@ export function makeLayer(deps: DevtoolsDeps = {}) {
       }
 
       const shipQueueGate = yield* makePluginStreamAbortGate((s) => s.plugins.shipQueue.enabled);
+      const hostGuardsGate = yield* makePluginStreamAbortGate((s) => s.plugins.hostGuards.enabled);
 
       return HttpRouter.add(
         "*",
         `${DEVTOOLS_ROUTE_PREFIX}/*`,
-        makeHandler(broker, jobRegistry, sseLimiter, undefined, nativeFleet, shipQueueGate).pipe(
+        makeHandler(
+          broker,
+          jobRegistry,
+          sseLimiter,
+          undefined,
+          nativeFleet,
+          shipQueueGate,
+          hostGuardsGate,
+        ).pipe(
           Effect.catchDefect((defect) =>
             Effect.logError("DevtoolsHttp unhandled defect", defect).pipe(
               Effect.as(

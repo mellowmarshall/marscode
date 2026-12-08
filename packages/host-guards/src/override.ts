@@ -106,6 +106,8 @@ export async function peekPreapprovedGrant(
     readonly guard: string;
     readonly command: ReadonlyArray<string>;
     readonly cwd: string;
+    readonly repo?: string | undefined;
+    readonly target?: string | undefined;
   },
   runtime: OverrideRuntime,
 ): Promise<boolean> {
@@ -117,6 +119,7 @@ export async function peekPreapprovedGrant(
     env,
     testMode: runtime.testMode,
     procFs,
+    t3ServerPid: resolveT3ServerPid({ procFs, socketPath: sock }),
   });
   const threadId = resolveT3ThreadId(env, {
     procFs,
@@ -134,6 +137,8 @@ export async function peekPreapprovedGrant(
     command: input.command,
     cwd: input.cwd,
     bundle,
+    repo: input.repo,
+    target: input.target,
     threadId,
     session: identity.sessionId,
     socketPath: sock,
@@ -149,6 +154,9 @@ export async function requestOverrideGrant(
     readonly cwd: string;
     readonly refusal: string;
     readonly allowBlocking?: boolean | undefined;
+    readonly repo?: string | undefined;
+    readonly target?: string | undefined;
+    readonly noOwnerModal?: boolean | undefined;
     readonly extra?: Readonly<Record<string, unknown>> | undefined;
   },
   runtime: OverrideRuntime,
@@ -173,6 +181,7 @@ export async function requestOverrideGrant(
     env,
     testMode: runtime.testMode,
     procFs,
+    t3ServerPid: resolveT3ServerPid({ procFs, socketPath: sock ?? undefined }),
   });
 
   if (!identity.isAgent && why !== null && hasInteractiveTty(runtime)) {
@@ -192,6 +201,9 @@ export async function requestOverrideGrant(
     );
   }
 
+  // Tier-1 self-fix refusals never open an owner approval modal for agent callers.
+  if (input.noOwnerModal && identity.isAgent) return false;
+
   if (sock !== null) {
     const safeCommand = redactGuardCommand(input.command);
     const bundle = inspectWorktreeBundle({
@@ -207,6 +219,8 @@ export async function requestOverrideGrant(
       command: input.command,
       cwd: input.cwd,
       bundle,
+      repo: input.repo,
+      target: input.target,
       threadId,
       session: identity.sessionId,
       socketPath: sock,
@@ -270,6 +284,8 @@ export async function requestOverrideGrant(
         refusal: input.refusal.split(/\r?\n/, 1)[0] ?? "",
         proposedReason: why,
         bundle,
+        repo: input.repo,
+        target: input.target,
         wait: allowBlocking,
         consumeExisting: true,
         threadId,
@@ -346,17 +362,18 @@ export async function ownerAllowed(
   const env = runtime.env ?? process.env;
   const procFs = runtime.procFs ?? defaultProcFs;
   const writeErr = runtime.writeErr ?? ((s: string) => process.stderr.write(`${s}\n`));
+  const sock = resolveSocketForRuntime(runtime);
   const identity = resolveCallerIdentity({
     env,
     testMode: runtime.testMode === true && options?.testOverride === true,
     procFs,
+    t3ServerPid: resolveT3ServerPid({ procFs, socketPath: sock ?? undefined }),
   });
 
   if (!identity.isAgent && hasInteractiveTty(runtime)) {
     return true;
   }
 
-  const sock = resolveSocketForRuntime(runtime);
   const threadId = resolveT3ThreadId(env, {
     procFs,
     socketPath: sock ?? undefined,
@@ -435,9 +452,11 @@ export function overrideHint(
   cwd: string | undefined,
   runtime: OverrideRuntime,
   state?: OverrideState,
+  options?: { readonly noOwnerModal?: boolean | undefined },
 ): string {
   const env = runtime.env ?? process.env;
   const procFs = runtime.procFs ?? defaultProcFs;
+  const sock = resolveSocketForRuntime(runtime);
   const extra = isOverrideMalformed(env)
     ? `\n  (${OVERRIDE_ENV} is set but is not a reason: write why, in words.)`
     : "";
@@ -445,12 +464,15 @@ export function overrideHint(
     env,
     testMode: runtime.testMode,
     procFs,
+    t3ServerPid: resolveT3ServerPid({ procFs, socketPath: sock ?? undefined }),
   });
   if (identity.isAgent) {
+    if (options?.noOwnerModal) {
+      return `Host guard self-fix refusal (no owner modal). Fix the issue above and re-run.${extra}`;
+    }
     if (state?.lastDeniedInProc) {
       return `Host guard refusal. Override request was denied by the owner.${extra}`;
     }
-    const sock = resolveSocketForRuntime(runtime);
     const threadId = resolveT3ThreadId(env, {
       procFs,
       socketPath: sock ?? undefined,
@@ -460,7 +482,8 @@ export function overrideHint(
       return (
         `Host guard refusal. Request owner approval via MarsCode input request by running ` +
         `${OVERRIDE_ENV}="<why, in words>" <command> directly (do not hand the owner a terminal block). ` +
-        `For several owner-only commands, list them once: HOST_GUARD_OVERRIDE_PLAN=<plan.json> <first command>.${extra}`
+        `For multi-step deploys, request one scoped 30m task grant via marscode-guard task-grant, ` +
+        `or list commands once with HOST_GUARD_OVERRIDE_PLAN=<plan.json> <first command>.${extra}`
       );
     }
     return `Host guard refusal. Contact repository owner to run via terminal if an override is required.${extra}`;

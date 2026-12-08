@@ -45,7 +45,11 @@ def _is_test_install() -> bool:
         from hg_proc import _is_test_install as _proc_is_test_install
         return _proc_is_test_install()
     except ImportError:
-        return os.environ.get("HOST_GUARDS_TEST") == "1"
+        if os.environ.get("HOST_GUARDS_TEST") != "1":
+            return False
+        real_self = os.path.realpath(__file__)
+        tmp_roots = tuple(os.path.realpath(p) + os.sep for p in ("/tmp", "/var/tmp"))
+        return real_self.startswith(tmp_roots)
 
 
 def t3_server_pid() -> int | None:
@@ -76,14 +80,11 @@ def _is_private_owned_dir(path: str, uid: int) -> bool:
 
 
 def _default_socket_dir() -> str:
-    """Matches GuardSocketPath.ts defaultGuardSocketPath() order on Linux/macOS."""
+    """Matches @t3tools/guard-protocol/socket-peer defaultGuardSocketDir() order."""
     uid = os.getuid()
     run_dir = f"/run/user/{uid}"
     if _is_private_owned_dir(run_dir, uid):
         return os.path.realpath(run_dir)
-    xdg = os.environ.get("XDG_RUNTIME_DIR", "").strip()
-    if xdg and _is_private_owned_dir(xdg, uid):
-        return os.path.realpath(xdg)
     return os.path.join(os.path.realpath("/tmp"), f"t3-guard-{uid}")
 
 

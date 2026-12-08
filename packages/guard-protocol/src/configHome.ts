@@ -48,9 +48,12 @@ function passwdHomeDir(): string {
  */
 export function canonicalConfigHomeDir(
   env: Readonly<Record<string, string | undefined>> = process.env,
+  options?: { readonly allowTestOverride?: boolean | undefined },
 ): string {
   if (canonicalConfigHomeDirForTests !== null) return canonicalConfigHomeDirForTests;
-  if (env.HOST_GUARDS_TEST === "1" && env.HOME?.trim()) return env.HOME.trim();
+  if (options?.allowTestOverride === true && env.HOST_GUARDS_TEST === "1" && env.HOME?.trim()) {
+    return env.HOME.trim();
+  }
   return passwdHomeDir();
 }
 

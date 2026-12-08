@@ -87,6 +87,25 @@ describe("classifySecretMessage", () => {
       classifySecretMessage(call({ member: "GetSecrets", body: ["not-an-array"] }), noOwnNames),
     ).toMatchObject({ kind: "getSecrets", paths: [] });
   });
+
+  it("classifies singular org.freedesktop.Secret.Item.GetSecret with its object path", () => {
+    expect(
+      classifySecretMessage(
+        call({
+          interface: "org.freedesktop.Secret.Item",
+          member: "GetSecret",
+          path: "/org/freedesktop/secrets/collection/login/42",
+          body: ["/org/freedesktop/secrets/session/s1"],
+        }),
+        noOwnNames,
+      ),
+    ).toEqual({
+      kind: "getSecrets",
+      sender: ":1.42",
+      interface: "org.freedesktop.Secret.Item",
+      paths: ["/org/freedesktop/secrets/collection/login/42"],
+    });
+  });
 });
 
 describe("isQuietRead", () => {

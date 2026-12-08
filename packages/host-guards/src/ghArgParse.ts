@@ -122,12 +122,16 @@ export function expandNonShellGhAliases(
   return null;
 }
 
-/** Matches a flag with separate, `=`, or attached short value and returns a mutator for `args`. */
+/**
+ * Matches a flag with separate, `=`, attached short value, or short flag bundled after leading
+ * boolean short flags (e.g. `-if`, `-iF`, `-iXPOST` when `bundledBoolChars` includes `"i"`).
+ */
 export function matchGhValueFlag(
   args: string[],
   index: number,
   shortFlag: string | null,
   longFlag: string,
+  bundledBoolChars?: string,
 ): MatchedValueFlag | null {
   const a = args[index]!;
   if (a === longFlag || (shortFlag !== null && a === shortFlag)) {
@@ -173,6 +177,49 @@ export function matchGhValueFlag(
         args[index] = `${shortFlag}${v}`;
       },
     };
+  }
+  if (
+    shortFlag !== null &&
+    shortFlag.length === 2 &&
+    shortFlag.startsWith("-") &&
+    bundledBoolChars &&
+    a.startsWith("-") &&
+    !a.startsWith("--") &&
+    a.length > 2
+  ) {
+    const targetChar = shortFlag[1]!;
+    let pos = 1;
+    while (pos < a.length && bundledBoolChars.includes(a[pos]!)) pos += 1;
+    if (pos > 1 && pos < a.length && a[pos] === targetChar) {
+      const prefix = a.slice(0, pos + 1);
+      const tail = a.slice(pos + 1);
+      if (tail.length === 0) {
+        if (index + 1 >= args.length) return null;
+        return {
+          value: args[index + 1]!,
+          step: 1,
+          setValue: (v) => {
+            args[index + 1] = v;
+          },
+        };
+      }
+      if (tail.startsWith("=")) {
+        return {
+          value: tail.slice(1),
+          step: 0,
+          setValue: (v) => {
+            args[index] = `${prefix}=${v}`;
+          },
+        };
+      }
+      return {
+        value: tail,
+        step: 0,
+        setValue: (v) => {
+          args[index] = `${prefix}${v}`;
+        },
+      };
+    }
   }
   return null;
 }
@@ -248,6 +295,8 @@ export function inspectGhCommandTarget(
   return { slug, repo: here && slug !== null && here.slug === slug ? here : null, baseBranch };
 }
 
+export const GH_API_BUNDLED_BOOLS = "ih";
+
 export function scanGhApiInvocation(args: ReadonlyArray<string>): {
   readonly apiIdx: number;
   readonly endpoint: string;
@@ -268,19 +317,28 @@ export function scanGhApiInvocation(args: ReadonlyArray<string>): {
       if (!endpoint && i + 1 < copy.length) endpoint = copy[i + 1]!;
       break;
     }
-    const mMatch = matchGhValueFlag(copy, i, "-X", "--method");
+    const mMatch = matchGhValueFlag(copy, i, "-X", "--method", GH_API_BUNDLED_BOOLS);
     if (mMatch) {
       method = mMatch.value.toUpperCase();
       i += mMatch.step;
       continue;
     }
     const fMatch =
-      matchGhValueFlag(copy, i, "-f", "--raw-field") ??
-      matchGhValueFlag(copy, i, "-F", "--field") ??
+      matchGhValueFlag(copy, i, "-f", "--raw-field", GH_API_BUNDLED_BOOLS) ??
+      matchGhValueFlag(copy, i, "-F", "--field", GH_API_BUNDLED_BOOLS) ??
       matchGhValueFlag(copy, i, null, "--input");
     if (fMatch) {
       hasBodyBearingFlag = true;
       i += fMatch.step;
+      continue;
+    }
+    const otherMatch =
+      matchGhValueFlag(copy, i, "-H", "--header", GH_API_BUNDLED_BOOLS) ??
+      matchGhValueFlag(copy, i, "-q", "--jq", GH_API_BUNDLED_BOOLS) ??
+      matchGhValueFlag(copy, i, "-t", "--template", GH_API_BUNDLED_BOOLS) ??
+      matchGhValueFlag(copy, i, "-p", "--preview", GH_API_BUNDLED_BOOLS);
+    if (otherMatch) {
+      i += otherMatch.step;
       continue;
     }
     const eq = a.startsWith("-") ? a.indexOf("=") : -1;

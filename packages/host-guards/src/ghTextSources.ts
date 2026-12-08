@@ -3,7 +3,9 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
-import { GH_API_OTHER_VALUE_FLAGS, matchGhValueFlag } from "./ghArgParse.ts";
+import { GH_API_BUNDLED_BOOLS, GH_API_OTHER_VALUE_FLAGS, matchGhValueFlag } from "./ghArgParse.ts";
+
+const HARDENED_ARCHIVE_PATH = "/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin";
 
 const MAX_TEXT_BYTES = 1024 * 1024;
 const BASE64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
@@ -123,6 +125,16 @@ export function collectApiTexts(
     if (i === apiIdx) continue;
     const a = copy[i]!;
     if (a === "--") break;
+    const otherMatch =
+      matchGhValueFlag(copy, i, "-X", "--method", GH_API_BUNDLED_BOOLS) ??
+      matchGhValueFlag(copy, i, "-H", "--header", GH_API_BUNDLED_BOOLS) ??
+      matchGhValueFlag(copy, i, "-q", "--jq", GH_API_BUNDLED_BOOLS) ??
+      matchGhValueFlag(copy, i, "-t", "--template", GH_API_BUNDLED_BOOLS) ??
+      matchGhValueFlag(copy, i, "-p", "--preview", GH_API_BUNDLED_BOOLS);
+    if (otherMatch) {
+      i += otherMatch.step;
+      continue;
+    }
     const eq = a.startsWith("-") ? a.indexOf("=") : -1;
     if (GH_API_OTHER_VALUE_FLAGS.has(eq === -1 ? a : a.slice(0, eq))) {
       if (eq === -1) i += 1;
@@ -134,8 +146,8 @@ export function collectApiTexts(
       i += input.step;
       continue;
     }
-    const raw = matchGhValueFlag(copy, i, "-f", "--raw-field");
-    const typed = raw ? null : matchGhValueFlag(copy, i, "-F", "--field");
+    const raw = matchGhValueFlag(copy, i, "-f", "--raw-field", GH_API_BUNDLED_BOOLS);
+    const typed = raw ? null : matchGhValueFlag(copy, i, "-F", "--field", GH_API_BUNDLED_BOOLS);
     const field = raw ?? typed;
     if (!field) continue;
     i += field.step;
@@ -223,16 +235,19 @@ function collectArchiveTexts(out: CollectedText, abs: string): boolean {
   const isZip = !isTar && ZIP_EXT_RE.test(abs);
   if (!isTar && !isZip) return false;
   const name = NodePath.basename(abs);
+  const archiveEnv = { ...process.env, PATH: HARDENED_ARCHIVE_PATH };
   let listRes = isTar
     ? NodeChildProcess.spawnSync("tar", ["-tf", abs], {
         encoding: "utf8",
         timeout: 30_000,
         maxBuffer: 8 * 1024 * 1024,
+        env: archiveEnv,
       })
     : NodeChildProcess.spawnSync("unzip", ["-Z1", abs], {
         encoding: "utf8",
         timeout: 30_000,
         maxBuffer: 8 * 1024 * 1024,
+        env: archiveEnv,
       });
   let usePythonZip = false;
   if (isZip && listRes.error && (listRes.error as NodeJS.ErrnoException).code === "ENOENT") {
@@ -241,6 +256,7 @@ function collectArchiveTexts(out: CollectedText, abs: string): boolean {
       encoding: "utf8",
       timeout: 30_000,
       maxBuffer: 8 * 1024 * 1024,
+      env: archiveEnv,
     });
   }
   if (
@@ -257,15 +273,18 @@ function collectArchiveTexts(out: CollectedText, abs: string): boolean {
     ? NodeChildProcess.spawnSync("tar", ["-xOf", abs], {
         timeout: 60_000,
         maxBuffer: MAX_ARCHIVE_STREAM_BYTES,
+        env: archiveEnv,
       })
     : usePythonZip
       ? NodeChildProcess.spawnSync("python3", ["-c", PY_ZIP_STREAM, abs], {
           timeout: 60_000,
           maxBuffer: MAX_ARCHIVE_STREAM_BYTES,
+          env: archiveEnv,
         })
       : NodeChildProcess.spawnSync("unzip", ["-p", abs], {
           timeout: 60_000,
           maxBuffer: MAX_ARCHIVE_STREAM_BYTES,
+          env: archiveEnv,
         });
   if (
     streamRes.error ||

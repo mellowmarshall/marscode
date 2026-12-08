@@ -241,6 +241,7 @@ export function decideInstallTokens(
       const dataDir = NodePath.join(config.dataRoot, repoName);
       return {
         verdict: "deny",
+        noOwnerModal: true,
         reason:
           `home-dev-install-guard: refusing \`git worktree add\` under ${config.sourceRoot} for ${repoName}.\n` +
           `  Create worktrees under ${dataDir}/<name> instead.`,
@@ -266,6 +267,7 @@ export function decideInstallTokens(
     if (!repoName) continue;
     return {
       verdict: "deny",
+      noOwnerModal: true,
       reason:
         `home-dev-install-guard: refusing \`${NodePath.basename(command[0]!)}\` install inside ${dir}.\n` +
         `  ${formatRemediation(repoName, config)}`,
@@ -292,7 +294,7 @@ export function extractPackageScript(
   cwd: string,
 ): { readonly script: string | null; readonly directory: string } {
   const base = NodePath.basename(manager);
-  if (base !== "pnpm" && base !== "npm") {
+  if (base !== "pnpm" && base !== "npm" && base !== "vp" && base !== "yarn" && base !== "bun") {
     return { script: null, directory: cwd };
   }
   let directory = cwd;
@@ -326,7 +328,7 @@ export function extractPackageScript(
   if (cmd === "test" || cmd === "t" || cmd === "tst") {
     return { script: "test", directory };
   }
-  if (base === "pnpm" && !PM_BUILTINS.has(cmd)) {
+  if ((base === "pnpm" || base === "yarn" || base === "bun") && !PM_BUILTINS.has(cmd)) {
     return { script: cmd, directory };
   }
   return { script: null, directory };

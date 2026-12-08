@@ -89,8 +89,11 @@ import {
   ProjectSearchEntriesError,
   ProjectWriteFileError,
   ProjectMutationError,
+  ProviderDriverKind,
   ProviderUploadFeedbackError,
   ProviderSetupError,
+  ServerProviderUpdateError,
+  TrimmedNonEmptyString,
   RelayClientInstallFailedError,
   type RelayClientInstallProgressEvent,
   type CompactServerConfig,
@@ -138,6 +141,7 @@ import * as ServerConfig from "./config.ts";
 import * as EnvironmentTheme from "./environmentTheme.ts";
 import * as Keybindings from "./keybindings.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
+import * as ManagedProviders from "./policy/managedProviders.ts";
 import * as ThreadManagementService from "./orchestration-v2/ThreadManagementService.ts";
 import * as ThreadViewers from "./orchestration-v2/ThreadViewers.ts";
 import * as CommandOutputHub from "./orchestration-v2/CommandOutputHub.ts";
@@ -3079,9 +3083,36 @@ export const layerWsRpc = (
         [WS_METHODS.serverPrepareAcpRegistryAgent]: (input) =>
           Effect.annotateCurrentSpan({ "acp_registry.agent_id": input.agentId }).pipe(
             Effect.andThen(
-              acpRegistryCatalog
-                .prepare(input)
-                .pipe(Effect.mapError(AcpRegistrySupport.toAcpRegistryOperationError)),
+              Effect.suspend(() => {
+                const acpDriver = ProviderDriverKind.make("acpRegistry");
+                const disallowed = ManagedProviders.disallowedDriverReason(
+                  serverSettings.managedPolicy,
+                  acpDriver,
+                );
+                if (disallowed !== undefined) {
+                  return Effect.fail(
+                    new AcpRegistryOperationError({
+                      reason: "install_failed",
+                      message: disallowed,
+                    }),
+                  );
+                }
+                const lockedFields =
+                  serverSettings.managedPolicy?.limits?.providers?.lockedInstanceFields?.[
+                    acpDriver
+                  ] ?? [];
+                if (lockedFields.includes("commandPath") || lockedFields.includes("binaryPath")) {
+                  return Effect.fail(
+                    new AcpRegistryOperationError({
+                      reason: "install_failed",
+                      message: `${serverSettings.managedPolicy?.organization ?? "Your organization"}'s policy locks ACP registry agent executables.`,
+                    }),
+                  );
+                }
+                return acpRegistryCatalog
+                  .prepare(input)
+                  .pipe(Effect.mapError(AcpRegistrySupport.toAcpRegistryOperationError));
+              }),
             ),
           ),
         [WS_METHODS.serverUninstallAcpRegistryManagedBinary]: (input) =>
@@ -3337,7 +3368,34 @@ export const layerWsRpc = (
               ),
           ),
         [WS_METHODS.serverUpdateProvider]: (input) =>
-          providerMaintenanceRunner.updateProvider(input),
+          Effect.suspend(() => {
+            const driver = typeof input === "string" ? input : input.provider;
+            const disallowed = ManagedProviders.disallowedDriverReason(
+              serverSettings.managedPolicy,
+              driver,
+            );
+            if (disallowed !== undefined) {
+              return Effect.fail(
+                new ServerProviderUpdateError({
+                  provider: driver,
+                  reason: TrimmedNonEmptyString.make(disallowed),
+                }),
+              );
+            }
+            const lockedFields =
+              serverSettings.managedPolicy?.limits?.providers?.lockedInstanceFields?.[driver] ?? [];
+            if (lockedFields.includes("binaryPath")) {
+              return Effect.fail(
+                new ServerProviderUpdateError({
+                  provider: driver,
+                  reason: TrimmedNonEmptyString.make(
+                    `${serverSettings.managedPolicy?.organization ?? "Your organization"}'s policy locks the executable for this provider.`,
+                  ),
+                }),
+              );
+            }
+            return providerMaintenanceRunner.updateProvider(input);
+          }),
         [WS_METHODS.providerConsumeResetCredit]:
           /* Request instrumentation already owns the span; keep this helper in that context. */
           Effect.fnUntraced(function* (input) {

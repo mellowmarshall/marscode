@@ -3,12 +3,16 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
+import type * as NodeStream from "node:stream";
 
 import type { SubcommandIo } from "./cliSubcommands.ts";
 import {
+  finalizeDeployState,
   loadDeployRepo,
   prepareCleanDeployWorktree,
   resolveDeployTargetEnv,
+  updateStateAfterStep,
+  verifyDeployApprovalForRun,
   type DeployRepo,
 } from "./deployCheckout.ts";
 import {
@@ -24,7 +28,6 @@ import {
   writeRepoDeployState,
   type DeployEnvTarget,
   type RepoDeployRun,
-  type RepoDeployState,
 } from "./deployState.ts";
 import { defaultPassDeps, runPass } from "./passCli.ts";
 import { runPassRun } from "./passRun.ts";
@@ -44,6 +47,8 @@ export interface ExecuteDeployInput {
   readonly runId?: string | undefined;
   readonly logFile?: string | undefined;
   readonly approvalFile?: string | undefined;
+  /** When running inside the multi-repo worker, anchor the broker deploy grant to the spawned deploy child PID. */
+  readonly anchorChildToBroker?: boolean | undefined;
   readonly threadId?: string | undefined;
   readonly actor?: string | undefined;
   readonly io: SubcommandIo;
@@ -75,6 +80,9 @@ async function runDeployStepCommand(input: {
   readonly targetEnv: "default" | "test" | "prod";
   readonly logFile?: string | undefined;
   readonly approvalFile?: string | undefined;
+  readonly onDeployChildSpawned?:
+    | ((input: { readonly repo: string; readonly childPid: number }) => Promise<void> | void)
+    | undefined;
   readonly io: SubcommandIo;
 }): Promise<number> {
   const resolved = resolveStepArgv(input.deployTree, input.cmdline);
@@ -115,11 +123,36 @@ async function runDeployStepCommand(input: {
       logFd = NodeFS.openSync(input.logFile, "a", 0o600);
     }
     return await new Promise<number>((resolve) => {
-      const child = NodeChildProcess.spawn(command!, args, {
+      const useAnchorBarrier = Boolean(input.onDeployChildSpawned) && NodeFS.existsSync("/bin/sh");
+      const spawnCmd = useAnchorBarrier ? "/bin/sh" : command!;
+      const spawnArgs = useAnchorBarrier
+        ? ["-c", 'IFS= read -r _ <&3 || true; exec 3<&-; exec "$@"', "_", command!, ...args]
+        : args;
+      const baseStdio: Array<NodeChildProcess.IOType | number> =
+        logFd !== undefined ? ["ignore", logFd, logFd] : ["inherit", "inherit", "inherit"];
+      const child = NodeChildProcess.spawn(spawnCmd, spawnArgs, {
         cwd: input.deployTree,
-        stdio: logFd !== undefined ? ["ignore", logFd, logFd] : "inherit",
+        stdio: useAnchorBarrier ? [...baseStdio, "pipe"] : baseStdio,
         env,
       });
+      if (useAnchorBarrier) {
+        const gate = child.stdio[3] as NodeStream.Writable | null | undefined;
+        gate?.on("error", () => {});
+        const releaseGate = () => {
+          try {
+            gate?.end("\n");
+          } catch {
+            // ignore EPIPE if child exited early
+          }
+        };
+        if (child.pid && child.pid > 1) {
+          void Promise.resolve(input.onDeployChildSpawned!({ repo: repoKey, childPid: child.pid }))
+            .catch(() => {})
+            .finally(releaseGate);
+        } else {
+          releaseGate();
+        }
+      }
       let settled = false;
       const done = (code: number) => {
         if (settled) return;
@@ -139,72 +172,6 @@ async function runDeployStepCommand(input: {
   } finally {
     if (logFd !== undefined) NodeFS.closeSync(logFd);
   }
-}
-
-function updateStateAfterStep(input: {
-  readonly root: string;
-  readonly repo: DeployRepo;
-  readonly stepEnv: "default" | "test" | "prod";
-  readonly now: string;
-}): RepoDeployState {
-  const existing = readRepoDeployState(input.root, input.repo.repoKey);
-  const base: RepoDeployState = existing ?? {
-    version: 1,
-    repo: input.repo.repoKey,
-    primary: input.repo.primary,
-  };
-  const next: RepoDeployState = {
-    ...base,
-    primary: input.repo.primary,
-    ...(input.stepEnv === "test"
-      ? { testSha: input.repo.sha, testDeployedAt: input.now }
-      : input.stepEnv === "prod"
-        ? { prodSha: input.repo.sha, prodDeployedAt: input.now }
-        : { defaultSha: input.repo.sha, defaultDeployedAt: input.now }),
-  };
-  writeRepoDeployState(input.root, input.repo.repoKey, next);
-  return next;
-}
-
-function finalizeDeployState(input: {
-  readonly root: string;
-  readonly repo: DeployRepo;
-  readonly runRecord: RepoDeployRun;
-  readonly ok: boolean;
-  readonly exitCode: number;
-  readonly error?: string | undefined;
-  readonly now: string;
-}): void {
-  const existing = readRepoDeployState(input.root, input.repo.repoKey);
-  const base: RepoDeployState = existing ?? {
-    version: 1,
-    repo: input.repo.repoKey,
-    primary: input.repo.primary,
-  };
-  const finished: RepoDeployRun = {
-    ...input.runRecord,
-    status: input.ok ? "done" : "failed",
-    endedAt: input.now,
-    exitCode: input.exitCode,
-    ...(input.error ? { error: input.error } : {}),
-  };
-  let nextPrompt = base.prompt ?? null;
-  if (input.ok && nextPrompt && nextPrompt.sha === input.repo.sha) {
-    const clearPrompt =
-      input.runRecord.env === "default" ||
-      input.runRecord.env === "prod" ||
-      input.runRecord.env === "both" ||
-      (input.runRecord.env === "test" &&
-        (!input.repo.targets.prod || base.prodSha === input.repo.sha));
-    if (clearPrompt) nextPrompt = null;
-  }
-  writeRepoDeployState(input.root, input.repo.repoKey, {
-    ...base,
-    primary: input.repo.primary,
-    prompt: nextPrompt,
-    activeRun: null,
-    lastRun: finished,
-  });
 }
 
 async function runDeployGateIfDeclared(input: {
@@ -281,6 +248,22 @@ export async function executeRepoDeploy(input: ExecuteDeployInput): Promise<Exec
   if (input.expectedSha && loaded.sha !== input.expectedSha) {
     const error = `${loaded.ref} moved from ${input.expectedSha.slice(0, 7)} to ${loaded.sha.slice(0, 7)}; refresh before deploying`;
     return earlyFail(error, 1, { repo: loaded.repoKey, env: resolved.env, sha: loaded.sha });
+  }
+
+  const verified = verifyDeployApprovalForRun({
+    approvalFile: input.approvalFile,
+    repo: loaded.repoKey,
+    env: resolved.env,
+    commitSha: loaded.sha,
+    pubkeyPath: input.deps.deployApprovalPubkeyPath,
+    clockNowIso: input.deps.clock.now(),
+  });
+  if (!verified.ok) {
+    return earlyFail(verified.error, 1, {
+      repo: loaded.repoKey,
+      env: resolved.env,
+      sha: loaded.sha,
+    });
   }
 
   const lockPath = repoDeployLockPath(input.root, loaded.repoKey);
@@ -374,7 +357,7 @@ export async function executeRepoDeploy(input: ExecuteDeployInput): Promise<Exec
       deps: input.deps,
     });
     if (gate !== 0) {
-      const error = `the deploy gate of ${loaded.repoKey} failed; nothing was deployed`;
+      const error = `the deploy gate of ${loaded.decl.repo || loaded.primary} failed; nothing was deployed`;
       input.io.stderr(`ship-queue: ${error}\n`);
       appendLogText(input.logFile, `ship-queue: ${error}\n`);
       finalizeDeployState({
@@ -427,6 +410,9 @@ export async function executeRepoDeploy(input: ExecuteDeployInput): Promise<Exec
         targetEnv: phase.env,
         logFile: input.logFile,
         approvalFile: input.approvalFile,
+        ...(input.anchorChildToBroker && input.deps.onDeployChildSpawned
+          ? { onDeployChildSpawned: input.deps.onDeployChildSpawned }
+          : {}),
         io: input.io,
       });
       if (exitCode !== 0) {

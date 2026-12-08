@@ -31,22 +31,60 @@ const EAS_READS: ReadonlyArray<string> = [
   "channel:view",
   "branch:list",
   "branch:view",
+  "device:list",
+  "device:view",
+  "webhook:list",
+  "webhook:view",
+  "metadata:pull",
   "fingerprint:",
   "account:view",
 ];
 
+const EAS_VALUE_FLAGS = new Set([
+  "-p",
+  "--profile",
+  "--platform",
+  "-b",
+  "--branch",
+  "--channel",
+  "-m",
+  "--message",
+  "--cwd",
+  "--runtime-version",
+  "--limit",
+  "--offset",
+  "--status",
+  "--distribution",
+  "--build-profile",
+  "-e",
+  "--environment",
+]);
+
 const EAS_OTA_WRITES: ReadonlyArray<string> = ["update", "update:", "env:exec"];
 
 function extractEasSubcommand(args: ReadonlyArray<string>): string | null {
-  const firstWord = args.find((a) => !a.startsWith("-")) ?? null;
+  for (let i = 0; i < args.length; i += 1) {
+    const a = args[i]!;
+    if (a === "--") {
+      return args[i + 1] ?? null;
+    }
+    if (a.startsWith("-")) {
+      const eq = a.indexOf("=");
+      const flag = eq === -1 ? a : a.slice(0, eq);
+      if (eq === -1 && EAS_VALUE_FLAGS.has(flag)) {
+        i += 1;
+      }
+      continue;
+    }
+    return a;
+  }
   if (
-    firstWord === null &&
     args.length > 0 &&
     (args[0] === "--version" || args[0] === "-v" || args[0] === "--help" || args[0] === "-h")
   ) {
     return args[0];
   }
-  return firstWord;
+  return null;
 }
 
 function matchesCommandSet(cmd: string | null, patterns: ReadonlyArray<string>): boolean {
@@ -169,6 +207,7 @@ export function decideReleaseGuard(
 
   return {
     verdict: "deny",
+    ...(repo && repo.slug !== "?" ? { repo: repo.slug } : {}),
     reason:
       `host release guard: refusing \`eas ${command}\` outside a declared ${kind} release drill: ` +
       "OTA updates run only under a repo's OTA drill; builds, submissions and every other write only under its store drill.\n" +

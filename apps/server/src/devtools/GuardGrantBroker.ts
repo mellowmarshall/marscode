@@ -1,6 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off globalTimers:off globalDate:off - Server-owned 0600 Unix socket broker matching @t3tools/guard-protocol.
-import * as NodeFS from "node:fs";
-import * as NodeNet from "node:net";
+import type * as NodeNet from "node:net";
 
 import type {
   SignDeployApprovalInput,
@@ -37,6 +36,7 @@ import {
   type SetAutoDeployInput,
   type SetAutoDeployResult,
 } from "./GuardDeployAutoStore.ts";
+import { signAndAuditDeployApproval } from "./GuardDeployProtocol.ts";
 import { GuardGrantStore } from "./GuardGrantStore.ts";
 import { defaultResolvePeerThreadId, type PeerThreadResolution } from "./GuardPeerIdentity.ts";
 import { readCachedPlaybookRepos, type PlaybookDiscoveryRoots } from "./PlaybookRepoDiscovery.ts";
@@ -54,6 +54,7 @@ import {
   type SystemOwnerApprovalInput,
 } from "./GuardSystemApproval.ts";
 import {
+  bindGuardUnixServer,
   defaultGuardSocketPath,
   ensurePrivateParentDir,
   removeStaleGuardSocket,
@@ -97,7 +98,7 @@ export class GuardGrantBroker {
   ) => Promise<PeerThreadResolution>;
   private readonly hasCustomResolver: boolean;
   private readonly queueWorkerTrust: QueueWorkerTrust;
-  private readonly jobBindings = new GuardJobBindings();
+  private readonly jobBindings: GuardJobBindings;
   private readonly notifyThread: ((notice: GuardThreadNotice) => void) | undefined;
 
   private server: NodeNet.Server | null = null;
@@ -138,6 +139,7 @@ export class GuardGrantBroker {
     });
     this.hasCustomResolver = options.resolvePeerThreadId !== undefined;
     this.queueWorkerTrust = options.queueWorkerTrust ?? defaultQueueWorkerTrust();
+    this.jobBindings = new GuardJobBindings({ signingStateDir: options.signingStateDir });
     this.notifyThread = options.notifyThread;
     const getTrustedCodexAppServers = options.getTrustedCodexAppServers;
     this.resolvePeerThreadId =
@@ -221,37 +223,21 @@ export class GuardGrantBroker {
       queueWorkerTrust: this.queueWorkerTrust,
       jobBindings: this.jobBindings,
       lookupRequestStatus: (reqId, tid) => this.requestStatuses.lookup(this.pending, reqId, tid),
-      onJobMerged: async ({ repo, branch, pr }) => {
+      onJobMerged: async ({ repo, branch, pr, worktree }) => {
         const byBranch = await this.invalidateRepoBranch(repo, branch, "pr-merged");
         const byPr = pr !== undefined ? await this.invalidateRepoPr(repo, pr, "pr-merged") : 0;
-        return byBranch + byPr;
+        const byWorktree = worktree ? this.store.tasks.revokeByWorktree(repo, worktree) : 0;
+        if (byWorktree > 0) await this.broadcastGrantsChanged();
+        return byBranch + byPr + byWorktree;
       },
     };
 
-    const server = NodeNet.createServer((socket) =>
-      attachGuardSocketReader(socket, this.activeSockets, protocolCtx),
+    const { server, boundStat } = await bindGuardUnixServer(
+      this.socketPath,
+      MAX_CONNECTIONS,
+      (socket) => attachGuardSocketReader(socket, this.activeSockets, protocolCtx),
     );
-    server.maxConnections = MAX_CONNECTIONS;
-    await new Promise<void>((resolve, reject) => {
-      const onError = (err: Error) => {
-        server.removeListener("listening", onListening);
-        reject(err);
-      };
-      const onListening = () => {
-        server.removeListener("error", onError);
-        try {
-          NodeFS.chmodSync(this.socketPath, 0o600);
-          const st = NodeFS.lstatSync(this.socketPath);
-          this.boundStat = { dev: st.dev, ino: st.ino };
-        } catch {
-          // best-effort; parent dir is 0700
-        }
-        resolve();
-      };
-      server.once("error", onError);
-      server.once("listening", onListening);
-      server.listen(this.socketPath);
-    });
+    this.boundStat = boundStat;
     if (this.closed || gen !== this.listenGeneration) {
       await new Promise<void>((resolve) => server.close(() => resolve()));
       this.unlinkOwnedSocket();
@@ -387,22 +373,37 @@ export class GuardGrantBroker {
 
   /** Mints an offline-verifiable Ed25519 owner deploy approval bound to repo, env, and commit SHA. */
   signDeployApproval(input: SignDeployApprovalInput): SignDeployApprovalResult {
-    const signed = this.store.signDeployApproval(input);
-    if (!signed.ok) return signed;
-    const p = signed.envelope.payload;
-    this.store.recordEvent({
-      ts: p.approvedAt,
-      eventType: "approved",
-      grantId: p.approvalId,
-      threadId: p.threadId,
-      guard: "ship-queue-deploy",
-      scope: "once",
-      argvSha256: "",
-      command: ["ship-queue", "deploy", p.repo, "--env", p.env, "--sha", p.commitSha],
-      summary: `${p.repo} deploy ${p.env} ${p.commitSha.slice(0, 7)}`,
-      reason: `deploy approved in T3 Code (${p.env})`,
+    return signAndAuditDeployApproval(this.store, input);
+  }
+
+  bindSystemJob(input: {
+    readonly jobId: string;
+    readonly worktree: string;
+    readonly branch: string;
+  }) {
+    return this.jobBindings.bindSystem(this.queueWorkerTrust.queueRoot, input);
+  }
+
+  registerDeployTaskGrant(input: {
+    readonly repo: string;
+    readonly env: string;
+    readonly approvedVia: string;
+    readonly reason: string;
+    readonly ownerWorkerPid?: number | undefined;
+    readonly anchorPid?: number | undefined;
+    readonly anchorStartTicks?: string | undefined;
+  }) {
+    const grant = this.store.tasks.registerDeployGrant({
+      repo: input.repo,
+      env: input.env,
+      approvedVia: input.approvedVia,
+      reason: input.reason,
+      ownerWorkerPid: input.ownerWorkerPid,
+      anchorPid: input.anchorPid,
+      anchorStartTicks: input.anchorStartTicks,
     });
-    return signed;
+    if (grant) void this.broadcastGrantsChanged();
+    return grant;
   }
 
   resolveRequest(requestId: string, input: GuardResolveInput): GuardResolveResult {

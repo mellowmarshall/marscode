@@ -41,7 +41,7 @@ function sendRpc(
 
 describe("GuardGrantBroker bundled content-digest approvals & SQLite persistence", () => {
   it.effect(
-    "reuses Ed25519-signed bundled approval across CI resubmits and later protected edits on the branch, invalidates on PR merge, and forces whole-commit gates to once-only",
+    "reuses Ed25519-signed bundled approval across CI resubmits and identical-diff playbook checks, rejects altered protected diffs, invalidates on PR merge, and forces whole-commit gates to once-only",
     () =>
       Effect.gen(function* () {
         yield* runMigrations();
@@ -321,8 +321,8 @@ describe("GuardGrantBroker bundled content-digest approvals & SQLite persistence
           expect(resubmitResp.grant_id).toBe(resp1.grant_id);
           expect(broker.listPending()).toHaveLength(0);
 
-          // 3. The approval covers the pull request: a later protected edit on the same branch
-          //    needs no new approval, and another branch has none.
+          // 3. v3 bundle keys bind to the exact protected diff: editing protected files after
+          //    approval requires fresh owner approval, and another branch has none.
           const diffSha2 = canonicalProtectedDiffSha256(
             "diff --git a/host-guards/exceptions.json\n+marscode\n+later",
           );
@@ -338,12 +338,11 @@ describe("GuardGrantBroker bundled content-digest approvals & SQLite persistence
               }),
             );
           const laterEdit = yield* check({ ...bundle1, protected_diff_sha256: diffSha2 });
-          expect(laterEdit.ok).toBe(true);
-          expect(laterEdit.grant_id).toBe(resp1.grant_id);
+          expect(laterEdit.ok).toBe(false);
           expect((yield* check({ ...bundle1, branch: "issue-9999" })).ok).toBe(false);
 
-          // `playbook check` asks with the same pull request's bundle: it gets the approval the
-          // ship queue's window stored, and no second window opens.
+          // `playbook check` asking with the identical protected diff reuses the ship-queue grant
+          // (no second modal), while a different protected file or diff must re-ask.
           const fromPlaybook = yield* Effect.promise(() =>
             sendRpc(sockPath, {
               v: 1,
@@ -355,9 +354,7 @@ describe("GuardGrantBroker bundled content-digest approvals & SQLite persistence
               refusal: "ratchet: contract optimization removed",
               bundle: {
                 ...bundle1,
-                gates: [{ gate_id: "playbook-declaration", reason: "playbook.json modified" }],
-                protected_paths: ["playbook.json"],
-                protected_diff_sha256: diffSha2,
+                gates: [{ gate_id: "playbook-declaration", reason: "exceptions.json modified" }],
               },
             }),
           );

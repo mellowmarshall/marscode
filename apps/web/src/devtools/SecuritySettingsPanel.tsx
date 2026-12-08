@@ -246,7 +246,7 @@ function SecuritySettingsPanelInner() {
           <div className="overflow-hidden rounded-[inherit]">
             <p className="px-3 py-3 text-xs text-muted-foreground sm:px-4">
               {gt(
-                "All live T3 approvals on this environment: bundled protected-diff guard grants and 24-hour password or secret access.",
+                "All live T3 approvals on this environment: scoped 30-minute task grants, bundled protected-diff guard grants, and 24-hour password or secret access.",
               )}
             </p>
             {activeGrants.length === 0 ? (
@@ -275,7 +275,9 @@ function SecuritySettingsPanelInner() {
                           <span className="rounded-full bg-muted/80 px-1.5 py-0.5 font-mono text-3xs text-muted-foreground dark:bg-code">
                             {grant.kind === "secret_access"
                               ? gt("24h Secret")
-                              : gt("Protected Diff")}
+                              : grant.kind === "task_grant"
+                                ? gt("30m Task")
+                                : gt("Protected Diff")}
                           </span>
                         </div>
                         <div className="mt-0.5 flex flex-wrap gap-x-3 gap-y-0.5 font-mono text-2xs text-muted-foreground tabular-nums">
@@ -283,6 +285,14 @@ function SecuritySettingsPanelInner() {
                           {grant.kind === "guard_bundle" ? (
                             <span>
                               {grant.repo} · {grant.branch}
+                              {grant.useCount > 0
+                                ? ` · ${gt("{count}× used", { count: grant.useCount })}`
+                                : ""}
+                            </span>
+                          ) : grant.kind === "task_grant" ? (
+                            <span>
+                              {grant.repo} · {grant.capabilities.join(", ")}
+                              {grant.targets.length > 0 ? ` (${grant.targets.join(", ")})` : ""}
                               {grant.useCount > 0
                                 ? ` · ${gt("{count}× used", { count: grant.useCount })}`
                                 : ""}

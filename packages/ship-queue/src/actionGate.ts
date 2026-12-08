@@ -1,10 +1,12 @@
-// @effect-diagnostics globalDate:off - Bounded owner-action wait (`ACTION_REQUIRED`) with expiry and explicit denial handling.
+// @effect-diagnostics globalDate:off - Bounded owner-action wait (`ACTION_REQUIRED`) with expiry, OSV waiver polling, and non-blocking idle detection.
+import { computeOsvWaiverKey } from "@t3tools/guard-protocol/digests";
+
 import { protectedDiffDigest } from "./houseGate.ts";
-import { updateJob } from "./jobStore.ts";
+import { cancelRequested, updateJob } from "./jobStore.ts";
 import type { JobRecord, ShipQueueDeps } from "./types.ts";
 
-/** Default owner approval window when the broker does not return an explicit `expires_at` (matches GuardGrantBroker's 5m timeout). */
-export const DEFAULT_ACTION_WAIT_MS = 5 * 60_000;
+/** Default owner approval window when the broker does not return an explicit `expires_at` (4 hours). */
+export const DEFAULT_ACTION_WAIT_MS = 4 * 60 * 60_000;
 /** Grace past the broker's `expires_at` so a last-second approval click never races auto-expiry. */
 export const ACTION_EXPIRY_GRACE_MS = 5_000;
 const ACTION_RECHECK_MS = 10_000;
@@ -42,24 +44,43 @@ export function resolveActionDeadlineIso(job: JobRecord): string | null {
   return new Date(anchorMs + DEFAULT_ACTION_WAIT_MS).toISOString();
 }
 
+/** True while a job parked on `waiting_for: "action"` does not need immediate worker attention, letting sibling PRs advance. */
+export function isActionHoldIdle(deps: ShipQueueDeps, job: JobRecord): boolean {
+  if (job.state !== "waiting" || job.waiting_for !== "action") return false;
+  if (cancelRequested(deps.root, job.id)) return false;
+  const now = deps.clock.now();
+  const deadlineIso = resolveActionDeadlineIso(job);
+  const nowMs = Date.parse(now);
+  const deadlineMs = deadlineIso ? Date.parse(deadlineIso) : Number.NaN;
+  if (Number.isFinite(nowMs) && Number.isFinite(deadlineMs) && nowMs >= deadlineMs) return false;
+  const last = lastActionCheck.get(job.id);
+  if (last === undefined) return false;
+  return elapsedMs(last, now) < ACTION_RECHECK_MS;
+}
+
 /** Parks a job on `waiting_for: "action"` with an explicit deadline so missed approvals auto-fail. */
 export function parkJobOnAction(
   deps: ShipQueueDeps,
   job: JobRecord,
   action: {
     readonly digestChanged: boolean;
+    readonly actionKind?: "bundle" | "osv" | undefined;
+    readonly osvAdvisories?: ReadonlyArray<string> | undefined;
     readonly requestId?: string | undefined;
     readonly expiresAt?: string | undefined;
   },
 ): JobRecord {
+  const now = deps.clock.now();
+  lastActionCheck.set(job.id, now);
   if (job.waiting_for === "action" && !action.digestChanged && job.action_expires_at) {
     return updateJob(deps.root, job.id, {
       state: "waiting",
       waiting_for: "action",
+      ...(action.actionKind ? { action_kind: action.actionKind } : {}),
+      ...(action.osvAdvisories ? { action_osv_advisories: action.osvAdvisories } : {}),
       ...(action.requestId ? { action_request_id: action.requestId } : {}),
     });
   }
-  const now = deps.clock.now();
   const nowMs = Date.parse(now);
   const brokerExpiresMs = action.expiresAt ? Date.parse(action.expiresAt) : Number.NaN;
   const deadlineMs = Number.isFinite(brokerExpiresMs)
@@ -69,6 +90,8 @@ export function parkJobOnAction(
     state: "waiting",
     waiting_for: "action",
     waiting_since: now,
+    ...(action.actionKind ? { action_kind: action.actionKind } : {}),
+    ...(action.osvAdvisories ? { action_osv_advisories: action.osvAdvisories } : {}),
     action_request_id: action.requestId,
     action_expires_at: new Date(deadlineMs).toISOString(),
   });
@@ -99,24 +122,48 @@ export async function checkParkedAction(
     clearActionCheckState(job.id);
     return { kind: "approved" };
   }
-  const bundle = await deps.guard.inspect({
-    worktree: job.worktree,
-    branch: job.branch,
-    baseRef: job.rebased_onto,
-    repo: job.repo,
-  });
-  if (!bundle || protectedDiffDigest(bundle) !== job.action_digest) {
-    clearActionCheckState(job.id);
-    return { kind: "approved" };
+
+  let grant;
+  if (job.action_kind === "osv") {
+    const advisories = job.action_osv_advisories ?? [];
+    if (
+      advisories.length === 0 ||
+      computeOsvWaiverKey(advisories) !== job.action_digest ||
+      !deps.guard.checkOsvWaiver
+    ) {
+      clearActionCheckState(job.id);
+      return { kind: "approved" };
+    }
+    grant = await deps.guard.checkOsvWaiver({
+      worktree: job.worktree,
+      branch: job.branch,
+      advisories,
+      jobId: job.id,
+      consume: false,
+      ...(job.action_request_id ? { requestId: job.action_request_id } : {}),
+    });
+  } else {
+    const bundle = await deps.guard.inspect({
+      worktree: job.worktree,
+      branch: job.branch,
+      baseRef: job.rebased_onto,
+      repo: job.repo,
+    });
+    if (!bundle || protectedDiffDigest(bundle) !== job.action_digest) {
+      clearActionCheckState(job.id);
+      return { kind: "approved" };
+    }
+    grant = await deps.guard.check({
+      worktree: job.worktree,
+      branch: job.branch,
+      bundle,
+      jobId: job.id,
+      consume: false,
+      ...(job.action_request_id ? { requestId: job.action_request_id } : {}),
+    });
   }
-  const grant = await deps.guard.check({
-    worktree: job.worktree,
-    branch: job.branch,
-    bundle,
-    jobId: job.id,
-    consume: false,
-    ...(job.action_request_id ? { requestId: job.action_request_id } : {}),
-  });
+
+  const label = job.action_kind === "osv" ? "OSV waiver" : "protected diff";
   if (grant.ok) {
     clearActionCheckState(job.id);
     return { kind: "approved" };
@@ -127,7 +174,7 @@ export async function checkParkedAction(
     return {
       kind: "fail",
       reason: "action_denied",
-      detail: `owner denied protected diff approval at ${now}${why}; failing job`,
+      detail: `owner denied ${label} approval at ${now}${why}; failing job`,
     };
   }
   if (grant.requestStatus === "expired" || expired) {
@@ -136,7 +183,7 @@ export async function checkParkedAction(
     return {
       kind: "fail",
       reason: "action_expired",
-      detail: `owner approval window expired at ${at}; failing job (resubmit when ready)`,
+      detail: `owner ${label} approval window expired at ${at}; failing job (resubmit when ready)`,
     };
   }
   return { kind: "blocked" };

@@ -116,6 +116,8 @@ function summarizeReport(reportPath: string, fallbackLabel: string): string {
   }
 }
 
+const HARDENED_SCANNER_PATH = "/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin";
+
 function runGitleaks(input: {
   readonly bin: string;
   readonly args: ReadonlyArray<string>;
@@ -126,7 +128,11 @@ function runGitleaks(input: {
   readonly stdin?: string;
   readonly env: NodeJS.ProcessEnv;
 }): GuardVerdict {
-  const pathEnv = input.env.PATH ? `${input.env.PATH}:/usr/bin:/bin` : "/usr/bin:/bin";
+  const binDir = NodePath.dirname(input.bin);
+  const pathEnv =
+    binDir && NodePath.isAbsolute(binDir)
+      ? `${binDir}:${HARDENED_SCANNER_PATH}`
+      : HARDENED_SCANNER_PATH;
   const res = NodeChildProcess.spawnSync(input.bin, input.args, {
     ...(input.cwd ? { cwd: input.cwd } : {}),
     ...(input.stdin !== undefined ? { input: input.stdin } : {}),

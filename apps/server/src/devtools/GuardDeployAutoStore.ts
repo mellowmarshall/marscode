@@ -4,8 +4,6 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
 import {
-  AUTO_DEPLOY_APPROVED_VIA,
-  DEPLOY_APPROVAL_GUARD,
   isAutoDeployAllowedEnv,
   type AutoDeployEnv,
 } from "@t3tools/guard-protocol/deploy-approval";
@@ -19,8 +17,6 @@ import {
   normalizeDeployRepoKey,
 } from "@t3tools/ship-queue/deployState";
 import { discoverRegisteredRepos } from "@t3tools/ship-queue/repoRequirements";
-
-import type { GuardGrantStore } from "./GuardGrantStore.ts";
 
 export const AUTO_DEPLOY_PROD_BLOCKED_ERROR =
   "Auto-deploy is blocked for prod; only 'default' and 'test' targets may use auto-deploy";
@@ -368,67 +364,6 @@ export class GuardDeployAutoStore {
     }
     return null;
   }
-}
-
-export function tryAutoApproveDeployRequest(input: {
-  readonly deploy: GuardDeployRequestSpec;
-  readonly effectiveThreadId: string;
-  readonly store: GuardGrantStore;
-  readonly deployAuto: GuardDeployAutoStore;
-  readonly writeReply: (payload: Record<string, unknown>) => void;
-}): boolean {
-  const autoEnv = input.deployAuto.resolveAutoTarget(input.deploy);
-  if (!autoEnv) return false;
-  if (!input.effectiveThreadId) {
-    input.writeReply({ ok: false, error: "override requests require a verified thread_id" });
-    return true;
-  }
-  const signed = input.store.signDeployApproval({
-    repo: input.deploy.repo,
-    env: autoEnv,
-    commitSha: input.deploy.sha,
-    threadId: input.effectiveThreadId,
-    approvedVia: AUTO_DEPLOY_APPROVED_VIA,
-  });
-  if (!signed.ok) {
-    input.writeReply({ ok: false, error: signed.error });
-    return true;
-  }
-  const p = signed.envelope.payload;
-  const reason = `Auto-deploy enabled for ${input.deploy.repo} (${autoEnv})`;
-  input.store.recordEvent({
-    ts: p.approvedAt,
-    eventType: "approved",
-    grantId: p.approvalId,
-    threadId: input.effectiveThreadId,
-    guard: DEPLOY_APPROVAL_GUARD,
-    scope: "once",
-    argvSha256: "",
-    command: [
-      "ship-queue",
-      "deploy",
-      input.deploy.repo,
-      "--env",
-      autoEnv,
-      "--sha",
-      input.deploy.sha,
-    ],
-    summary: `${input.deploy.repo} auto-deploy ${autoEnv} ${input.deploy.sha.slice(0, 7)}`,
-    reason,
-  });
-  input.writeReply({
-    ok: true,
-    grant_id: p.approvalId,
-    scope: "once",
-    env: autoEnv,
-    approval: signed.envelope,
-    auto: true,
-    reason,
-    approved_by: "human",
-    approved_via: AUTO_DEPLOY_APPROVED_VIA,
-    thread_id: input.effectiveThreadId,
-  });
-  return true;
 }
 
 function listKnownAutoDeployTargets(queueRoot: string): ReadonlyArray<KnownAutoDeployTarget> {

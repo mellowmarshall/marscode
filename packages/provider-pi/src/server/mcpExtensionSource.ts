@@ -7,6 +7,7 @@ export const PI_T3_MCP_EXTENSION_FILENAME = "pi-t3-mcp-extension.ts";
 export const T3_MCP_URL_ENV = "T3_MCP_URL";
 export const T3_MCP_BEARER_ENV = "T3_MCP_BEARER_TOKEN";
 export const T3_PI_RUNTIME_MODE_ENV = "T3_PI_RUNTIME_MODE";
+export const T3_PI_INTERACTION_MODE_ENV = "T3_PI_INTERACTION_MODE";
 export const T3_PI_MCP_EXTENSION_PATH_ENV = "T3_PI_MCP_EXTENSION_PATH";
 /** Set only when the user edited the instructions in settings; the extension file keeps the default. */
 export const T3_PI_ORCHESTRATION_INSTRUCTIONS_ENV = "T3_PI_ORCHESTRATION_INSTRUCTIONS";
@@ -25,6 +26,7 @@ import { Type } from "typebox";
 const URL_ENV = ${JSON.stringify(T3_MCP_URL_ENV)};
 const TOKEN_ENV = ${JSON.stringify(T3_MCP_BEARER_ENV)};
 const RUNTIME_MODE_ENV = ${JSON.stringify(T3_PI_RUNTIME_MODE_ENV)};
+const INTERACTION_MODE_ENV = ${JSON.stringify(T3_PI_INTERACTION_MODE_ENV)};
 const EXTENSION_PATH_ENV = ${JSON.stringify(T3_PI_MCP_EXTENSION_PATH_ENV)};
 const ORCHESTRATION_INSTRUCTIONS =
   process.env[${JSON.stringify(T3_PI_ORCHESTRATION_INSTRUCTIONS_ENV)}] ||
@@ -65,7 +67,11 @@ function runtimeMode(): RuntimeMode {
     value === "auto" ||
     value === "full-access"
     ? value
-    : "full-access";
+    : "approval-required";
+}
+
+function interactionMode(): "default" | "plan" {
+  return env(INTERACTION_MODE_ENV) === "plan" ? "plan" : "default";
 }
 
 // T3 keys "Always allow this session" on this text, so a cut summary ends with the
@@ -367,11 +373,21 @@ export default async function t3McpExtension(pi: ExtensionAPI) {
   };
 
   pi.on("tool_call", async (event, ctx) => {
-    const mode = runtimeMode();
-    if (mode === "full-access") return;
-    if ((event.toolName === "tool_search" ? hasBuiltinToolSearch() : READ_ONLY_TOOLS.has(event.toolName)) || isReadOnlyMcpTool(event.toolName)) {
+    const isReadOnly =
+      (event.toolName === "tool_search"
+        ? hasBuiltinToolSearch()
+        : READ_ONLY_TOOLS.has(event.toolName)) || isReadOnlyMcpTool(event.toolName);
+    if (isReadOnly) {
       return;
     }
+    if (interactionMode() === "plan") {
+      return {
+        block: true,
+        reason: "Plan mode is read-only. Switch to Default mode to run mutating tools.",
+      };
+    }
+    const mode = runtimeMode();
+    if (mode === "full-access") return;
     if (mode === "auto-accept-edits" && FILE_CHANGE_TOOLS.has(event.toolName)) {
       return;
     }

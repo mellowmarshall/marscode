@@ -190,7 +190,6 @@ function settingProblems(
     }
     if (same(before, after)) continue;
     const where = `${name}.${key}`;
-    if (key === "evidence" || key === "choke" || key === "engine" || key === "migrator") continue;
     if (key === "exceptions") {
       checkScopedExceptions(where, before, after, {
         problems,
@@ -216,7 +215,20 @@ function settingProblems(
       }
       continue;
     }
-    if (before === undefined && ["file", "dir", "snapshot", "user", "admin"].includes(key)) {
+    if (
+      before === undefined &&
+      [
+        "file",
+        "dir",
+        "snapshot",
+        "user",
+        "admin",
+        "evidence",
+        "choke",
+        "engine",
+        "migrator",
+      ].includes(key)
+    ) {
       continue;
     }
     problems.push(`${where} changed: ${show(before)} -> ${show(after)}`);
@@ -277,12 +289,12 @@ function ciProblems(
   }
   checkScopedExceptions("ci.exceptions", oldCi.exceptions, nextCi.exceptions, { problems });
   checkAddedCiPrivileges(oldCi, nextCi, problems);
-  if (
-    typeof oldCi.parallel === "number" &&
-    typeof nextCi.parallel === "number" &&
-    nextCi.parallel < oldCi.parallel
-  ) {
-    problems.push(`ci.parallel lowered: ${oldCi.parallel} -> ${nextCi.parallel} (§14.2)`);
+  if (typeof oldCi.parallel === "number") {
+    if (nextCi.parallel === undefined) {
+      problems.push(`ci.parallel removed: ${oldCi.parallel} -> undefined (§14.2)`);
+    } else if (typeof nextCi.parallel === "number" && nextCi.parallel < oldCi.parallel) {
+      problems.push(`ci.parallel lowered: ${oldCi.parallel} -> ${nextCi.parallel} (§14.2)`);
+    }
   }
   checkCiCaps(oldCi, nextCi, problems);
   problems.push(...adaptiveCiProblems(oldCi, nextCi));

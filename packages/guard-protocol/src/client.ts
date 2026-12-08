@@ -5,12 +5,23 @@ import * as NodePath from "node:path";
 
 import type { WireGuardBundle } from "./bundleInspect.ts";
 import { argvSha256 } from "./digests.ts";
-import { GUARD_PROTOCOL_VERSION, guardDisplayCommand, type GuardPlanEntry } from "./protocol.ts";
-import { canonicalReal, defaultGuardSocketDir, verifyLinuxSocketPeer } from "./socketPeer.ts";
+import {
+  GUARD_PROTOCOL_VERSION,
+  guardDisplayCommand,
+  type GuardGrantScope,
+  type GuardPlanEntry,
+} from "./protocol.ts";
+import {
+  canonicalReal,
+  DEFAULT_GUARD_SOCKET_NAME,
+  defaultGuardSocketDir,
+  verifyLinuxSocketPeer,
+} from "./socketPeer.ts";
+import type { GuardTaskSpec } from "./taskGrant.ts";
 
 const GUARD_SOCKET_ENV = "T3_GUARD_GRANT_SOCKET";
 const GUARD_TIMEOUT_ENV = "T3_GUARD_REQUEST_TIMEOUT";
-const DEFAULT_SOCKET_NAME = "t3-guard-grant.sock";
+const DEFAULT_SOCKET_NAME = DEFAULT_GUARD_SOCKET_NAME;
 const CHECK_TIMEOUT_MS = 1_500;
 const DEFAULT_REQUEST_TIMEOUT_MS = 300_000;
 const MIN_REQUEST_TIMEOUT_MS = 1_000;
@@ -21,7 +32,7 @@ const CTRL_CHAR_RE = /[\x00-\x1f\x7f]/;
 export interface GuardGrantReply {
   readonly ok: boolean;
   readonly grantId?: string | undefined;
-  readonly scope?: "once" | "bundle" | undefined;
+  readonly scope?: GuardGrantScope | undefined;
   readonly reason?: string | undefined;
   readonly approvedBy?: string | undefined;
   readonly approvedVia?: string | undefined;
@@ -204,7 +215,14 @@ function parseGrantReply(
   const rawOk = data.ok === true;
   const queued = data.queued === true;
   const alreadyApproved = data.already_approved === true;
-  const scope = data.scope === "bundle" ? "bundle" : data.scope === "once" ? "once" : undefined;
+  const scope: GuardGrantScope | undefined =
+    data.scope === "bundle"
+      ? "bundle"
+      : data.scope === "task"
+        ? "task"
+        : data.scope === "once"
+          ? "once"
+          : undefined;
   const requestStatus =
     data.request_status === "pending" ||
     data.request_status === "denied" ||
@@ -248,12 +266,13 @@ export interface GuardGrantQuery {
   readonly command: ReadonlyArray<string>;
   readonly cwd: string;
   readonly bundle?: WireGuardBundle | undefined;
+  readonly repo?: string | undefined;
+  readonly target?: string | undefined;
   readonly threadId?: string | undefined;
   readonly session?: string | undefined;
-  /** A ship-queue worker names the job it checks for; the broker binds the grant to that job's record. */
   readonly jobId?: string | undefined;
-  /** Optional pending broker request id returned by an earlier non-blocking `request`, for denial/expiry polling. */
   readonly requestId?: string | undefined;
+  readonly osvAdvisories?: ReadonlyArray<string> | undefined;
   readonly socketPath?: string | undefined;
   readonly env?: NodeJS.ProcessEnv | undefined;
   readonly allowTestOverride?: boolean | undefined;
@@ -267,16 +286,20 @@ export function buildGuardBasePayload(
     v: GUARD_PROTOCOL_VERSION,
     op: input.op,
     guard: input.guard,
-    // Secrets stay local: the broker gets the redacted argv and the exact argv's digest.
     command: guardDisplayCommand(input.guard, input.command),
     argv_sha256: argvSha256(input.command),
     cwd: input.cwd ? canonicalReal(input.cwd) : "",
     thread_id: input.threadId?.trim() || (input.jobId ? "" : env.T3CODE_THREAD_ID?.trim() || ""),
     session: input.session ?? "",
     pid: process.pid,
+    ...(input.repo ? { repo: input.repo } : {}),
+    ...(input.target ? { target: input.target } : {}),
     ...(input.jobId ? { job_id: input.jobId } : {}),
     ...(input.requestId ? { request_id: input.requestId } : {}),
     ...(input.bundle ? { bundle: input.bundle } : {}),
+    ...(input.osvAdvisories && input.osvAdvisories.length > 0
+      ? { osv_advisories: input.osvAdvisories }
+      : {}),
   };
 }
 
@@ -324,9 +347,8 @@ export async function requestGuardGrant(
     readonly wait?: boolean | undefined;
     readonly consumeExisting?: boolean | undefined;
     readonly timeoutMs?: number | undefined;
-    /** Commands one approval covers, each usable once (`guard` should be `plan`). */
     readonly plan?: ReadonlyArray<GuardPlanEntry> | undefined;
-    /** Store the approved once grant for the guarded command instead of handing it to this caller. */
+    readonly task?: GuardTaskSpec | undefined;
     readonly storeGrant?: boolean | undefined;
   },
 ): Promise<GuardGrantReply> {
@@ -341,6 +363,7 @@ export async function requestGuardGrant(
     ...(input.wait === false ? { wait: false } : {}),
     ...(input.consumeExisting === false ? { consume_existing: false } : {}),
     ...(input.plan ? { plan: input.plan } : {}),
+    ...(input.task ? { task: input.task } : {}),
     ...(input.storeGrant ? { store_grant: true } : {}),
   };
   const res = await sendGuardRpc(sock, payload, timeoutMs + 2_000);

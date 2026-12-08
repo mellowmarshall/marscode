@@ -15,8 +15,10 @@ import {
   normalizeRepoSlug,
 } from "./digests.ts";
 import { parsePlanEntries } from "./plan.ts";
+import { classifyProtectedPath } from "./protectedRules.ts";
 import { parseBundleSpec, validateGuardAndCommand } from "./protocol.ts";
 import { redactArgvCommand } from "./redaction.ts";
+import { parseTaskSpec, taskGrantMatchesQuery } from "./taskGrant.ts";
 import {
   BUNDLE_GRANT_MAX_AGE_MS,
   ensureGuardSigningKeyPair,
@@ -67,22 +69,23 @@ describe("@t3tools/guard-protocol", () => {
     });
 
     expect(key1).toBe(key2);
-    // A later change to the protected files on the same branch keeps the approval.
-    expect(keyChanged).toBe(key1);
-    const base = {
+    // Changing the protected diff produces a distinct v3 key so new edits need fresh approval.
+    expect(keyChanged).not.toBe(key1);
+    const sameDiff = {
       repo: "example-org/example-repo",
       branch: "issue-1352",
       prOrIssue: "#1352",
       guard: "ship-queue",
       gateIds: ["allowlist"],
-      protectedPaths: [".gitleaks.toml"],
+      protectedPaths: ["host-guards/exceptions.json", ".gitleaks.toml"],
       protectedDiffSha256: diffA,
       bodySha256: "",
     };
-    // Every guard shares it; another branch or repository does not.
-    expect(computeBundleKey({ ...base, guard: "playbook" })).toBe(key1);
-    expect(computeBundleKey({ ...base, branch: "issue-1353" })).not.toBe(key1);
-    expect(computeBundleKey({ ...base, repo: "example-org/other-repo" })).not.toBe(key1);
+    // playbook and ship-queue share the same v3 key for identical protected paths + diff.
+    expect(computeBundleKey({ ...sameDiff, guard: "playbook" })).toBe(key1);
+    expect(computeBundleKey({ ...sameDiff, protectedPaths: [".gitleaks.toml"] })).not.toBe(key1);
+    expect(computeBundleKey({ ...sameDiff, branch: "issue-1353" })).not.toBe(key1);
+    expect(computeBundleKey({ ...sameDiff, repo: "example-org/other-repo" })).not.toBe(key1);
   });
 
   it("forces whole-commit gates (no-review, unproven, ci-run-judge) to be non-bundle-eligible", () => {
@@ -357,11 +360,12 @@ describe("@t3tools/guard-protocol", () => {
     }
   });
 
-  it("infers fly-deploy and cloud-cli guards for bare fly, flyctl, and doppler plan commands", () => {
+  it("infers fly-deploy, cloud-cli, and release-guard for bare fly, doppler, and eas plan commands", () => {
     const parsed = parsePlanEntries([
       ["fly", "secrets", "import", "-a", "example-api"],
       ["flyctl", "secrets", "deploy", "-a", "example-api"],
       ["doppler", "secrets", "upload", "/dev/stdin", "--project", "example", "--config", "sbx"],
+      ["eas", "update", "--branch", "preview"],
     ]);
     expect(parsed.ok).toBe(true);
     if (parsed.ok) {
@@ -369,7 +373,55 @@ describe("@t3tools/guard-protocol", () => {
         "fly-deploy",
         "fly-deploy",
         "cloud-cli",
+        "release-guard",
       ]);
     }
+  });
+
+  it("protects osv-scanner.toml, .osv-scanner.toml, .tree-guard.conf, scripts/ship/, and packages/host-guards/", () => {
+    expect(classifyProtectedPath("osv-scanner.toml")?.gateId).toBe("allowlist");
+    expect(classifyProtectedPath("apps/api/osv-scanner.toml")?.gateId).toBe("allowlist");
+    expect(classifyProtectedPath(".osv-scanner.toml")?.gateId).toBe("allowlist");
+    expect(classifyProtectedPath(".tree-guard.conf")?.gateId).toBe("ship-declaration");
+    expect(classifyProtectedPath("scripts/ship/ship-steps.sh")?.gateId).toBe("ship-declaration");
+    expect(classifyProtectedPath("packages/host-guards/src/cloudCliGuard.ts")?.gateId).toBe(
+      "host-guards",
+    );
+    expect(classifyProtectedPath("node_modules/foo/osv-scanner.toml")).toBeNull();
+  });
+
+  it("validates and matches broker-side scoped task grants and rejects ineligible guards", () => {
+    const ok = parseTaskSpec({
+      repo: "https://github.com/Example-Org/App.git",
+      capabilities: ["fly-deploy", "cloud-cli", "release-guard"],
+      targets: ["app-api", "app-worker"],
+      env: "test",
+    });
+    expect(ok.ok).toBe(true);
+    if (ok.ok) {
+      expect(
+        taskGrantMatchesQuery(ok.task, {
+          guard: "fly-deploy",
+          repo: "example-org/app",
+          target: "app-api",
+        }),
+      ).toBe(true);
+      expect(
+        taskGrantMatchesQuery(ok.task, {
+          guard: "fly-deploy",
+          repo: "example-org/app",
+          target: "app-prod",
+        }),
+      ).toBe(false);
+      expect(
+        taskGrantMatchesQuery(ok.task, {
+          guard: "git",
+          repo: "example-org/app",
+          target: "app-api",
+        }),
+      ).toBe(false);
+    }
+    expect(parseTaskSpec({ repo: "example-org/app", capabilities: ["ship-queue"] }).ok).toBe(false);
+    expect(parseTaskSpec({ repo: "example-org/app", capabilities: ["argv"] }).ok).toBe(false);
   });
 });

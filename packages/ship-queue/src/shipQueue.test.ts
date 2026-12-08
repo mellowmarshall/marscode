@@ -499,6 +499,23 @@ describe("ship-queue engine", () => {
     expect(checks.map((c) => c.consume)).toEqual([true, false, false, true]);
   });
 
+  it("does not block a second PR in the same repo while an earlier job is idle on ACTION_REQUIRED", async () => {
+    const fx = makeFixture({ grant: () => ({ ok: false }) });
+    const wt1 = fx.worktree("feat/11a-protected", { ".github/workflows/ci.yml": "on: push\n" });
+    const id1 = await fx.submitOk(wt1, "feat/11a-protected");
+    const wt2 = fx.worktree("feat/11b-normal", { "hello.txt": "hello\n" });
+    const id2 = await fx.submitOk(wt2, "feat/11b-normal");
+    registerWatcher(fx.root, id1, SELF);
+    registerWatcher(fx.root, id2, SELF);
+
+    // First drain parks job 1 on ACTION_REQUIRED and immediately lands job 2 in the same repo!
+    const summary = await runDueWork(fx.deps);
+    expect(summary.blocked).toContain(id1);
+    expect(summary.ended).toContain(id2);
+    expect(readJob(fx.root, id1)).toMatchObject({ state: "waiting", waiting_for: "action" });
+    expect(readJob(fx.root, id2)).toMatchObject({ state: "done" });
+  });
+
   it("auto-fails an ACTION_REQUIRED job when the owner approval window expires without approval", async () => {
     const fx = makeFixture();
     const deps: ShipQueueDeps = {

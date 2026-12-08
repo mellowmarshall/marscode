@@ -17,6 +17,11 @@ if [ -r "$SHIM_DEPTH" ]; then
 fi
 
 shim_name="${0##*/}"
+if [ "$shim_name" = "python3" ] || [ "$shim_name" = "python" ] || [ "$shim_name" = "uv" ]; then
+  if [ -x "$HOST_GUARD" ]; then
+    "$HOST_GUARD" install-check -- "$shim_name" "$@" || exit $?
+  fi
+fi
 if [ "$shim_name" = "docker" ] || [ "$shim_name" = "podman" ]; then
   check_ports=0
   for a in "$@"; do

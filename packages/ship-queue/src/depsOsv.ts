@@ -263,3 +263,74 @@ export function formatOsvFinding(v: DepVulnerabilitySummary): string {
   const summary = v.summary ? `: ${v.summary}` : "";
   return `${ids}${sev} ${v.packageName}${ver}${where}${summary}`;
 }
+
+/** Deterministic waiver key (`<id>@<packageName>`) for an OSV advisory finding. */
+export function osvAdvisoryKey(v: DepVulnerabilitySummary): string {
+  return `${v.id.trim()}@${v.packageName.trim()}`;
+}
+
+/**
+ * Returns true for informational non-CVE `unmaintained` advisories (no CVSS severity and no CVE
+ * alias) that should warn rather than hard-block shipping.
+ */
+export function isUnmaintainedOnlyAdvisory(v: DepVulnerabilitySummary): boolean {
+  if (v.maxSeverity && v.maxSeverity.trim().length > 0) return false;
+  if (v.id.startsWith("CVE-")) return false;
+  if (v.aliases?.some((a) => a.startsWith("CVE-"))) return false;
+  return /\bunmaintained\b/i.test(v.summary ?? "");
+}
+
+export function partitionOsvFindings(findings: ReadonlyArray<DepVulnerabilitySummary>): {
+  readonly blocking: ReadonlyArray<DepVulnerabilitySummary>;
+  readonly warnings: ReadonlyArray<DepVulnerabilitySummary>;
+} {
+  const blocking: DepVulnerabilitySummary[] = [];
+  const warnings: DepVulnerabilitySummary[] = [];
+  for (const finding of findings) {
+    if (isUnmaintainedOnlyAdvisory(finding)) warnings.push(finding);
+    else blocking.push(finding);
+  }
+  return { blocking, warnings };
+}
+
+function isOsvConfigRelPath(relPath: string): boolean {
+  const base = NodePath.posix.basename(relPath.replaceAll("\\", "/"));
+  return base === "osv-scanner.toml" || base === ".osv-scanner.toml";
+}
+
+/**
+ * Extracts `osv-scanner.toml` / `.osv-scanner.toml` files committed at `ref` into `destTree` so
+ * `osv-scanner` respects repo-committed (or owner-approved HEAD) ignore rules during temp-tree scans.
+ */
+export async function copyOsvConfigsIntoTree(input: {
+  readonly run: ProcessRunner;
+  readonly repoDir: string;
+  readonly ref: string;
+  readonly destTree: string;
+}): Promise<ReadonlyArray<string>> {
+  const ls = await input.run({
+    command: "git",
+    args: ["-C", input.repoDir, "ls-tree", "-r", "-z", "--name-only", input.ref],
+    cwd: input.repoDir,
+  });
+  if (ls.exitCode !== 0) return [];
+  const configPaths = ls.stdout
+    .split("\0")
+    .filter((p) => p.length > 0 && !p.startsWith("/") && !p.split("/").includes(".."))
+    .filter(isOsvConfigRelPath)
+    .toSorted();
+  const copied: string[] = [];
+  for (const rel of configPaths) {
+    const show = await input.run({
+      command: "git",
+      args: ["-C", input.repoDir, "show", `${input.ref}:${rel}`],
+      cwd: input.repoDir,
+    });
+    if (show.exitCode !== 0) continue;
+    const dest = NodePath.join(input.destTree, rel);
+    NodeFS.mkdirSync(NodePath.dirname(dest), { recursive: true });
+    NodeFS.writeFileSync(dest, show.stdout, "utf8");
+    copied.push(rel);
+  }
+  return copied;
+}

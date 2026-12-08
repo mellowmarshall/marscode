@@ -84,16 +84,19 @@ fi
 MODULES=(
   bundleInspect.ts
   cli.ts
+  cliArgs.ts
   client.ts
   commandRedact.ts
   deployApproval.ts
   deployRequest.ts
   digests.ts
   plan.ts
+  protectedRules.ts
   protocol.ts
   redaction.ts
   signing.ts
   socketPeer.ts
+  taskGrant.ts
 )
 
 if [ "$DRY_RUN" -eq 1 ]; then
@@ -140,7 +143,10 @@ if [ -d "$TARGET_MOD_LINK" ] && [ ! -L "$TARGET_MOD_LINK" ]; then
   mv "$TARGET_MOD_LINK" "$LEGACY_BACKUP"
 fi
 ln -s "$STAGE_DIR" "$LINK_TMP"
-mv -Tf "$LINK_TMP" "$TARGET_MOD_LINK"
+if ! mv -Tf "$LINK_TMP" "$TARGET_MOD_LINK" 2>/dev/null; then
+  ln -sfn "$STAGE_DIR" "$TARGET_MOD_LINK"
+  rm -f "$LINK_TMP"
+fi
 
 # Remove older staged releases after the symlink points at the new release.
 for old in "$RELEASES_DIR"/*; do
@@ -151,7 +157,7 @@ done
 
 # Wrapper scrubs NODE_OPTIONS, GIT_*, LD_*, BASH_ENV, etc. via `env -i`.
 cat > "$WRAPPER_TMP" <<EOF
-#!/usr/bin/env bash
+#!/bin/bash -p
 set -euo pipefail
 env_args=(PATH=/usr/bin:/bin HOME="\${HOME:-}")
 for k in T3CODE_THREAD_ID T3_GUARD_REQUEST_TIMEOUT HOST_GUARD_OVERRIDE HOST_GUARDS_TEST T3_GUARD_GRANT_SOCKET SHIP_QUEUE_DEPLOY_APPROVAL_FILE SHIP_QUEUE_GH_REPO SHIP_QUEUE_REPO SHIP_QUEUE_DEPLOY_ENV SHIP_QUEUE_DEPLOY_SHA; do

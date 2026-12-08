@@ -7,7 +7,11 @@ import * as NodeURL from "node:url";
 
 import { bindGuardJob, identifyGuardThread } from "@t3tools/guard-protocol/client";
 import { migrateLegacyMarscodeConfig } from "@t3tools/guard-protocol/config-home";
-import { requestDeployApproval } from "@t3tools/guard-protocol/deploy-request";
+import {
+  anchorGuardDeployChild,
+  notifyGuardDeployDone,
+  requestDeployApproval,
+} from "@t3tools/guard-protocol/deploy-request";
 
 import { isParkedOnChallenge, requestChallengeOverride } from "./challengeGate.ts";
 import { makeRemoteExceptionsSyncer } from "./ciExceptionsSync.ts";
@@ -97,6 +101,12 @@ export function defaultDeps(root: string): ShipQueueDeps {
     watcherWaitMs: WATCHER_WAIT_MS,
     onMerged: [makeGuardMergedHook()],
     requestDeployApproval: (input) => requestDeployApproval(input),
+    onDeployChildSpawned: async ({ repo, childPid }) => {
+      await anchorGuardDeployChild({ repo, childPid });
+    },
+    onDeployFinished: async ({ repo }) => {
+      await notifyGuardDeployDone({ repo });
+    },
   };
 }
 
