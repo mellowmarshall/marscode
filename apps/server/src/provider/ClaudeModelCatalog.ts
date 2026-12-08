@@ -181,26 +181,41 @@ export function claudeReportedModels(
   reported: ReadonlyArray<ClaudeModelInfo> | undefined,
 ): ReadonlyArray<ServerProviderModel> {
   if (!reported?.length) return [];
-  const known = new Set(
-    [
-      ...catalog.models.flatMap(({ model }) => [model.slug, ...(model.aliases ?? [])]),
-      ...readCustomModelEntries(customModels).map((entry) => entry.slug),
-    ].map((id) => stripClaudeContextWindowSuffix(id).toLowerCase()),
+  const catalogIds = new Set(
+    catalog.models
+      .flatMap(({ model }) => [model.slug, ...(model.aliases ?? [])])
+      .map((id) => stripClaudeContextWindowSuffix(id).toLowerCase()),
   );
+  const known = new Set([
+    ...catalogIds,
+    ...readCustomModelEntries(customModels).map((entry) =>
+      stripClaudeContextWindowSuffix(entry.slug).toLowerCase(),
+    ),
+  ]);
   const models: Array<ServerProviderModel> = [];
   for (const info of reported) {
     const slug = info.value.trim();
     // `default` is Claude Code's pointer at its own default model, not a model.
     if (!slug || slug === "default") continue;
-    const ids = [slug, info.resolvedModel ?? ""]
-      .map((id) => stripClaudeContextWindowSuffix(id).toLowerCase())
-      .filter((id) => id.length > 0);
-    if (ids.some((id) => known.has(id))) continue;
-    for (const id of ids) known.add(id);
+    const valueId = stripClaudeContextWindowSuffix(slug).toLowerCase();
+    const resolvedId = stripClaudeContextWindowSuffix(info.resolvedModel ?? "").toLowerCase();
+    const ids = [valueId, resolvedId].filter((id) => id.length > 0);
+    // Claude Code lists a model that ANTHROPIC_DEFAULT_*_MODEL names only as the family rows.
+    const routedModel =
+      CLAUDE_CODE_FAMILY_ALIASES.has(valueId) &&
+      resolvedId !== "" &&
+      !catalogIds.has(resolvedId) &&
+      !catalogIds.has(stripClaudeBackendDecoration(resolvedId)) &&
+      !catalogIds.has(resolvedId.replace(/-\d{8}$/, ""))
+        ? stripClaudeContextWindowSuffix(info.resolvedModel ?? "")
+        : undefined;
+    const rowIds = routedModel ? [resolvedId] : ids;
+    if (rowIds.some((id) => known.has(id))) continue;
+    for (const id of rowIds) known.add(id);
     const efforts = info.supportsEffort ? (info.supportedEffortLevels ?? []) : [];
     models.push({
-      slug,
-      name: info.displayName.trim() || slug,
+      slug: routedModel ?? slug,
+      name: routedModel ?? (info.displayName.trim() || slug),
       isCustom: false,
       capabilities: {
         optionDescriptors: efforts.length
