@@ -21,6 +21,8 @@ import { isShipQueueJobLive } from "./shipQueueJobDisplay";
 import {
   expandDepHolds,
   isDepHoldActionable,
+  isShipQueueJobEligibleForDepHold,
+  resolveDepHoldExpiresAt,
   shipJobMatchesDepHold,
 } from "@t3tools/client-runtime/state/devtools-dep-holds";
 import {
@@ -174,8 +176,7 @@ const NO_DEVTOOLS_APPROVAL_STATUS: ThreadDevtoolsApprovalStatus = {
 
 /**
  * Single-pass O(G + J) sidebar approval roll-up across `targetThreadIds`.
- * Scans pending guards once without constructing full approval payloads, and checks dep holds
- * only when no guard approval is already present (dep holds have no expiration timer).
+ * Scans pending guards and actionable dependency holds to surface the earliest expiry countdown.
  */
 function summarizeThreadGroupDevtoolsApprovals(input: {
   readonly targetThreadIds: ReadonlySet<string>;
@@ -201,21 +202,28 @@ function summarizeThreadGroupDevtoolsApprovals(input: {
     }
   }
 
-  if (!hasApproval && input.depsRepos.length > 0 && input.shipJobs.length > 0) {
+  if (input.depsRepos.length > 0 && input.shipJobs.length > 0) {
     const matchedLiveJobs = input.shipJobs.filter(
       (job) =>
         Boolean(job.thread_id) &&
         input.targetThreadIds.has(job.thread_id!) &&
-        isShipQueueJobLive(job),
+        isShipQueueJobEligibleForDepHold(job),
     );
     if (matchedLiveJobs.length > 0) {
       for (const hold of expandDepHolds(input.depsRepos)) {
-        if (
-          isDepHoldActionable(hold) &&
-          matchedLiveJobs.some((job) => shipJobMatchesDepHold(job, hold))
-        ) {
-          return { hasApproval: true, earliestExpiresAt: null };
+        if (!isDepHoldActionable(hold)) continue;
+        const matchingHoldJobs = matchedLiveJobs.filter((job) => shipJobMatchesDepHold(job, hold));
+        if (matchingHoldJobs.length === 0) continue;
+        const depExpiresAt = resolveDepHoldExpiresAt(matchingHoldJobs);
+        if (depExpiresAt) {
+          const expMs = Date.parse(depExpiresAt);
+          if (Number.isFinite(expMs) && expMs <= nowMs) continue;
+          if (Number.isFinite(expMs) && expMs < earliestMs) {
+            earliestMs = expMs;
+            earliestExpiresAt = depExpiresAt;
+          }
         }
+        hasApproval = true;
       }
     }
   }

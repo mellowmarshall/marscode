@@ -1,10 +1,22 @@
-import { describe, expect, it } from "vite-plus/test";
-import { page } from "vite-plus/test/browser";
+import { describe, expect, it, vi } from "vite-plus/test";
+import { page, userEvent } from "vite-plus/test/browser";
 
 import type { EnvironmentId } from "@t3tools/contracts";
 import { render } from "../../test/render";
 import type { ShipQueueDepRepoSummary } from "./devtoolsShipQueueTypes";
 import { ShipQueueDepsStrip } from "./ShipQueueDepsStrip";
+
+const { fetchDevtoolsJsonSpy } = vi.hoisted(() => ({
+  fetchDevtoolsJsonSpy: vi.fn(),
+}));
+
+vi.mock("./devtoolsClient", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./devtoolsClient")>();
+  return {
+    ...actual,
+    fetchDevtoolsJson: (...args: unknown[]) => fetchDevtoolsJsonSpy(...args),
+  };
+});
 
 const ENV_ID = "local" as EnvironmentId;
 
@@ -92,7 +104,7 @@ describe("ShipQueueDepsStrip", () => {
         !el.textContent?.includes("acme_holding"),
     );
     expect(sameReportRow?.textContent).toContain("Rescan");
-    expect(sameReportRow?.textContent).not.toContain("Reject (24h)");
+    expect(sameReportRow?.textContent).not.toContain("Defer (24h)");
     expect(sameReportRow?.textContent).not.toContain("Approve");
 
     const rescannedRow = Array.from(document.querySelectorAll("div")).find(
@@ -101,7 +113,7 @@ describe("ShipQueueDepsStrip", () => {
         el.querySelectorAll("button").length > 0 &&
         !el.textContent?.includes("acme_holding"),
     );
-    expect(rescannedRow?.textContent).toContain("Reject (24h)");
+    expect(rescannedRow?.textContent).toContain("Defer (24h)");
     expect(rescannedRow?.textContent).toContain("Approve");
 
     expect(document.body.textContent).not.toContain("acme_quiet_pending");
@@ -152,5 +164,43 @@ describe("ShipQueueDepsStrip", () => {
     await expect.element(page.getByText("acme_vuln_clean_updates")).toBeVisible();
     await expect.element(page.getByText("2 CVE")).toBeVisible();
     expect(document.body.textContent).toContain("astro (CVE-2026-126361)");
+  });
+
+  it("hides Approve on checkout-scoped holds, labels Defer (24h) & ship, and forwards checkout on Rescan", async () => {
+    fetchDevtoolsJsonSpy.mockReset();
+    fetchDevtoolsJsonSpy.mockResolvedValue({
+      ok: true,
+      status: 200,
+      data: { ok: true, data: { started: true } },
+    });
+    const repos: ReadonlyArray<ShipQueueDepRepoSummary> = [
+      makeSummary({
+        repo: "acme_branch",
+        reportId: "acme_branch:chk1",
+        reportScope: "checkout",
+        checkoutPath: "/worktrees/acme/wt-branch",
+        holding: true,
+        status: "pending",
+        pendingCount: 1,
+      }),
+    ];
+    await using _screen = await render(
+      <ShipQueueDepsStrip
+        environmentId={ENV_ID}
+        repos={repos}
+        scanningRepos={{}}
+        decidingRepos={{}}
+        onError={() => {}}
+      />,
+    );
+    await expect.element(page.getByText("Branch")).toBeVisible();
+    await expect.element(page.getByRole("button", { name: "Defer (24h) & ship" })).toBeVisible();
+    expect(document.body.textContent).not.toContain("Approve");
+
+    await userEvent.click(page.getByRole("button", { name: "Rescan" }));
+    expect(fetchDevtoolsJsonSpy).toHaveBeenCalledWith(ENV_ID, "/ship-queue/deps/scan", {
+      method: "POST",
+      body: { repo: "acme_branch", checkout: "/worktrees/acme/wt-branch" },
+    });
   });
 });

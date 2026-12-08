@@ -17,7 +17,8 @@ import {
   DEVTOOLS_DEP_REQUEST_PREFIX,
   expandDepHolds,
   isDepHoldActionable,
-  isShipQueueJobLive,
+  isShipQueueJobEligibleForDepHold,
+  resolveDepHoldExpiresAt,
   shipJobMatchesDepHold,
   type DepHoldApprovalEntry,
   type ShipQueueDepRepoSummaryWire,
@@ -359,7 +360,7 @@ export function deriveThreadDevtoolsApprovals<
 
   if (threadId && input.depsRepos.length > 0 && input.shipJobs.length > 0) {
     const matchedLiveJobs = input.shipJobs.filter(
-      (job) => job.thread_id === threadId && isShipQueueJobLive(job),
+      (job) => job.thread_id === threadId && isShipQueueJobEligibleForDepHold(job),
     );
     if (matchedLiveJobs.length > 0) {
       const seenKeys = new Set<string>();
@@ -368,7 +369,13 @@ export function deriveThreadDevtoolsApprovals<
       for (const hold of expandDepHolds(input.depsRepos)) {
         const key = `${hold.repo}:${hold.checkoutPath ?? ""}`;
         if (!isDepHoldActionable(hold) || seenKeys.has(key)) continue;
-        if (!matchedLiveJobs.some((job) => shipJobMatchesDepHold(job, hold))) continue;
+        const matchingHoldJobs = matchedLiveJobs.filter((job) => shipJobMatchesDepHold(job, hold));
+        if (matchingHoldJobs.length === 0) continue;
+        const expiresAt = resolveDepHoldExpiresAt(matchingHoldJobs);
+        if (expiresAt) {
+          const expMs = Date.parse(expiresAt);
+          if (Number.isFinite(expMs) && expMs <= nowMs) continue;
+        }
         seenKeys.add(key);
         results.push(
           buildDepHoldApprovalEntry(
@@ -377,6 +384,8 @@ export function deriveThreadDevtoolsApprovals<
             decidingRepos,
             nowMs,
             sanitizeApprovalDisplayText,
+            undefined,
+            expiresAt,
           ),
         );
       }

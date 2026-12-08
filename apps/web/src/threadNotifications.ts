@@ -2,8 +2,17 @@ import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import type { ClientSettings } from "@t3tools/contracts/settings";
 import { msg, type Msg } from "gt-react";
 
+import approvalUrl from "./assets/notification-approval.mp3";
 import completionUrl from "./assets/notification-completion.mp3";
 import inputUrl from "./assets/notification-input.mp3";
+
+export type NotificationSoundKind = "completion" | "input" | "approval";
+
+const NOTIFICATION_SOUND_URLS: Readonly<Record<NotificationSoundKind, string>> = {
+  completion: completionUrl,
+  input: inputUrl,
+  approval: approvalUrl,
+};
 
 type NotificationMode = ClientSettings["notificationMode"];
 export const NOTIFICATION_MODE_LABELS = {
@@ -85,6 +94,10 @@ let audioContext: AudioContext | undefined;
 const buffers = new Map<string, Promise<AudioBuffer>>();
 /** When each sound's current playback ends, on the audio context's clock. */
 const playingUntil = new Map<string, number>();
+/** Coalescing window (ms epoch) for the HTMLAudioElement fallback path. */
+const fallbackPlayingUntilMs = new Map<string, number>();
+const FALLBACK_COALESCE_MS = 900;
+const AUDIO_RESUME_TIMEOUT_MS = 300;
 
 function loadNotificationBuffer(context: AudioContext, url: string): Promise<AudioBuffer> {
   let buffer = buffers.get(url);
@@ -103,34 +116,80 @@ function loadNotificationBuffer(context: AudioContext, url: string): Promise<Aud
 
 /** Called from a gesture so browsers allow later background playback. */
 export function unlockNotificationAudio() {
+  if (typeof AudioContext === "undefined") return;
   const firstUnlock = audioContext === undefined;
   audioContext ??= new AudioContext();
   void audioContext.resume().catch(() => undefined);
   if (!firstUnlock) return;
   // Fetch and decode during interaction so the first alert is ready when the thread finishes.
-  for (const url of [completionUrl, inputUrl]) {
+  for (const url of Object.values(NOTIFICATION_SOUND_URLS)) {
     void loadNotificationBuffer(audioContext, url).catch(() => undefined);
   }
 }
 
+async function playFallbackAudioElement(url: string, shouldPlay: () => boolean): Promise<void> {
+  if (typeof Audio === "undefined" || !shouldPlay()) return;
+  const now = Date.now();
+  if (now < (fallbackPlayingUntilMs.get(url) ?? 0)) return;
+  fallbackPlayingUntilMs.set(url, now + FALLBACK_COALESCE_MS);
+  try {
+    const audio = new Audio(url);
+    audio.preload = "auto";
+    audio.currentTime = 0;
+    await audio.play();
+  } catch {
+    fallbackPlayingUntilMs.delete(url);
+  }
+}
+
+function isAudioContextRunning(context: AudioContext): boolean {
+  return context.state === "running";
+}
+
+async function tryResumeAudioContext(context: AudioContext): Promise<boolean> {
+  if (isAudioContextRunning(context)) return true;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const resumed = await Promise.race([
+      context.resume().then(
+        () => true,
+        () => false,
+      ),
+      new Promise<boolean>((resolve) => {
+        timer = setTimeout(() => resolve(false), AUDIO_RESUME_TIMEOUT_MS);
+      }),
+    ]);
+    return resumed && isAudioContextRunning(context);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
 export async function playNotificationSound(
-  kind: "completion" | "input",
+  kind: NotificationSoundKind,
   shouldPlay: () => boolean,
 ) {
-  if (!audioContext || audioContext.state !== "running") return;
+  if (!shouldPlay()) return;
+  const url = NOTIFICATION_SOUND_URLS[kind];
   const context = audioContext;
-  const url = kind === "completion" ? completionUrl : inputUrl;
-  try {
-    const decoded = await loadNotificationBuffer(context, url);
-    if (!shouldPlay() || context.state !== "running") return;
-    // Coalesce same-sound bursts after decode to avoid clipping; input and completion alerts keep separate slots.
-    if (context.currentTime < (playingUntil.get(url) ?? 0)) return;
-    const source = context.createBufferSource();
-    source.buffer = decoded;
-    source.connect(context.destination);
-    source.start();
-    playingUntil.set(url, context.currentTime + decoded.duration);
-  } catch {
-    // A failed load is retried on the next alert.
+  if (context !== undefined && (await tryResumeAudioContext(context))) {
+    if (!shouldPlay()) return;
+    try {
+      const decoded = await loadNotificationBuffer(context, url);
+      if (!shouldPlay()) return;
+      if (context.state === "running") {
+        // Coalesce same-sound bursts after decode to avoid clipping; each sound kind keeps its own slot.
+        if (context.currentTime < (playingUntil.get(url) ?? 0)) return;
+        const source = context.createBufferSource();
+        source.buffer = decoded;
+        source.connect(context.destination);
+        source.start();
+        playingUntil.set(url, context.currentTime + decoded.duration);
+        return;
+      }
+    } catch {
+      // Fall through to HTMLAudioElement fallback below; failed buffer loads retry on next alert.
+    }
   }
+  await playFallbackAudioElement(url, shouldPlay);
 }

@@ -3,6 +3,7 @@
  * Keeps thread approvals, sidebar indicators, and Ship Queue rows in lockstep without per-thread polling.
  */
 import { useSyncExternalStore } from "react";
+import { expandDepHolds } from "@t3tools/client-runtime/state/devtools-dep-holds";
 import type { EnvironmentId } from "@t3tools/contracts";
 
 import {
@@ -121,13 +122,15 @@ function pruneResolvedRepoKeys(
 ): Readonly<Record<string, string | null>> {
   const keys = Object.keys(tracked);
   if (keys.length === 0) return tracked;
-  const repos = payload?.repos ?? [];
+  const holds = expandDepHolds(payload?.repos ?? []);
   let changed = false;
   const next: Record<string, string | null> = {};
   for (const repo of keys) {
     const prevKey = tracked[repo] ?? null;
-    const cur = repos.find((r) => r.repo === repo && r.holding === true);
-    if (!cur || depScanKey(cur) !== prevKey) {
+    const stillMatches = holds.some(
+      (r) => r.repo === repo && r.holding === true && depScanKey(r) === prevKey,
+    );
+    if (!stillMatches) {
       changed = true;
       continue;
     }

@@ -14,7 +14,8 @@ import {
   overrideMatchesPatch,
   takeChallengeOverride,
 } from "./challengeGate.ts";
-import { checkJobDepsGate, clearDepsCheckState, isDepsHoldIdle } from "./depsGate.ts";
+import { checkJobDepsGate } from "./depsGate.ts";
+import { clearDepsCheckState, isDepsHoldIdle } from "./depsWaitDeadline.ts";
 import { houseStages } from "./houseGate.ts";
 import {
   appendLog,
@@ -123,6 +124,9 @@ export async function runJob(
   }
   const parkedOnAction = job.state === "waiting" && job.waiting_for === "action";
   const parkedOnDeps = job.state === "waiting" && job.waiting_for === "dependencies";
+  const priorDepsHold = parkedOnDeps
+    ? { waitingSince: job.waiting_since, depsExpiresAt: job.deps_expires_at }
+    : undefined;
   if (parkedOnAction) {
     const action = await checkParkedAction(deps, job);
     if (action.kind === "blocked") return "blocked";
@@ -132,7 +136,9 @@ export async function runJob(
     }
     appendLog(deps.root, id, `owner approval landed at ${deps.clock.now()}; resuming`);
   } else if (parkedOnDeps) {
-    if ((await checkJobDepsGate(deps, job, job.branch)) === "blocked") return "blocked";
+    const depGate = await checkJobDepsGate(deps, job, job.branch);
+    if (depGate === "blocked") return "blocked";
+    if (depGate === "expired") return stop("deps_expired");
     job = requireJob(deps.root, id);
   } else if (isParkedOnChallenge(job)) {
     if (!takeChallengeOverride(deps, job)) {
@@ -178,7 +184,16 @@ export async function runJob(
   }
   job = updateJob(deps.root, id, { rebased_onto: rebase.onto });
   if (cancelled()) return "ended";
-  if ((await checkJobDepsGate(deps, job, rebase.head)) === "blocked") return "blocked";
+  const depGate = await checkJobDepsGate(
+    deps,
+    job,
+    rebase.head,
+    undefined,
+    undefined,
+    priorDepsHold,
+  );
+  if (depGate === "blocked") return "blocked";
+  if (depGate === "expired") return stop("deps_expired");
   job = requireJob(deps.root, id);
 
   forgetStaleReview(deps.root, id, rebase.head);
@@ -199,6 +214,7 @@ export async function runJob(
     waiting_since: undefined,
     action_request_id: undefined,
     action_expires_at: undefined,
+    deps_expires_at: undefined,
     worker: deps.self,
     house_tip: rebase.head,
   });

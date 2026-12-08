@@ -1,9 +1,10 @@
-import { RuntimeRequestId, type ProviderApprovalOption } from "@t3tools/contracts";
+import { RuntimeRequestId } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import { mFallback, msg, type M } from "gt-i18n";
-import type { ThreadPendingApproval } from "./threadRequests.ts";
+import type { ThreadPendingApproval, ThreadPendingApprovalOption } from "./threadRequests.ts";
 
 export const DEVTOOLS_DEP_REQUEST_PREFIX = "devtools:dep:";
+const DEFAULT_DEP_HOLD_WAIT_MS = 10 * 60_000;
 
 const ACTIVE_DEP_ATTEMPT_STATES = new Set([
   "preparing",
@@ -21,6 +22,18 @@ export interface ShipQueueJobWire {
   readonly thread_id?: string | undefined;
   readonly state?: string | undefined;
   readonly display_state?: string | undefined;
+  readonly waiting_for?: string | undefined;
+  readonly waiting_since?: string | undefined;
+  readonly submitted_at?: string | undefined;
+  readonly deps_expires_at?: string | undefined;
+}
+
+export interface ShipQueueDepVulnerabilityWire {
+  readonly id: string;
+  readonly aliases?: ReadonlyArray<string> | undefined;
+  readonly packageName: string;
+  readonly packageVersion?: string | undefined;
+  readonly summary?: string | undefined;
 }
 
 export interface ShipQueueDepUpdateWire {
@@ -44,6 +57,8 @@ export interface ShipQueueDepRepoSummaryWire {
   readonly attemptStatus: string | null;
   readonly error: string | null;
   readonly updates: ReadonlyArray<ShipQueueDepUpdateWire>;
+  readonly vulnerabilityCount?: number | undefined;
+  readonly vulnerabilities?: ReadonlyArray<ShipQueueDepVulnerabilityWire> | undefined;
   readonly checkoutHolds?: ReadonlyArray<ShipQueueDepRepoSummaryWire> | undefined;
 }
 
@@ -61,11 +76,47 @@ export interface DepHoldApprovalEntry<
   readonly busy: boolean;
 }
 
-export function isShipQueueJobLive(
-  job: Pick<ShipQueueJobWire, "state" | "display_state">,
-): boolean {
+function isShipQueueJobLive(job: Pick<ShipQueueJobWire, "state" | "display_state">): boolean {
   const raw = (job.state ?? job.display_state ?? "").toLowerCase();
   return /^(queued|pending|running|active|waiting|ci|pushed|parked|needs-root|deploy)/.test(raw);
+}
+
+/** True when a live job can be blocked by a dependency hold (excludes jobs explicitly parked on another gate). */
+export function isShipQueueJobEligibleForDepHold(
+  job: Pick<ShipQueueJobWire, "state" | "display_state" | "waiting_for">,
+): boolean {
+  if (!isShipQueueJobLive(job)) return false;
+  const waitingFor = job.waiting_for?.trim().toLowerCase();
+  return !waitingFor || waitingFor === "dependencies";
+}
+
+/** Resolves the earliest dependency-hold expiry deadline across matching live ship-queue jobs. */
+export function resolveDepHoldExpiresAt(
+  jobs: ReadonlyArray<
+    Pick<ShipQueueJobWire, "deps_expires_at" | "waiting_for" | "waiting_since" | "submitted_at">
+  >,
+): string | undefined {
+  let earliestMs = Number.POSITIVE_INFINITY;
+  let earliestIso: string | undefined;
+  for (const job of jobs) {
+    let candidateIso: string | undefined;
+    if (job.deps_expires_at && Number.isFinite(Date.parse(job.deps_expires_at))) {
+      candidateIso = job.deps_expires_at;
+    } else if (job.waiting_for?.trim().toLowerCase() === "dependencies") {
+      const anchor = job.waiting_since ?? job.submitted_at;
+      const anchorMs = anchor ? Date.parse(anchor) : Number.NaN;
+      if (Number.isFinite(anchorMs)) {
+        candidateIso = DateTime.formatIso(DateTime.makeUnsafe(anchorMs + DEFAULT_DEP_HOLD_WAIT_MS));
+      }
+    }
+    if (!candidateIso) continue;
+    const ms = Date.parse(candidateIso);
+    if (Number.isFinite(ms) && ms < earliestMs) {
+      earliestMs = ms;
+      earliestIso = candidateIso;
+    }
+  }
+  return earliestIso;
 }
 
 function depHoldScanKey(
@@ -118,12 +169,29 @@ export function findActionableDepHoldForJob<THold extends ShipQueueDepRepoSummar
   job: ShipQueueJobWire,
   depsRepos: ReadonlyArray<THold>,
 ): THold | null {
-  if (!isShipQueueJobLive(job)) return null;
+  if (!isShipQueueJobEligibleForDepHold(job)) return null;
   for (const hold of expandDepHolds(depsRepos)) {
     if (!isDepHoldActionable(hold)) continue;
     if (shipJobMatchesDepHold(job, hold)) return hold;
   }
   return null;
+}
+
+function summarizeDepVulnerabilities(
+  hold: ShipQueueDepRepoSummaryWire,
+  sanitizeText: (raw: string | null | undefined, maxLen?: number) => string,
+  resolve: M,
+): string | null {
+  const vulns = hold.vulnerabilities;
+  if (!vulns || vulns.length === 0) return null;
+  const shown = vulns.slice(0, 2).map((v) => {
+    const cve = v.aliases?.find((a) => a.startsWith("CVE-"));
+    const pkg = sanitizeText(v.packageName, 48);
+    const id = sanitizeText(cve ?? v.id, 48);
+    return `${pkg} (${id})`;
+  });
+  const extra = vulns.length > 2 ? ` +${vulns.length - 2}` : "";
+  return resolve(msg`Advisories: ${{ list: `${shown.join(", ")}${extra}` }}`);
 }
 
 function summarizeDepUpdates(
@@ -153,6 +221,7 @@ export function buildDepHoldApprovalEntry<THold extends ShipQueueDepRepoSummaryW
   nowMs: number,
   sanitizeText: (raw: string | null | undefined, maxLen?: number) => string,
   resolve: M = mFallback,
+  expiresAt?: string | undefined,
 ): DepHoldApprovalEntry<THold> {
   const requestId = RuntimeRequestId.make(
     `${DEVTOOLS_DEP_REQUEST_PREFIX}${hold.repo}:${hold.reportId ?? "missing"}`,
@@ -172,7 +241,9 @@ export function buildDepHoldApprovalEntry<THold extends ShipQueueDepRepoSummaryW
   const reportLabel = sanitizeText(hold.reportId, 120);
 
   const detail = reportLabel
-    ? resolve(msg`Dependency hold · ${{ reportId: reportLabel }}`)
+    ? isCheckout
+      ? resolve(msg`Branch dependency hold · ${{ reportId: reportLabel }}`)
+      : resolve(msg`Dependency hold · ${{ reportId: reportLabel }}`)
     : resolve(msg`Dependency hold · ${{ repo: repoLabel }}`);
   const appName = scanning
     ? resolve(msg`Ship Queue · ${{ repo: repoLabel }} (scanning…)`)
@@ -180,24 +251,64 @@ export function buildDepHoldApprovalEntry<THold extends ShipQueueDepRepoSummaryW
       ? resolve(msg`Ship Queue · ${{ repo: repoLabel }} (updating…)`)
       : resolve(msg`Ship Queue · ${{ repo: repoLabel }}`);
 
+  const vulnNote = summarizeDepVulnerabilities(hold, sanitizeText, resolve);
   let reason: string;
   if (canApprove || (isCheckout && hold.status === "pending" && hold.updates.length > 0)) {
-    reason = summarizeDepUpdates(hold, sanitizeText, resolve);
+    const base = summarizeDepUpdates(hold, sanitizeText, resolve);
+    const parts = [base, vulnNote];
+    if (isCheckout) {
+      parts.push(resolve(msg("Update in this branch and rescan, or defer 24h to ship.")));
+    }
+    reason = parts.filter(Boolean).join(" · ");
   } else if (hold.error) {
-    reason = sanitizeText(hold.error, 260);
+    reason = [sanitizeText(hold.error, 260), vulnNote].filter(Boolean).join(" · ");
   } else if (!isFresh && hold.scannedAt !== null) {
     reason = resolve(msg("Dependency report is older than 24h; rescan before deciding."));
+  } else if (vulnNote) {
+    reason = vulnNote;
   } else {
     reason = resolve(msg("Dependency report is incomplete or unknown; rescan before approving."));
   }
 
-  const options: ProviderApprovalOption[] = [];
-  if (canReject) {
-    options.push({ decision: "decline", label: resolve(msg("Reject (24h)")) });
-  }
+  const options: ThreadPendingApprovalOption[] = [];
   if (canApprove) {
-    options.push({ decision: "accept", label: resolve(msg("Approve")) });
-    options.push({ decision: "cancel", label: resolve(msg("Rescan")) });
+    if (canReject) {
+      options.push({
+        decision: "decline",
+        label: resolve(msg("Defer (24h)")),
+        tooltip: resolve(msg("Defer dependency updates for 24h and let shipping continue.")),
+      });
+    }
+    options.push({
+      decision: "accept",
+      label: resolve(msg("Approve")),
+      tooltip: resolve(msg("Prepare and merge the dependency update PR before shipping.")),
+    });
+    options.push({
+      decision: "cancel",
+      label: scanning ? resolve(msg("Scanning…")) : resolve(msg("Rescan")),
+    });
+  } else if (canReject) {
+    options.push({
+      decision: "decline",
+      label: isCheckout ? resolve(msg("Defer (24h) & ship")) : resolve(msg("Defer (24h)")),
+      tone: "warning",
+      inlinePrimary: true,
+      tooltip: isCheckout
+        ? resolve(
+            msg("Defer branch dependency updates for 24 hours and continue shipping this PR."),
+          )
+        : resolve(msg("Defer dependency updates for 24h and let shipping continue.")),
+    });
+    options.push({
+      decision: "cancel",
+      label: scanning ? resolve(msg("Scanning…")) : resolve(msg("Rescan")),
+      tone: "muted",
+      inlinePrimary: true,
+      tooltip: isCheckout
+        ? resolve(msg("Rescan this branch checkout after updating dependency files."))
+        : resolve(msg("Rescan repository dependency files.")),
+    });
   } else {
     options.push({
       decision: "accept",
@@ -220,6 +331,7 @@ export function buildDepHoldApprovalEntry<THold extends ShipQueueDepRepoSummaryW
       createdAt: DateTime.formatIso(
         DateTime.makeUnsafe(hold.scannedAt !== null ? hold.scannedAt * 1000 : 0),
       ),
+      ...(expiresAt ? { expiresAt } : {}),
       detail,
       appName,
       reason,

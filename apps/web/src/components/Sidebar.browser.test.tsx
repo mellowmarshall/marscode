@@ -698,8 +698,9 @@ describe("sidebar settled pagination", () => {
       await expect.element(screen.getByText("Working on host guard")).toBeInTheDocument();
       expect(screen.container.querySelectorAll(".sidebar-approval-glow").length).toBe(2);
 
-      // Default client settings (inAppNotificationsEnabled: false) still surface the warning toast on a focused window
-      // without flashing taskbar attention, and request taskbar attention only when unfocused.
+      // Default client settings (inAppNotificationsEnabled: false) suppress focused in-app toasts
+      // without flashing taskbar attention; enabling inAppNotificationsEnabled surfaces the toast,
+      // and unfocused windows request taskbar attention.
       const addSpy = vi.spyOn(toastManager, "add");
       const setWindowAttention = vi.fn().mockResolvedValue(undefined);
       const prevBridge = window.desktopBridge;
@@ -709,6 +710,25 @@ describe("sidebar settled pagination", () => {
         setWindowAttention,
       };
       try {
+        notifyThreadApproval({
+          alertKey: `guard:${envId}:req-deploy-sidebar-no-toast`,
+          environmentId: envId,
+          threadId: waitingThread.id,
+          threadTitle: waitingThread.title,
+          title: "Deploy approval needed (acme/demo)",
+          body: "acme/demo @ abcdef1",
+          isGuard: true,
+          isViewingThread: false,
+          onOpenThread: vi.fn(),
+        });
+        expect(setWindowAttention).not.toHaveBeenCalled();
+        expect(addSpy).not.toHaveBeenCalled();
+
+        __setClientSettingsForTests({
+          ...prevSettings,
+          notificationMode: "off",
+          inAppNotificationsEnabled: true,
+        });
         notifyThreadApproval({
           alertKey: `guard:${envId}:req-deploy-sidebar-toast`,
           environmentId: envId,

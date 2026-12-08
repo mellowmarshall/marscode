@@ -549,3 +549,17 @@ it("closes a completion notification once the thread is read on another client",
   expect(notification.close).toHaveBeenCalled();
   expect(state.badge).toHaveBeenLastCalledWith(0);
 });
+
+it("plays the dedicated approval sound for approvals and secrets, and input sound for questions", async () => {
+  await using app = setup();
+  state.mode = "sound";
+  app.start();
+  state.shells.set("one", shell({ hasPendingApprovals: true, pendingRequestId: "appr-1" }));
+  expect(state.sound).toHaveBeenLastCalledWith("approval", expect.any(Function));
+
+  state.shells.set("one", shell({ hasPendingSecretRequest: true, pendingRequestId: "sec-1" }));
+  expect(state.sound).toHaveBeenLastCalledWith("approval", expect.any(Function));
+
+  state.shells.set("one", shell({ hasPendingUserInput: true, pendingRequestId: "ask-1" }));
+  expect(state.sound).toHaveBeenLastCalledWith("input", expect.any(Function));
+});

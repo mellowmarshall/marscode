@@ -40,14 +40,14 @@ export function notifyThreadApproval(input: {
 }): void {
   if (!markAlerted(input.alertKey)) return;
 
-  const { notificationMode } = getClientSettings();
+  const { notificationMode, inAppNotificationsEnabled } = getClientSettings();
   const guardPref = input.isGuard ? readGuardNotificationMode() : "follow";
   if (guardPref === "off") return;
 
   const shouldPlaySound =
     guardPref === "always" || (guardPref !== "silent" && hasNotificationSound(notificationMode));
   if (shouldPlaySound) {
-    void playNotificationSound("input", () => {
+    void playNotificationSound("approval", () => {
       const currentMode = getClientSettings().notificationMode;
       const currentGuard = input.isGuard ? readGuardNotificationMode() : "follow";
       return currentGuard === "always"
@@ -62,7 +62,7 @@ export function notifyThreadApproval(input: {
     document.hasFocus();
 
   if (visibleAndFocused) {
-    if (!input.isViewingThread) {
+    if (inAppNotificationsEnabled && !input.isViewingThread) {
       const toastId = toastManager.add({
         type: "warning",
         title: input.title,
@@ -125,14 +125,14 @@ export function notifySystemApproval(input: {
 }): void {
   if (!markAlerted(input.alertKey)) return;
 
-  const { notificationMode } = getClientSettings();
+  const { notificationMode, inAppNotificationsEnabled } = getClientSettings();
   const guardPref = readGuardNotificationMode();
   if (guardPref === "off") return;
 
   const shouldPlaySound =
     guardPref === "always" || (guardPref !== "silent" && hasNotificationSound(notificationMode));
   if (shouldPlaySound) {
-    void playNotificationSound("input", () => {
+    void playNotificationSound("approval", () => {
       const currentMode = getClientSettings().notificationMode;
       const currentGuard = readGuardNotificationMode();
       return currentGuard === "always"
@@ -147,15 +147,19 @@ export function notifySystemApproval(input: {
     document.hasFocus();
 
   if (visibleAndFocused) {
-    toastManager.add({
-      type: "warning",
-      title: input.title,
-      description: input.body,
-      data: {
-        hideCopyButton: true,
-        leadingIcon: <ShieldQuestionIcon aria-hidden className="size-4 text-warning-foreground" />,
-      },
-    });
+    if (inAppNotificationsEnabled) {
+      toastManager.add({
+        type: "warning",
+        title: input.title,
+        description: input.body,
+        data: {
+          hideCopyButton: true,
+          leadingIcon: (
+            <ShieldQuestionIcon aria-hidden className="size-4 text-warning-foreground" />
+          ),
+        },
+      });
+    }
     return;
   }
 

@@ -32,10 +32,15 @@ function ChildApproval({ entry }: { entry: ChildThreadApproval }) {
       aria-label={gt`Approval from ${{ title: entry.title }}`}
       className="rounded-lg border border-destructive/40 bg-background p-3.5 text-sm leading-6"
     >
-      <p className="mb-2 text-sm font-semibold text-destructive">
-        <T>
-          Approval needed from <Var>{entry.title}</Var>
-        </T>
+      <p className="mb-2 flex items-center gap-2 text-sm font-semibold text-destructive">
+        <span>
+          <T>
+            Approval needed from <Var>{entry.title}</Var>
+          </T>
+        </span>
+        {approval.expiresAt ? (
+          <ApprovalCountdown expiresAt={approval.expiresAt} className="text-xs font-medium" />
+        ) : null}
       </p>
       <pre className="max-h-56 overflow-auto whitespace-pre-wrap break-words font-mono text-sm leading-6">
         {approval.detail || approval.requestKind}

@@ -10,11 +10,18 @@ import { useLocation, useNavigate } from "@tanstack/react-router";
 import { msg } from "gt-react";
 
 import { m } from "~/i18n/messages";
+import { useNowSecond } from "../hooks/useNowSecond";
 import { useQuietThreadShells } from "../state/entities";
 import { useIsPluginEnabled } from "../plugins/usePlugin";
 import { useConnectedEnvironmentIds, useEnvironments } from "../state/environments";
 import { isSystemApprovalGuardRequest } from "@t3tools/client-runtime/state/devtools-approvals";
-import { findActionableDepHoldForJob } from "@t3tools/client-runtime/state/devtools-dep-holds";
+import {
+  expandDepHolds,
+  findActionableDepHoldForJob,
+  isDepHoldActionable,
+  isShipQueueJobEligibleForDepHold,
+  resolveDepHoldExpiresAt,
+} from "@t3tools/client-runtime/state/devtools-dep-holds";
 import {
   notifySystemApproval,
   notifyThreadApproval,
@@ -117,8 +124,11 @@ function SingleEnvApprovalWatcher({
     openThreadRef.current = openThread;
   });
 
-  const handleIncomingGuards = (added: ReadonlyArray<PendingGuardRequest>) => {
-    const currentThreads = envThreadsRef.current;
+  const handleIncomingGuards = (
+    added: ReadonlyArray<PendingGuardRequest>,
+    threadsOverride?: typeof envThreads,
+  ) => {
+    const currentThreads = threadsOverride ?? envThreadsRef.current;
     for (const req of added) {
       const title = req.deploy
         ? m(
@@ -175,6 +185,16 @@ function SingleEnvApprovalWatcher({
   useEffect(() => {
     handleIncomingGuardsRef.current = handleIncomingGuards;
   });
+
+  const envPendingGuards = useDevtoolsSelector((s) => s.pendingByEnv.get(environmentId) ?? null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- alerts pending guards whose thread shell loaded after the initial SSE event
+  useEffect(() => {
+    if (!envPendingGuards || envPendingGuards.length === 0) return;
+    handleIncomingGuardsRef.current(
+      envPendingGuards.map((item) => item.request),
+      envThreads,
+    );
+  }, [envPendingGuards, envThreads]);
 
   // 1. Multiplexed guards SSE stream
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to multiplexed /api/devtools/events?topics=guards
@@ -290,7 +310,10 @@ function SingleEnvApprovalWatcher({
     : [];
   const liveShipJobs = shipJobs.filter(isShipQueueJobLive);
   const liveShipSig = liveShipJobs
-    .map((j) => `${j.id ?? j.key ?? ""}:${j.state ?? ""}:${j.waiting ?? ""}`)
+    .map(
+      (j) =>
+        `${j.id ?? j.key ?? ""}:${j.state ?? ""}:${j.waiting_for ?? j.waiting ?? ""}:${j.deps_expires_at ?? ""}`,
+    )
     .join("|");
   const depsState = useSharedShipQueueDeps(
     environmentId,
@@ -304,22 +327,33 @@ function SingleEnvApprovalWatcher({
     refreshSharedShipQueueDeps(environmentId);
   }, [environmentId, liveShipSig]);
 
-  const depHoldSig = depsRepos
-    .filter((r) => r.holding)
-    .map((r) => `${r.repo}:${r.reportId ?? ""}:${r.status}:${r.attemptStatus ?? ""}`)
+  const depHoldSig = expandDepHolds(depsRepos)
+    .filter(isDepHoldActionable)
+    .map(
+      (r) =>
+        `${r.repo}:${r.checkoutPath ?? ""}:${r.reportId ?? ""}:${r.status}:${r.attemptStatus ?? ""}`,
+    )
     .join("|");
+  const depNowMs = useNowSecond(Boolean(liveShipSig && depHoldSig));
   const depAlerts: DepHoldAlert[] = [];
   if (liveShipSig && depHoldSig) {
     for (const thread of envThreads) {
       // Strict thread_id attribution only: never attribute outside CLI runs by branch/worktree.
-      const matched = liveShipJobs.filter((job) => job.thread_id === thread.id);
+      const matched = liveShipJobs.filter(
+        (job) => job.thread_id === thread.id && isShipQueueJobEligibleForDepHold(job),
+      );
       if (matched.length === 0) continue;
       const navThreadId = resolveNavigationThreadId(envThreads, thread);
       for (const job of matched) {
+        const depExpiresAt = resolveDepHoldExpiresAt([job]);
+        if (depExpiresAt) {
+          const expMs = Date.parse(depExpiresAt);
+          if (Number.isFinite(expMs) && expMs <= depNowMs) continue;
+        }
         const hold = findActionableDepHoldForJob(job, depsRepos);
         if (!hold) continue;
         depAlerts.push({
-          alertKey: `dep:${environmentId}:${thread.id}:${hold.repo}:${hold.reportId ?? hold.status}`,
+          alertKey: `dep:${environmentId}:${thread.id}:${hold.repo}:${hold.checkoutPath ?? ""}:${hold.reportId ?? hold.status}`,
           threadId: thread.id,
           navThreadId,
           threadTitle: sanitizeApprovalDisplayText(thread.title, 100),
@@ -380,7 +414,16 @@ export function DevtoolsApprovalWatcher() {
   const connectedSet = new Set(connectedIds);
   const activeEnvs = environments.filter((env) => connectedSet.has(env.environmentId));
   const envKey = activeEnvs.map((e) => e.environmentId).join(",");
-  const hasAnyPendingGuards = useDevtoolsSelector((s) => s.totalPendingCount > 0);
+  const earliestGuardExpiryMs = useDevtoolsSelector((s) => {
+    let earliest = Number.POSITIVE_INFINITY;
+    for (const list of s.pendingByEnv.values()) {
+      for (const item of list) {
+        const exp = Date.parse(item.request.expiresAt);
+        if (Number.isFinite(exp) && exp < earliest) earliest = exp;
+      }
+    }
+    return Number.isFinite(earliest) ? earliest : null;
+  });
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- probes /capabilities once per connected environment
   useEffect(() => {
@@ -390,14 +433,32 @@ export function DevtoolsApprovalWatcher() {
     }
   }, [envKey]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- prunes expired guard entries only while pending guards exist
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- prunes expired guard entries promptly at the earliest pending deadline
   useEffect(() => {
-    if (!hasAnyPendingGuards) return;
-    const timer = setInterval(() => {
-      pruneExpiredGuards();
-    }, 15_000);
-    return () => clearInterval(timer);
-  }, [hasAnyPendingGuards]);
+    if (earliestGuardExpiryMs === null) return;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const schedule = () => {
+      const remaining = earliestGuardExpiryMs - Date.now();
+      if (remaining <= 0) {
+        pruneExpiredGuards();
+        return;
+      }
+      timer = setTimeout(
+        () => {
+          if (Date.now() >= earliestGuardExpiryMs) {
+            pruneExpiredGuards();
+          } else {
+            schedule();
+          }
+        },
+        Math.min(60_000, remaining + 250),
+      );
+    };
+    schedule();
+    return () => {
+      if (timer !== null) clearTimeout(timer);
+    };
+  }, [earliestGuardExpiryMs]);
 
   return (
     <>

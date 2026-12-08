@@ -226,7 +226,7 @@ describe("threadApprovals unified approval subroutine", () => {
       ).toHaveLength(0);
     }
 
-    // Fresh pending hold -> Reject (24h) + Approve + Rescan
+    // Fresh pending hold -> Defer (24h) + Approve + Rescan
     const pending = deriveThreadDevtoolsApprovals({
       threadId: "thread-A",
       pendingGuards: [],
@@ -240,13 +240,13 @@ describe("threadApprovals unified approval subroutine", () => {
       expect(pending[0]!.canApprove).toBe(true);
       expect(pending[0]!.canReject).toBe(true);
       expect(pending[0]!.approval.options?.map((o) => o.label)).toEqual([
-        "Reject (24h)",
+        "Defer (24h)",
         "Approve",
         "Rescan",
       ]);
     }
 
-    // Fresh unknown / scan-error hold -> Reject (24h) + Rescan (NEVER Approve!)
+    // Fresh unknown / scan-error hold -> Defer (24h) + Rescan (NEVER Approve!)
     const scanErr = deriveThreadDevtoolsApprovals({
       threadId: "thread-A",
       pendingGuards: [],
@@ -264,7 +264,7 @@ describe("threadApprovals unified approval subroutine", () => {
     if (scanErr[0]!.kind === "dep") {
       expect(scanErr[0]!.canApprove).toBe(false);
       expect(scanErr[0]!.canReject).toBe(true);
-      expect(scanErr[0]!.approval.options?.map((o) => o.label)).toEqual(["Reject (24h)", "Rescan"]);
+      expect(scanErr[0]!.approval.options?.map((o) => o.label)).toEqual(["Defer (24h)", "Rescan"]);
     }
 
     // Stale (>24h) hold -> Rescan only
@@ -872,6 +872,7 @@ describe("threadApprovals unified approval subroutine", () => {
       thread_id: "thread-A",
       state: "waiting",
       waiting_for: "dependencies",
+      deps_expires_at: "2026-12-08T10:15:00.000Z",
     };
     const jobB: ShipQueueJob = {
       id: "202",
@@ -904,10 +905,14 @@ describe("threadApprovals unified approval subroutine", () => {
       expect(depEntry.canApprove).toBe(false);
       expect(depEntry.canReject).toBe(true);
     }
-    expect(depEntry.approval.options?.map((o) => o.label)).toEqual(["Reject (24h)", "Rescan"]);
+    expect(depEntry.approval.expiresAt).toBe("2026-12-08T10:15:00.000Z");
+    expect(depEntry.approval.options?.map((o) => o.label)).toEqual([
+      "Defer (24h) & ship",
+      "Rescan",
+    ]);
     expect(depEntry.approval.reason).toContain("vite");
 
-    const scanRes = await respondToDevtoolsApproval(envId, depEntry, "accept");
+    const scanRes = await respondToDevtoolsApproval(envId, depEntry, "cancel");
     expect(scanRes.ok).toBe(true);
     expect(fetchSpy).toHaveBeenCalledWith(envId, "/ship-queue/deps/scan", {
       method: "POST",

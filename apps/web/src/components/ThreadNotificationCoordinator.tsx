@@ -1,15 +1,10 @@
 import { msg } from "gt-react";
 import { m } from "../i18n/messages";
-import {
-  type EnvironmentThreadShell,
-  type PendingSubagentRequest,
-  presentThreadShell,
-} from "@t3tools/client-runtime/state/models";
+import { type EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { isShownUnderParent } from "@t3tools/client-runtime/state/threads";
 import type { AnyRouter } from "@tanstack/react-router";
 import { parseThreadKey, threadKey } from "@t3tools/client-runtime/state/entities";
 import type { EnvironmentId, OrchestrationV2ThreadShell, ThreadId } from "@t3tools/contracts";
-import { monitorHoldsWakeCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import type { ClientSettings } from "@t3tools/contracts/settings";
 import * as Option from "effect/Option";
 import type { AtomRegistry } from "effect/reactivity";
@@ -33,28 +28,21 @@ import {
   threadNotificationTag,
   unlockNotificationAudio,
 } from "../threadNotifications";
-import { resolveBackgroundThreadRequest } from "./backgroundThreadAnnouncement";
-import { resolveSidebarThreadStatus, type SidebarThreadStatus } from "./Sidebar.logic";
 import {
   createThreadNotificationGate,
+  deriveThreadNotificationState,
   isSnoozedForNotification,
+  threadNotificationTitle,
   type ThreadNotificationKind,
-  type ThreadNotificationObservation,
+  type ThreadNotificationState,
 } from "./ThreadNotificationCoordinator.logic";
 import { toastManager } from "./ui/toast";
-
-interface NotificationState extends ThreadNotificationObservation {
-  readonly raw: OrchestrationV2ThreadShell;
-  readonly subagentRequest: PendingSubagentRequest | null;
-  readonly thread: EnvironmentThreadShell;
-  readonly status: SidebarThreadStatus;
-}
 
 type ToastId = ReturnType<typeof toastManager.add>;
 
 interface WatchedEnvironment {
   unsubscribe: () => void;
-  previous: Map<ThreadId, NotificationState>;
+  previous: Map<ThreadId, ThreadNotificationState>;
   reconnecting: boolean;
   readonly gate: ReturnType<typeof createThreadNotificationGate<ThreadId>>;
 }
@@ -179,7 +167,7 @@ export function startThreadNotifications(
 
   const present = (
     environmentId: EnvironmentId,
-    state: NotificationState,
+    state: ThreadNotificationState,
     kind: ThreadNotificationKind,
   ) => {
     const { thread, status } = state;
@@ -192,20 +180,10 @@ export function startThreadNotifications(
     if (kind === "input" && status === "approval") setWindowAttention(true);
     const { notificationMode: mode, inAppNotificationsEnabled } = getClientSettings();
     const active = activeThread();
-    const title =
-      kind === "completion"
-        ? m(msg("Thread completed"))
-        : status === "approval"
-          ? m(msg("Approval needed"))
-          : status === "limited"
-            ? m(msg("Usage limit reached"))
-            : status === "failed"
-              ? m(msg("Thread failed"))
-              : status === "request"
-                ? m(msg("Guest request"))
-                : m(msg("Input needed"));
+    const title = threadNotificationTitle(kind, status);
     if (hasNotificationSound(mode)) {
-      void playNotificationSound(kind, () =>
+      const soundKind = kind === "input" && status === "approval" ? "approval" : kind;
+      void playNotificationSound(soundKind, () =>
         hasNotificationSound(getClientSettings().notificationMode),
       );
     }
@@ -286,13 +264,13 @@ export function startThreadNotifications(
     threads: ReadonlyArray<OrchestrationV2ThreadShell>,
   ) => {
     const previous = entry.previous;
-    const next = new Map<ThreadId, NotificationState>();
+    const next = new Map<ThreadId, ThreadNotificationState>();
     // A parent here also hears of what its tasks on linked environments ask.
     const subagentRequests = registry.get(
       environmentThreadShells.pendingSubagentRequestsAtom(environmentId),
     );
     const delegatedUnderParent = registry.get(environmentThreadShells.delegatedUnderParentAtom);
-    const changed: Array<[NotificationState | undefined, NotificationState]> = [];
+    const changed: Array<[ThreadNotificationState | undefined, ThreadNotificationState]> = [];
     for (const rawThread of threads) {
       if (
         isShownUnderParent(
@@ -313,41 +291,10 @@ export function startThreadNotifications(
         next.set(rawThread.id, prior);
         continue;
       }
-      const thread = presentThreadShell(environmentId, rawThread, subagentRequest);
-      let status = resolveSidebarThreadStatus(thread);
-      if (status === "ready" && thread.latestRun?.status === "failed") status = "failed";
-      const needsAttention =
-        status === "input" ||
-        status === "request" ||
-        status === "approval" ||
-        status === "failed" ||
-        status === "limited";
-      const requestId = needsAttention ? resolveBackgroundThreadRequest(thread).requestId : null;
-      // Queued messages become the latest run while a request stays pending, so a request
-      // with an id is keyed by that id alone and announces once.
-      const attention = !needsAttention
-        ? null
-        : requestId !== null
-          ? `${status}:${requestId}`
-          : `${thread.latestRun?.runId ?? ""}:${status}`;
-      const completed = status === "ready" && thread.latestRun?.status === "completed";
-      const settled = completed && !monitorHoldsWakeCompletion(rawThread);
-      const parsedCompletedAt = Date.parse(thread.latestRun?.completedAt ?? "");
-      const completedAt = Number.isFinite(parsedCompletedAt) ? parsedCompletedAt : null;
-      const state = {
-        raw: rawThread,
-        subagentRequest,
-        thread,
-        status,
-        attention,
-        requestId,
-        settled,
-        completedAt: settled ? completedAt : null,
-        backgroundWake: rawThread.latestRunBackgroundWake === true,
-      };
-      next.set(thread.id, state);
+      const state = deriveThreadNotificationState(environmentId, rawThread, subagentRequest);
+      next.set(state.thread.id, state);
       changed.push([prior, state]);
-      closeVisitedPending(environmentId, thread);
+      closeVisitedPending(environmentId, state.thread);
     }
     entry.reconnecting = false;
     entry.previous = next;
