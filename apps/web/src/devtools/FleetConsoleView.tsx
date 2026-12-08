@@ -122,11 +122,11 @@ function FleetConsoleBody({ environmentId }: { readonly environmentId: Environme
 
   const handleGlobalRefresh = async () => {
     setRefreshing(true);
-    setFeedback({ tone: "busy", text: gt("Refreshing fleet telemetry…") });
+    setFeedback({ tone: "busy", text: gt`Refreshing fleet telemetry…` });
     setAuditRefreshNonce((n) => n + 1);
     await Promise.all([refreshSharedDevdeck(environmentId), refreshHostJobs()]);
     setRefreshing(false);
-    setFeedback({ tone: "ok", text: gt("Fleet telemetry refreshed") });
+    setFeedback({ tone: "ok", text: gt`Fleet telemetry refreshed` });
   };
 
   const hostIdsKey = mergedHosts.map((h) => h.id).join("\0");
@@ -174,24 +174,24 @@ function FleetConsoleBody({ environmentId }: { readonly environmentId: Environme
   }> = [
     {
       id: "machines",
-      label: gt("Machines"),
+      label: gt`Machines`,
       icon: ServerIcon,
       badge: mergedHosts.length > 0 ? `${onlineHostCount}/${mergedHosts.length}` : undefined,
       badgeTone: degradedHostCount > 0 ? "warn" : undefined,
     },
-    { id: "reaper", label: gt("Reaper & Sweep"), icon: HardDriveIcon },
+    { id: "reaper", label: gt`Reaper & Sweep`, icon: HardDriveIcon },
     ...(hostGuardsEnabled
       ? [
           {
             id: "audit" as const,
-            label: gt("Guard Audit"),
+            label: gt`Guard Audit`,
             icon: ShieldIcon,
             badge: auditAttentionCount > 0 ? String(auditAttentionCount) : undefined,
             badgeTone: auditStats && auditStats.refusals > 0 ? ("warn" as const) : undefined,
           },
           {
             id: "exceptions" as const,
-            label: gt("Exceptions"),
+            label: gt`Exceptions`,
             icon: SlidersHorizontalIcon,
           },
         ]
@@ -214,7 +214,7 @@ function FleetConsoleBody({ environmentId }: { readonly environmentId: Environme
           </div>
           <span aria-hidden className="h-4 w-px shrink-0 bg-border/70" />
 
-          <div data-fd="views" role="tablist" aria-label={gt("Fleet Console views")}>
+          <div data-fd="views" role="tablist" aria-label={gt`Fleet Console views`}>
             {navItems.map((item) => {
               const Icon = item.icon;
               const active = section === item.id;
@@ -264,7 +264,7 @@ function FleetConsoleBody({ environmentId }: { readonly environmentId: Environme
                   size="icon-sm"
                   variant="ghost"
                   disabled={refreshing}
-                  aria-label={gt("Refresh fleet telemetry")}
+                  aria-label={gt`Refresh fleet telemetry`}
                   onClick={() => void handleGlobalRefresh()}
                 >
                   <RefreshCwIcon className="size-3.5" />
@@ -282,7 +282,7 @@ function FleetConsoleBody({ environmentId }: { readonly environmentId: Environme
                 <Button
                   size="icon-sm"
                   variant="ghost"
-                  aria-label={gt("DevTools settings")}
+                  aria-label={gt`DevTools settings`}
                   onClick={() => {
                     closeFleetConsole();
                     void navigate({ to: "/settings/devtools" });
@@ -303,7 +303,7 @@ function FleetConsoleBody({ environmentId }: { readonly environmentId: Environme
                 <Button
                   size="icon-sm"
                   variant="ghost"
-                  aria-label={gt("Close Fleet Console")}
+                  aria-label={gt`Close Fleet Console`}
                   onClick={() => startTransition(() => closeFleetConsole())}
                 >
                   <XIcon className="size-3.5" />
@@ -468,7 +468,7 @@ export default function FleetConsoleView() {
               <Button
                 size="icon-sm"
                 variant="ghost"
-                aria-label={gt("Close Fleet Console")}
+                aria-label={gt`Close Fleet Console`}
                 onClick={() => closeFleetConsole()}
               >
                 <XIcon />

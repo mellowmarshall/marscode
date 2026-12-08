@@ -7,8 +7,9 @@ import type {
 } from "@t3tools/contracts";
 import type { TimestampFormat } from "@t3tools/contracts/settings";
 import type { MouseEvent as ReactMouseEvent } from "react";
-import type { useGT } from "gt-react";
+import { msg } from "gt-react";
 import { cn } from "~/lib/utils";
+import type { MessageResolver } from "~/i18n/messages";
 import type { useThreadJobStatus } from "../../devtools/jobs/jobsStore";
 import type { SidebarThreadSummary } from "../../types";
 import type { resolveSidebarRowStatus, SidebarDropVerb } from "../Sidebar.logic";
@@ -83,66 +84,66 @@ export type SidebarThreadRowProps = {
 };
 
 export function resolveSidebarTopStatus(params: {
-  gt: ReturnType<typeof useGT>;
+  resolve: MessageResolver;
   status: SidebarRowStatus;
   thread: SidebarThreadSummary;
   jobStatus: ReturnType<typeof useThreadJobStatus>;
   isWoke: boolean;
   isUnread: boolean;
 }): SidebarTopStatus | null {
-  const { gt, status, thread, jobStatus, isWoke, isUnread } = params;
+  const { resolve, status, thread, jobStatus, isWoke, isUnread } = params;
   if (status === "approval") {
     return {
-      label: gt("Approval", { $context: "thread status: needs approval" }),
+      label: resolve(msg({ context: "thread status: needs approval" })`Approval`),
       icon: "approval",
       className: "text-destructive font-semibold",
     };
   }
   if (status === "input") {
     return {
-      label: gt("Input", { $context: "thread status: needs user input" }),
+      label: resolve(msg({ context: "thread status: needs user input" })`Input`),
       icon: "input",
       className: "text-indigo-600 dark:text-indigo-300",
     };
   }
   if (status === "request") {
     return {
-      label: gt("Request", { $context: "thread status: guest request" }),
+      label: resolve(msg({ context: "thread status: guest request" })`Request`),
       icon: "request",
       className: "text-guest-foreground",
     };
   }
   if (status === "limited") {
     return {
-      label: gt("Limited", { $context: "thread status: usage limited" }),
+      label: resolve(msg({ context: "thread status: usage limited" })`Limited`),
       icon: "failed",
       className: "text-warning-foreground",
     };
   }
   if (status === "failed") {
     return {
-      label: gt("Failed", { $context: "thread status" }),
+      label: resolve(msg({ context: "thread status" })`Failed`),
       icon: "failed",
       className: "text-error-foreground",
     };
   }
   if (jobStatus?.phase === "deploying") {
     return {
-      label: gt("Deploying", { $context: "thread status: deploying after merge" }),
+      label: resolve(msg({ context: "thread status: deploying after merge" })`Deploying`),
       icon: "deploying",
       className: "text-info-foreground",
     };
   }
   if (jobStatus?.phase === "hold") {
     return {
-      label: gt("On hold", { $context: "thread status: ship job on hold" }),
+      label: resolve(msg({ context: "thread status: ship job on hold" })`On hold`),
       icon: "shipping",
       className: "text-warning-foreground",
     };
   }
   if (jobStatus?.phase === "shipping") {
     return {
-      label: gt("Shipping", { $context: "thread status: shipping via ship-queue" }),
+      label: resolve(msg({ context: "thread status: shipping via ship-queue" })`Shipping`),
       icon: "shipping",
       className: "text-info-foreground",
     };
@@ -158,31 +159,31 @@ export function resolveSidebarTopStatus(params: {
     return {
       label:
         status === "preparing"
-          ? gt("Setting up")
+          ? resolve(msg("Setting up"))
           : thread.goal?.status === "active"
-            ? gt("Goal", { $context: "thread status: working on a goal" })
-            : gt("Working", { $context: "thread status" }),
+            ? resolve(msg({ context: "thread status: working on a goal" })`Goal`)
+            : resolve(msg({ context: "thread status" })`Working`),
       icon: "working",
       className: "text-info-foreground",
     };
   }
   if (status === "waiting") {
     return {
-      label: gt("Waiting", { $context: "thread status" }),
+      label: resolve(msg({ context: "thread status" })`Waiting`),
       icon: "waiting",
       className: "text-muted-foreground",
     };
   }
   if (isWoke) {
     return {
-      label: gt("Woke", { $context: "thread status: woke from snooze" }),
+      label: resolve(msg({ context: "thread status: woke from snooze" })`Woke`),
       icon: "woke",
       className: "text-warning-foreground",
     };
   }
   if (isUnread) {
     return {
-      label: gt("Done", { $context: "thread status" }),
+      label: resolve(msg({ context: "thread status" })`Done`),
       icon: "done",
       className: "text-success-foreground",
     };

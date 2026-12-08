@@ -1,7 +1,6 @@
 import { RuntimeRequestId, type ProviderApprovalOption } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
-import { mFallback, msg } from "gt-i18n";
-import type { MFunctionType } from "gt-i18n/types";
+import { mFallback, msg, type M } from "gt-i18n";
 import type { ThreadPendingApproval } from "./threadRequests.ts";
 
 export const DEVTOOLS_DEP_REQUEST_PREFIX = "devtools:dep:";
@@ -130,7 +129,7 @@ export function findActionableDepHoldForJob<THold extends ShipQueueDepRepoSummar
 function summarizeDepUpdates(
   hold: ShipQueueDepRepoSummaryWire,
   sanitizeText: (raw: string | null | undefined, maxLen?: number) => string,
-  resolve: MFunctionType,
+  resolve: M,
 ): string {
   const preview = hold.updates
     .slice(0, 3)
@@ -142,10 +141,9 @@ function summarizeDepUpdates(
     })
     .join(", ");
   const extra = hold.updates.length > 3 ? ` +${hold.updates.length - 3}` : "";
-  return resolve(msg("{count} updates blocking ship: {preview}"), {
-    count: hold.updates.length,
-    preview: `${preview}${extra}`,
-  });
+  return resolve(
+    msg`${{ count: hold.updates.length }} updates blocking ship: ${{ preview: `${preview}${extra}` }}`,
+  );
 }
 
 export function buildDepHoldApprovalEntry<THold extends ShipQueueDepRepoSummaryWire>(
@@ -154,7 +152,7 @@ export function buildDepHoldApprovalEntry<THold extends ShipQueueDepRepoSummaryW
   decidingRepos: Readonly<Record<string, string | null>>,
   nowMs: number,
   sanitizeText: (raw: string | null | undefined, maxLen?: number) => string,
-  resolve: MFunctionType = mFallback,
+  resolve: M = mFallback,
 ): DepHoldApprovalEntry<THold> {
   const requestId = RuntimeRequestId.make(
     `${DEVTOOLS_DEP_REQUEST_PREFIX}${hold.repo}:${hold.reportId ?? "missing"}`,
@@ -174,13 +172,13 @@ export function buildDepHoldApprovalEntry<THold extends ShipQueueDepRepoSummaryW
   const reportLabel = sanitizeText(hold.reportId, 120);
 
   const detail = reportLabel
-    ? resolve(msg("Dependency hold · {reportId}"), { reportId: reportLabel })
-    : resolve(msg("Dependency hold · {repo}"), { repo: repoLabel });
+    ? resolve(msg`Dependency hold · ${{ reportId: reportLabel }}`)
+    : resolve(msg`Dependency hold · ${{ repo: repoLabel }}`);
   const appName = scanning
-    ? resolve(msg("Ship Queue · {repo} (scanning…)"), { repo: repoLabel })
+    ? resolve(msg`Ship Queue · ${{ repo: repoLabel }} (scanning…)`)
     : deciding
-      ? resolve(msg("Ship Queue · {repo} (updating…)"), { repo: repoLabel })
-      : resolve(msg("Ship Queue · {repo}"), { repo: repoLabel });
+      ? resolve(msg`Ship Queue · ${{ repo: repoLabel }} (updating…)`)
+      : resolve(msg`Ship Queue · ${{ repo: repoLabel }}`);
 
   let reason: string;
   if (canApprove || (isCheckout && hold.status === "pending" && hold.updates.length > 0)) {

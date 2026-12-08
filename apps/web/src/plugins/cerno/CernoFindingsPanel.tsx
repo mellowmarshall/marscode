@@ -197,7 +197,7 @@ function CernoFindingsPanelInner({
       {error ? (
         <DevtoolsStateBanner
           status="error"
-          title={gt("Could not load Cerno findings")}
+          title={gt`Could not load Cerno findings`}
           detail={error}
         />
       ) : null}
@@ -221,7 +221,7 @@ function CernoFindingsPanelInner({
                     <span className="h-full flex-1 bg-destructive/70" />
                   </div>
                   <div className="font-mono text-3xs text-muted-foreground tabular-nums">
-                    {gt("{pass} pass · {fail} fail", { pass: totals.pass, fail: totals.fail })}
+                    {gt`${{ pass: totals.pass }} pass · ${{ fail: totals.fail }} fail`}
                   </div>
                 </>
               ) : null
@@ -281,15 +281,11 @@ function CernoFindingsPanelInner({
 
           <div className="flex flex-wrap items-center gap-2">
             <Select value={hostFilter} onValueChange={(v) => v && setHostFilter(v)}>
-              <SelectTrigger
-                className="w-auto min-w-36"
-                size="sm"
-                aria-label={gt("Filter by host")}
-              >
-                <SelectValue>{hostFilter === "all" ? gt("All hosts") : hostFilter}</SelectValue>
+              <SelectTrigger className="w-auto min-w-36" size="sm" aria-label={gt`Filter by host`}>
+                <SelectValue>{hostFilter === "all" ? gt`All hosts` : hostFilter}</SelectValue>
               </SelectTrigger>
               <SelectPopup>
-                <SelectItem value="all">{gt("All hosts")}</SelectItem>
+                <SelectItem value="all">{gt`All hosts`}</SelectItem>
                 {hostOptions.map((host) => (
                   <SelectItem key={host} value={host}>
                     {host}
@@ -302,14 +298,14 @@ function CernoFindingsPanelInner({
               <SelectTrigger
                 className="w-auto min-w-36"
                 size="sm"
-                aria-label={gt("Filter by harness")}
+                aria-label={gt`Filter by harness`}
               >
                 <SelectValue>
-                  {harnessFilter === "all" ? gt("All harnesses") : harnessFilter}
+                  {harnessFilter === "all" ? gt`All harnesses` : harnessFilter}
                 </SelectValue>
               </SelectTrigger>
               <SelectPopup>
-                <SelectItem value="all">{gt("All harnesses")}</SelectItem>
+                <SelectItem value="all">{gt`All harnesses`}</SelectItem>
                 {harnessOptions.map((harness) => (
                   <SelectItem key={harness} value={harness}>
                     {harness}
@@ -329,21 +325,21 @@ function CernoFindingsPanelInner({
               <SelectTrigger
                 className="w-auto min-w-36"
                 size="sm"
-                aria-label={gt("Filter by outcome")}
+                aria-label={gt`Filter by outcome`}
               >
                 <SelectValue>
                   {outcomeFilter === "all"
-                    ? gt("All outcomes")
+                    ? gt`All outcomes`
                     : outcomeFilter === "disagreement"
-                      ? gt("Disagreements")
+                      ? gt`Disagreements`
                       : outcomeFilter}
                 </SelectValue>
               </SelectTrigger>
               <SelectPopup>
-                <SelectItem value="all">{gt("All outcomes")}</SelectItem>
-                <SelectItem value="PASS">{gt("PASS")}</SelectItem>
-                <SelectItem value="FAIL">{gt("FAIL")}</SelectItem>
-                <SelectItem value="disagreement">{gt("Disagreements")}</SelectItem>
+                <SelectItem value="all">{gt`All outcomes`}</SelectItem>
+                <SelectItem value="PASS">{gt`PASS`}</SelectItem>
+                <SelectItem value="FAIL">{gt`FAIL`}</SelectItem>
+                <SelectItem value="disagreement">{gt`Disagreements`}</SelectItem>
               </SelectPopup>
             </Select>
           </div>
@@ -363,13 +359,13 @@ function CernoFindingsPanelInner({
             <table className="w-full border-collapse text-xs">
               <thead>
                 <tr className={TABLE_HEAD}>
-                  <th className="px-3 py-1.5 font-medium">{gt("Harness")}</th>
-                  <th className="px-2 py-1.5 text-right font-medium">{gt("Captures")}</th>
-                  <th className="px-2 py-1.5 text-right font-medium">{gt("Pass")}</th>
-                  <th className="px-2 py-1.5 text-right font-medium">{gt("Fail")}</th>
-                  <th className="px-2 py-1.5 text-right font-medium">{gt("Alerts")}</th>
-                  <th className="px-2 py-1.5 text-right font-medium">{gt("Disagree")}</th>
-                  <th className="px-3 py-1.5 text-right font-medium">{gt("Bytes")}</th>
+                  <th className="px-3 py-1.5 font-medium">{gt`Harness`}</th>
+                  <th className="px-2 py-1.5 text-right font-medium">{gt`Captures`}</th>
+                  <th className="px-2 py-1.5 text-right font-medium">{gt`Pass`}</th>
+                  <th className="px-2 py-1.5 text-right font-medium">{gt`Fail`}</th>
+                  <th className="px-2 py-1.5 text-right font-medium">{gt`Alerts`}</th>
+                  <th className="px-2 py-1.5 text-right font-medium">{gt`Disagree`}</th>
+                  <th className="px-3 py-1.5 text-right font-medium">{gt`Bytes`}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-border/75 font-mono tabular-nums">
@@ -412,12 +408,12 @@ function CernoFindingsPanelInner({
             <table className="w-full border-collapse text-xs">
               <thead>
                 <tr className={TABLE_HEAD}>
-                  <th className="px-3 py-1.5 font-medium">{gt("Outcome")}</th>
-                  <th className="px-2 py-1.5 font-medium">{gt("Host")}</th>
-                  <th className="px-2 py-1.5 font-medium">{gt("Harness")}</th>
-                  <th className="px-2 py-1.5 font-medium">{gt("Mode")}</th>
-                  <th className="px-2 py-1.5 text-right font-medium">{gt("Alerts")}</th>
-                  <th className="px-3 py-1.5 text-right font-medium">{gt("Time")}</th>
+                  <th className="px-3 py-1.5 font-medium">{gt`Outcome`}</th>
+                  <th className="px-2 py-1.5 font-medium">{gt`Host`}</th>
+                  <th className="px-2 py-1.5 font-medium">{gt`Harness`}</th>
+                  <th className="px-2 py-1.5 font-medium">{gt`Mode`}</th>
+                  <th className="px-2 py-1.5 text-right font-medium">{gt`Alerts`}</th>
+                  <th className="px-3 py-1.5 text-right font-medium">{gt`Time`}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-border/75 font-mono text-3xs tabular-nums">
@@ -430,7 +426,7 @@ function CernoFindingsPanelInner({
                         </Badge>
                         {f.disagreement ? (
                           <Badge size="sm" variant="warning">
-                            {gt("disagreed ({raw})", { raw: f.rawOutcome })}
+                            {gt`disagreed (${{ raw: f.rawOutcome }})`}
                           </Badge>
                         ) : null}
                       </div>

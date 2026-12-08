@@ -29,7 +29,7 @@ export function GuardAuditEventRow({
   const gt = useGT();
   const variant = auditEventBadgeVariant(entry);
   const headline = entry.unparsed
-    ? gt("Unparsed audit entry")
+    ? gt`Unparsed audit entry`
     : entry.summary || entry.reason || entry.refusal || "";
   const commandText =
     Array.isArray(entry.command) && entry.command.length > 0 ? entry.command.join(" ") : "";

@@ -73,14 +73,14 @@ export function ShipQueueDepsStrip({
     if (!res.ok || res.data?.ok === false) {
       onError(
         sanitizeApprovalDisplayText(res.data?.error ?? res.error, 240) ||
-          gt("Failed to start dependency scan."),
+          gt`Failed to start dependency scan.`,
       );
       return;
     }
     if (res.data?.data?.started === false) {
       onError(
         sanitizeApprovalDisplayText(res.data.data.reason, 240) ||
-          gt("The dependency scan did not start."),
+          gt`The dependency scan did not start.`,
       );
       return;
     }
@@ -101,7 +101,7 @@ export function ShipQueueDepsStrip({
     if (!res.ok || res.data?.ok === false) {
       onError(
         sanitizeApprovalDisplayText(res.data?.error ?? res.error, 240) ||
-          gt("Failed to submit dependency decision."),
+          gt`Failed to submit dependency decision.`,
       );
       return;
     }

@@ -152,7 +152,7 @@ function ThreadRouteFallbackLayout(props: { readonly children: ReactNode }) {
     <ThreadScreenFallback
       header={
         inspectorHeaderShown ? undefined : (
-          <AppBar title={gt("Thread")} onBackToList={goBack} hideBottomBorder />
+          <AppBar title={gt`Thread`} onBackToList={goBack} hideBottomBorder />
         )
       }
     >
@@ -165,7 +165,7 @@ function OpeningThreadLoadingScreen() {
   const gt = useGT();
   return (
     <ThreadRouteFallbackLayout>
-      <LoadingScreen message={gt("Opening thread…")} messagePlacement="above-spinner" embedded />
+      <LoadingScreen message={gt`Opening thread…`} messagePlacement="above-spinner" embedded />
     </ThreadRouteFallbackLayout>
   );
 }
@@ -202,8 +202,8 @@ function ThreadUnavailableScreen(props: {
         className="bg-screen flex-1 android:bg-transparent"
       >
         <EmptyState
-          title={gt("Thread unavailable")}
-          detail={gt("This thread is not available in the current mobile snapshot.")}
+          title={gt`Thread unavailable`}
+          detail={gt`This thread is not available in the current mobile snapshot.`}
           actionLabel={props.actionLabel}
           onAction={props.onAction}
         />
@@ -289,7 +289,7 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
     props.inspectorPresentation ? (
       <InspectorHeaderShownContext value>
         <ThreadInspectorHeader
-          title={selectedThread?.title ?? gt("Thread")}
+          title={selectedThread?.title ?? gt`Thread`}
           {...props.inspectorPresentation}
         />
         {content}
@@ -346,7 +346,7 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
   return withInspectorHeader(
     <ThreadUnavailableScreen
       actionLabel={
-        routeEnvironmentRuntime === null ? gt("Manage environments") : gt("Reconnect environment")
+        routeEnvironmentRuntime === null ? gt`Manage environments` : gt`Reconnect environment`
       }
       onAction={() => {
         if (routeEnvironmentRuntime !== null) {
@@ -556,9 +556,9 @@ function ThreadRouteContent(
     selectedEnvironmentConnection?.environmentLabel ?? null,
     // A linked environment's delegated task names its parent; other linked work its origin.
     delegatedFrom !== null
-      ? gt("Subagent of {title}", { title: delegatedFromThread?.title ?? delegatedFrom.title })
+      ? gt`Subagent of ${{ title: delegatedFromThread?.title ?? delegatedFrom.title }}`
       : selectedThread?.linkOrigin
-        ? gt("From {origin}", { origin: selectedThread.linkOrigin.label })
+        ? gt`From ${{ origin: selectedThread.linkOrigin.label }}`
         : null,
   ]
     .filter(Boolean)
@@ -637,7 +637,7 @@ function ThreadRouteContent(
           <ThreadFileNavigatorPane
             cwd={selectedThreadCwd}
             environmentId={selectedThread.environmentId}
-            projectName={selectedThreadProject?.title ?? gt("Files")}
+            projectName={selectedThreadProject?.title ?? gt`Files`}
             selectedPath={null}
             onSelectFile={(path) =>
               closeInspectorSheet
@@ -726,10 +726,7 @@ function ThreadRouteContent(
     });
     if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
       const error = squashAtomCommandFailure(result);
-      Dialog.alert(
-        gt("Could not resume thread"),
-        errorDisplayMessage(error, m) ?? gt("Try again."),
-      );
+      Dialog.alert(gt`Could not resume thread`, errorDisplayMessage(error, m) ?? gt`Try again.`);
     }
   };
 
@@ -864,7 +861,7 @@ function ThreadRouteContent(
     try {
       await recoverFailedThreadDraft(creation);
     } catch (error) {
-      Dialog.alert(gt("Could not restore draft"), errorDisplayMessage(error, m) ?? String(error));
+      Dialog.alert(gt`Could not restore draft`, errorDisplayMessage(error, m) ?? String(error));
       return;
     }
     clearPendingThreadCreationOutcome(routeThreadIdentity);
@@ -1018,7 +1015,7 @@ function ThreadRouteContent(
   );
   const inspectorHeader = props.inspectorPresentation ? (
     <ThreadInspectorHeader
-      title={selectedThread?.title ?? gt("Thread")}
+      title={selectedThread?.title ?? gt`Thread`}
       subtitle={threadStatusLabel ?? undefined}
       {...props.inspectorPresentation}
     />

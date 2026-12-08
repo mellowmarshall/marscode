@@ -1,7 +1,6 @@
 import type { ThreadPendingApproval, ThreadPendingApprovalOption } from "./threadRequests.ts";
 import type { ProviderApprovalDecision, RuntimeRequestId } from "@t3tools/contracts";
-import { mFallback, msg } from "gt-i18n";
-import type { MFunctionType } from "gt-i18n/types";
+import { mFallback, msg, type M } from "gt-i18n";
 
 export type DeployApprovalEnvWire = "default" | "test" | "prod" | "both";
 
@@ -54,7 +53,7 @@ export function buildGuardDeployApprovalPayload(
   req: GuardDeployApprovalSource,
   requestId: RuntimeRequestId,
   sanitizeText: (raw: string | null | undefined, maxLen?: number) => string,
-  resolve: MFunctionType = mFallback,
+  resolve: M = mFallback,
 ): ThreadPendingApproval {
   const deploy = req.deploy!;
   const repoLabel = sanitizeText(deploy.repo, 96);
@@ -70,7 +69,7 @@ export function buildGuardDeployApprovalPayload(
     lines.push(
       exitCode === 0
         ? resolve(msg("Post-merge sync succeeded (exit 0)."))
-        : resolve(msg("Post-merge sync failed (exit {exitCode})."), { exitCode: exitCode ?? 1 }),
+        : resolve(msg`Post-merge sync failed (exit ${{ exitCode: exitCode ?? 1 }}).`),
     );
   }
   if (deploy.targets.test || deploy.targets.prod || deploy.targets.postMergeTest) {
@@ -79,7 +78,7 @@ export function buildGuardDeployApprovalPayload(
 
   const prodBlocked = !deploy.prodGuard.allowed;
   const reason = prodBlocked
-    ? resolve(msg("Prod unlocks once Test passes for {sha}."), { sha: shortSha(deploy.sha) })
+    ? resolve(msg`Prod unlocks once Test passes for ${{ sha: shortSha(deploy.sha) }}.`)
     : sanitizeText(req.proposedReason || req.refusal, 260) ||
       resolve(msg("Choose which environment to deploy now, or skip."));
 
@@ -110,7 +109,7 @@ export function buildGuardDeployApprovalPayload(
       tone: "success",
       inlinePrimary: true,
       tooltip: defaultCmd
-        ? resolve(msg("Run: {cmd}"), { cmd: defaultCmd })
+        ? resolve(msg`Run: ${{ cmd: defaultCmd }}`)
         : resolve(msg("Run the declared ship_deploy step.")),
     });
     options.push({
@@ -120,10 +119,7 @@ export function buildGuardDeployApprovalPayload(
       inlinePrimary: true,
       tooltip: defaultCmd
         ? resolve(
-            msg(
-              "Run {cmd} now and auto-deploy future merges (turn off anytime in Settings -> Security).",
-            ),
-            { cmd: defaultCmd },
+            msg`Run ${{ cmd: defaultCmd }} now and auto-deploy future merges (turn off anytime in Settings -> Security).`,
           )
         : resolve(
             msg(
@@ -138,7 +134,7 @@ export function buildGuardDeployApprovalPayload(
       tone: "info",
       inlinePrimary: true,
       tooltip: testCmd
-        ? resolve(msg("Run: {cmd}"), { cmd: testCmd })
+        ? resolve(msg`Run: ${{ cmd: testCmd }}`)
         : resolve(msg("Run the declared ship_deploy_test step.")),
     });
     options.push({
@@ -148,10 +144,7 @@ export function buildGuardDeployApprovalPayload(
       inlinePrimary: true,
       tooltip: testCmd
         ? resolve(
-            msg(
-              "Run {cmd} now and auto-deploy Test on future merges (turn off anytime in Settings -> Security).",
-            ),
-            { cmd: testCmd },
+            msg`Run ${{ cmd: testCmd }} now and auto-deploy Test on future merges (turn off anytime in Settings -> Security).`,
           )
         : resolve(
             msg(
@@ -170,7 +163,7 @@ export function buildGuardDeployApprovalPayload(
         tone: "info",
         inlinePrimary: true,
         tooltip: testCmd
-          ? resolve(msg("Run: {cmd}"), { cmd: testCmd })
+          ? resolve(msg`Run: ${{ cmd: testCmd }}`)
           : targets.postMergeTest
             ? resolve(msg("Re-run the declared ship_post_merge test step."))
             : resolve(msg("Run the declared ship_deploy_test step.")),
@@ -184,10 +177,7 @@ export function buildGuardDeployApprovalPayload(
         inlinePrimary: true,
         tooltip:
           testCmd && prodCmd
-            ? resolve(msg("1. {testCmd} -> 2. {prodCmd} (aborts Prod if Test fails)"), {
-                testCmd,
-                prodCmd,
-              })
+            ? resolve(msg`1. ${{ testCmd }} -> 2. ${{ prodCmd }} (aborts Prod if Test fails)`)
             : resolve(msg("Deploy Test first, then Prod if Test succeeds.")),
       });
     }
@@ -205,7 +195,7 @@ export function buildGuardDeployApprovalPayload(
           ? { disabled: true, warning: blockedWarning }
           : {
               tooltip: prodCmd
-                ? resolve(msg("Run: {cmd}"), { cmd: prodCmd })
+                ? resolve(msg`Run: ${{ cmd: prodCmd }}`)
                 : resolve(msg("Run the declared ship_deploy_prod step.")),
             }),
       });

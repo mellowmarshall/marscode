@@ -328,12 +328,12 @@ function parseReviewInlineComment(
     sectionId,
     sectionTitle:
       attributes.sectionTitle?.trim() ||
-      resolve(msg("Review", { $context: "review comment section" })),
+      resolve(msg({ context: "review comment section" })`Review`),
     filePath,
     startIndex: Math.min(startIndex, endIndex),
     endIndex: Math.max(startIndex, endIndex),
     rangeLabel:
-      attributes.rangeLabel?.trim() || resolve(msg("line", { $context: "review comment range" })),
+      attributes.rangeLabel?.trim() || resolve(msg({ context: "review comment range" })`line`),
     text: body.text,
     diff: body.contents,
     fenceLanguage: body.language,

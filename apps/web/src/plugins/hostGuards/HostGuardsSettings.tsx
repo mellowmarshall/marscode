@@ -10,11 +10,9 @@ export function HostGuardsSettings() {
   return (
     <div className="space-y-2">
       <SettingsRow
-        title={gt("Security & approvals")}
+        title={gt`Security & approvals`}
         className="px-0 py-2.5 sm:px-0"
-        description={gt(
-          "Manage active grants, guard exceptions, audit history, and security modal frequency.",
-        )}
+        description={gt`Manage active grants, guard exceptions, audit history, and security modal frequency.`}
         control={
           <Button size="sm" variant="outline" render={<Link to="/settings/security" />}>
             <T>Open Security</T>

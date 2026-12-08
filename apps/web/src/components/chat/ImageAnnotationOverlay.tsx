@@ -342,7 +342,7 @@ export function ImageAnnotationOverlay({
         fill="none"
         strokeLinecap="round"
         strokeLinejoin="round"
-        aria-label={gt("Draw on {name}", { name: target.name })}
+        aria-label={gt`Draw on ${{ name: target.name }}`}
         role="img"
         className={cn(
           "absolute inset-0 size-full touch-none rounded-lg",
@@ -390,8 +390,8 @@ export function ImageAnnotationOverlay({
           <Input
             ref={attachLabelInput}
             size="compact"
-            aria-label={gt("Text label")}
-            placeholder={gt("Text label")}
+            aria-label={gt`Text label`}
+            placeholder={gt`Text label`}
             value={labelDraft.input}
             onChange={(event) => {
               const input = event.target.value;

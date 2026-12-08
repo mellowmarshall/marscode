@@ -151,7 +151,7 @@ export function FleetGuardAuditTab({
 
   const handleRefresh = () => {
     setReloadTick((n) => n + 1);
-    onFeedback?.({ tone: "ok", text: gt("Guard audit refreshed") });
+    onFeedback?.({ tone: "ok", text: gt`Guard audit refreshed` });
   };
 
   return (
@@ -168,9 +168,7 @@ export function FleetGuardAuditTab({
             </h2>
             {effectiveStats.last24h > 0 ? (
               <Badge size="sm" variant="outline">
-                <span className="font-mono">
-                  {gt("{count} in 24h", { count: effectiveStats.last24h })}
-                </span>
+                <span className="font-mono">{gt`${{ count: effectiveStats.last24h }} in 24h`}</span>
               </Badge>
             ) : null}
           </div>
@@ -186,7 +184,7 @@ export function FleetGuardAuditTab({
           size="xs"
           variant="ghost"
           disabled={loading}
-          aria-label={gt("Refresh guard audit")}
+          aria-label={gt`Refresh guard audit`}
           onClick={handleRefresh}
         >
           <RefreshCwIcon className="size-3.5" />
@@ -209,7 +207,7 @@ export function FleetGuardAuditTab({
         <div
           className="inline-flex flex-wrap items-center gap-0.5 rounded-lg border border-border bg-muted/60 p-0.5 dark:bg-code"
           role="group"
-          aria-label={gt("Filter audit events by type")}
+          aria-label={gt`Filter audit events by type`}
         >
           {FILTER_LABELS.map((item) => {
             const active = filter === item.id;
@@ -237,15 +235,15 @@ export function FleetGuardAuditTab({
             size="sm"
             className="w-full"
             value={query}
-            aria-label={gt("Search guard audit events")}
-            placeholder={gt("Search guard, reason, command, thread…")}
+            aria-label={gt`Search guard audit events`}
+            placeholder={gt`Search guard, reason, command, thread…`}
             onChange={(e) => setQuery(e.target.value)}
           />
           {query ? (
             <Button
               size="icon-xs"
               variant="ghost"
-              aria-label={gt("Clear search")}
+              aria-label={gt`Clear search`}
               onClick={() => setQuery("")}
             >
               <XIcon className="size-3.5" />
@@ -313,10 +311,7 @@ export function FleetGuardAuditTab({
                   }))
                 }
               >
-                {gt("Show {count} more ({remaining} remaining)", {
-                  count: Math.min(AUDIT_PAGE_SIZE, remainingEntries),
-                  remaining: remainingEntries,
-                })}
+                {gt`Show ${{ count: Math.min(AUDIT_PAGE_SIZE, remainingEntries) }} more (${{ remaining: remainingEntries }} remaining)`}
               </Button>
             </div>
           ) : null}

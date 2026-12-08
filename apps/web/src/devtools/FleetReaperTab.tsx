@@ -173,7 +173,7 @@ function FleetReaperTabInner({
   const handleSaveRules = async () => {
     if (!parsedDrafts.valid) return;
     setBusy("save-policy");
-    onFeedback({ tone: "busy", text: gt("Saving cleanup rules…") });
+    onFeedback({ tone: "busy", text: gt`Saving cleanup rules…` });
     const res = await fetchDevtoolsJson<ReaperPolicyDocument & { readonly error?: string }>(
       environmentId,
       "/reaper/policy",
@@ -186,11 +186,11 @@ function FleetReaperTabInner({
       setPolicyDoc(res.data);
       patchReaperTabCache(environmentId, { policyDoc: res.data });
       setRulesDraft(toRuleDrafts(Array.isArray(res.data.rules) ? res.data.rules : []));
-      onFeedback({ tone: "ok", text: gt("Cleanup policy saved") });
+      onFeedback({ tone: "ok", text: gt`Cleanup policy saved` });
     } else {
       onFeedback({
         tone: "error",
-        text: res.data?.error ?? res.error ?? gt("Failed to save cleanup rules"),
+        text: res.data?.error ?? res.error ?? gt`Failed to save cleanup rules`,
       });
     }
   };
@@ -209,7 +209,7 @@ function FleetReaperTabInner({
       setBusy(null);
       onFeedback({
         tone: "error",
-        text: res.data?.error ?? res.error ?? gt("Failed to update the proposed rule"),
+        text: res.data?.error ?? res.error ?? gt`Failed to update the proposed rule`,
       });
       return;
     }
@@ -244,14 +244,14 @@ function FleetReaperTabInner({
       tone: "ok",
       text:
         decision === "accept"
-          ? gt("Added cleanup rule for {path}", { path: proposal.path })
-          : gt("Rejected proposed rule for {path}", { path: proposal.path }),
+          ? gt`Added cleanup rule for ${{ path: proposal.path }}`
+          : gt`Rejected proposed rule for ${{ path: proposal.path }}`,
     });
   };
 
   const handleCargoDryRun = async () => {
     setBusy("cargo-dry");
-    onFeedback({ tone: "busy", text: gt("Running Cargo reap dry-run…") });
+    onFeedback({ tone: "busy", text: gt`Running Cargo reap dry-run…` });
     const res = await fetchDevtoolsJson<ExecJsonEnvelope<ReaperCargoResult> | ReaperCargoResult>(
       environmentId,
       "/reaper/cargo-dry-run",
@@ -263,15 +263,12 @@ function FleetReaperTabInner({
       const freed = (unwrapped.data.removed_bytes ?? 0) + (unwrapped.data.incremental_bytes ?? 0);
       onFeedback({
         tone: "ok",
-        text: gt("Dry-run: {bytes} reclaimable across {dirs} build dirs", {
-          bytes: formatBinaryBytes(freed),
-          dirs: unwrapped.data.build_dirs ?? 0,
-        }),
+        text: gt`Dry-run: ${{ bytes: formatBinaryBytes(freed) }} reclaimable across ${{ dirs: unwrapped.data.build_dirs ?? 0 }} build dirs`,
       });
     } else {
       onFeedback({
         tone: "error",
-        text: unwrapped?.error ?? res.error ?? gt("Cargo dry-run failed"),
+        text: unwrapped?.error ?? res.error ?? gt`Cargo dry-run failed`,
       });
     }
   };
@@ -280,7 +277,7 @@ function FleetReaperTabInner({
     setBusy(cargoOnly ? "reap-cargo" : "reap-all");
     onFeedback({
       tone: "busy",
-      text: cargoOnly ? gt("Reaping stale Cargo targets…") : gt("Running full reaper pass…"),
+      text: cargoOnly ? gt`Reaping stale Cargo targets…` : gt`Running full reaper pass…`,
     });
     const res = await fetchDevtoolsJson<ExecJsonEnvelope<unknown>>(environmentId, "/reaper/run", {
       method: "POST",
@@ -291,19 +288,19 @@ function FleetReaperTabInner({
       setReloadTick((t) => t + 1);
       onFeedback({
         tone: "ok",
-        text: cargoOnly ? gt("Cargo targets reaped") : gt("Reaper pass completed"),
+        text: cargoOnly ? gt`Cargo targets reaped` : gt`Reaper pass completed`,
       });
     } else {
       onFeedback({
         tone: "error",
-        text: res.data?.error ?? res.error ?? gt("Reaper run failed"),
+        text: res.data?.error ?? res.error ?? gt`Reaper run failed`,
       });
     }
   };
 
   const handleRefreshScan = async () => {
     setBusy("scan-refresh");
-    onFeedback({ tone: "busy", text: gt("Refreshing storage scan…") });
+    onFeedback({ tone: "busy", text: gt`Refreshing storage scan…` });
     const res = await fetchDevtoolsJson<StorageScanPayload>(
       environmentId,
       "/storage/scan/refresh",
@@ -323,9 +320,9 @@ function FleetReaperTabInner({
           patchReaperTabCache(environmentId, { reaper: unwrapped.data });
         }
       }
-      onFeedback({ tone: "ok", text: gt("Storage scan refreshed") });
+      onFeedback({ tone: "ok", text: gt`Storage scan refreshed` });
     } else {
-      onFeedback({ tone: "error", text: res.error ?? gt("Failed to refresh storage scan") });
+      onFeedback({ tone: "error", text: res.error ?? gt`Failed to refresh storage scan` });
     }
     setBusy(null);
   };
@@ -334,7 +331,7 @@ function FleetReaperTabInner({
     setBusy("agent-review");
     onFeedback({
       tone: "busy",
-      text: gt("Launching storage cleanup review agent for {host}…", { host: reviewTargetHost }),
+      text: gt`Launching storage cleanup review agent for ${{ host: reviewTargetHost }}…`,
     });
     const res = await fetchDevtoolsJson<StorageReviewLaunchPayload>(
       environmentId,
@@ -343,7 +340,7 @@ function FleetReaperTabInner({
     );
     setBusy(null);
     if (res.ok && res.data?.launched && res.data.threadId) {
-      onFeedback({ tone: "ok", text: gt("Opened agent cleanup review thread") });
+      onFeedback({ tone: "ok", text: gt`Opened agent cleanup review thread` });
       closeFleetConsole();
       void navigate({
         to: "/$environmentId/$threadId",
@@ -353,10 +350,10 @@ function FleetReaperTabInner({
       void writeTextToClipboard(res.data.prompt).catch(() => undefined);
       onFeedback({
         tone: "ok",
-        text: gt("Copied cleanup review prompt to clipboard (no default provider ready)"),
+        text: gt`Copied cleanup review prompt to clipboard (no default provider ready)`,
       });
     } else {
-      onFeedback({ tone: "error", text: res.error ?? gt("Failed to launch cleanup review") });
+      onFeedback({ tone: "error", text: res.error ?? gt`Failed to launch cleanup review` });
     }
   };
 

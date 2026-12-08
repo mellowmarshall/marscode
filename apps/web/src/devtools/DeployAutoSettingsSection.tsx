@@ -110,13 +110,13 @@ export function DeployAutoSettingsSection({
           toastManager.add({
             type: "success",
             title: nextEnabled
-              ? gt("Auto-deploy enabled for {repo} ({env})", { repo: row.repo, env: row.env })
-              : gt("Auto-deploy turned off for {repo} ({env})", { repo: row.repo, env: row.env }),
+              ? gt`Auto-deploy enabled for ${{ repo: row.repo }} (${{ env: row.env }})`
+              : gt`Auto-deploy turned off for ${{ repo: row.repo }} (${{ env: row.env }})`,
           });
         } else {
           toastManager.add({
             type: "error",
-            title: res.data?.error ?? res.error ?? gt("Could not update auto-deploy setting"),
+            title: res.data?.error ?? res.error ?? gt`Could not update auto-deploy setting`,
           });
         }
       })
@@ -128,24 +128,18 @@ export function DeployAutoSettingsSection({
   return (
     <div className="overflow-hidden rounded-[inherit]" data-testid="security-deploy-auto">
       <p className="px-3 py-3 text-xs text-muted-foreground sm:px-4">
-        {gt(
-          "Declared deploy steps require manual approval by default. Enable Auto per repository for default or test targets to run after merge without prompting. Production targets are always blocked from auto-deploy.",
-        )}
+        {gt`Declared deploy steps require manual approval by default. Enable Auto per repository for default or test targets to run after merge without prompting. Production targets are always blocked from auto-deploy.`}
       </p>
       {rows.length === 0 ? (
         <p className="flex items-start gap-2.5 border-t border-border/50 px-3 py-4 text-xs text-muted-foreground sm:px-4">
           <RocketIcon aria-hidden className="mt-px size-3.5 shrink-0 text-muted-foreground/60" />
           {deployAuto === null
             ? loadError
-              ? gt("Could not load auto-deploy settings.")
+              ? gt`Could not load auto-deploy settings.`
               : loading
-                ? gt("Loading auto-deploy targets…")
-                : gt(
-                    "No eligible deploy targets found yet. Click Auto on a default or test deploy approval card to enable auto-deploy for a repository.",
-                  )
-            : gt(
-                "No eligible deploy targets found yet. Click Auto on a default or test deploy approval card to enable auto-deploy for a repository.",
-              )}
+                ? gt`Loading auto-deploy targets…`
+                : gt`No eligible deploy targets found yet. Click Auto on a default or test deploy approval card to enable auto-deploy for a repository.`
+            : gt`No eligible deploy targets found yet. Click Auto on a default or test deploy approval card to enable auto-deploy for a repository.`}
         </p>
       ) : (
         <div className="divide-y divide-border/50 border-t border-border/50">
@@ -177,7 +171,7 @@ export function DeployAutoSettingsSection({
                           : "rounded-full bg-muted/60 px-1.5 py-0.5 font-mono text-3xs text-muted-foreground"
                       }
                     >
-                      {row.enabled ? gt("Auto") : gt("Manual")}
+                      {row.enabled ? gt`Auto` : gt`Manual`}
                     </span>
                   </div>
                   {row.command ? (
@@ -193,7 +187,7 @@ export function DeployAutoSettingsSection({
                 disabled={!environmentId || busyKey !== null}
                 onClick={() => handleToggle(row)}
               >
-                {row.enabled ? gt("Turn off") : gt("Enable Auto")}
+                {row.enabled ? gt`Turn off` : gt`Enable Auto`}
               </Button>
             </div>
           ))}

@@ -112,11 +112,11 @@ export function HtmlRenderDialog(props: {
         className="row-start-1"
         initialFocus={closeButtonRef}
       >
-        <DialogTitle className="sr-only">{gt("Expanded {title} preview", { title })}</DialogTitle>
+        <DialogTitle className="sr-only">{gt`Expanded ${{ title }} preview`}</DialogTitle>
         <div className="relative w-[min(95vw,140rem)]" onKeyDown={onKeyDown}>
           <Button
             ref={closeButtonRef}
-            aria-label={gt("Close")}
+            aria-label={gt`Close`}
             size="icon-xs"
             variant="media-close"
             className="absolute right-0 -top-10 z-20"
@@ -143,7 +143,7 @@ export function HtmlRenderDialog(props: {
             <span className="min-w-0 truncate text-muted-foreground">{title}</span>
             <div className="flex shrink-0 items-center gap-0.5">
               <Button
-                aria-label={gt("Fit to window")}
+                aria-label={gt`Fit to window`}
                 aria-pressed={fitting}
                 data-pressed={fitting ? "" : undefined}
                 size="sm-pill"
@@ -151,10 +151,10 @@ export function HtmlRenderDialog(props: {
                 onClick={toggleFit}
               >
                 <ScanIcon />
-                {gt("Fit")}
+                {gt`Fit`}
               </Button>
               <Button
-                aria-label={gt("Zoom out")}
+                aria-label={gt`Zoom out`}
                 size="icon-sm-pill"
                 variant="ghost"
                 disabled={scale <= HTML_RENDER_MIN_SCALE}
@@ -163,7 +163,7 @@ export function HtmlRenderDialog(props: {
                 <MinusIcon />
               </Button>
               <Button
-                aria-label={gt("Reset zoom")}
+                aria-label={gt`Reset zoom`}
                 size="sm-pill"
                 variant="ghost"
                 className="min-w-14 justify-center"
@@ -172,7 +172,7 @@ export function HtmlRenderDialog(props: {
                 <span className="tabular-nums">{Math.round(scale * 100)}%</span>
               </Button>
               <Button
-                aria-label={gt("Zoom in")}
+                aria-label={gt`Zoom in`}
                 size="icon-sm-pill"
                 variant="ghost"
                 disabled={scale >= HTML_RENDER_MAX_SCALE}

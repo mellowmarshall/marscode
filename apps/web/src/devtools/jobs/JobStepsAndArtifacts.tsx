@@ -58,7 +58,7 @@ export function JobStepsSection({ steps }: { readonly steps: ReadonlyArray<JobSt
                     target="_blank"
                     rel="noreferrer"
                     className="text-info-foreground hover:underline"
-                    aria-label={gt("Open link for {label}", { label: step.label })}
+                    aria-label={gt`Open link for ${{ label: step.label }}`}
                   >
                     <ExternalLinkIcon className="size-3" />
                   </a>

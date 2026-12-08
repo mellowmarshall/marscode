@@ -135,7 +135,7 @@ export function SidebarThreadRowCard({
                             render={
                               <button
                                 type="button"
-                                aria-label={gt("Dismiss Woke notification")}
+                                aria-label={gt`Dismiss Woke notification`}
                                 onClick={state.handleAcknowledgeWokeClick}
                                 className={cn(
                                   "inline-flex cursor-pointer items-center gap-1 rounded-sm font-medium outline-none hover:underline focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
@@ -228,7 +228,7 @@ export function SidebarThreadRowCard({
                             render={
                               <button
                                 type="button"
-                                aria-label={gt("Discard draft")}
+                                aria-label={gt`Discard draft`}
                                 onClick={state.handleDiscardDraftClick}
                                 className="inline-flex cursor-pointer items-center rounded-md bg-transparent px-1.5 text-xs text-muted-foreground hover:text-foreground"
                               />
@@ -256,7 +256,7 @@ export function SidebarThreadRowCard({
                             render={
                               <button
                                 type="button"
-                                aria-label={gt("Settle thread")}
+                                aria-label={gt`Settle thread`}
                                 onClick={state.handleSettleClick}
                                 onPointerDown={state.handleActionPointerDown}
                                 className="-mr-1 inline-flex cursor-pointer items-center gap-1 rounded-md bg-transparent px-1.5 text-xs text-muted-foreground hover:text-foreground"

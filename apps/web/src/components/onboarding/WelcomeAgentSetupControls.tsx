@@ -24,11 +24,8 @@ export function InstallProgressText({
   readonly install: ProviderInstallState | null;
 }) {
   const gt = useGT();
-  if (install === null || install.totalBytes === null) return gt("Installing…");
-  return gt("Installing · {downloaded} of {total} MB", {
-    downloaded: megabytes(install.downloadedBytes),
-    total: megabytes(install.totalBytes),
-  });
+  if (install === null || install.totalBytes === null) return gt`Installing…`;
+  return gt`Installing · ${{ downloaded: megabytes(install.downloadedBytes) }} of ${{ total: megabytes(install.totalBytes) }} MB`;
 }
 
 export type StepStatus = "done" | "current" | "todo";
@@ -113,11 +110,11 @@ export function CopyCodeStep({
   if (done) {
     return (
       <StepTitle done>
-        {gt("Your code")} <code className="font-mono text-foreground select-all">{code}</code>
+        {gt`Your code`} <code className="font-mono text-foreground select-all">{code}</code>
       </StepTitle>
     );
   }
-  const title = <StepTitle done={false}>{gt("Copy your code")}</StepTitle>;
+  const title = <StepTitle done={false}>{gt`Copy your code`}</StepTitle>;
   if (!current) return title;
   return (
     <>
@@ -179,7 +176,7 @@ export function CodeForm({
         onChange={(event) => setCode(event.target.value)}
       />
       <Button type="submit" size="sm" disabled={disabled || !code.trim()}>
-        {gt("Finish")}
+        {gt`Finish`}
       </Button>
     </form>
   );
@@ -284,15 +281,15 @@ export function EnterCodeStep({
   readonly error: ReactNode;
 }) {
   const gt = useGT();
-  const title = <StepTitle done={done}>{gt("Enter it at {host}", { host })}</StepTitle>;
+  const title = <StepTitle done={done}>{gt`Enter it at ${{ host }}`}</StepTitle>;
   if (!current) return title;
   return (
     <>
       {title}
       <StepText>
         {opened
-          ? gt("Finish at {host}. This page updates when you are done.", { host })
-          : gt("This opens {host} in a new tab. Paste your code there.", { host })}
+          ? gt`Finish at ${{ host }}. This page updates when you are done.`
+          : gt`This opens ${{ host }} in a new tab. Paste your code there.`}
       </StepText>
       {/* The one place the Welcome page names ChatGPT: Codex's device code needs this setting. */}
       {isCodex ? (
@@ -307,7 +304,7 @@ export function EnterCodeStep({
           </InlineButton>
         ) : (
           <Button size="xs" disabled={disabled} onClick={() => onOpenPage(url)}>
-            {gt("Open {host}", { host })}
+            {gt`Open ${{ host }}`}
           </Button>
         )}
         {copyLink}

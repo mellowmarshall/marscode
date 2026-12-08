@@ -105,7 +105,7 @@ function ShipQueuePanelInner({ environmentId }: { readonly environmentId: Enviro
     const res = await cancelTrackedJob(environmentId, `ship:${id}`);
     setCancellingId(null);
     if (!res.ok) {
-      setActionError(res.error ?? gt("Failed to cancel ship job"));
+      setActionError(res.error ?? gt`Failed to cancel ship job`);
     } else {
       void refreshSharedJobs(environmentId);
     }
@@ -141,20 +141,20 @@ function ShipQueuePanelInner({ environmentId }: { readonly environmentId: Enviro
             <InputGroupInput
               size="sm"
               type="search"
-              placeholder={gt("Filter jobs, PRs, branches…")}
+              placeholder={gt`Filter jobs, PRs, branches…`}
               value={query}
               onChange={(e) => setQuery(e.target.value)}
             />
           </InputGroup>
           {repos.length > 1 ? (
             <Select value={repoFilter} onValueChange={(v) => v && setRepoFilter(v)}>
-              <SelectTrigger size="sm" className="w-40" aria-label={gt("Filter by repository")}>
+              <SelectTrigger size="sm" className="w-40" aria-label={gt`Filter by repository`}>
                 <SelectValue>
-                  {repoFilter === "all" ? gt("All repos") : repoLabel(repoFilter)}
+                  {repoFilter === "all" ? gt`All repos` : repoLabel(repoFilter)}
                 </SelectValue>
               </SelectTrigger>
               <SelectPopup align="start">
-                <SelectItem value="all">{gt("All repos")}</SelectItem>
+                <SelectItem value="all">{gt`All repos`}</SelectItem>
                 {repos.map((r) => (
                   <SelectItem key={r} value={r}>
                     {repoLabel(r)}
@@ -210,7 +210,7 @@ function ShipQueuePanelInner({ environmentId }: { readonly environmentId: Enviro
                 ? "error"
                 : jobsState.status
           }
-          title={actionError ?? jobsState.error ?? gt("Ship Queue error")}
+          title={actionError ?? jobsState.error ?? gt`Ship Queue error`}
           onRetry={() => {
             setActionError(null);
             void refreshSharedJobs(environmentId);

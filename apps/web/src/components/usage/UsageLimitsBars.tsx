@@ -263,8 +263,8 @@ export function AccountIdentityLabel({
           value={draft}
           maxLength={32}
           autoFocus
-          aria-label={gt("Account name")}
-          placeholder={gt("Account name…")}
+          aria-label={gt`Account name`}
+          placeholder={gt`Account name…`}
           onChange={(event) => setDraft(event.target.value)}
           onBlur={commit}
           onKeyDown={(event) => {
@@ -283,7 +283,7 @@ export function AccountIdentityLabel({
           type="button"
           onMouseDown={(event) => event.preventDefault()}
           onClick={commit}
-          aria-label={gt("Save account name")}
+          aria-label={gt`Save account name`}
           className="inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-sm text-muted-foreground hover:bg-secondary hover:text-foreground"
         >
           <CheckIcon className="size-3" aria-hidden />
@@ -314,9 +314,9 @@ export function AccountIdentityLabel({
         <RedactedSensitiveText
           key={account.email ?? sensitiveDisplay!}
           value={account.email ?? sensitiveDisplay!}
-          ariaLabel={gt("Toggle account email visibility")}
-          revealTooltip={gt("Click to reveal email")}
-          hideTooltip={gt("Click to hide email")}
+          ariaLabel={gt`Toggle account email visibility`}
+          revealTooltip={gt`Click to reveal email`}
+          hideTooltip={gt`Click to hide email`}
           className="max-w-36 truncate text-2xs"
         />
       ) : plainDisplay ? (
@@ -332,7 +332,7 @@ export function AccountIdentityLabel({
             <button
               type="button"
               onClick={startEdit}
-              aria-label={gt("Rename account")}
+              aria-label={gt`Rename account`}
               className="inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-sm text-muted-foreground/70 transition-colors hover:bg-secondary hover:text-foreground"
             />
           }
@@ -340,7 +340,7 @@ export function AccountIdentityLabel({
           <PencilIcon className="size-3" aria-hidden />
         </TooltipTrigger>
         <TooltipPopup side="top">
-          {trimmedCustom ? gt("Rename account") : gt("Name this account")}
+          {trimmedCustom ? gt`Rename account` : gt`Name this account`}
         </TooltipPopup>
       </Tooltip>
     </span>

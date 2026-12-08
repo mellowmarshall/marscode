@@ -32,7 +32,7 @@ function formatActiveCiDetail(
   if (!raw) return undefined;
   const rebased = MARKER_REBASED_RE.exec(raw);
   if (rebased?.[1]) {
-    return m(msg("rebased {sha}"), { sha: rebased[1].slice(0, 7) });
+    return m(msg`rebased ${{ sha: rebased[1].slice(0, 7) }}`);
   }
   if (/^STARTED\b/i.test(raw)) return undefined;
   if (/^WAITING_WATCHER\b/i.test(raw)) return m(msg("waiting for watcher"));
@@ -337,7 +337,7 @@ export function deriveShipJobSteps(
       label: labels.queued,
       state: states[0]!,
       detail: isParked
-        ? m(msg("parked: {reason}"), { reason: job.parked?.for ?? "" })
+        ? m(msg`parked: ${{ reason: job.parked?.for ?? "" }}`)
         : states[0] === "failed"
           ? reason || undefined
           : undefined,
@@ -350,7 +350,7 @@ export function deriveShipJobSteps(
         states[1] === "failed"
           ? reason || undefined
           : typeof job.watchers === "number" && job.watchers > 0
-            ? m(msg("{count} active"), { count: job.watchers })
+            ? m(msg`${{ count: job.watchers }} active`)
             : undefined,
     },
     {
@@ -373,7 +373,7 @@ export function deriveShipJobSteps(
       detail: isOnChallengeHold
         ? m(msg("on hold pending agent review"))
         : states[3] === "failed"
-          ? reason || m(msg("exit {code}"), { code: pushExit ?? "" })
+          ? reason || m(msg`exit ${{ code: pushExit ?? "" }}`)
           : undefined,
     },
     {
@@ -393,7 +393,7 @@ export function deriveShipJobSteps(
         : states[5] === "active"
           ? job.waiting || undefined
           : states[5] === "failed"
-            ? reason || m(msg("exit {code}"), { code: mergeExit ?? "" })
+            ? reason || m(msg`exit ${{ code: mergeExit ?? "" }}`)
             : !hasDeployStep && isFailed && mergeExit === 0
               ? reason || undefined
               : undefined,
@@ -403,10 +403,10 @@ export function deriveShipJobSteps(
     const syncDetail =
       syncExit !== null && syncExit !== 0
         ? job.sync_reason
-          ? m(msg("exit {code}: {reason}"), { code: syncExit, reason: job.sync_reason })
-          : m(msg("exit {code}"), { code: syncExit })
+          ? m(msg`exit ${{ code: syncExit }}: ${{ reason: job.sync_reason }}`)
+          : m(msg`exit ${{ code: syncExit }}`)
         : deployExit !== null && deployExit !== 0
-          ? m(msg("exit {code}"), { code: deployExit })
+          ? m(msg`exit ${{ code: deployExit }}`)
           : undefined;
     steps.push({
       id: "land",
@@ -418,8 +418,7 @@ export function deriveShipJobSteps(
           : states[6] === "warning"
             ? syncDetail
             : states[6] === "failed"
-              ? (syncDetail ??
-                (reason || m(msg("exit {code}"), { code: syncExit ?? deployExit ?? "" })))
+              ? (syncDetail ?? (reason || m(msg`exit ${{ code: syncExit ?? deployExit ?? "" }}`)))
               : undefined,
     });
   }

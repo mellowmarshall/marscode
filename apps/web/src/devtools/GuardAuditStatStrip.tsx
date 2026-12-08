@@ -58,46 +58,46 @@ export function GuardAuditStatStrip({
   }> = [
     {
       id: "approvals",
-      label: gt("Approvals"),
+      label: gt`Approvals`,
       count: stats.approvals,
       tone: "success",
       targetFilter: "approvals",
     },
     {
       id: "overrides",
-      label: gt("Overrides"),
+      label: gt`Overrides`,
       count: stats.overrides,
       tone: "warning",
       targetFilter: "overrides",
     },
     {
       id: "refusals",
-      label: gt("Refusals"),
+      label: gt`Refusals`,
       count: stats.refusals,
       tone: "error",
       targetFilter: "refusals",
     },
     {
       id: "denials",
-      label: gt("Denials"),
+      label: gt`Denials`,
       count: stats.denials,
       tone: "error",
       targetFilter: "denials",
     },
     {
       id: "revocations",
-      label: gt("Revocations"),
+      label: gt`Revocations`,
       count: stats.revocations,
       tone: "muted",
       targetFilter: "revocations",
     },
-    { id: "active-grants", label: gt("Active Grants"), count: activeGrantsCount, tone: "info" },
+    { id: "active-grants", label: gt`Active Grants`, count: activeGrantsCount, tone: "info" },
   ];
 
   return (
     <div
       className="overflow-hidden rounded-xl border border-border bg-card shadow-xs inset-shadow-2xs inset-shadow-foreground/8"
-      aria-label={gt("Guard audit statistics")}
+      aria-label={gt`Guard audit statistics`}
     >
       <div className="grid grid-cols-2 gap-px bg-border sm:grid-cols-3 lg:grid-cols-6">
         {tiles.map((item) => {

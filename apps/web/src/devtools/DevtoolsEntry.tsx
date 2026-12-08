@@ -46,7 +46,7 @@ function FleetConsoleShellFallback() {
             <Button
               size="icon-sm"
               variant="ghost"
-              aria-label={gt("Close Fleet Console")}
+              aria-label={gt`Close Fleet Console`}
               onClick={() => closeFleetConsole()}
             >
               <XIcon className="size-3.5" />
@@ -86,9 +86,9 @@ export function DevtoolsSidebarItems() {
         <TooltipTrigger
           render={
             <SidebarMenuButton
-              aria-label={gt("Fleet Console", {
-                $context: "sidebar button opening the unified fleet console",
-              })}
+              aria-label={gt({
+                context: "sidebar button opening the unified fleet console",
+              })`Fleet Console`}
               data-active={consoleOpen}
               data-devtools-console-trigger=""
               onClick={handleToggle}

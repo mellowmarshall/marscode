@@ -208,7 +208,7 @@ export function AssistantSelectionToolbar({
     <div
       ref={toolbarRef}
       role="toolbar"
-      aria-label={gt("Selection actions")}
+      aria-label={gt`Selection actions`}
       className="fixed z-50 flex flex-wrap gap-0.5 rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-lg"
       onPointerDown={(event) => event.preventDefault()}
       onKeyDown={(event) => {
@@ -225,21 +225,19 @@ export function AssistantSelectionToolbar({
           size="sm"
           variant="ghost"
           disabled={tooLong}
-          aria-label={
-            tooLong ? gt("Selection is too long to cite") : gt("Cite selection in composer")
-          }
+          aria-label={tooLong ? gt`Selection is too long to cite` : gt`Cite selection in composer`}
           onClick={cite}
         >
           <QuoteIcon aria-hidden="true" />
           {tooLong
-            ? gt("Shorten selection")
-            : gt("Cite", { $context: "verb, button that quotes the selected text" })}
+            ? gt`Shorten selection`
+            : gt({ context: "verb, button that quotes the selected text" })`Cite`}
         </Button>
       ) : null}
       {onAskInSideChat ? (
         <Button type="button" size="sm" variant="ghost" disabled={tooLong} onClick={askInSideChat}>
           <MessagesSquareIcon aria-hidden="true" />
-          {gt("Ask in side chat")}
+          {gt`Ask in side chat`}
         </Button>
       ) : null}
     </div>,

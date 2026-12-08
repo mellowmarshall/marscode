@@ -51,9 +51,7 @@ export function CernoSettings() {
         serverScoped
         {...searchableSetting("plugin-cerno-track-live")}
         className="px-0 py-2.5 sm:px-0"
-        description={gt(
-          "Poll local cerno sidecar snapshots every 2 seconds while a Jobs stream is open, and surface live watcher verdicts in Jobs and the thread sidebar.",
-        )}
+        description={gt`Poll local cerno sidecar snapshots every 2 seconds while a Jobs stream is open, and surface live watcher verdicts in Jobs and the thread sidebar.`}
         control={
           <Switch
             mixed={trackMixed}
@@ -63,7 +61,7 @@ export function CernoSettings() {
                 plugins: { cerno: { trackLiveWatchers: Boolean(checked) } },
               })
             }
-            aria-label={gt("Track live cerno watchers")}
+            aria-label={gt`Track live cerno watchers`}
           />
         }
       />
@@ -71,9 +69,7 @@ export function CernoSettings() {
         serverScoped
         {...searchableSetting("plugin-cerno-keep-sessions")}
         className="px-0 py-2.5 sm:px-0"
-        description={gt(
-          "Keep idle provider sessions (such as Antigravity) alive while a verified cerno watcher runs for that thread. Turning this off lets idle sessions release while a watcher still runs.",
-        )}
+        description={gt`Keep idle provider sessions (such as Antigravity) alive while a verified cerno watcher runs for that thread. Turning this off lets idle sessions release while a watcher still runs.`}
         control={
           <Switch
             mixed={keepAliveMixed}
@@ -83,7 +79,7 @@ export function CernoSettings() {
                 plugins: { cerno: { keepSessionsWhileWatching: Boolean(checked) } },
               })
             }
-            aria-label={gt("Keep sessions alive while cerno watches")}
+            aria-label={gt`Keep sessions alive while cerno watches`}
           />
         }
       />
@@ -96,15 +92,15 @@ export function CernoSettings() {
           {captureInfo ? (
             <div className="flex items-center gap-1.5">
               <Badge size="sm" variant={captureInfo.localCapture ? "success" : "secondary"}>
-                {captureInfo.localCapture ? gt("Local capture on") : gt("Local capture off")}
+                {captureInfo.localCapture ? gt`Local capture on` : gt`Local capture off`}
               </Badge>
               <Badge size="sm" variant={captureInfo.shareOptIn ? "info" : "outline"}>
-                {captureInfo.shareOptIn ? gt("Sharing on") : gt("Sharing off")}
+                {captureInfo.shareOptIn ? gt`Sharing on` : gt`Sharing off`}
               </Badge>
             </div>
           ) : (
             <Badge size="sm" variant="outline">
-              {gt("Not detected on this host")}
+              {gt`Not detected on this host`}
             </Badge>
           )}
         </div>
@@ -116,7 +112,7 @@ export function CernoSettings() {
         </p>
         {captureInfo?.captureDir ? (
           <div className="mt-1.5 font-mono text-2xs text-muted-foreground">
-            {gt("Capture directory: {dir}", { dir: captureInfo.captureDir })}
+            {gt`Capture directory: ${{ dir: captureInfo.captureDir }}`}
           </div>
         ) : null}
       </div>

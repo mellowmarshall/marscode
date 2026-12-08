@@ -71,7 +71,7 @@ export function SettingsScopeNotice({
           const { primary, secondary } = environment
             ? settingsScopeEnvironmentLabels(environment, environments)
             : {
-                primary: member.environmentLabel ?? gt("Environment"),
+                primary: member.environmentLabel ?? gt`Environment`,
                 secondary: member.environmentId,
               };
           return {
@@ -89,7 +89,7 @@ export function SettingsScopeNotice({
         ? projectGroups.map((group) => ({
             label: group.displayName,
             secondary: [
-              ...(group.archived ? [gt("Archived", { $context: "project state" })] : []),
+              ...(group.archived ? [gt({ context: "project state" })`Archived`] : []),
               ...(projectGroups.some(
                 (other) =>
                   other.projectKey !== group.projectKey && other.displayName === group.displayName,
@@ -119,7 +119,7 @@ export function SettingsScopeNotice({
               })
           : [
               {
-                label: gt("Open all environments"),
+                label: gt`Open all environments`,
                 icon: <LayersIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />,
                 search: {},
               },

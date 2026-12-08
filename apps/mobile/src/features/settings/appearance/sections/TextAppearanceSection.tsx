@@ -19,24 +19,24 @@ export function TextAppearanceSection() {
     useAppearancePreferences();
 
   return (
-    <SettingsSection title={gt("Text", { $context: "settings section for text size" })}>
+    <SettingsSection title={gt({ context: "settings section for text size" })`Text`}>
       <TextAppearancePreview fontSize={appearance.baseFontSize} />
       <AppearancePreviewSeparator />
       <FontSizeSliderRow
         disabled={!isReady}
         icon="textformat.size"
-        label={gt("Text size")}
+        label={gt`Text size`}
         max={MAX_BASE_FONT_SIZE}
         min={MIN_BASE_FONT_SIZE}
         onChange={setBaseFontSize}
         step={BASE_FONT_SIZE_STEP}
         value={appearance.baseFontSize}
-        valueLabel={gt("{size} pt", { size: appearance.baseFontSize })}
+        valueLabel={gt`${{ size: appearance.baseFontSize }} pt`}
       />
       <SettingsSwitchRow
         disabled={!isReady}
         icon="plusminus"
-        label={gt("Render math")}
+        label={gt`Render math`}
         value={mathRenderingEnabled}
         onValueChange={setMathRenderingEnabled}
       />

@@ -163,9 +163,9 @@ function UsageReviewsPanelInner({
           <div className="flex items-center gap-0.5 rounded-lg border border-border bg-muted/60 p-0.5 text-xs dark:bg-code">
             {(
               [
-                ["reviewer", gt("Reviewer")],
-                ["submitter", gt("Submitter")],
-                ["pair", gt("Submitter → Reviewer")],
+                ["reviewer", gt`Reviewer`],
+                ["submitter", gt`Submitter`],
+                ["pair", gt`Submitter → Reviewer`],
               ] as const
             ).map(([val, label]) => (
               <button
@@ -185,15 +185,11 @@ function UsageReviewsPanelInner({
           </div>
 
           <Select value={machine} onValueChange={(v) => v && startTransition(() => setMachine(v))}>
-            <SelectTrigger
-              size="sm"
-              className="w-auto min-w-40"
-              aria-label={gt("Filter by machine")}
-            >
-              <SelectValue>{machine === "all" ? gt("All machines") : machine}</SelectValue>
+            <SelectTrigger size="sm" className="w-auto min-w-40" aria-label={gt`Filter by machine`}>
+              <SelectValue>{machine === "all" ? gt`All machines` : machine}</SelectValue>
             </SelectTrigger>
             <SelectPopup align="start">
-              <SelectItem value="all">{gt("All machines")}</SelectItem>
+              <SelectItem value="all">{gt`All machines`}</SelectItem>
               {machineOptions.map((h) => (
                 <SelectItem key={h} value={h}>
                   {h}
@@ -206,12 +202,12 @@ function UsageReviewsPanelInner({
             <SelectTrigger
               size="sm"
               className="w-auto min-w-48"
-              aria-label={gt("Filter by model family")}
+              aria-label={gt`Filter by model family`}
             >
-              <SelectValue>{family === "all" ? gt("All model families") : family}</SelectValue>
+              <SelectValue>{family === "all" ? gt`All model families` : family}</SelectValue>
             </SelectTrigger>
             <SelectPopup align="start">
-              <SelectItem value="all">{gt("All model families")}</SelectItem>
+              <SelectItem value="all">{gt`All model families`}</SelectItem>
               {familyOptions.map((f) => (
                 <SelectItem key={f} value={f}>
                   {f}
@@ -228,19 +224,19 @@ function UsageReviewsPanelInner({
               }
             }}
           >
-            <SelectTrigger size="sm" className="w-40" aria-label={gt("Filter by source")}>
+            <SelectTrigger size="sm" className="w-40" aria-label={gt`Filter by source`}>
               <SelectValue>
                 {source === "all"
-                  ? gt("Review + Ship")
+                  ? gt`Review + Ship`
                   : source === "ship_queue_review"
-                    ? gt("Adversarial Review")
-                    : gt("Playbook Challenge")}
+                    ? gt`Adversarial Review`
+                    : gt`Playbook Challenge`}
               </SelectValue>
             </SelectTrigger>
             <SelectPopup align="start">
-              <SelectItem value="all">{gt("Review + Ship")}</SelectItem>
-              <SelectItem value="ship_queue_review">{gt("Adversarial Review")}</SelectItem>
-              <SelectItem value="playbook_challenge">{gt("Playbook Challenge")}</SelectItem>
+              <SelectItem value="all">{gt`Review + Ship`}</SelectItem>
+              <SelectItem value="ship_queue_review">{gt`Adversarial Review`}</SelectItem>
+              <SelectItem value="playbook_challenge">{gt`Playbook Challenge`}</SelectItem>
             </SelectPopup>
           </Select>
         </div>
@@ -260,7 +256,7 @@ function UsageReviewsPanelInner({
         <DevtoolsStateBanner
           compact
           status={stats ? "degraded" : "error"}
-          title={error || gt("Failed to load review statistics")}
+          title={error || gt`Failed to load review statistics`}
           onRetry={() => setReloadTick((t) => t + 1)}
           retrying={refreshing}
         />

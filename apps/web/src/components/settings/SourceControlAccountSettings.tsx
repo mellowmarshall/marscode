@@ -33,7 +33,7 @@ function RedactedLogin(props: {
       <span className="select-none blur-xs" aria-hidden>
         {redactedPlaceholder(props.account)}
       </span>
-      <span className="sr-only">{props.label ?? gt("Hidden account")}</span>
+      <span className="sr-only">{props.label ?? gt`Hidden account`}</span>
     </span>
   );
 }
@@ -113,11 +113,7 @@ export function SourceControlAccountSettings({
           size="icon-xs"
           variant="ghost-muted"
           onClick={() => setRevealed((current) => !current)}
-          aria-label={
-            revealed
-              ? gt("Hide {label} accounts", { label })
-              : gt("Reveal {label} accounts", { label })
-          }
+          aria-label={revealed ? gt`Hide ${{ label }} accounts` : gt`Reveal ${{ label }} accounts`}
           aria-pressed={revealed}
         >
           {revealed ? <EyeOffIcon /> : <EyeIcon />}
@@ -146,7 +142,7 @@ export function SourceControlAccountSettings({
               <Switch
                 checked={enabled}
                 disabled={saving}
-                aria-label={gt("Use {label} on {host}", { label, host: group.host })}
+                aria-label={gt`Use ${{ label }} on ${{ host: group.host }}`}
                 onCheckedChange={(checked) => void save(group.host, { enabled: checked })}
               />
             </div>
@@ -168,7 +164,7 @@ export function SourceControlAccountSettings({
                   >
                     <SelectTrigger
                       size="sm"
-                      aria-label={gt("{label} account for {host}", { label, host: group.host })}
+                      aria-label={gt`${{ label }} account for ${{ host: group.host }}`}
                     >
                       <SelectValue>
                         {(value: string) =>
@@ -215,7 +211,7 @@ export function SourceControlAccountSettings({
                           <RedactedLogin
                             revealed={revealed}
                             account={account}
-                            label={gt("Account {number}", { number: index + 1 })}
+                            label={gt`Account ${{ number: index + 1 }}`}
                           />
                         </SelectItem>
                       ))}

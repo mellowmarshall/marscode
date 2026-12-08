@@ -48,7 +48,7 @@ export function DeckHeaderStrip({
   return (
     <div className="border-b border-border bg-background">
       <div className="px-4 pt-3 pb-2.5">
-        <div data-fd="host-grid" role="tablist" aria-label={gt("Fleet machines")}>
+        <div data-fd="host-grid" role="tablist" aria-label={gt`Fleet machines`}>
           {hosts.map((host) => (
             <FleetHostCard
               key={host.id}
@@ -70,11 +70,11 @@ export function DeckHeaderStrip({
               <T>Telemetry</T>
               <span data-fd="host-bar-meta">
                 {selectedHost.isLocal
-                  ? gt("this machine · {platform}", { platform: selectedHost.platform })
-                  : gt("remote · {platform}", { platform: selectedHost.platform })}
+                  ? gt`this machine · ${{ platform: selectedHost.platform }}`
+                  : gt`remote · ${{ platform: selectedHost.platform }}`}
               </span>
             </div>
-            <div data-fd="host-actions" role="toolbar" aria-label={gt("Host actions")}>
+            <div data-fd="host-actions" role="toolbar" aria-label={gt`Host actions`}>
               <Button
                 size="xs"
                 variant="ghost"

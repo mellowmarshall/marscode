@@ -118,12 +118,9 @@ function ConnectDeviceRequestToasts({
       };
       const options = stackedThreadToast({
         type: "info",
-        title: m(msg("A device wants to connect to {environmentLabel}", { environmentLabel })),
+        title: m(msg`A device wants to connect to ${{ environmentLabel }}`),
         description: m(
-          msg("{device}. Approve only if it shows code {code}.", {
-            device,
-            code: request.verificationCode,
-          }),
+          msg`${{ device }}. Approve only if it shows code ${{ code: request.verificationCode }}.`,
         ),
         timeout: remainingMs,
         actionProps: {
@@ -156,7 +153,7 @@ function ConnectDeviceRequestToasts({
             {
               id: "review",
               props: {
-                children: m(msg("Review", { $context: "verb, opens the device in settings" })),
+                children: m(msg({ context: "verb, opens the device in settings" })`Review`),
                 onClick: () =>
                   void navigate({ to: "/settings/access", search: { machine: environmentId } }),
               },

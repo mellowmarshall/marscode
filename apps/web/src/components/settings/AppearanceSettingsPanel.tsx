@@ -1,6 +1,6 @@
 import type { CSSProperties } from "react";
 import { useState } from "react";
-import { msg, useGT, useMessages } from "gt-react";
+import { msg, useGT, useMessages, type Msg } from "gt-react";
 import {
   DEFAULT_UNIFIED_SETTINGS,
   type ChatWidth,
@@ -35,15 +35,15 @@ import { HtmlRenderScaleRow } from "./HtmlRenderScaleRow";
 import { TypographySection } from "./TypographySettings";
 import { ThreadDetailsItemsRow } from "./ThreadDetailsItemsRow";
 
-const CHAT_WIDTH_LABELS: Record<ChatWidth, string> = {
+const CHAT_WIDTH_LABELS: Record<ChatWidth, string | Msg> = {
   comfortable: msg("Comfortable"),
   wide: msg("Wide"),
-  full: msg("Full", { $context: "chat width" }),
+  full: msg({ context: "chat width" })`Full`,
 };
 
-const EFFORT_DISPLAY_LABELS: Record<EffortDisplay, string> = {
-  label: msg("Word", { $context: "show effort as a word" }),
-  bars: msg("Bars", { $context: "show effort as bars" }),
+const EFFORT_DISPLAY_LABELS: Record<EffortDisplay, string | Msg> = {
+  label: msg({ context: "show effort as a word" })`Word`,
+  bars: msg({ context: "show effort as bars" })`Bars`,
 };
 
 const OUTPUT_HIGHLIGHTING_LABELS: Record<OutputHighlightingMode, string> = {
@@ -88,7 +88,7 @@ export function AppearanceSettingsPanel() {
 
   return (
     <SettingsPageContainer>
-      <SettingsSection id="appearance" title={gt("Colors & themes")} variant="plain" hideTitle>
+      <SettingsSection id="appearance" title={gt`Colors & themes`} variant="plain" hideTitle>
         <div id={searchableSetting("theme").id}>
           <ThemeLibrary
             appearanceMode={appearanceMode}
@@ -106,14 +106,14 @@ export function AppearanceSettingsPanel() {
         </div>
       </SettingsSection>
 
-      <SettingsSection id="appearance-interface" title={gt("Interface")}>
+      <SettingsSection id="appearance-interface" title={gt`Interface`}>
         <SettingsRow
           {...searchableSetting("setting-appearance-contrast")}
-          description={gt("Adjust the contrast of colors and borders across the interface.")}
+          description={gt`Adjust the contrast of colors and borders across the interface.`}
           resetAction={
             settings.appearanceContrast !== DEFAULT_UNIFIED_SETTINGS.appearanceContrast ? (
               <SettingResetButton
-                ariaLabel={gt("Reset contrast to default")}
+                ariaLabel={gt`Reset contrast to default`}
                 onClick={() =>
                   updateSettings({
                     appearanceContrast: DEFAULT_UNIFIED_SETTINGS.appearanceContrast,
@@ -131,7 +131,7 @@ export function AppearanceSettingsPanel() {
                 {settings.appearanceContrast}%
               </output>
               <input
-                aria-label={gt("Contrast")}
+                aria-label={gt`Contrast`}
                 className="settings-slider min-w-0 flex-1"
                 id="appearance-contrast"
                 max={MAX_APPEARANCE_CONTRAST}
@@ -157,11 +157,11 @@ export function AppearanceSettingsPanel() {
 
         <SettingsRow
           {...searchableSetting("setting-glass-opacity")}
-          description={gt("Higher values make menus, dialogs, and the composer more solid.")}
+          description={gt`Higher values make menus, dialogs, and the composer more solid.`}
           resetAction={
             settings.glassOpacity !== DEFAULT_UNIFIED_SETTINGS.glassOpacity ? (
               <SettingResetButton
-                ariaLabel={gt("Reset glass opacity to default")}
+                ariaLabel={gt`Reset glass opacity to default`}
                 onClick={() =>
                   updateSettings({ glassOpacity: DEFAULT_UNIFIED_SETTINGS.glassOpacity })
                 }
@@ -177,7 +177,7 @@ export function AppearanceSettingsPanel() {
                 {settings.glassOpacity}%
               </output>
               <input
-                aria-label={gt("Glass opacity")}
+                aria-label={gt`Glass opacity`}
                 className="settings-slider min-w-0 flex-1"
                 id="glass-opacity"
                 max={MAX_GLASS_OPACITY}
@@ -203,11 +203,11 @@ export function AppearanceSettingsPanel() {
 
         <SettingsRow
           {...searchableSetting("chat-width")}
-          description={gt("Set how wide messages and the composer can grow on large screens.")}
+          description={gt`Set how wide messages and the composer can grow on large screens.`}
           resetAction={
             settings.chatWidth !== DEFAULT_UNIFIED_SETTINGS.chatWidth ? (
               <SettingResetButton
-                ariaLabel={gt("Reset chat width to default")}
+                ariaLabel={gt`Reset chat width to default`}
                 onClick={() => updateSettings({ chatWidth: DEFAULT_UNIFIED_SETTINGS.chatWidth })}
               />
             ) : null
@@ -221,11 +221,11 @@ export function AppearanceSettingsPanel() {
                     updateSettings({ chatWidth: value });
                 }}
               >
-                <SelectTrigger size="sm" className="w-full min-w-0" aria-label={gt("Chat width")}>
+                <SelectTrigger size="sm" className="w-full min-w-0" aria-label={gt`Chat width`}>
                   <SelectValue>{m(CHAT_WIDTH_LABELS[settings.chatWidth])}</SelectValue>
                 </SelectTrigger>
                 <SelectPopup align="end" alignItemWithTrigger={false}>
-                  <SelectItem value="comfortable">{gt("Comfortable (default)")}</SelectItem>
+                  <SelectItem value="comfortable">{gt`Comfortable (default)`}</SelectItem>
                   <SelectItem value="wide">{m(CHAT_WIDTH_LABELS.wide)}</SelectItem>
                   <SelectItem value="full">{m(CHAT_WIDTH_LABELS.full)}</SelectItem>
                 </SelectPopup>
@@ -237,13 +237,11 @@ export function AppearanceSettingsPanel() {
         <ThreadDetailsItemsRow />
         <SettingsRow
           {...searchableSetting("effort-display")}
-          description={gt(
-            "Show reasoning effort in the composer as its name, such as High, or as bars.",
-          )}
+          description={gt`Show reasoning effort in the composer as its name, such as High, or as bars.`}
           resetAction={
             settings.effortDisplay !== DEFAULT_UNIFIED_SETTINGS.effortDisplay ? (
               <SettingResetButton
-                ariaLabel={gt("Reset effort display to default")}
+                ariaLabel={gt`Reset effort display to default`}
                 onClick={() =>
                   updateSettings({ effortDisplay: DEFAULT_UNIFIED_SETTINGS.effortDisplay })
                 }
@@ -259,15 +257,11 @@ export function AppearanceSettingsPanel() {
                     updateSettings({ effortDisplay: value });
                 }}
               >
-                <SelectTrigger
-                  size="sm"
-                  className="w-full min-w-0"
-                  aria-label={gt("Effort display")}
-                >
+                <SelectTrigger size="sm" className="w-full min-w-0" aria-label={gt`Effort display`}>
                   <SelectValue>{m(EFFORT_DISPLAY_LABELS[settings.effortDisplay])}</SelectValue>
                 </SelectTrigger>
                 <SelectPopup align="end" alignItemWithTrigger={false}>
-                  <SelectItem value="label">{gt("Word (default)")}</SelectItem>
+                  <SelectItem value="label">{gt`Word (default)`}</SelectItem>
                   <SelectItem value="bars">{m(EFFORT_DISPLAY_LABELS.bars)}</SelectItem>
                 </SelectPopup>
               </Select>
@@ -276,13 +270,11 @@ export function AppearanceSettingsPanel() {
         />
         <SettingsRow
           {...searchableSetting("math-rendering")}
-          description={gt(
-            "Typeset LaTeX math, such as $x^2$ or \\[x^2\\], in messages and Markdown previews. The composer keeps TeX source editable.",
-          )}
+          description={gt`Typeset LaTeX math, such as $x^2$ or \\[x^2\\], in messages and Markdown previews. The composer keeps TeX source editable.`}
           resetAction={
             settings.mathRenderingEnabled !== DEFAULT_UNIFIED_SETTINGS.mathRenderingEnabled ? (
               <SettingResetButton
-                ariaLabel={gt("Reset math rendering to default")}
+                ariaLabel={gt`Reset math rendering to default`}
                 onClick={() =>
                   updateSettings({
                     mathRenderingEnabled: DEFAULT_UNIFIED_SETTINGS.mathRenderingEnabled,
@@ -297,19 +289,17 @@ export function AppearanceSettingsPanel() {
               onCheckedChange={(checked) =>
                 updateSettings({ mathRenderingEnabled: Boolean(checked) })
               }
-              aria-label={gt("Render math")}
+              aria-label={gt`Render math`}
             />
           }
         />
         <SettingsRow
           {...searchableSetting("provider-tui-palettes")}
-          description={gt(
-            "Tint assistant markdown, inline code pills, and terminal output using each provider’s native TUI palette (Claude Code, Codex, Antigravity, Muse).",
-          )}
+          description={gt`Tint assistant markdown, inline code pills, and terminal output using each provider’s native TUI palette (Claude Code, Codex, Antigravity, Muse).`}
           resetAction={
             providerTuiPalettes !== DEFAULT_PROVIDER_TUI_PALETTES ? (
               <SettingResetButton
-                ariaLabel={gt("Reset provider TUI palettes to default")}
+                ariaLabel={gt`Reset provider TUI palettes to default`}
                 onClick={() => setProviderTuiPalettes(DEFAULT_PROVIDER_TUI_PALETTES)}
               />
             ) : null
@@ -318,19 +308,17 @@ export function AppearanceSettingsPanel() {
             <Switch
               checked={providerTuiPalettes}
               onCheckedChange={(checked) => setProviderTuiPalettes(Boolean(checked))}
-              aria-label={gt("Provider TUI palettes")}
+              aria-label={gt`Provider TUI palettes`}
             />
           }
         />
         <SettingsRow
           {...searchableSetting("output-highlighting")}
-          description={gt(
-            "Highlight ANSI escapes, shell commands, flags, file paths, JSON, diffs, and log levels across command outputs and assistant inline code.",
-          )}
+          description={gt`Highlight ANSI escapes, shell commands, flags, file paths, JSON, diffs, and log levels across command outputs and assistant inline code.`}
           resetAction={
             outputHighlightingMode !== DEFAULT_OUTPUT_HIGHLIGHTING_MODE ? (
               <SettingResetButton
-                ariaLabel={gt("Reset output highlighting to default")}
+                ariaLabel={gt`Reset output highlighting to default`}
                 onClick={() => setOutputHighlightingMode(DEFAULT_OUTPUT_HIGHLIGHTING_MODE)}
               />
             ) : null
@@ -348,7 +336,7 @@ export function AppearanceSettingsPanel() {
                 <SelectTrigger
                   size="sm"
                   className="w-full min-w-0"
-                  aria-label={gt("Output highlighting")}
+                  aria-label={gt`Output highlighting`}
                 >
                   <SelectValue>{m(OUTPUT_HIGHLIGHTING_LABELS[outputHighlightingMode])}</SelectValue>
                 </SelectTrigger>

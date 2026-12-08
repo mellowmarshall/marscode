@@ -59,7 +59,7 @@ export function UsageLimitsPooled({
       const subject = presentations.size > 1 ? `${envLabel} · ${source.label}` : source.label;
       if (source.error) sourceNotices.push(`${subject}: ${source.error}`);
       else if (source.accounts.length === 0) {
-        sourceNotices.push(gt("{source}: No accounts reported.", { source: subject }));
+        sourceNotices.push(gt`${{ source: subject }}: No accounts reported.`);
       }
     }
   }
@@ -122,17 +122,17 @@ export function UsageLimitsPooled({
         <div className="flex flex-wrap items-center gap-1.5">
           {aheadOrTight > 0 ? (
             <span className="inline-flex items-center gap-1 rounded-full border border-warning/30 bg-warning-surface px-2 py-0.5 text-2xs font-medium text-warning-foreground tabular-nums">
-              {gt("{count} ahead or low", { count: aheadOrTight })}
+              {gt`${{ count: aheadOrTight }} ahead or low`}
             </span>
           ) : null}
           {depleted > 0 ? (
             <span className="inline-flex items-center gap-1 rounded-full border border-border bg-secondary px-2 py-0.5 text-2xs font-medium text-muted-foreground tabular-nums">
-              {gt("{count} depleted", { count: depleted })}
+              {gt`${{ count: depleted }} depleted`}
             </span>
           ) : null}
           {authIssueCount > 0 ? (
             <span className="inline-flex items-center gap-1 rounded-full border border-destructive/30 bg-destructive/10 px-2 py-0.5 text-2xs font-medium text-destructive-foreground tabular-nums">
-              {gt("{count} need sign-in", { count: authIssueCount })}
+              {gt`${{ count: authIssueCount }} need sign-in`}
             </span>
           ) : null}
           {aheadOrTight === 0 && depleted === 0 && authIssueCount === 0 && pools.length > 0 ? (
@@ -205,7 +205,7 @@ export function UsageLimitsPooled({
             size="xs"
             onClick={() => void ensureLocalApi().shell.openExternal(link.url)}
           >
-            {gt("Manage usage")}
+            {gt`Manage usage`}
             <ExternalLinkIcon className="size-3.5" aria-hidden="true" />
           </Button>
         </section>

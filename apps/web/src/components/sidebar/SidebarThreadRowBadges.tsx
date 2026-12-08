@@ -1,7 +1,7 @@
 import type { EnvironmentMachineKind, ScopedThreadRef } from "@t3tools/contracts";
 import { PinIcon, PinOffIcon, SquarePenIcon } from "lucide-react";
 import type { MouseEvent as ReactMouseEvent } from "react";
-import { T, useGT } from "gt-react";
+import { T, useGT, plural, part } from "gt-react";
 import { cn } from "~/lib/utils";
 import { observeVisibleAnimation } from "~/lib/visibleAnimation";
 import { textDirection } from "~/textDirection";
@@ -97,7 +97,7 @@ export function SidebarDraftIndicator(props: { threadId: string; hasUnsentDraft:
         render={
           <span
             role="img"
-            aria-label={gt("Unsent draft")}
+            aria-label={gt`Unsent draft`}
             data-testid={`sidebar-draft-indicator-${props.threadId}`}
             className="inline-flex shrink-0 items-center"
           />
@@ -122,7 +122,7 @@ export function SidebarPinIndicator(props: {
   if (!props.canUnpin) {
     return (
       <PinIcon
-        aria-label={gt("Pinned")}
+        aria-label={gt`Pinned`}
         role="img"
         className="size-3 shrink-0 text-muted-foreground/65"
       />
@@ -134,7 +134,7 @@ export function SidebarPinIndicator(props: {
         render={
           <button
             type="button"
-            aria-label={gt("Unpin thread")}
+            aria-label={gt`Unpin thread`}
             onClick={props.onUnpinClick}
             className="group/unpin inline-flex cursor-pointer items-center rounded-sm text-muted-foreground/65 outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
           />
@@ -173,15 +173,9 @@ export function SidebarIssueBadge(props: {
   const issueLabel =
     issueCount === 1
       ? issueStatus
-        ? gt("Issue {key}: {title}, {state}", {
-            key: firstIssue.displayKey,
-            title: firstIssue.title,
-            state: issueStatus.label,
-          })
-        : gt("Issue {key}: {title}", { key: firstIssue.displayKey, title: firstIssue.title })
-      : gt("{count, plural, one {{count} linked issue} other {{count} linked issues}}", {
-          count: issueCount,
-        });
+        ? gt`Issue ${{ key: firstIssue.displayKey }}: ${{ title: firstIssue.title }}, ${{ state: issueStatus.label }}`
+        : gt`Issue ${{ key: firstIssue.displayKey }}: ${{ title: firstIssue.title }}`
+      : gt`${plural({ count: issueCount }, { one: part`${{ count: issueCount }} linked issue`, other: part`${{ count: issueCount }} linked issues` })}`;
   return (
     <Tooltip>
       <TooltipTrigger

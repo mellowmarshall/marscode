@@ -41,16 +41,16 @@ function useSeverityLabels(): Record<
   const gt = useGT();
   return {
     breaking: {
-      short: gt("B", { $context: "abbreviation of Breaking severity" }),
-      full: gt("Breaking"),
+      short: gt({ context: "abbreviation of Breaking severity" })`B`,
+      full: gt`Breaking`,
     },
     critical: {
-      short: gt("C", { $context: "abbreviation of Critical severity" }),
-      full: gt("Critical"),
+      short: gt({ context: "abbreviation of Critical severity" })`C`,
+      full: gt`Critical`,
     },
-    high: { short: gt("H", { $context: "abbreviation of High severity" }), full: gt("High") },
-    medium: { short: gt("M", { $context: "abbreviation of Medium severity" }), full: gt("Medium") },
-    low: { short: gt("L", { $context: "abbreviation of Low severity" }), full: gt("Low") },
+    high: { short: gt({ context: "abbreviation of High severity" })`H`, full: gt`High` },
+    medium: { short: gt({ context: "abbreviation of Medium severity" })`M`, full: gt`Medium` },
+    low: { short: gt({ context: "abbreviation of Low severity" })`L`, full: gt`Low` },
   };
 }
 
@@ -65,7 +65,7 @@ export function UsageSeverityBar({ counts }: { readonly counts: UsageSeverityCou
       aria-label={
         sum > 0
           ? present.map((key) => `${labels[key].full} ${counts[key]}`).join(", ")
-          : gt("No findings")
+          : gt`No findings`
       }
       className="flex h-1.5 w-full gap-px overflow-hidden rounded-full bg-muted/80 dark:bg-code"
     >

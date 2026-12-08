@@ -86,7 +86,7 @@ export function MarkdownThreadLink(props: {
   const resolved = target ?? (remoteRef && remote ? { ref: remoteRef, metadata: remote } : null);
   if (linked && linkedLabel !== undefined) {
     const knownTitle = props.label ?? written?.title ?? null;
-    const title = knownTitle ?? gt("Thread on {label}", { label: linkedLabel });
+    const title = knownTitle ?? gt`Thread on ${{ label: linkedLabel }}`;
     return (
       <Tooltip>
         <TooltipTrigger
@@ -114,16 +114,14 @@ export function MarkdownThreadLink(props: {
                   )}
                 />
               }
-              aria-label={gt("Thread, {title}", { title })}
+              aria-label={gt`Thread, ${{ title }}`}
             >
               <MessagesSquareIcon />
               <ContextChipLabel>{title}</ContextChipLabel>
             </ContextChip>
           }
         />
-        <TooltipPopup side="top">
-          {gt("Read the thread on {label}", { label: linkedLabel })}
-        </TooltipPopup>
+        <TooltipPopup side="top">{gt`Read the thread on ${{ label: linkedLabel }}`}</TooltipPopup>
       </Tooltip>
     );
   }
@@ -132,7 +130,7 @@ export function MarkdownThreadLink(props: {
     return <UnresolvedChip label={props.label ?? unknown} tooltip={unknown} />;
   }
   const ref = resolved?.ref ?? writtenRef;
-  const title = resolved?.metadata.title.trim() || props.label || gt("Thread");
+  const title = resolved?.metadata.title.trim() || props.label || gt`Thread`;
   return (
     <ThreadContextChip
       record={{ ...ref, title }}

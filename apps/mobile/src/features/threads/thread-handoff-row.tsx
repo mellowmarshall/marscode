@@ -100,7 +100,7 @@ export function ThreadHandoffRow(props: {
       endpoints={endpoints}
       iconColor={color}
       surfaceColor={props.surfaceColor}
-      label={gt("Context handoff")}
+      label={gt`Context handoff`}
       failed={item.status === "failed"}
     />
   );
@@ -182,7 +182,7 @@ function HandoffEndpoint(props: {
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={label}
-      accessibilityHint={gt("Show provider account")}
+      accessibilityHint={gt`Show provider account`}
       className="min-h-6 max-w-full flex-row items-center justify-center gap-1.5"
       hitSlop={{ top: 8, bottom: 8 }}
       onPress={() =>

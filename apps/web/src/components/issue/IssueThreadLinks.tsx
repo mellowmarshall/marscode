@@ -10,7 +10,7 @@ import type {
   ThreadId,
 } from "@t3tools/contracts";
 import { Link2Icon, Link2OffIcon, MessageSquareIcon } from "lucide-react";
-import { msg, T, useGT } from "gt-react";
+import { msg, T, useGT, plural, part } from "gt-react";
 import { useState } from "react";
 
 import { openCommandPalette } from "~/commandPaletteBus";
@@ -119,11 +119,8 @@ export function IssueThreadLinks({
   );
   const linkedThreadsLabel =
     linkedThreads.length > 0
-      ? gt(
-          "{count, plural, one {Linked from {count} thread} other {Linked from {count} threads}}",
-          { count: linkedThreads.length },
-        )
-      : gt("Linked threads");
+      ? gt`${plural({ count: linkedThreads.length }, { one: part`Linked from ${{ count: linkedThreads.length }} thread`, other: part`Linked from ${{ count: linkedThreads.length }} threads` })}`
+      : gt`Linked threads`;
   // A failed read shows "?" and falls back to searching threads for the issue's link.
   const relationsKnown = (relations.data ?? lastRelations) !== null;
   return (
@@ -151,7 +148,7 @@ export function IssueThreadLinks({
             }
           />
           <TooltipPopup>
-            {gt("{label}. Search in the command palette.", { label: linkedThreadsLabel })}
+            {gt`${{ label: linkedThreadsLabel }}. Search in the command palette.`}
           </TooltipPopup>
         </Tooltip>
       ) : null}
@@ -162,7 +159,7 @@ export function IssueThreadLinks({
               <Button
                 size="icon-xs"
                 variant="ghost"
-                aria-label={linkedHere ? gt("Unlink from thread") : gt("Link to thread")}
+                aria-label={linkedHere ? gt`Unlink from thread` : gt`Link to thread`}
                 aria-pressed={thread === null ? undefined : linkedHere}
                 disabled={pending}
                 onClick={() => {
@@ -182,7 +179,7 @@ export function IssueThreadLinks({
             {linkedHere ? (
               <T>Unlink from this thread</T>
             ) : thread === null ? (
-              gt("Link to thread")
+              gt`Link to thread`
             ) : (
               <T>Link to this thread</T>
             )}

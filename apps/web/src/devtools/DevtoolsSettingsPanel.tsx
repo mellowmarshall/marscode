@@ -171,7 +171,7 @@ function buildProviderChoices(
 
 function formatRemainingBadge(pct: number | null | undefined): string {
   if (pct === null || pct === undefined) return m(msg("usage n/a"));
-  return m(msg("{pct}% left"), { pct: Math.round(pct) });
+  return m(msg`${{ pct: Math.round(pct) }}% left`);
 }
 
 function ModelSpecEditorRow({
@@ -213,11 +213,7 @@ function ModelSpecEditorRow({
             onChange({ ...spec, provider: nextProvider, model: firstModel });
           }}
         >
-          <SelectTrigger
-            size="sm"
-            aria-label={gt("{label} provider", { label })}
-            className="w-full"
-          >
+          <SelectTrigger size="sm" aria-label={gt`${{ label }} provider`} className="w-full">
             <SelectValue>{currentProvider.label}</SelectValue>
           </SelectTrigger>
           <SelectPopup align="start">
@@ -238,7 +234,7 @@ function ModelSpecEditorRow({
             onChange({ ...spec, model: nextModel });
           }}
         >
-          <SelectTrigger size="sm" aria-label={gt("{label} model", { label })} className="w-full">
+          <SelectTrigger size="sm" aria-label={gt`${{ label }} model`} className="w-full">
             <SelectValue>
               {models.find((item) => item.id === spec.model)?.label ?? spec.model}
             </SelectValue>
@@ -261,7 +257,7 @@ function ModelSpecEditorRow({
             onChange({ ...spec, effort: nextEffort as ReviewEffort });
           }}
         >
-          <SelectTrigger size="sm" aria-label={gt("{label} effort", { label })} className="w-full">
+          <SelectTrigger size="sm" aria-label={gt`${{ label }} effort`} className="w-full">
             <SelectValue>{effortOption ? m(effortOption.label) : spec.effort}</SelectValue>
           </SelectTrigger>
           <SelectPopup align="end">
@@ -285,7 +281,7 @@ function ModelSpecEditorRow({
         <Button
           size="icon-xs"
           variant="ghost"
-          aria-label={gt("Remove {label}", { label })}
+          aria-label={gt`Remove ${{ label }}`}
           onClick={onRemove}
         >
           <Trash2Icon className="size-3.5 text-muted-foreground" />
@@ -363,7 +359,7 @@ function RoleModelCard({
           <T>Default model</T>
         </div>
         <ModelSpecEditorRow
-          label={gt("{title} default", { title })}
+          label={gt`${{ title }} default`}
           spec={roleConfig.default}
           providers={providers}
           usageRemaining={usageRemaining}
@@ -390,7 +386,7 @@ function RoleModelCard({
             {roleConfig.fallbacks.map((fb, idx) => (
               <ModelSpecEditorRow
                 key={`${fb.provider}:${fb.model}:${fb.effort}`}
-                label={gt("{title} fallback {n}", { title, n: idx + 1 })}
+                label={gt`${{ title }} fallback ${{ n: idx + 1 }}`}
                 spec={fb}
                 providers={providers}
                 usageRemaining={usageRemaining}
@@ -603,24 +599,20 @@ function DevtoolsSettingsPanelInner() {
             type: "success",
             title:
               explicitTarget === "all"
-                ? gt("Synced DevTools config to all {n} hosts", { n: succeeded.length })
-                : gt("Saved DevTools config to {host}", { host: explicitTarget }),
+                ? gt`Synced DevTools config to all ${{ n: succeeded.length }} hosts`
+                : gt`Saved DevTools config to ${{ host: explicitTarget }}`,
           });
         } else {
           const failedNames = failed.map((f) => f.host).join(", ");
-          const msgText = gt("Saved on {ok}/{total} hosts; failed on: {hosts}", {
-            ok: succeeded.length,
-            total: results.length,
-            hosts: failedNames,
-          });
+          const msgText = gt`Saved on ${{ ok: succeeded.length }}/${{ total: results.length }} hosts; failed on: ${{ hosts: failedNames }}`;
           setSaveError(msgText);
           toastManager.add({ type: "warning", title: msgText });
         }
       } else {
-        toastManager.add({ type: "success", title: gt("DevTools configuration saved") });
+        toastManager.add({ type: "success", title: gt`DevTools configuration saved` });
       }
     } else {
-      const msgText = res.data?.error ?? res.error ?? gt("Failed to save DevTools configuration");
+      const msgText = res.data?.error ?? res.error ?? gt`Failed to save DevTools configuration`;
       setSaveError(msgText);
       toastManager.add({ type: "error", title: msgText });
     }
@@ -638,7 +630,7 @@ function DevtoolsSettingsPanelInner() {
     <SettingsPageContainer>
       <SettingsSection
         id="devtools-review-models"
-        title={gt("Review & challenger models")}
+        title={gt`Review & challenger models`}
         headerAction={
           <div className="flex flex-wrap items-center gap-1.5">
             {checkingDrift && draft ? (
@@ -646,7 +638,7 @@ function DevtoolsSettingsPanelInner() {
                 <TooltipTrigger
                   render={
                     <span
-                      aria-label={gt("Checking fleet hosts for config drift")}
+                      aria-label={gt`Checking fleet hosts for config drift`}
                       className="inline-flex items-center px-1 text-muted-foreground"
                     >
                       <Loader2Icon className="size-3 animate-spin" />
@@ -733,16 +725,16 @@ function DevtoolsSettingsPanelInner() {
                       }
                     }}
                   >
-                    <SelectTrigger size="sm" aria-label={gt("Target host")}>
+                    <SelectTrigger size="sm" aria-label={gt`Target host`}>
                       <SelectValue>
                         {targetHost === "all"
-                          ? gt("All hosts ({n} in fleet)", { n: fleetSnapshot.hosts.length })
+                          ? gt`All hosts (${{ n: fleetSnapshot.hosts.length }} in fleet)`
                           : (selectedHostEntry?.host.label ?? targetHost)}
                       </SelectValue>
                     </SelectTrigger>
                     <SelectPopup align="start">
                       <SelectItem value="all">
-                        {gt("All hosts ({n} in fleet)", { n: fleetSnapshot.hosts.length })}
+                        {gt`All hosts (${{ n: fleetSnapshot.hosts.length }} in fleet)`}
                       </SelectItem>
                       {fleetSnapshot.hosts.map((entry) => (
                         <SelectItem key={entry.host.name} value={entry.host.name}>
@@ -773,14 +765,14 @@ function DevtoolsSettingsPanelInner() {
             <div className="flex flex-wrap items-center gap-1.5">
               {fleetSnapshot.hosts.map((entry) => {
                 const statusLabel = entry.host.local
-                  ? gt("local")
+                  ? gt`local`
                   : !entry.reachable
-                    ? gt("offline")
+                    ? gt`offline`
                     : !entry.exists
-                      ? gt("default")
+                      ? gt`default`
                       : entry.inSyncWithLocal
-                        ? gt("synced")
-                        : gt("drifted");
+                        ? gt`synced`
+                        : gt`drifted`;
                 const badgeVariant = entry.host.local
                   ? "secondary"
                   : !entry.reachable
@@ -808,10 +800,8 @@ function DevtoolsSettingsPanelInner() {
           <div className="space-y-3 py-2">
             <div id={searchableSetting("devtools-playbook-models").id}>
               <RoleModelCard
-                title={gt("Playbook Challenge")}
-                description={gt(
-                  "Strictly evaluates changes against PLAYBOOK.md via direct headless CLI (codex, claude, agy, grok). Falls back automatically when remaining usage drops below threshold or on quota errors.",
-                )}
+                title={gt`Playbook Challenge`}
+                description={gt`Strictly evaluates changes against PLAYBOOK.md via direct headless CLI (codex, claude, agy, grok). Falls back automatically when remaining usage drops below threshold or on quota errors.`}
                 roleConfig={draft.playbook_challenge}
                 resolved={payload?.resolved.playbookChallenge ?? null}
                 providers={challengeProviders}
@@ -846,10 +836,8 @@ function DevtoolsSettingsPanelInner() {
 
             <div id={searchableSetting("devtools-ship-review-models").id}>
               <RoleModelCard
-                title={gt("Ship Queue Adversarial Review")}
-                description={gt(
-                  "Default code reviewer model and usage-aware fallback exposed to agents via orchestrator_capabilities before submitting to Ship Queue.",
-                )}
+                title={gt`Ship Queue Adversarial Review`}
+                description={gt`Default code reviewer model and usage-aware fallback exposed to agents via orchestrator_capabilities before submitting to Ship Queue.`}
                 roleConfig={draft.ship_queue_review}
                 resolved={payload?.resolved.shipQueueReview ?? null}
                 providers={reviewProviders}
@@ -898,12 +886,10 @@ function DevtoolsSettingsPanelInner() {
         )}
       </SettingsSection>
 
-      <SettingsSection id="devtools-host-guards" title={gt("Host guards")}>
+      <SettingsSection id="devtools-host-guards" title={gt`Host guards`}>
         <SettingsRow
-          title={gt("Active approvals, alerts & audit")}
-          description={gt(
-            "Manage active guard bundles, 24-hour password access, host-guard notifications, and audit history in Security & approvals.",
-          )}
+          title={gt`Active approvals, alerts & audit`}
+          description={gt`Manage active guard bundles, 24-hour password access, host-guard notifications, and audit history in Security & approvals.`}
           control={
             <Link
               to="/settings/security"
@@ -919,9 +905,7 @@ function DevtoolsSettingsPanelInner() {
           <>
             <SettingsRow
               {...searchableSetting("devtools-guard-timeout")}
-              description={gt(
-                "Seconds a pending host-guard approval prompt waits before expiring (30-600s).",
-              )}
+              description={gt`Seconds a pending host-guard approval prompt waits before expiring (30-600s).`}
               control={
                 <div className="flex items-center gap-2">
                   <Input
@@ -950,9 +934,7 @@ function DevtoolsSettingsPanelInner() {
             />
             <SettingsRow
               {...searchableSetting("devtools-guard-ttl")}
-              description={gt(
-                "Seconds an approved one-shot host-guard grant remains valid (10-600s).",
-              )}
+              description={gt`Seconds an approved one-shot host-guard grant remains valid (10-600s).`}
               control={
                 <div className="flex items-center gap-2">
                   <Input
@@ -983,16 +965,14 @@ function DevtoolsSettingsPanelInner() {
         ) : null}
       </SettingsSection>
 
-      <SettingsSection id="devtools-jobs-ui" title={gt("Jobs & Ship Queue UI")}>
+      <SettingsSection id="devtools-jobs-ui" title={gt`Jobs & Ship Queue UI`}>
         <SettingsRow
           {...searchableSetting("devtools-sidebar-job-pills")}
-          description={gt(
-            "Show live shipping, deploying, and bounded-job progress indicators on thread rows.",
-          )}
+          description={gt`Show live shipping, deploying, and bounded-job progress indicators on thread rows.`}
           resetAction={
             showSidebarPills !== DEFAULT_SHOW_SIDEBAR_JOB_STATUS ? (
               <SettingResetButton
-                ariaLabel={gt("Reset sidebar job pills to default")}
+                ariaLabel={gt`Reset sidebar job pills to default`}
                 onClick={() => setShowSidebarPills(DEFAULT_SHOW_SIDEBAR_JOB_STATUS)}
               />
             ) : null
@@ -1001,20 +981,18 @@ function DevtoolsSettingsPanelInner() {
             <Switch
               checked={showSidebarPills}
               onCheckedChange={(checked) => setShowSidebarPills(Boolean(checked))}
-              aria-label={gt("Sidebar job status pills")}
+              aria-label={gt`Sidebar job status pills`}
             />
           }
         />
 
         <SettingsRow
           {...searchableSetting("devtools-ship-linger")}
-          description={gt(
-            "How long completed Ship Queue jobs remain visible in the thread right rail.",
-          )}
+          description={gt`How long completed Ship Queue jobs remain visible in the thread right rail.`}
           resetAction={
             shipLinger !== DEFAULT_COMPLETED_SHIP_LINGER_MINUTES ? (
               <SettingResetButton
-                ariaLabel={gt("Reset completed ship linger to default")}
+                ariaLabel={gt`Reset completed ship linger to default`}
                 onClick={() => setShipLinger(DEFAULT_COMPLETED_SHIP_LINGER_MINUTES)}
               />
             ) : null
@@ -1027,11 +1005,7 @@ function DevtoolsSettingsPanelInner() {
                   if (v === "0" || v === "5" || v === "15") setShipLinger(v);
                 }}
               >
-                <SelectTrigger
-                  size="sm"
-                  className="w-full"
-                  aria-label={gt("Completed ship linger")}
-                >
+                <SelectTrigger size="sm" className="w-full" aria-label={gt`Completed ship linger`}>
                   <SelectValue>{m(LINGER_LABELS[shipLinger])}</SelectValue>
                 </SelectTrigger>
                 <SelectPopup align="end">
@@ -1049,9 +1023,7 @@ function DevtoolsSettingsPanelInner() {
         {draft ? (
           <SettingsRow
             {...searchableSetting("devtools-job-stall-minutes")}
-            description={gt(
-              "Default minutes of log silence before a bounded job triggers a stall alert (1-240 min).",
-            )}
+            description={gt`Default minutes of log silence before a bounded job triggers a stall alert (1-240 min).`}
             control={
               <div className="flex items-center gap-2">
                 <Input
@@ -1080,14 +1052,14 @@ function DevtoolsSettingsPanelInner() {
         ) : null}
       </SettingsSection>
 
-      <SettingsSection id="devtools-fleet-devdeck" title={gt("Fleet Console & DevDeck")}>
+      <SettingsSection id="devtools-fleet-devdeck" title={gt`Fleet Console & DevDeck`}>
         <SettingsRow
           {...searchableSetting("devtools-default-fleet-tab")}
-          description={gt("Initial section opened when launching Fleet Console from the sidebar.")}
+          description={gt`Initial section opened when launching Fleet Console from the sidebar.`}
           resetAction={
             defaultTab !== DEFAULT_FLEET_CONSOLE_TAB ? (
               <SettingResetButton
-                ariaLabel={gt("Reset default Fleet Console tab to default")}
+                ariaLabel={gt`Reset default Fleet Console tab to default`}
                 onClick={() => setDefaultTab(DEFAULT_FLEET_CONSOLE_TAB)}
               />
             ) : null
@@ -1105,7 +1077,7 @@ function DevtoolsSettingsPanelInner() {
                 <SelectTrigger
                   size="sm"
                   className="w-full"
-                  aria-label={gt("Default Fleet Console tab")}
+                  aria-label={gt`Default Fleet Console tab`}
                 >
                   <SelectValue>{m(TAB_LABELS[defaultTab])}</SelectValue>
                 </SelectTrigger>
@@ -1122,10 +1094,8 @@ function DevtoolsSettingsPanelInner() {
         />
 
         <SettingsRow
-          title={gt("TUI palettes & output highlighting")}
-          description={gt(
-            "Provider TUI color palettes and semantic terminal highlighting live under Appearance.",
-          )}
+          title={gt`TUI palettes & output highlighting`}
+          description={gt`Provider TUI color palettes and semantic terminal highlighting live under Appearance.`}
           control={
             <Link
               to="/settings/appearance"

@@ -43,14 +43,14 @@ function JobFacts({ job }: { readonly job: ShipQueueJob }) {
     [
       waitingFor === "action"
         ? actionExpiresText
-          ? `${gt("the owner's approval")} (${gt("Expires {date}", { date: actionExpiresText })})`
-          : gt("the owner's approval")
+          ? `${gt`the owner's approval`} (${gt`Expires ${{ date: actionExpiresText }}`})`
+          : gt`the owner's approval`
         : waitingFor === "challenge"
-          ? gt("on hold pending agent review")
+          ? gt`on hold pending agent review`
           : waitingFor === "deploy"
-            ? gt("Post-merge deploy approval")
+            ? gt`Post-merge deploy approval`
             : waitingFor === "watcher"
-              ? gt("a watcher")
+              ? gt`a watcher`
               : waitingFor || null,
       job.waiting?.trim() || job.ci_wait?.reason?.trim() || null,
     ]
@@ -63,14 +63,14 @@ function JobFacts({ job }: { readonly job: ShipQueueJob }) {
       ? {
           key: "push",
           code: String(job.push_exit),
-          text: gt("push {code}", { code: String(job.push_exit) }),
+          text: gt`push ${{ code: String(job.push_exit) }}`,
         }
       : null,
     job.merge_exit !== undefined
       ? {
           key: "merge",
           code: String(job.merge_exit),
-          text: gt("merge {code}", { code: String(job.merge_exit) }),
+          text: gt`merge ${{ code: String(job.merge_exit) }}`,
         }
       : null,
   ].filter((part): part is { key: string; code: string; text: string } => part !== null);
@@ -78,14 +78,14 @@ function JobFacts({ job }: { readonly job: ShipQueueJob }) {
   return (
     <dl className="grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-3 gap-y-2 self-start text-2xs">
       {failed && job.reason ? (
-        <Fact label={gt("Reason")}>
+        <Fact label={gt`Reason`}>
           <span className="block rounded-md border border-destructive/35 bg-destructive/12 px-2 py-1 font-mono text-3xs text-destructive-foreground wrap-anywhere dark:bg-destructive/20">
             {job.reason}
           </span>
         </Fact>
       ) : null}
       {live && waiting ? (
-        <Fact label={gt("Waiting")}>
+        <Fact label={gt`Waiting`}>
           <TruncatedText
             text={waiting}
             variant="code"
@@ -94,17 +94,15 @@ function JobFacts({ job }: { readonly job: ShipQueueJob }) {
         </Fact>
       ) : null}
       {challenge ? (
-        <Fact label={gt("Review")}>
+        <Fact label={gt`Review`}>
           <div className="flex min-w-0 items-start gap-1.5 rounded-md border border-warning/35 bg-warning-surface px-2 py-1.5">
             <ShieldAlertIcon aria-hidden className="mt-px size-3 shrink-0 text-warning" />
             {challenge.kind === "overridden" ? (
               <div className="min-w-0 space-y-0.5">
                 <div className="font-medium text-warning-foreground">
                   {challenge.at
-                    ? gt("Resumed after review at {time}", {
-                        time: formatShortTimestamp(challenge.at, timestampFormat) || challenge.at,
-                      })
-                    : gt("Resumed after review")}
+                    ? gt`Resumed after review at ${{ time: formatShortTimestamp(challenge.at, timestampFormat) || challenge.at }}`
+                    : gt`Resumed after review`}
                 </div>
                 <TruncatedText
                   text={challenge.reason}
@@ -114,21 +112,19 @@ function JobFacts({ job }: { readonly job: ShipQueueJob }) {
             ) : (
               <span className="min-w-0 font-medium text-warning-foreground">
                 {live
-                  ? gt("On hold at {sha}; pending agent review", {
-                      sha: challenge.tip.slice(0, 7),
-                    })
-                  : gt("Challenged at {sha}", { sha: challenge.tip.slice(0, 7) })}
+                  ? gt`On hold at ${{ sha: challenge.tip.slice(0, 7) }}; pending agent review`
+                  : gt`Challenged at ${{ sha: challenge.tip.slice(0, 7) }}`}
               </span>
             )}
           </div>
         </Fact>
       ) : null}
       {sync ? (
-        <Fact label={gt("Post-merge sync")}>
+        <Fact label={gt`Post-merge sync`}>
           {sync.exit === 0 ? (
             <span className="inline-flex items-center gap-1.5 font-mono text-3xs text-success-foreground">
               <span aria-hidden className="size-1.5 rounded-full bg-success" />
-              {gt("exit 0")}
+              {gt`exit 0`}
             </span>
           ) : (
             <span
@@ -140,11 +136,11 @@ function JobFacts({ job }: { readonly job: ShipQueueJob }) {
               }
             >
               {sync.reason
-                ? gt("exit {code}: {reason}", { code: sync.exit, reason: sync.reason })
-                : gt("exit {code}", { code: sync.exit })}
+                ? gt`exit ${{ code: sync.exit }}: ${{ reason: sync.reason }}`
+                : gt`exit ${{ code: sync.exit }}`}
               {sync.merged && job.pr ? (
                 <span className="text-muted-foreground">
-                  {` · ${gt("PR #{pr} stays merged", { pr: String(job.pr) })}`}
+                  {` · ${gt`PR #${{ pr: String(job.pr) }} stays merged`}`}
                 </span>
               ) : null}
             </span>
@@ -152,7 +148,7 @@ function JobFacts({ job }: { readonly job: ShipQueueJob }) {
         </Fact>
       ) : null}
       {exits.length > 0 ? (
-        <Fact label={gt("Exits")}>
+        <Fact label={gt`Exits`}>
           <span className="flex flex-wrap items-center gap-1">
             {exits.map((exit) => (
               <span
@@ -170,7 +166,7 @@ function JobFacts({ job }: { readonly job: ShipQueueJob }) {
         </Fact>
       ) : null}
       {rebased || pushed ? (
-        <Fact label={gt("Commits")}>
+        <Fact label={gt`Commits`}>
           <span className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-3xs text-muted-foreground">
             {rebased ? (
               <span>

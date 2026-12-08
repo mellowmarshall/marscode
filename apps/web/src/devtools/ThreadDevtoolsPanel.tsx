@@ -198,7 +198,7 @@ function ThreadDevtoolsPanelInner({
     const res = await cancelTrackedJob(environmentId, fullId);
     setCancellingId(null);
     if (!res.ok) {
-      setActionError(res.error ?? gt("Failed to cancel job"));
+      setActionError(res.error ?? gt`Failed to cancel job`);
     } else {
       void refreshSharedJobs(environmentId);
     }
@@ -213,7 +213,7 @@ function ThreadDevtoolsPanelInner({
     );
     setClosingSessionId(null);
     if (!res.ok) {
-      setActionError(res.error ?? gt("Failed to close session"));
+      setActionError(res.error ?? gt`Failed to close session`);
     } else {
       void refreshSharedDevdeck(environmentId);
     }
@@ -233,7 +233,7 @@ function ThreadDevtoolsPanelInner({
         <ThreadDetailsSection
           data-thread-devtools-panel
           headingId="thread-details-jobs-heading"
-          title={gt("Jobs")}
+          title={gt`Jobs`}
           actions={
             <Button
               size="xs"
@@ -270,7 +270,7 @@ function ThreadDevtoolsPanelInner({
                 className="w-full justify-center"
                 onClick={() => openHostJobs(threadManagedJobs[0]?.id)}
               >
-                {gt("+{n} more in Fleet", { n: hiddenLiveCount })}
+                {gt`+${{ n: hiddenLiveCount }} more in Fleet`}
               </Button>
             ) : null}
           </div>
@@ -281,7 +281,7 @@ function ThreadDevtoolsPanelInner({
         <ThreadDetailsSection
           data-thread-devtools-panel
           headingId="thread-details-ship-queue-heading"
-          title={gt("Ship Queue")}
+          title={gt`Ship Queue`}
           actions={
             <div className="flex items-center gap-1">
               {threadJobs.length > 1 ? (
@@ -290,7 +290,7 @@ function ThreadDevtoolsPanelInner({
                     size="xs"
                     variant="ghost"
                     disabled={clampedIndex === 0}
-                    aria-label={gt("Newer job")}
+                    aria-label={gt`Newer job`}
                     onClick={() => setJobIndex(Math.max(0, clampedIndex - 1))}
                   >
                     <ChevronLeftIcon className="size-3" />
@@ -300,7 +300,7 @@ function ThreadDevtoolsPanelInner({
                     size="xs"
                     variant="ghost"
                     disabled={clampedIndex >= threadJobs.length - 1}
-                    aria-label={gt("Older job")}
+                    aria-label={gt`Older job`}
                     onClick={() => setJobIndex(Math.min(threadJobs.length - 1, clampedIndex + 1))}
                   >
                     <ChevronRightIcon className="size-3" />
@@ -338,7 +338,7 @@ function ThreadDevtoolsPanelInner({
         <ThreadDetailsSection
           data-thread-devtools-panel
           headingId="thread-details-runtime-heading"
-          title={gt("Leases & Sessions")}
+          title={gt`Leases & Sessions`}
         >
           <div className="space-y-2 px-2.5 text-2xs">
             {!activeJob && actionError ? (
@@ -403,7 +403,7 @@ function ThreadDevtoolsPanelInner({
                       size="xs"
                       variant="ghost-destructive"
                       disabled={closingSessionId === sess.id}
-                      aria-label={gt("Close session")}
+                      aria-label={gt`Close session`}
                       onClick={() => void handleCloseSession(sess.id!)}
                     >
                       <XCircleIcon className="size-3" />

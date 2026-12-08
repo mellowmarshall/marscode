@@ -39,7 +39,7 @@ export function ReaperProposalsPanel({
 
   return (
     <section
-      aria-label={gt("Proposed cleanup rules")}
+      aria-label={gt`Proposed cleanup rules`}
       className="overflow-hidden rounded-xl border border-info/40 bg-card shadow-xs inset-shadow-2xs inset-shadow-foreground/8"
     >
       <div className="space-y-0.5 border-b border-info/25 bg-info/10 px-3 py-2 dark:bg-info/14">
@@ -72,7 +72,7 @@ export function ReaperProposalsPanel({
                   size="xs"
                   variant="ghost"
                   disabled={readOnly || busy}
-                  aria-label={gt("Reject rule for {path}", { path: proposal.path })}
+                  aria-label={gt`Reject rule for ${{ path: proposal.path }}`}
                   onClick={() => onDecide(proposal, "reject")}
                 >
                   <XIcon />
@@ -82,7 +82,7 @@ export function ReaperProposalsPanel({
                   size="xs"
                   variant="success-outline"
                   disabled={readOnly || busy}
-                  aria-label={gt("Accept rule for {path}", { path: proposal.path })}
+                  aria-label={gt`Accept rule for ${{ path: proposal.path }}`}
                   onClick={() => onDecide(proposal, "accept")}
                 >
                   <CheckIcon />

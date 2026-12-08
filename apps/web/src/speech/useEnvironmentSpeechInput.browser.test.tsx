@@ -17,6 +17,7 @@ import {
   type SpeechTranscriptionOptions,
 } from "@t3tools/contracts";
 
+import "~/index.css";
 import { act, render, stubGlobal } from "../../test/render";
 import { AppRouteModal } from "../components/AppRouteModal";
 import { GlobalVoiceInputIndicator } from "../components/chat/GlobalVoiceInputIndicator";

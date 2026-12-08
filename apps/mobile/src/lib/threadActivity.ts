@@ -84,7 +84,7 @@ import {
   mcpAppFromToolItem,
 } from "@t3tools/shared/toolOutput";
 import * as DateTime from "effect/DateTime";
-import { msg } from "gt-react-native";
+import { msg, plural, part, type Msg } from "gt-react-native";
 import { m, type MessageResolver } from "../i18n/messages";
 import {
   IDLE_COMPACTION_TITLES,
@@ -279,7 +279,7 @@ export interface ThreadFeedLatestRun {
   readonly completedAt: string | null;
   readonly turnEnded?: boolean;
   readonly providerStartingLabel?: string;
-  readonly providerStartingLabelMsg?: string;
+  readonly providerStartingLabelMsg?: string | Msg;
   readonly providerStarting?: { readonly driver: string };
 }
 
@@ -342,10 +342,7 @@ export function workEntryRowLabel(
       ? entry.changedFiles.length === 1
         ? entry.changedFiles[0]!
         : resolve(
-            msg("{path} +{count} more", {
-              path: entry.changedFiles[0]!,
-              count: String(entry.changedFiles.length - 1),
-            }),
+            msg`${{ path: entry.changedFiles[0]! }} +${{ count: String(entry.changedFiles.length - 1) }} more`,
           )
       : null);
   if (expanded) return preview?.trim() ? truncate(preview, WORK_LOG_LABEL_MAX_LENGTH) : entry.label;
@@ -413,7 +410,7 @@ export function threadFeedCompactionLabels(
           (age === undefined
             ? undefined
             : {
-                title: resolve(msg("Context compacted after {age} idle", { age })),
+                title: resolve(msg`Context compacted after ${{ age }} idle`),
                 compacting: resolve(msg("Compacting…")),
               });
         if (labels) labelsByEntryId.set(entry.id, labels);
@@ -667,15 +664,13 @@ function itemSummary(
     case "reasoning":
       return resolve(msg("Thinking"));
     case "command_execution":
-      return resolve(msg("Command", { $context: "noun, a shell command the agent ran" }));
+      return resolve(msg({ context: "noun, a shell command the agent ran" })`Command`);
     case "file_change":
       return item.changes !== undefined && item.changes.length > 1
         ? resolve(
-            msg("{count, plural, one {Changed {count} file} other {Changed {count} files}}", {
-              count: item.changes.length,
-            }),
+            msg`${plural({ count: item.changes.length }, { one: part`Changed ${{ count: item.changes.length }} file`, other: part`Changed ${{ count: item.changes.length }} files` })}`,
           )
-        : resolve(msg("Changed {fileName}", { fileName: item.fileName }));
+        : resolve(msg`Changed ${{ fileName: item.fileName }}`);
     case "file_search":
       return (
         item.title?.trim() || formatSearchToolLabel(item, resolve) || resolve(msg("Searched files"))
@@ -707,7 +702,7 @@ function itemSummary(
     case "feedback_request":
       return resolve(msg("Feedback for the T3 team"));
     case "link_request":
-      return resolve(msg("Link {target}", { target: linkRequestTargetName(item, resolve) }));
+      return resolve(msg`Link ${{ target: linkRequestTargetName(item, resolve) }}`);
     case "dynamic_tool": {
       const classified = classifyToolActivity({
         itemType: "dynamic_tool_call",
@@ -758,9 +753,7 @@ function itemPreview(item: OrchestrationV2TurnItem, resolve: MessageResolver): s
       return item.files.length === 1 && count === 1
         ? (item.files[0]?.path ?? null)
         : resolve(
-            msg("{count, plural, one {{count} changed file} other {{count} changed files}}", {
-              count,
-            }),
+            msg`${plural({ count }, { one: part`${{ count }} changed file`, other: part`${{ count }} changed files` })}`,
           );
     }
     case "run_interrupt_request":
@@ -790,10 +783,7 @@ function itemPreview(item: OrchestrationV2TurnItem, resolve: MessageResolver): s
       return item.markdown || null;
     case "todo_list":
       return resolve(
-        msg("{completed}/{total} completed", {
-          completed: item.steps.filter((step) => step.status === "completed").length,
-          total: item.steps.length,
-        }),
+        msg`${{ completed: item.steps.filter((step) => step.status === "completed").length }}/${{ total: item.steps.length }} completed`,
       );
     case "user_message":
     case "assistant_message":
@@ -832,7 +822,7 @@ function toWorkLogEntry(
         command: item.input,
         rawCommand: item.input,
         toolTitle:
-          title ?? resolve(msg("Command", { $context: "noun, a shell command the agent ran" })),
+          title ?? resolve(msg({ context: "noun, a shell command the agent ran" })`Command`),
         toolData: item,
       };
     case "file_change":
@@ -871,7 +861,7 @@ function toWorkLogEntry(
       return {
         ...common,
         toolTitle:
-          title ?? item.toolName ?? resolve(msg("Tool", { $context: "noun, an agent tool call" })),
+          title ?? item.toolName ?? resolve(msg({ context: "noun, an agent tool call" })`Tool`),
         toolData: { input: item.input, output: item.output },
       };
     default:
@@ -1564,10 +1554,10 @@ function deriveThreadFeedRunFolds(
       latestRunMatches && (latestRun.status === "interrupted" || latestRun.status === "cancelled");
     const label = interrupted
       ? duration
-        ? resolve(msg("You stopped after {duration}", { duration }))
+        ? resolve(msg`You stopped after ${{ duration }}`)
         : resolve(msg("You stopped this response"))
       : duration
-        ? resolve(msg("Worked for {duration}", { duration }))
+        ? resolve(msg`Worked for ${{ duration }}`)
         : resolve(msg("Worked"));
     // The top row keeps the whole turn's time. Work after a steer folds under
     // its own row below that steer, keyed apart so each segment opens alone.
@@ -1590,9 +1580,7 @@ function deriveThreadFeedRunFolds(
           entries,
           label:
             segmentMs !== null
-              ? resolve(
-                  msg("Continued for {duration}", { duration: formatDuration(segmentMs, resolve) }),
-                )
+              ? resolve(msg`Continued for ${{ duration: formatDuration(segmentMs, resolve) }}`)
               : resolve(msg("Continued")),
         };
       }),
@@ -2707,14 +2695,14 @@ function liveToolActivitySummary(
               : resolve(msg("Ran command"));
     }
     return status === "inProgress"
-      ? resolve(msg("Running {program}", { program }))
+      ? resolve(msg`Running ${{ program }}`)
       : status === "failed"
-        ? resolve(msg("Failed {program}", { program }))
+        ? resolve(msg`Failed ${{ program }}`)
         : status === "declined"
-          ? resolve(msg("Declined {program}", { program }))
+          ? resolve(msg`Declined ${{ program }}`)
           : status === "stopped"
-            ? resolve(msg("Stopped {program}", { program }))
-            : resolve(msg("Ran {program}", { program }));
+            ? resolve(msg`Stopped ${{ program }}`)
+            : resolve(msg`Ran ${{ program }}`);
   }
   return (
     commandlessCommandLabel(activity.workEntry, status, resolve) ??

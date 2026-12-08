@@ -160,7 +160,7 @@ export function FleetLocalhostsPanel({
         <span className={metric}>{cpuText}</span>
         <span className={metric}>{formatBytesShort(srv.mem_bytes)}</span>
         <span className={`${WIDE} ${metric}`}>
-          {up ? formatUptimeShort(srv.uptime_s) : gt("stopped")}
+          {up ? formatUptimeShort(srv.uptime_s) : gt`stopped`}
         </span>
         <div className="flex items-center justify-end gap-0.5">
           {openUrl ? (
@@ -168,7 +168,7 @@ export function FleetLocalhostsPanel({
               size="icon-xs"
               variant="ghost"
               render={<a href={openUrl} target="_blank" rel="noreferrer" />}
-              aria-label={gt("Open {name}", { name })}
+              aria-label={gt`Open ${{ name }}`}
             >
               <ExternalLinkIcon />
             </Button>
@@ -178,7 +178,7 @@ export function FleetLocalhostsPanel({
               size="icon-xs"
               variant={up ? "ghost-destructive" : "ghost"}
               disabled={isBusy}
-              aria-label={up ? gt("Stop {name}", { name }) : gt("Start {name}", { name })}
+              aria-label={up ? gt`Stop ${{ name }}` : gt`Start ${{ name }}`}
               onClick={() => onServerAction(srv, verb)}
             >
               {up ? (
@@ -208,8 +208,8 @@ export function FleetLocalhostsPanel({
         {stoppedServers.length > 0 ? (
           <Button size="xs" variant="ghost" onClick={() => setShowStopped((v) => !v)}>
             {showStopped
-              ? gt("Hide {n} stopped", { n: stoppedServers.length })
-              : gt("Show {n} stopped", { n: stoppedServers.length })}
+              ? gt`Hide ${{ n: stoppedServers.length }} stopped`
+              : gt`Show ${{ n: stoppedServers.length }} stopped`}
           </Button>
         ) : null}
       </FleetPanel.Header>

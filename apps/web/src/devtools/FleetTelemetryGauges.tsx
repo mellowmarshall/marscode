@@ -93,8 +93,8 @@ function AreaSparkline({ values }: { readonly values: ReadonlyArray<number> }) {
 
 function GaugeToneSr({ tone }: { readonly tone: GaugeTone }) {
   const gt = useGT();
-  if (tone === "bad") return <span className="sr-only">{gt("Critical: ")}</span>;
-  if (tone === "warn") return <span className="sr-only">{gt("Warning: ")}</span>;
+  if (tone === "bad") return <span className="sr-only">{gt`Critical: `}</span>;
+  if (tone === "warn") return <span className="sr-only">{gt`Warning: `}</span>;
   return null;
 }
 
@@ -145,22 +145,22 @@ export function FleetTelemetryGauges({
   const gauges: GaugeSpec[] = [
     {
       key: "cpu",
-      label: gt("CPU"),
+      label: gt`CPU`,
       pct: cpuPct,
       tone: gaugeTone(cpuPct, 85),
       sub:
         tel?.cpus && load !== null
-          ? gt("{cpus}c · load {load}", { cpus: tel.cpus, load: load.toFixed(2) })
+          ? gt`${{ cpus: tel.cpus }}c · load ${{ load: load.toFixed(2) }}`
           : load !== null
-            ? gt("load {load}", { load: load.toFixed(2) })
+            ? gt`load ${{ load: load.toFixed(2) }}`
             : tel?.cpus
-              ? gt("{cpus} cores", { cpus: tel.cpus })
+              ? gt`${{ cpus: tel.cpus }} cores`
               : NBSP,
       history: tel?.cpu_hist ?? [],
     },
     {
       key: "mem",
-      label: gt("Mem"),
+      label: gt`Mem`,
       pct: memPct,
       tone: gaugeTone(memPct, 80),
       sub: memTotal > 0 ? `${formatBinaryBytes(memUsed)} / ${formatBinaryBytes(memTotal)}` : NBSP,
@@ -170,17 +170,17 @@ export function FleetTelemetryGauges({
   if (hasGpu) {
     gauges.push({
       key: "gpu",
-      label: gt("GPU"),
+      label: gt`GPU`,
       pct: gpuPct,
       tone: gaugeTone(gpuPct, 85),
-      sub: gpuPct !== null ? gt("compute load") : NBSP,
+      sub: gpuPct !== null ? gt`compute load` : NBSP,
       history: gpu?.busy_hist ?? [],
       testId: "host-gpu-gauge",
     });
     if (vramTotal > 0) {
       gauges.push({
         key: "vram",
-        label: gt("VRAM"),
+        label: gt`VRAM`,
         pct: vramPct,
         tone: gaugeTone(vramPct, 80),
         sub: `${formatBinaryBytes(vramUsed)} / ${formatBinaryBytes(vramTotal)}`,
@@ -195,13 +195,10 @@ export function FleetTelemetryGauges({
     const pct = sharePct(used, total);
     gauges.push({
       key: `disk:${disk.mount || disk.label || "/"}`,
-      label: diskShortLabel(disk.mount, disk.label, gt("Root")),
+      label: diskShortLabel(disk.mount, disk.label, gt`Root`),
       pct,
       tone: gaugeTone(pct, 80),
-      sub:
-        total > 0
-          ? gt("{free} free", { free: formatBinaryBytes(Math.max(0, total - used)) })
-          : NBSP,
+      sub: total > 0 ? gt`${{ free: formatBinaryBytes(Math.max(0, total - used)) }} free` : NBSP,
     });
   }
 

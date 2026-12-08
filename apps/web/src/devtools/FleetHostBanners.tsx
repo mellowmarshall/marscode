@@ -130,7 +130,7 @@ export function FleetOfflineJobsFallback({
                 <Button
                   size="xs"
                   variant="ghost"
-                  aria-label={gt("Inspect job")}
+                  aria-label={gt`Inspect job`}
                   onClick={() => onInspectJob(job.id)}
                 >
                   <Maximize2Icon className="size-3" />
@@ -229,7 +229,7 @@ export function FleetStorageReportBanner({
             {report.sourceLabel}
           </span>
         </div>
-        <Button size="xs" variant="ghost" aria-label={gt("Close storage report")} onClick={onClose}>
+        <Button size="xs" variant="ghost" aria-label={gt`Close storage report`} onClick={onClose}>
           <XIcon className="size-3.5" />
         </Button>
       </div>
@@ -249,7 +249,7 @@ export function FleetStorageReportBanner({
               {`${m.usedPct.toFixed(1)}%`}
             </span>
             <span className="text-muted-foreground">
-              {gt("{free} free", { free: formatBinaryBytes(m.availBytes) })}
+              {gt`${{ free: formatBinaryBytes(m.availBytes) }} free`}
             </span>
           </span>
         ))}

@@ -79,14 +79,14 @@ export function FleetHostCard({
       <div data-fd="host-bottom">
         <div data-fd="host-meta">
           {host.status === "offline" ? (
-            <span>{gt("offline")}</span>
+            <span>{gt`offline`}</span>
           ) : (
             <>
               {up ? <span>{`up ${up}`}</span> : null}
               {up && load !== null ? <span aria-hidden>{"·"}</span> : null}
               {load !== null ? (
                 <span>
-                  {`${gt("load")} `}
+                  {`${gt`load`} `}
                   <b data-warn={loadHot}>{load.toFixed(2)}</b>
                 </span>
               ) : !up ? (
@@ -99,13 +99,13 @@ export function FleetHostCard({
           <div data-fd="host-stats">
             {cpuPct !== null ? (
               <span>
-                {`${gt("CPU")} `}
+                {`${gt`CPU`} `}
                 <b data-tone={statTone(cpuPct, 85)}>{`${cpuPct}%`}</b>
               </span>
             ) : null}
             {memPct !== null ? (
               <span>
-                {`${gt("Mem")} `}
+                {`${gt`Mem`} `}
                 <b data-tone={statTone(memPct, 80)}>{`${memPct}%`}</b>
               </span>
             ) : null}
@@ -127,8 +127,8 @@ export function FleetHostCard({
               aria-checked={ciEnabled}
               aria-label={
                 ciEnabled
-                  ? gt("Disable CI on {host}", { host: host.shortName })
-                  : gt("Enable CI on {host}", { host: host.shortName })
+                  ? gt`Disable CI on ${{ host: host.shortName }}`
+                  : gt`Enable CI on ${{ host: host.shortName }}`
               }
               disabled={toggling}
               className={cn(
@@ -150,7 +150,7 @@ export function FleetHostCard({
                     : "size-1.5 rounded-full border border-muted-foreground/60"
                 }
               />
-              <span>{ciEnabled ? gt("CI on") : gt("CI off")}</span>
+              <span>{ciEnabled ? gt`CI on` : gt`CI off`}</span>
             </button>
           ) : null}
         </div>

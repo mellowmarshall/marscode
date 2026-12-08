@@ -394,15 +394,20 @@ export function usePendingThreadRequests(input: {
       setRespondingRequestIds((existing) =>
         existing.includes(requestId) ? existing : [...existing, requestId],
       );
+      let caughtError: unknown;
+      let hasCaughtError = false;
       try {
         const res = await respondToDevtoolsApproval(environmentId, devtoolsEntry, decision);
         if (!res.ok) {
           setThreadError(activeThreadId, res.error);
         }
-      } finally {
-        devtoolsApprovalsInFlight.current.delete(requestId);
-        setRespondingRequestIds((existing) => existing.filter((id) => id !== requestId));
+      } catch (cause) {
+        hasCaughtError = true;
+        caughtError = cause;
       }
+      devtoolsApprovalsInFlight.current.delete(requestId);
+      setRespondingRequestIds((existing) => existing.filter((id) => id !== requestId));
+      if (hasCaughtError) throw caughtError;
       return;
     }
 

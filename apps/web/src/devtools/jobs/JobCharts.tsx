@@ -245,7 +245,7 @@ export function JobMetricChart({ series }: { readonly series: JobMetricSeries })
               type="button"
               onClick={() => setLogScale((prev) => !prev)}
               aria-pressed={logScale}
-              aria-label={gt("Toggle log scale for {label}", { label: series.label })}
+              aria-label={gt`Toggle log scale for ${{ label: series.label }}`}
               className={
                 logScale
                   ? "cursor-pointer rounded-full border border-info/40 bg-info/12 px-2 py-0.5 font-mono text-3xs text-info-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"

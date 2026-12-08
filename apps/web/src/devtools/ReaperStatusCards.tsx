@@ -94,7 +94,7 @@ export function ReaperStatusCards({
                     </span>
                     <span className="flex shrink-0 items-baseline gap-2">
                       <span className="text-2xs text-muted-foreground">
-                        {gt("{free} free", { free: formatBinaryBytes(m.avail_bytes) })}
+                        {gt`${{ free: formatBinaryBytes(m.avail_bytes) }} free`}
                       </span>
                       <span
                         className={cn(
@@ -138,7 +138,7 @@ export function ReaperStatusCards({
             variant="ghost"
             onClick={() => {
               void writeTextToClipboard("ship-queue sweep --dry-run").catch(() => undefined);
-              onFeedback({ tone: "ok", text: gt("Copied: ship-queue sweep --dry-run") });
+              onFeedback({ tone: "ok", text: gt`Copied: ship-queue sweep --dry-run` });
             }}
           >
             <CopyIcon />
@@ -146,7 +146,7 @@ export function ReaperStatusCards({
           </Button>
         </div>
         <div className="grid grid-cols-2 *:border-border/75 [&>*:nth-child(even)]:border-l [&>*:nth-child(n+3)]:border-t">
-          <ReaperMetricTile label={gt("Stale tmp")}>
+          <ReaperMetricTile label={gt`Stale tmp`}>
             {staleTmp ? (
               <T>
                 <span className={NUMERAL}>
@@ -162,7 +162,7 @@ export function ReaperStatusCards({
               dash
             )}
           </ReaperMetricTile>
-          <ReaperMetricTile label={gt("Protected active")}>
+          <ReaperMetricTile label={gt`Protected active`}>
             {protectedSummary ? (
               <T>
                 <span className={NUMERAL}>
@@ -178,10 +178,10 @@ export function ReaperStatusCards({
               dash
             )}
           </ReaperMetricTile>
-          <ReaperMetricTile label={gt("Merged worktrees to sweep")}>
+          <ReaperMetricTile label={gt`Merged worktrees to sweep`}>
             <span className={NUMERAL}>{mergedWorktreesCount}</span>
           </ReaperMetricTile>
-          <ReaperMetricTile label={gt("Cargo reclaimable")}>
+          <ReaperMetricTile label={gt`Cargo reclaimable`}>
             {cargoDry ? (
               <span className={NUMERAL}>
                 {formatBinaryBytes(
@@ -190,9 +190,7 @@ export function ReaperStatusCards({
               </span>
             ) : cargoLastRun ? (
               <span className="font-mono text-xs text-foreground tabular-nums">
-                {gt("last run {ts}", {
-                  ts: formatDayAwareTimestamp(cargoLastRun, timestampFormat) || cargoLastRun,
-                })}
+                {gt`last run ${{ ts: formatDayAwareTimestamp(cargoLastRun, timestampFormat) || cargoLastRun }}`}
               </span>
             ) : (
               dash

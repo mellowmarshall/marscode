@@ -129,12 +129,12 @@ export function CernoLiveWatchersSection({
                   ) : null}
                   {verdict?.hangLoop ? (
                     <Badge size="sm" variant="error">
-                      {gt("Hang loop")}
+                      {gt`Hang loop`}
                     </Badge>
                   ) : null}
                   {verdict?.needsInput ? (
                     <Badge size="sm" variant="warning">
-                      {gt("Waiting for input")}
+                      {gt`Waiting for input`}
                     </Badge>
                   ) : null}
                   {verdict?.summary ? (
@@ -168,7 +168,7 @@ export function CernoLiveWatchersSection({
             <Button
               size="xs"
               variant="ghost"
-              aria-label={gt("Close inspector")}
+              aria-label={gt`Close inspector`}
               onClick={() => onSelect(null)}
             >
               <XIcon className="size-3.5" />

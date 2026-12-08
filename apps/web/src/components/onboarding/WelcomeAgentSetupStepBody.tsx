@@ -100,14 +100,12 @@ export function StepBody({
     setPending(false);
     if (result._tag === "Success") return true;
     if (!isAtomCommandInterrupted(result)) {
-      setError(commandFailureMessage(result) ?? gt("Could not sign in. Try again."));
+      setError(commandFailureMessage(result) ?? gt`Could not sign in. Try again.`);
     }
     return false;
   };
 
-  const unopenedMessage = gt(
-    "Could not open the sign-in page. Copy the link and open it in your browser.",
-  );
+  const unopenedMessage = gt`Could not open the sign-in page. Copy the link and open it in your browser.`;
   // Opens the page in the click itself and moves on once it opened; a consent the server asks for follows.
   const openPage = (url: string) => {
     setError(null);
@@ -168,12 +166,12 @@ export function StepBody({
         return (
           <StepTitle done>
             {provider.version
-              ? gt("Installed · {version}", { version: provider.version })
-              : gt("Installed", { $context: "agent setup step" })}
+              ? gt`Installed · ${{ version: provider.version }}`
+              : gt({ context: "agent setup step" })`Installed`}
           </StepTitle>
         );
       }
-      const title = <StepTitle done={false}>{gt("Install {agent}", { agent: name })}</StepTitle>;
+      const title = <StepTitle done={false}>{gt`Install ${{ agent: name }}`}</StepTitle>;
       if (!current) return title;
       if (step.kind === "terminalInstall") {
         return (
@@ -211,28 +209,28 @@ export function StepBody({
           ) : null}
           {failed ? (
             <p role="alert" className="mt-0.5 text-destructive">
-              {startError ?? install?.message ?? gt("Could not install.")}
+              {startError ?? install?.message ?? gt`Could not install.`}
             </p>
           ) : (
             <StepText>
               {running ? (
                 <InstallProgressText install={install} />
               ) : setup.preparing.has(instanceId) ? (
-                gt("Starting the official installer…")
+                gt`Starting the official installer…`
               ) : (
-                gt("Installs with the official installer.")
+                gt`Installs with the official installer.`
               )}
             </StepText>
           )}
           <StepActions>
             {!running && !setup.preparing.has(instanceId) ? (
               <Button size="xs" disabled={!canSetUp} onClick={() => setup.retryInstall(instanceId)}>
-                {failed ? gt("Retry") : gt("Install", { $context: "verb, installs an agent CLI" })}
+                {failed ? gt`Retry` : gt({ context: "verb, installs an agent CLI" })`Install`}
               </Button>
             ) : null}
             {command !== null ? (
               <InlineButton tone="muted" onClick={() => setShowCommand((shownNow) => !shownNow)}>
-                {showCommand ? gt("Hide command") : gt("Show command")}
+                {showCommand ? gt`Hide command` : gt`Show command`}
               </InlineButton>
             ) : null}
           </StepActions>
@@ -245,7 +243,7 @@ export function StepBody({
       );
     }
     case "terminalSignIn": {
-      const title = <StepTitle done={done}>{gt("Sign in to {agent}", { agent: name })}</StepTitle>;
+      const title = <StepTitle done={done}>{gt`Sign in to ${{ agent: name }}`}</StepTitle>;
       if (!current) return title;
       return (
         <>
@@ -262,7 +260,7 @@ export function StepBody({
       );
     }
     case "signIn": {
-      const title = <StepTitle done={done}>{gt("Sign in to {agent}", { agent: name })}</StepTitle>;
+      const title = <StepTitle done={done}>{gt`Sign in to ${{ agent: name }}`}</StepTitle>;
       if (!current) return title;
       const startError = setup.signInErrors.get(instanceId) ?? null;
       const starting = setup.startingSignIn.has(instanceId);
@@ -278,7 +276,7 @@ export function StepBody({
             </p>
             <StepActions>
               <Button size="xs" onClick={onRetryAuth}>
-                {gt("Retry")}
+                {gt`Retry`}
               </Button>
               {otherWays}
             </StepActions>
@@ -290,15 +288,15 @@ export function StepBody({
           {title}
           {failed ? (
             <p role="alert" className="mt-0.5 text-destructive">
-              {startError ?? step.message ?? gt("Could not sign in.")}
+              {startError ?? step.message ?? gt`Could not sign in.`}
             </p>
           ) : (
             <StepText>
               {step.status === "verifying"
-                ? gt("Checking your sign-in…")
+                ? gt`Checking your sign-in…`
                 : step.status === "stopped" && !starting
-                  ? gt("Sign-in stopped.")
-                  : gt("Getting the sign-in page ready…")}
+                  ? gt`Sign-in stopped.`
+                  : gt`Getting the sign-in page ready…`}
             </StepText>
           )}
           <StepActions>
@@ -313,12 +311,12 @@ export function StepBody({
       );
     }
     case "openPage": {
-      const host = step.host ?? gt("the sign-in page");
+      const host = step.host ?? gt`the sign-in page`;
       // A copied link moves on to the code, but only the user can open it.
       if (done && unopenedUrl !== null) {
         return (
           <>
-            <StepTitle done>{gt("Sign in at {host}", { host })}</StepTitle>
+            <StepTitle done>{gt`Sign in at ${{ host }}`}</StepTitle>
             <StepText>{unopenedMessage}</StepText>
             <StepActions>{copyLink}</StepActions>
           </>
@@ -327,7 +325,7 @@ export function StepBody({
       if (done) {
         return (
           <StepTitle done>
-            {gt("{host} opened", { host })}{" "}
+            {gt`${{ host }} opened`}{" "}
             <span className="text-muted-foreground">
               ·{" "}
               <InlineButton tone="muted" onClick={() => openPage(step.url)}>
@@ -337,18 +335,15 @@ export function StepBody({
           </StepTitle>
         );
       }
-      const title = <StepTitle done={false}>{gt("Sign in at {host}", { host })}</StepTitle>;
+      const title = <StepTitle done={false}>{gt`Sign in at ${{ host }}`}</StepTitle>;
       if (!current) return title;
       return (
         <>
           {title}
           <StepText>
             {marks.opened
-              ? gt("Finish signing in at {host}. This page updates when you are done.", { host })
-              : gt(
-                  "This opens {host} in a new tab. Sign in with your account, then come back here.",
-                  { host },
-                )}
+              ? gt`Finish signing in at ${{ host }}. This page updates when you are done.`
+              : gt`This opens ${{ host }} in a new tab. Sign in with your account, then come back here.`}
           </StepText>
           <StepActions>
             {marks.opened ? (
@@ -357,7 +352,7 @@ export function StepBody({
               </InlineButton>
             ) : (
               <Button size="xs" disabled={disabled} onClick={() => openPage(step.url)}>
-                {gt("Open {host}", { host })}
+                {gt`Open ${{ host }}`}
               </Button>
             )}
             {copyLink}
@@ -368,8 +363,8 @@ export function StepBody({
       );
     }
     case "pasteCode": {
-      const host = step.host ?? gt("the sign-in page");
-      const title = <StepTitle done={done}>{gt("Paste the code")}</StepTitle>;
+      const host = step.host ?? gt`the sign-in page`;
+      const title = <StepTitle done={done}>{gt`Paste the code`}</StepTitle>;
       if (!current || flowId === null) return title;
       const via = step.via;
       const submit = (code: string) =>
@@ -391,12 +386,12 @@ export function StepBody({
       return (
         <>
           {title}
-          <StepText>{gt("{host} shows a code when you finish. Paste it here.", { host })}</StepText>
+          <StepText>{gt`${{ host }} shows a code when you finish. Paste it here.`}</StepText>
           {via.type === "respond" && via.fields.length !== 1 ? (
             <ProviderAuthCredentialsForm
               fields={via.fields}
               disabled={disabled}
-              submitLabel={gt("Finish")}
+              submitLabel={gt`Finish`}
               onSubmit={(values) =>
                 send(() =>
                   respond({
@@ -413,7 +408,7 @@ export function StepBody({
             />
           ) : (
             <CodeForm
-              placeholder={gt("Code from {host}", { host })}
+              placeholder={gt`Code from ${{ host }}`}
               disabled={disabled || auth?.phase === "verifying"}
               onSubmit={submit}
             />
@@ -437,7 +432,7 @@ export function StepBody({
     case "enterCode":
       return (
         <EnterCodeStep
-          host={step.host ?? gt("the sign-in page")}
+          host={step.host ?? gt`the sign-in page`}
           url={step.url}
           isCodex={provider.driver === "codex"}
           done={done}
@@ -451,7 +446,7 @@ export function StepBody({
         />
       );
     case "credentials": {
-      const title = <StepTitle done={done}>{gt("Sign in to {agent}", { agent: name })}</StepTitle>;
+      const title = <StepTitle done={done}>{gt`Sign in to ${{ agent: name }}`}</StepTitle>;
       if (!current || flowId === null) return title;
       return (
         <>
@@ -460,7 +455,7 @@ export function StepBody({
             key={step.interactionId}
             fields={step.fields}
             disabled={disabled}
-            submitLabel={gt("Finish")}
+            submitLabel={gt`Finish`}
             onSubmit={(values) =>
               send(() =>
                 respond({

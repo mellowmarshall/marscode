@@ -43,40 +43,33 @@ export function UsageLimitsAuthRecovery({
     setRetrying(true);
     setHealedMessage(null);
     const uniqueEnvs = [...new Set(group.targets.map((t) => t.environmentId))];
+    let caughtError: unknown;
+    let hasCaughtError = false;
     try {
       await Promise.allSettled(
         uniqueEnvs.map((environmentId) => refreshProviders({ environmentId, input: {} })),
       );
       onRecovered?.();
-    } finally {
-      setRetrying(false);
+    } catch (cause) {
+      hasCaughtError = true;
+      caughtError = cause;
     }
+    setRetrying(false);
+    if (hasCaughtError) throw caughtError;
   }
 
   const title =
     authTargets.length > 0
       ? authTargets.length === 1
-        ? gt("{provider} needs sign-in on {environment}", {
-            provider: driverLabel,
-            environment: authTargets[0]!.environmentLabel,
-          })
-        : gt("{count} environments need {provider} sign-in", {
-            count: authTargets.length,
-            provider: driverLabel,
-          })
+        ? gt`${{ provider: driverLabel }} needs sign-in on ${{ environment: authTargets[0]!.environmentLabel }}`
+        : gt`${{ count: authTargets.length }} environments need ${{ provider: driverLabel }} sign-in`
       : group.targets.length === 1
-        ? gt("Could not read {provider} limits on {environment}", {
-            provider: driverLabel,
-            environment: group.targets[0]!.environmentLabel,
-          })
-        : gt("Could not read {provider} limits on {count} environments", {
-            provider: driverLabel,
-            count: group.targets.length,
-          });
+        ? gt`Could not read ${{ provider: driverLabel }} limits on ${{ environment: group.targets[0]!.environmentLabel }}`
+        : gt`Could not read ${{ provider: driverLabel }} limits on ${{ count: group.targets.length }} environments`;
 
   const subtitle =
     authTargets.length > 0
-      ? gt("Sign in inside T3 Code to restore limits without leaving the app.")
+      ? gt`Sign in inside T3 Code to restore limits without leaving the app.`
       : group.targets[0]!.message;
 
   return (
@@ -144,9 +137,7 @@ export function UsageLimitsAuthRecovery({
           key={targetKey(activeTarget)}
           target={activeTarget}
           onFinished={() => {
-            setHealedMessage(
-              gt("Signed in on {environment}.", { environment: activeTarget.environmentLabel }),
-            );
+            setHealedMessage(gt`Signed in on ${{ environment: activeTarget.environmentLabel }}.`);
             setActiveTargetKey(null);
             onRecovered?.();
           }}
