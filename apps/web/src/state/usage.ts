@@ -24,6 +24,7 @@ import { m } from "../i18n/messages";
 export interface EnvironmentUsageStatus {
   readonly environmentId: EnvironmentId;
   readonly label: string;
+  readonly pinned: boolean;
   readonly isPending: boolean;
   readonly canReadDiagnostics: boolean;
   readonly isConnected: boolean;
@@ -49,6 +50,7 @@ const usageByWindowAtom = Atom.family((windowKey: string) =>
         statuses.push({
           environmentId,
           label: presentation.entry.target.label,
+          pinned: presentation.entry.pinned === true,
           isConnected,
           ...access,
           summary: null,
@@ -68,6 +70,7 @@ const usageByWindowAtom = Atom.family((windowKey: string) =>
       statuses.push({
         environmentId,
         label: presentation.entry.target.label,
+        pinned: presentation.entry.pinned === true,
         isPending: result.waiting,
         canReadDiagnostics: true,
         isConnected,

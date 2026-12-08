@@ -13776,5 +13776,15 @@
   "9f273d9038db2df4": "Erneut öffnen",
   "5925b078f4b29d31": "Zum ersten Mal? Aktiviere die Anmeldung per Gerätecode in den ChatGPT-Sicherheitseinstellungen.",
   "3882b13e6cfbcc98": "Installiert",
-  "d58298c8b1f59d7b": "Installieren"
+  "d58298c8b1f59d7b": "Installieren",
+  "79dc4a378c1e5006": "Loslösen",
+  "06d270f7c918121e": "Anheften",
+  "3f48a92617b7e6ce": "Angeheftet",
+  "f505b62311ba6476": "Andere Umgebungen",
+  "e2785467ac011d2a": "{label} loslösen",
+  "d31be69e1822fc92": "{label} anheften",
+  "12a80745450a40bf": "Umgebung konnte nicht angeheftet werden",
+  "6ffe2e750562b7e4": "Umgebung konnte nicht losgelöst werden",
+  "8ed1ef2cf1fb23ad": "Die Umgebung konnte nicht angeheftet werden.",
+  "0a3ad323d04ec7ae": "Die Umgebung konnte nicht losgelöst werden."
 }

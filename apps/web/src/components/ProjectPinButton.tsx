@@ -54,7 +54,10 @@ export function ProjectPinButton(props: {
             : action
         }
         onPointerDown={(event) => event.stopPropagation()}
+        onPointerUp={(event) => event.stopPropagation()}
         onMouseDown={(event) => event.preventDefault()}
+        // Base UI select items commit on mouseup once the popup has been open briefly.
+        onMouseUp={(event) => event.stopPropagation()}
         onClick={(event) => {
           event.preventDefault();
           event.stopPropagation();

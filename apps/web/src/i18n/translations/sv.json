@@ -13783,5 +13783,15 @@
   "9f273d9038db2df4": "Öppna igen",
   "5925b078f4b29d31": "Första gången? Aktivera inloggning med enhetskod i ChatGPT:s säkerhetsinställningar.",
   "3882b13e6cfbcc98": "Installerad",
-  "d58298c8b1f59d7b": "Installera"
+  "d58298c8b1f59d7b": "Installera",
+  "79dc4a378c1e5006": "Lossa",
+  "06d270f7c918121e": "Fäst",
+  "3f48a92617b7e6ce": "Fästa",
+  "f505b62311ba6476": "Andra miljöer",
+  "e2785467ac011d2a": "Lossa {label}",
+  "d31be69e1822fc92": "Fäst {label}",
+  "12a80745450a40bf": "Kunde inte fästa miljön",
+  "6ffe2e750562b7e4": "Kunde inte lossa miljön",
+  "8ed1ef2cf1fb23ad": "Det gick inte att fästa miljön.",
+  "0a3ad323d04ec7ae": "Det gick inte att lossa miljön."
 }

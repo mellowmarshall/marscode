@@ -13771,5 +13771,15 @@
   "9f273d9038db2df4": "Abrir de nuevo",
   "5925b078f4b29d31": "¿Primera vez? Activa el inicio de sesión con código de dispositivo en los ajustes de seguridad de ChatGPT.",
   "3882b13e6cfbcc98": "Instalado",
-  "d58298c8b1f59d7b": "Instalar"
+  "d58298c8b1f59d7b": "Instalar",
+  "79dc4a378c1e5006": "Desfijar",
+  "06d270f7c918121e": "Fijar",
+  "3f48a92617b7e6ce": "Fijados",
+  "f505b62311ba6476": "Otros entornos",
+  "e2785467ac011d2a": "Desfijar {label}",
+  "d31be69e1822fc92": "Fijar {label}",
+  "12a80745450a40bf": "No se pudo fijar el entorno",
+  "6ffe2e750562b7e4": "No se pudo desfijar el entorno",
+  "8ed1ef2cf1fb23ad": "Error al fijar el entorno.",
+  "0a3ad323d04ec7ae": "Error al desfijar el entorno."
 }
