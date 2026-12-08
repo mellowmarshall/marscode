@@ -1,0 +1,34 @@
+[extend]
+useDefault = true
+
+[[rules]]
+id = "generic-api-key"
+[[rules.allowlists]]
+description = "JSON KTX metadata-section checksum, not an API key"
+condition = "AND"
+paths = ["\\.json$"]
+regexTarget = "match"
+regexes = ["^keyValueSha256[\"']\\s*:\\s*[\"'][a-f0-9]{64}[\"']$"]
+
+[[rules.allowlists]]
+description = "General Translation 16-hex catalog message key on the line after an English/localized string mentioning token/auth/access"
+condition = "AND"
+paths = ["^apps/(desktop|mobile|web)/src/i18n/translations/[^/]+\\.json$"]
+regexTarget = "match"
+regexes = ["\",\\r?\\n\\s*\"[a-f0-9]{16}\"?$"]
+
+[[rules]]
+id = "sourcegraph-access-token"
+description = "Sourcegraph prefixed access token"
+regex = "(?i)\\b(sgp_(?:[a-f0-9]{16}|local)_[a-f0-9]{40}|sgp_[a-f0-9]{40})\\b(?:[\\x60'\"\\s;]|\\\\[nr]|$)"
+secretGroup = 1
+entropy = 3
+keywords = ["sgp_"]
+
+[[rules]]
+id = "sourcegraph-legacy-access-token"
+description = "Legacy Sourcegraph access token assigned in Sourcegraph context"
+regex = "(?i)\\b[\\w.-]*sourcegraph[\\w.-]{0,40}[\\s'\"]{0,3}(?:=|:)[\\x60'\"\\s]{0,5}([a-f0-9]{40})\\b(?:[\\x60'\"\\s;]|\\\\[nr]|$)"
+secretGroup = 1
+entropy = 3
+keywords = ["sourcegraph"]
