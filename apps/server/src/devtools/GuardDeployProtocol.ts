@@ -145,7 +145,7 @@ export async function resolveAuthoritativeDeploySpec(
 export function tryAutoApproveDeployRequest(input: {
   readonly deploy: GuardDeployRequestSpec;
   readonly effectiveThreadId: string;
-  readonly peerPid: number;
+  readonly peerPid: number | undefined;
   readonly store: GuardGrantStore;
   readonly deployAuto: GuardDeployAutoStore;
   readonly broadcastGrantsChanged: () => void;

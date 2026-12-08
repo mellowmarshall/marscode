@@ -26,7 +26,7 @@ is_guard_shim() {
   [ "$line1" = "#!/bin/bash -p" ] || return 1
   case "$line2" in "# MarsCode host "*shim* | "# Host "*shim*) ;; *) return 1 ;; esac
   header="$(head -c 4096 "$1" 2>/dev/null | tr -d '\000')" || return 1
-  printf '%s\n' "$header" | grep -Eq "^REAL[A-Z_]*='"
+  grep -Eq "^REAL[A-Z_]*='" <<<"$header"
 }
 
 # A free name for a kept-aside binary: NAME.displaced.TIME.PID[.N], never an existing path.
@@ -244,7 +244,7 @@ recorded_real() {
   local dst="$1" var="$2" rec=""
   [ "$REFRESH_REAL" != 1 ] || return 0
   [ -f "$dst" ] && is_guard_shim "$dst" || return 0
-  rec="$(LC_ALL=C sed -n "s/^$var='\(.*\)'\$/\1/p" "$dst" | head -n 1)"
+  rec="$(LC_ALL=C sed -n "/^$var='/{s/^$var='\(.*\)'\$/\1/p;q;}" "$dst")"
   [ -n "$rec" ] && [ -x "$rec" ] && [ -f "$rec" ] || return 0
   if is_shim_dest "$rec" || is_guard_shim "$rec" || [ -n "$(shim_dest_in_chain "$rec")" ]; then
     return 0
