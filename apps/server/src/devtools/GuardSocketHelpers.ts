@@ -76,9 +76,9 @@ export function planMatchesValidatedCommand(
   );
 }
 
-/** Handles `identify`, `bind_job`, `job_merged`, and `deploy_done` socket control operations. */
+/** Handles `identify`, `bind_job`, `job_merged`, `deploy_anchor`, and `deploy_done` socket control operations. */
 export async function handleGuardControlOp(
-  op: "identify" | "bind_job" | "job_merged" | "deploy_done",
+  op: "identify" | "bind_job" | "job_merged" | "deploy_anchor" | "deploy_done",
   socket: NodeNet.Socket,
   msg: Record<string, unknown>,
   ctx: GuardProtocolContext,
@@ -95,6 +95,31 @@ export async function handleGuardControlOp(
       ...(peer.peerPid !== undefined && peer.peerPid > 0 ? { pid: peer.peerPid } : {}),
       thread_id: peer.threadId,
     });
+    return;
+  }
+  if (op === "deploy_anchor") {
+    const repo = typeof msg.repo === "string" ? sanitizeText(msg.repo, 200) : "";
+    const childPid =
+      typeof msg.child_pid === "number" && Number.isInteger(msg.child_pid) ? msg.child_pid : 0;
+    const activated =
+      peer.peerPid !== undefined && peer.peerPid > 1 && childPid > 1
+        ? ctx.store.tasks.anchorDeployChild({
+            workerPid: peer.peerPid,
+            childPid,
+            repo: repo || undefined,
+          })
+        : 0;
+    if (activated > 0) ctx.broadcastGrantsChanged();
+    writeAndCloseSocket(
+      socket,
+      activated > 0
+        ? { ok: true, activated }
+        : {
+            ok: false,
+            activated: 0,
+            error: "no matching pending deploy grant or child process not owned by caller",
+          },
+    );
     return;
   }
   if (op === "deploy_done") {

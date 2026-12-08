@@ -401,7 +401,11 @@ export interface ShipQueueDeps {
         readonly timeoutMs?: number | undefined;
       }) => Promise<DeployApprovalRequestReply>)
     | undefined;
-  /** Revokes the worker-anchored deploy task grant as soon as `executeRepoDeploy` exits. */
+  /** Activates the worker's pending deploy task grant for the spawned deploy script child PID. */
+  readonly onDeployChildSpawned?:
+    | ((input: { readonly repo: string; readonly childPid: number }) => Promise<void> | void)
+    | undefined;
+  /** Revokes the worker-owned deploy task grant as soon as `executeRepoDeploy` exits. */
   readonly onDeployFinished?:
     | ((input: { readonly repo: string; readonly jobId: string }) => Promise<void> | void)
     | undefined;

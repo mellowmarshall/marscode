@@ -177,7 +177,7 @@ function resolveDeployGuardRequest(
     env: deployEnv,
     approvedVia,
     reason,
-    anchorPid: req.pid,
+    ownerWorkerPid: req.pid,
     nowIso,
   });
   ctx.broadcastGrantsChanged();

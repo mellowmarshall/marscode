@@ -175,7 +175,7 @@ export function tryAutoApproveDeployRequest(input: {
     env: autoEnv,
     approvedVia: AUTO_DEPLOY_APPROVED_VIA,
     reason,
-    anchorPid: input.peerPid,
+    ownerWorkerPid: input.peerPid,
     nowIso: p.approvedAt,
   });
   input.broadcastGrantsChanged();

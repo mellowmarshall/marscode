@@ -1,6 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off globalDate:off - Broker-side 30m revocable task & deploy capability grants (socket-verified via SO_PEERCRED, zero env bearer tokens).
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import { normalizeRepoSlug } from "@t3tools/guard-protocol/digests";
@@ -42,6 +43,7 @@ export interface StoredTaskGrant {
   readonly expiresAt: string;
   readonly expiresAtMs: number;
   readonly isDeployGrant: boolean;
+  ownerWorkerPid?: number | undefined;
   anchorPid?: number | undefined;
   anchorStartTicks?: string | undefined;
   useCount: number;
@@ -103,9 +105,10 @@ function defaultIsLinuxPidDescendant(
 
 export function resolveGitRepoRoot(rawCwd: string): string {
   if (!rawCwd) return "";
+  const homeDir = canonicalCwd(NodeOS.homedir());
   let cur = canonicalCwd(rawCwd);
   for (let depth = 0; depth < 32; depth += 1) {
-    if (!cur || cur === NodePath.parse(cur).root) return "";
+    if (!cur || cur === NodePath.parse(cur).root || (homeDir && cur === homeDir)) return "";
     if (NodeFS.existsSync(NodePath.join(cur, ".git"))) return cur;
     const parent = NodePath.dirname(cur);
     if (parent === cur) return "";
@@ -172,6 +175,7 @@ export class GuardTaskGrants {
     readonly approvedVia: string;
     readonly nowIso?: string | undefined;
     readonly isDeployGrant?: boolean | undefined;
+    readonly ownerWorkerPid?: number | undefined;
     readonly anchorPid?: number | undefined;
     readonly anchorStartTicks?: string | undefined;
   }): StoredTaskGrant | null {
@@ -205,6 +209,9 @@ export class GuardTaskGrants {
       expiresAt: new Date(expiresAtMs).toISOString(),
       expiresAtMs,
       isDeployGrant,
+      ...(input.ownerWorkerPid && input.ownerWorkerPid > 1
+        ? { ownerWorkerPid: input.ownerWorkerPid }
+        : {}),
       ...(input.anchorPid && input.anchorPid > 1 ? { anchorPid: input.anchorPid } : {}),
       ...(input.anchorStartTicks ? { anchorStartTicks: input.anchorStartTicks } : {}),
       useCount: 0,
@@ -219,22 +226,32 @@ export class GuardTaskGrants {
     readonly env: string;
     readonly approvedVia: string;
     readonly reason: string;
+    readonly ownerWorkerPid?: number | undefined;
     readonly anchorPid?: number | undefined;
     readonly anchorStartTicks?: string | undefined;
     readonly nowIso?: string | undefined;
   }): StoredTaskGrant | null {
     const repo = normalizeRepoSlug(input.repo);
     if (!repo) return null;
-    if (!input.anchorPid || !Number.isInteger(input.anchorPid) || input.anchorPid <= 1) {
-      return null;
-    }
+    const hasAnchorPid =
+      typeof input.anchorPid === "number" &&
+      Number.isInteger(input.anchorPid) &&
+      input.anchorPid > 1;
+    const hasOwnerWorker =
+      typeof input.ownerWorkerPid === "number" &&
+      Number.isInteger(input.ownerWorkerPid) &&
+      input.ownerWorkerPid > 1;
+    if (!hasAnchorPid && !hasOwnerWorker) return null;
     const onLinuxProc = NodeFS.existsSync("/proc/self/stat");
-    const anchorStartTicks =
-      input.anchorStartTicks ||
-      (onLinuxProc ? readLinuxProcStat(input.anchorPid)?.startTicks : undefined) ||
-      undefined;
-    if (onLinuxProc && !this.usesCustomPidChecker && !anchorStartTicks) {
-      return null;
+    let anchorStartTicks: string | undefined;
+    if (hasAnchorPid) {
+      anchorStartTicks =
+        input.anchorStartTicks ||
+        (onLinuxProc ? readLinuxProcStat(input.anchorPid!)?.startTicks : undefined) ||
+        undefined;
+      if (onLinuxProc && !this.usesCustomPidChecker && !anchorStartTicks) {
+        return null;
+      }
     }
     const env = sanitizeText(input.env, 32).toLowerCase() || "default";
     return this.put({
@@ -251,9 +268,50 @@ export class GuardTaskGrants {
       approvedVia: input.approvedVia,
       nowIso: input.nowIso,
       isDeployGrant: true,
-      anchorPid: input.anchorPid,
-      anchorStartTicks,
+      ...(hasOwnerWorker ? { ownerWorkerPid: input.ownerWorkerPid } : {}),
+      ...(hasAnchorPid ? { anchorPid: input.anchorPid, anchorStartTicks } : {}),
     });
+  }
+
+  /**
+   * Activates a worker-owned pending deploy grant for the freshly spawned deploy script child PID
+   * after verifying that `childPid` is a direct child of `workerPid` owned by the same UID.
+   */
+  anchorDeployChild(input: {
+    readonly workerPid: number;
+    readonly childPid: number;
+    readonly repo?: string | undefined;
+  }): number {
+    if (!Number.isInteger(input.workerPid) || input.workerPid <= 1) return 0;
+    if (
+      !Number.isInteger(input.childPid) ||
+      input.childPid <= 1 ||
+      input.childPid === input.workerPid ||
+      input.childPid === process.pid
+    ) {
+      return 0;
+    }
+    const targetRepo = input.repo ? normalizeRepoSlug(input.repo) : "";
+    const onLinuxProc = NodeFS.existsSync("/proc/self/stat");
+    let childStartTicks: string | undefined;
+    if (onLinuxProc && !this.usesCustomPidChecker) {
+      const stat = readLinuxProcStat(input.childPid);
+      if (!stat || stat.ppid !== input.workerPid || !stat.startTicks) return 0;
+      childStartTicks = stat.startTicks;
+    } else if (this.usesCustomPidChecker) {
+      if (!this.isPidDescendant(input.childPid, input.workerPid)) return 0;
+    } else {
+      return 0;
+    }
+    let activated = 0;
+    for (const grant of this.grants.values()) {
+      if (!grant.isDeployGrant || grant.ownerWorkerPid !== input.workerPid) continue;
+      if (targetRepo && grant.repo !== targetRepo) continue;
+      grant.anchorPid = input.childPid;
+      grant.anchorStartTicks = childStartTicks;
+      activated += 1;
+    }
+    return activated;
   }
 
   private matchesDeployDescendant(grant: StoredTaskGrant, peerPid: number | undefined): boolean {
@@ -318,15 +376,33 @@ export class GuardTaskGrants {
     return this.grants.delete(grantId);
   }
 
-  revokeDeployForAnchor(anchorPid: number, repo?: string): number {
-    if (!Number.isInteger(anchorPid) || anchorPid <= 1) return 0;
+  revokeDeployForAnchor(callerPid: number, repo?: string): number {
+    if (!Number.isInteger(callerPid) || callerPid <= 1) return 0;
     const targetRepo = repo ? normalizeRepoSlug(repo) : "";
     let removed = 0;
     for (const [id, grant] of this.grants) {
-      if (!grant.isDeployGrant || grant.anchorPid !== anchorPid) continue;
+      if (!grant.isDeployGrant) continue;
+      if (grant.anchorPid !== callerPid && grant.ownerWorkerPid !== callerPid) continue;
       if (targetRepo && grant.repo !== targetRepo) continue;
       this.grants.delete(id);
       removed += 1;
+    }
+    return removed;
+  }
+
+  /** Revokes non-deploy thread task grants tied to a merged worktree (and its subdirectories). */
+  revokeByWorktree(repo: string, worktree: string): number {
+    const targetRepo = normalizeRepoSlug(repo);
+    const rootPath = worktree ? canonicalCwd(worktree) : "";
+    if (!targetRepo || !rootPath) return 0;
+    let removed = 0;
+    for (const [id, grant] of this.grants) {
+      if (grant.isDeployGrant) continue;
+      if (grant.repo !== targetRepo || !grant.cwd) continue;
+      if (isPathWithin(grant.cwd, rootPath)) {
+        this.grants.delete(id);
+        removed += 1;
+      }
     }
     return removed;
   }

@@ -3,6 +3,7 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
+import type * as NodeStream from "node:stream";
 
 import type { SubcommandIo } from "./cliSubcommands.ts";
 import {
@@ -46,6 +47,8 @@ export interface ExecuteDeployInput {
   readonly runId?: string | undefined;
   readonly logFile?: string | undefined;
   readonly approvalFile?: string | undefined;
+  /** When running inside the multi-repo worker, anchor the broker deploy grant to the spawned deploy child PID. */
+  readonly anchorChildToBroker?: boolean | undefined;
   readonly threadId?: string | undefined;
   readonly actor?: string | undefined;
   readonly io: SubcommandIo;
@@ -77,6 +80,9 @@ async function runDeployStepCommand(input: {
   readonly targetEnv: "default" | "test" | "prod";
   readonly logFile?: string | undefined;
   readonly approvalFile?: string | undefined;
+  readonly onDeployChildSpawned?:
+    | ((input: { readonly repo: string; readonly childPid: number }) => Promise<void> | void)
+    | undefined;
   readonly io: SubcommandIo;
 }): Promise<number> {
   const resolved = resolveStepArgv(input.deployTree, input.cmdline);
@@ -117,11 +123,36 @@ async function runDeployStepCommand(input: {
       logFd = NodeFS.openSync(input.logFile, "a", 0o600);
     }
     return await new Promise<number>((resolve) => {
-      const child = NodeChildProcess.spawn(command!, args, {
+      const useAnchorBarrier = Boolean(input.onDeployChildSpawned) && NodeFS.existsSync("/bin/sh");
+      const spawnCmd = useAnchorBarrier ? "/bin/sh" : command!;
+      const spawnArgs = useAnchorBarrier
+        ? ["-c", 'IFS= read -r _ <&3 || true; exec 3<&-; exec "$@"', "_", command!, ...args]
+        : args;
+      const baseStdio: Array<NodeChildProcess.IOType | number> =
+        logFd !== undefined ? ["ignore", logFd, logFd] : ["inherit", "inherit", "inherit"];
+      const child = NodeChildProcess.spawn(spawnCmd, spawnArgs, {
         cwd: input.deployTree,
-        stdio: logFd !== undefined ? ["ignore", logFd, logFd] : "inherit",
+        stdio: useAnchorBarrier ? [...baseStdio, "pipe"] : baseStdio,
         env,
       });
+      if (useAnchorBarrier) {
+        const gate = child.stdio[3] as NodeStream.Writable | null | undefined;
+        gate?.on("error", () => {});
+        const releaseGate = () => {
+          try {
+            gate?.end("\n");
+          } catch {
+            // ignore EPIPE if child exited early
+          }
+        };
+        if (child.pid && child.pid > 1) {
+          void Promise.resolve(input.onDeployChildSpawned!({ repo: repoKey, childPid: child.pid }))
+            .catch(() => {})
+            .finally(releaseGate);
+        } else {
+          releaseGate();
+        }
+      }
       let settled = false;
       const done = (code: number) => {
         if (settled) return;
@@ -379,6 +410,9 @@ export async function executeRepoDeploy(input: ExecuteDeployInput): Promise<Exec
         targetEnv: phase.env,
         logFile: input.logFile,
         approvalFile: input.approvalFile,
+        ...(input.anchorChildToBroker && input.deps.onDeployChildSpawned
+          ? { onDeployChildSpawned: input.deps.onDeployChildSpawned }
+          : {}),
         io: input.io,
       });
       if (exitCode !== 0) {

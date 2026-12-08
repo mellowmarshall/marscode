@@ -71,6 +71,7 @@ export interface GuardProtocolContext {
   readonly onJobMerged: (input: {
     readonly repo: string;
     readonly branch: string;
+    readonly worktree?: string | undefined;
     readonly pr?: number | undefined;
   }) => Promise<number>;
 }
@@ -112,7 +113,13 @@ async function handleGuardProtocolMessage(
   }
 
   const op = typeof msg.op === "string" ? msg.op : "";
-  if (op === "identify" || op === "bind_job" || op === "job_merged" || op === "deploy_done") {
+  if (
+    op === "identify" ||
+    op === "bind_job" ||
+    op === "job_merged" ||
+    op === "deploy_anchor" ||
+    op === "deploy_done"
+  ) {
     await handleGuardControlOp(op, socket, msg, ctx);
     return;
   }

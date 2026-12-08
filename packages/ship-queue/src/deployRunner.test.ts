@@ -1076,4 +1076,58 @@ describe("ship-queue generic deploy targets and prod-ahead-of-test guard", () =>
     expect(readJob(fixture.root, manualJob.id)?.deploy_exit).toBe(0);
     expect(readJob(fixture.root, manualJob.id)?.waiting_for).toBeUndefined();
   });
+
+  it("anchors the deploy child PID before the deploy script executes any command and fires onDeployFinished after", async () => {
+    const fixture = createFixture(
+      ["ship_deploy=scripts/ship/ship-steps.sh deploy"],
+      [
+        "#!/usr/bin/env bash",
+        "set -euo pipefail",
+        'marker="${SHIP_QUEUE_STATE}/anchored.flag"',
+        'state=$( [ -f "$marker" ] && echo anchored || echo raced )',
+        'printf "%s:%s\\n" "$$" "$state" > "${SHIP_QUEUE_STATE}/child-check.txt"',
+        "",
+      ].join("\n"),
+    );
+    const sha = runGit(fixture.primary, ["rev-parse", "HEAD"]);
+    const keys = generateGuardSigningKeyPair();
+    const pubkeyPath = NodePath.join(fixture.root, "guard-anchor.pub");
+    NodeFS.writeFileSync(pubkeyPath, keys.publicKeyPem, { mode: 0o600 });
+
+    const job = makeJob(fixture, "803", "thread-anchor", sha);
+    let anchoredPid = 0;
+    let finishedCalls = 0;
+    const stateDir = NodePath.join(fixture.root, "repos", "acme", "demo");
+    const deps: ShipQueueDeps = {
+      ...fixture.deps,
+      deployApprovalPubkeyPath: pubkeyPath,
+      requestDeployApproval: async ({ deploy }) => {
+        const signed = createSignedDeployApprovalEnvelope({
+          repo: deploy.repo,
+          env: "default",
+          commitSha: deploy.sha,
+          threadId: "thread-anchor",
+          approvedVia: "test:owner",
+          privateKeyPem: keys.privateKeyPem,
+          nowMs: Date.parse("2026-11-30T12:00:00.000Z"),
+        });
+        if (!signed.ok) throw new Error(signed.error);
+        return { ok: true, env: "default", approval: signed.envelope };
+      },
+      onDeployChildSpawned: async ({ childPid }) => {
+        await NodeFS.promises.mkdir(stateDir, { recursive: true });
+        await NodeFS.promises.writeFile(NodePath.join(stateDir, "anchored.flag"), "1\n", "utf8");
+        anchoredPid = childPid;
+      },
+      onDeployFinished: () => {
+        finishedCalls += 1;
+      },
+    };
+    await runPostMergeSync(deps, job, 97);
+    expect(readJob(fixture.root, job.id)?.deploy_exit).toBe(0);
+    expect(anchoredPid).toBeGreaterThan(1);
+    expect(finishedCalls).toBe(1);
+    const observed = NodeFS.readFileSync(NodePath.join(stateDir, "child-check.txt"), "utf8").trim();
+    expect(observed).toBe(`${anchoredPid}:anchored`);
+  });
 });

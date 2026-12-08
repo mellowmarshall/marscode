@@ -109,6 +109,7 @@ export type QueueWorkerMergedVerdict =
       readonly ok: true;
       readonly repo: string;
       readonly branch: string;
+      readonly worktree?: string | undefined;
       readonly pr?: number | undefined;
     }
   | { readonly ok: false; readonly error: string };
@@ -135,6 +136,8 @@ export function verifyQueueWorkerMergedJob(
   if (!job || (job.merge_exit !== 0 && job.state !== "done")) {
     return { ok: false, error: "job has not merged" };
   }
+  const binding = bindings.get(input.jobId);
+  const worktree = binding?.worktree || (job.worktree ? canonicalCwd(job.worktree) : undefined);
   if (isEnded(job)) bindings.release(input.jobId);
   const pr =
     typeof job.pr === "number" && Number.isInteger(job.pr) && job.pr > 0 ? job.pr : undefined;
@@ -142,6 +145,7 @@ export function verifyQueueWorkerMergedJob(
     ok: true,
     repo: job.repo,
     branch: job.branch,
+    ...(worktree ? { worktree } : {}),
     ...(pr !== undefined ? { pr } : {}),
   };
 }

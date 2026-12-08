@@ -301,6 +301,7 @@ export async function runPostMergeDeploy(input: {
           runId,
           logFile,
           approvalFile,
+          anchorChildToBroker: true,
           threadId: job.thread_id,
           actor: reply.approval.payload.approvedVia,
           io,

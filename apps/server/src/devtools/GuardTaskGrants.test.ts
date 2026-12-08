@@ -1,22 +1,27 @@
 // @effect-diagnostics nodeBuiltinImport:off globalDate:off - Tests broker-side scoped task/deploy grants, persisted job bindings, and job-bound once approvals.
+import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import {
   checkGuardGrant,
-  notifyGuardDeployDone,
+  notifyGuardJobMerged,
   requestGuardGrant,
   useGuardGrant,
 } from "@t3tools/guard-protocol/client";
+import {
+  anchorGuardDeployChild,
+  notifyGuardDeployDone,
+} from "@t3tools/guard-protocol/deploy-request";
 import { canonicalProtectedDiffSha256 } from "@t3tools/guard-protocol/digests";
-import { createJob } from "@t3tools/ship-queue/jobStore";
+import { createJob, updateJob } from "@t3tools/ship-queue/jobStore";
 import { protectedDiffDigest } from "@t3tools/ship-queue/houseGate";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { GuardGrantBroker } from "./GuardGrantBroker.ts";
 import { GuardJobBindings, SYSTEM_JOB_THREAD_ID } from "./GuardJobBindings.ts";
-import { GuardTaskGrants } from "./GuardTaskGrants.ts";
+import { GuardTaskGrants, resolveGitRepoRoot } from "./GuardTaskGrants.ts";
 
 const tmpDirs: string[] = [];
 afterEach(() => {
@@ -140,56 +145,64 @@ describe("GuardTaskGrants and broker consolidation", () => {
     }
   });
 
-  it("matches deploy descendant PIDs only (never threadId), requires anchorPid, and revokes on deploy_done", async () => {
+  it("keeps worker deploy grants inactive until anchored to the deploy child PID, blocks cross-repo siblings, and revokes on deploy_done", async () => {
+    // Tree: worker (8000) -> deployChild (9001) -> flyCmd (9002), and siblingRepoB (8500)
     const tasks = new GuardTaskGrants({
-      isPidDescendant: (peerPid, ancestorPid) => peerPid === 9001 && ancestorPid === 8000,
+      isPidDescendant: (peerPid, ancestorPid) =>
+        (ancestorPid === 8000 && (peerPid === 9001 || peerPid === 9002 || peerPid === 8500)) ||
+        (ancestorPid === 9001 && (peerPid === 9001 || peerPid === 9002)),
     });
     expect(
       tasks.registerDeployGrant({
         repo: "example-org/example-app",
         env: "test",
         approvedVia: "session:owner",
-        reason: "missing anchor",
+        reason: "missing anchor and worker",
       }),
     ).toBeNull();
-    const grant = tasks.registerDeployGrant({
+    const pendingGrant = tasks.registerDeployGrant({
       repo: "example-org/example-app",
       env: "test",
       approvedVia: "session:owner",
-      reason: "deploy approved",
-      anchorPid: 8000,
+      reason: "post-merge deploy approved",
+      ownerWorkerPid: 8000,
     });
-    expect(grant).not.toBeNull();
-    expect(grant?.threadId).toBe("");
-    // Agent threadId without a verified descendant PID NEVER matches a deploy grant.
+    expect(pendingGrant).not.toBeNull();
+    expect(pendingGrant?.threadId).toBe("");
+    // Inactive before deploy child spawns: worker, sibling repo B, deploy child, and agent thread all fail.
+    expect(
+      tasks.lookup({ guard: "fly-deploy", threadId: "thread-agent", peerPid: 8500 }),
+    ).toBeNull();
+    expect(tasks.lookup({ guard: "fly-deploy", threadId: "", peerPid: 8000 })).toBeNull();
+    expect(tasks.lookup({ guard: "fly-deploy", threadId: "", peerPid: 9002 })).toBeNull();
+
+    // Anchor to deploy child (9001): ONLY deploy child subtree matches; sibling repo B (8500) stays blocked!
+    expect(
+      tasks.anchorDeployChild({
+        workerPid: 8000,
+        childPid: 9001,
+        repo: "example-org/example-app",
+      }),
+    ).toBe(1);
+    expect(tasks.lookup({ guard: "fly-deploy", threadId: "", peerPid: 9002 })?.grantId).toBe(
+      pendingGrant!.grantId,
+    );
+    expect(tasks.lookup({ guard: "fly-deploy", threadId: "", peerPid: 8500 })).toBeNull();
     expect(
       tasks.lookup({
         guard: "fly-deploy",
         repo: "example-org/example-app",
         threadId: "thread-agent",
-        peerPid: 9002,
-      }),
-    ).toBeNull();
-    // Descendant PID of anchorPid DOES match.
-    expect(
-      tasks.lookup({
-        guard: "fly-deploy",
-        threadId: "",
-        peerPid: 9001,
-      })?.grantId,
-    ).toBe(grant!.grantId);
-    // Revoking by anchorPid terminates access immediately.
-    expect(tasks.revokeDeployForAnchor(8000, "example-org/example-app")).toBe(1);
-    expect(
-      tasks.lookup({
-        guard: "fly-deploy",
-        threadId: "",
-        peerPid: 9001,
+        peerPid: 8500,
       }),
     ).toBeNull();
 
-    // Live socket op=deploy_done revokes a registered deploy grant for peerPid.
-    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-deploy-done-"));
+    // Revoking by ownerWorkerPid terminates access immediately.
+    expect(tasks.revokeDeployForAnchor(8000, "example-org/example-app")).toBe(1);
+    expect(tasks.lookup({ guard: "fly-deploy", threadId: "", peerPid: 9002 })).toBeNull();
+
+    // Real Linux /proc/<childPid>/stat verification over live Unix socket: op=deploy_anchor + op=deploy_done.
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-deploy-anchor-"));
     tmpDirs.push(dir);
     const socketPath = NodePath.join(dir, "guard.sock");
     const broker = new GuardGrantBroker({
@@ -203,32 +216,58 @@ describe("GuardTaskGrants and broker consolidation", () => {
       }),
     });
     await broker.start("linux");
+    const sleeper = NodeChildProcess.spawn(
+      process.execPath,
+      ["-e", "setTimeout(() => {}, 15000)"],
+      {
+        stdio: "ignore",
+      },
+    );
     try {
       const reg = broker.registerDeployTaskGrant({
         repo: "example-org/example-app",
         env: "test",
         approvedVia: "session:owner",
         reason: "live deploy",
-        anchorPid: process.pid,
+        ownerWorkerPid: process.pid,
       });
       expect(reg).not.toBeNull();
-      expect((await broker.listActiveGrants()).some((g) => g.grantId === reg!.grantId)).toBe(true);
+      // Unrelated PID (our parent PID) is rejected by /proc/<pid>/stat ppid check.
+      const badAnchor = await anchorGuardDeployChild({
+        repo: "example-org/example-app",
+        childPid: process.ppid,
+        socketPath,
+      });
+      expect(badAnchor.ok).toBe(false);
+      // Real spawned child PID passes /proc/<childPid>/stat ppid + startTicks check.
+      const goodAnchor = await anchorGuardDeployChild({
+        repo: "example-org/example-app",
+        childPid: sleeper.pid!,
+        socketPath,
+      });
+      expect(goodAnchor.ok).toBe(true);
+      expect(goodAnchor.activated).toBe(1);
+
       const done = await notifyGuardDeployDone({ repo: "example-org/example-app", socketPath });
       expect(done.ok).toBe(true);
       expect(done.revoked).toBe(1);
       expect((await broker.listActiveGrants()).some((g) => g.grantId === reg!.grantId)).toBe(false);
     } finally {
+      sleeper.kill("SIGKILL");
       await broker.close();
     }
   });
 
-  it("refuses non-repo cwds for gh task grants and never infers repo from parent directories", async () => {
+  it("refuses homedir and non-repo cwds for gh task grants and revokes worktree task grants on job_merged", async () => {
+    expect(resolveGitRepoRoot(NodeOS.homedir())).toBe("");
     const dir = NodeFS.realpathSync(
       NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-task-cwd-")),
     );
     tmpDirs.push(dir);
-    const otherRepo = NodePath.join(dir, "other-repo");
-    NodeFS.mkdirSync(NodePath.join(otherRepo, ".git"), { recursive: true });
+    const worktreeA = NodePath.join(dir, "wt-a");
+    const worktreeB = NodePath.join(dir, "wt-b");
+    NodeFS.mkdirSync(NodePath.join(worktreeA, ".git"), { recursive: true });
+    NodeFS.mkdirSync(NodePath.join(worktreeB, ".git"), { recursive: true });
 
     const tasks = new GuardTaskGrants();
     const stored = tasks.put({
@@ -245,25 +284,29 @@ describe("GuardTaskGrants and broker consolidation", () => {
       approvedVia: "test",
     });
     expect(stored?.cwd).toBe("");
-    // Must not match a gh query in a child repo when grant cwd was outside a git repo.
-    expect(
-      tasks.lookup({
-        guard: "gh",
-        cwd: otherRepo,
-        threadId: "thread-gh",
-      }),
-    ).toBeNull();
+    expect(tasks.lookup({ guard: "gh", cwd: worktreeA, threadId: "thread-gh" })).toBeNull();
 
     const socketPath = NodePath.join(dir, "guard.sock");
+    const workerPid = 9400;
+    const peer = { threadId: "thread-gh", pid: process.pid };
     const broker = new GuardGrantBroker({
       socketPath,
       auditLogPath: NodePath.join(dir, "audit.jsonl"),
       signingStateDir: NodePath.join(dir, "signing"),
       resolvePeerThreadId: async () => ({
         verified: true,
-        peerPid: process.pid,
-        threadId: "thread-gh",
+        peerPid: peer.pid,
+        threadId: peer.threadId,
       }),
+      queueWorkerTrust: {
+        queueRoot: dir,
+        isTrustedWorker: (pid) => pid === workerPid,
+        isTrustedSubmitter: () => true,
+      },
+    });
+    const pendingIds: string[] = [];
+    broker.subscribe((ev) => {
+      if (ev.type === "pending_added") pendingIds.push(ev.request.requestId);
     });
     await broker.start("linux");
     try {
@@ -284,6 +327,67 @@ describe("GuardTaskGrants and broker consolidation", () => {
       });
       expect(rejected.ok).toBe(false);
       expect(rejected.error).toContain("git repository");
+
+      // Approve task grants in worktreeA and worktreeB, then merge worktreeA -> only worktreeA revokes.
+      for (const wt of [worktreeA, worktreeB]) {
+        const req = await requestGuardGrant({
+          guard: "task",
+          command: ["marscode-guard", "task-grant", "example-org/example-app"],
+          cwd: wt,
+          refusal: "worktree task",
+          task: {
+            repo: "example-org/example-app",
+            capabilities: ["gh"],
+            targets: [],
+            summary: `gh task ${NodePath.basename(wt)}`,
+            ttlMs: 60_000,
+          },
+          wait: false,
+          socketPath,
+        });
+        expect(req.ok).toBe(true);
+        broker.resolveRequest(pendingIds.at(-1)!, { decision: "approve", scope: "task" });
+      }
+      const clock = { now: () => "2026-12-08T12:00:00.000Z" };
+      const job = createJob(
+        dir,
+        {
+          repo: "example-org/example-app",
+          primary: worktreeA,
+          worktree: worktreeA,
+          branch: "feat/wt-a",
+          base_branch: "main",
+          remote: "origin",
+          title: "wt a",
+          head_sha: "b".repeat(40),
+        },
+        "body\n",
+        clock,
+      );
+      updateJob(dir, job.id, { merge_exit: 0, pr: 99 });
+
+      peer.pid = workerPid;
+      peer.threadId = "";
+      const merged = await notifyGuardJobMerged({ jobId: job.id, pr: 99, socketPath });
+      expect(merged.ok).toBe(true);
+      expect(merged.revoked).toBeGreaterThanOrEqual(1);
+
+      peer.pid = process.pid;
+      peer.threadId = "thread-gh";
+      const inMergedWt = await checkGuardGrant({
+        guard: "gh",
+        command: ["gh", "pr", "comment", "99"],
+        cwd: worktreeA,
+        socketPath,
+      });
+      expect(inMergedWt.ok).toBe(false);
+      const inOtherWt = await checkGuardGrant({
+        guard: "gh",
+        command: ["gh", "pr", "comment", "100"],
+        cwd: worktreeB,
+        socketPath,
+      });
+      expect(inOtherWt.ok).toBe(true);
     } finally {
       await broker.close();
     }

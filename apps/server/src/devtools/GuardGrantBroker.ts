@@ -223,10 +223,12 @@ export class GuardGrantBroker {
       queueWorkerTrust: this.queueWorkerTrust,
       jobBindings: this.jobBindings,
       lookupRequestStatus: (reqId, tid) => this.requestStatuses.lookup(this.pending, reqId, tid),
-      onJobMerged: async ({ repo, branch, pr }) => {
+      onJobMerged: async ({ repo, branch, pr, worktree }) => {
         const byBranch = await this.invalidateRepoBranch(repo, branch, "pr-merged");
         const byPr = pr !== undefined ? await this.invalidateRepoPr(repo, pr, "pr-merged") : 0;
-        return byBranch + byPr;
+        const byWorktree = worktree ? this.store.tasks.revokeByWorktree(repo, worktree) : 0;
+        if (byWorktree > 0) await this.broadcastGrantsChanged();
+        return byBranch + byPr + byWorktree;
       },
     };
 
@@ -387,6 +389,7 @@ export class GuardGrantBroker {
     readonly env: string;
     readonly approvedVia: string;
     readonly reason: string;
+    readonly ownerWorkerPid?: number | undefined;
     readonly anchorPid?: number | undefined;
     readonly anchorStartTicks?: string | undefined;
   }) {
@@ -395,6 +398,7 @@ export class GuardGrantBroker {
       env: input.env,
       approvedVia: input.approvedVia,
       reason: input.reason,
+      ownerWorkerPid: input.ownerWorkerPid,
       anchorPid: input.anchorPid,
       anchorStartTicks: input.anchorStartTicks,
     });

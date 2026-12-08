@@ -462,34 +462,3 @@ export async function notifyGuardJobMerged(input: {
     ...(typeof res.data.error === "string" ? { error: res.data.error } : {}),
   };
 }
-
-/**
- * Tells the broker that this process finished its approved deploy run, revoking any active deploy
- * task grant anchored to this caller PID so subsequent jobs in the same worker never inherit it.
- */
-export async function notifyGuardDeployDone(input: {
-  readonly repo?: string | undefined;
-  readonly socketPath?: string | undefined;
-  readonly env?: NodeJS.ProcessEnv | undefined;
-  readonly allowTestOverride?: boolean | undefined;
-}): Promise<{ readonly ok: boolean; readonly revoked?: number; readonly error?: string }> {
-  const sock =
-    input.socketPath ??
-    resolveGuardSocketPath(input.env, { allowTestOverride: input.allowTestOverride });
-  if (!sock) return { ok: false, error: "guard socket unavailable" };
-  const res = await sendGuardRpc(
-    sock,
-    {
-      v: GUARD_PROTOCOL_VERSION,
-      op: "deploy_done",
-      ...(input.repo ? { repo: input.repo } : {}),
-    },
-    CHECK_TIMEOUT_MS,
-  );
-  if (!res.ok) return { ok: false, error: res.errCode };
-  return {
-    ok: res.data.ok === true,
-    ...(typeof res.data.revoked === "number" ? { revoked: res.data.revoked } : {}),
-    ...(typeof res.data.error === "string" ? { error: res.data.error } : {}),
-  };
-}
