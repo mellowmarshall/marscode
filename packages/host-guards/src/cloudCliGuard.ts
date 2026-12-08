@@ -10,24 +10,16 @@ import { inspectRepo, runHardenedGit, type RepoInfo } from "./repoScope.ts";
 
 const FLY_BINARIES = new Set(["fly", "flyctl"]);
 const FLY_SECRET_MUTATIONS = new Set(["set", "unset", "import", "deploy", "sync"]);
-const FLY_WRITE_SUBS = new Set(["deploy", "scale", "machine", "machines", "config"]);
+const FLY_WRITE_SUBS = new Set(["deploy", "scale", "m", "machine", "machines", "config"]);
 const FLY_READONLY_SUBS: Readonly<Record<string, ReadonlySet<string>>> = {
   config: new Set(["display", "show", "validate"]),
+  m: new Set(["list", "status"]),
   machine: new Set(["list", "status"]),
   machines: new Set(["list", "status"]),
   scale: new Set(["show"]),
 };
 const DOPPLER_WRITE_SUBS = new Set(["set", "delete", "upload"]);
-const FLY_BOOL_FLAGS = new Set([
-  "-h",
-  "--help",
-  "-j",
-  "--json",
-  "-q",
-  "--quiet",
-  "--debug",
-  "--verbose",
-]);
+const FLY_BOOL_FLAGS = new Set(["-h", "--help", "--debug", "--verbose"]);
 const FLY_VALUE_FLAGS = new Set([
   "-a",
   "--app",
@@ -345,7 +337,9 @@ function decideFlyCommand(
   if (!matched) return ALLOW_VERDICT;
 
   const isMachineRecoveryStart =
-    !unknownFlagBeforeSub1 && (sub0 === "machine" || sub0 === "machines") && sub1 === "start";
+    !unknownFlagBeforeSub1 &&
+    (sub0 === "m" || sub0 === "machine" || sub0 === "machines") &&
+    sub1 === "start";
   const allowedDrills = isSecretsWrite
     ? matched.secretDrills
     : isMachineRecoveryStart
@@ -376,29 +370,41 @@ function decideDopplerCommand(
   if (!config.cloudCliPolicy.blockDirectDopplerWrites) return ALLOW_VERDICT;
   const subcommands: string[] = [];
   let project = "";
+  let unknownFlagBeforeSub0 = false;
+  let unknownFlagBeforeSub1 = false;
   for (let i = 0; i < args.length; i += 1) {
     const a = args[i]!;
     if (a === "--") break;
-    if (a === "-p" || a === "--project") {
-      project = (args[i + 1] ?? "").trim().toLowerCase();
-      i += 1;
+    const eq = a.indexOf("=");
+    const flag = eq === -1 ? a : a.slice(0, eq);
+    if (flag === "-p" || flag === "--project") {
+      project = (eq === -1 ? (args[i + 1] ?? "") : a.slice(eq + 1)).trim().toLowerCase();
+      if (eq === -1) i += 1;
       continue;
     }
-    if (a.startsWith("--project=")) {
-      project = a.slice("--project=".length).trim().toLowerCase();
+    if (flag === "-c" || flag === "--config") {
+      if (eq === -1) i += 1;
       continue;
     }
-    if (a === "-c" || a === "--config") {
-      i += 1;
+    if (a.startsWith("-")) {
+      if (eq === -1) {
+        if (subcommands.length === 0) unknownFlagBeforeSub0 = true;
+        if (subcommands.length < 2) unknownFlagBeforeSub1 = true;
+      }
       continue;
     }
-    if (a.startsWith("-")) continue;
     subcommands.push(a.toLowerCase());
   }
 
-  const isSecretsWrite =
-    subcommands[0] === "secrets" && DOPPLER_WRITE_SUBS.has(subcommands[1] ?? "");
-  if (!isSecretsWrite) return ALLOW_VERDICT;
+  const secretsIdx =
+    subcommands[0] === "secrets" ? 0 : unknownFlagBeforeSub0 ? subcommands.indexOf("secrets") : -1;
+  const secretSub = secretsIdx >= 0 ? (subcommands[secretsIdx + 1] ?? "") : "";
+  const smuggledSecretSub =
+    secretsIdx >= 0 && unknownFlagBeforeSub1
+      ? (subcommands.slice(secretsIdx + 1).find((s) => DOPPLER_WRITE_SUBS.has(s)) ?? "")
+      : "";
+  const matchedAction = DOPPLER_WRITE_SUBS.has(secretSub) ? secretSub : smuggledSecretSub;
+  if (!matchedAction) return ALLOW_VERDICT;
 
   const repo = inspectRepo(cwd, config);
   const { apps, dopplerProjects } = loadFleetProtectedApps(repo, config);
@@ -420,7 +426,7 @@ function decideDopplerCommand(
   return {
     verdict: "deny",
     reason:
-      `host cloud guard: refusing direct \`doppler secrets ${subcommands[1]}\`${project ? ` on project \`${project}\`` : ""}.\n` +
+      `host cloud guard: refusing direct \`doppler secrets ${matchedAction}\`${project ? ` on project \`${project}\`` : ""}.\n` +
       "  Direct secret mutations must run through a sanctioned secret drill or an owner-approved override.",
   };
 }
