@@ -37,6 +37,9 @@ export const unitTestWorkerBudget = (concurrency: number) => Math.max(2, concurr
 
 export const largeBrowserSuiteThreshold = 20;
 
+export const browserTestRetries = (browserFileCount: number) =>
+  browserFileCount >= largeBrowserSuiteThreshold ? 1 : 0;
+
 export type Outcome = "pass" | "FAIL" | "TIMEOUT";
 
 export interface StepResult {

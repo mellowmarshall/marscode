@@ -131,7 +131,7 @@ export default defineConfig({
     hookTimeout: 60_000,
     testTimeout: 60_000,
     allowOnly: !process.env.CI,
-    // Flaky tests are fixed, not retried.
+    // Flaky tests are fixed, not retried (except large >=20-file web browser batches in check:changed, which allow 1 retry).
     retry: 0,
     fakeTimers: {
       toFake: [
