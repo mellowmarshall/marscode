@@ -44,6 +44,7 @@ import {
   writeTaskGrantReply,
 } from "./GuardSocketHelpers.ts";
 import { canonicalCwd } from "./GuardSocketPath.ts";
+import { resolveGitRepoRoot } from "./GuardTaskGrants.ts";
 
 export interface GuardProtocolContext {
   readonly isClosed: () => boolean;
@@ -111,7 +112,7 @@ async function handleGuardProtocolMessage(
   }
 
   const op = typeof msg.op === "string" ? msg.op : "";
-  if (op === "identify" || op === "bind_job" || op === "job_merged") {
+  if (op === "identify" || op === "bind_job" || op === "job_merged" || op === "deploy_done") {
     await handleGuardControlOp(op, socket, msg, ctx);
     return;
   }
@@ -237,7 +238,7 @@ async function handleGuardProtocolMessage(
     tryAutoApproveDeployRequest({
       deploy,
       effectiveThreadId,
-      queueRoot: ctx.queueWorkerTrust.queueRoot,
+      peerPid: peer.peerPid,
       store: ctx.store,
       deployAuto: ctx.deployAuto,
       broadcastGrantsChanged: ctx.broadcastGrantsChanged,
@@ -398,6 +399,17 @@ async function handleGuardProtocolMessage(
     return;
   }
 
+  if (parsedTask.task) {
+    const repoRoot = resolveGitRepoRoot(cwd);
+    if (!repoRoot && parsedTask.task.capabilities.includes("gh")) {
+      writeAndCloseSocket(socket, {
+        ok: false,
+        error: "task grant for gh must run inside a git repository",
+      });
+      return;
+    }
+  }
+
   enqueuePendingGuardRequest({
     socket,
     msg,
@@ -405,7 +417,7 @@ async function handleGuardProtocolMessage(
     guard: validated.guard,
     displayCommand: validated.displayCommand,
     digest: validated.digest,
-    cwd,
+    cwd: parsedTask.task ? resolveGitRepoRoot(cwd) || cwd : cwd,
     effectiveThreadId,
     peerPid: peer.peerPid,
     wait,

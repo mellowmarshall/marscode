@@ -5,7 +5,11 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 
-import { bindGuardJob, identifyGuardThread } from "@t3tools/guard-protocol/client";
+import {
+  bindGuardJob,
+  identifyGuardThread,
+  notifyGuardDeployDone,
+} from "@t3tools/guard-protocol/client";
 import { migrateLegacyMarscodeConfig } from "@t3tools/guard-protocol/config-home";
 import { requestDeployApproval } from "@t3tools/guard-protocol/deploy-request";
 
@@ -97,6 +101,9 @@ export function defaultDeps(root: string): ShipQueueDeps {
     watcherWaitMs: WATCHER_WAIT_MS,
     onMerged: [makeGuardMergedHook()],
     requestDeployApproval: (input) => requestDeployApproval(input),
+    onDeployFinished: async ({ repo }) => {
+      await notifyGuardDeployDone({ repo });
+    },
   };
 }
 

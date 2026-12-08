@@ -77,10 +77,6 @@ export interface JobRecord {
   readonly granted_gates?: ReadonlyArray<string> | undefined;
   /** Protected paths explicitly covered by the owner bundle grant (e.g. `osv-scanner.toml`, `.gitleaks.toml`). */
   readonly granted_paths?: ReadonlyArray<string> | undefined;
-  /** OSV advisory keys (`ID@pkg`) waived by the owner for this job (never satisfies playbook gates). */
-  readonly granted_osv_advisories?: ReadonlyArray<string> | undefined;
-  /** Host-verified open issue numbers for PLAYBOOK §1.3 size exceptions (passed into token-less CI). */
-  readonly verified_open_issues?: ReadonlyArray<number> | undefined;
   /** The rebased head the declared steps passed on, and the latest run's per-step timings. */
   readonly steps_tip?: string | undefined;
   /** The head a pre-push hook last passed on; a resumed pre-push job skips the hook only at it. */
@@ -404,6 +400,10 @@ export interface ShipQueueDeps {
         readonly jobId: string;
         readonly timeoutMs?: number | undefined;
       }) => Promise<DeployApprovalRequestReply>)
+    | undefined;
+  /** Revokes the worker-anchored deploy task grant as soon as `executeRepoDeploy` exits. */
+  readonly onDeployFinished?:
+    | ((input: { readonly repo: string; readonly jobId: string }) => Promise<void> | void)
     | undefined;
   /** Optional override for the broker Ed25519 public key path when verifying deploy approvals (tests). */
   readonly deployApprovalPubkeyPath?: string | undefined;

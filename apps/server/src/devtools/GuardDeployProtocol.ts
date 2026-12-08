@@ -145,7 +145,7 @@ export async function resolveAuthoritativeDeploySpec(
 export function tryAutoApproveDeployRequest(input: {
   readonly deploy: GuardDeployRequestSpec;
   readonly effectiveThreadId: string;
-  readonly queueRoot: string;
+  readonly peerPid: number;
   readonly store: GuardGrantStore;
   readonly deployAuto: GuardDeployAutoStore;
   readonly broadcastGrantsChanged: () => void;
@@ -173,10 +173,9 @@ export function tryAutoApproveDeployRequest(input: {
   input.store.tasks.registerDeployGrant({
     repo: input.deploy.repo,
     env: autoEnv,
-    threadId: input.effectiveThreadId,
     approvedVia: AUTO_DEPLOY_APPROVED_VIA,
     reason,
-    queueRoot: input.queueRoot,
+    anchorPid: input.peerPid,
     nowIso: p.approvedAt,
   });
   input.broadcastGrantsChanged();

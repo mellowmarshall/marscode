@@ -158,7 +158,7 @@ export function buildGuardApprovalPayload(
     const lines: string[] = [
       `Repo: ${repoLabel}${envSuffix}`,
       `Capabilities: ${caps.join(", ")}`,
-      targets.length > 0 ? `Targets: ${targets.join(", ")}` : "Targets: all declared in repo",
+      targets.length > 0 ? `Targets: ${targets.join(", ")}` : "Targets: any target in repo",
       `Duration: ${mins}m (revocable anytime in Settings -> Security)`,
     ];
     const summaryText = sanitizeApprovalDisplayText(req.task.summary, 200);

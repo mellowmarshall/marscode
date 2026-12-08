@@ -59,14 +59,16 @@ export interface IssueJudgement {
   readonly problems: ReadonlyArray<string>;
 }
 
-function parseVerifiedOpenIssues(env: NodeJS.ProcessEnv | undefined): ReadonlySet<number> {
+const VERIFIED_ISSUE_REF_RE = /^[a-z0-9._-]+\/[a-z0-9._-]+#[1-9]\d*$/i;
+
+function parseVerifiedOpenIssues(env: NodeJS.ProcessEnv | undefined): ReadonlySet<string> {
   if (env?.SHIP_QUEUE_CI !== "1") return new Set();
   const raw = env.SHIP_QUEUE_VERIFIED_OPEN_ISSUES?.trim() ?? "";
   if (!raw) return new Set();
-  const out = new Set<number>();
+  const out = new Set<string>();
   for (const part of raw.split(",")) {
-    const n = Number.parseInt(part.trim(), 10);
-    if (Number.isInteger(n) && n > 0) out.add(n);
+    const trimmed = part.trim().toLowerCase();
+    if (VERIFIED_ISSUE_REF_RE.test(trimmed)) out.add(trimmed);
   }
   return out;
 }
@@ -88,7 +90,9 @@ export async function judgeIssueBacked(
     options.issueState ??
     ((repo, number, signal) => ghIssueState(repo, number, signal, options.env ?? process.env));
   const lookup: IssueLookup = (repo, number, signal) =>
-    preVerified.has(number) ? Promise.resolve({ kind: "open" }) : baseLookup(repo, number, signal);
+    preVerified.has(`${repo.toLowerCase()}#${number}`)
+      ? Promise.resolve({ kind: "open" })
+      : baseLookup(repo, number, signal);
   const deadline = AbortSignal.timeout(DEADLINE_MS);
   const signal = options.signal ? AbortSignal.any([deadline, options.signal]) : deadline;
   const own = options.ownRepo?.trim() || originSlug(root);

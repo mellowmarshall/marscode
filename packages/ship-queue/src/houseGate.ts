@@ -378,39 +378,67 @@ export async function houseStages(
   onto: string,
   tipSha?: string,
 ): Promise<HouseResult> {
-  // 1. Inspect & enforce protected-diff approvals FIRST so PRs modifying `osv-scanner.toml`,
-  // `.gitleaks.toml`, or `hygiene.exceptions.json` open ONE owner modal before scanners run.
-  const protectedDiff = await checkProtectedDiffStage(deps, job, onto, tipSha);
+  // 1. Inspect protected files before running scanners. If `.gitleaks.toml` is not being edited,
+  // run the secret scan BEFORE consuming a protected-diff once grant so a leak never burns a grant.
+  const preInspect = await deps.guard.inspect({
+    worktree: job.worktree,
+    branch: job.branch,
+    baseRef: onto,
+    headSha: tipSha,
+    repo: job.repo,
+  });
+  const editsGitleaksConfig = hasApprovedGitleaksConfigPath(preInspect?.protected_paths);
+  let ranSecretScanEarly = false;
+  if (!editsGitleaksConfig) {
+    const earlyFindings = await deps.secretScan({
+      worktree: job.worktree,
+      baseSha: onto,
+    });
+    if (earlyFindings === null) {
+      appendLog(deps.root, job.id, "secret scan failed (fail-closed): no scanner on this host");
+      return { kind: "fail", reason: "house_secret_scan" };
+    }
+    if (earlyFindings.length > 0) {
+      appendLog(deps.root, job.id, earlyFindings.map((f) => f.summary).join("\n"));
+      return { kind: "fail", reason: "house_secret_scan" };
+    }
+    ranSecretScanEarly = true;
+  }
+
+  const protectedDiff = await checkProtectedDiffStage(deps, job, onto, tipSha, {
+    bundle: preInspect,
+  });
   if (protectedDiff.kind === "action") return protectedDiff.result;
 
   const approvedGitleaks = hasApprovedGitleaksConfigPath(protectedDiff.approvedPaths);
   const approvedOsv = hasApprovedOsvConfigPath(protectedDiff.approvedPaths);
 
   // 2. Secret scan (no one-click UI waiver; false positives use owner-approved `.gitleaks.toml`).
-  const findings = await deps.secretScan({
-    worktree: job.worktree,
-    baseSha: onto,
-    ...(approvedGitleaks ? { approvedGitleaksConfigFromHead: true } : {}),
-  });
-  if (findings === null) {
-    appendLog(deps.root, job.id, "secret scan failed (fail-closed): no scanner on this host");
-    return { kind: "fail", reason: "house_secret_scan" };
-  }
-  if (findings.length > 0) {
-    appendLog(deps.root, job.id, findings.map((f) => f.summary).join("\n"));
-    return { kind: "fail", reason: "house_secret_scan" };
+  if (!ranSecretScanEarly) {
+    const findings = await deps.secretScan({
+      worktree: job.worktree,
+      baseSha: onto,
+      ...(approvedGitleaks ? { approvedGitleaksConfigFromHead: true } : {}),
+    });
+    if (findings === null) {
+      appendLog(deps.root, job.id, "secret scan failed (fail-closed): no scanner on this host");
+      return { kind: "fail", reason: "house_secret_scan" };
+    }
+    if (findings.length > 0) {
+      appendLog(deps.root, job.id, findings.map((f) => f.summary).join("\n"));
+      return { kind: "fail", reason: "house_secret_scan" };
+    }
   }
   const repoStages = await runRepoHouseStages(deps, job, onto);
   if (repoStages) return repoStages;
 
   // 3. OSV vulnerability scan (uses BASE `osv-scanner.toml`, or HEAD when owner-approved; falls
-  // back to a per-advisory owner waiver modal instead of dead-ending on unwaived CVEs).
+  // back to a broker-verified per-advisory waiver modal — never trusts `job.json` waiver fields).
   if (deps.vulnerabilityScan) {
     const osv = await deps.vulnerabilityScan({
       worktree: job.worktree,
       baseSha: onto,
       ...(approvedOsv ? { approvedOsvConfigFromHead: true } : {}),
-      ...(job.granted_osv_advisories ? { waivedAdvisories: job.granted_osv_advisories } : {}),
     });
     if (osv.log) appendLog(deps.root, job.id, osv.log);
     if (osv.kind === "fail") {

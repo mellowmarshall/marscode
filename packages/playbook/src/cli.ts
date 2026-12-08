@@ -62,7 +62,7 @@ const today = () => new Date().toISOString().slice(0, 10);
  * and tells its CI steps (SHIP_QUEUE_OWNER_APPROVED=1); a run by hand only reads that approval.
  */
 function ownerApproved(root: string, command: ReadonlyArray<string>, io: CliIo): OverrideAsk {
-  return async () => {
+  return async (reason) => {
     if (io.env.SHIP_QUEUE_CI === "1") {
       if (io.env.SHIP_QUEUE_OWNER_APPROVED !== "1") return false;
       const rawGates = io.env.SHIP_QUEUE_APPROVED_GATES?.trim();
@@ -73,7 +73,13 @@ function ownerApproved(root: string, command: ReadonlyArray<string>, io: CliIo):
           .map((g) => g.trim())
           .filter(Boolean),
       );
-      return gates.has("playbook-declaration") || gates.has("exceptions");
+      if (reason.startsWith("exceptions:")) {
+        return gates.has("allowlist") || gates.has("host-guards");
+      }
+      if (reason.startsWith("ratchet:")) {
+        return gates.has("playbook-declaration");
+      }
+      return gates.has("playbook-declaration") || gates.has("allowlist");
     }
     const bundle = inspectWorktreeBundle({ guard: "playbook", command, cwd: root });
     if (!bundle) return false;

@@ -318,4 +318,75 @@ printf '{"type":"turn.completed"}\\n'
       /can be amended/,
     );
   });
+
+  it("maps SHIP_QUEUE_APPROVED_GATES strictly between exceptions (allowlist) and ratchet (playbook-declaration)", async () => {
+    const repo = makeFixtureRepo();
+    repo.write(".gitignore", ".playbook/\n");
+    repo.writeJson("playbook.json", evidenceDeclaration());
+    repo.writeJson("fleet.json", starterShape("sample-repo"));
+    repo.write("playbook/PLAYBOOK.md", fixturePlaybookMd());
+    repo.write("src/a.ts", "export const a = 1;\n");
+    repo.writeJson("host-guards/exceptions.json", { repos: {} });
+    const base = repo.commit("base");
+    repo.branch("feat/gate-mapping");
+    repo.writeJson("host-guards/exceptions.json", {
+      repos: { "acme/demo": { size: "owner approved" } },
+    });
+    repo.commit("add exception entry");
+    writeEvidence(repo, "size");
+
+    const statusOf = (jsonOut: string, name: string) =>
+      (
+        JSON.parse(jsonOut) as {
+          results: Array<{ check: string; status: string; summary: string }>;
+        }
+      ).results.find((r) => r.check === name);
+
+    const baseEnv: Record<string, string> = {
+      SHIP_QUEUE_CI: "1",
+      SHIP_QUEUE_OWNER_APPROVED: "1",
+      SHIP_QUEUE_BASE_SHA: base,
+    };
+    const withAllowlist = await cli(repo.root, ["check", "--json", "size"], {
+      ...baseEnv,
+      SHIP_QUEUE_APPROVED_GATES: "allowlist",
+    });
+    expect(withAllowlist.code, withAllowlist.out).toBe(0);
+    expect(statusOf(withAllowlist.out, "exceptions")).toMatchObject({
+      status: "PASS",
+      summary: expect.stringContaining("under the owner's approval"),
+    });
+
+    const withOsvOnly = await cli(repo.root, ["check", "--json", "size"], {
+      ...baseEnv,
+      SHIP_QUEUE_APPROVED_GATES: "osv",
+    });
+    expect(withOsvOnly.code).toBe(1);
+    expect(statusOf(withOsvOnly.out, "exceptions")?.status).toBe("FAIL");
+
+    // Now loosen playbook.json ratchet: allowlist must NOT approve ratchet, playbook-declaration MUST.
+    const head = evidenceDeclaration() as { contracts: Record<string, unknown> };
+    const { optimization: _dropped, ...kept } = head.contracts;
+    repo.writeJson("playbook.json", { ...head, contracts: kept });
+    repo.writeJson("host-guards/exceptions.json", { repos: {} });
+    repo.commit("loosen playbook declaration");
+    writeEvidence(repo, "size");
+
+    const ratchetWithAllowlist = await cli(repo.root, ["check", "--json", "size"], {
+      ...baseEnv,
+      SHIP_QUEUE_APPROVED_GATES: "allowlist",
+    });
+    expect(ratchetWithAllowlist.code).toBe(1);
+    expect(statusOf(ratchetWithAllowlist.out, "ratchet")?.status).toBe("FAIL");
+
+    const ratchetWithDeclaration = await cli(repo.root, ["check", "--json", "size"], {
+      ...baseEnv,
+      SHIP_QUEUE_APPROVED_GATES: "playbook-declaration",
+    });
+    expect(ratchetWithDeclaration.code, ratchetWithDeclaration.out).toBe(0);
+    expect(statusOf(ratchetWithDeclaration.out, "ratchet")).toMatchObject({
+      status: "PASS",
+      summary: expect.stringContaining("under the owner's approval"),
+    });
+  });
 });

@@ -6,10 +6,12 @@ import * as NodePath from "node:path";
 
 import type { SubcommandIo } from "./cliSubcommands.ts";
 import {
+  finalizeDeployState,
   loadDeployRepo,
   prepareCleanDeployWorktree,
   resolveDeployTargetEnv,
-  verifyDeployApprovalInput,
+  updateStateAfterStep,
+  verifyDeployApprovalForRun,
   type DeployRepo,
 } from "./deployCheckout.ts";
 import {
@@ -25,7 +27,6 @@ import {
   writeRepoDeployState,
   type DeployEnvTarget,
   type RepoDeployRun,
-  type RepoDeployState,
 } from "./deployState.ts";
 import { defaultPassDeps, runPass } from "./passCli.ts";
 import { runPassRun } from "./passRun.ts";
@@ -142,72 +143,6 @@ async function runDeployStepCommand(input: {
   }
 }
 
-function updateStateAfterStep(input: {
-  readonly root: string;
-  readonly repo: DeployRepo;
-  readonly stepEnv: "default" | "test" | "prod";
-  readonly now: string;
-}): RepoDeployState {
-  const existing = readRepoDeployState(input.root, input.repo.repoKey);
-  const base: RepoDeployState = existing ?? {
-    version: 1,
-    repo: input.repo.repoKey,
-    primary: input.repo.primary,
-  };
-  const next: RepoDeployState = {
-    ...base,
-    primary: input.repo.primary,
-    ...(input.stepEnv === "test"
-      ? { testSha: input.repo.sha, testDeployedAt: input.now }
-      : input.stepEnv === "prod"
-        ? { prodSha: input.repo.sha, prodDeployedAt: input.now }
-        : { defaultSha: input.repo.sha, defaultDeployedAt: input.now }),
-  };
-  writeRepoDeployState(input.root, input.repo.repoKey, next);
-  return next;
-}
-
-function finalizeDeployState(input: {
-  readonly root: string;
-  readonly repo: DeployRepo;
-  readonly runRecord: RepoDeployRun;
-  readonly ok: boolean;
-  readonly exitCode: number;
-  readonly error?: string | undefined;
-  readonly now: string;
-}): void {
-  const existing = readRepoDeployState(input.root, input.repo.repoKey);
-  const base: RepoDeployState = existing ?? {
-    version: 1,
-    repo: input.repo.repoKey,
-    primary: input.repo.primary,
-  };
-  const finished: RepoDeployRun = {
-    ...input.runRecord,
-    status: input.ok ? "done" : "failed",
-    endedAt: input.now,
-    exitCode: input.exitCode,
-    ...(input.error ? { error: input.error } : {}),
-  };
-  let nextPrompt = base.prompt ?? null;
-  if (input.ok && nextPrompt && nextPrompt.sha === input.repo.sha) {
-    const clearPrompt =
-      input.runRecord.env === "default" ||
-      input.runRecord.env === "prod" ||
-      input.runRecord.env === "both" ||
-      (input.runRecord.env === "test" &&
-        (!input.repo.targets.prod || base.prodSha === input.repo.sha));
-    if (clearPrompt) nextPrompt = null;
-  }
-  writeRepoDeployState(input.root, input.repo.repoKey, {
-    ...base,
-    primary: input.repo.primary,
-    prompt: nextPrompt,
-    activeRun: null,
-    lastRun: finished,
-  });
-}
-
 async function runDeployGateIfDeclared(input: {
   readonly root: string;
   readonly repo: DeployRepo;
@@ -284,23 +219,20 @@ export async function executeRepoDeploy(input: ExecuteDeployInput): Promise<Exec
     return earlyFail(error, 1, { repo: loaded.repoKey, env: resolved.env, sha: loaded.sha });
   }
 
-  if (input.approvalFile?.trim()) {
-    const clockMs = Date.parse(input.deps.clock.now());
-    const verified = verifyDeployApprovalInput({
-      approvalFile: input.approvalFile.trim(),
+  const verified = verifyDeployApprovalForRun({
+    approvalFile: input.approvalFile,
+    repo: loaded.repoKey,
+    env: resolved.env,
+    commitSha: loaded.sha,
+    pubkeyPath: input.deps.deployApprovalPubkeyPath,
+    clockNowIso: input.deps.clock.now(),
+  });
+  if (!verified.ok) {
+    return earlyFail(verified.error, 1, {
       repo: loaded.repoKey,
       env: resolved.env,
-      commitSha: loaded.sha,
-      pubkeyPath: input.deps.deployApprovalPubkeyPath,
-      ...(Number.isFinite(clockMs) ? { nowMs: clockMs } : {}),
+      sha: loaded.sha,
     });
-    if (!verified.ok) {
-      return earlyFail(verified.error, 1, {
-        repo: loaded.repoKey,
-        env: resolved.env,
-        sha: loaded.sha,
-      });
-    }
   }
 
   const lockPath = repoDeployLockPath(input.root, loaded.repoKey);

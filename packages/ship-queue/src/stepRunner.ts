@@ -63,7 +63,7 @@ export interface StepJobContext {
   /** The owner approved this job's protected diff at the house gate: `playbook check` reads it. */
   readonly ownerApproved?: boolean | undefined;
   readonly approvedGates?: ReadonlyArray<string> | undefined;
-  readonly verifiedOpenIssues?: ReadonlyArray<number> | undefined;
+  readonly verifiedOpenIssues?: ReadonlyArray<string> | undefined;
   /** `ship_ci_env`, relative to the worktree: a CI step's shell sources it first. */
   readonly ciEnvFile?: string | undefined;
   /** The PR body a CI step reads (SHIP_QUEUE_BODYFILE); absent for a gate that gets none. */

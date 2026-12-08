@@ -13,7 +13,6 @@ import {
   type ActiveTaskGrant,
   type GuardTaskSpec,
 } from "@t3tools/guard-protocol/task-grant";
-import { readRepoDeployState } from "@t3tools/ship-queue/deployState";
 
 import { canonicalCwd } from "./GuardSocketPath.ts";
 
@@ -43,7 +42,6 @@ export interface StoredTaskGrant {
   readonly expiresAt: string;
   readonly expiresAtMs: number;
   readonly isDeployGrant: boolean;
-  readonly queueRoot?: string | undefined;
   anchorPid?: number | undefined;
   anchorStartTicks?: string | undefined;
   useCount: number;
@@ -87,6 +85,7 @@ function defaultIsLinuxPidDescendant(
   if (!Number.isInteger(ancestorPid) || ancestorPid <= 1 || ancestorPid === process.pid) {
     return false;
   }
+  if (!ancestorStartTicks) return false;
   if (!NodeFS.existsSync("/proc/self/stat")) return false;
   const seen = new Set<number>();
   let cur = peerPid;
@@ -95,12 +94,24 @@ function defaultIsLinuxPidDescendant(
     const stat = readLinuxProcStat(cur);
     if (!stat) return false;
     if (cur === ancestorPid) {
-      if (ancestorStartTicks && stat.startTicks !== ancestorStartTicks) return false;
-      return true;
+      return stat.startTicks === ancestorStartTicks;
     }
     cur = stat.ppid;
   }
   return false;
+}
+
+export function resolveGitRepoRoot(rawCwd: string): string {
+  if (!rawCwd) return "";
+  let cur = canonicalCwd(rawCwd);
+  for (let depth = 0; depth < 32; depth += 1) {
+    if (!cur || cur === NodePath.parse(cur).root) return "";
+    if (NodeFS.existsSync(NodePath.join(cur, ".git"))) return cur;
+    const parent = NodePath.dirname(cur);
+    if (parent === cur) return "";
+    cur = parent;
+  }
+  return "";
 }
 
 function isPathWithin(childPath: string, rootPath: string): boolean {
@@ -131,9 +142,11 @@ function toPublicTaskGrant(g: StoredTaskGrant): ActiveTaskGrant {
 export class GuardTaskGrants {
   private readonly grants = new Map<string, StoredTaskGrant>();
   private readonly isPidDescendant: PidDescendantChecker;
+  private readonly usesCustomPidChecker: boolean;
 
   constructor(options?: { readonly isPidDescendant?: PidDescendantChecker | undefined }) {
     this.isPidDescendant = options?.isPidDescendant ?? defaultIsLinuxPidDescendant;
+    this.usesCustomPidChecker = options?.isPidDescendant !== undefined;
   }
 
   get size(): number {
@@ -159,7 +172,6 @@ export class GuardTaskGrants {
     readonly approvedVia: string;
     readonly nowIso?: string | undefined;
     readonly isDeployGrant?: boolean | undefined;
-    readonly queueRoot?: string | undefined;
     readonly anchorPid?: number | undefined;
     readonly anchorStartTicks?: string | undefined;
   }): StoredTaskGrant | null {
@@ -176,11 +188,13 @@ export class GuardTaskGrants {
         : `${TASK_GRANT_PREFIX}${NodeCrypto.randomBytes(12).toString("hex")}`;
     const createdAt = new Date(nowMs).toISOString();
     const expiresAtMs = nowMs + ttlMs;
+    const isDeployGrant = input.isDeployGrant === true;
+    const verifiedRepoRoot = input.cwd ? resolveGitRepoRoot(input.cwd) : "";
     const stored: StoredTaskGrant = {
       grantId,
-      threadId: sanitizeText(input.threadId, 128),
+      threadId: isDeployGrant ? "" : sanitizeText(input.threadId, 128),
       repo: normalizeRepoSlug(input.task.repo),
-      cwd: input.cwd ? canonicalCwd(input.cwd) : "",
+      cwd: verifiedRepoRoot,
       capabilities: [...input.task.capabilities],
       targets: [...input.task.targets],
       ...(input.task.env ? { env: input.task.env } : {}),
@@ -190,8 +204,7 @@ export class GuardTaskGrants {
       createdAt,
       expiresAt: new Date(expiresAtMs).toISOString(),
       expiresAtMs,
-      isDeployGrant: input.isDeployGrant === true,
-      ...(input.queueRoot ? { queueRoot: input.queueRoot } : {}),
+      isDeployGrant,
       ...(input.anchorPid && input.anchorPid > 1 ? { anchorPid: input.anchorPid } : {}),
       ...(input.anchorStartTicks ? { anchorStartTicks: input.anchorStartTicks } : {}),
       useCount: 0,
@@ -204,19 +217,28 @@ export class GuardTaskGrants {
   registerDeployGrant(input: {
     readonly repo: string;
     readonly env: string;
-    readonly threadId: string;
     readonly approvedVia: string;
     readonly reason: string;
-    readonly queueRoot?: string | undefined;
     readonly anchorPid?: number | undefined;
     readonly anchorStartTicks?: string | undefined;
     readonly nowIso?: string | undefined;
   }): StoredTaskGrant | null {
     const repo = normalizeRepoSlug(input.repo);
     if (!repo) return null;
+    if (!input.anchorPid || !Number.isInteger(input.anchorPid) || input.anchorPid <= 1) {
+      return null;
+    }
+    const onLinuxProc = NodeFS.existsSync("/proc/self/stat");
+    const anchorStartTicks =
+      input.anchorStartTicks ||
+      (onLinuxProc ? readLinuxProcStat(input.anchorPid)?.startTicks : undefined) ||
+      undefined;
+    if (onLinuxProc && !this.usesCustomPidChecker && !anchorStartTicks) {
+      return null;
+    }
     const env = sanitizeText(input.env, 32).toLowerCase() || "default";
     return this.put({
-      threadId: input.threadId,
+      threadId: "",
       task: {
         repo,
         capabilities: DEPLOY_TASK_CAPABILITIES,
@@ -229,29 +251,14 @@ export class GuardTaskGrants {
       approvedVia: input.approvedVia,
       nowIso: input.nowIso,
       isDeployGrant: true,
-      queueRoot: input.queueRoot,
       anchorPid: input.anchorPid,
-      anchorStartTicks: input.anchorStartTicks,
+      anchorStartTicks,
     });
   }
 
-  attachDeployAnchor(grantId: string, anchorPid: number, anchorStartTicks?: string): void {
-    const grant = this.grants.get(grantId);
-    if (!grant || !grant.isDeployGrant || anchorPid <= 1) return;
-    grant.anchorPid = anchorPid;
-    if (anchorStartTicks) grant.anchorStartTicks = anchorStartTicks;
-  }
-
   private matchesDeployDescendant(grant: StoredTaskGrant, peerPid: number | undefined): boolean {
-    if (!grant.isDeployGrant || !peerPid || peerPid <= 1) return false;
-    if (grant.anchorPid && this.isPidDescendant(peerPid, grant.anchorPid, grant.anchorStartTicks)) {
-      return true;
-    }
-    if (!grant.queueRoot) return false;
-    const state = readRepoDeployState(grant.queueRoot, grant.repo);
-    const holder = state?.activeRun?.status === "running" ? state.activeRun.holder : undefined;
-    if (!holder || holder.pid <= 1) return false;
-    return this.isPidDescendant(peerPid, holder.pid, holder.startTicks ?? undefined);
+    if (!grant.isDeployGrant || !peerPid || peerPid <= 1 || !grant.anchorPid) return false;
+    return this.isPidDescendant(peerPid, grant.anchorPid, grant.anchorStartTicks);
   }
 
   lookup(query: {
@@ -268,13 +275,19 @@ export class GuardTaskGrants {
     const queryCwd = query.cwd ? canonicalCwd(query.cwd) : "";
     let matched: StoredTaskGrant | null = null;
     for (const grant of this.grants.values()) {
-      const viaThread = Boolean(query.threadId && grant.threadId === query.threadId);
+      const viaThread =
+        !grant.isDeployGrant && Boolean(query.threadId && grant.threadId === query.threadId);
       const viaDeploy = !viaThread && this.matchesDeployDescendant(grant, query.peerPid);
       if (!viaThread && !viaDeploy) continue;
       const inferredRepo =
         query.repo ||
         (viaDeploy ? grant.repo : "") ||
-        (grant.cwd && queryCwd && isPathWithin(queryCwd, grant.cwd) ? grant.repo : "");
+        (grant.cwd &&
+        queryCwd &&
+        NodeFS.existsSync(NodePath.join(grant.cwd, ".git")) &&
+        isPathWithin(queryCwd, grant.cwd)
+          ? grant.repo
+          : "");
       if (
         taskGrantMatchesQuery(grant, {
           guard: query.guard,
@@ -303,5 +316,18 @@ export class GuardTaskGrants {
 
   revoke(grantId: string): boolean {
     return this.grants.delete(grantId);
+  }
+
+  revokeDeployForAnchor(anchorPid: number, repo?: string): number {
+    if (!Number.isInteger(anchorPid) || anchorPid <= 1) return 0;
+    const targetRepo = repo ? normalizeRepoSlug(repo) : "";
+    let removed = 0;
+    for (const [id, grant] of this.grants) {
+      if (!grant.isDeployGrant || grant.anchorPid !== anchorPid) continue;
+      if (targetRepo && grant.repo !== targetRepo) continue;
+      this.grants.delete(id);
+      removed += 1;
+    }
+    return removed;
   }
 }

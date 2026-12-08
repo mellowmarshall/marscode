@@ -82,7 +82,6 @@ export const handleShipQueueRoute = Effect.fn("DevtoolsShipQueueRoutes.handle")(
       broker.registerDeployTaskGrant({
         repo: res.data.repo,
         env: res.data.env,
-        threadId,
         approvedVia: `${session.method}:${session.subject}`,
         reason: `deploy triggered in T3 Code (${res.data.env})`,
         anchorPid: res.data.holderPid,

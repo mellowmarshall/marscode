@@ -336,6 +336,11 @@ export async function runPostMergeDeploy(input: {
         return;
       } finally {
         cleanupManagedDeployApprovalFile(deps.root, repoKey, approvalFile);
+        try {
+          await deps.onDeployFinished?.({ repo: repoKey, jobId: job.id });
+        } catch {
+          // best-effort grant cleanup after deploy finishes
+        }
       }
     }
   } catch (err) {

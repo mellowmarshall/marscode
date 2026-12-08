@@ -143,7 +143,7 @@ export function buildRemoteEnvAllowlistScript(options: StepEnvOptions = {}): str
 export function stepApprovalEnv(input: {
   readonly ownerApproved?: boolean | undefined;
   readonly approvedGates?: ReadonlyArray<string> | undefined;
-  readonly verifiedOpenIssues?: ReadonlyArray<number> | undefined;
+  readonly verifiedOpenIssues?: ReadonlyArray<string> | undefined;
 }): Record<string, string> {
   const out: Record<string, string> = {};
   const gates = (input.approvedGates ?? []).map((g) => g.trim()).filter(Boolean);
@@ -151,9 +151,11 @@ export function stepApprovalEnv(input: {
     out.SHIP_QUEUE_OWNER_APPROVED = "1";
     if (gates.length > 0) out.SHIP_QUEUE_APPROVED_GATES = [...new Set(gates)].toSorted().join(",");
   }
-  const issues = (input.verifiedOpenIssues ?? []).filter((n) => Number.isInteger(n) && n > 0);
+  const issues = (input.verifiedOpenIssues ?? [])
+    .map((entry) => entry.trim().toLowerCase())
+    .filter((entry) => /^[^/\s#]+\/[^/\s#]+#\d+$/.test(entry));
   if (issues.length > 0) {
-    out.SHIP_QUEUE_VERIFIED_OPEN_ISSUES = [...new Set(issues)].toSorted((a, b) => a - b).join(",");
+    out.SHIP_QUEUE_VERIFIED_OPEN_ISSUES = [...new Set(issues)].toSorted().join(",");
   }
   return out;
 }

@@ -1,6 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off - Helpers for ship-queue house stages: protected-diff & OSV approval checks and repo house stages.
 import * as NodePath from "node:path";
 
+import type { WireGuardBundle } from "@t3tools/guard-protocol/bundle-inspect";
 import { computeOsvWaiverKey } from "@t3tools/guard-protocol/digests";
 
 import type { ShipDeclaration } from "./declaration.ts";
@@ -38,6 +39,7 @@ export async function checkProtectedDiffStage(
   job: JobRecord,
   onto: string,
   tipSha?: string,
+  preInspected?: { readonly bundle: WireGuardBundle | undefined },
 ): Promise<
   | {
       readonly kind: "ok";
@@ -46,13 +48,15 @@ export async function checkProtectedDiffStage(
     }
   | { readonly kind: "action"; readonly result: Extract<HouseResult, { readonly kind: "action" }> }
 > {
-  const bundle = await deps.guard.inspect({
-    worktree: job.worktree,
-    branch: job.branch,
-    baseRef: onto,
-    headSha: tipSha,
-    repo: job.repo,
-  });
+  const bundle = preInspected
+    ? preInspected.bundle
+    : await deps.guard.inspect({
+        worktree: job.worktree,
+        branch: job.branch,
+        baseRef: onto,
+        headSha: tipSha,
+        repo: job.repo,
+      });
   if (!bundle) {
     return {
       kind: "ok",
@@ -176,8 +180,6 @@ export async function checkOrRequestOsvWaiver(
     consume: true,
   });
   if (grant.ok) {
-    const merged = [...new Set([...(job.granted_osv_advisories ?? []), ...advisories])].toSorted();
-    updateJob(deps.root, job.id, { granted_osv_advisories: merged });
     mark(deps.root, job.id, `OSV advisories waived by owner: ${advisories.join(", ")}`);
     return { kind: "waived" };
   }

@@ -52,14 +52,16 @@ export async function readShipDeclaration(
 }
 
 const OPEN_ISSUE_NUM_RE = /#(\d+)\b/g;
+/** Worker-local cache keyed by `jobId:playbookBlobSha`; never read from agent-writable `job.json`. */
+const verifiedOpenIssuesCache = new Map<string, ReadonlyArray<string>>();
+const MAX_VERIFIED_ISSUES_CACHE = 64;
 
 async function collectVerifiedOpenIssues(
   deps: ShipQueueDeps,
   job: JobRecord,
+  ghRepo: string,
   rebase: { readonly onto: string; readonly head: string },
-): Promise<ReadonlyArray<number>> {
-  const existing = readJob(deps.root, job.id)?.verified_open_issues;
-  if (existing !== undefined) return existing;
+): Promise<ReadonlyArray<string>> {
   const diff = await gitOut(deps.run, job.worktree, [
     "diff",
     "--name-only",
@@ -68,23 +70,36 @@ async function collectVerifiedOpenIssues(
     "playbook.json",
   ]);
   if (!diff?.trim()) return [];
+  const blobSha =
+    (await gitOut(deps.run, job.worktree, ["rev-parse", `${rebase.head}:playbook.json`]))?.trim() ??
+    rebase.head;
+  const cacheKey = `${job.id}:${ghRepo.toLowerCase()}:${blobSha}`;
+  const cached = verifiedOpenIssuesCache.get(cacheKey);
+  if (cached !== undefined) return cached;
   try {
     const decision = await evaluatePlaybookDeclarationApproval({
       root: job.worktree,
       baseRef: rebase.onto,
       tipSha: rebase.head,
-      ownRepo: job.repo,
+      ownRepo: ghRepo,
       signal: AbortSignal.timeout(10_000),
     });
-    const nums = new Set<number>();
+    const repoLower = ghRepo.trim().toLowerCase();
+    const refs = new Set<string>();
     for (const item of decision.accepted ?? []) {
       for (const match of item.matchAll(OPEN_ISSUE_NUM_RE)) {
         const n = Number.parseInt(match[1] ?? "", 10);
-        if (Number.isInteger(n) && n > 0) nums.add(n);
+        if (Number.isInteger(n) && n > 0 && repoLower.includes("/")) {
+          refs.add(`${repoLower}#${n}`);
+        }
       }
     }
-    const verified = [...nums].toSorted((a, b) => a - b);
-    if (verified.length > 0) updateJob(deps.root, job.id, { verified_open_issues: verified });
+    const verified = [...refs].toSorted();
+    if (verifiedOpenIssuesCache.size >= MAX_VERIFIED_ISSUES_CACHE) {
+      const oldest = verifiedOpenIssuesCache.keys().next().value;
+      if (oldest !== undefined) verifiedOpenIssuesCache.delete(oldest);
+    }
+    verifiedOpenIssuesCache.set(cacheKey, verified);
     return verified;
   } catch {
     return [];
@@ -114,7 +129,8 @@ export async function prepareStepTree(
     return { ok: false, error: extracted.error ?? "base step tree extract failed" };
   NodeFS.mkdirSync(NodePath.join(jobDir(deps.root, job.id), "work"), { recursive: true });
   const freshJob = readJob(deps.root, job.id);
-  const verifiedOpenIssues = await collectVerifiedOpenIssues(deps, job, rebase);
+  const ghRepo = decl.ghRepo || job.repo;
+  const verifiedOpenIssues = await collectVerifiedOpenIssues(deps, job, ghRepo, rebase);
   return {
     ok: true,
     ctx: {
@@ -127,7 +143,7 @@ export async function prepareStepTree(
       baseSha: rebase.onto,
       ontoSha: rebase.onto,
       tipSha: rebase.head,
-      ghRepo: decl.ghRepo || job.repo,
+      ghRepo,
       queueRoot: deps.root,
       stepTree,
       dataRoot: extra.dataRoot,

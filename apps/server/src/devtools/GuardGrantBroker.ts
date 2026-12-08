@@ -385,7 +385,6 @@ export class GuardGrantBroker {
   registerDeployTaskGrant(input: {
     readonly repo: string;
     readonly env: string;
-    readonly threadId?: string | undefined;
     readonly approvedVia: string;
     readonly reason: string;
     readonly anchorPid?: number | undefined;
@@ -394,10 +393,8 @@ export class GuardGrantBroker {
     const grant = this.store.tasks.registerDeployGrant({
       repo: input.repo,
       env: input.env,
-      threadId: input.threadId ?? "",
       approvedVia: input.approvedVia,
       reason: input.reason,
-      queueRoot: this.queueWorkerTrust.queueRoot,
       anchorPid: input.anchorPid,
       anchorStartTicks: input.anchorStartTicks,
     });
@@ -411,7 +408,6 @@ export class GuardGrantBroker {
         pending: this.pending,
         store: this.store,
         deployAuto: this.deployAuto,
-        queueRoot: this.queueWorkerTrust.queueRoot,
         grantTtlMs: this.defaultGrantTtlMs,
         broadcastGrantsChanged: () => void this.broadcastGrantsChanged(),
         flushPendingSockets: (entry, decision, payload, reason) =>

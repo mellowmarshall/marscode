@@ -31,7 +31,6 @@ export interface GuardResolverContext {
   readonly pending: Map<string, PendingEntry>;
   readonly store: GuardGrantStore;
   readonly deployAuto: GuardDeployAutoStore;
-  readonly queueRoot: string;
   readonly grantTtlMs: number;
   readonly broadcastGrantsChanged: () => void;
   readonly flushPendingSockets: (
@@ -176,10 +175,9 @@ function resolveDeployGuardRequest(
   ctx.store.tasks.registerDeployGrant({
     repo: deploy.repo,
     env: deployEnv,
-    threadId: req.threadId,
     approvedVia,
     reason,
-    queueRoot: ctx.queueRoot,
+    anchorPid: req.pid,
     nowIso,
   });
   ctx.broadcastGrantsChanged();

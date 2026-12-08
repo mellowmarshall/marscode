@@ -3,7 +3,12 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
-import { checkGuardGrant, requestGuardGrant, useGuardGrant } from "@t3tools/guard-protocol/client";
+import {
+  checkGuardGrant,
+  notifyGuardDeployDone,
+  requestGuardGrant,
+  useGuardGrant,
+} from "@t3tools/guard-protocol/client";
 import { canonicalProtectedDiffSha256 } from "@t3tools/guard-protocol/digests";
 import { createJob } from "@t3tools/ship-queue/jobStore";
 import { protectedDiffDigest } from "@t3tools/ship-queue/houseGate";
@@ -135,19 +140,37 @@ describe("GuardTaskGrants and broker consolidation", () => {
     }
   });
 
-  it("matches deploy descendant PIDs without any env token and rejects unrelated PIDs", () => {
+  it("matches deploy descendant PIDs only (never threadId), requires anchorPid, and revokes on deploy_done", async () => {
     const tasks = new GuardTaskGrants({
       isPidDescendant: (peerPid, ancestorPid) => peerPid === 9001 && ancestorPid === 8000,
     });
+    expect(
+      tasks.registerDeployGrant({
+        repo: "example-org/example-app",
+        env: "test",
+        approvedVia: "session:owner",
+        reason: "missing anchor",
+      }),
+    ).toBeNull();
     const grant = tasks.registerDeployGrant({
       repo: "example-org/example-app",
       env: "test",
-      threadId: "",
       approvedVia: "session:owner",
       reason: "deploy approved",
       anchorPid: 8000,
     });
     expect(grant).not.toBeNull();
+    expect(grant?.threadId).toBe("");
+    // Agent threadId without a verified descendant PID NEVER matches a deploy grant.
+    expect(
+      tasks.lookup({
+        guard: "fly-deploy",
+        repo: "example-org/example-app",
+        threadId: "thread-agent",
+        peerPid: 9002,
+      }),
+    ).toBeNull();
+    // Descendant PID of anchorPid DOES match.
     expect(
       tasks.lookup({
         guard: "fly-deploy",
@@ -155,13 +178,115 @@ describe("GuardTaskGrants and broker consolidation", () => {
         peerPid: 9001,
       })?.grantId,
     ).toBe(grant!.grantId);
+    // Revoking by anchorPid terminates access immediately.
+    expect(tasks.revokeDeployForAnchor(8000, "example-org/example-app")).toBe(1);
     expect(
       tasks.lookup({
         guard: "fly-deploy",
         threadId: "",
-        peerPid: 9002,
+        peerPid: 9001,
       }),
     ).toBeNull();
+
+    // Live socket op=deploy_done revokes a registered deploy grant for peerPid.
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-deploy-done-"));
+    tmpDirs.push(dir);
+    const socketPath = NodePath.join(dir, "guard.sock");
+    const broker = new GuardGrantBroker({
+      socketPath,
+      auditLogPath: NodePath.join(dir, "audit.jsonl"),
+      signingStateDir: NodePath.join(dir, "signing"),
+      resolvePeerThreadId: async () => ({
+        verified: true,
+        peerPid: process.pid,
+        threadId: "",
+      }),
+    });
+    await broker.start("linux");
+    try {
+      const reg = broker.registerDeployTaskGrant({
+        repo: "example-org/example-app",
+        env: "test",
+        approvedVia: "session:owner",
+        reason: "live deploy",
+        anchorPid: process.pid,
+      });
+      expect(reg).not.toBeNull();
+      expect((await broker.listActiveGrants()).some((g) => g.grantId === reg!.grantId)).toBe(true);
+      const done = await notifyGuardDeployDone({ repo: "example-org/example-app", socketPath });
+      expect(done.ok).toBe(true);
+      expect(done.revoked).toBe(1);
+      expect((await broker.listActiveGrants()).some((g) => g.grantId === reg!.grantId)).toBe(false);
+    } finally {
+      await broker.close();
+    }
+  });
+
+  it("refuses non-repo cwds for gh task grants and never infers repo from parent directories", async () => {
+    const dir = NodeFS.realpathSync(
+      NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-task-cwd-")),
+    );
+    tmpDirs.push(dir);
+    const otherRepo = NodePath.join(dir, "other-repo");
+    NodeFS.mkdirSync(NodePath.join(otherRepo, ".git"), { recursive: true });
+
+    const tasks = new GuardTaskGrants();
+    const stored = tasks.put({
+      threadId: "thread-gh",
+      cwd: dir,
+      task: {
+        repo: "example-org/example-app",
+        capabilities: ["gh"],
+        targets: [],
+        summary: "gh task",
+        ttlMs: 60_000,
+      },
+      reason: "test",
+      approvedVia: "test",
+    });
+    expect(stored?.cwd).toBe("");
+    // Must not match a gh query in a child repo when grant cwd was outside a git repo.
+    expect(
+      tasks.lookup({
+        guard: "gh",
+        cwd: otherRepo,
+        threadId: "thread-gh",
+      }),
+    ).toBeNull();
+
+    const socketPath = NodePath.join(dir, "guard.sock");
+    const broker = new GuardGrantBroker({
+      socketPath,
+      auditLogPath: NodePath.join(dir, "audit.jsonl"),
+      signingStateDir: NodePath.join(dir, "signing"),
+      resolvePeerThreadId: async () => ({
+        verified: true,
+        peerPid: process.pid,
+        threadId: "thread-gh",
+      }),
+    });
+    await broker.start("linux");
+    try {
+      const rejected = await requestGuardGrant({
+        guard: "task",
+        command: ["marscode-guard", "task-grant", "example-org/example-app"],
+        cwd: dir,
+        refusal: "gh task outside repo",
+        task: {
+          repo: "example-org/example-app",
+          capabilities: ["gh"],
+          targets: [],
+          summary: "gh task",
+          ttlMs: 60_000,
+        },
+        wait: false,
+        socketPath,
+      });
+      expect(rejected.ok).toBe(false);
+      expect(rejected.error).toContain("git repository");
+    } finally {
+      await broker.close();
+    }
   });
 
   it("persists GuardJobBindings across restarts and supports system auto_deps bindings", () => {

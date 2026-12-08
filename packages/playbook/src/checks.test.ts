@@ -305,6 +305,36 @@ describe("playbook check (evidence-only) on a real worktree", () => {
       accepted: ["'src/a.ts' (#42)"],
     });
 
+    // Worker-verified open issues are strictly repo-qualified (`owner/repo#N`) under SHIP_QUEUE_CI=1.
+    const verifiedSameRepo = await evaluatePlaybookDeclarationApproval({
+      root: repo.root,
+      baseRef: base,
+      ownRepo: "example-org/example-repo",
+      bypasses: {},
+      env: {
+        ...NO_BROKER_ENV,
+        SHIP_QUEUE_CI: "1",
+        SHIP_QUEUE_VERIFIED_OPEN_ISSUES: "example-org/example-repo#42",
+      },
+      issueState: async () => ({ kind: "closed" }),
+    });
+    expect(verifiedSameRepo.requiresApproval).toBe(false);
+
+    const verifiedOtherRepo = await evaluatePlaybookDeclarationApproval({
+      root: repo.root,
+      baseRef: base,
+      ownRepo: "example-org/example-repo",
+      bypasses: {},
+      env: {
+        ...NO_BROKER_ENV,
+        SHIP_QUEUE_CI: "1",
+        SHIP_QUEUE_VERIFIED_OPEN_ISSUES: "other-org/other-repo#42,42",
+      },
+      issueState: async () => ({ kind: "closed" }),
+    });
+    expect(verifiedOtherRepo.requiresApproval).toBe(true);
+    expect(verifiedOtherRepo.reasons[0]).toContain("issue #42 is closed");
+
     const closedIssue = await evaluatePlaybookDeclarationApproval({
       root: repo.root,
       baseRef: base,

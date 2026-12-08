@@ -547,12 +547,16 @@ describe("Pi tool discovery permissions", () => {
         "async function",
       ),
     );
+    type LocalToolCallHook = (
+      event: { toolName: string; input: unknown },
+      ctx: { ui: { confirm: (title: string) => Promise<boolean> } },
+    ) => Promise<{ block: true; reason: string } | undefined>;
     const loadToolCall = async (env: Record<string, string>) => {
-      let toolCall: ToolCallHook | undefined;
+      let toolCall: LocalToolCallHook | undefined;
       await NodeVM.runInNewContext(`${source}\nt3McpExtension(pi)`, {
         process: { env },
         pi: {
-          on: (name: string, handler: ToolCallHook) => {
+          on: (name: string, handler: LocalToolCallHook) => {
             if (name === "tool_call") toolCall = handler;
           },
           registerCommand: () => {},

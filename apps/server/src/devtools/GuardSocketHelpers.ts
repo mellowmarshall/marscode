@@ -76,9 +76,9 @@ export function planMatchesValidatedCommand(
   );
 }
 
-/** Handles `identify`, `bind_job`, and `job_merged` socket control operations. */
+/** Handles `identify`, `bind_job`, `job_merged`, and `deploy_done` socket control operations. */
 export async function handleGuardControlOp(
-  op: "identify" | "bind_job" | "job_merged",
+  op: "identify" | "bind_job" | "job_merged" | "deploy_done",
   socket: NodeNet.Socket,
   msg: Record<string, unknown>,
   ctx: GuardProtocolContext,
@@ -95,6 +95,16 @@ export async function handleGuardControlOp(
       ...(peer.peerPid !== undefined && peer.peerPid > 0 ? { pid: peer.peerPid } : {}),
       thread_id: peer.threadId,
     });
+    return;
+  }
+  if (op === "deploy_done") {
+    const repo = typeof msg.repo === "string" ? sanitizeText(msg.repo, 200) : "";
+    const revoked =
+      peer.peerPid !== undefined && peer.peerPid > 1
+        ? ctx.store.tasks.revokeDeployForAnchor(peer.peerPid, repo || undefined)
+        : 0;
+    if (revoked > 0) ctx.broadcastGrantsChanged();
+    writeAndCloseSocket(socket, { ok: true, revoked });
     return;
   }
   if (op === "job_merged") {
