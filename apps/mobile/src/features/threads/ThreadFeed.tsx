@@ -388,6 +388,8 @@ export interface ThreadFeedHistoryControls {
   readonly onLoadEarlier: () => void;
   /** Loads earlier history down to the entry, in one request. */
   readonly onLoadThrough: (entryId: string) => void;
+  /** A visible turn item holds a deferred turn fold, which can hide a jump target. */
+  readonly hasDeferredTurnWork: boolean;
 }
 
 export interface ThreadFeedProps {

@@ -38,7 +38,7 @@ export const fetchEnvironmentBoundedThreadSnapshot = Effect.fn(
       compactItemBodies: "1",
       pruneOffWindowMessages: "1",
       deferWork: "1",
-      ...(input.deferTurns === true ? { deferTurns: "1" } : {}),
+      ...(input.deferTurns === false ? {} : { deferTurns: "1" }),
     },
   };
   return yield* executeAuthenticatedEnvironmentHttpRequest({
