@@ -15,6 +15,8 @@ import {
   TurnItemId,
 } from "./index.ts";
 import {
+  findProviderHandoffAtRewindBoundary,
+  isIntermediateCheckpointBaseline,
   latestProviderTurnForAttempt,
   OrchestrationV2CheckpointFileSummary,
   repositoryRewindCheckpoint,
@@ -30,6 +32,8 @@ import {
   OrchestrationV2TurnItem,
   OrchestrationV2TurnItemJson,
   withMessageSenderNote,
+  type OrchestrationV2ContextHandoff,
+  type OrchestrationV2Run,
 } from "./orchestrationV2.ts";
 
 const now = DateTime.makeUnsafe("2026-04-20T00:00:00.000Z");
@@ -806,5 +810,70 @@ describe("thread stream text-delta contract", () => {
       threadId: ThreadId.make("thread-1"),
       acceptTextDeltas: true,
     });
+  });
+});
+
+describe("rewind boundary and intermediate checkpoint helpers", () => {
+  it("identifies intermediate checkpoint baselines only when appRunOrdinal and runId are null after ordinal 0", () => {
+    expect(
+      isIntermediateCheckpointBaseline({ appRunOrdinal: null, runId: null, ordinalWithinScope: 1 }),
+    ).toBe(true);
+    expect(
+      isIntermediateCheckpointBaseline({ appRunOrdinal: null, runId: null, ordinalWithinScope: 0 }),
+    ).toBe(false);
+    expect(
+      isIntermediateCheckpointBaseline({ appRunOrdinal: 2, runId: null, ordinalWithinScope: 2 }),
+    ).toBe(false);
+    expect(
+      isIntermediateCheckpointBaseline({
+        appRunOrdinal: null,
+        runId: RunId.make("run-1"),
+        ordinalWithinScope: 2,
+      }),
+    ).toBe(false);
+  });
+
+  it("finds a ready full-thread-summary handoff across a failed checkpointless predecessor boundary", () => {
+    const providerThread = {
+      id: "pt-new",
+      firstRunOrdinal: 3,
+    } as unknown as OrchestrationV2ProviderThread;
+    const predecessor = {
+      ordinal: 2,
+      status: "failed",
+      checkpointId: null,
+      providerThreadId: "pt-old",
+    } as unknown as OrchestrationV2Run;
+    const matching = {
+      id: "handoff-1",
+      toProviderThreadId: "pt-new",
+      fromProviderThreadIds: ["pt-old"],
+      coveredRunOrdinals: { from: 1, to: 2 },
+      strategy: "full_thread_summary",
+      status: "ready",
+    } as unknown as OrchestrationV2ContextHandoff;
+    const stale = {
+      ...matching,
+      id: "handoff-stale",
+      status: "superseded",
+    } as unknown as OrchestrationV2ContextHandoff;
+
+    expect(
+      findProviderHandoffAtRewindBoundary(providerThread, predecessor, [stale, matching]),
+    ).toBe(matching);
+    expect(
+      findProviderHandoffAtRewindBoundary(
+        providerThread,
+        { ...predecessor, status: "completed" } as unknown as OrchestrationV2Run,
+        [matching],
+      ),
+    ).toBeUndefined();
+    expect(
+      findProviderHandoffAtRewindBoundary(
+        providerThread,
+        { ...predecessor, providerThreadId: "pt-new" } as unknown as OrchestrationV2Run,
+        [matching],
+      ),
+    ).toBeUndefined();
   });
 });
