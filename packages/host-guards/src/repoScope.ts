@@ -157,7 +157,13 @@ export function isSlugInScope(
     .toLowerCase()
     .replace(/\.git$/, "");
   if (!owner || !name || name.includes("/")) return false;
-  if (config.exemptRepos.has(name)) return false;
+  if (
+    config.exemptRepos.has("*") ||
+    config.exemptRepos.has(name) ||
+    config.exemptRepos.has(`${owner}/${name}`)
+  ) {
+    return false;
+  }
   return config.orgs.includes(owner);
 }
 

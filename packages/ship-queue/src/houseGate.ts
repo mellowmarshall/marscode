@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - House stages: secret scan, §16 hygiene, protected-diff grant check, and advisory declaration challenge.
+// @effect-diagnostics nodeBuiltinImport:off - House stages: protected-diff approval first, then secret scan, OSV scan (with waiver modal fallback), §16 hygiene, and declaration challenge.
 import * as NodeFS from "node:fs";
 
 import {
@@ -18,17 +18,19 @@ import {
   type PlaybookDeclarationApprovalDecision,
 } from "@t3tools/playbook/checks";
 
-import type { ShipDeclaration } from "./declaration.ts";
-import { revParse } from "./gitQueries.ts";
 import {
   GITLEAKS_LEAKS_EXIT,
   resolveHouseGitleaksConfig,
-  runDeclaredSecretScan,
   withGitleaksConfig,
 } from "./houseSecretScan.ts";
-import { appendLog, jobBodyPath, mark, updateJob } from "./jobStore.ts";
-import { houseTrackedJunk, junkAllowProblem } from "./junkGate.ts";
-import { prepareStepTree, readShipDeclaration, removeStepTree } from "./shipSteps.ts";
+import {
+  checkOrRequestOsvWaiver,
+  checkProtectedDiffStage,
+  hasApprovedGitleaksConfigPath,
+  hasApprovedOsvConfigPath,
+  runRepoHouseStages,
+} from "./houseStagesHelpers.ts";
+import { appendLog, jobBodyPath } from "./jobStore.ts";
 import type {
   DeclarationChallenger,
   JobRecord,
@@ -45,6 +47,8 @@ export type HouseResult =
       readonly kind: "action";
       readonly digest: string;
       readonly digestChanged: boolean;
+      readonly actionKind?: "bundle" | "osv" | undefined;
+      readonly osvAdvisories?: ReadonlyArray<string> | undefined;
       readonly requestId?: string | undefined;
       readonly expiresAt?: string | undefined;
     };
@@ -84,14 +88,14 @@ export function shipOverrideCommand(input: {
   ].join(" ");
 }
 
-/**
- * `#6` guard-protocol: bundle inspection and the grant lookup, with no local digest logic. The
- * worker names its job, so the broker binds the check to that job's recorded thread.
- */
 const RATCHET_EVAL_TIMEOUT_MS = 10_000;
 const RATCHET_CACHE_TTL_MS = 60_000;
 const RATCHET_CACHE_MAX = 64;
 
+/**
+ * `#6` guard-protocol: bundle inspection, grant lookup, and OSV advisory waiver broker client.
+ * The worker names its job, so the broker binds the check to that job's recorded thread.
+ */
 export function makeGuardProtocolGuard(options?: {
   readonly socketPath?: string | undefined;
   readonly evaluatePlaybookDeclaration?: (input: {
@@ -213,6 +217,41 @@ export function makeGuardProtocolGuard(options?: {
         ...(reply.expiresAt ? { expiresAt: reply.expiresAt } : {}),
       };
     },
+    checkOsvWaiver: async ({ worktree, branch, advisories, jobId, consume, requestId }) => {
+      const reply = await (consume ? useGuardGrant : checkGuardGrant)({
+        guard: "ship-queue",
+        command: shipGrantCommand(worktree, branch),
+        cwd: worktree,
+        osvAdvisories: advisories,
+        jobId,
+        ...(requestId ? { requestId } : {}),
+        ...(options?.socketPath ? { socketPath: options.socketPath } : {}),
+      });
+      return {
+        ok: reply.ok,
+        reason: reply.error ?? reply.reason,
+        ...(reply.requestStatus ? { requestStatus: reply.requestStatus } : {}),
+      };
+    },
+    requestOsvWaiver: async ({ worktree, branch, advisories, summary, jobId }) => {
+      const reply = await requestGuardGrant({
+        guard: "ship-queue",
+        command: shipGrantCommand(worktree, branch),
+        cwd: worktree,
+        osvAdvisories: advisories,
+        jobId,
+        refusal: summary,
+        proposedReason: `Owner waiver for OSV advisories: ${advisories.slice(0, 6).join(", ")}`,
+        wait: false,
+        ...(options?.socketPath ? { socketPath: options.socketPath } : {}),
+      });
+      return {
+        ok: reply.ok,
+        reason: reply.error ?? reply.reason,
+        ...(reply.requestId ? { requestId: reply.requestId } : {}),
+        ...(reply.expiresAt ? { expiresAt: reply.expiresAt } : {}),
+      };
+    },
   };
 }
 
@@ -247,12 +286,16 @@ export function protectedDiffDigest(bundle: WireGuardBundle): string {
   });
 }
 
-/** `gitleaks` over the job's own commits using `BASE:.gitleaks.toml` plus house rules; `null` when absent. */
+/** `gitleaks` over the job's own commits using `BASE:.gitleaks.toml` (or approved HEAD config) plus house rules. */
 export function gitleaksScanner(run: ProcessRunner): SecretScanner {
-  return async ({ worktree, baseSha }) => {
+  return async ({ worktree, baseSha, approvedGitleaksConfigFromHead }) => {
     let res;
     try {
-      const conf = await resolveHouseGitleaksConfig(run, worktree, baseSha);
+      const conf = await resolveHouseGitleaksConfig(
+        run,
+        worktree,
+        approvedGitleaksConfigFromHead === true ? "HEAD" : baseSha,
+      );
       res = await withGitleaksConfig(conf, (confPath) =>
         run({
           command: "gitleaks",
@@ -329,73 +372,26 @@ export function playbookDeclarationChallenger(run: ProcessRunner): DeclarationCh
   };
 }
 
-/**
- * After the host's scan, on the commits this job adds: the repo's own `ship_secret_scan` (a
- * declaration only adds to the host's scan), then tracked-junk with the declared
- * `ship_junk_allow`. The declaration is the base's; a base with none still gets tracked-junk.
- */
-async function repoHouseStages(
-  deps: ShipQueueDeps,
-  job: JobRecord,
-  onto: string,
-): Promise<HouseResult | null> {
-  const log = (text: string) => appendLog(deps.root, job.id, text);
-  const tip = await revParse(deps.run, job.worktree, "HEAD");
-  if (!tip) {
-    log(`house: cannot resolve the head of ${job.worktree}`);
-    return { kind: "fail", reason: "house stage=secret-scan" };
-  }
-  let decl: ShipDeclaration | null;
-  try {
-    decl = await readShipDeclaration(deps, job, onto);
-  } catch (err) {
-    log(err instanceof Error ? err.message : String(err));
-    return { kind: "fail", reason: "declaration" };
-  }
-  const junkWhy = decl ? junkAllowProblem(decl, onto.slice(0, 12)) : null;
-  if (junkWhy) {
-    log(junkWhy);
-    return { kind: "fail", reason: "declaration" };
-  }
-  if (decl?.secretScan.trim()) {
-    const prepared = await prepareStepTree(
-      deps,
-      job,
-      decl,
-      { onto, head: onto },
-      { dataRoot: process.env.SHIP_QUEUE_DATA_ROOT?.trim() ?? "" },
-    );
-    if (!prepared.ok) {
-      log(`house secret-scan: cannot extract the steps of ${onto.slice(0, 12)}: ${prepared.error}`);
-      return { kind: "fail", reason: "house stage=secret-scan" };
-    }
-    try {
-      const scan = await runDeclaredSecretScan({
-        run: deps.run,
-        mode: "stage",
-        ctx: { ...prepared.ctx, tipSha: tip },
-        cmdline: decl.secretScan.trim(),
-        base: onto,
-        tip,
-      });
-      log(scan.output);
-      if (!scan.ok) return { kind: "fail", reason: "house stage=secret-scan" };
-    } finally {
-      removeStepTree(deps.root, job.id);
-    }
-  }
-  const junk = await houseTrackedJunk(deps.run, job.worktree, onto, tip, decl?.junkAllow ?? []);
-  log(junk.output);
-  return junk.ok ? null : { kind: "fail", reason: "house stage=tracked-junk" };
-}
-
 export async function houseStages(
   deps: ShipQueueDeps,
   job: JobRecord,
   onto: string,
   tipSha?: string,
 ): Promise<HouseResult> {
-  const findings = await deps.secretScan({ worktree: job.worktree, baseSha: onto });
+  // 1. Inspect & enforce protected-diff approvals FIRST so PRs modifying `osv-scanner.toml`,
+  // `.gitleaks.toml`, or `hygiene.exceptions.json` open ONE owner modal before scanners run.
+  const protectedDiff = await checkProtectedDiffStage(deps, job, onto, tipSha);
+  if (protectedDiff.kind === "action") return protectedDiff.result;
+
+  const approvedGitleaks = hasApprovedGitleaksConfigPath(protectedDiff.approvedPaths);
+  const approvedOsv = hasApprovedOsvConfigPath(protectedDiff.approvedPaths);
+
+  // 2. Secret scan (no one-click UI waiver; false positives use owner-approved `.gitleaks.toml`).
+  const findings = await deps.secretScan({
+    worktree: job.worktree,
+    baseSha: onto,
+    ...(approvedGitleaks ? { approvedGitleaksConfigFromHead: true } : {}),
+  });
   if (findings === null) {
     appendLog(deps.root, job.id, "secret scan failed (fail-closed): no scanner on this host");
     return { kind: "fail", reason: "house_secret_scan" };
@@ -404,15 +400,35 @@ export async function houseStages(
     appendLog(deps.root, job.id, findings.map((f) => f.summary).join("\n"));
     return { kind: "fail", reason: "house_secret_scan" };
   }
-  const repoStages = await repoHouseStages(deps, job, onto);
+  const repoStages = await runRepoHouseStages(deps, job, onto);
   if (repoStages) return repoStages;
 
+  // 3. OSV vulnerability scan (uses BASE `osv-scanner.toml`, or HEAD when owner-approved; falls
+  // back to a per-advisory owner waiver modal instead of dead-ending on unwaived CVEs).
   if (deps.vulnerabilityScan) {
-    const osv = await deps.vulnerabilityScan({ worktree: job.worktree, baseSha: onto });
+    const osv = await deps.vulnerabilityScan({
+      worktree: job.worktree,
+      baseSha: onto,
+      ...(approvedOsv ? { approvedOsvConfigFromHead: true } : {}),
+      ...(job.granted_osv_advisories ? { waivedAdvisories: job.granted_osv_advisories } : {}),
+    });
     if (osv.log) appendLog(deps.root, job.id, osv.log);
-    if (osv.kind === "fail") return { kind: "fail", reason: osv.reason };
+    if (osv.kind === "fail") {
+      if (osv.advisories && osv.advisories.length > 0) {
+        const waiver = await checkOrRequestOsvWaiver(deps, job, osv.advisories);
+        if (waiver.kind === "action") return waiver.result;
+        if (waiver.kind === "waived") {
+          // Owner waived every blocking advisory; continue to hygiene.
+        } else {
+          return { kind: "fail", reason: osv.reason };
+        }
+      } else {
+        return { kind: "fail", reason: osv.reason };
+      }
+    }
   }
 
+  // 4. §16 public/enforced hygiene scan (no one-click UI waiver).
   const hygiene = await deps.hygieneScan({
     jobId: job.id,
     queueRoot: deps.root,
@@ -425,73 +441,5 @@ export async function houseStages(
   appendLog(deps.root, job.id, hygiene.log);
   if (hygiene.kind === "fail") return { kind: "fail", reason: hygiene.reason };
 
-  const bundle = await deps.guard.inspect({
-    worktree: job.worktree,
-    branch: job.branch,
-    baseRef: onto,
-    headSha: tipSha,
-    repo: job.repo,
-  });
-  if (!bundle) return { kind: "pass" };
-  const digest = protectedDiffDigest(bundle);
-  // The broker binds the worker's check to the digest on the job record, so record it first.
-  const digestChanged = job.action_digest !== digest;
-  if (digestChanged) updateJob(deps.root, job.id, { action_digest: digest });
-  // A once grant is used up; a rebase that keeps the protected diff identical needs no new one.
-  if (job.granted_digest === digest) {
-    appendLog(
-      deps.root,
-      job.id,
-      `protected diff approved earlier: ${bundle.protected_paths.join(", ")}`,
-    );
-    return { kind: "pass" };
-  }
-  const grant = await deps.guard.check({
-    worktree: job.worktree,
-    branch: job.branch,
-    bundle,
-    jobId: job.id,
-    consume: true,
-  });
-  if (grant.ok) {
-    updateJob(deps.root, job.id, { granted_digest: digest });
-    // An approval covers the pull request: a job that never waited found an earlier one.
-    const how = job.waiting_for === "action" ? "approved" : "approval reused";
-    mark(deps.root, job.id, `protected diff ${how}: ${bundle.protected_paths.join(", ")}`);
-    return { kind: "pass" };
-  }
-  let requestId: string | undefined;
-  let expiresAt: string | undefined;
-  if (digestChanged || job.waiting_for !== "action") {
-    const gates = bundle.gates.map((g) => g.gate_id).join(",");
-    // The queue opens the owner's window itself; the agent only watches.
-    const asked = await deps.guard.request?.({
-      worktree: job.worktree,
-      branch: job.branch,
-      bundle,
-      jobId: job.id,
-    });
-    requestId = asked?.requestId;
-    expiresAt = asked?.expiresAt;
-    const overrideCmd = shipOverrideCommand({
-      worktree: job.worktree,
-      branch: job.branch,
-      protectedPaths: bundle.protected_paths,
-    });
-    const window = asked?.ok
-      ? "the queue opened the owner's approval window"
-      : `the queue could not open the owner's window (${asked?.reason ?? "no broker"}); run: ${overrideCmd}`;
-    mark(
-      deps.root,
-      job.id,
-      `ACTION_REQUIRED job=${job.id} gates=${gates} paths=${bundle.protected_paths.join(",")} digest=${digest}: the owner approves this protected diff; ${window}. The job resumes on its own once approved, and fails automatically if the approval window expires or is denied`,
-    );
-  }
-  return {
-    kind: "action",
-    digest,
-    digestChanged,
-    ...(requestId ? { requestId } : {}),
-    ...(expiresAt ? { expiresAt } : {}),
-  };
+  return { kind: "pass" };
 }

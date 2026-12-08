@@ -5,7 +5,8 @@ import { resolveGuardSocketPath } from "@t3tools/guard-protocol/client";
 import { checkArgvSecrets } from "./argvGuard.ts";
 import { cloudCliGuardName, decideCloudCli } from "./cloudCliGuard.ts";
 import { runGhSubcommand } from "./ghRun.ts";
-import { enforceDirectGuard, REFUSED_EXIT_CODE, runPreToolUseHook } from "./hook.ts";
+import { runPreToolUseHook } from "./hook.ts";
+import { enforceDirectGuard, REFUSED_EXIT_CODE } from "./hookEnforce.ts";
 import { loadHostConfig, type HostGuardsConfig } from "./hostConfig.ts";
 import { decideInstallTokens, extractPackageScript } from "./installGuard.ts";
 import {
@@ -20,6 +21,7 @@ import { decidePortsCheck, runPortsSessionHook } from "./portsGuard.ts";
 import { defaultProcFs, type ProcFsReader } from "./procFs.ts";
 import { resolveCallerIdentity } from "./procIdentity.ts";
 import { resolveT3ServerPid, resolveT3ThreadId } from "./t3ServerTrust.ts";
+import type { GuardVerdict } from "./pushGuard.ts";
 import { decideReleaseGuard } from "./releaseGuard.ts";
 import { checkShimDepth } from "./shimDepth.ts";
 import { decideTreeGuard, type TreeGuardKind } from "./treeGuard.ts";
@@ -85,18 +87,29 @@ async function enforceVerdict(
   guard: string,
   command: ReadonlyArray<string>,
   cwd: string,
-  reason: string,
+  verdict: GuardVerdict,
   runtime: OverrideRuntime,
 ): Promise<number> {
   const state = createOverrideState();
   const ok = await requestOverrideGrant(
-    { guard, command, cwd, refusal: reason, allowBlocking: true },
+    {
+      guard,
+      command,
+      cwd,
+      refusal: verdict.reason,
+      allowBlocking: true,
+      repo: verdict.repo,
+      target: verdict.target,
+      noOwnerModal: verdict.noOwnerModal,
+    },
     runtime,
     state,
   );
   if (ok) return 0;
-  recordRefusal({ guard, command, cwd, refusal: reason }, runtime, state);
-  runtime.writeErr?.(`${reason}\n${overrideHint(cwd, runtime, state)}`);
+  recordRefusal({ guard, command, cwd, refusal: verdict.reason }, runtime, state);
+  runtime.writeErr?.(
+    `${verdict.reason}\n${overrideHint(cwd, runtime, state, { noOwnerModal: verdict.noOwnerModal })}`,
+  );
   return REFUSED_EXIT_CODE;
 }
 
@@ -309,7 +322,7 @@ export async function runHostGuardCli(argv: ReadonlyArray<string>, io: CliIo): P
     const { cwd, rest } = splitCwdAndRest(args, io.cwd);
     const decision = checkArgvSecrets(rest);
     if (decision.verdict === "allow") return 0;
-    return enforceVerdict("argv", rest, cwd, decision.reason, runtime);
+    return enforceVerdict("argv", rest, cwd, decision, runtime);
   }
 
   if (sub === "install-check") {
@@ -325,7 +338,7 @@ export async function runHostGuardCli(argv: ReadonlyArray<string>, io: CliIo): P
     const { cwd, rest } = splitCwdAndRest(filtered, io.cwd);
     const decision = decideInstallTokens(rest, cwd, config);
     if (decision.verdict === "deny") {
-      return enforceVerdict("home-dev-install", rest, cwd, decision.reason, runtime);
+      return enforceVerdict("home-dev-install", rest, cwd, decision, runtime);
     }
     if (withTree && rest.length > 0) {
       const pkg = extractPackageScript(rest[0]!, rest.slice(1), cwd);
@@ -337,7 +350,7 @@ export async function runHostGuardCli(argv: ReadonlyArray<string>, io: CliIo): P
           io.procFs,
         );
         if (treeVerdict.verdict === "deny") {
-          return enforceVerdict("tree-guard", rest, pkg.directory, treeVerdict.reason, runtime);
+          return enforceVerdict("tree-guard", rest, pkg.directory, treeVerdict, runtime);
         }
       }
     }
@@ -362,32 +375,32 @@ export async function runHostGuardCli(argv: ReadonlyArray<string>, io: CliIo): P
       parsed.commandArgs.length > 0
         ? parsed.commandArgs
         : [parsed.script || parsed.kind || "tree-check"];
-    return enforceVerdict("tree-guard", cmd, parsed.cwd, decision.reason, runtime);
+    return enforceVerdict("tree-guard", cmd, parsed.cwd, decision, runtime);
   }
 
   if (sub === "ports-check") {
     const { cwd, rest } = splitCwdAndRest(args, io.cwd);
     const decision = decidePortsCheck(rest, cwd);
     if (decision.verdict === "allow") return 0;
-    return enforceVerdict("ports-guard", rest, cwd, decision.reason, runtime);
+    return enforceVerdict("ports-guard", rest, cwd, decision, runtime);
   }
 
   if (sub === "release-check") {
     const { cwd, rest } = splitCwdAndRest(args, io.cwd);
     const decision = decideReleaseGuard(rest, cwd, config, io.procFs);
     if (decision.verdict === "allow") return 0;
-    return enforceVerdict("release-guard", ["eas", ...rest], cwd, decision.reason, runtime);
+    return enforceVerdict("release-guard", ["eas", ...rest], cwd, decision, runtime);
   }
 
   if (sub === "cloud-check") {
     const { cwd, rest } = splitCwdAndRest(args, io.cwd);
     const argvDecision = checkArgvSecrets(rest);
     if (argvDecision.verdict === "deny") {
-      return enforceVerdict("argv", rest, cwd, argvDecision.reason, runtime);
+      return enforceVerdict("argv", rest, cwd, argvDecision, runtime);
     }
     const decision = decideCloudCli(rest, cwd, config, io.procFs);
     if (decision.verdict === "allow") return 0;
-    return enforceVerdict(cloudCliGuardName(rest[0] ?? ""), rest, cwd, decision.reason, runtime);
+    return enforceVerdict(cloudCliGuardName(rest[0] ?? ""), rest, cwd, decision, runtime);
   }
 
   if (sub === "override") {

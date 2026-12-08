@@ -246,6 +246,9 @@ export function decideGit(
       ),
     };
   }
+  if (name === "config" && !inScope) {
+    return checkGitConfigWrite(null, sub, config);
+  }
   if (!inScope || repo === null) return ALLOW_VERDICT;
 
   const realSourceRoot = safeRealpath(config.sourceRoot);
@@ -261,6 +264,7 @@ export function decideGit(
     if (repo.headBranch && repo.bases().includes(repo.headBranch)) {
       return {
         verdict: "deny",
+        noOwnerModal: true,
         reason:
           `host git guard: refusing ${name} directly on ${repo.headBranch} in ${repo.slug}.\n` +
           `  All changes must be developed in a worktree under ${config.dataRoot}/${repoName}/<name> on a feature branch.`,
@@ -269,6 +273,7 @@ export function decideGit(
     if (isPrimary) {
       return {
         verdict: "deny",
+        noOwnerModal: true,
         reason:
           `host git guard: refusing ${name} in primary checkout ${repo.primary}.\n` +
           `  The primary checkout must stay on ${trunk}. Create a worktree instead:\n` +
@@ -303,6 +308,7 @@ export function decideGit(
     }
     return {
       verdict: "deny",
+      noOwnerModal: true,
       reason:
         `host git guard: refusing branch operations in primary checkout ${repo.primary}.\n` +
         `  The primary checkout must stay on ${trunk}. Create a worktree instead:\n` +
@@ -318,6 +324,7 @@ export function decideGit(
   ) {
     return {
       verdict: "deny",
+      noOwnerModal: true,
       reason:
         `host git guard: refusing branch creation in primary checkout ${repo.primary}.\n` +
         `  The primary checkout must stay on ${trunk}. Create a worktree instead:\n` +
@@ -354,6 +361,7 @@ export function decideGit(
   if (hasNoVerifyFlag(sub)) {
     return {
       verdict: "deny",
+      noOwnerModal: true,
       reason: `host git guard: refusing git ${name} --no-verify in ${repo.slug}: the hooks are the gate.`,
     };
   }
@@ -361,6 +369,7 @@ export function decideGit(
   if (SKIP_CI_SUBS.has(name) && env.SKIP_CI) {
     return {
       verdict: "deny",
+      noOwnerModal: true,
       reason: `host git guard: refusing git ${name} with SKIP_CI set in ${repo.slug}: it skips the gate.`,
     };
   }
@@ -371,6 +380,7 @@ export function decideGit(
     if (!STASH_READS.has(action) && count > 1) {
       return {
         verdict: "deny",
+        noOwnerModal: true,
         reason:
           `host git guard: refusing git stash ${action} in ${repo.slug}: its ${count} worktrees share one stash stack, ` +
           "so a stash here is another lane's pop. Commit to your own branch instead (a WIP commit is fine).",

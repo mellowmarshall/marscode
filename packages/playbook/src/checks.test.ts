@@ -299,7 +299,11 @@ describe("playbook check (evidence-only) on a real worktree", () => {
       env: NO_BROKER_ENV,
       issueState: async () => ({ kind: "open" }),
     });
-    expect(openIssue).toEqual({ requiresApproval: false, reasons: [] });
+    expect(openIssue).toEqual({
+      requiresApproval: false,
+      reasons: [],
+      accepted: ["'src/a.ts' (#42)"],
+    });
 
     const closedIssue = await evaluatePlaybookDeclarationApproval({
       root: repo.root,

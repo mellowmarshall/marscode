@@ -274,12 +274,14 @@ function judgePosted(
   if (posted.editor) {
     return {
       verdict: "deny",
+      noOwnerModal: true,
       reason: `${head}: editor mode hides the text from the guard. Pass the text with flags or a file (PLAYBOOK §16).`,
     };
   }
   if (posted.unreadable.length > 0) {
     return {
       verdict: "deny",
+      noOwnerModal: true,
       reason: `${head}: the guard cannot read ${posted.unreadable.join(", ")}. Write the text to a regular file first (PLAYBOOK §16).`,
     };
   }
@@ -306,6 +308,7 @@ function judgePosted(
   if (findings.length === 0) return ALLOW_VERDICT;
   return {
     verdict: "deny",
+    noOwnerModal: true,
     reason: [
       `${head}: ${findings.length} PLAYBOOK §16 finding(s):`,
       ...findings.map((finding) => `  ${formatFinding(finding)}`),

@@ -137,7 +137,12 @@ function isUnsafePathValue(
   const home = procFs.canonicalHome();
   const ownDirs = [
     ...(home
-      ? [NodePath.join(home, ".local", "bin"), NodePath.join(home, ".local", "guards")]
+      ? [
+          NodePath.join(home, ".local", "bin"),
+          NodePath.join(home, ".local", "guards"),
+          NodePath.join(home, ".local", "share", "ship-queue-ci", "gnu", "bin"),
+          NodePath.join(home, ".local", "share", "ship-queue-ci", "node", "bin"),
+        ]
       : []),
     ...(config.realNode ? [NodePath.dirname(config.realNode)] : []),
   ];

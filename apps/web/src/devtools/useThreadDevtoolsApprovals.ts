@@ -22,7 +22,7 @@ import {
   expandDepHolds,
   isDepHoldActionable,
   shipJobMatchesDepHold,
-} from "./depHoldApprovalBuilder";
+} from "@t3tools/client-runtime/state/devtools-dep-holds";
 import {
   deriveThreadDevtoolsApprovals,
   EMPTY_DEVTOOLS_APPROVALS,

@@ -4,26 +4,15 @@ import * as NodePath from "node:path";
 
 import { checkArgvSecrets } from "./argvGuard.ts";
 import { cloudCliGuardName, decideCloudCli } from "./cloudCliGuard.ts";
-import { decideForgeText, decideGhText } from "./ghTextGuard.ts";
-import { decideGit } from "./gitGuard.ts";
+import { decideForgeText } from "./ghTextGuard.ts";
+import { enforceDirectGuard, handleRefusal, REFUSED_EXIT_CODE } from "./hookEnforce.ts";
+import { isPathShimInstalled } from "./hookShimCheck.ts";
 import { safeRealpath, type HostGuardsConfig } from "./hostConfig.ts";
 import { decideInstallTokens } from "./installGuard.ts";
-import { decideGh, isManualMergeDrill } from "./mergeGuard.ts";
-import {
-  createOverrideState,
-  overrideHint,
-  parseOverrideReason,
-  peekPreapprovedGrant,
-  recordRefusal,
-  requestOverrideGrant,
-  type OverrideRuntime,
-  type OverrideState,
-} from "./override.ts";
+import { isManualMergeDrill } from "./mergeGuard.ts";
+import { createOverrideState, type OverrideRuntime, type OverrideState } from "./override.ts";
 import { decidePortsCheck } from "./portsGuard.ts";
 import { defaultProcFs, type ProcFsReader } from "./procFs.ts";
-import { resolveCallerIdentity } from "./procIdentity.ts";
-import { isQueueWorkerInAncestry } from "./t3ServerTrust.ts";
-import type { GuardVerdict } from "./pushGuard.ts";
 import { decideReleaseGuard } from "./releaseGuard.ts";
 import { formatMergeRefusal, inspectRepo } from "./repoScope.ts";
 import {
@@ -43,8 +32,6 @@ import {
 } from "./shellTokenize.ts";
 import { decideTreeGuard } from "./treeGuard.ts";
 
-export const REFUSED_EXIT_CODE = 2;
-
 const HOOK_BASH_TOOLS = new Set(["Bash", "bash", "Shell", "run_terminal_command"]);
 const COPIER_PROGS = new Set(["cp", "install", "ln"]);
 
@@ -52,117 +39,6 @@ function isRealGhPath(word: string, cwd: string, config: HostGuardsConfig): bool
   if (!word || !word.includes("/")) return false;
   const resolved = safeRealpath(NodePath.resolve(cwd, word));
   return resolved === safeRealpath(config.realGh);
-}
-
-async function handleRefusal(
-  input: {
-    readonly guard: string;
-    readonly command: ReadonlyArray<string>;
-    readonly cwd: string;
-    readonly reason: string;
-    readonly allowBlocking: boolean;
-    readonly deferToPathShim?: boolean | undefined;
-  },
-  runtime: OverrideRuntime,
-  state: OverrideState,
-): Promise<boolean> {
-  const env = runtime.env ?? process.env;
-  const writeErr = runtime.writeErr ?? ((s: string) => process.stderr.write(`${s}\n`));
-
-  if (input.deferToPathShim) {
-    const preapproved = await peekPreapprovedGrant(
-      { guard: input.guard, command: input.command, cwd: input.cwd },
-      runtime,
-    );
-    if (preapproved) return true;
-    const identity = resolveCallerIdentity({
-      env,
-      testMode: runtime.testMode,
-      procFs: runtime.procFs,
-    });
-    if (!identity.isAgent && parseOverrideReason(env) !== null) {
-      return true;
-    }
-  }
-
-  const granted = await requestOverrideGrant(
-    {
-      guard: input.guard,
-      command: input.command,
-      cwd: input.cwd,
-      refusal: input.reason,
-      allowBlocking: input.allowBlocking,
-    },
-    runtime,
-    state,
-  );
-  if (granted) return true;
-
-  recordRefusal(
-    {
-      guard: input.guard,
-      command: input.command,
-      cwd: input.cwd,
-      refusal: input.reason,
-    },
-    runtime,
-    state,
-  );
-  writeErr(`${input.reason}\n${overrideHint(input.cwd, runtime, state)}`);
-  return false;
-}
-
-export async function enforceDirectGuard(
-  tool: "git" | "gh",
-  args: ReadonlyArray<string>,
-  cwd: string,
-  runtime: OverrideRuntime,
-  options?: {
-    readonly fromHook?: boolean | undefined;
-    readonly bypassesPathShim?: boolean | undefined;
-    readonly readStdin?: (() => string) | undefined;
-  },
-): Promise<number> {
-  const env = runtime.env ?? process.env;
-  const procFs = runtime.procFs ?? defaultProcFs;
-  const fromHook = options?.fromHook === true;
-
-  if (
-    tool === "git" &&
-    !fromHook &&
-    isQueueWorkerInAncestry(runtime.config.queueRoot, undefined, procFs)
-  ) {
-    return 0;
-  }
-
-  const ruleVerdict: GuardVerdict =
-    tool === "git"
-      ? decideGit(args, env, cwd, runtime.config, { procFs })
-      : decideGh(args, cwd, runtime.config, { procFs, env });
-  const verdict =
-    tool === "gh" && ruleVerdict.verdict === "allow"
-      ? decideGhText(args, cwd, runtime.config, {
-          env,
-          readStdin: options?.readStdin,
-          testMode: runtime.testMode,
-        })
-      : ruleVerdict;
-  if (verdict.verdict === "allow") return 0;
-
-  const state = createOverrideState();
-  const ok = await handleRefusal(
-    {
-      guard: tool,
-      command: [tool, ...args],
-      cwd,
-      reason: verdict.reason,
-      allowBlocking: !fromHook,
-      deferToPathShim: fromHook && !options?.bypassesPathShim,
-    },
-    runtime,
-    state,
-  );
-  return ok ? 0 : REFUSED_EXIT_CODE;
 }
 
 async function checkLineRecursive(
@@ -277,6 +153,7 @@ async function checkLineRecursive(
 
     const segRuntime: OverrideRuntime = { ...runtime, env: segEnv };
     const program = NodePath.basename(words[0]!);
+    const hasShim = isPathShimInstalled(words[0]!, program, segEnv);
 
     // 1. Command-line secrets (curl/wget/httpie/fly ssh)
     const argvCheck = checkArgvSecrets(words);
@@ -288,6 +165,7 @@ async function checkLineRecursive(
           cwd,
           reason: argvCheck.reason,
           allowBlocking: false,
+          deferToPathShim: hasShim,
         },
         segRuntime,
         state,
@@ -312,10 +190,9 @@ async function checkLineRecursive(
 
     // 3. Git / gh guards
     if (program === "git" || program === "gh") {
-      const bypasses = words[0]!.includes("/");
       const rc = await enforceDirectGuard(program, words.slice(1), cwd, segRuntime, {
         fromHook: true,
-        bypassesPathShim: bypasses,
+        bypassesPathShim: !hasShim,
       });
       if (rc !== 0) return { exitCode: rc, cwd, prevCwd };
     }
@@ -330,6 +207,8 @@ async function checkLineRecursive(
           cwd,
           reason: installVerdict.reason,
           allowBlocking: false,
+          deferToPathShim: hasShim,
+          noOwnerModal: installVerdict.noOwnerModal,
         },
         segRuntime,
         state,
@@ -352,6 +231,8 @@ async function checkLineRecursive(
           cwd,
           reason: treeVerdict.reason,
           allowBlocking: false,
+          deferToPathShim: hasShim,
+          noOwnerModal: treeVerdict.noOwnerModal,
         },
         segRuntime,
         state,
@@ -369,6 +250,7 @@ async function checkLineRecursive(
           cwd,
           reason: portsVerdict.reason,
           allowBlocking: false,
+          deferToPathShim: hasShim,
         },
         segRuntime,
         state,
@@ -376,7 +258,7 @@ async function checkLineRecursive(
       if (!ok) return { exitCode: REFUSED_EXIT_CODE, cwd, prevCwd };
     }
 
-    // 7. EAS release guard
+    // 7. EAS release guard (unshimmed CLI: never defer to PATH shim)
     if (program === "eas") {
       const relVerdict = decideReleaseGuard(words.slice(1), cwd, runtime.config, procFs);
       if (relVerdict.verdict === "deny") {
@@ -387,6 +269,7 @@ async function checkLineRecursive(
             cwd,
             reason: relVerdict.reason,
             allowBlocking: false,
+            repo: relVerdict.repo,
           },
           segRuntime,
           state,
@@ -408,6 +291,10 @@ async function checkLineRecursive(
           cwd,
           reason: cloudVerdict.reason,
           allowBlocking: false,
+          deferToPathShim: !forge && hasShim,
+          repo: cloudVerdict.repo,
+          target: cloudVerdict.target,
+          noOwnerModal: cloudVerdict.noOwnerModal,
         },
         segRuntime,
         state,

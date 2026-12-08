@@ -4,7 +4,7 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 
 import { cleanupGhStampTempDirs, prepareStampedGhArgs } from "./ghAttribution.ts";
-import { enforceDirectGuard } from "./hook.ts";
+import { enforceDirectGuard } from "./hookEnforce.ts";
 import type { HostGuardsConfig } from "./hostConfig.ts";
 import type { OverrideRuntime } from "./override.ts";
 import type { ProcFsReader } from "./procFs.ts";

@@ -30,6 +30,8 @@ function passwdHomeDir(): string {
   }
 }
 
+export const DEFAULT_GUARD_SOCKET_NAME = "t3-guard-grant.sock";
+
 export function defaultGuardSocketDir(): string {
   // Never honor agent-controlled XDG_RUNTIME_DIR in production; use OS-owned /run/user/<uid>.
   const uid = typeof process.getuid === "function" ? process.getuid() : 0;
@@ -38,6 +40,10 @@ export function defaultGuardSocketDir(): string {
     return canonicalReal(runDir);
   }
   return NodePath.join(canonicalReal("/tmp"), `t3-guard-${uid}`);
+}
+
+export function defaultGuardSocketPath(): string {
+  return NodePath.join(defaultGuardSocketDir(), DEFAULT_GUARD_SOCKET_NAME);
 }
 
 function readTrustedServerPid(uid: number): number | null {

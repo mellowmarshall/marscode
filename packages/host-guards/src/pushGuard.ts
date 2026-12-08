@@ -15,6 +15,15 @@ import {
 export interface GuardVerdict {
   readonly verdict: "allow" | "deny";
   readonly reason: string;
+  /** Optional repo slug (`owner/repo`) for broker-side scoped task/deploy grant matching. */
+  readonly repo?: string | undefined;
+  /** Optional provider target (e.g. Fly app name, Doppler project) for task/deploy grant matching. */
+  readonly target?: string | undefined;
+  /**
+   * Tier-1 self-fix refusal: agent callers must fix locally instead of opening an owner modal.
+   * Interactive human terminal overrides still apply.
+   */
+  readonly noOwnerModal?: boolean | undefined;
 }
 
 export interface PushRefUpdate {
@@ -75,7 +84,7 @@ function parsePushParts(args: ReadonlyArray<string>): {
   let endOfOptionsIndex = args.length;
   for (let i = 0; i < args.length; i += 1) {
     const a = args[i]!;
-    if (a === "--") {
+    if (a === "--" || a === "--end-of-options") {
       endOfOptionsIndex = i;
       positionals.push(...args.slice(i + 1));
       break;

@@ -14,6 +14,7 @@ import { normalizeApiPath } from "./ghApiGuard.ts";
 import {
   expandNonShellGhAliases,
   extractLeadingGhCommands,
+  GH_API_BUNDLED_BOOLS,
   GH_API_OTHER_VALUE_FLAGS,
   GH_HIGH_LEVEL_VALUE_FLAGS,
   inspectGhCommandTarget,
@@ -322,6 +323,16 @@ function stampGhApiArgs(
     if (i === apiIdx) continue;
     const a = out[i]!;
     if (a === "--") break;
+    const otherMatch =
+      matchGhValueFlag(out, i, "-X", "--method", GH_API_BUNDLED_BOOLS) ??
+      matchGhValueFlag(out, i, "-H", "--header", GH_API_BUNDLED_BOOLS) ??
+      matchGhValueFlag(out, i, "-q", "--jq", GH_API_BUNDLED_BOOLS) ??
+      matchGhValueFlag(out, i, "-t", "--template", GH_API_BUNDLED_BOOLS) ??
+      matchGhValueFlag(out, i, "-p", "--preview", GH_API_BUNDLED_BOOLS);
+    if (otherMatch) {
+      i += otherMatch.step;
+      continue;
+    }
     const eq = a.startsWith("-") ? a.indexOf("=") : -1;
     if (GH_API_OTHER_VALUE_FLAGS.has(eq === -1 ? a : a.slice(0, eq))) {
       if (eq === -1) i += 1;
@@ -343,8 +354,10 @@ function stampGhApiArgs(
       i += inputMatch.step;
       continue;
     }
-    const rawField = matchGhValueFlag(out, i, "-f", "--raw-field");
-    const typedField = rawField ? null : matchGhValueFlag(out, i, "-F", "--field");
+    const rawField = matchGhValueFlag(out, i, "-f", "--raw-field", GH_API_BUNDLED_BOOLS);
+    const typedField = rawField
+      ? null
+      : matchGhValueFlag(out, i, "-F", "--field", GH_API_BUNDLED_BOOLS);
     const field = rawField ?? typedField;
     if (!field) continue;
     if (field.value.startsWith("body=")) {

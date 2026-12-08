@@ -112,11 +112,29 @@ export function resolveCanonicalPlaybookSections(rawKey: string): ReadonlyArray<
 
 const words = (text: string) => text.toLowerCase().split(/\s+/).filter(Boolean).join(" ");
 
-/** The installed file; a suite's own copy (DEVTOOLS_EXCEPTIONS) only under HOST_GUARDS_TEST. */
-export function installedExceptionsPath(env: NodeJS.ProcessEnv = process.env): string {
+function passwdHomeDir(): string {
+  try {
+    const dir = NodeOS.userInfo().homedir;
+    if (dir && dir.trim()) return dir.trim();
+  } catch {
+    // Fall back to NodeOS.homedir when passwd lookup is unavailable.
+  }
+  return NodeOS.homedir();
+}
+
+/**
+ * The installed exceptions file under the OS passwd home (never caller `HOME`).
+ * `DEVTOOLS_EXCEPTIONS` is ignored unless both `allowTestOverride: true` and `HOST_GUARDS_TEST=1`.
+ */
+export function installedExceptionsPath(
+  env: NodeJS.ProcessEnv = process.env,
+  options?: { readonly allowTestOverride?: boolean | undefined },
+): string {
   const override = env.DEVTOOLS_EXCEPTIONS?.trim();
-  if (env.HOST_GUARDS_TEST && override) return override;
-  return NodePath.join(NodeOS.homedir(), ".local", "lib", "exceptions.json");
+  if (options?.allowTestOverride === true && env.HOST_GUARDS_TEST === "1" && override) {
+    return override;
+  }
+  return NodePath.join(passwdHomeDir(), ".local", "lib", "exceptions.json");
 }
 
 function normalizeExceptionValue(value: unknown, fallback: "exempt" | "waived"): string | null {

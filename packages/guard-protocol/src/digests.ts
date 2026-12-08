@@ -63,17 +63,31 @@ export function normalizeSortedUnique(items: ReadonlyArray<string>): ReadonlyArr
 }
 
 /**
- * The key of an owner approval of protected changes: one approval covers a pull request, that is,
- * a repository and a branch. Every guard shares it, and a later change to the protected files on
- * the same branch needs no new approval. It ends when the PR merges or the approval expires.
+ * The key of an owner approval of protected changes (v3): binds to repo, branch, sorted protected
+ * paths, protected diff digest, and PR body digest. Omits `guard` so `playbook` and `ship-queue`
+ * share one approval for identical protected diffs while requiring re-approval if protected files change.
  */
 export function computeBundleKey(input: BundleDigestInput): string {
   const canonical = JSON.stringify({
-    v: 2,
+    v: 3,
     repo: normalizeRepoSlug(input.repo),
     branch: input.branch.trim(),
+    protectedPaths: normalizeSortedUnique(input.protectedPaths),
+    protectedDiffSha256: input.protectedDiffSha256.trim().toLowerCase(),
+    bodySha256: input.bodySha256.trim().toLowerCase(),
   });
   return sha256Hex(Buffer.from(canonical, "utf8"));
+}
+
+/** Deterministic key for an owner-approved OSV advisory waiver set (order-independent, survives rebases). */
+export function computeOsvWaiverKey(advisories: ReadonlyArray<string>): string {
+  return sha256Hex(
+    JSON.stringify({
+      v: 1,
+      kind: "osv",
+      advisories: normalizeSortedUnique(advisories),
+    }),
+  );
 }
 
 export function gitPushTargetDigest(input: {

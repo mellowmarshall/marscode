@@ -3,8 +3,11 @@ import * as NodeFS from "node:fs";
 
 import { isTrackedDepPath } from "./depsEcosystems.ts";
 import {
+  copyOsvConfigsIntoTree,
   findIntroducedVulnerabilities,
   formatOsvFinding,
+  osvAdvisoryKey,
+  partitionOsvFindings,
   scanTreeWithOsv,
   type OsvTreeScanResult,
 } from "./depsOsv.ts";
@@ -25,7 +28,7 @@ export function makeOsvVulnerabilityGate(
     ((input: { readonly tree: string }) =>
       scanTreeWithOsv({ tree: input.tree, run, osvBin: options?.osvBin }));
 
-  return async ({ worktree, baseSha }) => {
+  return async ({ worktree, baseSha, approvedOsvConfigFromHead, waivedAdvisories }) => {
     const diff = await run({
       command: "git",
       args: ["-C", worktree, "diff", "--name-only", `${baseSha}..HEAD`],
@@ -63,6 +66,15 @@ export function makeOsvVulnerabilityGate(
         return { kind: "pass", log: "osv-scan: no dependency lockfiles remain at HEAD\n" };
       }
 
+      // Copy `osv-scanner.toml` / `.osv-scanner.toml` into temp scan trees.
+      // Use BASE config by default (fail-closed); use HEAD config only when owner approved the protected diff.
+      await copyOsvConfigsIntoTree({
+        run,
+        repoDir: worktree,
+        ref: approvedOsvConfigFromHead === true ? "HEAD" : baseSha,
+        destTree: headTree,
+      });
+
       const headScan = await scanTree({ tree: headTree });
       if (!headScan.ok) {
         return {
@@ -87,6 +99,12 @@ export function makeOsvVulnerabilityGate(
       baseTree = baseFiles.tree;
       let baseFindings: ReadonlyArray<(typeof headScan.findings)[number]> = [];
       if (baseTree && baseFiles.paths.length > 0) {
+        await copyOsvConfigsIntoTree({
+          run,
+          repoDir: worktree,
+          ref: baseSha,
+          destTree: baseTree,
+        });
         const baseScan = await scanTree({ tree: baseTree });
         if (!baseScan.ok) {
           return {
@@ -99,21 +117,40 @@ export function makeOsvVulnerabilityGate(
       }
 
       const introduced = findIntroducedVulnerabilities(baseFindings, headScan.findings);
-      if (introduced.length > 0) {
-        const lines = introduced.slice(0, 25).map((v) => `  - ${formatOsvFinding(v)}`);
-        if (introduced.length > 25) {
-          lines.push(`  - ...and ${introduced.length - 25} more vulnerabilities`);
+      const { blocking, warnings } = partitionOsvFindings(introduced);
+      const warningLog =
+        warnings.length > 0
+          ? `osv-scan warnings (${warnings.length} non-CVE unmaintained advisory(ies)):\n${warnings
+              .slice(0, 10)
+              .map((w) => `  - ${formatOsvFinding(w)}`)
+              .join("\n")}\n`
+          : "";
+
+      const waivedSet = new Set(waivedAdvisories ?? []);
+      const unwaived = blocking.filter(
+        (v) => !waivedSet.has(osvAdvisoryKey(v)) && !waivedSet.has(v.id),
+      );
+      if (unwaived.length > 0) {
+        const lines = unwaived.slice(0, 25).map((v) => `  - ${formatOsvFinding(v)}`);
+        if (unwaived.length > 25) {
+          lines.push(`  - ...and ${unwaived.length - 25} more vulnerabilities`);
         }
+        const advisories = [...new Set(unwaived.map(osvAdvisoryKey))].toSorted();
         return {
           kind: "fail",
           reason: "house_osv_scan",
-          log: `osv-scan blocked: ${introduced.length} new known vulnerability(ies) introduced:\n${lines.join("\n")}\n`,
+          advisories,
+          log: `${warningLog}osv-scan blocked: ${unwaived.length} new known vulnerability(ies) introduced:\n${lines.join("\n")}\n`,
         };
       }
 
+      const summaryLine =
+        blocking.length > 0
+          ? `osv-scan: 0 new unwaived vulnerabilities introduced (${blocking.length} owner-waived advisory(ies), ${headScan.findings.length} total advisory(ies) scanned)\n`
+          : `osv-scan: 0 new vulnerabilities introduced (${headScan.findings.length} total advisory(ies) scanned)\n`;
       return {
         kind: "pass",
-        log: `osv-scan: 0 new vulnerabilities introduced (${headScan.findings.length} pre-existing advisory(ies) remain on base)\n`,
+        log: `${warningLog}${summaryLine}`,
       };
     } catch (err) {
       return {

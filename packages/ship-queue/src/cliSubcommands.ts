@@ -203,6 +203,7 @@ export async function runHostsSubcommand(
       manifestPath,
       marscodeRoot,
       sourceRef: io.env.SHIP_QUEUE_SOURCE_REF?.trim() || undefined,
+      requestRootApproval: guardProtocolRootDriftApproval,
       onProgress: (line) => io.stdout(`${line}\n`),
     });
     (res.ok ? io.stdout : io.stderr)(`${res.message}\n`);

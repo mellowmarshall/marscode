@@ -140,7 +140,7 @@ export function requiredScopesForJsonRoute(
     };
   }
   if (method === "POST") {
-    return { scopes: [AuthTerminalOperateScope] };
+    return { scopes: [AuthTerminalOperateScope], rejectPeerOrMcp: true };
   }
   if (
     subPath === "/capabilities" ||
@@ -283,15 +283,17 @@ export function webStreamToSseResponse(
     return jsonResponse({ error: "Too many active devtools event streams" }, 429);
   }
   bucket.active += 1;
+  let released = false;
+  const release = () => {
+    if (released) return;
+    released = true;
+    bucket.active = Math.max(0, bucket.active - 1);
+  };
 
   const bytes = Stream.unwrap(
     Effect.gen(function* () {
       const signal = yield* Effect.abortSignal;
-      yield* Effect.addFinalizer(() =>
-        Effect.sync(() => {
-          bucket.active = Math.max(0, bucket.active - 1);
-        }),
-      );
+      yield* Effect.addFinalizer(() => Effect.sync(release));
       return Stream.fromReadableStream({
         evaluate: () => makeStream(signal),
         onError: () => undefined,
@@ -312,25 +314,39 @@ export function webStreamToSseResponse(
       )
     : bytes;
 
-  return HttpServerResponse.stream(stream.pipe(Stream.interruptWhen(invalidated)), {
-    contentType: "text/event-stream",
-    headers: SSE_HEADERS,
-  });
+  return HttpServerResponse.stream(
+    stream.pipe(Stream.interruptWhen(invalidated), Stream.ensuring(Effect.sync(release))),
+    {
+      contentType: "text/event-stream",
+      headers: SSE_HEADERS,
+    },
+  );
 }
 
 export function guardEventsSseResponse(
   bucket: SseChannelBucket,
   broker: GuardGrantBroker,
   invalidated: Effect.Effect<void, never>,
+  pluginSignal?: AbortSignal,
 ): HttpServerResponse.HttpServerResponse {
   if (bucket.active >= bucket.limit) {
     return jsonResponse({ error: "Too many active guard event streams" }, 429);
   }
   bucket.active += 1;
+  let released = false;
+  const release = () => {
+    if (released) return;
+    released = true;
+    bucket.active = Math.max(0, bucket.active - 1);
+  };
 
   const events = Stream.callback<GuardBrokerEvent>(
     (mailbox) =>
       Effect.gen(function* () {
+        if (pluginSignal?.aborted) {
+          Queue.endUnsafe(mailbox);
+          return;
+        }
         let snapshotSent = false;
         const buffered: Array<GuardBrokerEvent> = [];
         const unsubscribe = broker.subscribe((event) => {
@@ -340,16 +356,25 @@ export function guardEventsSseResponse(
           }
           Queue.offerUnsafe(mailbox, event);
         });
+        const onPluginAbort = () => {
+          Queue.endUnsafe(mailbox);
+        };
+        pluginSignal?.addEventListener("abort", onPluginAbort, { once: true });
         yield* Effect.addFinalizer(() =>
           Effect.sync(() => {
+            pluginSignal?.removeEventListener("abort", onPluginAbort);
             unsubscribe();
-            bucket.active = Math.max(0, bucket.active - 1);
+            release();
             Queue.endUnsafe(mailbox);
           }),
         );
         const grants = yield* Effect.promise(() => broker.listActiveGrants()).pipe(
           Effect.orElseSucceed(() => []),
         );
+        if (pluginSignal?.aborted) {
+          Queue.endUnsafe(mailbox);
+          return;
+        }
         Queue.offerUnsafe(mailbox, {
           type: "snapshot",
           pending: broker.listPending(),
@@ -373,6 +398,7 @@ export function guardEventsSseResponse(
       Stream.merge(heartbeat, { haltStrategy: "left" }),
       Stream.encodeText,
       Stream.interruptWhen(invalidated),
+      Stream.ensuring(Effect.sync(release)),
     ),
     {
       contentType: "text/event-stream",

@@ -106,6 +106,7 @@ export async function runPostMergeSync(
   deps: ShipQueueDeps,
   job: JobRecord,
   pr: number,
+  options?: { readonly onBeforeInteractiveDeploy?: (() => void) | undefined },
 ): Promise<void> {
   let recordedSyncExit: number | undefined =
     typeof job.sync_exit === "number" ? job.sync_exit : undefined;
@@ -150,6 +151,7 @@ export async function runPostMergeSync(
           decl,
           postMergeRan: true,
           postMergeExit: recordedSyncExit,
+          onBeforeInteractiveDeploy: options?.onBeforeInteractiveDeploy,
         });
       } else if (job.waiting_for === "deploy") {
         updateJob(deps.root, job.id, { waiting_for: undefined });
@@ -166,6 +168,7 @@ export async function runPostMergeSync(
           baseSha: base.baseSha,
           decl,
           postMergeRan: false,
+          onBeforeInteractiveDeploy: options?.onBeforeInteractiveDeploy,
         });
       }
       return;
@@ -274,6 +277,7 @@ export async function runPostMergeSync(
         decl,
         postMergeRan: true,
         postMergeExit: res.exitCode,
+        onBeforeInteractiveDeploy: options?.onBeforeInteractiveDeploy,
       });
     }
   } catch (err) {

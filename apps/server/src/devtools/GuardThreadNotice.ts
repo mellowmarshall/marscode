@@ -36,6 +36,25 @@ export function guardThreadNoticeText(
     }
     return `Host guard: the deploy approval request for ${ref} expired without an owner decision.`;
   }
+  if (req.task) {
+    if (decision === "approved") {
+      return `Host guard: the owner approved the 30-minute task grant (${req.task.summary}). Continue the task; matching commands are authorized automatically.`;
+    }
+    if (decision === "denied") {
+      return `Host guard: the owner denied the task grant (${req.task.summary}): ${reason}.`;
+    }
+    return `Host guard: the task grant request (${req.task.summary}) expired without an owner decision.`;
+  }
+  if (req.osvAdvisories && req.osvAdvisories.length > 0) {
+    const list = req.osvAdvisories.slice(0, 6).join(", ");
+    if (decision === "approved") {
+      return `Host guard: the owner waived the OSV advisories (${list}). The ship-queue job resumes on its own.`;
+    }
+    if (decision === "denied") {
+      return `Host guard: the owner denied the OSV waiver (${list}): ${reason}.`;
+    }
+    return `Host guard: the OSV waiver request (${list}) expired without an owner decision.`;
+  }
   if (req.plan && req.plan.length > 0) {
     const list = req.plan.map((e) => `- ${showCommand(e.command)}`).join("\n");
     if (decision === "approved") {

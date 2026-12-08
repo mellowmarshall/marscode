@@ -279,6 +279,7 @@ it.effect.each([
   ["writes_environment", previewOnly, {}, "capability_denied"],
 
   ["writes_with_capability", previewOnly, {}, "ran"],
+  ["writes_with_capability", plan, {}, "interaction_mode_escalation_denied"],
   ["writes_with_capability", readOnlyClient, {}, "capability_denied"],
   ["writes_with_capability", ended, {}, "parent_not_active"],
   ["writes", linkedClient, {}, "capability_denied"],

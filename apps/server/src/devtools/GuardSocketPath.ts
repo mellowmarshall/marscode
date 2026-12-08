@@ -3,27 +3,13 @@ import * as NodeFS from "node:fs";
 import * as NodeNet from "node:net";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import { defaultGuardSocketPath } from "@t3tools/guard-protocol/socket-peer";
 
 import { readRegularFileRange } from "./GuardAuditFiles.ts";
 
+export { defaultGuardSocketPath };
+
 const SOCKET_PROBE_TIMEOUT_MS = 300;
-
-function isPrivateOwnedDir(dir: string, uid: number): boolean {
-  try {
-    const st = NodeFS.lstatSync(dir);
-    return st.isDirectory() && st.uid === uid && (st.mode & 0o077) === 0;
-  } catch {
-    return false;
-  }
-}
-
-function canonicalExistingDir(dir: string): string {
-  try {
-    return NodeFS.realpathSync(dir);
-  } catch {
-    return NodePath.resolve(dir);
-  }
-}
 
 export function canonicalCwd(cwd: string): string {
   if (!cwd) return "";
@@ -32,19 +18,6 @@ export function canonicalCwd(cwd: string): string {
   } catch {
     return NodePath.resolve(cwd);
   }
-}
-
-export function defaultGuardSocketPath(): string {
-  const uid = typeof process.getuid === "function" ? process.getuid() : 0;
-  const xdg = process.env.XDG_RUNTIME_DIR?.trim();
-  if (xdg && isPrivateOwnedDir(xdg, uid)) {
-    return NodePath.join(canonicalExistingDir(xdg), "t3-guard-grant.sock");
-  }
-  const runDir = `/run/user/${uid}`;
-  if (isPrivateOwnedDir(runDir, uid)) {
-    return NodePath.join(canonicalExistingDir(runDir), "t3-guard-grant.sock");
-  }
-  return NodePath.join(canonicalExistingDir("/tmp"), `t3-guard-${uid}`, "t3-guard-grant.sock");
 }
 
 export function resolveConfiguredStateDir(): string {
@@ -148,4 +121,38 @@ export function unlinkOwnedGuardSocket(
   } catch {
     // ignore
   }
+}
+
+export async function bindGuardUnixServer(
+  socketPath: string,
+  maxConnections: number,
+  onConnection: (socket: NodeNet.Socket) => void,
+): Promise<{
+  readonly server: NodeNet.Server;
+  readonly boundStat: { readonly dev: number; readonly ino: number } | null;
+}> {
+  const server = NodeNet.createServer(onConnection);
+  server.maxConnections = maxConnections;
+  let boundStat: { readonly dev: number; readonly ino: number } | null = null;
+  await new Promise<void>((resolve, reject) => {
+    const onError = (err: Error) => {
+      server.removeListener("listening", onListening);
+      reject(err);
+    };
+    const onListening = () => {
+      server.removeListener("error", onError);
+      try {
+        NodeFS.chmodSync(socketPath, 0o600);
+        const st = NodeFS.lstatSync(socketPath);
+        boundStat = { dev: st.dev, ino: st.ino };
+      } catch {
+        // best-effort; parent dir is 0700
+      }
+      resolve();
+    };
+    server.once("error", onError);
+    server.once("listening", onListening);
+    server.listen(socketPath);
+  });
+  return { server, boundStat };
 }

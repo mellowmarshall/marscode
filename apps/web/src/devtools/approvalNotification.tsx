@@ -117,6 +117,79 @@ export function notifyThreadApproval(input: {
   }
 }
 
+export function notifySystemApproval(input: {
+  readonly alertKey: string;
+  readonly environmentId: EnvironmentId;
+  readonly title: string;
+  readonly body: string;
+}): void {
+  if (!markAlerted(input.alertKey)) return;
+
+  const { notificationMode } = getClientSettings();
+  const guardPref = readGuardNotificationMode();
+  if (guardPref === "off") return;
+
+  const shouldPlaySound =
+    guardPref === "always" || (guardPref !== "silent" && hasNotificationSound(notificationMode));
+  if (shouldPlaySound) {
+    void playNotificationSound("input", () => {
+      const currentMode = getClientSettings().notificationMode;
+      const currentGuard = readGuardNotificationMode();
+      return currentGuard === "always"
+        ? true
+        : currentGuard === "follow" && hasNotificationSound(currentMode);
+    });
+  }
+
+  const visibleAndFocused =
+    typeof document !== "undefined" &&
+    document.visibilityState === "visible" &&
+    document.hasFocus();
+
+  if (visibleAndFocused) {
+    toastManager.add({
+      type: "warning",
+      title: input.title,
+      description: input.body,
+      data: {
+        hideCopyButton: true,
+        leadingIcon: <ShieldQuestionIcon aria-hidden className="size-4 text-warning-foreground" />,
+      },
+    });
+    return;
+  }
+
+  if (guardPref !== "silent") {
+    void window.desktopBridge?.setWindowAttention?.(true).catch(() => undefined);
+  }
+
+  const shouldShowDesktop =
+    guardPref === "always" || guardPref === "silent"
+      ? true
+      : hasDesktopNotifications(notificationMode);
+
+  if (
+    shouldShowDesktop &&
+    typeof Notification !== "undefined" &&
+    Notification.permission === "granted"
+  ) {
+    try {
+      const notice = new Notification(input.title, {
+        body: input.body,
+        tag: `t3-system-approval:${input.environmentId}`,
+        silent: true,
+      });
+      notice.addEventListener("click", () => {
+        notice.close();
+        window.focus();
+        void window.desktopBridge?.revealWindow().catch(() => undefined);
+      });
+    } catch {
+      // ignore browser notification failures
+    }
+  }
+}
+
 export function resolveNavigationThreadId(
   threadList: ReadonlyArray<{
     readonly id: ThreadId;

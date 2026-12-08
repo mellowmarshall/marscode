@@ -4,6 +4,13 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 
+import {
+  parseFlagMap,
+  parseTimeoutMs,
+  runTaskGrantSubcommand,
+  splitDashDash,
+  type ParsedGuardFlags,
+} from "./cliArgs.ts";
 import { inspectWorktreeBundle } from "./bundleInspect.ts";
 import {
   checkGuardGrant,
@@ -32,71 +39,8 @@ function isTempInstalledCli(): boolean {
   }
 }
 
-function splitDashDash(args: ReadonlyArray<string>): {
-  readonly flags: ReadonlyArray<string>;
-  readonly command: ReadonlyArray<string>;
-} {
-  const idx = args.indexOf("--");
-  if (idx === -1) return { flags: args, command: [] };
-  return { flags: args.slice(0, idx), command: args.slice(idx + 1) };
-}
-
-function parseFlagMap(flags: ReadonlyArray<string>): {
-  readonly positional: ReadonlyArray<string>;
-  readonly values: ReadonlyMap<string, string>;
-  readonly booleans: ReadonlySet<string>;
-} {
-  const positional: string[] = [];
-  const values = new Map<string, string>();
-  const booleans = new Set<string>();
-  const valueFlags = new Set([
-    "--worktree",
-    "--branch",
-    "--base",
-    "--pr",
-    "--reason",
-    "--refusal",
-    "--cwd",
-    "--thread-id",
-    "--session",
-    "--timeout",
-    "--pubkey",
-    "--payload",
-    "--sig",
-    "--plan",
-    "--file",
-    "--repo",
-    "--env",
-    "--sha",
-  ]);
-  for (let i = 0; i < flags.length; i += 1) {
-    const arg = flags[i] ?? "";
-    if (valueFlags.has(arg) && i + 1 < flags.length) {
-      values.set(arg, flags[i + 1] ?? "");
-      i += 1;
-      continue;
-    }
-    if (arg.startsWith("--")) {
-      booleans.add(arg);
-      continue;
-    }
-    positional.push(arg);
-  }
-  return { positional, values, booleans };
-}
-
-function parseTimeoutMs(values: ReadonlyMap<string, string>): number | null | undefined {
-  if (!values.has("--timeout")) return undefined;
-  const raw = values.get("--timeout")?.trim() ?? "";
-  const sec = Number(raw);
-  if (!raw || !Number.isFinite(sec) || sec <= 0) {
-    return null;
-  }
-  return sec * 1_000;
-}
-
 async function runPlanOverride(
-  parsed: ReturnType<typeof parseFlagMap>,
+  parsed: ParsedGuardFlags,
   allowTestOverride: boolean,
   timeoutMs: number | undefined,
 ): Promise<number> {
@@ -367,11 +311,12 @@ export async function runGuardCli(
   const [sub, ...rest] = argv;
   if (!sub || sub === "--help" || sub === "-h") {
     process.stdout.write(
-      "marscode-guard <override|owner-check|inspect-bundle|peek|check|identify|verify|verify-deploy-approval> [...]\n",
+      "marscode-guard <override|task-grant|owner-check|inspect-bundle|peek|check|identify|verify|verify-deploy-approval> [...]\n",
     );
     return 0;
   }
   if (sub === "override") return runOverride(rest, allowTestOverride);
+  if (sub === "task-grant") return runTaskGrantSubcommand(rest, allowTestOverride);
   if (sub === "owner-check") return runOwnerCheck(rest, allowTestOverride);
   if (sub === "inspect-bundle") return runInspectBundle(rest);
   if (sub === "verify") return runVerify(rest);

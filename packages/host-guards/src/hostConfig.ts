@@ -51,6 +51,8 @@ export interface LoadHostConfigOptions {
   readonly configPath?: string | undefined;
   /** Programmatic home dir override (unit tests only; production always uses OS passwd home). */
   readonly homeDir?: string | undefined;
+  /** Programmatic exceptions.json path override (unit tests only). */
+  readonly exceptionsPath?: string | undefined;
 }
 
 export function canonicalHomeDir(): string {
@@ -142,8 +144,28 @@ function parseCloudCliPolicy(raw: unknown): CloudCliPolicy {
   };
 }
 
+function loadExceptionsExemptRepos(filePath: string): ReadonlyArray<string> {
+  const parsed = readJsonRecord(filePath);
+  const repos = parsed.repos;
+  if (!repos || typeof repos !== "object" || Array.isArray(repos)) return [];
+  const out: string[] = [];
+  for (const [repo, entry] of Object.entries(repos as Record<string, unknown>)) {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+    const guards = (entry as Record<string, unknown>).guards;
+    if (guards === true || (typeof guards === "string" && guards.trim().length > 0)) {
+      const normalized = repo.trim().toLowerCase();
+      if (normalized) out.push(normalized);
+    }
+  }
+  return out;
+}
+
 function resolveDefaultConfigPath(homeDir: string): string {
   return NodePath.join(homeDir, ".local", "lib", "marscode", "host-guards.json");
+}
+
+function resolveDefaultExceptionsPath(homeDir: string): string {
+  return NodePath.join(homeDir, ".local", "lib", "exceptions.json");
 }
 
 function readJsonRecord(filePath: string): Record<string, unknown> {
@@ -180,6 +202,16 @@ export function loadHostConfig(options?: LoadHostConfigOptions): HostGuardsConfi
   const orgs = Array.from(new Set([...orgList, ...(singleOwner ? [singleOwner] : [])]));
 
   const exemptRepos = new Set(asStringList(raw.exemptRepos).map((r) => r.toLowerCase()));
+  const exceptionsPath = options?.exceptionsPath?.trim()
+    ? expandTilde(options.exceptionsPath, homeDir)
+    : !options?.configPath?.trim()
+      ? resolveDefaultExceptionsPath(homeDir)
+      : null;
+  if (exceptionsPath) {
+    for (const repo of loadExceptionsExemptRepos(exceptionsPath)) {
+      exemptRepos.add(repo);
+    }
+  }
 
   const sourceRoot = expandTilde(asString(raw.sourceRoot) || "~/Dev", homeDir);
   const dataRoot = expandTilde(asString(raw.dataRoot) || "~/Dev-data", homeDir);

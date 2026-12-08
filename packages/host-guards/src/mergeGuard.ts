@@ -117,9 +117,11 @@ function resolvePrMergeTarget(
   }
 
   const explicitRepo = parsed.repoArgs[1]?.trim() ?? "";
-  if (explicitRepo && /^[^/\s]+\/[^/\s]+$/.test(explicitRepo)) {
-    const [owner, name] = explicitRepo.split("/");
-    return { owner: owner!.toLowerCase(), name: name!.toLowerCase().replace(/\.git$/, "") };
+  if (explicitRepo) {
+    const normalized = parseRepoSlugArg(explicitRepo);
+    if (!normalized) return null;
+    const [owner, name] = normalized.split("/");
+    return { owner: owner!, name: name! };
   }
 
   const envSlug = resolveEnvGhRepoSlug(env);

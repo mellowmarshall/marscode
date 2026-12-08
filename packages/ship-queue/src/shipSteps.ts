@@ -2,6 +2,8 @@
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
+import { evaluatePlaybookDeclarationApproval } from "@t3tools/playbook/checks";
+
 import { ciOutputPath, combinedOutput, runCiSteps, type CiStep } from "./ciSteps.ts";
 import type { RemoteStep } from "./ciRemote.ts";
 import { parseShipDeclaration, type ShipDeclaration } from "./declaration.ts";
@@ -49,6 +51,46 @@ export async function readShipDeclaration(
   return parseShipDeclaration(conf, playbook, ".tree-guard.conf");
 }
 
+const OPEN_ISSUE_NUM_RE = /#(\d+)\b/g;
+
+async function collectVerifiedOpenIssues(
+  deps: ShipQueueDeps,
+  job: JobRecord,
+  rebase: { readonly onto: string; readonly head: string },
+): Promise<ReadonlyArray<number>> {
+  const existing = readJob(deps.root, job.id)?.verified_open_issues;
+  if (existing !== undefined) return existing;
+  const diff = await gitOut(deps.run, job.worktree, [
+    "diff",
+    "--name-only",
+    `${rebase.onto}..${rebase.head}`,
+    "--",
+    "playbook.json",
+  ]);
+  if (!diff?.trim()) return [];
+  try {
+    const decision = await evaluatePlaybookDeclarationApproval({
+      root: job.worktree,
+      baseRef: rebase.onto,
+      tipSha: rebase.head,
+      ownRepo: job.repo,
+      signal: AbortSignal.timeout(10_000),
+    });
+    const nums = new Set<number>();
+    for (const item of decision.accepted ?? []) {
+      for (const match of item.matchAll(OPEN_ISSUE_NUM_RE)) {
+        const n = Number.parseInt(match[1] ?? "", 10);
+        if (Number.isInteger(n) && n > 0) nums.add(n);
+      }
+    }
+    const verified = [...nums].toSorted((a, b) => a - b);
+    if (verified.length > 0) updateJob(deps.root, job.id, { verified_open_issues: verified });
+    return verified;
+  } catch {
+    return [];
+  }
+}
+
 /** The pull request's own copy of every declared step script, extracted beside the job at its rebased head; the context its steps get. */
 export async function prepareStepTree(
   deps: ShipQueueDeps,
@@ -71,6 +113,8 @@ export async function prepareStepTree(
   if (!extracted.ok)
     return { ok: false, error: extracted.error ?? "base step tree extract failed" };
   NodeFS.mkdirSync(NodePath.join(jobDir(deps.root, job.id), "work"), { recursive: true });
+  const freshJob = readJob(deps.root, job.id);
+  const verifiedOpenIssues = await collectVerifiedOpenIssues(deps, job, rebase);
   return {
     ok: true,
     ctx: {
@@ -88,8 +132,10 @@ export async function prepareStepTree(
       stepTree,
       dataRoot: extra.dataRoot,
       pr: extra.pr,
-      // Read now, not from the caller's copy: the house gate records the approval on the job.
-      ownerApproved: readJob(deps.root, job.id)?.granted_digest !== undefined,
+      // Read now, not from the caller's copy: OSV waivers never set `granted_digest`.
+      ownerApproved: freshJob?.granted_digest !== undefined,
+      approvedGates: freshJob?.granted_gates,
+      verifiedOpenIssues,
       worktreeRoot: decl.worktreeRoot || undefined,
     },
   };

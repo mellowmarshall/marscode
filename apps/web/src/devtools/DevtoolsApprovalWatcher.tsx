@@ -13,7 +13,13 @@ import { m } from "~/i18n/messages";
 import { useQuietThreadShells } from "../state/entities";
 import { useIsPluginEnabled } from "../plugins/usePlugin";
 import { useConnectedEnvironmentIds, useEnvironments } from "../state/environments";
-import { notifyThreadApproval, resolveNavigationThreadId } from "./approvalNotification";
+import { isSystemApprovalGuardRequest } from "@t3tools/client-runtime/state/devtools-approvals";
+import { findActionableDepHoldForJob } from "@t3tools/client-runtime/state/devtools-dep-holds";
+import {
+  notifySystemApproval,
+  notifyThreadApproval,
+  resolveNavigationThreadId,
+} from "./approvalNotification";
 import {
   buildDevtoolsStreamUrl,
   fetchDevtoolsJson,
@@ -36,7 +42,6 @@ import {
 import { ensureCapabilities, useSharedCapabilities } from "./devtoolsStreams";
 import { useSharedJobs } from "./jobs/jobsStore";
 import { isShipQueueJobLive } from "./shipQueueJobDisplay";
-import { findActionableDepHoldForJob } from "./depHoldApprovalBuilder";
 import { SystemApprovalDialog } from "./SystemApprovalDialog";
 import { formatSafeCommandArgv, sanitizeApprovalDisplayText } from "./threadApprovals";
 
@@ -115,6 +120,38 @@ function SingleEnvApprovalWatcher({
   const handleIncomingGuards = (added: ReadonlyArray<PendingGuardRequest>) => {
     const currentThreads = envThreadsRef.current;
     for (const req of added) {
+      const title = req.deploy
+        ? m(msg("Deploy approval needed ({repo})"), {
+            repo: sanitizeApprovalDisplayText(req.deploy.repo, 64),
+          })
+        : req.task
+          ? m(msg("Task approval needed ({repo})"), {
+              repo: sanitizeApprovalDisplayText(req.task.repo, 64),
+            })
+          : req.osvAdvisories && req.osvAdvisories.length > 0
+            ? m(msg("OSV waiver approval needed ({count})"), {
+                count: req.osvAdvisories.length,
+              })
+            : m(msg("Approval needed ({guard})"), {
+                guard: sanitizeApprovalDisplayText(req.guard, 64) || "host-guard",
+              });
+      const body = req.deploy
+        ? `${sanitizeApprovalDisplayText(req.deploy.repo, 64)} @ ${req.deploy.sha.slice(0, 7)}`
+        : req.task
+          ? sanitizeApprovalDisplayText(req.task.summary, 140)
+          : req.osvAdvisories && req.osvAdvisories.length > 0
+            ? req.osvAdvisories.slice(0, 4).join(", ")
+            : formatSafeCommandArgv(req.command).slice(0, 140);
+
+      if (isSystemApprovalGuardRequest(req)) {
+        notifySystemApproval({
+          alertKey: `sys-guard:${environmentId}:${req.requestId}`,
+          environmentId,
+          title,
+          body: sanitizeApprovalDisplayText(req.proposedReason || body, 160),
+        });
+        continue;
+      }
       if (!req.threadId) continue;
       const thread = currentThreads.find((t) => t.id === req.threadId);
       if (!thread) continue;
@@ -127,16 +164,8 @@ function SingleEnvApprovalWatcher({
         environmentId,
         threadId: navThreadId,
         threadTitle: sanitizeApprovalDisplayText(thread.title, 100),
-        title: req.deploy
-          ? m(msg("Deploy approval needed ({repo})"), {
-              repo: sanitizeApprovalDisplayText(req.deploy.repo, 64),
-            })
-          : m(msg("Approval needed ({guard})"), {
-              guard: sanitizeApprovalDisplayText(req.guard, 64) || "host-guard",
-            }),
-        body: req.deploy
-          ? `${sanitizeApprovalDisplayText(req.deploy.repo, 64)} @ ${req.deploy.sha.slice(0, 7)}`
-          : formatSafeCommandArgv(req.command).slice(0, 140),
+        title,
+        body,
         isGuard: true,
         isViewingThread,
         onOpenThread: (e, t) => openThreadRef.current(e, t),

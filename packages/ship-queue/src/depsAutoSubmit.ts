@@ -22,6 +22,13 @@ export interface DepsAutoSubmitOptions {
   readonly run?: ProcessRunner | undefined;
   readonly shipDeps?: ShipQueueDeps | undefined;
   readonly launchWorker?: ((queueRoot: string, jobId: string) => void) | undefined;
+  readonly onJobSubmitted?:
+    | ((job: {
+        readonly jobId: string;
+        readonly worktree: string;
+        readonly branch: string;
+      }) => void)
+    | undefined;
   readonly isPidAlive?: ((pid: number) => boolean) | undefined;
 }
 
@@ -330,6 +337,15 @@ export async function submitReadyDepAttempts(options: DepsAutoSubmitOptions): Pr
         throw new Error(sub.reason);
       }
       submittedJobId = sub.id;
+      try {
+        options.onJobSubmitted?.({
+          jobId: sub.id,
+          worktree: attempt.worktree,
+          branch: attempt.branch,
+        });
+      } catch {
+        // binding failure never blocks job submission
+      }
 
       submitted.push({
         repo: claimed.repo,

@@ -444,14 +444,40 @@ export const t3McpServerName = Effect.fn("t3McpServerName")(function* (threadId:
   return `t3-code-${Hex.encode(digest).slice(0, 16)}`;
 });
 
-// Last match wins: deny all threads' T3 servers, then allow only this thread's.
-const mcpRules = (mcpServerName: string | null): ReadonlyArray<Rule> =>
-  mcpServerName === null
-    ? []
-    : [
-        { action: "t3-code-*", resource: "*", effect: "deny" },
-        { action: `${mcpServerName}_*`, resource: "*", effect: "allow" },
-      ];
+const OPENCODE_MUTATING_T3_MCP_TOOLS = [
+  "pull_request_create",
+  "pull_request_update",
+  "pull_request_respond",
+  "pull_request_review",
+  "pull_request_merge",
+  "ci_rerun",
+  "create_issue",
+  "comment_on_issue",
+  "set_issue_state",
+  "write_pull_request_guides",
+] as const;
+
+// Last match wins: deny all threads' T3 servers, then allow only this thread's —
+// except mutating PR/issue tools require approval in Supervised mode and are denied in Plan mode.
+const mcpRules = (mcpServerName: string | null, policy: RulesPolicy): ReadonlyArray<Rule> => {
+  if (mcpServerName === null) return [];
+  const rules: Array<Rule> = [
+    { action: "t3-code-*", resource: "*", effect: "deny" },
+    { action: `${mcpServerName}_*`, resource: "*", effect: "allow" },
+  ];
+  const mutatingEffect: Rule["effect"] | null =
+    policy.interactionMode === "plan"
+      ? "deny"
+      : policy.runtimeMode === "approval-required"
+        ? "ask"
+        : null;
+  if (mutatingEffect !== null) {
+    for (const tool of OPENCODE_MUTATING_T3_MCP_TOOLS) {
+      rules.push({ action: `${mcpServerName}_${tool}`, resource: "*", effect: mutatingEffect });
+    }
+  }
+  return rules;
+};
 
 const sessionRules = (
   policy: RulesPolicy,
@@ -479,7 +505,7 @@ const sessionRules = (
   // Plan edits are re-allowed only for plan paths; free-tier sessions refuse denied shell/read.
   ...(policy.interactionMode === "plan" ? [rule("edit", "deny")] : []),
   ...paths,
-  ...mcpRules(mcpServerName),
+  ...mcpRules(mcpServerName, policy),
 ];
 
 const sameRules = (left: ReadonlyArray<Rule> | undefined, right: ReadonlyArray<Rule>) =>

@@ -7,16 +7,7 @@ import {
   questionAttachmentDraftPrefix,
   questionAttachmentPreparationAtom,
 } from "./question-attachments";
-import {
-  appendUnsentQuestionAttachments,
-  resolveQuestionImagePreparations,
-} from "./question-attachment-preparation";
-import { scopedThreadKey } from "../lib/scopedEntities";
-import {
-  clearComposerDraft,
-  composerDraftsAtom,
-  questionAttachmentDraftsAtom,
-} from "./use-composer-drafts";
+import { composerDraftsAtom, questionAttachmentDraftsAtom } from "./use-composer-drafts";
 import {
   composerAttachmentUploadsAtom,
   composerAttachmentUploadBlockReason,
@@ -25,177 +16,35 @@ import {
 import { useAtomValue } from "@effect/atom-react";
 import { useRef, useState } from "react";
 
-import {
-  type EnvironmentId,
-  type ProviderApprovalDecision,
-  type RuntimeRequestId,
-  type ThreadId,
-} from "@t3tools/contracts";
+import { type ProviderApprovalDecision, type RuntimeRequestId } from "@t3tools/contracts";
 import {
   type PendingThreadRequests,
   type ThreadUserInputQuestion,
-  onThreadRequestsResolved,
-  pruneResolvedUserInputDrafts,
-  resolvedQuestionDraftKeys,
   seedUserInputDraftAnswers,
   userInputDraftKey,
 } from "@t3tools/client-runtime/state/thread-requests";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts";
-import { Atom } from "effect/reactivity";
+import { isDevtoolsApprovalRequestId } from "@t3tools/client-runtime/state/devtools-approvals";
 
-import { environmentThreadDetails, threadEnvironment } from "./threads";
-import {
-  buildPendingUserInputAnswers,
-  setPendingUserInputCustomAnswer,
-  togglePendingUserInputOptionSelection,
-  type PendingUserInputDraftAnswer,
-} from "@t3tools/client-runtime/state/pending-user-input";
+import { threadEnvironment } from "./threads";
+import { buildPendingUserInputAnswers } from "@t3tools/client-runtime/state/pending-user-input";
 import { appAtomRegistry } from "./atom-registry";
+import {
+  respondToMobileDevtoolsApproval,
+  useMobileThreadDevtoolsApprovals,
+} from "./devtools-approvals";
+import {
+  collectAnsweredRequestDrafts,
+  setUserInputDraftCustomAnswer,
+  setUserInputDraftOption,
+  userInputDraftsByRequestKeyAtom,
+} from "./user-input-drafts";
 import { useSelectedThreadPendingRequests } from "./use-thread-detail";
 import { useThreadSelection } from "./use-thread-selection";
 import { useAtomCommand } from "./use-atom-command";
 import { readEnvironmentScope } from "./session";
 
 const EMPTY_PENDING_REQUESTS: PendingThreadRequests = { approvals: [], userInputs: [] };
-
-const userInputDraftsByRequestKeyAtom = Atom.make<
-  Record<string, Record<string, PendingUserInputDraftAnswer>>
->({}).pipe(Atom.keepAlive, Atom.withLabel("mobile:user-input-drafts"));
-
-// Writes start from the suggested answer the user was looking at.
-function seededDraft(
-  drafts: Record<string, PendingUserInputDraftAnswer> | undefined,
-  question: ThreadUserInputQuestion,
-): PendingUserInputDraftAnswer | undefined {
-  return seedUserInputDraftAnswers([question], drafts ?? {})[question.id];
-}
-
-function setUserInputDraftOption(
-  requestKey: string,
-  question: ThreadUserInputQuestion,
-  value: string,
-): void {
-  const current = appAtomRegistry.get(userInputDraftsByRequestKeyAtom);
-  appAtomRegistry.set(userInputDraftsByRequestKeyAtom, {
-    ...current,
-    [requestKey]: {
-      ...current[requestKey],
-      [question.id]: togglePendingUserInputOptionSelection(
-        question,
-        seededDraft(current[requestKey], question),
-        value,
-      ),
-    },
-  });
-}
-
-function setUserInputDraftCustomAnswer(
-  requestKey: string,
-  question: ThreadUserInputQuestion,
-  customAnswer: string,
-): void {
-  const current = appAtomRegistry.get(userInputDraftsByRequestKeyAtom);
-  appAtomRegistry.set(userInputDraftsByRequestKeyAtom, {
-    ...current,
-    [requestKey]: {
-      ...current[requestKey],
-      [question.id]: setPendingUserInputCustomAnswer(
-        question,
-        seededDraft(current[requestKey], question),
-        customAnswer,
-      ),
-    },
-  });
-}
-
-/** Drops a thread's answer and attachment drafts for every request outside `pendingRequestIds`. */
-function pruneResolvedRequestDrafts(
-  environmentId: EnvironmentId,
-  threadId: ThreadId,
-  pendingRequestIds: ReadonlyArray<RuntimeRequestId>,
-  unansweredRequestIds: ReadonlyArray<RuntimeRequestId> = [],
-): void {
-  const drafts = appAtomRegistry.get(userInputDraftsByRequestKeyAtom);
-  const prunedDrafts = pruneResolvedUserInputDrafts(
-    drafts,
-    environmentId,
-    threadId,
-    pendingRequestIds,
-  );
-  if (prunedDrafts !== drafts) appAtomRegistry.set(userInputDraftsByRequestKeyAtom, prunedDrafts);
-
-  const prefix = questionAttachmentDraftPrefix(environmentId, threadId);
-  const attachmentDrafts = appAtomRegistry.get(questionAttachmentDraftsAtom(prefix));
-  const counts = { ...appAtomRegistry.get(questionAttachmentPreparationAtom) };
-  let changed = false;
-  const resolved = resolvedQuestionDraftKeys(
-    new Set([...Object.keys(attachmentDrafts), ...Object.keys(counts)]),
-    prefix,
-    pendingRequestIds,
-  );
-  const discard = new Set(resolvedQuestionDraftKeys(resolved, prefix, unansweredRequestIds));
-  const threadKey = scopedThreadKey(environmentId, threadId);
-  for (const key of resolved) {
-    resolveQuestionImagePreparations(key, discard.has(key) ? null : threadKey);
-    if (attachmentDrafts[key]) clearComposerDraft(key);
-    if (key in counts) {
-      delete counts[key];
-      changed = true;
-    }
-  }
-  if (changed) appAtomRegistry.set(questionAttachmentPreparationAtom, counts);
-}
-
-/**
- * Stop cancels an open question and a provider timeout expires it; neither sent
- * its attachments, so they move to the thread's own draft before pruning.
- */
-function returnUnsentAttachmentsToThreadDraft(
-  environmentId: EnvironmentId,
-  threadId: ThreadId,
-  unansweredRequestIds: ReadonlyArray<RuntimeRequestId>,
-): void {
-  if (unansweredRequestIds.length === 0) return;
-  const prefix = questionAttachmentDraftPrefix(environmentId, threadId);
-  const drafts = appAtomRegistry.get(questionAttachmentDraftsAtom(prefix));
-  const otherRequestKeys = new Set(
-    resolvedQuestionDraftKeys(Object.keys(drafts), prefix, unansweredRequestIds),
-  );
-  const attachments = Object.entries(drafts).flatMap(([key, draft]) =>
-    otherRequestKeys.has(key) ? [] : draft.attachments,
-  );
-  appendUnsentQuestionAttachments(scopedThreadKey(environmentId, threadId), attachments);
-}
-
-// Resolution can come from anywhere: another device, an interrupt, the turn
-// ending, or a reload over drafts for requests that resolved meanwhile.
-onThreadRequestsResolved(({ environmentId, threadId, pendingRequestIds, unansweredRequestIds }) => {
-  returnUnsentAttachmentsToThreadDraft(environmentId, threadId, unansweredRequestIds);
-  pruneResolvedRequestDrafts(environmentId, threadId, pendingRequestIds, unansweredRequestIds);
-});
-
-/**
- * Drops `answeredRequestId`'s drafts as soon as the server accepts the
- * response, before the projection push that resolves it lands.
- */
-function collectAnsweredRequestDrafts(
-  environmentId: EnvironmentId,
-  threadId: ThreadId,
-  answeredRequestId: RuntimeRequestId,
-) {
-  const current = appAtomRegistry.get(
-    environmentThreadDetails.pendingRequestsAtom({ environmentId, threadId }),
-  );
-  // Missing detail is not resolution.
-  if (current === null) return;
-  pruneResolvedRequestDrafts(
-    environmentId,
-    threadId,
-    [...current.approvals, ...current.userInputs]
-      .map((request) => request.requestId)
-      .filter((requestId) => requestId !== answeredRequestId),
-  );
-}
 
 export function useSelectedThreadRequests() {
   const respondToApproval = useAtomCommand(
@@ -217,7 +66,15 @@ export function useSelectedThreadRequests() {
   const [respondingApprovalId, setRespondingApprovalId] = useState<RuntimeRequestId | null>(null);
   const [respondingUserInputId, setRespondingUserInputId] = useState<RuntimeRequestId | null>(null);
 
-  const activePendingApprovals = pendingRequests?.approvals ?? EMPTY_PENDING_REQUESTS.approvals;
+  const devtoolsApprovals = useMobileThreadDevtoolsApprovals(
+    selectedThreadShell?.environmentId ?? null,
+    selectedThreadShell?.id ?? null,
+  );
+  const runtimeApprovals = pendingRequests?.approvals ?? EMPTY_PENDING_REQUESTS.approvals;
+  const activePendingApprovals =
+    devtoolsApprovals.length === 0
+      ? runtimeApprovals
+      : [...runtimeApprovals, ...devtoolsApprovals.map((entry) => entry.approval)];
   const activePendingApproval = activePendingApprovals[0] ?? null;
   const activePendingUserInputs = pendingRequests?.userInputs ?? EMPTY_PENDING_REQUESTS.userInputs;
   const activePendingUserInput = activePendingUserInputs[0] ?? null;
@@ -338,6 +195,22 @@ export function useSelectedThreadRequests() {
         ?.responseCapability !== "live"
     ) {
       return;
+    }
+
+    if (isDevtoolsApprovalRequestId(requestId)) {
+      const entry = devtoolsApprovals.find((item) => item.requestId === requestId);
+      if (!entry) return;
+      setRespondingApprovalId(requestId);
+      const res = await respondToMobileDevtoolsApproval(
+        selectedThreadShell.environmentId,
+        entry,
+        decision,
+      );
+      setRespondingApprovalId((current) => (current === requestId ? null : current));
+      if (!res.ok) {
+        Dialog.alert(m(msg("Error")), res.error);
+      }
+      return undefined;
     }
 
     setRespondingApprovalId(requestId);

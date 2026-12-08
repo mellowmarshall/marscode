@@ -229,7 +229,14 @@ export const handleGuardRoute = Effect.fn("DevtoolsGuardRoutes.handle")(function
       return helpers.jsonResponse({ error: "decision must be 'approve' or 'deny'" }, 400);
     }
     const rawScope = parsed.value.scope;
-    const scope = rawScope === "bundle" ? "bundle" : rawScope === "once" ? "once" : undefined;
+    const scope =
+      rawScope === "bundle"
+        ? "bundle"
+        : rawScope === "task"
+          ? "task"
+          : rawScope === "once"
+            ? "once"
+            : undefined;
     const rawDeployEnv = parsed.value.deployEnv;
     if (rawDeployEnv !== undefined && !isValidDeployApprovalEnv(rawDeployEnv)) {
       return helpers.jsonResponse(

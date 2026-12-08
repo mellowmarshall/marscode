@@ -10,8 +10,8 @@ import { ciEnvSourceShell, isStepEnvName, wrapArgvWithCiEnv } from "./ciEnvFile.
 import { PTRACE_INCOMPATIBLE_OUTPUT_RE, wrapLocalArgvWithExecveTrace } from "./ciExecveCapture.ts";
 import { buildRemoteExecveTraceWrapperLine } from "./ciExecveRemote.ts";
 import {
+  applyLocalConfinedCiPath,
   buildRemotePathConfinementScript,
-  materializeConfinedBinDir,
   resolveConfinedCiToolPlan,
   trackedCatalogToolchain,
 } from "./ciPathConfinement.ts";
@@ -21,7 +21,11 @@ import { formatSecretStdinPayload } from "./dopplerBroker.ts";
 import { HOST_MEDIA_ENV_SH, readHostMediaEnv } from "./hostMediaEnv.ts";
 import { jobEvidenceDir } from "./jobStore.ts";
 import { sshRemoteCommandRunner, type RemoteCommandRunner } from "./sshExec.ts";
-import { allowlistedStepBaseEnv, buildRemoteEnvAllowlistScript } from "./stepEnv.ts";
+import {
+  allowlistedStepBaseEnv,
+  buildRemoteEnvAllowlistScript,
+  stepApprovalEnv,
+} from "./stepEnv.ts";
 import {
   buildToolchainEnv,
   buildToolchainShellSetup,
@@ -58,6 +62,8 @@ export interface StepJobContext {
   readonly jobsBehind?: number | undefined;
   /** The owner approved this job's protected diff at the house gate: `playbook check` reads it. */
   readonly ownerApproved?: boolean | undefined;
+  readonly approvedGates?: ReadonlyArray<string> | undefined;
+  readonly verifiedOpenIssues?: ReadonlyArray<number> | undefined;
   /** `ship_ci_env`, relative to the worktree: a CI step's shell sources it first. */
   readonly ciEnvFile?: string | undefined;
   /** The PR body a CI step reads (SHIP_QUEUE_BODYFILE); absent for a gate that gets none. */
@@ -235,7 +241,7 @@ export function buildLocalStepEnv(input: {
   if (input.ctx.jobsBehind !== undefined) {
     env.SHIP_QUEUE_JOBS_BEHIND = String(input.ctx.jobsBehind);
   }
-  if (input.ctx.ownerApproved) env.SHIP_QUEUE_OWNER_APPROVED = "1";
+  Object.assign(env, stepApprovalEnv(input.ctx));
 
   if (input.mode === "ci") {
     env.SHIP_QUEUE_CI = "1";
@@ -288,22 +294,14 @@ export async function runLocalStep(input: LocalStepInput): Promise<ProcessResult
     postgresShareDir: input.postgresShareDir,
   });
   if (input.mode === "ci" && input.ctx.confinedPathTools !== undefined) {
-    const plan = resolveConfinedCiToolPlan({
-      toolchain: input.ctx.toolchain ?? trackedCatalogToolchain(),
+    applyLocalConfinedCiPath({
+      env,
       declaredTools: input.ctx.confinedPathTools,
+      binDir:
+        input.ctx.confinedBinDir ??
+        NodePath.join(input.ctx.queueRoot, "jobs", input.ctx.jobId, "work", "ci-bin"),
+      toolchain: input.ctx.toolchain,
     });
-    const binDir =
-      input.ctx.confinedBinDir ??
-      NodePath.join(input.ctx.queueRoot, "jobs", input.ctx.jobId, "work", "ci-bin");
-    env.PATH = materializeConfinedBinDir({
-      binDir,
-      searchPath: env.PATH ?? "",
-      plan,
-    });
-    if (env.RUSTC_WRAPPER === "sccache" && !plan.allowedTools.includes("sccache")) {
-      delete env.RUSTC_WRAPPER;
-      delete env.CARGO_INCREMENTAL;
-    }
   }
   const stateDir = env.SHIP_QUEUE_STATE;
   if (stateDir) NodeFS.mkdirSync(stateDir, { recursive: true });
@@ -401,7 +399,7 @@ export function buildRemoteStepScript(input: {
     ...(input.ctx.pr !== undefined
       ? [`SHIP_QUEUE_PR=${shellSingleQuote(String(input.ctx.pr))}`]
       : []),
-    ...(input.ctx.ownerApproved ? ["SHIP_QUEUE_OWNER_APPROVED=1"] : []),
+    ...Object.entries(stepApprovalEnv(input.ctx)).map(([k, v]) => `${k}=${shellSingleQuote(v)}`),
     `PLAYBOOK_HOST_IPC_FACTOR=${shellSingleQuote(String(input.ctx.hostIpcFactor ?? 1))}`,
     ...Object.entries(input.ctx.ciServiceEnv ?? {})
       .filter(([key]) => isStepEnvName(key))

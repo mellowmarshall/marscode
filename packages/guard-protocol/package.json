@@ -42,6 +42,10 @@
       "types": "./src/plan.ts",
       "import": "./src/plan.ts"
     },
+    "./protected-rules": {
+      "types": "./src/protectedRules.ts",
+      "import": "./src/protectedRules.ts"
+    },
     "./protocol": {
       "types": "./src/protocol.ts",
       "import": "./src/protocol.ts"
@@ -53,6 +57,14 @@
     "./signing": {
       "types": "./src/signing.ts",
       "import": "./src/signing.ts"
+    },
+    "./socket-peer": {
+      "types": "./src/socketPeer.ts",
+      "import": "./src/socketPeer.ts"
+    },
+    "./task-grant": {
+      "types": "./src/taskGrant.ts",
+      "import": "./src/taskGrant.ts"
     },
     "./testing/cli-home": {
       "types": "./src/testing/cliHome.ts",

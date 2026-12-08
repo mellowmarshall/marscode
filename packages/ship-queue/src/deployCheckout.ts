@@ -2,6 +2,11 @@
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
+import {
+  readAndVerifyDeployApprovalFile,
+  type DeployApprovalEnv,
+} from "@t3tools/guard-protocol/deploy-approval";
+
 import { parseShipDeclaration, type ShipDeclaration } from "./declaration.ts";
 import {
   declaredDeployTargets,
@@ -141,4 +146,26 @@ export async function prepareCleanDeployWorktree(input: {
     return { ok: false, error: `deploy worktree at ${deployTree} is not cleanly pinned to ${sha}` };
   }
   return { ok: true };
+}
+
+/** Verifies an explicit signed deploy approval file against repo, target env, and commit SHA. */
+export function verifyDeployApprovalInput(input: {
+  readonly approvalFile: string;
+  readonly repo: string;
+  readonly env: DeployApprovalEnv;
+  readonly commitSha: string;
+  readonly pubkeyPath?: string | undefined;
+  readonly nowMs?: number | undefined;
+}): { readonly ok: true } | { readonly ok: false; readonly error: string } {
+  const verified = readAndVerifyDeployApprovalFile({
+    filePath: input.approvalFile,
+    pubkeyPath: input.pubkeyPath,
+    repo: input.repo,
+    env: input.env,
+    commitSha: input.commitSha,
+    ...(input.nowMs !== undefined && Number.isFinite(input.nowMs) ? { nowMs: input.nowMs } : {}),
+  });
+  return verified.ok
+    ? { ok: true }
+    : { ok: false, error: `invalid deploy approval: ${verified.error}` };
 }

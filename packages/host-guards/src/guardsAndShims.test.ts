@@ -8,7 +8,8 @@ import { afterAll, afterEach, describe, expect, it } from "vite-plus/test";
 
 import { runHostGuardCli } from "./cli.ts";
 import { decideCloudCli } from "./cloudCliGuard.ts";
-import { checkHookCommandLine, REFUSED_EXIT_CODE, runPreToolUseHook } from "./hook.ts";
+import { checkHookCommandLine, runPreToolUseHook } from "./hook.ts";
+import { REFUSED_EXIT_CODE } from "./hookEnforce.ts";
 import { loadHostConfig, type HostGuardsConfig } from "./hostConfig.ts";
 import { decideInstallShellCommand, extractPackageScript } from "./installGuard.ts";
 import { computePortsEnvUpdate, decidePortsCheck, runPortsSessionHook } from "./portsGuard.ts";
@@ -336,22 +337,26 @@ describe("installGuard, treeGuard, portsGuard, releaseGuard, cloudCliGuard, shel
       ).verdict,
     ).toBe("deny");
 
-    // Advance origin/main so worktree is stale -> refused
+    // Advance origin/main so worktree is stale: isolated unit tests in feature worktrees still run,
+    // while full gates and pushes refuse stale worktrees with Tier-1 noOwnerModal.
     NodeFS.writeFileSync(NodePath.join(primaryDir, "upstream.txt"), "new\n");
     runGit(primaryDir, ["add", "upstream.txt"]);
     runGit(primaryDir, ["commit", "-m", "upstream advance"]);
     runGit(primaryDir, ["push", "origin", "main"]);
     runGit(worktreeDir, ["fetch", "origin"]);
-    expect(decideTreeGuard({ kind: "test", cwd: worktreeDir }, config).verdict).toBe("deny");
+    expect(decideTreeGuard({ kind: "test", cwd: worktreeDir }, config).verdict).toBe("allow");
+    const staleGate = decideTreeGuard({ kind: "gate", cwd: worktreeDir }, config);
+    expect(staleGate.verdict).toBe("deny");
+    expect(staleGate.noOwnerModal).toBe(true);
 
-    // Non-interpreter ancestor (`find scripts/drills/run.sh -exec vitest`) must NOT bypass treeGuard!
+    // Non-interpreter ancestor (`find scripts/drills/run.sh -exec ci-local.sh`) must NOT bypass treeGuard!
     const findBypassProc = makeDrillProcFs({
       exe: "/usr/bin/find",
-      argv: ["find", "scripts/drills/run.sh", "-exec", "vitest"],
+      argv: ["find", "scripts/drills/run.sh", "-exec", "./ci-local.sh"],
       cwd: worktreeDir,
     });
     expect(
-      decideTreeGuard({ kind: "test", cwd: worktreeDir }, config, {}, findBypassProc).verdict,
+      decideTreeGuard({ kind: "gate", cwd: worktreeDir }, config, {}, findBypassProc).verdict,
     ).toBe("deny");
 
     // Verified bash ancestor running committed scripts/drills/run.sh with clean env passes
@@ -362,7 +367,7 @@ describe("installGuard, treeGuard, portsGuard, releaseGuard, cloudCliGuard, shel
       env: { PATH: "/usr/bin:/bin" },
     });
     expect(
-      decideTreeGuard({ kind: "test", cwd: worktreeDir }, config, {}, validDrillProc).verdict,
+      decideTreeGuard({ kind: "gate", cwd: worktreeDir }, config, {}, validDrillProc).verdict,
     ).toBe("allow");
   });
 
@@ -630,6 +635,30 @@ describe("installGuard, treeGuard, portsGuard, releaseGuard, cloudCliGuard, shel
     expect(
       await checkHookCommandLine('bash -c "git commit --no-verify -m x"', worktreeDir, runtime),
     ).toBe(REFUSED_EXIT_CODE);
+    // Shell bypass vectors: prefix keywords, command groups, env -S, process substitution, unquoted heredoc $(...)
+    for (const bypassCmd of [
+      "! git commit --no-verify -m x",
+      "{ git commit --no-verify -m x; }",
+      'env -S "git commit --no-verify -m x"',
+      "cat <(git commit --no-verify -m x)",
+      "cat <<EOF\n$(git commit --no-verify -m x)\nEOF",
+      'git commit -nm"bypass"',
+      "git config --global core.hooksPath /tmp/evil",
+    ]) {
+      expect(await checkHookCommandLine(bypassCmd, worktreeDir, runtime), bypassCmd).toBe(
+        REFUSED_EXIT_CODE,
+      );
+    }
+    // Read-only EAS with leading flags is never blocked
+    expect(
+      decideReleaseGuard(["--profile", "prod", "build:list", "--json"], worktreeDir, config)
+        .verdict,
+    ).toBe("allow");
+    // exceptions.json "guards": "exempt" actually exempts the repo
+    const excPath = NodePath.join(root, "exceptions.json");
+    NodeFS.writeFileSync(excPath, JSON.stringify({ repos: { demo: { guards: "exempt" } } }));
+    const exemptConfig = loadHostConfig({ configPath, exceptionsPath: excPath });
+    expect(exemptConfig.exemptRepos.has("demo")).toBe(true);
     expect(
       await runPreToolUseHook(
         JSON.stringify({

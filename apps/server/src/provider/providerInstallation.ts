@@ -21,6 +21,7 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
 import * as CodexInstallation from "./CodexInstallation.ts";
+import * as ManagedProviders from "../policy/managedProviders.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as AntigravityInstallation from "./AntigravityInstallation.ts";
 import { deriveProviderInstanceConfigMap } from "./ProviderInstanceRegistryHydration.ts";
@@ -205,6 +206,23 @@ const make = Effect.fn("makeProviderInstallation")(function* () {
         instanceId,
         operation,
         detail: "Installation is not available for this provider instance.",
+      });
+    }
+    const disallowed = ManagedProviders.disallowedDriverReason(settings.managedPolicy, driver);
+    if (disallowed !== undefined) {
+      return yield* new ProviderSetupError({
+        instanceId,
+        operation,
+        detail: disallowed,
+      });
+    }
+    const lockedFields =
+      settings.managedPolicy?.limits?.providers?.lockedInstanceFields?.[driver] ?? [];
+    if (refuseCustomExecutable && lockedFields.includes("binaryPath")) {
+      return yield* new ProviderSetupError({
+        instanceId,
+        operation,
+        detail: `${settings.managedPolicy?.organization ?? "Your organization"}'s policy locks the executable for this provider.`,
       });
     }
     const entries = yield* readEntries(instanceId, operation);

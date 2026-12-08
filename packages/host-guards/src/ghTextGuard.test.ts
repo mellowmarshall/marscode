@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import { runHostGuardCli } from "./cli.ts";
 import { decideGhText } from "./ghTextGuard.ts";
-import { REFUSED_EXIT_CODE } from "./hook.ts";
+import { REFUSED_EXIT_CODE } from "./hookEnforce.ts";
 import { loadHostConfig, type HostGuardsConfig } from "./hostConfig.ts";
 
 const THREAD = "0f8b6c1e-2d3a-4b5c-8d9e-0a1b2c3d4e5f";

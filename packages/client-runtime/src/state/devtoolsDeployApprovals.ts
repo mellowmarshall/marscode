@@ -1,33 +1,64 @@
-import type {
-  ThreadPendingApproval,
-  ThreadPendingApprovalOption,
-} from "@t3tools/client-runtime/state/thread-requests";
+import type { ThreadPendingApproval, ThreadPendingApprovalOption } from "./threadRequests.ts";
 import type { ProviderApprovalDecision, RuntimeRequestId } from "@t3tools/contracts";
-import type { DeployApprovalEnv } from "@t3tools/guard-protocol/deploy-approval";
-import type { GuardDeployRequestSpec } from "@t3tools/guard-protocol/deploy-request";
-import type { PendingGuardRequest } from "@t3tools/guard-protocol/protocol";
-import { msg } from "gt-react";
+import { mFallback, msg } from "gt-i18n";
+import type { MFunctionType } from "gt-i18n/types";
 
-import { m } from "~/i18n/messages";
+export type DeployApprovalEnvWire = "default" | "test" | "prod" | "both";
+
+export interface GuardDeployRequestSpecWire {
+  readonly repo: string;
+  readonly sha: string;
+  readonly baseRef: string;
+  readonly pr?: number | undefined;
+  readonly title?: string | undefined;
+  readonly targets: {
+    readonly default: boolean;
+    readonly test: boolean;
+    readonly prod: boolean;
+    readonly postMergeTest: boolean;
+  };
+  readonly commands?:
+    | {
+        readonly default?: string | undefined;
+        readonly test?: string | undefined;
+        readonly prod?: string | undefined;
+      }
+    | undefined;
+  readonly testSha?: string | undefined;
+  readonly prodSha?: string | undefined;
+  readonly postMergeSync?:
+    | {
+        readonly ran: boolean;
+        readonly exitCode?: number | undefined;
+      }
+    | undefined;
+  readonly prodGuard: {
+    readonly allowed: boolean;
+    readonly reason?: string | undefined;
+  };
+}
+
+export interface GuardDeployApprovalSource {
+  readonly createdAt: string;
+  readonly expiresAt?: string | undefined;
+  readonly proposedReason: string;
+  readonly refusal: string;
+  readonly deploy?: GuardDeployRequestSpecWire | undefined;
+}
 
 function shortSha(sha: string | undefined): string {
   return sha ? sha.slice(0, 7) : "none";
 }
 
-/**
- * Builds the native MarsCode approval card payload for an interactive post-merge deploy request.
- * Distinct tones and button decisions map each declared deploy target to a single-click action.
- */
 export function buildGuardDeployApprovalPayload(
-  req: PendingGuardRequest,
+  req: GuardDeployApprovalSource,
   requestId: RuntimeRequestId,
   sanitizeText: (raw: string | null | undefined, maxLen?: number) => string,
+  resolve: MFunctionType = mFallback,
 ): ThreadPendingApproval {
   const deploy = req.deploy!;
   const repoLabel = sanitizeText(deploy.repo, 96);
   const prSuffix = deploy.pr ? ` · PR #${deploy.pr}` : "";
-  const appName = m(msg("Post-merge deploy approval"));
-
   const lines: string[] = [
     `${repoLabel} @ ${shortSha(deploy.sha)} (${sanitizeText(deploy.baseRef, 80)})${prSuffix}`,
   ];
@@ -38,8 +69,8 @@ export function buildGuardDeployApprovalPayload(
     const exitCode = deploy.postMergeSync.exitCode;
     lines.push(
       exitCode === 0
-        ? m(msg("Post-merge sync succeeded (exit 0)."))
-        : m(msg("Post-merge sync failed (exit {exitCode})."), { exitCode: exitCode ?? 1 }),
+        ? resolve(msg("Post-merge sync succeeded (exit 0)."))
+        : resolve(msg("Post-merge sync failed (exit {exitCode})."), { exitCode: exitCode ?? 1 }),
     );
   }
   if (deploy.targets.test || deploy.targets.prod || deploy.targets.postMergeTest) {
@@ -48,9 +79,9 @@ export function buildGuardDeployApprovalPayload(
 
   const prodBlocked = !deploy.prodGuard.allowed;
   const reason = prodBlocked
-    ? m(msg("Prod unlocks once Test passes for {sha}."), { sha: shortSha(deploy.sha) })
+    ? resolve(msg("Prod unlocks once Test passes for {sha}."), { sha: shortSha(deploy.sha) })
     : sanitizeText(req.proposedReason || req.refusal, 260) ||
-      m(msg("Choose which environment to deploy now, or skip."));
+      resolve(msg("Choose which environment to deploy now, or skip."));
 
   const defaultCmd = sanitizeText(deploy.commands?.default, 220);
   const testCmd = sanitizeText(deploy.commands?.test, 220);
@@ -59,10 +90,10 @@ export function buildGuardDeployApprovalPayload(
   const options: ThreadPendingApprovalOption[] = [
     {
       decision: "decline",
-      label: m(msg("Skip")),
+      label: resolve(msg("Skip")),
       tone: "muted",
       inlinePrimary: true,
-      tooltip: m(msg("Skip deploy for this merge; the PR stays merged.")),
+      tooltip: resolve(msg("Skip deploy for this merge; the PR stays merged.")),
     },
   ];
 
@@ -75,28 +106,26 @@ export function buildGuardDeployApprovalPayload(
   if (singleDefault) {
     options.push({
       decision: "accept",
-      label: m(msg("Deploy")),
+      label: resolve(msg("Deploy")),
       tone: "success",
       inlinePrimary: true,
       tooltip: defaultCmd
-        ? m(msg("Run: {cmd}"), { cmd: defaultCmd })
-        : m(msg("Run the declared ship_deploy step.")),
+        ? resolve(msg("Run: {cmd}"), { cmd: defaultCmd })
+        : resolve(msg("Run the declared ship_deploy step.")),
     });
     options.push({
       decision: "acceptAlways",
-      label: m(msg("Auto")),
+      label: resolve(msg("Auto")),
       tone: "info",
       inlinePrimary: true,
       tooltip: defaultCmd
-        ? m(
+        ? resolve(
             msg(
               "Run {cmd} now and auto-deploy future merges (turn off anytime in Settings -> Security).",
             ),
-            {
-              cmd: defaultCmd,
-            },
+            { cmd: defaultCmd },
           )
-        : m(
+        : resolve(
             msg(
               "Deploy now and auto-deploy future merges (turn off anytime in Settings -> Security).",
             ),
@@ -105,28 +134,26 @@ export function buildGuardDeployApprovalPayload(
   } else if (singleTestOnly) {
     options.push({
       decision: "accept",
-      label: m(msg("Deploy Test")),
+      label: resolve(msg("Deploy Test")),
       tone: "info",
       inlinePrimary: true,
       tooltip: testCmd
-        ? m(msg("Run: {cmd}"), { cmd: testCmd })
-        : m(msg("Run the declared ship_deploy_test step.")),
+        ? resolve(msg("Run: {cmd}"), { cmd: testCmd })
+        : resolve(msg("Run the declared ship_deploy_test step.")),
     });
     options.push({
       decision: "acceptAlways",
-      label: m(msg("Auto")),
+      label: resolve(msg("Auto")),
       tone: "success",
       inlinePrimary: true,
       tooltip: testCmd
-        ? m(
+        ? resolve(
             msg(
               "Run {cmd} now and auto-deploy Test on future merges (turn off anytime in Settings -> Security).",
             ),
-            {
-              cmd: testCmd,
-            },
+            { cmd: testCmd },
           )
-        : m(
+        : resolve(
             msg(
               "Deploy Test now and auto-deploy Test on future merges (turn off anytime in Settings -> Security).",
             ),
@@ -139,47 +166,47 @@ export function buildGuardDeployApprovalPayload(
     if (showTest) {
       options.push({
         decision: "acceptForSession",
-        label: targets.postMergeTest ? m(msg("Retry Test")) : m(msg("Deploy Test")),
+        label: targets.postMergeTest ? resolve(msg("Retry Test")) : resolve(msg("Deploy Test")),
         tone: "info",
         inlinePrimary: true,
         tooltip: testCmd
-          ? m(msg("Run: {cmd}"), { cmd: testCmd })
+          ? resolve(msg("Run: {cmd}"), { cmd: testCmd })
           : targets.postMergeTest
-            ? m(msg("Re-run the declared ship_post_merge test step."))
-            : m(msg("Run the declared ship_deploy_test step.")),
+            ? resolve(msg("Re-run the declared ship_post_merge test step."))
+            : resolve(msg("Run the declared ship_deploy_test step.")),
       });
     }
     if (showTest && targets.prod) {
       options.push({
         decision: "accept",
-        label: m(msg("Deploy Both (Test -> Prod)")),
+        label: resolve(msg("Deploy Both (Test -> Prod)")),
         tone: "success",
         inlinePrimary: true,
         tooltip:
           testCmd && prodCmd
-            ? m(msg("1. {testCmd} -> 2. {prodCmd} (aborts Prod if Test fails)"), {
+            ? resolve(msg("1. {testCmd} -> 2. {prodCmd} (aborts Prod if Test fails)"), {
                 testCmd,
                 prodCmd,
               })
-            : m(msg("Deploy Test first, then Prod if Test succeeds.")),
+            : resolve(msg("Deploy Test first, then Prod if Test succeeds.")),
       });
     }
     if (targets.prod) {
       const blockedWarning = prodBlocked
         ? sanitizeText(deploy.prodGuard.reason, 240) ||
-          m(msg("Prod is blocked until Test succeeds for this commit."))
+          resolve(msg("Prod is blocked until Test succeeds for this commit."))
         : undefined;
       options.push({
         decision: "acceptAlways",
-        label: m(msg("Deploy Prod")),
+        label: resolve(msg("Deploy Prod")),
         tone: "warning",
         inlinePrimary: true,
         ...(prodBlocked
           ? { disabled: true, warning: blockedWarning }
           : {
               tooltip: prodCmd
-                ? m(msg("Run: {cmd}"), { cmd: prodCmd })
-                : m(msg("Run the declared ship_deploy_prod step.")),
+                ? resolve(msg("Run: {cmd}"), { cmd: prodCmd })
+                : resolve(msg("Run the declared ship_deploy_prod step.")),
             }),
       });
     }
@@ -191,7 +218,7 @@ export function buildGuardDeployApprovalPayload(
     createdAt: req.createdAt,
     ...(req.expiresAt ? { expiresAt: req.expiresAt } : {}),
     detail: lines.join("\n"),
-    appName,
+    appName: resolve(msg("Post-merge deploy approval")),
     reason,
     options,
     responseCapability: "live",
@@ -199,24 +226,26 @@ export function buildGuardDeployApprovalPayload(
   };
 }
 
-export function mapDeployApprovalDecision(
-  deploy: GuardDeployRequestSpec,
-  decision: ProviderApprovalDecision,
-):
+export type DeployApprovalResolveBody =
   | { readonly decision: "deny"; readonly reason: string }
   | {
       readonly decision: "approve";
-      readonly deployEnv: DeployApprovalEnv;
+      readonly deployEnv: DeployApprovalEnvWire;
       readonly setAuto?: true | undefined;
       readonly reason: string;
-    } {
+    };
+
+export function mapDeployApprovalDecision(
+  deploy: GuardDeployRequestSpecWire,
+  decision: ProviderApprovalDecision,
+): DeployApprovalResolveBody {
   if (decision === "decline" || decision === "cancel") {
     return { decision: "deny", reason: "Skipped by owner in T3 Code" };
   }
   const singleDefault = deploy.targets.default;
   const singleTestOnly = !deploy.targets.default && deploy.targets.test && !deploy.targets.prod;
   if (singleDefault || singleTestOnly) {
-    const deployEnv: DeployApprovalEnv = singleDefault ? "default" : "test";
+    const deployEnv: DeployApprovalEnvWire = singleDefault ? "default" : "test";
     const setAuto = decision === "acceptAlways";
     return {
       decision: "approve",
@@ -227,7 +256,7 @@ export function mapDeployApprovalDecision(
         : `Approved deploy (${deployEnv}) via T3 thread approval`,
     };
   }
-  const deployEnv: DeployApprovalEnv =
+  const deployEnv: DeployApprovalEnvWire =
     decision === "acceptForSession" ? "test" : decision === "acceptAlways" ? "prod" : "both";
   return {
     decision: "approve",

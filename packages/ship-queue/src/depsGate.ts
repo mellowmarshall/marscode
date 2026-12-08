@@ -7,8 +7,82 @@ import { readRepoDependencyFilesAtRef } from "./depsRepoFiles.ts";
 import { type DepsScanOptions, evaluateDepsGate, scanShipQueueDepsRepo } from "./depsScan.ts";
 import { SqliteDepsStore } from "./depsStore.ts";
 import { DEP_DAY_S, depFilesEqual } from "./depsTypes.ts";
-import { appendLog, mark, updateJob } from "./jobStore.ts";
+import { appendLog, cancelRequested, mark, updateJob } from "./jobStore.ts";
 import type { JobRecord, ShipQueueDeps } from "./types.ts";
+
+const DEPS_RECHECK_MS = 10_000;
+const lastDepsCheck = new Map<string, string>();
+
+function elapsedMs(from: string | undefined, to: string): number {
+  const a = from ? Date.parse(from) : Number.NaN;
+  const b = Date.parse(to);
+  return Number.isFinite(a) && Number.isFinite(b) ? b - a : 0;
+}
+
+export function clearDepsCheckState(jobId: string): void {
+  lastDepsCheck.delete(jobId);
+}
+
+/** True while a dependency-held job was recently checked and needs no worker action, letting unrelated/exempt jobs run. */
+export function isDepsHoldIdle(deps: ShipQueueDeps, job: JobRecord): boolean {
+  if (job.state !== "waiting" || job.waiting_for !== "dependencies") return false;
+  if (cancelRequested(deps.root, job.id)) return false;
+  const last = lastDepsCheck.get(job.id);
+  if (last === undefined) return false;
+  return elapsedMs(last, deps.clock.now()) < DEPS_RECHECK_MS;
+}
+
+/**
+ * Reconciles an active dependency attempt whose own job was rebased onto a newer `main` that
+ * updated unrelated dependency files: only paths matching `baseFiles` verbatim are adopted so
+ * an agent cannot smuggle unapproved dependency changes.
+ */
+async function reconcileRebasedAttemptExpected(input: {
+  readonly deps: ShipQueueDeps;
+  readonly job: JobRecord;
+  readonly repoKey: string;
+  readonly headFiles: Readonly<Record<string, string>>;
+  readonly now: number;
+}): Promise<boolean> {
+  if (!input.job.rebased_onto) return false;
+  let baseFiles: Readonly<Record<string, string>>;
+  try {
+    baseFiles = (
+      await readRepoDependencyFilesAtRef({
+        repoDir: input.job.worktree,
+        ref: input.job.rebased_onto,
+        run: input.deps.run,
+      })
+    ).files;
+  } catch {
+    return false;
+  }
+  const store = new SqliteDepsStore(input.deps.root);
+  try {
+    return store.runInImmediateTransaction(() => {
+      const state = store.getRepoState(input.repoKey);
+      const attempt = state?.attempt;
+      if (!state || !attempt || attempt.job !== input.job.id || !attempt.expected) return false;
+      if (attempt.status !== "ready" && attempt.status !== "merging") return false;
+      const allPaths = new Set([...Object.keys(input.headFiles), ...Object.keys(attempt.expected)]);
+      for (const path of allPaths) {
+        if (input.headFiles[path] === attempt.expected[path]) continue;
+        // Every drifted file must match the rebased main base verbatim (inherited from trunk).
+        if (input.headFiles[path] !== baseFiles[path]) return false;
+      }
+      store.saveRepoState(
+        {
+          ...state,
+          attempt: { ...attempt, expected: { ...input.headFiles } },
+        },
+        input.now,
+      );
+      return true;
+    });
+  } finally {
+    store.close();
+  }
+}
 
 function clockEpochSec(deps: ShipQueueDeps): number {
   const ms = Date.parse(deps.clock.now());
@@ -104,7 +178,30 @@ export async function checkJobDepsGate(
     });
   }
 
+  if (
+    !gate.allowed &&
+    gate.reason.startsWith("active_attempt:") &&
+    (await reconcileRebasedAttemptExpected({
+      deps,
+      job,
+      repoKey,
+      headFiles: files,
+      now,
+    }))
+  ) {
+    gate = evaluateDepsGate({
+      queueRoot: deps.root,
+      repo: repoKey,
+      jobId: job.id,
+      worktree: job.worktree,
+      files,
+      nowEpochSec: () => now,
+      exceptionOptions,
+    });
+  }
+
   if (!gate.allowed) {
+    lastDepsCheck.set(job.id, deps.clock.now());
     if (job.waiting_for !== "dependencies") {
       mark(
         deps.root,
@@ -121,6 +218,7 @@ export async function checkJobDepsGate(
     return "blocked";
   }
 
+  clearDepsCheckState(job.id);
   if (job.waiting_for === "dependencies") {
     mark(
       deps.root,

@@ -420,4 +420,141 @@ describe("depsOsv and houseOsvGate", () => {
     expect(approved.approved).toHaveLength(1);
     expect(approved.approved[0]).toMatch(/^acme_vuln:/);
   });
+
+  it("copies base or approved HEAD osv-scanner.toml into temp trees, downgrades unmaintained notices to warnings, and falls back to an OSV waiver modal instead of dead-ending", async () => {
+    const root = mkTemp("sq-osv-2327-");
+    const { dir } = makeGitRepo(root);
+    NodeFS.writeFileSync(
+      NodePath.join(dir, "osv-scanner.toml"),
+      '[[IgnoredVulns]]\nid = "GHSA-base"\n',
+    );
+    git(dir, ["add", "osv-scanner.toml"]);
+    git(dir, ["commit", "-m", "add base osv config"]);
+    const baseWithConfig = git(dir, ["rev-parse", "HEAD"]);
+
+    // PR bumps lockfile AND updates osv-scanner.toml.
+    NodeFS.writeFileSync(
+      NodePath.join(dir, "pnpm-lock.yaml"),
+      "lockfileVersion: '9.0'\n# updated\n",
+    );
+    NodeFS.writeFileSync(
+      NodePath.join(dir, "osv-scanner.toml"),
+      '[[IgnoredVulns]]\nid = "GHSA-base"\n[[IgnoredVulns]]\nid = "GHSA-head-waived"\n',
+    );
+    git(dir, ["add", "pnpm-lock.yaml", "osv-scanner.toml"]);
+    git(dir, ["commit", "-m", "bump lockfile and add osv waiver"]);
+
+    const seenHeadConfigs: string[] = [];
+    const gate = makeOsvVulnerabilityGate(nodeProcessRunner, {
+      scanTree: async ({ tree }) => {
+        const lock = NodeFS.existsSync(NodePath.join(tree, "pnpm-lock.yaml"))
+          ? NodeFS.readFileSync(NodePath.join(tree, "pnpm-lock.yaml"), "utf8")
+          : "";
+        const isHead = lock.includes("# updated");
+        const toml = NodeFS.existsSync(NodePath.join(tree, "osv-scanner.toml"))
+          ? NodeFS.readFileSync(NodePath.join(tree, "osv-scanner.toml"), "utf8")
+          : "";
+        if (isHead) seenHeadConfigs.push(toml);
+        if (!isHead) return { ok: true, findings: [] };
+        const unmaintained: DepVulnerabilitySummary = {
+          id: "RUSTSEC-2025-0001",
+          packageName: "legacy-crate",
+          packageVersion: "0.1.0",
+          ecosystem: "crates.io",
+          sourcePath: "pnpm-lock.yaml",
+          summary: "legacy-crate is unmaintained",
+        };
+        const realCve: DepVulnerabilitySummary = {
+          id: "GHSA-head-waived",
+          aliases: ["CVE-2026-33333"],
+          packageName: "foo",
+          packageVersion: "1.0.1",
+          ecosystem: "npm",
+          sourcePath: "pnpm-lock.yaml",
+          maxSeverity: "7.5",
+          summary: "Real vulnerability",
+        };
+        if (toml.includes("GHSA-head-waived")) {
+          return { ok: true, findings: [unmaintained] };
+        }
+        return { ok: true, findings: [unmaintained, realCve] };
+      },
+    });
+
+    // Without approved HEAD config: BASE config is copied, realCve blocks with structured advisories.
+    const unapproved = await gate({ worktree: dir, baseSha: baseWithConfig });
+    expect(seenHeadConfigs[0]).toContain("GHSA-base");
+    expect(seenHeadConfigs[0]).not.toContain("GHSA-head-waived");
+    expect(unapproved.kind).toBe("fail");
+    if (unapproved.kind === "fail") {
+      expect(unapproved.advisories).toEqual(["GHSA-head-waived@foo"]);
+    }
+
+    // With approved HEAD config: HEAD config is copied, realCve is ignored, unmaintained is logged as warning -> PASS!
+    seenHeadConfigs.length = 0;
+    const approvedHead = await gate({
+      worktree: dir,
+      baseSha: baseWithConfig,
+      approvedOsvConfigFromHead: true,
+    });
+    expect(seenHeadConfigs[0]).toContain("GHSA-head-waived");
+    expect(approvedHead.kind).toBe("pass");
+    expect(approvedHead.log).toContain("non-CVE unmaintained");
+
+    // Without osv-scanner.toml approval, houseStages parks on OSV waiver modal (`action_kind: "osv"`) instead of dead-ending!
+    const queueRoot = NodePath.join(root, "queue-waiver");
+    const created = createJob(
+      queueRoot,
+      {
+        repo: "acme/demo",
+        primary: dir,
+        worktree: dir,
+        branch: "deps/osv-modal",
+        base_branch: "main",
+        remote: "origin",
+        title: "chore(deps): update",
+        head_sha: git(dir, ["rev-parse", "HEAD"]),
+      },
+      "body\n",
+      { now: () => "2026-12-08T12:00:00.000Z" },
+    );
+    let requestedAdvisories: ReadonlyArray<string> = [];
+    let waiverGranted = false;
+    const modalDeps: ShipQueueDeps = {
+      root: queueRoot,
+      run: nodeProcessRunner,
+      forge: {
+        findOpenPullRequest: async () => null,
+        createPullRequest: async () => ({ number: 1 }),
+        isPullRequestMerged: async () => false,
+        mergePullRequest: async () => ({ exitCode: 0, message: "" }),
+      },
+      guard: {
+        inspect: () => undefined,
+        check: async () => ({ ok: true }),
+        checkOsvWaiver: async () => ({ ok: waiverGranted }),
+        requestOsvWaiver: async ({ advisories }) => {
+          requestedAdvisories = advisories;
+          return { ok: true, requestId: "t3r_osv_test", expiresAt: "2026-12-08T16:00:00.000Z" };
+        },
+      },
+      secretScan: async () => [],
+      vulnerabilityScan: gate,
+      hygieneScan: async () => ({ kind: "pass", log: "hygiene: clean\n" }),
+      commentHygieneScan: async () => ({ ok: true }),
+      clock: { now: () => "2026-12-08T12:00:00.000Z" },
+      isProcessAlive: () => false,
+      self: { pid: process.pid, startTicks: "1" },
+      watcherWaitMs: 60_000,
+    };
+
+    const parked = await houseStages(modalDeps, created.record, baseWithConfig);
+    expect(parked.kind).toBe("action");
+    expect(requestedAdvisories).toEqual(["GHSA-head-waived@foo"]);
+
+    // Once owner grants the OSV waiver, houseStages passes WITHOUT setting `granted_digest` (so playbook ratchet is never bypassed!).
+    waiverGranted = true;
+    const resumed = await houseStages(modalDeps, created.record, baseWithConfig);
+    expect(resumed).toEqual({ kind: "pass" });
+  });
 });

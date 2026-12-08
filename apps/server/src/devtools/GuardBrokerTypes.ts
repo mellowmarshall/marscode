@@ -99,6 +99,8 @@ export interface StoredOnceGrant {
   readonly approvedBy: string;
   readonly approvedVia?: string | undefined;
   readonly threadId: string;
+  readonly jobId?: string | undefined;
+  readonly actionDigest?: string | undefined;
   readonly expiresAtMs: number;
 }
 
@@ -108,7 +110,7 @@ export interface PendingEntry {
   readonly sockets: Set<NodeNet.Socket>;
   readonly timer: ReturnType<typeof setTimeout>;
   /** Approval is stored for the guarded command to consume, never handed to the waiting caller. */
-  readonly storeGrant: boolean;
+  storeGrant: boolean;
   /** Optional in-process waiter callbacks for server-initiated owner approval requests. */
   readonly waiters?:
     | Set<(decision: PendingDecision, payload: Record<string, unknown>, reason: string) => void>
@@ -175,6 +177,16 @@ export class GuardRequestStatusCache {
 
 export function onceGrantKey(guard: string, digest: string, cwd: string, threadId = ""): string {
   return `${guard}\0${digest}\0${canonicalCwd(cwd)}\0${threadId}`;
+}
+
+export function jobOnceGrantKey(
+  guard: string,
+  actionDigest: string,
+  cwd: string,
+  threadId: string,
+  jobId: string,
+): string {
+  return `job\0${guard}\0${actionDigest}\0${canonicalCwd(cwd)}\0${threadId}\0${jobId}`;
 }
 
 export function bundleKeyOf(guard: string, bundle: GuardBundleSpec): string {

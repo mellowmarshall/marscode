@@ -2,24 +2,88 @@
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
-import { hasVerifiedDrillAncestor, resolveDefaultBaseRef } from "./drillTrust.ts";
-import { safeRealpath, type HostGuardsConfig, type ProtectedAppConfig } from "./hostConfig.ts";
+import { loadFleetProtectedApps } from "./cloudCliFleet.ts";
+import { hasVerifiedDrillAncestor } from "./drillTrust.ts";
+import { safeRealpath, type HostGuardsConfig } from "./hostConfig.ts";
 import { defaultProcFs, type ProcFsReader } from "./procFs.ts";
 import { ALLOW_VERDICT, type GuardVerdict } from "./pushGuard.ts";
-import { inspectRepo, runHardenedGit, type RepoInfo } from "./repoScope.ts";
+import { inspectRepo, type RepoInfo } from "./repoScope.ts";
 
 const FLY_BINARIES = new Set(["fly", "flyctl"]);
 const FLY_SECRET_MUTATIONS = new Set(["set", "unset", "import", "deploy", "sync"]);
 const FLY_WRITE_SUBS = new Set(["deploy", "scale", "m", "machine", "machines", "config"]);
+const FLY_SUB_WRITE_VERBS = new Set([
+  "start",
+  "stop",
+  "destroy",
+  "update",
+  "restart",
+  "count",
+  "memory",
+  "vm",
+  "set",
+  "unset",
+  "import",
+  "deploy",
+  "sync",
+  "save",
+  "run",
+  "create",
+  "remove",
+  "rm",
+  "clone",
+  "kill",
+  "suspend",
+  "cordon",
+  "uncordon",
+  "exec",
+]);
 const FLY_READONLY_SUBS: Readonly<Record<string, ReadonlySet<string>>> = {
+  apps: new Set(["list", "ls"]),
+  certs: new Set(["list", "ls", "show", "check"]),
   config: new Set(["display", "show", "validate"]),
-  m: new Set(["list", "status"]),
-  machine: new Set(["list", "status"]),
-  machines: new Set(["list", "status"]),
+  ips: new Set(["list", "ls"]),
+  m: new Set(["list", "ls", "status"]),
+  machine: new Set(["list", "ls", "status"]),
+  machines: new Set(["list", "ls", "status"]),
   scale: new Set(["show"]),
+  secrets: new Set(["list", "ls"]),
+  vol: new Set(["list", "ls", "show"]),
+  volumes: new Set(["list", "ls", "show"]),
 };
 const DOPPLER_WRITE_SUBS = new Set(["set", "delete", "upload"]);
-const FLY_BOOL_FLAGS = new Set(["-h", "--help", "--debug", "--verbose"]);
+const DOPPLER_BOOL_FLAGS = new Set([
+  "-h",
+  "--help",
+  "-j",
+  "--json",
+  "--plain",
+  "--raw",
+  "-s",
+  "--silent",
+  "--debug",
+  "--verbose",
+  "--no-file",
+  "--no-fallback",
+  "--no-read-env",
+  "--no-check-version",
+]);
+const FLY_BOOL_FLAGS = new Set([
+  "-h",
+  "--help",
+  "-j",
+  "--json",
+  "-q",
+  "--quiet",
+  "-y",
+  "--yes",
+  "-v",
+  "--verbose",
+  "--debug",
+  "--all",
+  "--select",
+  "--no-color",
+]);
 const FLY_VALUE_FLAGS = new Set([
   "-a",
   "--app",
@@ -38,163 +102,6 @@ const FLY_VALUE_FLAGS = new Set([
   "--region",
   "--primary-region",
 ]);
-
-interface ResolvedAppRule {
-  readonly name: string;
-  readonly configPaths: ReadonlySet<string>;
-  readonly deployDrills: ReadonlySet<string>;
-  readonly secretDrills: ReadonlySet<string>;
-}
-
-function getRecord(obj: unknown, ...keys: ReadonlyArray<string>): Record<string, unknown> {
-  let cur: unknown = obj;
-  for (const k of keys) {
-    if (!cur || typeof cur !== "object" || Array.isArray(cur)) return {};
-    cur = (cur as Record<string, unknown>)[k];
-  }
-  return cur && typeof cur === "object" && !Array.isArray(cur)
-    ? (cur as Record<string, unknown>)
-    : {};
-}
-
-function asStringList(val: unknown): string[] {
-  if (typeof val === "string" && val.trim()) return [val.trim()];
-  if (!Array.isArray(val)) return [];
-  return val
-    .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
-    .map((v) => v.trim());
-}
-
-function loadFleetProtectedApps(
-  repo: RepoInfo | null,
-  config: HostGuardsConfig,
-): {
-  readonly apps: ReadonlyArray<ResolvedAppRule>;
-  readonly dopplerProjects: ReadonlySet<string>;
-} {
-  const byName = new Map<
-    string,
-    { configPaths: Set<string>; deployDrills: Set<string>; secretDrills: Set<string> }
-  >();
-  const dopplerProjects = new Set<string>(config.cloudCliPolicy.protectedDopplerProjects);
-
-  const upsert = (entry: ProtectedAppConfig) => {
-    const key = entry.name.toLowerCase();
-    const rec = byName.get(key) ?? {
-      configPaths: new Set<string>(),
-      deployDrills: new Set<string>(),
-      secretDrills: new Set<string>(),
-    };
-    for (const p of entry.configPaths ?? []) rec.configPaths.add(NodePath.posix.normalize(p));
-    for (const d of entry.deployDrills ?? []) rec.deployDrills.add(NodePath.posix.normalize(d));
-    for (const s of entry.secretDrills ?? []) rec.secretDrills.add(NodePath.posix.normalize(s));
-    byName.set(key, rec);
-  };
-
-  for (const app of config.protectedApps) {
-    upsert(app);
-  }
-
-  if (repo && repo.inScope) {
-    const ref = resolveDefaultBaseRef(repo, config);
-    if (ref) {
-      const playbookRaw = runHardenedGit(
-        repo.top,
-        ["show", "--end-of-options", `${ref}:playbook.json`],
-        config,
-      );
-      let shapeFile = "fleet-shape.json";
-      if (playbookRaw) {
-        try {
-          const pb = JSON.parse(playbookRaw) as unknown;
-          const file = getRecord(pb, "contracts", "fleet").file;
-          if (typeof file === "string" && file.trim()) shapeFile = file.trim();
-        } catch {
-          // use default fleet-shape.json
-        }
-      }
-      const shapeRaw = runHardenedGit(
-        repo.top,
-        ["show", "--end-of-options", `${ref}:${shapeFile}`],
-        config,
-      );
-      if (shapeRaw) {
-        try {
-          const shape = JSON.parse(shapeRaw) as unknown;
-          const apps = getRecord(shape, "apps");
-          for (const [appKey, rawApp] of Object.entries(apps)) {
-            const rawRecord =
-              typeof rawApp === "object" && rawApp !== null
-                ? (rawApp as Record<string, unknown>)
-                : {};
-            const flyBlock = getRecord(rawApp, "fly");
-            const deployBlock = getRecord(rawApp, "deploy");
-            const secretsBlock = getRecord(rawApp, "secrets");
-            const dopplerBlock = getRecord(rawApp, "doppler");
-
-            const flyName =
-              typeof flyBlock.app === "string" && flyBlock.app.trim()
-                ? flyBlock.app.trim()
-                : rawRecord.provider === "fly" && appKey.trim()
-                  ? appKey.trim()
-                  : "";
-            if (flyName) {
-              upsert({
-                name: flyName,
-                provider: "fly",
-                configPaths: [
-                  ...asStringList(flyBlock.config),
-                  ...asStringList(rawRecord.config),
-                  ...asStringList(rawRecord.configPaths),
-                ],
-                deployDrills: [
-                  ...asStringList(deployBlock.drill),
-                  ...asStringList(deployBlock.drills),
-                  ...asStringList(flyBlock.deployDrill),
-                  ...asStringList(rawRecord.deployDrill),
-                  ...asStringList(rawRecord.deployDrills),
-                ],
-                secretDrills: [
-                  ...asStringList(secretsBlock.drill),
-                  ...asStringList(secretsBlock.drills),
-                  ...asStringList(flyBlock.secretDrill),
-                  ...asStringList(rawRecord.secretDrill),
-                  ...asStringList(rawRecord.secretDrills),
-                ],
-              });
-            }
-            const dopplerProj =
-              typeof dopplerBlock.project === "string" && dopplerBlock.project.trim()
-                ? dopplerBlock.project.trim().toLowerCase()
-                : "";
-            if (dopplerProj) dopplerProjects.add(dopplerProj);
-            if (typeof rawRecord.dopplerProject === "string" && rawRecord.dopplerProject.trim()) {
-              dopplerProjects.add(rawRecord.dopplerProject.trim().toLowerCase());
-            }
-            if (typeof rawRecord.secretsFrom === "string") {
-              const secretsFromMatch = /^doppler-([^/]+)\//i.exec(rawRecord.secretsFrom.trim());
-              if (secretsFromMatch?.[1]) {
-                dopplerProjects.add(secretsFromMatch[1].toLowerCase());
-              }
-            }
-          }
-        } catch {
-          // ignore malformed fleet shape
-        }
-      }
-    }
-  }
-
-  return {
-    apps: Array.from(byName.entries()).map(([name, rec]) => ({
-      name,
-      configPaths: rec.configPaths,
-      deployDrills: rec.deployDrills,
-      secretDrills: rec.secretDrills,
-    })),
-    dopplerProjects,
-  };
-}
 
 function readFlyTomlAppName(filePath: string): {
   readonly app: string | null;
@@ -291,7 +198,10 @@ function decideFlyCommand(
     (FLY_SECRET_MUTATIONS.has(sub1) ||
       (unknownFlagBeforeSub1 && subcommands.slice(1).some((s) => FLY_SECRET_MUTATIONS.has(s))));
   const isDeploy = sub0 === "deploy";
-  const isReadOnlySub = !unknownFlagBeforeSub1 && Boolean(FLY_READONLY_SUBS[sub0]?.has(sub1));
+  const hasTrailingWriteVerb =
+    sub1 !== "status" && subcommands.slice(2).some((s) => FLY_SUB_WRITE_VERBS.has(s));
+  const isReadOnlySub =
+    !unknownFlagBeforeSub1 && !hasTrailingWriteVerb && Boolean(FLY_READONLY_SUBS[sub0]?.has(sub1));
   const hasSmuggledWrite =
     unknownFlagBeforeSub0 &&
     subcommands.some((s) => s === "deploy" || s === "secrets" || FLY_WRITE_SUBS.has(s));
@@ -355,6 +265,8 @@ function decideFlyCommand(
       : "Declare a sanctioned drill in host-guards.json or fleet-shape.json, or request an owner override.";
   return {
     verdict: "deny",
+    ...(repo && repo.slug !== "?" ? { repo: repo.slug } : {}),
+    target: matched.name,
     reason:
       `host cloud guard: refusing direct \`fly ${sub0}${sub1 ? ` ${sub1}` : ""}\` against protected app \`${matched.name}\`.\n` +
       `  ${drillHint}`,
@@ -387,7 +299,7 @@ function decideDopplerCommand(
       continue;
     }
     if (a.startsWith("-")) {
-      if (eq === -1) {
+      if (eq === -1 && !DOPPLER_BOOL_FLAGS.has(flag)) {
         if (subcommands.length === 0) unknownFlagBeforeSub0 = true;
         if (subcommands.length < 2) unknownFlagBeforeSub1 = true;
       }
@@ -425,6 +337,8 @@ function decideDopplerCommand(
 
   return {
     verdict: "deny",
+    ...(repo && repo.slug !== "?" ? { repo: repo.slug } : {}),
+    ...(project ? { target: project } : {}),
     reason:
       `host cloud guard: refusing direct \`doppler secrets ${matchedAction}\`${project ? ` on project \`${project}\`` : ""}.\n` +
       "  Direct secret mutations must run through a sanctioned secret drill or an owner-approved override.",

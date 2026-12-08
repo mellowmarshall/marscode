@@ -35,6 +35,7 @@ import { resolveInteractionMode, resolveRuntimeMode } from "./delegatedTaskModes
 import {
   assertFullAccess,
   assertLiveCaller,
+  assertNotPlanMode,
   assertTargetWithinLimits,
   type Caller,
   loadCaller,
@@ -199,15 +200,16 @@ export const writes = <P, A, E, R>(
     () => orchestratingCaller,
   );
 
-/** Requires handler capability checks, not thread control; linked work is refused the same way. */
+/** Requires handler capability checks, not thread control; linked work and plan-mode callers are refused. */
 export const writesWithCapability = <P, A, E, R>(handle: (params: P) => Effect.Effect<A, E, R>) =>
   declare(
     (params: P) =>
       writingCaller.pipe(
         Effect.tap((caller) => assertNotLinked(caller, "start work here that is not its link's")),
+        Effect.tap(assertNotPlanMode),
         Effect.flatMap(() => handle(params)),
       ),
-    () => writingCaller,
+    () => writingCaller.pipe(Effect.tap(assertNotPlanMode)),
   );
 
 export const writesThreads = <P, A, E, R>(

@@ -54,7 +54,7 @@ export interface GuardGrantEventRecord {
   readonly grantId?: string | undefined;
   readonly threadId: string;
   readonly guard: string;
-  readonly scope: "once" | "bundle" | "secret";
+  readonly scope: "once" | "bundle" | "secret" | "task";
   readonly argvSha256: string;
   readonly command: ReadonlyArray<string>;
   readonly summary: string;
@@ -347,10 +347,9 @@ const make = Effect.gen(function* () {
             ...(row.grant_id ? { grantId: row.grant_id } : {}),
             threadId: row.thread_id,
             guard: row.guard,
-            scope: (row.scope === "bundle" || row.scope === "secret" ? row.scope : "once") as
-              | "once"
-              | "bundle"
-              | "secret",
+            scope: (row.scope === "bundle" || row.scope === "secret" || row.scope === "task"
+              ? row.scope
+              : "once") as "once" | "bundle" | "secret" | "task",
             argvSha256: row.argv_sha256,
             command: parseJsonStringArray(row.command_json),
             summary: row.summary,

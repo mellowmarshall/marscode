@@ -78,6 +78,17 @@ export const handleShipQueueRoute = Effect.fn("DevtoolsShipQueueRoutes.handle")(
         signApproval: (req) => broker.signDeployApproval(req),
       }),
     );
+    if (res.ok && res.data) {
+      broker.registerDeployTaskGrant({
+        repo: res.data.repo,
+        env: res.data.env,
+        threadId,
+        approvedVia: `${session.method}:${session.subject}`,
+        reason: `deploy triggered in T3 Code (${res.data.env})`,
+        anchorPid: res.data.holderPid,
+        anchorStartTicks: res.data.holderStartTicks,
+      });
+    }
     return jsonResponse(
       res.ok ? { ok: true, data: res.data } : { ok: false, error: res.error ?? "Deploy failed" },
       res.status,
@@ -290,7 +301,12 @@ export const registerShipQueueDepsScheduler = Effect.fn(
     "ship-queue-deps-prepare",
     Effect.flatMap(isEnabled, (enabled) =>
       enabled
-        ? Effect.promise(() => runDueDepAutoUpdates({ queueRoot })).pipe(Effect.asVoid)
+        ? Effect.promise(() =>
+            runDueDepAutoUpdates({
+              queueRoot,
+              ...(broker ? { onJobSubmitted: (j) => broker.bindSystemJob(j) } : {}),
+            }),
+          ).pipe(Effect.asVoid)
         : Effect.void,
     ),
   );

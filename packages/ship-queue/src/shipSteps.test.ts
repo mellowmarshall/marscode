@@ -148,7 +148,7 @@ describe("challenge gate", () => {
     const watchText = watched.join("\n");
     expect(watchText).toContain("PLAYBOOK REVIEW: CHALLENGED");
     expect(watchText).not.toContain("AGENT: quote this review");
-    expect(watchText).toContain("This job has been placed on hold pending your review (60s TTL).");
+    expect(watchText).toContain("This job has been placed on hold pending your review (30m TTL).");
     expect(watchText).toContain("what would a high level SWE do here?");
     expect(watchText).toContain(`ship-queue cancel ${id}`);
     expect(watchText).toContain(`ship-queue resume ${id} --reason "<brief rationale>"`);
@@ -571,9 +571,9 @@ describe("declared merge and routing waits", () => {
 });
 
 describe("unanswered challenge", () => {
-  it("uses a 60s timeout for both unwatched jobs and unanswered challenges", () => {
+  it("uses 60s for unwatched jobs and 30m for unanswered challenges", () => {
     expect(WATCHER_WAIT_MS).toBe(60_000);
-    expect(CHALLENGE_WAIT_MS).toBe(60_000);
+    expect(CHALLENGE_WAIT_MS).toBe(30 * 60_000);
     expect(defaultDeps("/tmp/ship-queue-test-root").watcherWaitMs).toBe(60_000);
   });
 
@@ -615,7 +615,7 @@ describe("unanswered challenge", () => {
         io: { stdout: (t) => out.push(t), stderr: (t) => out.push(t), env: {}, cwd: fx.tmp },
       }),
     ).toBe(1);
-    expect(out.join("")).toContain("60s review hold is over");
+    expect(out.join("")).toContain("30m review hold is over");
     // A request file written behind the CLI's back is not honored either.
     NodeFS.writeFileSync(
       overrideRequestPath(fx.root, id),
@@ -647,12 +647,12 @@ describe("unanswered challenge", () => {
     expect(readJob(fx.root, id)).toMatchObject({ state: "waiting", waiting_for: "challenge" });
     expect(hasOpenJobsForWorker(fx.root)).toBe(true);
 
-    // At 55s, job 1 is still on hold.
-    nowMs += 55_000;
+    // Near the end of the hold window, job 1 is still on hold.
+    nowMs += CHALLENGE_WAIT_MS - 5_000;
     await runDueWork(deps);
     expect(readJob(fx.root, id)).toMatchObject({ state: "waiting", waiting_for: "challenge" });
 
-    // Past 60s TTL: the worker expires the abandoned hold under the repo lock.
+    // Past 30m TTL: the worker expires the abandoned hold under the repo lock.
     nowMs += 10_000;
     await runDueWork(deps);
     expect(readJob(fx.root, id)).toMatchObject({ state: "failed" });

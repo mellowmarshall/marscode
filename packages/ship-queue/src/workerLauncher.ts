@@ -96,14 +96,28 @@ const SUBMITTER_ONLY_ENV_KEYS = [
   "DEVTOOLS_EXCEPTIONS",
   "PLAYBOOK_HOST_CONFIG",
   "T3_GUARD_GRANT_SOCKET",
+  "MARSCODE_HYGIENE_DENYLIST",
+  "OSV_SCANNER_BIN",
 ] as const;
 
-/** The caller's env without test mode, its overrides, and a broker socket path. */
+function sanitizeWorkerPath(rawPath: string | undefined): string | undefined {
+  if (!rawPath) return rawPath;
+  const kept = rawPath.split(NodePath.delimiter).filter((seg) => {
+    const trimmed = seg.trim();
+    return Boolean(trimmed) && NodePath.isAbsolute(trimmed);
+  });
+  return kept.length > 0 ? kept.join(NodePath.delimiter) : undefined;
+}
+
+/** The caller's env without test mode, security/scanner overrides, or relative PATH dirs. */
 export function withoutTestOverrides(
   env: Readonly<Record<string, string | undefined>>,
 ): Record<string, string | undefined> {
   const out = { ...env };
   for (const key of SUBMITTER_ONLY_ENV_KEYS) delete out[key];
+  const safePath = sanitizeWorkerPath(out.PATH);
+  if (safePath !== undefined) out.PATH = safePath;
+  else delete out.PATH;
   return out;
 }
 

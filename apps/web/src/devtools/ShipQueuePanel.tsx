@@ -33,7 +33,7 @@ import {
   ShipQueueTableRow,
 } from "./ShipQueueTableRow";
 import { ShipQueueDepsStrip } from "./ShipQueueDepsStrip";
-import { findActionableDepHoldForJob } from "./depHoldApprovalBuilder";
+import { findActionableDepHoldForJob } from "@t3tools/client-runtime/state/devtools-dep-holds";
 
 const ShipQueueLogModal = lazy(() => import("./ShipQueueLogModal"));
 

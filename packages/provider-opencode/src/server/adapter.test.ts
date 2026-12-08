@@ -5574,3 +5574,10 @@ it.effect("refuses a session on a server version the policy rates broken", () =>
     ]),
   ),
 );
+
+it("denies edit and bash in plan mode even under full-access runtimeMode", () => {
+  const rules = openCodePermissionRules(runtimePolicy("full-access", { interactionMode: "plan" }));
+  assert.equal(permissionAction(rules, "edit"), "deny");
+  assert.equal(permissionAction(rules, "bash"), "deny");
+  assert.equal(permissionAction(rules, "read"), "allow");
+});

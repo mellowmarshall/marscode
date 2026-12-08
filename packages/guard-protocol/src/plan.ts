@@ -17,9 +17,15 @@ export const MAX_PLAN_COMMANDS = 32;
 export const PLAN_GRANT_TTL_MS = 30 * 60 * 1000;
 const MAX_PLAN_FILE_BYTES = 64 * 1024;
 /** Guards whose approvals bind to a protected diff (a bundle); a plan never stands in for them. */
-const PLAN_FORBIDDEN_GUARDS: ReadonlySet<string> = new Set([PLAN_GUARD, "ship-queue", "playbook"]);
+const PLAN_FORBIDDEN_GUARDS: ReadonlySet<string> = new Set([
+  PLAN_GUARD,
+  "task",
+  "ship-queue",
+  "playbook",
+]);
 const DEFAULT_GUARD_BY_PROGRAM: Readonly<Record<string, string>> = {
   doppler: "cloud-cli",
+  eas: "release-guard",
   fly: "fly-deploy",
   flyctl: "fly-deploy",
   gh: "gh",

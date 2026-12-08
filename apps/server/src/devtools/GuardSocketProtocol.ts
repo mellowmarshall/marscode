@@ -1,47 +1,49 @@
 // @effect-diagnostics nodeBuiltinImport:off globalTimers:off globalDate:off - NDJSON wire frame handling and RPC dispatch for GuardGrantBroker.
-import * as NodeCrypto from "node:crypto";
 import type * as NodeNet from "node:net";
 
-import { PLAN_GUARD, parsePlanEntries, planEntryDigest } from "@t3tools/guard-protocol/plan";
+import { computeOsvWaiverKey, normalizeRepoSlug } from "@t3tools/guard-protocol/digests";
+import { PLAN_GUARD, parsePlanEntries } from "@t3tools/guard-protocol/plan";
 import {
   parseBundleSpec,
   sanitizeText,
   validateGuardAndCommand,
   type GuardBrokerEvent,
-  type PendingGuardRequest,
 } from "@t3tools/guard-protocol/protocol";
 
 import {
   bundleKeyOf,
-  onceGrantKey,
   type GuardRequestStatusLookup,
   type PendingEntry,
 } from "./GuardBrokerTypes.ts";
-import { tryAutoApproveDeployRequest, type GuardDeployAutoStore } from "./GuardDeployAutoStore.ts";
+import type { GuardDeployAutoStore } from "./GuardDeployAutoStore.ts";
 import {
   parseDeployRequestMessage,
   resolveAuthoritativeDeploySpec,
+  tryAutoApproveDeployRequest,
 } from "./GuardDeployProtocol.ts";
 import type { GuardGrantStore } from "./GuardGrantStore.ts";
-import type { PeerThreadResolution } from "./GuardPeerIdentity.ts";
 import type { GuardJobBindings } from "./GuardJobBindings.ts";
+import type { PeerThreadResolution } from "./GuardPeerIdentity.ts";
 import {
   verifyQueueWorkerDeployJob,
   verifyQueueWorkerJob,
-  verifyQueueWorkerMergedJob,
   type QueueWorkerTrust,
 } from "./GuardQueueWorker.ts";
 import {
   attachGuardLineReader,
-  attachPendingSocketClose,
   writeAndCloseSocket,
   writeBundleGrantReply,
   writeOnceGrantReply,
 } from "./GuardSocketFraming.ts";
+import {
+  enqueuePendingGuardRequest,
+  handleGuardControlOp,
+  parseOsvAdvisories,
+  parseTaskRequestMessage,
+  planMatchesValidatedCommand,
+  writeTaskGrantReply,
+} from "./GuardSocketHelpers.ts";
 import { canonicalCwd } from "./GuardSocketPath.ts";
-
-const MIN_REQUEST_TIMEOUT_MS = 5_000;
-const MAX_REQUEST_TIMEOUT_MS = 600_000;
 
 export interface GuardProtocolContext {
   readonly isClosed: () => boolean;
@@ -109,52 +111,20 @@ async function handleGuardProtocolMessage(
   }
 
   const op = typeof msg.op === "string" ? msg.op : "";
-  if (op === "identify") {
-    const peer = await ctx.resolvePeer(socket);
-    if (ctx.isClosed() || socket.destroyed) return;
-    if (!peer.verified) {
-      writeAndCloseSocket(socket, { ok: false, error: peer.error });
-      return;
-    }
-    writeAndCloseSocket(socket, {
-      ok: true,
-      ...(peer.peerPid !== undefined && peer.peerPid > 0 ? { pid: peer.peerPid } : {}),
-      thread_id: peer.threadId,
-    });
-    return;
-  }
-  if (op === "bind_job" || op === "job_merged") {
-    const peer = await ctx.resolvePeer(socket);
-    if (ctx.isClosed() || socket.destroyed) return;
-    if (!peer.verified) {
-      writeAndCloseSocket(socket, { ok: false, error: peer.error });
-      return;
-    }
-    if (op === "job_merged") {
-      const merged = verifyQueueWorkerMergedJob(ctx.queueWorkerTrust, ctx.jobBindings, {
-        peerPid: peer.peerPid,
-        jobId: typeof msg.job_id === "string" ? msg.job_id : "",
-      });
-      if (!merged.ok) {
-        writeAndCloseSocket(socket, merged);
-        return;
-      }
-      const revoked = await ctx.onJobMerged(merged);
-      writeAndCloseSocket(socket, { ok: true, revoked });
-      return;
-    }
-    const bound = ctx.jobBindings.bind(ctx.queueWorkerTrust, {
-      peerPid: peer.peerPid,
-      threadId: peer.threadId,
-      jobId: typeof msg.job_id === "string" ? msg.job_id : "",
-      worktree: typeof msg.cwd === "string" ? msg.cwd : "",
-      branch: sanitizeText(msg.branch, 200),
-    });
-    writeAndCloseSocket(socket, bound.ok ? { ok: true, thread_id: peer.threadId } : bound);
+  if (op === "identify" || op === "bind_job" || op === "job_merged") {
+    await handleGuardControlOp(op, socket, msg, ctx);
     return;
   }
   if (op !== "peek" && op !== "check" && op !== "use" && op !== "request") {
     writeAndCloseSocket(socket, { ok: false, error: "unsupported op" });
+    return;
+  }
+  if (op === "request" && msg.no_owner_modal === true) {
+    writeAndCloseSocket(socket, {
+      ok: false,
+      denied: true,
+      error: "self-fixable refusal does not accept an owner override modal",
+    });
     return;
   }
 
@@ -168,6 +138,16 @@ async function handleGuardProtocolMessage(
     writeAndCloseSocket(socket, { ok: false, error: parsedBundle.error });
     return;
   }
+  const parsedTask = parseTaskRequestMessage(op, validated.guard, msg);
+  if (!parsedTask.ok) {
+    writeAndCloseSocket(socket, { ok: false, error: parsedTask.error });
+    return;
+  }
+  const parsedOsv = parseOsvAdvisories(msg.osv_advisories ?? msg.osvAdvisories);
+  if (!parsedOsv.ok) {
+    writeAndCloseSocket(socket, { ok: false, error: parsedOsv.error });
+    return;
+  }
 
   const parsedPlan = msg.plan === undefined ? null : parsePlanEntries(msg.plan);
   if (parsedPlan && !parsedPlan.ok) {
@@ -179,7 +159,7 @@ async function handleGuardProtocolMessage(
     plan &&
     (op !== "request" ||
       validated.guard !== PLAN_GUARD ||
-      !plan.some((e) => planEntryDigest(e) === validated.digest))
+      !planMatchesValidatedCommand(plan, validated))
   ) {
     writeAndCloseSocket(socket, {
       ok: false,
@@ -196,6 +176,9 @@ async function handleGuardProtocolMessage(
 
   const cwd = typeof msg.cwd === "string" ? canonicalCwd(msg.cwd) : "";
   const reqThreadId = sanitizeText(msg.thread_id, 128);
+  const reqRepo =
+    typeof msg.repo === "string" ? normalizeRepoSlug(sanitizeText(msg.repo, 200)) : "";
+  const reqTarget = typeof msg.target === "string" ? sanitizeText(msg.target, 128) : "";
   const jobId = typeof msg.job_id === "string" ? msg.job_id : "";
   const peer = await ctx.resolvePeer(socket);
   if (ctx.isClosed() || socket.destroyed) return;
@@ -206,7 +189,6 @@ async function handleGuardProtocolMessage(
   let effectiveThreadId = peer.threadId;
   let deployPrimary: string | undefined;
   if (jobId) {
-    // A verified worker may ask for its own job's bundle or post-merge deploy in the job's thread.
     if (parsedDeploy.deploy) {
       const worker = verifyQueueWorkerDeployJob(ctx.queueWorkerTrust, ctx.jobBindings, {
         peerPid: peer.peerPid,
@@ -226,7 +208,9 @@ async function handleGuardProtocolMessage(
         guard: validated.guard,
         command: validated.command,
         cwd,
+        digest: validated.digest,
         bundle: parsedBundle.bundle,
+        osvAdvisories: parsedOsv.advisories,
       });
       if (!worker.ok) {
         writeAndCloseSocket(socket, { ok: false, error: worker.error });
@@ -253,31 +237,53 @@ async function handleGuardProtocolMessage(
     tryAutoApproveDeployRequest({
       deploy,
       effectiveThreadId,
+      queueRoot: ctx.queueWorkerTrust.queueRoot,
       store: ctx.store,
       deployAuto: ctx.deployAuto,
+      broadcastGrantsChanged: ctx.broadcastGrantsChanged,
       writeReply: (payload) => writeAndCloseSocket(socket, payload),
     })
   ) {
     return;
   }
 
-  // A job-bound worker check is satisfied only by the job's bundle grant, never a once grant.
-  // Deploy approvals are always interactive and never satisfied by stored once/bundle grants.
-  const matchedOnce =
-    jobId || deploy
-      ? null
+  const jobActionDigest = jobId
+    ? parsedBundle.bundle
+      ? bundleKeyOf(validated.guard, parsedBundle.bundle)
+      : parsedOsv.advisories && parsedOsv.advisories.length > 0
+        ? computeOsvWaiverKey(parsedOsv.advisories)
+        : validated.digest
+    : "";
+  const matchedOnce = deploy
+    ? null
+    : jobId
+      ? ctx.store.lookupJobOnce(validated.guard, jobActionDigest, cwd, effectiveThreadId, jobId)
       : ctx.store.lookupOnce(validated.guard, validated.digest, cwd, effectiveThreadId);
   const matchedBundle =
     !deploy &&
+    !parsedTask.task &&
     !matchedOnce &&
     parsedBundle.bundleEligible &&
     parsedBundle.bundle &&
     effectiveThreadId
       ? await ctx.store.lookupBundle(validated.guard, parsedBundle.bundle, effectiveThreadId)
       : null;
+  const matchedTask =
+    !deploy && !parsedTask.task && !plan && !matchedOnce && !matchedBundle
+      ? ctx.store.tasks.lookup({
+          guard: validated.guard,
+          repo: reqRepo || undefined,
+          target: reqTarget || undefined,
+          cwd,
+          threadId: effectiveThreadId,
+          peerPid: peer.peerPid,
+        })
+      : null;
 
   if (op === "peek") {
-    writeAndCloseSocket(socket, { ok: matchedOnce !== null || matchedBundle !== null });
+    writeAndCloseSocket(socket, {
+      ok: matchedOnce !== null || matchedBundle !== null || matchedTask !== null,
+    });
     return;
   }
 
@@ -311,11 +317,24 @@ async function handleGuardProtocolMessage(
       displayCommand: validated.displayCommand,
     });
 
+  const replyTask = (grant: NonNullable<typeof matchedTask>, recordUse = true) =>
+    writeTaskGrantReply({
+      socket,
+      store: ctx.store,
+      grant,
+      recordUse,
+      broadcastGrantsChanged: ctx.broadcastGrantsChanged,
+      effectiveThreadId,
+      guard: validated.guard,
+      digest: validated.digest,
+      displayCommand: validated.displayCommand,
+    });
+
   if (op === "check" || op === "use") {
-    // v2 `check` is read-only; v1 `check` keeps consuming so older installed hooks stay single-use.
     const consume = op === "use" || msg.v === 1;
     if (matchedOnce) return replyOnce(matchedOnce.key, matchedOnce.grant, consume);
     if (matchedBundle) return replyBundle(matchedBundle, consume);
+    if (matchedTask) return replyTask(matchedTask, consume);
     const rid = typeof msg.request_id === "string" ? msg.request_id.trim() : "";
     const st =
       rid && effectiveThreadId ? ctx.lookupRequestStatus?.(rid, effectiveThreadId) : undefined;
@@ -329,9 +348,10 @@ async function handleGuardProtocolMessage(
   }
 
   const wait = msg.wait !== false;
-  const storeGrant = plan !== undefined || msg.store_grant === true;
+  const storeGrant =
+    plan !== undefined || parsedTask.task !== undefined || msg.store_grant === true;
   const consumeExisting = msg.consume_existing !== false && !storeGrant;
-  if (matchedOnce && !plan) {
+  if (matchedOnce && !plan && !parsedTask.task) {
     if (!consumeExisting) {
       writeAndCloseSocket(socket, {
         ok: true,
@@ -344,7 +364,7 @@ async function handleGuardProtocolMessage(
     }
     return replyOnce(matchedOnce.key, matchedOnce.grant, true);
   }
-  if (matchedBundle && !plan) {
+  if (matchedBundle && !plan && !parsedTask.task) {
     if (!consumeExisting) {
       writeAndCloseSocket(socket, {
         ok: true,
@@ -356,6 +376,19 @@ async function handleGuardProtocolMessage(
     }
     return replyBundle(matchedBundle);
   }
+  if (matchedTask && !plan && !parsedTask.task) {
+    if (!consumeExisting) {
+      writeAndCloseSocket(socket, {
+        ok: true,
+        already_approved: true,
+        scope: "task",
+        grant_id: matchedTask.grantId,
+        thread_id: matchedTask.threadId || effectiveThreadId,
+      });
+      return;
+    }
+    return replyTask(matchedTask, true);
+  }
   if (socket.destroyed || !socket.writable) return;
   if (!effectiveThreadId) {
     writeAndCloseSocket(socket, {
@@ -365,126 +398,25 @@ async function handleGuardProtocolMessage(
     return;
   }
 
-  const coalesceKey = deploy
-    ? `deploy\0${deploy.repo}\0${deploy.sha}\0${effectiveThreadId}`
-    : plan
-      ? `plan\0${plan.map((c) => JSON.stringify(c)).join("\0")}\0${cwd}\0${effectiveThreadId}`
-      : parsedBundle.bundleEligible && parsedBundle.bundle
-        ? `bundle\0${bundleKeyOf(validated.guard, parsedBundle.bundle)}\0${effectiveThreadId}`
-        : `${storeGrant ? "stored" : "once"}\0${onceGrantKey(validated.guard, validated.digest, cwd, effectiveThreadId)}`;
-
-  for (const existing of ctx.pending.values()) {
-    if (!existing.settled && existing.coalesceKey === coalesceKey) {
-      if (wait) {
-        attachPendingSocketClose(socket, existing, ctx.store, ctx.finishPending);
-      } else {
-        writeAndCloseSocket(socket, {
-          ok: true,
-          queued: true,
-          coalesced: true,
-          request_id: existing.request.requestId,
-          expires_at: existing.request.expiresAt,
-        });
-      }
-      return;
-    }
-  }
-
-  if (ctx.pending.size >= ctx.maxPending) {
-    writeAndCloseSocket(socket, { ok: false, error: "too many pending override requests" });
-    return;
-  }
-
-  const rawTimeoutSec = typeof msg.timeout === "number" ? msg.timeout : undefined;
-  const timeoutMs =
-    rawTimeoutSec !== undefined && Number.isFinite(rawTimeoutSec)
-      ? Math.max(
-          MIN_REQUEST_TIMEOUT_MS,
-          Math.min(MAX_REQUEST_TIMEOUT_MS, Math.round(rawTimeoutSec * 1000)),
-        )
-      : ctx.getDefaultRequestTimeoutMs();
-  const nowMs = Date.now();
-  const requestId = `t3r_${NodeCrypto.randomBytes(10).toString("hex")}`;
-  const reportedPid =
-    typeof msg.pid === "number" && Number.isInteger(msg.pid) && msg.pid > 0 ? msg.pid : 0;
-  const request: PendingGuardRequest = {
-    requestId,
+  enqueuePendingGuardRequest({
+    socket,
+    msg,
+    ctx,
     guard: validated.guard,
-    command: validated.displayCommand,
-    argvSha256: validated.digest,
+    displayCommand: validated.displayCommand,
+    digest: validated.digest,
     cwd,
-    refusal: sanitizeText(msg.refusal, 1000),
-    proposedReason: sanitizeText(msg.proposed_reason, 400),
-    threadId: effectiveThreadId,
-    session: sanitizeText(msg.session, 128),
-    pid: peer.verified && peer.peerPid && peer.peerPid > 0 ? peer.peerPid : reportedPid,
-    createdAt: new Date(nowMs).toISOString(),
-    expiresAt: new Date(nowMs + timeoutMs).toISOString(),
-    ...(parsedBundle.bundle ? { bundle: parsedBundle.bundle } : {}),
-    bundleEligible: plan || deploy ? false : parsedBundle.bundleEligible,
-    wholeCommitGates: parsedBundle.wholeCommitGates,
-    ...(plan ? { plan } : {}),
-    ...(deploy ? { deploy } : {}),
-  };
-
-  const summary = deploy
-    ? `${deploy.repo} deploy ${deploy.sha.slice(0, 7)}`
-    : (parsedBundle.bundle?.summary ?? validated.displayCommand.slice(0, 3).join(" "));
-  const scope = parsedBundle.bundleEligible && !deploy ? "bundle" : "once";
-  const timer = setTimeout(() => {
-    ctx.store.recordEvent({
-      ts: new Date().toISOString(),
-      eventType: "expired",
-      requestId,
-      threadId: effectiveThreadId,
-      guard: validated.guard,
-      scope,
-      argvSha256: validated.digest,
-      command: validated.displayCommand,
-      summary,
-      reason: "override request timed out waiting for owner",
-    });
-    ctx.finishPending(
-      entry,
-      "expired",
-      { ok: false, denied: false, error: "override request timed out waiting for owner" },
-      "timed out",
-    );
-  }, timeoutMs);
-
-  const sockets = new Set<NodeNet.Socket>();
-  const entry: PendingEntry = {
-    request,
-    coalesceKey,
-    sockets,
-    timer,
+    effectiveThreadId,
+    peerPid: peer.peerPid,
+    wait,
     storeGrant,
-    settled: false,
-  };
-  ctx.pending.set(requestId, entry);
-
-  if (wait) {
-    attachPendingSocketClose(socket, entry, ctx.store, ctx.finishPending);
-  } else {
-    writeAndCloseSocket(socket, {
-      ok: true,
-      queued: true,
-      request_id: requestId,
-      expires_at: request.expiresAt,
-    });
-  }
-
-  ctx.store.recordEvent({
-    ts: request.createdAt,
-    eventType: "pending_added",
-    requestId,
-    threadId: effectiveThreadId,
-    guard: validated.guard,
-    scope,
-    argvSha256: validated.digest,
-    command: validated.displayCommand,
-    summary,
-    reason: request.proposedReason || request.refusal,
+    jobId,
+    bundle: parsedBundle.bundle,
+    bundleEligible: parsedBundle.bundleEligible,
+    wholeCommitGates: parsedBundle.wholeCommitGates,
+    plan,
+    task: parsedTask.task,
+    osvAdvisories: parsedOsv.advisories,
+    deploy,
   });
-  ctx.emit({ type: "pending_added", request });
 }

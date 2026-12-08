@@ -101,6 +101,7 @@ export async function runPostMergeDeploy(input: {
   readonly decl: ShipDeclaration;
   readonly postMergeRan: boolean;
   readonly postMergeExit?: number | undefined;
+  readonly onBeforeInteractiveDeploy?: (() => void) | undefined;
 }): Promise<void> {
   const { deps, job, pr, baseRef, baseSha, decl } = input;
   const targets = declaredDeployTargets(decl);
@@ -205,7 +206,8 @@ export async function runPostMergeDeploy(input: {
       let markedWaiting = false;
       const waitTimer = setTimeout(() => {
         markedWaiting = true;
-        updateJob(deps.root, job.id, { waiting_for: "deploy" });
+        updateJob(deps.root, job.id, { waiting_for: "deploy", worker: deps.self });
+        input.onBeforeInteractiveDeploy?.();
       }, DEPLOY_WAIT_STATE_DELAY_MS);
       waitTimer.unref();
       let approvalFile: string | undefined;
@@ -289,6 +291,8 @@ export async function runPostMergeDeploy(input: {
           cwd: job.primary,
         };
 
+        updateJob(deps.root, job.id, { worker: deps.self });
+        input.onBeforeInteractiveDeploy?.();
         const res = await executeRepoDeploy({
           root: deps.root,
           where: job.primary,
@@ -308,7 +312,7 @@ export async function runPostMergeDeploy(input: {
         else if (capturedErr.trim()) appendLog(deps.root, job.id, capturedErr.trim());
 
         if (
-          reply.auto === true &&
+          isAutoReply &&
           reply.env === "test" &&
           targets.prod &&
           res.exitCode === 0 &&

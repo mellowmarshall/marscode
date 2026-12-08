@@ -138,3 +138,22 @@ export function buildRemoteEnvAllowlistScript(options: StepEnvOptions = {}): str
     `unset sq_v`,
   ].join("; ");
 }
+
+/** Builds gate-scoped owner approval and host-verified §1.3 issue env vars for local & remote CI. */
+export function stepApprovalEnv(input: {
+  readonly ownerApproved?: boolean | undefined;
+  readonly approvedGates?: ReadonlyArray<string> | undefined;
+  readonly verifiedOpenIssues?: ReadonlyArray<number> | undefined;
+}): Record<string, string> {
+  const out: Record<string, string> = {};
+  const gates = (input.approvedGates ?? []).map((g) => g.trim()).filter(Boolean);
+  if (input.ownerApproved) {
+    out.SHIP_QUEUE_OWNER_APPROVED = "1";
+    if (gates.length > 0) out.SHIP_QUEUE_APPROVED_GATES = [...new Set(gates)].toSorted().join(",");
+  }
+  const issues = (input.verifiedOpenIssues ?? []).filter((n) => Number.isInteger(n) && n > 0);
+  if (issues.length > 0) {
+    out.SHIP_QUEUE_VERIFIED_OPEN_ISSUES = [...new Set(issues)].toSorted((a, b) => a - b).join(",");
+  }
+  return out;
+}

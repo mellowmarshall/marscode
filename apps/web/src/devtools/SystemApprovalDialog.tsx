@@ -1,10 +1,15 @@
 /**
- * Modal for server-initiated `ship-queue-system` host-guard approvals (such as CI host root apt
- * provisioning). Orphan external requests with empty `threadId` and any other session stay excluded.
+ * Modal for server-initiated `ship-queue-system` host-guard approvals (CI host root provisioning
+ * and threadless `auto_deps` OSV waiver / protected-diff approvals). Orphan external requests
+ * with empty `threadId` and any other session stay excluded.
  */
 import { useState } from "react";
-import type { PendingGuardRequest } from "@t3tools/guard-protocol/protocol";
-import { msg, T, useGT } from "gt-react";
+import {
+  isSystemApprovalGuardRequest,
+  mapGuardApprovalResolveBody,
+  SYSTEM_APPROVAL_SESSION,
+} from "@t3tools/client-runtime/state/devtools-approvals";
+import { T, useGT } from "gt-react";
 import { ShieldAlertIcon } from "lucide-react";
 
 import { Badge } from "../components/ui/badge";
@@ -14,12 +19,7 @@ import { fetchDevtoolsJson } from "./devtoolsClient";
 import { removePendingGuard, useDevtoolsSelector, type FleetGuardRequest } from "./devtoolsStore";
 import { formatSafeCommandArgv, sanitizeApprovalDisplayText } from "./threadApprovals";
 
-export const SYSTEM_APPROVAL_SESSION = "ship-queue-system";
-
-/** True only for trusted server-initiated system approvals (never orphan external socket requests). */
-function isSystemGuardRequest(req: PendingGuardRequest): boolean {
-  return !req.threadId && req.session === SYSTEM_APPROVAL_SESSION;
-}
+export { SYSTEM_APPROVAL_SESSION };
 
 function selectPendingSystemApprovals(
   pendingByEnv: ReadonlyMap<string, ReadonlyArray<FleetGuardRequest>>,
@@ -28,7 +28,7 @@ function selectPendingSystemApprovals(
   const out: FleetGuardRequest[] = [];
   for (const list of pendingByEnv.values()) {
     for (const item of list) {
-      if (!isSystemGuardRequest(item.request)) continue;
+      if (!isSystemApprovalGuardRequest(item.request)) continue;
       const expMs = Date.parse(item.request.expiresAt);
       if (Number.isFinite(expMs) && expMs <= nowMs) continue;
       out.push(item);
@@ -58,23 +58,21 @@ export function SystemApprovalDialog() {
   const reasonText = sanitizeApprovalDisplayText(request.proposedReason, 400);
   const cmdText = formatSafeCommandArgv(request.command);
   const cwdText = sanitizeApprovalDisplayText(request.cwd, 160);
+  const osvList =
+    request.osvAdvisories && request.osvAdvisories.length > 0 ? request.osvAdvisories : null;
+  const isOsvWaiver = osvList !== null;
+  const isBundle = Boolean(request.bundleEligible && request.bundle);
 
   const handleDecision = async (decision: "approve" | "deny") => {
     if (busy) return;
     setSubmittingId(request.requestId);
     setErrorState(null);
     try {
-      const body =
-        decision === "approve"
-          ? {
-              decision: "approve",
-              scope: "once",
-              reason: request.proposedReason || "Approved via T3 system approval",
-            }
-          : {
-              decision: "deny",
-              reason: "Denied by owner in T3 Code",
-            };
+      const body = mapGuardApprovalResolveBody(
+        request,
+        decision === "approve" ? "accept" : "decline",
+        "Approved via T3 system approval",
+      );
       const res = await fetchDevtoolsJson<{ readonly ok?: boolean; readonly error?: string }>(
         environmentId,
         `/guards/requests/${encodeURIComponent(request.requestId)}/resolve`,
@@ -91,7 +89,7 @@ export function SystemApprovalDialog() {
             requestId: request.requestId,
             text:
               sanitizeApprovalDisplayText(res.data?.error ?? res.error, 240) ||
-              gt(msg("Failed to resolve system approval request.")),
+              gt("Failed to resolve system approval request."),
           });
         }
       } else {
@@ -102,7 +100,7 @@ export function SystemApprovalDialog() {
         requestId: request.requestId,
         text:
           sanitizeApprovalDisplayText(err instanceof Error ? err.message : String(err), 240) ||
-          gt(msg("Failed to resolve system approval request.")),
+          gt("Failed to resolve system approval request."),
       });
     }
     setSubmittingId((curr) => (curr === request.requestId ? null : curr));
@@ -120,7 +118,13 @@ export function SystemApprovalDialog() {
             <ShieldAlertIcon className="size-4 shrink-0 text-warning" />
             <DialogTitle className="min-w-0">
               <span className="block truncate text-sm font-semibold">
-                <T>System root approval needed</T>
+                {isOsvWaiver ? (
+                  <T>OSV advisory waiver needed</T>
+                ) : isBundle ? (
+                  <T>System ship approval needed</T>
+                ) : (
+                  <T>System root approval needed</T>
+                )}
               </span>
             </DialogTitle>
           </div>
@@ -140,6 +144,14 @@ export function SystemApprovalDialog() {
 
         <div className="space-y-3 px-5 py-4 text-sm">
           {reasonText ? <p className="text-foreground">{reasonText}</p> : null}
+          {osvList ? (
+            <div className="rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-foreground">
+              <div className="font-medium">
+                <T>Advisories to waive (this job only):</T>
+              </div>
+              <div className="mt-1 font-mono">{osvList.join(", ")}</div>
+            </div>
+          ) : null}
           {refusalText ? (
             <p className="rounded-md border border-border/70 bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
               {refusalText}
@@ -176,7 +188,13 @@ export function SystemApprovalDialog() {
             disabled={busy}
             onClick={() => void handleDecision("approve")}
           >
-            <T>Approve once</T>
+            {isOsvWaiver ? (
+              <T>Waive advisories</T>
+            ) : isBundle ? (
+              <T>Approve for this PR</T>
+            ) : (
+              <T>Approve once</T>
+            )}
           </Button>
         </div>
       </DialogPopup>

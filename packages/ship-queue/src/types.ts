@@ -56,6 +56,8 @@ export interface JobRecord {
   readonly waiting_for?: JobWait | undefined;
   readonly waiting_since?: string | undefined;
   readonly action_digest?: string | undefined;
+  readonly action_kind?: "bundle" | "osv" | undefined;
+  readonly action_osv_advisories?: ReadonlyArray<string> | undefined;
   readonly action_request_id?: string | undefined;
   readonly action_expires_at?: string | undefined;
   readonly rebased_onto?: string | undefined;
@@ -71,6 +73,14 @@ export interface JobRecord {
   readonly house_tip?: string | undefined;
   /** The protected-diff digest whose owner grant this job already used, so a rebase never asks twice. */
   readonly granted_digest?: string | undefined;
+  /** Gate IDs approved by the owner bundle grant (kept distinct from OSV advisory waivers). */
+  readonly granted_gates?: ReadonlyArray<string> | undefined;
+  /** Protected paths explicitly covered by the owner bundle grant (e.g. `osv-scanner.toml`, `.gitleaks.toml`). */
+  readonly granted_paths?: ReadonlyArray<string> | undefined;
+  /** OSV advisory keys (`ID@pkg`) waived by the owner for this job (never satisfies playbook gates). */
+  readonly granted_osv_advisories?: ReadonlyArray<string> | undefined;
+  /** Host-verified open issue numbers for PLAYBOOK §1.3 size exceptions (passed into token-less CI). */
+  readonly verified_open_issues?: ReadonlyArray<number> | undefined;
   /** The rebased head the declared steps passed on, and the latest run's per-step timings. */
   readonly steps_tip?: string | undefined;
   /** The head a pre-push hook last passed on; a resumed pre-push job skips the hook only at it. */
@@ -251,6 +261,23 @@ export interface ShipGuard {
     readonly bundle: WireGuardBundle;
     readonly jobId: string;
   }) => Promise<GuardCheck>;
+  /** Checks an owner OSV advisory waiver grant for `jobId`. */
+  readonly checkOsvWaiver?: (input: {
+    readonly worktree: string;
+    readonly branch: string;
+    readonly advisories: ReadonlyArray<string>;
+    readonly jobId: string;
+    readonly consume: boolean;
+    readonly requestId?: string | undefined;
+  }) => Promise<GuardCheck>;
+  /** Opens a non-blocking owner approval window to waive introduced OSV advisories. */
+  readonly requestOsvWaiver?: (input: {
+    readonly worktree: string;
+    readonly branch: string;
+    readonly advisories: ReadonlyArray<string>;
+    readonly summary: string;
+    readonly jobId: string;
+  }) => Promise<GuardCheck>;
 }
 
 export interface SecretFinding {
@@ -261,17 +288,25 @@ export interface SecretFinding {
 export type SecretScanner = (input: {
   readonly worktree: string;
   readonly baseSha: string;
+  readonly approvedGitleaksConfigFromHead?: boolean | undefined;
 }) => Promise<ReadonlyArray<SecretFinding> | null>;
 
 export type HygieneVerdict =
   | { readonly kind: "skip"; readonly log: string }
   | { readonly kind: "pass"; readonly log: string }
-  | { readonly kind: "fail"; readonly reason: string; readonly log: string };
+  | {
+      readonly kind: "fail";
+      readonly reason: string;
+      readonly log: string;
+      readonly advisories?: ReadonlyArray<string> | undefined;
+    };
 
 /** Centralized house OSV vulnerability diff gate over `baseSha..HEAD` dependency changes. */
 export type VulnerabilityGate = (input: {
   readonly worktree: string;
   readonly baseSha: string;
+  readonly approvedOsvConfigFromHead?: boolean | undefined;
+  readonly waivedAdvisories?: ReadonlyArray<string> | undefined;
 }) => Promise<HygieneVerdict>;
 
 /** PLAYBOOK §16 house hygiene stage over the job's tree, commits, and PR text. */
@@ -370,4 +405,6 @@ export interface ShipQueueDeps {
         readonly timeoutMs?: number | undefined;
       }) => Promise<DeployApprovalRequestReply>)
     | undefined;
+  /** Optional override for the broker Ed25519 public key path when verifying deploy approvals (tests). */
+  readonly deployApprovalPubkeyPath?: string | undefined;
 }

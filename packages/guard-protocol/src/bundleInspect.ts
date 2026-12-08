@@ -10,7 +10,17 @@ import {
   normalizeRepoSlug,
   normalizeSortedUnique,
 } from "./digests.ts";
-import { ALWAYS_ONCE_GUARDS, isWholeCommitGate, sanitizeText } from "./protocol.ts";
+import {
+  classifyProtectedPath,
+  UNTRACKED_PROTECTED_FIXED_PATHS,
+  UNTRACKED_PROTECTED_NESTED_GLOBS,
+} from "./protectedRules.ts";
+import {
+  ALWAYS_ONCE_GUARDS,
+  BUNDLABLE_GUARDS,
+  isWholeCommitGate,
+  sanitizeText,
+} from "./protocol.ts";
 
 export interface WireGuardBundle {
   readonly repo: string;
@@ -25,57 +35,6 @@ export interface WireGuardBundle {
   readonly summary?: string | undefined;
 }
 
-interface ProtectedRule {
-  readonly test: (relPath: string) => boolean;
-  readonly gateId: string;
-  readonly reason: string;
-}
-
-const PROTECTED_RULES: ReadonlyArray<ProtectedRule> = [
-  {
-    test: (p) => p === "host-guards/exceptions.json" || p.endsWith("/exceptions.json"),
-    gateId: "allowlist",
-    reason: "host-guards exceptions modified",
-  },
-  {
-    test: (p) =>
-      p === ".gitleaks.toml" ||
-      p === ".gitleaksignore" ||
-      p.endsWith("/.gitleaks.toml") ||
-      p === ".osv-scanner.toml" ||
-      p.endsWith("/.osv-scanner.toml"),
-    gateId: "allowlist",
-    reason: "security-scanner allowlist modified",
-  },
-  {
-    test: (p) => p === "hygiene.exceptions.json",
-    gateId: "allowlist",
-    reason: "public-hygiene exceptions modified",
-  },
-  {
-    test: (p) =>
-      p === "playbook/PLAYBOOK.md" || p === "PLAYBOOK.md" || p === "packages/playbook/PLAYBOOK.md",
-    gateId: "playbook-amend",
-    reason: "PLAYBOOK.md amended",
-  },
-  {
-    test: (p) => p === "playbook.json",
-    gateId: "playbook-declaration",
-    reason: "playbook.json modified",
-  },
-  {
-    test: (p) => p.startsWith("host-guards/"),
-    gateId: "host-guards",
-    reason: "host-guards policy modified",
-  },
-  {
-    test: (p) => p.startsWith(".github/workflows/"),
-    gateId: "ci-workflow",
-    reason: "CI workflow modified",
-  },
-];
-
-const BUNDLABLE_GUARDS = new Set(["ship-queue", "playbook"]);
 const SAFE_REF_RE = /^[A-Za-z0-9._/@][A-Za-z0-9._/@-]*$/;
 const MAX_PROTECTED_FILE_BYTES = 1024 * 1024;
 
@@ -164,16 +123,6 @@ function isSafeRefName(ref: string): boolean {
     !ref.includes("..") &&
     SAFE_REF_RE.test(ref)
   );
-}
-
-function classifyProtectedPath(relPath: string): ProtectedRule | null {
-  if (relPath.startsWith("node_modules/") || relPath.includes("/node_modules/")) {
-    return null;
-  }
-  for (const rule of PROTECTED_RULES) {
-    if (rule.test(relPath)) return rule;
-  }
-  return null;
 }
 
 function resolveBaseRef(worktree: string, explicitBase?: string): string | null {
@@ -285,20 +234,7 @@ function listPlaybookCandidateProtectedPaths(topLevel: string, mergeBase: string
   const trackedRaw = runGit(topLevel, ["ls-files"]) ?? "";
   // Omit `--exclude-standard` so `.git/info/exclude` and `.gitignore` cannot hide protected files.
   const untrackedFixedRaw =
-    runGit(topLevel, [
-      "ls-files",
-      "--others",
-      "--",
-      "host-guards",
-      ".github/workflows",
-      "playbook/PLAYBOOK.md",
-      "packages/playbook/PLAYBOOK.md",
-      "PLAYBOOK.md",
-      "playbook.json",
-      ".gitleaks.toml",
-      ".gitleaksignore",
-      ".osv-scanner.toml",
-    ]) ?? "";
+    runGit(topLevel, ["ls-files", "--others", "--", ...UNTRACKED_PROTECTED_FIXED_PATHS]) ?? "";
   const untrackedNestedRaw =
     runGit(topLevel, [
       "ls-files",
@@ -306,9 +242,7 @@ function listPlaybookCandidateProtectedPaths(topLevel: string, mergeBase: string
       "--exclude=node_modules",
       "--exclude=.git",
       "--",
-      ":(glob)**/exceptions.json",
-      ":(glob)**/.gitleaks.toml",
-      ":(glob)**/.osv-scanner.toml",
+      ...UNTRACKED_PROTECTED_NESTED_GLOBS,
     ]) ?? "";
   const all = normalizeSortedUnique([
     ...committedRaw.split(/\r?\n/),

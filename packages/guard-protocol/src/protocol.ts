@@ -9,6 +9,7 @@ import {
 import { redactGuardCommand } from "./commandRedact.ts";
 import type { GuardDeployRequestSpec } from "./deployRequest.ts";
 import { redactArgvCommand } from "./redaction.ts";
+import type { ActiveTaskGrant, GuardTaskSpec } from "./taskGrant.ts";
 
 export const GUARD_NAME_RE = /^[A-Za-z0-9._-]{1,64}$/;
 export const MAX_GUARD_ARGS = 256;
@@ -48,12 +49,26 @@ export function isWholeCommitGate(gateId: string): boolean {
 /**
  * Guards that are never eligible for reusable bundled approval.
  */
+export const BUNDLABLE_GUARDS: ReadonlySet<string> = new Set(["ship-queue", "playbook"]);
+
 export const ALWAYS_ONCE_GUARDS: ReadonlySet<string> = new Set([
   "argv",
   "release-guard",
   "release_guard",
+  "git",
   "git-push",
   "git_push",
+  "gh",
+  "owner-check",
+  "owner_check",
+  "cloud-cli",
+  "cloud_cli",
+  "tree-guard",
+  "tree_guard",
+  "ports-guard",
+  "ports_guard",
+  "merge-drill",
+  "merge_drill",
   "deps-decide",
   "deps_decide",
   "home-dev-install",
@@ -62,7 +77,7 @@ export const ALWAYS_ONCE_GUARDS: ReadonlySet<string> = new Set([
   "fly_deploy",
 ]);
 
-export type GuardGrantScope = "once" | "bundle";
+export type GuardGrantScope = "once" | "bundle" | "task";
 
 export interface GuardBundleGate {
   readonly gateId: string;
@@ -107,9 +122,10 @@ export interface PendingGuardRequest {
   readonly bundle?: GuardBundleSpec | undefined;
   readonly bundleEligible?: boolean | undefined;
   readonly wholeCommitGates?: ReadonlyArray<string> | undefined;
-  /** A batch request: one approval covers each listed command once. */
   readonly plan?: ReadonlyArray<GuardPlanEntry> | undefined;
-  /** A post-merge or on-demand deploy approval request with color-coded target choices. */
+  readonly task?: GuardTaskSpec | undefined;
+  readonly osvAdvisories?: ReadonlyArray<string> | undefined;
+  readonly jobId?: string | undefined;
   readonly deploy?: GuardDeployRequestSpec | undefined;
 }
 
@@ -145,7 +161,7 @@ export interface ActiveSecretGrant {
   readonly expiresAt: string;
 }
 
-export type UnifiedActiveGrant = ActiveGuardBundleGrant | ActiveSecretGrant;
+export type UnifiedActiveGrant = ActiveGuardBundleGrant | ActiveSecretGrant | ActiveTaskGrant;
 
 export type GuardBrokerEvent =
   | {
@@ -330,7 +346,10 @@ export function parseBundleSpec(
       : protectedDiffSha256.length === 64 || bodySha256.length === 64;
   const normalizedGuard = guard.trim().toLowerCase();
   const bundleEligible =
-    !ALWAYS_ONCE_GUARDS.has(normalizedGuard) && wholeCommitGates.length === 0 && hasDigestAnchor;
+    BUNDLABLE_GUARDS.has(normalizedGuard) &&
+    !ALWAYS_ONCE_GUARDS.has(normalizedGuard) &&
+    wholeCommitGates.length === 0 &&
+    hasDigestAnchor;
 
   const diffPreview = sanitizeMultilinePreview(obj.diff_preview ?? obj.diffPreview, 2400);
   const gateSummary = gates.map((g) => g.gateId).join(", ");

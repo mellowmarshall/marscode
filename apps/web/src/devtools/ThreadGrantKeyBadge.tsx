@@ -48,6 +48,9 @@ export function formatGrantBriefSummary(grant: UnifiedActiveGrant): string {
   if (grant.kind === "secret_access") {
     return grant.delivery === "file" ? m(msg("Password / secret file")) : m(msg("Secret access"));
   }
+  if (grant.kind === "task_grant") {
+    return `${grant.repo}: ${grant.capabilities.join(", ")}`;
+  }
   return `${grant.guard}: ${grant.gateIds.join(", ")}`;
 }
 

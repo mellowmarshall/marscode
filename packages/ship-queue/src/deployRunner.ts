@@ -9,6 +9,7 @@ import {
   loadDeployRepo,
   prepareCleanDeployWorktree,
   resolveDeployTargetEnv,
+  verifyDeployApprovalInput,
   type DeployRepo,
 } from "./deployCheckout.ts";
 import {
@@ -283,6 +284,25 @@ export async function executeRepoDeploy(input: ExecuteDeployInput): Promise<Exec
     return earlyFail(error, 1, { repo: loaded.repoKey, env: resolved.env, sha: loaded.sha });
   }
 
+  if (input.approvalFile?.trim()) {
+    const clockMs = Date.parse(input.deps.clock.now());
+    const verified = verifyDeployApprovalInput({
+      approvalFile: input.approvalFile.trim(),
+      repo: loaded.repoKey,
+      env: resolved.env,
+      commitSha: loaded.sha,
+      pubkeyPath: input.deps.deployApprovalPubkeyPath,
+      ...(Number.isFinite(clockMs) ? { nowMs: clockMs } : {}),
+    });
+    if (!verified.ok) {
+      return earlyFail(verified.error, 1, {
+        repo: loaded.repoKey,
+        env: resolved.env,
+        sha: loaded.sha,
+      });
+    }
+  }
+
   const lockPath = repoDeployLockPath(input.root, loaded.repoKey);
   if (!claimLock(lockPath, input.deps.self, input.deps.isProcessAlive)) {
     return earlyFail(`a deploy for ${loaded.repoKey} is already running`, 75, {
@@ -374,7 +394,7 @@ export async function executeRepoDeploy(input: ExecuteDeployInput): Promise<Exec
       deps: input.deps,
     });
     if (gate !== 0) {
-      const error = `the deploy gate of ${loaded.repoKey} failed; nothing was deployed`;
+      const error = `the deploy gate of ${loaded.decl.repo || loaded.primary} failed; nothing was deployed`;
       input.io.stderr(`ship-queue: ${error}\n`);
       appendLogText(input.logFile, `ship-queue: ${error}\n`);
       finalizeDeployState({

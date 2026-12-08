@@ -8,14 +8,14 @@ The playbook does **not** run checks, lint source files, or scan code itself. Fo
 
 ## 0. Terms
 
-| Term                 | Means                                                                                                     |
-| -------------------- | --------------------------------------------------------------------------------------------------------- |
-| **Contract**         | A committed declaration in `playbook.json` paired with repo check evidence (§1).                          |
-| **Choke**            | A single typed/linted API or factory forcing code to self-declare without scanning (§4).                  |
-| **Evidence**         | Structured pass/fail/measurement output emitted by a repo's own checks.                                   |
-| **Scoped exception** | An explicit allowlisted `file`/`subject` with technical reason and approval `#N` (never a bulk baseline). |
-| **Override**         | `HOST_GUARD_OVERRIDE="<reason>"` for owner-approved loosening or exception changes (one exemption: §1.3). |
-| **UNPROVEN**         | Evidence missing, stale, skipped, or unable to prove a pass; never treated as passing.                    |
+| Term                 | Means                                                                                                                                                                                      |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Contract**         | A committed declaration in `playbook.json` paired with repo check evidence (§1).                                                                                                           |
+| **Choke**            | A single typed/linted API or factory forcing code to self-declare without scanning (§4).                                                                                                   |
+| **Evidence**         | Structured pass/fail/measurement output emitted by a repo's own checks.                                                                                                                    |
+| **Scoped exception** | An explicit allowlisted `file`/`subject` with technical reason and approval `#N` (never a bulk baseline).                                                                                  |
+| **Override**         | `HOST_GUARD_OVERRIDE="<reason>"` or a scoped 30m broker task/deploy grant (`marscode-guard task-grant`) for owner-approved loosening, deploys, or exception changes (one exemption: §1.3). |
+| **UNPROVEN**         | Evidence missing, stale, skipped, or unable to prove a pass; never treated as passing.                                                                                                     |
 
 ---
 
@@ -34,7 +34,7 @@ The playbook does **not** run checks, lint source files, or scan code itself. Fo
 
 - **2.1 Queue path:** Merge exclusively via `ship-queue submit/watch` from clean `/data` worktrees against open stamped issues (`Closes #N`). Keep PRs flat (no stacked chains, no tracked scratch/plan files). Consecutive identical gate failures require an explicit `## Premise` (`Premise:`, `Test:`, `Result:`).
 - **2.2 The reviewer (`playbook challenge`):** Evaluates the PR strictly against this playbook (`§0–§15`), never as a general code reviewer. May inspect the codebase to confirm scoped exceptions, justified growth/budget rises, file sizes and no-seam splits (catching syntax compacting), choke integrity, CI optimization, and evidence honesty. Cite the exact playbook section and item number (e.g., `§3.3`, `§14.1`) for every violation or playbook-friction finding so the submitter can read that guidance directly. Comment on code bugs **only** when a **breaking, critical, or high** bug or vulnerability is found on a production path (no medium/low nits, style remarks, or non-production edge cases unless gaming a gate). Submitter fixes real production bugs and escalates behavior-altering trade-offs to the owner.
-- **2.3 Evidence:** Clean preflight and serialized CI/merge pass records matching the tree hash. The queue runs the step scripts and the ship declaration of the change itself, so a change to the steps proves itself in its own CI.
+- **2.3 Evidence:** Clean preflight and serialized CI/merge pass records matching the tree hash. The queue runs the step scripts and the ship declaration of the change itself, so a change to the steps proves itself in its own CI; any modification to `.tree-guard.conf` or `ship_*` step scripts requires owner approval via the protected-diff bundle before CI executes it.
 
 ---
 
@@ -155,3 +155,13 @@ The playbook does **not** run checks, lint source files, or scan code itself. Fo
 
 - **15.1 Triggered doc sync:** Opt-in tracking (`contracts.docs`) linking feature/capability registries (`user` and `admin` docs) so product documentation updates alongside surface or capability changes.
 - **15.2 Evidence:** Repo docs check evidence confirming non-empty declared docs stayed synced with triggered changes (or valid scoped exceptions).
+
+---
+
+## 16. Public & Enforced Hygiene
+
+- **16.1 Public-safe hygiene:** Keep private, personal, host-local, and infrastructure-specific identifiers (local hostnames, internal domains, private app names, local usernames, absolute home paths, and personal emails) out of public repositories, commits, PRs, issues, comments, and release assets.
+- **16.2 Neutral attribution:** Agent-authored commits, PRs, issues, and comments in public or hygiene-enforced private repositories carry neutral attribution without hostnames or local paths.
+- **16.3 Mandatory private denylist:** Host guards and `ship-queue` enforce the host-local private denylist (`§16.3`) fail-closed before posting prose or pushing commits to public or hygiene-enforced repositories.
+- **16.4 Hygiene-enforced private repos:** Private repositories opted into hygiene enforcement (`§16.5`) run the same generic and denylist checks as public repositories while allowing their own repository slug.
+- **16.5 Text & tree choke coverage (`§16.8`):** `gh` shims, `git push` content scans, MCP PR/issue handlers, and `ship-queue` house hygiene share `@t3tools/hygiene` and fail closed on unreadable inputs or missing denylists; hygiene prose violations are Tier-1 self-fix refusals (rewrite with neutral placeholders, zero owner modals).

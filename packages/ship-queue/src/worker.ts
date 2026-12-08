@@ -1,22 +1,24 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Serialized per-repo merge queue: one job of a repo lands at a time, in submit order.
-import { checkParkedAction, clearActionCheckState, parkJobOnAction } from "./actionGate.ts";
+// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Serialized per-repo merge queue: one job of a repo lands at a time, skipping idle holds.
+import {
+  checkParkedAction,
+  clearActionCheckState,
+  isActionHoldIdle,
+  parkJobOnAction,
+} from "./actionGate.ts";
 import {
   challengeGate,
   challengeUnanswered,
+  formatChallengeWaitLabel,
   isChallengeHoldIdle,
   isParkedOnChallenge,
   overrideMatchesPatch,
   takeChallengeOverride,
 } from "./challengeGate.ts";
-import { cleanupMergedJob } from "./cleanup.ts";
-import { checkJobDepsGate, recordDepAttemptOutcome } from "./depsGate.ts";
+import { checkJobDepsGate, clearDepsCheckState, isDepsHoldIdle } from "./depsGate.ts";
 import { houseStages } from "./houseGate.ts";
 import {
   appendLog,
   cancelRequested,
-  endJob,
-  failJob,
-  hasLiveWatcher,
   isEnded,
   listJobIds,
   mark,
@@ -27,15 +29,19 @@ import {
 } from "./jobStore.ts";
 import { markerValue } from "./markers.ts";
 import { forgetStaleReview, reviewHead } from "./playbookReview.ts";
-import { runPostMergeSync } from "./postMergeSync.ts";
 import { deliverRebasedHead } from "./prFlow.ts";
 import { sameProcess } from "./processIdentity.ts";
-import { mergedJobDeclaration, runPreCleanup } from "./afterMergeSteps.ts";
 import { releaseRepoLock, repoLockHolder, tryAcquireRepoLock } from "./processLocks.ts";
-import { declaredRebaseResolver } from "./rebaseResolvers.ts";
 import { rebaseJob } from "./rebaseEngine.ts";
+import { declaredRebaseResolver } from "./rebaseResolvers.ts";
 import { runDeclaredSteps } from "./shipSteps.ts";
 import type { JobRecord, ShipQueueDeps } from "./types.ts";
+import {
+  awaitWatcher,
+  failJobAndAttempt,
+  finishMergedJob,
+  mergedAlready,
+} from "./workerLifecycle.ts";
 import { jobMatchesWorkerVersion, readCurrentWorkerVersion } from "./workerVersion.ts";
 
 export type JobStep = "ended" | "blocked";
@@ -45,12 +51,6 @@ export interface DueWorkResult {
   readonly blocked: ReadonlyArray<string>;
   /** Repos whose landing lock another live worker holds. */
   readonly busyRepos: ReadonlyArray<string>;
-}
-
-function elapsedMs(from: string | undefined, to: string): number {
-  const a = from ? Date.parse(from) : Number.NaN;
-  const b = Date.parse(to);
-  return Number.isFinite(a) && Number.isFinite(b) ? b - a : 0;
 }
 
 /** Open jobs grouped by repo, each group in submit (id) order. */
@@ -79,121 +79,12 @@ export function hasOpenJobsForWorker(
   return false;
 }
 
-function failJobAndAttempt(
-  deps: ShipQueueDeps,
-  job: Pick<JobRecord, "id" | "repo">,
-  reason: string,
-): void {
-  failJob(deps.root, job.id, reason, deps.clock);
-  recordDepAttemptOutcome({
-    queueRoot: deps.root,
-    repo: job.repo,
-    jobId: job.id,
-    outcome: "failed",
-    error: reason,
-  });
-}
-
-async function awaitWatcher(deps: ShipQueueDeps, job: JobRecord): Promise<JobStep | "go"> {
-  if (job.auto_deps) return "go";
-  if (hasLiveWatcher(deps.root, job.id, deps.isProcessAlive)) {
-    if (job.waiting_for === "watcher" && job.state !== "queued") {
-      mark(deps.root, job.id, `WATCHER_BACK job=${job.id} at=${deps.clock.now()}`);
-    }
-    return "go";
-  }
-  const now = deps.clock.now();
-  if (job.waiting_for !== "watcher") {
-    const seconds = Math.round(deps.watcherWaitMs / 1000);
-    mark(deps.root, job.id, `WAITING_WATCHER job=${job.id} (up to ${seconds}s)`);
-    updateJob(deps.root, job.id, { waiting_for: "watcher", waiting_since: now });
-    return "blocked";
-  }
-  if (elapsedMs(job.waiting_since, now) >= deps.watcherWaitMs) {
-    failJob(deps.root, job.id, "no_watcher", deps.clock);
-    return "ended";
-  }
-  return "blocked";
-}
-
-async function runMergedHooks(deps: ShipQueueDeps, job: JobRecord, pr: number): Promise<void> {
-  for (const hook of deps.onMerged ?? []) {
-    try {
-      await hook({ job, pr });
-    } catch (err) {
-      appendLog(
-        deps.root,
-        job.id,
-        `post-merge hook failed: ${err instanceof Error ? err.message : String(err)}`,
-      );
-    }
-  }
-}
-
-/** After the merge a cancel or a lost watcher can undo nothing: revoke grants, cleanup, sync, DONE. */
-async function finishMergedJob(
-  deps: ShipQueueDeps,
-  job: JobRecord,
-  pr: number,
-  pushedTip: string,
-): Promise<JobStep> {
-  await runMergedHooks(deps, requireJob(deps.root, job.id), pr);
-  const decl = await mergedJobDeclaration(deps, job);
-  const pre = await runPreCleanup(deps, job, decl, pr);
-  if (!pre.ok) {
-    failJob(deps.root, job.id, pre.reason, deps.clock);
-    return "ended";
-  }
-  const cleanup = await cleanupMergedJob(
-    deps.run,
-    deps.root,
-    requireJob(deps.root, job.id),
-    pushedTip,
-    decl?.cleanup ?? [],
-  );
-  if (cleanup.log.length > 0) appendLog(deps.root, job.id, cleanup.log.join("\n"));
-  for (const line of cleanup.markers) mark(deps.root, job.id, line);
-  if (cleanup.remoteLeft) {
-    failJob(deps.root, job.id, `remote_branch_left pr=${pr} (merged)`, deps.clock);
-    return "ended";
-  }
-  await runPostMergeSync(deps, requireJob(deps.root, job.id), pr);
-  recordDepAttemptOutcome({
-    queueRoot: deps.root,
-    repo: job.repo,
-    jobId: job.id,
-    outcome: "merged",
-  });
-  endJob(
-    deps.root,
-    job.id,
-    { state: "done", line: `DONE job=${job.id} pr=${pr} at=${deps.clock.now()}` },
-    deps.clock,
-  );
-  return "ended";
-}
-
-async function mergedAlready(deps: ShipQueueDeps, job: JobRecord): Promise<boolean | null> {
-  if (job.merge_exit === 0) return true;
-  if (!job.pr) return false;
-  try {
-    return await deps.forge.isPullRequestMerged({
-      cwd: job.primary,
-      repo: job.repo,
-      number: job.pr,
-    });
-  } catch (err) {
-    appendLog(
-      deps.root,
-      job.id,
-      `cannot read the state of PR #${job.pr}; retrying: ${err instanceof Error ? err.message : String(err)}`,
-    );
-    return null;
-  }
-}
-
 /** Advances one job as far as it can go now: to its end, or to a wait (watcher, owner action). */
-export async function runJob(deps: ShipQueueDeps, id: string): Promise<JobStep> {
+export async function runJob(
+  deps: ShipQueueDeps,
+  id: string,
+  options?: { readonly onBeforeInteractiveDeploy?: (() => void) | undefined },
+): Promise<JobStep> {
   let job = requireJob(deps.root, id);
   if (isEnded(job)) return "ended";
   const merged = await mergedAlready(deps, job);
@@ -205,16 +96,24 @@ export async function runJob(deps: ShipQueueDeps, id: string): Promise<JobStep> 
       job = updateJob(deps.root, id, { merge_exit: 0 });
       mark(deps.root, id, "MERGE_EXIT=0");
     }
-    return finishMergedJob(deps, job, mergedPr, job.pushed_sha ?? job.head_sha);
+    return finishMergedJob(
+      deps,
+      job,
+      mergedPr,
+      job.pushed_sha ?? job.head_sha,
+      options?.onBeforeInteractiveDeploy,
+    );
   }
   const cancelled = () => {
     if (!cancelRequested(deps.root, id)) return false;
     clearActionCheckState(id);
+    clearDepsCheckState(id);
     failJobAndAttempt(deps, job, "cancelled");
     return true;
   };
   const stop = (reason: string): JobStep => {
     clearActionCheckState(id);
+    clearDepsCheckState(id);
     if (!cancelled()) failJobAndAttempt(deps, job, reason);
     return "ended";
   };
@@ -241,7 +140,7 @@ export async function runJob(deps: ShipQueueDeps, id: string): Promise<JobStep> 
       appendLog(
         deps.root,
         id,
-        "no resume within 60s of the challenge, so the job failed. Evaluate each finding in the report before you change anything: fix and resubmit only what you agree with, and keep the change on its core objective. For low-value findings, resubmit and answer the next hold with `ship-queue resume <job> --reason`",
+        `no resume within ${formatChallengeWaitLabel()} of the challenge, so the job failed. Evaluate each finding in the report before you change anything: fix and resubmit only what you agree with, and keep the change on its core objective. For low-value findings, resubmit and answer the next hold with \`ship-queue resume <job> --reason\``,
       );
       return stop("challenged");
     }
@@ -328,15 +227,26 @@ export async function runJob(deps: ShipQueueDeps, id: string): Promise<JobStep> 
   if (landed.kind === "retry") return "blocked";
   if (landed.kind === "fail") return stop(landed.reason);
 
-  return finishMergedJob(deps, requireJob(deps.root, id), landed.pr, rebase.head);
+  return finishMergedJob(
+    deps,
+    requireJob(deps.root, id),
+    landed.pr,
+    rebase.head,
+    options?.onBeforeInteractiveDeploy,
+  );
+}
+
+function isJobHoldIdle(deps: ShipQueueDeps, job: JobRecord): boolean {
+  if (job.waiting_for === "deploy" && job.worker && deps.isProcessAlive(job.worker)) return true;
+  return isChallengeHoldIdle(deps, job) || isActionHoldIdle(deps, job) || isDepsHoldIdle(deps, job);
 }
 
 /**
- * Next runnable job for a repo: an already-running job finishes before a queued or
- * newly-resumed job jumps ahead of it; unexpired idle challenge holds are skipped.
+ * Next runnable job for a repo: an already-running job finishes before a queued or newly-resumed
+ * job jumps ahead of it; idle challenge, action, dependency, and active deploy holds are skipped.
  */
 function nextRepoJob(deps: ShipQueueDeps, jobs: ReadonlyArray<JobRecord>): JobRecord | undefined {
-  const runnable = jobs.filter((job) => !isChallengeHoldIdle(deps, job));
+  const runnable = jobs.filter((job) => !isJobHoldIdle(deps, job));
   return runnable.find((job) => job.state === "running") ?? runnable[0];
 }
 
@@ -346,8 +256,18 @@ async function drainRepo(
   ended: string[],
   blocked: string[],
   onEnded?: (jobId: string) => void,
+  releaseLockEarly?: () => void,
 ): Promise<void> {
   const selfVersion = deps.workerVersion?.version;
+  let releasedEarly = false;
+  const onBeforeInteractiveDeploy = releaseLockEarly
+    ? () => {
+        if (!releasedEarly) {
+          releasedEarly = true;
+          releaseLockEarly();
+        }
+      }
+    : undefined;
   for (;;) {
     const jobs = openJobsByRepo(deps.root).get(repo) ?? [];
     const head = nextRepoJob(deps, jobs);
@@ -356,7 +276,7 @@ async function drainRepo(
     if (!jobMatchesWorkerVersion(head, selfVersion, currentVersion)) return;
     let step: JobStep;
     try {
-      step = await runJob(deps, head.id);
+      step = await runJob(deps, head.id, { onBeforeInteractiveDeploy });
     } catch (err) {
       failJobAndAttempt(
         deps,
@@ -368,18 +288,17 @@ async function drainRepo(
     if (step === "blocked") {
       blocked.push(head.id);
       const fresh = readJob(deps.root, head.id);
-      if (fresh && isChallengeHoldIdle(deps, fresh)) continue;
+      if (fresh && isJobHoldIdle(deps, fresh)) continue;
       return;
     }
     ended.push(head.id);
     onEnded?.(head.id);
+    if (releasedEarly) return;
   }
 }
 
 /**
  * Starts non-blocking per-repo drains for any open repository not already in `activeRepos`.
- * Newly submitted repositories begin draining on the next tick instead of waiting for other
- * repositories' backlogs to empty.
  */
 export function dispatchRepoDrains(
   deps: ShipQueueDeps,
@@ -400,13 +319,19 @@ export function dispatchRepoDrains(
     started += 1;
     const ended: string[] = [];
     const blocked: string[] = [];
-    const task = drainRepo(deps, repo, ended, blocked, hooks.onEnded)
+    let lockHeld = true;
+    const releaseLock = () => {
+      if (!lockHeld) return;
+      lockHeld = false;
+      releaseRepoLock(deps.root, repo, deps.self);
+    };
+    const task = drainRepo(deps, repo, ended, blocked, hooks.onEnded, releaseLock)
       .catch((err) => {
         hooks.onError?.(err);
       })
       .finally(() => {
         try {
-          releaseRepoLock(deps.root, repo, deps.self);
+          releaseLock();
         } catch (err) {
           hooks.onError?.(err);
         } finally {
@@ -419,10 +344,7 @@ export function dispatchRepoDrains(
 }
 
 /**
- * One pass of due work, shaped for `Scheduler.register`: each repo's queue is drained in order
- * under its landing lock until it empties or its head job waits (skipping unexpired challenge
- * holds so later jobs in the same repo continue running). Repos run concurrently, and
- * version-pinned workers only advance jobs matching their pinned runtime version.
+ * One pass of due work, shaped for `Scheduler.register`.
  */
 export async function runDueWork(deps: ShipQueueDeps): Promise<DueWorkResult> {
   const ended: string[] = [];
@@ -440,10 +362,16 @@ export async function runDueWork(deps: ShipQueueDeps): Promise<DueWorkResult> {
         busyRepos.push(repo);
         return;
       }
-      try {
-        await drainRepo(deps, repo, ended, blocked);
-      } finally {
+      let lockHeld = true;
+      const releaseLock = () => {
+        if (!lockHeld) return;
+        lockHeld = false;
         releaseRepoLock(deps.root, repo, deps.self);
+      };
+      try {
+        await drainRepo(deps, repo, ended, blocked, undefined, releaseLock);
+      } finally {
+        releaseLock();
       }
     }),
   );
@@ -451,9 +379,7 @@ export async function runDueWork(deps: ShipQueueDeps): Promise<DueWorkResult> {
 }
 
 /**
- * Cancels a job. The flag is written first; the job then ends here only under the repo's landing
- * lock, so no worker runs it meanwhile. A worker holding the lock ends it at its next phase, and a
- * merged job is past cancelling.
+ * Cancels a job under its repo's landing lock (a merged job is past cancelling).
  */
 export function cancelJob(
   deps: ShipQueueDeps,
@@ -469,7 +395,6 @@ export function cancelJob(
   requestCancel(deps.root, id);
   const pending = { ok: true, message: `job ${id}: cancel requested; it stops at its next phase` };
   const holder = repoLockHolder(deps.root, job.repo);
-  // Inside the worker that holds the lock, the worker itself observes the flag.
   if (holder && sameProcess(holder, deps.self)) return pending;
   if (!tryAcquireRepoLock(deps.root, job.repo, deps.self, deps.isProcessAlive)) return pending;
   try {

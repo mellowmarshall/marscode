@@ -119,7 +119,7 @@ function createFixture(confLines: ReadonlyArray<string>, scriptBody: string): Te
     stderrText: () => err,
   };
 
-  let tick = 1_700_000_000_000;
+  let tick = Date.parse("2026-11-30T12:00:00.000Z");
   const deps: ShipQueueDeps = {
     ...defaultDeps(root),
     root,
@@ -509,14 +509,40 @@ describe("ship-queue generic deploy targets and prod-ahead-of-test guard", () =>
       ].join("\n"),
     );
     const sha = runGit(fixture.primary, ["rev-parse", "HEAD"]);
+    const keys = generateGuardSigningKeyPair();
+    const pubkeyPath = NodePath.join(fixture.root, "guard.pub");
+    NodeFS.writeFileSync(pubkeyPath, keys.publicKeyPem, { mode: 0o600 });
+    const signed = createSignedDeployApprovalEnvelope({
+      repo: "acme/demo",
+      env: "test",
+      commitSha: sha,
+      approvedVia: "test-owner",
+      privateKeyPem: keys.privateKeyPem,
+      nowMs: Date.parse(fixture.deps.clock.now()),
+    });
+    if (!signed.ok) throw new Error(signed.error);
     const approvalsDir = repoDeployApprovalsDir(fixture.root, "acme/demo");
     NodeFS.mkdirSync(approvalsDir, { recursive: true, mode: 0o700 });
     const managedApproval = NodePath.join(approvalsDir, "dep-managed.json");
-    NodeFS.writeFileSync(managedApproval, '{"ok":true}\n', { mode: 0o600 });
+    NodeFS.writeFileSync(managedApproval, `${JSON.stringify(signed.envelope)}\n`, { mode: 0o600 });
     const staleApproval = NodePath.join(approvalsDir, "dep-stale.json");
     NodeFS.writeFileSync(staleApproval, '{"stale":true}\n', { mode: 0o600 });
     const oldTime = new Date("2020-01-01T00:00:00.000Z");
     NodeFS.utimesSync(staleApproval, oldTime, oldTime);
+
+    const verifiedDeps: ShipQueueDeps = { ...fixture.deps, deployApprovalPubkeyPath: pubkeyPath };
+
+    // A forged/unsigned approval file is refused before running the deploy step.
+    const forgedApproval = NodePath.join(approvalsDir, "dep-forged.json");
+    NodeFS.writeFileSync(forgedApproval, '{"forged":true}\n', { mode: 0o600 });
+    const forgedExit = await runDeploySubcommand(
+      fixture.root,
+      [fixture.primary, "--env", "test", "--approval-file", forgedApproval],
+      fixture.io,
+      verifiedDeps,
+    );
+    expect(forgedExit).toBe(1);
+    expect(fixture.io.stderrText()).toContain("invalid deploy approval");
 
     const exit1 = await runDeploySubcommand(
       fixture.root,
@@ -525,7 +551,7 @@ describe("ship-queue generic deploy targets and prod-ahead-of-test guard", () =>
         ...fixture.io,
         env: { ...fixture.io.env, HOST_GUARDS_TEST: "1" },
       },
-      fixture.deps,
+      verifiedDeps,
     );
     expect(exit1).toBe(0);
     // Managed approval file and expired leftover files inside deploy-approvals/ are cleaned up.
@@ -581,6 +607,8 @@ describe("ship-queue generic deploy targets and prod-ahead-of-test guard", () =>
     );
     const sha = runGit(fixture.primary, ["rev-parse", "HEAD"]);
     const keys = generateGuardSigningKeyPair();
+    const pubkeyPath = NodePath.join(fixture.root, "guard-501.pub");
+    NodeFS.writeFileSync(pubkeyPath, keys.publicKeyPem, { mode: 0o600 });
     const job = makeJob(fixture, "501", "thread-modal", sha);
     let requestedRepo = "";
     let requestedProdAllowed = true;
@@ -590,6 +618,7 @@ describe("ship-queue generic deploy targets and prod-ahead-of-test guard", () =>
 
     const deps: ShipQueueDeps = {
       ...fixture.deps,
+      deployApprovalPubkeyPath: pubkeyPath,
       requestDeployApproval: async ({ deploy }) => {
         requestedRepo = deploy.repo;
         requestedProdAllowed = deploy.prodGuard.allowed;
@@ -693,6 +722,8 @@ describe("ship-queue generic deploy targets and prod-ahead-of-test guard", () =>
     );
     const sha = runGit(fixture.primary, ["rev-parse", "HEAD"]);
     const keys = generateGuardSigningKeyPair();
+    const pubkeyPath = NodePath.join(fixture.root, "guard-601.pub");
+    NodeFS.writeFileSync(pubkeyPath, keys.publicKeyPem, { mode: 0o600 });
 
     // 1. Crash after ship_post_merge succeeded (sync_exit=0) during DEPLOY_APPROVAL wait.
     const job1 = makeJob(fixture, "601", "thread-recover", sha);
@@ -723,6 +754,7 @@ describe("ship-queue generic deploy targets and prod-ahead-of-test guard", () =>
     let approvalCalls = 0;
     const recoverDeps: ShipQueueDeps = {
       ...fixture.deps,
+      deployApprovalPubkeyPath: pubkeyPath,
       requestDeployApproval: async ({ deploy }) => {
         approvalCalls += 1;
         expect(deploy.postMergeSync).toEqual({ ran: true, exitCode: 0 });
@@ -798,6 +830,8 @@ describe("ship-queue generic deploy targets and prod-ahead-of-test guard", () =>
     );
     const sha = runGit(fixture.primary, ["rev-parse", "HEAD"]);
     const keys = generateGuardSigningKeyPair();
+    const pubkeyPath = NodePath.join(fixture.root, "guard-701.pub");
+    NodeFS.writeFileSync(pubkeyPath, keys.publicKeyPem, { mode: 0o600 });
 
     // 1. Auto-approved test phase runs silently, writes DEPLOY_PHASE_EXIT=0, then prompts prod with prodGuard.allowed=true.
     const job1 = makeJob(fixture, "701", "thread-auto", sha);
@@ -805,6 +839,7 @@ describe("ship-queue generic deploy targets and prod-ahead-of-test guard", () =>
     let call = 0;
     const autoThenProdDeps: ShipQueueDeps = {
       ...fixture.deps,
+      deployApprovalPubkeyPath: pubkeyPath,
       requestDeployApproval: async ({ deploy }) => {
         call += 1;
         seenPhases.push({ testSha: deploy.testSha, prodAllowed: deploy.prodGuard.allowed });
@@ -967,12 +1002,15 @@ describe("ship-queue generic deploy targets and prod-ahead-of-test guard", () =>
     );
     const sha = runGit(fixture.primary, ["rev-parse", "HEAD"]);
     const keys = generateGuardSigningKeyPair();
+    const pubkeyPath = NodePath.join(fixture.root, "guard-801.pub");
+    NodeFS.writeFileSync(pubkeyPath, keys.publicKeyPem, { mode: 0o600 });
 
     // 1. Immediate auto-deploy: waiting_for stays undefined during approval and during deploy execution.
     const autoJob = makeJob(fixture, "801", "thread-auto-clean", sha);
     let waitingInsideAutoApproval: string | undefined = "sentinel";
     const autoDeps: ShipQueueDeps = {
       ...fixture.deps,
+      deployApprovalPubkeyPath: pubkeyPath,
       requestDeployApproval: async ({ deploy }) => {
         waitingInsideAutoApproval = readJob(fixture.root, autoJob.id)?.waiting_for;
         const signed = createSignedDeployApprovalEnvelope({
@@ -998,6 +1036,7 @@ describe("ship-queue generic deploy targets and prod-ahead-of-test guard", () =>
     let waitingInsideManualApproval: string | undefined;
     const manualDeps: ShipQueueDeps = {
       ...fixture.deps,
+      deployApprovalPubkeyPath: pubkeyPath,
       requestDeployApproval: async ({ deploy }) => {
         const jobDirPath = NodePath.join(fixture.root, "jobs", manualJob.id);
         await new Promise<void>((resolve) => {
