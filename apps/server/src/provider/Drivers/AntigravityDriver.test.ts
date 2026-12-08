@@ -121,7 +121,9 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
   const requestLog = path.join(root, "requests.jsonl");
   const directories = yield* resolveAntigravityInstanceDirectories(config.stateDir, instanceId);
   const profileDirectory = directories.profile;
-  const instancePath = `${path.join(root, "instance-bin")}:${baseEnv.PATH ?? ""}`;
+  const userHome = path.join(root, "home");
+  // Ends with the vendor CLI folder, so the driver appends nothing whatever the host PATH holds.
+  const instancePath = `${path.join(root, "instance-bin")}:${baseEnv.PATH ?? ""}:${userHome}/.local/bin`;
 
   const agentExecutables = new Set<string>();
   const makeExecutable = Effect.fn("AntigravityDriverTest.makeExecutable")(function* (
@@ -293,7 +295,6 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
       provider: options.statusCache(instanceId),
     });
   }
-  const userHome = path.join(root, "home");
   yield* fs.makeDirectory(userHome, { recursive: true });
   const instance = yield* AntigravityDriver.create({
     instanceId,
