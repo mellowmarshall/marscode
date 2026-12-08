@@ -1,34 +1,16 @@
 import { resolveEnvironmentMachineKind } from "@t3tools/contracts";
 import { fileDisplayName } from "@t3tools/shared/path";
 import { useLocation } from "@tanstack/react-router";
-import { CheckIcon, ChevronDownIcon, FolderIcon, LayersIcon } from "lucide-react";
-import { Fragment, useState, type ReactNode } from "react";
+import { FolderIcon, LayersIcon } from "lucide-react";
 import { T, useGT, useMessages, Var } from "gt-react";
 
+import { useSetEnvironmentPinned } from "../../hooks/useEnvironmentPin";
 import type { SidebarProjectSnapshot } from "../../sidebarProjectGrouping";
 import { useEnvironments, type EnvironmentPresentation } from "../../state/environments";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
 import { ProjectFavicon } from "../ProjectFavicon";
-import { Button } from "../ui/button";
-import {
-  Combobox,
-  ComboboxEmpty,
-  ComboboxItem,
-  ComboboxList,
-  ComboboxPopup,
-  ComboboxSearchInput,
-  ComboboxTrigger,
-} from "../ui/combobox";
-import {
-  Menu,
-  MenuPopup,
-  MenuRadioGroup,
-  MenuRadioItem,
-  MenuRadioItemIndicator,
-  MenuSeparator,
-  MenuTrigger,
-} from "../ui/menu";
 import { useOptionalSettingsScope } from "./SettingsScopeContext";
+import { SettingsScopeMenu } from "./SettingsScopeMenu";
 import { resolveSettingsScope, type SettingsScopeSearch } from "./settingsScope";
 import {
   ALL_CHECKOUTS_VALUE,
@@ -146,145 +128,6 @@ export function SettingsScopeSentence() {
   );
 }
 
-interface ScopeOption {
-  value: string;
-  label: string;
-  secondary?: string;
-  icon?: ReactNode;
-  offline?: boolean;
-}
-
-function ScopeOptionLabel({ option }: { option: ScopeOption }) {
-  return (
-    <>
-      {option.icon}
-      <span className="min-w-0 flex-1">
-        <span className="block truncate">{option.label}</span>
-        {option.secondary ? (
-          <span className="block truncate text-xs text-muted-foreground">{option.secondary}</span>
-        ) : null}
-      </span>
-      {option.offline ? (
-        <span className="shrink-0 text-xs text-muted-foreground">
-          <T>Offline</T>
-        </span>
-      ) : null}
-    </>
-  );
-}
-
-function ScopeMenu({
-  ariaLabel,
-  icon,
-  label,
-  value,
-  options,
-  allOption,
-  searchLabel,
-  onChange,
-}: {
-  ariaLabel: string;
-  icon: ReactNode;
-  label: string;
-  value: string;
-  options: ScopeOption[];
-  allOption: ScopeOption | null;
-  searchLabel: string;
-  onChange: (next: string) => void;
-}) {
-  const [query, setQuery] = useState("");
-  const Trigger = options.length > 6 ? ComboboxTrigger : MenuTrigger;
-  const trigger = (
-    <Trigger
-      aria-label={`${ariaLabel}: ${label}`}
-      render={<Button variant="outline" size="sm" />}
-      className="min-w-0 max-w-72"
-    >
-      {icon}
-      <span className="min-w-0 truncate">{label}</span>
-      <ChevronDownIcon
-        aria-hidden
-        strokeWidth={1.75}
-        className="-me-0.5 size-3.5 shrink-0 text-muted-foreground opacity-70"
-      />
-    </Trigger>
-  );
-  const choices = allOption ? [allOption, ...options] : options;
-  if (options.length > 6) {
-    const needle = query.trim().toLowerCase();
-    const filteredItems = choices.filter((option) =>
-      `${option.label} ${option.secondary ?? ""} ${option.value}`.toLowerCase().includes(needle),
-    );
-    return (
-      <Combobox
-        items={choices}
-        filteredItems={filteredItems}
-        filter={null}
-        autoHighlight
-        itemToStringLabel={(option) => option.label}
-        isItemEqualToValue={(a, b) => a.value === b.value}
-        value={choices.find((option) => option.value === value) ?? null}
-        onOpenChange={(open) => {
-          if (!open) setQuery("");
-        }}
-        onValueChange={(option) => {
-          if (option) onChange(option.value);
-        }}
-      >
-        {trigger}
-        <ComboboxPopup align="start" className="w-80">
-          <ComboboxSearchInput
-            aria-label={searchLabel}
-            placeholder={searchLabel}
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-          />
-          <ComboboxEmpty>
-            <T>No matches found.</T>
-          </ComboboxEmpty>
-          <ComboboxList>
-            {(option: ScopeOption) => (
-              <ComboboxItem key={option.value} value={option}>
-                <ScopeOptionLabel option={option} />
-                {option.value === value ? (
-                  <CheckIcon aria-hidden className="size-3.5 shrink-0" />
-                ) : null}
-              </ComboboxItem>
-            )}
-          </ComboboxList>
-        </ComboboxPopup>
-      </Combobox>
-    );
-  }
-  return (
-    <Menu>
-      {trigger}
-      <MenuPopup align="start">
-        <div className="w-72 max-w-full">
-          <MenuRadioGroup
-            value={value}
-            onValueChange={(next) => {
-              if (typeof next === "string") onChange(next);
-            }}
-          >
-            {choices.map((option, index) => (
-              <Fragment key={option.value}>
-                <MenuRadioItem value={option.value} closeOnClick>
-                  <span className="flex min-w-0 items-center gap-2">
-                    <ScopeOptionLabel option={option} />
-                    <MenuRadioItemIndicator />
-                  </span>
-                </MenuRadioItem>
-                {index === 0 && allOption ? <MenuSeparator /> : null}
-              </Fragment>
-            ))}
-          </MenuRadioGroup>
-        </div>
-      </MenuPopup>
-    </Menu>
-  );
-}
-
 function EnvironmentScopeMenu({
   value,
   groups,
@@ -294,6 +137,7 @@ function EnvironmentScopeMenu({
 }: SettingsScopeMenuProps) {
   const messages = useMessages();
   const gt = useGT();
+  const setEnvironmentPinned = useSetEnvironmentPinned();
   const resolved = resolveSettingsScope(value, groups, environments, messages);
   const environmentValue = environmentAxisValue(
     value,
@@ -310,7 +154,7 @@ function EnvironmentScopeMenu({
     ? environments.filter((environment) => memberEnvironmentIds.has(environment.environmentId))
     : environments;
   return (
-    <ScopeMenu
+    <SettingsScopeMenu
       ariaLabel={gt("Environment scope")}
       icon={
         selected ? (
@@ -359,6 +203,11 @@ function EnvironmentScopeMenu({
             />
           ),
           offline: environment.connection.phase !== "connected",
+          pin: {
+            name: primary,
+            pinned: environment.pinned,
+            onToggle: () => setEnvironmentPinned(environment.environmentId, !environment.pinned),
+          },
         };
       })}
     />
@@ -372,7 +221,7 @@ function CheckoutScopeMenu({ value, groups, onChange }: SettingsScopeMenuProps) 
   if (checkouts.length === 0) return null;
   const selected = checkouts.find((member) => member.physicalProjectKey === value.checkout);
   return (
-    <ScopeMenu
+    <SettingsScopeMenu
       ariaLabel={gt("Checkout scope")}
       icon={<FolderIcon aria-hidden className="size-3.5 shrink-0" />}
       label={
@@ -410,7 +259,7 @@ function ProjectScopeMenu({ value, groups, environments, onChange }: SettingsSco
     machines: settingsScopeProjectMachines(group, environments, true).join(", "),
   }));
   return (
-    <ScopeMenu
+    <SettingsScopeMenu
       ariaLabel={gt("Project scope")}
       icon={selected ? <ProjectFavicon project={selected} className="size-3.5 shrink-0" /> : null}
       label={

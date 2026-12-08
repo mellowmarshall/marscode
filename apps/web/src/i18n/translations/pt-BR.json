@@ -13776,5 +13776,15 @@
   "9f273d9038db2df4": "Abrir novamente",
   "5925b078f4b29d31": "Primeira vez? Ative o login por código de dispositivo nas configurações de segurança do ChatGPT.",
   "3882b13e6cfbcc98": "Instalado",
-  "d58298c8b1f59d7b": "Instalar"
+  "d58298c8b1f59d7b": "Instalar",
+  "79dc4a378c1e5006": "Desafixar",
+  "06d270f7c918121e": "Fixar",
+  "3f48a92617b7e6ce": "Fixados",
+  "f505b62311ba6476": "Outros ambientes",
+  "e2785467ac011d2a": "Desafixar {label}",
+  "d31be69e1822fc92": "Fixar {label}",
+  "12a80745450a40bf": "Não foi possível fixar o ambiente",
+  "6ffe2e750562b7e4": "Não foi possível desafixar o ambiente",
+  "8ed1ef2cf1fb23ad": "Falha ao fixar o ambiente.",
+  "0a3ad323d04ec7ae": "Falha ao desafixar o ambiente."
 }

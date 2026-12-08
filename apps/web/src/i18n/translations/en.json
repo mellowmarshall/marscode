@@ -13785,5 +13785,15 @@
   "9f273d9038db2df4": "Open again",
   "5925b078f4b29d31": "First time? Turn on device code sign-in in ChatGPT security settings.",
   "3882b13e6cfbcc98": "Installed",
-  "d58298c8b1f59d7b": "Install"
+  "d58298c8b1f59d7b": "Install",
+  "79dc4a378c1e5006": "Unpin",
+  "06d270f7c918121e": "Pin",
+  "3f48a92617b7e6ce": "Pinned",
+  "f505b62311ba6476": "Other environments",
+  "e2785467ac011d2a": "Unpin {label}",
+  "d31be69e1822fc92": "Pin {label}",
+  "12a80745450a40bf": "Could not pin environment",
+  "6ffe2e750562b7e4": "Could not unpin environment",
+  "8ed1ef2cf1fb23ad": "Failed to pin the environment.",
+  "0a3ad323d04ec7ae": "Failed to unpin the environment."
 }

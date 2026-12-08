@@ -13776,5 +13776,15 @@
   "9f273d9038db2df4": "Rouvrir",
   "5925b078f4b29d31": "Première fois ? Activez la connexion par code d’appareil dans les paramètres de sécurité de ChatGPT.",
   "3882b13e6cfbcc98": "Installé",
-  "d58298c8b1f59d7b": "Installer"
+  "d58298c8b1f59d7b": "Installer",
+  "79dc4a378c1e5006": "Désépingler",
+  "06d270f7c918121e": "Épingler",
+  "3f48a92617b7e6ce": "Épinglés",
+  "f505b62311ba6476": "Autres environnements",
+  "e2785467ac011d2a": "Désépingler {label}",
+  "d31be69e1822fc92": "Épingler {label}",
+  "12a80745450a40bf": "Impossible d’épingler l’environnement",
+  "6ffe2e750562b7e4": "Impossible de désépingler l’environnement",
+  "8ed1ef2cf1fb23ad": "Échec de l’épinglage de l’environnement.",
+  "0a3ad323d04ec7ae": "Échec du désépinglage de l’environnement."
 }

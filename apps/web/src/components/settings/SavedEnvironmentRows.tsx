@@ -5,6 +5,8 @@ import {
   ChevronsLeftRightEllipsisIcon,
   EllipsisIcon,
   PencilIcon,
+  PinIcon,
+  PinOffIcon,
   RouteIcon,
 } from "lucide-react";
 import { useAtomValue } from "@effect/atom-react";
@@ -78,6 +80,7 @@ type SavedBackendListRowProps = {
   environment: EnvironmentPresentation;
   removingEnvironmentId: EnvironmentId | null;
   onSetEnabled: (environmentId: EnvironmentId, enabled: boolean) => void;
+  onSetPinned: (environmentId: EnvironmentId, pinned: boolean) => void;
   onRemove: (environment: EnvironmentPresentation) => void;
   onAddRoute: (environment: EnvironmentPresentation) => void;
   /** The map's details open on a machine's routes; the list keeps them folded. */
@@ -130,6 +133,7 @@ export function SavedBackendListRow({
   environment,
   removingEnvironmentId,
   onSetEnabled,
+  onSetPinned,
   onRemove,
   onAddRoute,
   initialRoutesOpen = false,
@@ -414,6 +418,41 @@ export function SavedBackendListRow({
           appearance="icon"
         />
       ) : null}
+      <span className="group/pin inline-flex">
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <Button
+                type="button"
+                variant="ghost-muted"
+                size="icon-xs"
+                disabled={isRemoving}
+                aria-pressed={environment.pinned}
+                aria-label={
+                  environment.pinned
+                    ? gt("Unpin {label}", { label: environment.label })
+                    : gt("Pin {label}", { label: environment.label })
+                }
+                onClick={() => onSetPinned(environmentId, !environment.pinned)}
+              />
+            }
+          >
+            {environment.pinned ? (
+              <>
+                <PinIcon className="size-3.5 fill-current text-foreground group-hover/pin:hidden" />
+                <PinOffIcon className="hidden size-3.5 group-hover/pin:block" />
+              </>
+            ) : (
+              <PinIcon className="size-3.5 text-muted-foreground/55 group-hover/env-row:text-muted-foreground group-hover/pin:text-foreground" />
+            )}
+          </TooltipTrigger>
+          <TooltipPopup side="top">
+            {environment.pinned
+              ? gt("Unpin", { $context: "verb, unpin an environment" })
+              : gt("Pin", { $context: "verb, pin an environment" })}
+          </TooltipPopup>
+        </Tooltip>
+      </span>
       <Tooltip>
         <TooltipTrigger
           render={
@@ -449,6 +488,12 @@ export function SavedBackendListRow({
           <EllipsisIcon className="size-3.5" />
         </MenuTrigger>
         <MenuPopup align="end">
+          <MenuItem onClick={() => onSetPinned(environmentId, !environment.pinned)}>
+            {environment.pinned ? <PinOffIcon /> : <PinIcon />}
+            {environment.pinned
+              ? gt("Unpin", { $context: "verb, unpin an environment" })
+              : gt("Pin", { $context: "verb, pin an environment" })}
+          </MenuItem>
           <EnvironmentIconMenu
             environmentId={environmentId}
             serverConfig={environment.serverConfig}
