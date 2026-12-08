@@ -13787,5 +13787,8 @@
   "6ffe2e750562b7e4": "Impossible de désépingler l’environnement",
   "8ed1ef2cf1fb23ad": "Échec de l’épinglage de l’environnement.",
   "0a3ad323d04ec7ae": "Échec du désépinglage de l’environnement.",
-  "f73f0d9c207b9109": "Impossible de charger l’activité de la {term, select, cr {demande de modification} mr {merge request} other {pull request}}"
+  "f73f0d9c207b9109": "Impossible de charger l’activité de la {term, select, cr {demande de modification} mr {merge request} other {pull request}}",
+  "a3f488b311b42bbf": "Actions sur la sélection",
+  "1ff41c0f37644b86": "Demander en discussion annexe",
+  "d8ce3f7287cadb41": "Rechercher dans le fichier"
 }
