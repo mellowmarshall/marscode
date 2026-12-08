@@ -1,4 +1,5 @@
 import * as Arr from "effect/Array";
+import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Queue from "effect/Queue";
 import * as Tracer from "effect/Tracer";
@@ -15,6 +16,7 @@ import {
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -1202,4 +1204,134 @@ it.effect("rejects an update that waited on the lock while its project was delet
       "Update race",
     );
   }).pipe(Effect.provide(layerProjectServiceDependencies)),
+);
+
+it.effect("bumps topologyRevision even when interrupted after a durable project commit", () =>
+  Effect.gen(function* () {
+    const eventSink = yield* EventSink.EventSinkV2;
+    const committed = yield* Deferred.make<void>();
+    const releaseCommit = yield* Deferred.make<void>();
+    const gatedSink = EventSink.EventSinkV2.of({
+      ...eventSink,
+      commitProjectCommand: (input) =>
+        Effect.gen(function* () {
+          const result = yield* eventSink.commitProjectCommand(input);
+          yield* Deferred.succeed(committed, undefined);
+          yield* Deferred.await(releaseCommit);
+          return result;
+        }),
+    });
+    const service = yield* ProjectService.make.pipe(
+      Effect.provideService(EventSink.EventSinkV2, gatedSink),
+    );
+    const projectId = ProjectId.make("project:interrupt-topology");
+    const commandId = CommandId.make("command:interrupt-topology:create");
+    assert.equal(yield* service.topologyRevision, 0);
+
+    const creation = yield* service
+      .create({
+        commandId,
+        projectId,
+        title: "Interrupted create",
+        workspaceRoot: "/work/interrupted-create",
+      })
+      .pipe(Effect.forkChild({ startImmediately: true }));
+    yield* Deferred.await(committed);
+    const interrupting = yield* Fiber.interrupt(creation).pipe(
+      Effect.forkChild({ startImmediately: true }),
+    );
+    yield* Deferred.succeed(releaseCommit, undefined);
+    yield* Fiber.join(interrupting);
+
+    const exit = yield* Fiber.await(creation);
+    assert.isTrue(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause));
+    assert.isTrue(Option.isSome(yield* service.getById(projectId)));
+    assert.equal(yield* service.topologyRevision, 1);
+
+    // Retrying the same command id replays the receipt without bumping topologyRevision twice.
+    yield* service.create({
+      commandId,
+      projectId,
+      title: "Interrupted create",
+      workspaceRoot: "/work/interrupted-create",
+    });
+    assert.equal(yield* service.topologyRevision, 1);
+  }).pipe(Effect.provide(layerProjectServiceDependencies)),
+);
+
+it.effect(
+  "advances topologyRevision only after real commits, never on failed or replayed writes",
+  () =>
+    Effect.gen(function* () {
+      const eventSink = yield* EventSink.EventSinkV2;
+      let failCommit = false;
+
+      const service = yield* ProjectService.make.pipe(
+        Effect.provideService(EventSink.EventSinkV2, {
+          ...eventSink,
+          commitProjectCommand: (input) =>
+            failCommit
+              ? Effect.suspend(() => {
+                  failCommit = false;
+                  return new EventSink.EventSinkWriteError({
+                    eventCount: 1,
+                    commandId: input.commandId,
+                    cause: new Error("Simulated commit rollback"),
+                  });
+                })
+              : eventSink.commitProjectCommand(input),
+        }),
+      );
+
+      const projectId = ProjectId.make("project:before-commit-topology");
+      assert.equal(yield* service.topologyRevision, 0);
+
+      yield* service.create({
+        commandId: CommandId.make("command:before-commit-topology:create"),
+        projectId,
+        title: "Before commit topology",
+        workspaceRoot: "/work/before-commit-a",
+      });
+      assert.equal(yield* service.topologyRevision, 1);
+
+      // Rename without topology changes keeps topologyRevision unchanged.
+      yield* service.update({
+        commandId: CommandId.make("command:before-commit-topology:rename"),
+        projectId,
+        title: "Renamed",
+      });
+      assert.equal(yield* service.topologyRevision, 1);
+
+      const moveProject = {
+        commandId: CommandId.make("command:before-commit-topology:move"),
+        projectId,
+        workspaceRoot: "/work/before-commit-b",
+      };
+
+      // 1) A failed/rolled-back commit must leave topologyRevision unchanged.
+      failCommit = true;
+      const commitErr = yield* service.update(moveProject).pipe(Effect.flip);
+      assert.equal(commitErr._tag, "ProjectOperationError");
+      assert.equal(yield* service.topologyRevision, 1);
+      assert.equal(
+        Option.getOrThrow(yield* service.getById(projectId)).workspaceRoot,
+        "/work/before-commit-a",
+      );
+
+      // 2) Retrying the same commandId succeeds and bumps topologyRevision to 2.
+      const moved = yield* service.update(moveProject);
+      assert.equal(moved.workspaceRoot, "/work/before-commit-b");
+      assert.equal(yield* service.topologyRevision, 2);
+
+      // 3) Replaying the already-committed commandId keeps topologyRevision at 2.
+      yield* service.update(moveProject);
+      assert.equal(yield* service.topologyRevision, 2);
+
+      // 4) Deleting the project bumps topologyRevision to 3.
+      yield* service.delete({
+        commandId: CommandId.make("command:before-commit-topology:delete"),
+        projectId,
+      });
+      assert.equal(yield* service.topologyRevision, 3);
+    }).pipe(Effect.provide(layerProjectServiceDependencies)),
 );

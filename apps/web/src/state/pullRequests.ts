@@ -22,6 +22,7 @@ import {
   type PullRequestListStatsInput,
   type PullRequestListEntry,
   type PullRequestRef,
+  type PullRequestRefreshSignal,
   type PullRequestSummary,
   type ThreadPullRequestLink,
 } from "@t3tools/contracts";
@@ -749,17 +750,21 @@ const usePullRequestTurnRefreshQuery = createMergedEnvironmentQuery(
     pullRequestEnvironment.refreshes({ environmentId, input: {} }),
 );
 
+const pullRequestRefreshRevision = (signal: PullRequestRefreshSignal): number =>
+  typeof signal === "number" ? signal : signal.revision;
+
 export function usePullRequestTurnRefreshes(
   environmentIds: ReadonlyArray<EnvironmentId>,
 ): ReadonlyArray<readonly [EnvironmentId, number]> {
   return usePullRequestTurnRefreshQuery(
     environmentIds.map((environmentId) => ({ environmentId, input: {} })),
-  ).values;
+  ).values.map(([environmentId, signal]) => [environmentId, pullRequestRefreshRevision(signal)]);
 }
 
 export function usePullRequestTurnRefresh(environmentId: EnvironmentId): number | null {
   const result = useAtomValue(pullRequestEnvironment.refreshes({ environmentId, input: {} }));
-  return AsyncResult.getOrElse(result, () => null);
+  const signal = AsyncResult.getOrElse(result, () => null);
+  return signal === null ? null : pullRequestRefreshRevision(signal);
 }
 
 export interface MergedPullRequestListView {
