@@ -4,7 +4,7 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
-import { afterAll, afterEach, describe, expect, it } from "vite-plus/test";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vite-plus/test";
 
 import { runHostGuardCli } from "./cli.ts";
 import { decideCloudCli } from "./cloudCliGuard.ts";
@@ -36,6 +36,9 @@ function buildGuardBundle(): string {
   guardBundle = NodePath.join(outDir, "bin.mjs");
   return guardBundle;
 }
+beforeAll(() => {
+  buildGuardBundle();
+});
 afterAll(() => {
   if (guardBundle) NodeFS.rmSync(NodePath.dirname(guardBundle), { recursive: true, force: true });
 });
