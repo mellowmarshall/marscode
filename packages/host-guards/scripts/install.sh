@@ -164,18 +164,28 @@ atomic_render_shim() {
   fi
   mkdir -p "$(dirname "$dst")"
   local tmp="${dst}.next.$$"
-  "$REAL_NODE" -e '
-    const fs = require("node:fs");
-    let text = fs.readFileSync(process.argv[1], "utf8");
-    const pairs = [
-      [process.argv[3], process.argv[4]],
-      ["@HOST_GUARD@", process.argv[5]],
-      ["@SHIM_DEPTH@", process.argv[6]],
-      ["@PORTS_ENV@", process.argv[7]],
-    ];
-    for (const [k, v] of pairs) text = text.split(k).join(v);
-    fs.writeFileSync(process.argv[2], text, { mode: 0o755 });
-  ' "$template" "$tmp" "$real_placeholder" "$real_val" "$CLI_WRAPPER" "$SHIM_DEPTH_DST" "$PORTS_ENV_DST"
+  HG_PH="$real_placeholder" HG_VAL="$real_val" \
+  HG_GUARD="$CLI_WRAPPER" HG_DEPTH="$SHIM_DEPTH_DST" HG_PORTS="$PORTS_ENV_DST" \
+  awk '
+    function rep(s, pat, val,    i, n, out) {
+      n = length(pat)
+      if (n == 0) return s
+      out = ""
+      while ((i = index(s, pat)) > 0) {
+        out = out substr(s, 1, i - 1) val
+        s = substr(s, i + n)
+      }
+      return out s
+    }
+    {
+      s = $0
+      s = rep(s, ENVIRON["HG_PH"], ENVIRON["HG_VAL"])
+      s = rep(s, "@HOST_GUARD@", ENVIRON["HG_GUARD"])
+      s = rep(s, "@SHIM_DEPTH@", ENVIRON["HG_DEPTH"])
+      s = rep(s, "@PORTS_ENV@", ENVIRON["HG_PORTS"])
+      print s
+    }
+  ' "$template" >"$tmp"
   chmod 0755 "$tmp"
   replace_kept "$tmp" "$dst"
 }
