@@ -24,9 +24,9 @@ import {
   createAtomCommandScheduler,
   createEnvironmentRpcCommand,
   createEnvironmentRpcQueryAtomFamily,
-  createEnvironmentRpcSubscriptionAtomFamily,
   createEnvironmentQueryAtomFamily,
 } from "./runtime.ts";
+import { createLinkedThreadRefreshesAtomFamily } from "./pullRequests.ts";
 import type { EnvironmentRegistry } from "../connection/registry.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import { request } from "../rpc/client.ts";
@@ -186,10 +186,7 @@ export function createIssueEnvironmentAtoms<R, E>(
     { environmentId, input }: { readonly environmentId: EnvironmentId; readonly input: IssueRef },
     registry: AtomRegistry.AtomRegistry,
   ) => Effect.sync(() => registry.refresh(detail({ environmentId, input: detailRef(input) })));
-  const linkedThreadSignals = createEnvironmentRpcSubscriptionAtomFamily(runtime, {
-    label: "environment-data:issues:linked-thread-refreshes",
-    tag: WS_METHODS.pullRequestsSubscribeLinkedThreadRefreshes,
-  });
+  const linkedThreadSignals = createLinkedThreadRefreshesAtomFamily(runtime);
   const pendingListRefreshes = new WeakMap<
     AtomRegistry.AtomRegistry,
     WeakMap<Atom.Atom<unknown>, symbol>
@@ -230,7 +227,7 @@ export function createIssueEnvironmentAtoms<R, E>(
       label: "environment-data:issues:linked-threads",
       tag: WS_METHODS.issuesLinkedThreads,
       staleTimeMs: 0,
-      refreshTrigger: ({ environmentId }) => linkedThreadSignals({ environmentId, input: {} }),
+      refreshTrigger: ({ environmentId }) => linkedThreadSignals(environmentId),
     }),
     list,
     refreshList(
