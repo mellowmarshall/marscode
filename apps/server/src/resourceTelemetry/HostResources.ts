@@ -125,13 +125,27 @@ const make = Effect.fn("makeHostResources")(function* () {
 
   const readFile = (path: string) => fs.readFileString(path).pipe(Effect.orElseSucceed(() => ""));
 
+  // cgroup v2 only; the server's own cgroup, which is `/` inside a container.
+  const serverCgroup = Effect.gen(function* () {
+    const path =
+      platform === "linux"
+        ? /^0::(\/.*)$/m.exec(yield* readFile("/proc/self/cgroup"))?.[1]
+        : undefined;
+    return path === undefined ? null : `/sys/fs/cgroup${path.replace(/\/$/, "")}`;
+  });
+
   const { diskSpace, sampleDisks } = yield* makeHostDiskSampler({ levels, readFile });
 
   // Untraced: it runs every few seconds while a client listens.
   const samplePressure = Effect.fnUntraced(function* () {
     const linux = platform === "linux";
     const agents = linux ? yield* agentScope.controlGroups : undefined;
-    const memoryPsi = linux ? yield* readFile("/proc/pressure/memory") : "";
+    // Without the agents slice, agents run in the server's cgroup (the container, in one), and
+    // host PSI also counts other cgroups stalled at their own limits, so that cgroup's PSI counts.
+    const serverCgroupPath = linux && agents === undefined ? yield* serverCgroup : null;
+    const serverMemoryPsi =
+      serverCgroupPath === null ? "" : yield* readFile(`${serverCgroupPath}/memory.pressure`);
+    const memoryPsi = linux ? serverMemoryPsi || (yield* readFile("/proc/pressure/memory")) : "";
     const cpuPsi = linux ? yield* readFile("/proc/pressure/cpu") : "";
     const ioPsi = linux ? yield* readFile("/proc/pressure/io") : "";
     const agentsPsi =
@@ -277,13 +291,7 @@ const make = Effect.fn("makeHostResources")(function* () {
   });
 
   const sample = Effect.fn("HostResources.sample")(function* () {
-    // cgroup v2 only; limits of the server's own cgroup, which is `/` inside a container.
-    const cgroupPath =
-      platform === "linux"
-        ? /^0::(\/.*)$/m.exec(yield* readFile("/proc/self/cgroup"))?.[1]
-        : undefined;
-    const cgroup =
-      cgroupPath === undefined ? null : `/sys/fs/cgroup${cgroupPath.replace(/\/$/, "")}`;
+    const cgroup = yield* serverCgroup;
     const cpuMax = cgroup
       ? /^(\d+) (\d+)$/.exec((yield* readFile(`${cgroup}/cpu.max`)).trim())
       : null;
