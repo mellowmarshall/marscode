@@ -13786,5 +13786,6 @@
   "12a80745450a40bf": "Umgebung konnte nicht angeheftet werden",
   "6ffe2e750562b7e4": "Umgebung konnte nicht losgelöst werden",
   "8ed1ef2cf1fb23ad": "Die Umgebung konnte nicht angeheftet werden.",
-  "0a3ad323d04ec7ae": "Die Umgebung konnte nicht losgelöst werden."
+  "0a3ad323d04ec7ae": "Die Umgebung konnte nicht losgelöst werden.",
+  "f73f0d9c207b9109": "Aktivität für {term, select, cr {Änderungsanfrage} mr {Merge Request} other {Pull Request}} konnte nicht geladen werden"
 }

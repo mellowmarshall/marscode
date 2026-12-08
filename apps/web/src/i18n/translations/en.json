@@ -13795,5 +13795,6 @@
   "12a80745450a40bf": "Could not pin environment",
   "6ffe2e750562b7e4": "Could not unpin environment",
   "8ed1ef2cf1fb23ad": "Failed to pin the environment.",
-  "0a3ad323d04ec7ae": "Failed to unpin the environment."
+  "0a3ad323d04ec7ae": "Failed to unpin the environment.",
+  "f73f0d9c207b9109": "Could not load {term, select, mr {merge request} cr {change request} other {pull request}} activity"
 }

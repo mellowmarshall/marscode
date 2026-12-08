@@ -13793,5 +13793,6 @@
   "12a80745450a40bf": "Kunde inte fästa miljön",
   "6ffe2e750562b7e4": "Kunde inte lossa miljön",
   "8ed1ef2cf1fb23ad": "Det gick inte att fästa miljön.",
-  "0a3ad323d04ec7ae": "Det gick inte att lossa miljön."
+  "0a3ad323d04ec7ae": "Det gick inte att lossa miljön.",
+  "f73f0d9c207b9109": "Kunde inte läsa in aktivitet för {term, select, cr {ändringsbegäran} mr {merge requesten} other {pull requesten}}"
 }

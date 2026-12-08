@@ -18,9 +18,8 @@ interface PullRequestIntentTarget {
 }
 
 /**
- * Reads the detail and activity a row's panel will ask for once the pointer or focus rests on it,
- * so the click paints from them. Passing over rows asks the host nothing, and leaving a row stops
- * reading it.
+ * Reads the detail a row's panel will ask for once the pointer or focus rests on it, so the click
+ * paints from it without eagerly fetching full activity payloads on row hover.
  */
 export function usePullRequestIntentPrefetch(
   isListed: (target: PullRequestIntentTarget) => boolean,
@@ -41,11 +40,6 @@ export function usePullRequestIntentPrefetch(
           environmentId: target.environmentId,
           input: { ...reference, allowStale: false },
         }),
-  );
-  useEnvironmentQuery(
-    target === null || reference === null
-      ? null
-      : pullRequestEnvironment.activity({ environmentId: target.environmentId, input: reference }),
   );
   return useStableCallback((next: PullRequestIntentTarget | null) => {
     clearTimeout(timer.current);
