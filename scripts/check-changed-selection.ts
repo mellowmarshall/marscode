@@ -9,13 +9,17 @@ export const CODE = /\.(?:[cm]?[jt]sx?|astro)$/;
 const TEST = /\.test\.[cm]?[jt]sx?$/;
 // CI runs the .github/scripts tests with `node --test`; vitest passes a failing node:test file.
 const NODE_TEST = /^\.github[/\\]scripts[/\\]/;
+// apps/server/vite.config.ts sets `fileParallelism: false`, which forces maxWorkers = 1 across
+// every other project in a shared Vitest run. Keep server tests in their own invocation.
+const SERIAL_SERVER_TEST = /^apps[/\\]server[/\\]/;
 
 const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 export const splitTests = (tests: Iterable<string>) => {
   const all = [...tests];
   return {
-    vitestTests: all.filter((file) => !NODE_TEST.test(file)),
+    vitestTests: all.filter((file) => !NODE_TEST.test(file) && !SERIAL_SERVER_TEST.test(file)),
+    serverTests: all.filter((file) => SERIAL_SERVER_TEST.test(file)),
     nodeTests: all.filter((file) => NODE_TEST.test(file)),
   };
 };

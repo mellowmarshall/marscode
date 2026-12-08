@@ -18,9 +18,20 @@ describe("check:changed tiers", () => {
     assert.strictEqual(selectTier({ ...quiet, patchCheck: true }), tiers.heavy);
     // A root config change (tsconfig.base.json, vite.config.ts) typechecks every package.
     assert.strictEqual(selectTier({ ...quiet, typecheckPackages: 52 }), tiers.heavy);
+    // Whole-repo dependency/codemod migrations need both manifest/lockfile changes and 50+ test files.
+    assert.strictEqual(selectTier({ ...quiet, patchCheck: true, testFiles: 49 }), tiers.heavy);
+    assert.strictEqual(selectTier({ ...quiet, tests: true, testFiles: 70 }), tiers.heavy);
+    assert.strictEqual(
+      selectTier({ ...quiet, patchCheck: true, tests: true, testFiles: 50 }),
+      tiers.migration,
+    );
     assert.match(
       tierLine(tiers.heavy),
       /^check:changed tier: Tier 2 \(.*\), bound 180s wall time$/,
+    );
+    assert.match(
+      tierLine(tiers.migration),
+      /^check:changed tier: Tier 3 \(.*\), bound 900s wall time$/,
     );
     assert.strictEqual(
       tierLine(tiers.static),
@@ -28,6 +39,7 @@ describe("check:changed tiers", () => {
     );
     assert.strictEqual(defaultStepTimeoutSeconds(tiers.static), 120);
     assert.strictEqual(defaultStepTimeoutSeconds(tiers.heavy), 360);
+    assert.strictEqual(defaultStepTimeoutSeconds(tiers.migration), 1800);
   });
 
   it("fails a passing run that took longer than its tier bound, with the times named", () => {

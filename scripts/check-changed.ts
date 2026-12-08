@@ -162,14 +162,15 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   const { affected, outputs } = decide(files, packages, false);
 
   const tests = yield* collectAffectedTests({ root, files, code, affected });
-  const { vitestTests, nodeTests } = splitTests(tests);
+  const { vitestTests, serverTests, nodeTests } = splitTests(tests);
   const compilerApps = selectCompilerApps(files, present, tests);
   const runKnip = shouldRunKnip(files, (file) => path.basename(file));
   const runPatchCheck = shouldRunPatchCheck(files, (file) => path.basename(file));
   const graphql = selectGraphqlPackages(files);
 
   const vp = yield* makeVpRunner(root, platform);
-  const hasTests = vitestTests.length > 0 || nodeTests.length > 0 || compilerApps.length > 0;
+  const totalTestFiles = vitestTests.length + serverTests.length + nodeTests.length;
+  const hasTests = totalTestFiles > 0 || compilerApps.length > 0;
   const typecheckWorkers = typecheckWorkerBudget(concurrency, affected.length, hasTests);
   const command = (name: string, args: ReadonlyArray<string>) => ({ name, run: vp(args) });
   const compilerFiles = compilerApps.reduce((count, app) => count + app.names.length, 0);
@@ -183,6 +184,8 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
       : []),
     // Start the test suite ahead of knip and typecheck so it overlaps with them on concurrent hosts.
     // From the repo root, the root vite.config.ts hands each file to its package's config.
+    // apps/server runs separately because its fileParallelism: false would otherwise force
+    // maxWorkers = 1 across every other project in the same Vitest invocation.
     ...(vitestTests.length > 0
       ? [
           {
@@ -192,6 +195,19 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
               "--passWithNoTests",
               ...vitestTests,
             ]),
+            serial: true,
+          },
+        ]
+      : []),
+    ...(serverTests.length > 0
+      ? [
+          {
+            ...command(
+              vitestTests.length > 0
+                ? `server test (${serverTests.length} files)`
+                : `test (${serverTests.length} files)`,
+              ["test", "run", "--passWithNoTests", ...serverTests],
+            ),
             serial: true,
           },
         ]
@@ -242,9 +258,10 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
 
   const tier = selectTier({
     knip: runKnip,
-    tests: vitestTests.length > 0 || nodeTests.length > 0 || compilerApps.length > 0,
+    tests: hasTests,
     patchCheck: runPatchCheck,
     typecheckPackages: affected.length,
+    testFiles: totalTestFiles,
   });
   const timeoutSeconds = Option.getOrElse(timeout, () => defaultStepTimeoutSeconds(tier));
   yield* Console.log(tierLine(tier));

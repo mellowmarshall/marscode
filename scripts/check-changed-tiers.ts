@@ -10,6 +10,10 @@ export interface Tier {
 // A typecheck of more packages than this is whole-workspace work, as a root config change gives.
 export const tier1TypecheckPackages = 8;
 
+// Atomic whole-repo dependency or codemod migrations update manifests/lockfiles alongside 50+
+// test files across packages (for example, an Effect minor bump or i18n compiler migration).
+export const migrationTestFiles = 50;
+
 export const tiers = {
   // Checks scoped to the changed files and the few packages they affect.
   static: {
@@ -26,6 +30,13 @@ export const tiers = {
       "Tier 1 checks plus knip, a wider typecheck, the unused-patch install, or the tests beside the changed files",
     boundSeconds: 180,
   },
+  // Whole-repo dependency upgrades and codemods touch manifests/lockfiles plus 50+ test files
+  // atomically, exceeding the 180 s Tier 2 ceiling even when every individual check is healthy.
+  migration: {
+    name: "Tier 3",
+    scope: `whole-repo dependency or codemod migration (manifest/lockfile change with ${migrationTestFiles}+ test files)`,
+    boundSeconds: 900,
+  },
 } as const satisfies Record<string, Tier>;
 
 export const selectTier = (steps: {
@@ -33,10 +44,16 @@ export const selectTier = (steps: {
   readonly tests: boolean;
   readonly patchCheck: boolean;
   readonly typecheckPackages: number;
+  readonly testFiles?: number;
 }): Tier =>
-  steps.knip || steps.tests || steps.patchCheck || steps.typecheckPackages > tier1TypecheckPackages
-    ? tiers.heavy
-    : tiers.static;
+  steps.patchCheck && (steps.testFiles ?? 0) >= migrationTestFiles
+    ? tiers.migration
+    : steps.knip ||
+        steps.tests ||
+        steps.patchCheck ||
+        steps.typecheckPackages > tier1TypecheckPackages
+      ? tiers.heavy
+      : tiers.static;
 
 // A step running past this is a hang: the run already fails its bound by then.
 export const defaultStepTimeoutSeconds = (tier: Tier) => tier.boundSeconds * 2;
