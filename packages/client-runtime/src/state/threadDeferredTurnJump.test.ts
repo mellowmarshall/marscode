@@ -327,9 +327,7 @@ describe("EnvironmentThreadState.loadEarlier deferredTurn resolution", () => {
           );
 
           return yield* Effect.gen(function* () {
-            const stateRef = yield* makeEnvironmentThreadState(v2ThreadId, undefined, {
-              acceptDeferredTurnsByDefault: true,
-            });
+            const stateRef = yield* makeEnvironmentThreadState(v2ThreadId);
             const controller = yield* ThreadHistoryController.ThreadHistoryController;
 
             yield* Stream.runHead(
@@ -546,9 +544,7 @@ describe("EnvironmentThreadState.loadEarlier deferredTurn resolution", () => {
           );
 
           return yield* Effect.gen(function* () {
-            const stateRef = yield* makeEnvironmentThreadState(v2ThreadId, undefined, {
-              acceptDeferredTurnsByDefault: true,
-            });
+            const stateRef = yield* makeEnvironmentThreadState(v2ThreadId);
             const controller = yield* ThreadHistoryController.ThreadHistoryController;
 
             yield* Stream.runHead(
@@ -756,9 +752,7 @@ describe("EnvironmentThreadState.loadEarlier deferredTurn resolution", () => {
           );
 
           return yield* Effect.gen(function* () {
-            const stateRef = yield* makeEnvironmentThreadState(v2ThreadId, undefined, {
-              acceptDeferredTurnsByDefault: true,
-            });
+            const stateRef = yield* makeEnvironmentThreadState(v2ThreadId);
             const controller = yield* ThreadHistoryController.ThreadHistoryController;
 
             yield* Stream.runHead(
@@ -964,9 +958,7 @@ describe("EnvironmentThreadState.loadEarlier deferredTurn resolution", () => {
           );
 
           return yield* Effect.gen(function* () {
-            const stateRef = yield* makeEnvironmentThreadState(v2ThreadId, undefined, {
-              acceptDeferredTurnsByDefault: true,
-            });
+            const stateRef = yield* makeEnvironmentThreadState(v2ThreadId);
             const controller = yield* ThreadHistoryController.ThreadHistoryController;
 
             yield* Stream.runHead(
@@ -1135,9 +1127,7 @@ describe("EnvironmentThreadState.loadEarlier deferredTurn resolution", () => {
           );
 
           return yield* Effect.gen(function* () {
-            const stateRef = yield* makeEnvironmentThreadState(v2ThreadId, undefined, {
-              acceptDeferredTurnsByDefault: true,
-            });
+            const stateRef = yield* makeEnvironmentThreadState(v2ThreadId);
             const controller = yield* ThreadHistoryController.ThreadHistoryController;
             yield* Stream.runHead(
               Stream.filter(SubscriptionRef.changes(stateRef), (next) => Option.isSome(next.data)),
@@ -1277,9 +1267,7 @@ describe("EnvironmentThreadState.loadEarlier deferredTurn resolution", () => {
         );
 
         return yield* Effect.gen(function* () {
-          const stateRef = yield* makeEnvironmentThreadState(v2ThreadId, undefined, {
-            acceptDeferredTurnsByDefault: true,
-          });
+          const stateRef = yield* makeEnvironmentThreadState(v2ThreadId);
           const controller = yield* ThreadHistoryController.ThreadHistoryController;
 
           yield* Stream.runHead(
@@ -1551,9 +1539,7 @@ describe("EnvironmentThreadState.loadEarlier deferredTurn resolution", () => {
           );
 
           return yield* Effect.gen(function* () {
-            const stateRef = yield* makeEnvironmentThreadState(v2ThreadId, undefined, {
-              acceptDeferredTurnsByDefault: true,
-            });
+            const stateRef = yield* makeEnvironmentThreadState(v2ThreadId);
             const controller = yield* ThreadHistoryController.ThreadHistoryController;
 
             yield* Stream.runHead(

@@ -256,7 +256,6 @@ function hasMissingPendingQuestionCard(projection: OrchestrationV2ThreadProjecti
 export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make")(function* (
   threadId: ThreadIdType,
   resumeCache?: ThreadResumeCache,
-  options?: { readonly acceptDeferredTurnsByDefault?: boolean },
 ) {
   const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
   const cache = yield* Persistence.EnvironmentCacheStore;
@@ -474,9 +473,9 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
   // replacement even when both snapshots share a cursor (including null), without
   // invalidating loads on incremental reconciliations that keep history.loading.
   let snapshotGeneration = 0;
-  // Deferred turns remain opt-in until the web and mobile fold UI lands, and stay off once
-  // a server ignores deferred-turn expansion (e.g. downgrade).
-  const deferTurnsDisabled = yield* Ref.make(options?.acceptDeferredTurnsByDefault !== true);
+  // Flipped once a server ignores deferred-turn expansion (e.g. downgrade) so
+  // the session stops sending deferTurns=1 and reloads full turns.
+  const deferTurnsDisabled = yield* Ref.make(false);
 
   const setThread = Effect.fn("EnvironmentThreadState.setThread")(function* (
     thread: OrchestrationV2ThreadProjection,
