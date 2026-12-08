@@ -30,6 +30,13 @@ export const typecheckWorkerBudget = (
     affectedCount,
   );
 
+export const browserTestWorkerBudget = (concurrency: number) =>
+  Math.max(1, Math.min(4, concurrency));
+
+export const unitTestWorkerBudget = (concurrency: number) => Math.max(2, concurrency * 2);
+
+export const largeBrowserSuiteThreshold = 20;
+
 export type Outcome = "pass" | "FAIL" | "TIMEOUT";
 
 export interface StepResult {

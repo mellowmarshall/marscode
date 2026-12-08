@@ -12,13 +12,19 @@ const NODE_TEST = /^\.github[/\\]scripts[/\\]/;
 // apps/server/vite.config.ts sets `fileParallelism: false`, which forces maxWorkers = 1 across
 // every other project in a shared Vitest run. Keep server tests in their own invocation.
 const SERIAL_SERVER_TEST = /^apps[/\\]server[/\\]/;
+const BROWSER_TEST = /^apps[/\\]web[/\\].*\.browser\.test\.[cm]?[jt]sx?$/;
 
 const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 export const splitTests = (tests: Iterable<string>) => {
   const all = [...tests];
   return {
-    vitestTests: all.filter((file) => !NODE_TEST.test(file) && !SERIAL_SERVER_TEST.test(file)),
+    vitestTests: all.filter(
+      (file) => !NODE_TEST.test(file) && !SERIAL_SERVER_TEST.test(file) && !BROWSER_TEST.test(file),
+    ),
+    browserTests: all.filter(
+      (file) => !NODE_TEST.test(file) && !SERIAL_SERVER_TEST.test(file) && BROWSER_TEST.test(file),
+    ),
     serverTests: all.filter((file) => SERIAL_SERVER_TEST.test(file)),
     nodeTests: all.filter((file) => NODE_TEST.test(file)),
   };

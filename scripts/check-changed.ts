@@ -42,11 +42,14 @@ import {
   writeCacheEntry,
 } from "./check-changed-git.ts";
 import {
+  browserTestWorkerBudget,
   checkUnusedPatches,
   defaultConcurrency,
+  largeBrowserSuiteThreshold,
   makeVpRunner,
   runSteps,
   typecheckWorkerBudget,
+  unitTestWorkerBudget,
   type Step,
 } from "./check-changed-runner.ts";
 import {
@@ -162,18 +165,50 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   const { affected, outputs } = decide(files, packages, false);
 
   const tests = yield* collectAffectedTests({ root, files, code, affected });
-  const { vitestTests, serverTests, nodeTests } = splitTests(tests);
+  const { vitestTests, browserTests, serverTests, nodeTests } = splitTests(tests);
   const compilerApps = selectCompilerApps(files, present, tests);
   const runKnip = shouldRunKnip(files, (file) => path.basename(file));
   const runPatchCheck = shouldRunPatchCheck(files, (file) => path.basename(file));
   const graphql = selectGraphqlPackages(files);
 
   const vp = yield* makeVpRunner(root, platform);
-  const totalTestFiles = vitestTests.length + serverTests.length + nodeTests.length;
+  const totalTestFiles =
+    vitestTests.length + browserTests.length + serverTests.length + nodeTests.length;
   const hasTests = totalTestFiles > 0 || compilerApps.length > 0;
-  const typecheckWorkers = typecheckWorkerBudget(concurrency, affected.length, hasTests);
+  const largeBrowserBatch = browserTests.length >= largeBrowserSuiteThreshold;
+  const hasConcurrentTests =
+    vitestTests.length > 0 ||
+    serverTests.length > 0 ||
+    nodeTests.length > 0 ||
+    compilerApps.length > 0 ||
+    (browserTests.length > 0 && !largeBrowserBatch);
+  const typecheckWorkers = typecheckWorkerBudget(concurrency, affected.length, hasConcurrentTests);
+  const unitWorkers = unitTestWorkerBudget(concurrency);
+  const browserWorkers = browserTestWorkerBudget(concurrency);
   const command = (name: string, args: ReadonlyArray<string>) => ({ name, run: vp(args) });
   const compilerFiles = compilerApps.reduce((count, app) => count + app.names.length, 0);
+  const browserStep: ReadonlyArray<Step<FileSystem.FileSystem | Path.Path>> =
+    browserTests.length > 0
+      ? [
+          {
+            ...command(
+              vitestTests.length > 0 || serverTests.length > 0
+                ? `browser test (${browserTests.length} files)`
+                : `test (${browserTests.length} files)`,
+              [
+                "test",
+                "run",
+                "--passWithNoTests",
+                "--maxWorkers",
+                String(browserWorkers),
+                ...browserTests,
+              ],
+            ),
+            serial: true,
+            ...(largeBrowserBatch ? { weight: concurrency } : {}),
+          },
+        ]
+      : [];
 
   const steps: Array<Step<FileSystem.FileSystem | Path.Path>> = [
     ...(present.length > 0
@@ -182,10 +217,8 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     ...(code.length > 0
       ? [command("lint", ["lint", "--no-error-on-unmatched-pattern", ...code])]
       : []),
-    // Start the test suite ahead of knip and typecheck so it overlaps with them on concurrent hosts.
-    // From the repo root, the root vite.config.ts hands each file to its package's config.
-    // apps/server runs separately because its fileParallelism: false would otherwise force
-    // maxWorkers = 1 across every other project in the same Vitest invocation.
+    // Start unit tests ahead of knip/typecheck to overlap on concurrent hosts.
+    // apps/server (fileParallelism: false) and browser tests run in their own Vitest steps.
     ...(vitestTests.length > 0
       ? [
           {
@@ -193,17 +226,20 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
               "test",
               "run",
               "--passWithNoTests",
+              "--maxWorkers",
+              String(unitWorkers),
               ...vitestTests,
             ]),
             serial: true,
           },
         ]
       : []),
+    ...(!largeBrowserBatch ? browserStep : []),
     ...(serverTests.length > 0
       ? [
           {
             ...command(
-              vitestTests.length > 0
+              vitestTests.length > 0 || browserTests.length > 0
                 ? `server test (${serverTests.length} files)`
                 : `test (${serverTests.length} files)`,
               ["test", "run", "--passWithNoTests", ...serverTests],
@@ -240,6 +276,7 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
           ]),
         ]
       : []),
+    ...(largeBrowserBatch ? browserStep : []),
     ...(compilerApps.length > 0
       ? [
           {

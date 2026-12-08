@@ -17,9 +17,11 @@ import * as TestClock from "effect/testing/TestClock";
 
 import { comparisonBase, gitLines, ignoredCheckInputs } from "./check-changed-git.ts";
 import {
+  browserTestWorkerBudget,
   defaultConcurrency,
   runSteps,
   typecheckWorkerBudget,
+  unitTestWorkerBudget,
   type Step,
 } from "./check-changed-runner.ts";
 import { docReaderTests, splitTests } from "./check-changed-selection.ts";
@@ -44,6 +46,16 @@ describe("check:changed", () => {
     assert.strictEqual(typecheckWorkerBudget(4, 2, true), 2);
     assert.strictEqual(typecheckWorkerBudget(4, 40, false), 4);
     assert.strictEqual(typecheckWorkerBudget(1, 40, true), 1);
+  });
+
+  it("bounds Vitest browser and unit worker budgets from concurrency", () => {
+    assert.strictEqual(browserTestWorkerBudget(1), 1);
+    assert.strictEqual(browserTestWorkerBudget(3), 3);
+    assert.strictEqual(browserTestWorkerBudget(4), 4);
+    assert.strictEqual(browserTestWorkerBudget(12), 4);
+    assert.strictEqual(unitTestWorkerBudget(1), 2);
+    assert.strictEqual(unitTestWorkerBudget(3), 6);
+    assert.strictEqual(unitTestWorkerBudget(6), 12);
   });
 
   it.effect("overlaps a long test step with knip and typecheck at concurrency 2", () =>
@@ -191,17 +203,27 @@ describe("check:changed", () => {
     }),
   );
 
-  it("runs .github/scripts with node --test and separates serial apps/server tests from parallel vitest projects", () => {
+  it("splits node:test, serial apps/server, web browser, and unit vitest suites", () => {
     assert.deepStrictEqual(
       splitTests([
         "apps/server/src/ws.test.ts",
         "apps\\server\\src\\http.test.ts",
+        "apps/web/src/components/ChatView.browser.test.tsx",
+        "apps\\web\\src\\components\\Sidebar.shiftGuard.browser.test.ts",
+        "apps/mobile/src/features/devices/device-stream.browser.test.ts",
         ".github/scripts/ci-changes.test.cjs",
         ".github\\scripts\\thread-transfer-report.test.cjs",
         "scripts/check-changed.test.ts",
       ]),
       {
-        vitestTests: ["scripts/check-changed.test.ts"],
+        vitestTests: [
+          "apps/mobile/src/features/devices/device-stream.browser.test.ts",
+          "scripts/check-changed.test.ts",
+        ],
+        browserTests: [
+          "apps/web/src/components/ChatView.browser.test.tsx",
+          "apps\\web\\src\\components\\Sidebar.shiftGuard.browser.test.ts",
+        ],
         serverTests: ["apps/server/src/ws.test.ts", "apps\\server\\src\\http.test.ts"],
         nodeTests: [
           ".github/scripts/ci-changes.test.cjs",
