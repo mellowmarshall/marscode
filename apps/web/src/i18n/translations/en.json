@@ -13796,5 +13796,8 @@
   "6ffe2e750562b7e4": "Could not unpin environment",
   "8ed1ef2cf1fb23ad": "Failed to pin the environment.",
   "0a3ad323d04ec7ae": "Failed to unpin the environment.",
-  "f73f0d9c207b9109": "Could not load {term, select, mr {merge request} cr {change request} other {pull request}} activity"
+  "f73f0d9c207b9109": "Could not load {term, select, mr {merge request} cr {change request} other {pull request}} activity",
+  "a3f488b311b42bbf": "Selection actions",
+  "1ff41c0f37644b86": "Ask in side chat",
+  "d8ce3f7287cadb41": "Find in file"
 }

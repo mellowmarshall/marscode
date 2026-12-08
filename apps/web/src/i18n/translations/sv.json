@@ -13794,5 +13794,8 @@
   "6ffe2e750562b7e4": "Kunde inte lossa miljön",
   "8ed1ef2cf1fb23ad": "Det gick inte att fästa miljön.",
   "0a3ad323d04ec7ae": "Det gick inte att lossa miljön.",
-  "f73f0d9c207b9109": "Kunde inte läsa in aktivitet för {term, select, cr {ändringsbegäran} mr {merge requesten} other {pull requesten}}"
+  "f73f0d9c207b9109": "Kunde inte läsa in aktivitet för {term, select, cr {ändringsbegäran} mr {merge requesten} other {pull requesten}}",
+  "a3f488b311b42bbf": "Åtgärder för markering",
+  "1ff41c0f37644b86": "Fråga i sidochatt",
+  "d8ce3f7287cadb41": "Sök i filen"
 }

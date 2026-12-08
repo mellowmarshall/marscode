@@ -13806,5 +13806,8 @@
   "6ffe2e750562b7e4": "无法取消置顶环境",
   "8ed1ef2cf1fb23ad": "置顶环境失败。",
   "0a3ad323d04ec7ae": "取消置顶环境失败。",
-  "f73f0d9c207b9109": "无法加载{term, select, cr {变更请求} mr { MR } other { PR }}活动"
+  "f73f0d9c207b9109": "无法加载{term, select, cr {变更请求} mr { MR } other { PR }}活动",
+  "a3f488b311b42bbf": "选区操作",
+  "1ff41c0f37644b86": "在侧聊中提问",
+  "d8ce3f7287cadb41": "在文件中查找"
 }

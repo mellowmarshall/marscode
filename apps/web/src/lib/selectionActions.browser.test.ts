@@ -5,8 +5,8 @@ import { observeSelectionActions, SELECTION_MULTI_CLICK_INTERVAL_MS } from "./se
 
 describe("observeSelectionActions", () => {
   it.each([
-    { immediateMultiClick: false, nextFrame: [], afterInterval: [[{ x: 40, y: 12 }]] },
-    { immediateMultiClick: true, nextFrame: [[null]], afterInterval: [[null]] },
+    { immediateMultiClick: false, nextFrame: [], afterInterval: [[]] },
+    { immediateMultiClick: true, nextFrame: [[]], afterInterval: [[]] },
   ])(
     "double-click with immediateMultiClick=$immediateMultiClick",
     ({ immediateMultiClick, nextFrame, afterInterval }) => {

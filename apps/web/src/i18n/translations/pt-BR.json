@@ -13787,5 +13787,8 @@
   "6ffe2e750562b7e4": "Não foi possível desafixar o ambiente",
   "8ed1ef2cf1fb23ad": "Falha ao fixar o ambiente.",
   "0a3ad323d04ec7ae": "Falha ao desafixar o ambiente.",
-  "f73f0d9c207b9109": "Não foi possível carregar a atividade {term, select, cr {da solicitação de alteração} mr {do merge request} other {do pull request}}"
+  "f73f0d9c207b9109": "Não foi possível carregar a atividade {term, select, cr {da solicitação de alteração} mr {do merge request} other {do pull request}}",
+  "a3f488b311b42bbf": "Ações da seleção",
+  "1ff41c0f37644b86": "Perguntar no chat paralelo",
+  "d8ce3f7287cadb41": "Localizar no arquivo"
 }

@@ -13782,5 +13782,8 @@
   "6ffe2e750562b7e4": "No se pudo desfijar el entorno",
   "8ed1ef2cf1fb23ad": "Error al fijar el entorno.",
   "0a3ad323d04ec7ae": "Error al desfijar el entorno.",
-  "f73f0d9c207b9109": "No se pudo cargar la actividad de la {term, select, cr {solicitud de cambios} mr {merge request} other {pull request}}"
+  "f73f0d9c207b9109": "No se pudo cargar la actividad de la {term, select, cr {solicitud de cambios} mr {merge request} other {pull request}}",
+  "a3f488b311b42bbf": "Acciones de selección",
+  "1ff41c0f37644b86": "Preguntar en chat lateral",
+  "d8ce3f7287cadb41": "Buscar en el archivo"
 }

@@ -1385,18 +1385,12 @@ describe("MessagesTimeline citations", () => {
     const citeButton = page.getByRole("button", { name: "Cite selection in composer" });
     await expect.element(citeButton).toBeVisible();
 
-    const buttonEl = citeButton.element() as HTMLButtonElement;
-    const messageStyle = getComputedStyle(messageEl.element());
-    const buttonStyle = getComputedStyle(buttonEl);
-    expect(buttonStyle.backgroundColor).not.toBe(getComputedStyle(document.body).backgroundColor);
-    expect(buttonStyle.backgroundColor).not.toMatch(/^rgba\(/);
-    expect(buttonStyle.color).not.toBe(messageStyle.color);
-    expect(buttonEl.parentElement?.className).toContain("motion-safe:animate-selection-action-pop");
+    const toolbar = page.getByRole("toolbar", { name: "Selection actions" });
+    await expect.element(toolbar).toBeVisible();
+    const toolbarStyle = getComputedStyle(toolbar.element());
+    expect(toolbarStyle.backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
 
-    const containerEl = buttonEl.closest<HTMLElement>('[data-slot="assistant-selection-toolbar"]');
-    expect(containerEl).not.toBeNull();
-
-    // Restoring the same selection after a scroll must not replay the entrance animation.
+    // Scrolling hides the toolbar and restores it once scrolling settles.
     const viewportEl = screen.container.querySelector<HTMLElement>(
       "[data-assistant-citation-viewport]",
     );
@@ -1404,9 +1398,6 @@ describe("MessagesTimeline citations", () => {
     viewportEl!.dispatchEvent(new Event("scroll"));
     await expect.element(citeButton).not.toBeInTheDocument();
     await expect.element(citeButton).toBeVisible();
-    expect((citeButton.element() as HTMLButtonElement).parentElement?.className).not.toContain(
-      "motion-safe:animate-selection-action-pop",
-    );
 
     await userEvent.keyboard("{Tab}");
     expect(document.activeElement).toBe(citeButton.element());
@@ -1873,6 +1864,10 @@ describe("MessagesTimeline agent messages", () => {
     expect(range.getBoundingClientRect().bottom).toBeLessThanOrEqual(
       body.getBoundingClientRect().bottom,
     );
+    // The find ::highlight rules match only under this marker.
+    expect(
+      range.startContainer.parentElement?.closest("[data-thread-find-highlights]"),
+    ).not.toBeNull();
   });
 });
 

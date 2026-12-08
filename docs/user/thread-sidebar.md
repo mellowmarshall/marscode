@@ -354,34 +354,13 @@ Maximize fills the screen, and full screen everywhere else.
 
 ## Side chats
 
-A side chat lets you ask a question about a thread without adding to it. It starts
-with what the thread knows, and the thread keeps working while you ask.
+Ask a quick side question about a thread without polluting its history. A side chat starts with the parent thread's context, folder, model, and permissions while the parent keeps working.
 
-On web and desktop, start a message with `/side` or `/btw`, then your question.
-You can also choose **Side chat** from the **+** menu in the right panel. The side
-chat opens as a tab there, with its own composer. Side chats do not show in the
-sidebar. Find one again under **Side chats** in thread details, where it opens
-[like a subagent does](#open-a-thread-beside-the-one-you-are-in).
-
-A side chat works in the same folder as the thread and starts with the permissions,
-model, and reasoning level shown in the thread's composer, including for its first
-reply. Change them for an individual side chat in its composer. Later changes to the
-parent do not change existing side chats.
-
-To use what you learned, choose **Add to chat** at the top of the side chat, or type
-`@` and a word from its title in the thread's composer. The thread's message gets a
-link to the side chat, and the agent reads as much of it as it needs. This works
-while the thread is busy, once you have sent a message in the side chat. An agent on
-an external OpenCode server cannot read the link, so put the details in your message
-instead.
-
-Closing a side chat you never sent a message in deletes it. To delete one you used,
-choose **Delete** at the top of the side chat. Deleting a thread also deletes its
-side chats. Archiving a thread also archives its side chats and stops their work, and
-unarchiving the thread brings them back.
-
-On mobile, a thread lists its side chats above the composer. Tap one to open it and
-answer its questions.
+- **Start** (web/desktop): Send `/side <question>` or `/btw <question>`, or choose **Side chat** from the right panel's **+** menu.
+- **Ask about a passage** (web/desktop): Select text in an assistant message and click **Ask in side chat**. A new side chat opens with the selection quoted in its composer. Nothing is sent until you send it, and the parent thread's draft stays as it is. The action shows once the thread's worktree is set up, and needs a server that supports side chats.
+- **Find later**: Listed under **Side chats** in thread details (web/desktop) or above the composer (mobile); hidden from the main sidebar.
+- **Bring results back**: Click **Add to chat** in the side chat, or `@`-mention its title in the parent composer (not readable by external OpenCode servers).
+- **Lifecycle**: Closing an unused side chat deletes it. Deleting or archiving the parent thread deletes or archives its side chats.
 
 ## Snooze until later
 
