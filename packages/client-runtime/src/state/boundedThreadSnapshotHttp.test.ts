@@ -147,6 +147,11 @@ describe("boundedThreadSnapshotLoader", () => {
       expect(new URL(urls[0]!).searchParams.get("compactIds")).toBe("1");
       expect(new URL(urls[0]!).searchParams.get("compactItemBodies")).toBe("1");
       expect(new URL(urls[0]!).searchParams.get("pruneOffWindowMessages")).toBe("1");
+      expect(new URL(urls[0]!).searchParams.get("deferWork")).toBe("1");
+      expect(new URL(urls[0]!).searchParams.get("deferTurns")).toBeNull();
+      const optInResult = yield* loader.load(PREPARED, THREAD_ID, { deferTurns: true });
+      expect(optInResult._tag).toBe("present");
+      expect(new URL(urls[1]!).searchParams.get("deferTurns")).toBe("1");
       expect(result._tag).toBe("present");
       if (result._tag !== "present") return;
       expect(result.snapshot.projection.turnItems.map((item) => String(item.id))).toEqual([
