@@ -10,8 +10,11 @@ import { applyOrchestrationV2ThreadTextDelta } from "./orchestrationV2TextDelta.
 import {
   mergeOlderHistoryIntoProjection,
   mergeOlderSubagentsIntoProjection,
-  mergeRestoredHistoryMessagesIntoProjection,
 } from "./threadHistoryMerge.ts";
+import {
+  mergeOlderMessagesIntoProjection,
+  mergeRestoredHistoryMessagesIntoProjection,
+} from "./threadHistoryMessageMerge.ts";
 
 /**
  * A thread built from its stream alone, for a view with no environment connection of its own to
@@ -101,19 +104,22 @@ export function applyThreadHistoryPage(
   return prependThreadHistory(state, page, page.hasMoreHistory ? page.nextCursor : null);
 }
 
-/** Adds older timeline rows and their subagent records, with the cursor that follows them. */
+/** Adds older timeline rows, subagents, and messages, with the cursor that follows them. */
 export function prependThreadHistory(
   state: ThreadStreamState,
-  history: Pick<OrchestrationV2ThreadHistoryPage, "items" | "subagents">,
+  history: Pick<OrchestrationV2ThreadHistoryPage, "items" | "subagents" | "messages">,
   nextCursor: string | null,
 ): ThreadStreamState {
   if (state.projection === null) return state;
   return {
     ...state,
     projection: mergeRestoredHistoryMessagesIntoProjection(
-      mergeOlderSubagentsIntoProjection(
-        mergeOlderHistoryIntoProjection(state.projection, history.items),
-        history.subagents,
+      mergeOlderMessagesIntoProjection(
+        mergeOlderSubagentsIntoProjection(
+          mergeOlderHistoryIntoProjection(state.projection, history.items),
+          history.subagents,
+        ),
+        history.messages,
       ),
       history.items,
     ),
