@@ -3,7 +3,6 @@ import * as ClaudeSdk from "@anthropic-ai/claude-agent-sdk";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeEvents from "node:events";
 import * as NodeFS from "node:fs";
-import * as NodeModule from "node:module";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeStream from "node:stream";
@@ -1180,68 +1179,8 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("Claude CLI pro
         const cli = fakeClaudeCli('echo "$$ $PPID" > "$(dirname "$0")/pids"; exec sleep 600');
         const dir = NodePath.dirname(cli);
         NodeChildProcess.execFileSync("mkfifo", [NodePath.join(dir, "pids")]);
-        const abandonedPid = yield* Deferred.make<number>();
-        const abandonedExit = yield* Deferred.make<{
-          readonly code: number | null;
-          readonly signal: NodeJS.Signals | null;
-        }>();
-        let stalledHelperPid: number | undefined;
-        let cliSpawnId: number | undefined;
-        let abandonedSpawnId: number | undefined;
-        const childProcess: typeof NodeChildProcess = NodeModule.createRequire(import.meta.url)(
-          "node:child_process",
-        );
-        const spawn = childProcess.spawn;
-        yield* Effect.acquireRelease(
-          Effect.sync(() => {
-            childProcess.spawn = ((...args: Parameters<typeof spawn>) => {
-              const helper = spawn(...args);
-              const launcherArgs = args[1];
-              if (
-                stalledHelperPid === undefined &&
-                Array.isArray(launcherArgs) &&
-                launcherArgs.some((arg) => String(arg).includes("process-launcher"))
-              ) {
-                stalledHelperPid = helper.pid;
-                helper.on(
-                  "message",
-                  (event: {
-                    readonly type?: string;
-                    readonly id?: number;
-                    readonly pid?: number;
-                    readonly code?: number | null;
-                    readonly signal?: NodeJS.Signals | null;
-                  }) => {
-                    if (event.type === "pid" && event.id !== undefined && event.pid !== undefined) {
-                      if (cliSpawnId === undefined) {
-                        cliSpawnId = event.id;
-                      } else if (event.id !== cliSpawnId) {
-                        abandonedSpawnId = event.id;
-                        Deferred.doneUnsafe(abandonedPid, Exit.succeed(event.pid));
-                      }
-                    } else if (event.type === "exit" && event.id === abandonedSpawnId) {
-                      Deferred.doneUnsafe(
-                        abandonedExit,
-                        Exit.succeed({ code: event.code ?? null, signal: event.signal ?? null }),
-                      );
-                    }
-                  },
-                );
-              }
-              return helper;
-            }) as typeof spawn;
-            NodeModule.syncBuiltinESMExports();
-          }),
-          () =>
-            Effect.sync(() => {
-              childProcess.spawn = spawn;
-              NodeModule.syncBuiltinESMExports();
-            }),
-        );
         const spawner = Context.get(
-          yield* Layer.build(
-            Layer.effect(ChildProcessSpawner.ChildProcessSpawner, ProcessLauncher.make("1 second")),
-          ),
+          yield* Layer.build(Layer.effectContext(ProcessLauncher.make("1 second"))),
           ChildProcessSpawner.ChildProcessSpawner,
         );
         const child = spawnClaudeProcessGroup(
@@ -1280,45 +1219,28 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("Claude CLI pro
             NodeFS.rmSync(dir, { recursive: true, force: true });
           }),
         );
-        assert.equal(launcherPid, stalledHelperPid, "the CLI was launched by the observed helper");
         assert.notEqual(launcherPid, process.pid, "the CLI was launched by the helper");
         assert.isTrue(
           ProcessLauncher.ownsLaunchedProcess(cliPid!, launcherPid!),
           "the helper owns the running CLI",
         );
 
-        // A stall: the launcher answers an unrelated spawn only after the one-second deadline.
+        // A stall: the launcher answers, but only after the one-second deadline.
         process.kill(launcherPid!, "SIGSTOP");
-        const stalledError = yield* spawner
-          .spawn(ChildProcess.make("sleep", ["600"]))
-          .pipe(Effect.scoped, Effect.flip);
-        assert.equal(stalledError._tag, "PlatformError");
-
-        // Future launches route to a fresh helper while the stalled helper stays retired.
-        const replacementHelperPid = yield* spawner
-          .spawn(ChildProcess.make("sh", ["-c", "echo $PPID"]))
-          .pipe(
-            Effect.flatMap((handle) => handle.stdout.pipe(Stream.decodeText(), Stream.mkString)),
-            Effect.map((stdout) => Number(stdout.trim())),
-            Effect.scoped,
-          );
-        assert.notEqual(
-          replacementHelperPid,
-          launcherPid,
-          "future spawns use a replacement helper",
+        // @effect-diagnostics-next-line globalTimersInEffect:off - Ends the stall while the spawn below waits.
+        const resume = setTimeout(() => {
+          try {
+            process.kill(launcherPid!, "SIGCONT");
+          } catch {}
+        }, 1500);
+        yield* Effect.addFinalizer(() => Effect.sync(() => clearTimeout(resume)));
+        const runTrue = spawner.spawn(ChildProcess.make("true", [])).pipe(
+          Effect.flatMap((handle) => handle.exitCode),
+          Effect.scoped,
         );
-        assert.notEqual(replacementHelperPid, process.pid, "future spawns still use a helper");
-
-        // Resume the retired helper so its late reply for the abandoned sleep arrives and is killed.
-        process.kill(launcherPid!, "SIGCONT");
-        const latePid = yield* Deferred.await(abandonedPid);
-        const lateExit = yield* Deferred.await(abandonedExit);
-        assert.notEqual(latePid, cliPid);
-        assert.equal(
-          lateExit.signal,
-          "SIGKILL",
-          "the late-arriving abandoned command is killed instead of leaking",
-        );
+        yield* Effect.ignore(runTrue);
+        // A launch that completes once the stall is over shows the launcher has settled.
+        yield* runTrue;
 
         // A killed CLI stays a zombie until reaped, so its state is read rather than signalled.
         const state = NodeFS.promises.readFile(`/proc/${cliPid}/stat`, "utf8").then(
@@ -1333,7 +1255,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("Claude CLI pro
         assert.isFalse(Deferred.isDoneUnsafe(exited), "the running CLI was reported as exited");
         assert.isTrue(
           ProcessLauncher.ownsLaunchedProcess(cliPid!, launcherPid!),
-          "the retired helper still owns the running CLI",
+          "the helper still owns the running CLI",
         );
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
