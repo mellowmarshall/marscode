@@ -89,7 +89,11 @@ import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import { expandAssistantCitationsForProvider } from "@t3tools/shared/assistantCitations";
 import { modelSwitchSince } from "./modelSwitch.ts";
-import { contextBoundaryOrdinal, isScheduledFreshRun } from "./contextBoundary.ts";
+import {
+  contextBoundaryOrdinal,
+  isScheduledFreshRun,
+  scheduledRunTaskId,
+} from "./contextBoundary.ts";
 import { isPlaceholderThreadTitle } from "./placeholderThreadTitle.ts";
 import { combinePullRequestWatchWakes, type PullRequestWatchWake } from "./pullRequestWatch.ts";
 import { outputRequestProblem } from "./runOutput.ts";
@@ -1501,11 +1505,24 @@ function conversationProviderThread(
     "thread" | "providerThreads" | "runs" | "turnItems"
   >,
 ): OrchestrationV2ProviderThread | undefined {
+  const freshScheduleIds = new Set(
+    projection.runs
+      .filter(
+        (run) =>
+          run.status !== "queued" &&
+          !cancelledBeforeStart(run) &&
+          isScheduledFreshRun(run, projection.turnItems),
+      )
+      .map((run) => scheduledRunTaskId(run, projection.turnItems)),
+  );
+  // A fresh-session schedule that launched the thread sent its first run without freshContext.
   const startedByScheduledFreshRun = (providerThread: OrchestrationV2ProviderThread) =>
     projection.runs.some(
       (run) =>
         run.ordinal === providerThread.firstRunOrdinal &&
-        isScheduledFreshRun(run, projection.turnItems),
+        (isScheduledFreshRun(run, projection.turnItems) ||
+          (run.ordinal === 1 &&
+            freshScheduleIds.has(scheduledRunTaskId(run, projection.turnItems)))),
     );
   const active = projection.providerThreads.find(
     (candidate) => candidate.id === projection.thread.activeProviderThreadId,
@@ -2868,8 +2885,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ),
         ...(freshContext ? sessionsReleasedByFreshContext(projection, activeProviderThread) : []),
       ]);
+      // A busy session left behind by a user's fresh run would wake on its background work and
+      // take turns outside the new conversation, so it ends; its release reports that work.
+      const endsBusySessions = freshContext && queuedMessage.scheduledTaskId === undefined;
       const busySessionIds = new Set<ProviderSessionId>();
-      for (const session of releasableSessions) {
+      for (const session of endsBusySessions ? [] : releasableSessions) {
         if (yield* sessionHasBackgroundWork(session, projection.providerThreads)) {
           busySessionIds.add(session.id);
         }
