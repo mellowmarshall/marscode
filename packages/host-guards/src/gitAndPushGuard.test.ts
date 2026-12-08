@@ -401,4 +401,58 @@ describe("gitGuard and pushGuard against real git repos", () => {
       expect(verdict(args), args.join(" ")).toBe("allow");
     }
   });
+
+  it("allows -c core.hooksPath=/dev/null on read-only git queries (ship-queue, playbook) while still blocking hook-executing or non-/dev/null overrides", () => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-hg-ro-hooks-"));
+    tempDirs.push(dir);
+    const { config, worktreeDir } = setupRepoFixture(dir);
+
+    for (const args of [
+      ["-c", "core.hooksPath=/dev/null", "remote", "get-url", "origin"],
+      ["-c", "core.hooksPath=/dev/null", "rev-parse", "--abbrev-ref", "HEAD"],
+      ["-c", "core.hooksPath=/dev/null", "status", "--porcelain"],
+      ["-c", "core.hooksPath=/dev/null", "config", "--get", "user.name"],
+      ["-c", "core.hooksPath=/dev/null", "diff", "--name-only"],
+      ["-c", "core.hooksPath=/dev/null", "log", "-n", "1"],
+      ["-c", "core.hooksPath=/dev/null", "branch", "--list"],
+      [
+        "--no-replace-objects",
+        "-c",
+        "core.fsmonitor=",
+        "-c",
+        "core.hooksPath=/dev/null",
+        "-c",
+        "core.attributesfile=/dev/null",
+        "-c",
+        "diff.external=",
+        "-c",
+        "core.pager=cat",
+        "rev-parse",
+        "HEAD",
+      ],
+    ]) {
+      const res = decideGit(
+        args,
+        { GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" },
+        worktreeDir,
+        config,
+      );
+      expect(res.verdict, args.join(" ")).toBe("allow");
+    }
+
+    for (const args of [
+      ["-c", "core.hooksPath=/dev/null", "commit", "-m", "bypass"],
+      ["-c", "core.hooksPath=/dev/null", "push", "origin", "HEAD"],
+      ["-c", "core.hooksPath=/dev/null", "rebase", "origin/main"],
+      ["-c", "core.hooksPath=/dev/null", "merge", "origin/main"],
+      ["-c", "core.hooksPath=/dev/null", "pull"],
+      ["-c", "core.hooksPath=/dev/null", "checkout", "HEAD"],
+      ["-c", "core.hooksPath=/dev/null", "branch", "-D", "feat"],
+      ["-c", "core.hooksPath=/dev/null", "config", "core.hooksPath", "/tmp/evil"],
+      ["-c", "core.hooksPath=/tmp/evil", "rev-parse", "HEAD"],
+    ]) {
+      const res = decideGit(args, {}, worktreeDir, config);
+      expect(res.verdict, args.join(" ")).toBe("deny");
+    }
+  });
 });

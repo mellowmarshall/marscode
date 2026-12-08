@@ -711,14 +711,53 @@ exit ${REFUSED_EXIT_CODE}
       .replaceAll("@SHIM_DEPTH@", NodePath.join(PKG_ROOT, "shims", "shim-depth.sh"));
     NodeFS.writeFileSync(renderedGitShim, shimTemplate, { mode: 0o755 });
 
-    // Fast-path `git status` must NOT invoke marscode-host-guard!
-    const fastRes = NodeChildProcess.spawnSync(renderedGitShim, ["status", "--short"], {
-      cwd: worktreeDir,
-      encoding: "utf8",
-      env: { PATH: "/usr/bin:/bin" },
-    });
-    expect(fastRes.status).toBe(0);
-    expect(NodeFS.existsSync(markerFile)).toBe(false);
+    // Fast-path `git status` and read-only `-c core.hooksPath=/dev/null` queries (ship-queue, playbook)
+    // must NOT invoke marscode-host-guard!
+    for (const [shimArgs, shimEnv] of [
+      [["status", "--short"], { PATH: "/usr/bin:/bin" }],
+      [
+        ["-c", "core.hooksPath=/dev/null", "remote", "get-url", "origin"],
+        { PATH: "/usr/bin:/bin" },
+      ],
+      [
+        ["-c", "core.hooksPath=/dev/null", "rev-parse", "--abbrev-ref", "HEAD"],
+        { PATH: "/usr/bin:/bin" },
+      ],
+      [
+        [
+          "--no-replace-objects",
+          "-c",
+          "core.fsmonitor=",
+          "-c",
+          "core.hooksPath=/dev/null",
+          "rev-parse",
+          "HEAD",
+        ],
+        { PATH: "/usr/bin:/bin", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" },
+      ],
+    ] as const) {
+      const fastRes = NodeChildProcess.spawnSync(renderedGitShim, [...shimArgs], {
+        cwd: worktreeDir,
+        encoding: "utf8",
+        env: shimEnv,
+      });
+      expect(fastRes.status, `${shimArgs.join(" ")}: ${fastRes.stderr}`).toBe(0);
+      expect(NodeFS.existsSync(markerFile), shimArgs.join(" ")).toBe(false);
+    }
+
+    // Mutating `git -c core.hooksPath=/dev/null rebase` MUST STILL invoke marscode-host-guard!
+    const guardedRebase = NodeChildProcess.spawnSync(
+      renderedGitShim,
+      ["-c", "core.hooksPath=/dev/null", "rebase", "origin/main"],
+      {
+        cwd: worktreeDir,
+        encoding: "utf8",
+        env: { PATH: "/usr/bin:/bin" },
+      },
+    );
+    expect(guardedRebase.status).toBe(REFUSED_EXIT_CODE);
+    expect(NodeFS.existsSync(markerFile)).toBe(true);
+    NodeFS.rmSync(markerFile, { force: true });
 
     // Mutating `git commit --no-verify` MUST invoke marscode-host-guard with `git-check -- ...` and refuse with exit 2!
     const guardedRes = NodeChildProcess.spawnSync(

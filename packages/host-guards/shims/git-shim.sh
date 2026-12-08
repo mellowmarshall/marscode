@@ -54,17 +54,17 @@ while [ "$git_shim_i" -lt "$#" ]; do
         case "$git_shim_sub" in
           status|log|diff|show|rev-parse|rev-list|ls-files|ls-tree|ls-remote|cat-file|for-each-ref|show-ref|\
           symbolic-ref|describe|blame|annotate|grep|shortlog|tag|restore|reset|add|rm|mv|\
-          fetch|clone|init|remote|merge-base|name-rev|hash-object|update-index|write-tree|read-tree|\
-          commit-tree|update-ref|reflog|gc|prune|fsck|count-objects|var|help|version|bisect|clean|archive|\
+          fetch|init|remote|merge-base|name-rev|hash-object|update-index|write-tree|read-tree|\
+          commit-tree|update-ref|reflog|prune|fsck|count-objects|var|help|version|bisect|clean|archive|\
           format-patch|diff-tree|diff-index|diff-files|cherry|show-branch|whatchanged|apply|notes|submodule|\
-          sparse-checkout|maintenance|check-ignore|check-attr|check-ref-format|mktree|mktag|verify-commit|\
+          sparse-checkout|check-ignore|check-attr|check-ref-format|mktree|mktag|verify-commit|\
           verify-tag|interpret-trailers|column|credential|rerere|range-diff|bundle|stripspace|unpack-objects|\
           pack-objects|index-pack|get-tar-commit-id|merge-file|merge-tree|patch-id|replace|repack|fast-export) ;;
           commit|checkout|switch|merge|cherry-pick|revert|am|push|stash|send-pack|http-push|subtree)
             git_shim_ask=1
             ;;
           worktree) ;;
-          branch|rebase|pull)
+          branch|rebase|pull|clone|gc|maintenance)
             [ "$git_shim_cfg" = 0 ] || git_shim_ask=1
             ;;
           config) ;;
@@ -113,10 +113,6 @@ while [ "$git_shim_i" -lt "$#" ]; do
   fi
   git_shim_i=$((git_shim_i + 1))
 done
-
-if [ "$git_shim_cfg" = 1 ]; then
-  git_shim_ask=1
-fi
 
 if [ -n "${SKIP_CI:-}" ]; then
   case "$git_shim_sub" in

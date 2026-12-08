@@ -32,6 +32,82 @@ import {
 const SKIP_CI_SUBS = new Set(["commit", "push", "merge"]);
 const STASH_READS = new Set(["list", "show", "create"]);
 const COMMIT_CREATING_SUBS = new Set(["commit", "merge", "cherry-pick", "revert", "am"]);
+const READ_ONLY_NO_HOOK_SUBS = new Set([
+  "annotate",
+  "blame",
+  "cat-file",
+  "check-attr",
+  "check-ignore",
+  "check-ref-format",
+  "cherry",
+  "count-objects",
+  "describe",
+  "diff",
+  "diff-files",
+  "diff-index",
+  "diff-tree",
+  "for-each-ref",
+  "format-patch",
+  "fsck",
+  "grep",
+  "hash-object",
+  "help",
+  "log",
+  "ls-files",
+  "ls-remote",
+  "ls-tree",
+  "merge-base",
+  "merge-tree",
+  "name-rev",
+  "patch-id",
+  "range-diff",
+  "read-tree",
+  "reflog",
+  "rev-list",
+  "rev-parse",
+  "shortlog",
+  "show",
+  "show-branch",
+  "show-ref",
+  "status",
+  "symbolic-ref",
+  "var",
+  "verify-commit",
+  "verify-tag",
+  "version",
+  "whatchanged",
+]);
+const REMOTE_READ_SUBS = new Set(["get-url", "show", "-v", "--verbose"]);
+const BRANCH_READ_FLAGS = new Set([
+  "-a",
+  "--all",
+  "-r",
+  "--remotes",
+  "-l",
+  "--list",
+  "--show-current",
+  "-v",
+  "-vv",
+  "--merged",
+  "--no-merged",
+  "--contains",
+  "--no-contains",
+]);
+
+function isReadOnlyBranchList(sub: ReadonlyArray<string>): boolean {
+  return sub
+    .slice(1)
+    .every(
+      (a) =>
+        BRANCH_READ_FLAGS.has(a) ||
+        a.startsWith("--contains=") ||
+        a.startsWith("--no-contains=") ||
+        a.startsWith("--merged=") ||
+        a.startsWith("--no-merged=") ||
+        a.startsWith("--sort=") ||
+        a.startsWith("--format="),
+    );
+}
 const CONFIG_OVERRIDE_ENV = new Set([
   "GIT_CONFIG_PARAMETERS",
   "GIT_CONFIG_COUNT",
@@ -339,18 +415,23 @@ export function decideGit(
     };
   }
 
+  const isReadOnlyNoHook =
+    READ_ONLY_NO_HOOK_SUBS.has(name) ||
+    (name === "remote" && (sub.length === 1 || REMOTE_READ_SUBS.has(sub[1]!))) ||
+    (name === "branch" && isReadOnlyBranchList(sub)) ||
+    (name === "config" && checkGitConfigWrite(repo, sub, config).verdict === "allow");
   const overridden =
     configs.length > 0 ||
     Object.keys(runEnv).some((k) => k.startsWith("GIT_CONFIG") || CONFIG_OVERRIDE_ENV.has(k));
-  if (
-    overridden &&
-    effectiveHooksDir(cwd, configs, runEnv, config, false) !==
-      effectiveHooksDir(cwd, configs, runEnv, config, true)
-  ) {
-    return {
-      verdict: "deny",
-      reason: `host git guard: refusing a git ${name} whose hooks directory is overridden: it skips ${repo.slug}'s hooks.`,
-    };
+  if (overridden) {
+    const requestedHooks = effectiveHooksDir(cwd, configs, runEnv, config, false);
+    const baselineHooks = effectiveHooksDir(cwd, configs, runEnv, config, true);
+    if (requestedHooks !== baselineHooks && !(isReadOnlyNoHook && requestedHooks === "/dev/null")) {
+      return {
+        verdict: "deny",
+        reason: `host git guard: refusing a git ${name} whose hooks directory is overridden: it skips ${repo.slug}'s hooks.`,
+      };
+    }
   }
 
   if (name === "config") {
