@@ -18,6 +18,16 @@ const FLY_READONLY_SUBS: Readonly<Record<string, ReadonlySet<string>>> = {
   scale: new Set(["show"]),
 };
 const DOPPLER_WRITE_SUBS = new Set(["set", "delete", "upload"]);
+const FLY_BOOL_FLAGS = new Set([
+  "-h",
+  "--help",
+  "-j",
+  "--json",
+  "-q",
+  "--quiet",
+  "--debug",
+  "--verbose",
+]);
 const FLY_VALUE_FLAGS = new Set([
   "-a",
   "--app",
@@ -234,10 +244,14 @@ function parseFlyArgs(args: ReadonlyArray<string>): {
   readonly subcommands: ReadonlyArray<string>;
   readonly appFlag: string;
   readonly configFlag: string;
+  readonly unknownFlagBeforeSub0: boolean;
+  readonly unknownFlagBeforeSub1: boolean;
 } {
   const subcommands: string[] = [];
   let appFlag = "";
   let configFlag = "";
+  let unknownFlagBeforeSub0 = false;
+  let unknownFlagBeforeSub1 = false;
   for (let i = 0; i < args.length; i += 1) {
     const a = args[i]!;
     if (a === "--") break;
@@ -258,10 +272,16 @@ function parseFlyArgs(args: ReadonlyArray<string>): {
       if (eq === -1) i += 1;
       continue;
     }
-    if (a.startsWith("-")) continue;
+    if (a.startsWith("-")) {
+      if (eq === -1 && !FLY_BOOL_FLAGS.has(flag)) {
+        if (subcommands.length === 0) unknownFlagBeforeSub0 = true;
+        if (subcommands.length < 2) unknownFlagBeforeSub1 = true;
+      }
+      continue;
+    }
     subcommands.push(a.toLowerCase());
   }
-  return { subcommands, appFlag, configFlag };
+  return { subcommands, appFlag, configFlag, unknownFlagBeforeSub0, unknownFlagBeforeSub1 };
 }
 
 function decideFlyCommand(
@@ -270,13 +290,21 @@ function decideFlyCommand(
   config: HostGuardsConfig,
   procFs: ProcFsReader,
 ): GuardVerdict {
-  const { subcommands, appFlag, configFlag } = parseFlyArgs(args);
+  const { subcommands, appFlag, configFlag, unknownFlagBeforeSub0, unknownFlagBeforeSub1 } =
+    parseFlyArgs(args);
   const sub0 = subcommands[0] ?? "";
   const sub1 = subcommands[1] ?? "";
-  const isSecretsWrite = sub0 === "secrets" && FLY_SECRET_MUTATIONS.has(sub1);
+  const isSecretsWrite =
+    sub0 === "secrets" &&
+    (FLY_SECRET_MUTATIONS.has(sub1) ||
+      (unknownFlagBeforeSub1 && subcommands.slice(1).some((s) => FLY_SECRET_MUTATIONS.has(s))));
   const isDeploy = sub0 === "deploy";
-  const isReadOnlySub = Boolean(FLY_READONLY_SUBS[sub0]?.has(sub1));
-  const isWrite = isDeploy || isSecretsWrite || (FLY_WRITE_SUBS.has(sub0) && !isReadOnlySub);
+  const isReadOnlySub = !unknownFlagBeforeSub1 && Boolean(FLY_READONLY_SUBS[sub0]?.has(sub1));
+  const hasSmuggledWrite =
+    unknownFlagBeforeSub0 &&
+    subcommands.some((s) => s === "deploy" || s === "secrets" || FLY_WRITE_SUBS.has(s));
+  const isWrite =
+    isDeploy || isSecretsWrite || (FLY_WRITE_SUBS.has(sub0) && !isReadOnlySub) || hasSmuggledWrite;
   if (!isWrite) return ALLOW_VERDICT;
   if (isDeploy && !config.cloudCliPolicy.blockDirectFlyDeploy) return ALLOW_VERDICT;
   if (isSecretsWrite && !config.cloudCliPolicy.blockDirectFlySecrets) return ALLOW_VERDICT;
@@ -316,7 +344,8 @@ function decideFlyCommand(
   );
   if (!matched) return ALLOW_VERDICT;
 
-  const isMachineRecoveryStart = (sub0 === "machine" || sub0 === "machines") && sub1 === "start";
+  const isMachineRecoveryStart =
+    !unknownFlagBeforeSub1 && (sub0 === "machine" || sub0 === "machines") && sub1 === "start";
   const allowedDrills = isSecretsWrite
     ? matched.secretDrills
     : isMachineRecoveryStart

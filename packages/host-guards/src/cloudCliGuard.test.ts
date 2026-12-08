@@ -154,6 +154,8 @@ describe("decideCloudCli read-only fly subcommands and flat provider=fly fleet-s
       ["fly", "config", "show", "-a", "example-api"],
       ["fly", "config", "display", "-a", "example-api"],
       ["fly", "config", "validate", "-a", "example-api"],
+      ["fly", "machines", "--json", "list", "-a", "example-api"],
+      ["fly", "--unknown=val", "machines", "list", "-a", "example-api"],
       ["fly", "secrets", "list", "-a", "example-api", "--json"],
     ]) {
       expect(decideCloudCli(allowedArgs, repoDir, config).verdict, allowedArgs.join(" ")).toBe(
@@ -167,6 +169,10 @@ describe("decideCloudCli read-only fly subcommands and flat provider=fly fleet-s
       ["fly", "machines", "destroy", "abc123", "-a", "example-api"],
       ["fly", "machines", "update", "abc123", "-a", "example-api"],
       ["fly", "machine", "restart", "abc123", "-a", "example-api"],
+      ["fly", "machine", "--entrypoint", "list", "update", "abc123", "-y", "-a", "example-api"],
+      ["fly", "scale", "--process-group", "show", "count", "0", "-a", "example-api"],
+      ["fly", "--entrypoint", "status", "machine", "update", "abc123", "-a", "example-api"],
+      ["fly", "secrets", "--entrypoint", "list", "set", "FOO=bar", "-a", "example-api"],
       ["fly", "scale", "count", "2", "-a", "example-api"],
       ["fly", "config", "save", "-a", "example-api"],
       ["fly", "secrets", "import", "-a", "example-api"],
