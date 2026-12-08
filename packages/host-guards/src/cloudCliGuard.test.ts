@@ -1,0 +1,290 @@
+// @effect-diagnostics nodeBuiltinImport:off
+import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+import { afterEach, describe, expect, it } from "vite-plus/test";
+
+import { cloudCliGuardName, decideCloudCli } from "./cloudCliGuard.ts";
+import { loadHostConfig } from "./hostConfig.ts";
+import type { ProcFsReader } from "./procFs.ts";
+
+const tempDirs: string[] = [];
+
+afterEach(() => {
+  for (const dir of tempDirs.splice(0)) NodeFS.rmSync(dir, { recursive: true, force: true });
+});
+
+function git(cwd: string, args: ReadonlyArray<string>): void {
+  const res = NodeChildProcess.spawnSync("/usr/bin/git", ["-C", cwd, ...args], {
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      GIT_AUTHOR_EMAIL: "test@example.com",
+      GIT_AUTHOR_NAME: "Test",
+      GIT_COMMITTER_EMAIL: "test@example.com",
+      GIT_COMMITTER_NAME: "Test",
+    },
+  });
+  if (res.status !== 0) {
+    throw new Error(`git ${args.join(" ")} failed: ${res.stderr}`);
+  }
+}
+
+function makeDrillProcFs(cwd: string, script: string): ProcFsReader {
+  const systemDirs = new Set(["/usr/local/bin", "/usr/bin", "/bin"]);
+  return {
+    hasProc: () => true,
+    selfPid: () => 500,
+    currentUid: () => 1000,
+    readText: (filePath) => {
+      if (filePath === "/proc/500/stat" || filePath === "/proc/self/stat") {
+        return "500 (node) S 400 1 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 111";
+      }
+      if (filePath === "/proc/400/stat") {
+        return "400 (bash) S 1 1 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 100";
+      }
+      if (filePath === "/proc/400/cmdline") return `bash\0${script}\0`;
+      if (filePath === "/proc/400/environ") return "PATH=/usr/local/bin:/usr/bin:/bin\0";
+      return null;
+    },
+    readLink: (linkPath) => {
+      if (linkPath === "/proc/400/exe") return "/usr/bin/bash";
+      if (linkPath === "/proc/400/cwd") return cwd;
+      return null;
+    },
+    readDir: () => [],
+    stat: (target) => {
+      if (target === "/usr/bin/bash") {
+        return { dev: 1, ino: 10, uid: 0, mode: 0o100755, isFile: true };
+      }
+      if (systemDirs.has(target)) {
+        return { dev: 1, ino: 20, uid: 0, mode: 0o040755, isFile: false };
+      }
+      return null;
+    },
+    lstat: () => null,
+    realpath: (p) => p,
+    canonicalHome: () => "/home/testuser",
+  };
+}
+
+function makeFlatFleetFixture() {
+  const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "hg-cloud-cli-"));
+  tempDirs.push(root);
+  const top = NodeFS.realpathSync(root);
+  const bare = NodePath.join(top, "remote.git");
+  const repoDir = NodePath.join(top, "src", "example-fleet");
+  NodeFS.mkdirSync(bare, { recursive: true });
+  NodeFS.mkdirSync(NodePath.join(repoDir, "scripts", "drills"), { recursive: true });
+  NodeFS.mkdirSync(NodePath.join(repoDir, "scripts", "gates"), { recursive: true });
+
+  git(bare, ["init", "--bare", "-b", "main"]);
+  git(repoDir, ["init", "-b", "main"]);
+  git(repoDir, ["remote", "add", "origin", "https://github.com/example-org/example-fleet.git"]);
+
+  NodeFS.writeFileSync(
+    NodePath.join(repoDir, "playbook.json"),
+    JSON.stringify({ contracts: { fleet: { file: "scripts/gates/fleet-shape.json" } } }),
+  );
+  NodeFS.writeFileSync(
+    NodePath.join(repoDir, "scripts", "gates", "fleet-shape.json"),
+    JSON.stringify({
+      apps: {
+        "example-api": {
+          deployDrills: ["scripts/drills/deploy-api.sh"],
+          provider: "fly",
+          secretDrills: ["scripts/drills/config-set.sh"],
+          secretsFrom: "doppler-example/prd",
+        },
+        "example-api-sbx": {
+          provider: "fly",
+          secretDrills: ["scripts/drills/config-set.sh"],
+          secretsFrom: "doppler-example/sbx",
+        },
+      },
+    }),
+  );
+  NodeFS.writeFileSync(
+    NodePath.join(repoDir, "scripts", "drills", "config-set.sh"),
+    "#!/bin/bash\nexit 0\n",
+  );
+  NodeFS.writeFileSync(
+    NodePath.join(repoDir, "scripts", "drills", "deploy-api.sh"),
+    "#!/bin/bash\nexit 0\n",
+  );
+
+  git(repoDir, ["add", "-A"]);
+  git(repoDir, ["commit", "-m", "init"]);
+  git(repoDir, ["update-ref", "refs/remotes/origin/main", "HEAD"]);
+
+  const configPath = NodePath.join(top, "host-guards.json");
+  NodeFS.writeFileSync(
+    configPath,
+    JSON.stringify({
+      cloudCliPolicy: {
+        blockDirectDopplerWrites: true,
+        blockDirectFlyDeploy: true,
+        blockDirectFlySecrets: true,
+        protectedDopplerProjects: [],
+      },
+      dataRoot: NodePath.join(top, "data"),
+      orgs: ["example-org"],
+      protectedApps: [],
+      realGh: "/usr/bin/gh",
+      realGit: "/usr/bin/git",
+      sourceRoot: NodePath.join(top, "src"),
+      stateDir: NodePath.join(top, "state"),
+    }),
+  );
+
+  return { config: loadHostConfig({ configPath }), repoDir };
+}
+
+describe("decideCloudCli read-only fly subcommands and flat provider=fly fleet-shape support", () => {
+  it("allows read-only fly machine, scale, and config queries while refusing mutations", () => {
+    const { config, repoDir } = makeFlatFleetFixture();
+
+    for (const allowedArgs of [
+      ["fly", "machines", "list", "-a", "example-api", "--json"],
+      ["fly", "machines", "status", "abc123", "-a", "example-api"],
+      ["fly", "machine", "list", "-a", "example-api"],
+      ["fly", "machine", "status", "abc123", "-a", "example-api"],
+      ["fly", "scale", "show", "-a", "example-api"],
+      ["fly", "config", "show", "-a", "example-api"],
+      ["fly", "config", "display", "-a", "example-api"],
+      ["fly", "config", "validate", "-a", "example-api"],
+      ["fly", "m", "list", "-a", "example-api"],
+      ["fly", "m", "status", "abc123", "-a", "example-api"],
+      ["fly", "--debug", "machines", "list", "-a", "example-api"],
+      ["fly", "--unknown=val", "machines", "list", "-a", "example-api"],
+      ["fly", "secrets", "list", "-a", "example-api", "--json"],
+      ["doppler", "secrets", "get", "FOO", "--project", "example", "--config", "sbx", "--plain"],
+      ["doppler", "secrets", "--project", "example", "--config", "sbx", "--only-names", "--json"],
+    ]) {
+      expect(decideCloudCli(allowedArgs, repoDir, config).verdict, allowedArgs.join(" ")).toBe(
+        "allow",
+      );
+    }
+
+    for (const deniedArgs of [
+      ["fly", "machines", "start", "abc123", "-a", "example-api"],
+      ["fly", "machines", "stop", "abc123", "-a", "example-api"],
+      ["fly", "machines", "destroy", "abc123", "-a", "example-api"],
+      ["fly", "machines", "update", "abc123", "-a", "example-api"],
+      ["fly", "machine", "restart", "abc123", "-a", "example-api"],
+      ["fly", "m", "update", "abc123", "-a", "example-api"],
+      ["fly", "m", "destroy", "--force", "-a", "example-api"],
+      ["fly", "machine", "--entrypoint", "list", "update", "abc123", "-y", "-a", "example-api"],
+      ["fly", "machine", "--json", "list", "update", "abc123", "-a", "example-api"],
+      ["fly", "scale", "--process-group", "show", "count", "0", "-a", "example-api"],
+      ["fly", "scale", "-q", "show", "count", "0", "-a", "example-api"],
+      ["fly", "--entrypoint", "status", "machine", "update", "abc123", "-a", "example-api"],
+      ["fly", "secrets", "--entrypoint", "list", "set", "FOO=bar", "-a", "example-api"],
+      [
+        "doppler",
+        "secrets",
+        "--scope",
+        ".",
+        "set",
+        "FOO=bar",
+        "--project",
+        "example",
+        "--config",
+        "sbx",
+      ],
+      [
+        "doppler",
+        "--scope",
+        ".",
+        "secrets",
+        "upload",
+        "/dev/stdin",
+        "--project",
+        "example",
+        "--config",
+        "sbx",
+      ],
+      ["fly", "scale", "count", "2", "-a", "example-api"],
+      ["fly", "config", "save", "-a", "example-api"],
+      ["fly", "secrets", "import", "-a", "example-api"],
+      ["fly", "deploy", "-a", "example-api"],
+    ]) {
+      expect(decideCloudCli(deniedArgs, repoDir, config).verdict, deniedArgs.join(" ")).toBe(
+        "deny",
+      );
+    }
+  });
+
+  it("loads flat provider=fly secretDrills, deployDrills, and doppler project from secretsFrom", () => {
+    const { config, repoDir } = makeFlatFleetFixture();
+
+    expect(
+      decideCloudCli(["fly", "secrets", "import", "-a", "example-api-sbx"], repoDir, config)
+        .verdict,
+    ).toBe("deny");
+    expect(
+      decideCloudCli(
+        ["doppler", "secrets", "upload", "/dev/stdin", "--project", "example", "--config", "sbx"],
+        repoDir,
+        config,
+      ).verdict,
+    ).toBe("deny");
+
+    const secretDrillProc = makeDrillProcFs(repoDir, "scripts/drills/config-set.sh");
+    expect(
+      decideCloudCli(
+        ["fly", "secrets", "import", "-a", "example-api-sbx"],
+        repoDir,
+        config,
+        secretDrillProc,
+      ).verdict,
+    ).toBe("allow");
+    expect(
+      decideCloudCli(
+        ["fly", "secrets", "deploy", "-a", "example-api"],
+        repoDir,
+        config,
+        secretDrillProc,
+      ).verdict,
+    ).toBe("allow");
+    expect(
+      decideCloudCli(
+        ["doppler", "secrets", "upload", "/dev/stdin", "--project", "example", "--config", "sbx"],
+        repoDir,
+        config,
+        secretDrillProc,
+      ).verdict,
+    ).toBe("allow");
+    expect(
+      decideCloudCli(
+        ["fly", "machine", "start", "abc123", "-a", "example-api"],
+        repoDir,
+        config,
+        secretDrillProc,
+      ).verdict,
+    ).toBe("allow");
+    expect(
+      decideCloudCli(
+        ["fly", "machines", "stop", "abc123", "-a", "example-api"],
+        repoDir,
+        config,
+        secretDrillProc,
+      ).verdict,
+    ).toBe("deny");
+    expect(
+      decideCloudCli(["fly", "deploy", "-a", "example-api"], repoDir, config, secretDrillProc)
+        .verdict,
+    ).toBe("deny");
+
+    const deployDrillProc = makeDrillProcFs(repoDir, "scripts/drills/deploy-api.sh");
+    expect(
+      decideCloudCli(["fly", "deploy", "-a", "example-api"], repoDir, config, deployDrillProc)
+        .verdict,
+    ).toBe("allow");
+
+    expect(cloudCliGuardName("fly")).toBe("fly-deploy");
+    expect(cloudCliGuardName("/usr/local/bin/flyctl")).toBe("fly-deploy");
+    expect(cloudCliGuardName("doppler")).toBe("cloud-cli");
+  });
+});

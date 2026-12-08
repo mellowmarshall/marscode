@@ -18,7 +18,13 @@ export const PLAN_GRANT_TTL_MS = 30 * 60 * 1000;
 const MAX_PLAN_FILE_BYTES = 64 * 1024;
 /** Guards whose approvals bind to a protected diff (a bundle); a plan never stands in for them. */
 const PLAN_FORBIDDEN_GUARDS: ReadonlySet<string> = new Set([PLAN_GUARD, "ship-queue", "playbook"]);
-const DEFAULT_GUARD_BY_PROGRAM: Readonly<Record<string, string>> = { git: "git", gh: "gh" };
+const DEFAULT_GUARD_BY_PROGRAM: Readonly<Record<string, string>> = {
+  doppler: "cloud-cli",
+  fly: "fly-deploy",
+  flyctl: "fly-deploy",
+  gh: "gh",
+  git: "git",
+};
 
 export interface GuardPlan {
   readonly reason: string;
