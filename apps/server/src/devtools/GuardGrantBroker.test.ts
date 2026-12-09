@@ -39,9 +39,9 @@ function sendRpc(
   });
 }
 
-describe("GuardGrantBroker bundled content-digest approvals & SQLite persistence", () => {
+describe("GuardGrantBroker PR-scoped bundle approvals & SQLite persistence", () => {
   it.effect(
-    "reuses Ed25519-signed bundled approval across CI resubmits and identical-diff playbook checks, rejects altered protected diffs, invalidates on PR merge, and forces whole-commit gates to once-only",
+    "reuses Ed25519-signed bundled approval across CI resubmits, later protected edits, and playbook checks on the same thread and PR, invalidates on PR merge, and forces whole-commit gates to once-only",
     () =>
       Effect.gen(function* () {
         yield* runMigrations();
@@ -321,8 +321,6 @@ describe("GuardGrantBroker bundled content-digest approvals & SQLite persistence
           expect(resubmitResp.grant_id).toBe(resp1.grant_id);
           expect(broker.listPending()).toHaveLength(0);
 
-          // 3. v3 bundle keys bind to the exact protected diff: editing protected files after
-          //    approval requires fresh owner approval, and another branch has none.
           const diffSha2 = canonicalProtectedDiffSha256(
             "diff --git a/host-guards/exceptions.json\n+marscode\n+later",
           );
@@ -337,12 +335,17 @@ describe("GuardGrantBroker bundled content-digest approvals & SQLite persistence
                 bundle,
               }),
             );
-          const laterEdit = yield* check({ ...bundle1, protected_diff_sha256: diffSha2 });
-          expect(laterEdit.ok).toBe(false);
+          const laterEdit = yield* check({
+            ...bundle1,
+            protected_paths: ["host-guards/exceptions.json", "scripts/ship/ci-local.sh"],
+            protected_diff_sha256: diffSha2,
+            body_sha256: "e".repeat(64),
+          });
+          expect(laterEdit.ok).toBe(true);
+          expect(laterEdit.grant_id).toBe(resp1.grant_id);
           expect((yield* check({ ...bundle1, branch: "issue-9999" })).ok).toBe(false);
+          expect((yield* check({ ...bundle1, repo: "example-org/other-repo" })).ok).toBe(false);
 
-          // `playbook check` asking with the identical protected diff reuses the ship-queue grant
-          // (no second modal), while a different protected file or diff must re-ask.
           const fromPlaybook = yield* Effect.promise(() =>
             sendRpc(sockPath, {
               v: 1,
@@ -354,7 +357,9 @@ describe("GuardGrantBroker bundled content-digest approvals & SQLite persistence
               refusal: "ratchet: contract optimization removed",
               bundle: {
                 ...bundle1,
-                gates: [{ gate_id: "playbook-declaration", reason: "exceptions.json modified" }],
+                protected_paths: ["playbook.json"],
+                protected_diff_sha256: diffSha2,
+                gates: [{ gate_id: "playbook-declaration", reason: "playbook.json modified" }],
               },
             }),
           );

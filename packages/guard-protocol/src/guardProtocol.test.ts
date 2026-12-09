@@ -69,23 +69,21 @@ describe("@t3tools/guard-protocol", () => {
     });
 
     expect(key1).toBe(key2);
-    // Changing the protected diff produces a distinct v3 key so new edits need fresh approval.
-    expect(keyChanged).not.toBe(key1);
-    const sameDiff = {
+    expect(keyChanged).toBe(key1);
+    const samePr = {
       repo: "example-org/example-repo",
       branch: "issue-1352",
       prOrIssue: "#1352",
       guard: "ship-queue",
       gateIds: ["allowlist"],
-      protectedPaths: ["host-guards/exceptions.json", ".gitleaks.toml"],
-      protectedDiffSha256: diffA,
-      bodySha256: "",
+      protectedPaths: [".gitleaks.toml"],
+      protectedDiffSha256: diffB,
+      bodySha256: "f".repeat(64),
     };
-    // playbook and ship-queue share the same v3 key for identical protected paths + diff.
-    expect(computeBundleKey({ ...sameDiff, guard: "playbook" })).toBe(key1);
-    expect(computeBundleKey({ ...sameDiff, protectedPaths: [".gitleaks.toml"] })).not.toBe(key1);
-    expect(computeBundleKey({ ...sameDiff, branch: "issue-1353" })).not.toBe(key1);
-    expect(computeBundleKey({ ...sameDiff, repo: "example-org/other-repo" })).not.toBe(key1);
+    expect(computeBundleKey(samePr)).toBe(key1);
+    expect(computeBundleKey({ ...samePr, guard: "playbook" })).toBe(key1);
+    expect(computeBundleKey({ ...samePr, branch: "issue-1353" })).not.toBe(key1);
+    expect(computeBundleKey({ ...samePr, repo: "example-org/other-repo" })).not.toBe(key1);
   });
 
   it("forces whole-commit gates (no-review, unproven, ci-run-judge) to be non-bundle-eligible", () => {
