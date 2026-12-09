@@ -1,3 +1,22 @@
+import { getFormattingLocale } from "../i18n/runtime";
+
+const formats = new Map<string, Intl.NumberFormat>();
+
+export function formatFixed(value: number, digits: number): string {
+  const locale = getFormattingLocale();
+  const key = `${locale}:${digits}`;
+  let format = formats.get(key);
+  if (!format) {
+    format = new Intl.NumberFormat(locale, {
+      minimumFractionDigits: digits,
+      maximumFractionDigits: digits,
+      useGrouping: false,
+    });
+    formats.set(key, format);
+  }
+  return format.format(value);
+}
+
 function formatScaled(value: number): string {
   return value.toFixed(value >= 100 ? 0 : value >= 10 ? 1 : 2);
 }
