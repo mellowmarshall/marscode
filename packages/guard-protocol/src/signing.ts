@@ -3,7 +3,6 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
-/** Upper safety ceiling (24h) for bundled protected-diff grants (also revoked immediately on PR merge or diff edit). */
 export const BUNDLE_GRANT_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
 export interface GuardSigningKeyPair {

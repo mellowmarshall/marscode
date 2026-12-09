@@ -62,19 +62,11 @@ export function normalizeSortedUnique(items: ReadonlyArray<string>): ReadonlyArr
   );
 }
 
-/**
- * The key of an owner approval of protected changes (v3): binds to repo, branch, sorted protected
- * paths, protected diff digest, and PR body digest. Omits `guard` so `playbook` and `ship-queue`
- * share one approval for identical protected diffs while requiring re-approval if protected files change.
- */
 export function computeBundleKey(input: BundleDigestInput): string {
   const canonical = JSON.stringify({
-    v: 3,
+    v: 2,
     repo: normalizeRepoSlug(input.repo),
     branch: input.branch.trim(),
-    protectedPaths: normalizeSortedUnique(input.protectedPaths),
-    protectedDiffSha256: input.protectedDiffSha256.trim().toLowerCase(),
-    bodySha256: input.bodySha256.trim().toLowerCase(),
   });
   return sha256Hex(Buffer.from(canonical, "utf8"));
 }

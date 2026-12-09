@@ -1025,4 +1025,156 @@ describe("owner approval flows against a real broker", () => {
       wideBroker.setDeployAuto({ repo: "example-org/example-repo", env: "test", enabled: false }),
     ).toMatchObject({ ok: false, status: 403 });
   });
+
+  it("reuses one PR bundle approval across follow-up protected-file commits on the same thread and branch until PR merge", async () => {
+    freezeDate();
+    const dir = tempDir("guard-flow-pr-reuse-");
+    const queueRoot = NodePath.join(dir, "queue");
+    const socketPath = NodePath.join(dir, "guard.sock");
+    const submitPid = 9610;
+    const workerPid = 9620;
+    const peer = { threadId: "thread-alpha", pid: submitPid };
+    const broker = new GuardGrantBroker({
+      socketPath,
+      signingStateDir: dir,
+      resolvePeerThreadId: async () => ({
+        verified: true,
+        threadId: peer.threadId,
+        peerPid: peer.pid,
+      }),
+      queueWorkerTrust: {
+        queueRoot,
+        isTrustedWorker: (pid) => pid === workerPid,
+        isTrustedSubmitter: (pid) => pid === submitPid,
+      },
+    });
+    await broker.start("linux");
+    cleanups.push(() => broker.close());
+
+    const remote = NodePath.join(dir, "remotes", "example-org", "example-repo.git");
+    NodeFS.mkdirSync(remote, { recursive: true });
+    git(remote, ["init", "-q", "--bare", "-b", "main"]);
+    const primary = NodePath.join(dir, "example-repo");
+    git(dir, ["clone", "-q", remote, primary]);
+    NodeFS.mkdirSync(NodePath.join(primary, "scripts", "ship"), { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(primary, "scripts", "ship", "ci-local.sh"), "#!/bin/sh\n");
+    git(primary, ["add", "-A"]);
+    git(primary, ["commit", "-q", "-m", "init"]);
+    git(primary, ["push", "-q", "origin", "HEAD:refs/heads/main"]);
+    git(primary, ["remote", "set-head", "origin", "main"]);
+
+    const branch = "feat/693-ci-iter";
+    const worktree = NodePath.join(dir, "wt-693");
+    git(primary, ["worktree", "add", "-q", "-b", branch, worktree, "origin/main"]);
+    // Use an RFC 2606 non-GitHub host so the fixture exercises normalizeRepoSlug without matching
+    // any host git-guard org policy on CI runners.
+    git(primary, [
+      "remote",
+      "set-url",
+      "origin",
+      "https://example.invalid/example-org/example-repo.git",
+    ]);
+    const revParse = (cwd: string, ref: string) =>
+      NodeChildProcess.execFileSync("git", ["rev-parse", ref], {
+        cwd,
+        encoding: "utf8",
+      }).trim();
+    const ontoSha = revParse(primary, "origin/main");
+
+    const houseDeps = {
+      ...defaultDeps(queueRoot),
+      forge: unusedForge,
+      secretScan: async () => [],
+      vulnerabilityScan: undefined,
+      hygieneScan: async () => ({ kind: "pass" as const, log: "clean" }),
+      commentHygieneScan: async () => ({ ok: true as const }),
+      guard: makeGuardProtocolGuard({ socketPath }),
+      clock: { now: () => new Date(FIXED_NOW).toISOString() },
+    };
+
+    const submitAndRunHouse = async (threadId: string) => {
+      const headSha = revParse(worktree, "HEAD");
+      const created = createJob(
+        queueRoot,
+        {
+          repo: "example-org/example-repo",
+          primary,
+          worktree,
+          branch,
+          base_branch: "main",
+          remote: "origin",
+          title: "iterate on ci script",
+          head_sha: headSha,
+          thread_id: threadId,
+        },
+        "Closes #693\n",
+        { now: () => new Date(FIXED_NOW).toISOString() },
+      );
+      Object.assign(peer, { threadId, pid: submitPid });
+      expect((await bindGuardJob({ jobId: created.id, worktree, branch, socketPath })).ok).toBe(
+        true,
+      );
+      Object.assign(peer, { threadId: "", pid: workerPid });
+      const res = await houseStages(houseDeps, readJob(queueRoot, created.id)!, ontoSha, headSha);
+      return { id: created.id, headSha, res };
+    };
+
+    NodeFS.writeFileSync(
+      NodePath.join(worktree, "scripts", "ship", "ci-local.sh"),
+      "#!/bin/sh\necho first\n",
+    );
+    git(worktree, ["add", "-A"]);
+    git(worktree, ["commit", "-q", "-m", "edit ci-local v1"]);
+
+    const job1 = await submitAndRunHouse("thread-alpha");
+    expect(job1.res.kind).toBe("action");
+    const pending1 = broker.listPending();
+    expect(pending1).toHaveLength(1);
+    expect(pending1[0]!.bundleEligible).toBe(true);
+    const resolved1 = broker.resolveRequest(pending1[0]!.requestId, {
+      decision: "approve",
+      scope: "bundle",
+    });
+    expect(await resolved1.persisted).toBe(true);
+
+    Object.assign(peer, { threadId: "", pid: workerPid });
+    const job1After = await houseStages(
+      houseDeps,
+      readJob(queueRoot, job1.id)!,
+      ontoSha,
+      job1.headSha,
+    );
+    expect(job1After.kind).toBe("pass");
+
+    NodeFS.writeFileSync(
+      NodePath.join(worktree, "scripts", "ship", "ci-local.sh"),
+      "#!/bin/sh\necho second\n",
+    );
+    NodeFS.writeFileSync(NodePath.join(worktree, "playbook.json"), '{"version":1}\n');
+    git(worktree, ["add", "-A"]);
+    git(worktree, ["commit", "-q", "-m", "edit ci-local v2 and playbook.json"]);
+
+    const job2 = await submitAndRunHouse("thread-alpha");
+    expect(job2.res.kind).toBe("pass");
+    expect(broker.listPending()).toHaveLength(0);
+    expect(readLog(queueRoot, job2.id)).toContain("protected diff approval reused:");
+
+    const job3OtherThread = await submitAndRunHouse("thread-beta");
+    expect(job3OtherThread.res.kind).toBe("action");
+    expect(broker.listPending()).toHaveLength(1);
+    broker.resolveRequest(broker.listPending()[0]!.requestId, {
+      decision: "deny",
+      reason: "other thread",
+    });
+
+    updateJob(queueRoot, job2.id, { merge_exit: 0, pr: 693 });
+    Object.assign(peer, { threadId: "", pid: workerPid });
+    expect(await notifyGuardJobMerged({ jobId: job2.id, pr: 693, socketPath })).toMatchObject({
+      ok: true,
+    });
+
+    const job4AfterMerge = await submitAndRunHouse("thread-alpha");
+    expect(job4AfterMerge.res.kind).toBe("action");
+    expect(broker.listPending()).toHaveLength(1);
+  });
 });
