@@ -1119,6 +1119,11 @@ export const layer: Layer.Layer<
         checkpointScope,
       });
       const brokenNativeThread = providerThread.status === "error";
+      const priorSessionCwd =
+        providerThread.nativeThreadRef?.nativeId == null || brokenNativeThread
+          ? undefined
+          : (providerThread.nativeMetadata?.sessionCwd ??
+            (worktreeDetached ? (projection.thread.worktreePath ?? undefined) : undefined));
       // Opened without the broken native id, a session that was not live starts fresh.
       const opensFreshSession =
         brokenNativeThread &&
@@ -1142,6 +1147,7 @@ export const layer: Layer.Layer<
                 initialProviderItemIdentityVersion:
                   providerThread.nativeMetadata.itemIdentityVersion,
               }),
+          ...(priorSessionCwd === undefined ? {} : { initialSessionCwd: priorSessionCwd }),
         }),
       );
       if (sessionResult._tag === "Failure") {

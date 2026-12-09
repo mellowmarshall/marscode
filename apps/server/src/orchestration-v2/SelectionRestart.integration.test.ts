@@ -1,3 +1,5 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
   CommandId,
@@ -18,16 +20,23 @@ import {
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts";
+import { resolveSelfInvocation } from "@t3tools/shared/nodeRuntime";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
+import { ChildProcessSpawner } from "effect/process";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 
+import { makeAntigravityAdapterV2 } from "./Adapters/AntigravityAdapterV2.ts";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
+import { makeAntigravityAcpRuntime } from "../provider/acp/AntigravityAcpSupport.ts";
 import * as EffectWorker from "./EffectWorker.ts";
 import * as EventSink from "./EventSink.ts";
 import * as Orchestrator from "./Orchestrator.ts";
@@ -35,6 +44,8 @@ import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
+import * as TestProviderHost from "@t3tools/provider-testing/TestProviderHost";
+import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 
 const driver = ProviderDriverKind.make("codex");
@@ -1186,5 +1197,248 @@ it.live.each(accountSwitchModes)(
         assert.isEmpty(third.contextHandoffs);
         assert.deepEqual(messages, ["first", "second", "third"]);
       }).pipe(Effect.provide(ProviderReplayHarness.layerWithRegistry({ name }, layerRegistry)));
+    }),
+);
+
+it.live.each([
+  { name: "antigravity-cwd-handoff-recorded", stripFirstSessionCwd: false },
+  { name: "antigravity-cwd-handoff-legacy", stripFirstSessionCwd: true },
+])(
+  "Antigravity starts a fresh native session with recovered context after a worktree handoff ($name)",
+  ({ name, stripFirstSessionCwd }) =>
+    Effect.gen(function* () {
+      const cwd = yield* checkpointWorkspace(`${name}-base`);
+      const handoffCwd = yield* checkpointWorkspace(`${name}-worktree`);
+      const agyInstanceId = ProviderInstanceId.make(`${name}-instance`);
+      const agySelection = {
+        instanceId: agyInstanceId,
+        model: "gemini-test-low",
+      } satisfies ModelSelection;
+      const threadId = ThreadId.make(`thread:${name}`);
+      const requestLogPath = `${handoffCwd}/agy-requests.ndjson`;
+      let spawnCount = 0;
+      const openedInputs: Array<ProviderAdapter.ProviderAdapterV2OpenSessionInput> = [];
+
+      const agyBaseLayers = Layer.mergeAll(
+        NodeServices.layer,
+        NodeCrypto.layer,
+        IdAllocator.layer,
+        TestProviderHost.layer().pipe(
+          Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        ),
+      );
+
+      const layerRegistry = Layer.unwrap(
+        Effect.gen(function* () {
+          const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+          const path = yield* Path.Path;
+          const crypto = yield* SecureRandom.SecureRandom;
+          const mockAgentPath = yield* path.fromFileUrl(
+            new URL("../../scripts/acp-mock-agent.ts", import.meta.url),
+          );
+          const baseAdapter = yield* makeAntigravityAdapterV2({
+            instanceId: agyInstanceId,
+            selfInvocation: yield* resolveSelfInvocation(),
+            makeRuntime: (runtimeInput) => {
+              spawnCount += 1;
+              const processSessionId = `mock-session-${spawnCount}`;
+              return makeAntigravityAcpRuntime({
+                ...runtimeInput,
+                childProcessSpawner,
+                spawn: {
+                  command: process.execPath,
+                  args: [mockAgentPath],
+                  cwd: runtimeInput.cwd,
+                  env: {
+                    T3_ACP_ANTIGRAVITY: "1",
+                    T3_ACP_REQUEST_LOG_PATH: requestLogPath,
+                    T3_ACP_SESSION_ID: processSessionId,
+                  },
+                },
+              }).pipe(Effect.provideService(SecureRandom.SecureRandom, crypto));
+            },
+            withProcess: (_stop, task) => task,
+            defaultModel: Effect.undefined,
+          });
+          let strippedOnce = false;
+          const adapter: ProviderAdapter.ProviderAdapterV2["Service"] = {
+            ...baseAdapter,
+            openSession: (openInput) => {
+              openedInputs.push(openInput);
+              return baseAdapter.openSession(openInput).pipe(
+                Effect.map((session) =>
+                  !stripFirstSessionCwd
+                    ? session
+                    : {
+                        ...session,
+                        ensureThread: (ensureInput) =>
+                          session.ensureThread(ensureInput).pipe(
+                            Effect.map((thread) => {
+                              if (strippedOnce) return thread;
+                              strippedOnce = true;
+                              return {
+                                ...thread,
+                                nativeMetadata:
+                                  thread.nativeMetadata?.itemIdentityVersion === undefined
+                                    ? null
+                                    : {
+                                        itemIdentityVersion:
+                                          thread.nativeMetadata.itemIdentityVersion,
+                                      },
+                              };
+                            }),
+                          ),
+                      },
+                ),
+              );
+            },
+          };
+          return ProviderAdapterRegistry.layerSingle(adapter);
+        }).pipe(Effect.provide(agyBaseLayers)),
+      );
+
+      yield* Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const eventSink = yield* EventSink.EventSinkV2;
+        const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
+
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make(`${name}:create`),
+          threadId,
+          projectId: ProjectId.make(`project:${name}`),
+          title: "Antigravity handoff",
+          modelSelection: agySelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: cwd,
+        });
+
+        const dispatchAndWait = (label: string, text: string) =>
+          Effect.gen(function* () {
+            const afterSequence = yield* eventSink.latestSequence({ threadId });
+            const completed = yield* eventSink.stream({ threadId, afterSequence }).pipe(
+              Stream.map((stored) => stored.event),
+              Stream.filter(
+                (event) =>
+                  event.type === "run.updated" &&
+                  (event.payload.status === "completed" || event.payload.status === "failed"),
+              ),
+              Stream.take(1),
+              Stream.runHead,
+              Effect.forkScoped,
+            );
+            yield* orchestrator.dispatch({
+              type: "message.dispatch",
+              createdBy: "user",
+              creationSource: "web",
+              commandId: CommandId.make(`${name}:send:${label}`),
+              threadId,
+              messageId: MessageId.make(`${name}:msg:${label}`),
+              text,
+              attachments: [],
+              modelSelection: agySelection,
+              dispatchMode: { type: "start_immediately" },
+            });
+            const done = yield* Fiber.join(completed);
+            yield* worker.drain();
+            assert.equal(
+              done._tag === "Some" && done.value.type === "run.updated"
+                ? done.value.payload.status
+                : undefined,
+              "completed",
+            );
+            return yield* orchestrator.getThreadProjection(threadId);
+          });
+
+        const first = yield* dispatchAndWait("first", "inspect repository");
+        const firstThread = first.providerThreads.find(
+          (candidate) => candidate.id === first.thread.activeProviderThreadId,
+        )!;
+        const firstNativeId = firstThread.nativeThreadRef?.nativeId;
+        if (typeof firstNativeId !== "string") {
+          assert.fail("expected native session id");
+        }
+        assert.equal(spawnCount, 1);
+
+        yield* orchestrator.dispatch({
+          type: "thread.metadata.update",
+          commandId: CommandId.make(`${name}:handoff`),
+          threadId,
+          branch: "feat/handoff",
+          worktreePath: handoffCwd,
+        });
+        yield* worker.drain();
+
+        const second = yield* dispatchAndWait("second", "continue in worktree");
+        assert.deepEqual(
+          openedInputs.map((entry) => ({
+            cwd: entry.runtimePolicy.cwd,
+            initialNativeThreadId: entry.initialNativeThreadId,
+            initialSessionCwd: entry.initialSessionCwd,
+          })),
+          [
+            { cwd, initialNativeThreadId: undefined, initialSessionCwd: undefined },
+            { cwd: handoffCwd, initialNativeThreadId: firstNativeId, initialSessionCwd: cwd },
+          ],
+        );
+        const secondThread = second.providerThreads.find(
+          (candidate) => candidate.id === second.thread.activeProviderThreadId,
+        )!;
+        const secondNativeId = secondThread.nativeThreadRef!.nativeId;
+        assert.equal(secondThread.id, firstThread.id);
+        assert.notEqual(secondNativeId, firstNativeId);
+        assert.equal(secondThread.nativeMetadata?.sessionCwd, handoffCwd);
+        assert.equal(spawnCount, 2);
+        assert.lengthOf(second.contextHandoffs, 1);
+        assert.isTrue(second.turnItems.some((item) => item.type === "handoff"));
+
+        yield* sessions.release({
+          providerSessionId: secondThread.providerSessionId!,
+          reason: "idle_timeout",
+        });
+
+        const third = yield* dispatchAndWait("third", "follow up in same worktree");
+        const thirdThread = third.providerThreads.find(
+          (candidate) => candidate.id === third.thread.activeProviderThreadId,
+        )!;
+        assert.equal(thirdThread.nativeThreadRef?.nativeId, secondNativeId);
+        assert.equal(thirdThread.nativeMetadata?.sessionCwd, handoffCwd);
+        assert.equal(spawnCount, 3);
+        assert.lengthOf(third.contextHandoffs, 1);
+      }).pipe(Effect.provide(ProviderReplayHarness.layerWithRegistry({ name }, layerRegistry)));
+
+      const requests = yield* FileSystem.FileSystem.use((fs) =>
+        fs.readFileString(requestLogPath),
+      ).pipe(
+        Effect.provide(NodeServices.layer),
+        Effect.map((content) =>
+          content
+            .trim()
+            .split("\n")
+            .filter((line) => line.length > 0)
+            .map(
+              (line) =>
+                JSON.parse(line) as {
+                  readonly method?: string;
+                  readonly params?: { readonly sessionId?: string; readonly cwd?: string };
+                },
+            ),
+        ),
+      );
+      const sessionNewCwds = requests
+        .filter((request) => request.method === "session/new")
+        .map((request) => request.params?.cwd);
+      assert.deepEqual(sessionNewCwds, [cwd, handoffCwd]);
+      const resumeRequests = requests.filter(
+        (request) => request.method === "session/resume" || request.method === "session/load",
+      );
+      assert.lengthOf(resumeRequests, 1);
+      assert.equal(resumeRequests[0]?.method, "session/resume");
+      assert.equal(resumeRequests[0]?.params?.cwd, handoffCwd);
     }),
 );

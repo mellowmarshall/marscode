@@ -5914,6 +5914,61 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       yield* closePendingLinkRequests({ command, events, threadId: command.threadId, now });
     }
 
+    if (
+      command.type === "thread.metadata.update" &&
+      command.worktreePath !== undefined &&
+      command.worktreePath !== thread.worktreePath &&
+      providerContext !== null
+    ) {
+      const { providerThreads } = yield* projectionStore
+        .getThreadRecords(command.threadId, ["providerThreads"], {
+          omitSettledSubagentRecords: true,
+        })
+        .pipe(mapDispatchError(command));
+      const threadsMissingSessionCwd = providerThreads.filter(
+        (candidate) =>
+          candidate.ownerNodeId === null &&
+          candidate.nativeThreadRef !== null &&
+          candidate.nativeMetadata?.sessionCwd === undefined,
+      );
+      if (threadsMissingSessionCwd.length > 0) {
+        const previousProject =
+          thread.worktreePath !== null
+            ? Option.none()
+            : yield* projects.get(thread.projectId).pipe(Effect.orElseSucceed(() => Option.none()));
+        const fallbackCwd =
+          thread.worktreePath ?? Option.getOrUndefined(previousProject)?.workspaceRoot;
+        const sessionCwdById = new Map(
+          providerContext.providerSessions.map((session) => [session.id, session.cwd]),
+        );
+        for (const candidate of threadsMissingSessionCwd) {
+          const previousCwd =
+            (candidate.providerSessionId === null
+              ? undefined
+              : sessionCwdById.get(candidate.providerSessionId)) ?? fallbackCwd;
+          if (previousCwd === undefined) continue;
+          yield* emit(
+            events,
+            command,
+          )({
+            type: "provider-thread.updated",
+            threadId: command.threadId,
+            driver: candidate.driver,
+            providerInstanceId: candidate.providerInstanceId,
+            occurredAt: now,
+            payload: {
+              ...candidate,
+              nativeMetadata: {
+                ...candidate.nativeMetadata,
+                sessionCwd: previousCwd,
+              },
+              updatedAt: now,
+            },
+          });
+        }
+      }
+    }
+
     if (liveSessions.length > 0) {
       yield* Effect.forEach(
         liveSessions,
