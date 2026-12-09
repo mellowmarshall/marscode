@@ -6,13 +6,12 @@ import * as NodePath from "node:path";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import { parseCliArgs } from "./marscode-sync-cli.ts";
+import { buildDesktopArtifactEnv, parseGlibcVersionFromLdd } from "./marscode-sync-desktop-env.ts";
 import { acquireSyncLock, validateAndSwapAppImage } from "./marscode-sync-install.ts";
 import { parityFingerprint } from "./marscode-sync-parity.ts";
 import {
   APP_IMAGE_TARGET_ID,
   SYNC_BINARY_TARGETS,
-  buildDesktopArtifactEnv,
-  parseGlibcVersionFromLdd,
   parseSyncState,
   planSync,
   recordParitySkips,

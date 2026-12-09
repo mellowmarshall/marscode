@@ -4,8 +4,9 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 
 import type { SyncCliOptions } from "./marscode-sync-cli.ts";
+import { parseGlibcVersionFromLdd } from "./marscode-sync-desktop-env.ts";
 import { findCommandOnPath, runChecked, runCmd } from "./marscode-sync-install.ts";
-import { parseGlibcVersionFromLdd, type DesktopHostStatus } from "./marscode-sync-plan.ts";
+import type { DesktopHostStatus } from "./marscode-sync-plan.ts";
 
 export function detectHostGlibcVersion(): string | null {
   // oxlint-disable-next-line t3code/no-global-process-runtime -- Standalone post-merge script runs from extracted base tree with no Effect runtime.

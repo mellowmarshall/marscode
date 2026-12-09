@@ -112,11 +112,6 @@ export function readFleetDeployConfig(configPath: string): FleetDeployConfig {
   return parseFleetDeployConfig(NodeFS.readFileSync(configPath, "utf8"));
 }
 
-/** Reads local fleet-deploy.json host list. Missing file is normal (returns []); bad JSON throws. */
-export function readFleetConfig(configPath: string): ReadonlyArray<FleetHostConfig> {
-  return readFleetDeployConfig(configPath).hosts;
-}
-
 /** Loads fleet deploy config for a sync run; malformed config warns unless fleet/feed was explicitly targeted. */
 export function loadFleetDeployForSync(input: {
   readonly configPath: string;
@@ -143,16 +138,6 @@ export function loadFleetDeployForSync(input: {
     input.warn(`marscode-sync: warning: ignoring invalid fleet config: ${String(err)}`);
     return { hosts: [] };
   }
-}
-
-/** Loads fleet hosts for a sync run; malformed config warns unless fleet was explicitly targeted. */
-export function loadFleetHostsForSync(input: {
-  readonly configPath: string;
-  readonly skipFleet: boolean;
-  readonly only?: ReadonlySet<string> | undefined;
-  readonly warn: (message: string) => void;
-}): ReadonlyArray<FleetHostConfig> {
-  return loadFleetDeployForSync(input).hosts;
 }
 
 export function formatFleetDryRunLines(

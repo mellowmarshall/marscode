@@ -29,6 +29,7 @@ import {
   NIGHTLY_LINUX_MANIFEST_NAME,
   pruneUpdateFeed,
   publishUpdateFeedRelease,
+  resolveFeedAppBootstrapSrc,
   rewriteGenericManifestForVersionDir,
 } from "./marscode-sync-update-feed.ts";
 import { runUpdateFeedSync } from "./marscode-sync-update-feed-run.ts";
@@ -449,6 +450,57 @@ describe("updateFeed planning and unified execution", () => {
     });
     expect(plan.appImage.reason).toBe("feed-delivered");
     expect(plan.updateFeed).toEqual({ action: "skip", reason: "flag-skipped" });
+  });
+
+  it("resolveFeedAppBootstrapSrc ignores --skip-app, --skip-fleet, and --only filtered skips", () => {
+    const previousFeed = {
+      sha: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      version: "0.1.12-nightly.20261209.10",
+      appImageFile: "T3-Code-Nightly-x86_64.AppImage",
+    };
+    for (const reason of [
+      "flag-skipped",
+      "filtered",
+      "burst-coalesced",
+      "non-desktop-host",
+    ] as const) {
+      expect(
+        resolveFeedAppBootstrapSrc({
+          updateFeed: SAMPLE_FEED,
+          updateFeedDecision: { action: "skip", reason },
+          previousFeed,
+          installApp: true,
+          appImageExists: false,
+        }),
+      ).toBeUndefined();
+    }
+    expect(
+      resolveFeedAppBootstrapSrc({
+        updateFeed: SAMPLE_FEED,
+        updateFeedDecision: { action: "skip", reason: "unchanged" },
+        previousFeed,
+        installApp: false,
+        appImageExists: false,
+      }),
+    ).toBe(`${SAMPLE_FEED.dir}/v${previousFeed.version}/${previousFeed.appImageFile}`);
+    expect(
+      resolveFeedAppBootstrapSrc({
+        updateFeed: SAMPLE_FEED,
+        updateFeedDecision: { action: "skip", reason: "unchanged" },
+        previousFeed,
+        installApp: false,
+        appImageExists: true,
+      }),
+    ).toBeUndefined();
+    expect(
+      resolveFeedAppBootstrapSrc({
+        updateFeed: SAMPLE_FEED,
+        updateFeedDecision: { action: "skip", reason: "unchanged" },
+        previousFeed,
+        installApp: true,
+        appImageExists: true,
+      }),
+    ).toBe(`${SAMPLE_FEED.dir}/v${previousFeed.version}/${previousFeed.appImageFile}`);
   });
 
   it("runUpdateFeedSync passes matching version + feed URL and preserves running AppImage unless --install-app or missing", () => {

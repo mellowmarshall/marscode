@@ -5,11 +5,6 @@ import {
   type CiHostSyncConfig,
   type CiHostsSyncPlan,
 } from "./marscode-sync-ci-hosts.ts";
-export {
-  buildDesktopArtifactEnv,
-  parseGlibcVersionFromLdd,
-  prependPathDirs,
-} from "./marscode-sync-cli.ts";
 import {
   parseFleetState,
   planFleetSync,

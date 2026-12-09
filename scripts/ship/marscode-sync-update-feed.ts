@@ -18,7 +18,6 @@ import type { DesktopHostStatus, SyncState, TargetDecision } from "./marscode-sy
 
 export const UPDATE_FEED_TARGET_ID = "update-feed";
 export const NIGHTLY_LINUX_MANIFEST_NAME = "nightly-linux.yml";
-const FEED_STATE_FILE_NAME = "marscode-feed-state.json";
 const ELF_MAGIC = Buffer.from([0x7f, 0x45, 0x4c, 0x46]);
 const NIGHTLY_VERSION_RE = /^(\d+)\.(\d+)\.(\d+)-nightly\.(\d{8})\.(\d+)$/;
 
@@ -118,6 +117,33 @@ export function formatUpdateFeedDryRunLine(
       ? `publish (${decision.reason}) -> ${updateFeed.dir} (${updateFeed.url})`
       : `skip (${decision.reason}${decision.detail ? `: ${decision.detail}` : ""})`;
   return `[dry-run] ${UPDATE_FEED_TARGET_ID}: ${desc}`;
+}
+
+/**
+ * Resolves the published feed AppImage to install locally only when the feed was skipped because
+ * sources are already unchanged (never when filtered by `--only` or disabled by `--skip-app`/`--skip-fleet`).
+ */
+export function resolveFeedAppBootstrapSrc(input: {
+  readonly updateFeed?: UpdateFeedConfig | undefined;
+  readonly updateFeedDecision?: TargetDecision | undefined;
+  readonly previousFeed?: UpdateFeedRecord | undefined;
+  readonly installApp: boolean;
+  readonly appImageExists: boolean;
+}): string | undefined {
+  if (
+    !input.updateFeed ||
+    !input.previousFeed ||
+    input.updateFeedDecision?.action !== "skip" ||
+    input.updateFeedDecision.reason !== "unchanged" ||
+    (!input.installApp && input.appImageExists)
+  ) {
+    return undefined;
+  }
+  return NodePath.join(
+    input.updateFeed.dir,
+    `v${input.previousFeed.version}`,
+    input.previousFeed.appImageFile,
+  );
 }
 
 function unquoteYamlScalar(raw: string): string {
@@ -356,7 +382,6 @@ export function publishUpdateFeedRelease(input: {
 
   const versionDir = NodePath.join(input.feedDir, `v${version}`);
   NodeFS.mkdirSync(versionDir, { recursive: true, mode: 0o755 });
-  NodeFS.chmodSync(input.feedDir, 0o755);
   NodeFS.chmodSync(versionDir, 0o755);
 
   const cliArchiveName = `t3-${version}-linux-x64.tar.gz`;
@@ -379,21 +404,6 @@ export function publishUpdateFeedRelease(input: {
 
   // Write the manifest LAST so desktop clients never advertise a version before server archives exist.
   writeFileAtomic(NodePath.join(input.feedDir, NIGHTLY_LINUX_MANIFEST_NAME), manifestYaml, 0o644);
-  writeFileAtomic(
-    NodePath.join(input.feedDir, FEED_STATE_FILE_NAME),
-    `${JSON.stringify(
-      {
-        schema: 1,
-        version,
-        sha,
-        appImageFile: `v${version}/${appImageFile}`,
-        cliArchive: `v${version}/${cliArchiveName}`,
-      },
-      null,
-      2,
-    )}\n`,
-    0o644,
-  );
 
   pruneUpdateFeed(input.feedDir, { keepReleases: input.keepReleases, currentVersion: version });
   return { sha, version, appImageFile };

@@ -45,7 +45,7 @@ export function formatUsage(): string {
     "  --skip-stage          Skip ship-queue version stage/prune",
     "  --skip-app            Skip desktop AppImage target",
     "  --install-app         Also install MarsCode-main.AppImage directly when updateFeed is active",
-    "  --skip-fleet          Skip fleet rollout to configured SSH hosts",
+    "  --skip-fleet          Skip fleet rollout and update-feed publishing (from fleet-deploy.json)",
     "  --fleet-config FILE   Path to local fleet-deploy.json (default: <prefix>/lib/marscode/fleet-deploy.json)",
     "  --skip-ci-hosts       Skip syncing MarsCode CI payload to remote CI hosts",
     "  --ci-hosts-config FILE Path to local ci-hosts.json (default: <prefix>/lib/marscode/ci-hosts.json)",
@@ -291,58 +291,4 @@ export function parseCliArgs(argv: ReadonlyArray<string>, cwd = process.cwd()): 
     appDir: resolvedAppDir,
     jobsBehind,
   };
-}
-
-export function parseGlibcVersionFromLdd(lddStdout: string): string | null {
-  const firstLine = lddStdout.split(/\r?\n/, 1)[0]?.trim() ?? "";
-  const match = /(\d+\.\d+)\s*$/.exec(firstLine);
-  return match?.[1] ?? null;
-}
-
-export function prependPathDirs(
-  existingPath: string | undefined,
-  preferredDirs: ReadonlyArray<string>,
-): string {
-  const current = (existingPath ?? "").split(":").filter(Boolean);
-  const seen = new Set<string>();
-  const merged: string[] = [];
-  for (const dir of [...preferredDirs, ...current]) {
-    if (!dir || seen.has(dir)) continue;
-    seen.add(dir);
-    merged.push(dir);
-  }
-  return merged.join(":");
-}
-
-export function buildDesktopArtifactEnv(
-  baseEnv: Readonly<Record<string, string | undefined>>,
-  options: {
-    readonly homeDir: string;
-    readonly tmpDir: string;
-    readonly hostGlibcVersion: string | null;
-    readonly extraPathDirs?: ReadonlyArray<string>;
-  },
-): Record<string, string> {
-  const env: Record<string, string> = {};
-  for (const [key, value] of Object.entries(baseEnv)) {
-    if (value !== undefined) env[key] = value;
-  }
-  // Host-level CARGO_TARGET_DIR redirects resource-monitor output away from build-desktop-artifact.ts.
-  delete env.CARGO_TARGET_DIR;
-  // Keep desktop artifact output pinned to <worktree>/release/.
-  delete env.T3CODE_DESKTOP_OUTPUT_DIR;
-  delete env.T3CODE_DESKTOP_MOCK_UPDATES;
-  env.TMPDIR = options.tmpDir;
-  env.VP_GIT_HOOKS = "0";
-  if (!env.T3CODE_LINUX_GLIBC_CEILING && options.hostGlibcVersion) {
-    env.T3CODE_LINUX_GLIBC_CEILING = options.hostGlibcVersion;
-  }
-  env.PATH = prependPathDirs(env.PATH, [
-    ...(options.extraPathDirs ?? []),
-    NodePath.join(options.homeDir, ".local", "share", "ship-queue-ci", "bin"),
-    NodePath.join(options.homeDir, ".local", "share", "vite-plus", "bin"),
-    NodePath.join(options.homeDir, ".vite-plus", "bin"),
-    NodePath.join(options.homeDir, ".cargo", "bin"),
-  ]);
-  return env;
 }

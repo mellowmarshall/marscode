@@ -650,33 +650,38 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     ),
   );
 
-  it.effect("ignores non-https or credentialed T3CODE_DESKTOP_UPDATE_FEED_URL values", () =>
-    Effect.gen(function* () {
-      for (const badUrl of [
-        "http://updates.example.test:8444",
-        "https://user:pass@updates.example.test:8444",
-        "not a url",
-      ]) {
-        const built = yield* createBuildConfig(
-          "linux",
-          "AppImage",
-          "0.1.12-nightly.20261209.68378",
-          false,
-          false,
-          undefined,
-          undefined,
-        ).pipe(
-          Effect.provide(
-            ConfigProvider.layer(
-              ConfigProvider.fromEnv({
-                env: { T3CODE_DESKTOP_UPDATE_FEED_URL: badUrl },
-              }),
+  it.effect(
+    "ignores non-https or credentialed T3CODE_DESKTOP_UPDATE_FEED_URL values without falling back to GitHub",
+    () =>
+      Effect.gen(function* () {
+        for (const badUrl of [
+          "http://updates.example.test:8444",
+          "https://user:pass@updates.example.test:8444",
+          "not a url",
+        ]) {
+          const built = yield* createBuildConfig(
+            "linux",
+            "AppImage",
+            "0.1.12-nightly.20261209.68378",
+            false,
+            false,
+            undefined,
+            undefined,
+          ).pipe(
+            Effect.provide(
+              ConfigProvider.layer(
+                ConfigProvider.fromEnv({
+                  env: {
+                    T3CODE_DESKTOP_UPDATE_FEED_URL: badUrl,
+                    GITHUB_REPOSITORY: "pingdotgg/t3code",
+                  },
+                }),
+              ),
             ),
-          ),
-        );
-        assert.isNull(built.publish);
-      }
-    }),
+          );
+          assert.isNull(built.publish);
+        }
+      }),
   );
 
   it.effect("names the Electron window class in the Linux desktop entry", () =>

@@ -32,12 +32,11 @@ import {
   runCiHostsSync,
 } from "./marscode-sync-ci-hosts.ts";
 import { parityFingerprint } from "./marscode-sync-parity.ts";
+import { buildDesktopArtifactEnv, prependPathDirs } from "./marscode-sync-desktop-env.ts";
 import {
   APP_IMAGE_TARGET_ID,
   SYNC_BINARY_TARGETS,
-  buildDesktopArtifactEnv,
   planSync,
-  prependPathDirs,
   recordParitySkips,
 } from "./marscode-sync-plan.ts";
 import {
@@ -49,6 +48,7 @@ import type { FleetHostSyncRecord } from "./marscode-sync-fleet-config.ts";
 import {
   formatUpdateFeedDryRunLine,
   NIGHTLY_LINUX_MANIFEST_NAME,
+  resolveFeedAppBootstrapSrc,
 } from "./marscode-sync-update-feed.ts";
 import { runDesktopAndFeedPhase } from "./marscode-sync-update-feed-run.ts";
 
@@ -176,17 +176,13 @@ export function runSync(options: SyncCliOptions): void {
       return;
     }
 
-    const feedAppBootstrapSrc =
-      updateFeed &&
-      plan.updateFeed?.action === "skip" &&
-      state.updateFeed &&
-      (options.installApp || !NodeFS.existsSync(appImagePath))
-        ? NodePath.join(
-            updateFeed.dir,
-            `v${state.updateFeed.version}`,
-            state.updateFeed.appImageFile,
-          )
-        : undefined;
+    const feedAppBootstrapSrc = resolveFeedAppBootstrapSrc({
+      updateFeed,
+      updateFeedDecision: plan.updateFeed,
+      previousFeed: state.updateFeed,
+      installApp: options.installApp,
+      appImageExists: NodeFS.existsSync(appImagePath),
+    });
     const canBootstrapFromFeed =
       feedAppBootstrapSrc !== undefined && NodeFS.existsSync(feedAppBootstrapSrc);
 

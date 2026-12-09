@@ -298,11 +298,6 @@ export function parseFleetDeployConfig(raw: string): FleetDeployConfig {
   return { ...(updateFeed ? { updateFeed } : {}), hosts };
 }
 
-/** Parses and validates local fleet-deploy.json host list. Throws on invalid entries. */
-export function parseFleetConfig(raw: string): ReadonlyArray<FleetHostConfig> {
-  return parseFleetDeployConfig(raw).hosts;
-}
-
 const CORE_PATTERN = /^(\d+)\.(\d+)\.(\d+)/;
 
 function bumpPatch(version: string): string {
