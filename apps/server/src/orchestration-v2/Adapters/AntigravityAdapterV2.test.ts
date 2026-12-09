@@ -5441,3 +5441,292 @@ describe("AntigravityAdapterV2 command exits", () => {
     }).pipe(Effect.provide(layerSession)),
   );
 });
+
+describe("AntigravityAdapterV2 workspace change", () => {
+  const readLoggedRequests = (fileSystem: FileSystem.FileSystem, requestLog: string) =>
+    fileSystem.readFileString(requestLog).pipe(
+      Effect.map((content) =>
+        content
+          .trim()
+          .split("\n")
+          .filter((line) => line.length > 0)
+          .map(
+            (line) =>
+              JSON.parse(line) as {
+                readonly method?: string;
+                readonly params?: { readonly sessionId?: string; readonly cwd?: string };
+              },
+          ),
+      ),
+    );
+
+  it.effect(
+    "starts a fresh native session without session/resume or session/load when cwd changes",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const path = yield* Path.Path;
+        const crypto = yield* SecureRandom.SecureRandom;
+        const mockAgentPath = yield* path.fromFileUrl(
+          new URL("../../../scripts/acp-mock-agent.ts", import.meta.url),
+        );
+        const dirA = yield* fileSystem.makeTempDirectoryScoped({ prefix: "agy-cwd-a-" });
+        const dirB = yield* fileSystem.makeTempDirectoryScoped({ prefix: "agy-cwd-b-" });
+        const requestLog = path.join(dirB, "requests.ndjson");
+        let spawnCount = 0;
+        const instanceId = ProviderInstanceId.make("antigravity-cwd-change");
+        const adapter = yield* makeAntigravityAdapterV2({
+          instanceId,
+          selfInvocation: yield* resolveSelfInvocation(),
+          makeRuntime: (input) => {
+            spawnCount += 1;
+            const processSessionId = `mock-session-${spawnCount}`;
+            return makeAntigravityAcpRuntime({
+              ...input,
+              childProcessSpawner,
+              spawn: {
+                command: process.execPath,
+                args: [mockAgentPath],
+                cwd: input.cwd,
+                env: {
+                  T3_ACP_ANTIGRAVITY: "1",
+                  T3_ACP_REQUEST_LOG_PATH: requestLog,
+                  T3_ACP_SESSION_ID: processSessionId,
+                },
+              },
+            }).pipe(Effect.provideService(SecureRandom.SecureRandom, crypto));
+          },
+          withProcess: (_stop, task) => task,
+          defaultModel: Effect.undefined,
+        });
+        const threadId = ThreadId.make("thread-antigravity-cwd-change");
+        const modelSelection = { instanceId, model: "gemini-test-low" } as const;
+        const policyA = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          cwd: dirA,
+        });
+        const policyB = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          cwd: dirB,
+        });
+
+        const firstSession = yield* adapter.openSession({
+          threadId,
+          providerSessionId: ProviderSessionId.make("provider-session-agy-cwd-1"),
+          modelSelection,
+          runtimePolicy: policyA,
+        });
+        const originalThread = yield* firstSession.ensureThread({
+          threadId,
+          modelSelection,
+          runtimePolicy: policyA,
+        });
+        assert.equal(originalThread.nativeMetadata?.sessionCwd, dirA);
+        const originalNativeId = originalThread.nativeThreadRef?.nativeId;
+        assert.isString(originalNativeId);
+
+        const secondSession = yield* adapter.openSession({
+          threadId,
+          providerSessionId: ProviderSessionId.make("provider-session-agy-cwd-2"),
+          modelSelection,
+          runtimePolicy: policyB,
+          initialNativeThreadId: originalNativeId!,
+          initialSessionCwd: dirA,
+        });
+        assert.equal(spawnCount, 2);
+
+        const resumeRejected = yield* Effect.flip(
+          secondSession.resumeThread({
+            providerThread: originalThread,
+            threadId,
+            modelSelection,
+            runtimePolicy: policyB,
+          }),
+        );
+        assert.instanceOf(resumeRejected, ProviderAdapter.ProviderAdapterResumeThreadError);
+
+        const replacementThread = yield* secondSession.ensureThread({
+          threadId,
+          modelSelection,
+          runtimePolicy: policyB,
+          existingProviderThread: { ...originalThread, nativeThreadRef: null },
+          forceNewNativeThread: true,
+        });
+        assert.equal(spawnCount, 2);
+        assert.equal(replacementThread.id, originalThread.id);
+        assert.isString(replacementThread.nativeThreadRef?.nativeId);
+        assert.notEqual(replacementThread.nativeThreadRef?.nativeId, originalNativeId);
+        assert.equal(replacementThread.nativeMetadata?.sessionCwd, dirB);
+
+        const requests = yield* readLoggedRequests(fileSystem, requestLog);
+        assert.isFalse(
+          requests.some(
+            (request) => request.method === "session/resume" || request.method === "session/load",
+          ),
+        );
+        const newRequests = requests.filter((request) => request.method === "session/new");
+        assert.deepEqual(
+          newRequests.map((request) => request.params?.cwd),
+          [dirA, dirB],
+        );
+      }).pipe(Effect.provide(layerSession), Effect.scoped),
+  );
+
+  it.effect("still resumes natively with session/resume when cwd is unchanged", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const path = yield* Path.Path;
+      const crypto = yield* SecureRandom.SecureRandom;
+      const mockAgentPath = yield* path.fromFileUrl(
+        new URL("../../../scripts/acp-mock-agent.ts", import.meta.url),
+      );
+      const dirA = yield* fileSystem.makeTempDirectoryScoped({ prefix: "agy-same-cwd-" });
+      const requestLog = path.join(dirA, "requests.ndjson");
+      const instanceId = ProviderInstanceId.make("antigravity-same-cwd");
+      const adapter = yield* makeAntigravityAdapterV2({
+        instanceId,
+        selfInvocation: yield* resolveSelfInvocation(),
+        makeRuntime: (input) =>
+          makeAntigravityAcpRuntime({
+            ...input,
+            childProcessSpawner,
+            spawn: {
+              command: process.execPath,
+              args: [mockAgentPath],
+              cwd: input.cwd,
+              env: { T3_ACP_ANTIGRAVITY: "1", T3_ACP_REQUEST_LOG_PATH: requestLog },
+            },
+          }).pipe(Effect.provideService(SecureRandom.SecureRandom, crypto)),
+        withProcess: (_stop, task) => task,
+        defaultModel: Effect.undefined,
+      });
+      const threadId = ThreadId.make("thread-antigravity-same-cwd");
+      const modelSelection = { instanceId, model: "gemini-test-low" } as const;
+      const policyA = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        cwd: dirA,
+      });
+
+      const firstSession = yield* adapter.openSession({
+        threadId,
+        providerSessionId: ProviderSessionId.make("provider-session-agy-same-1"),
+        modelSelection,
+        runtimePolicy: policyA,
+      });
+      const originalThread = yield* firstSession.ensureThread({
+        threadId,
+        modelSelection,
+        runtimePolicy: policyA,
+      });
+      const originalNativeId = originalThread.nativeThreadRef?.nativeId;
+      if (typeof originalNativeId !== "string") {
+        assert.fail("expected native session id");
+      }
+
+      const reopened = yield* adapter.openSession({
+        threadId,
+        providerSessionId: ProviderSessionId.make("provider-session-agy-same-2"),
+        modelSelection,
+        runtimePolicy: policyA,
+        initialNativeThreadId: originalNativeId,
+        initialSessionCwd: dirA,
+      });
+      const resumed = yield* reopened.resumeThread({
+        providerThread: { ...originalThread, nativeMetadata: { itemIdentityVersion: 2 } },
+        threadId,
+        modelSelection,
+        runtimePolicy: policyA,
+      });
+      assert.equal(resumed.nativeThreadRef?.nativeId, originalNativeId);
+      assert.equal(resumed.nativeMetadata?.sessionCwd, dirA);
+
+      const requests = yield* readLoggedRequests(fileSystem, requestLog);
+      assert.isTrue(
+        requests.some(
+          (request) =>
+            request.method === "session/resume" &&
+            request.params?.sessionId === originalNativeId &&
+            request.params?.cwd === dirA,
+        ),
+      );
+    }).pipe(Effect.provide(layerSession), Effect.scoped),
+  );
+
+  it.effect("rejects resumeThread on an open session when nativeMetadata.sessionCwd differs", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const path = yield* Path.Path;
+      const crypto = yield* SecureRandom.SecureRandom;
+      const mockAgentPath = yield* path.fromFileUrl(
+        new URL("../../../scripts/acp-mock-agent.ts", import.meta.url),
+      );
+      const dirA = yield* fileSystem.makeTempDirectoryScoped({ prefix: "agy-live-cwd-a-" });
+      const dirB = yield* fileSystem.makeTempDirectoryScoped({ prefix: "agy-live-cwd-b-" });
+      const requestLog = path.join(dirB, "requests.ndjson");
+      const instanceId = ProviderInstanceId.make("antigravity-live-cwd");
+      const adapter = yield* makeAntigravityAdapterV2({
+        instanceId,
+        selfInvocation: yield* resolveSelfInvocation(),
+        makeRuntime: (input) =>
+          makeAntigravityAcpRuntime({
+            ...input,
+            childProcessSpawner,
+            spawn: {
+              command: process.execPath,
+              args: [mockAgentPath],
+              cwd: input.cwd,
+              env: { T3_ACP_ANTIGRAVITY: "1", T3_ACP_REQUEST_LOG_PATH: requestLog },
+            },
+          }).pipe(Effect.provideService(SecureRandom.SecureRandom, crypto)),
+        withProcess: (_stop, task) => task,
+        defaultModel: Effect.undefined,
+      });
+      const threadId = ThreadId.make("thread-antigravity-live-cwd");
+      const modelSelection = { instanceId, model: "gemini-test-low" } as const;
+      const policyA = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        cwd: dirA,
+      });
+      const policyB = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        cwd: dirB,
+      });
+      const session = yield* adapter.openSession({
+        threadId,
+        providerSessionId: ProviderSessionId.make("provider-session-agy-live-cwd"),
+        modelSelection,
+        runtimePolicy: policyA,
+      });
+      const originalThread = yield* session.ensureThread({
+        threadId,
+        modelSelection,
+        runtimePolicy: policyA,
+      });
+
+      const rejected = yield* Effect.flip(
+        session.resumeThread({
+          providerThread: originalThread,
+          threadId,
+          modelSelection,
+          runtimePolicy: policyB,
+        }),
+      );
+      assert.instanceOf(rejected, ProviderAdapter.ProviderAdapterResumeThreadError);
+
+      const requests = yield* readLoggedRequests(fileSystem, requestLog);
+      assert.isFalse(
+        requests.some(
+          (request) => request.method === "session/resume" || request.method === "session/load",
+        ),
+      );
+    }).pipe(Effect.provide(layerSession), Effect.scoped),
+  );
+});

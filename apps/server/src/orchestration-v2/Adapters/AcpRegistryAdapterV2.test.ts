@@ -4099,4 +4099,158 @@ describe("AcpRegistryAdapterV2", () => {
       assert.equal(spawned, restarts ? 2 : 1);
     }).pipe(Effect.provide(layerTest)),
   );
+
+  it.effect.each([
+    { commandPath: "/usr/local/bin/agy", expectsFreshSession: true },
+    { commandPath: "/usr/local/bin/other-agent", expectsFreshSession: false },
+  ])(
+    "skips session/load on cwd change only for local Antigravity CLI ($commandPath)",
+    ({ commandPath, expectsFreshSession }) =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const mockAgentPath = yield* path.fromFileUrl(
+          new URL("../../../scripts/acp-mock-agent.ts", import.meta.url),
+        );
+        const dirA = yield* fileSystem.makeTempDirectoryScoped({ prefix: "acp-reg-cwd-a-" });
+        const dirB = yield* fileSystem.makeTempDirectoryScoped({ prefix: "acp-reg-cwd-b-" });
+        const requestLog = path.join(dirB, "requests.ndjson");
+        let spawnCount = 0;
+        const instanceId = ProviderInstanceId.make(
+          expectsFreshSession ? "acp-reg-agy-cwd" : "acp-reg-other-cwd",
+        );
+        const adapter = yield* makeAcpRegistryAdapterV2({
+          selfInvocation: yield* resolveSelfInvocation(),
+          instanceId,
+          settings: yield* decodeAcpRegistryAdapterSettings({
+            source: "local",
+            commandPath,
+            commandArgs: ["acp"],
+          }),
+          environment: {},
+          makeRuntime: (runtimeInput) =>
+            Effect.gen(function* () {
+              spawnCount += 1;
+              const processSessionId = `mock-session-${spawnCount}`;
+              const context = yield* Layer.build(
+                AcpSessionRuntime.layer({
+                  ...runtimeInput,
+                  spawn: {
+                    command: process.execPath,
+                    args: [mockAgentPath],
+                    cwd: runtimeInput.cwd,
+                    env: {
+                      T3_ACP_REQUEST_LOG_PATH: requestLog,
+                      T3_ACP_SESSION_ID: processSessionId,
+                    },
+                  },
+                }),
+              ).pipe(
+                Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, childProcessSpawner),
+              );
+              return yield* Effect.service(AcpSessionRuntime.AcpSessionRuntime).pipe(
+                Effect.provide(context),
+              );
+            }),
+        }).pipe(Effect.provide(layerInjectedRuntimeCatalog));
+        const threadId = ThreadId.make(
+          expectsFreshSession ? "thread-acp-reg-agy-cwd" : "thread-acp-reg-other-cwd",
+        );
+        const modelSelection = { instanceId, model: "default" } as const;
+        const policyA = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          cwd: dirA,
+        });
+        const policyB = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          cwd: dirB,
+        });
+
+        const firstSession = yield* adapter.openSession({
+          threadId,
+          providerSessionId: ProviderSessionId.make("session-acp-reg-cwd-1"),
+          modelSelection,
+          runtimePolicy: policyA,
+        });
+        const originalThread = yield* firstSession.ensureThread({
+          threadId,
+          modelSelection,
+          runtimePolicy: policyA,
+        });
+        const originalNativeId = originalThread.nativeThreadRef?.nativeId;
+        if (typeof originalNativeId !== "string") {
+          assert.fail("expected native session id");
+        }
+
+        const secondSession = yield* adapter.openSession({
+          threadId,
+          providerSessionId: ProviderSessionId.make("session-acp-reg-cwd-2"),
+          modelSelection,
+          runtimePolicy: policyB,
+          initialNativeThreadId: originalNativeId,
+          initialSessionCwd: dirA,
+        });
+        assert.equal(spawnCount, 2);
+
+        const requests = (yield* fileSystem.readFileString(requestLog))
+          .trim()
+          .split("\n")
+          .filter((line) => line.length > 0)
+          .map(
+            (line) =>
+              JSON.parse(line) as {
+                readonly method?: string;
+                readonly params?: { readonly sessionId?: string; readonly cwd?: string };
+              },
+          );
+
+        if (expectsFreshSession) {
+          assert.equal(originalThread.nativeMetadata?.sessionCwd, dirA);
+          const rejected = yield* Effect.flip(
+            secondSession.resumeThread({
+              providerThread: originalThread,
+              threadId,
+              modelSelection,
+              runtimePolicy: policyB,
+            }),
+          );
+          assert.instanceOf(rejected, ProviderAdapter.ProviderAdapterResumeThreadError);
+          const replacement = yield* secondSession.ensureThread({
+            threadId,
+            modelSelection,
+            runtimePolicy: policyB,
+            existingProviderThread: { ...originalThread, nativeThreadRef: null },
+            forceNewNativeThread: true,
+          });
+          assert.equal(spawnCount, 2);
+          assert.notEqual(replacement.nativeThreadRef?.nativeId, originalNativeId);
+          assert.equal(replacement.nativeMetadata?.sessionCwd, dirB);
+          assert.isFalse(
+            requests.some(
+              (request) => request.method === "session/load" || request.method === "session/resume",
+            ),
+          );
+        } else {
+          assert.isUndefined(originalThread.nativeMetadata?.sessionCwd);
+          const resumed = yield* secondSession.resumeThread({
+            providerThread: originalThread,
+            threadId,
+            modelSelection,
+            runtimePolicy: policyB,
+          });
+          assert.equal(resumed.nativeThreadRef?.nativeId, originalNativeId);
+          assert.isTrue(
+            requests.some(
+              (request) =>
+                (request.method === "session/load" || request.method === "session/resume") &&
+                request.params?.sessionId === originalNativeId &&
+                request.params?.cwd === dirB,
+            ),
+          );
+        }
+      }).pipe(Effect.provide(layerTest)),
+  );
 });

@@ -34,9 +34,6 @@ import {
   waitForAntigravityProfileMcpServers,
 } from "../../provider/acp/AntigravityAcpSupport.ts";
 import {
-  ANTIGRAVITY_SUBAGENT_BATCH_TITLE,
-  antigravitySubagentLaunches,
-  describeAntigravitySubagentLaunches,
   readAntigravityChildrenAtWork,
   readAntigravityDetachedChildrenAtWork,
   readAntigravityPendingReply,
@@ -46,19 +43,16 @@ import { readAntigravityClientTextFile } from "../../provider/acp/AntigravityCli
 import { watchAntigravityPromptOutcome } from "../../provider/acp/AntigravityTurnOutcome.ts";
 import {
   antigravityApprovalOptions,
-  antigravitySwarmAddChildSessionId,
-  antigravitySwarmAddModel,
   antigravityToolMayChangeOutlivingSubagents,
   antigravityToolOutlivesPrompt,
   antigravityCommandOutlivesPrompt,
-  antigravitySubagentOutput,
-  classifyAntigravitySubagentToolCall,
   extractAntigravityElicitationForm,
   extractAntigravityUserInputQuestion,
   makeAntigravityReadRepair,
   makeAntigravityUserInputResponse,
   normalizeAntigravityToolCall,
 } from "../../provider/acp/AntigravityProtocol.ts";
+import { extractAntigravitySubagentUpdate } from "./AntigravitySubagentUpdate.ts";
 import { isAntigravitySignInRequiredError } from "../../provider/antigravityAuthSupport.ts";
 import {
   AcpProviderCapabilitiesV2,
@@ -117,36 +111,6 @@ export interface AntigravityAdapterV2Options {
   /** Optional OS-level probe (for example live `cerno` watchers) keeping an idle session alive. */
   readonly hasLiveExternalBackgroundWork?: (threadId: ThreadId) => Effect.Effect<boolean>;
 }
-
-/**
- * Native subagent tools report no child session ids, so children stay read-only.
- * Only permission prompts carry the launch; NativeChildWorkQuery matches their ids by this text.
- */
-const extractAntigravitySubagentUpdate: NonNullable<AcpAdapterV2Flavor["extractSubagentUpdate"]> = (
-  toolCall,
-) => {
-  if (classifyAntigravitySubagentToolCall(toolCall) !== "subagent") {
-    return undefined;
-  }
-  const status =
-    toolCall.status === "failed" ? "failed" : toolCall.status === "pending" ? "pending" : "running";
-  const launches = antigravitySubagentLaunches(toolCall.data.rawInput);
-  const launch = launches === undefined ? undefined : describeAntigravitySubagentLaunches(launches);
-  return {
-    nativeTaskId: toolCall.toolCallId,
-    prompt:
-      launch?.prompt ??
-      antigravitySubagentOutput(toolCall) ??
-      toolCall.detail ??
-      toolCall.title ??
-      ANTIGRAVITY_SUBAGENT_BATCH_TITLE,
-    title: launch?.title ?? ANTIGRAVITY_SUBAGENT_BATCH_TITLE,
-    model: antigravitySwarmAddModel(toolCall),
-    status,
-    childSessionId: antigravitySwarmAddChildSessionId(toolCall),
-    result: status === "failed" ? (antigravitySubagentOutput(toolCall) ?? null) : null,
-  };
-};
 
 interface AntigravityFlavorServices {
   readonly random: SecureRandom.SecureRandom["Service"];
@@ -357,6 +321,7 @@ export function makeAntigravityAcpAdapterFlavor(
       ),
     // Loading history replays tool calls; resume avoids replay.
     preferResumeSession: true,
+    freshSessionOnCwdChange: true,
     subagentsIdleOnTurnCompletion: true,
     // A finished background command or timer wakes the agent with no prompt open: it streams a
     // reply and asks for permissions, and no prompt response ever ends that reply.
