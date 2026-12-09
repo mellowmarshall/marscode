@@ -54,6 +54,7 @@ import { useProjectScriptEditing } from "./chat/useProjectScriptEditing";
 import { RightPanelSurfaceContent } from "./chat/RightPanelSurfaceContent";
 import { usePendingThreadRequests } from "./chat/usePendingThreadRequests";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
+import { isComposerBlockingApproval } from "@t3tools/client-runtime/state/thread-requests";
 import { resolveWorktreeRepositorySelection } from "@t3tools/client-runtime/state/thread-repositories";
 import { visibleThreadPullRequests } from "@t3tools/shared/threadPullRequests";
 import type { UsageLimitSourceSnapshots } from "@t3tools/contracts";
@@ -2647,6 +2648,7 @@ export default function ChatView(props: ChatViewProps) {
     pendingHandoffSelectionUsable ? pendingHandoffSelection : null,
     providerStatuses,
   );
+  const hasComposerBlockingApprovals = pendingApprovals.some(isComposerBlockingApproval);
   const compactThreadUnavailable =
     !canOperateThread ||
     !activeThread ||
@@ -2660,7 +2662,7 @@ export default function ChatView(props: ChatViewProps) {
     isPreparingWorktree ||
     activeEnvironmentUnavailable ||
     feedbackUploading ||
-    pendingApprovals.length > 0 ||
+    hasComposerBlockingApprovals ||
     pendingUserInputs.length > 0;
   const compactDisabled = compactThreadUnavailable;
   const freshSessionAvailable =
@@ -2704,9 +2706,9 @@ export default function ChatView(props: ChatViewProps) {
       return next;
     });
   };
-  // While a question or approval owns the composer, its text answers that, not the agent.
+  // While a question or turn-blocking approval owns the composer, its text answers that, not the agent.
   const freshSessionCommandAvailable =
-    freshSessionAvailable && activePendingApproval === null && pendingUserInputs.length === 0;
+    freshSessionAvailable && !hasComposerBlockingApprovals && pendingUserInputs.length === 0;
   const composerDraftTargetKey = composerTargetKey(composerDraftTarget);
   const composerSendHeld = useComposerSendHeld(composerDraftTargetKey);
   const cancelHeldSendStable = useStableCallback(() => {
@@ -2824,7 +2826,7 @@ export default function ChatView(props: ChatViewProps) {
     const projectCloneItems = projectCloneBannerItem === null ? [] : [projectCloneBannerItem];
     // An approval's feedback goes to that approval; the armed session waits for the next message.
     const freshSessionItems =
-      freshSessionPending && activePendingApproval === null
+      freshSessionPending && !hasComposerBlockingApprovals
         ? [freshSessionBannerItem(() => disarmFreshSession(routeThreadKey), messages)]
         : [];
     const heldSendItems = composerSendHeld

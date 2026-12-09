@@ -1,4 +1,10 @@
-import { OrchestrationV2TurnItem, RunId, ThreadId, TurnItemId } from "@t3tools/contracts";
+import {
+  isServerApprovalRequestId,
+  OrchestrationV2TurnItem,
+  RunId,
+  ThreadId,
+  TurnItemId,
+} from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -23,7 +29,10 @@ export interface TurnItemPositionStoreV2Shape {
     readonly runId: RunId | null;
     readonly runOrdinal?: number;
     // `run_start` takes the run's unused first slot, ahead of its items, and appends once it is taken.
-    readonly placement?: "append" | "run_start";
+    // `thread_tail` appends after every existing item in the thread regardless of run range.
+    readonly placement?: "append" | "run_start" | "thread_tail";
+    // Minimum predecessor ordinal when appending at `thread_tail` (e.g. legacy imported threads).
+    readonly minOrdinalFloor?: number;
     // Keep an existing position even when it lies outside the run's range.
     readonly keepExisting?: boolean;
   }) => Effect.Effect<number, TurnItemPositionStoreError>;
@@ -52,6 +61,7 @@ export const layer: Layer.Layer<TurnItemPositionStoreV2, never, SqlClient.SqlCli
           runId,
           runOrdinal: suppliedRunOrdinal,
           placement = "append",
+          minOrdinalFloor = 0,
           keepExisting = false,
         }) {
           const existing = yield* sql<{ readonly ordinal: number }>`
@@ -100,6 +110,17 @@ export const layer: Layer.Layer<TurnItemPositionStoreV2, never, SqlClient.SqlCli
             )
             WHERE thread_id = ${threadId} AND turn_item_id = ${turnItemId}
           `;
+          } else if (placement === "thread_tail") {
+            yield* sql`
+            INSERT INTO orchestration_v2_turn_item_positions (thread_id, turn_item_id, ordinal)
+            SELECT
+              ${threadId},
+              ${turnItemId},
+              MAX(COALESCE(MAX(ordinal), 0), ${minOrdinalFloor}) + 1
+            FROM orchestration_v2_turn_item_positions
+            WHERE thread_id = ${threadId}
+            ON CONFLICT(thread_id, turn_item_id) DO NOTHING
+          `;
           } else {
             yield* sql`
             INSERT INTO orchestration_v2_turn_item_positions (thread_id, turn_item_id, ordinal)
@@ -144,12 +165,22 @@ export const layer: Layer.Layer<TurnItemPositionStoreV2, never, SqlClient.SqlCli
       allocate,
       // Per-event normalization shares the enclosing orchestration span.
       normalize: Effect.fnUntraced(function* (item, runOrdinal) {
+        const threadTail =
+          item.runId === null &&
+          item.type === "approval_request" &&
+          isServerApprovalRequestId(item.requestId);
         return yield* allocate({
           threadId: item.threadId,
           turnItemId: item.id,
           runId: item.runId,
           // Queued steers keep their submission order until their run starts (see Orchestrator).
           keepExisting: item.status === "pending",
+          ...(threadTail
+            ? {
+                placement: "thread_tail" as const,
+                minOrdinalFloor: Math.max(0, item.ordinal - 1),
+              }
+            : {}),
           ...(runOrdinal === undefined ? {} : { runOrdinal }),
         }).pipe(Effect.map((ordinal) => (item.ordinal === ordinal ? item : { ...item, ordinal })));
       }),

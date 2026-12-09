@@ -1,5 +1,13 @@
 import { assert, it } from "@effect/vitest";
-import { RunId, ThreadId, TurnItemId } from "@t3tools/contracts";
+import {
+  NodeId,
+  RunId,
+  RuntimeRequestId,
+  ThreadId,
+  TurnItemId,
+  type OrchestrationV2TurnItem,
+} from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -76,4 +84,69 @@ it.effect("places a run-start item ahead of the run's items, then appends once t
     assert.equal(yield* allocate("item:retry-recovery", "run_start"), message + 1);
     assert.equal(yield* allocate("item:reply"), message + 2);
   }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect(
+  "places runless server-approval items at the thread tail after existing runs instead of ordinal 1",
+  () =>
+    Effect.gen(function* () {
+      const positions = yield* TurnItemPositionStore.TurnItemPositionStoreV2;
+      const threadId = ThreadId.make("thread:server-approval-tail");
+      const now = DateTime.makeUnsafe(Date.parse("2026-12-09T13:00:00.000Z"));
+      const run4Item = yield* positions.allocate({
+        threadId,
+        turnItemId: TurnItemId.make("item:run4:checkpoint"),
+        runId: RunId.make("run:4"),
+        runOrdinal: 4,
+      });
+      assert.equal(run4Item, 4_000_001);
+
+      const approvalItem: OrchestrationV2TurnItem = {
+        id: TurnItemId.make("turn-item:server-approval:dep:example:1"),
+        threadId,
+        runId: null,
+        nodeId: NodeId.make("node:server-approval:dep:example:1"),
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 4_000_002,
+        status: "waiting",
+        title: "Ship Queue · example",
+        startedAt: now,
+        completedAt: null,
+        updatedAt: now,
+        type: "approval_request",
+        requestId: RuntimeRequestId.make("server-approval:dep:example:1"),
+        requestKind: "command",
+        prompt: "Branch dependency hold · example:r1",
+      };
+      const normalized = yield* positions.normalize(approvalItem);
+      assert.equal(normalized.ordinal, 4_000_002);
+
+      // Re-normalizing on update (e.g. expiresAt refresh or close) preserves the exact tail ordinal.
+      const updated = yield* positions.normalize({
+        ...approvalItem,
+        ordinal: 99,
+        status: "completed",
+      });
+      assert.equal(updated.ordinal, 4_000_002);
+
+      // Subsequent items in Run 4 and Run 5 allocate cleanly after the server approval without collisions.
+      const nextInRun4 = yield* positions.allocate({
+        threadId,
+        turnItemId: TurnItemId.make("item:run4:after-approval"),
+        runId: RunId.make("run:4"),
+        runOrdinal: 4,
+      });
+      assert.equal(nextInRun4, 4_000_003);
+
+      const run5First = yield* positions.allocate({
+        threadId,
+        turnItemId: TurnItemId.make("item:run5:user"),
+        runId: RunId.make("run:5"),
+        runOrdinal: 5,
+      });
+      assert.equal(run5First, 5_000_001);
+    }).pipe(Effect.provide(layerTest)),
 );

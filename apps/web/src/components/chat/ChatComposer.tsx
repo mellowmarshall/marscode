@@ -54,6 +54,7 @@ import {
 } from "@t3tools/contracts";
 import type { EnvironmentConnectionPresentation } from "@t3tools/client-runtime/connection";
 import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import { isComposerBlockingApproval } from "@t3tools/client-runtime/state/thread-requests";
 import * as Schema from "effect/Schema";
 import { formatComposerModelMention } from "@t3tools/client-runtime/composer-model-mentions";
 import { isPasteAsTextShortcut } from "@t3tools/client-runtime/text-paste";
@@ -651,6 +652,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   });
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const composerDraftTargetKey = composerTargetKey(composerDraftTarget);
+  const composerBlockingApprovals = pendingApprovals.filter(isComposerBlockingApproval);
   const {
     heldRequestIds,
     onDraftChange: onTypingGuardDraftChange,
@@ -658,7 +660,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     onBlur: onTypingGuardBlur,
     onSend: onTypingGuardSend,
   } = useComposerTypingGuard(composerDraftTargetKey, [
-    ...pendingApprovals.map((request) => request.requestId),
+    ...composerBlockingApprovals.map((request) => request.requestId),
     ...incomingPendingUserInputs.map((request) => request.requestId),
   ]);
   // A layout effect so the timeline never paints a held approval as answerable.
@@ -667,9 +669,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     onHeldRequestIdsChange(heldRequestIds);
   }, [heldRequestIds, onHeldRequestIdsChange]);
   const activePendingApproval =
-    incomingPendingApproval && !heldRequestIds.has(incomingPendingApproval.requestId)
+    incomingPendingApproval &&
+    isComposerBlockingApproval(incomingPendingApproval) &&
+    !heldRequestIds.has(incomingPendingApproval.requestId)
       ? incomingPendingApproval
-      : null;
+      : (composerBlockingApprovals.find((approval) => !heldRequestIds.has(approval.requestId)) ??
+        null);
   const holdingUserInput = incomingPendingUserInputs[0]
     ? heldRequestIds.has(incomingPendingUserInputs[0].requestId)
     : false;
@@ -1301,7 +1306,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const isComposerApprovalState = activePendingApproval !== null;
   // A send declines the approvals shown here to redirect the agent, so it steers the waiting
   // turn instead of queueing behind it. Approvals the typing guard holds stay unseen and pending.
-  const followUpBehavior = pendingApprovals.some(
+  const followUpBehavior = composerBlockingApprovals.some(
     (approval) => !heldRequestIds.has(approval.requestId),
   )
     ? "steer"
@@ -3568,7 +3573,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       },
       getSendContext: () => ({
         answeringPendingUserInput: activePendingProgress !== null,
-        shownPendingApprovalIds: pendingApprovals
+        shownPendingApprovalIds: composerBlockingApprovals
           .map((approval) => approval.requestId)
           .filter((requestId) => !heldRequestIds.has(requestId)),
         prompt: promptRef.current,

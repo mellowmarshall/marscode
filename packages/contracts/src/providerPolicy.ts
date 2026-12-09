@@ -69,10 +69,15 @@ export type ProviderApprovalDecision = typeof ProviderApprovalDecision.Type;
 export const ProviderApprovalFullAccessOverride = Schema.Literals(["ask_rule", "provider_check"]);
 export type ProviderApprovalFullAccessOverride = typeof ProviderApprovalFullAccessOverride.Type;
 
+export const ProviderApprovalOptionTone = Schema.Literals(["info", "success", "warning", "muted"]);
+export type ProviderApprovalOptionTone = typeof ProviderApprovalOptionTone.Type;
+
 export const ProviderApprovalOption = Schema.Struct({
   decision: ProviderApprovalDecision,
   label: TrimmedNonEmptyString,
   warning: Schema.optional(TrimmedNonEmptyString),
+  tone: Schema.optional(ProviderApprovalOptionTone),
+  inlinePrimary: Schema.optional(Schema.Boolean),
 });
 export type ProviderApprovalOption = typeof ProviderApprovalOption.Type;
 

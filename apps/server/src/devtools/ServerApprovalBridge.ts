@@ -27,12 +27,14 @@ import {
   collectDesiredDepHolds,
   dismissEndedShipQueueGuards,
   presentDepHoldRequest,
-  ServerApprovalActionError,
   watchShipQueueDepDirs,
   type DesiredDepHold,
 } from "./ServerApprovalDepSync.ts";
 import {
-  mapNativeGuardDecision,
+  respondToGuardApproval,
+  type TrackedGuardApproval,
+} from "./ServerApprovalGuardDecision.ts";
+import {
   parseGuardNativeRequestId,
   presentGuardRequest,
   type NativeApprovalSpec,
@@ -41,14 +43,6 @@ import {
   makeApprovalThreadResolver,
   SYSTEM_APPROVALS_THREAD_ID,
 } from "./ServerApprovalThreadTarget.ts";
-
-interface TrackedGuardApproval {
-  readonly guardRequestId: string;
-  readonly nativeRequestId: RuntimeRequestId;
-  readonly threadId: ThreadId;
-  readonly request: PendingGuardRequest;
-  readonly offeredDecisions: ReadonlySet<ProviderApprovalDecision>;
-}
 
 export interface ServerApprovalBridgeHandle {
   readonly syncDepHolds: () => void;
@@ -253,6 +247,7 @@ export const startServerApprovalBridge = Effect.fn("ServerApprovalBridge.start")
     yield* awaitStartupReady;
     yield* depSyncLock.withPermits(1)(
       Effect.gen(function* () {
+        depWatcher.refreshDirs();
         const plugins = yield* readApprovalPluginFlags();
         const nowMs = yield* Clock.currentTimeMillis;
         const desiredByHoldKey: Map<string, DesiredDepHold> = plugins.shipQueue
@@ -269,7 +264,43 @@ export const startServerApprovalBridge = Effect.fn("ServerApprovalBridge.start")
             trackedDepsByNativeId.delete(tracked.nativeRequestId);
             continue;
           }
-          if (desiredByHoldKey.has(holdKey)) continue;
+          const desired = desiredByHoldKey.get(holdKey);
+          if (desired) {
+            const upgradedThread =
+              tracked.threadId === SYSTEM_APPROVALS_THREAD_ID && desired.requestedThreadId
+                ? yield* resolver.resolveTargetThread(desired.requestedThreadId)
+                : null;
+            if (!upgradedThread || upgradedThread === tracked.threadId) {
+              if (
+                tracked.expiresAtIso !== desired.expiresAtIso &&
+                trackedDepsByNativeId.get(tracked.nativeRequestId) === tracked
+              ) {
+                const presented = presentDepHoldRequest(
+                  desired.hold,
+                  nowMs,
+                  tracked.nativeRequestId,
+                  desired.expiresAtIso,
+                  { allowBranchUpgrade: tracked.threadId !== SYSTEM_APPROVALS_THREAD_ID },
+                );
+                const updated: TrackedDepApproval = {
+                  ...tracked,
+                  hold: desired.hold,
+                  expiresAtIso: desired.expiresAtIso,
+                  canApprove: presented.canApprove,
+                  canReject: presented.canReject,
+                  offeredDecisions: new Set(presented.spec.options.map((opt) => opt.decision)),
+                };
+                trackedDepsByHoldKey.set(holdKey, updated);
+                trackedDepsByNativeId.set(tracked.nativeRequestId, updated);
+                yield* dispatchOpenApproval(
+                  tracked.threadId,
+                  `refresh-dep-${desired.hold.repo}`,
+                  presented.spec,
+                ).pipe(Effect.ignore);
+              }
+              continue;
+            }
+          }
           trackedDepsByHoldKey.delete(holdKey);
           trackedDepsByNativeId.delete(tracked.nativeRequestId);
           yield* threads
@@ -310,6 +341,7 @@ export const startServerApprovalBridge = Effect.fn("ServerApprovalBridge.start")
             nativeRequestId: nativeId,
             threadId,
             hold: desired.hold,
+            expiresAtIso: desired.expiresAtIso,
             canApprove: presented.canApprove,
             canReject: presented.canReject,
             offeredDecisions: new Set(presented.spec.options.map((opt) => opt.decision)),
@@ -359,59 +391,16 @@ export const startServerApprovalBridge = Effect.fn("ServerApprovalBridge.start")
     const approvedVia = respondInput.approvedVia ?? "t3-approval";
     const guardRequestId = parseGuardNativeRequestId(respondInput.requestId);
     if (guardRequestId !== null) {
-      const tracked = trackedGuards.get(guardRequestId);
-      if (tracked && tracked.nativeRequestId !== respondInput.requestId) {
-        return yield* new ServerApprovalActionError({
-          message: "Approval card was superseded by a newer prompt",
-        });
-      }
-      const pendingReq =
-        tracked?.request ??
-        input.broker.listPending().find((candidate) => candidate.requestId === guardRequestId);
-      if (tracked?.nativeRequestId === respondInput.requestId) {
-        trackedGuards.delete(guardRequestId);
-      }
-      if (!pendingReq) return;
-
-      const plugins = yield* readApprovalPluginFlags();
-      if (!plugins.hostGuards) {
-        yield* reopenGuardIfStillPending(guardRequestId);
-        return yield* new ServerApprovalActionError({
-          message: "Host guards plugin is disabled",
-        });
-      }
-
-      const offered =
-        tracked?.offeredDecisions ??
-        new Set(presentGuardRequest(pendingReq).options.map((opt) => opt.decision));
-      if (decision !== "cancel" && !offered.has(decision)) {
-        yield* reopenGuardIfStillPending(guardRequestId);
-        return yield* new ServerApprovalActionError({
-          message: `Decision '${decision}' is not offered for this approval`,
-        });
-      }
-
-      const mapped = mapNativeGuardDecision(pendingReq, decision);
-      const result = input.broker.resolveRequest(guardRequestId, {
-        ...mapped,
+      return yield* respondToGuardApproval({
+        broker: input.broker,
+        guardRequestId,
+        nativeRequestId: respondInput.requestId,
+        decision,
         approvedVia,
+        trackedGuards,
+        guardOpenAttempts,
+        reopenGuardIfStillPending,
       });
-      if (!result.found) return;
-      if (result.error) {
-        yield* reopenGuardIfStillPending(guardRequestId);
-        return yield* new ServerApprovalActionError({ message: result.error });
-      }
-      if (result.persisted) {
-        const ok = yield* Effect.promise(() => result.persisted!);
-        if (!ok) {
-          yield* reopenGuardIfStillPending(guardRequestId);
-          return yield* new ServerApprovalActionError({
-            message: "Failed to persist bundled guard grant",
-          });
-        }
-      }
-      guardOpenAttempts.delete(guardRequestId);
-      return;
     }
 
     const trackedDep = trackedDepsByNativeId.get(respondInput.requestId);

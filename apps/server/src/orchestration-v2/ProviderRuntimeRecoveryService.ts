@@ -704,7 +704,7 @@ export const make = Effect.gen(function* () {
         }
         for (const item of (projection.turnItems ?? []).filter(
           (candidate) =>
-            candidate.type === "user_input_request" &&
+            (candidate.type === "user_input_request" || candidate.type === "approval_request") &&
             candidate.requestId === request.id &&
             (candidate.runId === null || !runs.some((run) => run.id === candidate.runId)) &&
             isNonterminalTurnItemStatus(candidate.status),

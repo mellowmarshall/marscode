@@ -37,6 +37,7 @@ import { deriveThreadTitleSeed } from "@t3tools/client-runtime/operations";
 import { wasBootstrapThreadDeleted } from "@t3tools/client-runtime/errors";
 import {
   declinePendingApprovals,
+  isComposerBlockingApproval,
   sendApprovalFeedback,
 } from "@t3tools/client-runtime/state/thread-requests";
 import {
@@ -1199,8 +1200,10 @@ export function useComposerSend(input: ComposerSendInput) {
     // are another thread's, so this send leaves them alone too.
     const approvalsToDecline =
       currentRouteThreadKeyRef.current === routeThreadKey
-        ? pendingApprovalsRef.current.filter((approval) =>
-            sendCtx?.shownPendingApprovalIds.includes(approval.requestId),
+        ? pendingApprovalsRef.current.filter(
+            (approval) =>
+              isComposerBlockingApproval(approval) &&
+              sendCtx?.shownPendingApprovalIds.includes(approval.requestId),
           )
         : [];
     if (approvalsToDecline.length > 0 || approvalFeedbackTarget !== undefined) {
@@ -1241,9 +1244,9 @@ export function useComposerSend(input: ComposerSendInput) {
         .getState()
         .getComposerDraft(composerDraftTarget);
       const changedBeforeDecline = draftChangedSinceSend();
-      const pendingIdsBeforeDecline = pendingApprovalsRef.current.map(
-        (approval) => approval.requestId,
-      );
+      const pendingIdsBeforeDecline = pendingApprovalsRef.current
+        .filter(isComposerBlockingApproval)
+        .map((approval) => approval.requestId);
       const approvalResponding = approvalsToDecline.some((approval) =>
         respondingRequestIdsRef.current.includes(approval.requestId),
       );
@@ -1297,7 +1300,9 @@ export function useComposerSend(input: ComposerSendInput) {
       // An approval that arrived during the decline would block the redirect; keep the draft so
       // the next send declines it too.
       const approvalArrived = pendingApprovalsRef.current.some(
-        (approval) => !pendingIdsBeforeDecline.includes(approval.requestId),
+        (approval) =>
+          isComposerBlockingApproval(approval) &&
+          !pendingIdsBeforeDecline.includes(approval.requestId),
       );
       if (
         !declined ||

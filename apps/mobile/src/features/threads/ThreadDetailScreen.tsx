@@ -57,6 +57,7 @@ import {
 } from "@t3tools/shared/codexArtifactTemplates";
 import {
   declinePendingApprovals,
+  isComposerBlockingApproval,
   sendApprovalFeedback,
   type ApprovalResponder,
   type ThreadUserInputQuestion,
@@ -958,12 +959,14 @@ function ThreadDetailBody(
     jumpMessageLoaded,
     selectedThreadKey,
   ]);
-  // A queued-run edit, question or approval owns the composer, and its send carries no fresh session.
+  const composerBlockingApprovals = props.activePendingApprovals.filter(isComposerBlockingApproval);
+  const activeComposerBlockingApproval = composerBlockingApprovals[0] ?? null;
+  // A queued-run edit, question or turn-blocking approval owns the composer, and its send carries no fresh session.
   const freshSessionAvailable =
     !props.draftMode &&
     props.canOperateThread &&
     props.queuedRunEdit === null &&
-    props.activePendingApproval === null &&
+    activeComposerBlockingApproval === null &&
     props.activePendingUserInput === null &&
     props.selectedThread.latestRun != null &&
     props.serverConfig?.environment.capabilities.freshContext === true;
@@ -1307,7 +1310,7 @@ function ThreadDetailBody(
     );
     // Runs only once the send path has validated the draft and is about to deliver it, so an
     // empty submit, a queued-message edit, or `/feedback` leaves approvals alone.
-    const approvalsToDecline = props.activePendingApprovals;
+    const approvalsToDecline = composerBlockingApprovals;
     const declineBeforeDispatch =
       approvalsToDecline.length > 0 && props.activePendingUserInput === null
         ? async (text: string, hasAttachmentsOrContext: boolean) => {
@@ -1336,6 +1339,7 @@ function ThreadDetailBody(
               // stays so the next send declines it too.
               !currentPendingApprovals().some(
                 (approval) =>
+                  isComposerBlockingApproval(approval) &&
                   !approvalsToDecline.some((declined) => declined.requestId === approval.requestId),
               )
             );
@@ -1958,8 +1962,8 @@ function ThreadDetailBody(
                         reportedModelSelection={reportedModelSelection}
                         editorRef={composerEditorRef}
                         placeholder={
-                          props.activePendingApproval
-                            ? props.activePendingApproval.supportsFeedback
+                          activeComposerBlockingApproval
+                            ? activeComposerBlockingApproval.supportsFeedback
                               ? gt`Send feedback to decline this request`
                               : gt`Send a message to decline and redirect the agent`
                             : gt`Ask anything`
@@ -1983,14 +1987,14 @@ function ThreadDetailBody(
                           !props.draftMode &&
                           props.canOperateThread &&
                           props.queuedRunEdit === null &&
-                          props.activePendingApproval === null &&
+                          activeComposerBlockingApproval === null &&
                           props.activePendingUserInput === null
                         }
                         serverConfig={props.serverConfig}
                         queueCount={props.selectedThreadQueueCount}
                         activeThreadBusy={props.activeThreadBusy}
                         redirectsApproval={
-                          props.activePendingApprovals.length > 0 &&
+                          composerBlockingApprovals.length > 0 &&
                           props.activePendingUserInput === null
                         }
                         canStopThread={props.canStopThread}
@@ -2008,7 +2012,7 @@ function ThreadDetailBody(
                         interactionLocked={props.draftMode?.interactionLocked}
                         draftKey={props.composerDraftKey ?? undefined}
                         followUpBehavior={
-                          props.activePendingApprovals.length > 0 &&
+                          composerBlockingApprovals.length > 0 &&
                           props.activePendingUserInput === null
                             ? "steer"
                             : props.followUpBehavior

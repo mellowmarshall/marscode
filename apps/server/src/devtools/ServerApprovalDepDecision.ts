@@ -35,6 +35,7 @@ export interface TrackedDepApproval {
   readonly nativeRequestId: RuntimeRequestId;
   readonly threadId: ThreadId;
   readonly hold: DepRepoSummary;
+  readonly expiresAtIso?: string | undefined;
   readonly canApprove: boolean;
   readonly canReject: boolean;
   readonly offeredDecisions: ReadonlySet<ProviderApprovalDecision>;

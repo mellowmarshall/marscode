@@ -8,6 +8,7 @@ import {
   type OrchestrationV2ExecutionNode,
   type OrchestrationV2InternalCommand,
   type OrchestrationV2ServerCommand,
+  type ProviderApprovalOption,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -15,6 +16,22 @@ import type * as Ref from "effect/Ref";
 
 import { OrchestratorDispatchError } from "./Orchestrator.ts";
 import type * as ProjectionStore from "./ProjectionStore.ts";
+
+function sameApprovalOptions(
+  left: ReadonlyArray<ProviderApprovalOption> | undefined,
+  right: ReadonlyArray<ProviderApprovalOption>,
+): boolean {
+  const a = left ?? [];
+  if (a.length !== right.length) return false;
+  return a.every(
+    (opt, i) =>
+      opt.decision === right[i]?.decision &&
+      opt.label === right[i]?.label &&
+      opt.warning === right[i]?.warning &&
+      opt.tone === right[i]?.tone &&
+      opt.inlinePrimary === right[i]?.inlinePrimary,
+  );
+}
 
 interface ServerApprovalDispatchDeps {
   readonly projectionStore: ProjectionStore.ProjectionStoreV2["Service"];
@@ -54,10 +71,56 @@ export const dispatchServerApprovalOpen = Effect.fn("ServerApprovalDispatch.open
   const existing = yield* deps.projectionStore
     .getRuntimeRequest(command.threadId, command.requestId)
     .pipe(deps.mapDispatchError(command));
-  if (existing !== undefined) return;
-
   const now = yield* DateTime.now;
   const emitEvent = deps.emit(events, command);
+  const turnItemId = TurnItemId.make(`turn-item:${command.requestId}`);
+  if (existing !== undefined) {
+    if (existing.status !== "pending") return;
+    const existingItem = yield* deps.projectionStore
+      .getTurnItem({ threadId: command.threadId, itemId: turnItemId })
+      .pipe(deps.mapDispatchError(command));
+    if (existingItem === null || existingItem.type !== "approval_request") return;
+    const nextTitle = command.appName ?? "Approval required";
+    const sameExpiresAt =
+      (existingItem.expiresAt === undefined && command.expiresAt === undefined) ||
+      (existingItem.expiresAt !== undefined &&
+        command.expiresAt !== undefined &&
+        DateTime.toEpochMillis(existingItem.expiresAt) ===
+          DateTime.toEpochMillis(command.expiresAt));
+    const samePresentation =
+      sameExpiresAt &&
+      existingItem.prompt === command.prompt &&
+      existingItem.reason === command.reason &&
+      existingItem.appName === command.appName &&
+      existingItem.title === nextTitle &&
+      sameApprovalOptions(existingItem.options, command.options);
+    if (samePresentation) return;
+    const {
+      reason: _oldReason,
+      appName: _oldAppName,
+      expiresAt: _oldExpiresAt,
+      ...baseItem
+    } = existingItem;
+    yield* emitEvent({
+      type: "turn-item.updated",
+      threadId: command.threadId,
+      ...(existingItem.nodeId === null ? {} : { nodeId: existingItem.nodeId }),
+      providerInstanceId: thread.providerInstanceId,
+      occurredAt: now,
+      payload: {
+        ...baseItem,
+        title: nextTitle,
+        updatedAt: now,
+        prompt: command.prompt,
+        ...(command.reason === undefined ? {} : { reason: command.reason }),
+        ...(command.appName === undefined ? {} : { appName: command.appName }),
+        options: command.options,
+        ...(command.expiresAt === undefined ? {} : { expiresAt: command.expiresAt }),
+      },
+    });
+    return;
+  }
+
   if (thread.snoozedUntil != null) {
     yield* emitEvent({
       type: "thread.unsnoozed",
@@ -68,7 +131,6 @@ export const dispatchServerApprovalOpen = Effect.fn("ServerApprovalDispatch.open
     });
   }
   const nodeId = NodeId.make(`node:${command.requestId}`);
-  const turnItemId = TurnItemId.make(`turn-item:${command.requestId}`);
   const ordinal = yield* deps.projectionStore
     .getNextTurnItemOrdinal(command.threadId)
     .pipe(deps.mapDispatchError(command));

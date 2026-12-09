@@ -7,6 +7,7 @@ import * as NodePath from "node:path";
 import { it } from "@effect/vitest";
 import {
   CommandId,
+  MessageId,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -307,11 +308,10 @@ describe("Branch dependency hold upgrade approval and thread delivery (#640)", (
           expect(card.options?.map((o) => [o.decision, o.label])).toEqual([
             ["decline", "Defer (24h) & ship"],
             ["accept", "Approve upgrade"],
-            ["acceptAlways", "Rescan"],
           ]);
         }
 
-        // Threadless System Approvals view does NOT offer Approve upgrade.
+        // Threadless System Approvals view does NOT offer Approve upgrade or useless Rescan.
         const depRepo = listShipQueueDeps(queueRoot, () => nowSec).repos[0]!;
         const checkoutHold = depRepo.checkoutHolds?.[0] ?? depRepo;
         const systemPresented = presentDepHoldRequest(
@@ -322,9 +322,16 @@ describe("Branch dependency hold upgrade approval and thread delivery (#640)", (
           { allowBranchUpgrade: false },
         );
         expect(systemPresented.canApprove).toBe(false);
-        expect(systemPresented.spec.options.map((o) => o.decision)).toEqual([
-          "decline",
-          "acceptAlways",
+        expect(systemPresented.spec.options.map((o) => o.decision)).toEqual(["decline"]);
+
+        // Errored/stale reports still offer Retry scan so broken scans can recover.
+        const brokenPresented = presentDepHoldRequest(
+          { ...checkoutHold, status: "failed", error: "registry timeout" },
+          nowMs,
+          RuntimeRequestId.make("server-approval:dep:test-broken"),
+        );
+        expect(brokenPresented.spec.options.map((o) => [o.decision, o.label])).toEqual([
+          ["acceptAlways", "Retry scan"],
         ]);
 
         // Owner clicks Approve upgrade -> cancels waiting job, audits, and delivers instruction to thread.
@@ -652,5 +659,184 @@ describe("Branch dependency hold upgrade approval and thread delivery (#640)", (
 
         expect(sent).toEqual(["upgrade now"]);
       }),
+  );
+
+  it.live(
+    "waits for a checkout job to enter waiting/dependencies before opening, refreshes expiresAt in place, exposes primary toned buttons, and orders the turn item after existing runs (#653)",
+    () =>
+      Effect.gen(function* () {
+        const dir = mkTempDir("t3-dep-expiry-refresh-");
+        const socketPath = NodePath.join(dir, "guard.sock");
+        const queueRoot = NodePath.join(dir, "queue");
+        const worktree = NodePath.join(dir, "wt");
+        NodeFS.mkdirSync(worktree, { recursive: true });
+        const headSha = initGitCheckout(worktree);
+        const nowMs = yield* Clock.currentTimeMillis;
+        const nowSec = Math.floor(nowMs / 1000);
+        const nowDt = yield* DateTime.now;
+        const nowIso = DateTime.formatIso(nowDt);
+        const firstExpiresIso = DateTime.formatIso(DateTime.add(nowDt, { minutes: 10 }));
+        const extendedExpiresIso = DateTime.formatIso(DateTime.add(nowDt, { minutes: 15 }));
+        const { files } = yield* Effect.promise(() =>
+          readRepoDependencyFilesAtRef({ repoDir: worktree, ref: headSha }),
+        );
+
+        const threadId = ThreadId.make("thread:dep-expiry-653");
+        const threads = yield* ThreadManagement.ThreadManagementService;
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        const eventSink = yield* EventSink.EventSinkV2;
+
+        yield* threads.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make("create-thread-dep-653"),
+          threadId,
+          projectId: scratchProjectId,
+          title: "Expiry & ordering test",
+          modelSelection: { instanceId, model: "gpt-5.3-codex" },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: "feat/expiry",
+          worktreePath: worktree,
+          createdBy: "user",
+          creationSource: "web",
+        });
+
+        // Record a prior user message in Run 1 so the thread has items with ordinal >= 1_000_001.
+        yield* threads.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("send-msg-dep-653"),
+          threadId,
+          messageId: MessageId.make("msg-dep-653-1"),
+          text: "Ship my branch",
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+          createdBy: "user",
+          creationSource: "web",
+        });
+
+        const job = createJob(
+          queueRoot,
+          {
+            repo: "example/expiry",
+            primary: worktree,
+            worktree,
+            branch: "feat/expiry",
+            base_branch: "main",
+            remote: "origin",
+            head_sha: headSha,
+            title: "Expiry PR",
+            thread_id: threadId,
+          },
+          "body",
+          { now: () => nowIso },
+        );
+
+        const store = new SqliteDepsStore(queueRoot);
+        try {
+          store.saveRepoState(
+            {
+              repo: "example_expiry",
+              holding: true,
+              holdingSince: nowSec - 30,
+              report: {
+                id: "example_expiry:mainclean",
+                status: "clean",
+                created: nowSec - 60,
+                files: { Dockerfile: "clean-main" },
+                updates: [],
+                source: { kind: "main", commit: headSha },
+                lookup: "renovate",
+              },
+              checkouts: {
+                [NodePath.resolve(worktree)]: {
+                  id: "example_expiry:checkout1",
+                  status: "pending",
+                  created: nowSec - 10,
+                  files,
+                  updates: [
+                    {
+                      packageFile: "Dockerfile",
+                      depName: "rust",
+                      currentValue: "1.95-bookworm",
+                      newValue: "1.100-bookworm",
+                    },
+                  ],
+                  source: { kind: "checkout", commit: headSha },
+                  lookup: "renovate",
+                },
+              },
+            },
+            nowSec,
+          );
+        } finally {
+          store.close();
+        }
+
+        const broker = new GuardGrantBroker({ socketPath });
+        yield* Effect.promise(() => broker.start("linux"));
+        yield* Effect.addFinalizer(() => Effect.promise(() => broker.close()));
+        const bridge = yield* startServerApprovalBridge({
+          broker,
+          shipQueueRootOverride: queueRoot,
+        });
+        expect(bridge).toBeDefined();
+
+        // 1. While job is still queued (not yet waiting on dependencies), checkout hold must NOT open prematurely with missing expiresAt.
+        yield* bridge!.reconcileNow;
+        const queuedSnap = yield* projections.getThreadSnapshot(threadId);
+        expect(queuedSnap.projection.runtimeRequests).toHaveLength(0);
+
+        // 2. Once depsGate marks the job waiting/dependencies with deps_expires_at, reconcile opens the card with expiresAt and tail ordinal.
+        const seqBeforeHold = yield* eventSink.latestSequence({ threadId });
+        updateJob(queueRoot, job.id, {
+          state: "waiting",
+          waiting_for: "dependencies",
+          waiting_since: nowIso,
+          deps_expires_at: firstExpiresIso,
+        });
+        yield* bridge!.reconcileNow;
+        yield* eventSink
+          .stream({ threadId, afterSequence: seqBeforeHold, eventType: "runtime-request.updated" })
+          .pipe(
+            Stream.filter(
+              (ev) =>
+                ev.event.type === "runtime-request.updated" &&
+                ev.event.payload.status === "pending",
+            ),
+            Stream.runHead,
+          );
+
+        const heldSnap = yield* projections.getThreadSnapshot(threadId);
+        expect(heldSnap.projection.runtimeRequests).toHaveLength(1);
+        const approvalItem = heldSnap.projection.turnItems.find(
+          (item) => item.type === "approval_request",
+        );
+        expect(approvalItem?.type).toBe("approval_request");
+        if (approvalItem?.type === "approval_request") {
+          expect(approvalItem.ordinal).toBeGreaterThan(1_000_000);
+          expect(approvalItem.expiresAt).toBeDefined();
+          expect(DateTime.toEpochMillis(approvalItem.expiresAt!)).toBe(Date.parse(firstExpiresIso));
+          expect(
+            approvalItem.options?.every((o) => o.inlinePrimary === true && Boolean(o.tone)),
+          ).toBe(true);
+        }
+
+        // 3. Extending deps_expires_at refreshes expiresAt in place without opening a second runtimeRequest.
+        updateJob(queueRoot, job.id, { deps_expires_at: extendedExpiresIso });
+        yield* bridge!.reconcileNow;
+
+        const refreshedSnap = yield* projections.getThreadSnapshot(threadId);
+        expect(refreshedSnap.projection.runtimeRequests).toHaveLength(1);
+        const refreshedItem = refreshedSnap.projection.turnItems.find(
+          (item) => item.type === "approval_request",
+        );
+        expect(refreshedItem?.type).toBe("approval_request");
+        if (refreshedItem?.type === "approval_request") {
+          expect(DateTime.toEpochMillis(refreshedItem.expiresAt!)).toBe(
+            Date.parse(extendedExpiresIso),
+          );
+          expect(refreshedItem.ordinal).toBe(approvalItem?.ordinal);
+        }
+      }).pipe(Effect.scoped, Effect.provide(makeTestLayer())),
   );
 });
