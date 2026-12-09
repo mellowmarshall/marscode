@@ -243,12 +243,21 @@ const canOpenTcp = (host: string, port: number) =>
     return Effect.sync(() => socket.destroy());
   });
 
+/** Turning T3 Connect off and on stores the same config again but starts a new connector. */
+export interface CheckedTunnel {
+  readonly configured: boolean;
+  readonly connectorPid: number | null;
+}
+
 export class ConnectReachability extends Context.Service<
   ConnectReachability,
   {
     /** Runs a check now. The server also runs one when the tunnel's readiness changes. */
     readonly check: Effect.Effect<EnvironmentConnectReachability>;
-    readonly latest: Effect.Effect<Option.Option<EnvironmentConnectReachability>>;
+    /** The last result, if it was checked against the tunnel the caller sees running now. */
+    readonly latest: (
+      tunnel: CheckedTunnel,
+    ) => Effect.Effect<Option.Option<EnvironmentConnectReachability>>;
   }
 >()("t3/cloud/ConnectReachability") {}
 
@@ -258,7 +267,11 @@ const make = Effect.gen(function* () {
   const httpClient = yield* HttpClient.HttpClient;
   // `order` ranks checks by start, so a slow older one cannot replace a newer result.
   const latestRef = yield* Ref.make(
-    Option.none<{ readonly order: number; readonly result: EnvironmentConnectReachability }>(),
+    Option.none<{
+      readonly order: number;
+      readonly tunnel: CheckedTunnel;
+      readonly result: EnvironmentConnectReachability;
+    }>(),
   );
   const checkCounter = yield* Ref.make(0);
   // Checks update this as they finish, even when a newer check already did. A dead streak
@@ -439,6 +452,10 @@ const make = Effect.gen(function* () {
   const check: Effect.Effect<EnvironmentConnectReachability> = Effect.gen(function* () {
     const order = yield* Ref.updateAndGet(checkCounter, (count) => count + 1);
     const facts = yield* gatherFacts;
+    const tunnel: CheckedTunnel = {
+      configured: facts.managedTunnelConfigured,
+      connectorPid: facts.connector?.pid ?? null,
+    };
     const result = classifyReachability(facts, DateTime.formatIso(yield* DateTime.now));
     if (result.status === "reachable") {
       yield* Ref.update(lastHealthyOrder, (healthy) => Math.max(healthy, order));
@@ -446,7 +463,7 @@ const make = Effect.gen(function* () {
     const previous = yield* Ref.modify(latestRef, (current) =>
       Option.isSome(current) && current.value.order > order
         ? [null, current]
-        : [current, Option.some({ order, result })],
+        : [current, Option.some({ order, tunnel, result })],
     );
     if (previous === null) return result;
     const started = yield* restartDeadConnector(facts, result, order);
@@ -498,7 +515,14 @@ const make = Effect.gen(function* () {
 
   return ConnectReachability.of({
     check,
-    latest: Ref.get(latestRef).pipe(Effect.map(Option.map(({ result }) => result))),
+    latest: Effect.fn("ConnectReachability.latest")(function* (tunnel) {
+      return Option.flatMap(yield* Ref.get(latestRef), (latest) =>
+        latest.tunnel.configured === tunnel.configured &&
+        latest.tunnel.connectorPid === tunnel.connectorPid
+          ? Option.some(latest.result)
+          : Option.none(),
+      );
+    }),
   });
 });
 

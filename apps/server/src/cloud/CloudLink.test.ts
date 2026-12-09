@@ -123,7 +123,7 @@ const withService = <A, E>(
       Layer.mock(ManagedEndpointRuntime.CloudManagedEndpointRuntime)({}),
       ManagedPolicy.layerTest(),
       Layer.mock(ConnectReachability.ConnectReachability)({
-        latest: Effect.succeedNone,
+        latest: () => Effect.succeedNone,
       }),
       Layer.mock(EnvironmentAuth.EnvironmentAuth)({
         issueConnectCredential: (input) =>
