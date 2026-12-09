@@ -44,6 +44,7 @@ export interface DesiredDepHold {
   readonly hold: DepRepoSummary;
   readonly expiresAtIso?: string | undefined;
   readonly requestedThreadId?: string | undefined;
+  readonly matchingJobIds: ReadonlyArray<string>;
 }
 
 export type MappedDepDecision =
@@ -328,6 +329,7 @@ export function collectDesiredDepHolds(
       hold,
       expiresAtIso,
       requestedThreadId: jobWithThread?.thread_id,
+      matchingJobIds: matchingJobs.map((job) => job.id),
     });
   }
   return desired;

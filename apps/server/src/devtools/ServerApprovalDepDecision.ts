@@ -64,7 +64,7 @@ const applyDepApprovalDecision = Effect.fn("ServerApprovalDepDecision.apply")(fu
   readonly holdKey: string;
   readonly approvedVia: string;
   readonly mappedDep: MappedDepDecision;
-  readonly onBranchUpgradeHandled: (holdKey: string) => void;
+  readonly onBranchUpgradeHandled: (holdKey: string, handledJobIds: ReadonlyArray<string>) => void;
   readonly onSync: () => void;
   readonly runFork: <A, E>(effect: Effect.Effect<A, E, never>) => void;
 }) {
@@ -180,18 +180,8 @@ const applyDepApprovalDecision = Effect.fn("ServerApprovalDepDecision.apply")(fu
         message: "Target thread is unavailable for branch dependency upgrade",
       });
     }
-    input.broker.recordOwnerDecisionAudit({
-      guard: "owner-check",
-      command: ["ship-queue", "deps", "branch-upgrade", mappedDep.reportId],
-      reason: `Branch dependency upgrade approved via T3 approval (${mappedDep.reportId})`,
-      threadId: input.threadId,
-    });
-    const cancelledJobIds: string[] = [];
-    for (const job of matchingJobs) {
-      if (job.merge_exit === 0) continue;
-      requestCancel(queueRoot, job.id);
-      cancelledJobIds.push(job.id);
-    }
+    const cancellableJobs = matchingJobs.filter((job) => job.merge_exit !== 0);
+    const cancelledJobIds = cancellableJobs.map((job) => job.id);
     const delivered = yield* deliverDepDecisionNotice({
       threads: input.threads,
       threadId: input.threadId,
@@ -208,7 +198,16 @@ const applyDepApprovalDecision = Effect.fn("ServerApprovalDepDecision.apply")(fu
         message: "Failed to deliver branch upgrade instruction to thread",
       });
     }
-    input.onBranchUpgradeHandled(input.holdKey);
+    for (const job of cancellableJobs) {
+      requestCancel(queueRoot, job.id);
+    }
+    input.broker.recordOwnerDecisionAudit({
+      guard: "owner-check",
+      command: ["ship-queue", "deps", "branch-upgrade", mappedDep.reportId],
+      reason: `Branch dependency upgrade approved via T3 approval (${mappedDep.reportId})`,
+      threadId: input.threadId,
+    });
+    input.onBranchUpgradeHandled(input.holdKey, cancelledJobIds);
     input.onSync();
     return;
   }
@@ -270,7 +269,10 @@ export const respondToTrackedDepApproval = Effect.fn("ServerApprovalDepDecision.
     readonly nativeRequestId: RuntimeRequestId;
     readonly decision: ProviderApprovalDecision;
     readonly approvedVia: string;
-    readonly onBranchUpgradeHandled: (holdKey: string) => void;
+    readonly onBranchUpgradeHandled: (
+      holdKey: string,
+      handledJobIds: ReadonlyArray<string>,
+    ) => void;
     readonly onSync: () => void;
     readonly runFork: <A, E>(effect: Effect.Effect<A, E, never>) => void;
   }) {

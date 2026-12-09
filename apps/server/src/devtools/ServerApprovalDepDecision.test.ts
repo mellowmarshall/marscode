@@ -254,6 +254,10 @@ describe("Branch dependency hold upgrade approval and thread delivery (#640)", (
         }
 
         const recordedEvents: Array<Record<string, unknown>> = [];
+        let resolveAudit: (() => void) | undefined;
+        const auditRecorded = new Promise<void>((resolve) => {
+          resolveAudit = resolve;
+        });
         const broker = new GuardGrantBroker({
           socketPath,
           signingStateDir: dir,
@@ -267,6 +271,7 @@ describe("Branch dependency hold upgrade approval and thread delivery (#640)", (
             revokeByRepoBranch: async () => 0,
             appendEvent: async (ev) => {
               recordedEvents.push(ev as unknown as Record<string, unknown>);
+              resolveAudit?.();
             },
             listRecentEvents: async () => [],
           },
@@ -336,6 +341,7 @@ describe("Branch dependency hold upgrade approval and thread delivery (#640)", (
         yield* eventSink
           .stream({ threadId, afterSequence: seqBeforeRespond, eventType: "message.updated" })
           .pipe(Stream.runHead);
+        yield* Effect.promise(() => auditRecorded);
 
         expect(cancelRequested(queueRoot, job.id)).toBe(true);
         expect(
@@ -475,6 +481,10 @@ describe("Branch dependency hold upgrade approval and thread delivery (#640)", (
         }
 
         const recordedEvents: Array<Record<string, unknown>> = [];
+        let resolveAudit: (() => void) | undefined;
+        const auditRecorded = new Promise<void>((resolve) => {
+          resolveAudit = resolve;
+        });
         const broker = new GuardGrantBroker({
           socketPath,
           signingStateDir: dir,
@@ -488,6 +498,7 @@ describe("Branch dependency hold upgrade approval and thread delivery (#640)", (
             revokeByRepoBranch: async () => 0,
             appendEvent: async (ev) => {
               recordedEvents.push(ev as unknown as Record<string, unknown>);
+              resolveAudit?.();
             },
             listRecentEvents: async () => [],
           },
@@ -528,6 +539,7 @@ describe("Branch dependency hold upgrade approval and thread delivery (#640)", (
         yield* eventSink
           .stream({ threadId, afterSequence: seqBeforeRespond, eventType: "message.updated" })
           .pipe(Stream.runHead);
+        yield* Effect.promise(() => auditRecorded);
 
         const summary = listShipQueueDeps(queueRoot, () => nowSec).repos.find(
           (r) => r.repo === "example_defer",

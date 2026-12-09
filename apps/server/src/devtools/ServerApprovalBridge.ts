@@ -29,6 +29,7 @@ import {
   presentDepHoldRequest,
   ServerApprovalActionError,
   watchShipQueueDepDirs,
+  type DesiredDepHold,
 } from "./ServerApprovalDepSync.ts";
 import {
   mapNativeGuardDecision,
@@ -80,7 +81,7 @@ export const startServerApprovalBridge = Effect.fn("ServerApprovalBridge.start")
   const earlyClosedGuards = new Map<string, "approved" | "denied" | "expired" | "disconnected">();
   const trackedDepsByHoldKey = new Map<string, TrackedDepApproval>();
   const trackedDepsByNativeId = new Map<RuntimeRequestId, TrackedDepApproval>();
-  const handledBranchUpgradeHolds = new Set<string>();
+  const handledBranchUpgradeHolds = new Map<string, ReadonlySet<string>>();
   const depSyncLock = yield* Semaphore.make(1);
   const guardReconcileLock = yield* Semaphore.make(1);
   const bootTag = (yield* Clock.currentTimeMillis).toString(36);
@@ -254,7 +255,7 @@ export const startServerApprovalBridge = Effect.fn("ServerApprovalBridge.start")
       Effect.gen(function* () {
         const plugins = yield* readApprovalPluginFlags();
         const nowMs = yield* Clock.currentTimeMillis;
-        const desiredByHoldKey = plugins.shipQueue
+        const desiredByHoldKey: Map<string, DesiredDepHold> = plugins.shipQueue
           ? collectDesiredDepHolds(queueRoot, nowMs)
           : new Map();
 
@@ -282,8 +283,11 @@ export const startServerApprovalBridge = Effect.fn("ServerApprovalBridge.start")
             .pipe(Effect.ignore);
         }
 
-        for (const handledKey of handledBranchUpgradeHolds) {
-          if (!desiredByHoldKey.has(handledKey)) handledBranchUpgradeHolds.delete(handledKey);
+        for (const [handledKey, handledJobIds] of handledBranchUpgradeHolds.entries()) {
+          const desired = desiredByHoldKey.get(handledKey);
+          if (!desired || desired.matchingJobIds.some((id) => !handledJobIds.has(id))) {
+            handledBranchUpgradeHolds.delete(handledKey);
+          }
         }
 
         for (const [holdKey, desired] of desiredByHoldKey.entries()) {
@@ -424,7 +428,7 @@ export const startServerApprovalBridge = Effect.fn("ServerApprovalBridge.start")
       nativeRequestId: respondInput.requestId,
       decision,
       approvedVia,
-      onBranchUpgradeHandled: (key) => handledBranchUpgradeHolds.add(key),
+      onBranchUpgradeHandled: (key, jobIds) => handledBranchUpgradeHolds.set(key, new Set(jobIds)),
       onSync: depWatcher.trigger,
       runFork: (effect) => {
         runFork(effect.pipe(Effect.ignore));
