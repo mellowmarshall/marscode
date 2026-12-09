@@ -1,4 +1,10 @@
-import { CommandId, MessageId, type RuntimeRequestId, type ThreadId } from "@t3tools/contracts";
+import {
+  CommandId,
+  MessageId,
+  type OrchestrationV2Notification,
+  type RuntimeRequestId,
+  type ThreadId,
+} from "@t3tools/contracts";
 import type { DepRepoSummary } from "@t3tools/ship-queue/depsTypes";
 import { hasLiveWatcher } from "@t3tools/ship-queue/jobStore";
 import {
@@ -80,16 +86,34 @@ export interface DeliverDepDecisionNoticeInput {
   readonly nativeRequestId: RuntimeRequestId;
   readonly actionTag: string;
   readonly text: string;
+  readonly summary?: string | undefined;
+  readonly outcome?: OrchestrationV2Notification["outcome"] | undefined;
   readonly queueRoot: string;
   readonly matchingJobIds: ReadonlyArray<string>;
   readonly forceDeliver: boolean;
   readonly isProcessAlive?: ((identity: ProcessIdentity) => boolean) | undefined;
 }
 
+function defaultDepDecisionSummary(actionTag: string): string {
+  switch (actionTag) {
+    case "branch_upgrade":
+      return "Ship Queue: Update approved for this branch";
+    case "reject":
+      return "Ship Queue: Dependency hold deferred (24h)";
+    case "approve":
+      return "Ship Queue: Repository dependency update approved";
+    case "scan_clean":
+      return "Ship Queue: Dependency rescan clean";
+    case "scan_error":
+      return "Ship Queue: Dependency rescan failed";
+    default:
+      return "Ship Queue: Dependency hold updated";
+  }
+}
+
 /**
- * Delivers an owner's dependency-hold choice back into the thread's agent session.
- * Branch-upgrade approvals (`forceDeliver: true`) always deliver to the live branch thread;
- * defer/main-approve/rescan notices skip busy or externally watched threads to avoid stale wakes.
+ * Delivers an owner's dependency-hold choice directly to the thread's agent session as an inline
+ * system notification (steered when active, never rendered as a queued user chat message).
  */
 export const deliverDepDecisionNotice = Effect.fn("ServerApprovalDepNotice.deliver")(function* (
   input: DeliverDepDecisionNoticeInput,
@@ -113,6 +137,9 @@ export const deliverDepDecisionNotice = Effect.fn("ServerApprovalDepNotice.deliv
   }
 
   const id = `dep-decision:${input.nativeRequestId}:${input.actionTag}`;
+  const summary = input.summary?.trim() || defaultDepDecisionSummary(input.actionTag);
+  const outcome: OrchestrationV2Notification["outcome"] =
+    input.outcome ?? (input.actionTag === "scan_error" ? "failed" : "completed");
   return yield* input.threads
     .sendToThread({
       projectId: shell.projectId,
@@ -120,9 +147,15 @@ export const deliverDepDecisionNotice = Effect.fn("ServerApprovalDepNotice.deliv
       threadId: input.threadId,
       messageId: MessageId.make(id),
       text: input.text,
+      notification: {
+        source: { kind: "system" },
+        outcome,
+        summary,
+        detail: input.text,
+      },
       attachments: [],
       mode: "queue",
-      createdBy: "system",
+      createdBy: "agent",
       creationSource: "server",
     })
     .pipe(

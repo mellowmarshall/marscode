@@ -117,6 +117,7 @@ const makeTestLayer = () => {
               threadId: input.threadId,
               messageId: input.messageId,
               text: input.text,
+              ...(input.notification === undefined ? {} : { notification: input.notification }),
               attachments: input.attachments,
               dispatchMode: {
                 type: input.mode === "queue" ? "queue_after_active" : "start_immediately",
@@ -385,6 +386,19 @@ describe("Branch dependency hold upgrade approval and thread delivery (#640)", (
         expect(delivered!.text).toContain("Dockerfile: rust 1.95-bookworm → 1.100-bookworm");
         expect(delivered!.text).toContain("chrono (RUSTSEC-2026-0543)");
         expect(delivered!.text).toContain(job.id);
+        expect(delivered!.notification?.source).toEqual({ kind: "system" });
+        const noticeItem = afterSnap.projection.turnItems.find(
+          (item) => item.type === "notification",
+        );
+        expect(noticeItem?.type).toBe("notification");
+        if (noticeItem?.type === "notification") {
+          expect(noticeItem.source).toEqual({ kind: "system" });
+          expect(noticeItem.summary).toBe("Ship Queue: Update approved for this branch");
+        }
+        expect(
+          afterSnap.projection.turnItems.filter((item) => item.type === "user_message"),
+        ).toHaveLength(0);
+        expect(afterSnap.projection.runtimeRequests).toHaveLength(1);
 
         // Reconcile immediately afterwards must NOT re-open the handled checkout hold card.
         yield* bridge!.reconcileNow;
@@ -392,6 +406,7 @@ describe("Branch dependency hold upgrade approval and thread delivery (#640)", (
         expect(
           postReconcileSnap.projection.runtimeRequests.filter((r) => r.status === "pending"),
         ).toHaveLength(0);
+        expect(postReconcileSnap.projection.runtimeRequests).toHaveLength(1);
       }).pipe(Effect.scoped, Effect.provide(makeTestLayer())),
   );
 
@@ -852,5 +867,298 @@ describe("Branch dependency hold upgrade approval and thread delivery (#640)", (
           expect(refreshedItem.ordinal).toBe(approvalItem?.ordinal);
         }
       }).pipe(Effect.scoped, Effect.provide(makeTestLayer())),
+  );
+
+  it.live(
+    "does not open a duplicate dependency hold card if reconcile runs while an async Update response is in flight, and reopens cleanly on delivery failure (#678)",
+    () => {
+      let sendEnteredResolve: (() => void) | undefined;
+      let releaseSendResolve: (() => void) | undefined;
+      let shouldFailNextSend = false;
+      const resetSendGate = () => {
+        const entered = new Promise<void>((resolve) => {
+          sendEnteredResolve = resolve;
+        });
+        const release = new Promise<void>((resolve) => {
+          releaseSendResolve = resolve;
+        });
+        return { entered, release };
+      };
+      let gate = resetSendGate();
+
+      const layerDatabase = SqlitePersistence.layerMemory;
+      const replayLayer = ProviderReplayHarness.layerWithRegistry(
+        { name: "server-approval-dep-inflight-race" },
+        ProviderAdapterRegistry.layerFromAdapters([fakeAdapter]),
+        { databaseLayer: layerDatabase, runEffectWorker: true },
+      );
+      const gatedThreadsLayer = Layer.effect(
+        ThreadManagement.ThreadManagementService,
+        Effect.gen(function* () {
+          const base = yield* ThreadManagement.ThreadManagementService;
+          return {
+            ...base,
+            sendToThread: (input: Parameters<typeof base.sendToThread>[0]) =>
+              Effect.gen(function* () {
+                sendEnteredResolve?.();
+                yield* Effect.promise(() => gate.release);
+                if (shouldFailNextSend) {
+                  return yield* Effect.fail("simulated send failure" as never);
+                }
+                return yield* base
+                  .dispatch({
+                    type: "message.dispatch",
+                    commandId: input.commandId,
+                    threadId: input.threadId,
+                    messageId: input.messageId,
+                    text: input.text,
+                    ...(input.notification === undefined
+                      ? {}
+                      : { notification: input.notification }),
+                    attachments: input.attachments,
+                    dispatchMode: { type: "queue_after_active" },
+                    createdBy: input.createdBy,
+                    creationSource: input.creationSource,
+                  })
+                  .pipe(Effect.as(undefined as never));
+              }),
+          };
+        }),
+      ).pipe(Layer.provide(replayLayer));
+      const raceLayer = Layer.mergeAll(
+        layerDatabase,
+        ProjectionStore.layer.pipe(Layer.provide(layerDatabase)),
+        ProjectStore.layer.pipe(Layer.provide(layerDatabase)),
+        mockManagedFolders,
+        replayLayer,
+        gatedThreadsLayer,
+      );
+
+      return Effect.gen(function* () {
+        const dir = mkTempDir("t3-dep-race-");
+        const socketPath = NodePath.join(dir, "guard.sock");
+        const queueRoot = NodePath.join(dir, "queue");
+        const worktree = NodePath.join(dir, "wt");
+        NodeFS.mkdirSync(worktree, { recursive: true });
+        const headSha = initGitCheckout(worktree);
+        const nowMs = yield* Clock.currentTimeMillis;
+        const nowSec = Math.floor(nowMs / 1000);
+        const nowDt = yield* DateTime.now;
+        const nowIso = DateTime.formatIso(nowDt);
+        const expiresIso = DateTime.formatIso(DateTime.add(nowDt, { minutes: 10 }));
+        const { files } = yield* Effect.promise(() =>
+          readRepoDependencyFilesAtRef({ repoDir: worktree, ref: headSha }),
+        );
+
+        const threadId = ThreadId.make("thread:dep-race-678");
+        const threads = yield* ThreadManagement.ThreadManagementService;
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        const eventSink = yield* EventSink.EventSinkV2;
+
+        yield* threads.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make("create-thread-dep-race"),
+          threadId,
+          projectId: scratchProjectId,
+          title: "In-flight dep race",
+          modelSelection: { instanceId, model: "gpt-5.3-codex" },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: "feat/race",
+          worktreePath: worktree,
+          createdBy: "user",
+          creationSource: "web",
+        });
+
+        const job = createJob(
+          queueRoot,
+          {
+            repo: "example/race",
+            primary: worktree,
+            worktree,
+            branch: "feat/race",
+            base_branch: "main",
+            remote: "origin",
+            head_sha: headSha,
+            title: "Race PR",
+            thread_id: threadId,
+          },
+          "body",
+          { now: () => nowIso },
+        );
+        updateJob(queueRoot, job.id, {
+          state: "waiting",
+          waiting_for: "dependencies",
+          waiting_since: nowIso,
+          deps_expires_at: expiresIso,
+        });
+
+        const store = new SqliteDepsStore(queueRoot);
+        try {
+          store.saveRepoState(
+            {
+              repo: "example_race",
+              holding: true,
+              holdingSince: nowSec - 30,
+              report: {
+                id: "example_race:mainclean",
+                status: "clean",
+                created: nowSec - 60,
+                files: { Dockerfile: "clean-main" },
+                updates: [],
+                source: { kind: "main", commit: headSha },
+                lookup: "renovate",
+              },
+              checkouts: {
+                [NodePath.resolve(worktree)]: {
+                  id: "example_race:checkout1",
+                  status: "pending",
+                  created: nowSec - 10,
+                  files,
+                  updates: [
+                    {
+                      packageFile: "Dockerfile",
+                      depName: "rust",
+                      currentValue: "1.95-bookworm",
+                      newValue: "1.100-bookworm",
+                    },
+                  ],
+                  source: { kind: "checkout", commit: headSha },
+                  lookup: "renovate",
+                },
+              },
+            },
+            nowSec,
+          );
+        } finally {
+          store.close();
+        }
+
+        const broker = new GuardGrantBroker({ socketPath });
+        yield* Effect.promise(() => broker.start("linux"));
+        yield* Effect.addFinalizer(() => Effect.promise(() => broker.close()));
+        const bridge = yield* startServerApprovalBridge({
+          broker,
+          shipQueueRootOverride: queueRoot,
+        });
+        yield* bridge!.reconcileNow;
+
+        yield* eventSink
+          .stream({ threadId, afterSequence: 0, eventType: "runtime-request.updated" })
+          .pipe(
+            Stream.filter(
+              (ev) =>
+                ev.event.type === "runtime-request.updated" &&
+                ev.event.payload.status === "pending",
+            ),
+            Stream.runHead,
+          );
+
+        const snap1 = yield* projections.getThreadSnapshot(threadId);
+        expect(snap1.projection.runtimeRequests).toHaveLength(1);
+        const firstReq = snap1.projection.runtimeRequests[0]!;
+
+        // 1. Click Update while sendToThread is paused mid-flight, and trigger reconcile twice.
+        const seqBefore = yield* eventSink.latestSequence({ threadId });
+        yield* threads.dispatch({
+          type: "runtime-request.respond",
+          commandId: CommandId.make("respond-race-1"),
+          threadId,
+          requestId: firstReq.id,
+          decision: "accept",
+          approvedVia: "browser-session-cookie:owner",
+        });
+        yield* Effect.promise(() => gate.entered);
+
+        yield* bridge!.reconcileNow;
+        yield* bridge!.reconcileNow;
+        const midFlightSnap = yield* projections.getThreadSnapshot(threadId);
+        expect(midFlightSnap.projection.runtimeRequests).toHaveLength(1);
+        expect(
+          midFlightSnap.projection.turnItems.filter((item) => item.type === "approval_request"),
+        ).toHaveLength(1);
+
+        // Release the send and confirm completion STILL has only 1 approval_request and 0 duplicates.
+        releaseSendResolve?.();
+        yield* eventSink
+          .stream({ threadId, afterSequence: seqBefore, eventType: "message.updated" })
+          .pipe(Stream.runHead);
+        yield* bridge!.reconcileNow;
+
+        const finalSnap = yield* projections.getThreadSnapshot(threadId);
+        expect(finalSnap.projection.runtimeRequests).toHaveLength(1);
+        expect(
+          finalSnap.projection.turnItems.filter((item) => item.type === "approval_request"),
+        ).toHaveLength(1);
+        expect(cancelRequested(queueRoot, job.id)).toBe(true);
+
+        // 2. New job for same report: if sendToThread fails, inFlight clears and next reconcile reopens the card.
+        const job2 = createJob(
+          queueRoot,
+          {
+            repo: "example/race",
+            primary: worktree,
+            worktree,
+            branch: "feat/race",
+            base_branch: "main",
+            remote: "origin",
+            head_sha: headSha,
+            title: "Race PR 2",
+            thread_id: threadId,
+          },
+          "body",
+          { now: () => nowIso },
+        );
+        updateJob(queueRoot, job2.id, {
+          state: "waiting",
+          waiting_for: "dependencies",
+          waiting_since: nowIso,
+          deps_expires_at: expiresIso,
+        });
+        const seqBefore2 = yield* eventSink.latestSequence({ threadId });
+        yield* bridge!.reconcileNow;
+        yield* eventSink
+          .stream({ threadId, afterSequence: seqBefore2, eventType: "runtime-request.updated" })
+          .pipe(
+            Stream.filter(
+              (ev) =>
+                ev.event.type === "runtime-request.updated" &&
+                ev.event.payload.status === "pending",
+            ),
+            Stream.runHead,
+          );
+        const snap2 = yield* projections.getThreadSnapshot(threadId);
+        const secondReq = snap2.projection.runtimeRequests.find((r) => r.status === "pending")!;
+        expect(secondReq).toBeDefined();
+
+        gate = resetSendGate();
+        shouldFailNextSend = true;
+        const seqBeforeFail = yield* eventSink.latestSequence({ threadId });
+        yield* threads.dispatch({
+          type: "runtime-request.respond",
+          commandId: CommandId.make("respond-race-fail"),
+          threadId,
+          requestId: secondReq.id,
+          decision: "accept",
+          approvedVia: "browser-session-cookie:owner",
+        });
+        yield* Effect.promise(() => gate.entered);
+        releaseSendResolve?.();
+
+        // Wait for recovery reopen triggered by releaseInFlight after delivery failure.
+        yield* eventSink
+          .stream({ threadId, afterSequence: seqBeforeFail, eventType: "runtime-request.updated" })
+          .pipe(
+            Stream.filter(
+              (ev) =>
+                ev.event.type === "runtime-request.updated" &&
+                ev.event.payload.id !== secondReq.id &&
+                ev.event.payload.status === "pending",
+            ),
+            Stream.runHead,
+          );
+        expect(cancelRequested(queueRoot, job2.id)).toBe(false);
+      }).pipe(Effect.scoped, Effect.provide(raceLayer));
+    },
   );
 });

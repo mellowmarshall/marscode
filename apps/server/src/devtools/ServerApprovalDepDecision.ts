@@ -66,6 +66,7 @@ const applyDepApprovalDecision = Effect.fn("ServerApprovalDepDecision.apply")(fu
   readonly approvedVia: string;
   readonly mappedDep: MappedDepDecision;
   readonly onBranchUpgradeHandled: (holdKey: string, handledJobIds: ReadonlyArray<string>) => void;
+  readonly onBackgroundScanStart?: (() => () => void) | undefined;
   readonly onSync: () => void;
   readonly runFork: <A, E>(effect: Effect.Effect<A, E, never>) => void;
 }) {
@@ -97,6 +98,7 @@ const applyDepApprovalDecision = Effect.fn("ServerApprovalDepDecision.apply")(fu
         message: "Repository is not registered for dependency scan",
       });
     }
+    const finishBackgroundScan = input.onBackgroundScanStart?.();
     void scanShipQueueDepsRepo(
       { queueRoot },
       { repo: mappedDep.repo, ...(verifiedCheckout ? { checkout: verifiedCheckout } : {}) },
@@ -148,7 +150,13 @@ const applyDepApprovalDecision = Effect.fn("ServerApprovalDepDecision.apply")(fu
           }),
         );
       })
-      .finally(input.onSync);
+      .finally(() => {
+        if (finishBackgroundScan) {
+          finishBackgroundScan();
+        } else {
+          input.onSync();
+        }
+      });
     return;
   }
 
@@ -199,6 +207,7 @@ const applyDepApprovalDecision = Effect.fn("ServerApprovalDepDecision.apply")(fu
         message: "Failed to deliver branch upgrade instruction to thread",
       });
     }
+    input.onBranchUpgradeHandled(input.holdKey, cancelledJobIds);
     for (const job of cancellableJobs) {
       requestCancel(queueRoot, job.id);
     }
@@ -208,7 +217,6 @@ const applyDepApprovalDecision = Effect.fn("ServerApprovalDepDecision.apply")(fu
       reason: `Branch dependency upgrade approved via T3 approval (${mappedDep.reportId})`,
       threadId: input.threadId,
     });
-    input.onBranchUpgradeHandled(input.holdKey, cancelledJobIds);
     input.onSync();
     return;
   }
@@ -274,6 +282,7 @@ export const respondToTrackedDepApproval = Effect.fn("ServerApprovalDepDecision.
       holdKey: string,
       handledJobIds: ReadonlyArray<string>,
     ) => void;
+    readonly onBackgroundScanStart?: (() => () => void) | undefined;
     readonly onSync: () => void;
     readonly runFork: <A, E>(effect: Effect.Effect<A, E, never>) => void;
   }) {
@@ -306,6 +315,7 @@ export const respondToTrackedDepApproval = Effect.fn("ServerApprovalDepDecision.
       approvedVia: input.approvedVia,
       mappedDep,
       onBranchUpgradeHandled: input.onBranchUpgradeHandled,
+      onBackgroundScanStart: input.onBackgroundScanStart,
       onSync: input.onSync,
       runFork: input.runFork,
     });

@@ -279,4 +279,76 @@ describe("ServerApprovalTimeline browser rendering (#653)", () => {
     await userEvent.click(worktreeBtn);
     expect(onRespond).toHaveBeenCalledWith(requestId, "acceptForSession");
   });
+
+  it("renders a server approval decision notice as an inline system notification row rather than a user chat message bubble (#678)", async () => {
+    using _timers = fakeTimers({ now: new Date(CREATED_AT) });
+    const now = DateTime.makeUnsafe(Date.parse(CREATED_AT));
+    const run1 = RunId.make("run-notify-1");
+    const noticeId = TurnItemId.make(
+      "turn-item:message:dep-decision%3Aserver-approval%3Adep%3Aexample%3A1%3Abranch_upgrade",
+    );
+    const noticeSummary = "Ship Queue: Update approved for this branch";
+    const noticeDetail =
+      "Ship Queue dependency hold (example:r1): the owner chose Update for the blocked dependencies in this branch.";
+    const notificationItem = {
+      id: noticeId,
+      threadId: ThreadId.make("thread-dep"),
+      runId: run1,
+      nodeId: NodeId.make("node:run:1:root"),
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: 1_000_002,
+      status: "completed" as const,
+      title: null,
+      startedAt: now,
+      completedAt: now,
+      updatedAt: now,
+      type: "notification" as const,
+      source: { kind: "system" as const },
+      outcome: "completed" as const,
+      summary: noticeSummary,
+      detail: noticeDetail,
+    };
+    const entries: Entry[] = [
+      messageEntry("u-notify-1", "user", "Ship this branch", run1),
+      {
+        id: noticeId,
+        kind: "work",
+        createdAt: CREATED_AT,
+        entry: {
+          id: noticeId,
+          createdAt: CREATED_AT,
+          runId: run1,
+          label: noticeSummary,
+          tone: "info",
+          itemType: "notification",
+          structuredPayload: notificationItem,
+          projectedItem: {
+            position: 1_000_002,
+            visibility: "local",
+            sourceThreadId: ThreadId.make("thread-dep"),
+            sourceItemId: noticeId,
+            item: notificationItem,
+          },
+        },
+      } as Entry,
+      messageEntry("a-notify-1", "assistant", "Applying the dependency update now.", run1),
+    ];
+
+    const container = document.createElement("div");
+    container.style.cssText = "height: 600px; width: 900px; display: flex; flex-direction: column;";
+
+    await using screen = await render(
+      <MessagesTimeline {...baseProps()} timelineEntries={entries} pendingApprovals={[]} />,
+      { container },
+    );
+
+    await expect.element(screen.getByText(noticeSummary)).toBeVisible();
+    const userBubbles = [...container.querySelectorAll('[data-message-role="user"]')];
+    expect(userBubbles).toHaveLength(1);
+    expect(userBubbles[0]?.textContent).toContain("Ship this branch");
+    expect(userBubbles[0]?.textContent).not.toContain("Ship Queue");
+  });
 });

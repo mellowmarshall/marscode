@@ -54,15 +54,33 @@ export const makeGuardThreadNotifier = Effect.fn("GuardThreadNotifier.make")(fun
       }
     }
     const id = `guard-decision:${notice.requestId}:${notice.decision}`;
+    const outcome =
+      notice.decision === "approved"
+        ? "completed"
+        : notice.decision === "denied"
+          ? "cancelled"
+          : "failed";
+    const summary =
+      notice.decision === "approved"
+        ? "Host guard: Owner approved request"
+        : notice.decision === "denied"
+          ? "Host guard: Owner denied request"
+          : "Host guard: Approval request expired";
     yield* threads.value.sendToThread({
       projectId: shell.projectId,
       commandId: CommandId.make(id),
       threadId,
       messageId: MessageId.make(id),
       text: notice.text,
+      notification: {
+        source: { kind: "system" },
+        outcome,
+        summary,
+        detail: notice.text,
+      },
       attachments: [],
       mode: "queue",
-      createdBy: "system",
+      createdBy: "agent",
       creationSource: "server",
     });
   });
