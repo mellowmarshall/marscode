@@ -10,6 +10,7 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
@@ -394,6 +395,32 @@ describe("ConnectReachability stale connector recovery", () => {
         yield* Effect.promise(() => bodyRead);
         yield* TestClock.adjust(Duration.seconds(2));
         expect(yield* Fiber.join(check)).toMatchObject({ cause: "no_connector" });
+      }).pipe(Effect.provide(layer));
+    }),
+  );
+});
+
+describe("ConnectReachability latest result", () => {
+  // Turning T3 Connect off and on stores the same config but starts a new connector.
+  it.effect("hides a result checked against a connector that has since been replaced", () =>
+    Effect.gen(function* () {
+      using _connect = mockEdgeConnect();
+      const layer = reachabilityLayer(Effect.succeed({ status: 200, body: "" }), () =>
+        Effect.succeed(false),
+      );
+      yield* Effect.gen(function* () {
+        const reachability = yield* ConnectReachability.ConnectReachability;
+        yield* reachability.check;
+        const running = { configured: true, connectorPid: connected.pid };
+        expect(Option.isSome(yield* reachability.latest(running))).toBe(true);
+        expect(
+          Option.isNone(yield* reachability.latest({ configured: true, connectorPid: null })),
+        ).toBe(true);
+        expect(
+          Option.isNone(
+            yield* reachability.latest({ configured: true, connectorPid: connected.pid + 1 }),
+          ),
+        ).toBe(true);
       }).pipe(Effect.provide(layer));
     }),
   );

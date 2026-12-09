@@ -293,6 +293,12 @@ again on its next connect.
 For Antigravity's Google callback on a remote host, see
 [remote sign-in](./providers-antigravity.md#sign-in-from-a-remote-device).
 
+If you open the T3 Code app on the host itself while a server started over SSH
+uses the host's default T3 home, the app stops that server and uses the home,
+and the SSH environment reconnects to the app's server. This interrupts work
+running on that server. A server from a newer T3 Code version is left running,
+and the app explains how to stop it.
+
 ## Browser on a remote environment
 
 Browser tabs belong to the environment, so you and your agents see the same
