@@ -696,5 +696,44 @@ describe("depsOsv and houseOsvGate", () => {
     );
     expect(blocked.kind).toBe("action");
     expect(waiverRequested).toBe(true);
+
+    // 5. Turning state.holding off prevents a stale 24h defer row from bypassing house_osv_scan.
+    waiverRequested = false;
+    const toggleStore = new SqliteDepsStore(queueRoot);
+    try {
+      const current = toggleStore.getRepoState("example_unified")!;
+      toggleStore.saveRepoState({ ...current, holding: false }, nowSec + 10);
+    } finally {
+      toggleStore.close();
+    }
+    const blockedHoldOff = await houseStages(
+      baseDeps(["GHSA-unified-1@demo-pkg"]),
+      created.record,
+      baseSha,
+    );
+    expect(blockedHoldOff.kind).toBe("action");
+    expect(waiverRequested).toBe(true);
+
+    // Restore holding=true, then mutate package.json so the job's dependency files differ from the deferred report.
+    const restoreStore = new SqliteDepsStore(queueRoot);
+    try {
+      const current = restoreStore.getRepoState("example_unified")!;
+      restoreStore.saveRepoState({ ...current, holding: true }, nowSec + 20);
+    } finally {
+      restoreStore.close();
+    }
+    NodeFS.writeFileSync(NodePath.join(dir, "package.json"), '{"name":"demo","version":"1.0.1"}\n');
+    git(dir, ["add", "package.json"]);
+    git(dir, ["commit", "-m", "change package.json"]);
+    const changedSha = git(dir, ["rev-parse", "HEAD"]);
+    waiverRequested = false;
+    const blockedChangedFiles = await houseStages(
+      baseDeps(["GHSA-unified-1@demo-pkg"]),
+      { ...created.record, head_sha: changedSha },
+      baseSha,
+      changedSha,
+    );
+    expect(blockedChangedFiles.kind).toBe("action");
+    expect(waiverRequested).toBe(true);
   });
 });

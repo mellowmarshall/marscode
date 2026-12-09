@@ -140,7 +140,9 @@ export function presentDepHoldRequest(
       : null;
     const actionHint = canApprove
       ? "Update to fix, or defer 24h to ship."
-      : "Update and resubmit, or defer 24h to ship.";
+      : hasUpdates
+        ? "Update in a branch and resubmit, or defer 24h to ship."
+        : "Defer 24h to ship, or fix in a branch and resubmit.";
     reason = [updateLine, vulnList, actionHint].filter(Boolean).join(" · ");
   } else if (hold.error) {
     reason = [sanitizeApprovalText(hold.error, 260), vulnList].filter(Boolean).join(" · ");

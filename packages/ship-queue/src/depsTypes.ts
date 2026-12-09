@@ -314,21 +314,23 @@ export function isReportCoveredByActiveDefer(
   return needed.every((key) => deferred.has(key));
 }
 
-export function isAdvisoriesCoveredByActiveDefer(
+export function isReportAdvisoriesCoveredByActiveDefer(
   state: DepRepoState,
+  report: DepReportRecord,
   advisories: ReadonlyArray<string>,
   nowEpochSec: number,
 ): boolean {
   if (advisories.length === 0) return false;
-  const deferredAdvisories = new Set<string>();
-  for (const key of collectActiveDeferredKeys(state, nowEpochSec)) {
+  if (!isReportCoveredByActiveDefer(state, report, nowEpochSec)) return false;
+  const reportAdvisories = new Set<string>();
+  for (const key of reportDeferredFindingKeys(report)) {
     if (!key.startsWith("v:")) continue;
     const parts = key.slice(2).split("\0");
     const pkg = parts[2]?.trim();
     const id = parts[4]?.trim();
-    if (id && pkg) deferredAdvisories.add(`${id}@${pkg}`);
+    if (id && pkg) reportAdvisories.add(`${id}@${pkg}`);
   }
-  return advisories.every((adv) => deferredAdvisories.has(adv.trim()));
+  return advisories.every((adv) => reportAdvisories.has(adv.trim()));
 }
 
 function findBlockingCheckoutReports(

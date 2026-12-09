@@ -18,7 +18,7 @@ import {
   type PlaybookDeclarationApprovalDecision,
 } from "@t3tools/playbook/checks";
 
-import { isRepoAdvisoriesDeferred } from "./depsScan.ts";
+import { isJobAdvisoriesDeferred } from "./depsScan.ts";
 import {
   GITLEAKS_LEAKS_EXIT,
   resolveHouseGitleaksConfig,
@@ -446,10 +446,13 @@ export async function houseStages(
       if (osv.advisories && osv.advisories.length > 0) {
         const nowEpoch = Math.floor(Date.parse(deps.clock.now()) / 1000);
         if (
-          isRepoAdvisoriesDeferred({
+          await isJobAdvisoriesDeferred({
             queueRoot: deps.root,
             repo: job.repo,
+            worktree: job.worktree,
+            commitRef: tipSha ?? "HEAD",
             advisories: osv.advisories,
+            run: deps.run,
             nowEpochSec: Number.isFinite(nowEpoch) ? () => nowEpoch : undefined,
           })
         ) {
