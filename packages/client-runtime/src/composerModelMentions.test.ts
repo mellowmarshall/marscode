@@ -86,6 +86,9 @@ describe("collectComposerModelMentions", () => {
     ["model:codex/gpt-6.1's output", ["codex/gpt-6.1"]],
     ["model:opencode/foo(bar)", ["opencode/foo(bar)"]],
     ["(model:codex/GPT-6.1-Sol[1m]).", ["codex/GPT-6.1-Sol[1m]"]],
+    ["[model:codex/gpt-5.4](https://example.com)", ["codex/gpt-5.4"]],
+    ["(model:codex/gpt-5.4)(fast)", ["codex/gpt-5.4"]],
+    ["(model:codex/gpt-5.4)[1]", ["codex/gpt-5.4"]],
     ["model:codex/gpt-6.1" + ")".repeat(128), ["codex/gpt-6.1"]],
   ])("bounds the reference in %s", (text, expected) => {
     const { mentions, rescans } = (() => {
