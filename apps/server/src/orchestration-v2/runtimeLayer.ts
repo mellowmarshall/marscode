@@ -423,6 +423,7 @@ export const layer = Layer.mergeAll(
   layerMcpAppRequestsProvided,
   layerMcpSignInProvided,
   layerThreadManagementProvided,
+  layerRuntimeRequestServiceProvided,
   layerEffectWorkerProvided,
   layerProviderSessionManagerProvided,
   layerProviderAuthServiceProvided,

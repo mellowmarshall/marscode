@@ -1293,17 +1293,12 @@ describe("DevtoolsHttp routes", () => {
         ]);
         expect(JSON.stringify(auditEntries)).not.toContain("Secret");
 
-        const approveQueued = yield* runHandler(handler, {
-          method: "POST",
-          url: "/api/devtools/approvals/respond",
-          body: {
-            kind: "guard",
-            requestId: queuedId,
-            decision: "approve",
-            reason: "verified curl",
-          },
+        const approveQueued = broker.resolveRequest(queuedId, {
+          decision: "approve",
+          reason: "verified curl",
+          approvedVia: "browser-session-cookie:test-user",
         });
-        expect(approveQueued.status).toBe(200);
+        expect(approveQueued.found).toBe(true);
 
         // Attacker thread B cannot steal thread A's grant honestly OR by forging thread_id in JSON OR via grandchild env spoof
         const stolenCheck = yield* Effect.promise(() =>
@@ -1414,17 +1409,12 @@ describe("DevtoolsHttp routes", () => {
         if (detachedAdded.type === "pending_added") {
           expect(detachedAdded.request.threadId).toBe("");
           expect(detachedAdded.request.session).toBe("system-override");
-          const denyDetached = yield* runHandler(handler, {
-            method: "POST",
-            url: "/api/devtools/approvals/respond",
-            body: {
-              kind: "guard",
-              requestId: detachedAdded.request.requestId,
-              decision: "deny",
-              reason: "owner denied detached request",
-            },
+          const denyDetached = broker.resolveRequest(detachedAdded.request.requestId, {
+            decision: "deny",
+            reason: "owner denied detached request",
+            approvedVia: "test:owner",
           });
-          expect(denyDetached.status).toBe(200);
+          expect(denyDetached.found).toBe(true);
         }
         const unresolvedBlockingReq = yield* Effect.promise(() => detachedBlockingReqPromise);
         expect(unresolvedBlockingReq.ok).toBe(false);
@@ -1779,33 +1769,33 @@ describe("DevtoolsHttp routes", () => {
         expect(added.type).toBe("pending_added");
         expect(yield* Effect.promise(() => readData())).toContain('"type":"pending_added"');
 
-        // Unprivileged read-only viewer sees empty pending array on /approvals/pending
-        const readOnlyPending = yield* runHandler(handler, {
-          method: "GET",
-          url: "/api/devtools/approvals/pending",
-          scopes: [AuthOrchestrationReadScope],
-        });
-        expect(readOnlyPending.status).toBe(200);
-        expect((readOnlyPending.json as { pending: unknown[] }).pending).toEqual([]);
-
+        // Host guard approvals are resolved exclusively through native OrchestrationV2; HTTP /approvals/pending exposes deps only
         const pendingRes = yield* runHandler(handler, {
           method: "GET",
           url: "/api/devtools/approvals/pending",
         });
-        const pendingList = (pendingRes.json as { pending: Array<{ requestId: string }> }).pending;
-        expect(pendingList).toHaveLength(1);
+        expect(pendingRes.status).toBe(200);
+        expect((pendingRes.json as { pending?: unknown }).pending).toBeUndefined();
 
-        const resolveRes = yield* runHandler(handler, {
+        // HTTP /approvals/respond refuses kind="guard"
+        const guardHttpRes = yield* runHandler(handler, {
           method: "POST",
           url: "/api/devtools/approvals/respond",
           body: {
             kind: "guard",
-            requestId: pendingList[0]!.requestId,
+            requestId: broker.listPending()[0]!.requestId,
             decision: "deny",
             reason: "nope",
           },
         });
-        expect(resolveRes.status).toBe(200);
+        expect(guardHttpRes.status).toBe(400);
+
+        const resolved = broker.resolveRequest(broker.listPending()[0]!.requestId, {
+          decision: "deny",
+          reason: "nope",
+          approvedVia: "test:owner",
+        });
+        expect(resolved.found).toBe(true);
 
         expect(yield* Effect.promise(() => readData())).toContain('"type":"pending_resolved"');
 
@@ -2527,7 +2517,7 @@ describe("DevtoolsHttp routes", () => {
         ["/api/devtools/stats/cerno", "cerno"],
         ["/api/devtools/review-stats", "playbook"],
         ["/api/devtools/ship-queue/status", "shipQueue"],
-        ["/api/devtools/approvals/pending", "hostGuards"],
+        ["/api/devtools/approvals/pending", "shipQueue"],
       ] as const) {
         const res = await handler(new Request(`http://localhost${path}`));
         expect(res.status, path).toBe(404);

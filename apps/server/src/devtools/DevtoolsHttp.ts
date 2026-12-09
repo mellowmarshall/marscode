@@ -62,6 +62,7 @@ import type { NativeFleetService } from "./fleet/NativeFleetService.ts";
 import { makeNativeFleetFromContext } from "./fleet/NativeFleetWiring.ts";
 import { GuardGrantBroker } from "./GuardGrantBroker.ts";
 import { makeGuardThreadNotifier } from "./GuardThreadNotifier.ts";
+import { startServerApprovalBridge } from "./ServerApprovalBridge.ts";
 import * as JobRegistry from "./jobs/JobRegistry.ts";
 import * as Reaper from "./reaper/ReaperService.ts";
 import * as ReviewStatsSqlCache from "./ReviewStatsSqlCache.ts";
@@ -105,6 +106,7 @@ export const makeHandler = Effect.fn("DevtoolsHttp.makeHandler")(function* (
   nativeFleet?: NativeFleetService,
   shipQueueGate?: PluginStreamAbortGate,
   hostGuardsGate?: PluginStreamAbortGate,
+  onDepChanged?: () => void,
 ) {
   const request = yield* HttpServerRequest.HttpServerRequest;
   const url = requestUrl(request);
@@ -192,6 +194,7 @@ export const makeHandler = Effect.fn("DevtoolsHttp.makeHandler")(function* (
     readJsonBody,
     session,
     shipQueueRootOverride,
+    onDepChanged,
   });
   if (guardResponse !== null) return guardResponse;
 
@@ -313,6 +316,7 @@ export function makeLayer(deps: DevtoolsDeps = {}) {
       const shouldStart = deps.startBroker ?? shouldAutoStartBroker(pathSvc, serverConfig);
       yield* startGuardMergeInvalidation({ broker, pullRequestSvc });
       yield* startSecurityModalTracking(broker);
+      const approvalBridge = yield* startServerApprovalBridge({ broker });
       const nativeFleet = yield* makeNativeFleetFromContext({
         override: deps.nativeFleet,
         enableBackground: shouldStart,
@@ -352,6 +356,7 @@ export function makeLayer(deps: DevtoolsDeps = {}) {
           nativeFleet,
           shipQueueGate,
           hostGuardsGate,
+          approvalBridge?.syncDepHolds,
         ).pipe(
           Effect.catchDefect((defect) =>
             Effect.logError("DevtoolsHttp unhandled defect", defect).pipe(
