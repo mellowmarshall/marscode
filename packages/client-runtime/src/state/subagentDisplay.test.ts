@@ -12,6 +12,17 @@ describe("subagentDetailPreview", () => {
     ).toBe("Last progress");
     expect(subagentDetailPreview({ status: "pending" })).toBeNull();
   });
+
+  it("cuts long previews without splitting a grapheme", () => {
+    const preview = (prefix: string, grapheme: string) =>
+      subagentDetailPreview({
+        status: "running",
+        progress: `${prefix}${grapheme}${"x".repeat(9)}`,
+      });
+    expect(preview("a".repeat(278), "🇺🇸")).toBe(`${"a".repeat(278)}…`);
+    expect(preview("a".repeat(276), "👩‍💻")).toBe(`${"a".repeat(276)}…`);
+    expect(preview("a".repeat(279), "e\u0301")).toBe(`${"a".repeat(279)}…`);
+  });
 });
 
 it.each([279, 280, 281])("preserves the preview boundary at %i characters", (length) => {

@@ -1,4 +1,4 @@
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId, ORCHESTRATION_PROTOCOL_VERSION } from "@t3tools/contracts";
 import type {
   RelayClientEnvironmentRecord,
   RelayEnvironmentStatusResponse,
@@ -12,10 +12,12 @@ import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
+import * as TestClock from "effect/testing/TestClock";
 import { Atom, AtomRegistry } from "effect/reactivity";
 
 import * as ManagedRelay from "./managedRelay.ts";
 import * as ClientCapabilities from "../platform/capabilities.ts";
+import { orchestrationProtocolCompatibilityError } from "../connection/compatibility.ts";
 import * as Connectivity from "../connection/connectivity.ts";
 import { ConnectionBlockedError, type NetworkStatus } from "../connection/model.ts";
 import * as ConnectionWakeups from "../connection/wakeups.ts";
@@ -637,30 +639,67 @@ describe("RelayEnvironmentDiscovery", () => {
     }),
   );
 
-  it.effect("leaves an unchanged account list untouched when the app returns", () =>
-    Effect.gen(function* () {
-      const harness = yield* makeHarness();
-      yield* Effect.gen(function* () {
-        const discovery = yield* RelayEnvironmentDiscovery.RelayEnvironmentDiscovery;
-        const requests = yield* Ref.get(harness.statusRequests);
-        for (const environment of environments) {
+  it.effect(
+    "sees a host updated in the background when its T3 Connect registration is unchanged",
+    () =>
+      Effect.gen(function* () {
+        const harness = yield* makeHarness();
+        const host = environments[0]!;
+        yield* Ref.set(harness.listedEnvironments, [host]);
+        const onlineWithProtocol = (
+          protocol: number,
+          version: string,
+        ): RelayEnvironmentStatusResponse => ({
+          ...status(host, "online"),
+          descriptor: {
+            environmentId: host.environmentId,
+            label: host.label,
+            platform: { os: "linux", arch: "x64" },
+            serverVersion: version,
+            orchestrationProtocolVersion: protocol,
+            capabilities: { repositoryIdentity: true },
+          },
+        });
+        yield* Effect.gen(function* () {
+          const discovery = yield* RelayEnvironmentDiscovery.RelayEnvironmentDiscovery;
+          yield* TestClock.adjust(0);
+          const requests = yield* Ref.get(harness.statusRequests);
           yield* Deferred.succeed(
-            requests.get(environment.environmentId)!,
-            status(environment, "online"),
+            requests.get(host.environmentId)!,
+            onlineWithProtocol(ORCHESTRATION_PROTOCOL_VERSION - 1, "1.0.0"),
           );
-        }
-        yield* Effect.yieldNow;
-        yield* discovery.refresh;
-        const settled = yield* SubscriptionRef.get(discovery.state);
+          yield* discovery.refresh;
+          const descriptor = Effect.map(
+            SubscriptionRef.get(discovery.state),
+            (state) =>
+              Option.getOrThrow(state.environments.get(host.environmentId)!.status).descriptor!,
+          );
+          expect(orchestrationProtocolCompatibilityError(yield* descriptor)?.reason).toBe(
+            "unsupported",
+          );
 
-        yield* harness.wake("application-active");
-        yield* Deferred.await(harness.secondListCall);
+          const upgraded = yield* Deferred.make<
+            RelayEnvironmentStatusResponse,
+            ManagedRelay.ManagedRelayClientError
+          >();
+          yield* Deferred.succeed(
+            upgraded,
+            onlineWithProtocol(ORCHESTRATION_PROTOCOL_VERSION, "2.0.0"),
+          );
+          yield* Ref.set(harness.statusRequests, new Map([[host.environmentId, upgraded]]));
+          yield* harness.wake("application-active-long");
+          yield* SubscriptionRef.changes(discovery.state).pipe(
+            Stream.filter(
+              (state) =>
+                Option.getOrUndefined(state.environments.get(host.environmentId)!.status)
+                  ?.descriptor?.serverVersion === "2.0.0",
+            ),
+            Stream.runHead,
+          );
 
-        expect(yield* SubscriptionRef.get(discovery.state)).toBe(settled);
-        expect(yield* Ref.get(harness.listCalls)).toBe(2);
-        expect(yield* Ref.get(harness.statusCalls)).toBe(environments.length);
-      }).pipe(Effect.provide(harness.layer), Effect.scoped);
-    }),
+          expect(orchestrationProtocolCompatibilityError(yield* descriptor)).toBeNull();
+        }).pipe(Effect.provide(harness.layer), Effect.scoped);
+      }),
   );
 
   it.effect("settles to a clean empty state when refreshed while signed out", () =>

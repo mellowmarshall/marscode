@@ -421,7 +421,7 @@ export function useQueuedRunEdit(input: {
       queued === undefined ||
       workflow.activeRun === null ||
       !workflow.canPromoteToSteer ||
-      (queued.run.freshContext === true && !workflow.promoteSkipsCompaction)
+      (queued.startsOwnTurn && !workflow.promoteSkipsCompaction)
     ) {
       return;
     }
