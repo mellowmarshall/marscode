@@ -558,6 +558,31 @@ describe("owner approval flows against a real broker", () => {
     const queueRoot = NodePath.join(dir, "queue");
     const worktree = NodePath.join(dir, "wt");
     NodeFS.mkdirSync(worktree, { recursive: true });
+    git(worktree, ["init", "-q", "-b", "main"]);
+    NodeFS.writeFileSync(
+      NodePath.join(worktree, ".tree-guard.conf"),
+      [
+        "ship_repo=example-repo",
+        "ship_deploy_test=scripts/ship/ship-steps.sh deploy-test",
+        "ship_deploy_prod=scripts/ship/ship-steps.sh deploy-prod",
+      ].join("\n") + "\n",
+    );
+    git(worktree, ["add", ".tree-guard.conf"]);
+    git(worktree, ["commit", "-q", "-m", "declare test and prod deploys"]);
+    const commitSha = NodeChildProcess.execFileSync("git", ["rev-parse", "HEAD"], {
+      cwd: worktree,
+      encoding: "utf8",
+    }).trim();
+    NodeFS.writeFileSync(
+      NodePath.join(worktree, ".tree-guard.conf"),
+      "ship_repo=example-repo\nship_deploy=scripts/ship/ship-steps.sh deploy\n",
+    );
+    git(worktree, ["add", ".tree-guard.conf"]);
+    git(worktree, ["commit", "-q", "-m", "declare default deploy"]);
+    const skipCommitSha = NodeChildProcess.execFileSync("git", ["rev-parse", "HEAD"], {
+      cwd: worktree,
+      encoding: "utf8",
+    }).trim();
     const socketPath = NodePath.join(dir, "guard.sock");
     const peer = { threadId: "thread-deploy", pid: 9500 };
     const pendingWaiters: Array<(id: string) => void> = [];
@@ -583,7 +608,6 @@ describe("owner approval flows against a real broker", () => {
     await broker.start("linux");
     cleanups.push(() => broker.close());
 
-    const commitSha = "a".repeat(40);
     const { id: jobId } = createJob(
       queueRoot,
       {
@@ -651,7 +675,7 @@ describe("owner approval flows against a real broker", () => {
       }),
     ).toMatchObject({ ok: false, reason: "job has already merged" });
 
-    // Caller tries to spoof prodGuard.allowed = true and commands on a test+prod repo with no testSha or git config on disk.
+    // Caller tries to spoof prodGuard.allowed = true and commands on a test+prod repo with no testSha.
     const nextReq = new Promise<string>((resolve) => pendingWaiters.push(resolve));
     const replyPromise = requestDeployApproval({
       deploy: {
@@ -673,7 +697,10 @@ describe("owner approval flows against a real broker", () => {
     const pendingReq = broker.listPending().find((r) => r.requestId === reqId);
     expect(pendingReq?.threadId).toBe("thread-deploy");
     expect(pendingReq?.deploy?.prodGuard.allowed).toBe(false);
-    expect(pendingReq?.deploy?.commands).toBeUndefined();
+    expect(pendingReq?.deploy?.commands).toEqual({
+      test: "scripts/ship/ship-steps.sh deploy-test",
+      prod: "scripts/ship/ship-steps.sh deploy-prod",
+    });
 
     // Attempting solo prod while server-side prodGuard blocks it returns error and leaves modal pending.
     const blocked = broker.resolveRequest(reqId, { decision: "approve", deployEnv: "prod" });
@@ -706,7 +733,7 @@ describe("owner approval flows against a real broker", () => {
     const skipReplyPromise = requestDeployApproval({
       deploy: {
         repo: "example-org/example-repo",
-        sha: "b".repeat(40),
+        sha: skipCommitSha,
         baseRef: "origin/main",
         targets: { default: true, test: false, prod: false, postMergeTest: false },
         prodGuard: { allowed: true },
@@ -720,6 +747,23 @@ describe("owner approval flows against a real broker", () => {
     broker.resolveRequest(skipReqId, { decision: "deny", reason: "Skipped by owner" });
     const skipReply = await skipReplyPromise;
     expect(skipReply).toMatchObject({ ok: false, denied: true, skipped: true });
+
+    // Unknown SHA or undeclared deploy targets fail closed (never fall back to caller targets).
+    const bogusShaReply = await requestDeployApproval({
+      deploy: {
+        repo: "example-org/example-repo",
+        sha: "f".repeat(40),
+        baseRef: "origin/main",
+        targets: { default: false, test: false, prod: true, postMergeTest: false },
+        prodGuard: { allowed: true },
+      },
+      cwd: worktree,
+      jobId,
+      socketPath,
+      timeoutMs: 30_000,
+    });
+    expect(bogusShaReply).toMatchObject({ ok: false });
+    expect(bogusShaReply.error).toContain("cannot verify declared deploy targets");
 
     // Real git checkout overrides caller-supplied targets and commands from .tree-guard.conf at spec.sha.
     const realRepo = NodePath.join(dir, "real-repo");
@@ -751,17 +795,19 @@ describe("owner approval flows against a real broker", () => {
       },
       realRepo,
     );
-    expect(authoritative.targets).toEqual({
+    expect(authoritative.ok).toBe(true);
+    if (!authoritative.ok) throw new Error(authoritative.error);
+    expect(authoritative.spec.targets).toEqual({
       default: false,
       test: true,
       prod: true,
       postMergeTest: false,
     });
-    expect(authoritative.commands).toEqual({
+    expect(authoritative.spec.commands).toEqual({
       test: "scripts/ship/ship-steps.sh deploy-test",
       prod: "scripts/ship/ship-steps.sh deploy-prod",
     });
-    expect(authoritative.prodGuard.allowed).toBe(false);
+    expect(authoritative.spec.prodGuard.allowed).toBe(false);
   });
 
   it("supports per-repo Auto-Deploy for default/test via modal and policy store while hard-blocking prod and symlinks", async () => {
@@ -770,6 +816,36 @@ describe("owner approval flows against a real broker", () => {
     const queueRoot = NodePath.join(dir, "queue");
     const worktree = NodePath.join(dir, "wt");
     NodeFS.mkdirSync(worktree, { recursive: true });
+    git(worktree, ["init", "-q", "-b", "main"]);
+    const commitConf = (conf: string, msg: string): string => {
+      NodeFS.writeFileSync(NodePath.join(worktree, ".tree-guard.conf"), conf);
+      git(worktree, ["add", ".tree-guard.conf"]);
+      git(worktree, ["commit", "-q", "-m", msg]);
+      return NodeChildProcess.execFileSync("git", ["rev-parse", "HEAD"], {
+        cwd: worktree,
+        encoding: "utf8",
+      }).trim();
+    };
+    const sha1 = commitConf(
+      "ship_repo=example-repo\nship_deploy_test=scripts/deploy-test.sh\n",
+      "test deploy 1",
+    );
+    const sha2 = commitConf(
+      "ship_repo=example-repo\nship_deploy_test=scripts/deploy-test.sh\n# rev 2\n",
+      "test deploy 2",
+    );
+    const sha3 = commitConf(
+      "ship_repo=example-repo\nship_deploy_prod=scripts/deploy-prod.sh\n",
+      "prod only deploy",
+    );
+    const shaPhase = commitConf(
+      "ship_repo=example-repo\nship_deploy_test=scripts/deploy-test.sh\nship_deploy_prod=scripts/deploy-prod.sh\n",
+      "test and prod deploy",
+    );
+    const shaManual = commitConf(
+      "ship_repo=example-repo\nship_deploy_test=scripts/deploy-test.sh\n# manual\n",
+      "manual check",
+    );
     const socketPath = NodePath.join(dir, "guard.sock");
     const stateDir = NodePath.join(dir, "guards");
     const peer = { threadId: "thread-auto", pid: 9700 };
@@ -796,9 +872,6 @@ describe("owner approval flows against a real broker", () => {
     await broker.start("linux");
     cleanups.push(() => broker.close());
 
-    const sha1 = "1".repeat(40);
-    const sha2 = "2".repeat(40);
-    const sha3 = "3".repeat(40);
     const { id: jobId } = createJob(
       queueRoot,
       {
@@ -913,7 +986,6 @@ describe("owner approval flows against a real broker", () => {
     expect(await prodReplyPromise).toMatchObject({ ok: false, skipped: true });
 
     // 4. Two-target (test+prod) with test on Auto: Phase 1 auto-approves test; Phase 2 (once testSha===sha) opens modal for prod.
-    const shaPhase = "4".repeat(40);
     const phase1Reply = await requestDeployApproval({
       deploy: {
         repo: "example-org/example-repo",
@@ -971,7 +1043,7 @@ describe("owner approval flows against a real broker", () => {
     const manualPromise = requestDeployApproval({
       deploy: {
         repo: "example-org/example-repo",
-        sha: sha3,
+        sha: shaManual,
         baseRef: "origin/main",
         targets: { default: false, test: true, prod: false, postMergeTest: false },
         prodGuard: { allowed: true },

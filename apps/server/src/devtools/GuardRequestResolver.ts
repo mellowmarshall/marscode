@@ -25,6 +25,7 @@ import {
   AUTO_DEPLOY_PROD_BLOCKED_ERROR,
   type GuardDeployAutoStore,
 } from "./GuardDeployAutoStore.ts";
+import { selectDeployGrantTargets } from "./GuardDeployTargets.ts";
 import type { GuardGrantStore } from "./GuardGrantStore.ts";
 
 const OSV_WAIVER_TTL_MS = 30 * 60 * 1000;
@@ -176,9 +177,11 @@ function resolveDeployGuardRequest(
   }
   const approvalId = signed.envelope.payload.approvalId;
   const reason = sanitizeText(input.reason, 400) || `deploy approved in T3 Code (${deployEnv})`;
+  const targets = selectDeployGrantTargets(entry.deployFleetTargets, deployEnv);
   ctx.store.tasks.registerDeployGrant({
     repo: deploy.repo,
     env: deployEnv,
+    targets,
     approvedVia,
     reason,
     ownerWorkerPid: req.pid,

@@ -21,6 +21,7 @@ import {
 } from "@t3tools/guard-protocol/task-grant";
 
 import { bundleKeyOf, onceGrantKey, type PendingEntry } from "./GuardBrokerTypes.ts";
+import type { DeployEnvTargetMap } from "./GuardDeployTargets.ts";
 import type { GuardGrantStore } from "./GuardGrantStore.ts";
 import { SYSTEM_JOB_THREAD_ID } from "./GuardJobBindings.ts";
 import { verifyQueueWorkerMergedJob } from "./GuardQueueWorker.ts";
@@ -236,6 +237,7 @@ export function enqueuePendingGuardRequest(input: {
   readonly task: GuardTaskSpec | undefined;
   readonly osvAdvisories: ReadonlyArray<string> | undefined;
   readonly deploy: GuardDeployRequestSpec | undefined;
+  readonly deployFleetTargets?: DeployEnvTargetMap | undefined;
 }): void {
   const { socket, msg, ctx, guard, displayCommand, digest, cwd, effectiveThreadId } = input;
   const {
@@ -376,6 +378,7 @@ export function enqueuePendingGuardRequest(input: {
     timer,
     storeGrant,
     ...(taskUpgradeRepo ? { taskUpgradeRepo } : {}),
+    ...(input.deployFleetTargets ? { deployFleetTargets: input.deployFleetTargets } : {}),
     settled: false,
   };
   ctx.pending.set(requestId, entry);

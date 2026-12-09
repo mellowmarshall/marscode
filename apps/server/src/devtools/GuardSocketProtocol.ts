@@ -243,7 +243,7 @@ async function handleGuardProtocolMessage(
     return;
   }
 
-  const deploy = parsedDeploy.deploy
+  const resolvedDeploy = parsedDeploy.deploy
     ? await resolveAuthoritativeDeploySpec(
         ctx.queueWorkerTrust.queueRoot,
         parsedDeploy.deploy,
@@ -251,10 +251,17 @@ async function handleGuardProtocolMessage(
       )
     : undefined;
   if (ctx.isClosed() || socket.destroyed) return;
+  if (resolvedDeploy && !resolvedDeploy.ok) {
+    writeAndCloseSocket(socket, { ok: false, error: resolvedDeploy.error });
+    return;
+  }
+  const deploy = resolvedDeploy?.spec;
+  const deployFleetTargets = resolvedDeploy?.fleetTargets;
   if (
     deploy &&
     tryAutoApproveDeployRequest({
       deploy,
+      fleetTargets: deployFleetTargets,
       effectiveThreadId,
       peerPid: peer.peerPid,
       store: ctx.store,
@@ -469,5 +476,6 @@ async function handleGuardProtocolMessage(
     task: parsedTask.task,
     osvAdvisories: parsedOsv.advisories,
     deploy,
+    deployFleetTargets,
   });
 }
