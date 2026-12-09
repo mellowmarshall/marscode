@@ -11,6 +11,7 @@ export interface SyncCliOptions {
   readonly skipBuild: boolean;
   readonly skipStage: boolean;
   readonly skipApp: boolean;
+  readonly installApp: boolean;
   readonly skipFleet: boolean;
   readonly fleetConfigPath: string;
   readonly skipCiHosts: boolean;
@@ -43,11 +44,12 @@ export function formatUsage(): string {
     "  --skip-build          Skip vp pack for prebuilt CLI bundles",
     "  --skip-stage          Skip ship-queue version stage/prune",
     "  --skip-app            Skip desktop AppImage target",
+    "  --install-app         Also install MarsCode-main.AppImage directly when updateFeed is active",
     "  --skip-fleet          Skip fleet rollout to configured SSH hosts",
     "  --fleet-config FILE   Path to local fleet-deploy.json (default: <prefix>/lib/marscode/fleet-deploy.json)",
     "  --skip-ci-hosts       Skip syncing MarsCode CI payload to remote CI hosts",
     "  --ci-hosts-config FILE Path to local ci-hosts.json (default: <prefix>/lib/marscode/ci-hosts.json)",
-    "  --only CSV            Comma-separated target IDs (e.g. ship-queue,app,fleet,ci-hosts,<host>)",
+    "  --only CSV            Comma-separated target IDs (e.g. ship-queue,app,update-feed,fleet,ci-hosts,<host>)",
     "  --primary DIR         Primary git repository path",
     "  --data-root DIR       Persistent data/worktree root for sync-worktree, state, and lock",
     "  --target-sha SHA      Git commit or ref to sync (defaults to SHIP_QUEUE_BASE_SHA or HEAD)",
@@ -135,6 +137,7 @@ export function parseCliArgs(argv: ReadonlyArray<string>, cwd = process.cwd()): 
   let skipBuild = false;
   let skipStage = false;
   let skipApp = false;
+  let installApp = false;
   let skipFleet = false;
   let fleetConfigArg: string | undefined;
   let skipCiHosts = false;
@@ -169,6 +172,9 @@ export function parseCliArgs(argv: ReadonlyArray<string>, cwd = process.cwd()): 
         break;
       case "--skip-app":
         skipApp = true;
+        break;
+      case "--install-app":
+        installApp = true;
         break;
       case "--skip-fleet":
         skipFleet = true;
@@ -266,6 +272,7 @@ export function parseCliArgs(argv: ReadonlyArray<string>, cwd = process.cwd()): 
     skipBuild,
     skipStage,
     skipApp,
+    installApp,
     skipFleet,
     fleetConfigPath: resolvedFleetConfigPath,
     skipCiHosts,
@@ -284,4 +291,58 @@ export function parseCliArgs(argv: ReadonlyArray<string>, cwd = process.cwd()): 
     appDir: resolvedAppDir,
     jobsBehind,
   };
+}
+
+export function parseGlibcVersionFromLdd(lddStdout: string): string | null {
+  const firstLine = lddStdout.split(/\r?\n/, 1)[0]?.trim() ?? "";
+  const match = /(\d+\.\d+)\s*$/.exec(firstLine);
+  return match?.[1] ?? null;
+}
+
+export function prependPathDirs(
+  existingPath: string | undefined,
+  preferredDirs: ReadonlyArray<string>,
+): string {
+  const current = (existingPath ?? "").split(":").filter(Boolean);
+  const seen = new Set<string>();
+  const merged: string[] = [];
+  for (const dir of [...preferredDirs, ...current]) {
+    if (!dir || seen.has(dir)) continue;
+    seen.add(dir);
+    merged.push(dir);
+  }
+  return merged.join(":");
+}
+
+export function buildDesktopArtifactEnv(
+  baseEnv: Readonly<Record<string, string | undefined>>,
+  options: {
+    readonly homeDir: string;
+    readonly tmpDir: string;
+    readonly hostGlibcVersion: string | null;
+    readonly extraPathDirs?: ReadonlyArray<string>;
+  },
+): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const [key, value] of Object.entries(baseEnv)) {
+    if (value !== undefined) env[key] = value;
+  }
+  // Host-level CARGO_TARGET_DIR redirects resource-monitor output away from build-desktop-artifact.ts.
+  delete env.CARGO_TARGET_DIR;
+  // Keep desktop artifact output pinned to <worktree>/release/.
+  delete env.T3CODE_DESKTOP_OUTPUT_DIR;
+  delete env.T3CODE_DESKTOP_MOCK_UPDATES;
+  env.TMPDIR = options.tmpDir;
+  env.VP_GIT_HOOKS = "0";
+  if (!env.T3CODE_LINUX_GLIBC_CEILING && options.hostGlibcVersion) {
+    env.T3CODE_LINUX_GLIBC_CEILING = options.hostGlibcVersion;
+  }
+  env.PATH = prependPathDirs(env.PATH, [
+    ...(options.extraPathDirs ?? []),
+    NodePath.join(options.homeDir, ".local", "share", "ship-queue-ci", "bin"),
+    NodePath.join(options.homeDir, ".local", "share", "vite-plus", "bin"),
+    NodePath.join(options.homeDir, ".vite-plus", "bin"),
+    NodePath.join(options.homeDir, ".cargo", "bin"),
+  ]);
+  return env;
 }

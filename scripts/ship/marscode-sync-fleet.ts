@@ -13,12 +13,14 @@ import {
 import {
   FLEET_ROLLOUT_TARGET_ID,
   chooseFleetVersion,
-  parseFleetConfig,
+  parseFleetDeployConfig,
   type FleetArtifactRecord,
+  type FleetDeployConfig,
   type FleetHostConfig,
   type FleetHostPlan,
   type FleetHostSyncRecord,
 } from "./marscode-sync-fleet-config.ts";
+import { UPDATE_FEED_TARGET_ID } from "./marscode-sync-update-feed.ts";
 import {
   assertValidSha,
   assertValidVersion,
@@ -104,10 +106,43 @@ function runFleetCmd(
 
 const DEFAULT_RUNNER: CommandRunner = { runCmd: runFleetCmd, runChecked };
 
-/** Reads local fleet-deploy.json. Missing file is normal (returns []); bad JSON throws. */
+/** Reads local fleet-deploy.json (hosts + optional updateFeed). Missing file returns empty config. */
+export function readFleetDeployConfig(configPath: string): FleetDeployConfig {
+  if (!NodeFS.existsSync(configPath)) return { hosts: [] };
+  return parseFleetDeployConfig(NodeFS.readFileSync(configPath, "utf8"));
+}
+
+/** Reads local fleet-deploy.json host list. Missing file is normal (returns []); bad JSON throws. */
 export function readFleetConfig(configPath: string): ReadonlyArray<FleetHostConfig> {
-  if (!NodeFS.existsSync(configPath)) return [];
-  return parseFleetConfig(NodeFS.readFileSync(configPath, "utf8"));
+  return readFleetDeployConfig(configPath).hosts;
+}
+
+/** Loads fleet deploy config for a sync run; malformed config warns unless fleet/feed was explicitly targeted. */
+export function loadFleetDeployForSync(input: {
+  readonly configPath: string;
+  readonly skipFleet: boolean;
+  readonly only?: ReadonlySet<string> | undefined;
+  readonly warn: (message: string) => void;
+}): FleetDeployConfig {
+  try {
+    const config = readFleetDeployConfig(input.configPath);
+    // Keep updateFeed visible even with --skip-fleet so planSync skips feed cleanly instead of
+    // falling back to an unversioned legacy AppImage build.
+    return input.skipFleet
+      ? { ...(config.updateFeed ? { updateFeed: config.updateFeed } : {}), hosts: [] }
+      : config;
+  } catch (err) {
+    if (input.skipFleet) return { hosts: [] };
+    const fleetOnly =
+      input.only !== undefined &&
+      (input.only.has("fleet") ||
+        input.only.has(FLEET_ROLLOUT_TARGET_ID) ||
+        input.only.has(UPDATE_FEED_TARGET_ID) ||
+        input.only.has("feed"));
+    if (fleetOnly) throw err;
+    input.warn(`marscode-sync: warning: ignoring invalid fleet config: ${String(err)}`);
+    return { hosts: [] };
+  }
 }
 
 /** Loads fleet hosts for a sync run; malformed config warns unless fleet was explicitly targeted. */
@@ -117,28 +152,19 @@ export function loadFleetHostsForSync(input: {
   readonly only?: ReadonlySet<string> | undefined;
   readonly warn: (message: string) => void;
 }): ReadonlyArray<FleetHostConfig> {
-  if (input.skipFleet) return [];
-  try {
-    return readFleetConfig(input.configPath);
-  } catch (err) {
-    const fleetOnly =
-      input.only !== undefined &&
-      (input.only.has("fleet") || input.only.has(FLEET_ROLLOUT_TARGET_ID));
-    if (fleetOnly) throw err;
-    input.warn(`marscode-sync: warning: ignoring invalid fleet config: ${String(err)}`);
-    return [];
-  }
+  return loadFleetDeployForSync(input).hosts;
 }
 
 export function formatFleetDryRunLines(
   planned: ReadonlyArray<FleetHostPlan>,
 ): ReadonlyArray<string> {
   return planned.map(({ host, decision }) => {
+    const deliveryTag = host.delivery === "feed" ? ", feed" : "";
     const desc =
       decision.action === "build"
         ? `sync (${decision.reason})`
         : `skip (${decision.reason}${decision.detail ? `: ${decision.detail}` : ""})`;
-    return `[dry-run] fleet ${host.name} (${host.kind}): ${desc}`;
+    return `[dry-run] fleet ${host.name} (${host.kind}${deliveryTag}): ${desc}`;
   });
 }
 
@@ -277,6 +303,8 @@ export function runFleetSync(input: {
   readonly dataRoot: string;
   readonly headSha: string;
   readonly previousArtifact?: FleetArtifactRecord | undefined;
+  readonly prebuiltArtifact?: FleetArtifactRecord | undefined;
+  readonly preferredVersion?: string | undefined;
   readonly env: Readonly<Record<string, string>>;
   readonly log: (message: string) => void;
   readonly warn: (message: string) => void;
@@ -289,13 +317,14 @@ export function runFleetSync(input: {
   const toSync = input.planned.filter((entry) => entry.decision.action === "build");
   if (toSync.length === 0) return;
 
-  let linuxArtifact: FleetArtifactRecord | undefined;
-  if (input.needsLinuxBuild) {
+  let linuxArtifact: FleetArtifactRecord | undefined = input.prebuiltArtifact;
+  if (input.needsLinuxBuild && !linuxArtifact) {
     linuxArtifact = ensureLinuxServerArchive({
       primary: input.primary,
       worktree: input.worktree,
       dataRoot: input.dataRoot,
       headSha: input.headSha,
+      version: input.preferredVersion,
       previousArtifact: input.previousArtifact,
       env: input.env,
       log: input.log,
@@ -306,6 +335,7 @@ export function runFleetSync(input: {
   }
 
   const macVersion =
+    input.preferredVersion ??
     linuxArtifact?.version ??
     chooseFleetVersion({
       desktopVersion: readDesktopVersionAtSha({

@@ -4,15 +4,34 @@ import type { SyncState, TargetDecision } from "./marscode-sync-plan.ts";
 export const FLEET_ROLLOUT_TARGET_ID = "fleet-rollout";
 
 export type FleetHostKind = "linux-x64-server" | "macos-arm64-app";
+export type FleetDeliveryMode = "ssh" | "feed";
+
+export interface UpdateFeedConfig {
+  readonly dir: string;
+  readonly url: string;
+  readonly keepReleases: number;
+}
+
+export interface UpdateFeedRecord {
+  readonly sha: string;
+  readonly version: string;
+  readonly appImageFile: string;
+}
 
 export interface FleetHostConfig {
   readonly name: string;
   readonly ssh: string;
   readonly kind: FleetHostKind;
+  readonly delivery?: FleetDeliveryMode | undefined;
   readonly t3Home?: string | undefined;
   readonly repo?: string | undefined;
   readonly dataRoot?: string | undefined;
   readonly appPath?: string | undefined;
+}
+
+export interface FleetDeployConfig {
+  readonly updateFeed?: UpdateFeedConfig | undefined;
+  readonly hosts: ReadonlyArray<FleetHostConfig>;
 }
 
 export interface FleetArtifactRecord {
@@ -38,6 +57,9 @@ export interface FleetSyncPlan {
 }
 
 const VALID_HOST_KINDS = new Set<FleetHostKind>(["linux-x64-server", "macos-arm64-app"]);
+const VALID_DELIVERY_MODES = new Set<FleetDeliveryMode>(["ssh", "feed"]);
+const DEFAULT_FEED_KEEP_RELEASES = 3;
+const MAX_FEED_KEEP_RELEASES = 50;
 const SAFE_SSH_TARGET = /^[A-Za-z0-9][A-Za-z0-9._@-]*$/;
 const SAFE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
@@ -80,6 +102,7 @@ export function matchesFleetHostSource(
 /** Parses optional persisted fleet fields from `.sync-state.json`. */
 export function parseFleetState(parsed: Partial<SyncState>): {
   readonly fleetArtifact?: FleetArtifactRecord | undefined;
+  readonly updateFeed?: UpdateFeedRecord | undefined;
   readonly fleetHosts?: Readonly<Record<string, FleetHostSyncRecord>> | undefined;
 } {
   const rawArtifact = parsed.fleetArtifact;
@@ -95,6 +118,21 @@ export function parseFleetState(parsed: Partial<SyncState>): {
           sha: rawArtifact.sha.trim(),
           version: rawArtifact.version.trim(),
           archivePath: rawArtifact.archivePath.trim(),
+        }
+      : undefined;
+  const rawFeed = parsed.updateFeed;
+  const updateFeed =
+    rawFeed &&
+    typeof rawFeed.sha === "string" &&
+    typeof rawFeed.version === "string" &&
+    typeof rawFeed.appImageFile === "string" &&
+    rawFeed.sha.trim().length > 0 &&
+    rawFeed.version.trim().length > 0 &&
+    rawFeed.appImageFile.trim().length > 0
+      ? {
+          sha: rawFeed.sha.trim(),
+          version: rawFeed.version.trim(),
+          appImageFile: rawFeed.appImageFile.trim(),
         }
       : undefined;
   const fleetHosts: Record<string, FleetHostSyncRecord> = {};
@@ -113,13 +151,64 @@ export function parseFleetState(parsed: Partial<SyncState>): {
   }
   return {
     ...(fleetArtifact ? { fleetArtifact } : {}),
+    ...(updateFeed ? { updateFeed } : {}),
     ...(Object.keys(fleetHosts).length > 0 ? { fleetHosts } : {}),
   };
 }
 
-/** Parses and validates local fleet-deploy.json. Throws on invalid entries so typos are never silent. */
-export function parseFleetConfig(raw: string): ReadonlyArray<FleetHostConfig> {
-  const parsed = JSON.parse(raw) as { readonly schema?: unknown; readonly hosts?: unknown } | null;
+function parseUpdateFeedConfig(raw: unknown): UpdateFeedConfig | undefined {
+  if (raw === undefined) return undefined;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new Error("marscode-sync: fleet-deploy.json updateFeed must be an object");
+  }
+  const entry = raw as Record<string, unknown>;
+  const dir = typeof entry.dir === "string" ? entry.dir.trim() : "";
+  if (!dir.startsWith("/") || /[\r\n\0]/.test(dir)) {
+    throw new Error(`marscode-sync: invalid updateFeed.dir: ${JSON.stringify(entry.dir)}`);
+  }
+  const rawUrl = typeof entry.url === "string" ? entry.url.trim() : "";
+  if (!rawUrl || /[\s\0]/.test(rawUrl)) {
+    throw new Error(`marscode-sync: invalid updateFeed.url: ${JSON.stringify(entry.url)}`);
+  }
+  let parsedUrl: URL;
+  try {
+    parsedUrl = new URL(rawUrl);
+  } catch {
+    throw new Error(`marscode-sync: invalid updateFeed.url: ${JSON.stringify(entry.url)}`);
+  }
+  if (
+    parsedUrl.protocol !== "https:" ||
+    parsedUrl.hostname.length === 0 ||
+    parsedUrl.username.length > 0 ||
+    parsedUrl.password.length > 0
+  ) {
+    throw new Error(
+      `marscode-sync: updateFeed.url must be an https:// URL without credentials: ${JSON.stringify(entry.url)}`,
+    );
+  }
+  const rawKeep = entry.keepReleases;
+  let keepReleases = DEFAULT_FEED_KEEP_RELEASES;
+  if (rawKeep !== undefined) {
+    if (
+      typeof rawKeep !== "number" ||
+      !Number.isInteger(rawKeep) ||
+      rawKeep < 1 ||
+      rawKeep > MAX_FEED_KEEP_RELEASES
+    ) {
+      throw new Error(`marscode-sync: invalid updateFeed.keepReleases: ${JSON.stringify(rawKeep)}`);
+    }
+    keepReleases = rawKeep;
+  }
+  return { dir, url: rawUrl.replace(/\/+$/, ""), keepReleases };
+}
+
+/** Parses and validates local fleet-deploy.json (hosts + optional updateFeed). */
+export function parseFleetDeployConfig(raw: string): FleetDeployConfig {
+  const parsed = JSON.parse(raw) as {
+    readonly schema?: unknown;
+    readonly updateFeed?: unknown;
+    readonly hosts?: unknown;
+  } | null;
   if (
     !parsed ||
     typeof parsed !== "object" ||
@@ -128,6 +217,7 @@ export function parseFleetConfig(raw: string): ReadonlyArray<FleetHostConfig> {
   ) {
     throw new Error("marscode-sync: fleet-deploy.json must have schema: 1 and a hosts array");
   }
+  const updateFeed = parseUpdateFeedConfig(parsed.updateFeed);
   const seenNames = new Set<string>();
   const hosts: FleetHostConfig[] = [];
   for (const entry of parsed.hosts) {
@@ -138,6 +228,7 @@ export function parseFleetConfig(raw: string): ReadonlyArray<FleetHostConfig> {
     const name = typeof rawEntry.name === "string" ? rawEntry.name.trim() : "";
     const ssh = typeof rawEntry.ssh === "string" ? rawEntry.ssh.trim() : "";
     const kind = rawEntry.kind as FleetHostKind;
+    const rawDelivery = rawEntry.delivery;
     if (!SAFE_NAME.test(name)) {
       throw new Error(`marscode-sync: invalid fleet host name: ${JSON.stringify(rawEntry.name)}`);
     }
@@ -145,15 +236,41 @@ export function parseFleetConfig(raw: string): ReadonlyArray<FleetHostConfig> {
       throw new Error(`marscode-sync: duplicate fleet host name: ${name}`);
     }
     seenNames.add(name);
-    if (!SAFE_SSH_TARGET.test(ssh)) {
-      throw new Error(
-        `marscode-sync: invalid ssh target for ${name}: ${JSON.stringify(rawEntry.ssh)}`,
-      );
-    }
     if (!VALID_HOST_KINDS.has(kind)) {
       throw new Error(
         `marscode-sync: unsupported kind for ${name}: ${JSON.stringify(rawEntry.kind)}`,
       );
+    }
+    let delivery: FleetDeliveryMode | undefined;
+    if (rawDelivery !== undefined) {
+      if (
+        typeof rawDelivery !== "string" ||
+        !VALID_DELIVERY_MODES.has(rawDelivery as FleetDeliveryMode)
+      ) {
+        throw new Error(
+          `marscode-sync: invalid delivery for ${name}: ${JSON.stringify(rawDelivery)}`,
+        );
+      }
+      delivery = rawDelivery as FleetDeliveryMode;
+      if (delivery === "feed") {
+        if (kind !== "linux-x64-server") {
+          throw new Error(
+            `marscode-sync: delivery "feed" is only supported for linux-x64-server hosts (${name})`,
+          );
+        }
+        if (!updateFeed) {
+          throw new Error(
+            `marscode-sync: host ${name} uses delivery "feed" without an updateFeed section`,
+          );
+        }
+      }
+    }
+    if (delivery !== "feed" || rawEntry.ssh !== undefined) {
+      if (!SAFE_SSH_TARGET.test(ssh)) {
+        throw new Error(
+          `marscode-sync: invalid ssh target for ${name}: ${JSON.stringify(rawEntry.ssh)}`,
+        );
+      }
     }
     const optionalString = (field: string): string | undefined => {
       const value = rawEntry[field];
@@ -169,15 +286,21 @@ export function parseFleetConfig(raw: string): ReadonlyArray<FleetHostConfig> {
     const appPath = optionalString("appPath");
     hosts.push({
       name,
-      ssh,
+      ssh: ssh || name,
       kind,
+      ...(delivery ? { delivery } : {}),
       ...(t3Home ? { t3Home } : {}),
       ...(repo ? { repo } : {}),
       ...(dataRoot ? { dataRoot } : {}),
       ...(appPath ? { appPath } : {}),
     });
   }
-  return hosts;
+  return { ...(updateFeed ? { updateFeed } : {}), hosts };
+}
+
+/** Parses and validates local fleet-deploy.json host list. Throws on invalid entries. */
+export function parseFleetConfig(raw: string): ReadonlyArray<FleetHostConfig> {
+  return parseFleetDeployConfig(raw).hosts;
 }
 
 const CORE_PATTERN = /^(\d+)\.(\d+)\.(\d+)/;
@@ -235,6 +358,16 @@ export function planFleetSync(input: {
   readonly matchesDesktopSource: (filePath: string) => boolean;
 }): FleetSyncPlan {
   const hosts: FleetHostPlan[] = input.fleetHosts.map((host) => {
+    if (host.delivery === "feed") {
+      return {
+        host,
+        decision: {
+          action: "skip",
+          reason: "feed-delivered",
+          detail: "pull via internal updater",
+        },
+      };
+    }
     if (
       input.only &&
       !input.only.has(FLEET_ROLLOUT_TARGET_ID) &&

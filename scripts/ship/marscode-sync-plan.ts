@@ -1,13 +1,15 @@
-// @effect-diagnostics nodeBuiltinImport:off - Standalone post-merge planner runs from extracted base tree without Effect/node_modules.
-// Pure target catalog, diff-based sync planning, and desktop build environment helpers for marscode-sync.
-import * as NodePath from "node:path";
-
+// Pure target catalog and diff-based sync planning for marscode-sync.
 import {
   parseCiHostsState,
   planCiHostsSync,
   type CiHostSyncConfig,
   type CiHostsSyncPlan,
 } from "./marscode-sync-ci-hosts.ts";
+export {
+  buildDesktopArtifactEnv,
+  parseGlibcVersionFromLdd,
+  prependPathDirs,
+} from "./marscode-sync-cli.ts";
 import {
   parseFleetState,
   planFleetSync,
@@ -15,7 +17,10 @@ import {
   type FleetHostConfig,
   type FleetHostSyncRecord,
   type FleetSyncPlan,
+  type UpdateFeedConfig,
+  type UpdateFeedRecord,
 } from "./marscode-sync-fleet-config.ts";
+import { planUpdateFeedSync } from "./marscode-sync-update-feed.ts";
 
 export type BinaryTargetKind = "vp-pack-cli" | "guard-protocol" | "host-guards";
 
@@ -122,6 +127,8 @@ export interface SyncState {
   readonly paritySkips?: Readonly<Record<string, string>> | undefined;
   /** Latest cached linux-x64 server archive built on this host for fleet rollout. */
   readonly fleetArtifact?: FleetArtifactRecord | undefined;
+  /** Latest unified desktop + server release published to the local HTTPS update feed. */
+  readonly updateFeed?: UpdateFeedRecord | undefined;
   /** Per-host last synced commit and version. */
   readonly fleetHosts?: Readonly<Record<string, FleetHostSyncRecord>> | undefined;
   /** Per-CI-host last synced MarsCode payload commit SHA. */
@@ -244,7 +251,8 @@ export type TargetDecision =
         | "filtered"
         | "flag-skipped"
         | "burst-coalesced"
-        | "non-desktop-host";
+        | "non-desktop-host"
+        | "feed-delivered";
       readonly detail?: string;
     };
 
@@ -265,6 +273,8 @@ export interface PlanSyncInput {
   readonly skipApp: boolean;
   readonly skipFleet?: boolean | undefined;
   readonly fleetHosts?: ReadonlyArray<FleetHostConfig> | undefined;
+  readonly updateFeed?: UpdateFeedConfig | undefined;
+  readonly updateFeedManifestExists?: boolean | undefined;
   readonly skipCiHosts?: boolean | undefined;
   readonly ciHosts?: ReadonlyArray<CiHostSyncConfig> | undefined;
   readonly only?: ReadonlySet<string> | undefined;
@@ -281,6 +291,7 @@ export interface SyncPlan {
     readonly decision: TargetDecision;
   }>;
   readonly appImage: TargetDecision;
+  readonly updateFeed?: TargetDecision | undefined;
   readonly fleet: FleetSyncPlan;
   readonly ciHosts: CiHostsSyncPlan;
   readonly needsWorktreeUpdate: boolean;
@@ -345,7 +356,24 @@ export function planSync(input: PlanSyncInput): SyncPlan {
     return { target, decision: { action: "skip", reason: "unchanged" } as const };
   });
 
-  const appImage = planAppImageTarget(input, onlySet, getChanged);
+  const updateFeed = planUpdateFeedSync({
+    headSha: input.headSha,
+    state: input.state,
+    updateFeed: input.updateFeed,
+    fleetHosts: input.fleetHosts ?? [],
+    manifestExists: input.updateFeedManifestExists === true,
+    only: onlySet,
+    skipApp: input.skipApp,
+    skipFleet: input.skipFleet === true,
+    force: input.force,
+    jobsBehind: input.jobsBehind,
+    desktopHost: input.desktopHost,
+    getChanged,
+    matchesDesktopSource: matchesAppImageSource,
+  });
+  const appImage: TargetDecision = input.updateFeed
+    ? { action: "skip", reason: "feed-delivered", detail: "managed by update-feed" }
+    : planAppImageTarget(input, onlySet, getChanged);
   const fleet = planFleetSync({
     headSha: input.headSha,
     state: input.state,
@@ -368,10 +396,12 @@ export function planSync(input: PlanSyncInput): SyncPlan {
   });
 
   const anyBinaryToBuild = binaries.some((item) => item.decision.action === "build");
+  const needsFeedBuild = updateFeed?.action === "build";
   const needsWorktreeUpdate =
-    anyBinaryToBuild || appImage.action === "build" || fleet.needsLinuxBuild;
+    anyBinaryToBuild || appImage.action === "build" || needsFeedBuild || fleet.needsLinuxBuild;
   const needsNodeWorkspace =
     appImage.action === "build" ||
+    needsFeedBuild ||
     fleet.needsLinuxBuild ||
     binaries.some(
       (item) => item.decision.action === "build" && item.target.kind !== "guard-protocol",
@@ -387,7 +417,15 @@ export function planSync(input: PlanSyncInput): SyncPlan {
     }
   }
 
-  return { binaries, appImage, fleet, ciHosts, needsWorktreeUpdate, needsInstall };
+  return {
+    binaries,
+    appImage,
+    ...(updateFeed ? { updateFeed } : {}),
+    fleet,
+    ciHosts,
+    needsWorktreeUpdate,
+    needsInstall,
+  };
 }
 
 function planAppImageTarget(
@@ -433,58 +471,4 @@ function planAppImageTarget(
     return { action: "build", reason: "changed", sinceSha: lastSha };
   }
   return { action: "skip", reason: "unchanged" };
-}
-
-export function parseGlibcVersionFromLdd(lddStdout: string): string | null {
-  const firstLine = lddStdout.split(/\r?\n/, 1)[0]?.trim() ?? "";
-  const match = /(\d+\.\d+)\s*$/.exec(firstLine);
-  return match?.[1] ?? null;
-}
-
-export function prependPathDirs(
-  existingPath: string | undefined,
-  preferredDirs: ReadonlyArray<string>,
-): string {
-  const current = (existingPath ?? "").split(":").filter(Boolean);
-  const seen = new Set<string>();
-  const merged: string[] = [];
-  for (const dir of [...preferredDirs, ...current]) {
-    if (!dir || seen.has(dir)) continue;
-    seen.add(dir);
-    merged.push(dir);
-  }
-  return merged.join(":");
-}
-
-export function buildDesktopArtifactEnv(
-  baseEnv: Readonly<Record<string, string | undefined>>,
-  options: {
-    readonly homeDir: string;
-    readonly tmpDir: string;
-    readonly hostGlibcVersion: string | null;
-    readonly extraPathDirs?: ReadonlyArray<string>;
-  },
-): Record<string, string> {
-  const env: Record<string, string> = {};
-  for (const [key, value] of Object.entries(baseEnv)) {
-    if (value !== undefined) env[key] = value;
-  }
-  // Host-level CARGO_TARGET_DIR redirects resource-monitor output away from build-desktop-artifact.ts.
-  delete env.CARGO_TARGET_DIR;
-  // Keep desktop artifact output pinned to <worktree>/release/.
-  delete env.T3CODE_DESKTOP_OUTPUT_DIR;
-  delete env.T3CODE_DESKTOP_MOCK_UPDATES;
-  env.TMPDIR = options.tmpDir;
-  env.VP_GIT_HOOKS = "0";
-  if (!env.T3CODE_LINUX_GLIBC_CEILING && options.hostGlibcVersion) {
-    env.T3CODE_LINUX_GLIBC_CEILING = options.hostGlibcVersion;
-  }
-  env.PATH = prependPathDirs(env.PATH, [
-    ...(options.extraPathDirs ?? []),
-    NodePath.join(options.homeDir, ".local", "share", "ship-queue-ci", "bin"),
-    NodePath.join(options.homeDir, ".local", "share", "vite-plus", "bin"),
-    NodePath.join(options.homeDir, ".vite-plus", "bin"),
-    NodePath.join(options.homeDir, ".cargo", "bin"),
-  ]);
-  return env;
 }
