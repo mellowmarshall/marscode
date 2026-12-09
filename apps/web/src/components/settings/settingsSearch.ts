@@ -513,14 +513,6 @@ export const SETTINGS_SEARCH_ITEMS = [
     targetId: "security-active-grants",
   },
   {
-    id: "security-guard-alerts",
-    title: msg("Host-guard alerts"),
-    to: "/settings/security",
-    requiredPlugin: "hostGuards",
-    searchTerms: [msg("host guards notification sound approval modal override security")],
-    targetId: "security-host-guards",
-  },
-  {
     id: "security-deploy-auto",
     title: msg("Auto-deploy"),
     to: "/settings/security",

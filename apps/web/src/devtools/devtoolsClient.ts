@@ -2,7 +2,6 @@
  * Authenticated HTTP and SSE client for `/api/devtools/*` across local and linked environments.
  * JSON calls use cookie / Bearer / DPoP headers; only EventSource streams use media wsTicket.
  */
-import { useAtomValue } from "@effect/atom-react";
 import { RemoteEnvironmentAuthorization } from "@t3tools/client-runtime/authorization";
 import type { PreparedHttpAuthorization } from "@t3tools/client-runtime/connection";
 import { ManagedRelay } from "@t3tools/client-runtime/relay";
@@ -16,7 +15,7 @@ import type { EnvironmentId } from "@t3tools/contracts";
 import { msg } from "gt-react";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
-import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
+import { Atom, AtomRegistry } from "effect/reactivity";
 
 import { m } from "~/i18n/messages";
 import { connectionAtomRuntime } from "../connection/runtime";
@@ -29,7 +28,6 @@ import {
 } from "./devtoolsState";
 
 const DEVTOOLS_BASE_PATH = "/api/devtools";
-const ACCESS_RETRY_INTERVAL_MS = 10_000;
 
 export interface DevtoolsCapabilities {
   readonly host: string;
@@ -91,31 +89,6 @@ const devtoolsStreamAccessAtom = Atom.family((environmentId: EnvironmentId) =>
     })
     .pipe(Atom.setIdleTTL(60_000), Atom.withLabel(`devtools-stream-access:${environmentId}`)),
 );
-
-const retryingDevtoolsStreamAccessAtom = Atom.family((environmentId: EnvironmentId) =>
-  Atom.make((get) => {
-    const access = devtoolsStreamAccessAtom(environmentId);
-    const result = get(access);
-    if (AsyncResult.isFailure(result)) {
-      const timer = setTimeout(() => get.refresh(access), ACCESS_RETRY_INTERVAL_MS);
-      get.addFinalizer(() => clearTimeout(timer));
-    }
-    return result;
-  }),
-);
-
-const EMPTY_ACCESS_ATOM = Atom.make(AsyncResult.initial<DeviceHubAccess, never>()).pipe(
-  Atom.withLabel("devtools-stream-access:empty"),
-);
-
-export function useDevtoolsStreamAccess(
-  environmentId: EnvironmentId | null,
-): DeviceHubAccess | null {
-  const result = useAtomValue(
-    environmentId === null ? EMPTY_ACCESS_ATOM : retryingDevtoolsStreamAccessAtom(environmentId),
-  );
-  return AsyncResult.isSuccess(result) ? result.value : null;
-}
 
 export function refreshDevtoolsStreamAccess(environmentId: EnvironmentId): void {
   appAtomRegistry.refresh(devtoolsStreamAccessAtom(environmentId));

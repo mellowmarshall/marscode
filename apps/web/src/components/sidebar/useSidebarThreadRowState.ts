@@ -19,7 +19,6 @@ import { useThreadHasUnsentDraft } from "../../composerDraftStore";
 import { contextMenuSourceOf } from "../../contextMenuSource";
 import { useShowSidebarJobStatus } from "../../devtools/devtoolsPreferences";
 import { useThreadJobStatus } from "../../devtools/jobs/jobsStore";
-import { useThreadDevtoolsApprovalStatus } from "../../devtools/useThreadDevtoolsApprovals";
 import { discardComposerDraft } from "../../lib/discardComposerDraft";
 import { useOpenPrLink } from "../../lib/openPullRequestLink";
 import { useRightPanelStore } from "../../rightPanelStore";
@@ -134,18 +133,7 @@ export function useSidebarThreadRowState(props: SidebarThreadRowProps) {
     : null;
 
   const isUnread = hasUnseenCompletion({ ...thread, lastVisitedAt });
-  const devtoolsApproval = useThreadDevtoolsApprovalStatus({
-    environmentId: thread.environmentId,
-    threadId: thread.id,
-    enabled: leaseLiveStatus,
-  });
-  const baseStatus = resolveSidebarRowStatus({ ...thread, lastVisitedAt });
-  const status =
-    devtoolsApproval.hasApproval && baseStatus !== "approval" && baseStatus !== "input"
-      ? "approval"
-      : baseStatus;
-  const approvalExpiresAt =
-    status === "approval" && baseStatus !== "approval" ? devtoolsApproval.earliestExpiresAt : null;
+  const status = resolveSidebarRowStatus({ ...thread, lastVisitedAt });
   const [showSidebarJobStatus] = useShowSidebarJobStatus();
   const jobStatus = useThreadJobStatus({
     environmentId: thread.environmentId,
@@ -366,7 +354,6 @@ export function useSidebarThreadRowState(props: SidebarThreadRowProps) {
       modelLabel,
       isUnread,
       status,
-      approvalExpiresAt,
       jobStatus,
       isWoke,
       shouldRecede,

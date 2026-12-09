@@ -1,4 +1,3 @@
-import { expandDepHolds } from "@t3tools/client-runtime/state/devtools-dep-holds";
 import type { EnvironmentId } from "@t3tools/contracts";
 import { T, Var, useGT } from "gt-react";
 import { PackageIcon, RefreshCwIcon } from "lucide-react";
@@ -8,12 +7,13 @@ import { Button } from "../components/ui/button";
 import { fetchDevtoolsJson } from "./devtoolsClient";
 import {
   depScanKey,
+  expandDepHolds,
   markRepoDepsDeciding,
   markRepoDepsScanning,
   refreshSharedShipQueueDeps,
+  sanitizeDepDisplayText,
 } from "./devtoolsDepsStore";
 import type { ShipQueueDepRepoSummary } from "./devtoolsShipQueueTypes";
-import { sanitizeApprovalDisplayText } from "./threadApprovals";
 
 interface ShipQueueDepsStripProps {
   readonly environmentId: EnvironmentId;
@@ -80,15 +80,14 @@ export function ShipQueueDepsStrip({
     });
     if (!res.ok || res.data?.ok === false) {
       onError(
-        sanitizeApprovalDisplayText(res.data?.error ?? res.error, 240) ||
+        sanitizeDepDisplayText(res.data?.error ?? res.error, 240) ||
           gt`Failed to start dependency scan.`,
       );
       return;
     }
     if (res.data?.data?.started === false) {
       onError(
-        sanitizeApprovalDisplayText(res.data.data.reason, 240) ||
-          gt`The dependency scan did not start.`,
+        sanitizeDepDisplayText(res.data.data.reason, 240) || gt`The dependency scan did not start.`,
       );
       return;
     }
@@ -108,7 +107,7 @@ export function ShipQueueDepsStrip({
     );
     if (!res.ok || res.data?.ok === false) {
       onError(
-        sanitizeApprovalDisplayText(res.data?.error ?? res.error, 240) ||
+        sanitizeDepDisplayText(res.data?.error ?? res.error, 240) ||
           gt`Failed to submit dependency decision.`,
       );
       return;
@@ -222,12 +221,12 @@ export function ShipQueueDepsStrip({
                 ) : null}
                 {vulnSummary ? (
                   <span className="truncate font-mono text-2xs text-destructive-foreground">
-                    {sanitizeApprovalDisplayText(vulnSummary, 120)}
+                    {sanitizeDepDisplayText(vulnSummary, 120)}
                   </span>
                 ) : null}
                 {item.error || item.attemptError ? (
                   <span className="truncate text-2xs text-destructive-foreground">
-                    {sanitizeApprovalDisplayText(item.attemptError ?? item.error, 120)}
+                    {sanitizeDepDisplayText(item.attemptError ?? item.error, 120)}
                   </span>
                 ) : null}
               </div>

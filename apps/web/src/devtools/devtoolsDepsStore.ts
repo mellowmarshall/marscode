@@ -3,7 +3,6 @@
  * Keeps thread approvals, sidebar indicators, and Ship Queue rows in lockstep without per-thread polling.
  */
 import { useSyncExternalStore } from "react";
-import { expandDepHolds } from "@t3tools/client-runtime/state/devtools-dep-holds";
 import type { EnvironmentId } from "@t3tools/contracts";
 
 import {
@@ -11,8 +10,68 @@ import {
   hasConnectedEnvironment,
   subscribeEnvironmentConnected,
 } from "./devtoolsClient";
-import type { ShipQueueDepsPayload } from "./devtoolsShipQueueTypes";
+import type {
+  ShipQueueDepRepoSummary,
+  ShipQueueDepsPayload,
+  ShipQueueJob,
+} from "./devtoolsShipQueueTypes";
 import { ensureCapabilities } from "./devtoolsStreams";
+
+const CONTROL_AND_BIDI_RE =
+  /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff\u{e0000}-\u{e007f}]/gu;
+const ACTIVE_DEP_ATTEMPT_STATES = new Set([
+  "preparing",
+  "ready",
+  "failed",
+  "merging",
+  "cancelling",
+]);
+
+export function sanitizeDepDisplayText(raw: string | null | undefined, maxLen = 280): string {
+  if (!raw) return "";
+  const cleaned = raw.replace(CONTROL_AND_BIDI_RE, " ").replace(/\s+/g, " ").trim();
+  return cleaned.length > maxLen ? `${cleaned.slice(0, maxLen - 1)}…` : cleaned;
+}
+
+export function expandDepHolds(
+  depsRepos: ReadonlyArray<ShipQueueDepRepoSummary>,
+): ReadonlyArray<ShipQueueDepRepoSummary> {
+  return depsRepos.flatMap((h) =>
+    h.checkoutHolds && h.checkoutHolds.length > 0 ? h.checkoutHolds : [h],
+  );
+}
+
+export function findActionableDepHoldForJob(
+  job: Pick<ShipQueueJob, "repo" | "worktree" | "state" | "display_state" | "waiting_for">,
+  depsRepos: ReadonlyArray<ShipQueueDepRepoSummary>,
+): ShipQueueDepRepoSummary | null {
+  const rawState = (job.state ?? job.display_state ?? "").toLowerCase();
+  if (
+    !/^(queued|pending|running|active|waiting|ci|pushed|parked|needs-root|deploy)/.test(rawState)
+  ) {
+    return null;
+  }
+  const waitingFor = job.waiting_for?.trim().toLowerCase();
+  if (waitingFor && waitingFor !== "dependencies") return null;
+  const jobRepo = (job.repo ?? "").trim().toLowerCase();
+  if (!jobRepo) return null;
+  for (const hold of expandDepHolds(depsRepos)) {
+    if (hold.holding !== true) continue;
+    if (hold.attemptStatus && ACTIVE_DEP_ATTEMPT_STATES.has(hold.attemptStatus)) continue;
+    const target = hold.repo.trim().toLowerCase();
+    if (!target) continue;
+    const repoMatches =
+      jobRepo === target ||
+      jobRepo.replaceAll("/", "_") === target.replaceAll("/", "_") ||
+      jobRepo.endsWith(`/${target}`);
+    if (!repoMatches) continue;
+    if (hold.reportScope === "checkout" && hold.checkoutPath && job.worktree) {
+      if (job.worktree.replace(/\/+$/, "") !== hold.checkoutPath.replace(/\/+$/, "")) continue;
+    }
+    return hold;
+  }
+  return null;
+}
 
 export interface SharedShipQueueDepsSnapshot {
   readonly payload: ShipQueueDepsPayload | null;
@@ -296,48 +355,4 @@ export function useSharedShipQueueDeps(
     entry ? entry.getSnapshot : EMPTY_GET,
     EMPTY_GET,
   );
-}
-
-/**
- * Passive observer for cached dependency-hold snapshots. Never initiates `/approvals/pending` fetches
- * on its own (active polling is gated on live ship-queue jobs in `DevtoolsApprovalWatcher`).
- */
-export function usePassiveShipQueueDeps(
-  environmentId: EnvironmentId | null,
-  enabled = true,
-): SharedShipQueueDepsSnapshot {
-  const entry = enabled && environmentId ? getOrCreateEntry(environmentId) : null;
-  return useSyncExternalStore(
-    entry ? entry.subscribePassive : EMPTY_SUBSCRIBE,
-    entry ? entry.getSnapshot : EMPTY_GET,
-    EMPTY_GET,
-  );
-}
-
-const FALSE_GET = () => false;
-
-/**
- * Boolean selector for sidebar rows: passively watches cached holds without triggering fetches
- * or per-row re-renders when no actionable dependency hold exists.
- */
-export function useHasPassiveShipQueueDepHold(
-  environmentId: EnvironmentId | null,
-  enabled: boolean,
-  isActionable: (repo: NonNullable<ShipQueueDepsPayload["repos"]>[number]) => boolean,
-): boolean {
-  const entry = enabled && environmentId ? getOrCreateEntry(environmentId) : null;
-  return useSyncExternalStore(
-    entry ? entry.subscribePassive : EMPTY_SUBSCRIBE,
-    entry ? () => (entry.snapshot.payload?.repos ?? []).some(isActionable) : FALSE_GET,
-    FALSE_GET,
-  );
-}
-
-export function _resetDepsStoreForTests(): void {
-  for (const entry of entries.values()) {
-    entry.inFlight?.abort();
-    stopScanPoll(entry);
-    entry.unsubConnect?.();
-  }
-  entries.clear();
 }

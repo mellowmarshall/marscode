@@ -27,7 +27,7 @@
       "apps/web/src/index.css",
       "apps/web/src/components/ui/*.tsx"
     ],
-    "hash": "3e8f0e97cf9fa05d"
+    "hash": "bab4e191f63c8d92"
   },
   "ship-queue.gif": {
     "sources": [
@@ -38,7 +38,7 @@
       "apps/web/src/index.css",
       "apps/web/src/components/ui/*.tsx"
     ],
-    "hash": "3e8f0e97cf9fa05d"
+    "hash": "bab4e191f63c8d92"
   },
   "reaper.webp": {
     "sources": [
@@ -78,7 +78,7 @@
       "apps/web/src/index.css",
       "apps/web/src/components/ui/*.tsx"
     ],
-    "hash": "d77b9590b86f83ad"
+    "hash": "5c69b10e53e2c8e6"
   },
   "cite.gif": {
     "sources": [
@@ -101,15 +101,13 @@
       "apps/web/src/components/sidebar/useSidebarThreadRowState.ts",
       "apps/web/src/devtools/ThreadGrantKeyBadge.tsx",
       "apps/web/src/devtools/jobs/jobsStore.ts",
-      "apps/web/src/devtools/useThreadDevtoolsApprovals.ts",
-      "apps/web/src/devtools/threadApprovals.ts",
       "apps/web/test/readme/sidebar.media.tsx",
       "apps/web/test/readme/readmeMediaFixtures.ts",
       "apps/web/src/index.css",
       "apps/web/src/components/ui/*.tsx",
       "apps/web/test/readme/readmeMediaCapture.tsx"
     ],
-    "hash": "8e683bfc1fb4c32a"
+    "hash": "51a723319bd1a42b"
   },
   "approval-glow.gif": {
     "sources": [
@@ -123,15 +121,13 @@
       "apps/web/src/components/sidebar/useSidebarThreadRowState.ts",
       "apps/web/src/devtools/ThreadGrantKeyBadge.tsx",
       "apps/web/src/devtools/jobs/jobsStore.ts",
-      "apps/web/src/devtools/useThreadDevtoolsApprovals.ts",
-      "apps/web/src/devtools/threadApprovals.ts",
       "apps/web/test/readme/sidebar.media.tsx",
       "apps/web/test/readme/readmeMediaFixtures.ts",
       "apps/web/src/index.css",
       "apps/web/src/components/ui/*.tsx",
       "apps/web/test/readme/readmeMediaCapture.tsx"
     ],
-    "hash": "8e683bfc1fb4c32a"
+    "hash": "51a723319bd1a42b"
   },
   "permission-key.webp": {
     "sources": [
@@ -145,15 +141,13 @@
       "apps/web/src/components/sidebar/useSidebarThreadRowState.ts",
       "apps/web/src/devtools/ThreadGrantKeyBadge.tsx",
       "apps/web/src/devtools/jobs/jobsStore.ts",
-      "apps/web/src/devtools/useThreadDevtoolsApprovals.ts",
-      "apps/web/src/devtools/threadApprovals.ts",
       "apps/web/test/readme/sidebar.media.tsx",
       "apps/web/test/readme/readmeMediaFixtures.ts",
       "apps/web/src/index.css",
       "apps/web/src/components/ui/*.tsx",
       "apps/web/test/readme/readmeMediaCapture.tsx"
     ],
-    "hash": "8e683bfc1fb4c32a"
+    "hash": "51a723319bd1a42b"
   },
   "fleet-icon.webp": {
     "sources": [
@@ -164,7 +158,7 @@
       "apps/web/src/components/ui/*.tsx",
       "apps/web/test/readme/readmeMediaCapture.tsx"
     ],
-    "hash": "1213a86a7db7c682"
+    "hash": "545e36206d8d622c"
   },
   "thread-jobs.webp": {
     "sources": [
@@ -179,7 +173,7 @@
       "apps/web/src/components/ui/*.tsx",
       "apps/web/test/readme/readmeMediaCapture.tsx"
     ],
-    "hash": "f009f93568cdaf54"
+    "hash": "23a4df092e960a1b"
   },
   "job-health.gif": {
     "sources": [
@@ -194,20 +188,19 @@
       "apps/web/src/components/ui/*.tsx",
       "apps/web/test/readme/readmeMediaCapture.tsx"
     ],
-    "hash": "f009f93568cdaf54"
+    "hash": "23a4df092e960a1b"
   },
   "approval-plan.webp": {
     "sources": [
       "apps/web/src/components/chat/TimelinePendingApprovalRow.tsx",
       "apps/web/src/components/chat/ComposerPendingApprovalActions.tsx",
-      "apps/web/src/devtools/threadApprovals.ts",
       "apps/web/test/readme/sidebar.media.tsx",
       "apps/web/test/readme/readmeMediaFixtures.ts",
       "apps/web/src/index.css",
       "apps/web/src/components/ui/*.tsx",
       "apps/web/test/readme/readmeMediaCapture.tsx"
     ],
-    "hash": "f70994fadafab7ca"
+    "hash": "7632536746f03a38"
   },
   "ship-steps.webp": {
     "sources": [

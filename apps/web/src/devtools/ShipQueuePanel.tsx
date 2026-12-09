@@ -16,7 +16,11 @@ import {
 } from "../components/ui/select";
 import "./devtoolsSurface.css";
 import type { ShipQueueJob } from "./devtoolsShipQueueTypes";
-import { refreshSharedShipQueueDeps, useSharedShipQueueDeps } from "./devtoolsDepsStore";
+import {
+  findActionableDepHoldForJob,
+  refreshSharedShipQueueDeps,
+  useSharedShipQueueDeps,
+} from "./devtoolsDepsStore";
 import { DevtoolsErrorBoundary } from "./DevtoolsErrorBoundary";
 import { DevtoolsStateBanner } from "./DevtoolsStateBanner";
 import type { JobCernoVerdict } from "./jobs/jobTypes";
@@ -33,7 +37,6 @@ import {
   ShipQueueTableRow,
 } from "./ShipQueueTableRow";
 import { ShipQueueDepsStrip } from "./ShipQueueDepsStrip";
-import { findActionableDepHoldForJob } from "@t3tools/client-runtime/state/devtools-dep-holds";
 
 const ShipQueueLogModal = lazy(() => import("./ShipQueueLogModal"));
 
