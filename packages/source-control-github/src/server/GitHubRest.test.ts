@@ -225,6 +225,9 @@ describe("GitHubRest", () => {
         process: {
           run: (input) => {
             expect(input.command).toBe("gh");
+            if (input.args[0] === "config" && input.args[2] === "user") {
+              return Effect.succeed(TestSourceControlHost.processOutput("bilal\n"));
+            }
             if (input.args[0] === "config") {
               expect(input.args).toEqual(["config", "get", "http_unix_socket"]);
               return Effect.succeed(TestSourceControlHost.processOutput(`${socketPath}\n`));
@@ -631,23 +634,31 @@ describe("GitHubCredentials", () => {
       expect(calls).toBe(2);
     }).pipe(
       Effect.provide(
-        credentialsWith(() =>
-          ++calls === 1
-            ? Effect.fail(
-                new VcsProcessTimeoutError({
-                  operation: "GitHubCredentials.get",
-                  command: "gh",
-                  cwd: "/",
-                  timeoutMs: 10_000,
-                }),
-              )
-            : Effect.succeed({
+        credentialsWith((input) =>
+          input.args[0] === "config"
+            ? Effect.succeed({
                 exitCode: ChildProcessSpawner.ExitCode(0),
-                stdout: "token\n",
+                stdout: "",
                 stderr: "",
                 stdoutTruncated: false,
                 stderrTruncated: false,
-              }),
+              })
+            : ++calls === 1
+              ? Effect.fail(
+                  new VcsProcessTimeoutError({
+                    operation: "GitHubCredentials.get",
+                    command: "gh",
+                    cwd: "/",
+                    timeoutMs: 10_000,
+                  }),
+                )
+              : Effect.succeed({
+                  exitCode: ChildProcessSpawner.ExitCode(0),
+                  stdout: "token\n",
+                  stderr: "",
+                  stdoutTruncated: false,
+                  stderrTruncated: false,
+                }),
         ),
       ),
     );
