@@ -19,6 +19,7 @@ import {
   isThreadWokeUnseen,
   type ThreadSnoozeShell,
 } from "./threadSettled.ts";
+import { planThreadUndo } from "./threadUndo.ts";
 
 const NOW = "2026-04-10T12:00:00.000Z";
 const SNOOZED_AT = "2026-04-10T09:00:00.000Z";
@@ -539,4 +540,20 @@ it("dismisses a wake at its timestamp without hiding a later wake", () => {
   expect(isThreadWokeUnseen(state)).toBe(true);
   expect(isThreadWokeUnseen({ ...state, lastVisitedAt: firstWake })).toBe(false);
   expect(isThreadWokeUnseen({ ...state, lastVisitedAt: firstWake, wokeAt: NOW })).toBe(true);
+});
+
+describe("planThreadUndo", () => {
+  it("restores a pinned thread's active order before its pin when undoing settle", () => {
+    const pinned = {
+      pinnedAt: SNOOZED_AT,
+      pinOrderKey: "p1",
+      activeOrderKey: "a1",
+      unsettledAt: null,
+    };
+    expect(planThreadUndo("settle", pinned)).toEqual([
+      { action: "unsettle", restoreUnsettledAt: null },
+      { action: "reorderActive", orderKey: "a1" },
+      { action: "pin", orderKey: "p1" },
+    ]);
+  });
 });

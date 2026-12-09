@@ -14,6 +14,9 @@ const GENERATED_FILE_NAMES = new Set([
   "go.sum",
   "composer.lock",
   "Gemfile.lock",
+  "pdm.lock",
+  "Package.resolved",
+  ".terraform.lock.hcl",
 ]);
 const GENERATED_DIRECTORIES = new Set([
   "__snapshots__",
