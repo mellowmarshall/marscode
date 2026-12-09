@@ -1,4 +1,5 @@
 import { cutLineNoteStart } from "@t3tools/shared/diffCutLines";
+import { diffChangeMarker, findDiffExcerpt } from "@t3tools/shared/reviewCommentFormat";
 import type { NativeReviewDiffRow, NativeReviewDiffTheme } from "../diffs/nativeReviewDiffSurface";
 import type { NativeReviewDiffFile } from "../diffs/nativeReviewDiffTypes";
 import * as Arr from "effect/Array";
@@ -30,12 +31,6 @@ const NATIVE_RGBA_COLOR =
   /^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)$/;
 
 export const NATIVE_REVIEW_DIFF_CONTENT_WIDTH = 2_800;
-
-function diffChangeMarker(change: "context" | "add" | "delete"): string {
-  if (change === "add") return "+";
-  if (change === "delete") return "-";
-  return " ";
-}
 
 export function buildNativeReviewSnippetRows(
   comment: Pick<ReviewInlineComment, "id" | "diff" | "fenceLanguage">,
@@ -170,8 +165,7 @@ interface PreparedNativeReviewFileRows {
   readonly filePath: string;
   /** One diff marker per source line, to match a note's excerpt against. */
   readonly changeMarkers: string;
-  readonly lineCount: number;
-  readonly truncated: boolean;
+  readonly lines: ReadonlyArray<ReviewRenderableLineRow>;
   readonly rows: ReadonlyArray<NativeReviewDiffRow>;
   readonly commentTargetsByRowId: ReadonlyMap<string, NativeReviewDiffCommentTarget>;
   readonly rowIdByCommentLineId: ReadonlyMap<string, string>;
@@ -493,8 +487,7 @@ function prepareFileRows(file: ReviewRenderableFile): PreparedNativeReviewFileRo
     fileId: file.id,
     filePath: file.path,
     changeMarkers: lineRows.map((line) => diffChangeMarker(line.change)).join(""),
-    lineCount: lineRows.length,
-    truncated: sourceRows !== file.rows,
+    lines: lineRows,
     // Pair source lines before inserting comments so comment rows cannot affect matching.
     rows: addNativeWordDiffRanges(rows, lineRows),
     commentTargetsByRowId,
@@ -520,8 +513,10 @@ function insertFileComments(
 
   const commentsByEndIndex = new Map<number, ReviewInlineComment[]>();
   for (const comment of comments) {
-    if (file.truncated && comment.startIndex >= file.lineCount) continue;
-    const endIndex = Math.min(comment.endIndex, file.lineCount - 1);
+    // A refresh can move the quoted lines; follow them before trusting the stored indices.
+    const found = findDiffExcerpt(file.lines, comment.diff, comment.startIndex) ?? comment;
+    if (found.startIndex >= file.lines.length) continue;
+    const endIndex = Math.min(found.endIndex, file.lines.length - 1);
     if (endIndex < 0) continue;
     const existing = commentsByEndIndex.get(endIndex);
     if (existing) {
@@ -609,7 +604,7 @@ function pickCommentedFile(
     return prefix.length > 0 && sides.startsWith(prefix);
   });
   if (matches.length === 1) return matches[0]!;
-  return files.find((file) => file.lineCount > comment.startIndex) ?? files[0]!;
+  return files.find((file) => file.lines.length > comment.startIndex) ?? files[0]!;
 }
 
 function buildCommentedNativeReviewDiffData(

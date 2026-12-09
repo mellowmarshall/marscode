@@ -1,5 +1,6 @@
 import type { FileDiffMetadata, SelectedLineRange, SelectionSide } from "@pierre/diffs";
 import { PullRequestContextMetadata, type PullRequestReviewPosition } from "@t3tools/contracts";
+import { diffChangeMarker, findDiffExcerpt } from "@t3tools/shared/reviewCommentFormat";
 import * as Schema from "effect/Schema";
 
 import { isLineInFileDiff } from "./components/pullRequest/pullRequestDiff.logic";
@@ -226,6 +227,9 @@ export function restoreDiffReviewCommentRange(
   fileDiff: FileDiffMetadata,
   comment: ReviewCommentContext,
 ): SelectedLineRange | null {
+  // A refresh can move the quoted lines; follow them before trusting the stored line numbers.
+  const moved = relocateDiffReviewComment(fileDiff, comment)?.selection;
+  if (moved) return moved;
   if (comment.selection) return comment.selection;
 
   const includeExpandedContext = !fileDiff.isPartial;
@@ -429,12 +433,6 @@ function getDiffRange(
   };
 }
 
-function getDiffChangeMarker(change: DiffReviewLine["change"]): string {
-  if (change === "add") return "+";
-  if (change === "delete") return "-";
-  return " ";
-}
-
 function formatDiffReviewRangeLabel(lines: ReadonlyArray<DiffReviewLine>): string {
   const firstLine = lines[0];
   const lastLine = lines.at(-1);
@@ -445,7 +443,7 @@ function formatDiffReviewRangeLabel(lines: ReadonlyArray<DiffReviewLine>): strin
     return lines.length === 1 ? "line" : `${lines.length} lines`;
   }
 
-  const firstMarker = getDiffChangeMarker(firstLine.change).trim();
+  const firstMarker = diffChangeMarker(firstLine.change).trim();
   const marker =
     firstMarker.length > 0 && lines.every((line) => line.change === firstLine.change)
       ? firstMarker
@@ -503,7 +501,7 @@ export function buildDiffReviewComment(input: {
     text: input.text.trim(),
     diff: [
       `@@ -${oldRange.start},${oldRange.count} +${newRange.start},${newRange.count} @@`,
-      ...selectedLines.map((line) => `${getDiffChangeMarker(line.change)}${line.content}`),
+      ...selectedLines.map((line) => `${diffChangeMarker(line.change)}${line.content}`),
     ].join("\n"),
     fenceLanguage: "diff",
     selection: {
@@ -513,6 +511,34 @@ export function buildDiffReviewComment(input: {
       endSide: input.range.endSide ?? input.range.side ?? "additions",
     },
   };
+}
+
+/** Moves a diff comment to the rows it quotes in a refreshed diff, or null when they are gone. */
+export function relocateDiffReviewComment(
+  fileDiff: FileDiffMetadata,
+  comment: ReviewCommentContext,
+): ReviewCommentContext | null {
+  const quoted = (diff: string) => diff.replace(/^@@.*(\n|$)/gm, "");
+  // Unmoved lines stay put, even when a repeated copy sits nearer the old row index.
+  const inPlace = comment.selection
+    ? buildDiffReviewComment({ ...comment, fileDiff, range: comment.selection })
+    : null;
+  if (inPlace && quoted(inPlace.diff) === quoted(comment.diff)) return inPlace;
+  const rows = buildDiffReviewLines(fileDiff, !fileDiff.isPartial);
+  const found = findDiffExcerpt(rows, comment.diff, comment.startIndex);
+  if (!found) return null;
+  const start = getDiffReviewSelectionPoint(rows[found.startIndex]!);
+  const end = getDiffReviewSelectionPoint(rows[found.endIndex]!);
+  if (!start || !end) return null;
+  return buildDiffReviewComment({
+    id: comment.id,
+    sectionId: comment.sectionId,
+    sectionTitle: comment.sectionTitle,
+    filePath: comment.filePath,
+    text: comment.text,
+    fileDiff,
+    range: { start: start.lineNumber, side: start.side, end: end.lineNumber, endSide: end.side },
+  });
 }
 
 export function buildReviewCommentRenderablePatch(comment: ReviewCommentContext): string {

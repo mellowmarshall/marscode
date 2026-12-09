@@ -4,6 +4,7 @@ import {
   collectComposerContextReferences,
   replaceComposerContextReferences,
 } from "@t3tools/shared/composerContextReferences";
+import { diffChangeMarker } from "@t3tools/shared/reviewCommentFormat";
 
 import type { ReviewRenderableLineRow } from "./reviewModel";
 import { msg } from "gt-react-native";
@@ -184,12 +185,6 @@ export function getReviewUnifiedLineNumber(line: ReviewRenderableLineRow): numbe
   return line.newLineNumber ?? line.oldLineNumber;
 }
 
-function getReviewChangeMarker(change: ReviewRenderableLineRow["change"]): string {
-  if (change === "add") return "+";
-  if (change === "delete") return "-";
-  return " ";
-}
-
 export function buildReviewCommentTarget(
   target: Pick<ReviewCommentTarget, "sectionId" | "sectionTitle" | "filePath" | "lines">,
   anchorIndex: number,
@@ -216,10 +211,10 @@ export function formatReviewSelectedRangeLabel(target: ReviewCommentTarget): str
     return lines.length === 1 ? "line" : `${lines.length} lines`;
   }
 
-  const firstMarker = getReviewChangeMarker(firstLine.change).trim();
+  const firstMarker = diffChangeMarker(firstLine.change).trim();
   const consistentMarker =
     lines.every((line) => line.change === firstLine.change) && firstMarker.length > 0
-      ? getReviewChangeMarker(firstLine.change)
+      ? diffChangeMarker(firstLine.change)
       : "";
 
   if (firstNumber === lastNumber) {
@@ -247,12 +242,12 @@ function getDiffHunkRange(
   };
 }
 
-function formatReviewSelectedDiff(target: ReviewCommentTarget): string {
+export function formatReviewSelectedDiff(target: ReviewCommentTarget): string {
   const selectedLines = getSelectedReviewCommentLines(target);
   const oldRange = getDiffHunkRange(selectedLines, "oldLineNumber");
   const newRange = getDiffHunkRange(selectedLines, "newLineNumber");
   const diffBody = selectedLines
-    .map((line) => `${getReviewChangeMarker(line.change)}${line.content}`)
+    .map((line) => `${diffChangeMarker(line.change)}${line.content}`)
     .join("\n");
 
   return [

@@ -63,6 +63,7 @@ export default function ReadOnlySourcePreview(props: {
       <div
         ref={wrapper}
         className="contents"
+        aria-keyshortcuts="Space Shift+Space"
         onCopy={copySelection}
         onPointerDown={(event) => selection.press(event.button !== 0 || event.shiftKey)}
         // Scrolling unmounts rows, and a selection made in the same task has not been reported yet.
