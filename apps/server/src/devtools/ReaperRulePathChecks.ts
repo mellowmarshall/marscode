@@ -7,7 +7,6 @@ import * as Effect from "effect/Effect";
 
 import * as ProcessRunner from "../processRunner.ts";
 
-/** Build output a checkout regenerates; the only rule targets allowed inside one. */
 const BUILD_OUTPUT_NAMES = new Set([
   "target",
   "cargo-target",
@@ -23,20 +22,78 @@ const BUILD_OUTPUT_NAMES = new Set([
   "__pycache__",
   ".venv",
 ]);
-const TMP_CACHE_NAMES = new Set([
+const CARGO_TARGET_RE = /^(?:cargo-target|[a-z0-9._-]+-target|target-[a-z0-9._-]+)$/i;
+const CARGO_TARGET_SUBDIRS = new Set([
+  "debug",
+  "release",
+  "deps",
+  "build",
+  "incremental",
+  "doc",
   "tmp",
-  "temp",
-  ".tmp",
+  "examples",
+  "flycheck0",
+]);
+const RUST_TARGET_TRIPLE_RE = /^[a-z0-9_]+-[a-z0-9_]+-[a-z0-9_]+(?:-[a-z0-9_]+)?$/;
+const TMP_NAMES = new Set(["tmp", "temp", ".tmp"]);
+const CACHE_DIR_NAMES = new Set([
   "cache",
   "caches",
   ".cache",
   "gocache",
   ".gocache",
+  "_cacache",
+  "cacache",
 ]);
-const NAMED_CACHE_RE = /^[a-z0-9._-]+-caches?$/i;
+const NAMED_CACHE_RE = /^[a-z0-9._-]+[-_]caches?$/i;
+
+function isCargoTargetDirName(name: string): boolean {
+  return name === "target" || CARGO_TARGET_RE.test(name);
+}
+
+function isAllowedCargoTargetSubpath(tail: ReadonlyArray<string>): boolean {
+  if (tail.length === 0) return true;
+  let index = 0;
+  if (RUST_TARGET_TRIPLE_RE.test(tail[0]!) && !CARGO_TARGET_SUBDIRS.has(tail[0]!)) {
+    index = 1;
+    if (tail.length < 2) return false;
+  }
+  return tail.slice(index).every((segment) => CARGO_TARGET_SUBDIRS.has(segment));
+}
+
+function isBuildOutputName(name: string): boolean {
+  return BUILD_OUTPUT_NAMES.has(name) || isCargoTargetDirName(name);
+}
+
+export function isCacheDirName(name: string): boolean {
+  return CACHE_DIR_NAMES.has(name.toLowerCase()) || NAMED_CACHE_RE.test(name);
+}
 
 export function isTmpOrCacheName(name: string): boolean {
-  return TMP_CACHE_NAMES.has(name) || NAMED_CACHE_RE.test(name);
+  return TMP_NAMES.has(name.toLowerCase()) || isCacheDirName(name);
+}
+
+function hasCargoManifestNear(checkout: string, targetDir: string): boolean {
+  return (
+    exists(NodePath.join(checkout, "Cargo.toml")) ||
+    exists(NodePath.join(NodePath.dirname(targetDir), "Cargo.toml"))
+  );
+}
+
+function isAllowedCheckoutBuildPath(checkout: string, relSegments: ReadonlyArray<string>): boolean {
+  if (relSegments.length === 0) return false;
+  const last = relSegments[relSegments.length - 1]!;
+  if (BUILD_OUTPUT_NAMES.has(last)) return true;
+  for (let i = 0; i < relSegments.length; i += 1) {
+    const segment = relSegments[i]!;
+    if (!isCargoTargetDirName(segment)) continue;
+    const tail = relSegments.slice(i + 1);
+    if (!isAllowedCargoTargetSubpath(tail)) continue;
+    if (segment === "target" || segment === "cargo-target") return true;
+    const targetDir = NodePath.join(checkout, ...relSegments.slice(0, i + 1));
+    if (hasCargoManifestNear(checkout, targetDir)) return true;
+  }
+  return false;
 }
 
 function isValidGitMarker(dotGitPath: string): boolean {
@@ -170,8 +227,11 @@ export async function gitRuleRefusal(
     return `Refusing active git checkout/worktree root: ${canonicalPath}`;
   }
   const isAllowedHomeCache = options?.allowUntrackedCheckoutRoot === checkout;
-  if (!isAllowedHomeCache && !BUILD_OUTPUT_NAMES.has(NodePath.basename(canonicalPath))) {
-    return `Refusing cleanup rule inside git checkout ${checkout}; only build output (${[...BUILD_OUTPUT_NAMES].join(", ")}) may be targeted there: ${canonicalPath}`;
+  const relFromCheckout = NodePath.relative(checkout, canonicalPath)
+    .split(NodePath.sep)
+    .filter(Boolean);
+  if (!isAllowedHomeCache && !isAllowedCheckoutBuildPath(checkout, relFromCheckout)) {
+    return `Refusing cleanup rule inside git checkout ${checkout}; only build output (${[...BUILD_OUTPUT_NAMES].join(", ")}, *-target, target-*) may be targeted there: ${canonicalPath}`;
   }
   if (isAllowedHomeCache && !isValidGitMarker(NodePath.join(checkout, ".git"))) {
     return null;
@@ -185,12 +245,35 @@ export async function gitRuleRefusal(
     : null;
 }
 
-/** Agent proposals under /data must end in build output, tmp, or cache; a user's own rule need not. */
-export function dataProposalRefusal(canonicalPath: string): string | null {
-  if (!canonicalPath.startsWith("/data/")) return null;
-  const last = NodePath.basename(canonicalPath);
-  if (BUILD_OUTPUT_NAMES.has(last) || isTmpOrCacheName(last)) return null;
-  const parent = NodePath.basename(NodePath.dirname(canonicalPath));
+export function dataProposalRefusal(
+  canonicalPath: string,
+  options?: { readonly canonicalHome?: string; readonly dataRoot?: string },
+): string | null {
+  const dataRoot = options?.dataRoot ?? "/data";
+  const prefix = dataRoot === "/" ? "/" : `${dataRoot}/`;
+  if (!canonicalPath.startsWith(prefix)) return null;
+  const segments = canonicalPath.slice(prefix.length).split("/").filter(Boolean);
+  if (segments.length === 0) {
+    return `Refusing proposed rule under /data that is not build output, tmp, or cache: ${canonicalPath}`;
+  }
+  const last = segments[segments.length - 1]!;
+  if (isBuildOutputName(last) || isTmpOrCacheName(last)) return null;
+  const parent = segments.length >= 2 ? segments[segments.length - 2]! : "";
   if (last === "archive-v0" && (parent === "uv" || parent === "uv-cache")) return null;
+  let ancestorStart = 0;
+  if (segments[0] === "Dev" && segments.length >= 3) {
+    const repoCandidate = segments[1]!;
+    const mirrorsHomeRepo =
+      options?.canonicalHome !== undefined &&
+      exists(NodePath.join(options.canonicalHome, "Dev", repoCandidate));
+    ancestorStart = mirrorsHomeRepo ? 2 : 1;
+  }
+  for (let i = ancestorStart; i < segments.length - 1; i += 1) {
+    const segment = segments[i]!;
+    if (isCacheDirName(segment)) return null;
+    if (isCargoTargetDirName(segment) && isAllowedCargoTargetSubpath(segments.slice(i + 1))) {
+      return null;
+    }
+  }
   return `Refusing proposed rule under /data that is not build output, tmp, or cache: ${canonicalPath}`;
 }

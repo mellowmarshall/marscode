@@ -12,8 +12,10 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as ServerConfig from "../../../config.ts";
-import * as ReaperPolicy from "../../../devtools/ReaperPolicy.ts";
+import * as ReaperPolicyStore from "../../../devtools/ReaperPolicyStore.ts";
+import { reaperAuditLogPath } from "../../../devtools/reaper/ReaperAuditLog.ts";
 import * as ReaperProposals from "../../../devtools/reaper/ReaperProposals.ts";
+import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
 import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as ProcessRunner from "../../../processRunner.ts";
 import * as ServerSettings from "../../../serverSettings.ts";
@@ -55,7 +57,8 @@ it.effect("queues the agent's proposed rules and writes accepted ones into the p
         issuedAt: 0,
       }),
       Layer.mock(ThreadManagement.ThreadManagementService)({
-        getThreadShell: () => Effect.succeed(liveThreadShell(threadId)),
+        getThreadShell: () =>
+          Effect.succeed(liveThreadShell(threadId, { runtimeMode: "approval-required" })),
       }),
     ).pipe(
       Layer.provideMerge(ServerSettings.layerTest()),
@@ -146,24 +149,25 @@ it.effect("queues the agent's proposed rules and writes accepted ones into the p
       // Accepting writes the rule turned off; the user turns it on.
       const afterAccept = yield* proposals.decide({ id: pending[0]!.id, decision: "accept" });
       expect(afterAccept.map((p) => p.path)).toEqual([tmpDir]);
-      expect(ReaperPolicy.readReaperPolicySync([], policyPath).rules).toEqual([
+      expect(ReaperPolicyStore.readReaperPolicySync([], policyPath).rules).toEqual([
         { path: cacheDir, maxAgeDays: 14, keepLatest: 2, enabled: false },
       ]);
 
       expect(yield* proposals.decide({ id: pending[1]!.id, decision: "reject" })).toEqual([]);
-      expect(ReaperPolicy.readReaperPolicySync([], policyPath).rules).toHaveLength(1);
+      expect(ReaperPolicyStore.readReaperPolicySync([], policyPath).rules).toHaveLength(1);
 
       const again = yield* proposals
         .decide({ id: pending[1]!.id, decision: "accept" })
         .pipe(Effect.flip);
       expect(again._tag).toBe("ReaperProposalNotFoundError");
 
-      // A rule the policy already holds is refused instead of queued twice.
       const duplicate = yield* proposals.propose({
         rules: [{ path: cacheDir, maxAgeDays: 7, keepLatest: 1, deletes: "x", safeBecause: "y" }],
       });
       expect(duplicate.queued).toEqual([]);
       expect(duplicate.refused[0]?.reason).toContain("already exists");
+      expect(duplicate.refused[0]?.reason).toContain("maxAgeDays=14");
+      expect(duplicate.refused[0]?.reason).toContain("keepLatest=2");
 
       // Accept fails closed on a policy it cannot read or parse: no rewrite, proposal kept.
       const [retry] = (yield* proposals.propose({
@@ -187,7 +191,7 @@ it.effect("queues the agent's proposed rules and writes accepted ones into the p
         "",
       ].join("\n");
       NodeFS.writeFileSync(policyPath, brokenHeader);
-      expect(ReaperPolicy.readReaperPolicySync([], policyPath).rules).toEqual([]);
+      expect(ReaperPolicyStore.readReaperPolicySync([], policyPath).rules).toEqual([]);
       const refusedHeader = yield* proposals
         .decide({ id: retry!.id, decision: "accept" })
         .pipe(Effect.flip);
@@ -290,7 +294,7 @@ it.effect(
           decision: "accept",
         });
         expect(afterFirst.map((p) => p.path)).toEqual([cacheB]);
-        const rulesAfterFirst = ReaperPolicy.readReaperPolicySync([], policyPath).rules;
+        const rulesAfterFirst = ReaperPolicyStore.readReaperPolicySync([], policyPath).rules;
         expect(rulesAfterFirst).toEqual([
           { path: staleSymlink, maxAgeDays: 7, keepLatest: 1, enabled: false },
           { path: cacheA, maxAgeDays: 14, keepLatest: 2, enabled: false },
@@ -315,7 +319,9 @@ it.effect(
         });
         expect(afterDup).toEqual([]);
         expect(
-          ReaperPolicy.readReaperPolicySync([], policyPath).rules.filter((r) => r.path === cacheB),
+          ReaperPolicyStore.readReaperPolicySync([], policyPath).rules.filter(
+            (r) => r.path === cacheB,
+          ),
         ).toHaveLength(1);
 
         // An invalid ENABLED rule in policy.toml must still fail closed on accept.
@@ -344,4 +350,459 @@ it.effect(
         expect(refusedEnabled.message).toContain("Refusing symlink cleanup rule path");
       }).pipe(Effect.provide(layer));
     }).pipe(Effect.scoped),
+);
+
+it.effect(
+  "allows full-access agents to list, upsert, tighten, and delete Reaper rules directly with audit logging while blocking hard-protected paths",
+  () =>
+    Effect.gen(function* () {
+      const root = NodeFS.realpathSync(
+        NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "reaper-direct-")),
+      );
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => NodeFS.rmSync(root, { recursive: true, force: true })),
+      );
+      const homeDir = NodePath.join(root, "home");
+      const policyPath = NodePath.join(root, "policy.toml");
+      const cacheDir = NodePath.join(homeDir, ".cache", "pip-build");
+      const renovateCache = NodePath.join(
+        homeDir,
+        ".local",
+        "share",
+        "ship-queue",
+        "dependencies",
+        "renovate-cache",
+      );
+      const repoDir = NodePath.join(homeDir, "Dev", "acme");
+      const cargoDebug = NodePath.join(repoDir, "cargo-target", "debug");
+      NodeFS.mkdirSync(cacheDir, { recursive: true });
+      NodeFS.mkdirSync(renovateCache, { recursive: true });
+      NodeFS.mkdirSync(NodePath.join(repoDir, ".git"), { recursive: true });
+      NodeFS.mkdirSync(cargoDebug, { recursive: true });
+      const sshDir = NodePath.join(homeDir, ".ssh");
+      NodeFS.mkdirSync(sshDir, { recursive: true });
+
+      const layerDependencies = Layer.mergeAll(
+        ReaperProposals.layerAt({ policyPath, homeDir }),
+        Layer.succeed(McpInvocationContext.McpInvocationContext, {
+          environmentId: EnvironmentId.make("environment:reaper-direct"),
+          requestNamespace: "provider:reaper-direct",
+          thread: {
+            threadId,
+            providerSessionId: "provider:reaper-direct",
+            providerInstanceId: ProviderInstanceId.make("codex"),
+          },
+          client: undefined,
+          capabilities: new Set(["orchestration" as const]),
+          issuedAt: 0,
+        }),
+        Layer.mock(ThreadManagement.ThreadManagementService)({
+          getThreadShell: () =>
+            Effect.succeed(
+              liveThreadShell(threadId, {
+                runtimeMode: "full-access",
+                interactionMode: "default",
+              }),
+            ),
+        }),
+      ).pipe(
+        Layer.provideMerge(ServerSettings.layerTest()),
+        Layer.provideMerge(ServerConfig.layerTest(root, { prefix: "reaper-direct-" })),
+        Layer.provideMerge(ProcessRunner.layer),
+        Layer.provideMerge(NodeServices.layer),
+      );
+
+      yield* Effect.gen(function* () {
+        const toolkit = yield* ReaperToolkit;
+        const config = yield* ServerConfig.ServerConfig;
+        const proposals = yield* ReaperProposals.ReaperProposals;
+        yield* TestClock.setTime(1_767_225_600_000);
+
+        const runTool = <T extends Parameters<typeof toolkit.handle>[0]>(
+          name: T,
+          params: Parameters<typeof toolkit.handle>[1],
+        ) =>
+          toolkit.handle(name, params as never).pipe(
+            Stream.unwrap,
+            Stream.runCollect,
+            Effect.map((parts) => parts.at(-1)?.result),
+          );
+
+        const queued = yield* proposals.propose({
+          rules: [
+            {
+              path: cacheDir,
+              maxAgeDays: 30,
+              keepLatest: 5,
+              deletes: "Old pip cache",
+              safeBecause: "Rebuilt by pip",
+            },
+          ],
+        });
+        expect(queued.queued).toHaveLength(1);
+
+        const upserted = yield* runTool("t3_reaper_rules_upsert", {
+          rules: [
+            {
+              path: cacheDir,
+              maxAgeDays: 30,
+              keepLatest: 4,
+              deletes: "Old pip build cache",
+              safeBecause: "Rebuilt on install",
+            },
+            {
+              path: renovateCache,
+              maxAgeDays: 14,
+              keepLatest: 2,
+              enabled: true,
+            },
+            {
+              path: repoDir,
+              maxAgeDays: 7,
+              keepLatest: 0,
+            },
+            {
+              path: sshDir,
+              maxAgeDays: 7,
+              keepLatest: 0,
+            },
+            {
+              path: config.dbPath,
+              maxAgeDays: 7,
+              keepLatest: 0,
+            },
+          ],
+        });
+        expect(upserted).toMatchObject({
+          applied: [
+            { path: cacheDir, action: "created", maxAgeDays: 30, keepLatest: 4, enabled: true },
+            {
+              path: renovateCache,
+              action: "created",
+              maxAgeDays: 14,
+              keepLatest: 2,
+              enabled: true,
+            },
+          ],
+          refused: [
+            { path: repoDir, reason: expect.stringContaining("git checkout") },
+            { path: sshDir, reason: expect.stringContaining("outside allowed cache/Dev") },
+            { path: config.dbPath, reason: expect.any(String) },
+          ],
+        });
+
+        expect(yield* proposals.list).toEqual([]);
+
+        const listed = yield* runTool("t3_reaper_rules_list", {});
+        expect(listed).toMatchObject({
+          policyPath,
+          rules: [
+            { path: cacheDir, maxAgeDays: 30, keepLatest: 4, enabled: true },
+            { path: renovateCache, maxAgeDays: 14, keepLatest: 2, enabled: true },
+          ],
+          proposals: [],
+        });
+
+        const tightened = yield* runTool("t3_reaper_rules_upsert", {
+          rules: [{ path: cacheDir, maxAgeDays: 7, keepLatest: 1 }],
+        });
+        expect(tightened).toEqual({
+          applied: [
+            {
+              path: cacheDir,
+              action: "updated",
+              maxAgeDays: 7,
+              keepLatest: 1,
+              enabled: true,
+              previous: { maxAgeDays: 30, keepLatest: 4, enabled: true },
+            },
+          ],
+          refused: [],
+        });
+
+        const proposedAuto = yield* runTool("t3_reaper_propose_rules", {
+          rules: [
+            {
+              path: cacheDir,
+              maxAgeDays: 3,
+              keepLatest: 0,
+              deletes: "Old pip cache entries",
+              safeBecause: "Rebuilt by pip",
+            },
+          ],
+        });
+        expect(proposedAuto).toEqual({
+          queued: [],
+          applied: [
+            {
+              path: cacheDir,
+              action: "updated",
+              maxAgeDays: 3,
+              keepLatest: 0,
+              enabled: true,
+              previous: { maxAgeDays: 7, keepLatest: 1, enabled: true },
+            },
+          ],
+          refused: [],
+        });
+
+        const deleted = yield* runTool("t3_reaper_rules_delete", {
+          paths: [renovateCache, "/tmp/does-not-exist-reaper"],
+        });
+        expect(deleted).toEqual({
+          deleted: [
+            {
+              path: renovateCache,
+              previous: { maxAgeDays: 14, keepLatest: 2, enabled: true },
+            },
+          ],
+          notFound: ["/tmp/does-not-exist-reaper"],
+        });
+
+        expect(ReaperPolicyStore.readReaperPolicySync([], policyPath).rules).toEqual([
+          { path: cacheDir, maxAgeDays: 3, keepLatest: 0, enabled: true },
+        ]);
+
+        const auditLines = NodeFS.readFileSync(reaperAuditLogPath(config.stateDir), "utf8")
+          .trim()
+          .split("\n")
+          .map((line) => JSON.parse(line) as { action: string; source: string; path: string });
+        expect(auditLines.map((e) => [e.action, e.source, e.path])).toEqual([
+          ["created", "agent-direct", cacheDir],
+          ["created", "agent-direct", renovateCache],
+          ["updated", "agent-direct", cacheDir],
+          ["updated", "agent-propose-auto", cacheDir],
+          ["deleted", "agent-direct", renovateCache],
+        ]);
+
+        const freshCacheDir = NodePath.join(homeDir, ".cache", "fresh-auto");
+        NodeFS.mkdirSync(freshCacheDir, { recursive: true });
+        const createdViaPropose = yield* runTool("t3_reaper_propose_rules", {
+          rules: [
+            {
+              path: freshCacheDir,
+              maxAgeDays: 5,
+              keepLatest: 1,
+              deletes: "Old fresh-auto cache",
+              safeBecause: "Rebuilt automatically",
+            },
+          ],
+        });
+        expect(createdViaPropose).toEqual({
+          queued: [],
+          applied: [
+            {
+              path: freshCacheDir,
+              action: "created",
+              maxAgeDays: 5,
+              keepLatest: 1,
+              enabled: true,
+            },
+          ],
+          refused: [],
+        });
+
+        NodeFS.writeFileSync(policyPath, "[[approved]]\npath = unquoted\n");
+        const listCorrupt = yield* toolkit.handle("t3_reaper_rules_list", {}).pipe(
+          Stream.unwrap,
+          Stream.runCollect,
+          Effect.map((parts) => parts.at(-1)),
+        );
+        expect(listCorrupt?.isFailure).toBe(true);
+        expect(listCorrupt?.result).toMatchObject({ code: "invalid_request" });
+      }).pipe(
+        Effect.provide(
+          McpToolAccess.HandlersLayer.layer(ReaperHandlers.layer).pipe(
+            Layer.provideMerge(layerDependencies),
+          ),
+        ),
+      );
+    }).pipe(Effect.scoped),
+);
+
+it.effect(
+  "refuses direct upsert/delete below full-access while still allowing list and forwards linked environmentId calls",
+  () =>
+    Effect.gen(function* () {
+      const root = NodeFS.realpathSync(
+        NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "reaper-acl-")),
+      );
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => NodeFS.rmSync(root, { recursive: true, force: true })),
+      );
+      const homeDir = NodePath.join(root, "home");
+      const policyPath = NodePath.join(root, "policy.toml");
+      const cacheDir = NodePath.join(homeDir, ".cache", "acme");
+      NodeFS.mkdirSync(cacheDir, { recursive: true });
+
+      const forwardedCalls: Array<{ tool: string; envId: string }> = [];
+      const remoteEnvId = EnvironmentId.make("environment:remote-peer");
+
+      const makeLayer = (runtimeMode: "approval-required" | "full-access") =>
+        McpToolAccess.HandlersLayer.layer(ReaperHandlers.layer).pipe(
+          Layer.provideMerge(
+            Layer.mergeAll(
+              ReaperProposals.layerAt({ policyPath, homeDir }),
+              Layer.succeed(McpInvocationContext.McpInvocationContext, {
+                environmentId: EnvironmentId.make("environment:local"),
+                requestNamespace: "provider:reaper-acl",
+                thread: {
+                  threadId,
+                  providerSessionId: "provider:reaper-acl",
+                  providerInstanceId: ProviderInstanceId.make("codex"),
+                },
+                client: undefined,
+                capabilities: new Set(["orchestration" as const]),
+                issuedAt: 0,
+              }),
+              Layer.mock(ThreadManagement.ThreadManagementService)({
+                getThreadShell: () => Effect.succeed(liveThreadShell(threadId, { runtimeMode })),
+              }),
+              Layer.mock(PeerForwarding.PeerForwarding)({
+                call: (_scope, tool, targetEnvId) => {
+                  forwardedCalls.push({ tool: tool.name, envId: targetEnvId });
+                  if (tool.name === "t3_reaper_rules_upsert") {
+                    return Effect.succeed({ applied: [], refused: [] } as never);
+                  }
+                  return Effect.succeed({
+                    host: "remote-peer",
+                    policyPath: "/remote/policy.toml",
+                    rules: [],
+                    proposals: [],
+                    protectedHistoryRoots: [],
+                  } as never);
+                },
+              }),
+            ).pipe(
+              Layer.provideMerge(ServerSettings.layerTest()),
+              Layer.provideMerge(ServerConfig.layerTest(root, { prefix: "reaper-acl-" })),
+              Layer.provideMerge(ProcessRunner.layer),
+              Layer.provideMerge(NodeServices.layer),
+            ),
+          ),
+        );
+
+      yield* Effect.gen(function* () {
+        const toolkit = yield* ReaperToolkit;
+        const listRes = yield* toolkit.handle("t3_reaper_rules_list", {}).pipe(
+          Stream.unwrap,
+          Stream.runCollect,
+          Effect.map((parts) => parts.at(-1)),
+        );
+        expect(listRes?.isFailure).toBe(false);
+
+        const upsertDenied = yield* toolkit
+          .handle("t3_reaper_rules_upsert", {
+            rules: [{ path: cacheDir, maxAgeDays: 7, keepLatest: 1 }],
+          })
+          .pipe(
+            Stream.unwrap,
+            Stream.runCollect,
+            Effect.map((parts) => parts.at(-1)),
+          );
+        expect(upsertDenied?.isFailure).toBe(true);
+        expect(upsertDenied?.result).toMatchObject({ code: "capability_denied" });
+
+        const deleteDenied = yield* toolkit
+          .handle("t3_reaper_rules_delete", { paths: [cacheDir] })
+          .pipe(
+            Stream.unwrap,
+            Stream.runCollect,
+            Effect.map((parts) => parts.at(-1)),
+          );
+        expect(deleteDenied?.isFailure).toBe(true);
+        expect(deleteDenied?.result).toMatchObject({ code: "capability_denied" });
+
+        const remoteList = yield* toolkit
+          .handle("t3_reaper_rules_list", { environmentId: remoteEnvId })
+          .pipe(
+            Stream.unwrap,
+            Stream.runCollect,
+            Effect.map((parts) => parts.at(-1)?.result),
+          );
+        expect(remoteList).toMatchObject({ host: "remote-peer" });
+      }).pipe(Effect.provide(makeLayer("approval-required")));
+
+      yield* Effect.gen(function* () {
+        const toolkit = yield* ReaperToolkit;
+        yield* toolkit
+          .handle("t3_reaper_rules_upsert", {
+            environmentId: remoteEnvId,
+            rules: [{ path: cacheDir, maxAgeDays: 7, keepLatest: 1 }],
+          })
+          .pipe(Stream.unwrap, Stream.runCollect);
+      }).pipe(Effect.provide(makeLayer("full-access")));
+
+      expect(forwardedCalls).toEqual([
+        { tool: "t3_reaper_rules_list", envId: remoteEnvId },
+        { tool: "t3_reaper_rules_upsert", envId: remoteEnvId },
+      ]);
+    }).pipe(Effect.scoped),
+);
+
+it.effect("aborts direct commit when caller mode drops before policy write", () =>
+  Effect.gen(function* () {
+    const root = NodeFS.realpathSync(
+      NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "reaper-race-")),
+    );
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => NodeFS.rmSync(root, { recursive: true, force: true })),
+    );
+    const homeDir = NodePath.join(root, "home");
+    const policyPath = NodePath.join(root, "policy.toml");
+    const cacheDir = NodePath.join(homeDir, ".cache", "race-cache");
+    NodeFS.mkdirSync(cacheDir, { recursive: true });
+
+    let reads = 0;
+    const layer = McpToolAccess.HandlersLayer.layer(ReaperHandlers.layer).pipe(
+      Layer.provideMerge(
+        Layer.mergeAll(
+          ReaperProposals.layerAt({ policyPath, homeDir }),
+          Layer.succeed(McpInvocationContext.McpInvocationContext, {
+            environmentId: EnvironmentId.make("environment:race"),
+            requestNamespace: "provider:race",
+            thread: {
+              threadId,
+              providerSessionId: "provider:race",
+              providerInstanceId: ProviderInstanceId.make("codex"),
+            },
+            client: undefined,
+            capabilities: new Set(["orchestration" as const]),
+            issuedAt: 0,
+          }),
+          Layer.mock(ThreadManagement.ThreadManagementService)({
+            getThreadShell: () => {
+              reads += 1;
+              return Effect.succeed(
+                liveThreadShell(threadId, {
+                  runtimeMode: reads === 1 ? "full-access" : "approval-required",
+                }),
+              );
+            },
+          }),
+        ).pipe(
+          Layer.provideMerge(ServerSettings.layerTest()),
+          Layer.provideMerge(ServerConfig.layerTest(root, { prefix: "reaper-race-" })),
+          Layer.provideMerge(ProcessRunner.layer),
+          Layer.provideMerge(NodeServices.layer),
+        ),
+      ),
+    );
+
+    yield* Effect.gen(function* () {
+      const toolkit = yield* ReaperToolkit;
+      const outcome = yield* toolkit
+        .handle("t3_reaper_rules_upsert", {
+          rules: [{ path: cacheDir, maxAgeDays: 7, keepLatest: 1 }],
+        })
+        .pipe(
+          Stream.unwrap,
+          Stream.runCollect,
+          Effect.map((parts) => parts.at(-1)),
+        );
+      expect(outcome?.isFailure).toBe(true);
+      expect(outcome?.result).toMatchObject({ code: "capability_denied" });
+      expect(NodeFS.existsSync(policyPath)).toBe(false);
+    }).pipe(Effect.provide(layer));
+  }).pipe(Effect.scoped),
 );

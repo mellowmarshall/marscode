@@ -1,16 +1,25 @@
 // @effect-diagnostics nodeBuiltinImport:off - Dry-run of the approved-policy sweep for one rule, measured before the user accepts it.
-import type { ReaperRulePreview } from "@t3tools/contracts";
+import type {
+  ReaperRulePreview,
+  ReaperRuleProposal,
+  ReaperRuleProposalView,
+} from "@t3tools/contracts";
+import * as Clock from "effect/Clock";
+import * as Effect from "effect/Effect";
 
 import type { ReaperPolicyRule } from "../ReaperPolicyToml.ts";
 import { gitCheckoutAt, type GitTracksFiles } from "../ReaperRulePathChecks.ts";
+import type { StorageManifest } from "../StorageManifest.ts";
 import { sweepApprovedPolicy } from "./ReaperEphemeralSweep.ts";
-import { PathGuard } from "./ReaperPathGuard.ts";
-import { trustedScan, type ProcPathScan } from "./ReaperProcPaths.ts";
+import { manifestHistoryRoots, PathGuard } from "./ReaperPathGuard.ts";
+import { scanProcessPathsCached, trustedScan, type ProcPathScan } from "./ReaperProcPaths.ts";
 
 const DAY_MS = 86_400_000;
+const PREVIEW_TTL_MS = 60_000;
+const PREVIEW_CONCURRENCY = 6;
 
 /** What the sweep would remove for `rule` right now, with the same guards a real pass uses. */
-export async function previewRule(
+async function previewRule(
   rule: Omit<ReaperPolicyRule, "enabled">,
   input: {
     readonly scan: ProcPathScan | null;
@@ -44,5 +53,68 @@ export async function previewRule(
     newestAgeDays: ageDays(totals.newestMtimeMs),
     gitAncestor: gitCheckoutAt(rule.path) !== null,
     liveProcessCheck: trustedScan(input.scan),
+  };
+}
+
+export function createProposalPreviewCache(options: {
+  readonly uid: number;
+  readonly platform: NodeJS.Platform;
+  readonly homeDir: string;
+  readonly tracksFiles: GitTracksFiles;
+  readonly readManifest: Effect.Effect<StorageManifest>;
+}) {
+  const previews = new Map<
+    string,
+    { readonly atMs: number; readonly preview: ReaperRulePreview | null }
+  >();
+
+  const attach = Effect.fn("ReaperProposals.preview")(function* (
+    proposals: ReadonlyArray<ReaperRuleProposal>,
+  ): Effect.fn.Return<ReadonlyArray<ReaperRuleProposalView>> {
+    const nowMs = yield* Clock.currentTimeMillis;
+    for (const [id, cached] of previews) {
+      if (nowMs - cached.atMs >= PREVIEW_TTL_MS) previews.delete(id);
+    }
+    const stale = proposals.filter((p) => !previews.has(p.id));
+    if (stale.length > 0) {
+      const m = yield* options.readManifest;
+      const [historyRoots, scan] = yield* Effect.promise(() =>
+        Promise.all([
+          manifestHistoryRoots(m),
+          scanProcessPathsCached({ uid: options.uid, platform: options.platform }),
+        ]),
+      );
+      const guard = new PathGuard([...(scan?.paths ?? []), ...historyRoots]);
+      const computed = yield* Effect.forEach(
+        stale,
+        (proposal) =>
+          Effect.promise(() =>
+            previewRule(proposal, {
+              scan,
+              guard,
+              historyRoots,
+              uid: options.uid,
+              nowMs,
+              homeDir: options.homeDir,
+              tracksFiles: options.tracksFiles,
+            }).catch(() => null),
+          ).pipe(Effect.map((preview) => ({ id: proposal.id, preview }))),
+        { concurrency: PREVIEW_CONCURRENCY },
+      );
+      for (const item of computed) {
+        previews.set(item.id, { atMs: nowMs, preview: item.preview });
+      }
+    }
+    return proposals.map((proposal) => ({
+      ...proposal,
+      preview: previews.get(proposal.id)?.preview ?? null,
+    }));
+  });
+
+  return {
+    attach,
+    invalidate: (id: string) => {
+      previews.delete(id);
+    },
   };
 }

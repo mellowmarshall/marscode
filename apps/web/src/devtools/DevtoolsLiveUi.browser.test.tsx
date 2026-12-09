@@ -298,7 +298,10 @@ describe("Devtools live browser UI", () => {
     expect(fetchSpy).toHaveBeenCalledWith(
       "local-host",
       "/storage/review",
-      expect.objectContaining({ method: "POST", body: { host: "mac-studio" } }),
+      expect.objectContaining({
+        method: "POST",
+        body: { host: "mac-studio", isLocalHost: false },
+      }),
     );
   });
 

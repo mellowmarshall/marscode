@@ -59,8 +59,41 @@ it("refuses git data, bare repos, and checkout contents, and allows untracked bu
   expect(await check(NodePath.join(repo, "build"))).toContain("contains tracked files");
   expect(await check(NodePath.join(repo, "target"))).toBeNull();
   expect(await check(NodePath.join(repo, "node_modules"))).toBeNull();
-  // The same checks hold for the user's own rules.
+  expect(await check(NodePath.join(repo, "deploy-target"))).toContain("inside git checkout");
+  expect(await check(NodePath.join(repo, "cargo-target", "debug"))).toBeNull();
+  expect(await check(NodePath.join(repo, "cargo-target", "secrets"))).toContain(
+    "inside git checkout",
+  );
+  expect(await check(NodePath.join(repo, "target", "debug", "deps"))).toBeNull();
+  expect(await check(NodePath.join(repo, "cargo-target", ".git"))).toContain("git repository data");
   expect(await check(NodePath.join(repo, "src"), false)).toContain("inside git checkout");
+});
+
+it("allows custom *-target / target-* dirs in Cargo checkouts with Cargo.toml", async () => {
+  const cargoRepo = NodePath.join(home, "Dev", "cargo-app");
+  NodeFS.mkdirSync(NodePath.join(cargoRepo, "rust-target"), { recursive: true });
+  NodeFS.mkdirSync(NodePath.join(cargoRepo, "target-linux", "debug"), { recursive: true });
+  NodeFS.writeFileSync(NodePath.join(cargoRepo, "Cargo.toml"), '[package]\nname = "app"\n');
+  NodeChildProcess.execFileSync(
+    "git",
+    ["-c", "core.hooksPath=/dev/null", "-C", cargoRepo, "init", "-q"],
+    { env: { PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" } },
+  );
+  expect(await check(NodePath.join(cargoRepo, "rust-target"))).toBeNull();
+  expect(await check(NodePath.join(cargoRepo, "target-linux", "debug"))).toBeNull();
+  expect(await check(NodePath.join(cargoRepo, "target-linux", "secrets"))).toContain(
+    "inside git checkout",
+  );
+});
+
+it("refuses tracked files inside scoped cargo-target subpaths", async () => {
+  const trackedDebug = NodePath.join(repo, "cargo-target", "debug");
+  NodeFS.mkdirSync(trackedDebug, { recursive: true });
+  NodeFS.writeFileSync(NodePath.join(trackedDebug, "checked-in.bin"), "tracked\n");
+  git("add", "-f", "cargo-target/debug/checked-in.bin");
+  expect(await check(trackedDebug)).toContain("contains tracked files");
+  git("rm", "--cached", "-q", "cargo-target/debug/checked-in.bin");
+  NodeFS.rmSync(NodePath.join(trackedDebug, "checked-in.bin"));
 });
 
 it("refuses build output in a checkout when git cannot answer", async () => {
@@ -81,8 +114,77 @@ it("holds agent proposals under /data to a final build output, tmp, or cache nam
   expect(await check(NodePath.join(devDataRoot, "uv-cache", "archive-v0"))).toBeNull();
   expect(await check("/data/acme/tools/cert-cache")).toBeNull();
   expect(await check("/data/acme/app/cargo-target")).toBeNull();
+  expect(await check("/data/acme/app/cargo-target/debug")).toBeNull();
+  expect(await check("/data/acme/app/cargo-target/secrets")).toContain(
+    "not build output, tmp, or cache",
+  );
+  expect(await check("/data/acme/app/rust-target")).toBeNull();
+  expect(await check("/data/acme/app/target-x86_64/debug")).toBeNull();
   expect(await check("/data/acme/proofs/w1/.lake")).toBeNull();
   expect(await check("/data/acme/app/browser-cache")).toBeNull();
+  expect(await check(NodePath.join(devDataRoot, "myrepo", "cache", "gradle"))).toBeNull();
+  expect(await check("/data/project/cache/huggingface")).toBeNull();
+  expect(await check("/data/project/cache/go-build")).toBeNull();
+  expect(await check("/data/project/caches/ep_compiled")).toBeNull();
+  expect(await check(NodePath.join(devDataRoot, "myrepo", "scratch", "hf_cache"))).toBeNull();
+  expect(await check("/data/cache")).toBeNull();
+  expect(await check("/data/cache/pip")).toBeNull();
+  expect(await check("/data/postgres")).toContain("outside allowed roots");
+  expect(await check("/data/backups/daily")).toContain("not build output, tmp, or cache");
+});
+
+it("allows dedicated tool cache dirs under ~/.local/share and refuses non-cache or file targets", async () => {
+  const renovateCache = NodePath.join(
+    home,
+    ".local",
+    "share",
+    "ship-queue",
+    "dependencies",
+    "renovate-cache",
+  );
+  const toolHfCache = NodePath.join(home, ".local", "share", "mltool", "hf_cache");
+  const keyrings = NodePath.join(home, ".local", "share", "keyrings");
+  const toolData = NodePath.join(home, ".local", "share", "ship-queue", "database");
+  const cacheDb = NodePath.join(home, ".local", "share", "ship-queue", "cache_db");
+  const keyringCache = NodePath.join(home, ".local", "share", "keyrings", "my-cache");
+  const nestedUnderShareCache = NodePath.join(renovateCache, "sub");
+  const topLevelShareCache = NodePath.join(home, ".local", "share", "cache");
+  const liveDbFile = NodePath.join(renovateCache, "state.sqlite");
+  for (const dir of [
+    renovateCache,
+    toolHfCache,
+    keyrings,
+    toolData,
+    cacheDb,
+    keyringCache,
+    nestedUnderShareCache,
+    topLevelShareCache,
+  ]) {
+    NodeFS.mkdirSync(dir, { recursive: true });
+  }
+  NodeFS.writeFileSync(liveDbFile, "sqlite");
+
+  expect(await check(renovateCache)).toBeNull();
+  expect(await check(toolHfCache)).toBeNull();
+  expect(await check(keyrings)).toContain("outside allowed cache/Dev subpaths");
+  expect(await check(toolData)).toContain("outside allowed cache/Dev subpaths");
+  expect(await check(cacheDb)).toContain("outside allowed cache/Dev subpaths");
+  expect(await check(keyringCache)).toContain("outside allowed cache/Dev subpaths");
+  expect(await check(nestedUnderShareCache)).toContain("outside allowed cache/Dev subpaths");
+  expect(await check(topLevelShareCache)).toContain("outside allowed cache/Dev subpaths");
+  expect(await check(NodePath.join(home, "Documents"))).toContain(
+    "outside allowed cache/Dev subpaths",
+  );
+  expect(await check(liveDbFile)).toContain("must be a directory");
+
+  const protectedCheck = await validateReaperPolicyRules(
+    [{ path: renovateCache, maxAgeDays: 7, keepLatest: 0, enabled: true }],
+    [renovateCache],
+    home,
+    tracksFiles,
+    { agentProposal: true },
+  );
+  expect(protectedCheck.ok ? null : protectedCheck.error).toContain("hard-protected T3 history");
 });
 
 it("allows untracked home caches even when $HOME holds a .git directory or dotfiles repo", async () => {
@@ -151,10 +253,12 @@ it("allows untracked home caches even when $HOME holds a .git directory or dotfi
   );
   expect(symlinkRes.ok ? null : symlinkRes.error).toContain("could not check it for tracked files");
 
-  // A *-cache folder that mirrors an existing ~/Dev/<name> repo is still refused at depth 1.
   const cacheRepo = NodePath.join(home, "Dev", "build-cache");
   NodeFS.mkdirSync(cacheRepo, { recursive: true });
   expect(await check(NodePath.join("/data", "Dev", "build-cache"))).toContain("repository root");
+  expect(await check(NodePath.join("/data", "Dev", "build-cache", "secrets"))).toContain(
+    "not build output, tmp, or cache",
+  );
 });
 
 it("skips a saved rule at sweep time once its parent has become a repo", async () => {

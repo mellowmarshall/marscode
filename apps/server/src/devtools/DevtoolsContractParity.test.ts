@@ -48,7 +48,7 @@ import {
   parseDevdeckLogStageInfo,
   parseDevdeckStageFromLogText,
 } from "./jobs/shipQueueLogParser.ts";
-import * as ReaperPolicy from "./ReaperPolicy.ts";
+import * as ReaperPolicyStore from "./ReaperPolicyStore.ts";
 import { realGitTracksFiles } from "./ReaperRulePathChecks.testkit.ts";
 
 const cleanupDirs: string[] = [];
@@ -322,6 +322,18 @@ describe("Devtools server contract parity", () => {
         model: "claude-opus-4-6",
       });
 
+      const localAliasRes = await handler(
+        new Request("http://127.0.0.1/api/devtools/storage/review", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ host: "fleet-alias", isLocalHost: true }),
+        }),
+      );
+      expect(localAliasRes.status).toBe(200);
+      const localAliasJson = (await localAliasRes.json()) as { prompt?: string };
+      expect(localAliasJson.prompt).toContain("t3_reaper_rules_list");
+      expect(localAliasJson.prompt).not.toContain("Do not call it.");
+
       // Capabilities advertise multiplexedEvents: true
       const capsRes = await handler(new Request("http://127.0.0.1/api/devtools/capabilities"));
       expect(capsRes.status).toBe(200);
@@ -523,7 +535,7 @@ describe("Devtools server contract parity", () => {
     ];
 
     // Symlink into protected history must be rejected!
-    const symBlocked = await ReaperPolicy.writeReaperPolicy(
+    const symBlocked = await ReaperPolicyStore.writeReaperPolicy(
       [{ path: symlinkEscape, maxAgeDays: 7, keepLatest: 1, enabled: true }],
       protectedRoots,
       policyPath,
@@ -533,7 +545,7 @@ describe("Devtools server contract parity", () => {
     expect(symBlocked.ok).toBe(false);
 
     // Dot-dir under home (~/.ssh) must be rejected!
-    const dotBlocked = await ReaperPolicy.writeReaperPolicy(
+    const dotBlocked = await ReaperPolicyStore.writeReaperPolicy(
       [{ path: NodePath.join(fakeHome, ".ssh"), maxAgeDays: 7, keepLatest: 1, enabled: true }],
       protectedRoots,
       policyPath,
@@ -543,7 +555,7 @@ describe("Devtools server contract parity", () => {
     expect(dotBlocked.ok).toBe(false);
 
     // Direct repo root (/data/Dev/project-b) must be rejected!
-    const repoBlocked = await ReaperPolicy.writeReaperPolicy(
+    const repoBlocked = await ReaperPolicyStore.writeReaperPolicy(
       [{ path: "/data/Dev/project-b", maxAgeDays: 7, keepLatest: 1, enabled: true }],
       protectedRoots,
       policyPath,
@@ -553,7 +565,7 @@ describe("Devtools server contract parity", () => {
     expect(repoBlocked.ok).toBe(false);
 
     // Path outside allow-list (/mnt/drive/sub) must be rejected!
-    const externalBlocked = await ReaperPolicy.writeReaperPolicy(
+    const externalBlocked = await ReaperPolicyStore.writeReaperPolicy(
       [{ path: "/mnt/drive/sub", maxAgeDays: 7, keepLatest: 1, enabled: true }],
       protectedRoots,
       policyPath,
@@ -563,7 +575,7 @@ describe("Devtools server contract parity", () => {
     expect(externalBlocked.ok).toBe(false);
 
     // Control char in path must be rejected!
-    const ctrlBlocked = await ReaperPolicy.writeReaperPolicy(
+    const ctrlBlocked = await ReaperPolicyStore.writeReaperPolicy(
       [{ path: `/tmp/bad\x07path`, maxAgeDays: 7, keepLatest: 1, enabled: true }],
       protectedRoots,
       policyPath,
@@ -576,7 +588,7 @@ describe("Devtools server contract parity", () => {
     const gitWorktreeDir = NodePath.join(dir, "active-wt");
     NodeFS.mkdirSync(gitWorktreeDir, { recursive: true });
     NodeFS.writeFileSync(NodePath.join(gitWorktreeDir, ".git"), "gitdir: /tmp/repo/.git\n");
-    const gitBlocked = await ReaperPolicy.writeReaperPolicy(
+    const gitBlocked = await ReaperPolicyStore.writeReaperPolicy(
       [{ path: gitWorktreeDir, maxAgeDays: 7, keepLatest: 1, enabled: true }],
       protectedRoots,
       policyPath,
@@ -586,7 +598,7 @@ describe("Devtools server contract parity", () => {
     expect(gitBlocked.ok).toBe(false);
 
     // maxAgeDays < 1 (below agent_reap_storage.py _MIN_AGE_DAYS = 1.0) must be rejected!
-    const subDayBlocked = await ReaperPolicy.writeReaperPolicy(
+    const subDayBlocked = await ReaperPolicyStore.writeReaperPolicy(
       [{ path: NodePath.join(dir, "cache-subday"), maxAgeDays: 0.5, keepLatest: 1, enabled: true }],
       protectedRoots,
       policyPath,
@@ -614,7 +626,7 @@ describe("Devtools server contract parity", () => {
     );
     const hashPath = NodePath.join(dir, "cache#v2");
     const userCachePath = NodePath.join(fakeHome, ".cache", "mytool");
-    const allowed = await ReaperPolicy.writeReaperPolicy(
+    const allowed = await ReaperPolicyStore.writeReaperPolicy(
       [
         { path: hashPath, maxAgeDays: 1.5, keepLatest: 3, enabled: true },
         { path: userCachePath, maxAgeDays: 14, keepLatest: 2, enabled: true },
@@ -628,7 +640,7 @@ describe("Devtools server contract parity", () => {
     const rawSaved = NodeFS.readFileSync(policyPath, "utf8");
     expect(rawSaved).toContain("[retention]");
     expect(rawSaved).toContain("default_days = 14");
-    const reread = ReaperPolicy.readReaperPolicySync(protectedRoots, policyPath);
+    const reread = ReaperPolicyStore.readReaperPolicySync(protectedRoots, policyPath);
     expect(reread.rules).toEqual([
       {
         path: NodeFS.realpathSync(dir) + "/cache#v2",

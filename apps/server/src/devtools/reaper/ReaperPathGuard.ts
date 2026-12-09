@@ -84,7 +84,16 @@ export async function safeReapRoot(raw: string, homeDir: string): Promise<string
     const resolved = await NodeFSP.realpath(expanded);
     const home = await NodeFSP.realpath(homeDir).catch(() => homeDir);
     if (resolved === "/" || resolved === home) return null;
-    return resolved.split("/").filter(Boolean).length >= 3 ? resolved : null;
+    const segments = resolved.split("/").filter(Boolean);
+    if (segments.length >= 3) return resolved;
+    if (
+      segments.length === 2 &&
+      segments[0] === "data" &&
+      (segments[1] === "cache" || segments[1] === "caches")
+    ) {
+      return resolved;
+    }
+    return null;
   } catch {
     return null;
   }
