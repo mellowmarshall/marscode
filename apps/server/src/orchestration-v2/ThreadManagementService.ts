@@ -82,6 +82,7 @@ export type ThreadManagementSendMode = "auto" | "queue" | "steer" | "restart";
 export interface ThreadManagementProvenance {
   readonly createdBy: OrchestrationV2Actor;
   readonly creationSource: OrchestrationV2CreationSource;
+  readonly approvedVia?: string;
 }
 
 export function withCreationProvenance(
@@ -98,13 +99,27 @@ export function withCreationProvenance(
         workflowRun: _workflowRun,
         ...rest
       } = command;
-      return { ...rest, ...provenance };
+      return {
+        ...rest,
+        createdBy: provenance.createdBy,
+        creationSource: provenance.creationSource,
+      };
     }
     case "message.dispatch":
     case "thread.fork":
     case "thread.merge_back":
     case "delegated_task.request":
-      return { ...command, ...provenance };
+      return {
+        ...command,
+        createdBy: provenance.createdBy,
+        creationSource: provenance.creationSource,
+      };
+    case "runtime-request.respond": {
+      const { approvedVia: _clientApprovedVia, ...rest } = command;
+      return provenance.approvedVia === undefined
+        ? rest
+        : { ...rest, approvedVia: provenance.approvedVia };
+    }
     default:
       return command;
   }

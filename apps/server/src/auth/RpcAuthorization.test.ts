@@ -23,6 +23,7 @@ import {
   MessageId,
   ORCHESTRATION_V2_WS_METHODS,
   RunId,
+  RuntimeRequestId,
   WS_METHODS,
   WsRpcGroup,
 } from "@t3tools/contracts";
@@ -843,4 +844,95 @@ it.effect("requires provider management to send /logout through chat", () =>
       "manager",
     ]);
   }).pipe(Effect.scoped),
+);
+
+it.effect(
+  "requires access:write + terminal:operate and rejects MCP/peer subjects for server-approval responses",
+  () =>
+    Effect.gen(function* () {
+      const handled: string[] = [];
+      const group = WsRpcGroup.omit(
+        ...[...WsRpcGroup.requests.keys()].filter(
+          (
+            tag,
+          ): tag is Exclude<
+            keyof typeof RPC_REQUIRED_SCOPES,
+            typeof ORCHESTRATION_V2_WS_METHODS.dispatchCommand
+          > => tag !== ORCHESTRATION_V2_WS_METHODS.dispatchCommand,
+        ),
+      );
+      const handler = group.toLayerHandler(ORCHESTRATION_V2_WS_METHODS.dispatchCommand, (command) =>
+        Effect.sync(() => {
+          handled.push(command.commandId);
+          return { sequence: 1 };
+        }),
+      );
+      const respond = (commandId: string, requestId: string) => ({
+        type: "runtime-request.respond" as const,
+        commandId: CommandId.make(commandId),
+        threadId: ThreadId.make("thread"),
+        requestId: RuntimeRequestId.make(requestId),
+        decision: "accept" as const,
+      });
+
+      // Ordinary provider approval needs only orchestration:operate
+      const operator = yield* RpcTest.makeClient(group).pipe(
+        Effect.provide(
+          Layer.merge(handler, RpcAuthorization.layer([AuthOrchestrationOperateScope])),
+        ),
+      );
+      yield* operator[ORCHESTRATION_V2_WS_METHODS.dispatchCommand](
+        respond("provider-ok", "req-provider-1"),
+      );
+      expect(
+        yield* operator[ORCHESTRATION_V2_WS_METHODS.dispatchCommand](
+          respond("server-denied-scope", "server-approval:guard:t3r_1"),
+        ).pipe(Effect.flip),
+      ).toMatchObject({ requiredPermission: AuthTerminalOperateScope });
+
+      // Missing access:write is rejected
+      const noAccessWrite = yield* RpcTest.makeClient(group).pipe(
+        Effect.provide(
+          Layer.merge(
+            handler,
+            RpcAuthorization.layer([AuthOrchestrationOperateScope, AuthTerminalOperateScope]),
+          ),
+        ),
+      );
+      expect(
+        yield* noAccessWrite[ORCHESTRATION_V2_WS_METHODS.dispatchCommand](
+          respond("server-denied-access", "server-approval:guard:t3r_2"),
+        ).pipe(Effect.flip),
+      ).toMatchObject({ requiredPermission: AuthAccessWriteScope });
+
+      // MCP and peer-link subjects are rejected even with full scopes
+      const fullScopes = [
+        AuthOrchestrationOperateScope,
+        AuthTerminalOperateScope,
+        AuthAccessWriteScope,
+      ] as const;
+      for (const subject of ["mcp-agent-1", "peer-link:remote-env"]) {
+        const blocked = yield* RpcTest.makeClient(group).pipe(
+          Effect.provide(
+            Layer.merge(handler, RpcAuthorization.layer(fullScopes, undefined, subject)),
+          ),
+        );
+        expect(
+          yield* blocked[ORCHESTRATION_V2_WS_METHODS.dispatchCommand](
+            respond(`blocked-${subject}`, "server-approval:guard:t3r_3"),
+          ).pipe(Effect.flip),
+        ).toMatchObject({ requiredPermission: AuthAccessWriteScope });
+      }
+
+      // Interactive owner session succeeds
+      const owner = yield* RpcTest.makeClient(group).pipe(
+        Effect.provide(
+          Layer.merge(handler, RpcAuthorization.layer(fullScopes, undefined, "owner-session")),
+        ),
+      );
+      yield* owner[ORCHESTRATION_V2_WS_METHODS.dispatchCommand](
+        respond("owner-ok", "server-approval:guard:t3r_4"),
+      );
+      expect(handled).toEqual(["provider-ok", "owner-ok"]);
+    }).pipe(Effect.scoped),
 );

@@ -31,6 +31,7 @@ import {
   isDeliveredProviderTurn,
   isOrchestrationV2WorkActive,
   isProviderNativeSubagentThread,
+  isServerApprovalSessionId,
   MessageId,
   type NodeId,
   type ModelSelection,
@@ -206,6 +207,7 @@ import { ProviderAdapterRegistryV2 } from "./ProviderAdapterRegistry.ts";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
 import * as RunExecutionService from "./RunExecutionService.ts";
+import * as ServerApprovalDispatch from "./ServerApprovalDispatch.ts";
 import { makeInterruptResultTurnItem } from "./runInterruptResult.ts";
 import { ProviderSessionManagerV2 } from "./ProviderSessionManager.ts";
 import { ProviderSwitchServiceV2 } from "./ProviderSwitchService.ts";
@@ -727,6 +729,8 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "secret_request.record":
     case "link_request.record":
     case "feedback_request.record":
+    case "server_approval.open":
+    case "server_approval.close":
       return command.threadId;
     case "thread.fork":
     case "thread.merge_back":
@@ -11816,8 +11820,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         runtimeRequest.responseCapability.type === "live"
           ? runtimeRequest.responseCapability.providerSessionId
           : null;
+      const serverApproval = isServerApprovalSessionId(providerSessionId);
       const providerSession = context.session;
-      if (providerSessionId !== null && providerSession === undefined) {
+      if (serverApproval && command.decision === undefined) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: "Server approval requests require an explicit decision.",
+        });
+      }
+      if (providerSessionId !== null && !serverApproval && providerSession === undefined) {
         return yield* new OrchestratorDispatchError({
           commandId: command.commandId,
           commandType: command.type,
@@ -12143,6 +12155,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             ...(command.decision === undefined ? {} : { decision: command.decision }),
             ...(command.feedback === undefined ? {} : { feedback: command.feedback }),
             ...(answers === undefined ? {} : { answers }),
+            ...(command.approvedVia === undefined ? {} : { approvedVia: command.approvedVia }),
           },
         } satisfies PendingOrchestrationEffectV2,
       ]);
@@ -16717,6 +16730,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         break;
       case "link_request.record":
         yield* dispatchLinkRequestRecord(command, events, effects);
+        break;
+      case "server_approval.open":
+        yield* ServerApprovalDispatch.dispatchServerApprovalOpen(
+          { projectionStore, mapDispatchError, emit },
+          command,
+          events,
+        );
+        break;
+      case "server_approval.close":
+        yield* ServerApprovalDispatch.dispatchServerApprovalClose(
+          { projectionStore, mapDispatchError, emit },
+          command,
+          events,
+        );
         break;
       default:
         return yield* dispatchUnsupported(command);

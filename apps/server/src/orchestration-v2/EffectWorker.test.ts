@@ -161,6 +161,7 @@ function layerExecutorFor(input: {
       RuntimeRequestService.RuntimeRequestServiceV2,
       RuntimeRequestService.RuntimeRequestServiceV2.of({
         respond: input.respond ?? (() => Effect.void),
+        registerServerApprovalResponder: () => Effect.succeed(() => {}),
       }),
     ),
     Layer.succeed(

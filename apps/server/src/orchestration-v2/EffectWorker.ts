@@ -511,6 +511,9 @@ export const layerExecutor: Layer.Layer<
                 ...(effect.request.answers === undefined
                   ? {}
                   : { answers: effect.request.answers }),
+                ...(effect.request.approvedVia === undefined
+                  ? {}
+                  : { approvedVia: effect.request.approvedVia }),
               })
               .pipe(
                 Effect.tapCause((cause) =>

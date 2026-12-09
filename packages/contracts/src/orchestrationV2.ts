@@ -1416,6 +1416,17 @@ export function isQueuedProviderThreadPlaceholder(
   );
 }
 
+export const SERVER_APPROVAL_PROVIDER_SESSION_ID = ProviderSessionId.make("server:approvals");
+export const SERVER_APPROVAL_REQUEST_ID_PREFIX = "server-approval:" as const;
+
+export function isServerApprovalRequestId(id: string): boolean {
+  return id.startsWith(SERVER_APPROVAL_REQUEST_ID_PREFIX);
+}
+
+export function isServerApprovalSessionId(id: string | null | undefined): boolean {
+  return id === SERVER_APPROVAL_PROVIDER_SESSION_ID;
+}
+
 export const OrchestrationV2RuntimeRequest = Schema.Struct({
   id: RuntimeRequestId,
   nodeId: NodeId,
@@ -2056,6 +2067,7 @@ export const OrchestrationV2TurnItem = Schema.Union([
     fullAccessOverride: Schema.optional(ProviderApprovalFullAccessOverride),
     appName: Schema.optional(Schema.String),
     options: Schema.optional(Schema.Array(ProviderApprovalOption)),
+    expiresAt: Schema.optionalKey(Schema.DateTimeUtc),
   }),
   Schema.Struct({
     ...OrchestrationV2TurnItemBaseFields,
@@ -3091,6 +3103,7 @@ export const OrchestrationV2TurnItemJson = Schema.Union([
     fullAccessOverride: Schema.optional(ProviderApprovalFullAccessOverride),
     appName: Schema.optional(Schema.String),
     options: Schema.optional(Schema.Array(ProviderApprovalOption)),
+    expiresAt: Schema.optionalKey(Schema.DateTimeUtcFromString),
   }),
   Schema.Struct({
     ...OrchestrationV2TurnItemJsonBaseFields,
@@ -3927,6 +3940,7 @@ export const OrchestrationV2Command = Schema.Union([
     feedback: Schema.optional(Schema.String),
     answers: Schema.optional(ProviderUserInputAnswers),
     attachmentsByQuestionId: Schema.optional(UserInputAttachments),
+    approvedVia: Schema.optional(Schema.String),
   }),
   Schema.Struct({
     type: Schema.Literal("thread.user-input.dismiss"),
@@ -4279,6 +4293,26 @@ const OrchestrationV2InternalCommand = Schema.Union([
         notification: OrchestrationV2Notification,
       }),
     ),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("server_approval.open"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    requestId: RuntimeRequestId,
+    requestKind: ProviderRequestKind,
+    appName: Schema.optional(Schema.String),
+    prompt: Schema.String,
+    reason: Schema.optional(Schema.String),
+    options: Schema.Array(ProviderApprovalOption),
+    expiresAt: Schema.optional(Schema.DateTimeUtc),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("server_approval.close"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    requestId: RuntimeRequestId,
+    status: Schema.Literals(["resolved", "expired", "cancelled"]),
+    decision: Schema.optional(ProviderApprovalDecision),
   }),
 ]);
 export type OrchestrationV2InternalCommand = typeof OrchestrationV2InternalCommand.Type;

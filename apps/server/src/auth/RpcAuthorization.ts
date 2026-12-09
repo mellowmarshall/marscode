@@ -6,6 +6,8 @@ import {
   authScopeRequiredResponse,
   AssetCreateUrlInput,
   AuthAccessReadScope,
+  AuthAccessWriteScope,
+  isServerApprovalRequestId,
   ServerSettingsPatch,
   ProviderInstanceMutation,
   requiredScopesForServerSettingsPatch,
@@ -311,10 +313,27 @@ const sendsProviderSignOutPrompt = (method: string, payload: unknown): boolean =
   }
 };
 
+const isServerApprovalRespondCall = (method: string, payload: unknown): boolean => {
+  if (method !== ORCHESTRATION_V2_WS_METHODS.dispatchCommand) return false;
+  if (typeof payload !== "object" || payload === null) return false;
+  const cmd = payload as { readonly type?: unknown; readonly requestId?: unknown };
+  return (
+    cmd.type === "runtime-request.respond" &&
+    typeof cmd.requestId === "string" &&
+    isServerApprovalRequestId(cmd.requestId)
+  );
+};
+
+const isPeerOrMcpRpcSubject = (subject: string | undefined): boolean =>
+  subject !== undefined && (subject.startsWith("mcp-") || subject.startsWith("peer-link:"));
+
 const requiredScopesForRpcCall = (
   method: string,
   payload: unknown,
 ): ReadonlyArray<AuthEnvironmentScope> => {
+  if (isServerApprovalRespondCall(method, payload)) {
+    return [AuthOrchestrationOperateScope, AuthTerminalOperateScope, AuthAccessWriteScope];
+  }
   if (method === WS_METHODS.serverRetryResourceTelemetry) {
     return [AuthEnvironmentMaintainScope, AuthDiagnosticsReadScope];
   }
@@ -357,11 +376,15 @@ const requiredScopesForRpcCall = (
 export const layer = (
   scopes: ReadonlyArray<AuthEnvironmentScope>,
   onAuthorized?: (method: string, payload: unknown) => Effect.Effect<void>,
+  subject?: string,
 ) =>
   Layer.succeed(RpcScopeAuthorization)((effect, { rpc, payload }) => {
     const requiredScopes = requiredScopesForRpcCall(rpc._tag, payload);
     const requiredScope = requiredScopes.find((scope) => !scopes.includes(scope));
     if (requiredScope !== undefined) return Effect.fail(rpcAuthorizationError(requiredScope));
+    if (isServerApprovalRespondCall(rpc._tag, payload) && isPeerOrMcpRpcSubject(subject)) {
+      return Effect.fail(rpcAuthorizationError(AuthAccessWriteScope));
+    }
     return onAuthorized === undefined
       ? effect
       : Effect.tap(effect, () => onAuthorized(rpc._tag, payload));

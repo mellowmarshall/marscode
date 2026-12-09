@@ -302,6 +302,9 @@ export function derivePendingThreadRequests(
       ...(item?.type === "approval_request" && item.options !== undefined
         ? { options: item.options }
         : {}),
+      ...(item?.type === "approval_request" && item.expiresAt !== undefined
+        ? { expiresAt: DateTime.formatIso(item.expiresAt) }
+        : {}),
       responseCapability: responseCapability === "live" ? "live" : "not_resumable",
       ...(request.responseCapability.type === "live" && request.responseCapability.supportsFeedback
         ? { supportsFeedback: true }
