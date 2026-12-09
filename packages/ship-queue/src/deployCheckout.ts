@@ -122,8 +122,33 @@ export async function prepareCleanDeployWorktree(input: {
   readonly deployTree: string;
 }): Promise<{ readonly ok: true } | { readonly ok: false; readonly error: string }> {
   const { run, primary, sha, deployTree } = input;
+  const canonicalPath = (filePath: string): string => {
+    try {
+      return NodeFS.realpathSync(filePath);
+    } catch {
+      return NodePath.resolve(filePath);
+    }
+  };
+  const expectedCommon = await gitOut(run, primary, [
+    "rev-parse",
+    "--path-format=absolute",
+    "--git-common-dir",
+  ]);
+  if (!expectedCommon) {
+    return { ok: false, error: `cannot resolve git common dir for primary ${primary}` };
+  }
+  const wantCommon = canonicalPath(expectedCommon);
+  const matchesPrimaryCommon = async (): Promise<boolean> => {
+    const actual = await gitOut(run, deployTree, [
+      "rev-parse",
+      "--path-format=absolute",
+      "--git-common-dir",
+    ]);
+    return actual !== null && canonicalPath(actual) === wantCommon;
+  };
   const resetExisting = async (): Promise<boolean> => {
     if (!NodeFS.existsSync(NodePath.join(deployTree, ".git"))) return false;
+    if (!(await matchesPrimaryCommon())) return false;
     const checkout = await git(run, deployTree, ["checkout", "--detach", "--force", sha]);
     if (checkout.exitCode !== 0) return false;
     const clean = await git(run, deployTree, ["clean", "-fdx", "-e", "node_modules"]);
@@ -146,7 +171,7 @@ export async function prepareCleanDeployWorktree(input: {
   }
   const status = await gitOut(run, deployTree, ["status", "--porcelain"]);
   const head = await gitOut(run, deployTree, ["rev-parse", "HEAD"]);
-  if (status !== "" || head !== sha) {
+  if (status !== "" || head !== sha || !(await matchesPrimaryCommon())) {
     return { ok: false, error: `deploy worktree at ${deployTree} is not cleanly pinned to ${sha}` };
   }
   return { ok: true };

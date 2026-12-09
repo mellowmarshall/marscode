@@ -25,6 +25,11 @@ import {
 import type { ProcessRunner } from "@t3tools/ship-queue/types";
 
 import type { GuardDeployAutoStore } from "./GuardDeployAutoStore.ts";
+import {
+  resolveDeployFleetTargets,
+  selectDeployGrantTargets,
+  type DeployEnvTargetMap,
+} from "./GuardDeployTargets.ts";
 import type { GuardGrantStore } from "./GuardGrantStore.ts";
 
 export function parseDeployRequestMessage(
@@ -66,6 +71,7 @@ async function readDeclaredDeployAtCommit(
 ): Promise<{
   readonly targets: GuardDeployTargetsSpec;
   readonly commands?: GuardDeployCommandsSpec | undefined;
+  readonly fleetTargets?: DeployEnvTargetMap | undefined;
 } | null> {
   if (!primary) return null;
   const confRes = await run({
@@ -79,37 +85,50 @@ async function readDeclaredDeployAtCommit(
     args: ["show", `${sha}:playbook.json`],
     cwd: primary,
   });
-  const decl = parseShipDeclaration(
-    confRes.stdout,
-    pbRes.exitCode === 0 ? pbRes.stdout : "",
-    ".tree-guard.conf",
-  );
+  const playbookText = pbRes.exitCode === 0 ? pbRes.stdout : "";
+  const decl = parseShipDeclaration(confRes.stdout, playbookText, ".tree-guard.conf");
   const targets = declaredDeployTargets(decl);
   if (!hasAnyDeployTarget(targets)) return null;
   const commands = declaredDeployCommands(decl);
+  const fleetTargets = await resolveDeployFleetTargets(run, primary, sha, playbookText);
   return {
     targets,
     ...(commands ? { commands } : {}),
+    ...(fleetTargets ? { fleetTargets } : {}),
   };
 }
 
+export type AuthoritativeDeploySpecResult =
+  | {
+      readonly ok: true;
+      readonly spec: GuardDeployRequestSpec;
+      readonly fleetTargets?: DeployEnvTargetMap | undefined;
+    }
+  | { readonly ok: false; readonly error: string };
+
 /**
- * Recomputes declared deploy targets, commands, `prodGuard`, and current Test/Prod SHAs from the
- * server's authoritative primary checkout and ship-queue state on disk so a caller cannot spoof
- * targets, commands, or `prodGuard.allowed = true` to bypass prod-ahead-of-test.
+ * Recomputes declared deploy targets, commands, fleet target scopes, `prodGuard`, and current
+ * Test/Prod SHAs from the server's authoritative primary checkout and ship-queue state on disk so
+ * a caller cannot spoof targets, commands, or `prodGuard.allowed = true`. Fails closed when the
+ * commit has no declared deploy targets in the authoritative primary checkout.
  */
 export async function resolveAuthoritativeDeploySpec(
   queueRoot: string,
   spec: GuardDeployRequestSpec,
   primaryOverride?: string | undefined,
-): Promise<GuardDeployRequestSpec> {
+): Promise<AuthoritativeDeploySpecResult> {
   const { commands: _ignoredCallerCommands, ...baseSpec } = spec;
   const state = findRepoDeployState(queueRoot, spec.repo);
   const primary = primaryOverride?.trim() || state?.primary || "";
   const run = defaultDeps(queueRoot).run;
   const declared = await readDeclaredDeployAtCommit(run, primary, spec.sha);
-  const targets = declared?.targets ?? spec.targets;
-  const commands = declared?.commands;
+  if (!declared) {
+    return {
+      ok: false,
+      error: `cannot verify declared deploy targets for ${spec.repo} at ${spec.sha.slice(0, 7)} in primary checkout`,
+    };
+  }
+  const { targets, commands, fleetTargets } = declared;
 
   let prodGuard: GuardDeployRequestSpec["prodGuard"];
   if (!targets.prod || !hasTestEnvironment(targets)) {
@@ -130,18 +149,23 @@ export async function resolveAuthoritativeDeploySpec(
   }
 
   return {
-    ...baseSpec,
-    targets,
-    ...(commands ? { commands } : {}),
-    ...(state?.testSha ? { testSha: state.testSha } : {}),
-    ...(state?.prodSha ? { prodSha: state.prodSha } : {}),
-    prodGuard,
+    ok: true,
+    spec: {
+      ...baseSpec,
+      targets,
+      ...(commands ? { commands } : {}),
+      ...(state?.testSha ? { testSha: state.testSha } : {}),
+      ...(state?.prodSha ? { prodSha: state.prodSha } : {}),
+      prodGuard,
+    },
+    ...(fleetTargets ? { fleetTargets } : {}),
   };
 }
 
-/** Auto-approves declared `default`/`test` deploys when owner auto-deploy is enabled, and mints a 30m broker-side deploy task grant. */
+/** Auto-approves declared `default`/`test` deploys when owner auto-deploy is enabled, and mints an environment-scoped deploy grant. */
 export function tryAutoApproveDeployRequest(input: {
   readonly deploy: GuardDeployRequestSpec;
+  readonly fleetTargets?: DeployEnvTargetMap | undefined;
   readonly effectiveThreadId: string;
   readonly peerPid: number | undefined;
   readonly store: GuardGrantStore;
@@ -168,9 +192,11 @@ export function tryAutoApproveDeployRequest(input: {
   }
   const p = signed.envelope.payload;
   const reason = `Auto-deploy enabled for ${input.deploy.repo} (${autoEnv})`;
+  const targets = selectDeployGrantTargets(input.fleetTargets, autoEnv);
   input.store.tasks.registerDeployGrant({
     repo: input.deploy.repo,
     env: autoEnv,
+    targets,
     approvedVia: AUTO_DEPLOY_APPROVED_VIA,
     reason,
     ownerWorkerPid: input.peerPid,

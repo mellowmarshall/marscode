@@ -16,6 +16,7 @@ import { defaultDeps } from "./cli.ts";
 import type { SubcommandIo } from "./cliSubcommands.ts";
 import { parseShipDeclaration } from "./declaration.ts";
 import { declarationKeyProblems } from "./declarationKeys.ts";
+import { prepareCleanDeployWorktree } from "./deployCheckout.ts";
 import { runDeploySubcommand } from "./deployCli.ts";
 import {
   dismissRepoDeployPrompt,
@@ -1129,5 +1130,42 @@ describe("ship-queue generic deploy targets and prod-ahead-of-test guard", () =>
     expect(finishedCalls).toBe(1);
     const observed = NodeFS.readFileSync(NodePath.join(stateDir, "child-check.txt"), "utf8").trim();
     expect(observed).toBe(`${anchoredPid}:anchored`);
+  });
+
+  it("replaces a poisoned deploy-tree whose git common dir belongs to a different repository", async () => {
+    const fixture = createFixture(
+      ["ship_deploy=scripts/ship/ship-steps.sh deploy"],
+      "#!/usr/bin/env bash\nexit 0\n",
+    );
+    const sha = runGit(fixture.primary, ["rev-parse", "HEAD"]);
+    const deployTree = NodePath.join(fixture.root, "repos", "acme", "demo", "deploy-tree");
+
+    // Pre-populate deploy-tree as a git worktree belonging to an unrelated repository.
+    const foreign = NodePath.join(fixture.root, "foreign-repo");
+    NodeFS.mkdirSync(foreign, { recursive: true });
+    runGit(foreign, ["init", "-q", "-b", "main"]);
+    runGit(foreign, ["config", "user.name", "Test"]);
+    runGit(foreign, ["config", "user.email", "test@example.com"]);
+    NodeFS.writeFileSync(NodePath.join(foreign, "README.md"), "foreign\n");
+    runGit(foreign, ["add", "README.md"]);
+    runGit(foreign, ["commit", "-q", "-m", "foreign init"]);
+    NodeFS.mkdirSync(NodePath.dirname(deployTree), { recursive: true });
+    runGit(foreign, ["worktree", "add", "--detach", "--force", deployTree, "HEAD"]);
+
+    const prepared = await prepareCleanDeployWorktree({
+      run: fixture.deps.run,
+      primary: fixture.primary,
+      sha,
+      deployTree,
+    });
+    expect(prepared).toEqual({ ok: true });
+    const actualCommon = NodeFS.realpathSync(
+      runGit(deployTree, ["rev-parse", "--path-format=absolute", "--git-common-dir"]),
+    );
+    const primaryCommon = NodeFS.realpathSync(
+      runGit(fixture.primary, ["rev-parse", "--path-format=absolute", "--git-common-dir"]),
+    );
+    expect(actualCommon).toBe(primaryCommon);
+    expect(runGit(deployTree, ["rev-parse", "HEAD"])).toBe(sha);
   });
 });

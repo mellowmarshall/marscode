@@ -20,9 +20,19 @@ import { createJob, updateJob } from "@t3tools/ship-queue/jobStore";
 import { protectedDiffDigest } from "@t3tools/ship-queue/houseGate";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
+import {
+  extractFleetTargetsFromJson,
+  NO_TEST_DEPLOY_TARGET_SENTINEL,
+  selectDeployGrantTargets,
+} from "./GuardDeployTargets.ts";
 import { GuardGrantBroker } from "./GuardGrantBroker.ts";
 import { GuardJobBindings, SYSTEM_JOB_THREAD_ID } from "./GuardJobBindings.ts";
-import { GuardTaskGrants, resolveGitRepoRoot } from "./GuardTaskGrants.ts";
+import {
+  DEPLOY_ANCHORED_GRANT_MAX_TTL_MS,
+  DEPLOY_PENDING_GRANT_TTL_MS,
+  GuardTaskGrants,
+  resolveGitRepoRoot,
+} from "./GuardTaskGrants.ts";
 
 const tmpDirs: string[] = [];
 afterEach(() => {
@@ -209,6 +219,35 @@ describe("GuardTaskGrants and broker consolidation", () => {
     tmpDirs.push(dir);
     const worktree = NodePath.join(dir, "wt");
     NodeFS.mkdirSync(worktree, { recursive: true });
+    const runGitIn = (args: ReadonlyArray<string>) =>
+      NodeChildProcess.execFileSync("git", args, {
+        cwd: worktree,
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          GIT_AUTHOR_NAME: "Test",
+          GIT_AUTHOR_EMAIL: "test@example.com",
+          GIT_COMMITTER_NAME: "Test",
+          GIT_COMMITTER_EMAIL: "test@example.com",
+        },
+      }).trim();
+    runGitIn(["init", "-q", "-b", "main"]);
+    NodeFS.writeFileSync(
+      NodePath.join(worktree, ".tree-guard.conf"),
+      "ship_repo=example-app\nship_deploy_test=scripts/deploy-test.sh\n",
+    );
+    NodeFS.writeFileSync(
+      NodePath.join(worktree, "fleet-shape.json"),
+      JSON.stringify({
+        apps: {
+          "example-api-sandbox": { provider: "fly", environment: "sandbox", status: "integrated" },
+          "example-api": { provider: "fly", environment: "production", status: "integrated" },
+        },
+      }),
+    );
+    runGitIn(["add", ".tree-guard.conf", "fleet-shape.json"]);
+    runGitIn(["commit", "-q", "-m", "declare test deploy and fleet"]);
+    const deploySha = runGitIn(["rev-parse", "HEAD"]);
     const socketPath = NodePath.join(dir, "guard.sock");
     const fixedIso = "2026-12-08T12:00:00.000Z";
     vi.useFakeTimers({ toFake: ["Date"] });
@@ -223,7 +262,7 @@ describe("GuardTaskGrants and broker consolidation", () => {
         base_branch: "main",
         remote: "origin",
         title: "deploy anchor",
-        head_sha: "c".repeat(40),
+        head_sha: deploySha,
       },
       "body\n",
       { now: () => fixedIso },
@@ -280,7 +319,7 @@ describe("GuardTaskGrants and broker consolidation", () => {
         proposedReason: "Deploy example-app to test",
         deploy: {
           repo: "example-org/example-app",
-          sha: "c".repeat(40),
+          sha: deploySha,
           baseRef: "main",
           targets: { default: false, test: true, prod: false, postMergeTest: false },
           prodGuard: { allowed: true },
@@ -322,6 +361,15 @@ describe("GuardTaskGrants and broker consolidation", () => {
       });
       expect(goodAnchor.ok).toBe(true);
       expect(goodAnchor.activated).toBe(1);
+
+      // The test-env deploy grant exposes ONLY sandbox Fly apps in ActiveTaskGrant.targets, never prod.
+      const activeGrants = await broker.listActiveGrants();
+      expect(activeGrants).toHaveLength(1);
+      expect(activeGrants[0]).toMatchObject({
+        kind: "task_grant",
+        env: "test",
+        targets: ["example-api-sandbox"],
+      });
 
       const done = await notifyGuardDeployDone({ repo: "example-org/example-app", socketPath });
       expect(done.ok).toBe(true);
@@ -637,5 +685,208 @@ describe("GuardTaskGrants and broker consolidation", () => {
     } finally {
       await broker.close();
     }
+  });
+
+  it("scopes deploy grants by environment from fleet-shape.json and ties liveness to worker + anchor PID", () => {
+    const fleet = extractFleetTargetsFromJson(
+      JSON.stringify({
+        apps: {
+          "purposebot-api": { provider: "fly", environment: "production", status: "integrated" },
+          "purposebot-api-sandbox": {
+            provider: "fly",
+            environment: "sandbox",
+            status: "integrated",
+          },
+          "expapp-tunnel": { provider: "fly" },
+          "expapp-tunnel-sbx": { provider: "fly" },
+          "local-db": { provider: "compose", environment: "development" },
+          "cf-site": { provider: "cloudflare", status: "integrated" },
+        },
+      }),
+    );
+    expect(fleet).toEqual({
+      all: ["expapp-tunnel", "expapp-tunnel-sbx", "purposebot-api", "purposebot-api-sandbox"],
+      test: ["expapp-tunnel-sbx", "purposebot-api-sandbox"],
+    });
+    expect(selectDeployGrantTargets(fleet, "test")).toEqual([
+      "expapp-tunnel-sbx",
+      "purposebot-api-sandbox",
+    ]);
+    expect(selectDeployGrantTargets(fleet, "prod")).toEqual(fleet!.all);
+    expect(selectDeployGrantTargets(fleet, "both")).toEqual(fleet!.all);
+    expect(selectDeployGrantTargets(fleet, "default")).toEqual(fleet!.all);
+
+    // Prod-only Fly repo must fail closed for test (never wildcard []).
+    const prodOnly = extractFleetTargetsFromJson(
+      JSON.stringify({
+        apps: { "only-prod": { provider: "fly", environment: "production" } },
+      }),
+    );
+    expect(selectDeployGrantTargets(prodOnly, "test")).toEqual([NO_TEST_DEPLOY_TARGET_SENTINEL]);
+
+    // Non-Fly repo returns undefined -> [] (keeps repo-scoped grants working for Cloudflare/local repos).
+    expect(
+      extractFleetTargetsFromJson(
+        JSON.stringify({ apps: { site: { provider: "cloudflare", status: "integrated" } } }),
+      ),
+    ).toBeUndefined();
+    expect(selectDeployGrantTargets(undefined, "default")).toEqual([]);
+
+    const alive = new Set<number>([8000, 9001, 9002, 9101, 9102]);
+    const tasks = new GuardTaskGrants({
+      isPidDescendant: (peerPid, ancestorPid) =>
+        (ancestorPid === 8000 && (peerPid === 9001 || peerPid === 9101)) ||
+        (ancestorPid === 9001 && (peerPid === 9001 || peerPid === 9002)) ||
+        (ancestorPid === 9101 && (peerPid === 9101 || peerPid === 9102)),
+      isPidAlive: (pid) => alive.has(pid),
+    });
+    const t0 = Date.parse("2026-12-09T12:00:00.000Z");
+
+    // 1. Ordinary agent task grant remains strictly capped at 30m even if caller requests 4h.
+    const agentGrant = tasks.put({
+      threadId: "thread-agent",
+      task: {
+        repo: "example-org/example-app",
+        capabilities: ["fly-deploy"],
+        targets: ["purposebot-api-sandbox"],
+        summary: "agent task",
+        ttlMs: DEPLOY_ANCHORED_GRANT_MAX_TTL_MS,
+      },
+      reason: "test cap",
+      approvedVia: "owner",
+      nowIso: new Date(t0).toISOString(),
+    });
+    expect(agentGrant).not.toBeNull();
+    expect(agentGrant!.expiresAtMs - t0).toBe(30 * 60 * 1000);
+    tasks.revoke(agentGrant!.grantId);
+
+    // 2. Unanchored deploy grant expires after 10m if never anchored.
+    const stalePending = tasks.registerDeployGrant({
+      repo: "example-org/example-app",
+      env: "test",
+      targets: ["purposebot-api-sandbox"],
+      approvedVia: "owner",
+      reason: "test deploy",
+      ownerWorkerPid: 8000,
+      nowIso: new Date(t0).toISOString(),
+    });
+    expect(stalePending).not.toBeNull();
+    expect(stalePending!.expiresAtMs - t0).toBe(DEPLOY_PENDING_GRANT_TTL_MS);
+    expect(
+      tasks.anchorDeployChild({
+        workerPid: 8000,
+        childPid: 9001,
+        repo: "example-org/example-app",
+        nowMs: t0 + DEPLOY_PENDING_GRANT_TTL_MS + 1_000,
+      }),
+    ).toBe(0);
+
+    // 3. Anchoring within 10m extends up to 4h, enforces Fly target allowlist, allows gh/cloud-cli, and dies when anchor/worker dies.
+    const grant = tasks.registerDeployGrant({
+      repo: "example-org/example-app",
+      env: "test",
+      targets: ["purposebot-api-sandbox"],
+      approvedVia: "owner",
+      reason: "test deploy",
+      ownerWorkerPid: 8000,
+      nowIso: new Date(t0).toISOString(),
+    });
+    expect(grant).not.toBeNull();
+    expect(
+      tasks.anchorDeployChild({
+        workerPid: 8000,
+        childPid: 9001,
+        repo: "example-org/example-app",
+        nowMs: t0 + 5_000,
+      }),
+    ).toBe(1);
+    expect(grant!.expiresAtMs).toBe(t0 + DEPLOY_ANCHORED_GRANT_MAX_TTL_MS);
+
+    // Valid at +90m (past the old 30m cap) for sandbox app, denied for prod app or missing target, allowed for gh.
+    const at90m = t0 + 90 * 60 * 1000;
+    expect(
+      tasks.lookup({
+        guard: "fly-deploy",
+        repo: "example-org/example-app",
+        target: "purposebot-api-sandbox",
+        threadId: "",
+        peerPid: 9002,
+        nowMs: at90m,
+      })?.grantId,
+    ).toBe(grant!.grantId);
+    expect(
+      tasks.lookup({
+        guard: "fly-deploy",
+        repo: "example-org/example-app",
+        target: "purposebot-api",
+        threadId: "",
+        peerPid: 9002,
+        nowMs: at90m,
+      }),
+    ).toBeNull();
+    expect(
+      tasks.lookup({
+        guard: "fly-deploy",
+        repo: "example-org/example-app",
+        threadId: "",
+        peerPid: 9002,
+        nowMs: at90m,
+      }),
+    ).toBeNull();
+    expect(
+      tasks.lookup({
+        guard: "gh",
+        repo: "example-org/example-app",
+        threadId: "",
+        peerPid: 9002,
+        nowMs: at90m,
+      })?.grantId,
+    ).toBe(grant!.grantId);
+
+    // Phase 1 child exits -> lookup fails immediately, while phase 2 re-anchoring still succeeds while worker 8000 is alive (capped at createdAt + 4h).
+    alive.delete(9001);
+    expect(
+      tasks.lookup({
+        guard: "fly-deploy",
+        repo: "example-org/example-app",
+        target: "purposebot-api-sandbox",
+        threadId: "",
+        peerPid: 9002,
+        nowMs: at90m + 1_000,
+      }),
+    ).toBeNull();
+    expect(
+      tasks.anchorDeployChild({
+        workerPid: 8000,
+        childPid: 9101,
+        repo: "example-org/example-app",
+        nowMs: at90m + 2_000,
+      }),
+    ).toBe(1);
+    expect(grant!.expiresAtMs).toBe(t0 + DEPLOY_ANCHORED_GRANT_MAX_TTL_MS);
+    expect(
+      tasks.lookup({
+        guard: "fly-deploy",
+        repo: "example-org/example-app",
+        target: "purposebot-api-sandbox",
+        threadId: "",
+        peerPid: 9102,
+        nowMs: at90m + 3_000,
+      })?.grantId,
+    ).toBe(grant!.grantId);
+
+    // Worker SIGKILL -> grant immediately pruned and lookup denied.
+    alive.delete(8000);
+    expect(
+      tasks.lookup({
+        guard: "fly-deploy",
+        repo: "example-org/example-app",
+        target: "purposebot-api-sandbox",
+        threadId: "",
+        peerPid: 9102,
+        nowMs: at90m + 4_000,
+      }),
+    ).toBeNull();
+    expect(tasks.size).toBe(0);
   });
 });
