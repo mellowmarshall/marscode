@@ -271,7 +271,10 @@ export const startServerApprovalBridge = Effect.fn("ServerApprovalBridge.start")
                 ? yield* resolver.resolveTargetThread(desired.requestedThreadId)
                 : null;
             if (!upgradedThread || upgradedThread === tracked.threadId) {
-              if (tracked.expiresAtIso !== desired.expiresAtIso) {
+              if (
+                tracked.expiresAtIso !== desired.expiresAtIso &&
+                trackedDepsByNativeId.get(tracked.nativeRequestId) === tracked
+              ) {
                 const presented = presentDepHoldRequest(
                   desired.hold,
                   nowMs,

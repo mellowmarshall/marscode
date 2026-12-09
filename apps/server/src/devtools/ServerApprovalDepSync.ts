@@ -137,21 +137,22 @@ export function presentDepHoldRequest(
     if (isCheckout) {
       parts.push(
         canApproveBranch
-          ? "Approve upgrade to instruct this thread, defer 24h to ship, or rescan."
-          : "Update in this branch and rescan, or defer 24h to ship.",
+          ? "Approve upgrade to instruct this thread, or defer 24h to ship."
+          : "Update in this branch and resubmit, or defer 24h to ship.",
       );
     }
     reason = parts.filter(Boolean).join(" · ");
   } else if (hold.error) {
     reason = [sanitizeApprovalText(hold.error, 260), vulnList].filter(Boolean).join(" · ");
   } else if (!isFresh && hold.scannedAt !== null) {
-    reason = "Dependency report is older than 24h; rescan before deciding.";
+    reason = "Dependency report is older than 24h; retry scan before deciding.";
   } else if (vulnList) {
     reason = vulnList;
   } else {
-    reason = "Dependency report is incomplete or unknown; rescan before approving.";
+    reason = "Dependency report is incomplete or unknown; retry scan before approving.";
   }
 
+  const scanNeedsRetry = Boolean(hold.error) || !isFresh || hold.status !== "pending";
   const approvalOptions: ProviderApprovalOption[] = [];
   if (canApprove) {
     if (canReject) {
@@ -168,12 +169,6 @@ export function presentDepHoldRequest(
       tone: "success",
       inlinePrimary: true,
     });
-    approvalOptions.push({
-      decision: "acceptAlways",
-      label: "Rescan",
-      tone: "muted",
-      inlinePrimary: true,
-    });
   } else if (canReject) {
     approvalOptions.push({
       decision: "decline",
@@ -181,16 +176,18 @@ export function presentDepHoldRequest(
       tone: "warning",
       inlinePrimary: true,
     });
-    approvalOptions.push({
-      decision: "acceptAlways",
-      label: "Rescan",
-      tone: "muted",
-      inlinePrimary: true,
-    });
+    if (scanNeedsRetry) {
+      approvalOptions.push({
+        decision: "acceptAlways",
+        label: "Retry scan",
+        tone: "muted",
+        inlinePrimary: true,
+      });
+    }
   } else {
     approvalOptions.push({
       decision: "acceptAlways",
-      label: "Rescan",
+      label: "Retry scan",
       tone: "muted",
       inlinePrimary: true,
     });
@@ -377,11 +374,17 @@ export function watchShipQueueDepDirs(
       if (!closed) onSync();
     }, 200);
   };
-  const ensureWatch = (dir: string) => {
+  const ensureWatch = (dir: string, jobDir = false) => {
     if (closed || watchers.has(dir)) return;
     try {
       if (NodeFS.existsSync(dir)) {
-        const watcher = NodeFS.watch(dir, trigger);
+        const watcher = NodeFS.watch(dir, (_event, filename) => {
+          if (jobDir && filename !== null) {
+            const name = String(filename);
+            if (!name.startsWith("job.json") && name !== "cancel") return;
+          }
+          trigger();
+        });
         watcher.on("error", () => {
           watchers.delete(dir);
           try {
@@ -398,21 +401,22 @@ export function watchShipQueueDepDirs(
   };
   const refreshDirs = () => {
     if (closed) return;
-    const desiredDirs = new Set<string>([
+    const baseDirs = new Set<string>([
       queueRoot,
       NodePath.join(queueRoot, "jobs"),
       NodePath.join(queueRoot, "jobs", "open"),
       NodePath.join(queueRoot, "dependencies"),
     ]);
+    const jobDirs = new Set<string>();
     try {
       for (const id of listJobIds(queueRoot, { open: true })) {
-        desiredDirs.add(NodePath.join(queueRoot, "jobs", id));
+        jobDirs.add(NodePath.join(queueRoot, "jobs", id));
       }
     } catch {
       // Queue root may not exist yet.
     }
     for (const [dir, watcher] of watchers.entries()) {
-      if (!desiredDirs.has(dir)) {
+      if (!baseDirs.has(dir) && !jobDirs.has(dir)) {
         watchers.delete(dir);
         try {
           watcher.close();
@@ -421,7 +425,8 @@ export function watchShipQueueDepDirs(
         }
       }
     }
-    for (const dir of desiredDirs) ensureWatch(dir);
+    for (const dir of baseDirs) ensureWatch(dir, false);
+    for (const dir of jobDirs) ensureWatch(dir, true);
   };
   refreshDirs();
 

@@ -308,11 +308,10 @@ describe("Branch dependency hold upgrade approval and thread delivery (#640)", (
           expect(card.options?.map((o) => [o.decision, o.label])).toEqual([
             ["decline", "Defer (24h) & ship"],
             ["accept", "Approve upgrade"],
-            ["acceptAlways", "Rescan"],
           ]);
         }
 
-        // Threadless System Approvals view does NOT offer Approve upgrade.
+        // Threadless System Approvals view does NOT offer Approve upgrade or useless Rescan.
         const depRepo = listShipQueueDeps(queueRoot, () => nowSec).repos[0]!;
         const checkoutHold = depRepo.checkoutHolds?.[0] ?? depRepo;
         const systemPresented = presentDepHoldRequest(
@@ -323,9 +322,16 @@ describe("Branch dependency hold upgrade approval and thread delivery (#640)", (
           { allowBranchUpgrade: false },
         );
         expect(systemPresented.canApprove).toBe(false);
-        expect(systemPresented.spec.options.map((o) => o.decision)).toEqual([
-          "decline",
-          "acceptAlways",
+        expect(systemPresented.spec.options.map((o) => o.decision)).toEqual(["decline"]);
+
+        // Errored/stale reports still offer Retry scan so broken scans can recover.
+        const brokenPresented = presentDepHoldRequest(
+          { ...checkoutHold, status: "failed", error: "registry timeout" },
+          nowMs,
+          RuntimeRequestId.make("server-approval:dep:test-broken"),
+        );
+        expect(brokenPresented.spec.options.map((o) => [o.decision, o.label])).toEqual([
+          ["acceptAlways", "Retry scan"],
         ]);
 
         // Owner clicks Approve upgrade -> cancels waiting job, audits, and delivers instruction to thread.

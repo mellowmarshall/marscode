@@ -1,4 +1,4 @@
-import type { ProviderApprovalDecision, RuntimeRequestId } from "@t3tools/contracts";
+import type { ProviderApprovalDecision, RuntimeRequestId, ThreadId } from "@t3tools/contracts";
 import type { PendingGuardRequest } from "@t3tools/guard-protocol/protocol";
 import * as Effect from "effect/Effect";
 
@@ -10,7 +10,7 @@ import { mapNativeGuardDecision, presentGuardRequest } from "./ServerApprovalPre
 export interface TrackedGuardApproval {
   readonly guardRequestId: string;
   readonly nativeRequestId: RuntimeRequestId;
-  readonly threadId: import("@t3tools/contracts").ThreadId;
+  readonly threadId: ThreadId;
   readonly request: PendingGuardRequest;
   readonly offeredDecisions: ReadonlySet<ProviderApprovalDecision>;
 }

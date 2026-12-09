@@ -10,6 +10,12 @@ import {
   type OrchestrationV2ServerCommand,
   type ProviderApprovalOption,
 } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import type * as Ref from "effect/Ref";
+
+import { OrchestratorDispatchError } from "./Orchestrator.ts";
+import type * as ProjectionStore from "./ProjectionStore.ts";
 
 function sameApprovalOptions(
   left: ReadonlyArray<ProviderApprovalOption> | undefined,
@@ -26,12 +32,6 @@ function sameApprovalOptions(
       opt.inlinePrimary === right[i]?.inlinePrimary,
   );
 }
-import * as DateTime from "effect/DateTime";
-import * as Effect from "effect/Effect";
-import type * as Ref from "effect/Ref";
-
-import { OrchestratorDispatchError } from "./Orchestrator.ts";
-import type * as ProjectionStore from "./ProjectionStore.ts";
 
 interface ServerApprovalDispatchDeps {
   readonly projectionStore: ProjectionStore.ProjectionStoreV2["Service"];

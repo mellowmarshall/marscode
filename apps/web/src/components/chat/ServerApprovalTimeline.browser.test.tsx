@@ -154,16 +154,10 @@ describe("ServerApprovalTimeline browser rendering (#653)", () => {
         tone: "success",
         inlinePrimary: true,
       },
-      {
-        decision: "acceptAlways",
-        label: "Rescan",
-        tone: "muted",
-        inlinePrimary: true,
-      },
     ];
     const prompt = "Branch dependency hold · example_app:report1";
     const reason =
-      "2 updates blocking ship: dex v2.42.0→v2.46.1, rust 1.95-bookworm→1.100-bookworm · Approve upgrade to instruct this thread, defer 24h to ship, or rescan.";
+      "2 updates blocking ship: dex v2.42.0→v2.46.1, rust 1.95-bookworm→1.100-bookworm · Approve upgrade to instruct this thread, or defer 24h to ship.";
     const expiresAt = FIXED_DEP_EXPIRES_ISO;
 
     const run1 = RunId.make("run-1");
@@ -218,10 +212,8 @@ describe("ServerApprovalTimeline browser rendering (#653)", () => {
 
     const deferBtn = screen.getByRole("button", { name: "Defer (24h) & ship" });
     const upgradeBtn = screen.getByRole("button", { name: "Approve upgrade" });
-    const rescanBtn = screen.getByRole("button", { name: "Rescan" });
     await expect.element(deferBtn).toBeVisible();
     await expect.element(upgradeBtn).toBeVisible();
-    await expect.element(rescanBtn).toBeVisible();
     await expect
       .element(screen.getByRole("button", { name: "More approval options" }))
       .not.toBeInTheDocument();
@@ -229,8 +221,8 @@ describe("ServerApprovalTimeline browser rendering (#653)", () => {
     await userEvent.click(upgradeBtn);
     expect(onRespond).toHaveBeenCalledWith(requestId, "accept");
 
-    await userEvent.click(rescanBtn);
-    expect(onRespond).toHaveBeenCalledWith(requestId, "acceptAlways");
+    await userEvent.click(deferBtn);
+    expect(onRespond).toHaveBeenCalledWith(requestId, "decline");
   });
 
   it("renders a server guard approval card with all 3 primary buttons on an empty System Approvals thread", async () => {
