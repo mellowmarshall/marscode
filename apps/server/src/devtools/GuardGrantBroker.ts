@@ -378,6 +378,13 @@ export class GuardGrantBroker {
     return this.jobBindings.bindSystem(this.queueWorkerTrust.queueRoot, input);
   }
 
+  dismissPending(requestId: string, reason = "dismissed"): boolean {
+    const entry = this.pending.get(requestId);
+    if (!entry || entry.settled) return false;
+    this.finishPending(entry, "disconnected", { ok: false, denied: false, error: reason }, reason);
+    return true;
+  }
+
   resolveRequest(requestId: string, input: GuardResolveInput): GuardResolveResult {
     return resolveGuardRequest(
       {
