@@ -2,10 +2,11 @@ import { RemoteEnvironmentAuthorization } from "@t3tools/client-runtime/authoriz
 import type { PreparedHttpAuthorization } from "@t3tools/client-runtime/connection";
 import { ManagedRelay } from "@t3tools/client-runtime/relay";
 import {
+  buildApprovalRespondBody,
   deriveThreadDevtoolsApprovals,
   EMPTY_DEVTOOLS_APPROVALS,
-  mapGuardApprovalResolveBody,
   sanitizeApprovalDisplayText,
+  type ApprovalPendingSnapshotWire,
   type PendingGuardRequestWire,
   type ThreadDevtoolsApprovalEntry,
 } from "@t3tools/client-runtime/state/devtools-approvals";
@@ -209,38 +210,21 @@ export async function fetchMobileDevtoolsJson<T>(
 }
 
 export async function refreshMobileDevtoolsApprovals(environmentId: EnvironmentId): Promise<void> {
-  const guardsRes = await fetchMobileDevtoolsJson<{
-    readonly pending?: ReadonlyArray<PendingGuardRequestWire>;
-  }>(environmentId, "/guards/pending");
-  if (guardsRes.status === 404 || guardsRes.status === 403) {
+  const res = await fetchMobileDevtoolsJson<Partial<ApprovalPendingSnapshotWire>>(
+    environmentId,
+    "/approvals/pending",
+  );
+  if (res.status === 404 || res.status === 403) {
     setEnvSnapshot(environmentId, { ...EMPTY_SNAPSHOT, unsupported: true });
     return;
   }
   const prev = snapshots.get(environmentId) ?? EMPTY_SNAPSHOT;
-  const pendingGuards =
-    guardsRes.ok && Array.isArray(guardsRes.data?.pending)
-      ? guardsRes.data.pending
-      : prev.pendingGuards;
-
-  const [statusRes, depsRes] = await Promise.all([
-    fetchMobileDevtoolsJson<{ readonly jobs?: ReadonlyArray<ShipQueueJobWire> }>(
-      environmentId,
-      "/ship-queue/status",
-    ),
-    fetchMobileDevtoolsJson<{ readonly repos?: ReadonlyArray<ShipQueueDepRepoSummaryWire> }>(
-      environmentId,
-      "/ship-queue/deps",
-    ),
-  ]);
-  const shipJobs =
-    statusRes.ok && Array.isArray(statusRes.data?.jobs) ? statusRes.data.jobs : prev.shipJobs;
-  const depsRepos =
-    depsRes.ok && Array.isArray(depsRes.data?.repos) ? depsRes.data.repos : prev.depsRepos;
-
   setEnvSnapshot(environmentId, {
-    pendingGuards,
-    shipJobs,
-    depsRepos,
+    pendingGuards:
+      res.ok && Array.isArray(res.data?.pending) ? res.data.pending : prev.pendingGuards,
+    shipJobs: res.ok && Array.isArray(res.data?.shipJobs) ? res.data.shipJobs : prev.shipJobs,
+    depsRepos:
+      res.ok && Array.isArray(res.data?.deps?.repos) ? res.data.deps.repos : prev.depsRepos,
     unsupported: false,
   });
 }
@@ -304,18 +288,22 @@ export async function respondToMobileDevtoolsApproval(
   entry: MobileDevtoolsApprovalEntry,
   decision: ProviderApprovalDecision,
 ): Promise<{ readonly ok: true } | { readonly ok: false; readonly error: string }> {
-  if (entry.kind === "guard") {
-    const body = mapGuardApprovalResolveBody(entry.guard, decision);
-    const res = await fetchMobileDevtoolsJson<{ readonly ok?: boolean; readonly error?: string }>(
-      environmentId,
-      `/guards/requests/${encodeURIComponent(entry.guard.requestId)}/resolve`,
-      { method: "POST", body },
-    );
+  const built = buildApprovalRespondBody(entry, decision, undefined, m);
+  if (!built.ok) return built;
+  const { body } = built;
+
+  const res = await fetchMobileDevtoolsJson<{
+    readonly ok?: boolean;
+    readonly error?: string;
+    readonly data?: { readonly started?: boolean; readonly reason?: string } | null;
+  }>(environmentId, "/approvals/respond", { method: "POST", body });
+
+  if (body.kind === "guard") {
     const prev = snapshots.get(environmentId);
     if (prev && (res.ok || res.status === 404)) {
       setEnvSnapshot(environmentId, {
         ...prev,
-        pendingGuards: prev.pendingGuards.filter((g) => g.requestId !== entry.guard.requestId),
+        pendingGuards: prev.pendingGuards.filter((g) => g.requestId !== body.requestId),
       });
     }
     if (!res.ok || res.data?.ok === false) {
@@ -332,22 +320,7 @@ export async function respondToMobileDevtoolsApproval(
     return { ok: true };
   }
 
-  const { hold, canApprove, canReject } = entry;
-  const shouldScan = decision === "cancel" || (decision === "accept" && !canApprove);
-  if (shouldScan) {
-    const res = await fetchMobileDevtoolsJson<{
-      readonly ok?: boolean;
-      readonly error?: string;
-      readonly data?: { readonly started?: boolean; readonly reason?: string } | null;
-    }>(environmentId, "/ship-queue/deps/scan", {
-      method: "POST",
-      body: {
-        repo: hold.repo,
-        ...(hold.reportScope === "checkout" && hold.checkoutPath
-          ? { checkout: hold.checkoutPath }
-          : {}),
-      },
-    });
+  if (body.action === "scan") {
     if (!res.ok || res.data?.ok === false || res.data?.data?.started === false) {
       return {
         ok: false,
@@ -362,26 +335,6 @@ export async function respondToMobileDevtoolsApproval(
     return { ok: true };
   }
 
-  const verb =
-    decision === "accept" && canApprove
-      ? "approve"
-      : decision === "decline" && canReject
-        ? "reject"
-        : null;
-  if (!verb || !hold.reportId) {
-    return {
-      ok: false,
-      error: m(msg("This dependency hold cannot take that action right now. Try Rescan.")),
-    };
-  }
-  const res = await fetchMobileDevtoolsJson<{ readonly ok?: boolean; readonly error?: string }>(
-    environmentId,
-    "/ship-queue/deps/decide",
-    {
-      method: "POST",
-      body: { repo: hold.repo, reportId: hold.reportId, decision: verb },
-    },
-  );
   if (!res.ok || res.data?.ok === false) {
     return {
       ok: false,

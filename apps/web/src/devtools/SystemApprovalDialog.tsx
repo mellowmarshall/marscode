@@ -8,6 +8,7 @@ import {
   isSystemApprovalGuardRequest,
   mapGuardApprovalResolveBody,
   SYSTEM_APPROVAL_SESSION,
+  SYSTEM_OVERRIDE_SESSION,
 } from "@t3tools/client-runtime/state/devtools-approvals";
 import { T, useGT } from "gt-react";
 import { ShieldAlertIcon } from "lucide-react";
@@ -77,23 +78,24 @@ export function SystemApprovalDialog() {
     request.osvAdvisories && request.osvAdvisories.length > 0 ? request.osvAdvisories : null;
   const isOsvWaiver = osvList !== null;
   const isBundle = Boolean(request.bundleEligible && request.bundle);
+  const isDetachedOverride = !request.threadId && request.session === SYSTEM_OVERRIDE_SESSION;
 
   const handleDecision = async (decision: "approve" | "deny") => {
     if (busy) return;
     setSubmittingId(request.requestId);
     setErrorState(null);
     try {
-      const body = mapGuardApprovalResolveBody(
+      const resolveBody = mapGuardApprovalResolveBody(
         request,
         decision === "approve" ? "accept" : "decline",
         "Approved via T3 system approval",
       );
       const res = await fetchDevtoolsJson<{ readonly ok?: boolean; readonly error?: string }>(
         environmentId,
-        `/guards/requests/${encodeURIComponent(request.requestId)}/resolve`,
+        "/approvals/respond",
         {
           method: "POST",
-          body,
+          body: { kind: "guard", requestId: request.requestId, ...resolveBody },
         },
       );
       if (!res.ok || res.data?.ok === false) {
@@ -137,6 +139,8 @@ export function SystemApprovalDialog() {
                   <T>OSV advisory waiver needed</T>
                 ) : isBundle ? (
                   <T>System ship approval needed</T>
+                ) : isDetachedOverride ? (
+                  <T>Detached agent approval needed</T>
                 ) : (
                   <T>System root approval needed</T>
                 )}
@@ -168,7 +172,7 @@ export function SystemApprovalDialog() {
           {osvList ? (
             <div className="rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-foreground">
               <div className="font-medium">
-                <T>Advisories to waive (this job only):</T>
+                <T>Advisories to waive (this PR, 30m):</T>
               </div>
               <div className="mt-1 font-mono">{osvList.join(", ")}</div>
             </div>

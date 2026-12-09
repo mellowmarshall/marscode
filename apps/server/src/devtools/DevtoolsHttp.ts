@@ -191,6 +191,7 @@ export const makeHandler = Effect.fn("DevtoolsHttp.makeHandler")(function* (
     jsonResponse,
     readJsonBody,
     session,
+    shipQueueRootOverride,
   });
   if (guardResponse !== null) return guardResponse;
 
@@ -249,9 +250,6 @@ export const makeHandler = Effect.fn("DevtoolsHttp.makeHandler")(function* (
   const shipQueueRes = yield* handleShipQueueRoute({
     method,
     subPath,
-    broker,
-    session,
-    shipQueueRootOverride,
   });
   if (shipQueueRes !== null) return shipQueueRes;
 

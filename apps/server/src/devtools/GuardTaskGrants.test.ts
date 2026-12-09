@@ -13,6 +13,7 @@ import {
 import {
   anchorGuardDeployChild,
   notifyGuardDeployDone,
+  requestDeployApproval,
 } from "@t3tools/guard-protocol/deploy-request";
 import { canonicalProtectedDiffSha256 } from "@t3tools/guard-protocol/digests";
 import { createJob, updateJob } from "@t3tools/ship-queue/jobStore";
@@ -202,18 +203,51 @@ describe("GuardTaskGrants and broker consolidation", () => {
     expect(tasks.lookup({ guard: "fly-deploy", threadId: "", peerPid: 9002 })).toBeNull();
 
     // Real Linux /proc/<childPid>/stat verification over live Unix socket: op=deploy_anchor + op=deploy_done.
-    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-deploy-anchor-"));
+    const dir = NodeFS.realpathSync(
+      NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-deploy-anchor-")),
+    );
     tmpDirs.push(dir);
+    const worktree = NodePath.join(dir, "wt");
+    NodeFS.mkdirSync(worktree, { recursive: true });
     const socketPath = NodePath.join(dir, "guard.sock");
+    const fixedIso = "2026-12-08T12:00:00.000Z";
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.parse(fixedIso));
+    const job = createJob(
+      dir,
+      {
+        repo: "example-org/example-app",
+        primary: worktree,
+        worktree,
+        branch: "feat/deploy-anchor",
+        base_branch: "main",
+        remote: "origin",
+        title: "deploy anchor",
+        head_sha: "c".repeat(40),
+      },
+      "body\n",
+      { now: () => fixedIso },
+    );
+    let trustedWorkerPid = process.pid;
+    const peerState = { pid: process.pid, threadId: "thread-deploy-anchor" };
     const broker = new GuardGrantBroker({
       socketPath,
       auditLogPath: NodePath.join(dir, "audit.jsonl"),
       signingStateDir: NodePath.join(dir, "signing"),
       resolvePeerThreadId: async () => ({
         verified: true,
-        peerPid: process.pid,
-        threadId: "",
+        peerPid: peerState.pid,
+        threadId: peerState.threadId,
       }),
+      queueWorkerTrust: {
+        queueRoot: dir,
+        isTrustedWorker: (pid) => pid === trustedWorkerPid,
+        isTrustedSubmitter: () => true,
+      },
+    });
+    const deployPendingIds: string[] = [];
+    broker.subscribe((ev) => {
+      if (ev.type === "pending_added") deployPendingIds.push(ev.request.requestId);
     });
     await broker.start("linux");
     const sleeper = NodeChildProcess.spawn(
@@ -224,15 +258,56 @@ describe("GuardTaskGrants and broker consolidation", () => {
       },
     );
     try {
-      const reg = broker.registerDeployTaskGrant({
-        repo: "example-org/example-app",
-        env: "test",
-        approvedVia: "session:owner",
-        reason: "live deploy",
-        ownerWorkerPid: process.pid,
+      // Bind job as submitter, mark merged, then request & approve real post-merge deploy approval as trusted worker.
+      const net = await import("node:net");
+      await new Promise<void>((resolve, reject) => {
+        const sock = net.createConnection(socketPath);
+        sock.once("error", reject);
+        sock.write(
+          `${JSON.stringify({ v: 2, op: "bind_job", job_id: job.id, cwd: worktree, branch: "feat/deploy-anchor" })}\n`,
+        );
+        sock.once("data", () => {
+          sock.destroy();
+          resolve();
+        });
       });
-      expect(reg).not.toBeNull();
-      // Unrelated PID (our parent PID) is rejected by /proc/<pid>/stat ppid check.
+      updateJob(dir, job.id, { merge_exit: 0 });
+      peerState.threadId = "";
+      const deployReqPromise = requestDeployApproval({
+        jobId: job.id,
+        cwd: worktree,
+        refusal: "Post-merge deploy",
+        proposedReason: "Deploy example-app to test",
+        deploy: {
+          repo: "example-org/example-app",
+          sha: "c".repeat(40),
+          baseRef: "main",
+          targets: { default: false, test: true, prod: false, postMergeTest: false },
+          prodGuard: { allowed: true },
+        },
+        socketPath,
+      });
+      await vi.waitFor(() => expect(deployPendingIds).toHaveLength(1));
+      const approvedDeploy = broker.resolveRequest(deployPendingIds[0]!, {
+        decision: "approve",
+        deployEnv: "test",
+        reason: "live deploy",
+      });
+      expect(approvedDeploy.found).toBe(true);
+      expect((await deployReqPromise).ok).toBe(true);
+
+      // Untrusted non-worker PID is rejected on deploy_anchor.
+      trustedWorkerPid = -1;
+      const untrustedAnchor = await anchorGuardDeployChild({
+        repo: "example-org/example-app",
+        childPid: sleeper.pid!,
+        socketPath,
+      });
+      expect(untrustedAnchor.ok).toBe(false);
+      expect(untrustedAnchor.error).toContain("trusted ship-queue worker");
+
+      // Trusted worker PID: unrelated PID (process.ppid) is rejected by /proc/<pid>/stat ppid check.
+      trustedWorkerPid = process.pid;
       const badAnchor = await anchorGuardDeployChild({
         repo: "example-org/example-app",
         childPid: process.ppid,
@@ -251,7 +326,7 @@ describe("GuardTaskGrants and broker consolidation", () => {
       const done = await notifyGuardDeployDone({ repo: "example-org/example-app", socketPath });
       expect(done.ok).toBe(true);
       expect(done.revoked).toBe(1);
-      expect((await broker.listActiveGrants()).some((g) => g.grantId === reg!.grantId)).toBe(false);
+      expect(await broker.listActiveGrants()).toEqual([]);
     } finally {
       sleeper.kill("SIGKILL");
       await broker.close();

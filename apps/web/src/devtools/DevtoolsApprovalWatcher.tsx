@@ -4,7 +4,7 @@
  * refreshes shared dependency holds when live ship jobs change, and emits native T3 thread
  * notifications (sound, in-app toast with "Open thread", desktop notification) — zero modals.
  */
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import { msg } from "gt-react";
@@ -27,12 +27,6 @@ import {
   notifyThreadApproval,
   resolveNavigationThreadId,
 } from "./approvalNotification";
-import {
-  buildDevtoolsStreamUrl,
-  fetchDevtoolsJson,
-  refreshDevtoolsStreamAccess,
-  useDevtoolsStreamAccess,
-} from "./devtoolsClient";
 import type { PendingGuardRequest } from "@t3tools/guard-protocol/protocol";
 import type { ShipQueueJob } from "./devtoolsShipQueueTypes";
 import { refreshSharedShipQueueDeps, useSharedShipQueueDeps } from "./devtoolsDepsStore";
@@ -89,11 +83,7 @@ function SingleEnvApprovalWatcher({
     !caps.unsupported &&
     caps.capabilities?.guardBrokerListening === true &&
     caps.capabilities?.canApproveGuards !== false;
-  const [muxDisabled, setMuxDisabled] = useState(false);
-  const useMux = canStreamGuards && !muxDisabled && caps.capabilities?.multiplexedEvents === true;
-  const access = useDevtoolsStreamAccess(canStreamGuards && !useMux ? environmentId : null);
   const labelRef = useRef(label);
-  const backoffRef = useRef(1500);
   const locationPathRef = useRef(location.pathname);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tracks latest environment label and pathname for SSE callbacks
@@ -196,10 +186,13 @@ function SingleEnvApprovalWatcher({
     );
   }, [envPendingGuards, envThreads]);
 
-  // 1. Multiplexed guards SSE stream
+  // 1. Multiplexed guards SSE stream (`/api/devtools/events?topics=guards`)
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to multiplexed /api/devtools/events?topics=guards
   useEffect(() => {
-    if (!useMux) return;
+    if (!canStreamGuards) {
+      clearPendingGuardsForEnv(environmentId);
+      return;
+    }
     return subscribeMuxTopic(environmentId, "guards", {
       onEvent: (eventName, rawData) => {
         if (eventName !== "event") return;
@@ -215,94 +208,11 @@ function SingleEnvApprovalWatcher({
           // ignore malformed event
         }
       },
-      onFallbackNeeded: () => setMuxDisabled(true),
+      onFallbackNeeded: () => clearPendingGuardsForEnv(environmentId),
     });
-  }, [environmentId, useMux]);
+  }, [environmentId, canStreamGuards]);
 
-  // 2. Legacy standalone /guards/events SSE fallback
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- maintains fallback SSE connection to /api/devtools/guards/events
-  useEffect(() => {
-    if (!canStreamGuards || useMux || !access) {
-      if (!canStreamGuards) clearPendingGuardsForEnv(environmentId);
-      return;
-    }
-
-    let cancelled = false;
-    let source: EventSource | null = null;
-    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-
-    const connect = () => {
-      if (cancelled) return;
-      const url = buildDevtoolsStreamUrl(access, "/guards/events");
-      const es = new EventSource(url);
-      source = es;
-
-      es.onopen = () => {
-        backoffRef.current = 1500;
-      };
-
-      es.onmessage = (msgEvent) => {
-        try {
-          const ev = JSON.parse(msgEvent.data) as GuardBrokerEvent;
-          applyGuardBrokerEvent(environmentId, labelRef.current, ev);
-          if (ev.type === "pending_added") {
-            handleIncomingGuardsRef.current([ev.request]);
-          } else if (ev.type === "snapshot" && ev.pending.length > 0) {
-            handleIncomingGuardsRef.current(ev.pending);
-          }
-        } catch {
-          // ignore malformed SSE payload
-        }
-      };
-
-      es.onerror = () => {
-        es.close();
-        source = null;
-        if (cancelled) return;
-        const delay = backoffRef.current;
-        backoffRef.current = Math.min(30_000, Math.round(delay * 1.8));
-        reconnectTimer = setTimeout(() => {
-          if (cancelled) return;
-          void fetchDevtoolsJson<{ readonly pending?: ReadonlyArray<PendingGuardRequest> }>(
-            environmentId,
-            "/guards/pending",
-          ).then((probe) => {
-            if (cancelled) return;
-            if (probe.status === 401) {
-              refreshDevtoolsStreamAccess(environmentId);
-              // Fallback reconnect with backoff if refreshed stream access keeps the same object (L2).
-              const retryDelay = backoffRef.current;
-              backoffRef.current = Math.min(30_000, Math.round(retryDelay * 1.8));
-              reconnectTimer = setTimeout(() => {
-                if (!cancelled) connect();
-              }, retryDelay);
-              return;
-            }
-            if (probe.status === 404 || probe.status === 403) {
-              clearPendingGuardsForEnv(environmentId);
-              return;
-            }
-            if (probe.ok && Array.isArray(probe.data?.pending)) {
-              applyGuardBrokerEvent(environmentId, labelRef.current, {
-                type: "snapshot",
-                pending: probe.data.pending,
-              });
-            }
-            connect();
-          });
-        }, delay);
-      };
-    };
-
-    connect();
-    return () => {
-      cancelled = true;
-      if (reconnectTimer) clearTimeout(reconnectTimer);
-      source?.close();
-    };
-  }, [environmentId, canStreamGuards, useMux, access]);
-
-  // 3. Watch live ship-queue jobs -> refresh shared deps and notify attributed threads on holds (decisions require Host guards broker)
+  // 2. Watch live ship-queue jobs -> refresh shared deps and notify attributed threads on holds (decisions require Host guards broker)
   const depApprovalsEnabled = shipQueueEnabled && hostGuardsEnabled;
   const jobsState = useSharedJobs(!caps.unsupported && depApprovalsEnabled ? environmentId : null);
   const shipJobs: ReadonlyArray<ShipQueueJob> = depApprovalsEnabled
@@ -321,7 +231,7 @@ function SingleEnvApprovalWatcher({
   );
   const depsRepos = depsState.payload?.repos ?? [];
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- revalidates /ship-queue/deps when live ship-queue jobs change
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- revalidates /approvals/pending when live ship-queue jobs change
   useEffect(() => {
     if (!liveShipSig) return;
     refreshSharedShipQueueDeps(environmentId);

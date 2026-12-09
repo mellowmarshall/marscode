@@ -161,4 +161,28 @@ describe("Tailscale key detection in ship-queue secret scanning", () => {
     );
     expect(res).toEqual({ kind: "fail", reason: "house_secret_scan" });
   });
+
+  it("uses TIP:.gitleaks.toml when allowlistOk is true and refuses allowlist edits when allowlistOk is false", async () => {
+    const fx = makeFixture();
+    const tipCfg = [
+      "[extend]",
+      "useDefault = true",
+      "",
+      "[allowlist]",
+      'description = "Approved tip canary allowlist"',
+      `regexes = ['''TIPCANARY-[^'"\\s]*''']`,
+    ].join("\n");
+    const wt = fx.worktree("feat/tip-allowlist", {
+      ".gitleaks.toml": `${tipCfg}\n`,
+      "canary.txt": `token = "${buildSample("auth", `TIPCANARY-${SAMPLE_HEX}`)}"\n`,
+    });
+    const base = sh(wt, ["rev-parse", "origin/main"]);
+
+    const denied = await houseSecretScan(fx.deps.run, wt, base, "HEAD", false);
+    expect(denied.ok).toBe(false);
+    expect(denied.output).toContain("changes the scanner's allowlist");
+
+    const allowed = await houseSecretScan(fx.deps.run, wt, base, "HEAD", true);
+    expect(allowed.ok).toBe(true);
+  });
 });

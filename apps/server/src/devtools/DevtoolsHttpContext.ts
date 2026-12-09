@@ -9,7 +9,6 @@ import {
 import * as ByteSize from "effect/ByteSize";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
-import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { HttpServerRequest, HttpServerResponse } from "effect/http";
@@ -23,10 +22,8 @@ import {
 } from "../auth/http.ts";
 import * as DevtoolsErrors from "./DevtoolsErrors.ts";
 import { isGuardPrivilegedRoute } from "./DevtoolsGuardRoutes.ts";
-import type { GuardBrokerEvent, GuardGrantBroker } from "./GuardGrantBroker.ts";
 
 const JSON_MAX_BODY_BYTES = 64 * 1024;
-const MAX_GUARD_SSE_STREAMS = 8;
 const MAX_DEVDECK_SSE_STREAMS = 12;
 const MAX_SHIP_QUEUE_SSE_STREAMS = 12;
 const MAX_MUX_SSE_STREAMS = 16;
@@ -50,7 +47,6 @@ export interface SseChannelBucket {
 }
 
 export interface SseLimiter {
-  readonly guards: SseChannelBucket;
   readonly devdeck: SseChannelBucket;
   readonly shipQueue: SseChannelBucket;
   readonly jobs: SseChannelBucket;
@@ -59,7 +55,6 @@ export interface SseLimiter {
 
 export function createSseLimiter(): SseLimiter {
   return {
-    guards: { active: 0, limit: MAX_GUARD_SSE_STREAMS },
     devdeck: { active: 0, limit: MAX_DEVDECK_SSE_STREAMS },
     shipQueue: { active: 0, limit: MAX_SHIP_QUEUE_SSE_STREAMS },
     jobs: { active: 0, limit: MAX_SHIP_QUEUE_SSE_STREAMS },
@@ -109,9 +104,6 @@ export function requiredScopesForJsonRoute(
 } {
   if (
     isGuardPrivilegedRoute(method, subPath) ||
-    subPath === "/ship-queue/deps/decide" ||
-    subPath === "/ship-queue/deploys/trigger" ||
-    subPath === "/ship-queue/deploys/dismiss" ||
     (method === "POST" &&
       (subPath === "/config" ||
         subPath === "/reaper/policy" ||
@@ -144,12 +136,11 @@ export function requiredScopesForJsonRoute(
   }
   if (
     subPath === "/capabilities" ||
+    subPath === "/approvals/pending" ||
     subPath === "/config/resolved" ||
     subPath === "/fleet/self" ||
     subPath === "/jobs" ||
-    subPath === "/ship-queue/status" ||
-    subPath === "/ship-queue/deps" ||
-    subPath === "/ship-queue/deploys"
+    subPath === "/ship-queue/status"
   ) {
     return { scopes: [AuthOrchestrationReadScope] };
   }
@@ -316,90 +307,6 @@ export function webStreamToSseResponse(
 
   return HttpServerResponse.stream(
     stream.pipe(Stream.interruptWhen(invalidated), Stream.ensuring(Effect.sync(release))),
-    {
-      contentType: "text/event-stream",
-      headers: SSE_HEADERS,
-    },
-  );
-}
-
-export function guardEventsSseResponse(
-  bucket: SseChannelBucket,
-  broker: GuardGrantBroker,
-  invalidated: Effect.Effect<void, never>,
-  pluginSignal?: AbortSignal,
-): HttpServerResponse.HttpServerResponse {
-  if (bucket.active >= bucket.limit) {
-    return jsonResponse({ error: "Too many active guard event streams" }, 429);
-  }
-  bucket.active += 1;
-  let released = false;
-  const release = () => {
-    if (released) return;
-    released = true;
-    bucket.active = Math.max(0, bucket.active - 1);
-  };
-
-  const events = Stream.callback<GuardBrokerEvent>(
-    (mailbox) =>
-      Effect.gen(function* () {
-        if (pluginSignal?.aborted) {
-          Queue.endUnsafe(mailbox);
-          return;
-        }
-        let snapshotSent = false;
-        const buffered: Array<GuardBrokerEvent> = [];
-        const unsubscribe = broker.subscribe((event) => {
-          if (!snapshotSent) {
-            buffered.push(event);
-            return;
-          }
-          Queue.offerUnsafe(mailbox, event);
-        });
-        const onPluginAbort = () => {
-          Queue.endUnsafe(mailbox);
-        };
-        pluginSignal?.addEventListener("abort", onPluginAbort, { once: true });
-        yield* Effect.addFinalizer(() =>
-          Effect.sync(() => {
-            pluginSignal?.removeEventListener("abort", onPluginAbort);
-            unsubscribe();
-            release();
-            Queue.endUnsafe(mailbox);
-          }),
-        );
-        const grants = yield* Effect.promise(() => broker.listActiveGrants()).pipe(
-          Effect.orElseSucceed(() => []),
-        );
-        if (pluginSignal?.aborted) {
-          Queue.endUnsafe(mailbox);
-          return;
-        }
-        Queue.offerUnsafe(mailbox, {
-          type: "snapshot",
-          pending: broker.listPending(),
-          grants,
-        });
-        snapshotSent = true;
-        for (const ev of buffered) Queue.offerUnsafe(mailbox, ev);
-        buffered.length = 0;
-      }),
-    { bufferSize: 64, strategy: "dropping" },
-  );
-
-  const encoded = events.pipe(Stream.map((event) => `data: ${JSON.stringify(event)}\n\n`));
-  const heartbeat = Stream.tick(SSE_HEARTBEAT_INTERVAL).pipe(
-    Stream.drop(1),
-    Stream.map(() => ": ping\n\n"),
-  );
-
-  return HttpServerResponse.stream(
-    encoded.pipe(
-      Stream.merge(heartbeat, { haltStrategy: "left" }),
-      Stream.encodeText,
-      Stream.interruptWhen(invalidated),
-      Stream.ensuring(Effect.sync(release)),
-    ),
     {
       contentType: "text/event-stream",
       headers: SSE_HEADERS,

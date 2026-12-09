@@ -130,7 +130,7 @@ export async function houseSecretScan(
       `house secret-scan: this job changes the scanner's allowlist (${changed.join(" ")}); that is the owner's to approve: submit it with HOST_GUARD_OVERRIDE="<why, in words>" (opens the T3 approval prompt in T3 Code, or run from a terminal)`,
     );
   }
-  const conf = await resolveHouseGitleaksConfig(run, cwd, base);
+  const conf = await resolveHouseGitleaksConfig(run, cwd, allowlistOk ? tip : base);
   let res: ProcessResult;
   try {
     res = await withGitleaksConfig(conf, (confPath) =>

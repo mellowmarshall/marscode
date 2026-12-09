@@ -28,6 +28,7 @@ vi.mock("../connection/runtime", () => ({
 
 import {
   _resetMobileDevtoolsApprovalsForTests,
+  refreshMobileDevtoolsApprovals,
   respondToMobileDevtoolsApproval,
 } from "./devtools-approvals";
 
@@ -98,10 +99,12 @@ describe("mobile devtools approvals parity", () => {
     const taskRes = await respondToMobileDevtoolsApproval(envId, entries[0]!, "accept");
     expect(taskRes.ok).toBe(true);
     expect(fetchMock).toHaveBeenCalledWith(
-      "http://127.0.0.1:43123/api/devtools/guards/requests/req-task/resolve",
+      "http://127.0.0.1:43123/api/devtools/approvals/respond",
       expect.objectContaining({
         method: "POST",
         body: JSON.stringify({
+          kind: "guard",
+          requestId: "req-task",
           decision: "approve",
           scope: "task",
           reason: "Deploy staging apps",
@@ -112,15 +115,37 @@ describe("mobile devtools approvals parity", () => {
     const osvRes = await respondToMobileDevtoolsApproval(envId, entries[1]!, "accept");
     expect(osvRes.ok).toBe(true);
     expect(fetchMock).toHaveBeenCalledWith(
-      "http://127.0.0.1:43123/api/devtools/guards/requests/req-osv/resolve",
+      "http://127.0.0.1:43123/api/devtools/approvals/respond",
       expect.objectContaining({
         method: "POST",
         body: JSON.stringify({
+          kind: "guard",
+          requestId: "req-osv",
           decision: "approve",
           scope: "once",
           reason: "Waive advisory for auto_deps job",
         }),
       }),
+    );
+  });
+
+  it("refreshes pending guards, dep holds, and open ship jobs in a single GET /approvals/pending request", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          listening: true,
+          pending: [],
+          deps: { queueRoot: "/tmp/q", repos: [] },
+          shipJobs: [],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+    await refreshMobileDevtoolsApprovals(envId);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledWith(
+      "http://127.0.0.1:43123/api/devtools/approvals/pending",
+      expect.objectContaining({ method: "GET" }),
     );
   });
 });

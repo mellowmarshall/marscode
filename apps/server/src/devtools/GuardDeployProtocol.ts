@@ -2,8 +2,6 @@
 import {
   AUTO_DEPLOY_APPROVED_VIA,
   DEPLOY_APPROVAL_GUARD,
-  type SignDeployApprovalInput,
-  type SignDeployApprovalResult,
 } from "@t3tools/guard-protocol/deploy-approval";
 import {
   parseGuardDeploySpec,
@@ -212,26 +210,4 @@ export function tryAutoApproveDeployRequest(input: {
     thread_id: input.effectiveThreadId,
   });
   return true;
-}
-
-export function signAndAuditDeployApproval(
-  store: GuardGrantStore,
-  input: SignDeployApprovalInput,
-): SignDeployApprovalResult {
-  const signed = store.signDeployApproval(input);
-  if (!signed.ok) return signed;
-  const p = signed.envelope.payload;
-  store.recordEvent({
-    ts: p.approvedAt,
-    eventType: "approved",
-    grantId: p.approvalId,
-    threadId: p.threadId,
-    guard: DEPLOY_APPROVAL_GUARD,
-    scope: "once",
-    argvSha256: "",
-    command: ["ship-queue", "deploy", p.repo, "--env", p.env, "--sha", p.commitSha],
-    summary: `${p.repo} deploy ${p.env} ${p.commitSha.slice(0, 7)}`,
-    reason: `deploy approved in T3 Code (${p.env})`,
-  });
-  return signed;
 }

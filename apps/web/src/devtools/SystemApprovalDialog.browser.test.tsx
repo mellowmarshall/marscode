@@ -16,6 +16,7 @@ vi.mock("./devtoolsClient", async (importOriginal) => {
 import "~/index.css";
 import { act, render } from "../../test/render";
 import { applyGuardBrokerEvent, clearPendingGuardsForEnv } from "./devtoolsStore";
+import { SYSTEM_OVERRIDE_SESSION } from "@t3tools/client-runtime/state/devtools-approvals";
 import { SYSTEM_APPROVAL_SESSION, SystemApprovalDialog } from "./SystemApprovalDialog";
 
 const ENV = EnvironmentId.make("env-local");
@@ -106,10 +107,12 @@ describe("SystemApprovalDialog", () => {
 
     expect(fetchSpy).toHaveBeenLastCalledWith(
       ENV,
-      "/guards/requests/t3r_sys_1/resolve",
+      "/approvals/respond",
       expect.objectContaining({
         method: "POST",
         body: {
+          kind: "guard",
+          requestId: "t3r_sys_1",
           decision: "approve",
           scope: "once",
           reason: req1.proposedReason,
@@ -126,10 +129,12 @@ describe("SystemApprovalDialog", () => {
 
     expect(fetchSpy).toHaveBeenLastCalledWith(
       ENV,
-      "/guards/requests/t3r_sys_2/resolve",
+      "/approvals/respond",
       expect.objectContaining({
         method: "POST",
         body: {
+          kind: "guard",
+          requestId: "t3r_sys_2",
           decision: "deny",
           reason: "Denied by owner in T3 Code",
         },
@@ -157,13 +162,47 @@ describe("SystemApprovalDialog", () => {
     await userEvent.click(page.getByRole("button", { name: "Waive advisories" }));
     expect(fetchSpy).toHaveBeenLastCalledWith(
       ENV,
-      "/guards/requests/t3r_auto_osv_1/resolve",
+      "/approvals/respond",
       expect.objectContaining({
         method: "POST",
         body: {
+          kind: "guard",
+          requestId: "t3r_auto_osv_1",
           decision: "approve",
           scope: "once",
           reason: osvReq.proposedReason,
+        },
+      }),
+    );
+    await expect.element(page.getByTestId("system-approval-dialog")).not.toBeInTheDocument();
+
+    // Detached same-UID agent blocking once request (session === "system-override") surfaces cleanly.
+    const detachedReq = makeGuardReq({
+      requestId: "t3r_detached_1",
+      guard: "gh",
+      command: ["gh", "pr", "comment", "42", "--body", "LGTM"],
+      threadId: "",
+      session: SYSTEM_OVERRIDE_SESSION,
+      proposedReason: "Post review comment from detached CLI agent",
+      refusal: "gh pr comment requires owner override",
+    });
+    await act(async () => {
+      applyGuardBrokerEvent(ENV, "Local", { type: "pending_added", request: detachedReq });
+    });
+    await expect.element(page.getByText("Detached agent approval needed")).toBeVisible();
+    fetchSpy.mockResolvedValueOnce({ ok: true, status: 200, data: { ok: true } });
+    await userEvent.click(page.getByRole("button", { name: "Approve once" }));
+    expect(fetchSpy).toHaveBeenLastCalledWith(
+      ENV,
+      "/approvals/respond",
+      expect.objectContaining({
+        method: "POST",
+        body: {
+          kind: "guard",
+          requestId: "t3r_detached_1",
+          decision: "approve",
+          scope: "once",
+          reason: detachedReq.proposedReason,
         },
       }),
     );

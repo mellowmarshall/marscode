@@ -887,4 +887,65 @@ describe("procIdentity and MarsCode AppImage server verification", () => {
     expect(isTrustedShipQueueProcess(704, queueRoot, spoofedProcFs)).toBe(true);
     expect(isQueueWorkerInAncestry(queueRoot, 901, spoofedProcFs)).toBe(true);
   });
+
+  it("allows detached threadless agents to request blocking one-time approval via broker socket", async () => {
+    const tmpRoot = NodeFS.existsSync("/tmp") ? "/tmp" : NodeOS.tmpdir();
+    const dir = NodeFS.mkdtempSync(NodePath.join(tmpRoot, "hg-detached-"));
+    tempDirs.push(dir);
+    const sockPath = NodePath.join(dir, "guard.sock");
+    const config = makeTempConfig(dir);
+    const broker = await startMockBroker(sockPath, (req) => {
+      if (req.op === "request") {
+        return {
+          ok: true,
+          grant_id: "grant-detached-1",
+          scope: "once",
+          reason: String(req.proposed_reason ?? "approved"),
+          approved_by: "human",
+          approved_via: "t3-system-dialog",
+        };
+      }
+      return { ok: false };
+    });
+    try {
+      const env: NodeJS.ProcessEnv = {
+        CLAUDECODE: "1",
+        HOST_GUARD_OVERRIDE: "detached agent posting review comment",
+      };
+      const errs: string[] = [];
+      const runtime = {
+        config,
+        env,
+        socketPath: sockPath,
+        allowTestOverride: true,
+        allowEnvThreadId: true,
+        now: FIXED_CLOCK,
+        writeErr: (line: string) => errs.push(line),
+      };
+      const state = createOverrideState();
+      expect(overrideHint(dir, runtime, state)).toContain("one-time owner approval via MarsCode");
+      // Even when hook passes allowBlocking: false for unshimmed CLI, detached caller uses blocking once request.
+      const granted = await requestOverrideGrant(
+        {
+          guard: "release-guard",
+          command: ["eas", "build", "--platform", "ios"],
+          cwd: dir,
+          refusal: "eas build requires owner approval",
+          allowBlocking: false,
+        },
+        runtime,
+        state,
+      );
+      expect(granted).toBe(true);
+      expect(broker.received.some((r) => r.op === "request" && r.wait !== false)).toBe(true);
+
+      const ownerOk = await ownerAllowed("approve-deps", dir, runtime, {
+        command: ["ship-queue", "deps", "decide"],
+        state,
+      });
+      expect(ownerOk).toBe(true);
+    } finally {
+      await broker.close();
+    }
+  });
 });

@@ -152,11 +152,24 @@ export async function checkJobDepsGate(
         return "expired";
       }
       if (job.waiting_for !== "dependencies" || (!job.deps_expires_at && deadlineIso)) {
+        const nextExpiry = deadlineIso ?? new Date(nowMs + DEFAULT_DEPS_WAIT_MS).toISOString();
+        if (job.waiting_for !== "dependencies") {
+          mark(
+            deps.root,
+            job.id,
+            `DEPENDENCIES_HOLD job=${job.id} repo=${repoKey} reason=read_failed`,
+          );
+          appendLog(
+            deps.root,
+            job.id,
+            `job re-held by dependency gate (read_failed); decide in MarsCode before ${nextExpiry} or run: ship-queue deps status ${repoKey}`,
+          );
+        }
         updateJob(deps.root, job.id, {
           state: "waiting",
           waiting_for: "dependencies",
           waiting_since: activeHoldJob.waiting_since ?? nowIso,
-          deps_expires_at: deadlineIso ?? new Date(nowMs + DEFAULT_DEPS_WAIT_MS).toISOString(),
+          deps_expires_at: nextExpiry,
         });
       }
     } else {
@@ -278,11 +291,24 @@ export async function checkJobDepsGate(
           job.waiting_for !== "dependencies" ||
           (effectiveDeadlineIso && job.deps_expires_at !== effectiveDeadlineIso)
         ) {
+          const nextExpiry = effectiveDeadlineIso ?? nextDepsExpiresAt;
+          if (job.waiting_for !== "dependencies") {
+            mark(
+              deps.root,
+              job.id,
+              `DEPENDENCIES_HOLD job=${job.id} repo=${repoKey} reason=${gate.reason}`,
+            );
+            appendLog(
+              deps.root,
+              job.id,
+              `job re-held by dependency gate (${gate.reason}); decide in MarsCode before ${nextExpiry} or run: ship-queue deps status ${repoKey}`,
+            );
+          }
           updateJob(deps.root, job.id, {
             state: "waiting",
             waiting_for: "dependencies",
             waiting_since: activeHoldJob.waiting_since ?? nowIso,
-            deps_expires_at: effectiveDeadlineIso ?? nextDepsExpiresAt,
+            deps_expires_at: nextExpiry,
           });
         }
       }

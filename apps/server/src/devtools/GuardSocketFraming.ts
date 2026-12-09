@@ -2,6 +2,7 @@
 import type * as NodeNet from "node:net";
 import * as NodeStringDecoder from "node:string_decoder";
 
+import { SYSTEM_OVERRIDE_SESSION } from "@t3tools/guard-protocol/protocol";
 import type { StoredGuardBundleGrant } from "../persistence/GuardGrants.ts";
 import type { PendingEntry, StoredOnceGrant } from "./GuardBrokerTypes.ts";
 import type { GuardGrantStore } from "./GuardGrantStore.ts";
@@ -111,12 +112,13 @@ export function attachPendingSocketClose(
         : (req.bundle?.summary ?? req.command.slice(0, 3).join(" ")),
       reason: "client socket closed while awaiting owner approval",
     });
-    if (req.deploy) {
+    if (req.deploy || (!req.threadId && req.session === SYSTEM_OVERRIDE_SESSION)) {
+      const disconnectMsg = req.deploy ? "deploy caller disconnected" : "caller disconnected";
       finishPending(
         targetEntry,
         "disconnected",
-        { ok: false, denied: false, error: "deploy caller disconnected" },
-        "deploy caller disconnected",
+        { ok: false, denied: false, error: disconnectMsg },
+        disconnectMsg,
       );
     }
   });
@@ -135,7 +137,7 @@ export function writeOnceGrantReply(input: {
 }): void {
   const { socket, store, key, grant, consume, effectiveThreadId } = input;
   if (consume) {
-    store.deleteOnce(key);
+    if (!grant.reusable) store.deleteOnce(key);
     store.recordEvent({
       ts: new Date().toISOString(),
       eventType: "used",

@@ -27,8 +27,8 @@ export const DEVTOOLS_ROUTE_OWNERS: ReadonlyArray<DevtoolsRouteOwnerEntry> = [
   { owner: "playbook", prefix: "/playbook" },
   { owner: "playbook", prefix: "/review-stats" },
   { owner: "playbook", prefix: "/review-threads" },
-  // Dependency decisions mint a GuardGrantBroker preapproval grant, so they require Host guards (which implies Ship Queue).
-  { owner: "hostGuards", prefix: "/ship-queue/deps/decide" },
+  // Unified approval endpoints govern both Host guards and Ship Queue; per-action plugin checks run inside the handler.
+  { owner: "core", prefix: "/approvals" },
   { owner: "shipQueue", prefix: "/ship-queue" },
   // Grant listing and revocation also govern active 24h secret/password grants that outlive the guard broker.
   { owner: "core", prefix: "/guards/grants" },
@@ -99,6 +99,24 @@ export const checkDevtoolsPluginRoute = Effect.fn("PluginGate.checkDevtoolsPlugi
   const disabled = disabledPluginForDevtoolsRoute(subPath, settings.value);
   return disabled !== null ? pluginDisabledResponse(disabled) : null;
 });
+
+/** Reads live enabled flags for `hostGuards` and `shipQueue` (fails closed if settings cannot be read). */
+export const readApprovalPluginFlags = Effect.fn("PluginGate.readApprovalPluginFlags")(
+  function* () {
+    const settingsOpt = yield* Effect.serviceOption(ServerSettingsSvc.ServerSettingsService);
+    if (Option.isNone(settingsOpt)) {
+      return { hostGuards: true, shipQueue: true } as const;
+    }
+    const settings = yield* settingsOpt.value.getSettings.pipe(Effect.option);
+    if (Option.isNone(settings)) {
+      return { hostGuards: false, shipQueue: false } as const;
+    }
+    return {
+      hostGuards: isServerPluginEnabled(settings.value, "hostGuards"),
+      shipQueue: isServerPluginEnabled(settings.value, "shipQueue"),
+    } as const;
+  },
+);
 
 /** Drops mux topics owned by disabled plugins so mixed streams stay up for remaining topics. Fails closed if settings cannot be read. */
 export const filterEnabledMuxTopics = Effect.fn("PluginGate.filterEnabledMuxTopics")(function* <

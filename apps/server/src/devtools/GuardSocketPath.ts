@@ -20,6 +20,12 @@ export function canonicalCwd(cwd: string): string {
   }
 }
 
+export function isPathWithin(childPath: string, rootPath: string): boolean {
+  if (!childPath || !rootPath) return false;
+  const rel = NodePath.relative(rootPath, childPath);
+  return rel === "" || (!rel.startsWith("..") && !NodePath.isAbsolute(rel));
+}
+
 export function resolveConfiguredStateDir(): string {
   const home = NodeOS.homedir();
   const confPath = NodePath.join(home, ".local", "lib", "host-guards.conf");

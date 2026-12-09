@@ -292,89 +292,133 @@ const runHandler = Effect.fn("DevtoolsHttp.test.runHandler")(function* (
 });
 
 describe("GuardGrantBroker", () => {
-  it("handles preapprove -> peek -> single-use check and rejects forged digests, NUL bytes, and caps", async () => {
+  it("handles request+approve -> peek -> single-use check and rejects forged digests, NUL bytes, and caps", async () => {
     const dir = mkTempDir("t3-guard-broker-");
     const socketPath = NodePath.join(dir, "t3-guard-grant.sock");
     const broker = new GuardGrantBroker({ socketPath, maxPreapproved: 2 });
     await broker.start("linux");
 
+    const approveOnceForThread = async (
+      guard: string,
+      command: ReadonlyArray<string>,
+      reason: string,
+      threadId = "thread-once",
+    ) => {
+      const queued = await sendSocketNdjsonAsThread(
+        socketPath,
+        { v: 2, op: "request", wait: false, guard, command, cwd: dir, thread_id: threadId },
+        threadId,
+      );
+      if (!queued.ok || typeof queued.request_id !== "string") return { ok: false as const };
+      const res = broker.resolveRequest(queued.request_id, { decision: "approve", reason });
+      return { ok: Boolean(res.found && res.grantId), grantId: res.grantId };
+    };
+
     try {
       const stat = NodeFS.statSync(socketPath);
       expect(stat.mode & 0o777).toBe(0o600);
 
-      const grant = broker.preapprove({
-        guard: "git",
-        command: ["git", "push", "--force"],
-        cwd: dir,
-        reason: "rebase confirmed by human",
-      });
+      const grant = await approveOnceForThread(
+        "git",
+        ["git", "push", "--force"],
+        "rebase confirmed by human",
+      );
       expect(grant.ok).toBe(true);
-      if (!grant.ok) throw new Error("expected preapprove ok");
       expect(grant.grantId).toBeTruthy();
 
       // Reject forged argv_sha256 mismatch
-      const forged = await sendSocketNdjson(socketPath, {
-        v: 1,
-        op: "check",
-        guard: "git",
-        command: ["git", "status"],
-        argv_sha256: "0".repeat(64),
-        cwd: dir,
-      });
+      const forged = await sendSocketNdjsonAsThread(
+        socketPath,
+        {
+          v: 1,
+          op: "check",
+          guard: "git",
+          command: ["git", "status"],
+          argv_sha256: "0".repeat(64),
+          cwd: dir,
+          thread_id: "thread-once",
+        },
+        "thread-once",
+      );
       expect(forged.ok).toBe(false);
       expect(forged.error).toBe("argv_sha256 mismatch");
 
       // Reject NUL byte in argv
-      const nulArg = await sendSocketNdjson(socketPath, {
-        v: 1,
-        op: "check",
-        guard: "git",
-        command: ["git", "push\0--force"],
-        cwd: dir,
-      });
+      const nulArg = await sendSocketNdjsonAsThread(
+        socketPath,
+        {
+          v: 1,
+          op: "check",
+          guard: "git",
+          command: ["git", "push\0--force"],
+          cwd: dir,
+          thread_id: "thread-once",
+        },
+        "thread-once",
+      );
       expect(nulArg.ok).toBe(false);
 
       // Reject >256 args (never silently truncate)
-      const tooMany = await sendSocketNdjson(socketPath, {
-        v: 1,
-        op: "request",
-        guard: "git",
-        command: Array.from({ length: 260 }, (_, i) => `a${i}`),
-        cwd: dir,
-      });
+      const tooMany = await sendSocketNdjsonAsThread(
+        socketPath,
+        {
+          v: 1,
+          op: "request",
+          guard: "git",
+          command: Array.from({ length: 260 }, (_, i) => `a${i}`),
+          cwd: dir,
+          thread_id: "thread-once",
+        },
+        "thread-once",
+      );
       expect(tooMany.ok).toBe(false);
 
       // Valid peek -> single-use check -> exhausted
-      const peek = await sendSocketNdjson(socketPath, {
-        v: 1,
-        op: "peek",
-        guard: "git",
-        command: ["git", "push", "--force"],
-        cwd: dir,
-      });
+      const peek = await sendSocketNdjsonAsThread(
+        socketPath,
+        {
+          v: 1,
+          op: "peek",
+          guard: "git",
+          command: ["git", "push", "--force"],
+          cwd: dir,
+          thread_id: "thread-once",
+        },
+        "thread-once",
+      );
       expect(peek.ok).toBe(true);
 
-      const check1 = await sendSocketNdjson(socketPath, {
-        v: 1,
-        op: "check",
-        guard: "git",
-        command: ["git", "push", "--force"],
-        cwd: dir,
-      });
+      const check1 = await sendSocketNdjsonAsThread(
+        socketPath,
+        {
+          v: 1,
+          op: "check",
+          guard: "git",
+          command: ["git", "push", "--force"],
+          cwd: dir,
+          thread_id: "thread-once",
+        },
+        "thread-once",
+      );
       expect(check1.ok).toBe(true);
       expect(check1.reason).toBe("rebase confirmed by human");
 
-      const check2 = await sendSocketNdjson(socketPath, {
-        v: 1,
-        op: "check",
-        guard: "git",
-        command: ["git", "push", "--force"],
-        cwd: dir,
-      });
+      const check2 = await sendSocketNdjsonAsThread(
+        socketPath,
+        {
+          v: 1,
+          op: "check",
+          guard: "git",
+          command: ["git", "push", "--force"],
+          cwd: dir,
+          thread_id: "thread-once",
+        },
+        "thread-once",
+      );
       expect(check2.ok).toBe(false);
 
-      // Preapprove cap & invalid guard name (never throws)
-      expect(broker.preapprove({ guard: "\x01", command: ["x"], cwd: dir }).ok).toBe(false);
+      // Stored once-grant cap & invalid guard name (never throws)
+      expect((await approveOnceForThread("\x01", ["x"], "bad")).ok).toBe(false);
       // Redact entire Fly ssh remote command whenever any secret indicator appears
       expect(
         redactArgvCommand(["fly", "ssh", "console", "-C", "PASSWORD=\"dummy \"'secret'tail env"]),
@@ -436,9 +480,9 @@ describe("GuardGrantBroker", () => {
         "--",
         "https://h?a=1;api_key=<redacted>&b=2",
       ]);
-      expect(broker.preapprove({ guard: "g1", command: ["a"], cwd: dir }).ok).toBe(true);
-      expect(broker.preapprove({ guard: "g2", command: ["b"], cwd: dir }).ok).toBe(true);
-      expect(broker.preapprove({ guard: "g3", command: ["c"], cwd: dir }).ok).toBe(false);
+      expect((await approveOnceForThread("g1", ["a"], "ok")).ok).toBe(true);
+      expect((await approveOnceForThread("g2", ["b"], "ok")).ok).toBe(true);
+      expect((await approveOnceForThread("g3", ["c"], "cap")).ok).toBe(false);
     } finally {
       await broker.close();
     }
@@ -499,13 +543,25 @@ describe("GuardGrantBroker", () => {
     await broker.start("linux");
 
     try {
-      const pre = broker.preapprove({
-        guard: "git",
-        command: ["git", "tag", "-f", "v1"],
-        cwd: dir,
+      const preReq = await sendSocketNdjsonAsThread(
+        socketPath,
+        {
+          v: 2,
+          op: "request",
+          wait: false,
+          guard: "git",
+          command: ["git", "tag", "-f", "v1"],
+          cwd: dir,
+          thread_id: "thread-py-interop",
+        },
+        "thread-py-interop",
+      );
+      expect(preReq.ok).toBe(true);
+      const preRes = broker.resolveRequest(String(preReq.request_id), {
+        decision: "approve",
         reason: "preapproved tag",
       });
-      expect(pre.ok).toBe(true);
+      expect(preRes.found).toBe(true);
 
       const addedPromise = waitForBrokerEvent(broker, (e) => e.type === "pending_added");
       const pyScript = `
@@ -1065,14 +1121,14 @@ describe("DevtoolsHttp routes", () => {
           nativeFleet,
         );
 
-        // Maintenance-only scope cannot preapprove overrides or run playbook code
-        const maintainPreapprove = yield* runHandler(handler, {
+        // Maintenance-only scope cannot respond to approvals or run playbook code
+        const maintainRespond = yield* runHandler(handler, {
           method: "POST",
-          url: "/api/devtools/guards/preapprove",
-          body: { guard: "git", command: ["git", "status"], cwd: dir },
+          url: "/api/devtools/approvals/respond",
+          body: { kind: "guard", requestId: "t3r_fake", decision: "approve" },
           scopes: [AuthOrchestrationReadScope, AuthEnvironmentMaintainScope],
         });
-        expect(maintainPreapprove.status).toBe(403);
+        expect(maintainRespond.status).toBe(403);
 
         const maintainPlaybook = yield* runHandler(handler, {
           method: "POST",
@@ -1084,15 +1140,15 @@ describe("DevtoolsHttp routes", () => {
         expect(maintainPlaybook.status).toBe(403);
 
         // Peer-link subjects cannot approve host-guard overrides even with wide scopes
-        const peerLinkPreapprove = yield* runHandler(handler, {
+        const peerLinkRespond = yield* runHandler(handler, {
           method: "POST",
-          url: "/api/devtools/guards/preapprove",
-          body: { guard: "git", command: ["git", "status"], cwd: dir },
+          url: "/api/devtools/approvals/respond",
+          body: { kind: "guard", requestId: "t3r_fake", decision: "approve" },
           subject: "peer-link:full-access",
         });
-        expect(peerLinkPreapprove.status).toBe(403);
+        expect(peerLinkRespond.status).toBe(403);
 
-        // Orchestration-read-only scope cannot read DevDeck process command lines or guard events
+        // Orchestration-read-only scope cannot read DevDeck process command lines or multiplexed guards topic
         const readOnlyDevdeck = yield* runHandler(handler, {
           method: "GET",
           url: "/api/devtools/devdeck/snapshot",
@@ -1102,10 +1158,21 @@ describe("DevtoolsHttp routes", () => {
 
         const readOnlyGuardSse = yield* runHandler(handler, {
           method: "GET",
-          url: "/api/devtools/guards/events",
+          url: "/api/devtools/events?topics=guards",
           scopes: [AuthOrchestrationReadScope],
         });
         expect(readOnlyGuardSse.status).toBe(403);
+
+        // Retired legacy routes return 404
+        for (const retired of [
+          { method: "GET" as const, url: "/api/devtools/guards/pending" },
+          { method: "GET" as const, url: "/api/devtools/guards/events" },
+          { method: "POST" as const, url: "/api/devtools/guards/preapprove", body: {} },
+          { method: "GET" as const, url: "/api/devtools/ship-queue/deploys" },
+        ]) {
+          const res = yield* runHandler(handler, retired);
+          expect(res.status, retired.url).toBe(404);
+        }
 
         // Playbook fails closed (503) when KnownWorkspaces service is absent
         const noWorkspaceSvc = yield* runHandler(handler, {
@@ -1228,8 +1295,13 @@ describe("DevtoolsHttp routes", () => {
 
         const approveQueued = yield* runHandler(handler, {
           method: "POST",
-          url: `/api/devtools/guards/requests/${queuedId}/resolve`,
-          body: { decision: "approve", reason: "verified curl" },
+          url: "/api/devtools/approvals/respond",
+          body: {
+            kind: "guard",
+            requestId: queuedId,
+            decision: "approve",
+            reason: "verified curl",
+          },
         });
         expect(approveQueued.status).toBe(200);
 
@@ -1320,22 +1392,43 @@ describe("DevtoolsHttp routes", () => {
         expect(unresolvedQueuedReq.ok).toBe(false);
         expect(unresolvedQueuedReq.error).toBe("override requests require a verified thread_id");
 
-        const unresolvedBlockingReq = yield* Effect.promise(() =>
-          sendSocketNdjsonAsThread(
-            guardSock,
-            {
-              v: 1,
-              op: "request",
-              wait: true,
-              guard: "git",
-              command: ["git", "push", "--force"],
-              cwd: dir,
-            },
-            "",
-          ),
+        // Detached same-UID blocking once request routes cleanly to system-override without storing any grant.
+        const detachedAddedPromise = waitForBrokerEvent(
+          broker,
+          (e) => e.type === "pending_added" && e.request.session === "system-override",
         );
+        const detachedBlockingReqPromise = sendSocketNdjsonAsThread(
+          guardSock,
+          {
+            v: 1,
+            op: "request",
+            wait: true,
+            guard: "git",
+            command: ["git", "push", "--force"],
+            cwd: dir,
+          },
+          "",
+        );
+        const detachedAdded = yield* Effect.promise(() => detachedAddedPromise);
+        expect(detachedAdded.type).toBe("pending_added");
+        if (detachedAdded.type === "pending_added") {
+          expect(detachedAdded.request.threadId).toBe("");
+          expect(detachedAdded.request.session).toBe("system-override");
+          const denyDetached = yield* runHandler(handler, {
+            method: "POST",
+            url: "/api/devtools/approvals/respond",
+            body: {
+              kind: "guard",
+              requestId: detachedAdded.request.requestId,
+              decision: "deny",
+              reason: "owner denied detached request",
+            },
+          });
+          expect(denyDetached.status).toBe(200);
+        }
+        const unresolvedBlockingReq = yield* Effect.promise(() => detachedBlockingReqPromise);
         expect(unresolvedBlockingReq.ok).toBe(false);
-        expect(unresolvedBlockingReq.error).toBe("override requests require a verified thread_id");
+        expect(unresolvedBlockingReq.denied).toBe(true);
 
         // Untagged direct child of server (not codex app-server) spawning a self-tagged grandchild MUST be rejected
         const untaggedAncestorSelfTagCheck = yield* Effect.promise(() =>
@@ -1479,7 +1572,7 @@ describe("DevtoolsHttp routes", () => {
           liveTaggedChild.kill("SIGKILL");
         }
 
-        // macOS (darwin) with default resolver MUST NOT bind socket or accept preapprovals
+        // macOS (darwin) with default resolver MUST NOT bind socket
         const macDir = mkTempDir("t3-guard-mac-");
         const macSock = NodePath.join(macDir, "t3-guard-grant.sock");
         const macBroker = new GuardGrantBroker({ socketPath: macSock });
@@ -1487,30 +1580,11 @@ describe("DevtoolsHttp routes", () => {
         try {
           expect(macBroker.listening).toBe(false);
           expect(NodeFS.existsSync(macSock)).toBe(false);
-          const macPre = macBroker.preapprove({
-            guard: "git",
-            command: ["git", "status"],
-            cwd: macDir,
-          });
-          expect(macPre.ok).toBe(false);
-          const macHandler = DevtoolsHttp.makeHandler(
-            macBroker,
-            registry,
-            undefined,
-            undefined,
-            nativeFleet,
-          );
-          const macHttpPre = yield* runHandler(macHandler, {
-            method: "POST",
-            url: "/api/devtools/guards/preapprove",
-            body: { guard: "git", command: ["git", "status"], cwd: macDir },
-          });
-          expect(macHttpPre.status).toBe(503);
         } finally {
           yield* Effect.promise(() => macBroker.close());
         }
 
-        // Failed peer verification MUST fail closed even for empty thread_id against an unscoped grant
+        // Failed peer verification MUST fail closed on socket RPC
         const unverifiedDir = mkTempDir("t3-guard-unverified-");
         const unverifiedSock = NodePath.join(unverifiedDir, "t3-guard-grant.sock");
         const unverifiedBroker = new GuardGrantBroker({
@@ -1519,13 +1593,6 @@ describe("DevtoolsHttp routes", () => {
         });
         yield* Effect.promise(() => unverifiedBroker.start("linux"));
         try {
-          expect(
-            unverifiedBroker.preapprove({
-              guard: "git",
-              command: ["git", "status"],
-              cwd: unverifiedDir,
-            }).ok,
-          ).toBe(true);
           const unverifiedResp = yield* Effect.promise(() =>
             sendSocketNdjson(unverifiedSock, {
               v: 1,
@@ -1588,8 +1655,8 @@ describe("DevtoolsHttp routes", () => {
         expect(forbiddenGrants.status).toBe(403);
         const forbiddenPost = yield* runHandler(handler, {
           method: "POST",
-          url: "/api/devtools/guards/preapprove",
-          body: { guard: "git", command: ["git", "status"], cwd: dir },
+          url: "/api/devtools/approvals/respond",
+          body: { kind: "guard", requestId: "t3r_1", decision: "approve" },
           scopes: [AuthOrchestrationReadScope],
         });
         expect(forbiddenPost.status).toBe(403);
@@ -1597,21 +1664,22 @@ describe("DevtoolsHttp routes", () => {
         // Chunked body >64KB must return 413
         const chunkedTooLarge = yield* runHandler(handler, {
           method: "POST",
-          url: "/api/devtools/guards/preapprove",
+          url: "/api/devtools/approvals/respond",
           rawBody: JSON.stringify({
-            guard: "git",
-            command: ["git", "commit", "-m", "a".repeat(70 * 1024)],
-            cwd: dir,
+            kind: "guard",
+            requestId: "t3r_1",
+            decision: "approve",
+            reason: "a".repeat(70 * 1024),
           }),
           omitContentLength: true,
         });
         expect(chunkedTooLarge.status).toBe(413);
 
-        // Control-char guard returns 400 (never 500)
+        // Invalid requestId returns 400 (never 500)
         const badGuard = yield* runHandler(handler, {
           method: "POST",
-          url: "/api/devtools/guards/preapprove",
-          body: { guard: "\x01", command: ["git", "status"], cwd: dir },
+          url: "/api/devtools/approvals/respond",
+          body: { kind: "guard", requestId: "../bad", decision: "approve" },
         });
         expect(badGuard.status).toBe(400);
 
@@ -1670,11 +1738,11 @@ describe("DevtoolsHttp routes", () => {
         });
         expect(missingAction.status).toBe(404);
 
-        // SSE /guards/events + live resolve + session invalidation teardown
+        // Multiplexed SSE /events?topics=guards + unified /approvals/pending + /approvals/respond + teardown
         const invalidateDeferred = Deferred.makeUnsafe<void>();
         const sseRes = yield* runHandler(
           handler,
-          { method: "GET", url: "/api/devtools/guards/events" },
+          { method: "GET", url: "/api/devtools/events?topics=guards" },
           Deferred.await(invalidateDeferred),
         );
         expect(sseRes.status).toBe(200);
@@ -1711,17 +1779,31 @@ describe("DevtoolsHttp routes", () => {
         expect(added.type).toBe("pending_added");
         expect(yield* Effect.promise(() => readData())).toContain('"type":"pending_added"');
 
+        // Unprivileged read-only viewer sees empty pending array on /approvals/pending
+        const readOnlyPending = yield* runHandler(handler, {
+          method: "GET",
+          url: "/api/devtools/approvals/pending",
+          scopes: [AuthOrchestrationReadScope],
+        });
+        expect(readOnlyPending.status).toBe(200);
+        expect((readOnlyPending.json as { pending: unknown[] }).pending).toEqual([]);
+
         const pendingRes = yield* runHandler(handler, {
           method: "GET",
-          url: "/api/devtools/guards/pending",
+          url: "/api/devtools/approvals/pending",
         });
         const pendingList = (pendingRes.json as { pending: Array<{ requestId: string }> }).pending;
         expect(pendingList).toHaveLength(1);
 
         const resolveRes = yield* runHandler(handler, {
           method: "POST",
-          url: `/api/devtools/guards/requests/${pendingList[0]!.requestId}/resolve`,
-          body: { decision: "deny", reason: "nope" },
+          url: "/api/devtools/approvals/respond",
+          body: {
+            kind: "guard",
+            requestId: pendingList[0]!.requestId,
+            decision: "deny",
+            reason: "nope",
+          },
         });
         expect(resolveRes.status).toBe(200);
 
@@ -2014,7 +2096,7 @@ describe("DevtoolsHttp routes", () => {
   );
 
   it.effect(
-    "serves GET /ship-queue/deps and enforces human-only auth and validation on /ship-queue/deps/decide and /scan",
+    "serves unified GET /approvals/pending and enforces human-only auth and validation on POST /approvals/respond dep actions",
     () =>
       Effect.gen(function* () {
         const dir = mkTempDir("t3-sq-deps-");
@@ -2098,23 +2180,27 @@ describe("DevtoolsHttp routes", () => {
 
         const listRes = yield* runHandler(handler, {
           method: "GET",
-          url: "/api/devtools/ship-queue/deps",
+          url: "/api/devtools/approvals/pending",
           scopes: [AuthOrchestrationReadScope],
         });
         expect(listRes.status).toBe(200);
-        const listJson = listRes.json as {
-          repos: Array<{
-            repo: string;
-            holding: boolean;
-            active: boolean;
-            status: string;
-            pendingCount: number;
-            waitingCount: number;
-            heldCount: number;
-            failedCount: number;
-            updates: Array<{ depName: string; currentValue: string; newValue: string }>;
-          }>;
-        };
+        const listJson = (
+          listRes.json as {
+            deps: {
+              repos: Array<{
+                repo: string;
+                holding: boolean;
+                active: boolean;
+                status: string;
+                pendingCount: number;
+                waitingCount: number;
+                heldCount: number;
+                failedCount: number;
+                updates: Array<{ depName: string; currentValue: string; newValue: string }>;
+              }>;
+            };
+          }
+        ).deps;
         expect(listJson.repos.map((r) => r.repo)).toEqual(["devtools", "project-b", "project-c"]);
         const projectC = listJson.repos.find((r) => r.repo === "project-c")!;
         expect(projectC.holding).toBe(true);
@@ -2142,83 +2228,88 @@ describe("DevtoolsHttp routes", () => {
         expect(devtools.pendingCount).toBe(0);
         expect(devtools.updates).toEqual([]);
 
-        // MCP / peer-link callers are rejected from /ship-queue/deps/decide
+        // MCP / peer-link callers are rejected from dep decisions on /approvals/respond
         const mcpRes = yield* runHandler(handler, {
           method: "POST",
-          url: "/api/devtools/ship-queue/deps/decide",
+          url: "/api/devtools/approvals/respond",
           subject: "mcp-agent",
-          body: { reportId: "project-c:abc123", decision: "reject" },
+          body: { kind: "dep", action: "reject", repo: "project-c", reportId: "project-c:abc123" },
         });
         expect(mcpRes.status).toBe(403);
 
         const peerRes = yield* runHandler(handler, {
           method: "POST",
-          url: "/api/devtools/ship-queue/deps/decide",
+          url: "/api/devtools/approvals/respond",
           subject: "peer-link:remote",
-          body: { reportId: "project-c:abc123", decision: "approve" },
+          body: { kind: "dep", action: "approve", repo: "project-c", reportId: "project-c:abc123" },
         });
         expect(peerRes.status).toBe(403);
 
         // Missing AuthAccessWriteScope is rejected
         const narrowScopeRes = yield* runHandler(handler, {
           method: "POST",
-          url: "/api/devtools/ship-queue/deps/decide",
+          url: "/api/devtools/approvals/respond",
           scopes: [AuthTerminalOperateScope],
-          body: { reportId: "project-c:abc123", decision: "reject" },
+          body: { kind: "dep", action: "reject", repo: "project-c", reportId: "project-c:abc123" },
         });
         expect(narrowScopeRes.status).toBe(403);
 
         // Input validation & offline broker fail closed
         const badReport = yield* runHandler(handler, {
           method: "POST",
-          url: "/api/devtools/ship-queue/deps/decide",
-          body: { reportId: "../bad", decision: "reject" },
+          url: "/api/devtools/approvals/respond",
+          body: { kind: "dep", action: "reject", repo: "project-c", reportId: "../bad" },
         });
         expect(badReport.status).toBe(400);
 
         const badDecision = yield* runHandler(handler, {
           method: "POST",
-          url: "/api/devtools/ship-queue/deps/decide",
-          body: { reportId: "project-c:abc123", decision: "merge" },
+          url: "/api/devtools/approvals/respond",
+          body: { kind: "dep", action: "merge", repo: "project-c", reportId: "project-c:abc123" },
         });
         expect(badDecision.status).toBe(400);
 
         const brokerOff = yield* runHandler(handler, {
           method: "POST",
-          url: "/api/devtools/ship-queue/deps/decide",
-          body: { reportId: "project-c:abc123", decision: "reject" },
+          url: "/api/devtools/approvals/respond",
+          body: { kind: "dep", action: "reject", repo: "project-c", reportId: "project-c:abc123" },
         });
         expect(brokerOff.status).toBe(503);
 
-        // /ship-queue/deps/scan validation & scope checks
+        // dep scan validation & scope checks on /approvals/respond
         const scanNoScope = yield* runHandler(handler, {
           method: "POST",
-          url: "/api/devtools/ship-queue/deps/scan",
+          url: "/api/devtools/approvals/respond",
           scopes: [AuthOrchestrationReadScope],
-          body: { repo: "project-c" },
+          body: { kind: "dep", action: "scan", repo: "project-c" },
         });
         expect(scanNoScope.status).toBe(403);
 
         const scanBadRepo = yield* runHandler(handler, {
           method: "POST",
-          url: "/api/devtools/ship-queue/deps/scan",
-          body: { repo: "../evil" },
+          url: "/api/devtools/approvals/respond",
+          body: { kind: "dep", action: "scan", repo: "../evil" },
         });
         expect(scanBadRepo.status).toBe(400);
 
         // An unregistered repo is refused at once; a registered one starts in the background.
         const scanUnregistered = yield* runHandler(handler, {
           method: "POST",
-          url: "/api/devtools/ship-queue/deps/scan",
-          body: { repo: "never-registered" },
+          url: "/api/devtools/approvals/respond",
+          body: { kind: "dep", action: "scan", repo: "never-registered" },
         });
         expect(scanUnregistered.status).toBe(400);
 
         // An unrecorded checkout path is refused instead of scanning arbitrary paths.
         const scanUnrecordedCheckout = yield* runHandler(handler, {
           method: "POST",
-          url: "/api/devtools/ship-queue/deps/scan",
-          body: { repo: "project-c", checkout: "/tmp/not-a-recorded-checkout" },
+          url: "/api/devtools/approvals/respond",
+          body: {
+            kind: "dep",
+            action: "scan",
+            repo: "project-c",
+            checkout: "/tmp/not-a-recorded-checkout",
+          },
         });
         expect(scanUnrecordedCheckout.status).toBe(400);
 
@@ -2436,7 +2527,7 @@ describe("DevtoolsHttp routes", () => {
         ["/api/devtools/stats/cerno", "cerno"],
         ["/api/devtools/review-stats", "playbook"],
         ["/api/devtools/ship-queue/status", "shipQueue"],
-        ["/api/devtools/guards/pending", "hostGuards"],
+        ["/api/devtools/approvals/pending", "hostGuards"],
       ] as const) {
         const res = await handler(new Request(`http://localhost${path}`));
         expect(res.status, path).toBe(404);

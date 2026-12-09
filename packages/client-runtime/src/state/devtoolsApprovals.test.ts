@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
+  buildApprovalRespondBody,
   buildGuardApprovalPayload,
   deriveThreadDevtoolsApprovals,
   isDevtoolsApprovalRequestId,
   isSystemApprovalGuardRequest,
   mapGuardApprovalResolveBody,
   selectPendingSystemGuardRequests,
+  SYSTEM_OVERRIDE_SESSION,
   type PendingGuardRequestWire,
 } from "./devtoolsApprovals.ts";
 import type { ShipQueueDepRepoSummaryWire } from "./devtoolsDepHolds.ts";
@@ -99,15 +101,57 @@ describe("devtoolsApprovals shared client-runtime builders", () => {
       threadId: "",
       session: "external-cli",
     });
+    const detachedOverride = makeGuard({
+      requestId: "detached-1",
+      threadId: "",
+      session: SYSTEM_OVERRIDE_SESSION,
+    });
     expect(isSystemApprovalGuardRequest(systemRoot)).toBe(true);
     expect(isSystemApprovalGuardRequest(autoDepsOsv)).toBe(true);
+    expect(isSystemApprovalGuardRequest(detachedOverride)).toBe(true);
     expect(isSystemApprovalGuardRequest(orphan)).toBe(false);
 
     const selected = selectPendingSystemGuardRequests(
-      [systemRoot, autoDepsOsv, orphan],
+      [systemRoot, autoDepsOsv, detachedOverride, orphan],
       Date.parse("2026-12-08T10:05:00.000Z"),
     );
-    expect(selected.map((r) => r.requestId)).toEqual(["sys-root", "auto-deps-osv"]);
+    expect(selected.map((r) => r.requestId)).toEqual(["sys-root", "auto-deps-osv", "detached-1"]);
+  });
+
+  it("offers one-click 30m worktree task upgrade on eligible guard requests and builds unified /approvals/respond bodies", () => {
+    const req = makeGuard({
+      requestId: "req-up-1",
+      guard: "fly-deploy",
+      taskUpgradeEligible: true,
+    });
+    const payload = buildGuardApprovalPayload(req);
+    expect(payload.options?.map((o) => [o.decision, o.label])).toEqual([
+      ["decline", "Deny"],
+      ["accept", "Approve once"],
+      ["acceptForSession", "Approve for worktree (30m)"],
+    ]);
+    expect(mapGuardApprovalResolveBody(req, "acceptForSession")).toEqual({
+      decision: "approve",
+      scope: "task",
+      reason: "Deploy demo release",
+    });
+    const entries = deriveThreadDevtoolsApprovals({
+      threadId: "thread-1",
+      pendingGuards: [req],
+      shipJobs: [],
+      depsRepos: [],
+      nowMs: Date.parse("2026-12-08T10:05:00.000Z"),
+    });
+    expect(buildApprovalRespondBody(entries[0]!, "acceptForSession")).toEqual({
+      ok: true,
+      body: {
+        kind: "guard",
+        requestId: "req-up-1",
+        decision: "approve",
+        scope: "task",
+        reason: "Deploy demo release",
+      },
+    });
   });
 
   it("derives thread guards, optional system guards, and dep holds with identical request prefixes", () => {

@@ -21,7 +21,6 @@ import {
 } from "../plugins/PluginGate.ts";
 import * as DevtoolsEventMux from "./DevtoolsEventMux.ts";
 import {
-  guardEventsSseResponse,
   isPeerOrMcpSubject,
   jsonResponse,
   webStreamToSseResponse,
@@ -47,7 +46,6 @@ export function isDevtoolsSseRoute(method: string, subPath: string): boolean {
   return (
     method === "GET" &&
     (subPath === "/events" ||
-      subPath === "/guards/events" ||
       subPath === "/devdeck/events" ||
       subPath === "/ship-queue/events" ||
       subPath === "/jobs/events")
@@ -129,18 +127,8 @@ export const handleDevtoolsSseRoute = Effect.fn("DevtoolsHttpSse.handle")(functi
   }
 
   const primaryScope =
-    subPath === "/guards/events"
-      ? AuthTerminalOperateScope
-      : subPath === "/devdeck/events"
-        ? AuthDiagnosticsReadScope
-        : AuthOrchestrationReadScope;
+    subPath === "/devdeck/events" ? AuthDiagnosticsReadScope : AuthOrchestrationReadScope;
   const session = yield* authenticateMediaRequest(primaryScope);
-  if (
-    subPath === "/guards/events" &&
-    (!session.scopes.includes(AuthAccessWriteScope) || isPeerOrMcpSubject(session.subject))
-  ) {
-    return yield* failEnvironmentScopeRequired(AuthAccessWriteScope);
-  }
   const sessions = yield* SessionStore.SessionStore;
   const invalidated = sessions.awaitInvalidation(session.sessionId).pipe(
     Effect.catchTags({
@@ -148,17 +136,6 @@ export const handleDevtoolsSseRoute = Effect.fn("DevtoolsHttpSse.handle")(functi
         failEnvironmentInternal("internal_error", error).pipe(Effect.ignore),
     }),
   );
-
-  if (subPath === "/guards/events") {
-    const disabledRes = yield* checkDevtoolsPluginRoute(subPath);
-    if (disabledRes !== null) return disabledRes;
-    return guardEventsSseResponse(
-      sseLimiter.guards,
-      broker,
-      invalidated,
-      hostGuardsGate?.getSignal(),
-    );
-  }
 
   if (subPath === "/devdeck/events") {
     const devdeckApiPath = buildDevdeckEventPath(new URLSearchParams(url.search));

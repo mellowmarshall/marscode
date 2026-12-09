@@ -15,7 +15,7 @@ import {
   type GuardTaskSpec,
 } from "@t3tools/guard-protocol/task-grant";
 
-import { canonicalCwd } from "./GuardSocketPath.ts";
+import { canonicalCwd, isPathWithin } from "./GuardSocketPath.ts";
 
 export const TASK_GRANT_PREFIX = "t3t_";
 const DEPLOY_TASK_CAPABILITIES: ReadonlyArray<string> = [
@@ -43,6 +43,7 @@ export interface StoredTaskGrant {
   readonly expiresAt: string;
   readonly expiresAtMs: number;
   readonly isDeployGrant: boolean;
+  readonly worktreeScoped?: boolean | undefined;
   ownerWorkerPid?: number | undefined;
   anchorPid?: number | undefined;
   anchorStartTicks?: string | undefined;
@@ -117,10 +118,35 @@ export function resolveGitRepoRoot(rawCwd: string): string {
   return "";
 }
 
-function isPathWithin(childPath: string, rootPath: string): boolean {
-  if (!childPath || !rootPath) return false;
-  const rel = NodePath.relative(rootPath, childPath);
-  return rel === "" || (!rel.startsWith("..") && !NodePath.isAbsolute(rel));
+/** Resolves the authoritative `origin` remote slug from `.git`/`commondir` config (empty if no origin remote). */
+export function resolveGitOriginSlug(repoRoot: string): string {
+  if (!repoRoot) return "";
+  try {
+    const dotGit = NodePath.join(repoRoot, ".git");
+    const st = NodeFS.statSync(dotGit);
+    let gitDir = dotGit;
+    if (st.isFile()) {
+      const match = /^gitdir:\s*(.+)$/im.exec(NodeFS.readFileSync(dotGit, "utf8"));
+      if (match?.[1]) gitDir = NodePath.resolve(repoRoot, match[1].trim());
+    }
+    let commonDir = gitDir;
+    const commonFile = NodePath.join(gitDir, "commondir");
+    if (NodeFS.existsSync(commonFile)) {
+      const rel = NodeFS.readFileSync(commonFile, "utf8").trim();
+      if (rel) commonDir = NodePath.resolve(gitDir, rel);
+    }
+    const configPath = NodePath.join(commonDir, "config");
+    if (NodeFS.existsSync(configPath)) {
+      const cfg = NodeFS.readFileSync(configPath, "utf8");
+      const originBlock = /\[remote\s+"origin"\]([\s\S]*?)(?:\n\[|$)/.exec(cfg);
+      const urlMatch = originBlock ? /^\s*url\s*=\s*(.+)$/m.exec(originBlock[1] ?? "") : null;
+      const slug = urlMatch?.[1] ? normalizeRepoSlug(urlMatch[1].trim()) : "";
+      if (slug) return slug;
+    }
+    return "";
+  } catch {
+    return "";
+  }
 }
 
 function toPublicTaskGrant(g: StoredTaskGrant): ActiveTaskGrant {
@@ -175,6 +201,7 @@ export class GuardTaskGrants {
     readonly approvedVia: string;
     readonly nowIso?: string | undefined;
     readonly isDeployGrant?: boolean | undefined;
+    readonly worktreeScoped?: boolean | undefined;
     readonly ownerWorkerPid?: number | undefined;
     readonly anchorPid?: number | undefined;
     readonly anchorStartTicks?: string | undefined;
@@ -209,6 +236,7 @@ export class GuardTaskGrants {
       expiresAt: new Date(expiresAtMs).toISOString(),
       expiresAtMs,
       isDeployGrant,
+      ...(input.worktreeScoped ? { worktreeScoped: true } : {}),
       ...(input.ownerWorkerPid && input.ownerWorkerPid > 1
         ? { ownerWorkerPid: input.ownerWorkerPid }
         : {}),
@@ -337,6 +365,9 @@ export class GuardTaskGrants {
         !grant.isDeployGrant && Boolean(query.threadId && grant.threadId === query.threadId);
       const viaDeploy = !viaThread && this.matchesDeployDescendant(grant, query.peerPid);
       if (!viaThread && !viaDeploy) continue;
+      if (grant.worktreeScoped && (!grant.cwd || !queryCwd || !isPathWithin(queryCwd, grant.cwd))) {
+        continue;
+      }
       const inferredRepo =
         query.repo ||
         (viaDeploy ? grant.repo : "") ||
@@ -397,8 +428,12 @@ export class GuardTaskGrants {
     if (!targetRepo || !rootPath) return 0;
     let removed = 0;
     for (const [id, grant] of this.grants) {
-      if (grant.isDeployGrant) continue;
-      if (grant.repo !== targetRepo || !grant.cwd) continue;
+      if (grant.isDeployGrant || !grant.cwd) continue;
+      const repoMatches =
+        grant.repo === targetRepo ||
+        grant.repo.endsWith(`/${targetRepo}`) ||
+        targetRepo.endsWith(`/${grant.repo}`);
+      if (!repoMatches && !grant.worktreeScoped) continue;
       if (isPathWithin(grant.cwd, rootPath)) {
         this.grants.delete(id);
         removed += 1;

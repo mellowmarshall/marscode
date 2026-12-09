@@ -383,8 +383,11 @@ describe("threadApprovals unified approval subroutine", () => {
     expect(guardRes.ok).toBe(true);
     expect(fetchSpy).toHaveBeenCalledWith(
       envId,
-      "/guards/requests/req-42/resolve",
-      expect.objectContaining({ method: "POST" }),
+      "/approvals/respond",
+      expect.objectContaining({
+        method: "POST",
+        body: expect.objectContaining({ kind: "guard", requestId: "req-42" }),
+      }),
     );
     expect(removeSpy).toHaveBeenCalledWith(envId, "req-42");
 
@@ -404,7 +407,7 @@ describe("threadApprovals unified approval subroutine", () => {
     }
     expect(removeSpy).toHaveBeenCalledWith(envId, "req-42");
 
-    // Dep reject on unknown hold posts decision="reject" and sets deciding lock
+    // Dep reject on unknown hold posts kind="dep", action="reject" and sets deciding lock
     const hold = makeHold({ status: "unknown", updates: [] });
     const [scanErrEntry] = deriveThreadDevtoolsApprovals({
       threadId: "thread-A",
@@ -417,22 +420,27 @@ describe("threadApprovals unified approval subroutine", () => {
     expect(rejectRes.ok).toBe(true);
     expect(fetchSpy).toHaveBeenCalledWith(
       envId,
-      "/ship-queue/deps/decide",
+      "/approvals/respond",
       expect.objectContaining({
         method: "POST",
-        body: { repo: "example-repo", reportId: "example-repo:abc123", decision: "reject" },
+        body: {
+          kind: "dep",
+          action: "reject",
+          repo: "example-repo",
+          reportId: "example-repo:abc123",
+        },
       }),
     );
 
-    // Dep rescan on non-approvable hold routes "accept" -> /ship-queue/deps/scan
+    // Dep rescan on non-approvable hold routes "accept" -> /approvals/respond kind="dep" action="scan"
     const scanRes = await respondToDevtoolsApproval(envId, scanErrEntry!, "accept");
     expect(scanRes.ok).toBe(true);
     expect(fetchSpy).toHaveBeenCalledWith(
       envId,
-      "/ship-queue/deps/scan",
+      "/approvals/respond",
       expect.objectContaining({
         method: "POST",
-        body: { repo: "example-repo" },
+        body: { kind: "dep", action: "scan", repo: "example-repo" },
       }),
     );
 
@@ -502,9 +510,11 @@ describe("threadApprovals unified approval subroutine", () => {
     );
 
     await respondToDevtoolsApproval(envId, entries[0]!, "accept");
-    expect(fetchSpy).toHaveBeenCalledWith(envId, "/guards/requests/req-bundle-1/resolve", {
+    expect(fetchSpy).toHaveBeenCalledWith(envId, "/approvals/respond", {
       method: "POST",
       body: {
+        kind: "guard",
+        requestId: "req-bundle-1",
         decision: "approve",
         scope: "bundle",
         reason: "Rebase approved by owner",
@@ -512,9 +522,11 @@ describe("threadApprovals unified approval subroutine", () => {
     });
 
     await respondToDevtoolsApproval(envId, entries[1]!, "accept");
-    expect(fetchSpy).toHaveBeenCalledWith(envId, "/guards/requests/req-wc-1/resolve", {
+    expect(fetchSpy).toHaveBeenCalledWith(envId, "/approvals/respond", {
       method: "POST",
       body: {
+        kind: "guard",
+        requestId: "req-wc-1",
         decision: "approve",
         scope: "once",
         reason: "Rebase approved by owner",
@@ -766,47 +778,57 @@ describe("threadApprovals unified approval subroutine", () => {
     // 6. Test+Prod after auto-test matched sha: Skip + Deploy Prod only (no Auto on prod)
     expect(entries[5]!.approval.options?.map((o) => o.label)).toEqual(["Skip", "Deploy Prod"]);
 
-    // Verify wire payloads sent to /guards/requests/:id/resolve
+    // Verify wire payloads sent to /approvals/respond
     await respondToDevtoolsApproval(envId, entries[0]!, "accept");
-    expect(fetchSpy).toHaveBeenLastCalledWith(envId, "/guards/requests/req-deploy-1/resolve", {
+    expect(fetchSpy).toHaveBeenLastCalledWith(envId, "/approvals/respond", {
       method: "POST",
       body: {
+        kind: "guard",
+        requestId: "req-deploy-1",
         decision: "approve",
         deployEnv: "both",
         reason: "Approved deploy (both) via T3 thread approval",
       },
     });
     await respondToDevtoolsApproval(envId, entries[0]!, "acceptForSession");
-    expect(fetchSpy).toHaveBeenLastCalledWith(envId, "/guards/requests/req-deploy-1/resolve", {
+    expect(fetchSpy).toHaveBeenLastCalledWith(envId, "/approvals/respond", {
       method: "POST",
       body: {
+        kind: "guard",
+        requestId: "req-deploy-1",
         decision: "approve",
         deployEnv: "test",
         reason: "Approved deploy (test) via T3 thread approval",
       },
     });
     await respondToDevtoolsApproval(envId, entries[1]!, "acceptAlways");
-    expect(fetchSpy).toHaveBeenLastCalledWith(envId, "/guards/requests/req-deploy-2/resolve", {
+    expect(fetchSpy).toHaveBeenLastCalledWith(envId, "/approvals/respond", {
       method: "POST",
       body: {
+        kind: "guard",
+        requestId: "req-deploy-2",
         decision: "approve",
         deployEnv: "prod",
         reason: "Approved deploy (prod) via T3 thread approval",
       },
     });
     await respondToDevtoolsApproval(envId, entries[3]!, "accept");
-    expect(fetchSpy).toHaveBeenLastCalledWith(envId, "/guards/requests/req-deploy-4/resolve", {
+    expect(fetchSpy).toHaveBeenLastCalledWith(envId, "/approvals/respond", {
       method: "POST",
       body: {
+        kind: "guard",
+        requestId: "req-deploy-4",
         decision: "approve",
         deployEnv: "default",
         reason: "Approved deploy (default) via T3 thread approval",
       },
     });
     await respondToDevtoolsApproval(envId, entries[3]!, "acceptAlways");
-    expect(fetchSpy).toHaveBeenLastCalledWith(envId, "/guards/requests/req-deploy-4/resolve", {
+    expect(fetchSpy).toHaveBeenLastCalledWith(envId, "/approvals/respond", {
       method: "POST",
       body: {
+        kind: "guard",
+        requestId: "req-deploy-4",
         decision: "approve",
         deployEnv: "default",
         setAuto: true,
@@ -814,18 +836,22 @@ describe("threadApprovals unified approval subroutine", () => {
       },
     });
     await respondToDevtoolsApproval(envId, entries[4]!, "accept");
-    expect(fetchSpy).toHaveBeenLastCalledWith(envId, "/guards/requests/req-deploy-5/resolve", {
+    expect(fetchSpy).toHaveBeenLastCalledWith(envId, "/approvals/respond", {
       method: "POST",
       body: {
+        kind: "guard",
+        requestId: "req-deploy-5",
         decision: "approve",
         deployEnv: "test",
         reason: "Approved deploy (test) via T3 thread approval",
       },
     });
     await respondToDevtoolsApproval(envId, entries[4]!, "acceptAlways");
-    expect(fetchSpy).toHaveBeenLastCalledWith(envId, "/guards/requests/req-deploy-5/resolve", {
+    expect(fetchSpy).toHaveBeenLastCalledWith(envId, "/approvals/respond", {
       method: "POST",
       body: {
+        kind: "guard",
+        requestId: "req-deploy-5",
         decision: "approve",
         deployEnv: "test",
         setAuto: true,
@@ -833,18 +859,22 @@ describe("threadApprovals unified approval subroutine", () => {
       },
     });
     await respondToDevtoolsApproval(envId, entries[5]!, "acceptAlways");
-    expect(fetchSpy).toHaveBeenLastCalledWith(envId, "/guards/requests/req-deploy-6/resolve", {
+    expect(fetchSpy).toHaveBeenLastCalledWith(envId, "/approvals/respond", {
       method: "POST",
       body: {
+        kind: "guard",
+        requestId: "req-deploy-6",
         decision: "approve",
         deployEnv: "prod",
         reason: "Approved deploy (prod) via T3 thread approval",
       },
     });
     await respondToDevtoolsApproval(envId, entries[3]!, "decline");
-    expect(fetchSpy).toHaveBeenLastCalledWith(envId, "/guards/requests/req-deploy-4/resolve", {
+    expect(fetchSpy).toHaveBeenLastCalledWith(envId, "/approvals/respond", {
       method: "POST",
       body: {
+        kind: "guard",
+        requestId: "req-deploy-4",
         decision: "deny",
         reason: "Skipped by owner in T3 Code",
       },
@@ -861,14 +891,14 @@ describe("threadApprovals unified approval subroutine", () => {
       repo: "example-repo",
       reportId: "example-repo:branch123",
       reportScope: "checkout",
-      checkoutPath: "/data/Dev/example-repo/branch-a",
+      checkoutPath: "/worktrees/example-repo/branch-a",
       status: "pending",
       holding: true,
     });
     const jobA: ShipQueueJob = {
       id: "201",
       repo: "example-repo",
-      worktree: "/data/Dev/example-repo/branch-a",
+      worktree: "/worktrees/example-repo/branch-a",
       thread_id: "thread-A",
       state: "waiting",
       waiting_for: "dependencies",
@@ -877,7 +907,7 @@ describe("threadApprovals unified approval subroutine", () => {
     const jobB: ShipQueueJob = {
       id: "202",
       repo: "example-repo",
-      worktree: "/data/Dev/example-repo/branch-b",
+      worktree: "/worktrees/example-repo/branch-b",
       thread_id: "thread-B",
       state: "running",
     };
@@ -914,11 +944,13 @@ describe("threadApprovals unified approval subroutine", () => {
 
     const scanRes = await respondToDevtoolsApproval(envId, depEntry, "cancel");
     expect(scanRes.ok).toBe(true);
-    expect(fetchSpy).toHaveBeenCalledWith(envId, "/ship-queue/deps/scan", {
+    expect(fetchSpy).toHaveBeenCalledWith(envId, "/approvals/respond", {
       method: "POST",
       body: {
+        kind: "dep",
+        action: "scan",
         repo: "example-repo",
-        checkout: "/data/Dev/example-repo/branch-a",
+        checkout: "/worktrees/example-repo/branch-a",
       },
     });
 
@@ -927,7 +959,7 @@ describe("threadApprovals unified approval subroutine", () => {
       repo: "example-repo",
       reportId: "example-repo:branch456",
       reportScope: "checkout",
-      checkoutPath: "/data/Dev/example-repo/branch-b",
+      checkoutPath: "/worktrees/example-repo/branch-b",
       status: "unknown",
       error: "renovate offline",
       updates: [],
@@ -1052,9 +1084,11 @@ describe("threadApprovals unified approval subroutine", () => {
     expect(entries[1]!.approval.options?.map((o) => o.label)).toEqual(["Deny", "Waive advisories"]);
 
     await respondToDevtoolsApproval(envId, entries[0]!, "accept");
-    expect(fetchSpy).toHaveBeenCalledWith(envId, "/guards/requests/req-task-1/resolve", {
+    expect(fetchSpy).toHaveBeenCalledWith(envId, "/approvals/respond", {
       method: "POST",
       body: {
+        kind: "guard",
+        requestId: "req-task-1",
         decision: "approve",
         scope: "task",
         reason: "Rebase approved by owner",
@@ -1062,9 +1096,11 @@ describe("threadApprovals unified approval subroutine", () => {
     });
 
     await respondToDevtoolsApproval(envId, entries[1]!, "accept");
-    expect(fetchSpy).toHaveBeenCalledWith(envId, "/guards/requests/req-osv-1/resolve", {
+    expect(fetchSpy).toHaveBeenCalledWith(envId, "/approvals/respond", {
       method: "POST",
       body: {
+        kind: "guard",
+        requestId: "req-osv-1",
         decision: "approve",
         scope: "once",
         reason: "Waive advisory for lockfile sync",
