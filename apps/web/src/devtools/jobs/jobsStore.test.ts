@@ -69,7 +69,7 @@ vi.mock("react", () => ({
 
 let mockNotificationMode: "off" | "sound" | "notifications" | "notifications-and-sound" = "off";
 const playNotificationSoundSpy = vi.fn<
-  (kind: "completion" | "input", shouldPlay: () => boolean) => Promise<void>
+  (kind: "completion" | "input" | "approval", shouldPlay: () => boolean) => Promise<void>
 >(() => Promise.resolve());
 
 vi.mock("../../hooks/useSettings", () => ({
@@ -80,7 +80,7 @@ vi.mock("../../threadNotifications", () => ({
   hasDesktopNotifications: (mode: string) =>
     mode === "notifications" || mode === "notifications-and-sound",
   hasNotificationSound: (mode: string) => mode === "sound" || mode === "notifications-and-sound",
-  playNotificationSound: (kind: "completion" | "input", shouldPlay: () => boolean) =>
+  playNotificationSound: (kind: "completion" | "input" | "approval", shouldPlay: () => boolean) =>
     playNotificationSoundSpy(kind, shouldPlay),
 }));
 

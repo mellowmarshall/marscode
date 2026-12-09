@@ -12,9 +12,11 @@ import {
 import { T, useGT } from "gt-react";
 import { ShieldAlertIcon } from "lucide-react";
 
+import { ApprovalCountdown } from "../components/ApprovalCountdown";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import { Dialog, DialogPopup, DialogTitle } from "../components/ui/dialog";
+import { useNowSecond } from "../hooks/useNowSecond";
 import { fetchDevtoolsJson } from "./devtoolsClient";
 import { removePendingGuard, useDevtoolsSelector, type FleetGuardRequest } from "./devtoolsStore";
 import { formatSafeCommandArgv, sanitizeApprovalDisplayText } from "./threadApprovals";
@@ -37,10 +39,23 @@ function selectPendingSystemApprovals(
   return out;
 }
 
+function hasAnySystemApprovalCandidate(
+  pendingByEnv: ReadonlyMap<string, ReadonlyArray<FleetGuardRequest>>,
+): boolean {
+  for (const list of pendingByEnv.values()) {
+    for (const item of list) {
+      if (isSystemApprovalGuardRequest(item.request)) return true;
+    }
+  }
+  return false;
+}
+
 export function SystemApprovalDialog() {
   const gt = useGT();
   const pendingByEnv = useDevtoolsSelector((s) => s.pendingByEnv);
-  const queue = selectPendingSystemApprovals(pendingByEnv);
+  const hasCandidate = hasAnySystemApprovalCandidate(pendingByEnv);
+  const nowMs = useNowSecond(hasCandidate);
+  const queue = selectPendingSystemApprovals(pendingByEnv, nowMs);
   const active = queue[0] ?? null;
 
   const [submittingId, setSubmittingId] = useState<string | null>(null);
@@ -129,6 +144,12 @@ export function SystemApprovalDialog() {
             </DialogTitle>
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
+            {request.expiresAt ? (
+              <ApprovalCountdown
+                expiresAt={request.expiresAt}
+                className="rounded-md border border-warning/35 bg-warning/10 px-1.5 py-0.5 text-2xs font-medium text-warning-foreground"
+              />
+            ) : null}
             {environmentLabel ? (
               <Badge size="sm" variant="outline">
                 {environmentLabel}

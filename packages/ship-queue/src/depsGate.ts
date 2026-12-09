@@ -7,30 +7,17 @@ import { readRepoDependencyFilesAtRef } from "./depsRepoFiles.ts";
 import { type DepsScanOptions, evaluateDepsGate, scanShipQueueDepsRepo } from "./depsScan.ts";
 import { SqliteDepsStore } from "./depsStore.ts";
 import { DEP_DAY_S, depFilesEqual } from "./depsTypes.ts";
-import { appendLog, cancelRequested, mark, updateJob } from "./jobStore.ts";
+import {
+  clearDepsCheckState,
+  clockNowMs,
+  DEFAULT_DEPS_WAIT_MS,
+  markDepsChecked,
+  type PriorDepsHold,
+  readDepsWaitActivity,
+  resolveDepsDeadlineIso,
+} from "./depsWaitDeadline.ts";
+import { appendLog, mark, updateJob } from "./jobStore.ts";
 import type { JobRecord, ShipQueueDeps } from "./types.ts";
-
-const DEPS_RECHECK_MS = 10_000;
-const lastDepsCheck = new Map<string, string>();
-
-function elapsedMs(from: string | undefined, to: string): number {
-  const a = from ? Date.parse(from) : Number.NaN;
-  const b = Date.parse(to);
-  return Number.isFinite(a) && Number.isFinite(b) ? b - a : 0;
-}
-
-export function clearDepsCheckState(jobId: string): void {
-  lastDepsCheck.delete(jobId);
-}
-
-/** True while a dependency-held job was recently checked and needs no worker action, letting unrelated/exempt jobs run. */
-export function isDepsHoldIdle(deps: ShipQueueDeps, job: JobRecord): boolean {
-  if (job.state !== "waiting" || job.waiting_for !== "dependencies") return false;
-  if (cancelRequested(deps.root, job.id)) return false;
-  const last = lastDepsCheck.get(job.id);
-  if (last === undefined) return false;
-  return elapsedMs(last, deps.clock.now()) < DEPS_RECHECK_MS;
-}
 
 /**
  * Reconciles an active dependency attempt whose own job was rebased onto a newer `main` that
@@ -84,27 +71,31 @@ async function reconcileRebasedAttemptExpected(input: {
   }
 }
 
-function clockEpochSec(deps: ShipQueueDeps): number {
-  const ms = Date.parse(deps.clock.now());
-  return Number.isFinite(ms) ? Math.floor(ms / 1000) : Math.floor(Date.now() / 1000);
-}
-
 export async function checkJobDepsGate(
   deps: ShipQueueDeps,
   job: JobRecord,
   commitRef: string,
   exceptionOptions?: DepsExceptionOptions,
   scanOptions?: Pick<DepsScanOptions, "runRepoScan" | "lookup">,
-): Promise<"go" | "blocked"> {
+  priorHold?: PriorDepsHold,
+): Promise<"go" | "blocked" | "expired"> {
   const repoKey = normalizeDepRepoKey(job.repo);
   if (isDepsExemptRepo(repoKey, exceptionOptions)) {
+    clearDepsCheckState(job.id);
     if (job.waiting_for === "dependencies") {
       mark(deps.root, job.id, `DEPENDENCIES_CLEARED job=${job.id} repo=${repoKey} reason=exempt`);
-      updateJob(deps.root, job.id, { state: "running", waiting_for: undefined });
+      updateJob(deps.root, job.id, {
+        state: "running",
+        waiting_for: undefined,
+        waiting_since: undefined,
+        deps_expires_at: undefined,
+      });
     }
     return "go";
   }
-  const now = clockEpochSec(deps);
+  const nowIso = deps.clock.now();
+  const nowMs = clockNowMs(deps);
+  const now = Math.floor(nowMs / 1000);
   const store = new SqliteDepsStore(deps.root);
   let holding = false;
   try {
@@ -114,11 +105,29 @@ export async function checkJobDepsGate(
     store.close();
   }
   if (!holding) {
+    clearDepsCheckState(job.id);
     if (job.waiting_for === "dependencies") {
-      updateJob(deps.root, job.id, { state: "running", waiting_for: undefined });
+      updateJob(deps.root, job.id, {
+        state: "running",
+        waiting_for: undefined,
+        waiting_since: undefined,
+        deps_expires_at: undefined,
+      });
     }
     return "go";
   }
+
+  const activeHoldJob: JobRecord | null =
+    job.waiting_for === "dependencies"
+      ? job
+      : priorHold && (priorHold.waitingSince || priorHold.depsExpiresAt)
+        ? {
+            ...job,
+            waiting_for: "dependencies",
+            waiting_since: priorHold.waitingSince,
+            deps_expires_at: priorHold.depsExpiresAt,
+          }
+        : null;
 
   let files: Readonly<Record<string, string>> = {};
   try {
@@ -134,10 +143,33 @@ export async function checkJobDepsGate(
       job.id,
       `dependency gate could not read dependency files at ${commitRef}: ${err instanceof Error ? err.message : String(err)}`,
     );
-    if (job.waiting_for !== "dependencies") {
+    if (activeHoldJob) {
+      const deadlineIso = resolveDepsDeadlineIso(activeHoldJob);
+      const deadlineMs = deadlineIso ? Date.parse(deadlineIso) : Number.NaN;
+      if (Number.isFinite(deadlineMs) && nowMs >= deadlineMs) {
+        clearDepsCheckState(job.id);
+        appendLog(deps.root, job.id, `dependency hold timed out (read_failed) at ${nowIso}`);
+        return "expired";
+      }
+      if (job.waiting_for !== "dependencies" || (!job.deps_expires_at && deadlineIso)) {
+        updateJob(deps.root, job.id, {
+          state: "waiting",
+          waiting_for: "dependencies",
+          waiting_since: activeHoldJob.waiting_since ?? nowIso,
+          deps_expires_at: deadlineIso ?? new Date(nowMs + DEFAULT_DEPS_WAIT_MS).toISOString(),
+        });
+      }
+    } else {
+      const depsExpiresAt = new Date(nowMs + DEFAULT_DEPS_WAIT_MS).toISOString();
       mark(deps.root, job.id, `DEPENDENCIES_HOLD job=${job.id} repo=${repoKey} reason=read_failed`);
-      updateJob(deps.root, job.id, { state: "waiting", waiting_for: "dependencies" });
+      updateJob(deps.root, job.id, {
+        state: "waiting",
+        waiting_for: "dependencies",
+        waiting_since: nowIso,
+        deps_expires_at: depsExpiresAt,
+      });
     }
+    markDepsChecked(job.id, nowIso);
     return "blocked";
   }
 
@@ -201,8 +233,60 @@ export async function checkJobDepsGate(
   }
 
   if (!gate.allowed) {
-    lastDepsCheck.set(job.id, deps.clock.now());
-    if (job.waiting_for !== "dependencies") {
+    const nextDepsExpiresAt = new Date(nowMs + DEFAULT_DEPS_WAIT_MS).toISOString();
+    const activity = readDepsWaitActivity(deps.root, repoKey, job.worktree, now);
+    const keepWaitingForActiveWork =
+      gate.reason.startsWith("active_attempt:") || activity.scanInFlight;
+    if (activeHoldJob) {
+      if (keepWaitingForActiveWork) {
+        updateJob(deps.root, job.id, {
+          state: "waiting",
+          waiting_for: "dependencies",
+          waiting_since: activeHoldJob.waiting_since ?? nowIso,
+          deps_expires_at: nextDepsExpiresAt,
+        });
+      } else {
+        const deadlineIso = resolveDepsDeadlineIso(activeHoldJob);
+        const baseDeadlineMs = deadlineIso ? Date.parse(deadlineIso) : Number.NaN;
+        const waitingSinceMs = activeHoldJob.waiting_since
+          ? Date.parse(activeHoldJob.waiting_since)
+          : Number.NaN;
+        const rescanDeadlineMs =
+          activity.latestReportCreatedMs !== null &&
+          Number.isFinite(waitingSinceMs) &&
+          activity.latestReportCreatedMs > waitingSinceMs
+            ? activity.latestReportCreatedMs + DEFAULT_DEPS_WAIT_MS
+            : Number.NaN;
+        const effectiveDeadlineMs =
+          Number.isFinite(rescanDeadlineMs) &&
+          (!Number.isFinite(baseDeadlineMs) || rescanDeadlineMs > baseDeadlineMs)
+            ? rescanDeadlineMs
+            : baseDeadlineMs;
+        if (Number.isFinite(effectiveDeadlineMs) && nowMs >= effectiveDeadlineMs) {
+          clearDepsCheckState(job.id);
+          appendLog(
+            deps.root,
+            job.id,
+            `dependency hold timed out waiting for owner decision (${gate.reason}) at ${nowIso}`,
+          );
+          return "expired";
+        }
+        const effectiveDeadlineIso = Number.isFinite(effectiveDeadlineMs)
+          ? new Date(effectiveDeadlineMs).toISOString()
+          : deadlineIso;
+        if (
+          job.waiting_for !== "dependencies" ||
+          (effectiveDeadlineIso && job.deps_expires_at !== effectiveDeadlineIso)
+        ) {
+          updateJob(deps.root, job.id, {
+            state: "waiting",
+            waiting_for: "dependencies",
+            waiting_since: activeHoldJob.waiting_since ?? nowIso,
+            deps_expires_at: effectiveDeadlineIso ?? nextDepsExpiresAt,
+          });
+        }
+      }
+    } else {
       mark(
         deps.root,
         job.id,
@@ -211,10 +295,16 @@ export async function checkJobDepsGate(
       appendLog(
         deps.root,
         job.id,
-        `job held by dependency gate (${gate.reason}); approve or reject in MarsCode or run: ship-queue deps status ${repoKey}`,
+        `job held by dependency gate (${gate.reason}); decide in MarsCode before ${nextDepsExpiresAt} or run: ship-queue deps status ${repoKey}`,
       );
-      updateJob(deps.root, job.id, { state: "waiting", waiting_for: "dependencies" });
+      updateJob(deps.root, job.id, {
+        state: "waiting",
+        waiting_for: "dependencies",
+        waiting_since: nowIso,
+        deps_expires_at: nextDepsExpiresAt,
+      });
     }
+    markDepsChecked(job.id, nowIso);
     return "blocked";
   }
 
@@ -225,7 +315,12 @@ export async function checkJobDepsGate(
       job.id,
       `DEPENDENCIES_CLEARED job=${job.id} repo=${repoKey} reason=${gate.reason}`,
     );
-    updateJob(deps.root, job.id, { state: "running", waiting_for: undefined });
+    updateJob(deps.root, job.id, {
+      state: "running",
+      waiting_for: undefined,
+      waiting_since: undefined,
+      deps_expires_at: undefined,
+    });
   }
   return "go";
 }

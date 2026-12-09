@@ -84,6 +84,7 @@ describe("SystemApprovalDialog", () => {
 
     await expect.element(page.getByTestId("system-approval-dialog")).toBeVisible();
     await expect.element(page.getByText("System root approval needed")).toBeVisible();
+    await expect.element(page.getByTestId("approval-countdown")).toBeVisible();
     await expect.element(page.getByText("1 / 2")).toBeVisible();
     await expect.element(page.getByText(/poppler-utils/)).toBeVisible();
 

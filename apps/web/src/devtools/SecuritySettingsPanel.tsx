@@ -22,6 +22,7 @@ import {
 } from "../components/ui/select";
 import { Skeleton } from "../components/ui/skeleton";
 import { toastManager } from "../components/ui/toast";
+import { unlockNotificationAudio } from "../threadNotifications";
 import { useIsPluginDisabled } from "../plugins/usePlugin";
 import { usePrimaryEnvironmentId } from "../state/environments";
 import { fetchDevtoolsJson } from "./devtoolsClient";
@@ -349,6 +350,7 @@ function SecuritySettingsPanelInner() {
                       value={guardAlerts}
                       onValueChange={(v) => {
                         if (v === "follow" || v === "always" || v === "silent" || v === "off") {
+                          if (v === "always") unlockNotificationAudio();
                           setGuardAlerts(v);
                         }
                       }}

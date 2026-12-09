@@ -1,12 +1,13 @@
 import { Button } from "../../components/ui/Button";
 import type { ProviderApprovalDecision, RuntimeRequestId } from "@t3tools/contracts";
+import { secondTick } from "@t3tools/client-runtime/clock";
 import {
   FULL_ACCESS_OVERRIDE_QUESTION,
   fullAccessOverrideExplanation,
   type ThreadPendingApprovalOption,
 } from "@t3tools/client-runtime/state/thread-requests";
 import { T, useGT, useMessages } from "gt-react-native";
-import { useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 import { Pressable, View } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
@@ -22,9 +23,42 @@ export interface PendingApprovalCardProps {
   ) => Promise<unknown>;
 }
 
+const NOOP_SUBSCRIBE = () => () => {};
+
+function formatMobileCountdown(
+  expiresAt: string | undefined,
+  nowMs: number,
+  gt: ReturnType<typeof useGT>,
+): string | null {
+  if (!expiresAt) return null;
+  const expMs = Date.parse(expiresAt);
+  if (!Number.isFinite(expMs)) return null;
+  const remainingMs = expMs - nowMs;
+  if (remainingMs <= 0) return gt`Expired`;
+  const totalSeconds = Math.ceil(remainingMs / 1_000);
+  if (totalSeconds >= 3_600) {
+    const hours = Math.floor(totalSeconds / 3_600);
+    const minutes = Math.floor((totalSeconds % 3_600) / 60);
+    return gt`${{ hours }}h ${{ minutes }}m`;
+  }
+  if (totalSeconds >= 60) {
+    const minutes = Math.floor(totalSeconds / 60);
+    const seconds = totalSeconds % 60;
+    return gt`${{ minutes }}m ${{ seconds }}s`;
+  }
+  return gt`${{ count: totalSeconds }}s`;
+}
+
 export function PendingApprovalCard(props: PendingApprovalCardProps) {
   const gt = useGT();
   const m = useMessages();
+  const expiresAt = props.approval.expiresAt;
+  const nowMs = useSyncExternalStore(
+    expiresAt ? secondTick.subscribe : NOOP_SUBSCRIBE,
+    secondTick.getSnapshot,
+    secondTick.getSnapshot,
+  );
+  const countdown = formatMobileCountdown(expiresAt, nowMs, gt);
   const options: ReadonlyArray<ThreadPendingApprovalOption> = props.approval.options ?? [
     { decision: "accept", label: gt`Allow once` },
     { decision: "acceptForSession", label: gt`Allow session` },
@@ -39,9 +73,14 @@ export function PendingApprovalCard(props: PendingApprovalCardProps) {
   const [explanationOpen, setExplanationOpen] = useState(false);
   return (
     <View className="gap-2.5 rounded-[20px] border border-border bg-card-alt p-4">
-      <Text className="font-t3-bold text-2xs uppercase tracking-[1.1px] text-foreground-secondary">
-        <T>Approval needed</T>
-      </Text>
+      <View className="flex-row items-center justify-between gap-2">
+        <Text className="font-t3-bold text-2xs uppercase tracking-[1.1px] text-foreground-secondary">
+          <T>Approval needed</T>
+        </Text>
+        {countdown ? (
+          <Text className="font-mono text-xs text-warning-foreground">{countdown}</Text>
+        ) : null}
+      </View>
       <Text className="font-t3-bold text-lg text-foreground">
         {props.approval.appName ?? props.approval.requestKind}
       </Text>

@@ -53,7 +53,9 @@ export interface ShipQueueJob {
   readonly pushed_sha?: string;
   readonly ended_at?: string;
   readonly waiting_for?: string;
+  readonly waiting_since?: string;
   readonly action_expires_at?: string;
+  readonly deps_expires_at?: string;
   readonly ci_lease?: { readonly host?: string } | null;
   readonly ci_wait?: { readonly reason?: string } | null;
   readonly challenged_tip?: string;

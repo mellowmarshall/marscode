@@ -1,7 +1,19 @@
 import {
+  type EnvironmentThreadShell,
+  type PendingSubagentRequest,
+  presentThreadShell,
+} from "@t3tools/client-runtime/state/models";
+import {
   effectiveSnoozed,
   type ThreadSnoozeShell,
 } from "@t3tools/client-runtime/state/thread-settled";
+import type { EnvironmentId, OrchestrationV2ThreadShell } from "@t3tools/contracts";
+import { monitorHoldsWakeCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import { msg } from "gt-react";
+
+import { m } from "../i18n/messages";
+import { resolveBackgroundThreadRequest } from "./backgroundThreadAnnouncement";
+import { resolveSidebarThreadStatus, type SidebarThreadStatus } from "./Sidebar.logic";
 
 export type ThreadNotificationKind = "input" | "completion";
 
@@ -16,6 +28,64 @@ export interface ThreadNotificationObservation {
   readonly completedAt: number | null;
   /** The latest run answers a background-work progress wake, like a Monitor line. */
   readonly backgroundWake: boolean;
+}
+
+export interface ThreadNotificationState extends ThreadNotificationObservation {
+  readonly raw: OrchestrationV2ThreadShell;
+  readonly subagentRequest: PendingSubagentRequest | null;
+  readonly thread: EnvironmentThreadShell;
+  readonly status: SidebarThreadStatus;
+}
+
+export function deriveThreadNotificationState(
+  environmentId: EnvironmentId,
+  rawThread: OrchestrationV2ThreadShell,
+  subagentRequest: PendingSubagentRequest | null,
+): ThreadNotificationState {
+  const thread = presentThreadShell(environmentId, rawThread, subagentRequest);
+  let status = resolveSidebarThreadStatus(thread);
+  if (status === "ready" && thread.latestRun?.status === "failed") status = "failed";
+  const needsAttention =
+    status === "input" ||
+    status === "request" ||
+    status === "approval" ||
+    status === "failed" ||
+    status === "limited";
+  const requestId = needsAttention ? resolveBackgroundThreadRequest(thread).requestId : null;
+  // Queued messages become the latest run while a request stays pending, so a request
+  // with an id is keyed by that id alone and announces once.
+  const attention = !needsAttention
+    ? null
+    : requestId !== null
+      ? `${status}:${requestId}`
+      : `${thread.latestRun?.runId ?? ""}:${status}`;
+  const completed = status === "ready" && thread.latestRun?.status === "completed";
+  const settled = completed && !monitorHoldsWakeCompletion(rawThread);
+  const parsedCompletedAt = Date.parse(thread.latestRun?.completedAt ?? "");
+  const completedAt = Number.isFinite(parsedCompletedAt) ? parsedCompletedAt : null;
+  return {
+    raw: rawThread,
+    subagentRequest,
+    thread,
+    status,
+    attention,
+    requestId,
+    settled,
+    completedAt: settled ? completedAt : null,
+    backgroundWake: rawThread.latestRunBackgroundWake === true,
+  };
+}
+
+export function threadNotificationTitle(
+  kind: ThreadNotificationKind,
+  status: SidebarThreadStatus,
+): string {
+  if (kind === "completion") return m(msg("Thread completed"));
+  if (status === "approval") return m(msg("Approval needed"));
+  if (status === "limited") return m(msg("Usage limit reached"));
+  if (status === "failed") return m(msg("Thread failed"));
+  if (status === "request") return m(msg("Guest request"));
+  return m(msg("Input needed"));
 }
 
 /** Matches the push relay's completion confirmation: a final wake can start right after a progress wake. */

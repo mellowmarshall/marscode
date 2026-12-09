@@ -184,6 +184,7 @@ export function endJob(
       waiting_since: undefined,
       action_request_id: undefined,
       action_expires_at: undefined,
+      deps_expires_at: undefined,
       ...(reason ? { reason } : {}),
     });
   }

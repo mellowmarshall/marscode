@@ -1,3 +1,4 @@
+import { expandDepHolds } from "@t3tools/client-runtime/state/devtools-dep-holds";
 import type { EnvironmentId } from "@t3tools/contracts";
 import { T, Var, useGT } from "gt-react";
 import { PackageIcon, RefreshCwIcon } from "lucide-react";
@@ -57,7 +58,7 @@ export function ShipQueueDepsStrip({
   onError,
 }: ShipQueueDepsStripProps) {
   const gt = useGT();
-  const visible = repos.filter(isRepoRelevant);
+  const visible = expandDepHolds(repos).filter(isRepoRelevant);
   if (visible.length === 0) return null;
 
   const triggerScan = async (item: ShipQueueDepRepoSummary) => {
@@ -68,7 +69,12 @@ export function ShipQueueDepsStrip({
       readonly data?: { readonly started?: boolean; readonly reason?: string } | null;
     }>(environmentId, "/ship-queue/deps/scan", {
       method: "POST",
-      body: { repo: item.repo },
+      body: {
+        repo: item.repo,
+        ...(item.reportScope === "checkout" && item.checkoutPath
+          ? { checkout: item.checkoutPath }
+          : {}),
+      },
     });
     if (!res.ok || res.data?.ok === false) {
       onError(
@@ -149,18 +155,28 @@ export function ShipQueueDepsStrip({
             item.attemptStatus !== null &&
             ACTIVE_ATTEMPT_STATES.has(item.attemptStatus) &&
             !failedAutoCanDecide;
-          const canDecide = Boolean(item.reportId) && !hasActiveAttempt;
-          const canApprove = canDecide && item.status === "pending" && item.pendingCount > 0;
+          const isCheckout = item.reportScope === "checkout";
+          const canDecide =
+            Boolean(item.reportId) &&
+            !hasActiveAttempt &&
+            (!isCheckout || !item.error || item.status === "incomplete");
+          const canApprove =
+            !isCheckout && canDecide && item.status === "pending" && item.pendingCount > 0;
           const vulnSummary = formatVulnSummary(item);
           return (
             <div
-              key={item.repo}
+              key={`${item.repo}:${item.checkoutPath ?? "main"}`}
               className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs transition-colors hover:bg-muted/20"
             >
               <div className="flex min-w-0 flex-wrap items-center gap-2">
                 <span className="rounded-md border border-border bg-muted/60 px-1.5 py-px font-mono text-2xs font-medium text-foreground dark:bg-code">
                   {item.repo}
                 </span>
+                {isCheckout ? (
+                  <Badge size="sm" variant="outline">
+                    <T>Branch</T>
+                  </Badge>
+                ) : null}
                 {(item.vulnerabilityCount ?? 0) > 0 ? (
                   <Badge size="sm" variant="error">
                     {item.vulnerabilityCount} CVE
@@ -231,7 +247,7 @@ export function ShipQueueDepsStrip({
                     disabled={busy}
                     onClick={() => void triggerDecision(item, "reject")}
                   >
-                    <T>Reject (24h)</T>
+                    {isCheckout ? <T>Defer (24h) &amp; ship</T> : <T>Defer (24h)</T>}
                   </Button>
                 ) : null}
                 <Button

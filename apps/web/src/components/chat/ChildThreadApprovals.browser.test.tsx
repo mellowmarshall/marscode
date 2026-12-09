@@ -50,3 +50,23 @@ it("shows a failed decision and clears the error when the user retries", async (
   await screen.getByRole("button", { name: "Approve", exact: true }).click();
   await expect.element(screen.getByRole("alert")).not.toBeInTheDocument();
 });
+
+it("renders a live countdown when the child approval carries expiresAt", async () => {
+  const thread = setup();
+  state.approvalsAtom = Atom.make<ReadonlyArray<ChildThreadApproval>>([
+    {
+      thread,
+      title: "Ship task",
+      approval: {
+        requestId: RuntimeRequestId.make("approval-exp"),
+        requestKind: "command",
+        detail: "Approve dependency hold",
+        createdAt: "2026-11-01T00:00:00.000Z",
+        expiresAt: "2099-01-01T00:00:00.000Z",
+        responseCapability: "live",
+      },
+    },
+  ]);
+  await using screen = await render(<ChildThreadApprovals threadRef={thread} />);
+  await expect.element(screen.getByTestId("approval-countdown")).toBeVisible();
+});

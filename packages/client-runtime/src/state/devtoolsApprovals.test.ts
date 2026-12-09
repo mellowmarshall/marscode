@@ -155,4 +155,104 @@ describe("devtoolsApprovals shared client-runtime builders", () => {
       expect(isDevtoolsApprovalRequestId(entry.requestId)).toBe(true);
     }
   });
+
+  it("propagates dep-hold expiresAt, shows checkout Defer (24h) & ship + advisories, and skips jobs parked on other gates", () => {
+    const nowMs = Date.parse("2026-12-08T10:05:00.000Z");
+    const expiresAt = "2026-12-08T10:15:00.000Z";
+    const checkoutHold: ShipQueueDepRepoSummaryWire = {
+      repo: "acme_demo",
+      reportId: "acme_demo:chk123",
+      reportScope: "checkout",
+      checkoutPath: "/worktrees/demo/wt-1",
+      status: "pending",
+      scannedAt: Math.floor(nowMs / 1000) - 60,
+      active: true,
+      holding: true,
+      attemptStatus: null,
+      error: null,
+      vulnerabilityCount: 1,
+      vulnerabilities: [
+        {
+          id: "RUSTSEC-2026-0543",
+          packageName: "chrono",
+          packageVersion: "0.4.45",
+          summary: "chrono is unmaintained",
+        },
+      ],
+      updates: [
+        {
+          packageFile: "Cargo.toml",
+          depName: "serde",
+          currentValue: "1.0.229",
+          newValue: "1.0.230",
+          releaseTimestamp: null,
+        },
+      ],
+    };
+    const entries = deriveThreadDevtoolsApprovals({
+      threadId: "thread-1",
+      pendingGuards: [],
+      shipJobs: [
+        {
+          id: "j-dep",
+          repo: "acme/demo",
+          worktree: "/worktrees/demo/wt-1",
+          thread_id: "thread-1",
+          state: "waiting",
+          waiting_for: "dependencies",
+          deps_expires_at: expiresAt,
+        },
+      ],
+      depsRepos: [checkoutHold],
+      nowMs,
+    });
+    expect(entries).toHaveLength(1);
+    const dep = entries[0]!;
+    expect(dep.approval.expiresAt).toBe(expiresAt);
+    expect(dep.approval.reason).toContain("serde 1.0.229→1.0.230");
+    expect(dep.approval.reason).toContain("chrono (RUSTSEC-2026-0543)");
+    expect(dep.approval.options?.map((o) => [o.decision, o.label])).toEqual([
+      ["decline", "Defer (24h) & ship"],
+      ["cancel", "Rescan"],
+    ]);
+
+    // A job waiting on a non-dependency gate (e.g. action or deploy) does not receive a stale dep-hold card.
+    const otherWait = deriveThreadDevtoolsApprovals({
+      threadId: "thread-1",
+      pendingGuards: [],
+      shipJobs: [
+        {
+          id: "j-act",
+          repo: "acme/demo",
+          worktree: "/worktrees/demo/wt-1",
+          thread_id: "thread-1",
+          state: "waiting",
+          waiting_for: "action",
+        },
+      ],
+      depsRepos: [checkoutHold],
+      nowMs,
+    });
+    expect(otherWait).toHaveLength(0);
+
+    // Once deps_expires_at has passed, the expired dep-hold card is filtered out (matching guards).
+    const expiredDep = deriveThreadDevtoolsApprovals({
+      threadId: "thread-1",
+      pendingGuards: [],
+      shipJobs: [
+        {
+          id: "j-exp",
+          repo: "acme/demo",
+          worktree: "/worktrees/demo/wt-1",
+          thread_id: "thread-1",
+          state: "waiting",
+          waiting_for: "dependencies",
+          deps_expires_at: "2026-12-08T10:04:59.000Z",
+        },
+      ],
+      depsRepos: [checkoutHold],
+      nowMs,
+    });
+    expect(expiredDep).toHaveLength(0);
+  });
 });

@@ -18,6 +18,7 @@ import { decideShipQueueDeps, listShipQueueDeps } from "./depsEngine.ts";
 import { isDepsExemptRepo, resolveDepsException } from "./depsExceptions.ts";
 import { runDepPatchExport } from "./depsExportPatch.ts";
 import { bindSubmittedDepAttempt, checkJobDepsGate, recordDepAttemptOutcome } from "./depsGate.ts";
+import { DEFAULT_DEPS_WAIT_MS, isDepsHoldIdle } from "./depsWaitDeadline.ts";
 import { prepareApprovedDepAttempt, processPendingDepAttempts } from "./depsPrepare.ts";
 import { parseRenovateLookupLog } from "./depsRenovate.ts";
 import { buildApprovedTargetRules, resolveExporterCommand } from "./depsRenovateRun.ts";
@@ -1471,5 +1472,146 @@ describe("depsExportPatch, depsPrepare, and depsGate lifecycle", () => {
       "acme_demo:wt-b",
       "acme_demo:wt-a",
     ]);
+  });
+
+  it("stamps deps_expires_at on dependency holds, extends during rescan, and expires past deadline", async () => {
+    const queueRoot = mkTemp("sq-deps-expiry-q-");
+    const repoDir = initGitRepo(mkTemp("sq-deps-expiry-repo-"), {
+      "Cargo.toml":
+        '[package]\nname = "demo"\nversion = "0.1.0"\n[dependencies]\nserde = "1.0.229"\n',
+    });
+    const headSha = NodeChildProcess.execFileSync("git", ["rev-parse", "HEAD"], {
+      cwd: repoDir,
+      encoding: "utf8",
+    }).trim();
+    const t0Sec = 1_800_000_000;
+    const t0Iso = new Date(t0Sec * 1000).toISOString();
+    const { files } = await readRepoDependencyFilesAtRef({
+      repoDir,
+      ref: headSha,
+      run: nodeProcessRunner,
+    });
+    const store = new SqliteDepsStore(queueRoot);
+    try {
+      store.saveRepoState(
+        {
+          repo: "acme_demo",
+          holding: true,
+          holdingSince: t0Sec - 60,
+          report: {
+            id: "acme_demo:rep-exp",
+            status: "pending",
+            created: t0Sec - 30,
+            files,
+            updates: [
+              {
+                packageFile: "Cargo.toml",
+                depName: "serde",
+                currentValue: "1.0.229",
+                newValue: "1.0.230",
+              },
+            ],
+            lookup: "renovate",
+          },
+        },
+        t0Sec,
+      );
+    } finally {
+      store.close();
+    }
+
+    const job = createJob(
+      queueRoot,
+      {
+        repo: "acme/demo",
+        primary: repoDir,
+        worktree: repoDir,
+        branch: "main",
+        base_branch: "main",
+        remote: "origin",
+        head_sha: headSha,
+        title: "Test deps timeout",
+      },
+      "Body",
+      { now: () => t0Iso },
+    );
+
+    let clockMs = t0Sec * 1000;
+    const deps = {
+      root: queueRoot,
+      run: nodeProcessRunner,
+      clock: { now: () => new Date(clockMs).toISOString() },
+    } as ShipQueueDeps;
+
+    expect(await checkJobDepsGate(deps, job.record, headSha)).toBe("blocked");
+    const parked = readJob(queueRoot, job.id)!;
+    expect(parked.waiting_for).toBe("dependencies");
+    expect(parked.deps_expires_at).toBe(new Date(clockMs + DEFAULT_DEPS_WAIT_MS).toISOString());
+    expect(isDepsHoldIdle(deps, parked)).toBe(true);
+
+    // While an owner-triggered scan is in flight, past the original deadline the hold extends instead of expiring.
+    clockMs += DEFAULT_DEPS_WAIT_MS + 5_000;
+    const scanStore = new SqliteDepsStore(queueRoot);
+    try {
+      const cur = scanStore.getRepoState("acme_demo")!;
+      scanStore.saveRepoState(
+        { ...cur, scanStarted: Math.floor(clockMs / 1000) - 5 },
+        Math.floor(clockMs / 1000),
+      );
+    } finally {
+      scanStore.close();
+    }
+    expect(isDepsHoldIdle(deps, readJob(queueRoot, job.id)!)).toBe(false);
+    expect(await checkJobDepsGate(deps, readJob(queueRoot, job.id)!, headSha)).toBe("blocked");
+    const extended = readJob(queueRoot, job.id)!;
+    expect(Date.parse(extended.deps_expires_at!)).toBeGreaterThan(clockMs);
+
+    // Once the scan ends without clearing the hold and the extended deadline passes, the gate expires cleanly.
+    const clearStore = new SqliteDepsStore(queueRoot);
+    try {
+      const cur = clearStore.getRepoState("acme_demo")!;
+      const { scanStarted: _cleared, ...rest } = cur;
+      clearStore.saveRepoState(rest, Math.floor(clockMs / 1000));
+    } finally {
+      clearStore.close();
+    }
+    clockMs = Date.parse(extended.deps_expires_at!) + 1_000;
+    expect(isDepsHoldIdle(deps, readJob(queueRoot, job.id)!)).toBe(false);
+    expect(await checkJobDepsGate(deps, readJob(queueRoot, job.id)!, headSha)).toBe("expired");
+    expect(readLog(queueRoot, job.id)).toContain("dependency hold timed out");
+
+    // Re-parking in the same runJob pass (e.g. branch passed, rebased head blocked) preserves the prior hold deadline.
+    const priorDeadline = new Date(t0Sec * 1000 + DEFAULT_DEPS_WAIT_MS).toISOString();
+    const recheckJob = updateJob(queueRoot, job.id, {
+      state: "running",
+      waiting_for: undefined,
+      waiting_since: undefined,
+      deps_expires_at: undefined,
+    });
+    clockMs = t0Sec * 1000 + DEFAULT_DEPS_WAIT_MS - 30_000;
+    expect(
+      await checkJobDepsGate(deps, recheckJob, headSha, undefined, undefined, {
+        waitingSince: t0Iso,
+        depsExpiresAt: priorDeadline,
+      }),
+    ).toBe("blocked");
+    const reparked = readJob(queueRoot, job.id)!;
+    expect(reparked.waiting_since).toBe(t0Iso);
+    expect(reparked.deps_expires_at).toBe(priorDeadline);
+
+    // Once past the preserved prior deadline, re-checking on a second pass expires immediately.
+    const pastDeadlineJob = updateJob(queueRoot, job.id, {
+      state: "running",
+      waiting_for: undefined,
+      waiting_since: undefined,
+      deps_expires_at: undefined,
+    });
+    clockMs = Date.parse(priorDeadline) + 1_000;
+    expect(
+      await checkJobDepsGate(deps, pastDeadlineJob, headSha, undefined, undefined, {
+        waitingSince: t0Iso,
+        depsExpiresAt: priorDeadline,
+      }),
+    ).toBe("expired");
   });
 });

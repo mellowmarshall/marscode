@@ -39,19 +39,26 @@ function JobFacts({ job }: { readonly job: ShipQueueJob }) {
   const actionExpiresText = job.action_expires_at
     ? formatShortTimestamp(job.action_expires_at, timestampFormat) || job.action_expires_at
     : null;
+  const depsExpiresText = job.deps_expires_at
+    ? formatShortTimestamp(job.deps_expires_at, timestampFormat) || job.deps_expires_at
+    : null;
   const waiting =
     [
       waitingFor === "action"
         ? actionExpiresText
           ? `${gt`the owner's approval`} (${gt`Expires ${{ date: actionExpiresText }}`})`
           : gt`the owner's approval`
-        : waitingFor === "challenge"
-          ? gt`on hold pending agent review`
-          : waitingFor === "deploy"
-            ? gt`Post-merge deploy approval`
-            : waitingFor === "watcher"
-              ? gt`a watcher`
-              : waitingFor || null,
+        : waitingFor === "dependencies"
+          ? depsExpiresText
+            ? `${gt`dependency approval`} (${gt`Expires ${{ date: depsExpiresText }}`})`
+            : gt`dependency approval`
+          : waitingFor === "challenge"
+            ? gt`on hold pending agent review`
+            : waitingFor === "deploy"
+              ? gt`Post-merge deploy approval`
+              : waitingFor === "watcher"
+                ? gt`a watcher`
+                : waitingFor || null,
       job.waiting?.trim() || job.ci_wait?.reason?.trim() || null,
     ]
       .filter(Boolean)
