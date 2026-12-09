@@ -236,6 +236,8 @@ describe("local and remote step runner", () => {
       dataRoot: NodePath.join(dir, "data"),
     };
 
+    let capturedLocalCommand = "";
+    let capturedLocalArgs: ReadonlyArray<string> = [];
     const res = await runLocalStep({
       mode: "ci",
       ctx,
@@ -246,10 +248,16 @@ describe("local and remote step runner", () => {
         DOPPLER_TOKEN_DEMO_CI: "ambient-doppler",
       },
       secrets: { FLY_API_TOKEN: "fly-injected" },
-      run: nodeProcessRunner,
+      run: async (invocation) => {
+        capturedLocalCommand = invocation.command;
+        capturedLocalArgs = invocation.args;
+        return nodeProcessRunner(invocation);
+      },
     });
     expect(res.exitCode).toBe(0);
     expect(res.stdout.trim()).toBe("CF= FLY=fly-injected ALIAS=fly-injected DOP=");
+    expect(capturedLocalCommand).toBe("bash");
+    expect(capturedLocalArgs.some((arg) => /strace|seccomp-bpf/i.test(arg))).toBe(false);
 
     // When withholdSecrets=true, declared secrets are omitted too.
     const envWithheld = buildLocalStepEnv({
@@ -312,6 +320,9 @@ describe("local and remote step runner", () => {
     expect(res.exitCode).toBe(0);
     expect(capturedAlias).toBe("ci-host-1.example");
     expect(capturedScript).not.toContain("super-secret-value");
+    expect(capturedScript).not.toContain("strace");
+    expect(capturedScript).not.toContain("SHIP_QUEUE_CAPTURE_DEPS");
+    expect(capturedScript).not.toContain("seccomp-bpf");
     expect(capturedScript).toContain('PLAYBOOK_EVIDENCE_DIR="$sq_g/ship-queue-playbook-evidence"');
     expect(capturedScript).toContain("PLAYBOOK_EVIDENCE_JOB='job-42'");
     expect(capturedScript).toBe(

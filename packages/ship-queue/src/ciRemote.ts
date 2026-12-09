@@ -5,8 +5,6 @@ import { ciLiveLogPath } from "./ciLiveLog.ts";
 import type { CiHostEntry } from "./ciHosts.ts";
 import type { CiServicePlan } from "./ciServicesPlan.ts";
 import { evidenceDir, evidencePackScript, unpackEvidence } from "./ciEvidence.ts";
-import { buildRemoteObservedDepsScript, parseRemoteObservedDepsOutput } from "./ciExecveRemote.ts";
-import type { RawObservedTracePayload } from "./ciObservedDeps.ts";
 import { remoteServiceShell, startCiServices, stopCiServices } from "./ciServicesRun.ts";
 import { declaredStepPaths, type ShipDeclaration } from "./declaration.ts";
 import { git } from "./gitQueries.ts";
@@ -40,11 +38,7 @@ export type RemoteCiResult =
   | { readonly kind: "infra"; readonly detail: string }
   /** The job's own files refuse its services there: no other host would start them either. */
   | { readonly kind: "refused"; readonly detail: string }
-  | {
-      readonly kind: "ran";
-      readonly passProof?: RemotePassProof | undefined;
-      readonly observedDeps?: RawObservedTracePayload | undefined;
-    };
+  | { readonly kind: "ran"; readonly passProof?: RemotePassProof | undefined };
 
 export interface RemoteCiInput {
   readonly host: CiHostEntry & { readonly ssh: string };
@@ -280,7 +274,6 @@ export async function runRemoteCi(input: RemoteCiInput): Promise<RemoteCiResult>
           log: input.log,
           isCancelled: input.isCancelled,
         },
-        traceFileName: `ship-queue-execve-${index}.trace`,
         runRemote,
       });
       if (res.exitCode === SSH_LOST_EXIT || (index === 0 && res.exitCode === REMOTE_INFRA_EXIT)) {
@@ -314,18 +307,9 @@ export async function runRemoteCi(input: RemoteCiInput): Promise<RemoteCiResult>
         passProof = parseRemotePassProof(proofRes.stdout);
       }
     }
-    let observedDeps: RawObservedTracePayload | undefined;
-    if (!stopped && input.steps.length > 0) {
-      const obsScript = buildRemoteObservedDepsScript({ worktree });
-      const obsRes = await runRemote(host.ssh, obsScript, { timeoutMs: 30_000 }).catch(() => null);
-      if (obsRes && obsRes.exitCode === 0) {
-        observedDeps = parseRemoteObservedDepsOutput(obsRes.stdout) ?? undefined;
-      }
-    }
     return {
       kind: "ran",
       ...(passProof ? { passProof } : {}),
-      ...(observedDeps ? { observedDeps } : {}),
     };
   } finally {
     // Pass, fail, a lost step or a cancel: the job's project goes before its worktree.

@@ -13,7 +13,6 @@ import {
   type CiHostEntry,
   type CiHostsManifest,
 } from "./ciHosts.ts";
-import { expandManifestWithObservedDeps } from "./ciObservedDeps.ts";
 import { dataRootUnderHome, dataRootUnderHomeNote } from "./dataRootPolicy.ts";
 import { evaluateToolState, type ToolCheckState } from "./ciToolVersion.ts";
 import { nodeProcessRunner } from "./nodeProcess.ts";
@@ -301,7 +300,7 @@ export async function checkCiHosts(input: {
   if (!loaded.ok || !loaded.manifest) {
     return { ok: false, drift: true, error: loaded.errors.join("; ") };
   }
-  const manifest = expandManifestWithObservedDeps(loaded.manifest, input.queueRoot);
+  const manifest = loaded.manifest;
   const hostsToCheck = input.targetHost
     ? manifest.hosts.filter((h) => h.name === input.targetHost)
     : manifest.hosts;
