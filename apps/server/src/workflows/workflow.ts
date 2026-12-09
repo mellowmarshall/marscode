@@ -756,6 +756,15 @@ export const workflow = <P, PI, A = void, AI = void, EndError = never>(
     "triggers",
     "onEnd",
   ]);
+  // Checked here, as a codec that is missing fails the whole engine, not just this file.
+  if (!Schema.isSchema(options.payload)) {
+    throw new Error(
+      `workflow("${name}") needs a \`payload\` schema, as in { payload: Schema.Struct({}) }.`,
+    );
+  }
+  if (options.returns !== undefined && !Schema.isSchema(options.returns)) {
+    throw new Error(`workflow("${name}")'s \`returns\` must be a schema.`);
+  }
   // Read once now, so a duration that does not parse fails the file and not a paused run later.
   for (const rest of options.resumeAfter ?? [])
     durationOf(`workflow("${name}")'s resumeAfter`, rest);
