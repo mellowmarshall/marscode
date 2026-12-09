@@ -17,6 +17,7 @@ export const MAX_BUNDLE_GATES = 32;
 export const MAX_BUNDLE_PATHS = 128;
 /** v2: `check` and `peek` are read-only and `use` consumes. v1 `check` keeps consuming for old clients. */
 export const GUARD_PROTOCOL_VERSION = 2;
+export const SYSTEM_OVERRIDE_SESSION = "system-override";
 
 /**
  * Whole-commit gates judge the entire tree at HEAD (not isolated protected files).
@@ -127,6 +128,7 @@ export interface PendingGuardRequest {
   readonly osvAdvisories?: ReadonlyArray<string> | undefined;
   readonly jobId?: string | undefined;
   readonly deploy?: GuardDeployRequestSpec | undefined;
+  readonly taskUpgradeEligible?: boolean | undefined;
 }
 
 export interface ActiveGuardBundleGrant {

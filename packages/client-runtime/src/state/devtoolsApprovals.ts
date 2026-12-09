@@ -1,9 +1,5 @@
 import type { ThreadPendingApproval, ThreadPendingApprovalOption } from "./threadRequests.ts";
-import {
-  RuntimeRequestId,
-  type ProviderApprovalDecision,
-  type ProviderApprovalOption,
-} from "@t3tools/contracts";
+import { RuntimeRequestId, type ProviderApprovalDecision } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import { mFallback, msg, type M } from "gt-i18n";
 import {
@@ -12,6 +8,10 @@ import {
   type DeployApprovalResolveBody,
   type GuardDeployRequestSpecWire,
 } from "./devtoolsDeployApprovals.ts";
+import {
+  buildGuardOsvApprovalPayload,
+  buildGuardTaskApprovalPayload,
+} from "./devtoolsGuardPayloads.ts";
 import {
   buildDepHoldApprovalEntry,
   DEVTOOLS_DEP_REQUEST_PREFIX,
@@ -27,6 +27,7 @@ import {
 
 const DEVTOOLS_GUARD_REQUEST_PREFIX = "devtools:guard:";
 export const SYSTEM_APPROVAL_SESSION = "ship-queue-system";
+export const SYSTEM_OVERRIDE_SESSION = "system-override";
 
 const UNSAFE_SHELL_RE = /[^A-Za-z0-9_./:@=+-]/;
 const CONTROL_AND_BIDI_RE =
@@ -81,6 +82,21 @@ export interface PendingGuardRequestWire {
   readonly osvAdvisories?: ReadonlyArray<string> | undefined;
   readonly jobId?: string | undefined;
   readonly deploy?: GuardDeployRequestSpecWire | undefined;
+  readonly taskUpgradeEligible?: boolean | undefined;
+}
+
+export interface ApprovalPendingSnapshotWire<
+  TGuard extends PendingGuardRequestWire = PendingGuardRequestWire,
+  THold extends ShipQueueDepRepoSummaryWire = ShipQueueDepRepoSummaryWire,
+  TJob extends ShipQueueJobWire = ShipQueueJobWire,
+> {
+  readonly listening: boolean;
+  readonly pending: ReadonlyArray<TGuard>;
+  readonly deps: {
+    readonly queueRoot: string;
+    readonly repos: ReadonlyArray<THold>;
+  };
+  readonly shipJobs: ReadonlyArray<TJob>;
 }
 
 export type ThreadDevtoolsApprovalEntry<
@@ -107,11 +123,16 @@ export function isDevtoolsApprovalRequestId(requestId: string): boolean {
   );
 }
 
-/** True for server-initiated system approvals (`system_root`) and threadless `auto_deps` approvals. */
+/** True for server-initiated system approvals (`ship-queue-system`) and detached same-UID agent overrides (`system-override`). */
 export function isSystemApprovalGuardRequest(
   req: Pick<PendingGuardRequestWire, "threadId" | "session">,
 ): boolean {
-  if (!req.threadId && req.session === SYSTEM_APPROVAL_SESSION) return true;
+  if (
+    !req.threadId &&
+    (req.session === SYSTEM_APPROVAL_SESSION || req.session === SYSTEM_OVERRIDE_SESSION)
+  ) {
+    return true;
+  }
   if (req.threadId === SYSTEM_APPROVAL_SESSION) return true;
   return false;
 }
@@ -133,10 +154,6 @@ export function sanitizeApprovalDisplayText(raw: string | null | undefined, maxL
   return cleaned.length > maxLen ? `${cleaned.slice(0, maxLen - 1)}…` : cleaned;
 }
 
-function formatTaskTtlMinutes(ttlMs: number): number {
-  return Math.max(1, Math.round(ttlMs / 60_000));
-}
-
 export function buildGuardApprovalPayload(
   req: PendingGuardRequestWire,
   requestId: RuntimeRequestId = RuntimeRequestId.make(
@@ -148,45 +165,12 @@ export function buildGuardApprovalPayload(
     return buildGuardDeployApprovalPayload(req, requestId, sanitizeApprovalDisplayText, resolve);
   }
   if (req.task) {
-    const mins = formatTaskTtlMinutes(req.task.ttlMs);
-    const repoLabel = sanitizeApprovalDisplayText(req.task.repo, 96);
-    const envSuffix = req.task.env ? ` [${sanitizeApprovalDisplayText(req.task.env, 32)}]` : "";
-    const caps = req.task.capabilities
-      .map((c) => sanitizeApprovalDisplayText(c, 48))
-      .filter(Boolean);
-    const targets = req.task.targets.map((t) => sanitizeApprovalDisplayText(t, 80)).filter(Boolean);
-    const lines: string[] = [
-      `Repo: ${repoLabel}${envSuffix}`,
-      `Capabilities: ${caps.join(", ")}`,
-      targets.length > 0 ? `Targets: ${targets.join(", ")}` : "Targets: any target in repo",
-      `Duration: ${mins}m (revocable anytime in Settings -> Security)`,
-    ];
-    const summaryText = sanitizeApprovalDisplayText(req.task.summary, 200);
-    if (summaryText) lines.unshift(summaryText);
-    const reason =
-      sanitizeApprovalDisplayText(req.proposedReason || req.refusal, 280) ||
-      resolve(msg`Approve scoped ${{ mins }}-minute task grant for ${{ repo: repoLabel }}.`);
-    const options: ReadonlyArray<ThreadPendingApprovalOption> = [
-      { decision: "decline", label: resolve(msg("Deny")), tone: "muted", inlinePrimary: true },
-      {
-        decision: "accept",
-        label: resolve(msg`Approve task (${{ mins }}m)`),
-        tone: "success",
-        inlinePrimary: true,
-      },
-    ];
-    return {
+    return buildGuardTaskApprovalPayload(
+      { ...req, task: req.task },
       requestId,
-      requestKind: "command",
-      createdAt: req.createdAt,
-      ...(req.expiresAt ? { expiresAt: req.expiresAt } : {}),
-      detail: lines.join("\n"),
-      appName: resolve(msg`Task grant (${{ repo: repoLabel }})`),
-      reason,
-      options,
-      responseCapability: "live",
-      supportsFeedback: false,
-    };
+      sanitizeApprovalDisplayText,
+      resolve,
+    );
   }
 
   const cmdText = formatSafeCommandArgv(req.command);
@@ -194,41 +178,15 @@ export function buildGuardApprovalPayload(
   const cwd = sanitizeApprovalDisplayText(req.cwd, 120);
 
   if (req.osvAdvisories && req.osvAdvisories.length > 0) {
-    const advisories = req.osvAdvisories
-      .map((id) => sanitizeApprovalDisplayText(id, 64))
-      .filter(Boolean);
-    const lines: string[] = [
-      `Advisories (${advisories.length}): ${advisories.join(", ")}`,
-      "Waives only these OSV advisories for this job; playbook and hygiene gates still run.",
-    ];
-    if (req.jobId) lines.push(`Ship job: ${sanitizeApprovalDisplayText(req.jobId, 64)}`);
-    if (cmdText) lines.push("", cmdText);
-    const reason =
-      sanitizeApprovalDisplayText(req.proposedReason || req.refusal, 280) ||
-      resolve(msg("Waive listed OSV advisories for this ship-queue job?"));
-    const options: ReadonlyArray<ThreadPendingApprovalOption> = [
-      { decision: "decline", label: resolve(msg("Deny")), tone: "muted", inlinePrimary: true },
-      {
-        decision: "accept",
-        label: resolve(msg("Waive advisories")),
-        tone: "warning",
-        inlinePrimary: true,
-      },
-    ];
-    return {
+    return buildGuardOsvApprovalPayload(
+      { ...req, osvAdvisories: req.osvAdvisories },
       requestId,
-      requestKind: "command",
-      createdAt: req.createdAt,
-      ...(req.expiresAt ? { expiresAt: req.expiresAt } : {}),
-      detail: lines.join("\n"),
-      appName: cwd
-        ? resolve(msg`OSV waiver (${{ guard: guardName }}) · ${{ cwd }}`)
-        : resolve(msg`OSV waiver (${{ guard: guardName }})`),
-      reason,
-      options,
-      responseCapability: "live",
-      supportsFeedback: false,
-    };
+      guardName,
+      cwd,
+      cmdText,
+      sanitizeApprovalDisplayText,
+      resolve,
+    );
   }
 
   const appName = cwd
@@ -268,9 +226,19 @@ export function buildGuardApprovalPayload(
     : req.bundleEligible
       ? resolve(msg("Approve for this PR"))
       : resolve(msg("Approve once"));
-  const options: ReadonlyArray<ProviderApprovalOption> = [
-    { decision: "decline", label: resolve(msg("Deny")) },
-    { decision: "accept", label: approveLabel },
+  const options: ReadonlyArray<ThreadPendingApprovalOption> = [
+    { decision: "decline", label: resolve(msg("Deny")), tone: "muted", inlinePrimary: true },
+    { decision: "accept", label: approveLabel, inlinePrimary: true },
+    ...(req.taskUpgradeEligible
+      ? [
+          {
+            decision: "acceptForSession" as const,
+            label: resolve(msg("Approve for worktree (30m)")),
+            tone: "success" as const,
+            inlinePrimary: true,
+          },
+        ]
+      : []),
   ];
   return {
     requestId,
@@ -310,15 +278,91 @@ export function mapGuardApprovalResolveBody(
   if (apiDecision === "deny") {
     return { decision: "deny", reason: "Denied by owner in T3 Code" };
   }
-  const scope: "once" | "bundle" | "task" = req.task
-    ? "task"
-    : req.bundleEligible
-      ? "bundle"
-      : "once";
+  const scope: "once" | "bundle" | "task" =
+    req.task || (decision === "acceptForSession" && req.taskUpgradeEligible === true)
+      ? "task"
+      : req.bundleEligible
+        ? "bundle"
+        : "once";
   return {
     decision: "approve",
     scope,
     reason: req.proposedReason || fallbackApproveReason,
+  };
+}
+
+export type ApprovalRespondRequestBody =
+  | ({
+      readonly kind: "guard";
+      readonly requestId: string;
+    } & GuardApprovalResolveBody)
+  | {
+      readonly kind: "dep";
+      readonly action: "scan";
+      readonly repo: string;
+      readonly checkout?: string | undefined;
+    }
+  | {
+      readonly kind: "dep";
+      readonly action: "approve" | "reject";
+      readonly repo: string;
+      readonly reportId: string;
+    };
+
+export function buildApprovalRespondBody(
+  entry: ThreadDevtoolsApprovalEntry,
+  decision: ProviderApprovalDecision,
+  // oxlint-disable-next-line t3code/no-untranslated-copy -- protocol audit reason sent to guard broker
+  fallbackApproveReason = "Approved via T3 thread approval",
+  resolve: M = mFallback,
+):
+  | { readonly ok: true; readonly body: ApprovalRespondRequestBody }
+  | { readonly ok: false; readonly error: string } {
+  if (entry.kind === "guard") {
+    return {
+      ok: true,
+      body: {
+        kind: "guard",
+        requestId: entry.guard.requestId,
+        ...mapGuardApprovalResolveBody(entry.guard, decision, fallbackApproveReason),
+      },
+    };
+  }
+  const { hold, canApprove, canReject } = entry;
+  const shouldScan = decision === "cancel" || (decision === "accept" && !canApprove);
+  if (shouldScan) {
+    return {
+      ok: true,
+      body: {
+        kind: "dep",
+        action: "scan",
+        repo: hold.repo,
+        ...(hold.reportScope === "checkout" && hold.checkoutPath
+          ? { checkout: hold.checkoutPath }
+          : {}),
+      },
+    };
+  }
+  const verb =
+    decision === "accept" && canApprove
+      ? "approve"
+      : decision === "decline" && canReject
+        ? "reject"
+        : null;
+  if (!verb || !hold.reportId) {
+    return {
+      ok: false,
+      error: resolve(msg("This dependency hold cannot take that action right now. Try Rescan.")),
+    };
+  }
+  return {
+    ok: true,
+    body: {
+      kind: "dep",
+      action: verb,
+      repo: hold.repo,
+      reportId: hold.reportId,
+    },
   };
 }
 

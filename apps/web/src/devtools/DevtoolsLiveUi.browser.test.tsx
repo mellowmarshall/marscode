@@ -858,31 +858,37 @@ describe("Devtools live browser UI", () => {
   it("routes blocking dependency holds out of ShipQueuePanel (no buried box) and shows Approval + Open thread on held rows", async () => {
     const freshScannedAtSec = Math.floor(Date.parse("2099-01-01T00:00:00Z") / 1000);
     fetchSpy.mockImplementation((envId: string, subPath: string) => {
-      if (subPath === "/ship-queue/deps") {
+      if (subPath === "/approvals/pending") {
         return Promise.resolve({
           ok: true,
           status: 200,
           data: {
-            repos: [
-              {
-                repo: "devtools",
-                reportId: "devtools:b101db77d7f1c942",
-                status: "unknown",
-                scannedAt: freshScannedAtSec,
-                active: true,
-                holding: true,
-                pendingCount: 0,
-                waitingCount: 0,
-                heldCount: 0,
-                failedCount: 0,
-                attemptId: null,
-                attemptStatus: null,
-                decisionKind: null,
-                decisionUntil: null,
-                error: "git ls-remote origin HEAD exited 128",
-                updates: [],
-              },
-            ],
+            listening: true,
+            pending: [],
+            deps: {
+              queueRoot: "/tmp/ship-queue",
+              repos: [
+                {
+                  repo: "devtools",
+                  reportId: "devtools:b101db77d7f1c942",
+                  status: "unknown",
+                  scannedAt: freshScannedAtSec,
+                  active: true,
+                  holding: true,
+                  pendingCount: 0,
+                  waitingCount: 0,
+                  heldCount: 0,
+                  failedCount: 0,
+                  attemptId: null,
+                  attemptStatus: null,
+                  decisionKind: null,
+                  decisionUntil: null,
+                  error: "git ls-remote origin HEAD exited 128",
+                  updates: [],
+                },
+              ],
+            },
+            shipJobs: [],
           },
         });
       }

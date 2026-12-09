@@ -1,5 +1,5 @@
 /**
- * Shared, ref-counted per-environment cache for Ship Queue dependency holds (`/ship-queue/deps`).
+ * Shared, ref-counted per-environment cache for Ship Queue dependency holds (`/approvals/pending`).
  * Keeps thread approvals, sidebar indicators, and Ship Queue rows in lockstep without per-thread polling.
  */
 import { useSyncExternalStore } from "react";
@@ -161,21 +161,26 @@ function fetchDeps(environmentId: EnvironmentId, force: boolean, skipIfInFlight 
       return;
     }
     const query = force ? { _r: String(seq) } : undefined;
-    void fetchDevtoolsJson<ShipQueueDepsPayload>(environmentId, "/ship-queue/deps", {
-      ...(query ? { query } : {}),
-      signal: controller.signal,
-    }).then((res) => {
+    void fetchDevtoolsJson<{ readonly deps?: ShipQueueDepsPayload }>(
+      environmentId,
+      "/approvals/pending",
+      {
+        ...(query ? { query } : {}),
+        signal: controller.signal,
+      },
+    ).then((res) => {
       if (controller.signal.aborted || entry.fetchSeq !== seq) return;
       entry.inFlight = null;
       entry.lastFetchedMs = Date.now();
-      if (res.ok && res.data) {
-        const nextScanning = pruneResolvedRepoKeys(entry.snapshot.scanningRepos, res.data);
-        const nextDeciding = pruneResolvedRepoKeys(entry.snapshot.decidingRepos, res.data);
+      const depsPayload = res.data?.deps;
+      if (res.ok && depsPayload) {
+        const nextScanning = pruneResolvedRepoKeys(entry.snapshot.scanningRepos, depsPayload);
+        const nextDeciding = pruneResolvedRepoKeys(entry.snapshot.decidingRepos, depsPayload);
         if (Object.keys(nextScanning).length === 0 && Object.keys(nextDeciding).length === 0) {
           stopScanPoll(entry);
         }
         entry.snapshot = {
-          payload: res.data,
+          payload: depsPayload,
           error: null,
           scanningRepos: nextScanning,
           decidingRepos: nextDeciding,
@@ -294,7 +299,7 @@ export function useSharedShipQueueDeps(
 }
 
 /**
- * Passive observer for cached dependency-hold snapshots. Never initiates `/ship-queue/deps` fetches
+ * Passive observer for cached dependency-hold snapshots. Never initiates `/approvals/pending` fetches
  * on its own (active polling is gated on live ship-queue jobs in `DevtoolsApprovalWatcher`).
  */
 export function usePassiveShipQueueDeps(

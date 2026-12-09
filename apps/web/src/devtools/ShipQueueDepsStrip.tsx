@@ -67,9 +67,11 @@ export function ShipQueueDepsStrip({
       readonly ok?: boolean;
       readonly error?: string;
       readonly data?: { readonly started?: boolean; readonly reason?: string } | null;
-    }>(environmentId, "/ship-queue/deps/scan", {
+    }>(environmentId, "/approvals/respond", {
       method: "POST",
       body: {
+        kind: "dep",
+        action: "scan",
         repo: item.repo,
         ...(item.reportScope === "checkout" && item.checkoutPath
           ? { checkout: item.checkoutPath }
@@ -98,10 +100,10 @@ export function ShipQueueDepsStrip({
     onError(null);
     const res = await fetchDevtoolsJson<{ readonly ok?: boolean; readonly error?: string }>(
       environmentId,
-      "/ship-queue/deps/decide",
+      "/approvals/respond",
       {
         method: "POST",
-        body: { repo: item.repo, reportId: item.reportId, decision },
+        body: { kind: "dep", action: decision, repo: item.repo, reportId: item.reportId },
       },
     );
     if (!res.ok || res.data?.ok === false) {

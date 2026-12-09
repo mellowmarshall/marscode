@@ -4,11 +4,11 @@
  * deploy approvals, and blocking Ship Queue dependency holds into native T3 approvals.
  */
 import {
+  buildApprovalRespondBody,
   deriveThreadDevtoolsApprovals as deriveSharedDevtoolsApprovals,
   EMPTY_DEVTOOLS_APPROVALS as SHARED_EMPTY_DEVTOOLS_APPROVALS,
   formatSafeCommandArgv,
   isDevtoolsApprovalRequestId,
-  mapGuardApprovalResolveBody,
   sanitizeApprovalDisplayText,
   type ThreadDevtoolsApprovalEntry,
 } from "@t3tools/client-runtime/state/devtools-approvals";
@@ -62,19 +62,20 @@ export async function respondToDevtoolsApproval(
   entry: ThreadDevtoolsApproval,
   decision: ProviderApprovalDecision,
 ): Promise<{ readonly ok: true } | { readonly ok: false; readonly error: string }> {
-  if (entry.kind === "guard") {
-    const body = mapGuardApprovalResolveBody(entry.guard, decision);
-    const res = await fetchDevtoolsJson<{ readonly ok?: boolean; readonly error?: string }>(
-      environmentId,
-      `/guards/requests/${encodeURIComponent(entry.guard.requestId)}/resolve`,
-      {
-        method: "POST",
-        body,
-      },
-    );
+  const built = buildApprovalRespondBody(entry, decision, undefined, m);
+  if (!built.ok) return built;
+  const { body } = built;
+
+  const res = await fetchDevtoolsJson<{
+    readonly ok?: boolean;
+    readonly error?: string;
+    readonly data?: { readonly started?: boolean; readonly reason?: string } | null;
+  }>(environmentId, "/approvals/respond", { method: "POST", body });
+
+  if (body.kind === "guard") {
     if (!res.ok || res.data?.ok === false) {
       if (res.status === 404) {
-        removePendingGuard(environmentId, entry.guard.requestId);
+        removePendingGuard(environmentId, body.requestId);
         return {
           ok: false,
           error: m(msg("Host guard request expired or was already resolved.")),
@@ -87,26 +88,11 @@ export async function respondToDevtoolsApproval(
           m(msg("Failed to resolve host guard request.")),
       };
     }
-    removePendingGuard(environmentId, entry.guard.requestId);
+    removePendingGuard(environmentId, body.requestId);
     return { ok: true };
   }
 
-  const { hold, canApprove, canReject } = entry;
-  const shouldScan = decision === "cancel" || (decision === "accept" && !canApprove);
-  if (shouldScan) {
-    const res = await fetchDevtoolsJson<{
-      readonly ok?: boolean;
-      readonly error?: string;
-      readonly data?: { readonly started?: boolean; readonly reason?: string } | null;
-    }>(environmentId, "/ship-queue/deps/scan", {
-      method: "POST",
-      body: {
-        repo: hold.repo,
-        ...(hold.reportScope === "checkout" && hold.checkoutPath
-          ? { checkout: hold.checkoutPath }
-          : {}),
-      },
-    });
+  if (body.action === "scan") {
     if (!res.ok || res.data?.ok === false) {
       return {
         ok: false,
@@ -123,32 +109,13 @@ export async function respondToDevtoolsApproval(
           m(msg("The dependency scan did not start.")),
       };
     }
-    markRepoDepsScanning(environmentId, hold.repo, depScanKey(hold));
+    if (entry.kind === "dep") {
+      markRepoDepsScanning(environmentId, entry.hold.repo, depScanKey(entry.hold));
+    }
     void refreshSharedJobs(environmentId);
     return { ok: true };
   }
 
-  const verb =
-    decision === "accept" && canApprove
-      ? "approve"
-      : decision === "decline" && canReject
-        ? "reject"
-        : null;
-  if (!verb || !hold.reportId) {
-    return {
-      ok: false,
-      error: m(msg("This dependency hold cannot take that action right now. Try Rescan.")),
-    };
-  }
-
-  const res = await fetchDevtoolsJson<{ readonly ok?: boolean; readonly error?: string }>(
-    environmentId,
-    "/ship-queue/deps/decide",
-    {
-      method: "POST",
-      body: { repo: hold.repo, reportId: hold.reportId, decision: verb },
-    },
-  );
   if (!res.ok || res.data?.ok === false) {
     return {
       ok: false,
@@ -157,7 +124,9 @@ export async function respondToDevtoolsApproval(
         m(msg("Failed to submit dependency decision.")),
     };
   }
-  markRepoDepsDeciding(environmentId, hold.repo, depScanKey(hold));
+  if (entry.kind === "dep") {
+    markRepoDepsDeciding(environmentId, entry.hold.repo, depScanKey(entry.hold));
+  }
   refreshSharedShipQueueDeps(environmentId);
   void refreshSharedJobs(environmentId);
   return { ok: true };

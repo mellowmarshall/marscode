@@ -26,6 +26,8 @@ import {
 } from "./PluginGate.ts";
 
 const ALL_KNOWN_DEVTOOLS_ROUTES = [
+  "/approvals/pending",
+  "/approvals/respond",
   "/capabilities",
   "/config",
   "/config/fleet",
@@ -35,14 +37,10 @@ const ALL_KNOWN_DEVTOOLS_ROUTES = [
   "/events",
   "/fleet/self",
   "/guards/audit",
-  "/guards/events",
   "/guards/exceptions",
   "/guards/grants",
   "/guards/grants/g-1/revoke",
   "/guards/modal-stats",
-  "/guards/pending",
-  "/guards/preapprove",
-  "/guards/requests/r-1/resolve",
   "/jobs",
   "/jobs/events",
   "/jobs/cerno:1/cancel",
@@ -58,9 +56,6 @@ const ALL_KNOWN_DEVTOOLS_ROUTES = [
   "/reaper/status",
   "/review-stats",
   "/review-threads/verify",
-  "/ship-queue/deps",
-  "/ship-queue/deps/decide",
-  "/ship-queue/deps/scan",
   "/ship-queue/events",
   "/ship-queue/jobs/42/cancel",
   "/ship-queue/status",
@@ -102,9 +97,9 @@ describe("PluginGate", () => {
     expect(resolveDevtoolsRouteOwner("/review-stats")).toBe("playbook");
     expect(resolveDevtoolsRouteOwner("/review-threads/verify")).toBe("playbook");
     expect(resolveDevtoolsRouteOwner("/ship-queue/status")).toBe("shipQueue");
-    expect(resolveDevtoolsRouteOwner("/ship-queue/deps")).toBe("shipQueue");
-    expect(resolveDevtoolsRouteOwner("/ship-queue/deps/decide")).toBe("hostGuards");
-    expect(resolveDevtoolsRouteOwner("/guards/pending")).toBe("hostGuards");
+    expect(resolveDevtoolsRouteOwner("/approvals/pending")).toBe("core");
+    expect(resolveDevtoolsRouteOwner("/approvals/respond")).toBe("core");
+    expect(resolveDevtoolsRouteOwner("/guards/audit")).toBe("hostGuards");
     expect(resolveDevtoolsRouteOwner("/guards/grants")).toBe("core");
     expect(resolveDevtoolsRouteOwner("/guards/grants/g-1/revoke")).toBe("core");
     expect(resolveDevtoolsRouteOwner("/capabilities")).toBe("core");
@@ -124,22 +119,12 @@ describe("PluginGate", () => {
     };
     expect(disabledPluginForDevtoolsRoute("/stats/cerno", disabledSettings)).toBe("cerno");
     expect(disabledPluginForDevtoolsRoute("/review-stats", disabledSettings)).toBe("playbook");
-    expect(disabledPluginForDevtoolsRoute("/ship-queue/deps", disabledSettings)).toBe("shipQueue");
-    expect(disabledPluginForDevtoolsRoute("/ship-queue/deps/decide", disabledSettings)).toBe(
-      "hostGuards",
+    expect(disabledPluginForDevtoolsRoute("/ship-queue/status", disabledSettings)).toBe(
+      "shipQueue",
     );
-    const hostGuardsOnlyDisabled: ServerSettings = {
-      ...DEFAULT_SERVER_SETTINGS,
-      plugins: {
-        ...DEFAULT_SERVER_SETTINGS.plugins,
-        hostGuards: { enabled: false },
-      },
-    };
-    expect(disabledPluginForDevtoolsRoute("/ship-queue/deps", hostGuardsOnlyDisabled)).toBeNull();
-    expect(disabledPluginForDevtoolsRoute("/ship-queue/deps/decide", hostGuardsOnlyDisabled)).toBe(
-      "hostGuards",
-    );
-    expect(disabledPluginForDevtoolsRoute("/guards/pending", disabledSettings)).toBe("hostGuards");
+    expect(disabledPluginForDevtoolsRoute("/guards/audit", disabledSettings)).toBe("hostGuards");
+    expect(disabledPluginForDevtoolsRoute("/approvals/pending", disabledSettings)).toBeNull();
+    expect(disabledPluginForDevtoolsRoute("/approvals/respond", disabledSettings)).toBeNull();
     expect(disabledPluginForDevtoolsRoute("/guards/grants", disabledSettings)).toBeNull();
     expect(
       disabledPluginForDevtoolsRoute("/guards/grants/g-1/revoke", disabledSettings),

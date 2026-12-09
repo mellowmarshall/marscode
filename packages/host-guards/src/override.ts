@@ -231,14 +231,11 @@ export async function requestOverrideGrant(
       return recordBrokerGrant(
         existing,
         {
-          guard: input.guard,
+          ...input,
           command: safeCommand,
-          cwd: input.cwd,
-          refusal: input.refusal,
           proposedReason: why ?? "",
           session: identity.sessionId,
           threadId,
-          extra: input.extra,
         },
         runtime,
       );
@@ -264,26 +261,23 @@ export async function requestOverrideGrant(
       return recordBrokerGrant(
         used,
         {
-          guard: input.guard,
+          ...input,
           command: safeCommand,
-          cwd: input.cwd,
-          refusal: input.refusal,
           proposedReason: used.reason ?? "",
           session: identity.sessionId,
           threadId,
-          extra: input.extra,
         },
         runtime,
       );
-    } else if (why !== null && threadId) {
-      const allowBlocking = input.allowBlocking !== false;
+    } else if (why !== null) {
+      const allowBlocking = !threadId || input.allowBlocking !== false;
       const reply = await requestGuardGrant({
         guard: input.guard,
         command: input.command,
         cwd: input.cwd,
         refusal: input.refusal.split(/\r?\n/, 1)[0] ?? "",
         proposedReason: why,
-        bundle,
+        bundle: threadId ? bundle : undefined,
         repo: input.repo,
         target: input.target,
         wait: allowBlocking,
@@ -297,16 +291,7 @@ export async function requestOverrideGrant(
       if (reply.ok && !reply.queued && !reply.alreadyApproved) {
         return recordBrokerGrant(
           reply,
-          {
-            guard: input.guard,
-            command: input.command,
-            cwd: input.cwd,
-            refusal: input.refusal,
-            proposedReason: why,
-            session: identity.sessionId,
-            threadId,
-            extra: input.extra,
-          },
+          { ...input, proposedReason: why, session: identity.sessionId, threadId },
           runtime,
         );
       }
@@ -334,15 +319,15 @@ export async function requestOverrideGrant(
   }
 
   if (why === null) return false;
-  if (sock !== null && threadId) {
+  if (sock !== null) {
     writeErr(
       `host-guard: refusing ${input.guard} override: agent sessions cannot self-grant overrides; ` +
         "request owner approval in MarsCode or run this command in the embedded terminal.",
     );
   } else {
     writeErr(
-      `host-guard: refusing ${input.guard} override: agent sessions cannot self-grant overrides; ` +
-        "run this command in your interactive terminal.",
+      `host-guard: refusing ${input.guard} override: MarsCode approval broker is not running; ` +
+        "start MarsCode or run this command in your interactive terminal.",
     );
   }
   return false;
@@ -379,9 +364,18 @@ export async function ownerAllowed(
     socketPath: sock ?? undefined,
     allowEnvThreadId: runtime.allowEnvThreadId,
   });
-  if (threadId && sock !== null) {
+  if (sock !== null) {
     const cmd = options?.command && options.command.length > 0 ? options.command : [action];
     const refusal = `human-only action: ${action}`;
+    const auditCtx = {
+      guard: "owner-check",
+      command: cmd,
+      cwd,
+      refusal,
+      proposedReason: `Owner approval requested for ${action}`,
+      session: identity.sessionId,
+      threadId,
+    };
     const existing = await useGuardGrant({
       guard: "owner-check",
       command: cmd,
@@ -392,49 +386,21 @@ export async function ownerAllowed(
       env,
       allowTestOverride: runtime.allowTestOverride,
     });
-    if (existing.ok) {
-      return recordBrokerGrant(
-        existing,
-        {
-          guard: "owner-check",
-          command: cmd,
-          cwd,
-          refusal,
-          proposedReason: `Owner approval requested for ${action}`,
-          session: identity.sessionId,
-          threadId,
-        },
-        runtime,
-      );
-    }
+    if (existing.ok) return recordBrokerGrant(existing, auditCtx, runtime);
     if (existing.errCode !== "unreachable" && existing.errCode !== "timeout") {
       const reply = await requestGuardGrant({
         guard: "owner-check",
         command: cmd,
         cwd,
         refusal,
-        proposedReason: `Owner approval requested for ${action}`,
+        proposedReason: auditCtx.proposedReason,
         threadId,
         session: identity.sessionId,
         socketPath: sock,
         env,
         allowTestOverride: runtime.allowTestOverride,
       });
-      if (reply.ok) {
-        return recordBrokerGrant(
-          reply,
-          {
-            guard: "owner-check",
-            command: cmd,
-            cwd,
-            refusal,
-            proposedReason: `Owner approval requested for ${action}`,
-            session: identity.sessionId,
-            threadId,
-          },
-          runtime,
-        );
-      }
+      if (reply.ok) return recordBrokerGrant(reply, auditCtx, runtime);
       if (reply.denied && options?.state) options.state.lastDeniedInProc = true;
       writeErr(`host-guard: refusing ${action}: ${reply.error || "owner approval not granted"}.`);
       return false;
@@ -486,7 +452,13 @@ export function overrideHint(
         `or list commands once with HOST_GUARD_OVERRIDE_PLAN=<plan.json> <first command>.${extra}`
       );
     }
-    return `Host guard refusal. Contact repository owner to run via terminal if an override is required.${extra}`;
+    if (sock !== null) {
+      return (
+        `Host guard refusal. Request one-time owner approval via MarsCode by running ` +
+        `${OVERRIDE_ENV}="<why, in words>" <command> directly.${extra}`
+      );
+    }
+    return `Host guard refusal. MarsCode approval broker is not running; start MarsCode or ask the owner to run via terminal.${extra}`;
   }
   return (
     `Owner-approved one-off: ${OVERRIDE_ENV}="<why, in words>" <command> ` +

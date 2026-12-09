@@ -106,7 +106,17 @@ describe("GuardGrantBroker owner approvals", () => {
     const q = (op: string, v = 2) =>
       rpc(socketPath, { v, op, guard: "git", command, cwd: dir, thread_id: "thread-a" });
 
-    expect(broker.preapprove({ guard: "git", command, cwd: dir, threadId: "thread-a" }).ok).toBe(
+    const req1 = await rpc(socketPath, {
+      v: 2,
+      op: "request",
+      wait: false,
+      guard: "git",
+      command,
+      cwd: dir,
+      thread_id: "thread-a",
+    });
+    expect(req1.ok).toBe(true);
+    expect(broker.resolveRequest(String(req1.request_id), { decision: "approve" }).found).toBe(
       true,
     );
     expect((await q("peek")).ok).toBe(true);
@@ -118,7 +128,17 @@ describe("GuardGrantBroker owner approvals", () => {
     expect((await q("check")).ok).toBe(false);
     expect((await q("use")).ok).toBe(false);
 
-    expect(broker.preapprove({ guard: "git", command, cwd: dir, threadId: "thread-a" }).ok).toBe(
+    const req2 = await rpc(socketPath, {
+      v: 2,
+      op: "request",
+      wait: false,
+      guard: "git",
+      command,
+      cwd: dir,
+      thread_id: "thread-a",
+    });
+    expect(req2.ok).toBe(true);
+    expect(broker.resolveRequest(String(req2.request_id), { decision: "approve" }).found).toBe(
       true,
     );
     expect((await q("check", 1)).ok).toBe(true);
@@ -611,9 +631,18 @@ describe("GuardGrantBroker owner approvals", () => {
       (await rpc(socketPath, { v: 2, op: "bind_job", job_id: jobId, cwd: worktree, branch })).ok,
     ).toBe(true);
     const command = ["ship-queue", "submit", worktree, branch];
-    expect(
-      broker.preapprove({ guard: "ship-queue", command, cwd: worktree, threadId: "thread-q" }).ok,
-    ).toBe(true);
+    const reqOnce = await rpc(socketPath, {
+      v: 2,
+      op: "request",
+      wait: false,
+      guard: "ship-queue",
+      command,
+      cwd: worktree,
+    });
+    expect(reqOnce.ok).toBe(true);
+    expect(broker.resolveRequest(String(reqOnce.request_id), { decision: "approve" }).found).toBe(
+      true,
+    );
     const ask = (extra: Record<string, unknown>) =>
       rpc(socketPath, {
         v: 2,
@@ -652,14 +681,300 @@ describe("GuardGrantBroker owner approvals", () => {
       reason: "the owner approved this update",
       threadId: "thread-a",
     };
-    expect(
-      broker.preapprove({ guard: "owner-check", command, cwd: dir, threadId: "thread-a" }).ok,
-    ).toBe(true);
+    const preReq = await rpc(socketPath, {
+      v: 2,
+      op: "request",
+      wait: false,
+      guard: "owner-check",
+      command,
+      cwd: dir,
+      thread_id: "thread-a",
+    });
+    expect(preReq.ok).toBe(true);
+    expect(broker.resolveRequest(String(preReq.request_id), { decision: "approve" }).found).toBe(
+      true,
+    );
     expect(await approve(input)).toMatchObject({ ok: true });
     // The grant is spent: a second decision has to ask the owner again.
     const pending = nextPending();
     const second = approve(input);
     broker.resolveRequest(await pending, { decision: "deny", reason: "already decided" });
     expect((await second).ok).toBe(false);
+  });
+
+  it("upgrades an eligible single-command refusal to a worktree-scoped 30m task grant and isolates sibling worktrees", async () => {
+    const { broker, socketPath, dir, nextPending } = await startBroker();
+    const wtA = NodePath.join(dir, "wt-a");
+    const wtB = NodePath.join(dir, "wt-b");
+    NodeFS.mkdirSync(NodePath.join(wtA, ".git"), { recursive: true });
+    NodeFS.mkdirSync(NodePath.join(wtB, ".git"), { recursive: true });
+
+    const pending = nextPending();
+    const reply = rpc(socketPath, {
+      v: 2,
+      op: "request",
+      guard: "fly-deploy",
+      command: ["fly", "deploy", "-a", "demo-api"],
+      cwd: wtA,
+      repo: "example-org/example-app",
+      proposed_reason: "deploy demo-api to staging",
+      refusal: "fly deploy requires owner approval",
+    });
+    const reqId = await pending;
+    const req = broker.listPending().find((p) => p.requestId === reqId);
+    expect(req?.taskUpgradeEligible).toBe(true);
+
+    const resolved = broker.resolveRequest(reqId, {
+      decision: "approve",
+      scope: "task",
+      reason: "approved for this worktree",
+    });
+    expect(resolved.found).toBe(true);
+    expect(resolved.scope).toBe("task");
+    expect((await reply).ok).toBe(true);
+
+    // Follow-up command in same worktree succeeds without another prompt.
+    const followUp = await rpc(socketPath, {
+      v: 2,
+      op: "use",
+      guard: "fly-deploy",
+      command: ["fly", "status", "-a", "demo-api"],
+      cwd: wtA,
+      repo: "example-org/example-app",
+    });
+    expect(followUp.ok).toBe(true);
+    expect(followUp.scope).toBe("task");
+
+    // Sibling worktree in same repo is isolated and refused.
+    const otherWt = await rpc(socketPath, {
+      v: 2,
+      op: "check",
+      guard: "fly-deploy",
+      command: ["fly", "status", "-a", "demo-api"],
+      cwd: wtB,
+      repo: "example-org/example-app",
+    });
+    expect(otherWt.ok).toBe(false);
+  });
+
+  it("reuses approved OSV waivers across PR retries for the same advisory set and revokes on job_merged", async () => {
+    freezeDate();
+    const workerPid = 9500;
+    const queueRoot = tempDir("guard-osv-queue-");
+    const { broker, socketPath, dir, peer, nextPending } = await startBroker({
+      queueRoot,
+      trustedPids: new Set([workerPid]),
+    });
+    const worktree = NodePath.join(dir, "wt-osv");
+    NodeFS.mkdirSync(worktree, { recursive: true });
+    const advisories = ["GHSA-1111-2222-3333", "CVE-2026-0001"];
+    const { computeOsvWaiverKey } = await import("@t3tools/guard-protocol/digests");
+    const waiverDigest = computeOsvWaiverKey(advisories);
+    const makeShipJob = () =>
+      createJob(
+        queueRoot,
+        {
+          repo: "example-org/example-repo",
+          primary: worktree,
+          worktree,
+          branch: "feat/osv-retry",
+          base_branch: "main",
+          remote: "origin",
+          title: "osv retry",
+          head_sha: "e".repeat(40),
+          action_digest: waiverDigest,
+        },
+        "body\n",
+        nowClock,
+      ).id;
+
+    const job1 = makeShipJob();
+    const job2 = makeShipJob();
+    Object.assign(peer, { threadId: "thread-osv", pid: SUBMIT_PID });
+    expect(
+      (
+        await rpc(socketPath, {
+          v: 2,
+          op: "bind_job",
+          job_id: job1,
+          cwd: worktree,
+          branch: "feat/osv-retry",
+        })
+      ).ok,
+    ).toBe(true);
+    expect(
+      (
+        await rpc(socketPath, {
+          v: 2,
+          op: "bind_job",
+          job_id: job2,
+          cwd: worktree,
+          branch: "feat/osv-retry",
+        })
+      ).ok,
+    ).toBe(true);
+
+    Object.assign(peer, { threadId: "", pid: workerPid });
+    const command = ["ship-queue", "submit", worktree, "feat/osv-retry"];
+    const pending = nextPending();
+    const req1 = await rpc(socketPath, {
+      v: 2,
+      op: "request",
+      wait: false,
+      guard: "ship-queue",
+      command,
+      cwd: worktree,
+      job_id: job1,
+      osv_advisories: advisories,
+      refusal: "unwaived OSV advisories",
+    });
+    expect(req1.ok).toBe(true);
+    broker.resolveRequest(await pending, { decision: "approve", reason: "waive for PR" });
+
+    // Job 1 consumes (does not delete reusable waiver) and Job 2 retry immediately reuses it!
+    expect(
+      (
+        await rpc(socketPath, {
+          v: 2,
+          op: "use",
+          guard: "ship-queue",
+          command,
+          cwd: worktree,
+          job_id: job1,
+          osv_advisories: advisories,
+        })
+      ).ok,
+    ).toBe(true);
+    expect(
+      (
+        await rpc(socketPath, {
+          v: 2,
+          op: "use",
+          guard: "ship-queue",
+          command,
+          cwd: worktree,
+          job_id: job2,
+          osv_advisories: advisories,
+        })
+      ).ok,
+    ).toBe(true);
+
+    // Merge revokes the OSV waiver for this worktree immediately.
+    const { updateJob } = await import("@t3tools/ship-queue/jobStore");
+    updateJob(queueRoot, job2, { merge_exit: 0, pr: 123 });
+    const merged = await rpc(socketPath, { v: 2, op: "job_merged", job_id: job2 });
+    expect(merged.ok).toBe(true);
+    expect(merged.revoked).toBeGreaterThanOrEqual(1);
+
+    // New job after merge is no longer waived.
+    const job3 = makeShipJob();
+    Object.assign(peer, { threadId: "thread-osv", pid: SUBMIT_PID });
+    expect(
+      (
+        await rpc(socketPath, {
+          v: 2,
+          op: "bind_job",
+          job_id: job3,
+          cwd: worktree,
+          branch: "feat/osv-retry",
+        })
+      ).ok,
+    ).toBe(true);
+    Object.assign(peer, { threadId: "", pid: workerPid });
+    expect(
+      (
+        await rpc(socketPath, {
+          v: 2,
+          op: "check",
+          guard: "ship-queue",
+          command,
+          cwd: worktree,
+          job_id: job3,
+          osv_advisories: advisories,
+        })
+      ).ok,
+    ).toBe(false);
+  });
+
+  it("routes detached same-UID blocking once requests to system-override, rejects wait=false/spoof, and cleans up on disconnect", async () => {
+    const { broker, socketPath, dir, peer, nextPending } = await startBroker();
+    Object.assign(peer, { threadId: "", pid: 4444 });
+
+    // Non-blocking wait=false is still refused for detached callers (no stored grants without thread_id).
+    const nonBlocking = await rpc(socketPath, {
+      v: 2,
+      op: "request",
+      wait: false,
+      guard: "gh",
+      command: ["gh", "pr", "comment", "1", "--body", "hi"],
+      cwd: dir,
+      proposed_reason: "detached non-blocking attempt",
+    });
+    expect(nonBlocking.ok).toBe(false);
+    expect(nonBlocking.error).toContain("verified thread_id");
+
+    // Forged thread_id is rejected.
+    const spoofed = await rpc(socketPath, {
+      v: 2,
+      op: "request",
+      wait: true,
+      guard: "gh",
+      command: ["gh", "pr", "comment", "1", "--body", "hi"],
+      cwd: dir,
+      thread_id: "stolen-thread",
+      proposed_reason: "spoof attempt",
+    });
+    expect(spoofed.ok).toBe(false);
+
+    // Blocking once request routes to system-override and approves cleanly without storing a reusable grant.
+    const pending1 = nextPending();
+    const blocking = rpc(socketPath, {
+      v: 2,
+      op: "request",
+      wait: true,
+      guard: "gh",
+      command: ["gh", "pr", "comment", "1", "--body", "hi"],
+      cwd: dir,
+      session: "external-cli",
+      proposed_reason: "detached agent posting comment",
+    });
+    const reqId1 = await pending1;
+    const req1 = broker.listPending().find((p) => p.requestId === reqId1);
+    expect(req1?.threadId).toBe("");
+    expect(req1?.session).toBe("system-override");
+    expect(req1?.taskUpgradeEligible).toBeUndefined();
+    broker.resolveRequest(reqId1, { decision: "approve", reason: "approved detached once" });
+    const reply1 = await blocking;
+    expect(reply1.ok).toBe(true);
+    expect(reply1.scope).toBe("once");
+
+    // Disconnecting a detached waiter removes the pending modal immediately.
+    const pending2 = nextPending();
+    const sock = NodeNet.createConnection(socketPath);
+    await new Promise<void>((resolve) => sock.once("connect", resolve));
+    sock.write(
+      `${JSON.stringify({
+        v: 2,
+        op: "request",
+        wait: true,
+        guard: "gh",
+        command: ["gh", "pr", "comment", "2", "--body", "bye"],
+        cwd: dir,
+        proposed_reason: "detached disconnect test",
+      })}\n`,
+    );
+    const reqId2 = await pending2;
+    expect(broker.listPending().some((p) => p.requestId === reqId2)).toBe(true);
+    const resolvedEv = new Promise<void>((resolve) => {
+      const unsub = broker.subscribe((ev) => {
+        if (ev.type === "pending_resolved" && ev.requestId === reqId2) {
+          unsub();
+          resolve();
+        }
+      });
+    });
+    sock.destroy();
+    await resolvedEv;
+    expect(broker.listPending().some((p) => p.requestId === reqId2)).toBe(false);
   });
 });

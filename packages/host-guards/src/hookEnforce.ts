@@ -1,4 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off - Direct guard enforcement and refusal/override dispatch shared by CLI shims and PreToolUse hooks.
+import { resolveGuardSocketPath } from "@t3tools/guard-protocol/client";
 import { decideGhText } from "./ghTextGuard.ts";
 import { decideGit } from "./gitGuard.ts";
 import { decideGh } from "./mergeGuard.ts";
@@ -15,7 +16,7 @@ import {
 import { defaultProcFs } from "./procFs.ts";
 import { resolveCallerIdentity } from "./procIdentity.ts";
 import type { GuardVerdict } from "./pushGuard.ts";
-import { isQueueWorkerInAncestry, resolveT3ServerPid } from "./t3ServerTrust.ts";
+import { isQueueWorkerInAncestry, resolveT3ServerPid, resolveT3ThreadId } from "./t3ServerTrust.ts";
 
 export const REFUSED_EXIT_CODE = 2;
 
@@ -50,14 +51,26 @@ export async function handleRefusal(
       runtime,
     );
     if (preapproved) return true;
+    const sock =
+      runtime.socketPath !== undefined
+        ? runtime.socketPath || null
+        : resolveGuardSocketPath(env, { allowTestOverride: runtime.allowTestOverride === true });
     const identity = resolveCallerIdentity({
       env,
       testMode: runtime.testMode,
       procFs,
-      t3ServerPid: resolveT3ServerPid({ procFs, socketPath: runtime.socketPath }),
+      t3ServerPid: resolveT3ServerPid({ procFs, socketPath: sock ?? undefined }),
     });
     if (!identity.isAgent && parseOverrideReason(env) !== null) {
       return true;
+    }
+    if (parseOverrideReason(env) !== null && sock !== null) {
+      const threadId = resolveT3ThreadId(env, {
+        procFs,
+        socketPath: sock,
+        allowEnvThreadId: runtime.allowEnvThreadId,
+      });
+      if (!threadId) return true;
     }
   }
 

@@ -198,9 +198,14 @@ describe("ShipQueueDepsStrip", () => {
     expect(document.body.textContent).not.toContain("Approve");
 
     await userEvent.click(page.getByRole("button", { name: "Rescan" }));
-    expect(fetchDevtoolsJsonSpy).toHaveBeenCalledWith(ENV_ID, "/ship-queue/deps/scan", {
+    expect(fetchDevtoolsJsonSpy).toHaveBeenCalledWith(ENV_ID, "/approvals/respond", {
       method: "POST",
-      body: { repo: "acme_branch", checkout: "/worktrees/acme/wt-branch" },
+      body: {
+        kind: "dep",
+        action: "scan",
+        repo: "acme_branch",
+        checkout: "/worktrees/acme/wt-branch",
+      },
     });
   });
 });

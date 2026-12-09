@@ -1598,6 +1598,7 @@ describe("depsExportPatch, depsPrepare, and depsGate lifecycle", () => {
     const reparked = readJob(queueRoot, job.id)!;
     expect(reparked.waiting_since).toBe(t0Iso);
     expect(reparked.deps_expires_at).toBe(priorDeadline);
+    expect(readLog(queueRoot, job.id)).toContain("job re-held by dependency gate");
 
     // Once past the preserved prior deadline, re-checking on a second pass expires immediately.
     const pastDeadlineJob = updateJob(queueRoot, job.id, {

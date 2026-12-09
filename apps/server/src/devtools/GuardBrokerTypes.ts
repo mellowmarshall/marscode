@@ -6,10 +6,12 @@ import {
   normalizeRepoSlug,
   normalizeSortedUnique,
 } from "@t3tools/guard-protocol/digests";
+import { planEntryDigest } from "@t3tools/guard-protocol/plan";
 import type {
   ActiveGuardBundleGrant,
   ActiveSecretGrant,
   GuardBundleSpec,
+  GuardPlanEntry,
   PendingGuardRequest,
 } from "@t3tools/guard-protocol/protocol";
 import {
@@ -101,6 +103,8 @@ export interface StoredOnceGrant {
   readonly threadId: string;
   readonly jobId?: string | undefined;
   readonly actionDigest?: string | undefined;
+  readonly osvWaiverKey?: string | undefined;
+  readonly reusable?: boolean | undefined;
   readonly expiresAtMs: number;
 }
 
@@ -111,6 +115,8 @@ export interface PendingEntry {
   readonly timer: ReturnType<typeof setTimeout>;
   /** Approval is stored for the guarded command to consume, never handed to the waiting caller. */
   storeGrant: boolean;
+  /** Server-resolved repo slug when `request.taskUpgradeEligible` is true. */
+  readonly taskUpgradeRepo?: string | undefined;
   /** Optional in-process waiter callbacks for server-initiated owner approval requests. */
   readonly waiters?:
     | Set<(decision: PendingDecision, payload: Record<string, unknown>, reason: string) => void>
@@ -179,6 +185,21 @@ export function onceGrantKey(guard: string, digest: string, cwd: string, threadI
   return `${guard}\0${digest}\0${canonicalCwd(cwd)}\0${threadId}`;
 }
 
+export function planOnceGrantKey(
+  guard: string,
+  digest: string,
+  cwd: string,
+  threadId: string,
+): string {
+  return `plan\0${guard}\0${digest}\0${canonicalCwd(cwd)}\0${threadId}`;
+}
+
+export const OSV_WAIVER_KEY_PREFIX = "osv\0";
+
+export function osvWaiverGrantKey(cwd: string, threadId: string, osvWaiverKey: string): string {
+  return `${OSV_WAIVER_KEY_PREFIX}${canonicalCwd(cwd)}\0${threadId}\0${osvWaiverKey}`;
+}
+
 export function jobOnceGrantKey(
   guard: string,
   actionDigest: string,
@@ -187,6 +208,49 @@ export function jobOnceGrantKey(
   jobId: string,
 ): string {
   return `job\0${guard}\0${actionDigest}\0${canonicalCwd(cwd)}\0${threadId}\0${jobId}`;
+}
+
+export function buildPlanOnceEntries(input: {
+  readonly grantId: string;
+  readonly entries: ReadonlyArray<GuardPlanEntry>;
+  readonly cwd: string;
+  readonly threadId: string;
+  readonly reason: string;
+  readonly approvedVia?: string | undefined;
+  readonly expiresAtMs: number;
+}): ReadonlyArray<{ readonly key: string; readonly grant: StoredOnceGrant }> {
+  if (!input.threadId) return [];
+  const cwd = canonicalCwd(input.cwd);
+  const out: Array<{ readonly key: string; readonly grant: StoredOnceGrant }> = [];
+  for (const entry of input.entries) {
+    const digest = planEntryDigest(entry);
+    if (digest === null) continue;
+    out.push({
+      key: planOnceGrantKey(entry.guard, digest, cwd, input.threadId),
+      grant: {
+        grantId: input.grantId,
+        guard: entry.guard,
+        argvSha256: digest,
+        cwd,
+        reason: input.reason,
+        approvedBy: "human",
+        approvedVia: input.approvedVia,
+        threadId: input.threadId,
+        expiresAtMs: input.expiresAtMs,
+      },
+    });
+  }
+  return out;
+}
+
+export function onceStorageKey(grant: StoredOnceGrant): string {
+  if (grant.osvWaiverKey) {
+    return osvWaiverGrantKey(grant.cwd, grant.threadId, grant.osvWaiverKey);
+  }
+  if (grant.jobId && grant.actionDigest) {
+    return jobOnceGrantKey(grant.guard, grant.actionDigest, grant.cwd, grant.threadId, grant.jobId);
+  }
+  return onceGrantKey(grant.guard, grant.argvSha256, grant.cwd, grant.threadId);
 }
 
 export function bundleKeyOf(guard: string, bundle: GuardBundleSpec): string {

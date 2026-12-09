@@ -5,6 +5,7 @@
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 
+import { useNowSecond } from "../hooks/useNowSecond";
 import { useQuietThreadShells } from "../state/entities";
 import { useIsPluginDisabled } from "../plugins/usePlugin";
 import type { PendingGuardRequest } from "@t3tools/guard-protocol/protocol";
@@ -95,6 +96,11 @@ export function useThreadDevtoolsApprovals(input: {
     : [];
   const hasLiveShip = shipJobs.some(isShipQueueJobLive);
   const depsState = useSharedShipQueueDeps(envId, active && depApprovalsEnabled && hasLiveShip);
+  const hasExpiryCandidate =
+    active &&
+    ((envGuards !== null && envGuards.length > 0) ||
+      (depApprovalsEnabled && hasLiveShip && (depsState.payload?.repos?.length ?? 0) > 0));
+  const nowMs = useNowSecond(hasExpiryCandidate);
 
   if (!active || !input.threadId) return EMPTY_DEVTOOLS_APPROVALS;
   const pendingGuards = envGuards ? envGuards.map((item) => item.request) : [];
@@ -110,6 +116,7 @@ export function useThreadDevtoolsApprovals(input: {
     depsRepos,
     scanningRepos: depsState.scanningRepos,
     decidingRepos: depsState.decidingRepos,
+    nowMs,
   });
 }
 
@@ -134,6 +141,10 @@ export function useChildThreadDevtoolsApprovals(
   const depsState = usePassiveShipQueueDeps(envId, active && depApprovalsEnabled && hasHoldingDep);
   const depsRepos = depApprovalsEnabled ? (depsState.payload?.repos ?? []) : [];
   const jobsState = useSharedJobs(active && depApprovalsEnabled && hasHoldingDep ? envId : null);
+  const hasExpiryCandidate =
+    active &&
+    ((envGuards !== null && envGuards.length > 0) || (depApprovalsEnabled && hasHoldingDep));
+  const nowMs = useNowSecond(hasExpiryCandidate);
 
   if (!active || !environmentId || !parentThreadId) return [];
   const pendingGuards = envGuards ? envGuards.map((item) => item.request) : [];
@@ -155,6 +166,7 @@ export function useChildThreadDevtoolsApprovals(
       depsRepos,
       scanningRepos: depsState.scanningRepos,
       decidingRepos: depsState.decidingRepos,
+      nowMs,
     });
     const childTitle = titleById.get(childId) || childId;
     for (const entry of entries) {
@@ -314,7 +326,7 @@ export function usePendingDevtoolsApprovalThreadKeys(
 
 /**
  * Lightweight sidebar/list approval indicator with earliest pending expiration timestamp.
- * Passively watches cached dep-hold status (no `/ship-queue/deps` fetches when idle and no
+ * Passively watches cached dep-hold status (no `/approvals/pending` fetches when idle and no
  * per-row re-renders while no hold exists) and subscribes to jobs ONLY when a hold is active.
  */
 export function useThreadDevtoolsApprovalStatus(input: {
@@ -340,6 +352,10 @@ export function useThreadDevtoolsApprovalStatus(input: {
   const depsState = usePassiveShipQueueDeps(envId, active && depApprovalsEnabled && hasHoldingDep);
   const depsRepos = depApprovalsEnabled ? (depsState.payload?.repos ?? []) : [];
   const jobsState = useSharedJobs(active && depApprovalsEnabled && hasHoldingDep ? envId : null);
+  const hasExpiryCandidate =
+    active &&
+    ((envGuards !== null && envGuards.length > 0) || (depApprovalsEnabled && hasHoldingDep));
+  const nowMs = useNowSecond(hasExpiryCandidate);
 
   if (!input.environmentId || !input.threadId) return NO_DEVTOOLS_APPROVAL_STATUS;
   const pendingGuards = envGuards ? envGuards.map((item) => item.request) : [];
@@ -360,5 +376,6 @@ export function useThreadDevtoolsApprovalStatus(input: {
     pendingGuards,
     shipJobs,
     depsRepos,
+    nowMs,
   });
 }

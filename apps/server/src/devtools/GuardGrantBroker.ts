@@ -1,14 +1,11 @@
 // @effect-diagnostics nodeBuiltinImport:off globalTimers:off globalDate:off - Server-owned 0600 Unix socket broker matching @t3tools/guard-protocol.
 import type * as NodeNet from "node:net";
 
-import type {
-  SignDeployApprovalInput,
-  SignDeployApprovalResult,
-} from "@t3tools/guard-protocol/deploy-approval";
-import type {
-  GuardBrokerEvent,
-  PendingGuardRequest,
-  UnifiedActiveGrant,
+import {
+  validateGuardAndCommand,
+  type GuardBrokerEvent,
+  type PendingGuardRequest,
+  type UnifiedActiveGrant,
 } from "@t3tools/guard-protocol/protocol";
 
 import {
@@ -36,7 +33,6 @@ import {
   type SetAutoDeployInput,
   type SetAutoDeployResult,
 } from "./GuardDeployAutoStore.ts";
-import { signAndAuditDeployApproval } from "./GuardDeployProtocol.ts";
 import { GuardGrantStore } from "./GuardGrantStore.ts";
 import { defaultResolvePeerThreadId, type PeerThreadResolution } from "./GuardPeerIdentity.ts";
 import { readCachedPlaybookRepos, type PlaybookDiscoveryRoots } from "./PlaybookRepoDiscovery.ts";
@@ -227,8 +223,9 @@ export class GuardGrantBroker {
         const byBranch = await this.invalidateRepoBranch(repo, branch, "pr-merged");
         const byPr = pr !== undefined ? await this.invalidateRepoPr(repo, pr, "pr-merged") : 0;
         const byWorktree = worktree ? this.store.tasks.revokeByWorktree(repo, worktree) : 0;
+        const byOsv = worktree ? this.store.revokeOsvWaiversByWorktree(worktree) : 0;
         if (byWorktree > 0) await this.broadcastGrantsChanged();
-        return byBranch + byPr + byWorktree;
+        return byBranch + byPr + byWorktree + byOsv;
       },
     };
 
@@ -353,27 +350,24 @@ export class GuardGrantBroker {
     );
   }
 
-  preapprove(input: {
+  recordOwnerDecisionAudit(input: {
     readonly guard: string;
     readonly command: ReadonlyArray<string>;
-    readonly cwd: string;
-    readonly reason?: string | undefined;
+    readonly reason: string;
     readonly threadId?: string | undefined;
-    readonly ttlMs?: number | undefined;
-    readonly approvedVia?: string | undefined;
-  }):
-    | { readonly ok: true; readonly grantId: string; readonly expiresAt: string }
-    | { readonly ok: false; readonly error: string } {
-    if (!this.listening) return { ok: false, error: "guard grant broker is not listening" };
-    return this.store.preapproveOnce({
-      ...input,
-      ttlMs: input.ttlMs ?? this.defaultGrantTtlMs,
+  }): void {
+    const validated = validateGuardAndCommand(input.guard, input.command);
+    this.store.recordEvent({
+      ts: new Date().toISOString(),
+      eventType: "approved",
+      threadId: input.threadId ?? "",
+      guard: validated.ok ? validated.guard : input.guard,
+      scope: "once",
+      argvSha256: validated.ok ? validated.digest : "",
+      command: validated.ok ? validated.displayCommand : input.command,
+      summary: (validated.ok ? validated.displayCommand : input.command).slice(0, 3).join(" "),
+      reason: input.reason,
     });
-  }
-
-  /** Mints an offline-verifiable Ed25519 owner deploy approval bound to repo, env, and commit SHA. */
-  signDeployApproval(input: SignDeployApprovalInput): SignDeployApprovalResult {
-    return signAndAuditDeployApproval(this.store, input);
   }
 
   bindSystemJob(input: {
@@ -382,28 +376,6 @@ export class GuardGrantBroker {
     readonly branch: string;
   }) {
     return this.jobBindings.bindSystem(this.queueWorkerTrust.queueRoot, input);
-  }
-
-  registerDeployTaskGrant(input: {
-    readonly repo: string;
-    readonly env: string;
-    readonly approvedVia: string;
-    readonly reason: string;
-    readonly ownerWorkerPid?: number | undefined;
-    readonly anchorPid?: number | undefined;
-    readonly anchorStartTicks?: string | undefined;
-  }) {
-    const grant = this.store.tasks.registerDeployGrant({
-      repo: input.repo,
-      env: input.env,
-      approvedVia: input.approvedVia,
-      reason: input.reason,
-      ownerWorkerPid: input.ownerWorkerPid,
-      anchorPid: input.anchorPid,
-      anchorStartTicks: input.anchorStartTicks,
-    });
-    if (grant) void this.broadcastGrantsChanged();
-    return grant;
   }
 
   resolveRequest(requestId: string, input: GuardResolveInput): GuardResolveResult {

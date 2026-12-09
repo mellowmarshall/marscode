@@ -255,18 +255,25 @@ async function handleGuardProtocolMessage(
     return;
   }
 
+  const osvWaiverKey =
+    parsedOsv.advisories && parsedOsv.advisories.length > 0
+      ? computeOsvWaiverKey(parsedOsv.advisories)
+      : "";
   const jobActionDigest = jobId
     ? parsedBundle.bundle
       ? bundleKeyOf(validated.guard, parsedBundle.bundle)
-      : parsedOsv.advisories && parsedOsv.advisories.length > 0
-        ? computeOsvWaiverKey(parsedOsv.advisories)
-        : validated.digest
+      : osvWaiverKey || validated.digest
     : "";
   const matchedOnce = deploy
     ? null
-    : jobId
-      ? ctx.store.lookupJobOnce(validated.guard, jobActionDigest, cwd, effectiveThreadId, jobId)
-      : ctx.store.lookupOnce(validated.guard, validated.digest, cwd, effectiveThreadId);
+    : osvWaiverKey
+      ? (ctx.store.lookupOsvWaiver(cwd, effectiveThreadId, osvWaiverKey) ??
+        (jobId
+          ? ctx.store.lookupJobOnce(validated.guard, jobActionDigest, cwd, effectiveThreadId, jobId)
+          : null))
+      : jobId
+        ? ctx.store.lookupJobOnce(validated.guard, jobActionDigest, cwd, effectiveThreadId, jobId)
+        : ctx.store.lookupOnce(validated.guard, validated.digest, cwd, effectiveThreadId);
   const matchedBundle =
     !deploy &&
     !parsedTask.task &&
@@ -398,7 +405,16 @@ async function handleGuardProtocolMessage(
     return replyTask(matchedTask, true);
   }
   if (socket.destroyed || !socket.writable) return;
-  if (!effectiveThreadId) {
+  const allowDetachedOnce =
+    !effectiveThreadId &&
+    wait &&
+    !storeGrant &&
+    !plan &&
+    !parsedTask.task &&
+    !deploy &&
+    !jobId &&
+    !osvWaiverKey;
+  if (!effectiveThreadId && !allowDetachedOnce) {
     writeAndCloseSocket(socket, {
       ok: false,
       error: "override requests require a verified thread_id",
@@ -425,14 +441,15 @@ async function handleGuardProtocolMessage(
     displayCommand: validated.displayCommand,
     digest: validated.digest,
     cwd: parsedTask.task ? resolveGitRepoRoot(cwd) || cwd : cwd,
+    reqRepo,
     effectiveThreadId,
     peerPid: peer.peerPid,
     wait,
     storeGrant,
     jobId,
-    bundle: parsedBundle.bundle,
-    bundleEligible: parsedBundle.bundleEligible,
-    wholeCommitGates: parsedBundle.wholeCommitGates,
+    bundle: allowDetachedOnce ? undefined : parsedBundle.bundle,
+    bundleEligible: allowDetachedOnce ? false : parsedBundle.bundleEligible,
+    wholeCommitGates: allowDetachedOnce ? [] : parsedBundle.wholeCommitGates,
     plan,
     task: parsedTask.task,
     osvAdvisories: parsedOsv.advisories,

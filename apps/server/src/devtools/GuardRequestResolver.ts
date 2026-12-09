@@ -11,19 +11,23 @@ import { computeOsvWaiverKey } from "@t3tools/guard-protocol/digests";
 import { PLAN_GRANT_TTL_MS } from "@t3tools/guard-protocol/plan";
 import {
   sanitizeText,
+  type GuardBrokerEvent,
   type GuardGrantScope,
   type PendingGuardRequest,
 } from "@t3tools/guard-protocol/protocol";
+import { TASK_CAPABLE_GUARDS, TASK_GRANT_DEFAULT_TTL_MS } from "@t3tools/guard-protocol/task-grant";
 
-import type { GuardBrokerEvent } from "@t3tools/guard-protocol/protocol";
 import { bundleKeyOf, type PendingEntry } from "./GuardBrokerTypes.ts";
 import { writeAndCloseSocket } from "./GuardSocketFraming.ts";
+import { resolveGitRepoRoot } from "./GuardTaskGrants.ts";
 import { guardThreadNoticeText, type GuardThreadNotice } from "./GuardThreadNotice.ts";
 import {
   AUTO_DEPLOY_PROD_BLOCKED_ERROR,
   type GuardDeployAutoStore,
 } from "./GuardDeployAutoStore.ts";
 import type { GuardGrantStore } from "./GuardGrantStore.ts";
+
+const OSV_WAIVER_TTL_MS = 30 * 60 * 1000;
 
 export type PendingDecision = "approved" | "denied" | "expired" | "disconnected";
 
@@ -238,7 +242,16 @@ export function resolveGuardRequest(
   const reason = sanitizeText(input.reason, 400) || req.proposedReason || "approved in T3 Code";
   const approvedVia = input.approvedVia ?? "t3-input-request";
 
-  if (req.task) {
+  const canUpgradeToWorktreeTask =
+    !req.task &&
+    input.scope === "task" &&
+    req.taskUpgradeEligible === true &&
+    Boolean(entry.taskUpgradeRepo) &&
+    req.threadId.length > 0 &&
+    TASK_CAPABLE_GUARDS.has(req.guard.trim().toLowerCase());
+  const upgradeRepoRoot = canUpgradeToWorktreeTask ? resolveGitRepoRoot(req.cwd) : "";
+
+  if (req.task || (canUpgradeToWorktreeTask && upgradeRepoRoot)) {
     if (!req.threadId) {
       ctx.finishPending(entry, "denied", {
         ok: false,
@@ -247,13 +260,22 @@ export function resolveGuardRequest(
       });
       return { found: true };
     }
+    const guardCap = req.guard.trim().toLowerCase();
+    const taskSpec = req.task ?? {
+      repo: entry.taskUpgradeRepo!,
+      capabilities: [guardCap],
+      targets: [],
+      summary: `${entry.taskUpgradeRepo!}: ${guardCap} (worktree 30m)`,
+      ttlMs: TASK_GRANT_DEFAULT_TTL_MS,
+    };
     const storedTask = ctx.store.tasks.put({
       threadId: req.threadId,
-      cwd: req.cwd,
-      task: req.task,
+      cwd: req.task ? req.cwd : upgradeRepoRoot,
+      task: taskSpec,
       reason,
       approvedVia,
       nowIso,
+      worktreeScoped: !req.task,
     });
     if (!storedTask) {
       ctx.finishPending(entry, "denied", {
@@ -339,7 +361,12 @@ export function resolveGuardRequest(
     return { found: true, grantId, scope: "bundle", persisted };
   }
 
-  if (entry.storeGrant || (entry.sockets.size === 0 && (entry.waiters?.size ?? 0) === 0)) {
+  const isOsvWaiver = Boolean(req.osvAdvisories && req.osvAdvisories.length > 0);
+  if (
+    entry.storeGrant ||
+    isOsvWaiver ||
+    (entry.sockets.size === 0 && (entry.waiters?.size ?? 0) === 0)
+  ) {
     if (!req.threadId) {
       ctx.finishPending(entry, "denied", {
         ok: false,
@@ -357,7 +384,7 @@ export function resolveGuardRequest(
       return { found: true };
     }
     if (req.plan) {
-      ctx.store.plans.put({
+      ctx.store.putPlanGrants({
         grantId,
         entries: req.plan,
         cwd: req.cwd,
@@ -366,13 +393,26 @@ export function resolveGuardRequest(
         approvedVia: input.approvedVia,
         expiresAtMs: Date.now() + PLAN_GRANT_TTL_MS,
       });
+    } else if (isOsvWaiver && req.osvAdvisories) {
+      const osvWaiverKey = computeOsvWaiverKey(req.osvAdvisories);
+      ctx.store.putOnceGrant({
+        grantId,
+        guard: req.guard,
+        argvSha256: req.argvSha256,
+        cwd: req.cwd,
+        reason,
+        approvedBy: "human",
+        approvedVia: input.approvedVia,
+        threadId: req.threadId,
+        osvWaiverKey,
+        reusable: true,
+        expiresAtMs: Date.now() + OSV_WAIVER_TTL_MS,
+      });
     } else {
       const actionDigest = req.jobId
         ? req.bundle
           ? bundleKeyOf(req.guard, req.bundle)
-          : req.osvAdvisories && req.osvAdvisories.length > 0
-            ? computeOsvWaiverKey(req.osvAdvisories)
-            : req.argvSha256
+          : req.argvSha256
         : undefined;
       ctx.store.putOnceGrant({
         grantId,

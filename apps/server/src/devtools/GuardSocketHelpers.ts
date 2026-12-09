@@ -6,11 +6,17 @@ import type { GuardDeployRequestSpec } from "@t3tools/guard-protocol/deploy-requ
 import { planEntryDigest } from "@t3tools/guard-protocol/plan";
 import {
   sanitizeText,
+  SYSTEM_OVERRIDE_SESSION,
   type GuardBundleSpec,
   type GuardPlanEntry,
   type PendingGuardRequest,
 } from "@t3tools/guard-protocol/protocol";
-import { parseTaskSpec, TASK_GUARD, type GuardTaskSpec } from "@t3tools/guard-protocol/task-grant";
+import {
+  parseTaskSpec,
+  TASK_CAPABLE_GUARDS,
+  TASK_GUARD,
+  type GuardTaskSpec,
+} from "@t3tools/guard-protocol/task-grant";
 
 import { bundleKeyOf, onceGrantKey, type PendingEntry } from "./GuardBrokerTypes.ts";
 import type { GuardGrantStore } from "./GuardGrantStore.ts";
@@ -18,7 +24,7 @@ import { SYSTEM_JOB_THREAD_ID } from "./GuardJobBindings.ts";
 import { verifyQueueWorkerMergedJob } from "./GuardQueueWorker.ts";
 import { attachPendingSocketClose, writeAndCloseSocket } from "./GuardSocketFraming.ts";
 import type { GuardProtocolContext } from "./GuardSocketProtocol.ts";
-import type { StoredTaskGrant } from "./GuardTaskGrants.ts";
+import { resolveGitRepoRoot, resolveGitRepoSlug, type StoredTaskGrant } from "./GuardTaskGrants.ts";
 
 const MAX_OSV_ADVISORIES = 64;
 const OSV_ADVISORY_RE = /^[A-Za-z0-9._:@/-]{3,160}$/;
@@ -98,11 +104,19 @@ export async function handleGuardControlOp(
     return;
   }
   if (op === "deploy_anchor") {
+    if (!peer.peerPid || !ctx.queueWorkerTrust.isTrustedWorker(peer.peerPid)) {
+      writeAndCloseSocket(socket, {
+        ok: false,
+        activated: 0,
+        error: "caller is not a trusted ship-queue worker",
+      });
+      return;
+    }
     const repo = typeof msg.repo === "string" ? sanitizeText(msg.repo, 200) : "";
     const childPid =
       typeof msg.child_pid === "number" && Number.isInteger(msg.child_pid) ? msg.child_pid : 0;
     const activated =
-      peer.peerPid !== undefined && peer.peerPid > 1 && childPid > 1
+      peer.peerPid > 1 && childPid > 1
         ? ctx.store.tasks.anchorDeployChild({
             workerPid: peer.peerPid,
             childPid,
@@ -203,6 +217,7 @@ export function enqueuePendingGuardRequest(input: {
   readonly displayCommand: ReadonlyArray<string>;
   readonly digest: string;
   readonly cwd: string;
+  readonly reqRepo?: string | undefined;
   readonly effectiveThreadId: string;
   readonly peerPid: number | undefined;
   readonly wait: boolean;
@@ -275,9 +290,24 @@ export function enqueuePendingGuardRequest(input: {
   const requestId = `t3r_${NodeCrypto.randomBytes(10).toString("hex")}`;
   const reportedPid =
     typeof msg.pid === "number" && Number.isInteger(msg.pid) && msg.pid > 0 ? msg.pid : 0;
-  const session =
-    sanitizeText(msg.session, 128) ||
-    (effectiveThreadId === SYSTEM_JOB_THREAD_ID ? SYSTEM_JOB_THREAD_ID : "");
+  const session = !effectiveThreadId
+    ? SYSTEM_OVERRIDE_SESSION
+    : sanitizeText(msg.session, 128) ||
+      (effectiveThreadId === SYSTEM_JOB_THREAD_ID ? SYSTEM_JOB_THREAD_ID : "");
+  const isTaskUpgradeCandidate =
+    Boolean(effectiveThreadId) &&
+    effectiveThreadId !== SYSTEM_JOB_THREAD_ID &&
+    !deploy &&
+    !task &&
+    !plan &&
+    !bundleEligible &&
+    !(osvAdvisories && osvAdvisories.length > 0) &&
+    TASK_CAPABLE_GUARDS.has(guard.trim().toLowerCase());
+  const upgradeRepoRoot = isTaskUpgradeCandidate ? resolveGitRepoRoot(cwd) : "";
+  const taskUpgradeRepo = upgradeRepoRoot
+    ? input.reqRepo || resolveGitRepoSlug(upgradeRepoRoot)
+    : "";
+  const taskUpgradeEligible = Boolean(taskUpgradeRepo);
   const request: PendingGuardRequest = {
     requestId,
     guard,
@@ -299,6 +329,7 @@ export function enqueuePendingGuardRequest(input: {
     ...(osvAdvisories ? { osvAdvisories } : {}),
     ...(jobId ? { jobId } : {}),
     ...(deploy ? { deploy } : {}),
+    ...(taskUpgradeEligible ? { taskUpgradeEligible: true } : {}),
   };
 
   const summary = deploy
@@ -336,6 +367,7 @@ export function enqueuePendingGuardRequest(input: {
     sockets: new Set<NodeNet.Socket>(),
     timer,
     storeGrant,
+    ...(taskUpgradeRepo ? { taskUpgradeRepo } : {}),
     settled: false,
   };
   ctx.pending.set(requestId, entry);
