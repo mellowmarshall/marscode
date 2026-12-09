@@ -269,4 +269,16 @@ describe("model switch change", () => {
       ),
     ).toBeNull();
   });
+
+  it("labels the default variant sentinel when the catalog lacks the model", () => {
+    expect(
+      resolveModelSwitchChange(
+        {
+          from: selection("retired", { variant: "t3:default" }),
+          to: selection("retired", { variant: "high" }),
+        },
+        providers,
+      ),
+    ).toEqual({ modelChanged: false, effort: { from: "Default", to: "high" } });
+  });
 });
