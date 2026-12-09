@@ -64,6 +64,9 @@ export interface RunFilter {
   readonly workflow?: string | undefined;
   readonly status?: WorkflowRunStatus | undefined;
   readonly keyPrefix?: string | undefined;
+  /** Only runs listed after the run with this id. */
+  readonly before?: string | undefined;
+  readonly limit?: number | undefined;
 }
 
 /** Signals from the step that is running. Its signals are numbered, so a retry sends the same ones. */
@@ -441,18 +444,27 @@ export const cancel = (runId: string, reason: string) =>
 
 /**
  * Find runs: of one workflow, in one status, or started with a key that begins with `keyPrefix`.
- * Newest first, 500 at most. Inside `step` or `onEnd` only: the answer changes over time.
+ * Newest first, `limit` (1 to 500, default 500) at most; pass the last run's `id` as `before` for
+ * the next page, and a shorter page is the last. Inside `step` or `onEnd` only: the answer changes.
  */
 export const runs = (filter?: {
   readonly workflow?: WorkflowName;
   readonly status?: WorkflowRunStatus;
   readonly keyPrefix?: string;
+  readonly before?: string | undefined;
+  readonly limit?: number;
 }) =>
   Effect.flatMap(Runs, (all) => {
-    checkOptions("runs", filter, ["workflow", "status", "keyPrefix"]);
+    checkOptions("runs", filter, ["workflow", "status", "keyPrefix", "before", "limit"]);
+    const limit = filter?.limit;
+    if (limit !== undefined && !(Number.isInteger(limit) && limit >= 1 && limit <= 500)) {
+      throw new Error(`runs' \`limit\` is a whole number from 1 to 500, not ${String(limit)}.`);
+    }
     return all.list({
       workflow: filter?.workflow === undefined ? undefined : nameOf(filter.workflow),
       status: filter?.status,
       keyPrefix: filter?.keyPrefix,
+      before: filter?.before,
+      limit,
     });
   });

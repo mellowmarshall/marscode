@@ -347,6 +347,12 @@ export class WorkflowStore extends Context.Service<
       readonly workflow?: string | undefined;
       readonly status?: WorkflowRunStatus | undefined;
       readonly keyPrefix?: string | undefined;
+      /** Only skipped runs no other run invoked (true), or only the rest (false). */
+      readonly skippedTopLevel?: boolean | undefined;
+      /** Only runs listed after this run, by id: older, or as old and started before it. */
+      readonly before?: string | undefined;
+      /** At most this many. Defaults to 500. */
+      readonly limit?: number | undefined;
     }) => Effect.Effect<ReadonlyArray<RunRow>>;
     readonly triggerNext: (triggerId: string) => Effect.Effect<string | undefined>;
     readonly triggerSet: (triggerId: string, nextAt: string) => Effect.Effect<void>;
@@ -991,15 +997,33 @@ export const make = Effect.gen(function* () {
     }),
     runsWhere: Effect.fn("WorkflowStore.runsWhere")(function* (filter) {
       const prefix = filter.keyPrefix ?? null;
-      // A range, not LIKE, which would read `%` and `_` in a key as patterns.
+      const where = sql.and([
+        ...(filter.workflow === undefined ? [] : [sql`r.workflow = ${filter.workflow}`]),
+        ...(filter.status === undefined ? [] : [sql`r.status = ${filter.status}`]),
+        // A range, not LIKE, which would read `%` and `_` in a key as patterns.
+        ...(prefix === null
+          ? []
+          : [
+              sql`r.idempotency_key >= ${prefix}`,
+              sql`r.idempotency_key < ${`${prefix}\u{10FFFF}`}`,
+            ]),
+        ...(filter.skippedTopLevel === undefined
+          ? []
+          : filter.skippedTopLevel
+            ? [sql`r.status = 'skipped' AND r.parent_run_id IS NULL`]
+            : [sql`NOT (r.status = 'skipped' AND r.parent_run_id IS NULL)`]),
+        ...(filter.before === undefined
+          ? []
+          : [
+              sql`(r.started_at, r.rowid) < (
+                SELECT b.started_at, b.rowid FROM workflow_runs b WHERE b.run_id = ${filter.before}
+              )`,
+            ]),
+      ]);
       return yield* sql<RunRow>`
-        SELECT * FROM workflow_runs
-        WHERE (${filter.workflow ?? null} IS NULL OR workflow = ${filter.workflow ?? null})
-          AND (${filter.status ?? null} IS NULL OR status = ${filter.status ?? null})
-          AND (${prefix} IS NULL OR (
-            idempotency_key >= ${prefix} AND idempotency_key < ${`${prefix ?? ""}\u{10FFFF}`}
-          ))
-        ORDER BY started_at DESC, rowid DESC LIMIT 500
+        SELECT r.* FROM workflow_runs r
+        WHERE ${where}
+        ORDER BY r.started_at DESC, r.rowid DESC LIMIT ${filter.limit ?? 500}
       `.pipe(Effect.orDie);
     }),
     runs: Effect.fn("WorkflowStore.runs")(function* (status) {
