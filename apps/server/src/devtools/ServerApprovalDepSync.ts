@@ -317,6 +317,7 @@ export function watchShipQueueDepDirs(
   };
   tryWatch(queueRoot);
   tryWatch(NodePath.join(queueRoot, "jobs"));
+  tryWatch(NodePath.join(queueRoot, "jobs", "open"));
 
   return {
     trigger,

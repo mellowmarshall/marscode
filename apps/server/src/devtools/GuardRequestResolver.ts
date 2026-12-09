@@ -475,6 +475,8 @@ export function flushPendingEntry(
         requestId: entry.request.requestId,
         decision,
         text: guardThreadNoticeText(entry.request, decision, reason),
+        guard: entry.request.guard,
+        ...(entry.request.jobId ? { jobId: entry.request.jobId } : {}),
       });
     } catch {
       // notification is best-effort; the decision already stands

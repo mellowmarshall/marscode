@@ -7,6 +7,7 @@ import {
 import type { GuardBrokerEvent, PendingGuardRequest } from "@t3tools/guard-protocol/protocol";
 import { resolveQueueRoot } from "@t3tools/ship-queue/cli";
 import type { DepRepoSummary } from "@t3tools/ship-queue/depsTypes";
+import { cancelRequested, isEnded, readJob } from "@t3tools/ship-queue/jobStore";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -108,7 +109,9 @@ export const startServerApprovalBridge = Effect.fn("ServerApprovalBridge.start")
       const req = yield* projectionsOpt.value
         .getRuntimeRequest(threadId, requestId)
         .pipe(Effect.orElseSucceed(() => undefined));
-      if (req === undefined || req.status !== "pending") return false;
+      if (req === undefined || (req.status !== "pending" && req.status !== "resolved")) {
+        return false;
+      }
       const shell = yield* threads.getThreadShell(threadId).pipe(Effect.orElseSucceed(() => null));
       return shell !== null && shell.deletedAt === null;
     },
@@ -216,10 +219,18 @@ export const startServerApprovalBridge = Effect.fn("ServerApprovalBridge.start")
       yield* awaitStartupReady;
       yield* guardReconcileLock.withPermits(1)(
         Effect.gen(function* () {
+          for (const req of input.broker.listPending()) {
+            if (req.guard !== "ship-queue" || !req.jobId) continue;
+            const job = readJob(queueRoot, req.jobId);
+            if (job !== null && (isEnded(job) || cancelRequested(queueRoot, req.jobId))) {
+              input.broker.dismissPending(req.requestId, "ship-queue job ended");
+            }
+          }
           const pendingById = new Map(
             input.broker.listPending().map((req) => [req.requestId, req] as const),
           );
           for (const [guardRequestId, tracked] of trackedGuards.entries()) {
+            if (openingGuards.has(guardRequestId)) continue;
             const liveReq = pendingById.get(guardRequestId);
             if (!liveReq) {
               yield* closeGuardApproval(guardRequestId, "disconnected");
@@ -333,6 +344,7 @@ export const startServerApprovalBridge = Effect.fn("ServerApprovalBridge.start")
   });
 
   const depWatcher = watchShipQueueDepDirs(queueRoot, () => {
+    runFork(reconcileTrackedGuardsEffect().pipe(Effect.ignore));
     runFork(syncDepHoldsEffect().pipe(Effect.ignore));
   });
 
