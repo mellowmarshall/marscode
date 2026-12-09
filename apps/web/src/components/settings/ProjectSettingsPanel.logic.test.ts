@@ -109,9 +109,9 @@ describe("scopeProjectSettingsGroup", () => {
       (member) => member.environmentId === remoteEnvironmentId,
     );
 
-    expect(group.displayName).toBe("owner/repo");
+    expect(group.displayName).toBe("repo");
     expect(scopeProjectSettingsGroup(group, members).displayName).toBe("Remote App");
-    expect(scopeProjectSettingsGroup(group, group.memberProjects).displayName).toBe("owner/repo");
+    expect(scopeProjectSettingsGroup(group, group.memberProjects).displayName).toBe("repo");
   });
 });
 

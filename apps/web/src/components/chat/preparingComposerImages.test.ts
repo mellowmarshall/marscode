@@ -9,6 +9,7 @@ import {
   cancelPreparingComposerImages,
   holdComposerSend,
   joinPreparedImagesToDraft,
+  movePreparingComposerImagesToThread,
   removePreparingComposerImages,
 } from "./preparingComposerImages";
 
