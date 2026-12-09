@@ -116,7 +116,7 @@ export function RenderedMarkdownFind(props: {
       if (!row || !matches || index < 0) clearActive();
       else if (active?.row !== row || active.index !== index) {
         clearActive();
-        const range = matchRange(matches, index, query.length);
+        const range = matchRange(matches, index);
         if (range) {
           active = { row, index, range };
           highlights?.active.add(range);
@@ -151,7 +151,7 @@ export function RenderedMarkdownFind(props: {
         last = rowIndex(row);
         if (row.getBoundingClientRect().bottom <= top) continue;
         const matches = rows.get(row)!;
-        const occurrence = firstMatchBelow(matches, top, query.length);
+        const occurrence = firstMatchBelow(matches, top);
         if (occurrence < matches.offsets.length) return { row: last, occurrence };
       }
       return { row: last + 1, occurrence: 0 };

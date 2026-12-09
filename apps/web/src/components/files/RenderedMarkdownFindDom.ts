@@ -1,9 +1,5 @@
 import { findThreadSearchOccurrences } from "@t3tools/shared/threadSearch";
-import {
-  collectFindRuns,
-  type FindRun,
-  findRunRange,
-} from "~/components/chat/threadFindHighlights";
+import { collectFindRuns, type FindRun, findRunRange } from "~/components/chat/threadFindRuns";
 
 export const ROW_SELECTOR = "[data-markdown-find-row]";
 // A revealed match keeps this distance from the scroller's edges.
@@ -20,6 +16,8 @@ export interface RowMatches {
   readonly runs: readonly FindRun[];
   /** Each match's offset in the text of its run. */
   readonly offsets: Int32Array;
+  /** Each match's length, as whitespace in the query matches any run of it. */
+  readonly lengths: Int32Array;
   /** The index of each run's first match, then the row's match count. */
   readonly runStarts: Int32Array;
   /** The registered ranges of the row's matches; none when there are too many. */
@@ -27,9 +25,8 @@ export interface RowMatches {
 }
 
 export function matchRange(
-  matches: Pick<RowMatches, "runs" | "offsets" | "runStarts">,
+  matches: Pick<RowMatches, "runs" | "offsets" | "lengths" | "runStarts">,
   index: number,
-  length: number,
 ): Range | null {
   const { runStarts } = matches;
   // The last run that starts at or before the match.
@@ -41,33 +38,40 @@ export function matchRange(
     else high = mid - 1;
   }
   const run = matches.runs[low];
-  return run ? findRunRange(run, matches.offsets[index]!, length) : null;
+  return run ? findRunRange(run, matches.offsets[index]!, matches.lengths[index]!) : null;
 }
 
 export function indexRowMatches(row: Element, query: string): RowMatches {
-  const runs = collectFindRuns(row);
-  const found = runs.map((run) => findThreadSearchOccurrences(run.text, query));
+  const runs = collectFindRuns(row, true);
+  const foundLengths = runs.map((): number[] => []);
+  const found = runs.map((run, index) =>
+    findThreadSearchOccurrences(run.text, query, foundLengths[index]),
+  );
   const runStarts = new Int32Array(runs.length + 1);
   for (const [index, offsets] of found.entries()) {
     runStarts[index + 1] = runStarts[index]! + offsets.length;
   }
   const offsets = new Int32Array(runStarts[runs.length]!);
-  for (const [index, runOffsets] of found.entries()) offsets.set(runOffsets, runStarts[index]!);
+  const lengths = new Int32Array(offsets.length);
+  for (const [index, runOffsets] of found.entries()) {
+    offsets.set(runOffsets, runStarts[index]!);
+    lengths.set(foundLengths[index]!, runStarts[index]!);
+  }
   const painted: Range[] = [];
   if (offsets.length <= MAX_PAINTED_PER_ROW) {
     for (let index = 0; index < offsets.length; index++) {
-      const range = matchRange({ runs, offsets, runStarts }, index, query.length);
+      const range = matchRange({ runs, offsets, lengths, runStarts }, index);
       if (range) painted.push(range);
     }
   }
-  return { runs, offsets, runStarts, painted };
+  return { runs, offsets, lengths, runStarts, painted };
 }
 
 /** The first match whose bottom is below `top`, or the match count when there is none. */
-export function firstMatchBelow(matches: RowMatches, top: number, length: number): number {
+export function firstMatchBelow(matches: RowMatches, top: number): number {
   const count = matches.offsets.length;
   const isBelow = (index: number) =>
-    (matchRange(matches, index, length)?.getBoundingClientRect().bottom ?? 0) > top;
+    (matchRange(matches, index)?.getBoundingClientRect().bottom ?? 0) > top;
   if (count <= MAX_SCANNED_FOR_VIEW) {
     for (let index = 0; index < count; index++) if (isBelow(index)) return index;
     return count;

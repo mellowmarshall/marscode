@@ -26,3 +26,8 @@ it("matches dotted capital I without changing source offsets", () => {
   ]);
   expect(findThreadSearchOccurrences("Istanbul istanbul", "İSTANBUL")).toEqual([0, 9]);
 });
+
+it("matches a leading query space against a whole whitespace run in linear time", () => {
+  expect(findThreadSearchOccurrences("a  z", " z")).toEqual([1]);
+  expect(findThreadSearchOccurrences(`${" ".repeat(100_000)}x`, " z")).toEqual([]);
+});
