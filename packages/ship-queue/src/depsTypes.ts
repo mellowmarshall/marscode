@@ -77,6 +77,7 @@ export interface DepDecisionState {
   readonly until: number;
   readonly files: Readonly<Record<string, string>>;
   readonly report?: string | undefined;
+  readonly deferredKeys?: ReadonlyArray<string> | undefined;
 }
 
 export interface DepRepoState {
@@ -253,6 +254,61 @@ export function depFilesEqual(
   return keysA.every((k, i) => k === keysB[i] && a[k] === b[k]);
 }
 
+export function reportDeferredFindingKeys(report: DepReportRecord): ReadonlyArray<string> {
+  if (
+    report.status !== "pending" ||
+    !report.lookup ||
+    Boolean(report.error) ||
+    (Array.isArray(report.incomplete) && report.incomplete.length > 0)
+  ) {
+    return [];
+  }
+  const keys = new Set<string>();
+  for (const update of Array.isArray(report.updates) ? report.updates : []) {
+    keys.add(
+      `u:${update.manager ?? ""}\0${update.packageFile}\0${update.depName}\0${update.currentValue}\0${update.newValue}\0${update.currentVersion ?? ""}\0${update.newVersion ?? ""}\0${update.currentDigest ?? ""}\0${update.newDigest ?? ""}`,
+    );
+  }
+  for (const vuln of Array.isArray(report.vulnerabilities) ? report.vulnerabilities : []) {
+    keys.add(
+      `v:${vuln.sourcePath}\0${vuln.ecosystem}\0${vuln.packageName}\0${vuln.packageVersion}\0${vuln.id}`,
+    );
+  }
+  return [...keys].toSorted();
+}
+
+export function isReportCoveredByActiveDefer(
+  state: DepRepoState,
+  report: DepReportRecord,
+  nowEpochSec: number,
+): boolean {
+  const needed = reportDeferredFindingKeys(report);
+  if (needed.length === 0) return false;
+  const deferred = new Set<string>();
+  const collectDecision = (
+    decision: DepDecisionState | undefined,
+    fallbackReport?: DepReportRecord,
+  ) => {
+    if (!decision || decision.kind !== "reject" || decision.until <= nowEpochSec) return;
+    if (Array.isArray(decision.deferredKeys) && decision.deferredKeys.length > 0) {
+      for (const key of decision.deferredKeys) deferred.add(key);
+      return;
+    }
+    if (fallbackReport && depFilesEqual(decision.files, fallbackReport.files)) {
+      for (const key of reportDeferredFindingKeys(fallbackReport)) deferred.add(key);
+    }
+  };
+  collectDecision(state.decision, state.report);
+  for (const checkoutDecision of state.checkoutDecisions ?? []) {
+    const matchedCheckout = Object.values(state.checkouts ?? {}).find(
+      (rep) =>
+        rep.id === checkoutDecision.report || depFilesEqual(rep.files, checkoutDecision.files),
+    );
+    collectDecision(checkoutDecision, matchedCheckout);
+  }
+  return needed.every((key) => deferred.has(key));
+}
+
 function findBlockingCheckoutReports(
   state: DepRepoState,
   nowEpochSec: number,
@@ -268,7 +324,7 @@ function findBlockingCheckoutReports(
     const clearedByDecision = state.checkoutDecisions?.some(
       (d) => d.until > nowEpochSec && depFilesEqual(d.files, rep.files),
     );
-    if (clearedByDecision) continue;
+    if (clearedByDecision || isReportCoveredByActiveDefer(state, rep, nowEpochSec)) continue;
     matches.push([checkoutPath, rep]);
   }
   return matches.toSorted((a, b) => b[1].created - a[1].created);

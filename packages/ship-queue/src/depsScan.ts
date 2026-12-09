@@ -14,6 +14,7 @@ import {
   DEP_DAY_S,
   DEP_REPO_NAME_RE,
   depFilesEqual,
+  isReportCoveredByActiveDefer,
   type DepReportRecord,
   type DepRepoState,
 } from "./depsTypes.ts";
@@ -402,7 +403,18 @@ export function evaluateDepsGate(input: {
       ) {
         return { allowed: true, reason: "clean_checkout_report" };
       }
+      if (isReportCoveredByActiveDefer(state, checkoutReport, now)) {
+        return { allowed: true, reason: "checkout_decision:deferred_findings" };
+      }
       return { allowed: false, reason: `decision_required:${checkoutReport.id}` };
+    }
+    if (
+      state.report &&
+      state.report.created > now - DEP_DAY_S &&
+      depFilesEqual(state.report.files, input.files) &&
+      isReportCoveredByActiveDefer(state, state.report, now)
+    ) {
+      return { allowed: true, reason: "decision:deferred_findings" };
     }
     const mainDecided = Boolean(state.decision && state.decision.until > now);
     if (mainCleanAndFresh || mainDecided) {

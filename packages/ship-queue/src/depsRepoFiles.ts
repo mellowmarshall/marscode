@@ -11,7 +11,12 @@ import {
   normalizeDepRepoKey,
   resolveSafeTmpDir,
 } from "./depsEcosystems.ts";
-import { scanTreeWithOsv, type OsvTreeScanResult } from "./depsOsv.ts";
+import {
+  copyOsvConfigsIntoTree,
+  partitionOsvFindings,
+  scanTreeWithOsv,
+  type OsvTreeScanResult,
+} from "./depsOsv.ts";
 import {
   DEP_REPO_NAME_RE,
   type DepReportRecord,
@@ -422,8 +427,40 @@ export async function defaultScanRepo(input: {
             run,
           });
     if (paths.length > 0 && tree && runOsv) {
+      // Honor repo-committed `osv-scanner.toml` from trusted trunk (fail-closed: never trust
+      // unreviewed branch edits to ignore rules during checkout scans).
+      let osvConfigRef = ref;
+      if (input.checkout) {
+        osvConfigRef = "";
+        for (const candidate of ["origin/HEAD", "origin/main", "main", "origin/master", "master"]) {
+          const check = await run({
+            command: "git",
+            args: [
+              "-C",
+              targetDir,
+              "rev-parse",
+              "--verify",
+              "--end-of-options",
+              `${candidate}^{commit}`,
+            ],
+            cwd: targetDir,
+          });
+          if (check.exitCode === 0) {
+            osvConfigRef = candidate;
+            break;
+          }
+        }
+      }
+      if (osvConfigRef) {
+        await copyOsvConfigsIntoTree({
+          run,
+          repoDir: targetDir,
+          ref: osvConfigRef,
+          destTree: tree,
+        });
+      }
       const osv = await runOsv({ tree });
-      if (osv.ok) vulnerabilities = osv.findings;
+      if (osv.ok) vulnerabilities = partitionOsvFindings(osv.findings).blocking;
     }
   } finally {
     if (tree) NodeFS.rmSync(tree, { recursive: true, force: true });

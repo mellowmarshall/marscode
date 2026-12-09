@@ -18,6 +18,7 @@ import {
   DEP_DAY_S,
   DEP_REPORT_ID_RE,
   DEP_REPO_NAME_RE,
+  reportDeferredFindingKeys,
   summarizeDepRepoState,
   type DepReportRecord,
   type DepRepoState,
@@ -373,6 +374,8 @@ export async function decideShipQueueDeps(
         let attemptId: string | null = null;
         let message: string;
         if (input.decision === "reject") {
+          const deferredKeys = reportDeferredFindingKeys(fresh.report);
+          const deferredField = deferredKeys.length > 0 ? { deferredKeys } : {};
           if (fresh.isCheckoutReport) {
             const kept = (fresh.state.checkoutDecisions ?? []).filter((d) => d.until > commitNow);
             nextState = {
@@ -385,6 +388,7 @@ export async function decideShipQueueDeps(
                   until: commitNow + DEP_DAY_S,
                   files: fresh.report.files ?? {},
                   report: fresh.report.id,
+                  ...deferredField,
                 },
               ],
             };
@@ -398,6 +402,7 @@ export async function decideShipQueueDeps(
                 kind: "reject",
                 until: commitNow + DEP_DAY_S,
                 files: fresh.report.files ?? {},
+                ...deferredField,
               },
             };
             message = "Deferred for 24 hours. Normal shipping checks still apply.";

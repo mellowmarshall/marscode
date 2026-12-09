@@ -23,9 +23,9 @@ import { prepareApprovedDepAttempt, processPendingDepAttempts } from "./depsPrep
 import { parseRenovateLookupLog } from "./depsRenovate.ts";
 import { buildApprovedTargetRules, resolveExporterCommand } from "./depsRenovateRun.ts";
 import { readRepoDependencyFilesAtRef } from "./depsRepoFiles.ts";
-import { evaluateDepsGate, scanDueDepsRepos } from "./depsScan.ts";
+import { evaluateDepsGate, scanDueDepsRepos, scanShipQueueDepsRepo } from "./depsScan.ts";
 import { SqliteDepsStore } from "./depsStore.ts";
-import type { DepReportRecord } from "./depsTypes.ts";
+import { DEP_DAY_S, type DepReportRecord } from "./depsTypes.ts";
 import { createJob, mark, readJob, readLog, updateJob, writeRegistration } from "./jobStore.ts";
 import { isMarkerLine } from "./markers.ts";
 import { nodeProcessRunner } from "./nodeProcess.ts";
@@ -1614,5 +1614,270 @@ describe("depsExportPatch, depsPrepare, and depsGate lifecycle", () => {
         depsExpiresAt: priorDeadline,
       }),
     ).toBe("expired");
+  });
+
+  it("defaultScanRepo copies osv-scanner.toml from trusted trunk and filters unmaintained-only notices (#643)", async () => {
+    const queueRoot = mkTemp("sq-osv-toml-q-");
+    const repoDir = initGitRepo(mkTemp("sq-osv-toml-r-"), {
+      "Cargo.toml": '[package]\nname = "demo"\nversion = "0.1.0"\n',
+      "osv-scanner.toml": '[[IgnoredVulns]]\nid = "RUSTSEC-2026-0543"\nignoreUntil = 2027-06-08\n',
+    });
+    git(repoDir, ["checkout", "-b", "feat/branch-edit"]);
+    NodeFS.writeFileSync(
+      NodePath.join(repoDir, "osv-scanner.toml"),
+      '[[IgnoredVulns]]\nid = "CVE-2026-9999"\nignoreUntil = 2099-01-01\n',
+    );
+    NodeFS.writeFileSync(
+      NodePath.join(repoDir, "Cargo.toml"),
+      '[package]\nname = "demo"\nversion = "0.1.1"\n',
+    );
+    git(repoDir, ["add", "-A"]);
+    git(repoDir, ["commit", "-m", "branch edits osv-scanner.toml"]);
+    const branchSha = git(repoDir, ["rev-parse", "HEAD"]);
+
+    let seenToml = "";
+    const scanRes = await scanShipQueueDepsRepo(
+      {
+        queueRoot,
+        nowEpochSec: () => 1_800_000_000,
+        run: nodeProcessRunner,
+        lookup: async () => ({ updates: [], incomplete: [] }),
+        osvScan: async ({ tree }) => {
+          const tomlPath = NodePath.join(tree, "osv-scanner.toml");
+          seenToml = NodeFS.existsSync(tomlPath) ? NodeFS.readFileSync(tomlPath, "utf8") : "";
+          return {
+            ok: true,
+            findings: [
+              {
+                id: "RUSTSEC-2026-0543",
+                packageName: "chrono",
+                packageVersion: "0.4.45",
+                ecosystem: "crates.io",
+                sourcePath: "Cargo.lock",
+                summary: "chrono is unmaintained",
+              },
+              {
+                id: "GHSA-real-cve",
+                aliases: ["CVE-2026-9999"],
+                packageName: "openssl",
+                packageVersion: "0.10.0",
+                ecosystem: "crates.io",
+                sourcePath: "Cargo.lock",
+                maxSeverity: "7.5",
+                summary: "real vulnerability",
+              },
+            ],
+          };
+        },
+      },
+      { repo: "acme/demo", checkout: repoDir, checkoutRef: branchSha },
+    );
+    expect(scanRes.ok).toBe(true);
+    // Must receive main's osv-scanner.toml, never the unreviewed branch's override.
+    expect(seenToml).toContain("RUSTSEC-2026-0543");
+    expect(seenToml).not.toContain("CVE-2026-9999");
+    // Unmaintained-only advisory is filtered out; real CVE remains blocking.
+    expect(scanRes.report?.vulnerabilities?.map((v) => v.id)).toEqual(["GHSA-real-cve"]);
+  });
+
+  it("keeps 24h defers valid across unrelated branch manifest edits while still blocking new updates or expiry (#643)", async () => {
+    const queueRoot = mkTemp("sq-defer-persist-q-");
+    const repoDir = initGitRepo(mkTemp("sq-defer-persist-r-"), {
+      Dockerfile: "FROM rust:1.95-bookworm\n",
+      "Cargo.toml": '[package]\nname = "demo"\nversion = "0.1.0"\n',
+    });
+    const now = 1_800_000_000;
+    const baseSha = git(repoDir, ["rev-parse", "HEAD"]);
+    git(repoDir, ["checkout", "-b", "feat/work"]);
+
+    const job = createJob(
+      queueRoot,
+      {
+        repo: "acme/demo",
+        primary: repoDir,
+        worktree: repoDir,
+        branch: "feat/work",
+        base_branch: "main",
+        remote: "origin",
+        head_sha: baseSha,
+        title: "Work branch",
+      },
+      "body",
+      { now: () => new Date(now * 1000).toISOString() },
+    );
+
+    const store = new SqliteDepsStore(queueRoot);
+    try {
+      store.saveRepoState(
+        {
+          repo: "acme_demo",
+          holding: true,
+          holdingSince: now - 3600,
+          report: {
+            id: "acme_demo:mainclean",
+            status: "clean",
+            created: now - 60,
+            files: { Dockerfile: "clean-main", "Cargo.toml": "clean-main" },
+            updates: [],
+            source: { kind: "main", commit: baseSha },
+            lookup: "renovate",
+          },
+        },
+        now,
+      );
+    } finally {
+      store.close();
+    }
+
+    const dockerUpdate = {
+      manager: "dockerfile",
+      packageFile: "Dockerfile",
+      depName: "rust",
+      currentValue: "1.95-bookworm",
+      newValue: "1.100-bookworm",
+      currentVersion: "1.95-bookworm",
+      newVersion: "1.100-bookworm",
+      currentDigest: "sha256:aaaa",
+      newDigest: "sha256:bbbb",
+    };
+
+    // Commit 1 on branch: changes Cargo.toml, checkout scan flags Dockerfile rust update -> blocks.
+    NodeFS.writeFileSync(
+      NodePath.join(repoDir, "Cargo.toml"),
+      '[package]\nname = "demo"\nversion = "0.1.1"\n',
+    );
+    git(repoDir, ["add", "Cargo.toml"]);
+    git(repoDir, ["commit", "-m", "commit 1"]);
+    const sha1 = git(repoDir, ["rev-parse", "HEAD"]);
+    const deps = {
+      root: queueRoot,
+      run: nodeProcessRunner,
+      clock: { now: () => new Date(now * 1000).toISOString() },
+    } as ShipQueueDeps;
+
+    expect(
+      await checkJobDepsGate(deps, readJob(queueRoot, job.id)!, sha1, undefined, {
+        lookup: async () => ({ updates: [dockerUpdate], incomplete: [] }),
+      }),
+    ).toBe("blocked");
+
+    const heldSummary = listShipQueueDeps(queueRoot, () => now).repos.find(
+      (r) => r.repo === "acme_demo",
+    );
+    expect(heldSummary?.holding).toBe(true);
+    expect(heldSummary?.reportId).toBeTruthy();
+
+    // Owner defers once for 24h.
+    const decided = await decideShipQueueDeps(
+      {
+        queueRoot,
+        nowEpochSec: () => now,
+        run: nodeProcessRunner,
+        requestOwnerApproval: async () => ({ ok: true, approvedBy: "test-owner" }),
+      },
+      { reportId: heldSummary!.reportId!, decision: "reject", cwd: repoDir },
+    );
+    expect(decided.ok).toBe(true);
+
+    // Commit 2 on branch: edits unrelated Cargo.toml again -> checkout scan finds only the already-deferred Dockerfile update -> passes!
+    NodeFS.writeFileSync(
+      NodePath.join(repoDir, "Cargo.toml"),
+      '[package]\nname = "demo"\nversion = "0.1.2"\n',
+    );
+    git(repoDir, ["add", "Cargo.toml"]);
+    git(repoDir, ["commit", "-m", "commit 2"]);
+    const sha2 = git(repoDir, ["rev-parse", "HEAD"]);
+
+    expect(
+      await checkJobDepsGate(deps, readJob(queueRoot, job.id)!, sha2, undefined, {
+        lookup: async () => ({ updates: [dockerUpdate], incomplete: [] }),
+      }),
+    ).toBe("go");
+    const afterSummary = listShipQueueDeps(queueRoot, () => now).repos.find(
+      (r) => r.repo === "acme_demo",
+    );
+    expect(afterSummary?.holding).toBe(false);
+
+    // Commit 2b: swapping a pinned digest with the same tag must STILL block!
+    NodeFS.writeFileSync(
+      NodePath.join(repoDir, "Dockerfile"),
+      "FROM rust:1.95-bookworm@sha256:cccc\n",
+    );
+    git(repoDir, ["add", "Dockerfile"]);
+    git(repoDir, ["commit", "-m", "commit 2b swap digest"]);
+    const sha2b = git(repoDir, ["rev-parse", "HEAD"]);
+    expect(
+      await checkJobDepsGate(deps, readJob(queueRoot, job.id)!, sha2b, undefined, {
+        lookup: async () => ({
+          updates: [{ ...dockerUpdate, currentDigest: "sha256:cccc" }],
+          incomplete: [],
+        }),
+      }),
+    ).toBe("blocked");
+
+    // Commit 2c: moving currentVersion inside the same currentValue range must STILL block!
+    NodeFS.writeFileSync(
+      NodePath.join(repoDir, "Dockerfile"),
+      "FROM rust:1.95-bookworm@sha256:aaaa\n# lock bump\n",
+    );
+    git(repoDir, ["add", "Dockerfile"]);
+    git(repoDir, ["commit", "-m", "commit 2c move currentVersion"]);
+    const sha2c = git(repoDir, ["rev-parse", "HEAD"]);
+    expect(
+      await checkJobDepsGate(deps, readJob(queueRoot, job.id)!, sha2c, undefined, {
+        lookup: async () => ({
+          updates: [{ ...dockerUpdate, currentVersion: "1.95.1-bookworm" }],
+          incomplete: [],
+        }),
+      }),
+    ).toBe("blocked");
+
+    // Commit 3 introduces a brand-new outdated dep -> must STILL block!
+    NodeFS.writeFileSync(
+      NodePath.join(repoDir, "Cargo.toml"),
+      '[package]\nname = "demo"\nversion = "0.1.3"\n[dependencies]\nserde = "1.0.100"\n',
+    );
+    git(repoDir, ["add", "Cargo.toml"]);
+    git(repoDir, ["commit", "-m", "commit 3"]);
+    const sha3 = git(repoDir, ["rev-parse", "HEAD"]);
+    const newUpdate = {
+      packageFile: "Cargo.toml",
+      depName: "serde",
+      currentValue: "1.0.100",
+      newValue: "1.0.200",
+    };
+    expect(
+      await checkJobDepsGate(deps, readJob(queueRoot, job.id)!, sha3, undefined, {
+        lookup: async () => ({ updates: [dockerUpdate, newUpdate], incomplete: [] }),
+      }),
+    ).toBe("blocked");
+
+    // Past 24h expiry, a fresh job on commit 2's previously deferred update must block again.
+    const expiredNow = now + DEP_DAY_S + 10;
+    const freshJobAfterExpiry = createJob(
+      queueRoot,
+      {
+        repo: "acme/demo",
+        primary: repoDir,
+        worktree: repoDir,
+        branch: "feat/work",
+        base_branch: "main",
+        remote: "origin",
+        head_sha: sha2,
+        title: "Work branch after 24h",
+      },
+      "body",
+      { now: () => new Date(expiredNow * 1000).toISOString() },
+    );
+    const expiredDeps = {
+      root: queueRoot,
+      run: nodeProcessRunner,
+      clock: { now: () => new Date(expiredNow * 1000).toISOString() },
+    } as ShipQueueDeps;
+    expect(
+      await checkJobDepsGate(expiredDeps, freshJobAfterExpiry.record, sha2, undefined, {
+        lookup: async () => ({ updates: [dockerUpdate], incomplete: [] }),
+      }),
+    ).toBe("blocked");
   });
 });
