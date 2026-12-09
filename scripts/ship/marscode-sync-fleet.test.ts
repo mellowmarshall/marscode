@@ -12,7 +12,7 @@ import { parseCliArgs } from "./marscode-sync-cli.ts";
 import {
   FLEET_ROLLOUT_TARGET_ID,
   chooseFleetVersion,
-  parseFleetConfig,
+  parseFleetDeployConfig,
   type FleetHostConfig,
 } from "./marscode-sync-fleet-config.ts";
 import {
@@ -24,8 +24,8 @@ import {
   remotePathExpr,
 } from "./marscode-sync-fleet-scripts.ts";
 import {
-  loadFleetHostsForSync,
-  readFleetConfig,
+  loadFleetDeployForSync,
+  readFleetDeployConfig,
   runFleetSync,
   type CommandRunner,
 } from "./marscode-sync-fleet.ts";
@@ -93,34 +93,34 @@ function runPython(code: string, args: ReadonlyArray<string>): void {
 describe("fleet-deploy.json parsing, validation, and safe loading", () => {
   it("parses valid entries, returns [] when absent, and honors --skip-fleet / invalid JSON policy", () => {
     const dir = makeTempDir("marscode-fleet-cfg-");
-    expect(readFleetConfig(NodePath.join(dir, "missing.json"))).toEqual([]);
+    expect(readFleetDeployConfig(NodePath.join(dir, "missing.json"))).toEqual({ hosts: [] });
 
-    const parsed = parseFleetConfig(JSON.stringify({ schema: 1, hosts: SAMPLE_HOSTS }));
-    expect(parsed).toEqual(SAMPLE_HOSTS);
+    const parsed = parseFleetDeployConfig(JSON.stringify({ schema: 1, hosts: SAMPLE_HOSTS }));
+    expect(parsed.hosts).toEqual(SAMPLE_HOSTS);
 
     const badPath = NodePath.join(dir, "bad.json");
     NodeFS.writeFileSync(badPath, "{not-json");
     const warnings: string[] = [];
     expect(
-      loadFleetHostsForSync({
+      loadFleetDeployForSync({
         configPath: badPath,
         skipFleet: true,
         warn: (m) => warnings.push(m),
       }),
-    ).toEqual([]);
+    ).toEqual({ hosts: [] });
     expect(warnings).toEqual([]);
 
     expect(
-      loadFleetHostsForSync({
+      loadFleetDeployForSync({
         configPath: badPath,
         skipFleet: false,
         warn: (m) => warnings.push(m),
       }),
-    ).toEqual([]);
+    ).toEqual({ hosts: [] });
     expect(warnings.some((w) => w.includes("ignoring invalid fleet config"))).toBe(true);
 
     expect(() =>
-      loadFleetHostsForSync({
+      loadFleetDeployForSync({
         configPath: badPath,
         skipFleet: false,
         only: new Set(["fleet"]),
@@ -131,7 +131,7 @@ describe("fleet-deploy.json parsing, validation, and safe loading", () => {
 
   it("rejects ssh option injection, shell metacharacters, duplicate names, and unknown kinds", () => {
     expect(() =>
-      parseFleetConfig(
+      parseFleetDeployConfig(
         JSON.stringify({
           schema: 1,
           hosts: [{ name: "bad", ssh: "-oProxyCommand=evil", kind: "linux-x64-server" }],
@@ -140,7 +140,7 @@ describe("fleet-deploy.json parsing, validation, and safe loading", () => {
     ).toThrow(/invalid ssh target/);
 
     expect(() =>
-      parseFleetConfig(
+      parseFleetDeployConfig(
         JSON.stringify({
           schema: 1,
           hosts: [{ name: "bad", ssh: "host;rm -rf /", kind: "linux-x64-server" }],
@@ -149,7 +149,7 @@ describe("fleet-deploy.json parsing, validation, and safe loading", () => {
     ).toThrow(/invalid ssh target/);
 
     expect(() =>
-      parseFleetConfig(
+      parseFleetDeployConfig(
         JSON.stringify({
           schema: 1,
           hosts: [
@@ -161,7 +161,7 @@ describe("fleet-deploy.json parsing, validation, and safe loading", () => {
     ).toThrow(/duplicate fleet host name/);
 
     expect(() =>
-      parseFleetConfig(
+      parseFleetDeployConfig(
         JSON.stringify({
           schema: 1,
           hosts: [{ name: "win", ssh: "win-box", kind: "windows-x64" }],

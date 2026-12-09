@@ -592,6 +592,98 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     ),
   );
 
+  it.effect("uses T3CODE_DESKTOP_UPDATE_FEED_URL generic publish config over GitHub", () =>
+    Effect.gen(function* () {
+      const nightly = yield* createBuildConfig(
+        "linux",
+        "AppImage",
+        "0.1.12-nightly.20261209.68378",
+        false,
+        false,
+        undefined,
+        undefined,
+      );
+      const stable = yield* createBuildConfig(
+        "linux",
+        "AppImage",
+        "0.1.12",
+        false,
+        false,
+        undefined,
+        undefined,
+      );
+      const preview = yield* createBuildConfig(
+        "linux",
+        "AppImage",
+        "0.1.12-preview.20261209.1",
+        false,
+        false,
+        undefined,
+        undefined,
+      );
+
+      assert.deepStrictEqual(nightly.publish, [
+        {
+          provider: "generic",
+          url: "https://updates.example.test:8444",
+          channel: "nightly",
+        },
+      ]);
+      assert.deepStrictEqual(stable.publish, [
+        {
+          provider: "generic",
+          url: "https://updates.example.test:8444",
+        },
+      ]);
+      assert.isNull(preview.publish);
+    }).pipe(
+      Effect.provide(
+        ConfigProvider.layer(
+          ConfigProvider.fromEnv({
+            env: {
+              T3CODE_DESKTOP_UPDATE_FEED_URL: "https://updates.example.test:8444///",
+              GITHUB_REPOSITORY: "pingdotgg/t3code",
+            },
+          }),
+        ),
+      ),
+    ),
+  );
+
+  it.effect(
+    "ignores non-https or credentialed T3CODE_DESKTOP_UPDATE_FEED_URL values without falling back to GitHub",
+    () =>
+      Effect.gen(function* () {
+        for (const badUrl of [
+          "http://updates.example.test:8444",
+          "https://user:pass@updates.example.test:8444",
+          "not a url",
+        ]) {
+          const built = yield* createBuildConfig(
+            "linux",
+            "AppImage",
+            "0.1.12-nightly.20261209.68378",
+            false,
+            false,
+            undefined,
+            undefined,
+          ).pipe(
+            Effect.provide(
+              ConfigProvider.layer(
+                ConfigProvider.fromEnv({
+                  env: {
+                    T3CODE_DESKTOP_UPDATE_FEED_URL: badUrl,
+                    GITHUB_REPOSITORY: "pingdotgg/t3code",
+                  },
+                }),
+              ),
+            ),
+          );
+          assert.isNull(built.publish);
+        }
+      }),
+  );
+
   it.effect("names the Electron window class in the Linux desktop entry", () =>
     Effect.gen(function* () {
       const linux = yield* createBuildConfig(

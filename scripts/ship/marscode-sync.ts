@@ -18,13 +18,12 @@ import {
   acquireSyncLock,
   installNodeClis,
   ensureWarmWorktree,
-  findBuiltAppImage,
   findCommandOnPath,
   readSyncState,
   runChecked,
+  runCmd,
   saveSyncState,
   stageShipQueueVersion,
-  validateAndSwapAppImage,
 } from "./marscode-sync-install.ts";
 import { syncInstalledDesignScan } from "./marscode-sync-design-scan.ts";
 import {
@@ -33,20 +32,25 @@ import {
   runCiHostsSync,
 } from "./marscode-sync-ci-hosts.ts";
 import { parityFingerprint } from "./marscode-sync-parity.ts";
+import { buildDesktopArtifactEnv, prependPathDirs } from "./marscode-sync-desktop-env.ts";
 import {
   APP_IMAGE_TARGET_ID,
   SYNC_BINARY_TARGETS,
-  buildDesktopArtifactEnv,
   planSync,
-  prependPathDirs,
   recordParitySkips,
 } from "./marscode-sync-plan.ts";
 import {
   formatFleetDryRunLines,
-  loadFleetHostsForSync,
+  loadFleetDeployForSync,
   runFleetSync,
 } from "./marscode-sync-fleet.ts";
 import type { FleetHostSyncRecord } from "./marscode-sync-fleet-config.ts";
+import {
+  formatUpdateFeedDryRunLine,
+  NIGHTLY_LINUX_MANIFEST_NAME,
+  resolveFeedAppBootstrapSrc,
+} from "./marscode-sync-update-feed.ts";
+import { runDesktopAndFeedPhase } from "./marscode-sync-update-feed-run.ts";
 
 const DEFAULT_APP_IMAGE_NAME = "MarsCode-main.AppImage";
 
@@ -111,12 +115,17 @@ export function runSync(options: SyncCliOptions): void {
       }
     }
 
-    const fleetHosts = loadFleetHostsForSync({
+    const fleetDeploy = loadFleetDeployForSync({
       configPath: options.fleetConfigPath,
       skipFleet: options.skipFleet,
       only: options.only,
       warn: logErr,
     });
+    const fleetHosts = fleetDeploy.hosts;
+    const updateFeed = fleetDeploy.updateFeed;
+    const updateFeedManifestExists =
+      updateFeed !== undefined &&
+      NodeFS.existsSync(NodePath.join(updateFeed.dir, NIGHTLY_LINUX_MANIFEST_NAME));
     const ciHosts = loadCiHostsForSync({
       configPath: options.ciHostsConfigPath,
       skipCiHosts: options.skipCiHosts,
@@ -135,6 +144,8 @@ export function runSync(options: SyncCliOptions): void {
       skipApp: options.skipApp,
       skipFleet: options.skipFleet,
       fleetHosts,
+      updateFeed,
+      updateFeedManifestExists,
       skipCiHosts: options.skipCiHosts,
       ciHosts,
       only: options.only,
@@ -157,15 +168,37 @@ export function runSync(options: SyncCliOptions): void {
           ? `build (${plan.appImage.reason}) -> ${appImagePath}`
           : `skip (${plan.appImage.reason}${plan.appImage.detail ? `: ${plan.appImage.detail}` : ""})`;
       log(`[dry-run] ${APP_IMAGE_TARGET_ID}: ${appDesc}`);
+      if (updateFeed && plan.updateFeed) {
+        log(formatUpdateFeedDryRunLine(updateFeed, plan.updateFeed));
+      }
       for (const line of formatFleetDryRunLines(plan.fleet.hosts)) log(line);
       for (const line of formatCiHostsDryRunLines(plan.ciHosts.hosts)) log(line);
       return;
     }
 
-    if (!plan.needsWorktreeUpdate && !plan.fleet.anyHostToSync && !plan.ciHosts.anyHostToSync) {
-      const detail =
-        plan.appImage.action === "skip" && plan.appImage.detail ? ` (${plan.appImage.detail})` : "";
-      log(`marscode-sync: nothing to rebuild at ${headSha.slice(0, 10)}${detail}`);
+    const feedAppBootstrapSrc = resolveFeedAppBootstrapSrc({
+      updateFeed,
+      updateFeedDecision: plan.updateFeed,
+      previousFeed: state.updateFeed,
+      installApp: options.installApp,
+      appImageExists: NodeFS.existsSync(appImagePath),
+    });
+    const canBootstrapFromFeed =
+      feedAppBootstrapSrc !== undefined && NodeFS.existsSync(feedAppBootstrapSrc);
+
+    if (
+      !plan.needsWorktreeUpdate &&
+      !plan.fleet.anyHostToSync &&
+      !plan.ciHosts.anyHostToSync &&
+      !canBootstrapFromFeed
+    ) {
+      const skipDetail =
+        plan.updateFeed?.action === "skip" && plan.updateFeed.detail
+          ? ` (${plan.updateFeed.detail})`
+          : plan.appImage.action === "skip" && plan.appImage.detail
+            ? ` (${plan.appImage.detail})`
+            : "";
+      log(`marscode-sync: nothing to rebuild at ${headSha.slice(0, 10)}${skipDetail}`);
       syncDesignScan();
       return;
     }
@@ -174,6 +207,7 @@ export function runSync(options: SyncCliOptions): void {
     const nextParitySkips: Record<string, string> = { ...state.paritySkips };
     let nextInstallSha = state.installSha;
     let nextFleetArtifact = state.fleetArtifact;
+    let nextUpdateFeed = state.updateFeed;
     const nextFleetHosts: Record<string, FleetHostSyncRecord> = { ...state.fleetHosts };
     const nextCiHosts: Record<string, string> = { ...state.ciHosts };
     const persist = (): void => {
@@ -183,6 +217,7 @@ export function runSync(options: SyncCliOptions): void {
         targets: nextTargets,
         ...(Object.keys(nextParitySkips).length > 0 ? { paritySkips: nextParitySkips } : {}),
         ...(nextFleetArtifact ? { fleetArtifact: nextFleetArtifact } : {}),
+        ...(nextUpdateFeed ? { updateFeed: nextUpdateFeed } : {}),
         ...(Object.keys(nextFleetHosts).length > 0 ? { fleetHosts: nextFleetHosts } : {}),
         ...(Object.keys(nextCiHosts).length > 0 ? { ciHosts: nextCiHosts } : {}),
       });
@@ -308,38 +343,44 @@ export function runSync(options: SyncCliOptions): void {
       }
     }
 
-    if (plan.appImage.action === "build") {
-      const tmpDir = NodePath.join(options.dataRoot, ".tmp");
-      NodeFS.mkdirSync(tmpDir, { recursive: true });
-      try {
-        const desktopEnv = buildDesktopArtifactEnv(toolEnv, {
+    const desktopTmpDir = NodePath.join(options.dataRoot, ".tmp");
+    const publishedFeedArtifact = runDesktopAndFeedPhase({
+      updateFeed,
+      updateFeedDecision: plan.updateFeed,
+      appImageDecision: plan.appImage,
+      fleetHosts,
+      primary: options.primary,
+      worktree: syncWorktree,
+      dataRoot: options.dataRoot,
+      headSha,
+      previousArtifact: nextFleetArtifact,
+      previousFeed: nextUpdateFeed,
+      appImagePath,
+      appShaPath,
+      installApp: options.installApp,
+      bootstrapFeedSrc: canBootstrapFromFeed ? feedAppBootstrapSrc : undefined,
+      buildEnv: () =>
+        buildDesktopArtifactEnv(toolEnv, {
           homeDir,
-          tmpDir,
+          tmpDir: desktopTmpDir,
           hostGlibcVersion: detectHostGlibcVersion(),
-        });
-        runChecked("vp", ["run", "dist:desktop:linux"], {
-          cwd: syncWorktree,
-          env: desktopEnv,
-          inheritStdio: true,
-        });
-        const builtArtifact = findBuiltAppImage(syncWorktree);
-        validateAndSwapAppImage({
-          sourcePath: builtArtifact,
-          destPath: appImagePath,
-          shaPath: appShaPath,
-          sha: headSha,
-        });
+        }),
+      log,
+      runner: { runCmd, runChecked },
+      onFeedPublished: (artifact, feed, feedHostRecords) => {
+        nextFleetArtifact = artifact;
+        nextUpdateFeed = feed;
+        nextTargets[APP_IMAGE_TARGET_ID] = headSha;
+        for (const [hostName, record] of feedHostRecords) {
+          nextFleetHosts[hostName] = record;
+        }
+        persist();
+      },
+      onLegacyAppInstalled: () => {
         nextTargets[APP_IMAGE_TARGET_ID] = headSha;
         persist();
-        log(`marscode-sync: installed ${appImagePath} at ${headSha.slice(0, 10)}`);
-      } finally {
-        NodeFS.rmSync(tmpDir, { recursive: true, force: true });
-      }
-    } else if (plan.appImage.reason === "burst-coalesced") {
-      log(`marscode-sync: deferred AppImage rebuild (${plan.appImage.detail})`);
-    } else if (plan.appImage.reason === "non-desktop-host") {
-      log(`marscode-sync: skipped AppImage (${plan.appImage.detail})`);
-    }
+      },
+    });
 
     if (plan.fleet.anyHostToSync) {
       const fleetTmp = NodePath.join(options.dataRoot, ".tmp");
@@ -353,6 +394,8 @@ export function runSync(options: SyncCliOptions): void {
           dataRoot: options.dataRoot,
           headSha,
           previousArtifact: nextFleetArtifact,
+          prebuiltArtifact: publishedFeedArtifact,
+          preferredVersion: nextUpdateFeed?.sha === headSha ? nextUpdateFeed.version : undefined,
           env: buildDesktopArtifactEnv(toolEnv, {
             homeDir,
             tmpDir: fleetTmp,
@@ -382,6 +425,15 @@ export function runSync(options: SyncCliOptions): void {
       }
     }
     if (plan.appImage.action === "skip" && plan.appImage.reason === "unchanged") {
+      nextTargets[APP_IMAGE_TARGET_ID] = headSha;
+      advanced = true;
+    }
+    if (
+      plan.updateFeed?.action === "skip" &&
+      plan.updateFeed.reason === "unchanged" &&
+      nextUpdateFeed
+    ) {
+      nextUpdateFeed = { ...nextUpdateFeed, sha: headSha };
       nextTargets[APP_IMAGE_TARGET_ID] = headSha;
       advanced = true;
     }

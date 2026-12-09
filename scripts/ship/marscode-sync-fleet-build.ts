@@ -56,6 +56,7 @@ export function ensureLinuxServerArchive(input: {
   readonly worktree: string;
   readonly dataRoot: string;
   readonly headSha: string;
+  readonly version?: string | undefined;
   readonly previousArtifact?: FleetArtifactRecord | undefined;
   readonly env: Readonly<Record<string, string>>;
   readonly log: (message: string) => void;
@@ -63,8 +64,10 @@ export function ensureLinuxServerArchive(input: {
   readonly runner: CommandRunner;
 }): FleetArtifactRecord {
   const sha = assertValidSha(input.headSha);
+  const requestedVersion = input.version ? assertValidVersion(input.version) : undefined;
   if (
     input.previousArtifact?.sha === sha &&
+    (requestedVersion === undefined || input.previousArtifact.version === requestedVersion) &&
     NodeFS.existsSync(input.previousArtifact.archivePath)
   ) {
     input.log(
@@ -74,17 +77,18 @@ export function ensureLinuxServerArchive(input: {
   }
 
   const version = assertValidVersion(
-    chooseFleetVersion({
-      desktopVersion: readDesktopVersionAtSha({
-        primary: input.primary,
-        worktree: input.worktree,
-        headSha: sha,
-        runner: input.runner,
+    requestedVersion ??
+      chooseFleetVersion({
+        desktopVersion: readDesktopVersionAtSha({
+          primary: input.primary,
+          worktree: input.worktree,
+          headSha: sha,
+          runner: input.runner,
+        }),
+        previousVersion: input.previousArtifact?.version,
+        date: input.date ?? utcDate(),
+        minSeq: input.date === undefined ? utcSecondsOfDay() : undefined,
       }),
-      previousVersion: input.previousArtifact?.version,
-      date: input.date ?? utcDate(),
-      minSeq: input.date === undefined ? utcSecondsOfDay() : undefined,
-    }),
   );
 
   const artifactsRoot = NodePath.join(input.dataRoot, "fleet-artifacts");

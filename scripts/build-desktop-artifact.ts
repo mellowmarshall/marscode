@@ -2738,6 +2738,30 @@ export function resolveDesktopRuntimeDependencies(
   );
 }
 
+export const resolveGenericFeedPublishConfig = Effect.fn("resolveGenericFeedPublishConfig")(
+  function* (updateChannel: "latest" | "nightly") {
+    const rawUrl = Option.getOrUndefined(
+      yield* Config.String("T3CODE_DESKTOP_UPDATE_FEED_URL").pipe(Config.option),
+    )?.trim();
+    if (!rawUrl || /\s/.test(rawUrl)) return undefined;
+    const parsed = URL.parse(rawUrl);
+    if (
+      !parsed ||
+      parsed.protocol !== "https:" ||
+      parsed.hostname.length === 0 ||
+      parsed.username.length > 0 ||
+      parsed.password.length > 0
+    ) {
+      return undefined;
+    }
+    return {
+      provider: "generic" as const,
+      url: rawUrl.replace(/\/+$/, ""),
+      ...(updateChannel === "nightly" ? { channel: "nightly" as const } : {}),
+    };
+  },
+);
+
 export const resolveGitHubPublishConfig = Effect.fn("resolveGitHubPublishConfig")(function* (
   updateChannel: "latest" | "nightly",
 ) {
@@ -2863,7 +2887,12 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
   // Missing publish config infers a GitHub feed from tokens; staging has no repository, so manifest generation would crash.
   buildConfig.publish = null;
   if (!isDesktopPreviewVersion(version)) {
-    const publishConfig = yield* resolveGitHubPublishConfig(updateChannel);
+    const rawGenericFeedUrl = Option.getOrUndefined(
+      yield* Config.String("T3CODE_DESKTOP_UPDATE_FEED_URL").pipe(Config.option),
+    )?.trim();
+    const publishConfig = rawGenericFeedUrl
+      ? yield* resolveGenericFeedPublishConfig(updateChannel)
+      : yield* resolveGitHubPublishConfig(updateChannel);
     if (publishConfig) {
       buildConfig.publish = [publishConfig];
     } else if (mockUpdates) {

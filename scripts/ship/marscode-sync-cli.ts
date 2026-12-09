@@ -11,6 +11,7 @@ export interface SyncCliOptions {
   readonly skipBuild: boolean;
   readonly skipStage: boolean;
   readonly skipApp: boolean;
+  readonly installApp: boolean;
   readonly skipFleet: boolean;
   readonly fleetConfigPath: string;
   readonly skipCiHosts: boolean;
@@ -43,11 +44,12 @@ export function formatUsage(): string {
     "  --skip-build          Skip vp pack for prebuilt CLI bundles",
     "  --skip-stage          Skip ship-queue version stage/prune",
     "  --skip-app            Skip desktop AppImage target",
-    "  --skip-fleet          Skip fleet rollout to configured SSH hosts",
+    "  --install-app         Also install MarsCode-main.AppImage directly when updateFeed is active",
+    "  --skip-fleet          Skip fleet rollout and update-feed publishing (from fleet-deploy.json)",
     "  --fleet-config FILE   Path to local fleet-deploy.json (default: <prefix>/lib/marscode/fleet-deploy.json)",
     "  --skip-ci-hosts       Skip syncing MarsCode CI payload to remote CI hosts",
     "  --ci-hosts-config FILE Path to local ci-hosts.json (default: <prefix>/lib/marscode/ci-hosts.json)",
-    "  --only CSV            Comma-separated target IDs (e.g. ship-queue,app,fleet,ci-hosts,<host>)",
+    "  --only CSV            Comma-separated target IDs (e.g. ship-queue,app,update-feed,fleet,ci-hosts,<host>)",
     "  --primary DIR         Primary git repository path",
     "  --data-root DIR       Persistent data/worktree root for sync-worktree, state, and lock",
     "  --target-sha SHA      Git commit or ref to sync (defaults to SHIP_QUEUE_BASE_SHA or HEAD)",
@@ -135,6 +137,7 @@ export function parseCliArgs(argv: ReadonlyArray<string>, cwd = process.cwd()): 
   let skipBuild = false;
   let skipStage = false;
   let skipApp = false;
+  let installApp = false;
   let skipFleet = false;
   let fleetConfigArg: string | undefined;
   let skipCiHosts = false;
@@ -169,6 +172,9 @@ export function parseCliArgs(argv: ReadonlyArray<string>, cwd = process.cwd()): 
         break;
       case "--skip-app":
         skipApp = true;
+        break;
+      case "--install-app":
+        installApp = true;
         break;
       case "--skip-fleet":
         skipFleet = true;
@@ -266,6 +272,7 @@ export function parseCliArgs(argv: ReadonlyArray<string>, cwd = process.cwd()): 
     skipBuild,
     skipStage,
     skipApp,
+    installApp,
     skipFleet,
     fleetConfigPath: resolvedFleetConfigPath,
     skipCiHosts,
