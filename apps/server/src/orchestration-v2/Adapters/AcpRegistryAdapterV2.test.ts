@@ -1769,7 +1769,12 @@ describe("AcpRegistryAdapterV2", () => {
               ordinal === 1
                 ? t3AcpPromptWithInstructions({
                     prompt: "test prompt",
-                    state: { interactionMode: "default", hasT3Mcp: false, hasDeviceTools: false },
+                    state: {
+                      interactionMode: "default",
+                      hasT3Mcp: false,
+                      hasDeviceTools: false,
+                      hasBrowserTools: false,
+                    },
                   })
                 : "test prompt",
           },
@@ -2477,9 +2482,10 @@ describe("AcpRegistryAdapterV2", () => {
           },
         ],
       );
-      const { threadId, modelSelection, runtimePolicy } = session.turnInput(1);
+      const { modelSelection, runtimePolicy } = session.turnInput(1);
+      const replacementThreadId = ThreadId.make("thread-hermes-replacement");
       const replaceThread = {
-        threadId,
+        threadId: replacementThreadId,
         modelSelection,
         runtimePolicy,
         forceNewNativeThread: true,
@@ -2487,7 +2493,11 @@ describe("AcpRegistryAdapterV2", () => {
       const pendingWork = session.runtime.hasPendingBackgroundWork ?? Effect.succeed(false);
       assert.isFalse(yield* pendingWork);
       const providerThread = yield* session.runtime.ensureThread(replaceThread);
-      yield* session.runtime.startTurn({ ...session.turnInput(1), providerThread });
+      yield* session.runtime.startTurn({
+        ...session.turnInput(1),
+        threadId: replacementThreadId,
+        providerThread,
+      });
       assert.equal((yield* session.terminal).status, "completed");
 
       gate.release("process-exit");

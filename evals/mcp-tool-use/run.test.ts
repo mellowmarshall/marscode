@@ -1754,7 +1754,7 @@ it.effect("fails preview calls with T3's errors when browser access is off or a 
     });
     const status = yield* answer(unsupported, "preview_status");
     assert.isUndefined(status.is_error);
-    assert.include(String(status.content), '"available":false');
+    assert.include(String(status.content), '"available":true');
     // A sequence mock answers each call with its next result, then repeats the last.
     const flow = makeSample(browserCase("br-flow-qa-missing-cli"), base);
     flow.tools.push({ name: "mcp__t3-code__preview_snapshot" });
