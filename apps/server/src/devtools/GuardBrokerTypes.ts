@@ -196,8 +196,14 @@ export function planOnceGrantKey(
 
 export const OSV_WAIVER_KEY_PREFIX = "osv\0";
 
-export function osvWaiverGrantKey(cwd: string, threadId: string, osvWaiverKey: string): string {
-  return `${OSV_WAIVER_KEY_PREFIX}${canonicalCwd(cwd)}\0${threadId}\0${osvWaiverKey}`;
+export function osvWaiverGrantKey(
+  guard: string,
+  digest: string,
+  cwd: string,
+  threadId: string,
+  osvWaiverKey: string,
+): string {
+  return `${OSV_WAIVER_KEY_PREFIX}${guard}\0${digest}\0${canonicalCwd(cwd)}\0${threadId}\0${osvWaiverKey}`;
 }
 
 export function jobOnceGrantKey(
@@ -245,7 +251,13 @@ export function buildPlanOnceEntries(input: {
 
 export function onceStorageKey(grant: StoredOnceGrant): string {
   if (grant.osvWaiverKey) {
-    return osvWaiverGrantKey(grant.cwd, grant.threadId, grant.osvWaiverKey);
+    return osvWaiverGrantKey(
+      grant.guard,
+      grant.argvSha256,
+      grant.cwd,
+      grant.threadId,
+      grant.osvWaiverKey,
+    );
   }
   if (grant.jobId && grant.actionDigest) {
     return jobOnceGrantKey(grant.guard, grant.actionDigest, grant.cwd, grant.threadId, grant.jobId);

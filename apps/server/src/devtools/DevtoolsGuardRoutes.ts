@@ -45,7 +45,17 @@ function listOpenShipJobs(queueRoot: string) {
   for (const id of listJobIds(queueRoot, { open: true })) {
     const job = readJob(queueRoot, id);
     if (!job || isEnded(job)) continue;
-    out.push(job);
+    out.push({
+      id: job.id,
+      repo: job.repo,
+      worktree: job.worktree,
+      ...(job.thread_id ? { thread_id: job.thread_id } : {}),
+      state: job.state,
+      ...(job.waiting_for ? { waiting_for: job.waiting_for } : {}),
+      ...(job.waiting_since ? { waiting_since: job.waiting_since } : {}),
+      ...(job.submitted_at ? { submitted_at: job.submitted_at } : {}),
+      ...(job.deps_expires_at ? { deps_expires_at: job.deps_expires_at } : {}),
+    });
   }
   return out;
 }

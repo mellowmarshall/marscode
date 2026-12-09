@@ -118,8 +118,8 @@ export function resolveGitRepoRoot(rawCwd: string): string {
   return "";
 }
 
-/** Resolves the repository slug from `.git` / `commondir` `origin` remote (or common dir basename). */
-export function resolveGitRepoSlug(repoRoot: string): string {
+/** Resolves the authoritative `origin` remote slug from `.git`/`commondir` config (empty if no origin remote). */
+export function resolveGitOriginSlug(repoRoot: string): string {
   if (!repoRoot) return "";
   try {
     const dotGit = NodePath.join(repoRoot, ".git");
@@ -143,13 +143,9 @@ export function resolveGitRepoSlug(repoRoot: string): string {
       const slug = urlMatch?.[1] ? normalizeRepoSlug(urlMatch[1].trim()) : "";
       if (slug) return slug;
     }
-    const commonBase =
-      NodePath.basename(commonDir) === ".git"
-        ? NodePath.basename(NodePath.dirname(commonDir))
-        : NodePath.basename(repoRoot);
-    return normalizeRepoSlug(commonBase);
+    return "";
   } catch {
-    return normalizeRepoSlug(NodePath.basename(repoRoot));
+    return "";
   }
 }
 
@@ -432,8 +428,12 @@ export class GuardTaskGrants {
     if (!targetRepo || !rootPath) return 0;
     let removed = 0;
     for (const [id, grant] of this.grants) {
-      if (grant.isDeployGrant) continue;
-      if (grant.repo !== targetRepo || !grant.cwd) continue;
+      if (grant.isDeployGrant || !grant.cwd) continue;
+      const repoMatches =
+        grant.repo === targetRepo ||
+        grant.repo.endsWith(`/${targetRepo}`) ||
+        targetRepo.endsWith(`/${grant.repo}`);
+      if (!repoMatches && !grant.worktreeScoped) continue;
       if (isPathWithin(grant.cwd, rootPath)) {
         this.grants.delete(id);
         removed += 1;

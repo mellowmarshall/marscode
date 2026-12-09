@@ -156,6 +156,17 @@ async function handleGuardProtocolMessage(
     writeAndCloseSocket(socket, { ok: false, error: parsedOsv.error });
     return;
   }
+  if (
+    parsedOsv.advisories &&
+    parsedOsv.advisories.length > 0 &&
+    (validated.guard !== "ship-queue" || typeof msg.job_id !== "string" || !msg.job_id.trim())
+  ) {
+    writeAndCloseSocket(socket, {
+      ok: false,
+      error: "OSV advisory waivers require guard 'ship-queue' and a verified job_id",
+    });
+    return;
+  }
 
   const parsedPlan = msg.plan === undefined ? null : parsePlanEntries(msg.plan);
   if (parsedPlan && !parsedPlan.ok) {
@@ -266,11 +277,15 @@ async function handleGuardProtocolMessage(
     : "";
   const matchedOnce = deploy
     ? null
-    : osvWaiverKey
-      ? (ctx.store.lookupOsvWaiver(cwd, effectiveThreadId, osvWaiverKey) ??
-        (jobId
-          ? ctx.store.lookupJobOnce(validated.guard, jobActionDigest, cwd, effectiveThreadId, jobId)
-          : null))
+    : osvWaiverKey && jobId && validated.guard === "ship-queue"
+      ? (ctx.store.lookupOsvWaiver(
+          validated.guard,
+          validated.digest,
+          cwd,
+          effectiveThreadId,
+          osvWaiverKey,
+        ) ??
+        ctx.store.lookupJobOnce(validated.guard, jobActionDigest, cwd, effectiveThreadId, jobId))
       : jobId
         ? ctx.store.lookupJobOnce(validated.guard, jobActionDigest, cwd, effectiveThreadId, jobId)
         : ctx.store.lookupOnce(validated.guard, validated.digest, cwd, effectiveThreadId);

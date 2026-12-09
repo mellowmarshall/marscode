@@ -150,15 +150,19 @@ export class GuardGrantStore {
   }
 
   lookupOsvWaiver(
+    guard: string,
+    digest: string,
     cwd: string,
     threadId: string,
     osvWaiverKey: string,
   ): { readonly key: string; readonly grant: StoredOnceGrant } | null {
-    if (!threadId || !osvWaiverKey) return null;
+    if (!guard || !digest || !threadId || !osvWaiverKey) return null;
     this.pruneExpiredOnce();
-    const key = osvWaiverGrantKey(cwd, threadId, osvWaiverKey);
+    const key = osvWaiverGrantKey(guard, digest, cwd, threadId, osvWaiverKey);
     const exact = this.preapproved.get(key);
-    return exact ? { key, grant: exact } : null;
+    return exact && exact.guard === guard && exact.argvSha256 === digest
+      ? { key, grant: exact }
+      : null;
   }
 
   revokeOsvWaiversByWorktree(worktree: string): number {

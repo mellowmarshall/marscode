@@ -1,8 +1,10 @@
 // @effect-diagnostics nodeBuiltinImport:off globalTimers:off globalDate:off - Helpers for GuardSocketProtocol (control ops, task grants, OSV waivers, pending enqueue, task replies).
 import * as NodeCrypto from "node:crypto";
 import type * as NodeNet from "node:net";
+import * as NodePath from "node:path";
 
 import type { GuardDeployRequestSpec } from "@t3tools/guard-protocol/deploy-request";
+import { normalizeRepoSlug } from "@t3tools/guard-protocol/digests";
 import { planEntryDigest } from "@t3tools/guard-protocol/plan";
 import {
   sanitizeText,
@@ -24,7 +26,11 @@ import { SYSTEM_JOB_THREAD_ID } from "./GuardJobBindings.ts";
 import { verifyQueueWorkerMergedJob } from "./GuardQueueWorker.ts";
 import { attachPendingSocketClose, writeAndCloseSocket } from "./GuardSocketFraming.ts";
 import type { GuardProtocolContext } from "./GuardSocketProtocol.ts";
-import { resolveGitRepoRoot, resolveGitRepoSlug, type StoredTaskGrant } from "./GuardTaskGrants.ts";
+import {
+  resolveGitOriginSlug,
+  resolveGitRepoRoot,
+  type StoredTaskGrant,
+} from "./GuardTaskGrants.ts";
 
 const MAX_OSV_ADVISORIES = 64;
 const OSV_ADVISORY_RE = /^[A-Za-z0-9._:@/-]{3,160}$/;
@@ -305,7 +311,9 @@ export function enqueuePendingGuardRequest(input: {
     TASK_CAPABLE_GUARDS.has(guard.trim().toLowerCase());
   const upgradeRepoRoot = isTaskUpgradeCandidate ? resolveGitRepoRoot(cwd) : "";
   const taskUpgradeRepo = upgradeRepoRoot
-    ? input.reqRepo || resolveGitRepoSlug(upgradeRepoRoot)
+    ? resolveGitOriginSlug(upgradeRepoRoot) ||
+      input.reqRepo ||
+      normalizeRepoSlug(NodePath.basename(upgradeRepoRoot))
     : "";
   const taskUpgradeEligible = Boolean(taskUpgradeRepo);
   const request: PendingGuardRequest = {

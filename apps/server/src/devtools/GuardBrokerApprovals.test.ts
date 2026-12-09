@@ -708,15 +708,20 @@ describe("GuardGrantBroker owner approvals", () => {
     const wtB = NodePath.join(dir, "wt-b");
     NodeFS.mkdirSync(NodePath.join(wtA, ".git"), { recursive: true });
     NodeFS.mkdirSync(NodePath.join(wtB, ".git"), { recursive: true });
+    NodeFS.writeFileSync(
+      NodePath.join(wtA, ".git", "config"),
+      '[remote "origin"]\n\turl = git@github.com:example-org/example-app.git\n',
+    );
 
     const pending = nextPending();
+    // Even if caller supplies a spoofed repo name, server-resolved origin remote wins.
     const reply = rpc(socketPath, {
       v: 2,
       op: "request",
       guard: "fly-deploy",
       command: ["fly", "deploy", "-a", "demo-api"],
       cwd: wtA,
-      repo: "example-org/example-app",
+      repo: "spoofed-org/other-app",
       proposed_reason: "deploy demo-api to staging",
       refusal: "fly deploy requires owner approval",
     });
@@ -858,6 +863,69 @@ describe("GuardGrantBroker owner approvals", () => {
         })
       ).ok,
     ).toBe(true);
+
+    // Negative security checks (P0): an approved OSV waiver NEVER authorizes other guards,
+    // non-worker callers, or a different branch/command even with the same advisory list.
+    Object.assign(peer, { threadId: "thread-osv", pid: SUBMIT_PID });
+    const otherGuard = await rpc(socketPath, {
+      v: 2,
+      op: "use",
+      guard: "git",
+      command: ["git", "push", "--force"],
+      cwd: worktree,
+      osv_advisories: advisories,
+    });
+    expect(otherGuard.ok).toBe(false);
+    expect(otherGuard.error).toContain("ship-queue");
+
+    const agentNoJob = await rpc(socketPath, {
+      v: 2,
+      op: "use",
+      guard: "ship-queue",
+      command,
+      cwd: worktree,
+      osv_advisories: advisories,
+    });
+    expect(agentNoJob.ok).toBe(false);
+
+    const otherBranchJob = createJob(
+      queueRoot,
+      {
+        repo: "example-org/example-repo",
+        primary: worktree,
+        worktree,
+        branch: "feat/different-branch",
+        base_branch: "main",
+        remote: "origin",
+        title: "other branch",
+        head_sha: "f".repeat(40),
+        action_digest: waiverDigest,
+      },
+      "body\n",
+      nowClock,
+    ).id;
+    expect(
+      (
+        await rpc(socketPath, {
+          v: 2,
+          op: "bind_job",
+          job_id: otherBranchJob,
+          cwd: worktree,
+          branch: "feat/different-branch",
+        })
+      ).ok,
+    ).toBe(true);
+    Object.assign(peer, { threadId: "", pid: workerPid });
+    const otherBranchCheck = await rpc(socketPath, {
+      v: 2,
+      op: "check",
+      guard: "ship-queue",
+      command: ["ship-queue", "submit", worktree, "feat/different-branch"],
+      cwd: worktree,
+      job_id: otherBranchJob,
+      osv_advisories: advisories,
+    });
+    expect(otherBranchCheck.ok).toBe(false);
 
     // Merge revokes the OSV waiver for this worktree immediately.
     const { updateJob } = await import("@t3tools/ship-queue/jobStore");
