@@ -14,6 +14,7 @@ import {
   DEP_DAY_S,
   DEP_REPO_NAME_RE,
   depFilesEqual,
+  isAdvisoriesCoveredByActiveDefer,
   isReportCoveredByActiveDefer,
   type DepReportRecord,
   type DepRepoState,
@@ -424,6 +425,27 @@ export function evaluateDepsGate(input: {
       allowed: false,
       reason: state.report?.id ? `decision_required:${state.report.id}` : "scan_required",
     };
+  } finally {
+    store.close();
+  }
+}
+
+export function isRepoAdvisoriesDeferred(input: {
+  readonly queueRoot: string;
+  readonly repo: string;
+  readonly advisories: ReadonlyArray<string>;
+  readonly nowEpochSec?: (() => number) | undefined;
+}): boolean {
+  if (input.advisories.length === 0) return false;
+  const now = nowSec(input.nowEpochSec);
+  const repoKey = normalizeDepRepoKey(input.repo);
+  const store = new SqliteDepsStore(input.queueRoot);
+  try {
+    store.importLegacyJsonIfNeeded(now);
+    const state = store.getRepoState(repoKey);
+    return state !== null && isAdvisoriesCoveredByActiveDefer(state, input.advisories, now);
+  } catch {
+    return false;
   } finally {
     store.close();
   }

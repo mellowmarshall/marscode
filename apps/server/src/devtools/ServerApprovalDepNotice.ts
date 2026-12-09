@@ -40,7 +40,9 @@ export function formatBranchUpgradeInstruction(
     cancelledJobIds.length > 0
       ? `Cancelled waiting ship-queue job${cancelledJobIds.length > 1 ? "s" : ""}: ${cancelledJobIds.join(", ")} so the un-upgraded commit does not ship. `
       : "";
-  return `Ship Queue branch dependency hold (${reportLabel}): the owner approved upgrading the blocked dependencies in this branch:\n${items.join("\n")}${vulnLine}\n${cancelNote}Apply these updates in this branch, verify tests, commit, and resubmit.`;
+  const detailLines = [...items];
+  if (vulnLine) detailLines.push(vulnLine.trim());
+  return `Ship Queue dependency hold (${reportLabel}): the owner chose Update for the blocked dependencies in this branch:\n${detailLines.join("\n")}\n${cancelNote}Apply these updates or resolve the listed advisories in this branch, verify tests, commit, and resubmit.`;
 }
 
 export function formatDepDeferNotice(

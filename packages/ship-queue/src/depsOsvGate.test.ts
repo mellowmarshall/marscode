@@ -6,6 +6,7 @@ import * as NodePath from "node:path";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import { autoApproveDueDepReports } from "./depsAutoUpdate.ts";
+import { decideShipQueueDeps } from "./depsEngine.ts";
 import {
   findIntroducedVulnerabilities,
   formatOsvFinding,
@@ -556,5 +557,144 @@ describe("depsOsv and houseOsvGate", () => {
     waiverGranted = true;
     const resumed = await houseStages(modalDeps, created.record, baseWithConfig);
     expect(resumed).toEqual({ kind: "pass" });
+  });
+
+  it("marks vulnerability-only reports pending and honors active 24h dependency defers in houseStages without a second 30m OSV waiver modal (#665)", async () => {
+    const root = mkTemp("sq-unified-osv-665-");
+    const queueRoot = NodePath.join(root, "queue");
+    const { dir, baseSha } = makeGitRepo(root);
+    NodeFS.writeFileSync(NodePath.join(dir, "package.json"), '{"name":"demo","version":"1.0.0"}\n');
+    git(dir, ["add", "package.json"]);
+    git(dir, ["commit", "-m", "add package.json"]);
+    const headSha = git(dir, ["rev-parse", "HEAD"]);
+    writeRegistration(queueRoot, "example/unified", {
+      primary: dir,
+      remoteUrl: "https://github.com/example/unified.git",
+    });
+
+    const nowMs = Date.parse("2026-12-09T12:00:00.000Z");
+    const nowSec = Math.floor(nowMs / 1000);
+    const blockingVuln: DepVulnerabilitySummary = {
+      id: "GHSA-unified-1",
+      aliases: ["CVE-2026-99999"],
+      packageName: "demo-pkg",
+      packageVersion: "1.0.0",
+      ecosystem: "npm",
+      sourcePath: "package.json",
+      maxSeverity: "8.1",
+      summary: "Critical flaw",
+    };
+
+    // 1. defaultScanRepo with updates: [] and a blocking vulnerability produces status="pending", NOT "clean".
+    const report = await defaultScanRepo({
+      queueRoot,
+      repo: "example_unified",
+      checkout: dir,
+      checkoutRef: headSha,
+      nowEpochSec: nowSec,
+      run: nodeProcessRunner,
+      lookup: async () => ({ updates: [], incomplete: [] }),
+      osvScan: async () => ({ ok: true, findings: [blockingVuln] }),
+    });
+    expect(report.status).toBe("pending");
+    expect(report.updates).toEqual([]);
+    expect(report.vulnerabilities?.map((v) => v.id)).toEqual(["GHSA-unified-1"]);
+
+    // 2. Persist report and defer it for 24h via decideShipQueueDeps("reject").
+    const store = new SqliteDepsStore(queueRoot);
+    try {
+      store.saveRepoState(
+        {
+          repo: "example_unified",
+          holding: true,
+          holdingSince: nowSec - 60,
+          report,
+        },
+        nowSec,
+      );
+    } finally {
+      store.close();
+    }
+
+    const deferred = await decideShipQueueDeps(
+      {
+        queueRoot,
+        nowEpochSec: () => nowSec,
+        requestOwnerApproval: async () => ({ ok: true }),
+        run: nodeProcessRunner,
+      },
+      { reportId: report.id, decision: "reject", cwd: dir },
+    );
+    expect(deferred.ok).toBe(true);
+
+    // 3. houseStages honors the active 24h defer for GHSA-unified-1@demo-pkg without requesting a duplicate 30m OSV waiver.
+    const created = createJob(
+      queueRoot,
+      {
+        repo: "example/unified",
+        primary: dir,
+        worktree: dir,
+        branch: "feat/unified",
+        base_branch: "main",
+        remote: "origin",
+        head_sha: headSha,
+        title: "Unified OSV defer",
+      },
+      "body\n",
+      { now: () => "2026-12-09T12:00:00.000Z" },
+    );
+    let waiverRequested = false;
+    const baseDeps = (advisories: ReadonlyArray<string>): ShipQueueDeps => ({
+      root: queueRoot,
+      run: nodeProcessRunner,
+      forge: {
+        findOpenPullRequest: async () => null,
+        createPullRequest: async () => ({ number: 1 }),
+        isPullRequestMerged: async () => false,
+        mergePullRequest: async () => ({ exitCode: 0, message: "" }),
+      },
+      guard: {
+        inspect: () => undefined,
+        check: async () => ({ ok: true }),
+        checkOsvWaiver: async () => ({ ok: false }),
+        requestOsvWaiver: async () => {
+          waiverRequested = true;
+          return { ok: true, requestId: "req-dup-waiver" };
+        },
+      },
+      secretScan: async () => [],
+      vulnerabilityScan: async () => ({
+        kind: "fail",
+        reason: "house_osv_scan",
+        log: `blocked: ${advisories.join(", ")}`,
+        advisories,
+      }),
+      hygieneScan: async () => ({ kind: "pass", log: "hygiene: clean\n" }),
+      commentHygieneScan: async () => ({ ok: true }),
+      clock: { now: () => "2026-12-09T12:05:00.000Z" },
+      isProcessAlive: () => false,
+      self: { pid: process.pid, startTicks: "1" },
+      watcherWaitMs: 60_000,
+    });
+
+    const passed = await houseStages(
+      baseDeps(["GHSA-unified-1@demo-pkg"]),
+      created.record,
+      baseSha,
+    );
+    expect(passed).toEqual({ kind: "pass" });
+    expect(waiverRequested).toBe(false);
+    expect(readLog(queueRoot, created.id)).toContain(
+      "OSV advisories covered by active 24h dependency defer: GHSA-unified-1@demo-pkg",
+    );
+
+    // 4. An undeferred advisory STILL triggers the fail-closed waiver gate.
+    const blocked = await houseStages(
+      baseDeps(["GHSA-other-2@other-pkg"]),
+      created.record,
+      baseSha,
+    );
+    expect(blocked.kind).toBe("action");
+    expect(waiverRequested).toBe(true);
   });
 });

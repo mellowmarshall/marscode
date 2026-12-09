@@ -18,6 +18,7 @@ import {
   type PlaybookDeclarationApprovalDecision,
 } from "@t3tools/playbook/checks";
 
+import { isRepoAdvisoriesDeferred } from "./depsScan.ts";
 import {
   GITLEAKS_LEAKS_EXIT,
   resolveHouseGitleaksConfig,
@@ -443,12 +444,28 @@ export async function houseStages(
     if (osv.log) appendLog(deps.root, job.id, osv.log);
     if (osv.kind === "fail") {
       if (osv.advisories && osv.advisories.length > 0) {
-        const waiver = await checkOrRequestOsvWaiver(deps, job, osv.advisories);
-        if (waiver.kind === "action") return waiver.result;
-        if (waiver.kind === "waived") {
-          // Owner waived every blocking advisory; continue to hygiene.
+        const nowEpoch = Math.floor(Date.parse(deps.clock.now()) / 1000);
+        if (
+          isRepoAdvisoriesDeferred({
+            queueRoot: deps.root,
+            repo: job.repo,
+            advisories: osv.advisories,
+            nowEpochSec: Number.isFinite(nowEpoch) ? () => nowEpoch : undefined,
+          })
+        ) {
+          appendLog(
+            deps.root,
+            job.id,
+            `OSV advisories covered by active 24h dependency defer: ${osv.advisories.join(", ")}`,
+          );
         } else {
-          return { kind: "fail", reason: osv.reason };
+          const waiver = await checkOrRequestOsvWaiver(deps, job, osv.advisories);
+          if (waiver.kind === "action") return waiver.result;
+          if (waiver.kind === "waived") {
+            // Owner waived every blocking advisory; continue to hygiene.
+          } else {
+            return { kind: "fail", reason: osv.reason };
+          }
         }
       } else {
         return { kind: "fail", reason: osv.reason };

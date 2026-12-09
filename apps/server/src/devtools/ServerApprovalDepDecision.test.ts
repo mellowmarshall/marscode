@@ -306,14 +306,28 @@ describe("Branch dependency hold upgrade approval and thread delivery (#640)", (
         expect(card?.type).toBe("approval_request");
         if (card?.type === "approval_request") {
           expect(card.options?.map((o) => [o.decision, o.label])).toEqual([
-            ["decline", "Defer (24h) & ship"],
-            ["accept", "Approve upgrade"],
+            ["decline", "Defer (24h)"],
+            ["accept", "Update"],
           ]);
         }
 
-        // Threadless System Approvals view does NOT offer Approve upgrade or useless Rescan.
+        // Vulnerability-only hold (updates: []) offers the exact same unified 2-button card.
         const depRepo = listShipQueueDeps(queueRoot, () => nowSec).repos[0]!;
         const checkoutHold = depRepo.checkoutHolds?.[0] ?? depRepo;
+        const vulnOnlyPresented = presentDepHoldRequest(
+          { ...checkoutHold, updates: [] },
+          nowMs,
+          RuntimeRequestId.make("server-approval:dep:test-vuln-only"),
+          undefined,
+          { allowBranchUpgrade: true },
+        );
+        expect(vulnOnlyPresented.canApprove).toBe(true);
+        expect(vulnOnlyPresented.spec.options.map((o) => [o.decision, o.label])).toEqual([
+          ["decline", "Defer (24h)"],
+          ["accept", "Update"],
+        ]);
+
+        // Threadless System Approvals view does NOT offer Update or useless Rescan.
         const systemPresented = presentDepHoldRequest(
           checkoutHold,
           nowMs,
@@ -365,7 +379,7 @@ describe("Branch dependency hold upgrade approval and thread delivery (#640)", (
 
         const afterSnap = yield* projections.getThreadSnapshot(threadId);
         const delivered = afterSnap.projection.messages.find((m) =>
-          m.text.includes("the owner approved upgrading the blocked dependencies in this branch"),
+          m.text.includes("the owner chose Update for the blocked dependencies in this branch"),
         );
         expect(delivered).toBeDefined();
         expect(delivered!.text).toContain("Dockerfile: rust 1.95-bookworm → 1.100-bookworm");
