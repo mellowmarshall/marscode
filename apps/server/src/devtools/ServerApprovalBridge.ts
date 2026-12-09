@@ -75,6 +75,7 @@ export const startServerApprovalBridge = Effect.fn("ServerApprovalBridge.start")
   const earlyClosedGuards = new Map<string, "approved" | "denied" | "expired" | "disconnected">();
   const trackedDepsByHoldKey = new Map<string, TrackedDepApproval>();
   const trackedDepsByNativeId = new Map<RuntimeRequestId, TrackedDepApproval>();
+  const inFlightDepHolds = new Set<string>();
   const handledBranchUpgradeHolds = new Map<string, ReadonlySet<string>>();
   const depSyncLock = yield* Semaphore.make(1);
   const guardReconcileLock = yield* Semaphore.make(1);
@@ -322,11 +323,22 @@ export const startServerApprovalBridge = Effect.fn("ServerApprovalBridge.start")
         }
 
         for (const [holdKey, desired] of desiredByHoldKey.entries()) {
-          if (trackedDepsByHoldKey.has(holdKey) || handledBranchUpgradeHolds.has(holdKey)) {
+          if (
+            trackedDepsByHoldKey.has(holdKey) ||
+            handledBranchUpgradeHolds.has(holdKey) ||
+            inFlightDepHolds.has(holdKey)
+          ) {
             continue;
           }
           const threadId = yield* resolver.resolveTargetThread(desired.requestedThreadId);
-          if (threadId === null) continue;
+          if (
+            threadId === null ||
+            trackedDepsByHoldKey.has(holdKey) ||
+            handledBranchUpgradeHolds.has(holdKey) ||
+            inFlightDepHolds.has(holdKey)
+          ) {
+            continue;
+          }
           depOpenSeq += 1;
           const nativeId = RuntimeRequestId.make(`${holdKey}:${bootTag}:${depOpenSeq}`);
           const presented = presentDepHoldRequest(
@@ -405,8 +417,14 @@ export const startServerApprovalBridge = Effect.fn("ServerApprovalBridge.start")
 
     const trackedDep = trackedDepsByNativeId.get(respondInput.requestId);
     if (!trackedDep) return;
+    inFlightDepHolds.add(trackedDep.holdKey);
     trackedDepsByNativeId.delete(respondInput.requestId);
     trackedDepsByHoldKey.delete(trackedDep.holdKey);
+    let keepInFlightForBackgroundScan = false;
+    const releaseInFlight = () => {
+      inFlightDepHolds.delete(trackedDep.holdKey);
+      depWatcher.trigger();
+    };
 
     yield* respondToTrackedDepApproval({
       queueRoot,
@@ -418,11 +436,23 @@ export const startServerApprovalBridge = Effect.fn("ServerApprovalBridge.start")
       decision,
       approvedVia,
       onBranchUpgradeHandled: (key, jobIds) => handledBranchUpgradeHolds.set(key, new Set(jobIds)),
+      onBackgroundScanStart: () => {
+        keepInFlightForBackgroundScan = true;
+        return releaseInFlight;
+      },
       onSync: depWatcher.trigger,
       runFork: (effect) => {
         runFork(effect.pipe(Effect.ignore));
       },
-    });
+    }).pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          if (!keepInFlightForBackgroundScan) {
+            releaseInFlight();
+          }
+        }),
+      ),
+    );
   });
 
   const unregisterResponder =

@@ -8027,6 +8027,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     // Deliver background results to a running goal under the thread lock so it
     // can act on them before it ends. Never interrupt or restart a turn for one.
     const noticeKind = command.notification?.source.kind;
+    const serverSystemNotice = command.creationSource === "server" && noticeKind === "system";
     const goalNotice =
       command.creationSource === "server" &&
       (noticeKind === "command" ||
@@ -8043,7 +8044,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             (id) =>
               projection.subagents.find((task) => task.id === id)?.completionWake === "always",
           )
-        : noticeKind === "delegated_task" || goalNotice)
+        : noticeKind === "delegated_task" || serverSystemNotice || goalNotice)
     ) {
       const active = projection.runs.find((run) => run.status === "running");
       const providerThread = projection.providerThreads.find(
