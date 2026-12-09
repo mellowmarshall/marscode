@@ -1,7 +1,7 @@
 import { ProviderInstanceId, type ServerProvider } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import { resolveUnstartedThreadModelSelection } from "./unstartedThreadModel.ts";
+import { resolveUnstartedThreadModelSelection } from "./models.ts";
 
 const codex = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" };
 const claude = { instanceId: ProviderInstanceId.make("claudeAgent"), model: "claude-opus-4-6" };

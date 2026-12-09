@@ -3,7 +3,7 @@ import {
   formatComposerContextReference,
   replaceComposerContextReferences,
 } from "@t3tools/shared/composerContextReferences";
-import { findDiffExcerpt } from "@t3tools/shared/diffExcerpt";
+import { findDiffExcerpt } from "@t3tools/shared/reviewCommentFormat";
 
 import { formatReviewSelectedDiff, formatReviewSelectedRangeLabel } from "./reviewCommentSelection";
 import type { ReviewRenderableFile, ReviewRenderableLineRow } from "./reviewModel";

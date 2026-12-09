@@ -4,7 +4,7 @@ import {
   collectComposerContextReferences,
   replaceComposerContextReferences,
 } from "@t3tools/shared/composerContextReferences";
-import { diffChangeMarker } from "@t3tools/shared/diffExcerpt";
+import { diffChangeMarker } from "@t3tools/shared/reviewCommentFormat";
 
 import type { ReviewRenderableLineRow } from "./reviewModel";
 import { msg } from "gt-react-native";
