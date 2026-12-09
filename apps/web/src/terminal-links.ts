@@ -38,9 +38,8 @@ const FILE_PATH_PATTERN =
   /(?:~[\\/]|\.{1,2}[\\/]|\/|[A-Za-z]:[\\/]|\\\\)[^\s"'`<>]+|(?<![\p{L}\p{M}\p{N}._$+@-])[\p{L}\p{M}\p{N}._$+@-]+(?:(?:[\\/](?:[\p{L}\p{M}\p{N}._$+@-]|\[{1,2}[\p{L}\p{M}\p{N}._-]+\]{1,2}|\([\p{L}\p{M}\p{N}._-]+\)(?=[\\/]))+)+|\.\p{L}[\p{L}\p{M}\p{N}_-]*(?=:\d+:\d|\(\d+,\d+\):\s+(?:error|warning) TS\d+:))(?:(?::\d+){1,2}|\(\d+,\d+\)(?=:\s+(?:error|warning) TS\d+:))?/gu;
 const QUOTED_FILE_PATH_PATTERN =
   /(["'`])(?<path>(?:~[\\/]|\.{1,2}[\\/]|\/|[A-Za-z]:[\\/]|\\\\|[\p{L}\p{M}\p{N}._ -]+[\\/])[^\r\n]*?|[\p{L}\p{M}\p{N}._ -]+\.[\p{L}\p{M}\p{N}_-]+(?::\d+){0,2})\1(?<position>(?::\d+){0,2})/gu;
-const TRAILING_PUNCTUATION_PATTERN = /[.,;!?]+$/;
-// Paths also drop a trailing colon: compilers end `file:line:col:` with one.
-const TRAILING_PATH_PUNCTUATION_PATTERN = /[.,;:!?]+$/;
+// A trailing colon goes too: compilers end `file:line:col:` with one, and logs `GET <url>: 404`.
+const TRAILING_PUNCTUATION_PATTERN = /(?<![.,;:!?])[.,;:!?]+$/;
 // A question mark is legal in filenames; only exclude query-bearing request targets.
 const REQUEST_ROUTE_PATTERN =
   /(?:^|[\s"'`])(?:GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS|CONNECT|TRACE|proxying)\s+["'`]?(?:\/|[A-Za-z0-9_-]+\/)[^\s?]*\?\S*/g;
@@ -51,14 +50,12 @@ const SCHEME_URL_PATTERN = /(?<![A-Za-z\d+.-])[+-]?[A-Za-z][A-Za-z\d+.-]+:\/\/[^
 // path wholly inside the tail is dropped, so `src/contact@support.vue:12:3` keeps its link.
 const SCP_REMOTE_PATTERN = /(?<![\w.@-])[\w.-]+@[\w.-]+:[^\s"'`<>]+/gu;
 
-function trimClosingDelimiters(value: string, kind: TerminalLinkKind, emphasis: string): string {
-  const trailingPunctuation =
-    kind === "path" ? TRAILING_PATH_PUNCTUATION_PATTERN : TRAILING_PUNCTUATION_PATTERN;
-  const unpunctuated = value.replace(trailingPunctuation, "");
+function trimClosingDelimiters(value: string, emphasis: string): string {
+  const unpunctuated = value.replace(TRAILING_PUNCTUATION_PATTERN, "");
   // Only the marks that close `**https://example.com**` go; `https://example.com/?q=*` keeps its own.
   const closesEmphasis = emphasis.length > 0 && unpunctuated.endsWith(emphasis);
   const output = closesEmphasis
-    ? unpunctuated.slice(0, -emphasis.length).replace(trailingPunctuation, "")
+    ? unpunctuated.slice(0, -emphasis.length).replace(TRAILING_PUNCTUATION_PATTERN, "")
     : unpunctuated;
   if (output.length === 0) return output;
   let end = output.length;
@@ -75,9 +72,9 @@ function trimClosingDelimiters(value: string, kind: TerminalLinkKind, emphasis: 
   trimUnbalanced("(", ")");
   trimUnbalanced("[", "]");
   trimUnbalanced("{", "}");
-  const peeled = output.slice(0, end).replace(trailingPunctuation, "");
+  const peeled = output.slice(0, end).replace(TRAILING_PUNCTUATION_PATTERN, "");
   return !closesEmphasis && end < output.length && emphasis.length > 0 && peeled.endsWith(emphasis)
-    ? trimClosingDelimiters(peeled.slice(0, -emphasis.length), kind, "")
+    ? trimClosingDelimiters(peeled.slice(0, -emphasis.length), "")
     : peeled;
 }
 
@@ -148,7 +145,6 @@ function collectMatches(
       quotedPath === undefined
         ? trimClosingDelimiters(
             raw,
-            kind,
             emphasis || (raw.includes("*") ? openingEmphasisBefore(line, start) : ""),
           )
         : raw;
