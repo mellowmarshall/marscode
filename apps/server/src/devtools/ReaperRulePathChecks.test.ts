@@ -59,12 +59,31 @@ it("refuses git data, bare repos, and checkout contents, and allows untracked bu
   expect(await check(NodePath.join(repo, "build"))).toContain("contains tracked files");
   expect(await check(NodePath.join(repo, "target"))).toBeNull();
   expect(await check(NodePath.join(repo, "node_modules"))).toBeNull();
-  expect(await check(NodePath.join(repo, "rust-target"))).toBeNull();
-  expect(await check(NodePath.join(repo, "target-linux"))).toBeNull();
+  expect(await check(NodePath.join(repo, "deploy-target"))).toContain("inside git checkout");
   expect(await check(NodePath.join(repo, "cargo-target", "debug"))).toBeNull();
+  expect(await check(NodePath.join(repo, "cargo-target", "secrets"))).toContain(
+    "inside git checkout",
+  );
   expect(await check(NodePath.join(repo, "target", "debug", "deps"))).toBeNull();
   expect(await check(NodePath.join(repo, "cargo-target", ".git"))).toContain("git repository data");
   expect(await check(NodePath.join(repo, "src"), false)).toContain("inside git checkout");
+});
+
+it("allows custom *-target / target-* dirs in Cargo checkouts with Cargo.toml", async () => {
+  const cargoRepo = NodePath.join(home, "Dev", "cargo-app");
+  NodeFS.mkdirSync(NodePath.join(cargoRepo, "rust-target"), { recursive: true });
+  NodeFS.mkdirSync(NodePath.join(cargoRepo, "target-linux", "debug"), { recursive: true });
+  NodeFS.writeFileSync(NodePath.join(cargoRepo, "Cargo.toml"), '[package]\nname = "app"\n');
+  NodeChildProcess.execFileSync(
+    "git",
+    ["-c", "core.hooksPath=/dev/null", "-C", cargoRepo, "init", "-q"],
+    { env: { PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" } },
+  );
+  expect(await check(NodePath.join(cargoRepo, "rust-target"))).toBeNull();
+  expect(await check(NodePath.join(cargoRepo, "target-linux", "debug"))).toBeNull();
+  expect(await check(NodePath.join(cargoRepo, "target-linux", "secrets"))).toContain(
+    "inside git checkout",
+  );
 });
 
 it("refuses tracked files inside scoped cargo-target subpaths", async () => {
@@ -96,6 +115,9 @@ it("holds agent proposals under /data to a final build output, tmp, or cache nam
   expect(await check("/data/acme/tools/cert-cache")).toBeNull();
   expect(await check("/data/acme/app/cargo-target")).toBeNull();
   expect(await check("/data/acme/app/cargo-target/debug")).toBeNull();
+  expect(await check("/data/acme/app/cargo-target/secrets")).toContain(
+    "not build output, tmp, or cache",
+  );
   expect(await check("/data/acme/app/rust-target")).toBeNull();
   expect(await check("/data/acme/app/target-x86_64/debug")).toBeNull();
   expect(await check("/data/acme/proofs/w1/.lake")).toBeNull();
@@ -123,9 +145,21 @@ it("allows dedicated tool cache dirs under ~/.local/share and refuses non-cache 
   const toolHfCache = NodePath.join(home, ".local", "share", "mltool", "hf_cache");
   const keyrings = NodePath.join(home, ".local", "share", "keyrings");
   const toolData = NodePath.join(home, ".local", "share", "ship-queue", "database");
+  const cacheDb = NodePath.join(home, ".local", "share", "ship-queue", "cache_db");
+  const keyringCache = NodePath.join(home, ".local", "share", "keyrings", "my-cache");
+  const nestedUnderShareCache = NodePath.join(renovateCache, "sub");
   const topLevelShareCache = NodePath.join(home, ".local", "share", "cache");
   const liveDbFile = NodePath.join(renovateCache, "state.sqlite");
-  for (const dir of [renovateCache, toolHfCache, keyrings, toolData, topLevelShareCache]) {
+  for (const dir of [
+    renovateCache,
+    toolHfCache,
+    keyrings,
+    toolData,
+    cacheDb,
+    keyringCache,
+    nestedUnderShareCache,
+    topLevelShareCache,
+  ]) {
     NodeFS.mkdirSync(dir, { recursive: true });
   }
   NodeFS.writeFileSync(liveDbFile, "sqlite");
@@ -134,6 +168,9 @@ it("allows dedicated tool cache dirs under ~/.local/share and refuses non-cache 
   expect(await check(toolHfCache)).toBeNull();
   expect(await check(keyrings)).toContain("outside allowed cache/Dev subpaths");
   expect(await check(toolData)).toContain("outside allowed cache/Dev subpaths");
+  expect(await check(cacheDb)).toContain("outside allowed cache/Dev subpaths");
+  expect(await check(keyringCache)).toContain("outside allowed cache/Dev subpaths");
+  expect(await check(nestedUnderShareCache)).toContain("outside allowed cache/Dev subpaths");
   expect(await check(topLevelShareCache)).toContain("outside allowed cache/Dev subpaths");
   expect(await check(NodePath.join(home, "Documents"))).toContain(
     "outside allowed cache/Dev subpaths",

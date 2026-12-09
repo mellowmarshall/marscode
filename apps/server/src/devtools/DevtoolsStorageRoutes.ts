@@ -212,12 +212,12 @@ export const handleStorageAndToolRoute = Effect.fn("DevtoolsStorageRoutes.handle
             if (linkedEnvironmentsAvailable) {
               const targetToken = ReaperReviewPrompt.normalizeReviewHostToken(targetHost);
               const links = yield* peerLinksOpt.value.names.pipe(Effect.orElseSucceed(() => []));
-              const matched = links.find(
+              const matches = links.filter(
                 (link) =>
                   targetToken.length > 0 &&
                   ReaperReviewPrompt.normalizeReviewHostToken(link.label) === targetToken,
               );
-              if (matched) targetEnvironmentId = matched.environmentId;
+              if (matches.length === 1) targetEnvironmentId = matches[0]!.environmentId;
             }
           }
         }

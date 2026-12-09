@@ -1,17 +1,19 @@
 import { OrchestratorMcpFailure } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 
+import type { ReaperProposalStoreError } from "../../../devtools/reaper/ReaperProposalFileStore.ts";
 import * as ReaperProposals from "../../../devtools/reaper/ReaperProposals.ts";
-import { fencingLinkOrigin } from "../../linkOrigin.ts";
+import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
+import { assertFullAccessNamingLink, fencingLinkOrigin } from "../../linkOrigin.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
-import { readCaller } from "../../threadAccess.ts";
+import { assertLiveCaller, readCaller } from "../../threadAccess.ts";
 import { ReaperToolkit } from "./tools.ts";
 
 const mapReaperError = <A, R>(
   effect: Effect.Effect<
     A,
-    ReaperProposals.ReaperProposalStoreError | ReaperProposals.ReaperProposalRefusedError,
+    ReaperProposalStoreError | ReaperProposals.ReaperProposalRefusedError | OrchestratorMcpFailure,
     R
   >,
 ) =>
@@ -28,46 +30,55 @@ const mapReaperError = <A, R>(
     }),
   );
 
+const captureCheck = <A, E>(
+  effect: Effect.Effect<
+    A,
+    E,
+    McpInvocationContext.McpInvocationContext | ThreadManagementService.ThreadManagementService
+  >,
+) =>
+  Effect.map(
+    Effect.context<
+      McpInvocationContext.McpInvocationContext | ThreadManagementService.ThreadManagementService
+    >(),
+    (services) => Effect.provide(Effect.asVoid(effect), services),
+  );
+
 export const layer = McpToolAccess.toLayer(ReaperToolkit, {
   t3_reaper_rules_list: McpToolAccess.reads(() =>
     Effect.gen(function* () {
       const proposals = yield* ReaperProposals.ReaperProposals;
-      return yield* proposals.listRules.pipe(
-        Effect.catchTags({
-          ReaperProposalStoreError: (error) =>
-            Effect.fail(
-              new OrchestratorMcpFailure({ code: "orchestration_error", message: error.message }),
-            ),
-        }),
-      );
+      return yield* mapReaperError(proposals.listRules);
     }),
   ),
   t3_reaper_rules_upsert: McpToolAccess.writesEnvironment((input, check) =>
     Effect.gen(function* () {
-      yield* check;
       const scope = yield* McpInvocationContext.McpInvocationContext;
       const proposals = yield* ReaperProposals.ReaperProposals;
-      return yield* proposals
-        .upsertRules({
+      const beforeCommit = yield* captureCheck(check);
+      return yield* mapReaperError(
+        proposals.upsertRules({
           rules: input.rules,
           source: "agent-direct",
+          beforeCommit,
           ...(scope.thread === undefined ? {} : { threadId: scope.thread.threadId }),
-        })
-        .pipe(mapReaperError);
+        }),
+      );
     }),
   ),
   t3_reaper_rules_delete: McpToolAccess.writesEnvironment((input, check) =>
     Effect.gen(function* () {
-      yield* check;
       const scope = yield* McpInvocationContext.McpInvocationContext;
       const proposals = yield* ReaperProposals.ReaperProposals;
-      return yield* proposals
-        .deleteRules({
+      const beforeCommit = yield* captureCheck(check);
+      return yield* mapReaperError(
+        proposals.deleteRules({
           paths: input.paths,
           source: "agent-direct",
+          beforeCommit,
           ...(scope.thread === undefined ? {} : { threadId: scope.thread.threadId }),
-        })
-        .pipe(mapReaperError);
+        }),
+      );
     }),
   ),
   t3_reaper_propose_rules: McpToolAccess.writes((input) =>
@@ -80,13 +91,26 @@ export const layer = McpToolAccess.toLayer(ReaperToolkit, {
         caller.limits.interactionMode === "default" &&
         fencingLinkOrigin(caller) === undefined;
       if (directApply) {
-        const upserted = yield* proposals
-          .upsertRules({
+        const beforeCommit = yield* captureCheck(
+          readCaller().pipe(
+            Effect.tap(assertLiveCaller),
+            Effect.tap((fresh) =>
+              assertFullAccessNamingLink(
+                fresh,
+                "Applying Reaper rules directly needs a live full-access/default calling thread or a full-access client.",
+                "apply Reaper rules directly",
+              ),
+            ),
+          ),
+        );
+        const upserted = yield* mapReaperError(
+          proposals.upsertRules({
             rules: input.rules,
             source: "agent-propose-auto",
+            beforeCommit,
             ...(scope.thread === undefined ? {} : { threadId: scope.thread.threadId }),
-          })
-          .pipe(mapReaperError);
+          }),
+        );
         return {
           queued: [],
           applied: upserted.applied,

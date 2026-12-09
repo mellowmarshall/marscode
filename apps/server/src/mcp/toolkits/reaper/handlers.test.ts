@@ -574,6 +574,42 @@ it.effect(
           ["updated", "agent-propose-auto", cacheDir],
           ["deleted", "agent-direct", renovateCache],
         ]);
+
+        const freshCacheDir = NodePath.join(homeDir, ".cache", "fresh-auto");
+        NodeFS.mkdirSync(freshCacheDir, { recursive: true });
+        const createdViaPropose = yield* runTool("t3_reaper_propose_rules", {
+          rules: [
+            {
+              path: freshCacheDir,
+              maxAgeDays: 5,
+              keepLatest: 1,
+              deletes: "Old fresh-auto cache",
+              safeBecause: "Rebuilt automatically",
+            },
+          ],
+        });
+        expect(createdViaPropose).toEqual({
+          queued: [],
+          applied: [
+            {
+              path: freshCacheDir,
+              action: "created",
+              maxAgeDays: 5,
+              keepLatest: 1,
+              enabled: true,
+            },
+          ],
+          refused: [],
+        });
+
+        NodeFS.writeFileSync(policyPath, "[[approved]]\npath = unquoted\n");
+        const listCorrupt = yield* toolkit.handle("t3_reaper_rules_list", {}).pipe(
+          Stream.unwrap,
+          Stream.runCollect,
+          Effect.map((parts) => parts.at(-1)),
+        );
+        expect(listCorrupt?.isFailure).toBe(true);
+        expect(listCorrupt?.result).toMatchObject({ code: "invalid_request" });
       }).pipe(
         Effect.provide(
           McpToolAccess.HandlersLayer.layer(ReaperHandlers.layer).pipe(
@@ -702,4 +738,71 @@ it.effect(
         { tool: "t3_reaper_rules_upsert", envId: remoteEnvId },
       ]);
     }).pipe(Effect.scoped),
+);
+
+it.effect("aborts direct commit when caller mode drops before policy write", () =>
+  Effect.gen(function* () {
+    const root = NodeFS.realpathSync(
+      NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "reaper-race-")),
+    );
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => NodeFS.rmSync(root, { recursive: true, force: true })),
+    );
+    const homeDir = NodePath.join(root, "home");
+    const policyPath = NodePath.join(root, "policy.toml");
+    const cacheDir = NodePath.join(homeDir, ".cache", "race-cache");
+    NodeFS.mkdirSync(cacheDir, { recursive: true });
+
+    let reads = 0;
+    const layer = McpToolAccess.HandlersLayer.layer(ReaperHandlers.layer).pipe(
+      Layer.provideMerge(
+        Layer.mergeAll(
+          ReaperProposals.layerAt({ policyPath, homeDir }),
+          Layer.succeed(McpInvocationContext.McpInvocationContext, {
+            environmentId: EnvironmentId.make("environment:race"),
+            requestNamespace: "provider:race",
+            thread: {
+              threadId,
+              providerSessionId: "provider:race",
+              providerInstanceId: ProviderInstanceId.make("codex"),
+            },
+            client: undefined,
+            capabilities: new Set(["orchestration" as const]),
+            issuedAt: 0,
+          }),
+          Layer.mock(ThreadManagement.ThreadManagementService)({
+            getThreadShell: () => {
+              reads += 1;
+              return Effect.succeed(
+                liveThreadShell(threadId, {
+                  runtimeMode: reads === 1 ? "full-access" : "approval-required",
+                }),
+              );
+            },
+          }),
+        ).pipe(
+          Layer.provideMerge(ServerSettings.layerTest()),
+          Layer.provideMerge(ServerConfig.layerTest(root, { prefix: "reaper-race-" })),
+          Layer.provideMerge(ProcessRunner.layer),
+          Layer.provideMerge(NodeServices.layer),
+        ),
+      ),
+    );
+
+    yield* Effect.gen(function* () {
+      const toolkit = yield* ReaperToolkit;
+      const outcome = yield* toolkit
+        .handle("t3_reaper_rules_upsert", {
+          rules: [{ path: cacheDir, maxAgeDays: 7, keepLatest: 1 }],
+        })
+        .pipe(
+          Stream.unwrap,
+          Stream.runCollect,
+          Effect.map((parts) => parts.at(-1)),
+        );
+      expect(outcome?.isFailure).toBe(true);
+      expect(outcome?.result).toMatchObject({ code: "capability_denied" });
+      expect(NodeFS.existsSync(policyPath)).toBe(false);
+    }).pipe(Effect.provide(layer));
+  }).pipe(Effect.scoped),
 );

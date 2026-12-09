@@ -83,14 +83,22 @@ function isAllowedHomeCache(canonicalPath: string, canonicalHome: string): boole
   ) {
     return true;
   }
-  for (const xdgRoot of [
-    resolveCanonicalPath(NodePath.join(canonicalHome, ".local", "state"), canonicalHome),
-    resolveCanonicalPath(NodePath.join(canonicalHome, ".local", "share"), canonicalHome),
-  ]) {
-    if (isRelativeSubpath(xdgRoot, canonicalPath, 2)) {
-      const relSegments = NodePath.relative(xdgRoot, canonicalPath).split(NodePath.sep);
-      if (relSegments.slice(1).some((segment) => isCacheDirName(segment))) return true;
-    }
+  const localState = resolveCanonicalPath(
+    NodePath.join(canonicalHome, ".local", "state"),
+    canonicalHome,
+  );
+  if (isRelativeSubpath(localState, canonicalPath, 2)) {
+    const relSegments = NodePath.relative(localState, canonicalPath).split(NodePath.sep);
+    if (relSegments[1] === "cache" || relSegments[1] === "caches") return true;
+  }
+  const localShare = resolveCanonicalPath(
+    NodePath.join(canonicalHome, ".local", "share"),
+    canonicalHome,
+  );
+  if (isRelativeSubpath(localShare, canonicalPath, 2)) {
+    const relSegments = NodePath.relative(localShare, canonicalPath).split(NodePath.sep);
+    const last = relSegments[relSegments.length - 1]!;
+    if (relSegments[0] !== "keyrings" && isCacheDirName(last)) return true;
   }
   return false;
 }

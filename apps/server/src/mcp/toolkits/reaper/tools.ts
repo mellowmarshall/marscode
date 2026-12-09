@@ -61,5 +61,5 @@ export const ReaperToolkit = Toolkit.make(
       "Submit Reaper cleanup rules for regenerable caches or build outputs (never repo roots, history, DBs, or user data). Applies directly in full-access/default mode; otherwise queues proposals for UI approval.",
     parameters: ReaperProposeRulesInput,
     success: ReaperProposeRulesResult,
-  }).annotate(Tool.Destructive, false),
+  }).annotate(Tool.Destructive, true),
 );

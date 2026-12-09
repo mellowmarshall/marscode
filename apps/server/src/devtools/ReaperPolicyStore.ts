@@ -77,6 +77,21 @@ async function readExistingPolicyTextStrict(policyPath: string): Promise<
   return { ok: true, existingText, existingRules: current.rules };
 }
 
+export async function readReaperPolicyStrict(
+  protectedHistoryRoots: ReadonlyArray<string>,
+  policyPath: string = defaultReaperPolicyPath(),
+): Promise<
+  | { readonly ok: true; readonly document: ReaperPolicyDocument }
+  | { readonly ok: false; readonly error: string }
+> {
+  const existing = await readExistingPolicyTextStrict(policyPath);
+  if (!existing.ok) return existing;
+  return {
+    ok: true,
+    document: { policyPath, rules: existing.existingRules, protectedHistoryRoots },
+  };
+}
+
 async function commitSerializedReaperPolicy(
   rules: ReadonlyArray<ReaperPolicyRule>,
   existingText: string | undefined,
@@ -96,11 +111,16 @@ async function commitSerializedReaperPolicy(
   }
   await NodeFSP.mkdir(NodePath.dirname(policyPath), { recursive: true });
   const tmpPath = `${policyPath}.tmp.${process.pid}.${NodeCrypto.randomUUID()}`;
-  await NodeFSP.writeFile(tmpPath, output, {
-    encoding: "utf8",
-    mode: 0o644,
-  });
-  await NodeFSP.rename(tmpPath, policyPath);
+  try {
+    await NodeFSP.writeFile(tmpPath, output, {
+      encoding: "utf8",
+      mode: 0o644,
+    });
+    await NodeFSP.rename(tmpPath, policyPath);
+  } catch (cause) {
+    await NodeFSP.unlink(tmpPath).catch(() => undefined);
+    throw cause;
+  }
   return {
     ok: true,
     document: { policyPath, rules, protectedHistoryRoots },
@@ -189,6 +209,7 @@ export async function upsertReaperPolicyRules(
   policyPath: string,
   homeDir: string,
   tracksFiles: GitTracksFiles,
+  options?: { readonly beforeCommit?: () => Promise<string | null> },
 ): Promise<
   | {
       readonly ok: true;
@@ -297,6 +318,10 @@ export async function upsertReaperPolicyRules(
     );
     if (!validatedEnabled.ok) return validatedEnabled;
   }
+  if (options?.beforeCommit) {
+    const refusal = await options.beforeCommit();
+    if (refusal !== null) return { ok: false, error: refusal };
+  }
   const committed = await commitSerializedReaperPolicy(
     nextRules,
     existing.existingText,
@@ -312,6 +337,7 @@ export async function deleteReaperPolicyRules(
   protectedHistoryRoots: ReadonlyArray<string>,
   policyPath: string,
   homeDir: string,
+  options?: { readonly beforeCommit?: () => Promise<string | null> },
 ): Promise<
   | {
       readonly ok: true;
@@ -369,6 +395,10 @@ export async function deleteReaperPolicyRules(
       deleted,
       notFound,
     };
+  }
+  if (options?.beforeCommit) {
+    const refusal = await options.beforeCommit();
+    if (refusal !== null) return { ok: false, error: refusal };
   }
   const committed = await commitSerializedReaperPolicy(
     nextRules,

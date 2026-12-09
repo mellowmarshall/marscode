@@ -1,11 +1,10 @@
 // @effect-diagnostics nodeBuiltinImport:off - Pending agent-proposed reaper rules, stored beside the reaper stamps and accepted into policy.toml.
 import * as NodeCrypto from "node:crypto";
-import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import {
-  ReaperRuleProposal,
+  type OrchestratorMcpFailure,
   type ReaperDeleteRulesResult,
   type ReaperListRulesResult,
   type ReaperProposalDecision,
@@ -22,6 +21,7 @@ import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 
@@ -37,6 +37,10 @@ import {
   type ReaperRuleAuditEntry,
   type ReaperRuleAuditSource,
 } from "./ReaperAuditLog.ts";
+import {
+  createReaperProposalFileStore,
+  type ReaperProposalStoreError,
+} from "./ReaperProposalFileStore.ts";
 import { createProposalPreviewCache } from "./ReaperRulePreview.ts";
 
 const MAX_PENDING = 50;
@@ -61,20 +65,14 @@ export class ReaperProposalRefusedError extends Schema.TaggedError<ReaperProposa
   }
 }
 
-export class ReaperProposalStoreError extends Schema.TaggedError<ReaperProposalStoreError>()(
-  "ReaperProposalStoreError",
-  { operation: Schema.Literals(["read", "write"]), cause: Schema.Defect() },
-) {
-  override get message(): string {
-    return `Could not ${this.operation} the cleanup rule proposals.`;
-  }
-}
-
 export class ReaperProposals extends Context.Service<
   ReaperProposals,
   {
     readonly list: Effect.Effect<ReadonlyArray<ReaperRuleProposalView>, ReaperProposalStoreError>;
-    readonly listRules: Effect.Effect<ReaperListRulesResult, ReaperProposalStoreError>;
+    readonly listRules: Effect.Effect<
+      ReaperListRulesResult,
+      ReaperProposalRefusedError | ReaperProposalStoreError
+    >;
     readonly propose: (
       input: Omit<ReaperProposeRulesInput, "environmentId"> & { readonly threadId?: ThreadId },
     ) => Effect.Effect<ReaperProposeRulesResult, ReaperProposalStoreError>;
@@ -82,17 +80,19 @@ export class ReaperProposals extends Context.Service<
       readonly rules: ReadonlyArray<ReaperRuleUpsertInput>;
       readonly source: ReaperRuleAuditSource;
       readonly threadId?: ThreadId;
+      readonly beforeCommit?: Effect.Effect<void, OrchestratorMcpFailure>;
     }) => Effect.Effect<
       ReaperUpsertRulesResult,
-      ReaperProposalRefusedError | ReaperProposalStoreError
+      ReaperProposalRefusedError | ReaperProposalStoreError | OrchestratorMcpFailure
     >;
     readonly deleteRules: (input: {
       readonly paths: ReadonlyArray<string>;
       readonly source: ReaperRuleAuditSource;
       readonly threadId?: ThreadId;
+      readonly beforeCommit?: Effect.Effect<void, OrchestratorMcpFailure>;
     }) => Effect.Effect<
       ReaperDeleteRulesResult,
-      ReaperProposalRefusedError | ReaperProposalStoreError
+      ReaperProposalRefusedError | ReaperProposalStoreError | OrchestratorMcpFailure
     >;
     readonly decide: (
       input: ReaperProposalDecision,
@@ -106,11 +106,6 @@ export class ReaperProposals extends Context.Service<
   }
 >()("t3/devtools/reaper/ReaperProposals") {}
 
-const StoreFile = Schema.Struct({ proposals: Schema.Array(ReaperRuleProposal) });
-const StoreJson = Schema.fromJsonString(StoreFile);
-const decodeStoreFile = Schema.decodeUnknownOption(StoreJson);
-const encodeStoreFile = Schema.encodeEffect(StoreJson);
-
 const make = Effect.fn("ReaperProposals.make")(function* (options: {
   readonly policyPath: string;
   readonly homeDir: string;
@@ -118,6 +113,7 @@ const make = Effect.fn("ReaperProposals.make")(function* (options: {
   const config = yield* ServerConfig.ServerConfig;
   const settingsService = yield* ServerSettings.ServerSettingsService;
   const storePath = NodePath.join(config.stateDir, "reaper", "proposals.json");
+  const { read: readStore, write: writeStore } = createReaperProposalFileStore(storePath);
   const permit = yield* Semaphore.make(1);
   const platform = yield* HostProcess.Platform;
   const uid = (yield* HostProcess.UserId) ?? -1;
@@ -127,55 +123,8 @@ const make = Effect.fn("ReaperProposals.make")(function* (options: {
     Effect.orElseSucceed(() => ({ providerInstances: {} })),
     Effect.map((settings) => StorageManifest.buildStorageManifestFromSettings(config, settings)),
   );
-  // The same roots the policy route protects when the user saves rules by hand.
   const protectedRoots = (m: StorageManifest.StorageManifest) =>
     m.entries.filter((e) => e.trust === "history").map((e) => e.path);
-
-  // A file that does not decode is kept as `.corrupt` beside it, never silently dropped.
-  const keepCorrupt = (text: string) =>
-    Effect.logWarning(
-      `Reaper proposals file did not decode; kept a copy at ${storePath}.corrupt`,
-    ).pipe(
-      Effect.andThen(
-        Effect.tryPromise({
-          try: () => NodeFSP.writeFile(`${storePath}.corrupt`, text, "utf8"),
-          catch: (cause) => new ReaperProposalStoreError({ operation: "write", cause }),
-        }),
-      ),
-      Effect.as([] as ReadonlyArray<ReaperRuleProposal>),
-    );
-
-  const readStore = Effect.tryPromise({
-    try: () => NodeFSP.readFile(storePath, "utf8"),
-    catch: (cause) => new ReaperProposalStoreError({ operation: "read", cause }),
-  }).pipe(
-    Effect.flatMap((text) => {
-      const decoded = decodeStoreFile(text);
-      return decoded._tag === "Some" ? Effect.succeed(decoded.value.proposals) : keepCorrupt(text);
-    }),
-    Effect.catchTags({
-      ReaperProposalStoreError: (error) =>
-        (error.cause as NodeJS.ErrnoException)?.code === "ENOENT"
-          ? Effect.succeed([])
-          : Effect.fail(error),
-    }),
-  );
-
-  const writeStore = (proposals: ReadonlyArray<ReaperRuleProposal>) =>
-    encodeStoreFile({ proposals }).pipe(
-      Effect.mapError((cause) => new ReaperProposalStoreError({ operation: "write", cause })),
-      Effect.flatMap((text) =>
-        Effect.tryPromise({
-          try: async () => {
-            await NodeFSP.mkdir(NodePath.dirname(storePath), { recursive: true });
-            const tmp = `${storePath}.tmp.${NodeCrypto.randomUUID()}`;
-            await NodeFSP.writeFile(tmp, text, "utf8");
-            await NodeFSP.rename(tmp, storePath);
-          },
-          catch: (cause) => new ReaperProposalStoreError({ operation: "write", cause }),
-        }),
-      ),
-    );
 
   const previewCache = createProposalPreviewCache({
     uid,
@@ -192,14 +141,19 @@ const make = Effect.fn("ReaperProposals.make")(function* (options: {
     const roots = protectedRoots(m);
     return yield* permit.withPermits(1)(
       Effect.gen(function* () {
-        const current = ReaperPolicyStore.readReaperPolicySync(roots, options.policyPath);
+        const current = yield* Effect.promise(() =>
+          ReaperPolicyStore.readReaperPolicyStrict(roots, options.policyPath),
+        );
+        if (!current.ok) {
+          return yield* new ReaperProposalRefusedError({ id: "policy", reason: current.error });
+        }
         const proposals = yield* readStore;
         return {
           host: m.host,
-          policyPath: current.policyPath,
-          rules: current.rules,
+          policyPath: current.document.policyPath,
+          rules: current.document.rules,
           proposals,
-          protectedHistoryRoots: current.protectedHistoryRoots,
+          protectedHistoryRoots: current.document.protectedHistoryRoots,
         };
       }),
     );
@@ -279,12 +233,26 @@ const make = Effect.fn("ReaperProposals.make")(function* (options: {
     readonly rules: ReadonlyArray<ReaperRuleUpsertInput>;
     readonly source: ReaperRuleAuditSource;
     readonly threadId?: ThreadId;
+    readonly beforeCommit?: Effect.Effect<void, OrchestratorMcpFailure>;
   }) {
     const m = yield* manifest;
     const roots = protectedRoots(m);
     const timestamp = DateTime.formatIso(DateTime.makeUnsafe(yield* Clock.currentTimeMillis));
     return yield* permit.withPermits(1)(
       Effect.gen(function* () {
+        const runPromise = Effect.runPromiseWith(yield* Effect.context<never>());
+        let authFailure: OrchestratorMcpFailure | undefined;
+        const beforeCommit =
+          input.beforeCommit === undefined
+            ? undefined
+            : async () => {
+                const checked = await runPromise(Effect.result(input.beforeCommit!));
+                if (Result.isFailure(checked)) {
+                  authFailure = checked.failure;
+                  return checked.failure.message;
+                }
+                return null;
+              };
         const written = yield* Effect.promise(() =>
           ReaperPolicyStore.upsertReaperPolicyRules(
             input.rules,
@@ -292,8 +260,10 @@ const make = Effect.fn("ReaperProposals.make")(function* (options: {
             options.policyPath,
             options.homeDir,
             tracksFiles,
+            beforeCommit === undefined ? undefined : { beforeCommit },
           ).catch((cause: unknown) => ({ ok: false as const, error: String(cause) })),
         );
+        if (authFailure !== undefined) return yield* authFailure;
         if (!written.ok) {
           return yield* new ReaperProposalRefusedError({ id: "policy", reason: written.error });
         }
@@ -339,20 +309,36 @@ const make = Effect.fn("ReaperProposals.make")(function* (options: {
     readonly paths: ReadonlyArray<string>;
     readonly source: ReaperRuleAuditSource;
     readonly threadId?: ThreadId;
+    readonly beforeCommit?: Effect.Effect<void, OrchestratorMcpFailure>;
   }) {
     const m = yield* manifest;
     const roots = protectedRoots(m);
     const timestamp = DateTime.formatIso(DateTime.makeUnsafe(yield* Clock.currentTimeMillis));
     return yield* permit.withPermits(1)(
       Effect.gen(function* () {
+        const runPromise = Effect.runPromiseWith(yield* Effect.context<never>());
+        let authFailure: OrchestratorMcpFailure | undefined;
+        const beforeCommit =
+          input.beforeCommit === undefined
+            ? undefined
+            : async () => {
+                const checked = await runPromise(Effect.result(input.beforeCommit!));
+                if (Result.isFailure(checked)) {
+                  authFailure = checked.failure;
+                  return checked.failure.message;
+                }
+                return null;
+              };
         const written = yield* Effect.promise(() =>
           ReaperPolicyStore.deleteReaperPolicyRules(
             input.paths,
             roots,
             options.policyPath,
             options.homeDir,
+            beforeCommit === undefined ? undefined : { beforeCommit },
           ).catch((cause: unknown) => ({ ok: false as const, error: String(cause) })),
         );
+        if (authFailure !== undefined) return yield* authFailure;
         if (!written.ok) {
           return yield* new ReaperProposalRefusedError({ id: "policy", reason: written.error });
         }

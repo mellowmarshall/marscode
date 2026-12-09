@@ -23,6 +23,18 @@ const BUILD_OUTPUT_NAMES = new Set([
   ".venv",
 ]);
 const CARGO_TARGET_RE = /^(?:cargo-target|[a-z0-9._-]+-target|target-[a-z0-9._-]+)$/i;
+const CARGO_TARGET_SUBDIRS = new Set([
+  "debug",
+  "release",
+  "deps",
+  "build",
+  "incremental",
+  "doc",
+  "tmp",
+  "examples",
+  "flycheck0",
+]);
+const RUST_TARGET_TRIPLE_RE = /^[a-z0-9_]+-[a-z0-9_]+-[a-z0-9_]+(?:-[a-z0-9_]+)?$/;
 const TMP_NAMES = new Set(["tmp", "temp", ".tmp"]);
 const CACHE_DIR_NAMES = new Set([
   "cache",
@@ -33,10 +45,20 @@ const CACHE_DIR_NAMES = new Set([
   "_cacache",
   "cacache",
 ]);
-const NAMED_CACHE_RE = /^(?:[a-z0-9._-]+[-_]caches?|caches?[-_][a-z0-9._-]+)$/i;
+const NAMED_CACHE_RE = /^[a-z0-9._-]+[-_]caches?$/i;
 
 function isCargoTargetDirName(name: string): boolean {
   return name === "target" || CARGO_TARGET_RE.test(name);
+}
+
+function isAllowedCargoTargetSubpath(tail: ReadonlyArray<string>): boolean {
+  if (tail.length === 0) return true;
+  let index = 0;
+  if (RUST_TARGET_TRIPLE_RE.test(tail[0]!) && !CARGO_TARGET_SUBDIRS.has(tail[0]!)) {
+    index = 1;
+    if (tail.length < 2) return false;
+  }
+  return tail.slice(index).every((segment) => CARGO_TARGET_SUBDIRS.has(segment));
 }
 
 function isBuildOutputName(name: string): boolean {
@@ -51,13 +73,27 @@ export function isTmpOrCacheName(name: string): boolean {
   return TMP_NAMES.has(name.toLowerCase()) || isCacheDirName(name);
 }
 
-function isAllowedCheckoutBuildPath(relSegments: ReadonlyArray<string>): boolean {
+function hasCargoManifestNear(checkout: string, targetDir: string): boolean {
+  return (
+    exists(NodePath.join(checkout, "Cargo.toml")) ||
+    exists(NodePath.join(NodePath.dirname(targetDir), "Cargo.toml"))
+  );
+}
+
+function isAllowedCheckoutBuildPath(checkout: string, relSegments: ReadonlyArray<string>): boolean {
   if (relSegments.length === 0) return false;
   const last = relSegments[relSegments.length - 1]!;
-  if (isBuildOutputName(last)) return true;
-  return relSegments
-    .slice(0, -1)
-    .some((segment) => isCargoTargetDirName(segment) || segment === ".cache");
+  if (BUILD_OUTPUT_NAMES.has(last)) return true;
+  for (let i = 0; i < relSegments.length; i += 1) {
+    const segment = relSegments[i]!;
+    if (!isCargoTargetDirName(segment)) continue;
+    const tail = relSegments.slice(i + 1);
+    if (!isAllowedCargoTargetSubpath(tail)) continue;
+    if (segment === "target" || segment === "cargo-target") return true;
+    const targetDir = NodePath.join(checkout, ...relSegments.slice(0, i + 1));
+    if (hasCargoManifestNear(checkout, targetDir)) return true;
+  }
+  return false;
 }
 
 function isValidGitMarker(dotGitPath: string): boolean {
@@ -194,7 +230,7 @@ export async function gitRuleRefusal(
   const relFromCheckout = NodePath.relative(checkout, canonicalPath)
     .split(NodePath.sep)
     .filter(Boolean);
-  if (!isAllowedHomeCache && !isAllowedCheckoutBuildPath(relFromCheckout)) {
+  if (!isAllowedHomeCache && !isAllowedCheckoutBuildPath(checkout, relFromCheckout)) {
     return `Refusing cleanup rule inside git checkout ${checkout}; only build output (${[...BUILD_OUTPUT_NAMES].join(", ")}, *-target, target-*) may be targeted there: ${canonicalPath}`;
   }
   if (isAllowedHomeCache && !isValidGitMarker(NodePath.join(checkout, ".git"))) {
@@ -232,12 +268,12 @@ export function dataProposalRefusal(
       exists(NodePath.join(options.canonicalHome, "Dev", repoCandidate));
     ancestorStart = mirrorsHomeRepo ? 2 : 1;
   }
-  if (
-    segments
-      .slice(ancestorStart, -1)
-      .some((segment) => isCacheDirName(segment) || isCargoTargetDirName(segment))
-  ) {
-    return null;
+  for (let i = ancestorStart; i < segments.length - 1; i += 1) {
+    const segment = segments[i]!;
+    if (isCacheDirName(segment)) return null;
+    if (isCargoTargetDirName(segment) && isAllowedCargoTargetSubpath(segments.slice(i + 1))) {
+      return null;
+    }
   }
   return `Refusing proposed rule under /data that is not build output, tmp, or cache: ${canonicalPath}`;
 }
