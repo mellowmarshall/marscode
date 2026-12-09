@@ -1730,10 +1730,15 @@ describe("depsExportPatch, depsPrepare, and depsGate lifecycle", () => {
     }
 
     const dockerUpdate = {
+      manager: "dockerfile",
       packageFile: "Dockerfile",
       depName: "rust",
       currentValue: "1.95-bookworm",
       newValue: "1.100-bookworm",
+      currentVersion: "1.95-bookworm",
+      newVersion: "1.100-bookworm",
+      currentDigest: "sha256:aaaa",
+      newDigest: "sha256:bbbb",
     };
 
     // Commit 1 on branch: changes Cargo.toml, checkout scan flags Dockerfile rust update -> blocks.
@@ -1792,6 +1797,40 @@ describe("depsExportPatch, depsPrepare, and depsGate lifecycle", () => {
       (r) => r.repo === "acme_demo",
     );
     expect(afterSummary?.holding).toBe(false);
+
+    // Commit 2b: swapping a pinned digest with the same tag must STILL block!
+    NodeFS.writeFileSync(
+      NodePath.join(repoDir, "Dockerfile"),
+      "FROM rust:1.95-bookworm@sha256:cccc\n",
+    );
+    git(repoDir, ["add", "Dockerfile"]);
+    git(repoDir, ["commit", "-m", "commit 2b swap digest"]);
+    const sha2b = git(repoDir, ["rev-parse", "HEAD"]);
+    expect(
+      await checkJobDepsGate(deps, readJob(queueRoot, job.id)!, sha2b, undefined, {
+        lookup: async () => ({
+          updates: [{ ...dockerUpdate, currentDigest: "sha256:cccc" }],
+          incomplete: [],
+        }),
+      }),
+    ).toBe("blocked");
+
+    // Commit 2c: moving currentVersion inside the same currentValue range must STILL block!
+    NodeFS.writeFileSync(
+      NodePath.join(repoDir, "Dockerfile"),
+      "FROM rust:1.95-bookworm@sha256:aaaa\n# lock bump\n",
+    );
+    git(repoDir, ["add", "Dockerfile"]);
+    git(repoDir, ["commit", "-m", "commit 2c move currentVersion"]);
+    const sha2c = git(repoDir, ["rev-parse", "HEAD"]);
+    expect(
+      await checkJobDepsGate(deps, readJob(queueRoot, job.id)!, sha2c, undefined, {
+        lookup: async () => ({
+          updates: [{ ...dockerUpdate, currentVersion: "1.95.1-bookworm" }],
+          incomplete: [],
+        }),
+      }),
+    ).toBe("blocked");
 
     // Commit 3 introduces a brand-new outdated dep -> must STILL block!
     NodeFS.writeFileSync(

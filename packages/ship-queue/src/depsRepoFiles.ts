@@ -431,27 +431,24 @@ export async function defaultScanRepo(input: {
       // unreviewed branch edits to ignore rules during checkout scans).
       let osvConfigRef = ref;
       if (input.checkout) {
-        const originCheck = await run({
-          command: "git",
-          args: [
-            "-C",
-            targetDir,
-            "rev-parse",
-            "--verify",
-            "--end-of-options",
-            "origin/main^{commit}",
-          ],
-          cwd: targetDir,
-        });
-        if (originCheck.exitCode === 0) {
-          osvConfigRef = "origin/main";
-        } else {
-          const mainCheck = await run({
+        osvConfigRef = "";
+        for (const candidate of ["origin/HEAD", "origin/main", "main", "origin/master", "master"]) {
+          const check = await run({
             command: "git",
-            args: ["-C", targetDir, "rev-parse", "--verify", "--end-of-options", "main^{commit}"],
+            args: [
+              "-C",
+              targetDir,
+              "rev-parse",
+              "--verify",
+              "--end-of-options",
+              `${candidate}^{commit}`,
+            ],
             cwd: targetDir,
           });
-          osvConfigRef = mainCheck.exitCode === 0 ? "main" : "";
+          if (check.exitCode === 0) {
+            osvConfigRef = candidate;
+            break;
+          }
         }
       }
       if (osvConfigRef) {

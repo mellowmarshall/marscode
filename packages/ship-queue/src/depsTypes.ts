@@ -266,7 +266,7 @@ export function reportDeferredFindingKeys(report: DepReportRecord): ReadonlyArra
   const keys = new Set<string>();
   for (const update of Array.isArray(report.updates) ? report.updates : []) {
     keys.add(
-      `u:${update.packageFile}\0${update.depName}\0${update.currentValue}\0${update.newValue}`,
+      `u:${update.manager ?? ""}\0${update.packageFile}\0${update.depName}\0${update.currentValue}\0${update.newValue}\0${update.currentVersion ?? ""}\0${update.newVersion ?? ""}\0${update.currentDigest ?? ""}\0${update.newDigest ?? ""}`,
     );
   }
   for (const vuln of Array.isArray(report.vulnerabilities) ? report.vulnerabilities : []) {
