@@ -8,19 +8,10 @@ import {
   type ProviderApprovalDecision,
   type ProviderApprovalOption,
   type RuntimeRequestId,
-  type ThreadId,
 } from "@t3tools/contracts";
-import { decideShipQueueDeps, listShipQueueDeps } from "@t3tools/ship-queue/depsEngine";
-import { resolveRegisteredRepoPrimary } from "@t3tools/ship-queue/depsRepoFiles";
-import { scanShipQueueDepsRepo } from "@t3tools/ship-queue/depsScan";
-import { SqliteDepsStore } from "@t3tools/ship-queue/depsStore";
-import {
-  DEP_REPORT_ID_RE,
-  DEP_REPO_NAME_RE,
-  type DepRepoSummary,
-} from "@t3tools/ship-queue/depsTypes";
-import { isEnded, listJobIds, readJob } from "@t3tools/ship-queue/jobStore";
-import * as Effect from "effect/Effect";
+import { listShipQueueDeps } from "@t3tools/ship-queue/depsEngine";
+import type { DepRepoSummary } from "@t3tools/ship-queue/depsTypes";
+import { cancelRequested, isEnded, listJobIds, readJob } from "@t3tools/ship-queue/jobStore";
 import * as Schema from "effect/Schema";
 
 import type { GuardGrantBroker } from "./GuardGrantBroker.ts";
@@ -57,9 +48,15 @@ export interface DesiredDepHold {
 
 export type MappedDepDecision =
   | { readonly action: "noop" }
-  | { readonly action: "scan"; readonly repo: string; readonly checkout?: string }
   | {
-      readonly action: "approve" | "reject";
+      readonly action: "scan";
+      readonly hold: DepRepoSummary;
+      readonly repo: string;
+      readonly checkout?: string;
+    }
+  | {
+      readonly action: "approve" | "reject" | "branch_upgrade";
+      readonly hold: DepRepoSummary;
       readonly repo: string;
       readonly reportId: string;
     };
@@ -82,6 +79,7 @@ export function presentDepHoldRequest(
   nowMs: number,
   requestId: RuntimeRequestId,
   expiresAtIso?: string,
+  options?: { readonly allowBranchUpgrade?: boolean | undefined },
 ): {
   readonly spec: NativeApprovalSpec;
   readonly canApprove: boolean;
@@ -93,8 +91,15 @@ export function presentDepHoldRequest(
     Boolean(hold.reportId) &&
     isFresh &&
     (!isCheckout || !hold.error || hold.status === "incomplete");
+  const canApproveBranch =
+    isCheckout &&
+    options?.allowBranchUpgrade === true &&
+    canReject &&
+    hold.status === "pending" &&
+    hold.updates.length > 0;
   const canApprove =
-    !isCheckout && canReject && hold.status === "pending" && hold.updates.length > 0;
+    (!isCheckout && canReject && hold.status === "pending" && hold.updates.length > 0) ||
+    canApproveBranch;
   const repoLabel = sanitizeApprovalText(hold.repo, 80);
   const reportLabel = sanitizeApprovalText(hold.reportId, 120);
 
@@ -128,7 +133,13 @@ export function presentDepHoldRequest(
       .join(", ");
     const extra = hold.updates.length > 3 ? ` +${hold.updates.length - 3}` : "";
     const parts = [`${hold.updates.length} updates blocking ship: ${preview}${extra}`, vulnList];
-    if (isCheckout) parts.push("Update in this branch and rescan, or defer 24h to ship.");
+    if (isCheckout) {
+      parts.push(
+        canApproveBranch
+          ? "Approve upgrade to instruct this thread, defer 24h to ship, or rescan."
+          : "Update in this branch and rescan, or defer 24h to ship.",
+      );
+    }
     reason = parts.filter(Boolean).join(" · ");
   } else if (hold.error) {
     reason = [sanitizeApprovalText(hold.error, 260), vulnList].filter(Boolean).join(" · ");
@@ -140,19 +151,27 @@ export function presentDepHoldRequest(
     reason = "Dependency report is incomplete or unknown; rescan before approving.";
   }
 
-  const options: ProviderApprovalOption[] = [];
+  const approvalOptions: ProviderApprovalOption[] = [];
   if (canApprove) {
-    if (canReject) options.push({ decision: "decline", label: "Defer (24h)" });
-    options.push({ decision: "accept", label: "Approve updates" });
-    options.push({ decision: "acceptAlways", label: "Rescan" });
+    if (canReject) {
+      approvalOptions.push({
+        decision: "decline",
+        label: isCheckout ? "Defer (24h) & ship" : "Defer (24h)",
+      });
+    }
+    approvalOptions.push({
+      decision: "accept",
+      label: isCheckout ? "Approve upgrade" : "Approve updates",
+    });
+    approvalOptions.push({ decision: "acceptAlways", label: "Rescan" });
   } else if (canReject) {
-    options.push({
+    approvalOptions.push({
       decision: "decline",
       label: isCheckout ? "Defer (24h) & ship" : "Defer (24h)",
     });
-    options.push({ decision: "acceptAlways", label: "Rescan" });
+    approvalOptions.push({ decision: "acceptAlways", label: "Rescan" });
   } else {
-    options.push({ decision: "acceptAlways", label: "Rescan" });
+    approvalOptions.push({ decision: "acceptAlways", label: "Rescan" });
   }
 
   const expiresAt = parseUtcOptional(expiresAtIso);
@@ -163,7 +182,7 @@ export function presentDepHoldRequest(
       appName: `Ship Queue · ${repoLabel}`,
       prompt,
       reason,
-      options,
+      options: approvalOptions,
       ...(expiresAt ? { expiresAt } : {}),
     },
     canApprove,
@@ -181,6 +200,7 @@ export function mapNativeDepDecision(
   if (decision === "acceptAlways") {
     return {
       action: "scan",
+      hold,
       repo: hold.repo,
       ...(hold.reportScope === "checkout" && hold.checkoutPath
         ? { checkout: hold.checkoutPath }
@@ -188,16 +208,21 @@ export function mapNativeDepDecision(
     };
   }
   if (decision === "decline" && canReject && hold.reportId) {
-    return { action: "reject", repo: hold.repo, reportId: hold.reportId };
+    return { action: "reject", hold, repo: hold.repo, reportId: hold.reportId };
   }
   if ((decision === "accept" || decision === "acceptForSession") && canApprove && hold.reportId) {
-    return { action: "approve", repo: hold.repo, reportId: hold.reportId };
+    return {
+      action: hold.reportScope === "checkout" ? "branch_upgrade" : "approve",
+      hold,
+      repo: hold.repo,
+      reportId: hold.reportId,
+    };
   }
   return { action: "noop" };
 }
 
-function isLiveDepJob(job: ShipQueueJobRecord): boolean {
-  if (isEnded(job)) return false;
+function isLiveDepJob(queueRoot: string, job: ShipQueueJobRecord): boolean {
+  if (isEnded(job) || cancelRequested(queueRoot, job.id)) return false;
   const waitingFor = job.waiting_for?.trim().toLowerCase();
   return !waitingFor || waitingFor === "dependencies";
 }
@@ -258,9 +283,26 @@ function listOpenDepJobs(queueRoot: string): ReadonlyArray<ShipQueueJobRecord> {
   const jobs: ShipQueueJobRecord[] = [];
   for (const id of listJobIds(queueRoot, { open: true })) {
     const job = readJob(queueRoot, id);
-    if (job && isLiveDepJob(job)) jobs.push(job);
+    if (job && isLiveDepJob(queueRoot, job)) jobs.push(job);
   }
   return jobs;
+}
+
+export function dismissEndedShipQueueGuards(queueRoot: string, broker: GuardGrantBroker): void {
+  for (const req of broker.listPending()) {
+    if (req.guard !== "ship-queue" || !req.jobId) continue;
+    const job = readJob(queueRoot, req.jobId);
+    if (job !== null && (isEnded(job) || cancelRequested(queueRoot, req.jobId))) {
+      broker.dismissPending(req.requestId, "ship-queue job ended");
+    }
+  }
+}
+
+export function matchingOpenDepJobs(
+  queueRoot: string,
+  hold: DepRepoSummary,
+): ReadonlyArray<ShipQueueJobRecord> {
+  return listOpenDepJobs(queueRoot).filter((job) => jobMatchesDepHold(job, hold));
 }
 
 export function collectDesiredDepHolds(
@@ -334,106 +376,3 @@ export function watchShipQueueDepDirs(
     },
   };
 }
-
-function resolveVerifiedCheckout(
-  queueRoot: string,
-  repo: string,
-  checkout: string,
-): string | undefined {
-  const store = new SqliteDepsStore(queueRoot);
-  try {
-    const state = store.getRepoState(repo);
-    return state?.checkouts && Object.hasOwn(state.checkouts, checkout) ? checkout : undefined;
-  } finally {
-    store.close();
-  }
-}
-
-export const applyDepApprovalDecision = Effect.fn("ServerApprovalDepSync.applyDecision")(
-  function* (input: {
-    readonly queueRoot: string;
-    readonly broker: GuardGrantBroker;
-    readonly hostGuardsEnabled: boolean;
-    readonly threadId: ThreadId;
-    readonly approvedVia: string;
-    readonly mappedDep: MappedDepDecision;
-    readonly onSync: () => void;
-  }) {
-    const { mappedDep, queueRoot } = input;
-    if (mappedDep.action === "noop") return;
-
-    if (mappedDep.action === "scan") {
-      if (!DEP_REPO_NAME_RE.test(mappedDep.repo)) {
-        input.onSync();
-        return yield* new ServerApprovalActionError({
-          message: "Invalid repository name for dependency scan",
-        });
-      }
-      let verifiedCheckout: string | undefined;
-      if (mappedDep.checkout) {
-        verifiedCheckout = resolveVerifiedCheckout(queueRoot, mappedDep.repo, mappedDep.checkout);
-        if (!verifiedCheckout) {
-          input.onSync();
-          return yield* new ServerApprovalActionError({
-            message: "Dependency checkout is no longer tracked",
-          });
-        }
-      } else if (!resolveRegisteredRepoPrimary(queueRoot, mappedDep.repo)) {
-        input.onSync();
-        return yield* new ServerApprovalActionError({
-          message: "Repository is not registered for dependency scan",
-        });
-      }
-      void scanShipQueueDepsRepo(
-        { queueRoot },
-        { repo: mappedDep.repo, ...(verifiedCheckout ? { checkout: verifiedCheckout } : {}) },
-      )
-        .catch(() => undefined)
-        .finally(input.onSync);
-      return;
-    }
-
-    if (!input.hostGuardsEnabled || !input.broker.listening) {
-      input.onSync();
-      return yield* new ServerApprovalActionError({
-        message: "Host guard broker is unavailable for dependency decision",
-      });
-    }
-    if (!DEP_REPORT_ID_RE.test(mappedDep.reportId)) {
-      input.onSync();
-      return yield* new ServerApprovalActionError({
-        message: "Invalid dependency report ID",
-      });
-    }
-    const res = yield* Effect.promise(() =>
-      decideShipQueueDeps(
-        {
-          queueRoot,
-          requestOwnerApproval: async (approvalInput) => {
-            input.broker.recordOwnerDecisionAudit({
-              guard: "owner-check",
-              command: [...approvalInput.command],
-              reason: approvalInput.reason,
-              threadId: approvalInput.threadId ?? input.threadId,
-            });
-            return { ok: true, approvedBy: input.approvedVia };
-          },
-        },
-        {
-          reportId: mappedDep.reportId,
-          decision: mappedDep.action,
-          cwd: process.cwd(),
-          reason: `Dependency decision via T3 approval (${mappedDep.action} ${mappedDep.reportId})`,
-          threadId: input.threadId,
-          actor: input.approvedVia,
-        },
-      ),
-    );
-    input.onSync();
-    if (!res.ok) {
-      return yield* new ServerApprovalActionError({
-        message: res.error ?? "Failed to apply dependency decision",
-      });
-    }
-  },
-);

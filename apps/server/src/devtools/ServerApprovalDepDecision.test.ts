@@ -1,0 +1,644 @@
+// @effect-diagnostics nodeBuiltinImport:off - Real ship-queue SQLite store + real GuardGrantBroker + OrchestrationV2 native dep-approval tests (#640).
+import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+
+import { it } from "@effect/vitest";
+import {
+  CommandId,
+  ProjectId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  RunId,
+  RuntimeRequestId,
+  ThreadId,
+  type OrchestrationV2ThreadShell,
+} from "@t3tools/contracts";
+import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import { listShipQueueDeps } from "@t3tools/ship-queue/depsEngine";
+import { readRepoDependencyFilesAtRef } from "@t3tools/ship-queue/depsRepoFiles";
+import { SqliteDepsStore } from "@t3tools/ship-queue/depsStore";
+import {
+  cancelRequested,
+  createJob,
+  registerWatcher,
+  updateJob,
+} from "@t3tools/ship-queue/jobStore";
+import * as Clock from "effect/Clock";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Stream from "effect/Stream";
+import { afterEach, describe, expect } from "vite-plus/test";
+
+import { CodexProviderCapabilitiesV2 } from "../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import * as EventSink from "../orchestration-v2/EventSink.ts";
+import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
+import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
+import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
+import * as ProviderReplayHarness from "../orchestration-v2/testkit/ProviderReplayHarness.ts";
+import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
+import { GuardGrantBroker } from "./GuardGrantBroker.ts";
+import { startServerApprovalBridge } from "./ServerApprovalBridge.ts";
+import { deliverDepDecisionNotice } from "./ServerApprovalDepNotice.ts";
+import { presentDepHoldRequest } from "./ServerApprovalDepSync.ts";
+
+const tempDirs: string[] = [];
+const mkTempDir = (prefix: string): string => {
+  const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+};
+
+afterEach(() => {
+  for (const dir of tempDirs.splice(0)) {
+    NodeFS.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+function git(cwd: string, args: ReadonlyArray<string>): string {
+  return NodeChildProcess.execFileSync("git", [...args], {
+    cwd,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+  }).trim();
+}
+
+function initGitCheckout(dir: string): string {
+  git(dir, ["init", "-b", "main"]);
+  git(dir, ["config", "user.email", "test@example.com"]);
+  git(dir, ["config", "user.name", "Test User"]);
+  NodeFS.writeFileSync(NodePath.join(dir, "Dockerfile"), "FROM rust:1.95-bookworm\n");
+  git(dir, ["add", "Dockerfile"]);
+  git(dir, ["commit", "-m", "initial"]);
+  return git(dir, ["rev-parse", "HEAD"]);
+}
+
+const instanceId = ProviderInstanceId.make("codex");
+const fakeAdapter = {
+  instanceId,
+  driver: ProviderDriverKind.make("codex"),
+  getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
+  planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
+  openSession: () => Effect.die("No provider session needed"),
+} as ProviderAdapter.ProviderAdapterV2["Service"];
+
+const scratchProjectId = ProjectId.make("project:scratch");
+const mockManagedFolders = Layer.succeed(ManagedProjectFolders.ManagedProjectFolders, {
+  ensureScratchProject: Effect.succeed({ projectId: scratchProjectId }),
+  isScratchProject: (id: ProjectId) => Effect.succeed(id === scratchProjectId),
+  scratchRoot: Effect.succeed(undefined as never),
+  resolveWorkspaceRoot: () => Effect.die("unused"),
+  isManagedProjectRoot: () => Effect.succeed(false),
+} as unknown as ManagedProjectFolders.ManagedProjectFolders["Service"]);
+
+const makeTestLayer = () => {
+  const layerDatabase = SqlitePersistence.layerMemory;
+  const replayLayer = ProviderReplayHarness.layerWithRegistry(
+    { name: "server-approval-dep-decision" },
+    ProviderAdapterRegistry.layerFromAdapters([fakeAdapter]),
+    { databaseLayer: layerDatabase, runEffectWorker: true },
+  );
+  const threadManagementWithSend = Layer.effect(
+    ThreadManagement.ThreadManagementService,
+    Effect.gen(function* () {
+      const base = yield* ThreadManagement.ThreadManagementService;
+      return {
+        ...base,
+        sendToThread: (input: Parameters<typeof base.sendToThread>[0]) =>
+          base
+            .dispatch({
+              type: "message.dispatch",
+              commandId: input.commandId,
+              threadId: input.threadId,
+              messageId: input.messageId,
+              text: input.text,
+              attachments: input.attachments,
+              dispatchMode: {
+                type: input.mode === "queue" ? "queue_after_active" : "start_immediately",
+              },
+              createdBy: input.createdBy,
+              creationSource: input.creationSource,
+            })
+            .pipe(Effect.as(undefined as never)),
+      };
+    }),
+  ).pipe(Layer.provide(replayLayer));
+  return Layer.mergeAll(
+    layerDatabase,
+    ProjectionStore.layer.pipe(Layer.provide(layerDatabase)),
+    ProjectStore.layer.pipe(Layer.provide(layerDatabase)),
+    mockManagedFolders,
+    replayLayer,
+    threadManagementWithSend,
+  );
+};
+
+describe("Branch dependency hold upgrade approval and thread delivery (#640)", () => {
+  it.live(
+    "offers Approve upgrade on thread-bound checkout holds, cancels held job, audits, and delivers upgrade instructions to the thread",
+    () =>
+      Effect.gen(function* () {
+        const dir = mkTempDir("t3-dep-upgrade-");
+        const socketPath = NodePath.join(dir, "guard.sock");
+        const queueRoot = NodePath.join(dir, "queue");
+        const worktree = NodePath.join(dir, "wt");
+        NodeFS.mkdirSync(worktree, { recursive: true });
+        const headSha = initGitCheckout(worktree);
+        const nowMs = yield* Clock.currentTimeMillis;
+        const nowSec = Math.floor(nowMs / 1000);
+        const nowDt = yield* DateTime.now;
+        const nowIso = DateTime.formatIso(nowDt);
+        const expiresIso = DateTime.formatIso(DateTime.add(nowDt, { minutes: 10 }));
+        const { files } = yield* Effect.promise(() =>
+          readRepoDependencyFilesAtRef({
+            repoDir: worktree,
+            ref: headSha,
+          }),
+        );
+
+        const threadId = ThreadId.make("thread:dep-upgrade-1");
+        const threads = yield* ThreadManagement.ThreadManagementService;
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        const eventSink = yield* EventSink.EventSinkV2;
+
+        yield* threads.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make("create-thread-dep-upgrade"),
+          threadId,
+          projectId: scratchProjectId,
+          title: "Feature branch",
+          modelSelection: { instanceId, model: "gpt-5.3-codex" },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: "feat/upgrade",
+          worktreePath: worktree,
+          createdBy: "user",
+          creationSource: "web",
+        });
+
+        const job = createJob(
+          queueRoot,
+          {
+            repo: "example/app",
+            primary: worktree,
+            worktree,
+            branch: "feat/upgrade",
+            base_branch: "main",
+            remote: "origin",
+            head_sha: headSha,
+            title: "Feature branch PR",
+            thread_id: threadId,
+          },
+          "body",
+          { now: () => nowIso },
+        );
+        updateJob(queueRoot, job.id, {
+          state: "waiting",
+          waiting_for: "dependencies",
+          waiting_since: nowIso,
+          deps_expires_at: expiresIso,
+        });
+
+        const store = new SqliteDepsStore(queueRoot);
+        try {
+          store.saveRepoState(
+            {
+              repo: "example_app",
+              holding: true,
+              holdingSince: nowSec - 30,
+              report: {
+                id: "example_app:mainclean",
+                status: "clean",
+                created: nowSec - 60,
+                files: { Dockerfile: "clean-main" },
+                updates: [],
+                source: { kind: "main", commit: headSha },
+                lookup: "renovate",
+              },
+              checkouts: {
+                [NodePath.resolve(worktree)]: {
+                  id: "example_app:checkout1",
+                  status: "pending",
+                  created: nowSec - 10,
+                  files,
+                  updates: [
+                    {
+                      packageFile: "Dockerfile",
+                      depName: "rust",
+                      currentValue: "1.95-bookworm",
+                      newValue: "1.100-bookworm",
+                    },
+                  ],
+                  vulnerabilities: [
+                    {
+                      id: "RUSTSEC-2026-0543",
+                      packageName: "chrono",
+                      packageVersion: "0.4.45",
+                      ecosystem: "crates.io",
+                      sourcePath: "Cargo.lock",
+                    },
+                  ],
+                  source: { kind: "checkout", commit: headSha },
+                  lookup: "renovate",
+                },
+              },
+            },
+            nowSec,
+          );
+        } finally {
+          store.close();
+        }
+
+        const recordedEvents: Array<Record<string, unknown>> = [];
+        const broker = new GuardGrantBroker({
+          socketPath,
+          signingStateDir: dir,
+          auditLogPath: NodePath.join(dir, "audit.jsonl"),
+          bundlePersistence: {
+            createBundleGrant: async () => 0,
+            findActiveByBundleKey: async () => null,
+            recordBundleUse: async () => {},
+            listActiveBundleGrants: async () => [],
+            revokeBundleGrant: async () => false,
+            revokeByRepoBranch: async () => 0,
+            appendEvent: async (ev) => {
+              recordedEvents.push(ev as unknown as Record<string, unknown>);
+            },
+            listRecentEvents: async () => [],
+          },
+          resolvePeerThreadId: async () => ({ threadId, verified: true, peerPid: process.pid }),
+        });
+        yield* Effect.promise(() => broker.start("linux"));
+        yield* Effect.addFinalizer(() => Effect.promise(() => broker.close()));
+
+        const bridge = yield* startServerApprovalBridge({
+          broker,
+          shipQueueRootOverride: queueRoot,
+        });
+        yield* bridge!.reconcileNow;
+
+        yield* eventSink
+          .stream({ threadId, afterSequence: 0, eventType: "runtime-request.updated" })
+          .pipe(
+            Stream.filter(
+              (ev) =>
+                ev.event.type === "runtime-request.updated" &&
+                ev.event.payload.status === "pending",
+            ),
+            Stream.runHead,
+          );
+
+        const pendingSnap = yield* projections.getThreadSnapshot(threadId);
+        const runtimeReq = pendingSnap.projection.runtimeRequests[0]!;
+        const card = pendingSnap.projection.turnItems.find(
+          (item) => item.type === "approval_request" && item.requestId === runtimeReq.id,
+        );
+        expect(card?.type).toBe("approval_request");
+        if (card?.type === "approval_request") {
+          expect(card.options?.map((o) => [o.decision, o.label])).toEqual([
+            ["decline", "Defer (24h) & ship"],
+            ["accept", "Approve upgrade"],
+            ["acceptAlways", "Rescan"],
+          ]);
+        }
+
+        // Threadless System Approvals view does NOT offer Approve upgrade.
+        const depRepo = listShipQueueDeps(queueRoot, () => nowSec).repos[0]!;
+        const checkoutHold = depRepo.checkoutHolds?.[0] ?? depRepo;
+        const systemPresented = presentDepHoldRequest(
+          checkoutHold,
+          nowMs,
+          RuntimeRequestId.make("server-approval:dep:test-system"),
+          undefined,
+          { allowBranchUpgrade: false },
+        );
+        expect(systemPresented.canApprove).toBe(false);
+        expect(systemPresented.spec.options.map((o) => o.decision)).toEqual([
+          "decline",
+          "acceptAlways",
+        ]);
+
+        // Owner clicks Approve upgrade -> cancels waiting job, audits, and delivers instruction to thread.
+        const seqBeforeRespond = yield* eventSink.latestSequence({ threadId });
+        yield* threads.dispatch({
+          type: "runtime-request.respond",
+          commandId: CommandId.make("respond-branch-upgrade"),
+          threadId,
+          requestId: runtimeReq.id,
+          decision: "accept",
+          approvedVia: "browser-session-cookie:owner",
+        });
+
+        yield* eventSink
+          .stream({ threadId, afterSequence: seqBeforeRespond, eventType: "message.updated" })
+          .pipe(Stream.runHead);
+
+        expect(cancelRequested(queueRoot, job.id)).toBe(true);
+        expect(
+          recordedEvents.some(
+            (entry) =>
+              entry.guard === "owner-check" &&
+              entry.eventType === "approved" &&
+              entry.threadId === threadId &&
+              Array.isArray(entry.command) &&
+              entry.command.includes("branch-upgrade") &&
+              entry.command.includes("example_app:checkout1"),
+          ),
+        ).toBe(true);
+
+        const afterSnap = yield* projections.getThreadSnapshot(threadId);
+        const delivered = afterSnap.projection.messages.find((m) =>
+          m.text.includes("the owner approved upgrading the blocked dependencies in this branch"),
+        );
+        expect(delivered).toBeDefined();
+        expect(delivered!.text).toContain("Dockerfile: rust 1.95-bookworm → 1.100-bookworm");
+        expect(delivered!.text).toContain("chrono (RUSTSEC-2026-0543)");
+        expect(delivered!.text).toContain(job.id);
+
+        // Reconcile immediately afterwards must NOT re-open the handled checkout hold card.
+        yield* bridge!.reconcileNow;
+        const postReconcileSnap = yield* projections.getThreadSnapshot(threadId);
+        expect(
+          postReconcileSnap.projection.runtimeRequests.filter((r) => r.status === "pending"),
+        ).toHaveLength(0);
+      }).pipe(Effect.scoped, Effect.provide(makeTestLayer())),
+  );
+
+  it.live(
+    "delivers Defer (24h) & ship choice back to an idle unwatched thread session and clears the hold",
+    () =>
+      Effect.gen(function* () {
+        const dir = mkTempDir("t3-dep-defer-");
+        const socketPath = NodePath.join(dir, "guard.sock");
+        const queueRoot = NodePath.join(dir, "queue");
+        const worktree = NodePath.join(dir, "wt");
+        NodeFS.mkdirSync(worktree, { recursive: true });
+        const headSha = initGitCheckout(worktree);
+        const nowMs = yield* Clock.currentTimeMillis;
+        const nowSec = Math.floor(nowMs / 1000);
+        const nowDt = yield* DateTime.now;
+        const nowIso = DateTime.formatIso(nowDt);
+        const expiresIso = DateTime.formatIso(DateTime.add(nowDt, { minutes: 10 }));
+        const { files } = yield* Effect.promise(() =>
+          readRepoDependencyFilesAtRef({
+            repoDir: worktree,
+            ref: headSha,
+          }),
+        );
+
+        const threadId = ThreadId.make("thread:dep-defer-1");
+        const threads = yield* ThreadManagement.ThreadManagementService;
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        const eventSink = yield* EventSink.EventSinkV2;
+
+        yield* threads.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make("create-thread-dep-defer"),
+          threadId,
+          projectId: scratchProjectId,
+          title: "Defer branch",
+          modelSelection: { instanceId, model: "gpt-5.3-codex" },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: "feat/defer",
+          worktreePath: worktree,
+          createdBy: "user",
+          creationSource: "web",
+        });
+
+        const job = createJob(
+          queueRoot,
+          {
+            repo: "example/defer",
+            primary: worktree,
+            worktree,
+            branch: "feat/defer",
+            base_branch: "main",
+            remote: "origin",
+            head_sha: headSha,
+            title: "Defer branch PR",
+            thread_id: threadId,
+          },
+          "body",
+          { now: () => nowIso },
+        );
+        updateJob(queueRoot, job.id, {
+          state: "waiting",
+          waiting_for: "dependencies",
+          waiting_since: nowIso,
+          deps_expires_at: expiresIso,
+        });
+
+        const store = new SqliteDepsStore(queueRoot);
+        try {
+          store.saveRepoState(
+            {
+              repo: "example_defer",
+              holding: true,
+              holdingSince: nowSec - 30,
+              report: {
+                id: "example_defer:mainclean",
+                status: "clean",
+                created: nowSec - 60,
+                files: { Dockerfile: "clean-main" },
+                updates: [],
+                source: { kind: "main", commit: headSha },
+                lookup: "renovate",
+              },
+              checkouts: {
+                [NodePath.resolve(worktree)]: {
+                  id: "example_defer:checkout1",
+                  status: "pending",
+                  created: nowSec - 10,
+                  files,
+                  updates: [
+                    {
+                      packageFile: "Dockerfile",
+                      depName: "rust",
+                      currentValue: "1.95-bookworm",
+                      newValue: "1.100-bookworm",
+                    },
+                  ],
+                  source: { kind: "checkout", commit: headSha },
+                  lookup: "renovate",
+                },
+              },
+            },
+            nowSec,
+          );
+        } finally {
+          store.close();
+        }
+
+        const recordedEvents: Array<Record<string, unknown>> = [];
+        const broker = new GuardGrantBroker({
+          socketPath,
+          signingStateDir: dir,
+          auditLogPath: NodePath.join(dir, "audit.jsonl"),
+          bundlePersistence: {
+            createBundleGrant: async () => 0,
+            findActiveByBundleKey: async () => null,
+            recordBundleUse: async () => {},
+            listActiveBundleGrants: async () => [],
+            revokeBundleGrant: async () => false,
+            revokeByRepoBranch: async () => 0,
+            appendEvent: async (ev) => {
+              recordedEvents.push(ev as unknown as Record<string, unknown>);
+            },
+            listRecentEvents: async () => [],
+          },
+          resolvePeerThreadId: async () => ({ threadId, verified: true, peerPid: process.pid }),
+        });
+        yield* Effect.promise(() => broker.start("linux"));
+        yield* Effect.addFinalizer(() => Effect.promise(() => broker.close()));
+
+        const bridge = yield* startServerApprovalBridge({
+          broker,
+          shipQueueRootOverride: queueRoot,
+        });
+        yield* bridge!.reconcileNow;
+
+        yield* eventSink
+          .stream({ threadId, afterSequence: 0, eventType: "runtime-request.updated" })
+          .pipe(
+            Stream.filter(
+              (ev) =>
+                ev.event.type === "runtime-request.updated" &&
+                ev.event.payload.status === "pending",
+            ),
+            Stream.runHead,
+          );
+
+        const runtimeReq = (yield* projections.getThreadSnapshot(threadId)).projection
+          .runtimeRequests[0]!;
+        const seqBeforeRespond = yield* eventSink.latestSequence({ threadId });
+        yield* threads.dispatch({
+          type: "runtime-request.respond",
+          commandId: CommandId.make("respond-branch-defer"),
+          threadId,
+          requestId: runtimeReq.id,
+          decision: "decline",
+          approvedVia: "browser-session-cookie:owner",
+        });
+
+        yield* eventSink
+          .stream({ threadId, afterSequence: seqBeforeRespond, eventType: "message.updated" })
+          .pipe(Stream.runHead);
+
+        const summary = listShipQueueDeps(queueRoot, () => nowSec).repos.find(
+          (r) => r.repo === "example_defer",
+        );
+        expect(summary?.holding).toBe(false);
+        expect(recordedEvents.some((entry) => entry.guard === "owner-check")).toBe(true);
+
+        const afterSnap = yield* projections.getThreadSnapshot(threadId);
+        const delivered = afterSnap.projection.messages.find((m) =>
+          m.text.includes("the owner deferred the hold for 24h"),
+        );
+        expect(delivered).toBeDefined();
+        expect(delivered!.text).toContain(`ship-queue watch ${job.id}`);
+      }).pipe(Effect.scoped, Effect.provide(makeTestLayer())),
+  );
+
+  it.live(
+    "suppresses non-forced dep notices on busy or watched threads while always delivering forced branch-upgrade notices",
+    () =>
+      Effect.gen(function* () {
+        const dir = mkTempDir("t3-dep-notice-");
+        const queueRoot = NodePath.join(dir, "queue");
+        const worktree = NodePath.join(dir, "wt");
+        NodeFS.mkdirSync(worktree, { recursive: true });
+        const nowIso = DateTime.formatIso(yield* DateTime.now);
+        const threadId = ThreadId.make("thread:dep-notice-1");
+        const job = createJob(
+          queueRoot,
+          {
+            repo: "example/notice",
+            primary: worktree,
+            worktree,
+            branch: "feat/notice",
+            base_branch: "main",
+            remote: "origin",
+            head_sha: "0123456789abcdef0123456789abcdef01234567",
+            title: "Notice test",
+            thread_id: threadId,
+          },
+          "body",
+          { now: () => nowIso },
+        );
+
+        const sent: string[] = [];
+        const shellRef: { current: OrchestrationV2ThreadShell } = {
+          current: {
+            id: threadId,
+            projectId: ProjectId.make("project:test"),
+            deletedAt: null,
+            activeRunId: RunId.make("run:busy"),
+            activityRunStatus: null,
+            pendingBackgroundTasks: [],
+          } as unknown as OrchestrationV2ThreadShell,
+        };
+        const fakeThreads = {
+          getThreadShell: () => Effect.succeed(shellRef.current),
+          sendToThread: (input: { readonly text: string }) =>
+            Effect.sync(() => {
+              sent.push(input.text);
+            }),
+        } as unknown as ThreadManagement.ThreadManagementService["Service"];
+
+        // Busy thread skips non-forced notice.
+        expect(
+          yield* deliverDepDecisionNotice({
+            threads: fakeThreads,
+            threadId,
+            nativeRequestId: RuntimeRequestId.make("server-approval:dep:1"),
+            actionTag: "reject",
+            text: "deferred",
+            queueRoot,
+            matchingJobIds: [job.id],
+            forceDeliver: false,
+            isProcessAlive: (id) => id.pid === 88_888,
+          }),
+        ).toBe(false);
+
+        // Busy thread STILL delivers forced branch-upgrade instruction.
+        expect(
+          yield* deliverDepDecisionNotice({
+            threads: fakeThreads,
+            threadId,
+            nativeRequestId: RuntimeRequestId.make("server-approval:dep:1"),
+            actionTag: "branch_upgrade",
+            text: "upgrade now",
+            queueRoot,
+            matchingJobIds: [job.id],
+            forceDeliver: true,
+            isProcessAlive: (id) => id.pid === 88_888,
+          }),
+        ).toBe(true);
+
+        // Idle thread with live watcher skips non-forced notice.
+        shellRef.current = { ...shellRef.current, activeRunId: null };
+        const removeWatcher = registerWatcher(queueRoot, job.id, { pid: 88_888, startTicks: "1" });
+        expect(
+          yield* deliverDepDecisionNotice({
+            threads: fakeThreads,
+            threadId,
+            nativeRequestId: RuntimeRequestId.make("server-approval:dep:2"),
+            actionTag: "reject",
+            text: "watched deferred",
+            queueRoot,
+            matchingJobIds: [job.id],
+            forceDeliver: false,
+            isProcessAlive: (id) => id.pid === 88_888,
+          }),
+        ).toBe(false);
+        removeWatcher();
+
+        expect(sent).toEqual(["upgrade now"]);
+      }),
+  );
+});
