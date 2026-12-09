@@ -11,6 +11,7 @@ import { collectUint8StreamText } from "@t3tools/provider-core/server/collectStr
 import * as GitHubAppSignIn from "./GitHubAppSignIn.ts";
 import * as GitHubCredentials from "./GitHubCredentials.ts";
 import * as GitHubQuota from "./GitHubQuota.ts";
+import * as GitHubRateLimit from "./GitHubRateLimit.ts";
 import * as GitHubRequestPolicy from "./GitHubRequestPolicy.ts";
 import * as SourceControlRateLimit from "@t3tools/source-control-core/server/SourceControlRateLimit";
 
@@ -100,7 +101,7 @@ function classify(input: {
 }): GitHubRequestPolicy.GitHubAnswer<GitHubRestResponse> {
   const { status, headers, body } = input.answer;
   const meta = { status, headers };
-  if (GitHubRequestPolicy.isRateLimited({ status, headers, body })) {
+  if (GitHubRateLimit.isRateLimited({ status, headers, body })) {
     return { _tag: "RateLimited", ...meta };
   }
   if (status === 401) return { _tag: "Unauthorized", ...meta };
