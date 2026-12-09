@@ -127,7 +127,9 @@ function presentDeployRequest(
     : sanitizeApprovalText(req.proposedReason || req.refusal, 260) ||
       "Choose which environment to deploy now, or skip.";
 
-  const options: ProviderApprovalOption[] = [{ decision: "decline", label: "Skip" }];
+  const options: ProviderApprovalOption[] = [
+    { decision: "decline", label: "Skip", tone: "muted", inlinePrimary: true },
+  ];
   const { targets } = deploy;
   const singleDefault = targets.default;
   const singleTestOnly = !targets.default && targets.test && !targets.prod;
@@ -135,11 +137,16 @@ function presentDeployRequest(
     Boolean(deploy.testSha) && deploy.testSha?.toLowerCase() === deploy.sha.toLowerCase();
 
   if (singleDefault) {
-    options.push({ decision: "accept", label: "Deploy" });
-    options.push({ decision: "acceptAlways", label: "Auto" });
+    options.push({ decision: "accept", label: "Deploy", tone: "success", inlinePrimary: true });
+    options.push({ decision: "acceptAlways", label: "Auto", tone: "info", inlinePrimary: true });
   } else if (singleTestOnly) {
-    options.push({ decision: "accept", label: "Deploy Test" });
-    options.push({ decision: "acceptAlways", label: "Auto" });
+    options.push({
+      decision: "accept",
+      label: "Deploy Test",
+      tone: "info",
+      inlinePrimary: true,
+    });
+    options.push({ decision: "acceptAlways", label: "Auto", tone: "info", inlinePrimary: true });
   } else {
     const showTest =
       (targets.test && !(targets.prod && !prodBlocked && testAlreadyMatchesSha)) ||
@@ -148,6 +155,8 @@ function presentDeployRequest(
       options.push({
         decision: "acceptForSession",
         label: targets.postMergeTest ? "Retry Test" : "Deploy Test",
+        tone: "info",
+        inlinePrimary: true,
       });
     }
     if (showTest && targets.prod) {
@@ -155,6 +164,8 @@ function presentDeployRequest(
         decision: "accept",
         label: "Deploy Both (Test -> Prod)",
         warning: "Deploys Test first, then Production if Test succeeds.",
+        tone: "warning",
+        inlinePrimary: true,
       });
     }
     if (targets.prod && !prodBlocked) {
@@ -162,6 +173,8 @@ function presentDeployRequest(
         decision: "acceptAlways",
         label: "Deploy Prod",
         warning: "Deploys directly to Production.",
+        tone: "warning",
+        inlinePrimary: true,
       });
     }
   }
@@ -206,8 +219,13 @@ export function presentGuardRequest(req: PendingGuardRequest, attempt = 0): Nati
       prompt: lines.join("\n"),
       reason,
       options: [
-        { decision: "decline", label: "Deny" },
-        { decision: "accept", label: `Approve task (${mins}m)` },
+        { decision: "decline", label: "Deny", tone: "muted", inlinePrimary: true },
+        {
+          decision: "accept",
+          label: `Approve task (${mins}m)`,
+          tone: "success",
+          inlinePrimary: true,
+        },
       ],
       ...(expiresAt ? { expiresAt } : {}),
     };
@@ -235,8 +253,13 @@ export function presentGuardRequest(req: PendingGuardRequest, attempt = 0): Nati
       prompt: lines.join("\n"),
       reason,
       options: [
-        { decision: "decline", label: "Deny" },
-        { decision: "accept", label: "Waive advisories (30m)" },
+        { decision: "decline", label: "Deny", tone: "muted", inlinePrimary: true },
+        {
+          decision: "accept",
+          label: "Waive advisories (30m)",
+          tone: "warning",
+          inlinePrimary: true,
+        },
       ],
       ...(expiresAt ? { expiresAt } : {}),
     };
@@ -293,10 +316,17 @@ export function presentGuardRequest(req: PendingGuardRequest, attempt = 0): Nati
       ? "Approve for this PR"
       : "Approve once";
   const options: ProviderApprovalOption[] = [
-    { decision: "decline", label: "Deny" },
-    { decision: "accept", label: approveLabel },
+    { decision: "decline", label: "Deny", tone: "muted", inlinePrimary: true },
+    { decision: "accept", label: approveLabel, tone: "success", inlinePrimary: true },
     ...(req.taskUpgradeEligible
-      ? [{ decision: "acceptForSession" as const, label: "Approve for worktree (30m)" }]
+      ? [
+          {
+            decision: "acceptForSession" as const,
+            label: "Approve for worktree (30m)",
+            tone: "info" as const,
+            inlinePrimary: true,
+          },
+        ]
       : []),
   ];
 

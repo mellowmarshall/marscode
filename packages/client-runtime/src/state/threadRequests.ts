@@ -1,15 +1,17 @@
-import type {
-  EnvironmentId,
-  ScopedThreadRef,
-  ThreadId,
-  OrchestrationV2ThreadProjection,
-  OrchestrationV2RuntimeRequest,
-  OrchestrationV2UserInputQuestion,
-  ProviderApprovalFullAccessOverride,
-  ProviderApprovalOption,
-  ProviderApprovalDecision,
-  ProviderRequestKind,
-  RuntimeRequestId,
+import {
+  isServerApprovalRequestId,
+  type EnvironmentId,
+  type ScopedThreadRef,
+  type ThreadId,
+  type OrchestrationV2ThreadProjection,
+  type OrchestrationV2RuntimeRequest,
+  type OrchestrationV2UserInputQuestion,
+  type ProviderApprovalFullAccessOverride,
+  type ProviderApprovalOption,
+  type ProviderApprovalOptionTone,
+  type ProviderApprovalDecision,
+  type ProviderRequestKind,
+  type RuntimeRequestId,
 } from "@t3tools/contracts";
 import { Atom } from "effect/reactivity";
 import { parseThreadKey, threadKey } from "./entities.ts";
@@ -38,20 +40,28 @@ export async function sendApprovalFeedback(
   return (await respond(approval.requestId, "decline", feedback.trim()))?._tag === "Success";
 }
 
+/** Server-owned approvals (ship-queue, host guards, deploy) do not freeze the LLM turn. */
+export function isComposerBlockingApproval(
+  approval: Pick<ThreadPendingApproval, "requestId">,
+): boolean {
+  return !isServerApprovalRequestId(approval.requestId);
+}
+
 /** Declines every approval a redirect replaces; any one still pending would block the agent. */
 export async function declinePendingApprovals(
   approvals: ReadonlyArray<ThreadPendingApproval>,
   respond: ApprovalResponder,
 ): Promise<boolean> {
   for (const approval of approvals) {
-    // A request the provider can no longer answer has nothing to decline.
-    if (approval.responseCapability !== "live") continue;
+    // A request the provider can no longer answer, or a server-owned approval that does not
+    // block the LLM turn, is not declined by sending a chat message.
+    if (approval.responseCapability !== "live" || !isComposerBlockingApproval(approval)) continue;
     if ((await respond(approval.requestId, "decline"))?._tag !== "Success") return false;
   }
   return true;
 }
 
-export type ThreadApprovalOptionTone = "info" | "success" | "warning" | "muted";
+export type ThreadApprovalOptionTone = ProviderApprovalOptionTone;
 
 export interface ThreadPendingApprovalOption extends ProviderApprovalOption {
   readonly tone?: ThreadApprovalOptionTone | undefined;

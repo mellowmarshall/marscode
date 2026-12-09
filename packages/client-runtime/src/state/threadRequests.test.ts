@@ -23,6 +23,7 @@ import {
   type PendingThreadRequests,
   derivePendingThreadRequests,
   declinePendingApprovals,
+  isComposerBlockingApproval,
   sendApprovalFeedback,
   makeThreadRequestsResolvedAnnouncer,
   onThreadRequestsResolved,
@@ -88,6 +89,19 @@ describe("declining approvals before sending", () => {
       ),
     ).toBe(true);
     expect(respond).not.toHaveBeenCalled();
+  });
+
+  it("skips server-owned approvals when declining before sending a chat message", async () => {
+    const serverApproval: ThreadPendingApproval = {
+      ...approval,
+      requestId: RuntimeRequestId.make("server-approval:dep:example_app:checkout:abc:1"),
+    };
+    expect(isComposerBlockingApproval(serverApproval)).toBe(false);
+    expect(isComposerBlockingApproval(approval)).toBe(true);
+
+    const respond = vi.fn<ApprovalResponder>(async () => AsyncResult.success(undefined));
+    expect(await declinePendingApprovals([serverApproval, approval], respond)).toBe(true);
+    expect(respond.mock.calls).toEqual([[approval.requestId, "decline"]]);
   });
 
   it("sends feedback only to the displayed request, leaving other approvals pending", async () => {

@@ -57,6 +57,7 @@ import {
   idleCompactionOf,
   isCompactionCommandMessage,
   isOrchestrationV2WorkActive,
+  isServerApprovalRequestId,
   type MessageId,
   type OrchestrationV2IdleCompaction,
   type WorktreeSetupSnapshot,
@@ -1570,7 +1571,19 @@ function timelineRowEntries(
   >,
 ) {
   const visibility = input.toolCallVisibility ?? "showAll";
-  const entries = input.timelineEntries;
+  // Pending server approvals render pinned in the timeline footer above the composer so
+  // subsequent assistant replies or run folds never bury them; omit inline duplicates while live.
+  const entries = input.pendingApprovalRequestIds?.size
+    ? input.timelineEntries.filter((entry) => {
+        if (entry.kind !== "work") return true;
+        const item = entry.entry.projectedItem?.item;
+        return !(
+          item?.type === "approval_request" &&
+          isServerApprovalRequestId(item.requestId) &&
+          input.pendingApprovalRequestIds?.has(item.requestId) === true
+        );
+      })
+    : input.timelineEntries;
   let shown = entries;
   if (visibility === "zen") {
     const answering = input.isWorking && input.latestRun?.turnEnded !== true;

@@ -158,21 +158,42 @@ export function presentDepHoldRequest(
       approvalOptions.push({
         decision: "decline",
         label: isCheckout ? "Defer (24h) & ship" : "Defer (24h)",
+        tone: "warning",
+        inlinePrimary: true,
       });
     }
     approvalOptions.push({
       decision: "accept",
       label: isCheckout ? "Approve upgrade" : "Approve updates",
+      tone: "success",
+      inlinePrimary: true,
     });
-    approvalOptions.push({ decision: "acceptAlways", label: "Rescan" });
+    approvalOptions.push({
+      decision: "acceptAlways",
+      label: "Rescan",
+      tone: "muted",
+      inlinePrimary: true,
+    });
   } else if (canReject) {
     approvalOptions.push({
       decision: "decline",
       label: isCheckout ? "Defer (24h) & ship" : "Defer (24h)",
+      tone: "warning",
+      inlinePrimary: true,
     });
-    approvalOptions.push({ decision: "acceptAlways", label: "Rescan" });
+    approvalOptions.push({
+      decision: "acceptAlways",
+      label: "Rescan",
+      tone: "muted",
+      inlinePrimary: true,
+    });
   } else {
-    approvalOptions.push({ decision: "acceptAlways", label: "Rescan" });
+    approvalOptions.push({
+      decision: "acceptAlways",
+      label: "Rescan",
+      tone: "muted",
+      inlinePrimary: true,
+    });
   }
 
   const expiresAt = parseUtcOptional(expiresAtIso);
@@ -321,9 +342,15 @@ export function collectDesiredDepHolds(
   }
   for (const hold of expandActionableDepHolds(repos)) {
     const matchingJobs = openJobs.filter((job) => jobMatchesDepHold(job, hold));
-    const expiresAtIso = resolveHoldExpiryIso(matchingJobs);
+    const waitingJobs = matchingJobs.filter(
+      (job) =>
+        job.waiting_for?.trim().toLowerCase() === "dependencies" || Boolean(job.deps_expires_at),
+    );
+    if (hold.reportScope === "checkout" && waitingJobs.length === 0) continue;
+    const effectiveJobs = waitingJobs.length > 0 ? waitingJobs : matchingJobs;
+    const expiresAtIso = resolveHoldExpiryIso(effectiveJobs);
     if (expiresAtIso && Date.parse(expiresAtIso) <= nowMs) continue;
-    const jobWithThread = matchingJobs.find((job) => Boolean(job.thread_id?.trim()));
+    const jobWithThread = effectiveJobs.find((job) => Boolean(job.thread_id?.trim()));
     const holdKey = depHoldKey(hold);
     desired.set(holdKey, {
       hold,
@@ -338,43 +365,81 @@ export function collectDesiredDepHolds(
 export function watchShipQueueDepDirs(
   queueRoot: string,
   onSync: () => void,
-): { readonly trigger: () => void; readonly close: () => void } {
+): { readonly trigger: () => void; readonly refreshDirs: () => void; readonly close: () => void } {
   let timer: ReturnType<typeof setTimeout> | null = null;
+  let closed = false;
+  const watchers = new Map<string, NodeFS.FSWatcher>();
   const trigger = () => {
+    if (closed) return;
     if (timer !== null) clearTimeout(timer);
     timer = setTimeout(() => {
       timer = null;
-      onSync();
+      if (!closed) onSync();
     }, 200);
   };
-  const watchers: NodeFS.FSWatcher[] = [];
-  const tryWatch = (dir: string) => {
+  const ensureWatch = (dir: string) => {
+    if (closed || watchers.has(dir)) return;
     try {
       if (NodeFS.existsSync(dir)) {
         const watcher = NodeFS.watch(dir, trigger);
-        watcher.on("error", () => undefined);
-        watchers.push(watcher);
+        watcher.on("error", () => {
+          watchers.delete(dir);
+          try {
+            watcher.close();
+          } catch {
+            // ignore
+          }
+        });
+        watchers.set(dir, watcher);
       }
     } catch {
-      // Directory may not exist yet; periodic reconcile handles late creation.
+      // Directory may not exist yet; refreshDirs retries on later events.
     }
   };
-  tryWatch(queueRoot);
-  tryWatch(NodePath.join(queueRoot, "jobs"));
-  tryWatch(NodePath.join(queueRoot, "jobs", "open"));
+  const refreshDirs = () => {
+    if (closed) return;
+    const desiredDirs = new Set<string>([
+      queueRoot,
+      NodePath.join(queueRoot, "jobs"),
+      NodePath.join(queueRoot, "jobs", "open"),
+      NodePath.join(queueRoot, "dependencies"),
+    ]);
+    try {
+      for (const id of listJobIds(queueRoot, { open: true })) {
+        desiredDirs.add(NodePath.join(queueRoot, "jobs", id));
+      }
+    } catch {
+      // Queue root may not exist yet.
+    }
+    for (const [dir, watcher] of watchers.entries()) {
+      if (!desiredDirs.has(dir)) {
+        watchers.delete(dir);
+        try {
+          watcher.close();
+        } catch {
+          // ignore
+        }
+      }
+    }
+    for (const dir of desiredDirs) ensureWatch(dir);
+  };
+  refreshDirs();
 
   return {
     trigger,
+    refreshDirs,
     close: () => {
+      closed = true;
       if (timer !== null) clearTimeout(timer);
       timer = null;
-      for (const watcher of watchers) {
+      for (const watcher of watchers.values()) {
         try {
           watcher.close();
         } catch {
           // ignore close errors
         }
       }
+      watchers.clear();
     },
   };
 }

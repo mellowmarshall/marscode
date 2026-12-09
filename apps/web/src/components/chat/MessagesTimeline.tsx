@@ -21,6 +21,7 @@ import { TimelinePendingApprovalRow } from "./TimelinePendingApprovalRow";
 import type { WorktreeSetupSnapshot } from "@t3tools/contracts";
 import { deriveTimelineMinimapItems } from "./timelineMinimapItems";
 import {
+  isServerApprovalRequestId,
   type AssistantCitation,
   type EnvironmentId,
   type MessageId,
@@ -765,6 +766,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
       : paintedExpandedAttemptIds;
 
   const isVisiblePendingApproval = (approval: PendingApproval) =>
+    isServerApprovalRequestId(approval.requestId) ||
     !heldApprovalRequestIds?.has(approval.requestId);
   const pendingApprovalRequestIds = new Set(
     pendingApprovals.filter(isVisiblePendingApproval).map((approval) => approval.requestId),
@@ -795,7 +797,9 @@ const ConversationTimeline = memo(function ConversationTimeline({
       row.kind === "work" ? row.groupedEntries : row.kind === "work-live" ? [row.entry] : [];
     for (const entry of entries) {
       const item = entry.projectedItem?.item;
-      if (item?.type === "approval_request") matchedApprovalRequestIds.add(item.requestId);
+      if (item?.type === "approval_request" && !isServerApprovalRequestId(item.requestId)) {
+        matchedApprovalRequestIds.add(item.requestId);
+      }
     }
   }
   const unmatchedPendingApprovals = pendingApprovals.filter(
