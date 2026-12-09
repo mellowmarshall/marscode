@@ -7,6 +7,7 @@ import { isSvgAttachment } from "@t3tools/shared/image";
 import { PullRequestGlyph } from "../pullRequest/pullRequestIcons";
 import { ReadOnlySourcePreview } from "../files/AttachmentFilePreview";
 import { useRightPanelStore } from "~/rightPanelStore";
+import { readThreadShell } from "~/state/entities";
 import { COMPOSER_CONTEXT_KINDS } from "@t3tools/contracts";
 import { formatAttachmentSize } from "@t3tools/client-runtime/state/attachments";
 import { lazy, Suspense, use, type ReactNode } from "react";
@@ -129,7 +130,7 @@ function UserMessagePullRequestContextChip(props: {
   copyMarkdown: string;
   kind: ContextChipKind;
 }) {
-  const { activeThreadEnvironmentId, openPullRequest } = use(TimelineRowCtx);
+  const { activeThreadEnvironmentId, openPullRequest, threadRef } = use(TimelineRowCtx);
   const messages = useMessages();
   const metadata = props.record.pullRequest;
   if (metadata === undefined) return null;
@@ -137,6 +138,7 @@ function UserMessagePullRequestContextChip(props: {
     <PullRequestChip
       metadata={metadata}
       environmentId={activeThreadEnvironmentId}
+      projectId={threadRef ? readThreadShell(threadRef)?.projectId : undefined}
       label={reviewCommentContextLabel(props.record, messages)}
       kindLabel={pullRequestContextKindLabel(props.record, messages)}
       kind={props.kind}

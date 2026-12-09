@@ -598,25 +598,66 @@ export function messageSearchTokens(query: string): {
  * the matcher must not accept more.
  */
 export const EXACT_PHRASE_GAP = 16;
+const PHRASE_WORD_ACCENTS = 3;
 
-// An exact pattern is global and leaves word boundaries to `findExactPhrase`.
+// Decomposed accents stay in folded text. Only a letter takes them, so a run of marks
+// is read once from where a word ends rather than from each mark in it.
+const accents = (most: string) => `(?:(?<=[\\p{L}\\p{N}])${COMBINING_ACCENT.source}{1,${most}})?`;
+const between = accents(String(PHRASE_WORD_ACCENTS));
+
+// An exact pattern leaves word boundaries to `findPhrase`.
 function wordsTogether(words: ReadonlyArray<string>, exact: boolean): RegExp | null {
-  if (words.length < 2) return null;
+  if (words.length < 2 || words.some((word) => word.length === 0)) return null;
   const escaped = words.map((word) => word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
   return exact
-    ? new RegExp(escaped.join(`\\s{1,${EXACT_PHRASE_GAP}}`), "giu")
-    : new RegExp(`(?<![\\p{L}\\p{N}])${escaped.join("\\s+")}(?![\\p{L}\\p{N}])`, "iu");
+    ? new RegExp(`${escaped.join(`${between}\\s{1,${EXACT_PHRASE_GAP}}`)}${accents("")}`, "giu")
+    : new RegExp(
+        `(?<![\\p{L}\\p{N}])${escaped.join(`${between}\\s+`)}${between}(?!${COMBINING_ACCENT.source}*[\\p{L}\\p{N}])`,
+        "giu",
+      );
 }
 
 /**
- * Matches the query's words side by side as whole words, as typed, whatever
- * whitespace is between them and ignoring case; null for a single word.
- * An exact query allows EXACT_PHRASE_GAP of whitespace between two words, and
- * its pattern also matches inside longer words.
+ * Finds the query's words side by side as whole words, whatever whitespace is
+ * between them, ignoring case and accents; null for a single word. An exact
+ * query allows EXACT_PHRASE_GAP of whitespace between two words.
  */
-export function messagePhrase(query: string): RegExp | null {
+function messagePhraseFinder(query: string) {
   const { words, exact } = messageSearchTokens(query);
-  return wordsTogether(words, exact);
+  const phrase = wordsTogether(words, exact);
+  // Accents typed or left out still read as written together: "cafe open"
+  // in "Café open".
+  const foldedPhrase = wordsTogether(
+    words.map((word) => foldInPlace(word).replace(COMBINING_MARKS, "")),
+    exact,
+  );
+  const queryNonAscii = NON_ASCII.test(query);
+  // Apostrophes are straight in the query, and straightening keeps offsets.
+  const straight = (value: string) => value.replace(CURLY_APOSTROPHES, "'");
+  return (text: string, plain: string, folded: () => string): SearchRange | null =>
+    (phrase && findPhrase(text, straight(plain), phrase)) ??
+    (foldedPhrase && (queryNonAscii || NON_ASCII.test(text))
+      ? findPhrase(text, straight(folded()), foldedPhrase)
+      : null);
+}
+
+// "İ" lowercases to two units, which would shift every offset after it.
+function lowerInPlace(text: string): string {
+  const lower = text.toLowerCase();
+  return lower.length === text.length ? lower : foldInPlace(text);
+}
+
+/**
+ * Where the query's words are written together in `text`, as message search
+ * reads them: whole words, ignoring case and accents; null for a single word.
+ */
+export function findMessagePhrase(text: string, query: string): SearchRange | null {
+  return messagePhraseFinder(query)(text, lowerInPlace(text), () => foldInPlace(text));
+}
+
+/** Whether `range` of `text` is a whole word, as message search ranks a hit. */
+export function isMessageWordAt(text: string, range: SearchRange): boolean {
+  return startsWordAt(text, range.start) && makeWordEndCheck(text)(range.end);
 }
 
 // Words written together, as typed, rank above the same words apart, as in
@@ -661,18 +702,43 @@ function endsWordAt(text: string, end: number): boolean {
   return end >= text.length || !ALPHANUMERIC.test(text[end]!) || startsWordAt(text, end);
 }
 
-// Where an exact phrase sits in `text` at or after `from` as whole words, by the rule single
+// Whether a word ends right before an index of `text`. Decomposed accents there belong
+// to the letter before them, so "cafe" ends a word in "Café" but not "Caféteria". The
+// accent run around the last index is kept, so hits inside one run scan it once.
+function makeWordEndCheck(text: string) {
+  let run = { start: 0, end: -1 };
+  const isAccent = (index: number) => COMBINING_ACCENT.test(text[index] ?? "");
+  return (end: number) => {
+    if (!isAccent(end) && !isAccent(end - 1)) {
+      return end >= text.length || !ALPHANUMERIC.test(text[end]!) || startsWordAt(text, end);
+    }
+    if (end < run.start || end > run.end) {
+      let start = end;
+      while (isAccent(start - 1)) start--;
+      let after = end;
+      while (isAccent(after)) after++;
+      run = { start, end: after };
+    }
+    const next = text[run.end];
+    if (next === undefined) return true;
+    if (!ALPHANUMERIC.test(next)) return true;
+    return isWordStart(
+      text[run.start - 2] ?? "",
+      text[run.start - 1] ?? "",
+      next,
+      text[run.end + 1] ?? "",
+    );
+  };
+}
+
+// Where a phrase sits in `text` at or after `from` as whole words, by the rule single
 // words follow: "JSON" is a word in "JSONSchema". `searched` is `text` folded in place.
-function findExactPhrase(
-  text: string,
-  searched: string,
-  pattern: RegExp,
-  from = 0,
-): SearchRange | null {
+function findPhrase(text: string, searched: string, pattern: RegExp, from = 0): SearchRange | null {
   pattern.lastIndex = from;
+  const checkWordEnd = makeWordEndCheck(text);
   for (let match = pattern.exec(searched); match !== null; match = pattern.exec(searched)) {
     const end = match.index + match[0].length;
-    if (startsWordAt(text, match.index) && endsWordAt(text, end)) {
+    if (startsWordAt(text, match.index) && checkWordEnd(end)) {
       return { start: match.index, end };
     }
     // A whole character on: from an emoji's second half the pattern finds this match again.
@@ -755,18 +821,9 @@ export function messageMatcher(query: string): (text: string) => MessageMatch | 
     // results on each keystroke while the next word is typed ("nvme s").
     grades: long.includes(token),
   }));
-  const phrase = messagePhrase(query);
-  // Accents typed or left out still read as written together: "cafe open"
-  // in "Café open".
-  const foldedPhrase = wordsTogether(
-    words.map((word) => foldInPlace(word).replace(COMBINING_MARKS, "")),
-    exact,
-  );
-  const queryNonAscii = NON_ASCII.test(query);
+  const findTogether = messagePhraseFinder(query);
   return (text) => {
-    const lower = text.toLowerCase();
-    // "İ" lowercases to two units, which would shift every offset after it.
-    const plain = lower.length === text.length ? lower : foldInPlace(text);
+    const plain = lowerInPlace(text);
     let folded: string | null = null;
     let quality = 1;
     const positions: Array<ReadonlyArray<number>> = [];
@@ -786,21 +843,11 @@ export function messageMatcher(query: string): (text: string) => MessageMatch | 
       if (grades) quality = Math.min(quality, found.quality);
       positions.push(found.at);
     }
-    // Written together as typed: the snippet starts there. Apostrophes are
-    // straight in the query, and straightening keeps offsets.
-    const straight = (value: string) => value.replace(CURLY_APOSTROPHES, "'");
-    const phraseAt = (pattern: RegExp | null, searched: string) =>
-      pattern === null
-        ? null
-        : exact
-          ? (findExactPhrase(text, searched, pattern)?.start ?? null)
-          : (pattern.exec(searched)?.index ?? null);
-    const together =
-      phraseAt(phrase, straight(plain)) ??
-      (queryNonAscii || NON_ASCII.test(text)
-        ? phraseAt(foldedPhrase, straight((folded ??= foldInPlace(text))))
-        : null);
-    if (together !== null) return { quality: quality + MESSAGE_PHRASE_BONUS, offset: together };
+    // Written together as typed: the snippet starts there.
+    const together = findTogether(text, plain, () => (folded ??= foldInPlace(text)));
+    if (together !== null) {
+      return { quality: quality + MESSAGE_PHRASE_BONUS, offset: together.start };
+    }
     // An exact query matches only written together; a single word must be whole.
     if (exact && (words.length > 1 || quality < 1)) return null;
     // Else the shortest stretch that holds every word: the snippet starts
@@ -865,9 +912,9 @@ export function findSearchTokenRanges(text: string, query: string): SearchRange[
     const searched = foldInPlace(text);
     const ranges: SearchRange[] = [];
     for (
-      let found = findExactPhrase(text, searched, phrase);
+      let found = findPhrase(text, searched, phrase);
       found !== null;
-      found = findExactPhrase(text, searched, phrase, found.end)
+      found = findPhrase(text, searched, phrase, found.end)
     ) {
       ranges.push(found);
     }
@@ -1013,9 +1060,14 @@ const USE_BOOST_LIMIT = 2.5;
  * one active today, and up to 2.5 for threads opened often.
  */
 function threadUsageBoost(thread: ThreadSearchSubject, now: number): number {
+  return Math.min(USE_BOOST_LIMIT, threadUse(thread, now));
+}
+
+/** Use before the cap: it orders threads whose capped scores tie. */
+function threadUse(thread: ThreadSearchSubject, now: number): number {
   const recency = thread.activityAt === null ? 0 : decay(now - thread.activityAt);
   const opens = thread.opens ? thread.opens.score * decay(now - thread.opens.openedAt) : 0;
-  return Math.min(USE_BOOST_LIMIT, 1 + recency + 0.5 * Math.log2(1 + opens));
+  return 1 + recency + 0.5 * Math.log2(1 + opens);
 }
 
 const REFERENCE_PREFIX_MIN = 8;
@@ -1095,6 +1147,8 @@ export interface ThreadSearchMatch {
   readonly pickedExactly?: boolean;
   /** Below the whole-name class; see `scoreThreadSearch`. */
   readonly groupQuality: number;
+  /** Use past the cap; breaks ties between equal scores. */
+  readonly use: number;
 }
 
 export type SearchMatchHintField =
@@ -1260,8 +1314,10 @@ export function scoreThreadSearch(
           ? { field: "reference", label: "ID or link", text: normalizedQuery, ranges: [] }
           : (checkedHint ?? matchHint(fieldQuery, thread, typos));
   const pick = options?.picks === false ? undefined : activePick(thread, normalizedQuery, now);
+  const use = threadUse(thread, now);
   return {
-    score: match.quality * threadUsageBoost(thread, now),
+    score: match.quality * Math.min(USE_BOOST_LIMIT, use),
+    use,
     quality: match.quality,
     wholeWords: match.wholeWords,
     // A thread's whole title never lifts its group over a command or project
@@ -1372,6 +1428,7 @@ export function rankSearchGroups<
     readonly pickedExactly?: boolean;
     readonly groupQuality?: number;
     readonly wholeWords?: boolean;
+    readonly use?: number;
   },
 >(
   groups: ReadonlyArray<{ readonly group: G; readonly items: ReadonlyArray<T> }>,
@@ -1408,7 +1465,8 @@ export function rankSearchGroups<
           matchClass(right.match.quality) - matchClass(left.match.quality) ||
           (right.match.pickedAt ?? 0) - (left.match.pickedAt ?? 0) ||
           wholeWord(right.match) - wholeWord(left.match) ||
-          right.match.score - left.match.score,
+          right.match.score - left.match.score ||
+          (right.match.use ?? 0) - (left.match.use ?? 0),
       );
       const best = Math.max(
         ...items.map(({ match }) => matchClass(match.groupQuality ?? match.quality)),

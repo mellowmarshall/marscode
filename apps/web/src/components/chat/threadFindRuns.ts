@@ -1,0 +1,127 @@
+import { THREAD_FIND_BLOCK_TAGS } from "@t3tools/shared/threadFindBlockTags";
+
+const THREAD_FIND_IGNORE_SELECTOR = "[data-thread-find-ignore]";
+
+interface FindRunNode {
+  readonly node: Node;
+  readonly start: number;
+  readonly end: number;
+  /** The DOM offset of each character of the node's shown text, when the two differ in length. */
+  readonly domOffsets: readonly number[] | null;
+}
+
+/** A stretch of shown text that a phrase can match inside, with the text nodes that hold it. */
+export interface FindRun {
+  readonly text: string;
+  readonly nodes: readonly FindRunNode[];
+}
+
+const COLLAPSIBLE_SPACE = /[ \t\n\r\f]/;
+
+// Spaces collapse unless white-space preserves them; a detached element has no style and collapses.
+const collapsesSpaces = (element: Element | null) =>
+  element !== null && !/^(pre|pre-wrap|break-spaces)$/.test(getComputedStyle(element).whiteSpace);
+
+// A text node's shown text: line breaks read as spaces, and collapsed space runs as one space.
+function shownText(value: string, collapse: boolean, afterSpace: boolean) {
+  let text = "";
+  const domOffsets: number[] = [];
+  let space = afterSpace;
+  for (let index = 0; index < value.length; index++) {
+    const domOffset = index;
+    let char = value[index]!;
+    if (char === "\r" && value[index + 1] === "\n") {
+      index++;
+      char = "\n";
+    }
+    if (collapse && COLLAPSIBLE_SPACE.test(char)) {
+      if (space) continue;
+      space = true;
+      char = " ";
+    } else {
+      space = false;
+      if (char === "\n") char = " ";
+    }
+    text += char;
+    domOffsets.push(domOffset);
+  }
+  domOffsets.push(value.length);
+  return { text, domOffsets: text.length === value.length ? null : domOffsets };
+}
+
+/**
+ * One element's shown text as runs. A phrase can cross inline elements but not blocks.
+ * `collapseSpaces` reads whitespace runs as the one space the browser shows.
+ */
+export function collectFindRuns(scope: Element, collapseSpaces = false): FindRun[] {
+  const runs: FindRun[] = [];
+  let text = "";
+  let nodes: FindRunNode[] = [];
+  const flush = () => {
+    if (nodes.length > 0) runs.push({ text, nodes });
+    text = "";
+    nodes = [];
+  };
+  const visit = (node: Node, inPre = false) => {
+    const element = node.nodeType === 1 ? (node as Element) : null;
+    if (element?.matches("svg")) return;
+    if (element?.matches(`${THREAD_FIND_IGNORE_SELECTOR}, [role="toolbar"]`)) {
+      flush();
+      return;
+    }
+    const tag = element?.tagName.toLowerCase() ?? "";
+    const block = THREAD_FIND_BLOCK_TAGS.has(tag);
+    if (block) flush();
+    if (node.nodeType === 3) {
+      const value = node.nodeValue ?? "";
+      const start = text.length;
+      const afterSpace = text.endsWith(" ");
+      const collapse =
+        collapseSpaces &&
+        !inPre &&
+        (/[\t\r\f]|[ \n]{2}/.test(value) ||
+          (afterSpace && COLLAPSIBLE_SPACE.test(value[0] ?? ""))) &&
+        collapsesSpaces(node.parentElement);
+      if (inPre || (!collapse && !value.includes("\r\n"))) {
+        text += inPre ? value : value.replace(/\n/g, " ");
+        nodes.push({ node, start, end: text.length, domOffsets: null });
+      } else {
+        const shown = shownText(value, collapse, afterSpace);
+        text += shown.text;
+        nodes.push({ node, start, end: text.length, domOffsets: shown.domOffsets });
+      }
+    }
+    for (const child of node.childNodes) visit(child, inPre || tag === "pre");
+    if (block) flush();
+  };
+  visit(scope);
+  flush();
+  return runs;
+}
+
+/** The DOM range of `length` characters at `offset` of a run's text. */
+export function findRunRange(run: FindRun, offset: number, length: number): Range | null {
+  const { nodes } = run;
+  // The first node from `from` whose end is past `position`, or at it when `inclusive`.
+  const nodeAt = (position: number, from: number, inclusive: boolean) => {
+    let low = from;
+    let high = nodes.length;
+    while (low < high) {
+      const mid = (low + high) >>> 1;
+      const { end } = nodes[mid]!;
+      if (inclusive ? end >= position : end > position) high = mid;
+      else low = mid + 1;
+    }
+    return low;
+  };
+  const startIndex = nodeAt(offset, 0, false);
+  const start = nodes[startIndex];
+  const end = nodes[nodeAt(offset + length, startIndex, true)];
+  if (!start || !end) return null;
+  const domOffset = (entry: FindRunNode, position: number) =>
+    entry.domOffsets?.[position - entry.start] ?? position - entry.start;
+  const range = new Range();
+  range.setStart(start.node, domOffset(start, offset));
+  range.setEnd(end.node, domOffset(end, offset + length));
+  return range;
+}
