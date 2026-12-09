@@ -78,16 +78,38 @@ function overlaps(a: { start: number; end: number }, b: { start: number; end: nu
   return a.start < b.end && b.start < a.end;
 }
 
+type LinkCandidate = Pick<RegExpExecArray, 0 | "index" | "groups">;
+
+// Blanks the `](` that ends a Markdown label so a URL in the label stops there. Same length, so
+// match offsets still index `line`; a `[` inside a URL (`?q[0]=1`) does not open a label.
+function separateMarkdownLinkDestinations(line: string): string {
+  if (!line.includes("](")) return line;
+  const labelOpeners: boolean[] = [];
+  let inUrl = false;
+  return line.replace(/\\[\\[\]]|\[|\]\(?|(?:https?|file):\/\/|[\s"'`<>]+/giu, (token) => {
+    if (token === "[") {
+      labelOpeners.push(!inUrl);
+    } else if (token.startsWith("]")) {
+      if (labelOpeners.pop() && token === "](") {
+        inUrl = false;
+        return "  ";
+      }
+    } else if (!token.startsWith("\\")) {
+      inUrl = token.includes("://");
+    }
+    return token;
+  });
+}
+
 function collectMatches(
   line: string,
   kind: TerminalLinkKind,
-  pattern: RegExp,
+  candidates: Iterable<LinkCandidate>,
   existing: TerminalLinkMatch[],
 ): TerminalLinkMatch[] {
   const matches: TerminalLinkMatch[] = [];
-  pattern.lastIndex = 0;
 
-  for (const rawMatch of line.matchAll(pattern)) {
+  for (const rawMatch of candidates) {
     const quotedPath = rawMatch.groups?.path;
     const raw =
       quotedPath === undefined ? rawMatch[0] : quotedPath + (rawMatch.groups?.position ?? "");
@@ -123,20 +145,26 @@ export function extractTerminalLinks(line: string): TerminalLinkMatch[] {
   const promptMatches: TerminalLinkMatch[] = promptPath
     ? [{ kind: "path", text: promptPath, start: 3, end: 3 + promptPath.length }]
     : [];
+  const separatedLine = separateMarkdownLinkDestinations(line);
   const nonPathRanges = Array.from(
-    [...line.matchAll(REQUEST_ROUTE_PATTERN), ...line.matchAll(SCHEME_URL_PATTERN)],
+    [...line.matchAll(REQUEST_ROUTE_PATTERN), ...separatedLine.matchAll(SCHEME_URL_PATTERN)],
     (match) => ({ start: match.index, end: match.index + match[0].length }),
   );
   const remoteTails = Array.from(line.matchAll(SCP_REMOTE_PATTERN), (match) => ({
     start: match.index + match[0].indexOf(":") + 1,
     end: match.index + match[0].length,
   }));
-  const urlMatches = collectMatches(line, "url", URL_PATTERN, promptMatches);
-  const quotedMatches = collectMatches(line, "path", QUOTED_FILE_PATH_PATTERN, [
+  const urlMatches = collectMatches(
+    line,
+    "url",
+    separatedLine.matchAll(URL_PATTERN),
+    promptMatches,
+  );
+  const quotedMatches = collectMatches(line, "path", line.matchAll(QUOTED_FILE_PATH_PATTERN), [
     ...promptMatches,
     ...urlMatches,
   ]);
-  const pathMatches = collectMatches(line, "path", FILE_PATH_PATTERN, [
+  const pathMatches = collectMatches(line, "path", separatedLine.matchAll(FILE_PATH_PATTERN), [
     ...promptMatches,
     ...urlMatches,
     ...quotedMatches,
