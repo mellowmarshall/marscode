@@ -84,6 +84,34 @@ describe("extractTerminalLinks", () => {
   });
 
   it.each([
+    ["/Users/jane/My App", "/Users/jane/My App/src/index.ts:12:7"],
+    [String.raw`C:\Users\Jane Doe\app`, String.raw`C:\Users\Jane Doe\app\src\index.ts:12`],
+  ])(
+    "finds an unquoted path under the terminal's folder %s, whose name has a space",
+    (folder, text) => {
+      for (const line of [
+        text,
+        `    at run (${text})`,
+        `error at ${text}: failed`,
+        `**${text}**`,
+      ]) {
+        const start = line.indexOf(text);
+        expect(extractTerminalLinks(line, folder)).toEqual([
+          { kind: "path", text, start, end: start + text.length },
+        ]);
+      }
+    },
+  );
+
+  it("does not read a sibling folder as the terminal's folder", () => {
+    expect(
+      extractTerminalLinks("/Users/jane/My Apps/a.ts", "/Users/jane/My App").map(
+        (link) => link.text,
+      ),
+    ).toEqual(["/Users/jane/My", "Apps/a.ts"]);
+  });
+
+  it.each([
     'error: "something went wrong"',
     'error: "something went wrong."',
     "see README.md, Node.js v22 on 127.0.0.1:3000",
@@ -115,6 +143,13 @@ describe("extractTerminalLinks", () => {
     expect(isTerminalUrl("httpsdocs/readme.md")).toBe(false);
   });
 
+  it("finds a local Markdown destination after a URL label", () => {
+    expect(extractTerminalLinks("[https://example.com](./src/main.ts:12)")).toEqual([
+      { kind: "url", text: "https://example.com", start: 1, end: 20 },
+      { kind: "path", text: "./src/main.ts:12", start: 22, end: 38 },
+    ]);
+  });
+
   it("trims trailing punctuation from links", () => {
     const line = "(https://example.com/docs), ./src/main.ts:12.";
     expect(extractTerminalLinks(line)).toEqual([
@@ -137,7 +172,7 @@ describe("extractTerminalLinks", () => {
     ["https://example.com/a(b)c)", "https://example.com/a(b)c"],
     ["https://example.com/(docs)", "https://example.com/(docs)"],
     ["https://example.com/docs)}])", "https://example.com/docs)"],
-    ["https://example.com/docs):", "https://example.com/docs):"],
+    ["https://example.com/docs):", "https://example.com/docs"],
     ["/tmp/a[b]c]", "/tmp/a[b]c"],
     ["/tmp/docs)}])", "/tmp/docs)"],
     ["/tmp/docs):", "/tmp/docs"],
@@ -187,9 +222,13 @@ describe("extractTerminalLinks", () => {
     ]);
   });
 
-  it("keeps a trailing colon on URLs", () => {
-    expect(extractTerminalLinks("GET https://example.test/items/foo:")).toEqual([
-      { kind: "url", text: "https://example.test/items/foo:", start: 4, end: 35 },
+  it.each([
+    ["GET https://registry.npmjs.org/left-pad: 404", "https://registry.npmjs.org/left-pad"],
+    ["see http://localhost:8080/a:b", "http://localhost:8080/a:b"],
+  ])("drops only a colon that ends the URL in %s", (line, text) => {
+    const start = line.indexOf(text);
+    expect(extractTerminalLinks(line)).toEqual([
+      { kind: "url", text, start, end: start + text.length },
     ]);
   });
 

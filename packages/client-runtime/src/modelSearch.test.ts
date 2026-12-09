@@ -165,4 +165,20 @@ describe("rankModelPickerSearch", () => {
       "Claude Opus 5",
     ]);
   });
+
+  it("weighs provider matches the same whether or not a model has a sub-provider", () => {
+    const openCode = { driverKind: "opencode", providerDisplayName: "OpenCode" };
+    expect(
+      search("opencode", [
+        { ...openCode, name: "Kimi K3", subProvider: "Moonshot" },
+        { ...openCode, name: "Big Pickle" },
+      ]),
+    ).toEqual(["Kimi K3", "Big Pickle"]);
+    expect(
+      search("work", [
+        { driverKind: "acp", providerDisplayName: "Network", name: "Beta" },
+        { driverKind: "acp", providerDisplayName: "Work", name: "Alpha", subProvider: "Acme" },
+      ]),
+    ).toEqual(["Alpha", "Beta"]);
+  });
 });

@@ -221,6 +221,17 @@ describe("matchComposerEnvironmentItems", () => {
         query: "",
       }),
     ).toEqual([]);
+    const labelsFor = (label: string, query: string) =>
+      matchComposerEnvironmentItems({
+        environments: [
+          { environmentId: EnvironmentId.make("env-other"), label, machine: "laptop" },
+        ],
+        linkedEnvironments: new Map(),
+        environmentId: EnvironmentId.make("env-here"),
+        query,
+      }).map((item) => item.label);
+    expect(labelsFor("Ada’s MacBook Pro", "ada's")).toEqual(["Ada’s MacBook Pro"]);
+    expect(labelsFor("Café Mac", "cafe")).toEqual(["Café Mac"]);
   });
 
   it("offers machines the composer's environment links to that this client is not paired with", () => {

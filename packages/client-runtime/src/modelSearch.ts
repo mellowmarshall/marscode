@@ -12,15 +12,16 @@ export type ModelPickerSearchableModel = {
 const MODEL_PICKER_FAVORITE_SCORE_BOOST = 24;
 const MODEL_PICKER_EXACT_NAME_SCORE = -1000;
 
-function getModelPickerSearchFields(model: ModelPickerSearchableModel): string[] {
+// Each field keeps its slot's weight even when an earlier optional field is missing.
+function getModelPickerSearchFields(model: ModelPickerSearchableModel) {
   return [
-    normalizeSearchQuery(model.name),
-    ...(model.shortName ? [normalizeSearchQuery(model.shortName)] : []),
-    ...(model.subProvider ? [normalizeSearchQuery(model.subProvider)] : []),
-    normalizeSearchQuery(model.driverKind),
-    normalizeSearchQuery(model.providerDisplayName),
+    model.name,
+    model.shortName,
+    model.subProvider,
+    model.driverKind,
+    model.providerDisplayName,
     buildModelPickerSearchText(model),
-  ];
+  ].flatMap((value, index) => (value ? [[normalizeSearchQuery(value), index * 10] as const] : []));
 }
 
 function scoreModelPickerSearchToken(
@@ -77,8 +78,8 @@ export function scoreModelPickerSearch(
 
   for (const token of tokens) {
     const tokenScores: Array<number> = [];
-    for (let index = 0; index < fields.length; index += 1) {
-      const fieldScore = scoreModelPickerSearchToken(fields[index]!, token, index * 10);
+    for (const [field, fieldBase] of fields) {
+      const fieldScore = scoreModelPickerSearchToken(field, token, fieldBase);
       if (fieldScore !== null) {
         tokenScores.push(fieldScore);
       }
