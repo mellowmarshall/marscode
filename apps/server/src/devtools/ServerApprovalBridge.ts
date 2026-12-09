@@ -6,8 +6,6 @@ import {
 } from "@t3tools/contracts";
 import type { GuardBrokerEvent, PendingGuardRequest } from "@t3tools/guard-protocol/protocol";
 import { resolveQueueRoot } from "@t3tools/ship-queue/cli";
-import type { DepRepoSummary } from "@t3tools/ship-queue/depsTypes";
-import { cancelRequested, isEnded, readJob } from "@t3tools/ship-queue/jobStore";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -22,35 +20,33 @@ import { readApprovalPluginFlags } from "../plugins/PluginGate.ts";
 import * as ServerRuntimeStartup from "../serverRuntimeStartup.ts";
 import type { GuardGrantBroker } from "./GuardGrantBroker.ts";
 import {
-  applyDepApprovalDecision,
+  respondToTrackedDepApproval,
+  type TrackedDepApproval,
+} from "./ServerApprovalDepDecision.ts";
+import {
   collectDesiredDepHolds,
-  mapNativeDepDecision,
+  dismissEndedShipQueueGuards,
   presentDepHoldRequest,
   ServerApprovalActionError,
   watchShipQueueDepDirs,
+  type DesiredDepHold,
 } from "./ServerApprovalDepSync.ts";
 import {
   mapNativeGuardDecision,
   parseGuardNativeRequestId,
   presentGuardRequest,
+  type NativeApprovalSpec,
 } from "./ServerApprovalPresentation.ts";
-import { makeApprovalThreadResolver } from "./ServerApprovalThreadTarget.ts";
+import {
+  makeApprovalThreadResolver,
+  SYSTEM_APPROVALS_THREAD_ID,
+} from "./ServerApprovalThreadTarget.ts";
 
 interface TrackedGuardApproval {
   readonly guardRequestId: string;
   readonly nativeRequestId: RuntimeRequestId;
   readonly threadId: ThreadId;
   readonly request: PendingGuardRequest;
-  readonly offeredDecisions: ReadonlySet<ProviderApprovalDecision>;
-}
-
-interface TrackedDepApproval {
-  readonly holdKey: string;
-  readonly nativeRequestId: RuntimeRequestId;
-  readonly threadId: ThreadId;
-  readonly hold: DepRepoSummary;
-  readonly canApprove: boolean;
-  readonly canReject: boolean;
   readonly offeredDecisions: ReadonlySet<ProviderApprovalDecision>;
 }
 
@@ -85,6 +81,7 @@ export const startServerApprovalBridge = Effect.fn("ServerApprovalBridge.start")
   const earlyClosedGuards = new Map<string, "approved" | "denied" | "expired" | "disconnected">();
   const trackedDepsByHoldKey = new Map<string, TrackedDepApproval>();
   const trackedDepsByNativeId = new Map<RuntimeRequestId, TrackedDepApproval>();
+  const handledBranchUpgradeHolds = new Map<string, ReadonlySet<string>>();
   const depSyncLock = yield* Semaphore.make(1);
   const guardReconcileLock = yield* Semaphore.make(1);
   const bootTag = (yield* Clock.currentTimeMillis).toString(36);
@@ -100,6 +97,22 @@ export const startServerApprovalBridge = Effect.fn("ServerApprovalBridge.start")
       Effect.map((ms) => {
         commandSeq += 1;
         return CommandId.make(`server-approval:${tag}:${ms}:${commandSeq}`);
+      }),
+    );
+
+  const dispatchOpenApproval = (threadId: ThreadId, tag: string, spec: NativeApprovalSpec) =>
+    Effect.flatMap(nextCommandId(tag), (commandId) =>
+      threads.dispatch({
+        type: "server_approval.open",
+        commandId,
+        threadId,
+        requestId: spec.requestId,
+        requestKind: spec.requestKind,
+        appName: spec.appName,
+        prompt: spec.prompt,
+        ...(spec.reason === undefined ? {} : { reason: spec.reason }),
+        options: [...spec.options],
+        ...(spec.expiresAt === undefined ? {} : { expiresAt: spec.expiresAt }),
       }),
     );
 
@@ -179,29 +192,16 @@ export const startServerApprovalBridge = Effect.fn("ServerApprovalBridge.start")
         offeredDecisions: new Set(spec.options.map((opt) => opt.decision)),
       };
       trackedGuards.set(request.requestId, tracked);
-      yield* threads
-        .dispatch({
-          type: "server_approval.open",
-          commandId: yield* nextCommandId(`open-guard-${request.requestId}`),
-          threadId,
-          requestId: spec.requestId,
-          requestKind: spec.requestKind,
-          appName: spec.appName,
-          prompt: spec.prompt,
-          ...(spec.reason === undefined ? {} : { reason: spec.reason }),
-          options: [...spec.options],
-          ...(spec.expiresAt === undefined ? {} : { expiresAt: spec.expiresAt }),
-        })
-        .pipe(
-          Effect.catch((err) => {
-            trackedGuards.delete(request.requestId);
-            return Effect.logWarning("Failed to open native guard approval", {
-              guardRequestId: request.requestId,
-              threadId,
-              err,
-            });
-          }),
-        );
+      yield* dispatchOpenApproval(threadId, `open-guard-${request.requestId}`, spec).pipe(
+        Effect.catch((err) => {
+          trackedGuards.delete(request.requestId);
+          return Effect.logWarning("Failed to open native guard approval", {
+            guardRequestId: request.requestId,
+            threadId,
+            err,
+          });
+        }),
+      );
       const deferredClose = earlyClosedGuards.get(request.requestId);
       if (deferredClose !== undefined) {
         yield* closeGuardApproval(request.requestId, deferredClose);
@@ -219,13 +219,7 @@ export const startServerApprovalBridge = Effect.fn("ServerApprovalBridge.start")
       yield* awaitStartupReady;
       yield* guardReconcileLock.withPermits(1)(
         Effect.gen(function* () {
-          for (const req of input.broker.listPending()) {
-            if (req.guard !== "ship-queue" || !req.jobId) continue;
-            const job = readJob(queueRoot, req.jobId);
-            if (job !== null && (isEnded(job) || cancelRequested(queueRoot, req.jobId))) {
-              input.broker.dismissPending(req.requestId, "ship-queue job ended");
-            }
-          }
+          dismissEndedShipQueueGuards(queueRoot, input.broker);
           const pendingById = new Map(
             input.broker.listPending().map((req) => [req.requestId, req] as const),
           );
@@ -261,7 +255,7 @@ export const startServerApprovalBridge = Effect.fn("ServerApprovalBridge.start")
       Effect.gen(function* () {
         const plugins = yield* readApprovalPluginFlags();
         const nowMs = yield* Clock.currentTimeMillis;
-        const desiredByHoldKey = plugins.shipQueue
+        const desiredByHoldKey: Map<string, DesiredDepHold> = plugins.shipQueue
           ? collectDesiredDepHolds(queueRoot, nowMs)
           : new Map();
 
@@ -289,8 +283,17 @@ export const startServerApprovalBridge = Effect.fn("ServerApprovalBridge.start")
             .pipe(Effect.ignore);
         }
 
+        for (const [handledKey, handledJobIds] of handledBranchUpgradeHolds.entries()) {
+          const desired = desiredByHoldKey.get(handledKey);
+          if (!desired || desired.matchingJobIds.some((id) => !handledJobIds.has(id))) {
+            handledBranchUpgradeHolds.delete(handledKey);
+          }
+        }
+
         for (const [holdKey, desired] of desiredByHoldKey.entries()) {
-          if (trackedDepsByHoldKey.has(holdKey)) continue;
+          if (trackedDepsByHoldKey.has(holdKey) || handledBranchUpgradeHolds.has(holdKey)) {
+            continue;
+          }
           const threadId = yield* resolver.resolveTargetThread(desired.requestedThreadId);
           if (threadId === null) continue;
           depOpenSeq += 1;
@@ -300,6 +303,7 @@ export const startServerApprovalBridge = Effect.fn("ServerApprovalBridge.start")
             nowMs,
             nativeId,
             desired.expiresAtIso,
+            { allowBranchUpgrade: threadId !== SYSTEM_APPROVALS_THREAD_ID },
           );
           const tracked: TrackedDepApproval = {
             holdKey,
@@ -312,32 +316,21 @@ export const startServerApprovalBridge = Effect.fn("ServerApprovalBridge.start")
           };
           trackedDepsByHoldKey.set(holdKey, tracked);
           trackedDepsByNativeId.set(nativeId, tracked);
-          yield* threads
-            .dispatch({
-              type: "server_approval.open",
-              commandId: yield* nextCommandId(`open-dep-${desired.hold.repo}`),
-              threadId,
-              requestId: presented.spec.requestId,
-              requestKind: presented.spec.requestKind,
-              appName: presented.spec.appName,
-              prompt: presented.spec.prompt,
-              ...(presented.spec.reason === undefined ? {} : { reason: presented.spec.reason }),
-              options: [...presented.spec.options],
-              ...(presented.spec.expiresAt === undefined
-                ? {}
-                : { expiresAt: presented.spec.expiresAt }),
-            })
-            .pipe(
-              Effect.catch((err) => {
-                trackedDepsByHoldKey.delete(holdKey);
-                trackedDepsByNativeId.delete(nativeId);
-                return Effect.logWarning("Failed to open native dep hold approval", {
-                  repo: desired.hold.repo,
-                  threadId,
-                  err,
-                });
-              }),
-            );
+          yield* dispatchOpenApproval(
+            threadId,
+            `open-dep-${desired.hold.repo}`,
+            presented.spec,
+          ).pipe(
+            Effect.catch((err) => {
+              trackedDepsByHoldKey.delete(holdKey);
+              trackedDepsByNativeId.delete(nativeId);
+              return Effect.logWarning("Failed to open native dep hold approval", {
+                repo: desired.hold.repo,
+                threadId,
+                err,
+              });
+            }),
+          );
         }
       }),
     );
@@ -426,33 +419,20 @@ export const startServerApprovalBridge = Effect.fn("ServerApprovalBridge.start")
     trackedDepsByNativeId.delete(respondInput.requestId);
     trackedDepsByHoldKey.delete(trackedDep.holdKey);
 
-    const plugins = yield* readApprovalPluginFlags();
-    if (!plugins.shipQueue) {
-      return yield* new ServerApprovalActionError({
-        message: "Ship queue plugin is disabled",
-      });
-    }
-    if (decision !== "cancel" && !trackedDep.offeredDecisions.has(decision)) {
-      depWatcher.trigger();
-      return yield* new ServerApprovalActionError({
-        message: `Decision '${decision}' is not offered for this dependency hold`,
-      });
-    }
-
-    const mappedDep = mapNativeDepDecision(
-      trackedDep.hold,
-      trackedDep.canApprove,
-      trackedDep.canReject,
-      decision,
-    );
-    yield* applyDepApprovalDecision({
+    yield* respondToTrackedDepApproval({
       queueRoot,
       broker: input.broker,
-      hostGuardsEnabled: plugins.hostGuards,
+      threads,
+      trackedDep,
       threadId: respondInput.threadId,
+      nativeRequestId: respondInput.requestId,
+      decision,
       approvedVia,
-      mappedDep,
+      onBranchUpgradeHandled: (key, jobIds) => handledBranchUpgradeHolds.set(key, new Set(jobIds)),
       onSync: depWatcher.trigger,
+      runFork: (effect) => {
+        runFork(effect.pipe(Effect.ignore));
+      },
     });
   });
 
