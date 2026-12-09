@@ -18,6 +18,7 @@ import {
 } from "@t3tools/contracts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
+import { createJob, updateJob } from "@t3tools/ship-queue/jobStore";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -66,6 +67,7 @@ function makeSteeringHarness(options: { readonly supportsActiveSteering: boolean
     const startedTexts: string[] = [];
     let interruptCalls = 0;
     const steeredDeferred = yield* Deferred.make<string>();
+    const steeredQueue = yield* Queue.unbounded<string>();
     const capabilities = {
       ...CodexProviderCapabilitiesV2,
       turns: {
@@ -145,6 +147,7 @@ function makeSteeringHarness(options: { readonly supportsActiveSteering: boolean
               Effect.gen(function* () {
                 steeredTexts.push(turn.message.text);
                 yield* Deferred.succeed(steeredDeferred, turn.message.text);
+                yield* Queue.offer(steeredQueue, turn.message.text);
               }),
             interruptTurn: () =>
               Effect.sync(() => {
@@ -181,6 +184,7 @@ function makeSteeringHarness(options: { readonly supportsActiveSteering: boolean
       steeredTexts,
       startedTexts,
       steeredDeferred,
+      steeredQueue,
       getInterruptCalls: () => interruptCalls,
     };
   });
@@ -392,6 +396,143 @@ describe("Approval decision notice delivery via real ThreadManagementService + O
             expect(idleNotice.outcome).toBe("completed");
             expect(idleNotice.summary).toBe("Host guard: Owner approved request");
           }
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.scoped),
+  );
+
+  it.live(
+    "steers mid-turn ship-queue protected-diff approval and non-forced 24h defer notices into an active turn for live unwatched jobs (#687)",
+    () =>
+      Effect.gen(function* () {
+        const queueRoot = mkTempDir("t3-midturn-687-queue-");
+        const harness = yield* makeSteeringHarness({ supportsActiveSteering: true });
+        yield* Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const threads = yield* ThreadManagement.ThreadManagementService;
+          const projections = yield* ProjectionStore.ProjectionStoreV2;
+          const projectId = ProjectId.make("project:midturn-687");
+          const threadId = ThreadId.make("thread:midturn-687");
+          const nowIso = DateTime.formatIso(yield* DateTime.now);
+
+          const actionJob = createJob(
+            queueRoot,
+            {
+              repo: "example/app",
+              primary: harness.cwd,
+              worktree: harness.cwd,
+              branch: "feat/protected",
+              base_branch: "main",
+              remote: "origin",
+              head_sha: "0123456789abcdef0123456789abcdef01234567",
+              title: "Protected diff ship",
+              thread_id: threadId,
+            },
+            "body",
+            { now: () => nowIso },
+          );
+          updateJob(queueRoot, actionJob.id, { state: "waiting", waiting_for: "action" });
+
+          const depJob = createJob(
+            queueRoot,
+            {
+              repo: "example/app",
+              primary: harness.cwd,
+              worktree: harness.cwd,
+              branch: "feat/deps",
+              base_branch: "main",
+              remote: "origin",
+              head_sha: "abcdef0123456789abcdef0123456789abcdef01",
+              title: "Deps hold ship",
+              thread_id: threadId,
+            },
+            "body",
+            { now: () => nowIso },
+          );
+          updateJob(queueRoot, depJob.id, { state: "waiting", waiting_for: "dependencies" });
+
+          yield* threads.dispatch({
+            type: "thread.create",
+            commandId: CommandId.make("create-midturn-687"),
+            threadId,
+            projectId,
+            title: "Mid-turn approval test",
+            modelSelection,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: "feat/protected",
+            worktreePath: harness.cwd,
+            createdBy: "user",
+            creationSource: "web",
+          });
+
+          const turnRunning = yield* orchestrator.streamDomainEvents.pipe(
+            Stream.filter(
+              (event: OrchestrationV2DomainEvent) =>
+                event.type === "provider-turn.updated" &&
+                event.threadId === threadId &&
+                event.payload.status === "running",
+            ),
+            Stream.take(1),
+            Stream.runDrain,
+            Effect.forkScoped,
+          );
+          yield* threads.sendToThread({
+            projectId,
+            commandId: CommandId.make("send-midturn-687-user"),
+            threadId,
+            messageId: MessageId.make("message:midturn-687-user"),
+            text: "Ship my protected diff",
+            attachments: [],
+            mode: "auto",
+            createdBy: "user",
+            creationSource: "web",
+          });
+          yield* Fiber.join(turnRunning);
+
+          // 1. Owner approves protected diff while Run 1 is mid-turn (and watch exited 3 -> unwatched).
+          const notifier = yield* makeGuardThreadNotifier({ shipQueueRootOverride: queueRoot });
+          expect(notifier).toBeDefined();
+          notifier!({
+            threadId,
+            requestId: "req_midturn_687",
+            decision: "approved",
+            text: `Host guard: the owner approved the protected diff (ship-declaration). The ship-queue job (${actionJob.id}) resumes on its own; watch it with ship-queue watch ${actionJob.id}.`,
+            guard: "ship-queue",
+            jobId: actionJob.id,
+          });
+          const guardSteered = yield* Queue.take(harness.steeredQueue);
+          expect(guardSteered).toContain(`ship-queue watch ${actionJob.id}`);
+
+          // 2. Owner clicks Defer (24h) (forceDeliver: false) while Run 1 is mid-turn on an unwatched dep hold.
+          const depDelivered = yield* deliverDepDecisionNotice({
+            threads,
+            threadId,
+            nativeRequestId: RuntimeRequestId.make("server-approval:dep:midturn-687"),
+            actionTag: "reject",
+            text: `Ship Queue dependency hold (example:r1): the owner deferred the hold for 24h. Job ${depJob.id} resumes on its own; watch with ship-queue watch ${depJob.id}.`,
+            queueRoot,
+            matchingJobIds: [depJob.id],
+            forceDeliver: false,
+          });
+          expect(depDelivered).toBe(true);
+          const depSteered = yield* Queue.take(harness.steeredQueue);
+          expect(depSteered).toContain(`ship-queue watch ${depJob.id}`);
+          expect(harness.getInterruptCalls()).toBe(0);
+
+          const snap = yield* projections.getThreadSnapshot(threadId);
+          expect(snap.projection.runs.some((r) => r.status === "queued")).toBe(false);
+          expect(
+            snap.projection.turnItems.filter((item) => item.type === "user_message"),
+          ).toHaveLength(1);
+          const notifications = snap.projection.turnItems.filter(
+            (item) => item.type === "notification",
+          );
+          expect(notifications).toHaveLength(2);
+          expect(
+            notifications.every(
+              (item) => item.type === "notification" && item.source.kind === "system",
+            ),
+          ).toBe(true);
         }).pipe(Effect.provide(harness.layer));
       }).pipe(Effect.scoped),
   );

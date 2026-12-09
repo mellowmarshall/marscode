@@ -50,8 +50,9 @@ export function guardThreadNoticeText(
   if (req.osvAdvisories && req.osvAdvisories.length > 0) {
     const list = req.osvAdvisories.slice(0, 6).join(", ");
     const jobLabel = req.jobId ? ` (${req.jobId})` : "";
+    const watchCmd = req.jobId ? `ship-queue watch ${req.jobId}` : "ship-queue watch";
     if (decision === "approved") {
-      return `Host guard: the owner waived the OSV advisories (${list}). The ship-queue job${jobLabel} resumes on its own.`;
+      return `Host guard: the owner waived the OSV advisories (${list}). The ship-queue job${jobLabel} resumes on its own; watch it with ${watchCmd}.`;
     }
     if (decision === "denied") {
       return `Host guard: the owner denied the OSV waiver (${list}): ${reason}.`;

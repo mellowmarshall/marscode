@@ -6,7 +6,7 @@ import {
   type ThreadId,
 } from "@t3tools/contracts";
 import type { DepRepoSummary } from "@t3tools/ship-queue/depsTypes";
-import { hasLiveWatcher } from "@t3tools/ship-queue/jobStore";
+import { cancelRequested, hasLiveWatcher, isEnded, readJob } from "@t3tools/ship-queue/jobStore";
 import {
   isProcessAlive as defaultIsProcessAlive,
   type ProcessIdentity,
@@ -124,14 +124,14 @@ export const deliverDepDecisionNotice = Effect.fn("ServerApprovalDepNotice.deliv
     .pipe(Effect.orElseSucceed(() => null));
   if (shell === null || shell.deletedAt !== null) return false;
 
-  if (!input.forceDeliver) {
-    const threadBusy =
-      shell.activeRunId !== null ||
-      shell.activityRunStatus != null ||
-      (shell.pendingBackgroundTasks?.length ?? 0) > 0;
-    if (threadBusy) return false;
+  if (!input.forceDeliver && input.matchingJobIds.length > 0) {
     const checkAlive = input.isProcessAlive ?? defaultIsProcessAlive;
-    if (input.matchingJobIds.some((jobId) => hasLiveWatcher(input.queueRoot, jobId, checkAlive))) {
+    const liveJobIds = input.matchingJobIds.filter((jobId) => {
+      const job = readJob(input.queueRoot, jobId);
+      return job !== null && !isEnded(job) && !cancelRequested(input.queueRoot, jobId);
+    });
+    if (liveJobIds.length === 0) return false;
+    if (liveJobIds.some((jobId) => hasLiveWatcher(input.queueRoot, jobId, checkAlive))) {
       return false;
     }
   }
