@@ -7,7 +7,6 @@ import {
   type CiHostEntry,
   type CiHostsManifest,
 } from "./ciHosts.ts";
-import { expandManifestWithObservedDeps } from "./ciObservedDeps.ts";
 import {
   computeHostLacks,
   evaluateToolState,
@@ -175,7 +174,7 @@ export function evaluateToolDrift(input: {
   readonly ignoreOffState?: boolean | undefined;
   readonly at?: string | undefined;
 }): ToolDriftReport {
-  const manifest = expandManifestWithObservedDeps(input.manifest, input.queueRoot);
+  const manifest = input.manifest;
   const at = input.at ?? new Date().toISOString();
   const probedHosts: ProbedHostInfo[] = [];
   const unreachableHosts: string[] = [];
@@ -253,13 +252,10 @@ export function evaluateToolDrift(input: {
   };
 
   for (const repo of effectiveRepos) {
-    const repoObserved = repo.observedTools ?? [];
     for (const spec of repo.requiredTools) requiredToolsUnion.add(spec);
-    for (const spec of repoObserved) requiredToolsUnion.add(spec);
     const reqArches = (repo.requiredArch ?? []).map(normalizeArch).filter(Boolean);
     const archFilter = new Set(reqArches);
 
-    // Only declared requiredTools exclude an OS (Linux-only observed deps never drop macOS hosts).
     const eligible = probedHosts.filter((h) => {
       if (repo.ciLocalOnly && h.entry.ssh !== null) return false;
       if (archFilter.size > 0 && (!h.arch || !archFilter.has(h.arch))) return false;
@@ -272,15 +268,7 @@ export function evaluateToolDrift(input: {
       [];
 
     for (const h of eligible) {
-      const hostObserved = repoObserved.filter((spec) => {
-        const name = spec.split("@", 1)[0] ?? "";
-        const entry = manifest.toolchain[name];
-        return entry !== undefined && !isToolOutOfScope(entry, h.os);
-      });
-      const lacks = computeHostLacks(manifest, h.probe, "base", [
-        ...repo.requiredTools,
-        ...hostObserved,
-      ]);
+      const lacks = computeHostLacks(manifest, h.probe, "base", repo.requiredTools);
       if (lacks.length === 0) satisfying.push(h);
       else drifted.push({ info: h, lacks });
     }
@@ -296,20 +284,6 @@ export function evaluateToolDrift(input: {
         recordHostLack(item.info, repo.repo, lackLine);
       }
     }
-    // Dynamically observed deps sync across all eligible host architectures (unless pinned by ship_ci_arch).
-    const observedSet = new Set(repoObserved);
-    if (observedSet.size > 0) {
-      const sameArchHostNames = new Set(sameArchDrifted.map((d) => d.info.entry.name));
-      for (const item of drifted) {
-        if (sameArchHostNames.has(item.info.entry.name)) continue;
-        for (const lackLine of item.lacks) {
-          const toolName = (lackLine.split(" (", 1)[0] ?? lackLine).split("@", 1)[0] ?? "";
-          if (observedSet.has(toolName)) {
-            recordHostLack(item.info, repo.repo, lackLine);
-          }
-        }
-      }
-    }
 
     const satisfyingNames = satisfying.map((h) => h.entry.name).toSorted();
     const driftedNames = sameArchDrifted.map((d) => d.info.entry.name).toSorted();
@@ -319,7 +293,7 @@ export function evaluateToolDrift(input: {
 
     repoStatuses.push({
       repo: repo.repo,
-      requiredTools: [...new Set([...repo.requiredTools, ...repoObserved])].toSorted(),
+      requiredTools: [...repo.requiredTools].toSorted(),
       requiredArch: reqArches.toSorted(),
       eligibleHosts: eligible.map((h) => h.entry.name).toSorted(),
       satisfyingHosts: satisfyingNames,
@@ -399,7 +373,7 @@ export async function checkHostsToolDrift(input: {
   if (!loaded.ok || !loaded.manifest) {
     return { ok: false, error: loaded.errors.join("; ") };
   }
-  const manifest = expandManifestWithObservedDeps(loaded.manifest, input.queueRoot);
+  const manifest = loaded.manifest;
   const probesByHost: Record<string, Readonly<Record<string, string>> | null> = {};
   for (const host of manifest.hosts) {
     if (isHostOff(input.queueRoot, host.name)) {

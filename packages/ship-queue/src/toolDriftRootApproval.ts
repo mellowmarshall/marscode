@@ -10,7 +10,6 @@ import {
   SELF_SUDO_TOKEN,
   type RootGrantRequest,
 } from "./rootGrant.ts";
-import { isObservedAptToolName } from "./ciObservedDeps.ts";
 
 export interface HostRootGrantPlan {
   readonly request: RootGrantRequest;
@@ -209,13 +208,6 @@ export async function runHostRootProvision(input: {
     for (const toolName of input.lackingNames) {
       if (input.onlyNames && !input.onlyNames.has(toolName)) continue;
       if (input.allowedRootSet && !input.allowedRootSet.has(toolName)) continue;
-      if (isObservedAptToolName(toolName) && !input.allowedRootSet?.has(toolName)) {
-        skippedRootTools.push(toolName);
-        input.onProgress?.(
-          `PROVISION host=${input.host.name} tool=${toolName} result=skipped_needs_root`,
-        );
-        continue;
-      }
       const rcmd = rootCommandOf(input.manifest.toolchain[toolName], input.probe.__os);
       if (rcmd) {
         rootCmds.push(expandRootCommand(rcmd, input.probe.__home));

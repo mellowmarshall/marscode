@@ -3,7 +3,6 @@ import * as NodePath from "node:path";
 
 import { hostsCommandManifestOverride, loadCiHostsManifest } from "./ciHosts.ts";
 import { runHostsSyncSubcommand } from "./ciHostSync.ts";
-import { pruneObservedRepoDepsEntry, readAllObservedDeps } from "./ciObservedDeps.ts";
 import { checkCiHosts, setCiHostAvailability, type HostExecDeps } from "./hostProbe.ts";
 import { provisionCiHost } from "./hostProvision.ts";
 import { buildRenovateCustomManagers, extractPinVersions, loadPinsSpec } from "./pins.ts";
@@ -42,7 +41,7 @@ export async function runHostsSubcommand(
   const [action, ...rest] = args;
   const manifestPath = hostsCommandManifestOverride(io.env);
   const usage =
-    "ship-queue hosts <check [--json] [--drift] [HOST] | drift [--json] [--reconcile] [--force] [--repo REPO] [--source DIR] [--ref REF] | observed [--repo REPO] [--json | --clear [--all] | --remove ENTRY] | off NAME [--reason TEXT] | on NAME | provision HOST | sync <HOST|--all> [--source DIR] [--ref REF] [--reconcile-tools|--reconcile-marscode|--exceptions-only]>\n";
+    "ship-queue hosts <check [--json] [--drift] [HOST] | drift [--json] [--reconcile] [--force] [--repo REPO] [--source DIR] [--ref REF] | off NAME [--reason TEXT] | on NAME | provision HOST | sync <HOST|--all> [--source DIR] [--ref REF] [--reconcile-tools|--reconcile-marscode|--exceptions-only]>\n";
 
   if (!action || action === "--help" || action === "-h") {
     io.stdout(usage);
@@ -212,58 +211,6 @@ export async function runHostsSubcommand(
 
   if (action === "sync") {
     return runHostsSyncSubcommand({ root, rest, manifestPath, usage, io, hostDeps });
-  }
-
-  if (action === "observed") {
-    const json = rest.includes("--json");
-    const clearAll = rest.includes("--clear");
-    const confirmAll = rest.includes("--all");
-    const removeIdx = rest.indexOf("--remove");
-    const removeEntry = removeIdx >= 0 ? rest[removeIdx + 1] : undefined;
-    const repoIdx = rest.indexOf("--repo");
-    const filter = (repoIdx >= 0 ? rest[repoIdx + 1] : undefined)?.trim().toLowerCase();
-    if (clearAll && !filter && !confirmAll) {
-      io.stderr("ship-queue hosts observed: --clear without --repo requires --all\n");
-      return 64;
-    }
-    const all = readAllObservedDeps(root);
-    const matched = [...all.entries()]
-      .filter(
-        ([repo]) =>
-          !filter || repo.toLowerCase() === filter || repo.toLowerCase().endsWith(`_${filter}`),
-      )
-      .toSorted(([a], [b]) => a.localeCompare(b));
-    if (clearAll || removeEntry) {
-      let changed = 0;
-      for (const [repo] of matched) {
-        if (pruneObservedRepoDepsEntry({ queueRoot: root, repo, clearAll, removeEntry })) {
-          changed += 1;
-        }
-      }
-      const note =
-        removeEntry && changed > 0
-          ? " (note: future passing CI runs re-add entries that are still executed)"
-          : "";
-      io.stdout(
-        changed > 0
-          ? `Updated observed CI dependencies for ${changed} repo(s)${note}.\n`
-          : "No matching observed CI dependencies changed.\n",
-      );
-      return 0;
-    }
-    const rows = matched.map(([repo, deps]) => ({ repo, ...deps }));
-    if (json) {
-      io.stdout(`${JSON.stringify({ schema: 1, repos: rows }, null, 2)}\n`);
-    } else if (rows.length === 0) {
-      io.stdout("No observed CI dependencies recorded yet.\n");
-    } else {
-      for (const row of rows) {
-        io.stdout(
-          `${row.repo}: tools=[${row.tools.join(",")}] apt=[${row.aptPackages.join(",")}] (${row.updatedAt})\n`,
-        );
-      }
-    }
-    return 0;
   }
 
   io.stderr(`ship-queue hosts: unknown subcommand '${action}'\n${usage}`);

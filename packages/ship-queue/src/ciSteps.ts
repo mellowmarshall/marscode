@@ -6,8 +6,6 @@ import { ciLiveLogPath, clearCiLiveLog } from "./ciLiveLog.ts";
 import type { ActiveRouteLease } from "./ciRouter.ts";
 import { localFallbackPlacement, type CiPlacement } from "./ciPlacement.ts";
 import { mintJobDopplerTokens, revokeJobDopplerTokens } from "./ciDopplerTokens.ts";
-import { recordPassedCiObservedDeps } from "./ciExecveCapture.ts";
-import { canonicalObservedRepoKey, type RawObservedTracePayload } from "./ciObservedDeps.ts";
 import { runRemoteCi, type RemoteStep } from "./ciRemote.ts";
 import { planCiServices, plannedServiceNames, type CiServicePlan } from "./ciServicesPlan.ts";
 import { localServiceShell, startCiServices, stopCiServices } from "./ciServicesRun.ts";
@@ -304,8 +302,6 @@ export async function runCiSteps(input: {
       mark(deps.root, job.id, `STEP name=${name} host=${at} exit=${ok ? 0 : 1} ms=${ms}`);
     };
 
-  const localTraceFiles: string[] = [];
-  let remoteObservedDeps: RawObservedTracePayload | undefined;
   try {
     // Minted inside the try whose finally revokes them: a throw after the mint leaks none.
     Object.assign(
@@ -365,7 +361,6 @@ export async function runCiSteps(input: {
       } else {
         ranRemote = true;
         remotePassProof = remote.passProof;
-        remoteObservedDeps = remote.observedDeps;
       }
     }
     if (!ranRemote && placement.kind === "remote") {
@@ -403,13 +398,9 @@ export async function runCiSteps(input: {
         log,
         serviceTiming("local"),
         async (stepCtx) => {
-          for (const [idx, step] of steps.entries()) {
+          for (const step of steps) {
             if (cancelled()) break;
             const started = Date.now();
-            const traceFile = step.hook
-              ? undefined
-              : NodePath.join(jobDir(deps.root, job.id), "work", `execve-${idx}.trace`);
-            if (traceFile) localTraceFiles.push(traceFile);
             const res = await runLocalStep({
               mode: "ci",
               ctx: { ...ctx, ...stepCtx },
@@ -426,7 +417,6 @@ export async function runCiSteps(input: {
                 log,
                 isCancelled: cancelled,
               },
-              traceFile,
               run: deps.run,
             });
             if (!record(step.name, "local", res, Date.now() - started)) break;
@@ -472,26 +462,11 @@ export async function runCiSteps(input: {
       }
     }
     if (cancelled()) return { kind: "cancelled" };
-    await recordPassedCiObservedDeps({
-      queueRoot: deps.root,
-      repo: canonicalObservedRepoKey(decl, job.repo),
-      worktree: ctx.worktree,
-      localTraceFiles,
-      remotePayload: remoteObservedDeps,
-      log,
-    });
     const own = new Map([...results].map(([name, res]) => [name, combinedOutput(res)] as const));
     return { kind: "pass", outputs: own, ...(remotePassProof ? { remotePassProof } : {}) };
   } finally {
     clearCiLiveLog(deps.root, job.id);
     await revokeJobDopplerTokens({ deps: doppler, root: deps.root, jobId: job.id, log });
-    for (const f of localTraceFiles) {
-      try {
-        NodeFS.rmSync(f, { force: true });
-      } catch {
-        // ignore trace cleanup error
-      }
-    }
     if (readJob(deps.root, job.id)?.ci_lease) updateJob(deps.root, job.id, { ci_lease: undefined });
   }
 }

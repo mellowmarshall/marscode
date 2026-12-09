@@ -7,7 +7,6 @@ import { shellSingleQuote } from "@t3tools/ssh/command";
 
 import { syncProvisionHostExceptions } from "./ciExceptionsSync.ts";
 import { loadCiHostsManifest, type CiHostEntry } from "./ciHosts.ts";
-import { expandManifestWithObservedDeps } from "./ciObservedDeps.ts";
 import { computeHostLacks, isToolOutOfScope } from "./ciToolVersion.ts";
 import { execOnHost, probeCiHost, type HostExecDeps } from "./hostProbe.ts";
 import { nodeProcessRunner } from "./nodeProcess.ts";
@@ -241,7 +240,7 @@ export async function provisionCiHost(input: {
   if (!loaded.ok || !loaded.manifest) {
     return { ok: false, message: loaded.errors.join("; ") };
   }
-  const manifest = expandManifestWithObservedDeps(loaded.manifest, input.queueRoot);
+  const manifest = loaded.manifest;
   const host = manifest.hosts.find((h) => h.name === input.hostName);
   if (!host) return { ok: false, message: `no CI host ${input.hostName} in manifest` };
 
