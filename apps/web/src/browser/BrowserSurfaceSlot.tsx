@@ -65,11 +65,15 @@ export function BrowserSurfaceSlot(props: {
     if (panel) observed.push(panel);
     // Sidebar width changes move the slot without changing its size or column offset.
     observed.push(...document.querySelectorAll('[data-slot="sidebar-gap"]'));
+    const sheet = element.closest('[data-slot="sheet-viewport"]');
     const stopObserving = observeResize(observed, update);
     window.addEventListener("resize", update);
     window.addEventListener("scroll", update, true);
+    // A sheet slides in with a transform, which moves the slot without resizing anything.
+    sheet?.addEventListener("transitionend", update);
     return () => {
       stopObserving();
+      sheet?.removeEventListener("transitionend", update);
       window.removeEventListener("resize", update);
       window.removeEventListener("scroll", update, true);
       if (updateRef.current === update) updateRef.current = null;
