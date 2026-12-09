@@ -113,12 +113,11 @@ describe("Devtools web contract parity", () => {
   });
 
   it("matches server/DevDeck POST payloads for dependency decisions and CI host toggles", () => {
-    const approvalsSrc = NodeFS.readFileSync(
-      NodePath.resolve(import.meta.dirname, "threadApprovals.ts"),
+    const depsStripSrc = NodeFS.readFileSync(
+      NodePath.resolve(import.meta.dirname, "ShipQueueDepsStrip.tsx"),
       "utf8",
     );
-    expect(approvalsSrc).toContain("decision: verb");
-    expect(approvalsSrc).not.toContain("{ repo: hold.repo, reportId: hold.reportId, action }");
+    expect(depsStripSrc).toContain('kind: "dep", action: decision');
 
     const fleetMachinesSrc = NodeFS.readFileSync(
       NodePath.resolve(import.meta.dirname, "FleetMachinesView.tsx"),

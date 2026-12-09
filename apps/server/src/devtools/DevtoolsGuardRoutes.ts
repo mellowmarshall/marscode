@@ -1,12 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off - Extracts registered repo basenames for exception toggles.
 import * as NodePath from "node:path";
 
-import {
-  AuthAccessWriteScope,
-  AuthTerminalOperateScope,
-  type AuthEnvironmentScope,
-} from "@t3tools/contracts";
-import { isValidDeployApprovalEnv } from "@t3tools/guard-protocol/deploy-approval";
+import { AuthAccessWriteScope, type AuthEnvironmentScope } from "@t3tools/contracts";
 import { normalizeExceptions, PLAYBOOK_EXCEPTION_SECTIONS } from "@t3tools/playbook/bypass";
 import { resolveQueueRoot } from "@t3tools/ship-queue/cli";
 import { normalizeDepRepoKey } from "@t3tools/ship-queue/depsEcosystems";
@@ -15,7 +10,6 @@ import { resolveRegisteredRepoPrimary } from "@t3tools/ship-queue/depsRepoFiles"
 import { scanShipQueueDepsRepo } from "@t3tools/ship-queue/depsScan";
 import { SqliteDepsStore } from "@t3tools/ship-queue/depsStore";
 import { DEP_REPORT_ID_RE, DEP_REPO_NAME_RE } from "@t3tools/ship-queue/depsTypes";
-import { isEnded, listJobIds, readJob } from "@t3tools/ship-queue/jobStore";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -27,37 +21,14 @@ import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as SecurityModalEvents from "../persistence/SecurityModalEvents.ts";
 import { buildSecurityModalRollup } from "../persistence/SecurityModalRollup.ts";
 import { pluginDisabledResponse, readApprovalPluginFlags } from "../plugins/PluginGate.ts";
-import { isPeerOrMcpSubject } from "./DevtoolsHttpContext.ts";
 import { validateExceptionToggleInput } from "./GuardExceptionsFile.ts";
 import type { GuardGrantBroker } from "./GuardGrantBroker.ts";
-
-const GUARD_REQUEST_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 
 let consoleDepsSeq = 0;
 
 function nextConsoleDepsThreadId(): string {
   consoleDepsSeq += 1;
   return `t3-console-deps-${process.pid}-${consoleDepsSeq}`;
-}
-
-function listOpenShipJobs(queueRoot: string) {
-  const out = [];
-  for (const id of listJobIds(queueRoot, { open: true })) {
-    const job = readJob(queueRoot, id);
-    if (!job || isEnded(job)) continue;
-    out.push({
-      id: job.id,
-      repo: job.repo,
-      worktree: job.worktree,
-      ...(job.thread_id ? { thread_id: job.thread_id } : {}),
-      state: job.state,
-      ...(job.waiting_for ? { waiting_for: job.waiting_for } : {}),
-      ...(job.waiting_since ? { waiting_since: job.waiting_since } : {}),
-      ...(job.submitted_at ? { submitted_at: job.submitted_at } : {}),
-      ...(job.deps_expires_at ? { deps_expires_at: job.deps_expires_at } : {}),
-    });
-  }
-  return out;
 }
 
 export interface GuardRouteHelpers {
@@ -74,6 +45,7 @@ export interface GuardRouteHelpers {
     readonly scopes: ReadonlyArray<AuthEnvironmentScope>;
   };
   readonly shipQueueRootOverride?: string | undefined;
+  readonly onDepChanged?: (() => void) | undefined;
 }
 
 export function isGuardPrivilegedRoute(method: "GET" | "POST", subPath: string): boolean {
@@ -153,19 +125,12 @@ export const handleGuardRoute = Effect.fn("DevtoolsGuardRoutes.handle")(function
 ) {
   if (method === "GET" && subPath === "/approvals/pending") {
     const plugins = yield* readApprovalPluginFlags();
-    if (!plugins.hostGuards && !plugins.shipQueue) {
-      return pluginDisabledResponse("hostGuards");
+    if (!plugins.shipQueue) {
+      return pluginDisabledResponse("shipQueue");
     }
-    const canApproveGuards =
-      helpers.session.scopes.includes(AuthTerminalOperateScope) &&
-      helpers.session.scopes.includes(AuthAccessWriteScope) &&
-      !isPeerOrMcpSubject(helpers.session.subject);
     const queueRoot = helpers.shipQueueRootOverride ?? resolveQueueRoot(process.env);
     return helpers.jsonResponse({
-      listening: plugins.hostGuards ? broker.listening : false,
-      pending: plugins.hostGuards && canApproveGuards ? broker.listPending() : [],
-      deps: plugins.shipQueue ? listShipQueueDeps(queueRoot) : { queueRoot: "", repos: [] },
-      shipJobs: plugins.shipQueue ? listOpenShipJobs(queueRoot) : [],
+      deps: listShipQueueDeps(queueRoot),
     });
   }
 
@@ -174,70 +139,6 @@ export const handleGuardRoute = Effect.fn("DevtoolsGuardRoutes.handle")(function
     if (!parsed.ok) return helpers.jsonResponse({ error: parsed.error }, parsed.status);
     const plugins = yield* readApprovalPluginFlags();
     const kind = parsed.value.kind;
-    if (kind === "guard") {
-      if (!plugins.hostGuards) return pluginDisabledResponse("hostGuards");
-      if (!helpers.session.scopes.includes(AuthAccessWriteScope)) {
-        return yield* failEnvironmentScopeRequired(AuthAccessWriteScope);
-      }
-      const requestId =
-        typeof parsed.value.requestId === "string" ? parsed.value.requestId.trim() : "";
-      if (!GUARD_REQUEST_ID_RE.test(requestId)) {
-        return helpers.jsonResponse({ error: "Invalid guard request ID" }, 400);
-      }
-      const decision = parsed.value.decision;
-      if (decision !== "approve" && decision !== "deny") {
-        return helpers.jsonResponse({ error: "decision must be 'approve' or 'deny'" }, 400);
-      }
-      const rawScope = parsed.value.scope;
-      const scope =
-        rawScope === "bundle"
-          ? "bundle"
-          : rawScope === "task"
-            ? "task"
-            : rawScope === "once"
-              ? "once"
-              : undefined;
-      const rawDeployEnv = parsed.value.deployEnv;
-      if (rawDeployEnv !== undefined && !isValidDeployApprovalEnv(rawDeployEnv)) {
-        return helpers.jsonResponse(
-          { error: "deployEnv must be 'default', 'test', 'prod', or 'both'" },
-          400,
-        );
-      }
-      const deployEnv = isValidDeployApprovalEnv(rawDeployEnv) ? rawDeployEnv : undefined;
-      const setAuto = parsed.value.setAuto === true;
-      const reason = typeof parsed.value.reason === "string" ? parsed.value.reason : undefined;
-      const result = broker.resolveRequest(requestId, {
-        decision,
-        scope,
-        deployEnv,
-        ...(setAuto ? { setAuto: true } : {}),
-        reason,
-        approvedVia: `${helpers.session.method}:${helpers.session.subject}`,
-      });
-      if (!result.found) {
-        return helpers.jsonResponse(
-          { error: "Pending guard request not found or already resolved" },
-          404,
-        );
-      }
-      if (result.error) return helpers.jsonResponse({ error: result.error }, 400);
-      if (result.persisted) {
-        const ok = yield* Effect.promise(() => result.persisted!);
-        if (!ok) {
-          return helpers.jsonResponse({ error: "Failed to persist bundled guard grant" }, 500);
-        }
-      }
-      return helpers.jsonResponse({
-        ok: true,
-        decision,
-        ...(result.scope ? { scope: result.scope } : {}),
-        ...(result.deployEnv ? { deployEnv: result.deployEnv } : {}),
-        ...(result.autoEnabled ? { autoEnabled: true } : {}),
-        ...(result.grantId ? { grantId: result.grantId } : {}),
-      });
-    }
-
     if (kind === "dep") {
       const action = parsed.value.action;
       const queueRoot = helpers.shipQueueRootOverride ?? resolveQueueRoot(process.env);
@@ -359,6 +260,7 @@ export const handleGuardRoute = Effect.fn("DevtoolsGuardRoutes.handle")(function
             { reportId, decision: action, cwd, reason, threadId, actor },
           ),
         );
+        helpers.onDepChanged?.();
         return helpers.jsonResponse(
           {
             ok: res.ok,
@@ -380,7 +282,13 @@ export const handleGuardRoute = Effect.fn("DevtoolsGuardRoutes.handle")(function
       return helpers.jsonResponse({ error: "action must be 'approve', 'reject', or 'scan'" }, 400);
     }
 
-    return helpers.jsonResponse({ error: "kind must be 'guard' or 'dep'" }, 400);
+    return helpers.jsonResponse(
+      {
+        error:
+          "Host guard approvals are resolved via native OrchestrationV2; only kind='dep' is supported here.",
+      },
+      400,
+    );
   }
 
   if (method === "GET" && subPath === "/guards/grants") {

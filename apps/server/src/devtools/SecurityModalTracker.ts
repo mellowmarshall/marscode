@@ -1,5 +1,5 @@
 // Subscribes to GuardGrantBroker and OrchestrationV2 domain events to record local security modal telemetry (#57).
-import type { OrchestrationV2DomainEvent } from "@t3tools/contracts";
+import { isServerApprovalRequestId, type OrchestrationV2DomainEvent } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -195,6 +195,7 @@ export function handleOrchestrationModalEvent(
         }
 
         if (item.type === "approval_request") {
+          if (isServerApprovalRequestId(item.requestId)) return Effect.void;
           // Use only the typed requestKind (never item.appName, item.prompt, or item.reason,
           // which can carry raw commands or MCP elicitation sign-in URLs with auth codes).
           return repo
@@ -215,6 +216,7 @@ export function handleOrchestrationModalEvent(
 
       if (event.type === "runtime-request.updated") {
         const req = event.payload;
+        if (isServerApprovalRequestId(req.id)) return Effect.void;
         if (!PROVIDER_APPROVAL_KINDS.has(req.kind)) return Effect.void;
         const requestedAt = isoFromDateTime(req.createdAt, occurredIso);
         const outcome = mapRuntimeApprovalOutcome(req.status, req.decision);
