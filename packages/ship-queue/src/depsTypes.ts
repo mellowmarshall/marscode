@@ -277,13 +277,7 @@ export function reportDeferredFindingKeys(report: DepReportRecord): ReadonlyArra
   return [...keys].toSorted();
 }
 
-export function isReportCoveredByActiveDefer(
-  state: DepRepoState,
-  report: DepReportRecord,
-  nowEpochSec: number,
-): boolean {
-  const needed = reportDeferredFindingKeys(report);
-  if (needed.length === 0) return false;
+function collectActiveDeferredKeys(state: DepRepoState, nowEpochSec: number): ReadonlySet<string> {
   const deferred = new Set<string>();
   const collectDecision = (
     decision: DepDecisionState | undefined,
@@ -306,7 +300,37 @@ export function isReportCoveredByActiveDefer(
     );
     collectDecision(checkoutDecision, matchedCheckout);
   }
+  return deferred;
+}
+
+export function isReportCoveredByActiveDefer(
+  state: DepRepoState,
+  report: DepReportRecord,
+  nowEpochSec: number,
+): boolean {
+  const needed = reportDeferredFindingKeys(report);
+  if (needed.length === 0) return false;
+  const deferred = collectActiveDeferredKeys(state, nowEpochSec);
   return needed.every((key) => deferred.has(key));
+}
+
+export function isReportAdvisoriesCoveredByActiveDefer(
+  state: DepRepoState,
+  report: DepReportRecord,
+  advisories: ReadonlyArray<string>,
+  nowEpochSec: number,
+): boolean {
+  if (advisories.length === 0) return false;
+  if (!isReportCoveredByActiveDefer(state, report, nowEpochSec)) return false;
+  const reportAdvisories = new Set<string>();
+  for (const key of reportDeferredFindingKeys(report)) {
+    if (!key.startsWith("v:")) continue;
+    const parts = key.slice(2).split("\0");
+    const pkg = parts[2]?.trim();
+    const id = parts[4]?.trim();
+    if (id && pkg) reportAdvisories.add(`${id}@${pkg}`);
+  }
+  return advisories.every((adv) => reportAdvisories.has(adv.trim()));
 }
 
 function findBlockingCheckoutReports(

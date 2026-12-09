@@ -7,13 +7,18 @@ import { normalizeDepRepoKey } from "./depsEcosystems.ts";
 import { type DepsExceptionOptions, isDepsExemptRepo } from "./depsExceptions.ts";
 import type { OsvTreeScanResult } from "./depsOsv.ts";
 import type { renovateLookup } from "./depsRenovate.ts";
-import { defaultScanRepo, resolveRegisteredRepoPrimary } from "./depsRepoFiles.ts";
+import {
+  defaultScanRepo,
+  readRepoDependencyFilesAtRef,
+  resolveRegisteredRepoPrimary,
+} from "./depsRepoFiles.ts";
 import { SqliteDepsStore } from "./depsStore.ts";
 import {
   ACTIVE_DEP_ATTEMPT_STATES,
   DEP_DAY_S,
   DEP_REPO_NAME_RE,
   depFilesEqual,
+  isReportAdvisoriesCoveredByActiveDefer,
   isReportCoveredByActiveDefer,
   type DepReportRecord,
   type DepRepoState,
@@ -424,6 +429,67 @@ export function evaluateDepsGate(input: {
       allowed: false,
       reason: state.report?.id ? `decision_required:${state.report.id}` : "scan_required",
     };
+  } finally {
+    store.close();
+  }
+}
+
+export async function isJobAdvisoriesDeferred(input: {
+  readonly queueRoot: string;
+  readonly repo: string;
+  readonly worktree: string;
+  readonly commitRef: string;
+  readonly advisories: ReadonlyArray<string>;
+  readonly run: ProcessRunner;
+  readonly nowEpochSec?: (() => number) | undefined;
+  readonly exceptionOptions?: DepsExceptionOptions | undefined;
+}): Promise<boolean> {
+  if (input.advisories.length === 0) return false;
+  const now = nowSec(input.nowEpochSec);
+  const repoKey = normalizeDepRepoKey(input.repo);
+  if (isDepsExemptRepo(repoKey, input.exceptionOptions)) return false;
+  let files: Readonly<Record<string, string>>;
+  try {
+    files = (
+      await readRepoDependencyFilesAtRef({
+        repoDir: input.worktree,
+        ref: input.commitRef,
+        run: input.run,
+      })
+    ).files;
+  } catch {
+    return false;
+  }
+  const store = new SqliteDepsStore(input.queueRoot);
+  try {
+    store.importLegacyJsonIfNeeded(now);
+    const state = store.getRepoState(repoKey);
+    if (!state || !state.holding) return false;
+    const checkoutReport = findMatchingCheckoutReport(state, input.worktree, files, now);
+    const validCheckout =
+      checkoutReport &&
+      Number.isFinite(checkoutReport.created) &&
+      checkoutReport.created > now - DEP_DAY_S &&
+      depFilesEqual(checkoutReport.files, files)
+        ? checkoutReport
+        : null;
+    const validMain =
+      state.report &&
+      Number.isFinite(state.report.created) &&
+      state.report.created > now - DEP_DAY_S &&
+      depFilesEqual(state.report.files, files)
+        ? state.report
+        : null;
+    const matchedReport =
+      validCheckout && validMain
+        ? validCheckout.created >= validMain.created
+          ? validCheckout
+          : validMain
+        : (validCheckout ?? validMain);
+    if (!matchedReport) return false;
+    return isReportAdvisoriesCoveredByActiveDefer(state, matchedReport, input.advisories, now);
+  } catch {
+    return false;
   } finally {
     store.close();
   }

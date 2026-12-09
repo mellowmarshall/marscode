@@ -471,7 +471,12 @@ export async function defaultScanRepo(input: {
   const idSuffix = NodeCrypto.createHash("sha256").update(idSeed).digest("hex").slice(0, 16);
   return {
     id: `${repoKey}:${idSuffix}`,
-    status: lookup.incomplete.length > 0 ? "incomplete" : updates.length > 0 ? "pending" : "clean",
+    status:
+      lookup.incomplete.length > 0
+        ? "incomplete"
+        : updates.length > 0 || vulnerabilities.length > 0
+          ? "pending"
+          : "clean",
     created: input.nowEpochSec,
     files,
     updates,

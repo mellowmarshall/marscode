@@ -144,20 +144,20 @@ describe("ServerApprovalTimeline browser rendering (#653)", () => {
     const options: ReadonlyArray<ThreadPendingApprovalOption> = [
       {
         decision: "decline",
-        label: "Defer (24h) & ship",
+        label: "Defer (24h)",
         tone: "warning",
         inlinePrimary: true,
       },
       {
         decision: "accept",
-        label: "Approve upgrade",
+        label: "Update",
         tone: "success",
         inlinePrimary: true,
       },
     ];
-    const prompt = "Branch dependency hold · example_app:report1";
+    const prompt = "Dependency hold · example_app:report1";
     const reason =
-      "2 updates blocking ship: dex v2.42.0→v2.46.1, rust 1.95-bookworm→1.100-bookworm · Approve upgrade to instruct this thread, or defer 24h to ship.";
+      "2 updates blocking ship: dex v2.42.0→v2.46.1, rust 1.95-bookworm→1.100-bookworm · Update to fix, or defer 24h to ship.";
     const expiresAt = FIXED_DEP_EXPIRES_ISO;
 
     const run1 = RunId.make("run-1");
@@ -210,8 +210,8 @@ describe("ServerApprovalTimeline browser rendering (#653)", () => {
     await expect.element(screen.getByText("Waiting for approval")).toBeVisible();
     await expect.element(screen.getByText("9m 45s")).toBeVisible();
 
-    const deferBtn = screen.getByRole("button", { name: "Defer (24h) & ship" });
-    const upgradeBtn = screen.getByRole("button", { name: "Approve upgrade" });
+    const deferBtn = screen.getByRole("button", { name: "Defer (24h)" });
+    const upgradeBtn = screen.getByRole("button", { name: "Update" });
     await expect.element(deferBtn).toBeVisible();
     await expect.element(upgradeBtn).toBeVisible();
     await expect

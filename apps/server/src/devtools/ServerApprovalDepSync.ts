@@ -88,26 +88,26 @@ export function presentDepHoldRequest(
 } {
   const isFresh = hold.scannedAt !== null && nowMs / 1000 - hold.scannedAt < 86_400;
   const isCheckout = hold.reportScope === "checkout";
+  const hasUpdates = hold.updates.length > 0;
+  const hasVulns = (hold.vulnerabilities?.length ?? 0) > 0;
+  const hasFindings = hasUpdates || hasVulns;
   const canReject =
     Boolean(hold.reportId) &&
     isFresh &&
     (!isCheckout || !hold.error || hold.status === "incomplete");
-  const canApproveBranch =
-    isCheckout &&
+  const canApproveThread =
     options?.allowBranchUpgrade === true &&
     canReject &&
     hold.status === "pending" &&
-    hold.updates.length > 0;
-  const canApprove =
-    (!isCheckout && canReject && hold.status === "pending" && hold.updates.length > 0) ||
-    canApproveBranch;
+    hasFindings &&
+    (isCheckout || !hasUpdates);
+  const canApproveMain = !isCheckout && canReject && hold.status === "pending" && hasUpdates;
+  const canApprove = canApproveMain || canApproveThread;
   const repoLabel = sanitizeApprovalText(hold.repo, 80);
   const reportLabel = sanitizeApprovalText(hold.reportId, 120);
 
   const prompt = reportLabel
-    ? isCheckout
-      ? `Branch dependency hold · ${reportLabel}`
-      : `Dependency hold · ${reportLabel}`
+    ? `Dependency hold · ${reportLabel}`
     : `Dependency hold · ${repoLabel}`;
 
   const vulnList =
@@ -124,24 +124,26 @@ export function presentDepHoldRequest(
       : null;
 
   let reason: string;
-  if (canApprove || (isCheckout && hold.status === "pending" && hold.updates.length > 0)) {
-    const preview = hold.updates
-      .slice(0, 3)
-      .map(
-        (u) =>
-          `${sanitizeApprovalText(u.depName, 64)} ${sanitizeApprovalText(u.currentValue, 32)}→${sanitizeApprovalText(u.newValue, 32)}`,
-      )
-      .join(", ");
-    const extra = hold.updates.length > 3 ? ` +${hold.updates.length - 3}` : "";
-    const parts = [`${hold.updates.length} updates blocking ship: ${preview}${extra}`, vulnList];
-    if (isCheckout) {
-      parts.push(
-        canApproveBranch
-          ? "Approve upgrade to instruct this thread, or defer 24h to ship."
-          : "Update in this branch and resubmit, or defer 24h to ship.",
-      );
-    }
-    reason = parts.filter(Boolean).join(" · ");
+  if (hold.status === "pending" && hasFindings && isFresh && !hold.error) {
+    const updateLine = hasUpdates
+      ? (() => {
+          const preview = hold.updates
+            .slice(0, 3)
+            .map(
+              (u) =>
+                `${sanitizeApprovalText(u.depName, 64)} ${sanitizeApprovalText(u.currentValue, 32)}→${sanitizeApprovalText(u.newValue, 32)}`,
+            )
+            .join(", ");
+          const extra = hold.updates.length > 3 ? ` +${hold.updates.length - 3}` : "";
+          return `${hold.updates.length} updates blocking ship: ${preview}${extra}`;
+        })()
+      : null;
+    const actionHint = canApprove
+      ? "Update to fix, or defer 24h to ship."
+      : hasUpdates
+        ? "Update in a branch and resubmit, or defer 24h to ship."
+        : "Defer 24h to ship, or fix in a branch and resubmit.";
+    reason = [updateLine, vulnList, actionHint].filter(Boolean).join(" · ");
   } else if (hold.error) {
     reason = [sanitizeApprovalText(hold.error, 260), vulnList].filter(Boolean).join(" · ");
   } else if (!isFresh && hold.scannedAt !== null) {
@@ -158,21 +160,21 @@ export function presentDepHoldRequest(
     if (canReject) {
       approvalOptions.push({
         decision: "decline",
-        label: isCheckout ? "Defer (24h) & ship" : "Defer (24h)",
+        label: "Defer (24h)",
         tone: "warning",
         inlinePrimary: true,
       });
     }
     approvalOptions.push({
       decision: "accept",
-      label: isCheckout ? "Approve upgrade" : "Approve updates",
+      label: "Update",
       tone: "success",
       inlinePrimary: true,
     });
   } else if (canReject) {
     approvalOptions.push({
       decision: "decline",
-      label: isCheckout ? "Defer (24h) & ship" : "Defer (24h)",
+      label: "Defer (24h)",
       tone: "warning",
       inlinePrimary: true,
     });
@@ -231,7 +233,8 @@ export function mapNativeDepDecision(
   }
   if ((decision === "accept" || decision === "acceptForSession") && canApprove && hold.reportId) {
     return {
-      action: hold.reportScope === "checkout" ? "branch_upgrade" : "approve",
+      action:
+        hold.reportScope === "checkout" || hold.updates.length === 0 ? "branch_upgrade" : "approve",
       hold,
       repo: hold.repo,
       reportId: hold.reportId,
