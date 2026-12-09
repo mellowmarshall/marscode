@@ -99,9 +99,10 @@ export interface ThreadOutboxSendGate {
   readonly operableEnvironmentIds: ReadonlySet<EnvironmentId>;
   readonly shellStatuses: ReadonlyMap<EnvironmentId, EnvironmentShellStatus>;
   readonly retryingMessageIds: Readonly<Partial<Record<MessageId, true>>>;
+  readonly heldMessageIds: Readonly<Partial<Record<MessageId, true>>>;
 }
 
-/** The outbox drain's gate for a creation: sendable, connected, shell live, operate granted, not backing off. */
+/** The outbox drain's gate for a creation: sendable, connected, shell live, operate granted, not backing off or held. */
 export function isQueuedCreationSending(
   message: QueuedThreadMessage,
   gate: ThreadOutboxSendGate,
@@ -110,6 +111,7 @@ export function isQueuedCreationSending(
   return (
     isQueuedThreadCreationSendable(message) &&
     gate.retryingMessageIds[message.messageId] !== true &&
+    gate.heldMessageIds[message.messageId] !== true &&
     gate.operableEnvironmentIds.has(environmentId) &&
     resolveThreadOutboxDeliveryAction({
       isCreation: true,
