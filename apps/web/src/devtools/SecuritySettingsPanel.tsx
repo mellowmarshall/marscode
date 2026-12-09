@@ -1,28 +1,13 @@
 import { lazy, startTransition, Suspense, useEffect, useRef, useState } from "react";
 import type { EnvironmentId } from "@t3tools/contracts";
 import { Link } from "@tanstack/react-router";
-import { msg, T, useGT } from "gt-react";
+import { T, useGT } from "gt-react";
 import { KeyRoundIcon, RefreshCwIcon, ShieldIcon, Trash2Icon } from "lucide-react";
 
-import { m } from "~/i18n/messages";
-import {
-  SettingResetButton,
-  SettingsPageContainer,
-  SettingsRow,
-  SettingsSection,
-} from "../components/settings/settingsLayout";
-import { useSearchableSetting } from "../components/settings/settingsSearch";
+import { SettingsPageContainer, SettingsSection } from "../components/settings/settingsLayout";
 import { Button } from "../components/ui/button";
-import {
-  Select,
-  SelectItem,
-  SelectPopup,
-  SelectTrigger,
-  SelectValue,
-} from "../components/ui/select";
 import { Skeleton } from "../components/ui/skeleton";
 import { toastManager } from "../components/ui/toast";
-import { unlockNotificationAudio } from "../threadNotifications";
 import { useIsPluginDisabled } from "../plugins/usePlugin";
 import { usePrimaryEnvironmentId } from "../state/environments";
 import { fetchDevtoolsJson } from "./devtoolsClient";
@@ -30,11 +15,6 @@ import type { UnifiedActiveGrant } from "@t3tools/guard-protocol/protocol";
 import "./devtoolsSurface.css";
 import { DeployAutoSettingsSection, type DeployAutoPayload } from "./DeployAutoSettingsSection";
 import { DevtoolsErrorBoundary } from "./DevtoolsErrorBoundary";
-import {
-  DEFAULT_GUARD_NOTIFICATION_MODE,
-  useGuardNotificationMode,
-  type GuardNotificationMode,
-} from "./devtoolsPreferences";
 import {
   openFleetConsole,
   removeActiveGrant,
@@ -67,13 +47,6 @@ function SecuritySectionSkeleton() {
 
 const EMPTY_GRANTS: ReadonlyArray<UnifiedActiveGrant> = [];
 
-const GUARD_ALERT_LABELS: Record<GuardNotificationMode, string> = {
-  follow: msg("Follow T3 notifications (default)"),
-  always: msg("Always alert (sound + desktop)"),
-  silent: msg("Desktop only (silent)"),
-  off: msg("Off (modal only)"),
-};
-
 async function fetchSecurityData(envId: EnvironmentId, includeExceptions: boolean) {
   const [grantsRes, excRes, deployAutoRes] = await Promise.all([
     fetchDevtoolsJson<{ readonly grants?: ReadonlyArray<UnifiedActiveGrant> }>(
@@ -92,10 +65,8 @@ async function fetchSecurityData(envId: EnvironmentId, includeExceptions: boolea
 
 function SecuritySettingsPanelInner() {
   const gt = useGT();
-  const searchableSetting = useSearchableSetting();
   const environmentId = usePrimaryEnvironmentId();
   const hostGuardsDisabled = useIsPluginDisabled("hostGuards", environmentId);
-  const [guardAlerts, setGuardAlerts] = useGuardNotificationMode();
   const rawActiveGrants = useDevtoolsSelector((s) =>
     environmentId ? (s.activeGrantsByEnv.get(environmentId) ?? EMPTY_GRANTS) : EMPTY_GRANTS,
   );
@@ -332,45 +303,6 @@ function SecuritySettingsPanelInner() {
           </SettingsSection>
         ) : (
           <>
-            <SettingsSection id="security-host-guards" title={gt`Host-guard alerts`}>
-              <SettingsRow
-                {...searchableSetting("security-guard-alerts")}
-                description={gt`Control desktop notifications and sounds when an agent requests a host-guard override.`}
-                resetAction={
-                  guardAlerts !== DEFAULT_GUARD_NOTIFICATION_MODE ? (
-                    <SettingResetButton
-                      ariaLabel={gt`Reset guard alerts to default`}
-                      onClick={() => setGuardAlerts(DEFAULT_GUARD_NOTIFICATION_MODE)}
-                    />
-                  ) : null
-                }
-                control={
-                  <div className="w-full sm:w-56">
-                    <Select
-                      value={guardAlerts}
-                      onValueChange={(v) => {
-                        if (v === "follow" || v === "always" || v === "silent" || v === "off") {
-                          if (v === "always") unlockNotificationAudio();
-                          setGuardAlerts(v);
-                        }
-                      }}
-                    >
-                      <SelectTrigger size="sm" className="w-full" aria-label={gt`Guard alerts`}>
-                        <SelectValue>{m(GUARD_ALERT_LABELS[guardAlerts])}</SelectValue>
-                      </SelectTrigger>
-                      <SelectPopup align="end">
-                        {(Object.keys(GUARD_ALERT_LABELS) as GuardNotificationMode[]).map((k) => (
-                          <SelectItem key={k} value={k}>
-                            {m(GUARD_ALERT_LABELS[k])}
-                          </SelectItem>
-                        ))}
-                      </SelectPopup>
-                    </Select>
-                  </div>
-                }
-              />
-            </SettingsSection>
-
             <SettingsSection id="security-deploy-auto" title={gt`Auto-deploy`}>
               <DevtoolsErrorBoundary compact panelName="Auto-Deploy" resetKeys={[environmentId]}>
                 <DeployAutoSettingsSection

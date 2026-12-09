@@ -1,4 +1,4 @@
-import { EnvironmentId, ProjectId, ThreadId, type RuntimeRequestId } from "@t3tools/contracts";
+import { EnvironmentId, ProjectId, RuntimeRequestId, ThreadId } from "@t3tools/contracts";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
 
@@ -20,10 +20,9 @@ import { SortableThreadRow } from "../../src/components/sidebar/SidebarThreadRow
 import { SidebarMenu, SidebarProvider } from "../../src/components/ui/sidebar";
 import { TooltipProvider } from "../../src/components/ui/tooltip";
 import { DevtoolsSidebarItems } from "../../src/devtools/DevtoolsEntry";
-import { applyGuardBrokerEvent, clearPendingGuardsForEnv } from "../../src/devtools/devtoolsStore";
+import { clearActiveGrantsForEnv, setActiveGrantsForEnv } from "../../src/devtools/devtoolsStore";
 import { FleetIcon } from "../../src/devtools/FleetIcon";
 import { _resetJobsStoreForTests, applyJobsStreamEvent } from "../../src/devtools/jobs/jobsStore";
-import { deriveThreadDevtoolsApprovals } from "../../src/devtools/threadApprovals";
 import { ThreadDevtoolsPanel } from "../../src/devtools/ThreadDevtoolsPanel";
 import { makeThreadFixture } from "../../src/test-fixtures";
 import { render } from "../render";
@@ -44,16 +43,12 @@ const GLOW_FRAMES = 8;
 
 afterEach(() => {
   _resetJobsStoreForTests();
-  clearPendingGuardsForEnv(ENV);
+  clearActiveGrantsForEnv(ENV);
 });
 
 function seedStores(stage = cernoHealthStages[0]!) {
   applyJobsStreamEvent(ENV, "snapshot", { jobs: sidebarJobs(NOW, stage) });
-  applyGuardBrokerEvent(ENV, "Local", {
-    type: "snapshot",
-    pending: [planGuardRequest(NOW)],
-    grants: threadKeyGrants(NOW),
-  });
+  setActiveGrantsForEnv(ENV, threadKeyGrants(NOW));
 }
 
 function ThreadRow({
@@ -72,6 +67,7 @@ function ThreadRow({
         projectId: ProjectId.make("project-a"),
         title: thread.title,
         branch: null,
+        hasPendingApprovals: thread.id === sidebarThreads.approval.id,
       })}
       variant="card"
       variantAction="settle"
@@ -247,13 +243,27 @@ describe("README media: thread rail jobs", () => {
 
 describe("README media: owner approval for a plan", () => {
   it("one approval covers a list of commands", async () => {
-    const entry = deriveThreadDevtoolsApprovals({
-      threadId: sidebarThreads.approval.id,
-      pendingGuards: [planGuardRequest(NOW)],
-      shipJobs: [],
-      depsRepos: [],
-      nowMs: NOW,
-    })[0]!;
+    const planReq = planGuardRequest(NOW);
+    const planCommands = (planReq.plan ?? []).map((item) => item.command.join(" "));
+    const approval = {
+      requestId: RuntimeRequestId.make(`server-approval:guard:${planReq.requestId}`),
+      requestKind: "command" as const,
+      createdAt: planReq.createdAt,
+      expiresAt: planReq.expiresAt,
+      appName: `Host guard (${planReq.guard}) · ${planReq.cwd}`,
+      detail: [
+        `One approval covers these ${planCommands.length} commands, each usable once for 30 minutes:`,
+        "",
+        ...planCommands,
+      ].join("\n"),
+      reason: planReq.proposedReason,
+      options: [
+        { decision: "decline" as const, label: "Deny" },
+        { decision: "accept" as const, label: "Approve all listed" },
+      ],
+      responseCapability: "live" as const,
+      supportsFeedback: false,
+    };
     const ctx = {
       respondingRequestIds: [] as ReadonlyArray<RuntimeRequestId>,
       canOperateThread: true,
@@ -263,7 +273,7 @@ describe("README media: owner approval for a plan", () => {
       <TooltipProvider delay={0}>
         <MediaFrame name="approval-plan" width={860}>
           <TimelineRowCtx value={ctx}>
-            <TimelinePendingApprovalRow approval={entry.approval} />
+            <TimelinePendingApprovalRow approval={approval} />
           </TimelineRowCtx>
         </MediaFrame>
       </TooltipProvider>,

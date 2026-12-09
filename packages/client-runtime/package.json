@@ -459,14 +459,6 @@
       "types": "./src/state/threadRequests.ts",
       "default": "./src/state/threadRequests.ts"
     },
-    "./state/devtools-approvals": {
-      "types": "./src/state/devtoolsApprovals.ts",
-      "default": "./src/state/devtoolsApprovals.ts"
-    },
-    "./state/devtools-dep-holds": {
-      "types": "./src/state/devtoolsDepHolds.ts",
-      "default": "./src/state/devtoolsDepHolds.ts"
-    },
     "./state/thread-workflows": {
       "types": "./src/state/threadWorkflows.ts",
       "default": "./src/state/threadWorkflows.ts"

@@ -1,21 +1,13 @@
 /**
- * Selector-aware external store for the unified Fleet Console and pending guard overrides.
+ * Selector-aware external store for the unified Fleet Console and active guard grants.
  */
 import { useSyncExternalStore } from "react";
 import type { EnvironmentId } from "@t3tools/contracts";
 
-import type {
-  GuardBrokerEvent,
-  PendingGuardRequest,
-  UnifiedActiveGrant,
-} from "@t3tools/guard-protocol/protocol";
+import type { UnifiedActiveGrant } from "@t3tools/guard-protocol/protocol";
 import { readDefaultFleetConsoleTab } from "./devtoolsPreferences";
 
-export type {
-  GuardBrokerEvent,
-  PendingGuardRequest,
-  UnifiedActiveGrant,
-} from "@t3tools/guard-protocol/protocol";
+export type { UnifiedActiveGrant } from "@t3tools/guard-protocol/protocol";
 
 export type FleetConsoleSection = "machines" | "reaper" | "audit" | "exceptions";
 
@@ -24,22 +16,13 @@ export interface ConsoleActionFeedback {
   readonly text: string;
 }
 
-export interface FleetGuardRequest {
-  readonly environmentId: EnvironmentId;
-  readonly environmentLabel: string;
-  readonly request: PendingGuardRequest;
-}
-
 export interface DevtoolsState {
   readonly consoleOpen: boolean;
   readonly consoleSection: FleetConsoleSection;
   readonly selectedHost: string | null;
   readonly selectedJobId: string | null;
   readonly selectedEnvId: EnvironmentId | null;
-  readonly pendingByEnv: ReadonlyMap<EnvironmentId, ReadonlyArray<FleetGuardRequest>>;
-  readonly depHoldThreadIdsByEnv: ReadonlyMap<EnvironmentId, ReadonlyArray<string>>;
   readonly activeGrantsByEnv: ReadonlyMap<EnvironmentId, ReadonlyArray<UnifiedActiveGrant>>;
-  readonly totalPendingCount: number;
 }
 
 let state: DevtoolsState = {
@@ -48,23 +31,10 @@ let state: DevtoolsState = {
   selectedHost: null,
   selectedJobId: null,
   selectedEnvId: null,
-  pendingByEnv: new Map(),
-  depHoldThreadIdsByEnv: new Map(),
   activeGrantsByEnv: new Map(),
-  totalPendingCount: 0,
 };
 
 const listeners = new Set<() => void>();
-
-function countTotalPending(
-  pendingByEnv: ReadonlyMap<EnvironmentId, ReadonlyArray<FleetGuardRequest>>,
-): number {
-  let total = 0;
-  for (const list of pendingByEnv.values()) {
-    total += list.length;
-  }
-  return total;
-}
 
 function notify(): void {
   for (const listener of listeners) {
@@ -161,158 +131,10 @@ export function removeActiveGrant(environmentId: EnvironmentId, grantId: string)
   setActiveGrantsForEnv(environmentId, remaining);
 }
 
-export function setDepHoldThreadIdsForEnv(
-  environmentId: EnvironmentId,
-  threadIds: ReadonlyArray<string>,
-): void {
-  const existing = state.depHoldThreadIdsByEnv.get(environmentId) ?? [];
-  if (
-    existing.length === threadIds.length &&
-    existing.every((id, index) => id === threadIds[index])
-  ) {
-    return;
-  }
-  const next = new Map(state.depHoldThreadIdsByEnv);
-  if (threadIds.length === 0) {
-    next.delete(environmentId);
-  } else {
-    next.set(environmentId, threadIds);
-  }
-  state = { ...state, depHoldThreadIdsByEnv: next };
-  notify();
-}
-
-export function clearPendingGuardsForEnv(environmentId: EnvironmentId): void {
-  const hadPending = state.pendingByEnv.has(environmentId);
-  const hadGrants = state.activeGrantsByEnv.has(environmentId);
-  if (!hadPending && !hadGrants) return;
-  const next = new Map(state.pendingByEnv);
-  next.delete(environmentId);
+export function clearActiveGrantsForEnv(environmentId: EnvironmentId): void {
+  if (!state.activeGrantsByEnv.has(environmentId)) return;
   const nextGrants = new Map(state.activeGrantsByEnv);
   nextGrants.delete(environmentId);
-  state = {
-    ...state,
-    pendingByEnv: next,
-    activeGrantsByEnv: nextGrants,
-    totalPendingCount: countTotalPending(next),
-  };
-  notify();
-}
-
-export function applyGuardBrokerEvent(
-  environmentId: EnvironmentId,
-  environmentLabel: string,
-  event: GuardBrokerEvent,
-): ReadonlyArray<PendingGuardRequest> {
-  const existing = state.pendingByEnv.get(environmentId) ?? [];
-  const added: PendingGuardRequest[] = [];
-
-  if (event.type === "grants_changed") {
-    setActiveGrantsForEnv(environmentId, event.grants);
-    return added;
-  }
-
-  if (event.type === "snapshot") {
-    if (event.grants !== undefined) {
-      setActiveGrantsForEnv(environmentId, event.grants);
-    }
-    if (event.pending.length === 0 && existing.length === 0) {
-      return added;
-    }
-    const existingIds = new Set(existing.map((e) => e.request.requestId));
-    for (const req of event.pending) {
-      if (!existingIds.has(req.requestId)) added.push(req);
-    }
-    const next = new Map(state.pendingByEnv);
-    if (event.pending.length === 0) {
-      next.delete(environmentId);
-    } else {
-      next.set(
-        environmentId,
-        event.pending.map((request) => ({ environmentId, environmentLabel, request })),
-      );
-    }
-    state = { ...state, pendingByEnv: next, totalPendingCount: countTotalPending(next) };
-    notify();
-    return added;
-  }
-
-  if (event.type === "pending_added") {
-    const withoutDup = existing.filter((e) => e.request.requestId !== event.request.requestId);
-    if (withoutDup.length === existing.length) {
-      added.push(event.request);
-    }
-    const next = new Map(state.pendingByEnv);
-    next.set(environmentId, [
-      ...withoutDup,
-      { environmentId, environmentLabel, request: event.request },
-    ]);
-    state = { ...state, pendingByEnv: next, totalPendingCount: countTotalPending(next) };
-    notify();
-    return added;
-  }
-
-  if (event.type === "pending_resolved") {
-    const remaining = existing.filter((e) => e.request.requestId !== event.requestId);
-    if (remaining.length === existing.length) {
-      return added;
-    }
-    const next = new Map(state.pendingByEnv);
-    if (remaining.length === 0) {
-      next.delete(environmentId);
-    } else {
-      next.set(environmentId, remaining);
-    }
-    state = { ...state, pendingByEnv: next, totalPendingCount: countTotalPending(next) };
-    notify();
-    return added;
-  }
-
-  return added;
-}
-
-export function removePendingGuard(environmentId: EnvironmentId, requestId: string): void {
-  const existing = state.pendingByEnv.get(environmentId);
-  if (!existing) return;
-  const remaining = existing.filter((e) => e.request.requestId !== requestId);
-  if (remaining.length === existing.length) return;
-  const next = new Map(state.pendingByEnv);
-  if (remaining.length === 0) {
-    next.delete(environmentId);
-  } else {
-    next.set(environmentId, remaining);
-  }
-  state = {
-    ...state,
-    pendingByEnv: next,
-    totalPendingCount: countTotalPending(next),
-  };
-  notify();
-}
-
-export function pruneExpiredGuards(nowMs = Date.now()): void {
-  let changed = false;
-  const next = new Map<EnvironmentId, ReadonlyArray<FleetGuardRequest>>();
-  for (const [envId, list] of state.pendingByEnv.entries()) {
-    const kept = list.filter((item) => {
-      const exp = Date.parse(item.request.expiresAt);
-      const alive = !Number.isFinite(exp) || exp > nowMs;
-      if (!alive) {
-        changed = true;
-      }
-      return alive;
-    });
-    if (kept.length > 0) {
-      next.set(envId, kept);
-    } else if (list.length > 0) {
-      changed = true;
-    }
-  }
-  if (!changed) return;
-  state = {
-    ...state,
-    pendingByEnv: next,
-    totalPendingCount: countTotalPending(next),
-  };
+  state = { ...state, activeGrantsByEnv: nextGrants };
   notify();
 }

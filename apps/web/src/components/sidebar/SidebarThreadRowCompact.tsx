@@ -6,7 +6,6 @@ import { AlarmClockIcon, AlarmClockOffIcon, CheckIcon, Undo2Icon } from "lucide-
 import { T, useGT } from "gt-react";
 import { cn } from "~/lib/utils";
 import { ThreadGrantKeyBadge } from "../../devtools/ThreadGrantKeyBadge";
-import { ApprovalCountdown } from "../ApprovalCountdown";
 import { ProjectFavicon } from "../ProjectFavicon";
 import { ThreadTerminalStatusButton } from "../ThreadStatusIndicators";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
@@ -200,23 +199,12 @@ export function SidebarThreadRowCompact({
                     // Keep bounded so a status label can never crush the flex-1 thread title.
                     <span
                       className={cn(
-                        "inline-flex min-w-0 items-center gap-1 text-xs font-medium",
-                        state.topStatus.icon === "approval" && state.approvalExpiresAt
-                          ? "max-w-40"
-                          : "max-w-28",
+                        "inline-flex min-w-0 max-w-28 items-center gap-1 text-xs font-medium",
                         state.topStatus.className,
                       )}
                     >
                       <TopStatusIcon icon={state.topStatus.icon} className="size-3" />
                       <span className="truncate">{state.topStatus.label}</span>
-                      {state.topStatus.icon === "approval" && state.approvalExpiresAt ? (
-                        <span aria-hidden>
-                          <ApprovalCountdown
-                            expiresAt={state.approvalExpiresAt}
-                            className="text-xs"
-                          />
-                        </span>
-                      ) : null}
                       {state.topStatus.icon === "job" && state.jobStatus?.hasProgress ? (
                         <ThreadJobProgressLeaf
                           environmentId={thread.environmentId}

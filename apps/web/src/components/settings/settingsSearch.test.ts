@@ -449,7 +449,7 @@ describe("plugin nav and search gating", () => {
     expect(ids).toContain("security-active-grants");
     expect(ids).not.toContain("plugin-cerno-track-live");
     expect(ids).not.toContain("plugin-cerno-keep-sessions");
-    expect(ids).not.toContain("security-guard-alerts");
+    expect(ids).not.toContain("security-deploy-auto");
     expect(ids).not.toContain("devtools-guard-timeout");
     expect(ids).toContain("devtools-playbook-models");
     expect(ids).toContain("plugin-ship-queue-sidebar-pills");

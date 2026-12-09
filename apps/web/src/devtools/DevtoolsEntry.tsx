@@ -4,7 +4,9 @@
  *   - `<DevtoolsOverlayHost />` in `__root.tsx` (background watcher for thread-native DevTools approvals)
  *   - `<DevtoolsWorkspaceOutlet />` in `__root.tsx` (lazy-loaded fullscreen Fleet Console)
  */
-import { lazy, startTransition, Suspense, type ReactNode } from "react";
+import { lazy, startTransition, Suspense, useEffect, type ReactNode } from "react";
+import type { EnvironmentId } from "@t3tools/contracts";
+import type { GuardBrokerEvent } from "@t3tools/guard-protocol/protocol";
 import { T, useGT } from "gt-react";
 import { XIcon } from "lucide-react";
 
@@ -19,9 +21,19 @@ import {
 import { Skeleton } from "../components/ui/skeleton";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
 import { isElectron } from "../env";
-import { DevtoolsApprovalWatcher } from "./DevtoolsApprovalWatcher";
+import { useIsPluginEnabled } from "../plugins/usePlugin";
+import { useConnectedEnvironmentIds } from "../state/environments";
 import { DevtoolsErrorBoundary } from "./DevtoolsErrorBoundary";
-import { closeFleetConsole, toggleFleetConsole, useDevtoolsSelector } from "./devtoolsStore";
+import { subscribeMuxTopic } from "./devtoolsEventMux";
+import { warmFleetConfigInBackground } from "./devtoolsFleetConfigStore";
+import {
+  clearActiveGrantsForEnv,
+  closeFleetConsole,
+  setActiveGrantsForEnv,
+  toggleFleetConsole,
+  useDevtoolsSelector,
+} from "./devtoolsStore";
+import { ensureCapabilities, useSharedCapabilities } from "./devtoolsStreams";
 import { FleetIcon } from "./FleetIcon";
 
 const LazyFleetConsoleView = lazy(() => import("./FleetConsoleView"));
@@ -120,10 +132,62 @@ export function DevtoolsWorkspaceOutlet({ children }: { readonly children: React
   return children;
 }
 
+function SingleEnvGrantsSync({ environmentId }: { readonly environmentId: EnvironmentId }) {
+  const caps = useSharedCapabilities(environmentId);
+  const hasDevtools = !caps.unsupported && caps.capabilities !== null;
+  const hostGuardsEnabled = useIsPluginEnabled("hostGuards", environmentId);
+  const brokerNotListening = caps.capabilities?.guardBrokerListening === false;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- warms fleet config and re-probes /capabilities when Host guards toggles on
+  useEffect(() => {
+    if (hasDevtools) warmFleetConfigInBackground(environmentId);
+    if (!hostGuardsEnabled || !brokerNotListening) return;
+    void ensureCapabilities(environmentId, true);
+    const retry = setTimeout(() => void ensureCapabilities(environmentId, true), 400);
+    return () => clearTimeout(retry);
+  }, [environmentId, hasDevtools, hostGuardsEnabled, brokerNotListening]);
+
+  const canStreamGrants =
+    hostGuardsEnabled &&
+    !caps.unsupported &&
+    caps.capabilities?.guardBrokerListening === true &&
+    caps.capabilities?.canApproveGuards !== false;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to multiplexed guards SSE solely to keep activeGrantsByEnv fresh
+  useEffect(() => {
+    if (!canStreamGrants) {
+      clearActiveGrantsForEnv(environmentId);
+      return;
+    }
+    const unsub = subscribeMuxTopic(environmentId, "guards", {
+      onEvent: (_eventName, raw) => {
+        try {
+          const ev = JSON.parse(raw) as GuardBrokerEvent;
+          if (ev.type === "grants_changed") {
+            setActiveGrantsForEnv(environmentId, ev.grants);
+          } else if (ev.type === "snapshot" && ev.grants !== undefined) {
+            setActiveGrantsForEnv(environmentId, ev.grants);
+          }
+        } catch {
+          // ignore malformed event frames
+        }
+      },
+      onFallbackNeeded: () => clearActiveGrantsForEnv(environmentId),
+    });
+    return () => {
+      unsub();
+      clearActiveGrantsForEnv(environmentId);
+    };
+  }, [environmentId, canStreamGrants]);
+
+  return null;
+}
+
 export function DevtoolsOverlayHost() {
+  const connectedIds = useConnectedEnvironmentIds();
   return (
-    <DevtoolsErrorBoundary panelName="DevTools Approval Watcher" compact floating>
-      <DevtoolsApprovalWatcher />
+    <DevtoolsErrorBoundary panelName="DevTools Grants Sync" compact floating>
+      {connectedIds.map((environmentId) => (
+        <SingleEnvGrantsSync key={environmentId} environmentId={environmentId} />
+      ))}
     </DevtoolsErrorBoundary>
   );
 }

@@ -32,9 +32,6 @@ import { useTerminalUiStateStore } from "../terminalUiStateStore";
 import { readLocalApi } from "../localApi";
 import type { Project } from "../types";
 import Sidebar from "./Sidebar";
-import { applyGuardBrokerEvent, clearPendingGuardsForEnv } from "../devtools/devtoolsStore";
-import { notifyThreadApproval } from "../devtools/approvalNotification";
-import { toastManager } from "./ui/toast";
 import { THREAD_JUMP_HINT_SHOW_DELAY_MS } from "./Sidebar.logic";
 import { SortableThreadRow } from "./sidebar/SidebarThreadRow";
 import { SidebarProvider } from "./ui/sidebar";
@@ -577,7 +574,7 @@ describe("sidebar settled pagination", () => {
     expect(screen.container.querySelectorAll("[data-thread-item]")).toHaveLength(loadedRows);
   });
 
-  it("pulls a settled or working thread into the visible Active list when a DevTools guard/deploy approval arrives and raises a toast + window attention", async () => {
+  it("pulls a settled or working thread into the visible Active list when a native pending approval arrives", async () => {
     localStorage.removeItem("t3code:sidebar:settled-expanded");
     localStorage.removeItem("t3code:sidebar:working-expanded");
     const activeProject = project("active");
@@ -613,7 +610,6 @@ describe("sidebar settled pagination", () => {
       notificationMode: "off",
       inAppNotificationsEnabled: false,
     });
-    clearPendingGuardsForEnv(envId);
     vi.mocked(useProjects).mockReturnValue([activeProject]);
     vi.mocked(useQuietThreadShells).mockReturnValue([routeThread, waitingThread, workingThread]);
     vi.mocked(useThreadRouteTarget).mockReturnValue({
@@ -657,118 +653,25 @@ describe("sidebar settled pagination", () => {
       expect(screen.container.textContent).not.toContain("Waiting on deploy approval");
       expect(screen.container.textContent).not.toContain("Working on host guard");
 
-      await act(() => {
-        applyGuardBrokerEvent(envId, "Local", {
-          type: "pending_added",
-          request: {
-            requestId: "req-deploy-sidebar",
-            guard: "ship-queue-deploy",
-            command: ["ship-queue", "deploy", "acme/demo", "--sha", "abcdef1234567890"],
-            argvSha256: "a".repeat(64),
-            cwd: "/tmp/demo",
-            session: "s1",
-            pid: 4242,
-            threadId: waitingThread.id,
-            proposedReason: "Deploy acme/demo?",
-            refusal: "",
-            createdAt: "2026-01-01T00:00:00.000Z",
-            expiresAt: "2099-01-01T00:10:00.000Z",
-          },
-        });
-        applyGuardBrokerEvent(envId, "Local", {
-          type: "pending_added",
-          request: {
-            requestId: "req-guard-working",
-            guard: "git",
-            command: ["git", "worktree", "add"],
-            argvSha256: "b".repeat(64),
-            cwd: "/tmp/demo",
-            session: "s2",
-            pid: 4243,
-            threadId: workingThread.id,
-            proposedReason: "Deploy worktree",
-            refusal: "",
-            createdAt: "2026-01-01T00:00:00.000Z",
-            expiresAt: "2099-01-01T00:05:00.000Z",
-          },
-        });
-      });
+      vi.mocked(useQuietThreadShells).mockReturnValue([
+        routeThread,
+        { ...waitingThread, hasPendingApprovals: true },
+        { ...workingThread, hasPendingApprovals: true },
+      ]);
+      await screen.rerender(
+        <SidebarProvider
+          {...workspaceAreaProps("sidebar", 0, "Threads")}
+          style={{ height: 400, minHeight: 400 }}
+        >
+          <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+        </SidebarProvider>,
+      );
 
       await expect.element(screen.getByText("Waiting on deploy approval")).toBeInTheDocument();
       await expect.element(screen.getByText("Working on host guard")).toBeInTheDocument();
       expect(screen.container.querySelectorAll(".sidebar-approval-glow").length).toBe(2);
-
-      // Default client settings (inAppNotificationsEnabled: false) suppress focused in-app toasts
-      // without flashing taskbar attention; enabling inAppNotificationsEnabled surfaces the toast,
-      // and unfocused windows request taskbar attention.
-      const addSpy = vi.spyOn(toastManager, "add");
-      const setWindowAttention = vi.fn().mockResolvedValue(undefined);
-      const prevBridge = window.desktopBridge;
-      const hasFocusSpy = vi.spyOn(document, "hasFocus").mockReturnValue(true);
-      (window as { desktopBridge?: unknown }).desktopBridge = {
-        ...prevBridge,
-        setWindowAttention,
-      };
-      try {
-        notifyThreadApproval({
-          alertKey: `guard:${envId}:req-deploy-sidebar-no-toast`,
-          environmentId: envId,
-          threadId: waitingThread.id,
-          threadTitle: waitingThread.title,
-          title: "Deploy approval needed (acme/demo)",
-          body: "acme/demo @ abcdef1",
-          isGuard: true,
-          isViewingThread: false,
-          onOpenThread: vi.fn(),
-        });
-        expect(setWindowAttention).not.toHaveBeenCalled();
-        expect(addSpy).not.toHaveBeenCalled();
-
-        __setClientSettingsForTests({
-          ...prevSettings,
-          notificationMode: "off",
-          inAppNotificationsEnabled: true,
-        });
-        notifyThreadApproval({
-          alertKey: `guard:${envId}:req-deploy-sidebar-toast`,
-          environmentId: envId,
-          threadId: waitingThread.id,
-          threadTitle: waitingThread.title,
-          title: "Deploy approval needed (acme/demo)",
-          body: "acme/demo @ abcdef1",
-          isGuard: true,
-          isViewingThread: false,
-          onOpenThread: vi.fn(),
-        });
-        expect(setWindowAttention).not.toHaveBeenCalled();
-        expect(addSpy).toHaveBeenCalledWith(
-          expect.objectContaining({
-            type: "warning",
-            title: "Deploy approval needed (acme/demo)",
-          }),
-        );
-
-        hasFocusSpy.mockReturnValue(false);
-        notifyThreadApproval({
-          alertKey: `guard:${envId}:req-deploy-sidebar-unfocused`,
-          environmentId: envId,
-          threadId: waitingThread.id,
-          threadTitle: waitingThread.title,
-          title: "Deploy approval needed (acme/demo)",
-          body: "acme/demo @ abcdef1",
-          isGuard: true,
-          isViewingThread: false,
-          onOpenThread: vi.fn(),
-        });
-        expect(setWindowAttention).toHaveBeenCalledWith(true);
-      } finally {
-        hasFocusSpy.mockRestore();
-        addSpy.mockRestore();
-        (window as { desktopBridge?: unknown }).desktopBridge = prevBridge;
-      }
     } finally {
       __setClientSettingsForTests(prevSettings);
-      clearPendingGuardsForEnv(envId);
     }
   });
 });

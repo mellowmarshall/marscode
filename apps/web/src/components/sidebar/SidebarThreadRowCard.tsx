@@ -3,7 +3,6 @@ import { AlarmClockIcon, CheckIcon, XIcon } from "lucide-react";
 import { T, useGT } from "gt-react";
 import { cn } from "~/lib/utils";
 import { ThreadGrantKeyBadge } from "../../devtools/ThreadGrantKeyBadge";
-import { ApprovalCountdown } from "../ApprovalCountdown";
 import { ProjectFavicon } from "../ProjectFavicon";
 import { resolveWorkingStartedAt } from "../Sidebar.logic";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
@@ -201,10 +200,6 @@ export function SidebarThreadRowCard({
                                 environmentId={thread.environmentId}
                                 startedAt={thread.latestRun?.completedAt ?? null}
                               />
-                            </span>
-                          ) : state.status === "approval" && state.approvalExpiresAt ? (
-                            <span aria-hidden>
-                              <ApprovalCountdown expiresAt={state.approvalExpiresAt} />
                             </span>
                           ) : null}
                         </span>

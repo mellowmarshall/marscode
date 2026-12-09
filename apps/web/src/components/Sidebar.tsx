@@ -110,7 +110,6 @@ import { isMacPlatform } from "~/lib/utils";
 import { readLocalApi } from "../localApi";
 import { configuredHostedAppUrl } from "../hostedPairing";
 import { useSidebarPendingFileDropStore } from "../sidebarPendingFileDropStore";
-import { usePendingDevtoolsApprovalThreadKeys } from "../devtools/useThreadDevtoolsApprovals";
 import { SidebarFolderDrop } from "./sidebar/SidebarFolderDrop";
 import {
   pickableProjectGroups,
@@ -376,7 +375,6 @@ interface SidebarThreadPartitionInput {
   readonly workingShelfEnabled: boolean;
   /** Boring mode: folders list active threads by the user's latest message. */
   readonly sortActiveBySend: boolean;
-  readonly devtoolsApprovalThreadKeys: ReadonlySet<string>;
   // Snooze wakes, the queued-turn grace and the Working shelf's exit grace depend
   // on the clock, so the minute tick, the precise snooze-wake tick and the inbox
   // tracker's expiry version are inputs: a new key repartitions.
@@ -482,7 +480,6 @@ function useSidebarThreads(input: {
   const settledVisibleCount =
     settledTail.scopeKey === projectScopeKey ? settledTail.count : SETTLED_TAIL_INITIAL_COUNT;
 
-  const devtoolsApprovalThreadKeys = usePendingDevtoolsApprovalThreadKeys(threads);
   const partition = partitionSidebarThreads({
     threads,
     scopedProjectKeys,
@@ -492,7 +489,6 @@ function useSidebarThreads(input: {
     optimisticDrop,
     workingShelfEnabled,
     sortActiveBySend: folderGroups !== null,
-    devtoolsApprovalThreadKeys,
     clockKey: `${nowMinute}:${snoozeWakeClock}:${inboxReturnsVersion}`,
   });
 
@@ -636,25 +632,15 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
     optimisticDrop,
     workingShelfEnabled,
     sortActiveBySend,
-    devtoolsApprovalThreadKeys,
   } = input;
   const preciseNow = new Date().toISOString();
   const visible = filterSidebarV2VisibleThreads(threads, scopedProjectKeys, delegatedUnderParent);
-  const inboxThreads =
-    devtoolsApprovalThreadKeys.size === 0
-      ? threads
-      : threads.map((thread) =>
-          !thread.hasPendingApprovals && devtoolsApprovalThreadKeys.has(threadShellKey(thread))
-            ? { ...thread, hasPendingApprovals: true }
-            : thread,
-        );
-  const inboxObservation = inboxReturns.observe(workingShelfEnabled ? inboxThreads : null);
+  const inboxObservation = inboxReturns.observe(workingShelfEnabled ? threads : null);
   const pinned: EnvironmentThreadShell[] = [];
   const active: EnvironmentThreadShell[] = [];
   const working: EnvironmentThreadShell[] = [];
   const inbox = (thread: EnvironmentThreadShell, manuallyMoved = false) =>
     workingShelfEnabled &&
-    !devtoolsApprovalThreadKeys.has(threadShellKey(thread)) &&
     (manuallyMoved ? isThreadWorking(thread) : inboxObservation.isWorking(thread))
       ? working
       : active;
@@ -668,7 +654,6 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
   for (const thread of visible) {
     const configLoaded = serverConfigs.has(thread.environmentId);
     const threadKey = scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
-    const hasDevtoolsApproval = devtoolsApprovalThreadKeys.has(threadKey);
     if (optimisticDrop?.key === threadKey) {
       const projected = applySidebarThreadDrop(
         thread,
@@ -687,10 +672,11 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
           : { ...projected, snoozedAt: thread.snoozedAt, snoozedUntil: thread.snoozedUntil },
       );
     } else {
+      const hasPendingApproval = thread.hasPendingApprovals;
       const section = resolveSidebarThreadSection({
         snoozed:
-          configLoaded && !hasDevtoolsApproval && effectiveSnoozed(thread, { now: preciseNow }),
-        settled: configLoaded && !hasDevtoolsApproval && thread.settledOverride === "settled",
+          configLoaded && !hasPendingApproval && effectiveSnoozed(thread, { now: preciseNow }),
+        settled: configLoaded && !hasPendingApproval && thread.settledOverride === "settled",
         pinned: thread.pinnedAt != null,
       });
       (section === "snoozed"

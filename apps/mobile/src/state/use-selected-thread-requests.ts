@@ -24,15 +24,10 @@ import {
   userInputDraftKey,
 } from "@t3tools/client-runtime/state/thread-requests";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts";
-import { isDevtoolsApprovalRequestId } from "@t3tools/client-runtime/state/devtools-approvals";
 
 import { threadEnvironment } from "./threads";
 import { buildPendingUserInputAnswers } from "@t3tools/client-runtime/state/pending-user-input";
 import { appAtomRegistry } from "./atom-registry";
-import {
-  respondToMobileDevtoolsApproval,
-  useMobileThreadDevtoolsApprovals,
-} from "./devtools-approvals";
 import {
   collectAnsweredRequestDrafts,
   setUserInputDraftCustomAnswer,
@@ -66,15 +61,7 @@ export function useSelectedThreadRequests() {
   const [respondingApprovalId, setRespondingApprovalId] = useState<RuntimeRequestId | null>(null);
   const [respondingUserInputId, setRespondingUserInputId] = useState<RuntimeRequestId | null>(null);
 
-  const devtoolsApprovals = useMobileThreadDevtoolsApprovals(
-    selectedThreadShell?.environmentId ?? null,
-    selectedThreadShell?.id ?? null,
-  );
-  const runtimeApprovals = pendingRequests?.approvals ?? EMPTY_PENDING_REQUESTS.approvals;
-  const activePendingApprovals =
-    devtoolsApprovals.length === 0
-      ? runtimeApprovals
-      : [...runtimeApprovals, ...devtoolsApprovals.map((entry) => entry.approval)];
+  const activePendingApprovals = pendingRequests?.approvals ?? EMPTY_PENDING_REQUESTS.approvals;
   const activePendingApproval = activePendingApprovals[0] ?? null;
   const activePendingUserInputs = pendingRequests?.userInputs ?? EMPTY_PENDING_REQUESTS.userInputs;
   const activePendingUserInput = activePendingUserInputs[0] ?? null;
@@ -195,22 +182,6 @@ export function useSelectedThreadRequests() {
         ?.responseCapability !== "live"
     ) {
       return;
-    }
-
-    if (isDevtoolsApprovalRequestId(requestId)) {
-      const entry = devtoolsApprovals.find((item) => item.requestId === requestId);
-      if (!entry) return;
-      setRespondingApprovalId(requestId);
-      const res = await respondToMobileDevtoolsApproval(
-        selectedThreadShell.environmentId,
-        entry,
-        decision,
-      );
-      setRespondingApprovalId((current) => (current === requestId ? null : current));
-      if (!res.ok) {
-        Dialog.alert(m(msg("Error")), res.error);
-      }
-      return undefined;
     }
 
     setRespondingApprovalId(requestId);
