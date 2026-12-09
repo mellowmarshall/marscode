@@ -259,6 +259,7 @@ export function terminalLinkAtPositionWithRange(
   rows: GhosttySnapshot["rowData"],
   rowIndex: number,
   column: number,
+  folder?: string,
 ): TerminalLinkWithRange | null {
   const wrappedLine = collectWrappedTerminalLinkLine(rowIndex + 1, (index) => {
     const row = rows[index];
@@ -282,7 +283,7 @@ export function terminalLinkAtPositionWithRange(
   const continuesBelowViewport = lastRow !== undefined && lastRow.wrapsToNext;
   const hitColumn = row.cells[column]?.wide === GHOSTTY_CELL_WIDE.spacerTail ? column - 1 : column;
   const offset = segment.startIndex + terminalColumnOffset(row, hitColumn);
-  for (const match of extractTerminalLinks(wrappedLine.text)) {
+  for (const match of extractTerminalLinks(wrappedLine.text, folder)) {
     if (offset >= match.start && offset < match.end) {
       if (match.end === wrappedLine.text.length && continuesBelowViewport) return null;
       const startSegment = wrappedLine.segments.find(
@@ -540,6 +541,8 @@ export interface GhosttyTerminalSurfaceOptions {
   readonly onLinkActivate: (text: string, event: MouseEvent) => void;
   readonly canActivateLink?: (text: string) => boolean;
   readonly validateLink?: (text: string) => Promise<boolean>;
+  /** The terminal's working folder: an unquoted path under it may hold the folder's spaces. */
+  readonly linkFolder?: string;
   /** Reports hovered candidates once their rendered text is stable for 250 ms; null cancels. */
   readonly onLinkHover?: (text: string | null) => void;
   /** The host must prevent the default menu; native Paste cannot reach a canvas terminal. */
@@ -2257,7 +2260,12 @@ export class GhosttyTerminalSurface {
         range: { start, end },
       };
     }
-    return terminalLinkAtPositionWithRange(this.snapshot.rowData, cell.y, cell.x);
+    return terminalLinkAtPositionWithRange(
+      this.snapshot.rowData,
+      cell.y,
+      cell.x,
+      this.options.linkFolder,
+    );
   }
 
   private sendMouse(action: TerminalMouseAction, button: number | null, event: MouseEvent): void {
