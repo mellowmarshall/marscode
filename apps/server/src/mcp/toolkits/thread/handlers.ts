@@ -1,5 +1,6 @@
 import {
   type CommandId,
+  isServerApprovalRequestId,
   type RuntimeRequestId,
   ThreadId,
   type OrchestrationV2ThreadProjection,
@@ -265,6 +266,12 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
     writesThread((input) =>
       Effect.gen(function* () {
         const requestId = yield* required(input.requestId, "requestId");
+        if (isServerApprovalRequestId(requestId)) {
+          return yield* new OrchestratorMcpFailure({
+            code: "capability_denied",
+            message: "Server approval requests require an interactive owner session.",
+          });
+        }
         const answers = yield* required(input.answers, "answers");
         const { threads, projection } = yield* readQuestion({
           threadId: input.threadId,

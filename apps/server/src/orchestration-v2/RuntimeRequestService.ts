@@ -1,4 +1,5 @@
 import {
+  isServerApprovalSessionId,
   ProviderApprovalDecision,
   ProviderSessionId,
   ProviderUserInputAnswers,
@@ -48,6 +49,18 @@ export class RuntimeRequestResponseExecutionError extends Schema.TaggedError<Run
 
 const isRuntimeRequestResponseExecutionError = Schema.is(RuntimeRequestResponseExecutionError);
 
+export interface ServerApprovalRespondInput {
+  readonly threadId: ThreadId;
+  readonly requestId: RuntimeRequestId;
+  readonly decision?: ProviderApprovalDecision;
+  readonly feedback?: string;
+  readonly approvedVia?: string;
+}
+
+export type ServerApprovalResponder = (
+  input: ServerApprovalRespondInput,
+) => Effect.Effect<void, unknown>;
+
 export interface RuntimeRequestServiceV2Shape {
   readonly respond: (input: {
     readonly threadId: ThreadId;
@@ -56,7 +69,11 @@ export interface RuntimeRequestServiceV2Shape {
     readonly decision?: ProviderApprovalDecision;
     readonly feedback?: string;
     readonly answers?: ProviderUserInputAnswers;
+    readonly approvedVia?: string;
   }) => Effect.Effect<void, RuntimeRequestResponseExecutionError>;
+  readonly registerServerApprovalResponder: (
+    responder: ServerApprovalResponder,
+  ) => Effect.Effect<() => void>;
 }
 
 export class RuntimeRequestServiceV2 extends Context.Service<
@@ -73,8 +90,21 @@ export const layer: Layer.Layer<
   Effect.gen(function* () {
     const projections = yield* ProjectionStore.ProjectionStoreV2;
     const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
+    let serverApprovalResponder: ServerApprovalResponder | null = null;
 
     return RuntimeRequestServiceV2.of({
+      registerServerApprovalResponder: Effect.fn(
+        "RuntimeRequestServiceV2.registerServerApprovalResponder",
+      )((responder) =>
+        Effect.sync(() => {
+          serverApprovalResponder = responder;
+          return () => {
+            if (serverApprovalResponder === responder) {
+              serverApprovalResponder = null;
+            }
+          };
+        }),
+      ),
       respond: Effect.fn("RuntimeRequestService.respond")(
         function* (input) {
           const request = yield* projections.getRuntimeRequest(input.threadId, input.requestId);
@@ -105,6 +135,24 @@ export const layer: Layer.Layer<
               providerSessionId: input.providerSessionId,
               requestId: input.requestId,
             });
+          }
+          if (isServerApprovalSessionId(input.providerSessionId)) {
+            if (serverApprovalResponder === null) {
+              return yield* new RuntimeRequestResponseExecutionError({
+                reason: "provider-session-not-active",
+                threadId: input.threadId,
+                providerSessionId: input.providerSessionId,
+                requestId: input.requestId,
+              });
+            }
+            yield* serverApprovalResponder({
+              threadId: input.threadId,
+              requestId: input.requestId,
+              ...(input.decision === undefined ? {} : { decision: input.decision }),
+              ...(input.feedback === undefined ? {} : { feedback: input.feedback }),
+              ...(input.approvedVia === undefined ? {} : { approvedVia: input.approvedVia }),
+            });
+            return;
           }
           const session = yield* sessions.get(input.providerSessionId);
           if (Option.isNone(session)) {
