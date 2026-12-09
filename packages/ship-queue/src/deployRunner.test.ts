@@ -1144,6 +1144,8 @@ describe("ship-queue generic deploy targets and prod-ahead-of-test guard", () =>
     const foreign = NodePath.join(fixture.root, "foreign-repo");
     NodeFS.mkdirSync(foreign, { recursive: true });
     runGit(foreign, ["init", "-q", "-b", "main"]);
+    runGit(foreign, ["config", "user.name", "Test"]);
+    runGit(foreign, ["config", "user.email", "test@example.com"]);
     NodeFS.writeFileSync(NodePath.join(foreign, "README.md"), "foreign\n");
     runGit(foreign, ["add", "README.md"]);
     runGit(foreign, ["commit", "-q", "-m", "foreign init"]);
