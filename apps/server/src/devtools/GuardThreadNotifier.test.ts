@@ -133,7 +133,7 @@ function makeShell(
 
 describe("GuardThreadNotifier ship-queue staleness suppression (#641)", () => {
   it.live(
-    "suppresses ship-queue notices when thread is busy, watched, ended, or cancelled, and delivers for idle unwatched live jobs",
+    "delivers ship-queue notices for live unwatched jobs even mid-turn or with unrelated background tasks, while suppressing watched, ended, cancelled, or missing jobs (#687)",
     () =>
       Effect.gen(function* () {
         const dir = mkTempDir("t3-guard-notifier-");
@@ -181,13 +181,13 @@ describe("GuardThreadNotifier ship-queue staleness suppression (#641)", () => {
         }).pipe(Effect.provide(makeFakeThreadService(shellRef, sent, onSettled)));
         expect(notifier).toBeDefined();
 
-        // 1. Busy thread (active run) suppresses ship-queue notice, but allows non-ship-queue notice.
+        // 1. Busy thread (active run) STILL delivers both live unwatched ship-queue and non-ship-queue notices.
         shellRef.current = makeShell({ activeRunId: RunId.make("run:active") });
         notifier!({
           threadId,
           requestId: "req_busy_sq",
           decision: "approved",
-          text: "Host guard: ship-queue approved",
+          text: "Host guard: ship-queue approved mid-turn",
           guard: "ship-queue",
           jobId: liveJob.id,
         });
@@ -199,27 +199,29 @@ describe("GuardThreadNotifier ship-queue staleness suppression (#641)", () => {
           guard: "gh",
         });
         yield* awaitChecks(2);
-        expect(sent).toHaveLength(1);
-        expect(sent[0]!.text).toBe("Host guard: gh approved");
+        expect(sent).toHaveLength(2);
+        expect(sent[0]!.text).toBe("Host guard: ship-queue approved mid-turn");
+        expect(sent[1]!.text).toBe("Host guard: gh approved");
 
-        // 2. Pending background task (e.g. background ship-queue watch) suppresses ship-queue notice.
+        // 2. Unrelated pending background task (e.g. dev server) STILL delivers for an unwatched live job.
         shellRef.current = makeShell({
           pendingBackgroundTasks: [
-            { taskId: "task-watch", kind: "command", description: "ship-queue watch" },
+            { taskId: "task-dev", kind: "command", description: "dev server" },
           ],
         });
         notifier!({
           threadId,
           requestId: "req_bg_sq",
           decision: "approved",
-          text: "Host guard: bg suppressed",
+          text: "Host guard: bg delivered",
           guard: "ship-queue",
           jobId: liveJob.id,
         });
         yield* awaitChecks(3);
-        expect(sent).toHaveLength(1);
+        expect(sent).toHaveLength(3);
+        expect(sent[2]!.text).toBe("Host guard: bg delivered");
 
-        // 3. Idle thread, but live ship-queue watcher registered -> suppresses notice.
+        // 3. Live ship-queue watcher registered -> suppresses notice (watcher handles updates directly).
         shellRef.current = makeShell();
         const removeWatcher = registerWatcher(queueRoot, liveJob.id, {
           pid: 99_999,
@@ -234,10 +236,10 @@ describe("GuardThreadNotifier ship-queue staleness suppression (#641)", () => {
           jobId: liveJob.id,
         });
         yield* awaitChecks(4);
-        expect(sent).toHaveLength(1);
+        expect(sent).toHaveLength(3);
         removeWatcher();
 
-        // 4. Idle thread, already-ended or cancelled or missing job -> suppresses notice.
+        // 4. Already-ended or cancelled or missing job -> suppresses notice.
         notifier!({
           threadId,
           requestId: "req_ended",
@@ -263,7 +265,7 @@ describe("GuardThreadNotifier ship-queue staleness suppression (#641)", () => {
           jobId: "999999",
         });
         yield* awaitChecks(7);
-        expect(sent).toHaveLength(1);
+        expect(sent).toHaveLength(3);
 
         // 5. Idle thread, no watcher, live waiting job -> delivers notice.
         notifier!({
@@ -284,9 +286,9 @@ describe("GuardThreadNotifier ship-queue staleness suppression (#641)", () => {
           jobId: deniedJob.id,
         });
         yield* awaitChecks(9);
-        expect(sent).toHaveLength(3);
-        expect(sent[1]!.text).toContain(liveJob.id);
-        expect(sent[2]!.text).toContain(deniedJob.id);
+        expect(sent).toHaveLength(5);
+        expect(sent[3]!.text).toContain(liveJob.id);
+        expect(sent[4]!.text).toContain(deniedJob.id);
       }),
   );
 });

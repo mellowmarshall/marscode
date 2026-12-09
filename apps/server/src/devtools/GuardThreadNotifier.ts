@@ -17,10 +17,10 @@ export interface GuardThreadNotifierOptions {
 }
 
 /**
- * Sends a guard decision into the requesting thread as a queued message, so an idle agent wakes
- * with what to re-run. Suppresses stale/redundant ship-queue wakes when the thread already has
- * active or background work, when a live `ship-queue watch` process is attached, or when the
- * referenced job already ended or was cancelled.
+ * Sends a guard decision into the requesting thread as a server `system` notification, steering
+ * directly into an active turn when supported or waking the thread as soon as the turn ends.
+ * Suppresses stale/redundant ship-queue notices when a live `ship-queue watch` process is
+ * attached, or when the referenced job is missing, cancelled, or already ended for another reason.
  */
 export const makeGuardThreadNotifier = Effect.fn("GuardThreadNotifier.make")(function* (
   options?: GuardThreadNotifierOptions,
@@ -35,23 +35,16 @@ export const makeGuardThreadNotifier = Effect.fn("GuardThreadNotifier.make")(fun
     const threadId = ThreadId.make(notice.threadId);
     const shell = yield* threads.value.getThreadShell(threadId);
     if (shell === null || shell.deletedAt !== null) return;
-    if (notice.guard === "ship-queue" || Boolean(notice.jobId)) {
-      const threadBusy =
-        shell.activeRunId !== null ||
-        shell.activityRunStatus != null ||
-        (shell.pendingBackgroundTasks?.length ?? 0) > 0;
-      if (threadBusy) return;
-      if (notice.jobId) {
-        const job = readJob(queueRoot, notice.jobId);
-        if (!job) return;
-        if (cancelRequested(queueRoot, notice.jobId)) return;
-        const failedForThisDecision =
-          job.state === "failed" &&
-          ((notice.decision === "denied" && job.reason === "action_denied") ||
-            (notice.decision === "expired" && job.reason === "action_expired"));
-        if (isEnded(job) && !failedForThisDecision) return;
-        if (hasLiveWatcher(queueRoot, notice.jobId, checkAlive)) return;
-      }
+    if (notice.jobId) {
+      const job = readJob(queueRoot, notice.jobId);
+      if (!job) return;
+      if (cancelRequested(queueRoot, notice.jobId)) return;
+      const failedForThisDecision =
+        job.state === "failed" &&
+        ((notice.decision === "denied" && job.reason === "action_denied") ||
+          (notice.decision === "expired" && job.reason === "action_expired"));
+      if (isEnded(job) && !failedForThisDecision) return;
+      if (hasLiveWatcher(queueRoot, notice.jobId, checkAlive)) return;
     }
     const id = `guard-decision:${notice.requestId}:${notice.decision}`;
     const outcome =

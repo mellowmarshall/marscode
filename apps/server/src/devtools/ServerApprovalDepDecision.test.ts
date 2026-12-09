@@ -24,6 +24,7 @@ import {
   cancelRequested,
   createJob,
   registerWatcher,
+  requestCancel,
   updateJob,
 } from "@t3tools/ship-queue/jobStore";
 import * as Clock from "effect/Clock";
@@ -593,7 +594,7 @@ describe("Branch dependency hold upgrade approval and thread delivery (#640)", (
   );
 
   it.live(
-    "suppresses non-forced dep notices on busy or watched threads while always delivering forced branch-upgrade notices",
+    "delivers non-forced dep notices mid-turn for live unwatched jobs, while suppressing watched or cancelled jobs (#687)",
     () =>
       Effect.gen(function* () {
         const dir = mkTempDir("t3-dep-notice-");
@@ -638,20 +639,20 @@ describe("Branch dependency hold upgrade approval and thread delivery (#640)", (
             }),
         } as unknown as ThreadManagement.ThreadManagementService["Service"];
 
-        // Busy thread skips non-forced notice.
+        // Busy thread STILL delivers non-forced notice for a live, unwatched job (so it steers mid-turn).
         expect(
           yield* deliverDepDecisionNotice({
             threads: fakeThreads,
             threadId,
             nativeRequestId: RuntimeRequestId.make("server-approval:dep:1"),
             actionTag: "reject",
-            text: "deferred",
+            text: "deferred mid-turn",
             queueRoot,
             matchingJobIds: [job.id],
             forceDeliver: false,
             isProcessAlive: (id) => id.pid === 88_888,
           }),
-        ).toBe(false);
+        ).toBe(true);
 
         // Busy thread STILL delivers forced branch-upgrade instruction.
         expect(
@@ -668,7 +669,7 @@ describe("Branch dependency hold upgrade approval and thread delivery (#640)", (
           }),
         ).toBe(true);
 
-        // Idle thread with live watcher skips non-forced notice.
+        // Live watcher registered -> skips non-forced notice.
         shellRef.current = { ...shellRef.current, activeRunId: null };
         const removeWatcher = registerWatcher(queueRoot, job.id, { pid: 88_888, startTicks: "1" });
         expect(
@@ -686,7 +687,23 @@ describe("Branch dependency hold upgrade approval and thread delivery (#640)", (
         ).toBe(false);
         removeWatcher();
 
-        expect(sent).toEqual(["upgrade now"]);
+        // Cancelled job -> skips non-forced notice.
+        requestCancel(queueRoot, job.id);
+        expect(
+          yield* deliverDepDecisionNotice({
+            threads: fakeThreads,
+            threadId,
+            nativeRequestId: RuntimeRequestId.make("server-approval:dep:3"),
+            actionTag: "reject",
+            text: "cancelled deferred",
+            queueRoot,
+            matchingJobIds: [job.id],
+            forceDeliver: false,
+            isProcessAlive: (id) => id.pid === 88_888,
+          }),
+        ).toBe(false);
+
+        expect(sent).toEqual(["deferred mid-turn", "upgrade now"]);
       }),
   );
 
