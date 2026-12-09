@@ -52,6 +52,7 @@ export interface PreviewStreamMessageContext {
   readonly onSetControl: (control: PreviewStreamControl) => void;
   readonly onFileChooserOpen: (id: string) => void;
   readonly onFileChooserClose: (id: string) => void;
+  readonly onUnavailable: (reason: string) => void;
 }
 
 export function dispatchPreviewStreamServerMessage(
@@ -85,9 +86,12 @@ export function dispatchPreviewStreamServerMessage(
     phase,
     sequence,
     tabId,
+    message: reason,
   } = message as Record<string, unknown>;
   const { target, events } = context;
-  if (
+  if (type === "unavailable" && typeof reason === "string") {
+    context.onUnavailable(reason);
+  } else if (
     type === "fileChooser" &&
     typeof id === "string" &&
     typeof multiple === "boolean" &&
