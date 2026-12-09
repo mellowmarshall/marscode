@@ -304,6 +304,7 @@ export function FleetMachinesView({
         method: "POST",
         body: {
           host: safeHost || "local",
+          isLocalHost: host.isLocal,
           ...(mounts.length > 0 ? { mounts } : {}),
         },
       }),

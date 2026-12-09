@@ -336,7 +336,13 @@ function FleetReaperTabInner({
     const res = await fetchDevtoolsJson<StorageReviewLaunchPayload>(
       environmentId,
       "/storage/review",
-      { method: "POST", body: { host: sanitizeReviewHost(reviewTargetHost) } },
+      {
+        method: "POST",
+        body: {
+          host: sanitizeReviewHost(reviewTargetHost),
+          isLocalHost: isSelectedHostLocal,
+        },
+      },
     );
     setBusy(null);
     if (res.ok && res.data?.launched && res.data.threadId) {

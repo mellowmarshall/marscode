@@ -1,4 +1,6 @@
-// Native ReaperService and storage HTTP routes for `/api/devtools/*`.
+// @effect-diagnostics nodeBuiltinImport:off
+import * as NodeOS from "node:os";
+
 import {
   CommandId,
   MessageId,
@@ -6,6 +8,7 @@ import {
   ReaperProposalDecision,
   ThreadId,
 } from "@t3tools/contracts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -14,12 +17,13 @@ import * as Stream from "effect/Stream";
 
 import * as ServerConfig from "../config.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
+import * as PeerLinks from "../peer/PeerLinks.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as StorageCleanup from "../storageCleanup.ts";
 import { jsonResponse, readJsonBody } from "./DevtoolsHttpContext.ts";
-import * as ReaperPolicy from "./ReaperPolicy.ts";
+import * as ReaperPolicyStore from "./ReaperPolicyStore.ts";
 import type { ReaperPolicyRule } from "./ReaperPolicyToml.ts";
 import * as ReaperProposals from "./reaper/ReaperProposals.ts";
 import * as ReaperReviewPrompt from "./reaper/ReaperReviewPrompt.ts";
@@ -106,7 +110,7 @@ export const handleStorageAndToolRoute = Effect.fn("DevtoolsStorageRoutes.handle
           .map((e) => e.path);
       }
       if (method === "GET") {
-        return jsonResponse(ReaperPolicy.readReaperPolicySync(protectedHistoryRoots), 200);
+        return jsonResponse(ReaperPolicyStore.readReaperPolicySync(protectedHistoryRoots), 200);
       }
       const parsed = yield* readJsonBody;
       if (!parsed.ok) return jsonResponse({ error: parsed.error }, parsed.status);
@@ -176,16 +180,50 @@ export const handleStorageAndToolRoute = Effect.fn("DevtoolsStorageRoutes.handle
       if (subPath === "/storage/review") {
         const parsed = yield* readJsonBody;
         if (!parsed.ok) return jsonResponse({ error: parsed.error }, parsed.status);
-        const validated = ReaperPolicy.validateStorageReviewInput({
+        const validated = ReaperReviewPrompt.validateStorageReviewInput({
           host: parsed.value.host,
           defaultHost: manifest.host,
           ...(parsed.value.mounts !== undefined ? { mounts: parsed.value.mounts } : {}),
+          ...(parsed.value.isLocalHost !== undefined
+            ? { isLocalHost: parsed.value.isLocalHost }
+            : {}),
         });
         if (!validated.ok) return jsonResponse({ error: validated.error }, 400);
         const targetHost = validated.host;
+        const hostnameOpt = yield* Effect.serviceOption(HostProcess.Hostname);
+        const osHostname = Option.getOrElse(hostnameOpt, () => NodeOS.hostname());
+        const isLocalHost = ReaperReviewPrompt.isLocalStorageReviewHost({
+          targetHost,
+          manifestHost: manifest.host,
+          osHostname,
+          hostScanHost: hostScan?.host ?? null,
+          ...(validated.isLocalHost !== undefined
+            ? { explicitIsLocalHost: validated.isLocalHost }
+            : {}),
+        });
+        let targetEnvironmentId: string | undefined;
+        let linkedEnvironmentsAvailable = false;
+        if (!isLocalHost) {
+          const peerLinksOpt = yield* Effect.serviceOption(PeerLinks.PeerLinks);
+          if (Option.isSome(peerLinksOpt)) {
+            linkedEnvironmentsAvailable = yield* peerLinksOpt.value.enabled.pipe(
+              Effect.orElseSucceed(() => false),
+            );
+            if (linkedEnvironmentsAvailable) {
+              const targetToken = ReaperReviewPrompt.normalizeReviewHostToken(targetHost);
+              const links = yield* peerLinksOpt.value.names.pipe(Effect.orElseSucceed(() => []));
+              const matched = links.find(
+                (link) =>
+                  targetToken.length > 0 &&
+                  ReaperReviewPrompt.normalizeReviewHostToken(link.label) === targetToken,
+              );
+              if (matched) targetEnvironmentId = matched.environmentId;
+            }
+          }
+        }
         const bodyMounts =
           validated.mounts ??
-          (targetHost.toLowerCase() === manifest.host.toLowerCase() && hostScan
+          (isLocalHost && hostScan
             ? hostScan.mounts.map((m) => ({
                 mount: m.mount,
                 usedPct: m.used_pct,
@@ -194,7 +232,9 @@ export const handleStorageAndToolRoute = Effect.fn("DevtoolsStorageRoutes.handle
             : undefined);
         const prompt = ReaperReviewPrompt.buildStorageCleanupReviewPrompt({
           host: targetHost,
-          isLocalHost: targetHost.toLowerCase() === manifest.host.toLowerCase(),
+          isLocalHost,
+          ...(targetEnvironmentId ? { targetEnvironmentId } : {}),
+          linkedEnvironmentsAvailable,
           ...(bodyMounts ? { mounts: bodyMounts } : {}),
           manifest,
         });
@@ -226,7 +266,7 @@ export const handleStorageAndToolRoute = Effect.fn("DevtoolsStorageRoutes.handle
               Effect.orElseSucceed(() => null),
             );
             if (scratch) {
-              const reqId = ReaperPolicy.nextStorageReviewRequestId();
+              const reqId = ReaperReviewPrompt.nextStorageReviewRequestId();
               const launched = yield* launchSvcOpt.value
                 .launch({
                   commandId: CommandId.make(reqId),

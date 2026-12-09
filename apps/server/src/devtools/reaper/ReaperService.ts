@@ -14,7 +14,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as ServerConfig from "../../config.ts";
 import * as Scheduler from "../../scheduling/Scheduler.ts";
 import * as ServerSettings from "../../serverSettings.ts";
-import * as ReaperPolicy from "../ReaperPolicy.ts";
+import * as ReaperPolicyStore from "../ReaperPolicyStore.ts";
 import { makeGitTracksFiles } from "../ReaperRulePathChecks.ts";
 import * as StorageManifest from "../StorageManifest.ts";
 import { defaultCargoRoots, reapCargo } from "./ReaperCargo.ts";
@@ -111,7 +111,7 @@ const make = Effect.gen(function* () {
 
   const refreshScan = Effect.gen(function* () {
     const ctx = yield* context;
-    const policy = ReaperPolicy.readReaperPolicySync(ctx.historyRoots);
+    const policy = ReaperPolicyStore.readReaperPolicySync(ctx.historyRoots);
     const scan = yield* Effect.promise(() =>
       collectHostScan({ platform, host, scannedAt: ctx.iso, manifest: ctx.manifest, policy }),
     );
@@ -162,7 +162,7 @@ const make = Effect.gen(function* () {
     const orphans = yield* terminateOrphans;
     const ctx = yield* context;
     const scan = yield* liveScan;
-    const policy = ReaperPolicy.readReaperPolicySync(ctx.historyRoots);
+    const policy = ReaperPolicyStore.readReaperPolicySync(ctx.historyRoots);
     const summary = yield* Effect.promise(async () => {
       const swept = await sweepHost({
         scan,
