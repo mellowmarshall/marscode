@@ -140,6 +140,17 @@ describe("price table edits", () => {
       { model: "example", price: { inputCostPerMillionTokens: 3, outputCostPerMillionTokens: 8 } },
     ]);
   });
+
+  it("leaves automatic pricing alone when an edit on a shared row is cleared", () => {
+    const edits = [draft({ cacheReadCostPerMillionTokens: "" })];
+    const custom = usagePriceTableChanges(
+      target("a", { example: { ...price, cacheReadCostPerMillionTokens: 1 } }),
+      edits,
+    );
+    const automatic = usagePriceTableChanges(target("b", {}), edits);
+    expect(custom).toEqual({ changes: [{ model: "example", price }], errors: new Map() });
+    expect(automatic).toEqual({ changes: [], errors: new Map() });
+  });
 });
 
 describe("model mapping validation", () => {
