@@ -1180,6 +1180,21 @@ it.layer(layerTest)("ThreadSearch across scripts and without the index", (it) =>
           { discard: true },
         );
         assert.include(yield* threadIds("résumé ça"), capitals);
+        // A short accented word finds its plain spelling and sibling accents.
+        const latin = ThreadId.make("thread:latin");
+        const latinPlain = ThreadId.make("thread:latin-plain");
+        yield* Effect.forEach(
+          [
+            thread(latin, project),
+            message(latin, "latin", "user", "Kestrel lo nè"),
+            thread(latinPlain, project),
+            message(latinPlain, "latin-plain", "user", "Kestrel lo ne"),
+          ],
+          projections.apply,
+          { discard: true },
+        );
+        assert.include(yield* threadIds("kestrel né"), latin);
+        assert.include(yield* threadIds("kestrel né"), latinPlain);
         // A word beats the same letters inside a longer word, even in an older message.
         const trust = ThreadId.make("thread:trust");
         const rust = ThreadId.make("thread:rust");
