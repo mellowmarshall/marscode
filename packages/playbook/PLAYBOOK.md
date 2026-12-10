@@ -92,7 +92,7 @@ The playbook does **not** run checks, lint source files, or scan code itself. Fo
 
 ## 7. DB dictionary
 
-- **7.1 Complete schema metadata:** Document every table, column, owner, retention policy, PII flag, and canonical concept alongside schema definitions.
+- **7.1 Complete schema metadata:** Document every table, column, owner module, retention class (`purge-window`, `scrub-window`, `conditional-purge`, `keep-forever`), protection tier (`content`, `member_state`, `operational`, with `owner`/`ownerVia` links on user-data tables), canonical concept, and user-data/PII classification (`none`, `identifier`, `contact`, `content`, `credential`, `secret`, `derived`) alongside schema definitions. Every non-`none` PII column must declare verified handling pointers: `retention` (`file#symbol`, `closure-only`, or `none`) plus `export` and `closure` (`file#symbol`, `none`, or `n/a: <reason>`). Any repository with a database storing user data—including single-file embedded SQLite—must maintain this dictionary and must not opt out via `contracts.dictionary.none`, so privacy disclosures, exports, retention, and account deletion never require retroactive reconciliation.
 - **7.2 Migrations and snapshot:** Author schema changes solely via migrations and maintain a committed schema snapshot (`snapshot --write`).
 - **7.3 Evidence:** Repo dictionary coverage and incremental snapshot-replay evidence, plus any scoped exceptions (`-- schema-ok #N` or allowlist).
 
