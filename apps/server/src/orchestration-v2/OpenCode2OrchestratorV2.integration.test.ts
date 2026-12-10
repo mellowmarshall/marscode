@@ -60,10 +60,34 @@ const event = (type: string, data: Record<string, unknown>): ProviderReplayEntry
 });
 const labelled = (entry: ProviderReplayEntry, label: string): ProviderReplayEntry =>
   entry.type === "runtime_exit" ? entry : { ...entry, label };
-/** MCP rules are last-match-wins; allow this thread after denying all T3 servers. */
-const mcpRules = (name: string) => [
+const MUTATING_T3_MCP_TOOLS = [
+  "pull_request_create",
+  "pull_request_update",
+  "pull_request_respond",
+  "pull_request_review",
+  "pull_request_merge",
+  "ci_rerun",
+  "create_issue",
+  "comment_on_issue",
+  "set_issue_state",
+  "write_pull_request_guides",
+] as const;
+
+/**
+ * MCP rules are last-match-wins; allow this thread after denying all T3 servers.
+ * No thread's own MCP servers are allowed, since these threads have none.
+ */
+const mcpRules = (name: string, mutatingEffect: "ask" | "deny" | null = null) => [
   { action: "t3-code-*", resource: "*", effect: "deny" },
   { action: `t3-code-thread_${name}_*`, resource: "*", effect: "allow" },
+  ...(mutatingEffect === null
+    ? []
+    : MUTATING_T3_MCP_TOOLS.map((tool) => ({
+        action: `t3-code-thread_${name}_${tool}`,
+        resource: "*",
+        effect: mutatingEffect,
+      }))),
+  { action: "t3u-*", resource: "*", effect: "deny" },
 ];
 const FULL_ACCESS = [{ action: "*", resource: "*", effect: "allow" }];
 
@@ -121,7 +145,7 @@ const planRules = (name: string) => [
   { action: "*", resource: "*", effect: "allow" },
   { action: "edit", resource: "*", effect: "deny" },
   ...PLAN_PATHS,
-  ...mcpRules(name),
+  ...mcpRules(name, "deny"),
 ];
 
 const sessionInfo = (directory: string, permissions: ReadonlyArray<unknown>, title: string) => ({

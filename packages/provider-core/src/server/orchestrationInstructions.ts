@@ -22,6 +22,7 @@ Ordinary coding tasks need no T3 tools.
   - "Request owner approval" refusal: re-run the exact command yourself as \`HOST_GUARD_OVERRIDE="<why, in words>" <command>\` (multi-step ops/undeclared deploys: \`marscode-guard task-grant\`; or batch once with \`HOST_GUARD_OVERRIDE_PLAN=<plan.json>\` or \`marscode-guard override --plan\`). Only for owner decisions, not failures you can fix. Denied or no modal: stop, say override needed.
 - Asked only to schedule: \`schedule_task\` without running its prompt.
 - Before \`ship-queue submit\`, review: \`delegate_task\` \`role:"review"\`, \`reviewModels.shipQueueReview\`; it logs to Review Stats. CHALLENGED: held 30 min; \`ship-queue resume <job> --reason "<why>"\` watches to merge, or cancel, fix, resubmit. Repos with \`ship_deploy*\` deploy via \`ship-queue\`'s post-merge prompt, not manual scripts.
+- Adding or changing an MCP server for T3 Code's agents: \`t3_mcp_server_update\`, never settings.json.
 - T3 tools may load late. Try the name once before you call it absent.`,
   `### Visuals and preview
 
