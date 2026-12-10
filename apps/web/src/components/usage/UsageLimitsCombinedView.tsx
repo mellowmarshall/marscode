@@ -2,6 +2,7 @@ import {
   type LimitPool,
   type LimitPoolWindow,
   remainingPercent,
+  usageLimitDisplayPercent,
 } from "@t3tools/shared/usageLimits";
 import {
   buildCombinedPoolBar,
@@ -11,6 +12,7 @@ import {
 import { formatDuration, formatResetsIn } from "@t3tools/shared/usageLimitsCopy";
 import { T, useGT, useMessages } from "gt-react";
 
+import { useClientSettings } from "../../hooks/useSettings";
 import { cn } from "../../lib/utils";
 import {
   AccountIdentityLabel,
@@ -64,12 +66,14 @@ export function CombinedPoolView({
   readonly inspected: BarInspection | null;
   readonly onInspect: (next: BarInspection | null) => void;
 }) {
+  const showUsed = useClientSettings((settings) => settings.usageLimitsShowUsed);
   const gt = useGT();
   const m = useMessages();
   const { primary, secondary } = classifyPoolWindows(pool);
   if (!primary) return null;
 
-  const combinedPrimary = buildCombinedPoolBar(primary, now);
+  const combinedPrimary = buildCombinedPoolBar(primary, now, showUsed);
+  const primaryDisplayed = usageLimitDisplayPercent(combinedPrimary.remainingPercent, showUsed);
   const primaryLabel = shortWindowLabel(pool.driver, primary);
   const primaryReset = combinedPrimary.earliestResetWindow
     ? formatResetsIn(combinedPrimary.earliestResetWindow, now, m, "refill")
@@ -87,7 +91,7 @@ export function CombinedPoolView({
       const display = member.account.displayName?.trim();
       const safeDisplay = display && !display.includes("@") ? display : null;
       const name = custom || safeDisplay || gt`Account ${{ index: index + 1 }}`;
-      return `${name}: ${remainingPercent(member.window)}%`;
+      return `${name}: ${usageLimitDisplayPercent(remainingPercent(member.window), showUsed)}%`;
     });
     onInspect({ key, title, summary: breakdown.join(" · ") });
   };
@@ -107,10 +111,14 @@ export function CombinedPoolView({
               healthTextClass(combinedPrimary.level),
             )}
           >
-            {combinedPrimary.remainingPercent}%
+            {primaryDisplayed}%
           </span>
           <span className="text-xs text-muted-foreground">
-            <T context="remaining usage percentage">left</T>
+            {showUsed ? (
+              <T context="consumed usage percentage">used</T>
+            ) : (
+              <T context="remaining usage percentage">left</T>
+            )}
           </span>
         </div>
         {combinedPrimary.burnoutMs !== null ? (
@@ -138,14 +146,19 @@ export function CombinedPoolView({
           paceRemainingPercent={combinedPrimary.paceRemainingPercent}
           resetLabel={primaryReset}
           dividerPositions={combinedPrimary.dividerPositions}
-          ariaLabel={gt`${{ label: primaryLabel }} combined: ${{ remaining: combinedPrimary.remainingPercent }}% left`}
+          ariaLabel={
+            showUsed
+              ? gt`${{ label: primaryLabel }} combined: ${{ used: primaryDisplayed }}% used`
+              : gt`${{ label: primaryLabel }} combined: ${{ remaining: combinedPrimary.remainingPercent }}% left`
+          }
           selected={inspected?.key === primaryKey}
           onClick={() => inspectPoolWindow(primaryKey, primaryLabel, primary)}
         />
         {secondary.length > 0 ? (
           <div className="flex flex-col gap-1.5">
             {secondary.map((subPool) => {
-              const subCombined = buildCombinedPoolBar(subPool, now);
+              const subCombined = buildCombinedPoolBar(subPool, now, showUsed);
+              const subDisplayed = usageLimitDisplayPercent(subCombined.remainingPercent, showUsed);
               const subLabel = shortWindowLabel(pool.driver, subPool);
               const subReset = subCombined.earliestResetWindow
                 ? formatResetsIn(subCombined.earliestResetWindow, now, m, "refill")
@@ -160,7 +173,11 @@ export function CombinedPoolView({
                   paceRemainingPercent={subCombined.paceRemainingPercent}
                   resetLabel={subReset}
                   dividerPositions={subCombined.dividerPositions}
-                  ariaLabel={gt`${{ label: subLabel }} combined: ${{ remaining: subCombined.remainingPercent }}% left`}
+                  ariaLabel={
+                    showUsed
+                      ? gt`${{ label: subLabel }} combined: ${{ used: subDisplayed }}% used`
+                      : gt`${{ label: subLabel }} combined: ${{ remaining: subCombined.remainingPercent }}% left`
+                  }
                   selected={inspected?.key === subKey}
                   onClick={() => inspectPoolWindow(subKey, subLabel, subPool)}
                 />
@@ -178,7 +195,7 @@ export function CombinedPoolView({
                 onRename={onRename}
               />
               <span className="font-mono text-2xs font-semibold text-foreground tabular-nums">
-                {remainingPercent(member.window)}%
+                {usageLimitDisplayPercent(remainingPercent(member.window), showUsed)}%
               </span>
             </span>
           ))}

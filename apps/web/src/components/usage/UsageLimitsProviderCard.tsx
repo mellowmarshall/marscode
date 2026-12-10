@@ -1,4 +1,9 @@
-import type { LimitAccount, LimitPool, ResetCreditChoice } from "@t3tools/shared/usageLimits";
+import {
+  type LimitAccount,
+  type LimitPool,
+  type ResetCreditChoice,
+  usageLimitDisplayPercent,
+} from "@t3tools/shared/usageLimits";
 import {
   classifyAccountWindows,
   isSessionBlockedByPrimary,
@@ -15,7 +20,7 @@ import type { ServerProviderUsageWindow } from "@t3tools/contracts";
 import { TicketIcon } from "lucide-react";
 import { T, useGT, useMessages } from "gt-react";
 
-import { usePrimarySettings } from "../../hooks/useSettings";
+import { useClientSettings, usePrimarySettings } from "../../hooks/useSettings";
 import { cn } from "../../lib/utils";
 import { formatUpcomingTimestamp } from "../../timestampFormat";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
@@ -89,6 +94,7 @@ function AccountRow({
   readonly inspected: BarInspection | null;
   readonly onInspect: (next: BarInspection | null) => void;
 }) {
+  const showUsed = useClientSettings((settings) => settings.usageLimitsShowUsed);
   const gt = useGT();
   const m = useMessages();
   const timestampFormat = usePrimarySettings((settings) => settings.timestampFormat);
@@ -96,6 +102,7 @@ function AccountRow({
   if (!primary) return null;
 
   const primaryHealth = windowHealth(primary, now);
+  const primaryDisplayed = usageLimitDisplayPercent(primaryHealth.remainingPercent, showUsed);
   const primaryLabel = shortWindowLabel(account.driver, primary);
   const primaryReset = formatResetsIn(primary, now, m, "refill");
   const primaryResetFull = primary.resetsAt
@@ -113,8 +120,12 @@ function AccountRow({
       : null;
     const resetsIn = formatResetsIn(window, now, m, "in");
     const parts = [
-      gt`${{ remaining: h.remainingPercent }}% left`,
-      h.paceRemainingPercent !== null ? gt`even pace ${{ pace: h.paceRemainingPercent }}%` : null,
+      showUsed
+        ? gt`${{ used: usageLimitDisplayPercent(h.remainingPercent, true) }}% used`
+        : gt`${{ remaining: h.remainingPercent }}% left`,
+      h.paceRemainingPercent !== null
+        ? gt`even pace ${{ pace: usageLimitDisplayPercent(h.paceRemainingPercent, showUsed) }}%`
+        : null,
       resetsAt
         ? resetsIn
           ? gt`resets ${{ at: resetsAt }} (${{ in: resetsIn }})`
@@ -145,10 +156,20 @@ function AccountRow({
               healthTextClass(primaryHealth.level),
             )}
           >
-            {primaryHealth.remainingPercent}%
+            {primaryDisplayed}%
           </span>
           <span className="text-xs text-muted-foreground">
-            {showIdentity ? gt`left · ${{ label: primaryLabel.toLowerCase() }}` : gt`left`}
+            {showIdentity ? (
+              showUsed ? (
+                gt`used · ${{ label: primaryLabel.toLowerCase() }}`
+              ) : (
+                gt`left · ${{ label: primaryLabel.toLowerCase() }}`
+              )
+            ) : showUsed ? (
+              <T context="consumed usage percentage">used</T>
+            ) : (
+              gt`left`
+            )}
           </span>
         </div>
         {primaryHealth.burnoutMs !== null ? (
@@ -175,7 +196,11 @@ function AccountRow({
           level={primaryHealth.level}
           paceRemainingPercent={primaryHealth.paceRemainingPercent}
           resetLabel={primaryReset}
-          ariaLabel={gt`${{ label: primaryLabel }}: ${{ remaining: primaryHealth.remainingPercent }}% left`}
+          ariaLabel={
+            showUsed
+              ? gt`${{ label: primaryLabel }}: ${{ used: primaryDisplayed }}% used`
+              : gt`${{ label: primaryLabel }}: ${{ remaining: primaryHealth.remainingPercent }}% left`
+          }
           selected={inspected?.key === primaryKey}
           onClick={() => toggleInspect(primaryKey, primaryLabel, primary)}
         />
@@ -186,6 +211,7 @@ function AccountRow({
               const blockedByPrimary = isSessionBlockedByPrimary(account.driver, primary, window);
               const subHealth = windowHealth(window, now);
               const effectiveRem = blockedByPrimary ? 0 : subHealth.remainingPercent;
+              const subDisplayed = usageLimitDisplayPercent(effectiveRem, showUsed);
               const effectiveLevel = blockedByPrimary ? "off" : subHealth.level;
               const subReset = blockedByPrimary
                 ? gt`blocked`
@@ -200,7 +226,11 @@ function AccountRow({
                   level={effectiveLevel}
                   paceRemainingPercent={blockedByPrimary ? null : subHealth.paceRemainingPercent}
                   resetLabel={subReset}
-                  ariaLabel={gt`${{ label: subLabel }}: ${{ remaining: effectiveRem }}% left`}
+                  ariaLabel={
+                    showUsed
+                      ? gt`${{ label: subLabel }}: ${{ used: subDisplayed }}% used`
+                      : gt`${{ label: subLabel }}: ${{ remaining: effectiveRem }}% left`
+                  }
                   selected={inspected?.key === subKey}
                   onClick={() => toggleInspect(subKey, subLabel, window)}
                 />
