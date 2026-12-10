@@ -13,6 +13,7 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
@@ -21,6 +22,7 @@ import * as Tracer from "effect/Tracer";
 import {
   HttpClient,
   HttpClientRequest,
+  HttpClientResponse,
   HttpRouter,
   HttpServerRequest,
   HttpServerResponse,
@@ -328,6 +330,53 @@ describe("browser trace export", () => {
       await dispose();
     }
   });
+  it.effect("returns 204 when the configured OTLP collector fails export", () =>
+    Effect.gen(function* () {
+      const otlpTracesUrl = "https://collector.example/v1/traces";
+      const logs: Array<string> = [];
+      const requestedUrls: Array<string> = [];
+      const config = yield* ServerConfig.ServerConfig;
+      const route = yield* HttpRouter.toHttpEffect(ServerHttp.layerOtlpTracesProxyRoute);
+      const response = yield* route.pipe(
+        Effect.provideService(
+          HttpServerRequest.HttpServerRequest,
+          HttpServerRequest.fromWeb(
+            new Request("https://backend.example/api/observability/v1/traces", {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({ resourceSpans: [] }),
+            }),
+          ),
+        ),
+        Effect.provide([
+          ServerConfig.layer({ ...config, otlpTracesUrl }),
+          authenticated,
+          Layer.mock(BrowserTraceCollector.BrowserTraceCollector, { record: () => Effect.void }),
+          Layer.succeed(
+            HttpClient.HttpClient,
+            HttpClient.make((request) => {
+              requestedUrls.push(request.url);
+              return Effect.succeed(
+                HttpClientResponse.fromWeb(request, new Response(null, { status: 503 })),
+              );
+            }),
+          ),
+          layerOtlpSerialization("http/json"),
+          Logger.layer([Logger.make(({ message }) => logs.push(String(message)))]),
+        ]),
+      );
+
+      expect(response.status).toBe(204);
+      expect(requestedUrls).toEqual([otlpTracesUrl]);
+      expect(logs.join("\n")).toContain("Failed to export browser OTLP traces");
+    }).pipe(
+      Effect.provide(
+        ServerConfig.layerTest(process.cwd(), { prefix: "http-otlp-test-" }).pipe(
+          Layer.provideMerge(NodeServices.layer),
+        ),
+      ),
+    ),
+  );
 });
 
 describe("untraced requests", () => {
