@@ -13,6 +13,7 @@ import {
   type LimitPresentations,
   planCapacity,
   remainingPercent,
+  usageLimitDisplayPercent,
 } from "./usageLimits.ts";
 
 const MINUTE_MS = 60_000;
@@ -247,7 +248,11 @@ export function isSessionBlockedByPrimary(
   return false;
 }
 
-export function buildCombinedPoolBar(poolWindow: LimitPoolWindow, now: number): CombinedPoolBar {
+export function buildCombinedPoolBar(
+  poolWindow: LimitPoolWindow,
+  now: number,
+  showUsed = false,
+): CombinedPoolBar {
   const members = poolWindow.members;
   if (members.length === 0) {
     return {
@@ -293,16 +298,17 @@ export function buildCombinedPoolBar(poolWindow: LimitPoolWindow, now: number): 
   const health = evaluateHealth(weightedUsed, meanElapsed, durationMins, timedUsed);
 
   const dividerPositions: number[] = [];
+  const totalDisplayed = usageLimitDisplayPercent(health.remainingPercent, showUsed);
   let cumulative = 0;
   for (let i = 0; i < members.length - 1; i++) {
-    const memberRem = remainingPercent(members[i]!.window);
-    const sharePct = (memberRem * weights[i]!) / totalWeight;
+    const memberPct = usageLimitDisplayPercent(remainingPercent(members[i]!.window), showUsed);
+    const sharePct = (memberPct * weights[i]!) / totalWeight;
     cumulative += sharePct;
     const rounded = Number(cumulative.toFixed(1));
     const previous = dividerPositions[dividerPositions.length - 1];
     if (
       rounded > 0.5 &&
-      rounded < health.remainingPercent - 0.5 &&
+      rounded < totalDisplayed - 0.5 &&
       (previous === undefined || rounded - previous >= 0.5)
     ) {
       dividerPositions.push(rounded);

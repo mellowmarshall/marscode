@@ -16,6 +16,7 @@ import {
   ALL_CHECKOUTS_VALUE,
   ALL_ENVIRONMENTS_VALUE,
   ALL_PROJECTS_VALUE,
+  countProjectDisplayNames,
   environmentAxisValue,
   projectAxisValue,
   projectScopeMenuGroups,
@@ -41,6 +42,7 @@ export const SETTINGS_DEVICE_ONLY_PATHS: ReadonlySet<string> = new Set([
   "/settings/access",
   "/settings/devtools",
   "/settings/about",
+  "/settings/open-source-licenses",
 ]);
 
 interface SettingsScopeMenuProps {
@@ -186,30 +188,33 @@ function EnvironmentScopeMenu({
               icon: <LayersIcon aria-hidden className="size-3.5 shrink-0" />,
             }
       }
-      options={options.map((environment) => {
-        const { primary, secondary } = settingsScopeEnvironmentLabels(environment, environments);
-        return {
-          value: environment.environmentId,
-          label: primary,
-          secondary:
-            environments.length <= 1
-              ? ""
-              : secondary || settingsScopeEnvironmentAddress(environment),
-          icon: (
-            <EnvironmentMachineIcon
-              aria-hidden
-              kind={resolveEnvironmentMachineKind(environment.serverConfig)}
-              className="size-3.5 shrink-0"
-            />
-          ),
-          offline: environment.connection.phase !== "connected",
-          pin: {
-            name: primary,
-            pinned: environment.pinned,
-            onToggle: () => setEnvironmentPinned(environment.environmentId, !environment.pinned),
-          },
-        };
-      })}
+      optionValues={options.map((environment) => environment.environmentId)}
+      getOptions={() =>
+        options.map((environment) => {
+          const { primary, secondary } = settingsScopeEnvironmentLabels(environment, environments);
+          return {
+            value: environment.environmentId,
+            label: primary,
+            secondary:
+              environments.length <= 1
+                ? ""
+                : secondary || settingsScopeEnvironmentAddress(environment),
+            icon: (
+              <EnvironmentMachineIcon
+                aria-hidden
+                kind={resolveEnvironmentMachineKind(environment.serverConfig)}
+                className="size-3.5 shrink-0"
+              />
+            ),
+            offline: environment.connection.phase !== "connected",
+            pin: {
+              name: primary,
+              pinned: environment.pinned,
+              onToggle: () => setEnvironmentPinned(environment.environmentId, !environment.pinned),
+            },
+          };
+        })
+      }
     />
   );
 }
@@ -242,11 +247,14 @@ function CheckoutScopeMenu({ value, groups, onChange }: SettingsScopeMenuProps) 
       }
       searchLabel={gt`Search checkouts`}
       allOption={{ value: ALL_CHECKOUTS_VALUE, label: gt`All checkouts` }}
-      options={checkouts.map((member) => ({
-        value: member.physicalProjectKey,
-        label: fileDisplayName(member.workspaceRoot),
-        secondary: member.workspaceRoot,
-      }))}
+      optionValues={checkouts.map((member) => member.physicalProjectKey)}
+      getOptions={() =>
+        checkouts.map((member) => ({
+          value: member.physicalProjectKey,
+          label: fileDisplayName(member.workspaceRoot),
+          secondary: member.workspaceRoot,
+        }))
+      }
     />
   );
 }
@@ -254,10 +262,7 @@ function CheckoutScopeMenu({ value, groups, onChange }: SettingsScopeMenuProps) 
 function ProjectScopeMenu({ value, groups, environments, onChange }: SettingsScopeMenuProps) {
   const gt = useGT();
   const selected = groups.find((group) => group.projectKey === value.project);
-  const projects = projectScopeMenuGroups(groups, value).map((group) => ({
-    group,
-    machines: settingsScopeProjectMachines(group, environments, true).join(", "),
-  }));
+  const filteredGroups = projectScopeMenuGroups(groups, value);
   return (
     <SettingsScopeMenu
       ariaLabel={gt`Project scope`}
@@ -267,29 +272,45 @@ function ProjectScopeMenu({ value, groups, environments, onChange }: SettingsSco
       onChange={(next) => onChange(selectProjectAxis(value, next))}
       searchLabel={gt`Search projects`}
       allOption={{ value: ALL_PROJECTS_VALUE, label: gt`All projects` }}
-      options={projects.map(({ group, machines }) => {
-        const sameName = projects.filter(
-          (other) =>
-            other.group.projectKey !== group.projectKey &&
-            other.group.displayName === group.displayName,
-        );
-        const location =
-          sameName.length === 0
+      optionValues={filteredGroups.map((group) => group.projectKey)}
+      getOptions={() => {
+        const projects = filteredGroups.map((group) => ({
+          group,
+          machines: settingsScopeProjectMachines(group, environments, true).join(", "),
+        }));
+        const nameCounts = countProjectDisplayNames(filteredGroups);
+        const nameMachineCounts = new Map<string, number>();
+        for (const { group, machines } of projects) {
+          const pairKey = `${group.displayName}\0${machines}`;
+          nameMachineCounts.set(pairKey, (nameMachineCounts.get(pairKey) ?? 0) + 1);
+        }
+        return projects.map(({ group, machines }) => {
+          const hasSameName = (nameCounts.get(group.displayName) ?? 0) > 1;
+          const hasSameNameAndMachines =
+            hasSameName && (nameMachineCounts.get(`${group.displayName}\0${machines}`) ?? 0) > 1;
+          const location = !hasSameName
             ? environments.length > 1
               ? group.workspaceRoot
               : ""
-            : sameName.some((other) => other.machines === machines)
+            : hasSameNameAndMachines
               ? `${machines} · ${group.workspaceRoot}`
               : machines;
-        return {
-          value: group.projectKey,
-          label: group.displayName,
-          secondary: group.archived
-            ? [gt({ context: "project state" })`Archived`, location].filter(Boolean).join(" · ")
-            : location,
-          icon: <ProjectFavicon project={group} className="size-3.5 shrink-0" />,
-        };
-      })}
+          return {
+            value: group.projectKey,
+            label: group.displayName,
+            secondary: group.archived
+              ? [gt({ context: "project state" })`Archived`, location].filter(Boolean).join(" · ")
+              : location,
+            icon: (
+              <ProjectFavicon
+                project={group}
+                className="size-3.5 shrink-0"
+                defer={filteredGroups.length > 6}
+              />
+            ),
+          };
+        });
+      }}
     />
   );
 }

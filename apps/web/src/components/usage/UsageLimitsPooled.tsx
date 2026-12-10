@@ -11,17 +11,16 @@ import {
   windowHealth,
 } from "@t3tools/shared/usageLimitsHealth";
 import { collectExternalUsageLinks } from "@t3tools/shared/usageLimitsCopy";
-import { AlertTriangleIcon, ExternalLinkIcon } from "lucide-react";
+import { AlertTriangleIcon } from "lucide-react";
 import { T, useGT, useMessages } from "gt-react";
 import { useState } from "react";
 
-import { ensureLocalApi } from "../../localApi";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
 import { OpenAI } from "../Icons";
 import { providerClients } from "../settings/providerDriverMeta";
 import { Alert, AlertTitle } from "../ui/alert";
-import { Button } from "../ui/button";
 import { UsageLimitsAuthRecovery } from "./UsageLimitsAuthRecovery";
+import { ExternalUsageMessage, ManageUsageButton } from "./UsageLimitsExternalLinks";
 import { type BarInspection, ProviderLimitsCard } from "./UsageLimitsProviderCard";
 import { patchUsagePagePreferences, readUsagePagePreferences } from "./usagePagePreferences";
 
@@ -50,6 +49,9 @@ export function UsageLimitsPooled({
   const poolDrivers = new Set(pools.map((pool) => pool.driver));
   const standaloneRecoveries = recoveries.filter((group) => !poolDrivers.has(group.driver));
   const externalLinks = collectExternalUsageLinks(presentations, m);
+  const unplacedLinks = externalLinks.filter(
+    (link) => !pools.some((pool) => pool.driver === link.driver),
+  );
 
   // Keep non-provider source errors (e.g. unreachable CLIProxy hub) visible.
   const sourceNotices: string[] = [];
@@ -147,6 +149,7 @@ export function UsageLimitsPooled({
         <ProviderLimitsCard
           key={pool.driver}
           pool={pool}
+          externalLinks={externalLinks.filter((link) => link.driver === pool.driver)}
           recovery={recoveryByDriver.get(pool.driver)}
           combined={combinedDrivers.has(String(pool.driver))}
           onToggleCombined={toggleCombined}
@@ -177,9 +180,9 @@ export function UsageLimitsPooled({
         );
       })}
 
-      {externalLinks.map((link) => (
+      {unplacedLinks.map((link) => (
         <section
-          key={link.url}
+          key={`${link.driver}:${link.url}`}
           className="flex flex-wrap items-center justify-between gap-3 rounded-xl border p-4"
         >
           <div className="flex min-w-0 flex-1 items-center gap-3">
@@ -191,23 +194,12 @@ export function UsageLimitsPooled({
               <p className="text-xs break-words text-muted-foreground">
                 {link.accounts.join(", ")}
               </p>
-              {link.url === CHATGPT_USAGE_URL ? (
-                <p className="text-xs text-muted-foreground">
-                  <T>View usage in ChatGPT with your connected account.</T>
-                </p>
-              ) : link.message ? (
-                <p className="max-w-xl text-xs text-muted-foreground">{link.message}</p>
-              ) : null}
+              <p className="max-w-xl text-xs text-muted-foreground empty:hidden">
+                <ExternalUsageMessage link={link} />
+              </p>
             </div>
           </div>
-          <Button
-            variant="ghost-muted"
-            size="xs"
-            onClick={() => void ensureLocalApi().shell.openExternal(link.url)}
-          >
-            {gt`Manage usage`}
-            <ExternalLinkIcon className="size-3.5" aria-hidden="true" />
-          </Button>
+          <ManageUsageButton link={link} />
         </section>
       ))}
 

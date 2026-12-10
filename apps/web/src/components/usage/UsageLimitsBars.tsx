@@ -1,9 +1,10 @@
-import type { LimitAccount } from "@t3tools/shared/usageLimits";
+import { type LimitAccount, usageLimitDisplayPercent } from "@t3tools/shared/usageLimits";
 import type { LimitHealthLevel } from "@t3tools/shared/usageLimitsHealth";
 import { CheckIcon, PencilIcon } from "lucide-react";
 import { useGT } from "gt-react";
 import { type CSSProperties, useRef, useState } from "react";
 
+import { useClientSettings } from "../../hooks/useSettings";
 import { cn } from "../../lib/utils";
 import { providerClients } from "../settings/providerDriverMeta";
 import { RedactedSensitiveText } from "../settings/RedactedSensitiveText";
@@ -73,8 +74,12 @@ export function SemanticMainBar({
   readonly selected?: boolean;
   readonly onClick?: () => void;
 }) {
-  const [barRef, paceMark] = usePaceMark(paceRemainingPercent);
+  const showUsed = useClientSettings((settings) => settings.usageLimitsShowUsed);
+  const paceDisplay =
+    paceRemainingPercent === null ? null : usageLimitDisplayPercent(paceRemainingPercent, showUsed);
+  const [barRef, paceMark] = usePaceMark(paceDisplay);
   const clamped = Math.max(0, Math.min(100, remainingPercent));
+  const displayed = usageLimitDisplayPercent(clamped, showUsed);
   const spent = Math.max(0, 100 - clamped);
   const fillBg = healthFillGradient(level);
 
@@ -93,13 +98,13 @@ export function SemanticMainBar({
     >
       <div aria-hidden className="absolute inset-0 overflow-hidden rounded-md">
         <div className="absolute inset-0" style={paceMark?.gap}>
-          {clamped > 0 && fillBg ? (
+          {displayed > 0 && fillBg ? (
             <div
               className="absolute inset-y-0 left-0 rounded-md opacity-90 transition-[width] duration-200"
-              style={{ width: `${clamped}%`, backgroundImage: fillBg }}
+              style={{ width: `${displayed}%`, backgroundImage: fillBg }}
             />
           ) : null}
-          {spent > 0 ? (
+          {!showUsed && spent > 0 ? (
             <div
               className="pointer-events-none absolute inset-y-0 right-0 opacity-15"
               style={{ width: `${spent}%`, ...HATCH_STYLE }}
@@ -159,7 +164,11 @@ export function SemanticSubBar({
   readonly selected?: boolean;
   readonly onClick?: () => void;
 }) {
+  const showUsed = useClientSettings((settings) => settings.usageLimitsShowUsed);
   const clamped = Math.max(0, Math.min(100, remainingPercent));
+  const displayed = usageLimitDisplayPercent(clamped, showUsed);
+  const paceDisplay =
+    paceRemainingPercent === null ? null : usageLimitDisplayPercent(paceRemainingPercent, showUsed);
   const quiet = level === "ok" && clamped >= 95 && resetLabel === null;
   const fillColor = quiet ? "var(--muted-foreground)" : healthSolidColor(level);
 
@@ -176,11 +185,11 @@ export function SemanticSubBar({
       </span>
       <span className="relative h-1 w-full rounded-full bg-muted">
         <span aria-hidden className="absolute inset-0 overflow-hidden rounded-full">
-          {clamped > 0 ? (
+          {displayed > 0 ? (
             <span
               className="absolute inset-y-0 left-0 rounded-full transition-[width] duration-200"
               style={{
-                width: `${clamped}%`,
+                width: `${displayed}%`,
                 backgroundColor: fillColor,
                 opacity: quiet ? 0.42 : level === "ok" ? 0.8 : 0.92,
               }}
@@ -197,11 +206,11 @@ export function SemanticSubBar({
             />
           ))}
         </span>
-        {paceRemainingPercent !== null ? (
+        {paceDisplay !== null ? (
           <span
             aria-hidden
             className="pointer-events-none absolute -inset-y-0.5 w-[1.5px] -translate-x-1/2 rounded-full bg-foreground/80"
-            style={{ left: `clamp(2px, ${paceRemainingPercent}%, calc(100% - 2px))` }}
+            style={{ left: `clamp(2px, ${paceDisplay}%, calc(100% - 2px))` }}
           />
         ) : null}
       </span>
@@ -218,7 +227,7 @@ export function SemanticSubBar({
                   : "text-foreground",
           )}
         >
-          {clamped}%
+          {displayed}%
         </strong>
         {resetLabel ? <span>{resetLabel}</span> : null}
       </span>
