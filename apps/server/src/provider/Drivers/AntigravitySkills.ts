@@ -7,6 +7,14 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { parse as parseYamlDocument } from "yaml";
 
+import {
+  ANTIGRAVITY_PLUGIN_MANIFEST_PATHS,
+  decodeAntigravityPluginPreferences,
+  readAntigravityPluginSkillPaths,
+} from "./AntigravityPluginManifest.ts";
+
+export { ANTIGRAVITY_PLUGIN_MANIFEST_PATHS };
+
 /** Match Python os.path.expanduser: USERPROFILE, then HOMEDRIVE+HOMEPATH on Windows; HOME elsewhere. */
 export function resolveAntigravityUserHome(
   platform: NodeJS.Platform,
@@ -56,15 +64,6 @@ const decodeSkillsConfig = Schema.decodeUnknownOption(
     Schema.Struct({
       inherits: Schema.optional(Schema.NullOr(Schema.Array(SkillConfigEntry))),
       entries: Schema.optional(Schema.NullOr(Schema.Array(SkillConfigEntry))),
-    }),
-  ),
-);
-const decodePluginPreferences = Schema.decodeUnknownOption(
-  Schema.fromJsonString(
-    Schema.Struct({
-      plugins: Schema.optional(
-        Schema.Record(Schema.String, Schema.Struct({ enabled: Schema.optional(Schema.Boolean) })),
-      ),
     }),
   ),
 );
@@ -435,7 +434,8 @@ export const discoverAntigravitySkills = Effect.fn("discoverAntigravitySkills")(
       configInfo?.type === "File"
         ? yield* readIfPresent(fileSystem.readFileString(configPath), configPath)
         : undefined;
-    const preferences = config === undefined ? undefined : decodePluginPreferences(config);
+    const preferences =
+      config === undefined ? undefined : decodeAntigravityPluginPreferences(config);
     const disabled = new Set(
       Object.entries(
         (preferences?._tag === "Some" ? preferences.value.plugins : undefined) ?? {},
@@ -446,7 +446,19 @@ export const discoverAntigravitySkills = Effect.fn("discoverAntigravitySkills")(
       const pluginDirectory = path.join(pluginsDirectory, plugin);
       const info = yield* readIfPresent(fileSystem.stat(pluginDirectory), pluginDirectory);
       if (info?.type !== "Directory") continue;
+      const manifestSkillPaths = yield* readAntigravityPluginSkillPaths({
+        pluginDirectory,
+        maxSkillBytes: MAX_SKILL_BYTES,
+        budget,
+        readIfPresent,
+        onBudgetExhausted: (manifestPath) =>
+          new AntigravitySkillsProbeError({ reason: "scan-budget-exhausted", path: manifestPath }),
+      });
+      if (manifestSkillPaths === undefined) continue;
       yield* scanDirectory(path.join(pluginDirectory, "skills"), "user", true);
+      for (const skillPath of manifestSkillPaths) {
+        yield* scanDirectory(skillPath, "user", true, EMPTY_SKILL_FILTER, true);
+      }
     }
   }
   return [...skillsByName.values()].sort((left, right) => left.name.localeCompare(right.name));
