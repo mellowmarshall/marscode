@@ -193,6 +193,7 @@ export interface EnvironmentThreadShell {
   readonly pendingBackgroundTasks: ReadonlyArray<
     NonNullable<OrchestrationV2ThreadShell["pendingBackgroundTasks"]>[number]
   >;
+  readonly runningSubagentCount?: number;
   readonly providerInstanceHistory: ReadonlyArray<ProviderInstanceId>;
   readonly goal: OrchestrationV2ProviderGoal | null;
   readonly itemCount: number;
@@ -245,6 +246,11 @@ function terminalRunStatus(status: OrchestrationV2RunStatus): boolean {
     status === "cancelled" ||
     status === "rolled_back"
   );
+}
+
+/** Whether a delegated child's thread is at work now, read the way its own row reads. */
+export function delegatedChildIsWorking(thread: OrchestrationV2ThreadShell): boolean {
+  return threadRuntimeIsActive(shellRuntime(thread)) && thread.blockedOnThreadWait !== true;
 }
 
 // Only work the agent waits on holds it: commands and monitors it left running
@@ -376,6 +382,9 @@ export function presentThreadShell(
     pendingGuestMessageCount: thread.pendingGuestMessageCount ?? 0,
     hasActionableProposedPlan: thread.hasActionableProposedPlan,
     pendingBackgroundTasks: thread.pendingBackgroundTasks ?? [],
+    runningSubagentCount: (thread.pendingBackgroundTasks ?? []).filter(
+      (task) => task.kind === "subagent",
+    ).length,
     providerInstanceHistory: thread.providerInstanceHistory ?? [],
     goal: thread.goal ?? null,
     itemCount: thread.itemCount,

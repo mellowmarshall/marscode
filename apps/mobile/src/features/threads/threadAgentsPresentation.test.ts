@@ -10,12 +10,12 @@ import {
   ThreadId,
   type OrchestrationV2SubagentWorkflow,
 } from "@t3tools/contracts";
+import { resolveSubagentStopTarget } from "@t3tools/client-runtime/state/thread-subagents";
 import * as DateTime from "effect/DateTime";
 
 import {
   nextWorkflowSelection,
   resolveSubagentRowPresentation,
-  resolveSubagentStopTarget,
   workflowMemberDetail,
   workflowMemberMetadata,
   workflowRail,

@@ -3,10 +3,13 @@ import type {
   OrchestrationV2PendingBackgroundTask,
   ThreadId,
 } from "@t3tools/contracts";
+import type { SideThreadOpenIntent } from "@t3tools/client-runtime/side-thread";
 import type { ThreadStructure } from "@t3tools/client-runtime/state/shell";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { T, useGT } from "gt-react";
 import { useState } from "react";
+
+import { useSideThreadTrigger } from "../../hooks/useSideThreadTrigger";
 
 import { InlineButton } from "../ui/button";
 import {
@@ -25,9 +28,14 @@ export function BackgroundWorkDetails(props: {
   readonly threadId: ThreadId;
   readonly tasks: ReadonlyArray<OrchestrationV2PendingBackgroundTask>;
   readonly turnItems: ThreadStructure["turnItems"];
-  readonly onOpenThread: (threadId: ThreadId) => void;
+  readonly onOpenThread: (
+    threadId: ThreadId,
+    environmentId?: EnvironmentId,
+    intent?: SideThreadOpenIntent,
+  ) => void;
 }) {
   const gt = useGT();
+  const trigger = useSideThreadTrigger();
   const kindLabel = (kind: string) => {
     switch (kind) {
       case "subagent":
@@ -101,10 +109,10 @@ export function BackgroundWorkDetails(props: {
                   ) : null}
                   {childThreadId ? (
                     <InlineButton
-                      onClick={() => {
+                      {...trigger((intent) => {
                         setOpen(false);
-                        props.onOpenThread(childThreadId);
-                      }}
+                        props.onOpenThread(childThreadId, undefined, intent);
+                      })}
                     >
                       <T>Open subagent</T>
                     </InlineButton>

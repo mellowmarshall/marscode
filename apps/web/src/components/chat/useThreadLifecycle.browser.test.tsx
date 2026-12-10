@@ -38,6 +38,7 @@ vi.mock(import("../../state/entities"), async (importOriginal) => ({
 }));
 
 import { render } from "../../../test/render";
+import { selectActiveRightPanelSurface, useRightPanelStore } from "../../rightPanelStore";
 import { useThreadLifecycle } from "./useThreadLifecycle";
 
 const environmentId = EnvironmentId.make("environment:test");
@@ -45,6 +46,7 @@ const environmentId = EnvironmentId.make("environment:test");
 function setup() {
   state.childThreadInputs = [];
   state.switchRef = async () => undefined;
+  useRightPanelStore.setState({ byThreadKey: {} });
 }
 
 function threadInput(threadId: string, branch: string) {
@@ -91,11 +93,22 @@ it.each([
     { router: "/environment:test/parent" },
   );
   await screen.getByRole("button", { name: link, exact: true }).click();
-  await vi.waitFor(() =>
-    expect(screen.router?.state.location.pathname).toBe(
-      `/${encodeURIComponent(childEnvironmentId)}/child`,
-    ),
-  );
+  if (remote) {
+    await vi.waitFor(() =>
+      expect(screen.router?.state.location.pathname).toBe(
+        `/${encodeURIComponent(childEnvironmentId)}/child`,
+      ),
+    );
+  } else {
+    await vi.waitFor(() =>
+      expect(
+        selectActiveRightPanelSurface(
+          useRightPanelStore.getState().byThreadKey,
+          parent.activeThreadRef,
+        )?.id,
+      ).toBe("thread:child"),
+    );
+  }
 });
 
 function RestoreBranchHarness(props: {
