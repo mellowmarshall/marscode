@@ -1017,12 +1017,17 @@ describe("MessagesTimeline messages", () => {
     const query = "   Step one";
     const indexed = searchableMessageSegments({ role: "user", text: source, streaming: false });
     const ranges = collectThreadFindRanges(screen.container, query);
+    const userRowId = user?.closest("[data-timeline-row-id]")?.getAttribute("data-timeline-row-id");
+    const assistantRowId = assistant
+      ?.closest("[data-timeline-row-id]")
+      ?.getAttribute("data-timeline-row-id");
     expect(ranges.map(({ rowId, range }) => [rowId, range.toString()])).toEqual([
-      [user?.closest("[data-timeline-row-id]")?.getAttribute("data-timeline-row-id"), query],
+      [userRowId, `\n${query}`],
+      [assistantRowId, "\nStep one"],
     ]);
     expect(
       indexed?.reduce((count, segment) => count + countThreadSearchOccurrences(segment, query), 0),
-    ).toBe(ranges.length);
+    ).toBe(ranges.filter(({ rowId }) => rowId === userRowId).length);
   });
 
   it("keeps single tildes in user paths literal without changing double tildes or assistant text", async () => {

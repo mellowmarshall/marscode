@@ -36,7 +36,19 @@ const open = (screen: Screen, nextRequest: ProjectScriptEditorRequest) =>
       <ProjectScriptEditorDialog
         environmentId={EnvironmentId.make("test")}
         request={nextRequest}
-        scripts={[]}
+        scripts={
+          nextRequest.scriptId === null
+            ? []
+            : [
+                {
+                  id: nextRequest.scriptId,
+                  name: nextRequest.initial.name,
+                  command: nextRequest.initial.command,
+                  icon: nextRequest.initial.icon,
+                  runOnWorktreeCreate: nextRequest.initial.runOnWorktreeCreate,
+                },
+              ]
+        }
         onSubmit={onSubmit}
         onClose={onClose}
         onDelete={onDelete}

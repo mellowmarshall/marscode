@@ -113,13 +113,12 @@ describe("threadSelectionStore", () => {
 
     it("does not reselect a thread that Cmd-click deselected", () => {
       const store = useThreadSelectionStore.getState();
-      store.toggleThread(THREAD_E, THREAD_A);
-      store.toggleThread(THREAD_E, THREAD_A);
+      store.toggleThread(THREAD_E);
+      store.toggleThread(THREAD_E);
 
-      store.rangeSelectTo(THREAD_C, ORDERED, THREAD_A);
+      store.rangeSelectTo(THREAD_C, ORDERED);
 
       expect([...useThreadSelectionStore.getState().selectedThreadKeys].toSorted()).toEqual([
-        THREAD_A,
         THREAD_C,
       ]);
     });
