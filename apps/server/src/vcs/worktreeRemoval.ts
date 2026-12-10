@@ -4,10 +4,15 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as ChildProcess from "effect/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+import * as Stream from "effect/Stream";
 
 import type * as GitVcsDriver from "./GitVcsDriver.ts";
+import { removeEmptyDirectory } from "./removeEmptyDirectory.ts";
 
 const INDEX_LIST_MAX_BYTES = 64 * 1024 * 1024;
+const STDERR_TAIL_CHARS = 2000;
 
 /**
  * git-annex replaces a linked worktree's `.git` file with a symlink to its admin
@@ -46,9 +51,50 @@ export const isLinkedWorktree = Effect.fn("WorktreeRemoval.isLinkedWorktree")(fu
 });
 
 /**
+ * Node's recursive `rm` queues every unlink on the libuv pool that all of the server's file I/O
+ * shares, so a worktree with `node_modules` would stall unrelated reads for minutes. A child
+ * process deletes it on its own pool instead, and returns why it failed, if it did.
+ */
+const removeContentsExceptGit = Effect.fn("WorktreeRemoval.removeContentsExceptGit")(function* (
+  worktreePath: string,
+) {
+  const path = yield* Path.Path;
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  // In a bundle import.meta.url is bin.mjs; development and tests use this source module.
+  const entry = yield* path
+    .fromFileUrl(
+      new URL(import.meta.url.endsWith(".ts") ? "../bin.ts" : "./bin.mjs", import.meta.url),
+    )
+    .pipe(Effect.orDie);
+  const child = yield* spawner.spawn(
+    ChildProcess.make(
+      yield* HostProcess.ExecutablePath,
+      [
+        ...((yield* HostProcess.IsExecutable) ? [] : [entry]),
+        "__remove-worktree-contents",
+        worktreePath,
+      ],
+      {
+        env: { ...(yield* HostProcess.Environment), ELECTRON_RUN_AS_NODE: "1" },
+        stdin: "ignore",
+        stdout: "ignore",
+        stderr: "pipe",
+      },
+    ),
+  );
+  const [stderr, exitCode] = yield* Effect.all(
+    [child.stderr.pipe(Stream.decodeText(), Stream.mkString), child.exitCode],
+    { concurrency: 2 },
+  );
+  return exitCode === 0
+    ? undefined
+    : stderr.trim().slice(-STDERR_TAIL_CHARS) || `exited with code ${exitCode}`;
+}, Effect.scoped);
+
+/**
  * Git for Windows before 2.54 follows NTFS junctions; newer Git leaves them behind.
- * On Windows, mirror Git's removal checks, then delete with Node's `rm`, which
- * unlinks junctions without following them. Git then removes the worktree metadata.
+ * On Windows, mirror Git's removal checks, then delete in a child process with Node's `rm`,
+ * which unlinks junctions without following them. Git then removes the worktree metadata.
  */
 export const removeLinkedWorktree = Effect.fn("WorktreeRemoval.removeLinkedWorktree")(function* <
   A,
@@ -207,10 +253,24 @@ export const removeLinkedWorktree = Effect.fn("WorktreeRemoval.removeLinkedWorkt
   const gitFileContents = yield* fileSystem
     .readFileString(gitFile)
     .pipe(Effect.mapError(() => notAWorktree));
-  yield* fileSystem.remove(worktreePath, { recursive: true }).pipe(
-    Effect.tapError(() => fileSystem.writeFileString(gitFile, gitFileContents).pipe(Effect.ignore)),
-    Effect.mapError((cause) => refuse(`failed to delete '${worktreePath}'`, cause)),
+  const failedToDelete = (cause: unknown) => refuse(`failed to delete '${worktreePath}'`, cause);
+  const contentsFailure = yield* removeContentsExceptGit(worktreePath).pipe(
+    Effect.mapError(failedToDelete),
+    // Synchronous spawn throws (such as E2BIG) arrive as defects.
+    Effect.catchDefect((cause) => Effect.fail(failedToDelete(cause))),
   );
+  if (contentsFailure !== undefined) return yield* failedToDelete(contentsFailure);
+  yield* fileSystem.remove(gitFile).pipe(Effect.mapError(failedToDelete));
+  const restoreGitFile = fileSystem.writeFileString(gitFile, gitFileContents).pipe(Effect.ignore);
+  // Files written since the child listed the folder stay, and a retry finds the worktree.
+  const emptied = yield* removeEmptyDirectory(worktreePath).pipe(
+    Effect.tapError(() => restoreGitFile),
+    Effect.mapError(failedToDelete),
+  );
+  if (!emptied) {
+    yield* restoreGitFile;
+    return yield* failedToDelete("files were written into it while it was deleted");
+  }
   // The folder is gone, so Git only drops the worktree's metadata.
   return yield* input.run(["worktree", "remove", "--force", "--force", "--", worktreePath]);
 }, Effect.scoped);
