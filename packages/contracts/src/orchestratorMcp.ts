@@ -783,6 +783,35 @@ export const OrchestratorMcpThreadImportResult = Schema.Struct({
 });
 export type OrchestratorMcpThreadImportResult = typeof OrchestratorMcpThreadImportResult.Type;
 
+export const OrchestratorMcpThreadHandoffInput = Schema.Struct({
+  environmentId: Schema.optional(
+    EnvironmentId.annotate({
+      description: "Suggested machine, linked or not. Omit to let the user pick.",
+    }),
+  ),
+  projectId: Schema.optional(
+    ProjectId.annotate({
+      description: "That environment's project; omit for the one with this thread's repository.",
+    }),
+  ),
+  continuationPrompt: Schema.optional(
+    OrchestratorMcpPrompt.annotate({
+      description: "What is left to do.",
+    }),
+  ),
+});
+export type OrchestratorMcpThreadHandoffInput = typeof OrchestratorMcpThreadHandoffInput.Type;
+
+export const OrchestratorMcpThreadHandoffResult = Schema.Struct({
+  /** The user was asked; the thread moves only if they accept. */
+  state: Schema.Literal("proposed"),
+  /** The suggested environment, when one was named. */
+  environmentId: Schema.NullOr(EnvironmentId),
+  label: Schema.NullOr(Schema.String),
+  message: Schema.String,
+});
+export type OrchestratorMcpThreadHandoffResult = typeof OrchestratorMcpThreadHandoffResult.Type;
+
 export const OrchestratorMcpEnvironmentLink = Schema.Struct({
   environmentId: EnvironmentId,
   label: Schema.String,

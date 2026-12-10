@@ -30,7 +30,7 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as TestClock from "effect/testing/TestClock";
 import * as Layer from "effect/Layer";
-import * as HandoffImport from "../../peer/handoff/HandoffImport.ts";
+import * as HandoffTestkit from "../../peer/handoff/ThreadHandoff.testkit.ts";
 import * as Schema from "effect/Schema";
 import { McpAttachmentInput } from "./attachment/input.ts";
 import { McpSchema, McpServer } from "effect/ai";
@@ -1068,7 +1068,7 @@ it.effect("hides act-as-caller tools from a client caller", () =>
         Layer.provide(
           Layer.merge(
             Layer.mock(RemoteDelegation.RemoteDelegation)({}),
-            Layer.mock(HandoffImport.HandoffImport)({}),
+            HandoffTestkit.layerUnused,
           ),
         ),
       ),
@@ -1137,7 +1137,7 @@ it.effect("a caller cannot rewrite a scheduled task that runs above its own mode
         Layer.provide(
           Layer.merge(
             Layer.mock(RemoteDelegation.RemoteDelegation)({}),
-            Layer.mock(HandoffImport.HandoffImport)({}),
+            HandoffTestkit.layerUnused,
           ),
         ),
       ),
@@ -1340,7 +1340,7 @@ it.effect.each([
           Layer.provide(
             Layer.merge(
               Layer.mock(RemoteDelegation.RemoteDelegation)({}),
-              Layer.mock(HandoffImport.HandoffImport)({}),
+              HandoffTestkit.layerUnused,
             ),
           ),
           Layer.provide(Layer.mock(PeerForwarding.PeerForwarding)({})),
@@ -1391,7 +1391,7 @@ it.effect(
           Layer.provide(
             Layer.merge(
               Layer.mock(RemoteDelegation.RemoteDelegation)({}),
-              Layer.mock(HandoffImport.HandoffImport)({}),
+              HandoffTestkit.layerUnused,
             ),
           ),
           Layer.provide(Layer.mock(PeerForwarding.PeerForwarding)({})),
@@ -1497,7 +1497,7 @@ it.effect("discovers workflow stop targets and requires orchestration capability
         Layer.provide(
           Layer.merge(
             Layer.mock(RemoteDelegation.RemoteDelegation)({}),
-            Layer.mock(HandoffImport.HandoffImport)({}),
+            HandoffTestkit.layerUnused,
           ),
         ),
       ),
@@ -1723,7 +1723,7 @@ it.effect(
           Layer.provide(
             Layer.merge(
               Layer.mock(RemoteDelegation.RemoteDelegation)({}),
-              Layer.mock(HandoffImport.HandoffImport)({}),
+              HandoffTestkit.layerUnused,
             ),
           ),
         ),
