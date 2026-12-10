@@ -35,6 +35,7 @@ import {
   SemanticSubBar,
 } from "./UsageLimitsBars";
 import { type BarInspection, CombinedPoolView, InspectionStrip } from "./UsageLimitsCombinedView";
+import { ExternalUsageInfo, type ExternalUsageLink } from "./UsageLimitsExternalLinks";
 
 export type { BarInspection } from "./UsageLimitsCombinedView";
 
@@ -249,6 +250,7 @@ function AccountRow({
 
 export function ProviderLimitsCard({
   pool,
+  externalLinks = [],
   recovery,
   combined,
   onToggleCombined,
@@ -259,6 +261,7 @@ export function ProviderLimitsCard({
   onInspect,
 }: {
   readonly pool: LimitPool;
+  readonly externalLinks?: readonly ExternalUsageLink[];
   readonly recovery: LimitRecoveryGroup | undefined;
   readonly combined: boolean;
   readonly onToggleCombined: (driver: string, next: boolean) => void;
@@ -288,6 +291,9 @@ export function ProviderLimitsCard({
           />
           {label}
         </h2>
+        {externalLinks.map((link) => (
+          <ExternalUsageInfo key={`${link.driver}:${link.url}`} link={link} />
+        ))}
         {multiAccount ? (
           <span className="text-xs text-muted-foreground">
             {gt`${{ count: pool.accounts.length }} accounts`}
