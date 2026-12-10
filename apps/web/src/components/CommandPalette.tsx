@@ -78,6 +78,7 @@ import {
   RotateCcwIcon,
   SettingsIcon,
   MonitorIcon,
+  MonitorUpIcon,
   PinIcon,
   PinOffIcon,
   PlugIcon,
@@ -281,6 +282,9 @@ import { ProjectFilePicker } from "./files/ProjectFilePicker";
 import { openLinkPullRequestDialog } from "./pullRequest/LinkPullRequestDialog";
 import { canShareWithGuestAtom } from "./chat/guestShareAvailability";
 import { openGuestShareDialog } from "./chat/guestShareDialogState";
+import { threadRuntimeCanArchive } from "@t3tools/client-runtime/state/models";
+import { threadCanStartHandoff } from "@t3tools/client-runtime/state/peerLinks";
+import { canMoveThreadsAtom, openThreadHandoffDialog } from "../state/threadHandoff";
 import { openUseInAnotherApp } from "./mcp/useInAnotherAppDialogStore";
 import { ProjectContentSearchDialog } from "./search/ProjectContentSearchDialog";
 import { primaryServerKeybindingsAtom } from "../state/server";
@@ -537,6 +541,9 @@ function OpenCommandPaletteDialog(props: {
   );
   const canShareActiveThreadWithGuest = useAtomValue(
     canShareWithGuestAtom(activeThread?.environmentId ?? ("" as EnvironmentId)),
+  );
+  const canMoveActiveThread = useAtomValue(
+    canMoveThreadsAtom(activeThread?.environmentId ?? ("" as EnvironmentId)),
   );
   const activeThreadReferenceCopyTarget =
     referenceThreadRef === null || (pathname === "/pull-requests" && !openPanelPullRequestUrl)
@@ -1619,6 +1626,21 @@ function OpenCommandPaletteDialog(props: {
       icon: <UserPlusIcon className={ITEM_ICON_CLASS} />,
       run: async () => {
         openGuestShareDialog(threadRef);
+      },
+    });
+  }
+
+  if (activeThread !== null && canMoveActiveThread && threadCanStartHandoff(activeThread.handoff)) {
+    const threadRef = scopeThreadRef(activeThread.environmentId, activeThread.id);
+    actionItems.push({
+      kind: "action",
+      value: "action:continue-thread-elsewhere",
+      searchTerms: ["continue", "move", "hand off", "handoff", "machine", "environment"],
+      title: gt`Continue on another machine`,
+      disabled: !threadRuntimeCanArchive(activeThread.runtime),
+      icon: <MonitorUpIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        openThreadHandoffDialog(threadRef);
       },
     });
   }

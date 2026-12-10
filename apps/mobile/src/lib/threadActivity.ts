@@ -456,6 +456,13 @@ export function isFeedbackRequestActivityGroup(entry: ThreadFeedActivityGroup): 
   );
 }
 
+export function isHandoffRequestActivityGroup(entry: ThreadFeedActivityGroup): boolean {
+  return (
+    entry.activities.length === 1 &&
+    entry.activities[0]?.projectedItem.item.type === "handoff_request"
+  );
+}
+
 export function isLinkRequestActivityGroup(entry: ThreadFeedActivityGroup): boolean {
   return (
     entry.activities.length === 1 && entry.activities[0]?.projectedItem.item.type === "link_request"
@@ -505,6 +512,7 @@ function itemIsProminent(item: OrchestrationV2TurnItem): boolean {
     item.type === "proposed_plan" ||
     item.type === "secret_request" ||
     item.type === "feedback_request" ||
+    item.type === "handoff_request" ||
     item.type === "link_request"
   );
 }
@@ -706,7 +714,7 @@ function itemSummary(
     case "feedback_request":
       return resolve(msg("Feedback for the T3 team"));
     case "handoff_request":
-      return item.acceptedLabel ?? item.label ?? "";
+      return resolve(msg("Move this thread"));
     case "link_request":
       return resolve(msg`Link ${{ target: linkRequestTargetName(item, resolve) }}`);
     case "dynamic_tool": {

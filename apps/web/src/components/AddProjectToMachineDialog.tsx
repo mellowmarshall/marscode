@@ -6,6 +6,7 @@ import {
   getAddProjectInitialQuery,
   getCloneDestinationPath,
   getCloneDirectoryPath,
+  projectSubdirectory,
 } from "@t3tools/client-runtime/operations/projects";
 import { resolvePastedPath } from "@t3tools/shared/path";
 import {
@@ -18,6 +19,7 @@ import {
   type CloneProtocol,
   cloneUrlForProtocol,
   cloneUrlProtocol,
+  withoutRemoteUrlCredentials,
 } from "@t3tools/shared/cloneUrl";
 import { ArrowRightIcon } from "lucide-react";
 import { useId, useState } from "react";
@@ -63,6 +65,7 @@ import { Toggle, ToggleGroup } from "./ui/toggle-group";
 interface AddProjectToMachineRequest {
   readonly projectRef: ScopedProjectRef;
   readonly targetEnvironmentId: EnvironmentId | null;
+  readonly onReady?: (target: ScopedProjectRef) => void;
 }
 
 const useRequest = create<{ request: AddProjectToMachineRequest | null; session: number }>(() => ({
@@ -103,7 +106,11 @@ function AddProjectToMachineDialog({ request }: { request: AddProjectToMachineRe
   const handleNewThread = useNewThreadHandler();
   const { draftId: routeDraftId } = useParams({ strict: false });
   const { environments } = useEnvironments();
-  const targets = useAddProjectTargets(project, useLogicalProjectEnvironments(project, false));
+  const logicalEnvironments = useLogicalProjectEnvironments(project, false);
+  const availableTargets = useAddProjectTargets(project, logicalEnvironments);
+  const targets = request.onReady
+    ? availableTargets.filter((target) => target.environmentId === request.targetEnvironmentId)
+    : availableTargets;
   const [targetId, setTargetId] = useState(request.targetEnvironmentId);
   const defaultTarget =
     targets.toSorted(
@@ -111,10 +118,12 @@ function AddProjectToMachineDialog({ request }: { request: AddProjectToMachineRe
     )[0] ?? null;
   const target = targets.find((t) => t.environmentId === targetId) ?? defaultTarget;
   const source = environments.find((env) => env.environmentId === request.projectRef.environmentId);
-  const sourceUrl =
+  // An environment on an older version reports the remote URL as configured, login included.
+  const sourceUrl = withoutRemoteUrlCredentials(
     project?.repositoryIdentity?.origin?.remoteUrl ??
-    project?.repositoryIdentity?.locator.remoteUrl ??
-    "";
+      project?.repositoryIdentity?.locator.remoteUrl ??
+      "",
+  );
   const [protocol, setProtocol] = useState<CloneProtocol | null>(() => cloneUrlProtocol(sourceUrl));
   const sshUrl = cloneUrlForProtocol(sourceUrl, "ssh");
   const httpsUrl = cloneUrlForProtocol(sourceUrl, "https");
@@ -224,22 +233,30 @@ function AddProjectToMachineDialog({ request }: { request: AddProjectToMachineRe
     }
     setSubmitting(true);
     setError(null);
+    const requestedId = newProjectId();
     try {
-      const projectId = await addProjectToMachine({
-        source: { environmentId: project.environmentId, cwd: project.workspaceRoot },
-        subdirectory: projectSubdirectory(
-          project.repositoryIdentity?.rootPath,
-          project.workspaceRoot,
-        ),
-        target: { environmentId: target.environmentId, label: target.label },
-        projectId: newProjectId(),
-        title: project.title,
-        remoteUrl,
-        destinationPath: destinationPath.trim(),
-        files: [...selectedFiles.keys()],
-      });
-      close();
-      openClonedProject(scopeProjectRef(target.environmentId, projectId));
+      const projectId = await addProjectToMachine(
+        {
+          source: { environmentId: project.environmentId, cwd: project.workspaceRoot },
+          subdirectory: projectSubdirectory(
+            project.repositoryIdentity?.rootPath,
+            project.workspaceRoot,
+          ),
+          target: { environmentId: target.environmentId, label: target.label },
+          projectId: requestedId,
+          title: project.title,
+          remoteUrl,
+          destinationPath: destinationPath.trim(),
+          files: [...selectedFiles.keys()],
+        },
+        request.onReady ? { waitUntilReady: true } : undefined,
+      );
+      if (useRequest.getState().request === request) {
+        const targetRef = scopeProjectRef(target.environmentId, projectId);
+        close();
+        if (request.onReady) request.onReady(targetRef);
+        else openClonedProject(targetRef);
+      }
     } catch (cause) {
       setError(thrownErrorMessage(cause, m) ?? gt`Could not start the clone.`);
       setSubmitting(false);
@@ -470,19 +487,6 @@ function AddProjectToMachineDialog({ request }: { request: AddProjectToMachineRe
       </DialogPopup>
     </Dialog>
   );
-}
-
-/**
- * A project can be rooted below its repository's top folder. The clone lands
- * at the top, so copied files keep the same path below it.
- */
-function projectSubdirectory(repositoryRoot: string | undefined, workspaceRoot: string) {
-  if (!repositoryRoot) return "";
-  const prefix = repositoryRoot.replace(/[\\/]+$/, "");
-  const rest = workspaceRoot.slice(prefix.length);
-  return workspaceRoot.startsWith(prefix) && /^[\\/]/.test(rest)
-    ? rest.slice(1).replaceAll("\\", "/")
-    : "";
 }
 
 function defaultSelection(
