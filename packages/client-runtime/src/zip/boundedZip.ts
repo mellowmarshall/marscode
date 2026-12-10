@@ -39,8 +39,16 @@ export async function boundedZip(
           internalStream(type: "uint8array"): JSZip.JSZipStreamHelper<Uint8Array<ArrayBuffer>>;
         }
       ).internalStream("uint8array");
+      let stopped = false;
+      const stop = (cause: unknown) => {
+        stopped = true;
+        stream.pause();
+        reject(cause);
+      };
       stream
         .on("data", (chunk) => {
+          // JSZip's inflater still emits the rest of the current block after pause().
+          if (stopped) return;
           total += chunk.length;
           length += chunk.length;
           // Word relationship targets can use arbitrary extensions, so count every part.
@@ -54,8 +62,7 @@ export async function boundedZip(
             length > entryLimit ||
             (entry.name.endsWith(".xml") && length > (limits.xmlLimit ?? 8 * 1024 * 1024))
           ) {
-            stream.pause();
-            reject(new ZipError({ code: "archive-expanded-too-large" }));
+            stop(new ZipError({ code: "archive-expanded-too-large" }));
           } else chunks.push(chunk);
         })
         .on("error", reject)

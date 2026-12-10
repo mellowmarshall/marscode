@@ -479,7 +479,11 @@ describe("MessagesTimeline work rows", () => {
       const tasks = [
         task("original", "interrupted", "Old interrupted progress"),
         task("continued", "completed", "Final implementation report"),
-        task("follow-up", "completed", "Follow-up explanation"),
+        task(
+          "follow-up",
+          "completed",
+          "## Follow-up\n**Result:** `#` starts a comment in <Config>",
+        ),
       ];
       using _threadAtom = vi.spyOn(environmentThreadDetails, "threadAtom").mockReturnValue(
         Atom.make({
@@ -508,7 +512,8 @@ describe("MessagesTimeline work rows", () => {
       );
       if (source === "delegated") {
         expect(screen.text()).toContain("Final implementation report");
-        expect(screen.text()).toContain("Follow-up explanation");
+        // A result is Markdown: the row shows its text, and text that is not syntax stays.
+        expect(screen.text()).toContain("Follow-up Result: # starts a comment in <Config>");
         expect(screen.text()).not.toContain("Old interrupted progress");
         await click(screen.buttons("Open Simplify delivery")[0]!);
         // A subagent's card says how it was clicked, so it opens beside the thread or in its place.
@@ -1012,12 +1017,17 @@ describe("MessagesTimeline messages", () => {
     const query = "   Step one";
     const indexed = searchableMessageSegments({ role: "user", text: source, streaming: false });
     const ranges = collectThreadFindRanges(screen.container, query);
+    const userRowId = user?.closest("[data-timeline-row-id]")?.getAttribute("data-timeline-row-id");
+    const assistantRowId = assistant
+      ?.closest("[data-timeline-row-id]")
+      ?.getAttribute("data-timeline-row-id");
     expect(ranges.map(({ rowId, range }) => [rowId, range.toString()])).toEqual([
-      [user?.closest("[data-timeline-row-id]")?.getAttribute("data-timeline-row-id"), query],
+      [userRowId, `\n${query}`],
+      [assistantRowId, "\nStep one"],
     ]);
     expect(
       indexed?.reduce((count, segment) => count + countThreadSearchOccurrences(segment, query), 0),
-    ).toBe(ranges.length);
+    ).toBe(ranges.filter(({ rowId }) => rowId === userRowId).length);
   });
 
   it("keeps single tildes in user paths literal without changing double tildes or assistant text", async () => {

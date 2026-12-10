@@ -12,3 +12,11 @@ it("counts a phrase across repeated spaces in a block, but not across two blocks
   expect(count("Please deploy  Café today", "deploy Café")).toBe(1);
   expect(count("deploy\n\nCafé", "deploy Café")).toBe(0);
 });
+
+it("skips the footnotes label that only screen readers get", () => {
+  const markdown = "Release notes are out.[^1]\n\n[^1]: Footnotes live here.";
+  expect(count(markdown, "notes")).toBe(2);
+  expect(count(markdown, "Footnotes")).toBe(1);
+  expect(count("[^1]\n\n[^1]: Detail here.", "Footnotes")).toBe(0);
+  expect(count("[^1]\n\n[^1]: Detail here.", "Detail")).toBe(1);
+});

@@ -1187,13 +1187,20 @@ export async function boundedArchive(input: Extract<OfficeWorkerRequest, { type:
           internalStream(type: "uint8array"): JSZip.JSZipStreamHelper<Uint8Array>;
         }
       ).internalStream("uint8array");
+      let stopped = false;
+      const stop = (cause: unknown) => {
+        stopped = true;
+        stream.pause();
+        reject(cause);
+      };
       stream
         .on("data", (chunk: Uint8Array) => {
+          // JSZip's inflater still emits the rest of the current block after pause().
+          if (stopped) return;
           total += chunk.length;
           length += chunk.length;
           if (total > (spreadsheet ? 128 * 1024 * 1024 : OFFICE_PREVIEW_MAX_BYTES)) {
-            stream.pause();
-            reject(new PreviewError({ code: "office-too-large-expanded" }));
+            stop(new PreviewError({ code: "office-too-large-expanded" }));
             return;
           }
           try {
@@ -1202,8 +1209,7 @@ export async function boundedArchive(input: Extract<OfficeWorkerRequest, { type:
               sections.write(decoder.decode(chunk, { stream: true }));
             }
           } catch (cause) {
-            stream.pause();
-            reject(cause);
+            stop(cause);
             return;
           }
           if (document && length > 4 * 1024 * 1024) {
@@ -1220,8 +1226,7 @@ export async function boundedArchive(input: Extract<OfficeWorkerRequest, { type:
               length > WORD_LIMITS.auxiliaryPartBytes ||
               wordAuxiliaryMarkup > WORD_LIMITS.auxiliaryMarkup
             ) {
-              stream.pause();
-              reject(new PreviewError({ code: "word-limited-auxiliary-markup" }));
+              stop(new PreviewError({ code: "word-limited-auxiliary-markup" }));
               return;
             }
           }
@@ -1232,8 +1237,7 @@ export async function boundedArchive(input: Extract<OfficeWorkerRequest, { type:
               (spreadsheet || media || entry.name.endsWith(".xml")) &&
               length > (spreadsheet ? 64 * 1024 * 1024 : 8 * 1024 * 1024))
           ) {
-            stream.pause();
-            reject(new PreviewError({ code: "office-too-large-expanded" }));
+            stop(new PreviewError({ code: "office-too-large-expanded" }));
           } else chunks.push(chunk);
         })
         .on("error", reject)

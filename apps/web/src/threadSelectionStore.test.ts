@@ -110,5 +110,17 @@ describe("threadSelectionStore", () => {
       expect(state.selectedThreadKeys.has(THREAD_D)).toBe(true);
       expect(state.selectedThreadKeys.size).toBe(4);
     });
+
+    it("does not reselect a thread that Cmd-click deselected", () => {
+      const store = useThreadSelectionStore.getState();
+      store.toggleThread(THREAD_E);
+      store.toggleThread(THREAD_E);
+
+      store.rangeSelectTo(THREAD_C, ORDERED);
+
+      expect([...useThreadSelectionStore.getState().selectedThreadKeys].toSorted()).toEqual([
+        THREAD_C,
+      ]);
+    });
   });
 });
