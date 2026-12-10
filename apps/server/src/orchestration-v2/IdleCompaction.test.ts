@@ -5,16 +5,12 @@ import {
   MessageId,
   type OrchestrationV2ThreadProjection,
   NodeId,
-  ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
-  ProviderThreadId,
-  ProviderTurnId,
   RunId,
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts";
-import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -22,131 +18,25 @@ import * as Stream from "effect/Stream";
 import * as Tracer from "effect/Tracer";
 import * as TestClock from "effect/testing/TestClock";
 
+import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { idleCompactionWindow } from "./IdleCompaction.ts";
+import {
+  at,
+  MINUTE_MS,
+  NOW_MS,
+  providerThreadId,
+  records,
+  runId,
+  threadId,
+} from "./IdleCompaction.testkit.ts";
 import * as IdleCompactionService from "./IdleCompactionService.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 
-import { idleCompactionWindow, type IdleCompactionRecords } from "./IdleCompaction.ts";
-
-const NOW_MS = Date.parse("2026-10-19T12:00:00.000Z");
-const MINUTE_MS = 60_000;
-const at = (offset = 0) => DateTime.makeUnsafe(NOW_MS + offset);
-const threadId = ThreadId.make("idle-thread");
-const runId = RunId.make("run-1");
-const instanceId = ProviderInstanceId.make("claudeAgent");
-const providerThreadId = ProviderThreadId.make("provider-thread");
-const modelSelection = { instanceId, model: "claude-opus-5-5" };
-
-function records(
-  usage: { readonly usedTokens?: number; readonly cacheExpiresInMs?: number } = {},
-): { -readonly [Key in keyof IdleCompactionRecords]: IdleCompactionRecords[Key] } {
-  const messageId = MessageId.make("message-1");
-  const nodeId = NodeId.make("root-node");
-  return {
-    thread: {
-      id: threadId,
-      projectId: ProjectId.make("project"),
-      title: "Idle thread",
-      createdBy: "user",
-      creationSource: "web",
-      providerInstanceId: instanceId,
-      modelSelection,
-      runtimeMode: "full-access",
-      interactionMode: "default",
-      branch: null,
-      worktreePath: null,
-      activeProviderThreadId: providerThreadId,
-      lineage: { rootThreadId: threadId, parentThreadId: null, relationshipToParent: null },
-      forkedFrom: null,
-      createdAt: at(-MINUTE_MS),
-      updatedAt: at(),
-      archivedAt: null,
-      settledOverride: null,
-      settledAt: null,
-      lastVisitedAt: at(),
-      deletedAt: null,
-    },
-    runs: [
-      {
-        id: runId,
-        threadId,
-        ordinal: 1,
-        providerInstanceId: instanceId,
-        modelSelection,
-        providerThreadId,
-        userMessageId: messageId,
-        rootNodeId: nodeId,
-        activeAttemptId: null,
-        status: "completed",
-        requestedAt: at(-MINUTE_MS),
-        startedAt: at(-MINUTE_MS),
-        completedAt: at(),
-        checkpointId: null,
-        contextHandoffId: null,
-      },
-    ],
-    messages: [
-      {
-        id: messageId,
-        threadId,
-        runId,
-        nodeId,
-        role: "user",
-        text: "Explain this code",
-        attachments: [],
-        streaming: false,
-        createdBy: "user",
-        creationSource: "web",
-        createdAt: at(-MINUTE_MS),
-        updatedAt: at(-MINUTE_MS),
-      },
-    ],
-    providerThreads: [
-      {
-        id: providerThreadId,
-        driver: ProviderDriverKind.make("claudeAgent"),
-        providerInstanceId: instanceId,
-        providerSessionId: null,
-        appThreadId: threadId,
-        ownerNodeId: nodeId,
-        nativeThreadRef: null,
-        nativeConversationHeadRef: null,
-        status: "idle",
-        firstRunOrdinal: 1,
-        lastRunOrdinal: 1,
-        handoffIds: [],
-        forkedFrom: null,
-        pendingBackgroundTasks: [],
-        createdAt: at(-MINUTE_MS),
-        updatedAt: at(),
-      },
-    ],
-    providerTurns: [
-      {
-        id: ProviderTurnId.make("provider-turn-1"),
-        providerThreadId,
-        nodeId,
-        runAttemptId: null,
-        nativeTurnRef: null,
-        ordinal: 1,
-        status: "completed",
-        startedAt: at(-MINUTE_MS),
-        completedAt: at(),
-        tokenUsage: {
-          usedTokens: usage.usedTokens ?? 250_000,
-          ...(usage.cacheExpiresInMs === undefined
-            ? {}
-            : { promptCacheExpiresAt: DateTime.formatIso(at(usage.cacheExpiresInMs)) }),
-          updatedAt: DateTime.formatIso(at()),
-        },
-      },
-    ],
-    runtimeRequests: [],
-    turnItems: [],
-    contextTransfers: [],
-  };
-}
+const noScheduledTasks = Layer.mock(ScheduledTaskService.ScheduledTaskService)({
+  findSettled: () => Effect.succeed(null),
+});
 
 describe("idleCompactionWindow", () => {
   it("skips small contexts, unknown expiry, other providers, switched threads, compactions, and side chats", () => {
@@ -319,6 +209,7 @@ describe("IdleCompactionService", () => {
                 historyReads++;
                 return data;
               }),
+            getMessagesById: () => Effect.succeed(new Map()),
           }),
           Layer.mock(ServerSettings.ServerSettingsService)({
             getSettings: Effect.succeed({
@@ -343,6 +234,7 @@ describe("IdleCompactionService", () => {
                 : {},
             }),
           }),
+          noScheduledTasks,
         );
         yield* Effect.gen(function* () {
           const service = yield* IdleCompactionService.make;
@@ -428,6 +320,7 @@ describe("IdleCompactionService", () => {
                   (message.runId !== null && options.messageRunIds.includes(message.runId)),
               ),
             }),
+          getMessagesById: () => Effect.succeed(new Map()),
         }),
         Layer.mock(ServerSettings.ServerSettingsService)({
           getSettings: Effect.succeed({
@@ -435,6 +328,7 @@ describe("IdleCompactionService", () => {
             idleCompaction: "beforeCacheExpires",
           }),
         }),
+        noScheduledTasks,
       );
       yield* Effect.gen(function* () {
         const service = yield* IdleCompactionService.make;
