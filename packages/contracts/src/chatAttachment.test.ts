@@ -5,11 +5,13 @@ import * as Schema from "effect/Schema";
 
 import {
   ChatAttachment,
+  PROVIDER_SEND_TURN_MAX_DIRECT_FILE_BYTES,
   PROVIDER_SEND_TURN_MAX_FILE_BYTES,
   SnapShotAccessibility,
 } from "./chatAttachment.ts";
 
 const decodeAttachment = Schema.decodeUnknownEffect(ChatAttachment);
+const encodeAttachment = Schema.encodeEffect(ChatAttachment);
 const decodeSnapShotAccessibility = Schema.decodeUnknownEffect(SnapShotAccessibility);
 
 it.effect("tolerates attachment types from newer builds", () =>
@@ -33,7 +35,11 @@ it.effect("rejects malformed known attachment types instead of tolerating them",
       mimeType: "application/pdf",
     };
     const oversizedFile = yield* Effect.exit(
-      decodeAttachment({ ...base, type: "file", sizeBytes: PROVIDER_SEND_TURN_MAX_FILE_BYTES + 1 }),
+      decodeAttachment({
+        ...base,
+        type: "file",
+        sizeBytes: PROVIDER_SEND_TURN_MAX_DIRECT_FILE_BYTES + 1,
+      }),
     );
     assert.strictEqual(Exit.isFailure(oversizedFile), true);
     const badMimeImage = yield* Effect.exit(
@@ -65,5 +71,26 @@ it.effect("rejects accessibility trees above the serialized payload limit", () =
     );
 
     assert.strictEqual(Exit.isFailure(result), true);
+  }),
+);
+
+it.effect("writes a file past the usual cap in a form older readers accept", () =>
+  Effect.gen(function* () {
+    const sizeBytes = 300 * 1024 * 1024;
+    const file = {
+      type: "file" as const,
+      id: "thread-1-00000000-0000-4000-8000-000000000004-mp4",
+      name: "recording.mp4",
+      mimeType: "video/mp4",
+      sizeBytes,
+    };
+    const wire = yield* encodeAttachment(file);
+    // Older readers reject the whole thread when `sizeBytes` is past the cap they know.
+    assert.deepStrictEqual(wire, {
+      ...file,
+      sizeBytes: PROVIDER_SEND_TURN_MAX_FILE_BYTES,
+      fullSizeBytes: sizeBytes,
+    });
+    assert.deepStrictEqual(yield* decodeAttachment(wire), file);
   }),
 );
