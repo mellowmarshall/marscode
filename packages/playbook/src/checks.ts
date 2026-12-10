@@ -32,6 +32,7 @@ import { judgeIssueBacked, trackedFileScope } from "./exceptionApproval.ts";
 import type { IssueLookup } from "./exceptionIssues.ts";
 import { declarationRatchet, reportedCommandChanges } from "./ratchet.ts";
 import { exitCodeFor, failed, passed, unproven, type CheckResult } from "./result.ts";
+import { checkShipDeployDeclaration } from "./shipDeployCheck.ts";
 import { isRecord } from "./strictJson.ts";
 
 export const ALL_GATE_NAMES: ReadonlyArray<string> = [...CONTRACT_NAMES, "ci"];
@@ -242,6 +243,10 @@ export async function runCheck(options: CheckOptions): Promise<CheckReport> {
     results.push(
       validateSectionEvidence({ root, section: name, settings, evidenceDir, env: options.env }),
     );
+    if (name === "fleet" && !bypassReason(bypasses, "ship-deploy")) {
+      const shipDeployFailure = checkShipDeployDeclaration(root, settings);
+      if (shipDeployFailure) results.push(shipDeployFailure);
+    }
   }
 
   const runCi = wanted === null || wanted.includes("ci");
