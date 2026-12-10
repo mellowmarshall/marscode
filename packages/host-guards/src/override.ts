@@ -448,7 +448,7 @@ export function overrideHint(
       return (
         `Host guard refusal. Request owner approval via MarsCode input request by running ` +
         `${OVERRIDE_ENV}="<why, in words>" <command> directly (do not hand the owner a terminal block). ` +
-        `For multi-step deploys, request one scoped 30m task grant via marscode-guard task-grant, ` +
+        `For multi-step protected ops or undeclared deploy targets, request one scoped 30m task grant via marscode-guard task-grant, ` +
         `or list commands once with HOST_GUARD_OVERRIDE_PLAN=<plan.json> <first command>.${extra}`
       );
     }

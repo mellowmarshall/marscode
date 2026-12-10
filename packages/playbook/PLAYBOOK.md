@@ -8,14 +8,14 @@ The playbook does **not** run checks, lint source files, or scan code itself. Fo
 
 ## 0. Terms
 
-| Term                 | Means                                                                                                                                                                                      |
-| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **Contract**         | A committed declaration in `playbook.json` paired with repo check evidence (§1).                                                                                                           |
-| **Choke**            | A single typed/linted API or factory forcing code to self-declare without scanning (§4).                                                                                                   |
-| **Evidence**         | Structured pass/fail/measurement output emitted by a repo's own checks.                                                                                                                    |
-| **Scoped exception** | An explicit allowlisted `file`/`subject` with technical reason and approval `#N` (never a bulk baseline).                                                                                  |
-| **Override**         | `HOST_GUARD_OVERRIDE="<reason>"` or a scoped 30m broker task/deploy grant (`marscode-guard task-grant`) for owner-approved loosening, deploys, or exception changes (one exemption: §1.3). |
-| **UNPROVEN**         | Evidence missing, stale, skipped, or unable to prove a pass; never treated as passing.                                                                                                     |
+| Term                 | Means                                                                                                                                                                                                                                                                |
+| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Contract**         | A committed declaration in `playbook.json` paired with repo check evidence (§1).                                                                                                                                                                                     |
+| **Choke**            | A single typed/linted API or factory forcing code to self-declare without scanning (§4).                                                                                                                                                                             |
+| **Evidence**         | Structured pass/fail/measurement output emitted by a repo's own checks.                                                                                                                                                                                              |
+| **Scoped exception** | An explicit allowlisted `file`/`subject` with technical reason and approval `#N` (never a bulk baseline).                                                                                                                                                            |
+| **Override**         | `HOST_GUARD_OVERRIDE="<reason>"` or a scoped 30m broker task grant (`marscode-guard task-grant`) for owner-approved loosening, exception changes, or break-glass/undeclared ops (one exemption: §1.3). Normal app deploys run through `ship-queue` (`ship_deploy*`). |
+| **UNPROVEN**         | Evidence missing, stale, skipped, or unable to prove a pass; never treated as passing.                                                                                                                                                                               |
 
 ---
 
@@ -32,7 +32,7 @@ The playbook does **not** run checks, lint source files, or scan code itself. Fo
 
 ## 2. Ship queue
 
-- **2.1 Queue path:** Merge exclusively via `ship-queue submit/watch` from clean `/data` worktrees against open stamped issues (`Closes #N`). Keep PRs flat (no stacked chains, no tracked scratch/plan files). Consecutive identical gate failures require an explicit `## Premise` (`Premise:`, `Test:`, `Result:`).
+- **2.1 Queue path:** Merge exclusively via `ship-queue submit/watch` from clean `/data` worktrees against open stamped issues (`Closes #N`). Repos with live hosted cloud apps declare `ship_deploy` / `ship_deploy_test` / `ship_deploy_prod` in `.tree-guard.conf` so deploys run through `ship-queue`'s post-merge deploy prompt instead of manual scripts. Keep PRs flat (no stacked chains, no tracked scratch/plan files). Consecutive identical gate failures require an explicit `## Premise` (`Premise:`, `Test:`, `Result:`).
 - **2.2 The reviewer (`playbook challenge`):** Evaluates the PR strictly against this playbook (`§0–§15`), never as a general code reviewer. May inspect the codebase to confirm scoped exceptions, justified growth/budget rises, file sizes and no-seam splits (catching syntax compacting), choke integrity, CI optimization, and evidence honesty. Cite the exact playbook section and item number (e.g., `§3.3`, `§14.1`) for every violation or playbook-friction finding so the submitter can read that guidance directly. Comment on code bugs **only** when a **breaking, critical, or high** bug or vulnerability is found on a production path (no medium/low nits, style remarks, or non-production edge cases unless gaming a gate). Submitter fixes real production bugs and escalates behavior-altering trade-offs to the owner.
 - **2.3 Evidence:** Clean preflight and serialized CI/merge pass records matching the tree hash. The queue runs the step scripts and the ship declaration of the change itself, so a change to the steps proves itself in its own CI; any modification to `.tree-guard.conf` or `ship_*` step scripts requires owner approval via the protected-diff bundle before CI executes it.
 

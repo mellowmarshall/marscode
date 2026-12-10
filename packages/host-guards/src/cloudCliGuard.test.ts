@@ -291,4 +291,41 @@ describe("decideCloudCli read-only fly subcommands and flat provider=fly fleet-s
     expect(cloudCliGuardName("/usr/local/bin/flyctl")).toBe("fly-deploy");
     expect(cloudCliGuardName("doppler")).toBe("cloud-cli");
   });
+
+  it("steers direct fly deploy refusals to ship-queue when .tree-guard.conf declares ship_deploy* and suppresses that hint inside SHIP_QUEUE_JOB=deploy", () => {
+    const { config, repoDir } = makeFlatFleetFixture();
+    NodeFS.writeFileSync(
+      NodePath.join(repoDir, ".tree-guard.conf"),
+      "ship_repo=example\nship_deploy_prod=scripts/ship/ship-steps.sh deploy-prod\n",
+    );
+    git(repoDir, ["add", ".tree-guard.conf"]);
+    git(repoDir, ["commit", "-q", "-m", "declare ship_deploy_prod"]);
+    git(repoDir, ["update-ref", "refs/remotes/origin/main", "HEAD"]);
+
+    const prevJob = process.env.SHIP_QUEUE_JOB;
+    try {
+      delete process.env.SHIP_QUEUE_JOB;
+      const directDeploy = decideCloudCli(["fly", "deploy", "-a", "example-api"], repoDir, config);
+      expect(directDeploy.verdict).toBe("deny");
+      expect(directDeploy.reason).toContain("deploys through ship-queue");
+      expect(directDeploy.reason).toContain("ship-queue submit");
+
+      const directSecrets = decideCloudCli(
+        ["fly", "secrets", "set", "FOO=bar", "-a", "example-api"],
+        repoDir,
+        config,
+      );
+      expect(directSecrets.verdict).toBe("deny");
+      expect(directSecrets.reason).not.toContain("deploys through ship-queue");
+
+      process.env.SHIP_QUEUE_JOB = "deploy";
+      const inShipDeploy = decideCloudCli(["fly", "deploy", "-a", "example-api"], repoDir, config);
+      expect(inShipDeploy.verdict).toBe("deny");
+      expect(inShipDeploy.reason).not.toContain("deploys through ship-queue");
+      expect(inShipDeploy.reason).toContain("SHIP_QUEUE_JOB=deploy");
+    } finally {
+      if (prevJob === undefined) delete process.env.SHIP_QUEUE_JOB;
+      else process.env.SHIP_QUEUE_JOB = prevJob;
+    }
+  });
 });

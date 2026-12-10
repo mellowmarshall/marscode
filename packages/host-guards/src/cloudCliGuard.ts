@@ -3,11 +3,11 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
 import { loadFleetProtectedApps } from "./cloudCliFleet.ts";
-import { hasVerifiedDrillAncestor } from "./drillTrust.ts";
+import { hasVerifiedDrillAncestor, resolveDefaultBaseRef } from "./drillTrust.ts";
 import { safeRealpath, type HostGuardsConfig } from "./hostConfig.ts";
 import { defaultProcFs, type ProcFsReader } from "./procFs.ts";
 import { ALLOW_VERDICT, type GuardVerdict } from "./pushGuard.ts";
-import { inspectRepo, type RepoInfo } from "./repoScope.ts";
+import { inspectRepo, runHardenedGit, type RepoInfo } from "./repoScope.ts";
 
 const FLY_BINARIES = new Set(["fly", "flyctl"]);
 const FLY_SECRET_MUTATIONS = new Set(["set", "unset", "import", "deploy", "sync"]);
@@ -121,6 +121,19 @@ function readFlyTomlAppName(filePath: string): {
   } catch {
     return { app: null, unsafe: false };
   }
+}
+
+function repoDeclaresShipDeploy(repo: RepoInfo | null, config: HostGuardsConfig): boolean {
+  if (!repo || !repo.inScope) return false;
+  const ref = resolveDefaultBaseRef(repo, config);
+  if (!ref) return false;
+  const conf = runHardenedGit(
+    repo.top,
+    ["show", "--end-of-options", `${ref}:.tree-guard.conf`],
+    config,
+  );
+  if (!conf) return false;
+  return /^\s*ship_deploy(?:_test|_prod)?\s*=\s*\S/m.test(conf);
 }
 
 function hasSanctionedCloudDrillAncestor(
@@ -259,10 +272,19 @@ function decideFlyCommand(
     return ALLOW_VERDICT;
   }
 
-  const drillHint =
-    allowedDrills.size > 0
-      ? `Use the sanctioned drill: ${Array.from(allowedDrills).toSorted().join(", ")}`
-      : "Declare a sanctioned drill in host-guards.json or fleet-shape.json, or request an owner override.";
+  const inShipQueueDeploy = process.env.SHIP_QUEUE_JOB === "deploy";
+  let drillHint: string;
+  if (isDeploy && inShipQueueDeploy) {
+    drillHint = `Running inside SHIP_QUEUE_JOB=deploy without a matching broker deploy grant for \`${matched.name}\` (verify environment target scope and broker grant anchoring).`;
+  } else if (isDeploy && repoDeclaresShipDeploy(repo, config)) {
+    drillHint =
+      "This repo deploys through ship-queue (`ship_deploy*` declared in .tree-guard.conf). Land changes via `ship-queue submit` to trigger the post-merge deploy prompt instead of running `fly deploy` directly.";
+  } else if (allowedDrills.size > 0) {
+    drillHint = `Use the sanctioned drill: ${Array.from(allowedDrills).toSorted().join(", ")}`;
+  } else {
+    drillHint =
+      "Declare a sanctioned drill in host-guards.json or fleet-shape.json, or request an owner override.";
+  }
   return {
     verdict: "deny",
     ...(repo && repo.slug !== "?" ? { repo: repo.slug } : {}),
