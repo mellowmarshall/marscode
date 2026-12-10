@@ -78,7 +78,7 @@ export interface HandoffExtra {
 }
 
 /** Branches a move makes there for work that came from a subagent's own checkout. */
-const MOVED_BRANCH_PREFIX = "t3code/moved/";
+export const MOVED_BRANCH_PREFIX = "t3code/moved/";
 
 /** `cwd` has no commit to hand off. */
 export class HandoffNotARepositoryError extends Schema.TaggedError<HandoffNotARepositoryError>()(
