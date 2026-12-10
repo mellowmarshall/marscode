@@ -230,6 +230,19 @@ export function getAddProjectInitialQuery(baseDirectory: string | null | undefin
   return ensureBrowseDirectoryPath(isAnchored ? trimmed : `~/${trimmed}`);
 }
 
+/**
+ * A project can be rooted below its repository's top folder. The clone lands at the top,
+ * so this is the `/`-separated folder the project opens at once cloned ("" when none).
+ */
+export function projectSubdirectory(repositoryRoot: string | undefined, workspaceRoot: string) {
+  if (!repositoryRoot) return "";
+  const prefix = repositoryRoot.replace(/[\\/]+$/, "");
+  const rest = workspaceRoot.slice(prefix.length);
+  return workspaceRoot.startsWith(prefix) && /^[\\/]/.test(rest)
+    ? rest.slice(1).replaceAll("\\", "/")
+    : "";
+}
+
 export function getCloneDirectoryName(repositoryOrRemoteUrl: string | null | undefined): string {
   const withoutQuery = (repositoryOrRemoteUrl ?? "").split(/[?#]/)[0]?.trim() ?? "";
   const schemeIndex = withoutQuery.indexOf("://");

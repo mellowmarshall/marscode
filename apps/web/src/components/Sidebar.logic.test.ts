@@ -10,6 +10,7 @@ import { describe, expect, it } from "vite-plus/test";
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
 import {
+  filterSidebarV2VisibleThreads,
   shouldCreateNewThreadInCurrentProject,
   resolveScopedNewThreadProjectRef,
   deleteSelectedThreadEntries,
@@ -1803,5 +1804,57 @@ describe("resolveScopedNewThreadProjectRef", () => {
         viewed: viewedWeb,
       }),
     ).toBeNull();
+  });
+});
+
+describe("filterSidebarV2VisibleThreads", () => {
+  it("lists a moved thread once, where it continues", () => {
+    const here = EnvironmentId.make("environment-here");
+    const there = EnvironmentId.make("environment-there");
+    const thread = (environmentId: EnvironmentId, id: string) => ({
+      environmentId,
+      id: ThreadId.make(id),
+      projectId: "project",
+      archivedAt: null,
+      lineage: {
+        rootThreadId: ThreadId.make(id),
+        parentThreadId: null,
+        relationshipToParent: null,
+      },
+    });
+    const visible = filterSidebarV2VisibleThreads(
+      [
+        {
+          ...thread(here, "thread-left-behind"),
+          handoff: {
+            state: "departed" as const,
+            environmentId: there,
+            handoffId: "handoff-1",
+            label: "There",
+            threadId: ThreadId.make("thread-continues"),
+          },
+        },
+        thread(there, "thread-continues"),
+      ],
+      null,
+      new Set(),
+    );
+    expect(visible.map((entry) => entry.id)).toEqual(["thread-continues"]);
+
+    // An archived continuation is not listed, so the copy left behind still is.
+    const left = {
+      ...thread(here, "thread-left"),
+      handoff: {
+        state: "departed" as const,
+        environmentId: there,
+        handoffId: "handoff-2",
+        label: "There",
+        threadId: ThreadId.make("thread-archived-there"),
+      },
+    };
+    const archived = { ...thread(there, "thread-archived-there"), archivedAt: "2026-01-01" };
+    expect(
+      filterSidebarV2VisibleThreads([left, archived], null, new Set()).map((entry) => entry.id),
+    ).toEqual(["thread-left"]);
   });
 });

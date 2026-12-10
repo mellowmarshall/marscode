@@ -20,6 +20,7 @@ import { CommandPalette } from "../components/CommandPalette";
 import { CustomSnoozeDialogHost, UseInAnotherAppDialogHost } from "../components/LazyRootDialogs";
 import { AddProjectToMachineDialogHost } from "../components/AddProjectToMachineDialog";
 import { GuestShareDialogHost } from "../components/chat/GuestShareControls";
+import { ThreadHandoffDialogHost } from "../components/chat/ThreadHandoffDialog";
 import { ConfirmDialogHost } from "../components/ConfirmDialogHost";
 import { DevtoolsOverlayHost, DevtoolsWorkspaceOutlet } from "../devtools/DevtoolsEntry";
 import { DevReplayHost } from "../components/DevReplayHost";
@@ -209,6 +210,7 @@ function RootRouteBranch() {
       <DevtoolsOverlayHost />
       <CustomSnoozeDialogHost />
       <GuestShareDialogHost />
+      <ThreadHandoffDialogHost />
       <ProjectCloneToastCoordinator />
       <ConnectDeviceApprovalCoordinator />
       <AddProjectToMachineDialogHost />
