@@ -57,6 +57,9 @@ export type T3McpToolSummaryAction =
   | "environment-update"
   | "theme-read"
   | "theme-set"
+  | "mcp-server-list"
+  | "mcp-server-update"
+  | "mcp-server-remove"
   | "attachment-prepare"
   | "attachment-discard"
   | "attachment-send"
@@ -114,6 +117,12 @@ const T3_MCP_SERVER_ALIASES = new Set([
   "t3-code-direct",
   "t3_code_direct",
 ]);
+
+// `server: null` removes the server, so that call reads as a removal.
+const MCP_SERVER_REMOVE = tool(
+  ["Remove", "Removing", "Removed", "an MCP server"],
+  "mcp-server-remove",
+);
 
 const T3_MCP_TOOLS: Readonly<Record<string, T3McpToolDefinition>> = {
   link_pull_request: tool(
@@ -422,6 +431,11 @@ const T3_MCP_TOOLS: Readonly<Record<string, T3McpToolDefinition>> = {
   ),
   t3_theme_read: tool(["Read", "Reading", "Read", "themes"], "theme-read"),
   t3_theme_set: tool(["Set", "Setting", "Set", "the theme"], "theme-set"),
+  t3_mcp_servers_read: tool(["List", "Listing", "Listed", "MCP servers"], "mcp-server-list"),
+  t3_mcp_server_update: tool(
+    ["Set up", "Setting up", "Set up", "an MCP server"],
+    "mcp-server-update",
+  ),
   t3_thread_launch: tool(["Launch", "Launching", "Launched", "a project thread"], "thread-create"),
   t3_project_list: tool(["List", "Listing", "Listed", "projects"], "project-list"),
   t3_project_read: tool(["Read", "Reading", "Read", "a project"], "project-read"),
@@ -526,7 +540,9 @@ export function resolveT3McpToolDefinition(
 ): T3McpToolDefinition | null {
   const name = toolName == null ? null : resolveT3McpToolName(toolName);
   if (name === null || !Object.hasOwn(T3_MCP_TOOLS, name)) return null;
-  const action = asSummaryInput(input)?.action;
+  const fields = asSummaryInput(input);
+  if (name === "t3_mcp_server_update" && fields?.server === null) return MCP_SERVER_REMOVE;
+  const action = fields?.action;
   const actionTool = typeof action === "string" ? ACTION_TOOLS[name]?.(action) : undefined;
   return actionTool !== undefined && Object.hasOwn(T3_MCP_TOOLS, actionTool)
     ? T3_MCP_TOOLS[actionTool]!
