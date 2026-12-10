@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { expect, it } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 
+import { compileResolvedKeybindingsConfig } from "@t3tools/shared/keybindings";
 import { surfaceShortcutKey } from "~/lib/surfaceShortcutKey";
 import { render } from "../../../test/render";
 import type { ChatComposerHandle } from "./ChatComposer";
@@ -47,12 +48,20 @@ function Launcher(props: { keys: string; received: string[] }) {
 
 // The chat's shortcut listener registers when the chat mounts, so a launcher that opens
 // later registers after it. Tests mount the chat first and add the launcher by rerendering.
-function Chat(props: { composerKeys: string[]; launcher?: { keys: string; received: string[] } }) {
+function Chat(props: {
+  composerKeys: string[];
+  launcher?: { keys: string; received: string[] };
+  scriptKeybindings?: ResolvedKeybindingsConfig;
+  contextReads?: string[];
+}) {
   useChatShortcuts({
     enabled: true,
-    keybindings: [],
-    scriptKeybindings: [],
-    getShortcutContext: () => shortcutContext,
+    keybindings: compileResolvedKeybindingsConfig([{ key: "ctrl+u", command: "usage.cost" }]),
+    scriptKeybindings: props.scriptKeybindings ?? [],
+    getShortcutContext: () => {
+      props.contextReads?.push("read");
+      return shortcutContext;
+    },
     threadFindActive: false,
     // Type-to-focus only calls insertTextAtEnd, so the stand-in composer implements just that.
     composerRef: {
@@ -132,6 +141,23 @@ it.each([
 
   expect(composerKeys).toEqual(composer);
   expect(received).toEqual(launcher);
+});
+
+it("reads no context for a key bound only to commands it does not run", async () => {
+  const contextReads: string[] = [];
+  // Like the environment's real config, which is never empty and may bind project scripts.
+  const scriptKeybindings = compileResolvedKeybindingsConfig([
+    { key: "ctrl+u", command: "usage.cost" },
+    { key: "ctrl+r", command: "script.dev.run" },
+  ]);
+  await using _screen = await render(
+    <Chat composerKeys={[]} contextReads={contextReads} scriptKeybindings={scriptKeybindings} />,
+    options,
+  );
+
+  await userEvent.keyboard("{Control>}u{/Control}");
+
+  expect(contextReads).toEqual([]);
 });
 
 const ctrlShift = (key: string, command: KeybindingCommand) => ({
