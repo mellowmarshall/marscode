@@ -4,6 +4,7 @@ import {
   DeviceOperationError,
   type DevicePlatform,
 } from "@t3tools/contracts";
+import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -13,7 +14,13 @@ import { HttpClient, HttpClientError, HttpClientRequest, HttpClientResponse } fr
 import type { DeviceHostReady, DeviceOperations, HostDevice } from "./DeviceHost.ts";
 
 const BOOT_TIMEOUT = Duration.minutes(3);
+// Poll every 1.5 s so a freshly spawned emulator's adb registration is noticed quickly.
+const ANDROID_BOOT_POLL_INTERVAL = Duration.millis(1_500);
+const ANDROID_EXIT_PROBE_TIMEOUT = Duration.seconds(2);
+const EMULATOR_SERIAL = /^emulator-\d+$/;
 const SCREENSHOT_TIMEOUT = Duration.seconds(20);
+// How long a freshly spawned emulator gets to show up in `adb devices` before a stop is attempted.
+const ANDROID_SPAWN_REGISTER_TIMEOUT = Duration.seconds(30);
 // Let the hub's 30 s simctl timeout report its cause first.
 const LIST_TIMEOUT_SECONDS = 40;
 // expo-device-hub 0.19.1 reports a failed simulator listing only as text; its error ids are hashes.
@@ -22,6 +29,8 @@ const SIMULATOR_LIST_FAILED =
 // The hub passes numeric display IDs that Xcode 26 rejects; iOS 27 needs them for multiple displays.
 // expo-device-hub 0.22.1 returns no Android devices when avdmanager fails, before it runs adb.
 const AVDMANAGER_LIST_FAILED = "[android-utils] Failed to run `avdmanager list avd`";
+// expo-device-hub 0.26.1 starts its boot error with this when the emulator process already ended.
+const HUB_EMULATOR_PROCESS_ENDED = "The emulator process for ";
 const GETPROP_LINE = /^\[([^\]]+)\]: \[(.*)\]$/;
 const runsOnXcode26Runtime = (version: string) => Number(/^iOS (\d+)/.exec(version)?.[1]) <= 26;
 const DEFAULT_DISPLAY_SCREENSHOT = `f=$(mktemp -t t3-screenshot) || exit 1
@@ -253,6 +262,28 @@ export const makeDeviceHubOperations = (options: {
     };
   }).pipe(Effect.withSpan("DeviceHubOperations.list"));
 
+  const adbListsSerial = (serial: string, timeoutMs: number) =>
+    run("adb", ["devices"], { timeoutMs }).pipe(
+      Effect.map(({ code, stdout }) =>
+        code === 0
+          ? stdout.split(/\r?\n/).some((line) => line.trim().split(/\s+/)[0] === serial)
+          : undefined,
+      ),
+      Effect.orElseSucceed(() => undefined),
+    );
+
+  // Right after a spawn adb has not registered the emulator yet, so `emu kill` fails.
+  const waitForEmulatorListed = Effect.fn("DeviceHubOperations.waitForEmulatorListed")(function* (
+    serial: string,
+  ) {
+    const deadlineMs =
+      (yield* Clock.currentTimeMillis) + Duration.toMillis(ANDROID_SPAWN_REGISTER_TIMEOUT);
+    while (true) {
+      if (yield* adbListsSerial(serial, Duration.toMillis(ANDROID_EXIT_PROBE_TIMEOUT))) return true;
+      if ((yield* Clock.currentTimeMillis) >= deadlineMs) return false;
+      yield* Effect.sleep(ANDROID_BOOT_POLL_INTERVAL);
+    }
+  });
   const boot: DeviceOperations["boot"] = Effect.fn("DeviceHubOperations.boot")(function* (device) {
     const result = yield* postJson(
       "/api/devices/boot",
@@ -267,6 +298,33 @@ export const makeDeviceHubOperations = (options: {
       ]
         .filter((text) => text?.trim())
         .join("\n\n");
+      // The hub reports the serial but leaves the emulator running when its wait for adb fails.
+      if (
+        device.platform === "android" &&
+        !device.physical &&
+        result.serial &&
+        EMULATOR_SERIAL.test(result.serial) &&
+        !result.error?.startsWith(HUB_EMULATOR_PROCESS_ENDED)
+      ) {
+        const serial = result.serial;
+        yield* waitForEmulatorListed(serial).pipe(
+          Effect.flatMap((listed) =>
+            listed
+              ? shutdown({ ...device, id: serial })
+              : Effect.logWarning("The emulator a failed boot spawned never reached adb", {
+                  hostId,
+                  serial,
+                }),
+          ),
+          Effect.catch((cause) =>
+            Effect.logWarning("Failed to stop the emulator a failed boot left running", {
+              hostId,
+              serial,
+              cause,
+            }),
+          ),
+        );
+      }
       return yield* new DeviceBootError({
         hostId,
         deviceId: device.id,

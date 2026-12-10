@@ -41,6 +41,7 @@ import { Button } from "~/components/ui/button";
 import { Input } from "~/components/ui/input";
 import { toastManager } from "~/components/ui/toast";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import { writeTextToClipboard } from "~/hooks/useCopyToClipboard";
 import { m } from "~/i18n/messages";
 import { cn } from "~/lib/utils";
 import { refreshPreviewStreamAccess, usePreviewStreamAccess } from "~/state/previewStream";
@@ -154,7 +155,7 @@ const historyDeltaOf = (button: number): -1 | 1 | null =>
 /** Browsers may refuse a write that arrives after the key press; a toast button is a fresh gesture. */
 async function copyPageText(text: string) {
   try {
-    await navigator.clipboard.writeText(text);
+    await writeTextToClipboard(text);
   } catch {
     const id = toastManager.add({
       type: "info",
@@ -163,7 +164,7 @@ async function copyPageText(text: string) {
         children: m(msg({ context: "verb, copies text to the clipboard" })`Copy`),
         onClick: () => {
           toastManager.close(id);
-          void navigator.clipboard.writeText(text).catch(() => undefined);
+          void writeTextToClipboard(text).catch(() => undefined);
         },
       },
     });

@@ -50,6 +50,8 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")("NonBlockingSpa
         yield* fileSystem.writeFileString(`${root}/${file}`, `#!/bin/sh\necho ${file} "$@"\n`);
         yield* fileSystem.chmod(`${root}/${file}`, mode);
       }
+      yield* fileSystem.writeFileString(`${root}/orphan`, `#!${root}/missing-interpreter\n`);
+      yield* fileSystem.chmod(`${root}/orphan`, 0o755);
       yield* fileSystem.makeDirectory(`${root}/target/subdir`);
       yield* fileSystem.symlink(`${root}/target/subdir`, `${root}/link`);
       const PATH = `${root}/stale:${root}/fresh`;
@@ -87,6 +89,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")("NonBlockingSpa
         "a non-executable command": ChildProcess.make("tool", [], {
           env: { PATH: `${root}/stale` },
         }),
+        "a script whose interpreter is missing": ChildProcess.make(`${root}/orphan`, []),
         "a missing explicit path": ChildProcess.make("./missing", [], { cwd: root }),
         "a non-executable explicit path": ChildProcess.make(`${root}/stale/tool`, []),
         "a missing cwd": ChildProcess.make("true", [], { cwd: `${root}/missing` }),
