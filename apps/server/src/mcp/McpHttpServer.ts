@@ -31,6 +31,7 @@ import {
 } from "@t3tools/contracts";
 
 import packageJson from "../../package.json" with { type: "json" };
+import * as PendingUploadOwners from "../assets/PendingUploadOwners.ts";
 import { parseBearerToken } from "../auth/EnvironmentAuth.ts";
 import * as SessionStore from "../auth/SessionStore.ts";
 import * as ServerConfig from "../config.ts";
@@ -1491,7 +1492,7 @@ const layerFeedbackToolkit = toolkitRegistration(FeedbackToolkit, FeedbackHandle
 export const layerAttachmentToolkit = toolkitRegistration(
   AttachmentToolkit,
   AttachmentHandlers.layer,
-);
+).pipe(Layer.provide(PendingUploadOwners.layer));
 
 export const layerPullRequestsToolkit = toolkitRegistration(
   PullRequestsToolkit,
