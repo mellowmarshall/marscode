@@ -12,7 +12,7 @@ import {
   type TerminalOpenInput,
   type TerminalResizeInput,
   type TerminalSessionSnapshot,
-  type TerminalWriteInput,
+  TerminalWriteInput,
 } from "@t3tools/contracts";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -20,6 +20,7 @@ import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
@@ -96,6 +97,7 @@ it("leaves the history a viewer was reading when operate is granted", () => {
 
 const environmentId = EnvironmentId.make("environment");
 const threadId = ThreadId.make("thread");
+const isTerminalWriteInput = Schema.is(TerminalWriteInput);
 
 type CommandInput =
   | TerminalOpenInput
@@ -341,6 +343,31 @@ it("writes the launch's initial input once, after the measured resize lands", as
     { threadId, terminalId: "term-1", data: "stty size\r" },
   ]);
   expect(calls.map((call) => call.command)).toEqual(["resize", "resize", "write", "write"]);
+});
+
+it("splits launch input longer than one write into valid sequential writes", async () => {
+  const command = `printf '%s\\n' '${"a".repeat(70_000)}'\r`;
+  const ended = Promise.withResolvers<void>();
+  let writtenChars = 0;
+  const { session, attached, emit, mount, of } = setup({
+    initialInput: command,
+    beforeCommand: async (name, input) => {
+      if (name === "write" && "data" in input) {
+        writtenChars += input.data.length;
+        if (writtenChars >= command.length) {
+          ended.resolve();
+        }
+      }
+    },
+  });
+  session.reportGridSize({ cols: 120, rows: 40 });
+  mount(attached);
+  emit({ status: "running", version: 1 });
+  await ended.promise;
+  const writes = of("write") as TerminalWriteInput[];
+  expect(writes).toHaveLength(2);
+  expect(writes.every(isTerminalWriteInput)).toBe(true);
+  expect(writes.map((write) => write.data).join("")).toBe(command);
 });
 
 it.each(["failed resize", "starting snapshot", "unmeasured grid"] as const)(

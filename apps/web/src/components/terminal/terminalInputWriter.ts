@@ -95,17 +95,35 @@ export function createTerminalInputWriter(onIdle = () => {}) {
   };
 }
 
-const writers = new Map<string, ReturnType<typeof createTerminalInputWriter>>();
+const writers = new Map<
+  string,
+  {
+    readonly writer: ReturnType<typeof createTerminalInputWriter>;
+    release: (() => void) | null;
+  }
+>();
 
 /** Retain ordering and framing obligations until acknowledged, across terminal view remounts. */
-export function terminalInputWriter(key: string, retain: () => () => void) {
+export function terminalInputWriter(key: string, retain?: () => () => void) {
   const existing = writers.get(key);
-  if (existing) return existing;
-  const release = retain();
-  const writer = createTerminalInputWriter(() => {
-    if (writers.get(key) === writer) writers.delete(key);
-    release();
-  });
-  writers.set(key, writer);
-  return writer;
+  if (existing) {
+    if (existing.release === null && retain) {
+      existing.release = retain();
+    }
+    return existing.writer;
+  }
+  const entry: {
+    readonly writer: ReturnType<typeof createTerminalInputWriter>;
+    release: (() => void) | null;
+  } = {
+    writer: createTerminalInputWriter(() => {
+      if (writers.get(key) === entry) writers.delete(key);
+      const release = entry.release;
+      entry.release = null;
+      release?.();
+    }),
+    release: retain ? retain() : null,
+  };
+  writers.set(key, entry);
+  return entry.writer;
 }

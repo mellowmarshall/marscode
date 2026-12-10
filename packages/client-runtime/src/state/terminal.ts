@@ -30,6 +30,7 @@ import {
   terminalSessionKey,
   terminalThreadKey,
 } from "./terminalBufferCache.ts";
+import { writeTerminalInitialInput } from "./terminalInitialInput.ts";
 import { terminalOutputText } from "./terminalOutput.ts";
 
 export function createTerminalEnvironmentAtoms<R, E>(
@@ -335,10 +336,7 @@ export function createTerminalSession(
       )
         return;
       initialInputPending = false;
-      void runAtomCommand(registry, atoms.write, {
-        environmentId,
-        input: { threadId, terminalId, data },
-      });
+      void writeTerminalInitialInput(registry, atoms.write, options.target, data);
     });
   };
 
