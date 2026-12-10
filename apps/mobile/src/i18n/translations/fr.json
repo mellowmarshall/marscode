@@ -1670,6 +1670,66 @@
       }
     ]
   ],
+  "aef5df95b3f3c660": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Serveurs MCP vérifiés ", ["count"], " fois"],
+        "other": ["Serveurs MCP vérifiés ", ["count"], " fois"]
+      }
+    ]
+  ],
+  "888e374f90f72c5c": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tentative de vérification des serveurs MCP ", ["count"], " fois"],
+        "other": ["Tentative de vérification des serveurs MCP ", ["count"], " fois"]
+      }
+    ]
+  ],
+  "e9b9f9db57cc859f": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["", ["count"], " serveur MCP configuré"],
+        "other": ["", ["count"], " serveurs MCP configurés"]
+      }
+    ]
+  ],
+  "f80b4b6d124f8863": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tentative de configuration de ", ["count"], " serveur MCP"],
+        "other": ["Tentative de configuration de ", ["count"], " serveurs MCP"]
+      }
+    ]
+  ],
+  "b4bd920198f2446f": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["", ["count"], " serveur MCP retiré"],
+        "other": ["", ["count"], " serveurs MCP retirés"]
+      }
+    ]
+  ],
+  "b9a1b086b2f18ed6": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tentative de retrait de ", ["count"], " serveur MCP"],
+        "other": ["Tentative de retrait de ", ["count"], " serveurs MCP"]
+      }
+    ]
+  ],
   "615176df27d7c853": [
     [
       "count",
@@ -5156,6 +5216,48 @@
       }
     ]
   ],
+  "51963f5d0bd9ccdf": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Serveurs MCP listés",
+        "declined": "Liste des serveurs MCP refusée",
+        "failed": "Impossible de lister les serveurs MCP",
+        "inProgress": "Liste des serveurs MCP en cours",
+        "other": "Liste des serveurs MCP en cours",
+        "stopped": "Liste des serveurs MCP arrêtée"
+      }
+    ]
+  ],
+  "e6cda34a73899236": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Serveur MCP configuré",
+        "declined": "Configuration d'un serveur MCP refusée",
+        "failed": "Impossible de configurer un serveur MCP",
+        "inProgress": "Configuration d'un serveur MCP",
+        "other": "Configuration d'un serveur MCP",
+        "stopped": "Configuration d'un serveur MCP arrêtée"
+      }
+    ]
+  ],
+  "5ab61492f25b40ff": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Serveur MCP retiré",
+        "declined": "Retrait d'un serveur MCP refusé",
+        "failed": "Impossible de retirer un serveur MCP",
+        "inProgress": "Retrait d'un serveur MCP",
+        "other": "Retrait d'un serveur MCP",
+        "stopped": "Retrait d'un serveur MCP arrêté"
+      }
+    ]
+  ],
   "18b653ce619754d2": [
     [
       "status",
@@ -5529,6 +5631,9 @@
   "4dd1e2dd1d52ded5": "Mettre à jour les préférences de l’environnement",
   "ed540e076c53684e": "Lire les thèmes",
   "d2adc348f98c2ee6": "Définir le thème",
+  "97c5edf5963a188d": "Lister les serveurs MCP",
+  "eb9a5eca00ab1289": "Configurer un serveur MCP",
+  "8c543c73a3b7c3f5": "Retirer un serveur MCP",
   "5d0073f8f89c6872": "Lancer un fil de projet",
   "4409a4deca3eda41": "Lister les projets",
   "f9e808763f69d497": "Lire un projet",
@@ -10519,6 +10624,7 @@
   "247271111f0b1553": ["Se connecter à ", ["server"]],
   "22061afc7cad5f74": "Adresse de la page ouverte par votre navigateur",
   "08ace06c89b1257e": "Terminer la connexion",
+  "702686f194689cec": "Ne plus demander",
   "8aecbd38f1facf71": "Autorisez l’accès dans votre navigateur. Il ouvre ensuite une page qui peut ne pas se charger : copiez l’adresse de cette page et collez-la ici.",
   "84b2622c626d0b01": "Travail des sous-agents",
   "91d4bb5c268624f3": "Actualiser",

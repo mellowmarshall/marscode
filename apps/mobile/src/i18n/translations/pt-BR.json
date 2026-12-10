@@ -1657,6 +1657,66 @@
       }
     ]
   ],
+  "aef5df95b3f3c660": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Verificou os servidores MCP ", ["count"], " vez"],
+        "other": ["Verificou os servidores MCP ", ["count"], " vezes"]
+      }
+    ]
+  ],
+  "888e374f90f72c5c": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tentou verificar os servidores MCP ", ["count"], " vez"],
+        "other": ["Tentou verificar os servidores MCP ", ["count"], " vezes"]
+      }
+    ]
+  ],
+  "e9b9f9db57cc859f": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Configurou ", ["count"], " servidor MCP"],
+        "other": ["Configurou ", ["count"], " servidores MCP"]
+      }
+    ]
+  ],
+  "f80b4b6d124f8863": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tentou configurar ", ["count"], " servidor MCP"],
+        "other": ["Tentou configurar ", ["count"], " servidores MCP"]
+      }
+    ]
+  ],
+  "b4bd920198f2446f": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Removeu ", ["count"], " servidor MCP"],
+        "other": ["Removeu ", ["count"], " servidores MCP"]
+      }
+    ]
+  ],
+  "b9a1b086b2f18ed6": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tentou remover ", ["count"], " servidor MCP"],
+        "other": ["Tentou remover ", ["count"], " servidores MCP"]
+      }
+    ]
+  ],
   "615176df27d7c853": [
     [
       "count",
@@ -5133,6 +5193,48 @@
       }
     ]
   ],
+  "51963f5d0bd9ccdf": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Listou os servidores MCP",
+        "declined": "Listagem de servidores MCP recusada",
+        "failed": "Não foi possível listar os servidores MCP",
+        "inProgress": "Listando servidores MCP",
+        "other": "Listando servidores MCP",
+        "stopped": "Listagem de servidores MCP interrompida"
+      }
+    ]
+  ],
+  "e6cda34a73899236": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Configurou um servidor MCP",
+        "declined": "Configuração de servidor MCP recusada",
+        "failed": "Não foi possível configurar um servidor MCP",
+        "inProgress": "Configurando um servidor MCP",
+        "other": "Configurando um servidor MCP",
+        "stopped": "Configuração de servidor MCP interrompida"
+      }
+    ]
+  ],
+  "5ab61492f25b40ff": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Removeu um servidor MCP",
+        "declined": "Remoção de servidor MCP recusada",
+        "failed": "Não foi possível remover um servidor MCP",
+        "inProgress": "Removendo um servidor MCP",
+        "other": "Removendo um servidor MCP",
+        "stopped": "Remoção de servidor MCP interrompida"
+      }
+    ]
+  ],
   "18b653ce619754d2": [
     [
       "status",
@@ -5506,6 +5608,9 @@
   "4dd1e2dd1d52ded5": "Atualizar as preferências do ambiente",
   "ed540e076c53684e": "Ler os temas",
   "d2adc348f98c2ee6": "Definir o tema",
+  "97c5edf5963a188d": "Listar servidores MCP",
+  "eb9a5eca00ab1289": "Configurar um servidor MCP",
+  "8c543c73a3b7c3f5": "Remover um servidor MCP",
   "5d0073f8f89c6872": "Iniciar uma thread de projeto",
   "4409a4deca3eda41": "Listar os projetos",
   "f9e808763f69d497": "Ler um projeto",
@@ -10465,6 +10570,7 @@
   "247271111f0b1553": ["Entrar em ", ["server"]],
   "22061afc7cad5f74": "Endereço da página que o navegador abriu",
   "08ace06c89b1257e": "Concluir login",
+  "702686f194689cec": "Não perguntar novamente",
   "8aecbd38f1facf71": "Aprove o acesso no navegador. Depois ele abre uma página que pode não carregar: copie o endereço dessa página e cole aqui.",
   "84b2622c626d0b01": "Trabalho de subagentes",
   "91d4bb5c268624f3": "Atualizar",

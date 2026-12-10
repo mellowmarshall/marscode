@@ -13,6 +13,7 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 
+import { cn } from "~/lib/utils";
 import { Tooltip, TooltipPopup, TooltipTrigger, useTooltipScrollTracker } from "./tooltip";
 
 // Base UI's tooltip timing: open after a rest, reopen at once right after another closed.
@@ -26,7 +27,9 @@ interface SharedTooltipContent {
   /** Comparable key that changes whenever `render()` output changes while open. */
   readonly contentKey?: unknown;
   readonly side?: "top" | "bottom" | "left" | "right";
+  readonly align?: "start" | "center" | "end";
   readonly variant?: "default" | "glass" | "code";
+  readonly className?: string;
 }
 
 interface SharedTooltipState extends SharedTooltipContent {
@@ -104,7 +107,9 @@ export function SharedTooltipProvider({ children }: { children: ReactNode }) {
       if (
         active.contentKey === content.contentKey &&
         active.side === content.side &&
-        active.variant === content.variant
+        active.align === content.align &&
+        active.variant === content.variant &&
+        active.className === content.className
       ) {
         return;
       }
@@ -154,8 +159,9 @@ export function SharedTooltipProvider({ children }: { children: ReactNode }) {
             id={popupId}
             anchor={state.anchor}
             side={state.side ?? "top"}
+            {...(state.align ? { align: state.align } : {})}
             variant={state.variant ?? "default"}
-            className="pointer-events-auto"
+            className={cn("pointer-events-auto", state.className)}
             onMouseEnter={() => api.holdOpen()}
             onMouseLeave={() => api.hide(state.anchor)}
           >
@@ -239,25 +245,36 @@ export function SharedTooltipTrigger({
   children,
   label,
   side = "top",
+  align,
   variant,
+  className,
 }: {
   render: ReactElement;
   children?: ReactNode;
   label: ReactNode;
   side?: SharedTooltipContent["side"];
+  align?: SharedTooltipContent["align"];
   variant?: SharedTooltipContent["variant"];
+  className?: SharedTooltipContent["className"];
 }) {
   const tooltip = useSharedTooltip({
     render: () => label,
     contentKey: label,
     side,
+    ...(align ? { align } : {}),
     ...(variant ? { variant } : {}),
+    ...(className ? { className } : {}),
   });
   if (tooltip) return withSharedTooltip(render, tooltip, children);
   return (
     <Tooltip>
       <TooltipTrigger render={render}>{children}</TooltipTrigger>
-      <TooltipPopup side={side} {...(variant ? { variant } : {})}>
+      <TooltipPopup
+        side={side}
+        {...(align ? { align } : {})}
+        {...(variant ? { variant } : {})}
+        {...(className ? { className } : {})}
+      >
         {label}
       </TooltipPopup>
     </Tooltip>

@@ -1453,6 +1453,60 @@
       }
     ]
   ],
+  "aef5df95b3f3c660": [
+    [
+      "count",
+      "plural",
+      {
+        "other": ["已检查 MCP 服务器 ", ["count"], " 次"]
+      }
+    ]
+  ],
+  "888e374f90f72c5c": [
+    [
+      "count",
+      "plural",
+      {
+        "other": ["尝试检查 MCP 服务器 ", ["count"], " 次"]
+      }
+    ]
+  ],
+  "e9b9f9db57cc859f": [
+    [
+      "count",
+      "plural",
+      {
+        "other": ["已设置 ", ["count"], " 个 MCP 服务器"]
+      }
+    ]
+  ],
+  "f80b4b6d124f8863": [
+    [
+      "count",
+      "plural",
+      {
+        "other": ["尝试设置 ", ["count"], " 个 MCP 服务器"]
+      }
+    ]
+  ],
+  "b4bd920198f2446f": [
+    [
+      "count",
+      "plural",
+      {
+        "other": ["已移除 ", ["count"], " 个 MCP 服务器"]
+      }
+    ]
+  ],
+  "b9a1b086b2f18ed6": [
+    [
+      "count",
+      "plural",
+      {
+        "other": ["尝试移除 ", ["count"], " 个 MCP 服务器"]
+      }
+    ]
+  ],
   "615176df27d7c853": [
     [
       "count",
@@ -4607,6 +4661,48 @@
       }
     ]
   ],
+  "51963f5d0bd9ccdf": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "已列出 MCP 服务器",
+        "declined": "已拒绝列出 MCP 服务器",
+        "failed": "无法列出 MCP 服务器",
+        "inProgress": "正在列出 MCP 服务器",
+        "other": "正在列出 MCP 服务器",
+        "stopped": "已停止列出 MCP 服务器"
+      }
+    ]
+  ],
+  "e6cda34a73899236": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "已设置 MCP 服务器",
+        "declined": "已拒绝设置 MCP 服务器",
+        "failed": "无法设置 MCP 服务器",
+        "inProgress": "正在设置 MCP 服务器",
+        "other": "正在设置 MCP 服务器",
+        "stopped": "已停止设置 MCP 服务器"
+      }
+    ]
+  ],
+  "5ab61492f25b40ff": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "已移除 MCP 服务器",
+        "declined": "已拒绝移除 MCP 服务器",
+        "failed": "无法移除 MCP 服务器",
+        "inProgress": "正在移除 MCP 服务器",
+        "other": "正在移除 MCP 服务器",
+        "stopped": "已停止移除 MCP 服务器"
+      }
+    ]
+  ],
   "18b653ce619754d2": [
     [
       "status",
@@ -4976,6 +5072,9 @@
   "4dd1e2dd1d52ded5": "更新环境偏好设置",
   "ed540e076c53684e": "读取主题",
   "d2adc348f98c2ee6": "设置主题",
+  "97c5edf5963a188d": "列出 MCP 服务器",
+  "eb9a5eca00ab1289": "设置 MCP 服务器",
+  "8c543c73a3b7c3f5": "移除 MCP 服务器",
   "5d0073f8f89c6872": "启动项目会话",
   "4409a4deca3eda41": "列出项目",
   "f9e808763f69d497": "读取项目",
@@ -9567,6 +9666,7 @@
   "247271111f0b1553": ["登录 ", ["server"]],
   "22061afc7cad5f74": "浏览器打开的页面地址",
   "08ace06c89b1257e": "完成登录",
+  "702686f194689cec": "不再询问",
   "8aecbd38f1facf71": "请在浏览器中批准访问。之后浏览器会打开一个可能无法加载的页面：复制该页面的地址并粘贴到这里。",
   "84b2622c626d0b01": "子智能体工作",
   "91d4bb5c268624f3": "刷新",
