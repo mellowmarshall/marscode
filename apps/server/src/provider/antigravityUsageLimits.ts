@@ -328,11 +328,13 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
 
     if (!useAcpToken) {
       cached = undefined;
-      // Google account instances bypass the keyring, whose one entry every profile shares.
+      // Non-macOS Google account instances bypass the shared keyring; on macOS, the 1.5 CLI
+      // prefers an unlocked Keychain even when file storage is requested.
       const stored =
         cliMtime !== undefined
           ? yield* fs.readFileString(cliTokenPath)
-          : input.authMethod === "oauth-business"
+          : input.authMethod === "oauth-business" ||
+              (input.authMethod === "oauth-personal" && platform === "darwin")
             ? yield* readKeyringSecret
             : undefined;
       if (stored === undefined) {

@@ -649,3 +649,7 @@ export function absoluteFilePathMatches(text: string): Array<{ index: number; pa
 
 // A drive path that has not reached whitespace yet: `C:`, `C:\Users\me`, `C:/work`.
 export const UNFINISHED_DRIVE_PATH = /(?:^|\W)[A-Za-z]:(?:[\\/]\S*)?$/;
+
+// Punctuation and symbols from CJK Symbols and Punctuation and from Halfwidth and Fullwidth Forms,
+// plus the Arabic-script comma, semicolon, question mark, and full stop.
+export const SCRIPT_PUNCTUATION = /(?=[　-〿＀-￯،؛؟۔])[\p{P}\p{S}]/u;

@@ -8,12 +8,9 @@ import * as Stream from "effect/Stream";
 import { parse as parseYamlDocument } from "yaml";
 
 import {
-  ANTIGRAVITY_PLUGIN_MANIFEST_PATHS,
   decodeAntigravityPluginPreferences,
   readAntigravityPluginSkillPaths,
 } from "./AntigravityPluginManifest.ts";
-
-export { ANTIGRAVITY_PLUGIN_MANIFEST_PATHS };
 
 /** Match Python os.path.expanduser: USERPROFILE, then HOMEDRIVE+HOMEPATH on Windows; HOME elsewhere. */
 export function resolveAntigravityUserHome(
@@ -436,18 +433,16 @@ export const discoverAntigravitySkills = Effect.fn("discoverAntigravitySkills")(
         : undefined;
     const preferences =
       config === undefined ? undefined : decodeAntigravityPluginPreferences(config);
-    const disabled = new Set(
-      Object.entries(
-        (preferences?._tag === "Some" ? preferences.value.plugins : undefined) ?? {},
-      ).flatMap(([name, plugin]) => (plugin.enabled === false ? [name] : [])),
-    );
+    const pluginPreferences = preferences?._tag === "Some" ? preferences.value.plugins : undefined;
     for (const plugin of plugins.toSorted()) {
-      if (disabled.has(plugin)) continue;
+      const enabled = pluginPreferences?.[plugin]?.enabled;
+      if (enabled === false) continue;
       const pluginDirectory = path.join(pluginsDirectory, plugin);
       const info = yield* readIfPresent(fileSystem.stat(pluginDirectory), pluginDirectory);
       if (info?.type !== "Directory") continue;
       const manifestSkillPaths = yield* readAntigravityPluginSkillPaths({
         pluginDirectory,
+        enabled,
         maxSkillBytes: MAX_SKILL_BYTES,
         budget,
         readIfPresent,

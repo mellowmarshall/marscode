@@ -68,6 +68,7 @@ const fixture = Effect.fn("AntigravityUsageTest.fixture")(function* (
     userInfoAt?: number;
     missingToken?: boolean;
     authMethod?: "oauth-personal" | "oauth-business" | "gemini-api-key";
+    platform?: NodeJS.Platform;
     keyringSecret?: string;
     /** Reads the OS keyring instead of `keyringSecret`. */
     nativeKeyring?: boolean;
@@ -159,11 +160,14 @@ const fixture = Effect.fn("AntigravityUsageTest.fixture")(function* (
       ),
     ),
   );
-  const usage = yield* makeAntigravityUsageProbe({
+  const makeProbe = makeAntigravityUsageProbe({
     profileDirectory,
     authMethod: options.authMethod ?? "oauth-personal",
     ...(options.nativeKeyring ? {} : { readKeyringSecret: Effect.succeed(options.keyringSecret) }),
   }).pipe(Effect.provideService(HttpClient.HttpClient, http));
+  const usage = yield* options.platform === undefined
+    ? makeProbe
+    : makeProbe.pipe(Effect.provideService(HostProcess.Platform, options.platform));
   return { ...usage, requests, writeToken, tokenPath };
 });
 
@@ -796,8 +800,9 @@ describe("Antigravity subscription limits", () => {
       yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe("2026-10-09T12:00:00Z")));
       const keyringSecret = (expiry: string) =>
         JSON.stringify({ token: { access_token: "access-token", refresh_token: "r", expiry } });
-      // Google account instances keep their own sign-in; the shared entry belongs to another app.
+      // Non-macOS Google account instances keep their own sign-in; the shared entry belongs to another app.
       const personal = yield* fixture({
+        platform: "linux",
         missingToken: true,
         keyringSecret: keyringSecret("2026-10-09T14:00:00Z"),
       });
@@ -825,6 +830,71 @@ describe("Antigravity subscription limits", () => {
       expect((yield* expired.probe).unavailable?.reason).toBe("probeFailed");
       expect(expired.requests).toEqual([]);
     }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.effect(
+    "reads a macOS Keychain sign-in for personal Google accounts when no profile token exists",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(
+          DateTime.toEpochMillis(DateTime.makeUnsafe("2026-10-09T12:00:00Z")),
+        );
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const keyringSecret = JSON.stringify({
+          token: {
+            access_token: "keychain-token",
+            refresh_token: "r",
+            expiry: "2026-10-09T14:00:00Z",
+          },
+        });
+        const signedIn = yield* fixture({
+          platform: "darwin",
+          authMethod: "oauth-personal",
+          missingToken: true,
+          userId: "google-user-mac",
+          allowCustomBearer: true,
+          keyringSecret,
+        });
+        const limits = yield* signedIn.probe;
+        expect(limits.unavailable).toBeUndefined();
+        expect(limits.windows).toHaveLength(4);
+        expect(signedIn.requests.some((request) => request.url.endsWith("/token"))).toBe(false);
+        expect(
+          signedIn.requests.some((request) => request.authorization === "Bearer keychain-token"),
+        ).toBe(true);
+
+        // A profile token file still takes precedence over the shared macOS Keychain.
+        signedIn.requests.length = 0;
+        yield* fs.writeFileString(
+          path.join(path.dirname(signedIn.tokenPath), "antigravity-oauth-token"),
+          JSON.stringify({
+            token: {
+              access_token: "profile-token",
+              refresh_token: "r2",
+              expiry: "2026-10-09T14:00:00Z",
+            },
+          }),
+        );
+        const fromProfile = yield* signedIn.probe;
+        expect(fromProfile.unavailable).toBeUndefined();
+        expect(
+          signedIn.requests.some((request) => request.authorization === "Bearer profile-token"),
+        ).toBe(true);
+        expect(
+          signedIn.requests.some((request) => request.authorization === "Bearer keychain-token"),
+        ).toBe(false);
+
+        const signedOut = yield* fixture({
+          platform: "darwin",
+          authMethod: "oauth-personal",
+          missingToken: true,
+        });
+        expect((yield* signedOut.probe).unavailable?.message).toBe(
+          "Sign in with Google to see Antigravity limits.",
+        );
+        expect(signedOut.requests).toEqual([]);
+      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 
   it.effect.runIf(HostProcess.Platform.defaultValue() === "win32")(

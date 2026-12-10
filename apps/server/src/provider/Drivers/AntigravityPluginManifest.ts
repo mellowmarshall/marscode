@@ -18,6 +18,7 @@ const decodePluginManifest = Schema.decodeUnknownOption(
   Schema.fromJsonString(
     Schema.Struct({
       $schema: Schema.optional(Schema.Unknown),
+      disabled: Schema.optional(Schema.Boolean),
       skills: Schema.optional(
         Schema.NullOr(Schema.Union([Schema.String, Schema.Array(Schema.String)])),
       ),
@@ -39,6 +40,7 @@ export const decodeAntigravityPluginPreferences = Schema.decodeUnknownOption(
 export const readAntigravityPluginSkillPaths = Effect.fn("readAntigravityPluginSkillPaths")(
   function* <E>(input: {
     readonly pluginDirectory: string;
+    readonly enabled: boolean | undefined;
     readonly maxSkillBytes: number;
     readonly budget: { remainingBytes: number };
     readonly readIfPresent: <A, R>(
@@ -61,7 +63,9 @@ export const readAntigravityPluginSkillPaths = Effect.fn("readAntigravityPluginS
       input.budget.remainingBytes -= Buffer.byteLength(raw, "utf8");
       const manifest = decodePluginManifest(raw.replace(/^\uFEFF/, ""));
       if (manifest._tag === "None") return undefined;
-      const { $schema, skills } = manifest.value;
+      const { $schema, disabled, skills } = manifest.value;
+      // agy skips a manifest-disabled plugin unless config.json enables it.
+      if (disabled === true && input.enabled !== true) return undefined;
       if (typeof $schema === "string" && $schema.startsWith(AGENT_PLUGINS_SCHEMA_PREFIX)) return [];
       return (typeof skills === "string" ? [skills] : (skills ?? [])).map((entry) =>
         path.resolve(input.pluginDirectory, entry),

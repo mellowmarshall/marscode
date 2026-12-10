@@ -1,13 +1,41 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
 import { assert, it } from "@effect/vitest";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
+import { vi } from "vite-plus/test";
 
-import { watchDirectoryPath } from "./watchDirectoryReplacements.ts";
+import { watchDirectoryEntry, watchDirectoryPath } from "./watchDirectoryReplacements.ts";
+
+const silent = vi.hoisted(() => ({
+  root: "",
+  owns(file: unknown): file is string {
+    return typeof file === "string" && silent.root !== "" && file.startsWith(silent.root);
+  },
+  listeners: new Map<string, (event: string, filename: string | null) => void>(),
+}));
+
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  const watch = (...args: Parameters<typeof actual.watch>) => {
+    const [file, listener] = args;
+    if (!silent.owns(file)) return actual.watch(...args);
+    const report = listener as (event: string, filename: string | null) => void;
+    silent.listeners.set(file, report);
+    return {
+      on: () => undefined,
+      close: () => silent.listeners.get(file) === report && silent.listeners.delete(file),
+    };
+  };
+  return { ...actual, watch };
+});
 
 it.live.skipIf(!symlinksSupported)(
   "backs off stopped watches for an unchanged linked directory",
@@ -102,4 +130,43 @@ it.live.skipIf(!symlinksSupported)(
       yield* Queue.takeN(refreshes, 3);
       assert.deepEqual(identities, []);
     }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect.each([
+  { name: "a same-mode chmod", replace: false, expected: false },
+  { name: "a replacement", replace: true, expected: true },
+] as const)("reports a parent rename event for $name: $expected", ({ replace, expected }) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    silent.root = yield* fs.makeTempDirectoryScoped();
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => {
+        silent.root = "";
+        silent.listeners.clear();
+      }),
+    );
+    const entry = path.join(silent.root, "codex-home");
+    yield* fs.makeDirectory(entry, { mode: 0o700 });
+    const ready = yield* Deferred.make<void>();
+    const pull = yield* Stream.toPull(watchDirectoryEntry(entry, ready));
+    const next = yield* pull.pipe(Effect.timeoutOption("1 second"), Effect.forkScoped);
+    yield* Deferred.await(ready);
+
+    // Linux reports chmod on a directory as a "rename" of it in the parent watch.
+    if (replace) {
+      // Recreating in place can get back the same inode and birth time, so swap in a new directory.
+      const replacement = path.join(silent.root, "codex-home.next");
+      yield* fs.makeDirectory(replacement, { mode: 0o700 });
+      yield* fs.rename(replacement, entry);
+    } else {
+      yield* fs.chmod(entry, 0o700);
+    }
+    const listener = silent.listeners.get(silent.root);
+    assert.isDefined(listener);
+    listener("rename", "codex-home");
+
+    yield* TestClock.adjust("1 second");
+    assert.equal(Option.isSome(yield* Fiber.join(next)), expected);
+  }).pipe(Effect.provide(NodeServices.layer)),
 );
