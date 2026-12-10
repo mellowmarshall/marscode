@@ -10,13 +10,13 @@ import {
 import { useOrderWhileOpen } from "../../hooks/useOrderWhileOpen";
 import { shortcutLabelForCommand } from "../../keybindings";
 import { primaryServerKeybindingsAtom } from "../../state/server";
-import { ProjectPinButton } from "../ProjectPinButton";
+import { isProjectPinShortcut, ProjectPinButton } from "../ProjectPinButton";
+import { useVirtualizedCombobox, VirtualizedComboboxList } from "../VirtualizedComboboxList";
 import { Button } from "../ui/button";
 import {
   Combobox,
   ComboboxEmpty,
   ComboboxItem,
-  ComboboxList,
   ComboboxPopup,
   ComboboxSearchInput,
   ComboboxTrigger,
@@ -77,12 +77,25 @@ function ScopeOptionLabel({
   );
 }
 
+const EMPTY_SCOPE_OPTIONS: readonly SettingsScopeOption[] = [];
+const EMPTY_SCOPE_OPTION_MAP: ReadonlyMap<string, SettingsScopeOption> = new Map();
+
+function getScopeOptionValue(option: SettingsScopeOption) {
+  return option.value;
+}
+
+function findPinnedSectionBreakIndex(options: readonly SettingsScopeOption[]): number {
+  if (options.length === 0 || options[0]?.pin?.pinned !== true) return -1;
+  return options.findIndex((candidate) => candidate.pin?.pinned !== true);
+}
+
 export function SettingsScopeMenu({
   ariaLabel,
   icon,
   label,
   value,
-  options,
+  optionValues,
+  getOptions,
   allOption,
   searchLabel,
   onChange,
@@ -91,22 +104,30 @@ export function SettingsScopeMenu({
   icon: ReactNode;
   label: string;
   value: string;
-  options: SettingsScopeOption[];
+  optionValues: readonly string[];
+  getOptions: () => readonly SettingsScopeOption[];
   allOption: SettingsScopeOption | null;
   searchLabel: string;
   onChange: (next: string) => void;
 }) {
   const [open, setOpen] = useState(false);
+  const [popupMounted, setPopupMounted] = useState(false);
+  const hasPopupContent = open || popupMounted;
   const [query, setQuery] = useState("");
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
-  const pinShortcutLabel = shortcutLabelForCommand(keybindings, "thread.pin");
-  const orderedOptions = useOrderWhileOpen(options, (option) => option.value, open);
-  const Trigger = orderedOptions.length > 6 ? ComboboxTrigger : MenuTrigger;
+  const combobox = useVirtualizedCombobox();
+  const rawOptions = hasPopupContent ? getOptions() : EMPTY_SCOPE_OPTIONS;
+  const orderedOptions = useOrderWhileOpen(rawOptions, getScopeOptionValue, hasPopupContent);
+  const pinShortcutLabel = hasPopupContent
+    ? shortcutLabelForCommand(keybindings, "thread.pin")
+    : null;
+  const useCombobox = optionValues.length > 6;
+  const Trigger = useCombobox ? ComboboxTrigger : MenuTrigger;
   const trigger = (
     <Trigger
       aria-label={`${ariaLabel}: ${label}`}
       render={<Button variant="outline" size="sm" />}
-      className="min-w-0 max-w-72"
+      className="min-w-0 max-w-[min(100%,18rem)]"
     >
       {icon}
       <span className="min-w-0 truncate">{label}</span>
@@ -117,73 +138,134 @@ export function SettingsScopeMenu({
       />
     </Trigger>
   );
-  const choices = allOption ? [allOption, ...orderedOptions] : orderedOptions;
-  if (orderedOptions.length > 6) {
-    const needle = query.trim().toLowerCase();
-    const filteredItems = choices.filter((option) =>
-      `${option.label} ${option.secondary ?? ""} ${option.value}`.toLowerCase().includes(needle),
-    );
+  const choices: readonly SettingsScopeOption[] = hasPopupContent
+    ? allOption
+      ? [allOption, ...orderedOptions]
+      : orderedOptions
+    : EMPTY_SCOPE_OPTIONS;
+  if (useCombobox) {
+    // Keeping string values available while closed lets Base UI track selectedIndex before open
+    // without calling getOptions() or building row metadata while closed.
+    const choiceValues: readonly string[] = hasPopupContent
+      ? choices.map(getScopeOptionValue)
+      : allOption
+        ? [allOption.value, ...optionValues]
+        : optionValues;
+    const optionByValue: ReadonlyMap<string, SettingsScopeOption> = hasPopupContent
+      ? new Map(choices.map((option) => [option.value, option] as const))
+      : EMPTY_SCOPE_OPTION_MAP;
+    const pinnedBreakChoiceIndex = hasPopupContent
+      ? (() => {
+          const breakOptionIndex = findPinnedSectionBreakIndex(orderedOptions);
+          if (breakOptionIndex <= 0) return -1;
+          return allOption ? breakOptionIndex + 1 : breakOptionIndex;
+        })()
+      : -1;
+    const needle = hasPopupContent ? query.trim().normalize("NFD").toLowerCase() : "";
+    const filteredValues =
+      !hasPopupContent || needle.length === 0
+        ? choiceValues
+        : choiceValues.filter((choiceValue) => {
+            const option = optionByValue.get(choiceValue);
+            if (!option) return false;
+            return `${option.label} ${option.secondary ?? ""} ${option.value}`
+              .normalize("NFD")
+              .toLowerCase()
+              .includes(needle);
+          });
+    const selectedValue = choiceValues.includes(value) ? value : null;
+    const initialSelectedIndex =
+      hasPopupContent && selectedValue !== null ? choiceValues.indexOf(selectedValue) : -1;
+    const estimatedItemSize =
+      hasPopupContent && choices.some((option) => Boolean(option.secondary)) ? 44 : 32;
+    const showPinnedBreakAt = (index: number) =>
+      needle.length === 0 && pinnedBreakChoiceIndex > 0 && index === pinnedBreakChoiceIndex;
+    const commitSelection = (choiceValue: string) => {
+      setOpen(false);
+      setQuery("");
+      combobox.clearHighlight();
+      onChange(choiceValue);
+    };
+    const listExtraData = { value, pinShortcutLabel, pinnedBreakChoiceIndex, needle };
+
     return (
       <Combobox
-        items={choices}
-        filteredItems={filteredItems}
+        items={choiceValues}
+        filteredItems={filteredValues}
         filter={null}
         autoHighlight
+        virtualized
         open={open}
-        itemToStringLabel={(option) => option.label}
-        isItemEqualToValue={(a, b) => a.value === b.value}
-        value={choices.find((option) => option.value === value) ?? null}
+        itemToStringLabel={(choiceValue) => optionByValue.get(choiceValue)?.label ?? choiceValue}
+        value={selectedValue}
+        onItemHighlighted={(choiceValue, eventDetails) => {
+          combobox.onItemHighlighted(open, choiceValue, eventDetails);
+        }}
         onOpenChange={(nextOpen) => {
           setOpen(nextOpen);
-          if (!nextOpen) setQuery("");
+          if (nextOpen) {
+            setPopupMounted(true);
+          } else {
+            setQuery("");
+            combobox.clearHighlight();
+          }
         }}
-        onValueChange={(option) => {
-          if (option) onChange(option.value);
+        onOpenChangeComplete={(nextOpen) => {
+          if (!nextOpen) setPopupMounted(false);
+        }}
+        onValueChange={(choiceValue) => {
+          if (choiceValue) commitSelection(choiceValue);
         }}
       >
         {trigger}
-        <ComboboxPopup
-          align="start"
-          className="w-80"
-          onKeyDown={(event) =>
-            handleHighlightedPinKeyDown(
-              event,
-              keybindings,
-              orderedOptions,
-              (option) => option.value,
-              (option) => option.pin?.onToggle(),
-            )
-          }
-        >
+        <ComboboxPopup align="start" className="w-80 overflow-hidden">
           <ComboboxSearchInput
             aria-label={searchLabel}
             placeholder={searchLabel}
             value={query}
             onChange={(event) => setQuery(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+              const highlightedValue = combobox.getHighlightedKey();
+              if (highlightedValue && isProjectPinShortcut(event, keybindings)) {
+                const option = optionByValue.get(highlightedValue);
+                if (option?.pin) {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  option.pin.onToggle();
+                }
+              }
+            }}
           />
           <ComboboxEmpty>
             <T>No matches found.</T>
           </ComboboxEmpty>
-          <ComboboxList>
-            {(option: SettingsScopeOption) => {
-              const optionIndex =
-                needle.length === 0
-                  ? orderedOptions.findIndex((candidate) => candidate.value === option.value)
-                  : -1;
-              const showPinnedBreak =
-                optionIndex > 0 &&
-                isPinnedSectionBoundary(
-                  orderedOptions,
-                  optionIndex,
-                  (candidate) => candidate.pin?.pinned === true,
-                );
+          <VirtualizedComboboxList
+            items={filteredValues}
+            controller={combobox}
+            estimatedItemSize={estimatedItemSize}
+            getItemType={
+              needle.length === 0 && pinnedBreakChoiceIndex > 0
+                ? (_choiceValue, index) =>
+                    index === pinnedBreakChoiceIndex ? "pinned-break" : "row"
+                : undefined
+            }
+            extraData={listExtraData}
+            initialSelectedIndex={initialSelectedIndex}
+            searchQuery={query}
+            renderItem={(choiceValue, index) => {
+              const option = optionByValue.get(choiceValue);
+              if (!option) return null;
               return (
                 <Fragment key={option.value}>
-                  {showPinnedBreak ? (
+                  {showPinnedBreakAt(index) ? (
                     <div aria-hidden="true" className="mx-2 my-1 h-px bg-border" />
                   ) : null}
                   <ComboboxItem
-                    value={option}
+                    index={index}
+                    aria-posinset={index + 1}
+                    aria-setsize={filteredValues.length}
+                    value={choiceValue}
                     data-pin-item-id={option.pin ? option.value : undefined}
                   >
                     <ScopeOptionLabel option={option} pinShortcutLabel={pinShortcutLabel} />
@@ -194,13 +276,22 @@ export function SettingsScopeMenu({
                 </Fragment>
               );
             }}
-          </ComboboxList>
+          />
         </ComboboxPopup>
       </Combobox>
     );
   }
   return (
-    <Menu open={open} onOpenChange={setOpen}>
+    <Menu
+      open={open}
+      onOpenChange={(nextOpen) => {
+        setOpen(nextOpen);
+        if (nextOpen) setPopupMounted(true);
+      }}
+      onOpenChangeComplete={(nextOpen) => {
+        if (!nextOpen) setPopupMounted(false);
+      }}
+    >
       {trigger}
       <MenuPopup
         align="start"
@@ -209,7 +300,7 @@ export function SettingsScopeMenu({
             event,
             keybindings,
             orderedOptions,
-            (option) => option.value,
+            getScopeOptionValue,
             (option) => option.pin?.onToggle(),
           )
         }
