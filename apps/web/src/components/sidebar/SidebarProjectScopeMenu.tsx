@@ -276,7 +276,7 @@ export function SidebarProjectScopeMenu({
         collisionAvoidance={{ side: "flip", align: "shift" }}
         className="w-[min(18rem,var(--available-width))] overflow-hidden"
         finalFocus={(closeType) => closeType === "keyboard"}
-        render={<TooltipScrollDismissArea holdPositionOnExit />}
+        render={<TooltipScrollDismissArea />}
       >
         <ComboboxSearchInput
           aria-label={gt`Search projects`}

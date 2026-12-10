@@ -92,6 +92,7 @@ vi.mock(import("../../state/vcs"), async (original) => {
               nextCursor: null,
               isRepo: true,
               hasOriginRemote: true,
+              hasPrimaryRemote: true,
               defaultBranch: "main",
             };
           }),
