@@ -1,4 +1,12 @@
-// Pure target catalog and diff-based sync planning for marscode-sync.
+// Pure diff-based sync planning and state parsing for marscode-sync.
+import {
+  APP_IMAGE_TARGET_ID,
+  isDependencyManifestFile,
+  matchesAppImageSource,
+  matchesBinaryTarget,
+  SYNC_BINARY_TARGETS,
+  type SyncBinaryTarget,
+} from "./marscode-sync-catalog.ts";
 import {
   parseCiHostsState,
   planCiHostsSync,
@@ -15,104 +23,13 @@ import {
   type UpdateFeedConfig,
   type UpdateFeedRecord,
 } from "./marscode-sync-fleet-config.ts";
+import {
+  parseMobileAndroidState,
+  planMobileAndroidSync,
+  type MobileAndroidConfig,
+  type MobileAndroidRecord,
+} from "./marscode-sync-mobile-android-config.ts";
 import { planUpdateFeedSync } from "./marscode-sync-update-feed.ts";
-
-export type BinaryTargetKind = "vp-pack-cli" | "guard-protocol" | "host-guards";
-
-export interface SyncBinaryTarget {
-  readonly id: string;
-  readonly kind: BinaryTargetKind;
-  readonly binName: string;
-  readonly pkgName: string;
-  readonly pkgRel: string;
-  readonly watchPrefixes: ReadonlyArray<string>;
-  readonly stageShipQueue?: boolean;
-}
-
-export const APP_IMAGE_TARGET_ID = "desktop-appimage";
-
-const SHARED_BUILD_FILES = ["pnpm-lock.yaml", "vite.config.ts", "tsconfig.base.json"] as const;
-/** The flag-parity probes: a change to them retries every CLI that has one. */
-const PARITY_PROBE_FILE = "scripts/ship/marscode-sync-parity.ts";
-
-export const SYNC_BINARY_TARGETS: ReadonlyArray<SyncBinaryTarget> = [
-  {
-    id: "ship-queue",
-    kind: "vp-pack-cli",
-    binName: "ship-queue",
-    pkgName: "@t3tools/ship-queue",
-    pkgRel: "packages/ship-queue",
-    watchPrefixes: [
-      "packages/ship-queue/",
-      "packages/guard-protocol/",
-      "packages/ssh/",
-      "packages/shared/",
-      "packages/contracts/",
-      ...SHARED_BUILD_FILES,
-    ],
-    stageShipQueue: true,
-  },
-  {
-    id: "playbook",
-    kind: "vp-pack-cli",
-    binName: "playbook",
-    pkgName: "@t3tools/playbook",
-    pkgRel: "packages/playbook",
-    watchPrefixes: [
-      "packages/playbook/",
-      "packages/fleet/",
-      "packages/guard-protocol/",
-      "packages/surface/",
-      ...SHARED_BUILD_FILES,
-    ],
-  },
-  {
-    id: "runlog",
-    kind: "vp-pack-cli",
-    binName: "runlog",
-    pkgName: "@t3tools/runlog",
-    pkgRel: "packages/runlog",
-    watchPrefixes: ["packages/runlog/", PARITY_PROBE_FILE, ...SHARED_BUILD_FILES],
-  },
-  {
-    id: "fleet",
-    kind: "vp-pack-cli",
-    binName: "fleet",
-    pkgName: "@t3tools/fleet",
-    pkgRel: "packages/fleet",
-    watchPrefixes: ["packages/fleet/", PARITY_PROBE_FILE, ...SHARED_BUILD_FILES],
-  },
-  {
-    id: "surface",
-    kind: "vp-pack-cli",
-    binName: "surface",
-    pkgName: "@t3tools/surface",
-    pkgRel: "packages/surface",
-    watchPrefixes: ["packages/surface/", PARITY_PROBE_FILE, ...SHARED_BUILD_FILES],
-  },
-  {
-    id: "marscode-guard",
-    kind: "guard-protocol",
-    binName: "marscode-guard",
-    pkgName: "@t3tools/guard-protocol",
-    pkgRel: "packages/guard-protocol",
-    watchPrefixes: ["packages/guard-protocol/"],
-  },
-  {
-    id: "marscode-host-guard",
-    kind: "host-guards",
-    binName: "marscode-host-guard",
-    pkgName: "@t3tools/host-guards",
-    pkgRel: "packages/host-guards",
-    watchPrefixes: [
-      "packages/host-guards/",
-      "packages/guard-protocol/",
-      "packages/shared/",
-      "packages/contracts/",
-      ...SHARED_BUILD_FILES,
-    ],
-  },
-];
 
 export interface SyncState {
   readonly version: 1;
@@ -124,6 +41,7 @@ export interface SyncState {
   readonly fleetArtifact?: FleetArtifactRecord | undefined;
   /** Latest unified desktop + server release published to the local HTTPS update feed. */
   readonly updateFeed?: UpdateFeedRecord | undefined;
+  readonly mobileAndroid?: MobileAndroidRecord | undefined;
   /** Per-host last synced commit and version. */
   readonly fleetHosts?: Readonly<Record<string, FleetHostSyncRecord>> | undefined;
   /** Per-CI-host last synced MarsCode payload commit SHA. */
@@ -158,6 +76,7 @@ export function parseSyncState(raw: string): SyncState {
       targets,
       ...(Object.keys(paritySkips).length > 0 ? { paritySkips } : {}),
       ...parseFleetState(parsed),
+      ...parseMobileAndroidState(parsed),
       ...parseCiHostsState(parsed),
     };
   } catch {
@@ -185,52 +104,6 @@ export function recordParitySkips(
     records.paritySkips[target.id] = fingerprint(target.binName);
   }
   return settled.length > 0;
-}
-
-export function matchesPathPrefix(filePath: string, prefix: string): boolean {
-  const normalized = filePath.replace(/\\/g, "/").replace(/^\.\//, "");
-  return prefix.endsWith("/") ? normalized.startsWith(prefix) : normalized === prefix;
-}
-
-export function matchesBinaryTarget(target: SyncBinaryTarget, filePath: string): boolean {
-  return target.watchPrefixes.some((prefix) => matchesPathPrefix(filePath, prefix));
-}
-
-const APP_IMAGE_EXACT_FILES = new Set([
-  "pnpm-lock.yaml",
-  "pnpm-workspace.yaml",
-  "package.json",
-  "vite.config.ts",
-  "scripts/build-desktop-artifact.ts",
-  "scripts/linux-after-pack.ts",
-  "scripts/linux-glibc.ts",
-  "scripts/update-release-package-versions.ts",
-]);
-
-const APP_IMAGE_EXCLUDED_PREFIXES = [
-  "apps/marketing/",
-  "apps/mobile/",
-  "packages/runlog/",
-  "packages/host-guards/",
-];
-
-const APP_IMAGE_INCLUDED_PREFIXES = ["apps/", "packages/", "native/", "assets/", "packaging/"];
-
-export function matchesAppImageSource(filePath: string): boolean {
-  const normalized = filePath.replace(/\\/g, "/").replace(/^\.\//, "");
-  if (APP_IMAGE_EXACT_FILES.has(normalized)) return true;
-  if (APP_IMAGE_EXCLUDED_PREFIXES.some((prefix) => normalized.startsWith(prefix))) return false;
-  return APP_IMAGE_INCLUDED_PREFIXES.some((prefix) => normalized.startsWith(prefix));
-}
-
-export function isDependencyManifestFile(filePath: string): boolean {
-  const normalized = filePath.replace(/\\/g, "/").replace(/^\.\//, "");
-  return (
-    normalized === "pnpm-lock.yaml" ||
-    normalized === "pnpm-workspace.yaml" ||
-    normalized === "package.json" ||
-    normalized.endsWith("/package.json")
-  );
 }
 
 export type TargetDecision =
@@ -270,6 +143,10 @@ export interface PlanSyncInput {
   readonly fleetHosts?: ReadonlyArray<FleetHostConfig> | undefined;
   readonly updateFeed?: UpdateFeedConfig | undefined;
   readonly updateFeedManifestExists?: boolean | undefined;
+  readonly mobileAndroid?: MobileAndroidConfig | undefined;
+  readonly mobileAndroidManifestExists?: boolean | undefined;
+  readonly mobileAndroidHost?: DesktopHostStatus | undefined;
+  readonly skipMobile?: boolean | undefined;
   readonly skipCiHosts?: boolean | undefined;
   readonly ciHosts?: ReadonlyArray<CiHostSyncConfig> | undefined;
   readonly only?: ReadonlySet<string> | undefined;
@@ -287,6 +164,7 @@ export interface SyncPlan {
   }>;
   readonly appImage: TargetDecision;
   readonly updateFeed?: TargetDecision | undefined;
+  readonly mobileAndroid?: TargetDecision | undefined;
   readonly fleet: FleetSyncPlan;
   readonly ciHosts: CiHostsSyncPlan;
   readonly needsWorktreeUpdate: boolean;
@@ -390,13 +268,35 @@ export function planSync(input: PlanSyncInput): SyncPlan {
     getChanged,
   });
 
+  const mobileAndroid = planMobileAndroidSync({
+    headSha: input.headSha,
+    state: input.state,
+    updateFeed: input.updateFeed,
+    mobileAndroid: input.mobileAndroid,
+    manifestExists: input.mobileAndroidManifestExists === true,
+    only: onlySet,
+    skipMobile: input.skipMobile === true,
+    force: input.force,
+    jobsBehind: input.jobsBehind,
+    hostStatus: input.mobileAndroidHost ?? {
+      eligible: false,
+      reason: "Android host check missing",
+    },
+    getChanged,
+  });
   const anyBinaryToBuild = binaries.some((item) => item.decision.action === "build");
   const needsFeedBuild = updateFeed?.action === "build";
+  const needsMobileBuild = mobileAndroid?.action === "build";
   const needsWorktreeUpdate =
-    anyBinaryToBuild || appImage.action === "build" || needsFeedBuild || fleet.needsLinuxBuild;
+    anyBinaryToBuild ||
+    appImage.action === "build" ||
+    needsFeedBuild ||
+    needsMobileBuild ||
+    fleet.needsLinuxBuild;
   const needsNodeWorkspace =
     appImage.action === "build" ||
     needsFeedBuild ||
+    needsMobileBuild ||
     fleet.needsLinuxBuild ||
     binaries.some(
       (item) => item.decision.action === "build" && item.target.kind !== "guard-protocol",
@@ -416,6 +316,7 @@ export function planSync(input: PlanSyncInput): SyncPlan {
     binaries,
     appImage,
     ...(updateFeed ? { updateFeed } : {}),
+    ...(mobileAndroid ? { mobileAndroid } : {}),
     fleet,
     ciHosts,
     needsWorktreeUpdate,

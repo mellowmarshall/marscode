@@ -16,12 +16,8 @@ import {
   loadFleetDeployForSync,
   type CommandRunner,
 } from "./marscode-sync-fleet.ts";
-import {
-  emptySyncState,
-  parseSyncState,
-  planSync,
-  SYNC_BINARY_TARGETS,
-} from "./marscode-sync-plan.ts";
+import { SYNC_BINARY_TARGETS } from "./marscode-sync-catalog.ts";
+import { emptySyncState, parseSyncState, planSync } from "./marscode-sync-plan.ts";
 import {
   compareNightlyVersions,
   computeFileSha256,

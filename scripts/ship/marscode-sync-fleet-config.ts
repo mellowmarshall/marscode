@@ -1,4 +1,8 @@
 // Pure fleet deploy config, state parsing, diff planning, and version selection for marscode-sync.
+import {
+  parseMobileAndroidConfig,
+  type MobileAndroidConfig,
+} from "./marscode-sync-mobile-android-config.ts";
 import type { SyncState, TargetDecision } from "./marscode-sync-plan.ts";
 
 export const FLEET_ROLLOUT_TARGET_ID = "fleet-rollout";
@@ -31,6 +35,7 @@ export interface FleetHostConfig {
 
 export interface FleetDeployConfig {
   readonly updateFeed?: UpdateFeedConfig | undefined;
+  readonly mobileAndroid?: MobileAndroidConfig | undefined;
   readonly hosts: ReadonlyArray<FleetHostConfig>;
 }
 
@@ -207,6 +212,7 @@ export function parseFleetDeployConfig(raw: string): FleetDeployConfig {
   const parsed = JSON.parse(raw) as {
     readonly schema?: unknown;
     readonly updateFeed?: unknown;
+    readonly mobileAndroid?: unknown;
     readonly hosts?: unknown;
   } | null;
   if (
@@ -218,6 +224,7 @@ export function parseFleetDeployConfig(raw: string): FleetDeployConfig {
     throw new Error("marscode-sync: fleet-deploy.json must have schema: 1 and a hosts array");
   }
   const updateFeed = parseUpdateFeedConfig(parsed.updateFeed);
+  const mobileAndroid = parseMobileAndroidConfig(parsed.mobileAndroid, updateFeed);
   const seenNames = new Set<string>();
   const hosts: FleetHostConfig[] = [];
   for (const entry of parsed.hosts) {
@@ -295,7 +302,11 @@ export function parseFleetDeployConfig(raw: string): FleetDeployConfig {
       ...(appPath ? { appPath } : {}),
     });
   }
-  return { ...(updateFeed ? { updateFeed } : {}), hosts };
+  return {
+    ...(updateFeed ? { updateFeed } : {}),
+    ...(mobileAndroid ? { mobileAndroid } : {}),
+    hosts,
+  };
 }
 
 const CORE_PATTERN = /^(\d+)\.(\d+)\.(\d+)/;

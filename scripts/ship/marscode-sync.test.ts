@@ -9,9 +9,8 @@ import { parseCliArgs } from "./marscode-sync-cli.ts";
 import { buildDesktopArtifactEnv, parseGlibcVersionFromLdd } from "./marscode-sync-desktop-env.ts";
 import { acquireSyncLock, validateAndSwapAppImage } from "./marscode-sync-install.ts";
 import { parityFingerprint } from "./marscode-sync-parity.ts";
+import { APP_IMAGE_TARGET_ID, SYNC_BINARY_TARGETS } from "./marscode-sync-catalog.ts";
 import {
-  APP_IMAGE_TARGET_ID,
-  SYNC_BINARY_TARGETS,
   parseSyncState,
   planSync,
   recordParitySkips,

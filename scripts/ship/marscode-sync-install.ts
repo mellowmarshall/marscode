@@ -12,12 +12,8 @@ import {
   WRAPPER_MARKER,
   wrapperBundlePath,
 } from "./marscode-sync-parity.ts";
-import {
-  emptySyncState,
-  parseSyncState,
-  type SyncBinaryTarget,
-  type SyncState,
-} from "./marscode-sync-plan.ts";
+import type { SyncBinaryTarget } from "./marscode-sync-catalog.ts";
+import { emptySyncState, parseSyncState, type SyncState } from "./marscode-sync-plan.ts";
 
 const LOCK_WAIT_TIMEOUT_MS = 5 * 60_000;
 const LOCK_POLL_MS = 250;
