@@ -17918,16 +17918,6 @@
     },
     ". Desativar encerra todos os links de convidado."
   ],
-  "bff0033ea41eb38e": [
-    "Permite que os agentes daqui trabalhem nas suas outras máquinas, e os delas aqui. Ative em cada máquina e depois vincule-as em",
-    " ",
-    {
-      "t": "Link",
-      "i": 1,
-      "c": "Conexões"
-    },
-    ". Enquanto desativado, nada novo começa por um vínculo; as tarefas em execução terminam."
-  ],
   "ce6a3933a976ac7e": [
     "Permite que o painel Dispositivo reserve simuladores e emuladores do seu próprio pool",
     " ",
@@ -21375,7 +21365,6 @@
   "c5fe746ec731243f": "acessibilidade a11y leitor de tela nvda jaws voiceover orca narrador fala anunciar ler em voz alta mensagens atividade etapas",
   "6a6e92b79568d715": "acessibilidade a11y leitor de tela nvda jaws voiceover orca narrador título da janela título da aba alt tab barra de tarefas status da thread ordem trabalhando aprovação",
   "88a0f175a2ee5030": "beta compartilhar convidado convite link colega acompanhar t3 connect túnel",
-  "5100b41c18d510a4": "beta vincular outra máquina vps par agentes trabalham lá delegar",
   "250a9fc4b7e8bbda": "beta workflow execuções duráveis automação etapas agendamento webhook pasta",
   "7e4e0b984dd8e00d": "beta tab autocompletar prever próxima mensagem claude codex texto fantasma",
   "68cb5aca87d53d1d": "beta mcp servidor gateway login entrar oauth token claude codex conector proxy",
@@ -23088,5 +23077,22 @@
   "f105ebba00bd4f07": "Não foi possível iniciar um guia de revisão",
   "fd57ce952a2aa416": "opcional",
   "22061727f95c9104": "Script de verificação",
-  "b751a2090c6d9411": "Executa antes de cada execução agendada. O agente só começa se o script terminar com 0."
+  "b751a2090c6d9411": "Executa antes de cada execução agendada. O agente só começa se o script terminar com 0.",
+  "0f383e3376d7de0b": ["Verificando o acesso em ", ["target"], "…"],
+  "375a5129f8602c27": [["target"], " está desativado neste app."],
+  "99cddd640ca89e9f": "Ative-o para vincular sem um código de pareamento.",
+  "36f90da0385c22bf": ["Conectando a ", ["target"], "…"],
+  "a225a064cdcfc41a": [["target"], " ainda não aprovou este dispositivo."],
+  "9a0dec0467a9d35e": ["Não foi possível conectar a ", ["target"], "."],
+  "308d0f4d21435be5": [["target"], " não está online no T3 Code."],
+  "8b02d3cdb4d6ac64": "Inicie o T3 Code lá e reconecte para vincular sem um código de pareamento.",
+  "fa895ba7c209a3e5": [
+    "Sua sessão em ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " não pode criar códigos de pareamento."
+  ],
+  "906ff163a619191c": "Usar um código de pareamento em vez disso"
 }

@@ -5155,7 +5155,6 @@ describe("OrchestratorMcpService thread lookup", () => {
     client: { sessionId: "thread-lookup", label: "Claude Code", access: "full-access" },
     capabilities: new Set(["orchestration"]),
     issuedAt: 1,
-    linkedEnvironments: false,
   };
   const service = (
     shells: ReadonlyArray<OrchestrationV2ThreadShell>,
@@ -5297,13 +5296,16 @@ describe("OrchestratorMcpService thread lookup", () => {
     }),
   );
 
+  const linksHint =
+    " Thread ids belong to one environment: for a thread on a linked one, find it with `t3_environment_links` and pass its `environmentId` to a tool that takes one.";
+
   it.effect("keeps the plain message for an id that matches nothing", () =>
     Effect.gen(function* () {
       const { read, send, wait } = yield* failuresFor([]);
       assert.equal(read.code, "thread_not_found");
-      assert.equal(read.message, `Thread ${bareId} is no longer available.`);
+      assert.equal(read.message, `Thread ${bareId} is no longer available.${linksHint}`);
       assert.equal(send.code, "thread_not_found");
-      assert.equal(send.message, `Thread ${bareId} was not found.`);
+      assert.equal(send.message, `Thread ${bareId} was not found.${linksHint}`);
       assert.equal(wait.code, "thread_not_found");
       assert.equal(wait.message, send.message);
     }),
@@ -5312,8 +5314,8 @@ describe("OrchestratorMcpService thread lookup", () => {
   it.effect("does not name an mcp: thread that was deleted", () =>
     Effect.gen(function* () {
       const { read, send, wait } = yield* failuresFor([deletedLaunched]);
-      assert.equal(read.message, `Thread ${bareId} is no longer available.`);
-      assert.equal(send.message, `Thread ${bareId} was not found.`);
+      assert.equal(read.message, `Thread ${bareId} is no longer available.${linksHint}`);
+      assert.equal(send.message, `Thread ${bareId} was not found.${linksHint}`);
       assert.equal(wait.message, send.message);
     }),
   );

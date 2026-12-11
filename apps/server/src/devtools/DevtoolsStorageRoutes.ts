@@ -206,9 +206,7 @@ export const handleStorageAndToolRoute = Effect.fn("DevtoolsStorageRoutes.handle
         if (!isLocalHost) {
           const peerLinksOpt = yield* Effect.serviceOption(PeerLinks.PeerLinks);
           if (Option.isSome(peerLinksOpt)) {
-            linkedEnvironmentsAvailable = yield* peerLinksOpt.value.enabled.pipe(
-              Effect.orElseSucceed(() => false),
-            );
+            linkedEnvironmentsAvailable = peerLinksOpt.value.disabled === undefined;
             if (linkedEnvironmentsAvailable) {
               const targetToken = ReaperReviewPrompt.normalizeReviewHostToken(targetHost);
               const links = yield* peerLinksOpt.value.names.pipe(Effect.orElseSucceed(() => []));
