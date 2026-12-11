@@ -484,7 +484,10 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
               : `Antigravity did not respond to its local health check within ${timeoutMs / 1_000} seconds.`;
     const supportsTextGeneration =
       initialized !== undefined ? yield* options.supportsTextGeneration : false;
-    const email = yield* readAccountEmail;
+    const email =
+      missingInstallation || before.draft.auth.status === "unauthenticated"
+        ? undefined
+        : yield* readAccountEmail;
     const accountChanged = isOtherAccount(before.draft.auth.email, email);
     if (accountChanged) yield* resetUsage;
     const updatedAt = DateTime.formatIso(yield* DateTime.now);

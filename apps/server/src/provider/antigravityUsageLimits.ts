@@ -494,7 +494,10 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
           return stored === undefined
             ? undefined
             : Option.getOrUndefined(decodeTokenEmail(stored))?.id_token_email?.trim() || undefined;
-        }).pipe(Effect.orElseSucceed(() => undefined))
+        }).pipe(
+          Effect.timeout("3 seconds"),
+          Effect.orElseSucceed(() => undefined),
+        )
       : Effect.undefined;
   return {
     probe,

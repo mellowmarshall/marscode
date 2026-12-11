@@ -251,15 +251,36 @@ const nativeReport = (provider: ServerProvider): AccountReport => ({
 
 // Include every enabled login, even unreadable workspaces.
 function accountKeyResolver(reports: Iterable<AccountReport>) {
-  const workspaces = new Map<string, Set<string>>();
-  for (const report of reports) {
+  const reportList = [...reports];
+  const emailByCredential = new Map<string, Set<string>>();
+  for (const report of reportList) {
+    const normalizedEmail = report.email?.trim().toLowerCase();
+    const fingerprint = report.usageLimits?.credentialFingerprint;
+    if (normalizedEmail && fingerprint) {
+      const credentialKey = `${report.driver}:credential:${fingerprint}`;
+      emailByCredential.set(
+        credentialKey,
+        (emailByCredential.get(credentialKey) ?? new Set()).add(
+          `${report.driver}:${normalizedEmail}`,
+        ),
+      );
+    }
+  }
+  const baseKey = (report: AccountReport): string | null => {
     const key = accountKey(report.driver, report.email, report.usageLimits);
+    if (!key) return null;
+    const bridged = emailByCredential.get(key);
+    return bridged && bridged.size === 1 ? [...bridged][0]! : key;
+  };
+  const workspaces = new Map<string, Set<string>>();
+  for (const report of reportList) {
+    const key = baseKey(report);
     if (key && report.workspaceId) {
       workspaces.set(key, (workspaces.get(key) ?? new Set()).add(report.workspaceId));
     }
   }
   return (report: AccountReport): string | null => {
-    const key = accountKey(report.driver, report.email, report.usageLimits);
+    const key = baseKey(report);
     if (!key) return null;
     if (report.workspaceId) return `${key}:${report.workspaceId}`;
     const known = workspaces.get(key);
