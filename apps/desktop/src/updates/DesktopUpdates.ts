@@ -632,7 +632,9 @@ export const make = Effect.gen(function* () {
           )(function* (error) {
             const failedAt = yield* currentIsoTimestamp;
             yield* updateState((current) =>
-              reduceDesktopUpdateStateOnCheckFailure(current, error.message, failedAt),
+              current.status === "available" && current.availableVersion !== null
+                ? { ...current, checkedAt: failedAt }
+                : reduceDesktopUpdateStateOnCheckFailure(current, error.message, failedAt),
             );
             yield* logUpdaterError(error.message, {
               errorTag: error._tag,
