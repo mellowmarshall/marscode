@@ -53,6 +53,7 @@ export interface PreviewStreamMessageContext {
   readonly onFileChooserOpen: (id: string) => void;
   readonly onFileChooserClose: (id: string) => void;
   readonly onUnavailable: (reason: string) => void;
+  readonly onFrameCapSupported: () => void;
 }
 
 export function dispatchPreviewStreamServerMessage(
@@ -89,7 +90,9 @@ export function dispatchPreviewStreamServerMessage(
     message: reason,
   } = message as Record<string, unknown>;
   const { target, events } = context;
-  if (type === "unavailable" && typeof reason === "string") {
+  if (type === "frameCapSupported") {
+    context.onFrameCapSupported();
+  } else if (type === "unavailable" && typeof reason === "string") {
     context.onUnavailable(reason);
   } else if (
     type === "fileChooser" &&

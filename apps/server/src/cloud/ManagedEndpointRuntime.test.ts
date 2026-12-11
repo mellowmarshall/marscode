@@ -967,14 +967,18 @@ describe("CloudManagedEndpointRuntime", () => {
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
-      for (const rotationBlocked of [false, true]) {
+      const hostPlatform = yield* HostProcess.Platform;
+      const rotationModes =
+        hostPlatform === "win32" || process.getuid?.() === 0 ? [false] : [false, true];
+      for (const rotationBlocked of rotationModes) {
         const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-relay-client-log-" });
         const logPath = path.join(baseDir, "userdata", "logs", "relay-client.ndjson");
         const existingLog = "x".repeat(1024 * 1024);
+        const logsDir = path.dirname(logPath);
         if (rotationBlocked) {
-          yield* fs.makeDirectory(`${logPath}.2`, { recursive: true });
-          yield* fs.writeFileString(`${logPath}.2/blocked`, "blocks rotation");
+          yield* fs.makeDirectory(logsDir, { recursive: true });
           yield* fs.writeFileString(logPath, existingLog);
+          yield* Effect.addFinalizer(() => fs.chmod(logsDir, 0o755).pipe(Effect.ignore));
         }
         const warnings: unknown[] = [];
         const logger = Logger.make(({ message }) => {
@@ -993,6 +997,9 @@ describe("CloudManagedEndpointRuntime", () => {
           const runtime = yield* Effect.service(
             ManagedEndpointRuntime.CloudManagedEndpointRuntime,
           ).pipe(Effect.provide(context));
+          if (rotationBlocked) {
+            yield* fs.chmod(logsDir, 0o555);
+          }
           yield* runtime.applyConfig({ ...tunnelConfig, connectorToken: "connector-secret" });
           yield* fixture.observe(
             runtime,

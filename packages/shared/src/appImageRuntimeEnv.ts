@@ -58,7 +58,7 @@ export function stripAppImageRuntimeEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessE
   let scrubbed: NodeJS.ProcessEnv | undefined = hasRuntimeKeys ? { ...env } : undefined;
   if (scrubbed) {
     for (const key of APPIMAGE_RUNTIME_ENV_KEYS) {
-      delete scrubbed[key];
+      scrubbed[key] = undefined;
     }
   }
 
@@ -76,7 +76,7 @@ export function stripAppImageRuntimeEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessE
     if (kept.length === segments.length) continue;
     scrubbed ??= { ...env };
     if (kept.length === 0) {
-      delete scrubbed[key];
+      scrubbed[key] = undefined;
     } else {
       scrubbed[key] = kept.length === 1 && kept[0] === "" ? ":" : kept.join(":");
     }
