@@ -3,7 +3,7 @@ import { RegistryProvider } from "@effect/atom-react";
 import { DEFAULT_SERVER_SETTINGS, type StorageCleanupReport } from "@t3tools/contracts";
 import { type ReactNode } from "react";
 import { expect, it, vi } from "vite-plus/test";
-import { userEvent } from "vite-plus/test/browser";
+import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 
@@ -94,6 +94,7 @@ vi.mock(import("../ui/toast"), async (original) => {
   return { ...actual, toastManager: { ...actual.toastManager, add: vi.fn() } };
 });
 
+import { AppRouteModal } from "../AppRouteModal";
 import { StorageCleanupSections } from "./StorageSettings";
 
 function setup() {
@@ -217,6 +218,41 @@ it("saves an edited draft when focus leaves its row, not when it reaches the swi
   expect(state.update).not.toHaveBeenCalled();
   await userEvent.tab();
   expect(saves()).toEqual([{ browserArtifactsAfterDays: 30 }]);
+});
+
+it("keeps Settings and the typed age open on an IME Escape", async () => {
+  setup();
+  withSavedAge(30);
+  await using _screen = await render(
+    <RegistryProvider>
+      <AppRouteModal label="Settings">
+        <StorageCleanupSections />
+      </AppRouteModal>
+    </RegistryProvider>,
+    { router: "/settings/storage" },
+  );
+  const settings = page.getByRole("dialog", { name: "Settings" });
+  const input = page.getByLabelText(`${rule} in days`);
+  await userEvent.fill(input, "5");
+
+  for (const composition of [
+    { isComposing: true, keyCode: 27 },
+    { isComposing: false, keyCode: 229 },
+  ]) {
+    await act(() =>
+      input.element().dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Escape",
+          ...composition,
+          bubbles: true,
+          cancelable: true,
+        }),
+      ),
+    );
+    await expect.element(settings).toHaveAttribute("data-open");
+    await expect.element(input).toHaveValue("5");
+  }
+  expect(state.update).not.toHaveBeenCalled();
 });
 
 it("saves a stepped first age only once it is committed", async () => {
