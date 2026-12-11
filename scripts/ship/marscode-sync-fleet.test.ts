@@ -29,13 +29,8 @@ import {
   runFleetSync,
   type CommandRunner,
 } from "./marscode-sync-fleet.ts";
-import {
-  APP_IMAGE_TARGET_ID,
-  SYNC_BINARY_TARGETS,
-  parseSyncState,
-  planSync,
-  type SyncState,
-} from "./marscode-sync-plan.ts";
+import { APP_IMAGE_TARGET_ID, SYNC_BINARY_TARGETS } from "./marscode-sync-catalog.ts";
+import { parseSyncState, planSync, type SyncState } from "./marscode-sync-plan.ts";
 
 const cleanups: Array<() => void> = [];
 afterEach(() => {

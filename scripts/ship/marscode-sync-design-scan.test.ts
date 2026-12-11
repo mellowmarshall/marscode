@@ -14,7 +14,7 @@ import {
   keptDesignScan,
 } from "./marscode-sync-design-scan.ts";
 import { WRAPPER_MARKER } from "./marscode-sync-parity.ts";
-import { SYNC_BINARY_TARGETS } from "./marscode-sync-plan.ts";
+import { SYNC_BINARY_TARGETS } from "./marscode-sync-catalog.ts";
 import { runSync } from "./marscode-sync.ts";
 
 const MARKER_LINE = `// ${WRAPPER_MARKER.slice(2)}`;

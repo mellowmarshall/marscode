@@ -20,6 +20,7 @@ import {
   type FleetHostPlan,
   type FleetHostSyncRecord,
 } from "./marscode-sync-fleet-config.ts";
+import { MOBILE_ANDROID_TARGET_ID } from "./marscode-sync-mobile-android-config.ts";
 import { UPDATE_FEED_TARGET_ID } from "./marscode-sync-update-feed.ts";
 import {
   assertValidSha,
@@ -124,16 +125,26 @@ export function loadFleetDeployForSync(input: {
     // Keep updateFeed visible even with --skip-fleet so planSync skips feed cleanly instead of
     // falling back to an unversioned legacy AppImage build.
     return input.skipFleet
-      ? { ...(config.updateFeed ? { updateFeed: config.updateFeed } : {}), hosts: [] }
+      ? {
+          ...(config.updateFeed ? { updateFeed: config.updateFeed } : {}),
+          ...(config.mobileAndroid ? { mobileAndroid: config.mobileAndroid } : {}),
+          hosts: [],
+        }
       : config;
   } catch (err) {
-    if (input.skipFleet) return { hosts: [] };
-    const fleetOnly =
+    const mobileOnly =
       input.only !== undefined &&
-      (input.only.has("fleet") ||
-        input.only.has(FLEET_ROLLOUT_TARGET_ID) ||
-        input.only.has(UPDATE_FEED_TARGET_ID) ||
-        input.only.has("feed"));
+      (input.only.has(MOBILE_ANDROID_TARGET_ID) ||
+        input.only.has("mobile") ||
+        input.only.has("android"));
+    if (input.skipFleet && !mobileOnly) return { hosts: [] };
+    const fleetOnly =
+      mobileOnly ||
+      (input.only !== undefined &&
+        (input.only.has("fleet") ||
+          input.only.has(FLEET_ROLLOUT_TARGET_ID) ||
+          input.only.has(UPDATE_FEED_TARGET_ID) ||
+          input.only.has("feed")));
     if (fleetOnly) throw err;
     input.warn(`marscode-sync: warning: ignoring invalid fleet config: ${String(err)}`);
     return { hosts: [] };

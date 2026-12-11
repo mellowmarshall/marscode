@@ -4,18 +4,46 @@ import { afterEach, expect, it, vi } from "vite-plus/test";
 import appleAppSiteAssociation from "../web/public/.well-known/apple-app-site-association.json";
 import assetLinks from "../web/public/.well-known/assetlinks.json";
 
+const MOCKED_ENV_KEYS = [
+  "APP_VARIANT",
+  "T3CODE_MOBILE_APP_NAME",
+  "T3CODE_MOBILE_SLUG",
+  "T3CODE_MOBILE_SCHEME",
+  "T3CODE_MOBILE_ANDROID_PACKAGE",
+  "T3CODE_MOBILE_ANDROID_VERSION_CODE",
+  "T3CODE_MOBILE_EAS_OWNER",
+  "T3CODE_MOBILE_EAS_PROJECT_ID",
+  "T3CODE_MOBILE_UPDATES_URL",
+  "T3CODE_MOBILE_UPDATES_CHANNEL",
+  "T3CODE_MOBILE_CODE_SIGNING_CERTIFICATE",
+  "T3CODE_MOBILE_CODE_SIGNING_KEY_ID",
+] as const;
+
 // Keep config parsing independent of local env files and build credentials.
 vi.mock("../../scripts/lib/public-config.ts", () => ({
-  loadRepoEnv: () => ({ APP_VARIANT: process.env.APP_VARIANT }),
+  loadRepoEnv: () => {
+    const out: Record<string, string | undefined> = {};
+    for (const key of MOCKED_ENV_KEYS) {
+      if (process.env[key] !== undefined) out[key] = process.env[key];
+    }
+    return out;
+  },
 }));
 
 afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-async function loadConfig(variant: string | undefined) {
+async function loadConfig(
+  variant: string | undefined,
+  extraEnv: Readonly<Record<string, string>> = {},
+) {
+  vi.unstubAllEnvs();
   vi.resetModules();
   vi.stubEnv("APP_VARIANT", variant);
+  for (const [key, value] of Object.entries(extraEnv)) {
+    vi.stubEnv(key, value);
+  }
   return (await import("./app.config.ts")).default;
 }
 
@@ -44,4 +72,49 @@ it.each([
     { scheme: "https", host, pathPrefix: "/threads/" },
   ]);
   expect(assetLinks.map((link) => link.target.package_name)).toContain(identifier);
+});
+
+it("applies validated MarsCode Android identity, channel, versionCode, and code-signing overrides", async () => {
+  const projectId = "11111111-2222-3333-4444-555555555555";
+  const config = await loadConfig("production", {
+    T3CODE_MOBILE_APP_NAME: "MarsCode",
+    T3CODE_MOBILE_SLUG: "marscode",
+    T3CODE_MOBILE_SCHEME: "marscode",
+    T3CODE_MOBILE_ANDROID_PACKAGE: "com.example.marscode",
+    T3CODE_MOBILE_ANDROID_VERSION_CODE: "42",
+    T3CODE_MOBILE_EAS_OWNER: "example-org",
+    T3CODE_MOBILE_EAS_PROJECT_ID: projectId,
+    T3CODE_MOBILE_UPDATES_CHANNEL: "production",
+    T3CODE_MOBILE_CODE_SIGNING_CERTIFICATE: "/tmp/certificate.pem",
+    T3CODE_MOBILE_CODE_SIGNING_KEY_ID: "release-1",
+  });
+  expect(config.name).toBe("MarsCode");
+  expect(config.slug).toBe("marscode");
+  expect(config.scheme).toBe("marscode");
+  expect(config.owner).toBe("example-org");
+  expect(config.extra?.eas?.projectId).toBe(projectId);
+  expect(config.android?.package).toBe("com.example.marscode");
+  expect(config.android?.versionCode).toBe(42);
+  expect(config.updates?.url).toBe(`https://u.expo.dev/${projectId}`);
+  expect(config.updates?.requestHeaders).toEqual({ "expo-channel-name": "production" });
+  expect(config.updates?.codeSigningCertificate).toBe("/tmp/certificate.pem");
+  expect(config.updates?.codeSigningMetadata).toEqual({
+    keyid: "release-1",
+    alg: "rsa-v1_5-sha256",
+  });
+});
+
+it("rejects invalid Android override inputs", async () => {
+  await expect(
+    loadConfig("production", { T3CODE_MOBILE_ANDROID_PACKAGE: "not-a-package" }),
+  ).rejects.toThrow("T3CODE_MOBILE_ANDROID_PACKAGE");
+  await expect(
+    loadConfig("production", { T3CODE_MOBILE_ANDROID_VERSION_CODE: "0" }),
+  ).rejects.toThrow("T3CODE_MOBILE_ANDROID_VERSION_CODE");
+  await expect(
+    loadConfig("production", { T3CODE_MOBILE_EAS_PROJECT_ID: "not-a-uuid" }),
+  ).rejects.toThrow("T3CODE_MOBILE_EAS_PROJECT_ID");
+  await expect(
+    loadConfig("production", { T3CODE_MOBILE_UPDATES_URL: "http://insecure.example.com" }),
+  ).rejects.toThrow("T3CODE_MOBILE_UPDATES_URL");
 });

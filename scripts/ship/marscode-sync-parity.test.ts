@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
 import { atomicInstallNodeCli, installNodeClis } from "./marscode-sync-install.ts";
 import { CliParityRefusal, PARITY_PROBES, WRAPPER_MARKER } from "./marscode-sync-parity.ts";
-import { SYNC_BINARY_TARGETS, type SyncBinaryTarget } from "./marscode-sync-plan.ts";
+import { SYNC_BINARY_TARGETS, type SyncBinaryTarget } from "./marscode-sync-catalog.ts";
 
 const REPO = NodePath.resolve(NodePath.dirname(NodeURL.fileURLToPath(import.meta.url)), "../..");
 

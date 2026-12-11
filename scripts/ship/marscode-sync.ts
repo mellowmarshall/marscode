@@ -26,30 +26,23 @@ import {
   stageShipQueueVersion,
 } from "./marscode-sync-install.ts";
 import { syncInstalledDesignScan } from "./marscode-sync-design-scan.ts";
-import {
-  formatCiHostsDryRunLines,
-  loadCiHostsForSync,
-  runCiHostsSync,
-} from "./marscode-sync-ci-hosts.ts";
+import { loadCiHostsForSync, runCiHostsSync } from "./marscode-sync-ci-hosts.ts";
 import { parityFingerprint } from "./marscode-sync-parity.ts";
 import { buildDesktopArtifactEnv, prependPathDirs } from "./marscode-sync-desktop-env.ts";
-import {
-  APP_IMAGE_TARGET_ID,
-  SYNC_BINARY_TARGETS,
-  planSync,
-  recordParitySkips,
-} from "./marscode-sync-plan.ts";
-import {
-  formatFleetDryRunLines,
-  loadFleetDeployForSync,
-  runFleetSync,
-} from "./marscode-sync-fleet.ts";
+import { APP_IMAGE_TARGET_ID, SYNC_BINARY_TARGETS } from "./marscode-sync-catalog.ts";
+import { planSync, recordParitySkips } from "./marscode-sync-plan.ts";
+import { loadFleetDeployForSync, runFleetSync } from "./marscode-sync-fleet.ts";
 import type { FleetHostSyncRecord } from "./marscode-sync-fleet-config.ts";
 import {
-  formatUpdateFeedDryRunLine,
   NIGHTLY_LINUX_MANIFEST_NAME,
   resolveFeedAppBootstrapSrc,
 } from "./marscode-sync-update-feed.ts";
+import {
+  checkMobileAndroidHost,
+  mobileAndroidManifestExists,
+} from "./marscode-sync-mobile-android-config.ts";
+import { runMobileAndroidPhase } from "./marscode-sync-mobile-android-run.ts";
+import { advanceUnchangedWatermarks, logDryRunPlan } from "./marscode-sync-reporting.ts";
 import { runDesktopAndFeedPhase } from "./marscode-sync-update-feed-run.ts";
 
 const DEFAULT_APP_IMAGE_NAME = "MarsCode-main.AppImage";
@@ -123,6 +116,7 @@ export function runSync(options: SyncCliOptions): void {
     });
     const fleetHosts = fleetDeploy.hosts;
     const updateFeed = fleetDeploy.updateFeed;
+    const mobileAndroid = fleetDeploy.mobileAndroid;
     const updateFeedManifestExists =
       updateFeed !== undefined &&
       NodeFS.existsSync(NodePath.join(updateFeed.dir, NIGHTLY_LINUX_MANIFEST_NAME));
@@ -146,6 +140,10 @@ export function runSync(options: SyncCliOptions): void {
       fleetHosts,
       updateFeed,
       updateFeedManifestExists,
+      mobileAndroid,
+      mobileAndroidManifestExists: mobileAndroidManifestExists(updateFeed, mobileAndroid),
+      mobileAndroidHost: mobileAndroid ? checkMobileAndroidHost(mobileAndroid) : undefined,
+      skipMobile: options.skipMobile,
       skipCiHosts: options.skipCiHosts,
       ciHosts,
       only: options.only,
@@ -155,24 +153,15 @@ export function runSync(options: SyncCliOptions): void {
     });
 
     if (options.dryRun) {
-      log(
-        `[dry-run] head=${headSha.slice(0, 10)} syncWorktree=${syncWorktree} install=${plan.needsInstall}`,
-      );
-      for (const item of plan.binaries) {
-        const d = item.decision;
-        const status = d.action === "build" ? `build (${d.reason})` : `skip (${d.reason})`;
-        log(`[dry-run] ${item.target.binName} (${item.target.pkgRel}): ${status}`);
-      }
-      const appDesc =
-        plan.appImage.action === "build"
-          ? `build (${plan.appImage.reason}) -> ${appImagePath}`
-          : `skip (${plan.appImage.reason}${plan.appImage.detail ? `: ${plan.appImage.detail}` : ""})`;
-      log(`[dry-run] ${APP_IMAGE_TARGET_ID}: ${appDesc}`);
-      if (updateFeed && plan.updateFeed) {
-        log(formatUpdateFeedDryRunLine(updateFeed, plan.updateFeed));
-      }
-      for (const line of formatFleetDryRunLines(plan.fleet.hosts)) log(line);
-      for (const line of formatCiHostsDryRunLines(plan.ciHosts.hosts)) log(line);
+      logDryRunPlan({
+        headSha,
+        syncWorktree,
+        appImagePath,
+        plan,
+        updateFeed,
+        mobileAndroid,
+        log,
+      });
       return;
     }
 
@@ -197,7 +186,9 @@ export function runSync(options: SyncCliOptions): void {
           ? ` (${plan.updateFeed.detail})`
           : plan.appImage.action === "skip" && plan.appImage.detail
             ? ` (${plan.appImage.detail})`
-            : "";
+            : plan.mobileAndroid?.action === "skip" && plan.mobileAndroid.detail
+              ? ` (${plan.mobileAndroid.detail})`
+              : "";
       log(`marscode-sync: nothing to rebuild at ${headSha.slice(0, 10)}${skipDetail}`);
       syncDesignScan();
       return;
@@ -208,6 +199,7 @@ export function runSync(options: SyncCliOptions): void {
     let nextInstallSha = state.installSha;
     let nextFleetArtifact = state.fleetArtifact;
     let nextUpdateFeed = state.updateFeed;
+    let nextMobileAndroid = state.mobileAndroid;
     const nextFleetHosts: Record<string, FleetHostSyncRecord> = { ...state.fleetHosts };
     const nextCiHosts: Record<string, string> = { ...state.ciHosts };
     const persist = (): void => {
@@ -218,6 +210,7 @@ export function runSync(options: SyncCliOptions): void {
         ...(Object.keys(nextParitySkips).length > 0 ? { paritySkips: nextParitySkips } : {}),
         ...(nextFleetArtifact ? { fleetArtifact: nextFleetArtifact } : {}),
         ...(nextUpdateFeed ? { updateFeed: nextUpdateFeed } : {}),
+        ...(nextMobileAndroid ? { mobileAndroid: nextMobileAndroid } : {}),
         ...(Object.keys(nextFleetHosts).length > 0 ? { fleetHosts: nextFleetHosts } : {}),
         ...(Object.keys(nextCiHosts).length > 0 ? { ciHosts: nextCiHosts } : {}),
       });
@@ -382,6 +375,24 @@ export function runSync(options: SyncCliOptions): void {
       },
     });
 
+    runMobileAndroidPhase({
+      updateFeed,
+      config: mobileAndroid,
+      decision: plan.mobileAndroid,
+      worktree: syncWorktree,
+      dataRoot: options.dataRoot,
+      headSha,
+      previous: nextMobileAndroid,
+      force: options.force,
+      env: toolEnv,
+      log,
+      runner: { runCmd, runChecked },
+      onSynced: (record) => {
+        nextMobileAndroid = record;
+        persist();
+      },
+    });
+
     if (plan.fleet.anyHostToSync) {
       const fleetTmp = NodePath.join(options.dataRoot, ".tmp");
       NodeFS.mkdirSync(fleetTmp, { recursive: true });
@@ -417,40 +428,18 @@ export function runSync(options: SyncCliOptions): void {
       }
     }
 
-    let advanced = false;
-    for (const item of plan.binaries) {
-      if (item.decision.action === "skip" && item.decision.reason === "unchanged") {
-        nextTargets[item.target.id] = headSha;
-        advanced = true;
-      }
-    }
-    if (plan.appImage.action === "skip" && plan.appImage.reason === "unchanged") {
-      nextTargets[APP_IMAGE_TARGET_ID] = headSha;
-      advanced = true;
-    }
-    if (
-      plan.updateFeed?.action === "skip" &&
-      plan.updateFeed.reason === "unchanged" &&
-      nextUpdateFeed
-    ) {
-      nextUpdateFeed = { ...nextUpdateFeed, sha: headSha };
-      nextTargets[APP_IMAGE_TARGET_ID] = headSha;
-      advanced = true;
-    }
-    for (const entry of plan.fleet.hosts) {
-      const existing = nextFleetHosts[entry.host.name];
-      if (entry.decision.action === "skip" && entry.decision.reason === "unchanged" && existing) {
-        nextFleetHosts[entry.host.name] = { ...existing, sha: headSha };
-        advanced = true;
-      }
-    }
-    for (const entry of plan.ciHosts.hosts) {
-      if (entry.decision.action === "skip" && entry.decision.reason === "unchanged") {
-        nextCiHosts[entry.host.name] = headSha;
-        advanced = true;
-      }
-    }
-    if (advanced) persist();
+    const watermarkResult = advanceUnchangedWatermarks({
+      plan,
+      headSha,
+      nextTargets,
+      nextUpdateFeed,
+      nextMobileAndroid,
+      nextFleetHosts,
+      nextCiHosts,
+    });
+    nextUpdateFeed = watermarkResult.nextUpdateFeed;
+    nextMobileAndroid = watermarkResult.nextMobileAndroid;
+    if (watermarkResult.advanced) persist();
   };
 
   if (options.dryRun) {

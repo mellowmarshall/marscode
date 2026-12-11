@@ -12,6 +12,7 @@ export interface SyncCliOptions {
   readonly skipStage: boolean;
   readonly skipApp: boolean;
   readonly installApp: boolean;
+  readonly skipMobile: boolean;
   readonly skipFleet: boolean;
   readonly fleetConfigPath: string;
   readonly skipCiHosts: boolean;
@@ -45,6 +46,7 @@ export function formatUsage(): string {
     "  --skip-stage          Skip ship-queue version stage/prune",
     "  --skip-app            Skip desktop AppImage target",
     "  --install-app         Also install MarsCode-main.AppImage directly when updateFeed is active",
+    "  --skip-mobile         Skip Android APK and EAS OTA sync (from fleet-deploy.json mobileAndroid)",
     "  --skip-fleet          Skip fleet rollout and update-feed publishing (from fleet-deploy.json)",
     "  --fleet-config FILE   Path to local fleet-deploy.json (default: <prefix>/lib/marscode/fleet-deploy.json)",
     "  --skip-ci-hosts       Skip syncing MarsCode CI payload to remote CI hosts",
@@ -138,6 +140,7 @@ export function parseCliArgs(argv: ReadonlyArray<string>, cwd = process.cwd()): 
   let skipStage = false;
   let skipApp = false;
   let installApp = false;
+  let skipMobile = false;
   let skipFleet = false;
   let fleetConfigArg: string | undefined;
   let skipCiHosts = false;
@@ -175,6 +178,9 @@ export function parseCliArgs(argv: ReadonlyArray<string>, cwd = process.cwd()): 
         break;
       case "--install-app":
         installApp = true;
+        break;
+      case "--skip-mobile":
+        skipMobile = true;
         break;
       case "--skip-fleet":
         skipFleet = true;
@@ -273,6 +279,7 @@ export function parseCliArgs(argv: ReadonlyArray<string>, cwd = process.cwd()): 
     skipStage,
     skipApp,
     installApp,
+    skipMobile,
     skipFleet,
     fleetConfigPath: resolvedFleetConfigPath,
     skipCiHosts,
