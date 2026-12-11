@@ -1,4 +1,6 @@
 import * as Dialog from "../../components/ui/Dialog";
+import { useAtomValue } from "@effect/atom-react";
+import { type EnvironmentConnectionPhase } from "@t3tools/client-runtime/connection";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { useRememberThreadProject } from "./useRememberThreadProject";
 import { useOpenPullRequest } from "../../native/useOpenPullRequest";
@@ -24,6 +26,7 @@ import {
 } from "react";
 import { useGT, useMessages } from "gt-react-native";
 import * as Option from "effect/Option";
+import { Atom } from "effect/reactivity";
 import {
   AuthOrchestrationOperateScope,
   AuthTerminalOperateScope,
@@ -42,7 +45,7 @@ import {
   resolveProjectScripts,
 } from "@t3tools/shared/projectScripts";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
-import { useConnectionsReady } from "../../state/workspace";
+import { useConnectionsReady, workspaceConnections } from "../../state/workspace";
 import { useEnvironmentShellReadiness } from "../../state/shell";
 import { restoredNewTaskDraftKey } from "../../state/new-task-draft-key";
 import { clearPendingThreadCreationOutcome } from "../../state/pending-thread-creation";
@@ -60,11 +63,8 @@ import { useThreadShell } from "../../state/entities";
 import { NATIVE_LIQUID_GLASS_SUPPORTED } from "../../native/native-glass";
 import { connectionTone } from "../connection/connectionTone";
 import { runtimeConnectionErrorText } from "../connection/environmentStatusText";
-import {
-  useRemoteConnections,
-  useRemoteConnectionStatus,
-  useRemoteEnvironmentRuntime,
-} from "../../state/use-remote-environment-registry";
+import { useRetryEnvironment } from "../connection/useRetryEnvironment";
+import { useRemoteEnvironmentRuntime } from "../../state/use-remote-environment-registry";
 import { useKnownTerminalSessions } from "../../state/use-terminal-session";
 import { uuidv4 } from "../../lib/uuid";
 import {
@@ -142,6 +142,20 @@ function firstRouteParam(value: string | string[] | undefined): string | null {
 }
 
 const RECONNECT_ERROR_DELAY_MS = 5_000;
+const AVAILABLE_CONNECTION_STATE_ATOM: Atom.Atom<{
+  readonly connectionState: EnvironmentConnectionPhase;
+}> = Atom.make({ connectionState: "available" as const });
+
+function useRouteConnectionState(
+  environmentId: EnvironmentId | null,
+  runtimeConnectionState: EnvironmentConnectionPhase | undefined,
+): EnvironmentConnectionPhase {
+  const fallbackConnectionState = useAtomValue(
+    environmentId === null ? workspaceConnections.stateAtom : AVAILABLE_CONNECTION_STATE_ATOM,
+    (state) => state.connectionState,
+  );
+  return runtimeConnectionState ?? fallbackConnectionState;
+}
 const EMPTY_THREAD_KEYBOARD_COMMANDS: ReadonlyArray<never> = [];
 const AGENTS_THREAD_KEYBOARD_COMMANDS = ["agents"] as const;
 
@@ -260,7 +274,6 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
   const gt = useGT();
   useAndroidWorkspaceBack();
   const connectionsReady = useConnectionsReady();
-  const { connectionState } = useRemoteConnectionStatus();
   const { selectedThread } = useThreadSelection();
   const params = props.route.params ?? {};
   const environmentIdRaw = firstRouteParam(params.environmentId);
@@ -268,11 +281,13 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
   const environmentId = environmentIdRaw ? EnvironmentId.make(environmentIdRaw) : null;
   const routeEnvironmentRuntime = useRemoteEnvironmentRuntime(environmentId);
   const routeEnvironmentShellState = useEnvironmentShellReadiness(environmentId);
-  const { onReconnectEnvironment } = useRemoteConnections();
+  const onReconnectEnvironment = useRetryEnvironment();
   const navigation = useNavigation();
   const routeName = useRoute().name;
-  const routeConnectionState =
-    routeEnvironmentRuntime?.connectionState ?? (environmentId ? "available" : connectionState);
+  const routeConnectionState = useRouteConnectionState(
+    environmentId,
+    routeEnvironmentRuntime?.connectionState,
+  );
   const routeThreadKey =
     environmentId !== null && threadIdRaw !== null
       ? scopedThreadKey(environmentId, ThreadId.make(threadIdRaw))
@@ -371,8 +386,7 @@ function ThreadRouteContent(
   const gt = useGT();
   const m = useMessages();
   const { layout, showInspector, toggleAuxiliaryPane } = useAdaptiveWorkspaceLayout();
-  const { connectionState } = useRemoteConnectionStatus();
-  const { onReconnectEnvironment } = useRemoteConnections();
+  const onReconnectEnvironment = useRetryEnvironment();
   const {
     selectedThread,
     selectedThreadCreation,
@@ -533,8 +547,10 @@ function ThreadRouteContent(
     if (previewTarget) revealPreview();
   }, [previewTarget]);
   const routeEnvironmentRuntime = useRemoteEnvironmentRuntime(environmentId);
-  const routeConnectionState =
-    routeEnvironmentRuntime?.connectionState ?? (environmentId ? "available" : connectionState);
+  const routeConnectionState = useRouteConnectionState(
+    environmentId,
+    routeEnvironmentRuntime?.connectionState,
+  );
   const routeConnectionError = routeEnvironmentRuntime
     ? runtimeConnectionErrorText(routeEnvironmentRuntime, m)
     : null;
