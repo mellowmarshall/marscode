@@ -315,6 +315,20 @@ it.live("answers content searches with git grep while a slow content index build
     yield* fileSystem.writeFileString(path.join(cwd, ".ignore"), "out/\n");
     yield* fileSystem.makeDirectory(path.join(cwd, "out/deep"), { recursive: true });
     yield* fileSystem.writeFileString(path.join(cwd, "out/deep/g.txt"), "needle\n");
+    // Git grep reads a file whole, so it must not be given one over fff's 10 MiB cap: untracked
+    // or tracked with a small blob behind a clean filter.
+    const oversized = Buffer.alloc(10 * 1024 * 1024 + 64, " ");
+    oversized.write("needle\n");
+    const git = (...args: ReadonlyArray<string>) =>
+      vcsProcess.run({ operation: "test.git", command: "git", args, cwd });
+    yield* fileSystem.writeFile(path.join(cwd, "oversized.txt"), oversized);
+    yield* git("config", "filter.pointer.clean", "git hash-object --stdin");
+    yield* fileSystem.writeFileString(
+      path.join(cwd, ".git/info/attributes"),
+      "*.bin filter=pointer\n",
+    );
+    yield* fileSystem.writeFile(path.join(cwd, "filtered.bin"), oversized);
+    yield* git("add", "filtered.bin");
 
     let isWarmupComplete = false;
     const grep = vi.fn(async () => ({
@@ -465,6 +479,18 @@ it.live("answers content searches with git grep while a slow content index build
       ],
       truncated: true,
     });
+
+    // More oversized files than fit on git's command line: git would read the rest whole, so the
+    // search waits for the index instead.
+    yield* fileSystem.makeDirectory(path.join(cwd, "many"));
+    for (let index = 0; index < 100; index += 1) {
+      yield* fileSystem.link(
+        path.join(cwd, "oversized.txt"),
+        path.join(cwd, `many/${String(index).padEnd(200, "x")}.txt`),
+      );
+    }
+    expect((yield* Effect.flip(search({})))._tag).toBe("WorkspaceSearchIndexScanTimedOut");
+    yield* fileSystem.remove(path.join(cwd, "many"), { recursive: true });
 
     isWarmupComplete = true;
     yield* search({});
