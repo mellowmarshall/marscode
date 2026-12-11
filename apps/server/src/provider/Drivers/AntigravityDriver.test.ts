@@ -1236,4 +1236,27 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
         yield* h.assertClosed;
       }),
   );
+
+  it.effect("reports the signed-in Google account email from antigravity-oauth-token", () =>
+    Effect.gen(function* () {
+      const h = yield* makeHarness();
+      const tokenPath = h.path.join(
+        h.profileDirectory,
+        "antigravity-acp",
+        "antigravity-oauth-token",
+      );
+      yield* h.fs.makeDirectory(h.path.dirname(tokenPath), { recursive: true });
+      yield* h.fs.writeFileString(
+        tokenPath,
+        JSON.stringify({
+          token: { access_token: "fixture-token", refresh_token: "fixture-refresh" },
+          auth_method: "oauth-personal",
+          id_token_email: "person@example.com",
+        }),
+      );
+      yield* h.instance.snapshot.refresh;
+      expect((yield* h.instance.snapshot.getSnapshot).auth.email).toBe("person@example.com");
+      yield* h.assertClosed;
+    }),
+  );
 });

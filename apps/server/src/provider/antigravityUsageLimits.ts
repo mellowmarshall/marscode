@@ -97,6 +97,9 @@ const Models = Schema.Struct({
 
 const decodeTokenFile = Schema.decodeEffect(Schema.fromJsonString(TokenFile));
 const decodeCliToken = Schema.decodeEffect(Schema.fromJsonString(CliToken));
+const decodeTokenEmail = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Struct({ id_token_email: Schema.optional(Schema.String) })),
+);
 const decodeTokenResponse = Schema.decodeUnknownEffect(TokenResponse);
 const decodeUserInfo = Schema.decodeUnknownEffect(UserInfo);
 const decodeSummary = Schema.decodeUnknownEffect(Summary);
@@ -244,6 +247,23 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
     "antigravity-oauth-token",
   );
   const readKeyringSecret = input.readKeyringSecret ?? readCliKeyringSecret(platform, architecture);
+  const tokenMtime = (filePath: string) =>
+    fs.stat(filePath).pipe(
+      Effect.map((info) =>
+        Option.match(info.mtime, {
+          onNone: () => 0,
+          onSome: (date) => date.getTime(),
+        }),
+      ),
+      Effect.orElseSucceed(() => undefined),
+    );
+  const readStoredCliToken = (cliMtime: number | undefined) =>
+    cliMtime !== undefined
+      ? fs.readFileString(cliTokenPath)
+      : input.authMethod === "oauth-business" ||
+          (input.authMethod === "oauth-personal" && platform === "darwin")
+        ? readKeyringSecret
+        : Effect.undefined;
   let cached:
     | { fingerprint: string; account: string; accessToken: string; expiresAt: number }
     | undefined;
@@ -308,16 +328,6 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
       return { accessToken: nextAccessToken, account: nextAccount };
     });
 
-    const tokenMtime = (filePath: string) =>
-      fs.stat(filePath).pipe(
-        Effect.map((info) =>
-          Option.match(info.mtime, {
-            onNone: () => 0,
-            onSome: (date) => date.getTime(),
-          }),
-        ),
-        Effect.orElseSucceed(() => undefined),
-      );
     const [acpMtime, cliMtime] = yield* Effect.all(
       [tokenMtime(tokenPath), tokenMtime(cliTokenPath)],
       { concurrency: "unbounded" },
@@ -330,13 +340,7 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
       cached = undefined;
       // Non-macOS Google account instances bypass the shared keyring; on macOS, the 1.5 CLI
       // prefers an unlocked Keychain even when file storage is requested.
-      const stored =
-        cliMtime !== undefined
-          ? yield* fs.readFileString(cliTokenPath)
-          : input.authMethod === "oauth-business" ||
-              (input.authMethod === "oauth-personal" && platform === "darwin")
-            ? yield* readKeyringSecret
-            : undefined;
+      const stored = yield* readStoredCliToken(cliMtime);
       if (stored === undefined) {
         return makeUnavailableUsageLimits({
           checkedAt,
@@ -476,8 +480,25 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
       }),
     ),
   );
+  const accountEmail: Effect.Effect<string | undefined> =
+    input.authMethod === "oauth-personal" || input.authMethod === "oauth-business"
+      ? Effect.gen(function* () {
+          const [acpMtime, cliMtime] = yield* Effect.all(
+            [tokenMtime(tokenPath), tokenMtime(cliTokenPath)],
+            { concurrency: "unbounded" },
+          );
+          const useAcpToken =
+            acpMtime !== undefined && (cliMtime === undefined || acpMtime > cliMtime);
+          if (useAcpToken) return undefined;
+          const stored = yield* readStoredCliToken(cliMtime);
+          return stored === undefined
+            ? undefined
+            : Option.getOrUndefined(decodeTokenEmail(stored))?.id_token_email?.trim() || undefined;
+        }).pipe(Effect.orElseSucceed(() => undefined))
+      : Effect.undefined;
   return {
     probe,
+    accountEmail,
     clear: Effect.sync(() => {
       cached = undefined;
       generation++;
