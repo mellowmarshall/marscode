@@ -24,10 +24,11 @@ export function Sheet(props: SheetProps) {
     if (!props.dismissDisabled) setIsOpen(false);
   };
 
+  const initialDetent = props.initialDetent ?? 0.5;
   return (
     <FormSheet
       isOpen={isOpen}
-      detents={formSheetDetents(0.5, 0.9)}
+      detents={formSheetDetents(initialDetent, Math.max(initialDetent, 0.9))}
       prefersGrabberVisible
       preventNativeDismiss={props.dismissDisabled}
       // The header holds the close button, so the Duo needs no rail inside this sheet.

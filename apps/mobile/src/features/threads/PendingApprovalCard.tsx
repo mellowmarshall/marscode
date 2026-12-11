@@ -108,7 +108,7 @@ export function PendingApprovalCard(props: PendingApprovalCardProps) {
       </Text>
       {props.approval.detail ? (
         useDetailBox ? (
-          <View className="max-h-48 rounded-xl border border-border bg-subtle">
+          <View className="max-h-44 rounded-xl border border-border bg-subtle">
             <ScrollView
               nestedScrollEnabled
               keyboardShouldPersistTaps="handled"

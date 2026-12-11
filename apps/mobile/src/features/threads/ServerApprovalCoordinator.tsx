@@ -129,16 +129,17 @@ export function ServerApprovalCoordinator(props: ServerApprovalCoordinatorProps)
     return (
       <View
         pointerEvents="box-none"
-        className="absolute inset-x-0 items-center px-4"
-        style={{ bottom: Math.max(insets.bottom, 12) + 12 }}
+        className="absolute inset-x-0 items-start px-4"
+        style={{ bottom: Math.max(insets.bottom, 12) + 92 }}
       >
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={gt`Open pending server approvals`}
           onPress={handleReopen}
-          className="flex-row items-center gap-2 rounded-full border border-warning-border bg-warning px-4 py-2.5 active:opacity-80"
+          style={{ minHeight: 48 }}
+          className="max-w-[58%] flex-row items-center gap-2 rounded-full border border-warning-border bg-warning px-4 py-3 shadow-sm active:opacity-80"
         >
-          <Text className="font-t3-bold text-xs text-warning-foreground">
+          <Text numberOfLines={1} className="font-t3-bold text-xs text-warning-foreground">
             {gt`${plural(
               { count: total },
               {
@@ -153,10 +154,11 @@ export function ServerApprovalCoordinator(props: ServerApprovalCoordinatorProps)
   }
 
   return (
-    <Sheet title={gt`Server approval`} onClose={handleMinimize}>
+    <Sheet title={gt`Server approval`} initialDetent={0.9} onClose={handleMinimize}>
       <ScrollView
         keyboardShouldPersistTaps="handled"
-        contentContainerClassName="gap-3 px-4 pb-8 pt-2"
+        contentContainerClassName="gap-2.5 px-4 pt-2"
+        contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 16) + 24 }}
       >
         <View className="flex-row items-center justify-between gap-2 rounded-2xl border border-border bg-card px-3.5 py-2.5">
           <View className="min-w-0 flex-1 gap-0.5">
