@@ -1,4 +1,5 @@
 import { createChildThreadApprovalsAtom } from "@t3tools/client-runtime/state/thread-requests";
+import { createGlobalServerApprovalsAtom } from "../features/threads/serverApprovalQueue";
 import { useAtomValue } from "@effect/atom-react";
 import {
   createEnvironmentThreadDetailAtoms,
@@ -66,6 +67,10 @@ export const steadyNavigationThreadShellsAtom = createEnvironmentThreadShellAtom
 }).navigationThreadShellsAtom;
 export const childThreadApprovalsAtom = createChildThreadApprovalsAtom({
   childThreadInputsAtom: environmentThreadShells.childThreadInputsAtom,
+  pendingRequestsAtom: environmentThreadDetails.pendingRequestsAtom,
+});
+export const globalServerApprovalsAtom = createGlobalServerApprovalsAtom({
+  threadShellsAtom: environmentThreadShells.threadShellsAtom,
   pendingRequestsAtom: environmentThreadDetails.pendingRequestsAtom,
 });
 

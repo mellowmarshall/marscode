@@ -25,6 +25,8 @@ import { DEFAULT_HOSTED_APP_URL } from "@t3tools/shared/connectAuth";
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { ProjectChipIconRasterizer } from "./native/ProjectChipIconImages";
 import { ThreadArrangementHost } from "./features/threads/ThreadArrangementSheet";
+import { ServerApprovalCoordinator } from "./features/threads/ServerApprovalCoordinator";
+import { setActiveApprovalRoutePathname } from "./features/threads/serverApprovalQueue";
 import * as Dialog from "./components/ui/Dialog";
 import { CloudAuthProvider } from "./features/cloud/CloudAuthProvider";
 import { prepareNativeShowcaseCapture } from "./features/showcase/nativeShowcaseScene";
@@ -191,7 +193,9 @@ function handleNavigationStateChange(state: NavigationState | undefined): void {
   if (!state) return;
   // A launch that opens another route has no Home rows for the splash to wait for.
   if (state.routes[state.index]?.name !== "Home") settleLaunchSplashHomeRows();
-  setAgentNotificationPathname(workspaceLocationFromState(state).pathname);
+  const workspacePathname = workspaceLocationFromState(state).pathname;
+  setAgentNotificationPathname(workspacePathname);
+  setActiveApprovalRoutePathname(workspacePathname);
   recordAppShortcutNavigationState(state);
   pruneNewTaskFlowStates(state);
   pruneNewTaskBranchCheckouts(state);
@@ -326,6 +330,7 @@ function AppContent() {
                 />
                 <Dialog.Host />
                 <ThreadArrangementHost />
+                <ServerApprovalCoordinator onOpenThread={linkToAppPath} />
                 <ProjectChipIconRasterizer />
               </NativeLayoutMetricsProvider>
             </GlobalVoiceInputControl>

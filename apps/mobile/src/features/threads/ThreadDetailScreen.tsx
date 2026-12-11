@@ -88,6 +88,7 @@ import {
   useCallback,
   useEffect,
   useEffectEvent,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -182,7 +183,8 @@ import type {
   ThreadFeedLatestRun,
 } from "../../lib/threadActivity";
 import { threadFeedEntryMatchesSource } from "../../lib/threadActivity";
-import { PendingApprovalCard } from "./PendingApprovalCard";
+import { omitActivePendingApprovalRows } from "./approvalFeedFilter";
+import { PendingApprovalQueue } from "./PendingApprovalQueue";
 import { ComposerErrorNotice } from "./ComposerErrorNotice";
 import { ManagedRuntimeModeNotice } from "./ManagedRuntimeModeNotice";
 import { FreshSessionNotice } from "./FreshSessionNotice";
@@ -926,7 +928,10 @@ function ThreadDetailBody(
     agentsSegment !== null ||
     devicePreviewCount > 0 ||
     browserTabs.tabs.length > 0;
-  const selectedThreadFeed = props.selectedThreadFeed;
+  const selectedThreadFeed = useMemo(
+    () => omitActivePendingApprovalRows(props.selectedThreadFeed, props.activePendingApprovals),
+    [props.selectedThreadFeed, props.activePendingApprovals],
+  );
   // A palette message result opens the thread at that message: earlier
   // history loads until the message is in the feed, which then scrolls to it.
   const jumpMessageId = useSyncExternalStore(subscribeThreadMessageJump, () =>
@@ -1585,7 +1590,7 @@ function ThreadDetailBody(
                     threadId={props.selectedThread.id}
                     detailRef={props.selectedThreadDetailRef}
                     workspaceRoot={props.threadCwd}
-                    feed={props.selectedThreadFeed}
+                    feed={selectedThreadFeed}
                     pendingHandoff={props.pendingHandoff}
                     statusLines={statusLines}
                     worktreeSetup={props.worktreeSetup}
@@ -1872,7 +1877,7 @@ function ThreadDetailBody(
                         />
                       </Animated.View>
                     ) : null}
-                    {props.activePendingApproval || props.activePendingUserInput ? (
+                    {props.activePendingApprovals.length > 0 || props.activePendingUserInput ? (
                       <Animated.View
                         className="shrink-0 gap-3 px-4 pb-3"
                         style={
@@ -1888,20 +1893,15 @@ function ThreadDetailBody(
                         entering={FadeInDown.duration(220)}
                         exiting={FadeOut.duration(140)}
                       >
-                        {props.activePendingApproval ? (
-                          <Animated.ScrollView
-                            key={props.activePendingApproval.requestId}
-                            style={approvalHeightStyle}
-                            keyboardShouldPersistTaps="handled"
-                            nestedScrollEnabled
-                          >
-                            <PendingApprovalCard
-                              canOperateThread={props.canOperateThread}
-                              approval={props.activePendingApproval}
-                              respondingApprovalId={props.respondingApprovalId}
-                              onRespond={props.onRespondToApproval}
-                            />
-                          </Animated.ScrollView>
+                        {props.activePendingApprovals.length > 0 ? (
+                          <PendingApprovalQueue
+                            environmentId={props.environmentId}
+                            canOperateThread={props.canOperateThread}
+                            approvals={props.activePendingApprovals}
+                            respondingApprovalId={props.respondingApprovalId}
+                            onRespond={props.onRespondToApproval}
+                            scrollViewStyle={approvalHeightStyle}
+                          />
                         ) : null}
                         {props.activePendingUserInput ? (
                           <PendingUserInputCard

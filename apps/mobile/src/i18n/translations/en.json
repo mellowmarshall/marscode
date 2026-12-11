@@ -221,6 +221,14 @@
   "8e4409d2062d8f3d": "Could not get a pairing code there",
   "123b603bb41f3798": "Could not link",
   "778771cda9fabf61": "a machine",
+  "0f383e3376d7de0b": ["Checking access on ", ["target"], "…"],
+  "375a5129f8602c27": [["target"], " is turned off in this app."],
+  "99cddd640ca89e9f": "Turn it on to link without a pairing code.",
+  "36f90da0385c22bf": ["Connecting to ", ["target"], "…"],
+  "a225a064cdcfc41a": [["target"], " has not approved this device yet."],
+  "9a0dec0467a9d35e": ["Could not connect to ", ["target"], "."],
+  "308d0f4d21435be5": [["target"], " is not online in T3 Code."],
+  "8b02d3cdb4d6ac64": "Start T3 Code there, then reconnect to link without a pairing code.",
   "3286abe604774ebb": "Waiting for an answer in the original thread",
   "c2214771bde36125": "Linked a machine",
   "2cf067643b7be5e5": ["Linked ", ["target"]],
@@ -9536,6 +9544,7 @@
   "098016eeb5240d42": "Coalesce key template",
   "5984e018661f9cab": "Coalesce window (seconds, 10–3600)",
   "c5e83111413c49b7": "Minutes between runs",
+  "c582e63ceef6b938": "Gate script (optional)",
   "c1f15438a2629bc7": "Enabled",
   "6fd2a4b4beb6fdc4": "Task enabled",
   "bfea440b9c1f4c9d": "Save changes",
@@ -9590,6 +9599,7 @@
   "a5bbe09b0c89d86c": "Coalescing runs the latest payload when the window from the first delivery closes. Empty keys run normally.",
   "0e2233fb297f7c07": "Intervals must be at least 1 minute. Update this interval before saving.",
   "5910fee0e62286fd": "This task previously ran more than once per minute. Saving requires an interval of at least 1 minute.",
+  "b751a2090c6d9411": "Runs before each scheduled run. The agent starts only if it exits 0.",
   "831c6136a8c83755": "Time uses the environment's time zone, which may differ from your phone's.",
   "377aa4ea24aa0c3b": "Save the task to get its webhook URL.",
   "b10990191d5d5b76": "Signature check configured on desktop/web.",
@@ -9942,6 +9952,8 @@
   "9689e15f797be904": "pair",
   "e1bd85c4f298dc02": "add environment",
   "b7fb5519c4fee282": "remote",
+  "90e1ef609e516583": "linked environments",
+  "a9030c9eba6d00fd": "link machine",
   "5de16c52eebfced6": "push",
   "5cd5f0f321150acb": "alerts",
   "c72e241accfe5c70": "live activity",
@@ -10043,8 +10055,6 @@
   "e1bf0806ee9ffbe2": "submodules",
   "8256c42ae74786f2": "start from remote",
   "6200e29a6517a89e": "beta",
-  "90e1ef609e516583": "linked environments",
-  "a9030c9eba6d00fd": "link machine",
   "ff10e831e3611536": "fast worktree checkout",
   "1760c55a7a195c2c": "clone cache",
   "fcac476519a8afec": "agent feedback",
@@ -10256,8 +10266,11 @@
   "3aea27773d2ebc38": "Another address…",
   "299defa04a3b0fa0": "Link a machine this app does not know, by its https or Tailscale address.",
   "d2a1bf41151c3ed6": "Paste the code",
+  "ed38905fcb789a13": ["Your session on ", ["targetName"], " cannot create pairing codes."],
   "27c5912abdd81aef": "Use this link",
   "b99a1372e730f8ce": "Link",
+  "3736b4f57bef5d72": "Turn on",
+  "1ea17acfdb86b419": "Use a pairing code instead",
   "f5416717675d12c3": "Linked",
   "481373fbd4042755": "Only a session that manages access here can answer this.",
   "a5df4321e1820773": "Agents here can then launch, message and wait on threads there. It appears under Authorized clients in that machine's Sharing & access, where it can be revoked.",
@@ -10405,11 +10418,9 @@
   "247271111f0b1553": ["Sign in to ", ["server"]],
   "22061afc7cad5f74": "Address of the page your browser opened",
   "08ace06c89b1257e": "Finish sign-in",
-  "702686f194689cec": "Don't ask again",
   "688280f8a1e75025": "Turn off",
   "6a8ce5846e51d3bd": ["Turn off ", ["server"], " for agents in T3 Code"],
-  "2f534072153fe558": "Turned off",
-  "a10f79215faceff5": [["preview"], ", turned off"],
+  "702686f194689cec": "Don't ask again",
   "8aecbd38f1facf71": "Approve access in your browser. It then opens a page that may not load: copy that page's address and paste it here.",
   "84b2622c626d0b01": "Subagent work",
   "91d4bb5c268624f3": "Refresh",
@@ -10534,9 +10545,25 @@
   "24f078c46b1fd531": "Allow session",
   "92c2bd8b839ab9ac": "Decline",
   "3b920b9d4a91546f": "Expired",
+  "3f1f872e17bcf5f0": "Server approval needed",
   "3554fbab5a8480ce": "Approval needed",
   "a5060e6a344b5097": "The provider process for this request is no longer available. Interrupt or restart the run to continue.",
+  "403a9f5d7c88d733": "This connection lacks permission to respond to server approvals.",
   "72eea7fa7943b0d7": "This connection cannot respond to approvals.",
+  "8a1f9bbe21d7c3c8": "Previous",
+  "5eb8c8980296dbfb": "Next",
+  "12036f17e8f402f9": [
+    "Approval ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " of ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
   "87b0fa38f9b4a6f9": "Stop",
   "6f4adb92c63e4dd7": [
     [
@@ -10620,17 +10647,28 @@
   "7a107d22578ec4fd": [["label"], " reference in ", ["source"]],
   "22aa380db6f12f31": "Save securely",
   "11635de46626cc0f": "Decline",
-  "82da957e7e4f0b27": "Could not stop workflow",
-  "00dc6c25d399e444": "Could not stop agent",
-  "6de8e51516a62beb": ["Stopping workflow ", ["label"]],
-  "008cfd4cecc13fd4": ["Stop workflow ", ["label"]],
-  "c601a451642efad7": ["Stopping agent ", ["label"]],
-  "30fce0881e60f363": ["Stop agent ", ["label"]],
-  "2cbc00fbd0a5f4eb": "Stop workflow?",
-  "db2eeccf47a34fa3": "Stop agent?",
-  "70bba14fec24ad1c": ["Every running agent in ", ["label"], " stops."],
-  "fac83bd7643624dd": ["Stop ", ["label"], "?"],
-  "dbdf2bf688ab29ef": "Stop",
+  "b0cc5296847a34c3": "Open pending server approvals",
+  "6fbf378614e49419": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " pending server approval"],
+        "other": [["count"], " pending server approvals"]
+      }
+    ]
+  ],
+  "de4911371fa4e7d6": "Server approval",
+  "7a101aceb8045610": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " running"],
+        "other": [["count"], " running"]
+      }
+    ]
+  ],
   "721cb639ea5ceb9c": "Provider-managed agent. Its work appears in the transcript.",
   "80c7d5ba3fa1bc47": "Opens this agent's thread",
   "1d6d80b2f96bbc4e": ["Opens a read-only view of this agent's thread on ", ["label"]],
@@ -11300,6 +11338,7 @@
   "7d74a624fd65f8a2": "Long press to copy.",
   "5bc8a1e94c73fec7": [["preview"], ", tool call failed"],
   "8c619cae0c6c6a08": [["preview"], ", signed in"],
+  "a10f79215faceff5": [["preview"], ", turned off"],
   "366f45c9a43941f7": "Opens this agent's thread. Long press to copy.",
   "ab6c733017464571": "Opens the sign-in. Long press to copy.",
   "27846e85774afe71": "Double tap to hide full details. Long press to copy.",
@@ -11326,6 +11365,7 @@
   ],
   "e7588632064e0364": "Copied",
   "83be7aade7ff6360": "Signed in",
+  "2f534072153fe558": "Turned off",
   "ec21b232e0eacd4a": "Sign in",
   "fb0dd04bced1d557": "Show less",
   "44ac2acedecb3119": "Show full script",
@@ -11425,6 +11465,17 @@
   "e83195b8efce45d6": "The side chat is no longer available.",
   "9f2c6d51d49ab51c": "Could not set the side chat's permission mode.",
   "ca4a81232e0343af": "Could not send the side chat message.",
+  "82da957e7e4f0b27": "Could not stop workflow",
+  "00dc6c25d399e444": "Could not stop agent",
+  "6de8e51516a62beb": ["Stopping workflow ", ["label"]],
+  "008cfd4cecc13fd4": ["Stop workflow ", ["label"]],
+  "c601a451642efad7": ["Stopping agent ", ["label"]],
+  "30fce0881e60f363": ["Stop agent ", ["label"]],
+  "2cbc00fbd0a5f4eb": "Stop workflow?",
+  "db2eeccf47a34fa3": "Stop agent?",
+  "70bba14fec24ad1c": ["Every running agent in ", ["label"], " stops."],
+  "fac83bd7643624dd": ["Stop ", ["label"], "?"],
+  "dbdf2bf688ab29ef": "Stop",
   "5661986afecc9e5e": "Steer · waiting to be read",
   "270bc6ec122a3a2f": "Steer waiting for the agent to read it after the running command finishes",
   "f79d0bbc0cdc88f6": "Steer",
@@ -12390,28 +12441,5 @@
   "729aee320c60dae6": "Hide all",
   "85e05be6a9ae3c23": "Zen",
   "9ef3a733ac26bb62": "Tool calls in chat",
-  "8d545d54c0a9e950": "Hide the commands, edits, and searches agents run. Hide successful keeps failures. Zen shows only final answers. Approvals, questions, and errors always show.",
-  "7a101aceb8045610": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " running"],
-        "other": [["count"], " running"]
-      }
-    ]
-  ],
-  "c582e63ceef6b938": "Gate script (optional)",
-  "b751a2090c6d9411": "Runs before each scheduled run. The agent starts only if it exits 0.",
-  "3736b4f57bef5d72": "Turn on",
-  "ed38905fcb789a13": ["Your session on ", ["targetName"], " cannot create pairing codes."],
-  "1ea17acfdb86b419": "Use a pairing code instead",
-  "0f383e3376d7de0b": ["Checking access on ", ["target"], "…"],
-  "375a5129f8602c27": [["target"], " is turned off in this app."],
-  "99cddd640ca89e9f": "Turn it on to link without a pairing code.",
-  "36f90da0385c22bf": ["Connecting to ", ["target"], "…"],
-  "a225a064cdcfc41a": [["target"], " has not approved this device yet."],
-  "9a0dec0467a9d35e": ["Could not connect to ", ["target"], "."],
-  "308d0f4d21435be5": [["target"], " is not online in T3 Code."],
-  "8b02d3cdb4d6ac64": "Start T3 Code there, then reconnect to link without a pairing code."
+  "8d545d54c0a9e950": "Hide the commands, edits, and searches agents run. Hide successful keeps failures. Zen shows only final answers. Approvals, questions, and errors always show."
 }

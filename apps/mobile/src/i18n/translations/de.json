@@ -245,6 +245,14 @@
   "8e4409d2062d8f3d": "Dort konnte kein Kopplungscode erstellt werden",
   "123b603bb41f3798": "Verknüpfen fehlgeschlagen",
   "778771cda9fabf61": "einen Rechner",
+  "0f383e3376d7de0b": ["Zugriff auf ", ["target"], " wird geprüft…"],
+  "375a5129f8602c27": [["target"], " ist in dieser App ausgeschaltet."],
+  "99cddd640ca89e9f": "Einschalten, um ohne Kopplungscode zu verknüpfen.",
+  "36f90da0385c22bf": ["Verbindung zu ", ["target"], " wird hergestellt…"],
+  "a225a064cdcfc41a": [["target"], " hat dieses Gerät noch nicht genehmigt."],
+  "9a0dec0467a9d35e": ["Verbindung zu ", ["target"], " konnte nicht hergestellt werden."],
+  "308d0f4d21435be5": [["target"], " ist in T3 Code nicht online."],
+  "8b02d3cdb4d6ac64": "Starte T3 Code dort und verbinde dich neu, um ohne Kopplungscode zu verknüpfen.",
   "3286abe604774ebb": "Wartet auf eine Antwort im ursprünglichen Thread",
   "c2214771bde36125": "Rechner verknüpft",
   "2cf067643b7be5e5": [["target"], " verknüpft"],
@@ -9740,6 +9748,7 @@
   "098016eeb5240d42": "Vorlage für Zusammenfassungsschlüssel",
   "5984e018661f9cab": "Zusammenfassungsfenster (Sekunden, 10–3600)",
   "c5e83111413c49b7": "Minuten zwischen Ausführungen",
+  "c582e63ceef6b938": "Gate-Skript (optional)",
   "c1f15438a2629bc7": "Aktiviert",
   "6fd2a4b4beb6fdc4": "Aufgabe aktiviert",
   "bfea440b9c1f4c9d": "Änderungen speichern",
@@ -9794,6 +9803,7 @@
   "a5bbe09b0c89d86c": "Beim Zusammenfassen wird die neueste Payload ausgeführt, wenn das Zeitfenster ab der ersten Zustellung endet. Leere Schlüssel werden normal ausgeführt.",
   "0e2233fb297f7c07": "Intervalle müssen mindestens 1 Minute betragen. Passe dieses Intervall vor dem Speichern an.",
   "5910fee0e62286fd": "Diese Aufgabe lief bisher mehr als einmal pro Minute. Zum Speichern ist ein Intervall von mindestens 1 Minute nötig.",
+  "b751a2090c6d9411": "Läuft vor jedem geplanten Lauf. Der Agent startet nur, wenn es mit 0 endet.",
   "831c6136a8c83755": "Die Uhrzeit verwendet die Zeitzone der Umgebung, die von der deines Smartphones abweichen kann.",
   "377aa4ea24aa0c3b": "Speichere die Aufgabe, um ihre Webhook-URL zu erhalten.",
   "b10990191d5d5b76": "Signaturprüfung auf Desktop/Web konfiguriert.",
@@ -10156,6 +10166,8 @@
   "9689e15f797be904": "koppeln",
   "e1bd85c4f298dc02": "umgebung hinzufügen",
   "b7fb5519c4fee282": "Remote",
+  "90e1ef609e516583": "verknüpfte umgebungen",
+  "a9030c9eba6d00fd": "rechner verknüpfen",
   "5de16c52eebfced6": "push",
   "5cd5f0f321150acb": "benachrichtigungen",
   "c72e241accfe5c70": "live-aktivität",
@@ -10257,8 +10269,6 @@
   "e1bf0806ee9ffbe2": "submodule",
   "8256c42ae74786f2": "vom remote starten",
   "6200e29a6517a89e": "beta",
-  "90e1ef609e516583": "verknüpfte umgebungen",
-  "a9030c9eba6d00fd": "rechner verknüpfen",
   "ff10e831e3611536": "schneller worktree-checkout",
   "1760c55a7a195c2c": "klon-cache",
   "fcac476519a8afec": "agenten-feedback",
@@ -10476,8 +10486,15 @@
   "3aea27773d2ebc38": "Andere Adresse…",
   "299defa04a3b0fa0": "Verknüpfe einen Rechner, den diese App nicht kennt, über seine https- oder Tailscale-Adresse.",
   "d2a1bf41151c3ed6": "Code einfügen",
+  "ed38905fcb789a13": [
+    "Deine Sitzung auf ",
+    ["targetName"],
+    " kann keine Kopplungscodes erstellen."
+  ],
   "27c5912abdd81aef": "Diesen Link verwenden",
   "b99a1372e730f8ce": "Verknüpfen",
+  "3736b4f57bef5d72": "Einschalten",
+  "1ea17acfdb86b419": "Stattdessen einen Kopplungscode verwenden",
   "f5416717675d12c3": "Verknüpft",
   "481373fbd4042755": "Nur eine Sitzung, die hier den Zugriff verwaltet, kann darauf antworten.",
   "a5df4321e1820773": "Agenten hier können dort dann Threads starten, ihnen Nachrichten senden und auf sie warten. Sie erscheint unter „Autorisierte Clients“ in „Freigabe & Zugriff“ dieses Rechners und kann dort widerrufen werden.",
@@ -10625,11 +10642,9 @@
   "247271111f0b1553": ["Bei ", ["server"], " anmelden"],
   "22061afc7cad5f74": "Adresse der Seite, die dein Browser geöffnet hat",
   "08ace06c89b1257e": "Anmeldung abschließen",
-  "702686f194689cec": "Nicht mehr fragen",
   "688280f8a1e75025": "Deaktivieren",
   "6a8ce5846e51d3bd": [["server"], " für Agenten in T3 Code deaktivieren"],
-  "2f534072153fe558": "Deaktiviert",
-  "a10f79215faceff5": [["preview"], ", deaktiviert"],
+  "702686f194689cec": "Nicht mehr fragen",
   "8aecbd38f1facf71": "Erlaube den Zugriff in deinem Browser. Danach öffnet er eine Seite, die vielleicht nicht lädt: Kopiere die Adresse dieser Seite und füge sie hier ein.",
   "84b2622c626d0b01": "Arbeit der Subagenten",
   "91d4bb5c268624f3": "Aktualisieren",
@@ -10757,9 +10772,25 @@
   "24f078c46b1fd531": "Für die Sitzung erlauben",
   "92c2bd8b839ab9ac": "Ablehnen",
   "3b920b9d4a91546f": "Expired",
+  "3f1f872e17bcf5f0": "Servergenehmigung erforderlich",
   "3554fbab5a8480ce": "Genehmigung erforderlich",
   "a5060e6a344b5097": "Der Anbieterprozess für diese Anfrage ist nicht mehr verfügbar. Unterbrich den Lauf oder starte ihn neu, um fortzufahren.",
+  "403a9f5d7c88d733": "Diese Verbindung hat keine Berechtigung, auf Servergenehmigungen zu antworten.",
   "72eea7fa7943b0d7": "Diese Verbindung kann nicht auf Genehmigungsanfragen antworten.",
+  "8a1f9bbe21d7c3c8": "Zurück",
+  "5eb8c8980296dbfb": "Weiter",
+  "12036f17e8f402f9": [
+    "Genehmigung ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " von ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
   "87b0fa38f9b4a6f9": "Stoppen",
   "6f4adb92c63e4dd7": [
     [
@@ -10843,17 +10874,28 @@
   "7a107d22578ec4fd": ["Referenz für ", ["label"], " in ", ["source"]],
   "22aa380db6f12f31": "Sicher speichern",
   "11635de46626cc0f": "Ablehnen",
-  "82da957e7e4f0b27": "Workflow konnte nicht gestoppt werden",
-  "00dc6c25d399e444": "Agent konnte nicht gestoppt werden",
-  "6de8e51516a62beb": ["Workflow ", ["label"], " wird gestoppt"],
-  "008cfd4cecc13fd4": ["Workflow ", ["label"], " stoppen"],
-  "c601a451642efad7": ["Agent ", ["label"], " wird gestoppt"],
-  "30fce0881e60f363": ["Agent ", ["label"], " stoppen"],
-  "2cbc00fbd0a5f4eb": "Workflow stoppen?",
-  "db2eeccf47a34fa3": "Agent stoppen?",
-  "70bba14fec24ad1c": ["Alle laufenden Agenten in ", ["label"], " werden gestoppt."],
-  "fac83bd7643624dd": [["label"], " stoppen?"],
-  "dbdf2bf688ab29ef": "Stoppen",
+  "b0cc5296847a34c3": "Ausstehende Servergenehmigungen öffnen",
+  "6fbf378614e49419": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " ausstehende Servergenehmigung"],
+        "other": [["count"], " ausstehende Servergenehmigungen"]
+      }
+    ]
+  ],
+  "de4911371fa4e7d6": "Servergenehmigung",
+  "7a101aceb8045610": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " läuft"],
+        "other": [["count"], " laufen"]
+      }
+    ]
+  ],
   "721cb639ea5ceb9c": "Vom Anbieter verwalteter Agent. Seine Arbeit erscheint im Transkript.",
   "80c7d5ba3fa1bc47": "Öffnet den Thread dieses Agenten",
   "1d6d80b2f96bbc4e": [
@@ -11542,6 +11584,7 @@
   "7d74a624fd65f8a2": "Lange drücken zum Kopieren.",
   "5bc8a1e94c73fec7": [["preview"], ", Tool-Aufruf fehlgeschlagen"],
   "8c619cae0c6c6a08": [["preview"], ", angemeldet"],
+  "a10f79215faceff5": [["preview"], ", deaktiviert"],
   "366f45c9a43941f7": "Öffnet den Thread dieses Agenten. Lange drücken zum Kopieren.",
   "ab6c733017464571": "Öffnet die Anmeldung. Lange drücken zum Kopieren.",
   "27846e85774afe71": "Doppeltippen, um alle Details auszublenden. Lange drücken zum Kopieren.",
@@ -11568,6 +11611,7 @@
   ],
   "e7588632064e0364": "Kopiert",
   "83be7aade7ff6360": "Angemeldet",
+  "2f534072153fe558": "Deaktiviert",
   "ec21b232e0eacd4a": "Anmelden",
   "fb0dd04bced1d557": "Weniger anzeigen",
   "44ac2acedecb3119": "Vollständiges Skript anzeigen",
@@ -11667,6 +11711,17 @@
   "e83195b8efce45d6": "Der Nebenchat ist nicht mehr verfügbar.",
   "9f2c6d51d49ab51c": "Der Berechtigungsmodus des Nebenchats konnte nicht festgelegt werden.",
   "ca4a81232e0343af": "Die Nachricht des Nebenchats konnte nicht gesendet werden.",
+  "82da957e7e4f0b27": "Workflow konnte nicht gestoppt werden",
+  "00dc6c25d399e444": "Agent konnte nicht gestoppt werden",
+  "6de8e51516a62beb": ["Workflow ", ["label"], " wird gestoppt"],
+  "008cfd4cecc13fd4": ["Workflow ", ["label"], " stoppen"],
+  "c601a451642efad7": ["Agent ", ["label"], " wird gestoppt"],
+  "30fce0881e60f363": ["Agent ", ["label"], " stoppen"],
+  "2cbc00fbd0a5f4eb": "Workflow stoppen?",
+  "db2eeccf47a34fa3": "Agent stoppen?",
+  "70bba14fec24ad1c": ["Alle laufenden Agenten in ", ["label"], " werden gestoppt."],
+  "fac83bd7643624dd": [["label"], " stoppen?"],
+  "dbdf2bf688ab29ef": "Stoppen",
   "5661986afecc9e5e": "Umlenkung · wartet darauf, gelesen zu werden",
   "270bc6ec122a3a2f": "Umlenkung wartet darauf, dass der Agent sie nach Ende des laufenden Befehls liest",
   "f79d0bbc0cdc88f6": "Umlenkung",
@@ -12639,32 +12694,5 @@
   "729aee320c60dae6": "Alle ausblenden",
   "85e05be6a9ae3c23": "Zen",
   "9ef3a733ac26bb62": "Tool-Aufrufe im Chat",
-  "8d545d54c0a9e950": "Die Befehle, Bearbeitungen und Suchen ausblenden, die Agenten ausführen. „Erfolgreiche ausblenden“ behält Fehler. „Zen“ zeigt nur endgültige Antworten. Genehmigungen, Fragen und Fehler werden immer angezeigt.",
-  "7a101aceb8045610": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " läuft"],
-        "other": [["count"], " laufen"]
-      }
-    ]
-  ],
-  "c582e63ceef6b938": "Gate-Skript (optional)",
-  "b751a2090c6d9411": "Läuft vor jedem geplanten Lauf. Der Agent startet nur, wenn es mit 0 endet.",
-  "3736b4f57bef5d72": "Einschalten",
-  "ed38905fcb789a13": [
-    "Deine Sitzung auf ",
-    ["targetName"],
-    " kann keine Kopplungscodes erstellen."
-  ],
-  "1ea17acfdb86b419": "Stattdessen einen Kopplungscode verwenden",
-  "0f383e3376d7de0b": ["Zugriff auf ", ["target"], " wird geprüft…"],
-  "375a5129f8602c27": [["target"], " ist in dieser App ausgeschaltet."],
-  "99cddd640ca89e9f": "Einschalten, um ohne Kopplungscode zu verknüpfen.",
-  "36f90da0385c22bf": ["Verbindung zu ", ["target"], " wird hergestellt…"],
-  "a225a064cdcfc41a": [["target"], " hat dieses Gerät noch nicht genehmigt."],
-  "9a0dec0467a9d35e": ["Verbindung zu ", ["target"], " konnte nicht hergestellt werden."],
-  "308d0f4d21435be5": [["target"], " ist in T3 Code nicht online."],
-  "8b02d3cdb4d6ac64": "Starte T3 Code dort und verbinde dich neu, um ohne Kopplungscode zu verknüpfen."
+  "8d545d54c0a9e950": "Die Befehle, Bearbeitungen und Suchen ausblenden, die Agenten ausführen. „Erfolgreiche ausblenden“ behält Fehler. „Zen“ zeigt nur endgültige Antworten. Genehmigungen, Fragen und Fehler werden immer angezeigt."
 }

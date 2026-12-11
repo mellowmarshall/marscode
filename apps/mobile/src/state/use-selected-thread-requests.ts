@@ -37,6 +37,7 @@ import {
 import { useSelectedThreadPendingRequests } from "./use-thread-detail";
 import { useThreadSelection } from "./use-thread-selection";
 import { useAtomCommand } from "./use-atom-command";
+import { canRespondToApprovalRequest } from "../features/threads/approvalPermissions";
 import { readEnvironmentScope } from "./session";
 
 const EMPTY_PENDING_REQUESTS: PendingThreadRequests = { approvals: [], userInputs: [] };
@@ -174,7 +175,7 @@ export function useSelectedThreadRequests() {
   ) => {
     if (
       !selectedThreadShell ||
-      !readEnvironmentScope(selectedThreadShell.environmentId, AuthOrchestrationOperateScope)
+      !canRespondToApprovalRequest(selectedThreadShell.environmentId, requestId)
     ) {
       return;
     }
