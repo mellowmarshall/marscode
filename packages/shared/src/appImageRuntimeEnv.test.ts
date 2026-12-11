@@ -23,6 +23,16 @@ describe("stripAppImageRuntimeEnv", () => {
       XDG_DATA_DIRS: "/usr/share",
       KEEP: "1",
     });
+    for (const key of [
+      "APPIMAGE",
+      "APPDIR",
+      "ARGV0",
+      "OWD",
+      "LD_LIBRARY_PATH",
+      "GSETTINGS_SCHEMA_DIR",
+    ]) {
+      expect(scrubbed).toHaveProperty(key, undefined);
+    }
   });
 
   it("strips stale own-app AppImage mounts even after APPIMAGE and APPDIR were cleared", () => {
@@ -37,6 +47,8 @@ describe("stripAppImageRuntimeEnv", () => {
       XDG_DATA_DIRS: "/usr/share",
       PATH: "/usr/bin",
     });
+    expect(scrubbed).toHaveProperty("LD_LIBRARY_PATH", undefined);
+    expect(scrubbed).toHaveProperty("GSETTINGS_SCHEMA_DIR", undefined);
   });
 
   it("leaves unrelated env and non-app mounts untouched when outside an AppImage", () => {

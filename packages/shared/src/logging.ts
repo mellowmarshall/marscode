@@ -116,7 +116,10 @@ export class RotatingFileSink {
     try {
       const oldest = this.withSuffix(this.maxFiles);
       if (NodeFS.existsSync(oldest)) {
-        NodeFS.rmSync(oldest, { force: true });
+        NodeFS.rmSync(oldest, {
+          force: true,
+          ...(NodeFS.lstatSync(oldest).isDirectory() ? { recursive: true } : {}),
+        });
       }
 
       for (let index = this.maxFiles - 1; index >= 1; index -= 1) {
@@ -230,7 +233,13 @@ export const makeAsyncRotatingFileSink = Effect.fnUntraced(function* (
   let currentSize = yield* readSize;
   const semaphore = yield* Semaphore.make(1);
   const rotate = Effect.gen(function* () {
-    yield* fs.remove(`${options.filePath}.${options.maxFiles}`, { force: true });
+    const oldest = `${options.filePath}.${options.maxFiles}`;
+    if (yield* fs.exists(oldest)) {
+      const isDirectory = yield* fs
+        .lstat(oldest)
+        .pipe(Effect.map((stat) => stat.type === "Directory"));
+      yield* fs.remove(oldest, { force: true, ...(isDirectory ? { recursive: true } : {}) });
+    }
     for (let index = options.maxFiles - 1; index >= 1; index--) {
       const source = `${options.filePath}.${index}`;
       if (yield* fs.exists(source)) yield* fs.rename(source, `${options.filePath}.${index + 1}`);
