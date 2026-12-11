@@ -8519,8 +8519,12 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                     read.value.lines,
                     transcriptMetadata,
                   );
+                  const liveTarget = {
+                    ...target,
+                    stopRequestedAt: workflowStopRequestedAt.get(taskId),
+                  };
                   for (const line of read.value.lines) {
-                    if (yield* projectSubagentTranscriptLine(target, line)) textShown = true;
+                    if (yield* projectSubagentTranscriptLine(liveTarget, line)) textShown = true;
                     turnEnded = isClaudeTranscriptTurnEnd(line);
                   }
                   // A line longer than the cap can't advance; stop rather than spin.
