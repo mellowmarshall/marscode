@@ -12606,5 +12606,7 @@
       "plural",
       { "one": [["count"], " en ejecución"], "other": [["count"], " en ejecución"] }
     ]
-  ]
+  ],
+  "c582e63ceef6b938": "Script de control (opcional)",
+  "b751a2090c6d9411": "Se ejecuta antes de cada ejecución programada. El agente solo empieza si termina con 0."
 }

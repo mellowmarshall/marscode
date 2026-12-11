@@ -12598,5 +12598,7 @@
       "plural",
       { "one": [["count"], " em execução"], "other": [["count"], " em execução"] }
     ]
-  ]
+  ],
+  "c582e63ceef6b938": "Script de verificação (opcional)",
+  "b751a2090c6d9411": "Executa antes de cada execução agendada. O agente só começa se o script terminar com 0."
 }

@@ -121,6 +121,7 @@ import Migration0110 from "./Migrations/110_Workflows.ts";
 import Migration0111 from "./Migrations/111_SupersededRunAttemptIndex.ts";
 import Migration0112 from "./Migrations/112_GuardGrants.ts";
 import Migration0113 from "./Migrations/113_SecurityModalEvents.ts";
+import Migration0114 from "./Migrations/114_ScheduledTaskGateScript.ts";
 
 const migrationEntries = [
   [1, "OrchestrationEvents", Migration0001],
@@ -237,6 +238,7 @@ const migrationEntries = [
   [111, "SupersededRunAttemptIndex", Migration0111],
   [112, "GuardGrants", Migration0112],
   [113, "SecurityModalEvents", Migration0113],
+  [114, "ScheduledTaskGateScript", Migration0114],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);
