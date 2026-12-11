@@ -141,6 +141,7 @@ const makeHarness = Effect.fn("makeAntigravityProviderHarness")(function* (
     readonly enabled?: boolean;
     readonly safe?: boolean;
     readonly probeUsage?: Effect.Effect<ServerProviderUsageLimits>;
+    readonly readAccountEmail?: Effect.Effect<string | undefined>;
     readonly rememberedRuntimeModes?: ReadonlyArray<RuntimeMode>;
   } = {},
 ) {
@@ -158,6 +159,7 @@ const makeHarness = Effect.fn("makeAntigravityProviderHarness")(function* (
       stampIdentity: (snapshot) => Effect.succeed({ ...snapshot, instanceId, driver }),
       ...(options.auth ? { auth: options.auth } : {}),
       ...(options.probeUsage ? { probeUsage: options.probeUsage } : {}),
+      ...(options.readAccountEmail ? { readAccountEmail: options.readAccountEmail } : {}),
       ...(options.rememberedRuntimeModes
         ? { rememberedRuntimeModes: options.rememberedRuntimeModes }
         : {}),
@@ -1265,6 +1267,73 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
         });
         yield* Fiber.join(inFlight);
         expect((yield* harness.provider.snapshot.getSnapshot).usageLimits).toBeUndefined();
+      }),
+  );
+
+  it.effect(
+    "publishes account email, clears stale limits when switching accounts, and omits email for API keys",
+    () =>
+      Effect.gen(function* () {
+        const accountALimits: ServerProviderUsageLimits = {
+          checkedAt: "2026-10-09T12:00:00.000Z",
+          windows: [
+            { id: "gemini-5h", kind: "session", label: "Gemini · 5-hour", usedPercent: 12 },
+          ],
+        };
+        const accountBLimits: ServerProviderUsageLimits = {
+          checkedAt: "2026-10-09T12:01:00.000Z",
+          windows: [
+            { id: "gemini-5h", kind: "session", label: "Gemini · 5-hour", usedPercent: 80 },
+          ],
+        };
+        const failedLimits: ServerProviderUsageLimits = {
+          checkedAt: "2026-10-09T12:02:00.000Z",
+          windows: [],
+          unavailable: { reason: "probeFailed" },
+        };
+        const email = yield* Ref.make<string | undefined>("first@example.com");
+        const usage = yield* Ref.make<ServerProviderUsageLimits>(accountALimits);
+        const reads = yield* Ref.make(0);
+        const harness = yield* makeHarness({
+          readAccountEmail: Ref.get(email),
+          probeUsage: Ref.update(reads, (count) => count + 1).pipe(Effect.andThen(Ref.get(usage))),
+        });
+        const initial = yield* harness.nextPublish((snapshot) => !!snapshot.usageLimits);
+        yield* harness.initialize;
+        expect((yield* initial)?.auth.email).toBe("first@example.com");
+        expect((yield* harness.provider.snapshot.getSnapshot).usageLimits).toEqual(accountALimits);
+
+        yield* Ref.set(harness.probe, Effect.succeed(initializeResult));
+        yield* Ref.set(email, "second@example.com");
+        yield* Ref.set(usage, accountBLimits);
+        const afterHealthSwitch = yield* harness.nextPublish(
+          (snapshot) =>
+            snapshot.auth.email === "second@example.com" &&
+            snapshot.usageLimits?.windows[0]?.usedPercent === 80,
+        );
+        yield* harness.provider.snapshot.refresh;
+        expect((yield* afterHealthSwitch)?.usageLimits).toEqual(accountBLimits);
+        expect(yield* Ref.get(reads)).toBe(2);
+
+        yield* Ref.set(email, "third@example.com");
+        yield* Ref.set(usage, failedLimits);
+        const afterSessionSwitch = yield* harness.nextPublish(
+          (snapshot) =>
+            snapshot.auth.email === "third@example.com" &&
+            snapshot.usageLimits?.unavailable?.reason === "probeFailed",
+        );
+        yield* harness.provider.onSessionStarted(started);
+        expect((yield* afterSessionSwitch)?.usageLimits).toEqual(failedLimits);
+
+        yield* harness.provider.onSignedOut;
+        expect((yield* harness.provider.snapshot.getSnapshot).auth.email).toBeUndefined();
+
+        const apiKeyHarness = yield* makeHarness({
+          auth: { type: "gemini-api-key", label: "Gemini API key" },
+          readAccountEmail: Effect.succeed("should-not-appear@example.com"),
+        });
+        yield* apiKeyHarness.initialize;
+        expect((yield* apiKeyHarness.provider.snapshot.getSnapshot).auth.email).toBeUndefined();
       }),
   );
 });

@@ -1034,4 +1034,80 @@ describe("Antigravity subscription limits", () => {
         expect(requests.filter((r) => r.url.endsWith("/token"))).toHaveLength(1);
       }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
+
+  it.effect.each([
+    {
+      name: "the token file's account",
+      token: JSON.stringify({ token: { access_token: "a" }, id_token_email: " person@x.com " }),
+      expected: "person@x.com",
+    },
+    {
+      name: "nothing for an API key",
+      authMethod: "gemini-api-key" as const,
+      token: JSON.stringify({ id_token_email: "person@x.com" }),
+      expected: undefined,
+    },
+    { name: "nothing without a token file", token: undefined, expected: undefined },
+    { name: "nothing for malformed JSON", token: "{", expected: undefined },
+    {
+      name: "nothing for an empty email",
+      token: JSON.stringify({ id_token_email: "" }),
+      expected: undefined,
+    },
+  ])("reports $name as the account email", ({ token, authMethod, expected }) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const usage = yield* fixture({
+        missingToken: true,
+        platform: "linux",
+        ...(authMethod ? { authMethod } : {}),
+      });
+      if (token !== undefined) {
+        yield* fs.writeFileString(
+          path.join(path.dirname(usage.tokenPath), "antigravity-oauth-token"),
+          token,
+        );
+      }
+      expect(yield* usage.accountEmail).toBe(expected);
+      expect(usage.requests).toEqual([]);
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.effect(
+    "reads account email from macOS Keychain fallback, prefers profile token, and ignores stale CLI email when acp_token.json is newer",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const mac = yield* fixture({
+          platform: "darwin",
+          authMethod: "oauth-personal",
+          missingToken: true,
+          keyringSecret: JSON.stringify({
+            token: { access_token: "keychain-token" },
+            id_token_email: "mac@example.com",
+          }),
+        });
+        expect(yield* mac.accountEmail).toBe("mac@example.com");
+
+        const cliTokenPath = path.join(path.dirname(mac.tokenPath), "antigravity-oauth-token");
+        yield* fs.writeFileString(
+          cliTokenPath,
+          JSON.stringify({
+            token: { access_token: "profile-token" },
+            id_token_email: "profile@example.com",
+          }),
+        );
+        expect(yield* mac.accountEmail).toBe("profile@example.com");
+
+        const olderTime = DateTime.toDateUtc(DateTime.makeUnsafe("2026-10-01T00:00:00Z"));
+        const newerTime = DateTime.toDateUtc(DateTime.makeUnsafe("2026-10-09T12:00:00Z"));
+        yield* mac.writeToken("refresh-a");
+        yield* fs.utimes(cliTokenPath, olderTime, olderTime);
+        yield* fs.utimes(mac.tokenPath, newerTime, newerTime);
+        expect(yield* mac.accountEmail).toBeUndefined();
+        expect(mac.requests).toEqual([]);
+      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
 });

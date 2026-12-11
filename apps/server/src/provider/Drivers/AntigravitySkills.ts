@@ -11,6 +11,7 @@ import {
   decodeAntigravityPluginPreferences,
   readAntigravityPluginSkillPaths,
 } from "./AntigravityPluginManifest.ts";
+import { quoteColonPlainScalars } from "./skillFrontmatter.ts";
 
 /** Match Python os.path.expanduser: USERPROFILE, then HOMEDRIVE+HOMEPATH on Windows; HOME elsewhere. */
 export function resolveAntigravityUserHome(
@@ -113,10 +114,16 @@ function parseSkillFrontmatter(contents: string, fileName: string) {
   if (start === -1) return undefined;
   const end = contents.indexOf("---", start + 3);
   if (end === -1) return undefined;
+  const yaml = contents.slice(start + 3, end).trim();
+  const parse = (source: string) => parseYamlDocument(source) ?? {};
   try {
-    const frontmatter = decodeSkillFrontmatter(
-      parseYamlDocument(contents.slice(start + 3, end).trim()) ?? {},
-    );
+    let document: unknown;
+    try {
+      document = parse(yaml);
+    } catch {
+      document = parse(quoteColonPlainScalars(yaml));
+    }
+    const frontmatter = decodeSkillFrontmatter(document);
     const name = frontmatter.name || fileName.slice(0, -3);
     const description = frontmatter.description?.trim();
     // Native names are not trimmed. Do not rename one to fit the picker contract.
