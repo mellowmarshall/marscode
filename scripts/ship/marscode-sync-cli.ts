@@ -51,7 +51,7 @@ export function formatUsage(): string {
     "  --fleet-config FILE   Path to local fleet-deploy.json (default: <prefix>/lib/marscode/fleet-deploy.json)",
     "  --skip-ci-hosts       Skip syncing MarsCode CI payload to remote CI hosts",
     "  --ci-hosts-config FILE Path to local ci-hosts.json (default: <prefix>/lib/marscode/ci-hosts.json)",
-    "  --only CSV            Comma-separated target IDs (e.g. ship-queue,app,update-feed,fleet,ci-hosts,<host>)",
+    "  --only CSV            Comma-separated target IDs (e.g. ship-queue,app,update-feed,mobile-android,fleet,ci-hosts,<host>)",
     "  --primary DIR         Primary git repository path",
     "  --data-root DIR       Persistent data/worktree root for sync-worktree, state, and lock",
     "  --target-sha SHA      Git commit or ref to sync (defaults to SHIP_QUEUE_BASE_SHA or HEAD)",

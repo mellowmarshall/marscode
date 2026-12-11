@@ -1,4 +1,5 @@
 // @ts-check
+const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 
@@ -12,15 +13,36 @@ if (!majorVersion) {
   throw new Error("fingerprint.config.js could not read the app version from app.config.ts");
 }
 
+const extraSources = [
+  { type: "contents", id: "appMajorVersion", contents: majorVersion },
+  // Expo skips symlinks when hashing local modules.
+  {
+    type: "file",
+    filePath: "../../native/apple-speech/AppleSpeechEngine.swift",
+    reasons: ["appleSpeech"],
+  },
+];
+
+const codeSigningCertPath = process.env.T3CODE_MOBILE_CODE_SIGNING_CERTIFICATE?.trim();
+if (codeSigningCertPath) {
+  const resolvedCertPath = path.resolve(__dirname, codeSigningCertPath);
+  if (!fs.existsSync(resolvedCertPath)) {
+    throw new Error(
+      `fingerprint.config.js could not find T3CODE_MOBILE_CODE_SIGNING_CERTIFICATE at ${resolvedCertPath}`,
+    );
+  }
+  const certDigest = crypto
+    .createHash("sha256")
+    .update(fs.readFileSync(resolvedCertPath))
+    .digest("hex");
+  extraSources.push({
+    type: "contents",
+    id: "codeSigningCertificateSha256",
+    contents: certDigest,
+  });
+}
+
 module.exports = {
   nativeModuleSourceType: "files",
-  extraSources: [
-    { type: "contents", id: "appMajorVersion", contents: majorVersion },
-    // Expo skips symlinks when hashing local modules.
-    {
-      type: "file",
-      filePath: "../../native/apple-speech/AppleSpeechEngine.swift",
-      reasons: ["appleSpeech"],
-    },
-  ],
+  extraSources,
 };

@@ -1,3 +1,10 @@
+// @effect-diagnostics nodeBuiltinImport:off - Unit test creates temporary PEM fixtures for @expo/config-plugins verification.
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+import * as NodeURL from "node:url";
+
+import { Updates } from "expo/config-plugins";
 import { DEFAULT_HOSTED_APP_URL } from "@t3tools/shared/connectAuth";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 
@@ -76,32 +83,44 @@ it.each([
 
 it("applies validated MarsCode Android identity, channel, versionCode, and code-signing overrides", async () => {
   const projectId = "11111111-2222-3333-4444-555555555555";
-  const config = await loadConfig("production", {
-    T3CODE_MOBILE_APP_NAME: "MarsCode",
-    T3CODE_MOBILE_SLUG: "marscode",
-    T3CODE_MOBILE_SCHEME: "marscode",
-    T3CODE_MOBILE_ANDROID_PACKAGE: "com.example.marscode",
-    T3CODE_MOBILE_ANDROID_VERSION_CODE: "42",
-    T3CODE_MOBILE_EAS_OWNER: "example-org",
-    T3CODE_MOBILE_EAS_PROJECT_ID: projectId,
-    T3CODE_MOBILE_UPDATES_CHANNEL: "production",
-    T3CODE_MOBILE_CODE_SIGNING_CERTIFICATE: "/tmp/certificate.pem",
-    T3CODE_MOBILE_CODE_SIGNING_KEY_ID: "release-1",
-  });
-  expect(config.name).toBe("MarsCode");
-  expect(config.slug).toBe("marscode");
-  expect(config.scheme).toBe("marscode");
-  expect(config.owner).toBe("example-org");
-  expect(config.extra?.eas?.projectId).toBe(projectId);
-  expect(config.android?.package).toBe("com.example.marscode");
-  expect(config.android?.versionCode).toBe(42);
-  expect(config.updates?.url).toBe(`https://u.expo.dev/${projectId}`);
-  expect(config.updates?.requestHeaders).toEqual({ "expo-channel-name": "production" });
-  expect(config.updates?.codeSigningCertificate).toBe("/tmp/certificate.pem");
-  expect(config.updates?.codeSigningMetadata).toEqual({
-    keyid: "release-1",
-    alg: "rsa-v1_5-sha256",
-  });
+  const mobileDir = NodePath.dirname(NodeURL.fileURLToPath(import.meta.url));
+  const tempDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "marscode-cert-"));
+  const certPath = NodePath.join(tempDir, "certificate.pem");
+  const pemBody = "-----BEGIN CERTIFICATE-----\nMIIBtest\n-----END CERTIFICATE-----\n";
+  NodeFS.writeFileSync(certPath, pemBody);
+  try {
+    const config = await loadConfig("production", {
+      T3CODE_MOBILE_APP_NAME: "MarsCode",
+      T3CODE_MOBILE_SLUG: "marscode",
+      T3CODE_MOBILE_SCHEME: "marscode",
+      T3CODE_MOBILE_ANDROID_PACKAGE: "com.example.marscode",
+      T3CODE_MOBILE_ANDROID_VERSION_CODE: "42",
+      T3CODE_MOBILE_EAS_OWNER: "example-org",
+      T3CODE_MOBILE_EAS_PROJECT_ID: projectId,
+      T3CODE_MOBILE_UPDATES_CHANNEL: "production",
+      T3CODE_MOBILE_CODE_SIGNING_CERTIFICATE: certPath,
+      T3CODE_MOBILE_CODE_SIGNING_KEY_ID: "release-1",
+    });
+    expect(config.name).toBe("MarsCode");
+    expect(config.slug).toBe("marscode");
+    expect(config.scheme).toBe("marscode");
+    expect(config.owner).toBe("example-org");
+    expect(config.extra?.eas?.projectId).toBe(projectId);
+    expect(config.android?.package).toBe("com.example.marscode");
+    expect(config.android?.versionCode).toBe(42);
+    expect(config.updates?.url).toBe(`https://u.expo.dev/${projectId}`);
+    expect(config.updates?.requestHeaders).toEqual({ "expo-channel-name": "production" });
+    expect(config.updates?.codeSigningCertificate).toBe(
+      NodePath.relative(mobileDir, certPath).replace(/\\/g, "/"),
+    );
+    expect(Updates.getUpdatesCodeSigningCertificate(mobileDir, config)).toBe(pemBody);
+    expect(config.updates?.codeSigningMetadata).toEqual({
+      keyid: "release-1",
+      alg: "rsa-v1_5-sha256",
+    });
+  } finally {
+    NodeFS.rmSync(tempDir, { recursive: true, force: true });
+  }
 });
 
 it("rejects invalid Android override inputs", async () => {

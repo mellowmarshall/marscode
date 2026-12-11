@@ -30,6 +30,9 @@ const MOBILE_ANDROID_EXACT_FILES = new Set([
   "package.json",
   "scripts/lib/public-config.ts",
   "scripts/lib/brand-assets.ts",
+  "scripts/lib/third-party-licenses.ts",
+  "third-party-licenses.config.json",
+  "native/apple-speech/AppleSpeechEngine.swift",
 ]);
 
 const MOBILE_ANDROID_PREFIXES = [
@@ -37,6 +40,7 @@ const MOBILE_ANDROID_PREFIXES = [
   "packages/client-runtime/",
   "packages/contracts/",
   "packages/shared/",
+  "native/libghostty-vt/",
   "patches/",
   "assets/",
 ];

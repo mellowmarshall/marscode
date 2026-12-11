@@ -1,4 +1,10 @@
+// @effect-diagnostics nodeBuiltinImport:off - Build config normalizes optional code-signing certificate paths before an Effect runtime exists.
+import * as NodePath from "node:path";
+import * as NodeURL from "node:url";
+
 import type { VariantConfig } from "./app.config.assets.ts";
+
+const MOBILE_PROJECT_DIR = NodePath.dirname(NodeURL.fileURLToPath(import.meta.url));
 
 const DEFAULT_SLUG = "t3-code";
 const DEFAULT_EAS_OWNER = "pingdotgg";
@@ -72,6 +78,7 @@ function validateUpdatesUrl(raw: string): string {
 export function resolveMobileBuildOverrides(
   env: Readonly<Record<string, string | undefined>>,
   variant: VariantConfig,
+  projectDir: string = MOBILE_PROJECT_DIR,
 ): MobileBuildOverrides {
   const appName = readOptional(env, "T3CODE_MOBILE_APP_NAME") ?? variant.appName;
   const rawSlug = readOptional(env, "T3CODE_MOBILE_SLUG");
@@ -113,10 +120,15 @@ export function resolveMobileBuildOverrides(
     ? validatePattern("T3CODE_MOBILE_UPDATES_CHANNEL", rawChannel, CHANNEL_PATTERN)
     : undefined;
 
-  const codeSigningCertificate = readOptional(env, "T3CODE_MOBILE_CODE_SIGNING_CERTIFICATE");
-  if (codeSigningCertificate && /[\r\n\0]/.test(codeSigningCertificate)) {
+  const rawCodeSigningCertificate = readOptional(env, "T3CODE_MOBILE_CODE_SIGNING_CERTIFICATE");
+  if (rawCodeSigningCertificate && /[\r\n\0]/.test(rawCodeSigningCertificate)) {
     throw new Error("T3CODE_MOBILE_CODE_SIGNING_CERTIFICATE must be a valid file path.");
   }
+  const codeSigningCertificate = rawCodeSigningCertificate
+    ? NodePath.isAbsolute(rawCodeSigningCertificate)
+      ? NodePath.relative(projectDir, rawCodeSigningCertificate).replace(/\\/g, "/")
+      : rawCodeSigningCertificate
+    : undefined;
   const codeSigningKeyId =
     readOptional(env, "T3CODE_MOBILE_CODE_SIGNING_KEY_ID") ?? DEFAULT_CODE_SIGNING_KEY_ID;
 

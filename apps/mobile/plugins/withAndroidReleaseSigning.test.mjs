@@ -18,6 +18,9 @@ const SAMPLE_BUILD_GRADLE = `android {
             signingConfig signingConfigs.debug
         }
         release {
+            ndk {
+                debugSymbolLevel 'NONE'
+            }
             signingConfig signingConfigs.debug
             minifyEnabled true
         }
@@ -26,14 +29,16 @@ const SAMPLE_BUILD_GRADLE = `android {
 `;
 
 describe("withAndroidReleaseSigning", () => {
-  it("injects env-backed release signing config without embedding secrets and stays idempotent", () => {
+  it("injects env-backed release signing config across nested blocks and stays idempotent", () => {
     const once = applyAndroidReleaseSigning(SAMPLE_BUILD_GRADLE);
     expect(once).toContain('System.getenv("T3CODE_ANDROID_KEYSTORE_PATH")');
     expect(once).toContain('System.getenv("T3CODE_ANDROID_KEYSTORE_PASSWORD")');
     expect(once).toContain('System.getenv("T3CODE_ANDROID_KEY_ALIAS")');
     expect(once).toContain('System.getenv("T3CODE_ANDROID_KEY_PASSWORD")');
+    expect(once).toContain("if (!keystoreFile.isFile())");
+    expect(once).toContain("def anySigningVar =");
     expect(once).toContain(
-      'signingConfig System.getenv("T3CODE_ANDROID_KEYSTORE_PATH") ? signingConfigs.release : signingConfigs.debug',
+      'signingConfig (System.getenv("T3CODE_ANDROID_KEYSTORE_PATH")?.trim() ? signingConfigs.release : signingConfigs.debug)',
     );
     expect(once).toContain("debug {\n            signingConfig signingConfigs.debug");
 

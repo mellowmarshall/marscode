@@ -16,6 +16,7 @@ import {
 } from "./marscode-sync-mobile-android-apk.ts";
 import {
   checkMobileAndroidHost,
+  matchesMobileAndroidSource,
   MOBILE_ANDROID_MANIFEST_NAME,
   MOBILE_ANDROID_TARGET_ID,
   mobileAndroidFeedDir,
@@ -90,11 +91,13 @@ function makeFixtureEnv(baseDir: string): {
     NodePath.join(worktree, "apps", "mobile", "app.config.ts"),
     'export default {\n  version: repoEnv.T3CODE_MOBILE_VERSION ?? "2.3.0",\n};\n',
   );
+  const keystoreFile = NodePath.join(secretsDir, "release.keystore");
+  NodeFS.writeFileSync(keystoreFile, "fake-keystore-bytes", { mode: 0o600 });
   const keystoreEnvFile = NodePath.join(secretsDir, "keystore.env");
   NodeFS.writeFileSync(
     keystoreEnvFile,
     [
-      "T3CODE_ANDROID_KEYSTORE_PATH=/etc/marscode/release.keystore",
+      `export T3CODE_ANDROID_KEYSTORE_PATH=${keystoreFile}`,
       "T3CODE_ANDROID_KEYSTORE_PASSWORD=store-pass-value",
       "T3CODE_ANDROID_KEY_ALIAS=marscode-release",
       "T3CODE_ANDROID_KEY_PASSWORD=key-pass-value",
@@ -460,7 +463,11 @@ describe("runMobileAndroidSync APK publishing, signing checks, and signed OTA", 
         if (cmd.endsWith("apksigner")) {
           return {
             status: 0,
-            stdout: "Signer #1 certificate DN: CN=MarsCode Release, O=Example\n",
+            stdout: [
+              "Signer #1 certificate DN: CN=MarsCode Release, O=Example",
+              `Signer #1 certificate SHA-256 digest: ${"ab".repeat(32)}`,
+              "",
+            ].join("\n"),
             stderr: "",
           };
         }
@@ -550,6 +557,12 @@ describe("runMobileAndroidSync APK publishing, signing checks, and signed OTA", 
     expect(fpCall.env?.T3CODE_MOBILE_ANDROID_VERSION_CODE).toBeUndefined();
     expect(fpCall.env?.T3CODE_MOBILE_VERSION).toBeUndefined();
 
+    const prebuildCall = calls.find((entry) => entry.cmd === "vp" && entry.args[1] === "expo")!;
+    expect(prebuildCall.env?.T3CODE_ANDROID_KEYSTORE_PASSWORD).toBeUndefined();
+    expect(prebuildCall.env?.T3CODE_ANDROID_KEYSTORE_PATH).toBeUndefined();
+    expect(prebuildCall.env?.T3CODE_MOBILE_ANDROID_VERSION_CODE).toBe("1");
+    expect(prebuildCall.env?.T3CODE_MOBILE_VERSION).toBe("2.3.1-nightly.20261211.1");
+
     const gradleCall = calls.find((entry) => entry.cmd.endsWith("gradlew"))!;
     expect(gradleCall.args).toEqual([
       "app:assembleRelease",
@@ -562,6 +575,10 @@ describe("runMobileAndroidSync APK publishing, signing checks, and signed OTA", 
     expect(gradleCall.env?.T3CODE_ANDROID_KEYSTORE_PASSWORD).toBe("store-pass-value");
     expect(gradleCall.env?.T3CODE_MOBILE_ANDROID_VERSION_CODE).toBe("1");
     expect(gradleCall.env?.T3CODE_MOBILE_VERSION).toBe("2.3.1-nightly.20261211.1");
+    expect(NodeFS.statSync(feedDir).mode & 0o777).toBe(0o755);
+    expect(NodeFS.statSync(NodePath.join(feedDir, "v2.3.1-nightly.20261211.1")).mode & 0o777).toBe(
+      0o755,
+    );
 
     const otaCall = calls.find((entry) => entry.cmd === "npx" && entry.args.includes("update"))!;
     expect(otaCall.androidDirPresent).toBe(false);
@@ -641,36 +658,78 @@ describe("runMobileAndroidSync APK publishing, signing checks, and signed OTA", 
     expect(versionDirs).toEqual(["v2.3.1-nightly.20261211.2", "v2.3.1-nightly.20261211.3"]);
   });
 
-  it("refuses debug-signed APKs and validates keystore env and fingerprint JSON", () => {
+  it("refuses debug-signed or unverified APKs and validates keystore env, host env isolation, and source matchers", () => {
     const root = makeTempDir("marscode-mobile-verify-");
     const { config } = makeFixtureEnv(root);
     const debugRunner: CommandRunner = {
       runCmd: () => ({
         status: 0,
-        stdout: "Signer #1 certificate DN: C=US, O=Android, CN=Android Debug\n",
+        stdout: [
+          "Signer #1 certificate DN: C=US, O=Android, CN=Android Debug",
+          `Signer #1 certificate SHA-256 digest: ${"cd".repeat(32)}`,
+          "",
+        ].join("\n"),
         stderr: "",
       }),
+      runChecked: () => "",
+    };
+    const emptyCertRunner: CommandRunner = {
+      runCmd: () => ({ status: 0, stdout: "", stderr: "" }),
       runChecked: () => "",
     };
 
     expect(() =>
       verifySignedReleaseApk("/tmp/app-release.apk", config.androidSdkDir, debugRunner, {}),
     ).toThrow(/debug-signed Android APK/);
+    expect(() =>
+      verifySignedReleaseApk("/tmp/app-release.apk", config.androidSdkDir, emptyCertRunner, {}),
+    ).toThrow(/did not report a verified signer certificate/);
 
     const badKeystore = NodePath.join(root, "bad-keystore.env");
     NodeFS.writeFileSync(badKeystore, "T3CODE_ANDROID_KEYSTORE_PATH=/etc/release.keystore\n");
     expect(() => parseKeystoreEnvFile(badKeystore)).toThrow(/missing required key/);
+
+    const missingFileKeystore = NodePath.join(root, "missing-keystore.env");
+    NodeFS.writeFileSync(
+      missingFileKeystore,
+      [
+        `T3CODE_ANDROID_KEYSTORE_PATH=${NodePath.join(root, "does-not-exist.keystore")}`,
+        "T3CODE_ANDROID_KEYSTORE_PASSWORD=pw",
+        "T3CODE_ANDROID_KEY_ALIAS=alias",
+        "T3CODE_ANDROID_KEY_PASSWORD=pw",
+      ].join("\n"),
+    );
+    expect(() => parseKeystoreEnvFile(missingFileKeystore)).toThrow(/does not exist/);
 
     expect(parseFingerprintOutput(`warning\n{"hash":"${SAMPLE_FP_A}"}\n`)).toBe(SAMPLE_FP_A);
     expect(() => parseFingerprintOutput("no json here")).toThrow(/no JSON output/);
     expect(() => parseFingerprintOutput('{"hash":"short"}')).toThrow(/invalid hash/);
 
     const env = buildMobileAndroidEnv(
-      { PATH: "/usr/bin", T3CODE_ANDROID_KEY_PASSWORD: "old" },
+      {
+        PATH: "/usr/bin",
+        T3CODE_ANDROID_KEY_PASSWORD: "old",
+        MOBILE_VERSION_POLICY: "appVersion",
+        T3CODE_MOBILE_UPDATES_ENABLED: "0",
+        EXPO_UPDATES_FINGERPRINT_OVERRIDE: "override",
+        EXPO_UPDATES_WORKFLOW_OVERRIDE: "generic",
+        T3CODE_IOS_PERSONAL_TEAM: "1",
+      },
       config,
     );
     expect(env.T3CODE_ANDROID_KEY_PASSWORD).toBeUndefined();
+    expect(env.MOBILE_VERSION_POLICY).toBeUndefined();
+    expect(env.EXPO_UPDATES_FINGERPRINT_OVERRIDE).toBeUndefined();
+    expect(env.EXPO_UPDATES_WORKFLOW_OVERRIDE).toBeUndefined();
+    expect(env.T3CODE_IOS_PERSONAL_TEAM).toBeUndefined();
+    expect(env.T3CODE_MOBILE_UPDATES_ENABLED).toBe("1");
     expect(env.T3CODE_MOBILE_UPDATES_URL).toBe(`https://u.expo.dev/${TEST_PROJECT_ID}`);
     expect(env.T3CODE_MOBILE_UPDATES_CHANNEL).toBe("production");
+
+    expect(matchesMobileAndroidSource("native/libghostty-vt/src/term.zig")).toBe(true);
+    expect(matchesMobileAndroidSource("native/apple-speech/AppleSpeechEngine.swift")).toBe(true);
+    expect(matchesMobileAndroidSource("third-party-licenses.config.json")).toBe(true);
+    expect(matchesMobileAndroidSource("scripts/lib/third-party-licenses.ts")).toBe(true);
+    expect(matchesMobileAndroidSource("apps/desktop/src/main.ts")).toBe(false);
   });
 });

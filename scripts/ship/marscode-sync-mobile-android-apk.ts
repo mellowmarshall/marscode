@@ -1,7 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off globalDate:off - Standalone Android APK signing verification and HTTPS feed publisher runs without Effect/node_modules.
-import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
+import * as NodeUtil from "node:util";
 
 import type { UpdateFeedConfig } from "./marscode-sync-fleet-config.ts";
 import { assertValidSha, assertValidVersion } from "./marscode-sync-fleet-scripts.ts";
@@ -12,7 +12,7 @@ import {
   mobileAndroidFeedDir,
   type MobileAndroidConfig,
 } from "./marscode-sync-mobile-android-config.ts";
-import { compareNightlyVersions } from "./marscode-sync-update-feed.ts";
+import { computeFileSha256, pruneUpdateFeed } from "./marscode-sync-update-feed.ts";
 
 const MOBILE_ANDROID_INDEX_NAME = "index.html";
 
@@ -25,28 +25,24 @@ export const KEYSTORE_REQUIRED_KEYS = [
 
 export function parseKeystoreEnvFile(filePath: string): Record<string, string> {
   const raw = NodeFS.readFileSync(filePath, "utf8");
+  const normalized = raw
+    .split(/\r?\n/)
+    .map((line) => line.replace(/^\s*export\s+/, ""))
+    .join("\n");
+  const parsed = NodeUtil.parseEnv(normalized);
   const out: Record<string, string> = {};
-  for (const line of raw.split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith("#")) continue;
-    const eq = trimmed.indexOf("=");
-    if (eq <= 0) continue;
-    const key = trimmed.slice(0, eq).trim();
-    let value = trimmed.slice(eq + 1).trim();
-    if (
-      (value.startsWith('"') && value.endsWith('"')) ||
-      (value.startsWith("'") && value.endsWith("'"))
-    ) {
-      value = value.slice(1, -1);
-    }
-    if (key.length > 0 && value.length > 0) {
-      out[key] = value;
-    }
-  }
   for (const key of KEYSTORE_REQUIRED_KEYS) {
-    if (!out[key]) {
+    const value = parsed[key]?.trim();
+    if (!value) {
       throw new Error(`marscode-sync: keystoreEnvFile ${filePath} is missing required key ${key}`);
     }
+    out[key] = value;
+  }
+  const keystorePath = out.T3CODE_ANDROID_KEYSTORE_PATH!;
+  if (!NodeFS.existsSync(keystorePath) || !NodeFS.statSync(keystorePath).isFile()) {
+    throw new Error(
+      `marscode-sync: T3CODE_ANDROID_KEYSTORE_PATH does not exist or is not a file: ${keystorePath}`,
+    );
   }
   return out;
 }
@@ -66,12 +62,6 @@ export function resolveLatestAndroidBuildTool(
     if (NodeFS.existsSync(candidate)) return candidate;
   }
   return null;
-}
-
-function sha256File(filePath: string): string {
-  const hash = NodeCrypto.createHash("sha256");
-  hash.update(NodeFS.readFileSync(filePath));
-  return hash.digest("hex");
 }
 
 function escapeHtml(value: string): string {
@@ -110,22 +100,6 @@ export function renderMobileAndroidFeedHtml(input: {
   ].join("\n");
 }
 
-function pruneOldMobileApkDirs(
-  feedDir: string,
-  keepReleases: number,
-  currentVersion: string,
-): void {
-  const dirs = NodeFS.readdirSync(feedDir, { withFileTypes: true })
-    .filter((entry) => entry.isDirectory() && entry.name.startsWith("v"))
-    .map((entry) => entry.name.slice(1))
-    .toSorted((left, right) => compareNightlyVersions(right, left));
-  const keep = new Set<string>([currentVersion, ...dirs.slice(0, keepReleases)]);
-  for (const version of dirs) {
-    if (keep.has(version)) continue;
-    NodeFS.rmSync(NodePath.join(feedDir, `v${version}`), { recursive: true, force: true });
-  }
-}
-
 export function publishMobileAndroidApk(input: {
   readonly updateFeed: UpdateFeedConfig;
   readonly config: MobileAndroidConfig;
@@ -144,13 +118,22 @@ export function publishMobileAndroidApk(input: {
   const apkFile = `${safeName}-${version}-${abiSuffix}.apk`;
   const apkPath = NodePath.join(releaseDir, apkFile);
 
-  NodeFS.mkdirSync(releaseDir, { recursive: true });
-  const tmpApk = `${apkPath}.tmp-${process.pid}`;
-  NodeFS.copyFileSync(input.sourceApkPath, tmpApk);
-  NodeFS.chmodSync(tmpApk, 0o644);
-  NodeFS.renameSync(tmpApk, apkPath);
+  NodeFS.mkdirSync(feedDir, { recursive: true, mode: 0o755 });
+  NodeFS.chmodSync(feedDir, 0o755);
+  NodeFS.mkdirSync(releaseDir, { recursive: true, mode: 0o755 });
+  NodeFS.chmodSync(releaseDir, 0o755);
 
-  const sha256 = sha256File(apkPath);
+  const tmpApk = `${apkPath}.tmp-${process.pid}`;
+  try {
+    NodeFS.copyFileSync(input.sourceApkPath, tmpApk);
+    NodeFS.chmodSync(tmpApk, 0o644);
+    NodeFS.renameSync(tmpApk, apkPath);
+  } catch (err) {
+    NodeFS.rmSync(tmpApk, { force: true });
+    throw err;
+  }
+
+  const sha256 = computeFileSha256(apkPath);
   const relativeApkHref = `v${version}/${apkFile}`;
   const manifest = {
     appName: input.config.appName,
@@ -182,7 +165,10 @@ export function publishMobileAndroidApk(input: {
     }),
     0o644,
   );
-  pruneOldMobileApkDirs(feedDir, input.config.keepReleases, version);
+  pruneUpdateFeed(feedDir, {
+    keepReleases: input.config.keepReleases,
+    currentVersion: version,
+  });
   return { apkFile, apkPath, sha256 };
 }
 
@@ -232,10 +218,19 @@ export function readPublishedMobileManifest(
 function moveDirBestEffort(src: string, dst: string): void {
   if (!NodeFS.existsSync(src)) return;
   NodeFS.mkdirSync(NodePath.dirname(dst), { recursive: true });
-  NodeFS.rmSync(dst, { recursive: true, force: true });
+  const staged = `${dst}.tmp-${process.pid}`;
+  NodeFS.rmSync(staged, { recursive: true, force: true });
   try {
-    NodeFS.renameSync(src, dst);
-  } catch {}
+    NodeFS.renameSync(src, staged);
+  } catch {
+    return;
+  }
+  try {
+    NodeFS.rmSync(dst, { recursive: true, force: true });
+    NodeFS.renameSync(staged, dst);
+  } catch {
+    NodeFS.rmSync(staged, { recursive: true, force: true });
+  }
 }
 
 export function withAndroidGradleCache(
@@ -280,6 +275,14 @@ export function verifySignedReleaseApk(
     );
   }
   const combined = `${result.stdout}\n${result.stderr}`;
+  if (
+    !/Signer\s+#1\s+certificate\s+DN:/i.test(combined) ||
+    !/Signer\s+#1\s+certificate\s+SHA-256\s+digest:\s*[0-9a-f]{64}/i.test(combined)
+  ) {
+    throw new Error(
+      `marscode-sync: apksigner did not report a verified signer certificate for ${apkPath}`,
+    );
+  }
   if (/CN\s*=\s*Android Debug\b/i.test(combined)) {
     throw new Error(`marscode-sync: refusing to publish debug-signed Android APK (${apkPath})`);
   }

@@ -21,6 +21,26 @@ import {
   type MobileAndroidRecord,
 } from "./marscode-sync-mobile-android-config.ts";
 import type { TargetDecision } from "./marscode-sync-plan.ts";
+import { compareNightlyVersions } from "./marscode-sync-update-feed.ts";
+
+const STRIPPED_HOST_ENV_KEYS = [
+  "T3CODE_MOBILE_VERSION",
+  "T3CODE_MOBILE_ANDROID_VERSION_CODE",
+  "MOBILE_VERSION_POLICY",
+  "T3CODE_MOBILE_UPDATES_ENABLED",
+  "EXPO_UPDATES_FINGERPRINT_OVERRIDE",
+  "EXPO_UPDATES_WORKFLOW_OVERRIDE",
+  "T3CODE_IOS_PERSONAL_TEAM",
+] as const;
+
+function newerNightlyVersion(
+  left: string | undefined,
+  right: string | undefined,
+): string | undefined {
+  if (!left) return right;
+  if (!right) return left;
+  return compareNightlyVersions(left, right) >= 0 ? left : right;
+}
 
 export function parseFingerprintOutput(stdout: string): string {
   const start = stdout.indexOf("{");
@@ -50,9 +70,11 @@ export function buildMobileAndroidEnv(
   for (const key of KEYSTORE_REQUIRED_KEYS) {
     delete env[key];
   }
-  delete env.T3CODE_MOBILE_VERSION;
-  delete env.T3CODE_MOBILE_ANDROID_VERSION_CODE;
+  for (const key of STRIPPED_HOST_ENV_KEYS) {
+    delete env[key];
+  }
   env.APP_VARIANT = "production";
+  env.T3CODE_MOBILE_UPDATES_ENABLED = "1";
   env.EXPO_NO_GIT_STATUS = "1";
   env.EXPO_NO_TYPESCRIPT_SETUP = "1";
   env.ANDROID_HOME = config.androidSdkDir;
@@ -143,14 +165,18 @@ export function runMobileAndroidSync(input: {
     version = assertValidVersion(
       chooseFleetVersion({
         desktopVersion: readMobileBaseVersion(input.worktree),
-        previousVersion: publishedManifest?.version ?? input.previous?.version,
+        previousVersion: newerNightlyVersion(publishedManifest?.version, input.previous?.version),
         date: input.date ?? utcDate(),
         minSeq: input.date === undefined ? utcSecondsOfDay() : undefined,
       }),
     );
     versionCode =
       Math.max(input.previous?.versionCode ?? 0, publishedManifest?.versionCode ?? 0) + 1;
-    const buildEnv = buildMobileAndroidEnv(input.env, input.config, {
+    const prebuildEnv = buildMobileAndroidEnv(input.env, input.config, {
+      version,
+      versionCode,
+    });
+    const gradleEnv = buildMobileAndroidEnv(input.env, input.config, {
       version,
       versionCode,
       keystoreEnv,
@@ -165,7 +191,7 @@ export function runMobileAndroidSync(input: {
         input.runner.runChecked(
           "vp",
           ["exec", "expo", "prebuild", "--clean", "--platform", "android", "--no-install"],
-          { cwd: mobileDir, env: buildEnv, inheritStdio: true },
+          { cwd: mobileDir, env: prebuildEnv, inheritStdio: true },
         );
       },
       () => {
@@ -179,7 +205,7 @@ export function runMobileAndroidSync(input: {
             "-x",
             "lintVitalRelease",
           ],
-          { cwd: androidDir, env: buildEnv, inheritStdio: true },
+          { cwd: androidDir, env: gradleEnv, inheritStdio: true },
         );
 
         const builtApk = NodePath.join(
