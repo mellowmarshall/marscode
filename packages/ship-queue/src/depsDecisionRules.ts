@@ -49,7 +49,7 @@ export function formatExistingDecision(
       error: formatFailedAttemptRecovery({
         repo: existing.repo,
         attemptId: existing.attemptId!,
-        reportId: existing.reportId,
+        reportId: state?.report?.id ?? existing.reportId,
         error: state?.attempt?.error,
       }),
     };

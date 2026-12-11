@@ -2211,7 +2211,7 @@ describe("depsExportPatch, depsPrepare, and depsGate lifecycle", () => {
     ).rejects.toThrow("updates are still waiting on minimumReleaseAge checks");
   });
 
-  it("preserves failed auto and human attempts and their pending reports on transient scan errors", async () => {
+  it("preserves failed attempts and enforces backoff on transient scan errors", async () => {
     const queueRoot = mkTemp("sq-deps-transient-err-");
     const autoRepo = mkTemp("sq-deps-transient-auto-");
     const humanRepo = mkTemp("sq-deps-transient-human-");
@@ -2300,6 +2300,37 @@ describe("depsExportPatch, depsPrepare, and depsGate lifecycle", () => {
     );
     expect(autoScan.ok).toBe(false);
 
+    let autoBackoffRan = false;
+    const autoBackoff = await scanShipQueueDepsRepo(
+      {
+        queueRoot,
+        nowEpochSec: () => now + 90_005,
+        runRepoScan: async () => {
+          autoBackoffRan = true;
+          return autoReport;
+        },
+      },
+      { repo: "acme_auto-err", due: true },
+    );
+    expect(autoBackoff.ok).toBe(true);
+    expect(autoBackoff.skipped).toBe(true);
+    expect(autoBackoffRan).toBe(false);
+
+    const autoRecovered = await scanShipQueueDepsRepo(
+      {
+        queueRoot,
+        nowEpochSec: () => now + 93_000,
+        runRepoScan: async () => ({
+          ...autoReport,
+          id: "acme_auto-err:rep2",
+          created: now + 93_000,
+        }),
+      },
+      { repo: "acme_auto-err", due: true },
+    );
+    expect(autoRecovered.ok).toBe(true);
+    expect(autoRecovered.skipped).toBe(false);
+
     const humanScan = await scanShipQueueDepsRepo(
       {
         queueRoot,
@@ -2312,30 +2343,55 @@ describe("depsExportPatch, depsPrepare, and depsGate lifecycle", () => {
     );
     expect(humanScan.ok).toBe(false);
 
+    const humanBackoff = await scanShipQueueDepsRepo(
+      {
+        queueRoot,
+        nowEpochSec: () => now + 65,
+        runRepoScan: async () => humanReport,
+      },
+      { repo: "acme_human-err", due: true },
+    );
+    expect(humanBackoff.ok).toBe(true);
+    expect(humanBackoff.skipped).toBe(true);
+
     const verifyStore = new SqliteDepsStore(queueRoot);
     try {
       const autoAfter = verifyStore.getRepoState("acme_auto-err");
       expect(autoAfter?.attempt?.id).toBe("acme_auto-err:autotok1");
       expect(autoAfter?.attempt?.status).toBe("failed");
-      expect(autoAfter?.report?.id).toBe("acme_auto-err:rep1");
+      expect(autoAfter?.report?.id).toBe("acme_auto-err:rep2");
 
       const humanAfter = verifyStore.getRepoState("acme_human-err");
       expect(humanAfter?.attempt?.id).toBe("acme_human-err:humantok1");
       expect(humanAfter?.attempt?.status).toBe("failed");
-      expect(humanAfter?.report?.id).toBe("acme_human-err:rep1");
+      expect(humanAfter?.report?.status).toBe("unknown");
     } finally {
       verifyStore.close();
     }
 
-    const deferred = await decideShipQueueDeps(
+    const humanRecovered = await scanShipQueueDepsRepo(
       {
         queueRoot,
         nowEpochSec: () => now + 70,
+        runRepoScan: async () => ({
+          ...humanReport,
+          id: "acme_human-err:rep2",
+          created: now + 70,
+        }),
+      },
+      { repo: "acme_human-err" },
+    );
+    expect(humanRecovered.ok).toBe(true);
+
+    const deferred = await decideShipQueueDeps(
+      {
+        queueRoot,
+        nowEpochSec: () => now + 75,
         readCurrentFiles: async () => humanReport.files,
         requestOwnerApproval: async () => ({ ok: true, approvedBy: "human", reason: "defer" }),
       },
       {
-        reportId: "acme_human-err:rep1",
+        reportId: "acme_human-err:rep2",
         decision: "reject",
         cwd: humanRepo,
         actor: "human",
