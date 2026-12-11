@@ -299,12 +299,15 @@ describe("SidebarUpdatePill update everything", () => {
     expect(checkForUpdate).toHaveBeenCalledTimes(1);
     await expect.element(page.getByText("0.0.50-nightly.2")).toBeVisible();
     await expect.element(page.getByText(/Checking for more…/)).toBeVisible();
+    await expect.element(page.getByRole("button", { name: "Update", exact: true })).toBeDisabled();
+    await expect.element(page.getByRole("button", { name: "Cancel" })).toBeEnabled();
 
     await userEvent.click(page.getByRole("button", { name: "Cancel" }));
     await vi.waitFor(() => expect(document.querySelector('[role="alertdialog"]')).toBeNull());
 
     await userEvent.click(pillButton);
     expect(checkForUpdate).toHaveBeenCalledTimes(1);
+    await expect.element(page.getByRole("button", { name: "Update", exact: true })).toBeDisabled();
 
     await publish(newerAvailable);
     await act(async () => {
@@ -313,6 +316,7 @@ describe("SidebarUpdatePill update everything", () => {
     });
 
     await expect.element(page.getByText("0.0.50-nightly.3")).toBeVisible();
+    await expect.element(page.getByRole("button", { name: "Update", exact: true })).toBeEnabled();
     await vi.waitFor(() => expect(document.body.textContent).not.toContain("Checking for more…"));
 
     await userEvent.click(page.getByRole("button", { name: "Cancel" }));

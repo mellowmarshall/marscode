@@ -115,6 +115,7 @@ function SidebarUpdateControl() {
   const updatesDenial = managedUpdatesDenial(usePrimaryManagedPolicy(), messages);
   const [isActionPending, setIsActionPending] = useState(false);
   const [providerCheck, setProviderCheck] = useState<"button" | "dialog" | null>(null);
+  const [isDesktopDialogChecking, setIsDesktopDialogChecking] = useState(false);
   const dialogCheckSeqRef = useRef(0);
   const desktopDialogCheckInFlightRef = useRef(false);
   const isCheckingProviders = providerCheck === "button";
@@ -206,14 +207,17 @@ function SidebarUpdateControl() {
         shouldCheckDesktopUpdateOnDialogOpen(bridge, state)
       ) {
         desktopDialogCheckInFlightRef.current = true;
+        setIsDesktopDialogChecking(true);
         try {
           checks.push(
             Promise.resolve(bridge.checkForUpdate()).finally(() => {
               desktopDialogCheckInFlightRef.current = false;
+              setIsDesktopDialogChecking(false);
             }),
           );
         } catch (error) {
           desktopDialogCheckInFlightRef.current = false;
+          setIsDesktopDialogChecking(false);
           checks.push(Promise.reject(error));
         }
       }
@@ -352,7 +356,10 @@ function SidebarUpdateControl() {
       providerCount={everything.providerCount}
       rows={everything.rows}
       restarts={everything.restarts}
-      checking={providerCheck === "dialog" || state?.status === "checking"}
+      confirmDisabled={isDesktopDialogChecking || state?.status === "checking"}
+      checking={
+        providerCheck === "dialog" || isDesktopDialogChecking || state?.status === "checking"
+      }
       onConfirm={() => void runEverything()}
     />
   );
