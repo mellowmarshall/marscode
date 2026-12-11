@@ -696,7 +696,16 @@ export const make = Effect.gen(function* () {
     ) => ({ ...httpAuthorization(token, endpoint?.httpBaseUrl), socketUrl, descriptor });
     // A cached token comes without a descriptor. That read needs no ticket, so
     // it runs beside the ticket request, and a failed ticket abandons it.
-    const openSocket = Effect.fnUntraced(function* (issued: IssuedDpopToken, timeoutMs?: number) {
+    type OpenSocketResult = Result.Result<
+      ReturnType<typeof authorized>,
+      RemoteEnvironmentAuthError | ConnectionAttemptError
+    >;
+    let staleRelayDescriptor = false;
+    const openSocket = Effect.fnUntraced(function* (
+      issued: IssuedDpopToken,
+      timeoutMs?: number,
+    ): Effect.fn.Return<OpenSocketResult, ConnectionAttemptError> {
+      staleRelayDescriptor = false;
       const socket = createDpopSocketUrl(issued.token, timeoutMs, endpoint).pipe(Effect.result);
       const known = directDescriptor ?? issued.descriptor;
       if (known !== undefined) {
@@ -711,7 +720,17 @@ export const make = Effect.gen(function* () {
         yield* Fiber.interrupt(reading);
         return Result.fail(opened.failure);
       }
-      return Result.succeed(authorized(issued.token, opened.success, yield* Fiber.join(reading)));
+      const descriptor = yield* Fiber.join(reading);
+      if (descriptor.environmentId !== input.expectedEnvironmentId) {
+        staleRelayDescriptor = true;
+        return Result.fail(
+          environmentMismatchError({
+            expected: input.expectedEnvironmentId,
+            actual: descriptor.environmentId,
+          }),
+        );
+      }
+      return Result.succeed(authorized(issued.token, opened.success, descriptor));
     });
     let selected = yield* getDpopToken(input);
     if (selected.fromCache) {
@@ -720,7 +739,7 @@ export const make = Effect.gen(function* () {
         yield* assertSession(selected.identity);
         return cachedSocket.success;
       }
-      if (cachedSocket.failure._tag === "ConnectionBlockedError") {
+      if (cachedSocket.failure._tag === "ConnectionBlockedError" && !staleRelayDescriptor) {
         return yield* mapDpopSocketError(cachedSocket.failure);
       }
       // An unreachable direct address says nothing about the token, so keep
