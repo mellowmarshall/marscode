@@ -4,17 +4,29 @@ import { page, userEvent } from "vite-plus/test/browser";
 import { act, render } from "../../../test/render";
 import { SidebarProvider } from "../ui/sidebar";
 import { SettingsSidebarNav } from "./SettingsSidebarNav";
-import { settingsNavGroups, SETTINGS_SECTION_LABELS } from "./settingsSearch";
+import {
+  settingsNavGroups,
+  SETTINGS_SECTION_LABELS,
+  type SettingsSearchItem,
+} from "./settingsSearch";
+
+const THEME_ITEM: SettingsSearchItem = { id: "theme", title: "Theme", to: "/settings/appearance" };
+const settingsSearch = vi.hoisted((): { items: ReadonlyArray<SettingsSearchItem> } => ({
+  items: [{ id: "theme", title: "Theme", to: "/settings/appearance" }],
+}));
+
+function setup(items: ReadonlyArray<SettingsSearchItem> = [THEME_ITEM]) {
+  settingsSearch.items = items;
+}
 
 vi.mock("./useAvailableSettingsSearchItems", () => ({
-  useAvailableSettingsSearchItems: () => [
-    { id: "theme", title: "Theme", to: "/settings/appearance" },
-  ],
+  useAvailableSettingsSearchItems: () => settingsSearch.items,
   useHasSecretProvidersEnvironment: () => false,
   useHasMcpGatewayEnvironment: () => false,
 }));
 
 it("ignores composing keys in the search", async () => {
+  setup();
   await using screen = await render(
     <SidebarProvider defaultOpen>
       <SettingsSidebarNav pathname="/settings/general" />
@@ -44,6 +56,44 @@ it("ignores composing keys in the search", async () => {
   await vi.waitFor(() =>
     expect(screen.router?.state.location.pathname).toBe("/settings/appearance"),
   );
+  await expect.element(search).toHaveValue("");
+});
+
+it("keeps the query and results after opening a result on a wide layout", async () => {
+  const accent: SettingsSearchItem = {
+    id: "theme-accent",
+    title: "Theme accent",
+    to: "/settings/general",
+  };
+  setup([THEME_ITEM, accent]);
+  const viewport = { width: window.innerWidth, height: window.innerHeight };
+  await using _viewport = {
+    [Symbol.asyncDispose]: () => page.viewport(viewport.width, viewport.height),
+  };
+  await page.viewport(1280, 800);
+  await using screen = await render(
+    <SidebarProvider defaultOpen>
+      <SettingsSidebarNav pathname="/settings/general" />
+    </SidebarProvider>,
+    { router: "/settings/general" },
+  );
+  const search = page.getByRole("combobox", { name: "Search settings" });
+  await search.fill("theme");
+
+  await page.getByRole("option", { name: /^Theme\s*Appearance/ }).click();
+  await vi.waitFor(() => expect(screen.router?.state.location.hash).toBe("theme"));
+  expect(screen.router?.state.location.pathname).toBe("/settings/appearance");
+  await expect.element(search).toHaveValue("theme");
+
+  await page.getByRole("option", { name: /Theme accent/ }).click();
+  await vi.waitFor(() => expect(screen.router?.state.location.hash).toBe("theme-accent"));
+  expect(screen.router?.state.location.pathname).toBe("/settings/general");
+  await expect.element(search).toHaveValue("theme");
+
+  await search.click();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(search).toHaveValue("");
+  await expect.element(page.getByRole("option", { name: /Theme accent/ })).not.toBeInTheDocument();
 });
 
 function renderNav() {
