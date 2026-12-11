@@ -656,6 +656,46 @@ it("orders a task's assistant messages by turn item, not by timestamps", () => {
   );
 });
 
+it("adds no model note when Antigravity reports the requested model with its thinking level", () => {
+  const { projection, run } = taskFixture();
+  const antigravityRun: OrchestrationV2Run = {
+    ...run,
+    providerInstanceId: ProviderInstanceId.make("antigravity"),
+    modelSelection: { instanceId: ProviderInstanceId.make("antigravity"), model: "gemini-4-neon" },
+  };
+  const report = makeSubagentConversationArtifacts({
+    messageId: MessageId.make("report"),
+    turnItemId: TurnItemId.make("report"),
+    threadId: parentThreadId,
+    rootNodeId: NodeId.make("root"),
+    providerThreadId: null,
+    providerTurnId: null,
+    nativeItemRef: null,
+    role: "assistant",
+    text: "PONG",
+    ordinal: 1,
+    now: childCreatedAt,
+  });
+  const reported = {
+    runAttemptId: antigravityRun.activeAttemptId,
+    ordinal: 1,
+    model: "gemini-4-neon-high",
+  };
+  assert.equal(
+    subagentResultForRun(
+      {
+        ...projection,
+        runs: [antigravityRun],
+        messages: [{ ...report.message, runId: antigravityRun.id }],
+        turnItems: [{ ...report.turnItem, runId: antigravityRun.id }],
+        providerTurns: [reported as never],
+      },
+      antigravityRun,
+    ).text,
+    "PONG",
+  );
+});
+
 it.effect("ends an orphaned native subagent's node when only its record already ended", () =>
   Effect.gen(function* () {
     const id = NodeId.make("node:orphaned-native-subagent");
