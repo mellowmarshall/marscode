@@ -2,6 +2,7 @@ import { assert, it } from "@effect/vitest";
 import {
   CommandId,
   EnvironmentId,
+  IssueTrackerKind,
   type ModelSelection,
   NodeId,
   RunId,
@@ -96,6 +97,20 @@ it("resets a subagent child's snooze, title job and remote delegation but keeps 
       threadId: ThreadId.make("linked-parent"),
       title: "Linked parent",
     },
+    issues: [
+      {
+        tracker: IssueTrackerKind.make("github"),
+        host: "github.com",
+        scope: "example/repo",
+        key: "42",
+        projectId: ProjectId.make("project:subagent-snooze"),
+        url: "https://github.com/example/repo/issues/42",
+        source: "agent",
+        linkedAt: DateTime.formatIso(parentCreatedAt),
+        displayKey: "#42",
+        title: "Parent issue",
+      },
+    ],
   };
   const childProviderThreadId = ProviderThreadId.make("provider-thread:subagent-awake-child");
   const parentNodeId = NodeId.make("node:subagent-parent");
@@ -116,6 +131,8 @@ it("resets a subagent child's snooze, title job and remote delegation but keeps 
   assert.isNull(childThread.snoozedAt);
   assert.isNull(childThread.titleRegeneration);
   assert.isUndefined(childThread.delegatedFrom);
+  assert.isUndefined(childThread.issues);
+  assert.lengthOf(parentThread.issues ?? [], 1);
   assert.equal(childThread.projectId, parentThread.projectId);
   assert.equal(childThread.runtimeMode, parentThread.runtimeMode);
   assert.equal(childThread.interactionMode, parentThread.interactionMode);
