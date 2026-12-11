@@ -39,13 +39,7 @@ export function shouldCheckDesktopUpdateOnDialogOpen(
   bridge: Pick<DesktopBridge, "checkForUpdate"> | undefined,
   state: DesktopUpdateState | null,
 ): bridge is Pick<DesktopBridge, "checkForUpdate"> {
-  return Boolean(
-    bridge &&
-    typeof bridge.checkForUpdate === "function" &&
-    state !== null &&
-    resolveDesktopUpdateButtonAction(state) === "none" &&
-    canCheckForUpdate(state),
-  );
+  return Boolean(bridge && typeof bridge.checkForUpdate === "function" && canCheckForUpdate(state));
 }
 
 export function resolveSidebarUpdatePresentation({

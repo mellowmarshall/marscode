@@ -1503,4 +1503,38 @@ describe("DesktopUpdates under a managed policy", () => {
       }),
     ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
   });
+
+  it.effect("preserves an already-available update when a subsequent re-check fails", () => {
+    let shouldFail = false;
+    const updaterError = new ElectronUpdater.ElectronUpdaterCheckForUpdatesError({
+      channel: null,
+      cause: new Error("feed temporarily unavailable"),
+    });
+    const harness = makeHarness({
+      checkForUpdates: Effect.suspend(() =>
+        shouldFail
+          ? Effect.fail(updaterError)
+          : Effect.sync(() => harness.emit("update-available", { version: "1.2.4" })),
+      ),
+    });
+
+    return Effect.scoped(
+      Effect.gen(function* () {
+        const updates = yield* DesktopUpdates.DesktopUpdates;
+        yield* updates.configure;
+
+        const first = yield* updates.check("poll");
+        assert.isTrue(first.checked);
+        assert.equal(first.state.status, "available");
+        assert.equal(first.state.availableVersion, "1.2.4");
+
+        shouldFail = true;
+        const recheck = yield* updates.check("manual");
+        assert.isTrue(recheck.checked);
+        assert.equal(recheck.state.status, "available");
+        assert.equal(recheck.state.availableVersion, "1.2.4");
+        assert.isNull(recheck.state.errorContext);
+      }),
+    ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
+  });
 });

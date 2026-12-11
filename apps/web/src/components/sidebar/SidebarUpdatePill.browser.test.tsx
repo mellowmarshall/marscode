@@ -260,8 +260,82 @@ describe("SidebarUpdatePill update everything", () => {
     await vi.waitFor(() => expect(document.body.textContent).not.toContain("Checking for more…"));
   });
 
-  it("skips desktop checks when disabled or already actionable and swallows check errors quietly", async () => {
-    const desktopCheck = vi.fn(async () => ({ checked: false, state: nightlyUpdate([]) }));
+  it("re-checks desktop updates on dialog open when an older update is already available or downloaded", async () => {
+    let resolveAvailableCheck!: (value: {
+      readonly checked: boolean;
+      readonly state: DesktopUpdateState;
+    }) => void;
+    const availableCheckPromise = new Promise<{
+      readonly checked: boolean;
+      readonly state: DesktopUpdateState;
+    }>((resolve) => {
+      resolveAvailableCheck = resolve;
+    });
+    const staleAvailable = nightlyUpdate([]);
+    const newerAvailable: DesktopUpdateState = {
+      ...staleAvailable,
+      availableVersion: "0.0.50-nightly.3",
+    };
+    const checkForUpdate = vi.fn().mockImplementationOnce(() => availableCheckPromise);
+    using _bridge = stubDesktopBridge({ checkForUpdate } as unknown as DesktopBridge);
+
+    setup(staleAvailable, {
+      hasUpdates: true,
+      rows: [
+        {
+          environmentId: null,
+          label: "Workstation",
+          app: "this-app",
+          skipped: null,
+          providers: ["Codex"],
+        },
+      ],
+    });
+
+    await using screen = await render(<SidebarUpdatePill />);
+    const pillButton = screen.getByRole("button", { name: "Update everything" });
+    await userEvent.click(pillButton);
+
+    expect(checkForUpdate).toHaveBeenCalledTimes(1);
+    await expect.element(page.getByText("0.0.50-nightly.2")).toBeVisible();
+    await expect.element(page.getByText(/Checking for more…/)).toBeVisible();
+
+    await userEvent.click(page.getByRole("button", { name: "Cancel" }));
+    await vi.waitFor(() => expect(document.querySelector('[role="alertdialog"]')).toBeNull());
+
+    await userEvent.click(pillButton);
+    expect(checkForUpdate).toHaveBeenCalledTimes(1);
+
+    await publish(newerAvailable);
+    await act(async () => {
+      resolveAvailableCheck({ checked: true, state: newerAvailable });
+      await availableCheckPromise;
+    });
+
+    await expect.element(page.getByText("0.0.50-nightly.3")).toBeVisible();
+    await vi.waitFor(() => expect(document.body.textContent).not.toContain("Checking for more…"));
+
+    await userEvent.click(page.getByRole("button", { name: "Cancel" }));
+    await vi.waitFor(() => expect(document.querySelector('[role="alertdialog"]')).toBeNull());
+
+    const downloadedStale: DesktopUpdateState = {
+      ...staleAvailable,
+      status: "downloaded",
+      downloadedVersion: "0.0.50-nightly.2",
+    };
+    await publish(downloadedStale);
+    checkForUpdate.mockImplementationOnce(async () => {
+      await publish(newerAvailable);
+      return { checked: true, state: newerAvailable };
+    });
+
+    await userEvent.click(pillButton);
+    expect(checkForUpdate).toHaveBeenCalledTimes(2);
+    await expect.element(page.getByText("0.0.50-nightly.3")).toBeVisible();
+  });
+
+  it("skips desktop checks when disabled, re-checks on retryable errors, and swallows check errors quietly", async () => {
+    const desktopCheck = vi.fn(async () => ({ checked: true, state: nightlyUpdate([]) }));
     using _bridge = stubDesktopBridge({
       checkForUpdate: desktopCheck,
     } as unknown as DesktopBridge);
@@ -302,15 +376,7 @@ describe("SidebarUpdatePill update everything", () => {
       canRetry: true,
     });
     await openAndClose();
-    expect(desktopCheck).not.toHaveBeenCalled();
-
-    await publish({
-      ...nightlyUpdate([]),
-      status: "downloaded",
-      downloadedVersion: "0.0.50-nightly.2",
-    });
-    await openAndClose();
-    expect(desktopCheck).not.toHaveBeenCalled();
+    expect(desktopCheck).toHaveBeenCalledTimes(1);
 
     const failingCheck = vi.fn(async () => {
       throw new Error("feed unreachable");
