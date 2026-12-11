@@ -9923,8 +9923,6 @@
   "de8c535b20542f32": "Olvidar",
   "c067130b3f0daf9d": ["Olvidar ", ["title"]],
   "a71ffae963a09dca": "Selecciona un ajuste",
-  "1c1929d5704758d3": "Entornos vinculados",
-  "c7bf5f50c9f01bd4": "Permite que los agentes de una máquina trabajen en tus otras máquinas, y los de ellas en esta. Actívalo en cada máquina. Mientras esté desactivado, no se inicia nada nuevo a través de un vínculo; las tareas en curso terminan.",
   "eaa192350a5a77de": "Checkout rápido de worktrees",
   "852caba091be79ab": "En un Mac, clona los nuevos worktrees desde un checkout en caché en la carpeta de inicio de T3 en lugar de escribir cada archivo. Usa el checkout normal de Git cuando no puede. Al desactivarlo se elimina la caché.",
   "053874d81eaeaa89": "Límites de uso",
@@ -12604,9 +12602,27 @@
     [
       "count",
       "plural",
-      { "one": [["count"], " en ejecución"], "other": [["count"], " en ejecución"] }
+      {
+        "one": [["count"], " en ejecución"],
+        "other": [["count"], " en ejecución"]
+      }
     ]
   ],
   "c582e63ceef6b938": "Script de control (opcional)",
-  "b751a2090c6d9411": "Se ejecuta antes de cada ejecución programada. El agente solo empieza si termina con 0."
+  "b751a2090c6d9411": "Se ejecuta antes de cada ejecución programada. El agente solo empieza si termina con 0.",
+  "3736b4f57bef5d72": "Activar",
+  "ed38905fcb789a13": [
+    "Tu sesión en ",
+    ["targetName"],
+    " no puede crear códigos de emparejamiento."
+  ],
+  "1ea17acfdb86b419": "Usar un código de emparejamiento en su lugar",
+  "0f383e3376d7de0b": ["Comprobando el acceso en ", ["target"], "…"],
+  "375a5129f8602c27": [["target"], " está desactivado en esta app."],
+  "99cddd640ca89e9f": "Actívalo para vincular sin un código de emparejamiento.",
+  "36f90da0385c22bf": ["Conectando con ", ["target"], "…"],
+  "a225a064cdcfc41a": [["target"], " aún no ha aprobado este dispositivo."],
+  "9a0dec0467a9d35e": ["No se pudo conectar con ", ["target"], "."],
+  "308d0f4d21435be5": [["target"], " no está en línea en T3 Code."],
+  "8b02d3cdb4d6ac64": "Inicia T3 Code allí y vuelve a conectar para vincular sin un código de emparejamiento."
 }

@@ -435,15 +435,9 @@ Link two machines, such as your laptop and a VPS, and agents on one can work on
 the other: launch, message, wait on and stop its threads, answer their
 questions, and manage its queues, projects and scheduled tasks.
 
-Linked environments is a beta. Turn it on for both machines in **Settings →
-Labs**; on mobile, **Settings → Labs** lists each connected machine. On a
-headless server, open its address in a browser and pair to reach its **Settings
-→ Labs**, or add `"linkedEnvironmentsEnabled": true` to `settings.json` in its
-`userdata` directory, such as `~/.t3/userdata/settings.json`; a running server
-picks it up. While it is
-off on either machine, agents start nothing over a link between them. A task
-already running on the other machine still finishes, and if that machine has it
-off, its result arrives once it is back on.
+Update both machines first: older versions refuse links unless **Settings →
+Labs → Linked environments** is on (or `"linkedEnvironmentsEnabled": true` in
+`userdata/settings.json`).
 
 On the machine you will work from, open **Settings → Environments → Linked environments**,
 choose **Link**, and pick the other machine or enter its address. The list
@@ -570,9 +564,8 @@ any other thread on web and desktop, and a shorter read-only list on mobile.
   here. A command's output shows as of when you open its row.
 - If this app is already connected to that machine, the thread opens there as
   usual instead.
-- You need permission to read threads on the machine you are connected to, and
-  Linked environments must be on there. Both machines need a version of T3 Code
-  that has this view.
+- You need permission to read threads on the machine you are connected to. Both
+  machines need a version of T3 Code that has this view.
 
 ### Continue a thread on another machine
 
