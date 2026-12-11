@@ -841,6 +841,10 @@ export const layerDefinition = (definition: WorkflowDefinition, engine: EngineWo
           input: payload.input,
         }),
       });
+      const currentRun = yield* store.run(runId);
+      if (currentRun === undefined || currentRun.status === "cancelled") {
+        return { outcome: "stopped" as const, value: null };
+      }
       const input = (yield* Effect.orDie(decodePayload(payload.input))) as never;
       const outcome = yield* definition.body(input, { id: runId }).pipe(
         Effect.flatMap((value) =>

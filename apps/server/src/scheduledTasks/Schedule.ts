@@ -31,15 +31,16 @@ export function nextScheduledRunAt(
   if (time === null) return null;
   const weekdays =
     schedule.weekdays && schedule.weekdays.length > 0 ? new Set(schedule.weekdays) : null;
-  for (let offset = 0; offset <= 7; offset += 1) {
-    const candidate = DateTime.setParts(DateTime.add(from, { days: offset }), {
+  for (let offset = -1; offset <= 7; offset += 1) {
+    const targetDay = DateTime.add(from, { days: offset });
+    if (weekdays !== null && !weekdays.has(DateTime.toParts(targetDay).weekDay)) continue;
+    const candidate = DateTime.setParts(targetDay, {
       hour: time.hour,
       minute: time.minute,
       second: 0,
       millisecond: 0,
     });
     if (DateTime.toEpochMillis(candidate) <= DateTime.toEpochMillis(from)) continue;
-    if (weekdays !== null && !weekdays.has(DateTime.toParts(candidate).weekDay)) continue;
     return candidate;
   }
   return null;
