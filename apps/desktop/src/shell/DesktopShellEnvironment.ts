@@ -129,8 +129,16 @@ const LOGIN_SHELL_ENV_NAMES = [
   "__MISE_DIFF",
   "JAVA_HOME",
   "PNPM_HOME",
+  "AZURE_CONFIG_DIR",
+  "GH_CONFIG_DIR",
+  "GLAB_CONFIG_DIR",
 ] as const;
-const WINDOWS_PROFILE_ENV_NAMES = ["PATH", "FNM_DIR", "FNM_MULTISHELL_PATH"] as const;
+const WINDOWS_PROFILE_ENV_NAMES = [
+  "PATH",
+  "FNM_DIR",
+  "FNM_MULTISHELL_PATH",
+  "T3CODE_TELEMETRY_ENABLED",
+] as const;
 const LOCALE_ENV_NAMES = ["LANG", "LC_ALL", "LC_CTYPE"] as const;
 const ANDROID_SDK_ENV_NAMES = ["ANDROID_HOME", "ANDROID_SDK_ROOT"] as const;
 const FALLBACK_LC_CTYPE = "en_US.UTF-8";
@@ -255,13 +263,12 @@ const extractEnvironment = (output: string, names: ReadonlyArray<string>): Envir
     if (start === -1) continue;
 
     const valueStart = start + startMarker(name).length;
-    const end = output.indexOf(endMarker(name), valueStart);
-    if (end === -1) continue;
+    const endLine = new RegExp(`\\r?\\n${endMarker(name)}(?=\\r?\\n|$)`, "g");
+    endLine.lastIndex = valueStart;
+    const endMatch = endLine.exec(output);
+    if (endMatch === null) continue;
 
-    const value = output
-      .slice(valueStart, end)
-      .replace(/^\r?\n/, "")
-      .replace(/\r?\n$/, "");
+    const value = output.slice(valueStart, endMatch.index).replace(/^\r?\n/, "");
     if (value.length > 0) {
       environment[name] = value;
     }
@@ -455,6 +462,9 @@ const installWindowsEnvironment = Effect.fn("desktop.shellEnvironment.installWin
     if (!config.env.FNM_MULTISHELL_PATH && profile.FNM_MULTISHELL_PATH) {
       config.env.FNM_MULTISHELL_PATH = profile.FNM_MULTISHELL_PATH;
     }
+    if (!config.env.T3CODE_TELEMETRY_ENABLED && profile.T3CODE_TELEMETRY_ENABLED) {
+      config.env.T3CODE_TELEMETRY_ENABLED = profile.T3CODE_TELEMETRY_ENABLED;
+    }
     return Boolean(noProfile.PATH && profile.PATH);
   },
 );
@@ -558,6 +568,10 @@ const installPosixEnvironment = Effect.fn("desktop.shellEnvironment.installPosix
       "NODE_EXTRA_CA_CERTS",
       "JAVA_HOME",
       "PNPM_HOME",
+      // Source-control CLIs read their login and defaults from these.
+      "AZURE_CONFIG_DIR",
+      "GH_CONFIG_DIR",
+      "GLAB_CONFIG_DIR",
       "T3CODE_TELEMETRY_ENABLED",
       "T3CODE_FEATURE_FLAGS",
       "T3CODE_RELEASE_BASE_URL",

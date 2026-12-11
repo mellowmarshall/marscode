@@ -344,7 +344,14 @@ export function windowsEnvironmentValueCommand(name: string): string {
       ") | Where-Object { $_ }) -join ';'"
     );
   }
-  return `$value = [Environment]::GetEnvironmentVariable('${name}')`;
+  // A variable saved after this process started is only in the User or Machine registry scope.
+  return (
+    "$value = @(" +
+    `[Environment]::GetEnvironmentVariable('${name}','Process'),` +
+    `[Environment]::GetEnvironmentVariable('${name}','User'),` +
+    `[Environment]::GetEnvironmentVariable('${name}','Machine')` +
+    ") | Where-Object { $_ } | Select-Object -First 1"
+  );
 }
 
 function buildWindowsEnvironmentCaptureCommand(names: ReadonlyArray<string>): string {
@@ -374,13 +381,13 @@ function extractEnvironmentValue(output: string, name: string): string | undefin
   if (startIndex === -1) return undefined;
 
   const valueStartIndex = startIndex + startMarker.length;
-  const endIndex = output.indexOf(endMarker, valueStartIndex);
-  if (endIndex === -1) return undefined;
+  // The end marker is only a framing line; the same text may appear inside the value.
+  const endLine = new RegExp(`\\r?\\n${endMarker}(?=\\r?\\n|$)`, "g");
+  endLine.lastIndex = valueStartIndex;
+  const endMatch = endLine.exec(output);
+  if (endMatch === null) return undefined;
 
-  const value = output
-    .slice(valueStartIndex, endIndex)
-    .replace(/^\r?\n/, "")
-    .replace(/\r?\n$/, "");
+  const value = output.slice(valueStartIndex, endMatch.index).replace(/^\r?\n/, "");
 
   return value.length > 0 ? value : undefined;
 }
