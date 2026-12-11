@@ -7,7 +7,10 @@ import {
   type OrchestrationV2DomainEvent,
   type OrchestrationV2PendingBackgroundTask,
 } from "@t3tools/contracts";
-import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import {
+  backgroundWorkHoldsCompletion,
+  turnItemUpdateCanEndBackgroundWork,
+} from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import type * as Stream from "effect/Stream";
@@ -191,8 +194,21 @@ export class ShipQueueWorktreeDetacher {
         return;
       case "provider-session.detached":
       case "run.background-work-cancelled":
+      case "thread.pull-request-synced":
+      case "thread.pull-request-link-updated":
         this.scheduleFlush(event.threadId);
         return;
+      case "turn-item.updated": {
+        const item = event.payload;
+        if (
+          turnItemUpdateCanEndBackgroundWork(item) ||
+          ((item.type === "secret_request" || item.type === "link_request") &&
+            item.status !== "waiting")
+        ) {
+          this.scheduleFlush(event.threadId);
+        }
+        return;
+      }
       default:
         return;
     }

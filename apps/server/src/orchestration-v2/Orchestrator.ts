@@ -4703,18 +4703,29 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const records = yield* projectionStore
         .getThreadRecords(
           command.threadId,
-          ["runs", "runtimeRequests", "providerThreads", "subagents"],
+          ["runs", "runtimeRequests", "providerThreads", "subagents", "turnItems"],
           {
+            turnItemTypes: ["command_execution", "dynamic_tool", "subagent"],
+            turnItemStatuses: ["pending", "running", "waiting"],
             omitSettledSubagents: true,
             omitSettledSubagentRecords: true,
           },
         )
         .pipe(mapDispatchError(command));
+      const threadProviderThreads = records.providerThreads.filter(
+        (providerThread) => providerThread.appThreadId === command.threadId,
+      );
       if (
         threadHasUnfinishedWork(records) ||
         hasRunningDelegatedTasks(records.subagents) ||
-        records.providerThreads.some((providerThread) =>
-          backgroundWorkHoldsCompletion(providerThread.pendingBackgroundTasks ?? []),
+        backgroundWorkHoldsCompletion(
+          derivePendingBackgroundWork({
+            latestRun: records.runs.findLast((run) => run.status !== "queued"),
+            providerThreads: threadProviderThreads,
+            turnItems: records.turnItems,
+            activeProviderThreadId: thread.activeProviderThreadId,
+            runs: records.runs,
+          }),
         )
       ) {
         return yield* new OrchestratorDispatchError({

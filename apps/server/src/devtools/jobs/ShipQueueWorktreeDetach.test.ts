@@ -202,6 +202,20 @@ describe("ShipQueueWorktreeDetacher", () => {
     });
   });
 
+  const fixtureWorktree = "/worktrees/fix-demo";
+  const makeFixtureShipJob = (overrides: Partial<JobSummary> = {}) =>
+    makeShipJob({
+      ...overrides,
+      binding: {
+        threadId: "thread-1",
+        repo: "owner/repo",
+        branch: "fix/demo",
+        worktreePath: fixtureWorktree,
+        host: "devbox",
+        ...overrides.binding,
+      },
+    });
+
   effectIt.live(
     "defers detaching while a thread has an active run and detaches once run.updated completes",
     () =>
@@ -211,7 +225,7 @@ describe("ShipQueueWorktreeDetacher", () => {
           let thread: DetachableThread = {
             id: "thread-1",
             projectId: "proj-1",
-            worktreePath: "/data/Dev/marscode/fix-demo",
+            worktreePath: fixtureWorktree,
             branch: "fix/demo",
             activeRunId: "run-1",
             status: "running",
@@ -231,7 +245,7 @@ describe("ShipQueueWorktreeDetacher", () => {
           });
           yield* Effect.addFinalizer(() => Effect.promise(() => detacher.dispose()));
 
-          yield* Effect.promise(() => detacher.handleUpdate(makeUpdate([makeShipJob()])));
+          yield* Effect.promise(() => detacher.handleUpdate(makeUpdate([makeFixtureShipJob()])));
           expect(detachThread).not.toHaveBeenCalled();
           expect(detacher.pendingCount).toBe(1);
 
@@ -263,7 +277,7 @@ describe("ShipQueueWorktreeDetacher", () => {
     let thread: DetachableThread = {
       id: "thread-1",
       projectId: "proj-1",
-      worktreePath: "/data/Dev/marscode/fix-demo",
+      worktreePath: fixtureWorktree,
       branch: "fix/demo",
       activeRunId: "run-1",
       status: "running",
@@ -279,7 +293,7 @@ describe("ShipQueueWorktreeDetacher", () => {
       detachThread,
     });
 
-    await detacher.handleUpdate(makeUpdate([makeShipJob()]));
+    await detacher.handleUpdate(makeUpdate([makeFixtureShipJob()]));
     expect(detachThread).not.toHaveBeenCalled();
     expect(detacher.pendingCount).toBe(1);
 
@@ -299,7 +313,7 @@ describe("ShipQueueWorktreeDetacher", () => {
     let thread: DetachableThread = {
       id: "thread-1",
       projectId: "proj-1",
-      worktreePath: "/data/Dev/marscode/fix-demo",
+      worktreePath: fixtureWorktree,
       branch: "fix/demo",
       activeRunId: null,
       status: "idle",
@@ -321,7 +335,7 @@ describe("ShipQueueWorktreeDetacher", () => {
       detachThread,
     });
 
-    await detacher.handleUpdate(makeUpdate([makeShipJob()]));
+    await detacher.handleUpdate(makeUpdate([makeFixtureShipJob()]));
     expect(detachThread).toHaveBeenCalledTimes(1);
     expect(detacher.pendingCount).toBe(1);
 
@@ -336,7 +350,7 @@ describe("ShipQueueWorktreeDetacher", () => {
     let thread: DetachableThread = {
       id: "thread-1",
       projectId: "proj-1",
-      worktreePath: "/data/Dev/marscode/fix-demo",
+      worktreePath: fixtureWorktree,
       branch: "fix/demo",
       activeRunId: null,
       status: "idle",
@@ -354,7 +368,7 @@ describe("ShipQueueWorktreeDetacher", () => {
       detachThread,
     });
 
-    await detacher.handleUpdate(makeUpdate([makeShipJob()]));
+    await detacher.handleUpdate(makeUpdate([makeFixtureShipJob()]));
     expect(detachThread).not.toHaveBeenCalled();
 
     thread = { ...thread, pendingRuntimeRequest: null };
@@ -371,13 +385,112 @@ describe("ShipQueueWorktreeDetacher", () => {
     await detacher.dispose();
   });
 
+  it("wakes deferred detaches on pull request sync and terminal turn item events", async () => {
+    let thread: DetachableThread = {
+      id: "thread-1",
+      projectId: "proj-1",
+      worktreePath: fixtureWorktree,
+      branch: "fix/demo",
+      activeRunId: null,
+      status: "idle",
+      pendingBackgroundTasks: [{ kind: "monitor", awaited: true }],
+    };
+    const detachThread = vi.fn(async () => {
+      thread = { ...thread, worktreePath: null, branch: null };
+    });
+    const detacher = new ShipQueueWorktreeDetacher({
+      pathExists: () => false,
+      isBranchRemoved: async () => true,
+      findThreadsByWorktreePath: async () => [thread],
+      getThreadById: async (id) => (id === thread.id ? thread : null),
+      detachThread,
+    });
+
+    const now = DateTime.makeUnsafe("2026-01-01T00:01:00.000Z");
+
+    await detacher.handleUpdate(makeUpdate([makeFixtureShipJob({ id: "ship:61" })]));
+    expect(detacher.pendingCount).toBe(1);
+    thread = { ...thread, pendingBackgroundTasks: [] };
+    detacher.handleDomainEvent({
+      id: EventId.make("evt-pr-sync"),
+      type: "thread.pull-request-synced",
+      threadId: ThreadId.make("thread-1"),
+      providerInstanceId: ProviderInstanceId.make("codex"),
+      occurredAt: now,
+      payload: {},
+    } as unknown as OrchestrationV2DomainEvent);
+    await vi.waitFor(() => expect(detachThread).toHaveBeenCalledTimes(1));
+    expect(detacher.pendingCount).toBe(0);
+
+    thread = {
+      ...thread,
+      worktreePath: fixtureWorktree,
+      branch: "fix/demo",
+      pendingBackgroundTasks: [{ kind: "monitor", awaited: true }],
+    };
+    await detacher.handleUpdate(makeUpdate([makeFixtureShipJob({ id: "ship:62" })]));
+    expect(detacher.pendingCount).toBe(1);
+    thread = { ...thread, pendingBackgroundTasks: [] };
+    detacher.handleDomainEvent({
+      id: EventId.make("evt-pr-link"),
+      type: "thread.pull-request-link-updated",
+      threadId: ThreadId.make("thread-1"),
+      providerInstanceId: ProviderInstanceId.make("codex"),
+      occurredAt: now,
+      payload: {},
+    } as unknown as OrchestrationV2DomainEvent);
+    await vi.waitFor(() => expect(detachThread).toHaveBeenCalledTimes(2));
+    expect(detacher.pendingCount).toBe(0);
+
+    thread = {
+      ...thread,
+      worktreePath: fixtureWorktree,
+      branch: "fix/demo",
+      pendingBackgroundTasks: [{ kind: "command", awaited: true }],
+    };
+    await detacher.handleUpdate(makeUpdate([makeFixtureShipJob({ id: "ship:63" })]));
+    expect(detacher.pendingCount).toBe(1);
+    thread = { ...thread, pendingBackgroundTasks: [] };
+    detacher.handleDomainEvent({
+      id: EventId.make("evt-cmd-done"),
+      type: "turn-item.updated",
+      threadId: ThreadId.make("thread-1"),
+      providerInstanceId: ProviderInstanceId.make("codex"),
+      occurredAt: now,
+      payload: { type: "command_execution", status: "completed" },
+    } as unknown as OrchestrationV2DomainEvent);
+    await vi.waitFor(() => expect(detachThread).toHaveBeenCalledTimes(3));
+    expect(detacher.pendingCount).toBe(0);
+
+    thread = {
+      ...thread,
+      worktreePath: fixtureWorktree,
+      branch: "fix/demo",
+      pendingRuntimeRequest: { id: RuntimeRequestId.make("secret-1") },
+    };
+    await detacher.handleUpdate(makeUpdate([makeFixtureShipJob({ id: "ship:64" })]));
+    expect(detacher.pendingCount).toBe(1);
+    thread = { ...thread, pendingRuntimeRequest: null };
+    detacher.handleDomainEvent({
+      id: EventId.make("evt-secret-done"),
+      type: "turn-item.updated",
+      threadId: ThreadId.make("thread-1"),
+      providerInstanceId: ProviderInstanceId.make("codex"),
+      occurredAt: now,
+      payload: { type: "secret_request", status: "completed" },
+    } as unknown as OrchestrationV2DomainEvent);
+    await vi.waitFor(() => expect(detachThread).toHaveBeenCalledTimes(4));
+    expect(detacher.pendingCount).toBe(0);
+    await detacher.dispose();
+  });
+
   it("drops deferred detaches when the worktree, branch, or thread metadata changes", async () => {
     let exists = false;
     let branchRemoved = true;
     let thread: DetachableThread = {
       id: "thread-1",
       projectId: "proj-1",
-      worktreePath: "/data/Dev/marscode/fix-demo",
+      worktreePath: fixtureWorktree,
       branch: "fix/demo",
       activeRunId: "run-1",
       status: "running",
@@ -391,7 +504,7 @@ describe("ShipQueueWorktreeDetacher", () => {
       detachThread,
     });
 
-    await detacher.handleUpdate(makeUpdate([makeShipJob({ id: "ship:51" })]));
+    await detacher.handleUpdate(makeUpdate([makeFixtureShipJob({ id: "ship:51" })]));
     expect(detacher.pendingCount).toBe(1);
     detacher.handleDomainEvent({
       id: EventId.make("evt-meta"),
@@ -403,7 +516,7 @@ describe("ShipQueueWorktreeDetacher", () => {
     } as unknown as OrchestrationV2DomainEvent);
     expect(detacher.pendingCount).toBe(0);
 
-    await detacher.handleUpdate(makeUpdate([makeShipJob({ id: "ship:52" })]));
+    await detacher.handleUpdate(makeUpdate([makeFixtureShipJob({ id: "ship:52" })]));
     expect(detacher.pendingCount).toBe(1);
     thread = { ...thread, activeRunId: null, status: "completed" };
     exists = true;
@@ -413,7 +526,7 @@ describe("ShipQueueWorktreeDetacher", () => {
 
     exists = false;
     thread = { ...thread, activeRunId: "run-2", status: "running" };
-    await detacher.handleUpdate(makeUpdate([makeShipJob({ id: "ship:53" })]));
+    await detacher.handleUpdate(makeUpdate([makeFixtureShipJob({ id: "ship:53" })]));
     expect(detacher.pendingCount).toBe(1);
     thread = { ...thread, activeRunId: null, status: "completed" };
     branchRemoved = false;
@@ -423,7 +536,7 @@ describe("ShipQueueWorktreeDetacher", () => {
 
     branchRemoved = true;
     thread = { ...thread, activeRunId: "run-3", status: "running" };
-    await detacher.handleUpdate(makeUpdate([makeShipJob({ id: "ship:54" })]));
+    await detacher.handleUpdate(makeUpdate([makeFixtureShipJob({ id: "ship:54" })]));
     expect(detacher.pendingCount).toBe(1);
     detacher.handleDomainEvent({
       id: EventId.make("evt-del"),
