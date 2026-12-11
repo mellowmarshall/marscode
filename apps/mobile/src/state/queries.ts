@@ -367,12 +367,27 @@ export function usePaginatedBranches(target: VcsRefTarget) {
           nextCursor: last.nextCursor,
           totalCount: Math.max(...values.map((value) => value.totalCount)),
         };
+  const failed = results.find((result) => result._tag === "Failure");
+  const isPending = results.some((result) => result.waiting);
+  // A new search keeps showing the last refs from the same checkout until its first page arrives.
+  const sourceKey = targetKey === null ? null : JSON.stringify([target.environmentId, target.cwd]);
+  const [settled, setSettled] = useState<{
+    readonly sourceKey: string;
+    readonly results: typeof results;
+    readonly data: VcsListRefsResult;
+  } | null>(null);
+  if (data !== null && sourceKey !== null && settled?.results !== results) {
+    setSettled({ sourceKey, results, data });
+  }
+  const shownData =
+    data === null && isPending && failed === undefined && settled?.sourceKey === sourceKey
+      ? settled.data
+      : data;
   const lastResult = results.at(-1);
   const isFetchingNextPage =
     results.length > 1 &&
     lastResult?.waiting === true &&
     Option.isNone(AsyncResult.value(lastResult));
-  const failed = results.find((result) => result._tag === "Failure");
   const error =
     failed?._tag === "Failure"
       ? (() => {
@@ -403,10 +418,10 @@ export function usePaginatedBranches(target: VcsRefTarget) {
   };
 
   return {
-    data,
-    refs: data?.refs ?? EMPTY_REFS,
+    data: shownData,
+    refs: shownData?.refs ?? EMPTY_REFS,
     error,
-    isPending: results.some((result) => result.waiting),
+    isPending,
     isFetchingNextPage,
     refresh,
     loadNext,
@@ -454,10 +469,26 @@ export function useComposerPathSearch(target: ComposerPathSearchTarget) {
   const isSameCheckout =
     normalizedTarget.environmentId === debouncedTarget.environmentId &&
     normalizedTarget.cwd === debouncedTarget.cwd;
+  // A new query keeps showing the last entries from the same checkout until its answer arrives.
+  const sourceKey =
+    searchTarget === null
+      ? null
+      : JSON.stringify([searchTarget.environmentId, searchTarget.input.cwd]);
+  const [settled, setSettled] = useState<{
+    readonly sourceKey: string;
+    readonly data: NonNullable<typeof result.data>;
+  } | null>(null);
+  if (result.data !== null && sourceKey !== null && settled?.data !== result.data) {
+    setSettled({ sourceKey, data: result.data });
+  }
+  const shownData =
+    result.data === null && result.isPending && !result.error && settled?.sourceKey === sourceKey
+      ? settled.data
+      : result.data;
 
   return {
     // Entries from another checkout must not be offered while the new one is debounced.
-    entries: isSameCheckout ? (result.data?.entries ?? []) : [],
+    entries: isSameCheckout ? (shownData?.entries ?? []) : [],
     error:
       !hasTarget || fileAccess.isPending
         ? null

@@ -160,7 +160,12 @@ export function useDictationShortcut(input: ShortcutInput) {
       if (!ownsShortcut(id.current)) return;
       if (event.isComposing || event.keyCode === 229) return;
       const { speech } = current.current;
-      if (event.defaultPrevented || isCommandPaletteOpen()) return;
+      if (
+        event.defaultPrevented ||
+        isCommandPaletteOpen() ||
+        (event.target instanceof Element && event.target.closest("[data-keybinding-capture]"))
+      )
+        return;
       if (
         event.key === "Escape" &&
         (held !== null || (speech.state.phase !== "idle" && speech.state.phase !== "error")) &&
