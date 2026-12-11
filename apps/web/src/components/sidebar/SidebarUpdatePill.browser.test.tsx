@@ -1,4 +1,4 @@
-import type { DesktopUpdateState } from "@t3tools/contracts";
+import type { DesktopBridge, DesktopUpdateState } from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => {
     update: null as DesktopUpdateState | null,
     hasUpdates: false,
     rows: [] as ReadonlyArray<UpdateEverythingRow>,
+    checkProviderUpdates: vi.fn(async () => undefined),
     subscribe: (listener: () => void) => {
       listeners.add(listener);
       return () => listeners.delete(listener);
@@ -22,6 +23,9 @@ const mocks = vi.hoisted(() => {
     },
   };
 });
+vi.mock("../ProviderUpdatesAction", () => ({
+  useCheckProviderUpdates: () => mocks.checkProviderUpdates,
+}));
 vi.mock("../../state/desktopUpdate", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../state/desktopUpdate")>()),
   useDesktopUpdateState: (await import("react")).useSyncExternalStore.bind(
@@ -36,15 +40,29 @@ vi.mock("../../env", async (importOriginal) => ({
   isElectron: true,
 }));
 vi.mock("./useUpdateEverything", () => ({
-  useUpdateEverything: () => ({
+  useUpdateEverything: (localUpdateVersion: string | null) => ({
     hasUpdates: mocks.hasUpdates,
     summary: "Update everything",
-    version: null,
-    providerCount: 0,
+    version: localUpdateVersion,
+    providerCount: mocks.rows.reduce((count, row) => count + row.providers.length, 0),
     rows: mocks.rows,
     restarts: [],
   }),
 }));
+
+function stubDesktopBridge(bridge: DesktopBridge | undefined): Disposable {
+  const previous = window.desktopBridge;
+  if (bridge === undefined) delete window.desktopBridge;
+  else window.desktopBridge = bridge;
+  return {
+    [Symbol.dispose]: () => {
+      if (previous === undefined) delete window.desktopBridge;
+      else window.desktopBridge = previous;
+      mocks.checkProviderUpdates.mockReset();
+      mocks.checkProviderUpdates.mockResolvedValue(undefined);
+    },
+  };
+}
 
 function nightlyUpdate(releaseNotes: DesktopUpdateState["releaseNotes"]): DesktopUpdateState {
   return {
@@ -166,5 +184,97 @@ describe("SidebarUpdatePill update everything", () => {
     const row = table.getByRole("row", { name: new RegExp(label) });
     await expect.element(row.getByRole("cell", { name: label, exact: true })).toBeVisible();
     await expect.element(row.getByRole("cell", { name: "Claude", exact: true })).toBeVisible();
+  });
+
+  it("checks for desktop app updates when opening the Update Everything dialog and keeps checking until it settles", async () => {
+    let resolveAppCheck!: (value: {
+      readonly checked: boolean;
+      readonly state: DesktopUpdateState;
+    }) => void;
+    const appCheckPromise = new Promise<{
+      readonly checked: boolean;
+      readonly state: DesktopUpdateState;
+    }>((resolve) => {
+      resolveAppCheck = resolve;
+    });
+    const checkForUpdate = vi.fn(() => appCheckPromise);
+    using _bridge = stubDesktopBridge({ checkForUpdate } as unknown as DesktopBridge);
+
+    const upToDate: DesktopUpdateState = {
+      ...nightlyUpdate([]),
+      status: "up-to-date",
+      availableVersion: null,
+    };
+    setup(upToDate, {
+      hasUpdates: true,
+      rows: [
+        {
+          environmentId: null,
+          label: "Workstation",
+          app: null,
+          skipped: null,
+          providers: ["Codex"],
+        },
+      ],
+    });
+
+    await using screen = await render(<SidebarUpdatePill />);
+    await userEvent.click(screen.getByRole("button", { name: "Update everything" }));
+
+    expect(mocks.checkProviderUpdates).toHaveBeenCalledWith({ quiet: true });
+    expect(checkForUpdate).toHaveBeenCalledTimes(1);
+    await expect.element(page.getByText(/Checking for more…/)).toBeVisible();
+
+    const available = nightlyUpdate([]);
+    await publish(available);
+    await act(async () => {
+      resolveAppCheck({ checked: true, state: available });
+      await appCheckPromise;
+    });
+
+    await expect.element(page.getByText("0.0.50-nightly.2")).toBeVisible();
+    await vi.waitFor(() => expect(document.body.textContent).not.toContain("Checking for more…"));
+  });
+
+  it("skips desktop update checks on dialog open when the desktop updater is disabled and swallows check errors quietly", async () => {
+    const disabledCheck = vi.fn(async () => ({ checked: false, state: nightlyUpdate([]) }));
+    using _bridge = stubDesktopBridge({
+      checkForUpdate: disabledCheck,
+    } as unknown as DesktopBridge);
+
+    setup(
+      { ...nightlyUpdate([]), enabled: false, status: "disabled", availableVersion: null },
+      {
+        hasUpdates: true,
+        rows: [
+          {
+            environmentId: null,
+            label: "Workstation",
+            app: null,
+            skipped: null,
+            providers: ["Codex"],
+          },
+        ],
+      },
+    );
+
+    await using screen = await render(<SidebarUpdatePill />);
+    await userEvent.click(screen.getByRole("button", { name: "Update everything" }));
+    await expect.element(page.getByRole("button", { name: "Cancel" })).toBeVisible();
+    expect(disabledCheck).not.toHaveBeenCalled();
+
+    await userEvent.click(page.getByRole("button", { name: "Cancel" }));
+    await vi.waitFor(() => expect(document.querySelector('[role="alertdialog"]')).toBeNull());
+
+    const failingCheck = vi.fn(async () => {
+      throw new Error("feed unreachable");
+    });
+    window.desktopBridge = { checkForUpdate: failingCheck } as unknown as DesktopBridge;
+    await publish({ ...nightlyUpdate([]), status: "up-to-date", availableVersion: null });
+
+    await userEvent.click(screen.getByRole("button", { name: "Update everything" }));
+    expect(failingCheck).toHaveBeenCalledTimes(1);
+    await expect.element(page.getByRole("button", { name: "Cancel" })).toBeVisible();
+    await vi.waitFor(() => expect(document.body.textContent).not.toContain("Checking for more…"));
   });
 });
