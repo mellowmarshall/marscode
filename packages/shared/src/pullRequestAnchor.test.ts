@@ -10,6 +10,7 @@ import {
 
 const gitlab = "https://gitlab.com/group/repo/-/merge_requests/7";
 const forgejo = "https://codeberg.org/owner/repo/pulls/7";
+const bitbucket = "https://bitbucket.org/workspace/repo/pull-requests/7";
 
 const url = "https://github.com/owner/repo/pull/7";
 it.each(["discussion_r123", "r123", "discussion-diff-123R5-L9", "discussion-diff-123"])(
@@ -31,6 +32,21 @@ it.each([
   "comment-123",
 ])("preserves timeline anchor %s", (anchor) => {
   expect(parsePullRequestAnchor(`${url}#${anchor}`)).toEqual({ kind: "timeline", anchor });
+});
+it("normalizes and matches mixed-case timeline anchors", () => {
+  for (const [raw, canonical] of [
+    ["ISSUECOMMENT-123", "issuecomment-123"],
+    ["PullRequestReview-9", "pullrequestreview-9"],
+    ["DISCUSSION_R123", "discussion_r123"],
+    ["NOTE_5", "note_5"],
+  ] as const) {
+    expect(parsePullRequestAnchor(`${url}#${raw}`)).toEqual({
+      kind: "timeline",
+      anchor: canonical,
+    });
+    expect(pullRequestAnchorMatchesUrl(raw, `${url}#${canonical}`)).toBe(true);
+    expect(pullRequestAnchorMatchesUrl(canonical, `${url}#${raw}`)).toBe(true);
+  }
 });
 it.each(["a".repeat(32), "b".repeat(64)])(
   "reads file and cross-side line ranges for %s",
@@ -148,6 +164,23 @@ it("reads GitLab file and line anchors, letting a removed old line win", () => {
   expect(parsePullRequestAnchor(`${gitlab}?file=${digest}`)).toBeNull();
 });
 
+it("reads a SHA-like heading on a non-GitLab PR as a summary anchor", () => {
+  const heading = "0123456789abcdef0123456789abcdef01234567";
+  expect(parsePullRequestAnchor(`${url}#${heading}`)).toEqual({ kind: "summary", anchor: heading });
+  expect(parsePullRequestAnchor(`${url}#line_${heading.slice(0, 9)}_12`)).toEqual({
+    kind: "summary",
+    anchor: `line_${heading.slice(0, 9)}_12`,
+  });
+  expect(parsePullRequestAnchor(`${gitlab}/diffs#${heading}`)).toEqual({
+    kind: "diff",
+    digest: heading,
+    range: null,
+  });
+  expect(
+    parsePullRequestAnchor(`https://git.example.com/a/b/-/merge_requests/3#${heading}`),
+  ).toMatchObject({ kind: "diff" });
+});
+
 it.each([
   [`${url}/files`, "code"],
   [`${url}/files/`, "code"],
@@ -156,6 +189,8 @@ it.each([
   [`${url}/commits`, "commits"],
   [`${url}/checks?check_run_id=1`, "checks"],
   [`${forgejo}/files`, "code"],
+  [`${bitbucket}/diff`, "code"],
+  [`${bitbucket}/commits`, "commits"],
   [`${gitlab}/diffs`, "code"],
   [`${gitlab}/commits`, "commits"],
   [`${gitlab}/pipelines`, "checks"],
@@ -181,6 +216,7 @@ it("finds a review with no text of its own through the earliest comment it poste
     },
   ];
   expect(resolvePullRequestReviewAnchor("pullrequestreview-9", [], threads)).toBe("discussion_r2");
+  expect(resolvePullRequestReviewAnchor("PullRequestReview-9", [], threads)).toBe("discussion_r2");
   // A review shown in its own right, an unknown review and other anchors are kept.
   expect(resolvePullRequestReviewAnchor("pullrequestreview-9", [{ url: review }], threads)).toBe(
     "pullrequestreview-9",

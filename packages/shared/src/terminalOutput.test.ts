@@ -4,6 +4,7 @@ import {
   appendTerminalOutput,
   EMPTY_TERMINAL_OUTPUT,
   normalizeTerminalOutput,
+  TERMINAL_OUTPUT_TAIL_CHARS,
   TERMINAL_PALETTES,
   terminalOutputPlainText,
   terminalOutputResumeText,
@@ -20,6 +21,24 @@ function feed(chunks: ReadonlyArray<string>, maxChars?: number): TerminalOutputS
 }
 
 describe("appendTerminalOutput", () => {
+  const red = "\u001b[0;31mX\u001b[0m";
+  it.each([
+    ["abc\u001b[\r31mX", red + "bc"],
+    ["abc\u001b\r[31mX", red + "bc"],
+    ["abc\u001b[\u0007\r31mX", red + "bc"],
+    ["abc\u001b\n[31mX", "abc\n" + red],
+    ["abcde\u001b\b\b[31mX", "abc" + red + "e"],
+    ["abc\u001b\r\u001b[31mX", red + "bc"],
+    ["abc\u001b\rXhidden\u001b\\Z", "Zbc"],
+  ])("applies line controls inside an escape across every split: %j", (input, expected) => {
+    for (let cut = 0; cut <= input.length; cut += 1) {
+      const state = appendTerminalOutput(EMPTY_TERMINAL_OUTPUT, input.slice(0, cut));
+      const resumed = feed([terminalOutputResumeText(state)]);
+      expect(appendTerminalOutput(state, input.slice(cut)).text).toBe(expected);
+      expect(appendTerminalOutput(resumed, input.slice(cut)).text).toBe(expected);
+    }
+  });
+
   it("keeps only the latest frame of a carriage-return progress bar", () => {
     expect(feed(["[1/3]", "\r[2/3]", "\r[3/3] done\nnext"]).text).toBe("[3/3] done\nnext");
   });
@@ -85,6 +104,24 @@ describe("appendTerminalOutput", () => {
     expect(feed(["abcdefgh\nijk\nlmnop"], 8).text).toBe("jk\nlmnop");
   });
 
+  it("keeps the first complete line when output exactly fills the tail", () => {
+    const exactDefault = `ok\n${"x".repeat(TERMINAL_OUTPUT_TAIL_CHARS - 3)}`;
+    expect(normalizeTerminalOutput(`junk\n${exactDefault}`)).toEqual({
+      text: exactDefault,
+      truncated: true,
+    });
+
+    // Cut landing right between a settled part ending in "\n", an empty settledTail, and the window.
+    const seeded = feed([`${"old\n".repeat(70)}`], 20);
+    const nextWindow =
+      seeded.screen.lines.map((line) => line.map((run) => run.text).join("")).join("\n") + "z";
+    const exactWindow = appendTerminalOutput(seeded, "z", nextWindow.length);
+    expect(seeded.screen.settled[0].endsWith("\n")).toBe(true);
+    expect(seeded.screen.settled[1]).toBe("");
+    expect(exactWindow.text).toBe(nextWindow);
+    expect(exactWindow.truncated).toBe(true);
+  });
+
   it("keeps Unicode tails bounded without shifting saved cursor columns", () => {
     const source = feed(["界界e\u0301\u001b7ab"], 4);
     expect(source.text).toBe("e\u0301ab");
@@ -129,6 +166,12 @@ describe("appendTerminalOutput", () => {
     expect(feed(["ok\u001b]0;title\u001b", "\u001b[31mred"]).text).toBe(
       "ok\u001b[0;31mred\u001b[0m",
     );
+    for (const input of ["a\u001b[1;\u001b[32mb\u001b[0m", "a\u001b[\u001b[32mb"]) {
+      expect(normalizeTerminalOutput(input).text).toBe("a\u001b[0;32mb\u001b[0m");
+      for (let cut = 1; cut < input.length; cut += 1) {
+        expect(feed([input.slice(0, cut), input.slice(cut)]).text).toBe("a\u001b[0;32mb\u001b[0m");
+      }
+    }
   });
 });
 
@@ -239,6 +282,18 @@ describe("appendTerminalOutput under adversarial output", () => {
     }
   });
 
+  it("consumes an escape followed by an emoji whole, however it is split", () => {
+    for (const [input, expected] of [
+      ["a\u001b😀b", "ab"],
+      ["a\u001b\ud83dX", "aX"],
+    ] as const) {
+      expect(normalizeTerminalOutput(input).text).toBe(expected);
+      for (let cut = 1; cut < input.length; cut += 1) {
+        expect(feed([input.slice(0, cut), input.slice(cut)]).text).toBe(expected);
+      }
+    }
+  });
+
   it("gives the same result however the output is split into chunks", () => {
     const input =
       "abcdef\rX\u001b[31mred\u001b[0m\nnext line\r\u001b[2Kdone\n" +
@@ -283,6 +338,29 @@ describe("terminalOutputResumeText with a saved cursor or trimmed output", () =>
     expect(viewer.text).toBe("界e\u0301Xef");
   });
 
+  it("restores a cursor saved on a row erased before the resync", () => {
+    for (const [prefix, next, expected] of [
+      ["\n\u001b7\u001b[A\u001b[J", "A\nB\u001b8Z", "A\nZ"],
+      [
+        "hello\n\n  \u001b7\u001b[2A\u001b[6G\u001b[J\u001b[2G",
+        "X\n\n1234\u001b8Z",
+        "hXllo\n\n12Z4",
+      ],
+      ["\u0301\n\u001b7\u001b[A\u001b[2G\u001b[J", "\nB\u001b8Z", "\u0301\nZ"],
+      [
+        `Build started\n${"working\n".repeat(63)}\u001b7\u001b[63A\u001b[J`,
+        `A${"\n".repeat(63)}B\u001b8Z`,
+        `Build started\nA${"\n".repeat(63)}Z`,
+      ],
+    ] as const) {
+      const source = feed([prefix]);
+      const viewer = feed([terminalOutputResumeText(source)]);
+      expect(viewer.text).toBe(source.text);
+      expect(appendTerminalOutput(viewer, next).text).toBe(appendTerminalOutput(source, next).text);
+      expect(appendTerminalOutput(viewer, next).text).toBe(expected);
+    }
+  });
+
   it("stays on the right line when early output was trimmed away", () => {
     const lines = Array.from({ length: 40 }, (_, index) => `line ${index}`).join("\n");
     const source = feed([lines, "\u001b[1A\rLINE"], 120);
@@ -293,6 +371,23 @@ describe("terminalOutputResumeText with a saved cursor or trimmed output", () =>
     );
     expect(viewer.text).toBe(appendTerminalOutput(source, " edited", 120).text);
   });
+
+  it("keeps scrollback when a redraw after a cleared screen moves above the live window", () => {
+    const history = "Build started\n";
+    const source = feed([history + "working\n".repeat(63), "\u001b[2J", "Progress: 10%"]);
+    const redraw = "\u001b[1A\r\u001b[2KProgress: 20%";
+    expect(feed([terminalOutputResumeText(source), redraw]).text).toBe(history + "Progress: 20%");
+  });
+
+  it("recovers scrollback hidden by a full output tail once a redraw shortens it", () => {
+    const history = "Build started\n";
+    const progress = "x".repeat(TERMINAL_OUTPUT_TAIL_CHARS);
+    const source = feed([history + "working\n".repeat(63) + "\u001b[2J" + progress]);
+    const viewer = feed([terminalOutputResumeText(source)]);
+    expect(viewer.text).toBe(progress);
+    const redraw = "\r\u001b[2KProgress: done";
+    expect(appendTerminalOutput(viewer, redraw).text).toBe(history + "Progress: done");
+  });
 });
 
 describe("terminalOutputTail", () => {
@@ -300,6 +395,14 @@ describe("terminalOutputTail", () => {
     const text = `${"a".repeat(10)}😀${"b".repeat(4)}`;
     const tail = terminalOutputTail(text, 5);
     expect(tail.text).toBe("bbbb");
+  });
+
+  it("keeps the first complete line when the cut falls immediately after a newline", () => {
+    const expected = `abc\n${"x".repeat(30)}`;
+    expect(terminalOutputTail(`junk\n${expected}`, 34)).toEqual({
+      text: expected,
+      truncated: true,
+    });
   });
 });
 

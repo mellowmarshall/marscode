@@ -33,21 +33,23 @@ function pullRequestUrlHash(url: string | null | undefined): string {
 }
 
 function normalizePullRequestCommentAnchor(anchor: string): string {
-  return anchor.replace(
-    /^(?:r|discussion-diff-)(\d+)(?:[LR]\d+(?:-[LR]\d+)?)?$/i,
-    "discussion_r$1",
-  );
+  return anchor
+    .toLowerCase()
+    .replace(/^(?:r|discussion-diff-)(\d+)(?:[lr]\d+(?:-[lr]\d+)?)?$/, "discussion_r$1");
 }
 
 // GitHub pull request tabs and their GitLab merge request equivalents. Forgejo and Gitea spell the
-// path `/pulls/`.
+// path `/pulls/`; Bitbucket spells it `/pull-requests/` and its code tab `diff`.
 function pullRequestPathTab(pathname: string): PullRequestAnchor | null {
-  const tab = /\/(?:pulls?|-\/merge_requests)\/\d+\/([a-z]+)(?:\/(.*))?$/i.exec(pathname);
+  const tab = /\/(?:pulls?|pull-requests|-\/merge_requests)\/\d+\/([a-z]+)(?:\/(.*))?$/i.exec(
+    pathname,
+  );
   const rest = tab?.[2] ?? "";
   switch (tab?.[1]?.toLowerCase()) {
     case "files":
     case "changes":
     case "diffs":
+    case "diff":
       return { kind: "code" };
     case "commits":
       if (rest === "") return { kind: "commits" };
@@ -118,12 +120,14 @@ export function parsePullRequestAnchor(url: string | null | undefined): PullRequ
   }
   const fallback = pullRequestPathTab(parsed.pathname);
   const anchor = pullRequestUrlHash(url);
-  const gitLab = gitLabDiffAnchor(
-    anchor,
-    /\/-\/merge_requests\/\d+\/diffs\/?$/i.test(parsed.pathname)
-      ? parsed.searchParams.get("file")
-      : null,
-  );
+  const gitLab = /\/-\/merge_requests\/\d+(?:\/|$)/i.test(parsed.pathname)
+    ? gitLabDiffAnchor(
+        anchor,
+        /\/-\/merge_requests\/\d+\/diffs\/?$/i.test(parsed.pathname)
+          ? parsed.searchParams.get("file")
+          : null,
+      )
+    : null;
   if (gitLab) return gitLab;
   if (!anchor) return fallback;
   // GitHub line ranges may cross diff sides; file digests were MD5 before SHA-256.
@@ -163,7 +167,10 @@ export function pullRequestAnchorMatchesUrl(
   anchor: string,
   url: string | null | undefined,
 ): boolean {
-  return normalizePullRequestCommentAnchor(pullRequestUrlHash(url)) === anchor;
+  return (
+    normalizePullRequestCommentAnchor(pullRequestUrlHash(url)) ===
+    normalizePullRequestCommentAnchor(anchor)
+  );
 }
 
 interface AnchoredComment {

@@ -78,6 +78,10 @@ export type SpawnExecutableResolver = (
   env: NodeJS.ProcessEnv,
 ) => string | undefined | Promise<string | undefined>;
 
+function isExplicitCommandPath(command: string, platform: NodeJS.Platform): boolean {
+  return command.includes("/") || (platform === "win32" && command.includes("\\"));
+}
+
 async function resolveSpawnExecutableWithNode(
   command: string,
   platform: NodeJS.Platform,
@@ -104,7 +108,7 @@ async function resolveSpawnExecutableWithNode(
     }
   };
 
-  if (command.includes("/") || command.includes("\\")) {
+  if (isExplicitCommandPath(command, platform)) {
     for (const candidate of candidates) {
       if (await isExecutable(candidate)) return candidate;
     }
@@ -117,12 +121,12 @@ async function resolveSpawnExecutableWithNode(
     const emptyComponent = pathEntry === "" && pathValue !== "" && platform !== "win32";
     const normalizedPathEntry = emptyComponent ? "." : normalizePathEntry(pathEntry, platform);
     if (normalizedPathEntry.length === 0) continue;
-    const names =
+    const listing =
       platform === "win32"
         ? await listResolverPathDirectory(normalizedPathEntry, path.isAbsolute)
         : undefined;
     for (const candidate of candidates) {
-      if (isAbsentFromListing(names, candidate)) continue;
+      if (isAbsentFromListing(listing?.names, candidate)) continue;
       const candidatePath = path.join(normalizedPathEntry, candidate);
       // Anchored before the probe: callers may launch it from another cwd or through a wrapper,
       // and the cwd can change while the probe waits.
@@ -134,7 +138,10 @@ async function resolveSpawnExecutableWithNode(
           continue;
         }
       }
-      if (await isExecutable(probePath)) return probePath;
+      if (await isExecutable(probePath)) {
+        const cased = listedCandidateName(listing?.casedNames, candidate);
+        return cased === candidate ? probePath : path.join(normalizedPathEntry, cased);
+      }
     }
   }
   return undefined;
@@ -628,6 +635,8 @@ interface PathDirectoryListing {
   readonly modified: number | null | undefined;
   /** Lowercased entry names; undefined when the directory cannot be listed. */
   readonly names: ReadonlySet<string> | undefined;
+  /** Entry names as the directory spells them; undefined with `names`. */
+  readonly casedNames: ReadonlySet<string> | undefined;
   readonly reusable: boolean;
 }
 
@@ -647,6 +656,20 @@ function isAbsentFromListing(names: ReadonlySet<string> | undefined, candidate: 
     LISTED_NAME_PATTERN.test(candidate) &&
     !names.has(candidate.toLowerCase())
   );
+}
+
+// A case-folded probe can succeed under a spelling the directory does not hold.
+function listedCandidateName(
+  casedNames: ReadonlySet<string> | undefined,
+  candidate: string,
+): string {
+  if (!casedNames || casedNames.has(candidate) || !LISTED_NAME_PATTERN.test(candidate)) {
+    return candidate;
+  }
+  for (const entry of casedNames) {
+    if (entry.toLowerCase() === candidate.toLowerCase()) return entry;
+  }
+  return candidate;
 }
 
 // The listing must start after the mtime's timestamp step has passed, and a relative entry
@@ -675,9 +698,16 @@ const listPathDirectory = Effect.fnUntraced(function* (
   const path = yield* Path.Path;
   const modified = yield* directoryMtime(directory);
   if (modified === null) {
-    return { modified, names: NO_DIRECTORY_NAMES, reusable: path.isAbsolute(directory) };
+    return {
+      modified,
+      names: NO_DIRECTORY_NAMES,
+      casedNames: NO_DIRECTORY_NAMES,
+      reusable: path.isAbsolute(directory),
+    };
   }
-  if (modified === undefined) return { modified, names: undefined, reusable: false };
+  if (modified === undefined) {
+    return { modified, names: undefined, casedNames: undefined, reusable: false };
+  }
   const listedAtMs = yield* Clock.currentTimeMillis;
   const entries = yield* FileSystem.FileSystem.use((fileSystem) =>
     fileSystem.readDirectory(directory),
@@ -685,6 +715,7 @@ const listPathDirectory = Effect.fnUntraced(function* (
   return {
     modified,
     names: entries && new Set(entries.map((entry) => entry.toLowerCase())),
+    casedNames: entries && new Set(entries),
     reusable:
       entries !== undefined && isReusableListing(directory, modified, listedAtMs, path.isAbsolute),
   };
@@ -703,33 +734,44 @@ export const PathDirectoryListings = Context.Reference(
   { defaultValue: () => Effect.runSync(makePathDirectoryListings) },
 );
 
+interface ResolverPathDirectoryListing {
+  readonly names: ReadonlySet<string>;
+  readonly casedNames: ReadonlySet<string>;
+}
+
 const resolverPathDirectoryListings = new Map<
   string,
-  { readonly modified: number; readonly names: ReadonlySet<string> }
+  { readonly modified: number; readonly listing: ResolverPathDirectoryListing }
 >();
 
 // The spawn resolver's counterpart of `PathDirectoryListings`, under the same rules.
 async function listResolverPathDirectory(
   directory: string,
   isAbsolute: (path: string) => boolean,
-): Promise<ReadonlySet<string> | undefined> {
+): Promise<ResolverPathDirectoryListing | undefined> {
   let modified: number;
   try {
     const stats = await NodeFS.promises.stat(directory);
     if (!stats.isDirectory()) return undefined;
     modified = stats.mtimeMs;
   } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "ENOENT" ? NO_DIRECTORY_NAMES : undefined;
+    return (error as NodeJS.ErrnoException).code === "ENOENT"
+      ? { names: NO_DIRECTORY_NAMES, casedNames: NO_DIRECTORY_NAMES }
+      : undefined;
   }
   const cached = resolverPathDirectoryListings.get(directory);
-  if (cached?.modified === modified) return cached.names;
+  if (cached?.modified === modified) return cached.listing;
   resolverPathDirectoryListings.delete(directory);
   // This resolver runs outside Effect, so it has no Clock to read.
   // @effect-diagnostics-next-line globalDate:off
   const listedAtMs = Date.now();
-  let names: ReadonlySet<string>;
+  let listing: ResolverPathDirectoryListing;
   try {
-    names = new Set((await NodeFS.promises.readdir(directory)).map((entry) => entry.toLowerCase()));
+    const entries = await NodeFS.promises.readdir(directory);
+    listing = {
+      names: new Set(entries.map((entry) => entry.toLowerCase())),
+      casedNames: new Set(entries),
+    };
   } catch {
     return undefined;
   }
@@ -738,9 +780,9 @@ async function listResolverPathDirectory(
       const oldest = resolverPathDirectoryListings.keys().next().value;
       if (oldest !== undefined) resolverPathDirectoryListings.delete(oldest);
     }
-    resolverPathDirectoryListings.set(directory, { modified, names });
+    resolverPathDirectoryListings.set(directory, { modified, listing });
   }
-  return names;
+  return listing;
 }
 
 // An injected resolver or locator may answer differently for the same search, so its
@@ -866,8 +908,15 @@ const findOnPath = Effect.fnUntraced(function* (
           ? path.join(cwd, candidate)
           : path.join(pathEntry, candidate);
       if (yield* isExecutableFile(match, platform, windowsPathExtensions)) {
-        matches.push(match);
-        if (isLast(match)) return matches;
+        const cased = listedCandidateName(listing?.casedNames, candidate);
+        const returned =
+          cased === candidate
+            ? match
+            : anchorsCwd && pathEntry === "."
+              ? path.join(cwd, cased)
+              : path.join(pathEntry, cased);
+        matches.push(returned);
+        if (isLast(returned)) return matches;
         break;
       }
     }
@@ -892,7 +941,7 @@ const resolveCommandPathForPlatform = Effect.fn("shell.resolveCommandPathForPlat
     path.extname,
   );
 
-  if (command.includes("/") || command.includes("\\")) {
+  if (isExplicitCommandPath(command, platform)) {
     for (const candidate of commandCandidates) {
       if (yield* isExecutableFile(candidate, platform, windowsPathExtensions)) {
         return candidate;
@@ -1203,7 +1252,7 @@ export const resolveSpawnCommand = Effect.fnUntraced(function* (
   }
   // Cache successful PATH lookups. Explicit paths and misses stay uncached so
   // newly installed executables are discoverable immediately.
-  const explicitPath = command.includes("/") || command.includes("\\");
+  const explicitPath = isExplicitCommandPath(command, platform);
   const cache = yield* CommandResolutionCache;
   const cacheKey = [
     "spawn",
