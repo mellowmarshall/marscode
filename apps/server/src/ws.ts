@@ -2075,6 +2075,7 @@ export const layerWsRpc = (
                     branch: null,
                     expectedWorktreePath: thread.worktreePath,
                     expectedBranch: thread.branch,
+                    expectedIdle: true,
                   }),
                 ),
                 Effect.ignore,

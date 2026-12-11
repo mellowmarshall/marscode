@@ -471,7 +471,7 @@ export function makeJobRegistry(options: JobRegistryOptions = {}): JobRegistrySe
     async dispose() {
       teardownGrace.markBridgesStopped();
       shipBridge?.stop();
-      worktreeDetacher?.dispose();
+      await worktreeDetacher?.dispose();
       cernoBridge?.dispose();
       broadcaster.closeAll();
       await backgroundBridge?.dispose();
