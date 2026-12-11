@@ -1,6 +1,10 @@
 import type { ScheduledTaskWebhookFilter } from "@t3tools/contracts";
 
-import { webhookExpressionResolver, type WebhookRequest } from "./webhookTemplate.ts";
+import {
+  isWebhookRawNumber,
+  webhookExpressionResolver,
+  type WebhookRequest,
+} from "./webhookTemplate.ts";
 
 export interface FailedWebhookFilter {
   readonly index: number;
@@ -10,6 +14,7 @@ export interface FailedWebhookFilter {
 function scalarText(value: unknown): string | undefined {
   if (typeof value === "string") return value;
   if (typeof value === "number" || typeof value === "boolean") return String(value);
+  if (isWebhookRawNumber(value)) return value.rawJSON;
   return undefined;
 }
 

@@ -489,7 +489,7 @@ CREATE TABLE scheduled_tasks (
       last_run_status TEXT NOT NULL,
       last_run_error TEXT,
       run_count INTEGER NOT NULL
-    , webhook_token TEXT, webhook_secret TEXT, last_run_webhook_delivery_id TEXT, thread_mode TEXT NOT NULL DEFAULT 'new_thread');
+    , webhook_token TEXT, webhook_secret TEXT, last_run_webhook_delivery_id TEXT, thread_mode TEXT NOT NULL DEFAULT 'new_thread', gate_script TEXT);
 
 -- @statement
 CREATE TABLE orchestration_v2_legacy_imports (
@@ -879,6 +879,9 @@ INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUE
 
 -- @statement
 INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (113, '1970-01-01 00:00:00', 'SecurityModalEvents');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (114, '1970-01-01 00:00:00', 'ScheduledTaskGateScript');
 
 -- @statement
 INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (12, '1970-01-01 00:00:00', 'ProjectionThreadsInteractionMode');
