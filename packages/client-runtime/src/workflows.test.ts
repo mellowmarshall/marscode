@@ -265,6 +265,8 @@ describe("the list of runs", () => {
     expect(workflowChip("nightly-report").letters).toBe("NR");
     expect(workflowChip("issue").letters).toBe("IS");
     expect(workflowChip("issue")).toEqual(workflowChip("issue"));
+    expect(workflowChip("𠮷野-report").letters).toBe("𠮷R");
+    expect(workflowChip("a𝒜b").letters).toBe("A𝒜");
   });
 });
 
@@ -538,6 +540,8 @@ describe("workflowStepTime", () => {
     expect(workflowStepTime(9_700)).toBe("9.7s");
     expect(workflowStepTime(4_000)).toBe("4s");
     expect(workflowStepTime(12_400)).toBe("12s");
+    expect(workflowStepTime(59_499)).toBe("59s");
+    expect(workflowStepTime(59_500)).toBe("1m 0s");
   });
 });
 
@@ -548,6 +552,21 @@ describe("workflowOneLine", () => {
     );
     expect(workflowOneLine("- See [the issue](https://x.test/2) first")).toBe(
       "See the issue first",
+    );
+    expect(workflowOneLine("_italic_ __bold__ *italic* **bold** (_nested_) **yes**_now_.")).toBe(
+      "italic bold italic bold (nested) yesnow.",
+    );
+    expect(workflowOneLine("Fixed **`foo_bar`** and _see `x`_ now.")).toBe(
+      "Fixed foo_bar and see x now.",
+    );
+  });
+
+  it("keeps underscores inside identifiers, paths and code", () => {
+    expect(workflowOneLine("Set MY_API_KEY in src/__tests__/my_module.test.ts and a__b__c.")).toBe(
+      "Set MY_API_KEY in src/__tests__/my_module.test.ts and a__b__c.",
+    );
+    expect(workflowOneLine("Run `__init__`, ``*glob*`` and `[api](url)` now.")).toBe(
+      "Run __init__, *glob* and [api](url) now.",
     );
   });
 });

@@ -255,7 +255,9 @@ const CHIP_TONES = 5;
 export function workflowChip(name: string): { readonly letters: string; readonly tone: number } {
   const parts = name.split(/[^\p{L}\p{N}]+/u).filter((part) => part !== "");
   const letters =
-    parts.length > 1 ? `${parts[0]![0]}${parts[1]![0]}` : (parts[0] ?? name).slice(0, 2);
+    parts.length > 1
+      ? `${[...parts[0]!][0]}${[...parts[1]!][0]}`
+      : [...(parts[0] ?? name)].slice(0, 2).join("");
   let hash = 0;
   for (const char of name) hash = (hash * 31 + char.codePointAt(0)!) % 9973;
   return { letters: letters.toUpperCase(), tone: hash % CHIP_TONES };
@@ -769,13 +771,15 @@ export function workflowStepReferences(
 /** A step's time in one shape down a column: 0.3s, 9.7s, 12s, then minutes. */
 export function workflowStepTime(ms: number): string {
   if (ms < 10_000 && ms % 1000 !== 0) return `${(Math.max(ms, 100) / 1000).toFixed(1)}s`;
-  if (ms < 60_000) return `${Math.round(ms / 1000)}s`;
+  const seconds = Math.round(ms / 1000);
+  if (seconds < 60) return `${seconds}s`;
   return formatDuration(ms);
 }
 
 /**
  * The first sentence of a reply, as one line of plain text: a heading, list mark, inline code,
- * emphasis or link reads as its words.
+ * emphasis or link reads as its words. Code keeps its text, and an underscore inside a word, as in
+ * snake_case, is not emphasis.
  */
 export function workflowOneLine(text: string): string {
   const line =
@@ -784,10 +788,13 @@ export function workflowOneLine(text: string): string {
       .map((candidate) => candidate.trim())
       .find((candidate) => candidate !== "" && !/^(#|```|\|)/.test(candidate))
       ?.replace(/^([-*>]|\d+\.)\s+/, "") ?? "";
+  const code: string[] = [];
   const plain = line
+    .replace(/(`+)(.+?)\1(?!`)/g, (_, _ticks, inner: string) => `\0${code.push(inner) - 1}\0`)
     .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
-    .replace(/`([^`]*)`/g, "$1")
-    .replace(/(\*\*|__|\*|_)(\S(?:.*?\S)?)\1/g, "$2");
+    .replace(/(?<![\p{L}\p{M}\p{N}_/])(__|_)(\S(?:.*?\S)?)\1(?![\p{L}\p{M}\p{N}_/])/gu, "$2")
+    .replace(/(\*\*|\*)(\S(?:.*?\S)?)\1/g, "$2")
+    .replace(/\0(\d+)\0/g, (match, index: string) => code[Number(index)] ?? match);
   const end = plain.search(/[.!?](\s|$)/);
   return end === -1 ? plain : plain.slice(0, end + 1);
 }

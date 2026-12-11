@@ -134,6 +134,11 @@ describe("orderDiffFilesForReview", () => {
       "src/b.ts",
       "src/a.ts",
     ]);
+    expect(order([file("a.js", ['import "./z.mjs";']), file("z.mjs"), file("z.js")])).toEqual([
+      "z.js",
+      "z.mjs",
+      "a.js",
+    ]);
   });
 
   it("strips a bundler query such as ?worker but keeps a # subpath import", () => {
@@ -238,6 +243,38 @@ describe("orderDiffFilesForReview", () => {
       "dist/a.js",
       "pnpm-lock.yaml",
     ]);
+  });
+
+  it("orders tests by the source beside them when another folder has the same name", () => {
+    expect(
+      order([
+        file("pkg-a/src/index.ts"),
+        file("pkg-a/src/utils.ts"),
+        file("pkg-b/src/index.ts", ['import { u } from "./utils";']),
+        file("pkg-b/src/utils.ts"),
+        file("pkg-b/src/index.test.ts"),
+        file("pkg-b/src/utils.test.ts"),
+      ]),
+    ).toEqual([
+      "pkg-a/src/index.ts",
+      "pkg-a/src/utils.ts",
+      "pkg-b/src/utils.ts",
+      "pkg-b/src/index.ts",
+      "pkg-b/src/utils.test.ts",
+      "pkg-b/src/index.test.ts",
+    ]);
+  });
+
+  it("prefers the source beside a dotted test over a longer same-named one elsewhere", () => {
+    expect(
+      order([
+        file("y/a.logic.ts"),
+        file("z/a.ts", ['import { b } from "./b";']),
+        file("z/b.ts"),
+        file("z/a.logic.test.ts"),
+        file("z/b.test.ts"),
+      ]),
+    ).toEqual(["y/a.logic.ts", "z/b.ts", "z/a.ts", "z/b.test.ts", "z/a.logic.test.ts"]);
   });
 
   it("puts a test with no source in the diff after the ones that have theirs", () => {

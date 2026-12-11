@@ -9,10 +9,15 @@ import {
 describe("commandProgramName", () => {
   it.each([
     ["/bin/bash --rcfile /tmp/config -c 'git status'", "git"],
+    ['bash -lc -- "printf ok"', "printf"],
+    // fish runs `--` itself as the script; "printf ok" is a positional argument
+    ['fish -c -- "printf ok"', "--"],
     ["zsh -lc 'CI=1 env -u DEBUG sudo -u root vp test run'", "vp"],
     ['"C:\\Program Files\\Git\\bin\\bash.exe" -lc "git status"', "git"],
     // regression: #9371 a multiline script whose later line re-quotes must still label its first program
     ["/bin/zsh -lc 'git status\nsed -n '\"'1,20p' apps/web/src/components/DiffPanel.tsx\"", "git"],
+    ["bash -c $'ls\\nnpm test'", "ls"],
+    ["bash -c $'\\x6e\\160m test'", "npm"],
   ])("unwraps shell scripts without executing them: %s", (command, program) => {
     expect(commandProgramName(command)).toBe(program);
   });
@@ -26,7 +31,7 @@ describe("commandProgramName", () => {
     expect(commandProgramName(command)).toBe(program);
   });
 
-  it.each(["zsh -lc", "zsh -lc 'git status", "zsh -lc 'env'"])(
+  it.each(["zsh -lc", "bash -c --", "zsh -lc 'git status", "zsh -lc 'env'"])(
     "falls back for missing or malformed scripts: %s",
     (command) => {
       expect(commandProgramName(command)).toBeNull();
@@ -69,10 +74,24 @@ describe("commandProgramName", () => {
     expect(commandProgramName(command)).toBe(program);
   });
 
+  // regression: #41718 a leading env-setup eval hid the real program behind "Running command"
+  it.each([
+    [
+      'cd /path/to/repo && eval "$(fnm env --shell zsh)" && fnm use 26.13.1 && git commit -m "msg"',
+      "fnm",
+    ],
+    ['eval "$(/opt/homebrew/bin/brew shellenv)" && pnpm test', "pnpm"],
+  ])("skips leading env-setup eval segments: %s", (command, program) => {
+    expect(commandProgramName(command)).toBe(program);
+  });
+
   it.each([
     ["source ~/.nvm/nvm.sh && nvm use", "nvm"],
     ["unset DEBUG; node app.js", "node"],
     ["/bin/zsh -lc 'source ~/.nvm/nvm.sh && nvm use'", "nvm"],
+    ["sudo [ -f /etc/hosts ] && git status", "git"],
+    ["sudo -n [ -d /opt ] && pytest", "pytest"],
+    ["sudo [[ -f /etc/hosts ]] && git status", "git"],
   ])("skips shell setup commands and uses the next useful program: %s", (command, program) => {
     expect(commandProgramName(command)).toBe(program);
   });
@@ -120,6 +139,8 @@ describe("commandProgramName", () => {
     ["cd /tmp <<-EOF\n\tnot-a-command\n\tEOF\nbun test", "bun"],
     ["cd /tmp <<A <<B\none\nA\ntwo\nB\ngit status", "git"],
     ["cd /tmp <<EOF && pnpm test\nnot-a-command\nEOF\nbun test", "pnpm"],
+    ["cd . <<''\npretend\n\nprintf ok", "printf"],
+    ['cd . <<""\npretend\n\nprintf ok', "printf"],
   ])("skips heredoc bodies before finding the next command: %s", (command, program) => {
     expect(commandProgramName(command)).toBe(program);
   });
@@ -139,6 +160,16 @@ describe("commandProgramName", () => {
     ].join(";");
 
     expect(commandProgramName(command)).toBeNull();
+  });
+});
+
+describe("commandDisplayText with shell option terminators", () => {
+  it.each([
+    ['bash -lc -- "printf ok"', "printf ok"],
+    ['fish -c -- "printf ok"', 'fish -c -- "printf ok"'],
+    ['bash -c -- "printf ok" arg0', 'bash -c -- "printf ok" arg0'],
+  ])("shows %j as %j", (input, expected) => {
+    expect(commandDisplayText(input)).toBe(expected);
   });
 });
 
@@ -173,6 +204,16 @@ describe("commandDisplayText with Windows shell wrappers", () => {
       'rg -n -F "new Date()" .',
     ],
     ['cmd.exe /c "npm test"', "npm test"],
+  ])("shows %j as %j", (input, expected) => {
+    expect(commandDisplayText(input)).toBe(expected);
+  });
+});
+
+describe("commandDisplayText with ANSI-C and locale quoting", () => {
+  it.each([
+    ["bash -c $'npm test'", "npm test"],
+    ["bash -c $'echo \\'hi\\'; ls'", "echo 'hi'; ls"],
+    ['bash -lc $"npm test"', "npm test"],
   ])("shows %j as %j", (input, expected) => {
     expect(commandDisplayText(input)).toBe(expected);
   });

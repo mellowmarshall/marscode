@@ -87,6 +87,7 @@ const IMPORT_SPECIFIER = /(?:\bfrom|\bimport|\brequire\s*\()\s*\(?\s*["']([^"']+
 function importedPaths(
   path: string,
   lines: ReadonlyArray<string>,
+  exactPaths: ReadonlySet<string>,
   byModulePath: ReadonlyMap<string, string>,
   byModuleName: ReadonlyMap<string, string>,
 ): ReadonlySet<string> {
@@ -97,10 +98,10 @@ function importedPaths(
     while (match !== null) {
       // Bundler queries such as `?worker` or `?url` name the same file.
       const specifier = (match[1] ?? "").replace(/\?.*$/, "");
-      const resolved = stripModuleExtension(
-        specifier.startsWith(".") ? resolveRelative(path, specifier) : specifier,
-      );
+      const resolvedPath = specifier.startsWith(".") ? resolveRelative(path, specifier) : specifier;
+      const resolved = stripModuleExtension(resolvedPath);
       const target =
+        (exactPaths.has(resolvedPath) ? resolvedPath : undefined) ??
         byModulePath.get(resolved) ??
         byModulePath.get(`${resolved}/index`) ??
         byModuleName.get(moduleName(resolved));
@@ -200,15 +201,32 @@ function orderByImports(
 }
 
 // `a.logic.test.ts` covers `a.logic.ts` while `a.browser.test.ts` covers `a.ts`, so the longest
-// dotted prefix that names a source file wins.
-function testedSourcePosition(path: string, sourcePositions: ReadonlyMap<string, number>): number {
-  let name = (path.split("/").at(-1) ?? "").replace(/\.(?:test|spec)\..*$/, "");
-  while (true) {
-    const position = sourcePositions.get(name);
+// dotted prefix that names a source file wins, and a source beside the test wins over a same-named
+// one in another folder.
+function testedSourcePosition(
+  path: string,
+  sourcePositions: ReadonlyMap<string, number>,
+  pathPositions: ReadonlyMap<string, number>,
+): number {
+  const directory = path.slice(0, path.lastIndexOf("/") + 1);
+  const name = (path.split("/").at(-1) ?? "").replace(/\.(?:test|spec)\..*$/, "");
+  return (
+    longestPrefixPosition(name, (prefix) => pathPositions.get(directory + prefix)) ??
+    longestPrefixPosition(name, (prefix) => sourcePositions.get(prefix)) ??
+    Number.MAX_SAFE_INTEGER
+  );
+}
+
+function longestPrefixPosition(
+  name: string,
+  positionOf: (prefix: string) => number | undefined,
+): number | undefined {
+  for (let prefix = name; ;) {
+    const position = positionOf(prefix);
     if (position !== undefined) return position;
-    const dot = name.lastIndexOf(".");
-    if (dot <= 0) return Number.MAX_SAFE_INTEGER;
-    name = name.slice(0, dot);
+    const dot = prefix.lastIndexOf(".");
+    if (dot <= 0) return undefined;
+    prefix = prefix.slice(0, dot);
   }
 }
 
@@ -226,6 +244,7 @@ function orderByImportsAndTier<F extends OrderableDiffFile>(
   for (const path of byPath.keys()) tiers.set(path, diffFileTier(path));
 
   const sourcePaths = [...byPath.keys()].filter((path) => tiers.get(path) === "source");
+  const exactPaths = new Set(sourcePaths);
   const byModulePath = new Map<string, string>();
   const ambiguousModuleNames = new Set<string>();
   const byModuleName = new Map<string, string>();
@@ -242,21 +261,23 @@ function orderByImportsAndTier<F extends OrderableDiffFile>(
     const lines = byPath
       .get(path)!
       .flatMap((file) => [...file.additionLines, ...file.deletionLines]);
-    imports.set(path, importedPaths(path, lines, byModulePath, byModuleName));
+    imports.set(path, importedPaths(path, lines, exactPaths, byModulePath, byModuleName));
   }
   const orderedSource = orderByImports(sourcePaths, imports);
 
   const sourcePositions = new Map<string, number>();
+  const pathPositions = new Map<string, number>();
   orderedSource.forEach((path, index) => {
     const base = baseName(path);
     if (!sourcePositions.has(base)) sourcePositions.set(base, index);
+    pathPositions.set(stripExtension(path), index);
   });
   const orderedTests = [...byPath.keys()]
     .filter((path) => tiers.get(path) === "test")
     .sort((left, right) => {
       return (
-        testedSourcePosition(left, sourcePositions) -
-          testedSourcePosition(right, sourcePositions) || left.localeCompare(right)
+        testedSourcePosition(left, sourcePositions, pathPositions) -
+          testedSourcePosition(right, sourcePositions, pathPositions) || left.localeCompare(right)
       );
     });
 

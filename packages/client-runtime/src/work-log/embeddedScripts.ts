@@ -53,7 +53,7 @@ const flagIn =
 
 const SHELL: Interpreter = {
   language: "shellscript",
-  inline: (flag) => /^-[a-z]*c[a-z]*$/u.test(flag),
+  inline: (flag) => /^-[a-zA-Z]*c[a-zA-Z]*$/u.test(flag),
   valueOptions: new Set(["-o", "-O", "--rcfile", "--init-file"]),
   stdin: "without-script-file",
 };
@@ -147,6 +147,21 @@ const INTERPRETERS: Record<string, Interpreter> = {
 INTERPRETERS.powershell = INTERPRETERS.pwsh!;
 INTERPRETERS.mariadb = INTERPRETERS.mysql!;
 
+const JXA: Interpreter = { ...INTERPRETERS.osascript!, language: "javascript" };
+
+/** `osascript -l JavaScript` runs JXA; the last `-l` option wins, and the name is case-sensitive. */
+function isJxa(args: ReadonlyArray<Word>): boolean {
+  let language = "AppleScript";
+  for (let index = 0; index < args.length; index += 1) {
+    const value = args[index]!.value;
+    if (value === "-l") language = args[++index]?.value ?? language;
+    else if (value.startsWith("-l")) language = value.slice(2);
+    else if (value === "-e" || value === "-s") index += 1;
+    else if (!value.startsWith("-") || value === "-" || value === "--") break;
+  }
+  return language === "JavaScript";
+}
+
 const PROGRAM_WRAPPERS: Record<string, ReadonlySet<string>> = {
   env: new Set(["-u", "--unset", "-C", "--chdir"]),
   sudo: new Set(["-u", "--user", "-g", "--group", "-C", "-D", "--chdir"]),
@@ -155,7 +170,9 @@ const PROGRAM_WRAPPERS: Record<string, ReadonlySet<string>> = {
   exec: new Set(["-a"]),
   command: new Set(),
   builtin: new Set(),
+  timeout: new Set(["-k", "--kill-after", "-s", "--signal"]),
 };
+PROGRAM_WRAPPERS.gtimeout = PROGRAM_WRAPPERS.timeout!;
 
 const DELIMITER_LANGUAGES: Record<string, string> = {
   py: "python",
@@ -266,6 +283,7 @@ function programIndex(words: ReadonlyArray<Word>): number {
     const name = programName(words[index]!);
     if (!Object.hasOwn(PROGRAM_WRAPPERS, name)) return index;
     const valueOptions = PROGRAM_WRAPPERS[name]!;
+    const isTimeout = name === "timeout" || name === "gtimeout";
     index += 1;
     let optionsEnded = false;
     while (index < words.length) {
@@ -274,11 +292,14 @@ function programIndex(words: ReadonlyArray<Word>): number {
       if (isOption && value === "--") optionsEnded = true;
       // `env -- FOO=1 cmd` still takes assignments after the options end.
       if (isOption || /^[A-Za-z_]\w*=/u.test(value)) {
-        index += isOption && valueOptions.has(value) ? 2 : 1;
+        const takesValue =
+          isOption && (valueOptions.has(value) || (isTimeout && /^-[fpv]*[ks]$/u.test(value)));
+        index += takesValue ? 2 : 1;
       } else {
         break;
       }
     }
+    if (isTimeout) index += 1;
   }
   return index;
 }
@@ -293,8 +314,8 @@ function commandScripts(
   const program = words[index];
   if (!program) return [];
   const name = programName(program);
-  const interpreter = interpreterFor(name);
   const args = words.slice(index + 1);
+  const interpreter = name === "osascript" && isJxa(args) ? JXA : interpreterFor(name);
   const scripts: Array<{ language: string; mapped: MappedText }> = [];
 
   let readsStdinScript = false;
@@ -364,10 +385,13 @@ function interpreterArgs(
         continue;
       }
       if (interpreter.inline(name)) {
-        const next = args[index + 1];
+        // Only POSIX shells skip a `--` after `-c`, and they never read a missing `-c` script from stdin.
+        const next =
+          args[index + (interpreter === SHELL && args[index + 1]?.value === "--" ? 2 : 1)];
         if (value !== undefined) scripts.push({ word: arg, inValue: true });
         else if (next) scripts.push(whole(next));
-        if (!interpreter.repeatable) return { scripts, scriptFromFile: false };
+        else if (interpreter === SHELL) scriptFromFile = true;
+        if (!interpreter.repeatable) return { scripts, scriptFromFile };
         if (value === undefined) index += 1;
         continue;
       }
