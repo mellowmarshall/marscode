@@ -14,16 +14,22 @@ import {
   normalizeDepRepoKey,
   resolveSafeTmpDir,
 } from "./depsEcosystems.ts";
+import { runDepsSubcommand } from "./depsCli.ts";
 import { decideShipQueueDeps, listShipQueueDeps } from "./depsEngine.ts";
 import { isDepsExemptRepo, resolveDepsException } from "./depsExceptions.ts";
 import { runDepPatchExport } from "./depsExportPatch.ts";
 import { bindSubmittedDepAttempt, checkJobDepsGate, recordDepAttemptOutcome } from "./depsGate.ts";
+import { evaluateDepsGate } from "./depsGateEval.ts";
 import { DEFAULT_DEPS_WAIT_MS, isDepsHoldIdle } from "./depsWaitDeadline.ts";
 import { prepareApprovedDepAttempt, processPendingDepAttempts } from "./depsPrepare.ts";
 import { parseRenovateLookupLog } from "./depsRenovate.ts";
-import { buildApprovedTargetRules, resolveExporterCommand } from "./depsRenovateRun.ts";
+import {
+  buildApprovedTargetRules,
+  resolveExporterCommand,
+  runRenovatePrepare,
+} from "./depsRenovateRun.ts";
 import { readRepoDependencyFilesAtRef } from "./depsRepoFiles.ts";
-import { evaluateDepsGate, scanDueDepsRepos, scanShipQueueDepsRepo } from "./depsScan.ts";
+import { scanDueDepsRepos, scanShipQueueDepsRepo } from "./depsScan.ts";
 import { SqliteDepsStore } from "./depsStore.ts";
 import { DEP_DAY_S, type DepReportRecord } from "./depsTypes.ts";
 import { createJob, mark, readJob, readLog, updateJob, writeRegistration } from "./jobStore.ts";
@@ -1879,5 +1885,328 @@ describe("depsExportPatch, depsPrepare, and depsGate lifecycle", () => {
         lookup: async () => ({ updates: [dockerUpdate], incomplete: [] }),
       }),
     ).toBe("blocked");
+  });
+
+  it("avoids failed-attempt deadlock: rejects stale approve, expires bounded wait, and allows defer or rescan recovery", async () => {
+    const queueRoot = mkTemp("sq-failed-recovery-root-");
+    const repoA = mkTemp("sq-failed-recovery-a-");
+    const repoB = mkTemp("sq-failed-recovery-b-");
+    const pkgText = `${JSON.stringify({ name: "demo", devDependencies: { "@types/node": "^22.15.0" } }, null, 2)}\n`;
+    initGitRepo(repoA, { "package.json": pkgText });
+    initGitRepo(repoB, { "package.json": pkgText });
+    const bareA = mkTemp("sq-failed-recovery-bare-a-");
+    const bareB = mkTemp("sq-failed-recovery-bare-b-");
+    git(bareA, ["init", "--bare", "-b", "main"]);
+    git(bareB, ["init", "--bare", "-b", "main"]);
+    git(repoA, ["remote", "add", "origin", bareA]);
+    git(repoA, ["push", "-u", "origin", "main"]);
+    git(repoB, ["remote", "add", "origin", bareB]);
+    git(repoB, ["push", "-u", "origin", "main"]);
+
+    writeRegistration(queueRoot, "acme/repo-a", { primary: repoA, remoteUrl: bareA });
+    writeRegistration(queueRoot, "acme/repo-b", { primary: repoB, remoteUrl: bareB });
+
+    const filesA = (
+      await readRepoDependencyFilesAtRef({
+        repoDir: repoA,
+        ref: "origin/main",
+        run: nodeProcessRunner,
+      })
+    ).files;
+    const filesB = (
+      await readRepoDependencyFilesAtRef({
+        repoDir: repoB,
+        ref: "origin/main",
+        run: nodeProcessRunner,
+      })
+    ).files;
+    const now = 1_800_100_000;
+    const makeReport = (
+      repoKey: string,
+      idSuffix: string,
+      files: Readonly<Record<string, string>>,
+    ): DepReportRecord => ({
+      id: `${repoKey}:${idSuffix}`,
+      status: "pending",
+      created: now - 30,
+      files,
+      updates: [
+        {
+          manager: "npm",
+          packageFile: "package.json",
+          depName: "@types/node",
+          currentValue: "^22.15.0",
+          newValue: "^22.15.0",
+          currentVersion: "22.20.7",
+          newVersion: "22.20.8",
+          updateType: "patch",
+        },
+      ],
+      source: {
+        kind: "main",
+        commit: git(repoKey === "acme_repo-a" ? repoA : repoB, ["rev-parse", "HEAD"]),
+      },
+      lookup: "renovate",
+    });
+    const reportA = makeReport("acme_repo-a", "repA1", filesA);
+    const reportB = makeReport("acme_repo-b", "repB1", filesB);
+
+    const store = new SqliteDepsStore(queueRoot);
+    try {
+      store.saveRepoState(
+        { repo: "acme_repo-a", holding: true, holdingSince: now - 60, report: reportA },
+        now,
+      );
+      store.saveRepoState(
+        { repo: "acme_repo-b", holding: true, holdingSince: now - 60, report: reportB },
+        now,
+      );
+    } finally {
+      store.close();
+    }
+
+    const approveFn = async () => ({ ok: true, approvedBy: "human" });
+    const appA = await decideShipQueueDeps(
+      {
+        queueRoot,
+        nowEpochSec: () => now,
+        requestOwnerApproval: approveFn,
+        makeAttemptToken: () => "failtokA",
+      },
+      { reportId: reportA.id, decision: "approve", cwd: repoA },
+    );
+    expect(appA.ok).toBe(true);
+    expect(appA.attemptId).toBe("acme_repo-a:failtokA");
+
+    const preparingConflict = await decideShipQueueDeps(
+      { queueRoot, nowEpochSec: () => now + 1, requestOwnerApproval: approveFn },
+      { reportId: reportA.id, decision: "reject", cwd: repoA },
+    );
+    expect(preparingConflict.ok).toBe(false);
+    expect(preparingConflict.errorCode).toBe("conflict");
+    expect(preparingConflict.error).toContain("ship-queue deps rollback acme_repo-a:failtokA");
+
+    const prepFailA = await prepareApprovedDepAttempt(
+      {
+        queueRoot,
+        nowEpochSec: () => now + 2,
+        runPrepare: async () => {
+          throw new Error("Renovate exited 0 without producing an update bundle");
+        },
+      },
+      "acme_repo-a:failtokA",
+    );
+    expect(prepFailA.ok).toBe(false);
+
+    const summaryA = listShipQueueDeps(queueRoot, () => now + 3).repos.find(
+      (r) => r.repo === "acme_repo-a",
+    )!;
+    expect(summaryA.attemptStatus).toBe("failed");
+    expect(summaryA.decisionKind).toBe("approve");
+    expect(summaryA.holding).toBe(true);
+
+    const staleApprove = await decideShipQueueDeps(
+      { queueRoot, nowEpochSec: () => now + 4, requestOwnerApproval: approveFn },
+      { reportId: reportA.id, decision: "approve", cwd: repoA },
+    );
+    expect(staleApprove.ok).toBe(false);
+    expect(staleApprove.errorCode).toBe("active_attempt");
+    expect(staleApprove.error).toContain(`ship-queue deps decide ${reportA.id} reject`);
+    expect(staleApprove.error).toContain("ship-queue deps rollback acme_repo-a:failtokA");
+
+    const prepSkipped = await prepareApprovedDepAttempt(
+      { queueRoot, nowEpochSec: () => now + 5 },
+      "acme_repo-a:failtokA",
+    );
+    expect(prepSkipped.ok).toBe(true);
+    expect(prepSkipped.skipped).toBe(true);
+    expect(prepSkipped.skipReason).toContain("failed");
+
+    let cliOut = "";
+    const cliCode = await runDepsSubcommand(queueRoot, ["prepare", "acme_repo-a:failtokA"], {
+      cwd: repoA,
+      env: {},
+      stdout: (s) => {
+        cliOut += s;
+      },
+      stderr: () => {},
+    });
+    expect(cliCode).toBe(0);
+    expect(cliOut).toContain("skipped (attempt acme_repo-a:failtokA failed");
+
+    const gateFailed = evaluateDepsGate({
+      queueRoot,
+      repo: "acme/repo-a",
+      jobId: "job-normal",
+      worktree: repoA,
+      files: filesA,
+      nowEpochSec: () => now + 6,
+    });
+    expect(gateFailed).toEqual({ allowed: false, reason: "failed_attempt:acme_repo-a:failtokA" });
+
+    let clockMs = (now + 10) * 1000;
+    const minDeps = {
+      root: queueRoot,
+      run: nodeProcessRunner,
+      clock: { now: () => new Date(clockMs).toISOString() },
+    } as ShipQueueDeps;
+    const headA = git(repoA, ["rev-parse", "HEAD"]);
+    const jobA = createJob(
+      queueRoot,
+      {
+        repo: "acme/repo-a",
+        primary: repoA,
+        worktree: repoA,
+        branch: "feat/a",
+        base_branch: "main",
+        remote: "origin",
+        title: "Feature A",
+        head_sha: headA,
+      },
+      "body",
+      minDeps.clock,
+    );
+    expect(await checkJobDepsGate(minDeps, jobA.record, headA)).toBe("blocked");
+    expect(readLog(queueRoot, jobA.id)).toContain(
+      "ship-queue deps decide acme_repo-a:repA1 reject",
+    );
+    expect(readLog(queueRoot, jobA.id)).toContain("ship-queue deps rollback acme_repo-a:failtokA");
+
+    clockMs += DEFAULT_DEPS_WAIT_MS + 1000;
+    expect(await checkJobDepsGate(minDeps, readJob(queueRoot, jobA.id)!, headA)).toBe("expired");
+
+    const deferred = await decideShipQueueDeps(
+      { queueRoot, nowEpochSec: () => now + 20, requestOwnerApproval: approveFn },
+      { reportId: reportA.id, decision: "reject", cwd: repoA },
+    );
+    expect(deferred.ok).toBe(true);
+    expect(deferred.idempotent).toBe(false);
+
+    const summaryAfterDefer = listShipQueueDeps(queueRoot, () => now + 21).repos.find(
+      (r) => r.repo === "acme_repo-a",
+    )!;
+    expect(summaryAfterDefer.holding).toBe(false);
+    expect(summaryAfterDefer.attemptStatus).toBeNull();
+    expect(summaryAfterDefer.decisionKind).toBe("reject");
+    expect(
+      evaluateDepsGate({
+        queueRoot,
+        repo: "acme/repo-a",
+        jobId: "job-normal",
+        worktree: repoA,
+        files: filesA,
+        nowEpochSec: () => now + 22,
+      }),
+    ).toEqual({ allowed: true, reason: "decision:reject" });
+
+    const deferredAgain = await decideShipQueueDeps(
+      { queueRoot, nowEpochSec: () => now + 23, requestOwnerApproval: approveFn },
+      { reportId: reportA.id, decision: "reject", cwd: repoA },
+    );
+    expect(deferredAgain.ok).toBe(true);
+    expect(deferredAgain.idempotent).toBe(true);
+
+    const appB = await decideShipQueueDeps(
+      {
+        queueRoot,
+        nowEpochSec: () => now,
+        requestOwnerApproval: approveFn,
+        makeAttemptToken: () => "failtokB",
+      },
+      { reportId: reportB.id, decision: "approve", cwd: repoB },
+    );
+    expect(appB.ok).toBe(true);
+    await prepareApprovedDepAttempt(
+      {
+        queueRoot,
+        nowEpochSec: () => now + 2,
+        runPrepare: async () => {
+          throw new Error("Renovate exited 0 without producing an update bundle");
+        },
+      },
+      "acme_repo-b:failtokB",
+    );
+
+    const rescanB = await scanShipQueueDepsRepo(
+      {
+        queueRoot,
+        nowEpochSec: () => now + 30,
+        lookup: async () => ({ updates: [], incomplete: [] }),
+        osvScan: async () => ({ ok: true, findings: [] }),
+      },
+      { repo: "acme_repo-b" },
+    );
+    expect(rescanB.ok).toBe(true);
+    expect(rescanB.skipped).toBe(false);
+    expect(rescanB.report?.status).toBe("clean");
+    const summaryB = listShipQueueDeps(queueRoot, () => now + 31).repos.find(
+      (r) => r.repo === "acme_repo-b",
+    )!;
+    expect(summaryB.holding).toBe(false);
+    expect(summaryB.attemptStatus).toBeNull();
+    expect(
+      evaluateDepsGate({
+        queueRoot,
+        repo: "acme/repo-b",
+        jobId: "job-b",
+        worktree: repoB,
+        files: filesB,
+        nowEpochSec: () => now + 32,
+      }),
+    ).toEqual({ allowed: true, reason: "clean_report" });
+  });
+
+  it("extracts diagnostic hint from Renovate JSON log when prepare exits without producing a bundle", async () => {
+    const queueRoot = mkTemp("sq-renovate-hint-root-");
+    const repoDir = mkTemp("sq-renovate-hint-repo-");
+    const bundleDir = mkTemp("sq-renovate-hint-bundle-");
+    const fakeRenovate = NodePath.join(queueRoot, "fake-renovate");
+    NodeFS.writeFileSync(
+      fakeRenovate,
+      [
+        "#!/bin/sh",
+        'printf \'%s\\n\' \'{"level":20,"msg":"packageFiles with updates","config":{"npm":[{"packageFile":"package.json","deps":[{"depName":"@types/node","updates":[{"newVersion":"22.20.8","pendingChecks":true}]}]}]}}\'',
+        'printf \'%s\\n\' \'{"level":30,"msg":"Repository finished"}\'',
+        "exit 0",
+        "",
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+    const fakeShipQueue = NodePath.join(queueRoot, "ship-queue");
+    NodeFS.writeFileSync(fakeShipQueue, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+
+    await expect(
+      runRenovatePrepare({
+        queueRoot,
+        primary: repoDir,
+        repoSlug: "acme/demo",
+        baseBranch: "main",
+        bundleDir,
+        renovateBin: fakeRenovate,
+        shipQueueBin: fakeShipQueue,
+        report: {
+          id: "acme_demo:r1",
+          status: "pending",
+          created: 1_800_000_000,
+          files: { "package.json": "abc" },
+          updates: [
+            {
+              manager: "npm",
+              packageFile: "package.json",
+              depName: "@types/node",
+              currentValue: "^22.15.0",
+              newValue: "^22.15.0",
+              newVersion: "22.20.8",
+              updateType: "patch",
+            },
+          ],
+          lookup: "renovate",
+        },
+        run: async (input) => {
+          if (input.command === "gh") return { exitCode: 0, stdout: "test-token\n", stderr: "" };
+          return nodeProcessRunner(input);
+        },
+      }),
+    ).rejects.toThrow("updates are still waiting on minimumReleaseAge checks");
   });
 });

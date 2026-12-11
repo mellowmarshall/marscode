@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import type { ProcFsReader, ProcStatMeta } from "./procFs.ts";
-import { isTrustedShipQueueSubmit, readInstalledShipQueue } from "./shipQueueSubmitTrust.ts";
+import {
+  checkTrustedShipQueueSubmit,
+  isTrustedShipQueueSubmit,
+  readInstalledShipQueue,
+} from "./shipQueueSubmitTrust.ts";
 
 const HOME = "/home/dev";
 const NODE = "/home/dev/.nvm/versions/node/v24/bin/node";
@@ -207,6 +211,37 @@ describe("isTrustedShipQueueSubmit", () => {
     for (const [i, c] of cases.entries()) {
       expect(isTrustedShipQueueSubmit(800, input, procFs(c)), String(i)).toBe(false);
     }
+  });
+
+  it("reports diagnostic rejection reasons for unsafe env and argument mismatches", () => {
+    const fs = procFs({
+      procs: {
+        900: submit({ env: "LD_LIBRARY_PATH=/tmp/.mount_MarsCoStale1/usr/lib\0" }),
+        901: submit({ env: "NODE_OPTIONS=--require /tmp/x.js\0" }),
+        902: submit({ argv: ["node", LINK_SCRIPT, "submit", "wt", "feat/other"] }),
+        903: submit({ argv: ["node", LINK_SCRIPT, "submit", "other-wt", "feat/74"] }),
+      },
+      files: {
+        "/proc/self/mounts":
+          "MarsCode.AppImage /tmp/.mount_MarsCoActive fuse.MarsCode.AppImage ro,nosuid,nodev 0 0\n",
+      },
+    });
+    expect(checkTrustedShipQueueSubmit(900, input, fs)).toEqual({
+      ok: false,
+      reason: "unsafe env: LD_LIBRARY_PATH",
+    });
+    expect(checkTrustedShipQueueSubmit(901, input, fs)).toEqual({
+      ok: false,
+      reason: "unsafe env: NODE_OPTIONS",
+    });
+    expect(checkTrustedShipQueueSubmit(902, input, fs)).toEqual({
+      ok: false,
+      reason: "branch argument mismatch",
+    });
+    expect(checkTrustedShipQueueSubmit(903, input, fs)).toEqual({
+      ok: false,
+      reason: "worktree argument mismatch",
+    });
   });
 
   it("reads the installed wrapper the way the installer writes it", () => {

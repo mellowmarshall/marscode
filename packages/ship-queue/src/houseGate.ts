@@ -18,7 +18,7 @@ import {
   type PlaybookDeclarationApprovalDecision,
 } from "@t3tools/playbook/checks";
 
-import { isJobAdvisoriesDeferred } from "./depsScan.ts";
+import { isJobAdvisoriesDeferred } from "./depsGateEval.ts";
 import {
   GITLEAKS_LEAKS_EXIT,
   resolveHouseGitleaksConfig,

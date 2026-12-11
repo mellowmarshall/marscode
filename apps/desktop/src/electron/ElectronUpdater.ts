@@ -4,10 +4,16 @@ import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 
+import { stripAppImageRuntimeEnv } from "@t3tools/shared/appImageRuntimeEnv";
 import { AppImageUpdater, autoUpdater } from "electron-updater";
 
 type AutoUpdater = typeof autoUpdater;
-type SpawnLog = (cmd: string, args?: Array<string>, ...rest: Array<unknown>) => Promise<boolean>;
+type SpawnLog = (
+  cmd: string,
+  args?: Array<string>,
+  env?: NodeJS.ProcessEnv,
+  ...rest: Array<unknown>
+) => Promise<boolean>;
 
 // Electron holds the AppImage runtime's keepalive pipe and some files without O_CLOEXEC; a
 // relaunched AppImage inherits them, so old runtimes and FUSE mounts never exit. bash (AppRun
@@ -18,11 +24,18 @@ const CLOSE_INHERITED_FDS_THEN_EXEC =
 
 const relaunchWithoutInheritedDescriptors = (updater: AppImageUpdater) => {
   const spawnLog = (AppImageUpdater.prototype as unknown as { spawnLog: SpawnLog }).spawnLog;
-  (updater as unknown as { spawnLog: SpawnLog }).spawnLog = function (cmd, args = [], ...rest) {
+  (updater as unknown as { spawnLog: SpawnLog }).spawnLog = function (
+    cmd,
+    args = [],
+    env,
+    ...rest
+  ) {
+    const cleanEnv = env ? stripAppImageRuntimeEnv(env) : undefined;
     return spawnLog.call(
       this,
       "bash",
       ["-p", "-c", CLOSE_INHERITED_FDS_THEN_EXEC, cmd, cmd, ...args],
+      cleanEnv,
       ...rest,
     );
   };

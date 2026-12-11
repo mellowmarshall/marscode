@@ -3,7 +3,7 @@ import * as NodeCrypto from "node:crypto";
 import * as NodePath from "node:path";
 
 import { defaultProcFs, readProcArgv, type ProcFsReader } from "./procFs.ts";
-import { hasUnsafeWorkerEnv, isUntrustedPath } from "./t3ServerTrust.ts";
+import { findUnsafeWorkerEnvKey, isUntrustedPath } from "./t3ServerTrust.ts";
 
 export interface InstalledShipQueue {
   /** Canonical node binary the installer pinned in the wrapper. */
@@ -105,32 +105,63 @@ function submitPositionals(args: ReadonlyArray<string>): ReadonlyArray<string> |
   return rest.slice(i);
 }
 
-/**
- * The installer's pinned node running its script (hashing like the staged version) as
- * `submit <worktree> <branch>`, from a clean env. The wrapper, script and versions are writable by
- * this uid, so this stops other threads' stray processes, not a same-uid attacker.
- */
+export type ShipQueueSubmitTrustResult =
+  | { readonly ok: true }
+  | { readonly ok: false; readonly reason: string };
+
+export function checkTrustedShipQueueSubmit(
+  pid: number,
+  input: { readonly queueRoot: string; readonly worktree: string; readonly branch: string },
+  procFs: ProcFsReader = defaultProcFs,
+): ShipQueueSubmitTrustResult {
+  const procSt = procFs.stat(`/proc/${pid}`);
+  if (!procSt || procSt.uid !== procFs.currentUid()) {
+    return { ok: false, reason: "process unreadable or uid mismatch" };
+  }
+  const unsafeEnvKey = findUnsafeWorkerEnvKey(pid, procFs);
+  if (unsafeEnvKey !== null) {
+    return { ok: false, reason: `unsafe env: ${unsafeEnvKey}` };
+  }
+  const rawExe = procFs.readLink(`/proc/${pid}/exe`);
+  if (!rawExe || rawExe.endsWith(" (deleted)") || isUntrustedPath(rawExe)) {
+    return { ok: false, reason: "untrusted executable" };
+  }
+  const installed = readInstalledShipQueue(procFs);
+  if (!installed || procFs.realpath(rawExe) !== installed.nodeBin) {
+    return { ok: false, reason: "executable does not match installed ship-queue" };
+  }
+  const argv = readProcArgv(pid, procFs);
+  if (!argv[1] || procFs.realpath(argv[1]) !== installed.script) {
+    return { ok: false, reason: "script does not match installed ship-queue" };
+  }
+  if (!matchesStagedVersion(installed.script, input.queueRoot, procFs)) {
+    return { ok: false, reason: "installed ship-queue does not match staged version" };
+  }
+  if (argv[2] !== "submit") {
+    return { ok: false, reason: "subcommand is not submit" };
+  }
+  const positionals = submitPositionals(argv.slice(3));
+  if (!positionals) {
+    return { ok: false, reason: "invalid submit arguments" };
+  }
+  const [worktreeArg, branchArg] = positionals;
+  if (!worktreeArg || branchArg !== input.branch) {
+    return { ok: false, reason: "branch argument mismatch" };
+  }
+  const procCwd = procFs.readLink(`/proc/${pid}/cwd`);
+  if (!procCwd) {
+    return { ok: false, reason: "cwd unreadable" };
+  }
+  if (procFs.realpath(NodePath.resolve(procCwd, worktreeArg)) !== input.worktree) {
+    return { ok: false, reason: "worktree argument mismatch" };
+  }
+  return { ok: true };
+}
+
 export function isTrustedShipQueueSubmit(
   pid: number,
   input: { readonly queueRoot: string; readonly worktree: string; readonly branch: string },
   procFs: ProcFsReader = defaultProcFs,
 ): boolean {
-  const procSt = procFs.stat(`/proc/${pid}`);
-  if (!procSt || procSt.uid !== procFs.currentUid()) return false;
-  if (hasUnsafeWorkerEnv(pid, procFs)) return false;
-  const rawExe = procFs.readLink(`/proc/${pid}/exe`);
-  if (!rawExe || rawExe.endsWith(" (deleted)") || isUntrustedPath(rawExe)) return false;
-  const installed = readInstalledShipQueue(procFs);
-  if (!installed || procFs.realpath(rawExe) !== installed.nodeBin) return false;
-  const argv = readProcArgv(pid, procFs);
-  if (!argv[1] || procFs.realpath(argv[1]) !== installed.script) return false;
-  if (!matchesStagedVersion(installed.script, input.queueRoot, procFs)) return false;
-  if (argv[2] !== "submit") return false;
-  const positionals = submitPositionals(argv.slice(3));
-  if (!positionals) return false;
-  const [worktreeArg, branchArg] = positionals;
-  if (!worktreeArg || branchArg !== input.branch) return false;
-  const procCwd = procFs.readLink(`/proc/${pid}/cwd`);
-  if (!procCwd) return false;
-  return procFs.realpath(NodePath.resolve(procCwd, worktreeArg)) === input.worktree;
+  return checkTrustedShipQueueSubmit(pid, input, procFs).ok;
 }

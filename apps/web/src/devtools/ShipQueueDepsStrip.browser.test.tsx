@@ -81,6 +81,16 @@ describe("ShipQueueDepsStrip", () => {
         attemptReportId: "acme_auto_failed_rescanned:rep1",
         attemptError: "ci step=ship_ci exit=1",
       }),
+      makeSummary({
+        repo: "acme_holding_failed",
+        reportId: "acme_holding_failed:rep1",
+        holding: true,
+        pendingCount: 1,
+        attemptId: "acme_holding_failed:tok4",
+        attemptStatus: "failed",
+        attemptReportId: "acme_holding_failed:rep1",
+        attemptError: "Renovate exited 0 without producing an update bundle",
+      }),
     ];
 
     await using _screen = await render(
@@ -93,10 +103,11 @@ describe("ShipQueueDepsStrip", () => {
       />,
     );
 
-    await expect.element(page.getByText("acme_holding")).toBeVisible();
+    await expect.element(page.getByText("acme_holding", { exact: true })).toBeVisible();
     await expect.element(page.getByText("acme_auto_preparing")).toBeVisible();
     await expect.element(page.getByText("acme_auto_failed_same_report")).toBeVisible();
     await expect.element(page.getByText("acme_auto_failed_rescanned")).toBeVisible();
+    await expect.element(page.getByText("acme_holding_failed")).toBeVisible();
     const sameReportRow = Array.from(document.querySelectorAll("div")).find(
       (el) =>
         el.textContent?.includes("acme_auto_failed_same_report") &&
@@ -115,6 +126,16 @@ describe("ShipQueueDepsStrip", () => {
     );
     expect(rescannedRow?.textContent).toContain("Defer (24h)");
     expect(rescannedRow?.textContent).toContain("Approve");
+
+    const holdingFailedRow = Array.from(document.querySelectorAll("div")).find(
+      (el) =>
+        el.textContent?.includes("acme_holding_failed") &&
+        el.querySelectorAll("button").length > 0 &&
+        !el.textContent?.includes("acme_auto_preparing"),
+    );
+    expect(holdingFailedRow?.textContent).toContain("Defer (24h)");
+    expect(holdingFailedRow?.textContent).toContain("Rescan");
+    expect(holdingFailedRow?.textContent).not.toContain("Approve");
 
     expect(document.body.textContent).not.toContain("acme_quiet_pending");
     expect(document.body.textContent).not.toContain("acme_quiet_incomplete");

@@ -2,6 +2,7 @@
 import * as NodePath from "node:path";
 
 import { DEP_SCAN_INFLIGHT_S } from "./depsScan.ts";
+import { formatFailedAttemptRecovery } from "./depsRollback.ts";
 import { SqliteDepsStore } from "./depsStore.ts";
 import { cancelRequested } from "./jobStore.ts";
 import type { JobRecord, ShipQueueDeps } from "./types.ts";
@@ -58,6 +59,34 @@ export function isDepsHoldIdle(deps: ShipQueueDeps, job: JobRecord): boolean {
   const last = lastDepsCheck.get(job.id);
   if (last === undefined) return false;
   return elapsedMs(last, now) < DEPS_RECHECK_MS;
+}
+
+export function formatDepsHoldLogLine(
+  queueRoot: string,
+  repoKey: string,
+  reason: string,
+  deadlineIso: string,
+  reheld: boolean,
+): string {
+  const prefix = reheld ? "job re-held by dependency gate" : "job held by dependency gate";
+  if (!reason.startsWith("failed_attempt:")) {
+    return `${prefix} (${reason}); decide in MarsCode before ${deadlineIso} or run: ship-queue deps status ${repoKey}`;
+  }
+  const attemptId = reason.slice("failed_attempt:".length);
+  const store = new SqliteDepsStore(queueRoot);
+  try {
+    const state = store.getRepoState(repoKey);
+    const attempt = state?.attempt?.id === attemptId ? state.attempt : undefined;
+    const recovery = formatFailedAttemptRecovery({
+      repo: repoKey,
+      attemptId,
+      reportId: attempt?.report?.id ?? state?.report?.id,
+      error: attempt?.error,
+    });
+    return `${prefix} (${reason}, deadline ${deadlineIso}): ${recovery}`;
+  } finally {
+    store.close();
+  }
 }
 
 export function readDepsWaitActivity(

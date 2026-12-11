@@ -189,8 +189,15 @@ export class GuardJobBindings {
     if (worktree !== canonicalCwd(input.worktree) || job.branch !== input.branch) {
       return { ok: false, error: "bind does not match the job's worktree and branch" };
     }
-    if (!input.peerPid || !trust.isTrustedSubmitter(input.peerPid, worktree, job.branch)) {
+    if (!input.peerPid) {
       return { ok: false, error: "caller is not this job's ship-queue submit" };
+    }
+    const submitCheck = trust.checkTrustedSubmitter
+      ? trust.checkTrustedSubmitter(input.peerPid, worktree, job.branch)
+      : { ok: trust.isTrustedSubmitter(input.peerPid, worktree, job.branch) };
+    if (!submitCheck.ok) {
+      const detail = "reason" in submitCheck && submitCheck.reason ? `: ${submitCheck.reason}` : "";
+      return { ok: false, error: `caller is not this job's ship-queue submit${detail}` };
     }
     if (this.bindings.size >= MAX_JOB_BINDINGS) this.prune(trust.queueRoot, nowMs);
     if (this.bindings.size >= MAX_JOB_BINDINGS) {

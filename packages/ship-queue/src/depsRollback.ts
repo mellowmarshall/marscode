@@ -80,6 +80,21 @@ export function makeGuardProtocolOwnerApproval(options?: {
 
 export const guardProtocolOwnerApproval: OwnerApprovalFn = makeGuardProtocolOwnerApproval();
 
+export function formatFailedAttemptRecovery(input: {
+  readonly repo: string;
+  readonly attemptId: string;
+  readonly reportId?: string | null | undefined;
+  readonly error?: string | null | undefined;
+}): string {
+  const detail = input.error?.trim();
+  const cmds = [
+    ...(input.reportId ? [`ship-queue deps decide ${input.reportId} reject`] : []),
+    `ship-queue deps scan ${input.repo}`,
+    `ship-queue deps rollback ${input.attemptId} --reason "<reason>"`,
+  ];
+  return `attempt ${input.attemptId} failed${detail ? ` (${detail})` : ""}; recover with: ${cmds.join(" | ")}`;
+}
+
 function nowSec(fn?: () => number): number {
   return fn ? fn() : Math.floor(Date.now() / 1000);
 }
