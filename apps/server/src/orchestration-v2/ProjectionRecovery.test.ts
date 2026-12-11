@@ -23,6 +23,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Statement from "effect/sql/Statement";
 
@@ -221,7 +222,8 @@ it.effect.each(["startup", "shutdown"] as const)(
       const projections = yield* ProjectionStore.ProjectionStoreV2;
       const recovery = yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService;
       const now = yield* DateTime.now;
-      const threadId = yield* createThread("detached-session");
+      const threadId = yield* createThread("detached-session", { settledAt: now });
+      yield* createRun(threadId, "completed");
       const providerSessionId = ProviderSessionId.make("session:recovery:detached");
       yield* projections.apply({
         id: EventId.make("event:recovery:detached-session:attached"),
@@ -278,6 +280,7 @@ it.effect.each(["startup", "shutdown"] as const)(
       });
       assert.deepEqual(yield* projections.getRecoveryThreadIds("runtime"), [threadId]);
 
+      yield* TestClock.adjust("60 days");
       const summary = yield* recovery.reconcile(trigger);
 
       assert.equal(summary.stoppedSessions, 1);
@@ -289,8 +292,22 @@ it.effect.each(["startup", "shutdown"] as const)(
       assert.deepEqual(rows, [{ status: "stopped" }]);
       const projection = yield* projections.getThreadProjection(threadId);
       assert.equal(projection.providerThreads[0]?.status, "idle");
+      assert.deepEqual(projection.providerThreads[0]?.updatedAt, DateTime.add(now, { days: 60 }));
+      // Nothing ran, so the settled thread keeps its place in recency order.
+      assert.deepEqual(projection.thread.updatedAt, now);
+      assert.deepEqual(projection.updatedAt, now);
+      assert.deepEqual((yield* projections.getThreadShell(threadId))?.updatedAt, now);
       const eventStore = yield* EventStore.EventStoreV2;
       const sequence = yield* eventStore.latestSequence();
+      // A projection rebuilt from the log has to skip the same bumps.
+      const stored = yield* eventStore.read({ threadId }).pipe(Stream.runCollect);
+      assert.deepEqual(
+        stored.map(({ event }) => [event.type, event.cleanup]),
+        [
+          ["provider-thread.updated", true],
+          ["provider-session.updated", true],
+        ],
+      );
       assert.deepEqual(yield* projections.getRecoveryThreadIds("runtime"), []);
       yield* recovery.reconcile(trigger);
       assert.equal(yield* eventStore.latestSequence(), sequence);
