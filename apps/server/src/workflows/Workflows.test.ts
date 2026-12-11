@@ -1753,6 +1753,33 @@ it.effect("two agents run side by side, and one past its time limit is stopped",
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 
+it.effect("a step that dies is retried like one that fails", () =>
+  Effect.gen(function* () {
+    let tries = 0;
+    const dying = workflow("dying", { version: 1, payload: Schema.Struct({}) }, () =>
+      step(
+        "flaky",
+        { returns: Schema.String, retry: { times: 2 } },
+        Effect.suspend(() => {
+          if (++tries < 3) throw new Error("not ready");
+          return Effect.succeed("done");
+        }),
+      ),
+    );
+    const { boot } = yield* harness();
+    yield* boot(
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const { runId } = yield* workflows.start("dying", {}, { idempotencyKey: "dying" });
+        const done = yield* workflows.waitFor(runId, status("completed", "paused"));
+        assert.deepStrictEqual([done.status, done.result], ["completed", "done"]);
+      }),
+      [dying],
+    );
+    assert.strictEqual(tries, 3);
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
 it.effect("a continued thread keeps how it started", () =>
   Effect.gen(function* () {
     const { boot, agents } = yield* harness();
