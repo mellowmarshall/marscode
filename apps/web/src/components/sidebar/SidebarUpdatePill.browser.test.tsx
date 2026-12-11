@@ -4,6 +4,7 @@ import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 import { act, render } from "../../../test/render";
+import { toastManager } from "../ui/toast";
 import { SidebarUpdatePill } from "./SidebarUpdatePill";
 import type { UpdateEverythingRow } from "./updateEverything.logic";
 
@@ -99,6 +100,8 @@ function setup(
   mocks.update = update;
   mocks.hasUpdates = hasUpdates;
   mocks.rows = rows;
+  mocks.checkProviderUpdates.mockReset();
+  mocks.checkProviderUpdates.mockResolvedValue(undefined);
 }
 
 function publish(update: DesktopUpdateState | null) {
@@ -186,7 +189,7 @@ describe("SidebarUpdatePill update everything", () => {
     await expect.element(row.getByRole("cell", { name: "Claude", exact: true })).toBeVisible();
   });
 
-  it("checks for desktop app updates when opening the Update Everything dialog and keeps checking until it settles", async () => {
+  it("checks for desktop app updates on dialog open without disabling the pill while checking", async () => {
     let resolveAppCheck!: (value: {
       readonly checked: boolean;
       readonly state: DesktopUpdateState;
@@ -197,14 +200,21 @@ describe("SidebarUpdatePill update everything", () => {
     }>((resolve) => {
       resolveAppCheck = resolve;
     });
-    const checkForUpdate = vi.fn(() => appCheckPromise);
-    using _bridge = stubDesktopBridge({ checkForUpdate } as unknown as DesktopBridge);
-
     const upToDate: DesktopUpdateState = {
       ...nightlyUpdate([]),
       status: "up-to-date",
       availableVersion: null,
     };
+    const checking: DesktopUpdateState = {
+      ...upToDate,
+      status: "checking",
+    };
+    const checkForUpdate = vi.fn(() => {
+      void publish(checking);
+      return appCheckPromise;
+    });
+    using _bridge = stubDesktopBridge({ checkForUpdate } as unknown as DesktopBridge);
+
     setup(upToDate, {
       hasUpdates: true,
       rows: [
@@ -219,11 +229,25 @@ describe("SidebarUpdatePill update everything", () => {
     });
 
     await using screen = await render(<SidebarUpdatePill />);
-    await userEvent.click(screen.getByRole("button", { name: "Update everything" }));
+    const pillButton = screen.getByRole("button", { name: "Update everything" });
+    const pillElement = pillButton.element();
+    await userEvent.click(pillButton);
 
+    expect(mocks.checkProviderUpdates).toHaveBeenCalledTimes(1);
     expect(mocks.checkProviderUpdates).toHaveBeenCalledWith({ quiet: true });
     expect(checkForUpdate).toHaveBeenCalledTimes(1);
     await expect.element(page.getByText(/Checking for more…/)).toBeVisible();
+    await vi.waitFor(() => expect(mocks.update?.status).toBe("checking"));
+    expect(pillElement.getAttribute("aria-disabled")).toBeNull();
+    expect(pillElement.querySelector(".lucide-circle-arrow-up")).not.toBeNull();
+
+    await userEvent.click(page.getByRole("button", { name: "Cancel" }));
+    await vi.waitFor(() => expect(document.querySelector('[role="alertdialog"]')).toBeNull());
+    expect(pillButton.element().getAttribute("aria-disabled")).toBeNull();
+
+    await userEvent.click(pillButton);
+    await expect.element(page.getByText(/Checking for more…/)).toBeVisible();
+    expect(checkForUpdate).toHaveBeenCalledTimes(1);
 
     const available = nightlyUpdate([]);
     await publish(available);
@@ -236,11 +260,12 @@ describe("SidebarUpdatePill update everything", () => {
     await vi.waitFor(() => expect(document.body.textContent).not.toContain("Checking for more…"));
   });
 
-  it("skips desktop update checks on dialog open when the desktop updater is disabled and swallows check errors quietly", async () => {
-    const disabledCheck = vi.fn(async () => ({ checked: false, state: nightlyUpdate([]) }));
+  it("skips desktop checks when disabled or already actionable and swallows check errors quietly", async () => {
+    const desktopCheck = vi.fn(async () => ({ checked: false, state: nightlyUpdate([]) }));
     using _bridge = stubDesktopBridge({
-      checkForUpdate: disabledCheck,
+      checkForUpdate: desktopCheck,
     } as unknown as DesktopBridge);
+    using toastAddSpy = vi.spyOn(toastManager, "add");
 
     setup(
       { ...nightlyUpdate([]), enabled: false, status: "disabled", availableVersion: null },
@@ -259,12 +284,33 @@ describe("SidebarUpdatePill update everything", () => {
     );
 
     await using screen = await render(<SidebarUpdatePill />);
-    await userEvent.click(screen.getByRole("button", { name: "Update everything" }));
-    await expect.element(page.getByRole("button", { name: "Cancel" })).toBeVisible();
-    expect(disabledCheck).not.toHaveBeenCalled();
+    const openAndClose = async () => {
+      await userEvent.click(screen.getByRole("button", { name: "Update everything" }));
+      await expect.element(page.getByRole("button", { name: "Cancel" })).toBeVisible();
+      await userEvent.click(page.getByRole("button", { name: "Cancel" }));
+      await vi.waitFor(() => expect(document.querySelector('[role="alertdialog"]')).toBeNull());
+    };
 
-    await userEvent.click(page.getByRole("button", { name: "Cancel" }));
-    await vi.waitFor(() => expect(document.querySelector('[role="alertdialog"]')).toBeNull());
+    await openAndClose();
+    expect(desktopCheck).not.toHaveBeenCalled();
+
+    await publish({
+      ...nightlyUpdate([]),
+      status: "error",
+      errorContext: "download",
+      availableVersion: "0.0.50-nightly.2",
+      canRetry: true,
+    });
+    await openAndClose();
+    expect(desktopCheck).not.toHaveBeenCalled();
+
+    await publish({
+      ...nightlyUpdate([]),
+      status: "downloaded",
+      downloadedVersion: "0.0.50-nightly.2",
+    });
+    await openAndClose();
+    expect(desktopCheck).not.toHaveBeenCalled();
 
     const failingCheck = vi.fn(async () => {
       throw new Error("feed unreachable");
@@ -276,5 +322,6 @@ describe("SidebarUpdatePill update everything", () => {
     expect(failingCheck).toHaveBeenCalledTimes(1);
     await expect.element(page.getByRole("button", { name: "Cancel" })).toBeVisible();
     await vi.waitFor(() => expect(document.body.textContent).not.toContain("Checking for more…"));
+    expect(toastAddSpy).not.toHaveBeenCalled();
   });
 });

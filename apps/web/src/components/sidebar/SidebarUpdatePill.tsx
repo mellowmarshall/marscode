@@ -121,23 +121,6 @@ function SidebarUpdateControl() {
   const [checkAnimationKey, setCheckAnimationKey] = useState(0);
   const prefersReducedMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
 
-  const updateStatus = state?.status;
-  const [isCheckAnimationLatched, setIsCheckAnimationLatched] = useState(
-    () => !prefersReducedMotion && updateStatus === "checking",
-  );
-  const [latchInputs, setLatchInputs] = useState({ prefersReducedMotion, updateStatus });
-  if (
-    latchInputs.prefersReducedMotion !== prefersReducedMotion ||
-    latchInputs.updateStatus !== updateStatus
-  ) {
-    setLatchInputs({ prefersReducedMotion, updateStatus });
-    if (prefersReducedMotion) {
-      setIsCheckAnimationLatched(false);
-    } else if (updateStatus === "checking") {
-      setIsCheckAnimationLatched(true);
-    }
-  }
-
   const action = state ? resolveDesktopUpdateButtonAction(state) : "none";
   const isDownloading = state?.status === "downloading";
   const localUpdateVersion =
@@ -147,9 +130,33 @@ function SidebarUpdateControl() {
   const runsEverything = everything.hasUpdates && !isDownloading;
   const run = useUpdateEverythingRun();
   const isRunningEverything = run !== null;
+  const suppressButtonCheckIcon = runsEverything || isRunningEverything;
+  const updateStatus = state?.status;
+  const isButtonChecking =
+    !suppressButtonCheckIcon && (updateStatus === "checking" || isCheckingProviders);
+  const [isCheckAnimationLatched, setIsCheckAnimationLatched] = useState(
+    () => !prefersReducedMotion && isButtonChecking,
+  );
+  const [latchInputs, setLatchInputs] = useState({
+    prefersReducedMotion,
+    suppressButtonCheckIcon,
+    updateStatus,
+  });
+  if (
+    latchInputs.prefersReducedMotion !== prefersReducedMotion ||
+    latchInputs.suppressButtonCheckIcon !== suppressButtonCheckIcon ||
+    latchInputs.updateStatus !== updateStatus
+  ) {
+    setLatchInputs({ prefersReducedMotion, suppressButtonCheckIcon, updateStatus });
+    if (prefersReducedMotion || suppressButtonCheckIcon) {
+      setIsCheckAnimationLatched(false);
+    } else if (updateStatus === "checking") {
+      setIsCheckAnimationLatched(true);
+    }
+  }
   const showCheckIcon = shouldShowDesktopUpdateCheckIcon({
     isAnimationLatched: isCheckAnimationLatched,
-    isChecking: state?.status === "checking" || isCheckingProviders,
+    isChecking: isButtonChecking,
     prefersReducedMotion,
   });
   const { iconStatus, showUpdateDetails, showUpdateIconState } = resolveSidebarUpdatePresentation({
@@ -194,7 +201,7 @@ function SidebarUpdateControl() {
       setProviderCheck("dialog");
       const checks: Array<Promise<unknown>> = [checkProviderUpdates({ quiet: true })];
       if (shouldCheckDesktopUpdateOnDialogOpen(bridge, state)) {
-        checks.push(bridge!.checkForUpdate());
+        checks.push(bridge.checkForUpdate());
       }
       void Promise.allSettled(checks).finally(() => {
         if (dialogCheckSeqRef.current === seq) {
@@ -306,7 +313,7 @@ function SidebarUpdateControl() {
   const handleCheckAnimationIteration = () => {
     setIsCheckAnimationLatched(
       shouldContinueDesktopUpdateCheckAnimation({
-        isChecking: state?.status === "checking" || isCheckingProviders,
+        isChecking: isButtonChecking,
         prefersReducedMotion,
       }),
     );

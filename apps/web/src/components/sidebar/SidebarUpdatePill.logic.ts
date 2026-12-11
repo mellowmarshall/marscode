@@ -2,7 +2,7 @@ import type { DesktopBridge, DesktopUpdateState } from "@t3tools/contracts";
 import type { ComponentProps } from "react";
 import { flushSync } from "react-dom";
 
-import { canCheckForUpdate, type resolveDesktopUpdateButtonAction } from "../desktopUpdate.logic";
+import { canCheckForUpdate, resolveDesktopUpdateButtonAction } from "../desktopUpdate.logic";
 import type { Popover, PopoverCreateHandle } from "../ui/popover";
 import type { DesktopUpdateStatusIconState } from "./DesktopUpdateStatusIcon";
 import type { UpdateEverythingRun } from "./updateEverything.logic";
@@ -38,8 +38,14 @@ export function openSidebarUpdateReleaseNotesPopoverOnForwardTab(
 export function shouldCheckDesktopUpdateOnDialogOpen(
   bridge: Pick<DesktopBridge, "checkForUpdate"> | undefined,
   state: DesktopUpdateState | null,
-): boolean {
-  return Boolean(bridge && typeof bridge.checkForUpdate === "function" && canCheckForUpdate(state));
+): bridge is Pick<DesktopBridge, "checkForUpdate"> {
+  return Boolean(
+    bridge &&
+    typeof bridge.checkForUpdate === "function" &&
+    state !== null &&
+    resolveDesktopUpdateButtonAction(state) === "none" &&
+    canCheckForUpdate(state),
+  );
 }
 
 export function resolveSidebarUpdatePresentation({
