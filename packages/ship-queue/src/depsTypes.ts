@@ -406,7 +406,13 @@ export function summarizeDepRepoState(
   const decisionKind =
     decided && typeof decision?.kind === "string" && decision.kind.trim()
       ? decision.kind.trim()
-      : null;
+      : attemptStatus !== null &&
+          attemptStatus !== "cancelled" &&
+          attemptStatus !== "merged" &&
+          attemptReportId !== null &&
+          attemptReportId === reportId
+        ? "approve"
+        : null;
   const fresh = scannedAt !== null && scannedAt > nowEpochSec - DEP_DAY_S;
   const active = state.holding;
   const activeAttempt = attemptStatus !== null && ACTIVE_DEP_ATTEMPT_STATES.has(attemptStatus);

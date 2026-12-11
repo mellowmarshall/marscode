@@ -23,13 +23,7 @@ import {
 
 const SERVER_DEP_REQUEST_PREFIX = `${SERVER_APPROVAL_REQUEST_ID_PREFIX}dep:`;
 const DEFAULT_DEP_HOLD_WAIT_MS = 10 * 60_000;
-const ACTIVE_DEP_ATTEMPT_STATES = new Set([
-  "preparing",
-  "ready",
-  "failed",
-  "merging",
-  "cancelling",
-]);
+const IN_FLIGHT_DEP_ATTEMPT_STATES = new Set(["preparing", "ready", "merging", "cancelling"]);
 
 type ShipQueueJobRecord = NonNullable<ReturnType<typeof readJob>>;
 
@@ -63,7 +57,16 @@ export type MappedDepDecision =
     };
 
 function depHoldKey(
-  hold: Pick<DepRepoSummary, "repo" | "reportId" | "reportScope" | "checkoutPath" | "scannedAt">,
+  hold: Pick<
+    DepRepoSummary,
+    | "repo"
+    | "reportId"
+    | "reportScope"
+    | "checkoutPath"
+    | "scannedAt"
+    | "attemptId"
+    | "attemptStatus"
+  >,
 ): string {
   const scope = hold.reportScope === "checkout" ? "checkout" : "main";
   const report = hold.reportId ?? "missing";
@@ -72,7 +75,9 @@ function depHoldKey(
     hold.reportScope === "checkout" && hold.checkoutPath
       ? `:${NodeCrypto.createHash("sha256").update(hold.checkoutPath).digest("hex").slice(0, 10)}`
       : "";
-  return `${SERVER_DEP_REQUEST_PREFIX}${hold.repo}:${scope}${checkoutTag}:${report}:${scannedAt}`;
+  const failedAttemptTag =
+    hold.attemptStatus === "failed" ? `:failed:${hold.attemptId ?? "unknown"}` : "";
+  return `${SERVER_DEP_REQUEST_PREFIX}${hold.repo}:${scope}${checkoutTag}:${report}:${scannedAt}${failedAttemptTag}`;
 }
 
 export function presentDepHoldRequest(
@@ -88,6 +93,10 @@ export function presentDepHoldRequest(
 } {
   const isFresh = hold.scannedAt !== null && nowMs / 1000 - hold.scannedAt < 86_400;
   const isCheckout = hold.reportScope === "checkout";
+  const isFailedAttempt = hold.attemptStatus === "failed";
+  const isFailedSameReport =
+    isFailedAttempt && (!hold.attemptReportId || hold.attemptReportId === hold.reportId);
+  const isFailedBlockingAttempt = isFailedAttempt && (!hold.attemptAuto || isFailedSameReport);
   const hasUpdates = hold.updates.length > 0;
   const hasVulns = (hold.vulnerabilities?.length ?? 0) > 0;
   const hasFindings = hasUpdates || hasVulns;
@@ -96,12 +105,14 @@ export function presentDepHoldRequest(
     isFresh &&
     (!isCheckout || !hold.error || hold.status === "incomplete");
   const canApproveThread =
+    !isFailedBlockingAttempt &&
     options?.allowBranchUpgrade === true &&
     canReject &&
     hold.status === "pending" &&
     hasFindings &&
     (isCheckout || !hasUpdates);
-  const canApproveMain = !isCheckout && canReject && hold.status === "pending" && hasUpdates;
+  const canApproveMain =
+    !isFailedBlockingAttempt && !isCheckout && canReject && hold.status === "pending" && hasUpdates;
   const canApprove = canApproveMain || canApproveThread;
   const repoLabel = sanitizeApprovalText(hold.repo, 80);
   const reportLabel = sanitizeApprovalText(hold.reportId, 120);
@@ -124,7 +135,12 @@ export function presentDepHoldRequest(
       : null;
 
   let reason: string;
-  if (hold.status === "pending" && hasFindings && isFresh && !hold.error) {
+  if (isFailedBlockingAttempt) {
+    const attemptErr = sanitizeApprovalText(hold.attemptError, 180);
+    const prefix = attemptErr ? `Update attempt failed: ${attemptErr}` : "Update attempt failed";
+    const actionHint = canReject ? "Defer 24h to ship or retry scan." : "Retry scan to refresh.";
+    reason = [prefix, vulnList, actionHint].filter(Boolean).join(" · ");
+  } else if (hold.status === "pending" && hasFindings && isFresh && !hold.error) {
     const updateLine = hasUpdates
       ? (() => {
           const preview = hold.updates
@@ -154,7 +170,8 @@ export function presentDepHoldRequest(
     reason = "Dependency report is incomplete or unknown; retry scan before approving.";
   }
 
-  const scanNeedsRetry = Boolean(hold.error) || !isFresh || hold.status !== "pending";
+  const scanNeedsRetry =
+    isFailedAttempt || Boolean(hold.error) || !isFresh || hold.status !== "pending";
   const approvalOptions: ProviderApprovalOption[] = [];
   if (canApprove) {
     if (canReject) {
@@ -297,7 +314,7 @@ function expandActionableDepHolds(
   return expanded.filter(
     (hold) =>
       hold.holding === true &&
-      !(hold.attemptStatus && ACTIVE_DEP_ATTEMPT_STATES.has(hold.attemptStatus)),
+      !(hold.attemptStatus && IN_FLIGHT_DEP_ATTEMPT_STATES.has(hold.attemptStatus)),
   );
 }
 

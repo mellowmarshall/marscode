@@ -1,7 +1,11 @@
 // @effect-diagnostics nodeBuiltinImport:off - Binds a trusted ship-queue worker's grant check to one job record's thread, worktree, branch, and digest.
 import { computeOsvWaiverKey, normalizeRepoSlug } from "@t3tools/guard-protocol/digests";
 import type { GuardBundleSpec } from "@t3tools/guard-protocol/protocol";
-import { isTrustedShipQueueSubmit } from "@t3tools/host-guards/ship-queue-submit-trust";
+import {
+  checkTrustedShipQueueSubmit,
+  isTrustedShipQueueSubmit,
+  type ShipQueueSubmitTrustResult,
+} from "@t3tools/host-guards/ship-queue-submit-trust";
 import { isRecordedQueueWorker } from "@t3tools/host-guards/t3-server-trust";
 import { resolveQueueRoot } from "@t3tools/ship-queue/cli";
 import { isEnded, isJobId, readJob } from "@t3tools/ship-queue/jobStore";
@@ -15,8 +19,12 @@ export interface QueueWorkerTrust {
   readonly queueRoot: string;
   /** Whether a kernel-verified peer PID is a recorded, trusted ship-queue worker of `queueRoot`. */
   readonly isTrustedWorker: (pid: number) => boolean;
-  /** Whether a peer PID is the installed `ship-queue submit <worktree> <branch>` process. */
   readonly isTrustedSubmitter: (pid: number, worktree: string, branch: string) => boolean;
+  readonly checkTrustedSubmitter?: (
+    pid: number,
+    worktree: string,
+    branch: string,
+  ) => ShipQueueSubmitTrustResult;
 }
 
 export function defaultQueueWorkerTrust(queueRoot?: string): QueueWorkerTrust {
@@ -26,6 +34,8 @@ export function defaultQueueWorkerTrust(queueRoot?: string): QueueWorkerTrust {
     isTrustedWorker: (pid) => isRecordedQueueWorker(root, pid),
     isTrustedSubmitter: (pid, worktree, branch) =>
       isTrustedShipQueueSubmit(pid, { queueRoot: root, worktree, branch }),
+    checkTrustedSubmitter: (pid, worktree, branch) =>
+      checkTrustedShipQueueSubmit(pid, { queueRoot: root, worktree, branch }),
   };
 }
 

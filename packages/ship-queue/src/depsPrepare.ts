@@ -6,6 +6,7 @@ import { normalizeDepRepoKey, resolveSafeTmpDir } from "./depsEcosystems.ts";
 import type { ExportPatchReceipt } from "./depsExportPatch.ts";
 import { runRenovatePrepare } from "./depsRenovateRun.ts";
 import { readRepoDependencyFilesAtRef, resolveRegisteredRepoPrimary } from "./depsRepoFiles.ts";
+import { formatFailedAttemptRecovery } from "./depsRollback.ts";
 import { SqliteDepsStore } from "./depsStore.ts";
 import { DEP_REPORT_ID_RE, type DepReportRecord } from "./depsTypes.ts";
 import { nodeProcessRunner } from "./nodeProcess.ts";
@@ -16,6 +17,7 @@ const DEP_PREPARE_INFLIGHT_S = 3600;
 export interface DepsPrepareResult {
   readonly ok: boolean;
   readonly skipped?: boolean | undefined;
+  readonly skipReason?: string | undefined;
   readonly attemptId: string;
   readonly worktree?: string | undefined;
   readonly branch?: string | undefined;
@@ -129,16 +131,31 @@ export async function prepareApprovedDepAttempt(
 
   const claimStore = new SqliteDepsStore(options.queueRoot);
   let report: DepReportRecord | null = null;
+  let skipReason: string | undefined;
   try {
     report = claimStore.runInImmediateTransaction(() => {
       const state = claimStore.getRepoState(repo);
       const attempt = state?.attempt;
-      if (!state || !attempt || attempt.id !== attemptId || attempt.status !== "preparing") {
+      if (!state || !attempt || attempt.id !== attemptId) {
+        skipReason = "unknown attempt";
+        return null;
+      }
+      if (attempt.status !== "preparing") {
+        skipReason =
+          attempt.status === "failed"
+            ? formatFailedAttemptRecovery({
+                repo,
+                attemptId: attempt.id,
+                reportId: state.report?.id ?? attempt.report.id,
+                error: attempt.error,
+              })
+            : `attempt status is '${attempt.status}'`;
         return null;
       }
       const claimFresh =
         attempt.claimedAt !== undefined && attempt.claimedAt > now - DEP_PREPARE_INFLIGHT_S;
       if (claimFresh && attempt.claimPid !== undefined && isAlive(attempt.claimPid)) {
+        skipReason = `already preparing (pid ${attempt.claimPid})`;
         return null;
       }
       claimStore.saveRepoState(
@@ -158,7 +175,7 @@ export async function prepareApprovedDepAttempt(
     claimStore.close();
   }
   if (!report) {
-    return { ok: true, skipped: true, attemptId };
+    return { ok: true, skipped: true, ...(skipReason ? { skipReason } : {}), attemptId };
   }
 
   const bundleDir = NodePath.join(

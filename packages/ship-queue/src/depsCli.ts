@@ -62,8 +62,11 @@ export async function runDepsSubcommand(
       io.stdout(`${JSON.stringify({ queueRoot: payload.queueRoot, repos }, null, 2)}\n`);
     } else {
       for (const r of repos) {
+        const attemptSuffix = r.attemptStatus
+          ? ` attempt=${r.attemptStatus}${r.attemptId ? `(${r.attemptId})` : ""}${r.attemptError ? ` error=${JSON.stringify(r.attemptError)}` : ""}`
+          : "";
         io.stdout(
-          `${r.repo}: status=${r.status} holding=${r.holding}${r.exempt ? " exempt=true" : ""} pending=${r.pendingCount} waiting=${r.waitingCount} held=${r.heldCount} report=${r.reportId ?? "none"}${r.attemptStatus ? ` attempt=${r.attemptStatus}` : ""}\n`,
+          `${r.repo}: status=${r.status} holding=${r.holding}${r.exempt ? " exempt=true" : ""} pending=${r.pendingCount} waiting=${r.waitingCount} held=${r.heldCount} report=${r.reportId ?? "none"}${attemptSuffix}\n`,
         );
       }
     }
@@ -114,7 +117,9 @@ export async function runDepsSubcommand(
       io.stderr(`ship-queue deps scan: ${res.error ?? "failed"}\n`);
       return 2;
     }
-    io.stdout(`scan ${normalizeDepRepoKey(repo)}: ${res.skipped ? "skipped" : "recorded"}\n`);
+    io.stdout(
+      `scan ${normalizeDepRepoKey(repo)}: ${res.skipped ? `skipped${res.skipReason ? ` (${res.skipReason})` : ""}` : "recorded"}\n`,
+    );
     return 0;
   }
 
@@ -128,7 +133,7 @@ export async function runDepsSubcommand(
       }
       io.stdout(
         res.skipped
-          ? `prepare ${attemptId}: skipped\n`
+          ? `prepare ${attemptId}: skipped${res.skipReason ? ` (${res.skipReason})` : ""}\n`
           : `prepare ${attemptId}: branch=${res.branch} worktree=${res.worktree}\n`,
       );
       return 0;

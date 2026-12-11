@@ -117,6 +117,12 @@ describe("mergeProviderInstanceEnvironment", () => {
       libraryPath: `/tmp/./.mount_T3-CodXXXX//usr/./lib;/tmp/link/../.mount_T3-CodXXXX/lib;${appDir}/../../opt/lib`,
       keptLibraryPath: `/tmp/link/../.mount_T3-CodXXXX/lib:${appDir}/../../opt/lib`,
     },
+    {
+      label: "when stale previous AppImage mounts are stacked behind the active mount",
+      environment: undefined,
+      libraryPath: `${appDir}/usr/lib:/tmp/.mount_MarsCoStale1/usr/lib:${systemLibraryPath}`,
+      keptLibraryPath: systemLibraryPath,
+    },
   ])(
     "drops the AppImage runtime from the inherited environment $label",
     ({ environment, libraryPath, keptLibraryPath }) =>

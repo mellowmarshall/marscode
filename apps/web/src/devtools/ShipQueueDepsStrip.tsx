@@ -148,21 +148,32 @@ export function ShipQueueDepsStrip({
           const scanning = scanningRepos[item.repo] === key;
           const deciding = decidingRepos[item.repo] === key;
           const busy = scanning || deciding;
+          const failedSameReport =
+            item.attemptStatus === "failed" &&
+            (!item.attemptReportId || item.attemptReportId === item.reportId);
+          const failedBlockingApprove =
+            item.attemptStatus === "failed" && (!item.attemptAuto || failedSameReport);
           const failedAutoCanDecide =
             Boolean(item.attemptAuto) &&
             item.attemptStatus === "failed" &&
             item.attemptReportId !== item.reportId;
+          const failedHoldingCanDefer = item.holding && item.attemptStatus === "failed";
           const hasActiveAttempt =
             item.attemptStatus !== null &&
             ACTIVE_ATTEMPT_STATES.has(item.attemptStatus) &&
-            !failedAutoCanDecide;
+            !failedAutoCanDecide &&
+            !failedHoldingCanDefer;
           const isCheckout = item.reportScope === "checkout";
           const canDecide =
             Boolean(item.reportId) &&
             !hasActiveAttempt &&
             (!isCheckout || !item.error || item.status === "incomplete");
           const canApprove =
-            !isCheckout && canDecide && item.status === "pending" && item.pendingCount > 0;
+            !isCheckout &&
+            !failedBlockingApprove &&
+            canDecide &&
+            item.status === "pending" &&
+            item.pendingCount > 0;
           const vulnSummary = formatVulnSummary(item);
           return (
             <div

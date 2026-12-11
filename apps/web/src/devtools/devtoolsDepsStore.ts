@@ -19,13 +19,7 @@ import { ensureCapabilities } from "./devtoolsStreams";
 
 const CONTROL_AND_BIDI_RE =
   /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff\u{e0000}-\u{e007f}]/gu;
-const ACTIVE_DEP_ATTEMPT_STATES = new Set([
-  "preparing",
-  "ready",
-  "failed",
-  "merging",
-  "cancelling",
-]);
+const IN_FLIGHT_DEP_ATTEMPT_STATES = new Set(["preparing", "ready", "merging", "cancelling"]);
 
 export function sanitizeDepDisplayText(raw: string | null | undefined, maxLen = 280): string {
   if (!raw) return "";
@@ -57,7 +51,7 @@ export function findActionableDepHoldForJob(
   if (!jobRepo) return null;
   for (const hold of expandDepHolds(depsRepos)) {
     if (hold.holding !== true) continue;
-    if (hold.attemptStatus && ACTIVE_DEP_ATTEMPT_STATES.has(hold.attemptStatus)) continue;
+    if (hold.attemptStatus && IN_FLIGHT_DEP_ATTEMPT_STATES.has(hold.attemptStatus)) continue;
     const target = hold.repo.trim().toLowerCase();
     if (!target) continue;
     const repoMatches =

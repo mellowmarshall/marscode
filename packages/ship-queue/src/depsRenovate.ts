@@ -164,7 +164,7 @@ interface RenovateUpdate {
   readonly newDigest?: string;
   readonly updateType?: string;
   readonly releaseTimestamp?: string | null;
-  readonly pendingChecks?: ReadonlyArray<unknown>;
+  readonly pendingChecks?: boolean | ReadonlyArray<unknown>;
   readonly pendingVersions?: ReadonlyArray<string>;
   readonly isVulnerabilityAlert?: boolean;
   readonly branchName?: string;
@@ -273,7 +273,8 @@ function parseLookupLog(logText: string): {
         const matureUpdates: RenovateUpdate[] = [];
         for (const update of dep.updates ?? []) {
           const hasPendingChecks =
-            Array.isArray(update.pendingChecks) && update.pendingChecks.length > 0;
+            update.pendingChecks === true ||
+            (Array.isArray(update.pendingChecks) && update.pendingChecks.length > 0);
           const undatedDigest = update.updateType === "digest" && !update.releaseTimestamp;
           if (hasPendingChecks || undatedDigest) {
             waiting.push(

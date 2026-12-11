@@ -9,7 +9,8 @@ import { autoApproveDueDepReports, runDueDepAutoUpdates } from "./depsAutoUpdate
 import { decideShipQueueDeps } from "./depsEngine.ts";
 import { recordDepAttemptOutcome } from "./depsGate.ts";
 import { readRepoDependencyFilesAtRef } from "./depsRepoFiles.ts";
-import { evaluateDepsGate, scanShipQueueDepsRepo } from "./depsScan.ts";
+import { evaluateDepsGate } from "./depsGateEval.ts";
+import { scanShipQueueDepsRepo } from "./depsScan.ts";
 import { SqliteDepsStore } from "./depsStore.ts";
 import type { DepReportRecord } from "./depsTypes.ts";
 import { readJob, updateJob, writeRegistration } from "./jobStore.ts";

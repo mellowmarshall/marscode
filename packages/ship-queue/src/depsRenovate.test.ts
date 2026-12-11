@@ -100,4 +100,45 @@ describe("Renovate lookup log", () => {
     expect(result.incomplete).toEqual(["package.json: knip"]);
     expect(result.updates.map((u) => u.depName)).toEqual(["@cursor/sdk", "pnpm"]);
   });
+
+  it("classifies Renovate boolean pendingChecks: true on lockfile-only updates as waiting, not pending", () => {
+    const log = [
+      JSON.stringify({
+        level: 20,
+        msg: "packageFiles with updates",
+        config: {
+          npm: [
+            {
+              packageFile: "package.json",
+              deps: [
+                {
+                  depName: "@types/node",
+                  packageName: "@types/node",
+                  currentValue: "^22.15.0",
+                  currentVersion: "22.20.7",
+                  updates: [
+                    {
+                      newValue: "^22.15.0",
+                      newVersion: "22.20.8",
+                      updateType: "patch",
+                      isLockfileUpdate: true,
+                      pendingChecks: true,
+                      releaseTimestamp: "2026-12-10T11:36:52.552Z",
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      }),
+      JSON.stringify({ level: 30, msg: "Repository finished" }),
+    ].join("\n");
+
+    const parsed = parseRenovateLookupLog(log);
+    expect(parsed.incomplete).toEqual([]);
+    expect(parsed.updates).toEqual([]);
+    expect(parsed.waiting).toEqual(["@types/node 22.20.8: released 2026-12-10T11:36:52.552Z"]);
+    expect(parsed.managers).toEqual({ "npm/pnpm": "clean" });
+  });
 });

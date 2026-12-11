@@ -4,13 +4,15 @@ import * as NodePath from "node:path";
 import { normalizeDepRepoKey } from "./depsEcosystems.ts";
 import { type DepsExceptionOptions, isDepsExemptRepo } from "./depsExceptions.ts";
 import { readRepoDependencyFilesAtRef } from "./depsRepoFiles.ts";
-import { type DepsScanOptions, evaluateDepsGate, scanShipQueueDepsRepo } from "./depsScan.ts";
+import { evaluateDepsGate } from "./depsGateEval.ts";
+import { type DepsScanOptions, scanShipQueueDepsRepo } from "./depsScan.ts";
 import { SqliteDepsStore } from "./depsStore.ts";
 import { DEP_DAY_S, depFilesEqual } from "./depsTypes.ts";
 import {
   clearDepsCheckState,
   clockNowMs,
   DEFAULT_DEPS_WAIT_MS,
+  formatDepsHoldLogLine,
   markDepsChecked,
   type PriorDepsHold,
   readDepsWaitActivity,
@@ -301,7 +303,7 @@ export async function checkJobDepsGate(
             appendLog(
               deps.root,
               job.id,
-              `job re-held by dependency gate (${gate.reason}); decide in MarsCode before ${nextExpiry} or run: ship-queue deps status ${repoKey}`,
+              formatDepsHoldLogLine(deps.root, repoKey, gate.reason, nextExpiry, true),
             );
           }
           updateJob(deps.root, job.id, {
@@ -321,7 +323,7 @@ export async function checkJobDepsGate(
       appendLog(
         deps.root,
         job.id,
-        `job held by dependency gate (${gate.reason}); decide in MarsCode before ${nextDepsExpiresAt} or run: ship-queue deps status ${repoKey}`,
+        formatDepsHoldLogLine(deps.root, repoKey, gate.reason, nextDepsExpiresAt, false),
       );
       updateJob(deps.root, job.id, {
         state: "waiting",

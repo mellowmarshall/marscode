@@ -199,6 +199,32 @@ export class SqliteDepsStore {
       );
   }
 
+  upsertDecisionRow(decision: RecordedReportDecision): void {
+    this.db
+      .prepare(
+        `INSERT INTO dep_decisions (report_id, repo, decision, attempt_id, decided_at, actor, reason, message)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(report_id) DO UPDATE SET
+           repo = excluded.repo,
+           decision = excluded.decision,
+           attempt_id = excluded.attempt_id,
+           decided_at = excluded.decided_at,
+           actor = excluded.actor,
+           reason = excluded.reason,
+           message = excluded.message`,
+      )
+      .run(
+        decision.reportId,
+        decision.repo,
+        decision.decision,
+        decision.attemptId,
+        decision.decidedAt,
+        decision.actor,
+        decision.reason,
+        decision.message,
+      );
+  }
+
   appendAudit(input: {
     readonly repo: string;
     readonly action: string;

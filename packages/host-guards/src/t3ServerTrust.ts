@@ -277,20 +277,23 @@ function isSafeLdLibraryPath(value: string, procFs: ProcFsReader): boolean {
   return true;
 }
 
-export function hasUnsafeWorkerEnv(pid: number, procFs: ProcFsReader): boolean {
+export function findUnsafeWorkerEnvKey(pid: number, procFs: ProcFsReader): string | null {
   const raw = procFs.readText(`/proc/${pid}/environ`);
-  if (raw === null) return true;
+  if (raw === null) return "environ";
   for (const entry of raw.split("\0")) {
     if (!entry) continue;
     if (entry.startsWith("LD_LIBRARY_PATH=")) {
-      if (!isSafeLdLibraryPath(entry.slice("LD_LIBRARY_PATH=".length), procFs)) return true;
+      if (!isSafeLdLibraryPath(entry.slice("LD_LIBRARY_PATH=".length), procFs)) {
+        return "LD_LIBRARY_PATH";
+      }
       continue;
     }
     if (isUnsafeEnvEntry(entry, WORKER_EXTRA_UNSAFE_ENV_KEYS, WORKER_EXTRA_UNSAFE_ENV_PREFIXES)) {
-      return true;
+      const eq = entry.indexOf("=");
+      return eq > 0 ? entry.slice(0, eq) : "environ";
     }
   }
-  return false;
+  return null;
 }
 
 function isUnderTrustedRoot(targetPath: string, trustedRoots: ReadonlyArray<string>): boolean {
@@ -323,7 +326,7 @@ export function isTrustedShipQueueProcess(
   if (isAgentProcess({ startPid: pid, allowTransientScope: true, procFs })) {
     return false;
   }
-  if (hasUnsafeWorkerEnv(pid, procFs)) {
+  if (findUnsafeWorkerEnvKey(pid, procFs) !== null) {
     return false;
   }
 

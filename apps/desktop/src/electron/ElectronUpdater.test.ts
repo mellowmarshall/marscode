@@ -57,15 +57,32 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
         const appImagePath = path.join(dir, "T3-Code.AppImage");
         const stagedPath = path.join(dir, "T3-Code-1.0.1.AppImage");
         const fdReportPath = path.join(dir, "relaunched-fds.txt");
+        const envReportPath = path.join(dir, "relaunched-env.txt");
         yield* fileSystem.writeFileString(appImagePath, "old AppImage");
         yield* fileSystem.writeFileString(
           stagedPath,
-          `#!/bin/sh\nls /proc/self/fd > '${fdReportPath}'\n`,
+          [
+            "#!/bin/sh",
+            `ls /proc/self/fd > '${fdReportPath}'`,
+            `printf 'APPIMAGE=%s\\nAPPDIR=%s\\nLD_LIBRARY_PATH=%s\\nGSETTINGS_SCHEMA_DIR=%s\\nAPPIMAGE_SILENT_INSTALL=%s\\n' "\${APPIMAGE-<unset>}" "\${APPDIR-<unset>}" "\${LD_LIBRARY_PATH-<unset>}" "\${GSETTINGS_SCHEMA_DIR-<unset>}" "\${APPIMAGE_SILENT_INSTALL-<unset>}" > '${envReportPath}'`,
+            "",
+          ].join("\n"),
         );
         yield* fileSystem.chmod(stagedPath, 0o755);
 
         yield* Effect.acquireRelease(
-          Effect.sync(() => vi.stubEnv("APPIMAGE", appImagePath)),
+          Effect.sync(() => {
+            vi.stubEnv("APPIMAGE", appImagePath);
+            vi.stubEnv("APPDIR", "/tmp/.mount_MarsCoOld123");
+            vi.stubEnv(
+              "LD_LIBRARY_PATH",
+              "/tmp/.mount_MarsCoOld123/usr/lib:/tmp/.mount_MarsCoOlder456/usr/lib:/opt/user/lib",
+            );
+            vi.stubEnv(
+              "GSETTINGS_SCHEMA_DIR",
+              "/tmp/.mount_MarsCoOld123/usr/share/glib-2.0/schemas",
+            );
+          }),
           () => Effect.sync(() => vi.unstubAllEnvs()),
         );
 
@@ -112,6 +129,14 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
           "7",
           `relaunched AppImage inherited the updating process's fd 7 (open fds: ${descriptors.join(" ")})`,
         );
+        const envReport = (yield* fileSystem.readFileString(envReportPath)).trim().split("\n");
+        assert.deepEqual(envReport, [
+          "APPIMAGE=<unset>",
+          "APPDIR=<unset>",
+          "LD_LIBRARY_PATH=/opt/user/lib",
+          "GSETTINGS_SCHEMA_DIR=<unset>",
+          "APPIMAGE_SILENT_INSTALL=true",
+        ]);
       }).pipe(Effect.provide([ElectronUpdater.layer, NodeServices.layer])),
     );
   },

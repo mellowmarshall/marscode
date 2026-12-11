@@ -1178,4 +1178,250 @@ describe("Branch dependency hold upgrade approval and thread delivery (#640)", (
       }).pipe(Effect.scoped, Effect.provide(raceLayer));
     },
   );
+
+  it.live(
+    "surfaces a failed dependency update attempt with Defer (24h) and Retry scan and unblocks shipping on Defer (#735)",
+    () =>
+      Effect.gen(function* () {
+        const dir = mkTempDir("t3-dep-failed-attempt-");
+        const socketPath = NodePath.join(dir, "guard.sock");
+        const queueRoot = NodePath.join(dir, "queue");
+        const worktree = NodePath.join(dir, "wt");
+        NodeFS.mkdirSync(worktree, { recursive: true });
+        const headSha = initGitCheckout(worktree);
+        const nowMs = yield* Clock.currentTimeMillis;
+        const nowSec = Math.floor(nowMs / 1000);
+        const nowDt = yield* DateTime.now;
+        const nowIso = DateTime.formatIso(nowDt);
+        const expiresIso = DateTime.formatIso(DateTime.add(nowDt, { minutes: 10 }));
+        const { files } = yield* Effect.promise(() =>
+          readRepoDependencyFilesAtRef({ repoDir: worktree, ref: headSha }),
+        );
+
+        const threadId = ThreadId.make("thread:dep-failed-attempt-1");
+        const threads = yield* ThreadManagement.ThreadManagementService;
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        const eventSink = yield* EventSink.EventSinkV2;
+
+        yield* threads.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make("create-thread-dep-failed"),
+          threadId,
+          projectId: scratchProjectId,
+          title: "Failed dep attempt branch",
+          modelSelection: { instanceId, model: "gpt-5.3-codex" },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: "feat/failed-dep",
+          worktreePath: worktree,
+          createdBy: "user",
+          creationSource: "web",
+        });
+
+        const job = createJob(
+          queueRoot,
+          {
+            repo: "example/failed",
+            primary: worktree,
+            worktree,
+            branch: "feat/failed-dep",
+            base_branch: "main",
+            remote: "origin",
+            head_sha: headSha,
+            title: "Feature PR",
+            thread_id: threadId,
+          },
+          "body",
+          { now: () => nowIso },
+        );
+        updateJob(queueRoot, job.id, {
+          state: "waiting",
+          waiting_for: "dependencies",
+          waiting_since: nowIso,
+          deps_expires_at: expiresIso,
+        });
+
+        const report = {
+          id: "example_failed:rep1",
+          status: "pending",
+          created: nowSec - 30,
+          files,
+          updates: [
+            {
+              packageFile: "Dockerfile",
+              depName: "rust",
+              currentValue: "1.95-bookworm",
+              newValue: "1.100-bookworm",
+            },
+          ],
+          source: { kind: "main" as const, commit: headSha },
+          lookup: "renovate",
+        };
+        const store = new SqliteDepsStore(queueRoot);
+        try {
+          store.saveRepoState(
+            {
+              repo: "example_failed",
+              holding: true,
+              holdingSince: nowSec - 60,
+              report,
+              attempt: {
+                id: "example_failed:badtok1",
+                status: "failed",
+                created: nowSec - 10,
+                report,
+                error: "Renovate exited 0 without producing an update bundle",
+              },
+            },
+            nowSec,
+          );
+          store.insertDecisionRow({
+            reportId: report.id,
+            repo: "example_failed",
+            decision: "approve",
+            attemptId: "example_failed:badtok1",
+            decidedAt: nowSec - 10,
+            actor: "human",
+            reason: "prior approve",
+            message: "Approved example_failed:badtok1; shipping stays blocked.",
+          });
+        } finally {
+          store.close();
+        }
+
+        const broker = new GuardGrantBroker({
+          socketPath,
+          signingStateDir: dir,
+          auditLogPath: NodePath.join(dir, "audit.jsonl"),
+          resolvePeerThreadId: async () => ({ threadId, verified: true, peerPid: process.pid }),
+        });
+        yield* Effect.promise(() => broker.start("linux"));
+        yield* Effect.addFinalizer(() => Effect.promise(() => broker.close()));
+
+        const bridge = yield* startServerApprovalBridge({
+          broker,
+          shipQueueRootOverride: queueRoot,
+        });
+        yield* bridge!.reconcileNow;
+
+        yield* eventSink
+          .stream({ threadId, afterSequence: 0, eventType: "runtime-request.updated" })
+          .pipe(
+            Stream.filter(
+              (ev) =>
+                ev.event.type === "runtime-request.updated" &&
+                ev.event.payload.status === "pending",
+            ),
+            Stream.runHead,
+          );
+
+        const snap = yield* projections.getThreadSnapshot(threadId);
+        const req = snap.projection.runtimeRequests[0]!;
+        const card = snap.projection.turnItems.find(
+          (item) => item.type === "approval_request" && item.requestId === req.id,
+        );
+        expect(card?.type).toBe("approval_request");
+        if (card?.type === "approval_request") {
+          expect(card.reason).toContain("Renovate exited 0 without producing an update bundle");
+          expect(card.options?.map((o) => [o.decision, o.label])).toEqual([
+            ["decline", "Defer (24h)"],
+            ["acceptAlways", "Retry scan"],
+          ]);
+        }
+
+        const seqBefore = yield* eventSink.latestSequence({ threadId });
+        yield* threads.dispatch({
+          type: "runtime-request.respond",
+          commandId: CommandId.make("respond-failed-attempt-defer"),
+          threadId,
+          requestId: req.id,
+          decision: "decline",
+          approvedVia: "browser-session-cookie:owner",
+        });
+
+        yield* eventSink
+          .stream({ threadId, afterSequence: seqBefore, eventType: "runtime-request.updated" })
+          .pipe(
+            Stream.filter(
+              (ev) =>
+                ev.event.type === "runtime-request.updated" &&
+                ev.event.payload.id === req.id &&
+                ev.event.payload.status === "resolved",
+            ),
+            Stream.runHead,
+          );
+
+        const after = listShipQueueDeps(queueRoot, () => nowSec + 5).repos.find(
+          (r) => r.repo === "example_failed",
+        );
+        expect(after?.holding).toBe(false);
+        expect(after?.attemptStatus).toBeNull();
+        expect(after?.decisionKind).toBe("reject");
+      }).pipe(Effect.scoped, Effect.provide(makeTestLayer())),
+  );
+
+  it("blocks Update and keeps failure detail on failed non-auto attempts after a due rescan advances reportId", () => {
+    const nowMs = Date.parse("2026-12-10T18:00:00.000Z");
+    const freshScannedAt = Math.floor(nowMs / 1000) - 60;
+    const staleScannedAt = Math.floor(nowMs / 1000) - 90_000;
+    const baseHold = {
+      repo: "example_rescan",
+      active: true,
+      holding: true,
+      heldCount: 1,
+      failedCount: 0,
+      status: "pending" as const,
+      reportId: "example_rescan:rep2",
+      reportScope: "main" as const,
+      scannedAt: freshScannedAt,
+      pendingCount: 1,
+      waitingCount: 0,
+      vulnerabilityCount: 0,
+      updates: [
+        {
+          packageFile: "package.json",
+          depName: "zod",
+          currentValue: "3.22.0",
+          newValue: "3.23.0",
+          releaseTimestamp: null,
+        },
+      ],
+      decisionKind: null,
+      decisionUntil: null,
+      attemptId: "example_rescan:worktreefail1",
+      attemptStatus: "failed" as const,
+      attemptReportId: "example_rescan:rep1",
+      attemptAuto: false,
+      attemptError: "CI failed on dependency update branch",
+      error: null,
+    };
+
+    const fresh = presentDepHoldRequest(
+      baseHold,
+      nowMs,
+      RuntimeRequestId.make("server-approval:dep:rescan-fresh"),
+    );
+    expect(fresh.canApprove).toBe(false);
+    expect(fresh.canReject).toBe(true);
+    expect(fresh.spec.reason).toContain("CI failed on dependency update branch");
+    expect(fresh.spec.reason).toContain("Defer 24h to ship or retry scan.");
+    expect(fresh.spec.options?.map((o) => [o.decision, o.label])).toEqual([
+      ["decline", "Defer (24h)"],
+      ["acceptAlways", "Retry scan"],
+    ]);
+
+    const stale = presentDepHoldRequest(
+      { ...baseHold, scannedAt: staleScannedAt },
+      nowMs,
+      RuntimeRequestId.make("server-approval:dep:rescan-stale"),
+    );
+    expect(stale.canApprove).toBe(false);
+    expect(stale.canReject).toBe(false);
+    expect(stale.spec.reason).toContain("CI failed on dependency update branch");
+    expect(stale.spec.reason).toContain("Retry scan to refresh.");
+    expect(stale.spec.reason).not.toContain("Defer 24h");
+    expect(stale.spec.options?.map((o) => [o.decision, o.label])).toEqual([
+      ["acceptAlways", "Retry scan"],
+    ]);
+  });
 });

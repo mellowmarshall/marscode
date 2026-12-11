@@ -100,6 +100,61 @@ export function buildApprovedTargetRules(
   return rules;
 }
 
+function summarizeNoBundleLog(logFile: string): string | null {
+  if (!NodeFS.existsSync(logFile)) return null;
+  let text: string;
+  try {
+    text = NodeFS.readFileSync(logFile, "utf8");
+  } catch {
+    return null;
+  }
+  const hints: string[] = [];
+  let sawPendingCheck = false;
+  for (const line of text.split("\n")) {
+    if (!line.trim()) continue;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) continue;
+    const rec = parsed as Record<string, unknown>;
+    const msg = typeof rec.msg === "string" ? rec.msg.trim() : "";
+    if (typeof rec.level === "number" && rec.level >= 50 && msg) {
+      hints.push(msg);
+      continue;
+    }
+    if (msg === "lock file error") {
+      const stderr = typeof rec.stderr === "string" ? rec.stderr.trim().split("\n")[0] : "";
+      hints.push(stderr ? `lock file error: ${stderr}` : "lock file error");
+      continue;
+    }
+    if (msg === "packageFiles with updates" && rec.config && typeof rec.config === "object") {
+      for (const files of Object.values(rec.config as Record<string, unknown>)) {
+        if (!Array.isArray(files)) continue;
+        for (const pkg of files) {
+          const deps = (pkg as { readonly deps?: unknown })?.deps;
+          if (!Array.isArray(deps)) continue;
+          for (const dep of deps) {
+            const updates = (dep as { readonly updates?: unknown })?.updates;
+            if (!Array.isArray(updates)) continue;
+            for (const u of updates) {
+              const pc = (u as { readonly pendingChecks?: unknown })?.pendingChecks;
+              if (pc === true || (Array.isArray(pc) && pc.length > 0)) {
+                sawPendingCheck = true;
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  if (hints.length > 0) return [...new Set(hints)].slice(0, 3).join("; ").slice(0, 400);
+  if (sawPendingCheck) return "updates are still waiting on minimumReleaseAge checks";
+  return null;
+}
+
 export async function runRenovatePrepare(input: {
   readonly queueRoot: string;
   readonly primary: string;
@@ -193,9 +248,17 @@ export async function runRenovatePrepare(input: {
     const completePath = NodePath.join(input.bundleDir, "complete.json");
     const errorPath = NodePath.join(input.bundleDir, "error.txt");
     if (!NodeFS.existsSync(completePath)) {
-      const detail = NodeFS.existsSync(errorPath)
-        ? NodeFS.readFileSync(errorPath, "utf8").trim().slice(0, 1000)
-        : `Renovate exited ${res.exitCode} without producing an update bundle`;
+      let detail: string;
+      if (NodeFS.existsSync(errorPath)) {
+        detail = NodeFS.readFileSync(errorPath, "utf8").trim().slice(0, 1000);
+      } else {
+        const hint = summarizeNoBundleLog(logFile);
+        detail =
+          `Renovate exited ${res.exitCode} without producing an update bundle${hint ? ` (${hint})` : ""}`.slice(
+            0,
+            1000,
+          );
+      }
       throw new Error(detail);
     }
     const receipt = JSON.parse(NodeFS.readFileSync(completePath, "utf8")) as ExportPatchReceipt;

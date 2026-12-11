@@ -93,4 +93,24 @@ describe("GuardJobBindings lifecycle", () => {
       error: "job was not just submitted",
     });
   });
+
+  it("includes diagnostic rejection details from checkTrustedSubmitter when bind_job is rejected", () => {
+    const { queueRoot, bindings, newJob } = setup();
+    const worktree = NodePath.join(queueRoot, "wt");
+    const id = newJob();
+    const res = bindings.bind(
+      {
+        queueRoot,
+        isTrustedWorker: () => false,
+        isTrustedSubmitter: () => false,
+        checkTrustedSubmitter: () => ({ ok: false, reason: "unsafe env: LD_LIBRARY_PATH" }),
+      },
+      { peerPid: 4242, threadId: "thread-a", jobId: id, worktree, branch: "feat/x" },
+      NOW,
+    );
+    expect(res).toEqual({
+      ok: false,
+      error: "caller is not this job's ship-queue submit: unsafe env: LD_LIBRARY_PATH",
+    });
+  });
 });
