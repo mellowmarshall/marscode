@@ -56,7 +56,10 @@ import {
   windowsLongPathConfigEnv,
 } from "./GitVcsDriverCore.ts";
 import { autoPullProjects } from "../serverRuntimeStartup.ts";
+import * as GitManager from "../git/GitManager.ts";
+import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import * as GitVcsDriver from "./GitVcsDriver.ts";
+import * as VcsDriverRegistry from "./VcsDriverRegistry.ts";
 import { VcsAutomaticFetchInterval } from "./VcsAutomaticFetchInterval.ts";
 import { gitConfigEnv } from "./VcsProcess.ts";
 
@@ -1652,10 +1655,23 @@ describe("pullCurrentBranch", () => {
         const driver = yield* makeGitVcsDriverCore().pipe(
           Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
         );
+        const gitLayer = Layer.succeed(GitVcsDriver.GitVcsDriver, driver);
+        const workflowLayer = GitWorkflowService.layer.pipe(
+          Layer.provide([
+            gitLayer,
+            Layer.mock(GitManager.GitManager)({}),
+            Layer.mock(VcsDriverRegistry.VcsDriverRegistry)({
+              resolve: ({ cwd: resolveCwd }) =>
+                Effect.succeed({
+                  repository: { rootPath: resolveCwd },
+                } as VcsDriverRegistry.VcsDriverHandle),
+            }),
+          ]),
+        );
         const startup = yield* autoPullProjects(
           [{ id: ProjectId.make("behind"), workspaceRoot: cwd, autoPull: true }],
           { ...DEFAULT_SERVER_SETTINGS, defaultAutoPull: true },
-        ).pipe(Effect.provideService(GitVcsDriver.GitVcsDriver, driver), Effect.forkChild);
+        ).pipe(Effect.provide([gitLayer, workflowLayer]), Effect.forkChild);
         yield* Deferred.await(fetchHeld);
         yield* TestClock.adjust("6 seconds");
         yield* Deferred.succeed(release, undefined);
@@ -1934,6 +1950,31 @@ describe("pullCurrentBranch", () => {
         refName: initialBranch,
         upstreamRef: `origin/${initialBranch}`,
       });
+      assert.equal(yield* git(cwd, ["rev-parse", "HEAD"]), remoteHead);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("pulls projects in subfolders of one checkout at the same time", () =>
+    Effect.gen(function* () {
+      const { cwd, remoteHead } = yield* cloneBehindRemote;
+      const driver = yield* makeGitVcsDriverCore();
+      const subfolders = ["a", "b", "c", "d"].map((name) => {
+        NodeFS.mkdirSync(`${cwd}/${name}`);
+        return `${cwd}/${name}`;
+      });
+
+      // Concurrent `git pull`s in one checkout share FETCH_HEAD and fail with
+      // "Cannot fast-forward to multiple branches".
+      const results = yield* Effect.forEach(subfolders, driver.pullCurrentBranch, {
+        concurrency: "unbounded",
+      });
+
+      assert.deepEqual(results.map((result) => result.status).toSorted(), [
+        "pulled",
+        "skipped_up_to_date",
+        "skipped_up_to_date",
+        "skipped_up_to_date",
+      ]);
       assert.equal(yield* git(cwd, ["rev-parse", "HEAD"]), remoteHead);
     }).pipe(Effect.provide(layerTest)),
   );
@@ -5944,6 +5985,46 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           assert.include(scopedSource.diff, "+literal pathspec contents");
           assert.notInclude(scopedSource.diff, "ordinary.ts");
           assert.strictEqual(yield* git(cwd, ["ls-files", "--stage"]), indexBefore);
+        }),
+      );
+
+      it.effect("counts no lines in a PDF whose first 8 KB has no NUL byte", () =>
+        Effect.gen(function* () {
+          const cwd = yield* makeTmpDir();
+          yield* initRepoWithCommit(cwd);
+          const driver = yield* GitVcsDriver.GitVcsDriver;
+          const header = "%PDF-1.4\n" + "1 0 obj << /Type /Catalog >> endobj\n".repeat(250);
+          const body = new Uint8Array(4000).map((_, index) => (index % 40 === 39 ? 10 : index % 7));
+          yield* (yield* FileSystem.FileSystem).writeFile(
+            NodePath.join(cwd, "Watch Later.pdf"),
+            new Uint8Array([...new TextEncoder().encode(header), ...body]),
+          );
+
+          const preview = yield* driver.getReviewDiffPreview({ cwd, ignoreWhitespace: false });
+          const source = preview.sources.find((candidate) => candidate.kind === "working-tree")!;
+          assert.deepStrictEqual(
+            source.files?.map((file) => [file.path, file.additions, file.deletions]),
+            [["Watch Later.pdf", 0, 0]],
+          );
+          assert.include(source.diff, "Binary files /dev/null and b/Watch Later.pdf differ");
+          assert.notInclude(source.diff, "%PDF-1.4");
+
+          yield* git(cwd, ["add", "Watch Later.pdf"]);
+          const status = yield* driver.statusDetailsLocal(cwd, { includeBranchChanges: true });
+          assert.deepStrictEqual(
+            [status.workingTree.insertions, status.workingTree.deletions, status.branchChanges],
+            [0, 0, { baseRef: null, insertions: 0, deletions: 0 }],
+          );
+          const context = yield* driver.prepareCommitContext(cwd);
+          assert.notInclude(context?.stagedPatch, "%PDF-1.4");
+          assert.include(
+            context?.stagedPatch,
+            "Binary files /dev/null and b/Watch Later.pdf differ",
+          );
+          yield* git(cwd, ["commit", "-m", "add pdf"]);
+          const range = yield* driver.readRangeContext(cwd, "HEAD~1");
+          assert.notInclude(range.diffPatch, "%PDF-1.4");
+          assert.include(range.diffPatch, "Binary files /dev/null and b/Watch Later.pdf differ");
         }),
       );
 
