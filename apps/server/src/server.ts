@@ -26,6 +26,7 @@ import * as Cause from "effect/Cause";
 import * as Duration from "effect/Duration";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
@@ -1051,6 +1052,7 @@ const layerMakeServer = Layer.unwrap(
     const layerActivation = Layer.succeed(ServerActivation.ServerActivation, awaitActivation);
     const runtimeStateParked = yield* Deferred.make<void>();
     const tailscaleParked = yield* Deferred.make<void>();
+    const tailscaleServePublished = yield* Deferred.make<boolean>();
     const cloudLinkParked = yield* Deferred.make<void>();
     const routesReady = yield* Deferred.make<void>();
     const layerLauncher = ServiceLauncherClient.layer;
@@ -1111,53 +1113,62 @@ const layerMakeServer = Layer.unwrap(
             Effect.gen(function* () {
               yield* Deferred.succeed(tailscaleParked, undefined).pipe(Effect.orDie);
               yield* awaitActivation;
-              const server = yield* HttpServer.HttpServer;
-              const address = server.address;
-              if (typeof address === "string" || !("port" in address)) {
-                return null;
-              }
+              return yield* Effect.gen(function* () {
+                const server = yield* HttpServer.HttpServer;
+                const address = server.address;
+                if (typeof address === "string" || !("port" in address)) {
+                  return null;
+                }
 
-              const localPort = address.port;
-              const localHost = loopbackUrlHostForAddress(address);
-              const route = {
-                localPort,
-                urlHost: localHost,
-                localHost: localHost.replace(/^\[|\]$/gu, ""),
-                servePort: config.tailscaleServePort,
-              };
-              const holder = yield* tailscaleServeRootHolder({
-                host: route.localHost,
-                port: localPort,
-              }).pipe(Effect.orElseSucceed(() => "unreadable" as const));
-              if (holder === "other" || holder === "unreadable") {
-                yield* Effect.logWarning(
-                  holder === "other"
-                    ? "Tailscale Serve left off; its port already serves another server or app"
-                    : "Tailscale Serve left off; its current routes could not be read",
-                  { localPort, servePort: config.tailscaleServePort },
+                const localPort = address.port;
+                const localHost = loopbackUrlHostForAddress(address);
+                const route = {
+                  localPort,
+                  urlHost: localHost,
+                  localHost: localHost.replace(/^\[|\]$/gu, ""),
+                  servePort: config.tailscaleServePort,
+                };
+                const holder = yield* tailscaleServeRootHolder({
+                  host: route.localHost,
+                  port: localPort,
+                }).pipe(Effect.orElseSucceed(() => "unreadable" as const));
+                if (holder === "other" || holder === "unreadable") {
+                  yield* Effect.logWarning(
+                    holder === "other"
+                      ? "Tailscale Serve left off; its port already serves another server or app"
+                      : "Tailscale Serve left off; its current routes could not be read",
+                    { localPort, servePort: config.tailscaleServePort },
+                  );
+                  return { route, published: false };
+                }
+                return yield* ensureTailscaleServe({
+                  localPort,
+                  servePort: config.tailscaleServePort,
+                  localHost,
+                }).pipe(
+                  Effect.as({ route, published: true }),
+                  Effect.tap(() =>
+                    Effect.logInfo("Tailscale Serve configured", {
+                      localPort,
+                      servePort: config.tailscaleServePort,
+                    }),
+                  ),
+                  Effect.catch((cause) =>
+                    Effect.logWarning(
+                      cause._tag === "TailscaleCommandExitError" &&
+                        cause.stderrDiagnostic === "unsupported-target"
+                        ? `Tailscale Serve left off; this Tailscale install can only proxy to localhost, not ${localHost}. Bind --host 127.0.0.1 or 0.0.0.0 instead`
+                        : "Failed to configure Tailscale Serve",
+                      { cause, localPort, servePort: config.tailscaleServePort },
+                    ).pipe(Effect.as(null)),
+                  ),
                 );
-                return route;
-              }
-              return yield* ensureTailscaleServe({
-                localPort,
-                servePort: config.tailscaleServePort,
-                localHost,
               }).pipe(
-                Effect.as(route),
-                Effect.tap(() =>
-                  Effect.logInfo("Tailscale Serve configured", {
-                    localPort,
-                    servePort: config.tailscaleServePort,
-                  }),
-                ),
-                Effect.catch((cause) =>
-                  Effect.logWarning(
-                    cause._tag === "TailscaleCommandExitError" &&
-                      cause.stderrDiagnostic === "unsupported-target"
-                      ? `Tailscale Serve left off; this Tailscale install can only proxy to localhost, not ${localHost}. Bind --host 127.0.0.1 or 0.0.0.0 instead`
-                      : "Failed to configure Tailscale Serve",
-                    { cause, localPort, servePort: config.tailscaleServePort },
-                  ).pipe(Effect.as(null)),
+                Effect.onExit((exit) =>
+                  Deferred.succeed(
+                    tailscaleServePublished,
+                    Exit.isSuccess(exit) && exit.value !== null && exit.value.published,
+                  ),
                 ),
               );
             }),
@@ -1166,8 +1177,8 @@ const layerMakeServer = Layer.unwrap(
                 ? Effect.all(
                     [
                       readTailscaleServeRoutesTo({
-                        host: configured.localHost,
-                        port: configured.localPort,
+                        host: configured.route.localHost,
+                        port: configured.route.localPort,
                       }),
                       readTailscaleStatus,
                     ],
@@ -1178,7 +1189,7 @@ const layerMakeServer = Layer.unwrap(
                     Effect.map(([routes, status]) =>
                       routes.some(
                         (route) =>
-                          route.servePort === configured.servePort &&
+                          route.servePort === configured.route.servePort &&
                           route.mount === "/" &&
                           route.owner === undefined &&
                           route.ambiguous === undefined &&
@@ -1188,24 +1199,24 @@ const layerMakeServer = Layer.unwrap(
                     Effect.orElseSucceed(() => false),
                     Effect.flatMap((ours) =>
                       ours
-                        ? disableTailscaleServe({ servePort: configured.servePort }).pipe(
+                        ? disableTailscaleServe({ servePort: configured.route.servePort }).pipe(
                             Effect.tap(() =>
                               Effect.logInfo("Tailscale Serve disabled", {
-                                servePort: configured.servePort,
+                                servePort: configured.route.servePort,
                               }),
                             ),
                           )
                         : Effect.logInfo(
                             "Tailscale Serve left on; its root route is not known to be ours",
                             {
-                              servePort: configured.servePort,
+                              servePort: configured.route.servePort,
                             },
                           ),
                     ),
                     Effect.catch((cause) =>
                       Effect.logWarning("Failed to disable Tailscale Serve", {
                         cause,
-                        servePort: configured.servePort,
+                        servePort: configured.route.servePort,
                       }),
                     ),
                   )
@@ -1219,21 +1230,21 @@ const layerMakeServer = Layer.unwrap(
                 : Effect.sleep("30 seconds").pipe(
                     Effect.andThen(
                       tailscaleServeRootHolder({
-                        host: configured.localHost,
-                        port: configured.localPort,
+                        host: configured.route.localHost,
+                        port: configured.route.localPort,
                       }),
                     ),
                     Effect.flatMap((holder) =>
                       holder === "dead"
                         ? ensureTailscaleServe({
-                            localPort: configured.localPort,
-                            servePort: configured.servePort,
-                            localHost: configured.urlHost,
+                            localPort: configured.route.localPort,
+                            servePort: configured.route.servePort,
+                            localHost: configured.route.urlHost,
                           }).pipe(
                             Effect.andThen(
                               Effect.logInfo("Tailscale Serve repaired", {
-                                localPort: configured.localPort,
-                                servePort: configured.servePort,
+                                localPort: configured.route.localPort,
+                                servePort: configured.route.servePort,
                               }),
                             ),
                           )
@@ -1444,6 +1455,7 @@ const layerMakeServer = Layer.unwrap(
     const layerRuntimeServices = ServerRuntimeStartup.layerWithOptions({
       activate: Deferred.succeed(activation, undefined).pipe(Effect.asVoid),
       abort: (error) => Deferred.die(activation, error).pipe(Effect.asVoid),
+      awaitTailscaleServePublished: Deferred.await(tailscaleServePublished),
       awaitAuxiliaryParked: Effect.all(
         [
           Deferred.await(runtimeStateParked),
