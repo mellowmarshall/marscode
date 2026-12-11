@@ -884,6 +884,9 @@ INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUE
 INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (114, '1970-01-01 00:00:00', 'ScheduledTaskGateScript');
 
 -- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (115, '1970-01-01 00:00:00', 'StripInheritedSubagentIssues');
+
+-- @statement
 INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (12, '1970-01-01 00:00:00', 'ProjectionThreadsInteractionMode');
 
 -- @statement

@@ -24,22 +24,30 @@ import { ThreadDetailsControl, ThreadDetailsMoreButton } from "./ThreadDetailsCo
 import { preloadIssueDetailPanel } from "./rightPanelSurfacePreload";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 
+const MAX_LIVE_ISSUE_ROW_DETAILS = 8;
+
 function LinkedIssueRow({
   link,
   threadRef,
   compact,
   mountScope,
+  loadDetail,
   onOpen,
 }: {
   link: ThreadIssueLink;
   threadRef: ScopedThreadRef;
   compact: boolean;
   mountScope: "thread-details" | "linked-items" | "sidebar-tooltip";
+  loadDetail: boolean;
   onOpen: (() => void) | undefined;
 }) {
   const gt = useGT();
   const configs = useServerConfigs();
-  const detail = useLinkedIssueDetail(threadRef.environmentId, link, mountScope);
+  const detail = useLinkedIssueDetail(
+    threadRef.environmentId,
+    loadDetail ? link : undefined,
+    mountScope,
+  );
   const trackerPresentation = issueTrackerPresentation(link.tracker);
   const state = detail === null ? null : issueStatePresentation(detail.state);
   const Icon = state?.Icon ?? IssueGlyph.issue;
@@ -163,6 +171,7 @@ export function ThreadDetailsIssueRows({
   const expanded = expandedThread === threadKey;
   const hasMore = compact && links.length > 1;
   const visibleLinks = hasMore && !expanded ? links.slice(0, 1) : links;
+  const loadDetail = visibleLinks.length <= MAX_LIVE_ISSUE_ROW_DETAILS;
   return (
     <>
       {visibleLinks.map((link) => (
@@ -172,6 +181,7 @@ export function ThreadDetailsIssueRows({
           threadRef={threadRef}
           compact={compact}
           mountScope={mountScope}
+          loadDetail={loadDetail}
           onOpen={onOpen}
         />
       ))}

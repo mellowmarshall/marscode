@@ -263,6 +263,109 @@ it("opens a linked Linear issue from an inactive thread's sidebar badge", async 
     .toBeVisible();
 });
 
+it("defers bulk issue detail reads for threads with many linked issues until one is opened", async () => {
+  const style = document.createElement("style");
+  style.textContent = stylesheet;
+  document.head.append(style);
+  using _style = { [Symbol.dispose]: () => style.remove() };
+  const first = threadWithHistory("many-issues-first", 1);
+  const crowded = threadWithHistory("many-issues-thread", 1);
+  const links: ReadonlyArray<ThreadIssueLink> = Array.from({ length: 10 }, (_, index) => {
+    const key = String(index + 1);
+    return {
+      projectId: PROJECT_ID,
+      tracker: IssueTrackerKind.make("github"),
+      host: "github.com",
+      scope: "example/repo",
+      key,
+      url: `https://github.com/example/repo/issues/${key}`,
+      source: "agent",
+      linkedAt: "2026-01-01T00:00:00.000Z",
+      displayKey: `#${key}`,
+      title: `Stored issue ${key}`,
+    };
+  });
+  using _environment = installFakeEnvironment([first, { ...crowded, issues: links }]);
+  const requestedKeys: string[] = [];
+  using _detail = answerRpc(WS_METHODS.issuesDetail, (input: IssueRef) => {
+    requestedKeys.push(input.key);
+    const link = links.find((entry) => entry.key === input.key) ?? links[0]!;
+    return Effect.succeed({
+      ...link,
+      title: `Live issue ${link.key}`,
+      author: { login: "octocat", name: null, avatarUrl: null },
+      state: { category: "open", name: "Open" },
+      createdAt: link.linkedAt,
+      updatedAt: link.linkedAt,
+      closedAt: null,
+      assignees: [],
+      labels: [],
+      commentCount: 0,
+      projectTitle: "render",
+      writable: false,
+      capabilities: {
+        create: false,
+        edit: false,
+        comment: false,
+        labels: false,
+        assignees: false,
+        reactions: false,
+        templates: false,
+        linkedPullRequests: false,
+        events: false,
+        search: false,
+      },
+      viewerPermissions: {
+        setState: false,
+        comment: false,
+        edit: false,
+        labels: false,
+        assignees: false,
+      },
+      states: [],
+      viewer: null,
+      body: "",
+      comments: [],
+      commentsCursor: null,
+      events: [],
+      linkedPullRequests: [],
+    } satisfies IssueDetail);
+  });
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  await page.viewport(1400, 900);
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${first.id}`] }),
+  );
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, {
+    router: false,
+  });
+
+  const badge = page.getByRole("button", { name: "10 linked issues" });
+  await expect.element(badge).toBeVisible();
+  expect(requestedKeys).toEqual([]);
+
+  await userEvent.hover(badge);
+  await expect
+    .element(page.getByRole("link", { name: "Issue #10: Stored issue 10" }))
+    .toBeVisible();
+  expect(requestedKeys).toEqual([]);
+
+  await userEvent.click(badge);
+  const rowTen = page
+    .getByRole("region", { name: "Linked issues" })
+    .getByRole("link", { name: "Issue #10: Stored issue 10" });
+  await expect.element(rowTen).toBeVisible();
+  expect(requestedKeys).toEqual(["1"]);
+
+  await userEvent.click(rowTen);
+  await expect.element(page.getByRole("heading", { name: "Live issue 10" })).toBeVisible();
+  expect(requestedKeys).toEqual(["1", "10"]);
+});
+
 it("a machine chip stashed in one thread restores with its machine in another", async () => {
   const other = threadWithHistory("thread-stash-restore", 1);
   const asking = threadWithQuestion("thread-stash-question", "Which file should change?");
