@@ -533,7 +533,7 @@ describe("VcsStatusBroadcaster", () => {
   it.effect("keeps an unwatched refresh coherent while other directories fill the cache", () => {
     const state = {
       currentLocalStatus: baseLocalStatus,
-      currentRemoteStatus: { ...remoteStatusWithPr, aheadCount: 2 },
+      currentRemoteStatus: { ...remoteStatusWithPr, behindCount: 2 },
       localStatusCalls: 0,
       remoteStatusCalls: 0,
       localInvalidationCalls: 0,
