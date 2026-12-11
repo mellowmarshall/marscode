@@ -91,6 +91,24 @@ export function startThreadNotifications(
       setWindowAttention(false);
     }
   };
+  const syncScopedApprovals = () => {
+    for (const [environmentId, entry] of watched) {
+      approvals.set(
+        environmentId,
+        new Set(
+          [...entry.previous.values()]
+            .filter(
+              (state) =>
+                state.status === "approval" &&
+                state.thread.archivedAt === null &&
+                inProjectScope(environmentId, state.thread),
+            )
+            .map((state) => state.thread.id),
+        ),
+      );
+    }
+    syncWindowAttention();
+  };
 
   const visitedAtMs = (thread: EnvironmentThreadShell) =>
     thread.lastVisitedAt ? Date.parse(thread.lastVisitedAt) : Number.NEGATIVE_INFINITY;
@@ -323,7 +341,12 @@ export function startThreadNotifications(
       environmentId,
       new Set(
         [...next.values()]
-          .filter((state) => state.status === "approval" && state.thread.archivedAt === null)
+          .filter(
+            (state) =>
+              state.status === "approval" &&
+              state.thread.archivedAt === null &&
+              inProjectScope(environmentId, state.thread),
+          )
           .map((state) => state.thread.id),
       ),
     );
@@ -469,6 +492,7 @@ export function startThreadNotifications(
     });
     scopedProjectKeys = scope.scopedProjectKeys;
     closeHiddenPending();
+    syncScopedApprovals();
   };
   const unsubscribeProjectScope = useUiStateStore.subscribe((state, previous) => {
     if (state.sidebarProjectScopeKeys !== previous.sidebarProjectScopeKeys) syncProjectScope();

@@ -633,3 +633,21 @@ it("notifies like the sidebar when the filtered project has not loaded", async (
   );
   expect(TestNotification.sent.map(({ title }) => title)).toEqual(["Thread completed"]);
 });
+
+it("clears window attention when the tab filters away from a pending approval", async () => {
+  await using app = setup();
+  const attention = vi.fn(() => Promise.resolve());
+  vi.stubGlobal("desktopBridge", {
+    ...window.desktopBridge,
+    setNotificationBadge: state.badge,
+    setWindowAttention: attention,
+    onNotificationBadgeClear: () => () => undefined,
+  });
+  app.start();
+  state.shells.set("one", shell({ hasPendingApprovals: true, pendingRequestId: "appr-scope-1" }));
+  expect(attention.mock.calls).toEqual([[true]]);
+
+  useUiStateStore.setState({ sidebarProjectScopeKeys: ["one:/repo/other"] });
+  expect(TestNotification.sent[0]!.close).toHaveBeenCalled();
+  expect(attention.mock.calls).toEqual([[true], [false]]);
+});
