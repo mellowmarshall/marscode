@@ -34,6 +34,7 @@ import * as DateTime from "effect/DateTime";
 import { RegistryContext } from "@effect/atom-react";
 import { Atom, AsyncResult } from "effect/reactivity";
 import { describe, expect, it, onTestFinished, vi } from "vite-plus/test";
+import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 
 import "~/index.css";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
@@ -58,6 +59,7 @@ import { searchableMessageSegments } from "@t3tools/shared/threadFindText";
 import { countThreadSearchOccurrences } from "@t3tools/shared/threadSearch";
 import { collectThreadFindRanges } from "./threadFindHighlights";
 import { toastManager } from "../ui/toast";
+import { __setClientSettingsForTests } from "../../hooks/useSettings";
 import type { CitedHistory } from "./citationProcedure";
 import type { TimelineNavigation } from "./timelineViewport";
 import { rememberTimelinePosition } from "./timelineScrollAnchoring";
@@ -102,6 +104,26 @@ vi.mock(import("~/assets/assetUrls"), async (original) => {
       stubbedAsset.url
         ? args[1].map(() => stubbedAsset.url)
         : actual.useAssetUrls(...args)) as typeof actual.useAssetUrls,
+  };
+});
+
+const previewAccess = vi.hoisted(() => ({ granted: false }));
+vi.mock(import("~/browser/previewRuntime"), async (original) => {
+  const actual = await original();
+  return {
+    ...actual,
+    isPreviewAvailableFor: ((...args) =>
+      previewAccess.granted ||
+      actual.isPreviewAvailableFor(...args)) as typeof actual.isPreviewAvailableFor,
+  };
+});
+vi.mock(import("~/state/session"), async (original) => {
+  const actual = await original();
+  return {
+    ...actual,
+    readEnvironmentScope: ((...args) =>
+      previewAccess.granted ||
+      actual.readEnvironmentScope(...args)) as typeof actual.readEnvironmentScope,
   };
 });
 
@@ -548,6 +570,41 @@ describe("MessagesTimeline work rows", () => {
     expect(output!.closest('[role="button"]')).toBeNull();
     expect(document.getElementById(toggle.getAttribute("aria-controls") ?? "")).toContain(output);
   });
+  it("opens a web search result in the thread's Browser when links open in T3 Code", async () => {
+    setup();
+    previewAccess.granted = true;
+    __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, browserLinkTarget: "app" });
+    onTestFinished(() => {
+      previewAccess.granted = false;
+      __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
+    });
+    await using screen = await renderTimeline([
+      work("web-search", {
+        label: "https://example.com/",
+        tone: "tool",
+        itemType: "web_search",
+        projectedItem: v2Item("web_search", {
+          id: "web-search",
+          patterns: ["https://example.com/"],
+          results: [{ url: "https://example.com/", title: "Example Domain" }],
+        }),
+      }),
+    ]);
+    await click(screen.button("Web search"));
+    const link = [...screen.container.querySelectorAll("a")].find(
+      (anchor) => anchor.textContent === "Example Domain",
+    );
+    expect(link).toBeDefined();
+    // A _blank click the app leaves to the browser goes to Electron's popup handler, which
+    // sends it to the system browser.
+    let followedNatively = true;
+    await act(async () => {
+      followedNatively = link!.dispatchEvent(
+        new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }),
+      );
+    });
+    expect(followedNatively).toBe(false);
+  });
 });
 
 describe("MessagesTimeline messages", () => {
@@ -804,6 +861,83 @@ describe("MessagesTimeline messages", () => {
     });
   });
 
+  it("keeps the minimap off the copy button when the chat lane is shifted left", async () => {
+    setup();
+    const pageSize = { width: window.innerWidth, height: window.innerHeight };
+    await page.viewport(1280, 800);
+    await using _pageSize = {
+      [Symbol.asyncDispose]: () => page.viewport(pageSize.width, pageSize.height),
+    };
+    const props = baseProps();
+    const entries = Array.from({ length: 6 }, (_, index) => [
+      message(`Question ${index}`, {}, `user-${index}`),
+      message(`Answer ${index}`, { role: "assistant" }, `assistant-${index}`),
+    ]).flat();
+    // ChatCanvas at 1024px with the details card open: a 48px left gutter, not a centered one.
+    await using screen = await renderElement(
+      <div
+        data-chat-canvas
+        style={{ display: "flex", flexDirection: "column", height: 800, width: 1024 }}
+        className="[--chat-lane-inset-end:276px]"
+      >
+        <MessagesTimeline {...props} timelineEntries={entries} />
+      </div>,
+    );
+    const viewport = props.listRef.current!.getScrollableNode()!;
+    const lane = screen.container.querySelector<HTMLElement>("[data-timeline-root]")!;
+    await vi.waitFor(() => {
+      expect(screen.container.querySelector("[data-minimap-strip]")).not.toBeNull();
+      const laneRect = lane.getBoundingClientRect();
+      const viewportRect = viewport.getBoundingClientRect();
+      expect(laneRect.left - viewportRect.left).toBeLessThan(viewportRect.right - laneRect.right);
+    });
+
+    const jump = screen.buttons(/^Jump to message/)[0]!;
+    await vi.waitFor(() =>
+      expect(jump.getBoundingClientRect().right).toBeLessThanOrEqual(
+        lane.getBoundingClientRect().left,
+      ),
+    );
+  });
+
+  it("moves the minimap off the chat lane when the lane shifts left without resizing", async () => {
+    setup();
+    const pageSize = { width: window.innerWidth, height: window.innerHeight };
+    await page.viewport(1600, 800);
+    await using _pageSize = {
+      [Symbol.asyncDispose]: () => page.viewport(pageSize.width, pageSize.height),
+    };
+    const props = baseProps();
+    const entries = Array.from({ length: 6 }, (_, index) => [
+      message(`Question ${index}`, {}, `user-${index}`),
+      message(`Answer ${index}`, { role: "assistant" }, `assistant-${index}`),
+    ]).flat();
+    await using screen = await renderElement(
+      <div
+        data-chat-canvas
+        style={{ display: "flex", flexDirection: "column", height: 800, width: 1600 }}
+      >
+        <MessagesTimeline {...props} timelineEntries={entries} />
+      </div>,
+    );
+    const canvas = screen.container.querySelector<HTMLElement>("[data-chat-canvas]")!;
+    const lane = screen.container.querySelector<HTMLElement>("[data-timeline-root]")!;
+    await vi.waitFor(() =>
+      expect(screen.container.querySelector("[data-minimap-strip]")).not.toBeNull(),
+    );
+    const laneWidth = lane.getBoundingClientRect().width;
+
+    // Opening the details card on a wide canvas moves the lane left at full width.
+    canvas.style.setProperty("--chat-lane-inset-end", "740px");
+    const jump = screen.buttons(/^Jump to message/)[0]!;
+    await vi.waitFor(() => {
+      expect(lane.getBoundingClientRect().width).toBe(laneWidth);
+      expect(jump.getBoundingClientRect().right).toBeLessThanOrEqual(
+        lane.getBoundingClientRect().left,
+      );
+    });
+  });
+
   it("enables the minimap's next turn button on a thread restored above its bottom", async () => {
     setup();
     const base = baseProps();
@@ -884,6 +1018,51 @@ describe("MessagesTimeline messages", () => {
     expect(screen.text()).toContain("B turn 118:");
     expect(screen.text()).not.toContain("A turn");
     expectItemOrder();
+  });
+
+  it("opens a working parent thread at its end without landing short", async () => {
+    setup();
+    const props = baseProps();
+    const parent = Array.from({ length: 30 }, (_, index) =>
+      message(
+        `Parent turn ${index}:\n\n${"x ".repeat(200)}`,
+        { role: index % 2 === 0 ? "user" : "assistant" },
+        `parent-${index}`,
+      ),
+    );
+    await using screen = await renderElement(
+      <MessagesTimeline
+        {...props}
+        parentThreadLink={{ title: "Parent thread", open: () => {} }}
+        timelineEntries={[message("Short child reply.", { role: "assistant" }, "child-0")]}
+      />,
+    );
+    expect(screen.text()).toContain("Subagent of");
+    const viewport = props.listRef.current!.getScrollableNode()!;
+    const end = () => viewport.scrollHeight - viewport.clientHeight;
+    // Distance from the end as each scroll lands, against the content height at that moment.
+    const shortfalls: number[] = [];
+    viewport.addEventListener("scroll", () =>
+      shortfalls.push(Math.round(end() - viewport.scrollTop)),
+    );
+
+    // A working parent's footer (queued turns, its subagents) is taller than the child's.
+    await screen.rerender(
+      <MessagesTimeline
+        {...props}
+        routeThreadKey={`${props.routeThreadKey}-parent`}
+        timelineEntries={parent}
+        footer={<div style={{ height: 300 }}>Waiting on 4 subagents</div>}
+        isWorking
+      />,
+    );
+    await vi.waitFor(() => {
+      expect(screen.text()).toContain("Parent turn 29:");
+      expect(end() - viewport.scrollTop).toBeLessThanOrEqual(1);
+    });
+
+    expect(shortfalls.length).toBeGreaterThan(0);
+    expect(shortfalls).toEqual(shortfalls.map(() => 0));
   });
 
   it("puts rows back in item order soon after a continuous scroll stops", async () => {
@@ -978,6 +1157,48 @@ describe("MessagesTimeline messages", () => {
     } finally {
       await session.send("Emulation.setEmulatedMedia", { features: [] });
     }
+  });
+
+  it("dismisses the minimap preview card on Escape while keeping focus on the jump button", async () => {
+    await using screen = await renderTimeline(
+      [0, 1, 2].flatMap((i) => [
+        message(`Question ${i}`, {}, `user-${i}`),
+        message(`Answer ${i}`, { role: "assistant" }, `assistant-${i}`),
+      ]),
+    );
+    const minimap = screen.getByTestId("timeline-minimap");
+    const jumpButton = minimap.getByRole("button", { name: /^Jump to message:/ });
+    await expect.element(jumpButton).toBeVisible();
+
+    const escapes: Array<{ target: "pane" | "window"; defaultPrevented: boolean }> = [];
+    const listeners = new AbortController();
+    using _cleanup = { [Symbol.dispose]: () => listeners.abort() };
+    const onEscape = (target: "pane" | "window") => (e: KeyboardEvent) => {
+      if (e.key === "Escape") escapes.push({ target, defaultPrevented: e.defaultPrevented });
+    };
+    const opts = { signal: listeners.signal };
+    minimap.element().parentElement!.addEventListener("keydown", onEscape("pane"), opts);
+    window.addEventListener("keydown", onEscape("window"), opts);
+
+    await act(() => {
+      (jumpButton.element() as HTMLElement).focus();
+    });
+    await expect.element(jumpButton).toHaveFocus();
+    const previewCard = jumpButton.getByText(/^Question \d$/);
+    await expect.element(previewCard).toBeVisible();
+
+    await userEvent.keyboard("{Escape}");
+    await expect.element(previewCard).not.toBeInTheDocument();
+    await expect.element(jumpButton).toHaveFocus();
+    await vi.waitFor(() => expect(escapes).toEqual([]));
+
+    await userEvent.keyboard("{Escape}");
+    await vi.waitFor(() =>
+      expect(escapes).toEqual([
+        { target: "pane", defaultPrevented: false },
+        { target: "window", defaultPrevented: false },
+      ]),
+    );
   });
 
   it("preserves XML-like tags and comparisons in user messages as text", async () => {
@@ -1185,19 +1406,22 @@ describe("MessagesTimeline messages", () => {
       await act(() => viewport.dispatchEvent(new WheelEvent("wheel", { deltaY: -1 })));
     }
     if (mode.startsWith("grouped-")) {
-      await act(() => {
-        void props.listRef.current!.scrollToIndex({ index: 6, animated: false });
-      });
-      await vi.waitFor(() =>
-        expect(
-          screen.container.querySelector('[data-timeline-row-kind="work-toggle"] button'),
-        ).not.toBeNull(),
-      );
       const group = () =>
         screen.container.querySelector<HTMLElement>(
           '[data-timeline-row-kind="work-toggle"] button',
-        )!;
-      await click(group());
+        );
+      // Rows above the group are measured after the first scroll lands, so the
+      // group can settle off screen, where its expanded rows never mount.
+      await vi.waitFor(async () => {
+        await act(() => {
+          void props.listRef.current!.scrollToIndex({ index: 6, animated: false });
+        });
+        const viewportRect = viewport.getBoundingClientRect();
+        const groupRect = group()?.getBoundingClientRect();
+        expect(groupRect?.top).toBeGreaterThanOrEqual(viewportRect.top);
+        expect(groupRect?.bottom).toBeLessThanOrEqual(viewportRect.bottom - composerOverlayHeight);
+      });
+      await click(group()!);
       await vi.waitFor(() =>
         expect(
           screen.container.querySelector('[data-work-entry-id="tool-near-composer"]'),
@@ -1208,7 +1432,7 @@ describe("MessagesTimeline messages", () => {
           screen.container.querySelector<HTMLElement>('[data-work-entry-id="tool-near-composer"]')!,
         );
         await vi.waitFor(() => expect(screen.text()).toContain("Loading output"));
-        await click(group());
+        await click(group()!);
       }
     }
     const header = () => {
@@ -1454,6 +1678,37 @@ describe("MessagesTimeline citations", () => {
       expect(cited?.textContent).toContain("the cited answer");
       expect(cited?.contains(document.activeElement)).toBe(true);
     });
+  });
+
+  it("keeps the citation highlight through an IME Escape", async () => {
+    await using _screen = await renderTimeline(
+      [
+        message("A question", {}, "question"),
+        message("the cited answer", { role: "assistant" }, "cited"),
+      ],
+      { citationRequest: CITATION_REQUEST, citationHistory: { _tag: "found" } },
+    );
+    const highlighted = () => document.querySelector("[data-citation-highlighted]");
+    await vi.waitFor(() => expect(highlighted()).not.toBeNull());
+    const pressEscape = (init: KeyboardEventInit, prevented = false) =>
+      act(() => {
+        const event = new KeyboardEvent("keydown", {
+          key: "Escape",
+          ...init,
+          bubbles: true,
+          cancelable: true,
+        });
+        // The composer's editor prevents every plain Escape before it reaches the document.
+        if (prevented) event.preventDefault();
+        document.body.dispatchEvent(event);
+      });
+
+    for (const init of [{ isComposing: true }, { keyCode: 229 }]) {
+      await pressEscape(init);
+      expect(highlighted()).not.toBeNull();
+    }
+    await pressEscape({ keyCode: 27 }, true);
+    expect(highlighted()).toBeNull();
   });
 
   it("opens the superseded attempt that folds the cited response", async () => {
@@ -1939,9 +2194,43 @@ describe("MessagesTimeline agent messages", () => {
       range.startContainer.parentElement?.closest("[data-thread-find-highlights]"),
     ).not.toBeNull();
   });
+
+  it("shows file names instead of raw file links in folded agent headers", async () => {
+    setup();
+    await using screen = await renderTimeline([
+      message("[definition.ts](/abs/path/definition.ts) has the bug\n\nFull details below.", {
+        createdBy: "agent",
+        senderThreadId: SENDER_THREAD_ID,
+      }),
+    ]);
+    const row = screen.button(/^Agent/);
+    expect(row.textContent).toContain("definition.ts has the bug");
+    expect(row.textContent).not.toContain("/abs/path/definition.ts");
+  });
 });
 
 describe("MessagesTimeline attachments", () => {
+  it("shows an attached image whose file name starts with preview-annotation-", async () => {
+    const name = "preview-annotation-1.png";
+    const src =
+      "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+    await using screen = await renderTimeline([
+      message("", {
+        attachments: [
+          {
+            type: "image",
+            id: "shot",
+            name,
+            mimeType: "image/png",
+            sizeBytes: 70,
+            previewUrl: src,
+          },
+        ],
+      }),
+    ]);
+    await expect.element(screen.getByRole("img", { name })).toBeVisible();
+  });
+
   it.each(["image", "file"] as const)(
     "copies only matching context records for a wordless %s attachment",
     async (kind) => {

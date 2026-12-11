@@ -21,6 +21,7 @@ import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { replaceComposerContextReferences } from "@t3tools/shared/composerContextReferences";
+import { composerFileLinksToPlainText } from "@t3tools/shared/composerInlineTokens";
 import { memo, use, useState, type ReactNode } from "react";
 import {
   createMessageAttachmentPreviewProjector,
@@ -556,7 +557,13 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
     senderRef !== null &&
     (row.message.linkedSender === undefined || linkedSenderEnvironment !== null);
   const resolvedContext = resolveUserMessageContext({ ...row.message, text: userMessage.text });
-  const previewImages = userImages.filter((image) => image.name.startsWith("preview-annotation-"));
+  const annotationRecordIds = resolvedContext.records
+    .filter((record) => record.kind === "preview-annotation")
+    .map((record) => record.contextId);
+  // Only a message that carries an annotation owns its screenshots; elsewhere the name is the user's.
+  const isAnnotationScreenshot = (image: { readonly name: string }) =>
+    annotationRecordIds.length > 0 && image.name.startsWith("preview-annotation-");
+  const previewImages = userImages.filter(isAnnotationScreenshot);
   const revertTurnCount = row.revertTurnCount;
   const attachmentReferences = collectComposerContextReferences(resolvedContext.text).flatMap(
     (occurrence) => {
@@ -575,7 +582,7 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
   const chippedAttachmentIds = new Set(
     attachmentReferences.map((reference) => reference.attachmentId),
   );
-  const regularImages = userImages.filter((image) => !image.name.startsWith("preview-annotation-"));
+  const regularImages = userImages.filter((image) => !isAnnotationScreenshot(image));
   const unchippedFiles = otherUserFiles.filter((file) => !chippedAttachmentIds.has(file.id));
   // Images or videos sent without words show as media, not as a bubble around them.
   const mediaOnly =
@@ -636,19 +643,19 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
         ? ""
         : reference.label,
     ).trim() === "";
-  const annotationRecordIds = resolvedContext.records
-    .filter((record) => record.kind === "preview-annotation")
-    .map((record) => record.contextId);
   const plainText = replaceComposerContextReferences(
     resolvedContext.text,
     (reference) => reference.label,
   );
   const promptLink = promptLinkFor(plainText);
-  const foldSummary =
-    plainText
-      .split(/\r?\n/)
-      .find((line) => line.trim().length > 0)
-      ?.trim() ?? "";
+  const foldSummary = folded
+    ? composerFileLinksToPlainText(
+        plainText
+          .split(/\r?\n/)
+          .find((line) => line.trim().length > 0)
+          ?.trim() ?? "",
+      ).trim()
+    : "";
   const mediaCopyRecords = mediaOnly
     ? resolvedContext.records.flatMap((record) => {
         const known = asKnownContextRecord(record);

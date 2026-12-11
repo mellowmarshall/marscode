@@ -44,18 +44,16 @@ import { workEntryIconName } from "./TimelineWorkEntryRow.logic";
 
 describe("resolveTimelineMinimapHitStrip", () => {
   it.each([
-    { viewport: 1280, content: 768, left: 32, width: 40 },
-    { viewport: 768, content: 672, left: 32, width: 16 },
-    { viewport: 768, content: 704, left: 0, width: 8 },
-    { viewport: 768, content: 720, left: 0, width: 8 },
-    { viewport: 768, content: 756, left: 0, width: 6 },
-    { viewport: 768, content: 768, left: 0, width: 0 },
-  ])(
-    "keeps the minimap inside the gutter at $viewport/$content",
-    ({ viewport, content, left, width }) => {
-      expect(resolveTimelineMinimapHitStrip(viewport, content)).toEqual({ left, width });
-    },
-  );
+    { gutter: 256, left: 32, width: 40 },
+    { gutter: 48, left: 32, width: 16 },
+    { gutter: 32, left: 0, width: 8 },
+    { gutter: 24, left: 0, width: 8 },
+    { gutter: 6, left: 0, width: 6 },
+    { gutter: 0, left: 0, width: 0 },
+    { gutter: -4, left: 0, width: 0 },
+  ])("keeps the minimap inside a $gutter px gutter", ({ gutter, left, width }) => {
+    expect(resolveTimelineMinimapHitStrip(gutter)).toEqual({ left, width });
+  });
 });
 
 describe("resolveAssistantMessageCopyState", () => {
@@ -2399,13 +2397,20 @@ describe("deriveMessagesTimelineRows", () => {
       completedAt: at(ordinal),
       updatedAt: at(ordinal),
     });
-    const read = (id: string, ordinal: number, filePath: string) => ({
+    const read = (
+      id: string,
+      ordinal: number,
+      filePath: string,
+      status: "completed" | "failed" = "completed",
+    ) => ({
       ...base(id, ordinal),
+      status,
       type: "dynamic_tool" as const,
       toolName: "Read",
-      // The Claude adapter tags reads of image files.
+      // Claude and ACP adapters tag reads of image files even when the read fails.
       ...(filePath.endsWith(".png") ? { viewedImagePath: filePath } : {}),
       input: { file_path: filePath },
+      ...(status === "failed" ? { output: "Error: File does not exist." } : {}),
     });
     const items = (settled: boolean) =>
       [
@@ -2421,18 +2426,19 @@ describe("deriveMessagesTimelineRows", () => {
         },
         read("read-sidebar", 1, "/repo/docs/sidebar.png"),
         read("read-notes", 2, "/repo/docs/notes.md"),
-        read("read-sidebar-again", 3, "/repo/docs/sidebar.png"),
-        read("read-topbar", 4, "/repo/docs/topbar.png"),
+        read("read-missing", 3, "/repo/docs/missing.png", "failed"),
+        read("read-sidebar-again", 4, "/repo/docs/sidebar.png"),
+        read("read-topbar", 5, "/repo/docs/topbar.png"),
         settled
           ? {
-              ...base("answer", 5),
+              ...base("answer", 6),
               type: "assistant_message" as const,
               messageId: MessageId.make("answer"),
               text: "Here are both layouts",
               streaming: false,
             }
           : {
-              ...base("ask-again", 5),
+              ...base("ask-again", 6),
               status: "waiting" as const,
               completedAt: null,
               type: "user_input_request" as const,
@@ -3679,10 +3685,12 @@ describe("v2 run and attempt history", () => {
       supportsConversationRollback: false,
     });
     expect(stoppedRows.map((row) => row.id)).toEqual(["stopped-command-entry", "interrupt-result"]);
-    expect(stoppedRows[0]).toMatchObject({
-      kind: "work",
-      displayLabel: "sleep 90 && echo slept",
-    });
+    const stoppedRow = stoppedRows[0];
+    expect(
+      stoppedRow?.kind === "work" &&
+        (stoppedRow.displayLabel ??
+          workEntryDisplayLabel(stoppedRow.groupedEntries[0]!, undefined)),
+    ).toBe("sleep 90 && echo slept");
   });
 
   it.each([
@@ -3801,6 +3809,36 @@ describe("v2 run and attempt history", () => {
       });
     },
   );
+});
+
+it("shows a lone read relative to the workspace", () => {
+  const rows = deriveMessagesTimelineRows({
+    timelineEntries: [
+      {
+        id: "read-entry",
+        kind: "work",
+        createdAt: "2026-01-01T00:00:01Z",
+        entry: {
+          id: "read",
+          createdAt: "2026-01-01T00:00:01Z",
+          label: "Read /repo/package.json",
+          tone: "tool",
+          itemType: "dynamic_tool",
+          toolTitle: "Read",
+          toolData: { toolName: "Read", input: { path: "/repo/package.json" } },
+          toolLifecycleStatus: "completed",
+        },
+      },
+    ],
+    isWorking: false,
+    turnDiffSummaries: [],
+    supportsConversationRollback: false,
+  });
+  const row = rows.find((candidate) => candidate.kind === "work");
+  expect(
+    row?.kind === "work" &&
+      (row.displayLabel ?? workEntryDisplayLabel(row.groupedEntries[0]!, "/repo")),
+  ).toBe("Read repo/package.json");
 });
 
 it.each([
@@ -4806,6 +4844,33 @@ it("keeps the working header in place across worktree setup handoff", () => {
   });
   expect(asyncRows.map((row) => row.kind)).toEqual(["message", "working", "thinking"]);
 
+  const endedTurnRows = deriveMessagesTimelineRows({
+    timelineEntries: [userEntry],
+    latestRun: { ...liveTurn, status: "completed", completedAt: "2026-01-01T00:00:20Z" },
+    isWorking: false,
+    activeTurnStartedAt: null,
+    turnDiffSummaries: [],
+    supportsConversationRollback: false,
+    worktreeSetup: asyncSnapshot,
+  });
+  expect(endedTurnRows.map((row) => row.kind)).toEqual(["message", "worktree-setup"]);
+  expect(endedTurnRows[1]).toMatchObject({ snapshot: asyncSnapshot, embedded: true });
+
+  const zenAnsweredRows = deriveMessagesTimelineRows({
+    timelineEntries: [
+      userEntry,
+      { ...assistantEntry, message: { ...assistantEntry.message, streaming: false } },
+    ],
+    latestRun: { ...liveTurn, turnEnded: true },
+    isWorking: true,
+    activeTurnStartedAt: "2026-01-01T00:00:00Z",
+    turnDiffSummaries: [],
+    supportsConversationRollback: false,
+    toolCallVisibility: "zen",
+    worktreeSetup: asyncSnapshot,
+  });
+  expect(zenAnsweredRows.map((row) => row.kind)).toEqual(["message", "worktree-setup", "message"]);
+
   const handoffRows = deriveMessagesTimelineRows({
     timelineEntries: [userEntry],
     isWorking: true,
@@ -5527,6 +5592,20 @@ describe("parent run waiting on foreground subagents", () => {
   it("names the running children while the open run has done nothing since launching them", () => {
     expect(liveRow([])).toEqual({ ...thinking, label: "Waiting on 2 subagents" });
     expect(liveRow([], "hideAll")).toEqual({ ...thinking, label: "Waiting on 2 subagents" });
+  });
+
+  // regression: #40551 a finished status after the children is the parent parking, not new work
+  it("names the running children when the parent's finished status message follows them", () => {
+    const status: OrchestrationV2TurnItem = {
+      ...base("status", 5),
+      status: "completed",
+      type: "assistant_message",
+      messageId: MessageId.make("status"),
+      text: "Subagents launched; waiting for them to report back.",
+      streaming: false,
+    };
+    expect(liveRow([status])).toEqual({ ...thinking, label: "Waiting on 2 subagents" });
+    expect(liveRow([{ ...status, runId: RunId.make("other-run") }])).toEqual(thinking);
   });
 
   it("keeps Thinking when a hidden newer parent command follows the children", () => {

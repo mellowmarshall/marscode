@@ -15,7 +15,7 @@ import { resolveChangeRequestMediaUrl } from "@t3tools/client-runtime/pull-reque
 import { GITHUB_ALERT_MARKER } from "@t3tools/shared/markdownGithubAlerts";
 import { absoluteFilePathMatches } from "@t3tools/shared/markdownLinks";
 import {
-  rehypeNormalizeLocalEditorLinks,
+  rehypeNormalizeLocalFileLinks,
   rehypePreserveImageSourceMeta,
   sanitizeChatHast,
 } from "@t3tools/shared/markdownHast";
@@ -70,8 +70,9 @@ const CODEX_DIRECTIVES = ["codex-file-citation", "codex-followup", "artifact-tem
 const VOID = new Set("area base br col embed hr img input link meta source track wbr".split(" "));
 
 const TAG =
-  /<(\/?)([a-zA-Z][\w:-]*)((?:\s+[^\s"'>/=]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?)*)\s*(\/?)>|<!--(?:-?>|[\s\S]*?-->)|<![^>]*>|<\?[\s\S]*?\?>/g;
-const ATTRIBUTE = /([^\s"'>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+  /<(\/?)([a-zA-Z][\w:-]*)((?:[\t\n\f\r ]+[^\t\n\f\r "'>/=]+(?:[\t\n\f\r ]*=[\t\n\f\r ]*(?:"[^"]*"|'[^']*'|[^\t\n\f\r "'=<>`]+))?)*)[\t\n\f\r ]*(\/?)>|<!--(?:-?>|[\s\S]*?-->)|<![^>]*>|<\?[\s\S]*?\?>/g;
+const ATTRIBUTE =
+  /([^\t\n\f\r "'>/=]+)(?:[\t\n\f\r ]*=[\t\n\f\r ]*(?:"([^"]*)"|'([^']*)'|([^\t\n\f\r "'=<>`]+)))?/g;
 
 // Start tags an HTML parser closes an open `<p>` for, and the elements that scope that search.
 const CLOSES_PARAGRAPH = new Set(
@@ -90,6 +91,12 @@ const PARAGRAPH_SCOPE = new Set([
   "template",
   "button",
 ]);
+// HTML special elements stop implicit </li> closing, except address, div, and p.
+const LIST_ITEM_SCOPE = new Set(
+  "applet area article aside base basefont bgsound blockquote body br button caption center col colgroup dd details dir dl dt embed fieldset figcaption figure footer form frame frameset h1 h2 h3 h4 h5 h6 head header hgroup hr html iframe img input li link listing main marquee menu meta nav noembed noframes noscript object ol param plaintext pre script search section select source style summary table tbody td template textarea tfoot th thead title tr track ul wbr xmp".split(
+    " ",
+  ),
+);
 
 type RenderOptions = Omit<WordsRenderOptions, "frontmatter">;
 
@@ -189,6 +196,16 @@ function tokenize(html: string, offsetOf: (byte: number) => number): Tokenized {
       continue;
     }
     const inSvg = svgDepth > 0 || tagName === "svg";
+    if (!inSvg && tagName === "li") {
+      for (let index = stack.length - 1; index > 0; index--) {
+        const openTag = (stack[index] as Element).tagName;
+        if (openTag === "li") {
+          stack.length = index;
+          break;
+        }
+        if (LIST_ITEM_SCOPE.has(openTag)) break;
+      }
+    }
     if (!inSvg && CLOSES_PARAGRAPH.has(tagName)) {
       const paragraph = openParagraph(stack);
       if (paragraph > 0) stack.length = paragraph;
@@ -300,10 +317,23 @@ function normalizeRawTables(node: Root | Element) {
   if (node.type !== "element" || node.tagName !== "table") return;
   const first = node.children.findIndex((child) => isElement(child, "tr"));
   if (first < 0) return;
-  node.children = [
-    ...node.children.slice(0, first),
-    { type: "element", tagName: "tbody", properties: {}, children: node.children.slice(first) },
-  ];
+  const children = node.children.slice(0, first);
+  let rows: ElementContent[] | undefined;
+  for (const child of node.children.slice(first)) {
+    if (isElement(child, "tr")) {
+      if (!rows) {
+        rows = [];
+        children.push({ type: "element", tagName: "tbody", properties: {}, children: rows });
+      }
+      rows.push(child);
+    } else if (rows && child.type === "text" && /^[\t\n\f\r ]*$/.test(child.value)) {
+      rows.push(child);
+    } else {
+      rows = undefined;
+      children.push(child);
+    }
+  }
+  node.children = children;
 }
 
 // Words leaves these raw in Markdown destinations, where micromark percent-encodes them.
@@ -476,7 +506,7 @@ function codexDirective(node: Element, walk: Walk, inLink: boolean): ElementCont
   };
 }
 
-const INLINE_PREFIX = "t3-markdown-inline-prefix:";
+const INLINE_PREFIX = "t3-markdown-inline-prefix ";
 
 function stripPositions(node: ElementContent) {
   delete node.position;
@@ -714,8 +744,10 @@ function transform(node: Root | Element, walk: Walk, inLink: boolean, inCode: bo
         checkbox.properties = { type: "checkbox", checked, disabled: true };
         if (node.type === "element") node.properties.className = ["contains-task-list"];
       }
-      breakLines(child, walk.options.breaks);
-    } else if (tagName === "p") {
+      if (child.position) breakLines(child, walk.options.breaks);
+    } else if (tagName === "p" && Object.keys(child.properties).length === 0) {
+      // Words writes a Markdown paragraph bare; one with attributes is raw HTML, which keeps its
+      // lines as written, as remark-breaks never touched raw HTML.
       breakLines(child, walk.options.breaks);
     } else if (tagName === "blockquote") {
       // remarkGithubAlerts
@@ -886,7 +918,7 @@ function restoreMath(node: Root | Element, math: Map<string, Element>) {
 const addHeadingIds = rehypeHeadingIds();
 const addTextDirection = rehypeTextDirection();
 const preserveImageSourceMeta = rehypePreserveImageSourceMeta();
-const normalizeLocalEditorLinks = rehypeNormalizeLocalEditorLinks();
+const normalizeLocalFileLinks = rehypeNormalizeLocalFileLinks();
 const groupChipPunctuation = rehypeChipPunctuation();
 
 const INSIGHT_OPENING = /^( {0,3})(`?)★ Insight[ \t]+─{3,}\2[ \t]*$/u;
@@ -921,9 +953,10 @@ function insightSource(text: string, options: RenderOptions): InsightSource | nu
   const nonce = Math.random().toString(36).slice(2);
   const marker = new RegExp(String.raw`^\[!T3-INSIGHT-${nonce}-(\d+)\](?:\r?\n)?`);
   const anywhere = new RegExp(String.raw`\[!T3-INSIGHT-${nonce}-(\d+)\]`, "g");
-  const lines = text.split(/(?<=\n)/u);
+  const lines = text.split(/(?<=\n)|(?<=\r)(?!\n)/u);
   const skipped = new Set<number>();
   for (;;) {
+    const unopened = new Set<number>();
     // Each line's offset in the message and in the source, and how much longer it got.
     const offsets: Array<{ original: number; source: number; length: number; delta: number }> = [];
     let original = 0;
@@ -941,6 +974,7 @@ function insightSource(text: string, options: RenderOptions): InsightSource | nu
           if (opening && !skipped.has(lineIndex)) {
             indent = opening[1] ?? "";
             opened++;
+            unopened.add(lineIndex);
             output = `> [!T3-INSIGHT-${nonce}-${lineIndex}]${ending}`;
           }
         } else {
@@ -968,7 +1002,10 @@ function insightSource(text: string, options: RenderOptions): InsightSource | nu
       for (const child of node.children) {
         if (child.type === "text") {
           for (const found of child.value.matchAll(anywhere)) {
-            if (child === quoteStart && found.index === 0) continue;
+            if (child === quoteStart && found.index === 0) {
+              unopened.delete(Number(found[1]));
+              continue;
+            }
             skipped.add(Number(found[1]));
             stranded = true;
           }
@@ -981,13 +1018,22 @@ function insightSource(text: string, options: RenderOptions): InsightSource | nu
       }
     };
     visit(tree, undefined);
-    if (stranded) continue;
+    // A marker the parser dropped, as in an HTML comment, opened no quote.
+    for (const lineIndex of unopened) skipped.add(lineIndex);
+    if (stranded || unopened.size > 0) continue;
     return {
       source,
       tree,
       marker,
       toOriginal: (offset) => {
-        const line = offsets.findLast((entry) => entry.source <= offset) ?? offsets[0]!;
+        let low = 0;
+        let high = offsets.length - 1;
+        while (low < high) {
+          const mid = (low + high + 1) >>> 1;
+          if (offsets[mid]!.source <= offset) low = mid;
+          else high = mid - 1;
+        }
+        const line = offsets[low]!;
         return (
           line.original + Math.min(Math.max(offset - line.source - line.delta, 0), line.length)
         );
@@ -1043,6 +1089,12 @@ function flattenPreview(tree: Root, preview: NonNullable<MarkdownExtensions["pre
     if (remaining === 0) return;
     if (node.type === "text") {
       fragments.push(take(node.value));
+      return;
+    }
+    if (
+      node.type === "element" &&
+      (node.properties.dataFootnotes !== undefined || node.properties.dataFootnoteRef !== undefined)
+    ) {
       return;
     }
     if (node.type === "element" && node.properties.dataMarkdownMath !== undefined) {
@@ -1132,6 +1184,8 @@ export function wordsHast(text: string, options: WordsHastOptions): Root {
     // llm-math's `\(…\)` and `\[…\]`, which agents write as often as `$`.
     texDelimiters: mathEnabled,
     autolinkBoundaries: true,
+    // CommonMark's flanking rules leave `**文本。**后续` unclosed; this lets CJK emphasis close.
+    cjk: true,
     singleTilde: !extensions.userMessage,
     leadingWhitespace: extensions.leadingWhitespace === true,
     windowsPaths: true,
@@ -1162,7 +1216,7 @@ export function wordsHast(text: string, options: WordsHastOptions): Root {
   };
   transform(tree, walk, false, false);
   preserveImageSourceMeta(tree as never);
-  normalizeLocalEditorLinks(tree as never);
+  normalizeLocalFileLinks(tree as never);
   const hast = sanitizeChatHast(tree);
   if (insights) {
     restorePositions(hast, insights.toOriginal);
@@ -1247,6 +1301,7 @@ export function markdownTree(
   return parse(markdown, {
     windowsPaths: true,
     autolinkBoundaries: true,
+    cjk: true,
     skipHtml: options.skipHtml === true,
     singleTilde: options.singleTilde !== false,
     math: options.math === true,
@@ -1295,32 +1350,37 @@ export function markdownHtmlComments(markdown: string): Array<{ start: number; e
 
 /**
  * The first definition of each label in `markdown`, as one line of Markdown. Words decides which
- * `[label]:` text defines one: each label is looked up again after the text.
+ * `[label]:` text defines one: each label is looked up before the text so an unclosed trailing
+ * block cannot consume the lookups.
  */
 export function markdownReferenceDefinitions(markdown: string): string[] {
   const labels = new Map<string, string>();
   for (const match of markdown.matchAll(/\[((?:[^\\[\]]|\\.){1,999})\]:/g)) {
-    const key = match[1]!.replace(/\s+/g, " ").trim().toLowerCase();
+    const label = match[1]!.replace(/[ \t\r\n\f\v]+/g, " ");
+    const key = label.trim().toLowerCase();
     // `[^1]:` is a footnote.
-    if (key !== "" && !key.startsWith("^") && !labels.has(key)) labels.set(key, match[1]!);
+    if (key !== "" && !key.startsWith("^") && !labels.has(key)) labels.set(key, label);
   }
   if (labels.size === 0) return [];
-  let probe = `${markdown}\n\n`;
+  let probe = "";
   const lookups = new Map<number, string>();
   for (const label of labels.values()) {
     lookups.set(probe.length, label);
     probe += `[${label}]\n\n`;
   }
+  probe += markdown;
   const definitions: string[] = [];
   const visit = (node: Root | Element) => {
     for (const child of node.children) {
       if (child.type !== "element") continue;
       const label = lookups.get(child.position?.start.offset ?? -1);
       if (child.tagName === "a" && label !== undefined) {
-        const href = String(child.properties.href ?? "").replace(/[<>\\\n]/g, encodeURIComponent);
+        const href = String(child.properties.href ?? "")
+          .replace(/&/g, "&amp;")
+          .replace(/[<>\\\n]/g, encodeURIComponent);
         const title = child.properties.title;
         definitions.push(
-          `[${label}]: <${href}>${typeof title === "string" ? ` "${title.replace(/\s+/g, " ").replace(/["\\]/g, "\\$&")}"` : ""}`,
+          `[${label}]: <${href}>${typeof title === "string" ? ` "${title.replace(/\s+/g, " ").replace(/["\\]/g, "\\$&").replace(/&/g, "&amp;")}"` : ""}`,
         );
       } else visit(child);
     }

@@ -308,7 +308,7 @@ export function previewAnnotationContextLabel(
     const previous = comment.charCodeAt(end - 1);
     const next = comment.charCodeAt(end);
     if (previous >= 0xd800 && previous <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) end -= 1;
-    return `${comment.slice(0, end)}…`;
+    return `${comment.slice(0, end).trimEnd()}…`;
   }
   const fallback = msg("Preview annotation");
   return annotation.pageTitle?.trim() || (resolve ?? mFallback)(fallback);
@@ -567,6 +567,17 @@ export function uploadedAttachmentContextRecord(
   return attachmentId === undefined
     ? null
     : attachmentContextRecord({ attachment, attachmentId, contextId });
+}
+
+/** A clipboard record pastes from the server id, or from local bytes until it has one. */
+export function copyableAttachmentContextRecord(
+  attachment: Extract<ComposerContextAttachment, { file: unknown }>,
+  upload: AttachmentUploadState | undefined,
+): ImageContextRecord | FileContextRecord | null {
+  return (
+    uploadedAttachmentContextRecord(attachment, upload) ??
+    (attachment.file ? attachmentContextRecord({ attachment, attachmentId: attachment.id }) : null)
+  );
 }
 
 export function attachmentContextRecord(

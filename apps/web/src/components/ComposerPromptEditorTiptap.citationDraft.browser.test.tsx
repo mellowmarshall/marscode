@@ -4,7 +4,7 @@ import {
   withAssistantCitationComment,
 } from "@t3tools/shared/assistantCitations";
 import { createRef, useState } from "react";
-import { expect, it } from "vite-plus/test";
+import { expect, it, vi } from "vite-plus/test";
 
 import { page, userEvent } from "vite-plus/test/browser";
 
@@ -162,6 +162,22 @@ it.each(["blocked", "refusedLater"] as const)(
   },
 );
 
+it("keeps the citation when typing after its link opens the cited text", async () => {
+  const editorRef = createRef<ComposerPromptEditorHandle>();
+  await using screen = await render(<Composer question={false} editorRef={editorRef} />);
+
+  await act(async () => editorRef.current?.focusAtEnd());
+  const link = page.getByRole("link", { name: "View cited assistant text: hello" });
+  await link.click();
+  await userEvent.keyboard("x");
+
+  await expect.element(link).toHaveFocus();
+  expect(screen.container.querySelector("output")?.dataset.prompt).toBe(promptBefore);
+  await vi.waitFor(() =>
+    expect(screen.router?.state.location.pathname).toBe("/environment/thread"),
+  );
+});
+
 it("cancels a new citation while dictation makes the composer read-only", async () => {
   const editorRef = createRef<ComposerPromptEditorHandle>();
   await using screen = await render(<Composer question={false} editorRef={editorRef} disabled />);
@@ -183,4 +199,19 @@ it("cancels a new citation while dictation makes the composer read-only", async 
 
   await expect.element(page.getByLabelText("Comment on selected text")).not.toBeInTheDocument();
   expect(screen.container.querySelector("output")?.dataset.prompt).toBe("See ");
+});
+
+it("focuses the citation comment button on Shift+Tab after saving a citation comment", async () => {
+  const editorRef = createRef<ComposerPromptEditorHandle>();
+  await using screen = await render(<Composer question={false} editorRef={editorRef} />);
+  const comment = page.getByLabelText("Comment on selected text");
+
+  await screen.getByRole("button", { name: "Add comment to citation" }).click();
+  await expect.element(comment).toHaveFocus();
+  await userEvent.keyboard("check{Enter}");
+  await expect.element(comment).not.toBeInTheDocument();
+  await expect.element(screen.getByTestId("composer-editor")).toHaveFocus();
+  await userEvent.keyboard("{Shift>}{Tab}{/Shift}");
+
+  await expect.element(screen.getByRole("button", { name: "Edit citation comment" })).toHaveFocus();
 });
