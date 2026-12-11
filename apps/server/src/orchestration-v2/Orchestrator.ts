@@ -4699,6 +4699,42 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           cause: `Thread ${command.threadId} is no longer empty.`,
         });
     }
+    if (command.type === "thread.metadata.update" && command.expectedIdle === true) {
+      const records = yield* projectionStore
+        .getThreadRecords(
+          command.threadId,
+          ["runs", "runtimeRequests", "providerThreads", "subagents", "turnItems"],
+          {
+            turnItemTypes: ["command_execution", "dynamic_tool", "subagent"],
+            turnItemStatuses: ["pending", "running", "waiting"],
+            omitSettledSubagents: true,
+            omitSettledSubagentRecords: true,
+          },
+        )
+        .pipe(mapDispatchError(command));
+      const threadProviderThreads = records.providerThreads.filter(
+        (providerThread) => providerThread.appThreadId === command.threadId,
+      );
+      if (
+        threadHasUnfinishedWork(records) ||
+        hasRunningDelegatedTasks(records.subagents) ||
+        backgroundWorkHoldsCompletion(
+          derivePendingBackgroundWork({
+            latestRun: records.runs.findLast((run) => run.status !== "queued"),
+            providerThreads: threadProviderThreads,
+            turnItems: records.turnItems,
+            activeProviderThreadId: thread.activeProviderThreadId,
+            runs: records.runs,
+          }),
+        )
+      ) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: `Thread ${command.threadId} has unfinished work.`,
+        });
+      }
+    }
     if (command.type === "thread.archive" && thread.archivedAt !== null) {
       return yield* new OrchestratorDispatchError({
         commandId: command.commandId,

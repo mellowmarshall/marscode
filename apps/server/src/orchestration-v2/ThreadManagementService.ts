@@ -1011,6 +1011,7 @@ const make = Effect.gen(function* () {
           branch: null,
           expectedWorktreePath: target.thread.worktreePath,
           expectedBranch: target.thread.branch,
+          expectedIdle: true,
         }).pipe(
           Effect.tapError((cause) =>
             Effect.logWarning("Failed to pre-detach thread after worktree removal", {

@@ -17,64 +17,99 @@ import type { CommandExecutionTurnItem } from "./BackgroundTaskLifecycle.ts";
 import type { BackgroundBridgeConfig, JobRegistryOptions } from "./JobRegistry.ts";
 import type { ShipQueueWorktreeDetacherOptions } from "./ShipQueueWorktreeDetach.ts";
 
+function createShipWorktreeDetacherOptions(input: {
+  readonly runPromise: <A, E>(effect: Effect.Effect<A, E, never>) => Promise<A>;
+  readonly getShellSnapshot: ThreadManagementService.ThreadManagementService["Service"]["getShellSnapshot"];
+  readonly getThreadShell: ThreadManagementService.ThreadManagementService["Service"]["getThreadShell"];
+  readonly dispatch: ThreadManagementService.ThreadManagementService["Service"]["dispatch"];
+  readonly streamDomainEvents: ThreadManagementService.ThreadManagementService["Service"]["streamDomainEvents"];
+  readonly isBranchRemoved: NonNullable<ShipQueueWorktreeDetacherOptions["isBranchRemoved"]>;
+  readonly pathExists?: ShipQueueWorktreeDetacherOptions["pathExists"];
+}): ShipQueueWorktreeDetacherOptions {
+  return {
+    findThreadsByWorktreePath: (worktreePath) =>
+      input.runPromise(
+        input.getShellSnapshot({ worktreePath }).pipe(
+          Effect.map((snapshot) => snapshot.threads),
+          Effect.orElseSucceed(() => []),
+        ),
+      ),
+    getThreadById: (threadId) =>
+      input.runPromise(
+        input.getThreadShell(ThreadId.make(threadId)).pipe(Effect.orElseSucceed(() => null)),
+      ),
+    isBranchRemoved: input.isBranchRemoved,
+    detachThread: async ({ threadId, expectedWorktreePath, expectedBranch }) => {
+      await input.runPromise(
+        input.dispatch({
+          type: "thread.metadata.update",
+          commandId: CommandId.make(`ship-queue-worktree-detach:${NodeCrypto.randomUUID()}`),
+          threadId: ThreadId.make(threadId),
+          worktreePath: null,
+          branch: null,
+          expectedWorktreePath,
+          expectedBranch,
+          expectedIdle: true,
+        }),
+      );
+    },
+    streamDomainEvents: input.streamDomainEvents,
+    ...(input.pathExists ? { pathExists: input.pathExists } : {}),
+  };
+}
+
+export const buildShipWorktreeDetacherOptions = Effect.fn(
+  "JobRegistryRuntimeWiring.buildShipWorktreeDetacherOptions",
+)(function* (overrides?: {
+  readonly isBranchRemoved?: NonNullable<ShipQueueWorktreeDetacherOptions["isBranchRemoved"]>;
+  readonly pathExists?: ShipQueueWorktreeDetacherOptions["pathExists"];
+}) {
+  const context = yield* Effect.context<never>();
+  const runPromise = Effect.runPromiseWith(context);
+  const threadMgmt = yield* ThreadManagementService.ThreadManagementService;
+  const projects = yield* ProjectService.ProjectService;
+  const gitWorkflow = yield* GitWorkflowService.GitWorkflowService;
+  return createShipWorktreeDetacherOptions({
+    runPromise,
+    getShellSnapshot: threadMgmt.getShellSnapshot,
+    getThreadShell: threadMgmt.getThreadShell,
+    dispatch: threadMgmt.dispatch,
+    streamDomainEvents: threadMgmt.streamDomainEvents,
+    isBranchRemoved:
+      overrides?.isBranchRemoved ??
+      (({ projectId, branch }) =>
+        projectId
+          ? runPromise(
+              Effect.gen(function* () {
+                const project = Option.getOrUndefined(
+                  yield* projects.getById(ProjectId.make(projectId)),
+                );
+                if (project === undefined) return false;
+                const source = yield* findBranchRestoreSource(
+                  gitWorkflow,
+                  project.workspaceRoot,
+                  branch,
+                );
+                return source.kind === "missing";
+              }).pipe(Effect.orElseSucceed(() => false)),
+            )
+          : Promise.resolve(false)),
+    ...(overrides?.pathExists ? { pathExists: overrides.pathExists } : {}),
+  });
+});
+
 export const buildJobRegistryLayerOptions = Effect.gen(function* () {
   const context = yield* Effect.context<never>();
   const runPromise = Effect.runPromiseWith(context);
   const knownWorkspaces = yield* KnownWorkspaces.KnownWorkspaces;
   const threadMgmt = yield* ThreadManagementService.ThreadManagementService;
   const commandOutputHub = yield* CommandOutputHub.CommandOutputHub;
-  const projects = yield* ProjectService.ProjectService;
-  const gitWorkflow = yield* GitWorkflowService.GitWorkflowService;
   const platform = yield* HostProcess.Platform;
 
   const isWorkspaceAllowed = (realPath: string) =>
     runPromise(knownWorkspaces.contains(realPath).pipe(Effect.orElseSucceed(() => false)));
 
-  const shipWorktreeDetacher: ShipQueueWorktreeDetacherOptions = {
-    findThreadsByWorktreePath: (worktreePath) =>
-      runPromise(
-        threadMgmt.getShellSnapshot({ worktreePath }).pipe(
-          Effect.map((snapshot) => snapshot.threads),
-          Effect.orElseSucceed(() => []),
-        ),
-      ),
-    getThreadById: (threadId) =>
-      runPromise(
-        threadMgmt.getThreadShell(ThreadId.make(threadId)).pipe(Effect.orElseSucceed(() => null)),
-      ),
-    isBranchRemoved: ({ projectId, branch }) =>
-      projectId
-        ? runPromise(
-            Effect.gen(function* () {
-              const project = Option.getOrUndefined(
-                yield* projects.getById(ProjectId.make(projectId)),
-              );
-              if (project === undefined) return false;
-              const source = yield* findBranchRestoreSource(
-                gitWorkflow,
-                project.workspaceRoot,
-                branch,
-              );
-              return source.kind === "missing";
-            }).pipe(Effect.orElseSucceed(() => false)),
-          )
-        : Promise.resolve(false),
-    detachThread: async ({ threadId, expectedWorktreePath, expectedBranch }) => {
-      await runPromise(
-        threadMgmt
-          .dispatch({
-            type: "thread.metadata.update",
-            commandId: CommandId.make(`ship-queue-worktree-detach:${NodeCrypto.randomUUID()}`),
-            threadId: ThreadId.make(threadId),
-            worktreePath: null,
-            branch: null,
-            expectedWorktreePath,
-            expectedBranch,
-          })
-          .pipe(Effect.ignore),
-      );
-    },
-  };
+  const shipWorktreeDetacher = yield* buildShipWorktreeDetacherOptions();
 
   const backgroundBridge: BackgroundBridgeConfig = {
     isWorkspaceAllowed,

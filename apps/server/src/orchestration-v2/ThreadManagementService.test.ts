@@ -382,6 +382,7 @@ it.effect("sendToThread detaches a thread whose worktree and branch were removed
         branch: null,
         expectedWorktreePath: "/worktrees/merged",
         expectedBranch: "feat/merged",
+        expectedIdle: true,
       }),
       expect.objectContaining({
         type: "message.dispatch",
