@@ -4,6 +4,7 @@ import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import { stripAppImageRuntimeEnv } from "@t3tools/shared/appImageRuntimeEnv";
 import { AppImageUpdater, autoUpdater } from "electron-updater";
 
@@ -22,7 +23,10 @@ type SpawnLog = (
 const CLOSE_INHERITED_FDS_THEN_EXEC =
   'for fd in /proc/self/fd/*; do fd=${fd##*/}; case $fd in *[!0-9]*|[012]) ;; *) eval "exec $fd>&-" ;; esac; done; exec "$@"';
 
-const relaunchWithoutInheritedDescriptors = (updater: AppImageUpdater) => {
+const relaunchWithoutInheritedDescriptors = (
+  updater: AppImageUpdater,
+  fallbackEnv: NodeJS.ProcessEnv,
+) => {
   const spawnLog = (AppImageUpdater.prototype as unknown as { spawnLog: SpawnLog }).spawnLog;
   (updater as unknown as { spawnLog: SpawnLog }).spawnLog = function (
     cmd,
@@ -30,7 +34,7 @@ const relaunchWithoutInheritedDescriptors = (updater: AppImageUpdater) => {
     env,
     ...rest
   ) {
-    const cleanEnv = env ? stripAppImageRuntimeEnv(env) : undefined;
+    const cleanEnv = stripAppImageRuntimeEnv(env ?? fallbackEnv);
     return spawnLog.call(
       this,
       "bash",
@@ -180,23 +184,24 @@ export const make = ElectronUpdater.of({
       catch: (cause) => new ElectronUpdaterDownloadUpdateError({ channel, cause }),
     }).pipe(Effect.asVoid);
   }),
-  quitAndInstall: Effect.fn("ElectronUpdater.quitAndInstall")(function ({
+  quitAndInstall: Effect.fn("ElectronUpdater.quitAndInstall")(function* ({
     isSilent,
     isForceRunAfter,
   }) {
-    return Effect.suspend(() => {
-      const channel = autoUpdater.channel;
-      if (autoUpdater instanceof AppImageUpdater) relaunchWithoutInheritedDescriptors(autoUpdater);
-      return Effect.try({
-        try: () => autoUpdater.quitAndInstall(isSilent, isForceRunAfter),
-        catch: (cause) =>
-          new ElectronUpdaterQuitAndInstallError({
-            channel,
-            isSilent,
-            isForceRunAfter,
-            cause,
-          }),
-      });
+    const channel = autoUpdater.channel;
+    const hostEnv = yield* HostProcess.Environment;
+    if (autoUpdater instanceof AppImageUpdater) {
+      relaunchWithoutInheritedDescriptors(autoUpdater, hostEnv);
+    }
+    yield* Effect.try({
+      try: () => autoUpdater.quitAndInstall(isSilent, isForceRunAfter),
+      catch: (cause) =>
+        new ElectronUpdaterQuitAndInstallError({
+          channel,
+          isSilent,
+          isForceRunAfter,
+          cause,
+        }),
     });
   }),
   on: Effect.fn("ElectronUpdater.on")(function (eventName, listener) {

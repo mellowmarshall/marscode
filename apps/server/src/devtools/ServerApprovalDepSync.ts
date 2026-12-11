@@ -96,6 +96,7 @@ export function presentDepHoldRequest(
   const isFailedAttempt = hold.attemptStatus === "failed";
   const isFailedSameReport =
     isFailedAttempt && (!hold.attemptReportId || hold.attemptReportId === hold.reportId);
+  const isFailedBlockingAttempt = isFailedAttempt && (!hold.attemptAuto || isFailedSameReport);
   const hasUpdates = hold.updates.length > 0;
   const hasVulns = (hold.vulnerabilities?.length ?? 0) > 0;
   const hasFindings = hasUpdates || hasVulns;
@@ -104,14 +105,14 @@ export function presentDepHoldRequest(
     isFresh &&
     (!isCheckout || !hold.error || hold.status === "incomplete");
   const canApproveThread =
-    !isFailedSameReport &&
+    !isFailedBlockingAttempt &&
     options?.allowBranchUpgrade === true &&
     canReject &&
     hold.status === "pending" &&
     hasFindings &&
     (isCheckout || !hasUpdates);
   const canApproveMain =
-    !isFailedSameReport && !isCheckout && canReject && hold.status === "pending" && hasUpdates;
+    !isFailedBlockingAttempt && !isCheckout && canReject && hold.status === "pending" && hasUpdates;
   const canApprove = canApproveMain || canApproveThread;
   const repoLabel = sanitizeApprovalText(hold.repo, 80);
   const reportLabel = sanitizeApprovalText(hold.reportId, 120);
@@ -134,10 +135,11 @@ export function presentDepHoldRequest(
       : null;
 
   let reason: string;
-  if (isFailedSameReport) {
+  if (isFailedBlockingAttempt) {
     const attemptErr = sanitizeApprovalText(hold.attemptError, 180);
     const prefix = attemptErr ? `Update attempt failed: ${attemptErr}` : "Update attempt failed";
-    reason = [prefix, vulnList, "Defer 24h to ship or retry scan."].filter(Boolean).join(" · ");
+    const actionHint = canReject ? "Defer 24h to ship or retry scan." : "Retry scan to refresh.";
+    reason = [prefix, vulnList, actionHint].filter(Boolean).join(" · ");
   } else if (hold.status === "pending" && hasFindings && isFresh && !hold.error) {
     const updateLine = hasUpdates
       ? (() => {

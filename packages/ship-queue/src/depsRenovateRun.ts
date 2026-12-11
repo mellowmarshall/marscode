@@ -112,12 +112,14 @@ function summarizeNoBundleLog(logFile: string): string | null {
   let sawPendingCheck = false;
   for (const line of text.split("\n")) {
     if (!line.trim()) continue;
-    let rec: Record<string, unknown>;
+    let parsed: unknown;
     try {
-      rec = JSON.parse(line) as Record<string, unknown>;
+      parsed = JSON.parse(line);
     } catch {
       continue;
     }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) continue;
+    const rec = parsed as Record<string, unknown>;
     const msg = typeof rec.msg === "string" ? rec.msg.trim() : "";
     if (typeof rec.level === "number" && rec.level >= 50 && msg) {
       hints.push(msg);

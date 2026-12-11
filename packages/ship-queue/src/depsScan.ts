@@ -206,15 +206,22 @@ export async function scanShipQueueDepsRepo(
         const shouldDropMerged =
           latest.attempt?.status === "merged" && latest.attempt.report.id !== report.id;
         const shouldDropFailed =
+          !scanError &&
+          report.status !== "unknown" &&
           latest.attempt?.status === "failed" &&
           (report.status === "clean" ||
             !depFilesEqual(latest.attempt.report.files, report.files) ||
             (!latest.attempt.auto && (!latest.attempt.worktree || !input.due)));
+        const keepPriorReport =
+          Boolean(scanError) &&
+          latest.attempt?.status === "failed" &&
+          latest.report !== undefined &&
+          latest.report.status !== "unknown";
         const becameHolding = latest.holding || report.status === "clean";
         const next: DepRepoState = {
           ...withoutStarted,
           ...(shouldDropMerged || shouldDropFailed ? { attempt: undefined } : {}),
-          report,
+          report: keepPriorReport ? latest.report : report,
           holding: becameHolding,
           ...(becameHolding ? { holdingSince: latest.holdingSince ?? now } : {}),
         };

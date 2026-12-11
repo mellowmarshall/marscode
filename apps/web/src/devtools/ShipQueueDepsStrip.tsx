@@ -151,6 +151,8 @@ export function ShipQueueDepsStrip({
           const failedSameReport =
             item.attemptStatus === "failed" &&
             (!item.attemptReportId || item.attemptReportId === item.reportId);
+          const failedBlockingApprove =
+            item.attemptStatus === "failed" && (!item.attemptAuto || failedSameReport);
           const failedAutoCanDecide =
             Boolean(item.attemptAuto) &&
             item.attemptStatus === "failed" &&
@@ -168,7 +170,7 @@ export function ShipQueueDepsStrip({
             (!isCheckout || !item.error || item.status === "incomplete");
           const canApprove =
             !isCheckout &&
-            !failedSameReport &&
+            !failedBlockingApprove &&
             canDecide &&
             item.status === "pending" &&
             item.pendingCount > 0;

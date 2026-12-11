@@ -2165,6 +2165,7 @@ describe("depsExportPatch, depsPrepare, and depsGate lifecycle", () => {
       fakeRenovate,
       [
         "#!/bin/sh",
+        "printf '%s\\n' 'null' '123' '[]'",
         'printf \'%s\\n\' \'{"level":20,"msg":"packageFiles with updates","config":{"npm":[{"packageFile":"package.json","deps":[{"depName":"@types/node","updates":[{"newVersion":"22.20.8","pendingChecks":true}]}]}]}}\'',
         'printf \'%s\\n\' \'{"level":30,"msg":"Repository finished"}\'',
         "exit 0",
@@ -2208,5 +2209,139 @@ describe("depsExportPatch, depsPrepare, and depsGate lifecycle", () => {
         },
       }),
     ).rejects.toThrow("updates are still waiting on minimumReleaseAge checks");
+  });
+
+  it("preserves failed auto and human attempts and their pending reports on transient scan errors", async () => {
+    const queueRoot = mkTemp("sq-deps-transient-err-");
+    const autoRepo = mkTemp("sq-deps-transient-auto-");
+    const humanRepo = mkTemp("sq-deps-transient-human-");
+    writeRegistration(queueRoot, "acme/auto-err", { primary: autoRepo, remoteUrl: "" });
+    writeRegistration(queueRoot, "acme/human-err", { primary: humanRepo, remoteUrl: "" });
+
+    const now = 1_800_000_000;
+    const autoReport = {
+      id: "acme_auto-err:rep1",
+      status: "pending",
+      created: now - 100,
+      files: { "package.json": "h1" },
+      updates: [
+        {
+          packageFile: "package.json",
+          depName: "zod",
+          currentValue: "3.22.0",
+          newValue: "3.23.0",
+        },
+      ],
+      lookup: "renovate",
+    };
+    const humanReport = {
+      id: "acme_human-err:rep1",
+      status: "pending",
+      created: now - 100,
+      files: { "package.json": "h2" },
+      updates: [
+        {
+          packageFile: "package.json",
+          depName: "zod",
+          currentValue: "3.22.0",
+          newValue: "3.23.0",
+        },
+      ],
+      lookup: "renovate",
+    };
+
+    const store = new SqliteDepsStore(queueRoot);
+    try {
+      store.saveRepoState(
+        {
+          repo: "acme_auto-err",
+          holding: false,
+          report: autoReport,
+          attempt: {
+            id: "acme_auto-err:autotok1",
+            status: "failed",
+            auto: true,
+            created: now - 50,
+            report: autoReport,
+            error: "ci failed",
+          },
+        },
+        now,
+      );
+      store.saveRepoState(
+        {
+          repo: "acme_human-err",
+          holding: true,
+          holdingSince: now - 100,
+          report: humanReport,
+          attempt: {
+            id: "acme_human-err:humantok1",
+            status: "failed",
+            created: now - 50,
+            report: humanReport,
+            error: "Renovate exited 0 without producing an update bundle",
+          },
+        },
+        now,
+      );
+    } finally {
+      store.close();
+    }
+
+    const autoScan = await scanShipQueueDepsRepo(
+      {
+        queueRoot,
+        nowEpochSec: () => now + 90_000,
+        runRepoScan: async () => {
+          throw new Error("transient network timeout");
+        },
+      },
+      { repo: "acme_auto-err", due: true },
+    );
+    expect(autoScan.ok).toBe(false);
+
+    const humanScan = await scanShipQueueDepsRepo(
+      {
+        queueRoot,
+        nowEpochSec: () => now + 60,
+        runRepoScan: async () => {
+          throw new Error("transient network timeout");
+        },
+      },
+      { repo: "acme_human-err" },
+    );
+    expect(humanScan.ok).toBe(false);
+
+    const verifyStore = new SqliteDepsStore(queueRoot);
+    try {
+      const autoAfter = verifyStore.getRepoState("acme_auto-err");
+      expect(autoAfter?.attempt?.id).toBe("acme_auto-err:autotok1");
+      expect(autoAfter?.attempt?.status).toBe("failed");
+      expect(autoAfter?.report?.id).toBe("acme_auto-err:rep1");
+
+      const humanAfter = verifyStore.getRepoState("acme_human-err");
+      expect(humanAfter?.attempt?.id).toBe("acme_human-err:humantok1");
+      expect(humanAfter?.attempt?.status).toBe("failed");
+      expect(humanAfter?.report?.id).toBe("acme_human-err:rep1");
+    } finally {
+      verifyStore.close();
+    }
+
+    const deferred = await decideShipQueueDeps(
+      {
+        queueRoot,
+        nowEpochSec: () => now + 70,
+        readCurrentFiles: async () => humanReport.files,
+        requestOwnerApproval: async () => ({ ok: true, approvedBy: "human", reason: "defer" }),
+      },
+      {
+        reportId: "acme_human-err:rep1",
+        decision: "reject",
+        cwd: humanRepo,
+        actor: "human",
+        reason: "defer",
+      },
+    );
+    expect(deferred.ok).toBe(true);
   });
 });

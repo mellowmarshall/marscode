@@ -146,7 +146,7 @@ export async function prepareApprovedDepAttempt(
             ? formatFailedAttemptRecovery({
                 repo,
                 attemptId: attempt.id,
-                reportId: attempt.report.id,
+                reportId: state.report?.id ?? attempt.report.id,
                 error: attempt.error,
               })
             : `attempt status is '${attempt.status}'`;

@@ -1359,4 +1359,69 @@ describe("Branch dependency hold upgrade approval and thread delivery (#640)", (
         expect(after?.decisionKind).toBe("reject");
       }).pipe(Effect.scoped, Effect.provide(makeTestLayer())),
   );
+
+  it("blocks Update and keeps failure detail on failed non-auto attempts after a due rescan advances reportId", () => {
+    const nowMs = Date.parse("2026-12-10T18:00:00.000Z");
+    const freshScannedAt = Math.floor(nowMs / 1000) - 60;
+    const staleScannedAt = Math.floor(nowMs / 1000) - 90_000;
+    const baseHold = {
+      repo: "example_rescan",
+      active: true,
+      holding: true,
+      heldCount: 1,
+      failedCount: 0,
+      status: "pending" as const,
+      reportId: "example_rescan:rep2",
+      reportScope: "main" as const,
+      scannedAt: freshScannedAt,
+      pendingCount: 1,
+      waitingCount: 0,
+      vulnerabilityCount: 0,
+      updates: [
+        {
+          packageFile: "package.json",
+          depName: "zod",
+          currentValue: "3.22.0",
+          newValue: "3.23.0",
+          releaseTimestamp: null,
+        },
+      ],
+      decisionKind: null,
+      decisionUntil: null,
+      attemptId: "example_rescan:worktreefail1",
+      attemptStatus: "failed" as const,
+      attemptReportId: "example_rescan:rep1",
+      attemptAuto: false,
+      attemptError: "CI failed on dependency update branch",
+      error: null,
+    };
+
+    const fresh = presentDepHoldRequest(
+      baseHold,
+      nowMs,
+      RuntimeRequestId.make("server-approval:dep:rescan-fresh"),
+    );
+    expect(fresh.canApprove).toBe(false);
+    expect(fresh.canReject).toBe(true);
+    expect(fresh.spec.reason).toContain("CI failed on dependency update branch");
+    expect(fresh.spec.reason).toContain("Defer 24h to ship or retry scan.");
+    expect(fresh.spec.options?.map((o) => [o.decision, o.label])).toEqual([
+      ["decline", "Defer (24h)"],
+      ["acceptAlways", "Retry scan"],
+    ]);
+
+    const stale = presentDepHoldRequest(
+      { ...baseHold, scannedAt: staleScannedAt },
+      nowMs,
+      RuntimeRequestId.make("server-approval:dep:rescan-stale"),
+    );
+    expect(stale.canApprove).toBe(false);
+    expect(stale.canReject).toBe(false);
+    expect(stale.spec.reason).toContain("CI failed on dependency update branch");
+    expect(stale.spec.reason).toContain("Retry scan to refresh.");
+    expect(stale.spec.reason).not.toContain("Defer 24h");
+    expect(stale.spec.options?.map((o) => [o.decision, o.label])).toEqual([
+      ["acceptAlways", "Retry scan"],
+    ]);
+  });
 });

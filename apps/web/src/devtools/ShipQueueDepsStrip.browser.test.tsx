@@ -229,4 +229,33 @@ describe("ShipQueueDepsStrip", () => {
       },
     });
   });
+
+  it("hides Approve and offers Defer (24h) on a holding failed non-auto attempt even after reportId advances", async () => {
+    const repos: ReadonlyArray<ShipQueueDepRepoSummary> = [
+      makeSummary({
+        repo: "acme_failed_rescan",
+        reportId: "acme_failed_rescan:rep2",
+        holding: true,
+        status: "pending",
+        pendingCount: 1,
+        attemptId: "acme_failed_rescan:failtok1",
+        attemptStatus: "failed",
+        attemptReportId: "acme_failed_rescan:rep1",
+        attemptAuto: false,
+        attemptError: "CI failed on dependency update branch",
+      }),
+    ];
+    await using _screen = await render(
+      <ShipQueueDepsStrip
+        environmentId={ENV_ID}
+        repos={repos}
+        scanningRepos={{}}
+        decidingRepos={{}}
+        onError={() => {}}
+      />,
+    );
+    await expect.element(page.getByText("acme_failed_rescan")).toBeVisible();
+    await expect.element(page.getByRole("button", { name: "Defer (24h)" })).toBeVisible();
+    expect(document.body.textContent).not.toContain("Approve");
+  });
 });

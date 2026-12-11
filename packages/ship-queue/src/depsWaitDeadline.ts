@@ -80,7 +80,7 @@ export function formatDepsHoldLogLine(
     const recovery = formatFailedAttemptRecovery({
       repo: repoKey,
       attemptId,
-      reportId: attempt?.report?.id ?? state?.report?.id,
+      reportId: state?.report?.id ?? attempt?.report?.id,
       error: attempt?.error,
     });
     return `${prefix} (${reason}, deadline ${deadlineIso}): ${recovery}`;
