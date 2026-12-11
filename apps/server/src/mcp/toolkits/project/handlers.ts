@@ -250,7 +250,7 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
                 text: input.message ?? "",
                 attachments: input.attachments,
               });
-        if (schemaProblem !== null || (input.outputSchema !== undefined && !input.message))
+        if (schemaProblem !== null || (input.outputSchema !== undefined && !input.message?.trim()))
           return yield* new OrchestratorMcpFailure({
             code: "invalid_request",
             message: schemaProblem ?? "outputSchema needs a message that asks for the result.",
@@ -462,7 +462,8 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
           // A worker gets its caller's tools as they are now; later changes stay with the caller.
           ...(caller?.toolOverrides === undefined ? {} : { toolOverrides: caller.toolOverrides }),
           workspaceStrategy: strategy ?? { type: "root" },
-          ...(input.message === undefined && attachments.length === 0
+          // A blank message is no message: clients that fill every optional field send "".
+          ...(!input.message?.trim() && attachments.length === 0
             ? {}
             : {
                 initialMessage: {
@@ -657,7 +658,7 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
             input.scripts !== undefined ||
             input.trackedFolders !== undefined ||
             input.createWorkspaceRootIfMissing !== undefined ||
-            input.defaultModelSelection !== undefined
+            (input.defaultModelSelection !== undefined && input.defaultModelSelection !== null)
           )
             return yield* new OrchestratorMcpFailure({
               code: "invalid_request",

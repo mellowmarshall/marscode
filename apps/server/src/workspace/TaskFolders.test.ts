@@ -1071,6 +1071,37 @@ it.live("adds a repository to an existing task folder on the thread's branch", (
   ),
 );
 
+it.live(
+  "links the other entries of every folder on the way to a repository added deep inside a link",
+  () =>
+    withState((state) =>
+      Effect.gen(function* () {
+        const { fileSystem, path, tmp, repository, isLink } = yield* fixture;
+        const taskFolders = yield* TaskFolders.TaskFolders;
+        const shop = path.join(tmp, "shop");
+        const api = yield* repository("shop/api");
+        yield* fileSystem.makeDirectory(path.join(shop, "tools", "libs"), { recursive: true });
+        yield* fileSystem.writeFileString(path.join(shop, "tools", "libs", "notes.md"), "notes\n");
+        state.workspaceRoot = shop;
+        // Too deep for the scan to find, so someone added it as a folder.
+        state.trackedFolders = tracked(path.join(shop, "tools", "libs", "deep"));
+        const { taskFolder } = yield* create("feature", [{ path: api }]);
+        const root = taskFolder.root;
+        assert.isTrue(yield* isLink(path.join(root, "tools")));
+        state.thread = { worktreePath: root, branch: "feature" };
+        // Cloned two folders down after the task folder exists.
+        const deep = yield* repository("shop/tools/libs/deep");
+
+        yield* taskFolders.addRepository({ threadId, repositoryPath: deep });
+        assert.isTrue(yield* isLink(path.join(root, "tools", "libs", "notes.md")));
+        assert.equal(
+          yield* fileSystem.readLink(path.join(root, "tools", "libs", "notes.md")),
+          path.join(shop, "tools", "libs", "notes.md"),
+        );
+      }),
+    ),
+);
+
 it.live("keeps a repository git will not remove and removes the rest", () =>
   withState((state) =>
     Effect.gen(function* () {
@@ -1153,6 +1184,40 @@ it.live("restores a recorded repository the project stopped tracking as its work
         assert.equal(yield* run(worktree, "symbolic-ref", "--short", "HEAD"), "feature");
       }
       assert.isTrue(yield* isLink(path.join(root, "t3.json")));
+    }),
+  ),
+);
+
+it.live("resumes once an excluded dependency's worktree is replaced by a clone", () =>
+  withState((state) =>
+    Effect.gen(function* () {
+      const { fileSystem, path, run, repository } = yield* fixture;
+      const project = yield* repository("phoenix");
+      const dependency = yield* repository("phoenix/deps/heroicons");
+      state.workspaceRoot = project;
+      const { taskFolder } = yield* create("feature");
+      const clone = path.join(taskFolder.projectPath, "deps", "heroicons");
+      yield* fileSystem.remove(clone, { recursive: true });
+      yield* run(taskFolder.projectPath, "clone", "-q", "--local", dependency, clone);
+      yield* fileSystem.writeFileString(
+        path.join(project, "t3.json"),
+        JSON.stringify({ ignoreRepositories: ["deps"] }),
+      );
+      const taskFolders = yield* TaskFolders.TaskFolders;
+      const restore = taskFolders.restore({
+        taskFolder,
+        branch: "feature",
+        recreate: () => Effect.die("nothing is missing"),
+      });
+
+      // Tracked by hand, the clone is still not the thread's worktree.
+      state.trackedFolders = tracked(dependency);
+      assert.include((yield* Effect.flip(restore)).detail, "is not a worktree of");
+
+      state.trackedFolders = [];
+      yield* restore;
+      assert.equal(yield* run(clone, "rev-parse", "--git-dir"), ".git");
+      assert.deepEqual((yield* taskFolders.find(taskFolder.root))?.repositories, []);
     }),
   ),
 );

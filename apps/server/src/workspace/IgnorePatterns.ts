@@ -52,8 +52,13 @@ function parseClass(chars: ReadonlyArray<string>, start: number) {
 
 function parseLine(rawLine: string): Pattern | undefined {
   let line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
-  // Trailing spaces are dropped unless escaped.
-  while (line.endsWith(" ") && !line.endsWith("\\ ")) line = line.slice(0, -1);
+  // Trailing spaces are dropped unless escaped; `\\ ` escapes the backslash, not the space.
+  while (line.endsWith(" ")) {
+    let backslashes = 0;
+    while (line[line.length - 2 - backslashes] === "\\") backslashes += 1;
+    if (backslashes % 2 === 1) break;
+    line = line.slice(0, -1);
+  }
   if (line === "" || line.startsWith("#")) return undefined;
   const negated = line.startsWith("!");
   if (negated) line = line.slice(1);
@@ -71,17 +76,18 @@ function parseLine(rawLine: string): Pattern | undefined {
   let classesClose = true;
   for (let index = 0; index < chars.length; index += 1) {
     const char = chars[index]!;
-    if (char === "*" && chars[index + 1] === "*") {
-      const atSegmentStart = index === 0 || chars[index - 1] === "/";
-      const next = chars[index + 2];
-      if (atSegmentStart && next === "/") {
+    if (char === "*" && chars[index + 1] === "*" && (index === 0 || chars[index - 1] === "/")) {
+      let end = index + 2;
+      while (chars[end] === "*") end += 1;
+      const next = chars[end];
+      if (next === "/") {
         tokens.push({ type: "folders" });
-        index += 2;
+        index = end;
         continue;
       }
-      if (atSegmentStart && next === undefined) {
+      if (next === undefined) {
         tokens.push({ type: "any" });
-        index += 1;
+        index = end - 1;
         continue;
       }
     }
