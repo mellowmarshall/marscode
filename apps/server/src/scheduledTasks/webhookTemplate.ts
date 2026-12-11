@@ -83,11 +83,17 @@ const keepUnsafeInteger = (_key: string, value: unknown, context?: { source?: st
     ? RawJson.rawJSON(context.source)
     : value;
 
+const UNSAFE_INTEGER_HINT = /\d{16}/;
+
 function parseBody(request: WebhookRequest): unknown {
   if (isFormBody(request)) return paramsObject(parseParams(request.bodyText));
   // Senders mislabel content types; accept any parseable JSON body.
   try {
-    return JSON.parse(request.bodyText, keepUnsafeInteger) as unknown;
+    return (
+      UNSAFE_INTEGER_HINT.test(request.bodyText)
+        ? JSON.parse(request.bodyText, keepUnsafeInteger)
+        : JSON.parse(request.bodyText)
+    ) as unknown;
   } catch {
     return undefined;
   }
