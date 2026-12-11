@@ -6,15 +6,33 @@ import {
 } from "@t3tools/client-runtime/link-request";
 import { createPeerLinkEnvironmentAtoms } from "@t3tools/client-runtime/state/peerLinks";
 import type { EnvironmentId } from "@t3tools/contracts";
+import { Atom } from "effect/reactivity";
 import { useEffect, useEffectEvent, useMemo } from "react";
 
 import { connectionAtomRuntime } from "../connection/runtime";
 import { useEnvironments } from "./environments";
+import { environmentIdentitiesAtom, environmentPresentations } from "./presentation";
 import { relayEnvironmentDiscovery } from "./relay";
 import { useEnvironmentQuery } from "./query";
 import { useAtomCommand } from "./use-atom-command";
 
 export const peerLinkEnvironment = createPeerLinkEnvironmentAtoms(connectionAtomRuntime);
+
+const offersLinkedEnvironmentsAtom = Atom.family((environmentId: EnvironmentId) =>
+  Atom.make((get) =>
+    offersLinkedEnvironments(
+      get(environmentPresentations.presentationAtom(environmentId))?.serverConfig,
+    ),
+  ).pipe(Atom.withLabel(`mobile-peer-links:offered:${environmentId}`)),
+);
+
+const OFFERS_NO_LINKS_ATOM = Atom.make(false).pipe(
+  Atom.withLabel("mobile-peer-links:offered:none"),
+);
+const EMPTY_IDENTITIES_ATOM = Atom.make<
+  ReadonlyArray<{ readonly environmentId: EnvironmentId; readonly label: string }>
+>([]).pipe(Atom.withLabel("mobile-peer-links:identities:empty"));
+const EMPTY_LINKED_ENVIRONMENTS: ReadonlyMap<EnvironmentId, string> = new Map();
 
 /**
  * The machines `environmentId` links to, by name, while it offers links, and none otherwise.
@@ -23,18 +41,21 @@ export const peerLinkEnvironment = createPeerLinkEnvironmentAtoms(connectionAtom
 export function useLinkedEnvironments(
   environmentId: EnvironmentId | null,
 ): ReadonlyMap<EnvironmentId, string> {
-  const { environments } = useEnvironments();
-  const offered = offersLinkedEnvironments(
-    environments.find((environment) => environment.environmentId === environmentId)?.serverConfig,
+  const offered = useAtomValue(
+    environmentId === null ? OFFERS_NO_LINKS_ATOM : offersLinkedEnvironmentsAtom(environmentId),
   );
+  const queried = offered ? environmentId : null;
+  const identities = useAtomValue(offered ? environmentIdentitiesAtom : EMPTY_IDENTITIES_ATOM);
   const links = useEnvironmentQuery(
-    offered && environmentId !== null
-      ? peerLinkEnvironment.names({ environmentId, input: {} })
-      : null,
+    queried === null ? null : peerLinkEnvironment.names({ environmentId: queried, input: {} }),
   );
+  const linkRows = links.data?.links;
   return useMemo(
-    () => linkedEnvironmentNames({ links: offered ? (links.data?.links ?? []) : [], environments }),
-    [environments, links.data, offered],
+    () =>
+      offered && linkRows && linkRows.length > 0
+        ? linkedEnvironmentNames({ links: linkRows, environments: identities })
+        : EMPTY_LINKED_ENVIRONMENTS,
+    [identities, linkRows, offered],
   );
 }
 
