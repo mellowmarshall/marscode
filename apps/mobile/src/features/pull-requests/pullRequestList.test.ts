@@ -18,6 +18,7 @@ import {
   patchPullRequestListEntry,
   pullRequestFilterChoices,
   pullRequestLabelColors,
+  pullRequestListFacets,
   pullRequestListHead,
   pullRequestListInput,
   scopedPullRequestListKey,
@@ -28,6 +29,7 @@ import {
   withShownPullRequestStats,
   withoutScratchProjectScope,
   pullRequestProjectChoices,
+  toggledPullRequestLabels,
 } from "./pullRequestList";
 
 function entry(number: number, patch: Partial<PullRequestListEntry> = {}): PullRequestListEntry {
@@ -226,6 +228,39 @@ describe("all-environment PR list", () => {
       [1, mbp],
     ]);
   });
+  it("finds a Forgejo title whose accents use combining marks", () => {
+    const host = "codeberg.org";
+    const forgejo = {
+      ...page([
+        entry(1, {
+          provider: SourceControlProviderKind.make("forgejo"),
+          host,
+          title: "cafe\u0301 menu",
+        }),
+      ]),
+      providers: [
+        {
+          host,
+          kind: SourceControlProviderKind.make("forgejo"),
+          searchesOnHost: false,
+          projectCount: 1,
+          configured: true,
+          detail: null,
+        },
+      ],
+    };
+    const merged = mergeEnvironmentPullRequestPages([
+      { environmentId: cups, pages: pullRequestListHead(null, forgejo) },
+    ]);
+    const rows = filterPullRequestList(
+      merged.entries,
+      DEFAULT_PR_LIST_CONTROLS,
+      merged.viewers,
+      "caf\u00e9",
+      merged.localSearchHosts,
+    );
+    expect(rows.map((row) => row.number)).toEqual([1]);
+  });
   it("scopes a project to its owning environment even if another has the same project id", () => {
     const merged = mergeEnvironmentPullRequestPages([
       { environmentId: cups, pages: pullRequestListHead(null, page([entry(1)])) },
@@ -376,6 +411,27 @@ describe("pullRequestLabelColors", () => {
         { name: "size:S", color: "#69C35F" },
       ]),
     ).toEqual({ bug: "#d73a4a", "size:s": "#69C35F" });
+  });
+});
+
+describe("filter menu values ignore case", () => {
+  const label = (name: string) => ({ name, color: null });
+
+  it("lists each loaded author and label once whatever its case", () => {
+    const facets = pullRequestListFacets([
+      entry(1, {
+        author: { login: "Octocat", name: null, avatarUrl: null },
+        labels: [label("Bug")],
+      }),
+      entry(2, { labels: [label("bug"), label("docs")] }),
+    ]);
+    expect(facets.authors).toEqual(["Octocat"]);
+    expect(facets.labels).toEqual(["Bug", "docs"]);
+  });
+
+  it("drops a picked label when a differently-cased one is tapped", () => {
+    expect(toggledPullRequestLabels(["bug", "docs"], "Bug")).toEqual(["docs"]);
+    expect(toggledPullRequestLabels(["bug"], "docs")).toEqual(["bug", "docs"]);
   });
 });
 
