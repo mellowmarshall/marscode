@@ -14,21 +14,34 @@ export interface RemotePassProof {
   readonly tools: Readonly<Record<string, string>>;
 }
 
-/** Builds a host probe script from `ci-hosts.json` when the declaration records any pass stage. */
 export function remotePassProbeScriptFor(
   decl: ShipDeclaration,
   options: {
     readonly manifestPath?: string | undefined;
     readonly env?: Readonly<Record<string, string | undefined>> | undefined;
+    readonly includeResubmitCi?: boolean | undefined;
   } = {},
 ): string | undefined {
-  if (decl.passStages.length === 0) return undefined;
-  const loaded = loadCiHostsManifest({
-    overridePath: options.manifestPath,
-    env: options.env,
-  });
-  if (!loaded.ok || !loaded.manifest) return undefined;
-  return buildHostProbeScript(loaded.manifest);
+  const needsPassRecordProof = options.includeResubmitCi
+    ? decl.passStages.includes("ci")
+    : decl.passStages.length > 0;
+  const needsResubmitCiProof =
+    Boolean(options.includeResubmitCi) &&
+    !decl.passStages.includes("ci") &&
+    decl.ci.trim() !== "" &&
+    decl.ci.trim() !== "pre-push" &&
+    decl.ciSecrets.length === 0 &&
+    decl.ciDoppler.length === 0;
+  if (!needsPassRecordProof && !needsResubmitCiProof) return undefined;
+  if (needsPassRecordProof) {
+    const loaded = loadCiHostsManifest({
+      overridePath: options.manifestPath,
+      env: options.env,
+    });
+    if (!loaded.ok || !loaded.manifest) return undefined;
+    return buildHostProbeScript(loaded.manifest);
+  }
+  return ":";
 }
 
 /** Builds the remote script that verifies pinned HEAD, clean working tree, and probed tool versions. */

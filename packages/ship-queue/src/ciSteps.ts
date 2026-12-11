@@ -49,6 +49,7 @@ export type CiStepsOutcome =
   | {
       readonly kind: "pass";
       readonly outputs: ReadonlyMap<string, string>;
+      readonly ranRemote?: boolean | undefined;
       readonly remotePassProof?: RemotePassProof | undefined;
     }
   | { readonly kind: "wait" }
@@ -344,6 +345,7 @@ export async function runCiSteps(input: {
               passProbeScript: remotePassProbeScriptFor(decl, {
                 manifestPath: input.manifestPath,
                 env: process.env,
+                includeResubmitCi: steps.some((s) => s.name === "ship_ci"),
               }),
               run: deps.run,
               runRemote: deps.runRemote,
@@ -463,7 +465,12 @@ export async function runCiSteps(input: {
     }
     if (cancelled()) return { kind: "cancelled" };
     const own = new Map([...results].map(([name, res]) => [name, combinedOutput(res)] as const));
-    return { kind: "pass", outputs: own, ...(remotePassProof ? { remotePassProof } : {}) };
+    return {
+      kind: "pass",
+      outputs: own,
+      ranRemote,
+      ...(remotePassProof ? { remotePassProof } : {}),
+    };
   } finally {
     clearCiLiveLog(deps.root, job.id);
     await revokeJobDopplerTokens({ deps: doppler, root: deps.root, jobId: job.id, log });
