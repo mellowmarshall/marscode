@@ -386,6 +386,7 @@ const cleanupFixture = (
     let fullStatusCalls = 0;
     let statusCommands = 0;
     let gitInspections = 0;
+    const worktreeListCalls: Array<string> = [];
     let snapshotReads = 0;
     let terminalListener: ((event: TerminalMetadataStreamEvent) => Effect.Effect<void>) | undefined;
     let taskFolders: Pick<TaskFolders.TaskFolders["Service"], "find" | "remove"> = {
@@ -413,6 +414,10 @@ const cleanupFixture = (
         statusDetailsLocal: (...args) => {
           fullStatusCalls++;
           return git.statusDetailsLocal(...args);
+        },
+        listWorktreePaths: (cwd) => {
+          worktreeListCalls.push(cwd);
+          return git.listWorktreePaths(cwd);
         },
       }),
       Effect.provideService(Settings.ServerSettingsService, {
@@ -657,6 +662,7 @@ const cleanupFixture = (
           },
         }) ?? Effect.void,
       gitInspections: () => gitInspections,
+      worktreeListCalls: () => [...worktreeListCalls],
       fullStatusCalls: () => fullStatusCalls,
       statusCommands: () => statusCommands,
       snapshotReads: () => snapshotReads,
@@ -2265,6 +2271,33 @@ describe("deleted thread worktrees", () => {
     }).pipe(Effect.provide(cleanupTestLayer)),
   );
 
+  it.effect("removes a deleted No project thread's scratch folder", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(NOW_MS);
+      const fixture = yield* cleanupFixture({
+        ...DEFAULT_SERVER_SETTINGS.storageCleanup,
+        worktreeAfterDays: null,
+        worktreeOnDelete: true,
+        worktreeKeepWhen: "tracked-changes",
+      });
+      const scratchRoot = `${fixture.config.baseDir}/scratch`;
+      const folder = `${scratchRoot}/quiet-otter`;
+      yield* fixture.fs.makeDirectory(folder, { recursive: true });
+      yield* fixture.fs.writeFileString(`${folder}/notes.md`, "scratch\n");
+      fixture.setProjectRoots([scratchRoot]);
+      fixture.setStoredWorktreePaths([]);
+      fixture.setThreads([]);
+      fixture.setDeletedThreads([
+        shell({ worktreePath: folder, branch: null, deletedAt: at(-DAY_MS) }),
+      ]);
+      const report = yield* fixture.service.runNow;
+      expect(report.entries).toEqual([
+        expect.objectContaining({ path: folder, outcome: "removed" }),
+      ]);
+      expect(yield* fixture.fs.exists(folder)).toBe(false);
+    }).pipe(Effect.provide(cleanupTestLayer)),
+  );
+
   it.effect("removes a deleted thread's worktree once its session stops", () =>
     Effect.gen(function* () {
       yield* TestClock.setTime(NOW_MS);
@@ -2963,6 +2996,46 @@ describe("orphan worktree reports", () => {
         yield* fixture.command(fixture.repo, ["worktree", "add", "-b", "nested", worktree]);
         for (const folder of [worktree, project]) yield* fixture.fs.utimes(folder, 1, 1);
         expect((yield* fixture.service.runNow).entries).toEqual([]);
+      }),
+    ),
+  );
+
+  it.live("lists worktrees once per enclosing repository and skips non-Git project roots", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        const path = yield* Path.Path;
+        const fixture = yield* cleanupFixture();
+        fixture.setThreads([]);
+        const nonGitRoot = yield* fixture.fs.realPath(
+          yield* fixture.fs.makeTempDirectoryScoped({ prefix: "cleanup-non-git-" }),
+        );
+        const repoSubdir = path.join(fixture.repo, "packages", "app");
+        yield* fixture.fs.makeDirectory(repoSubdir, { recursive: true });
+        const symlinkParent = yield* fixture.fs.realPath(
+          yield* fixture.fs.makeTempDirectoryScoped({ prefix: "cleanup-symlink-" }),
+        );
+        const repoSymlink = path.join(symlinkParent, "repo-link");
+        yield* fixture.fs.symlink(fixture.repo, repoSymlink);
+
+        const replay = path.join(fixture.config.worktreesDir, "repository", "replay");
+        const repoWorktree = path.join(replay, "repo-wt");
+        yield* fixture.command(fixture.repo, ["worktree", "add", "-b", "nested", repoWorktree]);
+        for (const folder of [repoWorktree, replay]) {
+          yield* fixture.fs.utimes(folder, 1, 1);
+        }
+
+        fixture.setProjectRoots([nonGitRoot, repoSubdir, repoSymlink]);
+
+        const report = yield* fixture.service.runNow;
+        expect(fixture.worktreeListCalls().map((called) => path.resolve(called))).toEqual([
+          path.resolve(repoSubdir),
+        ]);
+        expect(
+          report.entries.map((entry) => ({
+            path: entry.path === null ? null : path.resolve(entry.path),
+            reason: entry.reason,
+          })),
+        ).toEqual([{ path: path.resolve(repoWorktree), reason: "No thread uses this worktree" }]);
       }),
     ),
   );
@@ -3750,6 +3823,38 @@ describe("storage cleanup reports and local file policies", () => {
       }),
     ),
   );
+  it.effect("removes an eligible worktree whose ignored files take over 30 seconds to walk", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const fs = yield* FileSystem.FileSystem;
+        const walking = yield* Deferred.make<void>();
+        let slowPath: string | undefined;
+        // Stands in for a flat Bun or npm node_modules with hundreds of thousands of files.
+        const fixture = yield* cleanupFixture().pipe(
+          Effect.provideService(FileSystem.FileSystem, {
+            ...fs,
+            lstat: (target) =>
+              Effect.gen(function* () {
+                if (target === slowPath) {
+                  yield* Deferred.succeed(walking, undefined);
+                  yield* Effect.sleep("31 seconds");
+                }
+                return yield* fs.lstat(target);
+              }),
+          }),
+        );
+        yield* fs.makeDirectory(`${fixture.worktree}/node_modules/pkg`, { recursive: true });
+        yield* fs.writeFileString(`${fixture.worktree}/node_modules/pkg/index.js`, "export {};\n");
+        slowPath = `${yield* fs.realPath(fixture.worktree)}/node_modules`;
+        const run = yield* fixture.service.runNow.pipe(Effect.forkChild);
+        yield* Deferred.await(walking);
+        yield* TestClock.adjust("31 seconds");
+        expect((yield* Fiber.join(run)).entries[0]).toMatchObject({ outcome: "removed" });
+        expect(yield* fs.exists(fixture.worktree)).toBe(false);
+      }),
+    ),
+  );
   it.effect("removes a worktree owned by a repository other than the project root", () =>
     runCleanupTest(
       Effect.gen(function* () {
@@ -4508,8 +4613,8 @@ describe("storage cleanup reports and local file policies", () => {
     ),
   );
   it.live.each([
-    { kind: "logs", name: "server.log.1", label: "rotated logs" },
-    { kind: "browser-artifacts", name: "capture.png", label: "browser artifacts" },
+    { kind: "logs", name: "server.log.1", label: "rotated log" },
+    { kind: "browser-artifacts", name: "capture.png", label: "browser artifact" },
   ] as const)("skips dangling symlinks during $kind cleanup", ({ kind, name, label }) =>
     runCleanupTest(
       Effect.gen(function* () {
@@ -4538,7 +4643,7 @@ describe("storage cleanup reports and local file policies", () => {
     ),
   );
   it.live.each([
-    { linked: "home", outcome: "removed", reason: "Removed 1 rotated logs" },
+    { linked: "home", outcome: "removed", reason: "Removed 1 rotated log" },
     { linked: "logs folder", outcome: "kept", reason: "No expired files" },
   ] as const)(
     "rotated logs behind a symlinked $linked are $outcome",
