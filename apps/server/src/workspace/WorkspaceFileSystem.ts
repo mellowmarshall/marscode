@@ -16,12 +16,14 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import { isNetworkPath } from "@t3tools/shared/path";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Schema from "effect/Schema";
+import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 
 import { makeIsServerInternalPath } from "../auth/serverInternalPaths.ts";
@@ -183,10 +185,16 @@ export const make = Effect.gen(function* () {
   // The read runs detached, so one the caller stopped waiting for keeps its lane until the OS call returns.
   const inReadLane = <A, E>(read: Effect.Effect<A, E>) =>
     Effect.uninterruptibleMask((restore) =>
-      restore(readLanes.take(1)).pipe(
-        Effect.andThen(Effect.forkDetach(Effect.ensuring(read, readLanes.release(1)))),
-        Effect.flatMap((fiber) => restore(Fiber.join(fiber))),
-      ),
+      Effect.gen(function* () {
+        const laneScope = yield* Scope.make();
+        yield* restore(
+          readLanes.takeScoped(1).pipe(Effect.provideService(Scope.Scope, laneScope)),
+        ).pipe(Effect.onInterrupt(() => Scope.close(laneScope, Exit.void)));
+        const fiber = yield* Effect.forkDetach(
+          Effect.ensuring(read, Scope.close(laneScope, Exit.void)),
+        );
+        return yield* restore(Fiber.join(fiber));
+      }),
     ).pipe(Effect.timeout(FILE_READ_TIMEOUT));
 
   const metadataForPath = Effect.fnUntraced(function* (requestedPath: string) {

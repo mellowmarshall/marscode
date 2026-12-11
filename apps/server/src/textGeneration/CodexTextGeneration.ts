@@ -319,7 +319,9 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
       // Unknown versions leave the key unset.
       const strictConfig = execLaunchArgs.includes("--strict-config");
       const strictConfigVersion = strictConfig
-        ? yield* probeCodexCliVersion({ binaryPath: binary, cwd, environment: env })
+        ? yield* probeCodexCliVersion({ binaryPath: binary, cwd, environment: env }).pipe(
+            Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, commandSpawner),
+          )
         : null;
       const disableDaybreak =
         !strictConfig ||
