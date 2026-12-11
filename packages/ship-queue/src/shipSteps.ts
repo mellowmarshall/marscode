@@ -11,6 +11,7 @@ import { declarationKeyProblems } from "./declarationKeys.ts";
 import { extractBaseStepTree } from "./declarationValidation.ts";
 import { failureExcerpt } from "./failureExcerpt.ts";
 import { failureStageSummary } from "./failureSummary.ts";
+import { recordJobCiPass, reuseJobCiPass } from "./jobCiReuse.ts";
 import { jobPassRecord, jobPassReuse } from "./jobPassRecords.ts";
 import { checkoutIsPinned, git, gitOut, passKey } from "./gitQueries.ts";
 import { planPrePush, prePushStep } from "./prePushCi.ts";
@@ -245,9 +246,9 @@ export async function runDeclaredSteps(
     } else if (waiting) {
       timings.push(...(job.steps ?? []));
     }
-    // Each step's own output: a pass record is attested only by its own stage's word.
     const stepOutputs = new Map<string, string>();
     let remoteProof: RemotePassProof | undefined;
+    let ranRemote = false;
     const runSteps = async (
       steps: ReadonlyArray<CiStep>,
       remoteAllowed: boolean,
@@ -267,6 +268,7 @@ export async function runDeclaredSteps(
       if (ci.kind === "pass") {
         for (const [name, out] of ci.outputs) stepOutputs.set(name, out);
         remoteProof = ci.remotePassProof;
+        ranRemote = Boolean(ci.ranRemote);
       }
       if (ci.kind === "wait") return { kind: "wait" };
       if (ci.kind === "cancelled") return { kind: "fail", reason: "cancelled" };
@@ -279,7 +281,6 @@ export async function runDeclaredSteps(
       }
       return null;
     };
-    // A pass record of this tree and body: the CI does not run again (ship_pass_record=ci).
     const passRef = {
       deps,
       job,
@@ -289,15 +290,46 @@ export async function runDeclaredSteps(
       rev: rebase.head,
       bodyFile: jobBodyPath(deps.root, job.id),
     };
-    const reused = ciCmd !== "" && (await jobPassReuse(passRef));
-    // A pre-push repo's install serves its hook here, so it never leaves this host.
+    const usesPassRecord = decl.passStages.includes("ci");
+    const outputFile = ciOutputPath(deps.root, job.id);
+    const reused =
+      ciCmd !== "" &&
+      (usesPassRecord
+        ? await jobPassReuse(passRef)
+        : await reuseJobCiPass({
+            deps,
+            job,
+            decl,
+            ctx,
+            onto: rebase.onto,
+            rev: rebase.head,
+            bodyFile: passRef.bodyFile,
+            outputFile,
+          }));
     if (ciSteps.length > 0 && !reused) {
       const stopped = await runSteps(ciSteps, ciCmd !== "", false);
       if (stopped) return stopped;
       const ran = timings.findLast((t) => t.name === "ship_ci");
       const output = stepOutputs.get("ship_ci");
       if (ran && output !== undefined) {
-        await jobPassRecord({ ...passRef, host: ran.host, output, remoteProof });
+        if (usesPassRecord) {
+          await jobPassRecord({ ...passRef, host: ran.host, output, remoteProof });
+        } else {
+          await recordJobCiPass({
+            deps,
+            job,
+            decl,
+            ctx,
+            onto: rebase.onto,
+            rev: rebase.head,
+            bodyFile: passRef.bodyFile,
+            outputFile,
+            host: ran.host,
+            ranRemote,
+            output,
+            remoteProof,
+          });
+        }
       }
     }
     if (hook.kind === "hook") {

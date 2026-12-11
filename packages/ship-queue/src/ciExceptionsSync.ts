@@ -188,6 +188,18 @@ function readLocalExceptionsSnapshot(options?: {
   return fallback ?? { kind: "absent" };
 }
 
+export function readLocalExceptionsDigest(options?: {
+  readonly homeDir?: string | undefined;
+  readonly exceptionsPaths?: ReadonlyArray<string> | undefined;
+}):
+  | { readonly ok: true; readonly sha256: string }
+  | { readonly ok: false; readonly error: string } {
+  const snap = readLocalExceptionsSnapshot(options);
+  if (snap.kind === "present") return { ok: true, sha256: snap.sha256 };
+  if (snap.kind === "absent") return { ok: true, sha256: "" };
+  return { ok: false, error: snap.error };
+}
+
 async function syncSnapshotToRemoteHost(
   host: Pick<CiHostEntry, "name" | "ssh">,
   snapshot: LocalExceptionsSnapshot,
