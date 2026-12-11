@@ -2,12 +2,13 @@
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
-import { afterEach, describe, expect, it } from "vite-plus/test";
+import { afterEach, describe, expect } from "vite-plus/test";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it as effectIt } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 
+import * as HostProcess from "./HostProcess.ts";
 import { RotatingFileSink, makeAsyncRotatingFileSink } from "./logging.ts";
 
 const tempDirectories: string[] = [];
@@ -144,26 +145,29 @@ effectIt.layer(NodeServices.layer)("rotating file sinks", (it) => {
 });
 
 describe("RotatingFileSink", () => {
-  it("never reports a rotation failure after successfully appending a chunk", () => {
-    const directory = makeTempDirectory();
-    const filePath = NodePath.join(directory, "log.ndjson");
-    const sink = new RotatingFileSink({
-      filePath,
-      maxBytes: 1,
-      maxFiles: 1,
-      throwOnError: true,
-    });
+  effectIt.effect("never reports a rotation failure after successfully appending a chunk", () =>
+    Effect.gen(function* () {
+      if ((yield* HostProcess.Platform) === "win32" || process.getuid?.() === 0) return;
+      const directory = makeTempDirectory();
+      const filePath = NodePath.join(directory, "log.ndjson");
+      const sink = new RotatingFileSink({
+        filePath,
+        maxBytes: 1,
+        maxFiles: 1,
+        throwOnError: true,
+      });
 
-    sink.write("oversized");
+      sink.write("oversized");
 
-    expect(NodeFS.readFileSync(filePath, "utf8")).toBe("oversized");
-    NodeFS.chmodSync(directory, 0o555);
-    try {
-      const thrown = captureError(() => sink.write("next"));
-      expect(thrown).toMatchObject({ operation: "rotate", filePath });
       expect(NodeFS.readFileSync(filePath, "utf8")).toBe("oversized");
-    } finally {
-      NodeFS.chmodSync(directory, 0o755);
-    }
-  });
+      NodeFS.chmodSync(directory, 0o555);
+      try {
+        const thrown = captureError(() => sink.write("next"));
+        expect(thrown).toMatchObject({ operation: "rotate", filePath });
+        expect(NodeFS.readFileSync(filePath, "utf8")).toBe("oversized");
+      } finally {
+        NodeFS.chmodSync(directory, 0o755);
+      }
+    }),
+  );
 });

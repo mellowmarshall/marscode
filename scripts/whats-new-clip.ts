@@ -45,7 +45,7 @@ export class ClipOverBudgetError extends Schema.TaggedError<ClipOverBudgetError>
   },
 ) {
   override get message(): string {
-    return `${this.path} is ${formatBytes(this.sizeBytes)} and ${this.seconds.toFixed(2)} s; the budget is ${formatBytes(this.maxBytes)} and ${this.maxSeconds} s. Record fewer steps, or raise --max-bytes / --max-seconds.`;
+    return `${this.path} is ${formatClipBytes(this.sizeBytes)} and ${this.seconds.toFixed(2)} s; the budget is ${formatClipBytes(this.maxBytes)} and ${this.maxSeconds} s. Record fewer steps, or raise --max-bytes / --max-seconds.`;
   }
 }
 
@@ -58,7 +58,7 @@ export class ClipInputMissingError extends Schema.TaggedError<ClipInputMissingEr
   }
 }
 
-const formatBytes = (bytes: number) =>
+const formatClipBytes = (bytes: number) =>
   bytes >= 1024 * 1024
     ? `${(bytes / 1024 / 1024).toFixed(2)} MB`
     : `${Math.round(bytes / 1024)} KB`;
@@ -259,12 +259,16 @@ export const makeClip = Effect.fn("whatsNewClip.makeClip")(function* (input: {
   }
 
   yield* Console.log(
-    `recording ${recording}  ${sourceSeconds.toFixed(2)} s  ${formatBytes(Number((yield* fs.stat(recording)).size))}`,
+    `recording ${recording}  ${sourceSeconds.toFixed(2)} s  ${formatClipBytes(Number((yield* fs.stat(recording)).size))}`,
   );
-  yield* Console.log(`clip      ${output}  ${clipSeconds.toFixed(2)} s  ${formatBytes(clipBytes)}`);
-  yield* Console.log(`poster    ${poster}  ${formatBytes(Number((yield* fs.stat(poster)).size))}`);
+  yield* Console.log(
+    `clip      ${output}  ${clipSeconds.toFixed(2)} s  ${formatClipBytes(clipBytes)}`,
+  );
+  yield* Console.log(
+    `poster    ${poster}  ${formatClipBytes(Number((yield* fs.stat(poster)).size))}`,
+  );
   if (input.gif) {
-    yield* Console.log(`gif       ${gif}  ${formatBytes(Number((yield* fs.stat(gif)).size))}`);
+    yield* Console.log(`gif       ${gif}  ${formatClipBytes(Number((yield* fs.stat(gif)).size))}`);
   }
   if (clipBytes > input.maxBytes || clipSeconds > input.maxSeconds) {
     return yield* new ClipOverBudgetError({
