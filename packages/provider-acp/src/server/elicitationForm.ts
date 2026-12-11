@@ -177,7 +177,7 @@ function typedAnswer(
 }
 
 // Decline unaskable forms; validate types and selection counts, leaving other constraints to the agent.
-// `allowOther` lets single choices take typed text, sent as the field's value.
+// `allowOther` lets single choices take typed text, sent as the field's value unless a companion field takes it.
 export function parseElicitationForm(
   requestedSchema: unknown,
   message: string,
@@ -245,16 +245,18 @@ export function parseElicitationForm(
         const answer = Object.hasOwn(answers, id) ? answers[id] : undefined;
         const typed = answer === undefined ? undefined : typedAnswer(field, answer);
         const companionId = companions.get(id);
+        const companion = companionId === undefined ? undefined : fields.get(companionId);
         if (typed !== undefined) entries.push([id, typed]);
-        else if (
+        else if (companionId !== undefined && companion !== undefined) {
+          const companionAnswer = typedAnswer(companion, answer);
+          if (companionAnswer !== undefined) entries.push([companionId, companionAnswer]);
+        } else if (
           allowOther &&
           field.kind === "choice" &&
           typeof answer === "string" &&
           answer.trim() !== ""
         ) {
           entries.push([id, answer]);
-        } else if (companionId !== undefined && typeof answer === "string") {
-          entries.push([companionId, answer]);
         } else if (required.has(id)) return undefined;
       }
       // Own properties for every field, `__proto__` included; assigning to
