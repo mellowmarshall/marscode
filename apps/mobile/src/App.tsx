@@ -26,7 +26,10 @@ import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { ProjectChipIconRasterizer } from "./native/ProjectChipIconImages";
 import { ThreadArrangementHost } from "./features/threads/ThreadArrangementSheet";
 import { ServerApprovalCoordinator } from "./features/threads/ServerApprovalCoordinator";
-import { setActiveApprovalRoutePathname } from "./features/threads/serverApprovalQueue";
+import {
+  resolveActiveApprovalRouteThread,
+  setActiveApprovalRouteThread,
+} from "./features/threads/serverApprovalQueue";
 import * as Dialog from "./components/ui/Dialog";
 import { CloudAuthProvider } from "./features/cloud/CloudAuthProvider";
 import { prepareNativeShowcaseCapture } from "./features/showcase/nativeShowcaseScene";
@@ -195,7 +198,7 @@ function handleNavigationStateChange(state: NavigationState | undefined): void {
   if (state.routes[state.index]?.name !== "Home") settleLaunchSplashHomeRows();
   const workspacePathname = workspaceLocationFromState(state).pathname;
   setAgentNotificationPathname(workspacePathname);
-  setActiveApprovalRoutePathname(workspacePathname);
+  setActiveApprovalRouteThread(resolveActiveApprovalRouteThread(state));
   recordAppShortcutNavigationState(state);
   pruneNewTaskFlowStates(state);
   pruneNewTaskBranchCheckouts(state);

@@ -73,9 +73,16 @@ export function PendingApprovalQueue(props: PendingApprovalQueueProps) {
                 label={gt`Previous`}
                 size="compact"
                 tone="secondary"
+                disabled={props.respondingApprovalId !== null}
                 onPress={() => stepTo(-1)}
               />
-              <Button label={gt`Next`} size="compact" tone="secondary" onPress={() => stepTo(1)} />
+              <Button
+                label={gt`Next`}
+                size="compact"
+                tone="secondary"
+                disabled={props.respondingApprovalId !== null}
+                onPress={() => stepTo(1)}
+              />
             </View>
           </View>
         ) : null}

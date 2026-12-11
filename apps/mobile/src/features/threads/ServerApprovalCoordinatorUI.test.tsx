@@ -6,6 +6,7 @@ import type {
   ScopedThreadRef,
   ThreadId,
 } from "@t3tools/contracts";
+import * as Exit from "effect/Exit";
 import { AtomRegistry } from "effect/reactivity";
 import type { ReactNode } from "react";
 import { act } from "react";
@@ -16,7 +17,10 @@ const { respondSpy, globalEntriesAtom, activeThreadAtom, scopeState } = await vi
   async () => {
     const { Atom } = await import("effect/reactivity");
     return {
-      respondSpy: vi.fn(async () => ({ _tag: "Success" as const, value: undefined })),
+      respondSpy: vi.fn(
+        async (): Promise<Exit.Exit<undefined>> =>
+          ({ _tag: "Success", value: undefined }) as Exit.Exit<undefined>,
+      ),
       globalEntriesAtom: Atom.make<
         ReadonlyArray<{
           readonly thread: ScopedThreadRef;
@@ -83,15 +87,21 @@ vi.mock("../../components/ui/Button", () => ({
 vi.mock("../../components/ui/Sheet", () => ({
   Sheet: ({
     title,
+    dismissDisabled,
     onClose,
     children,
   }: {
     title: string;
+    dismissDisabled?: boolean;
     onClose: () => void;
     children: ReactNode;
   }) => (
-    <div data-testid="approval-sheet" data-title={title}>
-      <button type="button" data-testid="close-sheet" onClick={onClose}>
+    <div
+      data-testid="approval-sheet"
+      data-title={title}
+      data-dismiss-disabled={dismissDisabled ? "true" : "false"}
+    >
+      <button type="button" data-testid="close-sheet" disabled={dismissDisabled} onClick={onClose}>
         Close
       </button>
       {children}
@@ -266,6 +276,90 @@ describe("ServerApprovalCoordinator UI", () => {
         openThreadBtn.click();
       });
       expect(onOpenThread).toHaveBeenCalledWith("/threads/env-1/thread%3Asystem-approvals");
+    } finally {
+      act(() => root.unmount());
+      registry.dispose();
+    }
+  });
+
+  it("reopens on a newly arrived unseen approval, guards double submit, and shows failure alert", async () => {
+    scopeState.canRespond = true;
+    respondSpy.mockReset();
+    let resolveInFlight: ((value: Exit.Exit<undefined>) => void) | null = null;
+    respondSpy.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveInFlight = resolve;
+        }),
+    );
+
+    const onOpenThread = vi.fn();
+    const registry = AtomRegistry.make();
+    const firstEntry = {
+      thread: {
+        environmentId: "env-1" as EnvironmentId,
+        threadId: "thread:system-approvals" as ThreadId,
+      },
+      threadTitle: "System Approvals",
+      approval: makeApproval("server-approval:dep:1", "First guard"),
+    };
+    const secondEntry = {
+      thread: {
+        environmentId: "env-1" as EnvironmentId,
+        threadId: "thread:system-approvals" as ThreadId,
+      },
+      threadTitle: "System Approvals",
+      approval: makeApproval("server-approval:dep:2", "Second unseen guard"),
+    };
+    registry.set(globalEntriesAtom, [firstEntry]);
+    registry.set(activeThreadAtom, null);
+
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    act(() => {
+      root.render(
+        <RegistryContext.Provider value={registry}>
+          <ServerApprovalCoordinator onOpenThread={onOpenThread} />
+        </RegistryContext.Provider>,
+      );
+    });
+    try {
+      const closeBtn = container.querySelector('[data-testid="close-sheet"]') as HTMLButtonElement;
+      act(() => {
+        closeBtn.click();
+      });
+      expect(container.querySelector('[data-testid="approval-sheet"]')).toBeNull();
+
+      act(() => {
+        registry.set(globalEntriesAtom, [firstEntry, secondEntry]);
+      });
+      const sheet = container.querySelector('[data-testid="approval-sheet"]');
+      expect(sheet).not.toBeNull();
+      expect(container.textContent).toContain("Second unseen guard");
+      expect(container.textContent).toContain("Approval 2 of 2");
+
+      const approveBtn = [...container.querySelectorAll("button")].find(
+        (btn) => btn.textContent === "Approve",
+      )!;
+      act(() => {
+        approveBtn.click();
+        approveBtn.click();
+      });
+      expect(respondSpy).toHaveBeenCalledTimes(1);
+      expect(
+        container
+          .querySelector('[data-testid="approval-sheet"]')
+          ?.getAttribute("data-dismiss-disabled"),
+      ).toBe("true");
+      const nextBtn = [...container.querySelectorAll("button")].find(
+        (btn) => btn.textContent === "Next",
+      ) as HTMLButtonElement;
+      expect(nextBtn.disabled).toBe(true);
+
+      await act(async () => {
+        resolveInFlight?.(Exit.die(new Error("Guard broker rejected decision")));
+      });
+      expect(container.textContent).toContain("Guard broker rejected decision");
     } finally {
       act(() => root.unmount());
       registry.dispose();

@@ -41,7 +41,11 @@ import {
   buildServerApprovalThreadHref,
   createGlobalServerApprovalsAtom,
   hasUnseenServerApproval,
+  mergeDismissedServerApprovalIds,
   parseThreadRouteFromPathname,
+  reopenDismissedServerApprovalIds,
+  resolveActiveApprovalRouteThread,
+  selectActiveServerApprovalIndex,
   selectOffscreenServerApprovals,
 } from "./serverApprovalQueue";
 
@@ -67,12 +71,14 @@ function makeShell(
   id: ThreadId,
   title: string,
   hasPendingApprovals: boolean,
+  archivedAt: string | null = null,
 ): EnvironmentThreadShell {
   return {
     id,
     environmentId: ENV_ID,
     title,
     hasPendingApprovals,
+    archivedAt,
   } as unknown as EnvironmentThreadShell;
 }
 
@@ -162,9 +168,11 @@ describe("PendingApprovalQueue selection", () => {
 describe("serverApprovalQueue", () => {
   it("collects only server approvals across threads including System Approvals and hides the currently visible thread", () => {
     const registry = AtomRegistry.make();
+    const ARCHIVED_THREAD_ID = ThreadId.make("thread-archived-1");
     const shellsAtom = Atom.make<ReadonlyArray<EnvironmentThreadShell>>([
       makeShell(SYSTEM_THREAD_ID, "System Approvals", true),
       makeShell(WORK_THREAD_ID, "Feature branch", true),
+      makeShell(ARCHIVED_THREAD_ID, "Archived branch", true, "2026-12-10T00:00:00.000Z"),
     ]);
     const requestsByThread = new Map<string, PendingThreadRequests>([
       [
@@ -184,19 +192,39 @@ describe("serverApprovalQueue", () => {
           userInputs: [],
         },
       ],
+      [
+        `${ENV_ID}:${ARCHIVED_THREAD_ID}`,
+        {
+          approvals: [makeApproval("server-approval:archived:3", "2026-12-11T00:03:00.000Z")],
+          userInputs: [],
+        },
+      ],
     ]);
 
+    const readPendingSpy = vi.fn((ref: ScopedThreadRef) =>
+      Atom.make(requestsByThread.get(`${ref.environmentId}:${ref.threadId}`) ?? null),
+    );
     const atom = createGlobalServerApprovalsAtom({
       threadShellsAtom: shellsAtom,
-      pendingRequestsAtom: (ref: ScopedThreadRef) =>
-        Atom.make(requestsByThread.get(`${ref.environmentId}:${ref.threadId}`) ?? null),
+      pendingRequestsAtom: readPendingSpy,
     });
 
+    const unmount = registry.mount(atom);
     const all = registry.get(atom);
     expect(all.map((entry) => [entry.threadTitle, entry.approval.requestId])).toEqual([
       ["System Approvals", "server-approval:dep:1"],
       ["Feature branch", "server-approval:diff:2"],
     ]);
+    const callsAfterInitial = readPendingSpy.mock.calls.length;
+
+    registry.set(shellsAtom, [
+      makeShell(SYSTEM_THREAD_ID, "System Approvals", true),
+      makeShell(WORK_THREAD_ID, "Feature branch", true),
+      makeShell(ThreadId.make("thread-streaming"), "Streaming thread", false),
+    ]);
+    expect(registry.get(atom)).toBe(all);
+    expect(readPendingSpy.mock.calls.length).toBe(callsAfterInitial);
+    unmount();
 
     expect(
       selectOffscreenServerApprovals(all, { environmentId: ENV_ID, threadId: WORK_THREAD_ID }).map(
@@ -205,18 +233,19 @@ describe("serverApprovalQueue", () => {
     ).toEqual(["server-approval:dep:1"]);
 
     expect(selectOffscreenServerApprovals(all, null)).toHaveLength(2);
-    expect(
-      hasUnseenServerApproval(all, new Set([RuntimeRequestId.make("server-approval:dep:1")])),
-    ).toBe(true);
-    expect(
-      hasUnseenServerApproval(
-        all,
-        new Set([
-          RuntimeRequestId.make("server-approval:dep:1"),
-          RuntimeRequestId.make("server-approval:diff:2"),
-        ]),
-      ),
-    ).toBe(false);
+    const depId = RuntimeRequestId.make("server-approval:dep:1");
+    const diffId = RuntimeRequestId.make("server-approval:diff:2");
+    expect(hasUnseenServerApproval(all, new Set([depId]))).toBe(true);
+    expect(hasUnseenServerApproval(all, new Set([depId, diffId]))).toBe(false);
+    expect(selectActiveServerApprovalIndex(all, null, new Set([depId]))).toBe(1);
+    expect(selectActiveServerApprovalIndex(all, depId, new Set([depId]))).toBe(0);
+
+    const dismissedAll = mergeDismissedServerApprovalIds(new Set(), all, all);
+    expect([...dismissedAll]).toEqual([depId, diffId]);
+    const reopenedOnlyDiff = reopenDismissedServerApprovalIds(dismissedAll, all, [all[1]!]);
+    expect([...reopenedOnlyDiff]).toEqual([depId]);
+    const reDismissed = mergeDismissedServerApprovalIds(reopenedOnlyDiff, all, [all[1]!]);
+    expect([...reDismissed]).toEqual([depId, diffId]);
 
     const href = buildServerApprovalThreadHref({
       environmentId: ENV_ID,
@@ -227,7 +256,60 @@ describe("serverApprovalQueue", () => {
       environmentId: ENV_ID,
       threadId: SYSTEM_THREAD_ID,
     });
+    expect(parseThreadRouteFromPathname(`${href}?inspector=files#top`)).toEqual({
+      environmentId: ENV_ID,
+      threadId: SYSTEM_THREAD_ID,
+    });
+    expect(parseThreadRouteFromPathname(`${href}/terminal`)).toBeNull();
     expect(parseThreadRouteFromPathname("/")).toBeNull();
+
+    expect(
+      resolveActiveApprovalRouteThread({
+        index: 1,
+        routes: [
+          { name: "Home" },
+          {
+            name: "Thread",
+            params: { environmentId: ENV_ID, threadId: WORK_THREAD_ID, inspector: "files" },
+          },
+        ],
+      }),
+    ).toEqual({ environmentId: ENV_ID, threadId: WORK_THREAD_ID });
+    expect(
+      resolveActiveApprovalRouteThread({
+        index: 1,
+        routes: [
+          { name: "Home" },
+          {
+            name: "Thread",
+            params: { environmentId: ENV_ID, threadId: WORK_THREAD_ID, draft: { draftId: "d1" } },
+          },
+        ],
+      }),
+    ).toBeNull();
+    expect(
+      resolveActiveApprovalRouteThread({
+        index: 2,
+        routes: [
+          { name: "Home" },
+          { name: "Thread", params: { environmentId: ENV_ID, threadId: WORK_THREAD_ID } },
+          {
+            name: "ThreadInspectorFullscreen",
+            params: { environmentId: ENV_ID, threadId: SYSTEM_THREAD_ID },
+          },
+        ],
+      }),
+    ).toEqual({ environmentId: ENV_ID, threadId: SYSTEM_THREAD_ID });
+    expect(
+      resolveActiveApprovalRouteThread({
+        index: 2,
+        routes: [
+          { name: "Home" },
+          { name: "Thread", params: { environmentId: ENV_ID, threadId: WORK_THREAD_ID } },
+          { name: "ThreadTerminal", params: { environmentId: ENV_ID, threadId: WORK_THREAD_ID } },
+        ],
+      }),
+    ).toBeNull();
     registry.dispose();
   });
 });

@@ -84,7 +84,7 @@ describe("PendingApprovalCard", () => {
       requestKind: "command",
       createdAt: "2026-12-11T00:00:00.000Z",
       appName: "Protected diff review",
-      detail: "scripts/ship/marscode-sync.ts\n+12 -3\npackages/host-guards/src/hook.ts\n+4 -1",
+      detail: "scripts/ship/release-sync.ts\n+12 -3\npackages/host-guards/src/hook.ts\n+4 -1",
       reason: "Changes modify protected ship declaration files.",
       responseCapability: "live",
       options: [
@@ -120,7 +120,7 @@ describe("PendingApprovalCard", () => {
       expect(view.container.textContent).toContain("Protected diff review");
       const scrollBox = view.container.querySelector('[data-testid="scroll-view"]');
       expect(scrollBox).not.toBeNull();
-      expect(scrollBox?.textContent).toContain("scripts/ship/marscode-sync.ts");
+      expect(scrollBox?.textContent).toContain("scripts/ship/release-sync.ts");
       expect(scrollBox?.querySelector("span")?.getAttribute("data-class")).toContain("font-mono");
 
       expect(view.container.textContent).toContain(

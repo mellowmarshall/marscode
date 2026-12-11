@@ -5,7 +5,7 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import type { ProviderApprovalDecision, RuntimeRequestId } from "@t3tools/contracts";
 import { T, useGT, Var, plural, part } from "gt-react-native";
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { Pressable, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -21,6 +21,9 @@ import {
   activeApprovalRouteThreadAtom,
   buildServerApprovalThreadHref,
   hasUnseenServerApproval,
+  mergeDismissedServerApprovalIds,
+  reopenDismissedServerApprovalIds,
+  selectActiveServerApprovalIndex,
   selectOffscreenServerApprovals,
   type GlobalServerApprovalEntry,
 } from "./serverApprovalQueue";
@@ -40,11 +43,11 @@ export function ServerApprovalCoordinator(props: ServerApprovalCoordinatorProps)
   });
 
   const [dismissedIds, setDismissedIds] = useState<ReadonlySet<RuntimeRequestId>>(() => new Set());
+  const [sheetGeneration, setSheetGeneration] = useState(0);
   const [selectedRequestId, setSelectedRequestId] = useState<RuntimeRequestId | null>(null);
   const [respondingId, setRespondingId] = useState<RuntimeRequestId | null>(null);
-  const [errorByRequestId, setErrorByRequestId] = useState<
-    Readonly<Record<string, string | undefined>>
-  >({});
+  const inFlightRef = useRef<RuntimeRequestId | null>(null);
+  const [errorByRequestId, setErrorByRequestId] = useState<Readonly<Record<string, string>>>({});
 
   const entries = useMemo(
     () => selectOffscreenServerApprovals(allEntries, activeThread),
@@ -55,15 +58,7 @@ export function ServerApprovalCoordinator(props: ServerApprovalCoordinatorProps)
     [environments],
   );
 
-  const selectedIndex =
-    entries.length === 0
-      ? -1
-      : selectedRequestId === null
-        ? 0
-        : Math.max(
-            0,
-            entries.findIndex((entry) => entry.approval.requestId === selectedRequestId),
-          );
+  const selectedIndex = selectActiveServerApprovalIndex(entries, selectedRequestId, dismissedIds);
   const current: GlobalServerApprovalEntry | null =
     selectedIndex >= 0 ? (entries[selectedIndex] ?? null) : null;
 
@@ -80,16 +75,21 @@ export function ServerApprovalCoordinator(props: ServerApprovalCoordinatorProps)
   const envLabel = environmentLabels.get(current.thread.environmentId) ?? null;
   const activeError = errorByRequestId[current.approval.requestId] ?? null;
   const total = entries.length;
+  const isSubmitting = respondingId !== null;
 
   const handleMinimize = () => {
-    setDismissedIds(new Set(entries.map((entry) => entry.approval.requestId)));
+    setDismissedIds((prev) => mergeDismissedServerApprovalIds(prev, allEntries, entries));
+    setSelectedRequestId(null);
+    setSheetGeneration((gen) => gen + 1);
   };
 
   const handleReopen = () => {
-    setDismissedIds(new Set());
+    setDismissedIds((prev) => reopenDismissedServerApprovalIds(prev, allEntries, entries));
+    setSelectedRequestId(null);
   };
 
   const handleStep = (delta: number) => {
+    if (isSubmitting) return;
     const nextEntry = entries[(selectedIndex + delta + total) % total];
     if (nextEntry) {
       setSelectedRequestId(nextEntry.approval.requestId);
@@ -97,14 +97,34 @@ export function ServerApprovalCoordinator(props: ServerApprovalCoordinatorProps)
   };
 
   const handleOpenThread = () => {
+    if (isSubmitting) return;
     handleMinimize();
     props.onOpenThread(buildServerApprovalThreadHref(current.thread));
   };
 
+  const clearRequestError = (requestId: RuntimeRequestId) => {
+    setErrorByRequestId((prev) => {
+      if (!(requestId in prev)) return prev;
+      const next: Record<string, string> = {};
+      for (const [key, value] of Object.entries(prev)) {
+        if (key !== requestId) next[key] = value;
+      }
+      return next;
+    });
+  };
+
   const handleRespond = async (requestId: RuntimeRequestId, decision: ProviderApprovalDecision) => {
-    if (!canRespond || respondingId !== null) return;
+    if (
+      !canRespond ||
+      current.approval.requestId !== requestId ||
+      current.approval.responseCapability !== "live" ||
+      inFlightRef.current !== null
+    ) {
+      return;
+    }
+    inFlightRef.current = requestId;
     setRespondingId(requestId);
-    setErrorByRequestId((prev) => ({ ...prev, [requestId]: undefined }));
+    clearRequestError(requestId);
     const result = await respondToApproval({
       environmentId: current.thread.environmentId,
       input: {
@@ -112,6 +132,11 @@ export function ServerApprovalCoordinator(props: ServerApprovalCoordinatorProps)
         requestId,
         decision,
       },
+    }).finally(() => {
+      if (inFlightRef.current === requestId) {
+        inFlightRef.current = null;
+      }
+      setRespondingId((prev) => (prev === requestId ? null : prev));
     });
     if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
       const failure = squashAtomCommandFailure(result);
@@ -121,7 +146,6 @@ export function ServerApprovalCoordinator(props: ServerApprovalCoordinatorProps)
           failure instanceof Error ? failure.message : gt`Failed to submit approval decision.`,
       }));
     }
-    setRespondingId((prev) => (prev === requestId ? null : prev));
     return result;
   };
 
@@ -129,8 +153,12 @@ export function ServerApprovalCoordinator(props: ServerApprovalCoordinatorProps)
     return (
       <View
         pointerEvents="box-none"
-        className="absolute inset-x-0 items-start px-4"
-        style={{ bottom: Math.max(insets.bottom, 12) + 92 }}
+        className="absolute inset-x-0 items-start"
+        style={{
+          bottom: Math.max(insets.bottom, 12) + 92,
+          paddingLeft: Math.max(insets.left, 16),
+          paddingRight: Math.max(insets.right, 16),
+        }}
       >
         <Pressable
           accessibilityRole="button"
@@ -154,8 +182,16 @@ export function ServerApprovalCoordinator(props: ServerApprovalCoordinatorProps)
   }
 
   return (
-    <Sheet title={gt`Server approval`} initialDetent={0.9} onClose={handleMinimize}>
+    <Sheet
+      key={sheetGeneration}
+      title={gt`Server approval`}
+      initialDetent={0.9}
+      dismissDisabled={isSubmitting}
+      onClose={handleMinimize}
+    >
       <ScrollView
+        nestedScrollEnabled
+        contentInsetAdjustmentBehavior="automatic"
         keyboardShouldPersistTaps="handled"
         contentContainerClassName="gap-2.5 px-4 pt-2"
         contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 16) + 24 }}
@@ -175,6 +211,7 @@ export function ServerApprovalCoordinator(props: ServerApprovalCoordinatorProps)
             label={gt`Open thread`}
             size="compact"
             tone="secondary"
+            disabled={isSubmitting}
             onPress={handleOpenThread}
           />
         </View>
@@ -190,18 +227,21 @@ export function ServerApprovalCoordinator(props: ServerApprovalCoordinatorProps)
                 label={gt`Previous`}
                 size="compact"
                 tone="secondary"
+                disabled={isSubmitting}
                 onPress={() => handleStep(-1)}
               />
               <Button
                 label={gt`Next`}
                 size="compact"
                 tone="secondary"
+                disabled={isSubmitting}
                 onPress={() => handleStep(1)}
               />
             </View>
           </View>
         ) : null}
         <PendingApprovalCard
+          key={current.approval.requestId}
           canOperateThread={canRespond}
           approval={current.approval}
           respondingApprovalId={respondingId}

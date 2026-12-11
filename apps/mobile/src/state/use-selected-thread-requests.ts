@@ -59,6 +59,7 @@ export function useSelectedThreadRequests() {
   const pendingRequests = useSelectedThreadPendingRequests();
   const userInputDraftsByRequestKey = useAtomValue(userInputDraftsByRequestKeyAtom);
   const userInputResponsesInFlight = useRef(new Set<string>());
+  const approvalResponseInFlight = useRef<RuntimeRequestId | null>(null);
   const [respondingApprovalId, setRespondingApprovalId] = useState<RuntimeRequestId | null>(null);
   const [respondingUserInputId, setRespondingUserInputId] = useState<RuntimeRequestId | null>(null);
 
@@ -186,8 +187,12 @@ export function useSelectedThreadRequests() {
       return;
     }
 
+    if (approvalResponseInFlight.current !== null) {
+      return;
+    }
+    approvalResponseInFlight.current = requestId;
     setRespondingApprovalId(requestId);
-    const result = await respondToApproval({
+    return await respondToApproval({
       environmentId: selectedThreadShell.environmentId,
       input: {
         threadId: selectedThreadShell.id,
@@ -195,9 +200,12 @@ export function useSelectedThreadRequests() {
         decision,
         ...(feedback === undefined ? {} : { feedback }),
       },
+    }).finally(() => {
+      if (approvalResponseInFlight.current === requestId) {
+        approvalResponseInFlight.current = null;
+      }
+      setRespondingApprovalId((current) => (current === requestId ? null : current));
     });
-    setRespondingApprovalId((current) => (current === requestId ? null : current));
-    return result;
   };
 
   const onSubmitUserInput = async () => {
