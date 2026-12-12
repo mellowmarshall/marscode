@@ -1,6 +1,5 @@
 {
   "58340a699c9ec941": "Chat lateral",
-  "80b5e637e4e2b99b": "Los comentarios deben estar vinculados a una línea dentro del diff.",
   "ee478f4526b4ca8f": "Hilo",
   "e059497cb4d3306a": ["Hilo en ", ["machine"]],
   "921d084f1108785b": "Máquina",
@@ -237,6 +236,14 @@
   "8e4409d2062d8f3d": "No se pudo obtener un código de emparejamiento allí",
   "123b603bb41f3798": "No se pudo vincular",
   "778771cda9fabf61": "una máquina",
+  "0f383e3376d7de0b": ["Comprobando el acceso en ", ["target"], "…"],
+  "375a5129f8602c27": [["target"], " está desactivado en esta app."],
+  "99cddd640ca89e9f": "Actívalo para vincular sin un código de emparejamiento.",
+  "36f90da0385c22bf": ["Conectando con ", ["target"], "…"],
+  "a225a064cdcfc41a": [["target"], " aún no ha aprobado este dispositivo."],
+  "9a0dec0467a9d35e": ["No se pudo conectar con ", ["target"], "."],
+  "308d0f4d21435be5": [["target"], " no está en línea en T3 Code."],
+  "8b02d3cdb4d6ac64": "Inicia T3 Code allí y vuelve a conectar para vincular sin un código de emparejamiento.",
   "3286abe604774ebb": "Esperando una respuesta en el hilo original",
   "c2214771bde36125": "Se vinculó una máquina",
   "2cf067643b7be5e5": ["Se vinculó ", ["target"]],
@@ -8955,41 +8962,8 @@
   "7c50734e9d25f2ac": "Policy exceptions",
   "1e94eb8f0078caf5": "Approval & secret prompt frequency",
   "62fe78f40530ddd8": "Open Plugins",
-  "4f9c84491ca5af6d": "Failed to start dependency scan.",
-  "848e92ebd3d14f5d": "The dependency scan did not start.",
-  "c2defa5421af55de": "Failed to submit dependency decision.",
-  "d2795f0500e3b17a": "Dependencies",
-  "8747248ce40d33be": "Rama",
-  "e5a9b0f6483440b0": "Holding",
-  "f1fedc98dad705f4": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " pending"
-  ],
-  "60d0b30642b6a0bc": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " waiting"
-  ],
-  "f73c584fab985038": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " held"
-  ],
-  "f1e5c1be1ac92361": "Aprobar",
-  "4ab23a04ca0c5cc6": "Defer (24h) & ship",
-  "6339758ae535a84a": "Defer (24h)",
-  "c199a5dea9279a1e": "Escaneando…",
-  "eadfc57f78c59bdf": "Rescan",
   "7a753f01b829f747": "the owner's approval",
   "9665db9756ab802e": ["Caduca el ", ["date"]],
-  "f143195c258124cc": "dependency approval",
   "4dc6ed15f735212c": "en espera pendiente de revisión del agente",
   "ac457a7d3bd822a8": "Post-merge deploy approval",
   "3b21548bc4820fc3": "a watcher",
@@ -9116,8 +9090,6 @@
   "72501a8555756bab": ["View logs for ship job #", ["id"]],
   "0a4a0019db9bacba": "View logs",
   "ecd484ad446cf8b2": ["Cancel ship job #", ["id"]],
-  "cfadc17cd3ded991": "Aprobación",
-  "ded43a280aed9f20": "Abrir hilo",
   "ddc94080682fbd62": "Failed to cancel job",
   "6a5f7ff163805809": "Failed to close session",
   "5355a488ca80c030": "Trabajos",
@@ -10457,6 +10429,14 @@
     " a la que pueda acceder otra máquina. Introduce su dirección https o de Tailscale."
   ],
   "7ebb23e6bf9b19e8": "Código de emparejamiento",
+  "fa895ba7c209a3e5": [
+    "Tu sesión en ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " no puede crear códigos de emparejamiento."
+  ],
   "e8235ebb43ad7228": "Crea un enlace en una máquina: Ajustes → Compartir y acceso → Clientes autorizados → Crear enlace, y pega aquí su código.",
   "328711cef53afae8": [
     "Crea un enlace en ",
@@ -10560,13 +10540,11 @@
     }
   ],
   "247271111f0b1553": ["Iniciar sesión en ", ["server"]],
-  "44217ed844aab32e": ["No volver a pedir iniciar sesión en ", ["server"]],
-  "7833bb766b06f6d4": "No volver a preguntar",
   "6a8ce5846e51d3bd": ["Desactivar ", ["server"], " para los agentes en T3 Code"],
-  "34866ffe6c166212": "Desactivar",
+  "44217ed844aab32e": ["No volver a pedir iniciar sesión en ", ["server"]],
   "f43fa890850a3e27": "Desactivado",
-  "2354a8fa6832f30f": ["Volver a activar ", ["server"], " para los agentes en T3 Code"],
-  "6e033e6754f40bdd": "Activar",
+  "34866ffe6c166212": "Desactivar",
+  "7833bb766b06f6d4": "No volver a preguntar",
   "03266c0790a8be16": ["Sesión iniciada en ", ["server"]],
   "f52e87345a345e4a": [["server"], " necesita un inicio de sesión en T3 Code"],
   "40444c5493b45927": "El agente necesita este inicio de sesión para usar el servidor. Lo terminarás en tu navegador.",
@@ -10864,6 +10842,7 @@
   "aa48b4d278b7fae5": "Editando en el cuadro de mensaje",
   "49414ffb9aed57ab": "Quitar de la cola",
   "de5c52c3f47ff209": "Enviado por T3 Code",
+  "ded43a280aed9f20": "Abrir hilo",
   "7635dd64bbbe10ec": "Abrir automatización",
   "6f0e108a57a89d78": "Pull requests no disponibles",
   "41a63028636d3638": "Actualiza el servidor de T3 Code de este entorno para explorar pull requests.",
@@ -11745,6 +11724,7 @@
   "c9be494877701d18": "Se canceló la configuración del worktree",
   "0064c9cb5e658322": "omitido",
   "b45e82f739d3d83f": "Configuración del worktree",
+  "8747248ce40d33be": "Rama",
   "6769d95831ddd2d2": "Base",
   "8a26eab2f53bfc4e": "Ruta",
   "dc60a55261658ce6": "Configuración",
@@ -15077,6 +15057,7 @@
   "4a0fe16bbac8d9cf": "Añadir una reacción",
   "0a1e46afca4b6be6": "Marcar como no resuelta",
   "fa70d2a49fb3a393": "Resolver",
+  "80b5e637e4e2b99b": "Los comentarios deben estar vinculados a una línea dentro del diff.",
   "704006c1c712ddb9": "Descartar este comentario",
   "7df673527a70fc21": [
     [
@@ -16220,6 +16201,10 @@
       "v": "v"
     }
   ],
+  "6926af8ef81aa40a": "Escritorio",
+  "e29138233134f2b1": "Móvil",
+  "b496347fa0c25ab7": "Tableta",
+  "cf351d5d12aa11e4": "Bot",
   "71b051cc106b540c": [
     [
       "count",
@@ -16248,13 +16233,10 @@
   "e3b779ad4005fa71": "Enlace de emparejamiento. Escanéalo para abrirlo en otro dispositivo",
   "0f789aa53e979191": "Revocando…",
   "09ba343962484e0f": "Endpoint que usan el código QR y la URL de emparejamiento",
+  "a04b8b310b86dada": "Copiar solo el código",
   "dd89d1ad1667ec1e": ["Conectado durante ", ["duration"]],
   "4c036a30f07c7caf": ["Última conexión a las ", ["time"]],
   "3590f38baae16865": "Aún no se ha conectado.",
-  "6926af8ef81aa40a": "Escritorio",
-  "e29138233134f2b1": "Móvil",
-  "b496347fa0c25ab7": "Tableta",
-  "cf351d5d12aa11e4": "Bot",
   "3d9febf0b185622d": "Ámbitos del cliente",
   "c01765f188188dcf": "No se pudo crear la URL de emparejamiento.",
   "78664316c3e044ca": "No se pudo crear la URL de emparejamiento",
@@ -16272,7 +16254,6 @@
   "c70997735272aa6c": "Copia el token y empareja desde otro cliente usando el host accesible de este backend.",
   "13488d9b83ff07dc": "Compartir",
   "5adbfd44f824ee4e": "Acceder a esta máquina mediante",
-  "a04b8b310b86dada": "Copiar solo el código",
   "ee9a4237b04b3cf5": "No hay QR para este endpoint. Otro dispositivo que escanee un enlace de loopback se conectaría a sí mismo; copia la URL para usarla en esta máquina.",
   "415be9664d98e332": "Este dispositivo",
   "ee9249732796c1e0": "Usar en otra app (MCP)",
@@ -17055,7 +17036,6 @@
   "6f07262f55e55748": "Conectado",
   "d0ff3301635f91ab": "Mostrar error",
   "2a2a42b92a143046": "Este host de dispositivos ya no existe.",
-  "ab997b43212e2afa": "Este host de dispositivos ya no existe.",
   "22ae7f418a124cfb": "Guardar host",
   "95ba87d3f22e9cdd": "La lista de dispositivos puede estar incompleta",
   "265a9156386708bf": "La lista de iOS puede estar incompleta",
@@ -17852,7 +17832,6 @@
   "6601877529f4e924": "Filas de carpeta en dos líneas",
   "53d1365efb943e75": "Comparte un hilo con un invitado que lo ve en directo en un navegador y envía mensajes que tú apruebas. Inicia sesión en T3 Connect para usar enlaces de invitado.",
   "8d64869059ad6f90": "Enlaces de invitado",
-  "1c1929d5704758d3": "Entornos vinculados",
   "612cd1682e2c6ea7": "Ejecuta flujos de trabajo de varios pasos a partir de archivos en la carpeta workflows del directorio T3 de este servidor. Ábrelos desde la paleta de comandos. Mientras está desactivado, no se ejecuta nada de esa carpeta; las ejecuciones esperan hasta que se vuelva a activar.",
   "b43641ed4dc3539a": "Flujos de trabajo",
   "1fdf38562bbcf86e": "Muestra un mensaje siguiente previsto en el cuadro de mensaje vacío tras un turno de Claude o Codex. Tab lo usa. Cada uno es una solicitud extra en caché de tu plan. Requiere Codex 0.165+. Los hilos de Claude se actualizan al reiniciar.",
@@ -17898,6 +17877,7 @@
   "3aea27773d2ebc38": "Otra dirección…",
   "9cab5bd6475291cf": "Comprobar esta dirección",
   "03ce9bea5f88ddbd": "Esta app no puede confirmar que sea una de tus máquinas. El código de emparejamiento que pegues se envía allí.",
+  "906ff163a619191c": "Usar un código de emparejamiento en su lugar",
   "30b696434167411f": "Vinculado",
   "80bbda74ee500b82": "Máquina",
   "613383a88d730855": "Vincular varios entornos",
@@ -19049,6 +19029,8 @@
   "0f9749e966e8230f": "Sin cambios",
   "b0ffaf688e9721b9": "Secreto compartido",
   "62d0df8d35434fb6": "Días de ejecución",
+  "22061727f95c9104": "Script de control",
+  "fd57ce952a2aa416": "opcional",
   "663236966ce34e4c": "Guardar tarea",
   "732147fca729ea83": "Crear tarea",
   "5baf27d764acc26d": "Se ejecuta solo cuando coinciden todos los filtros. Las demás solicitudes se registran como filtradas. Separa los valores de «es uno de» con comas; un valor no puede contener una coma.",
@@ -19100,6 +19082,7 @@
   "aceef99b454c3fd2": "Ejecutar a las",
   "06c1387ed52a09c7": "los",
   "c252355a8f2e8f2d": "Ejecutar cada",
+  "b751a2090c6d9411": "Se ejecuta antes de cada ejecución programada. El agente solo empieza si termina con 0.",
   "a64cd4ce499fb678": "Activado",
   "a8fad08ceff4e04f": "Las tareas desactivadas siguen guardadas, pero no se ejecutan.",
   "defe064067aaf23a": "Secreto guardado; introduce un valor nuevo para reemplazarlo",
@@ -20818,6 +20801,7 @@
   "ca1bdac0c5379462": ["Volver a comprobar ", ["server"]],
   "4f9386d0bebc066a": ["Más opciones de ", ["server"]],
   "68175de4e6df4d1d": ["¿Quitar ", ["server"], "?"],
+  "2354a8fa6832f30f": ["Volver a activar ", ["server"], " para los agentes en T3 Code"],
   "ed16b7112186fcee": "Encontrados en tus agentes",
   "ac0e43322ffe0fa7": "Mostrar servidores de",
   "79a8700babd53540": "Ya está en T3 Code.",
@@ -20854,6 +20838,7 @@
   "ce3e67b64d87bb9c": "Cerrando sesión…",
   "b8754f7527d78d38": "Los agentes dejan de recibirlo de T3 Code, y T3 Code cierra su sesión en él.",
   "e1c877654d08f0ac": "Los agentes dejan de recibirlo de T3 Code.",
+  "6e033e6754f40bdd": "Activar",
   "871c4d2ef9412bb1": "Servidores de la configuración propia de tus agentes. Añadir uno lo copia a T3 Code sin cambiar sus archivos.",
   "7d15dc75ec276b91": "Leyendo las configuraciones de tus agentes…",
   "14f96c8b70800339": "No se pudieron leer las configuraciones de tus agentes",
@@ -21133,6 +21118,7 @@
     "\" se usa dos veces."
   ],
   "5f56e603cfa1d39e": "Varios hosts coinciden con este destino SSH. Selecciona el entorno para editar sus hosts.",
+  "ab997b43212e2afa": "Este host de dispositivos ya no existe.",
   "95718a00df63ac3d": "Simuladores de Expo",
   "7d2a93d7aab29b08": [
     "Hasta ",
@@ -21469,6 +21455,7 @@
   "918229b38ab2c831": "Túnel de vista previa",
   "f3ad6fb1c4a347e5": "localhost loopback reenvío de puertos abrir en este dispositivo pestañas navegador transmitir seguridad port forwarding",
   "c9830652a255727f": "conexiones servidor backend local remoto acceso administrativo permisos ámbito enlaces de emparejamiento código qr clientes autorizados sesiones revocar endpoint",
+  "1c1929d5704758d3": "Entornos vinculados",
   "7a08bf5ecf7df3eb": "vincular par otra máquina vps agentes trabajar allí traspaso código de emparejamiento",
   "e20f0878193be8ee": "añadir emparejar backend host código ssh config agente túnel guardado t3 connect",
   "4bfcc5874edbfbc4": "Equilibrio de carga",
@@ -21732,6 +21719,7 @@
       }
     ]
   ],
+  "9dd53d8800e2c835": "Compilación para Intel en Apple Silicon",
   "74285ef9addd8e87": ["se reinicia en ", ["seconds"], " s"],
   "c277f3ed47d88909": "reiniciando",
   "5d4ce58a69bafd3b": "descargando",
@@ -21744,9 +21732,6 @@
   "f2b9f0ec0a0cdd88": "No se pudo iniciar la descarga de la actualización",
   "090e7070ddac5217": "Buscando actualizaciones…",
   "8c7ca771b5379228": "No se pudo actualizar todo",
-  "59872434619c8cae": [["tooltip"], ": ", ["detail"]],
-  "27800417c1db21cd": "Notas de la versión de la actualización",
-  "9dd53d8800e2c835": "Compilación para Intel en Apple Silicon",
   "e5c53813e256fccc": "hoy",
   "9775810a912ece0a": ["hace ", ["days"], " d"],
   "1e6116e85bb1f518": "Ver la versión en GitHub",
@@ -21779,6 +21764,8 @@
       "v": "v"
     }
   ],
+  "59872434619c8cae": [["tooltip"], ": ", ["detail"]],
+  "27800417c1db21cd": "Notas de la versión de la actualización",
   "bd552766bcbbe3b3": "App de escritorio",
   "9f1635a2f4fa4dad": [
     [
@@ -23054,25 +23041,5 @@
   "8a7fde7c3ead39fc": "Guía de revisión lista",
   "6d7f7e9d1c304fbf": "Falló la guía de revisión",
   "3c0251c48f1b09b1": "Abrir guía",
-  "f105ebba00bd4f07": "No se pudo iniciar una guía de revisión",
-  "fd57ce952a2aa416": "opcional",
-  "22061727f95c9104": "Script de control",
-  "b751a2090c6d9411": "Se ejecuta antes de cada ejecución programada. El agente solo empieza si termina con 0.",
-  "0f383e3376d7de0b": ["Comprobando el acceso en ", ["target"], "…"],
-  "375a5129f8602c27": [["target"], " está desactivado en esta app."],
-  "99cddd640ca89e9f": "Actívalo para vincular sin un código de emparejamiento.",
-  "36f90da0385c22bf": ["Conectando con ", ["target"], "…"],
-  "a225a064cdcfc41a": [["target"], " aún no ha aprobado este dispositivo."],
-  "9a0dec0467a9d35e": ["No se pudo conectar con ", ["target"], "."],
-  "308d0f4d21435be5": [["target"], " no está en línea en T3 Code."],
-  "8b02d3cdb4d6ac64": "Inicia T3 Code allí y vuelve a conectar para vincular sin un código de emparejamiento.",
-  "fa895ba7c209a3e5": [
-    "Tu sesión en ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " no puede crear códigos de emparejamiento."
-  ],
-  "906ff163a619191c": "Usar un código de emparejamiento en su lugar"
+  "f105ebba00bd4f07": "No se pudo iniciar una guía de revisión"
 }

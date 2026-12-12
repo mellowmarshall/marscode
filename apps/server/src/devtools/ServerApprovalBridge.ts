@@ -1,7 +1,8 @@
 import {
   CommandId,
-  RuntimeRequestId,
+  SERVER_APPROVAL_REQUEST_ID_PREFIX,
   type ProviderApprovalDecision,
+  type RuntimeRequestId,
   type ThreadId,
 } from "@t3tools/contracts";
 import type { GuardBrokerEvent, PendingGuardRequest } from "@t3tools/guard-protocol/protocol";
@@ -16,22 +17,12 @@ import * as Semaphore from "effect/Semaphore";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as RuntimeRequestService from "../orchestration-v2/RuntimeRequestService.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
-import { readApprovalPluginFlags } from "../plugins/PluginGate.ts";
 import * as ServerRuntimeStartup from "../serverRuntimeStartup.ts";
 import type { GuardGrantBroker } from "./GuardGrantBroker.ts";
 import {
-  respondToTrackedDepApproval,
-  type TrackedDepApproval,
-} from "./ServerApprovalDepDecision.ts";
-import {
-  collectDesiredDepHolds,
   dismissEndedShipQueueGuards,
-  presentDepHoldRequest,
-  watchShipQueueDepDirs,
-  type DesiredDepHold,
-} from "./ServerApprovalDepSync.ts";
-import {
   respondToGuardApproval,
+  watchShipQueueJobsDir,
   type TrackedGuardApproval,
 } from "./ServerApprovalGuardDecision.ts";
 import {
@@ -44,8 +35,9 @@ import {
   SYSTEM_APPROVALS_THREAD_ID,
 } from "./ServerApprovalThreadTarget.ts";
 
+const LEGACY_DEP_REQUEST_PREFIX = `${SERVER_APPROVAL_REQUEST_ID_PREFIX}dep:`;
+
 export interface ServerApprovalBridgeHandle {
-  readonly syncDepHolds: () => void;
   readonly reconcileNow: Effect.Effect<void>;
 }
 
@@ -73,14 +65,7 @@ export const startServerApprovalBridge = Effect.fn("ServerApprovalBridge.start")
   const openingGuards = new Set<string>();
   const guardOpenAttempts = new Map<string, number>();
   const earlyClosedGuards = new Map<string, "approved" | "denied" | "expired" | "disconnected">();
-  const trackedDepsByHoldKey = new Map<string, TrackedDepApproval>();
-  const trackedDepsByNativeId = new Map<RuntimeRequestId, TrackedDepApproval>();
-  const inFlightDepHolds = new Set<string>();
-  const handledBranchUpgradeHolds = new Map<string, ReadonlySet<string>>();
-  const depSyncLock = yield* Semaphore.make(1);
   const guardReconcileLock = yield* Semaphore.make(1);
-  const bootTag = (yield* Clock.currentTimeMillis).toString(36);
-  let depOpenSeq = 0;
   let commandSeq = 0;
 
   const awaitStartupReady = Option.isSome(startupOpt)
@@ -207,13 +192,54 @@ export const startServerApprovalBridge = Effect.fn("ServerApprovalBridge.start")
     }
   });
 
+  const dismissLegacyDepApprovalsEffect = Effect.fn("ServerApprovalBridge.dismissLegacyDep")(
+    function* () {
+      if (Option.isNone(projectionsOpt)) return;
+      const candidateThreadIds = new Set<ThreadId>([SYSTEM_APPROVALS_THREAD_ID]);
+      const snapshot = yield* projectionsOpt.value
+        .getShellSnapshot()
+        .pipe(Effect.orElseSucceed(() => null));
+      if (snapshot !== null) {
+        for (const shell of snapshot.threads) {
+          if (shell.pendingRuntimeRequest?.id.startsWith(LEGACY_DEP_REQUEST_PREFIX)) {
+            candidateThreadIds.add(shell.id);
+          }
+        }
+      }
+      for (const threadId of candidateThreadIds) {
+        const snap = yield* projectionsOpt.value
+          .getThreadSnapshot(threadId)
+          .pipe(Effect.orElseSucceed(() => null));
+        if (snap === null) continue;
+        for (const req of snap.projection.runtimeRequests) {
+          if (req.status !== "pending" || !req.id.startsWith(LEGACY_DEP_REQUEST_PREFIX)) continue;
+          yield* threads
+            .dispatch({
+              type: "server_approval.close",
+              commandId: yield* nextCommandId("dismiss-legacy-dep"),
+              threadId,
+              requestId: req.id,
+              status: "cancelled",
+            })
+            .pipe(Effect.ignore);
+        }
+      }
+    },
+  );
+
   const queueRoot = input.shipQueueRootOverride ?? resolveQueueRoot(process.env);
+  let legacyDepsDismissed = false;
 
   const reconcileTrackedGuardsEffect = Effect.fn("ServerApprovalBridge.reconcileGuards")(
     function* () {
       yield* awaitStartupReady;
       yield* guardReconcileLock.withPermits(1)(
         Effect.gen(function* () {
+          jobsWatcher.refreshDirs();
+          if (!legacyDepsDismissed) {
+            legacyDepsDismissed = true;
+            yield* dismissLegacyDepApprovalsEffect().pipe(Effect.ignore);
+          }
           dismissEndedShipQueueGuards(queueRoot, input.broker);
           const pendingById = new Map(
             input.broker.listPending().map((req) => [req.requestId, req] as const),
@@ -244,145 +270,8 @@ export const startServerApprovalBridge = Effect.fn("ServerApprovalBridge.start")
     },
   );
 
-  const syncDepHoldsEffect = Effect.fn("ServerApprovalBridge.syncDepHolds")(function* () {
-    yield* awaitStartupReady;
-    yield* depSyncLock.withPermits(1)(
-      Effect.gen(function* () {
-        depWatcher.refreshDirs();
-        const plugins = yield* readApprovalPluginFlags();
-        const nowMs = yield* Clock.currentTimeMillis;
-        const desiredByHoldKey: Map<string, DesiredDepHold> = plugins.shipQueue
-          ? collectDesiredDepHolds(queueRoot, nowMs)
-          : new Map();
-
-        for (const [holdKey, tracked] of trackedDepsByHoldKey.entries()) {
-          const stillPending = yield* isRuntimeRequestPending(
-            tracked.threadId,
-            tracked.nativeRequestId,
-          );
-          if (!stillPending) {
-            trackedDepsByHoldKey.delete(holdKey);
-            trackedDepsByNativeId.delete(tracked.nativeRequestId);
-            continue;
-          }
-          const desired = desiredByHoldKey.get(holdKey);
-          if (desired) {
-            const upgradedThread =
-              tracked.threadId === SYSTEM_APPROVALS_THREAD_ID && desired.requestedThreadId
-                ? yield* resolver.resolveTargetThread(desired.requestedThreadId)
-                : null;
-            if (!upgradedThread || upgradedThread === tracked.threadId) {
-              if (
-                tracked.expiresAtIso !== desired.expiresAtIso &&
-                trackedDepsByNativeId.get(tracked.nativeRequestId) === tracked
-              ) {
-                const presented = presentDepHoldRequest(
-                  desired.hold,
-                  nowMs,
-                  tracked.nativeRequestId,
-                  desired.expiresAtIso,
-                  { allowBranchUpgrade: tracked.threadId !== SYSTEM_APPROVALS_THREAD_ID },
-                );
-                const updated: TrackedDepApproval = {
-                  ...tracked,
-                  hold: desired.hold,
-                  expiresAtIso: desired.expiresAtIso,
-                  canApprove: presented.canApprove,
-                  canReject: presented.canReject,
-                  offeredDecisions: new Set(presented.spec.options.map((opt) => opt.decision)),
-                };
-                trackedDepsByHoldKey.set(holdKey, updated);
-                trackedDepsByNativeId.set(tracked.nativeRequestId, updated);
-                yield* dispatchOpenApproval(
-                  tracked.threadId,
-                  `refresh-dep-${desired.hold.repo}`,
-                  presented.spec,
-                ).pipe(Effect.ignore);
-              }
-              continue;
-            }
-          }
-          trackedDepsByHoldKey.delete(holdKey);
-          trackedDepsByNativeId.delete(tracked.nativeRequestId);
-          yield* threads
-            .dispatch({
-              type: "server_approval.close",
-              commandId: yield* nextCommandId(`close-dep-${tracked.hold.repo}`),
-              threadId: tracked.threadId,
-              requestId: tracked.nativeRequestId,
-              status: "resolved",
-            })
-            .pipe(Effect.ignore);
-        }
-
-        for (const [handledKey, handledJobIds] of handledBranchUpgradeHolds.entries()) {
-          const desired = desiredByHoldKey.get(handledKey);
-          if (!desired || desired.matchingJobIds.some((id) => !handledJobIds.has(id))) {
-            handledBranchUpgradeHolds.delete(handledKey);
-          }
-        }
-
-        for (const [holdKey, desired] of desiredByHoldKey.entries()) {
-          if (
-            trackedDepsByHoldKey.has(holdKey) ||
-            handledBranchUpgradeHolds.has(holdKey) ||
-            inFlightDepHolds.has(holdKey)
-          ) {
-            continue;
-          }
-          const threadId = yield* resolver.resolveTargetThread(desired.requestedThreadId);
-          if (
-            threadId === null ||
-            trackedDepsByHoldKey.has(holdKey) ||
-            handledBranchUpgradeHolds.has(holdKey) ||
-            inFlightDepHolds.has(holdKey)
-          ) {
-            continue;
-          }
-          depOpenSeq += 1;
-          const nativeId = RuntimeRequestId.make(`${holdKey}:${bootTag}:${depOpenSeq}`);
-          const presented = presentDepHoldRequest(
-            desired.hold,
-            nowMs,
-            nativeId,
-            desired.expiresAtIso,
-            { allowBranchUpgrade: threadId !== SYSTEM_APPROVALS_THREAD_ID },
-          );
-          const tracked: TrackedDepApproval = {
-            holdKey,
-            nativeRequestId: nativeId,
-            threadId,
-            hold: desired.hold,
-            expiresAtIso: desired.expiresAtIso,
-            canApprove: presented.canApprove,
-            canReject: presented.canReject,
-            offeredDecisions: new Set(presented.spec.options.map((opt) => opt.decision)),
-          };
-          trackedDepsByHoldKey.set(holdKey, tracked);
-          trackedDepsByNativeId.set(nativeId, tracked);
-          yield* dispatchOpenApproval(
-            threadId,
-            `open-dep-${desired.hold.repo}`,
-            presented.spec,
-          ).pipe(
-            Effect.catch((err) => {
-              trackedDepsByHoldKey.delete(holdKey);
-              trackedDepsByNativeId.delete(nativeId);
-              return Effect.logWarning("Failed to open native dep hold approval", {
-                repo: desired.hold.repo,
-                threadId,
-                err,
-              });
-            }),
-          );
-        }
-      }),
-    );
-  });
-
-  const depWatcher = watchShipQueueDepDirs(queueRoot, () => {
+  const jobsWatcher = watchShipQueueJobsDir(queueRoot, () => {
     runFork(reconcileTrackedGuardsEffect().pipe(Effect.ignore));
-    runFork(syncDepHoldsEffect().pipe(Effect.ignore));
   });
 
   const reopenGuardIfStillPending = Effect.fn("ServerApprovalBridge.reopenGuard")(function* (
@@ -414,45 +303,17 @@ export const startServerApprovalBridge = Effect.fn("ServerApprovalBridge.start")
         reopenGuardIfStillPending,
       });
     }
-
-    const trackedDep = trackedDepsByNativeId.get(respondInput.requestId);
-    if (!trackedDep) return;
-    inFlightDepHolds.add(trackedDep.holdKey);
-    trackedDepsByNativeId.delete(respondInput.requestId);
-    trackedDepsByHoldKey.delete(trackedDep.holdKey);
-    let keepInFlightForBackgroundScan = false;
-    const releaseInFlight = () => {
-      inFlightDepHolds.delete(trackedDep.holdKey);
-      depWatcher.trigger();
-    };
-
-    yield* respondToTrackedDepApproval({
-      queueRoot,
-      broker: input.broker,
-      threads,
-      trackedDep,
-      threadId: respondInput.threadId,
-      nativeRequestId: respondInput.requestId,
-      decision,
-      approvedVia,
-      onBranchUpgradeHandled: (key, jobIds) => handledBranchUpgradeHolds.set(key, new Set(jobIds)),
-      onBackgroundScanStart: () => {
-        keepInFlightForBackgroundScan = true;
-        return releaseInFlight;
-      },
-      onSync: depWatcher.trigger,
-      runFork: (effect) => {
-        runFork(effect.pipe(Effect.ignore));
-      },
-    }).pipe(
-      Effect.ensuring(
-        Effect.sync(() => {
-          if (!keepInFlightForBackgroundScan) {
-            releaseInFlight();
-          }
-        }),
-      ),
-    );
+    if (respondInput.requestId.startsWith(LEGACY_DEP_REQUEST_PREFIX)) {
+      yield* threads
+        .dispatch({
+          type: "server_approval.close",
+          commandId: yield* nextCommandId("dismiss-legacy-dep-click"),
+          threadId: respondInput.threadId,
+          requestId: respondInput.requestId,
+          status: "cancelled",
+        })
+        .pipe(Effect.ignore);
+    }
   });
 
   const unregisterResponder =
@@ -470,12 +331,8 @@ export const startServerApprovalBridge = Effect.fn("ServerApprovalBridge.start")
     }
   });
 
-  const reconcileNow = Effect.all(
-    [reconcileTrackedGuardsEffect().pipe(Effect.ignore), syncDepHoldsEffect().pipe(Effect.ignore)],
-    { concurrency: "unbounded" },
-  ).pipe(Effect.asVoid);
+  const reconcileNow = reconcileTrackedGuardsEffect().pipe(Effect.ignore, Effect.asVoid);
 
-  // Wait for startup recovery, reconcile immediately, then repeat every 15s until scope closes.
   yield* awaitStartupReady.pipe(
     Effect.andThen(reconcileNow.pipe(Effect.repeat(Schedule.spaced("15 seconds")))),
     Effect.forkScoped,
@@ -485,12 +342,11 @@ export const startServerApprovalBridge = Effect.fn("ServerApprovalBridge.start")
     Effect.sync(() => {
       unregisterResponder();
       unsubscribeBroker();
-      depWatcher.close();
+      jobsWatcher.close();
     }),
   );
 
   return {
-    syncDepHolds: depWatcher.trigger,
     reconcileNow,
   } satisfies ServerApprovalBridgeHandle;
 });

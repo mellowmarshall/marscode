@@ -1,7 +1,6 @@
 // Native Ship Queue HTTP routes (status, cancel) and periodic Scheduler jobs backed directly by `@t3tools/ship-queue`.
 import { resolveQueueRoot } from "@t3tools/ship-queue/cli";
 import { runDueDepAutoUpdates } from "@t3tools/ship-queue/depsAutoUpdate";
-import { scanDueDepsRepos } from "@t3tools/ship-queue/depsScan";
 import { reconcileDueToolDrift } from "@t3tools/ship-queue/toolDriftReconcile";
 import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
@@ -57,23 +56,10 @@ export const registerShipQueueDepsScheduler = Effect.fn(
     : Effect.succeed(true);
   const queueRoot = queueRootOverride ?? resolveQueueRoot(process.env);
   yield* schedulerOpt.value.register(
-    "ship-queue-deps-scan",
+    "ship-queue-deps-auto-update",
     Effect.flatMap(isEnabled, (enabled) =>
       enabled
-        ? Effect.promise(() => scanDueDepsRepos({ queueRoot })).pipe(Effect.asVoid)
-        : Effect.void,
-    ),
-  );
-  yield* schedulerOpt.value.register(
-    "ship-queue-deps-prepare",
-    Effect.flatMap(isEnabled, (enabled) =>
-      enabled
-        ? Effect.promise(() =>
-            runDueDepAutoUpdates({
-              queueRoot,
-              ...(broker ? { onJobSubmitted: (j) => broker.bindSystemJob(j) } : {}),
-            }),
-          ).pipe(Effect.asVoid)
+        ? Effect.promise(() => runDueDepAutoUpdates({ queueRoot })).pipe(Effect.asVoid)
         : Effect.void,
     ),
   );

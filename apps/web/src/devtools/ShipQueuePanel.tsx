@@ -1,7 +1,6 @@
 /** DevDeck-style Ship Queue panel embedded in T3's Issues page (`Issues | Ship Queue`). */
 import { lazy, Suspense, useDeferredValue, useState } from "react";
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
-import { useNavigate } from "@tanstack/react-router";
+import type { EnvironmentId } from "@t3tools/contracts";
 import { T, Var, useGT } from "gt-react";
 import { InboxIcon, RefreshCwIcon, SearchIcon } from "lucide-react";
 
@@ -16,11 +15,6 @@ import {
 } from "../components/ui/select";
 import "./devtoolsSurface.css";
 import type { ShipQueueJob } from "./devtoolsShipQueueTypes";
-import {
-  findActionableDepHoldForJob,
-  refreshSharedShipQueueDeps,
-  useSharedShipQueueDeps,
-} from "./devtoolsDepsStore";
 import { DevtoolsErrorBoundary } from "./DevtoolsErrorBoundary";
 import { DevtoolsStateBanner } from "./DevtoolsStateBanner";
 import type { JobCernoVerdict } from "./jobs/jobTypes";
@@ -36,13 +30,11 @@ import {
   SHIP_QUEUE_WIDE_ONLY,
   ShipQueueTableRow,
 } from "./ShipQueueTableRow";
-import { ShipQueueDepsStrip } from "./ShipQueueDepsStrip";
 
 const ShipQueueLogModal = lazy(() => import("./ShipQueueLogModal"));
 
 function ShipQueuePanelInner({ environmentId }: { readonly environmentId: EnvironmentId | null }) {
   const gt = useGT();
-  const navigate = useNavigate();
   const jobsState = useSharedJobs(environmentId);
   const [repoFilter, setRepoFilter] = useState<string>("all");
   const [query, setQuery] = useState("");
@@ -70,8 +62,6 @@ function ShipQueuePanelInner({ environmentId }: { readonly environmentId: Enviro
     }
     return [j.shipJob];
   });
-  const depsState = useSharedShipQueueDeps(environmentId, !jobsState.unsupported);
-  const depsRepos = depsState.payload?.repos ?? [];
 
   const repos = Array.from(
     new Set(shipJobs.map((j) => j.repo).filter(Boolean) as string[]),
@@ -112,14 +102,6 @@ function ShipQueuePanelInner({ environmentId }: { readonly environmentId: Enviro
     } else {
       void refreshSharedJobs(environmentId);
     }
-  };
-
-  const handleOpenThread = (threadId: ThreadId) => {
-    if (!environmentId) return;
-    void navigate({
-      to: "/$environmentId/$threadId",
-      params: { environmentId, threadId },
-    });
   };
 
   if (!environmentId) {
@@ -195,7 +177,6 @@ function ShipQueuePanelInner({ environmentId }: { readonly environmentId: Enviro
           variant="ghost"
           onClick={() => {
             void refreshSharedJobs(environmentId);
-            refreshSharedShipQueueDeps(environmentId);
           }}
         >
           <RefreshCwIcon className="size-3" />
@@ -217,18 +198,9 @@ function ShipQueuePanelInner({ environmentId }: { readonly environmentId: Enviro
           onRetry={() => {
             setActionError(null);
             void refreshSharedJobs(environmentId);
-            refreshSharedShipQueueDeps(environmentId);
           }}
         />
       ) : null}
-
-      <ShipQueueDepsStrip
-        environmentId={environmentId}
-        repos={depsRepos}
-        scanningRepos={depsState.scanningRepos}
-        decidingRepos={depsState.decidingRepos}
-        onError={setActionError}
-      />
 
       <div className="@container/sq overflow-hidden rounded-xl border border-border bg-card shadow-xs inset-shadow-2xs inset-shadow-foreground/8">
         <div
@@ -299,15 +271,10 @@ function ShipQueuePanelInner({ environmentId }: { readonly environmentId: Enviro
                   const id = job.id
                     ? String(job.id)
                     : `${job.repo ?? "repo"}:${job.branch ?? "job"}:${job.submitted_at ?? idx}`;
-                  const depHold = job.thread_id
-                    ? findActionableDepHoldForJob(job, depsRepos)
-                    : null;
                   return (
                     <ShipQueueTableRow
                       key={id}
                       job={job}
-                      environmentId={environmentId}
-                      depHeld={depHold !== null}
                       cerno={cernoByRowId.get(id)}
                       anomaly={anomalyByRowId.get(id)}
                       expanded={expandedId === id}
@@ -317,7 +284,6 @@ function ShipQueuePanelInner({ environmentId }: { readonly environmentId: Enviro
                         job.id ? () => setLogModalTarget({ id: String(job.id), job }) : undefined
                       }
                       onCancel={() => job.id && void handleCancel(job.id)}
-                      onOpenThread={handleOpenThread}
                     />
                   );
                 })}
@@ -342,7 +308,6 @@ function ShipQueuePanelInner({ environmentId }: { readonly environmentId: Enviro
                     <ShipQueueTableRow
                       key={id}
                       job={job}
-                      environmentId={environmentId}
                       expanded={expandedId === id}
                       cancelling={cancellingId === id}
                       onToggleExpand={() => setExpandedId((cur) => (cur === id ? null : id))}
@@ -350,7 +315,6 @@ function ShipQueuePanelInner({ environmentId }: { readonly environmentId: Enviro
                         job.id ? () => setLogModalTarget({ id: String(job.id), job }) : undefined
                       }
                       onCancel={() => job.id && void handleCancel(job.id)}
-                      onOpenThread={handleOpenThread}
                     />
                   );
                 })}

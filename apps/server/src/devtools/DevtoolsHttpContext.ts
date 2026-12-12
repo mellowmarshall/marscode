@@ -136,7 +136,6 @@ export function requiredScopesForJsonRoute(
   }
   if (
     subPath === "/capabilities" ||
-    subPath === "/approvals/pending" ||
     subPath === "/config/resolved" ||
     subPath === "/fleet/self" ||
     subPath === "/jobs" ||

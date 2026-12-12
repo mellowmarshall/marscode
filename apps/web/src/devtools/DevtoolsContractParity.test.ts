@@ -112,13 +112,7 @@ describe("Devtools web contract parity", () => {
     expect(hostHasGpuTelemetry(hostMac)).toBe(true);
   });
 
-  it("matches server/DevDeck POST payloads for dependency decisions and CI host toggles", () => {
-    const depsStripSrc = NodeFS.readFileSync(
-      NodePath.resolve(import.meta.dirname, "ShipQueueDepsStrip.tsx"),
-      "utf8",
-    );
-    expect(depsStripSrc).toContain('kind: "dep", action: decision');
-
+  it("matches server/DevDeck POST payloads for CI host toggles", () => {
     const fleetMachinesSrc = NodeFS.readFileSync(
       NodePath.resolve(import.meta.dirname, "FleetMachinesView.tsx"),
       "utf8",

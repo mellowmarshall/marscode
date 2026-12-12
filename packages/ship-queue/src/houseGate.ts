@@ -18,7 +18,6 @@ import {
   type PlaybookDeclarationApprovalDecision,
 } from "@t3tools/playbook/checks";
 
-import { isJobAdvisoriesDeferred } from "./depsGateEval.ts";
 import {
   GITLEAKS_LEAKS_EXIT,
   resolveHouseGitleaksConfig,
@@ -406,6 +405,15 @@ export async function houseStages(
     ranSecretScanEarly = true;
   }
 
+  if (preInspect && job.auto_deps) {
+    appendLog(
+      deps.root,
+      job.id,
+      `auto-deps touched protected paths (${preInspect.protected_paths.join(", ")}); failing without owner modal`,
+    );
+    return { kind: "fail", reason: "auto_deps_protected_diff" };
+  }
+
   const protectedDiff = await checkProtectedDiffStage(deps, job, onto, tipSha, {
     bundle: preInspect,
   });
@@ -443,32 +451,16 @@ export async function houseStages(
     });
     if (osv.log) appendLog(deps.root, job.id, osv.log);
     if (osv.kind === "fail") {
+      if (job.auto_deps) {
+        return { kind: "fail", reason: osv.reason };
+      }
       if (osv.advisories && osv.advisories.length > 0) {
-        const nowEpoch = Math.floor(Date.parse(deps.clock.now()) / 1000);
-        if (
-          await isJobAdvisoriesDeferred({
-            queueRoot: deps.root,
-            repo: job.repo,
-            worktree: job.worktree,
-            commitRef: tipSha ?? "HEAD",
-            advisories: osv.advisories,
-            run: deps.run,
-            nowEpochSec: Number.isFinite(nowEpoch) ? () => nowEpoch : undefined,
-          })
-        ) {
-          appendLog(
-            deps.root,
-            job.id,
-            `OSV advisories covered by active 24h dependency defer: ${osv.advisories.join(", ")}`,
-          );
+        const waiver = await checkOrRequestOsvWaiver(deps, job, osv.advisories);
+        if (waiver.kind === "action") return waiver.result;
+        if (waiver.kind === "waived") {
+          // Owner waived every blocking advisory; continue to hygiene.
         } else {
-          const waiver = await checkOrRequestOsvWaiver(deps, job, osv.advisories);
-          if (waiver.kind === "action") return waiver.result;
-          if (waiver.kind === "waived") {
-            // Owner waived every blocking advisory; continue to hygiene.
-          } else {
-            return { kind: "fail", reason: osv.reason };
-          }
+          return { kind: "fail", reason: osv.reason };
         }
       } else {
         return { kind: "fail", reason: osv.reason };

@@ -106,7 +106,6 @@ export const makeHandler = Effect.fn("DevtoolsHttp.makeHandler")(function* (
   nativeFleet?: NativeFleetService,
   shipQueueGate?: PluginStreamAbortGate,
   hostGuardsGate?: PluginStreamAbortGate,
-  onDepChanged?: () => void,
 ) {
   const request = yield* HttpServerRequest.HttpServerRequest;
   const url = requestUrl(request);
@@ -193,8 +192,6 @@ export const makeHandler = Effect.fn("DevtoolsHttp.makeHandler")(function* (
     jsonResponse,
     readJsonBody,
     session,
-    shipQueueRootOverride,
-    onDepChanged,
   });
   if (guardResponse !== null) return guardResponse;
 
@@ -316,7 +313,7 @@ export function makeLayer(deps: DevtoolsDeps = {}) {
       const shouldStart = deps.startBroker ?? shouldAutoStartBroker(pathSvc, serverConfig);
       yield* startGuardMergeInvalidation({ broker, pullRequestSvc });
       yield* startSecurityModalTracking(broker);
-      const approvalBridge = yield* startServerApprovalBridge({ broker });
+      yield* startServerApprovalBridge({ broker });
       const nativeFleet = yield* makeNativeFleetFromContext({
         override: deps.nativeFleet,
         enableBackground: shouldStart,
@@ -356,7 +353,6 @@ export function makeLayer(deps: DevtoolsDeps = {}) {
           nativeFleet,
           shipQueueGate,
           hostGuardsGate,
-          approvalBridge?.syncDepHolds,
         ).pipe(
           Effect.catchDefect((defect) =>
             Effect.logError("DevtoolsHttp unhandled defect", defect).pipe(

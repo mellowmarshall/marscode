@@ -8,7 +8,6 @@ import { requestGuardGrant, useGuardGrant } from "@t3tools/guard-protocol/client
 import { argvSha256, canonicalProtectedDiffSha256 } from "@t3tools/guard-protocol/digests";
 import { parsePlanEntries } from "@t3tools/guard-protocol/plan";
 import type { GuardBrokerEvent } from "@t3tools/guard-protocol/protocol";
-import { makeGuardProtocolOwnerApproval } from "@t3tools/ship-queue/depsRollback";
 import { protectedDiffDigest } from "@t3tools/ship-queue/houseGate";
 import { createJob } from "@t3tools/ship-queue/jobStore";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
@@ -658,48 +657,6 @@ describe("GuardGrantBroker owner approvals", () => {
     Object.assign(peer, { threadId: "", pid: workerPid });
     expect((await ask({ job_id: jobId })).ok).toBe(false);
     expect((await ask({ job_id: jobId, op: "use" })).ok).toBe(false);
-  });
-  it("spends a dependency decision's owner approval instead of only reading it", async () => {
-    const { broker, socketPath, dir, nextPending } = await startBroker();
-    const approve = makeGuardProtocolOwnerApproval({ socketPath });
-    const command = [
-      "ship-queue",
-      "deps",
-      "decide",
-      "example-org/example-repo:1",
-      "approve",
-      "f".repeat(64),
-    ];
-    const input = {
-      action: "decide" as const,
-      reportId: "example-org/example-repo:1",
-      repo: "example-org/example-repo",
-      decision: "approve" as const,
-      reportDigest: "f".repeat(64),
-      command,
-      cwd: dir,
-      reason: "the owner approved this update",
-      threadId: "thread-a",
-    };
-    const preReq = await rpc(socketPath, {
-      v: 2,
-      op: "request",
-      wait: false,
-      guard: "owner-check",
-      command,
-      cwd: dir,
-      thread_id: "thread-a",
-    });
-    expect(preReq.ok).toBe(true);
-    expect(broker.resolveRequest(String(preReq.request_id), { decision: "approve" }).found).toBe(
-      true,
-    );
-    expect(await approve(input)).toMatchObject({ ok: true });
-    // The grant is spent: a second decision has to ask the owner again.
-    const pending = nextPending();
-    const second = approve(input);
-    broker.resolveRequest(await pending, { decision: "deny", reason: "already decided" });
-    expect((await second).ok).toBe(false);
   });
 
   it("upgrades an eligible single-command refusal to a worktree-scoped 30m task grant and isolates sibling worktrees", async () => {

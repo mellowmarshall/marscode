@@ -1,4 +1,4 @@
-/** Wire types for Ship Queue status and dependency-update payloads from `/api/devtools/*`. */
+/** Wire types for Ship Queue status payloads from `/api/devtools/*`. */
 
 export interface ShipQueueRouteInfo {
   readonly host?: string;
@@ -55,7 +55,6 @@ export interface ShipQueueJob {
   readonly waiting_for?: string;
   readonly waiting_since?: string;
   readonly action_expires_at?: string;
-  readonly deps_expires_at?: string;
   readonly ci_lease?: { readonly host?: string } | null;
   readonly ci_wait?: { readonly reason?: string } | null;
   readonly challenged_tip?: string;
@@ -79,59 +78,4 @@ export interface ShipQueueStatusPayload {
   readonly total_count?: number;
   readonly upgrade_pending?: string;
   readonly jobs?: ReadonlyArray<ShipQueueJob>;
-}
-
-export interface ShipQueueDepVulnerabilitySummary {
-  readonly id: string;
-  readonly aliases?: ReadonlyArray<string>;
-  readonly packageName: string;
-  readonly packageVersion: string;
-  readonly ecosystem: string;
-  readonly sourcePath: string;
-  readonly maxSeverity?: string;
-  readonly summary?: string;
-}
-
-export interface ShipQueueDepUpdateSummary {
-  readonly packageFile: string;
-  readonly depName: string;
-  readonly currentValue: string;
-  readonly newValue: string;
-  readonly releaseTimestamp: string | null;
-  readonly isVulnerabilityAlert?: boolean;
-}
-
-export interface ShipQueueDepRepoSummary {
-  readonly repo: string;
-  readonly reportId: string | null;
-  readonly reportScope?: "main" | "checkout";
-  readonly checkoutPath?: string;
-  readonly status: string;
-  readonly scannedAt: number | null;
-  readonly active: boolean;
-  readonly holding: boolean;
-  readonly exempt?: boolean;
-  readonly pendingCount: number;
-  readonly waitingCount: number;
-  readonly heldCount: number;
-  readonly failedCount: number;
-  readonly vulnerabilityCount?: number;
-  readonly vulnerabilities?: ReadonlyArray<ShipQueueDepVulnerabilitySummary>;
-  readonly attemptId: string | null;
-  readonly attemptStatus: string | null;
-  readonly attemptAuto?: boolean;
-  readonly attemptReportId?: string | null;
-  readonly attemptWorktree?: string | null;
-  readonly attemptBranch?: string | null;
-  readonly attemptError?: string | null;
-  readonly decisionKind: string | null;
-  readonly decisionUntil: number | null;
-  readonly error: string | null;
-  readonly updates: ReadonlyArray<ShipQueueDepUpdateSummary>;
-  readonly checkoutHolds?: ReadonlyArray<ShipQueueDepRepoSummary>;
-}
-
-export interface ShipQueueDepsPayload {
-  readonly queueRoot?: string;
-  readonly repos: ReadonlyArray<ShipQueueDepRepoSummary>;
 }

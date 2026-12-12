@@ -1121,14 +1121,14 @@ describe("DevtoolsHttp routes", () => {
           nativeFleet,
         );
 
-        // Maintenance-only scope cannot respond to approvals or run playbook code
-        const maintainRespond = yield* runHandler(handler, {
+        // Maintenance-only scope cannot mutate host-guard exceptions or run playbook code
+        const maintainExceptions = yield* runHandler(handler, {
           method: "POST",
-          url: "/api/devtools/approvals/respond",
-          body: { kind: "guard", requestId: "t3r_fake", decision: "approve" },
+          url: "/api/devtools/guards/exceptions",
+          body: { repo: "example", section: "hygiene", enabled: true },
           scopes: [AuthOrchestrationReadScope, AuthEnvironmentMaintainScope],
         });
-        expect(maintainRespond.status).toBe(403);
+        expect(maintainExceptions.status).toBe(403);
 
         const maintainPlaybook = yield* runHandler(handler, {
           method: "POST",
@@ -1139,14 +1139,14 @@ describe("DevtoolsHttp routes", () => {
         });
         expect(maintainPlaybook.status).toBe(403);
 
-        // Peer-link subjects cannot approve host-guard overrides even with wide scopes
-        const peerLinkRespond = yield* runHandler(handler, {
+        // Peer-link subjects cannot mutate host-guard exceptions even with wide scopes
+        const peerLinkExceptions = yield* runHandler(handler, {
           method: "POST",
-          url: "/api/devtools/approvals/respond",
-          body: { kind: "guard", requestId: "t3r_fake", decision: "approve" },
+          url: "/api/devtools/guards/exceptions",
+          body: { repo: "example", section: "hygiene", enabled: true },
           subject: "peer-link:full-access",
         });
-        expect(peerLinkRespond.status).toBe(403);
+        expect(peerLinkExceptions.status).toBe(403);
 
         // Orchestration-read-only scope cannot read DevDeck process command lines or multiplexed guards topic
         const readOnlyDevdeck = yield* runHandler(handler, {
@@ -1645,8 +1645,8 @@ describe("DevtoolsHttp routes", () => {
         expect(forbiddenGrants.status).toBe(403);
         const forbiddenPost = yield* runHandler(handler, {
           method: "POST",
-          url: "/api/devtools/approvals/respond",
-          body: { kind: "guard", requestId: "t3r_1", decision: "approve" },
+          url: "/api/devtools/guards/exceptions",
+          body: { repo: "example", section: "hygiene", enabled: true },
           scopes: [AuthOrchestrationReadScope],
         });
         expect(forbiddenPost.status).toBe(403);
@@ -1654,24 +1654,15 @@ describe("DevtoolsHttp routes", () => {
         // Chunked body >64KB must return 413
         const chunkedTooLarge = yield* runHandler(handler, {
           method: "POST",
-          url: "/api/devtools/approvals/respond",
+          url: "/api/devtools/guards/exceptions",
           rawBody: JSON.stringify({
-            kind: "guard",
-            requestId: "t3r_1",
-            decision: "approve",
+            repo: "example",
+            section: "hygiene",
             reason: "a".repeat(70 * 1024),
           }),
           omitContentLength: true,
         });
         expect(chunkedTooLarge.status).toBe(413);
-
-        // Invalid requestId returns 400 (never 500)
-        const badGuard = yield* runHandler(handler, {
-          method: "POST",
-          url: "/api/devtools/approvals/respond",
-          body: { kind: "guard", requestId: "../bad", decision: "approve" },
-        });
-        expect(badGuard.status).toBe(400);
 
         // Playbook rejects unregistered workspace with 403
         const badWorkspace = yield* runHandler(handler, {
@@ -1769,26 +1760,19 @@ describe("DevtoolsHttp routes", () => {
         expect(added.type).toBe("pending_added");
         expect(yield* Effect.promise(() => readData())).toContain('"type":"pending_added"');
 
-        // Host guard approvals are resolved exclusively through native OrchestrationV2; HTTP /approvals/pending exposes deps only
+        // Legacy HTTP /approvals/* endpoints are retired (guard approvals run via OrchestrationV2; dep holds were removed).
         const pendingRes = yield* runHandler(handler, {
           method: "GET",
           url: "/api/devtools/approvals/pending",
         });
-        expect(pendingRes.status).toBe(200);
-        expect((pendingRes.json as { pending?: unknown }).pending).toBeUndefined();
+        expect(pendingRes.status).toBe(404);
 
-        // HTTP /approvals/respond refuses kind="guard"
         const guardHttpRes = yield* runHandler(handler, {
           method: "POST",
           url: "/api/devtools/approvals/respond",
-          body: {
-            kind: "guard",
-            requestId: broker.listPending()[0]!.requestId,
-            decision: "deny",
-            reason: "nope",
-          },
+          body: { kind: "guard", requestId: broker.listPending()[0]!.requestId, decision: "deny" },
         });
-        expect(guardHttpRes.status).toBe(400);
+        expect(guardHttpRes.status).toBe(404);
 
         const resolved = broker.resolveRequest(broker.listPending()[0]!.requestId, {
           decision: "deny",
@@ -2085,232 +2069,27 @@ describe("DevtoolsHttp routes", () => {
     }),
   );
 
-  it.effect(
-    "serves unified GET /approvals/pending and enforces human-only auth and validation on POST /approvals/respond dep actions",
-    () =>
-      Effect.gen(function* () {
-        const dir = mkTempDir("t3-sq-deps-");
-        const createdSec = 1_795_000_000;
+  it.effect("returns 404 for retired devdeck start and dep approval routes", () =>
+    Effect.gen(function* () {
+      const dir = mkTempDir("t3-sq-retired-");
+      const broker = new GuardGrantBroker();
+      const registry = JobRegistry.makeJobRegistry({ enableShipBridge: false });
+      yield* Effect.addFinalizer(() => Effect.promise(() => registry.dispose()));
+      const handler = DevtoolsHttp.makeHandler(broker, registry, undefined, dir);
 
-        // 1) Active holding repo with concrete package updates
-        NodeFS.mkdirSync(NodePath.join(dir, "dependencies", "project-c"), { recursive: true });
-        NodeFS.writeFileSync(
-          NodePath.join(dir, "dependencies", "project-c", "state.json"),
-          JSON.stringify({
-            holding: true,
-            report: {
-              id: "project-c:abc123",
-              status: "pending",
-              created: createdSec - 60,
-              updates: [
-                {
-                  packageFile: "Cargo.toml",
-                  depName: "serde",
-                  currentValue: "1.0.210",
-                  newValue: "1.0.215",
-                },
-              ],
-              waiting: [{ depName: "tokio" }],
-              held: [],
-              incomplete: [],
-            },
-          }),
-        );
+      const retiredStart = yield* runHandler(handler, {
+        method: "POST",
+        url: "/api/devtools/devdeck/start",
+        body: {},
+      });
+      expect(retiredStart.status).toBe(404);
 
-        // 2) Inactive onboarding repo (not blocking shipping)
-        NodeFS.mkdirSync(NodePath.join(dir, "dependencies", "project-b"), { recursive: true });
-        NodeFS.writeFileSync(
-          NodePath.join(dir, "dependencies", "project-b", "state.json"),
-          JSON.stringify({
-            holding: false,
-            report: {
-              id: "project-b:def456",
-              status: "pending",
-              created: createdSec - 120,
-              updates: [
-                {
-                  packageFile: "package.json",
-                  depName: "vite",
-                  currentValue: "^6.0.0",
-                  newValue: "^6.0.0",
-                  currentVersion: "6.0.1",
-                  newVersion: "6.1.0",
-                },
-              ],
-              held: [{ depName: "react" }],
-              incomplete: [{ manager: "cargo" }],
-            },
-          }),
-        );
-
-        // 3) Superseded merged attempt report
-        NodeFS.mkdirSync(NodePath.join(dir, "dependencies", "devtools"), { recursive: true });
-        NodeFS.writeFileSync(
-          NodePath.join(dir, "dependencies", "devtools", "state.json"),
-          JSON.stringify({
-            holding: true,
-            report: {
-              id: "devtools:old1",
-              status: "pending",
-              created: createdSec - 60,
-              updates: [{ packageFile: "go.mod", depName: "x", currentValue: "1", newValue: "2" }],
-            },
-            attempt: {
-              id: "devtools:att1",
-              status: "merged",
-              report: { id: "devtools:old1" },
-            },
-          }),
-        );
-
-        const broker = new GuardGrantBroker();
-        const registry = JobRegistry.makeJobRegistry({ enableShipBridge: false });
-        yield* Effect.addFinalizer(() => Effect.promise(() => registry.dispose()));
-        const handler = DevtoolsHttp.makeHandler(broker, registry, undefined, dir);
-
-        const listRes = yield* runHandler(handler, {
-          method: "GET",
-          url: "/api/devtools/approvals/pending",
-          scopes: [AuthOrchestrationReadScope],
-        });
-        expect(listRes.status).toBe(200);
-        const listJson = (
-          listRes.json as {
-            deps: {
-              repos: Array<{
-                repo: string;
-                holding: boolean;
-                active: boolean;
-                status: string;
-                pendingCount: number;
-                waitingCount: number;
-                heldCount: number;
-                failedCount: number;
-                updates: Array<{ depName: string; currentValue: string; newValue: string }>;
-              }>;
-            };
-          }
-        ).deps;
-        expect(listJson.repos.map((r) => r.repo)).toEqual(["devtools", "project-b", "project-c"]);
-        const projectC = listJson.repos.find((r) => r.repo === "project-c")!;
-        expect(projectC.holding).toBe(true);
-        expect(projectC.pendingCount).toBe(1);
-        expect(projectC.waitingCount).toBe(1);
-        expect(projectC.updates[0]).toMatchObject({
-          depName: "serde",
-          currentValue: "1.0.210",
-          newValue: "1.0.215",
-        });
-
-        const projectB = listJson.repos.find((r) => r.repo === "project-b")!;
-        expect(projectB.active).toBe(false);
-        expect(projectB.holding).toBe(false);
-        expect(projectB.heldCount).toBe(1);
-        expect(projectB.failedCount).toBe(1);
-        expect(projectB.updates[0]).toMatchObject({
-          depName: "vite",
-          currentValue: "6.0.1",
-          newValue: "6.1.0",
-        });
-
-        const devtools = listJson.repos.find((r) => r.repo === "devtools")!;
-        expect(devtools.status).toBe("superseded");
-        expect(devtools.pendingCount).toBe(0);
-        expect(devtools.updates).toEqual([]);
-
-        // MCP / peer-link callers are rejected from dep decisions on /approvals/respond
-        const mcpRes = yield* runHandler(handler, {
-          method: "POST",
-          url: "/api/devtools/approvals/respond",
-          subject: "mcp-agent",
-          body: { kind: "dep", action: "reject", repo: "project-c", reportId: "project-c:abc123" },
-        });
-        expect(mcpRes.status).toBe(403);
-
-        const peerRes = yield* runHandler(handler, {
-          method: "POST",
-          url: "/api/devtools/approvals/respond",
-          subject: "peer-link:remote",
-          body: { kind: "dep", action: "approve", repo: "project-c", reportId: "project-c:abc123" },
-        });
-        expect(peerRes.status).toBe(403);
-
-        // Missing AuthAccessWriteScope is rejected
-        const narrowScopeRes = yield* runHandler(handler, {
-          method: "POST",
-          url: "/api/devtools/approvals/respond",
-          scopes: [AuthTerminalOperateScope],
-          body: { kind: "dep", action: "reject", repo: "project-c", reportId: "project-c:abc123" },
-        });
-        expect(narrowScopeRes.status).toBe(403);
-
-        // Input validation & offline broker fail closed
-        const badReport = yield* runHandler(handler, {
-          method: "POST",
-          url: "/api/devtools/approvals/respond",
-          body: { kind: "dep", action: "reject", repo: "project-c", reportId: "../bad" },
-        });
-        expect(badReport.status).toBe(400);
-
-        const badDecision = yield* runHandler(handler, {
-          method: "POST",
-          url: "/api/devtools/approvals/respond",
-          body: { kind: "dep", action: "merge", repo: "project-c", reportId: "project-c:abc123" },
-        });
-        expect(badDecision.status).toBe(400);
-
-        const brokerOff = yield* runHandler(handler, {
-          method: "POST",
-          url: "/api/devtools/approvals/respond",
-          body: { kind: "dep", action: "reject", repo: "project-c", reportId: "project-c:abc123" },
-        });
-        expect(brokerOff.status).toBe(503);
-
-        // dep scan validation & scope checks on /approvals/respond
-        const scanNoScope = yield* runHandler(handler, {
-          method: "POST",
-          url: "/api/devtools/approvals/respond",
-          scopes: [AuthOrchestrationReadScope],
-          body: { kind: "dep", action: "scan", repo: "project-c" },
-        });
-        expect(scanNoScope.status).toBe(403);
-
-        const scanBadRepo = yield* runHandler(handler, {
-          method: "POST",
-          url: "/api/devtools/approvals/respond",
-          body: { kind: "dep", action: "scan", repo: "../evil" },
-        });
-        expect(scanBadRepo.status).toBe(400);
-
-        // An unregistered repo is refused at once; a registered one starts in the background.
-        const scanUnregistered = yield* runHandler(handler, {
-          method: "POST",
-          url: "/api/devtools/approvals/respond",
-          body: { kind: "dep", action: "scan", repo: "never-registered" },
-        });
-        expect(scanUnregistered.status).toBe(400);
-
-        // An unrecorded checkout path is refused instead of scanning arbitrary paths.
-        const scanUnrecordedCheckout = yield* runHandler(handler, {
-          method: "POST",
-          url: "/api/devtools/approvals/respond",
-          body: {
-            kind: "dep",
-            action: "scan",
-            repo: "project-c",
-            checkout: "/tmp/not-a-recorded-checkout",
-          },
-        });
-        expect(scanUnrecordedCheckout.status).toBe(400);
-
-        // The legacy DevDeck daemon start route is retired.
-        const retiredStart = yield* runHandler(handler, {
-          method: "POST",
-          url: "/api/devtools/devdeck/start",
-          body: {},
-        });
-        expect(retiredStart.status).toBe(404);
-      }),
+      const retiredPending = yield* runHandler(handler, {
+        method: "GET",
+        url: "/api/devtools/approvals/pending",
+      });
+      expect(retiredPending.status).toBe(404);
+    }),
   );
 
   it("allows POST /api/sessions/<id>/close with ?node=<host> and rejects invalid POST queries", () => {
@@ -2517,7 +2296,6 @@ describe("DevtoolsHttp routes", () => {
         ["/api/devtools/stats/cerno", "cerno"],
         ["/api/devtools/review-stats", "playbook"],
         ["/api/devtools/ship-queue/status", "shipQueue"],
-        ["/api/devtools/approvals/pending", "shipQueue"],
       ] as const) {
         const res = await handler(new Request(`http://localhost${path}`));
         expect(res.status, path).toBe(404);

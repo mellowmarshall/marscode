@@ -327,9 +327,11 @@ describe("Devtools live browser UI", () => {
     // Switching side must NOT send refresh=1
     fetchSpy.mockClear();
     await page.getByRole("button", { name: "Submitter", exact: true }).click();
+    await expect
+      .poll(() => fetchSpy.mock.calls.filter((c) => c[1] === "/review-stats").length)
+      .toBeGreaterThan(0);
     await expect.element(page.getByText("claude-opus-5-5", { exact: true })).toBeVisible();
     const sideCalls = fetchSpy.mock.calls.filter((c) => c[1] === "/review-stats");
-    expect(sideCalls.length).toBeGreaterThan(0);
     for (const call of sideCalls) {
       expect((call[2] as { query?: Record<string, string> })?.query?.refresh).toBeUndefined();
     }
@@ -337,9 +339,11 @@ describe("Devtools live browser UI", () => {
     // Manual Refresh MUST send refresh=1
     fetchSpy.mockClear();
     await page.getByRole("button", { name: "Refresh" }).click();
+    await expect
+      .poll(() => fetchSpy.mock.calls.filter((c) => c[1] === "/review-stats").length)
+      .toBeGreaterThan(0);
     await expect.element(page.getByText("claude-opus-5-5", { exact: true })).toBeVisible();
     const refreshCalls = fetchSpy.mock.calls.filter((c) => c[1] === "/review-stats");
-    expect(refreshCalls.length).toBeGreaterThan(0);
     for (const call of refreshCalls) {
       expect((call[2] as { query?: Record<string, string> })?.query?.refresh).toBe("1");
     }
@@ -858,53 +862,13 @@ describe("Devtools live browser UI", () => {
     expect(page.getByRole("button", { name: "Start DevDeck" }).elements()).toHaveLength(0);
   });
 
-  it("routes blocking dependency holds out of ShipQueuePanel (no buried box) and shows Approval + Open thread on held rows", async () => {
-    const freshScannedAtSec = Math.floor(Date.parse("2099-01-01T00:00:00Z") / 1000);
-    fetchSpy.mockImplementation((envId: string, subPath: string) => {
-      if (subPath === "/approvals/pending") {
-        return Promise.resolve({
-          ok: true,
-          status: 200,
-          data: {
-            listening: true,
-            pending: [],
-            deps: {
-              queueRoot: "/tmp/ship-queue",
-              repos: [
-                {
-                  repo: "devtools",
-                  reportId: "devtools:b101db77d7f1c942",
-                  status: "unknown",
-                  scannedAt: freshScannedAtSec,
-                  active: true,
-                  holding: true,
-                  pendingCount: 0,
-                  waitingCount: 0,
-                  heldCount: 0,
-                  failedCount: 0,
-                  attemptId: null,
-                  attemptStatus: null,
-                  decisionKind: null,
-                  decisionUntil: null,
-                  error: "git ls-remote origin HEAD exited 128",
-                  updates: [],
-                },
-              ],
-            },
-            shipJobs: [],
-          },
-        });
-      }
-      return defaultMockFetch(envId, subPath);
-    });
-
+  it("renders ShipQueuePanel cleanly without dep-hold boxes and enforces DevDeck telemetry thresholds", async () => {
     await using _screen = await render(
       <TooltipProvider delay={0}>
         <ShipQueuePanel environmentId={"env-local" as EnvironmentId} />
       </TooltipProvider>,
     );
 
-    // No buried Blocking dependency holds box in the Ship Queue tab
     expect(document.body.textContent).not.toContain("Blocking dependency holds");
 
     // Verify DevDeck exact probe thresholds on DeckHeaderStrip:

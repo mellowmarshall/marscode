@@ -12,7 +12,6 @@ import {
   ProviderInstanceId,
   ProviderThreadId,
   ProviderTurnId,
-  RuntimeRequestId,
   ThreadId,
   type OrchestrationV2DomainEvent,
 } from "@t3tools/contracts";
@@ -38,7 +37,6 @@ import * as ProviderReplayHarness from "../orchestration-v2/testkit/ProviderRepl
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { makeGuardThreadNotifier } from "./GuardThreadNotifier.ts";
-import { deliverDepDecisionNotice } from "./ServerApprovalDepNotice.ts";
 
 const tempDirs: string[] = [];
 const mkTempDir = (prefix: string): string => {
@@ -192,24 +190,24 @@ function makeSteeringHarness(options: { readonly supportsActiveSteering: boolean
 
 describe("Approval decision notice delivery via real ThreadManagementService + OrchestratorV2 (#678)", () => {
   it.live(
-    "steers branch dependency Update instructions directly into an active turn as a system notification (never a queued user chat message)",
+    "delivers guard notices to idle threads as system notifications without creating user chat bubbles",
     () =>
       Effect.gen(function* () {
-        const queueRoot = mkTempDir("t3-steer-dep-queue-");
-        const harness = yield* makeSteeringHarness({ supportsActiveSteering: true });
+        const queueRoot = mkTempDir("t3-queue-guard-idle-");
+        const harness = yield* makeSteeringHarness({ supportsActiveSteering: false });
         yield* Effect.gen(function* () {
           const orchestrator = yield* Orchestrator.OrchestratorV2;
           const threads = yield* ThreadManagement.ThreadManagementService;
           const projections = yield* ProjectionStore.ProjectionStoreV2;
-          const projectId = ProjectId.make("project:steer-dep");
-          const threadId = ThreadId.make("thread:steer-dep");
+          const projectId = ProjectId.make("project:queue-guard");
+          const idleThreadId = ThreadId.make("thread:queue-guard-idle");
 
           yield* threads.dispatch({
             type: "thread.create",
-            commandId: CommandId.make("create-steer-thread"),
-            threadId,
+            commandId: CommandId.make(`create-${idleThreadId}`),
+            threadId: idleThreadId,
             projectId,
-            title: "Active branch thread",
+            title: "Idle guard thread",
             modelSelection,
             runtimeMode: "full-access",
             interactionMode: "default",
@@ -219,149 +217,6 @@ describe("Approval decision notice delivery via real ThreadManagementService + O
             creationSource: "web",
           });
 
-          const turnRunning = yield* orchestrator.streamDomainEvents.pipe(
-            Stream.filter(
-              (event: OrchestrationV2DomainEvent) =>
-                event.type === "provider-turn.updated" &&
-                event.threadId === threadId &&
-                event.payload.status === "running",
-            ),
-            Stream.take(1),
-            Stream.runDrain,
-            Effect.forkScoped,
-          );
-          yield* threads.sendToThread({
-            projectId,
-            commandId: CommandId.make("send-initial-user-turn"),
-            threadId,
-            messageId: MessageId.make("message:initial-user"),
-            text: "Ship my branch",
-            attachments: [],
-            mode: "auto",
-            createdBy: "user",
-            creationSource: "web",
-          });
-          yield* Fiber.join(turnRunning);
-
-          // Deliver the owner's branch Update decision while Run 1 is still actively running.
-          const delivered = yield* deliverDepDecisionNotice({
-            threads,
-            threadId,
-            nativeRequestId: RuntimeRequestId.make("server-approval:dep:example:1"),
-            actionTag: "branch_upgrade",
-            text: "Ship Queue dependency hold (example:r1): the owner chose Update for the blocked dependencies in this branch.",
-            queueRoot,
-            matchingJobIds: ["2541"],
-            forceDeliver: true,
-          });
-          expect(delivered).toBe(true);
-
-          const steeredText = yield* Deferred.await(harness.steeredDeferred);
-          expect(steeredText).toContain("owner chose Update");
-          expect(harness.getInterruptCalls()).toBe(0);
-
-          const snap = yield* projections.getThreadSnapshot(threadId);
-          expect(snap.projection.runs.some((r) => r.status === "queued")).toBe(false);
-          const userMessageItems = snap.projection.turnItems.filter(
-            (item) => item.type === "user_message",
-          );
-          expect(userMessageItems).toHaveLength(1);
-          expect(userMessageItems[0]?.type === "user_message" && userMessageItems[0].text).toBe(
-            "Ship my branch",
-          );
-          const notifications = snap.projection.turnItems.filter(
-            (item) => item.type === "notification",
-          );
-          expect(notifications).toHaveLength(1);
-          if (notifications[0]?.type === "notification") {
-            expect(notifications[0].source).toEqual({ kind: "system" });
-            expect(notifications[0].outcome).toBe("completed");
-            expect(notifications[0].summary).toBe("Ship Queue: Update approved for this branch");
-          }
-        }).pipe(Effect.provide(harness.layer));
-      }).pipe(Effect.scoped),
-  );
-
-  it.live(
-    "queues without interrupting when active steering is unsupported and excludes system notifications from user queued runs, and delivers guard notices as system notifications",
-    () =>
-      Effect.gen(function* () {
-        const queueRoot = mkTempDir("t3-queue-dep-queue-");
-        const harness = yield* makeSteeringHarness({ supportsActiveSteering: false });
-        yield* Effect.gen(function* () {
-          const orchestrator = yield* Orchestrator.OrchestratorV2;
-          const threads = yield* ThreadManagement.ThreadManagementService;
-          const projections = yield* ProjectionStore.ProjectionStoreV2;
-          const projectId = ProjectId.make("project:queue-dep");
-          const busyThreadId = ThreadId.make("thread:queue-dep-busy");
-          const idleThreadId = ThreadId.make("thread:queue-dep-idle");
-
-          for (const threadId of [busyThreadId, idleThreadId]) {
-            yield* threads.dispatch({
-              type: "thread.create",
-              commandId: CommandId.make(`create-${threadId}`),
-              threadId,
-              projectId,
-              title: "Non-steering thread",
-              modelSelection,
-              runtimeMode: "full-access",
-              interactionMode: "default",
-              branch: "feat/test",
-              worktreePath: harness.cwd,
-              createdBy: "user",
-              creationSource: "web",
-            });
-          }
-
-          const turnRunning = yield* orchestrator.streamDomainEvents.pipe(
-            Stream.filter(
-              (event: OrchestrationV2DomainEvent) =>
-                event.type === "provider-turn.updated" &&
-                event.threadId === busyThreadId &&
-                event.payload.status === "running",
-            ),
-            Stream.take(1),
-            Stream.runDrain,
-            Effect.forkScoped,
-          );
-          yield* threads.sendToThread({
-            projectId,
-            commandId: CommandId.make("send-nonsteer-user"),
-            threadId: busyThreadId,
-            messageId: MessageId.make("message:nonsteer-user"),
-            text: "Working on branch",
-            attachments: [],
-            mode: "auto",
-            createdBy: "user",
-            creationSource: "web",
-          });
-          yield* Fiber.join(turnRunning);
-
-          const delivered = yield* deliverDepDecisionNotice({
-            threads,
-            threadId: busyThreadId,
-            nativeRequestId: RuntimeRequestId.make("server-approval:dep:example:2"),
-            actionTag: "branch_upgrade",
-            text: "Ship Queue dependency hold (example:r2): the owner chose Update.",
-            queueRoot,
-            matchingJobIds: ["2542"],
-            forceDeliver: true,
-          });
-          expect(delivered).toBe(true);
-          expect(harness.getInterruptCalls()).toBe(0);
-
-          const busySnap = yield* projections.getThreadSnapshot(busyThreadId);
-          const queuedRuns = busySnap.projection.runs.filter((r) => r.status === "queued");
-          expect(queuedRuns).toHaveLength(1);
-          const queuedMessage = busySnap.projection.messages.find(
-            (m) => m.id === queuedRuns[0]!.userMessageId,
-          );
-          expect(queuedMessage?.notification?.source).toEqual({ kind: "system" });
-          expect(queuedMessage?.notification?.summary).toBe(
-            "Ship Queue: Update approved for this branch",
-          );
-
-          // Idle thread receiving a GuardThreadNotifier notice gets a system notification turn item, not a user chat bubble.
           const guardDelivered = yield* orchestrator.streamDomainEvents.pipe(
             Stream.filter(
               (event: OrchestrationV2DomainEvent) =>
@@ -373,6 +228,7 @@ describe("Approval decision notice delivery via real ThreadManagementService + O
             Stream.runDrain,
             Effect.forkScoped,
           );
+          yield* Effect.yieldNow;
           const notifier = yield* makeGuardThreadNotifier({ shipQueueRootOverride: queueRoot });
           notifier!({
             threadId: idleThreadId,
@@ -401,7 +257,7 @@ describe("Approval decision notice delivery via real ThreadManagementService + O
   );
 
   it.live(
-    "steers mid-turn ship-queue protected-diff approval and non-forced 24h defer notices into an active turn for live unwatched jobs (#687)",
+    "steers mid-turn ship-queue protected-diff approval notices into an active turn for live unwatched jobs (#687)",
     () =>
       Effect.gen(function* () {
         const queueRoot = mkTempDir("t3-midturn-687-queue-");
@@ -431,24 +287,6 @@ describe("Approval decision notice delivery via real ThreadManagementService + O
             { now: () => nowIso },
           );
           updateJob(queueRoot, actionJob.id, { state: "waiting", waiting_for: "action" });
-
-          const depJob = createJob(
-            queueRoot,
-            {
-              repo: "example/app",
-              primary: harness.cwd,
-              worktree: harness.cwd,
-              branch: "feat/deps",
-              base_branch: "main",
-              remote: "origin",
-              head_sha: "abcdef0123456789abcdef0123456789abcdef01",
-              title: "Deps hold ship",
-              thread_id: threadId,
-            },
-            "body",
-            { now: () => nowIso },
-          );
-          updateJob(queueRoot, depJob.id, { state: "waiting", waiting_for: "dependencies" });
 
           yield* threads.dispatch({
             type: "thread.create",
@@ -489,7 +327,6 @@ describe("Approval decision notice delivery via real ThreadManagementService + O
           });
           yield* Fiber.join(turnRunning);
 
-          // 1. Owner approves protected diff while Run 1 is mid-turn (and watch exited 3 -> unwatched).
           const notifier = yield* makeGuardThreadNotifier({ shipQueueRootOverride: queueRoot });
           expect(notifier).toBeDefined();
           notifier!({
@@ -502,21 +339,6 @@ describe("Approval decision notice delivery via real ThreadManagementService + O
           });
           const guardSteered = yield* Queue.take(harness.steeredQueue);
           expect(guardSteered).toContain(`ship-queue watch ${actionJob.id}`);
-
-          // 2. Owner clicks Defer (24h) (forceDeliver: false) while Run 1 is mid-turn on an unwatched dep hold.
-          const depDelivered = yield* deliverDepDecisionNotice({
-            threads,
-            threadId,
-            nativeRequestId: RuntimeRequestId.make("server-approval:dep:midturn-687"),
-            actionTag: "reject",
-            text: `Ship Queue dependency hold (example:r1): the owner deferred the hold for 24h. Job ${depJob.id} resumes on its own; watch with ship-queue watch ${depJob.id}.`,
-            queueRoot,
-            matchingJobIds: [depJob.id],
-            forceDeliver: false,
-          });
-          expect(depDelivered).toBe(true);
-          const depSteered = yield* Queue.take(harness.steeredQueue);
-          expect(depSteered).toContain(`ship-queue watch ${depJob.id}`);
           expect(harness.getInterruptCalls()).toBe(0);
 
           const snap = yield* projections.getThreadSnapshot(threadId);
@@ -527,7 +349,7 @@ describe("Approval decision notice delivery via real ThreadManagementService + O
           const notifications = snap.projection.turnItems.filter(
             (item) => item.type === "notification",
           );
-          expect(notifications).toHaveLength(2);
+          expect(notifications).toHaveLength(1);
           expect(
             notifications.every(
               (item) => item.type === "notification" && item.source.kind === "system",

@@ -1,22 +1,36 @@
-// @effect-diagnostics nodeBuiltinImport:off
+// @effect-diagnostics nodeBuiltinImport:off globalDate:off
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
 import { isTrackedDepPath } from "./depsEcosystems.ts";
-import type { DepReportRecord, DepUpdateItem } from "./depsTypes.ts";
+import type { ProcessRunner } from "./types.ts";
+
+export const MINIMUM_RELEASE_AGE = "7 days";
+export const MINIMUM_RELEASE_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+
+export interface ExportedDepUpdate {
+  readonly depName?: string;
+  readonly packageFile?: string;
+  readonly currentValue?: string;
+  readonly newValue?: string;
+  readonly newVersion?: string;
+  readonly updateType?: string;
+  readonly releaseTimestamp?: string | null;
+  readonly isVulnerabilityAlert?: boolean;
+}
 
 export interface ExportPatchReceipt {
   readonly base: string;
   readonly files: Readonly<Record<string, string>>;
   readonly patch: string;
-  readonly updates: ReadonlyArray<Record<string, unknown>>;
+  readonly updates: ReadonlyArray<ExportedDepUpdate>;
 }
 
 interface PostUpgradeData {
   readonly errors?: ReadonlyArray<unknown>;
-  readonly updates?: ReadonlyArray<Record<string, unknown>>;
+  readonly updates?: ReadonlyArray<ExportedDepUpdate>;
   readonly output?: string;
 }
 
@@ -30,23 +44,35 @@ function sha256Hex(data: Buffer | Uint8Array): string {
   return NodeCrypto.createHash("sha256").update(data).digest("hex");
 }
 
-function targetSignature(u: Record<string, unknown> | DepUpdateItem): string {
-  const rec = u as Record<string, unknown>;
-  return JSON.stringify([
-    String(rec.packageFile ?? ""),
-    String(rec.depName ?? ""),
-    String(rec.newValue ?? rec.newVersion ?? ""),
-    String(rec.newDigest ?? ""),
-  ]);
-}
-
 function atomicWriteJson(filePath: string, value: unknown): void {
   const tmp = `${filePath}.${process.pid}.tmp`;
   NodeFS.writeFileSync(tmp, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
   NodeFS.renameSync(tmp, filePath);
 }
 
-export function runDepPatchExport(cwd: string, dataFilePath: string): ExportPatchReceipt {
+function assertUpdateReleaseAge(updates: ReadonlyArray<ExportedDepUpdate>, nowMs: number): void {
+  for (const update of updates) {
+    if (update.isVulnerabilityAlert === true || update.updateType === "pinDigest") continue;
+    const rawTs = typeof update.releaseTimestamp === "string" ? update.releaseTimestamp.trim() : "";
+    const parsedMs = rawTs ? Date.parse(rawTs) : Number.NaN;
+    if (!Number.isFinite(parsedMs)) {
+      throw new Error(
+        `refused undated dependency update: ${update.depName ?? "unknown"} (${update.newVersion ?? update.newValue ?? "unknown"})`,
+      );
+    }
+    if (nowMs - parsedMs < MINIMUM_RELEASE_AGE_MS) {
+      throw new Error(
+        `refused update younger than ${MINIMUM_RELEASE_AGE}: ${update.depName ?? "unknown"} ${update.newVersion ?? update.newValue ?? ""}`.trim(),
+      );
+    }
+  }
+}
+
+export function runDepPatchExport(
+  cwd: string,
+  dataFilePath: string,
+  nowMs: number = Date.now(),
+): ExportPatchReceipt {
   const raw = JSON.parse(NodeFS.readFileSync(dataFilePath, "utf8")) as PostUpgradeData;
   const outDir = typeof raw.output === "string" ? raw.output : "";
   if (
@@ -59,26 +85,19 @@ export function runDepPatchExport(cwd: string, dataFilePath: string): ExportPatc
   if (Array.isArray(raw.errors) && raw.errors.length > 0) {
     throw new Error(`Renovate artifact errors: ${JSON.stringify(raw.errors).slice(0, 1000)}`);
   }
-  const approvedPath = NodePath.join(outDir, "approved.json");
-  const approved = JSON.parse(NodeFS.readFileSync(approvedPath, "utf8")) as DepReportRecord;
   const actualUpdates = Array.isArray(raw.updates) ? raw.updates : [];
-  const expectedSigs = new Set(approved.updates.map((u) => targetSignature(u)));
-  for (const actual of actualUpdates) {
-    if (!expectedSigs.has(targetSignature(actual))) {
-      throw new Error(
-        `Renovate produced unapproved target: ${String(actual.packageFile ?? "")}:${String(actual.depName ?? "")}`,
-      );
-    }
+  if (actualUpdates.length === 0) {
+    throw new Error("missing Renovate update metadata");
   }
-  const changed = gitOut(cwd, ["diff", "--name-only", "HEAD"])
+  assertUpdateReleaseAge(actualUpdates, nowMs);
+
+  const changed = gitOut(cwd, ["diff", "--no-renames", "--name-only", "-z", "HEAD"])
     .toString("utf8")
-    .split("\n")
-    .map((s) => s.trim())
+    .split("\0")
     .filter(Boolean);
-  const untracked = gitOut(cwd, ["ls-files", "--others", "--exclude-standard"])
+  const untracked = gitOut(cwd, ["ls-files", "--others", "--exclude-standard", "-z"])
     .toString("utf8")
-    .split("\n")
-    .map((s) => s.trim())
+    .split("\0")
     .filter(Boolean);
   if (untracked.length > 0) {
     throw new Error(`unexpected untracked files: ${untracked.slice(0, 5).join(", ")}`);
@@ -86,20 +105,19 @@ export function runDepPatchExport(cwd: string, dataFilePath: string): ExportPatc
   if (changed.length === 0) {
     throw new Error("empty dependency update diff");
   }
-  const allowedFiles = new Set(Object.keys(approved.files ?? {}));
   const files: Record<string, string> = {};
   for (const relPath of changed) {
-    if (!isTrackedDepPath(relPath) && !allowedFiles.has(relPath)) {
+    if (!isTrackedDepPath(relPath)) {
       throw new Error(`non-dependency file changed: ${relPath}`);
     }
     const absPath = NodePath.join(cwd, relPath);
     const stat = NodeFS.lstatSync(absPath);
-    if (stat.isSymbolicLink()) {
-      throw new Error(`dependency file is a symlink: ${relPath}`);
+    if (stat.isSymbolicLink() || !stat.isFile()) {
+      throw new Error(`dependency file is not a regular file: ${relPath}`);
     }
     files[relPath] = sha256Hex(NodeFS.readFileSync(absPath));
   }
-  const patch = gitOut(cwd, ["diff", "--binary", "HEAD"]);
+  const patch = gitOut(cwd, ["diff", "--binary", "--no-renames", "HEAD"]);
   NodeFS.writeFileSync(NodePath.join(outDir, "changes.patch"), patch, { mode: 0o600 });
   const base = gitOut(cwd, ["rev-parse", "HEAD"]).toString("utf8").trim();
   const receipt: ExportPatchReceipt = {
@@ -110,4 +128,108 @@ export function runDepPatchExport(cwd: string, dataFilePath: string): ExportPatc
   };
   atomicWriteJson(NodePath.join(outDir, "complete.json"), receipt);
   return receipt;
+}
+
+export function verifyExportedPatchDigest(
+  patchBytes: Buffer | Uint8Array,
+  receipt: ExportPatchReceipt,
+): void {
+  if (sha256Hex(patchBytes) !== receipt.patch) {
+    throw new Error("exported patch SHA-256 does not match receipt");
+  }
+}
+
+export async function readAppliedWorktreePaths(
+  run: ProcessRunner,
+  worktree: string,
+): Promise<ReadonlyArray<string>> {
+  const stagedRes = await run({
+    command: "git",
+    args: ["-C", worktree, "diff", "--cached", "--no-renames", "--name-only", "-z", "HEAD"],
+    cwd: worktree,
+  });
+  if (stagedRes.exitCode !== 0) {
+    throw new Error(stagedRes.stderr.trim() || `git diff --cached failed (${stagedRes.exitCode})`);
+  }
+  const unstagedRes = await run({
+    command: "git",
+    args: ["-C", worktree, "diff", "--no-renames", "--name-only", "-z"],
+    cwd: worktree,
+  });
+  if (unstagedRes.exitCode !== 0) {
+    throw new Error(unstagedRes.stderr.trim() || `git diff failed (${unstagedRes.exitCode})`);
+  }
+  const untrackedRes = await run({
+    command: "git",
+    args: ["-C", worktree, "ls-files", "--others", "--exclude-standard", "-z"],
+    cwd: worktree,
+  });
+  if (untrackedRes.exitCode !== 0) {
+    throw new Error(
+      untrackedRes.stderr.trim() || `git ls-files --others failed (${untrackedRes.exitCode})`,
+    );
+  }
+  const unstaged = unstagedRes.stdout.split("\0").filter(Boolean);
+  const untracked = untrackedRes.stdout.split("\0").filter(Boolean);
+  if (unstaged.length > 0 || untracked.length > 0) {
+    throw new Error(
+      `applied patch left unstaged or untracked files: ${[...unstaged, ...untracked].slice(0, 5).join(", ")}`,
+    );
+  }
+  return stagedRes.stdout.split("\0").filter(Boolean);
+}
+
+export function verifyAppliedWorktreeMatchesReceipt(
+  worktree: string,
+  changedPaths: ReadonlyArray<string>,
+  receipt: ExportPatchReceipt,
+): void {
+  const expectedFiles = receipt.files;
+  const expectedKeys = new Set(Object.keys(expectedFiles));
+  const seen = new Set<string>();
+  for (const relPath of changedPaths) {
+    if (!isTrackedDepPath(relPath)) {
+      throw new Error(`applied patch modified non-dependency path: ${relPath}`);
+    }
+    if (!expectedKeys.has(relPath)) {
+      throw new Error(`applied patch modified unexpected path: ${relPath}`);
+    }
+    const absPath = NodePath.join(worktree, relPath);
+    const stat = NodeFS.lstatSync(absPath);
+    if (stat.isSymbolicLink() || !stat.isFile()) {
+      throw new Error(`applied patch produced non-regular file: ${relPath}`);
+    }
+    const actualSha = sha256Hex(NodeFS.readFileSync(absPath));
+    if (actualSha !== expectedFiles[relPath]) {
+      throw new Error(`applied patch digest mismatch for ${relPath}`);
+    }
+    seen.add(relPath);
+  }
+  if (seen.size !== expectedKeys.size) {
+    throw new Error("applied patch file count does not match export receipt");
+  }
+}
+
+export function formatReceiptCommitMessage(receipt: ExportPatchReceipt): {
+  readonly title: string;
+  readonly body: string;
+} {
+  const count = receipt.updates.length;
+  const first = receipt.updates[0]?.depName;
+  const title =
+    count === 1 && first
+      ? `chore(deps): update ${first}`
+      : `chore(deps): update ${count} dependencies`;
+  const lines = receipt.updates.slice(0, 40).map((u) => {
+    const from = u.currentValue ?? "";
+    const to = u.newVersion ?? u.newValue ?? "";
+    return `- \`${u.depName ?? "unknown"}\` (${u.packageFile ?? ""}): \`${from}\` -> \`${to}\``;
+  });
+  if (receipt.updates.length > 40) {
+    lines.push(`- ...and ${receipt.updates.length - 40} more updates`);
+  }
+  return {
+    title,
+    body: `Automated dependency update prepared by Renovate.\n\n${lines.join("\n")}\n`,
+  };
 }

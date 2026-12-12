@@ -5,22 +5,16 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
-import { autoApproveDueDepReports } from "./depsAutoUpdate.ts";
-import { decideShipQueueDeps } from "./depsEngine.ts";
 import {
   findIntroducedVulnerabilities,
   formatOsvFinding,
   parseOsvScannerJson,
   scanTreeWithOsv,
+  type DepVulnerabilitySummary,
 } from "./depsOsv.ts";
-import { parseRenovateLookupLog } from "./depsRenovate.ts";
-import { buildApprovedTargetRules } from "./depsRenovateRun.ts";
-import { defaultScanRepo } from "./depsRepoFiles.ts";
-import { SqliteDepsStore } from "./depsStore.ts";
-import { summarizeDepRepoState, type DepVulnerabilitySummary } from "./depsTypes.ts";
 import { houseStages } from "./houseGate.ts";
 import { makeOsvVulnerabilityGate } from "./houseOsvGate.ts";
-import { createJob, readLog, writeRegistration } from "./jobStore.ts";
+import { createJob, readLog } from "./jobStore.ts";
 import { nodeProcessRunner } from "./nodeProcess.ts";
 import type { ShipQueueDeps } from "./types.ts";
 
@@ -261,167 +255,6 @@ describe("depsOsv and houseOsvGate", () => {
     expect(log).toContain("bad-pkg@2.0.0");
   });
 
-  it("propagates Renovate isVulnerabilityAlert, bypasses 7d age only for security fixes, and prioritizes vulnerable repos", async () => {
-    const log = [
-      JSON.stringify({
-        level: 20,
-        msg: "packageFiles with updates",
-        config: {
-          npm: [
-            {
-              packageFile: "package.json",
-              deps: [
-                {
-                  depName: "vuln-lib",
-                  currentValue: "1.0.0",
-                  currentVersion: "1.0.0",
-                  updates: [
-                    {
-                      newValue: "1.0.1",
-                      newVersion: "1.0.1",
-                      updateType: "patch",
-                      branchName: "renovate/npm-vuln-lib-vulnerability",
-                      releaseTimestamp: "2026-12-07T10:00:00.000Z",
-                    },
-                  ],
-                },
-                {
-                  depName: "routine-lib",
-                  currentValue: "2.0.0",
-                  currentVersion: "2.0.0",
-                  updates: [
-                    {
-                      newValue: "2.1.0",
-                      newVersion: "2.1.0",
-                      updateType: "minor",
-                      branchName: "renovate/routine-lib-2.x",
-                      releaseTimestamp: "2026-11-20T10:00:00.000Z",
-                    },
-                  ],
-                },
-                {
-                  depName: "major-vuln",
-                  currentValue: "1.0.0",
-                  currentVersion: "1.0.0",
-                  updates: [
-                    {
-                      newValue: "2.0.0",
-                      newVersion: "2.0.0",
-                      updateType: "major",
-                      branchName: "renovate/npm-major-vuln-vulnerability",
-                      releaseTimestamp: "2026-12-07T10:00:00.000Z",
-                    },
-                  ],
-                },
-              ],
-            },
-          ],
-        },
-      }),
-      JSON.stringify({ level: 20, msg: "Repository finished" }),
-    ].join("\n");
-
-    const parsed = parseRenovateLookupLog(log);
-    expect(parsed.updates).toHaveLength(2);
-    expect(parsed.updates.find((u) => u.depName === "vuln-lib")?.isVulnerabilityAlert).toBe(true);
-    expect(parsed.updates.find((u) => u.depName === "routine-lib")?.isVulnerabilityAlert).toBe(
-      undefined,
-    );
-    expect(parsed.held).toEqual(["major-vuln 2.0.0: a new major (security fix); raise it by hand"]);
-
-    const rules = buildApprovedTargetRules(parsed.updates);
-    const vulnRule = rules.find(
-      (r) => Array.isArray(r.matchDepNames) && r.matchDepNames[0] === "vuln-lib",
-    );
-    const routineRule = rules.find(
-      (r) => Array.isArray(r.matchDepNames) && r.matchDepNames[0] === "routine-lib",
-    );
-    expect(vulnRule?.minimumReleaseAge).toBeNull();
-    expect(routineRule?.minimumReleaseAge).toBeUndefined();
-
-    // Verify defaultScanRepo attaches OSV vulnerabilities, summarizeDepRepoState exposes them,
-    // and autoApproveDueDepReports prioritizes a vulnerable repo ahead of a holding repo.
-    const root = mkTemp("sq-osv-prio-");
-    const queueRoot = NodePath.join(root, "queue");
-    const repoHold = makeGitRepo(NodePath.join(root, "hold"));
-    const repoVuln = makeGitRepo(NodePath.join(root, "vuln"));
-    writeRegistration(queueRoot, "acme/hold", {
-      primary: repoHold.dir,
-      remoteUrl: "https://github.com/acme/hold.git",
-    });
-    writeRegistration(queueRoot, "acme/vuln", {
-      primary: repoVuln.dir,
-      remoteUrl: "https://github.com/acme/vuln.git",
-    });
-
-    const now = 1_796_650_000;
-    const holdReport = await defaultScanRepo({
-      queueRoot,
-      repo: "acme_hold",
-      nowEpochSec: now - 100,
-      run: nodeProcessRunner,
-      lookup: async () => ({
-        updates: [
-          { packageFile: "package.json", depName: "foo", currentValue: "1.0.0", newValue: "1.0.1" },
-        ],
-        incomplete: [],
-      }),
-      osvScan: async () => ({ ok: true, findings: [] }),
-    });
-    const vulnFinding: DepVulnerabilitySummary = {
-      id: "GHSA-prio-1",
-      aliases: ["CVE-2026-55555"],
-      packageName: "foo",
-      packageVersion: "1.0.0",
-      ecosystem: "npm",
-      sourcePath: "pnpm-lock.yaml",
-      maxSeverity: "9.8",
-    };
-    const vulnReport = await defaultScanRepo({
-      queueRoot,
-      repo: "acme_vuln",
-      nowEpochSec: now - 10,
-      run: nodeProcessRunner,
-      lookup: async () => ({
-        updates: [
-          {
-            packageFile: "package.json",
-            depName: "foo",
-            currentValue: "1.0.0",
-            newValue: "1.0.1",
-            isVulnerabilityAlert: true,
-          },
-        ],
-        incomplete: [],
-      }),
-      osvScan: async () => ({ ok: true, findings: [vulnFinding] }),
-    });
-
-    expect(vulnReport.vulnerabilities).toEqual([vulnFinding]);
-    const summary = summarizeDepRepoState(
-      { repo: "acme_vuln", holding: false, report: vulnReport },
-      now,
-    );
-    expect(summary.vulnerabilityCount).toBe(1);
-    expect(summary.vulnerabilities).toEqual([vulnFinding]);
-
-    const store = new SqliteDepsStore(queueRoot);
-    try {
-      store.saveRepoState({ repo: "acme_hold", holding: true, report: holdReport }, now);
-      store.saveRepoState({ repo: "acme_vuln", holding: false, report: vulnReport }, now);
-    } finally {
-      store.close();
-    }
-
-    const approved = await autoApproveDueDepReports({
-      queueRoot,
-      nowEpochSec: () => now,
-      maxActiveAutoUpdates: 1,
-    });
-    expect(approved.approved).toHaveLength(1);
-    expect(approved.approved[0]).toMatch(/^acme_vuln:/);
-  });
-
   it("copies base or approved HEAD osv-scanner.toml into temp trees, downgrades unmaintained notices to warnings, and falls back to an OSV waiver modal instead of dead-ending", async () => {
     const root = mkTemp("sq-osv-2327-");
     const { dir } = makeGitRepo(root);
@@ -559,92 +392,35 @@ describe("depsOsv and houseOsvGate", () => {
     expect(resumed).toEqual({ kind: "pass" });
   });
 
-  it("marks vulnerability-only reports pending and honors active 24h dependency defers in houseStages without a second 30m OSV waiver modal (#665)", async () => {
-    const root = mkTemp("sq-unified-osv-665-");
+  it("fails auto_deps jobs directly on OSV or protected diffs without opening owner approval modals", async () => {
+    const root = mkTemp("sq-auto-deps-nomodal-");
     const queueRoot = NodePath.join(root, "queue");
     const { dir, baseSha } = makeGitRepo(root);
-    NodeFS.writeFileSync(NodePath.join(dir, "package.json"), '{"name":"demo","version":"1.0.0"}\n');
+    NodeFS.writeFileSync(NodePath.join(dir, "package.json"), '{"name":"demo","version":"1.0.1"}\n');
     git(dir, ["add", "package.json"]);
-    git(dir, ["commit", "-m", "add package.json"]);
+    git(dir, ["commit", "-m", "bump"]);
     const headSha = git(dir, ["rev-parse", "HEAD"]);
-    writeRegistration(queueRoot, "example/unified", {
-      primary: dir,
-      remoteUrl: "https://github.com/example/unified.git",
-    });
 
-    const nowMs = Date.parse("2026-12-09T12:00:00.000Z");
-    const nowSec = Math.floor(nowMs / 1000);
-    const blockingVuln: DepVulnerabilitySummary = {
-      id: "GHSA-unified-1",
-      aliases: ["CVE-2026-99999"],
-      packageName: "demo-pkg",
-      packageVersion: "1.0.0",
-      ecosystem: "npm",
-      sourcePath: "package.json",
-      maxSeverity: "8.1",
-      summary: "Critical flaw",
-    };
-
-    // 1. defaultScanRepo with updates: [] and a blocking vulnerability produces status="pending", NOT "clean".
-    const report = await defaultScanRepo({
-      queueRoot,
-      repo: "example_unified",
-      checkout: dir,
-      checkoutRef: headSha,
-      nowEpochSec: nowSec,
-      run: nodeProcessRunner,
-      lookup: async () => ({ updates: [], incomplete: [] }),
-      osvScan: async () => ({ ok: true, findings: [blockingVuln] }),
-    });
-    expect(report.status).toBe("pending");
-    expect(report.updates).toEqual([]);
-    expect(report.vulnerabilities?.map((v) => v.id)).toEqual(["GHSA-unified-1"]);
-
-    // 2. Persist report and defer it for 24h via decideShipQueueDeps("reject").
-    const store = new SqliteDepsStore(queueRoot);
-    try {
-      store.saveRepoState(
-        {
-          repo: "example_unified",
-          holding: true,
-          holdingSince: nowSec - 60,
-          report,
-        },
-        nowSec,
-      );
-    } finally {
-      store.close();
-    }
-
-    const deferred = await decideShipQueueDeps(
-      {
-        queueRoot,
-        nowEpochSec: () => nowSec,
-        requestOwnerApproval: async () => ({ ok: true }),
-        run: nodeProcessRunner,
-      },
-      { reportId: report.id, decision: "reject", cwd: dir },
-    );
-    expect(deferred.ok).toBe(true);
-
-    // 3. houseStages honors the active 24h defer for GHSA-unified-1@demo-pkg without requesting a duplicate 30m OSV waiver.
     const created = createJob(
       queueRoot,
       {
-        repo: "example/unified",
+        repo: "example/auto",
         primary: dir,
         worktree: dir,
-        branch: "feat/unified",
+        branch: "deps-auto",
         base_branch: "main",
         remote: "origin",
         head_sha: headSha,
-        title: "Unified OSV defer",
+        title: "chore(deps): update foo",
+        auto_deps: true,
       },
       "body\n",
       { now: () => "2026-12-09T12:00:00.000Z" },
     );
-    let waiverRequested = false;
-    const baseDeps = (advisories: ReadonlyArray<string>): ShipQueueDeps => ({
+
+    let askedProtected = false;
+    let askedOsv = false;
+    const baseDeps = (withProtectedDiff: boolean): ShipQueueDeps => ({
       root: queueRoot,
       run: nodeProcessRunner,
       forge: {
@@ -654,20 +430,36 @@ describe("depsOsv and houseOsvGate", () => {
         mergePullRequest: async () => ({ exitCode: 0, message: "" }),
       },
       guard: {
-        inspect: () => undefined,
-        check: async () => ({ ok: true }),
+        inspect: () =>
+          withProtectedDiff
+            ? {
+                repo: "example/auto",
+                branch: "deps-auto",
+                pr_or_issue: "",
+                commit_sha: headSha,
+                body_sha256: "0".repeat(64),
+                protected_diff_sha256: "1".repeat(64),
+                protected_paths: [".github/workflows/ci.yml"],
+                gates: [{ gate_id: "ci-workflow", reason: "workflow changed" }],
+              }
+            : undefined,
+        check: async () => ({ ok: false }),
+        request: async () => {
+          askedProtected = true;
+          return { ok: true, requestId: "should-not-run" };
+        },
         checkOsvWaiver: async () => ({ ok: false }),
         requestOsvWaiver: async () => {
-          waiverRequested = true;
-          return { ok: true, requestId: "req-dup-waiver" };
+          askedOsv = true;
+          return { ok: true, requestId: "should-not-run" };
         },
       },
       secretScan: async () => [],
       vulnerabilityScan: async () => ({
         kind: "fail",
         reason: "house_osv_scan",
-        log: `blocked: ${advisories.join(", ")}`,
-        advisories,
+        log: "blocked: GHSA-auto-1@foo",
+        advisories: ["GHSA-auto-1@foo"],
       }),
       hygieneScan: async () => ({ kind: "pass", log: "hygiene: clean\n" }),
       commentHygieneScan: async () => ({ ok: true }),
@@ -677,63 +469,12 @@ describe("depsOsv and houseOsvGate", () => {
       watcherWaitMs: 60_000,
     });
 
-    const passed = await houseStages(
-      baseDeps(["GHSA-unified-1@demo-pkg"]),
-      created.record,
-      baseSha,
-    );
-    expect(passed).toEqual({ kind: "pass" });
-    expect(waiverRequested).toBe(false);
-    expect(readLog(queueRoot, created.id)).toContain(
-      "OSV advisories covered by active 24h dependency defer: GHSA-unified-1@demo-pkg",
-    );
+    const osvFail = await houseStages(baseDeps(false), created.record, baseSha);
+    expect(osvFail).toEqual({ kind: "fail", reason: "house_osv_scan" });
+    expect(askedOsv).toBe(false);
 
-    // 4. An undeferred advisory STILL triggers the fail-closed waiver gate.
-    const blocked = await houseStages(
-      baseDeps(["GHSA-other-2@other-pkg"]),
-      created.record,
-      baseSha,
-    );
-    expect(blocked.kind).toBe("action");
-    expect(waiverRequested).toBe(true);
-
-    // 5. Turning state.holding off prevents a stale 24h defer row from bypassing house_osv_scan.
-    waiverRequested = false;
-    const toggleStore = new SqliteDepsStore(queueRoot);
-    try {
-      const current = toggleStore.getRepoState("example_unified")!;
-      toggleStore.saveRepoState({ ...current, holding: false }, nowSec + 10);
-    } finally {
-      toggleStore.close();
-    }
-    const blockedHoldOff = await houseStages(
-      baseDeps(["GHSA-unified-1@demo-pkg"]),
-      created.record,
-      baseSha,
-    );
-    expect(blockedHoldOff.kind).toBe("action");
-    expect(waiverRequested).toBe(true);
-
-    // Restore holding=true, then mutate package.json so the job's dependency files differ from the deferred report.
-    const restoreStore = new SqliteDepsStore(queueRoot);
-    try {
-      const current = restoreStore.getRepoState("example_unified")!;
-      restoreStore.saveRepoState({ ...current, holding: true }, nowSec + 20);
-    } finally {
-      restoreStore.close();
-    }
-    NodeFS.writeFileSync(NodePath.join(dir, "package.json"), '{"name":"demo","version":"1.0.1"}\n');
-    git(dir, ["add", "package.json"]);
-    git(dir, ["commit", "-m", "change package.json"]);
-    const changedSha = git(dir, ["rev-parse", "HEAD"]);
-    waiverRequested = false;
-    const blockedChangedFiles = await houseStages(
-      baseDeps(["GHSA-unified-1@demo-pkg"]),
-      { ...created.record, head_sha: changedSha },
-      baseSha,
-      changedSha,
-    );
-    expect(blockedChangedFiles.kind).toBe("action");
-    expect(waiverRequested).toBe(true);
+    const protectedFail = await houseStages(baseDeps(true), created.record, baseSha);
+    expect(protectedFail).toEqual({ kind: "fail", reason: "auto_deps_protected_diff" });
+    expect(askedProtected).toBe(false);
   });
 });

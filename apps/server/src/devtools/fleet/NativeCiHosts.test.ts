@@ -7,8 +7,6 @@ import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import { it as effectIt } from "@effect/vitest";
 import * as Effect from "effect/Effect";
-import { decideShipQueueDeps, listShipQueueDeps } from "@t3tools/ship-queue/depsEngine";
-import { SqliteDepsStore } from "@t3tools/ship-queue/depsStore";
 import * as Scheduler from "../../scheduling/Scheduler.ts";
 import { registerShipQueueDepsScheduler } from "../DevtoolsShipQueueRoutes.ts";
 import { setCiHostAvailability } from "@t3tools/ship-queue/hostProbe";
@@ -224,73 +222,6 @@ describe("NativeCiHosts direct @t3tools/ship-queue integration (zero shell-out)"
     },
   );
 
-  it("wires server SQLite deps reads and pre-approval validated idempotent decisions end-to-end", async () => {
-    const queueRoot = mkTempDir("t3-native-deps-");
-    const fixedNow = 1_700_000_000;
-    const store = new SqliteDepsStore(queueRoot);
-    try {
-      store.saveRepoState(
-        {
-          repo: "srv-repo",
-          holding: true,
-          holdingSince: fixedNow - 100,
-          report: {
-            id: "srv-repo:rep1",
-            created: fixedNow - 10,
-            status: "pending",
-            files: { "package.json": "sha-a" },
-            updates: [
-              {
-                packageFile: "package.json",
-                depName: "effect",
-                currentValue: "3.10.0",
-                newValue: "3.11.0",
-              },
-            ],
-          },
-        },
-        fixedNow,
-      );
-    } finally {
-      store.close();
-    }
-
-    const listed = listShipQueueDeps(queueRoot, () => fixedNow);
-    expect(listed.repos).toHaveLength(1);
-    expect(listed.repos[0]!.repo).toBe("srv-repo");
-
-    let brokerPreapprovals = 0;
-    const res1 = await decideShipQueueDeps(
-      {
-        queueRoot,
-        nowEpochSec: () => fixedNow,
-        requestOwnerApproval: async () => {
-          brokerPreapprovals += 1;
-          return { ok: true, approvedBy: "human" };
-        },
-      },
-      { reportId: "srv-repo:rep1", decision: "reject", cwd: queueRoot },
-    );
-    expect(res1.ok).toBe(true);
-    expect(brokerPreapprovals).toBe(1);
-
-    // Repeat call is idempotent and does NOT call owner approval again.
-    const res2 = await decideShipQueueDeps(
-      {
-        queueRoot,
-        nowEpochSec: () => fixedNow + 5,
-        requestOwnerApproval: async () => {
-          brokerPreapprovals += 1;
-          return { ok: true, approvedBy: "human" };
-        },
-      },
-      { reportId: "srv-repo:rep1", decision: "reject", cwd: queueRoot },
-    );
-    expect(res2.ok).toBe(true);
-    expect(res2.idempotent).toBe(true);
-    expect(brokerPreapprovals).toBe(1);
-  });
-
   it("detects and reconciles non-root tool drift natively via NativeCiHosts without bypassing root approval", async () => {
     const dir = mkTempDir("t3-native-drift-");
     const queueRoot = NodePath.join(dir, "sq");
@@ -392,7 +323,7 @@ describe("NativeCiHosts direct @t3tools/ship-queue integration (zero shell-out)"
   });
 
   effectIt.effect(
-    "registers ship-queue-deps-scan, ship-queue-deps-prepare, and ship-queue-tool-drift-reconcile with Scheduler",
+    "registers ship-queue-deps-auto-update and ship-queue-tool-drift-reconcile with Scheduler",
     () =>
       Effect.gen(function* () {
         const queueRoot = mkTempDir("t3-sched-");
@@ -411,8 +342,7 @@ describe("NativeCiHosts direct @t3tools/ship-queue integration (zero shell-out)"
           ),
         );
         expect(registered).toEqual([
-          "ship-queue-deps-scan",
-          "ship-queue-deps-prepare",
+          "ship-queue-deps-auto-update",
           "ship-queue-tool-drift-reconcile",
         ]);
       }),

@@ -1,7 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off globalDate:off - Worker lifecycle helpers: watcher wait, merged-PR recovery, post-merge hooks, cleanup, and sync.
 import { mergedJobDeclaration, runPreCleanup } from "./afterMergeSteps.ts";
 import { cleanupMergedJob } from "./cleanup.ts";
-import { recordDepAttemptOutcome } from "./depsGate.ts";
 import {
   appendLog,
   endJob,
@@ -18,21 +17,6 @@ function elapsedMs(from: string | undefined, to: string): number {
   const a = from ? Date.parse(from) : Number.NaN;
   const b = Date.parse(to);
   return Number.isFinite(a) && Number.isFinite(b) ? b - a : 0;
-}
-
-export function failJobAndAttempt(
-  deps: ShipQueueDeps,
-  job: Pick<JobRecord, "id" | "repo">,
-  reason: string,
-): void {
-  failJob(deps.root, job.id, reason, deps.clock);
-  recordDepAttemptOutcome({
-    queueRoot: deps.root,
-    repo: job.repo,
-    jobId: job.id,
-    outcome: "failed",
-    error: reason,
-  });
 }
 
 export async function awaitWatcher(
@@ -104,12 +88,6 @@ export async function finishMergedJob(
   }
   await runPostMergeSync(deps, requireJob(deps.root, job.id), pr, {
     onBeforeInteractiveDeploy,
-  });
-  recordDepAttemptOutcome({
-    queueRoot: deps.root,
-    repo: job.repo,
-    jobId: job.id,
-    outcome: "merged",
   });
   endJob(
     deps.root,
