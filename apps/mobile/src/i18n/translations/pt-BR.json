@@ -236,6 +236,14 @@
   "8e4409d2062d8f3d": "Não foi possível obter um código de pareamento lá",
   "123b603bb41f3798": "Não foi possível vincular",
   "778771cda9fabf61": "uma máquina",
+  "0f383e3376d7de0b": ["Verificando o acesso em ", ["target"], "…"],
+  "375a5129f8602c27": [["target"], " está desativado neste app."],
+  "99cddd640ca89e9f": "Ative-o para vincular sem um código de pareamento.",
+  "36f90da0385c22bf": ["Conectando a ", ["target"], "…"],
+  "a225a064cdcfc41a": [["target"], " ainda não aprovou este dispositivo."],
+  "9a0dec0467a9d35e": ["Não foi possível conectar a ", ["target"], "."],
+  "308d0f4d21435be5": [["target"], " não está online no T3 Code."],
+  "8b02d3cdb4d6ac64": "Inicie o T3 Code lá e reconecte para vincular sem um código de pareamento.",
   "3286abe604774ebb": "Aguardando uma resposta na thread original",
   "c2214771bde36125": "Máquina vinculada",
   "2cf067643b7be5e5": [["target"], " vinculado"],
@@ -9716,6 +9724,7 @@
   "098016eeb5240d42": "Template da chave de agrupamento",
   "5984e018661f9cab": "Janela de agrupamento (segundos, 10–3600)",
   "c5e83111413c49b7": "Minutos entre execuções",
+  "c582e63ceef6b938": "Script de verificação (opcional)",
   "c1f15438a2629bc7": "Ativada",
   "6fd2a4b4beb6fdc4": "Tarefa ativada",
   "bfea440b9c1f4c9d": "Salvar alterações",
@@ -9770,6 +9779,7 @@
   "a5bbe09b0c89d86c": "O agrupamento executa o payload mais recente quando a janela iniciada pela primeira entrega fecha. Chaves vazias executam normalmente.",
   "0e2233fb297f7c07": "Os intervalos devem ser de pelo menos 1 minuto. Atualize este intervalo antes de salvar.",
   "5910fee0e62286fd": "Esta tarefa já foi executada mais de uma vez por minuto. Para salvar, é necessário um intervalo de pelo menos 1 minuto.",
+  "b751a2090c6d9411": "Executa antes de cada execução agendada. O agente só começa se o script terminar com 0.",
   "831c6136a8c83755": "O horário usa o fuso horário do ambiente, que pode ser diferente do seu celular.",
   "377aa4ea24aa0c3b": "Salve a tarefa para obter a URL do webhook.",
   "b10990191d5d5b76": "Verificação de assinatura configurada no desktop/web.",
@@ -10131,6 +10141,8 @@
   "9689e15f797be904": "parear",
   "e1bd85c4f298dc02": "adicionar ambiente",
   "b7fb5519c4fee282": "remoto",
+  "90e1ef609e516583": "ambientes vinculados",
+  "a9030c9eba6d00fd": "vincular máquina",
   "5de16c52eebfced6": "push",
   "5cd5f0f321150acb": "alertas",
   "c72e241accfe5c70": "atividade ao vivo",
@@ -10232,8 +10244,6 @@
   "e1bf0806ee9ffbe2": "submódulos",
   "8256c42ae74786f2": "começar do remoto",
   "6200e29a6517a89e": "beta",
-  "90e1ef609e516583": "ambientes vinculados",
-  "a9030c9eba6d00fd": "vincular máquina",
   "ff10e831e3611536": "checkout rápido de worktree",
   "1760c55a7a195c2c": "cache de clones",
   "fcac476519a8afec": "feedback dos agentes",
@@ -10447,8 +10457,11 @@
   "3aea27773d2ebc38": "Outro endereço…",
   "299defa04a3b0fa0": "Vincule uma máquina que este app não conhece pelo endereço https ou Tailscale dela.",
   "d2a1bf41151c3ed6": "Cole o código",
+  "ed38905fcb789a13": ["Sua sessão em ", ["targetName"], " não pode criar códigos de pareamento."],
   "27c5912abdd81aef": "Usar este vínculo",
   "b99a1372e730f8ce": "Vincular",
+  "3736b4f57bef5d72": "Ativar",
+  "1ea17acfdb86b419": "Usar um código de pareamento em vez disso",
   "f5416717675d12c3": "Vinculado",
   "481373fbd4042755": "Só uma sessão que gerencia o acesso aqui pode responder a isto.",
   "a5df4321e1820773": "Os agentes daqui poderão então iniciar threads lá, enviar mensagens e aguardá-las. Ele aparece em Clientes autorizados em Compartilhamento e acesso daquela máquina, onde pode ser revogado.",
@@ -10595,11 +10608,9 @@
   "247271111f0b1553": ["Entrar em ", ["server"]],
   "22061afc7cad5f74": "Endereço da página que o navegador abriu",
   "08ace06c89b1257e": "Concluir login",
-  "702686f194689cec": "Não perguntar novamente",
   "688280f8a1e75025": "Desativar",
   "6a8ce5846e51d3bd": ["Desativar ", ["server"], " para os agentes no T3 Code"],
-  "2f534072153fe558": "Desativado",
-  "a10f79215faceff5": [["preview"], ", desativado"],
+  "702686f194689cec": "Não perguntar novamente",
   "8aecbd38f1facf71": "Aprove o acesso no navegador. Depois ele abre uma página que pode não carregar: copie o endereço dessa página e cole aqui.",
   "84b2622c626d0b01": "Trabalho de subagentes",
   "91d4bb5c268624f3": "Atualizar",
@@ -10727,9 +10738,25 @@
   "24f078c46b1fd531": "Permitir na sessão",
   "92c2bd8b839ab9ac": "Recusar",
   "3b920b9d4a91546f": "Expired",
+  "3f1f872e17bcf5f0": "Aprovação do servidor necessária",
   "3554fbab5a8480ce": "Aprovação necessária",
   "a5060e6a344b5097": "O processo do provedor desta solicitação não está mais disponível. Interrompa ou reinicie a execução para continuar.",
+  "403a9f5d7c88d733": "Esta conexão não tem permissão para responder a aprovações do servidor.",
   "72eea7fa7943b0d7": "Esta conexão não pode responder a aprovações.",
+  "8a1f9bbe21d7c3c8": "Anterior",
+  "5eb8c8980296dbfb": "Próximo",
+  "12036f17e8f402f9": [
+    "Aprovação ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " de ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
   "87b0fa38f9b4a6f9": "Parar",
   "6f4adb92c63e4dd7": [
     [
@@ -10814,17 +10841,28 @@
   "7a107d22578ec4fd": ["Referência de ", ["label"], " em ", ["source"]],
   "22aa380db6f12f31": "Salvar com segurança",
   "11635de46626cc0f": "Recusar",
-  "82da957e7e4f0b27": "Não foi possível parar o workflow",
-  "00dc6c25d399e444": "Não foi possível parar o agente",
-  "6de8e51516a62beb": ["Parando o workflow ", ["label"]],
-  "008cfd4cecc13fd4": ["Parar o workflow ", ["label"]],
-  "c601a451642efad7": ["Parando o agente ", ["label"]],
-  "30fce0881e60f363": ["Parar o agente ", ["label"]],
-  "2cbc00fbd0a5f4eb": "Parar o workflow?",
-  "db2eeccf47a34fa3": "Parar o agente?",
-  "70bba14fec24ad1c": ["Todos os agentes em execução em ", ["label"], " param."],
-  "fac83bd7643624dd": ["Parar ", ["label"], "?"],
-  "dbdf2bf688ab29ef": "Parar",
+  "b0cc5296847a34c3": "Abrir aprovações pendentes do servidor",
+  "6fbf378614e49419": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " aprovação pendente do servidor"],
+        "other": [["count"], " aprovações pendentes do servidor"]
+      }
+    ]
+  ],
+  "de4911371fa4e7d6": "Aprovação do servidor",
+  "7a101aceb8045610": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " em execução"],
+        "other": [["count"], " em execução"]
+      }
+    ]
+  ],
   "721cb639ea5ceb9c": "Agente gerenciado pelo provedor. O trabalho dele aparece na transcrição.",
   "80c7d5ba3fa1bc47": "Abre a thread deste agente",
   "1d6d80b2f96bbc4e": [
@@ -11500,6 +11538,7 @@
   "7d74a624fd65f8a2": "Mantenha pressionado para copiar.",
   "5bc8a1e94c73fec7": [["preview"], ", a chamada de ferramenta falhou"],
   "8c619cae0c6c6a08": [["preview"], ", conectado"],
+  "a10f79215faceff5": [["preview"], ", desativado"],
   "366f45c9a43941f7": "Abre a thread deste agente. Mantenha pressionado para copiar.",
   "ab6c733017464571": "Abre o login. Mantenha pressionado para copiar.",
   "27846e85774afe71": "Toque duas vezes para ocultar os detalhes completos. Mantenha pressionado para copiar.",
@@ -11526,6 +11565,7 @@
   ],
   "e7588632064e0364": "Copiado",
   "83be7aade7ff6360": "Conectado",
+  "2f534072153fe558": "Desativado",
   "ec21b232e0eacd4a": "Entrar",
   "fb0dd04bced1d557": "Mostrar menos",
   "44ac2acedecb3119": "Mostrar script completo",
@@ -11625,6 +11665,17 @@
   "e83195b8efce45d6": "O chat paralelo não está mais disponível.",
   "9f2c6d51d49ab51c": "Não foi possível definir o modo de permissão do chat paralelo.",
   "ca4a81232e0343af": "Não foi possível enviar a mensagem do chat paralelo.",
+  "82da957e7e4f0b27": "Não foi possível parar o workflow",
+  "00dc6c25d399e444": "Não foi possível parar o agente",
+  "6de8e51516a62beb": ["Parando o workflow ", ["label"]],
+  "008cfd4cecc13fd4": ["Parar o workflow ", ["label"]],
+  "c601a451642efad7": ["Parando o agente ", ["label"]],
+  "30fce0881e60f363": ["Parar o agente ", ["label"]],
+  "2cbc00fbd0a5f4eb": "Parar o workflow?",
+  "db2eeccf47a34fa3": "Parar o agente?",
+  "70bba14fec24ad1c": ["Todos os agentes em execução em ", ["label"], " param."],
+  "fac83bd7643624dd": ["Parar ", ["label"], "?"],
+  "dbdf2bf688ab29ef": "Parar",
   "5661986afecc9e5e": "Direcionamento · aguardando leitura",
   "270bc6ec122a3a2f": "Direcionamento aguardando o agente lê-lo depois que o comando em execução terminar",
   "f79d0bbc0cdc88f6": "Direcionada",
@@ -12593,28 +12644,5 @@
   "729aee320c60dae6": "Ocultar todas",
   "85e05be6a9ae3c23": "Zen",
   "9ef3a733ac26bb62": "Chamadas de ferramentas no chat",
-  "8d545d54c0a9e950": "Oculta os comandos, edições e pesquisas que os agentes executam. \"Ocultar bem-sucedidas\" mantém as falhas. Zen mostra só as respostas finais. Aprovações, perguntas e erros sempre aparecem.",
-  "7a101aceb8045610": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " em execução"],
-        "other": [["count"], " em execução"]
-      }
-    ]
-  ],
-  "c582e63ceef6b938": "Script de verificação (opcional)",
-  "b751a2090c6d9411": "Executa antes de cada execução agendada. O agente só começa se o script terminar com 0.",
-  "3736b4f57bef5d72": "Ativar",
-  "ed38905fcb789a13": ["Sua sessão em ", ["targetName"], " não pode criar códigos de pareamento."],
-  "1ea17acfdb86b419": "Usar um código de pareamento em vez disso",
-  "0f383e3376d7de0b": ["Verificando o acesso em ", ["target"], "…"],
-  "375a5129f8602c27": [["target"], " está desativado neste app."],
-  "99cddd640ca89e9f": "Ative-o para vincular sem um código de pareamento.",
-  "36f90da0385c22bf": ["Conectando a ", ["target"], "…"],
-  "a225a064cdcfc41a": [["target"], " ainda não aprovou este dispositivo."],
-  "9a0dec0467a9d35e": ["Não foi possível conectar a ", ["target"], "."],
-  "308d0f4d21435be5": [["target"], " não está online no T3 Code."],
-  "8b02d3cdb4d6ac64": "Inicie o T3 Code lá e reconecte para vincular sem um código de pareamento."
+  "8d545d54c0a9e950": "Oculta os comandos, edições e pesquisas que os agentes executam. \"Ocultar bem-sucedidas\" mantém as falhas. Zen mostra só as respostas finais. Aprovações, perguntas e erros sempre aparecem."
 }
