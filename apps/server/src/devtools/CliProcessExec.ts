@@ -55,6 +55,10 @@ const toolPathCache = new Map<
   { readonly path: string | null; readonly expiresAt: number }
 >();
 
+export function clearToolPathCache(): void {
+  toolPathCache.clear();
+}
+
 function isExecutableFile(candidate: string): boolean {
   try {
     const st = NodeFS.statSync(candidate);

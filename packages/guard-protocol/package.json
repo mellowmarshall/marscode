@@ -72,6 +72,7 @@
     }
   },
   "scripts": {
+    "build:bundle": "vp pack",
     "typecheck": "effect-tsgo tsrs --noEmit",
     "test": "vp test run --config ../../vite.config.ts --dir ."
   },

@@ -1,0 +1,386 @@
+// @effect-diagnostics nodeBuiltinImport:off globalTimers:off - Plugin CLI reconciliation reads bundled app manifests, lock files, and local install receipts.
+import * as NodeCrypto from "node:crypto";
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+
+import {
+  MANAGED_CLI_PLUGIN_IDS,
+  type ManagedCliPluginId,
+  type ServerSettings,
+} from "@t3tools/contracts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as Stream from "effect/Stream";
+
+import type * as ServerConfig from "../config.ts";
+import { clearToolPathCache } from "../devtools/CliProcessExec.ts";
+import * as ServerSettingsSvc from "../serverSettings.ts";
+import {
+  readPluginCliManifest,
+  resolvePluginCliPaths,
+  type PluginCliPaths,
+} from "./PluginCliCatalog.ts";
+import {
+  hasAnyHostGuardsCliOnDisk,
+  installHostGuardsPluginClis,
+  isHostGuardsPluginPresentOnDisk,
+  uninstallHostGuardsPluginClis,
+} from "./PluginCliGuardOps.ts";
+import {
+  hasAnyNodePluginCliOnDisk,
+  installNodePluginClis,
+  isNodePluginPresentOnDisk,
+  uninstallNodePluginClis,
+  type PluginCliOpContext,
+} from "./PluginCliNodeOps.ts";
+import { resolvePluginNodeRuntime } from "./PluginCliRuntime.ts";
+
+interface InstalledPluginCliReceipt {
+  readonly schema: 1;
+  readonly plugins: Partial<Record<ManagedCliPluginId, { readonly digest: string }>>;
+}
+
+function emptyReceipt(): InstalledPluginCliReceipt {
+  return { schema: 1, plugins: {} };
+}
+
+function readReceipt(receiptPath: string): InstalledPluginCliReceipt {
+  try {
+    const raw = JSON.parse(
+      NodeFS.readFileSync(receiptPath, "utf8"),
+    ) as Partial<InstalledPluginCliReceipt>;
+    if (!raw || raw.schema !== 1 || !raw.plugins || typeof raw.plugins !== "object") {
+      return emptyReceipt();
+    }
+    const plugins: Partial<Record<ManagedCliPluginId, { readonly digest: string }>> = {};
+    for (const id of MANAGED_CLI_PLUGIN_IDS) {
+      const entry = raw.plugins[id];
+      if (entry && typeof entry.digest === "string" && entry.digest.trim().length > 0) {
+        plugins[id] = { digest: entry.digest.trim() };
+      }
+    }
+    return { schema: 1, plugins };
+  } catch {
+    return emptyReceipt();
+  }
+}
+
+function saveReceipt(receiptPath: string, receipt: InstalledPluginCliReceipt): void {
+  NodeFS.mkdirSync(NodePath.dirname(receiptPath), { recursive: true });
+  const tmpPath = `${receiptPath}.next.${process.pid}.${NodeCrypto.randomBytes(4).toString("hex")}`;
+  try {
+    NodeFS.writeFileSync(tmpPath, `${JSON.stringify(receipt, null, 2)}\n`, { mode: 0o644 });
+    NodeFS.renameSync(tmpPath, receiptPath);
+  } catch (err) {
+    NodeFS.rmSync(tmpPath, { force: true });
+    throw err;
+  }
+}
+
+function resolvePluginClisDir(
+  config: Option.Option<Pick<ServerConfig.ServerConfig["Service"], "pluginClisDir">>,
+): string | null {
+  const candidates = [
+    Option.isSome(config) ? config.value.pluginClisDir : undefined,
+    NodePath.join(NodePath.dirname(process.execPath), "plugin-clis"),
+    NodePath.resolve(import.meta.dirname, "plugin-clis"),
+    NodePath.resolve(import.meta.dirname, "../plugin-clis"),
+  ].filter((candidate): candidate is string => Boolean(candidate && candidate.trim().length > 0));
+
+  for (const candidate of candidates) {
+    if (readPluginCliManifest(candidate) !== null) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
+export interface ReconcilePluginClisInput {
+  readonly pluginClisDir: string;
+  readonly plugins: ServerSettings["plugins"];
+  readonly platform: NodeJS.Platform;
+  readonly homeDir?: string;
+  readonly prefix?: string;
+  readonly env?: Readonly<Record<string, string | undefined>>;
+  readonly log?: (message: string) => void;
+  readonly warn?: (message: string) => void;
+  readonly execPath?: string;
+  readonly isElectron?: boolean;
+}
+
+export interface ReconcilePluginClisResult {
+  readonly installed: ReadonlyArray<ManagedCliPluginId>;
+  readonly removed: ReadonlyArray<ManagedCliPluginId>;
+  readonly skipped: ReadonlyArray<ManagedCliPluginId>;
+  readonly failed: ReadonlyArray<ManagedCliPluginId>;
+}
+
+const LOCK_POLL_MS = 250;
+const LOCK_MAX_ATTEMPTS = 240;
+const EMPTY_LOCK_STALE_ATTEMPTS = 20;
+
+function isPidAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+async function acquireInstallLock(lockPath: string): Promise<() => void> {
+  NodeFS.mkdirSync(NodePath.dirname(lockPath), { recursive: true });
+  let emptySeen = 0;
+  for (let attempt = 0; attempt < LOCK_MAX_ATTEMPTS; attempt += 1) {
+    try {
+      const fd = NodeFS.openSync(lockPath, "wx", 0o600);
+      NodeFS.writeFileSync(fd, `${JSON.stringify({ pid: process.pid })}\n`);
+      NodeFS.closeSync(fd);
+      return () => {
+        try {
+          NodeFS.unlinkSync(lockPath);
+        } catch {
+          // Best-effort unlock.
+        }
+      };
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+      try {
+        const raw = NodeFS.readFileSync(lockPath, "utf8").trim();
+        if (raw.length === 0) {
+          emptySeen += 1;
+          if (emptySeen >= EMPTY_LOCK_STALE_ATTEMPTS) {
+            NodeFS.unlinkSync(lockPath);
+            emptySeen = 0;
+            continue;
+          }
+        } else {
+          emptySeen = 0;
+          const parsed = JSON.parse(raw) as { readonly pid?: unknown };
+          if (typeof parsed.pid === "number" && !isPidAlive(parsed.pid)) {
+            NodeFS.unlinkSync(lockPath);
+            continue;
+          }
+        }
+      } catch {
+        // Lock file may be mid-write or already removed.
+      }
+      await new Promise((resolve) => setTimeout(resolve, LOCK_POLL_MS));
+    }
+  }
+  throw new Error(`plugin-cli-sync: timed out waiting for lock ${lockPath}`);
+}
+
+export async function reconcilePluginClis(
+  input: ReconcilePluginClisInput,
+): Promise<ReconcilePluginClisResult> {
+  if (input.platform === "win32") {
+    return { installed: [], removed: [], skipped: [...MANAGED_CLI_PLUGIN_IDS], failed: [] };
+  }
+  const manifest = readPluginCliManifest(input.pluginClisDir);
+  if (manifest === null) {
+    return { installed: [], removed: [], skipped: [...MANAGED_CLI_PLUGIN_IDS], failed: [] };
+  }
+
+  const homeDir = input.homeDir ?? NodeOS.homedir();
+  const prefix = input.prefix ?? NodePath.join(homeDir, ".local");
+  const paths: PluginCliPaths = resolvePluginCliPaths(prefix);
+  const releaseLock = await acquireInstallLock(paths.lockPath);
+  try {
+    return await reconcilePluginClisUnlocked(input, manifest, homeDir, paths);
+  } finally {
+    releaseLock();
+  }
+}
+
+async function reconcilePluginClisUnlocked(
+  input: ReconcilePluginClisInput,
+  manifest: NonNullable<ReturnType<typeof readPluginCliManifest>>,
+  homeDir: string,
+  paths: PluginCliPaths,
+): Promise<ReconcilePluginClisResult> {
+  const receipt = readReceipt(paths.receiptPath);
+  const nextPlugins: Partial<Record<ManagedCliPluginId, { readonly digest: string }>> = {
+    ...receipt.plugins,
+  };
+  const ctx: PluginCliOpContext = {
+    pluginClisDir: input.pluginClisDir,
+    paths,
+    homeDir,
+    env: input.env ?? process.env,
+    log: input.log ?? (() => undefined),
+    warn: input.warn ?? (() => undefined),
+    ...(input.execPath !== undefined ? { execPath: input.execPath } : {}),
+    ...(input.isElectron !== undefined ? { isElectron: input.isElectron } : {}),
+  };
+
+  const installed: ManagedCliPluginId[] = [];
+  const removed: ManagedCliPluginId[] = [];
+  const skipped: ManagedCliPluginId[] = [];
+  const failed: ManagedCliPluginId[] = [];
+  let receiptDirty = false;
+
+  for (const pluginId of MANAGED_CLI_PLUGIN_IDS) {
+    const enabled = input.plugins[pluginId]?.enabled !== false;
+    const desiredDigest = manifest.plugins[pluginId].digest;
+    const currentDigest = nextPlugins[pluginId]?.digest;
+
+    if (enabled) {
+      const present =
+        pluginId === "hostGuards"
+          ? isHostGuardsPluginPresentOnDisk(paths)
+          : isNodePluginPresentOnDisk(pluginId, paths);
+      if (currentDigest === desiredDigest && present) {
+        skipped.push(pluginId);
+        continue;
+      }
+      try {
+        const runtime = resolvePluginNodeRuntime({
+          paths: ctx.paths,
+          homeDir: ctx.homeDir,
+          env: ctx.env,
+          ...(ctx.execPath !== undefined ? { execPath: ctx.execPath } : {}),
+          ...(ctx.isElectron !== undefined ? { isElectron: ctx.isElectron } : {}),
+        });
+        if (runtime === null) {
+          ctx.warn(`plugin-cli-sync: no usable Node runtime found to install ${pluginId} CLIs`);
+          failed.push(pluginId);
+          continue;
+        }
+        const ok =
+          pluginId === "hostGuards"
+            ? await installHostGuardsPluginClis(ctx, runtime)
+            : await installNodePluginClis(pluginId, ctx, runtime);
+        if (ok) {
+          nextPlugins[pluginId] = { digest: desiredDigest };
+          receiptDirty = true;
+          installed.push(pluginId);
+        } else {
+          failed.push(pluginId);
+        }
+      } catch (err) {
+        ctx.warn(
+          `plugin-cli-sync: ${pluginId} install error: ${err instanceof Error ? err.message : String(err)}`,
+        );
+        failed.push(pluginId);
+      }
+    } else {
+      const hasAny =
+        pluginId === "hostGuards"
+          ? hasAnyHostGuardsCliOnDisk(paths)
+          : hasAnyNodePluginCliOnDisk(pluginId, paths);
+      if (currentDigest === undefined && !hasAny) {
+        skipped.push(pluginId);
+        continue;
+      }
+      try {
+        if (pluginId === "hostGuards") {
+          uninstallHostGuardsPluginClis(ctx);
+        } else {
+          uninstallNodePluginClis(pluginId, ctx);
+        }
+        if (nextPlugins[pluginId] !== undefined) {
+          delete nextPlugins[pluginId];
+          receiptDirty = true;
+        }
+        removed.push(pluginId);
+      } catch (err) {
+        ctx.warn(
+          `plugin-cli-sync: ${pluginId} uninstall error: ${err instanceof Error ? err.message : String(err)}`,
+        );
+        failed.push(pluginId);
+      }
+    }
+  }
+
+  if (receiptDirty) {
+    try {
+      saveReceipt(paths.receiptPath, { schema: 1, plugins: nextPlugins });
+    } catch (err) {
+      ctx.warn(
+        `plugin-cli-sync: failed to save receipt: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
+
+  if (installed.length > 0 || removed.length > 0) {
+    clearToolPathCache();
+  }
+
+  return { installed, removed, skipped, failed };
+}
+
+function pluginEnableKey(settings: ServerSettings): string {
+  return MANAGED_CLI_PLUGIN_IDS.map(
+    (id) => `${id}:${settings.plugins[id]?.enabled !== false ? "1" : "0"}`,
+  ).join(",");
+}
+
+export const startPluginCliSync = Effect.fn("PluginCliSync.start")(function* (
+  config: Option.Option<Pick<ServerConfig.ServerConfig["Service"], "pluginClisDir">>,
+  options?: Pick<ReconcilePluginClisInput, "homeDir" | "prefix" | "env">,
+) {
+  const platform = yield* HostProcess.Platform;
+  if (platform === "win32") return;
+
+  const pluginClisDir = resolvePluginClisDir(config);
+  if (pluginClisDir === null) return;
+
+  const settingsOpt = yield* Effect.serviceOption(ServerSettingsSvc.ServerSettingsService);
+  if (Option.isNone(settingsOpt)) return;
+  const settingsSvc = settingsOpt.value;
+  let lastKey: string | null = null;
+
+  const runReconcile = Effect.fn("PluginCliSync.reconcile")(function* (
+    settings: ServerSettings,
+    force: boolean,
+  ) {
+    const key = pluginEnableKey(settings);
+    if (!force && key === lastKey) return;
+    const warnings: string[] = [];
+    const infos: string[] = [];
+    const result = yield* Effect.promise(() =>
+      reconcilePluginClis({
+        pluginClisDir,
+        plugins: settings.plugins,
+        platform,
+        ...(options?.homeDir !== undefined ? { homeDir: options.homeDir } : {}),
+        ...(options?.prefix !== undefined ? { prefix: options.prefix } : {}),
+        ...(options?.env !== undefined ? { env: options.env } : {}),
+        log: (msg) => infos.push(msg),
+        warn: (msg) => warnings.push(msg),
+      }).catch((err): ReconcilePluginClisResult => {
+        warnings.push(
+          `plugin-cli-sync: reconcile failed: ${err instanceof Error ? err.message : String(err)}`,
+        );
+        return {
+          installed: [],
+          removed: [],
+          skipped: [],
+          failed: [...MANAGED_CLI_PLUGIN_IDS],
+        };
+      }),
+    );
+    if (result.failed.length === 0) {
+      lastKey = key;
+    }
+    for (const msg of infos) {
+      yield* Effect.logInfo(msg);
+    }
+    for (const msg of warnings) {
+      yield* Effect.logWarning(msg);
+    }
+  });
+
+  const changes = yield* settingsSvc.subscribeChanges;
+  const initial = yield* settingsSvc.getSettings.pipe(Effect.option);
+  yield* Effect.gen(function* () {
+    if (Option.isSome(initial)) {
+      yield* runReconcile(initial.value, true);
+    }
+    yield* Stream.runForEach(changes, (nextSettings) => runReconcile(nextSettings, false));
+  }).pipe(Effect.forkScoped);
+});

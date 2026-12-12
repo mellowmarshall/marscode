@@ -38,6 +38,7 @@ import {
   MacPasskeySigningConfigurationResolutionError,
   MissingMacPasskeyProvisioningProfileError,
   packWindowsServerAsar,
+  POSIX_PLUGIN_CLIS_EXTRA_RESOURCES,
   preflightWindowsDesktopBuild,
   renderMacPasskeyEntitlements,
   resolveMacFileExclusions,
@@ -2165,4 +2166,43 @@ it.effect.skipIf(!symlinksSupported)("preserves relative links when replacing di
     assert.equal(yield* fs.readLink(path.join(output, app, "Current")), "New.plist");
     assert.equal(yield* fs.readFileString(path.join(output, app, "Current")), "rebuilt-app");
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect(
+  "bundles plugin-clis extraResources on mac and linux, excludes them from asar, and omits them on win",
+  () =>
+    Effect.gen(function* () {
+      const mac = yield* createBuildConfig(
+        "mac",
+        "dmg",
+        "0.1.0",
+        false,
+        false,
+        undefined,
+        undefined,
+      );
+      const linux = yield* createBuildConfig(
+        "linux",
+        "AppImage",
+        "0.1.0",
+        false,
+        false,
+        undefined,
+        undefined,
+      );
+      const win = yield* createBuildConfig(
+        "win",
+        "nsis",
+        "0.1.0",
+        false,
+        false,
+        undefined,
+        undefined,
+      );
+      const expected = POSIX_PLUGIN_CLIS_EXTRA_RESOURCES[0];
+      assert.deepInclude(mac.extraResources as ReadonlyArray<unknown>, expected);
+      assert.deepInclude(linux.extraResources as ReadonlyArray<unknown>, expected);
+      assert.notDeepInclude(win.extraResources as ReadonlyArray<unknown>, expected);
+      assert.include(DESKTOP_FILE_EXCLUSIONS, "!apps/desktop/prod-resources/plugin-clis/**/*");
+    }).pipe(Effect.provide(NodeServices.layer)),
 );

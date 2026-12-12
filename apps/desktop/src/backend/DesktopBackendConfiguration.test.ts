@@ -971,6 +971,7 @@ describe("DesktopBackendConfiguration", () => {
         assert.equal(config.bootstrap.resourceMonitorPath, monitorPath);
         assert.equal(config.bootstrap.desktopTelemetryFd, 4);
         assert.equal(config.bootstrap.desktopTelemetryControlFd, 5);
+        assert.isUndefined(config.bootstrap.pluginClisDir);
       }).pipe(
         Effect.provide(
           layerBackendConfiguration().pipe(
@@ -989,6 +990,58 @@ describe("DesktopBackendConfiguration", () => {
           ),
         ),
       );
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.effect("passes packaged pluginClisDir on non-Windows only when manifest.json exists", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "t3-desktop-backend-plugin-clis-",
+      });
+      const resourcesPath = path.join(baseDir, "resources");
+      const pluginClisDir = path.join(resourcesPath, "plugin-clis");
+      yield* fileSystem.makeDirectory(pluginClisDir, { recursive: true });
+      yield* fileSystem.writeFileString(
+        path.join(pluginClisDir, "manifest.json"),
+        '{"schema":1}\n',
+      );
+
+      const resolveWith = (options: {
+        readonly isPackaged: boolean;
+        readonly platform: NodeJS.Platform;
+      }) =>
+        Effect.gen(function* () {
+          const configuration = yield* DesktopBackendConfiguration.DesktopBackendConfiguration;
+          return yield* configuration.resolvePrimary;
+        }).pipe(
+          Effect.provide(
+            layerBackendConfiguration().pipe(
+              Layer.provideMerge(layerServerExposure),
+              Layer.provideMerge(DesktopAppSettings.layerTest()),
+              Layer.provideMerge(DesktopWslServerTree.layerTest()),
+              Layer.provideMerge(DesktopWslEnvironment.layerTest()),
+              Layer.provideMerge(
+                layerEnvironment(baseDir, {
+                  appPath: `${resourcesPath}/app.asar`,
+                  isPackaged: options.isPackaged,
+                  platform: options.platform,
+                  resourcesPath,
+                }),
+              ),
+            ),
+          ),
+        );
+
+      const packagedDarwin = yield* resolveWith({ isPackaged: true, platform: "darwin" });
+      assert.equal(packagedDarwin.bootstrap.pluginClisDir, pluginClisDir);
+
+      const unpackagedDarwin = yield* resolveWith({ isPackaged: false, platform: "darwin" });
+      assert.isUndefined(unpackagedDarwin.bootstrap.pluginClisDir);
+
+      const packagedWin32 = yield* resolveWith({ isPackaged: true, platform: "win32" });
+      assert.isUndefined(packagedWin32.bootstrap.pluginClisDir);
     }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 

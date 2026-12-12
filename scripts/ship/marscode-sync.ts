@@ -256,11 +256,18 @@ export function runSync(options: SyncCliOptions): void {
           warn: logErr,
           onInstalled: (target) => {
             if (target.stageShipQueue && !options.skipStage) {
-              stageShipQueueVersion(headSha, {
-                binDir: options.binDir,
-                libDir: options.libDir,
-                queueRoot: options.queueRoot,
-              });
+              const releaseStageLock = acquireSyncLock(
+                NodePath.join(options.libDir, ".install.lock"),
+              );
+              try {
+                stageShipQueueVersion(headSha, {
+                  binDir: options.binDir,
+                  libDir: options.libDir,
+                  queueRoot: options.queueRoot,
+                });
+              } finally {
+                releaseStageLock();
+              }
             }
             nextTargets[target.id] = headSha;
             delete nextParitySkips[target.id];
@@ -280,11 +287,16 @@ export function runSync(options: SyncCliOptions): void {
         syncWorktree,
         "packages/guard-protocol/scripts/install-guards.sh",
       );
-      runChecked(
-        "bash",
-        [guardInstaller, "--bin-dir", options.binDir, "--lib-dir", options.guardLibDir],
-        { cwd: syncWorktree, env: toolEnv, inheritStdio: true },
-      );
+      const releaseGuardLock = acquireSyncLock(NodePath.join(options.libDir, ".install.lock"));
+      try {
+        runChecked(
+          "bash",
+          [guardInstaller, "--bin-dir", options.binDir, "--lib-dir", options.guardLibDir],
+          { cwd: syncWorktree, env: toolEnv, inheritStdio: true },
+        );
+      } finally {
+        releaseGuardLock();
+      }
       nextTargets[guardItem.target.id] = headSha;
       persist();
     }
@@ -302,11 +314,16 @@ export function runSync(options: SyncCliOptions): void {
         syncWorktree,
         "packages/host-guards/scripts/install.sh",
       );
-      runChecked("bash", [hostGuardInstaller, "--no-hooks", "--prefix", options.prefix], {
-        cwd: syncWorktree,
-        env: toolEnv,
-        inheritStdio: true,
-      });
+      const releaseHostGuardLock = acquireSyncLock(NodePath.join(options.libDir, ".install.lock"));
+      try {
+        runChecked("bash", [hostGuardInstaller, "--no-hooks", "--prefix", options.prefix], {
+          cwd: syncWorktree,
+          env: toolEnv,
+          inheritStdio: true,
+        });
+      } finally {
+        releaseHostGuardLock();
+      }
       nextTargets[hostGuardItem.target.id] = headSha;
       persist();
     }
@@ -457,9 +474,17 @@ export function runSync(options: SyncCliOptions): void {
   }
 }
 
+function safeRealpath(filePath: string): string {
+  try {
+    return NodeFS.realpathSync(filePath);
+  } catch {
+    return NodePath.resolve(filePath);
+  }
+}
+
 const isEntrypoint =
   process.argv[1] !== undefined &&
-  NodePath.resolve(process.argv[1]) === NodePath.resolve(NodeURL.fileURLToPath(import.meta.url));
+  safeRealpath(process.argv[1]) === safeRealpath(NodeURL.fileURLToPath(import.meta.url));
 
 if (isEntrypoint) {
   try {
