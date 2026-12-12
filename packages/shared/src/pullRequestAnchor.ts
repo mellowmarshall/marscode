@@ -38,6 +38,8 @@ function normalizePullRequestCommentAnchor(anchor: string): string {
     .replace(/^(?:r|discussion-diff-)(\d+)(?:[lr]\d+(?:-[lr]\d+)?)?$/, "discussion_r$1");
 }
 
+const COMMIT_ID = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i;
+
 // GitHub pull request tabs and their GitLab merge request equivalents. Forgejo and Gitea spell the
 // path `/pulls/`; Bitbucket spells it `/pull-requests/` and its code tab `diff`.
 function pullRequestPathTab(pathname: string): PullRequestAnchor | null {
@@ -53,13 +55,20 @@ function pullRequestPathTab(pathname: string): PullRequestAnchor | null {
       return { kind: "code" };
     case "commits":
       if (rest === "") return { kind: "commits" };
-      return /^[a-f0-9]{40}\/?$/i.test(rest) ? { kind: "code" } : null;
+      return COMMIT_ID.test(rest.replace(/\/$/, "")) ? { kind: "code" } : null;
     case "checks":
     case "pipelines":
       return rest === "" ? { kind: "checks" } : null;
     default:
       return null;
   }
+}
+
+// Azure DevOps names a pull request's tab in the `_a` query, not the path. Its provider states
+// no commit list, so `_a=commits` has nothing to open.
+function azureDevOpsQueryTab({ pathname, searchParams }: URL): PullRequestAnchor | null {
+  if (!/\/pullrequest\/\d+\/?$/i.test(pathname)) return null;
+  return searchParams.get("_a")?.toLowerCase() === "files" ? { kind: "code" } : null;
 }
 
 const isLine = (line: number) => Number.isSafeInteger(line) && line >= 1;
@@ -118,9 +127,10 @@ export function parsePullRequestAnchor(url: string | null | undefined): PullRequ
   } catch {
     return null;
   }
-  const fallback = pullRequestPathTab(parsed.pathname);
+  const fallback = pullRequestPathTab(parsed.pathname) ?? azureDevOpsQueryTab(parsed);
   const anchor = pullRequestUrlHash(url);
-  const gitLab = /\/-\/merge_requests\/\d+(?:\/|$)/i.test(parsed.pathname)
+  const isGitLabMergeRequest = /\/-\/merge_requests\/\d+(?:\/|$)/i.test(parsed.pathname);
+  const gitLab = isGitLabMergeRequest
     ? gitLabDiffAnchor(
         anchor,
         /\/-\/merge_requests\/\d+\/diffs\/?$/i.test(parsed.pathname)
@@ -154,7 +164,8 @@ export function parsePullRequestAnchor(url: string | null | undefined): PullRequ
     };
   }
   if (
-    /^(?:(?:issuecomment-|pullrequestreview-|discussion_r|r|commitcomment-|event-|note_|comment-)\d+|discussion-diff-\d+(?:[LR]\d+(?:-[LR]\d+)?)?)$/i.test(
+    (isGitLabMergeRequest && /^note_\d+$/i.test(anchor)) ||
+    /^(?:(?:issuecomment-|pullrequestreview-|discussion_r|r|commitcomment-|event-|comment-)\d+|discussion-diff-\d+(?:[LR]\d+(?:-[LR]\d+)?)?)$/i.test(
       anchor,
     )
   ) {
@@ -214,8 +225,8 @@ export function pullRequestLinkCommit(url: string | null | undefined): string | 
     const { pathname, searchParams } = new URL(url);
     const commit = /\/-\/merge_requests\/\d+\/diffs\/?$/i.test(pathname)
       ? searchParams.get("commit_id")
-      : /\/pulls?\/\d+\/commits\/([a-f0-9]{40})\/?$/i.exec(pathname)?.[1];
-    return commit && /^[a-f0-9]{40}$/i.test(commit) ? commit.toLowerCase() : null;
+      : /\/pulls?\/\d+\/commits\/([a-f0-9]+)\/?$/i.exec(pathname)?.[1];
+    return commit && COMMIT_ID.test(commit) ? commit.toLowerCase() : null;
   } catch {
     return null;
   }

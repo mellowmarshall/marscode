@@ -1140,7 +1140,7 @@ it.effect("reads a Gitea pull request list at most once for branches that have n
 
 it.effect("reads only the changed front of a Gitea pull request list it has read before", () => {
   const repo = { full_name: "maria/project", owner: { login: "maria" } };
-  const fork = { full_name: "alice/renamed", owner: { login: "alice" } };
+  const fork = { full_name: "Alice/renamed", owner: { login: "Alice" } };
   const pull = (number: number, updatedSecond: number, head: string, state = "open") => ({
     number,
     title: `PR ${number}`,
@@ -2010,6 +2010,7 @@ it.effect("prefers fj for HTTP and ported SSH aliases on root servers", () => {
       path: "user",
     });
     assert.strictEqual(upstreamViewer.stdout, '{"login":"maria"}');
+    assert.include(upstreamViewer.stderr, "x-total-count: 12\n");
     assert.strictEqual(requests.at(-1), "http://forgejo.local:3000/api/v1/user");
     const upstreamRepository = yield* cli.resolveRepository({
       cwd: "/upstream-only",
@@ -2046,7 +2047,10 @@ it.effect("prefers fj for HTTP and ported SSH aliases on root servers", () => {
           assert.strictEqual(request.method, "GET");
           assert.strictEqual(request.headers.authorization, "token test-token");
           return Effect.succeed(
-            HttpClientResponse.fromWeb(request, new Response('{"login":"maria"}')),
+            HttpClientResponse.fromWeb(
+              request,
+              new Response('{"login":"maria"}', { headers: { "x-total-count": "12" } }),
+            ),
           );
         }
         assert.strictEqual(request.method, "POST");

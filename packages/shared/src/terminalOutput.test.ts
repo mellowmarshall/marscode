@@ -92,6 +92,18 @@ describe("appendTerminalOutput", () => {
     ).toEqual([{ text: "R", style: { color: "rgb(12,34,56)" } }]);
   });
 
+  it.each(["\u001b[3", "\u001b]0;title"])(
+    "keeps output after CAN or SUB cancels %j, wherever the chunk splits",
+    (sequence) => {
+      for (const cancel of ["\u0018", "\u001a"]) {
+        const input = `before${sequence}${cancel}Ready`;
+        for (let cut = 0; cut <= input.length; cut += 1) {
+          expect(feed([input.slice(0, cut), input.slice(cut)]).text).toBe("beforeReady");
+        }
+      }
+    },
+  );
+
   it("keeps a bounded tail that starts on a fresh line", () => {
     const lines = Array.from({ length: 2_000 }, (_, index) => `line ${index}`).join("\n");
     const state = feed([lines], 1_000);
@@ -338,6 +350,49 @@ describe("terminalOutputResumeText with a saved cursor or trimmed output", () =>
     expect(viewer.text).toBe("界e\u0301Xef");
   });
 
+  it("restores the saved text color with the DEC cursor, including after resync", () => {
+    const red = { color: TERMINAL_PALETTES.dark[1] };
+    const green = { color: TERMINAL_PALETTES.dark[2] };
+
+    const direct = feed(["\u001b[31mR\u001b7\u001b[32mG\u001b8X"]);
+    expect(terminalOutputSpans(direct.text, TERMINAL_PALETTES.dark)).toEqual([
+      { text: "RX", style: red },
+    ]);
+
+    const source = feed(["\u001b[31mR\u001b7\u001b[32mG"]);
+    const resumed = feed([terminalOutputResumeText(source), "\u001b8X"]);
+    expect(terminalOutputSpans(resumed.text, TERMINAL_PALETTES.dark)).toEqual([
+      { text: "RX", style: red },
+    ]);
+
+    const resetActive = feed(["\u001b[31mR\u001b7\u001b[0m"]);
+    expect(
+      terminalOutputSpans(
+        feed([terminalOutputResumeText(resetActive), "P"]).text,
+        TERMINAL_PALETTES.dark,
+      ),
+    ).toEqual([
+      { text: "R", style: red },
+      { text: "P", style: null },
+    ]);
+
+    const savedDefault = feed(["\u001b7\u001b[32mG\u001b8X"]);
+    expect(terminalOutputSpans(savedDefault.text, TERMINAL_PALETTES.dark)).toEqual([
+      { text: "X", style: null },
+    ]);
+
+    const sco = feed(["\u001b[31mR\u001b[s\u001b[32mG"]);
+    expect(
+      terminalOutputSpans(
+        feed([terminalOutputResumeText(sco), "\u001b[uX"]).text,
+        TERMINAL_PALETTES.dark,
+      ),
+    ).toEqual([
+      { text: "R", style: red },
+      { text: "X", style: green },
+    ]);
+  });
+
   it("restores a cursor saved on a row erased before the resync", () => {
     for (const [prefix, next, expected] of [
       ["\n\u001b7\u001b[A\u001b[J", "A\nB\u001b8Z", "A\nZ"],
@@ -395,6 +450,19 @@ describe("terminalOutputTail", () => {
     const text = `${"a".repeat(10)}😀${"b".repeat(4)}`;
     const tail = terminalOutputTail(text, 5);
     expect(tail.text).toBe("bbbb");
+  });
+
+  it("never begins a styled tail on a detached combining mark", () => {
+    const red = { color: TERMINAL_PALETTES.dark[1] };
+    const output = normalizeTerminalOutput(`\u001b[31m${"e\u0301".repeat(8)}A`, 16);
+    expect(terminalOutputSpans(output.text, TERMINAL_PALETTES.dark)).toEqual([
+      { text: `${"e\u0301".repeat(5)}A`, style: red },
+    ]);
+
+    const crossStyle = terminalOutputTail("\u001b[0;32me\u001b[0;31m\u0301A\u001b[0m", 13);
+    expect(terminalOutputSpans(crossStyle.text, TERMINAL_PALETTES.dark)).toEqual([
+      { text: "A", style: red },
+    ]);
   });
 
   it("keeps the first complete line when the cut falls immediately after a newline", () => {

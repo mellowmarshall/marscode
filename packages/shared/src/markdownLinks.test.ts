@@ -27,6 +27,9 @@ describe("isMarkdownFileLinkLabel", () => {
     ["src/main.ts:10#L20", "/repo/src/main.ts:10", false],
     ["C#/Program.cs#L10", "./C%23/Program.cs#L10", true],
     ["src/main.ts#L10", "./src/main.ts%23L10", true],
+    ["draft.md ", "/tmp/draft.md%20", true],
+    [" draft.md  ", "./%20draft.md%20%20", true],
+    [" draft.md ", "/tmp/draft.md", true],
   ])("classifies %s for %s", (label, href, expected) => {
     expect(isMarkdownFileLinkLabel(label, href)).toBe(expected);
   });
@@ -73,6 +76,13 @@ describe("inlineCodeFilePathCandidate", () => {
     ["/bin/echo hello world.txt", null],
     ["~/bin/run tests.sh", null],
     ["/Users/me/notes with spaces.md", "/Users/me/notes with spaces.md"],
+    [
+      "\\\\server\\share\\Project\\Guide Notes.md:10-20",
+      "\\\\server\\share\\Project\\Guide Notes.md:10-20",
+    ],
+    ["\\\\server\\Shared Docs\\Guide.md", "\\\\server\\Shared Docs\\Guide.md"],
+    ["\\\\server name\\share\\Guide Notes.md", null],
+    ["\\\\server\\Guide Notes.md", null],
     ["~/Videos/clips/<thread-slug>/shot.png", null],
     ["clips/<name>.mp4", null],
   ])("distinguishes file paths from code and hostnames in %s", (source, candidate) => {
@@ -155,6 +165,13 @@ describe("parseMarkdownFileLink", () => {
     );
   });
 
+  // regression: #48823 Codex writes Windows sandbox links without a slash before the drive
+  it("resolves a sandbox link to a Windows drive path written without a leading slash", () => {
+    const expected = { path: "C:/t3-repro/sandbox-link-probe.md" };
+    expect(parseMarkdownFileLink("sandbox:/C:/t3-repro/sandbox-link-probe.md")).toEqual(expected);
+    expect(parseMarkdownFileLink("sandbox:C:/t3-repro/sandbox-link-probe.md")).toEqual(expected);
+  });
+
   it("recognizes a relative folder that ends in a slash", () => {
     expect(parseMarkdownFileLink("patches/")).toEqual({ path: "patches/" });
     expect(parseMarkdownFileLink("docs/My%20Folder/")?.path).toBe("docs/My Folder/");
@@ -224,6 +241,31 @@ describe("extractInlineCodeSpans", () => {
   ])("matches complete backtick delimiter runs in %s", (markdown, spans) => {
     expect(extractInlineCodeSpans(markdown)).toEqual(spans);
   });
+
+  it.each([
+    [
+      "Use `` ``` `` to open a fence, then edit `./a/shared.ts` and `./b/shared.ts`",
+      ["```", "./a/shared.ts", "./b/shared.ts"],
+    ],
+    ["```x``` then `./a/shared.ts`", ["x", "./a/shared.ts"]],
+    ["~~~\n`./a/shared.ts`\n~~~\n`./b/shared.ts`", ["./b/shared.ts"]],
+    ["````md\n```ts\n`./a/shared.ts`\n```\n````\n`./b/shared.ts`", ["./b/shared.ts"]],
+    ["```\n    ```\n`./a/shared.ts`\n```\n`./b/shared.ts`", ["./b/shared.ts"]],
+    [
+      "```diff\n- ```\n```\nEdit `./a/shared.ts` and `./b/shared.ts`",
+      ["./a/shared.ts", "./b/shared.ts"],
+    ],
+    ["> ```\n> `./a/shared.ts`\nEdit `./b/shared.ts`", ["./b/shared.ts"]],
+    [
+      "- ~~~\n  example\n\nEdit `./a/shared.ts` and `./b/shared.ts`",
+      ["./a/shared.ts", "./b/shared.ts"],
+    ],
+    ["Step\n2. ~~~\n   `./a/shared.ts`", ["./a/shared.ts"]],
+    ["1. Step\n    ```\r\n    `./a/shared.ts`\r\n    ```\r\n`./b/shared.ts`", ["./b/shared.ts"]],
+    ["    ```\n    `./a/shared.ts`\n    ```\n\n`./b/shared.ts`", ["./b/shared.ts"]],
+  ])("skips only fenced code in %j", (markdown, spans) => {
+    expect(extractInlineCodeSpans(markdown)).toEqual(spans);
+  });
 });
 
 describe("extractMarkdownLinkHrefs", () => {
@@ -246,10 +288,31 @@ describe("extractMarkdownLinkHrefs", () => {
 
   it.each([
     [
+      String.raw`[one](<./a/doc\> final.ts>) [two](<./b/doc\> final.ts>)`,
+      [String.raw`./a/doc\> final.ts`, String.raw`./b/doc\> final.ts`],
+    ],
+    [
+      String.raw`[one](<./a/doc\\> "title") [two](<./b/doc\\> (title))`,
+      [String.raw`./a/doc\\`, String.raw`./b/doc\\`],
+    ],
+    [
+      String.raw`[bad](<./x/dir\> text) [one](<./a/doc\\\> final.ts> "title") [two](<./b/doc\< final.ts>)`,
+      [String.raw`./a/doc\\\> final.ts`, String.raw`./b/doc\< final.ts`],
+    ],
+    [
       "[a](/x/app/(a)/page.tsx) [b](/x/app/(b)/page.tsx)",
       ["/x/app/(a)/page.tsx", "/x/app/(b)/page.tsx"],
     ],
     ['[a](/tmp/a(1).txt "title") after', ["/tmp/a(1).txt"]],
+    ["[a.ts](a/a.ts (first)) [a.ts](b/a.ts (second))", ["a/a.ts", "b/a.ts"]],
+    [
+      String.raw`[a](<a/a.ts> (escaped \(first\) and \\)) [b](b/a.ts (second))`,
+      ["a/a.ts", "b/a.ts"],
+    ],
+    [
+      "[a](a.ts (nested (title))) [b](b.ts (missing close) [c](c.ts (blank\n\nline)) [d](ok)",
+      ["ok"],
+    ],
     [`[a](a.ts "it's a title") [b](b.ts 'a "quoted" title') [c](ok)`, ["a.ts", "b.ts", "ok"]],
     [`[a.ts](src/a.ts "say \\"hello\\"") [a.ts](lib/a.ts)`, ["src/a.ts", "lib/a.ts"]],
     [`[a](a.ts 'it\\'s') [b](b.ts "ends in \\\\") [c](ok)`, ["a.ts", "b.ts", "ok"]],

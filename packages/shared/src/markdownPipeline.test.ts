@@ -549,6 +549,37 @@ it("keeps mixed-case local editor file links by lowercasing the scheme before sa
   ]);
 });
 
+it("keeps uppercase HTTP(S) link and image URLs by lowercasing the scheme before sanitizing", () => {
+  const processor = unified()
+    .use(remarkParse)
+    .use(CHAT_MARKDOWN_REMARK_PLUGINS)
+    .use(remarkRehype, { allowDangerousHtml: true })
+    .use(CHAT_MARKDOWN_REHYPE_PLUGINS);
+  type Node = { tagName?: string; properties?: object; children?: Node[] };
+  const elements = (node: Node): Node[] => [
+    ...(node.tagName === "a" || node.tagName === "img" ? [node] : []),
+    ...(node.children ?? []).flatMap(elements),
+  ];
+  const tree = processor.runSync(
+    processor.parse(
+      [
+        "[upper](HTTPS://Example.com/A?Key=Value#Part) [mixed](hTtP://Example.com/B) [js](JAVASCRIPT:alert(1))",
+        "",
+        "![shot](HTTPS://Example.com/Shot.png)",
+        "",
+        '<picture><source media="(prefers-color-scheme: dark)" srcset="HTTPS://Example.com/Dark.png"><img src="HTTP://Example.com/Light.png"></picture>',
+      ].join("\n"),
+    ),
+  ) as Node;
+  expect(elements(tree).map((node) => node.properties)).toEqual([
+    { href: "https://Example.com/A?Key=Value#Part" },
+    { href: "http://Example.com/B" },
+    {},
+    { src: "https://Example.com/Shot.png", alt: "shot", dataStandalone: true },
+    { src: "http://Example.com/Light.png", dataDarkSrc: "https://Example.com/Dark.png" },
+  ]);
+});
+
 it("keeps backslashes that CommonMark would read as escapes in prose Windows paths", () => {
   const processor = unified()
     .use(remarkParse)
@@ -975,6 +1006,22 @@ it.each([
         '<a title="</a>" href="https://example.com">/tmp/notes.md</a> and **<a href="x">/tmp/a.md</a>**',
       ),
     ).toEqual([]);
+    expect(links("Use <a> for links.\n\nSee /Users/me/app.ts:42")).toEqual(["/Users/me/app.ts:42"]);
+    expect(
+      links(
+        'Use <a> for /Users/me/a.ts and <a href="https://example.com">/Users/me/b.ts</a> then /Users/me/c.ts',
+      ),
+    ).toEqual(["/Users/me/a.ts", "/Users/me/c.ts"]);
+    expect(
+      links("<a>/Users/me/closed.ts</a> <a/>/Users/me/also-closed.ts</a> /Users/me/after.ts"),
+    ).toEqual(["/Users/me/after.ts"]);
+    expect(links("Use <textarea><a></textarea> and /Users/me/app.ts:42")).toEqual([
+      "/Users/me/app.ts:42",
+    ]);
+    expect(links('[<a href="x">label](https://example.com) /Users/me/app.ts:42')).toEqual([
+      "https://example.com",
+      "/Users/me/app.ts:42",
+    ]);
     expect(
       links("Config lives in /Users/me/Library/Application Support/T3 Code/settings.json now."),
     ).toEqual([]);

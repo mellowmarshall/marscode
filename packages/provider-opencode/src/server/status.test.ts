@@ -764,6 +764,61 @@ it.layer(layerTest)("checkOpenCodeProviderStatus", (it) => {
       }),
   );
 
+  it.effect.each(["1.x", "2.x"] as const)(
+    "keeps a Default reasoning choice for a %s model whose default T3 can infer",
+    (generation) =>
+      Effect.gen(function* () {
+        const variants = ["low", "high", "max"];
+        runtimeMock.state.versionStdout =
+          generation === "2.x" ? "opencode v2.0.18\n" : DEFAULT_VERSION_STDOUT;
+        runtimeMock.state.inventory = {
+          providerList: {
+            connected: ["opencode-go"],
+            all: [
+              {
+                id: "opencode-go",
+                name: "OpenCode Go",
+                models: {
+                  "deepseek-v4.1-flash": {
+                    id: "deepseek-v4.1-flash",
+                    name: "DeepSeek V4.1 Flash",
+                    variants: Object.fromEntries(variants.map((id) => [id, {}])),
+                  },
+                },
+              },
+            ],
+            default: {},
+          },
+          agents: [],
+        };
+
+        const snapshot = yield* checkProvider(
+          makeOpenCodeSettings(),
+          process.cwd(),
+          undefined,
+          undefined,
+          Effect.succeed([
+            {
+              providerID: "opencode-go",
+              id: "deepseek-v4.1-flash",
+              name: "DeepSeek V4.1 Flash",
+              variants: variants.map((id) => ({ id })),
+            },
+          ]),
+        );
+        const variant = snapshot.models
+          .find((model) => model.slug === "opencode-go/deepseek-v4.1-flash")
+          ?.capabilities?.optionDescriptors?.find((descriptor) => descriptor.id === "variant");
+
+        NodeAssert.ok(variant?.type === "select");
+        NodeAssert.deepEqual(
+          variant.options.find((option) => option.id === DEFAULT_VARIANT_CHOICE_ID),
+          { id: DEFAULT_VARIANT_CHOICE_ID, label: "Default" },
+          "after picking a level, the picker needs a choice that goes back to sending no variant",
+        );
+      }),
+  );
+
   it.effect("keeps Agent without inventing Reasoning for models with no variants", () =>
     Effect.gen(function* () {
       runtimeMock.state.inventory = {
@@ -956,7 +1011,7 @@ it.layer(layerTest)("checkOpenCodeProviderStatus", (it) => {
         ?.capabilities?.optionDescriptors?.[0];
       NodeAssert.deepEqual(
         variant?.type === "select" ? variant.options.map((option) => option.id) : [],
-        ["low", "medium", "high", "xhigh"],
+        [DEFAULT_VARIANT_CHOICE_ID, "low", "medium", "high", "xhigh"],
       );
       NodeAssert.equal(
         variant?.type === "select"
@@ -969,12 +1024,13 @@ it.layer(layerTest)("checkOpenCodeProviderStatus", (it) => {
       )?.capabilities?.optionDescriptors?.[0];
       const goVariantIds =
         goVariant?.type === "select" ? goVariant.options.map((option) => option.id) : [];
-      NodeAssert.deepEqual(goVariantIds, ["low", "high", "max"]);
-      NodeAssert.ok(
-        goVariant?.type === "select" &&
-          goVariant.currentValue !== undefined &&
-          goVariantIds.includes(goVariant.currentValue),
-        "an OpenCode Go model gets a default reasoning variant it lists",
+      NodeAssert.deepEqual(goVariantIds, [DEFAULT_VARIANT_CHOICE_ID, "low", "high", "max"]);
+      NodeAssert.equal(
+        goVariant?.type === "select"
+          ? goVariant.options.find((option) => option.isDefault)?.id
+          : undefined,
+        "high",
+        "an OpenCode Go model badges the default reasoning variant T3 infers",
       );
       NodeAssert.equal(runtimeMock.state.sdkClientInputs.length, 0);
     }),
@@ -1254,15 +1310,18 @@ const scanned: OpenCode2Workspace = {
 };
 
 it.effect(
-  "reads a loaded OpenCode 2 directory listing no commands again once its scan has ended",
+  "waits for the scan of an OpenCode 2 directory that lists built-ins before T3 saw its scan end",
   () =>
     Effect.gen(function* () {
-      const reads: Array<OpenCode2Workspace> = [{ commands: [], skills: [] }, scanned];
+      const reads: Array<OpenCode2Workspace> = [
+        { commands: builtinCommands, skills: builtinSkills },
+        scanned,
+      ];
       const scanEnded = yield* Deferred.make<void>();
       const load = yield* loadOpenCode2Workspace(
         Effect.sync(() => reads.shift()!),
         Deferred.await(scanEnded),
-        Effect.succeed(true),
+        false,
       ).pipe(Effect.forkChild);
       yield* Effect.yieldNow;
       NodeAssert.equal(reads.length, 1);
@@ -1271,30 +1330,13 @@ it.effect(
     }),
 );
 
-it.effect("waits for the scan of a cold OpenCode 2 directory that first lists only built-ins", () =>
-  Effect.gen(function* () {
-    const calls: Array<string> = [];
-    const reads: Array<OpenCode2Workspace> = [
-      { commands: builtinCommands, skills: builtinSkills },
-      scanned,
-    ];
-    const workspace = yield* loadOpenCode2Workspace(
-      Effect.sync(() => (calls.push("read"), reads.shift()!)),
-      Effect.sync(() => void calls.push("scanned")),
-      Effect.sync(() => (calls.push("loaded"), false)),
-    );
-    NodeAssert.deepEqual(workspace, scanned);
-    NodeAssert.deepEqual(calls, ["loaded", "read", "scanned", "read"]);
-  }),
-);
-
-it.effect("reads an already loaded OpenCode 2 directory once without waiting for a scan", () =>
+it.effect("reads an OpenCode 2 directory whose scan T3 saw end once without waiting", () =>
   Effect.gen(function* () {
     const calls: Array<string> = [];
     const workspace = yield* loadOpenCode2Workspace(
       Effect.sync(() => (calls.push("read"), scanned)),
       Effect.sync(() => void calls.push("scanned")),
-      Effect.succeed(true),
+      true,
     );
     NodeAssert.deepEqual(workspace, scanned);
     NodeAssert.deepEqual(calls, ["read"]);
