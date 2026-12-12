@@ -13,7 +13,10 @@ import {
 } from "./depsEcosystems.ts";
 import { MINIMUM_RELEASE_AGE, type ExportPatchReceipt } from "./depsExportPatch.ts";
 import { buildPinPackageRules, buildRenovateCustomManagers, validatePinsSpec } from "./pins.ts";
+import { isProcessAlive } from "./processIdentity.ts";
 import type { ProcessRunner } from "./types.ts";
+import { launchDetachedWorker, withoutAppImageRuntime } from "./workerLauncher.ts";
+import { readCurrentWorkerVersion } from "./workerVersion.ts";
 
 const RENOVATE_TIMEOUT_MS = 30 * 60_000;
 
@@ -56,6 +59,80 @@ function resolveExporterCommand(explicitBin?: string): string {
     return `${shellQuote(process.execPath)} ${shellQuote(siblingCli)} deps export-patch`;
   }
   throw new Error("ship-queue CLI binary not found for dependency patch export");
+}
+
+function resolveNodeBinary(env: Readonly<Record<string, string | undefined>>): string | undefined {
+  const cleanEnv = withoutAppImageRuntime(env);
+  if (
+    process.execPath &&
+    !process.execPath.startsWith("/tmp/.mount_") &&
+    /(?:^|[/\\])node(?:\.exe)?$/i.test(process.execPath)
+  ) {
+    return process.execPath;
+  }
+  const ciNode = NodePath.join(
+    NodeOS.homedir(),
+    ".local",
+    "share",
+    "ship-queue-ci",
+    "node",
+    "bin",
+    "node",
+  );
+  if (NodeFS.existsSync(ciNode)) return ciNode;
+  for (const dir of (cleanEnv.PATH ?? "").split(NodePath.delimiter)) {
+    if (!dir) continue;
+    const candidate = NodePath.join(dir, "node");
+    try {
+      NodeFS.accessSync(candidate, NodeFS.constants.X_OK);
+      return candidate;
+    } catch {
+      // next
+    }
+  }
+  return undefined;
+}
+
+function resolveCliEntry(queueRoot: string): string {
+  const staged = readCurrentWorkerVersion(queueRoot)?.entryPath;
+  if (staged && NodeFS.existsSync(staged)) return staged;
+  const installed = NodePath.join(
+    NodeOS.homedir(),
+    ".local",
+    "lib",
+    "marscode-tools",
+    "ship-queue",
+    "dist",
+    "bin.mjs",
+  );
+  if (NodeFS.existsSync(installed)) return installed;
+  const fallback = NodeURL.fileURLToPath(new URL("./cli.ts", import.meta.url));
+  if (fallback.startsWith("/tmp/.mount_")) {
+    throw new Error("cannot locate ship-queue worker entrypoint outside AppImage mount");
+  }
+  return fallback;
+}
+
+export function defaultLaunchAutoDepsWorker(queueRoot: string, jobId: string): void {
+  const nodePath = resolveNodeBinary(process.env);
+  launchDetachedWorker({
+    root: queueRoot,
+    cliPath: resolveCliEntry(queueRoot),
+    env: process.env,
+    isAlive: isProcessAlive,
+    // oxlint-disable-next-line t3code/no-global-process-runtime -- Standalone ship-queue runtime has no Effect runtime.
+    platform: NodeOS.platform(),
+    ...(nodePath ? { nodePath } : {}),
+    jobId,
+  });
+}
+
+export function cleanGitProcessEnv(): Readonly<Record<string, string>> {
+  const out: Record<string, string> = {};
+  for (const [key, value] of Object.entries(withoutAppImageRuntime(process.env))) {
+    if (value !== undefined) out[key] = value;
+  }
+  return out;
 }
 
 export async function runSinglePassRenovate(input: {

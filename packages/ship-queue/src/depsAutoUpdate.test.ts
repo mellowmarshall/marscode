@@ -9,8 +9,9 @@ import { afterEach, describe, expect, it } from "vite-plus/test";
 import { readAutoDepsState, runDueDepAutoUpdates, runRepoDepAutoUpdate } from "./depsAutoUpdate.ts";
 import { runDepsSubcommand } from "./depsCli.ts";
 import { runDepPatchExport } from "./depsExportPatch.ts";
-import { createJob, endJob, failJob, readJob, writeRegistration } from "./jobStore.ts";
+import { createJob, endJob, failJob, listJobIds, readJob, writeRegistration } from "./jobStore.ts";
 import { nodeProcessRunner } from "./nodeProcess.ts";
+import { processStartTicks } from "./processIdentity.ts";
 import type { ShipQueueDeps } from "./types.ts";
 
 const tempDirs: string[] = [];
@@ -220,6 +221,8 @@ describe("single-pass non-blocking dependency auto-updater", () => {
       " }",
       "",
     ].join("\n");
+    const patchedPkg = `${JSON.stringify({ name: "demo", version: "1.0.0", dependencies: { foo: "^1.0.1" } }, null, 2)}\n`;
+    const patchedPkgSha = NodeCrypto.createHash("sha256").update(patchedPkg, "utf8").digest("hex");
     const patchBytes = Buffer.from(patchText, "utf8");
     const patchSha = NodeCrypto.createHash("sha256").update(patchBytes).digest("hex");
     const shipDeps = makeTestShipDeps(queueRoot);
@@ -262,7 +265,7 @@ describe("single-pass non-blocking dependency auto-updater", () => {
         patchBytes,
         receipt: {
           base: baseSha,
-          files: { "package.json": "abc" },
+          files: { "package.json": patchedPkgSha },
           patch: patchSha,
           updates: [
             {
@@ -279,13 +282,14 @@ describe("single-pass non-blocking dependency auto-updater", () => {
     });
     expect(submitted.outcomes).toHaveLength(1);
     expect(submitted.outcomes[0]?.status).toBe("submitted");
-    const jobId = submitted.outcomes[0]?.jobId!;
+    const jobId = submitted.outcomes[0]?.jobId ?? "";
+    expect(jobId).not.toBe("");
     expect(launched).toEqual([jobId]);
     const job = readJob(queueRoot, jobId)!;
     expect(job.auto_deps).toBe(true);
     expect(NodeFS.existsSync(job.worktree)).toBe(true);
 
-    // 3. While the job is open, due runs skip this repo (maxActive=1 / open job).
+    // 3. While the job is open, both due runs and direct `deps run` skip this repo and preserve its worktree.
     const whileOpen = await runDueDepAutoUpdates({
       queueRoot,
       nowEpochSec: () => now + 24 * 3600,
@@ -296,6 +300,20 @@ describe("single-pass non-blocking dependency auto-updater", () => {
       },
     });
     expect(whileOpen.outcomes).toEqual([]);
+    const directWhileOpen = await runRepoDepAutoUpdate(
+      {
+        queueRoot,
+        nowEpochSec: () => now + 24 * 3600,
+        run: shipDeps.run,
+        shipDeps,
+        runRenovate: async () => {
+          throw new Error("direct run must skip while repo has open job");
+        },
+      },
+      "acme/demo",
+    );
+    expect(directWhileOpen).toEqual({ repo: "acme_demo", status: "skipped" });
+    expect(NodeFS.existsSync(job.worktree)).toBe(true);
 
     // 4. When the auto_deps job fails, next tick reconciles, removes worktree, and backs off the same diff for 7 days.
     failJob(queueRoot, jobId, "ci step=ship_ci exit=1", { now: () => "2026-12-12T12:00:00.000Z" });
@@ -312,7 +330,7 @@ describe("single-pass non-blocking dependency auto-updater", () => {
           patchBytes,
           receipt: {
             base: baseSha,
-            files: { "package.json": "abc" },
+            files: { "package.json": patchedPkgSha },
             patch: patchSha,
             updates: [
               {
@@ -365,5 +383,208 @@ describe("single-pass non-blocking dependency auto-updater", () => {
       { state: "done", line: `DONE job=${manualJob.id} pr=0 at=2026-12-13T12:01:00.000Z` },
       { now: () => "2026-12-13T12:01:00.000Z" },
     );
+  });
+
+  it("enforces cross-process lock, verifies patch digests/paths, checks fetch exit, and preserves submitted jobs if launchWorker throws", async () => {
+    const root = mkTemp("sq-auto-hardening-");
+    const queueRoot = NodePath.join(root, "queue");
+    const { primary, worktreeRoot, baseSha } = makeRepoWithOrigin(root, "demo");
+    writeRegistration(queueRoot, "acme/demo", {
+      primary,
+      remoteUrl: "https://github.com/acme/demo.git",
+    });
+    const shipDeps = makeTestShipDeps(queueRoot);
+
+    // 1. Cross-process file lock held by another live process causes both direct and due runs to skip.
+    const lockDir = NodePath.join(queueRoot, "dependencies");
+    NodeFS.mkdirSync(lockDir, { recursive: true });
+    const lockPath = NodePath.join(lockDir, "auto-update.lock.json");
+    NodeFS.writeFileSync(
+      lockPath,
+      JSON.stringify({
+        pid: process.ppid,
+        startTicks: processStartTicks(process.ppid),
+        token: "other-live-process",
+      }),
+    );
+    const lockedDirect = await runRepoDepAutoUpdate(
+      {
+        queueRoot,
+        run: shipDeps.run,
+        shipDeps,
+        runRenovate: async () => {
+          throw new Error("must not run while another process holds auto-update lock");
+        },
+      },
+      "acme/demo",
+    );
+    expect(lockedDirect).toEqual({ repo: "acme_demo", status: "skipped" });
+    const lockedDue = await runDueDepAutoUpdates({
+      queueRoot,
+      run: shipDeps.run,
+      shipDeps,
+      runRenovate: async () => {
+        throw new Error("must not run while another process holds auto-update lock");
+      },
+    });
+    expect(lockedDue).toEqual({ skippedInFlight: true, outcomes: [] });
+    NodeFS.rmSync(lockPath, { force: true });
+
+    // 2. Failed git fetch aborts cleanly without invoking Renovate.
+    const fetchFailed = await runRepoDepAutoUpdate(
+      {
+        queueRoot,
+        run: async (spec) => {
+          if (spec.command === "git" && spec.args.includes("fetch")) {
+            return { exitCode: 128, stdout: "", stderr: "fatal: network unreachable" };
+          }
+          return nodeProcessRunner(spec);
+        },
+        shipDeps,
+        runRenovate: async () => {
+          throw new Error("must not run Renovate after failed fetch");
+        },
+      },
+      "acme/demo",
+    );
+    expect(fetchFailed.status).toBe("error");
+    expect(fetchFailed.error).toContain("network unreachable");
+
+    const patchText = [
+      "diff --git a/package.json b/package.json",
+      "--- a/package.json",
+      "+++ b/package.json",
+      "@@ -3,5 +3,5 @@",
+      '   "version": "1.0.0",',
+      '   "dependencies": {',
+      '-    "foo": "^1.0.0"',
+      '+    "foo": "^1.0.1"',
+      "   }",
+      " }",
+      "",
+    ].join("\n");
+    const patchedPkg = `${JSON.stringify({ name: "demo", version: "1.0.0", dependencies: { foo: "^1.0.1" } }, null, 2)}\n`;
+    const patchedPkgSha = NodeCrypto.createHash("sha256").update(patchedPkg, "utf8").digest("hex");
+    const patchBytes = Buffer.from(patchText, "utf8");
+    const patchSha = NodeCrypto.createHash("sha256").update(patchBytes).digest("hex");
+
+    // 3. Tampered patch bytes (SHA mismatch vs receipt.patch) are refused before worktree/submit.
+    const tamperedPatch = await runRepoDepAutoUpdate(
+      {
+        queueRoot,
+        run: shipDeps.run,
+        shipDeps,
+        runRenovate: async () => ({
+          kind: "patch",
+          patchBytes: Buffer.from(`${patchText}\n`, "utf8"),
+          receipt: {
+            base: baseSha,
+            files: { "package.json": patchedPkgSha },
+            patch: patchSha,
+            updates: [{ depName: "foo", packageFile: "package.json" }],
+          },
+        }),
+      },
+      "acme/demo",
+    );
+    expect(tamperedPatch.status).toBe("error");
+    expect(tamperedPatch.error).toContain("exported patch SHA-256 does not match receipt");
+    expect(listJobIds(queueRoot)).toEqual([]);
+
+    // 4. Patch modifying a non-dependency file is rejected and its temporary worktree is cleaned up.
+    const badFilePatch = Buffer.from(
+      [
+        "diff --git a/README.md b/README.md",
+        "new file mode 100644",
+        "--- /dev/null",
+        "+++ b/README.md",
+        "@@ -0,0 +1 @@",
+        "+pwned",
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+    const badFilePatchSha = NodeCrypto.createHash("sha256").update(badFilePatch).digest("hex");
+    const badFileResult = await runRepoDepAutoUpdate(
+      {
+        queueRoot,
+        run: shipDeps.run,
+        shipDeps,
+        runRenovate: async () => ({
+          kind: "patch",
+          patchBytes: badFilePatch,
+          receipt: {
+            base: baseSha,
+            files: {
+              "README.md": NodeCrypto.createHash("sha256").update("pwned\n").digest("hex"),
+            },
+            patch: badFilePatchSha,
+            updates: [{ depName: "foo", packageFile: "package.json" }],
+          },
+        }),
+      },
+      "acme/demo",
+    );
+    expect(badFileResult.status).toBe("error");
+    expect(badFileResult.error).toContain("non-dependency path: README.md");
+    expect(listJobIds(queueRoot)).toEqual([]);
+    expect(
+      NodeFS.existsSync(NodePath.join(worktreeRoot, `deps-${badFilePatchSha.slice(0, 16)}`)),
+    ).toBe(false);
+
+    // 5. Patch whose applied file digest differs from receipt.files is rejected and cleaned up.
+    const badDigestResult = await runRepoDepAutoUpdate(
+      {
+        queueRoot,
+        run: shipDeps.run,
+        shipDeps,
+        runRenovate: async () => ({
+          kind: "patch",
+          patchBytes,
+          receipt: {
+            base: baseSha,
+            files: { "package.json": "0".repeat(64) },
+            patch: patchSha,
+            updates: [{ depName: "foo", packageFile: "package.json" }],
+          },
+        }),
+      },
+      "acme/demo",
+    );
+    expect(badDigestResult.status).toBe("error");
+    expect(badDigestResult.error).toContain("digest mismatch for package.json");
+    expect(listJobIds(queueRoot)).toEqual([]);
+    expect(NodeFS.existsSync(NodePath.join(worktreeRoot, `deps-${patchSha.slice(0, 16)}`))).toBe(
+      false,
+    );
+
+    // 6. If launchWorker throws after submitJob succeeds, the submitted job, worktree, and lastJobId stay intact.
+    const launchFailSubmit = await runRepoDepAutoUpdate(
+      {
+        queueRoot,
+        run: shipDeps.run,
+        shipDeps,
+        launchWorker: () => {
+          throw new Error("spawn EAGAIN");
+        },
+        runRenovate: async () => ({
+          kind: "patch",
+          patchBytes,
+          receipt: {
+            base: baseSha,
+            files: { "package.json": patchedPkgSha },
+            patch: patchSha,
+            updates: [{ depName: "foo", packageFile: "package.json" }],
+          },
+        }),
+      },
+      "acme/demo",
+    );
+    expect(launchFailSubmit.status).toBe("submitted");
+    const submittedJob = readJob(queueRoot, launchFailSubmit.jobId!)!;
+    expect(NodeFS.existsSync(submittedJob.worktree)).toBe(true);
+    const savedState = readAutoDepsState(queueRoot).repos.acme_demo;
+    expect(savedState?.lastStatus).toBe("submitted");
+    expect(savedState?.lastJobId).toBe(launchFailSubmit.jobId);
   });
 });

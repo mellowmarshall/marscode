@@ -1,13 +1,21 @@
 // @effect-diagnostics nodeBuiltinImport:off globalDate:off - Single-pass non-blocking Renovate auto-updater: runs once per repo on cadence, submits mature >=7-day updates, backs off silently on failure.
 import * as NodeFS from "node:fs";
-import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
-import * as NodeURL from "node:url";
 
 import { defaultDeps } from "./cli.ts";
 import { normalizeDepRepoKey, resolveSafeTmpDir } from "./depsEcosystems.ts";
-import type { ExportPatchReceipt } from "./depsExportPatch.ts";
-import { runSinglePassRenovate, type SinglePassRenovateResult } from "./depsRenovateRunner.ts";
+import {
+  formatReceiptCommitMessage,
+  readAppliedWorktreePaths,
+  verifyAppliedWorktreeMatchesReceipt,
+  verifyExportedPatchDigest,
+} from "./depsExportPatch.ts";
+import {
+  cleanGitProcessEnv,
+  defaultLaunchAutoDepsWorker,
+  runSinglePassRenovate,
+  type SinglePassRenovateResult,
+} from "./depsRenovateRunner.ts";
 import {
   cleanupWorktreeAndBranch,
   parseGitHubSlug,
@@ -15,19 +23,18 @@ import {
   resolveBaseBranchAndWorktreeRoot,
   resolveRegisteredRepoPrimary,
 } from "./depsRepoFiles.ts";
-import { worktreeChanges } from "./gitQueries.ts";
 import { isEnded, listJobIds, readJob } from "./jobStore.ts";
 import { nodeProcessRunner } from "./nodeProcess.ts";
-import { isProcessAlive } from "./processIdentity.ts";
+import { currentProcessIdentity, isProcessAlive } from "./processIdentity.ts";
+import { claimLock, releaseLock } from "./processLocks.ts";
 import { discoverRegisteredRepos } from "./repoRequirements.ts";
 import { submitJob } from "./submit.ts";
 import type { ProcessRunner, ShipQueueDeps } from "./types.ts";
-import { launchDetachedWorker, withoutAppImageRuntime } from "./workerLauncher.ts";
-import { readCurrentWorkerVersion } from "./workerVersion.ts";
 
 const DEP_CHECK_INTERVAL_S = 20 * 3600;
 const DEP_FAILED_BACKOFF_S = 7 * 24 * 3600;
 const AUTO_STATE_FILENAME = "auto-state.json";
+const AUTO_LOCK_FILENAME = "auto-update.lock.json";
 
 export type RepoAutoDepStatus = "clean" | "submitted" | "skipped_backoff" | "failed" | "error";
 
@@ -85,6 +92,10 @@ function autoStatePath(queueRoot: string): string {
   return NodePath.join(queueRoot, "dependencies", AUTO_STATE_FILENAME);
 }
 
+function autoLockPath(queueRoot: string): string {
+  return NodePath.join(queueRoot, "dependencies", AUTO_LOCK_FILENAME);
+}
+
 export function readAutoDepsState(queueRoot: string): AutoDepsStateFile {
   try {
     const parsed = JSON.parse(NodeFS.readFileSync(autoStatePath(queueRoot), "utf8")) as unknown;
@@ -116,78 +127,22 @@ function writeAutoDepsState(queueRoot: string, state: AutoDepsStateFile): void {
   NodeFS.renameSync(tmp, filePath);
 }
 
-function cleanProcessEnv(): Readonly<Record<string, string>> {
-  const out: Record<string, string> = {};
-  for (const [key, value] of Object.entries(withoutAppImageRuntime(process.env))) {
-    if (value !== undefined) out[key] = value;
+async function withAutoDepsLock<T>(
+  queueRoot: string,
+  fn: () => Promise<T>,
+): Promise<{ readonly acquired: true; readonly value: T } | { readonly acquired: false }> {
+  const rootKey = NodePath.resolve(queueRoot);
+  if (inFlightRoots.has(rootKey)) return { acquired: false };
+  const self = currentProcessIdentity();
+  const lockPath = autoLockPath(queueRoot);
+  if (!claimLock(lockPath, self, isProcessAlive)) return { acquired: false };
+  inFlightRoots.add(rootKey);
+  try {
+    return { acquired: true, value: await fn() };
+  } finally {
+    inFlightRoots.delete(rootKey);
+    releaseLock(lockPath, self);
   }
-  return out;
-}
-
-function resolveNodeBinary(env: Readonly<Record<string, string | undefined>>): string | undefined {
-  const cleanEnv = withoutAppImageRuntime(env);
-  if (
-    process.execPath &&
-    !process.execPath.startsWith("/tmp/.mount_") &&
-    /(?:^|[/\\])node(?:\.exe)?$/i.test(process.execPath)
-  ) {
-    return process.execPath;
-  }
-  const ciNode = NodePath.join(
-    NodeOS.homedir(),
-    ".local",
-    "share",
-    "ship-queue-ci",
-    "node",
-    "bin",
-    "node",
-  );
-  if (NodeFS.existsSync(ciNode)) return ciNode;
-  for (const dir of (cleanEnv.PATH ?? "").split(NodePath.delimiter)) {
-    if (!dir) continue;
-    const candidate = NodePath.join(dir, "node");
-    try {
-      NodeFS.accessSync(candidate, NodeFS.constants.X_OK);
-      return candidate;
-    } catch {
-      // next
-    }
-  }
-  return undefined;
-}
-
-function resolveCliEntry(queueRoot: string): string {
-  const staged = readCurrentWorkerVersion(queueRoot)?.entryPath;
-  if (staged && NodeFS.existsSync(staged)) return staged;
-  const installed = NodePath.join(
-    NodeOS.homedir(),
-    ".local",
-    "lib",
-    "marscode-tools",
-    "ship-queue",
-    "dist",
-    "bin.mjs",
-  );
-  if (NodeFS.existsSync(installed)) return installed;
-  const fallback = NodeURL.fileURLToPath(new URL("./cli.ts", import.meta.url));
-  if (fallback.startsWith("/tmp/.mount_")) {
-    throw new Error("cannot locate ship-queue worker entrypoint outside AppImage mount");
-  }
-  return fallback;
-}
-
-function defaultLaunchWorker(queueRoot: string, jobId: string): void {
-  const nodePath = resolveNodeBinary(process.env);
-  launchDetachedWorker({
-    root: queueRoot,
-    cliPath: resolveCliEntry(queueRoot),
-    env: process.env,
-    isAlive: isProcessAlive,
-    // oxlint-disable-next-line t3code/no-global-process-runtime -- Standalone ship-queue runtime has no Effect runtime.
-    platform: NodeOS.platform(),
-    ...(nodePath ? { nodePath } : {}),
-    jobId,
-  });
 }
 
 function openShipJobsByRepo(queueRoot: string): {
@@ -244,27 +199,7 @@ async function reconcileEndedAutoDepJobs(
   return state;
 }
 
-function formatCommitTitle(receipt: ExportPatchReceipt): string {
-  const count = receipt.updates.length;
-  const first = receipt.updates[0]?.depName;
-  return count === 1 && first
-    ? `chore(deps): update ${first}`
-    : `chore(deps): update ${count} dependencies`;
-}
-
-function formatCommitBody(receipt: ExportPatchReceipt): string {
-  const lines = receipt.updates.slice(0, 40).map((u) => {
-    const from = u.currentValue ?? "";
-    const to = u.newVersion ?? u.newValue ?? "";
-    return `- \`${u.depName ?? "unknown"}\` (${u.packageFile ?? ""}): \`${from}\` -> \`${to}\``;
-  });
-  if (receipt.updates.length > 40) {
-    lines.push(`- ...and ${receipt.updates.length - 40} more updates`);
-  }
-  return `Automated dependency update prepared by Renovate.\n\n${lines.join("\n")}\n`;
-}
-
-export async function runRepoDepAutoUpdate(
+async function runRepoDepAutoUpdateUnlocked(
   options: DepsAutoUpdateOptions,
   rawRepo: string,
 ): Promise<RepoAutoDepOutcome> {
@@ -272,6 +207,17 @@ export async function runRepoDepAutoUpdate(
   const now = nowSec(options.nowEpochSec);
   const run = options.run ?? nodeProcessRunner;
   const state = await reconcileEndedAutoDepJobs(options.queueRoot, now, run);
+  const { reposWithOpenJob } = openShipJobsByRepo(options.queueRoot);
+  if (reposWithOpenJob.has(repoKey)) {
+    return { repo: repoKey, status: "skipped" };
+  }
+  const existingEntry = state.repos[repoKey];
+  if (existingEntry?.lastStatus === "submitted" && existingEntry.lastJobId) {
+    const existingJob = readJob(options.queueRoot, existingEntry.lastJobId);
+    if (existingJob && !isEnded(existingJob)) {
+      return { repo: repoKey, status: "skipped" };
+    }
+  }
   const primary = resolveRegisteredRepoPrimary(options.queueRoot, repoKey);
   if (!primary) {
     return { repo: repoKey, status: "error", error: `repository '${repoKey}' is not registered` };
@@ -279,6 +225,8 @@ export async function runRepoDepAutoUpdate(
 
   let worktree: string | undefined;
   let branch: string | undefined;
+  let submittedJobId: string;
+  let submittedPatchSha: string;
   try {
     const remote = await run({
       command: "git",
@@ -288,12 +236,15 @@ export async function runRepoDepAutoUpdate(
     const repoSlug = remote.exitCode === 0 ? parseGitHubSlug(remote.stdout) : null;
     if (!repoSlug) throw new Error(`repository '${repoKey}' has no GitHub origin remote`);
     const { baseBranch, worktreeRoot } = await resolveBaseBranchAndWorktreeRoot(run, primary);
-    await run({
+    const fetch1 = await run({
       command: "git",
       args: ["-C", primary, "fetch", "origin", baseBranch],
       cwd: primary,
       timeoutMs: 60_000,
     });
+    if (fetch1.exitCode !== 0) {
+      throw new Error(fetch1.stderr.trim() || `git fetch origin ${baseBranch} failed`);
+    }
     const tracked = await readRepoDependencyFilesAtRef({
       repoDir: primary,
       ref: `origin/${baseBranch}`,
@@ -338,6 +289,12 @@ export async function runRepoDepAutoUpdate(
       return { repo: repoKey, status: "clean" };
     }
 
+    verifyExportedPatchDigest(result.patchBytes, result.receipt);
+
+    if (openShipJobsByRepo(options.queueRoot).reposWithOpenJob.has(repoKey)) {
+      return { repo: repoKey, status: "skipped" };
+    }
+
     const prev = state.repos[repoKey];
     if (
       prev?.failedDiffSha === result.receipt.patch &&
@@ -347,6 +304,23 @@ export async function runRepoDepAutoUpdate(
       state.repos[repoKey] = { ...prev, lastRunAt: now, lastStatus: "skipped_backoff" };
       writeAutoDepsState(options.queueRoot, state);
       return { repo: repoKey, status: "skipped_backoff" };
+    }
+
+    const hasBase = await run({
+      command: "git",
+      args: ["-C", primary, "cat-file", "-e", `${result.receipt.base}^{commit}`],
+      cwd: primary,
+    });
+    if (hasBase.exitCode !== 0) {
+      const fetch2 = await run({
+        command: "git",
+        args: ["-C", primary, "fetch", "origin", baseBranch],
+        cwd: primary,
+        timeoutMs: 60_000,
+      });
+      if (fetch2.exitCode !== 0) {
+        throw new Error(fetch2.stderr.trim() || `git fetch origin ${baseBranch} failed`);
+      }
     }
 
     const shortHash = result.receipt.patch.slice(0, 16);
@@ -379,21 +353,21 @@ export async function runRepoDepAutoUpdate(
     } finally {
       NodeFS.rmSync(patchFile, { force: true });
     }
-    const dirty = await worktreeChanges(run, worktree);
-    if (dirty.length === 0) {
+    const appliedPaths = await readAppliedWorktreePaths(run, worktree);
+    if (appliedPaths.length === 0) {
       await cleanupWorktreeAndBranch(run, primary, worktree, branch);
       state.repos[repoKey] = { ...prev, lastRunAt: now, lastStatus: "clean" };
       writeAutoDepsState(options.queueRoot, state);
       return { repo: repoKey, status: "clean" };
     }
+    verifyAppliedWorktreeMatchesReceipt(worktree, appliedPaths, result.receipt);
 
-    const title = formatCommitTitle(result.receipt);
-    const body = formatCommitBody(result.receipt);
+    const { title, body } = formatReceiptCommitMessage(result.receipt);
     const commitRes = await run({
       command: "git",
       args: ["-C", worktree, "commit", "-m", title],
       cwd: worktree,
-      env: cleanProcessEnv(),
+      env: cleanGitProcessEnv(),
       replaceEnv: true,
       timeoutMs: 120_000,
     });
@@ -415,18 +389,8 @@ export async function runRepoDepAutoUpdate(
       autoDeps: true,
     });
     if (!sub.ok) throw new Error(sub.reason);
-
-    state.repos[repoKey] = {
-      ...prev,
-      lastRunAt: now,
-      lastStatus: "submitted",
-      lastJobId: sub.id,
-      lastDiffSha: result.receipt.patch,
-      lastError: undefined,
-    };
-    writeAutoDepsState(options.queueRoot, state);
-    (options.launchWorker ?? defaultLaunchWorker)(options.queueRoot, sub.id);
-    return { repo: repoKey, status: "submitted", jobId: sub.id };
+    submittedJobId = sub.id;
+    submittedPatchSha = result.receipt.patch;
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     await cleanupWorktreeAndBranch(run, primary, worktree, branch);
@@ -439,22 +403,52 @@ export async function runRepoDepAutoUpdate(
     writeAutoDepsState(options.queueRoot, state);
     return { repo: repoKey, status: "error", error: message };
   }
+
+  state.repos[repoKey] = {
+    ...state.repos[repoKey],
+    lastRunAt: now,
+    lastStatus: "submitted",
+    lastJobId: submittedJobId,
+    lastDiffSha: submittedPatchSha,
+    lastError: undefined,
+  };
+  try {
+    writeAutoDepsState(options.queueRoot, state);
+  } catch {
+    // Job is already queued; state write failure must not remove its worktree.
+  }
+
+  try {
+    (options.launchWorker ?? defaultLaunchAutoDepsWorker)(options.queueRoot, submittedJobId);
+  } catch {
+    // Job is already queued and recorded; the daemon or next worker pass will advance it.
+  }
+  return { repo: repoKey, status: "submitted", jobId: submittedJobId };
+}
+
+export async function runRepoDepAutoUpdate(
+  options: DepsAutoUpdateOptions,
+  rawRepo: string,
+): Promise<RepoAutoDepOutcome> {
+  const repoKey = normalizeDepRepoKey(rawRepo);
+  const locked = await withAutoDepsLock(options.queueRoot, () =>
+    runRepoDepAutoUpdateUnlocked(options, repoKey),
+  );
+  if (!locked.acquired) return { repo: repoKey, status: "skipped" };
+  return locked.value;
 }
 
 export async function runDueDepAutoUpdates(options: DepsAutoUpdateOptions): Promise<{
   readonly skippedInFlight?: boolean | undefined;
   readonly outcomes: ReadonlyArray<RepoAutoDepOutcome>;
 }> {
-  const rootKey = NodePath.resolve(options.queueRoot);
-  if (inFlightRoots.has(rootKey)) return { skippedInFlight: true, outcomes: [] };
-  inFlightRoots.add(rootKey);
-  try {
+  const locked = await withAutoDepsLock(options.queueRoot, async () => {
     const now = nowSec(options.nowEpochSec);
     const run = options.run ?? nodeProcessRunner;
     const state = await reconcileEndedAutoDepJobs(options.queueRoot, now, run);
     const maxActive = Math.max(1, options.maxActiveAutoUpdates ?? 1);
     const { reposWithOpenJob, activeAutoJobs } = openShipJobsByRepo(options.queueRoot);
-    if (activeAutoJobs >= maxActive) return { outcomes: [] };
+    if (activeAutoJobs >= maxActive) return [];
 
     const due = discoverRegisteredRepos(options.queueRoot)
       .map((entry) => ({
@@ -468,10 +462,9 @@ export async function runDueDepAutoUpdates(options: DepsAutoUpdateOptions): Prom
       .toSorted((a, b) => a.lastRunAt - b.lastRunAt || a.repoKey.localeCompare(b.repoKey));
 
     const next = due[0];
-    if (!next) return { outcomes: [] };
-    const outcome = await runRepoDepAutoUpdate(options, next.repoKey);
-    return { outcomes: [outcome] };
-  } finally {
-    inFlightRoots.delete(rootKey);
-  }
+    if (!next) return [];
+    return [await runRepoDepAutoUpdateUnlocked(options, next.repoKey)];
+  });
+  if (!locked.acquired) return { skippedInFlight: true, outcomes: [] };
+  return { outcomes: locked.value };
 }
