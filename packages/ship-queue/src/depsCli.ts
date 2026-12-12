@@ -3,12 +3,9 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
 import type { SubcommandIo } from "./cliSubcommands.ts";
+import { readAutoDepsState, runDueDepAutoUpdates, runRepoDepAutoUpdate } from "./depsAutoUpdate.ts";
 import { normalizeDepRepoKey } from "./depsEcosystems.ts";
-import { decideShipQueueDeps, listShipQueueDeps } from "./depsEngine.ts";
 import { runDepPatchExport } from "./depsExportPatch.ts";
-import { prepareApprovedDepAttempt, processPendingDepAttempts } from "./depsPrepare.ts";
-import { rollbackShipQueueDepsAttempt } from "./depsRollback.ts";
-import { scanDueDepsRepos, scanShipQueueDepsRepo } from "./depsScan.ts";
 import { readRegistration, writeRegistration } from "./jobStore.ts";
 import { nodeProcessRunner } from "./nodeProcess.ts";
 
@@ -18,8 +15,7 @@ export async function runDepsSubcommand(
   io: SubcommandIo,
 ): Promise<number> {
   const [action, ...rest] = args;
-  const usage =
-    "ship-queue deps <status [--json] [REPO] | decide REPORT_ID approve|reject | scan REPO|--all [--due] | prepare [ATTEMPT_ID] | sync-repos LEGACY_ROOT | rollback ATTEMPT_ID --reason TEXT>\n";
+  const usage = "ship-queue deps <status [--json] [REPO] | run [REPO] | sync-repos LEGACY_ROOT>\n";
 
   if (!action || action === "--help" || action === "-h") {
     io.stdout(usage);
@@ -55,92 +51,48 @@ export async function runDepsSubcommand(
   if (action === "status") {
     const json = rest.includes("--json");
     const rawRepo = rest.find((a) => a !== "--json");
-    const repo = rawRepo ? normalizeDepRepoKey(rawRepo) : undefined;
-    const payload = listShipQueueDeps(root);
-    const repos = repo ? payload.repos.filter((r) => r.repo === repo) : payload.repos;
+    const filter = rawRepo ? normalizeDepRepoKey(rawRepo) : undefined;
+    const state = readAutoDepsState(root);
+    const entries = Object.entries(state.repos)
+      .filter(([repo]) => !filter || repo === filter)
+      .toSorted(([a], [b]) => a.localeCompare(b));
     if (json) {
-      io.stdout(`${JSON.stringify({ queueRoot: payload.queueRoot, repos }, null, 2)}\n`);
+      io.stdout(
+        `${JSON.stringify({ queueRoot: root, repos: Object.fromEntries(entries) }, null, 2)}\n`,
+      );
+    } else if (entries.length === 0) {
+      io.stdout("no automatic dependency runs recorded yet\n");
     } else {
-      for (const r of repos) {
-        const attemptSuffix = r.attemptStatus
-          ? ` attempt=${r.attemptStatus}${r.attemptId ? `(${r.attemptId})` : ""}${r.attemptError ? ` error=${JSON.stringify(r.attemptError)}` : ""}`
-          : "";
+      for (const [repo, info] of entries) {
+        const jobPart = info.lastJobId ? ` job=${info.lastJobId}` : "";
+        const errPart = info.lastError ? ` error=${JSON.stringify(info.lastError)}` : "";
         io.stdout(
-          `${r.repo}: status=${r.status} holding=${r.holding}${r.exempt ? " exempt=true" : ""} pending=${r.pendingCount} waiting=${r.waitingCount} held=${r.heldCount} report=${r.reportId ?? "none"}${attemptSuffix}\n`,
+          `${repo}: status=${info.lastStatus} lastRunAt=${info.lastRunAt}${jobPart}${errPart}\n`,
         );
       }
     }
     return 0;
   }
 
-  if (action === "decide") {
-    const [reportId, decision] = rest;
-    if (!reportId || (decision !== "approve" && decision !== "reject")) {
-      io.stderr(usage);
-      return 64;
+  if (action === "run") {
+    const rawRepo = rest.find((a) => !a.startsWith("--"));
+    if (rawRepo) {
+      const res = await runRepoDepAutoUpdate({ queueRoot: root }, rawRepo);
+      const detail = res.jobId ? ` job=${res.jobId}` : res.error ? ` error=${res.error}` : "";
+      io.stdout(`deps ${res.repo}: ${res.status}${detail}\n`);
+      return res.status === "error" ? 2 : 0;
     }
-    const res = await decideShipQueueDeps(
-      { queueRoot: root },
-      { reportId, decision, cwd: io.cwd, threadId: io.env.T3CODE_THREAD_ID },
-    );
-    (res.ok ? io.stdout : io.stderr)(`${res.ok ? res.message : res.error}\n`);
-    if (res.ok && decision === "approve" && res.attemptId) {
-      const prep = await prepareApprovedDepAttempt({ queueRoot: root }, res.attemptId);
-      if (prep.ok && !prep.skipped) {
-        io.stdout(`Prepared ${prep.attemptId}: branch=${prep.branch} worktree=${prep.worktree}\n`);
-      } else if (!prep.ok) {
-        io.stderr(`Preparation failed for ${prep.attemptId}: ${prep.error ?? "unknown error"}\n`);
-        return 2;
-      }
+    const res = await runDueDepAutoUpdates({ queueRoot: root });
+    for (const outcome of res.outcomes) {
+      const detail = outcome.jobId
+        ? ` job=${outcome.jobId}`
+        : outcome.error
+          ? ` error=${outcome.error}`
+          : "";
+      io.stdout(`deps ${outcome.repo}: ${outcome.status}${detail}\n`);
     }
-    return res.ok ? 0 : 2;
-  }
-
-  if (action === "scan") {
-    if (rest.includes("--all")) {
-      const res = await scanDueDepsRepos({ queueRoot: root });
-      io.stdout(
-        `scan all: scanned=${res.scanned.length} skipped=${res.skipped.length} failed=${res.failed.length}\n`,
-      );
-      return res.failed.length > 0 ? 2 : 0;
-    }
-    const repo = rest.find((a) => !a.startsWith("--")) ?? "";
-    if (!repo) {
-      io.stderr(usage);
-      return 64;
-    }
-    const res = await scanShipQueueDepsRepo(
-      { queueRoot: root },
-      { repo, due: rest.includes("--due") },
-    );
-    if (!res.ok) {
-      io.stderr(`ship-queue deps scan: ${res.error ?? "failed"}\n`);
-      return 2;
-    }
-    io.stdout(
-      `scan ${normalizeDepRepoKey(repo)}: ${res.skipped ? `skipped${res.skipReason ? ` (${res.skipReason})` : ""}` : "recorded"}\n`,
-    );
-    return 0;
-  }
-
-  if (action === "prepare") {
-    const attemptId = rest.find((a) => !a.startsWith("--"));
-    if (attemptId) {
-      const res = await prepareApprovedDepAttempt({ queueRoot: root }, attemptId);
-      if (!res.ok) {
-        io.stderr(`prepare ${attemptId}: ${res.error ?? "failed"}\n`);
-        return 2;
-      }
-      io.stdout(
-        res.skipped
-          ? `prepare ${attemptId}: skipped${res.skipReason ? ` (${res.skipReason})` : ""}\n`
-          : `prepare ${attemptId}: branch=${res.branch} worktree=${res.worktree}\n`,
-      );
-      return 0;
-    }
-    const res = await processPendingDepAttempts({ queueRoot: root });
-    io.stdout(`prepare pending: prepared=${res.prepared.length} failed=${res.failed.length}\n`);
-    return res.failed.length > 0 ? 2 : 0;
+    if (res.outcomes.length === 0) io.stdout("deps: no repositories due\n");
+    return res.outcomes.some((o) => o.status === "error") ? 2 : 0;
   }
 
   if (action === "sync-repos") {
@@ -184,22 +136,6 @@ export async function runDepsSubcommand(
       `synced ${synced} repository registration(s) from ${legacyReposDir} (kept ${skipped} existing)\n`,
     );
     return 0;
-  }
-
-  if (action === "rollback") {
-    const attemptId = rest[0] ?? "";
-    const reasonIdx = rest.indexOf("--reason");
-    const reason = reasonIdx >= 0 ? (rest[reasonIdx + 1] ?? "") : "";
-    if (!attemptId || !reason) {
-      io.stderr(usage);
-      return 64;
-    }
-    const res = await rollbackShipQueueDepsAttempt(
-      { queueRoot: root },
-      { attemptId, reason, cwd: io.cwd, threadId: io.env.T3CODE_THREAD_ID },
-    );
-    (res.ok ? io.stdout : io.stderr)(`${res.ok ? res.message : res.error}\n`);
-    return res.ok ? 0 : 2;
   }
 
   io.stderr(`ship-queue deps: unknown subcommand '${action}'\n${usage}`);

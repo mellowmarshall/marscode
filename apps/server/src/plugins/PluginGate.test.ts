@@ -26,8 +26,6 @@ import {
 } from "./PluginGate.ts";
 
 const ALL_KNOWN_DEVTOOLS_ROUTES = [
-  "/approvals/pending",
-  "/approvals/respond",
   "/capabilities",
   "/config",
   "/config/fleet",
@@ -97,8 +95,6 @@ describe("PluginGate", () => {
     expect(resolveDevtoolsRouteOwner("/review-stats")).toBe("playbook");
     expect(resolveDevtoolsRouteOwner("/review-threads/verify")).toBe("playbook");
     expect(resolveDevtoolsRouteOwner("/ship-queue/status")).toBe("shipQueue");
-    expect(resolveDevtoolsRouteOwner("/approvals/pending")).toBe("core");
-    expect(resolveDevtoolsRouteOwner("/approvals/respond")).toBe("core");
     expect(resolveDevtoolsRouteOwner("/guards/audit")).toBe("hostGuards");
     expect(resolveDevtoolsRouteOwner("/guards/grants")).toBe("core");
     expect(resolveDevtoolsRouteOwner("/guards/grants/g-1/revoke")).toBe("core");
@@ -123,8 +119,6 @@ describe("PluginGate", () => {
       "shipQueue",
     );
     expect(disabledPluginForDevtoolsRoute("/guards/audit", disabledSettings)).toBe("hostGuards");
-    expect(disabledPluginForDevtoolsRoute("/approvals/pending", disabledSettings)).toBeNull();
-    expect(disabledPluginForDevtoolsRoute("/approvals/respond", disabledSettings)).toBeNull();
     expect(disabledPluginForDevtoolsRoute("/guards/grants", disabledSettings)).toBeNull();
     expect(
       disabledPluginForDevtoolsRoute("/guards/grants/g-1/revoke", disabledSettings),

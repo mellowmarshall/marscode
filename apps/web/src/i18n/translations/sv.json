@@ -1,6 +1,5 @@
 {
   "58340a699c9ec941": "Sidochatt",
-  "80b5e637e4e2b99b": "Kommentarer måste förankras på en rad i diffen.",
   "ee478f4526b4ca8f": "Tråd",
   "e059497cb4d3306a": ["Tråd på ", ["machine"]],
   "921d084f1108785b": "Dator",
@@ -239,6 +238,14 @@
   "8e4409d2062d8f3d": "Kunde inte hämta en parkopplingskod där",
   "123b603bb41f3798": "Kunde inte länka",
   "778771cda9fabf61": "en dator",
+  "0f383e3376d7de0b": ["Kontrollerar åtkomst på ", ["target"], "…"],
+  "375a5129f8602c27": [["target"], " är avstängd i den här appen."],
+  "99cddd640ca89e9f": "Slå på den för att länka utan parkopplingskod.",
+  "36f90da0385c22bf": ["Ansluter till ", ["target"], "…"],
+  "a225a064cdcfc41a": [["target"], " har inte godkänt den här enheten än."],
+  "9a0dec0467a9d35e": ["Kunde inte ansluta till ", ["target"], "."],
+  "308d0f4d21435be5": [["target"], " är inte online i T3 Code."],
+  "8b02d3cdb4d6ac64": "Starta T3 Code där och återanslut sedan för att länka utan parkopplingskod.",
   "3286abe604774ebb": "Väntar på svar i den ursprungliga tråden",
   "c2214771bde36125": "Länkade en dator",
   "2cf067643b7be5e5": ["Länkade ", ["target"]],
@@ -8911,41 +8918,8 @@
   "7c50734e9d25f2ac": "Policy exceptions",
   "1e94eb8f0078caf5": "Approval & secret prompt frequency",
   "62fe78f40530ddd8": "Open Plugins",
-  "4f9c84491ca5af6d": "Failed to start dependency scan.",
-  "848e92ebd3d14f5d": "The dependency scan did not start.",
-  "c2defa5421af55de": "Failed to submit dependency decision.",
-  "d2795f0500e3b17a": "Dependencies",
-  "8747248ce40d33be": "Gren",
-  "e5a9b0f6483440b0": "Holding",
-  "f1fedc98dad705f4": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " pending"
-  ],
-  "60d0b30642b6a0bc": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " waiting"
-  ],
-  "f73c584fab985038": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " held"
-  ],
-  "f1e5c1be1ac92361": "Godkänn",
-  "4ab23a04ca0c5cc6": "Defer (24h) & ship",
-  "6339758ae535a84a": "Defer (24h)",
-  "c199a5dea9279a1e": "Genomsöker…",
-  "eadfc57f78c59bdf": "Rescan",
   "7a753f01b829f747": "the owner's approval",
   "9665db9756ab802e": ["Går ut ", ["date"]],
-  "f143195c258124cc": "dependency approval",
   "4dc6ed15f735212c": "pausad i väntan på agentgranskning",
   "ac457a7d3bd822a8": "Post-merge deploy approval",
   "3b21548bc4820fc3": "a watcher",
@@ -9072,8 +9046,6 @@
   "72501a8555756bab": ["View logs for ship job #", ["id"]],
   "0a4a0019db9bacba": "View logs",
   "ecd484ad446cf8b2": ["Cancel ship job #", ["id"]],
-  "cfadc17cd3ded991": "Godkännande",
-  "ded43a280aed9f20": "Öppna tråd",
   "ddc94080682fbd62": "Failed to cancel job",
   "6a5f7ff163805809": "Failed to close session",
   "5355a488ca80c030": "Jobb",
@@ -10420,6 +10392,14 @@
     " som en annan dator kan nå. Ange dess https- eller Tailscale-adress."
   ],
   "7ebb23e6bf9b19e8": "Parkopplingskod",
+  "fa895ba7c209a3e5": [
+    "Din session på ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " kan inte skapa parkopplingskoder."
+  ],
   "e8235ebb43ad7228": "Skapa en länk på en dator: Inställningar → Delning och åtkomst → Auktoriserade klienter → Skapa länk, och klistra sedan in koden här.",
   "328711cef53afae8": [
     "Skapa en länk på ",
@@ -10528,13 +10508,11 @@
     }
   ],
   "247271111f0b1553": ["Logga in på ", ["server"]],
-  "44217ed844aab32e": ["Fråga inte igen om inloggning till ", ["server"]],
-  "7833bb766b06f6d4": "Fråga inte igen",
   "6a8ce5846e51d3bd": ["Stäng av ", ["server"], " för agenter i T3 Code"],
-  "34866ffe6c166212": "Stäng av",
+  "44217ed844aab32e": ["Fråga inte igen om inloggning till ", ["server"]],
   "f43fa890850a3e27": "Avstängd",
-  "2354a8fa6832f30f": ["Slå på ", ["server"], " igen för agenter i T3 Code"],
-  "6e033e6754f40bdd": "Slå på",
+  "34866ffe6c166212": "Stäng av",
+  "7833bb766b06f6d4": "Fråga inte igen",
   "03266c0790a8be16": ["Inloggad på ", ["server"]],
   "f52e87345a345e4a": [["server"], " behöver en inloggning i T3 Code"],
   "40444c5493b45927": "Agenten behöver den här inloggningen för att använda servern. Du slutför den i webbläsaren.",
@@ -10836,6 +10814,7 @@
   "aa48b4d278b7fae5": "Redigeras i inmatningsfältet",
   "49414ffb9aed57ab": "Ta bort från kön",
   "de5c52c3f47ff209": "Skickat av T3 Code",
+  "ded43a280aed9f20": "Öppna tråd",
   "7635dd64bbbe10ec": "Öppna automatisering",
   "6f0e108a57a89d78": "Pull requests är inte tillgängliga",
   "41a63028636d3638": "Uppdatera den här miljöns T3 Code-server för att bläddra bland pull requests.",
@@ -11717,6 +11696,7 @@
   "c9be494877701d18": "Konfigurationen av worktree avbröts",
   "0064c9cb5e658322": "överhoppad",
   "b45e82f739d3d83f": "Konfiguration av worktree",
+  "8747248ce40d33be": "Gren",
   "6769d95831ddd2d2": "Bas",
   "8a26eab2f53bfc4e": "Sökväg",
   "dc60a55261658ce6": "Konfiguration",
@@ -15017,6 +14997,7 @@
   "4a0fe16bbac8d9cf": "Lägg till en reaktion",
   "0a1e46afca4b6be6": "Markera som olöst",
   "fa70d2a49fb3a393": "Markera som löst",
+  "80b5e637e4e2b99b": "Kommentarer måste förankras på en rad i diffen.",
   "704006c1c712ddb9": "Kasta den här kommentaren",
   "7df673527a70fc21": [
     [
@@ -16159,6 +16140,10 @@
       "v": "v"
     }
   ],
+  "6926af8ef81aa40a": "Skrivbord",
+  "e29138233134f2b1": "Mobil",
+  "b496347fa0c25ab7": "Surfplatta",
+  "cf351d5d12aa11e4": "Bot",
   "71b051cc106b540c": [
     [
       "count",
@@ -16187,13 +16172,10 @@
   "e3b779ad4005fa71": "Parkopplingslänk. Skanna för att öppna på en annan enhet",
   "0f789aa53e979191": "Återkallar…",
   "09ba343962484e0f": "Slutpunkt som parkopplingens QR-kod och URL använder",
+  "a04b8b310b86dada": "Kopiera bara koden",
   "dd89d1ad1667ec1e": ["Ansluten i ", ["duration"]],
   "4c036a30f07c7caf": ["Senast ansluten ", ["time"]],
   "3590f38baae16865": "Inte ansluten än.",
-  "6926af8ef81aa40a": "Skrivbord",
-  "e29138233134f2b1": "Mobil",
-  "b496347fa0c25ab7": "Surfplatta",
-  "cf351d5d12aa11e4": "Bot",
   "3d9febf0b185622d": "Klientomfång",
   "c01765f188188dcf": "Det gick inte att skapa parkopplings-URL.",
   "78664316c3e044ca": "Kunde inte skapa parkopplings-URL",
@@ -16211,7 +16193,6 @@
   "c70997735272aa6c": "Kopiera token och parkoppla från en annan klient med den här backendens nåbara värd.",
   "13488d9b83ff07dc": "Dela",
   "5adbfd44f824ee4e": "Nå den här datorn via",
-  "a04b8b310b86dada": "Kopiera bara koden",
   "ee9a4237b04b3cf5": "Ingen QR-kod för den här slutpunkten. En annan enhet som skannar en loopback-länk skulle ringa upp sig själv; kopiera URL:en för att använda den på den här datorn i stället.",
   "415be9664d98e332": "Den här enheten",
   "ee9249732796c1e0": "Använd i en annan app (MCP)",
@@ -16990,7 +16971,6 @@
   "6f07262f55e55748": "Ansluten",
   "d0ff3301635f91ab": "Visa fel",
   "2a2a42b92a143046": "Enhetsvärden finns inte längre.",
-  "ab997b43212e2afa": "Enhetsvärden finns inte längre.",
   "22ae7f418a124cfb": "Spara värd",
   "95ba87d3f22e9cdd": "Enhetslistan kan vara ofullständig",
   "265a9156386708bf": "iOS-listan kan vara ofullständig",
@@ -17782,7 +17762,6 @@
   "6601877529f4e924": "Mapprader på två rader",
   "53d1365efb943e75": "Dela en tråd med en gäst som följer den live i en webbläsare och skickar meddelanden som du godkänner. Logga in på T3 Connect för att använda gästlänkar.",
   "8d64869059ad6f90": "Gästlänkar",
-  "1c1929d5704758d3": "Länkade miljöer",
   "612cd1682e2c6ea7": "Kör arbetsflöden i flera steg från filer i mappen workflows i serverns T3-hemkatalog. Öppna dem från kommandopaletten. När det är av körs inget i mappen; körningar väntar tills det slås på igen.",
   "b43641ed4dc3539a": "Arbetsflöden",
   "1fdf38562bbcf86e": "Visa ett förutsagt nästa meddelande i det tomma inmatningsfältet efter en omgång med Claude eller Codex. Tab använder det. Varje förslag är en extra cachad begäran i ditt abonnemang. Kräver Codex 0.165+. Claude-trådar uppdateras vid omstart.",
@@ -17828,6 +17807,7 @@
   "3aea27773d2ebc38": "En annan adress…",
   "9cab5bd6475291cf": "Kontrollera den här adressen",
   "03ce9bea5f88ddbd": "Appen kan inte bekräfta att det är en av dina datorer. Parkopplingskoden du klistrar in skickas dit.",
+  "906ff163a619191c": "Använd en parkopplingskod i stället",
   "30b696434167411f": "Länkad",
   "80bbda74ee500b82": "Dator",
   "613383a88d730855": "Länka flera miljöer",
@@ -18964,6 +18944,8 @@
   "0f9749e966e8230f": "Oförändrad",
   "b0ffaf688e9721b9": "Delad hemlighet",
   "62d0df8d35434fb6": "Dagar att köra",
+  "22061727f95c9104": "Kontrollskript",
+  "fd57ce952a2aa416": "valfritt",
   "663236966ce34e4c": "Spara uppgift",
   "732147fca729ea83": "Skapa uppgift",
   "5baf27d764acc26d": "Kör bara när alla filter matchar. Andra begäranden loggas som filtrerade. Separera värden för ”är en av” med kommatecken; ett värde får inte innehålla kommatecken.",
@@ -19015,6 +18997,7 @@
   "aceef99b454c3fd2": "Kör kl.",
   "06c1387ed52a09c7": "på",
   "c252355a8f2e8f2d": "Kör var",
+  "b751a2090c6d9411": "Körs före varje schemalagd körning. Agenten startar bara om skriptet avslutas med 0.",
   "a64cd4ce499fb678": "Aktiverad",
   "a8fad08ceff4e04f": "Inaktiverade uppgifter sparas men körs inte.",
   "defe064067aaf23a": "Sparad hemlighet, ange ett nytt värde för att ersätta den",
@@ -20747,6 +20730,7 @@
   "ca1bdac0c5379462": ["Kontrollera ", ["server"], " igen"],
   "4f9386d0bebc066a": ["Mer för ", ["server"]],
   "68175de4e6df4d1d": ["Ta bort ", ["server"], "?"],
+  "2354a8fa6832f30f": ["Slå på ", ["server"], " igen för agenter i T3 Code"],
   "ed16b7112186fcee": "Hittade i dina agenter",
   "ac0e43322ffe0fa7": "Visa servrar från",
   "79a8700babd53540": "Redan i T3 Code.",
@@ -20783,6 +20767,7 @@
   "ce3e67b64d87bb9c": "Loggar ut …",
   "b8754f7527d78d38": "Agenterna slutar få den från T3 Code, och T3 Code loggar ut från den.",
   "e1c877654d08f0ac": "Agenterna slutar få den från T3 Code.",
+  "6e033e6754f40bdd": "Slå på",
   "871c4d2ef9412bb1": "Servrar från dina agenters egna konfigurationer. När du lägger till en kopieras den till T3 Code utan att ändra deras filer.",
   "7d15dc75ec276b91": "Läser dina agenters konfigurationer …",
   "14f96c8b70800339": "Det gick inte att läsa dina agenters konfigurationer",
@@ -21058,6 +21043,7 @@
     "” används två gånger."
   ],
   "5f56e603cfa1d39e": "Flera värdar matchar det här SSH-målet. Välj miljön för att redigera dess värdar.",
+  "ab997b43212e2afa": "Enhetsvärden finns inte längre.",
   "95718a00df63ac3d": "Expo-simulatorer",
   "7d2a93d7aab29b08": [
     "Upp till ",
@@ -21394,6 +21380,7 @@
   "918229b38ab2c831": "Förhandsgranskningstunnel",
   "f3ad6fb1c4a347e5": "localhost loopback portvidarebefordran öppna på den här enheten webbläsarflikar strömma säkerhet port forwarding",
   "c9830652a255727f": "anslutningar server backend lokal fjärråtkomst administrativa behörigheter omfång parkopplingslänkar qr-kod auktoriserade klienter sessioner återkalla slutpunkt",
+  "1c1929d5704758d3": "Länkade miljöer",
   "7a08bf5ecf7df3eb": "länka peer annan dator vps agenter arbetar där överlämning parkopplingskod",
   "e20f0878193be8ee": "lägg till parkoppla backend värd kod ssh-konfiguration agent tunnel sparad t3 connect",
   "4bfcc5874edbfbc4": "Lastbalansering",
@@ -21648,6 +21635,7 @@
       }
     ]
   ],
+  "9dd53d8800e2c835": "Intel-version på Apple Silicon",
   "74285ef9addd8e87": ["startar om om ", ["seconds"], " s"],
   "c277f3ed47d88909": "startar om",
   "5d4ce58a69bafd3b": "laddar ned",
@@ -21660,9 +21648,6 @@
   "f2b9f0ec0a0cdd88": "Kunde inte starta nedladdningen av uppdateringen",
   "090e7070ddac5217": "Söker efter uppdateringar…",
   "8c7ca771b5379228": "Kunde inte uppdatera allt",
-  "59872434619c8cae": [["tooltip"], ": ", ["detail"]],
-  "27800417c1db21cd": "Versionsinformation för uppdateringen",
-  "9dd53d8800e2c835": "Intel-version på Apple Silicon",
   "e5c53813e256fccc": "i dag",
   "9775810a912ece0a": ["för ", ["days"], " d sedan"],
   "1e6116e85bb1f518": "Visa versionen på GitHub",
@@ -21695,6 +21680,8 @@
       "v": "v"
     }
   ],
+  "59872434619c8cae": [["tooltip"], ": ", ["detail"]],
+  "27800417c1db21cd": "Versionsinformation för uppdateringen",
   "bd552766bcbbe3b3": "Skrivbordsapp",
   "9f1635a2f4fa4dad": [
     [
@@ -22951,25 +22938,5 @@
   "8a7fde7c3ead39fc": "Granskningsguiden är klar",
   "6d7f7e9d1c304fbf": "Granskningsguiden misslyckades",
   "3c0251c48f1b09b1": "Öppna guiden",
-  "f105ebba00bd4f07": "Kunde inte starta en granskningsguide",
-  "fd57ce952a2aa416": "valfritt",
-  "22061727f95c9104": "Kontrollskript",
-  "b751a2090c6d9411": "Körs före varje schemalagd körning. Agenten startar bara om skriptet avslutas med 0.",
-  "0f383e3376d7de0b": ["Kontrollerar åtkomst på ", ["target"], "…"],
-  "375a5129f8602c27": [["target"], " är avstängd i den här appen."],
-  "99cddd640ca89e9f": "Slå på den för att länka utan parkopplingskod.",
-  "36f90da0385c22bf": ["Ansluter till ", ["target"], "…"],
-  "a225a064cdcfc41a": [["target"], " har inte godkänt den här enheten än."],
-  "9a0dec0467a9d35e": ["Kunde inte ansluta till ", ["target"], "."],
-  "308d0f4d21435be5": [["target"], " är inte online i T3 Code."],
-  "8b02d3cdb4d6ac64": "Starta T3 Code där och återanslut sedan för att länka utan parkopplingskod.",
-  "fa895ba7c209a3e5": [
-    "Din session på ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " kan inte skapa parkopplingskoder."
-  ],
-  "906ff163a619191c": "Använd en parkopplingskod i stället"
+  "f105ebba00bd4f07": "Kunde inte starta en granskningsguide"
 }

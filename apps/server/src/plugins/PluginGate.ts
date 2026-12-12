@@ -27,8 +27,6 @@ export const DEVTOOLS_ROUTE_OWNERS: ReadonlyArray<DevtoolsRouteOwnerEntry> = [
   { owner: "playbook", prefix: "/playbook" },
   { owner: "playbook", prefix: "/review-stats" },
   { owner: "playbook", prefix: "/review-threads" },
-  // Unified approval endpoints govern both Host guards and Ship Queue; per-action plugin checks run inside the handler.
-  { owner: "core", prefix: "/approvals" },
   { owner: "shipQueue", prefix: "/ship-queue" },
   // Grant listing and revocation also govern active 24h secret/password grants that outlive the guard broker.
   { owner: "core", prefix: "/guards/grants" },

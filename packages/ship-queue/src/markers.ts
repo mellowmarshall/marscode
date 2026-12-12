@@ -9,8 +9,6 @@ export const MARKER_PREFIXES = [
   "WATCHER_LOST ",
   "WATCHER_BACK ",
   "REBASED ",
-  "DEPENDENCIES_HOLD ",
-  "DEPENDENCIES_CLEARED ",
   "ACTION_REQUIRED job=",
   "STEP name=",
   "CHALLENGED job=",

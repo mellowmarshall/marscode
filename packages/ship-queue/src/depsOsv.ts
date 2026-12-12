@@ -3,7 +3,16 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
-import type { DepVulnerabilitySummary } from "./depsTypes.ts";
+export interface DepVulnerabilitySummary {
+  readonly id: string;
+  readonly aliases?: ReadonlyArray<string> | undefined;
+  readonly packageName: string;
+  readonly packageVersion: string;
+  readonly ecosystem: string;
+  readonly sourcePath: string;
+  readonly maxSeverity?: string | undefined;
+  readonly summary?: string | undefined;
+}
 import { nodeProcessRunner } from "./nodeProcess.ts";
 import type { ProcessRunner } from "./types.ts";
 

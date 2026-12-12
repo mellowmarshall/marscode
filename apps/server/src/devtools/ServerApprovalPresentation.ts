@@ -52,7 +52,7 @@ export function parseGuardNativeRequestId(requestId: string): string | null {
   return sep === -1 ? rest : rest.slice(0, sep);
 }
 
-export function sanitizeApprovalText(raw: string | null | undefined, maxLen = 280): string {
+function sanitizeApprovalText(raw: string | null | undefined, maxLen = 280): string {
   if (!raw) return "";
   const cleaned = raw.replace(CONTROL_AND_BIDI_RE, " ").replace(/\s+/g, " ").trim();
   return cleaned.length > maxLen ? `${cleaned.slice(0, maxLen - 1)}…` : cleaned;
@@ -87,7 +87,7 @@ function formatSafeArgv(argv: ReadonlyArray<string>): string {
     .join(" ");
 }
 
-export function parseUtcOptional(iso: string | undefined): DateTime.Utc | undefined {
+function parseUtcOptional(iso: string | undefined): DateTime.Utc | undefined {
   if (!iso) return undefined;
   const ms = Date.parse(iso);
   if (!Number.isFinite(ms)) return undefined;

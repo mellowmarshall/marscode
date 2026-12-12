@@ -1,7 +1,6 @@
 /** DevDeck-style hairline Ship Queue table row with a connected pipeline lane, isolated timer, and modal logs trigger. */
 import { startTransition } from "react";
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
-import { T, useGT } from "gt-react";
+import { useGT } from "gt-react";
 import {
   ChevronRightIcon,
   ExternalLinkIcon,
@@ -15,7 +14,6 @@ import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import { useNowSecond } from "../hooks/useNowSecond";
 import { useClientSettings } from "../hooks/useSettings";
-import { useQuietThreadShells } from "../state/entities";
 import { formatDayAwareTimestamp } from "../timestampFormat";
 import type { ShipQueueJob } from "./devtoolsShipQueueTypes";
 import { openFleetConsole } from "./devtoolsStore";
@@ -76,61 +74,6 @@ function ShipJobElapsed({ job, live }: { readonly job: ShipQueueJob; readonly li
   return <span className="font-mono text-3xs text-muted-foreground tabular-nums">{elapsed}</span>;
 }
 
-/** Mounted only for jobs with an active dependency hold so normal rows never subscribe to thread shells. */
-function DepHoldStateCell({
-  job,
-  live,
-  status,
-  environmentId,
-  rawThreadId,
-  onOpenThread,
-}: {
-  readonly job: ShipQueueJob;
-  readonly live: boolean;
-  readonly status: string;
-  readonly environmentId: EnvironmentId;
-  readonly rawThreadId: string;
-  readonly onOpenThread: (threadId: ThreadId) => void;
-}) {
-  const allThreads = useQuietThreadShells();
-  const envThreads = allThreads.filter(
-    (t) => t.environmentId === environmentId && t.deletedAt === null && t.archivedAt === null,
-  );
-  let cur = envThreads.find((t) => t.id === rawThreadId);
-  if (!cur) {
-    return (
-      <>
-        <Badge size="sm" variant={shipQueueStatusVariant(status)}>
-          {status}
-        </Badge>
-        <ShipJobElapsed job={job} live={live} />
-      </>
-    );
-  }
-  const seen = new Set<ThreadId>([cur.id]);
-  while (cur.lineage.relationshipToParent === "subagent" && cur.lineage.parentThreadId !== null) {
-    const parent = envThreads.find((t) => t.id === cur!.lineage.parentThreadId);
-    if (!parent || seen.has(parent.id)) break;
-    seen.add(parent.id);
-    cur = parent;
-  }
-  const targetId = cur.id;
-  return (
-    <>
-      <Badge size="sm" variant="warning">
-        <T>Approval</T>
-      </Badge>
-      <button
-        type="button"
-        className="font-mono text-3xs text-info-foreground hover:underline"
-        onClick={() => onOpenThread(targetId)}
-      >
-        <T>Open thread</T>
-      </button>
-    </>
-  );
-}
-
 function ShipJobPr({ job, prUrl }: { readonly job: ShipQueueJob; readonly prUrl: string | null }) {
   if (prUrl) {
     return (
@@ -170,8 +113,6 @@ function SyncWarning({ job }: { readonly job: ShipQueueJob }) {
 
 export function ShipQueueTableRow({
   job,
-  environmentId,
-  depHeld = false,
   cerno,
   anomaly,
   expanded,
@@ -179,11 +120,8 @@ export function ShipQueueTableRow({
   onToggleExpand,
   onOpenLogs,
   onCancel,
-  onOpenThread,
 }: {
   readonly job: ShipQueueJob;
-  readonly environmentId: EnvironmentId | null;
-  readonly depHeld?: boolean;
   readonly cerno?: JobCernoVerdict | undefined;
   readonly anomaly?: string | undefined;
   readonly expanded: boolean;
@@ -191,7 +129,6 @@ export function ShipQueueTableRow({
   readonly onToggleExpand: () => void;
   readonly onOpenLogs?: (() => void) | undefined;
   readonly onCancel: () => void;
-  readonly onOpenThread?: ((threadId: ThreadId) => void) | undefined;
 }) {
   const gt = useGT();
   const timestampFormat = useClientSettings((s) => s.timestampFormat);
@@ -318,26 +255,13 @@ export function ShipQueueTableRow({
         </div>
 
         <div className="flex flex-col items-end gap-1">
-          {depHeld && environmentId && job.thread_id && onOpenThread ? (
-            <DepHoldStateCell
-              job={job}
-              live={live}
-              status={status}
-              environmentId={environmentId}
-              rawThreadId={job.thread_id}
-              onOpenThread={onOpenThread}
-            />
-          ) : (
-            <>
-              <div className="flex items-center gap-1.5">
-                {live && cerno?.pips ? <CernoSignalBars cerno={cerno} /> : null}
-                <Badge size="sm" variant={shipQueueStatusVariant(status)}>
-                  {status}
-                </Badge>
-              </div>
-              <ShipJobElapsed job={job} live={live} />
-            </>
-          )}
+          <div className="flex items-center gap-1.5">
+            {live && cerno?.pips ? <CernoSignalBars cerno={cerno} /> : null}
+            <Badge size="sm" variant={shipQueueStatusVariant(status)}>
+              {status}
+            </Badge>
+          </div>
+          <ShipJobElapsed job={job} live={live} />
         </div>
 
         <div

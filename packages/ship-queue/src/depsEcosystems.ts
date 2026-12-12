@@ -3,7 +3,7 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
-import { DEP_REPO_NAME_RE } from "./depsTypes.ts";
+export const DEP_REPO_NAME_RE = /^[A-Za-z0-9._-]+$/;
 
 export interface DepEcosystemSpec {
   readonly manager: string;

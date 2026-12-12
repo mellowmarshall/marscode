@@ -11,6 +11,7 @@ import {
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
+  RuntimeRequestId,
   SERVER_APPROVAL_PROVIDER_SESSION_ID,
   ThreadId,
 } from "@t3tools/contracts";
@@ -572,5 +573,55 @@ describe("ServerApprovalBridge native OrchestrationV2 flow", () => {
         expect(spec.prompt).not.toContain("\u0007");
         expect(spec.prompt).toContain("Diff preview:\n  Gates: fake-gate\n");
       }),
+  );
+
+  it.live("dismisses legacy persisted server-approval:dep:* cards on startup reconcile", () =>
+    Effect.gen(function* () {
+      const dir = mkTempDir("t3-native-legacy-dep-");
+      const queueRoot = NodePath.join(dir, "queue");
+      NodeFS.mkdirSync(queueRoot, { recursive: true });
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+
+      yield* threads.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("create-sys-legacy"),
+        threadId: SYSTEM_APPROVALS_THREAD_ID,
+        projectId: scratchProjectId,
+        title: "System Approvals",
+        modelSelection: { instanceId, model: "gpt-5.3-codex" },
+        runtimeMode: "approval-required",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "system",
+        creationSource: "server",
+      });
+      const legacyId = RuntimeRequestId.make("server-approval:dep:example:main:old:1");
+      yield* threads.dispatch({
+        type: "server_approval.open",
+        commandId: CommandId.make("open-legacy-dep"),
+        threadId: SYSTEM_APPROVALS_THREAD_ID,
+        requestId: legacyId,
+        requestKind: "command",
+        appName: "Ship Queue · example",
+        prompt: "Dependency hold · example:old",
+        reason: "Legacy dep hold",
+        options: [
+          { decision: "decline", label: "Defer (24h)", tone: "warning", inlinePrimary: true },
+        ],
+      });
+
+      const broker = new GuardGrantBroker({ socketPath: NodePath.join(dir, "guard.sock") });
+      const bridge = yield* startServerApprovalBridge({
+        broker,
+        shipQueueRootOverride: queueRoot,
+      });
+      yield* bridge!.reconcileNow;
+
+      const snap = yield* projections.getThreadSnapshot(SYSTEM_APPROVALS_THREAD_ID);
+      const req = snap.projection.runtimeRequests.find((r) => r.id === legacyId);
+      expect(req?.status).toBe("cancelled");
+    }).pipe(Effect.scoped, Effect.provide(makeTestLayer())),
   );
 });

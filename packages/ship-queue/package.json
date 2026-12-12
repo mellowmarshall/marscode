@@ -66,38 +66,6 @@
       "types": "./src/depsEcosystems.ts",
       "import": "./src/depsEcosystems.ts"
     },
-    "./depsEngine": {
-      "types": "./src/depsEngine.ts",
-      "import": "./src/depsEngine.ts"
-    },
-    "./depsGate": {
-      "types": "./src/depsGate.ts",
-      "import": "./src/depsGate.ts"
-    },
-    "./depsPrepare": {
-      "types": "./src/depsPrepare.ts",
-      "import": "./src/depsPrepare.ts"
-    },
-    "./depsRepoFiles": {
-      "types": "./src/depsRepoFiles.ts",
-      "import": "./src/depsRepoFiles.ts"
-    },
-    "./depsRollback": {
-      "types": "./src/depsRollback.ts",
-      "import": "./src/depsRollback.ts"
-    },
-    "./depsScan": {
-      "types": "./src/depsScan.ts",
-      "import": "./src/depsScan.ts"
-    },
-    "./depsStore": {
-      "types": "./src/depsStore.ts",
-      "import": "./src/depsStore.ts"
-    },
-    "./depsTypes": {
-      "types": "./src/depsTypes.ts",
-      "import": "./src/depsTypes.ts"
-    },
     "./dopplerBroker": {
       "types": "./src/dopplerBroker.ts",
       "import": "./src/dopplerBroker.ts"

@@ -14,12 +14,11 @@ import {
   overrideMatchesPatch,
   takeChallengeOverride,
 } from "./challengeGate.ts";
-import { checkJobDepsGate } from "./depsGate.ts";
-import { clearDepsCheckState, isDepsHoldIdle } from "./depsWaitDeadline.ts";
 import { houseStages } from "./houseGate.ts";
 import {
   appendLog,
   cancelRequested,
+  failJob,
   isEnded,
   listJobIds,
   mark,
@@ -37,12 +36,7 @@ import { rebaseJob } from "./rebaseEngine.ts";
 import { declaredRebaseResolver } from "./rebaseResolvers.ts";
 import { runDeclaredSteps } from "./shipSteps.ts";
 import type { JobRecord, ShipQueueDeps } from "./types.ts";
-import {
-  awaitWatcher,
-  failJobAndAttempt,
-  finishMergedJob,
-  mergedAlready,
-} from "./workerLifecycle.ts";
+import { awaitWatcher, finishMergedJob, mergedAlready } from "./workerLifecycle.ts";
 import { jobMatchesWorkerVersion, readCurrentWorkerVersion } from "./workerVersion.ts";
 
 export type JobStep = "ended" | "blocked";
@@ -108,14 +102,12 @@ export async function runJob(
   const cancelled = () => {
     if (!cancelRequested(deps.root, id)) return false;
     clearActionCheckState(id);
-    clearDepsCheckState(id);
-    failJobAndAttempt(deps, job, "cancelled");
+    failJob(deps.root, job.id, "cancelled", deps.clock);
     return true;
   };
   const stop = (reason: string): JobStep => {
     clearActionCheckState(id);
-    clearDepsCheckState(id);
-    if (!cancelled()) failJobAndAttempt(deps, job, reason);
+    if (!cancelled()) failJob(deps.root, job.id, reason, deps.clock);
     return "ended";
   };
   if (cancelled()) return "ended";
@@ -123,10 +115,6 @@ export async function runJob(
     return "blocked";
   }
   const parkedOnAction = job.state === "waiting" && job.waiting_for === "action";
-  const parkedOnDeps = job.state === "waiting" && job.waiting_for === "dependencies";
-  const priorDepsHold = parkedOnDeps
-    ? { waitingSince: job.waiting_since, depsExpiresAt: job.deps_expires_at }
-    : undefined;
   if (parkedOnAction) {
     const action = await checkParkedAction(deps, job);
     if (action.kind === "blocked") return "blocked";
@@ -135,11 +123,6 @@ export async function runJob(
       return stop(action.reason);
     }
     appendLog(deps.root, id, `owner approval landed at ${deps.clock.now()}; resuming`);
-  } else if (parkedOnDeps) {
-    const depGate = await checkJobDepsGate(deps, job, job.branch);
-    if (depGate === "blocked") return "blocked";
-    if (depGate === "expired") return stop("deps_expired");
-    job = requireJob(deps.root, id);
   } else if (isParkedOnChallenge(job)) {
     if (!takeChallengeOverride(deps, job)) {
       if (!challengeUnanswered(deps, job)) return "blocked";
@@ -184,17 +167,6 @@ export async function runJob(
   }
   job = updateJob(deps.root, id, { rebased_onto: rebase.onto });
   if (cancelled()) return "ended";
-  const depGate = await checkJobDepsGate(
-    deps,
-    job,
-    rebase.head,
-    undefined,
-    undefined,
-    priorDepsHold,
-  );
-  if (depGate === "blocked") return "blocked";
-  if (depGate === "expired") return stop("deps_expired");
-  job = requireJob(deps.root, id);
 
   forgetStaleReview(deps.root, id, rebase.head);
 
@@ -214,7 +186,6 @@ export async function runJob(
     waiting_since: undefined,
     action_request_id: undefined,
     action_expires_at: undefined,
-    deps_expires_at: undefined,
     worker: deps.self,
     house_tip: rebase.head,
   });
@@ -254,12 +225,12 @@ export async function runJob(
 
 function isJobHoldIdle(deps: ShipQueueDeps, job: JobRecord): boolean {
   if (job.waiting_for === "deploy" && job.worker && deps.isProcessAlive(job.worker)) return true;
-  return isChallengeHoldIdle(deps, job) || isActionHoldIdle(deps, job) || isDepsHoldIdle(deps, job);
+  return isChallengeHoldIdle(deps, job) || isActionHoldIdle(deps, job);
 }
 
 /**
  * Next runnable job for a repo: an already-running job finishes before a queued or newly-resumed
- * job jumps ahead of it; idle challenge, action, dependency, and active deploy holds are skipped.
+ * job jumps ahead of it; idle challenge, action, and active deploy holds are skipped.
  */
 function nextRepoJob(deps: ShipQueueDeps, jobs: ReadonlyArray<JobRecord>): JobRecord | undefined {
   const runnable = jobs.filter((job) => !isJobHoldIdle(deps, job));
@@ -294,10 +265,11 @@ async function drainRepo(
     try {
       step = await runJob(deps, head.id, { onBeforeInteractiveDeploy });
     } catch (err) {
-      failJobAndAttempt(
-        deps,
-        head,
+      failJob(
+        deps.root,
+        head.id,
         `internal: ${err instanceof Error ? err.message : String(err)}`,
+        deps.clock,
       );
       step = "ended";
     }
@@ -417,7 +389,7 @@ export function cancelJob(
     const fresh = readJob(deps.root, id);
     if (!fresh || isEnded(fresh)) return { ok: true, message: `job ${id}: already ended` };
     if (fresh.merge_exit === 0) return pending;
-    failJobAndAttempt(deps, fresh, "cancelled");
+    failJob(deps.root, fresh.id, "cancelled", deps.clock);
     return { ok: true, message: `job ${id}: cancelled` };
   } finally {
     releaseRepoLock(deps.root, job.repo, deps.self);
