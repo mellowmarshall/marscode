@@ -469,7 +469,13 @@ function DictionaryEditor(props: {
                   onBlur={() => setAliasDraft(null)}
                   onKeyDown={(event) => {
                     if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-                    if (event.key === "Escape") setAliasDraft(null);
+                    if (event.key === "Escape") {
+                      event.stopPropagation();
+                      // Unmounting the focused input lets the dialog move focus to a control whose
+                      // tooltip would swallow the next Esc; the surface keeps Esc closing Settings.
+                      event.currentTarget.closest<HTMLElement>("[data-app-modal]")?.focus();
+                      setAliasDraft(null);
+                    }
                     if (event.key !== "Enter") return;
                     event.preventDefault();
                     addAlias();
@@ -984,7 +990,7 @@ function SpeechModelBrowser(props: {
             onChange={(e) => setSearch(e.target.value)}
           />
         </InputGroup>
-        <Menu>
+        <Menu onOpenChange={(open) => (open ? undefined : setLanguageSearch(""))}>
           <MenuTrigger
             render={<Button variant="outline" className="max-w-56" />}
             aria-label={gt`Filter by language: ${{ languagesLabel }}`}

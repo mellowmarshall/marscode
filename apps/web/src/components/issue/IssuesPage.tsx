@@ -530,10 +530,13 @@ export function IssuesPage() {
     const command = resolveShortcutCommand(event, keybindings, {
       context: { ...getShortcutContext(), rightPanelOpen: rightPanelState.isOpen },
     });
-    if (command !== "rightPanel.toggle") return;
+    if (command === "rightPanel.close" && !rightPanelState.isOpen) return;
+    if (command !== "rightPanel.toggle" && command !== "rightPanel.close") return;
     event.preventDefault();
     event.stopPropagation();
-    if (!event.repeat) toggleRightPanel();
+    if (event.repeat) return;
+    if (command === "rightPanel.close") closeSurface(panelSurface);
+    else toggleRightPanel();
   });
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to the document right panel shortcut
@@ -609,13 +612,13 @@ export function IssuesPage() {
         const showScope = new Set(group.rows.map((row) => row.scope.toLowerCase())).size > 1;
         return (
           <section key={issueTrackerKey(group.tracker)} className="flex flex-col gap-1">
-            <h2 className="flex items-center gap-1.5 px-3 text-xs font-medium text-muted-foreground">
-              <presentation.Icon aria-hidden className="size-3.5" />
-              {presentation.providerName}
-              {presentation.providerName.toLowerCase() !== group.tracker.host ? (
-                <span className="font-normal">· {group.tracker.host}</span>
-              ) : null}
-              <span className="font-normal">
+            <h2 className="flex min-w-0 items-center gap-1.5 whitespace-nowrap px-3 text-xs font-medium text-muted-foreground">
+              <presentation.Icon aria-hidden className="size-3.5 shrink-0" />
+              <span className="shrink-0">{presentation.providerName}</span>
+              <span className="min-w-0 truncate font-normal">
+                {presentation.providerName.toLowerCase() !== group.tracker.host
+                  ? `· ${group.tracker.host} `
+                  : null}
                 ·{" "}
                 {gt`${plural({ count: group.tracker.projectCount }, { one: part`${{ count: group.tracker.projectCount }} project`, other: part`${{ count: group.tracker.projectCount }} projects` })}`}
               </span>

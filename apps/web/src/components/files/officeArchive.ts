@@ -411,7 +411,11 @@ function boundedWorksheet(
       const end = cell.selfClosing ? cell.start : xml.lastIndexOf("<", parser.position - 1);
       const raw = cell.opening + xml.slice(cell.start, end) + `</${cell.name}>`;
       const shown = cell.shared ? (strings[Number(cell.value)] ?? "") : cell.text || cell.value;
-      const kept = shown.slice(0, Math.min(4096, budget.remaining));
+      let limit = Math.min(4096, budget.remaining);
+      const before = shown.charCodeAt(limit - 1);
+      const after = shown.charCodeAt(limit);
+      if (before >= 0xd800 && before <= 0xdbff && after >= 0xdc00 && after <= 0xdfff) limit--;
+      const kept = shown.slice(0, limit);
       budget.remaining -= kept.length;
       if (kept.length < shown.length) {
         truncated = true;
@@ -721,6 +725,11 @@ function wordPartTypes() {
   return {
     roles,
     relationships,
+    svg(path: string) {
+      if (path === "[Content_Types].xml" || path.endsWith(".rels")) return false;
+      const extension = path.split(".").at(-1)?.toLowerCase() ?? "";
+      return /^image\/svg\+xml$/i.test(overrides.get(path) ?? defaults.get(extension) ?? "");
+    },
     binary(path: string) {
       const extension = path.split(".").at(-1)?.toLowerCase() ?? "";
       const type = overrides.get(path) ?? defaults.get(extension) ?? "";
@@ -1279,6 +1288,8 @@ export async function boundedArchive(input: Extract<OfficeWorkerRequest, { type:
         continue;
       }
       costs.set(entry.name, cost);
+      if (roles?.size === 1 && roles.has("image") && partTypes.svg(entry.name))
+        mediaSizes.set(entry.name, Math.ceil((content.length * 4) / 3));
       archive.file(entry.name, xml);
     } else {
       if (input.kind === "docx" && partTypes.roles.get(entry.name)?.has("font")) {

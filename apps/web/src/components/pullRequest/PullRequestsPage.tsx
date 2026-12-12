@@ -2,7 +2,10 @@ import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { heldPullRequestListEntriesAtom } from "@t3tools/client-runtime/state/pull-requests";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
-import { applyPullRequestDraftFilterChange } from "@t3tools/client-runtime/pull-request-query";
+import {
+  applyPullRequestFilterChange,
+  pullRequestMenuFilters,
+} from "@t3tools/client-runtime/pull-request-query";
 import { Spinner } from "~/components/ui/spinner";
 import type { PullRequestSpeedActionResult } from "~/components/pullRequest/PullRequestSpeedActions";
 import { usePullRequestCloseBatch } from "~/components/pullRequest/usePullRequestActions";
@@ -349,10 +352,20 @@ export function PullRequestsPage() {
     regrown: ReadonlyArray<string>;
     /** The turn refreshes a continuation was read under; a later turn makes its cursors stale. */
     turn: string;
-  }>({ key: filterKey, size: PAGE_SIZE, cursors: null, regrown: [], turn: turnRefreshToken });
+    /** Reads that failed before this page, kept as they were asked so Retry can repeat them. */
+    failed: ReadonlyArray<EnvironmentQueryTarget<PullRequestListInput>>;
+  }>({
+    key: filterKey,
+    size: PAGE_SIZE,
+    cursors: null,
+    regrown: [],
+    turn: turnRefreshToken,
+    failed: [],
+  });
   const pageSize = page.key === filterKey ? page.size : PAGE_SIZE;
   const sentCursors = page.key === filterKey ? page.cursors : null;
   const sentRegrown = page.key === filterKey ? page.regrown : [];
+  const sentFailed = page.key === filterKey ? page.failed : [];
 
   if (page.key !== filterKey) {
     setPage({
@@ -361,6 +374,7 @@ export function PullRequestsPage() {
       cursors: null,
       regrown: [],
       turn: turnRefreshToken,
+      failed: [],
     });
   }
 
@@ -387,7 +401,12 @@ export function PullRequestsPage() {
         },
       ];
     });
-  const listTargets = listTargetsFor(environmentQueries);
+  const pagedTargets = listTargetsFor(environmentQueries);
+  const pagedKeys = new Set(pagedTargets.map((target) => JSON.stringify(target)));
+  const listTargets = [
+    ...pagedTargets,
+    ...sentFailed.filter((target) => !pagedKeys.has(JSON.stringify(target))),
+  ];
   const listQuery = usePullRequestHostList(listTargets);
 
   /**
@@ -671,6 +690,8 @@ export function PullRequestsPage() {
         cursors: nextCursors,
         regrown,
         turn: turnRefreshToken,
+        // A failed read has no next cursor; keeping it listed keeps its Retry and its later rows.
+        failed: listQuery.failed,
       });
       return;
     }
@@ -680,6 +701,7 @@ export function PullRequestsPage() {
       cursors: null,
       regrown: [],
       turn: turnRefreshToken,
+      failed: [],
     });
   };
 
@@ -695,6 +717,7 @@ export function PullRequestsPage() {
       ),
       cursors: null,
       turn: turnRefreshToken,
+      failed: [],
     };
   };
   // Every list read refetches itself when a turn completes, but a continuation would refetch only
@@ -1383,13 +1406,9 @@ export function PullRequestsPage() {
       involvement={search.involvement}
       involvementOptions={resolveFilterOptions(INVOLVEMENT_TABS, resolve)}
       onInvolvement={(involvement) => updateListScope({ involvement })}
-      filters={
-        typedParsed.filters.draft
-          ? { ...menuFilters, draft: typedParsed.filters.draft }
-          : menuFilters
-      }
+      filters={pullRequestMenuFilters(typedParsed.filters, menuFilters)}
       onFilters={(value) => {
-        const { query, filters: next } = applyPullRequestDraftFilterChange(
+        const { query, filters: next } = applyPullRequestFilterChange(
           typedQuery,
           menuFilters,
           value,
