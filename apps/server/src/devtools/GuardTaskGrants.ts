@@ -1,15 +1,19 @@
 // @effect-diagnostics nodeBuiltinImport:off globalDate:off - Broker-side 30m revocable task & deploy capability grants (socket-verified via SO_PEERCRED, zero env bearer tokens).
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
-import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import { normalizeRepoSlug } from "@t3tools/guard-protocol/digests";
 import { sanitizeText } from "@t3tools/guard-protocol/protocol";
 import {
+  DEPLOY_TASK_CAPABILITIES,
+  MIN_REUSE_REMAINING_TTL_MS,
+  resolveGitRepoRoot,
+  resolveSafeDirectoryScope,
   TASK_GRANT_DEFAULT_TTL_MS,
   TASK_GRANT_MAX_TTL_MS,
   TASK_GRANT_MIN_TTL_MS,
+  taskGrantCoversSpec,
   taskGrantMatchesQuery,
   type ActiveTaskGrant,
   type GuardTaskSpec,
@@ -27,16 +31,8 @@ import { canonicalCwd, isPathWithin } from "./GuardSocketPath.ts";
 export type { PidDescendantChecker, PidLivenessChecker } from "./GuardProcTree.ts";
 
 export const TASK_GRANT_PREFIX = "t3t_";
-/** Short TTL for a deploy grant between owner approval and child-process spawn. */
 export const DEPLOY_PENDING_GRANT_TTL_MS = 10 * 60 * 1000;
-/** Hard safety ceiling for an anchored deploy grant while its deploy child PID remains alive. */
 export const DEPLOY_ANCHORED_GRANT_MAX_TTL_MS = 4 * 60 * 60 * 1000;
-const DEPLOY_TASK_CAPABILITIES: ReadonlyArray<string> = [
-  "cloud-cli",
-  "fly-deploy",
-  "gh",
-  "release-guard",
-];
 
 const MAX_ACTIVE_TASK_GRANTS = 128;
 
@@ -56,57 +52,13 @@ export interface StoredTaskGrant {
   expiresAtMs: number;
   readonly isDeployGrant: boolean;
   readonly worktreeScoped?: boolean | undefined;
+  readonly nonGitScoped?: boolean | undefined;
   ownerWorkerPid?: number | undefined;
   ownerWorkerStartTicks?: string | undefined;
   anchorPid?: number | undefined;
   anchorStartTicks?: string | undefined;
   useCount: number;
   lastUsedAt: string | null;
-}
-
-export function resolveGitRepoRoot(rawCwd: string): string {
-  if (!rawCwd) return "";
-  const homeDir = canonicalCwd(NodeOS.homedir());
-  let cur = canonicalCwd(rawCwd);
-  for (let depth = 0; depth < 32; depth += 1) {
-    if (!cur || cur === NodePath.parse(cur).root || (homeDir && cur === homeDir)) return "";
-    if (NodeFS.existsSync(NodePath.join(cur, ".git"))) return cur;
-    const parent = NodePath.dirname(cur);
-    if (parent === cur) return "";
-    cur = parent;
-  }
-  return "";
-}
-
-/** Resolves the authoritative `origin` remote slug from `.git`/`commondir` config (empty if no origin remote). */
-export function resolveGitOriginSlug(repoRoot: string): string {
-  if (!repoRoot) return "";
-  try {
-    const dotGit = NodePath.join(repoRoot, ".git");
-    const st = NodeFS.statSync(dotGit);
-    let gitDir = dotGit;
-    if (st.isFile()) {
-      const match = /^gitdir:\s*(.+)$/im.exec(NodeFS.readFileSync(dotGit, "utf8"));
-      if (match?.[1]) gitDir = NodePath.resolve(repoRoot, match[1].trim());
-    }
-    let commonDir = gitDir;
-    const commonFile = NodePath.join(gitDir, "commondir");
-    if (NodeFS.existsSync(commonFile)) {
-      const rel = NodeFS.readFileSync(commonFile, "utf8").trim();
-      if (rel) commonDir = NodePath.resolve(gitDir, rel);
-    }
-    const configPath = NodePath.join(commonDir, "config");
-    if (NodeFS.existsSync(configPath)) {
-      const cfg = NodeFS.readFileSync(configPath, "utf8");
-      const originBlock = /\[remote\s+"origin"\]([\s\S]*?)(?:\n\[|$)/.exec(cfg);
-      const urlMatch = originBlock ? /^\s*url\s*=\s*(.+)$/m.exec(originBlock[1] ?? "") : null;
-      const slug = urlMatch?.[1] ? normalizeRepoSlug(urlMatch[1].trim()) : "";
-      if (slug) return slug;
-    }
-    return "";
-  } catch {
-    return "";
-  }
 }
 
 function toPublicTaskGrant(g: StoredTaskGrant): ActiveTaskGrant {
@@ -200,6 +152,7 @@ export class GuardTaskGrants {
     readonly nowIso?: string | undefined;
     readonly isDeployGrant?: boolean | undefined;
     readonly worktreeScoped?: boolean | undefined;
+    readonly scopeDir?: string | undefined;
     readonly ownerWorkerPid?: number | undefined;
     readonly ownerWorkerStartTicks?: string | undefined;
     readonly anchorPid?: number | undefined;
@@ -221,11 +174,15 @@ export class GuardTaskGrants {
     const createdAt = new Date(nowMs).toISOString();
     const expiresAtMs = nowMs + ttlMs;
     const verifiedRepoRoot = input.cwd ? resolveGitRepoRoot(input.cwd) : "";
+    const verifiedScopeDir =
+      verifiedRepoRoot ||
+      (input.worktreeScoped && input.scopeDir ? resolveSafeDirectoryScope(input.scopeDir) : "");
+    const nonGitScoped = !verifiedRepoRoot && Boolean(verifiedScopeDir);
     const stored: StoredTaskGrant = {
       grantId,
       threadId: isDeployGrant ? "" : sanitizeText(input.threadId, 128),
       repo: normalizeRepoSlug(input.task.repo),
-      cwd: verifiedRepoRoot,
+      cwd: verifiedScopeDir,
       capabilities: [...input.task.capabilities],
       targets: [...input.task.targets],
       ...(input.task.env ? { env: input.task.env } : {}),
@@ -237,6 +194,7 @@ export class GuardTaskGrants {
       expiresAtMs,
       isDeployGrant,
       ...(input.worktreeScoped ? { worktreeScoped: true } : {}),
+      ...(nonGitScoped ? { nonGitScoped: true } : {}),
       ...(input.ownerWorkerPid && input.ownerWorkerPid > 1
         ? {
             ownerWorkerPid: input.ownerWorkerPid,
@@ -390,6 +348,7 @@ export class GuardTaskGrants {
     const nowMs = query.nowMs ?? Date.now();
     this.pruneExpired(nowMs);
     const queryCwd = query.cwd ? canonicalCwd(query.cwd) : "";
+    const queryInGitRepo = queryCwd ? Boolean(resolveGitRepoRoot(queryCwd)) : false;
     const guardNorm = query.guard.trim().toLowerCase();
     let matched: StoredTaskGrant | null = null;
     for (const grant of this.grants.values()) {
@@ -397,6 +356,7 @@ export class GuardTaskGrants {
         !grant.isDeployGrant && Boolean(query.threadId && grant.threadId === query.threadId);
       const viaDeploy = !viaThread && this.matchesDeployDescendant(grant, query.peerPid);
       if (!viaThread && !viaDeploy) continue;
+      if (grant.nonGitScoped && queryInGitRepo) continue;
       if (grant.worktreeScoped && (!grant.cwd || !queryCwd || !isPathWithin(queryCwd, grant.cwd))) {
         continue;
       }
@@ -405,8 +365,8 @@ export class GuardTaskGrants {
         (viaDeploy ? grant.repo : "") ||
         (grant.cwd &&
         queryCwd &&
-        NodeFS.existsSync(NodePath.join(grant.cwd, ".git")) &&
-        isPathWithin(queryCwd, grant.cwd)
+        isPathWithin(queryCwd, grant.cwd) &&
+        (grant.nonGitScoped ? !queryInGitRepo : NodeFS.existsSync(NodePath.join(grant.cwd, ".git")))
           ? grant.repo
           : "");
       // For deploy grants, fleet-derived `targets` scope Fly app mutations (`fly-deploy`) strictly
@@ -426,6 +386,37 @@ export class GuardTaskGrants {
       }
     }
     return matched;
+  }
+
+  findCoveringGrant(query: {
+    readonly threadId: string;
+    readonly task: GuardTaskSpec;
+    readonly cwd?: string | undefined;
+    readonly nowMs?: number | undefined;
+  }): StoredTaskGrant | null {
+    if (!query.threadId) return null;
+    const nowMs = query.nowMs ?? Date.now();
+    this.pruneExpired(nowMs);
+    const queryCwd = query.cwd ? canonicalCwd(query.cwd) : "";
+    const queryInGitRepo = queryCwd ? Boolean(resolveGitRepoRoot(queryCwd)) : false;
+    const minRemainingMs = Math.min(query.task.ttlMs, MIN_REUSE_REMAINING_TTL_MS);
+    let best: StoredTaskGrant | null = null;
+    for (const grant of this.grants.values()) {
+      if (grant.isDeployGrant || grant.threadId !== query.threadId) continue;
+      if (grant.expiresAtMs - nowMs < minRemainingMs) continue;
+      if (grant.nonGitScoped && queryInGitRepo) continue;
+      if (grant.worktreeScoped && (!grant.cwd || !queryCwd || !isPathWithin(queryCwd, grant.cwd))) {
+        continue;
+      }
+      if (grant.cwd && (!queryCwd || !isPathWithin(queryCwd, grant.cwd))) {
+        continue;
+      }
+      if (!taskGrantCoversSpec(grant, query.task)) continue;
+      if (!best || grant.expiresAtMs > best.expiresAtMs) {
+        best = grant;
+      }
+    }
+    return best;
   }
 
   recordUse(grantId: string, nowIso = new Date().toISOString()): StoredTaskGrant | null {

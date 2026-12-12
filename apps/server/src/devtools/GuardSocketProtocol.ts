@@ -41,10 +41,10 @@ import {
   parseOsvAdvisories,
   parseTaskRequestMessage,
   planMatchesValidatedCommand,
+  prepareOrReuseTaskGrantRequest,
   writeTaskGrantReply,
 } from "./GuardSocketHelpers.ts";
 import { canonicalCwd } from "./GuardSocketPath.ts";
-import { resolveGitRepoRoot } from "./GuardTaskGrants.ts";
 
 export interface GuardProtocolContext {
   readonly isClosed: () => boolean;
@@ -444,15 +444,19 @@ async function handleGuardProtocolMessage(
     return;
   }
 
+  let taskCwd = cwd;
+  let taskScopeDir: string | undefined;
   if (parsedTask.task) {
-    const repoRoot = resolveGitRepoRoot(cwd);
-    if (!repoRoot && parsedTask.task.capabilities.includes("gh")) {
-      writeAndCloseSocket(socket, {
-        ok: false,
-        error: "task grant for gh must run inside a git repository",
-      });
-      return;
-    }
+    const prep = prepareOrReuseTaskGrantRequest({
+      socket,
+      ctx,
+      task: parsedTask.task,
+      cwd,
+      effectiveThreadId,
+    });
+    if (prep.handled) return;
+    taskCwd = prep.taskCwd;
+    taskScopeDir = prep.taskScopeDir || undefined;
   }
 
   enqueuePendingGuardRequest({
@@ -462,7 +466,7 @@ async function handleGuardProtocolMessage(
     guard: validated.guard,
     displayCommand: validated.displayCommand,
     digest: validated.digest,
-    cwd: parsedTask.task ? resolveGitRepoRoot(cwd) || cwd : cwd,
+    cwd: taskCwd,
     reqRepo,
     effectiveThreadId,
     peerPid: peer.peerPid,
@@ -474,6 +478,7 @@ async function handleGuardProtocolMessage(
     wholeCommitGates: allowDetachedOnce ? [] : parsedBundle.wholeCommitGates,
     plan,
     task: parsedTask.task,
+    taskScopeDir,
     osvAdvisories: parsedOsv.advisories,
     deploy,
     deployFleetTargets,

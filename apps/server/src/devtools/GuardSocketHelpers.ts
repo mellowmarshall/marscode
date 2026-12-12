@@ -15,6 +15,9 @@ import {
 } from "@t3tools/guard-protocol/protocol";
 import {
   parseTaskSpec,
+  resolveGitOriginSlug,
+  resolveGitRepoRoot,
+  resolveSafeDirectoryScope,
   TASK_CAPABLE_GUARDS,
   TASK_GUARD,
   type GuardTaskSpec,
@@ -27,11 +30,7 @@ import { SYSTEM_JOB_THREAD_ID } from "./GuardJobBindings.ts";
 import { verifyQueueWorkerMergedJob } from "./GuardQueueWorker.ts";
 import { attachPendingSocketClose, writeAndCloseSocket } from "./GuardSocketFraming.ts";
 import type { GuardProtocolContext } from "./GuardSocketProtocol.ts";
-import {
-  resolveGitOriginSlug,
-  resolveGitRepoRoot,
-  type StoredTaskGrant,
-} from "./GuardTaskGrants.ts";
+import type { StoredTaskGrant } from "./GuardTaskGrants.ts";
 
 const MAX_OSV_ADVISORIES = 64;
 const OSV_ADVISORY_RE = /^[A-Za-z0-9._:@/-]{3,160}$/;
@@ -216,6 +215,55 @@ export function writeTaskGrantReply(input: {
   });
 }
 
+export function prepareOrReuseTaskGrantRequest(input: {
+  readonly socket: NodeNet.Socket;
+  readonly ctx: GuardProtocolContext;
+  readonly task: GuardTaskSpec;
+  readonly cwd: string;
+  readonly effectiveThreadId: string;
+}):
+  | { readonly handled: true }
+  | { readonly handled: false; readonly taskCwd: string; readonly taskScopeDir: string } {
+  const repoRoot = resolveGitRepoRoot(input.cwd);
+  if (!repoRoot && input.task.capabilities.includes("gh")) {
+    writeAndCloseSocket(input.socket, {
+      ok: false,
+      error: "task grant for gh must run inside a git repository",
+    });
+    return { handled: true };
+  }
+  const safeScopeDir = repoRoot ? "" : resolveSafeDirectoryScope(input.cwd);
+  if (!repoRoot && !safeScopeDir) {
+    writeAndCloseSocket(input.socket, {
+      ok: false,
+      error: "task grant outside a git repository requires a dedicated working directory",
+    });
+    return { handled: true };
+  }
+  const taskCwd = repoRoot || safeScopeDir;
+  if (input.effectiveThreadId) {
+    const covering = input.ctx.store.tasks.findCoveringGrant({
+      threadId: input.effectiveThreadId,
+      task: input.task,
+      cwd: taskCwd,
+    });
+    if (covering) {
+      writeAndCloseSocket(input.socket, {
+        ok: true,
+        already_approved: true,
+        scope: "task",
+        grant_id: covering.grantId,
+        reason: covering.reason,
+        approved_by: "human",
+        approved_via: covering.approvedVia,
+        thread_id: covering.threadId || input.effectiveThreadId,
+      });
+      return { handled: true };
+    }
+  }
+  return { handled: false, taskCwd, taskScopeDir: safeScopeDir };
+}
+
 export function enqueuePendingGuardRequest(input: {
   readonly socket: NodeNet.Socket;
   readonly msg: Record<string, unknown>;
@@ -235,6 +283,7 @@ export function enqueuePendingGuardRequest(input: {
   readonly wholeCommitGates: ReadonlyArray<string>;
   readonly plan: ReadonlyArray<GuardPlanEntry> | undefined;
   readonly task: GuardTaskSpec | undefined;
+  readonly taskScopeDir?: string | undefined;
   readonly osvAdvisories: ReadonlyArray<string> | undefined;
   readonly deploy: GuardDeployRequestSpec | undefined;
   readonly deployFleetTargets?: DeployEnvTargetMap | undefined;
@@ -302,6 +351,7 @@ export function enqueuePendingGuardRequest(input: {
     ? SYSTEM_OVERRIDE_SESSION
     : sanitizeText(msg.session, 128) ||
       (effectiveThreadId === SYSTEM_JOB_THREAD_ID ? SYSTEM_JOB_THREAD_ID : "");
+  const guardNorm = guard.trim().toLowerCase();
   const isTaskUpgradeCandidate =
     Boolean(effectiveThreadId) &&
     effectiveThreadId !== SYSTEM_JOB_THREAD_ID &&
@@ -310,14 +360,21 @@ export function enqueuePendingGuardRequest(input: {
     !plan &&
     !bundleEligible &&
     !(osvAdvisories && osvAdvisories.length > 0) &&
-    TASK_CAPABLE_GUARDS.has(guard.trim().toLowerCase());
+    TASK_CAPABLE_GUARDS.has(guardNorm);
   const upgradeRepoRoot = isTaskUpgradeCandidate ? resolveGitRepoRoot(cwd) : "";
+  const safeDirectoryScope =
+    isTaskUpgradeCandidate && !upgradeRepoRoot && guardNorm !== "gh"
+      ? resolveSafeDirectoryScope(cwd)
+      : "";
+  const taskUpgradeScopeDir = input.taskScopeDir || upgradeRepoRoot || safeDirectoryScope;
   const taskUpgradeRepo = upgradeRepoRoot
     ? resolveGitOriginSlug(upgradeRepoRoot) ||
       input.reqRepo ||
       normalizeRepoSlug(NodePath.basename(upgradeRepoRoot))
-    : "";
-  const taskUpgradeEligible = Boolean(taskUpgradeRepo);
+    : safeDirectoryScope
+      ? input.reqRepo || normalizeRepoSlug(NodePath.basename(safeDirectoryScope))
+      : "";
+  const taskUpgradeEligible = Boolean(taskUpgradeRepo && taskUpgradeScopeDir);
   const request: PendingGuardRequest = {
     requestId,
     guard,
@@ -378,6 +435,7 @@ export function enqueuePendingGuardRequest(input: {
     timer,
     storeGrant,
     ...(taskUpgradeRepo ? { taskUpgradeRepo } : {}),
+    ...(taskUpgradeScopeDir ? { taskUpgradeScopeDir } : {}),
     ...(input.deployFleetTargets ? { deployFleetTargets: input.deployFleetTargets } : {}),
     settled: false,
   };

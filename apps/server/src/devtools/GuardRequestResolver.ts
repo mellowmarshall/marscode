@@ -1,12 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off globalTimers:off globalDate:off - Owner decisions on pending guard requests: once, bundle, and plan grants.
 import * as NodeCrypto from "node:crypto";
 
-import {
-  isAutoDeployAllowedEnv,
-  isValidDeployApprovalEnv,
-  type DeployApprovalEnv,
-} from "@t3tools/guard-protocol/deploy-approval";
-import { deployTargetAllowed } from "@t3tools/guard-protocol/deploy-request";
+import type { DeployApprovalEnv } from "@t3tools/guard-protocol/deploy-approval";
 import { computeOsvWaiverKey } from "@t3tools/guard-protocol/digests";
 import { PLAN_GRANT_TTL_MS } from "@t3tools/guard-protocol/plan";
 import {
@@ -15,18 +10,19 @@ import {
   type GuardGrantScope,
   type PendingGuardRequest,
 } from "@t3tools/guard-protocol/protocol";
-import { TASK_CAPABLE_GUARDS, TASK_GRANT_DEFAULT_TTL_MS } from "@t3tools/guard-protocol/task-grant";
+import {
+  resolveGitRepoRoot,
+  resolveSafeDirectoryScope,
+  TASK_CAPABLE_GUARDS,
+  TASK_GRANT_DEFAULT_TTL_MS,
+} from "@t3tools/guard-protocol/task-grant";
 
 import { bundleKeyOf, type PendingEntry } from "./GuardBrokerTypes.ts";
-import { writeAndCloseSocket } from "./GuardSocketFraming.ts";
-import { resolveGitRepoRoot } from "./GuardTaskGrants.ts";
-import { guardThreadNoticeText, type GuardThreadNotice } from "./GuardThreadNotice.ts";
-import {
-  AUTO_DEPLOY_PROD_BLOCKED_ERROR,
-  type GuardDeployAutoStore,
-} from "./GuardDeployAutoStore.ts";
-import { selectDeployGrantTargets } from "./GuardDeployTargets.ts";
+import type { GuardDeployAutoStore } from "./GuardDeployAutoStore.ts";
+import { resolveDeployGuardRequest } from "./GuardDeployProtocol.ts";
 import type { GuardGrantStore } from "./GuardGrantStore.ts";
+import { writeAndCloseSocket } from "./GuardSocketFraming.ts";
+import { guardThreadNoticeText, type GuardThreadNotice } from "./GuardThreadNotice.ts";
 
 const OSV_WAIVER_TTL_MS = 30 * 60 * 1000;
 
@@ -102,118 +98,6 @@ function recordDecisionEvent(
   });
 }
 
-function resolveDeployGuardRequest(
-  ctx: GuardResolverContext,
-  entry: PendingEntry,
-  input: GuardResolveInput,
-  nowIso: string,
-): GuardResolveResult {
-  const req = entry.request;
-  const deploy = req.deploy!;
-  if (input.decision === "deny") {
-    const reason = sanitizeText(input.reason, 400) || "Skipped by owner in T3 Code";
-    recordDecisionEvent(ctx.store, req, "denied", "once", nowIso, reason);
-    ctx.finishPending(
-      entry,
-      "denied",
-      { ok: false, denied: true, skipped: true, error: reason },
-      reason,
-    );
-    return { found: true };
-  }
-  const deployEnv = input.deployEnv;
-  if (!isValidDeployApprovalEnv(deployEnv)) {
-    return { found: true, error: "deployEnv must be 'default', 'test', 'prod', or 'both'" };
-  }
-  if (!deployTargetAllowed(deploy.targets, deployEnv)) {
-    return {
-      found: true,
-      error: `deploy target '${deployEnv}' is not declared for ${deploy.repo}`,
-    };
-  }
-  if (deployEnv === "prod" && !deploy.prodGuard.allowed) {
-    return {
-      found: true,
-      error:
-        deploy.prodGuard.reason ||
-        `Prod deploy is blocked until Test succeeds for ${deploy.sha.slice(0, 7)}`,
-    };
-  }
-  const approvedVia = input.approvedVia ?? "t3-input-request";
-  if (input.setAuto === true) {
-    if (!isAutoDeployAllowedEnv(deployEnv)) {
-      return { found: true, error: AUTO_DEPLOY_PROD_BLOCKED_ERROR };
-    }
-    const explicitTargetDeclared =
-      deployEnv === "default" ? deploy.targets.default : deploy.targets.test;
-    if (!explicitTargetDeclared) {
-      return {
-        found: true,
-        error: `Auto-deploy requires an explicit ${deployEnv === "default" ? "ship_deploy" : "ship_deploy_test"} target for ${deploy.repo}`,
-      };
-    }
-  }
-  const signed = ctx.store.signDeployApproval({
-    repo: deploy.repo,
-    env: deployEnv,
-    commitSha: deploy.sha,
-    threadId: req.threadId,
-    approvedVia,
-  });
-  if (!signed.ok) {
-    return { found: true, error: signed.error };
-  }
-  if (input.setAuto === true) {
-    const saved = ctx.deployAuto.setEnabled({
-      repo: deploy.repo,
-      env: deployEnv,
-      enabled: true,
-      actor: approvedVia,
-      nowIso,
-    });
-    if (!saved.ok) {
-      return { found: true, error: saved.error };
-    }
-  }
-  const approvalId = signed.envelope.payload.approvalId;
-  const reason = sanitizeText(input.reason, 400) || `deploy approved in T3 Code (${deployEnv})`;
-  const targets = selectDeployGrantTargets(entry.deployFleetTargets, deployEnv);
-  ctx.store.tasks.registerDeployGrant({
-    repo: deploy.repo,
-    env: deployEnv,
-    targets,
-    approvedVia,
-    reason,
-    ownerWorkerPid: req.pid,
-    nowIso,
-  });
-  ctx.broadcastGrantsChanged();
-  recordDecisionEvent(ctx.store, req, "approved", "once", nowIso, reason, approvalId);
-  ctx.finishPending(
-    entry,
-    "approved",
-    {
-      ok: true,
-      grant_id: approvalId,
-      scope: "once",
-      env: deployEnv,
-      approval: signed.envelope,
-      reason,
-      approved_by: "human",
-      ...(input.approvedVia ? { approved_via: input.approvedVia } : {}),
-      thread_id: req.threadId,
-    },
-    reason,
-  );
-  return {
-    found: true,
-    grantId: approvalId,
-    scope: "once",
-    deployEnv,
-    ...(input.setAuto === true ? { autoEnabled: true } : {}),
-  };
-}
-
 export function resolveGuardRequest(
   ctx: GuardResolverContext,
   requestId: string,
@@ -253,8 +137,14 @@ export function resolveGuardRequest(
     req.threadId.length > 0 &&
     TASK_CAPABLE_GUARDS.has(req.guard.trim().toLowerCase());
   const upgradeRepoRoot = canUpgradeToWorktreeTask ? resolveGitRepoRoot(req.cwd) : "";
+  const upgradeScopeDir = canUpgradeToWorktreeTask
+    ? upgradeRepoRoot ||
+      (entry.taskUpgradeScopeDir && resolveSafeDirectoryScope(req.cwd) === entry.taskUpgradeScopeDir
+        ? entry.taskUpgradeScopeDir
+        : "")
+    : "";
 
-  if (req.task || (canUpgradeToWorktreeTask && upgradeRepoRoot)) {
+  if (req.task || (canUpgradeToWorktreeTask && upgradeScopeDir)) {
     if (!req.threadId) {
       ctx.finishPending(entry, "denied", {
         ok: false,
@@ -271,14 +161,28 @@ export function resolveGuardRequest(
       summary: `${entry.taskUpgradeRepo!}: ${guardCap} (worktree 30m)`,
       ttlMs: TASK_GRANT_DEFAULT_TTL_MS,
     };
+    const explicitRepoRoot = req.task ? resolveGitRepoRoot(req.cwd) : "";
+    const explicitScopeDir =
+      req.task && !explicitRepoRoot
+        ? resolveSafeDirectoryScope(entry.taskUpgradeScopeDir || req.cwd)
+        : "";
+    if (req.task && !explicitRepoRoot && !explicitScopeDir) {
+      ctx.finishPending(entry, "denied", {
+        ok: false,
+        denied: true,
+        error: "task grant outside a git repository requires a dedicated working directory",
+      });
+      return { found: true };
+    }
     const storedTask = ctx.store.tasks.put({
       threadId: req.threadId,
-      cwd: req.task ? req.cwd : upgradeRepoRoot,
+      cwd: req.task ? explicitRepoRoot : upgradeRepoRoot,
+      scopeDir: req.task ? explicitScopeDir : upgradeScopeDir,
       task: taskSpec,
       reason,
       approvedVia,
       nowIso,
-      worktreeScoped: !req.task,
+      worktreeScoped: !req.task || Boolean(explicitScopeDir),
     });
     if (!storedTask) {
       ctx.finishPending(entry, "denied", {

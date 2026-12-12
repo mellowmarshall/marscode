@@ -6,6 +6,7 @@ import * as NodePath from "node:path";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import { cloudCliGuardName, decideCloudCli } from "./cloudCliGuard.ts";
+import { decideReleaseGuard } from "./releaseGuard.ts";
 import { loadHostConfig } from "./hostConfig.ts";
 import type { ProcFsReader } from "./procFs.ts";
 
@@ -327,5 +328,79 @@ describe("decideCloudCli read-only fly subcommands and flat provider=fly fleet-s
       if (prevJob === undefined) delete process.env.SHIP_QUEUE_JOB;
       else process.env.SHIP_QUEUE_JOB = prevJob;
     }
+  });
+
+  it("refuses broken local fly --config and EAS project preflight with noOwnerModal before prompting", () => {
+    const { config, repoDir } = makeFlatFleetFixture();
+    const missingFlyCfg = decideCloudCli(
+      ["fly", "deploy", "-a", "example-api", "-c", "missing/fly.toml"],
+      repoDir,
+      config,
+    );
+    expect(missingFlyCfg.verdict).toBe("deny");
+    expect(missingFlyCfg.noOwnerModal).toBe(true);
+    expect(missingFlyCfg.reason).toContain("host cloud preflight");
+
+    const scratchDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "eas-preflight-"));
+    tempDirs.push(scratchDir);
+    const missingProject = decideReleaseGuard(
+      ["project:init", "--non-interactive"],
+      scratchDir,
+      config,
+    );
+    expect(missingProject.verdict).toBe("deny");
+    expect(missingProject.noOwnerModal).toBe(true);
+    expect(missingProject.reason).toContain("package.json");
+    expect(missingProject.reason).toContain("app.json, app.config.*, or package.json expo config");
+
+    const missingAliasInit = decideReleaseGuard(["init", "--non-interactive"], scratchDir, config);
+    expect(missingAliasInit.verdict).toBe("deny");
+    expect(missingAliasInit.noOwnerModal).toBe(true);
+
+    NodeFS.writeFileSync(
+      NodePath.join(scratchDir, "package.json"),
+      '{"name":"demo","expo":{"name":"demo"}}\n',
+    );
+    const pkgExpoInit = decideReleaseGuard(["init", "--non-interactive"], scratchDir, config);
+    expect(pkgExpoInit.verdict).toBe("deny");
+    expect(pkgExpoInit.noOwnerModal).toBeUndefined();
+
+    const pkgExpoProjectInit = decideReleaseGuard(
+      ["project:init", "--non-interactive"],
+      scratchDir,
+      config,
+    );
+    expect(pkgExpoProjectInit.verdict).toBe("deny");
+    expect(pkgExpoProjectInit.noOwnerModal).toBeUndefined();
+
+    const updateWithoutEasJson = decideReleaseGuard(
+      ["update", "--branch", "production", "-m", "--cwd=/definitely/missing/dir"],
+      scratchDir,
+      config,
+    );
+    expect(updateWithoutEasJson.verdict).toBe("deny");
+    expect(updateWithoutEasJson.noOwnerModal).toBeUndefined();
+
+    const submitWithoutEasJson = decideReleaseGuard(
+      ["submit", "--platform", "android", "--path", "app.aab"],
+      scratchDir,
+      config,
+    );
+    expect(submitWithoutEasJson.verdict).toBe("deny");
+    expect(submitWithoutEasJson.noOwnerModal).toBeUndefined();
+
+    const missingEasJsonBuild = decideReleaseGuard(
+      ["build", "--platform", "android"],
+      scratchDir,
+      config,
+    );
+    expect(missingEasJsonBuild.verdict).toBe("deny");
+    expect(missingEasJsonBuild.noOwnerModal).toBe(true);
+    expect(missingEasJsonBuild.reason).toContain("eas.json");
+
+    NodeFS.writeFileSync(NodePath.join(scratchDir, "eas.json"), '{"cli":{"version":">= 1.0.0"}}\n');
+    const readyBuild = decideReleaseGuard(["build", "--platform", "android"], scratchDir, config);
+    expect(readyBuild.verdict).toBe("deny");
+    expect(readyBuild.noOwnerModal).toBeUndefined();
   });
 });

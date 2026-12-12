@@ -1,6 +1,17 @@
-// @effect-diagnostics nodeBuiltinImport:off - Shared CLI flag parsing and scoped task-grant subcommand for marscode-guard.
+// @effect-diagnostics nodeBuiltinImport:off
+import * as NodePath from "node:path";
+
 import { requestGuardGrant } from "./client.ts";
-import { parseTaskSpec, TASK_GUARD } from "./taskGrant.ts";
+import { normalizeRepoSlug } from "./digests.ts";
+import {
+  DEPLOY_SCRATCH_TASK_CAPABILITIES,
+  DEPLOY_TASK_CAPABILITIES,
+  parseTaskSpec,
+  resolveGitOriginSlug,
+  resolveGitRepoRoot,
+  resolveSafeDirectoryScope,
+  TASK_GUARD,
+} from "./taskGrant.ts";
 
 export interface ParsedGuardFlags {
   readonly positional: ReadonlyArray<string>;
@@ -30,7 +41,17 @@ const VALUE_FLAGS = new Set([
   "--capabilities",
   "--targets",
   "--ttl",
+  "--preset",
 ]);
+
+function taskGrantUsage(): string {
+  return (
+    "usage: marscode-guard task-grant --reason <why> [--preset deploy] [--repo OWNER/REPO]\n" +
+    "       [--capabilities cap1,cap2] [--targets t1,t2] [--env ENV] [--ttl SECONDS]\n" +
+    "       [--cwd DIR] [--timeout SECONDS] [--json]\n" +
+    "       (--repo defaults to git origin inside a repo, or directory name in a dedicated non-git dir)\n"
+  );
+}
 
 export function splitDashDash(args: ReadonlyArray<string>): {
   readonly flags: ReadonlyArray<string>;
@@ -73,6 +94,10 @@ export async function runTaskGrantSubcommand(
   rest: ReadonlyArray<string>,
   allowTestOverride: boolean,
 ): Promise<number> {
+  if (rest.includes("--help") || rest.includes("-h")) {
+    process.stdout.write(taskGrantUsage());
+    return 0;
+  }
   const parsed = parseFlagMap(rest);
   const timeoutMs = parseTimeoutMs(parsed.values);
   if (timeoutMs === null) {
@@ -88,18 +113,43 @@ export async function runTaskGrantSubcommand(
     );
     return 64;
   }
-  const capabilities = (parsed.values.get("--capabilities") ?? "")
+  const repoRoot = resolveGitRepoRoot(cwd);
+  const inGitRepo = Boolean(repoRoot);
+  const safeScopeDir = inGitRepo ? "" : resolveSafeDirectoryScope(cwd);
+  if (!inGitRepo && !safeScopeDir) {
+    process.stderr.write(
+      "marscode-guard task-grant: outside a git repository, run from a dedicated working directory (or pass --cwd <dir>)\n",
+    );
+    return 64;
+  }
+  const inferredRepo = inGitRepo
+    ? resolveGitOriginSlug(repoRoot) || normalizeRepoSlug(NodePath.basename(repoRoot))
+    : normalizeRepoSlug(NodePath.basename(safeScopeDir));
+  const presetRaw = parsed.values.get("--preset")?.trim().toLowerCase() ?? "";
+  let presetCaps: ReadonlyArray<string> = [];
+  if (presetRaw) {
+    if (presetRaw !== "deploy") {
+      process.stderr.write(
+        `marscode-guard task-grant: unknown --preset ${JSON.stringify(presetRaw)} (supported: deploy)\n`,
+      );
+      return 64;
+    }
+    presetCaps = inGitRepo ? DEPLOY_TASK_CAPABILITIES : DEPLOY_SCRATCH_TASK_CAPABILITIES;
+  }
+  const explicitCaps = (parsed.values.get("--capabilities") ?? "")
     .split(",")
     .map((s) => s.trim())
     .filter(Boolean);
+  const capabilities = [...presetCaps, ...explicitCaps];
   const targets = (parsed.values.get("--targets") ?? "")
     .split(",")
     .map((s) => s.trim())
     .filter(Boolean);
   const rawTtlSec = parsed.values.get("--ttl")?.trim();
   const ttlMs = rawTtlSec ? Number(rawTtlSec) * 1_000 : undefined;
+  const repo = parsed.values.get("--repo")?.trim() || inferredRepo;
   const spec = parseTaskSpec({
-    repo: parsed.values.get("--repo") ?? "",
+    repo,
     capabilities,
     targets,
     env: parsed.values.get("--env"),
@@ -124,9 +174,15 @@ export async function runTaskGrantSubcommand(
   });
   if (parsed.booleans.has("--json")) process.stdout.write(`${JSON.stringify(requested)}\n`);
   if (requested.ok) {
-    process.stderr.write(
-      `marscode-guard: task grant approved (${spec.task.summary}); valid for ${Math.round(spec.task.ttlMs / 60_000)}m.\n`,
-    );
+    if (requested.alreadyApproved) {
+      process.stderr.write(
+        `marscode-guard: reused active task grant (${spec.task.summary}; grant ${requested.grantId ?? "active"}).\n`,
+      );
+    } else {
+      process.stderr.write(
+        `marscode-guard: task grant approved (${spec.task.summary}); valid for ${Math.round(spec.task.ttlMs / 60_000)}m.\n`,
+      );
+    }
     return 0;
   }
   process.stderr.write(
