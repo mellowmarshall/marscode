@@ -459,6 +459,10 @@
       "types": "./src/usageLimitsHealth.ts",
       "import": "./src/usageLimitsHealth.ts"
     },
+    "./newThreadModelSelection": {
+      "types": "./src/newThreadModelSelection.ts",
+      "import": "./src/newThreadModelSelection.ts"
+    },
     "./desktopAppControl": {
       "types": "./src/desktopAppControl.ts",
       "import": "./src/desktopAppControl.ts"

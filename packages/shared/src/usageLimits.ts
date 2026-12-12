@@ -1,9 +1,5 @@
 import {
   type EnvironmentId,
-  type ModelSelection,
-  type ServerSettings,
-  type ProjectId,
-  resolveProjectProviderInstanceEnabled,
   type UsageLimitsReport,
   type ProviderInstanceId,
   type ProviderConsumeResetCreditInput,
@@ -24,98 +20,102 @@ import { isLocalLoopbackHost, isWildcardHost } from "./hostClassification.ts";
 
 const MINUTE = 60_000;
 
-export function exhaustedUsageWindow(
-  provider: ServerProvider | undefined,
+export const CLAUDE_SCOPED_WINDOW_PREFIX = "seven_day_";
+export const claudeScopeToken = (name: string) => name.toLowerCase().replace(/[^a-z0-9]+/g, "_");
+
+/** A Claude model-scoped weekly allowance blocks only matching models; unknown models stay unblocked. */
+export function claudeWindowLimitsModel(
+  window: Pick<ServerProviderUsageWindow, "id">,
+  model: string | null,
+): boolean {
+  if (!window.id.startsWith(CLAUDE_SCOPED_WINDOW_PREFIX)) return true;
+  return (
+    model !== null &&
+    claudeScopeToken(model).includes(window.id.slice(CLAUDE_SCOPED_WINDOW_PREFIX.length))
+  );
+}
+
+export function applicableUsageLimitsWindows(
+  usageLimits: ServerProviderUsageLimits | undefined,
+  driver: ServerProvider["driver"] | undefined,
   now: number,
   model?: string,
-) {
-  const windows = provider?.usageLimits?.windows ?? [];
-  const exhausted = windows.filter(
+  models: ServerProvider["models"] = [],
+): readonly ServerProviderUsageWindow[] {
+  const windows = usageLimits?.windows ?? [];
+  const resolvedModel =
+    model === undefined
+      ? undefined
+      : (models.find((entry) => entry.aliases?.includes(model))?.slug ?? model);
+  const resolvedProviderPrefix = resolvedModel?.split("/")[0] ?? "";
+  const active = windows.filter(
     (window) =>
-      (window.usedPercent ?? 0) >= 100 &&
-      (model === undefined || window.modelIds === undefined || window.modelIds.includes(model)) &&
+      (model === undefined ||
+        window.modelIds === undefined ||
+        window.modelIds.includes(model) ||
+        (resolvedModel !== undefined && window.modelIds.includes(resolvedModel))) &&
       (model === undefined ||
         window.providerIds === undefined ||
-        window.providerIds.includes(model.split("/")[0] ?? "")) &&
+        window.providerIds.includes(model.split("/")[0] ?? "") ||
+        window.providerIds.includes(resolvedProviderPrefix)) &&
       (!window.resetsAt ||
         !Number.isFinite(Date.parse(window.resetsAt)) ||
         Date.parse(window.resetsAt) > now),
   );
-  if (model === undefined) return exhausted[0];
-  switch (provider?.driver) {
-    case "cursor": {
-      const api = exhausted.find((window) => window.id === "apiPercentUsed");
-      const auto = exhausted.find((window) => window.id === "autoPercentUsed");
-      return /^(auto|default|grok|composer)/.test(model) ? auto && api : api;
-    }
-    case "antigravity": {
-      // `agy usage` meters Gemini and Claude/GPT ("3p-") models in separate buckets.
-      // A saved default is an alias of the model the instance advertises as its default.
-      const slug = provider.models.find((entry) => entry.aliases?.includes(model))?.slug ?? model;
-      const family = slug.match(/^(gemini|claude|gpt)-/)?.[1];
-      return exhausted.find((window) => {
-        const pool = window.id.match(/^(gemini|claude|gpt|3p)-/)?.[1];
-        return (
-          pool === undefined ||
-          family === undefined ||
-          pool === family ||
-          (pool === "3p" && (family === "claude" || family === "gpt"))
-        );
-      });
-    }
+  if (model === undefined) return active;
+  switch (driver) {
+    case "antigravity":
+      return active.filter((window) =>
+        antigravityWindowLimitsModel(window, resolvedModel ?? model),
+      );
     case "codex": {
       // Seat-based plans spend credits only past their plan windows, so the credit cap blocks only plans without them.
       const hasPlanWindows = windows.some(
         (window) => window.id === "primary" || window.id === "secondary",
       );
-      return exhausted.find((window) => window.id !== "individual" || !hasPlanWindows);
+      return active.filter((window) => window.id !== "individual" || !hasPlanWindows);
     }
     case "opencode":
-      return exhausted.find(
+      return active.filter(
         (window) => !window.id.startsWith("go_") || model.startsWith("opencode-go/"),
       );
+    case "claudeAgent":
+      return active.filter((window) => claudeWindowLimitsModel(window, resolvedModel ?? model));
     default:
-      return exhausted[0];
+      return active;
   }
 }
 
-export function resolveNewThreadModelSelection(input: {
-  readonly defaultSelection: ModelSelection | null;
-  readonly explicitSelection?: ModelSelection | null;
-  readonly fallbackSelection: ModelSelection | null;
-  readonly providers: readonly ServerProvider[];
-  readonly now: number;
-  readonly settings?: ServerSettings;
-  readonly projectId?: ProjectId | null;
-}) {
-  const selection = input.explicitSelection ?? input.defaultSelection;
-  const unchanged = { selection, fallback: null };
-  if (input.explicitSelection || !selection || !input.fallbackSelection) return unchanged;
-  const provider = input.providers.find((entry) => entry.instanceId === selection.instanceId);
-  const window = exhaustedUsageWindow(provider, input.now, selection.model);
-  const fallback = input.providers.find(
-    (entry) => entry.instanceId === input.fallbackSelection?.instanceId,
+export function exhaustedUsageLimitsWindow(
+  usageLimits: ServerProviderUsageLimits | undefined,
+  driver: ServerProvider["driver"] | undefined,
+  now: number,
+  model?: string,
+  models: ServerProvider["models"] = [],
+) {
+  const exhausted = applicableUsageLimitsWindows(usageLimits, driver, now, model, models).filter(
+    (window) => (window.usedPercent ?? 0) >= 100,
   );
-  if (
-    !provider ||
-    !window ||
-    !fallback?.enabled ||
-    !fallback.installed ||
-    fallback.auth.status === "unauthenticated" ||
-    !isProviderAvailable(fallback) ||
-    exhaustedUsageWindow(fallback, input.now, input.fallbackSelection.model) ||
-    (input.settings &&
-      !resolveProjectProviderInstanceEnabled(
-        input.settings,
-        input.projectId ?? null,
-        fallback.instanceId,
-      ))
-  )
-    return unchanged;
-  return {
-    selection: input.fallbackSelection,
-    fallback: { provider, resetsAt: window.resetsAt ?? null },
-  };
+  if (model !== undefined && driver === "cursor") {
+    const api = exhausted.find((window) => window.id === "apiPercentUsed");
+    const auto = exhausted.find((window) => window.id === "autoPercentUsed");
+    return /^(auto|default|grok|composer)/.test(model) ? auto && api : api;
+  }
+  return exhausted[0];
+}
+
+export function exhaustedUsageWindow(
+  provider: ServerProvider | undefined,
+  now: number,
+  model?: string,
+) {
+  return exhaustedUsageLimitsWindow(
+    provider?.usageLimits,
+    provider?.driver,
+    now,
+    model,
+    provider?.models,
+  );
 }
 
 export const CHATGPT_USAGE_URL = "https://chatgpt.com/#settings/Usage";
@@ -287,6 +287,29 @@ function accountKeyResolver(reports: Iterable<AccountReport>) {
     if (!known) return key;
     return known.size === 1 ? `${key}:${[...known][0]}` : null;
   };
+}
+
+export function matchingUsageSourceAccounts(
+  provider: ServerProvider,
+  providers: readonly ServerProvider[],
+  sources: UsageLimitSourceSnapshots,
+): ReadonlyArray<UsageLimitSourceAccount> {
+  if (sources.length === 0) return [];
+  const resolveKey = accountKeyResolver([
+    ...providers
+      .filter((entry) => entry.enabled || entry.instanceId === provider.instanceId)
+      .map(nativeReport),
+    ...sources.flatMap((source) => source.accounts),
+  ]);
+  const providerKey = resolveKey(nativeReport(provider));
+  if (providerKey === null) return [];
+  return sources
+    .filter((source) => !source.error)
+    .flatMap((source) =>
+      source.accounts.filter(
+        (account) => account.driver === provider.driver && resolveKey(account) === providerKey,
+      ),
+    );
 }
 
 const hubAccountName = (account: { readonly id: string }) => account.id.replace(/\.json$/i, "");

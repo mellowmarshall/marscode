@@ -2,13 +2,18 @@
 import * as NodeOS from "node:os";
 
 import {
+  clampManagedRuntimeMode,
   CommandId,
+  DEFAULT_SERVER_SETTINGS,
   MessageId,
-  type ModelSelection,
+  type ProjectId,
   ReaperProposalDecision,
   ThreadId,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { resolveNewThreadModelSelection } from "@t3tools/shared/newThreadModelSelection";
+import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -16,12 +21,14 @@ import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
 import * as ServerConfig from "../config.ts";
+import { resolveRuntimeMode } from "../mcp/delegatedTaskModes.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as StorageCleanup from "../storageCleanup.ts";
+import * as UsageLimitSources from "../usage/UsageLimitSources.ts";
 import { jsonResponse, readJsonBody } from "./DevtoolsHttpContext.ts";
 import * as ReaperPolicyStore from "./ReaperPolicyStore.ts";
 import type { ReaperPolicyRule } from "./ReaperPolicyToml.ts";
@@ -152,12 +159,9 @@ export const handleStorageAndToolRoute = Effect.fn("DevtoolsStorageRoutes.handle
       const settingsService = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
       const settings = Option.isSome(settingsService)
         ? yield* settingsService.value.getSettings.pipe(
-            Effect.orElseSucceed(() => ({
-              providerInstances: {},
-              defaultModelSelection: null as ModelSelection | null,
-            })),
+            Effect.orElseSucceed(() => DEFAULT_SERVER_SETTINGS),
           )
-        : { providerInstances: {}, defaultModelSelection: null as ModelSelection | null };
+        : DEFAULT_SERVER_SETTINGS;
       const manifest = StorageManifest.buildStorageManifestFromSettings(
         serverConfig.value,
         settings,
@@ -248,60 +252,96 @@ export const handleStorageAndToolRoute = Effect.fn("DevtoolsStorageRoutes.handle
           const providers = yield* providersOpt.value.getProviders.pipe(
             Effect.orElseSucceed(() => []),
           );
-          const firstReady =
-            providers.find((p) => p.enabled && p.status === "ready" && p.models.length > 0) ??
-            providers.find((p) => p.enabled && p.models.length > 0) ??
-            providers[0];
-          const firstModel = firstReady?.models[0];
-          const modelSelection: ModelSelection | null =
-            settings.defaultModelSelection ??
-            (firstReady && firstModel
-              ? { instanceId: firstReady.instanceId, model: firstModel.slug }
-              : null);
-          if (modelSelection) {
+          const usageLimitSources = yield* UsageLimitSources.optionalCurrent;
+          const now = DateTime.toEpochMillis(yield* DateTime.now);
+          const resolveForProject = (projectId: ProjectId | null) => {
+            const projectDefaults = resolveProjectSettings(settings, projectId).settings;
+            const { selection } = resolveNewThreadModelSelection({
+              defaultSelection: projectDefaults.defaultModelSelection,
+              fallbackSelection: projectDefaults.fallbackModelSelection,
+              providers,
+              settings,
+              projectId,
+              usageLimitSources,
+              now,
+              fallbackWhenUnavailable: true,
+              allowDefaultProviderSelection: true,
+              nullWhenAllUnavailable: true,
+            });
+            return { projectDefaults, modelSelection: selection };
+          };
+          const initialResolution = resolveForProject(null);
+          if (initialResolution.modelSelection) {
             const scratch = yield* foldersOpt.value.ensureScratchProject.pipe(
               Effect.map((v) => v.projectId),
               Effect.orElseSucceed(() => null),
             );
             if (scratch) {
-              const reqId = ReaperReviewPrompt.nextStorageReviewRequestId();
-              const launched = yield* launchSvcOpt.value
-                .launch({
-                  commandId: CommandId.make(reqId),
-                  threadId: ThreadId.make(reqId),
-                  projectId: scratch,
-                  title: `Storage review: ${targetHost}`,
+              const { projectDefaults, modelSelection } = Object.hasOwn(
+                settings.projectSettingsOverrides,
+                scratch,
+              )
+                ? resolveForProject(scratch)
+                : initialResolution;
+              if (modelSelection) {
+                const selectedProvider = providers.find(
+                  (p) => p.instanceId === modelSelection.instanceId,
+                );
+                const managedPolicy = Option.isSome(settingsService)
+                  ? settingsService.value.managedPolicy
+                  : undefined;
+                const supportedRuntimeModes = selectedProvider?.supportedRuntimeModes?.length
+                  ? selectedProvider.supportedRuntimeModes
+                  : undefined;
+                const policyMode =
+                  clampManagedRuntimeMode(
+                    managedPolicy,
+                    projectDefaults.defaultRuntimeMode,
+                    supportedRuntimeModes,
+                  ) ?? "approval-required";
+                const runtimeMode = yield* resolveRuntimeMode(policyMode, undefined, {
                   modelSelection,
-                  runtimeMode: "approval-required",
-                  interactionMode: "default",
-                  workspaceStrategy: { type: "root" },
-                  initialMessage: {
-                    messageId: MessageId.make(reqId),
-                    text: prompt,
-                    attachments: [],
-                  },
-                  createdBy: "user",
-                  creationSource: "web",
-                })
-                .pipe(
-                  Effect.map((r) => ({
-                    ok: true as const,
-                    threadId: r.threadId,
+                  supportedRuntimeModes: selectedProvider?.supportedRuntimeModes,
+                }).pipe(Effect.orElseSucceed(() => policyMode));
+                const reqId = ReaperReviewPrompt.nextStorageReviewRequestId();
+                const launched = yield* launchSvcOpt.value
+                  .launch({
+                    commandId: CommandId.make(reqId),
+                    threadId: ThreadId.make(reqId),
                     projectId: scratch,
-                  })),
-                  Effect.catchCause(() => Effect.succeed({ ok: false as const })),
-                );
-              if (launched.ok) {
-                return jsonResponse(
-                  {
-                    ok: true,
-                    launched: true,
-                    threadId: launched.threadId,
-                    projectId: launched.projectId,
-                    prompt,
-                  },
-                  200,
-                );
+                    title: `Storage review: ${targetHost}`,
+                    modelSelection,
+                    runtimeMode,
+                    interactionMode: "default",
+                    workspaceStrategy: { type: "root" },
+                    initialMessage: {
+                      messageId: MessageId.make(reqId),
+                      text: prompt,
+                      attachments: [],
+                    },
+                    createdBy: "user",
+                    creationSource: "web",
+                  })
+                  .pipe(
+                    Effect.map((r) => ({
+                      ok: true as const,
+                      threadId: r.threadId,
+                      projectId: scratch,
+                    })),
+                    Effect.catchCause(() => Effect.succeed({ ok: false as const })),
+                  );
+                if (launched.ok) {
+                  return jsonResponse(
+                    {
+                      ok: true,
+                      launched: true,
+                      threadId: launched.threadId,
+                      projectId: launched.projectId,
+                      prompt,
+                    },
+                    200,
+                  );
+                }
               }
             }
           }
