@@ -13,7 +13,16 @@ const CARGO_FULL_DAYS = 14;
 const CARGO_INCREMENTAL_DAYS = 7;
 const MAX_DEPTH = 6;
 const MAX_ITEMS = 200;
-const PRUNE = new Set(["node_modules", ".git", ".venv", "cargo-home", ".cargo", ".rustup"]);
+const PRUNE = new Set([
+  "node_modules",
+  ".git",
+  ".venv",
+  "cargo-home",
+  ".cargo",
+  ".rustup",
+  "base-target",
+  "wt-targets",
+]);
 /** A folder with one of these at its top is a project that also holds build output, never a build folder. */
 const SOURCE_MARKERS = ["Cargo.toml", "Cargo.lock", ".git", "src"];
 const SESSION_RE = /^.+-[0-9a-z]+$/;

@@ -165,7 +165,7 @@ export async function appendAcceptedReaperPolicyRule(
   | { readonly ok: false; readonly error: string }
 > {
   const validatedNew = await validateReaperPolicyRules(
-    [{ ...newRule, enabled: false }],
+    [newRule],
     protectedHistoryRoots,
     homeDir,
     tracksFiles,

@@ -57,6 +57,7 @@ import { ProviderWorkspaceMissingError } from "../provider/Errors.ts";
 import * as ProviderInstallationGate from "../provider/ProviderInstallationGate.ts";
 import * as PortScanner from "../preview/PortScanner.ts";
 import * as ProjectService from "../project/ProjectService.ts";
+import { ensureWorktreeCargoTargetEnv } from "../vcs/CargoWorktreeOverlay.ts";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import {
   EMPTY_MCP_PROVIDER_SESSION_TOOLS,
@@ -491,6 +492,26 @@ export const layerWithOptions = (
       const registry = yield* ProviderAdapterRegistry.ProviderAdapterRegistryV2;
       const fileSystem = yield* FileSystem.FileSystem;
       const mcpSessionRegistry = yield* McpSessionRegistry.McpSessionRegistry;
+      const hostPlatform = yield* HostProcess.Platform;
+      const withWorktreeCargoTargetRoot = (
+        runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy,
+        cargoTargetDir?: string | undefined,
+      ): ProviderAdapter.ProviderAdapterV2RuntimePolicy => {
+        const targetDir =
+          cargoTargetDir ??
+          ensureWorktreeCargoTargetEnv(runtimePolicy.cwd, { platform: hostPlatform })
+            .CARGO_TARGET_DIR;
+        if (!targetDir) return runtimePolicy;
+        const existing = runtimePolicy.workspace?.extraRoots ?? [];
+        if (existing.includes(targetDir)) return runtimePolicy;
+        return {
+          ...runtimePolicy,
+          workspace: {
+            folders: runtimePolicy.workspace?.folders ?? [],
+            extraRoots: [...existing, targetDir],
+          },
+        };
+      };
       const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
       /** Unreadable settings must preserve explicit browser-access opt-outs. */
       const serverSettings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
@@ -2663,41 +2684,53 @@ export const layerWithOptions = (
           events: Stream.unwrap(
             subscribeEvents.pipe(Effect.map((subscription) => subscription.events)),
           ),
-          ensureThread: (input) =>
-            observeActivity(
+          ensureThread: (input) => {
+            const enrichedPolicy = withWorktreeCargoTargetRoot(input.runtimePolicy);
+            const enrichedInput =
+              enrichedPolicy === input.runtimePolicy
+                ? input
+                : { ...input, runtimePolicy: enrichedPolicy };
+            return observeActivity(
               providerSessionId,
               ensureThreadAttached({
                 providerSessionId,
-                threadId: input.threadId,
+                threadId: enrichedInput.threadId,
                 providerInstanceId: runtime.instanceId,
               }),
             ).pipe(
-              Effect.andThen(runtime.ensureThread(input)),
+              Effect.andThen(runtime.ensureThread(enrichedInput)),
               Effect.tap((providerThread) =>
                 markProviderThreadLoaded({
                   providerSessionId,
-                  threadId: input.threadId,
+                  threadId: enrichedInput.threadId,
                   providerThreadKey: providerThreadLoadKey({
                     runtime,
                     providerThread,
-                    modelSelection: input.modelSelection,
-                    runtimePolicy: input.runtimePolicy,
+                    modelSelection: enrichedInput.modelSelection,
+                    runtimePolicy: enrichedInput.runtimePolicy,
                   }),
                 }),
               ),
-            ),
+            );
+          },
           resumeThread: (input) => {
-            const threadId = input.threadId ?? input.providerThread.appThreadId;
+            const enrichedInput =
+              input.runtimePolicy === undefined
+                ? input
+                : { ...input, runtimePolicy: withWorktreeCargoTargetRoot(input.runtimePolicy) };
+            const threadId = enrichedInput.threadId ?? enrichedInput.providerThread.appThreadId;
             if (threadId === null || threadId === undefined) {
-              return runtime.resumeThread(input);
+              return runtime.resumeThread(enrichedInput);
             }
             const providerThreadKey = providerThreadLoadKey({
               runtime,
-              providerThread: input.providerThread,
-              ...(input.modelSelection === undefined
+              providerThread: enrichedInput.providerThread,
+              ...(enrichedInput.modelSelection === undefined
                 ? {}
-                : { modelSelection: input.modelSelection }),
-              ...(input.runtimePolicy === undefined ? {} : { runtimePolicy: input.runtimePolicy }),
+                : { modelSelection: enrichedInput.modelSelection }),
+              ...(enrichedInput.runtimePolicy === undefined
+                ? {}
+                : { runtimePolicy: enrichedInput.runtimePolicy }),
             });
             return observeActivity(
               providerSessionId,
@@ -2711,14 +2744,16 @@ export const layerWithOptions = (
                 holdThreadLoaded({
                   providerSessionId,
                   threadId,
-                  providerThread: input.providerThread,
+                  providerThread: enrichedInput.providerThread,
                 }),
               ),
               Effect.andThen(
                 isProviderThreadLoaded({ providerSessionId, threadId, providerThreadKey }),
               ),
               Effect.flatMap((loaded) =>
-                loaded ? Effect.succeed(input.providerThread) : runtime.resumeThread(input),
+                loaded
+                  ? Effect.succeed(enrichedInput.providerThread)
+                  : runtime.resumeThread(enrichedInput),
               ),
               Effect.tap((providerThread) =>
                 markProviderThreadLoaded({
@@ -2727,70 +2762,92 @@ export const layerWithOptions = (
                   providerThreadKey: providerThreadLoadKey({
                     runtime,
                     providerThread,
-                    ...(input.modelSelection === undefined
+                    ...(enrichedInput.modelSelection === undefined
                       ? {}
-                      : { modelSelection: input.modelSelection }),
-                    ...(input.runtimePolicy === undefined
+                      : { modelSelection: enrichedInput.modelSelection }),
+                    ...(enrichedInput.runtimePolicy === undefined
                       ? {}
-                      : { runtimePolicy: input.runtimePolicy }),
+                      : { runtimePolicy: enrichedInput.runtimePolicy }),
                   }),
                 }),
               ),
             );
           },
-          forkThread: (input) =>
-            observeActivity(
+          forkThread: (input) => {
+            const enrichedInput =
+              input.runtimePolicy === undefined
+                ? input
+                : { ...input, runtimePolicy: withWorktreeCargoTargetRoot(input.runtimePolicy) };
+            return observeActivity(
               providerSessionId,
               ensureThreadAttached({
                 providerSessionId,
-                threadId: input.targetThreadId,
+                threadId: enrichedInput.targetThreadId,
                 providerInstanceId: runtime.instanceId,
               }),
             ).pipe(
-              Effect.andThen(runtime.forkThread(input)),
+              Effect.andThen(runtime.forkThread(enrichedInput)),
               Effect.tap((providerThread) =>
                 markProviderThreadLoaded({
                   providerSessionId,
-                  threadId: input.targetThreadId,
+                  threadId: enrichedInput.targetThreadId,
                   providerThreadKey: providerThreadLoadKey({
                     runtime,
                     providerThread,
-                    ...(input.modelSelection === undefined
+                    ...(enrichedInput.modelSelection === undefined
                       ? {}
-                      : { modelSelection: input.modelSelection }),
-                    ...(input.runtimePolicy === undefined
+                      : { modelSelection: enrichedInput.modelSelection }),
+                    ...(enrichedInput.runtimePolicy === undefined
                       ? {}
-                      : { runtimePolicy: input.runtimePolicy }),
+                      : { runtimePolicy: enrichedInput.runtimePolicy }),
                   }),
                 }),
               ),
-            ),
-          startTurn: (input) =>
-            busyTurn(input, () =>
+            );
+          },
+          startTurn: (input) => {
+            const enrichedInput = {
+              ...input,
+              runtimePolicy: withWorktreeCargoTargetRoot(input.runtimePolicy),
+            };
+            return busyTurn(enrichedInput, () =>
               agentFeedbackMode.pipe(
-                Effect.flatMap((agentFeedback) => runtime.startTurn({ ...input, agentFeedback })),
-                turnMetrics("send", input.modelSelection.model),
+                Effect.flatMap((agentFeedback) =>
+                  runtime.startTurn({ ...enrichedInput, agentFeedback }),
+                ),
+                turnMetrics("send", enrichedInput.modelSelection.model),
               ),
-            ),
+            );
+          },
           ...(runtime.resumeTurn === undefined
             ? {}
             : {
-                resumeTurn: (input: ProviderAdapter.ProviderAdapterV2ResumeTurnInput) =>
-                  busyTurn(input, () =>
-                    runtime.resumeTurn!(input).pipe(
-                      turnMetrics("resume", input.modelSelection.model),
+                resumeTurn: (input: ProviderAdapter.ProviderAdapterV2ResumeTurnInput) => {
+                  const enrichedInput = {
+                    ...input,
+                    runtimePolicy: withWorktreeCargoTargetRoot(input.runtimePolicy),
+                  };
+                  return busyTurn(enrichedInput, () =>
+                    runtime.resumeTurn!(enrichedInput).pipe(
+                      turnMetrics("resume", enrichedInput.modelSelection.model),
                     ),
-                  ),
+                  );
+                },
               }),
           ...(runtime.compactThread === undefined
             ? {}
             : {
-                compactThread: (input: ProviderAdapter.ProviderAdapterV2TurnInput) =>
-                  busyTurn(input, () =>
-                    runtime.compactThread!(input).pipe(
-                      turnMetrics("compact", input.modelSelection.model),
+                compactThread: (input: ProviderAdapter.ProviderAdapterV2TurnInput) => {
+                  const enrichedInput = {
+                    ...input,
+                    runtimePolicy: withWorktreeCargoTargetRoot(input.runtimePolicy),
+                  };
+                  return busyTurn(enrichedInput, () =>
+                    runtime.compactThread!(enrichedInput).pipe(
+                      turnMetrics("compact", enrichedInput.modelSelection.model),
                     ),
-                  ),
+                  );
+                },
               }),
           steerTurn: (input) =>
             observeActivity(providerSessionId, touchActivity(providerSessionId)).pipe(
@@ -3336,6 +3393,10 @@ export const layerWithOptions = (
               const sessionClosed = yield* Deferred.make<void>();
               yield* Scope.addFinalizer(sessionScope, Deferred.done(sessionClosed, Exit.void));
               yield* agentScope.clear(input.threadId);
+              const worktreeEnv = ensureWorktreeCargoTargetEnv(
+                input.runtimePolicy.cwd ?? input.initialSessionCwd,
+                { platform: hostPlatform },
+              );
               const runtime = yield* installationGate
                 .execute(
                   input.modelSelection.instanceId,
@@ -3343,8 +3404,12 @@ export const layerWithOptions = (
                     threadId: input.threadId,
                     providerSessionId: input.providerSessionId,
                     modelSelection: input.modelSelection,
-                    runtimePolicy: input.runtimePolicy,
+                    runtimePolicy: withWorktreeCargoTargetRoot(
+                      input.runtimePolicy,
+                      worktreeEnv.CARGO_TARGET_DIR,
+                    ),
                     promptSuggestions: promptSuggestionsEnabled,
+                    ...(Object.keys(worktreeEnv).length > 0 ? { worktreeEnv } : {}),
                     ...(input.resumeFromSession === undefined
                       ? {}
                       : { resumeFromSession: input.resumeFromSession }),

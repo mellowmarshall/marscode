@@ -575,6 +575,8 @@ export interface ProviderAdapterV2OpenSessionInput {
   readonly initialNativeThreadId?: string;
   readonly initialProviderItemIdentityVersion?: 2;
   readonly initialSessionCwd?: string;
+  /** Per-worktree environment overrides (e.g. off-root `CARGO_TARGET_DIR`) applied to spawned agent processes. */
+  readonly worktreeEnv?: Readonly<Record<string, string>>;
 }
 
 export interface ProviderAdapterV2EnsureThreadInput {

@@ -146,11 +146,11 @@ it.effect("queues the agent's proposed rules and writes accepted ones into the p
       });
       expect(repeat.refused[0]?.reason).toContain("already waits");
 
-      // Accepting writes the rule turned off; the user turns it on.
+      // Accepting writes the rule enabled by default.
       const afterAccept = yield* proposals.decide({ id: pending[0]!.id, decision: "accept" });
       expect(afterAccept.map((p) => p.path)).toEqual([tmpDir]);
       expect(ReaperPolicyStore.readReaperPolicySync([], policyPath).rules).toEqual([
-        { path: cacheDir, maxAgeDays: 14, keepLatest: 2, enabled: false },
+        { path: cacheDir, maxAgeDays: 14, keepLatest: 2, enabled: true },
       ]);
 
       expect(yield* proposals.decide({ id: pending[1]!.id, decision: "reject" })).toEqual([]);
@@ -297,7 +297,7 @@ it.effect(
         const rulesAfterFirst = ReaperPolicyStore.readReaperPolicySync([], policyPath).rules;
         expect(rulesAfterFirst).toEqual([
           { path: staleSymlink, maxAgeDays: 7, keepLatest: 1, enabled: false },
-          { path: cacheA, maxAgeDays: 14, keepLatest: 2, enabled: false },
+          { path: cacheA, maxAgeDays: 14, keepLatest: 2, enabled: true },
         ]);
 
         // If cacheB is already added externally before accept, accept settles idempotently without duplicating.

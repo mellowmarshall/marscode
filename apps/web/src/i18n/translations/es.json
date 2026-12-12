@@ -8805,7 +8805,7 @@
     },
     ")"
   ],
-  "2a2e601079687625": "An agent cleanup review found these. Nothing has been deleted. The preview is measured on this machine now. Accepting a rule adds it to the approved rules below, turned off; turn it on to let the Reaper apply it. History paths stay protected.",
+  "a5c4895f85de4698": "An agent cleanup review found these. Nothing has been deleted. The preview is measured on this machine now. Accepting a rule adds it to the approved rules below, enabled by default; turn it off there if you want to pause it. History paths stay protected.",
   "b8cdfff5c128f754": "Rechazar",
   "80ea4529aca8dcbb": "Deletes",
   "1f1a2459dfbd2550": "Why it is safe",

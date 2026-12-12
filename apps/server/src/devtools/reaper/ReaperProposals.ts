@@ -171,7 +171,7 @@ const make = Effect.fn("ReaperProposals.make")(function* (options: {
       (rule) =>
         Effect.promise(() =>
           ReaperPolicy.validateReaperPolicyRules(
-            [{ ...rule, enabled: false }],
+            [{ ...rule, enabled: true }],
             roots,
             options.homeDir,
             tracksFiles,
@@ -377,7 +377,7 @@ const make = Effect.fn("ReaperProposals.make")(function* (options: {
                 path: proposal.path,
                 maxAgeDays: proposal.maxAgeDays,
                 keepLatest: proposal.keepLatest,
-                enabled: false,
+                enabled: true,
               },
               roots,
               options.policyPath,
@@ -397,7 +397,7 @@ const make = Effect.fn("ReaperProposals.make")(function* (options: {
               path: proposal.path,
               maxAgeDays: proposal.maxAgeDays,
               keepLatest: proposal.keepLatest,
-              enabled: false,
+              enabled: true,
               deletes: proposal.deletes,
               safeBecause: proposal.safeBecause,
               ...(proposal.threadId === undefined ? {} : { threadId: proposal.threadId }),

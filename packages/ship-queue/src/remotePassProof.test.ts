@@ -185,7 +185,7 @@ describe("remote pass-record proof and reuse", () => {
     expect(parseRemotePassProof("plain stdout without sentinel")).toBeUndefined();
   });
 
-  it("runRemoteCi captures passProof before dropScript removes the remote worktree", async () => {
+  it("runRemoteCi captures passProof before dropScript releases the remote slot", async () => {
     const fx = mkRemotePassFixture();
     const remoteHome = NodePath.join(fx.tmp, "remote-home");
     const remoteDevDir = NodePath.join(remoteHome, "Dev");
@@ -237,7 +237,18 @@ describe("remote pass-record proof and reuse", () => {
       });
     };
 
-    const remoteWt = NodePath.join(remoteDataRoot, "ci", "acme-fixture_sample-repo", fx.job.id);
+    const remoteWt = NodePath.join(
+      remoteDataRoot,
+      "ci-slots",
+      "acme-fixture_sample-repo",
+      "slot-0",
+    );
+    const remoteLease = NodePath.join(
+      remoteDataRoot,
+      "ci-slots",
+      "acme-fixture_sample-repo",
+      "slot-0.lease",
+    );
     let sawWorktreeDuringStep = false;
     const seenProof = await runRemoteCi({
       host: {
@@ -264,13 +275,14 @@ describe("remote pass-record proof and reuse", () => {
       log: (text) => appendLog(fx.root, fx.job.id, text),
       nowMs: () => 1_760_000_000_000,
       onStep: (_step, res) => {
-        sawWorktreeDuringStep = NodeFS.existsSync(remoteWt);
+        sawWorktreeDuringStep = NodeFS.existsSync(remoteWt) && NodeFS.existsSync(remoteLease);
         return res.exitCode === 0;
       },
     });
 
     expect(sawWorktreeDuringStep).toBe(true);
-    expect(NodeFS.existsSync(remoteWt)).toBe(false);
+    expect(NodeFS.existsSync(remoteWt)).toBe(true);
+    expect(NodeFS.existsSync(remoteLease)).toBe(false);
     expect(seenProof.kind).toBe("ran");
     if (seenProof.kind === "ran") {
       expect(seenProof.passProof?.head).toBe(fx.tipSha);
@@ -279,12 +291,12 @@ describe("remote pass-record proof and reuse", () => {
     }
     const proofIdx = commands.findIndex((c) => c.includes("---SQ-REMOTE-PASS-PROOF---"));
     const dropIdx = commands.findLastIndex(
-      (c) => c.includes("git worktree remove") && c.includes("git update-ref -d"),
+      (c) => c.includes("release_lease") && c.includes("git update-ref -d"),
     );
     expect(proofIdx).toBeGreaterThan(-1);
     expect(dropIdx).toBeGreaterThan(proofIdx);
 
-    // Failed step stops before proof capture, drops remote worktree, and returns no passProof.
+    // Failed step stops before proof capture, releases the remote slot lease, and returns no passProof.
     NodeFS.writeFileSync(
       NodePath.join(fx.worktree, "scripts", "ship", "ci.sh"),
       "#!/usr/bin/env bash\necho fail\nexit 1\n",
@@ -294,7 +306,6 @@ describe("remote pass-record proof and reuse", () => {
     sh(fx.worktree, ["commit", "-q", "-m", "fail ci"]);
     const failTipSha = sh(fx.worktree, ["rev-parse", "HEAD"]);
     const failJobId = `${fx.job.id}-fail`;
-    const failRemoteWt = NodePath.join(remoteDataRoot, "ci", "acme-fixture_sample-repo", failJobId);
     const failCommands: string[] = [];
     const failedRun = await runRemoteCi({
       host: {
@@ -332,7 +343,7 @@ describe("remote pass-record proof and reuse", () => {
       onStep: (_step, res) => res.exitCode === 0,
     });
     expect(failedRun).toEqual({ kind: "ran" });
-    expect(NodeFS.existsSync(failRemoteWt)).toBe(false);
+    expect(NodeFS.existsSync(remoteLease)).toBe(false);
     expect(failCommands.some((c) => c.includes("---SQ-REMOTE-PASS-PROOF---"))).toBe(false);
   });
 

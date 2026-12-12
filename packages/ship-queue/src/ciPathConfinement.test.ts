@@ -549,7 +549,7 @@ describe("strict POSIX PATH confinement", () => {
     expect(res.stdout).toContain("uncataloged_rc=127");
   });
 
-  it("expands transitive needs across cargo/rust/pnpm/typescript/ktlint/cargo-audit and adds sccache", () => {
+  it("expands transitive needs across cargo/rust/pnpm/typescript/ktlint/cargo-audit without auto-adding sccache", () => {
     const tc = trackedCatalogToolchain();
     expect(
       resolveConfinedCiToolPlan({ toolchain: tc, declaredTools: ["semgrep"] }).allowedTools,
@@ -570,7 +570,7 @@ describe("strict POSIX PATH confinement", () => {
     const auditPlan = resolveConfinedCiToolPlan({ toolchain: tc, declaredTools: ["cargo-audit"] });
     expect(auditPlan.allowedTools).toContain("cargo");
     expect(auditPlan.allowedTools).toContain("cc");
-    expect(auditPlan.allowedTools).toContain("sccache");
+    expect(auditPlan.allowedTools).not.toContain("sccache");
     expect(auditPlan.allowedBins).toContain("cc");
     expect(auditPlan.allowedBins).toContain("make");
     expect(auditPlan.blockedBins.pdftoppm).toBe("pdftoppm");

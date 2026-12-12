@@ -271,6 +271,34 @@ describe("CodexAdapterV2 runtime policy", () => {
     }),
   );
 
+  it.effect("grants a worktree Cargo target extraWritableRoot only to writable sandboxes", () =>
+    Effect.gen(function* () {
+      const targetRoot = "/run/user/1000/t3-cargo-overlays/sample/abc123";
+      const build = (
+        runtimeMode: "approval-required" | "auto" | "auto-accept-edits" | "full-access",
+      ) =>
+        CodexAdapterV2.buildCodexTurnStartParams({
+          nativeThreadId: `native-cargo-${runtimeMode}`,
+          codexInput: [{ type: "text", text: "test" }],
+          runtimePolicy: { runtimeMode, interactionMode: "default", cwd: "/work/app" },
+          modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+          hasT3Mcp: false,
+          extraWritableRoot: targetRoot,
+        });
+
+      assert.deepEqual((yield* build("auto")).sandboxPolicy, {
+        type: "workspaceWrite",
+        writableRoots: [targetRoot],
+      });
+      assert.deepEqual((yield* build("auto-accept-edits")).sandboxPolicy, {
+        type: "workspaceWrite",
+        writableRoots: [targetRoot],
+      });
+      assert.deepEqual((yield* build("approval-required")).sandboxPolicy, { type: "readOnly" });
+      assert.deepEqual((yield* build("full-access")).sandboxPolicy, { type: "dangerFullAccess" });
+    }),
+  );
+
   it.effect("sends the chosen cyber access program, else the model's default", () =>
     Effect.gen(function* () {
       const build = (value?: string, cyberAccess?: { defaultProgram: string | undefined }) =>

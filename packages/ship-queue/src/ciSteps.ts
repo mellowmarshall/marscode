@@ -3,6 +3,7 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
 import { ciLiveLogPath, clearCiLiveLog } from "./ciLiveLog.ts";
+import { tryAcquireLocalCiTargetSlot } from "./ciSlot.ts";
 import type { ActiveRouteLease } from "./ciRouter.ts";
 import { localFallbackPlacement, type CiPlacement } from "./ciPlacement.ts";
 import { mintJobDopplerTokens, revokeJobDopplerTokens } from "./ciDopplerTokens.ts";
@@ -393,41 +394,60 @@ export async function runCiSteps(input: {
       if (missing) return { kind: "fail", reason: missing.reason };
     }
     if (!ranRemote) {
-      const local = await runLocalSteps(
-        services,
-        ctx.worktree,
-        deps,
-        log,
-        serviceTiming("local"),
-        async (stepCtx) => {
-          for (const step of steps) {
-            if (cancelled()) break;
-            const started = Date.now();
-            const res = await runLocalStep({
-              mode: "ci",
-              ctx: { ...ctx, ...stepCtx },
-              cmdline: step.cmdline,
-              secrets,
-              withholdSecrets: step.withholdSecrets,
-              hook: step.hook,
-              timeoutMs: step.timeoutMs,
-              stamp: step.stamp,
-              supervise: {
-                liveLogPath: ciLiveLogPath(deps.root, job.id),
-                jobId: job.id,
-                label: `${step.name} on local`,
-                log,
-                isCancelled: cancelled,
-              },
-              run: deps.run,
-            });
-            if (!record(step.name, "local", res, Date.now() - started)) break;
-          }
-        },
+      const localRepoKey = (decl.ghRepo || ctx.ghRepo || ctx.repo || "repo").replace(
+        /[^A-Za-z0-9._-]/g,
+        "_",
       );
-      if (local) {
-        log(`${CI_SERVICES_HEADER}\n  ${local}; the CI did not run`);
-        return { kind: "fail", reason: `ci_services ${local}` };
+      const localSlot = ctx.dataRoot
+        ? tryAcquireLocalCiTargetSlot({
+            dataRoot: ctx.dataRoot,
+            repoKey: localRepoKey,
+            jobId: job.id,
+          })
+        : null;
+      try {
+        const local = await runLocalSteps(
+          services,
+          ctx.worktree,
+          deps,
+          log,
+          serviceTiming("local"),
+          async (stepCtx) => {
+            for (const step of steps) {
+              if (cancelled()) break;
+              const started = Date.now();
+              const res = await runLocalStep({
+                mode: "ci",
+                ctx: {
+                  ...ctx,
+                  ...stepCtx,
+                  ...(localSlot ? { cargoTargetDir: localSlot.cargoTargetDir } : {}),
+                },
+                cmdline: step.cmdline,
+                secrets,
+                withholdSecrets: step.withholdSecrets,
+                hook: step.hook,
+                timeoutMs: step.timeoutMs,
+                stamp: step.stamp,
+                supervise: {
+                  liveLogPath: ciLiveLogPath(deps.root, job.id),
+                  jobId: job.id,
+                  label: `${step.name} on local`,
+                  log,
+                  isCancelled: cancelled,
+                },
+                run: deps.run,
+              });
+              if (!record(step.name, "local", res, Date.now() - started)) break;
+            }
+          },
+        );
+        if (local) {
+          log(`${CI_SERVICES_HEADER}\n  ${local}; the CI did not run`);
+          return { kind: "fail", reason: `ci_services ${local}` };
+        }
+      } finally {
+        localSlot?.release();
       }
     }
     const outputFile = input.outputFile ?? ciOutputPath(deps.root, job.id);

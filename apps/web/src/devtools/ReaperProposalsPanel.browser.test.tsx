@@ -88,7 +88,7 @@ function mockReaperHost() {
             path: chosen.path,
             maxAgeDays: chosen.maxAgeDays,
             keepLatest: 2,
-            enabled: false,
+            enabled: true,
           });
         }
         pending = pending.filter((p) => p.id !== id);
@@ -144,7 +144,7 @@ it("shows proposed rules in plain words and moves an accepted one into the appro
   await expect.element(paths.nth(1)).toHaveValue(CACHE_RULE.path);
   await expect
     .element(page.getByRole("switch", { name: `Enable rule for ${CACHE_RULE.path}` }))
-    .not.toBeChecked();
+    .toBeChecked();
 
   await page.getByRole("button", { name: `Reject rule for ${SCRATCH_RULE.path}` }).click();
   await expect.element(panel).not.toBeInTheDocument();

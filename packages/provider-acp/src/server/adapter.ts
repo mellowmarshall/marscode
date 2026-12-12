@@ -2689,6 +2689,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         const useProviderThreadIdentity = (thread: OrchestrationV2ProviderThread): void => {
           itemIdentityVersion = thread.nativeMetadata?.itemIdentityVersion;
         };
+        const withSessionWorktreeEnv = (
+          env: NodeJS.ProcessEnv | undefined,
+        ): NodeJS.ProcessEnv | undefined =>
+          input.worktreeEnv === undefined ? env : { ...env, ...input.worktreeEnv };
         const terminalEnvironmentBySessionId = new Map<string, NodeJS.ProcessEnv>();
         interface PendingTerminalEnvironment {
           readonly environment: NodeJS.ProcessEnv | undefined;
@@ -2696,7 +2700,9 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           readonly sessionId: string | null;
         }
         let pendingTerminalEnvironment: PendingTerminalEnvironment | null = {
-          environment: (yield* readMcpContext(input.threadId)).processEnvironment,
+          environment: withSessionWorktreeEnv(
+            (yield* readMcpContext(input.threadId)).processEnvironment,
+          ),
           claimUnknownSession: initialStartNativeThreadId === undefined,
           sessionId: initialStartNativeThreadId ?? null,
         };
@@ -2705,14 +2711,14 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           sessionId?: string,
         ): void => {
           pendingTerminalEnvironment = {
-            environment: mcpContext.processEnvironment,
+            environment: withSessionWorktreeEnv(mcpContext.processEnvironment),
             claimUnknownSession: false,
             sessionId: sessionId ?? null,
           };
         };
         const prepareClaimableTerminalEnvironment = (mcpContext: AcpMcpContext): void => {
           pendingTerminalEnvironment = {
-            environment: mcpContext.processEnvironment,
+            environment: withSessionWorktreeEnv(mcpContext.processEnvironment),
             claimUnknownSession: true,
             sessionId: null,
           };
@@ -2721,7 +2727,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           sessionId: string,
           mcpContext: AcpMcpContext,
         ): void => {
-          const environment = mcpContext.processEnvironment;
+          const environment = withSessionWorktreeEnv(mcpContext.processEnvironment);
           pendingTerminalEnvironment = null;
           if (environment === undefined) {
             terminalEnvironmentBySessionId.delete(sessionId);
@@ -3596,9 +3602,9 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             mcpServers: mcpContext.servers,
             acpMcpServers: mcpContext.acpServers,
             httpMcpServers: mcpContext.httpServers,
-            ...(mcpContext.processEnvironment === undefined
+            ...(withSessionWorktreeEnv(mcpContext.processEnvironment) === undefined
               ? {}
-              : { processEnvironment: mcpContext.processEnvironment }),
+              : { processEnvironment: withSessionWorktreeEnv(mcpContext.processEnvironment)! }),
             ...(resumeSessionId === undefined ? {} : { resumeSessionId }),
             interruptPromptOnCancel: flavor.interruptPromptOnCancel ?? false,
             clientCapabilities: {
