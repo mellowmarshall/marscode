@@ -34,7 +34,7 @@ import { planSync, recordParitySkips } from "./marscode-sync-plan.ts";
 import { loadFleetDeployForSync, runFleetSync } from "./marscode-sync-fleet.ts";
 import type { FleetHostSyncRecord } from "./marscode-sync-fleet-config.ts";
 import {
-  NIGHTLY_LINUX_MANIFEST_NAME,
+  readUpdateFeedManifestPresence,
   resolveFeedAppBootstrapSrc,
 } from "./marscode-sync-update-feed.ts";
 import {
@@ -114,12 +114,8 @@ export function runSync(options: SyncCliOptions): void {
       only: options.only,
       warn: logErr,
     });
-    const fleetHosts = fleetDeploy.hosts;
-    const updateFeed = fleetDeploy.updateFeed;
-    const mobileAndroid = fleetDeploy.mobileAndroid;
-    const updateFeedManifestExists =
-      updateFeed !== undefined &&
-      NodeFS.existsSync(NodePath.join(updateFeed.dir, NIGHTLY_LINUX_MANIFEST_NAME));
+    const { hosts: fleetHosts, updateFeed, mobileAndroid } = fleetDeploy;
+    const feedManifests = readUpdateFeedManifestPresence(updateFeed);
     const ciHosts = loadCiHostsForSync({
       configPath: options.ciHostsConfigPath,
       skipCiHosts: options.skipCiHosts,
@@ -139,7 +135,8 @@ export function runSync(options: SyncCliOptions): void {
       skipFleet: options.skipFleet,
       fleetHosts,
       updateFeed,
-      updateFeedManifestExists,
+      updateFeedManifestExists: feedManifests.linux,
+      macFeedManifestExists: feedManifests.mac,
       mobileAndroid,
       mobileAndroidManifestExists: mobileAndroidManifestExists(updateFeed, mobileAndroid),
       mobileAndroidHost: mobileAndroid ? checkMobileAndroidHost(mobileAndroid) : undefined,
@@ -403,9 +400,11 @@ export function runSync(options: SyncCliOptions): void {
           worktree: syncWorktree,
           dataRoot: options.dataRoot,
           headSha,
+          updateFeed,
           previousArtifact: nextFleetArtifact,
           prebuiltArtifact: publishedFeedArtifact,
           preferredVersion: nextUpdateFeed?.sha === headSha ? nextUpdateFeed.version : undefined,
+          previousFeedVersion: nextUpdateFeed?.version,
           env: buildDesktopArtifactEnv(toolEnv, {
             homeDir,
             tmpDir: fleetTmp,

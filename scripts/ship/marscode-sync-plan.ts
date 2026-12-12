@@ -143,6 +143,7 @@ export interface PlanSyncInput {
   readonly fleetHosts?: ReadonlyArray<FleetHostConfig> | undefined;
   readonly updateFeed?: UpdateFeedConfig | undefined;
   readonly updateFeedManifestExists?: boolean | undefined;
+  readonly macFeedManifestExists?: boolean | undefined;
   readonly mobileAndroid?: MobileAndroidConfig | undefined;
   readonly mobileAndroidManifestExists?: boolean | undefined;
   readonly mobileAndroidHost?: DesktopHostStatus | undefined;
@@ -251,6 +252,7 @@ export function planSync(input: PlanSyncInput): SyncPlan {
     headSha: input.headSha,
     state: input.state,
     fleetHosts: input.fleetHosts ?? [],
+    macFeedManifestExists: input.macFeedManifestExists,
     only: onlySet,
     skipFleet: input.skipFleet === true,
     force: input.force,

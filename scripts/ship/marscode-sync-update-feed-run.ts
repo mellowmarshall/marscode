@@ -186,7 +186,7 @@ export function runDesktopAndFeedPhase(input: {
         runner: input.runner,
       });
       const feedHosts = input.fleetHosts
-        .filter((host) => host.delivery === "feed")
+        .filter((host) => host.delivery === "feed" && host.kind === "linux-x64-server")
         .map((host) => [host.name, { sha: input.headSha, version: result.feed.version }] as const);
       input.onFeedPublished(result.artifact, result.feed, feedHosts);
       return result.artifact;
