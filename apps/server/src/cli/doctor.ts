@@ -25,6 +25,7 @@ const formatElapsed = (nanos: bigint) => {
 
 const COMPACT_STEP_LABELS: Record<DatabaseMaintenance.DatabaseCompactStep, string> = {
   "prune-events": "Removing superseded events",
+  "compact-payloads": "Compacting stored tool outputs",
   vacuum: "Rewriting the database file",
   "rebuild-search": "Rebuilding the search index",
   checkpoint: "Flushing the write-ahead log",

@@ -21,6 +21,7 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as SqlClient from "effect/sql/SqlClient";
+import { decodeStoredPayloadJsonEffect, type StoredPayloadRow } from "./ProjectionPayloadCodec.ts";
 import {
   ProjectionStoreReadError,
   ProjectionStoreThreadNotFoundError,
@@ -283,19 +284,20 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
     const sources = yield* encodeSources(
       rows.map((row) => ({ threadId: row.sourceThreadId, id: row.sourceItemId })),
     ).pipe(Effect.mapError((cause) => new ProjectionStoreReadError({ threadId, cause })));
-    const payloads = yield* sql<{
-      thread_id: string;
-      turn_item_id: string;
-      payload_json: string;
-      entry_id: string;
-      run_id: OrchestrationV2TurnItem["runId"];
-      item_type: OrchestrationV2TurnItem["type"];
-      empty_text: number | null;
-    }>`
-      SELECT item.thread_id, item.turn_item_id, item.payload_json,
+    const payloads = yield* sql<
+      StoredPayloadRow & {
+        thread_id: string;
+        turn_item_id: string;
+        entry_id: string;
+        run_id: OrchestrationV2TurnItem["runId"];
+        item_type: OrchestrationV2TurnItem["type"];
+        empty_text: number | null;
+      }
+    >`
+      SELECT item.thread_id, item.turn_item_id, item.payload_json, item.payload_zstd,
         COALESCE(json_extract(item.payload_json, '$.messageId'), item.turn_item_id) AS entry_id,
-        json_extract(item.payload_json, '$.runId') AS run_id,
-        json_extract(item.payload_json, '$.type') AS item_type,
+        item.run_id AS run_id,
+        item.type AS item_type,
         json_extract(item.payload_json, '$.text') = '' AS empty_text
       FROM orchestration_v2_projection_turn_items AS item
       JOIN json_each(${sources}) AS wanted
@@ -310,16 +312,20 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
     }
     return yield* Effect.forEach(rows, (row) => {
       const payload = byThread.get(row.sourceThreadId)?.get(row.sourceItemId);
-      return payload === undefined
-        ? Effect.fail(new ProjectionStoreReadError({ threadId }))
-        : Effect.succeed({
-            ...row,
-            payload: payload.payload_json,
-            entryId: payload.entry_id,
-            runId: payload.run_id,
-            type: payload.item_type,
-            emptyText: payload.empty_text === 1,
-          });
+      if (payload === undefined) {
+        return Effect.fail(new ProjectionStoreReadError({ threadId }));
+      }
+      return decodeStoredPayloadJsonEffect(payload).pipe(
+        Effect.map((decodedPayload) => ({
+          ...row,
+          payload: decodedPayload,
+          entryId: payload.entry_id,
+          runId: payload.run_id,
+          type: payload.item_type,
+          emptyText: payload.empty_text === 1,
+        })),
+        Effect.mapError((cause) => new ProjectionStoreReadError({ threadId, cause })),
+      );
     });
   });
   const makeTextCache = (capacity: number) =>

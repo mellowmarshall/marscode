@@ -607,7 +607,9 @@ it.effect(
       const observe: Statement.Transformer = (statement) => {
         const text = statement.compile()[0];
         if (
-          text.includes("SELECT payload_json FROM orchestration_v2_projection_nodes WHERE node_id")
+          text.includes(
+            "SELECT payload_json, payload_zstd FROM orchestration_v2_projection_nodes WHERE node_id",
+          )
         )
           statements.nodeReads++;
         if (text.includes("UPDATE orchestration_v2_projection_threads")) statements.threadTouches++;
