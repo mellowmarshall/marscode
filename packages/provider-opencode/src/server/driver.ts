@@ -853,6 +853,11 @@ export const OpenCodeDriver: ProviderDriver<
             ),
       workspaceRescans: catalogWatch.rescans,
       invalidateCaches: openCode2Server.forget,
+      // On Windows a running server locks the executable the installer must replace.
+      beforeUpdate: Effect.all([serverOwner.closeIdle, openCode2Server.closeIdle], {
+        concurrency: "unbounded",
+        discard: true,
+      }),
       afterUpdate,
       orchestrationAdapter,
       textGeneration,
