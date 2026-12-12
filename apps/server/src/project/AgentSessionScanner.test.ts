@@ -38,6 +38,21 @@ import * as ServerSettings from "../serverSettings.ts";
 import { clearArchiveProbeCache, markArchiveOffline } from "../usage/usageArchiveFsGuard.ts";
 import * as AgentSessionScanner from "./AgentSessionScanner.ts";
 
+// Reftable needs Git 2.45+; older Git (Ubuntu 24.04 ships 2.43) rejects --ref-format.
+const reftableSupported = (() => {
+  const probe = NodeFS.mkdtempSync(NodeOS.tmpdir() + "/t3code-reftable-probe-");
+  try {
+    NodeChildProcess.execFileSync("git", ["init", "--ref-format=reftable", probe], {
+      stdio: "ignore",
+    });
+    return true;
+  } catch {
+    return false;
+  } finally {
+    NodeFS.rmSync(probe, { recursive: true, force: true });
+  }
+})();
+
 const makeProjectShell = (workspaceRoot: string): OrchestrationProjectShell => ({
   id: ProjectId.make("project-1"),
   title: "Imported",
@@ -1276,7 +1291,7 @@ it.layer(NodeServices.layer)("AgentSessionScanner", (it) => {
         const codexHomePath = yield* makeTempDir("t3code-codex-home-");
         const repo = yield* makeTempDir("t3code-workspace-repo-");
         const branch = "feat\u00a0";
-        const worktree = path.join(repo, ".claude", "worktrees", "feature");
+        const worktree = path.join(repo, ".claude", "worktrees", "feature\u2028tools");
         yield* Effect.sync(() => {
           const git = (...args: string[]) =>
             NodeChildProcess.execFileSync("git", ["-C", repo, ...args], { stdio: "ignore" });
@@ -1333,6 +1348,63 @@ it.layer(NodeServices.layer)("AgentSessionScanner", (it) => {
           { sessionId: "in-worktree", worktree: { path: worktree, branch } },
         ]);
       }),
+    );
+
+    it.effect.skipIf(!reftableSupported)(
+      "imports a reftable worktree's sessions on its checked-out branch",
+      () =>
+        Effect.gen(function* () {
+          const path = yield* Path.Path;
+          const nowMs = Date.parse("2026-08-24T12:00:00.000Z");
+          yield* TestClock.setTime(nowMs);
+          const claudeHomePath = yield* makeTempDir("t3code-claude-home-");
+          const codexHomePath = yield* makeTempDir("t3code-codex-home-");
+          const repo = yield* makeTempDir("t3code-workspace-repo-");
+          const worktree = path.join(repo, ".claude", "worktrees", "feature");
+          yield* Effect.sync(() => {
+            const git = (...args: string[]) =>
+              NodeChildProcess.execFileSync("git", ["-C", repo, ...args], { stdio: "ignore" });
+            git("init", "--ref-format=reftable");
+            git(
+              "-c",
+              "user.name=Test",
+              "-c",
+              "user.email=test@example.com",
+              "-c",
+              "commit.gpgsign=false",
+              "commit",
+              "--allow-empty",
+              "-m",
+              "Initial commit",
+            );
+            git("worktree", "add", "-b", "feature", worktree);
+          });
+          yield* writeTranscript({
+            filePath: path.join(claudeHomePath, "projects", "-slug", "in-worktree.jsonl"),
+            contents: `${JSON.stringify({
+              type: "user",
+              cwd: worktree,
+              sessionId: "in-worktree",
+              message: { role: "user", content: "Fix the project" },
+            })}\n${JSON.stringify({
+              type: "assistant",
+              sessionId: "in-worktree",
+              message: { role: "assistant", content: [{ type: "text", text: "Done" }] },
+            })}\n`,
+            mtimeMs: nowMs - 60 * 60 * 1000,
+          });
+
+          const outcomes = yield* runRecentThreadOutcomes({
+            claudeHomePath,
+            codexHomePath,
+            workspaceRoot: repo,
+          });
+          expect(
+            outcomes.flatMap((outcome) =>
+              outcome._tag === "Importable" ? [outcome.worktree] : [],
+            ),
+          ).toEqual([{ path: worktree, branch: "feature" }]);
+        }),
     );
 
     it.effect("excludes sandboxes under the configured worktrees dir without .t3 in the path", () =>
@@ -3638,6 +3710,46 @@ describe("parseAgentSessionTranscript", () => {
       expect(thread?.messages.at(-1)?.text).toBe(`Message ${count - 1}`);
     },
   );
+
+  it("omits the Claude Desktop scratch workspace reminder from imported user text", () => {
+    const reminder =
+      "<system-reminder>\nThe user started this session without choosing a project folder, so your working directory is a scratch workspace the app created for it: /fixture.\n</system-reminder>";
+    const quoted = "<system-reminder>Example quoted by the user</system-reminder>";
+    const indented = "    const answer = 42;\n    console.log(answer);";
+    const notification = "<task-notification>example</task-notification>\nExplain this XML.";
+    const thread = AgentSessionScanner.parseAgentSessionTranscript({
+      contents: [
+        ...[
+          reminder,
+          `${reminder}\nReview the fixture.`,
+          `${reminder}\r\n${indented}`,
+          `${reminder}\n${notification}`,
+          quoted,
+        ].map((content) =>
+          encodeTranscriptRecord({
+            type: "user",
+            sessionId: "claude-session",
+            message: { role: "user", content },
+          }),
+        ),
+        encodeTranscriptRecord({ type: "assistant", message: { content: "Fixture answer" } }),
+      ].join("\n"),
+      source: "claudeAgent",
+      providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+      fallbackSessionId: "fallback",
+      lastActiveAtMs: Date.parse("2026-08-24T12:00:00.000Z"),
+    });
+    expect(thread).toMatchObject({
+      title: "Review the fixture.",
+      messages: [
+        { role: "user", text: "Review the fixture." },
+        { role: "user", text: indented },
+        { role: "user", text: notification },
+        { role: "user", text: quoted },
+        { role: "assistant", text: "Fixture answer" },
+      ],
+    });
+  });
 
   it("keeps Claude text and titles while dropping malformed and tool records", () => {
     const thread = AgentSessionScanner.parseAgentSessionTranscript({
