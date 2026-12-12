@@ -26,7 +26,7 @@ import {
   parseClaudeWorkflowRunHandles,
 } from "./claudeWorkflowProgress.ts";
 import {
-  claudeAutoMemoryRestores,
+  createClaudeAutoMemoryRestoreCollector,
   isUnchangedSinceRemovedWrite,
 } from "./claudeAutoMemoryRollback.ts";
 
@@ -2472,9 +2472,10 @@ function parseClaudeInteger(text: string): number {
   return Number.parseInt(value, 10);
 }
 
-const CLAUDE_SLEEP_DURATION = String.raw`(?:\d[\w.]*|\$\(\([\d\s+*/%-]+\)\)|\$\{\w+(?::?[-=]\d[\w.]*)?\}|\$\w+)`;
+const CLAUDE_SLEEP_LITERAL = String.raw`\.?\d[\w.]*`;
+const CLAUDE_SLEEP_DURATION = String.raw`(?:${CLAUDE_SLEEP_LITERAL}|\$\(\([\d\s+*/%-]+\)\)|\$\{\w+(?::?[-=]\d[\w.]*)?\}|\$\w+)`;
 const CLAUDE_SLEEP_TIMER_START = new RegExp(
-  String.raw`^[ \t\n]*sleep[ \t]+(?:${CLAUDE_SLEEP_DURATION}|"${CLAUDE_SLEEP_DURATION}"|'\d[\w.]*')[ \t]*(?:$|;|&&|\n)`,
+  String.raw`^[ \t\n]*sleep[ \t]+(?:${CLAUDE_SLEEP_DURATION}|"${CLAUDE_SLEEP_DURATION}"|'${CLAUDE_SLEEP_LITERAL}')[ \t]*(?:$|;|&&|\n)`,
 );
 // Bash separates words only with spaces and tabs, so `\s` would read `true\rnpm` as `true`.
 const CLAUDE_SLEEP_TIMER_REPORT = /^[ \t]*(?:$|(?:date|echo|printf|true|:)(?:[ \t]|$))/;
@@ -8156,7 +8157,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                         : { patterns: [...webSearchPatterns] }),
                       ...(webSearchResults.length > 0
                         ? { results: [...webSearchResults] }
-                        : input.classification.normalizedName === "webfetch" &&
+                        : (input.classification.normalizedName === "webfetch" ||
+                              input.status === "failed") &&
                             outputText.trim().length > 0
                           ? {
                               results: [
@@ -14091,20 +14093,24 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             const transcriptPath = yield* locateClaudeTranscript(input.nativeThreadId);
             if (transcriptPath === undefined) return;
             const projectsDir = yield* claudeProjectsDir;
-            const restores = claudeAutoMemoryRestores({
-              transcriptLines: (yield* fileSystem.readFileString(transcriptPath)).split("\n"),
+            const collector = createClaudeAutoMemoryRestoreCollector((filePath) => {
+              const relative = path.relative(projectsDir, path.resolve(filePath));
+              const [project, folder, ...rest] = relative.split(path.sep);
+              return (
+                !path.isAbsolute(relative) &&
+                project !== ".." &&
+                folder === "memory" &&
+                rest.length > 0
+              );
+            });
+            yield* fileSystem.stream(transcriptPath).pipe(
+              Stream.decodeText(),
+              Stream.splitLines,
+              Stream.runForEach((line) => Effect.sync(() => collector.push(line))),
+            );
+            const restores = collector.resolve({
               headUuid: yield* getNativeConversationHeadId(input.providerThread),
               cursorUuid: input.cursorUuid,
-              isMemoryPath: (filePath) => {
-                const relative = path.relative(projectsDir, path.resolve(filePath));
-                const [project, folder, ...rest] = relative.split(path.sep);
-                return (
-                  !path.isAbsolute(relative) &&
-                  project !== ".." &&
-                  folder === "memory" &&
-                  rest.length > 0
-                );
-              },
             });
             for (const restore of restores) {
               const current = yield* fileSystem
@@ -15437,6 +15443,16 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 detail: `Claude provider turn ${turnInput.providerTurnId} is not the active turn.`,
               });
             }
+            // A skill expands only from a `/name` block, which Claude Code holds for a turn of its own,
+            // so a steer naming one would sit unread until this turn ends. Declining runs it next.
+            const skills = yield* userInvocableSkills(currentTurn.input.runtimePolicy.cwd);
+            if (planClaudeSkillDispatch(turnInput.message.text, skills) !== undefined) {
+              return yield* new ProviderAdapter.ProviderAdapterSteerDeclinedError({
+                driver: CLAUDE_PROVIDER,
+                providerThreadId: turnInput.providerThread.id,
+                providerTurnId: turnInput.providerTurnId,
+              });
+            }
             // Claude echoes this uuid once it accepts the steer.
             const steerUuid = yield* random.uuidV4().pipe(
               Effect.filterOrFail(isClaudePromptUuid),
@@ -15488,7 +15504,6 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               attachmentsDir,
               fileSystem,
               pdfReservation,
-              skills: yield* userInvocableSkills(currentTurn.input.runtimePolicy.cwd),
             }).pipe(
               Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
               Effect.provideService(Path.Path, path),
@@ -15567,14 +15582,15 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           (effect, turnInput) =>
             effect.pipe(
               Effect.scoped,
-              Effect.mapError(
-                (cause) =>
-                  new ProviderAdapter.ProviderAdapterSteerRunError({
-                    driver: CLAUDE_PROVIDER,
-                    providerThreadId: turnInput.providerThread.id,
-                    providerTurnId: turnInput.providerTurnId,
-                    cause,
-                  }),
+              Effect.mapError((cause) =>
+                cause._tag === "ProviderAdapterSteerDeclinedError"
+                  ? cause
+                  : new ProviderAdapter.ProviderAdapterSteerRunError({
+                      driver: CLAUDE_PROVIDER,
+                      providerThreadId: turnInput.providerThread.id,
+                      providerTurnId: turnInput.providerTurnId,
+                      cause,
+                    }),
               ),
             ),
         );
