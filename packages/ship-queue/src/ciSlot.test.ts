@@ -12,6 +12,7 @@ import {
   buildRemoteSlotSetupScript,
   ciSlotPaths,
 } from "./ciSlot.ts";
+import { removeDirForceSync } from "./fsPerm.ts";
 
 const tempDirs: string[] = [];
 
@@ -31,7 +32,7 @@ function sh(cwd: string, cmd: string, args: ReadonlyArray<string>): string {
 
 afterEach(() => {
   for (const dir of tempDirs.splice(0)) {
-    NodeFS.rmSync(dir, { recursive: true, force: true });
+    removeDirForceSync(dir);
   }
 });
 
@@ -171,9 +172,12 @@ describe("remote slot-0 shell scripts", () => {
       .split("\n")
       .find((l) => l.startsWith("cargo_target "))!
       .slice("cargo_target ".length);
-    // Simulate warm Cargo cache + dirty untracked file left by job1.
     NodeFS.writeFileSync(NodePath.join(cargoTarget, "warm.rlib"), "cached");
     NodeFS.writeFileSync(NodePath.join(wt, "untracked-leak.txt"), "leak");
+    const lockedDir = NodePath.join(wt, "target", "tmp", "locked-test", "dir");
+    NodeFS.mkdirSync(lockedDir, { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(lockedDir, "in.txt"), "secret", { mode: 0o444 });
+    NodeFS.chmodSync(lockedDir, 0o000);
 
     // Concurrent job2 while job1 holds slot-0 must fall back to ephemeral.
     sh(clone, "git", ["update-ref", "refs/ci/job2/active", sha1]);
@@ -200,6 +204,10 @@ describe("remote slot-0 shell scripts", () => {
       .split("\n")
       .find((l) => l.startsWith("cargo_target "))!
       .slice("cargo_target ".length);
+    const ephLocked = NodePath.join(target2, "tmp", "locked-eph");
+    NodeFS.mkdirSync(ephLocked, { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(ephLocked, "file.txt"), "x", { mode: 0o444 });
+    NodeFS.chmodSync(ephLocked, 0o000);
     const drop2 = buildRemoteSlotDropScript({
       clone,
       worktree: wt2,
@@ -270,7 +278,40 @@ describe("remote slot-0 shell scripts", () => {
     expect(out3).toContain("slot_mode slot-0");
     expect(NodeFS.existsSync(hookMarker)).toBe(false);
     expect(NodeFS.existsSync(NodePath.join(wt, "untracked-leak.txt"))).toBe(false);
+    expect(NodeFS.existsSync(NodePath.join(wt, "target", "tmp", "locked-test"))).toBe(false);
     expect(NodeFS.readFileSync(NodePath.join(wt, "file.txt"), "utf8")).toBe("v2\n");
     expect(NodeFS.existsSync(NodePath.join(cargoTarget, "warm.rlib"))).toBe(true);
+  });
+
+  it("self-heals chmod-000 directories during local ephemeral release without following symlinks", () => {
+    const dataRoot = mkTempDir("sq-slot-perm-");
+    const outsideDir = mkTempDir("sq-slot-outside-");
+    const outsideFile = NodePath.join(outsideDir, "keep.txt");
+    NodeFS.writeFileSync(outsideFile, "untouched", { mode: 0o444 });
+
+    const holder = acquireLocalCiTargetSlot({
+      dataRoot,
+      repoKey: "owner_perm",
+      jobId: "1",
+      nowSec: 1000,
+    });
+    const eph = acquireLocalCiTargetSlot({
+      dataRoot,
+      repoKey: "owner_perm",
+      jobId: "2",
+      nowSec: 1001,
+    });
+    expect(eph.mode).toBe("ephemeral");
+    const locked = NodePath.join(eph.cargoTargetDir, "tmp", "no-access", "inner");
+    NodeFS.mkdirSync(locked, { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(locked, "data.txt"), "locked", { mode: 0o444 });
+    NodeFS.symlinkSync(outsideFile, NodePath.join(eph.cargoTargetDir, "link-outside"));
+    NodeFS.chmodSync(locked, 0o000);
+    NodeFS.chmodSync(NodePath.dirname(locked), 0o000);
+
+    eph.release();
+    holder.release();
+    expect(NodeFS.existsSync(eph.cargoTargetDir)).toBe(false);
+    expect(NodeFS.statSync(outsideFile).mode & 0o777).toBe(0o444);
   });
 });
