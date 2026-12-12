@@ -141,10 +141,16 @@ export const make = Effect.gen(function* () {
       Effect.provideService(HostProcess.Platform, platform),
     );
 
-  // Termux and similar hosts have no /bin/sh, only an `sh` on PATH.
+  // systemd-run does not search the caller's cwd, so anchor a relative path to it. Keep ".."
+  // as spelled: collapsing it would skip a symlinked parent directory.
+  const anchor = (resolved: string) =>
+    path.isAbsolute(resolved) ? resolved : `${process.cwd()}${path.sep}${resolved}`;
+
+  // Termux and similar hosts have no /bin/sh, only an `sh` on PATH. Launcher
+  // scripts put it in a shebang, which needs an absolute path.
   const shell = (yield* fileSystem.exists("/bin/sh").pipe(Effect.orElseSucceed(() => false)))
     ? "/bin/sh"
-    : ((yield* resolve("sh", hostEnvironment)) ?? "/bin/sh");
+    : anchor((yield* resolve("sh", hostEnvironment)) ?? "/bin/sh");
 
   const run = (command: string, args: ReadonlyArray<string>) =>
     runner.run({ command, args, timeout: "5 seconds" }).pipe(Effect.option);
@@ -188,10 +194,16 @@ export const make = Effect.gen(function* () {
   const systemd = yield* Effect.cached(
     Effect.gen(function* () {
       const runtimeDir = hostEnvironment.XDG_RUNTIME_DIR;
-      if (runtimeDir === undefined || runtimeDir.length === 0) return undefined;
+      if (runtimeDir === undefined || runtimeDir.length === 0) {
+        yield* Effect.logInfo("Agent scopes are off: XDG_RUNTIME_DIR is not set");
+        return undefined;
+      }
       const systemdRun = yield* resolve("systemd-run", hostEnvironment);
       const systemctl = yield* resolve("systemctl", hostEnvironment);
-      if (systemdRun === null || systemctl === null) return undefined;
+      if (systemdRun === null || systemctl === null) {
+        yield* Effect.logInfo("Agent scopes are off: systemd-run or systemctl not found");
+        return undefined;
+      }
       yield* stopLeftoverAgents(systemctl);
       const probe = (options: ReadonlyArray<string>) =>
         run(systemdRun, [
@@ -527,13 +539,8 @@ export const make = Effect.gen(function* () {
           ...(owned && description !== undefined ? [`--description=${description}`] : []),
         ],
       };
-      // systemd-run does not search the caller's cwd, so anchor a relative path to it. Keep ".."
-      // as spelled: collapsing it would skip a symlinked parent directory.
-      const executable = path.isAbsolute(resolved)
-        ? resolved
-        : `${process.cwd()}${path.sep}${resolved}`;
       return {
-        ...agentScopeCommand({ command: executable, args, scope: systemdScope, shell }),
+        ...agentScopeCommand({ command: anchor(resolved), args, scope: systemdScope, shell }),
         unit,
       };
     }),
