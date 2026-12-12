@@ -22,6 +22,7 @@ import {
   SERVER_EXIT_CODE_STATE_DIR_OWNED,
   DesktopBackendBootstrap,
   type DesktopBackendBootstrap as DesktopBackendBootstrapValue,
+  type DesktopStartupStatus,
   PRIMARY_LOCAL_ENVIRONMENT_ID,
   DesktopTelemetryControlMessage,
   type DesktopTelemetryControlMessage as DesktopTelemetryControlMessageValue,
@@ -30,6 +31,14 @@ import { isRunningDatabaseMigrations } from "@t3tools/shared/databaseMigrationLo
 import { waitForHttpReady as waitForHttpReadyShared } from "@t3tools/shared/httpReadiness";
 
 import * as DesktopObservability from "../app/DesktopObservability.ts";
+import {
+  FAILING_DESKTOP_STARTUP_STATUS,
+  INITIAL_DESKTOP_STARTUP_STATUS,
+  READY_DESKTOP_STARTUP_STATUS,
+  advanceBackendStartupStatus,
+  extractCompleteLines,
+  startupStatusEquals,
+} from "./startupStatus.ts";
 import * as DesktopTelemetryPublisher from "../telemetry/DesktopTelemetryPublisher.ts";
 import * as DesktopBrowserHost from "../preview/DesktopBrowserHost.ts";
 import * as DesktopWslEnvironment from "../wsl/DesktopWslEnvironment.ts";
@@ -265,6 +274,8 @@ export interface BackendInstanceSpec {
   readonly onStateDirOwned?: () => Effect.Effect<void>;
   /** Fires on each repeated crash or readiness timeout until the backend becomes ready. */
   readonly onStartupFailure?: (failure: BackendStartupFailure) => Effect.Effect<void>;
+  /** Fires while starting when backend output reports migration or recovery phase changes. */
+  readonly onStartupStatusChange?: (status: DesktopStartupStatus) => Effect.Effect<void>;
 }
 
 interface ActiveBackendRun {
@@ -699,11 +710,13 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
   const state = yield* SubscriptionRef.make(initialState);
   const mutex = yield* Semaphore.make(1);
   const outputTail = yield* Ref.make("");
+  const startupStatus = yield* Ref.make<DesktopStartupStatus>(INITIAL_DESKTOP_STARTUP_STATUS);
   // One streaming decoder per stream keeps UTF-8 characters split across chunks intact.
   const makeOutputDecoders = () => ({ stdout: new TextDecoder(), stderr: new TextDecoder() });
   let outputDecoders = makeOutputDecoders();
   const reportStartupFailure = (reason: string, managedPolicy = false) =>
-    Ref.get(outputTail).pipe(
+    Ref.set(startupStatus, FAILING_DESKTOP_STARTUP_STATUS).pipe(
+      Effect.andThen(Ref.get(outputTail)),
       Effect.flatMap(
         (output) => spec.onStartupFailure?.({ reason, managedPolicy, output }) ?? Effect.void,
       ),
@@ -955,6 +968,7 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
           );
         });
 
+        const runPendingStatusLines = { stdout: "", stderr: "" };
         const program = runBackendProcess({
           ...config.value,
           ...(spec.trackProcess === undefined ? {} : { trackProcess: spec.trackProcess }),
@@ -969,7 +983,11 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
               pid: Option.some(pid),
             }));
             yield* Ref.set(outputTail, "");
+            yield* Ref.set(startupStatus, INITIAL_DESKTOP_STARTUP_STATUS);
             outputDecoders = makeOutputDecoders();
+            runPendingStatusLines.stdout = "";
+            runPendingStatusLines.stderr = "";
+            yield* spec.onStartupStatusChange?.(INITIAL_DESKTOP_STARTUP_STATUS) ?? Effect.void;
             yield* backendOutputLog.beginSession({
               details: `pid=${pid} port=${config.value.bootstrap.port} cwd=${config.value.cwd}`,
             });
@@ -999,6 +1017,7 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
               return;
             }
 
+            yield* Ref.set(startupStatus, READY_DESKTOP_STARTUP_STATUS);
             yield* spec.onReady?.(config.value.httpBaseUrl, pid) ?? Effect.void;
             if (
               config.value.runningDistro !== undefined &&
@@ -1013,7 +1032,10 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
           }),
           onReadinessFailure: Effect.fn("desktop.backendInstance.onReadinessFailure")(
             function* (error) {
-              if (isRunningDatabaseMigrations(yield* Ref.get(outputTail))) {
+              if (
+                (yield* Ref.get(startupStatus)).phase === "migrating" ||
+                isRunningDatabaseMigrations(yield* Ref.get(outputTail))
+              ) {
                 yield* logInstanceWarning("backend is still migrating its database; waiting", {
                   error: error.message,
                 });
@@ -1029,12 +1051,46 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
             },
           ),
           onOutput: (streamName, chunk) =>
-            Ref.update(outputTail, (tail) =>
-              // A cut through a surrogate pair would make encodeURIComponent throw when rendering.
-              (tail + outputDecoders[streamName].decode(chunk, { stream: true }))
-                .slice(-STARTUP_FAILURE_OUTPUT_CHARS)
-                .toWellFormed(),
-            ).pipe(Effect.andThen(backendOutputLog.writeOutputChunk(streamName, chunk))),
+            Effect.suspend(() => {
+              const decoded = outputDecoders[streamName].decode(chunk, { stream: true });
+              const { lines, pending } = extractCompleteLines(
+                runPendingStatusLines[streamName],
+                decoded,
+              );
+              runPendingStatusLines[streamName] = pending;
+              return Ref.update(outputTail, (tail) =>
+                // A cut through a surrogate pair would make encodeURIComponent throw when rendering.
+                (tail + decoded).slice(-STARTUP_FAILURE_OUTPUT_CHARS).toWellFormed(),
+              ).pipe(
+                Effect.andThen(() => {
+                  if (lines.length === 0 || spec.onStartupStatusChange === undefined) {
+                    return Effect.void;
+                  }
+                  const onStatus = spec.onStartupStatusChange;
+                  return SubscriptionRef.get(state).pipe(
+                    Effect.flatMap((latest) => {
+                      if (Option.getOrUndefined(latest.active)?.id !== runId || latest.ready) {
+                        return Effect.void;
+                      }
+                      return Ref.modify(startupStatus, (previous) => {
+                        const nextStatus = lines.reduce(advanceBackendStartupStatus, previous);
+                        return startupStatusEquals(previous, nextStatus)
+                          ? ([Option.none<DesktopStartupStatus>(), previous] as const)
+                          : ([Option.some(nextStatus), nextStatus] as const);
+                      }).pipe(
+                        Effect.flatMap(
+                          Option.match({
+                            onNone: () => Effect.void,
+                            onSome: (nextStatus) => onStatus(nextStatus),
+                          }),
+                        ),
+                      );
+                    }),
+                  );
+                }),
+                Effect.andThen(backendOutputLog.writeOutputChunk(streamName, chunk)),
+              );
+            }),
         }).pipe(
           Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
           Effect.provideService(HttpClient.HttpClient, httpClient),

@@ -375,6 +375,23 @@ export const DesktopUpdateCheckResultSchema = Schema.Struct({
   state: DesktopUpdateStateSchema,
 });
 
+export const DesktopStartupPhaseSchema = Schema.Literals([
+  "starting",
+  "migrating",
+  "recovering",
+  "ready",
+  "failing",
+]);
+export type DesktopStartupPhase = typeof DesktopStartupPhaseSchema.Type;
+
+export const DesktopStartupStatusSchema = Schema.Struct({
+  phase: DesktopStartupPhaseSchema,
+  migrationCurrent: Schema.NullOr(Schema.Int),
+  migrationTotal: Schema.NullOr(Schema.Int),
+  migrationName: Schema.NullOr(Schema.String),
+});
+export type DesktopStartupStatus = typeof DesktopStartupStatusSchema.Type;
+
 export const PRIMARY_LOCAL_ENVIRONMENT_ID = "primary";
 
 export interface DesktopEnvironmentBootstrap {
@@ -1232,6 +1249,8 @@ export interface DesktopBridge {
   /** With a version, installs only that downloaded build. */
   installUpdate: (expectedVersion?: string) => Promise<DesktopUpdateActionResult>;
   onUpdateState: (listener: (state: DesktopUpdateState) => void) => () => void;
+  getStartupStatus?: () => Promise<DesktopStartupStatus>;
+  onStartupStatus?: (listener: (status: DesktopStartupStatus) => void) => () => void;
   cliCommand: {
     getState: () => Promise<DesktopCliCommandState>;
     install: () => Promise<DesktopCliCommandState>;

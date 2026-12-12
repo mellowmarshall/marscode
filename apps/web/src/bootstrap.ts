@@ -1,7 +1,9 @@
 import { showBootError } from "./lib/bootError";
+import { mountBootStartupStatus } from "./lib/bootStatus";
 import { chunkLoadState, handleChunkLoadErrors } from "./lib/chunkReloadGuard";
 
 handleChunkLoadErrors();
+const stopBootStatus = mountBootStartupStatus();
 
 // Safari has no Symbol.dispose, so a lowered `using` finds no disposer there and throws.
 for (const name of ["dispose", "asyncDispose"] as const) {
@@ -14,5 +16,9 @@ for (const name of ["dispose", "asyncDispose"] as const) {
 export const boot = import("./main")
   .then(({ startup }) => startup)
   .catch((error: unknown) => {
+    stopBootStatus();
     if (!chunkLoadState.reloadScheduled) showBootError(error);
+  })
+  .finally(() => {
+    stopBootStatus();
   });

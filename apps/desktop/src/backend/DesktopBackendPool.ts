@@ -24,6 +24,11 @@ import { ChildProcessSpawner } from "effect/process";
 
 import * as DesktopBackendConfiguration from "./DesktopBackendConfiguration.ts";
 import * as DesktopBackendManager from "./DesktopBackendManager.ts";
+import {
+  FAILING_DESKTOP_STARTUP_STATUS,
+  INITIAL_DESKTOP_STARTUP_STATUS,
+  READY_DESKTOP_STARTUP_STATUS,
+} from "./startupStatus.ts";
 import * as DesktopBackendRecoveryProcess from "./DesktopBackendRecoveryProcess.ts";
 import * as DesktopHomeOwner from "./DesktopHomeOwner.ts";
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
@@ -150,7 +155,7 @@ export const layer = Layer.effect(
     const electronDialog = yield* ElectronDialog.ElectronDialog;
     const electronApp = yield* ElectronApp.ElectronApp;
     const appSettings = yield* DesktopAppSettings.DesktopAppSettings;
-    const { primaryBackendStartup } = yield* DesktopState.DesktopState;
+    const { primaryBackendStartup, primaryBackendStartupStatus } = yield* DesktopState.DesktopState;
     const recovery = yield* makeRecovery;
     // Parent instance scopes to the pool so shutdown runs stop finalizers before the OS kills backends.
     const layerScope = yield* Scope.Scope;
@@ -268,16 +273,27 @@ export const layer = Layer.effect(
           Effect.andThen(desktopWindow.handleBackendReady(httpBaseUrl)),
           // Only once the main window exists, so the recovery window never closes into nothing.
           Effect.andThen(SubscriptionRef.set(primaryBackendStartup, { _tag: "Ready" })),
+          Effect.andThen(
+            SubscriptionRef.set(primaryBackendStartupStatus, READY_DESKTOP_STARTUP_STATUS),
+          ),
           Effect.catch((error) =>
             logBackendPoolWarning("failed to open main window after backend readiness", {
               error: error.message,
             }),
           ),
         ),
+      onStartupStatusChange: (status) => SubscriptionRef.set(primaryBackendStartupStatus, status),
       onStartupFailure: (failure) =>
-        SubscriptionRef.set(primaryBackendStartup, { _tag: "Failing", ...failure }),
+        SubscriptionRef.set(primaryBackendStartup, { _tag: "Failing", ...failure }).pipe(
+          Effect.andThen(
+            SubscriptionRef.set(primaryBackendStartupStatus, FAILING_DESKTOP_STARTUP_STATUS),
+          ),
+        ),
       onShutdown: () =>
         FiberHandle.clear(updateMarkerWait).pipe(
+          Effect.andThen(
+            SubscriptionRef.set(primaryBackendStartupStatus, INITIAL_DESKTOP_STARTUP_STATUS),
+          ),
           Effect.andThen(desktopWindow.handleBackendNotReady),
         ),
       onPreflightFailed: handlePrimaryPreflightFailure,

@@ -1746,3 +1746,140 @@ it.effect("startup ends the provider turn of a native child root it cancels", ()
     );
   }).pipe(Effect.provide(layerRecoveryTest)),
 );
+
+it.effect("uses partial recovery indexes without full table scans across all recovery kinds", () =>
+  Effect.gen(function* () {
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const sql = yield* SqlClient.SqlClient;
+    const now = yield* DateTime.now;
+    const threadId = yield* createThread("plan-check");
+    const runId = yield* createRun(threadId, "completed");
+    yield* projections.apply({
+      id: EventId.make("event:plan-check:steer"),
+      type: "turn-item.updated",
+      threadId,
+      runId,
+      occurredAt: now,
+      payload: {
+        id: TurnItemId.make("item:plan-check:steer"),
+        threadId,
+        runId,
+        nodeId: null,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 1,
+        type: "user_message",
+        status: "pending",
+        title: null,
+        messageId: MessageId.make("message:plan-check:steer"),
+        text: "Steer after terminal run",
+        attachments: [],
+        createdBy: "user",
+        creationSource: "web",
+        inputIntent: "steer",
+        startedAt: now,
+        completedAt: null,
+        updatedAt: now,
+      },
+    });
+    assert.deepEqual(yield* projections.getRecoveryThreadIds("unread-steers"), [threadId]);
+
+    const checks: ReadonlyArray<{
+      readonly kind: ProjectionStore.ProjectionRecoveryKind;
+      readonly requiredIndexes: ReadonlyArray<string>;
+      readonly forbiddenIndexes: ReadonlyArray<string>;
+    }> = [
+      {
+        kind: "queued-runs",
+        requiredIndexes: [
+          "orchestration_v2_projection_runs_recovery_idx",
+          "orchestration_v2_projection_runs_thread_status_idx",
+        ],
+        forbiddenIndexes: [],
+      },
+      {
+        kind: "unread-steers",
+        requiredIndexes: ["orchestration_v2_projection_turn_items_active_ordinal_idx"],
+        forbiddenIndexes: ["orchestration_v2_projection_turn_items_user_message_idx"],
+      },
+      {
+        kind: "subagent-results",
+        requiredIndexes: [
+          "orchestration_v2_projection_subagents_pending_app_owned_idx",
+          "orchestration_v2_projection_threads_subagent_result_idx",
+          "orchestration_v2_projection_context_transfers_subagent_result_idx",
+        ],
+        forbiddenIndexes: [],
+      },
+      {
+        kind: "restart-continuations",
+        requiredIndexes: [
+          "orchestration_v2_projection_provider_sessions_active_idx",
+          "orchestration_v2_projection_provider_threads_active_idx",
+          "orchestration_v2_projection_provider_threads_pending_tasks_idx",
+          "orchestration_v2_projection_turn_items_recovery_idx",
+          "orchestration_v2_projection_runs_recovery_idx",
+        ],
+        forbiddenIndexes: [
+          "orchestration_v2_projection_turn_items_thread_type_idx",
+          "orchestration_v2_projection_provider_threads_thread_idx",
+        ],
+      },
+      {
+        kind: "runtime",
+        requiredIndexes: [
+          "orchestration_v2_projection_runs_recovery_idx",
+          "orchestration_v2_projection_provider_sessions_active_idx",
+          "orchestration_v2_projection_provider_sessions_error_ext_idx",
+          "orchestration_v2_projection_provider_threads_active_idx",
+          "orchestration_v2_projection_provider_threads_pending_tasks_idx",
+          "orchestration_v2_projection_subagents_active_native_idx",
+          "orchestration_v2_projection_nodes_live_idx",
+        ],
+        forbiddenIndexes: [
+          "orchestration_v2_projection_turn_items_thread_type_idx",
+          "orchestration_v2_projection_provider_threads_thread_idx",
+        ],
+      },
+    ];
+
+    for (const check of checks) {
+      const statements: Array<ReturnType<Statement.Statement<unknown>["compile"]>> = [];
+      const observe: Statement.Transformer = (statement) => {
+        statements.push(statement.compile());
+        return Effect.succeed(statement);
+      };
+      yield* projections
+        .getRecoveryThreadIds(check.kind)
+        .pipe(Effect.provideService(Statement.CurrentTransformer, observe));
+      const [query, params] = statements[0]!;
+      const plan = yield* sql.unsafe<{ detail: string }>(`EXPLAIN QUERY PLAN ${query}`, params);
+      const details = plan.map((row) => row.detail);
+      for (const index of check.requiredIndexes) {
+        assert.isTrue(
+          details.some((detail) => detail.includes(index)),
+          `${check.kind} missing ${index}: ${JSON.stringify(details)}`,
+        );
+      }
+      for (const forbidden of check.forbiddenIndexes) {
+        assert.isFalse(
+          details.some((detail) => detail.includes(forbidden)),
+          `${check.kind} hit broad index ${forbidden}: ${JSON.stringify(details)}`,
+        );
+      }
+      assert.isFalse(
+        details.some(
+          (detail) =>
+            detail.startsWith("SCAN ") &&
+            !detail.includes(" USING ") &&
+            !detail.startsWith("SCAN pending_provider_threads") &&
+            !detail.startsWith("SCAN sessions") &&
+            !detail.startsWith("SCAN ("),
+        ),
+        `${check.kind} had unindexed table scan: ${JSON.stringify(details)}`,
+      );
+    }
+  }).pipe(Effect.provide(layerTest)),
+);
