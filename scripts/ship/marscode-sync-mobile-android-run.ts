@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Standalone post-merge Android APK + signed EAS OTA runner runs without Effect/node_modules.
+// @effect-diagnostics nodeBuiltinImport:off - Standalone post-merge Android APK + self-hosted signed OTA runner runs without Effect/node_modules.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
@@ -17,9 +17,14 @@ import {
 } from "./marscode-sync-mobile-android-apk.ts";
 import {
   mobileAndroidFeedDir,
+  mobileAndroidOtaUrl,
   type MobileAndroidConfig,
   type MobileAndroidRecord,
 } from "./marscode-sync-mobile-android-config.ts";
+import {
+  parseExpoConfigJson,
+  publishMobileAndroidOta,
+} from "./marscode-sync-mobile-android-ota.ts";
 import type { TargetDecision } from "./marscode-sync-plan.ts";
 import { compareNightlyVersions } from "./marscode-sync-update-feed.ts";
 
@@ -56,6 +61,7 @@ export function parseFingerprintOutput(stdout: string): string {
 
 export function buildMobileAndroidEnv(
   baseEnv: Readonly<Record<string, string | undefined>>,
+  updateFeed: UpdateFeedConfig,
   config: MobileAndroidConfig,
   options: {
     readonly version?: string | undefined;
@@ -84,12 +90,16 @@ export function buildMobileAndroidEnv(
   env.T3CODE_MOBILE_SLUG = config.slug;
   env.T3CODE_MOBILE_SCHEME = config.scheme;
   env.T3CODE_MOBILE_ANDROID_PACKAGE = config.androidPackage;
-  env.T3CODE_MOBILE_EAS_OWNER = config.easOwner;
-  env.T3CODE_MOBILE_EAS_PROJECT_ID = config.easProjectId;
-  env.T3CODE_MOBILE_UPDATES_URL = `https://u.expo.dev/${config.easProjectId}`;
+  env.T3CODE_MOBILE_UPDATES_URL = mobileAndroidOtaUrl(updateFeed, config);
   env.T3CODE_MOBILE_UPDATES_CHANNEL = config.channel;
   env.T3CODE_MOBILE_CODE_SIGNING_CERTIFICATE = config.codeSigningCertificate;
   env.T3CODE_MOBILE_CODE_SIGNING_KEY_ID = config.codeSigningKeyId;
+  const nodeOptions = env.NODE_OPTIONS?.trim() ?? "";
+  if (!nodeOptions.includes("--dns-result-order=")) {
+    env.NODE_OPTIONS = nodeOptions
+      ? `${nodeOptions} --dns-result-order=ipv4first`
+      : "--dns-result-order=ipv4first";
+  }
   if (options.version !== undefined) {
     env.T3CODE_MOBILE_VERSION = options.version;
   }
@@ -131,7 +141,7 @@ export function runMobileAndroidSync(input: {
 }): MobileAndroidRecord {
   const sha = assertValidSha(input.headSha);
   const mobileDir = NodePath.join(input.worktree, "apps", "mobile");
-  const baseEnv = buildMobileAndroidEnv(input.env, input.config);
+  const baseEnv = buildMobileAndroidEnv(input.env, input.updateFeed, input.config);
 
   const fpRes = input.runner.runCmd(
     "vp",
@@ -172,11 +182,11 @@ export function runMobileAndroidSync(input: {
     );
     versionCode =
       Math.max(input.previous?.versionCode ?? 0, publishedManifest?.versionCode ?? 0) + 1;
-    const prebuildEnv = buildMobileAndroidEnv(input.env, input.config, {
+    const prebuildEnv = buildMobileAndroidEnv(input.env, input.updateFeed, input.config, {
       version,
       versionCode,
     });
-    const gradleEnv = buildMobileAndroidEnv(input.env, input.config, {
+    const gradleEnv = buildMobileAndroidEnv(input.env, input.updateFeed, input.config, {
       version,
       versionCode,
       keystoreEnv,
@@ -198,6 +208,7 @@ export function runMobileAndroidSync(input: {
         input.runner.runChecked(
           NodePath.join(androidDir, "gradlew"),
           [
+            "--no-daemon",
             "app:assembleRelease",
             `-PreactNativeArchitectures=${input.config.abi}`,
             "-x",
@@ -243,29 +254,54 @@ export function runMobileAndroidSync(input: {
     );
   }
 
-  input.runner.runChecked(
-    "npx",
-    [
-      "--yes",
-      "eas-cli",
-      "update",
-      "--channel",
-      input.config.channel,
-      "--platform",
-      "android",
-      "--environment",
-      input.config.environment,
-      "--private-key-path",
-      input.config.codeSigningPrivateKey,
-      "--non-interactive",
-      "--message",
-      `${sha.slice(0, 10)} ${version}`,
-    ],
-    { cwd: mobileDir, env: baseEnv, inheritStdio: true },
+  const otaEnv = buildMobileAndroidEnv(input.env, input.updateFeed, input.config, {
+    version,
+    versionCode,
+  });
+  const configRes = input.runner.runCmd(
+    "vp",
+    ["exec", "expo", "config", "--type", "public", "--json"],
+    {
+      cwd: mobileDir,
+      env: otaEnv,
+    },
   );
-  input.log(
-    `marscode-sync: published code-signed EAS OTA on channel ${input.config.channel} at ${sha.slice(0, 10)} (fp ${fingerprint.slice(0, 10)})`,
-  );
+  if (configRes.status !== 0) {
+    throw new Error(
+      `marscode-sync: expo config --type public --json failed (exit ${configRes.status}): ${configRes.stderr || configRes.stdout}`,
+    );
+  }
+  const expoClientConfig = parseExpoConfigJson(configRes.stdout);
+
+  const exportDir = NodePath.join(input.dataRoot, ".tmp", `mobile-ota-${process.pid}`);
+  NodeFS.rmSync(exportDir, { recursive: true, force: true });
+  NodeFS.mkdirSync(exportDir, { recursive: true });
+  let otaUpdateId: string;
+  try {
+    input.runner.runChecked(
+      "vp",
+      ["exec", "expo", "export", "--platform", "android", "--output-dir", exportDir],
+      { cwd: mobileDir, env: otaEnv, inheritStdio: true },
+    );
+    const ota = publishMobileAndroidOta({
+      updateFeed: input.updateFeed,
+      config: input.config,
+      exportDir,
+      fingerprint,
+      sha,
+      version,
+      expoClientConfig,
+      pinnedFingerprints: publishedManifest?.fingerprint
+        ? [publishedManifest.fingerprint]
+        : undefined,
+    });
+    otaUpdateId = ota.updateId;
+    input.log(
+      `marscode-sync: published self-hosted signed Android OTA ${ota.updateId} at ${sha.slice(0, 10)} (fp ${fingerprint.slice(0, 10)}, ${ota.assetCount} assets) -> ${ota.otaUrl}`,
+    );
+  } finally {
+    NodeFS.rmSync(exportDir, { recursive: true, force: true });
+  }
 
   return {
     sha,
@@ -274,7 +310,18 @@ export function runMobileAndroidSync(input: {
     fingerprint,
     apkFile,
     otaSha: sha,
+    otaUpdateId,
   };
+}
+
+export function isMobileAndroidExplicitlySelected(
+  only: ReadonlySet<string> | null | undefined,
+): boolean {
+  return (
+    only !== null &&
+    only !== undefined &&
+    (only.has("mobile-android") || only.has("mobile") || only.has("android"))
+  );
 }
 
 export function runMobileAndroidPhase(input: {
@@ -286,25 +333,35 @@ export function runMobileAndroidPhase(input: {
   readonly headSha: string;
   readonly previous?: MobileAndroidRecord | undefined;
   readonly force: boolean;
+  readonly only?: ReadonlySet<string> | null | undefined;
   readonly env: Readonly<Record<string, string>>;
   readonly log: (message: string) => void;
+  readonly warn?: ((message: string) => void) | undefined;
   readonly runner: CommandRunner;
   readonly onSynced: (record: MobileAndroidRecord) => void;
 }): void {
   if (input.updateFeed && input.config && input.decision?.action === "build") {
-    const record = runMobileAndroidSync({
-      updateFeed: input.updateFeed,
-      config: input.config,
-      worktree: input.worktree,
-      dataRoot: input.dataRoot,
-      headSha: input.headSha,
-      previous: input.previous,
-      force: input.force,
-      env: input.env,
-      log: input.log,
-      runner: input.runner,
-    });
-    input.onSynced(record);
+    try {
+      const record = runMobileAndroidSync({
+        updateFeed: input.updateFeed,
+        config: input.config,
+        worktree: input.worktree,
+        dataRoot: input.dataRoot,
+        headSha: input.headSha,
+        previous: input.previous,
+        force: input.force,
+        env: input.env,
+        log: input.log,
+        runner: input.runner,
+      });
+      input.onSynced(record);
+    } catch (err) {
+      if (isMobileAndroidExplicitlySelected(input.only)) throw err;
+      const warn = input.warn ?? input.log;
+      warn(
+        `marscode-sync: warning: mobile-android sync failed (desktop and fleet unaffected): ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
     return;
   }
   if (input.decision?.reason === "burst-coalesced") {

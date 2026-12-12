@@ -2,6 +2,12 @@
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
+import {
+  OTA_CURRENT_FILENAME,
+  OTA_FINGERPRINT_PATTERN,
+  OTA_RUNTIMES_DIR,
+  readPublishedOtaEnvelope,
+} from "./marscode-mobile-ota-protocol.ts";
 import type { UpdateFeedConfig } from "./marscode-sync-fleet-config.ts";
 import type { DesktopHostStatus, SyncState, TargetDecision } from "./marscode-sync-plan.ts";
 
@@ -9,9 +15,9 @@ export const MOBILE_ANDROID_TARGET_ID = "mobile-android";
 export const MOBILE_ANDROID_MANIFEST_NAME = "latest-android.json";
 
 const DEFAULT_APK_SUBDIR = "mobile";
+const DEFAULT_OTA_SUBDIR = "ota";
 const DEFAULT_ABI = "arm64-v8a";
 const DEFAULT_CHANNEL = "production";
-const DEFAULT_ENVIRONMENT = "production";
 const DEFAULT_CODE_SIGNING_KEY_ID = "main";
 const DEFAULT_KEEP_RELEASES = 3;
 const MAX_KEEP_RELEASES = 50;
@@ -19,7 +25,6 @@ const MAX_KEEP_RELEASES = 50;
 const PACKAGE_PATTERN = /^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$/;
 const SLUG_PATTERN = /^[a-z0-9][a-z0-9-]*$/;
 const SCHEME_PATTERN = /^[a-z][a-z0-9+.-]*$/;
-const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SAFE_TOKEN_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const SUBDIR_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/;
 const VALID_ABIS = new Set(["arm64-v8a", "armeabi-v7a", "x86_64", "x86"]);
@@ -51,10 +56,7 @@ export interface MobileAndroidConfig {
   readonly scheme: string;
   readonly androidPackage: string;
   readonly abi: string;
-  readonly easOwner: string;
-  readonly easProjectId: string;
   readonly channel: string;
-  readonly environment: string;
   readonly androidSdkDir: string;
   readonly javaHome: string;
   readonly keystoreEnvFile: string;
@@ -62,6 +64,7 @@ export interface MobileAndroidConfig {
   readonly codeSigningPrivateKey: string;
   readonly codeSigningKeyId: string;
   readonly apkSubdir: string;
+  readonly otaSubdir: string;
   readonly keepReleases: number;
 }
 
@@ -72,6 +75,7 @@ export interface MobileAndroidRecord {
   readonly fingerprint: string;
   readonly apkFile: string;
   readonly otaSha?: string | undefined;
+  readonly otaUpdateId?: string | undefined;
 }
 
 function readAbsPath(entry: Record<string, unknown>, field: string): string {
@@ -138,6 +142,14 @@ export function parseMobileAndroidConfig(
       `marscode-sync: invalid mobileAndroid.apkSubdir: ${JSON.stringify(entry.apkSubdir)}`,
     );
   }
+  const otaSubdir = readPattern(entry, "otaSubdir", SUBDIR_PATTERN, DEFAULT_OTA_SUBDIR)
+    .replace(/^\/+/, "")
+    .replace(/\/+$/, "");
+  if (otaSubdir.includes("..")) {
+    throw new Error(
+      `marscode-sync: invalid mobileAndroid.otaSubdir: ${JSON.stringify(entry.otaSubdir)}`,
+    );
+  }
   let keepReleases = DEFAULT_KEEP_RELEASES;
   if (entry.keepReleases !== undefined) {
     if (
@@ -159,10 +171,7 @@ export function parseMobileAndroidConfig(
     scheme: readPattern(entry, "scheme", SCHEME_PATTERN),
     androidPackage: readPattern(entry, "androidPackage", PACKAGE_PATTERN),
     abi: readAbi(entry),
-    easOwner: readPattern(entry, "easOwner", SAFE_TOKEN_PATTERN),
-    easProjectId: readPattern(entry, "easProjectId", UUID_PATTERN),
     channel: readPattern(entry, "channel", SAFE_TOKEN_PATTERN, DEFAULT_CHANNEL),
-    environment: readPattern(entry, "environment", SAFE_TOKEN_PATTERN, DEFAULT_ENVIRONMENT),
     androidSdkDir: readAbsPath(entry, "androidSdkDir"),
     javaHome: readAbsPath(entry, "javaHome"),
     keystoreEnvFile: readAbsPath(entry, "keystoreEnvFile"),
@@ -175,6 +184,7 @@ export function parseMobileAndroidConfig(
       DEFAULT_CODE_SIGNING_KEY_ID,
     ),
     apkSubdir,
+    otaSubdir,
     keepReleases,
   };
 }
@@ -201,6 +211,10 @@ export function parseMobileAndroidState(parsed: Partial<SyncState>): {
       typeof raw.otaSha === "string" && raw.otaSha.trim().length > 0
         ? raw.otaSha.trim()
         : undefined;
+    const otaUpdateId =
+      typeof raw.otaUpdateId === "string" && raw.otaUpdateId.trim().length > 0
+        ? raw.otaUpdateId.trim()
+        : undefined;
     return {
       mobileAndroid: {
         sha: raw.sha.trim(),
@@ -209,6 +223,7 @@ export function parseMobileAndroidState(parsed: Partial<SyncState>): {
         fingerprint: raw.fingerprint.trim(),
         apkFile: raw.apkFile.trim(),
         ...(otaSha ? { otaSha } : {}),
+        ...(otaUpdateId ? { otaUpdateId } : {}),
       },
     };
   }
@@ -244,14 +259,57 @@ export function mobileAndroidFeedDir(
   return NodePath.join(updateFeed.dir, config.apkSubdir);
 }
 
+export function mobileAndroidOtaDir(
+  updateFeed: UpdateFeedConfig,
+  config: MobileAndroidConfig,
+): string {
+  return NodePath.join(mobileAndroidFeedDir(updateFeed, config), config.otaSubdir);
+}
+
+export function mobileAndroidOtaUrl(
+  updateFeed: UpdateFeedConfig,
+  config: MobileAndroidConfig,
+): string {
+  const baseUrl = updateFeed.url.replace(/\/+$/, "");
+  return `${baseUrl}/${config.apkSubdir}/${config.otaSubdir}`;
+}
+
 export function mobileAndroidManifestExists(
   updateFeed: UpdateFeedConfig | undefined,
   config: MobileAndroidConfig | undefined,
 ): boolean {
   if (!updateFeed || !config) return false;
-  return NodeFS.existsSync(
-    NodePath.join(mobileAndroidFeedDir(updateFeed, config), MOBILE_ANDROID_MANIFEST_NAME),
+  const manifestPath = NodePath.join(
+    mobileAndroidFeedDir(updateFeed, config),
+    MOBILE_ANDROID_MANIFEST_NAME,
   );
+  if (!NodeFS.existsSync(manifestPath)) return false;
+  try {
+    const parsed = JSON.parse(NodeFS.readFileSync(manifestPath, "utf8")) as {
+      readonly fingerprint?: unknown;
+    };
+    if (
+      typeof parsed.fingerprint !== "string" ||
+      !OTA_FINGERPRINT_PATTERN.test(parsed.fingerprint)
+    ) {
+      return false;
+    }
+    const envelopePath = NodePath.join(
+      mobileAndroidOtaDir(updateFeed, config),
+      OTA_RUNTIMES_DIR,
+      parsed.fingerprint,
+      OTA_CURRENT_FILENAME,
+    );
+    const envelope = readPublishedOtaEnvelope(envelopePath);
+    return (
+      envelope !== undefined &&
+      envelope.runtimeVersion === parsed.fingerprint &&
+      envelope.manifestBody.length > 0 &&
+      envelope.signatureHeader.length > 0
+    );
+  } catch {
+    return false;
+  }
 }
 
 export function planMobileAndroidSync(input: {
@@ -322,9 +380,10 @@ export function formatMobileAndroidDryRunLine(
   decision: TargetDecision,
 ): string {
   const feedUrl = `${updateFeed.url}/${config.apkSubdir}`;
+  const otaUrl = mobileAndroidOtaUrl(updateFeed, config);
   const desc =
     decision.action === "build"
-      ? `sync (${decision.reason}) -> ${mobileAndroidFeedDir(updateFeed, config)} (${feedUrl}) + EAS ${config.channel}`
+      ? `sync (${decision.reason}) -> ${mobileAndroidFeedDir(updateFeed, config)} (${feedUrl}) + OTA ${otaUrl} (${config.channel})`
       : `skip (${decision.reason}${decision.detail ? `: ${decision.detail}` : ""})`;
   return `[dry-run] ${MOBILE_ANDROID_TARGET_ID}: ${desc}`;
 }

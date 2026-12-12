@@ -46,7 +46,7 @@ export function formatUsage(): string {
     "  --skip-stage          Skip ship-queue version stage/prune",
     "  --skip-app            Skip desktop AppImage target",
     "  --install-app         Also install MarsCode-main.AppImage directly when updateFeed is active",
-    "  --skip-mobile         Skip Android APK and EAS OTA sync (from fleet-deploy.json mobileAndroid)",
+    "  --skip-mobile         Skip Android APK and self-hosted OTA sync (from fleet-deploy.json mobileAndroid)",
     "  --skip-fleet          Skip fleet rollout and update-feed publishing (from fleet-deploy.json)",
     "  --fleet-config FILE   Path to local fleet-deploy.json (default: <prefix>/lib/marscode/fleet-deploy.json)",
     "  --skip-ci-hosts       Skip syncing MarsCode CI payload to remote CI hosts",
