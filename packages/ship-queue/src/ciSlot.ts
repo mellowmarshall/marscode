@@ -4,6 +4,8 @@ import * as NodePath from "node:path";
 
 import { shellSingleQuote } from "@t3tools/ssh/command";
 
+import { removeDirForceSync } from "./fsPerm.ts";
+
 export const DEFAULT_CI_SLOT_MAX_GB = 30;
 export const DEFAULT_CI_SLOTS_BUDGET_GB = 80;
 export const DEFAULT_CI_SLOT_LEASE_TTL_SEC = 7200;
@@ -163,7 +165,7 @@ function enforceLocalSlotBudget(input: {
 }): void {
   const activeTarget = NodePath.join(input.slotsRoot, input.activeRepoKey, "target");
   if (NodeFS.existsSync(activeTarget) && directoryBytesSync(activeTarget) > input.maxSlotBytes) {
-    NodeFS.rmSync(activeTarget, { recursive: true, force: true });
+    removeDirForceSync(activeTarget);
   }
   let entries: NodeFS.Dirent[];
   try {
@@ -207,7 +209,7 @@ function enforceLocalSlotBudget(input: {
     .toSorted((a, b) => a.lastUsedMs - b.lastUsedMs);
   for (const slot of evictable) {
     if (totalBytes <= input.hostBudgetBytes) break;
-    NodeFS.rmSync(slot.targetDir, { recursive: true, force: true });
+    removeDirForceSync(slot.targetDir);
     totalBytes -= slot.bytes;
   }
 }
@@ -285,7 +287,7 @@ export function acquireLocalCiTargetSlot(input: {
     mode: "ephemeral",
     cargoTargetDir: ephemeralTarget,
     release: () => {
-      NodeFS.rmSync(ephemeralTarget, { recursive: true, force: true });
+      removeDirForceSync(ephemeralTarget);
     },
   };
 }
@@ -364,11 +366,16 @@ if command -v flock >/dev/null 2>&1; then
 else
   claim_slot && slot_mode=slot-0
 fi
+safe_rm() {
+  [ -L "$1" ] && { rm -f "$1"; return $?; }
+  [ -e "$1" ] || return 0
+  rm -rf "$1" 2>/dev/null || { chmod -R u+rwX "$1" 2>/dev/null || true; rm -rf "$1"; }
+}
 fail_setup() {
   if [ "$slot_mode" = slot-0 ]; then
     rm -f "$slot_lease"
   else
-    cd "$c" && { git worktree remove --force "$wt" 2>/dev/null || rm -rf "$wt"; rm -rf "$cargo_target"; git worktree prune; git branch -D -q ${ephBranch} 2>/dev/null; }
+    cd "$c" && { git worktree remove --force "$wt" 2>/dev/null || safe_rm "$wt"; safe_rm "$cargo_target"; git worktree prune; git branch -D -q ${ephBranch} 2>/dev/null; }
   fi
   exit 1
 }
@@ -377,23 +384,23 @@ if [ "$slot_mode" = slot-0 ]; then
   cargo_target="$slot_target"
   cd "$c" || fail_setup
   if [ -d "$wt" ] && ! git -C "$wt" rev-parse --git-dir >/dev/null 2>&1; then
-    git worktree remove --force "$wt" 2>/dev/null || rm -rf "$wt"
+    git worktree remove --force "$wt" 2>/dev/null || safe_rm "$wt"
     git worktree prune
   fi
   if [ ! -d "$wt" ]; then
     git -c core.hooksPath=/dev/null worktree add -q -f --detach --no-checkout "$wt" ${q(input.activeRef)} || fail_setup
   else
     git -C "$wt" -c core.hooksPath=/dev/null checkout -q --force --detach ${q(input.activeRef)} || {
-      git worktree remove --force "$wt" 2>/dev/null || rm -rf "$wt"
+      git worktree remove --force "$wt" 2>/dev/null || safe_rm "$wt"
       git worktree prune
       git -c core.hooksPath=/dev/null worktree add -q -f --detach --no-checkout "$wt" ${q(input.activeRef)} || fail_setup
     }
   fi
-  cd "$wt" && git -c core.hooksPath=/dev/null reset -q --hard --no-recurse-submodules && git clean -ffdx && g=$(git rev-parse --absolute-git-dir) || fail_setup
+  cd "$wt" && git -c core.hooksPath=/dev/null reset -q --hard --no-recurse-submodules && (git clean -ffdx || { chmod -R u+rwX "$wt" 2>/dev/null || true; git clean -ffdx; }) && g=$(git rev-parse --absolute-git-dir) || fail_setup
   printf '%s\\n' "$now_sec" > "$slot_root/.last-used"
   if [ -d "$slot_target" ]; then
     sz_kb=$(du -sk "$slot_target" 2>/dev/null | awk '{print $1}')
-    if [ -n "\${sz_kb:-}" ] && [ "$sz_kb" -gt "$max_slot_kb" ]; then rm -rf "$slot_target"; fi
+    if [ -n "\${sz_kb:-}" ] && [ "$sz_kb" -gt "$max_slot_kb" ]; then safe_rm "$slot_target"; fi
   fi
   total_kb=$(du -sk "$slots_root"/*/target 2>/dev/null | awk '{s+=$1} END{print s+0}')
   if [ "\${total_kb:-0}" -gt "$budget_kb" ]; then
@@ -403,7 +410,7 @@ if [ "$slot_mode" = slot-0 ]; then
         read -r cj ct < "$cand/slot-0.lease" 2>/dev/null || true
         if [ -n "\${ct:-}" ] && [ $((now_sec - ct)) -lt ${ttlSec} ]; then return 1; fi
       fi
-      rm -rf "$cand/target"
+      safe_rm "$cand/target"
     }
     while IFS= read -r cand; do
       [ -n "$cand" ] || continue
@@ -423,7 +430,7 @@ else
   wt="$eph_wt"
   cargo_target="$eph_target"
   cd "$c" || exit 1
-  if [ -e "$wt" ]; then git worktree remove --force "$wt" 2>/dev/null || rm -rf "$wt"; git worktree prune; fi
+  if [ -e "$wt" ]; then git worktree remove --force "$wt" 2>/dev/null || safe_rm "$wt"; git worktree prune; fi
   mkdir -p "\${wt%/*}" "$cargo_target" && git -c core.hooksPath=/dev/null worktree add -q -f --no-checkout -B ${ephBranch} "$wt" ${q(input.activeRef)} || fail_setup
   cd "$wt" && git -c core.hooksPath=/dev/null reset -q --hard --no-recurse-submodules && g=$(git rev-parse --absolute-git-dir) || fail_setup
 fi
@@ -474,8 +481,13 @@ for r in ${refs}; do git update-ref -d "$r" 2>/dev/null; done
 exit 0`;
   }
   return `cd ${q(input.clone)} || exit 0
-git worktree remove --force ${q(input.worktree)} 2>/dev/null || rm -rf ${q(input.worktree)}
-${input.cargoTarget ? `rm -rf ${q(input.cargoTarget)}` : ":"}
+safe_rm() {
+  [ -L "$1" ] && { rm -f "$1"; return $?; }
+  [ -e "$1" ] || return 0
+  rm -rf "$1" 2>/dev/null || { chmod -R u+rwX "$1" 2>/dev/null || true; rm -rf "$1"; }
+}
+git worktree remove --force ${q(input.worktree)} 2>/dev/null || safe_rm ${q(input.worktree)}
+${input.cargoTarget ? `safe_rm ${q(input.cargoTarget)}` : ":"}
 git worktree prune
 git branch -D -q ${q(input.ephemeralBranch)} 2>/dev/null
 for r in ${refs}; do git update-ref -d "$r" 2>/dev/null; done

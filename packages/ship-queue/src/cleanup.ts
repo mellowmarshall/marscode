@@ -2,6 +2,7 @@
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
+import { makeTreeWritableSync } from "./fsPerm.ts";
 import { git, isAncestor, probeRemoteBranch, revParse, worktreeChanges } from "./gitQueries.ts";
 import { forgetPushes } from "./rebaseEngine.ts";
 import type { JobRecord, ProcessRunner } from "./types.ts";
@@ -112,7 +113,11 @@ export async function cleanupMergedJob(
       );
       log.push(...dirty.slice(0, 20));
     } else {
-      const removed = await git(run, primary, ["worktree", "remove", wt]);
+      let removed = await git(run, primary, ["worktree", "remove", wt]);
+      if (removed.exitCode !== 0 && /permission denied|eacces|eperm/i.test(removed.stderr)) {
+        makeTreeWritableSync(wt);
+        removed = await git(run, primary, ["worktree", "remove", wt]);
+      }
       if (removed.exitCode !== 0) {
         log.push(removed.stderr.trim());
         worktreeState = "left";
