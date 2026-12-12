@@ -150,10 +150,23 @@ const make = Effect.gen(function* () {
       sliceStarted = yield* Clock.monotonicTimeNanos;
     });
     const result = yield* maintenance.pruneEventStore(betweenPages);
+    const compacted = yield* maintenance.compactPayloads(betweenPages);
     const completedAt = yield* Clock.currentTimeMillis;
     yield* fs.writeFileString(compactedAtPath, String(completedAt)).pipe(Effect.ignore);
-    if (result.deletedEventCount > 0 || result.deletedReceiptCount > 0) {
-      yield* Effect.logInfo("Compacted orchestration history", result);
+    if (
+      result.deletedEventCount > 0 ||
+      result.deletedReceiptCount > 0 ||
+      compacted.compactedTurnItemCount > 0 ||
+      compacted.compactedNodeCount > 0
+    ) {
+      yield* Effect.logInfo("Compacted orchestration history", {
+        deletedEventCount: result.deletedEventCount,
+        deletedReceiptCount: result.deletedReceiptCount,
+        compactedTurnItemCount: compacted.compactedTurnItemCount,
+        compactedNodeCount: compacted.compactedNodeCount,
+        savedBytes: compacted.savedBytes,
+        databaseReclaimableBytes: compacted.reclaimableBytes,
+      });
     }
   }).pipe(
     Effect.catch((cause) =>

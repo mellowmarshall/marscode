@@ -71,13 +71,23 @@ it.effect("a new database returns freed pages online without losing data", () =>
   }).pipe(Effect.provide(storageLayer(testConfig))),
 );
 
+const emptyPayloadCompaction = {
+  compactedTurnItemCount: 0,
+  compactedNodeCount: 0,
+  savedBytes: 0,
+  reclaimableBytes: 0,
+};
+
 const compactionLayer = (
   pruneEventStore: ProjectionMaintenance.ProjectionMaintenanceV2["Service"]["pruneEventStore"],
+  compactPayloads: ProjectionMaintenance.ProjectionMaintenanceV2["Service"]["compactPayloads"] = () =>
+    Effect.succeed(emptyPayloadCompaction),
 ) =>
   DatabaseStorage.layer.pipe(
     Layer.provide(
       Layer.succeed(ProjectionMaintenance.ProjectionMaintenanceV2, {
         pruneEventStore,
+        compactPayloads,
       }),
     ),
     Layer.provide(Sqlite.layerMemory),

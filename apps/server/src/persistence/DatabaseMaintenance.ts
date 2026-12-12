@@ -116,7 +116,12 @@ export class DatabaseInsufficientSpaceError extends Schema.TaggedError<DatabaseI
 
 type LegacyOnlyRecords = { readonly projects: number; readonly threads: number };
 
-export type DatabaseCompactStep = "prune-events" | "vacuum" | "rebuild-search" | "checkpoint";
+export type DatabaseCompactStep =
+  | "prune-events"
+  | "compact-payloads"
+  | "vacuum"
+  | "rebuild-search"
+  | "checkpoint";
 
 export class DatabaseMaintenance extends Context.Service<
   DatabaseMaintenance,
@@ -270,6 +275,8 @@ const make = Effect.gen(function* () {
         const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
         yield* onStep("prune-events");
         const summary = yield* maintenance.pruneEventStore();
+        yield* onStep("compact-payloads");
+        yield* maintenance.compactPayloads();
         yield* onStep("vacuum");
         // VACUUM is required to enable incremental auto_vacuum on existing databases.
         yield* sql`PRAGMA auto_vacuum = INCREMENTAL`;

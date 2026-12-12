@@ -266,7 +266,13 @@ it.layer(DatabaseMaintenance.layer.pipe(Layer.provideMerge(NodeServices.layer)))
             }),
           );
         assert.deepEqual(pauses, [], "offline doctor must not throttle compaction");
-        assert.deepEqual(steps, ["prune-events", "vacuum", "rebuild-search", "checkpoint"]);
+        assert.deepEqual(steps, [
+          "prune-events",
+          "compact-payloads",
+          "vacuum",
+          "rebuild-search",
+          "checkpoint",
+        ]);
         assert.equal(result.deletedReceiptCount, 51);
         assert.isBelow(result.afterBytes, result.beforeBytes - 3 * 1024 * 1024);
         yield* Effect.gen(function* () {

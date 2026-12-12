@@ -11,6 +11,10 @@ import {
   EVENT_LOG_PRUNE_MARK,
   EVENT_LOG_PRUNED_THROUGH,
 } from "../persistence/OrchestrationEventStore.ts";
+import {
+  compactProjectionPayloads,
+  type CompactPayloadsResult,
+} from "./ProjectionPayloadCompaction.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 
 export class ProjectionMaintenanceError extends Schema.TaggedError<ProjectionMaintenanceError>()(
@@ -31,6 +35,10 @@ export interface ProjectionMaintenanceV2Shape {
     },
     ProjectionMaintenanceError
   >;
+  /** Losslessly zstd-compresses historical settled turn-item and node payloads in place. */
+  readonly compactPayloads: (
+    betweenPages?: Effect.Effect<void>,
+  ) => Effect.Effect<CompactPayloadsResult, ProjectionMaintenanceError>;
 }
 
 export class ProjectionMaintenanceV2 extends Context.Service<
@@ -329,6 +337,18 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
       ),
     );
 
-    return ProjectionMaintenanceV2.of({ pruneEventStore });
+    const compactPayloads: ProjectionMaintenanceV2Shape["compactPayloads"] = (betweenPages) =>
+      compactProjectionPayloads(betweenPages).pipe(
+        Effect.provideService(SqlClient.SqlClient, sql),
+        Effect.mapError(
+          (cause) =>
+            new ProjectionMaintenanceError({
+              operation: "compactPayloads",
+              cause,
+            }),
+        ),
+      );
+
+    return ProjectionMaintenanceV2.of({ pruneEventStore, compactPayloads });
   }),
 );

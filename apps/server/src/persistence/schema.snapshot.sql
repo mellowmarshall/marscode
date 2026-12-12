@@ -239,7 +239,7 @@ CREATE TABLE orchestration_v2_projection_nodes (
       started_at TEXT,
       completed_at TEXT,
       payload_json TEXT NOT NULL
-    );
+    , payload_zstd BLOB);
 
 -- @statement
 CREATE TABLE orchestration_v2_projection_provider_sessions (
@@ -331,7 +331,7 @@ CREATE TABLE orchestration_v2_projection_turn_items (
       status TEXT NOT NULL,
       updated_at TEXT NOT NULL,
       payload_json TEXT NOT NULL
-    , inline_work_output INTEGER NOT NULL DEFAULT 0);
+    , inline_work_output INTEGER NOT NULL DEFAULT 0, payload_zstd BLOB);
 
 -- @statement
 CREATE TABLE orchestration_v2_projection_checkpoint_scopes (
@@ -888,6 +888,9 @@ INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUE
 
 -- @statement
 INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (116, '1970-01-01 00:00:00', 'StartupRecoveryIndexes');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (117, '1970-01-01 00:00:00', 'ProjectionPayloadCompression');
 
 -- @statement
 INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (12, '1970-01-01 00:00:00', 'ProjectionThreadsInteractionMode');

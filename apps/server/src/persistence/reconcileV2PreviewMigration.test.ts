@@ -96,6 +96,7 @@ describe("V2 preview upgrade", () => {
         [114, "ScheduledTaskGateScript"],
         [115, "StripInheritedSubagentIssues"],
         [116, "StartupRecoveryIndexes"],
+        [117, "ProjectionPayloadCompression"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(yield* sql`SELECT * FROM orchestration_v2_legacy_imports`, imports);
@@ -235,6 +236,7 @@ describe("V2 preview upgrade", () => {
         [114, "ScheduledTaskGateScript"],
         [115, "StripInheritedSubagentIssues"],
         [116, "StartupRecoveryIndexes"],
+        [117, "ProjectionPayloadCompression"],
       ]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
