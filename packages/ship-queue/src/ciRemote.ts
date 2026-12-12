@@ -1,6 +1,11 @@
 // @effect-diagnostics nodeBuiltinImport:off - A job's install and CI on a remote CI host: the run's refs, worktree, steps, and drop.
 import { shellSingleQuote } from "@t3tools/ssh/command";
 
+import {
+  buildRemoteSlotDropScript,
+  buildRemoteSlotSetupScript,
+  type CiSlotMode,
+} from "./ciSlot.ts";
 import { ciLiveLogPath } from "./ciLiveLog.ts";
 import type { CiHostEntry } from "./ciHosts.ts";
 import type { CiServicePlan } from "./ciServicesPlan.ts";
@@ -80,45 +85,8 @@ d=${dir}
 if git -C "$d" rev-parse --git-dir >/dev/null 2>&1; then echo "ok $d"; else mkdir -p "$HOME/Dev" && GIT_TERMINAL_PROMPT=0 git clone -q ${url} "$d" && echo "cloned $d"; fi`;
 }
 
-/**
- * The run's worktree at the pushed tip, filled by reset (no checkout hooks run), with the pinned
- * base's copy of the declared step paths and the PR body inside its own git dir.
- */
-function setupScript(input: {
-  readonly setup: string;
-  readonly clone: string;
-  readonly dataRootShell: string;
-  readonly key: string;
-  readonly jobId: string;
-  readonly paths: ReadonlyArray<string>;
-  /** A gate that records its pass (or gets no token) gets no PR body: SHIP_QUEUE_BODYFILE stays unset. */
-  readonly hasBody: boolean;
-}): string {
-  const q = shellSingleQuote;
-  const paths = input.paths.map(q).join(" ");
-  const branch = q(ciBranch(input.jobId));
-  return `${input.setup}
-c=${q(input.clone)} wt="${input.dataRootShell}/ci/"${q(`${input.key}/${input.jobId}`)}
-fail() { cd "$c" && { git worktree remove --force "$wt" 2>/dev/null || rm -rf "$wt"; git worktree prune; git branch -D -q ${branch} 2>/dev/null; }; exit 1; }
-cd "$c" || exit 1
-if [ -e "$wt" ]; then git worktree remove --force "$wt" 2>/dev/null || rm -rf "$wt"; git worktree prune; fi
-mkdir -p "\${wt%/*}" && git worktree add -q -f --no-checkout -B ${branch} "$wt" ${q(ciRef(input.jobId, "active"))} || fail
-cd "$wt" && git reset -q --hard --no-recurse-submodules && g=$(git rev-parse --absolute-git-dir) || fail
-rm -rf "$g/ship-queue-base" && mkdir -p "$g/ship-queue-base" || fail
-${paths ? `git archive ${q(ciRef(input.jobId, "steps"))} -- ${paths} | tar -x -C "$g/ship-queue-base" || fail` : ":"}
-${input.hasBody ? 'cat > "$g/ship-queue-body.md" || fail' : 'rm -f "$g/ship-queue-body.md"'}
-echo "wt $wt"`;
-}
-
-function dropScript(clone: string, worktree: string, jobId: string): string {
-  const q = shellSingleQuote;
-  const refs = (["steps", "base", "active"] as const).map((r) => q(ciRef(jobId, r))).join(" ");
-  return `cd ${q(clone)} || exit 0
-git worktree remove --force ${q(worktree)} 2>/dev/null || rm -rf ${q(worktree)}
-git worktree prune
-git branch -D -q ${q(ciBranch(jobId))} 2>/dev/null
-for r in ${refs}; do git update-ref -d "$r" 2>/dev/null; done
-exit 0`;
+function dropRefs(jobId: string): ReadonlyArray<string> {
+  return (["steps", "base", "active"] as const).map((r) => ciRef(jobId, r));
 }
 
 function lastLine(text: string, prefix: string): string | null {
@@ -198,34 +166,54 @@ export async function runRemoteCi(input: RemoteCiInput): Promise<RemoteCiResult>
     `${ctx.tipSha}:${ciRef(ctx.jobId, "active")}`,
     `${ctx.ontoSha}:${remoteBaseRef(decl.baseRef)}`,
   ]);
-  const drop = async (worktree: string) => {
-    await runRemote(host.ssh, dropScript(cloneDir, worktree, ctx.jobId), { timeoutMs: 120_000 });
+  const key = ghRepo.replace("/", "_");
+  const drop = async (worktree: string, slotMode: CiSlotMode, cargoTarget?: string) => {
+    await runRemote(
+      host.ssh,
+      buildRemoteSlotDropScript({
+        clone: cloneDir,
+        worktree,
+        jobId: ctx.jobId,
+        slotMode,
+        dataRootShell,
+        key,
+        cargoTarget,
+        ephemeralBranch: ciBranch(ctx.jobId),
+        refs: dropRefs(ctx.jobId),
+      }),
+      { timeoutMs: 120_000 },
+    );
   };
   if (push.exitCode !== 0) {
-    await drop(`${cloneDir}/.ship-queue-none`);
+    await drop(`${cloneDir}/.ship-queue-none`, "ephemeral");
     return {
       kind: "infra",
       detail: `push to ${host.name} failed: ${push.stderr.trim() || `exit ${push.exitCode}`}`,
     };
   }
 
-  const key = ghRepo.replace("/", "_");
   const prepared = await runRemote(
     host.ssh,
-    setupScript({
+    buildRemoteSlotSetupScript({
       setup,
       clone: cloneDir,
       dataRootShell,
       key,
       jobId: ctx.jobId,
+      activeRef: ciRef(ctx.jobId, "active"),
+      stepsRef: ciRef(ctx.jobId, "steps"),
+      ephemeralBranch: ciBranch(ctx.jobId),
       paths: declaredStepPaths(decl),
       hasBody: input.body !== "",
     }),
     { stdin: input.body, timeoutMs: 900_000 },
   );
   const worktree = lastLine(prepared.stdout, "wt ");
+  const rawMode = lastLine(prepared.stdout, "slot_mode ");
+  const slotMode: CiSlotMode = rawMode === "slot-0" ? "slot-0" : "ephemeral";
+  const cargoTarget = lastLine(prepared.stdout, "cargo_target ") ?? undefined;
   if (prepared.exitCode !== 0 || !worktree) {
-    await drop(worktree ?? `${cloneDir}/.ship-queue-none`);
+    await drop(worktree ?? `${cloneDir}/.ship-queue-none`, slotMode, cargoTarget);
     return {
       kind: "infra",
       detail: `setup on ${host.name} failed: ${`${prepared.stdout}${prepared.stderr}`.trim() || `exit ${prepared.exitCode}`}`,
@@ -243,6 +231,7 @@ export async function runRemoteCi(input: RemoteCiInput): Promise<RemoteCiResult>
     let stepCtx: StepJobContext & { readonly ontoSha: string; readonly tipSha: string } = {
       ...ctx,
       hostIpcFactor: host.ipc_factor,
+      ...(cargoTarget ? { cargoTargetDir: cargoTarget } : {}),
     };
     if (services) {
       const started = await startCiServices(serviceShell, services, input.log);
@@ -253,7 +242,7 @@ export async function runRemoteCi(input: RemoteCiInput): Promise<RemoteCiResult>
       }
       stepCtx = { ...stepCtx, ciServiceEnv: started.env };
     }
-    input.log(`running CI on ${host.name} (worktree ${worktree} of ${cloneDir})`);
+    input.log(`running CI on ${host.name} (${slotMode} worktree ${worktree} of ${cloneDir})`);
     let stopped = false;
     for (const [index, step] of input.steps.entries()) {
       const started = input.nowMs();
@@ -317,6 +306,6 @@ export async function runRemoteCi(input: RemoteCiInput): Promise<RemoteCiResult>
       const stopped = await stopCiServices(serviceShell, services, input.log);
       input.onServiceTiming?.("ci_services_down", stopped.teardownMs, stopped.ok);
     }
-    await drop(worktree);
+    await drop(worktree, slotMode, cargoTarget);
   }
 }

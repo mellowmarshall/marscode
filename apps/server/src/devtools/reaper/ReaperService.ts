@@ -17,6 +17,7 @@ import * as ServerSettings from "../../serverSettings.ts";
 import * as ReaperPolicyStore from "../ReaperPolicyStore.ts";
 import { makeGitTracksFiles } from "../ReaperRulePathChecks.ts";
 import * as StorageManifest from "../StorageManifest.ts";
+import { cleanupOrphanWorktreeCargoTargets } from "../../vcs/CargoWorktreeOverlay.ts";
 import { defaultCargoRoots, reapCargo } from "./ReaperCargo.ts";
 import { readReaperCargoRootsSync } from "./ReaperCargoPolicy.ts";
 import { isCheckoutDeleted, isPidDead, reapDocker } from "./ReaperDocker.ts";
@@ -129,6 +130,15 @@ const make = Effect.gen(function* () {
     const result = yield* Effect.promise(() =>
       reapCargo({ roots, uid, platform, homeDir, env, nowMs: ctx.nowMs, dryRun, log }),
     );
+    if (!dryRun) {
+      yield* Effect.sync(() => {
+        try {
+          cleanupOrphanWorktreeCargoTargets({ platform, env });
+        } catch {
+          // Non-fatal orphan Cargo target sweep; retried on the next Reaper pass.
+        }
+      });
+    }
     // A blind or failed scan removed nothing, so the daily gate stays open for the next pass.
     if (!dryRun && result.aborted_reason === null) {
       yield* Effect.promise(() => writeStamp(cargoStamp, ctx.iso));
@@ -196,6 +206,15 @@ const make = Effect.gen(function* () {
       cargoAge.mtimeMs === null || ctx.nowMs - cargoAge.mtimeMs >= CARGO_INTERVAL_MS
         ? yield* cargo(false)
         : null;
+    if (cargoResult === null) {
+      yield* Effect.sync(() => {
+        try {
+          cleanupOrphanWorktreeCargoTargets({ platform, env });
+        } catch {
+          // Non-fatal orphan Cargo target sweep; retried on the next Reaper pass.
+        }
+      });
+    }
     yield* Effect.promise(() => writeStamp(runStamp, ctx.iso));
     yield* refreshScan;
     return {

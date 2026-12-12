@@ -1,6 +1,7 @@
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- Effect's Crypto digest is effectful; a sync hash keeps historyPath a plain function.
 import * as NodeCrypto from "node:crypto";
 
+import { ensureWorktreeCargoTargetEnv } from "../vcs/CargoWorktreeOverlay.ts";
 import { withTerminalLease } from "../workspace/workspaceLease.ts";
 import {
   DEFAULT_TERMINAL_ID,
@@ -3228,9 +3229,16 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
               baseEnv,
               session.runtimeEnv?.T3CODE_TERMINAL_SHELL ?? baseEnv.T3CODE_TERMINAL_SHELL,
             ).pipe(Effect.provideService(FileSystem.FileSystem, fileSystem));
+            const worktreeCargoEnv = ensureWorktreeCargoTargetEnv(session.worktreePath, {
+              platform,
+            });
+            const effectiveRuntimeEnv =
+              Object.keys(worktreeCargoEnv).length > 0
+                ? { ...session.runtimeEnv, ...worktreeCargoEnv }
+                : session.runtimeEnv;
             const terminalEnv = createTerminalSpawnEnv(
               baseEnv,
-              session.runtimeEnv,
+              effectiveRuntimeEnv,
               session.runtimeUnsetEnv,
               platform,
               yield* HostProcess.HomeDirectory,

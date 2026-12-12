@@ -407,7 +407,7 @@ describe("challenge gate", () => {
 });
 
 describe("remote CI", () => {
-  it("runs install and CI in a worktree of the CI host's checkout at the pushed tip, then drops it", async () => {
+  it("runs install and CI in a warm slot-0 worktree of the CI host's checkout at the pushed tip, then releases the lease", async () => {
     const fx = makeFixture();
     const home = NodePath.join(fx.tmp, "ci-home");
     const hostClone = NodePath.join(home, "Dev", "sample-repo");
@@ -457,7 +457,14 @@ describe("remote CI", () => {
     ]);
     expect(fx.reviews[0]!.ciOutput).toContain("=== ship_ci (host ci-1, exit 0");
     expect(fx.reviews[0]!.ciOutput).toContain("ci: 42 tests passed");
-    expect(sh(hostClone, ["worktree", "list"]).split("\n")).toHaveLength(1);
+    const worktrees = sh(hostClone, ["worktree", "list"]).split("\n");
+    expect(worktrees).toHaveLength(2);
+    expect(worktrees[1]).toContain(NodePath.join("ci-slots", "acme-fixture_sample-repo", "slot-0"));
+    expect(
+      NodeFS.existsSync(
+        NodePath.join(home, "data", "ci-slots", "acme-fixture_sample-repo", "slot-0.lease"),
+      ),
+    ).toBe(false);
     expect(sh(hostClone, ["for-each-ref", "refs/ci"])).toBe("");
     expect(sh(hostClone, ["branch", "--list", "ship-queue-ci-*"])).toBe("");
   });

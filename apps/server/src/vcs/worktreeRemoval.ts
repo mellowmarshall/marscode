@@ -9,6 +9,7 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Stream from "effect/Stream";
 
 import type * as GitVcsDriver from "./GitVcsDriver.ts";
+import { cleanupWorktreeCargoTarget } from "./CargoWorktreeOverlay.ts";
 import { removeEmptyDirectory } from "./removeEmptyDirectory.ts";
 
 const INDEX_LIST_MAX_BYTES = 64 * 1024 * 1024;
@@ -154,8 +155,17 @@ export const removeLinkedWorktree = Effect.fn("WorktreeRemoval.removeLinkedWorkt
       Effect.map((info) => info.type === "File"),
       Effect.orElseSucceed(() => false),
     ));
+  const platform = yield* HostProcess.Platform;
+  const cleanupCargoIfRemoved = Effect.fnUntraced(function* () {
+    const stillExists = yield* fileSystem
+      .exists(worktreePath)
+      .pipe(Effect.orElseSucceed(() => true));
+    if (!stillExists) {
+      cleanupWorktreeCargoTarget(worktreePath, { repoHint: input.cwd, platform });
+    }
+  });
   if (!linked) {
-    return yield* input.run([
+    const result = yield* input.run([
       ...statusConfig,
       "worktree",
       "remove",
@@ -163,6 +173,8 @@ export const removeLinkedWorktree = Effect.fn("WorktreeRemoval.removeLinkedWorkt
       "--",
       worktreePath,
     ]);
+    yield* cleanupCargoIfRemoved();
+    return result;
   }
 
   const gitOutput = (cwd: string, args: ReadonlyArray<string>, env?: NodeJS.ProcessEnv) =>
@@ -272,5 +284,7 @@ export const removeLinkedWorktree = Effect.fn("WorktreeRemoval.removeLinkedWorkt
     return yield* failedToDelete("files were written into it while it was deleted");
   }
   // The folder is gone, so Git only drops the worktree's metadata.
-  return yield* input.run(["worktree", "remove", "--force", "--force", "--", worktreePath]);
+  const result = yield* input.run(["worktree", "remove", "--force", "--force", "--", worktreePath]);
+  yield* cleanupCargoIfRemoved();
+  return result;
 }, Effect.scoped);

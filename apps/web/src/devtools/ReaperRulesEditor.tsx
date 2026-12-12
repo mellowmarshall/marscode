@@ -110,7 +110,7 @@ export function ReaperRulesEditor({
                   path: "/data/",
                   maxAgeDaysText: "14",
                   keepLatestText: "2",
-                  enabled: false,
+                  enabled: true,
                 },
               ]);
             }}

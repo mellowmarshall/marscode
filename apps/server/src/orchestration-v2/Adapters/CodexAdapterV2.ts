@@ -53,6 +53,7 @@ import {
 import { SKILL_MENTION_PATTERN } from "@t3tools/shared/composerInlineTokens";
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { ensureWorktreeCargoTargetEnv } from "../../vcs/CargoWorktreeOverlay.ts";
 import {
   COMPUTER_USE_TOOL_SOURCE,
   dynamicToolSurface,
@@ -872,6 +873,7 @@ function codexRuntimeModeTurnDefaults(runtimeMode: RuntimeMode): {
 
 const codexTurnPermissions = Effect.fnUntraced(function* (
   runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy,
+  extraWritableRoot?: string | undefined,
 ) {
   const runtimeModeDefaults = codexRuntimeModeTurnDefaults(runtimePolicy.runtimeMode);
   const approvalPolicy =
@@ -882,7 +884,10 @@ const codexTurnPermissions = Effect.fnUntraced(function* (
     runtimePolicy.sandboxPolicy === undefined
       ? runtimeModeDefaults.sandboxPolicy
       : yield* decodeTurnSandboxPolicy(runtimePolicy.sandboxPolicy);
-  const extraRoots = runtimePolicy.workspace?.extraRoots ?? [];
+  const extraRoots = [
+    ...(runtimePolicy.workspace?.extraRoots ?? []),
+    ...(extraWritableRoot ? [extraWritableRoot] : []),
+  ];
   const sandboxPolicy =
     baseSandboxPolicy?.type === "workspaceWrite" && extraRoots.length > 0
       ? {
@@ -949,9 +954,11 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapterV2.buildCodexTur
     readonly cyberAccess?: { readonly defaultProgram: string | undefined } | undefined;
     /** The user's `model_reasoning_summary` from the Codex config, when set. */
     readonly configuredReasoningSummary?: CodexSchema.V2TurnStartParams__ReasoningSummary;
+    readonly extraWritableRoot?: string | undefined;
   }) {
     const { approvalPolicy, approvalsReviewer, sandboxPolicy } = yield* codexTurnPermissions(
       input.runtimePolicy,
+      input.extraWritableRoot,
     );
     const selectedEffort =
       getModelSelectionStringOptionValue(input.modelSelection, "reasoningEffort") ??
@@ -1737,6 +1744,7 @@ function codexThreadRuntimeParams(input: {
   readonly mcpServerNames?: CodexMcpServerNames;
   readonly modelSelection?: { readonly model: string };
   readonly runtimePolicy?: ProviderAdapter.ProviderAdapterV2RuntimePolicy;
+  readonly worktreeEnv?: Readonly<Record<string, string>> | undefined;
 }): {
   readonly cwd?: string;
   readonly model?: string;
@@ -1773,6 +1781,12 @@ function codexThreadRuntimeParams(input: {
     ...(input.modelSelection === undefined ? {} : { model: input.modelSelection.model }),
     config: {
       ...CODEX_THREAD_CONFIG,
+      ...Object.fromEntries(
+        Object.entries(input.worktreeEnv ?? {}).map(([k, v]) => [
+          `shell_environment_policy.set.${k}`,
+          v,
+        ]),
+      ),
       // One app-server serves many threads, so the id goes in per-thread shell config, not its env.
       ...(input.threadId === null
         ? {}
@@ -2234,6 +2248,7 @@ export interface CodexAdapterV2Options {
 export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
   adapterOptions: CodexAdapterV2Options,
 ) {
+  const hostPlatform = yield* HostProcess.Platform;
   const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
   const gatewaySignInRequired = (threadId: ThreadId, server: string) =>
     mcpSessions
@@ -2285,6 +2300,13 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           settings: resolvedRuntime?.config ?? adapterOptions.settings,
           environment: resolvedRuntime?.environment ?? adapterOptions.environment,
         });
+        const worktreeEnvForCwd = (
+          cwd: string | null | undefined,
+        ): Readonly<Record<string, string>> | undefined => {
+          if (cwd == null || cwd === input.runtimePolicy.cwd) return input.worktreeEnv;
+          const childEnv = ensureWorktreeCargoTargetEnv(cwd, { platform: hostPlatform });
+          return Object.keys(childEnv).length > 0 ? childEnv : undefined;
+        };
         const codexZone = codexTimeZone(resolvedRuntime?.environment ?? adapterOptions.environment);
         const additionalContextByThread = yield* Ref.make(
           new Map<string, NonNullable<CodexTurnStartParams["additionalContext"]>>(),
@@ -8284,6 +8306,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               browserToolsAvailable: mcpSession?.browserToolsAvailable ?? true,
               deviceToolsAvailable: mcpSession?.capabilities?.has("device") ?? false,
               omitServiceTier: adapterOptions.resolveRuntime !== undefined,
+              extraWritableRoot: worktreeEnvForCwd(turnInput.runtimePolicy.cwd)?.CARGO_TARGET_DIR,
               ...(turnInput.appContext === undefined ? {} : { appContext: turnInput.appContext }),
               ...(configuredReasoningSummary === undefined ? {} : { configuredReasoningSummary }),
             });
@@ -8658,16 +8681,21 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   Effect.map(({ cwd }) => cwd),
                   Effect.orElseSucceed(() => undefined),
                   withAppServerDeadline("thread/read"),
-                  Effect.flatMap(readMcpServerNames),
+                  Effect.flatMap((threadCwd) =>
+                    readMcpServerNames(threadCwd).pipe(
+                      Effect.map((mcpServerNames) => ({ threadCwd, mcpServerNames })),
+                    ),
+                  ),
                 ),
               ]).pipe(
-                Effect.flatMap(([mcpSession, mcpServerNames]) =>
+                Effect.flatMap(([mcpSession, { threadCwd, mcpServerNames }]) =>
                   resumeNativeThread(threadId, {
                     excludeTurns: true,
                     ...codexThreadRuntimeParams({
                       threadId: providerThread.appThreadId,
                       mcpSession,
                       mcpServerNames,
+                      worktreeEnv: worktreeEnvForCwd(threadCwd),
                     }),
                   }),
                 ),
@@ -8848,6 +8876,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                     mcpServerNames,
                     modelSelection: threadInput.modelSelection,
                     runtimePolicy: threadInput.runtimePolicy,
+                    worktreeEnv: worktreeEnvForCwd(threadInput.runtimePolicy.cwd),
                   }),
                   // Codex tags the child's MCP calls with thread_source "subagent".
                   ...(IdAllocator.isDelegatedTaskThread(threadInput.threadId)
@@ -8886,6 +8915,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   threadId: appThreadId,
                   mcpSession: yield* readMcpSession(appThreadId),
                   mcpServerNames: yield* readMcpServerNames(threadInput.runtimePolicy?.cwd),
+                  worktreeEnv: worktreeEnvForCwd(threadInput.runtimePolicy?.cwd),
                   ...(threadInput.modelSelection === undefined
                     ? {}
                     : { modelSelection: threadInput.modelSelection }),
@@ -9960,6 +9990,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                     threadId: threadInput.providerThread.appThreadId,
                     mcpSession: yield* readMcpSession(threadInput.providerThread.appThreadId),
                     mcpServerNames: yield* readMcpServerNames(cwd),
+                    worktreeEnv: worktreeEnvForCwd(cwd),
                   }),
                 });
               }
@@ -10013,6 +10044,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   threadId: threadInput.targetThreadId,
                   mcpSession: yield* mcpSessions.read(threadInput.targetThreadId),
                   mcpServerNames: yield* readMcpServerNames(threadInput.runtimePolicy?.cwd),
+                  worktreeEnv: worktreeEnvForCwd(threadInput.runtimePolicy?.cwd),
                   ...(threadInput.modelSelection === undefined
                     ? {}
                     : { modelSelection: threadInput.modelSelection }),

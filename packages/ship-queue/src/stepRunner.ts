@@ -76,6 +76,8 @@ export interface StepJobContext {
   readonly confinedBinDir?: string | undefined;
   /** Toolchain catalog governing confined PATH binaries (defaults to tracked `ci-hosts.json`). */
   readonly toolchain?: Readonly<Record<string, CiToolEntry>> | undefined;
+  /** Warm CI slot Cargo target directory injected when running CI steps (`CARGO_TARGET_DIR`). */
+  readonly cargoTargetDir?: string | undefined;
 }
 
 export interface LocalStepInput {
@@ -177,12 +179,6 @@ export function effectiveCiTimeoutMs(
   return Math.round(timeoutMs / hostIpcFactor);
 }
 
-/** Short per-job Unix socket path (fits macOS's 104-byte `sun_path` limit). */
-export function buildSccacheSocketPath(jobId: string): string {
-  const safeId = jobId.replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 32) || "job";
-  return `/tmp/sq-sc-${safeId}.sock`;
-}
-
 /**
  * Builds the environment for local step execution using the ONE unified `buildToolchainEnv`,
  * from the worker variables `stepEnv.ts` allows only. In `ci` mode it adds the declared secrets.
@@ -202,8 +198,6 @@ export function buildLocalStepEnv(input: {
   const env = buildToolchainEnv(base, {
     homeDir: input.homeDir,
     dataRoot: input.ctx.dataRoot,
-    worktreeDir: input.ctx.worktree,
-    sccacheSocketPath: buildSccacheSocketPath(input.ctx.jobId),
     postgresLibDir: input.postgresLibDir,
     postgresShareDir: input.postgresShareDir,
   });
@@ -241,8 +235,9 @@ export function buildLocalStepEnv(input: {
     env.SHIP_QUEUE_CI = "1";
     // Test runners read CI (focused tests fail under it); the allowlist drops the worker's own.
     env.CI = "1";
-    if (env.RUSTC_WRAPPER === "sccache") {
-      env.CARGO_INCREMENTAL = "0";
+    env.CARGO_INCREMENTAL = "0";
+    if (input.ctx.cargoTargetDir) {
+      env.CARGO_TARGET_DIR = input.ctx.cargoTargetDir;
     }
     if (input.ctx.bodyFile) env.SHIP_QUEUE_BODYFILE = input.ctx.bodyFile;
     env.PLAYBOOK_HOST_IPC_FACTOR = String(input.ctx.hostIpcFactor ?? 1);
@@ -354,7 +349,11 @@ export function buildRemoteStepScript(input: {
     "FAST=1",
     "SHIP_QUEUE_CI=1",
     "CI=1",
+    "CARGO_INCREMENTAL=0",
     "SHIP_QUEUE_REMOTE_CI=0",
+    ...(input.ctx.cargoTargetDir
+      ? [`CARGO_TARGET_DIR=${shellSingleQuote(input.ctx.cargoTargetDir)}`]
+      : []),
     `SHIP_QUEUE_JOB=${shellSingleQuote(input.ctx.jobId)}`,
     `SHIP_QUEUE_REPO=${shellSingleQuote(input.ctx.repo)}`,
     `SHIP_QUEUE_BRANCH=${shellSingleQuote(input.ctx.branch)}`,
@@ -372,7 +371,6 @@ export function buildRemoteStepScript(input: {
       .map(([key, value]) => `${key}=${shellSingleQuote(value)}`),
   ].join(" ");
 
-  const remoteSocketPath = buildSccacheSocketPath(input.ctx.jobId);
   const confinedPlan =
     input.ctx.confinedPathTools !== undefined
       ? resolveConfinedCiToolPlan({
@@ -387,7 +385,6 @@ export function buildRemoteStepScript(input: {
     ...(confinedPlan && !confinedPlan.allowedTools.includes("sccache")
       ? ['if [ "${RUSTC_WRAPPER:-}" = sccache ]; then unset RUSTC_WRAPPER; fi']
       : []),
-    `if [ "\${RUSTC_WRAPPER:-}" = sccache ]; then export CARGO_INCREMENTAL=0 SCCACHE_BASEDIRS=${shellSingleQuote(`${input.remoteWorktree}:`)}"${dataRootShell}" SCCACHE_SERVER_UDS=${shellSingleQuote(remoteSocketPath)}; fi`,
     `cd ${shellSingleQuote(input.remoteWorktree)} || exit 99`,
     `sq_g=$(git rev-parse --absolute-git-dir) || exit 99`,
     ...(confinedPlan

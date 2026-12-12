@@ -234,11 +234,6 @@ export function resolveConfinedCiToolPlan(input: {
       }
     }
   }
-  // Rust toolchains wire `RUSTC_WRAPPER=sccache` automatically in toolchainEnv.ts when installed.
-  if ((allowedTools.has("cargo") || allowedTools.has("rust")) && "sccache" in input.toolchain) {
-    allowedTools.add("sccache");
-  }
-
   const allowedBins = new Set<string>(POSIX_CI_BINS);
   for (const name of allowedTools) {
     const entry = input.toolchain[name];

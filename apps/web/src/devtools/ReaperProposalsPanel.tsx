@@ -52,8 +52,8 @@ export function ReaperProposalsPanel({
         <p className="text-2xs text-muted-foreground">
           <T>
             An agent cleanup review found these. Nothing has been deleted. The preview is measured
-            on this machine now. Accepting a rule adds it to the approved rules below, turned off;
-            turn it on to let the Reaper apply it. History paths stay protected.
+            on this machine now. Accepting a rule adds it to the approved rules below, enabled by
+            default; turn it off there if you want to pause it. History paths stay protected.
           </T>
         </p>
       </div>
