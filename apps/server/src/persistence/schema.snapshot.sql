@@ -887,6 +887,9 @@ INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUE
 INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (115, '1970-01-01 00:00:00', 'StripInheritedSubagentIssues');
 
 -- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (116, '1970-01-01 00:00:00', 'StartupRecoveryIndexes');
+
+-- @statement
 INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (12, '1970-01-01 00:00:00', 'ProjectionThreadsInteractionMode');
 
 -- @statement
@@ -1769,6 +1772,44 @@ CREATE INDEX security_modal_events_requested_at_idx
 -- @statement
 CREATE INDEX security_modal_events_kind_ts_idx
     ON security_modal_events(modal_kind, requested_at DESC);
+
+-- @statement
+CREATE INDEX orchestration_v2_projection_provider_sessions_active_idx
+    ON orchestration_v2_projection_provider_sessions(provider_session_id, thread_id)
+    WHERE status NOT IN ('stopped', 'error');
+
+-- @statement
+CREATE INDEX orchestration_v2_projection_provider_sessions_error_ext_idx
+    ON orchestration_v2_projection_provider_sessions(provider_session_id)
+    WHERE status = 'error'
+      AND CASE WHEN json_valid(payload_json)
+        THEN json_array_length(payload_json, '$.extensionStatuses') > 0
+        ELSE 0 END;
+
+-- @statement
+CREATE INDEX orchestration_v2_projection_provider_threads_active_idx
+    ON orchestration_v2_projection_provider_threads(thread_id, provider_thread_id, owner_node_id)
+    WHERE status = 'active';
+
+-- @statement
+CREATE INDEX orchestration_v2_projection_subagents_active_native_idx
+    ON orchestration_v2_projection_subagents(thread_id)
+    WHERE origin = 'provider_native'
+      AND status IN ('pending', 'running', 'waiting');
+
+-- @statement
+CREATE INDEX orchestration_v2_projection_subagents_pending_app_owned_idx
+    ON orchestration_v2_projection_subagents(child_thread_id, subagent_id)
+    WHERE child_thread_id IS NOT NULL
+      AND origin = 'app_owned'
+      AND CASE WHEN json_valid(payload_json)
+        THEN json_extract(payload_json, '$.result') IS NULL
+        ELSE 0 END;
+
+-- @statement
+CREATE INDEX orchestration_v2_projection_context_transfers_subagent_result_idx
+    ON orchestration_v2_projection_context_transfers(source_thread_id, target_thread_id)
+    WHERE type = 'subagent_result';
 
 -- @statement
 CREATE TRIGGER orchestration_v2_message_search_insert

@@ -1,3 +1,4 @@
+import type { DesktopStartupStatus } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -5,6 +6,7 @@ import * as Ref from "effect/Ref";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 
 import type { BackendStartupFailure } from "../backend/DesktopBackendManager.ts";
+import { INITIAL_DESKTOP_STARTUP_STATUS } from "../backend/startupStatus.ts";
 
 /** Startup health of the primary local backend, read by the startup recovery window. */
 export type PrimaryBackendStartup =
@@ -20,6 +22,7 @@ export class DesktopState extends Context.Service<
     // Set by DesktopUpdates.configure, which runs before the first backend start.
     readonly canInstallUpdates: Ref.Ref<boolean>;
     readonly primaryBackendStartup: SubscriptionRef.SubscriptionRef<PrimaryBackendStartup>;
+    readonly primaryBackendStartupStatus: SubscriptionRef.SubscriptionRef<DesktopStartupStatus>;
   }
 >()("@t3tools/desktop/app/DesktopState") {}
 
@@ -28,6 +31,9 @@ const make = Effect.all({
   quitting: Ref.make(false),
   canInstallUpdates: Ref.make(false),
   primaryBackendStartup: SubscriptionRef.make<PrimaryBackendStartup>({ _tag: "Starting" }),
+  primaryBackendStartupStatus: SubscriptionRef.make<DesktopStartupStatus>(
+    INITIAL_DESKTOP_STARTUP_STATUS,
+  ),
 });
 
 export const layer = Layer.effect(DesktopState, make);

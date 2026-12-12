@@ -3,6 +3,7 @@ import {
   SERVER_EXIT_CODE_STATE_DIR_OWNED,
   DesktopBackendBootstrap,
   type DesktopBackendBootstrap as DesktopBackendBootstrapValue,
+  type DesktopStartupStatus,
   DesktopTelemetryControlMessage,
 } from "@t3tools/contracts";
 import {
@@ -135,6 +136,7 @@ interface MakeInstanceInput {
   readonly onStartupFailure?: (
     failure: DesktopBackendManager.BackendStartupFailure,
   ) => Effect.Effect<void>;
+  readonly onStartupStatusChange?: (status: DesktopStartupStatus) => Effect.Effect<void>;
   readonly onPreflightFailed?: (
     failure: DesktopBackendManager.PreflightFailure,
   ) => Effect.Effect<boolean>;
@@ -195,6 +197,7 @@ function makeTestInstance(input: MakeInstanceInput) {
     ...(input.onStateDirOwned ? { onStateDirOwned: () => input.onStateDirOwned! } : {}),
     ...(input.onPreflightFailed ? { onPreflightFailed: input.onPreflightFailed } : {}),
     ...(input.onStartupFailure ? { onStartupFailure: input.onStartupFailure } : {}),
+    ...(input.onStartupStatusChange ? { onStartupStatusChange: input.onStartupStatusChange } : {}),
   });
 
   return instance.pipe(Effect.provide(layerServices));
@@ -862,6 +865,147 @@ describe("DesktopBackendManager", () => {
       yield* TestClock.adjust(Duration.seconds(1));
       const failure = yield* Queue.take(reports);
       assert.equal(failure.reason, "The server started but did not become ready in time.");
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  it.effect("emits deduplicated startup status transitions from backend migration output", () =>
+    Effect.gen(function* () {
+      const httpStatus = yield* Ref.make(503);
+      const ready = yield* Deferred.make<void>();
+      const chunks = yield* Queue.unbounded<Uint8Array>();
+      const statuses = yield* Queue.unbounded<DesktopStartupStatus>();
+      const encoder = new TextEncoder();
+
+      const instance = yield* makeTestInstance({
+        spawnerLayer: Layer.succeed(
+          ChildProcessSpawner.ChildProcessSpawner,
+          ChildProcessSpawner.make(() =>
+            Effect.succeed(
+              makeProcess({
+                exitCode: Effect.never,
+                stdout: Stream.fromQueue(chunks),
+              }),
+            ),
+          ),
+        ),
+        httpClientLayer: layerHttpClient((request) =>
+          Ref.get(httpStatus).pipe(Effect.map((code) => responseForRequest(request, code))),
+        ),
+        onReady: Deferred.succeed(ready, undefined).pipe(Effect.asVoid),
+        onStartupStatusChange: (status) => Queue.offer(statuses, status).pipe(Effect.asVoid),
+      });
+
+      yield* instance.start;
+      assert.deepEqual(yield* Queue.take(statuses), {
+        phase: "starting",
+        migrationCurrent: null,
+        migrationTotal: null,
+        migrationName: null,
+      });
+
+      yield* Queue.offer(chunks, encoder.encode(`INFO ${DATABASE_MIGRATIONS_STARTED_MESSAGE}\n`));
+      assert.deepEqual(yield* Queue.take(statuses), {
+        phase: "migrating",
+        migrationCurrent: null,
+        migrationTotal: null,
+        migrationName: null,
+      });
+
+      yield* Queue.offer(
+        chunks,
+        encoder.encode(
+          `INFO ${DATABASE_MIGRATION_PROGRESS_MESSAGE} migration=115_StripInheritedSubagentIssues progress="1 of 2"\n`,
+        ),
+      );
+      assert.deepEqual(yield* Queue.take(statuses), {
+        phase: "migrating",
+        migrationCurrent: 1,
+        migrationTotal: 2,
+        migrationName: "115_StripInheritedSubagentIssues",
+      });
+
+      // Unrelated log output and split chunks must not emit duplicate or truncated status events.
+      yield* Queue.offer(chunks, encoder.encode("DEBUG scanning batch\n"));
+      yield* Queue.offer(
+        chunks,
+        encoder.encode(`INFO ${DATABASE_MIGRATION_PROGRESS_MESSAGE} migration=116_StartupRecovery`),
+      );
+      yield* Effect.yieldNow;
+      assert.isTrue(Option.isNone(yield* Queue.poll(statuses)));
+
+      yield* Queue.offer(chunks, encoder.encode(`Indexes progress="2 of 2"\n`));
+      assert.deepEqual(yield* Queue.take(statuses), {
+        phase: "migrating",
+        migrationCurrent: 2,
+        migrationTotal: 2,
+        migrationName: "116_StartupRecoveryIndexes",
+      });
+
+      yield* Queue.offer(chunks, encoder.encode(`INFO ${DATABASE_MIGRATIONS_FINISHED_MESSAGE}\n`));
+      assert.deepEqual(yield* Queue.take(statuses), {
+        phase: "recovering",
+        migrationCurrent: null,
+        migrationTotal: null,
+        migrationName: null,
+      });
+
+      // More than 4,000 chars of post-migration log output must not regress recovering to starting.
+      yield* Queue.offer(chunks, encoder.encode(`${"INFO recovering threads\n".repeat(250)}`));
+      yield* Effect.yieldNow;
+      assert.isTrue(Option.isNone(yield* Queue.poll(statuses)));
+
+      yield* Ref.set(httpStatus, 200);
+      yield* TestClock.adjust(Duration.millis(100));
+      yield* Deferred.await(ready);
+
+      // Post-ready output must not regress startup status.
+      yield* Queue.offer(chunks, encoder.encode(`INFO ${DATABASE_MIGRATIONS_STARTED_MESSAGE}\n`));
+      yield* Effect.yieldNow;
+      assert.isTrue(Option.isNone(yield* Queue.poll(statuses)));
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  it.effect("does not overwrite failing startup status when late backend output arrives", () =>
+    Effect.gen(function* () {
+      const chunks = yield* Queue.unbounded<Uint8Array>();
+      const statuses = yield* Queue.unbounded<DesktopStartupStatus>();
+      const failed = yield* Deferred.make<void>();
+      const encoder = new TextEncoder();
+
+      const instance = yield* makeTestInstance({
+        spawnerLayer: Layer.succeed(
+          ChildProcessSpawner.ChildProcessSpawner,
+          ChildProcessSpawner.make(() =>
+            Effect.succeed(
+              makeProcess({
+                exitCode: Effect.never,
+                stdout: Stream.fromQueue(chunks),
+              }),
+            ),
+          ),
+        ),
+        httpClientLayer: layerHttpClient((request) =>
+          Effect.succeed(responseForRequest(request, 503)),
+        ),
+        onStartupFailure: () => Deferred.succeed(failed, undefined).pipe(Effect.asVoid),
+        onStartupStatusChange: (status) => Queue.offer(statuses, status).pipe(Effect.asVoid),
+      });
+
+      yield* instance.start;
+      assert.deepEqual(yield* Queue.take(statuses), {
+        phase: "starting",
+        migrationCurrent: null,
+        migrationTotal: null,
+        migrationName: null,
+      });
+
+      // Advance past the 180s bootstrap readiness timeout so onReadinessFailure reports startup failure.
+      yield* TestClock.adjust(Duration.seconds(180));
+      yield* Deferred.await(failed);
+
+      yield* Queue.offer(chunks, encoder.encode(`INFO ${DATABASE_MIGRATIONS_STARTED_MESSAGE}\n`));
+      yield* Effect.yieldNow;
+      assert.isTrue(Option.isNone(yield* Queue.poll(statuses)));
     }).pipe(Effect.provide(TestClock.layer())),
   );
 
