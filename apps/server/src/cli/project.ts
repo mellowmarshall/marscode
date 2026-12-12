@@ -8,7 +8,6 @@ import {
   ProjectId,
 } from "@t3tools/contracts";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
-import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { normalizeProjectPathForComparison } from "@t3tools/shared/path";
 import * as Console from "effect/Console";
@@ -33,6 +32,7 @@ import * as ProjectEnrichmentService from "../project/ProjectEnrichmentService.t
 import * as ProjectFaviconResolver from "../project/ProjectFaviconResolver.ts";
 import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
 import * as ProjectService from "../project/ProjectService.ts";
+import { cutGraphemes } from "../project/WorktreeSetupTracker.ts";
 import { projectMutationOperation } from "../project/ProjectMutation.ts";
 import * as T3ProjectFileLoader from "../project/T3ProjectFileLoader.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -156,6 +156,15 @@ export class ProjectTooManyTrackedFoldersError extends Schema.TaggedError<Projec
   }
 }
 
+export class ProjectTrackedFolderEmptyError extends Schema.TaggedError<ProjectTrackedFolderEmptyError>()(
+  "ProjectTrackedFolderEmptyError",
+  { operation: Schema.Literal("addProject") },
+) {
+  override get message(): string {
+    return "--track folder path cannot be empty.";
+  }
+}
+
 export const ProjectCommandError = Schema.Union([
   ProjectCommandIdGenerationError,
   ProjectLiveServerDeclaredResponseError,
@@ -165,6 +174,7 @@ export const ProjectCommandError = Schema.Union([
   ProjectNotFoundError,
   ProjectAlreadyExistsError,
   ProjectTooManyTrackedFoldersError,
+  ProjectTrackedFolderEmptyError,
 ]);
 export type ProjectCommandError = typeof ProjectCommandError.Type;
 
@@ -400,8 +410,11 @@ const projectAddCommand = Command.make("add", {
   ),
 }).pipe(
   Command.withDescription("Add a project."),
-  Command.withHandler((flags) =>
-    runProjectMutation(
+  Command.withHandler((flags) => {
+    if (flags.track.some((folder) => folder.trim().length === 0)) {
+      return Effect.fail(new ProjectTrackedFolderEmptyError({ operation: "addProject" }));
+    }
+    return runProjectMutation(
       flags,
       Effect.fn("projectAddMutation")(function* ({
         snapshot,
@@ -425,7 +438,7 @@ const projectAddCommand = Command.make("add", {
             const name = (path.basename(resolved) || resolved).trimStart();
             return {
               path: resolved,
-              name: name.slice(0, splitsSurrogatePair(name, 128) ? 127 : 128).trim(),
+              name: cutGraphemes(name, 128).trim(),
             };
           })
           .filter(
@@ -497,8 +510,8 @@ const projectAddCommand = Command.make("add", {
         }
         return added;
       }),
-    ),
-  ),
+    );
+  }),
 );
 
 const projectRemoveCommand = Command.make("remove", {

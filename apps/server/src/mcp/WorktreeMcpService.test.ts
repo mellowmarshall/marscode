@@ -762,3 +762,20 @@ describe("t3_worktree_status", () => {
     }).pipe(Effect.provide(harness.layer));
   });
 });
+
+describe("t3_worktree_status", () => {
+  // regression: #51676 status returned the recorded branch after the agent switched it in the shell
+  it.effect("reports the branch Git has checked out in the thread's worktree", () => {
+    const harness = makeHarness({
+      thread: { branch: "feature/start", worktreePath: "/worktrees/project/feature/start" },
+      currentBranch: "feature/switched",
+      git: { currentBranch: () => Effect.succeed("feature/switched") },
+    });
+    return Effect.gen(function* () {
+      const service = yield* WorktreeMcpService.WorktreeMcpService;
+      const result = yield* service.status(harness.scope);
+      expect(result.branch).toBe("feature/switched");
+      expect(harness.refreshAfterCheckout).toHaveBeenCalledWith("/worktrees/project/feature/start");
+    }).pipe(Effect.provide(harness.layer));
+  });
+});
