@@ -327,9 +327,11 @@ describe("Devtools live browser UI", () => {
     // Switching side must NOT send refresh=1
     fetchSpy.mockClear();
     await page.getByRole("button", { name: "Submitter", exact: true }).click();
+    await expect
+      .poll(() => fetchSpy.mock.calls.filter((c) => c[1] === "/review-stats").length)
+      .toBeGreaterThan(0);
     await expect.element(page.getByText("claude-opus-5-5", { exact: true })).toBeVisible();
     const sideCalls = fetchSpy.mock.calls.filter((c) => c[1] === "/review-stats");
-    expect(sideCalls.length).toBeGreaterThan(0);
     for (const call of sideCalls) {
       expect((call[2] as { query?: Record<string, string> })?.query?.refresh).toBeUndefined();
     }
@@ -337,9 +339,11 @@ describe("Devtools live browser UI", () => {
     // Manual Refresh MUST send refresh=1
     fetchSpy.mockClear();
     await page.getByRole("button", { name: "Refresh" }).click();
+    await expect
+      .poll(() => fetchSpy.mock.calls.filter((c) => c[1] === "/review-stats").length)
+      .toBeGreaterThan(0);
     await expect.element(page.getByText("claude-opus-5-5", { exact: true })).toBeVisible();
     const refreshCalls = fetchSpy.mock.calls.filter((c) => c[1] === "/review-stats");
-    expect(refreshCalls.length).toBeGreaterThan(0);
     for (const call of refreshCalls) {
       expect((call[2] as { query?: Record<string, string> })?.query?.refresh).toBe("1");
     }
