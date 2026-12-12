@@ -25,9 +25,7 @@ describe("sq_pins.json specification validation, version extraction, digests, an
     expect(vpPin).toBeDefined();
     expect(vpPin?.depName).toBe("voidzero-dev/vite-plus");
 
-    const sccachePin = spec.pins.find((p) => p.name === "sccache");
-    expect(sccachePin).toBeDefined();
-    expect(sccachePin?.depName).toBe("mozilla/sccache");
+    expect(spec.pins.find((p) => p.name === "sccache")).toBeUndefined();
 
     const versitygwPin = spec.pins.find((p) => p.name === "versitygw");
     expect(versitygwPin).toBeDefined();
@@ -37,12 +35,13 @@ describe("sq_pins.json specification validation, version extraction, digests, an
       NodePath.join(repoRoot, "infra", "ci-host", "ci-hosts.json"),
       "utf8",
     );
-    const sccacheInstall = (
+    const catalogToolchain = (
       JSON.parse(catalogText) as { toolchain: Record<string, { install: string }> }
-    ).toolchain.sccache!.install;
-    const sccachePinned = extractCurrentPinValue(catalogText, sccachePin!);
-    expect(sccachePinned).toMatch(/^\d+\.\d+\.\d+$/);
-    expect(sccacheInstall).toContain(`ci-sccache.sh" ${sccachePinned} `);
+    ).toolchain;
+    expect(catalogToolchain.sccache).toBeUndefined();
+    const vpPinned = extractCurrentPinValue(catalogText, vpPin!);
+    expect(vpPinned).toMatch(/^\d+\.\d+\.\d+$/);
+    expect(catalogToolchain.vp!.install).toContain(`ci-vp.sh" ${vpPinned} `);
     const digests = computePinDigests({ "infra/ci-host/ci-hosts.json": catalogText }, spec);
     expect(digests["pin:vp"]).toMatch(/^[0-9a-f]{64}$/);
 

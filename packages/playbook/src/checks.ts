@@ -32,6 +32,7 @@ import { judgeIssueBacked, trackedFileScope } from "./exceptionApproval.ts";
 import type { IssueLookup } from "./exceptionIssues.ts";
 import { declarationRatchet, reportedCommandChanges } from "./ratchet.ts";
 import { exitCodeFor, failed, passed, unproven, type CheckResult } from "./result.ts";
+import { checkRustBuildHygiene } from "./rustBuildCheck.ts";
 import { checkShipDeployDeclaration } from "./shipDeployCheck.ts";
 import { isRecord } from "./strictJson.ts";
 
@@ -285,6 +286,14 @@ export async function runCheck(options: CheckOptions): Promise<CheckReport> {
         );
       }
     }
+  }
+
+  if (
+    (wanted === null || wanted.includes("ci") || wanted.includes("rust-build")) &&
+    !bypassReason(bypasses, "rust-build")
+  ) {
+    const rustBuildFailure = checkRustBuildHygiene(root, head, base.sha);
+    if (rustBuildFailure) results.push(rustBuildFailure);
   }
 
   return { repo, base: base.sha, results, reported, exitCode: exitCodeFor(results) };
