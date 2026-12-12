@@ -9,7 +9,13 @@ import * as Scope from "effect/Scope";
 
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { stripAppImageRuntimeEnv } from "@t3tools/shared/appImageRuntimeEnv";
-import { AppImageUpdater, autoUpdater, DebUpdater } from "electron-updater";
+import { AppImageUpdater, autoUpdater, DebUpdater, MacUpdater } from "electron-updater";
+
+import {
+  installDownloadedMacZip,
+  isMacZipUpdaterActive,
+  prepareMacUpdaterForDownload,
+} from "./MacZipUpdater.ts";
 
 type AutoUpdater = typeof autoUpdater;
 type SpawnLog = (
@@ -222,10 +228,13 @@ export class ElectronUpdater extends Context.Service<
   }
 >()("@t3tools/desktop/electron/ElectronUpdater") {}
 
+let explicitGenericFeed = false;
+
 /** @public */
 export const make = ElectronUpdater.of({
   setFeedURL: Effect.fn("ElectronUpdater.setFeedURL")(function (options) {
     return Effect.suspend(() => {
+      explicitGenericFeed = typeof options === "string" || options.provider === "generic";
       autoUpdater.setFeedURL(options);
       return Effect.void;
     });
@@ -285,7 +294,12 @@ export const make = ElectronUpdater.of({
   downloadUpdate: Effect.suspend(() => {
     const channel = autoUpdater.channel;
     return Effect.tryPromise({
-      try: () => autoUpdater.downloadUpdate(),
+      try: async () => {
+        if (autoUpdater instanceof MacUpdater) {
+          await prepareMacUpdaterForDownload(autoUpdater, { explicitGenericFeed });
+        }
+        await autoUpdater.downloadUpdate();
+      },
       catch: (cause) => new ElectronUpdaterDownloadUpdateError({ channel, cause }),
     }).pipe(Effect.asVoid);
   }),
@@ -303,6 +317,13 @@ export const make = ElectronUpdater.of({
       const updater = autoUpdater as unknown as DebUpdaterInternals;
       return yield* Effect.tryPromise({
         try: () => installDebInBackground(updater, isSilent, isForceRunAfter),
+        catch: onError,
+      });
+    }
+    if (autoUpdater instanceof MacUpdater && isMacZipUpdaterActive(autoUpdater)) {
+      const macUpdater = autoUpdater;
+      return yield* Effect.tryPromise({
+        try: () => installDownloadedMacZip(macUpdater, { isForceRunAfter }),
         catch: onError,
       });
     }

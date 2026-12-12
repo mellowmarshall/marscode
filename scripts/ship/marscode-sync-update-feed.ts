@@ -18,6 +18,18 @@ import type { DesktopHostStatus, SyncState, TargetDecision } from "./marscode-sy
 
 export const UPDATE_FEED_TARGET_ID = "update-feed";
 export const NIGHTLY_LINUX_MANIFEST_NAME = "nightly-linux.yml";
+export const NIGHTLY_MAC_MANIFEST_NAME = "nightly-mac.yml";
+
+export function readUpdateFeedManifestPresence(updateFeed?: UpdateFeedConfig | undefined): {
+  readonly linux: boolean;
+  readonly mac: boolean;
+} {
+  if (!updateFeed) return { linux: false, mac: false };
+  return {
+    linux: NodeFS.existsSync(NodePath.join(updateFeed.dir, NIGHTLY_LINUX_MANIFEST_NAME)),
+    mac: NodeFS.existsSync(NodePath.join(updateFeed.dir, NIGHTLY_MAC_MANIFEST_NAME)),
+  };
+}
 const ELF_MAGIC = Buffer.from([0x7f, 0x45, 0x4c, 0x46]);
 const NIGHTLY_VERSION_RE = /^(\d+)\.(\d+)\.(\d+)-nightly\.(\d{8})\.(\d+)$/;
 
@@ -58,7 +70,9 @@ export function planUpdateFeedSync(input: {
 }): TargetDecision | undefined {
   if (!input.updateFeed) return undefined;
   const feedHostNames = new Set(
-    input.fleetHosts.filter((h) => h.delivery === "feed").map((h) => h.name),
+    input.fleetHosts
+      .filter((h) => h.delivery === "feed" && h.kind === "linux-x64-server")
+      .map((h) => h.name),
   );
   if (
     input.only &&
@@ -157,7 +171,7 @@ function unquoteYamlScalar(raw: string): string {
   return trimmed;
 }
 
-function sanitizeManifestFileName(rawValue: string, version: string): string {
+function sanitizeManifestFileName(rawValue: string, version: string, manifestName: string): string {
   const unquoted = unquoteYamlScalar(rawValue).replace(/^\.\//, "");
   const versionPrefix = `v${version}/`;
   const normalized = unquoted.startsWith(versionPrefix)
@@ -173,22 +187,23 @@ function sanitizeManifestFileName(rawValue: string, version: string): string {
     normalized === ".." ||
     /[\r\n\0]/.test(normalized)
   ) {
-    throw new Error(`marscode-sync: unsafe file reference in nightly-linux.yml: ${rawValue}`);
+    throw new Error(`marscode-sync: unsafe file reference in ${manifestName}: ${rawValue}`);
   }
   return normalized;
 }
 
 /**
- * Validates electron-builder's `nightly-linux.yml` for `expectedVersion` and rewrites every
- * relative `url:` / `path:` entry to `v<version>/<file>` so releases stay immutable on disk.
+ * Validates an electron-builder generic feed manifest (`nightly-linux.yml` or `nightly-mac.yml`)
+ * for `expectedVersion` and rewrites every relative `url:` / `path:` entry to `v<version>/<file>`.
  */
-export function rewriteGenericManifestForVersionDir(
+export function rewriteManifestForVersionDir(
   rawYaml: string,
   expectedVersion: string,
+  options: { readonly manifestName: string; readonly requiredExtension: string },
 ): {
   readonly manifestYaml: string;
   readonly referencedFiles: ReadonlyArray<string>;
-  readonly appImageFile: string;
+  readonly primaryFile: string;
 } {
   const version = assertValidVersion(expectedVersion);
   const referenced = new Set<string>();
@@ -213,7 +228,7 @@ export function rewriteGenericManifestForVersionDir(
       inFilesSection = false;
       const topPathMatch = /^(path:\s*)(.+?)\s*$/.exec(line);
       if (topPathMatch?.[1] && topPathMatch[2]) {
-        const fileName = sanitizeManifestFileName(topPathMatch[2], version);
+        const fileName = sanitizeManifestFileName(topPathMatch[2], version, options.manifestName);
         referenced.add(fileName);
         const rewritten = `v${version}/${fileName}`;
         const needsQuotes = /[\s:#'"]/.test(rewritten);
@@ -226,7 +241,7 @@ export function rewriteGenericManifestForVersionDir(
     if (inFilesSection) {
       const fileUrlMatch = /^(\s*(?:-\s+)?url:\s*)(.+?)\s*$/.exec(line);
       if (fileUrlMatch?.[1] && fileUrlMatch[2]) {
-        const fileName = sanitizeManifestFileName(fileUrlMatch[2], version);
+        const fileName = sanitizeManifestFileName(fileUrlMatch[2], version, options.manifestName);
         referenced.add(fileName);
         const rewritten = `v${version}/${fileName}`;
         const needsQuotes = /[\s:#'"]/.test(rewritten);
@@ -239,18 +254,41 @@ export function rewriteGenericManifestForVersionDir(
 
   if (foundVersion !== version) {
     throw new Error(
-      `marscode-sync: nightly-linux.yml version mismatch (expected ${version}, got ${foundVersion ?? "missing"})`,
+      `marscode-sync: ${options.manifestName} version mismatch (expected ${version}, got ${foundVersion ?? "missing"})`,
     );
   }
   const referencedFiles = [...referenced];
-  const appImageFile = referencedFiles.find((name) => name.endsWith(".AppImage"));
-  if (!appImageFile) {
-    throw new Error("marscode-sync: nightly-linux.yml does not reference an .AppImage file");
+  const primaryFile = referencedFiles.find((name) => name.endsWith(options.requiredExtension));
+  if (!primaryFile) {
+    const article = /^[.aeiou]/i.test(options.requiredExtension.replace(/^\./, "")) ? "an" : "a";
+    throw new Error(
+      `marscode-sync: ${options.manifestName} does not reference ${article} ${options.requiredExtension} file`,
+    );
   }
   const manifestYaml = outLines.join("\n").endsWith("\n")
     ? outLines.join("\n")
     : `${outLines.join("\n")}\n`;
-  return { manifestYaml, referencedFiles, appImageFile };
+  return { manifestYaml, referencedFiles, primaryFile };
+}
+
+/**
+ * Validates electron-builder's `nightly-linux.yml` for `expectedVersion` and rewrites every
+ * relative `url:` / `path:` entry to `v<version>/<file>` so releases stay immutable on disk.
+ */
+export function rewriteGenericManifestForVersionDir(
+  rawYaml: string,
+  expectedVersion: string,
+): {
+  readonly manifestYaml: string;
+  readonly referencedFiles: ReadonlyArray<string>;
+  readonly appImageFile: string;
+} {
+  const { manifestYaml, referencedFiles, primaryFile } = rewriteManifestForVersionDir(
+    rawYaml,
+    expectedVersion,
+    { manifestName: NIGHTLY_LINUX_MANIFEST_NAME, requiredExtension: ".AppImage" },
+  );
+  return { manifestYaml, referencedFiles, appImageFile: primaryFile };
 }
 
 export function computeFileSha256(filePath: string): string {
@@ -269,7 +307,7 @@ export function computeFileSha256(filePath: string): string {
   return hash.digest("hex");
 }
 
-function copyFileAtomic(sourcePath: string, destPath: string, mode = 0o644): void {
+export function copyFileAtomic(sourcePath: string, destPath: string, mode = 0o644): void {
   NodeFS.mkdirSync(NodePath.dirname(destPath), { recursive: true });
   const tmpPath = NodePath.join(
     NodePath.dirname(destPath),
@@ -316,7 +354,21 @@ function assertValidAppImageFile(filePath: string, skipVersionProbe?: boolean): 
   }
 }
 
-/** Keeps the newest `keepReleases` `v<version>/` directories (always keeping `currentVersion`). */
+function readActiveManifestVersion(feedDir: string, manifestName: string): string | undefined {
+  const filePath = NodePath.join(feedDir, manifestName);
+  if (!NodeFS.existsSync(filePath)) return undefined;
+  try {
+    const raw = NodeFS.readFileSync(filePath, "utf8");
+    const match = /^version:\s*(.+?)\s*$/m.exec(raw);
+    if (!match?.[1]) return undefined;
+    const version = unquoteYamlScalar(match[1]);
+    return NIGHTLY_VERSION_RE.test(version) ? version : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Keeps the newest `keepReleases` `v<version>/` dirs plus `currentVersion` and live Linux/macOS manifests. */
 export function pruneUpdateFeed(
   feedDir: string,
   options: { readonly keepReleases: number; readonly currentVersion: string },
@@ -330,6 +382,10 @@ export function pruneUpdateFeed(
   }
   const sortedDesc = versionDirs.toSorted((a, b) => compareNightlyVersions(b, a));
   const keep = new Set<string>([options.currentVersion]);
+  for (const manifestName of [NIGHTLY_LINUX_MANIFEST_NAME, NIGHTLY_MAC_MANIFEST_NAME]) {
+    const activeVersion = readActiveManifestVersion(feedDir, manifestName);
+    if (activeVersion) keep.add(activeVersion);
+  }
   for (const ver of sortedDesc) {
     if (keep.size >= options.keepReleases) break;
     keep.add(ver);

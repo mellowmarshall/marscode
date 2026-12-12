@@ -259,20 +259,13 @@ export function parseFleetDeployConfig(raw: string): FleetDeployConfig {
         );
       }
       delivery = rawDelivery as FleetDeliveryMode;
-      if (delivery === "feed") {
-        if (kind !== "linux-x64-server") {
-          throw new Error(
-            `marscode-sync: delivery "feed" is only supported for linux-x64-server hosts (${name})`,
-          );
-        }
-        if (!updateFeed) {
-          throw new Error(
-            `marscode-sync: host ${name} uses delivery "feed" without an updateFeed section`,
-          );
-        }
+      if (delivery === "feed" && !updateFeed) {
+        throw new Error(
+          `marscode-sync: host ${name} uses delivery "feed" without an updateFeed section`,
+        );
       }
     }
-    if (delivery !== "feed" || rawEntry.ssh !== undefined) {
+    if (delivery !== "feed" || kind === "macos-arm64-app" || rawEntry.ssh !== undefined) {
       if (!SAFE_SSH_TARGET.test(ssh)) {
         throw new Error(
           `marscode-sync: invalid ssh target for ${name}: ${JSON.stringify(rawEntry.ssh)}`,
@@ -355,6 +348,7 @@ export function planFleetSync(input: {
   readonly headSha: string;
   readonly state: SyncState;
   readonly fleetHosts: ReadonlyArray<FleetHostConfig>;
+  readonly macFeedManifestExists?: boolean | undefined;
   readonly only: ReadonlySet<string> | null;
   readonly skipFleet: boolean;
   readonly force: boolean;
@@ -364,7 +358,7 @@ export function planFleetSync(input: {
   readonly matchesDesktopSource: (filePath: string) => boolean;
 }): FleetSyncPlan {
   const hosts: FleetHostPlan[] = input.fleetHosts.map((host) => {
-    if (host.delivery === "feed") {
+    if (host.delivery === "feed" && host.kind === "linux-x64-server") {
       return {
         host,
         decision: {
@@ -374,11 +368,16 @@ export function planFleetSync(input: {
         },
       };
     }
+    const isMacFeedHost = host.delivery === "feed" && host.kind === "macos-arm64-app";
     if (
       input.only &&
       !input.only.has(FLEET_ROLLOUT_TARGET_ID) &&
       !input.only.has("fleet") &&
-      !input.only.has(host.name)
+      !input.only.has(host.name) &&
+      !(
+        isMacFeedHost &&
+        (input.only.has("update-feed") || input.only.has("feed") || input.only.has("app"))
+      )
     ) {
       return { host, decision: { action: "skip", reason: "filtered" } };
     }
@@ -407,6 +406,9 @@ export function planFleetSync(input: {
     }
     if (input.force) {
       return { host, decision: { action: "build", reason: "forced", sinceSha: null } };
+    }
+    if (isMacFeedHost && input.macFeedManifestExists === false) {
+      return { host, decision: { action: "build", reason: "missing", sinceSha: null } };
     }
     const lastSha = input.state.fleetHosts?.[host.name]?.sha;
     if (!lastSha) {

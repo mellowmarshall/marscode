@@ -146,10 +146,24 @@ describe("fleet-deploy.json updateFeed and delivery config", () => {
         JSON.stringify({
           schema: 1,
           updateFeed: { dir: "/var/tmp/feed", url: "https://updates.example.test:8444" },
-          hosts: [{ name: "mac", ssh: "mac", kind: "macos-arm64-app", delivery: "feed" }],
+          hosts: [{ name: "mac", kind: "macos-arm64-app", delivery: "feed" }],
         }),
       ),
-    ).toThrow(/only supported for linux-x64-server/);
+    ).toThrow(/invalid ssh target/);
+
+    const macFeedConfig = parseFleetDeployConfig(
+      JSON.stringify({
+        schema: 1,
+        updateFeed: { dir: "/var/tmp/feed", url: "https://updates.example.test:8444" },
+        hosts: [{ name: "mac", ssh: "mac-host", kind: "macos-arm64-app", delivery: "feed" }],
+      }),
+    );
+    expect(macFeedConfig.hosts[0]).toMatchObject({
+      name: "mac",
+      ssh: "mac-host",
+      kind: "macos-arm64-app",
+      delivery: "feed",
+    });
   });
 
   it("round-trips updateFeed state through parseSyncState", () => {

@@ -20,9 +20,9 @@ import {
   assertValidVersion,
   buildLinuxActivateScript,
   buildLinuxStageProbeScript,
-  buildMacDeployScript,
   remotePathExpr,
 } from "./marscode-sync-fleet-scripts.ts";
+import { buildMacDeployScript } from "./marscode-sync-mac-script.ts";
 import {
   loadFleetDeployForSync,
   readFleetDeployConfig,

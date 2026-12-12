@@ -19,19 +19,24 @@ import {
   type FleetHostConfig,
   type FleetHostPlan,
   type FleetHostSyncRecord,
+  type UpdateFeedConfig,
 } from "./marscode-sync-fleet-config.ts";
 import { MOBILE_ANDROID_TARGET_ID } from "./marscode-sync-mobile-android-config.ts";
-import { UPDATE_FEED_TARGET_ID } from "./marscode-sync-update-feed.ts";
+import { newerNightlyVersion, UPDATE_FEED_TARGET_ID } from "./marscode-sync-update-feed.ts";
+import {
+  fetchAndPublishMacFeedFromHost,
+  parseMacFeedAnnouncement,
+} from "./marscode-sync-mac-feed.ts";
 import {
   assertValidSha,
   assertValidVersion,
   buildLinuxActivateScript,
   buildLinuxStageProbeScript,
-  buildMacDeployScript,
 } from "./marscode-sync-fleet-scripts.ts";
+import { buildMacDeployScript } from "./marscode-sync-mac-script.ts";
 import { runChecked, runCmd } from "./marscode-sync-install.ts";
 
-const SSH_COMMON_ARGS = [
+export const SSH_COMMON_ARGS = [
   "-o",
   "BatchMode=yes",
   "-o",
@@ -158,7 +163,9 @@ export function formatFleetDryRunLines(
     const deliveryTag = host.delivery === "feed" ? ", feed" : "";
     const desc =
       decision.action === "build"
-        ? `sync (${decision.reason})`
+        ? host.delivery === "feed"
+          ? `publish feed (${decision.reason})`
+          : `sync (${decision.reason})`
         : `skip (${decision.reason}${decision.detail ? `: ${decision.detail}` : ""})`;
     return `[dry-run] fleet ${host.name} (${host.kind}${deliveryTag}): ${desc}`;
   });
@@ -261,13 +268,16 @@ export function deployLinuxServerHost(input: {
   return parseRemoteOutcome(activate, version);
 }
 
-/** Triggers a local ARM64 build and idle-gated swap on a macOS host over SSH. */
+/** Triggers a local ARM64 build on a macOS host over SSH, publishing the update feed and optionally swapping in place. */
 export function deployMacAppHost(input: {
   readonly host: FleetHostConfig;
   readonly headSha: string;
   readonly version: string;
   readonly cwd: string;
+  readonly dataRoot?: string | undefined;
+  readonly updateFeed?: UpdateFeedConfig | undefined;
   readonly env: Readonly<Record<string, string>>;
+  readonly log?: ((message: string) => void) | undefined;
   readonly runner?: CommandRunner | undefined;
 }): FleetHostOutcome {
   const runner = input.runner ?? DEFAULT_RUNNER;
@@ -278,6 +288,8 @@ export function deployMacAppHost(input: {
     dataRoot: input.host.dataRoot ?? "~/.local/share/marscode-sync",
     appPath: input.host.appPath ?? "/Applications/T3 Code (Nightly).app",
     t3Home: input.host.t3Home ?? "~/.t3",
+    updateFeedUrl: input.updateFeed?.url,
+    delivery: input.host.delivery,
   });
   const res = runRemotePosixScript({
     runner,
@@ -287,6 +299,54 @@ export function deployMacAppHost(input: {
     env: input.env,
     timeoutMs: MAC_SSH_TIMEOUT_MS,
   });
+  if (res.status === 255) {
+    return { status: "unreachable", detail: res.stderr.trim() || "ssh connection failed" };
+  }
+  const announcement = input.updateFeed ? parseMacFeedAnnouncement(res.stdout) : undefined;
+  if (input.updateFeed && announcement) {
+    if (announcement.version !== input.version) {
+      return {
+        status: "failed",
+        detail: `macOS feed version mismatch (expected ${input.version}, got ${announcement.version})`,
+      };
+    }
+    const published = fetchAndPublishMacFeedFromHost({
+      sshTarget: input.host.ssh,
+      sshCommonArgs: SSH_COMMON_ARGS,
+      feedDir: input.updateFeed.dir,
+      keepReleases: input.updateFeed.keepReleases,
+      dataRoot: input.dataRoot ?? input.cwd,
+      headSha: input.headSha,
+      announcement,
+      cwd: input.cwd,
+      env: input.env,
+      runner,
+    });
+    input.log?.(
+      `marscode-sync: published macOS update feed ${published.version} at ${input.headSha.slice(0, 10)} (${input.updateFeed.url})`,
+    );
+    if (input.host.delivery === "feed") {
+      return res.status === 0
+        ? { status: "updated", version: published.version }
+        : {
+            status: "failed",
+            detail: `${res.stderr}\n${res.stdout}`.trim() || `remote script exited ${res.status}`,
+          };
+    }
+  }
+  if (input.host.delivery === "feed") {
+    const deferred = res.stdout
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .find((line) => line.startsWith("DEFERRED "));
+    if (res.status === 0 && deferred) {
+      return { status: "deferred", reason: deferred.slice("DEFERRED ".length) };
+    }
+    return {
+      status: "failed",
+      detail: `${res.stderr}\n${res.stdout}`.trim() || "remote macOS build did not emit MAC_FEED",
+    };
+  }
   return parseRemoteOutcome(res, input.version);
 }
 
@@ -298,9 +358,11 @@ export function runFleetSync(input: {
   readonly worktree: string;
   readonly dataRoot: string;
   readonly headSha: string;
+  readonly updateFeed?: UpdateFeedConfig | undefined;
   readonly previousArtifact?: FleetArtifactRecord | undefined;
   readonly prebuiltArtifact?: FleetArtifactRecord | undefined;
   readonly preferredVersion?: string | undefined;
+  readonly previousFeedVersion?: string | undefined;
   readonly env: Readonly<Record<string, string>>;
   readonly log: (message: string) => void;
   readonly warn: (message: string) => void;
@@ -340,7 +402,10 @@ export function runFleetSync(input: {
         headSha: input.headSha,
         runner,
       }),
-      previousVersion: input.previousArtifact?.version,
+      previousVersion: newerNightlyVersion(
+        input.previousFeedVersion,
+        input.previousArtifact?.version,
+      ),
       date: input.date ?? utcDate(),
       minSeq: input.date === undefined ? utcSecondsOfDay() : undefined,
     });
@@ -363,7 +428,10 @@ export function runFleetSync(input: {
               headSha: input.headSha,
               version: macVersion,
               cwd: sshCwd,
+              dataRoot: input.dataRoot,
+              updateFeed: input.updateFeed,
               env: input.env,
+              log: input.log,
               runner,
             });
     } catch (err) {
@@ -375,7 +443,8 @@ export function runFleetSync(input: {
 
     if (outcome.status === "updated") {
       input.onHostSynced(host.name, { sha: input.headSha, version: outcome.version });
-      input.log(`marscode-sync: fleet ${host.name} (${host.kind}): updated to ${outcome.version}`);
+      const verb = host.delivery === "feed" ? "published feed" : "updated to";
+      input.log(`marscode-sync: fleet ${host.name} (${host.kind}): ${verb} ${outcome.version}`);
     } else if (outcome.status === "deferred") {
       const emit = outcome.reason === "sync_locked" ? input.warn : input.log;
       emit(
