@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - The declared `ship_merge_gate` on the landing path, right before the merge.
+// oxlint-disable effecttsgo/node-builtin-import -- The declared `ship_merge_gate` on the landing path, right before the merge.
 import * as NodePath from "node:path";
 
 import { combinedOutput, runCiSteps } from "./ciSteps.ts";

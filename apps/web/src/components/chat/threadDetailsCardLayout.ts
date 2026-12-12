@@ -66,6 +66,7 @@ export function resolveThreadDetailsCardDensity(
 export function resolveThreadDetailsCardLayout({
   container,
   narrowestWidth = container.width,
+  width: defaultWidth = THREAD_DETAILS_CARD_DEFAULT_WIDTH,
   lane,
   frame,
   overlapsDetailsCard = false,
@@ -75,6 +76,8 @@ export function resolveThreadDetailsCardLayout({
   container: { width: number; height: number };
   // While a panel animates the container, the card fits only if it fits at both ends.
   narrowestWidth?: number;
+  /** The card's width when the user has not resized it. */
+  width?: number;
   lane: { padding: number; minChatWidth: number };
   frame: PreviewMiniPlayerFrame | null;
   overlapsDetailsCard?: boolean;
@@ -83,14 +86,12 @@ export function resolveThreadDetailsCardLayout({
 }) {
   const gap = THREAD_DETAILS_CARD_GAP;
   const requestedWidth =
-    preferredWidth === undefined
-      ? THREAD_DETAILS_CARD_DEFAULT_WIDTH
-      : clampThreadDetailsCardWidth(preferredWidth);
+    preferredWidth === undefined ? defaultWidth : clampThreadDetailsCardWidth(preferredWidth);
   // The transition ends are sampled once, so a resize mid-animation can leave them
   // wider than the container is now.
   const fitWidth = Math.min(narrowestWidth, container.width);
   const maxFittingWidth = resolveThreadDetailsCardMaxWidth({ fitWidth, lane });
-  const minRequiredWidth = Math.min(requestedWidth, THREAD_DETAILS_CARD_DEFAULT_WIDTH);
+  const minRequiredWidth = Math.min(requestedWidth, defaultWidth);
   if (maxFittingWidth < minRequiredWidth) return null;
   const width = Math.min(requestedWidth, maxFittingWidth);
   const x = container.width - width - gap;

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Pure Node guard-protocol package test.
+// oxlint-disable effecttsgo/node-builtin-import -- Pure Node guard-protocol package test.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

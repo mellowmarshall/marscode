@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Temp-directory filesystem fixtures for DevtoolsConfig and ReviewStats unit tests.
+// oxlint-disable effecttsgo/node-builtin-import -- Temp-directory filesystem fixtures for DevtoolsConfig and ReviewStats unit tests.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";

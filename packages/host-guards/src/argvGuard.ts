@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Command-line secret detection composing with @t3tools/guard-protocol redaction.
+// oxlint-disable effecttsgo/node-builtin-import -- Command-line secret detection composing with @t3tools/guard-protocol redaction.
 import * as NodePath from "node:path";
 import { redactArgvCommand } from "@t3tools/guard-protocol/redaction";
 

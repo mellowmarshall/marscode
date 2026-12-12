@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Standalone post-merge installer runs from extracted base tree without Effect/node_modules.
+// oxlint-disable effecttsgo/node-builtin-import -- Standalone post-merge installer runs from extracted base tree without Effect/node_modules.
 // Installs the playbook's design scan (packages/playbook/dist/pb_design_scan.mjs, the original
 // playbook's scan bundled into one file) at <prefix>/lib/playbook/pb_design_scan.mjs, the path
 // repos' design evidence runs directly. A file there that MarsCode did not write (another

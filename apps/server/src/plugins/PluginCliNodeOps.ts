@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Atomic Node CLI installation and removal execute direct filesystem swaps and smoke checks.
+// oxlint-disable effecttsgo/node-builtin-import -- Atomic Node CLI installation and removal execute direct filesystem swaps and smoke checks.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";

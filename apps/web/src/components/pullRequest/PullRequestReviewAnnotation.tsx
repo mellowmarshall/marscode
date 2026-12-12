@@ -24,16 +24,20 @@ import { RelativeTime } from "~/components/RelativeTime";
 import { m } from "~/i18n/messages";
 import { cn } from "~/lib/utils";
 import { markdownProseDirection } from "~/textDirection";
-import { SpeechTextField, TextFieldSpeechControls } from "~/speech/useTextFieldSpeech";
+import {
+  SpeechTextField,
+  TextFieldDictationCover,
+  TextFieldSpeechControls,
+} from "~/speech/useTextFieldSpeech";
 
 import { Button } from "../ui/button";
 import { toastManager } from "../ui/toast";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { PullRequestEditButton } from "./PullRequestEditButton";
 import { isCommentSubmitShortcut } from "../diffs/commentSubmitShortcut";
 import {
   editPullRequestThreadComment,
   mergePullRequestThreadComments,
+  trimCommentBody,
   visibleBody,
 } from "./pullRequestDetail.logic";
 import { PullRequestActorAvatar, PullRequestActorLabel } from "./pullRequestPresentation";
@@ -45,6 +49,7 @@ import {
   PullRequestMarkdownTextarea,
   type PullRequestCompletionScope,
 } from "./PullRequestMarkdownTextarea";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 interface UnsentReply {
   readonly text: string;
@@ -87,6 +92,7 @@ function submitKeys(input: {
     }
     if (event.key === "Escape" && input.onCancel) {
       event.preventDefault();
+      event.stopPropagation();
       input.onCancel();
     }
     if (isCommentSubmitShortcut(event, input.value, input.pending, input.allowEmpty)) {
@@ -185,38 +191,39 @@ export function InlineReviewThreads({
     authors.set(comment.author?.login ?? "ghost", comment.author);
   }
   if (authors.size === 0) authors.set("ghost", null);
-  const label = gt`${plural({ count: resolved.length }, { "=1": "Resolved conversation", other: part`${{ count: resolved.length }} resolved conversations` })}`;
+  const label = gt`${plural(
+    { count: resolved.length },
+    {
+      "=1": "Resolved conversation",
+      other: part`${{ count: resolved.length }} resolved conversations`,
+    },
+  )}`;
   return (
     <>
       {resolved.length > 0 ? (
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <button
-                type="button"
-                data-resolved-threads
-                aria-label={label}
-                aria-expanded={expanded}
-                // Sits on the commented line, which is the row above this annotation.
-                className="absolute right-3 bottom-full flex h-[var(--diffs-line-height,20px)] cursor-pointer items-center -space-x-1 rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-                contentEditable={false}
-                onPointerDown={(event) => event.stopPropagation()}
-                onClick={() =>
-                  setShown(new Set((expanded ? open : threads).map((thread) => thread.id)))
-                }
-              />
-            }
-          >
-            {[...authors].slice(0, 3).map(([login, author]) => (
-              <PullRequestActorAvatar
-                key={login}
-                actor={author}
-                className="ring-1 ring-background"
-              />
-            ))}
-          </TooltipTrigger>
-          <TooltipPopup side="left">{label}</TooltipPopup>
-        </Tooltip>
+        <SharedTooltipTrigger
+          render={
+            <button
+              type="button"
+              data-resolved-threads
+              aria-label={label}
+              aria-expanded={expanded}
+              // Sits on the commented line, which is the row above this annotation.
+              className="absolute right-3 bottom-full flex h-[var(--diffs-line-height,20px)] cursor-pointer items-center -space-x-1 rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+              contentEditable={false}
+              onPointerDown={(event) => event.stopPropagation()}
+              onClick={() =>
+                setShown(new Set((expanded ? open : threads).map((thread) => thread.id)))
+              }
+            />
+          }
+          label={label}
+          side="left"
+        >
+          {[...authors].slice(0, 3).map(([login, author]) => (
+            <PullRequestActorAvatar key={login} actor={author} className="ring-1 ring-background" />
+          ))}
+        </SharedTooltipTrigger>
       ) : null}
       {threads.map((thread) => renderThread(thread, thread.isResolved && !shown.has(thread.id)))}
     </>
@@ -325,7 +332,7 @@ export function ReviewThreadCard({
   };
 
   const send = async (text: string) => {
-    const trimmed = text.trim();
+    const trimmed = trimCommentBody(text);
     if (trimmed.length === 0 || pending || sendingRef.current) return;
     sendingRef.current = true;
     const result = await settlePromise(() => onReply(trimmed));
@@ -386,9 +393,19 @@ export function ReviewThreadCard({
             ? gt({ context: "review thread state" })`Resolved`
             : gt({ context: "review thread state" })`Open`}{" "}
           ·{" "}
-          {gt`${plural({ count: commentCount }, { one: part`${{ count: commentCount }} comment`, other: part`${{ count: commentCount }} comments` })}`}
+          {gt`${plural(
+            { count: commentCount },
+            {
+              one: part`${{ count: commentCount }} comment`,
+              other: part`${{ count: commentCount }} comments`,
+            },
+          )}`}
         </button>
-        {thread.isOutdated ? <span>outdated</span> : null}
+        {thread.isOutdated ? (
+          <span>
+            <T context="review thread state">Outdated</T>
+          </span>
+        ) : null}
         {onFix ? (
           <Button
             size="compact"
@@ -503,25 +520,27 @@ export function ReviewThreadCard({
               >
                 {(speech) => (
                   <div className="mt-2">
-                    <PullRequestMarkdownTextarea
-                      ref={replyRef}
-                      readOnly={speech.freezesEditor}
-                      autoFocus
-                      size="sm"
-                      completionScope={completionScope}
-                      value={reply}
-                      placeholder={gt({ context: "noun, placeholder" })`Reply`}
-                      aria-label={gt`Reply to this conversation`}
-                      onValueChange={setReply}
-                      onKeyDown={submitKeys({
-                        value: reply,
-                        pending,
-                        allowEmpty: speech.blocksSubmission,
-                        onSubmit: () => speech.submitAfterDictation((text) => void send(text)),
-                        onCancel: () =>
-                          speech.state.phase === "idle" ? setReplying(false) : speech.cancel(),
-                      })}
-                    />
+                    <TextFieldDictationCover speech={speech}>
+                      <PullRequestMarkdownTextarea
+                        ref={replyRef}
+                        readOnly={speech.freezesEditor}
+                        autoFocus
+                        size="sm"
+                        completionScope={completionScope}
+                        value={reply}
+                        placeholder={gt({ context: "noun, placeholder" })`Reply`}
+                        aria-label={gt`Reply to this conversation`}
+                        onValueChange={setReply}
+                        onKeyDown={submitKeys({
+                          value: reply,
+                          pending,
+                          allowEmpty: speech.blocksSubmission,
+                          onSubmit: () => speech.submitAfterDictation((text) => void send(text)),
+                          onCancel: () =>
+                            speech.state.phase === "idle" ? setReplying(false) : speech.cancel(),
+                        })}
+                      />
+                    </TextFieldDictationCover>
                     <div className="mt-2 flex flex-wrap items-center justify-end gap-2">
                       <TextFieldSpeechControls speech={speech} disabled={pending} />
                       <Button size="xs" variant="ghost" onClick={() => setReplying(false)}>

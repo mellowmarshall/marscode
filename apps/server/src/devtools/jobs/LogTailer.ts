@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalTimers:off globalDate:off - Adaptive fstat incremental log tailer with chunked async reads and event-loop yields.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-timers, effecttsgo/global-date -- Adaptive fstat incremental log tailer with chunked async reads and event-loop yields.
 import * as NodeFS from "node:fs";
 import * as NodeStringDecoder from "node:string_decoder";
 

@@ -82,29 +82,26 @@ export function useThreadFindHighlights(input: {
   readonly query: string;
   readonly activeRowId: string | null;
   readonly activeOccurrence: number;
+  readonly navigationId: number;
   readonly onActiveRange: (range: Range | null) => void;
 }): void {
-  const { container, query, activeRowId, activeOccurrence, onActiveRange } = input;
+  const { container, query, activeRowId, activeOccurrence, navigationId, onActiveRange } = input;
 
-  const rangesRef = useRef<readonly ThreadFindRange[]>([]);
   const paintRef = useRef<ReturnType<typeof makeThreadFindHighlightPainter> | null>(null);
   // The observer repaints with whichever match is selected when text changes.
-  const readSelection = useEffectEvent(() => ({ activeRowId, activeOccurrence, onActiveRange }));
+  const readSelection = useEffectEvent(() => ({
+    activeRowId,
+    activeOccurrence,
+    navigationId,
+    onActiveRange,
+  }));
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- paints CSS Highlight ranges for the query, repainting on DOM mutations, and clears them on cleanup
   useEffect(() => {
-    if (typeof CSS === "undefined" || !CSS.highlights || typeof Highlight === "undefined") {
+    const view = container?.ownerDocument.defaultView;
+    const highlights = view?.CSS.highlights;
+    if (!container || !query || !highlights || !view?.Highlight) {
       readSelection().onActiveRange(null);
-      return;
-    }
-    const clearHighlights = () => {
-      CSS.highlights.delete(THREAD_FIND_HIGHLIGHT_NAME);
-      CSS.highlights.delete(THREAD_FIND_ACTIVE_HIGHLIGHT_NAME);
-    };
-    rangesRef.current = [];
-    if (!container || query.length === 0) {
-      readSelection().onActiveRange(null);
-      clearHighlights();
       return;
     }
 
@@ -128,7 +125,6 @@ export function useThreadFindHighlights(input: {
         for (const match of matches) ranges.push(match);
       }
       for (const row of cache.keys()) if (!rows.has(row)) cache.delete(row);
-      rangesRef.current = ranges;
       paint.update(cache, ranges, readSelection());
     };
     let frame: number | null = null;
@@ -185,8 +181,8 @@ export function useThreadFindHighlights(input: {
       if (frame !== null) cancelAnimationFrame(frame);
       cache.clear();
       paintRef.current = null;
-      rangesRef.current = [];
-      clearHighlights();
+      highlights.delete(THREAD_FIND_HIGHLIGHT_NAME);
+      highlights.delete(THREAD_FIND_ACTIVE_HIGHLIGHT_NAME);
     };
   }, [container, query]);
 
@@ -197,14 +193,15 @@ export function useThreadFindHighlights(input: {
     paintRef.current?.select({
       activeRowId,
       activeOccurrence,
+      navigationId,
       onActiveRange: readSelection().onActiveRange,
     });
-  }, [activeOccurrence, activeRowId]);
+  }, [activeOccurrence, activeRowId, navigationId]);
 }
 
 type ThreadFindSelection = Pick<
   Parameters<typeof useThreadFindHighlights>[0],
-  "activeRowId" | "activeOccurrence" | "onActiveRange"
+  "activeRowId" | "activeOccurrence" | "navigationId" | "onActiveRange"
 >;
 
 interface TextRun {
@@ -320,14 +317,17 @@ function matchesInZone(
 }
 
 function makeThreadFindHighlightPainter(container: HTMLElement) {
-  const inactive = new Highlight();
-  const active = new Highlight();
+  const view = container.ownerDocument.defaultView ?? window;
+  const inactive = new view.Highlight();
+  const active = new view.Highlight();
   const zoned = new Set<Range>();
   const windows = new Map<Element, Set<Range>>();
   const rangesByRow = new Map<string, Range[]>();
   let selected: Range | null = null;
-  CSS.highlights.set(THREAD_FIND_HIGHLIGHT_NAME, inactive);
-  CSS.highlights.set(THREAD_FIND_ACTIVE_HIGHLIGHT_NAME, active);
+  const opened = new WeakSet<Element>();
+  let shownKey: string | null = null;
+  view.CSS.highlights.set(THREAD_FIND_HIGHLIGHT_NAME, inactive);
+  view.CSS.highlights.set(THREAD_FIND_ACTIVE_HIGHLIGHT_NAME, active);
   const show = (range: Range) => {
     zoned.add(range);
     if (range !== selected && foldsHiding(range, container).length === 0) inactive.add(range);
@@ -364,10 +364,22 @@ function makeThreadFindHighlightPainter(container: HTMLElement) {
     selected = next;
     active.clear();
     if (next) inactive.delete(next);
-    if (next && revealFolded(next, container)) {
+    const key = `${selection.navigationId}:${selection.activeRowId}:${selection.activeOccurrence}`;
+    const folds = next ? foldsHiding(next, container) : [];
+    // Once the selected match is shown, only folds find never opened (a row that folds itself
+    // after mounting) open again; one the user closes stays closed until the next navigation.
+    for (const fold of folds) {
+      if (shownKey === key && opened.has(fold)) continue;
+      opened.add(fold);
+      fold.dispatchEvent(new Event("beforematch"));
+    }
+    if (folds.length > 0) {
       selection.onActiveRange(null);
     } else {
-      if (next) active.add(next);
+      if (next) {
+        active.add(next);
+        shownKey = key;
+      }
       selection.onActiveRange(next);
     }
   };

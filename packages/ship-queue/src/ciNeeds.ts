@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - CI needs evaluator: Playwright lockfile/fixture filter + waiver, compose services, and dynamic ship_ci_needs.
+// oxlint-disable effecttsgo/node-builtin-import -- CI needs evaluator: Playwright lockfile/fixture filter + waiver, compose services, and dynamic ship_ci_needs.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

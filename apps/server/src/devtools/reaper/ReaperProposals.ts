@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Pending agent-proposed reaper rules, stored beside the reaper stamps and accepted into policy.toml.
+// oxlint-disable effecttsgo/node-builtin-import -- Pending agent-proposed reaper rules, stored beside the reaper stamps and accepted into policy.toml.
 import * as NodeCrypto from "node:crypto";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

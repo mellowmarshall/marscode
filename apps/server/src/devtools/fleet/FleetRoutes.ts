@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off - Native HTTP route dispatcher for `/api/devtools/devdeck/*` and `/api/devtools/fleet/self`.
 import type { NativeFleetService } from "./NativeFleetService.ts";
 
 export interface NativeFleetHttpResult {

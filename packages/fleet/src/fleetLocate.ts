@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - headless CLI library on node:* builtins only.
+// oxlint-disable effecttsgo/node-builtin-import -- headless CLI library on node:* builtins only.
 /**
  * Where a repo's fleet shape is: the file its playbook.json declares
  * (`contracts.fleet.file`), else a usual place.

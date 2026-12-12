@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off - Deny-by-default repo administration in managed orgs: a short allowlist of gh repo subcommands and gh api write paths.
 import { readBodyField, type GhApiBody } from "./ghApiArgs.ts";
 import { resolveEnvGhRepoSlug } from "./ghArgParse.ts";
 import type { HostGuardsConfig } from "./hostConfig.ts";

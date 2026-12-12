@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Pass-record store: records complete CI/merge/deploy passes keyed by git tree hash.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- Pass-record store: records complete CI/merge/deploy passes keyed by git tree hash.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 

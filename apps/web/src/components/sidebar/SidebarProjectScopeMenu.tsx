@@ -1,4 +1,5 @@
 import { Combobox as ComboboxPrimitive } from "@base-ui/react/combobox";
+import { groupIconFallbacks } from "@t3tools/client-runtime/state/project-grouping";
 import type {
   EnvironmentId,
   EnvironmentMachineKind,
@@ -259,13 +260,24 @@ export function SidebarProjectScopeMenu({
                   index === 0 ? "flex" : "-ml-1 flex rounded-[25%] bg-sidebar ring-2 ring-sidebar"
                 }
               >
-                <ProjectFavicon project={project} className="size-3.5" />
+                <ProjectFavicon
+                  project={project}
+                  fallbackProjects={groupIconFallbacks(project.memberProjects, project)}
+                  className="size-3.5"
+                />
               </span>
             ))}
           </span>
         ) : scopedProjectGroups[0] ? (
           <span className="flex shrink-0">
-            <ProjectFavicon project={scopedProjectGroups[0]} className="size-4" />
+            <ProjectFavicon
+              project={scopedProjectGroups[0]}
+              fallbackProjects={groupIconFallbacks(
+                scopedProjectGroups[0].memberProjects,
+                scopedProjectGroups[0],
+              )}
+              className="size-4"
+            />
           </span>
         ) : (
           <FolderIcon className="size-4" />
@@ -277,7 +289,7 @@ export function SidebarProjectScopeMenu({
         collisionAvoidance={{ side: "flip", align: "shift" }}
         className="w-[min(18rem,var(--available-width))] overflow-hidden"
         finalFocus={(closeType) => closeType === "keyboard"}
-        render={<TooltipScrollDismissArea />}
+        render={<TooltipScrollDismissArea holdPositionOnExit />}
       >
         <ComboboxSearchInput
           aria-label={gt`Search projects`}
@@ -369,7 +381,12 @@ export function SidebarProjectScopeMenu({
               >
                 <ProjectScopeRowIcon isSelected={isSelected}>
                   {project ? (
-                    <ProjectFavicon project={project} className="size-4 shrink-0" defer />
+                    <ProjectFavicon
+                      project={project}
+                      fallbackProjects={groupIconFallbacks(project.memberProjects, project)}
+                      className="size-4 shrink-0"
+                      defer
+                    />
                   ) : (
                     <FolderIcon className="size-4 shrink-0" />
                   )}

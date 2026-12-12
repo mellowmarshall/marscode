@@ -14,6 +14,7 @@ import {
   SKILL_TRAILING_BOUNDARY,
 } from "@t3tools/shared/composerInlineTokens";
 import { SCRIPT_PUNCTUATION } from "@t3tools/shared/markdownLinks";
+import { routineSpan } from "@t3tools/shared/routineSpan";
 
 const FRONTMATTER_PATTERN = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/;
 const HAS_SKILL_MENTION_PATTERN = new RegExp(SKILL_MENTION_PATTERN.source, "u");
@@ -153,7 +154,7 @@ const discoverSkillsInRoot = Effect.fn("discoverCursorSkillsInRoot")(function* (
   input.scannedRoots.add(rootDirectory);
   const visitedDirectories = new Set<string>();
 
-  const visit = Effect.fn("visitCursorSkillDirectory")(function* (
+  const visit = Effect.fn("visitCursorSkillDirectory", { attributes: routineSpan })(function* (
     directory: string,
     depth: number,
   ): Effect.fn.Return<void, never> {

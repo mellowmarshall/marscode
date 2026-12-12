@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - `house secret-scan BASE TIP`: gitleaks over a commit range with the base's rules, and the declared ship_secret_scan step.
+// oxlint-disable effecttsgo/node-builtin-import -- `house secret-scan BASE TIP`: gitleaks over a commit range with the base's rules, and the declared ship_secret_scan step.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

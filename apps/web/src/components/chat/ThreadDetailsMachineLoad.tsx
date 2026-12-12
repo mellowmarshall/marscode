@@ -10,15 +10,14 @@ import { useGT, plural, part } from "gt-react";
 import { use, useState, useSyncExternalStore } from "react";
 
 import { formatBytes } from "../../lib/formatBytes";
-import { useServerConfigs } from "../../state/entities";
-import { environmentPresentations } from "../../state/presentation";
+import { environmentHostPressureAtom, environmentPresentations } from "../../state/presentation";
 import { serverEnvironment } from "../../state/server";
+import { HiddenThreadContext } from "./backgroundThread";
 import {
   type HostStorageSummary,
   percentOf,
   summarizeHostStorage,
 } from "./ThreadDetailsMachineLoad.logic";
-import { HiddenThreadContext } from "./backgroundThread";
 import { ThreadDetailsSection } from "./ThreadDetailsSection";
 import { UsageRow, type UsageTone } from "./ThreadDetailsUsage";
 
@@ -75,7 +74,13 @@ function DiskTooltip({
   let summaryHeadline: string;
   let summaryDetail: string;
   if (diskCount > 1) {
-    summaryHeadline = gt`${{ free: totalFree }} free across ${plural({ count: diskCount }, { one: part`${{ count: diskCount }} disk`, other: part`${{ count: diskCount }} disks` })}`;
+    summaryHeadline = gt`${{ free: totalFree }} free across ${plural(
+      { count: diskCount },
+      {
+        one: part`${{ count: diskCount }} disk`,
+        other: part`${{ count: diskCount }} disks`,
+      },
+    )}`;
     summaryDetail = gt`${{ used: totalUsed }} / ${{ total: totalCapacity }} used (${{ percent: storage.allUsedPercent }}%)`;
   } else if (singleDiskMatchesGauge) {
     summaryHeadline = gt`${{ free: totalFree }} free of ${{ total: totalCapacity }}`;
@@ -158,7 +163,9 @@ export function ThreadDetailsMachineLoad({
       ? serverEnvironment.liveHostResources({ environmentId, input: {} })
       : IDLE_HOST_RESOURCES_ATOM,
   );
-  const pressure = useServerConfigs().get(environmentId)?.hostPressure;
+  const pressure = useAtomValue(environmentHostPressureAtom, (pressures) =>
+    pressures.get(environmentId),
+  );
   const connected = useAtomValue(
     environmentPresentations.presentationsAtom,
     (presentations) => presentations.get(environmentId)?.connection.phase === "connected",
@@ -182,6 +189,7 @@ export function ThreadDetailsMachineLoad({
       headingId="thread-details-machine-load-heading"
       title={gt`Machine load`}
       showHeading={false}
+      data-thread-details-compact-rows
     >
       <div className="grid grid-cols-[auto_minmax(1.5rem,1fr)_auto] gap-x-3 text-xs">
         <UsageRow
@@ -197,7 +205,13 @@ export function ThreadDetailsMachineLoad({
           tooltip={
             <span className="text-foreground">
               {cpuTone === null
-                ? gt`${plural({ count: snapshot.cpuCount }, { one: part`${{ count: snapshot.cpuCount }} CPU`, other: part`${{ count: snapshot.cpuCount }} CPUs` })}`
+                ? gt`${plural(
+                    { count: snapshot.cpuCount },
+                    {
+                      one: part`${{ count: snapshot.cpuCount }} CPU`,
+                      other: part`${{ count: snapshot.cpuCount }} CPUs`,
+                    },
+                  )}`
                 : gt`Work waits for a free CPU or for the disk, so agents run slowly.`}
             </span>
           }

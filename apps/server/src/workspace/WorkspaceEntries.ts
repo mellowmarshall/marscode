@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off
+// oxlint-disable effecttsgo/node-builtin-import -- listing needs Dirents from readdir and Promise-based stat/realpath inside async scans
 import * as NodeFSP from "node:fs/promises";
 
 import * as Clock from "effect/Clock";
@@ -25,8 +25,8 @@ import type {
   ProjectSearchEntriesResult,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import { isExplicitRelativePath, isWindowsAbsolutePath } from "@t3tools/shared/path";
-import { normalizeSearchQuery } from "@t3tools/shared/searchRanking";
+import { isExplicitRelativePath, isNetworkPath, isWindowsAbsolutePath } from "@t3tools/shared/path";
+import { normalizeSearchQuery, PATH_QUERY_PREFIX_PATTERN } from "@t3tools/shared/searchRanking";
 
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
@@ -319,7 +319,7 @@ export const make = Effect.gen(function* () {
     function* (input) {
       const normalizedCwd = yield* normalizeWorkspaceRoot(input.cwd);
       const normalizedQuery = normalizeSearchQuery(input.query, {
-        trimLeadingPattern: /^[@./]+/,
+        trimLeadingPattern: PATH_QUERY_PREFIX_PATTERN,
       });
       const indexKey = WorkspaceSearchIndex.workspaceSearchIndexKey(normalizedCwd, "paths");
       markSearched(indexKey, yield* Clock.currentTimeMillis);
@@ -401,14 +401,15 @@ export const make = Effect.gen(function* () {
         ? []
         : [relativeRoot.split(path.sep).join("/")];
     });
-    const matches = yield* Effect.promise(() =>
-      Promise.all(
-        worktreeRoots.map(async (relativeRoot) => {
+    const matches = yield* Effect.forEach(
+      worktreeRoots,
+      (relativeRoot) =>
+        Effect.promise(async () => {
           const candidate = `${relativeRoot}/${relativePath}`;
           const stat = await NodeFSP.stat(path.join(realCwd, candidate)).catch(() => null);
           return stat?.isFile() ? candidate : null;
         }),
-      ),
+      { concurrency: "unbounded" },
     );
     return matches
       .filter((candidate) => candidate !== null)
@@ -451,18 +452,6 @@ export const make = Effect.gen(function* () {
         const { entries, throughSymlink, nestedGitRoots } = yield* Effect.tryPromise({
           try: async () => {
             const root = await NodeFSP.realpath(normalizedCwd);
-            const directory = await NodeFSP.realpath(target.absolutePath);
-            const relative = path.relative(root, directory);
-            if (
-              relative === ".." ||
-              relative.startsWith(`..${path.sep}`) ||
-              path.isAbsolute(relative) ||
-              relative.split(path.sep).includes(".git") ||
-              target.relativePath.split("/").includes(".git")
-            ) {
-              throw new Error("Directory must be inside the workspace and outside .git.");
-            }
-            const children = await NodeFSP.readdir(directory, { withFileTypes: true });
             const isSameOrInside = (parent: string, child: string) => {
               const relativeChild = path.relative(parent, child);
               return (
@@ -471,6 +460,18 @@ export const make = Effect.gen(function* () {
                 !path.isAbsolute(relativeChild)
               );
             };
+            // `filesystem:read` covers the whole OS account, so links may lead out of the
+            // root, but not onto a share: Windows signs in to it with the user's credentials.
+            const isListable = (resolved: string) =>
+              isSameOrInside(root, resolved)
+                ? !path.relative(root, resolved).split(path.sep).includes(".git")
+                : !isNetworkPath(resolved) && !resolved.split(path.sep).includes(".git");
+            const directory = await NodeFSP.realpath(target.absolutePath);
+            const relative = path.relative(root, directory);
+            if (!isListable(directory) || target.relativePath.split("/").includes(".git")) {
+              throw new Error("Directory must not be a network share or inside .git.");
+            }
+            const children = await NodeFSP.readdir(directory, { withFileTypes: true });
             // Reject canonical ancestors so "Expand all folders" cannot follow a cycle.
             let visitedFolders: Promise<ReadonlyArray<string>> | undefined;
             const loadVisitedFolders = () =>
@@ -489,13 +490,7 @@ export const make = Effect.gen(function* () {
               const resolved = await NodeFSP.realpath(path.join(directory, name)).catch(
                 () => undefined,
               );
-              if (
-                resolved === undefined ||
-                !isSameOrInside(root, resolved) ||
-                path.relative(root, resolved).split(path.sep).includes(".git")
-              ) {
-                return undefined;
-              }
+              if (resolved === undefined || !isListable(resolved)) return undefined;
               const stat = await NodeFSP.stat(resolved).catch(() => undefined);
               if (stat?.isFile()) return "file";
               if (!stat?.isDirectory()) return undefined;
@@ -508,6 +503,7 @@ export const make = Effect.gen(function* () {
             const kinds: Array<ProjectEntry["kind"] | undefined> = [];
             for (let offset = 0; offset < children.length; offset += SYMLINK_RESOLVE_BATCH_SIZE) {
               kinds.push(
+                // oxlint-disable-next-line effecttsgo/promise-all-in-effect -- already batched; resolveSymlinkKind shares this async function's memoized realpaths
                 ...(await Promise.all(
                   children
                     .slice(offset, offset + SYMLINK_RESOLVE_BATCH_SIZE)
@@ -697,6 +693,32 @@ export const make = Effect.gen(function* () {
     "WorkspaceEntries.listIgnoredFiles",
   )(function* (input) {
     const normalizedCwd = yield* normalizeWorkspaceRoot(input.cwd);
+    // Filter while streaming so files past any output size stay reachable by search,
+    // and keep only the first paths in sort order to bound memory.
+    const query = input.query?.toLowerCase() ?? "";
+    let paths: Array<string> = [];
+    let truncated = false;
+    let pending = Buffer.alloc(0);
+    const keepSmallest = () => {
+      paths = paths.toSorted();
+      if (paths.length > IGNORED_FILES_LIMIT) {
+        truncated = true;
+        paths = paths.slice(0, IGNORED_FILES_LIMIT);
+      }
+    };
+    const onStdoutChunk = (chunk: Uint8Array) => {
+      const buffer = pending.length === 0 ? Buffer.from(chunk) : Buffer.concat([pending, chunk]);
+      let start = 0;
+      for (let end = buffer.indexOf(0); end !== -1; end = buffer.indexOf(0, start)) {
+        const entry = buffer.toString("utf8", start, end);
+        start = end + 1;
+        if (entry.length > 0 && !entry.endsWith("/") && entry.toLowerCase().includes(query)) {
+          paths.push(entry);
+          if (paths.length > IGNORED_FILES_LIMIT * 4) keepSmallest();
+        }
+      }
+      pending = buffer.subarray(start);
+    };
     // `--directory` reports a folder holding nothing but ignored files as one
     // `name/` entry, which is how `node_modules` and build output drop out.
     const result = yield* vcsProcess
@@ -717,32 +739,28 @@ export const make = Effect.gen(function* () {
         cwd: normalizedCwd,
         allowNonZeroExit: true,
         timeoutMs: 10_000,
-        maxOutputBytes: 4 * 1024 * 1024,
+        maxOutputBytes: 1,
+        outputMode: "truncate",
+        onStdoutChunk,
       })
       .pipe(Effect.orElseSucceed(() => undefined));
     if (!result || result.exitCode !== 0) return { files: [], truncated: false };
-    // Filter before the cap so files sorting past it stay reachable by search.
-    const query = input.query?.toLowerCase() ?? "";
-    const paths = result.stdout
-      .split("\0")
-      .filter(
-        (entry) => entry.length > 0 && !entry.endsWith("/") && entry.toLowerCase().includes(query),
-      )
-      .toSorted();
-    const files = yield* Effect.promise(() =>
-      Promise.all(
-        paths.slice(0, IGNORED_FILES_LIMIT).map(async (relativePath) => {
-          // lstat: a symlink usually points outside the workspace, where reads refuse to go.
+    keepSmallest();
+    const files = yield* Effect.forEach(
+      paths,
+      (relativePath) =>
+        Effect.promise(async () => {
+          // lstat: following a link could stall on a slow or remote target.
           const stat = await NodeFSP.lstat(path.join(normalizedCwd, relativePath)).catch(
             () => null,
           );
           return stat?.isFile() ? { path: relativePath, byteLength: stat.size } : null;
         }),
-      ),
+      { concurrency: "unbounded" },
     );
     return {
       files: files.filter((file) => file !== null),
-      truncated: paths.length > IGNORED_FILES_LIMIT,
+      truncated,
     };
   });
 

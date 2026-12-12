@@ -9,6 +9,7 @@ import {
 } from "@t3tools/client-runtime/work-log/presentation";
 import { resolveWorkGroupScrollAnchor } from "@t3tools/client-runtime/work-log/scroll-anchor";
 import { useAssetUrls } from "~/assets/assetUrls";
+import { useStableCallback } from "~/hooks/useStableCallback";
 import { observeResize } from "~/lib/observeResize";
 import { tickTextContent } from "~/lib/tickTextContent";
 import { observeVisibleAnimation } from "../../lib/visibleAnimation";
@@ -17,6 +18,7 @@ import { memo, use, useLayoutEffect, useRef, useState, type ReactNode } from "re
 import { LegendList, type LegendListRef } from "@legendapp/list/react";
 import { workEntryDisplayIndicatesToolFailure } from "../../session-logic";
 import ChatMarkdown from "../ChatMarkdown";
+import { escapeAsterisksOutsideMath } from "~/markdown/wordsHast";
 import { assetMediaActionsSource } from "./ChatMarkdownMedia";
 import { Minimize2Icon, XIcon } from "lucide-react";
 import { Button } from "../ui/button";
@@ -57,8 +59,8 @@ import {
   SimpleWorkEntryRow,
 } from "./TimelineWorkEntryRow";
 import {
+  sliceThoughtPreviewSource,
   thoughtPreviewMarkdown,
-  THOUGHT_PREVIEW_SOURCE_MAX_LENGTH,
   toolGroupSummaryIconName,
   workEntryIconName,
 } from "./TimelineWorkEntryRow.logic";
@@ -67,19 +69,16 @@ import { useMcpServerIcon } from "./McpServerIconsContext";
 
 export const WorkGroupSection = memo(function WorkGroupSection({
   anchorKey,
-  disclosureAnchorKey = anchorKey,
   groupedEntries,
   isExpandedToolGroup,
   displayLabel,
 }: {
   anchorKey: string;
-  disclosureAnchorKey?: string;
   groupedEntries: Extract<MessagesTimelineRow, { kind: "work" }>["groupedEntries"];
   isExpandedToolGroup: boolean;
   displayLabel?: string | undefined;
 }) {
-  const { workspaceRoot, routeThreadKey, onToggleWorkEntry, onWorkEntryContentReady } =
-    use(TimelineRowCtx);
+  const { workspaceRoot, routeThreadKey } = use(TimelineRowCtx);
   const gt = useGT();
   const nonEmptyEntries = groupedEntries.filter(
     (entry) => entry.itemType !== "reasoning" || workEntryIsVisibleInGroup(entry),
@@ -94,7 +93,6 @@ export const WorkGroupSection = memo(function WorkGroupSection({
       <ExpandedWorkGroupEntries
         key={`${routeThreadKey}:${anchorKey}`}
         anchorKey={anchorKey}
-        disclosureAnchorKey={disclosureAnchorKey}
         entries={nonEmptyEntries}
         groupedEntries={groupedEntries}
         workspaceRoot={workspaceRoot}
@@ -110,10 +108,7 @@ export const WorkGroupSection = memo(function WorkGroupSection({
           workEntry={workEntry}
           workspaceRoot={workspaceRoot}
           displayLabel={displayLabel}
-          onToggleEntry={(collapsed) =>
-            onToggleWorkEntry(disclosureAnchorKey, collapsed, workEntry.id)
-          }
-          onContentReady={() => onWorkEntryContentReady?.(disclosureAnchorKey, workEntry.id)}
+          groupAnchorKey={anchorKey}
         />
       ))}
     </section>
@@ -130,7 +125,9 @@ function WorkingTimer({ createdAt }: { createdAt: string }) {
   );
 }
 
-const compactWorkEntryHeight = 24;
+const groupedWorkEntryHeight = 28;
+const workGroupOverflowAllowance = 2 * groupedWorkEntryHeight;
+const workGroupOverflowAllowanceVar = "--work-group-overflow-allowance";
 
 // The thumbnail strip below the group is its own virtualized row, so the gallery an expanded
 // entry opens is built from the same entries rather than from the strip's mounted images.
@@ -179,22 +176,16 @@ function useWorkGroupViewedImages(
 
 function ExpandedWorkGroupEntries({
   anchorKey,
-  disclosureAnchorKey,
   entries,
   groupedEntries,
   workspaceRoot,
 }: {
   anchorKey: string;
-  disclosureAnchorKey: string;
   entries: TimelineWorkEntry[];
   groupedEntries: ReadonlyArray<TimelineWorkEntry>;
   workspaceRoot: string | undefined;
 }) {
-  const {
-    workGroupViewState: viewState,
-    onToggleWorkEntry,
-    onWorkEntryContentReady,
-  } = use(TimelineRowCtx);
+  const { workGroupViewState: viewState, onToggleWorkEntry } = use(TimelineRowCtx);
   const gt = useGT();
   const [initialScrollIndex] = useState(() =>
     resolveWorkGroupScrollIndex(entries, viewState.scrollPositions.get(anchorKey)),
@@ -219,11 +210,9 @@ function ExpandedWorkGroupEntries({
   const groupView = {
     state: viewState,
     viewedImages,
-    onToggleEntry: (collapsed: boolean, entryId: string) =>
-      onToggleWorkEntry(disclosureAnchorKey, collapsed, entryId),
-    onContentReady: (entryId: string) => onWorkEntryContentReady?.(disclosureAnchorKey, entryId),
+    onToggleEntry: () => onToggleWorkEntry(anchorKey),
   };
-  const updateScrollFades = () => {
+  const updateScrollFades = useStableCallback(() => {
     const element = listRef.current?.getScrollableNode();
     if (!element) return;
     const distanceFromEnd = element.scrollHeight - element.clientHeight - element.scrollTop;
@@ -237,7 +226,7 @@ function ExpandedWorkGroupEntries({
         ? previous
         : { top, bottom, viewportHeight },
     );
-  };
+  });
 
   const handleScroll = () => {
     const state = listRef.current?.getState();
@@ -268,17 +257,36 @@ function ExpandedWorkGroupEntries({
     setRestoringPosition(false);
   };
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- observes the list scroller and its content with ResizeObserver to update scroll fades
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- measures the list and its content to set the height limit and scroll fades
   useLayoutEffect(() => {
     const element = listRef.current?.getScrollableNode();
     if (!element) return;
-    updateScrollFades();
+    let hasAllowance = false;
+    const setAllowance = (allowed: boolean) => {
+      hasAllowance = allowed;
+      element.style.setProperty(
+        workGroupOverflowAllowanceVar,
+        `${allowed ? workGroupOverflowAllowance : 0}px`,
+      );
+    };
+    const overflow = () => element.scrollHeight - element.clientHeight;
+    const updateLayout = () => {
+      // Fractional zoom can round scrollHeight 1px above clientHeight on content that fits.
+      if (!hasAllowance && overflow() <= workGroupOverflowAllowance - 1) setAllowance(true);
+      // Content can measure taller with the allowance than without it, so it is checked once
+      // applied; otherwise each resize it causes would undo it and the list would never settle.
+      if (hasAllowance && overflow() > 1) setAllowance(false);
+      updateScrollFades();
+    };
+    updateLayout();
     const content = element.firstElementChild;
-    return observeResize(content ? [element, content] : element, updateScrollFades);
+    return observeResize(content ? [element, content] : element, updateLayout);
   }, [updateScrollFades]);
 
   const renderEntry = ({ item }: { item: TimelineWorkEntry }) => (
-    <SimpleWorkEntryRow key={item.id} workEntry={item} workspaceRoot={workspaceRoot} />
+    <div className="min-h-7">
+      <SimpleWorkEntryRow key={item.id} workEntry={item} workspaceRoot={workspaceRoot} />
+    </div>
   );
 
   const updateExpandedContentHeight = () => {
@@ -288,7 +296,7 @@ function ExpandedWorkGroupEntries({
       if (state?.indexByKey(entryId) === undefined) continue;
       height += Math.max(
         0,
-        (state.sizes.get(entryId) ?? compactWorkEntryHeight) - compactWorkEntryHeight,
+        (state.sizes.get(entryId) ?? groupedWorkEntryHeight) - groupedWorkEntryHeight,
       );
     }
     setExpandedContentHeight(height);
@@ -306,7 +314,7 @@ function ExpandedWorkGroupEntries({
           extraData={workspaceRoot}
           keyExtractor={workEntryKey}
           renderItem={renderEntry}
-          estimatedItemSize={compactWorkEntryHeight}
+          estimatedItemSize={groupedWorkEntryHeight}
           drawDistance={240}
           recycleItems
           {...(initialScrollIndex ? { initialScrollIndex } : {})}
@@ -328,7 +336,9 @@ function ExpandedWorkGroupEntries({
           role="region"
           aria-label={gt`Tool calls`}
           data-tool-group-scroll
-          style={{ maxHeight: `calc(min(18rem, 50dvh) + ${expandedContentHeight}px)` }}
+          style={{
+            maxHeight: `calc(min(18rem, 50dvh) + ${expandedContentHeight}px + var(${workGroupOverflowAllowanceVar}, 0px))`,
+          }}
           className={cn(
             "scrollbar-gutter-stable scroll-py-6 overflow-x-hidden rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70",
             getVirtualizedScrollFadeClassName(fades),
@@ -609,8 +619,12 @@ export function LiveWorkEntryTimelineRow({
   const serverIcon = useMcpServerIcon(row.entry.toolSource?.key);
   const gt = useGT();
   const m = useMessages();
-  const threadTarget = useThreadReadTarget(row.entry, ctx.activeThreadEnvironmentId);
-  const label = liveWorkEntryLabel(row.entry, ctx.workspaceRoot, row.active, m);
+  const threadTarget = useThreadReadTarget(
+    row.entry,
+    ctx.activeThreadEnvironmentId,
+    ctx.threadRef !== null,
+  );
+  const label = liveWorkEntryLabel(row.entry, ctx.workspaceRoot, row.active, m, ctx.windowsHost);
   const threadLabel = threadReadLabel(label, row.entry, threadTarget, m);
 
   const item = row.entry.projectedItem?.item;
@@ -621,7 +635,7 @@ export function LiveWorkEntryTimelineRow({
   const failed = workEntryDisplayIndicatesToolFailure(row.entry);
   const thoughtLine =
     row.thought && !row.expanded
-      ? liveThoughtLine((row.thought.detail ?? "").slice(0, THOUGHT_PREVIEW_SOURCE_MAX_LENGTH))
+      ? liveThoughtLine(sliceThoughtPreviewSource(row.thought.detail ?? ""))
       : "";
   const thoughtIsStatus = thoughtLine !== "" && row.entry === row.thought;
 
@@ -656,7 +670,7 @@ export function LiveWorkEntryTimelineRow({
             <span className="line-clamp-4">
               <ChatMarkdown
                 inline
-                text={thoughtLine}
+                text={escapeAsterisksOutsideMath(thoughtLine)}
                 cwd={ctx.markdownCwd}
                 parseRawHtml={false}
                 extensions={thoughtPreviewMarkdown(gt`Thought`)}
@@ -677,7 +691,7 @@ export function LiveWorkEntryTimelineRow({
           ) : row.entry.itemType === "reasoning" ? (
             <ChatMarkdown
               inline
-              text={(row.entry.detail ?? label).slice(0, THOUGHT_PREVIEW_SOURCE_MAX_LENGTH)}
+              text={sliceThoughtPreviewSource(row.entry.detail ?? label)}
               cwd={ctx.markdownCwd}
               parseRawHtml={false}
               extensions={
@@ -687,11 +701,7 @@ export function LiveWorkEntryTimelineRow({
               }
             />
           ) : threadLabel ? (
-            <ThreadReadLabel
-              label={threadLabel}
-              environmentId={ctx.activeThreadEnvironmentId}
-              linked={false}
-            />
+            <ThreadReadLabel label={threadLabel} linked={false} />
           ) : (
             label
           )

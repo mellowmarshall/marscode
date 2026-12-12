@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Deterministic SQLite schema snapshot generation, worker template serialization, and test-DB bootstrap (PLAYBOOK §14.2, §7.2).
+// oxlint-disable effecttsgo/node-builtin-import -- Deterministic SQLite schema snapshot generation, worker template serialization, and test-DB bootstrap (PLAYBOOK §14.2, §7.2).
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";

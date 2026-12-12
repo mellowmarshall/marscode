@@ -1,4 +1,4 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- A synchronous digest inside the pure usage summary builder.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- A synchronous digest inside the pure usage summary builder.
 import * as NodeCrypto from "node:crypto";
 import {
   type ProviderInstanceConfig,
@@ -36,10 +36,14 @@ import * as ServerSettings from "../serverSettings.ts";
 import { BUILT_IN_USAGE_DRIVERS, type BuiltInUsageReadersEnv } from "../provider/builtInDrivers.ts";
 import type { ProviderDriver } from "@t3tools/provider-core/server/driver";
 import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
-import type {
-  ProviderUsageInstance,
-  TranscriptUsageFormat,
-  UsageRecord,
+import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
+import { grokUsageFormat } from "./grokTranscriptUsage.ts";
+import {
+  pathOrSymlinkExists,
+  resolveExtraUsageDirs,
+  type ProviderUsageInstance,
+  type TranscriptUsageFormat,
+  type UsageRecord,
 } from "@t3tools/provider-core/server/usage";
 import {
   canonicalModelFilter,
@@ -64,7 +68,6 @@ import {
   decodeScanCache,
   dedupeWithinFile,
   LEGACY_SCAN_CACHE_FILE_NAMES,
-  pruneScanCache,
   SCAN_CACHE_FILE_NAME,
   type CachedFile,
   type ScanCache,
@@ -121,6 +124,7 @@ const providerRateModels = new Map<UsageProviderKind, (model: string) => string>
 const transcriptFormats = new Map(
   transcriptReaders.map(({ reader }) => [reader.provider, reader.format] as const),
 );
+transcriptFormats.set("grok", grokUsageFormat);
 
 interface TranscriptSource {
   readonly provider: UsageProviderKind;
@@ -148,11 +152,12 @@ function isLaterRead(a: CachedFile, b: CachedFile): boolean {
   return a.mtimeMs > b.mtimeMs || (a.mtimeMs === b.mtimeMs && a.size > b.size);
 }
 
-const sharedSessionProviders: ReadonlySet<UsageProviderKind> = new Set(
-  transcriptReaders.flatMap(({ reader }) =>
+const sharedSessionProviders: ReadonlySet<UsageProviderKind> = new Set<UsageProviderKind>([
+  "grok",
+  ...transcriptReaders.flatMap(({ reader }) =>
     reader.format.sharedSessionsAcrossFiles ? [reader.provider] : [],
   ),
-);
+]);
 
 // Only shared sessions need cross-file dedupe; per-file occurrence counts make other keys unique.
 function sharedSessions(
@@ -441,7 +446,31 @@ export const make = Effect.gen(function* () {
     );
   });
 
-  const ensureRates = (force: boolean) => ratesLock.withPermit(loadRates(force));
+  let backgroundRatesRefreshRunning = false;
+  const ensureRates = Effect.fn("UsageService.ensureRates")(function* (force: boolean) {
+    yield* loadSavedRates;
+    const load = ratesLock.withPermit(loadRates(force));
+    if (force || ratesFetchedAtMs === null) return yield* load;
+    const now = yield* Clock.currentTimeMillis;
+    if (
+      now - ratesFetchedAtMs < RATES_TTL_MS ||
+      (ratesLastFailedAtMs !== null && now - ratesLastFailedAtMs < RATES_REFRESH_FLOOR_MS) ||
+      backgroundRatesRefreshRunning
+    ) {
+      return;
+    }
+    ratesStatus = "cached";
+    backgroundRatesRefreshRunning = true;
+    yield* load.pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          backgroundRatesRefreshRunning = false;
+        }),
+      ),
+      Effect.forkDetach,
+      Effect.uninterruptible,
+    );
+  });
 
   // Rates are kept for RATES_TTL_MS, so a model released after the table was fetched would stay unpriced
   // that long. A scan that meets a model the table does not list refetches early: once per model against
@@ -481,13 +510,22 @@ export const make = Effect.gen(function* () {
     driver: ProviderDriver<Config, unknown, unknown>,
     settings: ServerSettingsValue,
   ) {
+    const configuredInstances = Object.entries(settings.providerInstances).filter(
+      ([, instance]) => instance.driver === driver.driverKind,
+    );
     const entries: Array<
       readonly [ProviderInstanceId, Pick<ProviderInstanceConfig, "config" | "environment">, boolean]
-    > = Object.entries(settings.providerInstances)
-      .filter(([, instance]) => instance.driver === driver.driverKind)
+    > = configuredInstances
+      .filter(([, instance]) => instance.usageAccess !== "denied")
       .map(([id, instance]) => [ProviderInstanceId.make(id), instance, true] as const);
     // History in the driver's default home stays counted after every instance moves elsewhere; readers dedupe shared directories.
-    entries.push([ProviderInstanceId.make(driver.driverKind), {}, false]);
+    const defaultId = ProviderInstanceId.make(driver.driverKind);
+    if (
+      entries.length === configuredInstances.length &&
+      (driver.driverKind !== "cursor" || !Object.hasOwn(settings.providerInstances, defaultId))
+    ) {
+      entries.push([defaultId, {}, false]);
+    }
     const decodeConfig = Schema.decodeUnknownOption(driver.configSchema);
     return yield* Effect.forEach(
       entries,
@@ -506,6 +544,44 @@ export const make = Effect.gen(function* () {
     );
   });
 
+  const grokDirectories = Effect.fn("UsageService.grokDirectories")(function* (
+    settings: ServerSettingsValue,
+  ) {
+    const instances = Object.values(settings.providerInstances).filter(
+      (instance) => instance.driver === "grok",
+    );
+    const environments = yield* Effect.forEach(
+      instances.filter((instance) => instance.usageAccess !== "denied"),
+      (instance) =>
+        mergeProviderInstanceEnvironment(
+          instance.environment?.filter(({ name }) => name.toUpperCase() === "GROK_HOME"),
+          hostEnvironment,
+        ),
+    );
+    if (environments.length === instances.length) environments.push(hostEnvironment);
+    const directories: Array<{ dir: string; fileName: string; archive?: true }> = [];
+    for (const environment of environments) {
+      const home = expandHomePath(
+        environment.GROK_HOME?.trim() || path.join(hostHomeDir, ".grok"),
+        hostHomeDir,
+      );
+      directories.push({ dir: path.resolve(home, "sessions"), fileName: "updates.jsonl" });
+      for (const dir of resolveExtraUsageDirs(
+        environment,
+        "T3CODE_USAGE_EXTRA_GROK_DIRS",
+        hostHomeDir,
+        path,
+      )) {
+        directories.push({ dir, fileName: "updates.jsonl", archive: true });
+      }
+    }
+    const preserved = path.resolve(hostHomeDir, ".grok-preserved", "sessions");
+    if (environments.length > 0 && (yield* pathOrSymlinkExists(fileSystem, preserved))) {
+      directories.push({ dir: preserved, fileName: "updates.jsonl", archive: true });
+    }
+    return directories;
+  });
+
   const resolveTranscriptDirs = Effect.fn("UsageService.resolveTranscriptDirs")(function* (
     settings: ServerSettingsValue,
     retentionCutoffMs: number,
@@ -515,13 +591,26 @@ export const make = Effect.gen(function* () {
     const dirs: Array<TranscriptSource> = [];
     const pending: Array<ScannedDir> = [];
     const seen = new Set<string>();
-    for (const { driver, reader } of transcriptReaders) {
-      const { provider, format } = reader;
-      const directories = yield* Effect.forEach(
-        yield* usageInstances(driver, settings),
-        (instance) => reader.directories(instance, { awaitRefresh }),
-      );
-      for (const { dir: directory, fileName, refreshing, archive } of directories.flat()) {
+    const sources = yield* Effect.forEach(transcriptReaders, ({ driver, reader }) =>
+      Effect.gen(function* () {
+        const directories = yield* Effect.forEach(
+          yield* usageInstances(driver, settings),
+          (instance) => reader.directories(instance, { awaitRefresh }),
+        );
+        return {
+          provider: reader.provider,
+          format: reader.format,
+          directories: directories.flat(),
+        };
+      }),
+    );
+    sources.push({
+      provider: "grok",
+      format: grokUsageFormat,
+      directories: yield* grokDirectories(settings),
+    });
+    for (const { provider, format, directories } of sources) {
+      for (const { dir: directory, fileName, refreshing, archive } of directories) {
         if (refreshing) {
           const key = `${provider}\0${directory}`;
           if (seen.has(key)) continue;
@@ -784,6 +873,16 @@ export const make = Effect.gen(function* () {
     }),
   );
   const awaitPersisted = Effect.suspend(() => Fiber.awaitAll([...pendingPersists])).pipe(
+    Effect.andThen(
+      Effect.forEach(
+        scanReaders,
+        ({ reader }) =>
+          reader.awaitPersisted === undefined
+            ? Effect.void
+            : reader.awaitPersisted(config.stateDir).pipe(Effect.provideContext(readerContext)),
+        { concurrency: "unbounded", discard: true },
+      ),
+    ),
     Effect.asVoid,
   );
   yield* Effect.addFinalizer(() =>
@@ -1095,6 +1194,7 @@ export const make = Effect.gen(function* () {
     retentionCutoffMs: number,
     awaitRefresh: boolean,
     fromMemory: boolean,
+    maxStaleMs: number | undefined,
   ) {
     const mapScannedSources = (
       provider: UsageProviderKind,
@@ -1110,7 +1210,7 @@ export const make = Effect.gen(function* () {
         readonly refreshing?: true;
       }>,
     ) =>
-      Effect.forEach(sources, ({ volumeId, ...source }) =>
+      Effect.forEach(sources, ({ volumeId, refreshing, ...source }) =>
         Effect.map(
           // A reader's own volumeId names a remote account, not a local directory.
           volumeId === undefined
@@ -1122,6 +1222,9 @@ export const make = Effect.gen(function* () {
           ([resolved, sourceId]): ScannedDir => ({
             ...source,
             files: source.files?.map((file) => ({ ...file, malformedRecords: [] })) ?? null,
+            ...(refreshing && source.files?.some((file) => file.records.length > 0)
+              ? { refreshing }
+              : {}),
             provider,
             volumeId: resolved,
             ...(sourceId === undefined ? {} : { physicalSourceId: sourceId }),
@@ -1134,7 +1237,16 @@ export const make = Effect.gen(function* () {
       ({ driver, reader }) =>
         usageInstances(driver, settings).pipe(
           Effect.flatMap((instances) =>
-            reader.scan({ instances, settings, windowStartMs, retentionCutoffMs, awaitRefresh }),
+            reader.scan({
+              instances,
+              settings,
+              windowStartMs,
+              retentionCutoffMs,
+              awaitRefresh,
+              fromMemory,
+              ...(!awaitRefresh && maxStaleMs !== undefined ? { maxStaleMs } : {}),
+              stateDir: config.stateDir,
+            }),
           ),
           Effect.flatMap((sources) => mapScannedSources(reader.provider, sources)),
           Effect.provideContext(readerContext),
@@ -1300,6 +1412,7 @@ export const make = Effect.gen(function* () {
             retentionCutoffMs,
             awaitRefresh,
             fromMemory,
+            input.maxStaleMs,
           ),
         ],
         { concurrency: 2 },
@@ -1567,7 +1680,13 @@ export const make = Effect.gen(function* () {
       .withSettingsSnapshot((currentSettings) =>
         Effect.sync(() => {
           if (settings.usageHistoryRetentionDays === currentSettings.usageHistoryRetentionDays) {
-            const pruned = pruneScanCache(fileCache, retentionCutoffMs);
+            let pruned = 0;
+            for (const [filePath, entry] of fileCache) {
+              if (entry.mtimeMs < retentionCutoffMs) {
+                fileCache.delete(filePath);
+                pruned += 1;
+              }
+            }
             if (retentionCutoffMs > 0) {
               for (const [filePath, entry] of dirtyUpserts) {
                 if (entry.mtimeMs < retentionCutoffMs) dirtyUpserts.delete(filePath);
@@ -1664,6 +1783,7 @@ export const make = Effect.gen(function* () {
       input.awaitRefresh === true,
       provisional,
       input.modelFilter ?? null,
+      input.maxStaleMs ?? 0,
     ]);
 
   const readSummary = Effect.fn("UsageService.readSummary")(function* (

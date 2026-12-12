@@ -2,7 +2,7 @@ import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { managedUpdatesDenial } from "@t3tools/client-runtime/contract-labels";
 import { type DesktopBridge } from "@t3tools/contracts";
 import { msg, useGT, useMessages } from "gt-react";
-import { useRef, useState } from "react";
+import { type ReactNode, useRef, useState } from "react";
 import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { isElectron } from "../../env";
 import { m } from "../../i18n/messages";
@@ -15,6 +15,7 @@ import {
   canCheckForUpdate,
   getDesktopUpdateActionError,
   getDesktopUpdateButtonTooltip,
+  getDesktopUpdateDisabledReason,
   getDesktopUpdateDownloadedVersion,
   getDesktopUpdateIdleTooltip,
   getDesktopUpdateInstallConfirmationMessage,
@@ -127,9 +128,15 @@ function SidebarUpdateControl() {
   const isDownloading = state?.status === "downloading";
   const localUpdateVersion =
     state && action !== "none" ? getDesktopUpdateDownloadedVersion(state) : null;
-  const everything = useUpdateEverything(localUpdateVersion);
+  const everything = useUpdateEverything(localUpdateVersion, undefined, isConfirmingEverything);
   const checkProviderUpdates = useCheckProviderUpdates();
   const runsEverything = everything.hasUpdates && !isDownloading;
+  // A local update alone still confirms through the dialog when it would leave servers behind.
+  const confirmsEverything =
+    runsEverything ||
+    (localUpdateVersion !== null &&
+      !isDownloading &&
+      everything.rows.some((row) => row.skipped !== null));
   const run = useUpdateEverythingRun();
   const isRunningEverything = run !== null;
   const suppressButtonCheckIcon = runsEverything || isRunningEverything;
@@ -196,7 +203,7 @@ function SidebarUpdateControl() {
     const bridge = window.desktopBridge;
     if (isInteractionDisabled) return;
 
-    if (runsEverything) {
+    if (confirmsEverything) {
       setIsConfirmingEverything(true);
       const seq = dialogCheckSeqRef.current + 1;
       dialogCheckSeqRef.current = seq;
@@ -299,6 +306,7 @@ function SidebarUpdateControl() {
   };
 
   const runEverything = async () => {
+    if (!everything.hasUpdates && localUpdateVersion === null) return;
     const bridge = window.desktopBridge;
     setIsConfirmingEverything(false);
     setIsActionPending(true);
@@ -337,22 +345,12 @@ function SidebarUpdateControl() {
     );
   };
 
-  if (!isElectron && !runsEverything && !isRunningEverything) return null;
-
-  const statusIcon = (
-    <DesktopUpdateStatusIcon
-      key={showCheckIcon ? checkAnimationKey : iconStatus}
-      downloadPercent={state?.downloadPercent ?? null}
-      isCheckAnimating={showCheckIcon && !prefersReducedMotion}
-      onCheckAnimationIteration={handleCheckAnimationIteration}
-      status={iconStatus}
-    />
-  );
   const confirmDialog = (
     <UpdateEverythingDialog
       open={isConfirmingEverything}
       onOpenChange={setIsConfirmingEverything}
       version={everything.version}
+      serversOnly={localUpdateVersion === null}
       providerCount={everything.providerCount}
       rows={everything.rows}
       restarts={everything.restarts}
@@ -364,56 +362,80 @@ function SidebarUpdateControl() {
     />
   );
 
-  if (run !== null) {
-    const local: UpdateRunLocalState =
-      run.localVersion === null
-        ? null
-        : state?.status === "downloading"
-          ? { status: "downloading", percent: state.downloadPercent }
-          : { status: "waiting" };
-    return (
-      <SidebarMenuItem className="@container/sidebar-update ml-auto flex min-w-8 flex-1">
-        <SidebarUpdateCapsule
-          run={run}
-          local={local}
-          icon={statusIcon}
-          {...(run.localVersion === null && action === "install" && window.desktopBridge
-            ? {
-                onRestart: async () => {
-                  saveUpdateEverythingResult({
-                    localVersion: localUpdateVersion,
-                    updatedServers: 0,
-                    updatedProviders: 0,
-                    failures: [],
-                    restarting: [],
-                  });
-                  if (!(await installLocalUpdate(window.desktopBridge!))) {
-                    clearSavedUpdateEverythingResult();
-                  }
-                },
-              }
-            : {})}
-        />
-        {confirmDialog}
-      </SidebarMenuItem>
+  const canShowIdleDesktopUpdate =
+    isElectron &&
+    state !== null &&
+    getDesktopUpdateDisabledReason(state, updatesDenial, messages) === null;
+
+  let control: ReactNode = null;
+  if (canShowIdleDesktopUpdate || showUpdateDetails || showCheckIcon) {
+    const statusIcon = (
+      <DesktopUpdateStatusIcon
+        key={showCheckIcon ? checkAnimationKey : iconStatus}
+        downloadPercent={state?.downloadPercent ?? null}
+        isCheckAnimating={showCheckIcon && !prefersReducedMotion}
+        onCheckAnimationIteration={handleCheckAnimationIteration}
+        status={iconStatus}
+      />
     );
+
+    if (run !== null) {
+      const local: UpdateRunLocalState =
+        run.localVersion === null
+          ? null
+          : state?.status === "downloading"
+            ? { status: "downloading", percent: state.downloadPercent }
+            : { status: "waiting" };
+      control = (
+        <SidebarMenuItem className="@container/sidebar-update ml-auto flex min-w-8 flex-1">
+          <SidebarUpdateCapsule
+            run={run}
+            current={everything.machines}
+            local={local}
+            icon={statusIcon}
+            {...(run.localVersion === null && action === "install" && window.desktopBridge
+              ? {
+                  onRestart: async () => {
+                    saveUpdateEverythingResult({
+                      localVersion: localUpdateVersion,
+                      updatedServers: 0,
+                      updatedProviders: 0,
+                      failures: [],
+                      restarting: [],
+                    });
+                    if (!(await installLocalUpdate(window.desktopBridge!))) {
+                      clearSavedUpdateEverythingResult();
+                    }
+                  },
+                }
+              : {})}
+          />
+        </SidebarMenuItem>
+      );
+    } else {
+      control = (
+        <SidebarMenuItem className="ml-auto shrink-0">
+          <SidebarUpdateReleaseNotesButton
+            state={state}
+            statusIcon={statusIcon}
+            tooltip={tooltip}
+            idleTooltip={idleTooltip}
+            disabled={disabled}
+            isInteractionDisabled={isInteractionDisabled}
+            showUpdateDetails={showUpdateDetails}
+            showUpdateIconState={showUpdateIconState}
+            showReleaseNotesPopover={showReleaseNotesPopover}
+            onClick={handleAction}
+          />
+        </SidebarMenuItem>
+      );
+    }
   }
 
   return (
-    <SidebarMenuItem className="ml-auto shrink-0">
-      <SidebarUpdateReleaseNotesButton
-        state={state}
-        statusIcon={statusIcon}
-        tooltip={tooltip}
-        idleTooltip={idleTooltip}
-        disabled={disabled}
-        isInteractionDisabled={isInteractionDisabled}
-        showUpdateDetails={showUpdateDetails}
-        showUpdateIconState={showUpdateIconState}
-        showReleaseNotesPopover={showReleaseNotesPopover}
-        onClick={handleAction}
-      />
+    <>
+      {control}
       {confirmDialog}
-    </SidebarMenuItem>
+    </>
   );
 }

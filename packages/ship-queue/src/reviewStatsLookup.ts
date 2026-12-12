@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - A completed delegated review of this repo's worktree, found in the server's Review Stats records (review-stats.jsonl), so a submit needs no --review-thread flag for it.
+// oxlint-disable effecttsgo/node-builtin-import -- A completed delegated review of this repo's worktree, found in the server's Review Stats records (review-stats.jsonl), so a submit needs no --review-thread flag for it.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 

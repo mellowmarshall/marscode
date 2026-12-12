@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalTimers:off - Plugin CLI reconciliation reads bundled app manifests, lock files, and local install receipts.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-timers -- Plugin CLI reconciliation reads bundled app manifests, lock files, and local install receipts.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";

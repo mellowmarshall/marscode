@@ -1,4 +1,4 @@
-import { mFallback, msg, plural, select, part as gtPart } from "gt-i18n";
+import { mFallback, msg, plural, part as gtPart, select } from "gt-i18n";
 import type { M } from "gt-i18n";
 import type { AgentFeedbackPreview, OrchestrationV2TurnItem } from "@t3tools/contracts";
 
@@ -61,7 +61,10 @@ export function feedbackPreviewFields(
 ): ReadonlyArray<{ readonly label: string; readonly value: string }> {
   return [
     { label: resolve(msg("Kind")), value: resolve(KIND_LABELS[preview.kind]) },
-    { label: resolve(msg("About")), value: preview.subject },
+    {
+      label: resolve(msg({ context: "feedback report field: its subject" })`About`),
+      value: preview.subject,
+    },
     { label: resolve(msg("Expected")), value: preview.expected },
     { label: resolve(msg("Happened")), value: preview.actual },
     { label: resolve(msg("Did instead")), value: preview.workaround },
@@ -86,7 +89,13 @@ export function feedbackTraceLines(
             .filter((part) => part !== undefined)
             .join(" · ")
         : resolve(
-            msg`${{ speaker: resolve(entry.type === "user" ? msg("You") : msg("Agent")) }} · ${{ count: entry.length ?? 0 }} characters`,
+            msg`${plural(
+              { count: entry.length ?? 0 },
+              {
+                one: gtPart`${{ speaker: resolve(entry.type === "user" ? msg("You") : msg("Agent")) }} · ${{ count: entry.length ?? 0 }} character`,
+                other: gtPart`${{ speaker: resolve(entry.type === "user" ? msg("You") : msg("Agent")) }} · ${{ count: entry.length ?? 0 }} characters`,
+              },
+            )}`,
           );
     return {
       key: `${index}`,
@@ -108,15 +117,37 @@ const textSpan = (trace: Trace) => {
 
 /** What the outline holds, in one line. */
 export function feedbackTraceSummary(trace: Trace, resolve: M = mFallback): string {
+  const { turns } = trace;
+  const textTurns = textSpan(trace);
   return resolve(
-    msg`Outline of ${plural({ turns: trace.turns }, { one: gtPart`${{ turns: trace.turns }} recent turn`, other: gtPart`${{ turns: trace.turns }} recent turns` })}, ${plural({ textTurns: textSpan(trace) }, { "=0": "no message text", one: "message text of the last turn", other: gtPart`message text of the last ${{ textTurns: textSpan(trace) }} turns` })}${select({ truncated: trace.truncated ? "yes" : "no" }, { yes: ", shortened to fit", other: "" })}`,
+    msg`Outline of ${plural(
+      { turns },
+      { one: gtPart`${{ turns }} recent turn`, other: gtPart`${{ turns }} recent turns` },
+    )}, ${plural(
+      { textTurns },
+      {
+        "=0": "no message text",
+        one: "message text of the last turn",
+        other: gtPart`message text of the last ${{ textTurns }} turns`,
+      },
+    )}${select(
+      { truncated: trace.truncated ? "yes" : "no" },
+      {
+        yes: ", shortened to fit",
+        other: "",
+      },
+    )}`,
   );
 }
 
 /** What the conversation switch adds: the text of the turns the agent said the problem spans. */
 export function feedbackConversationHint(trace: Trace, resolve: M = mFallback): string {
+  const textTurns = textSpan(trace);
   return resolve(
-    msg`Adds the text of your messages and the agent's replies in the last ${plural({ textTurns: textSpan(trace) }, { one: "turn", other: gtPart`${{ textTurns: textSpan(trace) }} turns` })}.`,
+    msg`Adds the text of your messages and the agent's replies in the last ${plural(
+      { textTurns },
+      { one: "turn", other: gtPart`${{ textTurns }} turns` },
+    )}.`,
   );
 }
 

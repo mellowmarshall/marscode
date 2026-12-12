@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - The declared `ship_precondition` steps before a landing: each must exit 0, else the job waits, bounded by `ship_precondition_wait_s`.
+// oxlint-disable effecttsgo/global-date -- The declared `ship_precondition` steps before a landing: each must exit 0, else the job waits, bounded by `ship_precondition_wait_s`.
 import type { ShipDeclaration } from "./declaration.ts";
 import { appendLog, updateJob } from "./jobStore.ts";
 import { prepareStepTree, removeStepTree } from "./shipSteps.ts";

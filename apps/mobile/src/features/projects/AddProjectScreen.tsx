@@ -26,9 +26,11 @@ import {
   getNewProjectPublishTargets,
   getNewProjectRepository,
   githubIncompleteOwnerRepositoryMessage,
+  isMissingCloneParentBrowseFailure,
   defaultHostCloneUrl,
   normalizePastedCloneUrl,
   parseAddProjectRemoteSource,
+  resolveAddProjectEnvironment,
   resolveAddProjectPath,
   sortAddProjectProviderSources,
   type OfferedSourceControlProviders,
@@ -48,6 +50,7 @@ import {
 import {
   appendBrowsePathSegment,
   inferProjectTitleFromPath,
+  isExplicitRelativeProjectPath,
   isWindowsPlatform,
 } from "@t3tools/client-runtime/state/projects";
 import { resolvePastedPath } from "@t3tools/shared/path";
@@ -67,6 +70,7 @@ import {
 import {
   StackActions,
   useNavigation,
+  useRoute,
   type NavigationState,
   type ParamListBase,
 } from "@react-navigation/native";
@@ -107,12 +111,11 @@ import {
   useRemoteEnvironmentRuntime,
   useSavedRemoteConnections,
 } from "../../state/use-remote-environment-registry";
-import {
-  isMissingCloneParentBrowseFailure,
-  resolveAddProjectEnvironment,
-} from "./AddProjectScreen.logic";
+import { chooserDraftKey } from "./AddProjectScreen.logic";
+import { readNewTaskFlowState } from "../threads/new-task-flow-state";
 import {
   createNewTaskDraft,
+  retargetSavedNewTaskDraft,
   setComposerDraftText,
   waitForComposerDraftsLoaded,
 } from "../../state/use-composer-drafts";
@@ -340,9 +343,11 @@ function ProjectPathInput(props: {
   readonly onChangeText: (value: string) => void;
   readonly onSubmit: () => void;
 }) {
+  const gt = useGT();
   return (
     <TextInput
-      className="h-12 min-h-12 rounded-[24px] px-4 py-0 text-base leading-snug"
+      accessibilityLabel={gt`Folder path`}
+      className="rounded-[24px] px-4 py-0 text-base leading-snug"
       value={props.value}
       onChangeText={(text) => props.onChangeText(resolvePastedPath(props.value, text))}
       autoCapitalize="none"
@@ -362,8 +367,9 @@ function useBrowsePathInput(
   const environmentId = environment?.environmentId ?? null;
   const environmentBaseDirectory = environment?.baseDirectory ?? null;
   const clonePathCaseSensitive = !isWindowsPlatform(environment?.platform ?? "");
+  const initialDirectory = getAddProjectInitialQuery(environmentBaseDirectory);
   const seedPath = getCloneDestinationPath(
-    getAddProjectInitialQuery(environmentBaseDirectory),
+    isExplicitRelativeProjectPath(initialDirectory) ? "~/" : initialDirectory,
     cloneDirectoryPath,
   );
   // Each host keeps the path last typed or browsed for it, and shows its own default until then,
@@ -775,10 +781,24 @@ function getActiveRoute(navigation: {
   return state?.routes[state.index];
 }
 
+function isActiveRoute(
+  navigation: Parameters<typeof getActiveRoute>[0],
+  originRoute: ReturnType<typeof getActiveRoute>,
+): boolean {
+  const activeRoute = getActiveRoute(navigation);
+  // A warm link can change the task without replacing its native route key.
+  return (
+    originRoute !== undefined &&
+    activeRoute?.key === originRoute.key &&
+    activeRoute.name === originRoute.name &&
+    activeRoute.params === originRoute.params
+  );
+}
+
 function useOpenNewTaskDraft() {
   const navigation = useNavigation<NativeStackNavigationProp<ReactNavigation.RootParamList>>();
   const selectDetail = useSelectWorkspaceDetail();
-  return (
+  return async (
     params: {
       environmentId: EnvironmentId;
       projectId: ProjectId;
@@ -788,16 +808,25 @@ function useOpenNewTaskDraft() {
     },
     originRoute: NavigationState<ParamListBase>["routes"][number] | undefined,
   ) => {
-    const activeRoute = getActiveRoute(navigation);
-    // A warm link can change the task without replacing its native route key.
-    if (
-      !originRoute ||
-      activeRoute?.key !== originRoute.key ||
-      activeRoute.name !== originRoute.name ||
-      activeRoute.params !== originRoute.params
-    )
-      return;
-    selectDetail({ name: "Thread", params: { draft: params } });
+    if (!isActiveRoute(navigation, originRoute)) return;
+    const chooserDraft =
+      params.draftId === undefined
+        ? chooserDraftKey(
+            navigation.getState()?.routes ?? [],
+            (flowKey) => readNewTaskFlowState(flowKey).draftKey,
+          )
+        : null;
+    const carried =
+      chooserDraft !== null &&
+      (await retargetSavedNewTaskDraft(chooserDraft, {
+        environmentId: params.environmentId,
+        projectId: params.projectId,
+      }).catch(() => false));
+    if (!isActiveRoute(navigation, originRoute)) return;
+    selectDetail({
+      name: "Thread",
+      params: { draft: carried ? { ...params, draftId: chooserDraft } : params },
+    });
   };
 }
 
@@ -855,7 +884,7 @@ function useOpenExistingProject(environment: EnvironmentOption | null) {
         ? existing.title
         : m(msg`${{ title: existing.title }} is still archived. Try again later.`),
     );
-    openNewTaskDraft(
+    void openNewTaskDraft(
       {
         environmentId: existing.environmentId,
         projectId: existing.id,
@@ -932,7 +961,7 @@ function useCreateProject(environment: EnvironmentOption | null) {
       );
       return result;
     }
-    openNewTaskDraft(
+    void openNewTaskDraft(
       {
         environmentId: environment.environmentId,
         projectId,
@@ -960,16 +989,30 @@ export function AddProjectRepositoryScreen(props: {
     reportFailure: false,
   });
   const navigation = useNavigation();
+  const originRoute = useRoute();
   const environment = useEnvironmentFromParam(props.environmentId);
   const source = sourceFromParam(props.source);
   const [repositoryInput, setRepositoryInput] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const pendingLookup = useRef<AbortController | null>(null);
   const gt = useGT();
   const messages = useMessages();
 
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- cancels the repository lookup when its screen unmounts
+  useEffect(() => () => pendingLookup.current?.abort(), []);
+
+  const changeRepositoryInput = (nextInput: string) => {
+    setRepositoryInput(nextInput);
+    if (nextInput === repositoryInput) return;
+    pendingLookup.current?.abort();
+    pendingLookup.current = null;
+    setIsSubmitting(false);
+  };
+
   const lookupRepository = async () => {
-    if (!environment || repositoryInput.trim().length === 0 || isSubmitting) return;
+    if (!environment || repositoryInput.trim().length === 0 || pendingLookup.current) return;
+    if (!isActiveRoute(navigation, originRoute)) return;
     const incompleteOwnerMessage = githubIncompleteOwnerRepositoryMessage(
       source,
       repositoryInput,
@@ -997,13 +1040,22 @@ export function AddProjectRepositoryScreen(props: {
       return;
     }
 
-    const result = await lookupRepositoryQuery({
-      environmentId: environment.environmentId,
-      input: {
-        provider,
-        repository: repositoryInput.trim(),
+    const lookup = new AbortController();
+    pendingLookup.current = lookup;
+    const result = await lookupRepositoryQuery(
+      {
+        environmentId: environment.environmentId,
+        input: {
+          provider,
+          repository: repositoryInput.trim(),
+        },
       },
-    });
+      { signal: lookup.signal },
+    );
+    if (lookup.signal.aborted) return;
+    pendingLookup.current = null;
+    setIsSubmitting(false);
+    if (!isActiveRoute(navigation, originRoute)) return;
     if (AsyncResult.isFailure(result)) {
       setError(errorMessage(Cause.squash(result.cause)));
     } else {
@@ -1018,7 +1070,6 @@ export function AddProjectRepositoryScreen(props: {
         }),
       );
     }
-    setIsSubmitting(false);
   };
 
   return (
@@ -1031,7 +1082,7 @@ export function AddProjectRepositoryScreen(props: {
           <TextInput
             className="h-12 min-h-12 rounded-[24px] px-4 py-0 text-base leading-snug"
             value={repositoryInput}
-            onChangeText={setRepositoryInput}
+            onChangeText={changeRepositoryInput}
             autoCapitalize="none"
             autoCorrect={false}
             placeholder={
@@ -1322,7 +1373,7 @@ export function AddProjectNewScreen(props: { readonly environmentId?: string | s
       );
       return;
     }
-    openNewTaskDraft(
+    void openNewTaskDraft(
       {
         environmentId: environment.environmentId,
         projectId,
@@ -1454,14 +1505,25 @@ export function AddProjectNewScreen(props: { readonly environmentId?: string | s
   );
 }
 
-export function AddProjectLocalFolderScreen(props: { readonly environmentId?: string | string[] }) {
-  const environment = useEnvironmentFromParam(props.environmentId);
+export type WorkspaceFolderTarget = ScopedThreadRef & {
+  readonly mode: "directory" | "project-directory";
+};
+
+export function AddProjectLocalFolderScreen(props: {
+  readonly environmentId?: string | string[];
+  readonly workspace?: WorkspaceFolderTarget;
+}) {
+  const { workspace } = props;
+  const environment = useEnvironmentFromParam(workspace?.environmentId ?? props.environmentId);
   const canCreateProject = useEnvironmentScope(
     environment?.environmentId ?? null,
     AuthOrchestrationOperateScope,
   );
   const navigation = useNavigation();
   const createProject = useCreateProject(environment);
+  const moveWorkspace = useAtomCommand(projectEnvironment.moveThreadWorkspace, {
+    reportFailure: false,
+  });
   const { isBrowseNavigating, navigateToBrowsePath, pathInput, setPathInput, resolveHomePath } =
     useBrowsePathInput(environment);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -1469,7 +1531,8 @@ export function AddProjectLocalFolderScreen(props: { readonly environmentId?: st
   const gt = useGT();
 
   const submitPath = async () => {
-    if (!environment || isBrowseNavigating || isSubmitting) return;
+    if (!environment || !canCreateProject || isBrowseNavigating || isSubmitting) return;
+    if (workspace && !canCreateProjectInEnvironment(environment.connectionState)) return;
     setError(null);
     const resolved = resolveAddProjectPath(
       {
@@ -1485,6 +1548,22 @@ export function AddProjectLocalFolderScreen(props: { readonly environmentId?: st
     }
 
     setIsSubmitting(true);
+    if (workspace !== undefined) {
+      const result = await moveWorkspace({
+        environmentId: workspace.environmentId,
+        input: {
+          threadId: workspace.threadId,
+          target: { type: workspace.mode, path: resolved.path },
+        },
+      });
+      setIsSubmitting(false);
+      if (AsyncResult.isFailure(result)) {
+        setError(errorMessage(Cause.squash(result.cause)));
+      } else if (navigation.isFocused()) {
+        navigation.goBack();
+      }
+      return;
+    }
     const originRoute = getActiveRoute(navigation);
     const lookupPath = resolved.path.startsWith("~")
       ? await resolveHomePath(resolved.path)
@@ -1497,17 +1576,40 @@ export function AddProjectLocalFolderScreen(props: { readonly environmentId?: st
   };
 
   return (
-    <AddProjectShell title={gt`Local folder`}>
+    <AddProjectShell
+      title={
+        workspace?.mode === "project-directory"
+          ? gt`Change project folder`
+          : workspace?.mode === "directory"
+            ? gt`Choose a workspace folder`
+            : gt`Local folder`
+      }
+    >
       {error ? <ErrorBanner message={error} /> : null}
       {environment ? (
         <>
           {!canCreateProject ? (
-            <ErrorBanner message={gt`This connection cannot add projects.`} />
+            <ErrorBanner
+              message={
+                workspace
+                  ? gt`This connection cannot change threads.`
+                  : gt`This connection cannot add projects.`
+              }
+            />
+          ) : null}
+          {workspace ? (
+            <Text className="text-sm text-foreground-secondary">{environment.label}</Text>
           ) : null}
           <ProjectPathInput value={pathInput} onChangeText={setPathInput} onSubmit={submitPath} />
           <PrimaryActionButton
-            label={gt`Add project`}
-            disabled={!canCreateProject || isBrowseNavigating || isSubmitting}
+            label={workspace ? gt`Use folder` : gt`Add project`}
+            disabled={
+              !canCreateProject ||
+              isBrowseNavigating ||
+              isSubmitting ||
+              (workspace !== undefined &&
+                !canCreateProjectInEnvironment(environment.connectionState))
+            }
             onPress={submitPath}
             loading={isSubmitting}
           />
@@ -1681,7 +1783,7 @@ export function AddProjectDestinationScreen(props: {
           ),
         );
       } else {
-        openNewTaskDraft(
+        void openNewTaskDraft(
           {
             environmentId: environment.environmentId,
             projectId,

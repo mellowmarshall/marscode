@@ -1,20 +1,25 @@
-import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
+import { useAtomValue } from "@effect/atom-react";
+import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
   canSnooze,
   hasQueuedTurnStart,
   QUEUED_TURN_START_GRACE_MS,
 } from "@t3tools/client-runtime/state/thread-settled";
+import {
+  hasUnseenCompletion,
+  shouldRecedeThreadListRow,
+} from "@t3tools/client-runtime/state/thread-status";
 import { resolveThreadCurrentPullRequestLink } from "@t3tools/client-runtime/thread-pull-requests";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts";
+import { useGT, useMessages } from "gt-react";
 import {
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
 } from "react";
-import { useMessages } from "gt-react";
 import { useDeadlinePassed } from "~/hooks/useDeadline";
-import { useSupportsMultiplePullRequests } from "~/hooks/useSupportsMultiplePullRequests";
+import { useSharedThreadPullRequestBadge } from "~/state/pullRequests";
 import { useThreadHasUnsentDraft } from "../../composerDraftStore";
 import { contextMenuSourceOf } from "../../contextMenuSource";
 import { useShowSidebarJobStatus } from "../../devtools/devtoolsPreferences";
@@ -22,64 +27,72 @@ import { useThreadJobStatus } from "../../devtools/jobs/jobsStore";
 import { discardComposerDraft } from "../../lib/discardComposerDraft";
 import { useOpenPrLink } from "../../lib/openPullRequestLink";
 import { useRightPanelStore } from "../../rightPanelStore";
-import { useSidebarLinkedIssueState } from "../../state/issues";
-import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";
+import {
+  readEnvironmentScope,
+  useEnvironmentScope,
+  useEnvironmentScopeDenied,
+} from "../../state/session";
 import { useThreadRunningTerminalIds } from "../../state/terminalSessions";
+import { threadEnvironment } from "../../state/threads";
 import { useThreadSelectionStore } from "../../threadSelectionStore";
 import { parseTimestampDate } from "../../timestampFormat";
 import { useUiStateStore } from "../../uiStateStore";
 import {
-  hasUnseenCompletion,
   resolveSidebarRowAccessibility,
   resolveSidebarRowStatus,
   resolveThreadLastVisitedAt,
   setFileDragActive,
-  shouldRecedeSidebarThread,
   useSidebarRowSubscriptionLease,
-  type SidebarDropVerb,
 } from "../Sidebar.logic";
 import type { SnoozePreset } from "../Sidebar.snooze";
 import {
   prStatusIndicator,
-  resolveThreadPullRequestBadge,
   terminalStatusFromRunningIds,
-  useLinkedThreadPullRequest,
+  useLinkedThreadPullRequestWithSupport,
 } from "../ThreadStatusIndicators";
 import { makeWorkspaceFileDropHandlers } from "../chat/workspaceFileDrop";
 import {
   buildSidebarRowSurfaceClassName,
+  buildSortableRootProps,
   resolveSidebarTopStatus,
   type SidebarThreadRowProps,
 } from "./SidebarThreadRowModel";
 import { useSidebarThreadGitAndModel } from "./SidebarThreadRowTooltip";
+import { useThreadIntentPrefetch } from "./useThreadIntentPrefetch";
+
+const NO_INTENT_PREFETCH = {
+  onPointerEnter: undefined,
+  onPointerLeave: undefined,
+  onPointerDown: undefined,
+} as const;
+
+function stopRowEvent(event: ReactMouseEvent) {
+  event.preventDefault();
+  event.stopPropagation();
+}
 
 export function useSidebarThreadRowState(props: SidebarThreadRowProps) {
+  const gt = useGT();
   const messages = useMessages();
-  const {
-    isRenaming,
-    onContextMenu,
-    onAcknowledgeWoke,
-    onFileDropThreads,
-    onSettle,
-    onActionSweepStart,
-    onSnooze,
-    onStartRename,
-    onThreadActivate,
-    onThreadClick,
-    onUnsettle,
-    onUnsnooze,
-    onUnpin,
-    readOpensPullRequestsInRightPanel,
-    thread,
-    variant,
-    variantAction,
-  } = props;
-  const scopedThread = scopeThreadRef(thread.environmentId, thread.id);
-  const threadKey = scopedThreadKey(scopedThread);
+  const { isRenaming, onThreadActivate, onStartRename, thread, variant, variantAction } = props;
+  const threadRef = scopeThreadRef(thread.environmentId, thread.id);
+  const threadKey = scopedThreadKey(threadRef);
   const canOperateThread = useEnvironmentScope(thread.environmentId, AuthOrchestrationOperateScope);
-  const { leaseLiveStatus, rowRef: leaseRowRef } = useSidebarRowSubscriptionLease(props.isActive);
+  const canTriageThread = !useEnvironmentScopeDenied(
+    thread.environmentId,
+    AuthOrchestrationOperateScope,
+  );
+  const pendingSync = useAtomValue(
+    threadEnvironment.pendingSyncAtom(thread.environmentId),
+    (threads) => threads.has(thread.id),
+  );
+  const { leaseLiveStatus: leased, rowRef: leaseRowRef } = useSidebarRowSubscriptionLease(
+    props.isActive,
+  );
+  // A preview row draws from its thread alone: its sample checkouts and links don't exist.
+  const leaseLiveStatus = leased && !props.preview;
   const { revealRef } = props;
-  const attachRowElement = (row: HTMLElement | null) => {
+  const rowRef = (row: HTMLElement | null) => {
     const stopReveal = row === null ? undefined : revealRef?.(row, threadKey);
     const releaseLease = leaseRowRef(row);
     if (!stopReveal) return releaseLease;
@@ -98,39 +111,33 @@ export function useSidebarThreadRowState(props: SidebarThreadRowProps) {
     threadId: thread.id,
   });
   const terminalStatus = terminalStatusFromRunningIds(runningTerminalIds, messages);
-  const terminalProcessCount = runningTerminalIds.length;
-  const hasUnsentDraft = useThreadHasUnsentDraft(scopedThread) && !props.isRouteThread;
-  const handleDiscardDraftClick = (event: ReactMouseEvent) => {
-    event.preventDefault();
-    event.stopPropagation();
-    discardComposerDraft(scopedThread);
-  };
+  const hasUnsentDraft = useThreadHasUnsentDraft(props.isRouteThread ? null : threadRef);
 
-  const linkedPullRequestStatus = useLinkedThreadPullRequest(
+  const linkedPullRequestStatus = useLinkedThreadPullRequestWithSupport(
     thread.environmentId,
     thread.linkedPullRequest,
     leaseLiveStatus,
     thread.pullRequests,
     thread.branchPullRequest,
+    thread.projectId,
+    props.multiplePullRequestsSupported,
   );
-  const {
-    checkoutThread,
-    branchMismatch,
-    modelInstanceId,
-    providerEntry,
-    showInstanceBadge,
-    modelLabel,
-  } = useSidebarThreadGitAndModel({
+  const gitAndModel = useSidebarThreadGitAndModel({
     thread,
     project: props.project,
     leaseLiveStatus,
     providerEntryByInstanceId: props.providerEntryByInstanceId,
   });
   const pr = linkedPullRequestStatus?.pr ?? null;
-  const supportsMultiplePullRequests = useSupportsMultiplePullRequests(thread.environmentId);
-  const currentLinkedPr = supportsMultiplePullRequests
+  const currentLinkedPr = props.multiplePullRequestsSupported
     ? resolveThreadCurrentPullRequestLink(thread.pullRequests)
     : null;
+  const prStatus = prStatusIndicator(pr, linkedPullRequestStatus?.sourceControlProvider, messages);
+  const prBadgeShape = useSharedThreadPullRequestBadge(
+    thread.environmentId,
+    thread.projectId,
+    props.multiplePullRequestsSupported ? thread.pullRequests : undefined,
+  );
 
   const isUnread = hasUnseenCompletion({ ...thread, lastVisitedAt });
   const status = resolveSidebarRowStatus({ ...thread, lastVisitedAt });
@@ -149,7 +156,7 @@ export function useSidebarThreadRowState(props: SidebarThreadRowProps) {
     wokeAtDate !== null &&
     (lastVisitedDate === null || lastVisitedDate < wokeAtDate) &&
     thread.settledOverride !== "settled";
-  const shouldRecede = shouldRecedeSidebarThread({
+  const shouldRecede = shouldRecedeThreadListRow({
     status,
     isUnread,
     isWoke,
@@ -164,40 +171,44 @@ export function useSidebarThreadRowState(props: SidebarThreadRowProps) {
     isWoke,
     isUnread,
   });
-  const isWokeStatus = topStatus?.icon === "woke";
-  const prStatus = prStatusIndicator(pr, linkedPullRequestStatus?.sourceControlProvider, messages);
 
+  const threadPrefetch = useThreadIntentPrefetch(threadRef);
+  // A preview's sample thread does not exist on the server, so hovering it fetches nothing.
+  const intentPrefetch = props.preview ? NO_INTENT_PREFETCH : threadPrefetch;
   const handleClick = (event: ReactMouseEvent) => {
-    onThreadClick(event, scopedThread);
+    props.onThreadClick(event, threadRef);
   };
   const handleAcknowledgeWokeClick = (event: ReactMouseEvent) => {
-    event.preventDefault();
-    event.stopPropagation();
+    stopRowEvent(event);
     if (props.wokeAt === null) return;
-    onAcknowledgeWoke(scopedThread, props.wokeAt);
+    props.onAcknowledgeWoke(threadRef, props.wokeAt);
   };
   const handleContextMenu = (event: ReactMouseEvent) => {
     event.preventDefault();
-    onContextMenu(scopedThread, { x: event.clientX, y: event.clientY }, contextMenuSourceOf(event));
+    props.onContextMenu(
+      threadRef,
+      { x: event.clientX, y: event.clientY },
+      contextMenuSourceOf(event),
+    );
   };
   const handleKeyDown = (event: ReactKeyboardEvent) => {
     if (event.target !== event.currentTarget) return;
     if (
       event.key === "F2" &&
       !isRenaming &&
-      readEnvironmentScope(scopedThread.environmentId, AuthOrchestrationOperateScope)
+      readEnvironmentScope(threadRef.environmentId, AuthOrchestrationOperateScope)
     ) {
       event.preventDefault();
-      onStartRename(scopedThread, thread.title);
+      onStartRename(threadRef, thread.title);
       return;
     }
     if (event.key !== "Enter" && event.key !== " ") return;
     event.preventDefault();
-    onThreadActivate(scopedThread);
+    onThreadActivate(threadRef);
   };
   const handleDoubleClick = (event: ReactMouseEvent) => {
     if (
-      !readEnvironmentScope(scopedThread.environmentId, AuthOrchestrationOperateScope) ||
+      !readEnvironmentScope(threadRef.environmentId, AuthOrchestrationOperateScope) ||
       isRenaming ||
       event.metaKey ||
       event.ctrlKey ||
@@ -208,45 +219,46 @@ export function useSidebarThreadRowState(props: SidebarThreadRowProps) {
     }
     if ((event.target as HTMLElement).closest("button, a, input")) return;
     event.preventDefault();
-    onStartRename(scopedThread, thread.title);
+    onStartRename(threadRef, thread.title);
   };
   const [isFileDragOver, setIsFileDragOver] = useState(false);
+  const { onFileDropThreads } = props;
   const fileDropHandlers = onFileDropThreads
     ? makeWorkspaceFileDropHandlers({
         setDragActive: (active) => setFileDragActive(setIsFileDragOver, active),
         addFiles: (files) => {
-          onFileDropThreads(scopedThread, files);
+          onFileDropThreads(threadRef, files);
         },
         addFolders: () => {},
       })
     : null;
   const handleSettleClick = (event: ReactMouseEvent) => {
-    event.preventDefault();
-    event.stopPropagation();
-    onSettle(scopedThread);
+    stopRowEvent(event);
+    props.onSettle(threadRef);
   };
   const handleActionPointerDown = (event: ReactPointerEvent) => {
     if (!event.isPrimary || event.button !== 0) return;
     event.stopPropagation();
-    onActionSweepStart(scopedThread, variantAction, event.nativeEvent);
+    props.onActionSweepStart(threadRef, variantAction, event.nativeEvent);
   };
   const handleUnsettleClick = (event: ReactMouseEvent) => {
-    event.preventDefault();
-    event.stopPropagation();
-    onUnsettle(scopedThread);
+    stopRowEvent(event);
+    props.onUnsettle(threadRef);
   };
   const handleUnsnoozeClick = (event: ReactMouseEvent) => {
-    event.preventDefault();
-    event.stopPropagation();
-    onUnsnooze(scopedThread);
+    stopRowEvent(event);
+    props.onUnsnooze(threadRef);
   };
   const handleUnpinClick = (event: ReactMouseEvent) => {
-    event.preventDefault();
-    event.stopPropagation();
-    onUnpin(scopedThread);
+    stopRowEvent(event);
+    props.onUnpin(threadRef);
+  };
+  const handleDiscardDraftClick = (event: ReactMouseEvent) => {
+    stopRowEvent(event);
+    discardComposerDraft(threadRef);
   };
   const handleSnoozePreset = (preset: Pick<SnoozePreset, "snoozedUntil">) => {
-    onSnooze(scopedThread, preset);
+    props.onSnooze(threadRef, preset);
   };
   const [snoozeMenuOpenRaw, setSnoozeMenuOpen] = useState(false);
   // The React Compiler caches render results on their inputs, so a clock read
@@ -275,21 +287,27 @@ export function useSidebarThreadRowState(props: SidebarThreadRowProps) {
     setSnoozeGateClock({ thread, now: new Date(snoozeGateOpensAt).toISOString() });
   }
   const showSnoozeButton =
-    canOperateThread && props.snoozeSupported && canSnooze(thread, { now: snoozeGateNow });
+    canTriageThread && props.snoozeSupported && canSnooze(thread, { now: snoozeGateNow });
   // Closing here, not just masking, keeps the menu from reopening when the button returns.
   if (snoozeMenuOpenRaw && !showSnoozeButton) setSnoozeMenuOpen(false);
   const snoozeMenuOpen = snoozeMenuOpenRaw && showSnoozeButton;
+  const hasStatusSlotControls = props.settlementSupported || showSnoozeButton || hasUnsentDraft;
   const jumpHintLabel = snoozeMenuOpen ? null : props.jumpLabel;
   const handlePrClick = (event: ReactMouseEvent<HTMLElement>, targetUrl?: string) => {
     const url = targetUrl ?? pr?.url ?? currentLinkedPr?.url;
     if (!url) return;
-    const showInRightPanel = targetUrl !== undefined || readOpensPullRequestsInRightPanel();
-    const openedInRightPanel = openPrLink(event, url, showInRightPanel ? scopedThread : undefined);
+    const showInRightPanel = targetUrl !== undefined || props.readOpensPullRequestsInRightPanel();
+    const openedInRightPanel = openPrLink(event, url, showInRightPanel ? threadRef : undefined);
     if (openedInRightPanel && showInRightPanel && !props.isRouteThread) {
-      onThreadActivate(scopedThread);
+      onThreadActivate(threadRef);
     }
   };
+  const openLinkedItems = () => {
+    useRightPanelStore.getState().open(threadRef, "pull-requests");
+    if (!props.isRouteThread) onThreadActivate(threadRef);
+  };
 
+  const sortable = props.sortable;
   const rowSurfaceClassName = buildSidebarRowSurfaceClassName({
     variantAction,
     isActive: props.isActive,
@@ -299,99 +317,70 @@ export function useSidebarThreadRowState(props: SidebarThreadRowProps) {
     shouldRecede,
     status,
     isFileDragOver,
-    isDragging: Boolean(props.sortable?.isDragging),
+    isDragging: sortable?.isDragging === true,
   });
-  const destinationVerb: SidebarDropVerb | null = props.sortable?.isDragging
+  const sortableRootProps = buildSortableRootProps(sortable, props.followsGroupDrag === true);
+  const destinationVerb = sortable?.isDragging
     ? props.dropVerb
     : props.sweepAction === "unsnooze"
       ? "wake"
       : props.sweepAction;
   const accessibility = resolveSidebarRowAccessibility({
     title: thread.title,
-    statusLabel: topStatus?.label ?? null,
+    statusLabel: pendingSync ? gt`Pending` : (topStatus?.label ?? null),
     projectDisplayName: props.projectDisplayName,
     isActive: props.isActive,
   });
-  const prBadgeShape = supportsMultiplePullRequests
-    ? resolveThreadPullRequestBadge(thread.pullRequests)
-    : null;
-  const hasPrBadge = prBadgeShape?.kind === "stack" || pr !== null || currentLinkedPr !== null;
-  const openLinkedItems = () => {
-    useRightPanelStore.getState().open(scopedThread, "pull-requests");
-    if (!props.isRouteThread) onThreadActivate(scopedThread);
-  };
-  const issueState = useSidebarLinkedIssueState(
-    thread.environmentId,
-    leaseLiveStatus ? thread.issues : undefined,
-  );
-  const hasIssueBadge = Boolean(thread.issues?.[0]);
-  const showPin =
-    props.isPinned &&
-    (!props.sortable?.isDragging || (props.dragOverPinned && props.dropVerb === null));
-  const canUnpin = props.pinningSupported && canOperateThread && !props.sortable?.isDragging;
-  // Only the trailing icons would remain, so the row moves them to the title line instead.
-  const metaLineEmpty =
-    props.environmentLabel === null &&
-    !hasPrBadge &&
-    !hasIssueBadge &&
-    runningTerminalIds.length === 0;
 
-  return {
-    attachRowElement,
-    data: {
-      scopedThread,
-      threadKey,
-      isRegeneratingTitle,
-      runningTerminalIds,
-      terminalStatus,
-      terminalProcessCount,
-      hasUnsentDraft,
-      checkoutThread,
-      branchMismatch,
-      modelInstanceId,
-      providerEntry,
-      showInstanceBadge,
-      modelLabel,
-      isUnread,
-      status,
-      jobStatus,
-      isWoke,
-      shouldRecede,
-      topStatus,
-      isWokeStatus,
-      prStatus,
-      prBadgeShape,
-      hasPrBadge,
-      prNumber: pr?.number ?? currentLinkedPr?.number,
-      prUrl: pr?.url ?? currentLinkedPr?.url,
-      issueState,
-      showPin,
-      canUnpin,
-      metaLineEmpty,
-      snoozeMenuOpen,
-      setSnoozeMenuOpen,
-      showSnoozeButton,
-      jumpHintLabel,
-      rowSurfaceClassName,
-      fileDropHandlers,
-      destinationVerb,
-      accessibility,
-      openLinkedItems,
-      handleClick,
-      handleAcknowledgeWokeClick,
-      handleContextMenu,
-      handleKeyDown,
-      handleDoubleClick,
-      handleDiscardDraftClick,
-      handleSettleClick,
-      handleActionPointerDown,
-      handleUnsettleClick,
-      handleUnsnoozeClick,
-      handleUnpinClick,
-      handleSnoozePreset,
-      handlePrClick,
-    },
+  const state = {
+    threadRef,
+    threadKey,
+    canOperateThread,
+    pendingSync,
+    leaseLiveStatus,
+    isRegeneratingTitle,
+    isSelected,
+    runningTerminalIds,
+    terminalStatus,
+    hasUnsentDraft,
+    ...gitAndModel,
+    pr,
+    currentLinkedPr,
+    prStatus,
+    prBadgeShape,
+    isUnread,
+    status,
+    jobStatus,
+    isWoke,
+    shouldRecede,
+    topStatus,
+    intentPrefetch,
+    handleClick,
+    handleAcknowledgeWokeClick,
+    handleContextMenu,
+    handleKeyDown,
+    handleDoubleClick,
+    fileDropHandlers,
+    handleSettleClick,
+    handleActionPointerDown,
+    handleUnsettleClick,
+    handleUnsnoozeClick,
+    handleUnpinClick,
+    handleDiscardDraftClick,
+    handleSnoozePreset,
+    snoozeMenuOpen,
+    setSnoozeMenuOpen,
+    showSnoozeButton,
+    hasStatusSlotControls,
+    jumpHintLabel,
+    handlePrClick,
+    openLinkedItems,
+    rowSurfaceClassName,
+    sortableRootProps,
+    destinationVerb,
+    accessibility,
   };
+  return { rowRef, state };
 }
 
-export type SidebarThreadRowState = ReturnType<typeof useSidebarThreadRowState>["data"];
+export type SidebarThreadRowState = ReturnType<typeof useSidebarThreadRowState>["state"];

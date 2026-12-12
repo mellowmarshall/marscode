@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Owner-controlled Auto-Deploy policy store (`0600`) for `default` and `test` targets (hard-blocking `prod`).
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- Owner-controlled Auto-Deploy policy store (`0600`) for `default` and `test` targets (hard-blocking `prod`).
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Tests the standalone sync installer against real CLIs on Node fs.
+// oxlint-disable effecttsgo/node-builtin-import -- Tests the standalone sync installer against real CLIs on Node fs.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";

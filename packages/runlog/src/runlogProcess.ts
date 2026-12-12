@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - headless CLI library on node:* builtins only.
+// oxlint-disable effecttsgo/node-builtin-import -- headless CLI library on node:* builtins only.
 /**
  * Runs the command with its stdout and stderr in the log, in its own process
  * group: a signal to runlog reaches the whole suite, grandchildren too,

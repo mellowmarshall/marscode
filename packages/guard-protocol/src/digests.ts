@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off - Canonical cryptographic digests for guard argv, bundled protected diffs, and non-diff targets.
 import * as NodeCrypto from "node:crypto";
 
 export const HEX_SHA256_RE = /^[0-9a-f]{64}$/;

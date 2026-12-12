@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - tests read the example shape with node:fs.
+// oxlint-disable effecttsgo/node-builtin-import -- tests read the example shape with node:fs.
 import * as NodeFS from "node:fs";
 import * as NodeURL from "node:url";
 import { describe, expect, it } from "vite-plus/test";

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Standalone post-merge CI-host sync module runs from extracted base tree without Effect/node_modules.
+// oxlint-disable effecttsgo/node-builtin-import -- Standalone post-merge CI-host sync module runs from extracted base tree without Effect/node_modules.
 // Syncs MarsCode's CI payload (playbook, runlog, host-guards, infra/ci-host) to CI hosts listed in ci-hosts.json.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";

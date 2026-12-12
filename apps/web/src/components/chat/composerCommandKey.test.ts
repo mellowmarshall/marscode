@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { DraftId } from "../../composerDraftStore";
 import { composerCommandKeyHandler } from "./composerCommandKey";
 
-function setup(prompt: string) {
+function setup(prompt: string, composerRichTextEnabled: boolean) {
   const applyPromptReplacement = vi.fn(() => true);
   const submitComposer = vi.fn();
   const input: Parameters<typeof composerCommandKeyHandler>[0] = {
@@ -18,27 +18,25 @@ function setup(prompt: string) {
       isDesktop: false,
     }),
     sendShortcut: "enter",
+    composerRichTextEnabled,
     routeKind: "draft",
     phase: "ready",
     canSteer: true,
     followUpBehavior: "queue",
     isSoftwareKeyboardOpen: false,
     isLiteralPendingAnswer: false,
-    pendingUserInputs: [],
-    promptHistoryEntries: [],
+    readPromptHistory: () => ({ entries: [], earlier: null }),
+    canRecallPromptHistory: () => false,
+    pendingPromptHistoryRef: { current: null },
     promptHistoryPositionRef: { current: null },
     composerDraftTarget: DraftId.make("draft"),
     promptRef: { current: prompt },
-    composerImagesRef: { current: [] },
-    composerFilesRef: { current: [] },
-    composerTerminalContextsRef: { current: [] },
-    composerPreviewAnnotations: [],
-    composerReviewComments: [],
     composerEditorRef: {
       current: {
         focus: vi.fn(),
         focusAt: vi.fn(),
         focusAtEnd: vi.fn(),
+        pasteAtCodeBlockEnd: () => false,
         readSelectionRange: () => ({ start: prompt.length, end: prompt.length }),
         captureAttachmentInsertion: () => undefined,
         requestCitationComment: vi.fn(),
@@ -81,9 +79,9 @@ function keyEvent(key: string, shiftKey: boolean) {
   return { key, shiftKey, ctrlKey: false, metaKey: false, altKey: false } as KeyboardEvent;
 }
 
-describe("prompt suggestion keys", () => {
+describe.each([false, true])("prompt suggestion keys (rich text: %s)", (richText) => {
   it.each(["Tab", "ArrowRight"])("accepts the suggestion with plain %s", (key) => {
-    const { input, applyPromptReplacement, submitComposer } = setup("");
+    const { input, applyPromptReplacement, submitComposer } = setup("", richText);
     const onKey = composerCommandKeyHandler({ ...input, promptSuggestion: "Run the checks" });
 
     expect(onKey(key, keyEvent(key, false))).toBe(true);
@@ -92,7 +90,7 @@ describe("prompt suggestion keys", () => {
   });
 
   it("leaves right arrow navigation and composition to the editor", () => {
-    const { input, applyPromptReplacement } = setup("");
+    const { input, applyPromptReplacement } = setup("", richText);
     const onKey = composerCommandKeyHandler({ ...input, promptSuggestion: "Run the checks" });
     for (const modifier of ["shiftKey", "ctrlKey", "altKey", "metaKey", "isComposing"]) {
       expect(onKey("ArrowRight", { ...keyEvent("ArrowRight", false), [modifier]: true })).toBe(
@@ -123,9 +121,21 @@ describe("prompt suggestion keys", () => {
   });
 });
 
-describe("composer menu enter", () => {
+describe.each([false, true])("composer list keys (rich text: %s)", (richText) => {
+  it.each([{ prompt: "1. item", key: "Enter", shift: true }])(
+    "edits lists only in rich text for $key on $prompt",
+    ({ prompt, key, shift }) => {
+      const { onKey, applyPromptReplacement, submitComposer } = setup(prompt, richText);
+      onKey(key, keyEvent(key, shift));
+      expect(applyPromptReplacement).toHaveBeenCalledTimes(richText ? 1 : 0);
+      expect(submitComposer).not.toHaveBeenCalled();
+    },
+  );
+});
+
+describe("composer menu arrows", () => {
   function setupOpenMenu(overrides: Partial<Parameters<typeof composerCommandKeyHandler>[0]> = {}) {
-    const { input, submitComposer } = setup("/\nSecond paragraph");
+    const { input, submitComposer } = setup("/\nSecond paragraph", true);
     const nudgeComposerMenuHighlight = vi.fn();
     const onKey = composerCommandKeyHandler({
       ...input,
@@ -153,6 +163,23 @@ describe("composer menu enter", () => {
       submitComposer,
     };
   }
+
+  it("moves the highlight on a plain arrow", () => {
+    const { onKey, nudgeComposerMenuHighlight } = setupOpenMenu();
+    expect(onKey("ArrowDown", keyEvent("ArrowDown", false))).toBe(true);
+    expect(nudgeComposerMenuHighlight).toHaveBeenCalledWith("ArrowDown");
+  });
+
+  it.each(["ctrlKey", "altKey", "metaKey"] as const)(
+    "leaves a %s arrow to the editor",
+    (modifier) => {
+      const { onKey, nudgeComposerMenuHighlight } = setupOpenMenu();
+      for (const key of ["ArrowDown", "ArrowUp"]) {
+        expect(onKey(key, { ...keyEvent(key, false), [modifier]: true })).toBe(false);
+      }
+      expect(nudgeComposerMenuHighlight).not.toHaveBeenCalled();
+    },
+  );
 
   it.each(["ctrlKey", "metaKey"] as const)(
     "sends on a %s Enter instead of picking the item when sending needs the modifier",

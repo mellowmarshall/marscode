@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Eligible-host CI tool drift detection and single-host stranding analysis.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- Eligible-host CI tool drift detection and single-host stranding analysis.
 import * as NodePath from "node:path";
 
 import {

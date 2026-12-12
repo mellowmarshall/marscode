@@ -1,4 +1,3 @@
-// @effect-diagnostics globalDate:off - O(n) generic progress extractor for real ML training, eval, and tqdm log lines.
 import { sanitizeJobText } from "./types.ts";
 
 export interface GenericProgressMatch {

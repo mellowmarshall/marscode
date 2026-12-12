@@ -1,7 +1,7 @@
 // Builds and caches the shared linux-x64 standalone t3 archive once per commit for fleet rollout.
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- standalone post-merge script runs from the extracted step tree without Effect or node_modules (#81).
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- standalone post-merge script runs from the extracted step tree without Effect or node_modules (#81).
 import * as NodeFS from "node:fs";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- standalone post-merge script runs from the extracted step tree without Effect or node_modules (#81).
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- standalone post-merge script runs from the extracted step tree without Effect or node_modules (#81).
 import * as NodePath from "node:path";
 
 import { chooseFleetVersion, type FleetArtifactRecord } from "./marscode-sync-fleet-config.ts";
@@ -17,12 +17,12 @@ const RELEASE_PACKAGE_FILES = [
 ] as const;
 
 export function utcDate(): string {
-  // @effect-diagnostics-next-line globalDate:off -- standalone post-merge script has no Effect clock (#81).
+  // oxlint-disable-next-line effecttsgo/global-date -- standalone post-merge script has no Effect clock (#81).
   return new Date().toISOString().slice(0, 10).replace(/-/g, "");
 }
 
 export function utcSecondsOfDay(): number {
-  // @effect-diagnostics-next-line globalDate:off -- standalone post-merge script has no Effect clock (#81).
+  // oxlint-disable-next-line effecttsgo/global-date -- standalone post-merge script has no Effect clock (#81).
   const now = new Date();
   return now.getUTCHours() * 3600 + now.getUTCMinutes() * 60 + now.getUTCSeconds() + 1;
 }

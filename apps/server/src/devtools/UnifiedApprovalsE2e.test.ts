@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Real live-socket E2E test across GuardGrantBroker, host-guards CLI, and guard-protocol client.
+// oxlint-disable effecttsgo/node-builtin-import -- Real live-socket E2E test across GuardGrantBroker, host-guards CLI, and guard-protocol client.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";

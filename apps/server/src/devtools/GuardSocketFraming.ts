@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalTimers:off globalDate:off - Bounded NDJSON line framing and reply writes for GuardGrantBroker sockets.
+// oxlint-disable effecttsgo/global-timers, effecttsgo/global-date -- Bounded NDJSON line framing and reply writes for GuardGrantBroker sockets.
 import type * as NodeNet from "node:net";
 import * as NodeStringDecoder from "node:string_decoder";
 

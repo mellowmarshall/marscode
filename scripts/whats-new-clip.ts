@@ -18,7 +18,7 @@ const GIF_WIDTH = 800;
 
 export class ClipToolMissingError extends Schema.TaggedError<ClipToolMissingError>()(
   "ClipToolMissingError",
-  { tool: Schema.String },
+  { tool: Schema.String, cause: Schema.optional(Schema.Defect()) },
 ) {
   override get message(): string {
     return `${this.tool} was not found on PATH. Install ffmpeg, which includes ffprobe, and retry.`;
@@ -45,7 +45,7 @@ export class ClipOverBudgetError extends Schema.TaggedError<ClipOverBudgetError>
   },
 ) {
   override get message(): string {
-    return `${this.path} is ${formatClipBytes(this.sizeBytes)} and ${this.seconds.toFixed(2)} s; the budget is ${formatClipBytes(this.maxBytes)} and ${this.maxSeconds} s. Record fewer steps, or raise --max-bytes / --max-seconds.`;
+    return `${this.path} is ${formatByteCount(this.sizeBytes)} and ${this.seconds.toFixed(2)} s; the budget is ${formatByteCount(this.maxBytes)} and ${this.maxSeconds} s. Record fewer steps, or raise --max-bytes / --max-seconds.`;
   }
 }
 
@@ -58,7 +58,7 @@ export class ClipInputMissingError extends Schema.TaggedError<ClipInputMissingEr
   }
 }
 
-const formatClipBytes = (bytes: number) =>
+const formatByteCount = (bytes: number) =>
   bytes >= 1024 * 1024
     ? `${(bytes / 1024 / 1024).toFixed(2)} MB`
     : `${Math.round(bytes / 1024)} KB`;
@@ -111,7 +111,7 @@ const run = Effect.fn("whatsNewClip.run")(function* (tool: string, args: Readonl
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const child = yield* spawner
     .spawn(ChildProcess.make(tool, args, { stdin: "ignore" }))
-    .pipe(Effect.mapError(() => new ClipToolMissingError({ tool })));
+    .pipe(Effect.mapError((cause) => new ClipToolMissingError({ tool, cause })));
   const [stdout, stderr, exitCode] = yield* Effect.all(
     [
       Stream.mkString(Stream.decodeText(child.stdout)),
@@ -259,16 +259,16 @@ export const makeClip = Effect.fn("whatsNewClip.makeClip")(function* (input: {
   }
 
   yield* Console.log(
-    `recording ${recording}  ${sourceSeconds.toFixed(2)} s  ${formatClipBytes(Number((yield* fs.stat(recording)).size))}`,
+    `recording ${recording}  ${sourceSeconds.toFixed(2)} s  ${formatByteCount(Number((yield* fs.stat(recording)).size))}`,
   );
   yield* Console.log(
-    `clip      ${output}  ${clipSeconds.toFixed(2)} s  ${formatClipBytes(clipBytes)}`,
+    `clip      ${output}  ${clipSeconds.toFixed(2)} s  ${formatByteCount(clipBytes)}`,
   );
   yield* Console.log(
-    `poster    ${poster}  ${formatClipBytes(Number((yield* fs.stat(poster)).size))}`,
+    `poster    ${poster}  ${formatByteCount(Number((yield* fs.stat(poster)).size))}`,
   );
   if (input.gif) {
-    yield* Console.log(`gif       ${gif}  ${formatClipBytes(Number((yield* fs.stat(gif)).size))}`);
+    yield* Console.log(`gif       ${gif}  ${formatByteCount(Number((yield* fs.stat(gif)).size))}`);
   }
   if (clipBytes > input.maxBytes || clipSeconds > input.maxSeconds) {
     return yield* new ClipOverBudgetError({

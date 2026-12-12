@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Standalone post-merge installer runs from extracted base tree without Effect/node_modules.
+// oxlint-disable effecttsgo/node-builtin-import -- Standalone post-merge installer runs from extracted base tree without Effect/node_modules.
 // Runs one flag-parity probe in a process group of its own and ends that whole group when it is
 // done or out of time, so nothing the probe started outlives it.
 import * as NodeChildProcess from "node:child_process";

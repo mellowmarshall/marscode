@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off - Hashes path labels with node:crypto.
 /** Line-level text scanning: public rules for the surface, then the private denylist. */
 import * as NodeCrypto from "node:crypto";
 

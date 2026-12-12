@@ -11,6 +11,8 @@ import {
 } from "@t3tools/contracts";
 import {
   createKeybindingShortcutMatcher,
+  duplicateSymbolLetterKey,
+  EVENT_CODE_SHORTCUT_KEYS,
   isMacPlatform,
   matchesKeybindingShortcutModifiers,
   normalizeEventKey,
@@ -18,6 +20,7 @@ import {
   type ShortcutEventLike as SharedShortcutEventLike,
   type ShortcutModifierStateLike,
   type ShortcutKeyboardLayoutMap,
+  shiftedBracketKey,
   shortcutKeyFromEvent as sharedShortcutKeyFromEvent,
 } from "@t3tools/shared/keybindings";
 import { resolveShortcutForComposerModifier } from "@t3tools/shared/keybindingOverrides";
@@ -31,9 +34,13 @@ export function shortcutKeyFromEvent(
   event: Pick<ShortcutEventLike, "key" | "code" | "shiftKey" | "altKey">,
   platform: string,
 ) {
-  return sharedShortcutKeyFromEvent(
-    event,
-    isMacPlatform(platform) && event.altKey ? getKeyboardLayoutMap() : undefined,
+  const keyboardLayoutMap = getKeyboardLayoutMap();
+  return (
+    duplicateSymbolLetterKey(event, keyboardLayoutMap) ??
+    sharedShortcutKeyFromEvent(
+      event,
+      isMacPlatform(platform) && event.altKey ? keyboardLayoutMap : undefined,
+    )
   );
 }
 
@@ -87,6 +94,7 @@ function resolveContext(options: ShortcutMatchOptions | undefined): ShortcutMatc
     isWeb: !isElectron,
     isDesktop: isElectron,
     editableFocus: false,
+    isMac: isMacPlatform(resolvePlatform(options)),
     ...options?.context,
   };
 }
@@ -209,6 +217,18 @@ function matchesCommandShortcut(
   );
 }
 
+export function resolveShortcutCommand(
+  event: ShortcutEventLike,
+  keybindings: ResolvedKeybindingsConfig,
+  options?: ShortcutResolveOptions,
+): KeybindingCommand | null {
+  const isDottedI = event.key.toLowerCase() === "i\u0307";
+  // An exact match the caller does not handle must still block the dotted-I fallback.
+  const match = (fallback: boolean, filter: boolean) =>
+    matchShortcutCommand(event, keybindings, options, fallback, filter);
+  return match(false, !isDottedI) ?? (isDottedI ? match(true, true) : null);
+}
+
 const bindingIndexesByKeyCache = new WeakMap<
   ResolvedKeybindingsConfig,
   ReadonlyMap<string, readonly number[]>
@@ -230,15 +250,20 @@ function bindingIndexesByKey(
   return indexesByKey;
 }
 
-export function resolveShortcutCommand(
+const SHORTCUT_SYMBOL_KEYS: ReadonlySet<string> = new Set(Object.values(EVENT_CODE_SHORTCUT_KEYS));
+
+function matchShortcutCommand(
   event: ShortcutEventLike,
   keybindings: ResolvedKeybindingsConfig,
-  options?: ShortcutResolveOptions,
+  options: ShortcutResolveOptions | undefined,
+  allowDottedIFallback: boolean,
+  filterCommands: boolean,
 ): KeybindingCommand | null {
   const { keys, matches: matchesEvent } = createKeybindingShortcutMatcher(
     event,
     resolvePlatform(options),
     options?.keyboardLayoutMap ?? getKeyboardLayoutMap(),
+    allowDottedIFallback,
   );
   const indexesByKey = bindingIndexesByKey(keybindings);
   const candidates: number[] = [];
@@ -247,15 +272,24 @@ export function resolveShortcutCommand(
     if (indexes) candidates.push(...indexes);
   }
   if (candidates.length === 0) return null;
-  candidates.sort((left, right) => right - left);
+  // A typed symbol ranks first, then the bracket a Shift-typed brace stands for; the US position
+  // is only a fallback (a JIS "[" key sits at BracketRight and must not resolve to "]").
+  const typedKey = normalizeEventKey(event.key);
+  const bracketKey = shiftedBracketKey(event);
+  const typedSymbol = SHORTCUT_SYMBOL_KEYS.has(typedKey) || bracketKey ? typedKey : undefined;
+  const typedRank = (index: number) => {
+    const key = keybindings[index]?.shortcut.key;
+    return key === typedSymbol ? 2 : key === bracketKey ? 1 : 0;
+  };
+  candidates.sort((left, right) => typedRank(right) - typedRank(left) || right - left);
   const matchesKey = (binding: ResolvedKeybindingRule) => {
-    const modifierShortcut = shortcutForContext(binding, { composerRequiresModifier: true });
+    const modifierShortcut = resolveShortcutForComposerModifier(binding, true);
     return (
       matchesEvent(binding.shortcut) ||
       (modifierShortcut !== binding.shortcut && matchesEvent(modifierShortcut))
     );
   };
-  const matchCommand = options?.matchCommand;
+  const matchCommand = filterCommands ? options?.matchCommand : undefined;
   if (
     matchCommand &&
     !candidates.some((index) => {
@@ -288,8 +322,7 @@ export function resolveShortcutCommand(
     if (!binding) continue;
     if (!matchesKey(binding)) continue;
     const bindingContext = readContext();
-    const contextDependent =
-      shortcutForContext(binding, { composerRequiresModifier: true }) !== binding.shortcut;
+    const contextDependent = resolveShortcutForComposerModifier(binding, true) !== binding.shortcut;
     if (contextDependent && !matchesEvent(shortcutForContext(binding, bindingContext))) continue;
     if (!matchesWhenClause(binding.whenAst, bindingContext)) continue;
     return binding.command;
@@ -333,28 +366,30 @@ export function formatShortcutKeyLabel(key: string): string {
   return key.slice(0, 1).toUpperCase() + key.slice(1);
 }
 
+export function formatShortcutKeyParts(
+  shortcut: KeybindingShortcut,
+  platform = navigator.platform,
+): readonly string[] {
+  const useMetaForMod = isMacPlatform(platform);
+  const showCtrl = shortcut.ctrlKey || (shortcut.modKey && !useMetaForMod);
+  const showAlt = shortcut.altKey;
+  const showShift = shortcut.shiftKey;
+  const showMeta = shortcut.metaKey || (shortcut.modKey && useMetaForMod);
+  const parts: string[] = [];
+  if (showCtrl) parts.push(useMetaForMod ? "\u2303" : "Ctrl");
+  if (showAlt) parts.push(useMetaForMod ? "\u2325" : "Alt");
+  if (showShift) parts.push(useMetaForMod ? "\u21e7" : "Shift");
+  if (showMeta) parts.push(useMetaForMod ? "\u2318" : "Meta");
+  parts.push(formatShortcutKeyLabel(shortcut.key));
+  return parts;
+}
+
 export function formatShortcutLabel(
   shortcut: KeybindingShortcut,
   platform = navigator.platform,
 ): string {
-  const keyLabel = formatShortcutKeyLabel(shortcut.key);
-  const useMetaForMod = isMacPlatform(platform);
-  const showMeta = shortcut.metaKey || (shortcut.modKey && useMetaForMod);
-  const showCtrl = shortcut.ctrlKey || (shortcut.modKey && !useMetaForMod);
-  const showAlt = shortcut.altKey;
-  const showShift = shortcut.shiftKey;
-
-  if (useMetaForMod) {
-    return `${showCtrl ? "\u2303" : ""}${showAlt ? "\u2325" : ""}${showShift ? "\u21e7" : ""}${showMeta ? "\u2318" : ""}${keyLabel}`;
-  }
-
-  const parts: string[] = [];
-  if (showCtrl) parts.push("Ctrl");
-  if (showAlt) parts.push("Alt");
-  if (showShift) parts.push("Shift");
-  if (showMeta) parts.push("Meta");
-  parts.push(keyLabel);
-  return parts.join("+");
+  const parts = formatShortcutKeyParts(shortcut, platform);
+  return isMacPlatform(platform) ? parts.join("") : parts.join("+");
 }
 
 export function shortcutLabelForCommand(
@@ -469,6 +504,15 @@ export function isTerminalNewShortcut(
   return matchesCommandShortcut(event, keybindings, "terminal.new", options);
 }
 
+export function isTerminalCycleShortcut(
+  event: ShortcutEventLike,
+  keybindings: ResolvedKeybindingsConfig,
+  options?: ShortcutMatchOptions,
+): boolean {
+  const command = resolveShortcutCommand(event, keybindings, options);
+  return command === "terminal.previous" || command === "terminal.next";
+}
+
 export function isTerminalCloseShortcut(
   event: ShortcutEventLike,
   keybindings: ResolvedKeybindingsConfig,
@@ -561,6 +605,18 @@ export function isTerminalClearShortcut(
     !event.altKey &&
     !event.shiftKey
   );
+}
+
+/** Cmd+F on macOS. Elsewhere Ctrl+Shift+F, like the terminal's copy and select all, so Ctrl+F still reaches the shell. */
+export function isTerminalFindShortcut(
+  event: ShortcutEventLike,
+  platform = navigator.platform,
+): boolean {
+  if (event.type !== undefined && event.type !== "keydown") return false;
+  if (normalizeEventKey(event.key) !== "f" || event.altKey) return false;
+  return isMacPlatform(platform)
+    ? event.metaKey && !event.ctrlKey && !event.shiftKey
+    : event.ctrlKey && event.shiftKey && !event.metaKey;
 }
 
 export function terminalDeleteShortcutData(

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Tracks live Codex app-server (pid, starttime) pairs from /proc for GuardGrantBroker peer verification.
+// oxlint-disable effecttsgo/node-builtin-import -- Tracks live Codex app-server (pid, starttime) pairs from /proc for GuardGrantBroker peer verification.
 import * as NodeFS from "node:fs";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Integration tests install and execute real bundled plugin CLIs inside temp directories.
+// oxlint-disable effecttsgo/node-builtin-import -- Integration tests install and execute real bundled plugin CLIs inside temp directories.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";

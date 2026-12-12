@@ -1,4 +1,4 @@
-// @effect-diagnostics globalDate:off - Pure Ship Queue job record adaptation and log-fact extraction.
+// oxlint-disable effecttsgo/global-date -- Pure Ship Queue job record adaptation and log-fact extraction.
 import { stripJobSummaryCmdline } from "./managedJobHelpers.ts";
 import { shipJobLogSignature, statShipJobLog } from "./shipQueueJobLogFile.ts";
 import { readShipJobLogInfo } from "./shipQueueLogParser.ts";

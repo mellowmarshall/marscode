@@ -10,7 +10,7 @@ import { Button } from "../ui/button";
 import { ThreadDetailsSection } from "./ThreadDetailsSection";
 
 const STATUS_LABEL = {
-  pending: msg("Pending"),
+  pending: msg({ context: "task step that has not started" })`Pending`,
   running: msg("Running"),
   completed: msg("Completed"),
 } satisfies Record<OrchestrationV2PlanStep["status"], string | Msg>;
@@ -47,6 +47,7 @@ export function ThreadDetailsTasks({
         headingId="thread-details-tasks-heading"
         title={gt`Tasks`}
         showHeading={false}
+        data-thread-details-compact-rows
       >
         <div className="flex h-6 min-w-0 items-center gap-2 px-2.5 text-xs">
           <span className="shrink-0 text-muted-foreground">{gt`Tasks`}</span>

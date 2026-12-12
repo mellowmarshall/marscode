@@ -115,12 +115,15 @@ function parseSkillFrontmatter(contents: string, fileName: string) {
   const end = contents.indexOf("---", start + 3);
   if (end === -1) return undefined;
   const yaml = contents.slice(start + 3, end).trim();
-  const parse = (source: string) => parseYamlDocument(source) ?? {};
+  // Antigravity reads plain scalar names and descriptions as text.
+  const parse = (source: string) =>
+    parseYamlDocument(source, { schema: "failsafe", customTags: ["null"] }) ?? {};
   try {
     let document: unknown;
     try {
       document = parse(yaml);
     } catch {
+      // agy loads plain scalars containing ': ', which YAML rejects.
       document = parse(quoteColonPlainScalars(yaml));
     }
     const frontmatter = decodeSkillFrontmatter(document);
@@ -254,8 +257,8 @@ export const discoverAntigravitySkills = Effect.fn("discoverAntigravitySkills")(
     { directory: configSkills, scope: "user" },
     { directory: path.resolve(input.cwd, ".gemini", "skills"), scope: "project" },
     { directory: cliSkills, scope: "user" },
-    { directory: path.resolve(input.cwd, ".agents", "skills"), scope: "project" },
-    { directory: path.resolve(input.cwd, ".agent", "skills"), scope: "project" },
+    { directory: path.resolve(input.cwd, ".agents", "skills"), scope: "project", agentRoot: true },
+    { directory: path.resolve(input.cwd, ".agent", "skills"), scope: "project", agentRoot: true },
   ];
   const budget: ScanBudget = {
     remainingBytes: MAX_SCAN_BYTES,
@@ -266,6 +269,7 @@ export const discoverAntigravitySkills = Effect.fn("discoverAntigravitySkills")(
   const addSkillFile = Effect.fn("addAntigravitySkillFile")(function* (
     skillPath: string,
     scope: string,
+    pluginName?: string,
   ) {
     const fileName = path.basename(skillPath);
     if (fileName.toLowerCase() !== "skill.md" || !fileName.endsWith(".md")) return;
@@ -278,18 +282,19 @@ export const discoverAntigravitySkills = Effect.fn("discoverAntigravitySkills")(
       path: skillPath,
       scope,
       enabled: true,
+      ...(pluginName === undefined ? {} : { displayName: `${pluginName}:${skill.name}` }),
     });
   });
 
   const scanDirectory = Effect.fn("scanAntigravitySkillDirectory")(function* (
     directory: string,
     scope: string,
-    scanChildren: boolean,
+    mode: "directory" | "agent-root" | "child" | "manifest",
     filter: SkillEntryFilter = EMPTY_SKILL_FILTER,
-    acceptSkillFile = false,
+    pluginName?: string,
   ): Effect.fn.Return<void, AntigravitySkillsProbeError, FileSystem.FileSystem> {
     const info = yield* readIfPresent(fileSystem.stat(directory), directory);
-    if (info?.type === "File" && acceptSkillFile) {
+    if (info?.type === "File" && mode === "manifest") {
       if (budget.remainingEntries === 0) {
         return yield* new AntigravitySkillsProbeError({
           reason: "scan-budget-exhausted",
@@ -298,7 +303,7 @@ export const discoverAntigravitySkills = Effect.fn("discoverAntigravitySkills")(
       }
       budget.remainingEntries -= 1;
       if (matchesSkillFilter(path.basename(path.dirname(directory)), filter)) {
-        yield* addSkillFile(directory, scope);
+        yield* addSkillFile(directory, scope, pluginName);
       }
       return;
     }
@@ -315,13 +320,14 @@ export const discoverAntigravitySkills = Effect.fn("discoverAntigravitySkills")(
 
     const sortedEntries = entries.toSorted();
     const skillFileName = sortedEntries.find((entry) => entry.toLowerCase() === "skill.md");
-    if (skillFileName !== undefined) {
+    // agy treats the automatic .agent(s)/skills roots as collections.
+    if (skillFileName !== undefined && mode !== "agent-root") {
       if (matchesSkillFilter(path.basename(directory), filter)) {
-        yield* addSkillFile(path.join(directory, skillFileName), scope);
+        yield* addSkillFile(path.join(directory, skillFileName), scope, pluginName);
       }
       return;
     }
-    if (scanChildren) {
+    if (mode !== "child") {
       const children = sortedEntries
         .filter((entry) => matchesSkillFilter(entry, filter))
         .map((entry) => ({ entry, sortKey: skillPathSortKey(entry) }))
@@ -329,7 +335,13 @@ export const discoverAntigravitySkills = Effect.fn("discoverAntigravitySkills")(
           left.sortKey < right.sortKey ? -1 : left.sortKey > right.sortKey ? 1 : 0,
         );
       for (const { entry } of children) {
-        yield* scanDirectory(path.join(directory, entry), scope, false);
+        yield* scanDirectory(
+          path.join(directory, entry),
+          scope,
+          "child",
+          EMPTY_SKILL_FILTER,
+          pluginName,
+        );
       }
     }
   });
@@ -381,12 +393,12 @@ export const discoverAntigravitySkills = Effect.fn("discoverAntigravitySkills")(
     }
     for (const entry of parsed.value.entries ?? []) {
       const entryDirectory = resolveSkillsConfigPath(path, entry.path, baseDir);
-      yield* scanDirectory(entryDirectory, scope, true, narrowSkillFilter(filter, entry), true);
+      yield* scanDirectory(entryDirectory, scope, "manifest", narrowSkillFilter(filter, entry));
     }
   });
 
   for (const root of roots) {
-    yield* scanDirectory(root.directory, root.scope, true);
+    yield* scanDirectory(root.directory, root.scope, root.agentRoot ? "agent-root" : "directory");
   }
 
   for (const config of [
@@ -459,9 +471,15 @@ export const discoverAntigravitySkills = Effect.fn("discoverAntigravitySkills")(
           new AntigravitySkillsProbeError({ reason: "scan-budget-exhausted", path: manifestPath }),
       });
       if (manifestSkillPaths === undefined) continue;
-      yield* scanDirectory(path.join(pluginDirectory, "skills"), "user", true);
+      yield* scanDirectory(
+        path.join(pluginDirectory, "skills"),
+        "user",
+        "directory",
+        EMPTY_SKILL_FILTER,
+        plugin,
+      );
       for (const skillPath of manifestSkillPaths) {
-        yield* scanDirectory(skillPath, "user", true, EMPTY_SKILL_FILTER, true);
+        yield* scanDirectory(skillPath, "user", "manifest", EMPTY_SKILL_FILTER, plugin);
       }
     }
   }

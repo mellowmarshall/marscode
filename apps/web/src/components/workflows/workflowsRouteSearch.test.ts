@@ -26,16 +26,16 @@ function matchedSearch(url: string) {
 }
 
 describe("workflows route search", () => {
-  it("cuts a long env, run and file before an emoji the limit would split", () => {
+  it("cuts a long env and run before an emoji the limit would split, and keeps file whole", () => {
     const env = "a".repeat(199);
     const run = "b".repeat(199);
-    const file = "c".repeat(199);
+    const file = `${"c".repeat(199)}🚀`;
     expect(
       matchedSearch(
         `/workflows?${new URLSearchParams({
           env: `${env}😀`,
           run: `${run}🐛`,
-          file: `${file}🚀`,
+          file,
         })}`,
       ),
     ).toMatchObject({ env, run, file });

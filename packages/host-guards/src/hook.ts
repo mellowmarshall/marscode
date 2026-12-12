@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - PreToolUse non-blocking hook orchestrating all host guards across shell lines.
+// oxlint-disable effecttsgo/node-builtin-import -- PreToolUse non-blocking hook orchestrating all host guards across shell lines.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 

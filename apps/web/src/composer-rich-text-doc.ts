@@ -1,4 +1,9 @@
-import { joinBackward, joinTextblockBackward, joinTextblockForward } from "@tiptap/pm/commands";
+import {
+  joinBackward,
+  joinForward,
+  joinTextblockBackward,
+  joinTextblockForward,
+} from "@tiptap/pm/commands";
 import {
   Fragment,
   Mark,
@@ -483,9 +488,16 @@ const ComposerListItemExtension = ListItem.extend({
       joinBackward:
         () =>
         ({ state, dispatch }) =>
-          (listItemTypeAt(state.selection.$from) !== null &&
+          ((listItemTypeAt(state.selection.$from) !== null ||
+            startsBelowList(state.selection.$from)) &&
             joinTextblockBackward(state, dispatch)) ||
           joinBackward(state, dispatch),
+      // Cmd/Option+Delete join forward, which would nest the next item under this one.
+      joinForward:
+        () =>
+        ({ state, dispatch }) =>
+          (listItemTypeAt(state.selection.$from) !== null && deleteAcrossList(state, dispatch)) ||
+          joinForward(state, dispatch),
     };
   },
   addKeyboardShortcuts() {
@@ -493,7 +505,7 @@ const ComposerListItemExtension = ListItem.extend({
       ...withoutBlockChords(this.parent?.(), LIST_NESTING_KEYS),
       // Replacing Tiptap's Backspace drops its undoInputRule, which keeps a just-typed "+ " literal.
       Backspace: () => this.editor.commands.undoInputRule() || backspaceAcrossList(this.editor),
-      Delete: () => deleteAcrossList(this.editor),
+      Delete: () => deleteAcrossList(this.editor.state, this.editor.view.dispatch),
     };
   },
   // ProseMirror can reuse the parent list when only an item's marker changes.
@@ -636,7 +648,7 @@ type ListLinePrefix =
 function parseListPrefix(line: string): { prefix: ListLinePrefix; markerLength: number } | null {
   const task = parseTaskPrefix(line);
   if (task) return { prefix: { kind: "task", ...task.prefix }, markerLength: task.markerLength };
-  const ordered = /^([ \t]*)(\d+[.)])((?:[ \t]+)|$)/.exec(line);
+  const ordered = /^([ \t]*)(\d{1,9}[.)])((?:[ \t]+)|$)/.exec(line);
   if (ordered) {
     return {
       prefix: { kind: "ordered", indent: ordered[1]!, marker: ordered[2]!, space: ordered[3]! },
@@ -940,7 +952,13 @@ export function buildTiptapContent(
   const atomSources: string[] = [];
   const literal = value.slice(0, options?.literalLength ?? 0);
   const remainder = value.slice(literal.length);
-  const formulas = composerMathRanges(remainder, markdownMathRanges);
+  // A ```math fence is a code block when block syntax is on; leave it to the fence loop.
+  const formulas = composerMathRanges(remainder, markdownMathRanges).filter((formula) => {
+    const start = literal.length + formula.start;
+    if (!blockSyntax || (start > 0 && value[start - 1] !== "\n")) return true;
+    const lineEnd = remainder.indexOf("\n", formula.start);
+    return !parseOpeningFence(remainder.slice(formula.start, lineEnd < 0 ? undefined : lineEnd));
+  });
   let offset = 0;
   const chunks: Array<{ text: string } | { source: string }> = [];
   for (const formula of formulas) {
@@ -1595,19 +1613,23 @@ function backspaceAcrossList(editor: Editor): boolean {
     // Those join the line above; joinBackward would re-nest them or select the parent line.
     return editor.chain().command(lift).run() || joinTextblockBackward(state, editor.view.dispatch);
   }
+  return startsBelowList($from) && joinTextblockBackward(state, editor.view.dispatch);
+}
+
+function startsBelowList($from: ResolvedPos): boolean {
   const before = $from.depth === 1 ? $from.node(0).maybeChild($from.index(0) - 1) : null;
-  if (before && LIST_NODE_NAMES.has(before.type.name) && $from.parent.type.name !== "codeBlock") {
-    return joinTextblockBackward(state, editor.view.dispatch);
-  }
-  return false;
+  return (
+    before !== null &&
+    LIST_NODE_NAMES.has(before.type.name) &&
+    $from.parent.type.name !== "codeBlock"
+  );
 }
 
 /**
  * Tiptap's default would instead nest the next item, or a whole list, under
  * this one at its old indent.
  */
-function deleteAcrossList(editor: Editor): boolean {
-  const { state } = editor;
+function deleteAcrossList(state: EditorState, dispatch?: (tr: Transaction) => void): boolean {
   const { $from, empty } = state.selection;
   if (!empty || !$from.parent.isTextblock || $from.depth === 0) return false;
   if ($from.parentOffset !== $from.parent.content.size) return false;
@@ -1615,7 +1637,7 @@ function deleteAcrossList(editor: Editor): boolean {
   if (!next) return false;
   if (next.$from.parent.type.name === "codeBlock") return $from.parent.type.name !== "codeBlock";
   if (!listItemTypeAt($from) && !listItemTypeAt(next.$from)) return false;
-  return joinTextblockForward(state, editor.view.dispatch);
+  return joinTextblockForward(state, dispatch);
 }
 
 function listItemPrefix(item: ProseMirrorNode, empty: boolean): string {
@@ -1645,20 +1667,22 @@ function walkList(list: ProseMirrorNode, listStart: number, acc: RichAccumulator
     firstItem = false;
     const itemContentStart = itemPos + 1;
     const first = item.firstChild;
-    const empty = first?.type.name === "paragraph" && first.content.childCount === 0;
-    const prefix = listItemPrefix(item, empty);
-    acc.runs.push({
-      kind: "prefix",
-      flatStart: acc.flat,
-      docLen: 0,
-      mdLen: prefix.length,
-      openLen: 0,
-      closeLen: 0,
-      pmPos: itemContentStart + 1,
-      mdStart: acc.md,
-    });
-    acc.value += prefix;
-    acc.md += prefix.length;
+    // A copied slice that starts in a nested list keeps the parent item without its paragraph.
+    if (first?.type.name === "paragraph") {
+      const prefix = listItemPrefix(item, first.content.childCount === 0);
+      acc.runs.push({
+        kind: "prefix",
+        flatStart: acc.flat,
+        docLen: 0,
+        mdLen: prefix.length,
+        openLen: 0,
+        closeLen: 0,
+        pmPos: itemContentStart + 1,
+        mdStart: acc.md,
+      });
+      acc.value += prefix;
+      acc.md += prefix.length;
+    }
     let childPos = itemContentStart;
     let firstBlock = true;
     item.content.forEach((child) => {

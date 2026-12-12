@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Real worktree integration tests for ratchet-aware playbook-declaration gating in ship-queue.
+// oxlint-disable effecttsgo/node-builtin-import -- Real worktree integration tests for ratchet-aware playbook-declaration gating in ship-queue.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - `ship-queue init --doctor`: checks a repo and this host before the repo ships through the queue.
+// oxlint-disable effecttsgo/node-builtin-import -- `ship-queue init --doctor`: checks a repo and this host before the repo ships through the queue.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 

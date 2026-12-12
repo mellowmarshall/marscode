@@ -13,7 +13,7 @@ import { AsyncResult } from "effect/reactivity";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { CheckIcon, MoreVertical, PlusIcon, ServerIcon } from "lucide-react";
-import { useState } from "react";
+import { useId, useState } from "react";
 import { msg, T, useGT, useMessages, Var, plural, part } from "gt-react";
 
 import { useEnvironmentSettings, useUpdateEnvironmentSettings } from "../../hooks/useSettings";
@@ -298,6 +298,7 @@ function TextGeneratorWizard({
 }) {
   const messages = useMessages();
   const gt = useGT();
+  const formId = useId();
   const existing = editing === "new" ? null : editing.config;
   const [step, setStep] = useState(0);
   const [preset, setPreset] = useState(TEXT_GENERATOR_PRESETS[0]!);
@@ -390,6 +391,7 @@ function TextGeneratorWizard({
         <WizardPanel>
           {step === 0 ? (
             <form
+              id={formId}
               className="grid gap-4"
               onSubmit={(event) => {
                 event.preventDefault();
@@ -417,8 +419,8 @@ function TextGeneratorWizard({
                             aria-checked={selected}
                             className={
                               selected
-                                ? "flex flex-col items-center gap-2 rounded-lg border border-primary bg-primary/5 px-2 py-3 text-sm font-medium text-foreground ring-1 ring-primary ring-inset outline-none focus-visible:ring-2 focus-visible:ring-inset"
-                                : "flex flex-col items-center gap-2 rounded-lg border bg-background px-2 py-3 text-sm text-muted-foreground outline-none hover:bg-accent/50 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+                                ? "flex flex-col items-center gap-2 rounded-lg border border-primary bg-primary/5 px-2 py-3 text-sm font-medium text-foreground ring-1 ring-primary ring-inset outline-none focus-visible:ring-2 focus-visible:ring-inset forced-colors:outline-2 forced-colors:outline-solid forced-colors:-outline-offset-2 forced-colors:focus-visible:outline-4 forced-colors:focus-visible:outline-double forced-colors:focus-visible:-outline-offset-4"
+                                : "flex flex-col items-center gap-2 rounded-lg border bg-background px-2 py-3 text-sm text-muted-foreground outline-none hover:bg-accent/50 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset forced-colors:focus-visible:outline-2 forced-colors:focus-visible:outline-dashed forced-colors:focus-visible:-outline-offset-2"
                             }
                             onClick={() => {
                               setPreset(candidate);
@@ -511,7 +513,13 @@ function TextGeneratorWizard({
           ) : (
             <div className="grid gap-4">
               <p className="text-sm text-muted-foreground">
-                {gt`${plural({ count: modelCount }, { one: part`${{ name }} is connected and lists ${{ count: modelCount }} model. Switch any of these to it, or keep what they use now.`, other: part`${{ name }} is connected and lists ${{ count: modelCount }} models. Switch any of these to it, or keep what they use now.` })}`}
+                {gt`${plural(
+                  { count: modelCount },
+                  {
+                    one: part`${{ name }} is connected and lists ${{ count: modelCount }} model. Switch any of these to it, or keep what they use now.`,
+                    other: part`${{ name }} is connected and lists ${{ count: modelCount }} models. Switch any of these to it, or keep what they use now.`,
+                  },
+                )}`}
               </p>
               {/* One grid for all rows, so pickers and Test buttons line up in columns. */}
               <div className="grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-x-2 gap-y-4">
@@ -542,7 +550,7 @@ function TextGeneratorWizard({
               <Button variant="outline" onClick={onClose}>
                 <T>Cancel</T>
               </Button>
-              <Button onClick={() => void connect()} disabled={!canConnect || checking || removed}>
+              <Button type="submit" form={formId} disabled={!canConnect || checking || removed}>
                 {checking ? <Spinner /> : null}
                 {checking ? gt`Connecting` : existing ? gt`Save and continue` : gt`Connect`}
               </Button>
@@ -690,13 +698,24 @@ function TextGeneratorModelList({
   return (
     <div className="grid gap-2">
       {models.length > 8 ? (
+        // Native search inputs clear on Escape even during IME composition.
         <Input
-          type="search"
+          type="text"
+          role="searchbox"
+          enterKeyHint="search"
           placeholder={gt`Search models`}
           aria-label={gt`Search models`}
           autoFocus
           value={query}
           onChange={(event) => setQuery(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+            if (event.key === "Escape" && (query || event.repeat)) {
+              event.preventDefault();
+              event.stopPropagation();
+              setQuery("");
+            }
+          }}
         />
       ) : null}
       <div className="max-h-80 overflow-y-auto rounded-lg border divide-y divide-border/60">
@@ -792,7 +811,13 @@ function TextGeneratorModelsDialog({
               ? error
                 ? gt`The model list couldn't load.`
                 : gt`Loading the model list.`
-              : gt`${plural({ count: models.length }, { one: part`${{ count: models.length }} model available. Pick one in a text generation model picker.`, other: part`${{ count: models.length }} models available. Pick one in a text generation model picker.` })}`}
+              : gt`${plural(
+                  { count: models.length },
+                  {
+                    one: part`${{ count: models.length }} model available. Pick one in a text generation model picker.`,
+                    other: part`${{ count: models.length }} models available. Pick one in a text generation model picker.`,
+                  },
+                )}`}
           </DialogDescription>
         </DialogHeader>
         <DialogPanel>

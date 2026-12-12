@@ -43,15 +43,17 @@ const queuedSize = (event: TerminalEvent | TerminalAttachStreamEvent) =>
       ? byteLengthOf(event.message)
       : event.type === "activity"
         ? byteLengthOf(event.label)
-        : "snapshot" in event
-          ? byteLengthOf(event.snapshot.threadId) +
-            byteLengthOf(event.snapshot.terminalId) +
-            byteLengthOf(event.snapshot.history) +
-            byteLengthOf(event.snapshot.cwd) +
-            byteLengthOf(event.snapshot.worktreePath) +
-            byteLengthOf(event.snapshot.label) +
-            byteLengthOf(event.snapshot.sessionGeneration)
-          : 0);
+        : event.type === "cleared"
+          ? byteLengthOf(event.pendingControlSequence)
+          : "snapshot" in event
+            ? byteLengthOf(event.snapshot.threadId) +
+              byteLengthOf(event.snapshot.terminalId) +
+              byteLengthOf(event.snapshot.history) +
+              byteLengthOf(event.snapshot.cwd) +
+              byteLengthOf(event.snapshot.worktreePath) +
+              byteLengthOf(event.snapshot.label) +
+              byteLengthOf(event.snapshot.sessionGeneration)
+            : 0);
 
 // Byte-windowed streams carry TerminalAttachStreamEvent, whose encoded form is the
 // event itself, so charge it like the output queue does instead of serializing twice.

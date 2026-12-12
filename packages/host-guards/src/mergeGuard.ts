@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - GitHub CLI merge guard: blocks direct merges, PR creation, base retargeting, repo sync, shell aliases, and manual merge drills.
+// oxlint-disable effecttsgo/node-builtin-import -- GitHub CLI merge guard: blocks direct merges, PR creation, base retargeting, repo sync, shell aliases, and manual merge drills.
 import * as NodeChildProcess from "node:child_process";
 import * as NodePath from "node:path";
 

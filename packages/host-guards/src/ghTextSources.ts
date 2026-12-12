@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - PLAYBOOK §16 text guard: collects every text a forge CLI call would send, inline or from files.
+// oxlint-disable effecttsgo/node-builtin-import -- PLAYBOOK §16 text guard: collects every text a forge CLI call would send, inline or from files.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";

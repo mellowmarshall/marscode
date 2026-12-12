@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - GuardJobBindings lifecycle against a real temp job store.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- GuardJobBindings lifecycle against a real temp job store.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

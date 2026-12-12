@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Standalone post-merge Android APK + self-hosted signed OTA runner runs without Effect/node_modules.
+// oxlint-disable effecttsgo/node-builtin-import -- Standalone post-merge Android APK + self-hosted signed OTA runner runs without Effect/node_modules.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 

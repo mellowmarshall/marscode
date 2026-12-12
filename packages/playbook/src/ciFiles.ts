@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Reads shell scripts at a commit through the playbook git layer; posix path joins only.
+// oxlint-disable effecttsgo/node-builtin-import -- Reads shell scripts at a commit through the playbook git layer; posix path joins only.
 /**
  * `playbook ci-files [--rev REV]` (PLAYBOOK §3): the shell scripts REV's .tree-guard.conf
  * `ship_ci`/`ship_merge` steps name, and every repo .sh/.bash script they invoke, followed.

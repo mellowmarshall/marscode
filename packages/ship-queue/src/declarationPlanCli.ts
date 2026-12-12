@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - A read-only plan of a declaration: git reads and the CI hosts catalog only.
+// oxlint-disable effecttsgo/node-builtin-import -- A read-only plan of a declaration: git reads and the CI hosts catalog only.
 // `ship-queue plan [DIR] [--ref REF]`: a dry run of a repo's declaration. Reads it at REF (origin's
 // default branch) with git alone, touches nothing, and prints each declared key and step with the
 // phase of the queue that runs it. Exit 1 when one would fail the job (an unknown key, a step

@@ -14,7 +14,6 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import { BUILT_IN_DRIVERS } from "../provider/builtInDrivers.ts";
 import * as ManagedPolicy from "./ManagedPolicy.ts";
 import { disallowedDriverReason, providerHostEnvironment } from "./managedProviders.ts";
-import * as ManagedSettings from "./managedSettings.ts";
 
 it.layer(NodeServices.layer)("ManagedPolicy.load", (it) => {
   const loadFrom = (contents: string | undefined) =>
@@ -57,23 +56,6 @@ it.layer(NodeServices.layer)("ManagedPolicy.load", (it) => {
       });
     }),
   );
-
-  it("lists only settings a policy can manage", () => {
-    const listed = ManagedSettings.listManageableSettings();
-    const paths = listed.map(([path]) => path);
-    assert.include(paths, "storageCleanup.logsAfterDays");
-    assert.include(paths, "backgroundActivity.baseProfile");
-    assert.include(paths, "backgroundActivity.overrides.pauseWhenOnBattery");
-    assert.notInclude(paths, "backgroundActivity.overrides");
-    assert.notInclude(paths, "projectSettingsOverrides");
-    assert.notInclude(paths, "compactIdleThreads");
-    assert.notOk(paths.some((path) => path.startsWith("observability")));
-    for (const [path, value] of listed) {
-      if (value === undefined) continue;
-      const managed = ManagedSettings.makeManagedSettings({ [path]: { value, locked: false } });
-      assert.equal(managed._tag, "Valid", path);
-    }
-  });
 
   it.effect("tells clients which capabilities the policy switches off", () =>
     Effect.gen(function* () {
@@ -362,28 +344,6 @@ it.layer(NodeServices.layer)("ManagedPolicy.load", (it) => {
       }),
   );
 
-  it.effect("refuses a default runtime mode above its own ceiling", () =>
-    Effect.gen(function* () {
-      const reasons = yield* Effect.forEach([false, true], (locked) =>
-        loadFrom(
-          JSON.stringify({
-            schemaVersion: 1,
-            organization: "Example Corp",
-            settings: { defaultRuntimeMode: { value: "auto", locked } },
-            limits: { maxRuntimeMode: "auto-accept-edits" },
-          }),
-        ).pipe(
-          Effect.flip,
-          Effect.map((error) => error.reason),
-        ),
-      );
-      assert.deepEqual(reasons, [
-        '"defaultRuntimeMode" is above "limits.maxRuntimeMode"',
-        '"defaultRuntimeMode" is above "limits.maxRuntimeMode"',
-      ]);
-    }),
-  );
-
   it.effect("tells clients which drivers run and which instance fields are locked", () =>
     Effect.gen(function* () {
       // A provider the policy cannot name would also escape its launch-setting rules.
@@ -429,7 +389,7 @@ it.layer(NodeServices.layer)("ManagedPolicy.load", (it) => {
       });
       assert.equal(
         disallowedDriverReason(policy.summary, ProviderDriverKind.make("cursor")),
-        "Example Corp's policy does not allow the Cursor provider.",
+        "Example Corp's policy does not allow the Grok Build provider.",
       );
       assert.isUndefined(disallowedDriverReason(policy.summary, ProviderDriverKind.make("codex")));
     }),

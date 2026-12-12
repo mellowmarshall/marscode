@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - fixture tests read files with node:fs.
+// oxlint-disable effecttsgo/node-builtin-import -- fixture tests read files with node:fs.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";

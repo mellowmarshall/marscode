@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off globalTimers:off - Real cerno watch supervision, local deadlock kill, output-driven heartbeat, and streaming fallback tests.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-timers -- Real cerno watch supervision, local deadlock kill, output-driven heartbeat, and streaming fallback tests.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

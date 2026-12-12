@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Extracts registered repo basenames for exception toggles.
+// oxlint-disable effecttsgo/node-builtin-import -- Extracts registered repo basenames for exception toggles.
 import * as NodePath from "node:path";
 
 import type { AuthEnvironmentScope } from "@t3tools/contracts";

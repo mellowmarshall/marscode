@@ -340,7 +340,7 @@ describe("EnvironmentThreadState.loadEarlier deferredTurn resolution", () => {
               v2ThreadId,
               "msg-r1-mid",
               undefined,
-              { runId: run1 },
+              { detach: true, runId: run1 },
             );
             expect(foundResult).toEqual({ _tag: "loaded" });
             expect(requestedUrls).toHaveLength(1);
@@ -373,6 +373,8 @@ describe("EnvironmentThreadState.loadEarlier deferredTurn resolution", () => {
               TARGET.environmentId,
               v2ThreadId,
               "msg-does-not-exist",
+              undefined,
+              { detach: true },
             );
             expect(missingResult).toEqual({ _tag: "noop" });
             expect(requestedUrls).toHaveLength(2);
@@ -392,6 +394,8 @@ describe("EnvironmentThreadState.loadEarlier deferredTurn resolution", () => {
               TARGET.environmentId,
               v2ThreadId,
               "msg-does-not-exist",
+              undefined,
+              { detach: true },
             );
             expect(secondMiss).toEqual({ _tag: "noop" });
             expect(requestedUrls).toHaveLength(2);
@@ -557,6 +561,8 @@ describe("EnvironmentThreadState.loadEarlier deferredTurn resolution", () => {
               TARGET.environmentId,
               v2ThreadId,
               "msg-b2-mid",
+              undefined,
+              { detach: true },
             );
             expect(step1).toEqual({ _tag: "loaded" });
             expect(requestedCursors).toEqual(["cursor-b4", "cursor-b3"]);
@@ -574,6 +580,8 @@ describe("EnvironmentThreadState.loadEarlier deferredTurn resolution", () => {
               TARGET.environmentId,
               v2ThreadId,
               "msg-b2-mid",
+              undefined,
+              { detach: true },
             );
             expect(failed._tag).toBe("error");
             expect(requestedCursors).toEqual(["cursor-b4", "cursor-b3", "cursor-b2"]);
@@ -582,6 +590,8 @@ describe("EnvironmentThreadState.loadEarlier deferredTurn resolution", () => {
               TARGET.environmentId,
               v2ThreadId,
               "msg-b2-mid",
+              undefined,
+              { detach: true },
             );
             expect(retried).toEqual({ _tag: "loaded" });
             expect(requestedCursors).toEqual(["cursor-b4", "cursor-b3", "cursor-b2", "cursor-b2"]);
@@ -600,7 +610,9 @@ describe("EnvironmentThreadState.loadEarlier deferredTurn resolution", () => {
 
             // 3. Replacement snapshot (also with historyCursor=null) arriving mid-jump aborts cleanly.
             const inFlight = yield* controller
-              .loadEarlier(TARGET.environmentId, v2ThreadId, "msg-b1-mid")
+              .loadEarlier(TARGET.environmentId, v2ThreadId, "msg-b1-mid", undefined, {
+                detach: true,
+              })
               .pipe(Effect.forkScoped);
             yield* Effect.promise(() => run1Started);
             yield* Queue.offer(streamQueue, {
@@ -761,6 +773,7 @@ describe("EnvironmentThreadState.loadEarlier deferredTurn resolution", () => {
 
             const jump = yield* controller
               .loadEarlier(TARGET.environmentId, v2ThreadId, "msg-rec-mid", undefined, {
+                detach: true,
                 runId: run1,
               })
               .pipe(Effect.forkScoped);
@@ -794,6 +807,8 @@ describe("EnvironmentThreadState.loadEarlier deferredTurn resolution", () => {
               TARGET.environmentId,
               v2ThreadId,
               "msg-absent",
+              undefined,
+              { detach: true },
             );
             expect(followUp).toEqual({ _tag: "noop" });
           }).pipe(Effect.provide(layer));

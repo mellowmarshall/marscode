@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Writes the receipt file and probes the host text guard.
+// oxlint-disable effecttsgo/node-builtin-import -- Writes the receipt file and probes the host text guard.
 /**
  * PLAYBOOK §16.8 hygiene receipt (`playbook-evidence/v1`, section `hygiene`) bound to a tree.
  * Layers are recorded only when statically detected, so a receipt never claims a layer it lacks.

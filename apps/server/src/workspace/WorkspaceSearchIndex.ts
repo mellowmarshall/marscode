@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - readdir with file types avoids an lstat per child
+// oxlint-disable effecttsgo/node-builtin-import -- readdir with file types avoids an lstat per child
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeModule from "node:module";
@@ -8,6 +8,7 @@ import type {
   FileItem,
   FileFinder as FileFinderType,
   GrepCursor,
+  GrepMatch,
   MixedItem,
   Result,
   WatchEvent,
@@ -71,6 +72,7 @@ const GIT_GREP_STAT_SLICE_MS = 4;
 // fff's lineContent cap; matches past it are reported without ranges.
 const CONTENT_LINE_MAX_LENGTH = 512;
 const SYMLINK_SCAN_CONCURRENCY = 16;
+const IGNORE_FILE_PATH = /(^|[\\/])\.(git)?ignore$/;
 // A scan no watcher can invalidate is reused this long, so typing does not rescan every folder.
 const UNWATCHED_SYMLINK_SCAN_TTL_MS = 2_000;
 // A rescan that outlasts this leaves the read on the previous scan.
@@ -423,6 +425,33 @@ function buildWholeWordRegex(searchQuery: string, wordOnly: boolean): string {
   return `(?:(?u:\\b)|${WORD_START})(?:${searchQuery})(?:(?u:\\b)|${WORD_END})`;
 }
 
+// Edges for the search itself, so lines that hold the regex only inside longer words do not use up
+// a file's 100 matches. They are zero-width, so the ranges fff reports stay the regex's own, and
+// they fail only between two ASCII word characters: every edge the JS word check takes passes, and
+// that check still decides on a neighbour that is not ASCII.
+const REGEX_WORD_START = String.raw`(?-u:\b{start-half}|\b)`;
+const REGEX_WORD_END = String.raw`(?-u:\b{end-half}|\b)`;
+
+// fff takes filter words (`*.ts`, `!dist`, `src/`, `{a,b}.ts`, `type:rust`) out of a query word by
+// word before it compiles the rest. Wrapping changes the first and last word, so a query is wrapped
+// only when both are search text either way. A word that starts with a backslash is never a filter
+// to fff, hence the leading `\x00{0}`, which matches nothing.
+function buildWholeWordRegexPrefilter(searchQuery: string): string | undefined {
+  // Rust and JS disagree on whether U+0085 and U+FEFF are whitespace. With the `x` flag, a `#`
+  // comment would take in the closing edge.
+  if (/[\u0085\uFEFF]|\(\?[A-Za-z-]*x/.test(searchQuery)) return undefined;
+  const words = searchQuery.trim().split(/\s+/);
+  const isFilterWord = (word: string) => {
+    const braces = /\{(.*)\}/s.exec(word)?.[1] ?? "";
+    return /^[*!]|\/|^type:/.test(word) || (braces.includes(",") && /[A-Za-z]/.test(braces));
+  };
+  const last = words.at(-1)!;
+  if (isFilterWord(words[0]!) || isFilterWord(last)) return undefined;
+  // The wrapped last word ends in the edge's braces, which would make a glob of `{2,`.
+  if (words.length > 1 && /\{.*,/s.test(last)) return undefined;
+  return String.raw`\x00{0}${REGEX_WORD_START}(?:${words.join(" ")})${REGEX_WORD_END}`;
+}
+
 // fff cuts `lineContent` at this many bytes, at a character boundary, and reports no ranges past it.
 const FFF_LINE_PREVIEW_BYTES = 512;
 
@@ -444,14 +473,74 @@ function findWordRanges(
 function mapContentMatchRanges(
   line: string,
   byteRanges: ReadonlyArray<readonly [number, number]>,
+  rawLine?: Buffer,
 ): Array<{ readonly start: number; readonly end: number }> {
-  const lineBytes = Buffer.from(line);
-  const toStringIndex = (byteOffset: number) => lineBytes.subarray(0, byteOffset).toString().length;
+  const lineBytes = rawLine ?? Buffer.from(line);
+  const toStringIndex = (byteOffset: number) =>
+    Math.min(
+      line.length,
+      lineBytes.subarray(0, Math.max(0, Math.min(lineBytes.length, byteOffset))).toString().length,
+    );
   return byteRanges.map(([startByte, endByte]) => ({
     start: toStringIndex(startByte),
     end: toStringIndex(endByte),
   }));
 }
+
+// fff reports raw file byte offsets in matchRanges, while invalid UTF-8 expands to 3-byte U+FFFD in lineContent.
+const readRawLinesForMatches = Effect.fn("WorkspaceSearchIndex.readRawLinesForMatches")(function* (
+  cwd: string,
+  path: Path.Path,
+  items: ReadonlyArray<GrepMatch>,
+  byteLimit = FFF_LINE_PREVIEW_BYTES,
+) {
+  return yield* Effect.promise(async (signal) => {
+    const rawLines = new Map<GrepMatch, Buffer>();
+    const buffer = Buffer.allocUnsafe(byteLimit);
+    for (const [relativePath, fileMatches] of Map.groupBy(items, (match) => match.relativePath)) {
+      if (signal.aborted) break;
+      try {
+        const handle = await NodeFSP.open(path.join(cwd, relativePath), "r");
+        try {
+          for (const match of fileMatches) {
+            let read = 0;
+            while (read < buffer.length && !signal.aborted) {
+              const { bytesRead } = await handle.read(
+                buffer,
+                read,
+                buffer.length - read,
+                match.byteOffset + read,
+              );
+              if (bytesRead === 0) break;
+              read += bytesRead;
+            }
+            if (signal.aborted) break;
+            const slice = buffer.subarray(0, read);
+            const lf = slice.indexOf(0x0a);
+            const atLineEnd = lf !== -1 || read < buffer.length;
+            let raw = lf === -1 ? slice : slice.subarray(0, lf);
+            if (atLineEnd) while (raw.at(-1) === 0x0d) raw = raw.subarray(0, -1);
+            const decoded = raw.toString("utf8");
+            const mayBeTruncated = !atLineEnd || byteLimit > FFF_LINE_PREVIEW_BYTES;
+            if (
+              (mayBeTruncated
+                ? decoded.startsWith(match.lineContent)
+                : decoded === match.lineContent) &&
+              match.matchRanges.every(([, end]) => end <= raw.length)
+            ) {
+              rawLines.set(match, Buffer.from(raw));
+            }
+          }
+        } finally {
+          await handle.close();
+        }
+      } catch {
+        // Missing or unreadable files fall back to Buffer.from(match.lineContent).
+      }
+    }
+    return rawLines;
+  });
+});
 
 function escapeRegExp(input: string): string {
   return input.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&");
@@ -485,20 +574,37 @@ function locateRegexMatches(
   return ranges;
 }
 
-// `git grep -z` records: NUL-separated fields, one record per line; a truncated last line is dropped.
+// `git grep -z` records: NUL-terminated metadata fields (filenames may contain LF), then LF-terminated text.
 function parseGitGrepRecords(
   stdout: string,
   fieldCount: number,
   truncated: boolean,
 ): Array<Array<string>> {
-  const lines = stdout.split("\n");
-  if (truncated || lines.at(-1) === "") lines.pop();
   const records: Array<Array<string>> = [];
-  for (const line of lines) {
-    const fields = line.split("\0");
-    if (fields.length < fieldCount) continue;
-    // Only the last field (the line or match text) can contain NUL bytes.
-    records.push([...fields.slice(0, fieldCount - 1), fields.slice(fieldCount - 1).join("\0")]);
+  let offset = 0;
+  while (offset < stdout.length) {
+    const fields: Array<string> = [];
+    let complete = true;
+    for (let index = 0; index < fieldCount - 1; index += 1) {
+      const delimiter = stdout.indexOf("\0", offset);
+      if (delimiter === -1) {
+        complete = false;
+        break;
+      }
+      fields.push(stdout.slice(offset, delimiter));
+      offset = delimiter + 1;
+    }
+    if (!complete) break;
+    const lineEnd = stdout.indexOf("\n", offset);
+    if (lineEnd === -1) {
+      if (truncated) break;
+      fields.push(stdout.slice(offset));
+      records.push(fields);
+      break;
+    }
+    fields.push(stdout.slice(offset, lineEnd));
+    records.push(fields);
+    offset = lineEnd + 1;
   }
   return records;
 }
@@ -874,6 +980,16 @@ function isOversizedForGitGrep(absolutePath: string): boolean {
   }
 }
 
+interface GitGrepPass {
+  readonly extraArgs: ReadonlyArray<string>;
+  readonly pathspecs: ReadonlyArray<string>;
+}
+
+interface GitGrepPasses {
+  readonly main: GitGrepPass;
+  readonly reincluded?: GitGrepPass;
+}
+
 function mixedItemPath(item: MixedItem): string {
   return item.item.relativePath;
 }
@@ -995,19 +1111,41 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
     });
   };
 
-  // Like ripgrep and fff, a `.ignore` that re-includes a path overrules Git's ignore rules for it.
+  let reincludedPaths: ReadonlyArray<string> = [];
   const loadIgnoredPaths = Effect.fn("WorkspaceSearchIndex.loadIgnoredPaths")(function* () {
     const decide = makeIgnoreFileDecider();
     const ignored = new Set<string>();
+    const reincluded: string[] = [];
     for (const entry of yield* listGitIgnoredPaths(vcsProcess, cwd, hostIsWindows)) {
       const relativePath = trimDirectorySeparator(entry);
       if ((yield* decide(relativePath, entry.endsWith("/"))) !== "included") {
         ignored.add(relativePath);
+      } else {
+        reincluded.push(relativePath);
       }
     }
+    reincludedPaths = reincluded;
     return ignored;
   });
   let ignoredPaths = yield* loadIgnoredPaths();
+  // Bumped by the watcher; a load counts as current only for the generation it started under,
+  // so a change reported while a load is in flight still triggers the next one.
+  let ignoreFilesGeneration = 0;
+  let ignoredPathsGeneration = 0;
+  const ignoredPathsPermit = yield* Semaphore.make(1);
+  const reloadIgnoredPaths = Effect.fn("WorkspaceSearchIndex.reloadIgnoredPaths")(function* (
+    onlyIfStale: boolean,
+  ) {
+    if (onlyIfStale && ignoredPathsGeneration === ignoreFilesGeneration) return;
+    yield* ignoredPathsPermit.withPermit(
+      Effect.gen(function* () {
+        if (onlyIfStale && ignoredPathsGeneration === ignoreFilesGeneration) return;
+        const generation = ignoreFilesGeneration;
+        ignoredPaths = yield* loadIgnoredPaths();
+        ignoredPathsGeneration = generation;
+      }),
+    );
+  });
   if (variant === "paths") {
     yield* waitForIndexReady(
       cwd,
@@ -1104,16 +1242,30 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
       : Option.some<ReadonlyArray<string>>(excludes);
   });
 
-  const planGitGrepPathspecs = Effect.fn("WorkspaceSearchIndex.planGitGrepPathspecs")(function* () {
+  // Like ripgrep and fff, a `.ignore` re-include overrules Git's ignore rules, which git grep's
+  // standard excludes cannot express, so those paths are grepped in a second pass.
+  const planGitGrepPasses = Effect.fn("WorkspaceSearchIndex.planGitGrepPasses")(function* () {
     const mainExcludes = yield* listOversizedGitGrepExcludes(["--exclude-standard"]);
-    if (Option.isNone(mainExcludes)) return Option.none<ReadonlyArray<string>>();
-    return Option.some<ReadonlyArray<string>>(
-      mainExcludes.value.length > 0 ? [".", ...mainExcludes.value] : [],
-    );
+    if (Option.isNone(mainExcludes)) return Option.none<GitGrepPasses>();
+    const main: GitGrepPass = {
+      extraArgs: [],
+      pathspecs: mainExcludes.value.length > 0 ? [".", ...mainExcludes.value] : [],
+    };
+    const reincluded = reincludedPaths.map((relativePath) => `:(literal)${relativePath}`);
+    if (reincluded.length === 0) return Option.some<GitGrepPasses>({ main });
+    const reincludedExcludes = yield* listOversizedGitGrepExcludes(["--", ...reincluded]);
+    if (Option.isNone(reincludedExcludes)) return Option.none<GitGrepPasses>();
+    return Option.some<GitGrepPasses>({
+      main,
+      reincluded: {
+        extraArgs: ["--no-exclude-standard"],
+        pathspecs: [...reincluded, ...reincludedExcludes.value],
+      },
+    });
   });
 
   // Searches that arrive together share one scan; nothing is kept once it ends.
-  const sharedGitGrepPathspecs = yield* Effect.cachedWithTTL(planGitGrepPathspecs(), 0);
+  const sharedGitGrepPasses = yield* Effect.cachedWithTTL(planGitGrepPasses(), 0);
 
   const runGitGrep = Effect.fn("WorkspaceSearchIndex.runGitGrep")(function* (
     pattern: string,
@@ -1124,10 +1276,10 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
       readonly onlyMatching: boolean;
       readonly wholeWord: boolean;
     },
-    pathspecs: ReadonlyArray<string>,
+    passes: GitGrepPasses,
   ) {
-    return yield* vcsProcess
-      .run({
+    const grep = ({ extraArgs, pathspecs }: GitGrepPass) =>
+      vcsProcess.run({
         operation: "WorkspaceSearchIndex.gitGrep",
         command: "git",
         args: [
@@ -1135,11 +1287,18 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
           "core.quotePath=false",
           "-c",
           "core.fsmonitor=false",
+          "-c",
+          "grep.column=false",
+          "-c",
+          "grep.fullName=false",
           // Each worker thread holds one whole file in memory. Two threads search no faster than one.
           "-c",
           "grep.threads=4",
+          "-c",
+          "submodule.recurse=false",
           "grep",
           "--untracked",
+          ...extraArgs,
           "--no-color",
           "-I",
           "-n",
@@ -1163,8 +1322,20 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
         appendTruncationMarker: false,
         // Each git grep holds up to four files in memory, so the server runs four at a time.
         concurrency: { key: "WorkspaceSearchIndex.gitGrep", limit: 4 },
-      })
-      .pipe(Effect.option);
+      });
+    return yield* Effect.gen(function* () {
+      const main = yield* grep(passes.main);
+      // A truncated first pass ends mid-record, so nothing can follow it.
+      if (!passes.reincluded || main.exitCode > 1 || main.stdoutTruncated) return main;
+      const reincluded = yield* grep(passes.reincluded);
+      if (reincluded.exitCode > 1) return reincluded;
+      return {
+        ...main,
+        exitCode: Math.min(main.exitCode, reincluded.exitCode),
+        stdout: main.stdout + reincluded.stdout,
+        stdoutTruncated: reincluded.stdoutTruncated,
+      };
+    }).pipe(Effect.option);
   });
 
   // fff leaves out what `.ignore` files exclude, which git cannot evaluate; the nearest
@@ -1189,25 +1360,26 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
     input: Omit<ProjectSearchContentsInput, "cwd">,
   ): Effect.fn.Return<Option.Option<ProjectSearchContentsResult>> {
     // Sized once per search: the regex runs below read the same files.
-    const pathspecs = yield* sharedGitGrepPathspecs;
-    if (Option.isNone(pathspecs)) return Option.none();
+    const passes = yield* sharedGitGrepPasses;
+    if (Option.isNone(passes)) return Option.none();
     const options = {
       ignoreCase: !input.caseSensitive,
-      maxMatchesPerFile: CONTENT_SEARCH_MAX_MATCHES_PER_FILE,
+      maxMatchesPerFile: CONTENT_SEARCH_MAX_MATCHES_PER_FILE + 1,
       onlyMatching: false,
       // As with fff, git drops substring hits itself, so they do not use up `-m` on a file. Git's
-      // word bytes are ASCII, so a hit the JS word check accepts always passes `-w`.
-      wholeWord: input.wholeWord && !input.useRegex && ASCII_WORD.test(input.query),
+      // word bytes are ASCII: a hit the JS word check accepts always passes `-w`, and so does a
+      // longer word whose next letter is not ASCII.
+      wholeWord: input.wholeWord && !input.useRegex && BARE_WORD.test(input.query),
     };
     let regexMode = input.useRegex;
     let regexFallbackError: string | undefined;
-    let result = yield* runGitGrep(input.query, { ...options, regexMode }, pathspecs.value);
+    let result = yield* runGitGrep(input.query, { ...options, regexMode }, passes.value);
     if (regexMode && Option.isSome(result) && result.value.exitCode === 128) {
       if (/USE_LIBPCRE|Perl-compatible/i.test(result.value.stderr)) return Option.none();
       // fff searches an invalid pattern as a literal and reports why.
       regexFallbackError = result.value.stderr.trim().split("\n")[0] || "Invalid regex";
       regexMode = false;
-      result = yield* runGitGrep(input.query, { ...options, regexMode }, pathspecs.value);
+      result = yield* runGitGrep(input.query, { ...options, regexMode }, passes.value);
     }
     if (Option.isNone(result) || result.value.exitCode > 1) return Option.none();
 
@@ -1219,7 +1391,7 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
       const ranges = yield* runGitGrep(
         input.query,
         { ...options, regexMode, onlyMatching: true },
-        pathspecs.value,
+        passes.value,
       );
       // Without ranges, whole-word filtering would drop every hit and report no matches.
       if (Option.isNone(ranges) || ranges.value.exitCode > 1) return Option.none();
@@ -1249,6 +1421,8 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
 
     const isExcludedByIgnoreFiles = makeIgnoreFileFilter();
     const matches: Array<ProjectSearchContentsResult["matches"][number]> = [];
+    const matchesPerFile = new Map<string, number>();
+    let fileCapped = false;
     let rangesCutOff = false;
     for (const record of parseGitGrepRecords(
       result.value.stdout,
@@ -1282,6 +1456,12 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
             )
       ).filter((range) => !input.wholeWord || isWholeWordRange(line, range));
       if (input.wholeWord && ranges.length === 0) continue;
+      const fileMatches = matchesPerFile.get(relativePath) ?? 0;
+      if (fileMatches >= CONTENT_SEARCH_MAX_MATCHES_PER_FILE) {
+        fileCapped = true;
+        continue;
+      }
+      matchesPerFile.set(relativePath, fileMatches + 1);
       matches.push({
         path: relativePath,
         lineNumber: Number(lineNumber),
@@ -1293,7 +1473,8 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
     }
     return Option.some({
       matches: matches.slice(0, input.limit),
-      truncated: matches.length > input.limit || result.value.stdoutTruncated || rangesCutOff,
+      truncated:
+        matches.length > input.limit || fileCapped || result.value.stdoutTruncated || rangesCutOff,
       ...(regexFallbackError !== undefined ? { regexFallbackError } : {}),
     });
   });
@@ -1473,12 +1654,14 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
       knownLinkPaths.has(toPosixPath(path.relative(base, absolutePath), hostIsWindows)),
     );
   const onWatchBatch = (events: ReadonlyArray<WatchEvent>) => {
+    // fff answers an ignore-file edit by rescanning the folder, reported as one `rescan` event.
+    if (events.some((event) => event.kind === "rescan" || IGNORE_FILE_PATH.test(event.path))) {
+      ignoreFilesGeneration += 1;
+    }
     // fff reports a link replaced in place as `modified`, so edits to known links count too.
     const editsOnly = events.every(
       (event) =>
-        event.kind === "modified" &&
-        !/(^|[\\/])\.(git)?ignore$/.test(event.path) &&
-        !isKnownLink(event.path),
+        event.kind === "modified" && !IGNORE_FILE_PATH.test(event.path) && !isKnownLink(event.path),
     );
     if (!editsOnly) invalidateSymlinkScan();
   };
@@ -1523,6 +1706,7 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
     return done;
   });
   const listSymlinkEntries = Effect.fn("WorkspaceSearchIndex.listSymlinkEntries")(function* () {
+    yield* reloadIgnoredPaths(true);
     if (
       lastSymlinkScanExpiresAt !== undefined &&
       (yield* Clock.currentTimeMillis) >= lastSymlinkScanExpiresAt
@@ -1558,6 +1742,7 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
     execute: (pageSize: number) => Promise<Result<SearchPage<I> & Metadata>>,
     pathOf: (item: I) => string,
   ): Effect.fn.Return<SearchPage<I> & Metadata, WorkspaceSearchIndexSearchFailed> {
+    yield* reloadIgnoredPaths(true);
     let size = pageSize;
     while (true) {
       const fetchSize = size;
@@ -1627,7 +1812,7 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
             cause,
           }),
       ).pipe(Effect.catchTags({ WorkspaceSearchIndexScanTimedOut: () => Effect.void }));
-      ignoredPaths = yield* loadIgnoredPaths();
+      yield* reloadIgnoredPaths(false);
       invalidateSymlinkScan();
     },
     (effect, mode) =>
@@ -1753,6 +1938,9 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
     const wordRegex =
       input.wholeWord && input.useRegex ? simplifyWholeWordRegex(input.query) : undefined;
     if (wordRegex === "") return { matches: [], truncated: false };
+    // Path reads subscribe through the symlink scan; content reads never reach it.
+    yield* ensureWatching();
+    yield* reloadIgnoredPaths(true);
     if (!(yield* isContentIndexReady())) {
       const gitResult = yield* searchContentsWithGit(input);
       if (Option.isSome(gitResult)) return gitResult.value;
@@ -1776,11 +1964,34 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
       ? { searchQuery: wholeWordPrefilter.pattern, regexMode: true }
       : buildContentSearchQuery(wordRegex === undefined ? input : { ...input, query: wordRegex });
     const deadline = performance.now() + CONTENT_SEARCH_TIME_BUDGET_MS;
+    // Wrapping makes some invalid regexes valid (`a)|(b`), so fff compiles the regex as typed first.
+    // It reports an invalid one whenever it returns lines for it.
+    let wordQuery =
+      regexMode && input.wholeWord && !wholeWordPrefilter
+        ? buildWholeWordRegexPrefilter(searchQuery)
+        : undefined;
+    if (wordQuery !== undefined) {
+      const typed = yield* runSearch(input.query, input.limit, "grep", () =>
+        finder.grepAsync(searchQuery, {
+          mode: "regex",
+          smartCase: false,
+          maxMatchesPerFile: 1,
+          pageSize: 1,
+          timeBudgetMs: CONTENT_SEARCH_TIME_BUDGET_MS,
+        }),
+      );
+      if (typed.regexFallbackError !== undefined) wordQuery = undefined;
+      else if (typed.items.length === 0 && typed.nextCursor === null) {
+        return { matches: [], truncated: false };
+      }
+    }
     // Grep cursors advance per file; whole-word filtering needs enough raw candidates before advancing.
     const rawPageSize = input.wholeWord
       ? Math.max(input.limit, CONTENT_SEARCH_MAX_MATCHES_PER_FILE)
       : input.limit;
     const matches: Array<ProjectSearchContentsResult["matches"][number]> = [];
+    const matchesPerFile = new Map<string, number>();
+    let fileCapped = false;
     let nextCursor: GrepCursor | null = null;
     let regexFallbackError: string | undefined;
     let retryLiterally = false;
@@ -1789,10 +2000,10 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
       const remainingTimeBudgetMs = Math.max(1, Math.ceil(deadline - performance.now()));
       const pageCursor = nextCursor;
       const result = yield* runSearch(input.query, input.limit, "grep", () =>
-        finder.grepAsync(searchQuery, {
+        finder.grepAsync(wordQuery ?? searchQuery, {
           mode: regexMode ? "regex" : "plain",
           smartCase: !input.caseSensitive && !regexMode,
-          maxMatchesPerFile: Math.min(CONTENT_SEARCH_MAX_MATCHES_PER_FILE, rawPageSize),
+          maxMatchesPerFile: Math.min(CONTENT_SEARCH_MAX_MATCHES_PER_FILE, rawPageSize) + 1,
           pageSize: rawPageSize,
           cursor: nextCursor,
           timeBudgetMs: remainingTimeBudgetMs,
@@ -1809,13 +2020,50 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
       const visibleItems = result.items.filter(
         (match) => !isIgnoredPath(ignoredPaths, match.relativePath, hostIsWindows),
       );
+      const rawLineMatches = wholeWordPrefilter
+        ? []
+        : visibleItems.filter(
+            (match) => match.matchRanges.length > 0 && match.lineContent.includes("\uFFFD"),
+          );
+      const rawLines =
+        rawLineMatches.length > 0
+          ? yield* readRawLinesForMatches(cwd, path, rawLineMatches)
+          : undefined;
 
       const itemRanges = visibleItems.map((match) =>
         (wholeWordPrefilter
           ? findWordRanges(match.lineContent, wholeWordPrefilter.word)
-          : mapContentMatchRanges(match.lineContent, match.matchRanges)
+          : mapContentMatchRanges(match.lineContent, match.matchRanges, rawLines?.get(match))
         ).filter((range) => !input.wholeWord || isWholeWordRange(match.lineContent, range)),
       );
+      if (input.wholeWord) {
+        const edgeMatches = new Map<GrepMatch, number>();
+        for (const [index, match] of visibleItems.entries()) {
+          if (
+            itemRanges[index]!.some((range) => range.end === match.lineContent.length) &&
+            mayHaveMoreLineContent(match.lineContent)
+          ) {
+            edgeMatches.set(match, index);
+          }
+        }
+        if (edgeMatches.size > 0) {
+          // A UTF-8 character can straddle the cut. Read enough bytes to check it in full.
+          const extendedLines = yield* readRawLinesForMatches(
+            cwd,
+            path,
+            [...edgeMatches.keys()],
+            FFF_LINE_PREVIEW_BYTES + 4,
+          );
+          for (const [match, index] of edgeMatches) {
+            const line = extendedLines.get(match)?.toString("utf8");
+            itemRanges[index] = itemRanges[index]!.filter(
+              (range) =>
+                range.end < match.lineContent.length ||
+                (line !== undefined && isWholeWordRange(line, range)),
+            );
+          }
+        }
+      }
       // A hit past the preview has no range to check, so fff checks the whole line instead, over
       // the same page. A line it does not return again is dropped, as before.
       const confirmedLines = new Set<string>();
@@ -1843,7 +2091,7 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
                 finder.grepAsync(confirmationQuery, {
                   mode: "regex",
                   smartCase: false,
-                  maxMatchesPerFile: Math.min(CONTENT_SEARCH_MAX_MATCHES_PER_FILE, rawPageSize),
+                  maxMatchesPerFile: Math.min(CONTENT_SEARCH_MAX_MATCHES_PER_FILE, rawPageSize) + 1,
                   pageSize: rawPageSize,
                   cursor: pageCursor,
                   timeBudgetMs: Math.max(1, Math.ceil(deadline - performance.now())),
@@ -1866,8 +2114,15 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
         ) {
           continue;
         }
+        const matchPath = toPosixPath(match.relativePath, hostIsWindows);
+        const fileMatches = matchesPerFile.get(matchPath) ?? 0;
+        if (fileMatches >= CONTENT_SEARCH_MAX_MATCHES_PER_FILE) {
+          fileCapped = true;
+          continue;
+        }
+        matchesPerFile.set(matchPath, fileMatches + 1);
         matches.push({
-          path: toPosixPath(match.relativePath, hostIsWindows),
+          path: matchPath,
           lineNumber: match.lineNumber,
           lineContent: match.lineContent,
           matchRanges,
@@ -1882,7 +2137,7 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
 
     return {
       matches: matches.slice(0, input.limit),
-      truncated: matches.length > input.limit || nextCursor !== null,
+      truncated: matches.length > input.limit || fileCapped || nextCursor !== null,
       ...(regexFallbackError !== undefined ? { regexFallbackError } : {}),
     };
   });

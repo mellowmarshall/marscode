@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Hygiene gate tests over real temporary git repositories with a stubbed gh.
+// oxlint-disable effecttsgo/node-builtin-import -- Hygiene gate tests over real temporary git repositories with a stubbed gh.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";

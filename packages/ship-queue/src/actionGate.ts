@@ -1,4 +1,4 @@
-// @effect-diagnostics globalDate:off - Bounded owner-action wait (`ACTION_REQUIRED`) with expiry, OSV waiver polling, and non-blocking idle detection.
+// oxlint-disable effecttsgo/global-date -- Bounded owner-action wait (`ACTION_REQUIRED`) with expiry, OSV waiver polling, and non-blocking idle detection.
 import { computeOsvWaiverKey } from "@t3tools/guard-protocol/digests";
 
 import { protectedDiffDigest } from "./houseGate.ts";

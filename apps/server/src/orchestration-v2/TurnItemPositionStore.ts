@@ -35,10 +35,12 @@ export interface TurnItemPositionStoreV2Shape {
     readonly minOrdinalFloor?: number;
     // Keep an existing position even when it lies outside the run's range.
     readonly keepExisting?: boolean;
+    readonly moveToEnd?: boolean;
   }) => Effect.Effect<number, TurnItemPositionStoreError>;
   readonly normalize: (
     item: OrchestrationV2TurnItem,
     runOrdinal?: number,
+    moveToEnd?: boolean,
   ) => Effect.Effect<OrchestrationV2TurnItem, TurnItemPositionStoreError>;
 }
 
@@ -63,6 +65,7 @@ export const layer: Layer.Layer<TurnItemPositionStoreV2, never, SqlClient.SqlCli
           placement = "append",
           minOrdinalFloor = 0,
           keepExisting = false,
+          moveToEnd = false,
         }) {
           const existing = yield* sql<{ readonly ordinal: number }>`
           SELECT ordinal
@@ -90,9 +93,10 @@ export const layer: Layer.Layer<TurnItemPositionStoreV2, never, SqlClient.SqlCli
           if (current !== undefined) {
             // A steer that missed its turn starts the next run; it moves into that run's range.
             if (
-              keepExisting ||
-              runOrdinal === null ||
-              (current >= lowerBound && current <= upperBound)
+              !moveToEnd &&
+              (keepExisting ||
+                runOrdinal === null ||
+                (current >= lowerBound && current <= upperBound))
             ) {
               return current;
             }
@@ -164,7 +168,7 @@ export const layer: Layer.Layer<TurnItemPositionStoreV2, never, SqlClient.SqlCli
     return TurnItemPositionStoreV2.of({
       allocate,
       // Per-event normalization shares the enclosing orchestration span.
-      normalize: Effect.fnUntraced(function* (item, runOrdinal) {
+      normalize: Effect.fnUntraced(function* (item, runOrdinal, moveToEnd = false) {
         const threadTail =
           item.runId === null &&
           item.type === "approval_request" &&
@@ -181,6 +185,7 @@ export const layer: Layer.Layer<TurnItemPositionStoreV2, never, SqlClient.SqlCli
                 minOrdinalFloor: Math.max(0, item.ordinal - 1),
               }
             : {}),
+          moveToEnd,
           ...(runOrdinal === undefined ? {} : { runOrdinal }),
         }).pipe(Effect.map((ordinal) => (item.ordinal === ordinal ? item : { ...item, ordinal })));
       }),

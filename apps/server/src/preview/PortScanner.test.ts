@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- the stop test drives real server processes.
+// oxlint-disable effecttsgo/node-builtin-import -- the stop test drives real server processes.
 import * as NodeChildProcess from "node:child_process";
 
 import { it as effectIt } from "@effect/vitest";
@@ -717,7 +717,7 @@ effectIt.effect("ignores a partial Windows netstat snapshot when one query exits
         layerNoProc,
         Layer.succeed(ProcessRunner.ProcessRunner, {
           run: (input) => {
-            if (input.command === "tasklist.exe") {
+            if (input.command === String.raw`C:\Windows\System32\tasklist.exe`) {
               return Effect.succeed(
                 processOutput('"node.exe","1234","Console","1","50,000 K"\r\n'),
               );
@@ -738,6 +738,7 @@ effectIt.effect("ignores a partial Windows netstat snapshot when one query exits
           },
         }),
         Layer.succeed(HostProcess.Platform, "win32"),
+        Layer.succeed(HostProcess.Environment, {}),
         FetchHttpClient.layer.pipe(Layer.provide(Layer.succeed(FetchHttpClient.Fetch, fetchFn))),
       ),
     ),
@@ -1127,12 +1128,17 @@ effectIt.effect.each(["linux", "darwin"] as const)(
 effectIt.effect("stops only a job's own process group", () =>
   Effect.sync(() => {
     const serverPid = 100;
+    const launcherPid = 150;
     const rows = [
       { pid: 10, ppid: 1, pgid: 10 }, // `vp run dev`, whose job holds this server
       { pid: 20, ppid: 10, pgid: 10 }, // the web dev server in the same job
       { pid: serverPid, ppid: 10, pgid: 10 },
-      { pid: 200, ppid: serverPid, pgid: 200 }, // agent CLI
+      { pid: launcherPid, ppid: serverPid, pgid: 10 }, // Linux ProcessLauncher worker
+      { pid: 200, ppid: serverPid, pgid: 200 }, // direct agent CLI
       { pid: 210, ppid: 200, pgid: 200 }, // a server it spawned without a group of its own
+      { pid: 250, ppid: launcherPid, pgid: 250 }, // launcher-spawned agent CLI (e.g. agy acp)
+      { pid: 260, ppid: 250, pgid: 250 }, // a server in the launcher-spawned agent CLI's group
+      { pid: 270, ppid: 250, pgid: 270 }, // a job started by the launcher-spawned agent CLI
       { pid: 300, ppid: 200, pgid: 300 }, // agent tool shell
       { pid: 400, ppid: 300, pgid: 400 }, // `npm run dev &`
       { pid: 401, ppid: 400, pgid: 400 },
@@ -1140,10 +1146,11 @@ effectIt.effect("stops only a job's own process group", () =>
       { pid: 600, ppid: 500, pgid: 600 }, // terminal job
     ];
     const table = new Map(rows.map((row) => [row.pid, row]));
-    expect(PortScanner.stoppableProcessGroup(table, 401, serverPid)).toBe(400);
-    expect(PortScanner.stoppableProcessGroup(table, 600, serverPid)).toBe(600);
-    for (const pid of [20, 210, 500, 999]) {
-      expect(PortScanner.stoppableProcessGroup(table, pid, serverPid)).toBeNull();
+    expect(PortScanner.stoppableProcessGroup(table, 401, serverPid, launcherPid)).toBe(400);
+    expect(PortScanner.stoppableProcessGroup(table, 600, serverPid, launcherPid)).toBe(600);
+    expect(PortScanner.stoppableProcessGroup(table, 270, serverPid, launcherPid)).toBe(270);
+    for (const pid of [20, 150, 210, 250, 260, 500, 999]) {
+      expect(PortScanner.stoppableProcessGroup(table, pid, serverPid, launcherPid)).toBeNull();
     }
     // The tool shell is the command; its `npm run dev &` job only inherited the name.
     const variables = new Map([
@@ -1158,6 +1165,70 @@ effectIt.effect("stops only a job's own process group", () =>
     expect(PortScanner.agentCommandsInGroup(variables, table.get(600)!).size).toBe(0);
   }),
 );
+
+effectIt.effect.each([
+  {
+    case: "its parent's arguments",
+    leader: { command: "node server.js", env: "COMMAND=cmd-a" },
+    parent: { command: "/bin/bash -c set -m; COMMAND=cmd-a node server.js & wait", env: "" },
+    stops: ["cmd-a"],
+  },
+])("on macOS, a stop names the command in the leader's environment, not $case", (scenario) => {
+  const port = 43_127;
+  // macOS `ps -E` prints the environment after the arguments; plain `ps` prints only the arguments.
+  const command = (row: { command: string; env: string }, withEnvironment: boolean) =>
+    withEnvironment
+      ? `${row.command} PATH=/usr/bin ${ProcIdentity.AGENT_THREAD_ENV}=thread-a ${row.env}`.trim()
+      : row.command;
+  const layer = layerScanner.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        layerNoProc,
+        Layer.succeed(ProcessRunner.ProcessRunner, {
+          run: (input) => {
+            if (input.command === "lsof") {
+              return Effect.succeed(processOutput(`p4242\ncnode\nn127.0.0.1:${port}\n`));
+            }
+            if (input.args[0] === "-A") {
+              return Effect.succeed(
+                processOutput(`4242 4300 4242\n4300 4200 4300\n4200 ${process.pid} 4200\n`),
+              );
+            }
+            const withEnvironment = input.args.includes("-E");
+            const withParent = input.args.includes("pid=,ppid=,pgid=,command=");
+            return Effect.succeed(
+              processOutput(
+                `  4242${withParent ? " 4300 4242" : ""} ${command(scenario.leader, withEnvironment)}\n` +
+                  `  4300${withParent ? " 4200 4300" : ""} ${command(scenario.parent, withEnvironment)}\n`,
+              ),
+            );
+          },
+        }),
+        Layer.succeed(HostProcess.Platform, "darwin"),
+        FetchHttpClient.layer,
+      ),
+    ),
+  );
+
+  return Effect.gen(function* () {
+    const signal = vi.spyOn(ProcessGroup, "signalProcessGroup").mockImplementation(() => {
+      throw Object.assign(new Error("No such process"), { code: "ESRCH" });
+    });
+    yield* Effect.addFinalizer(() => Effect.sync(() => signal.mockRestore()));
+    const scanner = yield* PortScanner.PortDiscovery;
+    scanner.trackAgent();
+    const stops: string[] = [];
+    yield* scanner.watchAgentCommandStops({
+      variable: "COMMAND",
+      onStop: (stopped) => Effect.sync(() => stops.push(stopped)),
+      onStopAbandoned: () => Effect.void,
+    });
+    expect(yield* scanner.scan()).toMatchObject([{ pid: 4242, agent: { threadId: "thread-a" } }]);
+    yield* scanner.stopServer({ pid: 4242, port });
+    expect(signal).toHaveBeenCalledExactlyOnceWith(4242, "SIGTERM");
+    expect(stops).toEqual(scenario.stops);
+  }).pipe(Effect.scoped, Effect.provide(layer));
+});
 
 const AGENT_SERVER_SCRIPT = `
 const server = require("node:http").createServer((_, response) => {
@@ -1268,10 +1339,10 @@ effectIt.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
     ),
 );
 
-effectIt.effect.each(["linux-proc", "linux-lsof", "darwin"] as const)(
+effectIt.effect.each(["linux-proc", "linux-lsof", "darwin", "win32"] as const)(
   "detects per-PID agent servers on %s even across shared ports and refreshes reused PIDs while retained",
   (mode) => {
-    const platform = mode === "darwin" ? "darwin" : "linux";
+    const platform = mode === "darwin" || mode === "win32" ? mode : "linux";
     const missing = FileSystem.makeNoop({});
     const threadA = ThreadId.make("thread-agent-a");
     const threadB = ThreadId.make("thread-agent-b");
@@ -1358,6 +1429,34 @@ effectIt.effect.each(["linux-proc", "linux-lsof", "darwin"] as const)(
               if (mode === "linux-proc") {
                 return processProbeFailure(input);
               }
+              if (input.command === "netstat.exe") {
+                return Effect.succeed(
+                  processOutput(
+                    input.args.includes("tcpv6")
+                      ? "  TCP    [::1]:43130            [::]:0                 LISTENING       4243\r\n"
+                      : "  TCP    127.0.0.1:43130        0.0.0.0:0              LISTENING       4242\r\n" +
+                          "  TCP    0.0.0.0:43130          0.0.0.0:0              LISTENING       4500\r\n" +
+                          "  TCP    127.0.0.1:43131        0.0.0.0:0              LISTENING       4300\r\n" +
+                          "  TCP    127.0.0.1:43132        0.0.0.0:0              LISTENING       4400\r\n",
+                  ),
+                );
+              }
+              if (input.command.endsWith("powershell.exe")) {
+                const rows: Record<string, string> = {
+                  "4242": reused
+                    ? "4242\t1\t0\t\tnode dev-a.js"
+                    : `4242\t1\t1\t${threadA}\tnode dev-a.js`,
+                  "4243": `4243\t1\t1\t${threadB}\tnode dev-b.js`,
+                  "4500": "4500\t1\t0\t\tnginx",
+                  "4300": `4300\t${process.pid}\t1\t${cliThread}\tclaude`,
+                };
+                const requested = (input.stdin ?? "").split(",");
+                return Effect.succeed(
+                  processOutput(
+                    requested.flatMap((pid) => (rows[pid] ? [rows[pid]] : [])).join("\r\n"),
+                  ),
+                );
+              }
               if (input.command === "lsof") {
                 return Effect.succeed(
                   processOutput(
@@ -1381,6 +1480,7 @@ effectIt.effect.each(["linux-proc", "linux-lsof", "darwin"] as const)(
             },
           }),
           Layer.succeed(HostProcess.Platform, platform),
+          Layer.succeed(HostProcess.Environment, {}),
           FetchHttpClient.layer,
         ),
       ),

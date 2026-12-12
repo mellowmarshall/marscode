@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Reads the PR body file and validates playbook.json + repo-emitted evidence receipts.
+// oxlint-disable effecttsgo/node-builtin-import -- Reads the PR body file and validates playbook.json + repo-emitted evidence receipts.
 /**
  * `playbook check`: evidence-only declaration, ratchet, contract-intent, and
  * `playbook-evidence/v1` receipt validator. Never executes repo checks itself.

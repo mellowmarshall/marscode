@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - `ship-queue pass enter STAGE -- STEP ARGS...`: a step's own first line, where a direct run becomes the recorded run.
+// oxlint-disable effecttsgo/node-builtin-import -- `ship-queue pass enter STAGE -- STEP ARGS...`: a step's own first line, where a direct run becomes the recorded run.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 

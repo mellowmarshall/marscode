@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Detach threads whose worktrees and branches were reaped by completed ship-queue jobs.
+// oxlint-disable effecttsgo/node-builtin-import -- Detach threads whose worktrees and branches were reaped by completed ship-queue jobs.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 

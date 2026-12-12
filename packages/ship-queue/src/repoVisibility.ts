@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Caches a repo's GitHub visibility in a job file across worker restarts.
+// oxlint-disable effecttsgo/node-builtin-import -- Caches a repo's GitHub visibility in a job file across worker restarts.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 

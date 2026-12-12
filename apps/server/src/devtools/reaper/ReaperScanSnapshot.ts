@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Local disk-pressure snapshot for the fleet storage view; never touches network mounts.
+// oxlint-disable effecttsgo/node-builtin-import -- Local disk-pressure snapshot for the fleet storage view; never touches network mounts.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 

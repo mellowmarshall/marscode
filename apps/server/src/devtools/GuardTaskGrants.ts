@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Broker-side 30m revocable task & deploy capability grants (socket-verified via SO_PEERCRED, zero env bearer tokens).
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- Broker-side 30m revocable task & deploy capability grants (socket-verified via SO_PEERCRED, zero env bearer tokens).
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";

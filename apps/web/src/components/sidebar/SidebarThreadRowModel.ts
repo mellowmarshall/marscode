@@ -6,34 +6,56 @@ import type {
   ScopedThreadRef,
 } from "@t3tools/contracts";
 import type { TimestampFormat } from "@t3tools/contracts/settings";
-import type { MouseEvent as ReactMouseEvent } from "react";
 import { msg } from "gt-react";
+import type { MouseEvent as ReactMouseEvent } from "react";
 import { cn } from "~/lib/utils";
-import type { MessageResolver } from "~/i18n/messages";
 import type { useThreadJobStatus } from "../../devtools/jobs/jobsStore";
+import type { MessageResolver } from "../../i18n/messages";
 import type { SidebarThreadSummary } from "../../types";
-import type { resolveSidebarRowStatus, SidebarDropVerb } from "../Sidebar.logic";
+import type { resolveSidebarRowStatus, SidebarDropVerb, SidebarSection } from "../Sidebar.logic";
 import type { SnoozePreset } from "../Sidebar.snooze";
 import {
   draftSurfaceClassName,
+  SIDEBAR_GROUP_DRAG_OFFSET,
   type SidebarSweepAction,
   type SidebarTopStatus,
   type SortableThreadRowBag,
 } from "./SidebarThreadRowControls";
 import type { SidebarProviderEntry } from "./SidebarThreadRowTooltip";
+import {
+  resolveSidebarRowLines,
+  type SidebarRowLayout,
+  type SidebarRowLine,
+  type SidebarRowToken,
+  type SidebarRowVisibleLine,
+} from "./sidebarRowLayout";
 
-export type SidebarRowStatus = ReturnType<typeof resolveSidebarRowStatus>;
+type SidebarRowStatus = ReturnType<typeof resolveSidebarRowStatus>;
+type SidebarThreadJobStatus = ReturnType<typeof useThreadJobStatus>;
 
 export type SidebarThreadRowProps = {
   thread: SidebarThreadSummary;
   // "folder" is a one-line row inside a boring sidebar project folder;
-  // "folder-multiline" adds the card's environment and PR line under it.
-  variant: "card" | "slim" | "folder" | "folder-multiline";
+  // "folder-multiline" adds the card's top and bottom line items under it.
+  // "outline" is a row under a thread group.
+  variant: "card" | "slim" | "folder" | "folder-multiline" | "outline";
+  /** Outline rows: the last row ends the group's connector line. */
+  lastInGroup?: boolean | undefined;
+  /** The heading of this row's group is being dragged, and the row moves with it. */
+  followsGroupDrag?: boolean | undefined;
+  /** While this row is dragged: whether the drop puts it in a group. Null when it is not dragged. */
+  dragInGroup?: boolean | null | undefined;
+  /** Outline rows: the open thread is in this group. */
+  activeGroup?: boolean | undefined;
+  layout: SidebarRowLayout;
   navigationParent?: string | undefined;
+  /** Read by the list motion, which fades a row that moves into or out of Working. */
+  section?: SidebarSection | undefined;
   variantAction: SidebarSweepAction;
   settlementSupported: boolean;
   snoozeSupported: boolean;
   pinningSupported: boolean;
+  multiplePullRequestsSupported: boolean;
   isPinned: boolean;
   sortable?: SortableThreadRowBag | undefined;
   dropVerb: SidebarDropVerb | null;
@@ -53,6 +75,8 @@ export type SidebarThreadRowProps = {
   environmentLabel: string | null;
   environmentMachine: EnvironmentMachineKind;
   project: EnvironmentProject | null;
+  /** Projects whose icons the row tries, in order, when its own checkout has none. */
+  projectIconFallbacks?: ReadonlyArray<EnvironmentProject> | undefined;
   projectDisplayName: string | null;
   providerEntryByInstanceId: ReadonlyMap<string, SidebarProviderEntry>;
   timestampFormat: TimestampFormat;
@@ -81,17 +105,31 @@ export type SidebarThreadRowProps = {
   onUnpin: (threadRef: ScopedThreadRef) => void;
   onAcknowledgeWoke: (threadRef: ScopedThreadRef, visitedAt: string) => void;
   onFileDropThreads?: ((threadRef: ScopedThreadRef, files: File[]) => void) | undefined;
+  /** A sample row in the layout editor: no live git, pull request or issue lookups, no hover card. */
+  preview?: boolean | undefined;
 };
 
 export function resolveSidebarTopStatus(params: {
   resolve: MessageResolver;
   status: SidebarRowStatus;
   thread: SidebarThreadSummary;
-  jobStatus: ReturnType<typeof useThreadJobStatus>;
+  jobStatus: SidebarThreadJobStatus;
   isWoke: boolean;
   isUnread: boolean;
 }): SidebarTopStatus | null {
   const { resolve, status, thread, jobStatus, isWoke, isUnread } = params;
+  if (status === "connecting" || status === "reconnecting" || status === "offline") {
+    return {
+      label:
+        status === "connecting"
+          ? resolve(msg`Connecting`)
+          : status === "reconnecting"
+            ? resolve(msg`Reconnecting`)
+            : resolve(msg`Offline`),
+      icon: "connection",
+      className: "text-muted-foreground",
+    };
+  }
   if (status === "approval") {
     return {
       label: resolve(msg({ context: "thread status: needs approval" })`Approval`),
@@ -149,17 +187,13 @@ export function resolveSidebarTopStatus(params: {
     };
   }
   if (jobStatus?.phase === "job") {
-    return {
-      label: jobStatus.label,
-      icon: "job",
-      className: "text-info-foreground",
-    };
+    return { label: jobStatus.label, icon: "job", className: "text-info-foreground" };
   }
   if (status === "preparing" || status === "working") {
     return {
       label:
         status === "preparing"
-          ? resolve(msg("Setting up"))
+          ? resolve(msg`Setting up`)
           : thread.goal?.status === "active"
             ? resolve(msg({ context: "thread status: working on a goal" })`Goal`)
             : resolve(msg({ context: "thread status" })`Working`),
@@ -208,7 +242,7 @@ export function buildSidebarRowSurfaceClassName(params: {
       !params.isActive &&
       "[&:not(:hover):not(:focus-within)_*:not(.live-activity-focus_*)]:text-secondary-label",
     params.isActive
-      ? "bg-sidebar-row-active text-sidebar-foreground light:ring-1 light:ring-inset light:ring-sidebar-border/70"
+      ? "bg-sidebar-row-active text-sidebar-foreground light:ring-1 light:ring-inset light:ring-sidebar-border/70 forced-colors:outline-2 forced-colors:outline-solid forced-colors:-outline-offset-2"
       : params.isSelected || params.sweepAction !== null
         ? "bg-sidebar-row-selected text-sidebar-foreground light:ring-1 light:ring-inset light:ring-sidebar-border/70"
         : params.hasUnsentDraft
@@ -227,18 +261,136 @@ export function buildSidebarRowSurfaceClassName(params: {
   );
 }
 
-export function buildSortableRootProps(sortable: SortableThreadRowBag | undefined) {
-  if (!sortable) return {};
+export function buildSortableRootProps(
+  sortable: SortableThreadRowBag | undefined,
+  followsGroupDrag: boolean,
+) {
+  if (!sortable) return { style: undefined };
   return {
     ref: sortable.setNodeRef,
     style: {
-      transform: CSS.Translate.toString(sortable.transform),
-      transition: sortable.transition,
+      transform: followsGroupDrag
+        ? `translate3d(0, var(${SIDEBAR_GROUP_DRAG_OFFSET}, 0px), 0)`
+        : CSS.Translate.toString(sortable.transform),
+      transition: followsGroupDrag ? "none" : sortable.transition,
       // A zero-height boundary also makes dnd-kit scale the source to
       // zero. Only projected peers use scaleY as a visibility sentinel.
       visibility:
-        !sortable.isDragging && sortable.transform?.scaleY === 0 ? ("hidden" as const) : undefined,
+        !sortable.isDragging && !followsGroupDrag && sortable.transform?.scaleY === 0
+          ? ("hidden" as const)
+          : undefined,
     },
     ...sortable.listeners,
   };
+}
+
+/** A card's height in rem, from the lines it shows; summed in px at the 16px default. */
+export function sidebarCardHeightRem(input: {
+  middleFolds: boolean;
+  bottomFolds: boolean;
+  titleLine: Exclude<SidebarRowLine, "hidden">;
+  reservesWrappedTitle: boolean;
+}): number {
+  return (
+    (16 +
+      20 +
+      (input.middleFolds ? 0 : 24) +
+      (input.bottomFolds ? 0 : input.titleLine === "bottom" ? 22 : 18) +
+      (input.reservesWrappedTitle ? 20 : 0)) /
+    16
+  );
+}
+
+/** Lines joined into one keep a spacer only where it separates two items. */
+function withoutStraySpacers(tokens: ReadonlyArray<SidebarRowToken>) {
+  return tokens.filter(
+    (token, index) =>
+      token.id !== "spacer" ||
+      (index > 0 &&
+        index < tokens.length - 1 &&
+        tokens[index - 1]?.id !== "spacer" &&
+        tokens.slice(index + 1).some((next) => next.id !== "spacer")),
+  );
+}
+
+const VISIBLE_LINES = ["top", "middle", "bottom"] as const;
+
+export function resolveSidebarTitlePlacement(
+  layout: SidebarRowLayout,
+  variant: SidebarThreadRowProps["variant"],
+) {
+  // A spacer on the title's line takes the free space, so the title keeps its natural width.
+  const titleStretches =
+    variant !== "card" ||
+    !VISIBLE_LINES.some(
+      (line) =>
+        layout[line].some((token) => token.id === "title") &&
+        layout[line].some((token) => token.id === "spacer"),
+    );
+  // Cards can let a long title wrap onto a second line; slim and folder rows stay one line.
+  const titleWraps =
+    variant === "card" &&
+    VISIBLE_LINES.some((line) =>
+      layout[line].some((token) => token.id === "title" && token.form === "wrap"),
+    );
+  const titleLine: SidebarRowVisibleLine =
+    VISIBLE_LINES.find((line) => layout[line].some((token) => token.id === "title")) ?? "middle";
+  // Under Fit, a wrapped title takes a second line only when it needs one. Same height reserves it,
+  // and so does the top line, where hover controls narrow the title and would make it rewrap.
+  const titleGrows = titleWraps && titleLine !== "top" && layout.keepLines.length === 0;
+  return { titleStretches, titleWraps, titleLine, titleGrows };
+}
+
+export function resolveSidebarThreadRowLines(input: {
+  layout: SidebarRowLayout;
+  variant: SidebarThreadRowProps["variant"];
+  titleLine: SidebarRowVisibleLine;
+  hasContent: (token: SidebarRowToken) => boolean;
+}) {
+  const { layout, variant, titleLine, hasContent } = input;
+  if (variant === "card" || variant === "slim") {
+    return resolveSidebarRowLines({
+      lines: layout,
+      titleLine,
+      keepLines: layout.keepLines,
+      hasContent,
+    });
+  }
+  // Folder and outline rows sit under a heading and draw the title themselves: the title's line
+  // keeps its other items, and every other line joins one line under it.
+  // An outline row ends the line under its title with its pull request and provider icon.
+  const endsOutline = (token: SidebarRowToken) =>
+    variant === "outline" && (token.id === "pullRequest" || token.id === "agents");
+  const withoutFolderItems = (tokens: ReadonlyArray<SidebarRowToken>) =>
+    tokens.filter(
+      // Folder rows show the time in their own slot.
+      (token) =>
+        token.id !== "projectIcon" &&
+        token.id !== "projectName" &&
+        token.id !== "title" &&
+        token.id !== "time" &&
+        !endsOutline(token),
+    );
+  return resolveSidebarRowLines({
+    lines: {
+      top: [],
+      middle: withoutFolderItems(layout[titleLine]),
+      bottom: withoutStraySpacers(
+        VISIBLE_LINES.filter((line) => line !== titleLine)
+          .flatMap((line) => withoutFolderItems(layout[line]))
+          .concat(
+            (["pullRequest", "agents"] as const).flatMap((id) =>
+              [...layout.top, ...layout.middle, ...layout.bottom].filter(
+                (token) => endsOutline(token) && token.id === id,
+              ),
+            ),
+          ),
+      ),
+    },
+    titleLine: "middle",
+    // The merged line keeps whenever any of the card's lines is kept. Outline rows always keep
+    // it, so the provider icon stays under the title.
+    keepLines: layout.keepLines.length > 0 || variant === "outline" ? ["bottom"] : [],
+    hasContent,
+  });
 }

@@ -6,7 +6,7 @@ import Animated from "react-native-reanimated";
 
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
-import type { PendingApproval } from "../../lib/threadActivity";
+import type { PendingApproval } from "@t3tools/client-runtime/work-log/thread-feed";
 import { useCanRespondToApproval } from "./approvalPermissions";
 import { PendingApprovalCard } from "./PendingApprovalCard";
 

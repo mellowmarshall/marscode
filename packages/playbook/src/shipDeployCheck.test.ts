@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Unit tests for static ship_deploy* enforcement on live hosted fleet apps.
+// oxlint-disable effecttsgo/node-builtin-import -- Unit tests for static ship_deploy* enforcement on live hosted fleet apps.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Tests for centralized OSV vulnerability scanning, base-vs-head diff gating, Renovate OSV alerts, and CVE prioritization.
+// oxlint-disable effecttsgo/node-builtin-import -- Tests for centralized OSV vulnerability scanning, base-vs-head diff gating, Renovate OSV alerts, and CVE prioritization.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";

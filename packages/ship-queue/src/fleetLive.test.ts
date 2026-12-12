@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - `ship-queue live` against real git repos, a stand-in `playbook`, and local fakes of the pager hosts and GitHub.
+// oxlint-disable effecttsgo/node-builtin-import -- `ship-queue live` against real git repos, a stand-in `playbook`, and local fakes of the pager hosts and GitHub.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";

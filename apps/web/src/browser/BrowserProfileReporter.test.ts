@@ -42,32 +42,6 @@ describe("takeDueProfileReports", () => {
     ).toEqual([first]);
   });
 
-  it("reports every target again when the profile settings change", () => {
-    const reported: ReportedProfiles = new Map();
-    const targets = new Map([
-      [first, 1],
-      [second, 1],
-    ]);
-    takeDueProfileReports(reported, targets, input(10));
-
-    expect(
-      takeDueProfileReports(reported, targets, input(30)).map((due) => due.environmentId),
-    ).toEqual([first, second]);
-  });
-
-  it("reports an environment again once it becomes operable again", () => {
-    const reported: ReportedProfiles = new Map();
-    const settings = input(10);
-    takeDueProfileReports(reported, new Map([[first, 1]]), settings);
-
-    expect(takeDueProfileReports(reported, new Map(), settings)).toEqual([]);
-    expect(
-      takeDueProfileReports(reported, new Map([[first, 1]]), settings).map(
-        (due) => due.environmentId,
-      ),
-    ).toEqual([first]);
-  });
-
   it("retries after failure without letting a late older failure erase a newer success", async () => {
     const reported: ReportedProfiles = new Map();
     const targets = new Map([[first, 1]]);

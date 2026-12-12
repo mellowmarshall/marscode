@@ -35,6 +35,7 @@ import {
 import { importComposerContextClipboard } from "../lib/composerContextClipboard";
 import { startComposerDraftOperation } from "../state/composerDraftOperations";
 import { appAtomRegistry } from "../state/atom-registry";
+import { queuedEditAttachmentIds } from "../state/queued-run-edit";
 import { enrichedModelDetails, enrichedModelReference } from "../lib/enrichedLinkPresentation";
 import { useModelMentions } from "../state/model-mentions";
 import { mobilePreferencesAtom } from "../state/preferences";
@@ -122,7 +123,7 @@ export function ComposerEditor({
         retained.context?.records.length ?? 0,
         environmentId,
         linkedEnvironments,
-        new Set(cutImageIds.keys()),
+        new Set([...queuedEditAttachmentIds(draftKey), ...cutImageIds.keys()]),
       );
       if (signal.aborted) return;
       if (!result) {

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - The ported subcommands through the real CLI entry: ci-busy, ci-turn, ci-status, deploy, plan, review, the idle step, and daemon-unit, over temporary git repositories.
+// oxlint-disable effecttsgo/node-builtin-import -- The ported subcommands through the real CLI entry: ci-busy, ci-turn, ci-status, deploy, plan, review, the idle step, and daemon-unit, over temporary git repositories.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";

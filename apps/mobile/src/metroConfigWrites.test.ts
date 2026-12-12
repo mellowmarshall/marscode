@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off - loads the real Metro config from disk.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeModule from "node:module";

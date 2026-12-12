@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Read-only git plumbing over the real worktree for the headless playbook engine.
+// oxlint-disable effecttsgo/node-builtin-import -- Read-only git plumbing over the real worktree for the headless playbook engine.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";

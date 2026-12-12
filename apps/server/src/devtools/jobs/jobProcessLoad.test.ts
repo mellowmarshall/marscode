@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off abortControllerInEffect:off - Tests use temp cerno sidecar files and an SSE AbortController.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/abort-controller-in-effect -- Tests use temp cerno sidecar files and an SSE AbortController.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 

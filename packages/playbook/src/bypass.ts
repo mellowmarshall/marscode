@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Reads the owner's installed exceptions file.
+// oxlint-disable effecttsgo/node-builtin-import -- Reads the owner's installed exceptions file.
 /**
  * The owner's exceptions file (host-guards/exceptions.json, installed at
  * ~/.local/lib/exceptions.json): the single parser for its section, rule and contract waivers.

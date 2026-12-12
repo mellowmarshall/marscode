@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off - Host-guard override engine with terminal fast-path and @t3tools/guard-protocol broker integration.
 import { inspectWorktreeBundle } from "@t3tools/guard-protocol/bundle-inspect";
 import {
   peekGuardGrant,

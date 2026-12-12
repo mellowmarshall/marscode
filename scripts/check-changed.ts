@@ -1,23 +1,6 @@
-// @effect-diagnostics nodeBuiltinImport:off - sizes the budget with node:os.
-// Runs CI's fast checks for this branch's changes: format and lint of the
-// changed files, knip, generated GraphQL operations, typecheck of the affected
-// packages and their dependents, the test files beside the changed files, and
-// the cross-file checks those miss (agent context budget, React Compiler
-// coverage of the changed client files).
-// A dependency change also gets the unused-patch install check. CI still
-// runs the full test suites and the jobs listed in the summary.
-//
-//   vp run check:changed                  compare against the closest merge base with any remote main
-//   vp run check:changed <ref>            compare against the merge base with <ref>
-//   vp run check:changed --concurrency 1  run the steps one at a time
-//
-// Uncommitted and untracked files count. Affected packages come from
-// .github/scripts/ci-changes.cjs, the same mapping CI uses to gate its jobs.
-// The steps run side by side within a budget derived from the machine's cores
-// and available memory, and each prints its output when it finishes. A step
-// running past the timeout is killed with its process group and reported as
-// TIMEOUT. A rerun on exactly the files of the last passing run prints that
-// run's summary.
+// Runs CI's fast checks for this branch's changes (format, knip, GraphQL, i18n, lint, typecheck, and targeted tests).
+// Usage: vp run check:changed [<ref>] [--format] [--concurrency <n>]
+// Steps run within a CPU/memory budget and time out with process-group kills; identical reruns replay cached pass summaries.
 import * as NodeOS from "node:os";
 
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
@@ -51,6 +34,7 @@ import {
   runSteps,
   typecheckWorkerBudget,
   unitTestWorkerBudget,
+  type Outcome,
   type Step,
 } from "./check-changed-runner.ts";
 import {
@@ -93,6 +77,7 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   readonly ref: Option.Option<string>;
   readonly concurrency: Option.Option<number>;
   readonly timeout: Option.Option<number>;
+  readonly format: boolean;
 }) {
   // The tier bound covers the whole run, from here to the final input check.
   const started = yield* Clock.currentTimeMillis;
@@ -140,11 +125,14 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     }
     key = rechecked;
   }
+  const readFiles = Effect.gen(function* () {
+    return [
+      ...new Set([...(yield* listChangedFiles(root, base)), ...(yield* listUntrackedFiles(root))]),
+    ].sort();
+  });
   // List the files after the key: a file added between the two is checked but not in the key,
   // so the recheck after the run sees it, rather than a key covering a file no check saw.
-  const files = [
-    ...new Set([...(yield* listChangedFiles(root, base)), ...(yield* listUntrackedFiles(root))]),
-  ].sort();
+  let files = yield* readFiles;
 
   if (files.length === 0) {
     // Every passing exit compares the key: a file moving between the two queries lists nothing.
@@ -160,6 +148,37 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     `check:changed: ${files.length} files since ${base.slice(0, 12)} (${ref}), concurrency ${concurrency}`,
   );
 
+  const vp = yield* makeVpRunner(root, platform);
+  const command = (name: string, args: ReadonlyArray<string>) => ({ name, run: vp(args) });
+
+  // Format changed files before taking the cache baseline and building the check plan so any
+  // concurrent edit during formatting is still checked by every step before caching.
+  let preResults: Array<{
+    readonly name: string;
+    readonly outcome: Outcome;
+    readonly time: string;
+  }> = [];
+  if (input.format) {
+    const initialPresent = yield* Effect.filter(files, (file) => fs.exists(inRoot(file)));
+    if (initialPresent.length > 0) {
+      const formatTimeout = Option.getOrElse(timeout, () => defaultStepTimeoutSeconds(tiers.heavy));
+      const formatted = yield* runSteps(
+        [command("format", ["fmt", "--no-error-on-unmatched-pattern", ...initialPresent])],
+        { concurrency: 1, timeoutSeconds: formatTimeout },
+      );
+      if (formatted.every((result) => result.outcome === "pass")) {
+        key = yield* inputKey;
+        files = yield* readFiles;
+        if (files.length === 0) {
+          yield* Console.log(`check:changed: no changes since ${base.slice(0, 12)} (${ref}).`);
+          return yield* checkedNothing;
+        }
+      } else {
+        preResults = [...formatted];
+      }
+    }
+  }
+
   const present = yield* Effect.filter(files, (file) => fs.exists(inRoot(file)));
   const code = present.filter((file) => CODE.test(file));
   const packages = readWorkspace();
@@ -171,8 +190,23 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   const runKnip = shouldRunKnip(files, (file) => path.basename(file));
   const runPatchCheck = shouldRunPatchCheck(files, (file) => path.basename(file));
   const graphql = selectGraphqlPackages(files);
+  // CI's Lint job checks the GT catalogs, which gt generates from these apps and the
+  // packages they depend on.
+  const runI18n = ["@t3tools/desktop", "@t3tools/mobile", "@t3tools/web"].some((app) =>
+    affected.includes(app),
+  );
+  // The affected packages include dependents, so a change is checked against its callers too.
+  // A change that affects every package checks the whole workspace, root files included.
+  const affectedDirs = packages.filter((pkg) => affected.includes(pkg.name)).map((pkg) => pkg.dir);
+  const checkPaths =
+    affectedDirs.length === packages.length
+      ? []
+      : [
+          ...affectedDirs,
+          ...code.filter((file) => !affectedDirs.some((dir) => file.startsWith(`${dir}/`))),
+        ];
+  const marketingTypecheck = affected.filter((name) => name === "@t3tools/marketing");
 
-  const vp = yield* makeVpRunner(root, platform);
   const totalTestFiles =
     vitestTests.length + browserTests.length + serverTests.length + nodeTests.length;
   const hasTests = totalTestFiles > 0 || compilerApps.length > 0;
@@ -183,11 +217,14 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     nodeTests.length > 0 ||
     compilerApps.length > 0 ||
     (browserTests.length > 0 && !largeBrowserBatch);
-  const typecheckWorkers = typecheckWorkerBudget(concurrency, affected.length, hasConcurrentTests);
+  const checkWorkers = typecheckWorkerBudget(
+    concurrency,
+    Math.max(1, affected.length),
+    hasConcurrentTests,
+  );
   const unitWorkers = unitTestWorkerBudget(concurrency);
   const browserWorkers = browserTestWorkerBudget(concurrency);
   const browserRetries = browserTestRetries(browserTests.length);
-  const command = (name: string, args: ReadonlyArray<string>) => ({ name, run: vp(args) });
   const compilerFiles = compilerApps.reduce((count, app) => count + app.names.length, 0);
   const browserStep: ReadonlyArray<Step<FileSystem.FileSystem | Path.Path>> =
     browserTests.length > 0
@@ -214,13 +251,27 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
       : [];
 
   const steps: Array<Step<FileSystem.FileSystem | Path.Path>> = [
-    ...(present.length > 0
+    ...(preResults.length === 0 && present.length > 0
       ? [command("format", ["fmt", "--check", "--no-error-on-unmatched-pattern", ...present])]
       : []),
-    ...(code.length > 0
-      ? [command("lint", ["lint", "--no-error-on-unmatched-pattern", ...code])]
+    ...(code.length > 0 || affected.length > 0
+      ? [
+          {
+            // Lint rules, type errors and the Effect rules, which only this build of Oxlint has.
+            ...command("check", [
+              "exec",
+              "effect-tsgo",
+              "vp",
+              "check",
+              "--no-fmt",
+              "--no-error-on-unmatched-pattern",
+              ...checkPaths,
+            ]),
+            weight: checkWorkers,
+          },
+        ]
       : []),
-    // Start unit tests ahead of knip/typecheck to overlap on concurrent hosts.
+    // Start unit tests ahead of knip/graphql to overlap on concurrent hosts.
     // apps/server (fileParallelism: false) and browser tests run in their own Vitest steps.
     ...(vitestTests.length > 0
       ? [
@@ -258,14 +309,12 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     ...graphql.map((dir) =>
       command(`graphql (${dir})`, ["run", "--filter", `./${dir}`, "generate", "--check"]),
     ),
-    ...(affected.length > 0
+    ...(runI18n ? [command("i18n", ["run", "i18n:check"])] : []),
+    ...(marketingTypecheck.length > 0
       ? [
           {
-            // `effect-tsgo tsrs --noEmit` writes nothing another package reads, so packages run
-            // side by side without dependency order.
-            name: `typecheck (${affected.length} packages)`,
-            run: typecheckEach(vp, affected, typecheckWorkers),
-            weight: typecheckWorkers,
+            name: "astro check",
+            run: typecheckEach(vp, marketingTypecheck, 1),
           },
         ]
       : []),
@@ -305,7 +354,7 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   });
   const timeoutSeconds = Option.getOrElse(timeout, () => defaultStepTimeoutSeconds(tier));
   yield* Console.log(tierLine(tier));
-  const results = yield* runSteps(steps, { concurrency, timeoutSeconds });
+  const results = [...preResults, ...(yield* runSteps(steps, { concurrency, timeoutSeconds }))];
 
   const summary = ["check:changed summary", `  ${tierLine(tier)}`];
   for (const result of results) {
@@ -351,7 +400,7 @@ export const checkChangedCommand = Command.make(
     ),
     concurrency: Flag.Int("concurrency").pipe(
       Flag.withDescription(
-        "Budget of parallel steps and typecheck workers; also CHECK_CHANGED_CONCURRENCY. Defaults to one per two cores and per 3 GiB of available memory.",
+        "Budget of parallel steps and check workers; also CHECK_CHANGED_CONCURRENCY. Defaults to one per two cores and per 3 GiB of available memory.",
       ),
       Flag.optional,
     ),
@@ -360,6 +409,12 @@ export const checkChangedCommand = Command.make(
         "Seconds before a step is killed; also CHECK_CHANGED_TIMEOUT. Defaults to twice the tier's bound.",
       ),
       Flag.optional,
+    ),
+    format: Flag.Boolean("format").pipe(
+      Flag.withDescription(
+        "Format changed files before running checks (opt-in; default is read-only).",
+      ),
+      Flag.withDefault(false),
     ),
   },
   (input) =>

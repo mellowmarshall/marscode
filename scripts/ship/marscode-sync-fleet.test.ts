@@ -1,9 +1,9 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- tests standalone post-merge sync runner directly against Node child_process (#81).
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- tests standalone post-merge sync runner directly against Node child_process (#81).
 import * as NodeChildProcess from "node:child_process";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- tests standalone post-merge sync runner directly against Node fs (#81).
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- tests standalone post-merge sync runner directly against Node fs (#81).
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- tests standalone post-merge sync runner directly against Node path (#81).
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- tests standalone post-merge sync runner directly against Node path (#81).
 import * as NodePath from "node:path";
 
 import { afterEach, describe, expect, it } from "vite-plus/test";

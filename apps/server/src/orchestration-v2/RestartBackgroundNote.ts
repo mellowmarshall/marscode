@@ -154,7 +154,10 @@ export function restartCancelledBackgroundWorkNote(
 
 /** The run's delegated tasks may include ones a Stop interrupted. */
 function cohortWasStopped(run: Pick<OrchestrationV2Run, "delegatedCompletion">): boolean {
-  return run.delegatedCompletion?.disposition === "stopped";
+  return (
+    run.delegatedCompletion?.disposition === "stopped" ||
+    run.delegatedCompletion?.reopenedAfterStop === true
+  );
 }
 
 /** Runs on this provider thread whose Stop may have interrupted delegated tasks; a rewind erases them. */
@@ -464,6 +467,19 @@ export function continuationStartRetryDelayMs(
   )
     failedStarts += 1;
   return CONTINUATION_START_RETRY_DELAYS_MS[failedStarts - 1];
+}
+
+export function latestRestartContinuation(
+  runs: ReadonlyArray<OrchestrationV2Run>,
+  run: OrchestrationV2Run,
+): OrchestrationV2Run {
+  let current = run;
+  for (let hops = 0; hops < runs.length; hops++) {
+    const next = runs.find((candidate) => candidate.restartContinuationOfRunId === current.id);
+    if (next === undefined) break;
+    current = next;
+  }
+  return current;
 }
 
 export function isRestartContinuationSource(

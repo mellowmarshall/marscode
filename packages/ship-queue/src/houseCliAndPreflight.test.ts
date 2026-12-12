@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - `ship-queue house`, `preflight` and `refuse-grant` over real temporary git repositories.
+// oxlint-disable effecttsgo/node-builtin-import -- `ship-queue house`, `preflight` and `refuse-grant` over real temporary git repositories.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import { afterEach, describe, expect, it } from "vite-plus/test";

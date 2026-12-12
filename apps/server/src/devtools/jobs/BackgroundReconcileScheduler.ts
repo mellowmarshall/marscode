@@ -1,4 +1,4 @@
-// @effect-diagnostics globalTimers:off - Serialized startup hydration, reconnect/stall reconcile scheduler, and domain-event reconnect loop.
+// oxlint-disable effecttsgo/global-timers -- Serialized startup hydration, reconnect/stall reconcile scheduler, and domain-event reconnect loop.
 import type { OrchestrationV2DomainEvent } from "@t3tools/contracts";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";

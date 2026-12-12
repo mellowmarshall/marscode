@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Real temporary git repository tests for gitGuard and pushGuard.
+// oxlint-disable effecttsgo/node-builtin-import -- Real temporary git repository tests for gitGuard and pushGuard.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";

@@ -20,8 +20,17 @@ import {
   type ThreadHistoryAutoLoadViewport,
 } from "./threadHistoryScroll.ts";
 import {
+  applyHistoryRangeMeta,
+  EMPTY_EARLIER_HISTORY_CONTINUATION_BUDGET,
+  EMPTY_THREAD_HISTORY_META,
+  historyGapSeamsByRow,
+  MAX_AUTO_CONTINUE_HISTORY_BYTES,
+  MAX_AUTO_CONTINUE_HISTORY_ITEMS,
+  MAX_AUTO_CONTINUE_HISTORY_PAGES,
   mergeOlderHistoryIntoProjection,
   mergeOlderSubagentsIntoProjection,
+  nextEarlierHistoryContinuationBudget,
+  type ThreadHistoryMeta,
 } from "./threadHistoryMerge.ts";
 import {
   mergeOlderMessagesIntoProjection,
@@ -32,7 +41,7 @@ import { derivePendingThreadRequests } from "./threadRequests.ts";
 
 const NOW = DateTime.makeUnsafe("2026-06-20T00:00:00.000Z");
 
-function row(index: number): OrchestrationV2ProjectedTurnItem {
+function row(index: number) {
   const id = `item-${index}` as never;
   return {
     position: index,
@@ -59,10 +68,30 @@ function row(index: number): OrchestrationV2ProjectedTurnItem {
       completedAt: NOW,
       updatedAt: NOW,
     },
-  };
+  } satisfies OrchestrationV2ProjectedTurnItem;
 }
 
 describe("threadHistoryMerge", () => {
+  it("keeps each seam at its canonical ordinal when rendered rows fold or disappear", () => {
+    const visible = [row(10), row(20), row(30)];
+    const history = {
+      ...EMPTY_THREAD_HISTORY_META,
+      gaps: visible.map(({ sourceItemId, item }) => ({
+        seamItemId: sourceItemId,
+        cursor: sourceItemId,
+        ordinal: item.ordinal,
+      })),
+    };
+    const rows = [
+      { id: "earlier", endOrdinal: 5 },
+      { id: "folded", endOrdinal: 25 },
+    ];
+    expect([...historyGapSeamsByRow(history.gaps, rows, (row) => row.endOrdinal)]).toEqual([
+      ["folded", ["item-10", "item-20"]],
+      [null, ["item-30"]],
+    ]);
+  });
+
   it("fills activity around partial messages in canonical order and preserves live edits", () => {
     const initial = { ...v2Projection, turnItems: [row(4).item], visibleTurnItems: [row(4)] };
     const preview = [row(1), row(3)];
@@ -129,6 +158,77 @@ describe("threadHistoryMerge", () => {
       "item-3",
       "item-4",
     ]);
+  });
+
+  it("places pages beside gaps by ordinal and tracks what each leaves unloaded", () => {
+    const rows = (first: number, last: number) =>
+      Array.from({ length: last - first + 1 }, (_, offset) => row(first + offset));
+    let projection: OrchestrationV2ThreadProjection = {
+      ...v2Projection,
+      turnItems: [],
+      visibleTurnItems: rows(90, 99),
+    };
+    let history: ThreadHistoryMeta = {
+      ...EMPTY_THREAD_HISTORY_META,
+      historyCursor: "before-90",
+      hasMoreHistory: true,
+    };
+    const land = (page: Parameters<typeof applyHistoryRangeMeta>[2], requestCursor: string) => {
+      history = applyHistoryRangeMeta(history, projection.visibleTurnItems, page, requestCursor);
+      projection = mergeOlderHistoryIntoProjection(projection, page.items, undefined, true);
+      return projection.visibleTurnItems.map((entry) => entry.item.ordinal - 1);
+    };
+    const page = (first: number, last: number, detached?: true) => ({
+      items: rows(first, last),
+      nextCursor: first === 0 ? null : `before-${first}`,
+      hasMoreHistory: first > 0,
+      ...(detached ? { detached } : {}),
+    });
+
+    // A jump far back: the page around the target, and a gap down to the rows held.
+    expect(land(page(10, 19, true), "before-90")).toEqual([
+      ...rows(10, 19).map((entry) => entry.position),
+      ...rows(90, 99).map((entry) => entry.position),
+    ]);
+    expect(history).toMatchObject({
+      historyCursor: "before-10",
+      hasMoreHistory: true,
+      gaps: [{ cursor: "before-90", seamItemId: "item-90", afterOrdinal: 20, ordinal: 91 }],
+    });
+
+    // A second jump inside that gap splits it in two.
+    land(page(50, 59, true), "before-90");
+    expect(history.gaps).toEqual([
+      { cursor: "before-50", seamItemId: "item-50", ordinal: 51, afterOrdinal: 20 },
+      { cursor: "before-90", seamItemId: "item-90", afterOrdinal: 60, ordinal: 91 },
+    ]);
+
+    // Filling the lower gap moves its seam up, then closes it once a page reaches held rows.
+    land(page(70, 89), "before-90");
+    expect(history.gaps).toEqual([
+      { cursor: "before-50", seamItemId: "item-50", ordinal: 51, afterOrdinal: 20 },
+      { cursor: "before-70", seamItemId: "item-70", ordinal: 71, afterOrdinal: 60 },
+    ]);
+    land(page(58, 69), "before-70");
+    expect(history.gaps).toEqual([
+      { cursor: "before-50", seamItemId: "item-50", ordinal: 51, afterOrdinal: 20 },
+    ]);
+
+    // A fill that runs past the stretch above it closes that gap and loads on above it.
+    const filled = land(page(5, 49), "before-50");
+    expect(filled).toEqual(rows(5, 99).map((entry) => entry.position));
+    expect(history.gaps).toBeUndefined();
+    expect(history).toMatchObject({ historyCursor: "before-5", hasMoreHistory: true });
+
+    // The stop request a page carries from outside its range says nothing of where it starts.
+    const request = { ...row(2), item: { ...row(2).item, type: "run_interrupt_request" } };
+    projection = { ...projection, visibleTurnItems: rows(90, 99) };
+    history = { ...EMPTY_THREAD_HISTORY_META, historyCursor: "before-90", hasMoreHistory: true };
+    land({ ...page(40, 49, true), items: [request as never, ...rows(40, 49)] }, "before-90");
+    expect(history).toMatchObject({
+      historyCursor: "before-40",
+      gaps: [{ cursor: "before-90", seamItemId: "item-90", afterOrdinal: 50, ordinal: 91 }],
+    });
   });
 
   it("prepends older rows and dedupes by source identity", () => {
@@ -589,6 +689,121 @@ describe("threadHistoryMerge", () => {
     expect(hidden?.visibleTurnItems.map((entry) => String(entry.sourceItemId))).toEqual(["item-5"]);
   });
 
+  it("keeps paging across notifications and agent turns when hasEarlierUserMessage is set, within per-click bounds", () => {
+    const notification = {
+      ...row(1),
+      item: {
+        ...row(1).item,
+        type: "notification" as const,
+        source: { kind: "monitor" as const },
+        outcome: "completed" as const,
+        summary: "Checks finished",
+      },
+    };
+    const next = nextEarlierHistoryContinuationBudget(
+      {
+        items: [notification],
+        hasMoreHistory: true,
+        hasEarlierUserMessage: true,
+      },
+      EMPTY_EARLIER_HISTORY_CONTINUATION_BUDGET,
+    );
+    expect(next).toEqual({
+      pages: 1,
+      items: 1,
+      bytes: JSON.stringify([notification]).length,
+    });
+    expect(
+      nextEarlierHistoryContinuationBudget(
+        {
+          items: [notification],
+          hasMoreHistory: true,
+          hasEarlierUserMessage: true,
+        },
+        { pages: MAX_AUTO_CONTINUE_HISTORY_PAGES - 2, items: 1, bytes: 1 },
+      ),
+    ).not.toBeNull();
+    expect(
+      nextEarlierHistoryContinuationBudget(
+        {
+          items: [notification],
+          hasMoreHistory: true,
+          hasEarlierUserMessage: true,
+        },
+        { pages: MAX_AUTO_CONTINUE_HISTORY_PAGES - 1, items: 1, bytes: 1 },
+      ),
+    ).toBeNull();
+    expect(
+      nextEarlierHistoryContinuationBudget(
+        {
+          items: [notification],
+          hasMoreHistory: true,
+          hasEarlierUserMessage: true,
+        },
+        { pages: 1, items: MAX_AUTO_CONTINUE_HISTORY_ITEMS - 2, bytes: 1 },
+      ),
+    ).not.toBeNull();
+    expect(
+      nextEarlierHistoryContinuationBudget(
+        {
+          items: [notification],
+          hasMoreHistory: true,
+          hasEarlierUserMessage: true,
+        },
+        { pages: 1, items: MAX_AUTO_CONTINUE_HISTORY_ITEMS - 1, bytes: 1 },
+      ),
+    ).toBeNull();
+    expect(
+      nextEarlierHistoryContinuationBudget(
+        {
+          items: [notification],
+          hasMoreHistory: true,
+          hasEarlierUserMessage: true,
+        },
+        { pages: 1, items: 1, bytes: MAX_AUTO_CONTINUE_HISTORY_BYTES - 1 },
+      ),
+    ).toBeNull();
+    expect(
+      nextEarlierHistoryContinuationBudget(
+        {
+          items: [notification],
+          hasMoreHistory: true,
+        },
+        EMPTY_EARLIER_HISTORY_CONTINUATION_BUDGET,
+      ),
+    ).toBeNull();
+    expect(
+      nextEarlierHistoryContinuationBudget(
+        {
+          items: [row(1)],
+          hasMoreHistory: true,
+        },
+        EMPTY_EARLIER_HISTORY_CONTINUATION_BUDGET,
+      ),
+    ).not.toBeNull();
+    expect(
+      nextEarlierHistoryContinuationBudget(
+        {
+          items: [row(1)],
+          hasMoreHistory: true,
+          detached: true,
+          hasEarlierUserMessage: true,
+        },
+        EMPTY_EARLIER_HISTORY_CONTINUATION_BUDGET,
+      ),
+    ).toBeNull();
+    expect(
+      nextEarlierHistoryContinuationBudget(
+        {
+          items: [row(1)],
+          hasMoreHistory: false,
+          hasEarlierUserMessage: true,
+        },
+        EMPTY_EARLIER_HISTORY_CONTINUATION_BUDGET,
+      ),
+    ).toBeNull();
+  });
+
   it("restores pruned backing messages from history pages without clobbering retained pending-task or workflow references", () => {
     const bgRunId = "run-bg-task" as never;
     const activeRunId = "run-active" as never;
@@ -926,16 +1141,9 @@ describe("threadHistoryMerge", () => {
         item:
           role === "user"
             ? {
+                ...row(ordinal).item,
                 id: id as never,
-                threadId: v2ThreadId,
                 runId: runId as never,
-                nodeId: null,
-                providerThreadId: null,
-                providerTurnId: null,
-                nativeItemRef: null,
-                parentItemId: null,
-                status: "completed",
-                title: null,
                 type: "user_message",
                 createdBy: "user",
                 creationSource: "web",
@@ -950,16 +1158,9 @@ describe("threadHistoryMerge", () => {
                 updatedAt: at,
               }
             : {
+                ...row(ordinal).item,
                 id: id as never,
-                threadId: v2ThreadId,
                 runId: runId as never,
-                nodeId: null,
-                providerThreadId: null,
-                providerTurnId: null,
-                nativeItemRef: null,
-                parentItemId: null,
-                status: "completed",
-                title: null,
                 type: "assistant_message",
                 messageId: messageId as never,
                 text,
@@ -1081,7 +1282,7 @@ describe("threadHistoryMerge", () => {
     ).toBe(projection);
 
     const page = [inheritedRow, a2Row, rolledBackRow, omittedRow, u2Row, u1Row];
-    const withItems = mergeOlderHistoryIntoProjection(projection, page);
+    const withItems = mergeOlderHistoryIntoProjection(projection, page, undefined, true);
     const merged = mergeRestoredHistoryMessagesIntoProjection(withItems, page);
     expect(merged.messages.map((message) => String(message.id))).toEqual([
       "msg-workflow",
@@ -1104,7 +1305,7 @@ describe("threadHistoryMerge", () => {
       ],
     };
     const mergedTied = mergeRestoredHistoryMessagesIntoProjection(
-      mergeOlderHistoryIntoProjection(sameTimestampNoRuns, [u2Row]),
+      mergeOlderHistoryIntoProjection(sameTimestampNoRuns, [u2Row], undefined, true),
       [u2Row],
     );
     expect(mergedTied.messages.map((message) => String(message.id))).toEqual([
@@ -1163,16 +1364,9 @@ describe("threadHistoryMerge", () => {
         sourceThreadId: v2ThreadId,
         sourceItemId: `item-${ordinal}` as never,
         item: {
+          ...row(ordinal).item,
           id: `item-${ordinal}` as never,
-          threadId: v2ThreadId,
           runId,
-          nodeId: null,
-          providerThreadId: null,
-          providerTurnId: null,
-          nativeItemRef: null,
-          parentItemId: null,
-          status: "completed",
-          title: null,
           type: "assistant_message",
           messageId: id,
           text: `Step ${ordinal}`,
@@ -1233,7 +1427,7 @@ describe("threadHistoryMerge", () => {
       visibleTurnItems: existingRows,
     };
 
-    const withItems = mergeOlderHistoryIntoProjection(projection, pageRows);
+    const withItems = mergeOlderHistoryIntoProjection(projection, pageRows, undefined, true);
     const merged = mergeRestoredHistoryMessagesIntoProjection(withItems, pageRows);
 
     expect(merged.messages).toHaveLength(2_002);
@@ -1283,28 +1477,29 @@ describe("threadHistoryMerge", () => {
       visibility: "local",
       sourceThreadId: v2ThreadId,
       sourceItemId: id as never,
-      item: (role === "user"
-        ? {
-            ...row(ordinal).item,
-            id: id as never,
-            type: "user_message",
-            createdBy: "user",
-            creationSource: "web",
-            inputIntent: "turn_start",
-            messageId: messageId as never,
-            text,
-            attachments: [],
-            ordinal,
-          }
-        : {
-            ...row(ordinal).item,
-            id: id as never,
-            type: "assistant_message",
-            messageId: messageId as never,
-            text,
-            streaming: false,
-            ordinal,
-          }) as OrchestrationV2ProjectedTurnItem["item"],
+      item:
+        role === "user"
+          ? {
+              ...row(ordinal).item,
+              id: id as never,
+              type: "user_message",
+              createdBy: "user",
+              creationSource: "web",
+              inputIntent: "turn_start",
+              messageId: messageId as never,
+              text,
+              attachments: [],
+              ordinal,
+            }
+          : {
+              ...row(ordinal).item,
+              id: id as never,
+              type: "assistant_message",
+              messageId: messageId as never,
+              text,
+              streaming: false,
+              ordinal,
+            },
     });
 
     const userRow = makeMessageRow(1, "item-user", "msg-user", "user", "Do the refactor");
@@ -1495,7 +1690,7 @@ describe("threadHistoryMerge", () => {
         text,
         attachments: [],
         ordinal,
-      } as OrchestrationV2ProjectedTurnItem["item"],
+      },
     });
 
     const workflowMsg: OrchestrationV2ConversationMessage = {
@@ -1534,7 +1729,12 @@ describe("threadHistoryMerge", () => {
       visibleTurnItems: [u1Row],
     };
 
-    const withDetachedRow = mergeOlderHistoryIntoProjection(holdingQueued, [u2Row]);
+    const withDetachedRow = mergeOlderHistoryIntoProjection(
+      holdingQueued,
+      [u2Row],
+      undefined,
+      true,
+    );
     const merged = mergeOlderMessagesIntoProjection(withDetachedRow, [u2Msg]);
 
     expect(merged.messages.map((message) => String(message.id))).toEqual([
@@ -1557,7 +1757,7 @@ describe("threadHistoryMerge", () => {
       ],
     };
     const mergedTied = mergeOlderMessagesIntoProjection(
-      mergeOlderHistoryIntoProjection(sameTimestampNoRuns, [u2Row]),
+      mergeOlderHistoryIntoProjection(sameTimestampNoRuns, [u2Row], undefined, true),
       [u2Msg],
     );
     expect(mergedTied.messages.map((message) => String(message.id))).toEqual([

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Where a submit's adversarial code review log comes from: a file, the body's section, or a T3 review thread.
+// oxlint-disable effecttsgo/node-builtin-import -- Where a submit's adversarial code review log comes from: a file, the body's section, or a T3 review thread.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

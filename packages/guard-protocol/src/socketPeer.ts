@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Owner-only socket directory and Linux peer verification for GuardGrantBroker clients.
+// oxlint-disable effecttsgo/node-builtin-import -- Owner-only socket directory and Linux peer verification for GuardGrantBroker clients.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

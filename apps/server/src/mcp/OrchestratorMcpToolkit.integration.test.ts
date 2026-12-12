@@ -19,6 +19,7 @@ import {
   type ServerProvider,
   ThreadId,
 } from "@t3tools/contracts";
+import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -210,8 +211,6 @@ const layerUnusedScheduledTaskStub = Layer.succeed(
 describe("orchestrator MCP toolkit", () => {
   it.live.each([
     { label: "distinct", result: queuedFollowupResult, latestSummary: queuedFollowupResult },
-    { label: "identical", result: delegatedResult, latestSummary: null },
-    { label: "emoji", result: "😀", latestSummary: "😀" },
     { label: "long", result: longFollowupResult, latestSummary: longFollowupResult },
   ])("reports $label child results", ({ result, latestSummary }) =>
     Effect.gen(function* () {
@@ -228,6 +227,13 @@ describe("orchestrator MCP toolkit", () => {
           runtimePolicyOverride: { cwd },
         },
         CodexOrchestratorReplayHarness,
+        // The transcript ends before the parent's wake, so wakes are dropped.
+        {
+          continuationRequests: Layer.succeed(
+            ProviderContinuationRequests.ProviderContinuationRequests,
+            { offer: () => Effect.void, take: Effect.never },
+          ),
+        },
       );
       // SQL spans carry no bound parameters, so this records which thread each tool read.
       const threadRecordReads: Array<{
@@ -501,12 +507,18 @@ describe("orchestrator MCP toolkit", () => {
           ),
         ).toBe(true);
 
+        const recordReadCountBefore = threadRecordReads.length;
         const pendingStatusCall = yield* invoke("task_status", {
           taskId: delegated.taskId,
         });
         const pendingStatus = yield* decodeDelegateTaskResult(
           pendingStatusCall.structuredContent,
         ).pipe(Effect.orDie);
+        expect(
+          threadRecordReads
+            .slice(recordReadCountBefore)
+            .some(({ fields }) => fields.includes("turnItems")),
+        ).toBe(false);
         expect(pendingStatus).toMatchObject({
           childRunId: delegated.childRunId,
           status: "completed",

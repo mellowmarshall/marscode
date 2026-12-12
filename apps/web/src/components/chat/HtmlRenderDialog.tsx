@@ -133,9 +133,10 @@ export function HtmlRenderDialog(props: {
                 src={props.src}
                 title={title}
                 threadRef={props.threadRef}
-                className="block size-full"
+                className="block size-full outline-none"
                 scale={scale}
                 onContentHeight={setContentHeight}
+                onUnhandledEscape={props.onClose}
               />
             </div>
           </div>

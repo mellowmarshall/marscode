@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Build staging hashes files directly with Node crypto.
+// oxlint-disable effecttsgo/node-builtin-import -- Build staging hashes files directly with Node crypto.
 import * as NodeCrypto from "node:crypto";
 
 import {

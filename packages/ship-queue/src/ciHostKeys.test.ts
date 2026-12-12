@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - CI keys on the host: data paths, evidence packs, the host GPU and video env, Doppler tokens, and exact tool pins.
+// oxlint-disable effecttsgo/node-builtin-import -- CI keys on the host: data paths, evidence packs, the host GPU and video env, Doppler tokens, and exact tool pins.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";

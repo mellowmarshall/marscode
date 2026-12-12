@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Git guard enforcing hooks integrity, no-verify, SKIP_CI, primary checkout protection, stash, and push safety.
+// oxlint-disable effecttsgo/node-builtin-import -- Git guard enforcing hooks integrity, no-verify, SKIP_CI, primary checkout protection, stash, and push safety.
 import * as NodeChildProcess from "node:child_process";
 import * as NodePath from "node:path";
 import { AGENT_THREAD_ENV } from "@t3tools/shared/procIdentity";

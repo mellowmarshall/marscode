@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Shared argv secret redaction for guard previews and audit logs (mirrors host-guards/hg_argv.py).
+// oxlint-disable effecttsgo/node-builtin-import -- Shared argv secret redaction for guard previews and audit logs (mirrors host-guards/hg_argv.py).
 import * as NodePath from "node:path";
 
 const ARGV_PROGRAMS = new Set(["curl", "wget", "http", "https", "xh"]);

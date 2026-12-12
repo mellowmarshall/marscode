@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Host-local extra Cargo build roots from the `[cargo]` section of the reaper policy file.
+// oxlint-disable effecttsgo/node-builtin-import -- Host-local extra Cargo build roots from the `[cargo]` section of the reaper policy file.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 

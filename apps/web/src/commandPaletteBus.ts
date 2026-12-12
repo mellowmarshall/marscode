@@ -1,5 +1,6 @@
 import type { EnvironmentId, PullRequestLinkedThreadsResult } from "@t3tools/contracts";
 
+import type { DraftId } from "./composerDraftStore";
 import {
   dispatchCommandPalette,
   isCommandPaletteMounted,
@@ -13,6 +14,8 @@ export interface CommandPaletteLinkedThreads {
 
 export interface CommandPaletteOpenDetail {
   readonly open?: "add-project" | "new-thread-in";
+  /** With add-project: the draft the new project is picked for. */
+  readonly draftId?: DraftId | null;
   readonly query?: string;
   readonly linkedThreads?: CommandPaletteLinkedThreads;
 }
@@ -24,7 +27,10 @@ export function openCommandPalette(detail: CommandPaletteOpenDetail = {}): void 
   if (detail.open === "new-thread-in") {
     dispatchCommandPalette({ _tag: "OpenNewThreadIn" });
   } else if (detail.open === "add-project") {
-    dispatchCommandPalette({ _tag: "OpenAddProject" });
+    dispatchCommandPalette({
+      _tag: "OpenAddProject",
+      ...(detail.draftId ? { draftId: detail.draftId } : {}),
+    });
   } else if (detail.query !== undefined) {
     dispatchCommandPalette({
       _tag: "OpenSearch",
@@ -36,7 +42,10 @@ export function openCommandPalette(detail: CommandPaletteOpenDetail = {}): void 
   }
 }
 
-/** True while the palette popup is on screen, including its closing animation. */
-export function isCommandPaletteOpen(): boolean {
-  return isCommandPalettePopupMounted();
+/**
+ * True while the palette popup is on screen, including its closing animation. The palette opens
+ * in the main window only, so it never covers `view` when that is a thread pop-out.
+ */
+export function isCommandPaletteOpen(view?: Window): boolean {
+  return (view === undefined || view === window) && isCommandPalettePopupMounted();
 }

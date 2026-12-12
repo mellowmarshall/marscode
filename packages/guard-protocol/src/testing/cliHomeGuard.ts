@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off - Test setup: makes any test that spawns `playbook` or `ship-queue` with the real HOME fail at the spawn.
 import * as NodeModule from "node:module";
 import * as NodeUtil from "node:util";
 

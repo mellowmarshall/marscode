@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// @effect-diagnostics nodeBuiltinImport:off - Headless MarsCode guard CLI (`marscode-guard`) owning check-first bundled overrides, owner-check, and offline signature verify.
+// oxlint-disable effecttsgo/node-builtin-import -- Headless MarsCode guard CLI (`marscode-guard`) owning check-first bundled overrides, owner-check, and offline signature verify.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";

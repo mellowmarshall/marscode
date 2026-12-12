@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Stateful process-table health and idle/freeze tracker for long agent shell commands not run under cerno watch.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- Stateful process-table health and idle/freeze tracker for long agent shell commands not run under cerno watch.
 import * as NodeFSP from "node:fs/promises";
 
 import { readProcStartTicks, resolveThreadIdForPid } from "./cernoSnapshotReader.ts";

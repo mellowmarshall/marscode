@@ -183,10 +183,12 @@ function fillGhosttyRunText(
   }
 }
 
+const NO_LINES = { strikethrough: false, overline: false } as const;
+
 // Draws in the current fill style, so a block cursor can redraw them in its text colour.
 function fillCellDecorations(
   context: CanvasRenderingContext2D,
-  cell: GhosttyCell,
+  cell: Pick<GhosttyCell, "strikethrough" | "overline">,
   underline: boolean,
   left: number,
   top: number,
@@ -405,12 +407,17 @@ export function renderGhosttySnapshot(options: {
       if (!cell || cell.invisible) continue;
       const hoveredLink = inHoveredLink(rowIndex, column);
       if (!cell.underline && !cell.strikethrough && !cell.overline && !hoveredLink) continue;
-      context.fillStyle = cssColor(cell.foreground);
       const left = padding + column * metrics.width;
+      const underline = cell.underline || hoveredLink;
+      if (underline && cell.underlineColor) {
+        context.fillStyle = cssColor(cell.underlineColor);
+        fillCellDecorations(context, NO_LINES, true, left, top, metrics.width, metrics);
+      }
+      context.fillStyle = cssColor(cell.foreground);
       fillCellDecorations(
         context,
         cell,
-        cell.underline || hoveredLink,
+        underline && !cell.underlineColor,
         left,
         top,
         metrics.width,

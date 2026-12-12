@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off
+// oxlint-disable effecttsgo/node-builtin-import -- intentional boundary outside Effect runtime
 import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
 

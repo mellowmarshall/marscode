@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Runs the playbook challenge once per rebased head, after the job's CI.
+// oxlint-disable effecttsgo/node-builtin-import -- Runs the playbook challenge once per rebased head, after the job's CI.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 

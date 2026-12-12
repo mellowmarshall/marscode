@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Tests private-repo hygiene opt-in policy and targetRepo self-match scanning.
+// oxlint-disable effecttsgo/node-builtin-import -- Tests private-repo hygiene opt-in policy and targetRepo self-match scanning.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

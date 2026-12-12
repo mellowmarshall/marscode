@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalTimers:off globalDate:off - `ship-queue watch`: tails a job's markers until it ends, goes quiet, or needs the owner.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-timers -- `ship-queue watch`: tails a job's markers until it ends, goes quiet, or needs the owner.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 

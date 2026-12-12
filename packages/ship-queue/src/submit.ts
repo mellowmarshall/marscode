@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Submit gates: a branch's checks before it takes a place in its repo's queue.
+// oxlint-disable effecttsgo/node-builtin-import -- Submit gates: a branch's checks before it takes a place in its repo's queue.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 

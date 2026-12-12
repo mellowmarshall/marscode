@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Storage hygiene guard blocking dependency installs and git worktree add inside sourceRoot checkouts.
+// oxlint-disable effecttsgo/node-builtin-import -- Storage hygiene guard blocking dependency installs and git worktree add inside sourceRoot checkouts.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 

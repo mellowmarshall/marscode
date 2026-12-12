@@ -1,15 +1,19 @@
 import {
   FULL_ACCESS_OVERRIDE_QUESTION,
   fullAccessOverrideExplanation,
+  PUSH_HOOKS_APPROVAL_LABEL,
+  PUSH_HOOKS_APPROVAL_QUESTION,
 } from "@t3tools/client-runtime/state/thread-requests";
 import { msg, T, useMessages, type Msg } from "gt-react";
 import { ShieldIcon } from "lucide-react";
 import { memo, use } from "react";
 import { type PendingApproval } from "../../session-logic";
 import { ApprovalCountdown } from "../ApprovalCountdown";
+import { ApprovalText } from "./ApprovalText";
 import { InlineButton } from "../ui/button";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { ComposerPendingApprovalActions } from "./ComposerPendingApprovalActions";
+import { PushHooksApprovalDetails } from "./PushHooksApprovalDetails";
 import { ToolActivityIconView, type WorkEntryIconName } from "./TimelineToolActivityIcon";
 import { TimelineRowCtx } from "./timelineRowContext";
 import { WorkLogRow } from "./WorkLog";
@@ -41,6 +45,7 @@ const APPROVAL_PRESENTATION = {
   { icon: WorkEntryIconName; label: string; detailLabel: string | Msg }
 >;
 
+/** A pending approval as one card: what is asked, the request itself, then the answers. */
 export const TimelinePendingApprovalRow = memo(function TimelinePendingApprovalRow({
   approval,
 }: {
@@ -49,12 +54,14 @@ export const TimelinePendingApprovalRow = memo(function TimelinePendingApprovalR
   const { respondingRequestIds, canOperateThread, onRespondToApproval } = use(TimelineRowCtx);
   const m = useMessages();
   const presentation = APPROVAL_PRESENTATION[approval.requestKind];
+  const { pushHooks } = approval;
+  const label = pushHooks ? PUSH_HOOKS_APPROVAL_LABEL : presentation.label;
   const canRespond = approval.responseCapability === "live";
   const hasTonedActions = approval.options?.some((option) => option.tone !== undefined) === true;
   return (
     <WorkLogRow
       role="group"
-      aria-label={m(presentation.label)}
+      aria-label={m(label)}
       data-v2-item-type="approval_request"
       wrapLabel
       icon={
@@ -66,17 +73,25 @@ export const TimelinePendingApprovalRow = memo(function TimelinePendingApprovalR
         />
       }
       label={
-        <code
-          aria-label={m(presentation.detailLabel)}
-          className="block max-h-56 min-w-0 overflow-auto whitespace-pre-wrap font-mono text-sm leading-6 text-foreground select-text! wrap-anywhere [scrollbar-width:thin] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
-          data-approval-detail="complete"
-          tabIndex={0}
-        >
-          {approval.detail || m(presentation.label)}
-        </code>
+        pushHooks ? (
+          <span className="block min-w-0 text-sm leading-6 text-foreground select-text! wrap-anywhere">
+            {m(PUSH_HOOKS_APPROVAL_QUESTION)}
+          </span>
+        ) : (
+          <ApprovalText
+            text={approval.detail || m(presentation.label)}
+            label={m(presentation.detailLabel)}
+            className={
+              approval.requestKind === "command"
+                ? "max-h-56 text-sm leading-6"
+                : "max-h-56 font-sans text-sm leading-6 text-muted-foreground"
+            }
+          />
+        )
       }
     >
       <div className="ms-7.5 flex min-w-0 flex-col gap-1.5 pb-1.5 text-sm leading-6">
+        {pushHooks ? <PushHooksApprovalDetails pushHooks={pushHooks} /> : null}
         {approval.appName ? (
           <span className="font-medium text-muted-foreground wrap-anywhere">
             {approval.appName}

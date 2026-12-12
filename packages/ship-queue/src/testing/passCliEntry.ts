@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - `ship-queue pass ...` as a host has it on PATH, for tests that run a step's own first line end to end.
+// oxlint-disable effecttsgo/global-date -- `ship-queue pass ...` as a host has it on PATH, for tests that run a step's own first line end to end.
 import { runPassSubcommand } from "../passCli.ts";
 import { nodeProcessRunner } from "../nodeProcess.ts";
 import { currentProcessIdentity, isProcessAlive } from "../processIdentity.ts";

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Real git and filesystem tests for static Rust build-hygiene enforcement.
+// oxlint-disable effecttsgo/node-builtin-import -- Real git and filesystem tests for static Rust build-hygiene enforcement.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";

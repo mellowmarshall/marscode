@@ -5,6 +5,7 @@ import {
   type OrchestratorMcpInteractionMode,
   type OrchestratorMcpRuntimeMode,
   type ProviderInteractionMode,
+  type ProviderOptionDescriptor,
   type ProviderOptionSelection,
   type RuntimeMode,
 } from "@t3tools/contracts";
@@ -89,6 +90,15 @@ export function resolveInteractionMode(
     : Effect.succeed(resolved);
 }
 
+/** True for the option that sets an agent's own session mode. */
+const isAgentModePick = (
+  selection: ProviderOptionSelection,
+  descriptors: ReadonlyArray<ProviderOptionDescriptor>,
+) =>
+  // The adapter applies the synthetic mode id whether or not the probe advertised it.
+  selection.id === ACP_SESSION_MODE_OPTION_ID ||
+  descriptors.some((descriptor) => descriptor.id === selection.id && descriptor.role === "mode");
+
 /**
  * An agent's own session mode can skip the approvals a runtime mode asks for, and T3 cannot rank
  * it against one. So only a full-access caller may pick one. `held` is the selection the caller
@@ -97,12 +107,13 @@ export function resolveInteractionMode(
 export function refuseAgentModePick(input: {
   readonly callerRuntimeMode: RuntimeMode;
   readonly picked: ReadonlyArray<ProviderOptionSelection> | undefined;
+  readonly descriptors: ReadonlyArray<ProviderOptionDescriptor>;
   readonly held: ReadonlyArray<ProviderOptionSelection> | undefined;
 }): Effect.Effect<void, OrchestratorMcpFailure> {
   if (input.callerRuntimeMode === "full-access") return Effect.void;
   const pick = input.picked?.find(
     (selection) =>
-      selection.id === ACP_SESSION_MODE_OPTION_ID &&
+      isAgentModePick(selection, input.descriptors) &&
       !input.held?.some((held) => held.id === selection.id && held.value === selection.value),
   );
   return pick === undefined
@@ -114,6 +125,28 @@ export function refuseAgentModePick(input: {
         }),
       );
 }
+
+/** `options` without the agent's own mode, for work that starts where only full access may pick one. */
+export const withoutAgentModePicks = (
+  options: ReadonlyArray<ProviderOptionSelection> | undefined,
+  descriptors: ReadonlyArray<ProviderOptionDescriptor>,
+): ReadonlyArray<ProviderOptionSelection> | undefined =>
+  options?.filter((selection) => !isAgentModePick(selection, descriptors));
+
+/** Every option a provider instance advertises, across its models. */
+export const providerOptionDescriptors = (
+  provider:
+    | {
+        readonly models: ReadonlyArray<{
+          readonly capabilities?:
+            | { readonly optionDescriptors?: ReadonlyArray<ProviderOptionDescriptor> | undefined }
+            | null
+            | undefined;
+        }>;
+      }
+    | undefined,
+): ReadonlyArray<ProviderOptionDescriptor> =>
+  provider?.models.flatMap((model) => model.capabilities?.optionDescriptors ?? []) ?? [];
 
 /** The task as its child receives it, with the role the caller asked for. */
 export function taskPrompt(input: OrchestratorMcpDelegateTaskInput): string {

@@ -33,7 +33,7 @@ vi.mock("../../components/ui/AppText", () => ({ AppText: () => null }));
 vi.mock("../../components/ui/Button", () => ({ Button: () => null }));
 vi.mock("./PendingApprovalCard", () => ({ PendingApprovalCard: () => null }));
 
-import type { ThreadFeedEntry } from "../../lib/threadActivity";
+import type { ThreadFeedEntry } from "@t3tools/client-runtime/work-log/thread-feed";
 import { omitActivePendingApprovalRows } from "./approvalFeedFilter";
 import { requiredScopesForApproval } from "./approvalPermissions";
 import { resolveSelectedApprovalIndex } from "./PendingApprovalQueue";

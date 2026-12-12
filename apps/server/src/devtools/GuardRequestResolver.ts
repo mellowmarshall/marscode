@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalTimers:off globalDate:off - Owner decisions on pending guard requests: once, bundle, and plan grants.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- Owner decisions on pending guard requests: once, bundle, and plan grants.
 import * as NodeCrypto from "node:crypto";
 
 import type { DeployApprovalEnv } from "@t3tools/guard-protocol/deploy-approval";

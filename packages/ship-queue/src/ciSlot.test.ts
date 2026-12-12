@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Real filesystem and git tests for reusable `slot-0` CI checkouts and bounded targets.
+// oxlint-disable effecttsgo/node-builtin-import -- Real filesystem and git tests for reusable `slot-0` CI checkouts and bounded targets.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";

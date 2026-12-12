@@ -193,7 +193,13 @@ export function UsagePriceOverrides({
   const destinationLabel =
     selected.length === 1
       ? selected[0]!.label
-      : gt`${plural({ count: selected.length }, { one: part`${{ count: selected.length }} environments`, other: part`${{ count: selected.length }} environments` })}`;
+      : gt`${plural(
+          { count: selected.length },
+          {
+            one: part`${{ count: selected.length }} environments`,
+            other: part`${{ count: selected.length }} environments`,
+          },
+        )}`;
   const selectionLabel = selectedIds === null ? gt`All environments` : destinationLabel;
   const discard = () => {
     setDrafts([]);
@@ -640,7 +646,7 @@ export function UsagePriceOverrides({
           ) : null}
         </DialogPanel>
         <DialogFooter variant="bare" className="items-center sm:justify-between">
-          <span className="text-xs text-muted-foreground">
+          <span className="text-xs text-muted-foreground sm:flex-1">
             {hasChanges ? gt`Changes apply to ${{ destination: destinationLabel }}` : ""}
           </span>
           <div className="flex w-full flex-wrap justify-end gap-2 sm:w-auto">

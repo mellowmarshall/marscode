@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - `git config` write guard: parses options the way git's parse-options does (unique-prefix long options, bundled short flags).
+// oxlint-disable effecttsgo/node-builtin-import -- `git config` write guard: parses options the way git's parse-options does (unique-prefix long options, bundled short flags).
 import * as NodePath from "node:path";
 
 import type { HostGuardsConfig } from "./hostConfig.ts";

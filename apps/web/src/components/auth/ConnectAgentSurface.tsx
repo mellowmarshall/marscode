@@ -37,7 +37,7 @@ import { StandalonePage, StandalonePageHeader } from "../ui/standalone-page";
 
 export const accessConfig: Record<
   AuthMcpClientAccess,
-  { readonly label: string | Msg; readonly description: string | Msg; readonly icon: LucideIcon }
+  { readonly label: string | Msg; readonly description: string; readonly icon: LucideIcon }
 > = {
   "read-only": {
     label: msg("Read only"),

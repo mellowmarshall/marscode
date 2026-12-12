@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalTimers:off - Fleet-wide DevTools host-config.json discovery, read, and SSH sync backed by `@t3tools/ship-queue/ciHosts`.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-timers -- Fleet-wide DevTools host-config.json discovery, read, and SSH sync backed by `@t3tools/ship-queue/ciHosts`.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";

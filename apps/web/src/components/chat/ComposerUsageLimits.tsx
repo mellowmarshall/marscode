@@ -61,7 +61,13 @@ export function usageLimitsBannerItem(
     <AccountSummary account={single} />
   ) : (
     resolve(
-      msg`${plural({ count: report.accounts.length }, { one: part`${{ count: report.accounts.length }} account`, other: part`${{ count: report.accounts.length }} accounts` })}`,
+      msg`${plural(
+        { count: report.accounts.length },
+        {
+          one: part`${{ count: report.accounts.length }} account`,
+          other: part`${{ count: report.accounts.length }} accounts`,
+        },
+      )}`,
     )
   );
   return {

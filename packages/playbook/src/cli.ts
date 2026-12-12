@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Headless `playbook` CLI for CI hosts and agent sessions (no apps/server imports).
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- Headless `playbook` CLI for CI hosts and agent sessions (no apps/server imports).
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Regression tests for option injection, hostile repo config, symlinked parents and fail-closed verdicts.
+// oxlint-disable effecttsgo/node-builtin-import -- Regression tests for option injection, hostile repo config, symlinked parents and fail-closed verdicts.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 

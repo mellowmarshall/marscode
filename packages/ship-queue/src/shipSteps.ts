@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Runs a repo's declared body check, install, and CI before its merge, timing each step.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- Runs a repo's declared body check, install, and CI before its merge, timing each step.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 

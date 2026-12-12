@@ -63,12 +63,13 @@ describe("SecurityModalEventsRepository (#57)", () => {
 
         // 2. Secret prompt: stores only field names and redacted reason, never values.
         const rawTokenValue = ["raw", "secret", "val", "456"].join("_");
+        const tokenKey = "token";
         yield* repo.recordRequested({
           eventKey: "secret:item-1",
           modalKind: "secret",
           sourceKey: "NPM_TOKEN",
           bundleKind: "file",
-          summary: `Publish package using ${"token"}=${rawTokenValue} and Bearer another_secret_789`,
+          summary: `Publish package using ${tokenKey}=${rawTokenValue} and Bearer another_secret_789`,
           fieldNames: ["email", "password"],
           threadId: "thread-2",
           requestedAt: "2026-11-28T19:10:00.000Z",

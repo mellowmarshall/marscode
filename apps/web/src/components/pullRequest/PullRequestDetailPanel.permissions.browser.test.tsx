@@ -1,33 +1,43 @@
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
 import { PULL_REQUEST_ACTIVITY_STALE_TIME_MS } from "@t3tools/client-runtime/state/pull-requests";
+import { scopedProjectKey } from "@t3tools/client-runtime/environment";
 import {
   AuthOrchestrationOperateScope,
   AuthSourceControlWriteScope,
   EnvironmentId,
   ProjectId,
   SourceControlProviderKind,
+  ThreadId,
   type PullRequestDetailView,
 } from "@t3tools/contracts";
 import { expect, it, vi } from "vite-plus/test";
-import { page } from "vite-plus/test/browser";
-import appCss from "~/index.css?inline";
+import { page, userEvent } from "vite-plus/test/browser";
+import { ToastProvider } from "~/components/ui/toast";
 import { DraftId, useComposerDraftStore } from "~/composerDraftStore";
-import { act, fakeTimers, render } from "../../../test/render";
+import { readPendingWorkspaceDefault } from "~/lib/draftWorkspaceDefaults";
+import { act, render } from "../../../test/render";
 
-const { command, executeQuery, permissions, reads, shown } = vi.hoisted(() => ({
-  command: vi.fn(),
-  executeQuery: vi.fn(),
-  permissions: { checkout: true, operate: true },
-  reads: { diff: [] as unknown[] },
-  shown: { detail: null as PullRequestDetailView | null },
-}));
+const { command, executeQuery, newThread, permissions, prepareThread, reads, shown } = vi.hoisted(
+  () => ({
+    command: vi.fn(),
+    executeQuery: vi.fn(),
+    newThread: vi.fn(),
+    permissions: { checkout: true, operate: true },
+    prepareThread: vi.fn(),
+    reads: { diff: [] as unknown[] },
+    shown: { detail: null as PullRequestDetailView | null },
+  }),
+);
 
 vi.mock(import("@t3tools/client-runtime/state/runtime"), async (original) => ({
   ...(await original()),
   executeAtomQuery: ((...args: unknown[]) => executeQuery(...args)) as never,
 }));
 
+vi.mock(import("~/hooks/useHandleNewThread"), () => ({
+  useNewThreadHandler: (() => newThread) as never,
+}));
 vi.mock(import("~/state/session"), async (original) => ({
   ...(await original()),
   useEnvironmentScope: (_environmentId: unknown, scope: unknown) =>
@@ -39,7 +49,7 @@ vi.mock(import("~/state/sourceControlActions"), async (original) => ({
   ...(await original()),
   usePreparePullRequestThreadAction: (() => ({
     isAllowed: permissions.checkout,
-    run: vi.fn(),
+    run: prepareThread,
     error: null,
   })) as never,
 }));
@@ -82,12 +92,10 @@ vi.mock(import("~/state/use-atom-command"), async (original) => ({
   ...(await original()),
   useAtomCommand: (() => command) as never,
 }));
-
-import { ToastProvider } from "~/components/ui/toast";
-import { createWorkspaceFocusController, workspaceAreaProps } from "~/lib/workspaceFocus";
 import { BackgroundThreadContext } from "../chat/backgroundThread";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { pullRequestEnvironment } from "~/state/pullRequests";
+import { useGuideRunStore } from "./guide/guideRunStore";
 import { PullRequestDetailPanel } from "./PullRequestDetailPanel";
 
 const detail: PullRequestDetailView = {
@@ -144,12 +152,19 @@ const detail: PullRequestDetailView = {
 
 const environmentId = EnvironmentId.make("environment");
 const draftId = DraftId.make("conflicts-draft");
-const panel = (attach = false, reference = detail, revealUrl?: string) => (
+const panel = (
+  attach = false,
+  reference = detail,
+  shortcutsEnabled = false,
+  tabOnPage = false,
+  revealUrl?: string,
+) => (
   <PullRequestDetailPanel
     environmentId={environmentId}
     reference={reference}
     context="page"
-    shortcutsEnabled={false}
+    tabOnPage={tabOnPage}
+    shortcutsEnabled={shortcutsEnabled}
     getShortcutContext={() => ({
       terminalFocus: false,
       terminalOpen: false,
@@ -170,11 +185,14 @@ function setup() {
   shown.detail = detail;
   command.mockReset();
   executeQuery.mockReset();
+  newThread.mockReset();
+  prepareThread.mockReset();
   appAtomRegistry.set(
     pullRequestEnvironment.activity({ environmentId, input: detail }),
     AsyncResult.initial(false),
   );
   useComposerDraftStore.setState({ draftsByThreadKey: {} });
+  useGuideRunStore.setState(useGuideRunStore.getInitialState());
 }
 
 it.each([AuthSourceControlWriteScope, AuthOrchestrationOperateScope])(
@@ -191,77 +209,124 @@ it.each([AuthSourceControlWriteScope, AuthOrchestrationOperateScope])(
   },
 );
 
-it("can still add conflict resolution to an existing composer without checkout scopes", async () => {
+it("keeps a merge and a review on the head the reader was shown until they load new commits", async () => {
   setup();
-  permissions.checkout = false;
-  permissions.operate = false;
-  await using screen = await render(panel(true));
-  const resolve = screen.getByRole("button", { name: "Resolve conflicts" });
-  await expect.element(resolve).toBeEnabled();
-  await act(() => resolve.click());
-  const draft = useComposerDraftStore.getState().getComposerDraft(draftId);
-  expect(draft?.prompt).toContain("conflicts");
-  expect(draft?.prompt).toContain(detail.url);
-});
-
-it("reads the first diff page once the pointer rests on the Code tab", async () => {
-  setup();
-  await using screen = await render(panel());
-  const code = screen.getByRole("button", { name: "Code", exact: true });
-  await expect.element(code).toBeVisible();
-  using _timers = fakeTimers({ now: 0 });
-
-  await act(() => {
-    code
-      .element()
-      .dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" }));
-  });
-  await act(() => vi.advanceTimersByTime(149));
-  expect(reads.diff).toEqual([]);
-  await act(() => vi.advanceTimersByTime(1));
-  // The page the Code tab reads first, keyed as the tab keys it, so a click paints from it.
-  expect(reads.diff).toContainEqual({
-    environmentId,
-    input: { projectId: detail.projectId, repository: detail.repository, number: detail.number },
-  });
-});
-
-it("keeps a screen reader's place when scrolling the description condenses the header", async () => {
-  setup();
-  shown.detail = {
+  command.mockResolvedValue({ _tag: "Success", value: undefined });
+  const at = (headSha: string): PullRequestDetailView => ({
     ...detail,
-    body: Array.from({ length: 80 }, (_, line) => `Line ${line}`).join("\n\n"),
-  };
-  const style = document.createElement("style");
-  style.textContent = appCss;
-  document.head.append(style);
-  using _style = { [Symbol.dispose]: () => style.remove() };
-  const controller = createWorkspaceFocusController(document);
-  using _controller = { [Symbol.dispose]: () => controller.dispose() };
-  await using screen = await render(
-    <div {...workspaceAreaProps("pull-requests", 1)} className="flex h-[600px] flex-col">
-      {panel()}
-    </div>,
-  );
-  const openOnHost = screen.getByRole("button", { name: "Open pull request #1 on host" });
-  await expect.element(openOnHost).toBeVisible();
-  const expanded = openOnHost.element() as HTMLButtonElement;
-  expanded.focus();
-  await expect.element(screen.getByText("Line 79")).toBeInTheDocument();
-  let scroller = screen.getByText("Line 79").element().parentElement;
-  while (scroller && getComputedStyle(scroller).overflowY !== "auto") {
-    scroller = scroller.parentElement;
-  }
-  using _timers = fakeTimers();
-  using moves = vi.spyOn(HTMLElement.prototype, "focus");
-  // Browse mode scrolls a heading into view without moving DOM focus.
-  await act(() => {
-    scroller!.scrollTop = scroller!.scrollHeight;
+    headSha,
+    mergeability: "mergeable",
+    mergeCapabilities: { merge: false, squash: true, rebase: false },
+    capabilities: {
+      ...detail.capabilities,
+      actions: ["merge"],
+      mergeMethods: ["squash"],
+      review: { ...detail.capabilities.review, verdicts: ["approve"] },
+    },
+    viewerPermissions: { ...detail.viewerPermissions, actions: ["merge"], verdicts: ["approve"] },
   });
-  await vi.waitFor(() => expect(expanded.closest("[inert]")).not.toBeNull());
-  await act(() => vi.advanceTimersToNextFrame());
-  // A programmatic focus() pulls the screen reader's browse cursor back to the header.
-  expect(moves).not.toHaveBeenCalled();
+  const sent = (key: "action" | "verdict") =>
+    command.mock.calls.flatMap(([call]) =>
+      call?.input?.[key] === undefined ? [] : [call.input.expectedHeadSha],
+    );
+  const merge = async () => {
+    await screen.getByRole("button", { name: "Squash and merge" }).click();
+    await screen.getByRole("button", { name: "Confirm merge?" }).click();
+  };
+  shown.detail = at("shown-head");
+  await using screen = await render(panel());
+  await expect.element(screen.getByRole("button", { name: "Squash and merge" })).toBeVisible();
+  // A background refresh brings a push the reader has not looked at.
+  shown.detail = at("pushed-head");
+  await screen.rerender(panel());
+  await expect.element(screen.getByText(/still applies to shown-h/)).toBeVisible();
+  await merge();
+  await screen.getByRole("button", { name: "Review pull request" }).click();
+  // The composer popup is portalled outside the rendered tree.
+  await page.getByRole("button", { name: "Submit review" }).click();
+  await vi.waitFor(() => expect(sent("verdict")).toEqual(["shown-head"]));
+  expect(sent("action")).toEqual(["shown-head"]);
+
+  // The pin moves once the reload has been asked of the host, not at the click.
+  const reload = Promise.withResolvers<{ _tag: "Success"; value: undefined }>();
+  command.mockImplementation((call) =>
+    call?.input?.reference === undefined
+      ? Promise.resolve({ _tag: "Success", value: undefined })
+      : reload.promise,
+  );
+  await screen.getByRole("button", { name: "Load new commits" }).click();
+  await merge();
+  await vi.waitFor(() => expect(sent("action")).toEqual(["shown-head", "shown-head"]));
+  reload.resolve({ _tag: "Success", value: undefined });
+  await expect.element(screen.getByText(/still applies to/)).not.toBeInTheDocument();
+  await merge();
+  await vi.waitFor(() =>
+    expect(sent("action")).toEqual(["shown-head", "shown-head", "pushed-head"]),
+  );
+});
+
+it("stops a detail-panel checkout handoff when its loading toast is dismissed", async () => {
+  setup();
+  const checkoutDraftId = DraftId.make("detail-dismiss-draft");
+  const checkoutThreadId = ThreadId.make("detail-dismiss-thread");
+  const prepared = Promise.withResolvers<{
+    _tag: "Success";
+    value: {
+      branch: string;
+      worktreePath: string;
+      isOnPullRequestHead: boolean;
+      pullRequest: { url: string };
+    };
+  }>();
+  newThread.mockImplementation(async (projectRef) => {
+    useComposerDraftStore
+      .getState()
+      .setLogicalProjectDraftThreadId(scopedProjectKey(projectRef), projectRef, checkoutDraftId, {
+        threadId: checkoutThreadId,
+      });
+    return { draftId: checkoutDraftId, threadId: checkoutThreadId };
+  });
+  prepareThread.mockReturnValueOnce(prepared.promise);
+
+  await using screen = await render(<ToastProvider>{panel()}</ToastProvider>);
+  const resolve = screen.getByRole("button", { name: "Resolve conflicts" });
+  await userEvent.click(resolve);
+  const toast = page.getByRole("dialog", { name: "Preparing the pull request checkout..." });
+  await expect.element(toast).toBeVisible();
+  await vi.waitFor(() => {
+    expect(prepareThread).toHaveBeenCalledTimes(1);
+  });
+  const waitingSend = readPendingWorkspaceDefault(checkoutDraftId);
+  expect(waitingSend).not.toBeNull();
+  await userEvent.click(toast.getByText("Preparing the pull request checkout..."));
+  await expect.element(toast).toHaveFocus();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(toast).not.toBeInTheDocument();
+  await expect(waitingSend).resolves.toBe(false);
+  expect(readPendingWorkspaceDefault(checkoutDraftId)).toBeNull();
+
+  await act(async () => {
+    prepared.resolve({
+      _tag: "Success",
+      value: {
+        branch: "feature",
+        worktreePath: "/workspace-worktrees/feature",
+        isOnPullRequestHead: true,
+        pullRequest: { url: detail.url },
+      },
+    });
+    await prepared.promise;
+  });
+
+  await expect.element(resolve).toBeEnabled();
+  await vi.waitFor(() => {
+    expect(
+      useComposerDraftStore.getState().getDraftSession(checkoutDraftId)?.branch ?? null,
+    ).toBeNull();
+    expect(useComposerDraftStore.getState().getComposerDraft(checkoutDraftId)?.prompt ?? "").toBe(
+      "",
+    );
+  });
 });
 
 it("does not request a host refresh for a missing reveal anchor while the thread is hidden", async () => {
@@ -270,7 +335,7 @@ it("does not request a host refresh for a missing reveal anchor while the thread
   const revealUrl = `${detail.url}#issuecomment-999`;
   const view = (background: boolean) => (
     <BackgroundThreadContext value={background}>
-      {panel(false, detail, revealUrl)}
+      {panel(false, detail, false, false, revealUrl)}
     </BackgroundThreadContext>
   );
 

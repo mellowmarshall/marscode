@@ -198,7 +198,7 @@ export function useTimelineRewind(input: TimelineRewindInput) {
         sourceThreadId: input.sourceThreadId,
         targetThreadId,
         runId: input.runId,
-        title: `${activeThread.title} fork`,
+        title: m(msg`${{ title: activeThread.title }} fork`),
       },
     });
     if (result._tag === "Failure") {

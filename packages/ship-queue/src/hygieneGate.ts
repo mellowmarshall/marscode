@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - House hygiene stage (PLAYBOOK §16): public-repo scan and its evidence receipt.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- House hygiene stage (PLAYBOOK §16): public-repo scan and its evidence receipt.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 

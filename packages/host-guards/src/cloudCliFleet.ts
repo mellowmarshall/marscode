@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Protected Fly/Doppler app & drill loader from host-guards.json and default-branch fleet-shape.json.
+// oxlint-disable effecttsgo/node-builtin-import -- Protected Fly/Doppler app & drill loader from host-guards.json and default-branch fleet-shape.json.
 import * as NodePath from "node:path";
 
 import { resolveDefaultBaseRef } from "./drillTrust.ts";

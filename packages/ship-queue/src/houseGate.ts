@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - House stages: protected-diff approval first, then secret scan, OSV scan (with waiver modal fallback), §16 hygiene, and declaration challenge.
+// oxlint-disable effecttsgo/node-builtin-import -- House stages: protected-diff approval first, then secret scan, OSV scan (with waiver modal fallback), §16 hygiene, and declaration challenge.
 import * as NodeFS from "node:fs";
 
 import {

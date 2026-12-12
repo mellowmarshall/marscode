@@ -22,11 +22,15 @@ import { PULL_REQUEST_MERGE_METHOD_LABELS } from "../pullRequest/pullRequestDeta
 import { Button, InlineButton } from "../ui/button";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { useOptionalSettingsScope } from "./SettingsScopeContext";
-import type { ProjectOverrideEntry, ScopedSettingsTarget } from "./scopedSettings";
-import { isProjectScopedSettingKey } from "./scopedSettings";
+import type { ProjectOverrideEntry, ScopedSettingsTarget, SettingField } from "./scopedSettings";
+import {
+  isProjectScopedSettingKey,
+  overrideChangesField,
+  pickSettingField,
+} from "./scopedSettings";
 import { settingsScopeEnvironmentLabels } from "./settingsScopeAxis";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 interface InheritanceLayer {
   readonly key: "project" | "environment" | "t3.json" | "built-in";
@@ -40,6 +44,13 @@ const WRITING_STYLE_LABELS: Record<string, string> = {
   repo_conventions: msg("Repository conventions"),
   conventional_commits: msg("Conventional Commits"),
   custom: msg("Custom instructions"),
+};
+
+// Matches the agent feedback picker in LabsSettingsPanel.
+const AGENT_FEEDBACK_MODE_LABELS: Record<string, string> = {
+  off: msg("Off"),
+  "on-request": msg("When I ask"),
+  auto: msg("Automatic"),
 };
 
 const BACKGROUND_ACTIVITY_PROFILE_LABELS: Record<string, string | Msg> = {
@@ -77,7 +88,13 @@ function formatValue(
   if (typeof value === "number") {
     return key === "sidebarAutoSettleAfterDays"
       ? resolve(
-          msg`${plural({ count: value }, { one: part`${{ count: value }} day`, other: part`${{ count: value }} days` })}`,
+          msg`${plural(
+            { count: value },
+            {
+              one: part`${{ count: value }} day`,
+              other: part`${{ count: value }} days`,
+            },
+          )}`,
         )
       : String(value);
   }
@@ -101,7 +118,13 @@ function formatValue(
   }
   if (Array.isArray(value)) {
     return resolve(
-      msg`${plural({ count: value.length }, { one: part`${{ count: value.length }} item`, other: part`${{ count: value.length }} items` })}`,
+      msg`${plural(
+        { count: value.length },
+        {
+          one: part`${{ count: value.length }} item`,
+          other: part`${{ count: value.length }} items`,
+        },
+      )}`,
     );
   }
   if (typeof value === "object") {
@@ -115,6 +138,10 @@ function formatValue(
         return value.mode === "off"
           ? resolve(msg({ context: "setting value" })`Off`)
           : resolve(msg({ context: "setting value" })`Custom`);
+      }
+      if (key === "agentFeedback") {
+        const label = AGENT_FEEDBACK_MODE_LABELS[value.mode];
+        return label ? resolve(label) : value.mode;
       }
       return key === "sourceControlWritingStyle"
         ? (() => {
@@ -133,17 +160,10 @@ function settingValueForLayer(settings: ServerSettings, key: keyof ServerSetting
     : settings[key];
 }
 
-/** A row that edits one field of an object setting shows that field, not the whole object. */
-function pickSettingField(value: unknown, field: string | undefined): unknown {
-  return field !== undefined && typeof value === "object" && value !== null
-    ? (value as Record<string, unknown>)[field]
-    : value;
-}
-
 export function isEnvironmentSettingCustomized(
   settings: ServerSettings,
   key: keyof ServerSettings,
-  field?: string,
+  field?: SettingField,
 ): boolean {
   return !Equal.equals(
     pickSettingField(settingValueForLayer(settings, key), field),
@@ -157,12 +177,21 @@ export function settingInheritanceLayers(
   environmentSettings: ServerSettings,
   key: keyof ServerSettings,
   resolve: MessageResolver = m,
-  field?: string,
+  field?: SettingField,
 ): readonly InheritanceLayer[] {
   const pick = (value: unknown): unknown => pickSettingField(value, field);
   const environmentValue = pick(settingValueForLayer(environmentSettings, key));
   const defaultValue = pick(settingValueForLayer(DEFAULT_SERVER_SETTINGS, key));
-  const source = isProjectScopedSettingKey(key) ? target.sources[key] : "environment";
+  const keySource = isProjectScopedSettingKey(key) ? target.sources[key] : "environment";
+  const source =
+    keySource === "project" &&
+    !overrideChangesField(
+      target.settings[key],
+      settingValueForLayer(environmentSettings, key),
+      field,
+    )
+      ? "environment"
+      : keySource;
   const environmentSet = !Equal.equals(environmentValue, defaultValue);
   const fileBacked = isProjectFileBackedSettingKey(key);
   const layers: InheritanceLayer[] = [];
@@ -245,7 +274,7 @@ export function SettingInheritance({
     "environmentId" | "label" | "displayUrl" | "serverConfig"
   >[];
   keys: readonly (keyof ServerSettings)[];
-  field?: string | undefined;
+  field?: SettingField | undefined;
   overridingProjects?: readonly SettingOverridingProject[];
   onClearOverrides?: (entries: readonly ProjectOverrideEntry[]) => void;
 }) {
@@ -257,7 +286,13 @@ export function SettingInheritance({
   const hasMultipleEnvironments = new Set(targets.map((target) => target.environmentId)).size > 1;
   const overrideSummary =
     overridingProjects.length > 0
-      ? `${summary} · ${overridingProjects.length} project ${overridingProjects.length === 1 ? "override" : "overrides"}`
+      ? gt`${{ summary }} · ${plural(
+          { count: overridingProjects.length },
+          {
+            one: part`${{ count: overridingProjects.length }} project override`,
+            other: part`${{ count: overridingProjects.length }} project overrides`,
+          },
+        )}`
       : summary;
   const chains = targets.flatMap((target) => {
     const environment = environments.find(
@@ -317,30 +352,28 @@ export function SettingInheritance({
   }
   return (
     <Popover>
-      <Tooltip>
-        <TooltipTrigger
-          render={
-            <PopoverTrigger
-              render={
-                <Button
-                  size="icon-micro"
-                  variant="ghost-muted"
-                  aria-label={gt`${{ overrideSummary }}. Show where this value comes from`}
-                />
-              }
-            />
-          }
-        >
-          <LayersIcon
-            className={cn(
-              "size-3",
-              state === "overridden" && "text-primary",
-              state === "mixed" && "text-warning",
-            )}
+      <SharedTooltipTrigger
+        render={
+          <PopoverTrigger
+            render={
+              <Button
+                size="icon-micro"
+                variant="ghost-muted"
+                aria-label={gt`${{ overrideSummary }}. Show where this value comes from`}
+              />
+            }
           />
-        </TooltipTrigger>
-        <TooltipPopup side="top">{overrideSummary}</TooltipPopup>
-      </Tooltip>
+        }
+        label={overrideSummary}
+      >
+        <LayersIcon
+          className={cn(
+            "size-3",
+            state === "overridden" && "text-primary",
+            state === "mixed" && "text-warning",
+          )}
+        />
+      </SharedTooltipTrigger>
       <PopoverPopup align="start" width="md" padding="none">
         <div className="divide-y divide-border/60">
           {groups.map((members) => {

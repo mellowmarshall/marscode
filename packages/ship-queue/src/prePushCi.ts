@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - The repo's pre-push hook, run as a declared step before the queue's push.
+// oxlint-disable effecttsgo/node-builtin-import -- The repo's pre-push hook, run as a declared step before the queue's push.
 import * as NodePath from "node:path";
 
 import type { CiStep } from "./ciSteps.ts";

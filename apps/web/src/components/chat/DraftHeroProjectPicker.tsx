@@ -1,4 +1,5 @@
 import { Combobox as ComboboxPrimitive } from "@base-ui/react/combobox";
+import { groupIconFallbacks } from "@t3tools/client-runtime/state/project-grouping";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
 import type {
   EnvironmentId,
@@ -32,7 +33,7 @@ import {
   ComboboxTrigger,
 } from "../ui/combobox";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { Tooltip, TooltipPopup, TooltipScrollDismissArea, TooltipTrigger } from "../ui/tooltip";
 import { DraftProjectName } from "./DraftProjectName";
 
 const ADD_PROJECT_VALUE = "add-project";
@@ -48,7 +49,7 @@ export function DraftHeroProjectPicker({
   pickableGroups,
   activeProjectRef,
   activeProjectKey,
-  activeProjectTitle,
+  resolvedProjectTitle,
   isScratchDraft,
   showProjectEnvironments,
   primaryEnvironmentId,
@@ -61,20 +62,20 @@ export function DraftHeroProjectPicker({
   readonly pickableGroups: readonly SidebarProjectSnapshot[];
   readonly activeProjectRef: ScopedProjectRef | null;
   readonly activeProjectKey: string;
-  readonly activeProjectTitle: string | null;
+  readonly resolvedProjectTitle: string | null;
   readonly isScratchDraft: boolean;
   readonly showProjectEnvironments: boolean;
   readonly primaryEnvironmentId: EnvironmentId | null;
   readonly environmentMachineById: ReadonlyMap<EnvironmentId, EnvironmentMachineKind>;
   readonly keybindings: ResolvedKeybindingsConfig;
   readonly scratchWorkspaceRootFor: (environmentId: EnvironmentId) => string | null;
-  readonly onSelectProject: (
-    project: SidebarProjectPickerEntry["targetProject"],
-    logicalProjectKey: string,
-  ) => void;
+  readonly onSelectProject: (project: SidebarProjectPickerEntry["targetProject"]) => void;
   readonly onOpenAddProject: () => void;
 }) {
   const gt = useGT();
+  const triggerLabel = isScratchDraft
+    ? gt`No project`
+    : (resolvedProjectTitle ?? gt`Choose a project`);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [popupMounted, setPopupMounted] = useState(false);
   const hasPopupContent = pickerOpen || popupMounted;
@@ -145,7 +146,7 @@ export function DraftHeroProjectPicker({
     if (!entry || key === activeProjectKey) {
       return;
     }
-    onSelectProject(entry.targetProject, entry.group.projectKey);
+    onSelectProject(entry.targetProject);
   };
 
   const listExtraData = {
@@ -187,21 +188,24 @@ export function DraftHeroProjectPicker({
           render={
             <ComboboxTrigger
               render={<InlineButton tone="picker" />}
+              // A combobox is named only by attributes, never by the project name inside it.
+              aria-label={triggerLabel}
               data-draft-project-trigger=""
               className="pointer-events-auto min-w-0 max-w-full align-baseline"
             />
           }
         >
-          <DraftProjectName
-            value={isScratchDraft ? gt`No project` : (activeProjectTitle ?? gt`Choose a project`)}
-            singleLine
-          />
+          <DraftProjectName value={triggerLabel} singleLine />
         </TooltipTrigger>
-        {activeProjectTitle && !isScratchDraft ? (
-          <TooltipPopup side="top">{activeProjectTitle}</TooltipPopup>
+        {resolvedProjectTitle && !isScratchDraft ? (
+          <TooltipPopup side="top">{resolvedProjectTitle}</TooltipPopup>
         ) : null}
       </Tooltip>
-      <ComboboxPopup align="center" className="w-72 overflow-hidden">
+      <ComboboxPopup
+        align="center"
+        className="w-72 overflow-hidden"
+        render={<TooltipScrollDismissArea holdPositionOnExit />}
+      >
         <ComboboxSearchInput
           aria-label={gt`Search projects`}
           placeholder={gt`Search projects...`}
@@ -242,7 +246,12 @@ export function DraftHeroProjectPicker({
                 {key === ADD_PROJECT_VALUE ? (
                   <FolderPlusIcon className="size-4 shrink-0" />
                 ) : entry ? (
-                  <ProjectFavicon project={entry.group} className="size-4 shrink-0" defer />
+                  <ProjectFavicon
+                    project={entry.group}
+                    fallbackProjects={groupIconFallbacks(entry.group.memberProjects, entry.group)}
+                    className="size-4 shrink-0"
+                    defer
+                  />
                 ) : null}
                 <SharedTooltipTrigger
                   render={<span className="min-w-0 flex-1 text-sm" />}

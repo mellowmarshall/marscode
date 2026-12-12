@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Declared steps and the challenge gate over real temporary git repositories and step scripts.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- Declared steps and the challenge gate over real temporary git repositories and step scripts.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import { afterEach, describe, expect, it } from "vite-plus/test";

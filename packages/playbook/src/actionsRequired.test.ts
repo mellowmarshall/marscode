@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Drives the real `playbook` bin over real temp git repositories.
+// oxlint-disable effecttsgo/node-builtin-import -- Drives the real `playbook` bin over real temp git repositories.
 /**
  * `playbook actions required`, ported from the original playbook's actions tests: each case
  * runs the real bin (src/bin.ts) on a real git repository with a declared walks file, a

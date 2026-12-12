@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Repository ship declaration (`.tree-guard.conf` + `playbook.json`) parser.
+// oxlint-disable effecttsgo/node-builtin-import -- Repository ship declaration (`.tree-guard.conf` + `playbook.json`) parser.
 import * as NodePath from "node:path";
 
 import { normalizeArch } from "./ciHosts.ts";

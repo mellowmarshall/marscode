@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - `ship-queue live`: every registered repo's live fleet check and the provision log, a page and an incident when what it finds changes.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- `ship-queue live`: every registered repo's live fleet check and the provision log, a page and an incident when what it finds changes.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

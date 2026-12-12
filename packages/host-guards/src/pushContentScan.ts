@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off
 import {
   displayPath,
   EMPTY_POLICY,

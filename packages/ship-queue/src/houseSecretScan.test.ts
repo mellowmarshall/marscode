@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Real gitleaks integration tests for Tailscale secret scanning.
+// oxlint-disable effecttsgo/node-builtin-import -- Real gitleaks integration tests for Tailscale secret scanning.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import { afterEach, describe, expect, it } from "vite-plus/test";

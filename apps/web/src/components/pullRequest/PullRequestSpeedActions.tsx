@@ -10,7 +10,6 @@ import { pullRequestEnvironment } from "~/state/pullRequests";
 import { useUiStateStore } from "~/uiStateStore";
 import { Button } from "../ui/button";
 import { Spinner } from "../ui/spinner";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { resolvePullRequestMergeMethod } from "./pullRequestDetail.logic";
 import { PullRequestGlyph } from "./pullRequestIcons";
 import { pullRequestQuickActions, type EnvironmentPullRequestEntry } from "./pullRequestList.logic";
@@ -20,6 +19,7 @@ import {
 } from "./usePullRequestActions";
 
 import { changeRequestTermKind } from "./changeRequestTerm";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 type PullRequestSpeedActionEntry = Pick<
   EnvironmentPullRequestEntry,
@@ -90,40 +90,58 @@ export function PullRequestSpeedActions<Entry extends PullRequestSpeedActionEntr
     <SpeedModeGroup
       busy={busy}
       pending={actionPending || closing}
-      label={gt`Quick actions for ${select({ term: changeRequestTermKind(terminology) }, { mr: "merge request", cr: "change request", other: "pull request" })} #${{ number: entry.number }}`}
+      label={gt`Quick actions for ${select(
+        { term: changeRequestTermKind(terminology) },
+        {
+          mr: "merge request",
+          cr: "change request",
+          other: "pull request",
+        },
+      )} #${{ number: entry.number }}`}
     >
       {actions.map((action) => {
         const label = resolve(ACTIONS[action].label);
         const Icon = ACTIONS[action].Icon;
+        const stackTooltip =
+          action === "merge" && entry.stack !== undefined
+            ? gt`Open this ${select(
+                { term: changeRequestTermKind(terminology) },
+                {
+                  mr: "merge request",
+                  cr: "change request",
+                  other: "pull request",
+                },
+              )} to merge its stack`
+            : undefined;
         return (
-          <Tooltip key={action}>
-            <TooltipTrigger
-              render={
-                <Button
-                  variant={action === "close" ? "destructive-outline" : "outline"}
-                  size="xs"
-                  disabled={!canWrite || busy || (action === "merge" && entry.stack !== undefined)}
-                  aria-label={resolve(ACTIONS[action].numbered({ number: entry.number }))}
-                  onClick={() => void perform(action)}
-                  onPointerDown={(event) => {
-                    if (action !== "close" || !event.isPrimary || event.button !== 0) return;
-                    event.stopPropagation();
-                    onCloseSweepStart?.(entry, event.nativeEvent);
-                  }}
-                />
-              }
-            >
-              {busy ? <Spinner size="xs" /> : <Icon aria-hidden className="size-3" />}
-              {label}
-            </TooltipTrigger>
-            <TooltipPopup>
-              {action === "merge" && entry.stack
-                ? gt`Open this ${select({ term: changeRequestTermKind(terminology) }, { mr: "merge request", cr: "change request", other: "pull request" })} to merge its stack`
-                : action === "close" && onCloseSweepStart
-                  ? gt`Close immediately, or drag across rows to close several`
-                  : resolve(ACTIONS[action].immediate)}
-            </TooltipPopup>
-          </Tooltip>
+          <SharedTooltipTrigger
+            key={action}
+            render={
+              <Button
+                variant={action === "close" ? "destructive-outline" : "outline"}
+                size="xs"
+                disabled={!canWrite || busy}
+                aria-disabled={stackTooltip !== undefined || undefined}
+                aria-description={stackTooltip}
+                aria-label={resolve(ACTIONS[action].numbered({ number: entry.number }))}
+                onClick={stackTooltip === undefined ? () => void perform(action) : undefined}
+                onPointerDown={(event) => {
+                  if (action !== "close" || !event.isPrimary || event.button !== 0) return;
+                  event.stopPropagation();
+                  onCloseSweepStart?.(entry, event.nativeEvent);
+                }}
+              />
+            }
+            label={
+              stackTooltip ??
+              (action === "close" && onCloseSweepStart
+                ? gt`Close immediately, or drag across rows to close several`
+                : resolve(ACTIONS[action].immediate))
+            }
+          >
+            {busy ? <Spinner size="xs" /> : <Icon aria-hidden className="size-3" />}
+            {label}
+          </SharedTooltipTrigger>
         );
       })}
     </SpeedModeGroup>

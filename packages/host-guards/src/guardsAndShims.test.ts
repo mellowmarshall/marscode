@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Real behavioral tests for installGuard, treeGuard, portsGuard, releaseGuard, cloudCliGuard, shellScan, hook, shimDepth, and git-shim.sh.
+// oxlint-disable effecttsgo/node-builtin-import -- Real behavioral tests for installGuard, treeGuard, portsGuard, releaseGuard, cloudCliGuard, shellScan, hook, shimDepth, and git-shim.sh.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";

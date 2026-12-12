@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Batch override plans: one owner approval for a declared list of exact, guard-bound commands.
+// oxlint-disable effecttsgo/node-builtin-import -- Batch override plans: one owner approval for a declared list of exact, guard-bound commands.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 

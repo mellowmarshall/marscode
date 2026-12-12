@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off
 import type * as NodeSqlite from "node:sqlite";
 
 import type { UsageProviderKind } from "@t3tools/contracts";

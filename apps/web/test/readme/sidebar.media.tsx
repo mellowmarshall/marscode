@@ -16,6 +16,7 @@ import "~/index.css";
 import type { TimelineRowSharedState } from "../../src/components/chat/timelineRowContext";
 import { TimelineRowCtx } from "../../src/components/chat/timelineRowContext";
 import { TimelinePendingApprovalRow } from "../../src/components/chat/TimelinePendingApprovalRow";
+import { DEFAULT_SIDEBAR_ROW_LAYOUT } from "../../src/components/sidebar/sidebarRowLayout";
 import { SortableThreadRow } from "../../src/components/sidebar/SidebarThreadRow";
 import { SidebarMenu, SidebarProvider } from "../../src/components/ui/sidebar";
 import { TooltipProvider } from "../../src/components/ui/tooltip";
@@ -70,6 +71,8 @@ function ThreadRow({
         hasPendingApprovals: thread.id === sidebarThreads.approval.id,
       })}
       variant="card"
+      layout={DEFAULT_SIDEBAR_ROW_LAYOUT}
+      multiplePullRequestsSupported={false}
       variantAction="settle"
       settlementSupported
       snoozeSupported={false}

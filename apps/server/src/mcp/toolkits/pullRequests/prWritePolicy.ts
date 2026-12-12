@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Enforces ship-queue merge-only policy on MCP pull_request_merge calls.
+// oxlint-disable effecttsgo/node-builtin-import -- Enforces ship-queue merge-only policy on MCP pull_request_merge calls.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

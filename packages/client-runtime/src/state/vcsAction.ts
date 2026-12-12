@@ -81,6 +81,7 @@ export interface RunVcsStackedActionInput {
   readonly action: GitStackedAction;
   readonly commitMessage?: string;
   readonly featureBranch?: boolean;
+  readonly expectedBranch?: string;
   readonly filePaths?: ReadonlyArray<string>;
   readonly threadId?: ThreadId;
   readonly projectId?: ProjectId;
@@ -209,7 +210,7 @@ function getVcsActionTargetKey(target: VcsActionTarget): string | null {
   return JSON.stringify([target.environmentId, target.cwd]);
 }
 
-export function parseVcsActionTargetKey(key: string): ResolvedVcsActionTarget {
+function parseVcsActionTargetKey(key: string): ResolvedVcsActionTarget {
   try {
     const [environmentId, cwd] = decodeVcsActionTargetKey(JSON.parse(key));
     return { environmentId, cwd };
@@ -297,7 +298,7 @@ export function createVcsActionTransportId(
   return `${targetKey.length}:${targetKey}${actionId}`;
 }
 
-export function normalizeVcsActionProgressEvent(
+function normalizeVcsActionProgressEvent(
   target: ResolvedVcsActionTarget,
   transportActionId: string,
   actionId: string,
@@ -529,6 +530,7 @@ export function createVcsActionManager<R, E>(
           action: input.action,
           ...(input.commitMessage ? { commitMessage: input.commitMessage } : {}),
           ...(input.featureBranch ? { featureBranch: true } : {}),
+          ...(input.expectedBranch !== undefined ? { expectedBranch: input.expectedBranch } : {}),
           ...(input.filePaths?.length ? { filePaths: [...input.filePaths] } : {}),
           ...(input.threadId !== undefined ? { threadId: input.threadId } : {}),
           ...(input.projectId !== undefined ? { projectId: input.projectId } : {}),

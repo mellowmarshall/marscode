@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - `ship-queue pass run`: the declared step by hand, as a job's step on this host, recorded as a claim in this host's outbox.
+// oxlint-disable effecttsgo/node-builtin-import -- `ship-queue pass run`: the declared step by hand, as a job's step on this host, recorded as a claim in this host's outbox.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

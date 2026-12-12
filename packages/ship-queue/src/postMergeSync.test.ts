@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Real behavioral tests for ship_post_merge execution, SYNC_EXIT markers, crash-recovery idempotency, path validation, version CLI, and marscode-sync dry-run.
+// oxlint-disable effecttsgo/node-builtin-import -- Real behavioral tests for ship_post_merge execution, SYNC_EXIT markers, crash-recovery idempotency, path validation, version CLI, and marscode-sync dry-run.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - The submit's adversarial review log: flags, sources (file, body, T3 thread), the job's archive, and its PR comment.
+// oxlint-disable effecttsgo/node-builtin-import -- The submit's adversarial review log: flags, sources (file, body, T3 thread), the job's archive, and its PR comment.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";

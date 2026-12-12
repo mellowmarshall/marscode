@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - The private-network gate guards the node:http server.
+// oxlint-disable effecttsgo/node-builtin-import -- The private-network gate guards the node:http server.
 import type * as NodeHttp from "node:http";
 import * as NodeNet from "node:net";
 import * as NodeOS from "node:os";
@@ -138,6 +138,15 @@ const isIpv4Family = (family: string | number): boolean => family === "IPv4" || 
 
 const isIpv6Family = (family: string | number): boolean => family === "IPv6" || family === 6;
 
+// A startup URL names the address the server bound; `localhost` can resolve to the other
+// address family, where this server is not listening.
+const loopbackAddressFor = (host: string | undefined): string =>
+  host !== undefined && normalizeHost(host) === "::" ? "::1" : "127.0.0.1";
+
+/** The origin a browser on this machine uses to reach a server bound to `host`. */
+export const resolveLocalOrigin = (host: string | undefined, port: number): string =>
+  `http://${formatHostForUrl(host && !isWildcardHost(host) ? normalizeHost(host) : loopbackAddressFor(host))}:${port}`;
+
 const resolveHeadlessConnectionHost = (
   host: string | undefined,
   interfaces: NetworkInterfacesMap,
@@ -145,7 +154,7 @@ const resolveHeadlessConnectionHost = (
   platform: NodeJS.Platform,
 ): string => {
   if (!host) {
-    return "localhost";
+    return loopbackAddressFor(host);
   }
 
   if (!isWildcardHost(host)) {
@@ -177,13 +186,13 @@ const resolveHeadlessConnectionHost = (
     return externalIpv4.address;
   }
   if (privateNetworkOnly) {
-    return "localhost";
+    return loopbackAddressFor(host);
   }
 
   const externalIpv6 = interfaceEntries.find(
     (entry) => !entry.internal && isIpv6Family(entry.family),
   );
-  return externalIpv6 ? normalizeHost(externalIpv6.address) : "localhost";
+  return externalIpv6 ? normalizeHost(externalIpv6.address) : loopbackAddressFor(host);
 };
 
 export const resolveHeadlessConnectionString = (
@@ -266,6 +275,17 @@ export const formatHeadlessServeOutput = (accessInfo: HeadlessServeAccessInfo): 
     "",
   ].join("\n");
 
+const resolveServeConnectionString = Effect.gen(function* () {
+  const serverConfig = yield* ServerConfig.ServerConfig;
+  const httpServer = yield* HttpServer.HttpServer;
+  const platform = yield* HostProcess.Platform;
+  return resolveHeadlessConnectionString(
+    serverConfig.host,
+    resolveListeningPort(httpServer.address, serverConfig.port),
+    { privateNetworkOnly: serverConfig.privateNetworkOnly, platform },
+  );
+});
+
 // Tailscale's first HTTPS request may take seconds to provision a certificate.
 const TAILSCALE_SERVE_ENDPOINT_ATTEMPTS = 5;
 const TAILSCALE_SERVE_ENDPOINT_RETRY_DELAY = Duration.seconds(1);
@@ -301,21 +321,12 @@ export const issueHeadlessServeAccessInfo = Effect.fn("issueHeadlessServeAccessI
     /** Ends with whether Tailscale Serve setup published this server. */
     readonly awaitTailscaleServePublished?: Effect.Effect<boolean>;
   }) {
-    const serverConfig = yield* ServerConfig.ServerConfig;
-    const httpServer = yield* HttpServer.HttpServer;
     const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
-    const platform = yield* HostProcess.Platform;
     const connectionString =
       (yield* resolveTailscaleServeConnectionString(
         options?.awaitTailscaleServePublished ?? Effect.succeed(true),
-      )) ??
-      resolveHeadlessConnectionString(
-        serverConfig.host,
-        resolveListeningPort(httpServer.address, serverConfig.port),
-        { privateNetworkOnly: serverConfig.privateNetworkOnly, platform },
-      );
+      )) ?? (yield* resolveServeConnectionString);
     const issued = yield* serverAuth.issueStartupPairingCredential();
-
     return {
       connectionString,
       token: issued.credential,
@@ -323,3 +334,23 @@ export const issueHeadlessServeAccessInfo = Effect.fn("issueHeadlessServeAccessI
     } satisfies HeadlessServeAccessInfo;
   },
 );
+
+/**
+ * What `t3 serve` prints once it is ready. A terminal gets pairing details. The background
+ * service's output is its log file, so it gets the address and the command that pairs a device.
+ */
+export const headlessServeOutput = Effect.fn("headlessServeOutput")(function* (options: {
+  readonly serviceManaged: boolean;
+  /** Ends with whether Tailscale Serve setup published this server. */
+  readonly awaitTailscaleServePublished?: Effect.Effect<boolean>;
+}) {
+  if (!options.serviceManaged) {
+    return formatHeadlessServeOutput(yield* issueHeadlessServeAccessInfo(options));
+  }
+  return [
+    "T3 Code server is ready.",
+    `Connection string: ${yield* resolveServeConnectionString}`,
+    "Run `t3 pair` on this machine to connect a device.",
+    "",
+  ].join("\n");
+});

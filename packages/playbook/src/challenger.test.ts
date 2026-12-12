@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Challenger tests over real temp checkouts with dangling symlinks and untracked files.
+// oxlint-disable effecttsgo/node-builtin-import -- Challenger tests over real temp checkouts with dangling symlinks and untracked files.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 

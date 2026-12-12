@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalFetch:off - Doppler CI read-only token broker and CI secret allowlist.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-fetch -- Doppler CI read-only token broker and CI secret allowlist.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 

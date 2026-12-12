@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off globalTimers:off globalFetch:off - Multi-host fleet prober: T3 PeerLinks first (zero SSH), standard-Unix SSH fallback for unlinked CI hosts.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date, effecttsgo/global-timers, effecttsgo/global-fetch -- Multi-host fleet prober: T3 PeerLinks first (zero SSH), standard-Unix SSH fallback for unlinked CI hosts.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeOS from "node:os";
 

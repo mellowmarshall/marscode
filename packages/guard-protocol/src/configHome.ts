@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - The one loader for MarsCode's host config files in ~/.local/lib/marscode, with the one-time copy from the retired queue's folder.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- The one loader for MarsCode's host config files in ~/.local/lib/marscode, with the one-time copy from the retired queue's folder.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

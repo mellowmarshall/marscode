@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - The live fleet check's memory, page, incident notes and report under `<queue root>/live`.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- The live fleet check's memory, page, incident notes and report under `<queue root>/live`.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";

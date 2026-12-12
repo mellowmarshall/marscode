@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Stale ephemeral Docker containers and networks, by allowlist and safety labels.
+// oxlint-disable effecttsgo/node-builtin-import -- Stale ephemeral Docker containers and networks, by allowlist and safety labels.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";

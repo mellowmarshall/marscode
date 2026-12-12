@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Shared GitHub CLI (`gh`) flag, target repo, and alias argument parser.
+// oxlint-disable effecttsgo/node-builtin-import -- Shared GitHub CLI (`gh`) flag, target repo, and alias argument parser.
 import * as NodeChildProcess from "node:child_process";
 
 import type { HostGuardsConfig } from "./hostConfig.ts";

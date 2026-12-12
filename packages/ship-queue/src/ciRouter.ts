@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - CI capability/arch routing, room rules, battery skip, settle window, route leases, and host-off parking.
+// oxlint-disable effecttsgo/node-builtin-import -- CI capability/arch routing, room rules, battery skip, settle window, route leases, and host-off parking.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalConsole:off - CLI for generating (--write) or verifying (--check) the committed SQLite schema snapshot.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-console -- CLI for generating (--write) or verifying (--check) the committed SQLite schema snapshot.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 

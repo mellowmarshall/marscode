@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Standalone Node CLI log persistence for overrides.log and refusals.jsonl with injectable clock.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- Standalone Node CLI log persistence for overrides.log and refusals.jsonl with injectable clock.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import type { GuardGrantReply } from "@t3tools/guard-protocol/client";

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Lock files owned by a process identity: the per-repo landing lock and the queue worker's claim.
+// oxlint-disable effecttsgo/node-builtin-import -- Lock files owned by a process identity: the per-repo landing lock and the queue worker's claim.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";

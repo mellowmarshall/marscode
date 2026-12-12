@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Validation and pinned base step-tree extraction for parsed ship declarations.
+// oxlint-disable effecttsgo/node-builtin-import -- Validation and pinned base step-tree extraction for parsed ship declarations.
 import * as NodeFS from "node:fs";
 
 import type { CiHostsManifest } from "./ciHosts.ts";

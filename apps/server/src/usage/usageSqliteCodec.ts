@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off
 import * as NodeZlib from "node:zlib";
 
 import type { UsageProviderKind } from "@t3tools/contracts";
@@ -31,6 +30,7 @@ type CompactRecord = readonly [
   rateModelIndex?: number | null,
   unresolvedServiceTierTurnId?: string | null,
   cacheCreation1hTokens?: number,
+  modelCalls?: number,
 ];
 
 interface CompactFilePayload {
@@ -72,11 +72,17 @@ export function encodeFilePayload(entry: CachedFile): Buffer {
     record.reportedCostUsd,
     SPEEDS.indexOf(record.speed),
     record.rateModel === undefined ? null : intern(models, modelIndex, record.rateModel),
-    ...(record.cacheCreation1hTokens !== undefined
-      ? ([record.unresolvedServiceTierTurnId ?? null, record.cacheCreation1hTokens] as const)
-      : record.unresolvedServiceTierTurnId !== undefined
-        ? ([record.unresolvedServiceTierTurnId] as const)
-        : ([] as const)),
+    ...(record.modelCalls !== undefined && record.modelCalls > 1
+      ? ([
+          record.unresolvedServiceTierTurnId ?? null,
+          record.cacheCreation1hTokens ?? 0,
+          record.modelCalls,
+        ] as const)
+      : record.cacheCreation1hTokens !== undefined
+        ? ([record.unresolvedServiceTierTurnId ?? null, record.cacheCreation1hTokens] as const)
+        : record.unresolvedServiceTierTurnId !== undefined
+          ? ([record.unresolvedServiceTierTurnId] as const)
+          : ([] as const)),
   ];
   const payload: CompactFilePayload = {
     models,
@@ -147,6 +153,7 @@ export function decodeFilePayload(
         rateModelIdx,
         unresolvedServiceTierTurnId,
         cacheCreation1h = 0,
+        modelCalls = 1,
       ] = row as unknown as CompactRecord;
       const model = typeof modelIdx === "number" ? parsed.models[modelIdx] : undefined;
       const rateModel = typeof rateModelIdx === "number" ? parsed.models[rateModelIdx] : undefined;
@@ -159,6 +166,8 @@ export function decodeFilePayload(
         (rateModelIdx != null && rateModel === undefined) ||
         (unresolvedServiceTierTurnId != null && typeof unresolvedServiceTierTurnId !== "string") ||
         !Number.isFinite(cacheCreation1h) ||
+        !Number.isSafeInteger(modelCalls) ||
+        modelCalls < 1 ||
         !Number.isFinite(uncached) ||
         !Number.isFinite(cached) ||
         !Number.isFinite(cacheCreation) ||
@@ -182,6 +191,7 @@ export function decodeFilePayload(
           reasoningTokens: reasoning,
         },
         ...(cacheCreation1h > 0 ? { cacheCreation1hTokens: cacheCreation1h } : {}),
+        ...(modelCalls > 1 ? { modelCalls } : {}),
         reportedCostUsd: typeof reportedCostUsd === "number" ? reportedCostUsd : null,
         speed,
         ...(unresolvedServiceTierTurnId != null ? { unresolvedServiceTierTurnId } : {}),

@@ -6,11 +6,11 @@ import { sourceControlClients } from "@t3tools/client-runtime/source-control-cli
 import { changeRequestTermKind } from "../../lib/changeRequestTerm";
 import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import type { PullRequestReviewVerdict } from "@t3tools/contracts";
-import { msg, T, useGT, useMessages, plural, select, part } from "gt-react-native";
+import { msg, T, useGT, useMessages, plural, part, select } from "gt-react-native";
 import { useRef, useState } from "react";
 import { useFocusEffect } from "@react-navigation/native";
 import { Pressable, View } from "react-native";
-import { clearSubmittedReview } from "./pullRequestReviewDrafts";
+import { clearSubmittedReview } from "@t3tools/client-runtime/pull-request-review-drafts";
 import { usePullRequestReviewDraft } from "./usePullRequestReviewDraft";
 import { reviewPositionLabel } from "./pullRequestDiffComments";
 import { AppText as Text, AppTextInput as TextInput } from "../../components/ui/AppText";
@@ -70,7 +70,13 @@ const VERDICTS = [
 
 export function PullRequestReviewSheet({
   route,
-}: StaticScreenProps<PullRequestParams & { readonly mode: "review" | "comment" }>) {
+}: StaticScreenProps<
+  PullRequestParams & {
+    readonly mode: "review" | "comment";
+    /** The head the opening screen showed; this sheet's own read can run ahead of it. */
+    readonly reviewedHeadSha?: string | undefined;
+  }
+>) {
   const params = route.params;
   const gt = useGT();
   const m = useMessages();
@@ -97,6 +103,7 @@ export function PullRequestReviewSheet({
     onChangeValue: setBody,
     support: result.data?.capabilities ?? null,
   });
+  const reviewedHeadSha = params.reviewedHeadSha ?? result.data?.headSha;
   const stale = store.draft.comments.some((comment) => comment.headSha !== result.data?.headSha);
   const [requestedVerdict, setRequestedVerdict] = useState<PullRequestReviewVerdict>("comment");
   const offered = VERDICTS.filter((option) => permissions.verdicts.includes(option.value));
@@ -130,6 +137,7 @@ export function PullRequestReviewSheet({
               ...target,
               input: {
                 ...target.input,
+                ...(reviewedHeadSha ? { expectedHeadSha: reviewedHeadSha } : {}),
                 verdict: verdict.value,
                 body,
                 comments: submitted.comments.map(
@@ -150,8 +158,8 @@ export function PullRequestReviewSheet({
     <SheetContent
       title={reviewing ? gt`Submit review` : gt`Add comment`}
       subtitle={`#${params.number} · ${
-        reviewing && result.data?.headSha
-          ? gt`reviewing ${{ sha: result.data.headSha.slice(0, 7) }}`
+        reviewing && reviewedHeadSha
+          ? gt`reviewing ${{ sha: reviewedHeadSha.slice(0, 7) }}`
           : params.repository
       }`}
       busy={submission.busy}
@@ -216,7 +224,13 @@ export function PullRequestReviewSheet({
       {reviewing && store.draft.comments.length ? (
         <View className="gap-2">
           <Text className="text-sm font-t3-medium">
-            {gt`${plural({ count: store.draft.comments.length }, { one: part`${{ count: store.draft.comments.length }} pending line comment`, other: part`${{ count: store.draft.comments.length }} pending line comments` })}`}
+            {gt`${plural(
+              { count: store.draft.comments.length },
+              {
+                one: part`${{ count: store.draft.comments.length }} pending line comment`,
+                other: part`${{ count: store.draft.comments.length }} pending line comments`,
+              },
+            )}`}
           </Text>
           {store.draft.comments.map((draft) => (
             <Pressable
@@ -274,7 +288,11 @@ export function PullRequestReviewSheet({
                 sourceControlClients.get(result.data?.provider).changeRequest,
               ),
             },
-            { mr: "merge request", cr: "change request", other: "pull request" },
+            {
+              mr: "merge request",
+              cr: "change request",
+              other: "pull request",
+            },
           )}. Your drafts are kept here.`}
         </Text>
       ) : null}

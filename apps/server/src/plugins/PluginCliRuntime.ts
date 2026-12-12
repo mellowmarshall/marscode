@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Runtime binary discovery and config migration operate on local OS files.
+// oxlint-disable effecttsgo/node-builtin-import -- Runtime binary discovery and config migration operate on local OS files.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Discovers repositories configured with playbook.json on this host.
+// oxlint-disable effecttsgo/node-builtin-import -- Discovers repositories configured with playbook.json on this host.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 

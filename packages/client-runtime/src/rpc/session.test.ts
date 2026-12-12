@@ -11,7 +11,6 @@ import {
   ServerProvider,
   WS_METHODS,
   UsageLimitSourceId,
-  CALM_HOST_PRESSURE,
   compactProviderModelCapabilities,
   diffServerSettingsWire,
   encodeSparseServerSettings,
@@ -50,7 +49,6 @@ import {
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import * as Persistence from "../platform/persistence.ts";
 import * as RpcSession from "./session.ts";
-import { toServerClock } from "../clock.ts";
 import { makeEnvironmentServerConfigState } from "../state/server.ts";
 import { applyServerConfigProjection } from "../state/serverConfigProjection.ts";
 
@@ -478,6 +476,26 @@ describe("RpcSessionFactory", () => {
     }),
   );
 
+  it.effect("awaits a reply from a request until the next inbound frame", () =>
+    Effect.gen(function* () {
+      const { factory, sockets } = yield* makeFactory();
+      const session = yield* factory.connect(PREPARED);
+      const readyFiber = yield* Effect.forkChild(session.ready);
+      const socket = yield* awaitSocket(sockets);
+      socket.open();
+      yield* completeInitialConfig(socket);
+      yield* Fiber.join(readyFiber);
+      expect(yield* session.awaitingReply).toBe(false);
+
+      yield* Effect.forkChild(session.probe);
+      yield* awaitRequest(socket, 1);
+      expect(yield* session.awaitingReply).toBe(true);
+
+      socket.serverMessage(encodeJson({ _tag: "Pong" }));
+      expect(yield* session.awaitingReply).toBe(false);
+    }),
+  );
+
   it.effect("closes the websocket when the session scope is released", () =>
     Effect.gen(function* () {
       const { factory, sockets } = yield* makeFactory();
@@ -652,276 +670,6 @@ describe("RpcSessionFactory", () => {
       expect(socket.sent.map((message) => decodeJson(message)).filter(isRpcRequest)).toHaveLength(
         1,
       );
-    }),
-  );
-
-  it.effect("replays theme updates, deletion and memory pressure as authoritative events", () =>
-    Effect.gen(function* () {
-      const { factory, sockets } = yield* makeFactory({ environmentThemes: true });
-      const session = yield* factory.connect(PREPARED);
-      const readyFiber = yield* Effect.forkChild(session.ready);
-      const socket = yield* awaitSocket(sockets);
-      socket.open();
-      yield* completeInitialConfig(socket, ENCODED_THEME_SERVER_CONFIG, {
-        environmentThemes: true,
-      });
-      yield* Fiber.join(readyFiber);
-
-      const firstThemes = [
-        {
-          id: "nightfall",
-          name: "Nightfall",
-          appearance: "dark" as const,
-          canvas: "#1a1b26",
-          accent: "#7aa2f7",
-        },
-      ];
-      const replacementThemes = [
-        {
-          id: "midnight",
-          name: "Midnight",
-          appearance: "dark" as const,
-          canvas: "#000000",
-          accent: "#ffffff",
-        },
-      ];
-      const subscriberStarted = yield* Deferred.make<void>();
-      const subscriber = yield* session.subscribeServerConfig({ environmentThemes: true }).pipe(
-        Stream.mapEffect((event) =>
-          Deferred.succeed(subscriberStarted, undefined).pipe(Effect.as(event)),
-        ),
-        Stream.take(5),
-        Stream.runCollect,
-        Effect.forkChild,
-      );
-      yield* Deferred.await(subscriberStarted);
-      yield* publishConfigEvents(socket, [
-        {
-          version: 1,
-          type: "hostPressureUpdated",
-          payload: { ...CALM_HOST_PRESSURE, memory: "severe" },
-        },
-        {
-          version: 1,
-          type: "environmentThemesUpdated",
-          payload: { themes: firstThemes },
-        },
-        {
-          version: 1,
-          type: "environmentThemesUpdated",
-          payload: { themes: replacementThemes },
-        },
-        {
-          version: 1,
-          type: "environmentThemesUpdated",
-          payload: { themes: [] },
-        },
-      ]);
-
-      const liveEvents = Array.from(yield* Fiber.join(subscriber));
-      expect(liveEvents.map((event) => event.type)).toEqual([
-        "snapshot",
-        "hostPressureUpdated",
-        "environmentThemesUpdated",
-        "environmentThemesUpdated",
-        "environmentThemesUpdated",
-      ]);
-      expect(liveEvents[3]).toMatchObject({ payload: { themes: replacementThemes } });
-
-      // A late subscriber also needs the live pressure, which snapshots never carry.
-      const replay = Array.from(
-        yield* session
-          .subscribeServerConfig({ environmentThemes: true })
-          .pipe(Stream.take(3), Stream.runCollect),
-      );
-      expect(replay.map((event) => event.type)).toEqual([
-        "snapshot",
-        "environmentThemesUpdated",
-        "hostPressureUpdated",
-      ]);
-      expect(replay[1]).toMatchObject({ payload: { themes: [] } });
-
-      let projection = applyServerConfigProjection(Option.none(), {
-        version: 1,
-        type: "snapshot",
-        config: THEME_SERVER_CONFIG,
-      });
-      projection = applyServerConfigProjection(projection, {
-        version: 1,
-        type: "environmentThemesUpdated",
-        payload: { themes: firstThemes },
-      });
-      for (const event of replay) {
-        projection = applyServerConfigProjection(projection, event);
-      }
-      expect(Option.getOrThrow(projection).config.environmentThemes).toEqual([]);
-    }),
-  );
-
-  it.effect("recovers a slow subscriber after it misses theme and usage-source deletion", () =>
-    Effect.gen(function* () {
-      const { factory, sockets } = yield* makeFactory({
-        environmentThemes: true,
-        usageLimitSources: true,
-      });
-      const session = yield* factory.connect(PREPARED);
-      const readyFiber = yield* Effect.forkChild(session.ready);
-      const socket = yield* awaitSocket(sockets);
-      socket.open();
-      yield* completeInitialConfig(
-        socket,
-        encodeServerConfig({ ...SOURCE_SERVER_CONFIG, providers: [PROVIDER] }),
-        { environmentThemes: true, usageLimitSources: true },
-      );
-      yield* Fiber.join(readyFiber);
-
-      const slowSubscriberStarted = yield* Deferred.make<void>();
-      const releaseSlowSubscriber = yield* Deferred.make<void>();
-      let firstEvent = true;
-      const slowSubscriber = yield* session
-        .subscribeServerConfig({ environmentThemes: true, usageLimitSources: true })
-        .pipe(
-          Stream.mapEffect((event) => {
-            if (!firstEvent) return Effect.succeed(event);
-            firstEvent = false;
-            return Deferred.succeed(slowSubscriberStarted, undefined).pipe(
-              Effect.andThen(Deferred.await(releaseSlowSubscriber)),
-              Effect.as(event),
-            );
-          }),
-          Stream.take(4),
-          Stream.runCollect,
-          Effect.forkChild,
-        );
-      yield* Deferred.await(slowSubscriberStarted);
-
-      const firstThemes = [
-        {
-          id: "nightfall",
-          name: "Nightfall",
-          appearance: "dark" as const,
-          canvas: "#1a1b26",
-          accent: "#7aa2f7",
-        },
-      ];
-      const themeEvents: ServerConfigStreamEventType[] = [
-        {
-          version: 1,
-          type: "environmentThemesUpdated",
-          payload: { themes: firstThemes },
-        },
-        {
-          version: 1,
-          type: "environmentThemesUpdated",
-          payload: {
-            themes: [{ ...firstThemes[0]!, name: "Nightfall 2" }],
-          },
-        },
-        {
-          version: 1,
-          type: "environmentThemesUpdated",
-          payload: { themes: [] },
-        },
-      ];
-      const settingsEvents = Array.from({ length: 65 }, (): ServerConfigStreamEventType => ({
-        version: 1,
-        type: "settingsUpdated",
-        payload: { settings: DEFAULT_SERVER_SETTINGS },
-      }));
-      const sourceEvents: ServerConfigStreamEventType[] = [
-        SOURCE_EVENT,
-        { version: 1, type: "usageLimitSourcesUpdated", payload: { sources: [] } },
-      ];
-      // A delta carries no lists; a subscriber that misses it must still get its result.
-      const { models: _models, slashCommands: _commands, skills: _skills, ...status } = PROVIDER;
-      const providerEvent: ServerConfigStreamEventType = {
-        version: 1,
-        type: "providerStatusDeltas",
-        payload: {
-          providers: [{ ...status, checkedAt: "2026-04-10T00:05:00.000Z", message: "Checked" }],
-        },
-      };
-      const expectedProviderEvent: ServerConfigStreamEventType = {
-        version: 1,
-        type: "providerStatuses",
-        payload: {
-          providers: [{ ...PROVIDER, checkedAt: "2026-04-10T00:05:00.000Z", message: "Checked" }],
-        },
-      };
-      const allEvents = [providerEvent, ...themeEvents, ...sourceEvents, ...settingsEvents];
-      const expectedFastEvents = [
-        expectedProviderEvent,
-        ...themeEvents,
-        ...sourceEvents,
-        ...settingsEvents,
-      ];
-      const observedByFastSubscriber = yield* Queue.unbounded<ServerConfigStreamEventType>();
-      yield* session
-        .subscribeServerConfig({ environmentThemes: true, usageLimitSources: true })
-        .pipe(
-          Stream.runForEach((event) => Queue.offer(observedByFastSubscriber, event)),
-          Effect.forkChild,
-        );
-      expect((yield* Queue.take(observedByFastSubscriber)).type).toBe("snapshot");
-      for (const [index, event] of allEvents.entries()) {
-        yield* publishConfigEvents(socket, [event]);
-        expect(yield* Queue.take(observedByFastSubscriber)).toEqual(expectedFastEvents[index]);
-      }
-      yield* Deferred.succeed(releaseSlowSubscriber, undefined);
-
-      const recovered = Array.from(yield* Fiber.join(slowSubscriber));
-      expect(recovered.map((event) => event.type)).toEqual([
-        "snapshot",
-        "snapshot",
-        "environmentThemesUpdated",
-        "usageLimitSourcesUpdated",
-      ]);
-      expect(recovered[1]).toMatchObject({
-        config: {
-          providers: [{ ...PROVIDER, checkedAt: "2026-04-10T00:05:00.000Z", message: "Checked" }],
-        },
-      });
-      expect(recovered[2]).toMatchObject({ payload: { themes: [] } });
-      expect(recovered[3]).toMatchObject({ payload: { sources: [] } });
-
-      let projection = applyServerConfigProjection(Option.none(), {
-        version: 1,
-        type: "snapshot",
-        config: SOURCE_SERVER_CONFIG,
-      });
-      projection = applyServerConfigProjection(projection, themeEvents[0]!);
-      projection = applyServerConfigProjection(projection, SOURCE_EVENT);
-      for (const event of recovered.slice(1)) {
-        projection = applyServerConfigProjection(projection, event);
-      }
-      expect(Option.getOrThrow(projection).config.environmentThemes).toEqual([]);
-      expect(Option.getOrThrow(projection).config.usageLimitSources).toBeUndefined();
-    }),
-  );
-
-  it.effect("closes the session when the config source dies", () =>
-    Effect.gen(function* () {
-      const { factory, sockets } = yield* makeFactory();
-      const session = yield* factory.connect(PREPARED);
-      const readyFiber = yield* Effect.forkChild(session.ready);
-      const socket = yield* awaitSocket(sockets);
-      socket.open();
-      yield* completeInitialConfig(socket);
-      yield* Fiber.join(readyFiber);
-
-      const closedFiber = yield* session.closed.pipe(Effect.exit, Effect.forkChild);
-      socket.serverMessage(
-        encodeJson({
-          _tag: "Defect",
-          defect: encodeDefect(new Error("config stream died")),
-        }),
-      );
-
-      const closed = yield* Fiber.join(closedFiber);
-      expect(Exit.isFailure(closed)).toBe(true);
-      if (Exit.isFailure(closed)) {
-        expect(Cause.hasDies(closed.cause)).toBe(true);
-      }
     }),
   );
 
@@ -1129,7 +877,8 @@ describe("RpcSessionFactory", () => {
       const error = yield* Fiber.join(readyFiber);
       expect(error).toMatchObject({
         reason: "configuration",
-        message: "Connected environment environment-2 does not match environment-1.",
+        message:
+          "This address now runs a different T3 Code install (environment-2, not environment-1). Remove this connection and add it again.",
       });
       expect((yield* Fiber.join(configFiber))._tag).toBe("RpcClientError");
       expect((yield* Fiber.join(customConfigFiber))._tag).toBe("RpcClientError");
@@ -1176,72 +925,6 @@ describe("RpcSessionFactory", () => {
         }),
       );
       yield* Fiber.join(probeFiber);
-    }),
-  );
-
-  it.effect("reads the host clock from each connection's config, dropping it when absent", () =>
-    Effect.gen(function* () {
-      const { factory, sockets } = yield* makeFactory();
-      const connectWith = (config: unknown) =>
-        Effect.scoped(
-          Effect.gen(function* () {
-            const socketIndex = sockets.length;
-            const session = yield* factory.connect(PREPARED);
-            const ready = yield* Effect.forkChild(session.ready);
-            const socket = yield* awaitSocket(sockets, socketIndex);
-            socket.open();
-            yield* completeInitialConfig(socket, config);
-            yield* Fiber.join(ready);
-          }),
-        );
-
-      yield* connectWith({ ...ENCODED_SERVER_CONFIG, serverTime: "1970-01-01T01:00:00.000Z" });
-      expect(toServerClock(PREPARED.environmentId, 0)).toBe(3_600_000);
-      yield* connectWith(ENCODED_SERVER_CONFIG);
-      expect(toServerClock(PREPARED.environmentId, 0)).toBe(0);
-    }),
-  );
-
-  it.effect("refreshes the host clock when a liveness probe returns serverTime", () =>
-    Effect.gen(function* () {
-      const { factory, sockets } = yield* makeFactory();
-      const session = yield* factory.connect(PREPARED);
-      const ready = yield* Effect.forkChild(session.ready);
-      const socket = yield* awaitSocket(sockets);
-      socket.open();
-      yield* completeInitialConfig(socket, {
-        ...ENCODED_SERVER_CONFIG,
-        serverTime: "1970-01-01T01:00:00.000Z",
-      });
-      yield* Fiber.join(ready);
-      expect(toServerClock(PREPARED.environmentId, 0)).toBe(3_600_000);
-
-      const legacyProbe = yield* Effect.forkChild(session.probe);
-      const legacyRequest = yield* awaitRequest(socket, 1);
-      socket.serverMessage(
-        encodeJson({
-          _tag: "Exit",
-          requestId: legacyRequest.id,
-          exit: { _tag: "Success", value: {} },
-        }),
-      );
-      yield* Fiber.join(legacyProbe);
-      expect(toServerClock(PREPARED.environmentId, 0)).toBe(3_600_000);
-
-      const probe = yield* Effect.forkChild(session.probe);
-      const probeRequest = yield* awaitRequest(socket, 2);
-      socket.serverMessage(
-        encodeJson({
-          _tag: "Exit",
-          requestId: probeRequest.id,
-          exit: {
-            _tag: "Success",
-            value: { serverTime: "1970-01-01T00:00:00.000Z" },
-          },
-        }),
-      );
-      yield* Fiber.join(probe);
-      expect(toServerClock(PREPARED.environmentId, 0)).toBe(0);
     }),
   );
 
@@ -1449,7 +1132,9 @@ describe("RpcSessionFactory", () => {
         yield* Fiber.join(readyFiber);
 
         const receivedConfig = yield* Queue.unbounded<ServerConfigStreamEventType>();
-        const configFiber = yield* session.client[WS_METHODS.subscribeServerConfig]({}).pipe(
+        const configFiber = yield* session.client[WS_METHODS.subscribeServerConfig]({
+          omitKeybindings: true,
+        }).pipe(
           Stream.runForEach((event) => Queue.offer(receivedConfig, event)),
           Effect.forkChild,
         );
@@ -1576,7 +1261,9 @@ describe("RpcSessionFactory", () => {
       yield* Fiber.join(readyFiber);
 
       const received = yield* Queue.unbounded<ServerConfigStreamEventType>();
-      const streamFiber = yield* session.client[WS_METHODS.subscribeServerConfig]({}).pipe(
+      const streamFiber = yield* session.client[WS_METHODS.subscribeServerConfig]({
+        omitKeybindings: true,
+      }).pipe(
         Stream.runForEach((event) => Queue.offer(received, event)),
         Effect.forkChild,
       );

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Symlink-safe, atomic sync of owner ~/.local/lib/exceptions.json to remote CI hosts.
+// oxlint-disable effecttsgo/node-builtin-import -- Symlink-safe, atomic sync of owner ~/.local/lib/exceptions.json to remote CI hosts.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";

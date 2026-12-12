@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Comprehensive unit & integration tests for native T3 Background Jobs + Ship Queue bridge.
+// oxlint-disable effecttsgo/node-builtin-import -- Comprehensive unit & integration tests for native T3 Background Jobs + Ship Queue bridge.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -28,9 +28,11 @@ import {
 } from "@t3tools/contracts";
 import { T3_CODE_ORCHESTRATION_INSTRUCTIONS } from "@t3tools/provider-core/server/orchestrationInstructions";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { materializeReplayTranscriptWorkspace } from "@t3tools/provider-testing/replayTranscript";
 import { runShipQueueCli } from "@t3tools/ship-queue/cli";
 import * as ShipQueueJobStore from "@t3tools/ship-queue/jobStore";
 import { derivePendingBackgroundWork } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { afterEach, describe, expect, it, vi } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -42,7 +44,7 @@ import { HttpServerRequest } from "effect/http";
 
 import * as EnvironmentAuth from "../../auth/EnvironmentAuth.ts";
 import * as SessionStore from "../../auth/SessionStore.ts";
-import { GrokOrchestratorReplayHarness } from "../../orchestration-v2/Adapters/GrokAdapterV2.testkit.ts";
+import { CodexOrchestratorReplayHarness } from "../../orchestration-v2/Adapters/CodexAdapterV2.testkit.ts";
 import {
   findReplayFixture,
   runReplayFixture,
@@ -2358,20 +2360,22 @@ describe("BackgroundTaskBridge & JobRegistry native orchestration surfacing", ()
   );
 
   it.effect(
-    "streams real grok_monitor OrchestratorV2 replay events in recorded order with zero duplicate or stuck cards",
+    "streams real command_output_streaming OrchestratorV2 replay events in recorded order with zero duplicate or stuck cards",
     () =>
       Effect.gen(function* () {
-        const fixture = findReplayFixture("grok_monitor");
+        const fixture = findReplayFixture("command_output_streaming");
         expect(fixture).toBeDefined();
-        const grokProvider = fixture!.providers.find((p) => p.driver === "grok");
-        expect(grokProvider).toBeDefined();
+        const codexProvider = fixture!.providers.find((p) => p.driver === "codex");
+        expect(codexProvider).toBeDefined();
 
         const replayResult = yield* runReplayFixture({
           fixtureName: fixture!.name,
           buildInput: fixture!.buildInput,
-          driver: grokProvider!,
-          harness: GrokOrchestratorReplayHarness,
-        });
+          driver: codexProvider!,
+          harness: CodexOrchestratorReplayHarness,
+          materializeWorkspace: (transcript, workspace) =>
+            Effect.succeed(materializeReplayTranscriptWorkspace(transcript, workspace)),
+        }).pipe(Effect.provide(NodeCrypto.layerSecureRandom));
 
         const monitorRunningItem = replayResult.domainEvents.find(
           (e): e is Extract<OrchestrationV2DomainEvent, { readonly type: "turn-item.updated" }> =>

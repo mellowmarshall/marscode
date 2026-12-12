@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Unit tests for verified systemd user-service lookup used by fleet session close.
+// oxlint-disable effecttsgo/node-builtin-import -- Unit tests for verified systemd user-service lookup used by fleet session close.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Safe explicit-path log file validation and secret redaction.
+// oxlint-disable effecttsgo/node-builtin-import -- Safe explicit-path log file validation and secret redaction.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

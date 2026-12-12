@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Pure parsers for surfacing T3 native commands as host/thread jobs.
+// oxlint-disable effecttsgo/node-builtin-import -- Pure parsers for surfacing T3 native commands as host/thread jobs.
 import * as NodeCrypto from "node:crypto";
 import * as NodePath from "node:path";
 

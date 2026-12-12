@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off - What a job's CI steps need before and after they run on the routed host: the declared data paths, and the CI run judge (PLAYBOOK §14) for the step it judges.
 import { shellSingleQuote } from "@t3tools/ssh/command";
 
 import type { CiHostEntry, CiHostsManifest } from "./ciHosts.ts";

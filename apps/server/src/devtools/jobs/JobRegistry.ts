@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalTimers:off globalDate:off - Unified in-process Jobs registry bridging Ship Queue, T3 native background commands, and live cerno processes.
+// oxlint-disable effecttsgo/global-date -- Unified in-process Jobs registry bridging Ship Queue, T3 native background commands, and live cerno processes.
 import * as NodeOS from "node:os";
 
 import * as Context from "effect/Context";

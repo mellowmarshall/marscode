@@ -1,4 +1,4 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off - flushSync must write before the process exits.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- flushSync must write before the process exits.
 import * as NodeFS from "node:fs";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -52,7 +52,7 @@ export const processServiceInstanceId = (
   operatorAttributes: Readonly<Record<string, string>> = {},
 ): string => {
   if (operatorAttributes["service.instance.id"]) return operatorAttributes["service.instance.id"];
-  // @effect-diagnostics-next-line cryptoRandomUUID:off -- Resources are built synchronously, outside any Effect.
+  // oxlint-disable-next-line effecttsgo/crypto-random-uuid -- Resources are built synchronously, outside any Effect.
   generatedServiceInstanceId ??= crypto.randomUUID();
   return generatedServiceInstanceId;
 };
@@ -367,7 +367,7 @@ function truncateNestedValue(value: unknown): unknown {
 }
 
 /** Clones only when clamping; never mutates attributes shared with other tracers. */
-export function truncateTraceAttributes(attributes: TraceAttributes): TraceAttributes {
+function truncateTraceAttributes(attributes: TraceAttributes): TraceAttributes {
   let truncated: Record<string, unknown> | undefined;
   for (const [key, value] of Object.entries(attributes)) {
     if (typeof value === "string" && ALWAYS_TRUNCATED_TRACE_ATTRIBUTES.has(key)) {
@@ -609,6 +609,19 @@ export const withoutRoutineSpans = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
     const { [ROUTINE_ATTRIBUTE]: _, ...rest } = annotations;
     return rest;
   });
+
+/** The local file tracer's routine sampling, for client spans that reach the trace file over OTLP. */
+export function isDroppableRoutineOtlpRecord(record: OtlpTraceRecord): boolean {
+  return (
+    record.attributes[ROUTINE_ATTRIBUTE] === true &&
+    // Effect's OTLP exporter sends success and interruption as Unset; interruption also sets this.
+    record.status?.code === "0" &&
+    record.attributes["effect.fiber.interrupted"] !== true &&
+    record.events.length === 0 &&
+    record.durationMs < Number(SLOW_ROUTINE_SPAN_NANOS) / 1_000_000 &&
+    !keepRoutineSample(record.spanId)
+  );
+}
 
 class LocalFileSpan implements Tracer.Span {
   readonly _tag = "Span";

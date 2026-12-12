@@ -77,6 +77,7 @@ const RepositorySection = memo(function RepositorySection(props: {
   cwd: string;
   removable: boolean;
   expanded: boolean;
+  overflow: boolean;
   owner: { readonly threadId?: ThreadId; readonly projectId?: ProjectId };
   showActions: boolean;
   onToggle: (key: string) => void;
@@ -98,7 +99,12 @@ const RepositorySection = memo(function RepositorySection(props: {
   const gt = useGT();
 
   return (
-    <div role="group" aria-label={gt`Repository ${{ name: props.name }}`} className="flex flex-col">
+    <div
+      role="group"
+      aria-label={gt`Repository ${{ name: props.name }}`}
+      data-thread-details-repository-overflow={props.overflow || undefined}
+      className="flex flex-col"
+    >
       <ThreadDetailsControl
         size="sm"
         variant="ghost"
@@ -295,7 +301,7 @@ export function ThreadRepositorySections(props: ThreadRepositorySectionsProps) {
     : { projectId: props.projectId };
   const toggle = (key: string) => setExpandedKey((current) => (current === key ? null : key));
   const remove = (key: string) => unpin(threadRef, key);
-  const renderSection = (section: ThreadRepositorySection) => (
+  const renderSection = (section: ThreadRepositorySection, index: number) => (
     <RepositorySection
       key={section.key}
       threadRef={threadRef}
@@ -304,6 +310,7 @@ export function ThreadRepositorySections(props: ThreadRepositorySectionsProps) {
       cwd={section.cwd}
       removable={section.origin === "pinned"}
       expanded={expandedKey === section.key}
+      overflow={index >= THREAD_REPOSITORY_SECTIONS_VISIBLE}
       owner={owner}
       showActions={props.showActions}
       onToggle={toggle}
@@ -314,7 +321,7 @@ export function ThreadRepositorySections(props: ThreadRepositorySectionsProps) {
   return (
     <>
       {sections.visible.length === 0 && props.explainsEmpty && props.reachesTracked ? (
-        <p className="px-2.5 py-1.5 text-xs text-muted-foreground">
+        <p className="px-2.5 py-2 text-xs/5 text-muted-foreground">
           {taskFolder === null
             ? gt`Repositories appear here once this thread changes them.`
             : gt`This thread has no repository worktrees yet.`}

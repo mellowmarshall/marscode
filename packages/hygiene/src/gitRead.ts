@@ -1,9 +1,9 @@
-// @effect-diagnostics nodeBuiltinImport:off - Read-only git plumbing for the scanner, via node:child_process.
+// oxlint-disable effecttsgo/node-builtin-import -- Read-only git plumbing for the scanner, via node:child_process.
 import * as NodeChildProcess from "node:child_process";
 
 const MAX_BUFFER = 512 * 1024 * 1024;
 
-// @effect-diagnostics-next-line extendsNativeError:off - a plain CLI library; no Effect failure channel.
+// oxlint-disable-next-line effecttsgo/extends-native-error -- a plain CLI library; no Effect failure channel.
 export class GitReadError extends Error {}
 
 /** Runs one read-only git command in `root`; a non-zero exit throws without echoing output. */

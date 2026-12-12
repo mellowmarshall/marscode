@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - headless CLI on node:* builtins only.
+// oxlint-disable effecttsgo/node-builtin-import -- headless CLI on node:* builtins only.
 /**
  * The `fleet` command line: query, check and start a repo's fleet shape (the
  * one fleet schema: apps, roles, env, stores, permissions, providers).

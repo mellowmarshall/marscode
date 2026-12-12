@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Shared verified drill-ancestor checker for releaseGuard, cloudCliGuard, and treeGuard.
+// oxlint-disable effecttsgo/node-builtin-import -- Shared verified drill-ancestor checker for releaseGuard, cloudCliGuard, and treeGuard.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 

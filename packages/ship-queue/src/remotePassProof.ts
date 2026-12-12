@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off - Remote pass-record proof capture and parsing (runs before remote worktree teardown).
 import { shellSingleQuote } from "@t3tools/ssh/command";
 
 import { loadCiHostsManifest } from "./ciHosts.ts";

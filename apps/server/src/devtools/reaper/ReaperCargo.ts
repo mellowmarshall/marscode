@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Stale Cargo build output: 14-day empty and 7-day incremental rules with in-use checks.
+// oxlint-disable effecttsgo/node-builtin-import -- Stale Cargo build output: 14-day empty and 7-day incremental rules with in-use checks.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 

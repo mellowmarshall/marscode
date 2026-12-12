@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - The failing stage of a CI run: the repo's own `ship_push_summary` step reads the job log, else the last stage header the CI printed.
+// oxlint-disable effecttsgo/node-builtin-import -- The failing stage of a CI run: the repo's own `ship_push_summary` step reads the job log, else the last stage header the CI printed.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

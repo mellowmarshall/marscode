@@ -1,5 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off - Canonical protected-path rules shared by ship-queue and playbook bundle inspection.
-
 export interface ProtectedRule {
   readonly test: (relPath: string) => boolean;
   readonly gateId: string;

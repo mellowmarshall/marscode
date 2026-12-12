@@ -39,7 +39,7 @@ export function managedTelemetryOffMessage(
   resolve: MessageResolver = m,
 ): string | undefined {
   return policy?.limits?.telemetry === false
-    ? resolve(msg`${{ organization: policy.organization }} turned off anonymous usage data.`)
+    ? resolve(msg`${{ organization: policy.organization }} turned off product usage data.`)
     : undefined;
 }
 

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Single-pass Renovate runner producing an age-verified patch bundle in dryRun=full mode.
+// oxlint-disable effecttsgo/node-builtin-import -- Single-pass Renovate runner producing an age-verified patch bundle in dryRun=full mode.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

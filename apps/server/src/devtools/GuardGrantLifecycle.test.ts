@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - End-to-end PR bundle grant lifecycle: 24h TTL, reuse across retries, duplicate superseding, and automatic revocation on ship-queue merge.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- End-to-end PR bundle grant lifecycle: 24h TTL, reuse across retries, duplicate superseding, and automatic revocation on ship-queue merge.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";

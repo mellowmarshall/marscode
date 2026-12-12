@@ -10,7 +10,7 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import {
   type CodexSettings,
   DEFAULT_TEXT_GENERATION_REASONING_EFFORT,
-  type ServerProviderModel,
+  type ServerProvider,
   TextGenerationError,
 } from "@t3tools/contracts";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
@@ -62,14 +62,43 @@ const codexMcpServersOff = (names: ReadonlyArray<string>): string | null =>
     : `mcp_servers={${names.map((name) => `${JSON.stringify(name)}={enabled=false}`).join(",")}}`;
 // Codex splits -c keys at the first "=" and on every dot, so only those names take a dotted flag.
 const codexMcpServerOffFlags = (names: ReadonlyArray<string>) =>
-  names
-    .filter((name) => !name.includes(".") && !name.includes("="))
-    .flatMap((name) => ["--config", `mcp_servers.${name}.enabled=false`]);
+  names.flatMap((name) =>
+    name.includes(".") || name.includes("=")
+      ? []
+      : ["--config", `mcp_servers.${name}.enabled=false`],
+  );
 const encodeJsonString = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
+type CodexTextGenerationSnapshot = Pick<ServerProvider, "models" | "version" | "installedVersion">;
+// Codex's own snake_case feature names; Codex special-cases an ephemeral "thread_title".
+const CODEX_THREAD_SOURCE = {
+  generateThreadTitle: "thread_title",
+  generateCommitMessage: "commit_message",
+  generatePrContent: "pr_content",
+  generateBranchName: "branch_name",
+  generateReviewGuide: "review_guide",
+  generatePlaybookChallenge: "playbook_challenge",
+  generateTranscriptionPostProcessing: "transcription_post_processing",
+} as const satisfies Record<TextGenerationOperations.Operation, string>;
+// Without it `codex exec` tags these threads "user", like a user's own chat. Codex 0.150 added it.
+const codexThreadSourceArgs = (
+  snapshot: CodexTextGenerationSnapshot,
+  operation: TextGenerationOperations.Operation,
+) => {
+  const version =
+    snapshot.installedVersion !== undefined ? snapshot.installedVersion : snapshot.version;
+  return version != null &&
+    parseSemver(version) !== null &&
+    compareSemverVersions(version, "0.150.0") >= 0
+    ? ["--thread-source", CODEX_THREAD_SOURCE[operation]]
+    : [];
+};
 export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(function* (
   codexConfig: CodexSettings,
   environment?: NodeJS.ProcessEnv,
-  getModels: Effect.Effect<ReadonlyArray<ServerProviderModel>> = Effect.succeed([]),
+  getSnapshot: Effect.Effect<CodexTextGenerationSnapshot> = Effect.succeed({
+    models: [],
+    version: null,
+  }),
   resolveRuntime?: Effect.Effect<
     import("../provider/CodexManagedRuntime.ts").CodexEffectiveRuntime,
     import("@t3tools/contracts").ProviderSetupError,
@@ -265,7 +294,8 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
         : undefined;
       const effectiveConfig = resolved?.config ?? codexConfig;
       const effectiveEnvironment = resolved?.environment ?? resolvedEnvironment;
-      const models = yield* getModels;
+      const snapshot = yield* getSnapshot;
+      const models = snapshot.models;
       const requestedModel = modelSelection.model;
       const listed = models.filter((candidate) => !candidate.isCustom);
       // An unlisted slug is one this account can't run, e.g. gpt-6-luna on a ChatGPT login.
@@ -319,9 +349,7 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
       // Unknown versions leave the key unset.
       const strictConfig = execLaunchArgs.includes("--strict-config");
       const strictConfigVersion = strictConfig
-        ? yield* probeCodexCliVersion({ binaryPath: binary, cwd, environment: env }).pipe(
-            Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, commandSpawner),
-          )
+        ? yield* probeCodexCliVersion({ binaryPath: binary, cwd, environment: env })
         : null;
       const disableDaybreak =
         !strictConfig ||
@@ -343,6 +371,7 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
           // After launch args, so a launch arg's enabled=true cannot turn a server back on.
           ...codexMcpServerOffFlags(enabledMcpServers),
           "--ephemeral",
+          ...codexThreadSourceArgs(snapshot, operation),
           "--skip-git-repo-check",
           "-s",
           "read-only",
@@ -456,5 +485,7 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
     }).pipe(Effect.ensuring(cleanup));
   });
 
-  return TextGenerationOperations.fromRunner("CodexTextGeneration", runCodexJson);
+  return TextGenerationOperations.fromRunner("CodexTextGeneration", runCodexJson, {
+    enforcesOutputSchema: true,
+  });
 });

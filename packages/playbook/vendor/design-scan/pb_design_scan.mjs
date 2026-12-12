@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off - The original scan runs as plain node, with no Effect runtime.
 // The design rules' scan (PLAYBOOK §10).
 // From the original playbook's design scan; only comments and the node: import style differ.
 import * as NodeChildProcess from "node:child_process";

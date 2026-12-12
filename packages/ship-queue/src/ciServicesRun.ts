@@ -1,4 +1,4 @@
-// @effect-diagnostics globalDate:off - service setup and teardown are timed for the job's evidence (PLAYBOOK §14.2, §14.3).
+// oxlint-disable effecttsgo/global-date -- service setup and teardown are timed for the job's evidence (PLAYBOOK §14.2, §14.3).
 // Starts and stops a job's CI services with docker compose on the host its CI runs on, local or
 // remote, as the legacy queue did: the job's own project, the declared env file sourced, a health
 // wait, and `down -v` afterwards whatever the outcome.

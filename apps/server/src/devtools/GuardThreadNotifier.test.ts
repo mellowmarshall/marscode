@@ -1,9 +1,10 @@
-// @effect-diagnostics nodeBuiltinImport:off - Real ship-queue job store + real GuardGrantBroker + OrchestrationV2 notifier tests (#641).
+// oxlint-disable effecttsgo/node-builtin-import -- Real ship-queue job store + real GuardGrantBroker + OrchestrationV2 notifier tests (#641).
 import * as NodeFS from "node:fs";
 import * as NodeNet from "node:net";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { it } from "@effect/vitest";
 import {
   CommandId,
@@ -315,7 +316,7 @@ const makeBridgeTestLayer = () => {
   const layerDatabase = SqlitePersistence.layerMemory;
   return Layer.mergeAll(
     layerDatabase,
-    ProjectionStore.layer.pipe(Layer.provide(layerDatabase)),
+    ProjectionStore.layer.pipe(Layer.provide(NodeCrypto.layerDigest), Layer.provide(layerDatabase)),
     ProjectStore.layer.pipe(Layer.provide(layerDatabase)),
     mockManagedFolders,
     ProviderReplayHarness.layerWithRegistry(

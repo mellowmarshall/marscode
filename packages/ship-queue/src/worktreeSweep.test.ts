@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - The idle sweep over real git clones whose github.com origins are local bare repos, with a fake gh answering pull requests.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- The idle sweep over real git clones whose github.com origins are local bare repos, with a fake gh answering pull requests.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import { afterEach, describe, expect, it } from "vite-plus/test";

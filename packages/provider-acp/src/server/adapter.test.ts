@@ -2,7 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { EnvironmentId, McpServerName, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
 
-import { acpMcpContext } from "./adapter.ts";
+import { acpMcpContext, acpUnnamedTextEndsInsideCode } from "./adapter.ts";
 
 describe("acpMcpContext", () => {
   it("reaches gateway-routed servers over the stdio bridge when the agent takes no HTTP", () => {
@@ -51,5 +51,18 @@ describe("acpMcpContext", () => {
       type: "http",
       url: `${endpoint}/up/notes`,
     });
+  });
+});
+
+describe("acpUnnamedTextEndsInsideCode", () => {
+  it("treats closed code and plain text as safe to split", () => {
+    expect(acpUnnamedTextEndsInsideCode("Let me check `config.json`.")).toBe(false);
+    expect(acpUnnamedTextEndsInsideCode("Use \\`escaped\\` ticks.")).toBe(false);
+    expect(acpUnnamedTextEndsInsideCode("Here is the script:\n```bash\necho ok\n```\n")).toBe(
+      false,
+    );
+    expect(acpUnnamedTextEndsInsideCode("I'll search **/*.ts for usages.")).toBe(false);
+    expect(acpUnnamedTextEndsInsideCode("Checking")).toBe(false);
+    expect(acpUnnamedTextEndsInsideCode("")).toBe(false);
   });
 });

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - CI host tool pins spec (`sq_pins.json`) validator, extractor, digest calculator, and Renovate manager builder.
+// oxlint-disable effecttsgo/node-builtin-import -- CI host tool pins spec (`sq_pins.json`) validator, extractor, digest calculator, and Renovate manager builder.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";

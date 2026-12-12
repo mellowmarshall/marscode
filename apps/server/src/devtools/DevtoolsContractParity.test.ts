@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Real contract-parity tests between devtools Go/Python producers and T3 server consumers.
+// oxlint-disable effecttsgo/node-builtin-import -- Real contract-parity tests between devtools Go/Python producers and T3 server consumers.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
@@ -892,8 +892,14 @@ describe("Devtools server contract parity", () => {
         },
       },
     );
-    const grok = makeProvider("grok", "grok", [
-      { slug: "grok-4", name: "Grok 4", isCustom: false, isDefault: true, capabilities: null },
+    const cursor = makeProvider("cursor", "cursor", [
+      {
+        slug: "composer-2.5",
+        name: "Composer 2.5",
+        isCustom: false,
+        isDefault: true,
+        capabilities: null,
+      },
     ]);
 
     // 1. Exhausted default (`antigravity`) with fallbackModelSelection=null falls back to healthy `antigravity_2`
@@ -905,10 +911,10 @@ describe("Devtools server contract parity", () => {
         defaultRuntimeMode: "full-access",
         providerInstances: {
           [ag2.instanceId]: { driver: ag2.driver, enabled: true, config: {} },
-          [grok.instanceId]: { driver: grok.driver, enabled: true, config: {} },
+          [cursor.instanceId]: { driver: cursor.driver, enabled: true, config: {} },
         },
       },
-      providers: [ag1, ag2, grok],
+      providers: [ag1, ag2, cursor],
       launchedInputs: launchedQuota,
     });
     try {
@@ -929,7 +935,7 @@ describe("Devtools server contract parity", () => {
       await quotaHarness.dispose();
     }
 
-    // 2. Exhausted via UsageLimitSources + managedPolicy maxRuntimeMode="approval-required" -> selects `grok` with "approval-required".
+    // 2. Exhausted via UsageLimitSources + managedPolicy maxRuntimeMode="approval-required" -> selects `cursor` with "approval-required".
     const launchedSources: ThreadLaunchService.ThreadLaunchInput[] = [];
     const sourceHarness = makeStorageReviewHandler({
       settings: {
@@ -937,7 +943,7 @@ describe("Devtools server contract parity", () => {
         defaultRuntimeMode: "full-access",
         providerInstances: {
           [ag2.instanceId]: { driver: ag2.driver, enabled: true, config: {} },
-          [grok.instanceId]: { driver: grok.driver, enabled: true, config: {} },
+          [cursor.instanceId]: { driver: cursor.driver, enabled: true, config: {} },
         },
       },
       managedPolicy: {
@@ -952,7 +958,7 @@ describe("Devtools server contract parity", () => {
         makeProvider(ag2.instanceId, "antigravity", ag2.models, {
           auth: { status: "authenticated", email: "user-b@example.com" },
         }),
-        grok,
+        cursor,
       ],
       usageLimitSources: [
         {
@@ -1010,8 +1016,8 @@ describe("Devtools server contract parity", () => {
       );
       expect(res.status).toBe(200);
       expect(launchedSources[0]?.modelSelection).toEqual({
-        instanceId: grok.instanceId,
-        model: "grok-4",
+        instanceId: cursor.instanceId,
+        model: "composer-2.5",
       });
       expect(launchedSources[0]?.runtimeMode).toBe("approval-required");
     } finally {

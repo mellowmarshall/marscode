@@ -25,9 +25,16 @@ import {
 } from "@t3tools/shared/cliRelease";
 
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as HttpObservability from "@t3tools/shared/httpObservability";
 
 import * as ProcessRunner from "../processRunner.ts";
-import { isExactServiceVersion, parseServiceState, SERVICE_STATE_FILE } from "./serviceProtocol.ts";
+import { windowsPowerShellPath } from "@t3tools/shared/windowsSystem";
+import {
+  isExactServiceVersion,
+  parseServiceState,
+  SERVICE_LAUNCHER_CONTEXT_ENV,
+  SERVICE_STATE_FILE,
+} from "./serviceProtocol.ts";
 
 const PINNED_RUNTIME_DIR = "runtime";
 const PINNED_RUNTIME_INSTALL_TIMEOUT = Duration.minutes(10);
@@ -382,6 +389,8 @@ const fetchReleaseAsset = Effect.fn("cloud.pinned_runtime.fetch_release_asset")(
           cause,
         }),
     ),
+    // A mirror's query can sign the download under any name, such as a token or signature.
+    HttpObservability.redactingEveryUrlParam,
   );
 });
 
@@ -712,6 +721,32 @@ export function launcherOwnsVersionsDir(
   return relative.length > 0 && !relative.startsWith("..") && !path.isAbsolute(relative);
 }
 
+/**
+ * A launch agent's PATH names the runtime it was installed with, and a launcher started before an
+ * update keeps passing that on. Point it at this runtime so agent shells run this `t3`.
+ */
+export const pointServicePathAtRuntime = Effect.fn("pinnedRuntime.pointServicePathAtRuntime")(
+  function* (baseDir: string, version: string) {
+    const path = yield* Path.Path;
+    const platform = yield* HostProcess.Platform;
+    const environment = yield* HostProcess.Environment;
+    const servicePath = environment.PATH;
+    if (environment[SERVICE_LAUNCHER_CONTEXT_ENV] === undefined || servicePath === undefined)
+      return;
+    const versionsDir = pinnedRuntimeVersionsDir(path, baseDir);
+    const { versionDir } = pinnedRuntimePaths(path, baseDir, version, platform);
+    const delimiter = platform === "win32" ? ";" : ":";
+    environment.PATH = servicePath
+      .split(delimiter)
+      .map((directory) =>
+        directory !== "" && launcherOwnsVersionsDir(path, versionsDir, directory)
+          ? versionDir
+          : directory,
+      )
+      .join(delimiter);
+  },
+);
+
 /** Node preserves argv0's spelling; resolve bare names on PATH to find the launcher symlink. */
 export const resolveLauncherPath = Effect.gen(function* () {
   const path = yield* Path.Path;
@@ -932,6 +967,12 @@ const shellLauncherTargets = Effect.fn("cloud.pinned_runtime.shell_launcher_targ
       platform === "win32"
         ? yield* fs.readFileString(launcher).pipe(
             Effect.map(windowsShimTarget),
+            // The shim may name the T3 home through a junction; process lists name the real path.
+            Effect.flatMap((shimTarget) =>
+              shimTarget === undefined
+                ? Effect.undefined
+                : fs.realPath(shimTarget).pipe(Effect.orElseSucceed(() => shimTarget)),
+            ),
             Effect.orElseSucceed(() => undefined),
           )
         : // Fully resolved, through chained links and a symlinked T3 home alike.
@@ -994,7 +1035,7 @@ const runningExecutables = Effect.fn("cloud.pinned_runtime.running_executables")
     .run({
       ...(platform === "win32"
         ? {
-            command: "powershell.exe",
+            command: windowsPowerShellPath(yield* HostProcess.Environment),
             args: [
               "-NoProfile",
               "-NonInteractive",

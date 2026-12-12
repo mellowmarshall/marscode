@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Restores owner rwx/rw permissions on trees before cleanup so chmod-000 test dirs cannot wedge CI slots or worktree removal.
+// oxlint-disable effecttsgo/node-builtin-import -- Restores owner rwx/rw permissions on trees before cleanup so chmod-000 test dirs cannot wedge CI slots or worktree removal.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalTimers:off - Owner-only Unix socket path & liveness probing for GuardGrantBroker.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-timers -- Owner-only Unix socket path & liveness probing for GuardGrantBroker.
 import * as NodeFS from "node:fs";
 import * as NodeNet from "node:net";
 import * as NodeOS from "node:os";

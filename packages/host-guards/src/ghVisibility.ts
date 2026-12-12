@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Resolves a repo's GitHub visibility through the real gh and caches it in the guard state dir.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- Resolves a repo's GitHub visibility through the real gh and caches it in the guard state dir.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";

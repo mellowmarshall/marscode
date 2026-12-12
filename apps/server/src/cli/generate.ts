@@ -44,7 +44,7 @@ const isSchemaKeywordError = Schema.is(SchemaKeywordError);
 
 export class GenerateUsageError extends Schema.TaggedError<GenerateUsageError>()(
   "GenerateUsageError",
-  { detail: Schema.String },
+  { detail: Schema.String, cause: Schema.optional(Schema.Defect()) },
 ) {
   override get message(): string {
     return this.detail;
@@ -243,17 +243,20 @@ const loadOutputSchema = Effect.fn("cli.generate.loadOutputSchema")(function* (r
   let jsonText = trimmed;
   if (!trimmed.startsWith("{")) {
     const fs = yield* FileSystem.FileSystem;
-    jsonText = yield* fs
-      .readFileString(trimmed)
-      .pipe(
-        Effect.mapError(
-          () =>
-            new GenerateUsageError({ detail: `Cannot read --output-schema file '${trimmed}'.` }),
-        ),
-      );
+    jsonText = yield* fs.readFileString(trimmed).pipe(
+      Effect.mapError(
+        (cause) =>
+          new GenerateUsageError({
+            detail: `Cannot read --output-schema file '${trimmed}'.`,
+            cause,
+          }),
+      ),
+    );
   }
   const parsed = yield* decodeJsonUnknown(jsonText).pipe(
-    Effect.mapError(() => new GenerateUsageError({ detail: "Invalid JSON in --output-schema." })),
+    Effect.mapError(
+      (cause) => new GenerateUsageError({ detail: "Invalid JSON in --output-schema.", cause }),
+    ),
   );
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
     return yield* new GenerateUsageError({ detail: "--output-schema must be a JSON object." });
@@ -344,9 +347,10 @@ export const generateCommand = Command.make("generate", {
       const promptText = Option.isSome(promptFileOpt)
         ? yield* fs.readFileString(promptFileOpt.value).pipe(
             Effect.mapError(
-              () =>
+              (cause) =>
                 new GenerateUsageError({
                   detail: `Cannot read --prompt-file '${promptFileOpt.value}'.`,
+                  cause,
                 }),
             ),
           )

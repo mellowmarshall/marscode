@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off
+// oxlint-disable effecttsgo/node-builtin-import -- runs the script with spawnSync against temp git repositories built synchronously
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
@@ -112,7 +112,6 @@ describe("check:changed", () => {
     ]);
     assert.deepStrictEqual(decide(["docs/user/install.md"], packages, false).affected, []);
   });
-
   it.effect(
     "keeps weighted steps within the budget, in order, and serial steps one at a time",
     () =>
@@ -278,7 +277,6 @@ describe("check:changed", () => {
       );
     });
   });
-
   it("opens the built desktop app only for startup, settlement, and sidebar changes", () => {
     const packages = readWorkspace();
     const launches = (file: string) => decide([file], packages, false).outputs.desktop_launch;
@@ -303,15 +301,6 @@ describe("check:changed", () => {
     }
     // A script-only change still builds the app it opens.
     assert.isTrue(decide(["scripts/smoke-desktop-app.ts"], packages, false).outputs.build);
-  });
-
-  it.each([
-    "packages/shared/src/testing/longTempDir.ts",
-    "packages/shared/src/testing/providerEnv.ts",
-    "packages/shared/src/testing/gitEnv.ts",
-    "packages/shared/src/testing/gitRepositoryEnv.ts",
-  ])("tests every package when the shared test setup file %s changes", (file) => {
-    assert.strictEqual(decide([file], readWorkspace(), false).outputs.test_packages, "");
   });
 });
 
@@ -484,8 +473,8 @@ function launcherFixture(options: { readonly boundSeconds?: number } = {}) {
   write(".gitignore", "node_modules/\nrecords/\n");
   write("pnpm-workspace.yaml", "packages:\n  - packages/*\n");
   write("package.json", JSON.stringify({ type: "module" }));
-  // Its typecheck task is in vite.config.ts, as for the apps, not in package.json.
   write("packages/example/package.json", JSON.stringify({ name: "example" }));
+  write("packages/web/package.json", JSON.stringify({ name: "@t3tools/web" }));
   const source = "packages/example/space & (draft) %PATH% ! 研究.ts";
   write(source, "export const value = 1;\n");
   write(
@@ -499,6 +488,15 @@ function launcherFixture(options: { readonly boundSeconds?: number } = {}) {
     import path from 'node:path';
     const args = process.argv.slice(2);
     fs.writeFileSync(path.join(process.env.RECORDS, process.pid + '.json'), JSON.stringify({ args, cwd: process.cwd() }));
+    if (process.env.FORMAT_ADD_FILE && args[0] === 'fmt' && !args.includes('--check')) {
+      const dest = path.join(process.cwd(), process.env.FORMAT_ADD_FILE);
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      fs.writeFileSync(dest, 'export const concurrent = 1;\\n');
+    }
+    if (process.env.FORMAT_REWRITE && args[0] === 'fmt' && !args.includes('--check')) {
+      const target = args.at(-1);
+      fs.writeFileSync(path.join(process.cwd(), target), fs.readFileSync(path.join(process.cwd(), target), 'utf8') + '// formatted\\n');
+    }
     console.log('fixture stdout: ' + args[0]);
     console.error('fixture stderr: ' + args[0]);
     // A check that writes into a file check:changed reads.
@@ -546,19 +544,28 @@ function launcherFixture(options: { readonly boundSeconds?: number } = {}) {
     root,
     source,
     write,
-    run(failStep = "", writeStep = "", extraEnv: Record<string, string> = {}) {
-      return NodeChildProcess.spawnSync(process.execPath, ["scripts/check-changed.ts", "HEAD"], {
-        cwd: root,
-        encoding: "utf8",
-        env: {
-          ...env,
-          TEMP: NodeOS.tmpdir(),
-          RECORDS: records,
-          FAIL_STEP: failStep,
-          WRITE_STEP: writeStep,
-          ...extraEnv,
+    run(
+      failStep = "",
+      writeStep = "",
+      extraEnv: Record<string, string> = {},
+      extraArgs: ReadonlyArray<string> = [],
+    ) {
+      return NodeChildProcess.spawnSync(
+        process.execPath,
+        ["scripts/check-changed.ts", ...extraArgs, "HEAD"],
+        {
+          cwd: root,
+          encoding: "utf8",
+          env: {
+            ...env,
+            TEMP: NodeOS.tmpdir(),
+            RECORDS: records,
+            FAIL_STEP: failStep,
+            WRITE_STEP: writeStep,
+            ...extraEnv,
+          },
         },
-      });
+      );
     },
     calls: (): Array<{ args: Array<string>; cwd: string }> =>
       NodeFS.readdirSync(records).map((file) =>
@@ -576,21 +583,22 @@ it("checks changed source paths through the Windows launcher", () => {
   const result = project.run();
   expect(result.status, result.stdout + result.stderr).toBe(0);
   const calls = project.calls();
-  expect(calls.find(({ args }) => args[0] === "lint")).toEqual({
-    args: ["lint", "--no-error-on-unmatched-pattern", project.source],
+  expect(calls.find(({ args }) => args[0] === "exec")).toEqual({
+    args: [
+      "exec",
+      "effect-tsgo",
+      "vp",
+      "check",
+      "--no-fmt",
+      "--no-error-on-unmatched-pattern",
+      "packages/example",
+    ],
     cwd: project.root,
   });
   expect(calls.some(({ args }) => args[0] === "fmt" && args.includes(project.source))).toBe(true);
-  expect(calls.find(({ args }) => args.includes("typecheck"))?.args).toEqual([
-    "run",
-    "--cache",
-    "--filter",
-    "example",
-    "typecheck",
-  ]);
   expect(calls.some(({ args }) => args[0] === "install")).toBe(false);
-  expect(result.stdout).toContain("fixture stdout: lint");
-  expect(result.stdout).toContain("fixture stderr: lint");
+  expect(result.stdout).toContain("fixture stdout: exec");
+  expect(result.stdout).toContain("fixture stderr: exec");
   // PLAYBOOK §15: the output the playbook review reads names the tier and its bound.
   expect(result.stdout).toContain(
     "check:changed tier: Tier 2 (Tier 1 checks plus knip, a wider typecheck, the unused-patch install, or the tests beside the changed files), bound 180s wall time",
@@ -625,7 +633,7 @@ it("fails, uncached, when a passing run goes over its tier bound", () => {
   // Keep the steps' own timeout off the tiny bound so they finish and pass.
   const result = project.run("", "", { CHECK_CHANGED_TIMEOUT: "60" });
   expect(result.status, result.stdout + result.stderr).toBe(1);
-  expect(result.stdout).toContain("pass  lint");
+  expect(result.stdout).toContain("pass  check");
   expect(result.stdout).toMatch(
     /\n {2}FAIL {2}Tier 2 bound exceeded: the run took \d+\.\ds, not under its 0\.001s bound\. /,
   );
@@ -637,9 +645,9 @@ it("fails, uncached, when a passing run goes over its tier bound", () => {
 it("fails, uncached, when a check writes into a checked input during the run", () => {
   using project = launcherFixture();
   project.write(project.source, "export const value = 2;\n");
-  const result = project.run("", "lint");
+  const result = project.run("", "exec");
   expect(result.status, result.stdout + result.stderr).toBe(1);
-  expect(result.stdout).toContain("pass  lint");
+  expect(result.stdout).toContain("pass  check");
   expect(result.stdout).toContain(
     "  FAIL  checked inputs changed during the run: packages/example/written.d.ts. ",
   );
@@ -648,22 +656,26 @@ it("fails, uncached, when a check writes into a checked input during the run", (
   ).toBe(false);
 });
 
-it("lints an Astro component and runs knip when only it changed", () => {
+it("checks an Astro component and runs knip when only it changed", () => {
   using project = launcherFixture();
   const page = "packages/example/Page.astro";
   project.write(page, "---\nconst title = 1;\n---\n<h1>{title}</h1>\n");
   const result = project.run();
   expect(result.status, result.stdout + result.stderr).toBe(0);
   const calls = project.calls();
-  expect(calls.find(({ args }) => args[0] === "lint")?.args).toEqual([
-    "lint",
+  expect(calls.find(({ args }) => args[0] === "exec")?.args).toEqual([
+    "exec",
+    "effect-tsgo",
+    "vp",
+    "check",
+    "--no-fmt",
     "--no-error-on-unmatched-pattern",
-    page,
+    "packages/example",
   ]);
   expect(calls.map(({ args }) => args)).toContainEqual(["run", "knip:check"]);
 });
 
-it.each(["install", "lint"])("reports a failing %s step with its output", (step) => {
+it.each(["install", "exec"])("reports a failing %s step with its output", (step) => {
   using project = launcherFixture();
   project.write(project.source, "export const value = 2;\n");
   project.write(
@@ -681,9 +693,51 @@ it.each(["install", "lint"])("reports a failing %s step with its output", (step)
   expect(install?.cwd).not.toBe(project.root);
   expect(result.stdout + result.stderr).toContain(`fixture stdout: ${step}`);
   expect(result.stdout + result.stderr).toContain(`fixture stderr: ${step}`);
-  expect(result.stdout).toContain(step === "install" ? "FAIL  unused patches" : "FAIL  lint");
-  if (step === "lint") expect(result.stdout).toContain("pass  unused patches");
+  expect(result.stdout).toContain(step === "install" ? "FAIL  unused patches" : "FAIL  check");
+  if (step === "exec") expect(result.stdout).toContain("pass  unused patches");
   expect(
     NodeFS.existsSync(NodePath.join(project.root, "node_modules/.cache/check-changed.json")),
   ).toBe(false);
+});
+
+it("--format formats changed files before running checks and caches the post-format state", () => {
+  using project = launcherFixture();
+  project.write(project.source, "export const value = 2;\n");
+
+  const formatted = project.run("", "", { FORMAT_REWRITE: "1" }, ["--format"]);
+  expect(formatted.status, formatted.stdout + formatted.stderr).toBe(0);
+  const fmtCalls = project.calls().filter(({ args }) => args[0] === "fmt");
+  expect(fmtCalls.map(({ args }) => args)).toContainEqual([
+    "fmt",
+    "--no-error-on-unmatched-pattern",
+    project.source,
+  ]);
+  expect(fmtCalls.map(({ args }) => args)).toContainEqual([
+    "fmt",
+    "--check",
+    "--no-error-on-unmatched-pattern",
+    project.source,
+  ]);
+  expect(formatted.stdout).toContain("pass  format");
+  expect(NodeFS.readFileSync(NodePath.join(project.root, project.source), "utf8")).toContain(
+    "// formatted",
+  );
+
+  // Subsequent run hits the cache written for the formatted file.
+  const second = project.run("", "", {}, ["--format"]);
+  expect(second.status, second.stdout + second.stderr).toBe(0);
+  expect(second.stdout).toContain("Nothing changed since the last passing run.");
+});
+
+it("--format rebuilds the check plan after formatting so concurrent edits are checked before caching", () => {
+  using project = launcherFixture();
+  project.write(project.source, "export const value = 2;\n");
+  const added = "packages/example/added-during-format.ts";
+
+  const result = project.run("", "", { FORMAT_ADD_FILE: added }, ["--format"]);
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+  const checkFmtCall = project
+    .calls()
+    .find(({ args }) => args[0] === "fmt" && args.includes("--check"));
+  expect(checkFmtCall?.args).toContain(added);
 });

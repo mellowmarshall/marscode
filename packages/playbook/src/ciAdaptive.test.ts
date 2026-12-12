@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Adaptive CI (§14.2) over real temp git checkouts, receipts on disk and the real `playbook` bin.
+// oxlint-disable effecttsgo/node-builtin-import -- Adaptive CI (§14.2) over real temp git checkouts, receipts on disk and the real `playbook` bin.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";

@@ -1,3 +1,7 @@
+/**
+ * Quotes plain `key: value` scalars that contain `': '`, which Claude and agy accept but YAML rejects.
+ * Leaves comments, quoted and flow values, block scalars and YAML structure untouched.
+ */
 export function quoteColonPlainScalars(frontmatter: string): string {
   return frontmatter.replace(
     /^([\w-]+:[ \t]*)([^\r\n]*)/gm,

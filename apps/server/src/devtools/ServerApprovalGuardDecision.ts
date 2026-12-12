@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalTimers:off - Guard approval response handling and ship-queue jobs watcher for dismissing ended guard requests.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-timers -- Guard approval response handling and ship-queue jobs watcher for dismissing ended guard requests.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 

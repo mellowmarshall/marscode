@@ -1,4 +1,4 @@
-// @effect-diagnostics globalTimers:off
+// oxlint-disable effecttsgo/global-timers -- intentional boundary outside Effect runtime
 import { readRepoVisibility } from "./repoVisibility.ts";
 import type { ProcessResult, ProcessRunner, ShipForge } from "./types.ts";
 

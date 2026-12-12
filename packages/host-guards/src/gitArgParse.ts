@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Git CLI argument parsers (globals, no-verify, checkout/branch classification, aliases).
+// oxlint-disable effecttsgo/node-builtin-import -- Git CLI argument parsers (globals, no-verify, checkout/branch classification, aliases).
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 

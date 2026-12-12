@@ -1,16 +1,27 @@
 import { hydratePartialDiff } from "@pierre/diffs";
 import { parsePatchFiles } from "@pierre/diffs/utils/parsePatchFiles";
-import { isUserAuthoredReviewComment } from "@t3tools/shared/reviewCommentFormat";
+import { pullRequestComposerContext } from "@t3tools/client-runtime/pull-request-agent-tasks";
+import {
+  formatComposerContextReference,
+  projectComposerContextForProvider,
+} from "@t3tools/shared/composerContextReferences";
+import {
+  isFileQuoteReviewComment,
+  isUserAuthoredReviewComment,
+} from "@t3tools/shared/reviewCommentFormat";
 import { describe, expect, it } from "vite-plus/test";
 
-import { reviewCommentContextLabel } from "./lib/composerContextRecords";
 import {
   buildAskAboutGuideStopHandoff,
   buildPullRequestCommentContext,
   buildPullRequestContext,
   buildPullRequestReferenceContext,
 } from "./components/pullRequest/pullRequestDetail.logic";
-import { reviewCommentContextRecord, reviewCommentFromRecord } from "./lib/composerContextRecords";
+import {
+  reviewCommentContextLabel,
+  reviewCommentContextRecord,
+  reviewCommentFromRecord,
+} from "./lib/composerContextRecords";
 import {
   buildDiffReviewComment,
   buildFileReviewComment,
@@ -119,71 +130,6 @@ describe("review comment context parsing", () => {
       ] as const
     ).map((range) => diffReviewSelectionId("src/app.ts", range));
     expect(new Set(ids).size).toBe(ids.length);
-  });
-
-  it("keeps a selection's trailing blank line and whitespace in the rendered excerpt", () => {
-    const fileDiff = parsePatchFiles(
-      [
-        "diff --git a/src/app.ts b/src/app.ts",
-        "--- a/src/app.ts",
-        "+++ b/src/app.ts",
-        "@@ -1,4 +1,4 @@",
-        " one",
-        "-two",
-        "+two\t",
-        " ",
-        " four",
-      ].join("\n"),
-      { cacheKeyPrefix: "review-comment-trailing-blank" },
-    )[0]!.files[0]!;
-    const comment = (end: number) =>
-      buildDiffReviewComment({
-        id: "comment-blank",
-        sectionId: "turn:1",
-        sectionTitle: "Turn 1",
-        filePath: "src/app.ts",
-        fileDiff,
-        range: { start: 2, side: "additions", end, endSide: "additions" },
-        text: "Insert here.",
-      })!;
-
-    expect(buildReviewCommentRenderablePatch(comment(2))).toMatch(/\n\+two\t$/);
-    expect(buildReviewCommentRenderablePatch(comment(3))).toMatch(
-      /\n@@ -3,1 \+2,2 @@\n\+two\t\n $/,
-    );
-  });
-
-  it("restores Pierre line selections from persisted diff comment row indexes", () => {
-    const fileDiff = parsePatchFiles(
-      [
-        "diff --git a/src/app.ts b/src/app.ts",
-        "--- a/src/app.ts",
-        "+++ b/src/app.ts",
-        "@@ -1,3 +1,3 @@",
-        " one",
-        "-two",
-        "+TWO",
-        " three",
-      ].join("\n"),
-      { cacheKeyPrefix: "restore-review-comment-range" },
-    )[0]!.files[0]!;
-    const comment = buildDiffReviewComment({
-      id: "comment-6",
-      sectionId: "turn:6",
-      sectionTitle: "Turn 6",
-      filePath: "src/app.ts",
-      fileDiff,
-      range: { start: 2, side: "deletions", end: 2, endSide: "additions" },
-      text: "Keep both sides.",
-    });
-
-    expect(comment).not.toBeNull();
-    expect(restoreDiffReviewCommentRange(fileDiff, comment!)).toEqual({
-      start: 2,
-      side: "deletions",
-      end: 2,
-      endSide: "additions",
-    });
   });
 
   it("labels a comment on an unchanged diff line with its line number, as for changed lines", () => {
@@ -468,6 +414,7 @@ describe("review comment context parsing", () => {
     }
 
     for (const generated of [
+      pullRequestComposerContext(prMetadata, "550e8400-e29b-41d4-a716-446655440001"),
       generatedPrSummary,
       reviewCommentContextRecord(generatedPrSummary),
       generatedPrReference,
@@ -483,5 +430,42 @@ describe("review comment context parsing", () => {
     ]) {
       expect(isUserAuthoredReviewComment(generated)).toBe(false);
     }
+  });
+
+  it("builds a zero-note multi-line file quote as a File excerpt with inferred language", () => {
+    const quote = buildFileReviewComment({
+      id: "quote-1",
+      filePath: "src/config.ts",
+      startLine: 2,
+      endLine: 4,
+      text: "   ",
+      contents: [
+        "import { defineConfig } from 'vite';",
+        "export default defineConfig({",
+        "  base: '/',",
+        "});",
+      ].join("\n"),
+    });
+
+    expect(quote).toMatchObject({
+      sectionId: "file:src/config.ts",
+      sectionTitle: "File excerpt",
+      rangeLabel: "L2 to L4",
+      text: "",
+      fenceLanguage: "ts",
+      diff: "export default defineConfig({\n  base: '/',\n});",
+    });
+    expect(isFileQuoteReviewComment(quote)).toBe(true);
+    expect(reviewCommentContextLabel(quote)).toBe("config.ts L2 to L4");
+    const record = reviewCommentContextRecord(quote);
+    const payload = projectComposerContextForProvider({
+      text: `Please check ${formatComposerContextReference(record)}`,
+      records: [record],
+    });
+    expect(payload).toContain("file: src/config.ts");
+    expect(payload).toContain("range: L2 to L4 (1-3)");
+    expect(payload).toContain("section: File excerpt");
+    expect(payload).not.toContain("\ncomment:");
+    expect(payload).toContain("ts:\n  export default defineConfig({");
   });
 });

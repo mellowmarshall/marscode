@@ -165,8 +165,11 @@ export function citedThreadSnapshot(input: {
   ).length;
   return {
     message: item === undefined ? null : item.type === "user_message" ? "other" : "assistant",
-    // A message the thread lacks can also sit inside a deferred turn fold.
-    hasMoreHistory: input.history.hasMoreHistory || deferredTurnFolds > 0,
+    // A message the thread lacks can also sit in a gap a jump left or inside a deferred turn fold.
+    hasMoreHistory:
+      input.history.hasMoreHistory ||
+      (input.history.gaps?.length ?? 0) > 0 ||
+      deferredTurnFolds > 0,
     deferredTurnFolds,
   };
 }
@@ -235,7 +238,7 @@ const citedHistoryAtom = Atom.family(
           const result = await runAtomCommand(
             get.registry,
             threadEnvironment.loadEarlierHistory,
-            { environmentId, input: { threadId, throughEntryId: messageId } },
+            { environmentId, input: { threadId, throughEntryId: messageId, detach: true } },
             { label: HISTORY_COMMAND_LABEL, reportFailure: false },
           );
           return result._tag === "Success"

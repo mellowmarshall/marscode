@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Checkout .env.ports ledger, docker/server port bind checks, and SessionStart hook formatter.
+// oxlint-disable effecttsgo/node-builtin-import -- Checkout .env.ports ledger, docker/server port bind checks, and SessionStart hook formatter.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 

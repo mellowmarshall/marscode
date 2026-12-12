@@ -50,6 +50,7 @@ import {
   ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE,
   type EnvironmentId,
   type RunId,
+  type ScopedThreadRef,
   type ServerSettings,
   type ThreadId,
   MessageId,
@@ -59,14 +60,13 @@ import { useAtomValue } from "@effect/atom-react";
 import { Atom } from "effect/reactivity";
 import * as DateTime from "effect/DateTime";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { orchestrationEnvironment } from "../../state/orchestration";
+import { workspacePreparationRetryRunIds } from "@t3tools/client-runtime/state/turn-item-presentation";
 import { serverEnvironment } from "../../state/server";
 import { environmentThreadDetails, threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useAtomQueryRunner } from "../../state/use-atom-query-runner";
 import { toolActivityFaviconUrl } from "@t3tools/shared/favicon";
 import { isAgentMcpServerOff } from "@t3tools/shared/agentTools";
-import { isJavaScriptReplTool } from "@t3tools/shared/toolActivity";
 import { useMarkdownCodeHighlight } from "./markdownCodeHighlightState";
 import { highlightCommand, type HighlightedLines, withTokenStarts } from "../../lib/highlights";
 import {
@@ -79,15 +79,18 @@ import { T3Wordmark } from "../../components/T3Wordmark";
 import { BrowserAppIcon } from "./BrowserAppIcon";
 import { useAppActive, useReduceMotionEnabled } from "../../lib/appState";
 import { cn } from "../../lib/cn";
+import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
 import { THREAD_WORK_ROW_MIN_HEIGHT, type deriveThreadWorkLogSizing } from "../../lib/layout";
 import {
   formatItemFullDetail,
   type ThreadFeedActivity,
   type WorkRowCopyRequest,
   workEntryRowLabel,
-} from "../../lib/threadActivity";
+} from "@t3tools/client-runtime/work-log/thread-feed";
 import {
   isJsonToolText,
+  threadReadTarget,
+  toolArgumentLanguage,
   toolCallLines,
   turnItemOutputImages,
   turnItemOutputText,
@@ -120,7 +123,12 @@ import Animated, {
 } from "react-native-reanimated";
 import { useAssetUrl } from "../../state/assets";
 import { PullRequestGlyph } from "../pull-requests/pullRequestGlyphs";
-import { useOpenLinkedThread } from "./useOpenLinkedThread";
+import { useOpenLinkedThread, useOpenLinkedThreadRead } from "./useOpenLinkedThread";
+import { useThreadShell } from "../../state/entities";
+import { environmentPresentations } from "../../state/presentation";
+import { orchestrationEnvironment } from "../../state/orchestration";
+import { useEnvironmentQuery } from "../../state/query";
+import { useLinkedEnvironments } from "../../state/peerLinks";
 import { startShimmerSteps } from "./work-shimmer-steps";
 import { useMcpServerIcon } from "./McpServerIconsContext";
 
@@ -849,12 +857,18 @@ function WorkspacePreparationRetryButton(props: {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
   readonly runId: RunId;
+  readonly inline?: boolean;
 }) {
   const retryable = useAtomValue(
     environmentThreadDetails.threadAtom(scopeThreadRef(props.environmentId, props.threadId)),
     (thread) => {
-      const run = thread?.projection.runs.find((candidate) => candidate.id === props.runId);
-      return run?.status === "failed" && run.workspacePreparation !== undefined;
+      const projection = thread?.projection;
+      const run = projection?.runs.find((candidate) => candidate.id === props.runId);
+      return (
+        projection !== undefined &&
+        run !== undefined &&
+        workspacePreparationRetryRunIds([run], projection.turnItems).has(run.id)
+      );
     },
   );
   const gt = useGT();
@@ -862,7 +876,7 @@ function WorkspacePreparationRetryButton(props: {
   const [busy, setBusy] = useState(false);
   if (!retryable) return null;
   return (
-    <View className="ml-7 mt-2">
+    <View className={props.inline ? "shrink-0" : "ml-7 mt-2"}>
       <Button
         label={gt`Retry`}
         tone="secondary"
@@ -941,6 +955,49 @@ function HighlightedCodeText({
 // Rows that aren't sign-in notices read this, so every row reads an atom.
 const NOT_SIGNED_IN = Atom.make(false);
 const NO_SETTINGS = Atom.make<ServerSettings | null>(null);
+const NO_TARGET_ENVIRONMENT = Atom.make(null);
+
+function ThreadReadWorkLogLink(props: {
+  readonly target: ScopedThreadRef;
+  readonly sourceEnvironmentId: EnvironmentId;
+  readonly title: string;
+  readonly linked: boolean;
+  readonly checkLinked: boolean;
+  readonly iconColor: ColorValue;
+}) {
+  const gt = useGT();
+  const open = useOpenLinkedThread();
+  const openLinked = useOpenLinkedThreadRead();
+  const links = useLinkedEnvironments(
+    props.checkLinked ? props.sourceEnvironmentId : null,
+    props.checkLinked ? [props.target.environmentId] : [],
+  );
+  const label = links.get(props.target.environmentId);
+  return (
+    <Pressable
+      accessibilityRole="link"
+      accessibilityLabel={gt`Open thread ${{ title: props.title }}`}
+      hitSlop={6}
+      className="size-7 shrink-0 items-center justify-center rounded-md active:bg-subtle"
+      onPress={() => {
+        if (props.linked || label !== undefined) {
+          openLinked(
+            props.target,
+            {
+              viaEnvironmentId: props.sourceEnvironmentId,
+              label: label ?? props.target.environmentId,
+            },
+            props.title,
+          );
+        } else {
+          open(props.target);
+        }
+      }}
+    >
+      <SymbolView name="arrow.up.right" size={12} tintColor={props.iconColor} type="monochrome" />
+    </Pressable>
+  );
+}
 
 const ThreadWorkLogRow = function ThreadWorkLogRow(
   props: Omit<
@@ -965,6 +1022,31 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
   const messages = useMessages();
   const serverIcon = useMcpServerIcon(row.workEntry.toolSource?.key);
   const openLinkedThread = useOpenLinkedThread();
+  const readTarget = threadReadTarget(row.projectedItem.item, props.environmentId);
+  const readRef = readTarget?.ref ?? null;
+  const remoteRead = readRef !== null && readRef.environmentId !== props.environmentId;
+  const targetConnectionPhase = useAtomValue(
+    remoteRead
+      ? environmentPresentations.presentationAtom(readRef.environmentId)
+      : NO_TARGET_ENVIRONMENT,
+    (environment) => environment?.connection.phase ?? null,
+  );
+  const targetConnected = targetConnectionPhase === "connected";
+  const readShell = useThreadShell(readRef);
+  const readTitleLookup = useEnvironmentQuery(
+    readRef && readShell === null && (!remoteRead || targetConnected)
+      ? orchestrationEnvironment.threadTitles({
+          environmentId: readRef.environmentId,
+          input: { threadIds: [readRef.threadId] },
+        })
+      : null,
+  );
+  const lookedUpTitle = readRef ? readTitleLookup.data?.[readRef.threadId] : undefined;
+  const readTitle =
+    readShell?.title.trim() ||
+    (typeof lookedUpTitle === "string" ? lookedUpTitle.trim() : "") ||
+    readTarget?.title;
+
   const canSignInToMcp = useAtomValue(
     threadEnvironment.mcpSignInStart.permissionAtom(props.environmentId),
   );
@@ -1016,7 +1098,7 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
         ? gt`Usage limit reached. Retry after ${{ resetTime }}.`
         : gt`Usage limit reached.`
       : row.summary;
-    return (
+    const errorRow = (
       <WorkLogPressable
         accessibilityLabel={
           warning
@@ -1077,6 +1159,22 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
         </View>
       </WorkLogPressable>
     );
+    const verificationUrl = failureItem.failure.verificationUrl;
+    return verificationUrl === undefined ? (
+      errorRow
+    ) : (
+      <View>
+        {errorRow}
+        <View className="ml-7 mt-1.5 pb-1">
+          <Button
+            label={gt`Verify Google account`}
+            size="compact"
+            tone="secondary"
+            onPress={() => void tryOpenExternalUrl(verificationUrl, "provider-auth")}
+          />
+        </View>
+      </View>
+    );
   }
   const notifiedSubagentThreadId =
     row.projectedItem.item.type === "notification"
@@ -1131,7 +1229,11 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
       ? shownItem.exitCode
       : null;
   const fullDetail =
-    expanded && !reasoning && !call && !row.workEntry.questionAnswer
+    expanded &&
+    !reasoning &&
+    !call &&
+    !row.workEntry.questionAnswer &&
+    !(shownItem.type === "notification" && row.fetchesDetail)
       ? fetchedItem && !isRead
         ? formatItemFullDetail(row.projectedItem, fetchedItem)
         : row.getFullDetail()
@@ -1164,7 +1266,8 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
       </Text>
     );
   const toolPresentation = resolveWorkEntryToolPresentation(row.workEntry, undefined, messages);
-  const previewText = row.groupStandIn?.label ?? workEntryRowLabel(row.workEntry, false, messages);
+  const previewText =
+    readTitle ?? row.groupStandIn?.label ?? workEntryRowLabel(row.workEntry, false, messages);
   const answerPreview = row.workEntry.questionAnswer
     ? getQuestionAnswerPreview(
         row.workEntry.questionAnswer,
@@ -1173,7 +1276,7 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
     : null;
   const accessiblePreview = [previewText, answerPreview].filter(Boolean).join(": ");
   const displayText =
-    row.groupStandIn?.label ?? workEntryRowLabel(row.workEntry, expanded, messages);
+    readTitle ?? row.groupStandIn?.label ?? workEntryRowLabel(row.workEntry, expanded, messages);
   const isSystemNotice = row.projectedItem.item.type === "system_notice";
   const isUsageLimit =
     row.projectedItem.item.type === "error" &&
@@ -1192,6 +1295,27 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
       {...(isFreshRow(row.createdAt) ? { entering: FadeIn.duration(200) } : {})}
     >
       <WorkLogPressable
+        trailing={
+          readRef && readTitle ? (
+            <ThreadReadWorkLogLink
+              target={readRef}
+              sourceEnvironmentId={props.environmentId}
+              title={readTitle}
+              linked={remoteRead && targetConnectionPhase === null}
+              checkLinked={remoteRead && !targetConnected}
+              iconColor={props.iconSubtleColor}
+            />
+          ) : row.projectedItem.visibility === "local" &&
+            notice.type === "run_interrupt_result" &&
+            notice.runId !== null ? (
+            <WorkspacePreparationRetryButton
+              inline
+              environmentId={props.environmentId}
+              threadId={notice.threadId}
+              runId={notice.runId}
+            />
+          ) : null
+        }
         accessibilityRole={
           notifiedSubagentThreadId !== undefined
             ? "link"
@@ -1418,30 +1542,32 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
                     theme={props.themeAppearance}
                   />
                 ) : null,
-                ...(call.args ?? []).map(([key, value]) => {
-                  const language =
-                    key === "html"
-                      ? "html"
-                      : key === "code" &&
-                          shownItem.type === "dynamic_tool" &&
-                          isJavaScriptReplTool(shownItem.toolName)
-                        ? "typescript"
-                        : isJsonToolText(value)
-                          ? "json"
-                          : null;
-                  return language ? (
+                ...(call.args ?? []).map((argument) => {
+                  const { key, text, inlineJson } = argument;
+                  const language = toolArgumentLanguage(
+                    argument,
+                    shownItem.type === "dynamic_tool" ? shownItem : undefined,
+                  );
+                  const value = language ? (
+                    <ToolCodeText code={text} language={language} theme={props.themeAppearance} />
+                  ) : (
+                    text
+                  );
+                  return language && !inlineJson ? (
                     <View key={key}>
                       <Text className="font-mono text-2xs leading-normal text-foreground-muted">
                         {key}
                       </Text>
-                      <ToolCodeText
-                        code={value}
-                        language={language}
-                        theme={props.themeAppearance}
-                      />
+                      {value}
                     </View>
                   ) : (
-                    `${key} ${value}`
+                    <Text
+                      key={key}
+                      selectable
+                      className="font-mono text-2xs leading-normal text-foreground"
+                    >
+                      {key} {value}
+                    </Text>
                   );
                 }),
                 call.argsText,
@@ -1574,8 +1700,20 @@ export function ThreadWorkGroupToggle(props: {
             accessibilityLabel={accessibilityLabel}
             accessibilityHint={
               props.expanded
-                ? gt`${plural({ count: props.hiddenCount }, { one: part`Double tap to hide ${{ count: props.hiddenCount }} tool call.`, other: part`Double tap to hide ${{ count: props.hiddenCount }} tool calls.` })}`
-                : gt`${plural({ count: props.hiddenCount }, { one: part`Double tap to show ${{ count: props.hiddenCount }} tool call.`, other: part`Double tap to show ${{ count: props.hiddenCount }} tool calls.` })}`
+                ? gt`${plural(
+                    { count: props.hiddenCount },
+                    {
+                      one: part`Double tap to hide ${{ count: props.hiddenCount }} tool call.`,
+                      other: part`Double tap to hide ${{ count: props.hiddenCount }} tool calls.`,
+                    },
+                  )}`
+                : gt`${plural(
+                    { count: props.hiddenCount },
+                    {
+                      one: part`Double tap to show ${{ count: props.hiddenCount }} tool call.`,
+                      other: part`Double tap to show ${{ count: props.hiddenCount }} tool calls.`,
+                    },
+                  )}`
             }
             onPress={() => {
               void Haptics.selectionAsync();
@@ -1787,6 +1925,7 @@ function toolGroupSummarySymbolName(kind: ToolGroupSummaryKind): AppSymbolName {
     case "browser":
     case "search":
       return { ios: "globe", android: "public" };
+    case "file-search":
     case "code-search":
       return "magnifyingglass";
     case "other":

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Symlink-safe reader for per-repo private hygiene opt-in in exceptions.json.
+// oxlint-disable effecttsgo/node-builtin-import -- Symlink-safe reader for per-repo private hygiene opt-in in exceptions.json.
 /**
  * Reads owner-configured `hygiene` opt-in entries from `~/.local/lib/exceptions.json`.
  * Public repositories (and unknown visibility) always enforce PLAYBOOK §16 hygiene regardless of

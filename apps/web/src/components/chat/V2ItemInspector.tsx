@@ -3,10 +3,14 @@ import type { ToolCallDiffTarget } from "../../diffPanelStore";
 import type {
   EnvironmentId,
   OrchestrationV2ProjectedTurnItem,
+  OrchestrationV2TurnItem,
   ScopedThreadRef,
 } from "@t3tools/contracts";
 import {
+  fileReadExcerpt,
+  fileSearchFailureText,
   isJsonToolText,
+  toolArgumentLanguage,
   toolCallLines,
   turnItemDetailRevision,
   turnItemNeedsDetailFetch,
@@ -14,23 +18,24 @@ import {
   turnItemOutputText,
 } from "@t3tools/client-runtime/work-log/item-detail";
 import { formatDiffCount } from "@t3tools/client-runtime/diff-count";
-import { isJavaScriptReplTool } from "@t3tools/shared/toolActivity";
 import { ExternalLinkIcon } from "lucide-react";
 import { memo, type ReactNode, Suspense, use } from "react";
 
 import { canOpenLinksInApp, resolveLinkTarget } from "../../browser/browserLinkTarget";
 import { useOpenLink } from "../../browser/useOpenLink";
+import { isElectron } from "../../env";
 import { useClientSettings } from "../../hooks/useSettings";
 import { useRenderedAppearance } from "../../hooks/useTheme";
 import { cn } from "../../lib/utils";
-import { resolveDiffThemeName } from "../../lib/diffRendering";
+import { useDiffThemeName } from "../../lib/diffRendering";
 import { getSyntaxHighlighterPromise } from "../../lib/syntaxHighlighting";
 import { useTurnItemDetail } from "../../state/queries";
-import { formatWorkspaceRelativePath } from "../../filePathDisplay";
 import { Button } from "../ui/button";
 import ChatMarkdown from "../ChatMarkdown";
 import { ChatMarkdownAssetImage } from "./ChatMarkdownMedia";
 import { RenderErrorBoundary } from "../RenderErrorBoundary";
+import { FileReadResult } from "./FileReadResult";
+import { FileSearchResults } from "./FileSearchResults";
 import { CommandOutputPanel, useCommandOutputStreaming } from "./CommandOutputPanel";
 import { resolveExternalWebLinkHref } from "./externalLinkContextMenu";
 import type { ExpandedImagePreview } from "./ExpandedImagePreview";
@@ -38,11 +43,15 @@ import { hasAnsiSequences } from "../../lib/tuiOutputHighlighting";
 import { useOutputHighlightingMode } from "../../lib/tuiOutputPreferences";
 import { ShellCommandBlock } from "./ShellCommandBlock";
 import { TerminalOutputText } from "./TerminalOutputText";
-import { useInitialOutputReady, type TurnItemSource } from "./timelineRowContext";
-import { formatFileChangeLine } from "./V2ItemInspector.logic";
+import type { TurnItemSource } from "./timelineRowContext";
+import {
+  fileChangeInspectorPaths,
+  fileReadNotFoundText,
+  fileSearchInspectorShowsPattern,
+  labelNamesFile,
+} from "./V2ItemInspector.logic";
 
 interface V2ItemInspectorProps {
-  readonly onInitialOutputReady?: (() => void) | undefined;
   readonly projectedItem: OrchestrationV2ProjectedTurnItem;
   readonly environmentId: EnvironmentId;
   readonly cwd?: string | undefined;
@@ -50,6 +59,20 @@ interface V2ItemInspectorProps {
   readonly onOpenToolDiff?: ((target: ToolCallDiffTarget) => void) | undefined;
   readonly onImageExpand?: ((preview: ExpandedImagePreview) => void) | undefined;
   readonly source?: TurnItemSource | undefined;
+  readonly rowLabel?: string | undefined;
+}
+
+function jsonWithWrapPoints(text: string): ReactNode {
+  if (!/[,:]/u.test(text)) return text;
+  const parts: ReactNode[] = [];
+  let start = 0;
+  for (const { index } of text.matchAll(/[,:](?!\s)/gu)) {
+    const end = index + 1;
+    parts.push(text.slice(start, end), <wbr key={end} />);
+    start = end;
+  }
+  parts.push(text.slice(start));
+  return parts;
 }
 
 function SyntaxTokens({
@@ -59,17 +82,17 @@ function SyntaxTokens({
   readonly text: string;
   readonly language: "json" | "typescript" | "html";
 }) {
-  const resolvedTheme = useRenderedAppearance();
+  const diffThemeName = useDiffThemeName(useRenderedAppearance());
   const highlighter = use(getSyntaxHighlighterPromise(language));
   const { tokens } = highlighter.codeToTokens(text, {
     lang: language,
-    theme: resolveDiffThemeName(resolvedTheme),
+    theme: diffThemeName,
   });
   return tokens.flatMap((line, lineIndex) => [
     lineIndex > 0 ? "\n" : "",
     ...line.map((token) => (
       <span key={token.offset} style={{ color: token.color }}>
-        {token.content}
+        {language === "json" ? jsonWithWrapPoints(token.content) : token.content}
       </span>
     )),
   ]);
@@ -82,28 +105,38 @@ function StructuredValue({
   value,
   highlightJson = false,
   language,
+  inline = false,
 }: {
   readonly value: unknown;
   readonly highlightJson?: boolean;
   readonly language?: "typescript" | "html" | "json";
+  readonly inline?: boolean;
 }) {
   const [outputHighlightingMode] = useOutputHighlightingMode();
   const text = typeof value === "string" ? value : JSON.stringify(value, null, 2);
-  const isJson = highlightJson && isJsonToolText(text);
   if (!text) return null;
-  const useShiki = (Boolean(language) || isJson) && !hasAnsiSequences(text);
+  const syntax = language ?? (highlightJson && isJsonToolText(text) ? "json" : undefined);
+  const useSyntax = syntax !== undefined && !hasAnsiSequences(text);
+  const fallback = syntax === "json" ? jsonWithWrapPoints(text) : text;
+  const Tag = inline ? "span" : "pre";
   return (
-    <pre className={cn("max-h-80 overflow-auto text-muted-foreground", monoClassName)}>
-      {useShiki ? (
-        <RenderErrorBoundary fallback={text}>
-          <Suspense fallback={text}>
-            <SyntaxTokens text={text} language={language ?? "json"} />
+    <Tag
+      className={
+        inline ? undefined : cn("max-h-80 overflow-auto text-muted-foreground", monoClassName)
+      }
+    >
+      {useSyntax ? (
+        <RenderErrorBoundary fallback={fallback}>
+          <Suspense fallback={fallback}>
+            <SyntaxTokens text={text} language={syntax} />
           </Suspense>
         </RenderErrorBoundary>
+      ) : inline ? (
+        fallback
       ) : (
         <TerminalOutputText text={text} mode={outputHighlightingMode} />
       )}
-    </pre>
+    </Tag>
   );
 }
 
@@ -224,19 +257,45 @@ function ToolOutput(props: ToolOutputState) {
 }
 
 export function FetchedToolOutput(props: {
-  readonly onInitialOutputReady?: (() => void) | undefined;
   readonly projectedItem: OrchestrationV2ProjectedTurnItem;
   readonly environmentId: EnvironmentId;
+  readonly fileRead: boolean;
+  readonly cwd: string | undefined;
+  readonly workspaceRoot: string | undefined;
+  readonly fallbackBody: ReactNode;
   readonly onImageExpand?: ((preview: ExpandedImagePreview) => void) | undefined;
   readonly source?: TurnItemSource | undefined;
+  readonly showsViewedImage?: boolean;
 }) {
-  const { output } = useFetchedTurnItem(props.projectedItem, props.environmentId, props.source);
-  useInitialOutputReady(output.pending, props.onInitialOutputReady);
+  const { item, output } = useFetchedTurnItem(
+    props.projectedItem,
+    props.environmentId,
+    props.source,
+  );
+  const excerpt =
+    props.fileRead && !props.showsViewedImage && output.images.length === 0
+      ? fileReadExcerpt(item)
+      : null;
+  if (excerpt) return <FileReadResult excerpt={excerpt} workspaceRoot={props.workspaceRoot} />;
+
+  const missingFile = props.fileRead ? fileReadNotFoundText(item, output.output, props.cwd) : null;
+  if (missingFile && output.images.length === 0) {
+    return <p className={cn(monoClassName, "wrap-anywhere text-destructive")}>{missingFile}</p>;
+  }
+
+  const showFallback = !(props.fileRead && item.status === "failed" && output.pending);
   return (
-    <div className={cn("mt-1.5 space-y-1.5", monoClassName)}>
-      <ToolOutputImages {...output} onImageExpand={props.onImageExpand} />
-      <ToolOutput {...output} onImageExpand={props.onImageExpand} />
-    </div>
+    <>
+      {showFallback ? props.fallbackBody : null}
+      <div className={cn("mt-1.5 space-y-1.5", monoClassName)}>
+        <ToolOutputImages {...output} onImageExpand={props.onImageExpand} />
+        <ToolOutput
+          {...output}
+          empty={output.empty && !props.showsViewedImage}
+          onImageExpand={props.onImageExpand}
+        />
+      </div>
+    </>
   );
 }
 
@@ -261,7 +320,9 @@ function WebSearchResultLink(props: {
             event,
             preference: linkTargetPreference,
             canOpenInApp: canOpenLinksInApp(props.threadRef),
-          }) !== "app"
+          }) !== "app" &&
+          // Chromium downloads Alt-clicked links, so desktop sends them to the system browser itself.
+          !(isElectron && event.altKey)
         ) {
           return;
         }
@@ -279,7 +340,7 @@ function ToolCallBody(
   props: ToolOutputState & {
     readonly command?: string;
     readonly args?: unknown;
-    readonly toolName?: string | null;
+    readonly tool?: Extract<OrchestrationV2TurnItem, { type: "dynamic_tool" }>;
     readonly exitCode?: number | undefined;
     /** Replaces fetched output. */
     readonly outputSlot?: ReactNode;
@@ -293,20 +354,20 @@ function ToolCallBody(
       {call.command ? <ShellCommandBlock command={call.command} /> : null}
       {call.args ? (
         <div className="text-foreground/85">
-          {call.args.map(([key, value]) => (
-            <div key={key}>
-              <span className="text-muted-foreground">{key} </span>
-              {key === "html" ? (
-                <StructuredValue value={value} language="html" />
-              ) : key === "code" && isJavaScriptReplTool(props.toolName) ? (
-                <StructuredValue value={value} language="typescript" />
-              ) : isJsonToolText(value) ? (
-                <StructuredValue value={value} language="json" />
-              ) : (
-                <TerminalOutputText text={String(value)} mode={outputHighlightingMode} />
-              )}
-            </div>
-          ))}
+          {call.args.map((argument) => {
+            const { key, text, inlineJson } = argument;
+            const language = toolArgumentLanguage(argument, props.tool);
+            return (
+              <div key={key}>
+                <span className="text-muted-foreground">{key} </span>
+                {language ? (
+                  <StructuredValue value={text} language={language} inline={inlineJson} />
+                ) : (
+                  <TerminalOutputText text={text} mode={outputHighlightingMode} />
+                )}
+              </div>
+            );
+          })}
         </div>
       ) : null}
       {call.argsText ? <StructuredValue value={call.argsText} highlightJson /> : null}
@@ -338,8 +399,14 @@ export const V2ItemInspector = memo(function V2ItemInspector(props: V2ItemInspec
     streamsOutput,
   );
   const item = fetched.item;
+  const filePaths =
+    item.type === "file_change" ? fileChangeInspectorPaths(item, props.workspaceRoot) : null;
+  const showFileChangeCounts =
+    item.type === "file_change" && (item.additions !== undefined || item.deletions !== undefined);
+  const rowNamesFile =
+    filePaths?.filePath != null && labelNamesFile(props.rowLabel ?? "", filePaths.filePath);
+  const fileSearchFailure = item.type === "file_search" ? fileSearchFailureText(item) : null;
   const outputState = fetched.output;
-  useInitialOutputReady(streamsOutput || outputState.pending, props.onInitialOutputReady);
   return (
     <div className="space-y-2 text-xs" data-v2-item-inspector={item.type}>
       {item.type === "reasoning" && (item.text || outputState.pending || outputState.error) ? (
@@ -372,7 +439,6 @@ export const V2ItemInspector = memo(function V2ItemInspector(props: V2ItemInspec
           outputSlot={
             streamsOutput ? (
               <CommandOutputPanel
-                onInitialOutputReady={props.onInitialOutputReady}
                 environmentId={props.environmentId}
                 threadId={props.projectedItem.sourceThreadId}
                 itemId={props.projectedItem.sourceItemId}
@@ -383,57 +449,61 @@ export const V2ItemInspector = memo(function V2ItemInspector(props: V2ItemInspec
         />
       ) : null}
 
-      {item.type === "file_change" ? (
-        <div className="space-y-2">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="font-mono text-muted-foreground">
-              {formatWorkspaceRelativePath(item.fileName, props.workspaceRoot)}
-            </span>
-            {item.additions !== undefined || item.deletions !== undefined ? (
-              <span
-                role="group"
-                aria-label={gt`${{ additions: item.additions ?? 0 }} additions, ${{ deletions: item.deletions ?? 0 }} deletions`}
-              >
-                <span aria-hidden="true" className="text-diff-addition">
-                  +{formatDiffCount(item.additions ?? 0)}
-                </span>{" "}
-                <span aria-hidden="true" className="text-diff-deletion">
-                  -{formatDiffCount(item.deletions ?? 0)}
-                </span>
-              </span>
-            ) : null}
-            {props.onOpenToolDiff ? (
-              <Button
-                size="xs"
-                variant="outline"
-                onClick={() =>
-                  props.onOpenToolDiff?.({
-                    threadId: props.projectedItem.sourceThreadId,
-                    itemId: props.projectedItem.sourceItemId,
-                    revision: turnItemDetailRevision(item),
-                  })
-                }
-              >
-                <T>Open diff</T>
-              </Button>
-            ) : null}
-          </div>
-          {item.status === "failed" && item.diffStr?.trim() ? (
-            <StructuredValue value={item.diffStr} />
-          ) : null}
-          {item.changes !== undefined && item.changes.length > 0 ? (
-            <ul className="space-y-1 font-mono text-muted-foreground">
-              {item.changes.map((change) => (
-                <li key={JSON.stringify([change.operation, change.oldPath, change.path])}>
-                  {formatFileChangeLine(change, props.workspaceRoot)}
-                </li>
+      {item.type === "file_change" && filePaths ? (
+        <div className="space-y-1">
+          {filePaths.lines.length > 0 ? (
+            <ul className={cn("space-y-1 text-foreground", monoClassName)}>
+              {filePaths.lines.map(({ key, text }) => (
+                <li key={key}>{text}</li>
               ))}
             </ul>
+          ) : null}
+          {/* Skipped only when the row's label names the file and the panel shows something else. */}
+          {filePaths.filePath &&
+          !(rowNamesFile && (showFileChangeCounts || props.onOpenToolDiff)) ? (
+            <div className={cn("wrap-anywhere text-foreground", monoClassName)}>
+              {filePaths.filePath}
+            </div>
+          ) : null}
+          {showFileChangeCounts || props.onOpenToolDiff ? (
+            <div className="flex items-center gap-2">
+              {showFileChangeCounts ? (
+                <span
+                  role="group"
+                  aria-label={gt`${{ additions: item.additions ?? 0 }} additions, ${{ deletions: item.deletions ?? 0 }} deletions`}
+                >
+                  <span aria-hidden="true" className="text-diff-addition">
+                    +{formatDiffCount(item.additions ?? 0)}
+                  </span>{" "}
+                  <span aria-hidden="true" className="text-diff-deletion">
+                    -{formatDiffCount(item.deletions ?? 0)}
+                  </span>
+                </span>
+              ) : null}
+              {props.onOpenToolDiff ? (
+                <Button
+                  size="xs"
+                  variant="outline"
+                  onClick={() =>
+                    props.onOpenToolDiff?.({
+                      threadId: props.projectedItem.sourceThreadId,
+                      itemId: props.projectedItem.sourceItemId,
+                      revision: turnItemDetailRevision(item),
+                    })
+                  }
+                >
+                  <T>Open diff</T>
+                </Button>
+              ) : null}
+            </div>
+          ) : null}
+          {item.status === "failed" && item.diffStr?.trim() ? (
+            <StructuredValue value={item.diffStr} />
           ) : null}
         </div>
       ) : null}
 
-      {item.type === "file_search" && item.pattern?.trim() ? (
+      {item.type === "file_search" && fileSearchInspectorShowsPattern(item) ? (
         <div className={cn("text-foreground/85", monoClassName)}>{item.pattern}</div>
       ) : null}
 
@@ -441,21 +511,16 @@ export const V2ItemInspector = memo(function V2ItemInspector(props: V2ItemInspec
         <div className={cn("text-foreground/85", monoClassName)}>{item.patterns.join("\n")}</div>
       ) : null}
 
-      {item.type === "file_search" && item.results?.length ? (
-        <ul className="space-y-1">
-          {item.results.map((result) => (
-            <li key={JSON.stringify(result)}>
-              <span className="font-mono text-foreground/80">
-                {formatWorkspaceRelativePath(result.fileName, props.workspaceRoot)}
-                {result.line === undefined ? "" : `:${result.line}`}
-                {result.column === undefined ? "" : `:${result.column}`}
-              </span>
-              {result.preview ? (
-                <p className="mt-0.5 whitespace-pre-wrap text-muted-foreground">{result.preview}</p>
-              ) : null}
-            </li>
-          ))}
-        </ul>
+      {fileSearchFailure ? (
+        <pre className={cn("max-h-80 overflow-auto text-destructive", monoClassName)}>
+          {fileSearchFailure}
+        </pre>
+      ) : item.type === "file_search" && item.results?.length ? (
+        <FileSearchResults
+          pattern={item.pattern}
+          results={item.results}
+          workspaceRoot={props.workspaceRoot}
+        />
       ) : null}
 
       {item.type === "web_search" && item.results?.length ? (
@@ -488,7 +553,7 @@ export const V2ItemInspector = memo(function V2ItemInspector(props: V2ItemInspec
 
       {item.type === "dynamic_tool" ? (
         <ToolCallBody
-          toolName={item.toolName}
+          tool={item}
           args={item.input}
           {...outputState}
           onImageExpand={props.onImageExpand}
@@ -507,7 +572,12 @@ export const V2ItemInspector = memo(function V2ItemInspector(props: V2ItemInspec
             .join("\n\n")}
         />
       ) : null}
-      {item.type === "notification" ? <StructuredValue value={item.detail} /> : null}
+      {item.type === "notification" ? (
+        <ToolOutput
+          {...outputState}
+          output={outputState.output ?? (outputState.empty ? item.summary : null)}
+        />
+      ) : null}
       {item.type === "system_notice" ? <StructuredValue value={item.message} /> : null}
       {item.type === "error" ? <StructuredValue value={item.failure.message} /> : null}
       {item.type === "todo_list" ? (

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Real broker on a temp socket: read-only checks, plan grants, thread notices, and job-bound queue-worker checks.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- Real broker on a temp socket: read-only checks, plan grants, thread notices, and job-bound queue-worker checks.
 import * as NodeFS from "node:fs";
 import * as NodeNet from "node:net";
 import * as NodeOS from "node:os";

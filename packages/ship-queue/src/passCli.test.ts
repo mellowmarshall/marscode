@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - `ship-queue pass` against real git repos with a bare remote, a CI hosts manifest, and a queue root.
+// oxlint-disable effecttsgo/node-builtin-import -- `ship-queue pass` against real git repos with a bare remote, a CI hosts manifest, and a queue root.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";

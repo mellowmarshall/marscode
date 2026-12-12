@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - `prepare` step: points git at the tracked hooks directory.
+// oxlint-disable effecttsgo/node-builtin-import -- `prepare` step: points git at the tracked hooks directory.
 // The host guard allows core.hooksPath only for a tracked directory of hooks, which this is.
 import * as NodeChildProcess from "node:child_process";
 

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Push, pull request, review comment, and merge phases of a job: each records its exit as a marker.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- Push, pull request, review comment, and merge phases of a job: each records its exit as a marker.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 

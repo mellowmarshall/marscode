@@ -125,6 +125,7 @@ it("keeps focus in the search box when a click picks a search result", async () 
           providerEntryByInstanceId={new Map()}
           isHighlighted={false}
           isRouteActive={false}
+          scrollIntoView={false}
           resultId="result-0"
           searchMatch={null}
           searchQuery="invoice"

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - O_NOFOLLOW and fchmod have no Effect FileSystem equivalent.
+// oxlint-disable effecttsgo/node-builtin-import -- O_NOFOLLOW and fchmod have no Effect FileSystem equivalent.
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";

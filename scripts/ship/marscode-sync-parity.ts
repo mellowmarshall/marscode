@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off extendsNativeError:off - Standalone post-merge installer runs from extracted base tree without Effect/node_modules.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/extends-native-error -- Standalone post-merge installer runs from extracted base tree without Effect/node_modules.
 // Ownership and flag-parity guard for marscode-sync: a CLI this installer did not write (another
 // install's link or file) is replaced only by a MarsCode CLI that passes its flag-parity probe.
 import * as NodeCrypto from "node:crypto";

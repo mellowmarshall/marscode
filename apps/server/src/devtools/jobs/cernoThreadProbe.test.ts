@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Tests write temporary cerno snapshot files on disk.
+// oxlint-disable effecttsgo/node-builtin-import -- Tests write temporary cerno snapshot files on disk.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

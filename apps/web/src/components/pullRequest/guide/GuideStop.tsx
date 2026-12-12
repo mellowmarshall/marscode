@@ -23,6 +23,7 @@ import { DiffWorkerPoolProvider } from "../../DiffWorkerPoolProvider";
 import { Alert, AlertDescription, AlertTitle } from "../../ui/alert";
 import { Button } from "../../ui/button";
 import { Kbd } from "../../ui/kbd";
+import { TooltipPath } from "../../ui/tooltip";
 import { PullRequestDiffStat } from "../pullRequestPresentation";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../../ui/collapsible";
 import { GuideExcerpt, type ExcerptCommenting } from "./GuideExcerpt";
@@ -38,18 +39,6 @@ const ATTENTION_LABELS = {
   risk: msg("A risk to judge"),
   accessibility: msg("An accessibility call"),
 } as const satisfies Record<PullRequestReviewGuideAttention["kind"], string>;
-
-function GuideFilePath({ children }: { children: string }) {
-  return (
-    <span dir="ltr" className="whitespace-pre-wrap">
-      {Array.from(children.matchAll(/[^\\/]*[\\/]+|[^\\/]+/gu), (segment) => (
-        <span key={segment.index} className="inline-block max-w-full align-top">
-          {segment[0]}
-        </span>
-      ))}
-    </span>
-  );
-}
 
 export function GuideStop({
   stop,
@@ -219,7 +208,7 @@ export function GuideStop({
                             aria-hidden
                             className="hidden min-w-0 flex-1 font-mono text-foreground group-data-panel-open:block"
                           >
-                            <GuideFilePath>{file.path}</GuideFilePath>
+                            <TooltipPath>{file.path}</TooltipPath>
                           </span>
                           {file.note !== undefined && file.note.trim() !== "" ? (
                             <span className="ml-auto min-w-0 truncate text-muted-foreground group-data-panel-open:order-last group-data-panel-open:basis-full group-data-panel-open:pl-11 group-data-panel-open:whitespace-normal group-data-panel-open:wrap-anywhere @max-[30rem]/guide:not-group-data-panel-open:hidden">

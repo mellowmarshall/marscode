@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - headless CLI library on node:* builtins only.
+// oxlint-disable effecttsgo/node-builtin-import -- headless CLI library on node:* builtins only.
 /**
  * `surface init`: write the generator templates into the repo (kept unless --force),
  * derive the first contract with the package's own generator (`--root`, no repo code),

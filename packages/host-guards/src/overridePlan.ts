@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off - `HOST_GUARD_OVERRIDE_PLAN=<file>`: the first refused command in a plan asks the owner once for the whole plan.
 import {
   requestGuardGrant,
   useGuardGrant,

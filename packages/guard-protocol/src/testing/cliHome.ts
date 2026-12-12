@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Test-only: a temporary HOME for spawned MarsCode CLIs, and the check that no test spawns one with the real HOME.
+// oxlint-disable effecttsgo/node-builtin-import -- Test-only: a temporary HOME for spawned MarsCode CLIs, and the check that no test spawns one with the real HOME.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

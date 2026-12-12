@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off - The declared `ship_resolver=PATH CMD` steps that settle a rebase conflict in one path (a generated baseline), run from the base's copy.
 import { gitOut } from "./gitQueries.ts";
 import { parseShipDeclaration } from "./declaration.ts";
 import type { RebaseResolver } from "./rebaseEngine.ts";

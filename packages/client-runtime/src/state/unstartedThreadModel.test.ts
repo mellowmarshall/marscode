@@ -1,7 +1,7 @@
 import { ProviderInstanceId, type ServerProvider } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import { resolveUnstartedThreadModelSelection } from "./models.ts";
+import { resolveUnstartedThreadModelSelection } from "./unstartedThreadModel.ts";
 
 const codex = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" };
 const claude = { instanceId: ProviderInstanceId.make("claudeAgent"), model: "claude-opus-4-6" };
@@ -23,6 +23,11 @@ describe("resolveUnstartedThreadModelSelection", () => {
     expect(resolveUnstartedThreadModelSelection(unstarted, [codexProvider({})], () => claude)).toBe(
       claude,
     );
+  });
+
+  it("replaces an unstarted thread's seed whose agent is disabled", () => {
+    const disabled = [codexProvider({ enabled: false, status: "disabled" })];
+    expect(resolveUnstartedThreadModelSelection(unstarted, disabled, () => claude)).toBe(claude);
   });
 
   it("keeps the seed while its agent is still being checked, or once the thread started", () => {

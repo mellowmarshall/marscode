@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off globalTimers:off - `ship-queue daemon`: the long-running queue loop of the legacy daemon. It advances due jobs, runs each idle repo's `ship_idle` step, the host sweep, and the live check, on their schedules; `daemon-unit` installs it as a systemd user unit.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-timers -- `ship-queue daemon`: the long-running queue loop of the legacy daemon. It advances due jobs, runs each idle repo's `ship_idle` step, the host sweep, and the live check, on their schedules; `daemon-unit` installs it as a systemd user unit.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";

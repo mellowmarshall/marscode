@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off - Dry-run of the approved-policy sweep for one rule, measured before the user accepts it.
 import type {
   ReaperRulePreview,
   ReaperRuleProposal,

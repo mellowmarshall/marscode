@@ -21,6 +21,7 @@ import {
   usePreviewMiniPlayerStore,
 } from "../../previewMiniPlayerStore";
 import {
+  previewNavStatus,
   previewStateAtom,
   previewThreadRefsAtom,
   setActivePreviewTab,
@@ -66,11 +67,8 @@ export function revealServerTabs(
   }
 }
 
-const isHiddenFromPanel = (
-  session: PreviewSessionSnapshot,
-  suppressedTabIds: ReadonlySet<string>,
-) =>
-  (session.runtime === "server" && session.reveal === false) || suppressedTabIds.has(session.tabId);
+const isHiddenFromPanel = (session: PreviewSessionSnapshot, closingTabIds: ReadonlySet<string>) =>
+  (session.runtime === "server" && session.reveal === false) || closingTabIds.has(session.tabId);
 
 /** The tab the browser shortcut opens: never one an agent keeps in the background or one closing. */
 export function panelBrowserTabId(
@@ -78,7 +76,7 @@ export function panelBrowserTabId(
   panelTabId: string | null,
 ): string | null {
   const shown = (session: PreviewSessionSnapshot | undefined) =>
-    session && !isHiddenFromPanel(session, state.suppressedTabIds) ? session : undefined;
+    session && !isHiddenFromPanel(session, state.closingTabIds) ? session : undefined;
   return (
     shown(state.activeTabId ? state.sessions[state.activeTabId] : undefined)?.tabId ??
     shown(panelTabId ? state.sessions[panelTabId] : undefined)?.tabId ??
@@ -115,7 +113,7 @@ export function followPreviewSessions(
     sessions.map((session) => session.tabId),
     new Set(
       sessions
-        .filter((session) => isHiddenFromPanel(session, state.suppressedTabIds))
+        .filter((session) => isHiddenFromPanel(session, state.closingTabIds))
         .map((session) => session.tabId),
     ),
     openerTabIds,
@@ -171,7 +169,11 @@ function followThread(threadKey: string, threadRef: ScopedThreadRef): () => void
         autoShowFloatingPreview: getClientSettings().browserAutoShowFloatingPreview,
       });
     }
-    if (before.sessions !== next.sessions || before.listLoaded !== next.listLoaded) {
+    if (
+      before.sessions !== next.sessions ||
+      before.listLoaded !== next.listLoaded ||
+      before.closingTabIds !== next.closingTabIds
+    ) {
       followPreviewSessions(threadRef, next, before);
     }
   });
@@ -289,8 +291,33 @@ export function applyDeviceSnapshot(
   }
 }
 
+/**
+ * Floats a device panel tab over chat. A tab whose device session already
+ * ended has nothing to stream, so it only closes the panel. Before the first
+ * device snapshot the tab floats, and that snapshot closes it if needed.
+ */
+function floatDeviceSurface(
+  threadRef: ScopedThreadRef,
+  source: Extract<PreviewMiniPlayerSource, { kind: "device" }>,
+  state: DeviceServiceState | null,
+): void {
+  if (state !== null && !hasLiveSession(state, threadRef.threadId, source)) return;
+  usePreviewMiniPlayerStore.getState().open(threadRef, source);
+}
+
+/** Floats a browser panel tab over chat, unless it never navigated. */
+function floatBrowserSurface(
+  threadRef: ScopedThreadRef,
+  tabId: string,
+  state: ThreadPreviewState,
+): void {
+  const snapshot = state.sessions[tabId] ?? null;
+  if (previewNavStatus(snapshot, state.desktopByTabId[tabId] ?? null)._tag === "Idle") return;
+  usePreviewMiniPlayerStore.getState().open(threadRef, browserMiniPlayerSource(tabId));
+}
+
 /** The floating source a panel tab would become: its browser or device, if it has one. */
-function panelSurfaceMiniPlayerSource(
+export function panelSurfaceMiniPlayerSource(
   surface: RightPanelSurface | null,
 ): PreviewMiniPlayerSource | null {
   if (surface?.kind === "preview" && surface.resourceId) {
@@ -301,7 +328,7 @@ function panelSurfaceMiniPlayerSource(
 }
 
 /** Ends the float of a browser or device once the open panel shows it again. */
-function dockFloatingPreviewInPanel(threadRef: ScopedThreadRef): void {
+export function dockFloatingPreviewInPanel(threadRef: ScopedThreadRef): void {
   const miniPlayer = usePreviewMiniPlayerStore.getState();
   const floating = miniPlayer.byThreadKey[scopedThreadKey(threadRef)]?.source;
   if (!floating) return;
@@ -313,18 +340,22 @@ function dockFloatingPreviewInPanel(threadRef: ScopedThreadRef): void {
   }
 }
 
-/**
- * Floats a device panel tab over chat. A tab whose device session already
- * ended has nothing to stream, so it only closes the panel. Before the first
- * device snapshot the tab floats, and that snapshot closes it if needed.
- */
-export function floatDeviceSurface(
+/** Floats a panel's browser or device as the panel closes, when Auto-show floating preview is on. */
+export function floatPanelSurfaceOnClose(
   threadRef: ScopedThreadRef,
-  source: Extract<PreviewMiniPlayerSource, { kind: "device" }>,
-  state: DeviceServiceState | null,
+  source: PreviewMiniPlayerSource,
+  options: {
+    readonly autoShowFloatingPreview: boolean;
+    readonly previewState: ThreadPreviewState;
+    readonly deviceState: DeviceServiceState | null;
+  },
 ): void {
-  if (state !== null && !hasLiveSession(state, threadRef.threadId, source)) return;
-  usePreviewMiniPlayerStore.getState().open(threadRef, source);
+  if (!options.autoShowFloatingPreview) return;
+  if (source.kind === "browser") {
+    floatBrowserSurface(threadRef, source.tabId, options.previewState);
+  } else {
+    floatDeviceSurface(threadRef, source, options.deviceState);
+  }
 }
 
 export function resetDeviceSessionBaselinesForTests(): void {

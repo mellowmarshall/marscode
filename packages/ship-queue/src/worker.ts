@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Serialized per-repo merge queue: one job of a repo lands at a time, skipping idle holds.
 import {
   checkParkedAction,
   clearActionCheckState,

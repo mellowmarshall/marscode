@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Plugin CLI ownership detection operates on local filesystem entries.
+// oxlint-disable effecttsgo/node-builtin-import -- Plugin CLI ownership detection operates on local filesystem entries.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 

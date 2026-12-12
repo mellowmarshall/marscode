@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - CLI subcommand tests over real temp checkouts.
+// oxlint-disable effecttsgo/node-builtin-import -- CLI subcommand tests over real temp checkouts.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 

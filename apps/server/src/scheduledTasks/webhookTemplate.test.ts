@@ -170,6 +170,34 @@ describe("renderWebhookPrompt", () => {
     assert.deepEqual(rendered.missing, ["body.tweet.id.rawJSON"]);
   });
 
+  it("resolves a repeated query or form parameter to its first value everywhere", () => {
+    const rendered = renderWebhookPrompt(
+      "{{query.event}} | {{query}} | {{body.event}}",
+      {
+        ...githubPullRequest,
+        query: "event=push&event=ping",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        bodyText: "event=push&event=ping",
+      },
+      "id",
+      true,
+    );
+    assert.equal(rendered.prompt, 'push | {\n  "event": "push"\n} | push');
+
+    const proto = renderWebhookPrompt(
+      "{{query}}|{{body.__proto__}}",
+      {
+        ...githubPullRequest,
+        query: "__proto__=a&__proto__=b",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        bodyText: "__proto__=a",
+      },
+      "id",
+      true,
+    );
+    assert.equal(proto.prompt, '{\n  "__proto__": "a"\n}|a');
+  });
+
   it("redacts credentials in whole-request placeholders but not named ones", () => {
     const request: WebhookRequest = {
       ...githubPullRequest,

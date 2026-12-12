@@ -1,6 +1,7 @@
 import type { ScheduledTaskWebhookFilter } from "@t3tools/contracts";
 
 import {
+  hasWebhookWildcard,
   isWebhookRawNumber,
   webhookExpressionResolver,
   type WebhookRequest,
@@ -40,7 +41,7 @@ function matchesScalar(filter: ScheduledTaskWebhookFilter, text: string): boolea
  * the value, and `exists` when the list has an element.
  */
 function matchesWebhookFilter(filter: ScheduledTaskWebhookFilter, value: unknown): boolean {
-  if (Array.isArray(value) && /\[\]/.test(filter.path)) {
+  if (Array.isArray(value) && hasWebhookWildcard(filter.path)) {
     if (filter.op === "exists")
       return value.some((element) => element !== null && element !== undefined);
     const texts = value.map(scalarText).filter((text): text is string => text !== undefined);

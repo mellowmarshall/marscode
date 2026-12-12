@@ -11,7 +11,7 @@ import {
   compileResolvedKeybindingsConfig,
 } from "@t3tools/shared/keybindings";
 import { extractKeybindingOverrides } from "@t3tools/shared/keybindingOverrides";
-import { Atom, AtomRegistry } from "effect/reactivity";
+import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import {
@@ -19,12 +19,16 @@ import {
   WEB_SERVER_CONFIG_SUBSCRIPTION_OPTIONS,
 } from "../connection/runtime";
 import { resolveShortcutCommand } from "../keybindings";
+import { primaryEnvironmentIdAtom } from "./primaryEnvironment";
 import {
   createProviderLastCheckedAtAtom,
   createShortcutKeybindingsAtom,
   latestProviderCheckedAt,
+  primaryRelayTracingAllowedAtom,
   providerManualRefreshStampAtom,
+  serverEnvironment,
 } from "./server";
+import { environmentSession } from "./session";
 
 const PRIMARY = EnvironmentId.make("primary");
 const A = EnvironmentId.make("a");
@@ -34,10 +38,11 @@ const B = EnvironmentId.make("b");
 const SWAPPED: KeybindingRule[] = [{ key: "mod+n", command: "chat.newLocal" }];
 const STALE: KeybindingRule[] = [{ key: "mod+n", command: "chat.newWithoutProject" }];
 
-function config(rules: readonly KeybindingRule[]) {
+function config(rules: readonly KeybindingRule[], relayTracingAllowed?: boolean) {
   return {
     keybindings: compileResolvedKeybindingsConfig(rules),
     providers: [],
+    observability: { relayTracingAllowed },
   } as unknown as ServerConfig;
 }
 
@@ -200,8 +205,8 @@ describe("createShortcutKeybindingsAtom", () => {
       ),
     ).toBe("chat.new");
 
-    // Re-declaring default `thread.steerQueuedMessage` after `composer.sendAlternate` preserves
-    // `Mod+Shift+Enter` steer precedence under `composerRequiresModifier`.
+    // Re-declaring default `thread.steerQueuedMessage` rules after `composer.sendAlternate` preserves
+    // both `Mod+Shift+Enter` and `Ctrl+Enter` steer precedence under `composerRequiresModifier`.
     const reorderedSteerFull = compileResolvedKeybindingsConfig([
       ...DEFAULT_KEYBINDINGS.filter((rule) => rule.command !== "thread.steerQueuedMessage"),
       ...DEFAULT_KEYBINDINGS.filter((rule) => rule.command === "thread.steerQueuedMessage"),
@@ -243,28 +248,90 @@ describe("createShortcutKeybindingsAtom", () => {
         ).toBe("thread.steerQueuedMessage");
         expect(
           resolveShortcutCommand(
-            { key: "Enter", ...modifier, shiftKey: composerRequiresModifier, altKey: false },
-            emptyOverrides.keybindings(),
+            { key: "Enter", metaKey: false, ctrlKey: true, shiftKey: false, altKey: false },
+            withReorderedSteer.keybindings(),
             {
               platform,
-              context: { composerFocus: true, turnRunning: true, composerRequiresModifier },
+              context: {
+                composerFocus: true,
+                editableFocus: true,
+                composerEmpty: true,
+                turnRunning: true,
+                composerRequiresModifier,
+              },
             },
           ),
-        ).toBe("composer.sendAlternate");
+        ).toBe("thread.steerQueuedMessage");
+        expect(
+          resolveShortcutCommand(
+            { key: "Enter", metaKey: false, ctrlKey: true, shiftKey: false, altKey: false },
+            withReorderedSteer.keybindings(),
+            {
+              platform,
+              context: {
+                composerFocus: true,
+                editableFocus: true,
+                composerEmpty: false,
+                turnRunning: true,
+                composerRequiresModifier,
+              },
+            },
+          ),
+        ).toBe(
+          platform === "MacIntel"
+            ? "thread.steerQueuedMessage"
+            : composerRequiresModifier
+              ? null
+              : "composer.sendAlternate",
+        );
         expect(
           resolveShortcutCommand(
             { key: "Enter", ...modifier, shiftKey: composerRequiresModifier, altKey: false },
             emptyOverrides.keybindings(),
             {
               platform,
-              context: { composerFocus: true, draftThreadRoute: true, composerRequiresModifier },
+              context: { composerFocus: true, turnRunning: false, composerRequiresModifier },
             },
           ),
-        ).toBe("composer.sendBackground");
+        ).toBe("composer.sendAndNextThread");
       }
     }
   });
 });
+
+it("clears relay tracing permission when the primary session ends", () => {
+  const allowed = config([], true);
+  const sessionConfig = Atom.make<ServerConfig | null>(allowed);
+  using _session = vi
+    .spyOn(environmentSession, "initialConfigValueAtom")
+    .mockReturnValue(sessionConfig);
+  // The previous session's config stream can retain its last live value across disconnect.
+  const lastProjection = serverEnvironment.configProjection({ environmentId: PRIMARY, input: {} });
+  const registry = AtomRegistry.make({
+    initialValues: [
+      [primaryEnvironmentIdAtom, PRIMARY],
+      [
+        lastProjection,
+        AsyncResult.success({
+          config: allowed,
+          latestEvent: { type: "snapshot", config: allowed },
+          source: "live",
+        }),
+      ],
+    ],
+  });
+  registries.push(registry);
+  const answers: Array<boolean | null> = [];
+  registry.subscribe(primaryRelayTracingAllowedAtom, (answer) => answers.push(answer), {
+    immediate: true,
+  });
+
+  registry.set(sessionConfig, null);
+  registry.set(sessionConfig, config([], false));
+
+  expect(answers).toEqual([true, null, false]);
+});
+
 describe("web server config subscription options", () => {
   it("enables on-demand provider catalogs, digests, and status deltas for web and desktop", () => {
     expect(WEB_SERVER_CONFIG_SUBSCRIPTION_OPTIONS).toMatchObject({

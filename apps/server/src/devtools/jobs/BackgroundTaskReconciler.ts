@@ -1,4 +1,3 @@
-// @effect-diagnostics globalDate:off globalTimers:off - Authoritative snapshot, terminal-run, and provider-thread reconciliation for background jobs.
 import {
   ThreadId,
   type OrchestrationV2PendingBackgroundTask,

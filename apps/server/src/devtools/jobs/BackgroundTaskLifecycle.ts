@@ -1,4 +1,4 @@
-// @effect-diagnostics globalTimers:off globalDate:off - Hydration race fence, thread-stop cancellation, and terminalization lifecycle for native background jobs.
+// oxlint-disable effecttsgo/global-timers, effecttsgo/global-date -- Hydration race fence, thread-stop cancellation, and terminalization lifecycle for native background jobs.
 import {
   ThreadId,
   type OrchestrationV2PendingBackgroundTask,

@@ -82,10 +82,41 @@ const sections = [
               headline.
             </li>
             <li>
-              <strong>Product usage data.</strong> By default, T3 Code sends us anonymous usage
-              data, such as which provider and model a turn used, whether it succeeded, and your app
-              version and operating system. We use it to improve the product. You can turn this off
-              at any time; see “Product Usage Data” under Your Choices below.
+              <strong>Product usage data.</strong> By default, T3 Code sends us pseudonymous product
+              usage data, such as which provider and model a turn used, whether it succeeded, and
+              your app version and operating system. Events are linked to a hashed random install
+              ID, hashed random IDs of the devices that connect to it, and, when you are signed in to
+              T3 Connect, a hashed account ID. We use this data to improve the product. You can turn
+              this off at any time; see “Product Usage Data” under Your Choices below.
+            </li>
+            <li>
+              <strong>Agent feedback reports.</strong> If you turn on Agent feedback in Settings,
+              coding agents can send us reports about problems with T3 Code. A report you approve
+              contains what the agent expected, what happened, any workaround, an outline of the
+              turn without its text, and, only if you choose to include it, up to 16 KB of the
+              conversation. In Automatic mode, reports sent without your review contain only the
+              kind of problem and the tool or command name. File paths, usernames, hostnames, git
+              remotes, and secret-like strings are removed before a report is saved.
+            </li>
+            <li>
+              <strong>Held webhooks.</strong> If you turn on holding webhooks while your environment
+              is offline, T3 Connect stores incoming webhook requests to your scheduled tasks,
+              including their headers and body, for up to 24 hours so they can be delivered when
+              the environment reconnects.
+            </li>
+            <li>
+              <strong>T3 Chat account linking.</strong> If you link a T3 Chat account to your T3
+              account, we send your T3 account user ID and its primary email address to T3 Chat to
+              verify the link and apply your T3 Chat plan to T3 Connect.
+            </li>
+            <li>
+              <strong>Mobile crash reports and diagnostics.</strong> By default, the mobile app
+              sends crash and error reports, which contain the error message, stack trace, app
+              version, and device model and operating-system version, along with startup timings,
+              under a random ID for the install. It also sends connection traces when it connects
+              through T3 Connect, which contain step timings, error types, an app-session ID, and
+              the app version. These never include your threads, prompts, or code. You can turn
+              each off; see “Product Usage Data” under Your Choices below.
             </li>
             <li>
               <strong>Agent feedback reports.</strong> If you turn on Agent feedback in Settings,

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - `ship-queue house STAGE BASE TIP [ALLOW...]`: the house stages over a commit range, in the current checkout.
+// oxlint-disable effecttsgo/node-builtin-import -- `ship-queue house STAGE BASE TIP [ALLOW...]`: the house stages over a commit range, in the current checkout.
 import * as NodeFS from "node:fs";
 
 import type { SubcommandIo } from "./cliSubcommands.ts";

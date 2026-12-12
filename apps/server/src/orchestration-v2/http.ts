@@ -1,4 +1,3 @@
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import {
   AuthOrchestrationReadScope,
   EnvironmentHttpApi,
@@ -8,7 +7,6 @@ import {
 import { dedupeHistoryPageBodies } from "@t3tools/shared/orchestrationV2DedupedBodies";
 import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
-import * as Layer from "effect/Layer";
 import * as Result from "effect/Result";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
@@ -355,11 +353,15 @@ export const layer = HttpApiBuilder.group(
               conversationOnly,
               args.query.view === "work"
                 ? "work"
-                : deferTurns
-                  ? "deferred-turns"
-                  : args.query.deferWork === "1"
-                    ? "deferred"
-                    : undefined,
+                : args.query.detach === "1"
+                  ? deferTurns
+                    ? "detached-turns"
+                    : "detached"
+                  : deferTurns
+                    ? "deferred-turns"
+                    : args.query.deferWork === "1"
+                      ? "deferred"
+                      : undefined,
             )
             .pipe(
               Effect.map((page) => {
@@ -386,4 +388,4 @@ export const layer = HttpApiBuilder.group(
         }),
       );
   }),
-).pipe(Layer.provide(NodeCrypto.layerDigest));
+);

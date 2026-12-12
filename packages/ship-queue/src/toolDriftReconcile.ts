@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Bounded, non-root automated CI host tool-drift convergence loop with per-host backoff and dedup.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- Bounded, non-root automated CI host tool-drift convergence loop with per-host backoff and dedup.
 import * as NodePath from "node:path";
 
 import { loadCiHostsManifest, resolveCiHostsPath } from "./ciHosts.ts";

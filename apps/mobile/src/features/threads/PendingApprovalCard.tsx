@@ -2,17 +2,21 @@ import { isServerApprovalRequestId } from "@t3tools/contracts";
 import type { ProviderApprovalDecision, RuntimeRequestId } from "@t3tools/contracts";
 import { secondTick } from "@t3tools/client-runtime/clock";
 import {
+  type ApprovalTextPart,
+  approvalTextParts,
   FULL_ACCESS_OVERRIDE_QUESTION,
   fullAccessOverrideExplanation,
   type ThreadPendingApprovalOption,
+  PUSH_HOOKS_APPROVAL_QUESTION,
+  pushHooksApprovalRows,
 } from "@t3tools/client-runtime/state/thread-requests";
-import { T, useGT, useMessages } from "gt-react-native";
-import { useState, useSyncExternalStore } from "react";
+import { T, useGT, useMessages, plural, part as gtPart } from "gt-react-native";
+import { type ComponentRef, useRef, useState, useSyncExternalStore } from "react";
 import { Pressable, ScrollView, View } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button, type ButtonProps } from "../../components/ui/Button";
-import type { PendingApproval } from "../../lib/threadActivity";
+import type { PendingApproval } from "@t3tools/client-runtime/work-log/thread-feed";
 
 export interface PendingApprovalCardProps {
   readonly canOperateThread: boolean;
@@ -92,7 +96,13 @@ export function PendingApprovalCard(props: PendingApprovalCardProps) {
   const disabled = !canRespond || props.respondingApprovalId === props.approval.requestId;
   const useDetailBox = shouldUseMonospaceDetailBox(props.approval);
   const [explanationOpen, setExplanationOpen] = useState(false);
-
+  const { pushHooks, detail: detailText } = props.approval;
+  const detail =
+    !pushHooks && detailText
+      ? isServerApproval
+        ? { parts: [{ text: detailText }], hiddenLength: 0, tail: [] }
+        : approvalTextParts(detailText)
+      : null;
   return (
     <View className="gap-2.5 rounded-[20px] border border-border bg-card-alt p-4">
       <View className="flex-row items-center justify-between gap-2">
@@ -104,26 +114,41 @@ export function PendingApprovalCard(props: PendingApprovalCardProps) {
         ) : null}
       </View>
       <Text className="font-t3-bold text-lg text-foreground">
-        {props.approval.appName ?? props.approval.requestKind}
+        {pushHooks
+          ? m(PUSH_HOOKS_APPROVAL_QUESTION)
+          : (props.approval.appName ?? props.approval.requestKind)}
       </Text>
-      {props.approval.detail ? (
-        useDetailBox ? (
-          <View className="max-h-44 rounded-xl border border-border bg-subtle">
-            <ScrollView
-              nestedScrollEnabled
-              keyboardShouldPersistTaps="handled"
-              contentContainerClassName="px-3 py-2.5"
-            >
-              <Text selectable className="font-mono text-xs leading-5 text-foreground">
-                {props.approval.detail}
+      {pushHooks ? (
+        <View className="gap-1.5">
+          {pushHooksApprovalRows(pushHooks, m).map((row, index) => (
+            // oxlint-disable-next-line react/no-array-index-key -- rows never reorder and two hooks may read alike
+            <View key={index} className="gap-0.5">
+              <Text className="font-sans text-xs text-foreground-muted">{row.label}</Text>
+              <Text selectable className="font-sans text-sm leading-normal text-foreground">
+                {row.name ? `${row.name}  ` : null}
+                <Text className="font-mono text-sm text-foreground">{row.code}</Text>
               </Text>
-            </ScrollView>
-          </View>
-        ) : (
-          <Text className="font-sans text-sm leading-normal text-foreground-secondary">
-            {props.approval.detail}
-          </Text>
-        )
+            </View>
+          ))}
+        </View>
+      ) : detail ? (
+        <>
+          <ApprovalTextScroll parts={detail.parts} monospace={useDetailBox} />
+          {detail.hiddenLength > 0 ? (
+            <>
+              <Text className="font-sans text-xs leading-normal text-warning-foreground">
+                {gt`${plural(
+                  { count: detail.hiddenLength },
+                  {
+                    one: gtPart`… ${{ hidden: detail.hiddenLength.toLocaleString() }} character in the middle is not shown.`,
+                    other: gtPart`… ${{ hidden: detail.hiddenLength.toLocaleString() }} characters in the middle are not shown.`,
+                  },
+                )} The text ends with:`}
+              </Text>
+              <ApprovalTextScroll parts={detail.tail} monospace={useDetailBox} fromEnd />
+            </>
+          ) : null}
+        </>
       ) : null}
       {props.approval.reason ? (
         <Text className="font-sans text-xs leading-normal text-warning-foreground">
@@ -191,5 +216,65 @@ export function PendingApprovalCard(props: PendingApprovalCardProps) {
         </Text>
       ) : null}
     </View>
+  );
+}
+
+/**
+ * Approval text in a height-capped box that scrolls on its own, so long prompts never push
+ * the approval buttons off-screen. When `fromEnd` is set, the box opens on its last line.
+ */
+function ApprovalTextScroll(props: {
+  readonly parts: ReadonlyArray<ApprovalTextPart>;
+  readonly monospace: boolean;
+  readonly fromEnd?: boolean;
+}) {
+  const box = useRef<ComponentRef<typeof ScrollView>>(null);
+  return (
+    <ScrollView
+      ref={box}
+      className={
+        props.monospace
+          ? "max-h-44 grow-0 rounded-xl border border-border bg-subtle"
+          : "max-h-40 grow-0"
+      }
+      keyboardShouldPersistTaps="handled"
+      contentContainerClassName={props.monospace ? "px-3 py-2.5" : undefined}
+      nestedScrollEnabled
+      alwaysBounceVertical={false}
+      onContentSizeChange={
+        props.fromEnd ? () => box.current?.scrollToEnd({ animated: false }) : undefined
+      }
+    >
+      <ApprovalTextParts parts={props.parts} monospace={props.monospace} />
+    </ScrollView>
+  );
+}
+
+function ApprovalTextParts(props: {
+  readonly parts: ReadonlyArray<ApprovalTextPart>;
+  readonly monospace: boolean;
+}) {
+  return (
+    <Text
+      selectable={props.monospace}
+      className={
+        props.monospace
+          ? "font-mono text-xs leading-5 text-foreground"
+          : "font-sans text-sm leading-normal text-foreground-secondary"
+      }
+    >
+      {props.parts.map((part, index) =>
+        part.named ? (
+          // Tinted only: a second font inside wrapped lines makes Android lay the text out shorter
+          // than it draws, which cuts off its last lines.
+          // oxlint-disable-next-line react/no-array-index-key -- parts never reorder and two may read alike
+          <Text key={index} className="text-warning-foreground">
+            {part.text}
+          </Text>
+        ) : (
+          part.text
+        ),
+      )}
+    </Text>
   );
 }

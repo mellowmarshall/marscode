@@ -8,8 +8,10 @@ import { cn } from "../../lib/utils";
 import {
   getCustomThemes,
   installCustomTheme,
+  isReservedThemeId,
   removeCustomTheme,
   renameTheme,
+  themeIdFromName,
   updateCustomTheme,
   type ThemeDefinition,
 } from "../../themePalette";
@@ -19,6 +21,7 @@ import {
   pairVsCodeThemes,
   parseThemeImport,
   resolveThemeLabelCollisions,
+  truncateThemeName,
 } from "../../vscodeThemeImport";
 import { Alert } from "../ui/alert";
 import { Button } from "../ui/button";
@@ -136,7 +139,7 @@ function ThemeJsonEditor({
         onScroll={syncScroll}
         placeholder={
           // oxlint-disable-next-line t3code/no-untranslated-copy -- example theme JSON
-          '{\n  "version": 1,\n  "name": "Aurora",\n  "appearance": "light",\n  "colors": { ... }\n}'
+          '{\n  "version": 1,\n  "name": "Rosewood",\n  "appearance": "light",\n  "colors": { ... }\n}'
         }
         spellCheck={false}
         value={value}
@@ -281,7 +284,7 @@ function ThemeImportBody({
     for (const file of files) {
       const oversized = describeOversizedThemeFile(file.size);
       if (oversized) {
-        failures.push(`${file.name}: too large`);
+        failures.push(`${file.name}: ${oversized}`);
         continue;
       }
       try {
@@ -362,9 +365,16 @@ function ThemeImportBody({
     preferredName?: string | null,
   ): ThemeDefinition => {
     // renameTheme leaves the collection behind: updating a collection replaces every theme in it.
-    if (preferredName && preferredName.toLowerCase() !== theme.label.toLowerCase()) {
-      const candidate = renameTheme(theme, preferredName.slice(0, 48));
-      if (!isThemeIdTaken(candidate.id)) return candidate;
+    if (preferredName) {
+      const name = truncateThemeName(preferredName).trimEnd();
+      if (
+        name &&
+        name.toLowerCase() !== theme.label.toLowerCase() &&
+        !isReservedThemeId(themeIdFromName(name))
+      ) {
+        const candidate = renameTheme(theme, name);
+        if (!isThemeIdTaken(candidate.id)) return candidate;
+      }
     }
     for (let copy = 1; copy < 100; copy += 1) {
       const candidate = renameTheme(theme, numberedThemeName(theme.label, ` (${copy})`));
@@ -405,6 +415,11 @@ function ThemeImportBody({
     setConflicts(null);
     if (failures.length > 0) setError([error, ...failures].filter(Boolean).join("; "));
     else if (!error) onClose();
+  };
+
+  const handleJsonChange = (nextJson: string) => {
+    setJson(nextJson);
+    setError(null);
   };
 
   const handleSubmit = () => {
@@ -497,7 +512,7 @@ function ThemeImportBody({
                 <T>Theme JSON</T>
               </label>
             </div>
-            <ThemeJsonEditor id="theme-json-editor" onChange={setJson} value={json} />
+            <ThemeJsonEditor id="theme-json-editor" onChange={handleJsonChange} value={json} />
           </div>
         );
         if (conflicts) {

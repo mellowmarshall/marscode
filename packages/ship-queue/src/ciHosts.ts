@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Canonical ci-hosts.json loader, schema validator, and toolchain version evaluator.
+// oxlint-disable effecttsgo/node-builtin-import -- Canonical ci-hosts.json loader, schema validator, and toolchain version evaluator.
 import * as NodeFS from "node:fs";
 import { DEFAULT_REMOTE_DATA_ROOT } from "./dataRootPolicy.ts";
 import * as NodeOS from "node:os";

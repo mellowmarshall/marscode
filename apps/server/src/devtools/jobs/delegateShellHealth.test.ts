@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off abortControllerInEffect:off - Real process-table tests for delegate shell health, load, and idle detection (#138).
+// oxlint-disable effecttsgo/node-builtin-import -- Real process-table tests for delegate shell health, load, and idle detection (#138).
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 

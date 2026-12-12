@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Standalone `marscode-host-guard` CLI entry point dispatching all host guards.
+// oxlint-disable effecttsgo/node-builtin-import -- Standalone `marscode-host-guard` CLI entry point dispatching all host guards.
 import * as NodeFS from "node:fs";
 import { resolveGuardSocketPath } from "@t3tools/guard-protocol/client";
 

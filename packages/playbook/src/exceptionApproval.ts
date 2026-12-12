@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Reads git's index and HEAD tree and the worktree to place an exception's file.
+// oxlint-disable effecttsgo/node-builtin-import -- Reads git's index and HEAD tree and the worktree to place an exception's file.
 /**
  * Whether an issue-backed size exception (§1.3) passes without the owner: its subject is one
  * tracked regular file at HEAD, and its issue is an open issue of this same repository. Every

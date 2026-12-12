@@ -1,4 +1,3 @@
-// @effect-diagnostics globalDate:off - Pure O(n) log line extractors and bounded min-max series ring buffer.
 import type { GenericProgressMatch } from "./progressExtractor.ts";
 import { isSafeMetricKey, type JobLogFormat, type JobMetricPoint } from "./types.ts";
 

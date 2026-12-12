@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Tests for marscode-sync generic HTTPS update-feed publisher and planning.
+// oxlint-disable effecttsgo/node-builtin-import -- Tests for marscode-sync generic HTTPS update-feed publisher and planning.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

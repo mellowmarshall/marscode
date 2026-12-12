@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - A clone's worktrees as the idle sweep reads them: which branch each holds, whether it holds work, and its removal.
+// oxlint-disable effecttsgo/node-builtin-import -- A clone's worktrees as the idle sweep reads them: which branch each holds, whether it holds work, and its removal.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 

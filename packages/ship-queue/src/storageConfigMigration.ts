@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - The host's storage config (`owner`, roots) moves once from the legacy queue's path to MarsCode's host overlay, ~/.local/lib/marscode/storage.json.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- The host's storage config (`owner`, roots) moves once from the legacy queue's path to MarsCode's host overlay, ~/.local/lib/marscode/storage.json.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

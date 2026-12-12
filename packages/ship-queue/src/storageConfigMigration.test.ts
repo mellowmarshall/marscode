@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - The storage config's one-time move to MarsCode's host overlay, under a temporary HOME.
+// oxlint-disable effecttsgo/node-builtin-import -- The storage config's one-time move to MarsCode's host overlay, under a temporary HOME.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Hands a real file on disk to a real desktop browser and serves a local service worker.
+// oxlint-disable effecttsgo/node-builtin-import -- Hands a real file on disk to a real desktop browser and serves a local service worker.
 import * as NodeFS from "node:fs";
 import * as NodeHttp from "node:http";
 import type * as NodeNet from "node:net";

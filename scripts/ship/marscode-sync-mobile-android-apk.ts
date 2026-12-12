@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Standalone Android APK signing verification and HTTPS feed publisher runs without Effect/node_modules.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- Standalone Android APK signing verification and HTTPS feed publisher runs without Effect/node_modules.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeUtil from "node:util";

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Builds the CI host payload's CLI bundles from the exact synced commit, cached per commit.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- Builds the CI host payload's CLI bundles from the exact synced commit, cached per commit.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

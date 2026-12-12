@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Root command validation, grant formatting, and needs-root planning for CI hosts.
+// oxlint-disable effecttsgo/node-builtin-import -- Root command validation, grant formatting, and needs-root planning for CI hosts.
 import * as NodeCrypto from "node:crypto";
 
 const WORD_RE = /^[A-Za-z0-9._/:=+~-]+$/;

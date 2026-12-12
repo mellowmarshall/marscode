@@ -62,7 +62,7 @@ export function readDataPathsResult(
     return {
       ok: false,
       kind: "infra",
-      reason: `ci_host_missing_path host=${host} path=unprobed (${`${res.stderr}`.trim().split("\n").at(-1) ?? `exit ${res.exitCode}`})`,
+      reason: `ci_host_missing_path host=${host} path=unprobed (${res.stderr.trim().split("\n").at(-1) ?? `exit ${res.exitCode}`})`,
       lines: log,
     };
   }

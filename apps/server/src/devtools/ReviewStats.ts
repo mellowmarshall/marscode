@@ -1,4 +1,4 @@
-// @effect-diagnostics globalDate:off - Review Stats' server cache over @t3tools/playbook's stored records and live T3 review threads.
+// oxlint-disable effecttsgo/global-date -- Review Stats' server cache over @t3tools/playbook's stored records and live T3 review threads.
 import {
   collectReviewRecords,
   appendReviewStatRecord,

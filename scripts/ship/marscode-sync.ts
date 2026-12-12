@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// @effect-diagnostics nodeBuiltinImport:off - Standalone post-merge runner executes from extracted base tree without Effect/node_modules.
+// oxlint-disable effecttsgo/node-builtin-import -- Standalone post-merge runner executes from extracted base tree without Effect/node_modules.
 // Unified MarsCode post-merge & manual local deploy runner:
 // reuses one locked warm worktree and diff-gates all 7 local binaries + MarsCode-main.AppImage.
 import * as NodeFS from "node:fs";

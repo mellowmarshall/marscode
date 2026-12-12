@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Builds this host's fleet node state for the console, ship-queue routing, and peer links.
+// oxlint-disable effecttsgo/global-date -- Builds this host's fleet node state for the console, ship-queue routing, and peer links.
 import * as NodeOS from "node:os";
 
 import { redactPeerServerItem, redactPeerSessions } from "./FleetPeerWire.ts";

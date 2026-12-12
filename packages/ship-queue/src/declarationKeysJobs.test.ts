@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Declaration keys the legacy queue ran, run in real jobs over temporary git repositories: unknown keys, preconditions, resolvers, pre-cleanup, cleanup words, the failure summary, and the CI run judge.
+// oxlint-disable effecttsgo/node-builtin-import -- Declaration keys the legacy queue ran, run in real jobs over temporary git repositories: unknown keys, preconditions, resolvers, pre-cleanup, cleanup words, the failure summary, and the CI run judge.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

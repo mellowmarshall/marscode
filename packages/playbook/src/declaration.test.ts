@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Declaration loader tests over real temp checkouts.
+// oxlint-disable effecttsgo/node-builtin-import -- Declaration loader tests over real temp checkouts.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 

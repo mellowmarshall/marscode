@@ -4,6 +4,8 @@ import {
   type ThemeAppearance,
   type ThemeColors,
 } from "./themePalettes.ts";
+import { GENERIC_MIME_TYPES } from "./image.ts";
+import { graphemeCutIndex } from "./String.ts";
 import {
   CONTAIN_SCROLL_FRAGMENT_KEY,
   FILE_PREVIEW_RESTORE_SCROLL_METHOD,
@@ -99,9 +101,9 @@ export function htmlRenderReferencesEqual(left: HtmlRenderReference, right: Html
 // Use the taller neighboring measurement because breakpoints can select either height.
 function measuredHeight(heights: NonNullable<HtmlRenderReference["heights"]>, width: number) {
   const above = heights.findIndex(([measuredWidth]) => measuredWidth >= width);
-  const high = above === -1 ? heights.length - 1 : above;
-  const low = heights[high]![0] === width ? high : Math.max(0, high - 1);
-  return Math.max(heights[low]![1], heights[high]![1]);
+  if (above === -1) return heights[heights.length - 1]![1];
+  const low = heights[above]![0] === width ? above : Math.max(0, above - 1);
+  return Math.max(heights[low]![1], heights[above]![1]);
 }
 
 /**
@@ -138,6 +140,7 @@ export function htmlRenderFileName(title: string) {
     .replace(/\s+/g, " ")
     .trim()
     .slice(0, 120)
+    .replace(/\p{Surrogate}$/u, "")
     .trim();
   return `${name || "Page"}.html`;
 }
@@ -185,6 +188,41 @@ const FIXED_COLORS = {
   },
 } as const;
 
+type Rgb = readonly [number, number, number];
+
+function parseHexColor(color: string): Rgb | undefined {
+  if (!/^#[0-9a-f]{6}$/iu.test(color)) return undefined;
+  const channel = (offset: number) => Number.parseInt(color.slice(offset, offset + 2), 16);
+  return [channel(1), channel(3), channel(5)];
+}
+
+function luminance(rgb: Rgb): number {
+  const [r, g, b] = rgb.map((value) => {
+    const scaled = value / 255;
+    return scaled <= 0.04045 ? scaled / 12.92 : ((scaled + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
+}
+
+function contrastRatio(a: Rgb, b: Rgb): number {
+  const [first, second] = [luminance(a), luminance(b)];
+  return (Math.max(first, second) + 0.05) / (Math.min(first, second) + 0.05);
+}
+
+/** Moves `color` toward white or black until lines drawn with it reach WCAG's 3:1 on `background`. */
+function graphicColorOn(color: string, background: string): string {
+  const ink = parseHexColor(color);
+  const paper = parseHexColor(background);
+  if (ink === undefined || paper === undefined || contrastRatio(ink, paper) >= 3) return color;
+  const target = contrastRatio([255, 255, 255], paper) >= contrastRatio([0, 0, 0], paper) ? 255 : 0;
+  let mixed = ink;
+  for (let step = 1; step <= 20 && contrastRatio(mixed, paper) < 3; step += 1) {
+    const toward = (value: number) => Math.round(value + ((target - value) * step) / 20);
+    mixed = [toward(ink[0]), toward(ink[1]), toward(ink[2])];
+  }
+  return `#${mixed.map((value) => value.toString(16).padStart(2, "0")).join("")}`;
+}
+
 export interface HtmlRenderThemeOptions {
   readonly scale?: number | undefined;
   readonly baseFontSizePx?: number | undefined;
@@ -218,6 +256,7 @@ export function htmlRenderTheme(
   options: HtmlRenderThemeOptions = {},
 ): HtmlRenderTheme {
   const fixed = FIXED_COLORS[appearance];
+  const accent = graphicColorOn(colors.accent, colors.canvas);
   return {
     appearance,
     variables: {
@@ -236,7 +275,7 @@ export function htmlRenderTheme(
       "--ring": colors.focus,
       "--primary": colors.messageAction,
       "--primary-foreground": colors.messageActionForeground,
-      "--accent": colors.accent,
+      "--accent": accent,
       "--accent-foreground": colors.accentForeground,
       "--accent-surface": colors.accentSurface,
       "--accent-surface-foreground": colors.accentSurfaceForeground,
@@ -252,7 +291,7 @@ export function htmlRenderTheme(
       "--info-foreground": fixed.infoForeground,
       "--code-background": colors.codeBackground,
       "--code-foreground": colors.codeForeground,
-      "--chart-1": colors.accent,
+      "--chart-1": accent,
       ...Object.fromEntries(fixed.chart.map((color, index) => [`--chart-${index + 2}`, color])),
       "--radius": "0.625rem",
       "--font-sans": fonts.sans,
@@ -274,12 +313,45 @@ export const HTML_RENDER_THEME_GUIDE = [
 ].join(" ");
 
 export const HTML_RENDER_LAYOUT_GUIDE = [
-  `Frame width is reply width (${HTML_RENDER_COLUMN_WIDTH}px desktop, about 360px phones), on the thread background.`,
+  `Frame width is reply width (${HTML_RENDER_COLUMN_WIDTH}px desktop, ~360px phones), on the thread background.`,
   "Leave html, body, and the outer element with no background color, no outer card, border, banner title, or side padding. This wins over any rule that sets a page background.",
-  "T3 adds an overridable 8px html gutter for selection rings and shadows. Use fluid widths within it.",
+  "T3 adds an overridable 8px html gutter for selection rings and shadows. Use fluid widths; wrap wide tables in overflow-x:auto divs.",
   "A box that needs its own background gets 16px padding and var(--radius) corners. Give charts fixed pixel heights.",
-  "Let content set the height. Do not use vh units or height:100% on html or body. Both are rejected or loop.",
+  "Let content set height; vh or height:100% on html/body is rejected or loops.",
 ].join(" ");
+
+export const HTML_RENDER_FULLSCREEN_PARAM = "t3-fullscreen";
+
+// Served with the fullscreen document so previously published pages get the bridge too.
+export const HTML_RENDER_ESCAPE_SCRIPT = `<script>
+if (window.parent !== window) {
+  window.addEventListener("keydown", (event) => {
+    if (!event.isTrusted || event.key !== "Escape" || event.isComposing || event.repeat ||
+        document.fullscreenElement || document.querySelector(":modal")) return;
+    // Register during capture to run after the page's existing bubble listeners.
+    const forward = (bubbled) => {
+      if (bubbled !== event || event.defaultPrevented || event.cancelBubble) return;
+      window.parent.postMessage({
+        jsonrpc: "2.0",
+        method: ${JSON.stringify(KEY_DOWN_METHOD)},
+        params: { key: event.key, code: event.code },
+      }, "*");
+    };
+    window.addEventListener("keydown", forward);
+    setTimeout(() => window.removeEventListener("keydown", forward));
+  }, true);
+}
+</script>`;
+
+// Opacity-zero layers still receive clicks (e.g. stacked cross-fade galleries); resolve the visible target in capture before page handlers mutate styles, then open after bubble if unhandled.
+const openImageListener = (post: (message: string) => string) =>
+  `window.addEventListener("click",function(e){var t=e.composedPath()[0],u,a,b,h=function(n){for(;n&&n.nodeType===1;n=n.parentElement||(n.getRootNode&&n.getRootNode().host))if(parseFloat(getComputedStyle(n).opacity)===0)return true;return false;};if(!e.isTrusted||e.defaultPrevented||e.button!==0||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey||!t||t.nodeType!==1||t.closest("a[href],button"))return;if(h(t)){if(t.closest("input,select,textarea,label")||(!e.detail&&!e.clientX&&!e.clientY))return;var r=t.getRootNode&&t.getRootNode().elementsFromPoint?t.getRootNode():document,f=function(d){return d.elementsFromPoint?d.elementsFromPoint(e.clientX,e.clientY).find(function(n){return !h(n);}):null;};t=f(r)||(r!==document?f(document):null);}if(!t||t.tagName!=="IMG"||t.closest("a[href],button"))return;u=t.currentSrc||t.src;if(!u)return;a=t.alt||t.title||"";b=function(v){if(v!==e)return;window.removeEventListener("click",b);if(e.defaultPrevented)return;var g=[],i=-1;Array.prototype.forEach.call(document.images,function(m){var s=m.currentSrc||m.src;if(!s||m.closest("a[href],button"))return;if(m===t)i=g.length;g.push({src:s,name:m.alt||m.title||""});});${post(`{jsonrpc:"2.0",method:${JSON.stringify(OPEN_IMAGE_METHOD)},params:{src:u,name:a,images:g,index:i}}`)};};window.addEventListener("click",b);setTimeout(function(){window.removeEventListener("click",b);});},true);`;
+
+/**
+ * A native WebView loads the render as its top page, where the bootstrap's frame bridge stays off.
+ * Inject this there and read its messages with `readHtmlRenderImageRequest`.
+ */
+export const HTML_RENDER_NATIVE_OPEN_IMAGE_SCRIPT = `(function(){${openImageListener((message) => `window.ReactNativeWebView.postMessage(JSON.stringify(${message}))`)}})();true;`;
 
 export function readHtmlRenderContentHeight(data: unknown): number | undefined {
   if (typeof data !== "object" || data === null) return undefined;
@@ -316,13 +388,27 @@ interface HtmlRenderImage {
   readonly name: string;
 }
 
+function isHtmlRenderImageSource(src: string): boolean {
+  if (/^https?:\/\//i.test(src)) return true;
+  if (!/^data:/i.test(src)) return false;
+  const end = src.search(/[;,]/);
+  if (end < 0) return false;
+  // Browsers sniff the bytes of untyped or generic data URLs, so the page renders them.
+  const mimeType = src.slice(5, end).trim().toLowerCase();
+  return mimeType.startsWith("image/") || mimeType === "" || GENERIC_MIME_TYPES.has(mimeType);
+}
+
 function readHtmlRenderImage(src: unknown, name: unknown): HtmlRenderImage | undefined {
-  if (typeof src !== "string" || !/^(?:https?:\/\/|data:image\/)/i.test(src)) return undefined;
+  if (typeof src !== "string" || !isHtmlRenderImageSource(src)) return undefined;
   const trimmed = typeof name === "string" ? name.trim() : "";
-  // The page sends any alt text; never end the label on half an emoji.
-  const last = trimmed.charCodeAt(HTML_RENDER_MAX_TITLE_LENGTH - 1);
-  const end = HTML_RENDER_MAX_TITLE_LENGTH - (last >= 0xd800 && last <= 0xdbff ? 1 : 0);
-  const label = trimmed.slice(0, end);
+  // The page sends any alt text; never end the label inside a grapheme cluster.
+  const characters = Array.from(trimmed);
+  let end = 0;
+  for (let units = 0; end < characters.length; end++) {
+    units += characters[end]!.length;
+    if (units > HTML_RENDER_MAX_TITLE_LENGTH) break;
+  }
+  const label = characters.slice(0, graphemeCutIndex(characters, end)).join("");
   return { src, name: label || "Image" };
 }
 
@@ -425,7 +511,9 @@ export function htmlRenderThemeMessage(theme: HtmlRenderTheme) {
 }
 
 export function injectHtmlRenderBootstrap(html: string): string {
-  const scan = blankNonMarkup(html);
+  const scan = blankNonMarkup(
+    html.replace(/<!---?>|--!>/g, (delimiter) => "-->".padStart(delimiter.length)),
+  );
   const markup = bootstrapMarkup(
     scan,
     htmlRenderTheme(T3_CODE_DARK_THEME_COLORS, "dark"),

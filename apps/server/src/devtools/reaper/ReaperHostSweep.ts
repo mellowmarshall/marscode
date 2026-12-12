@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off - The reaper's file sweeps, run only on a trusted live-process scan.
 import type { ReaperPolicyRule } from "../ReaperPolicyToml.ts";
 import type { GitTracksFiles } from "../ReaperRulePathChecks.ts";
 import type { StorageManifest } from "../StorageManifest.ts";

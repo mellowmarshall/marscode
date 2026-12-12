@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Real git worktree tests for Playbook Primitives Index (PLAYBOOK §4.3 & §12).
+// oxlint-disable effecttsgo/node-builtin-import -- Real git worktree tests for Playbook Primitives Index (PLAYBOOK §4.3 & §12).
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";

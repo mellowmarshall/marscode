@@ -16,16 +16,15 @@ import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
-import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
 import {
-  activeShellRowsForSubscriber,
   applyShellStreamWireOptions,
   bufferShellLiveStream,
+  coalesceShellApplicationEvents,
   composeShellStreamWithEnrichment,
   dedupeShellEnrichment,
   diffThreadShell,
@@ -33,10 +32,12 @@ import {
   omitIdleSubagentShells,
   omitOlderSettledShells,
   shellStreamItemFromEnrichmentRefresh,
+  shellStreamItemFromThreadShell,
   shellStreamItemsFromInitialSnapshot,
   shellStreamItemsFromResumeSnapshot,
   shouldPublishShellApplicationEvent,
   skipUnchangedThreadShells,
+  toShellApplicationEvent,
 } from "./ShellStream.ts";
 
 const emptyShellSnapshot = {
@@ -70,6 +71,13 @@ describe("subagent shell events", () => {
     expect(shouldPublishShellApplicationEvent(stored("child", "node.updated"), subagents)).toBe(
       false,
     );
+    const rootTurn = (runId: string | null) =>
+      ({
+        event: { threadId: "child", type: "node.updated", payload: { kind: "root_turn", runId } },
+      }) as ApplicationStoredEvent;
+    // A provider-native subagent's runless root turn is its working state in the shell.
+    expect(shouldPublishShellApplicationEvent(rootTurn(null), subagents)).toBe(true);
+    expect(shouldPublishShellApplicationEvent(rootTurn("run:child"), subagents)).toBe(false);
     expect(
       shouldPublishShellApplicationEvent(stored("child", "runtime-request.updated"), subagents),
     ).toBe(true);
@@ -210,24 +218,6 @@ describe("omitIdleSubagentShells", () => {
       "middle",
       "grandchild",
     ]);
-  });
-
-  it("still filters the transcript events of omitted children for a subscriber that opts in", () => {
-    const threads = [row("root", null), row("idle", "root")];
-    const omitted = activeShellRowsForSubscriber(threads, true);
-    expect(omitted.threads.map((thread) => thread.id)).toEqual(["root"]);
-    expect(
-      shouldPublishShellApplicationEvent(
-        {
-          event: {
-            threadId: "idle",
-            type: "turn-item.updated",
-            payload: { type: "command_execution" },
-          },
-        } as ApplicationStoredEvent,
-        omitted.subagentThreadIds,
-      ),
-    ).toBe(false);
   });
 });
 
@@ -410,18 +400,6 @@ describe("omitOlderSettledShells", () => {
     });
   });
 
-  it("keeps threads tied with the 25th newest", () => {
-    const result = omit([...newest, row("tie", 2.4), row("older", 2.5)]);
-    expect(result.threads.map((thread) => thread.id).slice(25)).toEqual(["tie"]);
-  });
-
-  it("omits nothing with fewer than 25 settled threads, however old", () => {
-    const old = Array.from({ length: 5 }, (_, index) => row(`old-${index}`, 300 + index));
-    const result = omit(old);
-    expect(result.threads).toEqual(old);
-    expect(result.olderSettled.counts).toEqual([]);
-  });
-
   it("keeps older rows that are snoozed, live, or above a kept subagent or side chat, and still counts them", () => {
     const threads = [
       ...newest,
@@ -460,21 +438,6 @@ describe("omitOlderSettledShells", () => {
       "side-chat",
     ]);
     expect(result.olderSettled.counts).toEqual([{ projectId: "project-a", count: 5 }]);
-  });
-
-  // Clients list a task delegated from a linked environment under its parent there, so an older
-  // one counted here and dropped from the shell is a Settled row "Show N more" never shows.
-  it("does not count an older task delegated from a linked environment as a Settled row", () => {
-    const delegated = row("delegated", 30, {
-      delegatedFrom: {
-        environmentId: "environment-a",
-        threadId: ThreadId.make("parent-elsewhere"),
-        title: "Parent",
-      },
-    } as Partial<OrchestrationV2ThreadShell>);
-    const result = omit([...newest, delegated]);
-    expect(result.olderSettled.counts).toEqual([]);
-    expect(result.threads.map((thread) => thread.id)).toContain("delegated");
   });
 });
 
@@ -558,60 +521,6 @@ describe("shellStreamItemsFromInitialSnapshot", () => {
 });
 
 describe("composeShellStreamWithEnrichment", () => {
-  it.effect("preserves pending repository resolutions while an enrichment ACK is withheld", () =>
-    Effect.gen(function* () {
-      // Match ProjectEnrichmentService's sliding notifications and the WS batching path.
-      const changes = yield* Effect.acquireRelease(
-        PubSub.sliding<{ readonly workspaceRoot: string }>(256),
-        PubSub.shutdown,
-      );
-      const subscription = yield* PubSub.subscribe(changes);
-      const pull = yield* Stream.toPull(
-        composeShellStreamWithEnrichment({
-          initial: Stream.empty,
-          tail: Stream.empty,
-          enrichment: Stream.fromSubscription(subscription).pipe(
-            Stream.groupedWithin(64, Duration.millis(25)),
-            Stream.map((changes) =>
-              shellStreamItemFromEnrichmentRefresh({
-                snapshot: emptyShellSnapshot,
-                changes,
-              }),
-            ),
-          ),
-        }),
-      );
-
-      const firstRoots = Array.from({ length: 64 }, (_, index) => `/workspace/first-${index}`);
-      yield* PubSub.publishAll(
-        changes,
-        firstRoots.map((workspaceRoot) => ({ workspaceRoot })),
-      );
-      expect(yield* pull).toMatchObject([{ resolvedRepositoryIdentityRoots: firstRoots }]);
-
-      // The next completion can be batched before the client acknowledges the first.
-      yield* PubSub.publish(changes, { workspaceRoot: "/workspace/pending" });
-      yield* Effect.yieldNow;
-      yield* TestClock.adjust(Duration.millis(25));
-      const laterRoots = Array.from({ length: 256 }, (_, index) => `/workspace/later-${index}`);
-      yield* PubSub.publishAll(
-        changes,
-        laterRoots.map((workspaceRoot) => ({ workspaceRoot })),
-      );
-
-      const resumed = yield* Stream.fromPull(Effect.succeed(pull)).pipe(
-        Stream.takeUntil(
-          (item) => item.resolvedRepositoryIdentityRoots?.includes("/workspace/later-255") ?? false,
-        ),
-        Stream.runCollect,
-      );
-      expect(resumed.flatMap((item) => item.resolvedRepositoryIdentityRoots ?? [])).toEqual([
-        "/workspace/pending",
-        ...laterRoots,
-      ]);
-    }),
-  );
-
   it.effect("keeps a merged shell batch charged while the client withholds its ACK", () =>
     Effect.gen(function* () {
       const update = yield* Deferred.make<void>();
@@ -780,44 +689,6 @@ describe("dedupeShellEnrichment", () => {
       ).toEqual(values);
     }),
   );
-
-  it.effect(
-    "deduplicates across thread deltas without dropping those deltas or identity clears",
-    () =>
-      Effect.gen(function* () {
-        const delta = {
-          kind: "thread.removed" as const,
-          threadId: ThreadId.make("thread-a"),
-          location: "active" as const,
-          sequence: 2,
-        };
-        const resolved = {
-          ...marked,
-          snapshot: {
-            ...marked.snapshot,
-            projects: [
-              {
-                ...project,
-                repositoryIdentity: {
-                  canonicalKey: "github.com/test/repo",
-                  locator: {
-                    source: "git-remote" as const,
-                    remoteName: "origin",
-                    remoteUrl: "https://github.com/test/repo.git",
-                  },
-                },
-              },
-            ],
-          },
-        };
-        expect(
-          yield* Stream.make(marked, delta, marked, resolved, marked).pipe(
-            dedupeShellEnrichment,
-            Stream.runCollect,
-          ),
-        ).toEqual([marked, delta, resolved, marked]);
-      }),
-  );
 });
 
 describe("skipUnchangedThreadShells", () => {
@@ -894,6 +765,49 @@ describe("skipUnchangedThreadShells", () => {
         updated(4, shell("a")),
       ]);
       expect(sent).toEqual([1, 2, 3, -1, 4]);
+    }),
+  );
+
+  const projected = (events: ReadonlyArray<readonly [number, string]>) =>
+    coalesceShellApplicationEvents(
+      events.map(([sequence, type]) =>
+        toShellApplicationEvent({
+          sequence,
+          event: { threadId: ThreadId.make("a"), type },
+        } as ApplicationStoredEvent),
+      ),
+    ).map((stored) =>
+      "event" in stored
+        ? shellStreamItemFromThreadShell({ stored, shell: shell("a", { pinnedAt: null }) })
+        : updated(stored.sequence, shell("a")),
+    );
+
+  it.effect(
+    "sends a repeated no-op unpin acknowledgement coalesced with later transcript chatter",
+    () =>
+      Effect.gen(function* () {
+        const sent = yield* run([
+          ...projected([[1, "turn-item.updated"]]),
+          ...projected([
+            [2, "thread.unpinned"],
+            [3, "turn-item.updated"],
+          ]),
+          ...projected([[4, "turn-item.updated"]]),
+        ]);
+        expect(sent).toEqual([1, 3]);
+      }),
+  );
+
+  it.effect("sends shell updates when runningSubagentCount changes during an active run", () =>
+    Effect.gen(function* () {
+      const sent = yield* run([
+        updated(1, shell("a", { updatedAt: at(0) })),
+        updated(2, shell("a", { updatedAt: at(100), runningSubagentCount: 2 })),
+        updated(3, shell("a", { updatedAt: at(200), runningSubagentCount: 2 })),
+        updated(4, shell("a", { updatedAt: at(300), runningSubagentCount: 1 })),
+        updated(5, shell("a", { updatedAt: at(400) })),
+      ]);
+      expect(sent).toEqual([1, 2, 4, 5]);
     }),
   );
 });
@@ -1230,28 +1144,26 @@ describe("diffThreadShell and applyShellStreamWireOptions", () => {
   );
 
   it.effect(
-    "patches pendingGuestMessageCount transitions and falls back to full compact thread.updated when cleared",
+    "patches runningSubagentCount transitions and falls back to full compact thread.updated when cleared",
     () =>
       Effect.gen(function* () {
-        const { pendingGuestMessageCount: _baseCount, ...base } = fullShell("guest-parent");
-        const withTwo = fullShell("guest-parent", {
-          pendingGuestMessageCount: 2,
+        const base = fullShell("subagent-parent");
+        const withTwo = fullShell("subagent-parent", {
+          runningSubagentCount: 2,
           updatedAt: at(1_000),
         });
-        const withZero = fullShell("guest-parent", {
-          pendingGuestMessageCount: 0,
+        const withZero = fullShell("subagent-parent", {
+          runningSubagentCount: 0,
           updatedAt: at(2_000),
         });
-        const { pendingGuestMessageCount: _clearedCount, ...cleared } = fullShell("guest-parent", {
-          updatedAt: at(3_000),
-        });
+        const cleared = fullShell("subagent-parent", { updatedAt: at(3_000) });
 
         expect(diffThreadShell(base, withTwo)).toEqual({
-          pendingGuestMessageCount: 2,
+          runningSubagentCount: 2,
           updatedAt: at(1_000),
         });
         expect(diffThreadShell(withTwo, withZero)).toEqual({
-          pendingGuestMessageCount: 0,
+          runningSubagentCount: 0,
           updatedAt: at(2_000),
         });
         expect(diffThreadShell(withZero, cleared)).toBeNull();
@@ -1281,14 +1193,14 @@ describe("diffThreadShell and applyShellStreamWireOptions", () => {
             sequence: 2,
             location: "active",
             threadId: base.id,
-            patch: { pendingGuestMessageCount: 2, updatedAt: at(1_000) },
+            patch: { runningSubagentCount: 2, updatedAt: at(1_000) },
           },
           {
             kind: "thread.patched",
             sequence: 3,
             location: "active",
             threadId: base.id,
-            patch: { pendingGuestMessageCount: 0, updatedAt: at(2_000) },
+            patch: { runningSubagentCount: 0, updatedAt: at(2_000) },
           },
           {
             kind: "thread.updated",

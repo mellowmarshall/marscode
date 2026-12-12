@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Real temp git repositories for the playbook engine's tests.
+// oxlint-disable effecttsgo/node-builtin-import -- Real temp git repositories for the playbook engine's tests.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";

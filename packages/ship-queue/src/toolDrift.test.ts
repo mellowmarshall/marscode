@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Behavioral tests for eligible-host tool drift detection, single-host stranding, bounded non-root convergence, and CLI subcommands.
+// oxlint-disable effecttsgo/node-builtin-import -- Behavioral tests for eligible-host tool drift detection, single-host stranding, bounded non-root convergence, and CLI subcommands.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

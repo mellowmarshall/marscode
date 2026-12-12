@@ -30,12 +30,11 @@
     "build:desktop": "vp run --filter @t3tools/desktop --filter t3 build",
     "build:desktop:bundle": "vp run --filter @t3tools/desktop build:bundle",
     "build:resource-monitor": "cargo build --locked --release --manifest-path native/resource-monitor/Cargo.toml",
-    "typecheck": "vp run -r --cache --concurrency-limit 4 typecheck",
-    "tc": "vp run -r --cache --concurrency-limit 4 typecheck",
+    "check": "vp run --filter @t3tools/marketing typecheck && effect-tsgo vp check",
     "check:changed": "node scripts/check-changed.ts",
-    "report:renders": "node scripts/render-metrics.ts",
-    "report:server": "node scripts/server-metrics.ts",
-    "lint": "vp lint --report-unused-disable-directives",
+    "report:server": "node scripts/metrics/server/server-metrics.ts",
+    "report:client": "node scripts/metrics/web/client-metrics.ts",
+    "report:wire": "node scripts/metrics/wire/wire-metrics.ts",
     "i18n:untranslated": "node scripts/i18n-untranslated.ts",
     "knip": "knip --preprocessor ./scripts/knip-schemas.ts",
     "knip:check": "node scripts/knip-check.ts",
@@ -44,13 +43,13 @@
     "mobile:install": "node scripts/mobile-native-client.ts ensure",
     "mobile:audit": "node scripts/mobile-audit.ts",
     "mobile:behavior": "node scripts/mobile-behavior.ts",
+    "mobile:metrics": "node scripts/metrics/mobile/mobile-metrics.ts",
     "mobile:e2e": "node scripts/mobile-e2e.ts",
     "scenarios": "vp run --filter @t3tools/scripts scenarios",
     "scenarios:prove": "node scripts/prove-scenario.ts",
     "test": "vp run -r test",
     "bench": "vp run -r bench",
     "test:cached": "node scripts/test-cached.ts",
-    "test:perf:v2-wire": "vp test run apps/server/src/orchestration-v2/WireProjection.test.ts apps/server/src/orchestration-v2/threadHistoryPaging.test.ts apps/server/src/orchestration-v2/ThreadStream.test.ts apps/server/src/orchestration-v2/ThreadTransportPerformance.test.ts apps/server/src/orchestration-v2/ShellStream.test.ts apps/server/src/orchestration-v2/CommandPolicy.test.ts apps/server/src/orchestration-v2/runtimeLayer.test.ts apps/server/src/ws.test.ts packages/contracts/src/orchestrationV2.test.ts packages/client-runtime/src/operations/commands.test.ts packages/client-runtime/src/operations/commands.performance.test.ts packages/client-runtime/src/state/boundedThreadSnapshotHttp.test.ts packages/client-runtime/src/state/threadHistoryController.test.ts packages/client-runtime/src/state/threadHistoryMerge.test.ts packages/client-runtime/src/state/threads-sync.test.ts packages/client-runtime/src/state/shellReducer.test.ts",
     "test:resource-monitor": "cargo test --locked --manifest-path native/resource-monitor/Cargo.toml",
     "fmt": "vp fmt",
     "fmt:check": "vp fmt --check",
@@ -70,7 +69,7 @@
   },
   "devDependencies": {
     "@coderabbitai/config": "1.2.0",
-    "@effect/tsgo": "0.67.1",
+    "@effect/tsgo": "0.76.2",
     "@shadcn/lint": "0.1.5",
     "@types/node": "catalog:",
     "knip": "6.53.0",
@@ -79,5 +78,5 @@
   "engines": {
     "node": "26.14.0"
   },
-  "packageManager": "pnpm@12.14.0"
+  "packageManager": "pnpm@12.26.0"
 }

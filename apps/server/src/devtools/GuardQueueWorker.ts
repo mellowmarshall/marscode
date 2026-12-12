@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off - Binds a trusted ship-queue worker's grant check to one job record's thread, worktree, branch, and digest.
 import { computeOsvWaiverKey, normalizeRepoSlug } from "@t3tools/guard-protocol/digests";
 import type { GuardBundleSpec } from "@t3tools/guard-protocol/protocol";
 import {

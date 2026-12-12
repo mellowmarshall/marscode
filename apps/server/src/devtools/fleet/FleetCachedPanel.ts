@@ -1,5 +1,3 @@
-// @effect-diagnostics globalDate:off - Stale-while-revalidate holder for slow native fleet panels (worktrees).
-
 /**
  * Holds the latest value of a slow panel reader. `read` waits for the first load; `peek`
  * never waits. Both return the held value and start one background refresh once it is

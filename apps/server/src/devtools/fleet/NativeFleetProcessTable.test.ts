@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Runs the real host `ps` scan through NativeFleetService.
+// oxlint-disable effecttsgo/node-builtin-import -- Runs the real host `ps` scan through NativeFleetService.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

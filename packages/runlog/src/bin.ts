@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// @effect-diagnostics nodeBuiltinImport:off - headless `runlog` entry point (node or a `vp pack` bundle).
 import { runRunlogCli } from "./cli.ts";
 
 // A reader that closed runlog's stdout ends it as it ended the original: exit 120.

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Temporary-HOME tests for the MarsCode config-home loader and its one-time migration, local and remote (real sh).
+// oxlint-disable effecttsgo/node-builtin-import -- Temporary-HOME tests for the MarsCode config-home loader and its one-time migration, local and remote (real sh).
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";

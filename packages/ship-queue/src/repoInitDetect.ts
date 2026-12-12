@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - What `ship-queue init` reads from a repository and this host: its GitHub slug, CI entry, and lanes' root.
+// oxlint-disable effecttsgo/node-builtin-import -- What `ship-queue init` reads from a repository and this host: its GitHub slug, CI entry, and lanes' root.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

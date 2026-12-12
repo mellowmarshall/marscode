@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Native local host telemetry sampler composing T3 HostResources + disk/GPU/load/uptime/history.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- Native local host telemetry sampler composing T3 HostResources + disk/GPU/load/uptime/history.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";

@@ -25,6 +25,8 @@ import * as Effect from "effect/Effect";
 import { derive } from "./IdAllocator.ts";
 import { isOrchestrationV2WorkActive, latestProviderTurnForAttempt } from "@t3tools/contracts";
 
+const titleGraphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
 function trimmed(value: string | null | undefined): string | undefined {
   const result = value?.trim();
   return result && result.length > 0 ? result : undefined;
@@ -41,13 +43,12 @@ export function subagentThreadTitle(input: {
     return `${input.parentTitle} subagent ${input.ordinal}`;
   }
   if (detail.length <= 72) return detail;
-  let end = 69;
-  const previous = detail.charCodeAt(end - 1);
-  const next = detail.charCodeAt(end);
-  if (previous >= 0xd800 && previous <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) {
-    end -= 1;
+  let prefix = "";
+  for (const { segment } of titleGraphemes.segment(detail)) {
+    if (prefix.length + segment.length > 69) break;
+    prefix += segment;
   }
-  return `${detail.slice(0, end)}...`;
+  return `${prefix}...`;
 }
 
 export function makeSubagentChildThread(input: {
@@ -63,7 +64,13 @@ export function makeSubagentChildThread(input: {
   readonly creationSource: OrchestrationV2CreationSource;
 }): OrchestrationV2AppThread {
   // The remote parent delegated the parent thread, not its subagents.
-  const { delegatedFrom: _delegatedFrom, issues: _issues, ...inherited } = input.parentThread;
+  // Nor does a subagent take part in its parent's move.
+  const {
+    delegatedFrom: _delegatedFrom,
+    issues: _issues,
+    handoff: _handoff,
+    ...inherited
+  } = input.parentThread;
   return {
     ...inherited,
     createdBy: input.createdBy,
@@ -182,6 +189,7 @@ export function makeSubagentConversationArtifacts(input: {
 
 const THINKING_LEVEL_SUFFIXES = new Set(["minimal", "low", "medium", "high", "xhigh", "max"]);
 
+/** Some agents (e.g. Antigravity) report the model ID with its thinking level appended. */
 function reportsRequestedModel(requestedModel: string, executedModel: string): boolean {
   if (executedModel === requestedModel) return true;
   const prefix = `${requestedModel}-`;
@@ -231,6 +239,7 @@ export function subagentStopNotice(
       { readonly type: "system_notice" | "run_interrupt_result" }
     > =>
       ids.includes(item.id) &&
+      item.status !== "cancelled" &&
       (item.type === "system_notice" || item.type === "run_interrupt_result"),
   );
 }

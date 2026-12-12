@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Real filesystem tests for CargoWorktreeOverlay lifecycle, mount fallback, and ownership-based orphan cleanup.
+// oxlint-disable effecttsgo/node-builtin-import -- Real filesystem tests for CargoWorktreeOverlay lifecycle, mount fallback, and ownership-based orphan cleanup.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

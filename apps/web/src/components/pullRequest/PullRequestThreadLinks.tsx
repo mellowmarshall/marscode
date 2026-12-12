@@ -1,12 +1,12 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
-import { Tooltip, TooltipTrigger, TooltipPopup } from "../ui/tooltip";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { visibleLinkedThreads } from "@t3tools/client-runtime/state/threads";
 import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId, PullRequestRef, ScopedThreadRef, ThreadId } from "@t3tools/contracts";
 import { MessageSquareIcon } from "lucide-react";
-import { Select, msg, T, useGT, plural, select, part } from "gt-react";
+import { Select, msg, T, useGT, select, plural, part } from "gt-react";
 import { useState } from "react";
 
 import { m } from "~/i18n/messages";
@@ -107,10 +107,24 @@ function EnabledPullRequestThreadLinks({
         type: "error",
         title: remove
           ? m(
-              msg`Could not unlink the ${select({ term }, { mr: "merge request", cr: "change request", other: "pull request" })}`,
+              msg`Could not unlink the ${select(
+                { term },
+                {
+                  mr: "merge request",
+                  cr: "change request",
+                  other: "pull request",
+                },
+              )}`,
             )
           : m(
-              msg`Could not link the ${select({ term }, { mr: "merge request", cr: "change request", other: "pull request" })}`,
+              msg`Could not link the ${select(
+                { term },
+                {
+                  mr: "merge request",
+                  cr: "change request",
+                  other: "pull request",
+                },
+              )}`,
             ),
         description: thrownErrorMessage(error, m) ?? String(error),
       });
@@ -137,36 +151,38 @@ function EnabledPullRequestThreadLinks({
   );
   const linkedThreadsLabel =
     linkedThreads.length > 0
-      ? gt`${plural({ count: linkedThreads.length }, { one: part`Linked from ${{ count: linkedThreads.length }} thread`, other: part`Linked from ${{ count: linkedThreads.length }} threads` })}`
+      ? gt`${plural(
+          { count: linkedThreads.length },
+          {
+            one: part`Linked from ${{ count: linkedThreads.length }} thread`,
+            other: part`Linked from ${{ count: linkedThreads.length }} threads`,
+          },
+        )}`
       : gt`Linked threads`;
   return (
     <>
       {display === "count" && (linkedThreads.length > 0 || relations.error !== null) ? (
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <Button
-                size="xs"
-                variant="ghost"
-                aria-label={linkedThreadsLabel}
-                onClick={() =>
-                  openCommandPalette({
-                    query: url,
-                    ...((relations.data ?? lastRelations) === null
-                      ? {}
-                      : { linkedThreads: { environmentId, threads: linkedThreads } }),
-                  })
-                }
-              >
-                <MessageSquareIcon aria-hidden className="size-3.5" />
-                <span aria-hidden>{linkedThreads.length || "?"}</span>
-              </Button>
-            }
-          />
-          <TooltipPopup>
-            {gt`${{ label: linkedThreadsLabel }}. Search in the command palette.`}
-          </TooltipPopup>
-        </Tooltip>
+        <SharedTooltipTrigger
+          render={
+            <Button
+              size="xs"
+              variant="ghost"
+              aria-label={linkedThreadsLabel}
+              onClick={() =>
+                openCommandPalette({
+                  query: url,
+                  ...((relations.data ?? lastRelations) === null
+                    ? {}
+                    : { linkedThreads: { environmentId, threads: linkedThreads } }),
+                })
+              }
+            >
+              <MessageSquareIcon aria-hidden className="size-3.5" />
+              <span aria-hidden>{linkedThreads.length || "?"}</span>
+            </Button>
+          }
+          label={gt`${{ label: linkedThreadsLabel }}. Search in the command palette.`}
+        />
       ) : null}
       {display === "menu-item" ? (
         <MenuItem

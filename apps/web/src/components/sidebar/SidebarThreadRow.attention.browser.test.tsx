@@ -17,6 +17,7 @@ import { render } from "../../../test/render";
 import { makeThreadFixture } from "../../test-fixtures";
 import { TooltipProvider } from "../ui/tooltip";
 import { SortableThreadRow } from "./SidebarThreadRow";
+import { DEFAULT_SIDEBAR_ROW_LAYOUT } from "./sidebarRowLayout";
 
 const ENV = EnvironmentId.make("env-local");
 
@@ -43,10 +44,12 @@ function Row(props: {
             hasPendingSecretRequest: props.secret,
           })}
           variant="card"
+          layout={DEFAULT_SIDEBAR_ROW_LAYOUT}
           variantAction="settle"
           settlementSupported
           snoozeSupported={false}
           pinningSupported={false}
+          multiplePullRequestsSupported={false}
           isPinned={false}
           dropVerb={null}
           dragOverPinned={false}

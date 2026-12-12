@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Which clones the idle sweep may read: repos a submit registered, owned by the host's owner, not exempt, whose default branch still declares their ship.
+// oxlint-disable effecttsgo/node-builtin-import -- Which clones the idle sweep may read: repos a submit registered, owned by the host's owner, not exempt, whose default branch still declares their ship.
 import * as NodeFS from "node:fs";
 
 import { parseGithubSlug } from "@t3tools/host-guards/repo-scope";

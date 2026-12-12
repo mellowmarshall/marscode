@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Push guard using real `git push --dry-run --porcelain` with fail-closed base protection.
+// oxlint-disable effecttsgo/node-builtin-import -- Push guard using real `git push --dry-run --porcelain` with fail-closed base protection.
 import * as NodeChildProcess from "node:child_process";
 
 import type { HostGuardsConfig } from "./hostConfig.ts";

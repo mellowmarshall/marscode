@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Shell heredoc stripping, POSIX word tokenization, command substitution extraction, and wrapper unwrapping.
+// oxlint-disable effecttsgo/node-builtin-import -- Shell heredoc stripping, POSIX word tokenization, command substitution extraction, and wrapper unwrapping.
 import * as NodePath from "node:path";
 
 const WRAPPERS: Readonly<Record<string, ReadonlySet<string>>> = {

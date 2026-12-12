@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Headless CLI on node:* builtins only.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- Headless CLI on node:* builtins only.
 /**
  * The `hygiene` command line (PLAYBOOK §16). Prints `<classId> <source>:<line> (<rule>)` per
  * finding and never the matched text. Exit 0 clean, 1 findings, 2 usage or invalid input.
@@ -48,7 +48,7 @@ const DEFAULT_IO: CliIo = {
   textGuard: probeTextGuard,
 };
 
-// @effect-diagnostics-next-line extendsNativeError:off - a plain CLI library; no Effect failure channel.
+// oxlint-disable-next-line effecttsgo/extends-native-error -- a plain CLI library; no Effect failure channel.
 class UsageError extends Error {}
 
 function flagValue(args: string[], name: string): string | undefined {

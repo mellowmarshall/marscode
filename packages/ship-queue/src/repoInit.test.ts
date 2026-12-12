@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - `ship-queue init` over real git repositories: the scaffold, its refusals, CI detection, the doctor, and the generated steps run as bash.
+// oxlint-disable effecttsgo/node-builtin-import -- `ship-queue init` over real git repositories: the scaffold, its refusals, CI detection, the doctor, and the generated steps run as bash.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";

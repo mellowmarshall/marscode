@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Verifies a peer process is the installed `ship-queue submit <worktree> <branch>` for one job.
+// oxlint-disable effecttsgo/node-builtin-import -- Verifies a peer process is the installed `ship-queue submit <worktree> <branch>` for one job.
 import * as NodeCrypto from "node:crypto";
 import * as NodePath from "node:path";
 

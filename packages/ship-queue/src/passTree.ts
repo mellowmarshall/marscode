@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - The pass-record key: a file tree less the excluded paths, the base's step scripts, and a clean checkout.
+// oxlint-disable effecttsgo/node-builtin-import -- The pass-record key: a file tree less the excluded paths, the base's step scripts, and a clean checkout.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";

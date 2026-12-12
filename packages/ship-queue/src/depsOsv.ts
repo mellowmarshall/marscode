@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - OSV vulnerability scanner runner, JSON parser, and base-vs-head diff helpers.
+// oxlint-disable effecttsgo/node-builtin-import -- OSV vulnerability scanner runner, JSON parser, and base-vs-head diff helpers.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

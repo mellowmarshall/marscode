@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Linux /proc PID ancestry and start-tick liveness checks for anchored deploy grants.
+// oxlint-disable effecttsgo/node-builtin-import -- Linux /proc PID ancestry and start-tick liveness checks for anchored deploy grants.
 import * as NodeFS from "node:fs";
 
 const MAX_ANCESTOR_HOPS = 64;

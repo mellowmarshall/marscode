@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Resolves a repo's origin/HEAD ship declaration, target env, and clean detached deploy worktree.
+// oxlint-disable effecttsgo/node-builtin-import -- Resolves a repo's origin/HEAD ship declaration, target env, and clean detached deploy worktree.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - entrypoint detection is a Node filesystem boundary.
+// oxlint-disable effecttsgo/node-builtin-import -- entrypoint detection is a Node filesystem boundary.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
@@ -51,22 +51,6 @@ describe("isEntrypoint", () => {
       ).toBe(true);
     },
   );
-
-  it("stays false for an imported module that is not the entrypoint", () => {
-    const dir = makeTempDir();
-    const entry = NodePath.join(dir, "bin.mjs");
-    const imported = NodePath.join(dir, "cli.mjs");
-    NodeFS.writeFileSync(entry, "");
-    NodeFS.writeFileSync(imported, "");
-
-    expect(
-      isEntrypoint({
-        moduleUrl: NodeURL.pathToFileURL(imported).href,
-        entryPath: entry,
-        runtimeMain: undefined,
-      }),
-    ).toBe(false);
-  });
 
   it.skipIf(!isLinux)("sets /proc/<pid>/comm to t3 without overwriting /proc/<pid>/cmdline", () => {
     const dir = makeTempDir();

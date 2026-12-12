@@ -1,4 +1,4 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off - Effect's symlink has no type argument, and Windows needs a junction to link without elevation.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Effect's symlink has no type argument, and Windows needs a junction to link without elevation.
 import * as NodeFSP from "node:fs/promises";
 
 import type { AntigravityAuthMethod, ProviderInstanceId } from "@t3tools/contracts";
@@ -35,6 +35,7 @@ const maxBrowserHelperLineLength =
   Math.max(ANTIGRAVITY_AUTH_BROWSER_MARKER.length, ANTIGRAVITY_AUTH_STDOUT_PREFIX.length) +
   maxAuthorizationUrlLength +
   2;
+const maxStdoutLineBytes = 16 * 1024 * 1024;
 const authPrefixBytes = new TextEncoder().encode(ANTIGRAVITY_AUTH_STDOUT_PREFIX);
 const decodeUrl = Schema.decodeUnknownEffect(Schema.URLFromString);
 const decodeBrowserHelperUrl = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.String));
@@ -180,16 +181,11 @@ export const ANTIGRAVITY_SIGN_IN_UNVERIFIED_MESSAGE =
 const CLI_LOG_NAME = /^acp-server-\d{8}_\d{6}-\d+\.log$/;
 const MAX_CLI_LOG_BYTES = 4 * 1024 * 1024;
 
-/**
- * The 1.5 CLI answers `authenticate` identically for no sign-in, a token Google rejected and a
- * refresh that never reached Google. Only the log of the newest process says which.
- */
 export const antigravityTokenRefreshUnreachable = Effect.fn("antigravityTokenRefreshUnreachable")(
   function* (profileDirectory: string) {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const logDirectory = path.join(profileDirectory, "antigravity-acp", "log");
-    // Names start with the process start time, so the newest is the process that just failed.
     const newest = (yield* fs.readDirectory(logDirectory))
       .filter((name) => CLI_LOG_NAME.test(name))
       .toSorted()
@@ -204,7 +200,6 @@ export const antigravityTokenRefreshUnreachable = Effect.fn("antigravityTokenRef
           line.includes("keyringAuth: timed out after") ||
           line.includes("keyringAuth: saved token invalid: "),
       );
-    // Google's own refusals come from Go's oauth2 package; transport failures do not.
     return verdict !== undefined && !verdict.includes("keyringAuth: saved token invalid: oauth2:");
   },
   Effect.orElseSucceed(() => false),
@@ -272,6 +267,33 @@ function antigravityEnvironment(
     ELECTRON_RUN_AS_NODE: "1",
   };
 }
+
+/** Bundled Python may look for certificates at paths absent on this Linux distribution. */
+const resolveAntigravityCaBundle = Effect.fn("resolveAntigravityCaBundle")(function* (
+  platform: NodeJS.Platform,
+  baseEnv: NodeJS.ProcessEnv,
+) {
+  if (platform !== "linux") return undefined;
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  // Relative paths would resolve differently when the agent runs in the project directory.
+  for (const candidate of [
+    baseEnv.NIX_SSL_CERT_FILE,
+    "/etc/ssl/certs/ca-bundle.crt",
+    "/etc/ssl/certs/ca-certificates.crt",
+    "/etc/pki/tls/certs/ca-bundle.crt",
+    "/etc/ssl/cert.pem",
+  ]) {
+    if (
+      candidate &&
+      path.isAbsolute(candidate) &&
+      (yield* fs.exists(candidate).pipe(Effect.orElseSucceed(() => false)))
+    ) {
+      return candidate;
+    }
+  }
+  return undefined;
+});
 
 class AntigravitySkillLinkError extends Schema.TaggedError<AntigravitySkillLinkError>()(
   "AntigravitySkillLinkError",
@@ -473,27 +495,7 @@ export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(
 
   const geminiHome = path.resolve(input.profileDirectory);
   const acpDirectory = path.join(geminiHome, "antigravity-acp");
-  let caBundlePath: string | undefined;
-  if (platform === "linux") {
-    // Bundled Python may look for certificates at paths absent on this distribution.
-    // Relative paths would resolve differently when the agent runs in the project directory.
-    for (const candidate of [
-      (input.baseEnv ?? process.env).NIX_SSL_CERT_FILE,
-      "/etc/ssl/certs/ca-bundle.crt",
-      "/etc/ssl/certs/ca-certificates.crt",
-      "/etc/pki/tls/certs/ca-bundle.crt",
-      "/etc/ssl/cert.pem",
-    ]) {
-      if (
-        candidate &&
-        path.isAbsolute(candidate) &&
-        (yield* fs.exists(candidate).pipe(Effect.orElseSucceed(() => false)))
-      ) {
-        caBundlePath = candidate;
-        break;
-      }
-    }
-  }
+  const caBundlePath = yield* resolveAntigravityCaBundle(platform, input.baseEnv ?? process.env);
   const profile: AntigravityProfile = {
     platform,
     geminiHome,
@@ -674,10 +676,6 @@ export function antigravityLoginResponse(
   return value;
 }
 
-type StdoutSegment =
-  | { readonly _tag: "pass"; readonly bytes: Uint8Array }
-  | { readonly _tag: "auth"; readonly line: Uint8Array };
-
 export function makeAntigravityStdoutTransform(
   input: {
     readonly onAuthorizationUrl?: (
@@ -685,9 +683,10 @@ export function makeAntigravityStdoutTransform(
     ) => Effect.Effect<void, AcpErrors.AcpError>;
   } = {},
 ) {
-  const handleAuthLine = Effect.fn("antigravityAuthSupport.handleStdoutLine")(function* (
+  const handleLine = Effect.fn("antigravityAuthSupport.handleStdoutLine")(function* (
     line: Uint8Array,
   ) {
+    if (!authPrefixBytes.every((byte, index) => line[index] === byte)) return [line];
     const message = new TextDecoder().decode(line).replace(/\r?\n$/, "");
     const request = yield* parseAntigravityAuthorizationUrl(
       message.slice(ANTIGRAVITY_AUTH_STDOUT_PREFIX.length),
@@ -696,118 +695,48 @@ export function makeAntigravityStdoutTransform(
       return yield* authSupportError(ANTIGRAVITY_SIGN_IN_REQUIRED_MESSAGE);
     }
     yield* input.onAuthorizationUrl(request.authorizationUrl);
+    return [];
   });
 
   return (
     stdout: ChildProcessSpawner.ChildProcessHandle["stdout"],
   ): Stream.Stream<Uint8Array, PlatformError.PlatformError | AcpErrors.AcpError> =>
     Stream.suspend(() => {
-      let state: "prefix" | "passthrough" | "auth" = "prefix";
       let pending: Uint8Array[] = [];
       let pendingBytes = 0;
-
-      const drainPending = () => {
-        const chunks = pending;
+      const finishLine = () => {
+        const line = Buffer.concat(pending, pendingBytes);
         pending = [];
         pendingBytes = 0;
-        return chunks;
+        return line;
       };
-
-      const finishPending = () => {
-        const bytes = Buffer.concat(pending, pendingBytes);
-        pending = [];
-        pendingBytes = 0;
-        return bytes;
-      };
-
-      const emitPendingAsPass = (segments: StdoutSegment[]) => {
-        for (const bytes of drainPending()) {
-          segments.push({ _tag: "pass", bytes });
-        }
-      };
-
       return stdout.pipe(
         Stream.mapEffect(
           Effect.fn("antigravityAuthSupport.splitStdoutLines")(function* (chunk: Uint8Array) {
-            const segments: StdoutSegment[] = [];
+            const lines: Uint8Array[] = [];
             let offset = 0;
             while (offset < chunk.byteLength) {
               const newline = chunk.indexOf(10, offset);
               const end = newline === -1 ? chunk.byteLength : newline + 1;
               const part = chunk.subarray(offset, end);
-              const endsLine = newline !== -1;
-
-              if (state === "passthrough") {
-                segments.push({ _tag: "pass", bytes: part });
-                if (endsLine) state = "prefix";
-              } else if (state === "prefix") {
-                const prefixRemaining = authPrefixBytes.byteLength - pendingBytes;
-                const checkLen = Math.min(prefixRemaining, part.byteLength);
-                let matched = true;
-                for (let index = 0; index < checkLen; index++) {
-                  if (part[index] !== authPrefixBytes[pendingBytes + index]) {
-                    matched = false;
-                    break;
-                  }
-                }
-                if (!matched) {
-                  emitPendingAsPass(segments);
-                  segments.push({ _tag: "pass", bytes: part });
-                  state = endsLine ? "prefix" : "passthrough";
-                } else if (pendingBytes + part.byteLength < authPrefixBytes.byteLength) {
-                  pending.push(part);
-                  pendingBytes += part.byteLength;
-                } else {
-                  if (pendingBytes + part.byteLength > maxBrowserHelperLineLength) {
-                    return yield* authSupportError(
-                      "Antigravity returned an invalid Google sign-in URL.",
-                    );
-                  }
-                  pending.push(part);
-                  pendingBytes += part.byteLength;
-                  if (endsLine) {
-                    segments.push({ _tag: "auth", line: finishPending() });
-                    state = "prefix";
-                  } else {
-                    state = "auth";
-                  }
-                }
-              } else {
-                if (pendingBytes + part.byteLength > maxBrowserHelperLineLength) {
-                  return yield* authSupportError(
-                    "Antigravity returned an invalid Google sign-in URL.",
-                  );
-                }
-                pending.push(part);
-                pendingBytes += part.byteLength;
-                if (endsLine) {
-                  segments.push({ _tag: "auth", line: finishPending() });
-                  state = "prefix";
-                }
+              if (pendingBytes + part.byteLength > maxStdoutLineBytes) {
+                return yield* authSupportError(
+                  "Antigravity sent a protocol line that is too large.",
+                );
               }
-
+              pending.push(part);
+              pendingBytes += part.byteLength;
+              if (newline !== -1) lines.push(finishLine());
               offset = end;
             }
-            return segments;
+            return lines;
           }),
         ),
         Stream.flatMap(Stream.fromIterable),
         Stream.concat(
-          Stream.suspend(() => {
-            if (pendingBytes === 0) return Stream.empty;
-            if (state === "auth") {
-              return Stream.succeed<StdoutSegment>({ _tag: "auth", line: finishPending() });
-            }
-            return Stream.fromIterable(
-              drainPending().map((bytes): StdoutSegment => ({ _tag: "pass", bytes })),
-            );
-          }),
+          Stream.suspend(() => (pendingBytes > 0 ? Stream.succeed(finishLine()) : Stream.empty)),
         ),
-        Stream.mapEffect((segment) =>
-          segment._tag === "pass"
-            ? Effect.succeed([segment.bytes])
-            : handleAuthLine(segment.line).pipe(Effect.as<ReadonlyArray<Uint8Array>>([])),
-        ),
+        Stream.mapEffect(handleLine),
         Stream.flatMap(Stream.fromIterable),
       );
     });

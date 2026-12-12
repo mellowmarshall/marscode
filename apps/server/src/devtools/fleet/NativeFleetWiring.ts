@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off - Effect-layer wiring for NativeFleetService.
 import * as NodeOS from "node:os";
 
 import { migrateLegacyMarscodeConfig } from "@t3tools/guard-protocol/config-home";

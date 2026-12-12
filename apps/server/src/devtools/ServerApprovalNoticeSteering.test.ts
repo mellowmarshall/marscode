@@ -1,8 +1,9 @@
-// @effect-diagnostics nodeBuiltinImport:off - Real OrchestrationV2 + ThreadManagementService steering/notification delivery tests (#678).
+// oxlint-disable effecttsgo/node-builtin-import -- Real OrchestrationV2 + ThreadManagementService steering/notification delivery tests (#678).
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { it } from "@effect/vitest";
 import {
   CommandId,
@@ -172,7 +173,10 @@ function makeSteeringHarness(options: { readonly supportsActiveSteering: boolean
     );
     const layer = Layer.mergeAll(
       layerDatabase,
-      ProjectionStore.layer.pipe(Layer.provide(layerDatabase)),
+      ProjectionStore.layer.pipe(
+        Layer.provide(NodeCrypto.layerDigest),
+        Layer.provide(layerDatabase),
+      ),
       layerOrchestrator,
       layerThreadManagement,
     );

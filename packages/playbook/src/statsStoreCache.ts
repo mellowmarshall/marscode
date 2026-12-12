@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Incremental directory-mtime and JSONL byte-offset caches for @t3tools/playbook statsStore.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- Incremental directory-mtime and JSONL byte-offset caches for @t3tools/playbook statsStore.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 

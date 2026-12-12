@@ -1,4 +1,5 @@
 import { RegistryContext } from "@effect/atom-react";
+import type { PendingApproval } from "@t3tools/client-runtime/work-log/thread-feed";
 import type {
   EnvironmentId,
   ProviderApprovalDecision,
@@ -25,7 +26,7 @@ const { respondSpy, globalEntriesAtom, activeThreadAtom, scopeState } = await vi
         ReadonlyArray<{
           readonly thread: ScopedThreadRef;
           readonly threadTitle: string;
-          readonly approval: import("../../lib/threadActivity").PendingApproval;
+          readonly approval: PendingApproval;
         }>
       >([]),
       activeThreadAtom: Atom.make<ScopedThreadRef | null>(null),
@@ -136,7 +137,6 @@ vi.mock("./serverApprovalQueue", async (importOriginal) => {
   };
 });
 
-import type { PendingApproval } from "../../lib/threadActivity";
 import { PendingApprovalQueue } from "./PendingApprovalQueue";
 import { ServerApprovalCoordinator } from "./ServerApprovalCoordinator";
 

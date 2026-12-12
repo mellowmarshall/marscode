@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Out-of-process proof that a queue job outlives its submitter and its first watcher.
+// oxlint-disable effecttsgo/node-builtin-import -- Out-of-process proof that a queue job outlives its submitter and its first watcher.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeNet from "node:net";

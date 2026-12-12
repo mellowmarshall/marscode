@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalTimers:off globalDate:off - Server-owned 0600 Unix socket broker matching @t3tools/guard-protocol.
+// oxlint-disable effecttsgo/global-date -- Server-owned 0600 Unix socket broker matching @t3tools/guard-protocol.
 import type * as NodeNet from "node:net";
 
 import {

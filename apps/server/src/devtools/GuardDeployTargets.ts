@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off - Derives environment-scoped Fly deploy grant targets from a repo's committed fleet-shape.json.
 import type { DeployApprovalEnv } from "@t3tools/guard-protocol/deploy-approval";
 import type { ProcessRunner } from "@t3tools/ship-queue/types";
 

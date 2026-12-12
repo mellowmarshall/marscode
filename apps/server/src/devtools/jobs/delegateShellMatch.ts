@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Pure delegate-shell command parsing, process-tree filtering, and health verdict projection.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- Pure delegate-shell command parsing, process-tree filtering, and health verdict projection.
 import * as NodePath from "node:path";
 
 import type { ProcessTableRow, ProcessTreeIndex } from "./jobProcessLoad.ts";

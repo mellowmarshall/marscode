@@ -237,9 +237,8 @@ export class SourceSelection {
     const range = selection?.getComposedRanges({ shadowRoots: [root] })[0];
     const { anchor: anchorOffset, focus: focusOffset } = this.#ends;
     const clipped =
-      anchorOffset !== focusOffset &&
-      (Math.min(anchorOffset, focusOffset) < mounted.start ||
-        Math.max(anchorOffset, focusOffset) > mounted.end);
+      Math.min(anchorOffset, focusOffset) < mounted.start ||
+      Math.max(anchorOffset, focusOffset) > mounted.end;
     if (this.#pressed && anchor.node === focus.node && anchor.offset === focus.offset) {
       // Chromium stops extending a drag once a script collapses its selection, so a drag whose
       // ends are both unmounted keeps what the browser has left of it.
@@ -284,7 +283,43 @@ export class SourceSelection {
     const mounted = this.#read(root, false);
     this.#pressed = false;
     this.#clicking = false;
+    if (this.#ends?.anchor === 0 && this.#ends.focus === text.length) {
+      const range = document.getSelection()?.getComposedRanges({ shadowRoots: [root] })[0];
+      // Redrawing Select All's range here would cancel the click that clears it.
+      if (range && !rowOf(range.startContainer) && !rowOf(range.endContainer)) return;
+    }
     this.#draw(root, mounted);
+  }
+
+  /** The 1-based inclusive line range of the current non-collapsed selection, or `null`. */
+  selectedLineRange(
+    root: ShadowRoot,
+    text: string,
+  ): { readonly startLine: number; readonly endLine: number } | null {
+    this.#use(text);
+    this.#read(root, false);
+    if (!this.#ends) return null;
+    const start = Math.min(this.#ends.anchor, this.#ends.focus);
+    const end = Math.max(this.#ends.anchor, this.#ends.focus);
+    if (start === end) return null;
+    const startLineIndex = this.#lineAt(start);
+    let endLineIndex = this.#lineAt(end);
+    // Ending right at column 0 of a later line covers up through the previous line's break.
+    if (endLineIndex > startLineIndex && end === this.#starts[endLineIndex]) {
+      endLineIndex -= 1;
+    }
+    return {
+      startLine: startLineIndex + 1,
+      endLine: Math.max(startLineIndex, endLineIndex) + 1,
+    };
+  }
+
+  /** Clears the tracked selection offsets without touching the document text cache. */
+  clear() {
+    this.#ends = undefined;
+    this.#parked = undefined;
+    this.#pressed = false;
+    this.#clicking = false;
   }
 
   /** The text to copy when the browser's own copy would miss part of it, else `undefined`. */

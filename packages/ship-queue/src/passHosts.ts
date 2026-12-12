@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - The CI hosts a pass reads: which host this is, the queue host, a record's host and tools, and the pull of every host's outbox.
+// oxlint-disable effecttsgo/node-builtin-import -- The CI hosts a pass reads: which host this is, the queue host, a record's host and tools, and the pull of every host's outbox.
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 

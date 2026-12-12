@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Real behavioral tests for sq_pins.json validation, extraction, digests, and Renovate rules.
+// oxlint-disable effecttsgo/node-builtin-import -- Real behavioral tests for sq_pins.json validation, extraction, digests, and Renovate rules.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import { describe, expect, it } from "vite-plus/test";

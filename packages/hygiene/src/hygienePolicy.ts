@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Reads the repo's tracked hygiene.exceptions.json from disk.
+// oxlint-disable effecttsgo/node-builtin-import -- Reads the repo's tracked hygiene.exceptions.json from disk.
 /**
  * PLAYBOOK §16.7 scoped exceptions: a tracked `hygiene.exceptions.json` naming a class id and
  * file (or a vendored path to skip, or an upstream name to allow), each with a reason and `#N`.
@@ -14,7 +14,7 @@ export const POLICY_FILE = "hygiene.exceptions.json";
 const ISSUE_RE = /^#[1-9][0-9]*$/;
 const CLASS_IDS: ReadonlySet<string> = new Set(HYGIENE_CLASSES);
 
-// @effect-diagnostics-next-line extendsNativeError:off - a plain CLI library; no Effect failure channel.
+// oxlint-disable-next-line effecttsgo/extends-native-error -- a plain CLI library; no Effect failure channel.
 export class PolicyError extends Error {}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
