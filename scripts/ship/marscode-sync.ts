@@ -375,24 +375,6 @@ export function runSync(options: SyncCliOptions): void {
       },
     });
 
-    runMobileAndroidPhase({
-      updateFeed,
-      config: mobileAndroid,
-      decision: plan.mobileAndroid,
-      worktree: syncWorktree,
-      dataRoot: options.dataRoot,
-      headSha,
-      previous: nextMobileAndroid,
-      force: options.force,
-      env: toolEnv,
-      log,
-      runner: { runCmd, runChecked },
-      onSynced: (record) => {
-        nextMobileAndroid = record;
-        persist();
-      },
-    });
-
     if (plan.fleet.anyHostToSync) {
       const fleetTmp = NodePath.join(options.dataRoot, ".tmp");
       NodeFS.mkdirSync(fleetTmp, { recursive: true });
@@ -427,6 +409,26 @@ export function runSync(options: SyncCliOptions): void {
         NodeFS.rmSync(fleetTmp, { recursive: true, force: true });
       }
     }
+
+    runMobileAndroidPhase({
+      updateFeed,
+      config: mobileAndroid,
+      decision: plan.mobileAndroid,
+      worktree: syncWorktree,
+      dataRoot: options.dataRoot,
+      headSha,
+      previous: nextMobileAndroid,
+      force: options.force,
+      only: options.only,
+      env: toolEnv,
+      log,
+      warn: logErr,
+      runner: { runCmd, runChecked },
+      onSynced: (record) => {
+        nextMobileAndroid = record;
+        persist();
+      },
+    });
 
     const watermarkResult = advanceUnchangedWatermarks({
       plan,

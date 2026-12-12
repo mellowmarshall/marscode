@@ -276,8 +276,8 @@ export function verifySignedReleaseApk(
   }
   const combined = `${result.stdout}\n${result.stderr}`;
   if (
-    !/Signer\s+#1\s+certificate\s+DN:/i.test(combined) ||
-    !/Signer\s+#1\s+certificate\s+SHA-256\s+digest:\s*[0-9a-f]{64}/i.test(combined)
+    !/Signer(?:\s+#\d+|\s*:)\s*certificate\s+DN:/i.test(combined) ||
+    !/Signer(?:\s+#\d+|\s*:)\s*certificate\s+SHA-256\s+digest:\s*[0-9a-f]{64}/i.test(combined)
   ) {
     throw new Error(
       `marscode-sync: apksigner did not report a verified signer certificate for ${apkPath}`,
