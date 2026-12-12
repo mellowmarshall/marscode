@@ -1,5 +1,6 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Tests macOS ARM64 generic HTTPS update-feed publishing, planning, SCP fetch, and POSIX shell execution.
 import * as NodeChildProcess from "node:child_process";
+import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -24,6 +25,7 @@ import {
 import { runDesktopAndFeedPhase } from "./marscode-sync-update-feed-run.ts";
 
 const ZIP_STUB = Buffer.concat([Buffer.from([0x50, 0x4b, 0x03, 0x04]), Buffer.from("zip-bytes")]);
+const ZIP_STUB_SHA512 = NodeCrypto.createHash("sha512").update(ZIP_STUB).digest("base64");
 const ELF_STUB = Buffer.concat([Buffer.from([0x7f, 0x45, 0x4c, 0x46]), Buffer.from("elf-bytes")]);
 const ALL_BINS = new Set(SYNC_BINARY_TARGETS.map((t) => t.binName));
 
@@ -52,11 +54,11 @@ describe("macOS feed manifest rewriting, announcement parsing, and atomic publis
     `version: ${version}`,
     "files:",
     `  - url: ${zipFile}`,
-    "    sha512: macsha512==",
+    `    sha512: ${ZIP_STUB_SHA512}`,
     "    size: 184550123",
     "    blockMapSize: 190123",
     `path: ${zipFile}`,
-    "sha512: macsha512==",
+    `sha512: ${ZIP_STUB_SHA512}`,
     "releaseDate: '2026-12-12T20:00:00.000Z'",
     "",
   ].join("\n");
@@ -155,7 +157,7 @@ describe("macOS feed manifest rewriting, announcement parsing, and atomic publis
     expect(NodeFS.existsSync(NodePath.join(feedDir, `v${newerLinuxVersions[2]}`))).toBe(true);
     expect(removed).toContain(newerLinuxVersions[0]);
 
-    // Corrupt ZIP magic must fail without clobbering existing nightly-mac.yml.
+    // Corrupt ZIP magic or SHA-512 mismatch must fail without clobbering existing nightly-mac.yml.
     const badOut = NodePath.join(root, "bad-out");
     NodeFS.mkdirSync(badOut, { recursive: true });
     NodeFS.writeFileSync(NodePath.join(badOut, NIGHTLY_MAC_MANIFEST_NAME), sampleMacManifest);
@@ -173,6 +175,19 @@ describe("macOS feed manifest rewriting, announcement parsing, and atomic publis
         keepReleases: 2,
       }),
     ).toThrow(/not a valid ZIP archive/);
+    NodeFS.writeFileSync(
+      NodePath.join(badOut, zipFile),
+      Buffer.concat([ZIP_STUB, Buffer.from("corrupted")]),
+    );
+    expect(() =>
+      publishMacUpdateFeedRelease({
+        feedDir,
+        version,
+        sha: "53d9b452498621487521ed9415792dbbfd020b92",
+        macOutputDir: badOut,
+        keepReleases: 2,
+      }),
+    ).toThrow(/sha512 mismatch/);
     expect(NodeFS.readFileSync(NodePath.join(feedDir, NIGHTLY_MAC_MANIFEST_NAME), "utf8")).toBe(
       previousMacManifest,
     );
@@ -544,7 +559,7 @@ describe("macOS feed planning and fleet execution", () => {
           if (src.endsWith(NIGHTLY_MAC_MANIFEST_NAME)) {
             NodeFS.writeFileSync(
               dest,
-              `version: ${version}\nfiles:\n  - url: ${zipFile}\n    sha512: abc==\npath: ${zipFile}\nsha512: abc==\n`,
+              `version: ${version}\nfiles:\n  - url: ${zipFile}\n    sha512: ${ZIP_STUB_SHA512}\npath: ${zipFile}\nsha512: ${ZIP_STUB_SHA512}\n`,
             );
           } else if (src.endsWith(".blockmap")) {
             NodeFS.writeFileSync(dest, "bm-bytes");

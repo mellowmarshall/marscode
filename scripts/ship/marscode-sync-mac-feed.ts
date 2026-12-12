@@ -1,5 +1,6 @@
 // macOS ARM64 generic HTTPS update-feed announcement parsing, SCP fetch, and atomic publishing.
 // oxlint-disable effecttsgo/node-builtin-import -- Standalone post-merge script runs from extracted base tree without Effect/node_modules.
+import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
@@ -103,7 +104,33 @@ export function rewriteMacManifestForVersionDir(
   return { manifestYaml, referencedFiles, zipFile: primaryFile };
 }
 
-function assertValidZipFile(filePath: string): void {
+function computeFileSha512Base64(filePath: string): string {
+  const hash = NodeCrypto.createHash("sha512");
+  const fd = NodeFS.openSync(filePath, "r");
+  const buffer = Buffer.allocUnsafe(1024 * 1024);
+  try {
+    for (;;) {
+      const bytesRead = NodeFS.readSync(fd, buffer, 0, buffer.length, null);
+      if (bytesRead === 0) break;
+      hash.update(buffer.subarray(0, bytesRead));
+    }
+  } finally {
+    NodeFS.closeSync(fd);
+  }
+  return hash.digest("base64");
+}
+
+function readTopLevelManifestSha512(rawYaml: string): string | undefined {
+  const match = /^sha512:\s*(.+?)\s*$/m.exec(rawYaml);
+  if (!match?.[1]) return undefined;
+  const trimmed = match[1].trim();
+  return (trimmed.startsWith("'") && trimmed.endsWith("'")) ||
+    (trimmed.startsWith('"') && trimmed.endsWith('"'))
+    ? trimmed.slice(1, -1).trim()
+    : trimmed;
+}
+
+function assertValidZipFile(filePath: string, expectedSha512?: string): void {
   if (!NodeFS.existsSync(filePath)) {
     throw new Error(`marscode-sync: built macOS ZIP missing at ${filePath}`);
   }
@@ -120,6 +147,14 @@ function assertValidZipFile(filePath: string): void {
   }
   if (!header.equals(ZIP_MAGIC)) {
     throw new Error(`marscode-sync: ${filePath} is not a valid ZIP archive`);
+  }
+  if (expectedSha512 !== undefined) {
+    const actualSha512 = computeFileSha512Base64(filePath);
+    if (actualSha512 !== expectedSha512) {
+      throw new Error(
+        `marscode-sync: macOS ZIP sha512 mismatch for ${NodePath.basename(filePath)} (expected ${expectedSha512}, got ${actualSha512})`,
+      );
+    }
   }
 }
 
@@ -140,8 +175,9 @@ export function publishMacUpdateFeedRelease(input: {
   if (!NodeFS.existsSync(rawManifestPath)) {
     throw new Error(`marscode-sync: missing ${NIGHTLY_MAC_MANIFEST_NAME} at ${rawManifestPath}`);
   }
+  const rawYaml = NodeFS.readFileSync(rawManifestPath, "utf8");
   const { manifestYaml, referencedFiles, zipFile } = rewriteMacManifestForVersionDir(
-    NodeFS.readFileSync(rawManifestPath, "utf8"),
+    rawYaml,
     version,
   );
   for (const fileName of referencedFiles) {
@@ -150,7 +186,10 @@ export function publishMacUpdateFeedRelease(input: {
       throw new Error(`marscode-sync: macOS feed asset referenced by manifest is missing: ${src}`);
     }
   }
-  assertValidZipFile(NodePath.join(input.macOutputDir, zipFile));
+  assertValidZipFile(
+    NodePath.join(input.macOutputDir, zipFile),
+    readTopLevelManifestSha512(rawYaml),
+  );
 
   const versionDir = NodePath.join(input.feedDir, `v${version}`);
   NodeFS.mkdirSync(versionDir, { recursive: true, mode: 0o755 });

@@ -376,10 +376,7 @@ export function planFleetSync(input: {
       !input.only.has(host.name) &&
       !(
         isMacFeedHost &&
-        (input.only.has("update-feed") ||
-          input.only.has("feed") ||
-          input.only.has("app") ||
-          input.only.has("desktop-appimage"))
+        (input.only.has("update-feed") || input.only.has("feed") || input.only.has("app"))
       )
     ) {
       return { host, decision: { action: "skip", reason: "filtered" } };

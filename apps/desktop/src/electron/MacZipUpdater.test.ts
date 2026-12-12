@@ -456,7 +456,7 @@ describe("MacZipUpdater staging validation and atomic swap", () => {
     expect(NodeFS.readdirSync(appsDir).filter((n) => n.startsWith(".t3-update-"))).toEqual([]);
     expect(NodeFS.readFileSync(openLog, "utf8").trim()).toBe(`-a ${appPath}`);
 
-    // Rollback test: if stagedApp is missing when swap runs, original appPath must be restored.
+    // Rollback test: if stagedApp is missing when swap runs, original appPath must be restored and relaunched.
     const brokenStage = NodePath.join(appsDir, ".t3-update-broken");
     NodeFS.mkdirSync(brokenStage, { recursive: true });
     const rollbackRes = NodeChildProcess.spawnSync(
@@ -479,5 +479,9 @@ describe("MacZipUpdater staging validation and atomic swap", () => {
     expect(rollbackRes.status).not.toBe(0);
     expect(NodeFS.readFileSync(NodePath.join(appPath, "version.txt"), "utf8")).toBe("new-version");
     expect(NodeFS.existsSync(brokenStage)).toBe(false);
+    expect(NodeFS.readFileSync(openLog, "utf8").trim().split("\n")).toEqual([
+      `-a ${appPath}`,
+      `-a ${appPath}`,
+    ]);
   });
 });
