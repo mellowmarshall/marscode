@@ -10,7 +10,7 @@ import {
 } from "@t3tools/contracts";
 import { subagentResultForRun } from "@t3tools/provider-core/server/subagentProjection";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
-import { resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
+import { resolveNewThreadModelSelection } from "@t3tools/shared/newThreadModelSelection";
 import * as Digest from "effect/crypto/Digest";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
@@ -26,6 +26,7 @@ import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.t
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as UsageLimitSources from "../usage/UsageLimitSources.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as WorkflowAgentLinks from "./WorkflowAgentLinks.ts";
 import {
@@ -192,8 +193,10 @@ const make = Effect.gen(function* () {
               defaultSelection: defaults.defaultModelSelection,
               fallbackSelection: defaults.fallbackModelSelection,
               providers: yield* providers.getProviders,
+              usageLimitSources: yield* UsageLimitSources.optionalCurrent,
               settings: defaults,
               projectId,
+              fallbackWhenUnavailable: true,
               now: DateTime.toEpochMillis(yield* DateTime.now),
             }).selection ?? undefined)
           : {

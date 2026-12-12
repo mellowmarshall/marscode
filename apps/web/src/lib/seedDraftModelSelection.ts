@@ -1,6 +1,6 @@
 import type { ScopedProjectRef } from "@t3tools/contracts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
-import { resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
+import { resolveNewThreadModelSelection } from "@t3tools/shared/newThreadModelSelection";
 
 import { type DraftId, useComposerDraftStore } from "../composerDraftStore";
 import { resolveProjectDefaultProviderModelSelection } from "../providerInstances";
@@ -14,7 +14,9 @@ export function seedDraftModelSelection(draftId: DraftId, projectRef: ScopedProj
   if (hasExplicitComposerModelSelection(store.getComposerDraft(draftId))) return;
   store.applyStickyState(draftId);
   const project = readProject(projectRef);
-  const settings = readEnvironment(projectRef.environmentId)?.serverConfig?.settings;
+  const environment = readEnvironment(projectRef.environmentId);
+  const settings = environment?.serverConfig?.settings;
+  const usageLimitSources = environment?.serverConfig?.usageLimitSources ?? [];
   const providers = readEnvironmentProviders(projectRef.environmentId) ?? [];
   const defaultSelection = settings
     ? resolveProjectSettings(settings, projectRef.projectId, project ?? undefined).settings
@@ -28,6 +30,7 @@ export function seedDraftModelSelection(draftId: DraftId, projectRef: ScopedProj
         : resolveProjectDefaultProviderModelSelection(providers, settings, projectRef.projectId)),
     fallbackSelection: settings?.fallbackModelSelection ?? null,
     providers,
+    usageLimitSources,
     ...(settings ? { settings } : {}),
     projectId: projectRef.projectId,
     now: Date.now(),

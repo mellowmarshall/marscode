@@ -10,12 +10,16 @@ import {
   AuthTerminalOperateScope,
   type AuthEnvironmentScope,
   EventId,
+  type ManagedPolicySummary,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
   ProviderThreadId,
+  type ServerProvider,
   ThreadId,
   TurnItemId,
+  type UsageLimitSourceSnapshots,
+  UsageLimitSourceId,
   type OrchestrationV2DomainEvent,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -36,6 +40,7 @@ import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as UsageLimitSources from "../usage/UsageLimitSources.ts";
 import * as KnownWorkspaces from "../workspace/KnownWorkspaces.ts";
 import * as CernoStats from "./CernoStats.ts";
 import * as DevtoolsHttp from "./DevtoolsHttp.ts";
@@ -293,7 +298,7 @@ describe("Devtools server contract parity", () => {
       expect(injected.status).toBe(400);
 
       // Owner caller with valid host & mounts (including a non-matching macOS space mount that gets dropped, not 400)
-      // launches via defaultModelSelection with approval-required runtimeMode and returns r.threadId.
+      // launches via defaultModelSelection with effective default runtimeMode ("full-access") and returns r.threadId.
       const reviewRes = await handler(
         new Request("http://127.0.0.1/api/devtools/storage/review", {
           method: "POST",
@@ -316,7 +321,7 @@ describe("Devtools server contract parity", () => {
       expect(reviewJson.ok).toBe(true);
       expect(reviewJson.launched).toBe(true);
       expect(reviewJson.threadId).toBe("launched-review-thread-1");
-      expect(launchedInputs[0]?.runtimeMode).toBe("approval-required");
+      expect(launchedInputs[0]?.runtimeMode).toBe("full-access");
       expect(launchedInputs[0]?.modelSelection).toEqual({
         instanceId: ProviderInstanceId.make("claudeAgent"),
         model: "claude-opus-4-6",
@@ -719,5 +724,348 @@ describe("Devtools server contract parity", () => {
     expect(second.totals.alerts).toBe(3);
     expect(second.totals.disagreements).toBe(1);
     expect(second.byHarness.map((r) => r.key).toSorted()).toEqual(["antigravity", "claude"]);
+  });
+
+  const makeStorageReviewHandler = (config: {
+    readonly settings?: Parameters<typeof ServerSettings.layerTest>[0];
+    readonly managedPolicy?: ManagedPolicySummary;
+    readonly providers: readonly ServerProvider[];
+    readonly usageLimitSources?: UsageLimitSourceSnapshots;
+    readonly onEnsureScratch?: () => void;
+    readonly launchedInputs: ThreadLaunchService.ThreadLaunchInput[];
+  }) => {
+    const tempHome = mkTempDir("t3-devtools-review-");
+    const reg = JobRegistry.makeJobRegistry({ enableShipBridge: false });
+    const makeSession = () =>
+      Effect.succeed({
+        sessionId: "sess-review-test",
+        subject: "owner-local",
+        method: "browser-session-cookie" as const,
+        scopes: [
+          AuthDiagnosticsReadScope,
+          AuthOrchestrationReadScope,
+          AuthTerminalOperateScope,
+          AuthAccessWriteScope,
+        ],
+        issuedAt: "2026-01-01T00:00:00.000Z",
+        expiresAt: "2099-01-01T00:00:00.000Z",
+      });
+    const baseLayer = DevtoolsHttp.makeLayer({ startBroker: false }).pipe(
+      Layer.provide(Layer.succeed(JobRegistry.JobRegistry, reg)),
+      Layer.provideMerge(Layer.succeed(HostProcess.Platform, "linux")),
+      Layer.provideMerge(Path.layer),
+      Layer.provideMerge(
+        Layer.succeed(ServerConfig.ServerConfig, {
+          baseDir: NodePath.join(tempHome, ".t3"),
+          stateDir: NodePath.join(tempHome, ".t3", "userdata"),
+          worktreesDir: NodePath.join(tempHome, ".t3", "worktrees"),
+          dbPath: NodePath.join(tempHome, ".t3", "userdata", "statev2.sqlite"),
+          attachmentsDir: NodePath.join(tempHome, ".t3", "userdata", "attachments"),
+          logsDir: NodePath.join(tempHome, ".t3", "userdata", "logs"),
+          browserArtifactsDir: NodePath.join(tempHome, ".t3", "userdata", "browser-artifacts"),
+        } as unknown as typeof ServerConfig.ServerConfig.Service),
+      ),
+      Layer.provideMerge(ServerSettings.layerTest(config.settings ?? {}, config.managedPolicy)),
+      Layer.provideMerge(
+        Layer.succeed(ManagedProjectFolders.ManagedProjectFolders, {
+          ensureScratchProject: Effect.sync(() => {
+            config.onEnsureScratch?.();
+            return { projectId: ProjectId.make("proj-scratch") };
+          }),
+        } as unknown as typeof ManagedProjectFolders.ManagedProjectFolders.Service),
+      ),
+      Layer.provideMerge(
+        Layer.succeed(ProviderRegistry.ProviderRegistry, {
+          getProviders: Effect.succeed(config.providers),
+        } as unknown as typeof ProviderRegistry.ProviderRegistry.Service),
+      ),
+      Layer.provideMerge(
+        Layer.succeed(ThreadLaunchService.ThreadLaunchService, {
+          launch: (input: ThreadLaunchService.ThreadLaunchInput) => {
+            config.launchedInputs.push(input);
+            return Effect.succeed({
+              threadId: ThreadId.make("launched-review-thread-1"),
+              projection: {} as never,
+              settledAtSequence: 1,
+            });
+          },
+        } as unknown as typeof ThreadLaunchService.ThreadLaunchService.Service),
+      ),
+      Layer.provideMerge(
+        Layer.succeed(EnvironmentAuth.EnvironmentAuth, {
+          authenticateHttpRequest: makeSession,
+          authenticateWebSocketUpgrade: makeSession,
+        } as unknown as typeof EnvironmentAuth.EnvironmentAuth.Service),
+      ),
+      Layer.provideMerge(
+        Layer.succeed(SessionStore.SessionStore, {
+          cookieName: "t3_session",
+          legacyCookieName: undefined,
+          awaitInvalidation: () => Effect.never,
+        } as unknown as typeof SessionStore.SessionStore.Service),
+      ),
+      Layer.provideMerge(
+        Layer.succeed(KnownWorkspaces.KnownWorkspaces, {
+          contains: () => Effect.succeed(false),
+        } as unknown as typeof KnownWorkspaces.KnownWorkspaces.Service),
+      ),
+      Layer.provide(HttpPlatform.layer),
+      Layer.provide(Etag.layerWeak),
+      Layer.provide(NodeServices.layer),
+    );
+    const layer = config.usageLimitSources
+      ? baseLayer.pipe(
+          Layer.provideMerge(
+            Layer.mock(UsageLimitSources.UsageLimitSources)({
+              current: Effect.succeed(config.usageLimitSources),
+            }),
+          ),
+        )
+      : baseLayer;
+    return HttpRouter.toWebHandler(layer, { disableLogger: true });
+  };
+
+  const makeProvider = (
+    instanceId: string,
+    driver: string,
+    models: ServerProvider["models"],
+    overrides: Partial<ServerProvider> = {},
+  ): ServerProvider => ({
+    instanceId: ProviderInstanceId.make(instanceId),
+    driver: ProviderDriverKind.make(driver),
+    enabled: true,
+    installed: true,
+    version: null,
+    status: "ready",
+    auth: { status: "authenticated" },
+    checkedAt: "2026-09-03T11:55:00.000Z",
+    models,
+    slashCommands: [],
+    skills: [],
+    ...overrides,
+  });
+
+  it("/storage/review respects runtime mode clamps and avoids quota-exhausted providers across usageLimits and UsageLimitSources", async () => {
+    const resetsAt = "2099-01-01T00:00:00.000Z";
+    const ag1 = makeProvider(
+      "antigravity",
+      "antigravity",
+      [
+        {
+          slug: "gemini-4-neon",
+          name: "Gemini 4 Neon",
+          isCustom: false,
+          isDefault: true,
+          capabilities: null,
+        },
+      ],
+      {
+        auth: { status: "authenticated", email: "user-a@example.com" },
+        usageLimits: {
+          checkedAt: "2026-09-03T11:55:00.000Z",
+          windows: [
+            { id: "gemini-5h", kind: "session", label: "Gemini 5h", usedPercent: 100, resetsAt },
+          ],
+        },
+      },
+    );
+    const ag2 = makeProvider(
+      "antigravity_2",
+      "antigravity",
+      [
+        {
+          slug: "gemini-4-neon",
+          name: "Gemini 4 Neon",
+          isCustom: false,
+          isDefault: true,
+          capabilities: null,
+        },
+      ],
+      {
+        auth: { status: "authenticated", email: "user-b@example.com" },
+        supportedRuntimeModes: ["approval-required", "auto-accept-edits"],
+        usageLimits: {
+          checkedAt: "2026-09-03T11:55:00.000Z",
+          windows: [
+            { id: "gemini-5h", kind: "session", label: "Gemini 5h", usedPercent: 25, resetsAt },
+          ],
+        },
+      },
+    );
+    const grok = makeProvider("grok", "grok", [
+      { slug: "grok-4", name: "Grok 4", isCustom: false, isDefault: true, capabilities: null },
+    ]);
+
+    // 1. Exhausted default (`antigravity`) with fallbackModelSelection=null falls back to healthy `antigravity_2`
+    //    and clamps defaultRuntimeMode ("full-access") down to `ag2.supportedRuntimeModes` ("auto-accept-edits").
+    const launchedQuota: ThreadLaunchService.ThreadLaunchInput[] = [];
+    const quotaHarness = makeStorageReviewHandler({
+      settings: {
+        defaultModelSelection: { instanceId: ag1.instanceId, model: "gemini-4-neon" },
+        defaultRuntimeMode: "full-access",
+        providerInstances: {
+          [ag2.instanceId]: { driver: ag2.driver, enabled: true, config: {} },
+          [grok.instanceId]: { driver: grok.driver, enabled: true, config: {} },
+        },
+      },
+      providers: [ag1, ag2, grok],
+      launchedInputs: launchedQuota,
+    });
+    try {
+      const res = await quotaHarness.handler(
+        new Request("http://127.0.0.1/api/devtools/storage/review", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ host: "host-a" }),
+        }),
+      );
+      expect(res.status).toBe(200);
+      expect(launchedQuota[0]?.modelSelection).toEqual({
+        instanceId: ag2.instanceId,
+        model: "gemini-4-neon",
+      });
+      expect(launchedQuota[0]?.runtimeMode).toBe("auto-accept-edits");
+    } finally {
+      await quotaHarness.dispose();
+    }
+
+    // 2. Exhausted via UsageLimitSources + managedPolicy maxRuntimeMode="approval-required" -> selects `grok` with "approval-required".
+    const launchedSources: ThreadLaunchService.ThreadLaunchInput[] = [];
+    const sourceHarness = makeStorageReviewHandler({
+      settings: {
+        defaultModelSelection: { instanceId: ag1.instanceId, model: "gemini-4-neon" },
+        defaultRuntimeMode: "full-access",
+        providerInstances: {
+          [ag2.instanceId]: { driver: ag2.driver, enabled: true, config: {} },
+          [grok.instanceId]: { driver: grok.driver, enabled: true, config: {} },
+        },
+      },
+      managedPolicy: {
+        organization: "Example Corp",
+        lockedSettings: [],
+        limits: { maxRuntimeMode: "approval-required" },
+      },
+      providers: [
+        makeProvider(ag1.instanceId, "antigravity", ag1.models, {
+          auth: { status: "authenticated", email: "user-a@example.com" },
+        }),
+        makeProvider(ag2.instanceId, "antigravity", ag2.models, {
+          auth: { status: "authenticated", email: "user-b@example.com" },
+        }),
+        grok,
+      ],
+      usageLimitSources: [
+        {
+          id: UsageLimitSourceId.make("cliproxy"),
+          kind: "cliproxy",
+          label: "CLIProxy",
+          checkedAt: "2026-09-03T11:55:00.000Z",
+          accounts: [
+            {
+              id: "ag-a",
+              driver: ProviderDriverKind.make("antigravity"),
+              email: "user-a@example.com",
+              usageLimits: {
+                checkedAt: "2026-09-03T11:55:00.000Z",
+                windows: [
+                  {
+                    id: "gemini-5h",
+                    kind: "session",
+                    label: "Gemini 5h",
+                    usedPercent: 100,
+                    resetsAt,
+                  },
+                ],
+              },
+            },
+            {
+              id: "ag-b",
+              driver: ProviderDriverKind.make("antigravity"),
+              email: "user-b@example.com",
+              usageLimits: {
+                checkedAt: "2026-09-03T11:55:00.000Z",
+                windows: [
+                  {
+                    id: "gemini-5h",
+                    kind: "session",
+                    label: "Gemini 5h",
+                    usedPercent: 100,
+                    resetsAt,
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+      launchedInputs: launchedSources,
+    });
+    try {
+      const res = await sourceHarness.handler(
+        new Request("http://127.0.0.1/api/devtools/storage/review", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ host: "host-a" }),
+        }),
+      );
+      expect(res.status).toBe(200);
+      expect(launchedSources[0]?.modelSelection).toEqual({
+        instanceId: grok.instanceId,
+        model: "grok-4",
+      });
+      expect(launchedSources[0]?.runtimeMode).toBe("approval-required");
+    } finally {
+      await sourceHarness.dispose();
+    }
+
+    // 3. Returns launched=false with prompt (without creating a scratch project) when all configured providers are exhausted or unauthenticated.
+    const launchedNone: ThreadLaunchService.ThreadLaunchInput[] = [];
+    let scratchCalls = 0;
+    const noneHarness = makeStorageReviewHandler({
+      settings: {
+        defaultModelSelection: { instanceId: ag1.instanceId, model: "gemini-4-neon" },
+      },
+      onEnsureScratch: () => {
+        scratchCalls += 1;
+      },
+      providers: [
+        ag1,
+        makeProvider(
+          "codex",
+          "codex",
+          [
+            {
+              slug: "gpt-5.4",
+              name: "GPT 5.4",
+              isCustom: false,
+              isDefault: true,
+              capabilities: null,
+            },
+          ],
+          {
+            auth: { status: "unauthenticated" },
+          },
+        ),
+      ],
+      launchedInputs: launchedNone,
+    });
+    try {
+      const res = await noneHarness.handler(
+        new Request("http://127.0.0.1/api/devtools/storage/review", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ host: "host-a" }),
+        }),
+      );
+      expect(res.status).toBe(200);
+      const json = (await res.json()) as { ok: boolean; launched: boolean; prompt?: string };
+      expect(json.ok).toBe(true);
+      expect(json.launched).toBe(false);
+      expect(json.prompt).toContain("t3_reaper_");
+      expect(launchedNone).toHaveLength(0);
+      expect(scratchCalls).toBe(0);
+    } finally {
+      await noneHarness.dispose();
+    }
   });
 });

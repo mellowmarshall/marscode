@@ -32,8 +32,9 @@ import * as Repositories from "../../../sourceControl/SourceControlRepositorySer
 import * as GitVcsDriver from "../../../vcs/GitVcsDriver.ts";
 import * as ServerSettings from "../../../serverSettings.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
+import * as UsageLimitSources from "../../../usage/UsageLimitSources.ts";
 import * as DateTime from "effect/DateTime";
-import { resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
+import { resolveNewThreadModelSelection } from "@t3tools/shared/newThreadModelSelection";
 import {
   resolveProjectFileBackedSetting,
   resolveProjectSettings,
@@ -422,8 +423,10 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
                 providers: yield* ProviderRegistry.ProviderRegistry.pipe(
                   Effect.flatMap((registry) => registry.getProviders),
                 ),
+                usageLimitSources: yield* UsageLimitSources.optionalCurrent,
                 settings: projectDefaults,
                 projectId,
+                fallbackWhenUnavailable: true,
                 now: DateTime.toEpochMillis(yield* DateTime.now),
               }).selection
             : null) ??

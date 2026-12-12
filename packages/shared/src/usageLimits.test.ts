@@ -25,8 +25,8 @@ import {
   paceRemainingPercent,
   usesChatGptSharing,
   usageLimitDisplayPercent,
-  resolveNewThreadModelSelection,
 } from "./usageLimits.ts";
+import { resolveNewThreadModelSelection } from "./newThreadModelSelection.ts";
 import { collectLimitNotices } from "./usageLimitsCopy.ts";
 
 const now = Date.parse("2026-09-03T12:00:00.000Z");
@@ -133,12 +133,18 @@ describe("new thread model fallback", () => {
     ["cursor", ["autoPercentUsed", "apiPercentUsed"], "composer-2.5", true, undefined, undefined],
     ["antigravity", ["gemini-weekly"], "claude-opus-5-5", false, undefined, undefined],
     ["antigravity", ["3p-weekly"], "claude-opus-5-5", true, undefined, undefined],
-    ["antigravity", ["gemini-weekly"], "antigravity-default", true, undefined, undefined],
+    ["antigravity", ["gemini-weekly"], "gemini-3-argon", false, undefined, undefined],
+    ["antigravity", ["gemini-weekly"], "gemini-4-carbon", false, undefined, undefined],
+    ["antigravity", ["gemini-weekly"], "gemini-4-neon", true, undefined, undefined],
+    ["antigravity", ["gemini-carbon-weekly"], "antigravity-default", true, undefined, undefined],
     ["codex", ["individual"], "gpt-5.5", true, undefined, undefined],
     ["antigravity", ["3p-5h"], "gemini-4-carbon", false, undefined, undefined],
     ["antigravity", ["3p-5h"], "claude-opus-5-5", true, undefined, undefined],
     ["antigravity", ["3p-5h"], "antigravity-default", false, undefined, undefined],
-    ["antigravity", ["gemini-5h"], "antigravity-default", true, undefined, undefined],
+    ["antigravity", ["gemini-carbon-5h"], "antigravity-default", true, undefined, undefined],
+    ["claudeAgent", ["seven_day_opus_4_5"], "claude-opus-4-5", true, undefined, undefined],
+    ["claudeAgent", ["seven_day_opus_4_5"], "claude-sonnet-4-5", false, undefined, undefined],
+    ["claudeAgent", ["seven_day_fable"], "claude-sonnet-4-5", false, undefined, undefined],
     ["opencode", ["go_weekly"], "opencode/big-pickle", false, undefined, undefined],
     ["opencode", ["go_weekly"], "opencode-go/big-pickle", true, undefined, undefined],
     ["opencode", ["budget_model"], "opencode/other", false, ["opencode/limited"], undefined],
