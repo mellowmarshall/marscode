@@ -216,6 +216,21 @@ describe("Unified Approvals real Unix-socket E2E", () => {
       const tier1 = await runCli(["git-check", "--", "commit", "--no-verify", "-m", "skip"]);
       expect(tier1.code).toBe(2);
       expect(pendingEvents).toHaveLength(countBeforeTier1);
+
+      const brokenFly = await runCli(
+        ["cloud-check", "--", "fly", "deploy", "-a", "app-web", "-c", "missing/fly.toml"],
+        { HOST_GUARD_OVERRIDE: "Attempt deploy with broken config path" },
+      );
+      expect(brokenFly.code).toBe(2);
+      expect(brokenFly.err).toContain("host cloud preflight");
+      expect(pendingEvents).toHaveLength(countBeforeTier1);
+
+      const brokenEas = await runCli(["release-check", "--", "project:init", "--non-interactive"], {
+        HOST_GUARD_OVERRIDE: "Attempt eas init before creating local config",
+      });
+      expect(brokenEas.code).toBe(2);
+      expect(brokenEas.err).toContain("host release preflight");
+      expect(pendingEvents).toHaveLength(countBeforeTier1);
     } finally {
       await broker.close();
     }

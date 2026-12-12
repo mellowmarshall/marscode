@@ -116,8 +116,8 @@ export interface PendingEntry {
   readonly timer: ReturnType<typeof setTimeout>;
   /** Approval is stored for the guarded command to consume, never handed to the waiting caller. */
   storeGrant: boolean;
-  /** Server-resolved repo slug when `request.taskUpgradeEligible` is true. */
   readonly taskUpgradeRepo?: string | undefined;
+  readonly taskUpgradeScopeDir?: string | undefined;
   /** Server-resolved Fly app allowlists by environment for deploy approval grants. */
   readonly deployFleetTargets?: DeployEnvTargetMap | undefined;
   /** Optional in-process waiter callbacks for server-initiated owner approval requests. */

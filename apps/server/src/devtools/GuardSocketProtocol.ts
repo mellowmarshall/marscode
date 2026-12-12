@@ -41,10 +41,11 @@ import {
   parseOsvAdvisories,
   parseTaskRequestMessage,
   planMatchesValidatedCommand,
+  tryReuseCoveringTaskGrant,
   writeTaskGrantReply,
 } from "./GuardSocketHelpers.ts";
 import { canonicalCwd } from "./GuardSocketPath.ts";
-import { resolveGitRepoRoot } from "./GuardTaskGrants.ts";
+import { resolveGitRepoRoot } from "./GuardTaskScope.ts";
 
 export interface GuardProtocolContext {
   readonly isClosed: () => boolean;
@@ -451,6 +452,17 @@ async function handleGuardProtocolMessage(
         ok: false,
         error: "task grant for gh must run inside a git repository",
       });
+      return;
+    }
+    if (
+      tryReuseCoveringTaskGrant({
+        socket,
+        ctx,
+        task: parsedTask.task,
+        cwd: repoRoot || cwd,
+        effectiveThreadId,
+      })
+    ) {
       return;
     }
   }

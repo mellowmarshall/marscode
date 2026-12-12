@@ -8,7 +8,6 @@ export const TASK_GRANT_MAX_TTL_MS = 30 * 60 * 1000;
 export const MAX_TASK_CAPABILITIES = 8;
 export const MAX_TASK_TARGETS = 32;
 
-/** Guards eligible for a broker-side 30m task/deploy capability grant. */
 export const TASK_CAPABLE_GUARDS: ReadonlySet<string> = new Set([
   "fly-deploy",
   "cloud-cli",
@@ -17,6 +16,19 @@ export const TASK_CAPABLE_GUARDS: ReadonlySet<string> = new Set([
   "git-push",
   "owner-check",
 ]);
+
+export const DEPLOY_TASK_CAPABILITIES: ReadonlyArray<string> = [
+  "cloud-cli",
+  "fly-deploy",
+  "gh",
+  "release-guard",
+];
+
+export const DEPLOY_SCRATCH_TASK_CAPABILITIES: ReadonlyArray<string> = [
+  "cloud-cli",
+  "fly-deploy",
+  "release-guard",
+];
 
 export interface GuardTaskSpec {
   readonly repo: string;
@@ -152,5 +164,42 @@ export function taskGrantMatchesQuery(
     const queryTarget = query.target ? normalizeTaskTarget(query.target) : "";
     if (!queryTarget || !grant.targets.includes(queryTarget)) return false;
   }
+  return true;
+}
+
+export function taskGrantCoversSpec(
+  existing: {
+    readonly repo: string;
+    readonly capabilities: ReadonlyArray<string>;
+    readonly targets: ReadonlyArray<string>;
+    readonly env?: string | undefined;
+  },
+  requested: Pick<GuardTaskSpec, "repo" | "capabilities" | "targets" | "env">,
+): boolean {
+  const existingRepo = normalizeRepoSlug(existing.repo);
+  const requestedRepo = normalizeRepoSlug(requested.repo);
+  if (!existingRepo || !requestedRepo) return false;
+  const repoMatches =
+    existingRepo === requestedRepo ||
+    existingRepo.endsWith(`/${requestedRepo}`) ||
+    requestedRepo.endsWith(`/${existingRepo}`);
+  if (!repoMatches) return false;
+
+  if (requested.capabilities.length === 0) return false;
+  for (const cap of requested.capabilities) {
+    if (!existing.capabilities.includes(cap)) return false;
+  }
+
+  if (existing.targets.length > 0) {
+    if (requested.targets.length === 0) return false;
+    for (const target of requested.targets) {
+      if (!existing.targets.includes(normalizeTaskTarget(target))) return false;
+    }
+  }
+
+  const existingEnv = existing.env?.trim().toLowerCase() ?? "";
+  const requestedEnv = requested.env?.trim().toLowerCase() ?? "";
+  if (existingEnv && existingEnv !== requestedEnv) return false;
+
   return true;
 }

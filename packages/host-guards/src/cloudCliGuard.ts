@@ -272,6 +272,18 @@ function decideFlyCommand(
     return ALLOW_VERDICT;
   }
 
+  if (configFlag && !NodeFS.existsSync(candidateConfig)) {
+    return {
+      verdict: "deny",
+      noOwnerModal: true,
+      ...(repo && repo.slug !== "?" ? { repo: repo.slug } : {}),
+      target: matched.name,
+      reason:
+        `host cloud preflight: refusing \`fly ${sub0}${sub1 ? ` ${sub1}` : ""}\` because config file ${candidateConfig} does not exist.\n` +
+        "  Fix the --config path before requesting owner approval.",
+    };
+  }
+
   const inShipQueueDeploy = process.env.SHIP_QUEUE_JOB === "deploy";
   let drillHint: string;
   if (isDeploy && inShipQueueDeploy) {

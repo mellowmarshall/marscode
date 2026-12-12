@@ -800,4 +800,99 @@ print(json.dumps({"oc": g_oc, "sq": g_sq, "errs": [err_oc, err_sq]}))
       await broker.close();
     }
   });
+
+  it("supports task-grant --help, --preset deploy with inferred repo, and already_approved reuse output", async () => {
+    const repoDir = makeTempGitRepo();
+    const scratchDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "guard-tg-scratch-"));
+    tempDirs.push(scratchDir);
+
+    const helpChunks: string[] = [];
+    const origOut = process.stdout.write.bind(process.stdout);
+    const origErr = process.stderr.write.bind(process.stderr);
+    const errChunks: string[] = [];
+    process.stdout.write = ((chunk: string | Uint8Array) => {
+      helpChunks.push(typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8"));
+      return true;
+    }) as typeof process.stdout.write;
+    process.stderr.write = ((chunk: string | Uint8Array) => {
+      errChunks.push(typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8"));
+      return true;
+    }) as typeof process.stderr.write;
+
+    let callCount = 0;
+    const broker = await startMockBroker((req) => {
+      callCount += 1;
+      return {
+        ok: true,
+        grant_id: "t3t_preset_demo",
+        scope: "task",
+        ...(callCount > 1 ? { already_approved: true } : {}),
+        reason: String(req.proposed_reason ?? "approved"),
+        approved_by: "human",
+        thread_id: "thread-tg",
+      };
+    });
+    const prevHostTest = process.env.HOST_GUARDS_TEST;
+    const prevSock = process.env.T3_GUARD_GRANT_SOCKET;
+    try {
+      const helpCode = await runGuardCli(["task-grant", "--help"], { allowTestOverride: true });
+      expect(helpCode).toBe(0);
+      expect(helpChunks.join("")).toContain("--preset deploy");
+
+      const badPreset = await runGuardCli(
+        ["task-grant", "--preset", "invalid", "--reason", "test invalid preset handling"],
+        { allowTestOverride: true },
+      );
+      expect(badPreset).toBe(64);
+
+      process.env.HOST_GUARDS_TEST = "1";
+      process.env.T3_GUARD_GRANT_SOCKET = broker.sockPath;
+
+      const repoCode = await runGuardCli(
+        ["task-grant", "--preset", "deploy", "--cwd", repoDir, "--reason", "Deploy test and prod"],
+        { allowTestOverride: true },
+      );
+      expect(repoCode).toBe(0);
+      const sentRepoTask = broker.received[0]?.task as {
+        repo?: string;
+        capabilities?: string[];
+      };
+      expect(sentRepoTask?.repo).toBe("acme-fixture/sample-repo");
+      expect(sentRepoTask?.capabilities).toEqual([
+        "cloud-cli",
+        "fly-deploy",
+        "gh",
+        "release-guard",
+      ]);
+
+      const scratchCode = await runGuardCli(
+        [
+          "task-grant",
+          "--preset",
+          "deploy",
+          "--repo",
+          "acme-fixture/sample-repo",
+          "--cwd",
+          scratchDir,
+          "--reason",
+          "Provision mobile release in scratch",
+        ],
+        { allowTestOverride: true },
+      );
+      expect(scratchCode).toBe(0);
+      const sentScratchTask = broker.received[1]?.task as {
+        capabilities?: string[];
+      };
+      expect(sentScratchTask?.capabilities).toEqual(["cloud-cli", "fly-deploy", "release-guard"]);
+      expect(errChunks.join("")).toContain("reused active task grant");
+    } finally {
+      process.stdout.write = origOut;
+      process.stderr.write = origErr;
+      if (prevHostTest === undefined) delete process.env.HOST_GUARDS_TEST;
+      else process.env.HOST_GUARDS_TEST = prevHostTest;
+      if (prevSock === undefined) delete process.env.T3_GUARD_GRANT_SOCKET;
+      else process.env.T3_GUARD_GRANT_SOCKET = prevSock;
+      await broker.close();
+    }
+  });
 });

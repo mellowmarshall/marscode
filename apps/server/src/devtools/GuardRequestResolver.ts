@@ -19,7 +19,7 @@ import { TASK_CAPABLE_GUARDS, TASK_GRANT_DEFAULT_TTL_MS } from "@t3tools/guard-p
 
 import { bundleKeyOf, type PendingEntry } from "./GuardBrokerTypes.ts";
 import { writeAndCloseSocket } from "./GuardSocketFraming.ts";
-import { resolveGitRepoRoot } from "./GuardTaskGrants.ts";
+import { resolveGitRepoRoot, resolveSafeDirectoryScope } from "./GuardTaskScope.ts";
 import { guardThreadNoticeText, type GuardThreadNotice } from "./GuardThreadNotice.ts";
 import {
   AUTO_DEPLOY_PROD_BLOCKED_ERROR,
@@ -253,8 +253,14 @@ export function resolveGuardRequest(
     req.threadId.length > 0 &&
     TASK_CAPABLE_GUARDS.has(req.guard.trim().toLowerCase());
   const upgradeRepoRoot = canUpgradeToWorktreeTask ? resolveGitRepoRoot(req.cwd) : "";
+  const upgradeScopeDir = canUpgradeToWorktreeTask
+    ? upgradeRepoRoot ||
+      (entry.taskUpgradeScopeDir && resolveSafeDirectoryScope(req.cwd) === entry.taskUpgradeScopeDir
+        ? entry.taskUpgradeScopeDir
+        : "")
+    : "";
 
-  if (req.task || (canUpgradeToWorktreeTask && upgradeRepoRoot)) {
+  if (req.task || (canUpgradeToWorktreeTask && upgradeScopeDir)) {
     if (!req.threadId) {
       ctx.finishPending(entry, "denied", {
         ok: false,
@@ -274,6 +280,7 @@ export function resolveGuardRequest(
     const storedTask = ctx.store.tasks.put({
       threadId: req.threadId,
       cwd: req.task ? req.cwd : upgradeRepoRoot,
+      scopeDir: req.task ? undefined : upgradeScopeDir,
       task: taskSpec,
       reason,
       approvedVia,

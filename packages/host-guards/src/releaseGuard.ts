@@ -1,8 +1,10 @@
 // @effect-diagnostics nodeBuiltinImport:off - EAS release guard gating OTA and store writes behind default-branch fleet-shape.json drills.
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import { hasVerifiedDrillAncestor, resolveDefaultBaseRef } from "./drillTrust.ts";
-import type { HostGuardsConfig } from "./hostConfig.ts";
+import { safeRealpath, type HostGuardsConfig } from "./hostConfig.ts";
 import { defaultProcFs, type ProcFsReader } from "./procFs.ts";
 import { ALLOW_VERDICT, type GuardVerdict } from "./pushGuard.ts";
 import { inspectRepo, runHardenedGit, type RepoInfo } from "./repoScope.ts";
@@ -61,6 +63,93 @@ const EAS_VALUE_FLAGS = new Set([
 ]);
 
 const EAS_OTA_WRITES: ReadonlyArray<string> = ["update", "update:", "env:exec"];
+const EAS_APP_CONFIG_FILES: ReadonlyArray<string> = [
+  "app.json",
+  "app.config.ts",
+  "app.config.js",
+  "app.config.cjs",
+  "app.config.mjs",
+];
+const EAS_PROJECT_CONFIG_COMMANDS: ReadonlySet<string> = new Set([
+  "project:init",
+  "build",
+  "submit",
+  "update",
+]);
+const EAS_JSON_REQUIRED_COMMANDS: ReadonlySet<string> = new Set(["build", "submit", "update"]);
+
+function extractEasCwdFlag(args: ReadonlyArray<string>): string {
+  for (let i = 0; i < args.length; i += 1) {
+    const a = args[i]!;
+    if (a === "--") break;
+    if (a === "--cwd" && i + 1 < args.length) {
+      return args[i + 1]!.trim();
+    }
+    if (a.startsWith("--cwd=")) {
+      return a.slice("--cwd=".length).trim();
+    }
+  }
+  return "";
+}
+
+function hasAnyProjectFile(
+  startDir: string,
+  names: ReadonlyArray<string>,
+  stopDir: string | undefined,
+): boolean {
+  const homeDir = safeRealpath(NodeOS.homedir());
+  const resolvedStop = stopDir ? safeRealpath(stopDir) : "";
+  let cur = safeRealpath(startDir);
+  for (let depth = 0; depth < 16; depth += 1) {
+    if (!cur || cur === NodePath.parse(cur).root || (homeDir && cur === homeDir)) return false;
+    for (const name of names) {
+      if (NodeFS.existsSync(NodePath.join(cur, name))) return true;
+    }
+    if (!resolvedStop || cur === resolvedStop) return false;
+    const parent = NodePath.dirname(cur);
+    if (parent === cur) return false;
+    cur = parent;
+  }
+  return false;
+}
+
+function checkEasLocalPreflight(
+  command: string | null,
+  args: ReadonlyArray<string>,
+  cwd: string,
+  repoTop: string | undefined,
+): string | null {
+  if (!command) return null;
+  const cwdFlag = extractEasCwdFlag(args);
+  const easCwd = cwdFlag ? NodePath.resolve(cwd, cwdFlag) : cwd;
+  try {
+    if (!NodeFS.statSync(easCwd).isDirectory()) {
+      return `working directory ${easCwd} is not a directory`;
+    }
+  } catch {
+    return `working directory ${easCwd} does not exist`;
+  }
+  const needsProjectConfig =
+    EAS_PROJECT_CONFIG_COMMANDS.has(command) ||
+    (command.startsWith("update:") && command !== "update:configure");
+  if (!needsProjectConfig) return null;
+
+  const missing: string[] = [];
+  if (!hasAnyProjectFile(easCwd, ["package.json"], repoTop)) {
+    missing.push("package.json");
+  }
+  if (!hasAnyProjectFile(easCwd, EAS_APP_CONFIG_FILES, repoTop)) {
+    missing.push("app.json or app.config.*");
+  }
+  if (
+    EAS_JSON_REQUIRED_COMMANDS.has(command) &&
+    !hasAnyProjectFile(easCwd, ["eas.json"], repoTop)
+  ) {
+    missing.push("eas.json");
+  }
+  if (missing.length === 0) return null;
+  return `missing ${missing.join(", ")} in ${easCwd}`;
+}
 
 function extractEasSubcommand(args: ReadonlyArray<string>): string | null {
   for (let i = 0; i < args.length; i += 1) {
@@ -189,6 +278,18 @@ export function decideReleaseGuard(
     })
   ) {
     return ALLOW_VERDICT;
+  }
+
+  const preflightProblem = checkEasLocalPreflight(command, args, cwd, repo?.top);
+  if (preflightProblem !== null) {
+    return {
+      verdict: "deny",
+      noOwnerModal: true,
+      ...(repo && repo.slug !== "?" ? { repo: repo.slug } : {}),
+      reason:
+        `host release preflight: refusing \`eas ${command}\` (${preflightProblem}).\n` +
+        "  Create the required local Expo/EAS project config before requesting owner approval.",
+    };
   }
 
   let declaredDetail = "This directory is in no repository that declares a release drill.";

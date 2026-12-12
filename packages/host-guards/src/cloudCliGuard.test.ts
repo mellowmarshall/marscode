@@ -6,6 +6,7 @@ import * as NodePath from "node:path";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import { cloudCliGuardName, decideCloudCli } from "./cloudCliGuard.ts";
+import { decideReleaseGuard } from "./releaseGuard.ts";
 import { loadHostConfig } from "./hostConfig.ts";
 import type { ProcFsReader } from "./procFs.ts";
 
@@ -327,5 +328,54 @@ describe("decideCloudCli read-only fly subcommands and flat provider=fly fleet-s
       if (prevJob === undefined) delete process.env.SHIP_QUEUE_JOB;
       else process.env.SHIP_QUEUE_JOB = prevJob;
     }
+  });
+
+  it("refuses broken local fly --config and EAS project preflight with noOwnerModal before prompting", () => {
+    const { config, repoDir } = makeFlatFleetFixture();
+    const missingFlyCfg = decideCloudCli(
+      ["fly", "deploy", "-a", "example-api", "-c", "missing/fly.toml"],
+      repoDir,
+      config,
+    );
+    expect(missingFlyCfg.verdict).toBe("deny");
+    expect(missingFlyCfg.noOwnerModal).toBe(true);
+    expect(missingFlyCfg.reason).toContain("host cloud preflight");
+
+    const scratchDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "eas-preflight-"));
+    tempDirs.push(scratchDir);
+    const missingProject = decideReleaseGuard(
+      ["project:init", "--non-interactive"],
+      scratchDir,
+      config,
+    );
+    expect(missingProject.verdict).toBe("deny");
+    expect(missingProject.noOwnerModal).toBe(true);
+    expect(missingProject.reason).toContain("package.json");
+    expect(missingProject.reason).toContain("app.json or app.config.*");
+
+    NodeFS.writeFileSync(NodePath.join(scratchDir, "package.json"), '{"name":"demo"}\n');
+    NodeFS.writeFileSync(NodePath.join(scratchDir, "app.json"), '{"expo":{"name":"demo"}}\n');
+
+    const readyInit = decideReleaseGuard(["project:init", "--non-interactive"], scratchDir, config);
+    expect(readyInit.verdict).toBe("deny");
+    expect(readyInit.noOwnerModal).toBeUndefined();
+
+    const missingEasJson = decideReleaseGuard(
+      ["update", "--branch", "production"],
+      scratchDir,
+      config,
+    );
+    expect(missingEasJson.verdict).toBe("deny");
+    expect(missingEasJson.noOwnerModal).toBe(true);
+    expect(missingEasJson.reason).toContain("eas.json");
+
+    NodeFS.writeFileSync(NodePath.join(scratchDir, "eas.json"), '{"cli":{"version":">= 1.0.0"}}\n');
+    const readyUpdate = decideReleaseGuard(
+      ["update", "--branch", "production"],
+      scratchDir,
+      config,
+    );
+    expect(readyUpdate.verdict).toBe("deny");
+    expect(readyUpdate.noOwnerModal).toBeUndefined();
   });
 });

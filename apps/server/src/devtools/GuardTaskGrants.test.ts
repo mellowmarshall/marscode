@@ -31,8 +31,8 @@ import {
   DEPLOY_ANCHORED_GRANT_MAX_TTL_MS,
   DEPLOY_PENDING_GRANT_TTL_MS,
   GuardTaskGrants,
-  resolveGitRepoRoot,
 } from "./GuardTaskGrants.ts";
+import { resolveGitRepoRoot, resolveSafeDirectoryScope } from "./GuardTaskScope.ts";
 
 const tmpDirs: string[] = [];
 afterEach(() => {
@@ -888,5 +888,158 @@ describe("GuardTaskGrants and broker consolidation", () => {
       }),
     ).toBeNull();
     expect(tasks.size).toBe(0);
+  });
+
+  it("makes task-grant requests idempotent when covered and allows safe non-git directory upgrades without sibling leakage", async () => {
+    const dir = NodeFS.realpathSync(
+      NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "guard-idempotent-")),
+    );
+    tmpDirs.push(dir);
+    expect(resolveSafeDirectoryScope("/")).toBe("");
+    expect(resolveSafeDirectoryScope(NodeOS.homedir())).toBe("");
+    expect(resolveSafeDirectoryScope(NodeOS.tmpdir())).toBe("");
+
+    const scratchA = NodePath.join(dir, "expo-init-a");
+    const scratchB = NodePath.join(dir, "expo-init-b");
+    NodeFS.mkdirSync(scratchA, { recursive: true });
+    NodeFS.mkdirSync(scratchB, { recursive: true });
+    expect(resolveSafeDirectoryScope(scratchA)).toBe(scratchA);
+
+    const repoDir = NodePath.join(dir, "repo");
+    NodeFS.mkdirSync(NodePath.join(repoDir, ".git"), { recursive: true });
+
+    const socketPath = NodePath.join(dir, "guard.sock");
+    const broker = new GuardGrantBroker({
+      socketPath,
+      auditLogPath: NodePath.join(dir, "audit.jsonl"),
+      signingStateDir: NodePath.join(dir, "signing"),
+      resolvePeerThreadId: async () => ({
+        verified: true,
+        peerPid: process.pid,
+        threadId: "thread-det",
+      }),
+    });
+    const pendingIds: string[] = [];
+    const pendingWaiters: Array<() => void> = [];
+    const waitForPendingCount = (count: number): Promise<void> =>
+      pendingIds.length >= count
+        ? Promise.resolve()
+        : new Promise<void>((resolve) => {
+            const check = () => {
+              if (pendingIds.length >= count) resolve();
+              else pendingWaiters.push(check);
+            };
+            pendingWaiters.push(check);
+          });
+    broker.subscribe((ev) => {
+      if (ev.type === "pending_added") {
+        pendingIds.push(ev.request.requestId);
+        for (const wake of pendingWaiters.splice(0)) wake();
+      }
+    });
+    await broker.start("linux");
+
+    try {
+      const first = await requestGuardGrant({
+        guard: "task",
+        command: ["marscode-guard", "task-grant", "example-org/app"],
+        cwd: repoDir,
+        refusal: "Deploy preset grant",
+        proposedReason: "Deploy web and mobile release",
+        task: {
+          repo: "example-org/app",
+          capabilities: ["cloud-cli", "fly-deploy", "gh", "release-guard"],
+          targets: [],
+          env: "test",
+          summary: "Deploy example-org/app",
+          ttlMs: 30 * 60_000,
+        },
+        wait: false,
+        socketPath,
+      });
+      expect(first.ok).toBe(true);
+      expect(pendingIds).toHaveLength(1);
+      const approved = broker.resolveRequest(pendingIds[0]!, {
+        decision: "approve",
+        scope: "task",
+        reason: "approved once",
+      });
+      expect(approved.found).toBe(true);
+
+      const repeatSubset = await requestGuardGrant({
+        guard: "task",
+        command: ["marscode-guard", "task-grant", "example-org/app"],
+        cwd: repoDir,
+        refusal: "Repeat subset request",
+        proposedReason: "Retry deploy release step",
+        task: {
+          repo: "example-org/app",
+          capabilities: ["fly-deploy", "release-guard"],
+          targets: ["app-web"],
+          env: "test",
+          summary: "Subset deploy",
+          ttlMs: 30 * 60_000,
+        },
+        wait: true,
+        socketPath,
+      });
+      expect(repeatSubset.ok).toBe(true);
+      expect(repeatSubset.alreadyApproved).toBe(true);
+      expect(repeatSubset.grantId).toBe(approved.grantId);
+      expect(pendingIds).toHaveLength(1);
+
+      const scratchReqPromise = requestGuardGrant({
+        guard: "release-guard",
+        command: ["eas", "project:init", "--non-interactive"],
+        cwd: scratchA,
+        refusal: "eas project:init requires owner approval",
+        proposedReason: "Initialize mobile project in scratch directory",
+        wait: true,
+        socketPath,
+      });
+      await waitForPendingCount(2);
+      expect(pendingIds).toHaveLength(2);
+      const scratchPending = broker.listPending().find((p) => p.requestId === pendingIds[1]);
+      expect(scratchPending?.taskUpgradeEligible).toBe(true);
+      const scratchResolved = broker.resolveRequest(pendingIds[1]!, {
+        decision: "approve",
+        scope: "task",
+        reason: "approve scratch dir for 30m",
+      });
+      expect(scratchResolved.scope).toBe("task");
+      expect((await scratchReqPromise).ok).toBe(true);
+
+      const retrySameScratch = await checkGuardGrant({
+        guard: "release-guard",
+        command: ["eas", "update", "--branch", "production"],
+        cwd: scratchA,
+        socketPath,
+      });
+      expect(retrySameScratch.ok).toBe(true);
+      expect(retrySameScratch.scope).toBe("task");
+
+      const siblingScratch = await checkGuardGrant({
+        guard: "release-guard",
+        command: ["eas", "update", "--branch", "production"],
+        cwd: scratchB,
+        socketPath,
+      });
+      expect(siblingScratch.ok).toBe(false);
+
+      const ghInScratch = await requestGuardGrant({
+        guard: "gh",
+        command: ["gh", "pr", "comment", "1", "--body", "hi"],
+        cwd: scratchA,
+        refusal: "gh blocked",
+        proposedReason: "test gh non-git upgrade restriction",
+        wait: false,
+        socketPath,
+      });
+      expect(ghInScratch.ok).toBe(true);
+      const ghPending = broker.listPending().find((p) => p.requestId === pendingIds[2]);
+      expect(ghPending?.taskUpgradeEligible).toBeUndefined();
+    } finally {
+      await broker.close();
+    }
   });
 });

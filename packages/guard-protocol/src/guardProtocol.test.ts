@@ -18,7 +18,13 @@ import { parsePlanEntries } from "./plan.ts";
 import { classifyProtectedPath } from "./protectedRules.ts";
 import { parseBundleSpec, validateGuardAndCommand } from "./protocol.ts";
 import { redactArgvCommand } from "./redaction.ts";
-import { parseTaskSpec, taskGrantMatchesQuery } from "./taskGrant.ts";
+import {
+  DEPLOY_SCRATCH_TASK_CAPABILITIES,
+  DEPLOY_TASK_CAPABILITIES,
+  parseTaskSpec,
+  taskGrantCoversSpec,
+  taskGrantMatchesQuery,
+} from "./taskGrant.ts";
 import {
   BUNDLE_GRANT_MAX_AGE_MS,
   ensureGuardSigningKeyPair,
@@ -421,5 +427,35 @@ describe("@t3tools/guard-protocol", () => {
     }
     expect(parseTaskSpec({ repo: "example-org/app", capabilities: ["ship-queue"] }).ok).toBe(false);
     expect(parseTaskSpec({ repo: "example-org/app", capabilities: ["argv"] }).ok).toBe(false);
+
+    const deployPreset = parseTaskSpec({
+      repo: "example-org/app",
+      capabilities: DEPLOY_TASK_CAPABILITIES,
+      targets: [],
+      env: "test",
+    });
+    const scratchPreset = parseTaskSpec({
+      repo: "example-org/app",
+      capabilities: DEPLOY_SCRATCH_TASK_CAPABILITIES,
+      targets: ["app-api"],
+      env: "test",
+    });
+    expect(deployPreset.ok && scratchPreset.ok).toBe(true);
+    if (deployPreset.ok && scratchPreset.ok) {
+      expect(taskGrantCoversSpec(deployPreset.task, scratchPreset.task)).toBe(true);
+      expect(taskGrantCoversSpec(scratchPreset.task, deployPreset.task)).toBe(false);
+      expect(
+        taskGrantCoversSpec(deployPreset.task, {
+          ...scratchPreset.task,
+          env: "prod",
+        }),
+      ).toBe(false);
+      expect(
+        taskGrantCoversSpec(deployPreset.task, {
+          ...scratchPreset.task,
+          repo: "other-org/app",
+        }),
+      ).toBe(false);
+    }
   });
 });
