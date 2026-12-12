@@ -284,6 +284,44 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
     }).pipe(Effect.provide(layerServerSettings())),
   );
 
+  it.effect("drops a removed custom instance's per-project overrides only", () =>
+    Effect.sync(() => {
+      const gone = ProviderInstanceId.make("codex_work");
+      const kept = ProviderInstanceId.make("codex_home");
+      const project = ProjectId.make("project-a");
+      const next = ServerSettingsModule.applyProviderInstanceMutation(
+        {
+          ...DEFAULT_SERVER_SETTINGS,
+          providerInstances: { [gone]: { driver: ProviderDriverKind.make("codex") } },
+          projectSettingsOverrides: {
+            [project]: {
+              providerInstances: { [gone]: { enabled: false }, [kept]: { enabled: false } },
+            },
+          },
+        },
+        { operation: "remove", instanceId: gone },
+      );
+      assert.deepEqual(next.projectSettingsOverrides[project]?.providerInstances, {
+        [kept]: { enabled: false },
+      });
+
+      const builtIn = ProviderInstanceId.make("codex");
+      const reset = ServerSettingsModule.applyProviderInstanceMutation(
+        {
+          ...DEFAULT_SERVER_SETTINGS,
+          providerInstances: { [builtIn]: { driver: ProviderDriverKind.make("codex") } },
+          projectSettingsOverrides: {
+            [project]: { providerInstances: { [builtIn]: { enabled: false } } },
+          },
+        },
+        { operation: "remove", instanceId: builtIn },
+      );
+      assert.deepEqual(reset.projectSettingsOverrides[project]?.providerInstances, {
+        [builtIn]: { enabled: false },
+      });
+    }),
+  );
+
   it.effect("moves an idle compaction mode saved in the legacy switch to its own field", () =>
     Effect.gen(function* () {
       const config = yield* ServerConfig.ServerConfig;
@@ -988,6 +1026,27 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
     }).pipe(Effect.provide(layerServerSettings())),
   );
 
+  it.effect("keeps legacy custom models when the default instance has only an enabled flag", () =>
+    Effect.gen(function* () {
+      const serverConfig = yield* ServerConfig.ServerConfig;
+      const fileSystem = yield* FileSystem.FileSystem;
+      const serverSettings = yield* ServerSettingsModule.ServerSettingsService;
+      yield* fileSystem.writeFileString(
+        serverConfig.settingsPath,
+        JSON.stringify({
+          providers: { claudeAgent: { customModels: ["kimi-code-cn/model-a"] } },
+          providerInstances: { claudeAgent: { driver: "claudeAgent", enabled: true } },
+        }),
+      );
+
+      const settings = yield* serverSettings.getSettings;
+
+      assert.deepEqual(settings.providerInstances[ProviderInstanceId.make("claudeAgent")]?.config, {
+        customModels: ["kimi-code-cn/model-a"],
+      });
+    }).pipe(Effect.provide(layerServerSettings())),
+  );
+
   it.effect("enables previously used optional providers while migrating legacy settings", () =>
     Effect.gen(function* () {
       const serverConfig = yield* ServerConfig.ServerConfig;
@@ -1138,6 +1197,29 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         driver: ProviderDriverKind.make("cursor"),
         config: { enabled: "nope" },
       });
+    }).pipe(Effect.provide(layerServerSettings())),
+  );
+
+  it.effect("does not keep a top-level instance binaryPath on disk while ignoring it", () =>
+    Effect.gen(function* () {
+      const serverConfig = yield* ServerConfig.ServerConfig;
+      const fileSystem = yield* FileSystem.FileSystem;
+      const serverSettings = yield* ServerSettingsModule.ServerSettingsService;
+
+      yield* fileSystem.writeFileString(
+        serverConfig.settingsPath,
+        '{"providerInstances":{"codex":{"driver":"codex","enabled":true,"binaryPath":"/opt/codex/bin/codex"}}}',
+      );
+
+      const settings = yield* serverSettings.getSettings;
+      const codex = settings.providerInstances[ProviderInstanceId.make("codex")];
+      const honored =
+        (codex?.config as { readonly binaryPath?: unknown } | undefined)?.binaryPath ===
+        "/opt/codex/bin/codex";
+      const persisted = JSON.parse(yield* fileSystem.readFileString(serverConfig.settingsPath));
+      const keptOnDisk = persisted.providerInstances?.codex?.binaryPath !== undefined;
+
+      assert.isTrue(honored || !keptOnDisk);
     }).pipe(Effect.provide(layerServerSettings())),
   );
 
@@ -2524,6 +2606,123 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         { name: "TOKEN", value: "", sensitive: true },
       ]);
     }).pipe(Effect.provide(layerServerSettingsWithSecrets())),
+  );
+
+  it.effect("never pairs a settings read with the token of a save it overlapped", () => {
+    // Set once a save stores "new-token": its next secret read waits until released.
+    let paused:
+      | { readonly entered: Deferred.Deferred<void>; readonly release: Deferred.Deferred<void> }
+      | undefined;
+    let pauseNextGet: typeof paused;
+    const layerSecret = Layer.effect(
+      ServerSecretStore.ServerSecretStore,
+      Effect.map(ServerSecretStore.ServerSecretStore, (store) => ({
+        ...store,
+        set: (name: string, value: Uint8Array) =>
+          store.set(name, value).pipe(
+            Effect.tap(() =>
+              Effect.sync(() => {
+                if (new TextDecoder().decode(value) === "new-token") pauseNextGet = paused;
+              }),
+            ),
+          ),
+        get: (name: string) =>
+          Effect.suspend(() => {
+            const held = pauseNextGet;
+            pauseNextGet = undefined;
+            return held === undefined
+              ? store.get(name)
+              : Deferred.succeed(held.entered, undefined).pipe(
+                  Effect.andThen(Deferred.await(held.release)),
+                  Effect.andThen(store.get(name)),
+                );
+          }),
+      })),
+    ).pipe(Layer.provide(ServerSecretStore.layer));
+    const layerSettings = ServerSettingsModule.layer.pipe(
+      Layer.provide(layerSecret),
+      Layer.provide(ManagedPolicy.layerTest()),
+      Layer.provideMerge(Layer.fresh(SqlitePersistence.layerMemory)),
+      Layer.provideMerge(
+        Layer.fresh(
+          ServerConfig.layerTest(process.cwd(), { prefix: "t3code-settings-secret-race-test-" }),
+        ),
+      ),
+    );
+    const linear = (url: string, token: string) => ({
+      mcpServers: {
+        linear: {
+          enabled: true,
+          transport: {
+            type: "http" as const,
+            url,
+            headers: [{ name: "Authorization", value: token, sensitive: true }],
+          },
+        },
+      },
+    });
+    const endpoint = (settings: ServerSettings) => {
+      const transport = settings.mcpServers.linear?.transport;
+      return transport?.type === "http" ? `${transport.url} ${transport.headers[0]?.value}` : "";
+    };
+    return Effect.gen(function* () {
+      const serverSettings = yield* ServerSettingsModule.ServerSettingsService;
+      yield* serverSettings.updateSettings(linear("https://old.example/mcp", "old-token"));
+      paused = { entered: yield* Deferred.make<void>(), release: yield* Deferred.make<void>() };
+
+      // The save stops after storing the new token, before it updates the settings.
+      const save = yield* serverSettings
+        .updateSettings(linear("https://new.example/mcp", "new-token"))
+        .pipe(Effect.forkChild({ startImmediately: true }));
+      yield* Deferred.await(paused.entered);
+      const read = endpoint(yield* serverSettings.getSettings);
+      yield* Deferred.succeed(paused.release, undefined);
+      yield* Fiber.join(save);
+
+      assert.equal(read, "https://old.example/mcp old-token");
+      assert.equal(
+        endpoint(yield* serverSettings.getSettings),
+        "https://new.example/mcp new-token",
+      );
+    }).pipe(Effect.provide(layerSettings));
+  });
+
+  it.effect("sends each change with the token saved alongside it", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const serverSettings = yield* ServerSettingsModule.ServerSettingsService;
+        const changes = yield* serverSettings.subscribeChanges;
+        const save = (url: string, token: string) =>
+          serverSettings.updateSettings({
+            mcpServers: {
+              linear: {
+                enabled: true,
+                transport: {
+                  type: "http",
+                  url,
+                  headers: [{ name: "Authorization", value: token, sensitive: true }],
+                },
+              },
+            },
+          });
+
+        // Both saves land before the first change is read.
+        yield* save("https://old.example/mcp", "old-token");
+        yield* save("https://new.example/mcp", "new-token");
+
+        const received = yield* changes.pipe(Stream.take(2), Stream.runCollect);
+        assert.deepEqual(
+          Array.from(received, (settings) => {
+            const transport = settings.mcpServers.linear?.transport;
+            return transport?.type === "http" ? [transport.url, transport.headers[0]?.value] : [];
+          }),
+          [
+            ["https://old.example/mcp", "old-token"],
+            ["https://new.example/mcp", "new-token"],
+          ],
+        );
+      }),
+    ).pipe(Effect.provide(layerServerSettingsWithSecrets())),
   );
 
   it.effect("drops a replaced MCP server's secret when the renamed one has none stored", () =>
