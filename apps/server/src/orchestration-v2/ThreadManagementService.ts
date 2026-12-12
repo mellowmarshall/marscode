@@ -421,7 +421,7 @@ export class ThreadManagementBackgroundWaitError extends Schema.TaggedError<Thre
       case "failed":
         return "Failed to update the awaited background work.";
       case "unmatched":
-        return "None of these IDs is running background work on this thread, so this request registers no wait for them. If the task already finished, read its output now. Otherwise pass the task ID of a background command or Monitor you started. Subagent, Agent tool, and delegate_task IDs don't go here.";
+        return "None of these IDs is running background work on this thread, so this request registers no wait for them. If the task already finished, read its output now. Otherwise pass the task ID of a background command or Monitor you started. Subagent, Agent tool, and Workflow runs already keep the thread working until they finish, and delegate_task IDs don't go here either.";
     }
   }
 }
@@ -956,11 +956,9 @@ const make = Effect.gen(function* () {
     }
     const steerableRun = latestSteerableRun(target);
     // A fresh send, or one that asks for a result, never joins a running turn.
+    const startsNewTurn = input.freshContext === true || input.outputSchema !== undefined;
     const mode =
-      (input.freshContext || input.outputSchema !== undefined) &&
-      (input.mode === "steer" || input.mode === "restart")
-        ? "queue"
-        : input.mode;
+      startsNewTurn && (input.mode === "steer" || input.mode === "restart") ? "queue" : input.mode;
     const explicitSteer = mode === "steer" || mode === "restart";
     const missingSteeringTarget = explicitSteer && steerableRun === undefined;
     // A command receipt outlives its target turn. Dispatch validates and replays it.
@@ -975,14 +973,17 @@ const make = Effect.gen(function* () {
       OrchestrationV2Command,
       { readonly type: "message.dispatch" }
     >["dispatchMode"];
-    if ((explicitSteer || mode === "auto") && steerableRun !== undefined) {
+    if (!startsNewTurn && (explicitSteer || mode === "auto") && steerableRun !== undefined) {
       dispatchMode = {
         type: mode === "restart" ? "restart_active" : "steer_active",
         targetRunId: steerableRun.id,
       };
     } else {
       dispatchMode = {
-        type: mode === "queue" ? "queue_after_active" : "start_immediately",
+        type:
+          mode === "queue" || (startsNewTurn && steerableRun !== undefined)
+            ? "queue_after_active"
+            : "start_immediately",
       };
     }
 
@@ -1435,6 +1436,21 @@ const make = Effect.gen(function* () {
     const requestedSequence = yield* orchestrator.getThreadEventSequence(input.threadId);
     const { run } = yield* waitForThread({ ...input, timeoutMs: SETTLE_AFTER_RUN_WAIT_MS });
     if (run?.status !== "completed") return;
+    // A message steered into this run and read after the request supersedes it.
+    const { turnItems } = yield* getProjectThreadRecords(input, ["turnItems"], {
+      turnItemRunIds: [run.id],
+      turnItemTypes: ["user_message"],
+    });
+    if (
+      turnItems.some(
+        (item) =>
+          item.type === "user_message" &&
+          (item.inputIntent === "steer" || item.inputIntent === "promoted_queued_to_steer") &&
+          item.completedAt !== null &&
+          !DateTime.isLessThan(DateTime.makeUnsafe(item.completedAt), requestedAt),
+      )
+    )
+      return;
     const afterSequence = yield* orchestrator.getThreadEventSequence(input.threadId);
     const trySettle = Effect.gen(function* () {
       const sequence = yield* orchestrator.getThreadEventSequence(input.threadId);

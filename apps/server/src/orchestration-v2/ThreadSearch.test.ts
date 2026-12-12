@@ -292,7 +292,7 @@ it.layer(layerTest)("ThreadSearch", (it) => {
       for (const match of ['"needle"', null]) {
         const plan = yield* sql<{
           readonly detail: string;
-        }>`EXPLAIN QUERY PLAN ${ThreadSearch.messageHitsQuery(sql, { match, substrings: "[]", shortSpellings: "[]", hitLimit: 2000, projectId: null, excludedThreadIds: "[]" })}`;
+        }>`EXPLAIN QUERY PLAN ${ThreadSearch.messageHitsQuery(sql, { match, substrings: "[]", shortSpellings: "[]", hitLimit: 2000, projectIds: null, excludedThreadIds: "[]" })}`;
         assert.isFalse(
           plan.some((row) => row.detail.includes("TEMP B-TREE")),
           plan.map((row) => row.detail).join("\n"),
@@ -966,6 +966,61 @@ it.layer(layerTest)("ThreadSearch filters before it ranks", (it) => {
     }),
   );
 
+  it.effect("reads links with bracketed labels or parenthesised addresses as their text", () =>
+    Effect.gen(function* () {
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const search = yield* ThreadSearch.ThreadSearch;
+      const project = ProjectId.make("project:egret");
+      const bracketed = ThreadId.make("thread:egret-bracketed");
+      const parenthesised = ThreadId.make("thread:egret-parenthesised");
+      const escaped = ThreadId.make("thread:egret-escaped");
+      yield* createProject(project);
+      yield* Effect.forEach(
+        [
+          thread(bracketed, project),
+          message(
+            bracketed,
+            "egret-bracketed",
+            "user",
+            "Read [the [draft] plan](https://egret.dev/b)",
+          ),
+          thread(parenthesised, project),
+          message(
+            parenthesised,
+            "egret-parenthesised",
+            "assistant",
+            "See [Egret](https://en.wikipedia.org/wiki/Egret_(bird)) today",
+          ),
+          thread(escaped, project),
+          message(
+            escaped,
+            "egret-escaped",
+            "user",
+            "Open [Shoebill](https://egret.dev/a\\(bird) now",
+          ),
+        ],
+        projections.apply,
+        { discard: true },
+      );
+      // Each thread shows only the link text, so no address can be found.
+      assert.deepEqual((yield* search.search({ query: "egret.dev" })).matches, []);
+      assert.deepEqual((yield* search.search({ query: "bird" })).matches, []);
+      assert.deepEqual(
+        (yield* search.search({ query: "shoebill" })).matches.map((match) => match.snippet),
+        ["Open Shoebill now"],
+      );
+      const { matches } = yield* search.search({ query: "egret" });
+      assert.sameDeepMembers(
+        matches.map((match) => [match.threadId, match.snippet]),
+        [[parenthesised, "See Egret today"]],
+      );
+      assert.deepEqual(
+        (yield* search.search({ query: "draft plan" })).matches.map((match) => match.snippet),
+        ["Read the [draft] plan"],
+      );
+    }),
+  );
+
   it.effect("reads at most the newest 10,000 index hits, however many the filters drop", () =>
     Effect.gen(function* () {
       const projections = yield* ProjectionStore.ProjectionStoreV2;
@@ -1287,6 +1342,31 @@ it.layer(layerTest)("ThreadSearch.searchOlderSettled", (it) => {
     }),
   );
 
+  it.effect("returns every older message hit, which lists show in full", () =>
+    Effect.gen(function* () {
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const search = yield* ThreadSearch.ThreadSearch;
+      const project = ProjectId.make("project:older-hits");
+      yield* createProject(project);
+      const ids = Array.from({ length: 8 }, (_, index) =>
+        ThreadId.make(`thread:older-hit-${index}`),
+      );
+      yield* Effect.forEach(
+        ids.map((id) => thread(id, project, { title: "Unrelated", settledAt: at(10) })),
+        projections.apply,
+        { discard: true },
+      );
+      assert.deepEqual(
+        yield* search.searchOlderSettled({
+          query: "plover",
+          before: DateTime.formatIso(at(30)),
+          messageThreadIds: ids,
+        }),
+        ids,
+      );
+    }),
+  );
+
   it.effect("matches the branch and linked pull requests, like the palette", () =>
     Effect.gen(function* () {
       const projections = yield* ProjectionStore.ProjectionStoreV2;
@@ -1336,7 +1416,9 @@ it.layer(layerTest)("ThreadSearch.searchThreadsWithOlderSettledRows", (it) => {
       const search = yield* ThreadSearch.ThreadSearch;
       const sql = yield* SqlClient.SqlClient;
       const project = ProjectId.make("project:plover");
+      const otherProject = ProjectId.make("project:plover-other");
       yield* createProject(project);
+      yield* createProject(otherProject);
       const old = ThreadId.make("thread:plover-old");
       const recent = ThreadId.make("thread:plover-recent");
       yield* Effect.forEach(
@@ -1374,18 +1456,40 @@ it.layer(layerTest)("ThreadSearch.searchThreadsWithOlderSettledRows", (it) => {
         titles.threads?.map((row) => row.id),
         [old],
       );
-      // Without the cut it is the plain message search.
-      assert.isUndefined(
-        (yield* ThreadSearch.searchThreadsWithOlderSettledRows({
-          request: { query: "plover" },
+      yield* Effect.forEach(
+        Array.from({ length: 50 }, (_, index) => {
+          const other = ThreadId.make(`thread:plover-other-${index}`);
+          return [
+            thread(other, otherProject),
+            message(other, `plover-other-${index}`, "user", "plover", { minute: 3 }),
+          ];
+        }).flat(),
+        projections.apply,
+        { discard: true },
+      );
+      const searchMessages = (projectIds?: ReadonlyArray<ProjectId>) =>
+        ThreadSearch.searchThreadsWithOlderSettledRows({
+          request: { query: "plover", ...(projectIds === undefined ? {} : { projectIds }) },
           search: search.search,
           searchOlderSettled: search.searchOlderSettled,
           sql,
           readThreads: (threadIds) =>
             projections.readShellSnapshot({ location: "active", threadIds }),
           latestSequence: Effect.succeed(7),
-        })).threads,
+        });
+      // Without the cut it is the plain message search.
+      const unscoped = yield* searchMessages();
+      assert.isUndefined(unscoped.threads);
+      assert.lengthOf(unscoped.matches, 50);
+      assert.notInclude(
+        unscoped.matches.map((match) => match.threadId),
+        recent,
       );
+      assert.deepEqual(
+        (yield* searchMessages([project])).matches.map((match) => match.threadId),
+        [recent],
+      );
+      assert.deepEqual((yield* searchMessages([])).matches, []);
     }),
   );
 });
@@ -1418,6 +1522,37 @@ it.layer(layerTest)("ThreadSearch.searchThreads", (it) => {
       assert.include(
         matches.map((match) => match.threadId),
         messageOnly,
+      );
+    }),
+  );
+
+  it.effect("keeps a better title match over a weaker one found by its messages", () =>
+    Effect.gen(function* () {
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const search = yield* ThreadSearch.ThreadSearch;
+      const project = ProjectId.make("project:heron");
+      yield* createProject(project);
+      // Six titled threads that each also name the word in a message.
+      yield* Effect.forEach(
+        Array.from({ length: 6 }, (_, index) => {
+          const id = ThreadId.make(`thread:heron-${index + 1}`);
+          return [
+            thread(id, project, { title: `Heron ${index + 1}` }),
+            message(id, `heron-${index + 1}`, "user", "a heron sighting", { minute: 2 }),
+          ];
+        }).flat(),
+        projections.apply,
+        { discard: true },
+      );
+      const byTitle = (yield* search.searchThreads({ query: "heron", limit: 6 })).matches;
+      assert.deepStrictEqual(
+        byTitle.map((match) => match.source),
+        Array.from({ length: 6 }, () => "title"),
+      );
+      const { matches } = yield* search.searchThreads({ query: "heron", limit: 5 });
+      assert.deepStrictEqual(
+        matches.map((match) => match.threadId),
+        byTitle.slice(0, 5).map((match) => match.threadId),
       );
     }),
   );
