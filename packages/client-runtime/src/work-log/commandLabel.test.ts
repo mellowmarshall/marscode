@@ -10,6 +10,8 @@ describe("commandProgramName", () => {
   it.each([
     ["/bin/bash --rcfile /tmp/config -c 'git status'", "git"],
     ['bash -lc -- "printf ok"', "printf"],
+    ['bash -euo pipefail -c "ls -la"', "ls"],
+    ['bash +x +o history -c "ls -la"', "ls"],
     // fish runs `--` itself as the script; "printf ok" is a positional argument
     ['fish -c -- "printf ok"', "--"],
     ["zsh -lc 'CI=1 env -u DEBUG sudo -u root vp test run'", "vp"],
@@ -92,6 +94,7 @@ describe("commandProgramName", () => {
     ["sudo [ -f /etc/hosts ] && git status", "git"],
     ["sudo -n [ -d /opt ] && pytest", "pytest"],
     ["sudo [[ -f /etc/hosts ]] && git status", "git"],
+    ["true && git --version", "git"],
   ])("skips shell setup commands and uses the next useful program: %s", (command, program) => {
     expect(commandProgramName(command)).toBe(program);
   });
@@ -111,6 +114,8 @@ describe("commandProgramName", () => {
     "$PY scripts/check.py",
     "& { Get-Process }",
     "coproc npm test",
+    "true || git --version",
+    "builtin true || git --version",
   ])("does not treat shell lookup and commandless wrapper forms as executions: %s", (command) => {
     expect(commandProgramName(command)).toBeNull();
   });
@@ -131,7 +136,12 @@ describe("commandProgramName", () => {
     [">/tmp/log && npm test", "npm"],
     ["cd /tmp && 2>& 1 node app.js", "node"],
     ["cd /tmp && {output}>/tmp/log deno test", "deno"],
-  ])("skips redirections before the next command: %s", (command, program) => {
+    ["whoami>/dev/null", "whoami"],
+    ["cat</etc/hosts", "cat"],
+    ["whoami&>/dev/null", "whoami"],
+    ["'my>tool' arg", "my>tool"],
+    ["my\\>tool arg", "my>tool"],
+  ])("handles redirections around commands: %s", (command, program) => {
     expect(commandProgramName(command)).toBe(program);
   });
 
@@ -141,9 +151,25 @@ describe("commandProgramName", () => {
     ["cd /tmp <<EOF && pnpm test\nnot-a-command\nEOF\nbun test", "pnpm"],
     ["cd . <<''\npretend\n\nprintf ok", "printf"],
     ['cd . <<""\npretend\n\nprintf ok', "printf"],
+    [": <<< hi\nprintf '%s' visible", "printf"],
+    [": <<<-hi && printf '%s' visible", "printf"],
   ])("skips heredoc bodies before finding the next command: %s", (command, program) => {
     expect(commandProgramName(command)).toBe(program);
   });
+
+  it.each([
+    [": <<EOF\nbody\\\nEOF\necho wrong\nEOF\nprintf ok\n", "printf"],
+    [": <<-EOF\nbody\\\n\tEOF\necho wrong\n\tEOF\nprintf ok\n", "printf"],
+    [": <<'EOF'\nbody\\\nEOF\nprintf ok\n", "printf"],
+    [": <<EOF\nbody\\\\\nEOF\nprintf ok\n", "printf"],
+    [": <<EOF\nEO\\\nF\nprintf ok\n", null],
+    ["dash -c ': <<EOF\nEO\\\nF\nprintf ok\n'", null],
+  ])(
+    "joins continued lines before matching an unquoted heredoc delimiter: %s",
+    (command, program) => {
+      expect(commandProgramName(command)).toBe(program);
+    },
+  );
 
   it("bounds nested shell unwrapping", () => {
     let command = "git status";
@@ -166,6 +192,7 @@ describe("commandProgramName", () => {
 describe("commandDisplayText with shell option terminators", () => {
   it.each([
     ['bash -lc -- "printf ok"', "printf ok"],
+    ['bash -eo pipefail -c "printf ok"', "printf ok"],
     ['fish -c -- "printf ok"', 'fish -c -- "printf ok"'],
     ['bash -c -- "printf ok" arg0', 'bash -c -- "printf ok" arg0'],
   ])("shows %j as %j", (input, expected) => {
@@ -204,6 +231,8 @@ describe("commandDisplayText with Windows shell wrappers", () => {
       'rg -n -F "new Date()" .',
     ],
     ['cmd.exe /c "npm test"', "npm test"],
+    ['Bash.exe -lc "git status"', "git status"],
+    ['"C:\\Program Files\\Git\\bin\\Bash.exe" -lc "rg foo"', "rg foo"],
   ])("shows %j as %j", (input, expected) => {
     expect(commandDisplayText(input)).toBe(expected);
   });

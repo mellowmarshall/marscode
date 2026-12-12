@@ -538,6 +538,8 @@ describe("workflowStepTime", () => {
     expect(workflowStepTime(9)).toBe("0.1s");
     expect(workflowStepTime(342)).toBe("0.3s");
     expect(workflowStepTime(9_700)).toBe("9.7s");
+    expect(workflowStepTime(9_949)).toBe("9.9s");
+    expect(workflowStepTime(9_950)).toBe("10s");
     expect(workflowStepTime(4_000)).toBe("4s");
     expect(workflowStepTime(12_400)).toBe("12s");
     expect(workflowStepTime(59_499)).toBe("59s");
@@ -561,12 +563,43 @@ describe("workflowOneLine", () => {
     );
   });
 
+  it("keeps glob asterisks literal and still strips emphasis", () => {
+    for (const [text, line] of [
+      [
+        "Updated src/**/*.ts and src/*/test/*.ts files.",
+        "Updated src/**/*.ts and src/*/test/*.ts files.",
+      ],
+      ["Lint **/*.ts and **/*.tsx now.", "Lint **/*.ts and **/*.tsx now."],
+      ["Match *.ts,*.tsx and *this*.", "Match *.ts,*.tsx and this."],
+      ["Updated *.ts and *important* files.", "Updated *.ts and important files."],
+      ["Renamed a*.ts and src\\*.{ts,tsx} here.", "Renamed a*.ts and src\\*.{ts,tsx} here."],
+      ["*Moved src/*.ts files* today.", "Moved src/*.ts files today."],
+      ["The build is un*break*able and foo*bar* too.", "The build is unbreakable and foobar too."],
+      ["Passed **12**/12 tests in **README**.md.", "Passed 12/12 tests in README.md."],
+      ["***important*** and **.env** changed.", "important and .env changed."],
+      ["已修复**登录问题**。", "已修复登录问题。"],
+      ["Passed **3** of **4** and *a* *b* here.", "Passed 3 of 4 and a b here."],
+    ]) {
+      expect(workflowOneLine(text!)).toBe(line);
+    }
+  });
+
   it("keeps underscores inside identifiers, paths and code", () => {
     expect(workflowOneLine("Set MY_API_KEY in src/__tests__/my_module.test.ts and a__b__c.")).toBe(
       "Set MY_API_KEY in src/__tests__/my_module.test.ts and a__b__c.",
     );
     expect(workflowOneLine("Run `__init__`, ``*glob*`` and `[api](url)` now.")).toBe(
       "Run __init__, *glob* and [api](url) now.",
+    );
+  });
+
+  it("skips fenced code blocks to read the prose sentence after them", () => {
+    expect(workflowOneLine('```json\n{"ok": true}\n```\nAll good. Next.')).toBe("All good.");
+    expect(workflowOneLine("~~~\nconst x = 1;\n~~~\nDone.")).toBe("Done.");
+    expect(workflowOneLine("````md\n```ts\nconst x = 1;\n```\n````\nDone.")).toBe("Done.");
+    expect(workflowOneLine("```ts\nconst a = 1;\nStill inside an unclosed fence.")).toBe("");
+    expect(workflowOneLine("```foo``` is an inline code span. Next.")).toBe(
+      "foo is an inline code span.",
     );
   });
 });

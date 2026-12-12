@@ -15,6 +15,16 @@ const CHECKS_VALUES: Record<string, PullRequestListFilters["checks"]> = {
   failure: "failing",
   failing: "failing",
 };
+// GitHub's own PR search qualifiers the list cannot apply: dropped, not read as namespaced
+// labels, so a pasted GitHub query keeps its results. `label:team:x` still reaches such labels.
+const IGNORED_QUALIFIERS = new Set(
+  `archived assignee base closed commenter comments created head in interactions involves
+  language linked mentions merged milestone no org project reactions repo review-involves
+  review-requested reviewed-by sort state team team-review-requested
+  team-review-requested-user updated user user-review-requested`
+    .trim()
+    .split(/\s+/),
+);
 
 // `\"` escapes a quote unless a space, comma or the end follows: then it closes after a literal `\`.
 const QUOTED = String.raw`"((?:[^"\\]|\\"(?![\s,]|$)|\\)*)"`;
@@ -79,7 +89,7 @@ export function parsePullRequestQuery(raw: string): {
         continue;
       }
       case "author": {
-        if (negated) break;
+        if (negated) continue;
         const login = boundedText(value, MAX_QUALIFIER_LENGTH);
         if (author === undefined) author = login;
         else if (author === null || authorKey(author) !== authorKey(login)) author = null;
@@ -91,35 +101,26 @@ export function parsePullRequestQuery(raw: string): {
         continue;
       case "review": {
         const key = value.toLowerCase();
-        const decision =
-          !negated && Object.hasOwn(REVIEW_VALUES, key) ? REVIEW_VALUES[key] : undefined;
-        if (decision === undefined) break;
-        review = decision;
+        if (!Object.hasOwn(REVIEW_VALUES, key)) break;
+        // The list has no "not" for a scalar filter, so a negated one is dropped, not searched.
+        if (!negated) review = REVIEW_VALUES[key];
         continue;
       }
       case "status":
       case "checks": {
         const key = value.toLowerCase();
-        const state =
-          !negated && Object.hasOwn(CHECKS_VALUES, key) ? CHECKS_VALUES[key] : undefined;
-        if (state === undefined) break;
-        checks = state;
+        if (!Object.hasOwn(CHECKS_VALUES, key)) break;
+        if (!negated) checks = CHECKS_VALUES[key];
         continue;
       }
-      // GitHub's own search qualifiers, not labels: the list sets scope and order itself.
+      // GitHub's own scope qualifier; only is:draft maps to a filter.
       case "is":
         if (value.toLowerCase() === "draft") draft = negated ? "hide" : "only";
-        continue;
-      case "archived":
-      case "state":
-      case "repo":
-      case "org":
-      case "user":
-      case "sort":
         continue;
       case "":
         break;
       default:
+        if (IGNORED_QUALIFIERS.has(qualifierKey)) continue;
         // GitHub also scopes PR searches with `type:pr`; keep other `type:*` tokens as labels.
         if (!negated && qualifierKey === "type" && value.toLowerCase() === "pr") continue;
         if (!value.startsWith("/")) {

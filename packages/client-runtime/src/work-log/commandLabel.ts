@@ -13,6 +13,8 @@ const WINDOWS_SHELL_PROGRAMS = new Set([
   "pwsh.exe",
 ]);
 const SHELL_OPTIONS_WITH_VALUE = new Set(["-o", "-O", "--rcfile", "--init-file"]);
+// `-euo pipefail` and `+o history`: a short-option bundle ending in o or O takes the next word.
+const SHELL_OPTION_BUNDLE_WITH_VALUE = /^[-+][a-zA-Z]*[oO]$/;
 const SHELL_COMMAND_WRAPPERS = new Set(["builtin", "command", "exec"]);
 const SHELL_PRECOMMAND_MODIFIERS = new Set(["nocorrect", "noglob", "time"]);
 const POWERSHELL_SETUP_PROGRAMS = new Set(["pop-location", "push-location", "set-location"]);
@@ -200,8 +202,8 @@ function shellCommandArgumentIndex(
 ): number | null {
   for (let index = start; index < tokens.length; index += 1) {
     const option = tokens[index]!;
-    if (option === "--" || !option.startsWith("-")) return null;
-    if (SHELL_OPTIONS_WITH_VALUE.has(option)) {
+    if (option === "--" || !/^[-+]/.test(option)) return null;
+    if (SHELL_OPTIONS_WITH_VALUE.has(option) || SHELL_OPTION_BUNDLE_WITH_VALUE.test(option)) {
       index += 1;
       continue;
     }
@@ -241,6 +243,8 @@ const ANSI_C_ESCAPES: Record<string, string> = {
 
 type ShellQuote = '"' | "'" | "$'";
 
+const REDIRECTION_TOKEN_PREFIX = /^(?:(?:\d+|\*|\{[A-Za-z_][A-Za-z0-9_]*\})?[<>]*|&>?)$/u;
+
 function tokenizeShellCommand(command: string): string[] | null {
   const input = command.trim();
   const tokens: string[] = [];
@@ -251,6 +255,7 @@ function tokenizeShellCommand(command: string): string[] | null {
   let substitutionDepth = 0;
   let parameterExpansionDepth = 0;
   let tokenStarted = false;
+  let tokenHasQuotes = false;
 
   for (let index = 0; index < input.length; index += 1) {
     const character = input[index]!;
@@ -258,6 +263,7 @@ function tokenizeShellCommand(command: string): string[] | null {
       current += character;
       escaping = false;
       tokenStarted = true;
+      tokenHasQuotes = true;
       continue;
     }
     if (character === "\\" && quote === "$'") {
@@ -363,13 +369,27 @@ function tokenizeShellCommand(command: string): string[] | null {
     if (character === "$" && (input[index + 1] === "'" || input[index + 1] === '"')) {
       quote = input[index + 1] === "'" ? "$'" : '"';
       tokenStarted = true;
+      tokenHasQuotes = true;
       index += 1;
       continue;
     }
     if (character === '"' || character === "'") {
       quote = character;
       tokenStarted = true;
+      tokenHasQuotes = true;
       continue;
+    }
+    if (
+      substitutionDepth === 0 &&
+      parameterExpansionDepth === 0 &&
+      tokenStarted &&
+      (((character === "<" || character === ">") &&
+        (tokenHasQuotes || !REDIRECTION_TOKEN_PREFIX.test(current))) ||
+        (character === "&" && input[index + 1] === ">"))
+    ) {
+      tokens.push(current);
+      current = "";
+      tokenHasQuotes = false;
     }
     if (/\s/u.test(character)) {
       if (substitutionDepth > 0 || parameterExpansionDepth > 0) {
@@ -381,6 +401,7 @@ function tokenizeShellCommand(command: string): string[] | null {
         tokens.push(current);
         current = "";
         tokenStarted = false;
+        tokenHasQuotes = false;
       }
       continue;
     }
@@ -410,6 +431,7 @@ type ShellCommandSplit = {
 type Heredoc = {
   readonly delimiter: string;
   readonly stripTabs: boolean;
+  readonly quoted: boolean;
 };
 
 type ShellSeparator = {
@@ -449,6 +471,7 @@ function readHeredocDelimiter(
   let delimiter = "";
   let quote: '"' | "'" | null = null;
   let escaping = false;
+  let quoted = false;
   for (; index < command.length; index += 1) {
     const character = command[index]!;
     if (escaping) {
@@ -458,6 +481,7 @@ function readHeredocDelimiter(
     }
     if (character === "\\" && quote !== "'") {
       escaping = true;
+      quoted = true;
       continue;
     }
     if (quote !== null) {
@@ -467,6 +491,7 @@ function readHeredocDelimiter(
     }
     if (character === '"' || character === "'") {
       quote = character;
+      quoted = true;
       continue;
     }
     if (/\s/u.test(character) || ";&|<>()".includes(character)) break;
@@ -474,7 +499,7 @@ function readHeredocDelimiter(
   }
 
   if (index === wordStart || quote !== null || escaping) return null;
-  return { heredoc: { delimiter, stripTabs }, end: index };
+  return { heredoc: { delimiter, stripTabs, quoted }, end: index };
 }
 
 function commandAfterHeredocs(
@@ -485,16 +510,23 @@ function commandAfterHeredocs(
   let cursor = start;
   for (const heredoc of heredocs) {
     let foundDelimiter = false;
+    let continued = "";
     while (cursor <= command.length) {
       const newlineIndex = command.indexOf("\n", cursor);
       const lineEnd = newlineIndex === -1 ? command.length : newlineIndex;
-      const line = command.slice(cursor, lineEnd).replace(/\r$/u, "");
+      const rawLine = command.slice(cursor, lineEnd);
+      // Shells drop a backslash-newline in an unquoted body, so a physical line alone
+      // does not end it. bash and zsh match the joined line and dash does not, so a
+      // delimiter formed across a continuation leaves the body end unknown.
+      const line = continued + rawLine.replace(/\r$/u, "");
       const comparableLine = heredoc.stripTabs ? line.replace(/^\t+/u, "") : line;
       cursor = newlineIndex === -1 ? command.length : newlineIndex + 1;
       if (comparableLine === heredoc.delimiter) {
+        if (continued !== "") return null;
         foundDelimiter = true;
         break;
       }
+      continued = !heredoc.quoted && /(?<!\\)(?:\\\\)*\\$/u.test(rawLine) ? line.slice(0, -1) : "";
       if (newlineIndex === -1) break;
     }
     if (!foundDelimiter) return null;
@@ -603,7 +635,11 @@ function splitFirstShellCommand(command: string): ShellCommandSplit {
     }
     if (substitutionDepth > 0 || parameterExpansionDepth > 0) continue;
 
-    if (character === "<" && command[index + 1] === "<" && command[index + 2] !== "<") {
+    if (character === "<" && command[index + 1] === "<") {
+      if (command[index + 2] === "<") {
+        index += 2;
+        continue;
+      }
       const stripTabs = command[index + 2] === "-";
       const delimiter = readHeredocDelimiter(command, index + (stripTabs ? 3 : 2), stripTabs);
       if (delimiter === null) {
@@ -1051,6 +1087,7 @@ function wrappedShellCommandProgramName(
   start: number,
   depth: number,
   remainingCommand: string | null,
+  separator: string | null,
   segmentsRemaining: number,
 ): string | null {
   let index = start;
@@ -1115,6 +1152,7 @@ function wrappedShellCommandProgramName(
     target === target.toLowerCase() &&
     NON_DESCRIPTIVE_SHELL_PROGRAMS.has(target) &&
     !TERMINAL_SHELL_PROGRAMS.has(target) &&
+    !(target === "true" && separator === "||") &&
     remainingCommand
   ) {
     return commandProgramNameInternal(remainingCommand, depth, "shell", segmentsRemaining - 1);
@@ -1348,6 +1386,7 @@ function parseCommandProgramName(
         index + 1,
         depth,
         commandSplit.remainingCommand,
+        commandSplit.separator,
         segmentsRemaining,
       );
     }
@@ -1359,6 +1398,11 @@ function parseCommandProgramName(
       NON_DESCRIPTIVE_SHELL_PROGRAMS.has(tokenProgram) &&
       (!TERMINAL_SHELL_PROGRAMS.has(tokenProgram) ||
         (tokenProgram === "false" && commandSplit.separator !== "&&")) &&
+      !(
+        executionContext === "shell" &&
+        tokenProgram === "true" &&
+        commandSplit.separator === "||"
+      ) &&
       commandSplit.remainingCommand
     ) {
       return commandProgramNameInternal(
@@ -1448,13 +1492,13 @@ function withoutShellWrapper(command: string): string {
   const split = splitFirstShellCommand(trimmed);
   if (split.remainingCommand !== null) return trimmed;
   const tokens = tokenizeShellCommand(trimmed);
-  const executable = tokens?.[0]?.split(/[\\/]/u).at(-1);
-  const program = executable?.replace(/\.exe$/iu, "");
+  const executable = tokens?.[0]?.split(/[\\/]/u).at(-1)?.toLowerCase();
+  const program = executable?.replace(/\.exe$/u, "");
   if (!tokens || !executable || !program) return trimmed;
   const scriptIndex = SHELL_PROGRAMS.has(program)
     ? shellCommandArgumentIndex(program, tokens, 1)
-    : WINDOWS_SHELL_PROGRAMS.has(executable.toLowerCase())
-      ? windowsShellScriptIndex(program.toLowerCase(), tokens)
+    : WINDOWS_SHELL_PROGRAMS.has(executable)
+      ? windowsShellScriptIndex(program, tokens)
       : null;
   // Positional arguments can affect the script; keep those invocations intact.
   if (scriptIndex === null || scriptIndex !== tokens.length - 1) return trimmed;

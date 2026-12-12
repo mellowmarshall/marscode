@@ -770,30 +770,52 @@ export function workflowStepReferences(
 
 /** A step's time in one shape down a column: 0.3s, 9.7s, 12s, then minutes. */
 export function workflowStepTime(ms: number): string {
-  if (ms < 10_000 && ms % 1000 !== 0) return `${(Math.max(ms, 100) / 1000).toFixed(1)}s`;
+  if (ms < 9_950 && ms % 1000 !== 0) return `${(Math.max(ms, 100) / 1000).toFixed(1)}s`;
   const seconds = Math.round(ms / 1000);
   if (seconds < 60) return `${seconds}s`;
   return formatDuration(ms);
 }
 
 /**
- * The first sentence of a reply, as one line of plain text: a heading, list mark, inline code,
- * emphasis or link reads as its words. Code keeps its text, and an underscore inside a word, as in
- * snake_case, is not emphasis.
+ * The first prose sentence of a reply, as one line of plain text: headings, tables, and fenced
+ * code blocks are skipped, and list marks, inline code, emphasis, or links read as their words.
+ * Code keeps its text, and an underscore inside a word, as in snake_case, is not emphasis.
  */
 export function workflowOneLine(text: string): string {
+  let fence: string | null = null;
   const line =
     text
       .split("\n")
       .map((candidate) => candidate.trim())
-      .find((candidate) => candidate !== "" && !/^(#|```|\|)/.test(candidate))
+      .find((candidate) => {
+        const marker = /^(`{3,}|~{3,})/.exec(candidate)?.[1];
+        if (fence !== null) {
+          if (candidate === marker && marker.startsWith(fence)) {
+            fence = null;
+          }
+          return false;
+        }
+        if (
+          marker !== undefined &&
+          !(marker[0] === "`" && candidate.slice(marker.length).includes("`"))
+        ) {
+          fence = marker;
+          return false;
+        }
+        return candidate !== "" && !/^(#|\|)/.test(candidate);
+      })
       ?.replace(/^([-*>]|\d+\.)\s+/, "") ?? "";
   const code: string[] = [];
   const plain = line
     .replace(/(`+)(.+?)\1(?!`)/g, (_, _ticks, inner: string) => `\0${code.push(inner) - 1}\0`)
     .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
     .replace(/(?<![\p{L}\p{M}\p{N}_/])(__|_)(\S(?:.*?\S)?)\1(?![\p{L}\p{M}\p{N}_/])/gu, "$2")
-    .replace(/(\*\*|\*)(\S(?:.*?\S)?)\1/g, "$2")
+    // A glob star is not an emphasis delimiter: none opens beside a path separator or as `*.ext`,
+    // and none closes after a separator, so `src/**/*.ts` and `*.ts,*.tsx` stay as written.
+    .replace(
+      /(?<![/\\*])(?!\*\.[\p{L}\p{N}_{*])(\*{1,3})(?![*/])(\S(?:.*?\S)??)(?<![/\\*])\1(?!\*)/gu,
+      "$2",
+    )
     .replace(/\0(\d+)\0/g, (match, index: string) => code[Number(index)] ?? match);
   const end = plain.search(/[.!?](\s|$)/);
   return end === -1 ? plain : plain.slice(0, end + 1);

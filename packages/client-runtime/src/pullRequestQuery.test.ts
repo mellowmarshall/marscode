@@ -50,8 +50,8 @@ describe("reading qualifiers out of a typed query", () => {
   });
 
   it("leaves an unknown value and a stray colon as text, and reads an unknown key as a label", () => {
-    const parsed = parsePullRequestQuery("milestone:v2 draft:maybe status: parser");
-    expect(parsed.filters).toEqual({ labels: [["milestone:v2"]] });
+    const parsed = parsePullRequestQuery("scope:v2 draft:maybe status: parser");
+    expect(parsed.filters).toEqual({ labels: [["scope:v2"]] });
     expect(parsed.text).toBe("draft:maybe status: parser");
     expect(parsePullRequestQuery("review:constructor checks:__proto__ Status:toString")).toEqual({
       text: "review:constructor checks:__proto__ Status:toString",
@@ -98,6 +98,23 @@ describe("reading qualifiers out of a typed query", () => {
         "is:pr state:open archived:false repo:org/repo org:org user:alice sort:updated-desc -repo:org/fork -state:closed fix",
       ),
     ).toEqual({ text: "fix", filters: {} });
+    expect(
+      parsePullRequestQuery(
+        'assignee:@me review-requested:@me base:main head:feature milestone:"v1.0" -assignee:me -base:main ASSIGNEE:@me fix',
+      ),
+    ).toEqual({ text: "fix", filters: {} });
+    expect(
+      parsePullRequestQuery(
+        "assignee:@me -base:main author:octocat area:web -area:mobile label:milestone:v1 fix",
+      ),
+    ).toEqual({
+      text: "fix",
+      filters: {
+        author: "octocat",
+        labels: [["area:web"], ["milestone:v1"]],
+        excludedLabels: ["area:mobile"],
+      },
+    });
     expect(parsePullRequestQuery("type:pr is:open bug")).toEqual(
       parsePullRequestQuery("is:pr is:open bug"),
     );
@@ -105,6 +122,20 @@ describe("reading qualifiers out of a typed query", () => {
     expect(parsePullRequestQuery("type:bug -type:pr label:type:pr").filters).toEqual({
       labels: [["type:bug"], ["type:pr"]],
       excludedLabels: ["type:pr"],
+    });
+  });
+
+  it("drops negated author, review and checks qualifiers, keeping unknown values as text", () => {
+    expect(
+      parsePullRequestQuery(
+        "author:octocat -author:app/dependabot -review:approved -checks:passing -status:failure fix",
+      ),
+    ).toEqual({ text: "fix", filters: { author: "octocat" } });
+    expect(
+      parsePullRequestQuery("-review:constructor -checks:__proto__ -status:maybe -author: fix"),
+    ).toEqual({
+      text: "-review:constructor -checks:__proto__ -status:maybe -author: fix",
+      filters: {},
     });
   });
 

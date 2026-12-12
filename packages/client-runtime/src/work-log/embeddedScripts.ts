@@ -115,7 +115,14 @@ const INTERPRETERS: Record<string, Interpreter> = {
     valueOptions: new Set(["-r", "-I", "-C"]),
     stdin: "without-script-file",
   },
-  perl: { language: "perl", inline: flagIn("-e", "-E"), stdin: "without-script-file" },
+  perl: {
+    language: "perl",
+    // Bundles like -pe and -0777ne; in -pie or -Me the e is the value of -i or -M.
+    inline: (flag) => /^-[0-7acdfglnpsStTuUwWX]*[eE]$/u.test(flag),
+    // -M and -m take their module only attached (`-Mstrict`).
+    valueOptions: new Set(["-I"]),
+    stdin: "without-script-file",
+  },
   osascript: {
     language: "applescript",
     inline: flagIn("-e"),
@@ -293,7 +300,10 @@ function programIndex(words: ReadonlyArray<Word>): number {
       // `env -- FOO=1 cmd` still takes assignments after the options end.
       if (isOption || /^[A-Za-z_]\w*=/u.test(value)) {
         const takesValue =
-          isOption && (valueOptions.has(value) || (isTimeout && /^-[fpv]*[ks]$/u.test(value)));
+          isOption &&
+          (valueOptions.has(value) ||
+            (isTimeout && /^-[fpv]*[ks]$/u.test(value)) ||
+            (name === "env" && /^-[i0v]+[uC]$/u.test(value)));
         index += takesValue ? 2 : 1;
       } else {
         break;
@@ -375,7 +385,11 @@ function interpreterArgs(
       optionsEnded = true;
       continue;
     }
-    if (!optionsEnded && flag.startsWith("-") && flag !== "-") {
+    if (
+      !optionsEnded &&
+      (flag.startsWith("-") || (interpreter === SHELL && flag.startsWith("+"))) &&
+      flag !== "-"
+    ) {
       const [name = flag, value] = flag.startsWith("--") ? flag.split(/=(.*)/su) : [flag];
       if (interpreter.scriptFileOptions?.has(name)) {
         if (!interpreter.repeatable) return { scripts, scriptFromFile: true };
@@ -395,7 +409,13 @@ function interpreterArgs(
         if (value === undefined) index += 1;
         continue;
       }
-      if (value === undefined && interpreter.valueOptions?.has(flag)) index += 1;
+      if (
+        value === undefined &&
+        (interpreter.valueOptions?.has(flag) ||
+          (interpreter === SHELL && /^[-+][a-zA-Z]*[oO]$/u.test(flag)))
+      ) {
+        index += 1;
+      }
       continue;
     }
     positionals.push(arg);

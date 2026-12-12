@@ -4,6 +4,7 @@ import { ThreadId, TurnItemId, type OrchestrationV2TurnItem } from "@t3tools/con
 import * as DateTime from "effect/DateTime";
 
 import {
+  liveThoughtLine,
   resolveViewedImageAsset,
   resolveWorkEntryToolPresentation,
   toolItemForDisplay,
@@ -11,6 +12,21 @@ import {
   workEntryIndicatesToolFailure,
   workEntryDisplayIndicatesToolFailure,
 } from "./presentation.js";
+
+describe("liveThoughtLine", () => {
+  it.each(["The area is 3 * 4 * 5 cubic units.", "Matching glob * and the * literal."])(
+    "preserves literal markers in %s",
+    (thought) => {
+      expect(liveThoughtLine(thought)).toBe(thought);
+    },
+  );
+
+  it("strips emphasis without removing spaced underscores", () => {
+    expect(liveThoughtLine("*em* and _a b_ leave _ these _ alone.")).toBe(
+      "em and a b leave _ these _ alone.",
+    );
+  });
+});
 
 function commandItem(
   fields: Partial<Extract<OrchestrationV2TurnItem, { type: "command_execution" }>> = {},
