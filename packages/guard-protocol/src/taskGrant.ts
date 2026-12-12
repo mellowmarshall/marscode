@@ -1,12 +1,60 @@
-// @effect-diagnostics nodeBuiltinImport:off - Broker-side scoped task & deploy capability grants (socket-verified, zero env bearer tokens).
+// @effect-diagnostics nodeBuiltinImport:off
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+
 import { normalizeRepoSlug, normalizeSortedUnique } from "./digests.ts";
 
 export const TASK_GUARD = "task";
 export const TASK_GRANT_MIN_TTL_MS = 60 * 1000;
+export const MIN_REUSE_REMAINING_TTL_MS = 5 * 60 * 1000;
 export const TASK_GRANT_DEFAULT_TTL_MS = 30 * 60 * 1000;
 export const TASK_GRANT_MAX_TTL_MS = 30 * 60 * 1000;
 export const MAX_TASK_CAPABILITIES = 8;
 export const MAX_TASK_TARGETS = 32;
+
+const BROAD_SYSTEM_ROOTS = new Set([
+  "/tmp",
+  "/private/tmp",
+  "/var",
+  "/private/var",
+  "/var/tmp",
+  "/private/var/tmp",
+  "/etc",
+  "/private/etc",
+  "/usr",
+  "/home",
+  "/Users",
+  "/opt",
+  "/srv",
+  "/mnt",
+  "/media",
+  "/data",
+  "/root",
+  "/proc",
+  "/sys",
+  "/dev",
+  "/run",
+  "/bin",
+  "/sbin",
+  "/lib",
+  "/lib64",
+  "/boot",
+]);
+
+const BROAD_PARENT_ROOTS = new Set([
+  "/home",
+  "/Users",
+  "/data",
+  "/opt",
+  "/srv",
+  "/mnt",
+  "/media",
+  "/var",
+  "/private/var",
+  "/etc",
+  "/usr",
+]);
 
 export const TASK_CAPABLE_GUARDS: ReadonlySet<string> = new Set([
   "fly-deploy",
@@ -202,4 +250,81 @@ export function taskGrantCoversSpec(
   if (existingEnv && existingEnv !== requestedEnv) return false;
 
   return true;
+}
+
+function canonicalRealpath(rawPath: string): string {
+  if (!rawPath) return "";
+  const resolved = NodePath.resolve(rawPath);
+  try {
+    return NodeFS.realpathSync(resolved);
+  } catch {
+    return resolved;
+  }
+}
+
+export function resolveGitRepoRoot(rawCwd: string): string {
+  if (!rawCwd) return "";
+  const homeDir = canonicalRealpath(NodeOS.homedir());
+  let cur = canonicalRealpath(rawCwd);
+  for (let depth = 0; depth < 32; depth += 1) {
+    if (!cur || cur === NodePath.parse(cur).root || (homeDir && cur === homeDir)) return "";
+    if (NodeFS.existsSync(NodePath.join(cur, ".git"))) return cur;
+    const parent = NodePath.dirname(cur);
+    if (parent === cur) return "";
+    cur = parent;
+  }
+  return "";
+}
+
+export function resolveGitOriginSlug(repoRoot: string): string {
+  if (!repoRoot) return "";
+  try {
+    const dotGit = NodePath.join(repoRoot, ".git");
+    const st = NodeFS.statSync(dotGit);
+    let gitDir = dotGit;
+    if (st.isFile()) {
+      const match = /^gitdir:\s*(.+)$/im.exec(NodeFS.readFileSync(dotGit, "utf8"));
+      if (match?.[1]) gitDir = NodePath.resolve(repoRoot, match[1].trim());
+    }
+    let commonDir = gitDir;
+    const commonFile = NodePath.join(gitDir, "commondir");
+    if (NodeFS.existsSync(commonFile)) {
+      const rel = NodeFS.readFileSync(commonFile, "utf8").trim();
+      if (rel) commonDir = NodePath.resolve(gitDir, rel);
+    }
+    const configPath = NodePath.join(commonDir, "config");
+    if (NodeFS.existsSync(configPath)) {
+      const cfg = NodeFS.readFileSync(configPath, "utf8");
+      const originBlock = /\[remote\s+"origin"\]([\s\S]*?)(?:\n\[|$)/.exec(cfg);
+      const urlMatch = originBlock ? /^\s*url\s*=\s*(.+)$/m.exec(originBlock[1] ?? "") : null;
+      const slug = urlMatch?.[1] ? normalizeRepoSlug(urlMatch[1].trim()) : "";
+      if (slug) return slug;
+    }
+    return "";
+  } catch {
+    return "";
+  }
+}
+
+export function resolveSafeDirectoryScope(rawCwd: string): string {
+  if (!rawCwd) return "";
+  let canon: string;
+  try {
+    canon = NodeFS.realpathSync(NodePath.resolve(rawCwd));
+    if (!NodeFS.statSync(canon).isDirectory()) return "";
+  } catch {
+    return "";
+  }
+  const root = NodePath.parse(canon).root;
+  if (canon === root) return "";
+  const homeDir = canonicalRealpath(NodeOS.homedir());
+  if (homeDir && canon === homeDir) return "";
+  const tmpDir = canonicalRealpath(NodeOS.tmpdir());
+  if (tmpDir && canon === tmpDir) return "";
+  if (BROAD_SYSTEM_ROOTS.has(canon)) return "";
+  const parent = NodePath.dirname(canon);
+  if (parent === root) return "";
+  if (homeDir && parent === homeDir) return "";
+  if (BROAD_PARENT_ROOTS.has(parent)) return "";
+  return canon;
 }

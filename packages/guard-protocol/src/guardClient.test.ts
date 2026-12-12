@@ -865,13 +865,25 @@ print(json.dumps({"oc": g_oc, "sq": g_sq, "errs": [err_oc, err_sq]}))
         "release-guard",
       ]);
 
+      const unsafeScratchCode = await runGuardCli(
+        [
+          "task-grant",
+          "--preset",
+          "deploy",
+          "--cwd",
+          NodeOS.tmpdir(),
+          "--reason",
+          "Reject unsafe root scratch dir",
+        ],
+        { allowTestOverride: true },
+      );
+      expect(unsafeScratchCode).toBe(64);
+
       const scratchCode = await runGuardCli(
         [
           "task-grant",
           "--preset",
           "deploy",
-          "--repo",
-          "acme-fixture/sample-repo",
           "--cwd",
           scratchDir,
           "--reason",
@@ -881,8 +893,10 @@ print(json.dumps({"oc": g_oc, "sq": g_sq, "errs": [err_oc, err_sq]}))
       );
       expect(scratchCode).toBe(0);
       const sentScratchTask = broker.received[1]?.task as {
+        repo?: string;
         capabilities?: string[];
       };
+      expect(sentScratchTask?.repo).toBe(NodePath.basename(scratchDir).toLowerCase());
       expect(sentScratchTask?.capabilities).toEqual(["cloud-cli", "fly-deploy", "release-guard"]);
       expect(errChunks.join("")).toContain("reused active task grant");
     } finally {

@@ -1,6 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Shared CLI flag parsing and scoped task-grant subcommand for marscode-guard.
-import * as NodeFS from "node:fs";
-import * as NodeOS from "node:os";
+// @effect-diagnostics nodeBuiltinImport:off
 import * as NodePath from "node:path";
 
 import { requestGuardGrant } from "./client.ts";
@@ -9,6 +7,9 @@ import {
   DEPLOY_SCRATCH_TASK_CAPABILITIES,
   DEPLOY_TASK_CAPABILITIES,
   parseTaskSpec,
+  resolveGitOriginSlug,
+  resolveGitRepoRoot,
+  resolveSafeDirectoryScope,
   TASK_GUARD,
 } from "./taskGrant.ts";
 
@@ -43,63 +44,12 @@ const VALUE_FLAGS = new Set([
   "--preset",
 ]);
 
-function inferGitOriginRepoFromCwd(rawCwd: string): {
-  readonly inGitRepo: boolean;
-  readonly repo: string;
-} {
-  if (!rawCwd) return { inGitRepo: false, repo: "" };
-  let cur = NodePath.resolve(rawCwd);
-  let homeDir = "";
-  try {
-    cur = NodeFS.realpathSync(cur);
-  } catch {}
-  try {
-    homeDir = NodeFS.realpathSync(NodeOS.homedir());
-  } catch {
-    homeDir = NodeOS.homedir();
-  }
-  for (let depth = 0; depth < 32; depth += 1) {
-    if (!cur || cur === NodePath.parse(cur).root || (homeDir && cur === homeDir)) {
-      return { inGitRepo: false, repo: "" };
-    }
-    const dotGit = NodePath.join(cur, ".git");
-    if (NodeFS.existsSync(dotGit)) {
-      try {
-        const st = NodeFS.statSync(dotGit);
-        let gitDir = dotGit;
-        if (st.isFile()) {
-          const match = /^gitdir:\s*(.+)$/im.exec(NodeFS.readFileSync(dotGit, "utf8"));
-          if (match?.[1]) gitDir = NodePath.resolve(cur, match[1].trim());
-        }
-        let commonDir = gitDir;
-        const commonFile = NodePath.join(gitDir, "commondir");
-        if (NodeFS.existsSync(commonFile)) {
-          const rel = NodeFS.readFileSync(commonFile, "utf8").trim();
-          if (rel) commonDir = NodePath.resolve(gitDir, rel);
-        }
-        const configPath = NodePath.join(commonDir, "config");
-        if (NodeFS.existsSync(configPath)) {
-          const cfg = NodeFS.readFileSync(configPath, "utf8");
-          const originBlock = /\[remote\s+"origin"\]([\s\S]*?)(?:\n\[|$)/.exec(cfg);
-          const urlMatch = originBlock ? /^\s*url\s*=\s*(.+)$/m.exec(originBlock[1] ?? "") : null;
-          const slug = urlMatch?.[1] ? normalizeRepoSlug(urlMatch[1].trim()) : "";
-          if (slug) return { inGitRepo: true, repo: slug };
-        }
-      } catch {}
-      return { inGitRepo: true, repo: normalizeRepoSlug(NodePath.basename(cur)) };
-    }
-    const parent = NodePath.dirname(cur);
-    if (parent === cur) break;
-    cur = parent;
-  }
-  return { inGitRepo: false, repo: "" };
-}
-
 function taskGrantUsage(): string {
   return (
     "usage: marscode-guard task-grant --reason <why> [--preset deploy] [--repo OWNER/REPO]\n" +
     "       [--capabilities cap1,cap2] [--targets t1,t2] [--env ENV] [--ttl SECONDS]\n" +
-    "       [--cwd DIR] [--timeout SECONDS] [--json]\n"
+    "       [--cwd DIR] [--timeout SECONDS] [--json]\n" +
+    "       (--repo defaults to git origin inside a repo, or directory name in a dedicated non-git dir)\n"
   );
 }
 
@@ -163,7 +113,18 @@ export async function runTaskGrantSubcommand(
     );
     return 64;
   }
-  const inferred = inferGitOriginRepoFromCwd(cwd);
+  const repoRoot = resolveGitRepoRoot(cwd);
+  const inGitRepo = Boolean(repoRoot);
+  const safeScopeDir = inGitRepo ? "" : resolveSafeDirectoryScope(cwd);
+  if (!inGitRepo && !safeScopeDir) {
+    process.stderr.write(
+      "marscode-guard task-grant: outside a git repository, run from a dedicated working directory (or pass --cwd <dir>)\n",
+    );
+    return 64;
+  }
+  const inferredRepo = inGitRepo
+    ? resolveGitOriginSlug(repoRoot) || normalizeRepoSlug(NodePath.basename(repoRoot))
+    : normalizeRepoSlug(NodePath.basename(safeScopeDir));
   const presetRaw = parsed.values.get("--preset")?.trim().toLowerCase() ?? "";
   let presetCaps: ReadonlyArray<string> = [];
   if (presetRaw) {
@@ -173,7 +134,7 @@ export async function runTaskGrantSubcommand(
       );
       return 64;
     }
-    presetCaps = inferred.inGitRepo ? DEPLOY_TASK_CAPABILITIES : DEPLOY_SCRATCH_TASK_CAPABILITIES;
+    presetCaps = inGitRepo ? DEPLOY_TASK_CAPABILITIES : DEPLOY_SCRATCH_TASK_CAPABILITIES;
   }
   const explicitCaps = (parsed.values.get("--capabilities") ?? "")
     .split(",")
@@ -186,7 +147,7 @@ export async function runTaskGrantSubcommand(
     .filter(Boolean);
   const rawTtlSec = parsed.values.get("--ttl")?.trim();
   const ttlMs = rawTtlSec ? Number(rawTtlSec) * 1_000 : undefined;
-  const repo = parsed.values.get("--repo")?.trim() || inferred.repo;
+  const repo = parsed.values.get("--repo")?.trim() || inferredRepo;
   const spec = parseTaskSpec({
     repo,
     capabilities,

@@ -71,40 +71,66 @@ const EAS_APP_CONFIG_FILES: ReadonlyArray<string> = [
   "app.config.mjs",
 ];
 const EAS_PROJECT_CONFIG_COMMANDS: ReadonlySet<string> = new Set([
+  "init",
   "project:init",
   "build",
   "submit",
   "update",
 ]);
-const EAS_JSON_REQUIRED_COMMANDS: ReadonlySet<string> = new Set(["build", "submit", "update"]);
+const EAS_JSON_REQUIRED_COMMANDS: ReadonlySet<string> = new Set(["build"]);
 
-function extractEasCwdFlag(args: ReadonlyArray<string>): string {
+function parseEasInvocation(args: ReadonlyArray<string>): {
+  readonly subcommand: string | null;
+  readonly cwdFlag: string;
+} {
+  let subcommand: string | null = null;
+  let cwdFlag = "";
   for (let i = 0; i < args.length; i += 1) {
     const a = args[i]!;
-    if (a === "--") break;
-    if (a === "--cwd" && i + 1 < args.length) {
-      return args[i + 1]!.trim();
+    if (a === "--") {
+      if (subcommand === null) subcommand = args[i + 1] ?? null;
+      break;
     }
-    if (a.startsWith("--cwd=")) {
-      return a.slice("--cwd=".length).trim();
+    if (a.startsWith("-")) {
+      const eq = a.indexOf("=");
+      const flag = eq === -1 ? a : a.slice(0, eq);
+      if (flag === "--cwd") {
+        if (eq !== -1) {
+          cwdFlag = a.slice(eq + 1).trim();
+        } else if (i + 1 < args.length) {
+          cwdFlag = args[i + 1]!.trim();
+          i += 1;
+        }
+        continue;
+      }
+      if (eq === -1 && EAS_VALUE_FLAGS.has(flag)) {
+        i += 1;
+      }
+      continue;
     }
+    if (subcommand === null) subcommand = a;
   }
-  return "";
+  if (
+    subcommand === null &&
+    args.length > 0 &&
+    (args[0] === "--version" || args[0] === "-v" || args[0] === "--help" || args[0] === "-h")
+  ) {
+    subcommand = args[0];
+  }
+  return { subcommand, cwdFlag };
 }
 
-function hasAnyProjectFile(
+function walkProjectDirs(
   startDir: string,
-  names: ReadonlyArray<string>,
   stopDir: string | undefined,
+  predicate: (dir: string) => boolean,
 ): boolean {
   const homeDir = safeRealpath(NodeOS.homedir());
   const resolvedStop = stopDir ? safeRealpath(stopDir) : "";
   let cur = safeRealpath(startDir);
   for (let depth = 0; depth < 16; depth += 1) {
     if (!cur || cur === NodePath.parse(cur).root || (homeDir && cur === homeDir)) return false;
-    for (const name of names) {
-      if (NodeFS.existsSync(NodePath.join(cur, name))) return true;
-    }
+    if (predicate(cur)) return true;
     if (!resolvedStop || cur === resolvedStop) return false;
     const parent = NodePath.dirname(cur);
     if (parent === cur) return false;
@@ -113,14 +139,41 @@ function hasAnyProjectFile(
   return false;
 }
 
+function hasAnyProjectFile(
+  startDir: string,
+  names: ReadonlyArray<string>,
+  stopDir: string | undefined,
+): boolean {
+  return walkProjectDirs(startDir, stopDir, (dir) =>
+    names.some((name) => NodeFS.existsSync(NodePath.join(dir, name))),
+  );
+}
+
+function hasExpoAppConfig(startDir: string, stopDir: string | undefined): boolean {
+  return walkProjectDirs(startDir, stopDir, (dir) => {
+    if (EAS_APP_CONFIG_FILES.some((name) => NodeFS.existsSync(NodePath.join(dir, name)))) {
+      return true;
+    }
+    const pkgPath = NodePath.join(dir, "package.json");
+    if (!NodeFS.existsSync(pkgPath)) return false;
+    try {
+      const parsed = JSON.parse(NodeFS.readFileSync(pkgPath, "utf8")) as {
+        readonly expo?: unknown;
+      };
+      return typeof parsed.expo === "object" && parsed.expo !== null && !Array.isArray(parsed.expo);
+    } catch {
+      return false;
+    }
+  });
+}
+
 function checkEasLocalPreflight(
   command: string | null,
-  args: ReadonlyArray<string>,
+  cwdFlag: string,
   cwd: string,
   repoTop: string | undefined,
 ): string | null {
   if (!command) return null;
-  const cwdFlag = extractEasCwdFlag(args);
   const easCwd = cwdFlag ? NodePath.resolve(cwd, cwdFlag) : cwd;
   try {
     if (!NodeFS.statSync(easCwd).isDirectory()) {
@@ -138,8 +191,8 @@ function checkEasLocalPreflight(
   if (!hasAnyProjectFile(easCwd, ["package.json"], repoTop)) {
     missing.push("package.json");
   }
-  if (!hasAnyProjectFile(easCwd, EAS_APP_CONFIG_FILES, repoTop)) {
-    missing.push("app.json or app.config.*");
+  if (!hasExpoAppConfig(easCwd, repoTop)) {
+    missing.push("app.json, app.config.*, or package.json expo config");
   }
   if (
     EAS_JSON_REQUIRED_COMMANDS.has(command) &&
@@ -149,31 +202,6 @@ function checkEasLocalPreflight(
   }
   if (missing.length === 0) return null;
   return `missing ${missing.join(", ")} in ${easCwd}`;
-}
-
-function extractEasSubcommand(args: ReadonlyArray<string>): string | null {
-  for (let i = 0; i < args.length; i += 1) {
-    const a = args[i]!;
-    if (a === "--") {
-      return args[i + 1] ?? null;
-    }
-    if (a.startsWith("-")) {
-      const eq = a.indexOf("=");
-      const flag = eq === -1 ? a : a.slice(0, eq);
-      if (eq === -1 && EAS_VALUE_FLAGS.has(flag)) {
-        i += 1;
-      }
-      continue;
-    }
-    return a;
-  }
-  if (
-    args.length > 0 &&
-    (args[0] === "--version" || args[0] === "-v" || args[0] === "--help" || args[0] === "-h")
-  ) {
-    return args[0];
-  }
-  return null;
 }
 
 function matchesCommandSet(cmd: string | null, patterns: ReadonlyArray<string>): boolean {
@@ -259,7 +287,7 @@ export function decideReleaseGuard(
   config: HostGuardsConfig,
   procFs: ProcFsReader = defaultProcFs,
 ): GuardVerdict {
-  const command = extractEasSubcommand(args);
+  const { subcommand: command, cwdFlag } = parseEasInvocation(args);
   if (isEasRead(command)) return ALLOW_VERDICT;
 
   const kind: ReleaseDrillKind = isEasOtaWrite(command) ? "ota" : "store";
@@ -280,7 +308,7 @@ export function decideReleaseGuard(
     return ALLOW_VERDICT;
   }
 
-  const preflightProblem = checkEasLocalPreflight(command, args, cwd, repo?.top);
+  const preflightProblem = checkEasLocalPreflight(command, cwdFlag, cwd, repo?.top);
   if (preflightProblem !== null) {
     return {
       verdict: "deny",

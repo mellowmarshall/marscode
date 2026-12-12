@@ -2,14 +2,18 @@
 import {
   AUTO_DEPLOY_APPROVED_VIA,
   DEPLOY_APPROVAL_GUARD,
+  isAutoDeployAllowedEnv,
+  isValidDeployApprovalEnv,
 } from "@t3tools/guard-protocol/deploy-approval";
 import {
+  deployTargetAllowed,
   parseGuardDeploySpec,
   type GuardDeployCommandsSpec,
   type GuardDeployRequestSpec,
   type GuardDeployTargetsSpec,
 } from "@t3tools/guard-protocol/deploy-request";
 import { normalizeRepoSlug } from "@t3tools/guard-protocol/digests";
+import { sanitizeText } from "@t3tools/guard-protocol/protocol";
 import { defaultDeps } from "@t3tools/ship-queue/cli";
 import { parseShipDeclaration } from "@t3tools/ship-queue/declaration";
 import {
@@ -24,13 +28,22 @@ import {
 } from "@t3tools/ship-queue/deployState";
 import type { ProcessRunner } from "@t3tools/ship-queue/types";
 
-import type { GuardDeployAutoStore } from "./GuardDeployAutoStore.ts";
+import type { PendingEntry } from "./GuardBrokerTypes.ts";
+import {
+  AUTO_DEPLOY_PROD_BLOCKED_ERROR,
+  type GuardDeployAutoStore,
+} from "./GuardDeployAutoStore.ts";
 import {
   resolveDeployFleetTargets,
   selectDeployGrantTargets,
   type DeployEnvTargetMap,
 } from "./GuardDeployTargets.ts";
 import type { GuardGrantStore } from "./GuardGrantStore.ts";
+import type {
+  GuardResolveInput,
+  GuardResolveResult,
+  GuardResolverContext,
+} from "./GuardRequestResolver.ts";
 
 export function parseDeployRequestMessage(
   op: string,
@@ -236,4 +249,135 @@ export function tryAutoApproveDeployRequest(input: {
     thread_id: input.effectiveThreadId,
   });
   return true;
+}
+
+export function resolveDeployGuardRequest(
+  ctx: GuardResolverContext,
+  entry: PendingEntry,
+  input: GuardResolveInput,
+  nowIso: string,
+): GuardResolveResult {
+  const req = entry.request;
+  const deploy = req.deploy!;
+  const recordEvent = (
+    eventType: "approved" | "denied",
+    reason: string,
+    grantId?: string,
+  ): void => {
+    ctx.store.recordEvent({
+      ts: nowIso,
+      eventType,
+      requestId: req.requestId,
+      ...(grantId ? { grantId } : {}),
+      threadId: req.threadId,
+      guard: req.guard,
+      scope: "once",
+      argvSha256: req.argvSha256,
+      command: req.command,
+      summary: `${deploy.repo} deploy ${deploy.sha.slice(0, 7)}`,
+      reason,
+    });
+  };
+  if (input.decision === "deny") {
+    const reason = sanitizeText(input.reason, 400) || "Skipped by owner in T3 Code";
+    recordEvent("denied", reason);
+    ctx.finishPending(
+      entry,
+      "denied",
+      { ok: false, denied: true, skipped: true, error: reason },
+      reason,
+    );
+    return { found: true };
+  }
+  const deployEnv = input.deployEnv;
+  if (!isValidDeployApprovalEnv(deployEnv)) {
+    return { found: true, error: "deployEnv must be 'default', 'test', 'prod', or 'both'" };
+  }
+  if (!deployTargetAllowed(deploy.targets, deployEnv)) {
+    return {
+      found: true,
+      error: `deploy target '${deployEnv}' is not declared for ${deploy.repo}`,
+    };
+  }
+  if (deployEnv === "prod" && !deploy.prodGuard.allowed) {
+    return {
+      found: true,
+      error:
+        deploy.prodGuard.reason ||
+        `Prod deploy is blocked until Test succeeds for ${deploy.sha.slice(0, 7)}`,
+    };
+  }
+  const approvedVia = input.approvedVia ?? "t3-input-request";
+  if (input.setAuto === true) {
+    if (!isAutoDeployAllowedEnv(deployEnv)) {
+      return { found: true, error: AUTO_DEPLOY_PROD_BLOCKED_ERROR };
+    }
+    const explicitTargetDeclared =
+      deployEnv === "default" ? deploy.targets.default : deploy.targets.test;
+    if (!explicitTargetDeclared) {
+      return {
+        found: true,
+        error: `Auto-deploy requires an explicit ${deployEnv === "default" ? "ship_deploy" : "ship_deploy_test"} target for ${deploy.repo}`,
+      };
+    }
+  }
+  const signed = ctx.store.signDeployApproval({
+    repo: deploy.repo,
+    env: deployEnv,
+    commitSha: deploy.sha,
+    threadId: req.threadId,
+    approvedVia,
+  });
+  if (!signed.ok) {
+    return { found: true, error: signed.error };
+  }
+  if (input.setAuto === true) {
+    const saved = ctx.deployAuto.setEnabled({
+      repo: deploy.repo,
+      env: deployEnv,
+      enabled: true,
+      actor: approvedVia,
+      nowIso,
+    });
+    if (!saved.ok) {
+      return { found: true, error: saved.error };
+    }
+  }
+  const approvalId = signed.envelope.payload.approvalId;
+  const reason = sanitizeText(input.reason, 400) || `deploy approved in T3 Code (${deployEnv})`;
+  const targets = selectDeployGrantTargets(entry.deployFleetTargets, deployEnv);
+  ctx.store.tasks.registerDeployGrant({
+    repo: deploy.repo,
+    env: deployEnv,
+    targets,
+    approvedVia,
+    reason,
+    ownerWorkerPid: req.pid,
+    nowIso,
+  });
+  ctx.broadcastGrantsChanged();
+  recordEvent("approved", reason, approvalId);
+  ctx.finishPending(
+    entry,
+    "approved",
+    {
+      ok: true,
+      grant_id: approvalId,
+      scope: "once",
+      env: deployEnv,
+      approval: signed.envelope,
+      reason,
+      approved_by: "human",
+      ...(input.approvedVia ? { approved_via: input.approvedVia } : {}),
+      thread_id: req.threadId,
+    },
+    reason,
+  );
+  return {
+    found: true,
+    grantId: approvalId,
+    scope: "once",
+    deployEnv,
+    ...(input.setAuto === true ? { autoEnabled: true } : {}),
+  };
 }

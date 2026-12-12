@@ -7,6 +7,9 @@ import { normalizeRepoSlug } from "@t3tools/guard-protocol/digests";
 import { sanitizeText } from "@t3tools/guard-protocol/protocol";
 import {
   DEPLOY_TASK_CAPABILITIES,
+  MIN_REUSE_REMAINING_TTL_MS,
+  resolveGitRepoRoot,
+  resolveSafeDirectoryScope,
   TASK_GRANT_DEFAULT_TTL_MS,
   TASK_GRANT_MAX_TTL_MS,
   TASK_GRANT_MIN_TTL_MS,
@@ -24,7 +27,6 @@ import {
   type PidLivenessChecker,
 } from "./GuardProcTree.ts";
 import { canonicalCwd, isPathWithin } from "./GuardSocketPath.ts";
-import { resolveGitRepoRoot, resolveSafeDirectoryScope } from "./GuardTaskScope.ts";
 
 export type { PidDescendantChecker, PidLivenessChecker } from "./GuardProcTree.ts";
 
@@ -50,6 +52,7 @@ export interface StoredTaskGrant {
   expiresAtMs: number;
   readonly isDeployGrant: boolean;
   readonly worktreeScoped?: boolean | undefined;
+  readonly nonGitScoped?: boolean | undefined;
   ownerWorkerPid?: number | undefined;
   ownerWorkerStartTicks?: string | undefined;
   anchorPid?: number | undefined;
@@ -174,6 +177,7 @@ export class GuardTaskGrants {
     const verifiedScopeDir =
       verifiedRepoRoot ||
       (input.worktreeScoped && input.scopeDir ? resolveSafeDirectoryScope(input.scopeDir) : "");
+    const nonGitScoped = !verifiedRepoRoot && Boolean(verifiedScopeDir);
     const stored: StoredTaskGrant = {
       grantId,
       threadId: isDeployGrant ? "" : sanitizeText(input.threadId, 128),
@@ -190,6 +194,7 @@ export class GuardTaskGrants {
       expiresAtMs,
       isDeployGrant,
       ...(input.worktreeScoped ? { worktreeScoped: true } : {}),
+      ...(nonGitScoped ? { nonGitScoped: true } : {}),
       ...(input.ownerWorkerPid && input.ownerWorkerPid > 1
         ? {
             ownerWorkerPid: input.ownerWorkerPid,
@@ -343,6 +348,7 @@ export class GuardTaskGrants {
     const nowMs = query.nowMs ?? Date.now();
     this.pruneExpired(nowMs);
     const queryCwd = query.cwd ? canonicalCwd(query.cwd) : "";
+    const queryInGitRepo = queryCwd ? Boolean(resolveGitRepoRoot(queryCwd)) : false;
     const guardNorm = query.guard.trim().toLowerCase();
     let matched: StoredTaskGrant | null = null;
     for (const grant of this.grants.values()) {
@@ -350,6 +356,7 @@ export class GuardTaskGrants {
         !grant.isDeployGrant && Boolean(query.threadId && grant.threadId === query.threadId);
       const viaDeploy = !viaThread && this.matchesDeployDescendant(grant, query.peerPid);
       if (!viaThread && !viaDeploy) continue;
+      if (grant.nonGitScoped && queryInGitRepo) continue;
       if (grant.worktreeScoped && (!grant.cwd || !queryCwd || !isPathWithin(queryCwd, grant.cwd))) {
         continue;
       }
@@ -359,7 +366,7 @@ export class GuardTaskGrants {
         (grant.cwd &&
         queryCwd &&
         isPathWithin(queryCwd, grant.cwd) &&
-        (grant.worktreeScoped || NodeFS.existsSync(NodePath.join(grant.cwd, ".git")))
+        (grant.nonGitScoped ? !queryInGitRepo : NodeFS.existsSync(NodePath.join(grant.cwd, ".git")))
           ? grant.repo
           : "");
       // For deploy grants, fleet-derived `targets` scope Fly app mutations (`fly-deploy`) strictly
@@ -391,9 +398,13 @@ export class GuardTaskGrants {
     const nowMs = query.nowMs ?? Date.now();
     this.pruneExpired(nowMs);
     const queryCwd = query.cwd ? canonicalCwd(query.cwd) : "";
+    const queryInGitRepo = queryCwd ? Boolean(resolveGitRepoRoot(queryCwd)) : false;
+    const minRemainingMs = Math.min(query.task.ttlMs, MIN_REUSE_REMAINING_TTL_MS);
     let best: StoredTaskGrant | null = null;
     for (const grant of this.grants.values()) {
       if (grant.isDeployGrant || grant.threadId !== query.threadId) continue;
+      if (grant.expiresAtMs - nowMs < minRemainingMs) continue;
+      if (grant.nonGitScoped && queryInGitRepo) continue;
       if (grant.worktreeScoped && (!grant.cwd || !queryCwd || !isPathWithin(queryCwd, grant.cwd))) {
         continue;
       }
