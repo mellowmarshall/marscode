@@ -223,12 +223,14 @@ export function atomicInstallNodeCli(
   const releasesDir = NodePath.join(opts.libDir, ".releases");
   NodeFS.mkdirSync(opts.binDir, { recursive: true });
   NodeFS.mkdirSync(releasesDir, { recursive: true });
+  const releaseInstallLock = acquireSyncLock(NodePath.join(opts.libDir, ".install.lock"));
 
-  const stageDir = NodeFS.mkdtempSync(NodePath.join(releasesDir, `${target.binName}.`));
   const linkTmp = NodePath.join(opts.libDir, `.${target.binName}.next.${process.pid}`);
   const wrapperTmp = NodePath.join(opts.binDir, `.${target.binName}.next.${process.pid}`);
+  let stageDir = "";
   let committed = false;
   try {
+    stageDir = NodeFS.mkdtempSync(NodePath.join(releasesDir, `${target.binName}.`));
     const distDir = NodePath.join(stageDir, "dist");
     NodeFS.mkdirSync(distDir, { recursive: true });
     NodeFS.writeFileSync(NodePath.join(stageDir, "package.json"), '{"type":"module"}\n', {
@@ -297,10 +299,11 @@ export function atomicInstallNodeCli(
     );
   } finally {
     if (!committed) {
-      NodeFS.rmSync(stageDir, { recursive: true, force: true });
+      if (stageDir) NodeFS.rmSync(stageDir, { recursive: true, force: true });
       NodeFS.rmSync(linkTmp, { force: true });
       NodeFS.rmSync(wrapperTmp, { force: true });
     }
+    releaseInstallLock();
   }
 }
 

@@ -51,7 +51,7 @@ describe("planSync diff-driven target selection", () => {
     expect(plan.needsInstall).toBe(false);
   });
 
-  it("rebuilds only touched CLIs and their workspace dependents, skipping AppImage on host-guards changes", () => {
+  it("rebuilds touched CLIs and the AppImage on host-guards changes", () => {
     const plan = planSync({
       headSha: "sha-2",
       state: syncedState("sha-1"),
@@ -69,7 +69,7 @@ describe("planSync diff-driven target selection", () => {
       .filter((b) => b.decision.action === "build")
       .map((b) => b.target.id);
     expect(built).toEqual(["marscode-host-guard"]);
-    expect(plan.appImage).toEqual({ action: "skip", reason: "unchanged" });
+    expect(plan.appImage).toEqual({ action: "build", reason: "changed", sinceSha: "sha-1" });
     expect(plan.needsInstall).toBe(false);
   });
 

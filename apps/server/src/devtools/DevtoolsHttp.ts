@@ -26,6 +26,7 @@ import {
   startPluginGatedBroker,
   type PluginStreamAbortGate,
 } from "../plugins/PluginGate.ts";
+import { startPluginCliSync } from "../plugins/PluginCliSync.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { requestUrl } from "../requestUrl.ts";
@@ -336,6 +337,7 @@ export function makeLayer(deps: DevtoolsDeps = {}) {
         yield* startPluginGatedBroker(broker, platform, () =>
           reconcileMergedShipQueueGrants(broker),
         );
+        yield* startPluginCliSync(serverConfig);
         yield* Effect.addFinalizer(() => Effect.promise(() => broker.close()));
       }
 

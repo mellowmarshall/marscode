@@ -109,17 +109,13 @@ const APP_IMAGE_EXACT_FILES = new Set([
   "package.json",
   "vite.config.ts",
   "scripts/build-desktop-artifact.ts",
+  "scripts/lib/stage-plugin-clis.ts",
   "scripts/linux-after-pack.ts",
   "scripts/linux-glibc.ts",
   "scripts/update-release-package-versions.ts",
 ]);
 
-const APP_IMAGE_EXCLUDED_PREFIXES = [
-  "apps/marketing/",
-  "apps/mobile/",
-  "packages/runlog/",
-  "packages/host-guards/",
-];
+const APP_IMAGE_EXCLUDED_PREFIXES = ["apps/marketing/", "apps/mobile/"];
 
 const APP_IMAGE_INCLUDED_PREFIXES = ["apps/", "packages/", "native/", "assets/", "packaging/"];
 

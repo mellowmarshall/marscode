@@ -217,7 +217,7 @@ describe("fleet version selection and diff planning", () => {
     });
     expect(
       Object.fromEntries(guardPlan.fleet.hosts.map((e) => [e.host.name, e.decision.action])),
-    ).toEqual({ "worker-a": "build", "wsl-box": "build", "mac-laptop": "skip" });
+    ).toEqual({ "worker-a": "build", "wsl-box": "build", "mac-laptop": "build" });
 
     const singleHost = planSync({
       headSha: "sha-2",

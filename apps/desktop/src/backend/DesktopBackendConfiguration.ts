@@ -203,6 +203,22 @@ const resolveResourceMonitorPath = Effect.fn(
   return Option.none<string>();
 });
 
+const resolvePluginClisDir = Effect.fn("desktop.backendConfiguration.resolvePluginClisDir")(
+  function* () {
+    const environment = yield* DesktopEnvironment.DesktopEnvironment;
+    if (!environment.isPackaged || environment.platform === "win32") {
+      return Option.none<string>();
+    }
+    const fileSystem = yield* FileSystem.FileSystem;
+    const candidate = environment.path.join(environment.resourcesPath, "plugin-clis");
+    const manifestPath = environment.path.join(candidate, "manifest.json");
+    if (yield* fileSystem.exists(manifestPath).pipe(Effect.orElseSucceed(() => false))) {
+      return Option.some(candidate);
+    }
+    return Option.none<string>();
+  },
+);
+
 const readPersistedBackendObservabilitySettings = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const environment = yield* DesktopEnvironment.DesktopEnvironment;
@@ -522,6 +538,7 @@ const resolvePrimaryStartConfig = Effect.fn("desktop.backendConfiguration.resolv
   function* (
     input: SharedBootstrapInput & {
       readonly resourceMonitorPath: Option.Option<string>;
+      readonly pluginClisDir: Option.Option<string>;
       readonly cliPath: Option.Option<string>;
       readonly shellEnvironmentPrepared: boolean;
       readonly desktopAppUpdate: boolean;
@@ -554,6 +571,10 @@ const resolvePrimaryStartConfig = Effect.fn("desktop.backendConfiguration.resolv
       ...Option.match(input.resourceMonitorPath, {
         onNone: () => ({}),
         onSome: (resourceMonitorPath) => ({ resourceMonitorPath }),
+      }),
+      ...Option.match(input.pluginClisDir, {
+        onNone: () => ({}),
+        onSome: (pluginClisDir) => ({ pluginClisDir }),
       }),
       ...buildObservabilityFragment(input.observabilitySettings),
     };
@@ -837,6 +858,10 @@ export const make = Effect.gen(function* () {
       Effect.provideService(FileSystem.FileSystem, fileSystem),
       Effect.provideService(DesktopEnvironment.DesktopEnvironment, environment),
     );
+    const pluginClisDir = yield* resolvePluginClisDir().pipe(
+      Effect.provideService(FileSystem.FileSystem, fileSystem),
+      Effect.provideService(DesktopEnvironment.DesktopEnvironment, environment),
+    );
     const cliPath = yield* DesktopCliShim.install.pipe(
       Effect.provideService(FileSystem.FileSystem, fileSystem),
       Effect.provideService(DesktopEnvironment.DesktopEnvironment, environment),
@@ -845,6 +870,7 @@ export const make = Effect.gen(function* () {
     return yield* resolvePrimaryStartConfig({
       ...shared,
       resourceMonitorPath,
+      pluginClisDir,
       cliPath,
       shellEnvironmentPrepared,
       desktopAppUpdate: yield* Ref.get(desktopState.canInstallUpdates),
