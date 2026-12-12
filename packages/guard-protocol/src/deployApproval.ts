@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Offline-verifiable Ed25519 owner deploy approval tokens bound to repo, env, and commit SHA.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- Offline-verifiable Ed25519 owner deploy approval tokens bound to repo, env, and commit SHA.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";

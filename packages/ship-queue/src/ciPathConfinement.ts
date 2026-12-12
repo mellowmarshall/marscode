@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Strict POSIX-only PATH confinement for CI steps, preserving host-guards shims and failing closed on undeclared catalog tools.
+// oxlint-disable effecttsgo/node-builtin-import -- Strict POSIX-only PATH confinement for CI steps, preserving host-guards shims and failing closed on undeclared catalog tools.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
@@ -327,7 +327,7 @@ export function buildRemotePathConfinementScript(input: {
   const allowedWords = input.plan.allowedBins.map(shellSingleQuote).join(" ");
   const blockedPairs = Object.entries(input.plan.blockedBins)
     .toSorted(([a], [b]) => a.localeCompare(b))
-    .map(([bin, tool]) => `${shellSingleQuote(`${bin}:${tool}`)}`)
+    .map(([bin, tool]) => shellSingleQuote(`${bin}:${tool}`))
     .join(" ");
 
   return [

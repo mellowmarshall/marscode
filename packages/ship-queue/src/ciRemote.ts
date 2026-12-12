@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off - A job's install and CI on a remote CI host: the run's refs, worktree, steps, and drop.
 import { shellSingleQuote } from "@t3tools/ssh/command";
 
 import {

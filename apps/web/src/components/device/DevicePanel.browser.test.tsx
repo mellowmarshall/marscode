@@ -211,39 +211,40 @@ describe("DevicePanel thread switches", () => {
   });
 });
 
-describe("DevicePanel host probe", () => {
-  it("probes the hosts once while setup shows inside the panel", async () => {
-    setup();
-    currentState = { ...deviceState, onboardingCompleted: false };
-    // An environment no other test probed, so its probe starts fresh.
-    const threadRef = { ...threadA, environmentId: EnvironmentId.make("environment-setup") };
-    await using _screen = await render(devicePanel(threadRef), { container });
+describe("DevicePanel stopping devices", () => {
+  const tablet = { ...phone, id: "tablet", name: "Tablet", booted: true } as const;
+  const usbPhone = {
+    ...phone,
+    id: "usb",
+    name: "USB Phone",
+    booted: true,
+    physical: true,
+  } as const;
+  const shutdownOf = (device: { readonly id: string }) => [
+    {
+      environmentId: threadA.environmentId,
+      input: { hostId: "local", deviceId: device.id, platform: "ios" },
+    },
+  ];
 
-    await vi.waitFor(() => expect(mocks.list).toHaveBeenCalled());
-    expect(mocks.list.mock.calls).toEqual([
-      [{ environmentId: threadRef.environmentId, input: {} }],
-    ]);
-  });
-});
-
-describe("DevicePanel discovery warning", () => {
-  it("a dismissal hides only the cause it was made for", async () => {
+  it("stops one running device, and stop all stops every running simulator", async () => {
     setup();
-    const withCause = (detail: string): DeviceServiceState => ({
-      ...deviceState,
-      hostStatuses: { local: { status: "ready", detail, incompletePlatforms: ["ios"] } },
-    });
-    const warning = "iOS list on This Mac may be incomplete.";
-    currentState = withCause("first cause");
+    const runningPhone = { ...phone, booted: true };
+    currentState = { ...deviceState, devices: [runningPhone, tablet, usbPhone] };
+    mocks.shutdown.mockResolvedValue(opened);
     await using screen = await render(devicePanel(threadA), { container });
 
-    await screen.getByRole("button", { name: "Dismiss device warning for This Mac" }).click();
-    await screen.rerender(devicePanel(threadA));
-    await expect.element(screen.getByText(warning)).not.toBeInTheDocument();
+    await expect
+      .element(screen.getByRole("button", { name: "Stop USB Phone" }))
+      .not.toBeInTheDocument();
+    await screen.getByRole("button", { name: "Stop Tablet" }).click();
+    await vi.waitFor(() => expect(mocks.shutdown.mock.calls).toEqual([shutdownOf(tablet)]));
 
-    currentState = withCause("second cause");
-    await screen.rerender(devicePanel(threadA));
-    await expect.element(screen.getByText(warning)).toBeVisible();
+    mocks.shutdown.mockClear();
+    await screen.getByRole("button", { name: "Stop all devices" }).click();
+    await vi.waitFor(() =>
+      expect(mocks.shutdown.mock.calls).toEqual([shutdownOf(runningPhone), shutdownOf(tablet)]),
+    );
   });
 });
 

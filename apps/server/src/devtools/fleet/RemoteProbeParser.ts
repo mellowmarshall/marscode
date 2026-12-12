@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Standard-Unix remote SSH probe script and Linux/macOS output parsers (zero DevDeck dependency).
+// oxlint-disable effecttsgo/global-date -- Standard-Unix remote SSH probe script and Linux/macOS output parsers (zero DevDeck dependency).
 import type {
   FleetDiskInfo,
   FleetGpuInfo,

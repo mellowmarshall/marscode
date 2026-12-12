@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off globalTimers:off - A job's install and CI on the host routing picks, timed, with their output kept for the review.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- A job's install and CI on the host routing picks, timed, with their output kept for the review.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 

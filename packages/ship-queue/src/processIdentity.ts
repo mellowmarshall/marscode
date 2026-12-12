@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - A process named by pid and kernel start time, so a reused pid never passes for a live worker or watcher.
+// oxlint-disable effecttsgo/node-builtin-import -- A process named by pid and kernel start time, so a reused pid never passes for a live worker or watcher.
 import * as NodeFS from "node:fs";
 
 export interface ProcessIdentity {

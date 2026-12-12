@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Mount guard for the session archive share: never write onto a bare mount point.
+// oxlint-disable effecttsgo/node-builtin-import -- Mount guard for the session archive share: never write onto a bare mount point.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";

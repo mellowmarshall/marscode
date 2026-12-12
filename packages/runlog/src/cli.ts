@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - headless CLI on node:* builtins only.
+// oxlint-disable effecttsgo/node-builtin-import -- headless CLI on node:* builtins only.
 /**
  * The `runlog` command line: run a test command with its output in a log
  * file and print a short summary, so an agent reads a long suite's log only
@@ -63,7 +63,7 @@ const DEFAULT_IO: CliIo = {
   cwd: process.cwd(),
   env: process.env,
   pid: process.pid,
-  // @effect-diagnostics-next-line globalDate:off
+  // oxlint-disable-next-line effecttsgo/global-date -- intentional boundary outside Effect runtime
   now: () => Date.now(),
 };
 

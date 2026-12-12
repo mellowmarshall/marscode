@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Verifies whether a PATH-resolved binary is an installed MarsCode host-guard shim before deferring hook grant consumption.
+// oxlint-disable effecttsgo/node-builtin-import -- Verifies whether a PATH-resolved binary is an installed MarsCode host-guard shim before deferring hook grant consumption.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 

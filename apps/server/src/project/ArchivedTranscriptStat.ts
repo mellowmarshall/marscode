@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Bounded stat of a transcript the session archive moved behind a link.
+// oxlint-disable effecttsgo/node-builtin-import -- Bounded stat of a transcript the session archive moved behind a link.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 

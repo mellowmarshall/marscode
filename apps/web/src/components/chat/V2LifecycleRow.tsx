@@ -1,4 +1,5 @@
 import { T, Var, msg, useGT, useMessages, type Msg } from "gt-react";
+import { runStopReasonLabel } from "@t3tools/client-runtime/contract-labels";
 import { ThreadHoverCardPopup } from "../ThreadHoverCard";
 import { AgentElapsed } from "./AgentElapsed";
 import { projectedSubagentsToRuntime } from "@t3tools/client-runtime/state/subagentRuntime";
@@ -54,7 +55,8 @@ import {
   MessageSquareIcon,
 } from "lucide-react";
 
-import { Tooltip, TooltipTrigger, TooltipPopup } from "../ui/tooltip";
+import { Tooltip, TooltipTrigger } from "../ui/tooltip";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import {
   applyProviderInstanceSettings,
   brandProviderInstanceEntries,
@@ -79,6 +81,7 @@ export function V2LifecycleRow(props: {
   readonly environmentId: EnvironmentId;
   readonly resourceSummary?: boolean | undefined;
   readonly runs: ReadonlyArray<HandoffTimelineRun>;
+  readonly onRetryWorkspacePreparation?: (() => void) | undefined;
   readonly onOpenThread: (
     threadId: ThreadId,
     environmentId?: EnvironmentId,
@@ -87,8 +90,9 @@ export function V2LifecycleRow(props: {
 }) {
   const { item } = props;
   const gt = useGT();
+  const m = useMessages();
   if (item.type === "run_interrupt_result") {
-    const reason = item.message?.trim() || null;
+    const reason = runStopReasonLabel(item.message, m);
     return (
       <WorkLogRow
         wrapLabel
@@ -102,6 +106,13 @@ export function V2LifecycleRow(props: {
             {gt`Run interrupted`}
             {reason ? <span className="whitespace-pre-wrap opacity-70"> {reason}</span> : null}
           </span>
+        }
+        trailing={
+          props.onRetryWorkspacePreparation ? (
+            <Button size="xs" variant="outline" onClick={props.onRetryWorkspacePreparation}>
+              <T>Retry</T>
+            </Button>
+          ) : null
         }
       />
     );
@@ -596,6 +607,7 @@ function SubagentTimelineLink(props: {
       <ThreadHoverCardPopup>
         <SubagentTimelineTooltip
           {...props}
+          remote={remote}
           elapsed={agent ? <AgentElapsed agent={projectedSubagentsToRuntime([agent])[0]!} /> : null}
           model={agent?.model ?? null}
           modelSelection={agent?.modelSelection}
@@ -618,15 +630,22 @@ function SubagentTimelineTooltip(
   const environmentId = props.parentRef.environmentId;
   // Read providers only in the open popup to avoid per-row subscriptions.
   const providers =
-    useAtomValue(serverEnvironment.providersValueAtom(environmentId)) ?? EMPTY_SERVER_PROVIDERS;
+    useAtomValue(
+      serverEnvironment.providersValueAtom(props.remote?.environmentId ?? environmentId),
+    ) ?? EMPTY_SERVER_PROVIDERS;
   const parent = useThreadShell(props.parentRef)?.source;
-  const child = useThreadShell(
-    props.threadId ? scopeThreadRef(environmentId, props.threadId) : null,
-  )?.source;
+  const childRef = props.threadId
+    ? scopeThreadRef(environmentId, props.threadId)
+    : props.remote
+      ? scopeThreadRef(props.remote.environmentId, props.remote.threadId)
+      : null;
+  const child = useThreadShell(childRef)?.source;
   const parentProject = useProject(
     parent ? scopeProjectRef(environmentId, parent.projectId) : null,
   );
-  const childProject = useProject(child ? scopeProjectRef(environmentId, child.projectId) : null);
+  const childProject = useProject(
+    child && childRef ? scopeProjectRef(childRef.environmentId, child.projectId) : null,
+  );
   return (
     <SubagentTooltipContent
       title={formatSubagentDisplayTitle(child?.title ?? props.title)}
@@ -636,7 +655,7 @@ function SubagentTimelineTooltip(
       modelSelection={props.modelSelection}
       provider={providers.find((provider) => provider.instanceId === props.providerInstanceId)}
       providers={providers}
-      driver={props.driver}
+      driver={props.remote === undefined ? props.driver : undefined}
       elapsed={props.elapsed}
       status={props.status}
       result={props.result}
@@ -761,36 +780,36 @@ function HandoffEndpoint(props: {
     entry?.driverKind ?? ProviderDriverKind.make(props.instanceId),
   );
   return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
+    <SharedTooltipTrigger
+      render={
+        <span
+          tabIndex={0}
+          className="inline-flex min-w-0 items-center gap-1.5 rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+        >
+          <ProviderInstanceIcon
+            driverKind={entry?.driverKind ?? ProviderDriverKind.make(props.instanceId)}
+            displayName={entry?.displayName ?? props.instanceId}
+            accentColor={entry?.accentColor}
+            acpRegistryAgentId={entry?.acpRegistryAgentId}
+            acpRegistryIconUrl={entry?.acpRegistryIconUrl}
+            showBadge={showBadge}
+            size="compact"
+            iconClassName={cn(showBadge && "opacity-60")}
+            indicatorBackground="var(--background)"
+          />
           <span
-            tabIndex={0}
-            className="inline-flex min-w-0 items-center gap-1.5 rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+            className={cn("truncate font-medium", labelColor.className)}
+            style={labelColor.style}
           >
-            <ProviderInstanceIcon
-              driverKind={entry?.driverKind ?? ProviderDriverKind.make(props.instanceId)}
-              displayName={entry?.displayName ?? props.instanceId}
-              accentColor={entry?.accentColor}
-              acpRegistryAgentId={entry?.acpRegistryAgentId}
-              acpRegistryIconUrl={entry?.acpRegistryIconUrl}
-              showBadge={showBadge}
-              size="compact"
-              iconClassName={cn(showBadge && "opacity-60")}
-              indicatorBackground="var(--background)"
-            />
-            <span
-              className={cn("truncate font-medium", labelColor.className)}
-              style={labelColor.style}
-            >
-              {label}
-            </span>
+            {label}
           </span>
-        }
-      />
-      <TooltipPopup>
-        {entry?.displayName ?? props.instanceId} · {label}
-      </TooltipPopup>
-    </Tooltip>
+        </span>
+      }
+      label={
+        <>
+          {entry?.displayName ?? props.instanceId} · {label}
+        </>
+      }
+    />
   );
 }

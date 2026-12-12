@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Needs O_NOFOLLOW opens and fstat dev/ino/nlink checks, which the Effect FileSystem does not expose, inside the synchronous ShipQueueBridge refresh.
+// oxlint-disable effecttsgo/node-builtin-import -- Needs O_NOFOLLOW opens and fstat dev/ino/nlink checks, which the Effect FileSystem does not expose, inside the synchronous ShipQueueBridge refresh.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 

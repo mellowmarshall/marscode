@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalTimers:off globalDate:off - Helpers for GuardSocketProtocol (control ops, task grants, OSV waivers, pending enqueue, task replies).
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-timers, effecttsgo/global-date -- Helpers for GuardSocketProtocol (control ops, task grants, OSV waivers, pending enqueue, task replies).
 import * as NodeCrypto from "node:crypto";
 import type * as NodeNet from "node:net";
 import * as NodePath from "node:path";

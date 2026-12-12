@@ -20,6 +20,21 @@ export const truncatePreviewTitle = (title: string) => {
 
 const Title = Schema.String.check(Schema.isMaxLength(PREVIEW_TITLE_MAX_LENGTH));
 
+export const HtmlPreviewColor = Schema.String.check(
+  Schema.isMaxLength(96),
+  Schema.isPattern(
+    /^(?:#[\da-f]{3,8}|[a-z]+|(?:rgba?|hsla?|oklch|oklab|lch|lab|hwb|color)\([a-z\d.,%+ /-]+\))$/i,
+  ),
+);
+export const HtmlPreviewTheme = Schema.Struct({
+  appearance: Schema.Literals(["dark", "light"]),
+  colors: Schema.Record(
+    Schema.String.check(Schema.isPattern(/^--[a-z0-9-]{1,40}$/)),
+    HtmlPreviewColor,
+  ).check(Schema.makeFilter((colors) => Object.keys(colors).length <= 48)),
+});
+export type HtmlPreviewTheme = typeof HtmlPreviewTheme.Type;
+
 export const PreviewTabId = TrimmedNonEmptyString.check(Schema.isMaxLength(128));
 export type PreviewTabId = typeof PreviewTabId.Type;
 
@@ -148,7 +163,7 @@ export type PreviewNavStatus = typeof PreviewNavStatus.Type;
 export const PreviewRuntime = Schema.Literals(["desktop", "server"]);
 export type PreviewRuntime = typeof PreviewRuntime.Type;
 
-/** JSON reason for preview stream close code 4503; must fit the 123-byte close-reason limit. */
+/** Sent as a `hostSetup` message, then as the JSON reason for close code 4503 (shortened to fit 123 bytes). */
 export const PreviewStreamHostSetup = Schema.Struct({
   need: Schema.Literals(["sandbox", "libraries"]),
   command: Schema.String,

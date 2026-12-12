@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off - Owner sudo/root approval planning and guard-protocol client for CI host tool-drift reconciliation.
 import { requestGuardGrant, useGuardGrant } from "@t3tools/guard-protocol/client";
 
 import type { CiHostEntry, CiHostsManifest } from "./ciHosts.ts";

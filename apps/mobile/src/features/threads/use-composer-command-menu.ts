@@ -23,9 +23,11 @@ const NO_LINKED_ENVIRONMENTS: ReadonlyMap<EnvironmentId, string> = new Map();
 import { COMPOSER_CONTEXT_MAX_RECORDS } from "@t3tools/contracts";
 import {
   formatComposerContextReference,
+  isInsideMarkdownCode,
   threadContextRecord,
 } from "@t3tools/shared/composerContextReferences";
-import { environmentComposerContext, pullRequestComposerContext } from "../../lib/composerContext";
+import { pullRequestComposerContext } from "@t3tools/client-runtime/pull-request-agent-tasks";
+import { environmentComposerContext } from "../../lib/composerContext";
 import { uuidv4 } from "../../lib/uuid";
 import {
   getComposerDraftSnapshot,
@@ -46,9 +48,11 @@ import {
 } from "@t3tools/shared/searchRanking";
 import {
   dedupeProviderSkillsByName,
+  dedupeSlashMenuItems,
   getProviderSkillsForSlashMenu,
   getProviderSlashCommandsForSlashMenu,
   isProviderSkillUserInvocable,
+  providerSkillSearchText,
   resolveProviderSkillsForCwd,
   resolveProviderSlashCommandsForCwd,
 } from "@t3tools/client-runtime/providerSkills";
@@ -86,6 +90,11 @@ function composerSelectionAtEnd(draftMessage: string): ComposerEditorSelection {
  * still has the text it was placed in. Otherwise the composer's own caret is
  * clamped to the draft, and a caret from another owner starts at the end.
  */
+export function detectComposerMenuTrigger(text: string, cursor: number) {
+  const trigger = detectComposerTrigger(text, cursor);
+  return trigger && !isInsideMarkdownCode(text, cursor) ? trigger : null;
+}
+
 export function resolveComposerMenuSelection(input: {
   readonly draftMessage: string;
   readonly ownerKey: string | null;
@@ -215,6 +224,7 @@ export function buildComposerModelItems(
     query,
     (option) => ({
       name: option.label,
+      slug: option.slug,
       ...(option.subtitle ? { subProvider: option.subtitle } : {}),
       driverKind: option.providerDriver,
       providerDisplayName: option.providerLabel,
@@ -354,7 +364,7 @@ export function useComposerCommandMenu({
     if (!enabled || selection.start !== selection.end) {
       return null;
     }
-    return detectComposerTrigger(draftMessage, selection.end);
+    return detectComposerMenuTrigger(draftMessage, selection.end);
   })();
   const pathSearch = useComposerPathSearch({
     environmentId,
@@ -419,6 +429,7 @@ export function useComposerCommandMenu({
                 slashCommands: getProviderSlashCommandsForSlashMenu(
                   resolveProviderSlashCommandsForCwd(selectedProviderStatus, projectCwd),
                   visibleSkills,
+                  selectedProviderStatus.driver,
                 ),
               }
             : null,
@@ -440,14 +451,14 @@ export function useComposerCommandMenu({
           description: skill.shortDescription ?? skill.description ?? "",
         }));
 
-      return [...commandItems, ...skillItems];
+      return dedupeSlashMenuItems([...commandItems, ...skillItems]);
     }
 
     if (trigger.kind === "skill") {
       const enabledSkills = dedupeProviderSkillsByName(skills.filter(isProviderSkillUserInvocable));
-      const normalizedQuery = normalizeSearchQuery(trigger.query, {
-        trimLeadingPattern: /^\p{Sc}+/u,
-      });
+      const normalizedQuery = providerSkillSearchText(
+        normalizeSearchQuery(trigger.query, { trimLeadingPattern: /^\p{Sc}+/u }),
+      );
 
       if (!normalizedQuery) {
         return enabledSkills.slice(0, 20).map((skill) => ({
@@ -465,10 +476,10 @@ export function useComposerCommandMenu({
         tieBreaker: string;
       }> = [];
       for (const skill of enabledSkills) {
-        const displayLabel = (skill.displayName ?? skill.name).toLowerCase();
+        const displayLabel = providerSkillSearchText(skill.displayName ?? skill.name);
         const scores = [
           scoreQueryMatch({
-            value: skill.name.toLowerCase(),
+            value: providerSkillSearchText(skill.name),
             query: normalizedQuery,
             exactBase: 0,
             prefixBase: 2,
@@ -487,7 +498,7 @@ export function useComposerCommandMenu({
             fuzzyBase: 110,
           }),
           scoreQueryMatch({
-            value: skill.shortDescription?.toLowerCase() ?? "",
+            value: providerSkillSearchText(skill.shortDescription),
             query: normalizedQuery,
             exactBase: 20,
             prefixBase: 22,
@@ -495,7 +506,7 @@ export function useComposerCommandMenu({
             includesBase: 26,
           }),
           scoreQueryMatch({
-            value: skill.description?.toLowerCase() ?? "",
+            value: providerSkillSearchText(skill.description),
             query: normalizedQuery,
             exactBase: 30,
             prefixBase: 32,

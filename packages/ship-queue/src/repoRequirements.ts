@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Discovers registered repositories and hot-reads their declared CI tool requirements.
+// oxlint-disable effecttsgo/node-builtin-import -- Discovers registered repositories and hot-reads their declared CI tool requirements.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 

@@ -1,6 +1,7 @@
 import {
   type CommandId,
   isServerApprovalRequestId,
+  type ProviderUserInputAnswers,
   type RuntimeRequestId,
   ThreadId,
   type OrchestrationV2ThreadProjection,
@@ -9,6 +10,8 @@ import {
   type OrchestrationV2Command,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 import { modelSelectionCommandType } from "@t3tools/shared/model";
 import { topOfPinnedRunOrderKey } from "@t3tools/shared/pinOrderKey";
 
@@ -21,6 +24,9 @@ import {
   readThread,
   unavailable,
 } from "../../threadAccess.ts";
+import { providerOptionDescriptors, refuseAgentModePick } from "../../delegatedTaskModes.ts";
+import { firstLineTitle } from "../../firstLineTitle.ts";
+import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import type * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadMessageIntake from "../../../orchestration-v2/ThreadMessageIntake.ts";
 import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
@@ -84,6 +90,55 @@ const topOfPinnedRunKey = Effect.fn("mcp.topOfPinnedRunKey")(function* (
   return topOfPinnedRunOrderKey(pinnedKeys) ?? undefined;
 });
 
+const decodeQuotedQuestionId = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.String));
+
+function unwrapQuotedQuestionId(key: string, questionIds: ReadonlySet<string>): string | undefined {
+  if (key.length < 2 || !key.startsWith('"') || !key.endsWith('"')) return undefined;
+  const parsed = decodeQuotedQuestionId(key);
+  if (Option.isSome(parsed) && questionIds.has(parsed.value)) {
+    return parsed.value;
+  }
+  const stripped = key.slice(1, -1);
+  return questionIds.has(stripped) ? stripped : undefined;
+}
+
+/**
+ * Some MCP tool-call harnesses (such as Antigravity/Gemini) wrap non-identifier object keys
+ * like `"0"` or full-sentence question IDs in literal double quotes (`"\"0\""`).
+ * When a key does not match a pending question ID directly, unwrap one pair of quotes if doing so
+ * unambiguously matches a question ID not already answered directly.
+ */
+export function normalizeAnswerKeys(
+  answers: ProviderUserInputAnswers,
+  questionIds: ReadonlySet<string>,
+): ProviderUserInputAnswers {
+  const remapped = new Map<string, string>();
+  const targetCounts = new Map<string, number>();
+
+  for (const key of Object.keys(answers)) {
+    if (questionIds.has(key)) continue;
+    const unwrapped = unwrapQuotedQuestionId(key, questionIds);
+    if (unwrapped === undefined || Object.hasOwn(answers, unwrapped)) continue;
+    remapped.set(key, unwrapped);
+    targetCounts.set(unwrapped, (targetCounts.get(unwrapped) ?? 0) + 1);
+  }
+
+  if (remapped.size === 0) return answers;
+
+  let changed = false;
+  const normalized = Object.fromEntries(
+    Object.entries(answers).map(([key, value]) => {
+      const target = remapped.get(key);
+      if (target !== undefined && targetCounts.get(target) === 1) {
+        changed = true;
+        return [target, value] as const;
+      }
+      return [key, value] as const;
+    }),
+  );
+  return changed ? normalized : answers;
+}
+
 const readQuestion = Effect.fn("mcp.readQuestion")(function* (input: {
   threadId?: ThreadId | undefined;
   requestId: RuntimeRequestId;
@@ -123,6 +178,21 @@ const required = <A>(value: A | undefined, name: string) =>
 const writesThread = <P extends { readonly threadId?: ThreadId | undefined }, A, E, R>(
   handle: (params: P) => Effect.Effect<A, E, R>,
 ) => McpToolAccess.writesThreads((params: P) => [params.threadId], handle);
+
+// The tool is hidden while the setting is off. A call that still arrives is refused here too.
+const threadGroupsOn = McpInvocationContext.McpInvocationContext.pipe(
+  Effect.flatMap((scope) =>
+    scope.threadGroups === true
+      ? Effect.void
+      : Effect.fail(
+          new OrchestratorMcpFailure({
+            code: "capability_denied",
+            message:
+              "Thread groups is off on this machine. The user can turn it on in its Settings → Labs.",
+          }),
+        ),
+  ),
+);
 
 export const layer = McpToolAccess.toLayer(ThreadToolkit, {
   run_scheduled_task_now: McpToolAccess.writesEnvironment((input) =>
@@ -216,6 +286,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
             return { sequence: result.sequence, targetThreadId };
           }
           const targetThreadId = ThreadId.make(`${commandId}:fork`);
+          const title = firstLineTitle(input.title);
           const result = yield* threads
             .dispatch({
               type: "thread.fork",
@@ -223,7 +294,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
               sourceThreadId: projection.thread.id,
               targetThreadId,
               sourcePoint,
-              ...(input.title === undefined ? {} : { title: input.title }),
+              ...(title === undefined ? {} : { title }),
               createdBy: "agent",
               creationSource: "mcp",
             })
@@ -254,6 +325,18 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
           threads,
           projection: { thread },
         } = yield* readThread(input.threadId);
+        const providers = yield* (yield* ProviderRegistry.ProviderRegistry).getProviders;
+        yield* refuseAgentModePick({
+          callerRuntimeMode: (yield* readCaller()).limits.runtimeMode,
+          picked: modelSelection.options,
+          descriptors: providerOptionDescriptors(
+            providers.find((provider) => provider.instanceId === modelSelection.instanceId),
+          ),
+          held:
+            thread.modelSelection.instanceId === modelSelection.instanceId
+              ? thread.modelSelection.options
+              : undefined,
+        });
         const type = modelSelectionCommandType(thread.providerInstanceId, modelSelection);
         const result = yield* threads
           .dispatch({ type, threadId: thread.id, commandId: yield* newCommandId(), modelSelection })
@@ -289,17 +372,20 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
           });
         }
         const answers = yield* required(input.answers, "answers");
-        const { threads, projection } = yield* readQuestion({
+        const { threads, projection, item } = yield* readQuestion({
           threadId: input.threadId,
           requestId,
         });
+        const questionIds = new Set(item.questions.map((question) => question.id));
         const result = yield* threads
           .dispatch({
             type: "runtime-request.respond",
             threadId: projection.thread.id,
             commandId: yield* newCommandId(),
             requestId,
-            answers,
+            answers: normalizeAnswerKeys(answers, questionIds),
+            createdBy: "agent",
+            creationSource: "mcp",
           })
           .pipe(Effect.mapError(dispatchFailure));
         return { sequence: result.sequence };
@@ -459,6 +545,35 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
           command = { ...common, type: `thread.${input.action}` };
       }
       const result = yield* threads.dispatch(command).pipe(Effect.mapError(dispatchFailure));
+      return { sequence: result.sequence };
+    }),
+  ),
+  t3_thread_group: writesThread((input) =>
+    Effect.gen(function* () {
+      yield* threadGroupsOn;
+      const { threads, projection } = yield* readThread(input.threadId);
+      const common = { commandId: yield* newCommandId(), threadId: projection.thread.id };
+      const current = projection.thread.group ?? null;
+      if (input.action === "group" && !input.group) {
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: "group requires `group` with an id and name.",
+        });
+      }
+      // Repeating a call, or renaming the thread's own group, is safe. Moving is the user's call.
+      if (input.action === "group" && current !== null && current.id !== input.group?.id) {
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: `Thread is already in the group "${current.name}" (${current.id}). Use ungroup first to move it.`,
+        });
+      }
+      const result = yield* threads
+        .dispatch(
+          input.action === "group" && input.group
+            ? { ...common, type: "thread.group.set", group: input.group, expectedGroup: current }
+            : { ...common, type: "thread.group.set", group: null },
+        )
+        .pipe(Effect.mapError(dispatchFailure));
       return { sequence: result.sequence };
     }),
   ),

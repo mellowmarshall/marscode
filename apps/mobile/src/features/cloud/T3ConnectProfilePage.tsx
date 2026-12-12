@@ -16,22 +16,25 @@ import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import * as Dialog from "../../components/ui/Dialog";
 import { Menu } from "../../components/ui/Menu";
+import { useFormattingLocale } from "../../i18n/formattingLocale";
 import { m, type MessageResolver } from "../../i18n/messages";
 import { copyTextWithHaptic } from "../../lib/copyTextWithHaptic";
 import { relayEnvironmentDiscovery } from "../../state/relay";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { HostRequestsSection } from "./HostRequestsSection";
 import {
   deregisterManagedRelayEnvironmentCommand,
   useManagedRelayEnvironments,
+  useManagedRelayHostRequests,
 } from "./managedRelayState";
 
-const linkedAtFormatter = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
-
-function linkedAtLabel(value: string, resolve: MessageResolver): string {
+function linkedAtLabel(value: string, locale: string, resolve: MessageResolver): string {
   const linkedAt = new Date(value);
   return Number.isNaN(linkedAt.getTime())
     ? resolve(msg("Link date unavailable"))
-    : resolve(msg`Linked ${{ date: linkedAtFormatter.format(linkedAt) }}`);
+    : resolve(
+        msg`Linked ${{ date: new Intl.DateTimeFormat(locale, { dateStyle: "medium" }).format(linkedAt) }}`,
+      );
 }
 
 function endpointLabel(
@@ -60,7 +63,9 @@ function confirmDeregister(environment: RelayClientEnvironmentRecord, onConfirm:
 export function T3ConnectProfilePage() {
   const gt = useGT();
   const m = useMessages();
+  const locale = useFormattingLocale();
   const environmentsState = useManagedRelayEnvironments();
+  const hostRequests = useManagedRelayHostRequests();
   const deregisterEnvironment = useAtomCommand(deregisterManagedRelayEnvironmentCommand, {
     reportFailure: false,
   });
@@ -160,10 +165,14 @@ Trace ID: ${{ traceId }}`
       refreshControl={
         <RefreshControl
           refreshing={environmentsState.isPending && environmentsState.data !== null}
-          onRefresh={environmentsState.refresh}
+          onRefresh={() => {
+            environmentsState.refresh();
+            hostRequests.refresh();
+          }}
         />
       }
     >
+      <HostRequestsSection />
       <ClerkSectionHeader>{gt`Registered servers`}</ClerkSectionHeader>
 
       {environmentsState.error ? (
@@ -193,7 +202,7 @@ Trace ID: ${{ traceId }}`
           <ClerkRow
             key={environment.environmentId}
             title={environment.label}
-            subtitle={`${linkedAtLabel(environment.linkedAt, m)} · ${endpointLabel(environment, m)}`}
+            subtitle={`${linkedAtLabel(environment.linkedAt, locale, m)} · ${endpointLabel(environment, m)}`}
             accessory={
               deregisteringEnvironmentId === environment.environmentId ? (
                 <AppActivityIndicator

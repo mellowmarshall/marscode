@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Fast local filesystem .git check avoids spawning git on non-repository project roots.
+// oxlint-disable effecttsgo/node-builtin-import -- Fast local filesystem .git check avoids spawning git on non-repository project roots.
 /**
  * Native fleet "worktrees" panel: every linked worktree of the T3 projects on this host,
  * with dirty, ahead, merged (via `storageCleanupPullRequestMerged`), stale, and stuck flags.

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Persisted state and permanent-error classification for CI host tool-drift reconciliation.
+// oxlint-disable effecttsgo/node-builtin-import -- Persisted state and permanent-error classification for CI host tool-drift reconciliation.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";

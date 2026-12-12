@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Direct tests for ghApiGuard {branch} placeholder refusals.
+// oxlint-disable effecttsgo/node-builtin-import -- Direct tests for ghApiGuard {branch} placeholder refusals.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

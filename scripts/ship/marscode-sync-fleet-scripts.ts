@@ -1,5 +1,5 @@
 // Pure POSIX shell command builders for remote fleet hosts (linux-x64-server and macos-arm64-app).
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- standalone post-merge script runs from the extracted step tree without Effect or node_modules (#81).
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- standalone post-merge script runs from the extracted step tree without Effect or node_modules (#81).
 import * as NodePath from "node:path";
 
 const SAFE_SHA = /^[0-9a-f]{7,40}$/i;

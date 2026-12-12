@@ -4,6 +4,7 @@ import { page } from "vite-plus/test/browser";
 
 import "~/index.css";
 import { render } from "../../test/render";
+import { DEFAULT_SIDEBAR_ROW_LAYOUT } from "../components/sidebar/sidebarRowLayout";
 import { SortableThreadRow } from "../components/sidebar/SidebarThreadRow";
 import { TooltipProvider } from "../components/ui/tooltip";
 import { makeThreadFixture } from "../test-fixtures";
@@ -55,6 +56,8 @@ describe("SidebarThreadRow with active bounded job", () => {
             contextDrag={false}
             thread={thread}
             variant="folder-multiline"
+            layout={DEFAULT_SIDEBAR_ROW_LAYOUT}
+            multiplePullRequestsSupported={false}
             variantAction="settle"
             settlementSupported
             snoozeSupported={false}
@@ -158,6 +161,8 @@ describe("SidebarThreadRow with active bounded job", () => {
             contextDrag={false}
             thread={thread}
             variant="card"
+            layout={DEFAULT_SIDEBAR_ROW_LAYOUT}
+            multiplePullRequestsSupported={false}
             variantAction="settle"
             settlementSupported
             snoozeSupported={false}
@@ -261,6 +266,8 @@ describe("SidebarThreadRow with active bounded job", () => {
             contextDrag={false}
             thread={thread}
             variant="folder-multiline"
+            layout={DEFAULT_SIDEBAR_ROW_LAYOUT}
+            multiplePullRequestsSupported={false}
             variantAction="settle"
             settlementSupported
             snoozeSupported={false}

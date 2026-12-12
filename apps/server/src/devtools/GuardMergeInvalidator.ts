@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off - Revokes active PR guard bundle grants when PRs or ship-queue jobs merge.
 import { normalizeRepoSlug } from "@t3tools/guard-protocol/digests";
 import type { ActiveGuardBundleGrant } from "@t3tools/guard-protocol/protocol";
 import { resolveQueueRoot } from "@t3tools/ship-queue/cli";

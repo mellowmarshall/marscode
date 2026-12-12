@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off - Pure parsers for Docker ps/stats output and Linux ss TCP listener listings.
 import type { FleetServerItem, FleetServerPort } from "./FleetTypes.ts";
 
 export function parseSizeBytes(raw: string): number {

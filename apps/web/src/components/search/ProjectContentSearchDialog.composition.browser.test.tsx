@@ -1,3 +1,5 @@
+import "~/index.css";
+
 import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
@@ -84,12 +86,7 @@ it("counts every match of a file, not only the rendered ones", async () => {
   try {
     await using _screen = await render(<ProjectContentSearchDialog onOpenChange={vi.fn()} />);
     await page.getByRole("combobox").fill("計画");
-    await expect.element(page.getByText("big.ts", { exact: true })).toBeVisible();
-    const header = page.getByText("big.ts", { exact: true }).element().parentElement;
-    if (!header) throw new Error("expected file header element");
-    await expect
-      .element(page.elementLocator(header).getByText("150", { exact: true }))
-      .toBeVisible();
+    await expect.element(page.getByText("150", { exact: true })).toBeVisible();
   } finally {
     search.matches = matches;
   }

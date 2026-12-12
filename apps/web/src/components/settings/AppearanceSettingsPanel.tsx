@@ -4,6 +4,7 @@ import { msg, useGT, useMessages, type Msg } from "gt-react";
 import {
   DEFAULT_UNIFIED_SETTINGS,
   type ChatWidth,
+  type HtmlPreviewWidth,
   type EffortDisplay,
   MAX_APPEARANCE_CONTRAST,
   MAX_GLASS_OPACITY,
@@ -34,11 +35,18 @@ import { AppearanceAdvancedSettings } from "./AppearanceAdvancedSettings";
 import { HtmlRenderScaleRow } from "./HtmlRenderScaleRow";
 import { TypographySection } from "./TypographySettings";
 import { ThreadDetailsItemsRow } from "./ThreadDetailsItemsRow";
+import { SidebarRowLayoutRow } from "./SidebarRowLayoutRow";
 
 const CHAT_WIDTH_LABELS: Record<ChatWidth, string | Msg> = {
   comfortable: msg("Comfortable"),
   wide: msg("Wide"),
   full: msg({ context: "chat width" })`Full`,
+};
+
+const HTML_PREVIEW_WIDTH_LABELS: Record<HtmlPreviewWidth, string | Msg> = {
+  chat: msg({ context: "HTML preview width" })`Match chat`,
+  wide: CHAT_WIDTH_LABELS.wide,
+  full: CHAT_WIDTH_LABELS.full,
 };
 
 const EFFORT_DISPLAY_LABELS: Record<EffortDisplay, string | Msg> = {
@@ -234,7 +242,48 @@ export function AppearanceSettingsPanel() {
           }
         />
         <HtmlRenderScaleRow />
+        <SettingsRow
+          {...searchableSetting("html-preview-width")}
+          description={gt`Let HTML previews in a chat grow wider than its messages, which stay centered.`}
+          resetAction={
+            settings.htmlPreviewWidth !== DEFAULT_UNIFIED_SETTINGS.htmlPreviewWidth ? (
+              <SettingResetButton
+                ariaLabel={gt`Reset HTML preview width to default`}
+                onClick={() =>
+                  updateSettings({ htmlPreviewWidth: DEFAULT_UNIFIED_SETTINGS.htmlPreviewWidth })
+                }
+              />
+            ) : null
+          }
+          control={
+            <div className="w-full sm:w-40">
+              <Select
+                value={settings.htmlPreviewWidth}
+                onValueChange={(value) => {
+                  if (value === "chat" || value === "wide" || value === "full")
+                    updateSettings({ htmlPreviewWidth: value });
+                }}
+              >
+                <SelectTrigger
+                  size="sm"
+                  className="w-full min-w-0"
+                  aria-label={gt`HTML preview width`}
+                >
+                  <SelectValue>
+                    {m(HTML_PREVIEW_WIDTH_LABELS[settings.htmlPreviewWidth])}
+                  </SelectValue>
+                </SelectTrigger>
+                <SelectPopup align="end" alignItemWithTrigger={false}>
+                  <SelectItem value="chat">{gt`Match chat (default)`}</SelectItem>
+                  <SelectItem value="wide">{m(HTML_PREVIEW_WIDTH_LABELS.wide)}</SelectItem>
+                  <SelectItem value="full">{m(HTML_PREVIEW_WIDTH_LABELS.full)}</SelectItem>
+                </SelectPopup>
+              </Select>
+            </div>
+          }
+        />
         <ThreadDetailsItemsRow />
+        <SidebarRowLayoutRow />
         <SettingsRow
           {...searchableSetting("effort-display")}
           description={gt`Show reasoning effort in the composer as its name, such as High, or as bars.`}

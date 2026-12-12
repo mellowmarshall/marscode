@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Behavioral tests for per-job worker version pinning, zero global drain, and hot policy reload.
+// oxlint-disable effecttsgo/node-builtin-import -- Behavioral tests for per-job worker version pinning, zero global drain, and hot policy reload.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";

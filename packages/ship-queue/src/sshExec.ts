@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off - Remote command execution built on `@t3tools/ssh/command`.
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { buildSshChildEnvironment } from "@t3tools/ssh/auth";
 import {

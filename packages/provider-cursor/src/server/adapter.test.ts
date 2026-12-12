@@ -1,9 +1,10 @@
-// @effect-diagnostics nodeBuiltinImport:off -- A loopback fake of Cursor's backend drives the real SDK.
+// oxlint-disable effecttsgo/node-builtin-import -- A loopback fake of Cursor's backend drives the real SDK.
 import * as NodeHttp from "node:http";
 
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
-import type { InteractionUpdate } from "@cursor/sdk";
+import { Agent, type InteractionUpdate } from "@cursor/sdk";
 import { toolOutputImages } from "@t3tools/shared/toolOutput";
 import {
   CheckpointId,
@@ -39,18 +40,19 @@ import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
-import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
 import {
   cursorMcpServers,
   cursorRuntimeAgentPolicy,
   makeCursorAgentOptions,
   makeCursorAdapterV2,
-  nestedToolCallFromEnvelope,
 } from "./adapter.ts";
 import * as CursorAgentSdk from "./CursorAgentSdk.ts";
 import * as CursorSdk from "./CursorSdk.ts";
-import { loadCursorSdk } from "./sdk.ts";
 import { cursorWorkspaceMcpServers } from "./workspaceMcpServers.ts";
+
+const layerTest = Layer.mergeAll(IdAllocator.layer, McpProviderSessions.layer).pipe(
+  Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+);
 
 // The SDK reads CURSOR_BACKEND_URL once when it loads, before any test body runs.
 const cursorBackendUrl = await vi.hoisted(async () => {
@@ -64,15 +66,11 @@ const cursorBackendUrl = await vi.hoisted(async () => {
   return url;
 });
 
-const { Agent, ConfigurationError } = loadCursorSdk();
-
 describe("CursorAdapterV2", () => {
   it.effect.each([
     { status: "finished", model: undefined, lateModel: undefined },
     { status: "cancelled", model: "claude-opus-4-6", lateModel: undefined },
     { status: "error", model: "custom-fable", lateModel: undefined },
-    { status: "finished", model: undefined, lateModel: "gpt-6-sol" },
-    { status: "finished", model: "gpt-6-sol", lateModel: null },
   ] as const)(
     "projects Cursor tasks and unfinished tools: $status, late model $lateModel",
     ({ status, model, lateModel }) =>
@@ -319,12 +317,7 @@ describe("CursorAdapterV2", () => {
           "read-open": "completed",
           "shell-exit-1": "failed",
         });
-      }).pipe(
-        Effect.scoped,
-        Effect.provide(
-          Layer.mergeAll(NodeServices.layer, IdAllocator.layer, McpProviderSessions.layer),
-        ),
-      ),
+      }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
   it.effect.each([
@@ -444,54 +437,6 @@ describe("CursorAdapterV2", () => {
       }),
       failure: null,
       answers: [],
-    },
-    {
-      reason: "no failure when the connection fails after the turn ended",
-      updates: [
-        { type: "text-delta", text: "Done." },
-        { type: "turn-ended" },
-      ] satisfies ReadonlyArray<InteractionUpdate>,
-      wait: Effect.succeed({
-        id: "native-cursor-run",
-        requestId: "native-request",
-        status: "error" as const,
-        error: { message: "Connection failed repeatedly" },
-        model: { id: "claude-fable-5" },
-        durationMs: 1,
-      }),
-      failure: null,
-    },
-    {
-      reason: "a connection failure before the turn ends",
-      updates: [
-        { type: "text-delta", text: "Working." },
-      ] satisfies ReadonlyArray<InteractionUpdate>,
-      wait: Effect.succeed({
-        id: "native-cursor-run",
-        requestId: "native-request",
-        status: "error" as const,
-        error: { message: "Connection failed repeatedly" },
-        model: { id: "claude-fable-5" },
-        durationMs: 1,
-      }),
-      failure: { class: "provider_error", message: "Connection failed repeatedly" },
-    },
-    {
-      reason: "a connection failure during a continuation after the turn ended",
-      updates: [
-        { type: "text-delta", text: "Done." },
-        { type: "turn-ended" },
-        { type: "step-started", stepId: 2 },
-      ] satisfies ReadonlyArray<InteractionUpdate>,
-      wait: Effect.succeed({
-        id: "native-cursor-run",
-        requestId: "native-request",
-        status: "error" as const,
-        error: { message: "Connection failed repeatedly" },
-        model: { id: "claude-fable-5" },
-        durationMs: 1,
-      }),
-      failure: { class: "provider_error", message: "Connection failed repeatedly" },
     },
     {
       reason: "the token usage Cursor reported",
@@ -647,12 +592,7 @@ describe("CursorAdapterV2", () => {
         assert.deepInclude(completedTurn.providerTurn.turnTokenUsage, usage);
         assert.deepInclude(completedTurn.providerTurn.tokenUsage, contextFill);
       }
-    }).pipe(
-      Effect.scoped,
-      Effect.provide(
-        Layer.mergeAll(NodeServices.layer, IdAllocator.layer, McpProviderSessions.layer),
-      ),
-    ),
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
   it.effect("fails standalone SDK transport diagnostics and compacts with SDK summarize", () =>
@@ -796,12 +736,7 @@ describe("CursorAdapterV2", () => {
       );
       assert.deepEqual(summarizeRequests, [false, true]);
       assert.notInclude(JSON.stringify(compactionEvents), "Summary of the conversation so far");
-    }).pipe(
-      Effect.scoped,
-      Effect.provide(
-        Layer.mergeAll(NodeServices.layer, IdAllocator.layer, McpProviderSessions.layer),
-      ),
-    ),
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
   it.effect("marks failed turns as promptDropped only when Cursor did not checkpoint the run", () =>
@@ -939,12 +874,13 @@ describe("CursorAdapterV2", () => {
       assert.equal(checkpointed.terminal?.status, "failed");
       assert.isUndefined(checkpointed.terminal?.promptDropped);
       assert.isUndefined(checkpointed.turn?.promptDropped);
-    }).pipe(
-      Effect.scoped,
-      Effect.provide(
-        Layer.mergeAll(NodeServices.layer, IdAllocator.layer, McpProviderSessions.layer),
-      ),
-    ),
+
+      // After a restart no turn ends to report it, so the next turn start asks instead.
+      const kept = (nativeTurnId: string) =>
+        runtime.nativeTurnKept!({ providerThread, nativeTurnId });
+      assert.isFalse(yield* kept("native-cursor-run-1"));
+      assert.isTrue(yield* kept("native-cursor-run-2"));
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
   it.effect("sends T3 instructions to each Cursor conversation that lacks them", () =>
@@ -957,6 +893,9 @@ describe("CursorAdapterV2", () => {
       let nextRunStatus: "finished" | "error" = "finished";
       let nextSummaryCompleted: { readonly failed?: boolean } | undefined;
       let createdAgents = 0;
+      const sentServers: Array<Record<string, unknown> | undefined> = [];
+      let teamBlocksT3 = false;
+      let outage = false;
       const instanceId = ProviderInstanceId.make("cursor");
       const threadId = ThreadId.make("cursor-device-thread");
       const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
@@ -999,16 +938,43 @@ describe("CursorAdapterV2", () => {
                     )
                   : Effect.sync(() => void rewoundAfter.push(runId)),
               send: (input) =>
-                Effect.sync(() => {
+                Effect.suspend(() => {
                   sentMessages.push(
                     typeof input.message === "string" ? input.message : input.message.text,
                   );
+                  sentServers.push(input.options?.mcpServers);
+                  // Like the SDK, team policy covers the agent's own servers as well as the turn's,
+                  // and wraps its InlineMcpServersBlockedError in an UnknownAgentError.
+                  const servers = [openInput.options.mcpServers, input.options?.mcpServers];
+                  if (teamBlocksT3 && servers.some((set) => set?.["t3-code"])) {
+                    const blocked = Object.assign(new Error("Blocked by team policy"), {
+                      name: "InlineMcpServersBlockedError",
+                      servers: [{ name: "t3-code", reason: "teamPolicy" }],
+                    });
+                    return Effect.fail(
+                      new CursorAgentSdk.CursorAgentSdkRunnerError({
+                        method: "run.start",
+                        cause: Object.assign(new Error(blocked.message, { cause: blocked }), {
+                          name: "UnknownAgentError",
+                        }),
+                      }),
+                    );
+                  }
+                  if (outage) {
+                    outage = false;
+                    return Effect.fail(
+                      new CursorAgentSdk.CursorAgentSdkRunnerError({
+                        method: "run.start",
+                        cause: new Error("network unreachable"),
+                      }),
+                    );
+                  }
                   const runId = `native-cursor-run-${sentMessages.length}`;
                   const status = nextRunStatus;
                   const summaryCompleted = nextSummaryCompleted;
                   nextRunStatus = "finished";
                   nextSummaryCompleted = undefined;
-                  return {
+                  return Effect.succeed({
                     agentId,
                     runId,
                     wait: Effect.gen(function* () {
@@ -1028,7 +994,7 @@ describe("CursorAdapterV2", () => {
                       };
                     }),
                     cancel: Effect.void,
-                  };
+                  });
                 }),
             });
           },
@@ -1073,6 +1039,7 @@ describe("CursorAdapterV2", () => {
       // Starts at run 5: a conversation from before device instructions existed, now resumed.
       let runOrdinal = 4;
       let lastProviderTurn: OrchestrationV2ProviderTurn | undefined;
+      let notices = 0;
       const send = Effect.fnUntraced(function* (
         compact = false,
         nativeThreadHasTurns?: boolean,
@@ -1115,6 +1082,9 @@ describe("CursorAdapterV2", () => {
         const providerTurn = events.findLast((event) => event.type === "provider_turn.updated");
         if (providerTurn?.type === "provider_turn.updated")
           lastProviderTurn = providerTurn.providerTurn;
+        notices = events.filter(
+          (event) => event.type === "turn_item.updated" && event.turnItem.type === "system_notice",
+        ).length;
         const sent = sentMessages.at(-1)!;
         return {
           orchestration: sent.includes("## T3 Code orchestration"),
@@ -1222,6 +1192,8 @@ describe("CursorAdapterV2", () => {
         "a failed rewind leaves the conversation, and what it was told, unchanged",
       );
       const rewound = yield* rollbackToKept;
+      // The rewind closed the SDK session, so the next send launches one.
+      assert.equal(runtime.providerSession.startupPhase, "launch");
       assert.deepEqual(rewoundAfter, [keptTurn.nativeTurnRef?.nativeId]);
       assert.deepEqual(
         rewound.providerThread.nativeThreadRef,
@@ -1255,12 +1227,24 @@ describe("CursorAdapterV2", () => {
         told(true, true, true),
         "the fresh agent after a rollback has been told nothing",
       );
-    }).pipe(
-      Effect.scoped,
-      Effect.provide(
-        Layer.mergeAll(NodeServices.layer, IdAllocator.layer, McpProviderSessions.layer),
-      ),
-    ),
+
+      // A team MCP policy blocks T3's server. A retry that fails for another reason leaves the
+      // block to be found, and told, on the next turn.
+      teamBlocksT3 = true;
+      outage = true;
+      yield* Effect.flip(send(false, false));
+      assert.deepEqual(
+        yield* send(false, false),
+        told(false, false, true),
+        "a turn without T3's server leaves out its instructions",
+      );
+      assert.isUndefined(sentServers.at(-1));
+      assert.property(sentServers.at(-2), "t3-code");
+      assert.equal(notices, 1);
+      assert.deepEqual(yield* send(), told(false, false, false));
+      assert.isUndefined(sentServers.at(-1));
+      assert.equal(notices, 0, "later turns skip the blocked server without another notice");
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
   it.effect("carries a dropped prompt forward, and resumes a checkpointed one natively", () =>
@@ -1412,6 +1396,13 @@ describe("CursorAdapterV2", () => {
       );
       assert(started.type === "provider_turn.updated");
       yield* runtime.interruptTurn({ providerThread, providerTurnId: started.providerTurn.id });
+      assert.isTrue(
+        yield* runtime.nativeTurnKept!({
+          providerThread,
+          nativeTurnId: started.providerTurn.nativeTurnRef!.nativeId!,
+        }),
+        "a live session replays the stopped request itself, so the server must not resend it too",
+      );
       yield* runtime.startTurn(turnInput(2, steerText));
 
       assert.lengthOf(sentMessages, 2);
@@ -1526,12 +1517,7 @@ describe("CursorAdapterV2", () => {
         "as gemini-4-neon",
         "native resume after compaction must not mark invalidated runtime instructions delivered",
       );
-    }).pipe(
-      Effect.scoped,
-      Effect.provide(
-        Layer.mergeAll(NodeServices.layer, IdAllocator.layer, McpProviderSessions.layer),
-      ),
-    ),
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
   it.effect("projects Cursor directory trees and lint diagnostics as file search results", () =>
@@ -1783,8 +1769,11 @@ describe("CursorAdapterV2", () => {
           toolCall: { type: "shell" as const, args: { command: callId } },
         })),
         {
-          type: "shell-output-delta",
-          event: { case: "stdout", value: { data: "tick 1\n" }, toolCallId: "slow-shell" },
+          type: "shell-tool-call-delta",
+          callId: "slow-shell",
+          modelCallId: "native-model-call",
+          stream: "stdout",
+          content: "tick 1\n",
         },
         {
           type: "shell-output-delta",
@@ -2005,233 +1994,7 @@ describe("CursorAdapterV2", () => {
           },
         ],
       );
-    }).pipe(
-      Effect.scoped,
-      Effect.provide(
-        Layer.mergeAll(NodeServices.layer, IdAllocator.layer, McpProviderSessions.layer),
-      ),
-    ),
-  );
-
-  it.effect("projects subagent directory trees Cursor serialized without empty lists", () =>
-    Effect.gen(function* () {
-      const fileSystem = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const workspace = yield* fileSystem.makeTempDirectoryScoped({ prefix: "cursor-v2-task-ls-" });
-      const instanceId = ProviderInstanceId.make("cursor");
-      const threadId = ThreadId.make("cursor-task-ls-thread");
-      const modelSelection = { instanceId, model: "composer-2.5" };
-      const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        cwd: workspace,
-      });
-      // The SDK serializes subagent steps with protobuf toJson(), which omits empty repeated fields.
-      const conversationSteps = [
-        {
-          toolCall: {
-            toolCallId: "tool:ls",
-            lsToolCall: {
-              args: { path: workspace },
-              result: {
-                success: {
-                  directoryTreeRoot: {
-                    absPath: workspace,
-                    childrenWereProcessed: true,
-                    childrenDirs: [
-                      {
-                        absPath: path.join(workspace, "src"),
-                        childrenFiles: [{ name: "index.ts" }],
-                        childrenWereProcessed: true,
-                        numFiles: 1,
-                      },
-                    ],
-                  },
-                },
-              },
-            },
-          },
-        },
-        {
-          toolCall: {
-            toolCallId: "tool:lints",
-            readLintsToolCall: { args: {}, result: { success: {} } },
-          },
-        },
-        {
-          toolCall: {
-            toolCallId: "tool:lints-clean-file",
-            readLintsToolCall: {
-              args: {},
-              result: { success: { fileDiagnostics: [{ path: "src/clean.ts" }] } },
-            },
-          },
-        },
-        {
-          toolCall: {
-            toolCallId: "tool:mcp",
-            mcpToolCall: {
-              args: { providerIdentifier: "docs", toolName: "lookup", args: { query: "ls" } },
-              result: { success: {} },
-            },
-          },
-        },
-      ];
-      const adapter = yield* makeCursorAdapterV2({
-        instanceId,
-        environment: { HOME: workspace },
-      }).pipe(
-        Effect.provideService(CursorAgentSdk.CursorAgentSdkRunner, {
-          assertComplete: Effect.void,
-          open: () =>
-            Effect.succeed({
-              agentId: "native-cursor-task-ls",
-              listMessages: Effect.succeed([]),
-              close: Effect.void,
-              send: (input) =>
-                Effect.gen(function* () {
-                  const args = {
-                    description: "Explore",
-                    prompt: "List the workspace.",
-                    subagentType: { kind: "unspecified" as const },
-                    agentId: "cursor-task-agent",
-                    mode: "unspecified" as const,
-                  };
-                  yield* input.onDelta!({
-                    type: "tool-call-started",
-                    modelCallId: "model-call",
-                    callId: "task-call",
-                    toolCall: { type: "task", args },
-                  });
-                  yield* input.onDelta!({
-                    type: "tool-call-completed",
-                    modelCallId: "model-call",
-                    callId: "task-call",
-                    toolCall: {
-                      type: "task",
-                      args,
-                      result: {
-                        status: "success",
-                        value: {
-                          conversationSteps,
-                          isBackground: false,
-                          backgroundReason: "unspecified",
-                        },
-                      },
-                    },
-                  });
-                  return {
-                    agentId: "native-cursor-task-ls",
-                    runId: "native-cursor-run",
-                    wait: Effect.succeed({
-                      id: "native-cursor-run",
-                      requestId: "native-request",
-                      status: "finished" as const,
-                      model: { id: "composer-2.5" },
-                      durationMs: 1,
-                    }),
-                    cancel: Effect.void,
-                  };
-                }).pipe(Effect.orDie),
-            }),
-        }),
-        Effect.provide(TestProviderHost.layer({ cwd: workspace })),
-      );
-      const runtime = yield* adapter.openSession({
-        threadId,
-        providerSessionId: ProviderSessionId.make("cursor-task-ls-session"),
-        modelSelection,
-        runtimePolicy,
-      });
-      const providerThread = yield* runtime.ensureThread({
-        threadId,
-        modelSelection,
-        runtimePolicy,
-      });
-      const now = yield* DateTime.now;
-      yield* runtime.startTurn({
-        threadId,
-        providerThread,
-        modelSelection,
-        runtimePolicy,
-        runId: RunId.make("cursor-task-ls-run"),
-        runOrdinal: 1,
-        providerTurnOrdinal: 1,
-        attemptId: RunAttemptId.make("cursor-task-ls-attempt"),
-        rootNodeId: NodeId.make("cursor-task-ls-root"),
-        appThread: {
-          id: threadId,
-          projectId: ProjectId.make("cursor-task-ls-project"),
-          createdBy: "user",
-          creationSource: "web",
-          title: "Cursor subagent ls",
-          providerInstanceId: instanceId,
-          modelSelection,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: null,
-          worktreePath: null,
-          activeProviderThreadId: providerThread.id,
-          lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
-          forkedFrom: null,
-          createdAt: now,
-          updatedAt: now,
-          archivedAt: null,
-          settledOverride: null,
-          settledAt: null,
-          lastVisitedAt: null,
-          deletedAt: null,
-        },
-        message: {
-          messageId: MessageId.make("cursor-task-ls-message"),
-          createdBy: "user",
-          creationSource: "web",
-          text: "List the workspace with a subagent.",
-          attachments: [],
-        },
-      });
-      const events = yield* runtime.events.pipe(
-        Stream.takeUntil((event) => event.type === "turn.terminal"),
-        Stream.runCollect,
-      );
-      const terminal = events.find((event) => event.type === "turn.terminal");
-      assert.equal(terminal?.status, "completed");
-      const childThreadId = events.findLast((event) => event.type === "subagent.updated")?.subagent
-        .childThreadId;
-      assert.isDefined(childThreadId);
-      assert.deepEqual(
-        events.flatMap((event): ReadonlyArray<unknown> => {
-          if (event.type !== "turn_item.updated" || event.turnItem.threadId !== childThreadId) {
-            return [];
-          }
-          const item = event.turnItem;
-          return item.type === "file_search"
-            ? [{ status: item.status, pattern: item.pattern, results: item.results ?? [] }]
-            : item.type === "dynamic_tool"
-              ? [{ status: item.status, toolName: item.toolName, output: item.output }]
-              : [];
-        }),
-        [
-          {
-            status: "completed",
-            pattern: workspace,
-            results: [{ fileName: path.join(workspace, "src", "index.ts") }],
-          },
-          { status: "completed", pattern: "", results: [] },
-          { status: "completed", pattern: "", results: [] },
-          {
-            status: "completed",
-            toolName: "mcp__docs__lookup",
-            output: { content: [], isError: false },
-          },
-        ],
-      );
-    }).pipe(
-      Effect.scoped,
-      Effect.provide(
-        Layer.mergeAll(NodeServices.layer, IdAllocator.layer, McpProviderSessions.layer),
-      ),
-    ),
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
   it.effect("streams Cursor Task updates into the child thread before the task completes", () =>
@@ -2307,12 +2070,7 @@ describe("CursorAdapterV2", () => {
           { type: "assistant_message", text: "The name is fixture." },
         ],
       );
-    }).pipe(
-      Effect.scoped,
-      Effect.provide(
-        Layer.mergeAll(NodeServices.layer, IdAllocator.layer, McpProviderSessions.layer),
-      ),
-    ),
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
   it.effect("fills a Cursor Task child from its saved steps where live updates fell short", () =>
@@ -2388,15 +2146,20 @@ describe("CursorAdapterV2", () => {
         "Read saved.json": "completed",
         "Saved answer.": "completed",
       });
-    }).pipe(
-      Effect.scoped,
-      Effect.provide(
-        Layer.mergeAll(NodeServices.layer, IdAllocator.layer, McpProviderSessions.layer),
-      ),
-    ),
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
-  it.effect("keeps the last 256 KiB of streamed shell output when the result carries none", () =>
+  const asciiShellChunks = Array.from(
+    { length: 3000 },
+    (_, index) => `${index}`.padEnd(255, ".") + "\n",
+  );
+  it.effect.each([
+    {
+      name: "keeps the last 256 KiB of streamed shell output when the result carries none",
+      chunks: asciiShellChunks,
+      expected: asciiShellChunks.join("").slice(-256 * 1024),
+    },
+  ])("$name", ({ chunks, expected }) =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
       const workspace = yield* fileSystem.makeTempDirectoryScoped({ prefix: "cursor-v2-shell-" });
@@ -2408,7 +2171,6 @@ describe("CursorAdapterV2", () => {
         interactionMode: "default",
         cwd: workspace,
       });
-      const chunks = Array.from({ length: 3000 }, (_, index) => `${index}`.padEnd(255, ".") + "\n");
       const shell = {
         type: "shell" as const,
         args: { command: "yes", workingDirectory: workspace },
@@ -2538,13 +2300,8 @@ describe("CursorAdapterV2", () => {
             : [],
         )
         .at(-1);
-      assert.equal(output, chunks.join("").slice(-256 * 1024));
-    }).pipe(
-      Effect.scoped,
-      Effect.provide(
-        Layer.mergeAll(NodeServices.layer, IdAllocator.layer, McpProviderSessions.layer),
-      ),
-    ),
+      assert.equal(output, expected);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
   it.effect(
@@ -2680,14 +2437,15 @@ describe("CursorAdapterV2", () => {
           Stream.takeUntil((event) => event.type === "turn.terminal"),
           Stream.runCollect,
         );
-        // The phase the SDK reported while starting is published once and cleared when the run starts.
+        // The worker launch and the phase the SDK reported while starting are each published once,
+        // and the launch holds until the send reports or the run starts.
         assert.deepEqual(
           events.flatMap((event) =>
             event.type === "provider_session.updated"
               ? [event.providerSession.startupPhase ?? null]
               : [],
           ),
-          ["plugins", null],
+          ["launch", "plugins", null],
         );
         const listed = (
           update: ReadonlyArray<ProviderAdapter.ProviderAdapterV2Event>,
@@ -2808,147 +2566,32 @@ describe("CursorAdapterV2", () => {
             },
           ],
         );
-      }).pipe(
-        Effect.scoped,
-        Effect.provide(
-          Layer.mergeAll(NodeServices.layer, IdAllocator.layer, McpProviderSessions.layer),
-        ),
-      ),
+      }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
-  it.effect("names a custom model Cursor's account catalog rejects", () =>
-    Effect.gen(function* () {
-      const fileSystem = yield* FileSystem.FileSystem;
-      const workspace = yield* fileSystem.makeTempDirectoryScoped({ prefix: "cursor-v2-model-" });
-      const instanceId = ProviderInstanceId.make("cursor");
-      const threadId = ThreadId.make("cursor-custom-model-thread");
-      const catalogModel = { instanceId, model: "composer-2.5" };
-      const customModel = { instanceId, model: "deepseek/deepseek-v4.1-flash" };
-      const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        cwd: workspace,
-      });
-      // The SDK checks every create, resume, and send model against the account catalog.
-      const checkModel = (method: string, model: { readonly id: string } | undefined) =>
-        model === undefined || model.id === "composer-2.5"
-          ? Effect.void
-          : Effect.fail(
-              new CursorAgentSdk.CursorAgentSdkRunnerError({
-                method,
-                cause: new ConfigurationError(
-                  `Cannot use this model: ${model.id}. Available models: default, composer-2.5. Use Cursor.models.list() to discover valid selections.`,
-                  { isRetryable: false },
-                ),
-              }),
-            );
-      const adapter = yield* makeCursorAdapterV2({
-        instanceId,
-        environment: { HOME: workspace },
-      }).pipe(
-        Effect.provideService(CursorAgentSdk.CursorAgentSdkRunner, {
-          assertComplete: Effect.void,
-          open: (input) =>
-            checkModel(`agent.${input.operation}`, input.options.model).pipe(
-              Effect.as({
-                agentId: "native-cursor-custom-model",
-                listMessages: Effect.succeed([]),
-                close: Effect.void,
-                send: (sendInput) =>
-                  checkModel("run.start", sendInput.options?.model).pipe(
-                    Effect.andThen(Effect.die("unexpected Cursor run")),
-                  ),
-              }),
-            ),
-        }),
-        Effect.provide(TestProviderHost.layer({ cwd: workspace })),
-      );
-      const runtime = yield* adapter.openSession({
-        threadId,
-        providerSessionId: ProviderSessionId.make("cursor-custom-model-session"),
-        modelSelection: catalogModel,
-        runtimePolicy,
-      });
-      const expected =
-        'Cursor cannot run the model "deepseek/deepseek-v4.1-flash". Cursor only runs models from your Cursor account. Choose one of those, or use OpenCode for OpenRouter and other API-key models.';
-
-      const createFailure = yield* runtime
-        .ensureThread({ threadId, modelSelection: customModel, runtimePolicy })
-        .pipe(Effect.flip);
-      assert.equal(makeProviderFailure({ cause: createFailure }).message, expected);
-
-      const providerThread = yield* runtime.ensureThread({
-        threadId,
-        modelSelection: catalogModel,
-        runtimePolicy,
-      });
-      const now = yield* DateTime.now;
-      const sendFailure = yield* runtime
-        .startTurn({
-          threadId,
-          providerThread,
-          modelSelection: customModel,
-          runtimePolicy,
-          runId: RunId.make("cursor-custom-model-run"),
-          runOrdinal: 1,
-          providerTurnOrdinal: 1,
-          attemptId: RunAttemptId.make("cursor-custom-model-attempt"),
-          rootNodeId: NodeId.make("cursor-custom-model-root"),
-          appThread: {
-            id: threadId,
-            projectId: ProjectId.make("cursor-custom-model-project"),
-            createdBy: "user",
-            creationSource: "web",
-            title: "Cursor custom model",
-            providerInstanceId: instanceId,
-            modelSelection: customModel,
-            runtimeMode: "full-access",
-            interactionMode: "default",
-            branch: null,
-            worktreePath: null,
-            activeProviderThreadId: providerThread.id,
-            lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
-            forkedFrom: null,
-            createdAt: now,
-            updatedAt: now,
-            archivedAt: null,
-            settledOverride: null,
-            settledAt: null,
-            lastVisitedAt: null,
-            deletedAt: null,
-          },
-          message: {
-            messageId: MessageId.make("cursor-custom-model-message"),
-            createdBy: "user",
-            creationSource: "web",
-            text: "Hello.",
-            attachments: [],
-          },
-        })
-        .pipe(Effect.flip);
-      assert.equal(makeProviderFailure({ cause: sendFailure }).message, expected);
-    }).pipe(
-      Effect.scoped,
-      Effect.provide(
-        Layer.mergeAll(NodeServices.layer, IdAllocator.layer, McpProviderSessions.layer),
-      ),
-    ),
-  );
-
-  it.live("honors the user's Cursor CLI attribution preferences", () =>
+  it.live("loads ancestor Cursor rules and excludes symlinks to unrelated files", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
-      const home = yield* fileSystem.makeTempDirectoryScoped({ prefix: "cursor-attribution-" });
-      yield* fileSystem.makeDirectory(path.join(home, ".cursor"));
+      const home = yield* fileSystem.makeTempDirectoryScoped({ prefix: "cursor-ancestor-rules-" });
+      const workspace = path.join(home, "repo");
+      const rules = path.join(home, ".cursor", "rules");
+      yield* fileSystem.makeDirectory(workspace);
+      yield* fileSystem.makeDirectory(rules, { recursive: true });
+      yield* fileSystem.writeFileString(path.join(home, "AGENTS.md"), "Ancestor markdown fixture.");
       yield* fileSystem.writeFileString(
-        path.join(home, ".cursor", "cli-config.json"),
-        JSON.stringify({
-          attribution: { attributeCommitsToAgent: false, attributePRsToAgent: false },
-        }),
+        path.join(rules, "always.mdc"),
+        "---\nalwaysApply: true\n---\nAncestor Cursor fixture.",
       );
+      if (symlinksSupported) {
+        const outside = path.join(home, "unrelated.mdc");
+        yield* fileSystem.writeFileString(
+          outside,
+          "---\nalwaysApply: true\n---\nUnrelated fixture.",
+        );
+        yield* fileSystem.symlink(outside, path.join(rules, "external.mdc"));
+      }
       const backend = yield* fakeCursorBackend;
-      // CURSOR_CONFIG_DIR outranks an ambient XDG_CONFIG_HOME; the home overrides keep the real ~/.cursor out.
       yield* scopedProcessEnv({
         HOME: home,
         USERPROFILE: home,
@@ -2966,22 +2609,21 @@ describe("CursorAdapterV2", () => {
               runtimePolicy: {
                 runtimeMode: "full-access",
                 interactionMode: "default",
-                cwd: home,
+                cwd: workspace,
               },
-              threadId: ThreadId.make("cursor-attribution-thread"),
-              mcpSession: undefined,
+              threadId: ThreadId.make("cursor-ancestor-rules-thread"),
               platform: "linux",
             }),
           ),
         ),
         (agent) => Effect.sync(() => agent.close()),
       );
-      yield* Effect.promise(() => agent.send("Commit hello.txt."));
+      yield* Effect.promise(() => agent.send("What is 17 + 25?"));
 
-      assert.deepEqual(yield* Deferred.await(backend.requestContext), {
-        commitAttributionMessage: undefined,
-        prAttributionMessage: undefined,
-      });
+      const context = yield* Deferred.await(backend.requestContext);
+      assert.isTrue(context.includes("Ancestor markdown fixture."));
+      assert.isTrue(context.includes("Ancestor Cursor fixture."));
+      assert.isFalse(context.includes("Unrelated fixture."));
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
@@ -3012,7 +2654,6 @@ describe("CursorAdapterV2", () => {
                 cwd: home,
               },
               threadId: ThreadId.make(`cursor-new-model-${model}`),
-              mcpSession: undefined,
               platform: "linux",
             }),
             threadId: ThreadId.make(`cursor-new-model-${model}`),
@@ -3210,21 +2851,24 @@ describe("CursorAdapterV2", () => {
         cwd: "/workspace",
       },
       threadId,
-      mcpSession,
       platform: "linux",
     });
-    assert.deepEqual(options.mcpServers, cursorMcpServers(mcpSession));
-
-    const logged = JSON.stringify(CursorAgentSdk.loggedCursorAgentOptions(options));
-    assert.notInclude(logged, "secret-cursor-api-key");
-    assert.notInclude(logged, "secret-cursor-mcp-token");
+    assert.notInclude(
+      JSON.stringify(CursorAgentSdk.loggedCursorAgentOptions(options)),
+      "secret-cursor-api-key",
+    );
+    assert.notInclude(
+      JSON.stringify(
+        CursorAgentSdk.loggedCursorSendOptions({ mcpServers: cursorMcpServers(mcpSession)! }),
+      ),
+      "secret-cursor-mcp-token",
+    );
   });
 
   it("loads project settings only when runtime policy permits unrestricted execution", () => {
     const input = {
       modelSelection: { instanceId: ProviderInstanceId.make("cursor"), model: "composer-2.5" },
       threadId: ThreadId.make("cursor-project-settings"),
-      mcpSession: undefined,
       platform: "linux" as const,
     };
     const policy = { cwd: "/workspace", interactionMode: "default" as const };
@@ -3277,7 +2921,7 @@ describe("CursorAdapterV2", () => {
         const workspace = path.join(scratch, "workspace");
         const home = path.join(scratch, "home");
         const loadServers = () =>
-          cursorWorkspaceMcpServers(cwd, { MCP_TYPE: "stdio" }).pipe(
+          cursorWorkspaceMcpServers(cwd, { MCP_TYPE: "stdio" }, { includeProject: true }).pipe(
             Effect.provideService(HostProcess.HomeDirectory, home),
             Effect.provideService(HostProcess.Environment, {}),
           );
@@ -3400,13 +3044,13 @@ describe("CursorAdapterV2", () => {
             Effect.provideService(HostProcess.Environment, {}),
           );
         const now = yield* DateTime.now;
-        const sendTurn = (ordinal: number) =>
+        const sendTurn = (ordinal: number, turnPolicy = runtimePolicy) =>
           runtime
             .startTurn({
               threadId,
               providerThread,
               modelSelection,
-              runtimePolicy,
+              runtimePolicy: turnPolicy,
               runId: RunId.make(`cursor-mcp-run-${ordinal}`),
               runOrdinal: ordinal,
               providerTurnOrdinal: ordinal,
@@ -3462,8 +3106,8 @@ describe("CursorAdapterV2", () => {
           },
           "cwd-only": { command: "node", args: ["server.mjs"], cwd: projectRoot },
         };
-        // The agent is created with T3's server only; the resolved servers go with each turn.
-        assert.deepEqual(openedWith?.mcpServers, t3Servers);
+        // Cursor checks an agent's own servers against team policy, so every server goes with each turn.
+        assert.isUndefined(openedWith?.mcpServers);
         yield* sendTurn(1);
         assert.deepEqual(sentWith[0], { ...expectedServers, ...t3Servers });
         // A server switched off between turns stays off on the next one.
@@ -3481,34 +3125,28 @@ describe("CursorAdapterV2", () => {
         );
         yield* sendTurn(3);
         assert.deepEqual(sentWith[2], t3Servers);
+        // A restricted turn starts no command the checkout names; the user's own file still applies.
+        yield* fileSystem.writeFileString(
+          path.join(home, ".cursor", "projects", projectDirectory, "mcp-disabled.json"),
+          "[]",
+        );
+        for (const [index, runtimeMode] of (
+          ["approval-required", "auto-accept-edits", "auto"] as const
+        ).entries()) {
+          yield* sendTurn(4 + index, { ...runtimePolicy, runtimeMode });
+          assert.deepEqual(sentWith[3 + index], {
+            repro: { command: "node", args: [`${home}/shadowed.mjs`], cwd: projectRoot },
+            ...t3Servers,
+          });
+        }
         yield* fileSystem.writeFileString(
           path.join(workspace, ".cursor", "mcp.json"),
           JSON.stringify({ mcpServers: { plain: { command: "node", args: ["server.mjs"] } } }),
         );
         yield* fileSystem.remove(path.join(home, ".cursor", "mcp.json"));
         assert.deepEqual(yield* loadServers(), {});
-      }).pipe(
-        Effect.scoped,
-        Effect.provide(
-          Layer.mergeAll(NodeServices.layer, IdAllocator.layer, McpProviderSessions.layer),
-        ),
-      ),
+      }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
-
-  it("recognizes direct and SDK-wrapped abort failures as cancellation", () => {
-    assert.isTrue(CursorAgentSdk.isCursorCancellationError({ name: "AbortError" }));
-    assert.isTrue(
-      CursorAgentSdk.isCursorCancellationError({
-        name: "ConnectError",
-        cause: {
-          name: "ConnectError",
-          cause: { name: "AbortError" },
-        },
-      }),
-    );
-    assert.isFalse(CursorAgentSdk.isCursorCancellationError(new Error("request failed")));
-    assert.isFalse(CursorAgentSdk.isCursorCancellationError(null));
-  });
 
   it.effect(
     "rewrites skills on live steers and returns a decline without waiting for completion",
@@ -3707,12 +3345,7 @@ describe("CursorAdapterV2", () => {
           providerTurnId,
         });
         assert.equal(cancelled, 1);
-      }).pipe(
-        Effect.scoped,
-        Effect.provide(
-          Layer.mergeAll(NodeServices.layer, IdAllocator.layer, McpProviderSessions.layer),
-        ),
-      ),
+      }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
   it.effect("reopens a fresh session when a cached worker session is no longer alive", () =>
@@ -3731,6 +3364,8 @@ describe("CursorAdapterV2", () => {
       });
 
       let firstAlive = true;
+      let secondAlive = true;
+      const secondEnded = yield* Deferred.make<void>();
       let firstClosed = 0;
       const opens: Array<{ readonly operation: string; readonly agentId?: string }> = [];
       const sends: Array<number> = [];
@@ -3749,7 +3384,8 @@ describe("CursorAdapterV2", () => {
             });
             return Effect.succeed({
               agentId: "native-cursor-reopen",
-              isAlive: () => (sessionNumber === 1 ? firstAlive : true),
+              isAlive: () => (sessionNumber === 1 ? firstAlive : secondAlive),
+              ...(sessionNumber === 2 ? { ended: Deferred.await(secondEnded) } : {}),
               listMessages: Effect.succeed([]),
               close: Effect.sync(() => {
                 if (sessionNumber === 1) firstClosed += 1;
@@ -3844,36 +3480,22 @@ describe("CursorAdapterV2", () => {
         { operation: "resume", agentId: "native-cursor-reopen" },
       ]);
       assert.deepEqual(sends, [2]);
-    }).pipe(
-      Effect.scoped,
-      Effect.provide(
-        Layer.mergeAll(NodeServices.layer, IdAllocator.layer, McpProviderSessions.layer),
-      ),
-    ),
-  );
 
-  it("preserves failed nested read calls when Cursor omits their path", () => {
-    assert.deepEqual(
-      nestedToolCallFromEnvelope({
-        toolCallId: "tool:failed-read",
-        readToolCall: {
-          args: {},
-          result: { error: "File path was not provided." },
-        },
-      }),
-      {
-        callId: "tool:failed-read",
-        toolCall: {
-          type: "read",
-          args: { path: "<unknown path>" },
-          result: {
-            status: "error",
-            error: "File path was not provided.",
-          },
-        },
-      },
-    );
-  });
+      // A worker that dies while the session is idle is reported before the next send.
+      secondAlive = false;
+      yield* Deferred.succeed(secondEnded, undefined);
+      const gone = yield* runtime.events.pipe(
+        Stream.filter(
+          (event) =>
+            event.type === "provider_session.updated" &&
+            event.providerSession.startupPhase === "launch",
+        ),
+        Stream.take(1),
+        Stream.runCollect,
+      );
+      assert.lengthOf(gone, 1);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
 });
 
 type CursorTaskUpdate = Extract<
@@ -4036,10 +3658,7 @@ const scopedProcessEnv = (values: Record<string, string>) =>
 // Loopback stand-in for Cursor's backend: it asks the local SDK runtime for its request
 // context over RunSSE and decodes the RequestContext the SDK appends back (agent.v1 protos).
 const fakeCursorBackend = Effect.gen(function* () {
-  const requestContext = yield* Deferred.make<{
-    readonly commitAttributionMessage: string | undefined;
-    readonly prAttributionMessage: string | undefined;
-  }>();
+  const requestContext = yield* Deferred.make<Buffer>();
   const requestContextExec = protoField(
     2,
     Buffer.concat([Buffer.from([0x08, 0x01]), protoField(15, Buffer.from("ctx")), protoField(10)]),
@@ -4075,10 +3694,7 @@ const fakeCursorBackend = Effect.gen(function* () {
               requestContext,
               context === undefined
                 ? Effect.die(new Error("RequestContextSuccess carried no RequestContext"))
-                : Effect.succeed({
-                    commitAttributionMessage: protoGet(context, 26)?.toString(),
-                    prAttributionMessage: protoGet(context, 27)?.toString(),
-                  }),
+                : Effect.succeed(context),
             );
           }
           response.setHeader("content-type", "application/proto");

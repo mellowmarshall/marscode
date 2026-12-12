@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Writes a neutral temp denylist the §16 scan reads from disk.
+// oxlint-disable effecttsgo/node-builtin-import -- Writes a neutral temp denylist the §16 scan reads from disk.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

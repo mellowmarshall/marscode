@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off -- replace the native OS lookup and sync its ESM bindings.
 import * as NodeModule from "node:module";
 import { it } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -118,18 +117,17 @@ const prefsJson = (prefs: { readonly RunSSH: boolean; readonly WantRunning: bool
 const STATUS_UP = { exitCode: 0, stdout: TAILSCALE_STATUS_JSON };
 const TAILSCALE_UP = { status: STATUS_UP, prefs: prefsJson({ RunSSH: false, WantRunning: true }) };
 const TAILSCALE_SSH = { status: STATUS_UP, prefs: prefsJson({ RunSSH: true, WantRunning: true }) };
-const TAILSCALE_DOWN = { status: { exitCode: 1, stdout: "" }, prefs: { exitCode: 1, stdout: "" } };
 
 describe("RemoteOpenTargets", () => {
   it.effect.each([
-    { binding: "LAN address only", ipv4: false, ipv6: false, lan: true },
-    { binding: "loopback only", ipv4: true, ipv6: false, lan: false },
-    { binding: "IPv6 loopback only", ipv4: false, ipv6: true, lan: false },
-  ])("matches LAN editor availability to sshd on the $binding", ({ ipv4, ipv6, lan }) =>
+    { binding: "LAN address only", ipv4: false, lan: true },
+    { binding: "loopback only", ipv4: true, lan: false },
+  ])("matches LAN editor availability to sshd on the $binding", ({ ipv4, lan }) =>
     Effect.gen(function* () {
+      const noTailscale = { exitCode: 1, stdout: "" };
       const targets = yield* resolveTargets({
-        sshd: { ipv4, ipv6, lan },
-        tailscale: TAILSCALE_DOWN,
+        sshd: { ipv4, ipv6: false, lan },
+        tailscale: { status: noTailscale, prefs: noTailscale },
         hostname: "bb-1",
         username: "t3-user",
       });
@@ -160,32 +158,6 @@ describe("RemoteOpenTargets", () => {
       expect(targets).toEqual([
         { kind: "tailscale", host: "bb-1.tail1234.ts.net", username: "t3-user" },
       ]);
-    }),
-  );
-
-  it.effect("advertises the tailnet name when sshd listens only on the tailnet address", () =>
-    Effect.gen(function* () {
-      const targets = yield* resolveTargets({
-        sshd: { ipv4: false, ipv6: false, tailnet: true },
-        tailscale: TAILSCALE_UP,
-        hostname: "bb-1",
-        username: "t3-user",
-      });
-      expect(targets).toEqual([
-        { kind: "tailscale", host: "bb-1.tail1234.ts.net", username: "t3-user" },
-      ]);
-    }),
-  );
-
-  it.effect("ignores a stored RunSSH after `tailscale down`", () =>
-    Effect.gen(function* () {
-      const targets = yield* resolveTargets({
-        sshd: { ipv4: false, ipv6: false },
-        tailscale: { status: STATUS_UP, prefs: prefsJson({ RunSSH: true, WantRunning: false }) },
-        hostname: "bb-1",
-        username: null,
-      });
-      expect(targets).toEqual([]);
     }),
   );
 

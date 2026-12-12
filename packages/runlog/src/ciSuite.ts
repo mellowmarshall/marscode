@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - headless CLI library on node:* builtins only.
+// oxlint-disable effecttsgo/node-builtin-import -- headless CLI library on node:* builtins only.
 /**
  * `runlog --ci-suite NAME -- COMMAND`: the one writer of a CI suite's measured
  * begin/end lines (pid = runlog's own, cpu = the reaped children's seconds).

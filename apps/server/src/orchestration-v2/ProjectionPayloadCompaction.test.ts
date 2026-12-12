@@ -1,3 +1,4 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import {
@@ -49,7 +50,10 @@ import * as ProjectionStore from "./ProjectionStore.ts";
 const makeTestLayer = () => {
   const database = SqlitePersistence.layerMemory;
   const eventStoreProvided = EventStore.layer.pipe(Layer.provideMerge(database));
-  const projectionStoreProvided = ProjectionStore.layer.pipe(Layer.provideMerge(database));
+  const projectionStoreProvided = ProjectionStore.layer.pipe(
+    Layer.provide(NodeCrypto.layerDigest),
+    Layer.provideMerge(database),
+  );
   const stores = Layer.mergeAll(database, eventStoreProvided, projectionStoreProvided);
   return Layer.mergeAll(
     stores,
@@ -978,6 +982,7 @@ describe("ProjectionPayloadCompaction integration", () => {
         }).pipe(
           Effect.provide(
             ProjectionStore.layer.pipe(
+              Layer.provide(NodeCrypto.layerDigest),
               Layer.provide(NodeSqliteClient.layer({ filename: dbPath, readonly: true })),
             ),
           ),

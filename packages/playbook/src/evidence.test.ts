@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Tests for playbook-evidence/v1 validation, trust boundary, CI granular timing, and §3.1 split seams.
+// oxlint-disable effecttsgo/node-builtin-import -- Tests for playbook-evidence/v1 validation, trust boundary, CI granular timing, and §3.1 split seams.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 

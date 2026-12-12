@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Host-local Docker reap rules from the `[docker]` section of the reaper policy file.
+// oxlint-disable effecttsgo/node-builtin-import -- Host-local Docker reap rules from the `[docker]` section of the reaper policy file.
 import * as NodeFS from "node:fs";
 
 import { defaultReaperPolicyPath } from "../ReaperPolicy.ts";

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - headless CLI library on node:* builtins only.
+// oxlint-disable effecttsgo/node-builtin-import -- headless CLI library on node:* builtins only.
 /**
  * Where a repo's feature surface and contracts are: playbook.json
  * (`contracts.intent.contracts`), else `.tree-guard.conf`'s `surface_contract`,

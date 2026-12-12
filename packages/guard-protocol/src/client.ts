@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalTimers:off - TypeScript Unix-socket client for MarsCode GuardGrantBroker.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-timers -- TypeScript Unix-socket client for MarsCode GuardGrantBroker.
 import * as NodeFS from "node:fs";
 import * as NodeNet from "node:net";
 import * as NodePath from "node:path";

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - headless CLI library on node:* builtins only.
+// oxlint-disable effecttsgo/node-builtin-import -- headless CLI library on node:* builtins only.
 /**
  * `surface check`: every contract change since the branch left its base is declared,
  * and only those. A surface file with no route is UNPROVEN, never a pass. The body

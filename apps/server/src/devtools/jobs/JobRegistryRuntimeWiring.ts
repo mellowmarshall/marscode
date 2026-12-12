@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Effect runtime service adapters supplying JobRegistry.layer.
+// oxlint-disable effecttsgo/node-builtin-import -- Effect runtime service adapters supplying JobRegistry.layer.
 import * as NodeCrypto from "node:crypto";
 
 import { CommandId, ProjectId, ThreadId } from "@t3tools/contracts";

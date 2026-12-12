@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalTimers:off - Asks GitHub (the gh CLI) whether an exception's issue is open.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-timers -- Asks GitHub (the gh CLI) whether an exception's issue is open.
 /**
  * The issue a scoped size exception names (§1.3, its `issue` field: "#N" or "owner/repo#N"),
  * and whether GitHub says it is an open issue of that repository. Without a clear answer

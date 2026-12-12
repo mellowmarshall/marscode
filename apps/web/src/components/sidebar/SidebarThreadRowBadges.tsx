@@ -1,124 +1,130 @@
-import type { EnvironmentMachineKind, ScopedThreadRef } from "@t3tools/contracts";
-import { PinIcon, PinOffIcon, SquarePenIcon } from "lucide-react";
-import type { MouseEvent as ReactMouseEvent } from "react";
-import { T, useGT, plural, part } from "gt-react";
-import { cn } from "~/lib/utils";
+import {
+  AlarmClockIcon,
+  BotIcon,
+  GitBranchIcon,
+  PinIcon,
+  PinOffIcon,
+  SquarePenIcon,
+} from "lucide-react";
+import { T, useGT, plural, part, n } from "gt-react";
+import type { MouseEvent as ReactMouseEvent, ReactNode } from "react";
 import { observeVisibleAnimation } from "~/lib/visibleAnimation";
+import { cn } from "~/lib/utils";
 import { textDirection } from "~/textDirection";
 import type { SidebarThreadSummary } from "../../types";
-import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
-import type { SidebarRowStatus } from "./SidebarThreadRowModel";
+import { resolveWorkingStartedAt } from "../Sidebar.logic";
 import {
+  ThreadLinkedIssueBadgeControl,
   ThreadPullRequestBadgeControl,
-  ThreadTerminalStatusButton,
-  type prStatusIndicator,
-  type resolveThreadPullRequestBadge,
+  ThreadWorktreeIndicator,
 } from "../ThreadStatusIndicators";
-import { ThreadDetailsIssueRows } from "../chat/ThreadDetailsIssueRows";
 import { ActivityShimmerOverlay } from "../chat/TimelineRowParts";
-import { IssueGlyph, issueStatePresentation } from "../issue/issuePresentation";
 import { InlineButton } from "../ui/button";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
-import { draftPenClassName, ThreadRenameInput } from "./SidebarThreadRowControls";
-import { SidebarProviderStack, type SidebarProviderEntry } from "./SidebarThreadRowTooltip";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import {
+  draftPenClassName,
+  ThreadJobProgressLeaf,
+  ThreadRenameInput,
+  TopStatusIcon,
+} from "./SidebarThreadRowControls";
+import type { SidebarThreadRowProps } from "./SidebarThreadRowModel";
+import { PendingSyncLabel, WorkingDuration } from "./SidebarThreadRowTooltip";
+import type { SidebarThreadRowState } from "./useSidebarThreadRowState";
+import { sidebarRowItemFlexClassName } from "./sidebarRowLayout";
 
-export function SidebarRowTitle(props: {
-  thread: SidebarThreadSummary;
-  variant: "card" | "slim" | "folder" | "folder-multiline";
-  isRenaming: boolean;
-  renamingTitle: string;
-  isRegeneratingTitle: boolean;
-  shouldRecede: boolean;
-  isActive: boolean;
-  isUnread: boolean;
-  isWoke: boolean;
-  status: SidebarRowStatus;
-  onRenameTitleChange: (title: string) => void;
-  onCommitRename: () => void;
-  onCancelRename: () => void;
-}) {
+type RowParts = { props: SidebarThreadRowProps; state: SidebarThreadRowState };
+
+export function SidebarRowTitle({
+  props,
+  state,
+  titleStretches,
+  titleWraps,
+}: RowParts & { titleStretches: boolean; titleWraps: boolean }) {
+  const { thread, variant } = props;
   if (props.isRenaming) {
     return (
       <ThreadRenameInput
         title={props.renamingTitle}
         onTitleChange={props.onRenameTitleChange}
-        onCommit={props.onCommitRename}
+        onCommit={() => props.onCommitRename(state.threadRef, props.renamingTitle)}
         onCancel={props.onCancelRename}
+        // Card lines clip their overflow, so only padded slim and folder rows can let the frame bleed.
+        // Stretched, so a spacer on the title's line cannot take half the field.
+        className={cn(
+          sidebarRowItemFlexClassName({ id: "title", form: null, key: "title" }, true),
+          variant !== "card" && "-mx-1",
+        )}
       />
     );
   }
+  const { isRegeneratingTitle, shouldRecede, status, isUnread, isWoke } = state;
   return (
     <span
-      ref={props.isRegeneratingTitle ? observeVisibleAnimation : undefined}
+      ref={isRegeneratingTitle ? observeVisibleAnimation : undefined}
       className={cn(
-        "min-w-0 flex-1 text-start text-sm transition-opacity motion-reduce:transition-none",
-        props.shouldRecede ? "font-normal" : "font-medium",
-        props.isRegeneratingTitle
+        "min-w-0 text-start text-sm transition-opacity motion-reduce:transition-none",
+        sidebarRowItemFlexClassName({ id: "title", form: null, key: "title" }, titleStretches),
+        shouldRecede ? "font-normal" : "font-medium",
+        isRegeneratingTitle
           ? "relative truncate text-muted-foreground"
-          : props.variant !== "slim"
+          : variant !== "slim"
             ? cn(
-                "truncate",
-                props.shouldRecede
-                  ? "text-foreground/75 group-hover/sidebar-row:text-foreground group-focus-visible/sidebar-row:text-foreground"
-                  : props.status === "failed" && !props.isUnread && !props.isWoke
-                    ? "text-foreground/95"
-                    : "text-foreground",
+                titleWraps ? "line-clamp-2 break-words whitespace-normal" : "truncate",
+                shouldRecede
+                  ? "text-sidebar-foreground/75 group-hover/sidebar-row:text-sidebar-foreground group-focus-visible/sidebar-row:text-sidebar-foreground"
+                  : status === "failed" && !isUnread && !isWoke
+                    ? "text-sidebar-foreground/95"
+                    : "text-sidebar-foreground",
               )
             : cn(
                 "truncate group-focus-within/sidebar-row:text-foreground group-hover/sidebar-row:text-foreground",
-                props.shouldRecede
+                shouldRecede
                   ? "text-secondary-label"
-                  : props.isActive ||
-                      props.isWoke ||
-                      props.status === "input" ||
-                      props.status === "request"
+                  : props.isActive || isWoke || status === "input" || status === "request"
                     ? "text-foreground"
-                    : props.isUnread
+                    : isUnread
                       ? "text-muted-foreground"
                       : "text-secondary-label/70",
               ),
       )}
-      dir={textDirection(props.thread.title)}
+      dir={textDirection(thread.title)}
     >
-      {props.thread.title}
-      {props.isRegeneratingTitle ? (
-        <ActivityShimmerOverlay className="truncate">{props.thread.title}</ActivityShimmerOverlay>
+      {thread.title}
+      {isRegeneratingTitle ? (
+        <ActivityShimmerOverlay className="truncate">{thread.title}</ActivityShimmerOverlay>
       ) : null}
     </span>
   );
 }
 
-export function SidebarDraftIndicator(props: { threadId: string; hasUnsentDraft: boolean }) {
+export function SidebarDraftIndicator(props: { threadId: string }) {
   const gt = useGT();
-  if (!props.hasUnsentDraft) return null;
   return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <span
-            role="img"
-            aria-label={gt`Unsent draft`}
-            data-testid={`sidebar-draft-indicator-${props.threadId}`}
-            className="inline-flex shrink-0 items-center"
-          />
-        }
-      >
-        <SquarePenIcon aria-hidden className={draftPenClassName} />
-      </TooltipTrigger>
-      <TooltipPopup side="top">
-        <T>Unsent draft</T>
-      </TooltipPopup>
-    </Tooltip>
+    <SharedTooltipTrigger
+      render={
+        <span
+          role="img"
+          aria-label={gt`Unsent draft`}
+          data-testid={`sidebar-draft-indicator-${props.threadId}`}
+          className="inline-flex shrink-0 items-center"
+        />
+      }
+      label={
+        <>
+          <T>Unsent draft</T>
+        </>
+      }
+    >
+      <SquarePenIcon aria-hidden className={draftPenClassName} />
+    </SharedTooltipTrigger>
   );
 }
 
 export function SidebarPinIndicator(props: {
-  showPin: boolean;
   canUnpin: boolean;
-  onUnpinClick: (event: ReactMouseEvent) => void;
+  onUnpin: (event: ReactMouseEvent) => void;
 }) {
   const gt = useGT();
-  if (!props.showPin) return null;
   if (!props.canUnpin) {
     return (
       <PinIcon
@@ -129,176 +135,200 @@ export function SidebarPinIndicator(props: {
     );
   }
   return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <button
-            type="button"
-            aria-label={gt`Unpin thread`}
-            onClick={props.onUnpinClick}
-            className="group/unpin inline-flex cursor-pointer items-center rounded-sm text-muted-foreground/65 outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-          />
-        }
-      >
-        <PinIcon
-          aria-hidden
-          className="size-3 shrink-0 group-hover/unpin:hidden group-focus-visible/unpin:hidden"
+    <SharedTooltipTrigger
+      render={
+        <button
+          type="button"
+          aria-label={gt`Unpin thread`}
+          onClick={props.onUnpin}
+          className="group/unpin inline-flex cursor-pointer items-center rounded-sm text-muted-foreground/65 outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
         />
-        <PinOffIcon
-          aria-hidden
-          className="hidden size-3 shrink-0 group-hover/unpin:block group-focus-visible/unpin:block"
-        />
-      </TooltipTrigger>
-      <TooltipPopup>
-        <T>Unpin thread</T>
-      </TooltipPopup>
-    </Tooltip>
+      }
+      label={
+        <>
+          <T>Unpin thread</T>
+        </>
+      }
+    >
+      <PinIcon
+        aria-hidden
+        className="size-3 shrink-0 group-hover/unpin:hidden group-focus-visible/unpin:hidden"
+      />
+      <PinOffIcon
+        aria-hidden
+        className="hidden size-3 shrink-0 group-hover/unpin:block group-focus-visible/unpin:block"
+      />
+    </SharedTooltipTrigger>
   );
 }
 
-export function SidebarIssueBadge(props: {
-  thread: SidebarThreadSummary;
-  threadRef: ScopedThreadRef;
-  issueState: Parameters<typeof issueStatePresentation>[0] | null;
-  isRouteThread: boolean;
-  onOpenLinkedItems: () => void;
-  onThreadActivate: (threadRef: ScopedThreadRef) => void;
+export function SidebarSubagentsBadge(props: { count: number }) {
+  const gt = useGT();
+  const label = gt`${plural(
+    { count: props.count },
+    {
+      one: part`${n} subagent running`,
+      other: part`${n} subagents running`,
+    },
+  )}`;
+  return (
+    <SharedTooltipTrigger
+      render={
+        <span
+          role="img"
+          aria-label={label}
+          className="inline-flex shrink-0 items-center gap-1 text-secondary-label text-xs"
+        />
+      }
+      side="top"
+      label={label}
+    >
+      <BotIcon aria-hidden className="size-3.5 shrink-0 text-icon-muted" />
+      {props.count}
+    </SharedTooltipTrigger>
+  );
+}
+
+export function SidebarIconLabel(props: { label: string; children: ReactNode }) {
+  return (
+    <SharedTooltipTrigger
+      render={
+        <span role="img" aria-label={props.label} className="inline-flex shrink-0 items-center" />
+      }
+      side="top"
+      label={props.label}
+    >
+      {props.children}
+    </SharedTooltipTrigger>
+  );
+}
+
+// A worktree's own icon names its branch too, so icon only keeps it for worktree threads.
+export function SidebarCompactBranch(props: { thread: SidebarThreadSummary }) {
+  const { thread } = props;
+  if (thread.worktreePath?.trim()) return <ThreadWorktreeIndicator thread={thread} />;
+  if (!thread.branch) return null;
+  return (
+    <SidebarIconLabel label={thread.branch}>
+      <GitBranchIcon aria-hidden className="size-3 shrink-0 text-icon-muted" />
+    </SidebarIconLabel>
+  );
+}
+
+export function SidebarPullRequestBadge({ props, state }: RowParts) {
+  const { pr, currentLinkedPr } = state;
+  return (
+    <ThreadPullRequestBadgeControl
+      render={<InlineButton />}
+      badge={state.prBadgeShape}
+      environmentId={props.thread.environmentId}
+      projectId={props.thread.projectId}
+      pullRequests={props.thread.pullRequests}
+      number={pr?.number ?? currentLinkedPr?.number}
+      url={pr?.url ?? currentLinkedPr?.url}
+      status={state.prStatus}
+      onOpenList={state.openLinkedItems}
+      onOpenPullRequest={state.handlePrClick}
+      side="right"
+    />
+  );
+}
+
+export function SidebarIssueBadge({ props, state }: RowParts) {
+  return (
+    <ThreadLinkedIssueBadgeControl
+      render={
+        <InlineButton
+          // Starts from the old capped width (icon and 4rem of key) and grows only into room the
+          // line's text (grow-[100]) leaves over, so a long key never squeezes a label.
+          className="min-w-0 max-w-max shrink basis-[4.875rem] grow"
+        />
+      }
+      environmentId={props.thread.environmentId}
+      threadRef={state.threadRef}
+      issues={props.thread.issues ?? []}
+      liveStatus={state.leaseLiveStatus}
+      onOpenList={state.openLinkedItems}
+      side="right"
+      onActivate={() => {
+        if (!props.isRouteThread) props.onThreadActivate(state.threadRef);
+      }}
+    />
+  );
+}
+
+export function SidebarWokeButton(props: {
+  className: string;
+  iconClassName: string;
+  label: ReactNode;
+  onClick: (event: ReactMouseEvent) => void;
 }) {
   const gt = useGT();
-  const firstIssue = props.thread.issues?.[0];
-  if (!firstIssue) return null;
-  const issueCount = props.thread.issues?.length ?? 0;
-  const issueStatus = props.issueState === null ? null : issueStatePresentation(props.issueState);
-  const IssueIcon = issueStatus?.Icon ?? IssueGlyph.issue;
-  const issueLabel =
-    issueCount === 1
-      ? issueStatus
-        ? gt`Issue ${{ key: firstIssue.displayKey }}: ${{ title: firstIssue.title }}, ${{ state: issueStatus.label }}`
-        : gt`Issue ${{ key: firstIssue.displayKey }}: ${{ title: firstIssue.title }}`
-      : gt`${plural({ count: issueCount }, { one: part`${{ count: issueCount }} linked issue`, other: part`${{ count: issueCount }} linked issues` })}`;
   return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <InlineButton
-            tone="muted"
-            aria-label={issueLabel}
-            onPointerDown={(event) => event.stopPropagation()}
-            onClick={(event) => {
-              event.stopPropagation();
-              props.onOpenLinkedItems();
-            }}
-          />
-        }
-      >
-        <IssueIcon aria-hidden className={cn("size-3 shrink-0", issueStatus?.toneClassName)} />
-        <span className="max-w-16 truncate text-xs font-normal text-secondary-label tabular-nums">
-          {issueCount === 1 ? firstIssue.displayKey : issueCount}
-        </span>
-      </TooltipTrigger>
-      <TooltipPopup
-        side="top"
-        sideOffset={0}
-        variant="glass"
-        className="pointer-events-auto w-80 max-w-[calc(100vw-2rem)] text-left whitespace-normal"
-        onContextMenu={(event) => event.stopPropagation()}
-      >
-        <div className="-mx-1 max-h-[calc(var(--available-height)-0.5rem-2px)] overflow-y-auto overscroll-contain">
-          <ThreadDetailsIssueRows
-            links={props.thread.issues ?? []}
-            threadRef={props.threadRef}
-            compact={false}
-            mountScope="sidebar-tooltip"
-            onOpen={() => {
-              if (!props.isRouteThread) props.onThreadActivate(props.threadRef);
-            }}
-          />
-        </div>
-      </TooltipPopup>
-    </Tooltip>
-  );
-}
-
-export function SidebarThreadMetaLine(props: {
-  thread: SidebarThreadSummary;
-  threadRef: ScopedThreadRef;
-  environmentLabel: string | null;
-  environmentMachine: EnvironmentMachineKind;
-  providerEntryByInstanceId: ReadonlyMap<string, SidebarProviderEntry>;
-  runningTerminalIds: ReadonlyArray<string>;
-  hasPrBadge: boolean;
-  prBadgeShape: ReturnType<typeof resolveThreadPullRequestBadge>;
-  prNumber: number | undefined;
-  prUrl: string | undefined;
-  prStatus: ReturnType<typeof prStatusIndicator>;
-  issueState: Parameters<typeof issueStatePresentation>[0] | null;
-  isRouteThread: boolean;
-  onOpenLinkedItems: () => void;
-  onOpenPullRequest: (event: ReactMouseEvent<HTMLElement>, targetUrl?: string) => void;
-  onThreadActivate: (threadRef: ScopedThreadRef) => void;
-}) {
-  return (
-    <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-secondary-label text-xs">
-      {props.environmentLabel !== null ? (
+    <SharedTooltipTrigger
+      holdPositionOnExit
+      render={
+        <button
+          type="button"
+          aria-label={gt`Dismiss Woke notification`}
+          onClick={props.onClick}
+          className={cn(
+            "inline-flex cursor-pointer items-center gap-1 rounded-sm font-medium outline-none hover:underline focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+            props.className,
+          )}
+        >
+          <AlarmClockIcon aria-hidden className={cn("shrink-0", props.iconClassName)} />
+          <span role="status">{props.label}</span>
+        </button>
+      }
+      label={
         <>
-          <EnvironmentMachineIcon
-            aria-hidden
-            kind={props.environmentMachine}
-            className="size-3.5 shrink-0 text-icon-muted"
-          />
-          <span className="min-w-0 flex-1 truncate">{props.environmentLabel}</span>
+          <T>Dismiss Woke notification</T>
         </>
-      ) : (
-        <span className="flex-1" />
-      )}
-      <ThreadTerminalStatusButton
-        threadRef={props.threadRef}
-        terminalIds={props.runningTerminalIds}
-        onThreadActivate={props.onThreadActivate}
-      />
-      {props.hasPrBadge ? (
-        <ThreadPullRequestBadgeControl
-          render={<InlineButton />}
-          badge={props.prBadgeShape}
-          pullRequests={props.thread.pullRequests}
-          number={props.prNumber}
-          url={props.prUrl}
-          status={props.prStatus}
-          onOpenList={props.onOpenLinkedItems}
-          onOpenPullRequest={props.onOpenPullRequest}
-        />
-      ) : null}
-      <SidebarIssueBadge
-        thread={props.thread}
-        threadRef={props.threadRef}
-        issueState={props.issueState}
-        isRouteThread={props.isRouteThread}
-        onOpenLinkedItems={props.onOpenLinkedItems}
-        onThreadActivate={props.onThreadActivate}
-      />
-      <span
-        aria-hidden
-        className="pointer-events-none ml-auto inline-flex shrink-0 items-center gap-1"
-      >
-        <SidebarProviderStack
-          thread={props.thread}
-          providerEntryByInstanceId={props.providerEntryByInstanceId}
-        />
-      </span>
-    </div>
+      }
+    />
   );
 }
 
-export function SidebarTitleLineIcons(props: {
-  thread: SidebarThreadSummary;
-  providerEntryByInstanceId: ReadonlyMap<string, SidebarProviderEntry>;
-}) {
-  return (
-    <span aria-hidden className="inline-flex shrink-0 items-center gap-1">
-      <SidebarProviderStack
-        thread={props.thread}
-        providerEntryByInstanceId={props.providerEntryByInstanceId}
+// The status takes the time's place, wherever the layout puts the time.
+export function SidebarRowStatusNode({ props, state }: RowParts) {
+  const { thread } = props;
+  const { topStatus, jobStatus, status } = state;
+  if (state.pendingSync) return <PendingSyncLabel />;
+  if (topStatus === null) return null;
+  if (topStatus.icon === "woke") {
+    return (
+      <SidebarWokeButton
+        className={topStatus.className}
+        iconClassName="size-4"
+        label={topStatus.label}
+        onClick={state.handleAcknowledgeWokeClick}
       />
+    );
+  }
+  const startedAt =
+    topStatus.icon === "shipping" || topStatus.icon === "deploying" || topStatus.icon === "job"
+      ? (jobStatus?.startedAt ?? resolveWorkingStartedAt(thread))
+      : status === "preparing" || status === "working"
+        ? resolveWorkingStartedAt(thread)
+        : status === "waiting"
+          ? (thread.latestRun?.completedAt ?? null)
+          : undefined;
+  return (
+    <span className={cn("inline-flex min-w-0 items-center gap-1 font-medium", topStatus.className)}>
+      <TopStatusIcon icon={topStatus.icon} className="size-4" />
+      {/* Not a live region: a collapsed sidebar is inert, so
+          BackgroundThreadAnnouncer and the open thread's
+          timeline speak status changes instead. */}
+      <span className="max-w-24 truncate">{topStatus.label}</span>
+      {startedAt === undefined ? null : (
+        <span aria-hidden className="inline-flex items-center gap-1">
+          {topStatus.icon === "job" && jobStatus?.hasProgress ? (
+            <ThreadJobProgressLeaf environmentId={thread.environmentId} jobId={jobStatus.jobId} />
+          ) : null}
+          <WorkingDuration environmentId={thread.environmentId} startedAt={startedAt} />
+        </span>
+      )}
     </span>
   );
 }

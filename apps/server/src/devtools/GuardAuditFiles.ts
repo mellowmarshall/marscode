@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Bounded safe file reads, merging, and stats aggregation for guard audit logs.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- Bounded safe file reads, merging, and stats aggregation for guard audit logs.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 

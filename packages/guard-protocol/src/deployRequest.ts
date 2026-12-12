@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off - Interactive deploy approval request schema, validation, and broker RPC client.
 import {
   buildGuardBasePayload,
   resolveGuardRequestTimeoutMs,

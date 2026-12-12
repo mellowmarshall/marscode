@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// @effect-diagnostics nodeBuiltinImport:off - headless `surface` entry point (node or a `vp pack` bundle).
 import { runSurfaceCli } from "./cli.ts";
 
 try {

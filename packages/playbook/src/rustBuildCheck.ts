@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Static Rust workspace build-hygiene gate enforced for every Rust repo.
+// oxlint-disable effecttsgo/node-builtin-import -- Static Rust workspace build-hygiene gate enforced for every Rust repo.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 

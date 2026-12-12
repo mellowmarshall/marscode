@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Rebases a job's branch onto the base the remote has now, refusing foreign remote tips.
+// oxlint-disable effecttsgo/node-builtin-import -- Rebases a job's branch onto the base the remote has now, refusing foreign remote tips.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 

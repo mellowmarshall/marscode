@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Locates PLAYBOOK.md on disk.
+// oxlint-disable effecttsgo/node-builtin-import -- Locates PLAYBOOK.md on disk.
 /**
  * The challenge prompt: PLAYBOOK.md's full text (§0–§15, verified whole and in
  * order, owner waivers noted per section or rule) embedded in the strict

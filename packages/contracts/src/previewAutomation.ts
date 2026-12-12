@@ -1,6 +1,6 @@
 import { Schema } from "effect";
 
-import { EnvironmentId, ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { EnvironmentId, NonBlankString, ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
 import {
   PREVIEW_VIEWPORT_MAX_AREA,
   PreviewRenderedViewportSize,
@@ -107,6 +107,7 @@ export const PreviewAutomationStatus = Schema.Struct({
         type: Schema.String,
         message: Schema.String,
         defaultValue: Schema.String,
+        authChallengeId: Schema.optional(Schema.String),
       }),
     ),
   ),
@@ -149,6 +150,7 @@ export const PreviewAutomationDialogInput = Schema.Struct({
   ...PreviewAutomationTabTargetFields,
   accept: Schema.Boolean,
   promptText: Schema.optional(Schema.String),
+  authChallengeId: Schema.optional(Schema.String),
 });
 export type PreviewAutomationDialogInput = typeof PreviewAutomationDialogInput.Type;
 
@@ -489,7 +491,7 @@ export const PreviewAutomationWaitForInput = Schema.Struct({
   ...PreviewAutomationTabTargetFields,
   selector: Schema.optional(LegacySelector),
   locator: Schema.optional(Locator),
-  text: Schema.optional(TrimmedNonEmptyString).annotate({
+  text: Schema.optional(NonBlankString).annotate({
     description: "Case counts.",
   }),
   urlIncludes: Schema.optional(TrimmedNonEmptyString),

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Installs into real temp directories and runs the installed file with node.
+// oxlint-disable effecttsgo/node-builtin-import -- Installs into real temp directories and runs the installed file with node.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";

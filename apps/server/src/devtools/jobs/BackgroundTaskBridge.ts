@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalTimers:off globalDate:off - Reactive bridge projecting T3 native background commands into JobRegistry.
+// oxlint-disable effecttsgo/global-date -- Reactive bridge projecting T3 native background commands into JobRegistry.
 import {
   ThreadId,
   TurnItemId,

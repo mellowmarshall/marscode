@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Reads the host-local private denylist; never copies or logs its contents.
+// oxlint-disable effecttsgo/node-builtin-import -- Reads the host-local private denylist; never copies or logs its contents.
 /**
  * PLAYBOOK §16.3 host-local private denylist: `@class <id>` headers, then one case-insensitive
  * JavaScript regex per line. It lives outside every repo and must be readable by its owner only.

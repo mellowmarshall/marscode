@@ -23,7 +23,7 @@ const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
 
 const CURSOR_USAGE_WINDOW_COPY: Readonly<
-  Record<string, { readonly label: string | Msg; readonly description: string | Msg }>
+  Record<string, { readonly label: string | Msg; readonly description: string }>
 > = {
   totalPercentUsed: {
     label: msg({ context: "usage limit covering the whole plan" })`Overall`,
@@ -66,6 +66,9 @@ export function limitsNotice(
   limits: ServerProviderUsageLimits,
   resolve: M = mFallback,
 ): string | null {
+  if (limits.needsUsageAccess) {
+    return resolve(msg("Allow usage access to show this agent's limits."));
+  }
   if (limits.unavailable?.reason === "unsupported") {
     return limits.unavailable.message ?? resolve(msg("This account has no subscription limits."));
   }
@@ -103,7 +106,16 @@ export function collectLimitNotices(
     for (const source of presentation.serverConfig?.usageLimitSources ?? []) {
       if (source.error) {
         notices.add(`${label(environmentLabel, source.label)}: ${source.error}`);
-      } else if (source.accounts.length === 0) {
+      } else if (source.accounts.length === 0 && source.unreadProviders?.length) {
+        notices.add(
+          resolve(
+            msg`${{ source: label(environmentLabel, source.label) }}: No Codex, Claude, or Grok accounts. Skipped ${{ providers: source.unreadProviders.join(", ") }}.`,
+          ),
+        );
+      } else if (
+        (source.kind === "http" ? (source.quotaAccounts?.length ?? 0) : source.accounts.length) ===
+        0
+      ) {
         notices.add(
           resolve(msg`${{ source: label(environmentLabel, source.label) }}: No accounts reported.`),
         );
@@ -144,13 +156,14 @@ export function resetCreditChoices(
   if (credits.options && "instanceId" in input) {
     return credits.options.map((option) => {
       const expires = expiresIn(option.expiresAt);
+      const values = { label: option.label, count: option.availableCount };
       return {
         key: option.creditId,
         summary: expires
           ? resolve(
-              msg`${{ label: option.label }} · ${{ count: option.availableCount }} left · expires in ${{ expires }}`,
+              msg`${{ label: values.label }} · ${{ count: values.count }} left · expires in ${{ expires }}`,
             )
-          : resolve(msg`${{ label: option.label }} · ${{ count: option.availableCount }} left`),
+          : resolve(msg`${{ label: values.label }} · ${{ count: values.count }} left`),
         actionLabel: resolve(msg({ context: "button that redeems a reset credit" })`Use`),
         confirmDescription: resolve(
           msg`${{ label: option.label }}: ${{ description: option.description }} This cannot be undone.`,
@@ -174,10 +187,22 @@ export function resetCreditChoices(
               : resolve(msg`${{ count }} banked`)
             : expires
               ? resolve(
-                  msg`${plural({ count }, { one: part`${{ count }} reset credit banked · next expires in ${{ expires }}`, other: part`${{ count }} reset credits banked · next expires in ${{ expires }}` })}`,
+                  msg`${plural(
+                    { count },
+                    {
+                      one: part`${{ count }} reset credit banked · next expires in ${{ expires }}`,
+                      other: part`${{ count }} reset credits banked · next expires in ${{ expires }}`,
+                    },
+                  )}`,
                 )
               : resolve(
-                  msg`${plural({ count }, { one: part`${{ count }} reset credit banked`, other: part`${{ count }} reset credits banked` })}`,
+                  msg`${plural(
+                    { count },
+                    {
+                      one: part`${{ count }} reset credit banked`,
+                      other: part`${{ count }} reset credits banked`,
+                    },
+                  )}`,
                 ),
       actionLabel: resolve(msg("Use reset")),
       confirmDescription: resolve(

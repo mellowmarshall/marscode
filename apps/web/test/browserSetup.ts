@@ -9,6 +9,10 @@ declare module "vite-plus/test/browser" {
     resetPointer: () => Promise<void>;
     /** Defined in vite.config.ts. Drags the element matching `selector` sideways with the real mouse. */
     dragHorizontally: (selector: string, deltaX: number) => Promise<void>;
+    /** Defined in vite.config.ts. Presses the primary button where the mouse is, without releasing. */
+    pointerDown: () => Promise<void>;
+    /** Defined in vite.config.ts. Releases the primary button. */
+    pointerUp: () => Promise<void>;
   }
 }
 

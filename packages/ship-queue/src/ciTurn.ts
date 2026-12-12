@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - A repo's CI turn by hand: `ci-busy` (the host tree guard asks it before a gate run), `ci-turn` (run a command holding it), and `ci-status`. The turn is the repo's lock a job's worker holds.
+// oxlint-disable effecttsgo/node-builtin-import -- A repo's CI turn by hand: `ci-busy` (the host tree guard asks it before a gate run), `ci-turn` (run a command holding it), and `ci-status`. The turn is the repo's lock a job's worker holds.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";

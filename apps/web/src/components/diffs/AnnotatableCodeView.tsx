@@ -8,6 +8,8 @@ import type {
 } from "@pierre/diffs";
 import type { CodeViewHandle, CodeViewProps } from "@pierre/diffs/react";
 import type { EnvironmentId, ProjectId, ScopedThreadRef } from "@t3tools/contracts";
+import { useGT } from "gt-react";
+import { QuoteIcon } from "lucide-react";
 import { useEffect, useState, type ReactNode, type Ref } from "react";
 
 import { type DraftId, useComposerDraftStore } from "~/composerDraftStore";
@@ -33,6 +35,7 @@ interface DiffCommentAnnotationEntry {
 
 interface DiffCommentAnnotationGroup {
   entries: DiffCommentAnnotationEntry[];
+  imagePath?: string;
 }
 
 type DiffCommentLineAnnotation = DiffLineAnnotation<DiffCommentAnnotationGroup>;
@@ -113,6 +116,9 @@ interface AnnotatableCodeViewProps {
     collapsed: boolean,
   ) => ReactNode;
   onFileCollapsedChange: (fileKey: string, collapsed: boolean) => void;
+  /** Git sends no patch for an image, so its row can show the file at this path instead. */
+  imagePreviewPath?: (fileDiff: FileDiffMetadata) => string | null;
+  renderImagePreview?: (path: string) => ReactNode;
 }
 
 interface DiffSelectionContext {
@@ -138,7 +144,10 @@ export function AnnotatableCodeView({
   renderHeaderFilenameSuffix,
   renderHeaderPrefix,
   onFileCollapsedChange,
+  imagePreviewPath,
+  renderImagePreview,
 }: AnnotatableCodeViewProps) {
+  const gt = useGT();
   const addReviewComment = useComposerDraftStore((store) => store.addReviewComment);
   const removeReviewComment = useComposerDraftStore((store) => store.removeReviewComment);
   const setReviewComments = useComposerDraftStore((store) => store.setReviewComments);
@@ -210,7 +219,8 @@ export function AnnotatableCodeView({
           (comment) =>
             comment.sectionId === sectionId &&
             comment.filePath === filePath &&
-            (comment.fenceLanguage ?? "diff") === "diff",
+            (comment.fenceLanguage ?? "diff") === "diff" &&
+            comment.text.trim().length > 0,
         )
         .reduce<DiffCommentLineAnnotation[]>((annotations, comment) => {
           const range = restoreDiffReviewCommentRange(fileDiff, comment);
@@ -223,8 +233,14 @@ export function AnnotatableCodeView({
             text: comment.text,
           });
         }, []);
-      const annotations =
-        draftEntry && draft?.fileKey === fileKey ? [...persisted, draftEntry] : persisted;
+      const imagePath = imagePreviewPath?.(fileDiff) ?? null;
+      const annotations = [
+        ...persisted,
+        ...(draftEntry && draft?.fileKey === fileKey ? [draftEntry] : []),
+        ...(imagePath === null
+          ? []
+          : [{ side: "additions" as const, lineNumber: 0, metadata: { entries: [], imagePath } }]),
+      ];
       return {
         id: fileKey,
         type: "diff",
@@ -232,7 +248,7 @@ export function AnnotatableCodeView({
         annotations,
         collapsed,
         version: fnv1a32(
-          `${fileVersion}:${collapsed ? "1" : "0"}:${annotations
+          `${fileVersion}:${collapsed ? "1" : "0"}:${imagePath ?? ""}:${annotations
             .flatMap((annotation) =>
               annotation.metadata.entries.map(
                 (entry) => `${entry.id}:${entry.rangeLabel}:${entry.text}`,
@@ -323,6 +339,9 @@ export function AnnotatableCodeView({
           : null
       }
       renderAnnotation={(...[annotation]) => {
+        if (annotation.metadata.imagePath !== undefined) {
+          return renderImagePreview?.(annotation.metadata.imagePath) ?? null;
+        }
         const hasDraft = annotation.metadata.entries.some((entry) => entry.kind === "draft");
         return (
           <div
@@ -346,6 +365,18 @@ export function AnnotatableCodeView({
                 onCancel={() => removeEntry(entry.id)}
                 onComment={(text) => submitEntry(entry.id, text)}
                 onDelete={() => removeEntry(entry.id)}
+                {...(entry.kind === "draft"
+                  ? {
+                      secondaryAction: {
+                        label: gt({
+                          context: "verb, quotes selected code into the prompt",
+                        })`Quote`,
+                        icon: <QuoteIcon className="size-3" aria-hidden="true" />,
+                        allowEmpty: true,
+                        onAction: (text: string) => submitEntry(entry.id, text),
+                      },
+                    }
+                  : {})}
               />
             ))}
           </div>

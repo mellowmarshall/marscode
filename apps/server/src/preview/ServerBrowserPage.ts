@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off globalTimers:off - Playwright callbacks run outside the Effect runtime.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date, effecttsgo/global-timers -- Playwright callbacks run outside the Effect runtime.
 
 import {
   type BrowserRecordingFrameRate,
@@ -485,7 +485,7 @@ const pngSize = (base64: string) => {
   return { width: header.readUInt32BE(16), height: header.readUInt32BE(20) };
 };
 
-export const jpegSize = (base64: string) => {
+const jpegSize = (base64: string) => {
   const bytes = Buffer.from(base64, "base64");
   if (bytes.length < 4 || bytes.readUInt16BE(0) !== 0xffd8)
     throw new Error("Invalid JPEG screenshot.");
@@ -1448,10 +1448,9 @@ export const recordingEncoderScript = (frameRate: BrowserRecordingFrameRate) => 
         stopped = new Promise((resolve) => { recorder.onstop = resolve; });
         recorder.ondataavailable = (event) => {
           if (tooLarge || event.data.size === 0) return;
-          sizeBytes += event.data.size;
-          if (sizeBytes > ${PROVIDER_SEND_TURN_MAX_FILE_BYTES}) {
+          if (sizeBytes + event.data.size > ${PROVIDER_SEND_TURN_MAX_FILE_BYTES}) {
+            // Keep the chunks under the attachment limit; a prefix of the stream still plays.
             tooLarge = true;
-            chunks.length = 0;
             clearInterval(ringTimer);
             clearInterval(idleTimer);
             frame?.close();
@@ -1460,6 +1459,7 @@ export const recordingEncoderScript = (frameRate: BrowserRecordingFrameRate) => 
             for (const track of recorder.stream.getTracks()) track.stop();
             return;
           }
+          sizeBytes += event.data.size;
           chunks.push(event.data);
         };
         recorder.start(1000);

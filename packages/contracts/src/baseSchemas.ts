@@ -27,12 +27,15 @@ export const isNonBlank = Schema.makeFilter((value: string) => value.trim().leng
   arbitraryConstraint: { minLength: 1 },
 });
 export const TrimmedNonEmptyString = TrimmedString.check(isNonBlank);
-
+// Keeps edge whitespace. Decoding from plain `String` leaves the check out of JSON Schema, so MCP
+// tool lists stay the size they were with `TrimmedNonEmptyString`.
 export const NonBlankString = Schema.String.pipe(
   Schema.decodeTo(Schema.toType(TrimmedNonEmptyString)),
 );
 
-function trimUnescapedCliArgEdges(launchArgs: string): string {
+// The CLI tokenizer splits on ASCII whitespace only, so pasted padding such as U+00A0 would
+// become a token. A trailing backslash-escaped space stays part of the last argument.
+export function trimUnescapedCliArgEdges(launchArgs: string): string {
   const start = launchArgs.trimStart();
   const trimmed = start.trimEnd();
   return trimmed.length < start.length && trimmed.endsWith("\\")
@@ -40,6 +43,7 @@ function trimUnescapedCliArgEdges(launchArgs: string): string {
     : trimmed;
 }
 
+/** A CLI argument string trimmed at its edges, keeping a trailing escaped space. */
 export const CliArgsString = Schema.String.pipe(
   Schema.decodeTo(
     Schema.String,

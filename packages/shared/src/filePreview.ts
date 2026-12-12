@@ -10,7 +10,30 @@ export {
   mediaMimeTypeFromExtension,
 } from "./mediaPreview.ts";
 import { GENERIC_MIME_TYPES } from "./image.ts";
+import { createLegacyTextEncodingDetector, type LegacyTextEncoding } from "./legacyTextEncoding.ts";
+export { createLegacyTextEncodingDetector, type LegacyTextEncoding } from "./legacyTextEncoding.ts";
+import { parseUrl } from "./url.ts";
 import { videoMimeType } from "./video.ts";
+
+const EPUB_PREVIEW_PATH = "/epub-preview.html";
+
+export function epubPreviewRequest(url: URL): { src: string; name: string } | null {
+  const params = new URLSearchParams(url.hash.slice(1));
+  const path = params.get("file");
+  if (!path?.startsWith("/api/assets/")) return null;
+  const asset = parseUrl(path, url.origin);
+  if (asset?.origin !== url.origin || !asset.pathname.startsWith("/api/assets/")) return null;
+  return { src: asset.href, name: params.get("name")?.slice(0, 300) || "EPUB" };
+}
+
+export function epubPreviewUrl(uri: string, name: string) {
+  const asset = parseUrl(uri);
+  if (!asset || (asset.protocol !== "https:" && asset.protocol !== "http:")) return null;
+  if (!asset.pathname.startsWith("/api/assets/") || asset.username || asset.password) return null;
+  const viewer = new URL(EPUB_PREVIEW_PATH, asset.origin);
+  viewer.hash = new URLSearchParams({ file: asset.pathname + asset.search, name }).toString();
+  return viewer.href;
+}
 
 export type FilePreviewKind =
   | "image"
@@ -42,6 +65,7 @@ export function filePreviewKind(
   const mime = file.mimeType?.split(";", 1)[0]?.trim().toLowerCase() ?? "";
   const name = file.name.toLowerCase();
   const extension = name.slice(name.lastIndexOf("."));
+  const basename = name.split(/[\\/]/).at(-1) ?? "";
   const generic = !mime || GENERIC_MIME_TYPES.has(mime) || mime === "text/plain";
   const richDocuments = options?.richDocuments !== false;
   const office = richDocuments ? officePreviewKind(file) : null;
@@ -65,6 +89,9 @@ export function filePreviewKind(
     return "font";
   if (mime.startsWith("image/")) return "image";
   if (mime.startsWith("video/") && !generic) return "video";
+  // Linux's MIME database labels go.mod as a tracker-module song or an object file.
+  if (basename === "go.mod" && (mime === "audio/x-mod" || mime === "application/x-object"))
+    return "text";
   if (mime.startsWith("audio/")) return "audio";
   if (generic) {
     if (extension === ".pdf") return "pdf";
@@ -78,11 +105,11 @@ export function filePreviewKind(
     if (media?.startsWith("video/")) return "video";
     if (audioMimeTypeFromExtension(extension) !== null) return "audio";
     if (
-      /^\.(txt|log|json|jsonc|jsonl|ndjson|yaml|yml|toml|ini|conf|config|env|csv|tsv|xml|css|scss|sass|less|js|jsx|mjs|cjs|ts|tsx|mts|cts|py|pyi|rb|go|rs|swift|kt|kts|java|c|h|cc|cpp|hpp|cs|php|sh|bash|zsh|fish|sql|graphql|gql|vue|svelte|r|lua|ex|exs|erl|hs|clj|dart|diff|patch|lock|properties|gradle)$/.test(
+      /^\.(txt|log|json|jsonc|json5|jsonl|ndjson|yaml|yml|toml|ini|conf|config|env|csv|tsv|xml|css|scss|sass|less|js|jsx|mjs|cjs|ts|tsx|mts|cts|py|pyi|rb|go|rs|swift|kt|kts|java|c|h|cc|cpp|hpp|cs|php|sh|bash|zsh|fish|sql|graphql|gql|vue|svelte|r|lua|ex|exs|erl|hs|clj|dart|diff|patch|srt|lock|properties|gradle|ps1|bat|cmd)$/.test(
         extension,
       ) ||
-      /^(dockerfile|makefile|gemfile|rakefile|license|readme|\.gitignore|\.gitattributes|\.editorconfig|\.env)(\.|$)/i.test(
-        name.split(/[\\/]/).at(-1) ?? "",
+      /^(dockerfile|containerfile|jenkinsfile|procfile|vagrantfile|brewfile|justfile|tiltfile|caddyfile|go\.(?:mod|sum|work)|(?:gnu)?makefile|gemfile|pipfile|podfile|rakefile|licen[cs]e(?:-[\w.-]+)?|copying|readme|\.[a-z]*ignore|\.[a-z]+rc|\.gitattributes|\.editorconfig|\.env)(\.|$)/i.test(
+        basename,
       )
     )
       return "text";
@@ -90,7 +117,9 @@ export function filePreviewKind(
   if (
     mime.startsWith("text/") ||
     (extension === ".tsx" && mime === "application/x-tiled-tsx") ||
-    /^(application\/(json|.*\+json|xml|.*\+xml|javascript|x-javascript|yaml|x-yaml|toml|sql|typescript|x-shellscript|x-ruby|x-php|x-fishscript|vnd\.dart))$/.test(
+    // Windows labels .csv files as Excel sheets when Excel is installed.
+    (extension === ".csv" && mime === "application/vnd.ms-excel") ||
+    /^(application\/(json|json5|.*\+json|x-ndjson|xml|xml-dtd|xml-external-parsed-entity|.*\+xml|javascript|x-javascript|yaml|.*\+yaml|x-yaml|toml|sql|typescript|x-shellscript|x-ruby|x-php|x-perl|x-awk|x-csh|x-fishscript|x-powershell|x-bat|x-subrip|x-sami|x-desktop|vnd\.coffeescript|vnd\.dart))$/.test(
       mime,
     )
   )
@@ -104,6 +133,7 @@ const BINARY_MIME_TYPES = new Map([
   [".tar", "application/x-tar"],
   [".gz", "application/gzip"],
   [".tgz", "application/gzip"],
+  [".dmg", "application/x-apple-diskimage"],
   [".sqlite", "application/vnd.sqlite3"],
   [".sqlite3", "application/vnd.sqlite3"],
   [".db", "application/vnd.sqlite3"],
@@ -126,6 +156,7 @@ export function binaryPreviewKind(file: {
       "application/gzip",
       "application/x-gzip",
       "application/x-compressed-tar",
+      "application/x-apple-diskimage",
     ].includes(mime)
   )
     return "archive";
@@ -163,6 +194,8 @@ export function officePreviewKind(file: {
       (!mime ||
         GENERIC_MIME_TYPES.has(mime) ||
         mime === "text/plain" ||
+        ((kind === "docx" || kind === "xlsx" || kind === "pptx") &&
+          (mime === "application/x-ole-storage" || mime === "application/cdfv2")) ||
         (kind === "ipynb" && mime === "application/json")) &&
       file.name.toLowerCase().endsWith(`.${kind}`)
     )
@@ -171,19 +204,33 @@ export function officePreviewKind(file: {
   return null;
 }
 
+// Hermes lacks the legacy decoders, so mobile installs a TextDecoder polyfill; any other runtime
+// without them keeps the UTF-8-only error.
+function decodeBoundedText(bounded: Uint8Array, truncated: boolean) {
+  // `stream` drops a multi-byte character the byte cap cut in half instead of failing on it.
+  const decode = (encoding: "utf-8" | LegacyTextEncoding) =>
+    new TextDecoder(encoding, { fatal: true }).decode(bounded, { stream: truncated });
+  try {
+    return decode("utf-8");
+  } catch {}
+  try {
+    const detector = createLegacyTextEncodingDetector();
+    detector.push(bounded);
+    return decode(detector.encoding());
+  } catch {
+    return null;
+  }
+}
+
 export function decodeFilePreviewText(bytes: Uint8Array, truncated = false) {
   const bounded = bytes.subarray(0, FILE_TEXT_PREVIEW_MAX_BYTES);
   if (bounded.some((byte) => byte === 0))
     throw new Error("This file contains binary data and cannot be shown as text.");
-  const decoder = new TextDecoder("utf-8", { fatal: true });
-  try {
-    return {
-      text: decoder.decode(bounded, { stream: truncated || bytes.length > bounded.length }),
-      truncated: truncated || bytes.length > bounded.length,
-    };
-  } catch {
+  const isTruncated = truncated || bytes.length > bounded.length;
+  const text = decodeBoundedText(bounded, isTruncated);
+  if (text === null)
     throw new Error("This file is not UTF-8 text. Open it in another app to view its contents.");
-  }
+  return { text, truncated: isTruncated };
 }
 
 export const WORKSPACE_BROWSER_PREVIEW_EXTENSIONS = [".htm", ".html", ".pdf"] as const;

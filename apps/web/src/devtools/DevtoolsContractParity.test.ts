@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Parity tests read real DevDeck snapshot fixtures and source files on disk.
+// oxlint-disable effecttsgo/node-builtin-import -- Parity tests read real DevDeck snapshot fixtures and source files on disk.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import { describe, expect, it } from "vite-plus/test";

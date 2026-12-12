@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Symlink/hardlink-safe live step log creation and head+tail bounded output retention.
+// oxlint-disable effecttsgo/node-builtin-import -- Symlink/hardlink-safe live step log creation and head+tail bounded output retention.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 

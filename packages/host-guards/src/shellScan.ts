@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off extendsNativeError:off - Standalone Node CLI shell segment scanner and nesting guard.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/extends-native-error -- Standalone Node CLI shell segment scanner and nesting guard.
 import * as NodePath from "node:path";
 
 import {

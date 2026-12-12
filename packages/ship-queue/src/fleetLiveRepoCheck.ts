@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalTimers:off - One registered repo's live fleet check: `playbook check fleet --trigger full` at origin's default branch, in a detached tree of its own.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-timers -- One registered repo's live fleet check: `playbook check fleet --trigger full` at origin's default branch, in a detached tree of its own.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 

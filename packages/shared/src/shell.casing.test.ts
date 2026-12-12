@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- The spawn resolver reads through node:fs.
+// oxlint-disable effecttsgo/node-builtin-import -- The spawn resolver reads through node:fs.
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it as effectIt } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -27,7 +27,7 @@ const cases = [
   { command: "kiro", entries: { [KELVIN_KIRO]: "File" }, expected: null },
 ] as const;
 // A fixed mtime keeps the listing current for the whole lookup.
-// @effect-diagnostics-next-line globalDate:off
+// oxlint-disable-next-line effecttsgo/global-date
 const MTIME = Option.some(new Date(0));
 const directoryFor = (testCase: (typeof cases)[number]) => `C:\\cased-${cases.indexOf(testCase)}`;
 

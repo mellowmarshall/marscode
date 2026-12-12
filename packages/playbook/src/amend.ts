@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Reads and, once approved, writes PLAYBOOK.md in the real worktree.
+// oxlint-disable effecttsgo/node-builtin-import -- Reads and, once approved, writes PLAYBOOK.md in the real worktree.
 /**
  * `playbook amend <file> [text-file]`: an amended PLAYBOOK.md must stay whole, and its diff
  * is the owner's call: a `playbook-amend` guard bundle, printed (collect) or sent to the broker.

@@ -7,6 +7,13 @@ export default defineConfig({
   test: { testTimeout: 60_000 },
   run: {
     tasks: {
+      build: {
+        command:
+          "node scripts/stage-install-scripts.mjs && astro build && node scripts/copy-docs.mjs",
+        dependsOn: ["@t3tools/docs#build"],
+        // Vite+ passes a cached task only the env it lists. stats.ts reads both.
+        cache: { env: ["T3CODE_GITHUB_STARS"], untrackedEnv: ["GITHUB_TOKEN"] },
+      },
       // Astro writes .astro/*.d.ts under its root, so the check runs on a scratch copy
       // (scripts/typecheck.mjs). `astro dev` and `astro build` still write .astro here,
       // which is not an input to the check.

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off
+// oxlint-disable effecttsgo/node-builtin-import -- intentional boundary outside Effect runtime
 import * as NodeCrypto from "node:crypto";
 
 import type { StorageManifest } from "../StorageManifest.ts";

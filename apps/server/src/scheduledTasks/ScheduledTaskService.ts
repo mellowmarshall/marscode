@@ -56,7 +56,10 @@ import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as Metrics from "../observability/Metrics.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
-import { OrchestratorDispatchError } from "../orchestration-v2/Orchestrator.ts";
+import {
+  OrchestratorDispatchError,
+  OrchestratorThreadMovedError,
+} from "../orchestration-v2/Orchestrator.ts";
 import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingErrors.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
@@ -87,14 +90,20 @@ import {
 } from "./webhookDedupe.ts";
 import { describeFailedWebhookFilter, findFailedWebhookFilter } from "./webhookFilter.ts";
 import { constantTimeEquals, verifyWebhookSignature } from "./webhookVerification.ts";
+import { withLocalTracing } from "@t3tools/shared/relayTracing";
 import { routineSpan } from "@t3tools/shared/observability";
 
 export const WEBHOOK_ROUTE_PREFIX = "/api/hooks";
+
+/** The task a create carrying this idempotency key writes, and rewrites when the key is replayed. */
+export const scheduledTaskIdForCommand = (commandId: CommandId) =>
+  ScheduledTaskId.make(`scheduled-task:${commandId}`);
 const directRunFireKey = (taskId: ScheduledTaskId, startedAt: DateTime.DateTime, trigger: string) =>
   `${taskId}:${DateTime.toEpochMillis(startedAt)}:${trigger}`;
 const isScheduledTaskError = Schema.is(ScheduledTaskError);
 const isOrchestratorDispatchError = Schema.is(OrchestratorDispatchError);
 const isThreadLaunchError = Schema.is(ThreadLaunchService.ThreadLaunchError);
+const isOrchestratorThreadMovedError = Schema.is(OrchestratorThreadMovedError);
 const PROMPT_TOO_LONG = "The filled-in prompt is too long.";
 const GATE_TIMEOUT = "60 seconds";
 const WEBHOOK_DELIVERY_RETENTION = 50;
@@ -412,6 +421,12 @@ function dispatchErrorMessage(cause: Cause.Cause<unknown>): string {
   return errorMessage(failure);
 }
 
+/** A thread that moved to another environment refuses every later run here too. */
+function threadMovedAway(cause: Cause.Cause<unknown>): boolean {
+  const failure = Cause.squash(cause);
+  return isOrchestratorThreadMovedError(failure) && failure.state === "departed";
+}
+
 function webhookPath(taskId: string, token: string): string {
   return `${WEBHOOK_ROUTE_PREFIX}/${encodeURIComponent(taskId)}/${token}`;
 }
@@ -523,6 +538,20 @@ export const layer = Layer.effect(
     const readWebhookOrigin = yield* ScheduledTaskWebhookOrigin;
     const managedPolicy = yield* ManagedPolicy.ManagedPolicy;
     const processRunner = yield* Effect.serviceOption(ProcessRunner.ProcessRunner);
+    // A folder that is not a Git repository, Scratch included, cannot hold a worktree.
+    // Checked at fire time too: rows saved before this fallback, or whose folder has
+    // since stopped being a repository, still carry a worktree strategy. Selected tracked
+    // repositories get worktrees whether or not the project folder is a repository.
+    const resolveWorkspaceStrategy = Effect.fn("ScheduledTaskService.resolveWorkspaceStrategy")(
+      function* (projectId: ProjectId, strategy: ScheduledTask["workspaceStrategy"]) {
+        return strategy.type === "worktree" &&
+          ((yield* managedFolders.isScratchProject(projectId)) ||
+            ((strategy.repositories ?? []).length === 0 &&
+              (yield* threadLaunch.isNonGitProject(projectId))))
+          ? ({ type: "root" } as const)
+          : strategy;
+      },
+    );
     const webhookPolicyOrganization = ManagedPolicy.deniedBy(managedPolicy, "webhookTasks");
     // Existing webhook tasks stay stored but report why they do not run.
     const webhookPolicyBlock =
@@ -772,7 +801,6 @@ export const layer = Layer.effect(
           runtime_mode = excluded.runtime_mode,
           interaction_mode = excluded.interaction_mode,
           gate_script = excluded.gate_script,
-          creation_source = excluded.creation_source,
           updated_at = excluded.updated_at,
           -- Keep a next_run_at that a finishing run moved during this save, unless
           -- another edit changed the schedule or enabled state meanwhile.
@@ -828,7 +856,9 @@ export const layer = Layer.effect(
             last_run_at = ${startedAtIso},
             last_run_webhook_delivery_id = ${webhookDeliveryId ?? null},
             last_run_status = 'running',
-            last_run_error = NULL
+            last_run_error = NULL,
+            pending_outcome_thread_id = NULL,
+            pending_outcome_message_id = NULL
         WHERE task_id = ${id}
         RETURNING task_id
       `.pipe(
@@ -847,13 +877,21 @@ export const layer = Layer.effect(
       readonly status: "succeeded" | "failed";
       readonly error: string | null;
       readonly startedAtIso: string;
+      readonly disable: boolean;
+      readonly pendingOutcome: {
+        readonly threadId: ThreadId;
+        readonly messageId: MessageId;
+      } | null;
     }) =>
       sql`
         UPDATE scheduled_tasks
         SET updated_at = ${input.completedAtIso},
+            ${input.disable ? sql`enabled = 0,` : sql``}
             next_run_at = ${input.nextRunAtIso},
             last_run_status = ${input.status},
             last_run_error = ${input.error},
+            pending_outcome_thread_id = ${input.pendingOutcome?.threadId ?? null},
+            pending_outcome_message_id = ${input.pendingOutcome?.messageId ?? null},
             run_count = run_count + 1
         WHERE task_id = ${input.id}
           AND last_run_status = 'running'
@@ -905,18 +943,25 @@ export const layer = Layer.effect(
         ),
     );
 
-    // Reads every run row but only the candidate runs' messages, so the cost per
-    // due interval tracks the thread's run count, not its transcript.
+    // Reads only queued runs (and, for fresh-session tasks, any runs awaiting background work)
+    // plus their messages, so the cost per due interval stays bounded regardless of run history.
     const unfinishedOccurrence = Effect.fn("ScheduledTaskService.unfinishedOccurrence")(function* (
       taskId: ScheduledTaskId,
       threadId: ThreadId,
       freshSession: boolean,
     ) {
-      const { runs, providerThreads } = yield* threadManagement.getThreadRecords(threadId, [
-        "runs",
-        "providerThreads",
-      ]);
-      const queued = runs.filter((run) => run.status === "queued");
+      const { runs: queuedRuns, providerThreads } = freshSession
+        ? yield* threadManagement.getThreadRecords(threadId, ["runs", "providerThreads"], {
+            runStatuses: ["queued"],
+            providerThreadsWithPendingBackgroundTasksOnly: true,
+          })
+        : {
+            ...(yield* threadManagement.getThreadRecords(threadId, ["runs"], {
+              runStatuses: ["queued"],
+            })),
+            providerThreads: [],
+          };
+      const queued = queuedRuns.filter((run) => run.status === "queued");
       // A fresh session leaves the previous one alive, so an occurrence still waiting on its
       // background work would resume beside the next one.
       const awaitingRunIds = new Set(
@@ -930,7 +975,12 @@ export const layer = Layer.effect(
             )
           : [],
       );
-      const awaiting = runs.filter((run) => awaitingRunIds.has(run.id));
+      const awaiting =
+        awaitingRunIds.size === 0
+          ? []
+          : (yield* threadManagement.getThreadRecords(threadId, ["runs"], {
+              runIds: [...awaitingRunIds],
+            })).runs.filter((run) => awaitingRunIds.has(run.id));
       if (queued.length === 0 && awaiting.length === 0) return null;
       const candidateMessageIds = new Set([...queued, ...awaiting].map((run) => run.userMessageId));
       const { messages } = yield* threadManagement.getThreadRecords(threadId, ["messages"], {
@@ -970,28 +1020,37 @@ export const layer = Layer.effect(
       ),
     );
 
-    // A dispatch is recorded once the message is accepted; the provider can still
-    // reject the turn after that, so follow the run and record its failure. A one-time
-    // task whose turn completed at or after its runAt is spent, so it is removed; its
-    // thread stays. A paused task always has a NULL next_run_at, so that alone proves nothing.
+    // A dispatch is recorded once accepted; the turn can still fail, so follow it (from the
+    // pending_outcome columns again after a restart). A one-time task whose turn completed at
+    // or after its runAt is spent, so it is removed; its thread stays. A paused task always
+    // has a NULL next_run_at, so that alone proves nothing.
     const recordRunOutcome = Effect.fn("ScheduledTaskService.recordRunOutcome")(function* (
       taskId: ScheduledTaskId,
       startedAtIso: string,
       threadId: ThreadId,
       messageId: MessageId,
     ) {
+      const finished = sql`
+        UPDATE scheduled_tasks
+        SET pending_outcome_thread_id = NULL, pending_outcome_message_id = NULL
+        WHERE task_id = ${taskId} AND pending_outcome_message_id = ${messageId}
+      `;
       const shell = yield* threadManagement.getThreadShell(threadId);
-      if (shell === null) return;
+      if (shell === null) return yield* finished;
       const thread = { projectId: shell.projectId, threadId };
-      const { runs } = yield* threadManagement.getProjectThreadRecords(thread, ["runs"]);
-      const dispatched = runs.find((run) => run.userMessageId === messageId);
-      if (dispatched === undefined) return;
+      const {
+        runs: [dispatched],
+      } = yield* threadManagement.getProjectThreadRecords(thread, ["runs"], {
+        scheduledRunMessageId: messageId,
+      });
+      if (dispatched === undefined) return yield* finished;
       const { run } = yield* threadManagement.waitForThread({
         ...thread,
         runId: dispatched.id,
         timeoutMs: RUN_OUTCOME_WAIT_MS,
       });
-      if (run === null || !ThreadManagementService.isTerminalRunStatus(run.status)) return;
+      if (run === null) return yield* finished;
+      if (!ThreadManagementService.isTerminalRunStatus(run.status)) return;
       const clearHeldWarning = () =>
         sql`
           UPDATE scheduled_tasks
@@ -1011,7 +1070,7 @@ export const layer = Layer.effect(
           RETURNING task_id
         `;
         if (cleared.length > 0 || removed.length > 0) yield* notifyChanged;
-        return;
+        return yield* finished;
       }
       // Only the run's failed errors feed latestRootProviderFailure; a long-lived task
       // thread holds tens of thousands of items.
@@ -1032,7 +1091,7 @@ export const layer = Layer.effect(
           const cleared = yield* clearHeldWarning();
           if (cleared.length > 0) yield* notifyChanged;
         }
-        return;
+        return yield* finished;
       }
       const error =
         latestRootProviderFailure(run, turnItems)?.message ?? UNSUCCESSFUL_RUN_ERRORS[run.status];
@@ -1045,7 +1104,22 @@ export const layer = Layer.effect(
         RETURNING task_id
       `;
       if (updated.length > 0) yield* notifyChanged;
+      yield* finished;
     });
+
+    const watchRunOutcome = (
+      taskId: ScheduledTaskId,
+      startedAtIso: string,
+      threadId: ThreadId,
+      messageId: MessageId,
+    ) =>
+      recordRunOutcome(taskId, startedAtIso, threadId, messageId).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Could not record scheduled run outcome", { taskId, cause }),
+        ),
+        Effect.forkIn(serviceScope),
+        Effect.asVoid,
+      );
 
     // Passed: exit 0. Skipped: any other exit. A string: the command could not finish.
     const checkGate = Effect.fn("ScheduledTaskService.checkGate")(function* (
@@ -1159,11 +1233,9 @@ export const layer = Layer.effect(
         }
         // A thread that stays busy would otherwise collect one copy of the
         // prompt per interval. A failed read falls through to the normal send.
-        if (
-          trigger === "scheduled" &&
-          active.schedule.type !== "once" &&
-          active.threadId !== null
-        ) {
+        const checksQueuedRun =
+          trigger === "scheduled" && active.schedule.type !== "once" && active.threadId !== null;
+        if (checksQueuedRun && active.threadId !== null) {
           const occurrence = yield* unfinishedOccurrence(
             active.id,
             ThreadId.make(active.threadId),
@@ -1193,10 +1265,13 @@ export const layer = Layer.effect(
             );
             return { task: active, threadId: null, dispatchFailed: false };
           }
-          // An edit while the script ran wins; the next poll checks the saved task.
-          if ((yield* findTask(active.id))?.updatedAt !== active.updatedAt) {
-            return { task: active, threadId: null, dispatchFailed: false };
-          }
+        }
+        // A pause or edit while the checks above awaited wins; the next poll reads the saved task.
+        if (
+          (checksQueuedRun || (trigger === "scheduled" && active.gateScript !== undefined)) &&
+          (yield* findTask(active.id))?.updatedAt !== active.updatedAt
+        ) {
+          return { task: active, threadId: null, dispatchFailed: false };
         }
         // Reject queued deliveries after pause, same-id recreation or trigger changes.
         if (webhook !== undefined) {
@@ -1281,31 +1356,32 @@ export const layer = Layer.effect(
         const result =
           active.threadId === null
             ? yield* Effect.exit(
-                threadLaunch
-                  .launch({
-                    commandId,
-                    projectId: active.projectId,
-                    title: active.title,
-                    titleRenamed: true,
-                    modelSelection: active.modelSelection,
-                    runtimeMode: active.runtimeMode,
-                    interactionMode: active.interactionMode,
-                    workspaceStrategy: active.workspaceStrategy,
-                    initialMessage: {
-                      messageId,
-                      scheduledTaskId: active.id,
-                      text: prompt,
-                      attachments: [],
-                    },
-                    createdBy: active.createdBy,
-                    creationSource: active.creationSource,
-                  })
-                  .pipe(
-                    Effect.map((launched) => launched.threadId),
-                    Effect.tap((threadId) =>
-                      threadMode === "new_thread" ? Effect.void : bindThread(active, threadId),
-                    ),
+                resolveWorkspaceStrategy(active.projectId, active.workspaceStrategy).pipe(
+                  Effect.flatMap((workspaceStrategy) =>
+                    threadLaunch.launch({
+                      commandId,
+                      projectId: active.projectId,
+                      title: active.title,
+                      titleRenamed: true,
+                      modelSelection: active.modelSelection,
+                      runtimeMode: active.runtimeMode,
+                      interactionMode: active.interactionMode,
+                      workspaceStrategy,
+                      initialMessage: {
+                        messageId,
+                        scheduledTaskId: active.id,
+                        text: prompt,
+                        attachments: [],
+                      },
+                      createdBy: active.createdBy,
+                      creationSource: active.creationSource,
+                    }),
                   ),
+                  Effect.map((launched) => launched.threadId),
+                  Effect.tap((threadId) =>
+                    threadMode === "new_thread" ? Effect.void : bindThread(active, threadId),
+                  ),
+                ),
               )
             : yield* Effect.exit(
                 // The stored selection only seeds fresh threads. A bound run
@@ -1321,6 +1397,7 @@ export const layer = Layer.effect(
         const lastRunStatus = runSucceeded ? ("succeeded" as const) : ("failed" as const);
         const lastRunError = runSucceeded ? null : dispatchErrorMessage(result.cause);
         const threadId = runSucceeded ? result.value : null;
+        const moved = result._tag === "Failure" && threadMovedAway(result.cause);
         // One transaction, so an edit cannot land between reading the schedule and
         // writing the next run computed from it. The origin is read first: it reads
         // files, and the transaction holds SQLite's writer lock.
@@ -1329,11 +1406,16 @@ export const layer = Layer.effect(
           const [row] = yield* getRows(task.id);
           const current = row === undefined ? null : yield* decodeRow(row, origin);
           const scheduleSource = current ?? task;
+          // A save that pointed the task at another thread mid-run is not refused by this move.
+          const movedOff = moved && scheduleSource.threadId === active.threadId;
           const completed: ScheduledTask = {
             ...scheduleSource,
+            enabled: scheduleSource.enabled && !movedOff,
             updatedAt: iso(completedAt),
             lastRunAt: startedAtIso,
-            nextRunAt: nextRunAfterRun({ ...scheduleSource, lastRunAt: startedAtIso }, completedAt),
+            nextRunAt: movedOff
+              ? null
+              : nextRunAfterRun({ ...scheduleSource, lastRunAt: startedAtIso }, completedAt),
             lastRunStatus,
             lastRunError,
             runCount: scheduleSource.runCount + 1,
@@ -1349,6 +1431,8 @@ export const layer = Layer.effect(
             status: lastRunStatus,
             error: lastRunError,
             startedAtIso,
+            disable: movedOff,
+            pendingOutcome: threadId === null ? null : { threadId, messageId },
           });
           let written = false;
           if (webhook === undefined) written = yield* completion;
@@ -1382,15 +1466,7 @@ export const layer = Layer.effect(
           );
         if (written) yield* notifyChanged;
         if (written && threadId !== null) {
-          yield* recordRunOutcome(active.id, startedAtIso, threadId, messageId).pipe(
-            Effect.catchCause((cause) =>
-              Effect.logWarning("Could not record scheduled run outcome", {
-                taskId: active.id,
-                cause,
-              }),
-            ),
-            Effect.forkIn(serviceScope),
-          );
+          yield* watchRunOutcome(active.id, startedAtIso, threadId, messageId);
         }
         // The stored row can belong to a replacement, so report this dispatch separately.
         return { task: recorded, threadId, dispatchFailed: !runSucceeded };
@@ -1619,6 +1695,35 @@ export const layer = Layer.effect(
       ),
     );
 
+    // Resume outcome watches for turns a restart left unfinished.
+    yield* sql<{
+      task_id: ScheduledTaskId;
+      last_run_at: string;
+      pending_outcome_thread_id: ThreadId;
+      pending_outcome_message_id: MessageId;
+    }>`
+      SELECT task_id, last_run_at, pending_outcome_thread_id, pending_outcome_message_id
+      FROM scheduled_tasks
+      WHERE pending_outcome_message_id IS NOT NULL AND last_run_at IS NOT NULL
+    `.pipe(
+      Effect.flatMap((rows) =>
+        Effect.forEach(
+          rows,
+          (row) =>
+            watchRunOutcome(
+              row.task_id,
+              row.last_run_at,
+              row.pending_outcome_thread_id,
+              row.pending_outcome_message_id,
+            ),
+          { discard: true },
+        ),
+      ),
+      Effect.catch((cause) =>
+        Effect.logWarning("Could not resume scheduled run outcome watches", { cause }),
+      ),
+    );
+
     yield* scheduler.register("scheduled-tasks", runDueTasks());
 
     const list: ScheduledTaskService["Service"]["list"] = () =>
@@ -1689,9 +1794,9 @@ export const layer = Layer.effect(
           : null;
       const id =
         input.id ??
-        ScheduledTaskId.make(
-          input.commandId ? `scheduled-task:${input.commandId}` : `scheduled-task:${uuid}`,
-        );
+        (input.commandId
+          ? scheduledTaskIdForCommand(input.commandId)
+          : ScheduledTaskId.make(`scheduled-task:${uuid}`));
       // Look up by the *resolved* id so idempotent creates (commandId replays)
       // keep their run history, and so real load failures propagate instead
       // of silently resetting an existing row.
@@ -1752,49 +1857,43 @@ export const layer = Layer.effect(
           : input.schedule.type === "once"
             ? { type: "once", runAt: iso(DateTime.makeUnsafe(input.schedule.runAt)) }
             : input.schedule;
-      const webhook =
-        input.schedule.type === "webhook"
-          ? yield* Effect.gen(function* () {
-              const existing = existingTask === null ? null : yield* findWebhookCredentials(id);
-              const token = existing?.token ?? (yield* newWebhookToken);
-              const signature = input.schedule.type === "webhook" ? input.schedule.signature : null;
-              // A secretRef is a value the user entered for an agent; this
-              // save consumes it, so it cannot be used again. A replay of a
-              // save that already used it keeps the secret that save stored.
-              const replay = input.commandId !== undefined && existing?.secret != null;
-              const fromRef =
-                signature?.secretRef === undefined
-                  ? undefined
-                  : yield* secretRequests
-                      .consume({ ref: signature.secretRef, projectId: input.projectId })
-                      .pipe(
-                        Effect.catch((error) =>
-                          replay
-                            ? Effect.void
-                            : Effect.fail(taskError(error.message, { taskId: id })),
-                        ),
-                      );
-              // A ref, when given, is the only source: a plain secret sent
-              // alongside it must not replace what a replayed save stored.
-              const provided = signature?.secretRef === undefined ? signature?.secret : fromRef;
-              const secret = signature == null ? null : (provided ?? existing?.secret ?? null);
-              const secretChanged =
-                signature == null || provided !== undefined || existing === null;
-              if (signature != null && secret === null) {
-                return yield* taskError("A webhook signature check needs a signing secret.", {
-                  taskId: id,
-                });
-              }
-              return { token, secret, secretChanged };
-            })
-          : { token: null, secret: null, secretChanged: true };
-      // A folder that is not a Git repository, Scratch included, cannot hold a worktree.
-      const workspaceStrategy: ScheduledTask["workspaceStrategy"] =
-        input.workspaceStrategy.type === "worktree" &&
-        ((yield* managedFolders.isScratchProject(input.projectId)) ||
-          (yield* threadLaunch.isNonGitProject(input.projectId)))
-          ? { type: "root" }
-          : input.workspaceStrategy;
+      let webhook;
+      if (input.schedule.type === "webhook") {
+        const existing = existingTask === null ? null : yield* findWebhookCredentials(id);
+        const token = existing?.token ?? (yield* newWebhookToken);
+        const signature = input.schedule.type === "webhook" ? input.schedule.signature : null;
+        // A secretRef is a value the user entered for an agent; this
+        // save consumes it, so it cannot be used again. A replay of a
+        // save that already used it keeps the secret that save stored.
+        const replay = input.commandId !== undefined && existing?.secret != null;
+        const fromRef =
+          signature?.secretRef === undefined
+            ? undefined
+            : yield* secretRequests
+                .consume({ ref: signature.secretRef, projectId: input.projectId })
+                .pipe(
+                  Effect.catch((error) =>
+                    replay ? Effect.void : Effect.fail(taskError(error.message, { taskId: id })),
+                  ),
+                );
+        // A ref, when given, is the only source: a plain secret sent
+        // alongside it must not replace what a replayed save stored.
+        const provided = signature?.secretRef === undefined ? signature?.secret : fromRef;
+        const secret = signature == null ? null : (provided ?? existing?.secret ?? null);
+        const secretChanged = signature == null || provided !== undefined || existing === null;
+        if (signature != null && secret === null) {
+          return yield* taskError("A webhook signature check needs a signing secret.", {
+            taskId: id,
+          });
+        }
+        webhook = { token, secret, secretChanged };
+      } else {
+        webhook = { token: null, secret: null, secretChanged: true };
+      }
+      const workspaceStrategy = yield* resolveWorkspaceStrategy(
+        input.projectId,
+        input.workspaceStrategy,
+      );
       const scheduleUnchanged =
         existingTask !== null &&
         existingTask.enabled === input.enabled &&
@@ -2761,6 +2860,9 @@ export const layer = Layer.effect(
           yield* runWebhookDelivery(task, deliveryId, rendered.prompt).pipe(
             permit.withPermits(1),
             Effect.ensuring(release),
+            // A relay-delivered webhook is traced to the relay; the run it starts is local work
+            // whose spans carry workspace paths.
+            withLocalTracing,
             Effect.forkIn(serviceScope),
           );
           // Dispatch owns the accepted delivery now; retries must keep its claim.

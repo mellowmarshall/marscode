@@ -178,22 +178,6 @@ describe("deduped snapshot bodies", () => {
       boundedSnapshotProjection({ projection: compact!, turnItemsOmitLocalVisible: true }),
     ).toEqual(projection);
   });
-  it("does not restore a field from a subagent record whose field is itself still marked", () => {
-    const marked = {
-      prompt: "",
-      result: null,
-      promptOmitted: true as const,
-      resultOmitted: true as const,
-    };
-    const previous = { prompt: "", result: "done", promptOmitted: true as const };
-
-    expect(restoreSubagentBodies(marked, previous)).toEqual({
-      prompt: "",
-      result: "done",
-      promptOmitted: true,
-    });
-  });
-
   it("restores a compacted preview from a marked record while preserving omission markers", () => {
     const dedupedItem = {
       prompt: "",

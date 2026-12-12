@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalTimers:off - Node child-process runner for the headless CLI's process port.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-timers -- Node child-process runner for the headless CLI's process port.
 import * as NodeChildProcess from "node:child_process";
 
 import { runSupervisedSpawn } from "./ciCerno.ts";

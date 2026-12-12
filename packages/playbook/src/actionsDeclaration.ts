@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Reads playbook.json and runs bash's ERE check, as the original playbook does.
+// oxlint-disable effecttsgo/node-builtin-import -- Reads playbook.json and runs bash's ERE check, as the original playbook does.
 /**
  * playbook.json as the original playbook reads it for `actions`: its loader, retired keys and
  * settings, and closed-field validator over schema/original-playbook.schema.json (the original's

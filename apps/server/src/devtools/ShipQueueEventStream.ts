@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalTimers:off - Live Ship Queue status, cancellation, and fs.watch-backed SSE stream.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-timers -- Live Ship Queue status, cancellation, and fs.watch-backed SSE stream.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

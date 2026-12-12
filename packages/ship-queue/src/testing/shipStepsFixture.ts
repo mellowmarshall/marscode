@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - A sample repo with a bare remote, a fake forge, and a queue root for declared-step tests.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- A sample repo with a bare remote, a fake forge, and a queue root for declared-step tests.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";

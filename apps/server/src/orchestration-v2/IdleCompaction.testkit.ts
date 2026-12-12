@@ -19,7 +19,7 @@ export const at = (offset = 0) => DateTime.makeUnsafe(NOW_MS + offset);
 export const threadId = ThreadId.make("idle-thread");
 export const runId = RunId.make("run-1");
 const instanceId = ProviderInstanceId.make("claudeAgent");
-export const providerThreadId = ProviderThreadId.make("provider-thread");
+const providerThreadId = ProviderThreadId.make("provider-thread");
 export const modelSelection = { instanceId, model: "claude-opus-5-5" };
 
 export function records(

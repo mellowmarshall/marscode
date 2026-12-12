@@ -99,7 +99,6 @@ import {
   SelectValue,
 } from "../ui/select";
 import { Switch } from "../ui/switch";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import {
   getClientSettings,
   persistClientSettingsUpdate,
@@ -117,9 +116,11 @@ import {
 } from "./settingsLayout";
 import { useSearchableSetting } from "./settingsSearch";
 import { AdvancedSettings } from "./AdvancedSettings";
+import { commitNumberFieldOnEnter } from "./commitNumberFieldOnEnter";
 import { useSettingsScope } from "./SettingsScopeContext";
 import { BrowserImportWizard, type WizardTarget } from "./BrowserImportWizard";
 import type { ImportOutcome } from "./browserImportWizard.logic";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 const FILL_VALUE = "fill";
 const RESPONSIVE_VALUE = "responsive";
@@ -188,7 +189,7 @@ class ProfileLimitReachedError extends Schema.TaggedError<ProfileLimitReachedErr
 
 const isProfileLimitReachedError = Schema.is(ProfileLimitReachedError);
 
-export const importFailureReason = (cause: unknown): BrowserImportFailureReason => {
+const importFailureReason = (cause: unknown): BrowserImportFailureReason => {
   const message = String((cause as { message?: unknown } | undefined)?.message ?? "");
   return (
     BrowserImportFailureReason.literals.find((reason) => message.includes(`failed: ${reason}.`)) ??
@@ -200,7 +201,7 @@ export const importFailureReason = (cause: unknown): BrowserImportFailureReason 
  * The desktop's refusal when the machine's managed policy forbids cookie import. IPC wraps the
  * message in its own prefixes, so the sentence is matched on the contract's wording.
  */
-export const importPolicyRefusal = (cause: unknown): string | undefined => {
+const importPolicyRefusal = (cause: unknown): string | undefined => {
   const message = String((cause as { message?: unknown } | undefined)?.message ?? "");
   return (
     /The managed policy at .* importing browser cookies is not allowed\./u.exec(message)?.[0] ??
@@ -442,7 +443,10 @@ function BrowserViewportSetting({ disabled }: { readonly disabled: boolean }) {
                 onValueCommitted={(value) => commitDimension("width", value)}
               >
                 <NumberFieldGroup>
-                  <NumberFieldInput aria-label={gt`Default viewport width`} />
+                  <NumberFieldInput
+                    aria-label={gt`Default viewport width`}
+                    onKeyDown={commitNumberFieldOnEnter}
+                  />
                 </NumberFieldGroup>
               </NumberField>
               <span className="text-xs text-muted-foreground">×</span>
@@ -457,33 +461,36 @@ function BrowserViewportSetting({ disabled }: { readonly disabled: boolean }) {
                 onValueCommitted={(value) => commitDimension("height", value)}
               >
                 <NumberFieldGroup>
-                  <NumberFieldInput aria-label={gt`Default viewport height`} />
+                  <NumberFieldInput
+                    aria-label={gt`Default viewport height`}
+                    onKeyDown={commitNumberFieldOnEnter}
+                  />
                 </NumberFieldGroup>
               </NumberField>
-              <Tooltip>
-                <TooltipTrigger
-                  render={
-                    <Button
-                      size="icon-sm"
-                      variant="ghost-muted"
-                      disabled={disabled}
-                      aria-label={
-                        presentedSize.height >= presentedSize.width
-                          ? gt`Rotate to landscape`
-                          : gt`Rotate to portrait`
-                      }
-                      onClick={() =>
-                        updateSettings({ browserDefaultViewport: rotateViewport(sized) })
-                      }
-                    >
-                      <ScreenRotationIcon />
-                    </Button>
-                  }
-                />
-                <TooltipPopup side="top">
-                  <T>Rotate</T>
-                </TooltipPopup>
-              </Tooltip>
+              <SharedTooltipTrigger
+                render={
+                  <Button
+                    size="icon-sm"
+                    variant="ghost-muted"
+                    disabled={disabled}
+                    aria-label={
+                      presentedSize.height >= presentedSize.width
+                        ? gt`Rotate to landscape`
+                        : gt`Rotate to portrait`
+                    }
+                    onClick={() =>
+                      updateSettings({ browserDefaultViewport: rotateViewport(sized) })
+                    }
+                  >
+                    <ScreenRotationIcon />
+                  </Button>
+                }
+                label={
+                  <>
+                    <T>Rotate</T>
+                  </>
+                }
+              />
             </div>
           ) : null}
         </div>
@@ -1135,7 +1142,7 @@ function BrowserAutoShowFloatingPreviewSetting({ disabled }: { readonly disabled
     <SettingsRow
       {...searchableSetting("browser-auto-show-floating-preview")}
       devicePreference
-      description={gt`Show the floating preview when an agent opens a browser or device unless the agent says otherwise.`}
+      description={gt`Show the floating preview when an agent opens a browser or device unless the agent says otherwise, and when you close the right panel.`}
       resetAction={
         !disabled && autoShow !== DEFAULT_BROWSER_AUTO_SHOW_FLOATING_PREVIEW ? (
           <SettingResetButton

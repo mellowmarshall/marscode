@@ -43,7 +43,7 @@ fail() {
 # ANSI stays on stderr, so `curl ... | sh` still gets progress.
 interactive=false
 if [ -t 2 ] && [ "${TERM:-}" != dumb ]; then interactive=true; fi
-reset= bold= muted= accent= green=
+reset='' bold='' muted='' accent='' green=''
 if "$interactive" && [ -z "${NO_COLOR:-}" ]; then
   reset="$(printf '\033[0m')"; bold="$(printf '\033[1m')"
   muted="$(printf '\033[2m')"; accent="$(printf '\033[94m')"; green="$(printf '\033[32m')"
@@ -263,7 +263,7 @@ else
   rm -rf "$target_dir"
   mv "$staging" "$target_dir"
   # When a concurrent install published first, mv moved this copy inside it; keep only theirs.
-  rm -rf "${target_dir}/${staging##*/}"
+  rm -rf "${target_dir:?}/${staging##*/}"
   trap - EXIT
 fi
 
@@ -362,6 +362,7 @@ read_from() {
 path_command=
 path_rest="$bin_dir"
 path_prefix=
+# shellcheck disable=SC2016
 case "$bin_dir" in "$HOME"/*) path_rest="${bin_dir#"$HOME"}" path_prefix='$HOME' ;; esac
 case "$path_rest" in *[!A-Za-z0-9_./-]*) path_rest= ;; esac
 if [ -n "$path_rest" ]; then
@@ -376,6 +377,7 @@ if [ -n "$path_rest" ]; then
     bash) [ "$platform" = darwin ] || path_command="printf '\\n%s\\n' '${path_line}' >> ~/.bashrc" ;;
     fish)
       # --path changes $PATH itself; fish_user_paths would go ahead of the system folders.
+      # shellcheck disable=SC2088
       config_dir="$(read_from "${XDG_CONFIG_HOME:-}" '~/.config')"
       fish_dir="${config_dir}/fish"
       [ -z "$config_dir" ] || path_command="mkdir -p ${fish_dir} && printf '\\n%s\\n' 'fish_add_path --append --path ${path_prefix}${path_rest}' >> ${fish_dir}/config.fish" ;;
@@ -386,7 +388,8 @@ fi
 first_t3="$(command -v t3 2>/dev/null | tr -s / || true)"
 case "$first_t3" in "" | "${bin_dir}/t3") first_t3= ;; esac
 if [ -n "$first_t3" ]; then
-  printf '  Another t3 at %s runs first, so run %s%s/t3%s to use this one.\n\n' "$first_t3" "$bold" "$bin_dir" "$reset"
+  shown="$(printf '%sx' "${bin_dir}/t3" | sed "s/'/'\\\\''/g")"
+  printf "  Another t3 at %s runs first, so run %s'%s'%s to use this one.\\n\\n" "$first_t3" "$bold" "${shown%x}" "$reset"
 else
   case ":${PATH}:" in
     *":${bin_dir}:"* | *":${bin_dir}/:"*) printf '  Run %st3%s to use T3 Code here, or %st3 up%s to use it from your other devices.\n\n' "$bold" "$reset" "$bold" "$reset" ;;

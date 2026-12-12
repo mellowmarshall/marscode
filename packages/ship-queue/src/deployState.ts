@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Per-repo deploy state, coalesced post-merge prompts, and prod-ahead-of-test guard.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- Per-repo deploy state, coalesced post-merge prompts, and prod-ahead-of-test guard.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 

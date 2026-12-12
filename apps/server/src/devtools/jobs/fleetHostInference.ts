@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Fleet host resolution from canonical `@t3tools/ship-queue/ciHosts`, SSH targets, wrapper scripts, and GPU hints.
+// oxlint-disable effecttsgo/node-builtin-import -- Fleet host resolution from canonical `@t3tools/ship-queue/ciHosts`, SSH targets, wrapper scripts, and GPU hints.
 import * as NodeFS from "node:fs";
 
 import {

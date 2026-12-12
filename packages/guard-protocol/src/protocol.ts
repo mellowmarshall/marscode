@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off - Shared wire schema, validation, and bundle eligibility rules for host-guard approvals.
 import {
   argvSha256,
   HEX_SHA256_RE,

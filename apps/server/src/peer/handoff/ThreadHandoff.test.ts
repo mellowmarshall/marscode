@@ -17,6 +17,7 @@ import {
   ProviderInstanceId,
   ThreadId,
 } from "@t3tools/contracts";
+import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import { expect, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
@@ -202,7 +203,16 @@ const layerOrchestration = (
         ...(holdTurn === undefined ? {} : { holdTurn }),
       }),
     ),
-    { databaseLayer: layerDatabase },
+    {
+      databaseLayer: layerDatabase,
+      continuationRequests: Layer.succeed(
+        ProviderContinuationRequests.ProviderContinuationRequests,
+        {
+          offer: () => Effect.void,
+          take: Effect.never,
+        },
+      ),
+    },
   );
   return ThreadManagement.layer.pipe(
     Layer.provide(CommandReceiptStore.layer.pipe(Layer.provide(layerDatabase))),

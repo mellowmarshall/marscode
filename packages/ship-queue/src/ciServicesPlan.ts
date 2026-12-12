@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - the project prefix hashes the repo name.
+// oxlint-disable effecttsgo/node-builtin-import -- the project prefix hashes the repo name.
 // What a job's CI services are (`ship_ci_service`, `ship_ci_env`): the compose project, files, and
 // service names the job starts, the image pins they must carry, and the tools routing asks for.
 import * as NodeCrypto from "node:crypto";

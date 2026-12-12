@@ -1,6 +1,7 @@
-// @effect-diagnostics nodeBuiltinImport:off
+// oxlint-disable effecttsgo/node-builtin-import -- the Windows cleanup child must outlive this process, and scoped ChildProcess kills children on exit
 // Windows cleanup must outlive this executable to delete its directory; scoped ChildProcess kills children on exit.
 import * as NodeChildProcess from "node:child_process";
+import * as NodePath from "node:path";
 
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Console from "effect/Console";
@@ -23,11 +24,12 @@ import {
 import { projectLocationFlags, resolveCliAuthConfig } from "./config.ts";
 import * as CliService from "./service.ts";
 import { awaitDetachedSpawn } from "../process/windowsVerbatimSpawn.ts";
+import { windowsSystem32Path } from "@t3tools/shared/windowsSystem";
 import { findWindowsShim } from "./update.ts";
 
 export class CliUninstallError extends Schema.TaggedError<CliUninstallError>()(
   "CliUninstallError",
-  { reason: Schema.String },
+  { reason: Schema.String, cause: Schema.optional(Schema.Defect()) },
 ) {
   override get message(): string {
     return this.reason;
@@ -152,19 +154,29 @@ const findUnrecordedLaunchers = Effect.fn("cli.uninstall.find_unrecorded_launche
   return owned;
 });
 
-// cmd.exe needs verbatim quoting and a literal path, with delayed expansion disabled.
-export function spawnWindowsRemoval(comspec: string, dir: string) {
+// cmd.exe needs verbatim quoting and literal paths, with delayed expansion disabled. The shell
+// starts in System32 and runs ping from there, whatever directory `t3 uninstall` was run in.
+// Detached, it has no console, so ping would open a window of its own without headless conhost.
+export function spawnWindowsRemoval(environment: NodeJS.ProcessEnv, dir: string) {
+  const ping = windowsSystem32Path(environment, "ping.exe");
+  const conhost = windowsSystem32Path(environment, "conhost.exe");
   return NodeChildProcess.spawn(
-    comspec,
+    environment["ComSpec"] ?? environment["COMSPEC"] ?? windowsSystem32Path(environment, "cmd.exe"),
     [
       "/d",
       "/v:off",
       "/s",
       "/c",
-      '"ping -n 3 127.0.0.1 >nul & rmdir /s /q "%T3_UNINSTALL_RUNTIME%""',
+      '"start "" /wait "%T3_UNINSTALL_CONHOST%" --headless "%T3_UNINSTALL_PING%" -n 3 127.0.0.1 >nul & rmdir /s /q "%T3_UNINSTALL_RUNTIME%""',
     ],
     {
-      env: { ...process.env, T3_UNINSTALL_RUNTIME: dir },
+      cwd: NodePath.win32.dirname(ping),
+      env: {
+        ...process.env,
+        T3_UNINSTALL_CONHOST: conhost,
+        T3_UNINSTALL_PING: ping,
+        T3_UNINSTALL_RUNTIME: dir,
+      },
       windowsVerbatimArguments: true,
       detached: true,
       stdio: "ignore",
@@ -304,25 +316,26 @@ const runUninstall = Effect.fn("cli.uninstall.run")(function* (input: {
       yield* Console.log(`Left ${launcher}: it no longer runs this t3.`);
       continue;
     }
-    yield* fs
-      .remove(launcher, { force: true })
-      .pipe(
-        Effect.mapError(
-          () => new CliUninstallError({ reason: `Could not remove the launcher at ${launcher}.` }),
-        ),
-      );
+    yield* fs.remove(launcher, { force: true }).pipe(
+      Effect.mapError(
+        (cause) =>
+          new CliUninstallError({
+            reason: `Could not remove the launcher at ${launcher}.`,
+            cause,
+          }),
+      ),
+    );
     yield* Console.log(`Removed ${launcher}.`);
   }
   if (plan.runtimeDir !== undefined) {
     // Windows refuses to unlink this running executable; a detached shell removes it after exit.
     if (platform === "win32") {
       const runtimeDir = plan.runtimeDir;
-      const comspec = environment["ComSpec"] ?? environment["COMSPEC"] ?? "cmd.exe";
       const notScheduled = () =>
         new CliUninstallError({
           reason: `Could not schedule removal of ${runtimeDir}. Delete it yourself once this window is closed.`,
         });
-      yield* awaitDetachedSpawn(() => spawnWindowsRemoval(comspec, runtimeDir)).pipe(
+      yield* awaitDetachedSpawn(() => spawnWindowsRemoval(environment, runtimeDir)).pipe(
         Effect.mapError(notScheduled),
       );
       yield* Console.log(`${runtimeDir} will be removed once t3 exits.`);
@@ -331,7 +344,8 @@ const runUninstall = Effect.fn("cli.uninstall.run")(function* (input: {
         .remove(plan.runtimeDir, { recursive: true, force: true })
         .pipe(
           Effect.mapError(
-            () => new CliUninstallError({ reason: `Could not remove ${plan.runtimeDir}.` }),
+            (cause) =>
+              new CliUninstallError({ reason: `Could not remove ${plan.runtimeDir}.`, cause }),
           ),
         );
       yield* Console.log(`Removed ${plan.runtimeDir}.`);

@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off - Pure wire-type definitions shared by T3 native fleet collectors.
 /**
  * Wire types compatible with DevDeck `/api/snapshot`, `/api/nodes`, SSE panels,
  * and `ship-queue/sq_route.py` (`SHIP_QUEUE_NODES`).

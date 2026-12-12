@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off globalTimers:off - `ship-queue pass`: pass records by hand (run, enter, query, report, stages, pull, outbox).
+// oxlint-disable effecttsgo/global-date, effecttsgo/global-timers -- `ship-queue pass`: pass records by hand (run, enter, query, report, stages, pull, outbox).
 import * as NodeOS from "node:os";
 
 import type { SubcommandIo } from "./cliSubcommands.ts";

@@ -2,12 +2,11 @@ import {
   backgroundWorkHoldsCompletion,
   backgroundWorkNeedsUserAction,
 } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
-import { threadPullRequestsOf } from "../threadPullRequests.ts";
+import { isThreadPullRequestDismissed, threadPullRequestsOf } from "../threadPullRequests.ts";
 import type {
   ThreadLinkedPullRequest,
   EnvironmentId,
   MessageId,
-  ModelSelection,
   OrchestrationProjectShell,
   OrchestrationV2ProviderGoal,
   OrchestrationV2RunStatus,
@@ -19,7 +18,6 @@ import type {
   ProviderDriverKind,
   ProviderInstanceId,
   RunId,
-  ServerProvider,
   ThreadId,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
@@ -27,6 +25,7 @@ import { mFallback, msg, type Msg } from "gt-i18n";
 import type { M } from "gt-i18n";
 
 import { formatSubagentDisplayTitle } from "./subagentDisplay.ts";
+import type { EnvironmentConnectionPhase } from "../connection/presentation.ts";
 
 export interface EnvironmentProject extends OrchestrationProjectShell {
   readonly environmentId: EnvironmentId;
@@ -138,6 +137,40 @@ export function threadRuntimeIsActive(runtime: ThreadStructureRuntime | null | u
   return runtime !== null && runtime !== undefined && threadRunStatusIsActive(runtime.status);
 }
 
+/** Whether the thread is at work, so its row shows its environment's connection. */
+export function threadFollowsConnection(
+  thread: Pick<EnvironmentThreadShell, "runtime"> & {
+    readonly pendingBackgroundTasks?: EnvironmentThreadShell["pendingBackgroundTasks"] | undefined;
+  },
+): boolean {
+  return (
+    threadRuntimeIsActive(thread.runtime) ||
+    (thread.runtime?.status === "idle" &&
+      backgroundWorkHoldsCompletion(thread.pendingBackgroundTasks ?? []))
+  );
+}
+
+export function resolveThreadConnectionStatus(
+  thread: Pick<EnvironmentThreadShell, "connectionPhase" | "runtime"> & {
+    readonly pendingBackgroundTasks?: EnvironmentThreadShell["pendingBackgroundTasks"] | undefined;
+  },
+): "connecting" | "reconnecting" | "offline" | null {
+  if (!threadFollowsConnection(thread)) return null;
+  switch (thread.connectionPhase) {
+    case "connecting":
+      return "connecting";
+    case "reconnecting":
+      return "reconnecting";
+    case "available":
+    case "offline":
+    case "error":
+    case "unsupported":
+      return "offline";
+    default:
+      return null;
+  }
+}
+
 export function threadRuntimeCanArchive(runtime: ThreadRuntimeSummary | null | undefined): boolean {
   if (runtime?.status === "queued") return runtime.activeRunId === null;
   return (
@@ -159,6 +192,10 @@ function threadRunStatusIsActive(status: ThreadRuntimeSummary["status"]): boolea
 
 export interface EnvironmentThreadShell {
   readonly environmentId: EnvironmentId;
+  /** Set only while `threadFollowsConnection`, so a phase change leaves idle rows as they are. */
+  readonly connectionPhase?: EnvironmentConnectionPhase | undefined;
+  /** A task it delegated to a linked environment is at work while it has no state of its own. */
+  readonly remoteWorking?: boolean | undefined;
   readonly id: ThreadId;
   readonly projectId: ProjectId;
   readonly title: string;
@@ -214,6 +251,7 @@ export interface EnvironmentThreadShell {
   readonly pinOrderKey: string | null;
   readonly activeOrderKey: string | null;
   readonly activeOrderAt?: string | null;
+  readonly group?: OrchestrationV2ThreadShell["group"];
   readonly pullRequests: ReadonlyArray<import("@t3tools/contracts").ThreadPullRequestLink>;
   readonly linkedPullRequest?: ThreadLinkedPullRequest | null;
   readonly branchPullRequest?: ThreadLinkedPullRequest | null;
@@ -259,11 +297,12 @@ export function delegatedChildIsWorking(thread: OrchestrationV2ThreadShell): boo
 // unmarked, such as a dev server, present the run's own status. The
 // server suppresses the roster while an interruptible activity run exists, so a
 // remaining roster is stronger than checkpoint-oriented waiting.
-function shellRuntime(thread: OrchestrationV2ThreadShell): ThreadRuntimeSummary | null {
+export function shellRuntime(thread: OrchestrationV2ThreadShell): ThreadRuntimeSummary | null {
   const parkAtIdle =
     backgroundWorkHoldsCompletion(thread.pendingBackgroundTasks ?? []) &&
     thread.status !== "failed";
-  if (thread.latestRunId === null && !parkAtIdle) {
+  // A provider-native subagent's work has no run; the server reports it as activity alone.
+  if (thread.latestRunId === null && !parkAtIdle && thread.activityRunStatus == null) {
     return null;
   }
   const status = parkAtIdle ? "idle" : (thread.activityRunStatus ?? thread.status);
@@ -340,6 +379,8 @@ export function presentThreadShell(
       ? iso(thread.pendingRuntimeRequest.createdAt)
       : null,
   );
+  const pullRequests = threadPullRequestsOf(thread);
+  const branchPullRequest = thread.branchPullRequest ?? null;
   return {
     environmentId,
     id: thread.id,
@@ -354,9 +395,12 @@ export function presentThreadShell(
     interactionMode: thread.interactionMode,
     branch: thread.branch,
     worktreePath: thread.worktreePath,
-    pullRequests: threadPullRequestsOf(thread),
+    pullRequests,
     linkedPullRequest: thread.linkedPullRequest ?? null,
-    branchPullRequest: thread.branchPullRequest ?? null,
+    branchPullRequest:
+      branchPullRequest && !isThreadPullRequestDismissed(pullRequests, branchPullRequest.url)
+        ? branchPullRequest
+        : null,
     issues: thread.issues ?? [],
     lineage: thread.lineage,
     forkedFrom: thread.forkedFrom,
@@ -385,9 +429,9 @@ export function presentThreadShell(
     pendingGuestMessageCount: thread.pendingGuestMessageCount ?? 0,
     hasActionableProposedPlan: thread.hasActionableProposedPlan,
     pendingBackgroundTasks: thread.pendingBackgroundTasks ?? [],
-    runningSubagentCount: (thread.pendingBackgroundTasks ?? []).filter(
-      (task) => task.kind === "subagent",
-    ).length,
+    runningSubagentCount:
+      thread.runningSubagentCount ??
+      (thread.pendingBackgroundTasks ?? []).filter((task) => task.kind === "subagent").length,
     providerInstanceHistory: thread.providerInstanceHistory ?? [],
     goal: thread.goal ?? null,
     itemCount: thread.itemCount,
@@ -408,6 +452,7 @@ export function presentThreadShell(
     ...(thread.activeOrderAt === undefined
       ? {}
       : { activeOrderAt: nullableIso(thread.activeOrderAt) }),
+    ...(thread.group ? { group: thread.group } : {}),
     ...(thread.lastVisitedAt === undefined
       ? {}
       : { lastVisitedAt: nullableIso(thread.lastVisitedAt) }),
@@ -462,33 +507,19 @@ export function resolveThreadWorkingStartedAt(input: {
   return null;
 }
 
+/**
+ * The part of `elapsedMs` that `formatWorkingDurationLabel` shows: whole seconds for the first
+ * minute, whole minutes after. A ticking label redraws only when this changes.
+ */
+export function workingDurationShownMs(elapsedMs: number): number {
+  const seconds = Number.isFinite(elapsedMs) ? Math.max(0, Math.floor(elapsedMs / 1000)) : 0;
+  return (seconds < 60 ? seconds : seconds - (seconds % 60)) * 1000;
+}
+
 export function formatWorkingDurationLabel(elapsedMs: number, resolve: M = mFallback): string {
   const seconds = Number.isFinite(elapsedMs) ? Math.max(0, Math.floor(elapsedMs / 1000)) : 0;
   if (seconds < 60) return resolve(msg`${{ count: seconds }}s`);
   const minutes = Math.floor(seconds / 60);
   if (minutes < 60) return resolve(msg`${{ count: minutes }}m`);
   return resolve(msg`${{ hours: Math.floor(minutes / 60) }}h ${{ minutes: minutes % 60 }}m`);
-}
-
-/**
- * An unstarted thread's model is only a seed, such as the Codex default of the thread the server
- * makes at startup. A seed whose agent is known not to be installed (not one still being checked)
- * gives way to the client's default for a new thread.
- */
-export function resolveUnstartedThreadModelSelection(
-  thread: Pick<EnvironmentThreadShell, "modelSelection" | "latestRun" | "itemCount" | "runtime">,
-  providers: ReadonlyArray<ServerProvider>,
-  resolveDefault: () => ModelSelection | null,
-): ModelSelection {
-  const selection = thread.modelSelection;
-  if (thread.latestRun !== null || thread.itemCount > 0 || thread.runtime) return selection;
-  const provider = providers.find((entry) => entry.instanceId === selection.instanceId);
-  const missing =
-    provider !== undefined &&
-    provider.enabled &&
-    provider.status !== "disabled" &&
-    !provider.installed &&
-    // A provider's first status, before its check finishes, also reads as not installed.
-    !(provider.status === "warning" && provider.auth.status === "unknown");
-  return (missing ? resolveDefault() : null) ?? selection;
 }

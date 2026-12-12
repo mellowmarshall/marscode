@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Real behavioral tests for canonical ci-hosts loader, toolchain env, and root grants.
+// oxlint-disable effecttsgo/node-builtin-import -- Real behavioral tests for canonical ci-hosts loader, toolchain env, and root grants.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeNet from "node:net";

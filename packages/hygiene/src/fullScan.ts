@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Times one full scan with node:perf_hooks.
 /** One §16.4 pass over every surface a caller can reach: tree, range, metadata, GitHub text. */
 import * as NodePerfHooks from "node:perf_hooks";
 

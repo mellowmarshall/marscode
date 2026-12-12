@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Native local Docker + listening dev server scanner and controller (no DevDeck daemon needed).
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- Native local Docker + listening dev server scanner and controller (no DevDeck daemon needed).
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";

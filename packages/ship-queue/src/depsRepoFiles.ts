@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Hardened git manifest/lockfile reader and registered repo lookup.
+// oxlint-disable effecttsgo/node-builtin-import -- Hardened git manifest/lockfile reader and registered repo lookup.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";

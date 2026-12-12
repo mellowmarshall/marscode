@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Review-stats files on disk: challenge records, ship-queue job reviews, review-stats.jsonl.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- Review-stats files on disk: challenge records, ship-queue job reviews, review-stats.jsonl.
 /**
  * Review verdicts on disk: challenge records, ship-queue job reviews, review-stats.jsonl.
  * Every reader (`playbook stats`, the server's Review Stats) and writer uses this module.

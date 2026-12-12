@@ -140,7 +140,7 @@ const UPLOAD_LIMITS = Multipart.limitsServices({
 });
 
 /** A message as JSON (text only), or as multipart form data with `file` parts. */
-export const readSubmission = Effect.gen(function* () {
+const readSubmission = Effect.gen(function* () {
   const request = yield* HttpServerRequest.HttpServerRequest;
   if (!request.headers["content-type"]?.startsWith("multipart/form-data")) {
     const body = yield* readJson.pipe(Effect.flatMap(decodeSubmit), Effect.option);
@@ -264,7 +264,7 @@ const itemRoute = HttpRouter.add(
     return yield* guestShares.item(yield* sessionToken, itemId).pipe(
       Effect.flatMap((result) =>
         encodeItem(result).pipe(
-          Effect.mapError(() => new GuestShareAccessError({ reason: "unavailable" })),
+          Effect.mapError((cause) => new GuestShareAccessError({ reason: "unavailable", cause })),
         ),
       ),
       Effect.map((body) => HttpServerResponse.jsonUnsafe(body, { headers: NO_STORE })),
@@ -286,7 +286,7 @@ const historyRoute = HttpRouter.add(
     return yield* guestShares.history(yield* sessionToken, cursor).pipe(
       Effect.flatMap((page) =>
         encodeHistoryPage(compactIds ? { ...page, idTable: true as const } : page).pipe(
-          Effect.mapError(() => new GuestShareAccessError({ reason: "unavailable" })),
+          Effect.mapError((cause) => new GuestShareAccessError({ reason: "unavailable", cause })),
         ),
       ),
       Effect.map((body) => HttpServerResponse.jsonUnsafe(body, { headers: NO_STORE })),

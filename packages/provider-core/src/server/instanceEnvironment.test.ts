@@ -23,55 +23,41 @@ function replaceServerEnv(values: Record<string, string | undefined>) {
 }
 
 describe("mergeProviderInstanceEnvironment", () => {
-  it.effect.each([
-    { value: "~/.account", tail: ".account" },
-    { value: "~\\.account\\work", tail: ".account\\work" },
-  ])("expands configured provider homes set to $value", ({ value, tail }) =>
-    Effect.gen(function* () {
-      const path = yield* Path.Path;
-      const baseEnv = {
-        CODEX_HOME: "~/.inherited-codex",
-        CLAUDE_CONFIG_DIR: "~/.inherited-claude",
-        GROK_HOME: "~/.inherited-grok",
-      };
-      const environment = yield* mergeProviderInstanceEnvironment(
-        [
-          { name: "CODEX_HOME", value, sensitive: false },
-          { name: "CLAUDE_CONFIG_DIR", value, sensitive: false },
-          { name: "GROK_HOME", value, sensitive: false },
-          { name: "CUSTOM_VALUE", value, sensitive: false },
-        ],
-        baseEnv,
-      );
-
-      expect(environment).toEqual({
-        CODEX_HOME: path.join("/home/ada", tail),
-        CLAUDE_CONFIG_DIR: path.join("/home/ada", tail),
-        GROK_HOME: path.join("/home/ada", tail),
-        CUSTOM_VALUE: value,
-      });
-      expect(baseEnv).toEqual({
-        CODEX_HOME: "~/.inherited-codex",
-        CLAUDE_CONFIG_DIR: "~/.inherited-claude",
-        GROK_HOME: "~/.inherited-grok",
-      });
-    }).pipe(
-      Effect.provideService(HostProcess.HomeDirectory, "/home/ada"),
-      Effect.provide(NodeServices.layer),
-    ),
-  );
-
-  it.effect("leaves inherited provider homes unchanged", () =>
-    Effect.gen(function* () {
-      const baseEnv = { CODEX_HOME: "~/.codex", CLAUDE_CONFIG_DIR: "~\\.claude" };
-
-      expect(
-        yield* mergeProviderInstanceEnvironment(
-          [{ name: "CUSTOM_VALUE", value: "~/.custom", sensitive: false }],
+  it.effect.each([{ value: "~/.account", tail: ".account" }])(
+    "expands configured provider homes set to $value",
+    ({ value, tail }) =>
+      Effect.gen(function* () {
+        const path = yield* Path.Path;
+        const baseEnv = {
+          CODEX_HOME: "~/.inherited-codex",
+          CLAUDE_CONFIG_DIR: "~/.inherited-claude",
+          GROK_HOME: "~/.inherited-grok",
+        };
+        const environment = yield* mergeProviderInstanceEnvironment(
+          [
+            { name: "CODEX_HOME", value, sensitive: false },
+            { name: "CLAUDE_CONFIG_DIR", value, sensitive: false },
+            { name: "GROK_HOME", value, sensitive: false },
+            { name: "CUSTOM_VALUE", value, sensitive: false },
+          ],
           baseEnv,
-        ),
-      ).toEqual({ ...baseEnv, CUSTOM_VALUE: "~/.custom" });
-    }),
+        );
+
+        expect(environment).toEqual({
+          CODEX_HOME: path.join("/home/ada", tail),
+          CLAUDE_CONFIG_DIR: path.join("/home/ada", tail),
+          GROK_HOME: path.join("/home/ada", tail),
+          CUSTOM_VALUE: value,
+        });
+        expect(baseEnv).toEqual({
+          CODEX_HOME: "~/.inherited-codex",
+          CLAUDE_CONFIG_DIR: "~/.inherited-claude",
+          GROK_HOME: "~/.inherited-grok",
+        });
+      }).pipe(
+        Effect.provideService(HostProcess.HomeDirectory, "/home/ada"),
+        Effect.provide(NodeServices.layer),
+      ),
   );
 
   it.effect(

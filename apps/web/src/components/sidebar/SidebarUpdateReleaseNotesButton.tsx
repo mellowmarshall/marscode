@@ -163,7 +163,7 @@ export function SidebarUpdateReleaseNotesButton({
           side="top"
           tooltipStyle
         >
-          <SidebarUpdateReleaseNotes shell={window.desktopBridge} state={state} tooltip={tooltip} />
+          <SidebarUpdateReleaseNotes shell={window.desktopBridge} state={state} />
         </PopoverPopup>
       ) : null}
     </Popover>

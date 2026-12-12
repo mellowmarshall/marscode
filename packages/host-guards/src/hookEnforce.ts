@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off - Direct guard enforcement and refusal/override dispatch shared by CLI shims and PreToolUse hooks.
 import { resolveGuardSocketPath } from "@t3tools/guard-protocol/client";
 import { decideGhText } from "./ghTextGuard.ts";
 import { decideGit } from "./gitGuard.ts";

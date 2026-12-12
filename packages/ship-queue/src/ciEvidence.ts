@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - A failed remote CI's evidence (`ship_ci_evidence=REL`): packed on the CI host with the legacy caps, brought back, and unpacked as untrusted into jobs/<id>/evidence/<host>/.
+// oxlint-disable effecttsgo/node-builtin-import -- A failed remote CI's evidence (`ship_ci_evidence=REL`): packed on the CI host with the legacy caps, brought back, and unpacked as untrusted into jobs/<id>/evidence/<host>/.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

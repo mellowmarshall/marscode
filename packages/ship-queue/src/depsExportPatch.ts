@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- intentional boundary outside Effect runtime
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";

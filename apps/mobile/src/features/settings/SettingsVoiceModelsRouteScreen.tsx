@@ -15,7 +15,12 @@ import { cn } from "../../lib/cn";
 import { useEnvironments } from "../../state/environments";
 import { voiceSpeechBenchmarksAtom } from "../voice-input/voiceDestination";
 import { PullRequestSearchSheet } from "../pull-requests/PullRequestSearchSheet";
-import { languageLabel, useVoiceModels, VoiceModelRow } from "./VoiceModelSection";
+import {
+  deviceSpeechLanguage,
+  languageLabel,
+  useVoiceModels,
+  VoiceModelRow,
+} from "./VoiceModelSection";
 
 export function SettingsVoiceModelsRouteScreen({
   route,
@@ -35,7 +40,7 @@ export function SettingsVoiceModelsRouteScreen({
       )?.models ?? []
     ).map((model) => [model.id, model.benchmark]),
   );
-  const language = new Intl.DateTimeFormat().resolvedOptions().locale.split("-")[0]!.toLowerCase();
+  const language = deviceSpeechLanguage();
   const [query, setQuery] = useState("");
   const needle = query.trim().toLowerCase();
   // Catalog order, not state order: re-sorting when a download finishes would move rows under a tap.
@@ -101,6 +106,14 @@ export function SettingsVoiceModelsRouteScreen({
           ListEmptyComponent={
             voice.loading ? (
               <AppActivityIndicator className="my-8" />
+            ) : voice.failed && voice.models.length === 0 ? (
+              <EmptyState
+                title={gt`Couldn’t load transcription models`}
+                detail={gt`${{ environment: label }} didn’t return its model list.`}
+                actionLabel={gt`Try again`}
+                onAction={voice.retry}
+                variant="plain"
+              />
             ) : (
               <EmptyState
                 title={needle ? gt`No models match` : gt`No transcription models`}

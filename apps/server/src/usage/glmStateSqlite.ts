@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off
 import * as NodeSqlite from "node:sqlite";
 
 import type { UsageTokenTotals } from "@t3tools/contracts";

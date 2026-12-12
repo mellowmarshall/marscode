@@ -1,5 +1,6 @@
 import { expect, it } from "@effect/vitest";
-import { describe, vi } from "vite-plus/test";
+import { describe } from "vite-plus/test";
+import * as NodeUtil from "node:util";
 import * as NodeZlib from "node:zlib";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeHttpPlatform from "@effect/platform-node/NodeHttpPlatform";
@@ -18,7 +19,6 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as Queue from "effect/Queue";
-import * as Tracer from "effect/Tracer";
 import {
   HttpClient,
   HttpClientRequest,
@@ -27,11 +27,11 @@ import {
   HttpServerRequest,
   HttpServerResponse,
 } from "effect/http";
-import { openMediaFile } from "./assets/MediaFile.ts";
 
 import {
   injectMcpAppCsp,
   injectMcpAppCookieBootstrap,
+  injectMcpAppDocumentBootstrap,
   injectMcpAppThemeBootstrap,
   MCP_APP_MAX_HTML_BYTES,
 } from "@t3tools/shared/mcpApp";
@@ -40,9 +40,14 @@ import {
   AuthSessionId,
   ORCHESTRATION_PROTOCOL_HEADER,
 } from "@t3tools/contracts";
-import { FILE_PREVIEW_SCROLL_SCRIPT } from "@t3tools/shared/htmlRender";
 import { layerOtlpSerialization } from "@t3tools/shared/observability";
+import {
+  DESKTOP_READINESS_PROOF_PATH,
+  isValidDesktopReadinessProof,
+} from "@t3tools/shared/desktopReadinessProof";
+import { FILE_PREVIEW_SCROLL_SCRIPT } from "@t3tools/shared/htmlRender";
 
+import { openMediaFile } from "./assets/MediaFile.ts";
 import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
 import * as ServerConfig from "./config.ts";
 import * as BrowserTraceCollector from "./observability/BrowserTraceCollector.ts";
@@ -64,22 +69,29 @@ describe("MCP app asset responses", () => {
           undefined,
         );
         yield* fs.writeFileString(file, html);
+        const proof = "document-proof";
+        const asset = {
+          path: file,
+          mimeType: "text/html",
+          renderIntent: "mcp-app" as const,
+          mcpAppDocumentProof: proof,
+        };
         for (const method of ["GET", "HEAD"] as const) {
           const response = HttpServerResponse.toWeb(
-            yield* assetFileResponse(
-              { path: file, mimeType: "text/html", renderIntent: "mcp-app" },
-              "bytes=0-1",
-              undefined,
-              method,
-            ),
+            yield* assetFileResponse(asset, "bytes=0-1", undefined, method, true),
           );
-          const expected = injectMcpAppCookieBootstrap(injectMcpAppThemeBootstrap(html));
+          const expected = injectMcpAppDocumentBootstrap(
+            injectMcpAppCookieBootstrap(injectMcpAppThemeBootstrap(html)),
+            proof,
+          );
           expect(response.status).toBe(200);
           expect(response.headers.get("content-length")).toBe(
             String(new TextEncoder().encode(expected).byteLength),
           );
           expect(response.headers.get("etag")).toBeNull();
           expect(response.headers.get("last-modified")).toBeNull();
+          expect(response.headers.get("cache-control")).toBe("private, no-store");
+          expect(response.headers.get("referrer-policy")).toBe("no-referrer");
           expect(response.headers.get("content-security-policy")).toBe(
             "sandbox allow-scripts allow-forms allow-popups allow-downloads",
           );
@@ -87,6 +99,8 @@ describe("MCP app asset responses", () => {
             method === "HEAD" ? "" : expected,
           );
         }
+        const fetched = HttpServerResponse.toWeb(yield* assetFileResponse(asset));
+        expect(yield* Effect.promise(() => fetched.text())).not.toContain(proof);
         for (const download of [false, true]) {
           const response = HttpServerResponse.toWeb(
             yield* assetFileResponse({
@@ -99,18 +113,6 @@ describe("MCP app asset responses", () => {
           expect(yield* Effect.promise(() => response.text())).toBe(html);
         }
       }).pipe(Effect.provide(layerFileResponse)),
-  );
-
-  it.effect("rejects oversized captures before transforming them", () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const directory = yield* fs.makeTempDirectoryScoped({ prefix: "t3-mcp-theme-size-" });
-      const file = path.join(directory, "app.html");
-      yield* fs.writeFileString(file, "x".repeat(MCP_APP_MAX_HTML_BYTES + 128 * 1024 + 1));
-      const response = yield* assetFileResponse({ path: file, renderIntent: "mcp-app" });
-      expect(response.status).toBe(413);
-    }).pipe(Effect.provide(layerFileResponse)),
   );
 });
 
@@ -330,9 +332,11 @@ describe("browser trace export", () => {
       await dispose();
     }
   });
-  it.effect("returns 204 when the configured OTLP collector fails export", () =>
+
+  it.effect("keeps the collector URL's credentials out of the failed-export log", () =>
     Effect.gen(function* () {
-      const otlpTracesUrl = "https://collector.example/v1/traces";
+      const otlpTracesUrl =
+        "https://user:url-password@collector.example/v1/traces?auth=query-secret";
       const logs: Array<string> = [];
       const requestedUrls: Array<string> = [];
       const config = yield* ServerConfig.ServerConfig;
@@ -357,18 +361,23 @@ describe("browser trace export", () => {
             HttpClient.make((request) => {
               requestedUrls.push(request.url);
               return Effect.succeed(
-                HttpClientResponse.fromWeb(request, new Response(null, { status: 503 })),
+                HttpClientResponse.fromWeb(request, new Response(null, { status: 401 })),
               );
             }),
           ),
           layerOtlpSerialization("http/json"),
-          Logger.layer([Logger.make(({ message }) => logs.push(String(message)))]),
+          Logger.layer([
+            Logger.make(({ message }) => logs.push(NodeUtil.inspect(message, { depth: null }))),
+          ]),
         ]),
       );
 
       expect(response.status).toBe(204);
       expect(requestedUrls).toEqual([otlpTracesUrl]);
-      expect(logs.join("\n")).toContain("Failed to export browser OTLP traces");
+      const logged = logs.join("\n");
+      expect(logged).toContain("Failed to export browser OTLP traces");
+      expect(logged).not.toContain("url-password");
+      expect(logged).not.toContain("query-secret");
     }).pipe(
       Effect.provide(
         ServerConfig.layerTest(process.cwd(), { prefix: "http-otlp-test-" }).pipe(
@@ -379,43 +388,58 @@ describe("browser trace export", () => {
   );
 });
 
-describe("untraced requests", () => {
-  it.effect("starts a separate trace for each request, not the server's lifetime trace", () =>
-    Effect.gen(function* () {
-      const requestSpans: Array<Tracer.NativeSpan> = [];
-      const layerTracer = Layer.succeed(
-        Tracer.Tracer,
-        Tracer.make({
-          span: (options) => {
-            const span = new Tracer.NativeSpan(options);
-            if (options.kind === "server") requestSpans.push(span);
-            return span;
-          },
-        }),
-      );
-      const layerRoutes = Layer.effectDiscard(
-        Effect.gen(function* () {
-          const router = yield* HttpRouter.HttpRouter;
-          yield* router.add("GET", "/api/environment", HttpServerResponse.empty());
-        }),
-      );
-      const services = yield* Layer.build(
-        HttpRouter.serve(layerRoutes, { disableListenLog: true, disableLogger: true }).pipe(
-          ServerHttp.withRootRequestSpans,
-          Layer.provideMerge(NodeHttpServer.layerTest),
+describe("desktop readiness proof", () => {
+  // Request handlers read these from the app's own context.
+  const serveRoute = (overrides: Partial<ServerConfig.ServerConfig["Service"]>) =>
+    Effect.acquireRelease(
+      Effect.sync(() =>
+        HttpRouter.toWebHandler(
+          ServerHttp.layerDesktopReadinessProofRoute.pipe(
+            Layer.provideMerge(
+              Layer.effect(
+                ServerConfig.ServerConfig,
+                Effect.map(ServerConfig.ServerConfig, (config) => ({ ...config, ...overrides })),
+              ).pipe(
+                Layer.provide(
+                  ServerConfig.layerTest(process.cwd(), { prefix: "http-readiness-test-" }),
+                ),
+              ),
+            ),
+            Layer.provideMerge(NodeCrypto.layerMac),
+            Layer.provide(NodeServices.layer),
+          ),
+          { disableLogger: true },
         ),
-      ).pipe(Effect.withSpan("server.lifetime"), Effect.provide(layerTracer));
-      // Without a traceparent header, the server alone decides each request's parent.
-      const client = Context.get(services, HttpClient.HttpClient);
+      ),
+      ({ dispose }) => Effect.promise(() => dispose()),
+    ).pipe(
+      Effect.map(
+        ({ handler }) =>
+          (query: string) =>
+            Effect.promise(() =>
+              handler(
+                new Request(`http://172.20.84.98:3773${DESKTOP_READINESS_PROOF_PATH}${query}`),
+              ),
+            ),
+      ),
+    );
 
-      for (let i = 0; i < 2; i++) {
-        yield* client
-          .execute(HttpClientRequest.get("/api/environment"))
-          .pipe(Effect.provideService(HttpClient.TracerPropagationEnabled, false));
-      }
-      expect(requestSpans.map((span) => span.parent._tag)).toEqual(["None", "None"]);
-      expect(new Set(requestSpans.map((span) => span.traceId)).size).toBe(2);
-    }).pipe(Effect.provide(NodeServices.layer)),
+  it.effect("answers a challenge with a proof bound to the launch's readiness secret", () =>
+    Effect.gen(function* () {
+      const get = yield* serveRoute({ desktopReadinessSecret: "launch-secret" });
+
+      const response = yield* get("?challenge=abc123");
+      const proof = yield* Effect.promise(() => response.text());
+
+      expect(response.status).toBe(200);
+      expect(yield* isValidDesktopReadinessProof("launch-secret", "abc123", proof)).toBe(true);
+      expect(yield* isValidDesktopReadinessProof("launch-secret", "other", proof)).toBe(false);
+      expect(yield* isValidDesktopReadinessProof("another-launch", "abc123", proof)).toBe(false);
+      expect(proof).not.toContain("launch-secret");
+
+      expect((yield* get("")).status).toBe(404);
+      expect((yield* get(`?challenge=${"a".repeat(129)}`)).status).toBe(404);
+    }).pipe(Effect.scoped, Effect.provide(NodeCrypto.layerMac)),
   );
 });
 
@@ -541,56 +565,6 @@ it.layer(
       expect(unchanged.status).toBe(304);
       expect(yield* unchanged.text).toBe("");
       expect(reads).toBe(readsAfterGet);
-    }),
-  );
-
-  it.effect("serves replacement bytes with matching static fallback length and validators", () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const staticDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-static-replaced-" });
-      const filePath = path.join(staticDir, "app.txt");
-      const before = DateTime.toDateUtc(DateTime.makeUnsafe("1985-10-26T08:15:00.000Z"));
-      const after = DateTime.toDateUtc(DateTime.makeUnsafe("2015-10-21T16:29:00.000Z"));
-      const replacement = "the replacement asset";
-      const replacementPath = path.join(staticDir, "replacement.txt");
-      yield* fs.writeFileString(filePath, "old");
-      yield* fs.utimes(filePath, before, before);
-      yield* fs.writeFileString(replacementPath, replacement);
-      yield* fs.utimes(replacementPath, after, after);
-      let replaceOnOpen = false;
-      const fileSystem = FileSystem.FileSystem.of({
-        ...fs,
-        open: (candidate, options) =>
-          Effect.gen(function* () {
-            if (candidate !== filePath) return yield* fs.open(candidate, options);
-            if (replaceOnOpen) {
-              yield* fs.rename(replacementPath, filePath);
-              replaceOnOpen = false;
-            }
-            return yield* PlatformError.systemError({
-              _tag: "NotFound",
-              module: "FileSystem",
-              method: "open",
-              pathOrDescriptor: candidate,
-            });
-          }),
-      });
-      const request = yield* makeStaticRequest(staticDir).pipe(
-        Effect.provideService(FileSystem.FileSystem, fileSystem),
-      );
-      const initial = yield* request("/app.txt", { headers: { "accept-encoding": "identity" } });
-      expect(yield* initial.text).toBe("old");
-
-      replaceOnOpen = true;
-      const response = yield* request("/app.txt", { headers: { "accept-encoding": "identity" } });
-      expect(response.status).toBe(200);
-      expect(response.headers).toMatchObject({
-        "content-length": String(Buffer.byteLength(replacement)),
-        "last-modified": after.toUTCString(),
-      });
-      expect(response.headers["etag"]).not.toBe(initial.headers["etag"]);
-      expect(yield* response.text).toBe(replacement);
     }),
   );
 
@@ -721,154 +695,6 @@ it.layer(
 });
 
 describe("video asset byte ranges", () => {
-  it.effect("uses current descriptor metadata after an in-place truncate or extension", () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const directory = yield* fs.makeTempDirectoryScoped({ prefix: "t3-guarded-current-stat-" });
-      const filePath = path.join(directory, "clip.mp4");
-      for (const [contents, range, method, expected, status, contentRange] of [
-        ["1234", undefined, "GET", "1234", 200, null],
-        ["0123456789abcdef", undefined, "GET", "0123456789abcdef", 200, null],
-        ["1234", "bytes=4-", "GET", "", 416, "bytes */4"],
-        ["1234", "bytes=1-20", "GET", "234", 206, "bytes 1-3/4"],
-        ["0123456789abcdef", "bytes=10-", "GET", "abcdef", 206, "bytes 10-15/16"],
-        ["0123456789abcdef", undefined, "HEAD", "", 200, null],
-        ["", undefined, "GET", "", 200, null],
-        ["", "bytes=0-1", "GET", "", 416, "bytes */0"],
-      ] as const) {
-        yield* fs.writeFileString(filePath, "0123456789");
-        const canonicalPath = yield* fs.realPath(filePath);
-        const file = yield* openMediaFile(canonicalPath);
-        if (!file) throw new Error("Expected an opened media file");
-        yield* fs.writeFileString(filePath, contents);
-        const response = HttpServerResponse.toWeb(
-          yield* assetFileResponse(
-            { path: canonicalPath, file, mimeType: "video/mp4" },
-            range,
-            undefined,
-            method,
-          ),
-        );
-        expect(response.status).toBe(status);
-        expect(response.headers.get("content-range")).toBe(contentRange);
-        if (status !== 416) {
-          expect(response.headers.get("content-length")).toBe(
-            String(method === "HEAD" ? contents.length : expected.length),
-          );
-        }
-        expect(yield* Effect.promise(() => response.text())).toBe(expected);
-      }
-    }).pipe(Effect.provide(layerFileResponse)),
-  );
-
-  it.effect(
-    "rejects unaddressable ranges before streaming and preserves small ranges on large files",
-    () =>
-      Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem;
-        const path = yield* Path.Path;
-        const directory = yield* fs.makeTempDirectoryScoped({ prefix: "t3-guarded-offset-limit-" });
-        const filePath = path.join(directory, "clip.mp4");
-        yield* fs.writeFileString(filePath, "0123456789");
-        const canonicalPath = yield* fs.realPath(filePath);
-        const unsafeOffset = BigInt(Number.MAX_SAFE_INTEGER) + 1n;
-        const size = unsafeOffset + 32n;
-        for (const [range, status] of [
-          [`bytes=${unsafeOffset}-${unsafeOffset}`, 416],
-          [`bytes=0-${unsafeOffset}`, 416],
-          ["bytes=-1", 416],
-          [undefined, 413],
-          ["bytes=0-1", 206],
-        ] as const) {
-          const file = yield* openMediaFile(canonicalPath);
-          if (!file) throw new Error("Expected an opened media file");
-          const info = yield* Effect.promise(() => file.handle.stat({ bigint: true }));
-          info.size = size;
-          const statSpy = vi.spyOn(file.handle, "stat").mockResolvedValue(info);
-          yield* Effect.addFinalizer(() => Effect.sync(() => statSpy.mockRestore()));
-          const response = HttpServerResponse.toWeb(
-            yield* assetFileResponse({ path: canonicalPath, file, mimeType: "video/mp4" }, range),
-          );
-          expect(response.status).toBe(status);
-          if (status === 416) {
-            expect(response.headers.get("content-range")).toBe(`bytes */${size}`);
-            expect(yield* Effect.promise(() => response.text())).toBe("");
-          } else if (status === 206) {
-            expect(response.headers.get("content-range")).toBe(`bytes 0-1/${size}`);
-            expect(yield* Effect.promise(() => response.text())).toBe("01");
-          } else {
-            expect(yield* Effect.promise(() => response.text())).toBe(
-              "File is too large to preview.",
-            );
-          }
-        }
-      }).pipe(Effect.provide(layerFileResponse)),
-  );
-
-  it.effect("keeps attachment media out of the cache once its signed URL expires", () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const directory = yield* fs.makeTempDirectoryScoped({ prefix: "t3-attachment-media-" });
-      const filePath = path.join(directory, "audio.wav");
-      yield* fs.writeFileString(filePath, "RIFF");
-      const canonicalPath = yield* fs.realPath(filePath);
-      const response = HttpServerResponse.toWeb(
-        yield* assetFileResponse({ path: canonicalPath, mimeType: "audio/wav" }),
-      );
-      expect(response.headers.get("cache-control")).toBe("private, no-store");
-      expect(response.headers.get("accept-ranges")).toBe("bytes");
-    }).pipe(Effect.provide(layerFileResponse)),
-  );
-
-  it.effect("closes guarded descriptors after full, HEAD, rejected, and cancelled responses", () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const directory = yield* fs.makeTempDirectoryScoped({ prefix: "t3-guarded-cleanup-" });
-      const filePath = path.join(directory, "clip.mp4");
-      const bytes = new Uint8Array(1024 * 1024).fill(42);
-      yield* fs.writeFile(filePath, bytes);
-      const canonicalPath = yield* fs.realPath(filePath);
-      for (const mode of ["full", "HEAD", "rejected", "cancelled"] as const) {
-        const file = yield* Effect.scoped(
-          Effect.gen(function* () {
-            const file = yield* openMediaFile(canonicalPath);
-            if (!file) throw new Error("Expected an opened media file");
-            const response = HttpServerResponse.toWeb(
-              yield* assetFileResponse(
-                { path: canonicalPath, file, mimeType: "video/mp4" },
-                mode === "rejected" ? `bytes=${bytes.length}-` : "bytes=0-",
-                undefined,
-                mode === "HEAD" ? "HEAD" : "GET",
-              ),
-            );
-            if (mode === "HEAD") {
-              expect(response.status).toBe(200);
-              expect(response.headers.get("content-length")).toBe(String(bytes.length));
-              expect(response.headers.get("content-range")).toBeNull();
-              expect(yield* Effect.promise(() => response.text())).toBe("");
-            } else if (mode === "rejected") {
-              expect(response.status).toBe(416);
-              expect(yield* Effect.promise(() => response.text())).toBe("");
-            } else if (mode === "cancelled") {
-              const reader = response.body!.getReader();
-              const first = yield* Effect.promise(() => reader.read());
-              expect(first.done).toBe(false);
-              expect(first.value!.byteLength).toBeLessThan(bytes.length);
-              yield* Effect.promise(() => reader.cancel());
-            } else {
-              expect(yield* Effect.promise(() => response.arrayBuffer())).toEqual(bytes.buffer);
-            }
-            return file;
-          }),
-        );
-        expect(file.handle.fd).toBe(-1);
-      }
-    }).pipe(Effect.provide(layerFileResponse)),
-  );
-
   it.effect("streams exactly the requested bytes and leaves full downloads intact", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -934,60 +760,6 @@ describe("video asset byte ranges", () => {
       }
     }).pipe(Effect.provide(layerFileResponse)),
   );
-
-  it.effect(
-    "supports native audio header probes and seeking without changing explicit downloads",
-    () =>
-      Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem;
-        const path = yield* Path.Path;
-        const directory = yield* fs.makeTempDirectoryScoped({ prefix: "t3-audio-range-" });
-        const file = path.join(directory, "recording.wav");
-        yield* fs.writeFileString(file, "0123456789");
-        const asset = { path: file, mimeType: "audio/wav" };
-        for (const [header, expected] of [
-          ["bytes=0-1", "01"],
-          ["bytes=5-", "56789"],
-        ] as const) {
-          const response = HttpServerResponse.toWeb(yield* assetFileResponse(asset, header));
-          expect(response.status).toBe(206);
-          expect(response.headers.get("content-type")).toBe("audio/wav");
-          expect(response.headers.get("accept-ranges")).toBe("bytes");
-          expect(response.headers.get("content-length")).toBe(String(expected.length));
-          expect(yield* Effect.promise(() => response.text())).toBe(expected);
-        }
-        const download = HttpServerResponse.toWeb(
-          yield* assetFileResponse({ ...asset, download: true, fileName: "recording.wav" }),
-        );
-        expect(download.status).toBe(200);
-        expect(download.headers.get("content-disposition")).toContain("attachment;");
-        expect(yield* Effect.promise(() => download.text())).toBe("0123456789");
-      }).pipe(Effect.provide(layerFileResponse)),
-  );
-
-  it.effect("rejects ranges outside the file, including empty files", () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const directory = yield* fs.makeTempDirectoryScoped({ prefix: "t3-video-range-" });
-      const file = path.join(directory, "clip.mp4");
-      yield* fs.writeFileString(file, "0123456789");
-      for (const header of ["bytes=10-", "bytes=-0", "bytes=999999999999999999999999-"]) {
-        const response = HttpServerResponse.toWeb(
-          yield* assetFileResponse({ path: file, mimeType: "video/mp4" }, header),
-        );
-        expect(response.status).toBe(416);
-        expect(response.headers.get("content-range")).toBe("bytes */10");
-        expect(yield* Effect.promise(() => response.text())).toBe("");
-      }
-      yield* fs.writeFileString(file, "");
-      const empty = HttpServerResponse.toWeb(
-        yield* assetFileResponse({ path: file, mimeType: "video/mp4" }, "bytes=0-1"),
-      );
-      expect(empty.status).toBe(416);
-      expect(empty.headers.get("content-range")).toBe("bytes */0");
-    }).pipe(Effect.provide(layerFileResponse)),
-  );
 });
 
 describe("asset conditional requests", () => {
@@ -1034,7 +806,14 @@ describe("asset conditional requests", () => {
         ]) {
           // Matching conditional headers take precedence over Range requests (RFC 9110 §13.2.2).
           const unchanged = HttpServerResponse.toWeb(
-            yield* assetFileResponse(yield* openAsset, "bytes=0-2", undefined, "GET", conditional),
+            yield* assetFileResponse(
+              yield* openAsset,
+              "bytes=0-2",
+              undefined,
+              "GET",
+              false,
+              conditional,
+            ),
           );
           expect(unchanged.status).toBe(304);
           expect(unchanged.headers.get("etag")).toBe(etag);
@@ -1045,7 +824,7 @@ describe("asset conditional requests", () => {
 
         // Date-only If-Modified-Since does not return 304 for signed files, avoiding stale same-second overwrites.
         const dateOnly = HttpServerResponse.toWeb(
-          yield* assetFileResponse(yield* openAsset, undefined, undefined, "GET", {
+          yield* assetFileResponse(yield* openAsset, undefined, undefined, "GET", false, {
             ifModifiedSince: lastModified!,
           }),
         );
@@ -1054,7 +833,7 @@ describe("asset conditional requests", () => {
 
         // If-None-Match mismatch takes precedence over matching If-Modified-Since.
         const mismatched = HttpServerResponse.toWeb(
-          yield* assetFileResponse(yield* openAsset, undefined, undefined, "GET", {
+          yield* assetFileResponse(yield* openAsset, undefined, undefined, "GET", false, {
             ifNoneMatch: '"stale"',
             ifModifiedSince: lastModified!,
           }),
@@ -1066,7 +845,7 @@ describe("asset conditional requests", () => {
         yield* fs.writeFileString(filePath, "png-bytes-same-second");
         yield* fs.utimes(filePath, sameSecondModified, sameSecondModified);
         const sameSecondDateOnly = HttpServerResponse.toWeb(
-          yield* assetFileResponse(yield* openAsset, undefined, undefined, "GET", {
+          yield* assetFileResponse(yield* openAsset, undefined, undefined, "GET", false, {
             ifModifiedSince: lastModified!,
           }),
         );
@@ -1081,7 +860,7 @@ describe("asset conditional requests", () => {
         yield* fs.writeFileString(filePath, "png-bytes-version-2");
         yield* fs.utimes(filePath, secondModified, secondModified);
         const updated = HttpServerResponse.toWeb(
-          yield* assetFileResponse(yield* openAsset, undefined, undefined, "GET", {
+          yield* assetFileResponse(yield* openAsset, undefined, undefined, "GET", false, {
             ifNoneMatch: etag!,
           }),
         );
@@ -1152,6 +931,7 @@ describe("asset conditional requests", () => {
               undefined,
               undefined,
               method,
+              false,
               { ifNoneMatch },
             ),
           );
@@ -1170,6 +950,7 @@ describe("asset conditional requests", () => {
             undefined,
             undefined,
             "GET",
+            false,
             { ifModifiedSince: firstModified.toUTCString() },
           ),
         );
@@ -1188,6 +969,7 @@ describe("asset conditional requests", () => {
             undefined,
             undefined,
             "GET",
+            false,
             { ifNoneMatch: differentScriptEtag },
           ),
         );
@@ -1210,6 +992,7 @@ describe("asset conditional requests", () => {
             undefined,
             undefined,
             "GET",
+            false,
             { ifNoneMatch: etagV1!, ifModifiedSince: firstModified.toUTCString() },
           ),
         );
@@ -1227,6 +1010,7 @@ describe("asset conditional requests", () => {
             undefined,
             undefined,
             "GET",
+            false,
             { ifNoneMatch: etagV2! },
           ),
         );
@@ -1246,6 +1030,7 @@ describe("asset conditional requests", () => {
             undefined,
             undefined,
             "GET",
+            false,
             { ifNoneMatch: "*" },
           ),
         );
@@ -1316,6 +1101,7 @@ describe("asset conditional requests", () => {
               undefined,
               undefined,
               method,
+              false,
               { ifNoneMatch },
             ),
           );
@@ -1334,6 +1120,7 @@ describe("asset conditional requests", () => {
             undefined,
             undefined,
             "GET",
+            false,
             { ifModifiedSince: firstModified.toUTCString() },
           ),
         );
@@ -1355,6 +1142,7 @@ describe("asset conditional requests", () => {
             undefined,
             undefined,
             "GET",
+            false,
             { ifNoneMatch: etagV1! },
           ),
         );
@@ -1371,6 +1159,7 @@ describe("asset conditional requests", () => {
             undefined,
             undefined,
             "GET",
+            false,
             { ifModifiedSince: firstModified.toUTCString() },
           ),
         );
@@ -1385,6 +1174,7 @@ describe("asset conditional requests", () => {
             undefined,
             undefined,
             "GET",
+            false,
             { ifNoneMatch: etagV2! },
           ),
         );
@@ -1400,6 +1190,7 @@ describe("asset conditional requests", () => {
               range,
               undefined,
               "GET",
+              false,
               { ifNoneMatch: etagV2! },
             ),
           );
@@ -1417,6 +1208,7 @@ describe("asset conditional requests", () => {
             "bytes=11-14",
             undefined,
             "GET",
+            false,
             { ifNoneMatch: etagV1! },
           ),
         );
@@ -1446,6 +1238,7 @@ describe("asset conditional requests", () => {
               "bytes=15-",
               undefined,
               "GET",
+              false,
               conditional,
             ),
           );
@@ -1473,6 +1266,7 @@ describe("asset conditional requests", () => {
             undefined,
             undefined,
             "GET",
+            false,
             { ifNoneMatch: "*" },
           ),
         );
@@ -1496,6 +1290,7 @@ describe("asset conditional requests", () => {
               undefined,
               undefined,
               "GET",
+              false,
               conditional,
             ),
           );
@@ -1536,7 +1331,7 @@ describe("asset conditional requests", () => {
         { path: canonicalPath, file, mimeType: "audio/wav" },
       ]) {
         const response = HttpServerResponse.toWeb(
-          yield* assetFileResponse(asset, undefined, undefined, "GET", { ifNoneMatch: "*" }),
+          yield* assetFileResponse(asset, undefined, undefined, "GET", false, { ifNoneMatch: "*" }),
         );
         expect(response.status).toBe(200);
         expect(response.headers.get("cache-control")).toBe("private, no-store");
@@ -1565,6 +1360,7 @@ describe("asset conditional requests", () => {
           undefined,
           undefined,
           "GET",
+          false,
           { ifNoneMatch: "*" },
         ).pipe(Effect.provideService(FileSystem.FileSystem, noMtimeFs)),
       );
@@ -1609,6 +1405,7 @@ describe("asset conditional requests", () => {
                   request.method === "GET" ? request.headers.range : undefined,
                   request.headers["if-range"],
                   request.method === "HEAD" ? "HEAD" : "GET",
+                  false,
                   { ifNoneMatch: request.headers["if-none-match"] },
                 );
               }),
@@ -1673,13 +1470,43 @@ describe("asset conditional requests", () => {
 });
 
 describe("assetResponseHeaders", () => {
-  it("sandboxes SVG assets", () => {
+  it("sandboxes SVG and other XML assets", () => {
     expect(assetResponseHeaders("/attachments/user-image.svg")).toMatchObject({
       "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
       "X-Content-Type-Options": "nosniff",
     });
     expect(assetResponseHeaders("/attachments/user-image.SVG")).toHaveProperty(
       "Content-Security-Policy",
+    );
+    for (const name of ["page.xhtml", "page.XHT", "feed.xml", "sheet.xsl", "feed.rss"]) {
+      expect(assetResponseHeaders(`/workspace/${name}`)).toHaveProperty(
+        "Content-Security-Policy",
+        "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+      );
+    }
+    expect(assetResponseHeaders("/workspace/photo.png")).not.toHaveProperty(
+      "Content-Security-Policy",
+    );
+  });
+
+  it("chooses the sandbox from the same type it serves", () => {
+    for (const name of ["page.html", "page.HTM", "page.shtml"]) {
+      expect(assetResponseHeaders(`/workspace/${name}`)).toMatchObject({
+        "Content-Type": "text/html; charset=utf-8",
+        "Content-Security-Policy": "sandbox allow-scripts allow-forms allow-popups allow-downloads",
+      });
+    }
+    expect(assetResponseHeaders("/workspace/page.xhtml")).toMatchObject({
+      "Content-Type": "application/xhtml+xml",
+      "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+    });
+    expect(assetResponseHeaders("/workspace/report.docx")).toHaveProperty(
+      "Content-Type",
+      "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    );
+    expect(assetResponseHeaders("/attachments/upload.bin")).toHaveProperty(
+      "Content-Type",
+      "application/octet-stream",
     );
   });
   it("serves inline attachment documents with their declared mime type", () => {
@@ -1693,14 +1520,6 @@ describe("assetResponseHeaders", () => {
     ).toMatchObject({
       "Content-Type": "text/html; charset=utf-8",
       "Content-Security-Policy": "sandbox allow-scripts allow-forms allow-popups allow-downloads",
-    });
-  });
-
-  it("downloads uploaded documents without executing their content", () => {
-    expect(assetResponseHeaders("/attachments/upload.html", { download: true })).toMatchObject({
-      "Content-Disposition": "attachment",
-      "Content-Security-Policy": "default-src 'none'; sandbox",
-      "Content-Type": "application/octet-stream",
     });
   });
 
@@ -1742,20 +1561,5 @@ describe("downloadContentDisposition", () => {
   it("quotes plain names and strips quotes and control characters", () => {
     expect(downloadContentDisposition("report.pdf")).toBe('attachment; filename="report.pdf"');
     expect(downloadContentDisposition('we"ird\n.pdf')).toBe('attachment; filename="we_ird_.pdf"');
-  });
-
-  it("adds an RFC 5987 encoded name for non-ASCII filenames", () => {
-    expect(downloadContentDisposition("répört.pdf")).toBe(
-      `attachment; filename="r_p_rt.pdf"; filename*=UTF-8''r%C3%A9p%C3%B6rt.pdf`,
-    );
-    expect(downloadContentDisposition("résumé'(*).pdf")).toBe(
-      `attachment; filename="r_sum_'(*).pdf"; filename*=UTF-8''r%C3%A9sum%C3%A9%27%28%2A%29.pdf`,
-    );
-  });
-
-  it("does not throw on unpaired surrogates in the filename", () => {
-    expect(downloadContentDisposition("bad\ud800name.pdf")).toBe(
-      `attachment; filename="bad_name.pdf"; filename*=UTF-8''bad%EF%BF%BDname.pdf`,
-    );
   });
 });

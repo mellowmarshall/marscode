@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalTimers:off globalDate:off - Stateful OS-grounded bridge for live cerno watch/tail processes via runtime sidecar snapshots.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-timers, effecttsgo/global-date -- Stateful OS-grounded bridge for live cerno watch/tail processes via runtime sidecar snapshots.
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

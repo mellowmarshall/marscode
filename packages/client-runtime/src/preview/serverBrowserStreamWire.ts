@@ -4,6 +4,7 @@ import { withDeviceHubQuery } from "../device/hubAccess.ts";
 import type {
   PreviewStreamControl,
   PreviewStreamEvents,
+  PreviewStreamSelectMenu,
   PreviewStreamTarget,
 } from "./serverBrowserStream.ts";
 
@@ -16,7 +17,18 @@ const isPreviewStreamDialog = (value: unknown): value is PreviewStreamControl["d
     typeof value.message === "string" &&
     "defaultValue" in value &&
     typeof value.defaultValue === "string" &&
-    (!("dialogId" in value) || typeof value.dialogId === "string"));
+    (!("dialogId" in value) || typeof value.dialogId === "string") &&
+    (!("authChallengeId" in value) || typeof value.authChallengeId === "string"));
+
+const isSelectMenuOptions = (value: unknown): value is PreviewStreamSelectMenu["options"] =>
+  Array.isArray(value) &&
+  value.every(
+    (option) =>
+      typeof option === "object" &&
+      option !== null &&
+      typeof option.label === "string" &&
+      typeof option.disabled === "boolean",
+  );
 
 const previewStreamUploadUrl = (
   target: Pick<PreviewStreamTarget, "access" | "threadId" | "tabId">,
@@ -53,6 +65,9 @@ export interface PreviewStreamMessageContext {
   readonly onFileChooserOpen: (id: string) => void;
   readonly onFileChooserClose: (id: string) => void;
   readonly onUnavailable: (reason: string) => void;
+  readonly onHostSetup: (setup: PreviewStreamHostSetup) => void;
+  readonly onSelectMenuOpen: (id: string) => void;
+  readonly onSelectMenuClose: (id: string) => void;
   readonly onFrameCapSupported: () => void;
 }
 
@@ -87,11 +102,15 @@ export function dispatchPreviewStreamServerMessage(
     phase,
     sequence,
     tabId,
+    options,
+    selectedIndex,
     message: reason,
   } = message as Record<string, unknown>;
   const { target, events } = context;
   if (type === "frameCapSupported") {
     context.onFrameCapSupported();
+  } else if (type === "hostSetup") {
+    context.onHostSetup(decodeHostSetup(raw));
   } else if (type === "unavailable" && typeof reason === "string") {
     context.onUnavailable(reason);
   } else if (
@@ -107,6 +126,20 @@ export function dispatchPreviewStreamServerMessage(
       uploadUrl: previewStreamUploadUrl(target, id),
       credentials: target.access.credentials,
     });
+  } else if (
+    type === "selectMenu" &&
+    typeof id === "string" &&
+    isSelectMenuOptions(options) &&
+    typeof selectedIndex === "number" &&
+    typeof x === "number" &&
+    typeof y === "number" &&
+    typeof width === "number" &&
+    typeof height === "number"
+  ) {
+    context.onSelectMenuOpen(id);
+    events.onSelectMenu?.({ id, options, selectedIndex, x, y, width, height });
+  } else if (type === "selectMenuClosed" && typeof id === "string") {
+    context.onSelectMenuClose(id);
   } else if (type === "fileChooserClosed" && typeof id === "string") {
     context.onFileChooserClose(id);
   } else if (

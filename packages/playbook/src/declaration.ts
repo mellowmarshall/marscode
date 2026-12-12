@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Reads playbook.json from the real worktree.
+// oxlint-disable effecttsgo/node-builtin-import -- Reads playbook.json from the real worktree.
 /**
  * playbook.json: the single loader and parser (strict JSON, retired keys and
  * settings, closed-field schema validation). Every reader of the declaration

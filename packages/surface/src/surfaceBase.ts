@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - headless CLI library on node:* builtins only.
+// oxlint-disable effecttsgo/node-builtin-import -- headless CLI library on node:* builtins only.
 /**
  * The base contract changes are judged against, as the original playbook's gate
  * finds it: the ship queue's onto (SHIP_QUEUE_ONTO, else SHIP_QUEUE_BASE_SHA), else

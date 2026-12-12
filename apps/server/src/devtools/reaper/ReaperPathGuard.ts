@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Path protection for reaper sweeps: live process paths and StorageManifest history roots.
+// oxlint-disable effecttsgo/node-builtin-import -- Path protection for reaper sweeps: live process paths and StorageManifest history roots.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - The CI host's browser GPU path and WebKit video word for a CI step, read from the records the host probes write (ci-chrome.sh, ci-webkit-video.sh).
+// oxlint-disable effecttsgo/node-builtin-import -- The CI host's browser GPU path and WebKit video word for a CI step, read from the records the host probes write (ci-chrome.sh, ci-webkit-video.sh).
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - CLI integration tests drive the real bin and generator with node:child_process.
+// oxlint-disable effecttsgo/node-builtin-import -- CLI integration tests drive the real bin and generator with node:child_process.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";

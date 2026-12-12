@@ -44,13 +44,13 @@ export function environmentFileAttachmentBytes(
       );
 }
 
-const IMAGE_MIME_TYPE_BY_EXTENSION: Readonly<Record<string, string>> = {
-  gif: "image/gif",
-  jpeg: "image/jpeg",
-  jpg: "image/jpeg",
-  png: "image/png",
-  webp: "image/webp",
-};
+const IMAGE_MIME_TYPE_BY_EXTENSION = new Map([
+  ["gif", "image/gif"],
+  ["jpeg", "image/jpeg"],
+  ["jpg", "image/jpeg"],
+  ["png", "image/png"],
+  ["webp", "image/webp"],
+]);
 
 /**
  * Some sources (drags from other apps, files piped through a shell) hand over a
@@ -61,7 +61,7 @@ function inferImageMimeTypeFromName(name: string): string | null {
   if (dotIndex <= 0) {
     return null;
   }
-  return IMAGE_MIME_TYPE_BY_EXTENSION[name.slice(dotIndex + 1).toLowerCase()] ?? null;
+  return IMAGE_MIME_TYPE_BY_EXTENSION.get(name.slice(dotIndex + 1).toLowerCase()) ?? null;
 }
 
 function inferImageMimeTypeForUnknownFile(file: Pick<File, "name" | "type">): string | null {
@@ -118,6 +118,17 @@ export function rememberComposerImageBytes(file: File, bytes: Uint8Array): void 
   second = Math.imul(second ^ (second >>> 16), 2246822507);
   second ^= Math.imul(first ^ (first >>> 13), 3266489909);
   composerImageFingerprints.set(file, `${second >>> 0}:${first >>> 0}`);
+}
+
+export async function composerFilesHaveSameBytes(left: File, right: File): Promise<boolean> {
+  if (left === right) return true;
+  if (left.size !== right.size) return false;
+  const [leftBytes, rightBytes] = await Promise.all([left.arrayBuffer(), right.arrayBuffer()]).then(
+    (buffers) => buffers.map((buffer) => new Uint8Array(buffer)),
+    () => [null, null],
+  );
+  if (!leftBytes || !rightBytes) return false;
+  return leftBytes.every((byte, index) => byte === rightBytes[index]);
 }
 
 export async function readComposerImageBytes(file: File): Promise<void> {
@@ -194,15 +205,18 @@ export function classifyComposerAttachmentFile(
   return isWorkspaceImagePreviewPath(file.name) ? "file" : "unsupported-image";
 }
 
+function isFileUploadedTo(
+  file: Pick<ComposerFileAttachment, "uploadedAttachmentId" | "uploadEnvironmentId">,
+  environmentId: EnvironmentId,
+): boolean {
+  return file.uploadedAttachmentId !== undefined && file.uploadEnvironmentId === environmentId;
+}
+
 export function isPreviewableComposerVideo(
   file: ComposerFileAttachment,
   environmentId: EnvironmentId,
 ): boolean {
-  return (
-    isVideoAttachment(file) &&
-    (file.file !== null ||
-      (file.uploadedAttachmentId !== undefined && file.uploadEnvironmentId === environmentId))
-  );
+  return isVideoAttachment(file) && (file.file !== null || isFileUploadedTo(file, environmentId));
 }
 
 export function composerOtherFilesForPresentation(
@@ -212,6 +226,18 @@ export function composerOtherFilesForPresentation(
 ): ComposerFileAttachment[] {
   return files.filter(
     (file) => !isPreviewableComposerVideo(file, environmentId) && !inlineFileIds.has(file.id),
+  );
+}
+
+/** A file the environment already stores does not upload again, so a smaller route limit skips it. */
+export function fileFitsUploadLimit(
+  file: Pick<ComposerFileAttachment, "sizeBytes" | "uploadedAttachmentId" | "uploadEnvironmentId">,
+  maxFileAttachmentBytes: number | null,
+  environmentId: EnvironmentId,
+): boolean {
+  return (
+    maxFileAttachmentBytes !== null &&
+    (file.sizeBytes <= maxFileAttachmentBytes || isFileUploadedTo(file, environmentId))
   );
 }
 
@@ -227,7 +253,13 @@ export function fileAttachmentStagingLimit(input: FileAttachmentCapabilityState)
 
 export function fileAttachmentCapabilityBlockReason(
   input: FileAttachmentCapabilityState & {
-    readonly files: ReadonlyArray<{ readonly name: string; readonly sizeBytes: number }>;
+    readonly files: ReadonlyArray<
+      Pick<
+        ComposerFileAttachment,
+        "name" | "sizeBytes" | "uploadedAttachmentId" | "uploadEnvironmentId"
+      >
+    >;
+    readonly environmentId: EnvironmentId;
   },
   resolve: MessageResolver = m,
 ): string | null {
@@ -243,7 +275,9 @@ export function fileAttachmentCapabilityBlockReason(
       msg("This server does not accept file attachments right now. Remove the files to send."),
     );
   }
-  const oversizedFile = input.files.find((file) => file.sizeBytes > maxFileAttachmentBytes);
+  const oversizedFile = input.files.find(
+    (file) => !fileFitsUploadLimit(file, maxFileAttachmentBytes, input.environmentId),
+  );
   if (oversizedFile) {
     return fileAttachmentTooLargeMessage(oversizedFile.name, maxFileAttachmentBytes, resolve);
   }
@@ -273,6 +307,24 @@ export function clipboardHtmlImageContent(html: string): "only-image" | "image-a
 function isPastedImageFile(file: File): boolean {
   const classification = classifyComposerAttachmentFile(file);
   return classification === "image" || classification === "unsupported-image";
+}
+
+/**
+ * macOS Universal Clipboard fetches a photo from the phone on demand, so a first paste can offer
+ * only an image Chromium cannot read yet: an item with no file, or an empty file.
+ */
+export function clipboardImageNotReady(input: {
+  readonly types: ReadonlyArray<string>;
+  readonly files: ReadonlyArray<File>;
+  readonly folders: ReadonlyArray<File>;
+  readonly unreadyImages: number;
+}): boolean {
+  // Text, HTML and links beside the image paste as usual.
+  if (input.types.some((type) => type !== "Files") || input.folders.length > 0) return false;
+  if (input.files.length === 0) return input.unreadyImages > 0;
+  return input.files.every(
+    (file) => file.size === 0 && classifyComposerAttachmentFile(file) === "image",
+  );
 }
 
 /** The images of a message copied with its text: they attach while the text pastes as text. */

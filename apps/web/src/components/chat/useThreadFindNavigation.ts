@@ -212,6 +212,7 @@ export function useThreadFindNavigation({
   historyControls?:
     | {
         readonly hasMoreHistory: boolean;
+        readonly gaps?: ReadonlyArray<unknown>;
         readonly loading: boolean;
         readonly error: string | null;
         readonly onLoadEarlier: (throughEntryId?: string, runId?: ThreadFindMatch["runId"]) => void;
@@ -280,8 +281,11 @@ export function useThreadFindNavigation({
       entries.some((entry) => entry.id === match.entryId)
     )
       return;
-    // An entry the timeline lacks is above its top or inside a deferred turn.
-    const unloaded = historyControls?.hasMoreHistory || deferredTurnKey !== null;
+    // An entry the timeline lacks is above its top, in a gap a jump left, or inside a deferred turn.
+    const unloaded =
+      historyControls?.hasMoreHistory ||
+      (historyControls?.gaps?.length ?? 0) > 0 ||
+      deferredTurnKey !== null;
     if (!historyControls || !unloaded || historyControls.loading) return;
     // A failed request is not retried for the same match and page; a new match retries.
     const cursor = `${entries[0]?.id ?? "first"}:${deferredTurnKey ?? ""}`;
@@ -299,6 +303,7 @@ export function useThreadFindNavigation({
     query,
     activeRowId: match?.entryId ?? null,
     activeOccurrence: match?.occurrence ?? 0,
+    navigationId,
     onActiveRange: (range) => reveal(range, readInputs()),
   });
   // Positioning also depends on the list: a loaded page or a shifted row must

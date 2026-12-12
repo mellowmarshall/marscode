@@ -11,7 +11,6 @@ import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
 import { useState } from "react";
 import { Platform, Pressable, View } from "react-native";
-import Animated, { FadeIn, FadeOut, LinearTransition } from "react-native-reanimated";
 import { m as resolveMessage } from "../../i18n/messages";
 
 import { AppText as Text } from "../../components/ui/AppText";
@@ -123,7 +122,7 @@ export function ConnectionEnvironmentRow(props: {
       : gt`Expand details for ${{ environment: props.environment.environmentLabel }}`;
 
   return (
-    <Animated.View layout={LinearTransition.duration(250)} className="bg-grouped-card">
+    <View className="bg-grouped-card">
       <View className="flex-row items-center gap-3 px-4 py-3.5">
         <Pressable
           className="min-w-0 flex-1 gap-0.5 active:opacity-70"
@@ -218,6 +217,7 @@ export function ConnectionEnvironmentRow(props: {
           </Pressable>
         ) : null}
 
+        {props.opensDetails ? <View className="h-6 w-px bg-border-subtle" /> : null}
         <ThemedSwitch
           accessibilityLabel={gt`Enable ${{ environment: props.environment.environmentLabel }}`}
           style={{ alignSelf: "center" }}
@@ -225,34 +225,34 @@ export function ConnectionEnvironmentRow(props: {
           onValueChange={(next) => props.onSetEnabled(props.environment.environmentId, next)}
           value={enabled}
         />
-        <Pressable
-          accessible={false}
-          accessibilityElementsHidden
-          importantForAccessibility="no-hide-descendants"
-          onPress={props.onToggle}
-          style={{
-            minWidth: 44,
-            minHeight: 44,
-            alignItems: "center",
-            justifyContent: "center",
-          }}
-        >
-          <SymbolView
-            name={props.opensDetails ? "chevron.right" : "chevron.down"}
-            size={12}
-            tintColorClassName="accent-icon-subtle"
-            type="monochrome"
-            style={{ transform: [{ rotate: props.expanded ? "180deg" : "0deg" }] }}
-          />
-        </Pressable>
+        {!props.opensDetails ? (
+          <Pressable
+            accessible={false}
+            accessibilityElementsHidden
+            importantForAccessibility="no-hide-descendants"
+            onPress={props.onToggle}
+            style={{
+              minWidth: 44,
+              minHeight: 44,
+              alignItems: "center",
+              justifyContent: "center",
+            }}
+          >
+            <SymbolView
+              name="chevron.down"
+              size={12}
+              tintColorClassName="accent-icon-subtle"
+              type="monochrome"
+              style={{ transform: [{ rotate: props.expanded ? "180deg" : "0deg" }] }}
+            />
+          </Pressable>
+        ) : null}
       </View>
 
+      {/* Opens in place without a resize or fade: those animations held the details back for
+          about half a second on slower Android phones. */}
       {props.expanded ? (
-        <Animated.View
-          entering={FadeIn.duration(200)}
-          exiting={FadeOut.duration(150)}
-          className="gap-3 px-4 pb-4"
-        >
+        <View className="gap-3 px-4 pb-4">
           {diagnosis ? (
             <ConnectionDiagnosisDetails
               hostLabel={props.environment.environmentLabel}
@@ -353,8 +353,8 @@ export function ConnectionEnvironmentRow(props: {
               </Pressable>
             </View>
           )}
-        </Animated.View>
+        </View>
       ) : null}
-    </Animated.View>
+    </View>
   );
 }

@@ -1,4 +1,4 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off - Effect's File.Info has no ctime or sub-millisecond mtime, which the cache tests compare.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Effect's File.Info has no ctime or sub-millisecond mtime, which the cache tests compare.
 import * as NodeFSP from "node:fs/promises";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -419,6 +419,56 @@ describe("readAntigravityUsage", () => {
           ["gemini-pro-orchestrator-neon", "gemini-4-neon"],
         ],
       );
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("prices Argon model IDs, orchestrator routes and effort levels at the Argon rate", () =>
+    Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const dir = yield* tempDir;
+      yield* seedDatabase(path.join(dir, "argon.db"), (db) =>
+        Effect.gen(function* () {
+          yield* createTables(db);
+          for (const [idx, id] of [1417, 1418, 1419, 1681].entries()) {
+            yield* db.run("INSERT INTO steps VALUES (?, ?)", [
+              idx,
+              new Uint8Array(protoBytes(9, [...protoNumber(1, id), ...protoNumber(2, 10)])),
+            ]);
+          }
+          for (const [idx, effort] of ["Low", "Medium", "High"].entries()) {
+            yield* db.run("INSERT INTO steps VALUES (?, ?)", [
+              idx + 4,
+              new Uint8Array([
+                ...protoBytes(24, protoText(12, `Gemini 4 Argon (${effort})`)),
+                ...protoBytes(9, protoNumber(2, 10)),
+              ]),
+            ]);
+          }
+        }),
+      );
+      const result = yield* readAntigravityUsage(dir, 0);
+      assert.deepStrictEqual(result.errors, []);
+      const usage = records(result);
+      assert.deepStrictEqual(
+        usage.map(({ model, rateModel }) => [model, rateModel]),
+        [
+          ["gemini-4-argon", undefined],
+          ["gemini-4-argon", undefined],
+          ["gemini-4-argon", undefined],
+          ["gemini-pro-orchestrator-argon", "gemini-4-argon"],
+          ["gemini-4-argon-low", "gemini-4-argon"],
+          ["gemini-4-argon-medium", "gemini-4-argon"],
+          ["gemini-4-argon-high", "gemini-4-argon"],
+        ],
+      );
+      const table = parseRateTable({
+        "gemini-4-argon": { input_cost_per_token: 2e-6, output_cost_per_token: 12e-6 },
+      });
+      for (const record of usage) {
+        const priced = priceUsage(table, record);
+        assert.strictEqual(priced.costSource, "modelPriced");
+        assert.closeTo(priced.costUsd, 20e-6, 1e-12);
+      }
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 

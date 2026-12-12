@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Real bash execution tests for strict POSIX PATH confinement, catalog bins/poppler/tesseract, and root drift approvals.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- Real bash execution tests for strict POSIX PATH confinement, catalog bins/poppler/tesseract, and root drift approvals.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";

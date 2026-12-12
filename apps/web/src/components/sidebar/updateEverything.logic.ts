@@ -6,6 +6,8 @@ import type { ServerUpdateState } from "@t3tools/client-runtime/state/server";
 import {
   type DesktopUpdateChannel,
   type EnvironmentId,
+  PROVIDER_DISPLAY_NAMES,
+  type ProviderDriverKind,
   type ServerConfig,
   type ServerSelfUpdateCapability,
 } from "@t3tools/contracts";
@@ -19,6 +21,10 @@ import {
   resolveVersionMismatch,
   supportsDesktopAppUpdate,
 } from "~/versionSkew";
+import {
+  countUpdatedProviders,
+  type ProviderUpdateRunOutcome,
+} from "../ProviderUpdateLaunchNotification.logic";
 import type { ServerUpdateOutcome, ServerUpdateTarget } from "../ServerUpdateAction";
 
 export interface UpdateEverythingMachine {
@@ -30,6 +36,10 @@ export interface UpdateEverythingMachine {
     readonly managedPolicy?: ServerConfig["managedPolicy"];
   } | null;
   readonly connected: boolean;
+  /** Why the connection is down, when it says, in the active language. */
+  readonly connectionError?: string | null;
+  /** The saved connection is switched off in Settings, so it never connects. */
+  readonly turnedOff?: boolean;
   readonly hostedByThisApp: boolean;
   readonly canMaintain: boolean;
   readonly updateState: ServerUpdateState;
@@ -68,6 +78,23 @@ export interface SkippedMachine {
   readonly environmentId: EnvironmentId;
   readonly label: string;
   readonly reason: string;
+}
+
+// Desktop servers without the desktop control fd (older apps, WSL backends: wsl.exe cannot pass
+// fds) cannot be updated from here, and their desktop app is not necessarily the stale part.
+const UPDATE_ON_THAT_MACHINE = msg("update T3 Code on that machine");
+
+/** The registry can know a release this app's own check has not found yet. Only a newer release on
+ * the app's track raises the version servers move to. */
+export function resolveFleetTargetVersion(
+  appTarget: string,
+  registryVersion: string | null,
+): string {
+  return registryVersion !== null &&
+    cliReleaseChannelOf(registryVersion) === cliReleaseChannelOf(appTarget) &&
+    compareSemverVersions(registryVersion, appTarget) > 0
+    ? registryVersion
+    : appTarget;
 }
 
 /** Skip current and app-hosted servers; the latter update with the app and would relaunch mid-run.
@@ -115,7 +142,7 @@ export function collectServerUpdateTargets(
       continue;
     }
     if (selfUpdate === "desktop-managed" && !desktopAppUpdate) {
-      skip(resolve(msg("needs a newer desktop app")));
+      skip(resolve(UPDATE_ON_THAT_MACHINE));
       continue;
     }
     const serverChannel = cliReleaseChannelOf(config.environment.serverVersion);
@@ -145,7 +172,18 @@ function unavailableReason(
   machine: UpdateEverythingMachine,
   resolve: MessageResolver,
 ): string | null {
-  if (machine.serverConfig === null || !machine.connected) return resolve(msg("not connected"));
+  if (machine.turnedOff === true) {
+    return resolve(
+      msg({ context: "why a server update was skipped: its saved connection is off" })`turned off`,
+    );
+  }
+  if (!machine.connected) return machine.connectionError ?? resolve(msg("not connected"));
+  if (machine.serverConfig === null)
+    return resolve(
+      msg({
+        context: "why a server update was skipped: its settings have not arrived yet",
+      })`still loading`,
+    );
   if (!machine.canMaintain) return resolve(msg("no permission"));
   if (machine.updateState.status === "running") return resolve(msg("already updating"));
   return null;
@@ -409,7 +447,11 @@ function trackSwitchMove(
   if (selfUpdate === null) return { skip: resolve(msg("needs a manual update")) };
   if (selfUpdate !== "desktop-managed") return { selfUpdate };
   if (config.environment.capabilities.desktopAppChannelSwitch !== true) {
-    return { skip: resolve(msg("needs a newer desktop app")) };
+    return {
+      skip: resolve(
+        sameTrack ? UPDATE_ON_THAT_MACHINE : msg("change the update track on that machine"),
+      ),
+    };
   }
   // Squirrel.Mac renames the bundle for the new track and then cannot relaunch it.
   if (!sameTrack && config.environment.platform.os === "darwin") {
@@ -492,6 +534,30 @@ export function resolveUpdateRunMachineStatus(
   return "waiting";
 }
 
+/** "current": the server already runs the target, so retrying it only settles the row. */
+export type RestoredRetry = ServerUpdateTarget | "current";
+
+/** A row restored after this app relaunched keeps only its target version, so its retry is
+ * rebuilt from the server as it is now, as the dialog would. Null when there is nothing to retry. */
+export function resolveRestoredRetry(
+  machine: UpdateRunMachine,
+  machines: ReadonlyArray<UpdateEverythingMachine>,
+): RestoredRetry | null {
+  const targetVersion = machine.handedOffVersion;
+  if (machine.result !== "failed" || machine.server !== null || targetVersion === null) return null;
+  const current = machines.find(({ environmentId }) => environmentId === machine.environmentId);
+  if (current === undefined) return null;
+  const config = current.serverConfig;
+  if (
+    current.connected &&
+    config !== null &&
+    resolveVersionMismatch(config.environment.serverVersion, targetVersion) === null
+  ) {
+    return "current";
+  }
+  return collectServerUpdateTargets([current], targetVersion).targets[0] ?? null;
+}
+
 export function isServerUpdateHandedOff(state: ServerUpdateState): boolean {
   return state.status === "running" && state.stage === "resuming";
 }
@@ -516,6 +582,7 @@ export function formatUpdateElapsed(ms: number, resolve: MessageResolver = m): s
 export interface UpdateRunMachineView {
   readonly machine: UpdateRunMachine;
   readonly status: UpdateRunMachineStatus;
+  readonly restoredRetry: RestoredRetry | null;
 }
 
 export type UpdateRunLocalState =
@@ -589,10 +656,19 @@ export function describeUpdateCapsule(
         failed.length === 1
           ? resolve(msg`${{ machine: failed[0]!.machine.label }} failed`)
           : resolve(
-              msg`${plural({ count: failed.length }, { one: part`${{ count: failed.length }} failed`, other: part`${{ count: failed.length }} failed` })}`,
+              msg`${plural(
+                { count: failed.length },
+                {
+                  one: part`${{ count: failed.length }} failed`,
+                  other: part`${{ count: failed.length }} failed`,
+                },
+              )}`,
             ),
       action:
-        !run.trackSwitch && failed.some(({ machine }) => machine.server !== null)
+        !run.trackSwitch &&
+        failed.some(
+          ({ machine, restoredRetry }) => machine.server !== null || restoredRetry !== null,
+        )
           ? "retry"
           : "dismiss",
     };
@@ -629,15 +705,12 @@ export function collectUpdateEverythingResult(input: {
     readonly label: string;
     readonly outcome: ServerUpdateOutcome;
   }>;
-  readonly providers: ReadonlyArray<
-    | { readonly status: "interrupted" | "updated" }
-    | { readonly status: "failed"; readonly line: string }
-  >;
+  readonly providers: ReadonlyArray<ProviderUpdateRunOutcome>;
 }): UpdateEverythingResult {
   return {
     localVersion: input.localVersion,
     updatedServers: input.servers.filter(({ outcome }) => outcome.status === "updated").length,
-    updatedProviders: input.providers.filter((outcome) => outcome.status === "updated").length,
+    updatedProviders: countUpdatedProviders(input.providers),
     restarting: [],
     failures: [
       ...input.localFailures.map((failure) => m(msg`This app: ${{ failure }}`)),
@@ -666,12 +739,19 @@ export function getUpdateEverythingToastView(
     },
     m,
   );
+  const machines = result.restarting.length === 0 ? "" : joinList(result.restarting, m);
   const restarting =
     result.restarting.length === 0
       ? []
       : [
           m(
-            msg`${plural({ count: result.restarting.length }, { one: part`${{ machines: joinList(result.restarting, m) }} is still restarting.`, other: part`${{ machines: joinList(result.restarting, m) }} are still restarting.` })}`,
+            msg`${plural(
+              { count: result.restarting.length },
+              {
+                one: part`${{ machines }} is still restarting.`,
+                other: part`${{ machines }} are still restarting.`,
+              },
+            )}`,
           ),
         ];
   if (result.failures.length === 0) {
@@ -702,7 +782,7 @@ export interface UpdateEverythingPlan {
   readonly providerMachines: ReadonlyArray<{
     readonly environmentId: EnvironmentId;
     readonly label: string;
-    readonly providers: ReadonlyArray<string>;
+    readonly candidates: ReadonlyArray<{ readonly driver: ProviderDriverKind }>;
   }>;
   readonly skipped: ReadonlyArray<SkippedMachine>;
 }
@@ -718,7 +798,12 @@ export interface UpdateEverythingRow {
 /** "Update this app, 2 servers, and 3 providers" as one sentence per combination; null when nothing. */
 function updateTargetsSentence(
   verb: "update" | "updated",
-  targets: { readonly app: boolean; readonly servers: number; readonly providers: number },
+  targets: {
+    readonly app: boolean;
+    readonly servers: number;
+    readonly providers: number;
+    readonly providerMachines?: number;
+  },
   resolve: MessageResolver,
 ): string | null {
   const { app, servers, providers } = targets;
@@ -854,6 +939,24 @@ function updateTargetsSentence(
         );
   }
   if (providers > 0) {
+    const machines = targets.providerMachines ?? 0;
+    if (update && machines > 1) {
+      return resolve(
+        msg`Update ${plural(
+          { providers },
+          {
+            one: part`${{ providers }} provider`,
+            other: part`${{ providers }} providers`,
+          },
+        )} on ${plural(
+          { machines },
+          {
+            one: part`${{ machines }} machine`,
+            other: part`${{ machines }} machines`,
+          },
+        )}`,
+      );
+    }
     return update
       ? resolve(
           msg`Update ${plural(
@@ -895,21 +998,6 @@ export function describeUpdateEverything(
   readonly providerCount: number;
   readonly rows: ReadonlyArray<UpdateEverythingRow>;
 } {
-  const providerCount = plan.providerMachines.reduce(
-    (count, machine) => count + machine.providers.length,
-    0,
-  );
-  const summary =
-    updateTargetsSentence(
-      "update",
-      {
-        app: Boolean(plan.localVersion),
-        servers: plan.servers.length,
-        providers: providerCount,
-      },
-      resolve,
-    ) ?? resolve(msg`Update ${{ items: "" }}`);
-
   const rows = new Map<EnvironmentId | null, UpdateEverythingRow>();
   const update = (
     environmentId: EnvironmentId | null,
@@ -938,12 +1026,30 @@ export function describeUpdateEverything(
       app: server.selfUpdate === "desktop-managed" ? "desktop-app" : "server",
     });
   }
+  const drivers = new Set<ProviderDriverKind>();
   for (const machine of plan.providerMachines) {
-    update(machine.environmentId, machine.label, { providers: machine.providers });
+    const providers = machine.candidates.map(({ driver }) => {
+      drivers.add(driver);
+      return PROVIDER_DISPLAY_NAMES[driver] ?? driver;
+    });
+    update(machine.environmentId, machine.label, { providers });
   }
   for (const machine of plan.skipped) {
     update(machine.environmentId, machine.label, { skipped: machine.reason });
   }
+
+  const providerCount = drivers.size;
+  const summary =
+    updateTargetsSentence(
+      "update",
+      {
+        app: Boolean(plan.localVersion),
+        servers: plan.servers.length,
+        providers: providerCount,
+        providerMachines: plan.providerMachines.length,
+      },
+      resolve,
+    ) ?? resolve(msg`Update ${{ items: "" }}`);
 
   return {
     summary,

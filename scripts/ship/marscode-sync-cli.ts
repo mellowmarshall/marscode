@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Standalone post-merge CLI runs from extracted base tree without Effect/node_modules.
+// oxlint-disable effecttsgo/node-builtin-import -- Standalone post-merge CLI runs from extracted base tree without Effect/node_modules.
 // CLI argument parsing and safe path/env resolution for marscode-sync.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";

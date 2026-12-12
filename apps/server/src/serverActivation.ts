@@ -20,9 +20,10 @@ export const withoutParentSpan = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
     ),
   );
 
-export const forkParkedFiber = Effect.fn("serverActivation.forkParkedFiber")(function* <A, E, R>(
-  effect: Effect.Effect<A, E, R>,
+export const forkParkedFiber = Effect.fnUntraced(function* <A, E, R>(
+  input: Effect.Effect<A, E, R>,
 ): Effect.fn.Return<Fiber.Fiber<A, E>, never, Scope.Scope | R> {
+  const effect = withoutParentSpan(input);
   const activation = yield* ServerActivation;
   if (activation === undefined) {
     return yield* Effect.forkScoped(effect);

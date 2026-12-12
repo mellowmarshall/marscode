@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Standalone post-merge sync config and planner runs without Effect/node_modules.
+// oxlint-disable effecttsgo/node-builtin-import -- Standalone post-merge sync config and planner runs without Effect/node_modules.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Declaration-driven local and remote CI step runner sharing one unified toolchain env.
+// oxlint-disable effecttsgo/node-builtin-import -- Declaration-driven local and remote CI step runner sharing one unified toolchain env.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

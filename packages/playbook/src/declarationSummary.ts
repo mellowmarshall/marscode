@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Read-only inspection of playbook.json and PLAYBOOK.md for the declaration view.
+// oxlint-disable effecttsgo/node-builtin-import -- Read-only inspection of playbook.json and PLAYBOOK.md for the declaration view.
 /**
  * The declaration view (DevTools' Playbook panel): each declared contract with
  * its evidence path, scoped exception count, and each PLAYBOOK.md section's

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Native local hot/runaway process scanner with strict self-protection and PID-reuse guards.
+// oxlint-disable effecttsgo/node-builtin-import -- Native local hot/runaway process scanner with strict self-protection and PID-reuse guards.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";

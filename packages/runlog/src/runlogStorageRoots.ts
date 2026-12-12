@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - headless CLI library on node:* builtins only.
+// oxlint-disable effecttsgo/node-builtin-import -- headless CLI library on node:* builtins only.
 /**
  * Run logs go to `<root>/runs`: SHIP_QUEUE_DATA_ROOT in CI, else the host storage
  * configuration's data root, else its source root (devtools' pb_storage_config:

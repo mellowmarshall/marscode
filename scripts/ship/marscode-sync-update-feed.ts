@@ -1,5 +1,5 @@
 // Pure planning, manifest rewriting, atomic publishing, and pruning for the MarsCode generic HTTPS update feed.
-// @effect-diagnostics nodeBuiltinImport:off - Standalone post-merge script runs from extracted base tree without Effect/node_modules.
+// oxlint-disable effecttsgo/node-builtin-import -- Standalone post-merge script runs from extracted base tree without Effect/node_modules.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";

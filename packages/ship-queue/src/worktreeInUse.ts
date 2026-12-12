@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - What says a worktree is in use, read once per sweep: each process's working directory, executable and command line, and the worktree each agent session last worked in.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- What says a worktree is in use, read once per sweep: each process's working directory, executable and command line, and the worktree each agent session last worked in.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

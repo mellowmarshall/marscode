@@ -83,31 +83,6 @@ async function renderSurface(controller: PreviewStreamControl["controller"]) {
 const keys = () => mocks.sent.filter((input) => input.type === "key");
 
 describe("ServerBrowserSurface clipboard commands", () => {
-  it("sends a native Copy or Cut menu command to the page once", async () => {
-    setup();
-    const { screen, input, canvas } = await renderSurface("you");
-    await using _screen = screen;
-    // Chromium runs a script Copy or Cut only during a user gesture, as a menu click is.
-    await userEvent.click(canvas);
-    input.focus();
-    mocks.sent.length = 0;
-
-    // Like Electron's webContents.copy(): the browser's Copy command, with no key.
-    expect(document.execCommand("copy")).toBe(true);
-    expect(keys()).toEqual([
-      { type: "key", action: "down", key: "c", code: "KeyC", keyCode: 67, modifiers: 2 },
-      { type: "key", action: "up", key: "c", code: "KeyC", keyCode: 67, modifiers: 2 },
-    ]);
-
-    mocks.sent.length = 0;
-    expect(document.execCommand("cut")).toBe(true);
-    expect(input.value).toBe("\u200b");
-    expect(keys()).toEqual([
-      { type: "key", action: "down", key: "x", code: "KeyX", keyCode: 88, modifiers: 2 },
-      { type: "key", action: "up", key: "x", code: "KeyX", keyCode: 88, modifiers: 2 },
-    ]);
-  });
-
   it("sends a keyboard Copy or Cut once and leaves menu Copy working after any shortcut", async () => {
     setup();
     const { screen, input, canvas } = await renderSurface("you");
@@ -144,90 +119,6 @@ describe("ServerBrowserSurface clipboard commands", () => {
         { type: "key", action: "up", key: "c", code: "KeyC", keyCode: 67, modifiers: 2 },
       ]);
     }
-  });
-
-  it("sends nothing when another viewer controls the page", async () => {
-    setup();
-    const { screen, input } = await renderSurface("another-viewer");
-    await using _screen = screen;
-
-    expect(
-      input.dispatchEvent(new ClipboardEvent("copy", { bubbles: true, cancelable: true })),
-    ).toBe(false);
-    expect(
-      input.dispatchEvent(new ClipboardEvent("cut", { bubbles: true, cancelable: true })),
-    ).toBe(false);
-    expect(mocks.sent).toEqual([]);
-  });
-});
-
-const mouseUp = (canvas: HTMLCanvasElement, button: number) => {
-  const event = new MouseEvent("mouseup", { button, bubbles: true, cancelable: true });
-  canvas.dispatchEvent(event);
-  return event;
-};
-
-describe("ServerBrowserSurface history", () => {
-  it("routes mouse thumb buttons to the preview's history instead of the app", async () => {
-    setup();
-    const { screen, input } = await renderSurface("you");
-    await using _screen = screen;
-    const canvas = input.closest("[data-server-browser-surface]")!.querySelector("canvas")!;
-
-    expect(mouseUp(canvas, 3).defaultPrevented).toBe(true);
-    expect(mouseUp(canvas, 4).defaultPrevented).toBe(true);
-    expect(mocks.sent).toEqual([
-      { type: "history", delta: -1 },
-      { type: "history", delta: 1 },
-    ]);
-  });
-
-  it("leaves other mouse buttons alone", async () => {
-    setup();
-    const { screen, input } = await renderSurface("you");
-    await using _screen = screen;
-    const canvas = input.closest("[data-server-browser-surface]")!.querySelector("canvas")!;
-
-    expect(mouseUp(canvas, 0).defaultPrevented).toBe(false);
-    expect(mocks.sent).toEqual([]);
-  });
-
-  it("does not forward thumb-button presses to the page", async () => {
-    setup();
-    const { screen, input } = await renderSurface("you");
-    await using _screen = screen;
-    const canvas = input.closest("[data-server-browser-surface]")!.querySelector("canvas")!;
-    canvas.width = 400;
-    canvas.height = 300;
-    // Synthetic pointers have no active pointer id to capture.
-    canvas.setPointerCapture = () => undefined;
-    const handlers = mocks.createClient.mock.calls.at(-1)![1];
-    await act(() => {
-      mocks.painted?.();
-      handlers.onViewport({ width: 400, height: 300 });
-    });
-    const { left, top, width, height } = canvas.getBoundingClientRect();
-    const press = (type: "pointerdown" | "pointerup", button: number) =>
-      canvas.dispatchEvent(
-        new PointerEvent(type, {
-          button,
-          buttons: type === "pointerdown" ? 1 << button : 0,
-          clientX: left + width / 2,
-          clientY: top + height / 2,
-          pointerType: "mouse",
-          bubbles: true,
-        }),
-      );
-    const mouseInputs = () => mocks.sent.filter((input) => input.type === "mouse");
-
-    for (const button of [3, 4]) {
-      press("pointerdown", button);
-      press("pointerup", button);
-    }
-    expect(mouseInputs()).toEqual([]);
-
-    press("pointerdown", 0);
-    expect(mouseInputs()).not.toEqual([]);
   });
 });
 
@@ -511,6 +402,13 @@ describe("ServerBrowserSurface frames", () => {
     const { screen } = await renderSurface("you");
     await using _screen = screen;
 
+    const authDialog = {
+      dialogId: "dialog-auth-1",
+      type: "auth",
+      message: "Sign in to preview",
+      defaultValue: "",
+      authChallengeId: "auth-1",
+    };
     const emitControl = async (dialog: PreviewStreamControl["dialog"]) => {
       const handlers = mocks.createClient.mock.calls.at(-1)![1];
       await act(() =>
@@ -522,6 +420,21 @@ describe("ServerBrowserSurface frames", () => {
       await act(() => handlers.onConnectedChange(false));
       await act(() => handlers.onConnectedChange(true));
     };
+
+    await emitControl(authDialog);
+    await userEvent.fill(screen.getByRole("textbox", { name: "Username" }), "alice");
+    await userEvent.fill(screen.getByLabelText("Password"), "s3cr3t");
+
+    // Reconnecting while the same auth challenge is still open keeps the draft.
+    await reconnect();
+    await emitControl(authDialog);
+    await expect.element(screen.getByRole("textbox", { name: "Username" })).toHaveValue("alice");
+    await expect.element(screen.getByLabelText("Password")).toHaveValue("s3cr3t");
+
+    // A different auth challenge resets both username and password.
+    await emitControl({ ...authDialog, dialogId: "dialog-auth-2", authChallengeId: "auth-2" });
+    await expect.element(screen.getByRole("textbox", { name: "Username" })).toHaveValue("");
+    await expect.element(screen.getByLabelText("Password")).toHaveValue("");
 
     // JS prompt drafts survive reconnects only for the same dialogId.
     const promptDialog = {

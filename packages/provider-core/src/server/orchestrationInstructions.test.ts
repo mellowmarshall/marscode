@@ -3,12 +3,11 @@ import { assert, describe, it } from "@effect/vitest";
 import {
   T3_CODE_BROWSER_TOOL_INSTRUCTIONS,
   T3_CODE_DEVICE_TOOL_INSTRUCTIONS,
-  T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH,
   T3_CODE_ORCHESTRATION_INSTRUCTIONS,
-  T3_CODE_ORCHESTRATION_SECTIONS,
   setT3OrchestrationInstructionsOverride,
   splitOrchestrationSections,
   t3AcpPromptWithInstructions,
+  t3CodeOrchestrationSections,
   t3OrchestrationInstructionsText,
   t3OrchestrationPrompt,
   t3OrchestrationSections,
@@ -16,34 +15,55 @@ import {
 } from "./orchestrationInstructions.ts";
 
 describe("T3 device instructions", () => {
-  it("route device work through device_open and give Claude the line that loads the tools", () => {
-    for (const intent of ["`device_list`", "`device_open`", "`agent-device`", "ssh", "`hostId`"]) {
-      assert.include(T3_CODE_DEVICE_TOOL_INSTRUCTIONS, intent);
-    }
-    assert.notInclude(T3_CODE_DEVICE_TOOL_INSTRUCTIONS, "ToolSearch");
-    const loadLine =
-      " Load them with ToolSearch `select:mcp__t3-code__device_list,mcp__t3-code__device_open,mcp__t3-code__device_screenshot,mcp__t3-code__device_close`.";
-    assert.include(T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH, loadLine);
-    assert.equal(
-      T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH.replace(loadLine, ""),
-      T3_CODE_DEVICE_TOOL_INSTRUCTIONS,
-    );
-  });
+  it.each([
+    ["device", "## T3 Code devices"],
+    ["browser", "## T3 Code browser"],
+  ] as const)(
+    "reach OpenCode and Cursor only when the session holds %s access",
+    (tool, heading) => {
+      const prompt = (input: {
+        readonly granted: boolean;
+        readonly orchestrationDelivered: boolean;
+        readonly delivered: boolean;
+      }) =>
+        t3OrchestrationPrompt({
+          prompt: "Check the login screen.",
+          hasT3Mcp: true,
+          hasDeviceTools: tool === "device" && input.granted,
+          hasBrowserTools: tool === "browser" && input.granted,
+          orchestrationDelivered: input.orchestrationDelivered,
+          deviceInstructionsDelivered: tool === "device" && input.delivered,
+          browserInstructionsDelivered: tool === "browser" && input.delivered,
+        });
+      const block =
+        tool === "device"
+          ? T3_CODE_DEVICE_TOOL_INSTRUCTIONS
+          : T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim();
+      assert.include(
+        t3OrchestrationSystemPrompt(true, tool === "device", tool === "browser"),
+        block,
+      );
+      assert.notInclude(t3OrchestrationSystemPrompt(true, false, false), heading);
+      assert.isUndefined(t3OrchestrationSystemPrompt(false, true, true));
 
-  it("open the app before the returned command's snapshots, screenshots and input", () => {
-    assert.include(
-      T3_CODE_DEVICE_TOOL_INSTRUCTIONS,
-      "its snapshots, screenshots and input need `open <app>` first,",
-    );
-  });
+      assert.include(
+        prompt({ granted: true, orchestrationDelivered: false, delivered: false }),
+        block,
+      );
+      assert.notInclude(
+        prompt({ granted: false, orchestrationDelivered: false, delivered: false }),
+        heading,
+      );
 
-  it("keep the failure rule from taking over or closing a session another thread holds", () => {
-    // agent-device's DEVICE_IN_USE advice is to rerun with the owner's --session or close it first.
-    assert.include(
-      T3_CODE_DEVICE_TOOL_INSTRUCTIONS,
-      "follow its advice once, but never reuse or close another session; if it still fails,",
-    );
-  });
+      const late = prompt({ granted: true, orchestrationDelivered: true, delivered: false });
+      assert.include(late, block);
+      assert.notInclude(late, T3_CODE_ORCHESTRATION_INSTRUCTIONS.trim());
+      assert.equal(
+        prompt({ granted: true, orchestrationDelivered: true, delivered: true }),
+        "Check the login screen.",
+      );
+    },
+  );
 
   it.each([
     ["device", "## T3 Code devices"],
@@ -176,7 +196,10 @@ describe("T3 modal guidance", () => {
   });
 
   it("keeps every built-in section under Codex's per-entry cap", () => {
-    for (const section of T3_CODE_ORCHESTRATION_SECTIONS) {
+    for (const section of [
+      ...t3CodeOrchestrationSections(),
+      ...t3CodeOrchestrationSections(false, { themeRouting: true }),
+    ]) {
       assert.isAtMost(new TextEncoder().encode(section).byteLength, 4_000);
     }
   });
@@ -220,7 +243,7 @@ describe("T3 instructions edited in settings", () => {
       setT3OrchestrationInstructionsOverride("");
     }
     assert.equal(t3OrchestrationInstructionsText(), T3_CODE_ORCHESTRATION_INSTRUCTIONS.trim());
-    assert.strictEqual(t3OrchestrationSections(), T3_CODE_ORCHESTRATION_SECTIONS);
+    assert.deepEqual(t3OrchestrationSections(), t3CodeOrchestrationSections());
   });
 
   it("split long text into Codex-sized entries without losing any of it", () => {

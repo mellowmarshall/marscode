@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Shim recursion guard (HG_SHIM_DEPTH / HG_SHIM_NEXT / HG_SHIM_HOPS).
+// oxlint-disable effecttsgo/node-builtin-import -- Shim recursion guard (HG_SHIM_DEPTH / HG_SHIM_NEXT / HG_SHIM_HOPS).
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 

@@ -80,6 +80,7 @@ export type T3McpToolSummaryAction =
   | "list-thread-issues"
   | "read-pr"
   | "list-repo-prs"
+  | "search-repo-prs"
   | "create-pr"
   | "update-pr"
   | "respond-pr"
@@ -122,6 +123,12 @@ const T3_MCP_SERVER_ALIASES = new Set([
 const MCP_SERVER_REMOVE = tool(
   ["Remove", "Removing", "Removed", "an MCP server"],
   "mcp-server-remove",
+);
+
+const PULL_REQUEST_SEARCH = tool(
+  ["Search", "Searching", "Searched", "pull requests"],
+  "search-repo-prs",
+  "pull-request",
 );
 
 const T3_MCP_TOOLS: Readonly<Record<string, T3McpToolDefinition>> = {
@@ -549,6 +556,10 @@ export function resolveT3McpToolDefinition(
   const name = toolName == null ? null : resolveT3McpToolName(toolName);
   if (name === null || !Object.hasOwn(T3_MCP_TOOLS, name)) return null;
   const fields = asSummaryInput(input);
+  if (name === "pull_request_list") {
+    const query = fields?.query ?? asSummaryInput(fields?.args)?.query;
+    if (typeof query === "string" && query.trim() !== "") return PULL_REQUEST_SEARCH;
+  }
   if (name === "t3_mcp_server_update" && fields?.server === null) return MCP_SERVER_REMOVE;
   const action = fields?.action;
   const actionTool = typeof action === "string" ? ACTION_TOOLS[name]?.(action) : undefined;

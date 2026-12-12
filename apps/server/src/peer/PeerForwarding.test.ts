@@ -9,20 +9,18 @@ import {
   type OrchestrationV2ThreadShell,
   type SourceControlCloneRepositoryInput,
   ProjectId,
-  OrchestratorMcpFailure,
   ProviderInstanceId,
   RunId,
   ThreadId,
 } from "@t3tools/contracts";
 import { expect, it } from "@effect/vitest";
 import * as Context from "effect/Context";
-import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as HandoffTestkit from "./handoff/ThreadHandoff.testkit.ts";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as SqlClient from "effect/sql/SqlClient";
-import * as TestClock from "effect/testing/TestClock";
 import { McpSchema, McpServer } from "effect/ai";
 
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
@@ -49,7 +47,6 @@ import * as PeerForwarding from "./PeerForwarding.ts";
 import * as PeerLinks from "./PeerLinks.ts";
 import * as PeerLinkRequests from "./PeerLinkRequests.ts";
 import * as ThreadImportService from "../orchestration-v2/ThreadImportService.ts";
-import * as HandoffTestkit from "./handoff/ThreadHandoff.testkit.ts";
 import { descriptorOf, layerLinkingEnvironment, linkTo, servePeer } from "./PeerLinks.testkit.ts";
 
 const laptop = descriptorOf("environment-laptop", "Laptop");
@@ -578,10 +575,19 @@ it.effect("keeps a forwarded wait short and its retries scoped to the caller", (
       yield* linkTo(a.links, b, "auto");
       yield* Ref.set(linkSession, (yield* b.linkedSessions)[0]!.sessionId);
 
-      const waited = yield* a.call("thread:laptop-full", "t3_thread_wait", {
+      const overCap = yield* a.call("thread:laptop-full", "t3_thread_wait", {
         environmentId: box.environmentId,
         threadId: boxThread,
         timeoutMs: 600_000,
+      });
+      expect(failureOf(overCap)).toMatchObject({ code: "invalid_request" });
+      expect(failureOf(overCap)?.message).toContain("45000");
+      expect((yield* Ref.get(seen)).waits).toEqual([]);
+
+      const waited = yield* a.call("thread:laptop-full", "t3_thread_wait", {
+        environmentId: box.environmentId,
+        threadId: boxThread,
+        timeoutMs: 45_000,
       });
       expect(waited.structuredContent).toEqual({
         threadId: boxThread,
@@ -589,7 +595,6 @@ it.effect("keeps a forwarded wait short and its retries scoped to the caller", (
         status: "completed",
         timedOut: false,
       });
-      // One capped piece, so the caller's MCP request returns before its client times out.
       expect((yield* Ref.get(seen)).waits.map(({ timeoutMs }) => timeoutMs)).toEqual([45_000]);
 
       const send = (caller: string, clientRequestId: string) =>
@@ -840,86 +845,4 @@ it.effect("refuses what a linked environment cannot take before anything leaves"
       expect(yield* Ref.get(b.bearers)).toEqual([]);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
-);
-
-it.effect("refuses a launch there above the link's access, naming the link", () =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const seen = yield* Ref.make<Seen>(nothingSeen);
-      const linkSession = yield* Ref.make("");
-      const b = yield* serveBox(seen, linkSession);
-      const a = yield* makeLaptop;
-      yield* linkTo(a.links, b, "auto");
-      yield* Ref.set(linkSession, (yield* b.linkedSessions)[0]!.sessionId);
-
-      // A full-access agent here asks for more than the link allows there.
-      const launchAboveLink = a.call("thread:laptop-full", "t3_thread_launch", {
-        environmentId: box.environmentId,
-        projectId: boxProject,
-        title: "Run the suite there",
-        modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" },
-        message: "Run the suite.",
-        runtimeMode: "full-access",
-      });
-      const { message } = failureOf(yield* launchAboveLink);
-      expect(message).toContain('"Box"');
-      expect(message).toContain("auto");
-      expect(message).toContain("full-access");
-      expect(message).not.toContain("parent mode");
-      expect((yield* Ref.get(seen)).launches).toEqual([]);
-
-      // Once the link has expired, that is what the agent needs to hear.
-      yield* TestClock.adjust(Duration.days(31));
-      expect(failureOf(yield* launchAboveLink).message).toContain("expired");
-    }),
-  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
-);
-
-const refusedRead = (message: string) =>
-  new OrchestratorMcpFailure({ code: "invalid_request", message });
-const beforePositionRefusal = refusedRead(
-  `Invalid parameters for tool 't3_thread_read': Unknown argument "beforePosition". Accepted arguments: limit, view.`,
-);
-
-it("recognizes only a validation refusal of beforePosition", () => {
-  const cases: Array<[OrchestratorMcpFailure, boolean]> = [
-    [beforePositionRefusal, true],
-    [
-      refusedRead(
-        `Invalid parameters for tool 't3_thread_read': Unknown arguments "runLimit", "beforePosition". Accepted arguments: limit.`,
-      ),
-      true,
-    ],
-    [refusedRead(`Invalid parameters for tool 't3_thread_read': Unknown argument "limit".`), false],
-    // A thread id can carry the same words; only the refusal's code and prefix count.
-    [
-      new OrchestratorMcpFailure({
-        code: "thread_not_found",
-        message: `Thread Unknown argument "beforePosition". Accepted arguments: x. is no longer available.`,
-      }),
-      false,
-    ],
-  ];
-  for (const [failure, expected] of cases) {
-    expect(PeerForwarding.refusesBeforePosition(failure)).toBe(expected);
-  }
-});
-
-it.effect("retries a newest-page read without its cursor when the peer refuses the cursor", () =>
-  Effect.gen(function* () {
-    const sent: Array<unknown> = [];
-    const olderPeer = (args: unknown): Effect.Effect<string, OrchestratorMcpFailure> => {
-      sent.push(args);
-      return "beforePosition" in (args as object)
-        ? Effect.fail(beforePositionRefusal)
-        : Effect.succeed("forward page");
-    };
-    const params = { threadId: "thread:box-auto", limit: 35 };
-    const newest = { ...params, beforePosition: Number.MAX_SAFE_INTEGER };
-
-    const page = yield* PeerForwarding.readNewestOrRetry(olderPeer, newest, params);
-
-    expect(page).toBe("forward page");
-    expect(sent).toEqual([newest, params]);
-  }),
 );

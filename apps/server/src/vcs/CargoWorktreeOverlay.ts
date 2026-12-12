@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Rootless `fuse-overlayfs` and isolated Cargo target lifecycle bound to linked Rust worktrees.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- Rootless `fuse-overlayfs` and isolated Cargo target lifecycle bound to linked Rust worktrees.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";

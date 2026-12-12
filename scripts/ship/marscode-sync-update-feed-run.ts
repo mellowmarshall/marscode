@@ -1,5 +1,5 @@
 // Executes the desktop AppImage / unified HTTPS update-feed build & publish phase for marscode-sync.
-// @effect-diagnostics nodeBuiltinImport:off - Standalone post-merge script runs from extracted base tree without Effect/node_modules.
+// oxlint-disable effecttsgo/node-builtin-import -- Standalone post-merge script runs from extracted base tree without Effect/node_modules.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 

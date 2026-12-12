@@ -1,10 +1,10 @@
-import { useAtomValue } from "@effect/atom-react";
 import { createDeviceEnvironmentAtoms } from "@t3tools/client-runtime/state/device";
 import { resolveDeviceHubAccess } from "@t3tools/client-runtime/state/deviceHubAccess";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/reactivity";
+import { useAtomValue } from "@effect/atom-react";
 
 import { connectionAtomRuntime } from "../connection/runtime";
 import { useEnvironmentQuery } from "./query";
@@ -38,6 +38,7 @@ export function useThreadDevicePreviewCount(input: {
       : noDevicePreviewsAtom,
   );
 }
+
 // Hub tickets are single use, so each viewer resolves its own access: a new
 // viewer (a reload, a device switch, a return to the screen) never reuses a
 // ticket an earlier connection already spent.

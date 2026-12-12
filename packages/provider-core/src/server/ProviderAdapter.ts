@@ -169,6 +169,8 @@ export const ProviderAdapterV2Event = Schema.Union([
     runId: RunId,
     messageId: MessageId,
     status: Schema.Literals(["pending", "completed", "cancelled"]),
+    /** Acceptance arrived before the provider emitted the reply to the steer. */
+    atPromptStart: Schema.optional(Schema.Literal(true)),
   }),
   // Start before the root terminal; clear only after the final covered projection.
   // Consumer lifetime cannot depend on a producer probe that runs ahead of its queue.
@@ -213,6 +215,7 @@ export const ProviderAdapterV2Event = Schema.Union([
     driver: ProviderDriverKind,
     plan: OrchestrationV2PlanArtifact,
   }),
+  /** Ends a root turn. The server ends its stored provider turn too; no terminal provider_turn.updated is needed. */
   Schema.Struct({
     type: Schema.Literal("turn.terminal"),
     driver: ProviderDriverKind,
@@ -571,6 +574,8 @@ export interface ProviderAdapterV2OpenSessionInput {
   readonly runtimePolicy: ProviderAdapterV2RuntimePolicy;
   /** Labs flag, read live: emit `prompt_suggestion.updated` after completed turns, where the provider can. */
   readonly promptSuggestions?: Effect.Effect<boolean>;
+  /** Labs flag, read live: compact a thread's context beside the turn, where the provider can. */
+  readonly backgroundCompaction?: Effect.Effect<boolean>;
   readonly resumeFromSession?: OrchestrationV2ProviderSession;
   readonly initialNativeThreadId?: string;
   readonly initialProviderItemIdentityVersion?: 2;
@@ -607,7 +612,12 @@ export interface ProviderAdapterV2TurnInput {
   readonly inlineContextLength?: number;
   readonly modelSelection: ModelSelection;
   readonly runtimePolicy: ProviderAdapterV2RuntimePolicy;
-  readonly appContext?: ReadonlyArray<{ readonly key: string; readonly text: string }>;
+  readonly appContext?: ReadonlyArray<{
+    readonly key: string;
+    readonly text: string;
+    /** ISO time the note was last set, so a resent note reads as earlier state, not news. */
+    readonly updatedAt?: string;
+  }>;
   /** The highest stored turn ordinal of a provider thread in an app thread, or 0. */
   readonly readLatestProviderTurnOrdinal?: (input: {
     readonly threadId: ThreadId;
@@ -701,6 +711,22 @@ export interface ProviderAdapterV2ForkThreadInput {
   readonly ownerNodeId?: NodeId;
   readonly modelSelection?: ModelSelection;
   readonly runtimePolicy?: ProviderAdapterV2RuntimePolicy;
+}
+
+/** A native compaction run on a copy of a session while the session kept working. */
+export interface ProviderAdapterV2PreparedCompaction {
+  /** The native session holding the compacted copy. */
+  readonly nativeThreadId: string;
+  /** The native session it was copied from. */
+  readonly sourceNativeThreadId: string;
+  /** The last completed native item of the source the copy holds; what follows it is the tail. */
+  readonly cutPoint: string;
+  /** The copy's context size right after compaction, before the tail. Left out only by a provider that checks the fit itself at apply. */
+  readonly afterTokenCount?: number;
+  /** The source's context size at the cut, when the provider can tell; the tail is counted from it. */
+  readonly tokensAtCut?: number;
+  /** A harness that consumes its own copy can also release it without compacting. */
+  readonly isInstalled?: () => boolean;
 }
 
 export interface ProviderAdapterV2EventSubscription {
@@ -815,6 +841,14 @@ export interface ProviderAdapterV2SessionRuntime {
     cwd?: string | null,
   ) => number | undefined;
   readonly canReuseContextUsage?: (previous: ModelSelection, next: ModelSelection) => boolean;
+  /**
+   * False when the native session no longer holds a cancelled turn's request. Set only by
+   * providers that can drop one, so a turn a restart cut off is settled like a Stop.
+   */
+  readonly nativeTurnKept?: (input: {
+    readonly providerThread: OrchestrationV2ProviderThread;
+    readonly nativeTurnId: string;
+  }) => Effect.Effect<boolean, ProviderAdapterV2Error>;
   /** Excludes turn-scoped options from native thread load matching. */
   readonly normalizeThreadLoadModelSelection?: (selection: ModelSelection) => ModelSelection;
   readonly ensureThread: (
@@ -862,6 +896,37 @@ export interface ProviderAdapterV2SessionRuntime {
   readonly compactThread?: (
     input: ProviderAdapterV2TurnInput,
   ) => Effect.Effect<void, ProviderAdapterV2Error>;
+  /** A pinned head means rewind on this provider. Others advance it after every turn. */
+  readonly compactionRequiresUnpinnedHead?: boolean;
+  /**
+   * Copies the native session at its latest completed point and runs the provider's own
+   * compaction on the copy, without touching the live session or its turn. Absent when the
+   * provider cannot, or compacts in the background by itself. The prepare scope owns cleanup on failure or interruption.
+   */
+  readonly prepareCompaction?: (input: {
+    readonly providerThread: OrchestrationV2ProviderThread;
+    readonly modelSelection: ModelSelection;
+  }) => Effect.Effect<ProviderAdapterV2PreparedCompaction, ProviderAdapterV2Error, Scope.Scope>;
+  /**
+   * Called only while no turn runs on the provider thread. Adds what the source session gained
+   * after the cut to the copy and returns the same provider thread on the copy, or null when the
+   * source moved on (its cut is gone, or work would be lost) and the caller compacts as before.
+   */
+  readonly applyPreparedCompaction?: (input: {
+    readonly providerThread: OrchestrationV2ProviderThread;
+    readonly prepared: ProviderAdapterV2PreparedCompaction;
+    /** The selection the copy was prepared with. */
+    readonly modelSelection: ModelSelection;
+  }) => Effect.Effect<OrchestrationV2ProviderThread | null, ProviderAdapterV2Error>;
+  /**
+   * Where the provider compacts this native session by itself, when it knows and token usage
+   * leaves `autoCompactThreshold` out. Only background compaction reads it.
+   */
+  readonly compactionThreshold?: (nativeThreadId: string) => Effect.Effect<number | undefined>;
+  /** Best effort removal of a copy that will not be applied. */
+  readonly discardPreparedCompaction?: (
+    prepared: ProviderAdapterV2PreparedCompaction,
+  ) => Effect.Effect<void>;
   readonly steerTurn: (
     input: ProviderAdapterV2SteerInput,
   ) => Effect.Effect<void, ProviderAdapterV2Error>;
@@ -890,7 +955,14 @@ export interface ProviderAdapterV2SessionRuntime {
     readonly awaited: boolean;
     /** Only a person can end this work, so the thread asks for input instead of showing Working. */
     readonly needsUserAction?: boolean;
-  }) => Effect.Effect<{ readonly matched: ReadonlyArray<string> }, ProviderAdapterV2Error>;
+  }) => Effect.Effect<
+    {
+      readonly matched: ReadonlyArray<string>;
+      /** For analytics when nothing matched: whether this session ever listed one of the ids. */
+      readonly unmatchedKind?: "finished" | "never_listed";
+    },
+    ProviderAdapterV2Error
+  >;
   /**
    * Set when an awaited task holds the provider turn open, so the run stays active and the
    * thread cannot leave Working. Marks with `needsUserAction` are then refused.
@@ -907,6 +979,8 @@ export interface ProviderAdapterV2SessionRuntime {
   }) => Effect.Effect<void | ProviderAdapterV2SubagentOutcome, ProviderAdapterV2Error>;
   readonly unloadThread?: (input: {
     readonly providerThread: OrchestrationV2ProviderThread;
+    /** Wait for native unload before another runtime takes over this thread. */
+    readonly awaitClosed?: boolean;
     /** Also hide it from the provider's own clients where it can; resuming it must restore it. */
     readonly archive?: boolean;
   }) => Effect.Effect<void, ProviderAdapterV2Error>;
@@ -942,6 +1016,11 @@ export class ProviderAdapterV2 extends Context.Service<
      * skips its own check, which only knows the version from the last status probe.
      */
     readonly checksVersionAtHandshake?: boolean;
+    /**
+     * Completes once the provider instance behind this adapter is torn down (settings change,
+     * disable, removal). Sessions it opened are dead from then on and must not be reused.
+     */
+    readonly retired?: Effect.Effect<void>;
     readonly getCapabilities: () => Effect.Effect<
       OrchestrationV2ProviderCapabilities,
       ProviderAdapterV2Error
@@ -949,6 +1028,14 @@ export class ProviderAdapterV2 extends Context.Service<
     readonly planSelectionTransition: (
       input: ProviderSelectionTransitionInput,
     ) => Effect.Effect<ProviderSelectionTransitionPlan, ProviderAdapterV2Error>;
+    /**
+     * True when `steerTurn` on the provider thread's running turn would decline this text, so
+     * promoting it can only run it next. Runs inside a command decision, so it must not do I/O.
+     */
+    readonly needsOwnTurn?: (input: {
+      readonly text: string;
+      readonly providerThreadId: ProviderThreadId;
+    }) => Effect.Effect<boolean>;
     readonly openSession: (
       input: ProviderAdapterV2OpenSessionInput,
     ) => Effect.Effect<ProviderAdapterV2SessionRuntime, ProviderAdapterV2Error, Scope.Scope>;

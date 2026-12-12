@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Guard CLI and host-guards shim installation operate directly on local filesystem paths.
+// oxlint-disable effecttsgo/node-builtin-import -- Guard CLI and host-guards shim installation operate directly on local filesystem paths.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";

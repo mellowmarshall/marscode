@@ -5,7 +5,8 @@ import {
   clampFileAttachmentUploadBytes,
   formatAttachmentSize,
 } from "@t3tools/client-runtime/state/attachments";
-import { msg, useGT } from "gt-react-native";
+import { useFormattingLocale } from "../../i18n/formattingLocale";
+import { msg, useGT, useMessages } from "gt-react-native";
 import { useRef, useState } from "react";
 import { View } from "react-native";
 
@@ -40,6 +41,8 @@ type AttachmentFileScreenProps = StaticScreenProps<AttachmentFileRouteParams>;
 export function AttachmentFileScreen(props: AttachmentFileScreenProps) {
   const navigation = useNavigation();
   const gt = useGT();
+  const messages = useMessages();
+  const locale = useFormattingLocale();
   const { appearance, setCodeWordBreak } = useAppearancePreferences();
   const params = props.route.params;
   const environmentId = params.environmentId?.trim()
@@ -218,8 +221,8 @@ export function AttachmentFileScreen(props: AttachmentFileScreenProps) {
   const subtitle =
     sizeBytes > 0
       ? draftKey
-        ? gt`Draft attachment · ${{ size: formatAttachmentSize(sizeBytes) }}`
-        : gt`Attachment · ${{ size: formatAttachmentSize(sizeBytes) }}`
+        ? gt`Draft attachment · ${{ size: formatAttachmentSize(sizeBytes, messages, locale) }}`
+        : gt`Attachment · ${{ size: formatAttachmentSize(sizeBytes, messages, locale) }}`
       : draftKey
         ? gt`Draft attachment`
         : gt`Attachment`;

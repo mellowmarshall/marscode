@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Headless CLI subcommands for `ship-queue hosts`, `ship-queue deps`, and `ship-queue pins`.
+// oxlint-disable effecttsgo/node-builtin-import -- Headless CLI subcommands for `ship-queue hosts`, `ship-queue deps`, and `ship-queue pins`.
 import * as NodePath from "node:path";
 
 import { hostsCommandManifestOverride, loadCiHostsManifest } from "./ciHosts.ts";

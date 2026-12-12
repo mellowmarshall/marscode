@@ -6,6 +6,7 @@ import {
   selectActiveRightPanelSurface,
   pullRequestSurface,
   useRightPanelStore,
+  withPullRequestUrlHost,
 } from "../rightPanelStore";
 import type { TurnDiffSummary } from "../types";
 import {
@@ -112,7 +113,7 @@ export function useProactivePanels(input: {
     if (followSelectedPullRequest && linkedThreadPullRequest !== null) {
       panels.openProactive(
         threadRef,
-        pullRequestSurface(linkedThreadPullRequest),
+        pullRequestSurface(withPullRequestUrlHost(linkedThreadPullRequest)),
         userActionRevision,
         true,
       );
@@ -175,7 +176,11 @@ export function useProactivePanels(input: {
       ) {
         openedProactive = panels.openProactive(
           threadRef,
-          { id: "pull-requests", kind: "pull-requests" },
+          {
+            id: "pull-requests",
+            kind: "pull-requests",
+            ...(proactivePullRequestsKey === null ? {} : { key: proactivePullRequestsKey }),
+          },
           userActionRevision,
         );
       } else if (
@@ -185,7 +190,7 @@ export function useProactivePanels(input: {
       ) {
         openedProactive = panels.openProactive(
           threadRef,
-          pullRequestSurface(linkedThreadPullRequest),
+          pullRequestSurface(withPullRequestUrlHost(linkedThreadPullRequest)),
           userActionRevision,
         );
       }
@@ -238,7 +243,7 @@ export function useProactivePanels(input: {
     ) {
       return;
     }
-    useDiffPanelStore.getState().selectGitScope(threadRef, "branch");
+    useDiffPanelStore.getState().selectDefaultScope(threadRef);
     onDiffPanelOpen?.();
   }, [
     activeLatestRun?.runId,

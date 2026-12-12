@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Real Unix-socket + SQLite + Ed25519 integration tests for GuardGrantBroker.
+// oxlint-disable effecttsgo/node-builtin-import -- Real Unix-socket + SQLite + Ed25519 integration tests for GuardGrantBroker.
 import * as NodeFS from "node:fs";
 import * as NodeNet from "node:net";
 import * as NodeOS from "node:os";

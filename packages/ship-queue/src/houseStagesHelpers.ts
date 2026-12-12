@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Helpers for ship-queue house stages: protected-diff & OSV approval checks and repo house stages.
+// oxlint-disable effecttsgo/node-builtin-import -- Helpers for ship-queue house stages: protected-diff & OSV approval checks and repo house stages.
 import * as NodePath from "node:path";
 
 import type { WireGuardBundle } from "@t3tools/guard-protocol/bundle-inspect";

@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off - Server-side validation and prod-guard enforcement for interactive deploy approval requests.
 import {
   AUTO_DEPLOY_APPROVED_VIA,
   DEPLOY_APPROVAL_GUARD,

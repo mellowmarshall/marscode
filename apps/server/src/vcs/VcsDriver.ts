@@ -11,6 +11,8 @@ import type {
 import { CheckpointRef } from "@t3tools/contracts";
 import * as VcsProcess from "./VcsProcess.ts";
 
+export const CHECKPOINT_REFS_PREFIX = "refs/t3/orchestration-v2/checkpoints";
+
 export interface VcsCaptureCheckpointInput {
   readonly cwd: string;
   readonly checkpointRef: CheckpointRef;
@@ -106,6 +108,13 @@ export interface VcsCheckpointOps {
   ) => Effect.Effect<void, VcsError>;
   readonly hasCheckpointRef: (
     input: Omit<VcsRestoreCheckpointInput, "fallbackToHead">,
+  ) => Effect.Effect<boolean, VcsError>;
+  /**
+   * Names `fromCheckpointRef`'s commit `toCheckpointRef` too, keeping an existing one. False, copying
+   * nothing, when the source is absent or the folder holds populated submodules (their own refs).
+   */
+  readonly copyCheckpointRef: (
+    input: Omit<VcsListAuthoredPathsInput, "range">,
   ) => Effect.Effect<boolean, VcsError>;
   /**
    * Names `fromCheckpointRef`'s commit `toCheckpointRef` too when a capture of the folder would

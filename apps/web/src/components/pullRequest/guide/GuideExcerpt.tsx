@@ -13,7 +13,7 @@ import { useState } from "react";
 import { useRenderedAppearance } from "~/hooks/useTheme";
 import {
   getRenderablePatch,
-  resolveDiffThemeName,
+  useDiffThemeName,
   resolveFileDiffPreviousPath,
 } from "~/lib/diffRendering";
 import { PREFERRED_HIGHLIGHTER } from "~/lib/syntaxHighlighting";
@@ -187,6 +187,7 @@ function ExcerptDiff({
   onOpenFile: (path: string) => void;
 }) {
   const resolvedTheme = useRenderedAppearance();
+  const diffThemeName = useDiffThemeName(resolvedTheme);
   const loadExcerptFiles = excerptLoader(excerpt, file, slice.rows, loadDiffFiles);
 
   const annotations = (() => {
@@ -247,7 +248,7 @@ function ExcerptDiff({
     diffStyle: "unified" as const,
     lineDiffType: "none" as const,
     overflow: "scroll" as const,
-    theme: resolveDiffThemeName(resolvedTheme),
+    theme: diffThemeName,
     themeType: resolvedTheme,
     preferredHighlighter: PREFERRED_HIGHLIGHTER,
     unsafeCSS: EXCERPT_UNSAFE_CSS,
@@ -301,8 +302,20 @@ function ExcerptDiff({
           <span className="flex items-center gap-2 text-xs text-muted-foreground">
             <span className="tabular-nums">
               {excerpt.side === "old"
-                ? gt`${plural({ total: slice.total }, { one: part`removed code, showing ${{ shown: slice.shown }} of ${{ total: slice.total }} diff lines`, other: part`removed code, showing ${{ shown: slice.shown }} of ${{ total: slice.total }} diff lines` })}`
-                : gt`${plural({ total: slice.total }, { one: part`showing ${{ shown: slice.shown }} of ${{ total: slice.total }} diff lines`, other: part`showing ${{ shown: slice.shown }} of ${{ total: slice.total }} diff lines` })}`}
+                ? gt`${plural(
+                    { total: slice.total },
+                    {
+                      one: part`removed code, showing ${{ shown: slice.shown }} of ${{ total: slice.total }} diff line`,
+                      other: part`removed code, showing ${{ shown: slice.shown }} of ${{ total: slice.total }} diff lines`,
+                    },
+                  )}`
+                : gt`${plural(
+                    { total: slice.total },
+                    {
+                      one: part`showing ${{ shown: slice.shown }} of ${{ total: slice.total }} diff line`,
+                      other: part`showing ${{ shown: slice.shown }} of ${{ total: slice.total }} diff lines`,
+                    },
+                  )}`}
             </span>
             <Button
               size="icon-xs"

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Integration tests drive real git repos, a real CI script and the real runlog bin.
+// oxlint-disable effecttsgo/node-builtin-import -- Integration tests drive real git repos, a real CI script and the real runlog bin.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";

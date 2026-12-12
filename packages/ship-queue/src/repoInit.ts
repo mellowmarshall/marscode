@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - `ship-queue init`: scaffolds a repository's ship declaration and steps.
+// oxlint-disable effecttsgo/node-builtin-import -- `ship-queue init`: scaffolds a repository's ship declaration and steps.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 

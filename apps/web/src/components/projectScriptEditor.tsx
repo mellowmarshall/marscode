@@ -20,7 +20,7 @@ import {
   PlayIcon,
   WrenchIcon,
 } from "lucide-react";
-import { msg, T, useGT, useMessages, Var } from "gt-react";
+import { msg, T, useGT, useMessages, Var, type Msg } from "gt-react";
 import React, { type FormEvent, type KeyboardEvent, useEffect, useRef, useState } from "react";
 
 import {
@@ -56,8 +56,8 @@ import { Popover, PopoverPopup, PopoverTrigger } from "./ui/popover";
 import { Switch } from "./ui/switch";
 import { Textarea } from "./ui/textarea";
 
-const SCRIPT_ICONS: Array<{ id: ProjectScriptIcon; label: string }> = [
-  { id: "play", label: msg("Play") },
+const SCRIPT_ICONS: Array<{ id: ProjectScriptIcon; label: string | Msg }> = [
+  { id: "play", label: msg({ context: "icon name, play symbol" })`Play` },
   { id: "test", label: msg("Test") },
   { id: "lint", label: msg("Lint") },
   { id: "configure", label: msg("Configure") },
@@ -340,13 +340,18 @@ function ProjectScriptEditorForm({
   const captureKeybinding = (event: KeyboardEvent<HTMLInputElement>) => {
     if (!readEnvironmentScope(environmentId, editScope)) return;
     if (!readEnvironmentScope(environmentId, AuthSettingsWriteScope)) return;
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (event.key === "Tab") return;
+    const hasModifier = event.shiftKey || event.altKey || event.ctrlKey || event.metaKey;
+    // Leave bare Escape unhandled so it keeps dismissing the dialog.
+    if (event.key === "Escape" && !hasModifier) return;
     event.preventDefault();
-    if (event.key === "Backspace" || event.key === "Delete") {
+    event.stopPropagation();
+    if ((event.key === "Backspace" || event.key === "Delete") && !hasModifier) {
       setKeybinding("");
       return;
     }
-    const next = keybindingFromKeyboardEvent(event, navigator.platform);
+    const next = keybindingFromKeyboardEvent(event, navigator.platform, { layoutCharacter: true });
     if (!next) return;
     setKeybinding(next);
   };
@@ -520,6 +525,7 @@ function ProjectScriptEditorForm({
                 <T>Keybinding</T>
               </Label>
               <Input
+                data-keybinding-capture=""
                 disabled={!canWriteSettings}
                 id="script-keybinding"
                 placeholder={gt`Press shortcut`}

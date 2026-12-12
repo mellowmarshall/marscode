@@ -89,7 +89,6 @@ export function blankComments(src) {
       const q = ch;
       out += ch;
       i += 1;
-      // oxlint-disable-next-line no-unmodified-loop-condition -- q is the closing quote; i advances.
       while (i < src.length && src[i] !== q && (q === "`" || src[i] !== "\n")) {
         out += src[i] === "\\" ? src.slice(i, (i += 2)) : src[i++];
       }
@@ -115,7 +114,6 @@ export function blankComments(src) {
 function skipQuoted(s, start) {
   const q = s[start];
   let i = start + 1;
-  // oxlint-disable-next-line no-unmodified-loop-condition -- q is the closing quote; i advances.
   while (i < s.length && s[i] !== q && (q === "`" || s[i] !== "\n")) {
     if (s[i] === "\\") i += 2;
     else if (q === "`" && s.startsWith("${", i)) {
@@ -173,7 +171,6 @@ function blankStrings(src) {
     const q = chars[start];
     chars[start] = " ";
     let i = start + 1;
-    // oxlint-disable-next-line no-unmodified-loop-condition -- q is the closing quote; i advances.
     while (i < chars.length && chars[i] !== q && (q === "`" || chars[i] !== "\n")) {
       if (chars[i] === "\\") {
         if (chars[i] !== "\n") chars[i] = " ";

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Kernel-verified Unix socket peer PID -> T3 thread identity resolver.
+// oxlint-disable effecttsgo/node-builtin-import -- Kernel-verified Unix socket peer PID -> T3 thread identity resolver.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import type * as NodeNet from "node:net";

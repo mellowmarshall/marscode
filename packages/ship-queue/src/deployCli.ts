@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off - `ship-queue deploy REPO|DIR [--env default|test|prod|both] [--sha SHA]` CLI entrypoint.
 import type { SubcommandIo } from "./cliSubcommands.ts";
 import { executeRepoDeploy, loadDeployRepo, type DeployRepo } from "./deployRunner.ts";
 import { DEPLOY_SHA_RE, type DeployEnvTarget } from "./deployState.ts";

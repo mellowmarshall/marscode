@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - After a merge: the remote branch, the local branch, and the worktree go; work the lane kept never does.
+// oxlint-disable effecttsgo/node-builtin-import -- After a merge: the remote branch, the local branch, and the worktree go; work the lane kept never does.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 

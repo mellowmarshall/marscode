@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Path resolution, Rust workspace detection, and metadata store for linked worktree Cargo targets.
+// oxlint-disable effecttsgo/node-builtin-import -- Path resolution, Rust workspace detection, and metadata store for linked worktree Cargo targets.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Review-stats store tests over temp state directories.
+// oxlint-disable effecttsgo/node-builtin-import -- Review-stats store tests over temp state directories.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 

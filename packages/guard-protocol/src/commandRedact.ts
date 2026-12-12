@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Universal command-line secret redaction across all host guards (logs and approval modals).
+// oxlint-disable effecttsgo/node-builtin-import -- Universal command-line secret redaction across all host guards (logs and approval modals).
 import * as NodePath from "node:path";
 import { redactArgvCommand } from "./redaction.ts";
 

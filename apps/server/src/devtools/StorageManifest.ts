@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- intentional boundary outside Effect runtime
 /**
  * T3 Code's live history/ephemeral storage map: the in-process contract for ReaperService and
  * the session archive. It is also written to storage-manifest.json while hosts still run the

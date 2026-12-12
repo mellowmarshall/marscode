@@ -97,7 +97,7 @@ export const ProposedPlanCard = memo(function ProposedPlanCard({
     },
   });
   const title = proposedPlanTitle(planMarkdown) ?? gt`Proposed plan`;
-  const lineCount = planMarkdown.split("\n").length;
+  const lineCount = planMarkdown.split(/\r\n?|\n/).length;
   const canCollapse = planMarkdown.length > 900 || lineCount > 20;
   const displayedPlanMarkdown = stripDisplayedPlanMarkdown(planMarkdown);
   const collapsedPreview = canCollapse
@@ -313,7 +313,13 @@ function SavePlanToWorkspaceForm({
   const [savePath, setSavePath] = useState(initialPath);
   const savePathInputId = useId();
   return (
-    <>
+    <form
+      className="flex min-h-0 flex-col"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (canWriteFiles && !saving) onSave(savePath);
+      }}
+    >
       <DialogHeader>
         <DialogTitle>
           <T>Save plan to workspace</T>
@@ -353,10 +359,10 @@ function SavePlanToWorkspaceForm({
         <Button variant="outline" size="sm" onClick={onCancel} disabled={saving}>
           <T>Cancel</T>
         </Button>
-        <Button size="sm" onClick={() => onSave(savePath)} disabled={!canWriteFiles || saving}>
+        <Button type="submit" size="sm" disabled={!canWriteFiles || saving}>
           {saving ? gt`Saving...` : gt`Save`}
         </Button>
       </DialogFooter>
-    </>
+    </form>
   );
 }

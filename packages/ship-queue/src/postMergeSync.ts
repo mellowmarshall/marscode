@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Post-merge sync hook execution (`ship_post_merge` + `SYNC_EXIT=`), idempotent across crash recovery.
+// oxlint-disable effecttsgo/node-builtin-import -- Post-merge sync hook execution (`ship_post_merge` + `SYNC_EXIT=`), idempotent across crash recovery.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 

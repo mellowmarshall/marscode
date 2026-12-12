@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Offline-verifiable Ed25519 signing for bundled guard grants.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- Offline-verifiable Ed25519 signing for bundled guard grants.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";

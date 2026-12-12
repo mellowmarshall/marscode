@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// @effect-diagnostics nodeBuiltinImport:off globalConsole:off - A one-shot media build and CI check; synchronous Node APIs keep it small.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-console -- A one-shot media build and CI check; synchronous Node APIs keep it small.
 // Renders README media from real web components with neutral fixtures (apps/web/test/readme),
 // then records a hash of the sources each image depicts in docs/readme/media.json.
 // `--check` recomputes those hashes without a browser and fails when media is stale.

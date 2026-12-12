@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off - Allowlist of everyday GitHub GraphQL mutations; every other mutation field is owner-only.
 import { tokenizeGraphqlQuery, type GraphqlToken } from "./ghGraphqlLexer.ts";
 
 /**

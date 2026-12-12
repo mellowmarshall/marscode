@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Real behavioral tests for ci-needs, CI routing, host probes, and MarsCode host payload sync.
+// oxlint-disable effecttsgo/node-builtin-import -- Real behavioral tests for ci-needs, CI routing, host probes, and MarsCode host payload sync.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

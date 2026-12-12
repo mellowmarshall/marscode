@@ -61,7 +61,7 @@ vi.mock("../../components/ui/Button", () => ({
   ),
 }));
 
-import type { PendingApproval } from "../../lib/threadActivity";
+import type { PendingApproval } from "@t3tools/client-runtime/work-log/thread-feed";
 import { PendingApprovalCard, resolveApprovalOptionButtonTone } from "./PendingApprovalCard";
 
 function renderCard(props: Parameters<typeof PendingApprovalCard>[0]) {

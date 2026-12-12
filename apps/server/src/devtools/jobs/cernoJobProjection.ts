@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Pure record projection and summary/detail builders for live cerno jobs.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- Pure record projection and summary/detail builders for live cerno jobs.
 import * as NodePath from "node:path";
 
 import {

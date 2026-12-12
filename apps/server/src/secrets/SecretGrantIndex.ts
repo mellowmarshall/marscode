@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - In-memory index and sweep for 24-hour secret/password grants (opaque IDs only, zero secret values).
+// oxlint-disable effecttsgo/node-builtin-import -- In-memory index and sweep for 24-hour secret/password grants (opaque IDs only, zero secret values).
 import * as NodeCrypto from "node:crypto";
 
 import type { ActiveSecretGrant } from "@t3tools/guard-protocol/protocol";

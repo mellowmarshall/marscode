@@ -77,7 +77,7 @@ export interface FleetEntity {
 }
 
 /** A file that is not in the one fleet schema. */
-// @effect-diagnostics-next-line extendsNativeError:off - a plain CLI library; no Effect failure channel.
+// oxlint-disable-next-line effecttsgo/extends-native-error -- a plain CLI library; no Effect failure channel.
 export class OldFleetForm extends Error {
   override readonly name = "OldFleetForm";
 }

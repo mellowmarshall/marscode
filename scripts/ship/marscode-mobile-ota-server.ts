@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// @effect-diagnostics nodeBuiltinImport:off - Standalone read-only Expo Updates v1 manifest and asset server runs without Effect/node_modules.
+// oxlint-disable effecttsgo/node-builtin-import -- Standalone read-only Expo Updates v1 manifest and asset server runs without Effect/node_modules.
 import * as NodeFS from "node:fs";
 import * as NodeHttp from "node:http";
 import * as NodePath from "node:path";

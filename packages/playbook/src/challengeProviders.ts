@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Provider CLI discovery, host-config loading, and argv construction for `playbook challenge`.
+// oxlint-disable effecttsgo/node-builtin-import -- Provider CLI discovery, host-config loading, and argv construction for `playbook challenge`.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

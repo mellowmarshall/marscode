@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Real temp checkouts and bare repos for the git and /data rule checks.
+// oxlint-disable effecttsgo/node-builtin-import -- Real temp checkouts and bare repos for the git and /data rule checks.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";

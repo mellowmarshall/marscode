@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - The playbook challenge as a pre-merge review hold: a CHALLENGED review parks for up to 30m without blocking the repo queue, until resumed or expired.
+// oxlint-disable effecttsgo/node-builtin-import -- The playbook challenge as a pre-merge review hold: a CHALLENGED review parks for up to 30m without blocking the repo queue, until resumed or expired.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 

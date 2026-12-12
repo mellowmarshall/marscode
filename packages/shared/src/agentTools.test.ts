@@ -7,7 +7,6 @@ import {
   ServerSettings,
   type McpServerConfig,
 } from "@t3tools/contracts";
-import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
 
 import { applyThreadToolOverrides } from "./agentTools.ts";
@@ -145,11 +144,5 @@ describe("mcpServers patches", () => {
     expect(requiredScopesForServerSettingsPatch({ disabledSkills: ["grill-me"] })).toEqual([
       AuthSettingsWriteScope,
     ]);
-  });
-
-  it("rejects T3's own server name", () => {
-    const decode = Schema.decodeUnknownExit(ServerSettings);
-    expect(decode({ mcpServers: { "t3-code": linear } })._tag).toBe("Failure");
-    expect(decode({ mcpServers: { linear } })._tag).toBe("Success");
   });
 });

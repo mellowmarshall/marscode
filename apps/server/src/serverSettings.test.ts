@@ -15,6 +15,7 @@ import {
   SecretProviderId,
   ServerSettings,
   ServerSettingsPatch,
+  UsageLimitSourceConfig,
   UsageLimitSourceId,
   type SettingsSecretValue,
   type SimlockDeviceHostConfig,
@@ -40,10 +41,20 @@ import { sourceControlHostSecretName } from "./sourceControl/sourceControlHostSe
 import * as ServerConfig from "./config.ts";
 import * as SqlitePersistence from "./persistence/Sqlite.ts";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
+import { redactConfiguredUrl } from "@t3tools/shared/httpObservability";
 import * as ServerSettingsModule from "./serverSettings.ts";
 import { SECRET_REDACTED } from "./settingsSecrets.ts";
 import * as ManagedPolicy from "./policy/ManagedPolicy.ts";
 import { resolveProviderInstanceTerminalEnvironment } from "./terminal/Manager.ts";
+
+const encodeServerSettings = Schema.encodeSync(ServerSettings);
+// Clients from before HTTP sources decode only "cliproxy" and reject the whole settings payload.
+const decodePreHttpUsageLimitSources = Schema.decodeUnknownSync(
+  Schema.Record(
+    UsageLimitSourceId,
+    Schema.Struct({ ...UsageLimitSourceConfig.fields, kind: Schema.Literal("cliproxy") }),
+  ),
+);
 
 const decodeServerSettings = Schema.decodeUnknownEffect(ServerSettings);
 const decodeServerSettingsJson = Schema.decodeUnknownEffect(Schema.fromJsonString(ServerSettings));
@@ -488,6 +499,39 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         ),
       );
     }).pipe(Effect.provide(layerServerSettings())),
+  );
+
+  it.effect(
+    "shows clients saved OTLP URLs redacted and keeps them when the redacted form is saved back",
+    () =>
+      Effect.gen(function* () {
+        const serverSettings = yield* ServerSettingsModule.ServerSettingsService;
+        const tracesUrl = "https://user:otlp-password@otel.example/v1/traces?api_key=otlp-key";
+        const metricsUrl = "http://localhost:4318/v1/metrics";
+        const saved = yield* serverSettings.updateSettings({
+          observability: { otlpTracesUrl: tracesUrl, otlpMetricsUrl: metricsUrl },
+        });
+
+        const client = ServerSettingsModule.redactServerSettingsForClient(saved, {
+          secretReferences: true,
+        });
+        assert.notInclude(JSON.stringify(client), "otlp-password");
+        assert.notInclude(JSON.stringify(client), "otlp-key");
+        assert.equal(client.observability.otlpMetricsUrl, metricsUrl);
+        // The same form the server config reports for a running endpoint, so Settings can compare them.
+        assert.equal(client.observability.otlpTracesUrl, redactConfiguredUrl(tracesUrl));
+
+        const echoed = yield* serverSettings.updateSettings({
+          observability: client.observability,
+        });
+        assert.equal(echoed.observability.otlpTracesUrl, tracesUrl);
+        assert.equal(echoed.observability.otlpMetricsUrl, metricsUrl);
+
+        const edited = yield* serverSettings.updateSettings({
+          observability: { otlpTracesUrl: "https://otel.example/v1/traces" },
+        });
+        assert.equal(edited.observability.otlpTracesUrl, "https://otel.example/v1/traces");
+      }).pipe(Effect.provide(layerServerSettings())),
   );
 
   it.effect("keeps an external settings edit that the watcher has not reloaded yet", () =>
@@ -1062,7 +1106,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
           },
         }),
       );
-      yield* recordProviderUsage("opencode");
+      yield* recordProviderUsage("opencode", null);
       yield* recordProviderUsage("grok", null);
       yield* recordProviderUsage("cursor", "cursor_work");
 
@@ -1074,7 +1118,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         config: { serverUrl: "http://127.0.0.1:4096" },
       });
 
-      assert.isTrue(settings.providerInstances[ProviderInstanceId.make("grok")]?.enabled);
+      assert.isUndefined(settings.providerInstances[ProviderInstanceId.make("grok")]);
       assert.isTrue(settings.providerInstances[ProviderInstanceId.make("cursor_work")]?.enabled);
 
       assert.isTrue(settings.providerInstances[ProviderInstanceId.make("cursor")]?.enabled);
@@ -1865,9 +1909,14 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         const antigravity = ProviderInstanceId.make("antigravity");
         const openCode = ProviderInstanceId.make("opencode");
         const hub = UsageLimitSourceId.make("hub");
+        const quota = UsageLimitSourceId.make("quota");
         const router = ProviderInstanceId.make("openrouter");
         const withUsage = yield* serverSettings.updateSettings({
-          cloudSpeechCredentials: { openai: usageReference, xai: "literal-fixture" },
+          cloudSpeechCredentials: {
+            openai: usageReference,
+            xai: "literal-fixture",
+            elevenlabs: usageReference,
+          },
           textGenerators: {
             [router]: {
               kind: "openaiCompatible",
@@ -1881,6 +1930,12 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
               kind: "cliproxy",
               url: "https://hub.test",
               managementKey: usageReference,
+              enabled: true,
+            },
+            [quota]: {
+              kind: "http",
+              url: "https://quota.test/v1",
+              managementKey: "",
               enabled: true,
             },
           },
@@ -1925,9 +1980,23 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
           openai: SECRET_REDACTED,
           xai: SECRET_REDACTED,
           openrouter: "",
+          elevenlabs: SECRET_REDACTED,
         });
         assert.equal(legacy.sourceControlHosts.bitbucket?.accessToken, SECRET_REDACTED);
         assert.equal(legacy.usageLimitSources[hub]?.managementKey, SECRET_REDACTED);
+        assert.deepEqual(
+          Object.keys(
+            decodePreHttpUsageLimitSources(encodeServerSettings(legacy).usageLimitSources),
+          ),
+          [hub],
+        );
+        assert.equal(
+          ServerSettingsModule.redactServerSettingsForClient(withUsage, {
+            secretReferences: false,
+            httpUsageLimitSources: true,
+          }).usageLimitSources[quota]?.kind,
+          "http",
+        );
         assert.equal(legacy.textGenerators[router]?.apiKey, SECRET_REDACTED);
         assert.equal(legacy.easDeviceHosts[0]?.accessToken, SECRET_REDACTED);
         assert.equal(legacy.simlockDeviceHosts[0]?.agentToken, SECRET_REDACTED);
@@ -1950,11 +2019,13 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
           "ghe.acme.test": "ghp_ghe",
         });
         assert.deepEqual(echoed.usageLimitSources[hub]?.managementKey, usageReference);
+        assert.equal(echoed.usageLimitSources[quota]?.kind, "http");
         assert.deepEqual(echoed.textGenerators[router]?.apiKey, usageReference);
         assert.deepEqual(echoed.cloudSpeechCredentials, {
           openai: usageReference,
           xai: "literal-fixture",
           openrouter: "",
+          elevenlabs: usageReference,
         });
         assert.deepEqual(echoed.easDeviceHosts[0]?.accessToken, easReference);
         assert.deepEqual(echoed.simlockDeviceHosts[0]?.agentToken, simlockReference);
@@ -2190,7 +2261,12 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         "ghe.acme.test": work,
       });
       assert.equal(removed.usageLimitSources[hub]?.managementKey, "");
-      assert.deepEqual(removed.cloudSpeechCredentials, { openai: "", xai: work, openrouter: "" });
+      assert.deepEqual(removed.cloudSpeechCredentials, {
+        openai: "",
+        xai: work,
+        openrouter: "",
+        elevenlabs: "",
+      });
       assert.equal(removed.easDeviceHosts[0]?.accessToken, "");
       assert.deepEqual(Object.keys(removed.secretProviders), ["work"]);
     }).pipe(Effect.provide(layerServerSettingsWithSecrets())),
@@ -2203,6 +2279,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         "cloudSpeechCredentials.openai",
         "cloudSpeechCredentials.xai",
         "cloudSpeechCredentials.openrouter",
+        "cloudSpeechCredentials.elevenlabs",
         "easDeviceHosts.[].accessToken",
         "simlockDeviceHosts.[].agentToken",
         "usageLimitSources.*.managementKey",
@@ -3245,6 +3322,11 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
       assert.isFalse(settings.projectSettingsFolded);
       assert.isFalse(settings.continueThreadsAfterServerUpdate);
       assert.equal(settings.usageHistoryRetentionDays, "unlimited");
+      assert.isTrue(settings.requireConnectDeviceApproval);
+      assert.isFalse(settings.enablePreviewTunnel);
+      assert.isFalse(settings.enableAgentBrowserAccess);
+      assert.isFalse(settings.promptSuggestionsEnabled);
+      assert.equal(settings.defaultRuntimeMode, "approval-required");
       assert.deepEqual(settings.projectSettingsOverrides, {});
 
       assert.equal(yield* fileSystem.readFileString(serverConfig.settingsPath), broken);
@@ -3590,7 +3672,10 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
           })
           .pipe(Effect.flip);
         assert.equal(rejected.operation, "use-disallowed-provider");
-        assert.equal(rejected.message, "Example Corp's policy does not allow the Cursor provider.");
+        assert.equal(
+          rejected.message,
+          "Example Corp's policy does not allow the Grok Build provider.",
+        );
         // Switching it on for one project is enabling it too.
         const perProject = yield* service
           .updateSettings({
@@ -4008,7 +4093,7 @@ it.live("reloads a symlinked settings file after its target directory is replace
     assert.isTrue(Option.isSome(reloaded));
   }).pipe(
     Effect.scoped,
-    // @effect-diagnostics-next-line multipleEffectProvide:off -- the settings layer reads the Node services provided below.
+    // oxlint-disable-next-line effecttsgo/multiple-effect-provide -- the settings layer reads the Node services provided below.
     Effect.provide(layerServerSettings()),
     Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
   ),

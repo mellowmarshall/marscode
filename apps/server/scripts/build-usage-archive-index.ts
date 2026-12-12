@@ -1,6 +1,6 @@
-// @effect-diagnostics nodeBuiltinImport:off
-// @effect-diagnostics globalDate:off
-// @effect-diagnostics globalConsole:off
+// oxlint-disable effecttsgo/node-builtin-import -- intentional boundary outside Effect runtime
+// oxlint-disable effecttsgo/global-date -- intentional boundary outside Effect runtime
+// oxlint-disable effecttsgo/global-console -- intentional boundary outside Effect runtime
 /** Builds `<archiveRoot>/usage-archive-index-v1.sqlite` in place so remote clients skip raw SMB reads. */
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
@@ -10,10 +10,10 @@ import * as NodeSqlite from "node:sqlite";
 
 import type { UsageProviderKind } from "@t3tools/contracts";
 import type { TranscriptUsageFormat } from "@t3tools/provider-core/server/usage";
-import { grokUsageFormat } from "@t3tools/provider-grok/server/usage";
 
 import { claudeUsageFormat } from "../src/provider/Drivers/claudeUsage.ts";
 import { codexUsageFormat } from "../src/provider/Drivers/codexUsage.ts";
+import { grokUsageFormat } from "../src/usage/grokTranscriptUsage.ts";
 import {
   ARCHIVE_SIDECAR_FILE,
   SIDECAR_SCHEMA_SQL,

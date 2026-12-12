@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off globalTimers:off globalDate:off - NDJSON wire frame handling and RPC dispatch for GuardGrantBroker.
 import type * as NodeNet from "node:net";
 
 import { computeOsvWaiverKey, normalizeRepoSlug } from "@t3tools/guard-protocol/digests";

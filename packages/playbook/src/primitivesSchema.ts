@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Schema parsing, search, and formatting for primitives.json (PLAYBOOK §4.3 & §12).
+// oxlint-disable effecttsgo/node-builtin-import -- Schema parsing, search, and formatting for primitives.json (PLAYBOOK §4.3 & §12).
 import * as NodePath from "node:path";
 
 import { isRecord, parseStrictJson } from "./strictJson.ts";

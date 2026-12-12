@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalTimers:off - Backpressure-bounded SSE stream builder for native Fleet Console updates.
+// oxlint-disable effecttsgo/global-timers -- Backpressure-bounded SSE stream builder for native Fleet Console updates.
 
 const SSE_STALL_TIMEOUT_MS = 30_000;
 

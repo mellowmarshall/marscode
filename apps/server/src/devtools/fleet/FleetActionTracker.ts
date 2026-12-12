@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Bounded async action tracker for Fleet Console mutations (check/ci/provision/server/session).
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- Bounded async action tracker for Fleet Console mutations (check/ci/provision/server/session).
 import * as NodeCrypto from "node:crypto";
 
 import type { FleetAction } from "./FleetTypes.ts";

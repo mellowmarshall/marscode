@@ -56,8 +56,14 @@
         {
           "path": "apps/web/src/lib/formatBytes.ts",
           "exports": ["formatBytes", "formatBinaryBytes"],
-          "useFor": "Format byte counts into decimal (KB/MB/GB) or binary IEC (KiB/MiB/GiB) display strings.",
+          "useFor": "Format byte counts into locale-aware decimal (KB/MB/GB) or binary IEC (KiB/MiB/GiB) display strings in web UI.",
           "replaces": ["formatJobBytes", "ad-hoc byte division helpers"]
+        },
+        {
+          "path": "packages/shared/src/formatBytes.ts",
+          "exports": ["formatBytes"],
+          "useFor": "Format byte counts into non-locale B/KB/MB/GB strings in shared and server code.",
+          "replaces": ["ad-hoc shared byte formatters"]
         },
         {
           "path": "apps/web/src/filePathDisplay.ts",

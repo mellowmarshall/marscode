@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Junction fixtures work without symlink privileges on Windows.
+// oxlint-disable effecttsgo/node-builtin-import -- Junction fixtures work without symlink privileges on Windows.
 import * as NodeFSP from "node:fs/promises";
 
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -29,12 +29,12 @@ import {
 import {
   latestRunError,
   launchModelSelection,
+  titleFromMessage,
   readLatestMessages,
   readOutputSchema,
   resolveProject,
   threadCommand,
   type ThreadTools,
-  titleFromMessage,
   waitForRun,
 } from "./thread.ts";
 
@@ -333,16 +333,41 @@ it.effect(
       const workspaceRoot = path.join(home, "My Project");
       const aliasRoot = path.join(home, "My Project Alias");
       const nestedRoot = path.join(workspaceRoot, "nested");
+      const linkedModels = path.join(workspaceRoot, "src", "models");
+      const outsideDir = path.join(root, "outside");
       const baseDir = path.join(root, "state");
       yield* fs.makeDirectory(nestedRoot, { recursive: true });
+      yield* fs.makeDirectory(linkedModels, { recursive: true });
+      yield* fs.makeDirectory(outsideDir);
       yield* fs.makeDirectory(cwd);
       yield* Effect.promise(() => NodeFSP.symlink(workspaceRoot, aliasRoot, "junction"));
+      yield* Effect.promise(() =>
+        NodeFSP.symlink(linkedModels, path.join(cwd, "models"), "junction"),
+      );
+      yield* Effect.promise(() =>
+        NodeFSP.symlink(outsideDir, path.join(cwd, "outside"), "junction"),
+      );
       const projects = [
         { id: ProjectId.make("current-project"), title: "Current", workspaceRoot: cwd },
         { id: ProjectId.make("home-project"), title: "Home", workspaceRoot: home },
         { id: ProjectId.make("intended-project"), title: "Intended", workspaceRoot },
         { id: ProjectId.make("alias-project"), title: "Alias", workspaceRoot: aliasRoot },
         { id: ProjectId.make("nested-project"), title: "Nested", workspaceRoot: nestedRoot },
+        {
+          id: ProjectId.make("absent-project"),
+          title: "Absent",
+          workspaceRoot: path.join(aliasRoot, "absent"),
+        },
+        {
+          id: ProjectId.make("physical-absent-project"),
+          title: "Physical absent",
+          workspaceRoot: path.join(workspaceRoot, "absent"),
+        },
+        {
+          id: ProjectId.make("outside-absent-project"),
+          title: "Outside absent",
+          workspaceRoot: path.join(cwd, "outside", "absent"),
+        },
         { id: ProjectId.make("~/literal-id"), title: "Exact id", workspaceRoot: cwd },
       ];
       yield* persistServerRuntimeState({
@@ -376,6 +401,13 @@ it.effect(
         [path.relative(cwd, workspaceRoot), "intended-project"],
         [aliasRoot, "alias-project"],
         [path.join(aliasRoot, "nested"), "nested-project"],
+        [path.join(aliasRoot, "nested", "not-created", "plan.ts"), "nested-project"],
+        [path.join(aliasRoot, "not-created", "plan.ts"), "alias-project"],
+        [path.join(aliasRoot, "absent", "plan.ts"), "absent-project"],
+        [path.join(aliasRoot, "absent"), "absent-project"],
+        [path.join(workspaceRoot, "absent", "plan.ts"), "physical-absent-project"],
+        [path.join(cwd, "outside", "absent", "new.ts"), "outside-absent-project"],
+        [path.join(cwd, "models", "new.ts"), "intended-project"],
         [".", "current-project"],
         ["~/My Project", "intended-project"],
         ["~", "home-project"],
@@ -399,6 +431,20 @@ it.effect(
           identifier,
         );
       }
+
+      const outsideError = yield* Command.runWith(threadCommand, { version: "0.0.0" })([
+        "start",
+        path.join(cwd, "outside", "new.ts"),
+        "Inspect this project",
+        "--json",
+        "--base-dir",
+        baseDir,
+      ]).pipe(
+        Effect.provideService(HostProcess.HomeDirectory, home),
+        Effect.provideService(HostProcess.WorkingDirectory, cwd),
+        Effect.flip,
+      );
+      assert.strictEqual(outsideError._tag, "ThreadProjectNotFoundError");
     }).pipe(
       Effect.scoped,
       Effect.provide(
@@ -674,6 +720,78 @@ it.effect("start sends each --option as a typed model option", () =>
   }),
 );
 
+it.effect("configure sets the model, then prints what the thread now uses", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-thread-configure-" });
+    yield* persistServerRuntimeState({
+      path: path.join(baseDir, "userdata", "server-runtime.json"),
+      state: yield* makePersistedServerRuntimeState({
+        config: { host: "127.0.0.1", devUrl: undefined },
+        port: 3_773,
+      }),
+    });
+    const calls: Array<unknown> = [];
+    let modelSelection: unknown = { instanceId: "codex", model: "gpt-5.4" };
+    using _session = vi.spyOn(McpBridge, "mcpToolSession").mockReturnValue(
+      Effect.succeed({
+        call: (tool, args) => {
+          if (tool !== "t3_thread_configure") return Effect.die(`unexpected ${tool} call`);
+          calls.push(args);
+          const input = args as { readonly modelSelection?: unknown };
+          if (input.modelSelection !== undefined) {
+            modelSelection = input.modelSelection;
+            return Effect.succeed({ structuredContent: { sequence: 3 } });
+          }
+          return Effect.succeed({
+            structuredContent: {
+              threadId,
+              modelSelection,
+              runtimeMode: "full-access",
+              interactionMode: "default",
+            },
+          });
+        },
+      }),
+    );
+    yield* Command.runWith(threadCommand, { version: "0.0.0" })([
+      "configure",
+      threadId,
+      "--provider",
+      "codex",
+      "--model",
+      "gpt-5.5",
+      "--option",
+      "reasoningEffort=high",
+      "--base-dir",
+      baseDir,
+    ]);
+    assert.deepStrictEqual(calls, [
+      {
+        threadId,
+        modelSelection: {
+          instanceId: "codex",
+          model: "gpt-5.5",
+          options: [{ id: "reasoningEffort", value: "high" }],
+        },
+      },
+      { threadId },
+    ]);
+    assert.strictEqual((yield* TestConsole.logLines).at(-1), "codex/gpt-5.5  reasoningEffort=high");
+  }).pipe(
+    Effect.scoped,
+    Effect.provide(
+      Layer.mergeAll(
+        NodeServices.layer,
+        NodeCrypto.layer,
+        NetService.layer,
+        ConfigProvider.layer(ConfigProvider.fromEnv({ env: { T3CODE_PORT: "3773" } })),
+      ),
+    ),
+  ),
+);
+
 it.effect("start rejects a repeated --option before reaching the server", () =>
   Effect.gen(function* () {
     const error = yield* Command.runWith(threadCommand, { version: "0.0.0" })([
@@ -711,6 +829,40 @@ it.effect("--output-schema reads a ~/ path from the home directory", () =>
 
     assert.deepStrictEqual(output, { outputSchema: { type: "object" } });
   }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect("show retains pull request metadata when reading a later message window", () =>
+  Effect.gen(function* () {
+    const link = {
+      host: "github.com",
+      repository: "owner/repo",
+      number: 1,
+      url: "https://github.com/owner/repo/pull/1",
+      source: "manual",
+      state: "open",
+      watching: false,
+      watchStartedAt: null,
+    } as const;
+    const call = ((_tool: string, input: unknown) => {
+      const args = input as { afterPosition?: number; limit: number };
+      const first = args.afterPosition === undefined && args.limit === 1;
+      return Effect.succeed({
+        thread: {
+          itemCount: 200,
+          status: first ? "running" : "completed",
+          pullRequestCount: 1,
+          ...(first ? { pullRequests: [link], openPullRequestCount: 1 } : {}),
+        },
+        items: first ? [] : [{ position: 199, itemId: "message", type: "assistant_message" }],
+        nextPosition: 199,
+        hasMore: false,
+      });
+    }) as ThreadTools["call"];
+    const { thread } = yield* readLatestMessages({ call }, threadId, 1);
+    assert.strictEqual(thread.status, "completed");
+    assert.deepStrictEqual(thread.pullRequests, [link]);
+    assert.strictEqual(thread.openPullRequestCount, 1);
+  }),
 );
 
 /** Serves t3_thread_read pages the way the server does: positions count every item, and a cursorless read is the newest page. */
@@ -758,40 +910,6 @@ const timelineTools = (types: ReadonlyArray<string>) => {
 };
 
 const tail = (tools: number) => [...Array<string>(tools).fill("tool_call"), "assistant_message"];
-
-it.effect("show retains pull request metadata when reading a later message window", () =>
-  Effect.gen(function* () {
-    const link = {
-      host: "github.com",
-      repository: "owner/repo",
-      number: 1,
-      url: "https://github.com/owner/repo/pull/1",
-      source: "manual",
-      state: "open",
-      watching: false,
-      watchStartedAt: null,
-    } as const;
-    const call = ((_tool: string, input: unknown) => {
-      const args = input as { afterPosition?: number; limit: number };
-      const first = args.afterPosition === undefined && args.limit === 1;
-      return Effect.succeed({
-        thread: {
-          itemCount: 200,
-          status: first ? "running" : "completed",
-          pullRequestCount: 1,
-          ...(first ? { pullRequests: [link], openPullRequestCount: 1 } : {}),
-        },
-        items: first ? [] : [{ position: 199, itemId: "message", type: "assistant_message" }],
-        nextPosition: 199,
-        hasMore: false,
-      });
-    }) as ThreadTools["call"];
-    const { thread } = yield* readLatestMessages({ call }, threadId, 1);
-    assert.strictEqual(thread.status, "completed");
-    assert.deepStrictEqual(thread.pullRequests, [link]);
-    assert.strictEqual(thread.openPullRequestCount, 1);
-  }),
-);
 
 it.effect("show reads the end of a long thread, not its whole history", () =>
   Effect.gen(function* () {
@@ -1013,6 +1131,11 @@ it.live("resolves a path inside a git worktree of the project's repository to th
     assert.strictEqual(aliased._tag, "ThreadUsageError");
     assert.include(aliased.message, "sample (project-sample)");
     assert.include(aliased.message, "sample-alias (project-alias)");
+
+    // A moved checkout stays listed as prunable, even once its old path exists again.
+    yield* fileSystem.rename(feature, path.join(root, "moved-feature"));
+    yield* fileSystem.makeDirectory(feature);
+    assert.deepStrictEqual(yield* resolveFrom([sample, featureProject], featureWorktree), sample);
 
     // An inherited relative GIT_DIR resolves against Git's cwd, where no repository is.
     vi.stubEnv("GIT_DIR", ".git");

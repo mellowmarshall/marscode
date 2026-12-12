@@ -2,6 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { CheckIcon, ChevronDownIcon } from "lucide-react";
 import { Fragment, useState, type ReactNode } from "react";
 import { T } from "gt-react";
+import { foldSearchText } from "@t3tools/shared/path";
 
 import {
   handleHighlightedPinKeyDown,
@@ -30,6 +31,7 @@ import {
   MenuSeparator,
   MenuTrigger,
 } from "../ui/menu";
+import { PickerRowContent } from "../ui/picker-row-content";
 
 export interface SettingsScopeOption {
   value: string;
@@ -53,13 +55,15 @@ function ScopeOptionLabel({
 }) {
   return (
     <>
-      {option.icon}
-      <span className="min-w-0 flex-1">
-        <span className="block truncate">{option.label}</span>
-        {option.secondary ? (
-          <span className="block truncate text-xs text-muted-foreground">{option.secondary}</span>
-        ) : null}
-      </span>
+      <PickerRowContent
+        icon={option.icon}
+        title={<span className="truncate">{option.label}</span>}
+        description={
+          option.secondary ? (
+            <span className="truncate text-xs text-muted-foreground">{option.secondary}</span>
+          ) : null
+        }
+      />
       {option.offline ? (
         <span className="shrink-0 text-xs text-muted-foreground">
           <T>Offline</T>
@@ -127,7 +131,9 @@ export function SettingsScopeMenu({
     <Trigger
       aria-label={`${ariaLabel}: ${label}`}
       render={<Button variant="outline" size="sm" />}
-      className="min-w-0 max-w-[min(100%,18rem)]"
+      // A percentage max-width is ignored when sizing the wrapping group, so the group would
+      // reserve the full label width. A fixed cap plus shrink keeps narrow rows inside the page.
+      className="min-w-0 max-w-72 shrink"
     >
       {icon}
       <span className="min-w-0 truncate">{label}</span>
@@ -161,17 +167,16 @@ export function SettingsScopeMenu({
           return allOption ? breakOptionIndex + 1 : breakOptionIndex;
         })()
       : -1;
-    const needle = hasPopupContent ? query.trim().normalize("NFD").toLowerCase() : "";
+    const needle = hasPopupContent ? foldSearchText(query.trim()) : "";
     const filteredValues =
       !hasPopupContent || needle.length === 0
         ? choiceValues
         : choiceValues.filter((choiceValue) => {
             const option = optionByValue.get(choiceValue);
             if (!option) return false;
-            return `${option.label} ${option.secondary ?? ""} ${option.value}`
-              .normalize("NFD")
-              .toLowerCase()
-              .includes(needle);
+            return foldSearchText(
+              `${option.label} ${option.secondary ?? ""} ${option.value}`,
+            ).includes(needle);
           });
     const selectedValue = choiceValues.includes(value) ? value : null;
     const initialSelectedIndex =

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - `gh api` argv parser that reads flags the way gh's pflag does (exact long names, bundled short flags).
+// oxlint-disable effecttsgo/node-builtin-import -- `gh api` argv parser that reads flags the way gh's pflag does (exact long names, bundled short flags).
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 

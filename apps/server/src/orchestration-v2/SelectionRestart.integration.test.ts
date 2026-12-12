@@ -1221,12 +1221,11 @@ it.live.each([
 
       const agyBaseLayers = Layer.mergeAll(
         NodeServices.layer,
-        NodeCrypto.layer,
         IdAllocator.layer,
         TestProviderHost.layer().pipe(
           Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
         ),
-      );
+      ).pipe(Layer.provideMerge(NodeCrypto.layer));
 
       const layerRegistry = Layer.unwrap(
         Effect.gen(function* () {

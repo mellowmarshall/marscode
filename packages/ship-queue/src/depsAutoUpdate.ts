@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Single-pass non-blocking Renovate auto-updater: runs once per repo on cadence, submits mature >=7-day updates, backs off silently on failure.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- Single-pass non-blocking Renovate auto-updater: runs once per repo on cadence, submits mature >=7-day updates, backs off silently on failure.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 

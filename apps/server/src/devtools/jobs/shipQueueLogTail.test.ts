@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Tests build symlinked, hardlinked and swapped job directories between a stat and an open, which needs synchronous node:fs.
+// oxlint-disable effecttsgo/node-builtin-import -- Tests build symlinked, hardlinked and swapped job directories between a stat and an open, which needs synchronous node:fs.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

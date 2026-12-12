@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Verified MarsCode/T3 server PID, AppImage-safe exe checks, thread attribution, and hardened ship-queue worker ancestry.
+// oxlint-disable effecttsgo/node-builtin-import -- Verified MarsCode/T3 server PID, AppImage-safe exe checks, thread attribution, and hardened ship-queue worker ancestry.
 import * as NodePath from "node:path";
 import { AGENT_THREAD_ENV } from "@t3tools/shared/procIdentity";
 

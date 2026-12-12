@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState, type ComponentProps, type CSSProperties } from "react";
 import { useStore } from "zustand";
 import { useResizableWidth } from "../../hooks/useResizableWidth";
-import { ChatCanvasContext } from "./ChatCanvasContext";
+import { ChatCanvasContext, ChatCanvasTimelineContext } from "./ChatCanvasContext";
 import type { ChatCanvasPreview } from "./chatCanvasLayout";
 import {
   resolveChatCanvasModel,
@@ -76,6 +76,7 @@ export function ChatCanvas({
 }) {
   const elementRef = useRef<HTMLDivElement | null>(null);
   const widthProbeRef = useRef<HTMLDivElement | null>(null);
+  const htmlPreviewWidthProbeRef = useRef<HTMLDivElement | null>(null);
   const [timelineElement, registerTimeline] = useState<HTMLElement | null>(null);
   const measurements = useStore(store, (state) => selectCanvasMeasurements(state, rightPanelOpen));
   const detailsCardMeasurement = useStore(store, (state) => state.detailsCardMeasurement);
@@ -83,7 +84,8 @@ export function ChatCanvas({
   useLayoutEffect(() => {
     const element = elementRef.current;
     const probe = widthProbeRef.current;
-    if (!element || !probe) return;
+    const htmlPreviewProbe = htmlPreviewWidthProbeRef.current;
+    if (!element || !probe || !htmlPreviewProbe) return;
     const findBar =
       detailsCardTopInset > 0 ? element.querySelector<HTMLElement>("[data-thread-find-bar]") : null;
     let disposed = false;
@@ -132,6 +134,7 @@ export function ChatCanvas({
           height: element.clientHeight,
           padding: Number.parseFloat(styles.paddingLeft),
           maxChatWidth: Number.parseFloat(styles.width),
+          maxHtmlPreviewWidth: Number.parseFloat(getComputedStyle(htmlPreviewProbe).width),
           minChatWidth: Number.parseFloat(styles.minWidth),
           composerHeight: composerOverlayElement?.getBoundingClientRect().height ?? 0,
           timelineGutter: timelineElement
@@ -142,7 +145,7 @@ export function ChatCanvas({
       );
     };
     measure();
-    const observed: Element[] = [element, probe];
+    const observed: Element[] = [element, probe, htmlPreviewProbe];
     if (findBar) observed.push(findBar);
     if (composerOverlayElement) observed.push(composerOverlayElement);
     if (timelineElement) observed.push(timelineElement);
@@ -191,7 +194,6 @@ export function ChatCanvas({
     lane: model.lane,
     layout: model.layout,
     previewKey: preview?.key ?? null,
-    registerTimeline,
     measureDetailsCard: store.getState().measureDetailsCard,
     detailsCardTopInset: model.detailsCardTopInset,
     preferredDetailsCard: model.preferredDetailsCard,
@@ -205,6 +207,19 @@ export function ChatCanvas({
   const { layout } = context;
   const inlineDetailsCardWidth =
     model.preferredDetailsCard?.width ?? THREAD_DETAILS_CARD_DEFAULT_WIDTH;
+  const frame = layout.overlapsChat ? layout.frame : null;
+  const height = model.container.height;
+  // A floating preview over the lower half of the chat covers the timeline's last rows.
+  const previewEndInset =
+    !frame || frame.y + frame.height / 2 < height / 2 ? null : Math.ceil(height - frame.y);
+  const timelineContext = { previewEndInset, registerTimeline };
+  const htmlPreviewLane =
+    layout.htmlPreview.width > layout.chat.width
+      ? {
+          "--html-preview-lane-offset": `${layout.htmlPreview.left - layout.chat.left}px`,
+          "--html-preview-lane-width": `${layout.htmlPreview.width}px`,
+        }
+      : null;
   return (
     <ChatCanvasContext value={context}>
       <div
@@ -219,6 +234,7 @@ export function ChatCanvas({
             "--chat-lane-inset-start": `${layout.chat.insetStart}px`,
             "--chat-lane-inset-end": `${layout.chat.insetEnd}px`,
             "--thread-details-panel-width": `${inlineDetailsCardWidth}px`,
+            ...htmlPreviewLane,
           } as CSSProperties
         }
       >
@@ -227,7 +243,12 @@ export function ChatCanvas({
           aria-hidden
           className="pointer-events-none invisible absolute h-0 w-(--chat-content-max-width) min-w-[40rem] box-content ps-3 sm:ps-12"
         />
-        {children}
+        <div
+          ref={htmlPreviewWidthProbeRef}
+          aria-hidden
+          className="pointer-events-none invisible absolute h-0 w-(--html-preview-max-width)"
+        />
+        <ChatCanvasTimelineContext value={timelineContext}>{children}</ChatCanvasTimelineContext>
       </div>
     </ChatCanvasContext>
   );

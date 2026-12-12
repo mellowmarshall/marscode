@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - CI services against this host's real docker engine: a postgres container started, reached, and removed.
+// oxlint-disable effecttsgo/node-builtin-import -- CI services against this host's real docker engine: a postgres container started, reached, and removed.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeNet from "node:net";

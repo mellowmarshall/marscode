@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off - CLI handler for `playbook ci-probes`.
 /**
  * `playbook ci-probes [--json]`: runs the repository's declared planner (`ci.planner`) once
  * for each declared probe diff and judges its selection. `playbook check` never runs it: it

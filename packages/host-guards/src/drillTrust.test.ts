@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Direct tests for drillTrust env parsing on values ending in `=`.
+// oxlint-disable effecttsgo/node-builtin-import -- Direct tests for drillTrust env parsing on values ending in `=`.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

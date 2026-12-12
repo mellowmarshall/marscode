@@ -68,12 +68,19 @@ function grade(
 }
 
 /** Load counts as CPU overload only while the CPUs are nearly all busy, with the same hysteresis. */
-function loadLevel(
+export const cpuPsiLevel = (previous: HostPressureLevel, cpuSome: number) =>
+  grade(previous, cpuSome, 25, 60);
+
+/**
+ * Waiting work counts as CPU overload only while the CPUs are nearly all busy, with the same
+ * hysteresis. Load also counts disk waits, and host PSI also counts a cgroup outside T3 held at
+ * its own cpu.max.
+ */
+function whileCpusBusy(
   previous: HostPressureLevel,
-  loadPerCpu: number,
+  level: HostPressureLevel,
   idle: number,
 ): HostPressureLevel {
-  const level = grade(previous, loadPerCpu, 1.5, 3);
   const busy = (at: HostPressureLevel) =>
     idle <
     (PRESSURE_RANK[previous] >= PRESSURE_RANK[at]
@@ -131,9 +138,15 @@ export function nextPressureLevels(
     : previous.memory;
   const cpu =
     sample.cpuSome !== null
-      ? grade(previous.cpu, sample.cpuSome, 25, 60)
+      ? sample.cpuIdle === null
+        ? cpuPsiLevel(previous.cpu, sample.cpuSome)
+        : whileCpusBusy(previous.cpu, cpuPsiLevel(previous.cpu, sample.cpuSome), sample.cpuIdle)
       : sample.loadPerCpu !== null && sample.cpuIdle !== null
-        ? loadLevel(previous.cpu, sample.loadPerCpu, sample.cpuIdle)
+        ? whileCpusBusy(
+            previous.cpu,
+            grade(previous.cpu, sample.loadPerCpu, 1.5, 3),
+            sample.cpuIdle,
+          )
         : previous.cpu;
   const io = sample.ioFull === null ? previous.io : grade(previous.io, sample.ioFull, 10, 30);
   const disk =
@@ -172,4 +185,59 @@ export function heaviestAgents(
       memoryBytes: roundCoarsely(agent.memoryBytes),
       cpuCores: agent.cpuCores === null ? null : roundCores(agent.cpuCores),
     }));
+}
+
+export const CPU_SAMPLE_MAX_AGE_MS = 30_000;
+
+export interface CpuLimit {
+  /** CPUs the cgroup's cpu.max allows, and the cgroup's usage_usec. */
+  readonly quota: number | null;
+  readonly usage: number | null;
+}
+
+/** CPU time so far on the CPUs the server may use, and what its own cgroup has used of its quota. */
+export type CpuReading = {
+  readonly count: number;
+  readonly idle: number;
+  readonly total: number;
+} & CpuLimit & {
+    /** Cgroups above the server's that have a cpu.max, by path: their limit holds the server too. */
+    readonly ancestors: ReadonlyMap<string, CpuLimit>;
+    readonly at: number;
+  };
+
+/**
+ * Share of CPU time idle between two readings. A cgroup at its quota has none left however idle
+ * the host is, so the smallest share among the host, the server's cgroup and those above it counts.
+ */
+export function cpuIdleBetween(before: CpuReading | null, after: CpuReading | null): number | null {
+  if (
+    before === null ||
+    after === null ||
+    after.at - before.at > CPU_SAMPLE_MAX_AGE_MS ||
+    before.count !== after.count ||
+    after.total <= before.total ||
+    after.idle < before.idle
+  ) {
+    return null;
+  }
+  const elapsedMicros = (after.at - before.at) * 1000;
+  const idleUnder = (earlier: CpuLimit | undefined, limit: CpuLimit) =>
+    limit.quota === null ||
+    limit.usage === null ||
+    earlier === undefined ||
+    earlier.usage === null ||
+    elapsedMicros <= 0
+      ? 1
+      : 1 - (limit.usage - earlier.usage) / elapsedMicros / Math.min(limit.quota, after.count);
+  return Math.max(
+    0,
+    Math.min(
+      (after.idle - before.idle) / (after.total - before.total),
+      idleUnder(before, after),
+      ...Array.from(after.ancestors, ([path, limit]) =>
+        idleUnder(before.ancestors.get(path), limit),
+      ),
+    ),
+  );
 }

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Reads /proc (Linux) or lsof (macOS) for the paths live processes hold.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- Reads /proc (Linux) or lsof (macOS) for the paths live processes hold.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";

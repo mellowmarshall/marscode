@@ -1,5 +1,5 @@
 // Pure host PATH, glibc parsing, and desktop artifact environment helpers for marscode-sync.
-// @effect-diagnostics nodeBuiltinImport:off - Standalone post-merge helpers run from extracted base tree without Effect/node_modules.
+// oxlint-disable effecttsgo/node-builtin-import -- Standalone post-merge helpers run from extracted base tree without Effect/node_modules.
 import * as NodePath from "node:path";
 
 export function parseGlibcVersionFromLdd(lddStdout: string): string | null {

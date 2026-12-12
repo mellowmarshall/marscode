@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off - CLI handler for `playbook primitives`.
 import * as NodeUtil from "node:util";
 
 import type { CliIo } from "./cli.ts";

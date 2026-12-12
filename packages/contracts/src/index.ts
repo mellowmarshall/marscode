@@ -84,3 +84,5 @@ export * from "./secretReference.ts";
 export * from "./settingsSecretValue.ts";
 export * from "./clientRpcPermissions.ts";
 export * from "./reaperProposals.ts";
+
+export * from "./readAloud.ts";

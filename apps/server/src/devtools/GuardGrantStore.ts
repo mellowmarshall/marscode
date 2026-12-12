@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Unified store for once-grants, signed SQLite bundle grants, 24h secret grants, and audit events.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- Unified store for once-grants, signed SQLite bundle grants, 24h secret grants, and audit events.
 import * as NodePath from "node:path";
 
 import {

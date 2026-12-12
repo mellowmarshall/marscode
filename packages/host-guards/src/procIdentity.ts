@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Caller identity classification, agent detection, controlling TTY, and terminal ancestry.
+// oxlint-disable effecttsgo/node-builtin-import -- Caller identity classification, agent detection, controlling TTY, and terminal ancestry.
 import * as NodePath from "node:path";
 import { AGENT_THREAD_ENV } from "@t3tools/shared/procIdentity";
 

@@ -12,10 +12,12 @@ import type {
   PullRequestMergeMethod,
   PullRequestRef,
   PullRequestSummary,
+  ScopedProjectRef,
   ScopedThreadRef,
 } from "@t3tools/contracts";
 import { msg, select, plural, part } from "gt-react";
 import { useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import {
   sourceControlClients,
   type ChangeRequestTerminology,
@@ -34,6 +36,7 @@ import { usePrimaryEnvironmentId } from "~/state/environments";
 import { type DraftId, useComposerDraftStore } from "~/composerDraftStore";
 import { useNewThreadHandler } from "~/hooks/useHandleNewThread";
 import { usePreparePullRequestThreadAction } from "~/state/sourceControlActions";
+import { trackPendingDraftCheckout } from "~/lib/draftWorkspaceDefaults";
 import type { ReviewCommentContext } from "~/reviewCommentContext";
 import { pullRequestEnvironment } from "~/state/pullRequests";
 
@@ -44,6 +47,7 @@ import { offHeadPullRequestCheckoutToast } from "./pullRequestCheckoutToast";
 import {
   checkoutFailureDescription,
   appendHandoff,
+  mergeHeadPin,
   readableFailure,
 } from "./pullRequestDetail.logic";
 import { pullRequestEntryKey, type EnvironmentPullRequestEntry } from "./pullRequestList.logic";
@@ -221,12 +225,17 @@ const actionFailureHints = (term: ChangeRequestTermKind): Record<PullRequestActi
 export function usePullRequestActionRunner({
   environmentId,
   reference,
+  headSha,
   terminology,
   onSuccess,
+  onFailure,
   resolveMergeMethod,
 }: {
   environmentId: EnvironmentId;
   reference: PullRequestRef | null;
+  /** The head on screen, which a merge is pinned to. */
+  headSha?: string | undefined;
+  onFailure?: (action: PullRequestAction) => void;
   terminology: ChangeRequestTerminology;
   onSuccess?: (action: PullRequestAction, reply: PullRequestSummary | undefined) => void;
   /** Resolve repository settings on click to avoid per-row reads. */
@@ -261,6 +270,7 @@ export function usePullRequestActionRunner({
       input: {
         ...reference,
         action,
+        ...mergeHeadPin(action, headSha),
         ...(method ? { mergeMethod: method } : resolveMergeMethod ? { resolveMergeMethod } : {}),
       },
     });
@@ -275,6 +285,7 @@ export function usePullRequestActionRunner({
           actionFailureHints(changeRequestTermKind(terminology))[action],
         ),
       });
+      onFailure?.(action);
       return;
     }
     toastManager.add({
@@ -332,7 +343,15 @@ export function usePullRequestCloseBatch(
       type: failures.length > 0 ? "error" : "success",
       title:
         failures.length > 0
-          ? m(msg`Closed ${{ closed }} of ${{ total: batch.length }} pull requests`)
+          ? m(
+              msg`${plural(
+                { total: batch.length },
+                {
+                  one: part`Closed ${{ closed }} of ${{ total: batch.length }} pull request`,
+                  other: part`Closed ${{ closed }} of ${{ total: batch.length }} pull requests`,
+                },
+              )}`,
+            )
           : m(
               msg`${plural(
                 { closed },
@@ -365,6 +384,61 @@ export function writeHandoffToComposer(
   );
   store.setPrompt(target, next.prompt);
   store.setReviewComments(target, next.reviewComments);
+}
+
+type PreparedCheckout = Awaited<
+  ReturnType<ReturnType<typeof usePreparePullRequestThreadAction>["run"]>
+>;
+type DraftCheckoutResult = PreparedCheckout | { readonly _tag: "Cancelled" };
+
+/**
+ * Moves the draft opened for a checkout onto it once it is ready, keeping whatever the user
+ * typed meanwhile. A send from that draft waits for this so it starts in the checkout.
+ */
+export function prepareDraftCheckout(
+  draftId: DraftId,
+  projectRef: ScopedProjectRef,
+  mode: "local" | "worktree",
+  checkout: Promise<PreparedCheckout>,
+  signal?: AbortSignal,
+): Promise<DraftCheckoutResult> {
+  const { promise: result, resolve, reject } = Promise.withResolvers<DraftCheckoutResult>();
+  const onAbort = () => resolve({ _tag: "Cancelled" });
+  // A local checkout keeps moving the project's own ref, so its draft waits for it even when dismissed.
+  if (mode === "worktree") signal?.addEventListener("abort", onAbort, { once: true });
+  checkout
+    .then(
+      (prepared) => {
+        signal?.removeEventListener("abort", onAbort);
+        if (!isCurrent() || signal?.aborted) return resolve({ _tag: "Cancelled" });
+        if (prepared._tag === "Failure") return resolve(prepared);
+        const { branch, worktreePath, pullRequest } = prepared.value;
+        // A waiting send resumes right after this and must render the checkout first.
+        flushSync(() =>
+          useComposerDraftStore.getState().setDraftThreadContext(draftId, {
+            branch,
+            worktreePath,
+            envMode: worktreePath === null ? "local" : "worktree",
+            workspaceExplicit: true,
+            // The draft carries the pull request until its first send makes it a thread, which links it.
+            checkoutPullRequest: { url: pullRequest.url, branch },
+          }),
+        );
+        resolve(prepared);
+      },
+      (error) => {
+        signal?.removeEventListener("abort", onAbort);
+        if (!isCurrent() || signal?.aborted) return resolve({ _tag: "Cancelled" });
+        reject(error);
+      },
+    )
+    .catch(reject);
+  const isCurrent = trackPendingDraftCheckout(
+    draftId,
+    projectRef,
+    result.then((prepared) => prepared._tag === "Success"),
+  );
+  return result;
 }
 
 export type PullRequestHandoffDetail = Pick<
@@ -451,7 +525,7 @@ export function usePullRequestHandoffs({
     if (!detail || handoff !== null) return;
     setHandoff(kind);
     // Dismissing the loading toast cancels the handoff before it touches a draft.
-    let cancelled = false;
+    const cancel = new AbortController();
     // Explicit timeouts survive toast updates and would pin the result after loading.
     const toastId = toastManager.add({
       type: "loading",
@@ -465,10 +539,8 @@ export function usePullRequestHandoffs({
           },
         )} checkout...`,
       ),
-      data: {
-        onClose: () => {
-          cancelled = true;
-        },
+      onClose: () => {
+        cancel.abort();
       },
     });
     const projectRef = scopeProjectRef(environmentId, detail.projectId);
@@ -477,7 +549,7 @@ export function usePullRequestHandoffs({
       (session) => session,
       () => null,
     );
-    if (cancelled) {
+    if (cancel.signal.aborted) {
       setHandoff(null);
       return;
     }
@@ -488,19 +560,31 @@ export function usePullRequestHandoffs({
         title: m(msg("Could not open a thread for the checkout")),
         description: m(msg("Try again from the project, or open a thread first.")),
       });
-      return;
+      return "failed";
     }
-    const prepared = await prepareThread.run({
+    const checkout = prepareThread.run({
       reference: detail.url,
       mode,
       threadId: opened.threadId,
     });
-    if (cancelled) {
-      setHandoff(null);
+    const prepared = await prepareDraftCheckout(
+      opened.draftId,
+      projectRef,
+      mode,
+      checkout,
+      cancel.signal,
+    );
+    if (cancel.signal.aborted || prepared._tag === "Cancelled") {
+      if (!cancel.signal.aborted) toastManager.close(toastId);
+      // Dismissal frees the draft, but the server checkout runs on and a retry would race it.
+      void checkout.then(
+        () => setHandoff(null),
+        () => setHandoff(null),
+      );
       return;
     }
+    setHandoff(null);
     if (prepared._tag === "Failure") {
-      setHandoff(null);
       toastManager.update(toastId, {
         type: "error",
         title: m(
@@ -517,39 +601,8 @@ export function usePullRequestHandoffs({
           isAtomCommandInterrupted(prepared) ? undefined : squashAtomCommandFailure(prepared),
         ),
       });
-      return;
+      return "failed";
     }
-    const pointed = await newThread(projectRef, {
-      branch: prepared.value.branch,
-      worktreePath: prepared.value.worktreePath,
-      envMode: prepared.value.worktreePath === null ? "local" : "worktree",
-    }).then(
-      (session) => session,
-      () => null,
-    );
-    if (cancelled) {
-      setHandoff(null);
-      return;
-    }
-    if (pointed === null) {
-      setHandoff(null);
-      toastManager.update(toastId, {
-        type: "error",
-        title: m(msg("Checked out, but the thread stayed where it was")),
-        description: m(
-          msg`The checkout is ready on \`${{ branch: prepared.value.branch }}\`. Point a thread at it from the branch picker, then ask again.`,
-        ),
-      });
-      return;
-    }
-    // The draft carries the pull request until its first send makes it a thread, which links it.
-    useComposerDraftStore.getState().setDraftThreadContext(pointed.draftId, {
-      checkoutPullRequest: {
-        url: prepared.value.pullRequest.url,
-        branch: prepared.value.branch,
-      },
-    });
-    setHandoff(null);
     if (task === null) {
       toastManager.update(
         toastId,
@@ -584,9 +637,7 @@ export function usePullRequestHandoffs({
       );
       return;
     }
-    // The task goes on the checkout draft: if the user typed into `opened` while the
-    // checkout ran, that is no longer the draft the user is looking at.
-    await openThreadWithTask(projectRef, task, pointed);
+    await openThreadWithTask(projectRef, task, opened);
     toastManager.update(
       toastId,
       prepared.value.isOnPullRequestHead

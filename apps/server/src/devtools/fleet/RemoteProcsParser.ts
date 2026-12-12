@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Bounded hot-process section of the standard-Unix SSH fleet probe.
+// oxlint-disable effecttsgo/node-builtin-import -- Bounded hot-process section of the standard-Unix SSH fleet probe.
 import * as NodePath from "node:path";
 
 import { sanitizeRemoteSessions } from "./FleetPeerWire.ts";

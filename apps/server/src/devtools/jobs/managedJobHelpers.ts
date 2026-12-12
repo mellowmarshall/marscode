@@ -1,4 +1,4 @@
-// @effect-diagnostics globalDate:off globalTimers:off - Record model and summary/detail projection for T3-tracked background jobs.
+// oxlint-disable effecttsgo/global-date, effecttsgo/global-timers -- Record model and summary/detail projection for T3-tracked background jobs.
 import {
   buildJobKpis,
   buildPrimarySparkline,

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Safe sidecar snapshot reading, Linux /proc verification, and background-job matching for cerno processes.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- Safe sidecar snapshot reading, Linux /proc verification, and background-job matching for cerno processes.
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";

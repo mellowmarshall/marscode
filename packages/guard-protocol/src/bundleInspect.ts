@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Check-first protected-diff inspector for bundled guard approvals.
+// oxlint-disable effecttsgo/node-builtin-import -- Check-first protected-diff inspector for bundled guard approvals.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";

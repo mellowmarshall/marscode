@@ -1,4 +1,4 @@
-// @effect-diagnostics globalTimers:off - Bounded grace-window teardown controller for JobRegistry bridges.
+// oxlint-disable effecttsgo/global-timers -- Bounded grace-window teardown controller for JobRegistry bridges.
 
 export interface BridgeTeardownGraceOptions {
   readonly graceMs: number;

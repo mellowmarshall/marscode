@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Real concurrency regression tests for non-blocking per-repo worker dispatch.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- Real concurrency regression tests for non-blocking per-repo worker dispatch.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";

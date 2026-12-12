@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Generic config and fleet-shape.json driven guard for fly/flyctl and doppler writes.
+// oxlint-disable effecttsgo/node-builtin-import -- Generic config and fleet-shape.json driven guard for fly/flyctl and doppler writes.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 

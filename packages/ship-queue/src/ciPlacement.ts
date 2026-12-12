@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Picks the CI host for a job's install and CI steps through `routeCiJob`.
+// oxlint-disable effecttsgo/global-date -- Picks the CI host for a job's install and CI steps through `routeCiJob`.
 import * as NodeOS from "node:os";
 
 import {

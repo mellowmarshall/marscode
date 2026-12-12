@@ -12,6 +12,7 @@ import {
   LIST_MAX_OUTPUT_BYTES,
   makeCaptureIndexUnchanged,
   makeNoLongerStaged,
+  makeRespelled,
   stagedPaths,
   type CaptureIndexLocation,
 } from "./checkpointCaptureIndexProbe.ts";
@@ -128,12 +129,14 @@ export const make = (
     return { scope, cwd: input.cwd, directory };
   };
   const noLongerStaged = makeNoLongerStaged(execute, fileSystem, path);
+  const respelled = makeRespelled(execute, fileSystem, path, lastConfigValue, gitBool);
   const unchanged = makeCaptureIndexUnchanged(
     execute,
     fileSystem,
     path,
     decodeMeta,
     noLongerStaged,
+    respelled,
   );
 
   /**
@@ -271,13 +274,17 @@ export const make = (
       }
 
       if (candidates.length > 0) {
-        const dropped = yield* noLongerStaged(
-          input.topLevel,
-          candidates.map((entry) => entry.path),
-        );
+        const candidatePaths = candidates.map((entry) => entry.path);
+        const dropped = yield* noLongerStaged(input.topLevel, candidatePaths);
         if (dropped === undefined) return undefined;
+        const renamed = yield* respelled(
+          input.topLevel,
+          candidatePaths,
+          input.fingerprint,
+          input.head,
+        );
         for (const entry of candidates) {
-          if (dropped.has(entry.path)) {
+          if (dropped.has(entry.path) || renamed.has(entry.path)) {
             updates.push(`0 ${entry.oid}\t${entry.path}`);
           } else {
             kept.add(entry.oid);

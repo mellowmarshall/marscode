@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - CI host payload sync (infra/ci-host + MarsCode packages) and tool provisioning.
+// oxlint-disable effecttsgo/node-builtin-import -- CI host payload sync (infra/ci-host + MarsCode packages) and tool provisioning.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

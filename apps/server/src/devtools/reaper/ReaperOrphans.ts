@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Finds and signals orphaned headless browsers and test helpers with PID-reuse guards.
+// oxlint-disable effecttsgo/node-builtin-import -- Finds and signals orphaned headless browsers and test helpers with PID-reuse guards.
 import * as NodeFSP from "node:fs/promises";
 
 import { inAgentScope } from "../../process/agentScope.ts";

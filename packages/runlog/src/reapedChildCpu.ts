@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - headless CLI library on node:* builtins only.
+// oxlint-disable effecttsgo/node-builtin-import -- headless CLI library on node:* builtins only.
 /**
  * The user+system seconds of reaped children, as getrusage(RUSAGE_CHILDREN)
  * counts them. Node has no such call, so it reads cutime and cstime from

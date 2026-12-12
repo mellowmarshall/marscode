@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Runs the vendored design scan with node over a real temp git repository.
+// oxlint-disable effecttsgo/node-builtin-import -- Runs the vendored design scan with node over a real temp git repository.
 /**
  * The original playbook's design scan, vendored in vendor/design-scan and bundled to
  * dist/pb_design_scan.mjs for <prefix>/lib/playbook/: run as repos run it (node, the

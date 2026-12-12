@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalTimers:off - A step a person or an agent watches: its output reaches them as it comes, and the run reads it after.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-timers -- A step a person or an agent watches: its output reaches them as it comes, and the run reads it after.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeOS from "node:os";
 import * as NodeStringDecoder from "node:string_decoder";

@@ -23,7 +23,8 @@ import { Input } from "./ui/input";
 import { Label } from "./ui/label";
 import { Menu, MenuItem, MenuItemLabel, MenuPopup, MenuSeparator, MenuTrigger } from "./ui/menu";
 import { toastManager } from "./ui/toast";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "./ui/tooltip";
+import { SharedTooltipTrigger } from "./ui/shared-tooltip";
+import { textDirection } from "../textDirection";
 
 export interface SavedView<Preferences> {
   readonly id: string;
@@ -72,7 +73,13 @@ export function SavedViewsMenu<Preferences extends Stored, Stored, Encoded>({
   if (selectedView && selectedId !== selectedView.id) setSelectedId(selectedView.id);
   const modified = selectedView !== undefined && !kind.matches(selectedView, preferences);
   const nameError = editor ? savedViewNameError(editor.name, views, editor.id, messages) : null;
-  const savedViewsLabel = gt`${select({ list: kind.list }, { pullRequest: "Saved pull request views", other: "Saved issue views" })}`;
+  const savedViewsLabel = gt`${select(
+    { list: kind.list },
+    {
+      pullRequest: "Saved pull request views",
+      other: "Saved issue views",
+    },
+  )}`;
 
   function persist(
     update: (current: ReadonlyArray<SavedView<Stored>>) => ReadonlyArray<SavedView<Stored>>,
@@ -96,7 +103,13 @@ export function SavedViewsMenu<Preferences extends Stored, Stored, Encoded>({
     }
     toastManager.add({
       type: "error",
-      title: gt`${select({ list: kind.list }, { pullRequest: "Could not save PR views", other: "Could not save issue views" })}`,
+      title: gt`${select(
+        { list: kind.list },
+        {
+          pullRequest: "Could not save PR views",
+          other: "Could not save issue views",
+        },
+      )}`,
       description: gt`Local storage is unavailable or full. Try again after freeing space or allowing storage.`,
     });
     return false;
@@ -134,43 +147,44 @@ export function SavedViewsMenu<Preferences extends Stored, Stored, Encoded>({
   return (
     <>
       <Menu>
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <MenuTrigger render={<Button variant="outline" />} aria-label={savedViewsLabel} />
-            }
+        <SharedTooltipTrigger
+          render={
+            <MenuTrigger render={<Button variant="outline" />} aria-label={savedViewsLabel} />
+          }
+          label={selectedView?.name ?? savedViewsLabel}
+        >
+          <BookmarkIcon aria-hidden className="size-4" />
+          <span
+            className="max-w-40 truncate"
+            dir={selectedView ? textDirection(selectedView.name) : undefined}
           >
-            <BookmarkIcon aria-hidden className="size-4" />
-            <span className="max-w-40 truncate">
-              {selectedView?.name ?? gt({ context: "saved filter views menu" })`Views`}
-            </span>
-            {modified ? <span aria-label={gt`Modified view`}>*</span> : null}
-            <ChevronDownIcon aria-hidden className="size-3 shrink-0" />
-          </TooltipTrigger>
-          <TooltipPopup>{selectedView?.name ?? savedViewsLabel}</TooltipPopup>
-        </Tooltip>
+            {selectedView?.name ?? gt({ context: "saved filter views menu" })`Views`}
+          </span>
+          {modified ? <span aria-label={gt`Modified view`}>*</span> : null}
+          <ChevronDownIcon aria-hidden className="size-3 shrink-0" />
+        </SharedTooltipTrigger>
         <MenuPopup align="start">
           {views.map((view) => (
-            <Tooltip key={view.id}>
-              <TooltipTrigger
-                render={
-                  <MenuItem
-                    onClick={() => {
-                      setSelectedId(view.id);
-                      onApply(kind.normalize(view.preferences));
-                    }}
-                  />
-                }
-              >
-                {selectedView?.id === view.id && !modified ? (
-                  <CheckIcon aria-hidden />
-                ) : (
-                  <BookmarkIcon aria-hidden />
-                )}
-                <MenuItemLabel>{view.name}</MenuItemLabel>
-              </TooltipTrigger>
-              <TooltipPopup side="right">{view.name}</TooltipPopup>
-            </Tooltip>
+            <SharedTooltipTrigger
+              key={view.id}
+              render={
+                <MenuItem
+                  onClick={() => {
+                    setSelectedId(view.id);
+                    onApply(kind.normalize(view.preferences));
+                  }}
+                />
+              }
+              label={view.name}
+              side="right"
+            >
+              {selectedView?.id === view.id && !modified ? (
+                <CheckIcon aria-hidden />
+              ) : (
+                <BookmarkIcon aria-hidden />
+              )}
+              <MenuItemLabel>{view.name}</MenuItemLabel>
+            </SharedTooltipTrigger>
           ))}
           {views.length > 0 ? <MenuSeparator /> : null}
           <MenuItem onClick={() => setEditor({ name: messages(kind.suggestedName(preferences)) })}>
@@ -227,8 +241,20 @@ export function SavedViewsMenu<Preferences extends Stored, Stored, Encoded>({
             <DialogHeader>
               <DialogTitle>
                 {editor?.id
-                  ? gt`${select({ list: kind.list }, { pullRequest: "Rename PR view", other: "Rename issue view" })}`
-                  : gt`${select({ list: kind.list }, { pullRequest: "Save PR view", other: "Save issue view" })}`}
+                  ? gt`${select(
+                      { list: kind.list },
+                      {
+                        pullRequest: "Rename PR view",
+                        other: "Rename issue view",
+                      },
+                    )}`
+                  : gt`${select(
+                      { list: kind.list },
+                      {
+                        pullRequest: "Save PR view",
+                        other: "Save issue view",
+                      },
+                    )}`}
               </DialogTitle>
               <DialogDescription>
                 <T>Save your search, filters, and sort order on this device.</T>

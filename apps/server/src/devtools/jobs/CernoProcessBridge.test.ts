@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off abortControllerInEffect:off - Tests exercise real Linux procfs, temp sidecar files, and SSE AbortController.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/abort-controller-in-effect -- Tests exercise real Linux procfs, temp sidecar files, and SSE AbortController.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";

@@ -23,12 +23,12 @@ import * as TextGeneration from "./TextGeneration.ts";
 import * as TextGenerators from "./TextGenerators.ts";
 
 const FIXED_CHECKED_AT = "2026-11-27T12:00:00.000Z";
-const GROK_ID = ProviderInstanceId.make("grok");
+const CURSOR_ID = ProviderInstanceId.make("cursor");
 const ANTIGRAVITY_ID = ProviderInstanceId.make("antigravity");
 
 function makeSnapshot(input: {
   readonly instanceId: ProviderInstanceId;
-  readonly driver: "grok" | "antigravity";
+  readonly driver: "cursor" | "antigravity";
   readonly model: string;
   readonly enabled?: boolean;
   readonly status?: ServerProvider["status"];
@@ -63,7 +63,7 @@ function makeInstance(input: {
 }): ProviderInstance {
   return {
     instanceId: input.snapshot.instanceId,
-    driver: input.snapshot.driver,
+    driverKind: input.snapshot.driver,
     snapshot: {
       getSnapshot: Effect.succeed(input.snapshot),
       refresh: Effect.succeed(input.snapshot),
@@ -140,17 +140,21 @@ const CHALLENGE_REPLY = {
 };
 
 it.effect(
-  "runs playbook challenge directly on Antigravity and falls back from Grok to Antigravity",
+  "runs playbook challenge directly on Antigravity and falls back from Cursor to Antigravity",
   () =>
     Effect.gen(function* () {
       const calls: Array<{ readonly driver: string; readonly op: string; readonly model: string }> =
         [];
 
-      const grokTextGen = TextGenerationOperations.fromRunner(
-        "GrokTextGeneration",
-        TextGenerationOperations.withoutInvestigation("Grok", (req) => {
-          calls.push({ driver: "grok", op: req.operation, model: req.modelSelection.model });
-          return TextGenerationOperations.decodeJsonReply(req, "Grok", '{"title":"Grok title"}');
+      const cursorTextGen = TextGenerationOperations.fromRunner(
+        "CursorTextGeneration",
+        TextGenerationOperations.withoutInvestigation("Cursor", (req) => {
+          calls.push({ driver: "cursor", op: req.operation, model: req.modelSelection.model });
+          return TextGenerationOperations.decodeJsonReply(
+            req,
+            "Cursor",
+            '{"title":"Cursor title"}',
+          );
         }),
       );
 
@@ -173,8 +177,12 @@ it.effect(
       const layer = makeLayer({
         instances: [
           makeInstance({
-            snapshot: makeSnapshot({ instanceId: GROK_ID, driver: "grok", model: "grok-3" }),
-            textGeneration: grokTextGen,
+            snapshot: makeSnapshot({
+              instanceId: CURSOR_ID,
+              driver: "cursor",
+              model: "composer-2.5",
+            }),
+            textGeneration: cursorTextGen,
           }),
           makeInstance({
             snapshot: makeSnapshot({
@@ -186,7 +194,7 @@ it.effect(
           }),
         ],
         providerInstances: {
-          [GROK_ID]: { driver: ProviderDriverKind.make("grok"), enabled: true },
+          [CURSOR_ID]: { driver: ProviderDriverKind.make("cursor"), enabled: true },
           [ANTIGRAVITY_ID]: { driver: ProviderDriverKind.make("antigravity"), enabled: true },
         },
       });
@@ -202,22 +210,20 @@ it.effect(
       });
       expect(direct.acceptable).toBe(true);
 
-      // Selecting Grok for playbook challenge falls back cleanly to Antigravity
       const fallback = yield* service.generatePlaybookChallenge({
         cwd: "/tmp/repo",
         prompt: "Check the diff",
         outputSchema: ChallengeSchema,
-        modelSelection: { instanceId: GROK_ID, model: "grok-3" },
+        modelSelection: { instanceId: CURSOR_ID, model: "composer-2.5" },
       });
       expect(fallback.acceptable).toBe(true);
 
-      // Grok still handles non-investigating operations directly
       const title = yield* service.generateThreadTitle({
         cwd: "/tmp/repo",
         message: "Fix auth",
-        modelSelection: { instanceId: GROK_ID, model: "grok-3" },
+        modelSelection: { instanceId: CURSOR_ID, model: "composer-2.5" },
       });
-      expect(title.title).toBe("Grok title");
+      expect(title.title).toBe("Cursor title");
 
       expect(calls).toEqual([
         { driver: "antigravity", op: "generatePlaybookChallenge", model: "gemini-3-pro" },
@@ -226,30 +232,34 @@ it.effect(
           op: "generatePlaybookChallenge",
           model: ANTIGRAVITY_DEFAULT_MODEL,
         },
-        { driver: "grok", op: "generateThreadTitle", model: "grok-3" },
+        { driver: "cursor", op: "generateThreadTitle", model: "composer-2.5" },
       ]);
     }),
 );
 
 it.effect(
-  "fails closed when Grok is selected for investigation and no investigating driver is ready",
+  "fails closed when Cursor is selected for investigation and no investigating driver is ready",
   () =>
     Effect.gen(function* () {
-      const grokTextGen = TextGenerationOperations.fromRunner(
-        "GrokTextGeneration",
-        TextGenerationOperations.withoutInvestigation("Grok", (req) =>
-          TextGenerationOperations.decodeJsonReply(req, "Grok", '{"title":"Grok title"}'),
+      const cursorTextGen = TextGenerationOperations.fromRunner(
+        "CursorTextGeneration",
+        TextGenerationOperations.withoutInvestigation("Cursor", (req) =>
+          TextGenerationOperations.decodeJsonReply(req, "Cursor", '{"title":"Cursor title"}'),
         ),
       );
       const layer = makeLayer({
         instances: [
           makeInstance({
-            snapshot: makeSnapshot({ instanceId: GROK_ID, driver: "grok", model: "grok-3" }),
-            textGeneration: grokTextGen,
+            snapshot: makeSnapshot({
+              instanceId: CURSOR_ID,
+              driver: "cursor",
+              model: "composer-2.5",
+            }),
+            textGeneration: cursorTextGen,
           }),
         ],
         providerInstances: {
-          [GROK_ID]: { driver: ProviderDriverKind.make("grok"), enabled: true },
+          [CURSOR_ID]: { driver: ProviderDriverKind.make("cursor"), enabled: true },
         },
       });
 
@@ -259,7 +269,7 @@ it.effect(
           cwd: "/tmp/repo",
           prompt: "Check the diff",
           outputSchema: ChallengeSchema,
-          modelSelection: { instanceId: GROK_ID, model: "grok-3" },
+          modelSelection: { instanceId: CURSOR_ID, model: "composer-2.5" },
         })
         .pipe(Effect.flip);
       expect(err._tag).toBe("TextGenerationError");

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Verifies committed SQLite schema snapshot parity with full migrations (PLAYBOOK §14.2, §7.2).
+// oxlint-disable effecttsgo/node-builtin-import -- Verifies committed SQLite schema snapshot parity with full migrations (PLAYBOOK §14.2, §7.2).
 import * as NodeChildProcess from "node:child_process";
 import * as NodePath from "node:path";
 

@@ -12,8 +12,15 @@ import {
   SIDEBAR_SORTABLE_DRAG_DISABLED,
   SIDEBAR_SORTABLE_DRAG_ENABLED,
 } from "./SidebarThreadRowControls";
+import { buildSidebarThreadRowLines } from "./SidebarThreadRowLines";
 import type { SidebarThreadRowProps } from "./SidebarThreadRowModel";
 import { useSidebarThreadRowState } from "./useSidebarThreadRowState";
+
+export {
+  SIDEBAR_GROUP_DRAG_OFFSET,
+  SIDEBAR_SORTABLE_DRAG_DISABLED,
+  SIDEBAR_SORTABLE_DRAG_ENABLED,
+} from "./SidebarThreadRowControls";
 
 // Takes the row's props rather than a render function: a closure from the
 // sidebar body is new on every sidebar render, which rebuilt the bag and
@@ -43,7 +50,9 @@ export function SortableThreadRow(
   const bag = {
     listeners,
     setNodeRef,
-    transform: contextDrag ? null : transform,
+    // A drag gives every row a zero offset when it finds its first target. Null keeps the rows
+    // that stay in place from rendering again.
+    transform: contextDrag || (transform?.y === 0 && transform.scaleY === 1) ? null : transform,
     transition: contextDrag && isDragging ? "transform 150ms ease-out" : transition,
     isDragging: isDragging && !contextDrag,
   };
@@ -63,10 +72,11 @@ export function SortableThreadRow(
   return <SidebarThreadRow key={rowProps.variant} {...rowProps} thread={thread} sortable={bag} />;
 }
 
-const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowProps) {
-  const { attachRowElement, data } = useSidebarThreadRowState(props);
-  if (props.variant !== "card") {
-    return <SidebarThreadRowCompact props={props} state={data} rowRef={attachRowElement} />;
+export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowProps) {
+  const { rowRef, state } = useSidebarThreadRowState(props);
+  const lines = buildSidebarThreadRowLines(props, state);
+  if (props.variant === "card") {
+    return <SidebarThreadRowCard props={props} state={state} lines={lines} rowRef={rowRef} />;
   }
-  return <SidebarThreadRowCard props={props} state={data} rowRef={attachRowElement} />;
+  return <SidebarThreadRowCompact props={props} state={state} lines={lines} rowRef={rowRef} />;
 });

@@ -1,5 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
-import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { sideThreadKindOf } from "@t3tools/client-runtime/side-thread";
 import { formatSubagentDisplayTitle } from "@t3tools/client-runtime/state/subagent-display";
 import { selectLatestSubagentsByChildThread } from "@t3tools/client-runtime/state/thread-relationships";
@@ -23,13 +23,19 @@ import { T, useGT, useMessages } from "gt-react";
 import { ArrowLeftIcon, ArrowUpRightIcon, SquareIcon, Trash2Icon, XIcon } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 
+import { useClosedViewStore } from "../../closedViewStore";
 import { useComposerDraftStore } from "../../composerDraftStore";
 import { ComposerHandleContext } from "../../composerHandleContext";
 import { useClientSettings } from "../../hooks/useSettings";
 import { releaseComposerDraftUploads } from "../../lib/composerDraftUploads";
 import type { SideChatParentPanel } from "../../lib/sideChatPane";
 import { readLocalApi } from "../../localApi";
-import { hostRightPanel, type ThreadSurface, useRightPanelStore } from "../../rightPanelStore";
+import {
+  hostRightPanel,
+  rightPanelHostRef,
+  type ThreadSurface,
+  useRightPanelStore,
+} from "../../rightPanelStore";
 import { useQuietThreadProjection, useQuietThreadShell } from "../../state/entities";
 import { useEnvironmentProviders } from "../../state/environments";
 import { orchestrationEnvironment } from "../../state/orchestration";
@@ -40,22 +46,25 @@ import {
   isThreadRouteSnapshotAuthoritative,
   resolveThreadRouteRenderState,
 } from "../../threadRoutes";
-import { useOpenThreadFamily } from "../ThreadRouteView";
+import { useOpenThreadFamily, useThreadLoadFailure } from "../ThreadRouteView";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { useThreadPopout } from "../../threadPopoutStore";
+import { textDirection } from "../../textDirection";
 import ChatView from "../ChatView";
+import { PoppedOutThreadState } from "../ThreadPopoutHost";
 import { Button } from "../ui/button";
 import { Spinner } from "../ui/spinner";
 import { toastManager } from "../ui/toast";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
-import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { AgentElapsed } from "./AgentElapsed";
 import { BackgroundThreadContext } from "./backgroundThread";
 import { ThreadRelationshipIcon, threadRelationshipStatusLabel } from "./ThreadRelationshipIcon";
+import { closeThreadFindIn } from "./threadFindStore";
 import {
   projectionToTimingSource,
   resolvePanelSubagentStopTarget,
   toSubagentElapsedInput,
 } from "./threadSubagentsPanel.logic";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 export function SubagentPaneHeader(props: {
   readonly title: string;
@@ -85,7 +94,12 @@ export function SubagentPaneHeader(props: {
         />
       ) : null}
       {props.leading}
-      <h2 className="min-w-0 flex-1 truncate text-xs font-medium text-foreground">{props.title}</h2>
+      <h2
+        className="min-w-0 flex-1 truncate text-xs font-medium text-foreground"
+        dir={textDirection(props.title)}
+      >
+        {props.title}
+      </h2>
       {props.trailing}
       {props.onOpenInMainView ? (
         <SharedTooltipTrigger
@@ -130,11 +144,21 @@ export default function SideThreadPane(props: {
   const gt = useGT();
   const m = useMessages();
   const threadRef = scopeThreadRef(parentRef.environmentId, threadId);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers the parent panel as host in the panel store
-  useEffect(
-    () => hostRightPanel(scopeThreadRef(parentRef.environmentId, threadId), parentRef),
-    [parentRef, threadId],
-  );
+  const poppedOut = useThreadPopout(threadRef) !== undefined;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers the parent panel as host in the panel store, and closes this side chat's find with its pane
+  useEffect(() => {
+    // A popped-out thread is not shown here, so its panel actions stay its own.
+    if (poppedOut) return;
+    const ref = scopeThreadRef(parentRef.environmentId, threadId);
+    const unhost = hostRightPanel(ref, parentRef);
+    return () => {
+      unhost();
+      // Crossing the sheet breakpoint remounts the pane in the same commit, which re-hosts it.
+      queueMicrotask(() => {
+        if (rightPanelHostRef(ref) === ref) closeThreadFindIn(scopedThreadKey(ref));
+      });
+    };
+  }, [parentRef, poppedOut, threadId]);
   const shell = useQuietThreadShell(threadRef);
   const bootstrapComplete = isThreadRouteSnapshotAuthoritative(
     useEnvironmentShellStatus(parentRef.environmentId),
@@ -152,6 +176,11 @@ export default function SideThreadPane(props: {
     unlistedThreadDetail: unlistedDetail,
     draftThreadExists: false,
   });
+  const loadFailure = useThreadLoadFailure(
+    shell === null ? threadRef : null,
+    renderState,
+    unlistedDetail.error,
+  );
   const projection = useQuietThreadProjection(threadRef)?.projection;
   const providers = useEnvironmentProviders().get(parentRef.environmentId);
   const thread = shell ?? projection?.thread ?? null;
@@ -215,6 +244,7 @@ export default function SideThreadPane(props: {
       releaseComposerDraftUploads(threadRef);
       useComposerDraftStore.getState().clearDraftThread(threadRef);
       useRightPanelStore.getState().closeSurface(parentRef, surface.id);
+      useClosedViewStore.getState().forget({ kind: "panel-tab", threadRef: parentRef, surface });
     } else if (!isAtomCommandInterrupted(result)) {
       const error = squashAtomCommandFailure(result);
       toastManager.add({
@@ -318,26 +348,27 @@ export default function SideThreadPane(props: {
     >
       {isSideChat ? (
         <div className="flex h-9 shrink-0 items-center gap-1 border-b border-border pr-1 pl-3">
-          <h2 className="min-w-0 flex-1 truncate text-xs font-medium">{title}</h2>
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <Button
-                  variant="ghost"
-                  size="xs"
-                  aria-disabled={!canAddToChat || undefined}
-                  onClick={addToChat}
-                >
-                  <T>Add to chat</T>
-                </Button>
-              }
-            />
-            <TooltipPopup side="bottom">
-              {canAddToChat
+          <h2 className="min-w-0 flex-1 truncate text-xs font-medium" dir={textDirection(title)}>
+            {title}
+          </h2>
+          <SharedTooltipTrigger
+            render={
+              <Button
+                variant="ghost"
+                size="xs"
+                aria-disabled={!canAddToChat || undefined}
+                onClick={addToChat}
+              >
+                <T>Add to chat</T>
+              </Button>
+            }
+            label={
+              canAddToChat
                 ? gt`Adds this side chat to the main thread's next message.`
-                : gt`Available after the first message.`}
-            </TooltipPopup>
-          </Tooltip>
+                : gt`Available after the first message.`
+            }
+            side="bottom"
+          />
           <Button
             variant="ghost"
             size="icon-xs"
@@ -435,7 +466,14 @@ export default function SideThreadPane(props: {
             <T>This thread is no longer available.</T>
           )}
         </p>
-      ) : renderState === "loading" && thread === null ? null : (
+      ) : loadFailure !== null && thread === null ? (
+        <p className="p-3 text-xs text-muted-foreground">
+          <T>Could not load this thread</T>
+        </p>
+      ) : (renderState === "loading" || renderState === "failed") &&
+        thread === null ? null : poppedOut ? (
+        <PoppedOutThreadState threadRef={threadRef} />
+      ) : (
         <BackgroundThreadContext value>
           <ComposerHandleContext value={null}>
             <ChatView

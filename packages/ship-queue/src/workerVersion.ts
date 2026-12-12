@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Per-job worker version pinning, atomic bundle staging, containment checks, and race-safe pruning.
+// oxlint-disable effecttsgo/node-builtin-import -- Per-job worker version pinning, atomic bundle staging, containment checks, and race-safe pruning.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";

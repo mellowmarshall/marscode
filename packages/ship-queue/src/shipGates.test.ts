@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Step environments, pre-push CI, and the merge gate over real temporary git repositories.
+// oxlint-disable effecttsgo/node-builtin-import -- Step environments, pre-push CI, and the merge gate over real temporary git repositories.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import { afterEach, describe, expect, it } from "vite-plus/test";

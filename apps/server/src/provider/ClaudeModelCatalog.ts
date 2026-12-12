@@ -179,19 +179,20 @@ export function claudeReportedModels(
   catalog: ClaudeModelCatalog,
   customModels: ReadonlyArray<CustomModelSetting>,
   reported: ReadonlyArray<ClaudeModelInfo> | undefined,
-): ReadonlyArray<ServerProviderModel> {
-  if (!reported?.length) return [];
+): { models: ReadonlyArray<ServerProviderModel>; hasNonCatalogModels: boolean } {
+  if (!reported?.length) return { models: [], hasNonCatalogModels: false };
   const catalogIds = new Set(
     catalog.models
       .flatMap(({ model }) => [model.slug, ...(model.aliases ?? [])])
       .map((id) => stripClaudeContextWindowSuffix(id).toLowerCase()),
   );
-  const known = new Set([
-    ...catalogIds,
-    ...readCustomModelEntries(customModels).map((entry) =>
+  const customIds = new Set(
+    readCustomModelEntries(customModels).map((entry) =>
       stripClaudeContextWindowSuffix(entry.slug).toLowerCase(),
     ),
-  ]);
+  );
+  const known = new Set([...catalogIds, ...customIds]);
+  let hasNonCatalogModels = false;
   const models: Array<ServerProviderModel> = [];
   for (const info of reported) {
     const slug = info.value.trim();
@@ -200,6 +201,17 @@ export function claudeReportedModels(
     const valueId = stripClaudeContextWindowSuffix(slug).toLowerCase();
     const resolvedId = stripClaudeContextWindowSuffix(info.resolvedModel ?? "").toLowerCase();
     const ids = [valueId, resolvedId].filter((id) => id.length > 0);
+    const gatewayValue = !catalogIds.has(valueId);
+    // Claude Code can report family routes from environment settings even on a gateway cache miss.
+    const reportsGatewayModel = gatewayValue
+      ? customIds.has(valueId) || !catalogIds.has(resolvedId)
+      : resolvedId !== "" &&
+        (customIds.has(valueId) || customIds.has(resolvedId)) &&
+        !catalogIds.has(resolvedId) &&
+        !catalogIds.has(stripClaudeBackendDecoration(resolvedId));
+    if (reportsGatewayModel && !CLAUDE_CODE_FAMILY_ALIASES.has(valueId)) {
+      hasNonCatalogModels = true;
+    }
     // Claude Code lists a model that ANTHROPIC_DEFAULT_*_MODEL names only as the family rows.
     const routedModel =
       CLAUDE_CODE_FAMILY_ALIASES.has(valueId) &&
@@ -235,7 +247,7 @@ export function claudeReportedModels(
       },
     });
   }
-  return models;
+  return { models, hasNonCatalogModels };
 }
 
 export function resolveClaudeCatalogModel(

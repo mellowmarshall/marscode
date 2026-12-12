@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Reads the PR body file named on the command line.
+// oxlint-disable effecttsgo/node-builtin-import -- Reads the PR body file named on the command line.
 /**
  * `playbook intent-diff` (the changes intent would judge, against the gate's base; exit 2 when
  * they cannot be compared) and `playbook intent-audit` (one record per declared change at the

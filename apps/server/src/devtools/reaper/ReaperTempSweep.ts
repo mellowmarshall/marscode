@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Socket-aware stale /tmp and /data/Dev/<repo> exhaust sweep.
+// oxlint-disable effecttsgo/node-builtin-import -- Socket-aware stale /tmp and /data/Dev/<repo> exhaust sweep.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 

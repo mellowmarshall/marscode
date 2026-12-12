@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - The live fleet check's problems: one repo's `playbook check fleet --trigger full` output, and the newest provision log.
+// oxlint-disable effecttsgo/node-builtin-import -- The live fleet check's problems: one repo's `playbook check fleet --trigger full` output, and the newest provision log.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 

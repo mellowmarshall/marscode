@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Broker-held job id -> verified submitter thread, persisted atomically (0600) across server restarts.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- Broker-held job id -> verified submitter thread, persisted atomically (0600) across server restarts.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";

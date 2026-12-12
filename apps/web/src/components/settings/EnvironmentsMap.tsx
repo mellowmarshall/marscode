@@ -17,7 +17,7 @@ import type { PeerLinkHealth } from "@t3tools/client-runtime/state/peerLinks";
 import { AuthAccessWriteScope, type EnvironmentId } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
-import { useGT, useMessages, plural, part } from "gt-react";
+import { useGT, useMessages, plural, part, n } from "gt-react";
 import {
   AppWindowIcon,
   ArrowUpDownIcon,
@@ -74,7 +74,6 @@ import { Button } from "../ui/button";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "../ui/input-group";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import {
   buildFleetGraph,
   anchorFleetView,
@@ -136,6 +135,7 @@ import { LinkEnvironmentDialog, type LinkEnvironmentPrefill } from "./LinkedEnvi
 import { LinkSeveralEnvironmentsDialog } from "./LinkSeveralEnvironments";
 import { savedBackendStatus } from "./SavedEnvironmentRows";
 import { SettingsSearchTarget } from "./settingsLayout";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 type GT = ReturnType<typeof useGT>;
 type Messages = ReturnType<typeof useMessages>;
@@ -463,7 +463,12 @@ export function EnvironmentsMap(
             ? { choice: offer.target.environmentId }
             : {
                 choice: ANOTHER_ADDRESS,
-                address: offer.target.address ?? "",
+                address: offer.target.addresses[0] ?? "",
+                ...(offer.target.addresses.length > 1
+                  ? { alternateAddresses: offer.target.addresses.slice(1) }
+                  : {}),
+                ...(offer.target.saved ? { saved: true } : {}),
+                ...(offer.target.expected ? { expected: offer.target.expected } : {}),
                 ...(offer.target.through ? { through: offer.target.through } : {}),
               },
     }));
@@ -888,9 +893,12 @@ function FleetCanvas({
             <InputGroupAddon>
               <SearchIcon aria-hidden />
             </InputGroupAddon>
+            {/* Native search inputs clear on Escape even during IME composition. */}
             <InputGroupInput
               size="sm"
-              type="search"
+              type="text"
+              role="searchbox"
+              enterKeyHint="search"
               value={query}
               aria-label={gt`Find a machine on the map`}
               placeholder={gt`Find a machine`}
@@ -898,10 +906,16 @@ function FleetCanvas({
               autoComplete="off"
               onChange={(event) => setQuery(event.target.value)}
               onKeyDown={(event) => {
+                // Enter and Escape that belong to an IME must not drive the map or close Settings.
+                if (event.nativeEvent.isComposing || event.keyCode === 229) {
+                  event.stopPropagation();
+                  return;
+                }
                 if (event.key === "Enter") {
                   event.preventDefault();
                   goToFirstMatch();
                 } else if (event.key === "Escape" && query !== "") {
+                  event.preventDefault();
                   event.stopPropagation();
                   setQuery("");
                 }
@@ -914,17 +928,25 @@ function FleetCanvas({
             ? null
             : matchIds.length === 0
               ? gt`No machine by that name`
-              : gt({
-                  context: "how many machines a search by name found",
-                })`${plural({ count: matchIds.length }, { one: part`${{ count: matchIds.length }} match`, other: part`${{ count: matchIds.length }} matches` })}`}
+              : gt({ context: "how many machines a search by name found" })`${plural(
+                  { count: matchIds.length },
+                  {
+                    one: part`${n} match`,
+                    other: part`${n} matches`,
+                  },
+                )}`}
         </p>
         <div className="ml-auto flex items-center gap-2">
           {selected.size > 0 ? (
             <span className="flex items-center gap-1 text-2xs text-foreground">
               <span role="status" className="tabular-nums">
-                {gt({
-                  context: "how many machines are selected on a map",
-                })`${plural({ count: selected.size }, { one: part`${{ count: selected.size }} selected`, other: part`${{ count: selected.size }} selected` })}`}
+                {gt({ context: "how many machines are selected on a map" })`${plural(
+                  { count: selected.size },
+                  {
+                    one: part`${n} selected`,
+                    other: part`${n} selected`,
+                  },
+                )}`}
               </span>
               <Button size="xs" variant="ghost-muted" onClick={onClearTicked}>
                 {gt({ context: "clears the selection of machines" })`Clear`}
@@ -932,32 +954,28 @@ function FleetCanvas({
             </span>
           ) : null}
           {sources.length === 0 ? null : source !== undefined ? (
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <Button size="xs" variant="outline" onClick={() => onLinkSeveral(source.id)}>
-                    {gt`Link several…`}
-                  </Button>
-                }
-              />
-              <TooltipPopup>{selectSeveral}</TooltipPopup>
-            </Tooltip>
+            <SharedTooltipTrigger
+              render={
+                <Button size="xs" variant="outline" onClick={() => onLinkSeveral(source.id)}>
+                  {gt`Link several…`}
+                </Button>
+              }
+              label={selectSeveral}
+            />
           ) : (
             <Menu>
-              <Tooltip>
-                <TooltipTrigger
-                  render={
-                    <MenuTrigger
-                      render={
-                        <Button size="xs" variant="outline">
-                          {gt`Link several…`}
-                        </Button>
-                      }
-                    />
-                  }
-                />
-                <TooltipPopup>{selectSeveral}</TooltipPopup>
-              </Tooltip>
+              <SharedTooltipTrigger
+                render={
+                  <MenuTrigger
+                    render={
+                      <Button size="xs" variant="outline">
+                        {gt`Link several…`}
+                      </Button>
+                    }
+                  />
+                }
+                label={selectSeveral}
+              />
               <MenuPopup align="end">
                 {sources.map((node) => (
                   <MenuItem key={node.id} onClick={() => onLinkSeveral(node.id)}>
@@ -1182,7 +1200,14 @@ function environmentStatusText(
     case "unknown":
       return gt`Links not readable from here`;
     case "loaded":
-      return gt`${plural({ count: linkCount }, { "=0": "No links out", one: part`${{ count: linkCount }} link out`, other: part`${{ count: linkCount }} links out` })}`;
+      return gt`${plural(
+        { count: linkCount },
+        {
+          "=0": "No links out",
+          one: part`${n} link out`,
+          other: part`${n} links out`,
+        },
+      )}`;
   }
 }
 
@@ -1274,13 +1299,25 @@ function CodeOnlyNotice({
 }
 
 const needsCodeText = (count: number, gt: GT) =>
-  gt`${plural({ count }, { one: part`${{ count }} machine needs a pairing code`, other: part`${{ count }} machines each need a pairing code` })}`;
+  gt`${plural(
+    { count },
+    {
+      one: part`${n} machine needs a pairing code`,
+      other: part`${n} machines each need a pairing code`,
+    },
+  )}`;
 
 function actionText(action: FleetLinkAction | null, target: string, gt: GT): string {
   if (action === null) return gt`Cannot link to this`;
   if (action.kind === "code-only") return needsCodeText(action.machineIds.length, gt);
   if (action.kind === "batch") {
-    return gt`${plural({ count: action.environmentIds.length }, { one: part`Link to ${{ count: action.environmentIds.length }} machine`, other: part`Link to ${{ count: action.environmentIds.length }} machines` })}`;
+    return gt`${plural(
+      { count: action.environmentIds.length },
+      {
+        one: part`Link to ${n} machine`,
+        other: part`Link to ${n} machines`,
+      },
+    )}`;
   }
   const { offer } = action;
   if (offer === null) return gt`Cannot link to this`;
@@ -1877,7 +1914,13 @@ const FleetScene = memo(function FleetScene({
                       <AccessMeter access={only.access} className="text-foreground/70" />
                     ) : null}
                     <span className="whitespace-nowrap tabular-nums">
-                      {gt`${plural({ machines: count }, { one: part`${{ machines: count }} machine`, other: part`${{ machines: count }} machines` })}`}
+                      {gt`${plural(
+                        { machines: count },
+                        {
+                          one: part`${n} machine`,
+                          other: part`${n} machines`,
+                        },
+                      )}`}
                     </span>
                   </span>
                 )}
@@ -1893,7 +1936,13 @@ const FleetScene = memo(function FleetScene({
                     {gt({
                       context:
                         "on a card for a group of linked machines: how many of them answer right now",
-                    })`${plural({ reachable: stack.reachable }, { "=0": "None reachable", other: part`${{ reachable: stack.reachable }} reachable` })}`}
+                    })`${plural(
+                      { reachable: stack.reachable },
+                      {
+                        "=0": "None reachable",
+                        other: part`${n} reachable`,
+                      },
+                    )}`}
                   </span>
                   <span className="h-1 min-w-0 flex-1 overflow-clip rounded-full bg-warning/25 forced-colors:hidden">
                     <span
@@ -2026,7 +2075,13 @@ const FleetScene = memo(function FleetScene({
                       ? gt({
                           context:
                             "how many machines hold a link to this machine; pairs with '# links out'",
-                        })`${plural({ count: incoming.length }, { one: part`${{ count: incoming.length }} link in`, other: part`${{ count: incoming.length }} links in` })}`
+                        })`${plural(
+                          { count: incoming.length },
+                          {
+                            one: part`${n} link in`,
+                            other: part`${n} links in`,
+                          },
+                        )}`
                       : first.health.kind === "reachable" && first.health.expiresInDays === null
                         ? m(accessConfig[first.link.access].label)
                         : `${m(accessConfig[first.link.access].label)} · ${healthLabel(first.health, gt)}`}

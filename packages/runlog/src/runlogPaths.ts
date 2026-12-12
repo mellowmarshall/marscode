@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - headless CLI library on node:* builtins only.
+// oxlint-disable effecttsgo/node-builtin-import -- headless CLI library on node:* builtins only.
 /**
  * Run-log names and files: `<root>/<repo>/<name>-<UTC stamp>[-N].log`. A run
  * never writes another run's log: a second run in the same second gets -2, -3,
@@ -57,7 +57,7 @@ export function repoName(cwd: string): string {
 
 /** `20261127T043127Z`. */
 export function utcStamp(epochMs: number): string {
-  // @effect-diagnostics-next-line globalDate:off
+  // oxlint-disable-next-line effecttsgo/global-date -- intentional boundary outside Effect runtime
   return new Date(epochMs)
     .toISOString()
     .replace(/[-:]/g, "")

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Real AppImage/proc identity, queue worker spoof, and Unix-socket broker roundtrip tests using fixed epoch Date.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- Real AppImage/proc identity, queue worker spoof, and Unix-socket broker roundtrip tests using fixed epoch Date.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeNet from "node:net";

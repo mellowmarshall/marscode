@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Hot-reloadable policy, ci-hosts.json, repo declaration, and pins loaders (single-fd bounded read, stat + content digest, zero process-wide singletons).
+// oxlint-disable effecttsgo/node-builtin-import -- Hot-reloadable policy, ci-hosts.json, repo declaration, and pins loaders (single-fd bounded read, stat + content digest, zero process-wide singletons).
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";

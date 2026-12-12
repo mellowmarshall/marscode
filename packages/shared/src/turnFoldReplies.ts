@@ -61,9 +61,7 @@ function isThinReply(text: string): boolean {
   );
 }
 
-const INTERACTIVE_REQUEST_TYPES: ReadonlySet<OrchestrationV2TurnItem["type"]> = new Set<
-  OrchestrationV2TurnItem["type"]
->([
+const INTERACTIVE_REQUEST_TYPES: ReadonlySet<OrchestrationV2TurnItem["type"]> = new Set([
   "user_input_request",
   "approval_request",
   "secret_request",

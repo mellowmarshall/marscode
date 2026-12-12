@@ -1,4 +1,4 @@
-// @effect-diagnostics globalTimers:off - Lossless dirty-ID coalesced SSE broadcaster for unified Bounded Jobs.
+// oxlint-disable effecttsgo/global-timers -- Lossless dirty-ID coalesced SSE broadcaster for unified Bounded Jobs.
 import type { JobSummary, JobsQueueMeta } from "./types.ts";
 
 const SSE_COALESCE_MS = 1_000;

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - End-to-end tests for self-hosted RSA-SHA256 Expo Updates v1 OTA publisher and HTTP server.
+// oxlint-disable effecttsgo/node-builtin-import -- End-to-end tests for self-hosted RSA-SHA256 Expo Updates v1 OTA publisher and HTTP server.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";

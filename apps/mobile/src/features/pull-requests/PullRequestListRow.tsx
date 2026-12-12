@@ -21,6 +21,7 @@ import {
 } from "./PullRequestPresentation";
 import {
   pullRequestLabelColor,
+  pullRequestListDiffStatsLabel,
   pullRequestListReviewStatus,
   pullRequestListRowsAreEqual,
   type EnvironmentPullRequestListEntry,
@@ -134,7 +135,7 @@ export const PullRequestListRow = memo(
                 ? gt`stack ${{ position: item.stack.position }} of ${{ size: item.stack.size }}`
                 : null,
               item.labels.length ? item.labels.map((label) => label.name).join(", ") : null,
-              gt`${{ additions: item.additions }} additions, ${{ deletions: item.deletions }} deletions`,
+              pullRequestListDiffStatsLabel(item, m),
             ]
               .filter((part) => part !== null)
               .join(", ")}
@@ -216,7 +217,7 @@ export const PullRequestListRow = memo(
               >
                 {item.title}
               </Text>
-              <View className="flex-row items-center gap-1.5">
+              <View className="min-h-[20px] flex-row items-center gap-1.5">
                 <View className="min-w-0 flex-1 flex-row items-center gap-1">
                   {item.labels.slice(0, 2).map((label) => (
                     <ListRowLabel key={label.name} label={label} textClassName={mutedForeground} />

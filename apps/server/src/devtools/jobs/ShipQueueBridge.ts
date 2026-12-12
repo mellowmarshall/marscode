@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalTimers:off globalDate:off - Ship Queue adapter feeding JobRegistry with zero polling when idle.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-timers -- Ship Queue adapter feeding JobRegistry with zero polling when idle.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

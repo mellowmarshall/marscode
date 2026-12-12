@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - headless CLI on node:* builtins only.
+// oxlint-disable effecttsgo/node-builtin-import -- headless CLI on node:* builtins only.
 /**
  * The `surface` command line: query a repo's generated feature surface, judge
  * contract intent, and onboard a repo. It runs no repo code.

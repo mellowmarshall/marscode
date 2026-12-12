@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Real unit and HTTP/SSE integration tests for native T3 fleet telemetry.
+// oxlint-disable effecttsgo/node-builtin-import -- Real unit and HTTP/SSE integration tests for native T3 fleet telemetry.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 

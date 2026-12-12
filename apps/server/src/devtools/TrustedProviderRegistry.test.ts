@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Tests inspect /proc/<pid>/stat and temporary fixture files directly.
+// oxlint-disable effecttsgo/node-builtin-import -- Tests inspect /proc/<pid>/stat and temporary fixture files directly.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

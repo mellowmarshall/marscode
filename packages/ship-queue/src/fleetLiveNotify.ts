@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - The live fleet check's page (over ssh to the pager hosts) and its GitHub incident notes (through `gh`).
+// oxlint-disable effecttsgo/node-builtin-import -- The live fleet check's page (over ssh to the pager hosts) and its GitHub incident notes (through `gh`).
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 

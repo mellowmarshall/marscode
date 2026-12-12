@@ -913,17 +913,30 @@ describe("IssueService with a standalone tracker", () => {
         },
       });
 
-      // Unbound, the standalone scope is gone and its references are unsupported.
+      // Unbound, the standalone scope leaves the listing, but the environment's credential still
+      // serves references, from a project with no repository (No project) too.
       listed.length = 0;
       const unbound = yield* makeService({ projects, trackers });
       const after = yield* unbound.list({ state: "open" });
       expect(listed).toEqual(["github github.com acme/web"]);
       expect(after.trackers.map((tracker) => tracker.tracker)).toEqual(["github"]);
-      const refused = yield* Effect.flip(unbound.detail(linearRef));
-      expect(refused).toMatchObject({
-        _tag: "IssueUnavailableError",
-        reason: "tracker-unsupported",
+      const noProjectRef = { ...linearRef, projectId: "notes" as ProjectId };
+      expect(yield* unbound.detail(noProjectRef)).toMatchObject({
+        projectId: "notes",
+        host: "linear.app",
+        writable: true,
       });
+      yield* unbound.comment({ ...noProjectRef, body: "Follow-up" });
+      yield* unbound.setState({ ...noProjectRef, state: "Done" });
+      expect(
+        yield* unbound.resolveUrl(
+          "https://linear.app/acme/issue/ENG-1/issue-title",
+          "notes" as ProjectId,
+        ),
+      ).toMatchObject({ projectId: "notes", host: "linear.app", key: "ENG-1", writable: true });
+      expect(
+        yield* Effect.flip(unbound.detail({ ...noProjectRef, host: "linear.example" })),
+      ).toMatchObject({ _tag: "IssueUnavailableError", reason: "tracker-unsupported" });
 
       // A project with no remote at all can still be bound, and then has only the standalone one.
       const standaloneOnly = yield* makeService({

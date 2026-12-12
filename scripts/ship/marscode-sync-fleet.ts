@@ -1,7 +1,7 @@
 // Rolls out built MarsCode artifacts to configured SSH hosts with per-host failure isolation.
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- standalone post-merge script runs from the extracted step tree without Effect or node_modules (#81).
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- standalone post-merge script runs from the extracted step tree without Effect or node_modules (#81).
 import * as NodeChildProcess from "node:child_process";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- standalone post-merge script runs from the extracted step tree without Effect or node_modules (#81).
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- standalone post-merge script runs from the extracted step tree without Effect or node_modules (#81).
 import * as NodeFS from "node:fs";
 
 import {

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Locates and reads repo-emitted playbook-evidence/v1 JSON receipts safely inside PLAYBOOK_EVIDENCE_DIR or the worktree.
+// oxlint-disable effecttsgo/node-builtin-import -- Locates and reads repo-emitted playbook-evidence/v1 JSON receipts safely inside PLAYBOOK_EVIDENCE_DIR or the worktree.
 /**
  * Trusted receipt source discovery for `playbook-evidence/v1`: enforces the
  * `PLAYBOOK_EVIDENCE_DIR` trust boundary, blocks symlink escapes, rejects tracked

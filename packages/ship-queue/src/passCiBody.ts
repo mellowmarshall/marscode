@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - The body a job's CI reads: the PR body with the intent blocks of the job's commits merged in (compose_ci_body).
+// oxlint-disable effecttsgo/node-builtin-import -- The body a job's CI reads: the PR body with the intent blocks of the job's commits merged in (compose_ci_body).
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Deduplication and visibility coordination between live cerno OS processes and T3 background jobs.
+// oxlint-disable effecttsgo/node-builtin-import -- Deduplication and visibility coordination between live cerno OS processes and T3 background jobs.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 

@@ -382,8 +382,8 @@ describe("resolveNewThreadModelSelection", () => {
       enabled: false,
       models: [modelEntry("gpt-5.4", { isDefault: true })],
     });
-    const healthy = makeProvider("grok", "grok", {
-      models: [modelEntry("grok-4", { isDefault: true })],
+    const healthy = makeProvider("cursor", "cursor", {
+      models: [modelEntry("cursor-default", { isDefault: true })],
     });
     const onlyBadSub = makeProvider("opencode", "opencode", {
       subProviders: [{ name: "bad", unavailableReason: "signed out" }],
@@ -419,7 +419,7 @@ describe("resolveNewThreadModelSelection", () => {
     ).toEqual({ selection: defaultSelection, fallback: null });
 
     // Server callers (`fallbackWhenUnavailable: true`) pick healthy ready provider (`fallback: null`),
-    // while still respecting project/settings disabled providers (DEFAULT_SERVER_SETTINGS disables grok).
+    // while still respecting project/settings disabled providers (DEFAULT_SERVER_SETTINGS disables cursor).
     expect(
       resolveNewThreadModelSelection({
         defaultSelection,
@@ -440,7 +440,10 @@ describe("resolveNewThreadModelSelection", () => {
         now: NOW,
         fallbackWhenUnavailable: true,
       }),
-    ).toEqual({ selection: { instanceId: healthy.instanceId, model: "grok-4" }, fallback: null });
+    ).toEqual({
+      selection: { instanceId: healthy.instanceId, model: "cursor-default" },
+      fallback: null,
+    });
 
     // `allowDefaultProviderSelection` + `nullWhenAllUnavailable` handles missing default & all-exhausted.
     expect(

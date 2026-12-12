@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  databaseMigrationProgress,
   DATABASE_MIGRATION_PROGRESS_MESSAGE,
   DATABASE_MIGRATIONS_FINISHED_MESSAGE,
   DATABASE_MIGRATIONS_STARTED_MESSAGE,
@@ -78,5 +79,18 @@ describe("databaseMigrationLog", () => {
         migration: "116_Bad",
       },
     });
+  });
+});
+
+describe("databaseMigrationProgress", () => {
+  const step = DATABASE_MIGRATION_PROGRESS_MESSAGE;
+  const finish = DATABASE_MIGRATIONS_FINISHED_MESSAGE;
+  it.each([
+    [`${step} (2 of 7)\n  progress: 2 of 7\n`, { current: 2, total: 7 }],
+    [`${step} progress="1 of 7"\n${step} progress="2 of 7"`, { current: 2, total: 7 }],
+    [`{"message":"${step}","progress":"3 of 7"}`, { current: 3, total: 7 }],
+    [`${step} progress="2 of 7"\n${finish}`, null],
+  ])("reads the current complete progress from %s", (output, expected) => {
+    expect(databaseMigrationProgress(output)).toEqual(expected);
   });
 });

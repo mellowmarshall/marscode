@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off - Node built-in zstd compresses settled projection payloads in SQLite.
 import * as NodeZlib from "node:zlib";
 
 import { MCP_APP_OUTPUT_KEY } from "@t3tools/shared/mcpApp";

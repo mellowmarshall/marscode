@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Standalone post-merge host and Git inspection helpers without Effect/node_modules.
+// oxlint-disable effecttsgo/node-builtin-import -- Standalone post-merge host and Git inspection helpers without Effect/node_modules.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Reads tracked files of the checkout from disk.
+// oxlint-disable effecttsgo/node-builtin-import -- Reads tracked files of the checkout from disk.
 /** PLAYBOOK §16.4 `tree` surface: every tracked file's path and text, plus ignore coverage. */
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";

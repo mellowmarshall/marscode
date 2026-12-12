@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - The test setup guard refuses to spawn playbook or ship-queue with the real HOME.
+// oxlint-disable effecttsgo/node-builtin-import -- The test setup guard refuses to spawn playbook or ship-queue with the real HOME.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";

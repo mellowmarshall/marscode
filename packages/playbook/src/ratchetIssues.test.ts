@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Runs the real `playbook` bin with a stand-in gh on PATH over real temp checkouts.
+// oxlint-disable effecttsgo/node-builtin-import -- Runs the real `playbook` bin with a stand-in gh on PATH over real temp checkouts.
 /**
  * §1.3: a new scoped size exception for one tracked file whose issue is an open issue of this
  * repository passes the ratchet without the owner; everything else still takes the owner.

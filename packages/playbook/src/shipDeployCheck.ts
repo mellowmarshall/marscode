@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off - Static check requiring ship_deploy* declarations in .tree-guard.conf for live hosted fleet apps.
 import { parseConf, readWorktreeFile } from "./git.ts";
 import { failed, type CheckResult } from "./result.ts";
 import { isRecord } from "./strictJson.ts";

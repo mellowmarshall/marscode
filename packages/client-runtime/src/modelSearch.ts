@@ -1,9 +1,13 @@
 import { normalizeSearchQuery, scoreQueryMatch } from "@t3tools/shared/searchRanking";
 
+// Model names and typed queries can mix precomposed and decomposed accents.
+const normalizeModelSearchText = (value: string) => normalizeSearchQuery(value).normalize("NFC");
+
 export type ModelPickerSearchableModel = {
   driverKind: string;
   providerDisplayName: string;
   name: string;
+  slug?: string;
   shortName?: string;
   subProvider?: string;
   isFavorite?: boolean;
@@ -21,7 +25,10 @@ function getModelPickerSearchFields(model: ModelPickerSearchableModel) {
     model.driverKind,
     model.providerDisplayName,
     buildModelPickerSearchText(model),
-  ].flatMap((value, index) => (value ? [[normalizeSearchQuery(value), index * 10] as const] : []));
+    model.slug,
+  ].flatMap((value, index) =>
+    value ? [[normalizeModelSearchText(value), index * 10] as const] : [],
+  );
 }
 
 function scoreModelPickerSearchToken(
@@ -42,11 +49,11 @@ function scoreModelPickerSearchToken(
 }
 
 function normalizeModelName(name: string): string {
-  return normalizeSearchQuery(name).replace(/\s+/gu, " ");
+  return normalizeModelSearchText(name).replace(/\s+/gu, " ");
 }
 
 function buildModelPickerSearchText(model: ModelPickerSearchableModel): string {
-  return normalizeSearchQuery(
+  return normalizeModelSearchText(
     [model.name, model.shortName, model.subProvider, model.driverKind, model.providerDisplayName]
       .filter((value): value is string => typeof value === "string" && value.length > 0)
       .join(" "),
@@ -57,7 +64,7 @@ export function scoreModelPickerSearch(
   model: ModelPickerSearchableModel,
   query: string,
 ): number | null {
-  const tokens = normalizeSearchQuery(query)
+  const tokens = normalizeModelSearchText(query)
     .split(/\s+/u)
     .filter((token) => token.length > 0);
 

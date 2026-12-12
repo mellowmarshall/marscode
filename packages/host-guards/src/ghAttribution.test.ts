@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Real behavioral tests for ghAttribution, gh-run CLI, and gh-shim.sh.
+// oxlint-disable effecttsgo/node-builtin-import -- Real behavioral tests for ghAttribution, gh-run CLI, and gh-shim.sh.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";

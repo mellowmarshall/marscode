@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - A pass run's turn: the repo's CI turn (its landing lock), waited for, and the run's mark for the host tree guard.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- A pass run's turn: the repo's CI turn (its landing lock), waited for, and the run's mark for the host tree guard.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 

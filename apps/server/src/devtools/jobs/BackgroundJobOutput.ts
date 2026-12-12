@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalTimers:off globalDate:off globalDateInEffect:off - Live output, metric extraction, progress/ETA tracking, and safe log tailing for background jobs.
+// oxlint-disable effecttsgo/global-timers, effecttsgo/global-date, effecttsgo/global-date-in-effect -- Live output, metric extraction, progress/ETA tracking, and safe log tailing for background jobs.
 import { ThreadId, TurnItemId, type OrchestrationV2CommandOutputFrame } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";

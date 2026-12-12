@@ -1,4 +1,4 @@
-import { T, useGT, Var, select } from "gt-react-native";
+import { T, useGT, useMessages, Var, select } from "gt-react-native";
 
 import { Button } from "./ui/Button";
 import * as Dialog from "./ui/Dialog";
@@ -13,14 +13,15 @@ import type {
   ScopedThreadRef,
 } from "@t3tools/contracts";
 import { formatAttachmentSize } from "@t3tools/client-runtime/state/attachments";
+import { useFormattingLocale } from "../i18n/formattingLocale";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 import { changeRequestTermKind } from "../lib/changeRequestTerm";
 import { videoMimeType } from "@t3tools/shared/video";
 import { useState } from "react";
 import { Pressable, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { REVIEW_MONO_FONT_FAMILY } from "../features/review/reviewDiffRendering";
 import { ReviewCommentCard, useReviewCommentColors } from "../features/review/ReviewCommentCard";
+import { reviewCommentRangeText } from "../features/review/reviewCommentSelection";
 import {
   composerAttachmentInlineUri,
   isFileBackedComposerAttachment,
@@ -59,8 +60,7 @@ function ContextField(props: {
       ) : (
         <Text
           selectable
-          className={props.code ? "text-sm text-foreground" : "text-base text-foreground"}
-          style={props.code ? { fontFamily: REVIEW_MONO_FONT_FAMILY } : undefined}
+          className={props.code ? "font-mono text-sm text-foreground" : "text-base text-foreground"}
         >
           {props.value}
         </Text>
@@ -117,6 +117,8 @@ export function ComposerContextSheet(props: {
         : undefined,
   });
   const gt = useGT();
+  const messages = useMessages();
+  const locale = useFormattingLocale();
   const reviewColors = useReviewCommentColors();
   const insets = useSafeAreaInsets();
   const { themeId, themeAppearance } = useAppearancePreferences();
@@ -260,9 +262,8 @@ export function ComposerContextSheet(props: {
                 >
                   <Text
                     selectable
-                    className="text-sm text-foreground"
+                    className="font-mono text-sm text-foreground"
                     style={{
-                      fontFamily: REVIEW_MONO_FONT_FAMILY,
                       fontSize: 13,
                       lineHeight: 20,
                       color: terminalTheme.foreground,
@@ -292,7 +293,11 @@ export function ComposerContextSheet(props: {
                 {!record.sectionId.startsWith("pull-request:") ? (
                   <>
                     <ReviewCommentCard
-                      comment={{ ...record, id: record.contextId }}
+                      comment={{
+                        ...record,
+                        id: record.contextId,
+                        rangeLabel: reviewCommentRangeText(record.rangeLabel, messages),
+                      }}
                       colors={reviewColors}
                     />
                   </>
@@ -373,7 +378,7 @@ export function ComposerContextSheet(props: {
             {record.kind === "image" ? (
               <ContextField
                 label={gt({ context: "noun" })`File`}
-                value={`${record.mimeType} · ${formatAttachmentSize(record.sizeBytes)}`}
+                value={`${record.mimeType} · ${formatAttachmentSize(record.sizeBytes, messages, locale)}`}
               />
             ) : null}
             {record.kind === "mention" ? (
@@ -441,7 +446,14 @@ export function ComposerContextSheet(props: {
               props.onClose();
               void openPullRequest(pullRequestUrl).catch(() =>
                 Dialog.alert(
-                  gt`Could not open ${select({ term }, { mr: "merge request", cr: "change request", other: "pull request" })}`,
+                  gt`Could not open ${select(
+                    { term },
+                    {
+                      mr: "merge request",
+                      cr: "change request",
+                      other: "pull request",
+                    },
+                  )}`,
                   gt`Try again when connected.`,
                 ),
               );
@@ -449,7 +461,14 @@ export function ComposerContextSheet(props: {
             className="rounded-xl bg-subtle p-4"
           >
             <Text className="text-foreground">
-              {gt`Open ${select({ term }, { mr: "merge request", cr: "change request", other: "pull request" })}`}
+              {gt`Open ${select(
+                { term },
+                {
+                  mr: "merge request",
+                  cr: "change request",
+                  other: "pull request",
+                },
+              )}`}
             </Text>
           </Pressable>
         ) : null}
@@ -463,7 +482,14 @@ export function ComposerContextSheet(props: {
         ) : null}
         {props.onOpenPullRequest && !pullRequestUrl ? (
           <Button
-            label={gt`Open ${select({ term }, { mr: "merge request", cr: "change request", other: "pull request" })}`}
+            label={gt`Open ${select(
+              { term },
+              {
+                mr: "merge request",
+                cr: "change request",
+                other: "pull request",
+              },
+            )}`}
             tone="secondary"
             onPress={props.onOpenPullRequest}
             fullWidth

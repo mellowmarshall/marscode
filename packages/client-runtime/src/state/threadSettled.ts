@@ -1,4 +1,4 @@
-// @effect-diagnostics globalDate:off -- UI snooze presets use local calendar boundaries and Intl labels.
+// oxlint-disable effecttsgo/global-date -- UI snooze presets use local calendar boundaries and Intl labels.
 import * as DateTime from "effect/DateTime";
 import { DEFAULT_SNOOZE_PRESETS, type SnoozePresetSetting } from "@t3tools/contracts/settings";
 
@@ -93,7 +93,7 @@ function pendingQuestionAt(shell: ThreadSnoozeShell): string | null {
  * a snoozed long-running thread keeps waking itself for background work and stays hidden
  * until its timer.
  */
-export function threadRaisedHandWhileSnoozed(shell: ThreadSnoozeShell): boolean {
+function threadRaisedHandWhileSnoozed(shell: ThreadSnoozeShell): boolean {
   const request = shell.source?.pendingRuntimeRequest;
   if (shell.hasPendingApprovals || (request != null && request.kind !== "user_input")) return true;
   const questionAt = pendingQuestionAt(shell);
@@ -209,6 +209,13 @@ const WEEKDAY_INDEX = {
   saturday: 6,
 } as const;
 
+/** A wake so far out it never comes; the thread stays snoozed until woken by hand. */
+const INDEFINITE_SNOOZE_UNTIL = "9999-12-31T23:59:59.000Z";
+
+export function isIndefiniteSnooze(snoozedUntil: string): boolean {
+  return Date.parse(snoozedUntil) >= Date.parse(INDEFINITE_SNOOZE_UNTIL);
+}
+
 export interface SnoozePreset {
   readonly id: string;
   readonly label: string;
@@ -222,8 +229,11 @@ export interface SnoozePresetOptions {
   readonly locale?: string | undefined;
 }
 
+// toLocaleTimeString builds a new ICU formatter per call, which is slow on Hermes.
+let timeOfDayFormat: Intl.DateTimeFormat | undefined;
 function snoozeTimeOfDayLabel(date: Date): string {
-  return date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+  timeOfDayFormat ??= new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
+  return timeOfDayFormat.format(date);
 }
 
 // Calendar-day advance instead of adding DAY_MS: fixed millisecond offsets
@@ -239,16 +249,34 @@ function addSnoozeDays(base: Date, days: number): Date {
 function snoozeDurationLabel(minutes: number, resolve: M): string {
   if (minutes % (24 * 60) === 0) {
     return resolve(
-      msg`${plural({ count: minutes / (24 * 60) }, { one: part`In ${{ count: minutes / (24 * 60) }} day`, other: part`In ${{ count: minutes / (24 * 60) }} days` })}`,
+      msg`${plural(
+        { count: minutes / (24 * 60) },
+        {
+          one: part`In ${{ count: minutes / (24 * 60) }} day`,
+          other: part`In ${{ count: minutes / (24 * 60) }} days`,
+        },
+      )}`,
     );
   }
   if (minutes % 60 === 0) {
     return resolve(
-      msg`${plural({ count: minutes / 60 }, { one: part`In ${{ count: minutes / 60 }} hour`, other: part`In ${{ count: minutes / 60 }} hours` })}`,
+      msg`${plural(
+        { count: minutes / 60 },
+        {
+          one: part`In ${{ count: minutes / 60 }} hour`,
+          other: part`In ${{ count: minutes / 60 }} hours`,
+        },
+      )}`,
     );
   }
   return resolve(
-    msg`${plural({ count: minutes }, { one: part`In ${{ count: minutes }} minute`, other: part`In ${{ count: minutes }} minutes` })}`,
+    msg`${plural(
+      { count: minutes },
+      {
+        one: part`In ${{ count: minutes }} minute`,
+        other: part`In ${{ count: minutes }} minutes`,
+      },
+    )}`,
   );
 }
 
@@ -360,6 +388,12 @@ export function resolveSnoozePresets(
         seen.add(wakeMinute(preset));
         return true;
       })
+      .concat({
+        id: "indefinite",
+        label: resolve(msg({ context: "snooze until woken by hand" })`Indefinitely`),
+        whenLabel: "",
+        snoozedUntil: INDEFINITE_SNOOZE_UNTIL,
+      })
   );
 }
 
@@ -394,6 +428,7 @@ export function snoozeWakeLabel(
   options: { readonly now: string },
   resolve: M = mFallback,
 ): string {
+  if (isIndefiniteSnooze(snoozedUntil)) return "∞";
   const wakeMs = Date.parse(snoozedUntil);
   const nowMs = Date.parse(options.now);
   const now = () => resolve(msg({ context: "a snoozed thread wakes now" })`now`);

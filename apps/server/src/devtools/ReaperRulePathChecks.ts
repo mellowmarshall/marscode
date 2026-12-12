@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Git-repository and /data checks for cleanup rule paths, on canonical paths, at save and sweep time.
+// oxlint-disable effecttsgo/node-builtin-import -- Git-repository and /data checks for cleanup rule paths, on canonical paths, at save and sweep time.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 

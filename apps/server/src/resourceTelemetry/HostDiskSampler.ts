@@ -1,11 +1,14 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Effect has no free-space query.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Effect has no free-space query.
 import * as NodeFSP from "node:fs/promises";
 import type { HostDiskSnapshot, HostPressureLevel } from "@t3tools/contracts";
+import { windowsPowerShellPath } from "@t3tools/shared/windowsSystem";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Cache from "effect/Cache";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
+import * as Scope from "effect/Scope";
 import * as Ref from "effect/Ref";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
@@ -17,9 +20,6 @@ import {
   parseWindowsDrives,
 } from "./HostDiskDiscovery.ts";
 import { diskLevel, PRESSURE_RANK, type PressureLevels } from "./HostPressureClassify.ts";
-
-const windowsPowerShellPath = (env: NodeJS.ProcessEnv) =>
-  `${env.SystemRoot || env.SYSTEMROOT || env.windir || String.raw`C:\Windows`}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe`;
 
 const MAX_REPORTED_DISKS = 16;
 // Node's default libuv threadpool has 4 workers; cap uncancelable native FS probes at 2 primary
@@ -35,6 +35,7 @@ export const makeHostDiskSampler = Effect.fn("makeHostDiskSampler")(function* (i
   const hostEnv = yield* HostProcess.Environment;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const config = yield* Config.ServerConfig;
+  const scope = yield* Scope.Scope;
 
   // libuv cannot cancel started `statfs`/`realpath` calls; keep separate bounded budgets for primary
   // T3 storage (2) and optional discovery (1) so total probes stay below libuv's 4-worker default.
@@ -199,7 +200,7 @@ export const makeHostDiskSampler = Effect.fn("makeHostDiskSampler")(function* (i
           ),
         )
         .pipe(
-          Effect.timeout("1500 millis"),
+          Effect.timeout("15 seconds"),
           Effect.orElseSucceed(() => ""),
         );
       return parseWindowsDrives(output, resolvedDirs);
@@ -225,7 +226,8 @@ export const makeHostDiskSampler = Effect.fn("makeHostDiskSampler")(function* (i
       const resolvedDirs = yield* Effect.forEach(t3DiskDirs, resolveStorageDir, { concurrency: 1 });
       return parseLinuxMounts(yield* input.readFile("/proc/self/mountinfo"), resolvedDirs);
     }
-    return yield* Cache.get(subprocessMountCache, "mounts");
+    const lookup = yield* Cache.get(subprocessMountCache, "mounts").pipe(Effect.forkIn(scope));
+    return yield* Fiber.join(lookup);
   });
 
   const sampleDisks = Effect.gen(function* () {

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Tests for MarsCode CI host sync, payload SHA stamping, and pre-route lag reconciliation.
+// oxlint-disable effecttsgo/node-builtin-import -- Tests for MarsCode CI host sync, payload SHA stamping, and pre-route lag reconciliation.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";

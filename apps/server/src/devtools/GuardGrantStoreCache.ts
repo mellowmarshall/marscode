@@ -1,4 +1,4 @@
-// @effect-diagnostics globalDate:off - In-memory verified-bundle and recent-events cache for GuardGrantStore.
+// oxlint-disable effecttsgo/global-date -- In-memory verified-bundle and recent-events cache for GuardGrantStore.
 import type { ActiveGuardBundleGrant } from "@t3tools/guard-protocol/protocol";
 
 import type { GuardGrantEventRecord } from "../persistence/GuardGrants.ts";

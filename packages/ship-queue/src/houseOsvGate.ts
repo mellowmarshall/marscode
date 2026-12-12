@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Centralized ship-queue house OSV vulnerability diff gate for dependency changes.
+// oxlint-disable effecttsgo/node-builtin-import -- Centralized ship-queue house OSV vulnerability diff gate for dependency changes.
 import * as NodeFS from "node:fs";
 
 import { isTrackedDepPath } from "./depsEcosystems.ts";

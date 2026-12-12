@@ -1,3 +1,4 @@
+// oxlint-disable effecttsgo/node-builtin-import -- Vite config reads workspace files synchronously at build config load time
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import { defineConfig } from "vite-plus";

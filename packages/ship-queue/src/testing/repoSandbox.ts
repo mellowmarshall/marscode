@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - A sandbox for init and sweep tests: real git repos whose github.com origins are rewritten to local bare repos, a fake gh, and captured CLI output.
+// oxlint-disable effecttsgo/node-builtin-import -- A sandbox for init and sweep tests: real git repos whose github.com origins are rewritten to local bare repos, a fake gh, and captured CLI output.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";

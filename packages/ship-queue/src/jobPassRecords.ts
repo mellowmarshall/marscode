@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off - A job's use of pass records (`ship_pass_record=STAGE`): a recorded pass of the same tree skips the stage; a stage that passes on this host is recorded, as the legacy pass_reuse and pass_record_job did.
 import * as NodeOS from "node:os";
 
 import type { ShipDeclaration } from "./declaration.ts";

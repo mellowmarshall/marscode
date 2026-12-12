@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Build config normalizes optional code-signing certificate paths before an Effect runtime exists.
+// oxlint-disable effecttsgo/node-builtin-import -- Build config normalizes optional code-signing certificate paths before an Effect runtime exists.
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 

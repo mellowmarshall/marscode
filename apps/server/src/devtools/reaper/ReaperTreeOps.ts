@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Link-safe tree walks, sizes and removals for reaper sweeps.
+// oxlint-disable effecttsgo/node-builtin-import -- Link-safe tree walks, sizes and removals for reaper sweeps.
 import type * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";

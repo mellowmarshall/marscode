@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Fixture repo filesystem mutations in tests.
+// oxlint-disable effecttsgo/node-builtin-import -- Fixture repo filesystem mutations in tests.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import { starterShape } from "@t3tools/fleet";

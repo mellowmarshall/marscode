@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - In-scope repository discovery, hardened git runner, and default-branch declaration loader.
+// oxlint-disable effecttsgo/node-builtin-import -- In-scope repository discovery, hardened git runner, and default-branch declaration loader.
 import * as NodeChildProcess from "node:child_process";
 import * as NodePath from "node:path";
 

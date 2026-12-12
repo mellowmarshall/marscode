@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Runs a real dbus-daemon process and gates on its binary.
+// oxlint-disable effecttsgo/node-builtin-import -- Runs a real dbus-daemon process and gates on its binary.
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import { ONE_PASSWORD_SERVICE_ACCOUNT_KEYRING_ATTRIBUTES } from "@t3tools/secret-provider-onepassword/shared/definition";

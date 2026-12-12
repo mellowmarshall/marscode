@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Linux /proc filesystem reader, stat/environ/argv parsing, AppImage mount check, and Unix socket ownership verification.
+// oxlint-disable effecttsgo/node-builtin-import -- Linux /proc filesystem reader, stat/environ/argv parsing, AppImage mount check, and Unix socket ownership verification.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import { parseProcEnvironValue, parseProcStatParent } from "@t3tools/shared/procIdentity";

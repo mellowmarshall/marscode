@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off globalTimers:off - In-process server-initiated owner approval via GuardGrantBroker (no agent thread_id required).
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date, effecttsgo/global-timers -- In-process server-initiated owner approval via GuardGrantBroker (no agent thread_id required).
 import * as NodeCrypto from "node:crypto";
 
 import { argvSha256 } from "@t3tools/guard-protocol/digests";

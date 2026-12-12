@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - OS-grounded probe verifying live cerno sidecar snapshots for a thread.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- OS-grounded probe verifying live cerno sidecar snapshots for a thread.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 

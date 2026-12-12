@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Host-owned DevTools config (~/.local/lib/marscode/host-config.json) read/write and usage-aware review model resolution.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- Host-owned DevTools config (~/.local/lib/marscode/host-config.json) read/write and usage-aware review model resolution.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

@@ -1,4 +1,4 @@
-// @effect-diagnostics globalTimers:off - Incremental read-only SQLite cache for Review Stats thread & delegated subagent projections.
+// oxlint-disable effecttsgo/global-timers -- Incremental read-only SQLite cache for Review Stats thread & delegated subagent projections.
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";

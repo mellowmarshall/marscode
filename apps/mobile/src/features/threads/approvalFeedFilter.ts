@@ -1,4 +1,7 @@
-import type { PendingApproval, ThreadFeedEntry } from "../../lib/threadActivity";
+import type {
+  PendingApproval,
+  ThreadFeedEntry,
+} from "@t3tools/client-runtime/work-log/thread-feed";
 
 export function omitActivePendingApprovalRows(
   feed: ReadonlyArray<ThreadFeedEntry>,

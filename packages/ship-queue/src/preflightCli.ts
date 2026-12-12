@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - `ship-queue preflight`: the submit's checks, the review gate, the house stages and the playbook check, with no job.
+// oxlint-disable effecttsgo/node-builtin-import -- `ship-queue preflight`: the submit's checks, the review gate, the house stages and the playbook check, with no job.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

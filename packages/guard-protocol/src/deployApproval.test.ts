@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Tests for Ed25519 owner deploy approval signing, verification, and CLI.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- Tests for Ed25519 owner deploy approval signing, verification, and CLI.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

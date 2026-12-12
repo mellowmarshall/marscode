@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - CI host probing, off/on state, schema-1 health reports, provisioning, and infra/ci-host sync.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- CI host probing, off/on state, schema-1 health reports, provisioning, and infra/ci-host sync.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

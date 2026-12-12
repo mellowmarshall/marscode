@@ -236,8 +236,9 @@ const make = Effect.gen(function* () {
             author: comment.author?.login ?? null,
             body: comment.body,
             createdAt: comment.createdAt,
+            ...(comment.internal === true ? { internal: true } : {}),
           })),
-          commentsTruncated: detail.commentsCursor !== null,
+          commentsTruncated: detail.commentsCursor !== null || detail.commentsUnavailable === true,
           linkedPullRequests: detail.linkedPullRequests.map((pullRequest) => ({
             url: pullRequest.url,
             title: pullRequest.title,
@@ -274,7 +275,7 @@ const make = Effect.gen(function* () {
       Effect.gen(function* () {
         const target = yield* resolveTarget(input);
         const body = yield* prose.prepare({ target: repositoryOf(target), body: input.body });
-        yield* issues.comment({ ...refOf(target), body });
+        yield* issues.comment({ ...refOf(target), body, audience: input.audience });
         return identityOf(target);
       }),
     ),

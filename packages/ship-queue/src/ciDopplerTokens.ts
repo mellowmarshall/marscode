@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - A job's Doppler read tokens (`ship_ci_doppler=PROJECT/CONFIG` with `ship_ci_secret=DOPPLER_TOKEN`): minted from this host's Doppler login per declared config, revoked when the CI ends.
+// oxlint-disable effecttsgo/node-builtin-import -- A job's Doppler read tokens (`ship_ci_doppler=PROJECT/CONFIG` with `ship_ci_secret=DOPPLER_TOKEN`): minted from this host's Doppler login per declared config, revoked when the CI ends.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 

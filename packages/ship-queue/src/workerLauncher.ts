@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Starts version-pinned queue workers outside the caller's lifecycle: upgrades never block on draining older workers.
+// oxlint-disable effecttsgo/node-builtin-import -- Starts version-pinned queue workers outside the caller's lifecycle: upgrades never block on draining older workers.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";

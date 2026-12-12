@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Tests exercise local Unix sockets and the real Python host-guards client.
+// oxlint-disable effecttsgo/node-builtin-import -- Tests exercise local Unix sockets and the real Python host-guards client.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeNet from "node:net";

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Tests for marscode-sync Android APK publisher and self-hosted signed OTA runner.
+// oxlint-disable effecttsgo/node-builtin-import -- Tests for marscode-sync Android APK publisher and self-hosted signed OTA runner.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";

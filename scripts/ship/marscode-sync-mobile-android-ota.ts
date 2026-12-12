@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Standalone self-hosted signed Expo Updates v1 publisher runs without Effect/node_modules.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- Standalone self-hosted signed Expo Updates v1 publisher runs without Effect/node_modules.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";

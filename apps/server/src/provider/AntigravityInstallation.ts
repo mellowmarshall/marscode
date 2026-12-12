@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Effect has no incremental digest or free-space query.
+// oxlint-disable effecttsgo/node-builtin-import -- Effect has no incremental digest or free-space query.
 import { collectUint8StreamText } from "@t3tools/provider-core/server/collectStreamText";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import * as ModelManifest from "./ModelManifest.ts";
@@ -6,6 +6,7 @@ import { cliArchiveTarCommand } from "@t3tools/shared/cliRelease";
 import { compareSemverVersions } from "@t3tools/shared/semver";
 import {
   ProviderDriverKind,
+  TrimmedNonEmptyString,
   type ProviderInstallState,
   type ServerProviderCompatibilityAdvisory,
 } from "@t3tools/contracts";
@@ -17,7 +18,6 @@ import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
-import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -82,6 +82,7 @@ type InstalledRelease = typeof InstalledRelease.Type;
 const encodeActiveRelease = Schema.encodeEffect(Schema.fromJsonString(ActiveRelease));
 const encodeInstalledRelease = Schema.encodeEffect(Schema.fromJsonString(InstalledRelease));
 const decodeInstalledRelease = Schema.decodeEffect(Schema.fromJsonString(InstalledRelease));
+const decodeInstallVersion = Schema.decodeUnknownOption(TrimmedNonEmptyString);
 
 export class AntigravityInstallationError extends Schema.TaggedError<AntigravityInstallationError>()(
   "AntigravityInstallationError",
@@ -560,6 +561,7 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
     if (record.releaseId === releaseId && record.executable.name !== cliExecutableName) {
       return {
         _tag: "repairable" as const,
+        legacyVersion: Option.getOrUndefined(decodeInstallVersion(record.version)),
         error: installationError(
           "resolve",
           `Antigravity ${record.version} predates the Antigravity CLI and no longer works with this T3 Code release. Update it in Antigravity setup.`,
@@ -1636,39 +1638,35 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
           Effect.mapError(
             wrapFailure("verify", "Could not verify the installed Antigravity runtime."),
           ),
-          Effect.onExit((exit) =>
-            Exit.isFailure(exit)
-              ? SubscriptionRef.updateEffect(state, (value) =>
-                  Effect.gen(function* () {
-                    if (value.operationId !== operationId || value.phase === "succeeded")
-                      return value;
-                    const error = Cause.findErrorOption(exit.cause);
-                    const cancelled = Cause.hasInterruptsOnly(exit.cause);
-                    // A release withdrawn mid-install cannot be retried; offer what is still eligible.
-                    const offerWithdrawn =
-                      value.version !== null && (yield* isWithdrawn(value.version));
-                    const keepInstalled =
-                      value.installedVersion !== null &&
-                      !(yield* isWithdrawn(value.installedVersion));
-                    return {
-                      ...value,
-                      ...(offerWithdrawn
-                        ? {
-                            version:
-                              (yield* currentEligibleReleaseVersion) ??
-                              (keepInstalled ? value.installedVersion : null),
-                          }
-                        : {}),
-                      phase: cancelled ? "cancelled" : "failed",
-                      message: cancelled
-                        ? "Installation cancelled. The previous runtime is unchanged."
-                        : Option.isSome(error)
-                          ? error.value.detail
-                          : "Could not finish the Antigravity installation. Check disk space and directory access.",
-                    } satisfies ProviderInstallState;
-                  }),
-                )
-              : Effect.void,
+          Effect.onError((cause) =>
+            SubscriptionRef.updateEffect(state, (value) =>
+              Effect.gen(function* () {
+                if (value.operationId !== operationId || value.phase === "succeeded") return value;
+                const error = Cause.findErrorOption(cause);
+                const cancelled = Cause.hasInterruptsOnly(cause);
+                // A release withdrawn mid-install cannot be retried; offer what is still eligible.
+                const offerWithdrawn =
+                  value.version !== null && (yield* isWithdrawn(value.version));
+                const keepInstalled =
+                  value.installedVersion !== null && !(yield* isWithdrawn(value.installedVersion));
+                return {
+                  ...value,
+                  ...(offerWithdrawn
+                    ? {
+                        version:
+                          (yield* currentEligibleReleaseVersion) ??
+                          (keepInstalled ? value.installedVersion : null),
+                      }
+                    : {}),
+                  phase: cancelled ? "cancelled" : "failed",
+                  message: cancelled
+                    ? "Installation cancelled. The previous runtime is unchanged."
+                    : Option.isSome(error)
+                      ? error.value.detail
+                      : "Could not finish the Antigravity installation. Check disk space and directory access.",
+                } satisfies ProviderInstallState;
+              }),
+            ),
           ),
           Effect.ignoreCause,
           Effect.ensuring(
@@ -1801,7 +1799,16 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
           }
           yield* ensureRealManagedRoot("activate");
           const active = yield* readRecord(activePath, ActiveRelease);
-          const installed = yield* completedRelease(active.releaseId);
+          const inspected = yield* inspectRelease(active.releaseId);
+          if (inspected._tag === "repairable") {
+            // A pre-CLI runtime cannot start, but its version lets the update flow offer a replacement.
+            if ("legacyVersion" in inspected && inspected.legacyVersion !== undefined) {
+              const installedVersion = inspected.legacyVersion;
+              yield* SubscriptionRef.update(state, (current) => ({ ...current, installedVersion }));
+            }
+            return yield* inspected.error;
+          }
+          const installed = inspected.executable;
           if (installed.managedVersionDirectory !== null) {
             yield* lockReleaseDirectory(
               installed.managedVersionDirectory,

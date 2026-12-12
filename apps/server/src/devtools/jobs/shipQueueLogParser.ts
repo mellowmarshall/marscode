@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Incremental DevDeck-parity stage and POST_MERGE parser for ship-queue job logs.
+// oxlint-disable effecttsgo/node-builtin-import -- Incremental DevDeck-parity stage and POST_MERGE parser for ship-queue job logs.
 import * as NodeFS from "node:fs";
 
 import { SHIP_QUEUE_STAGE_AFTER, SHIP_QUEUE_STAGE_MARKERS } from "@t3tools/ship-queue/markers";

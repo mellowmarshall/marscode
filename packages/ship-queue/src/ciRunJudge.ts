@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - The CI run judge reads the change's playbook.json and times its selector on this host.
+// oxlint-disable effecttsgo/node-builtin-import -- The CI run judge reads the change's playbook.json and times its selector on this host.
 /**
  * The judge of one CI run (PLAYBOOK §14): every run of a repo's CI the queue makes is held to the change's own
  * playbook.json `ci` block (`parallel`, `select`, `always`), never the base's. The queue runs ci.select itself (a CI

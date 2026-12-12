@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off - GitHub REST and GraphQL API write guard for `gh api` calls.
 import { parseApiParts, readBodyField, type GhApiBody } from "./ghApiArgs.ts";
 import { resolveEnvGhRepoSlug } from "./ghArgParse.ts";
 import { decideGhGraphqlCall } from "./ghGraphqlGuard.ts";

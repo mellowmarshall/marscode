@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - TTL sweep of StorageManifest ephemeral roots and operator-approved policy paths.
+// oxlint-disable effecttsgo/node-builtin-import -- TTL sweep of StorageManifest ephemeral roots and operator-approved policy paths.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 

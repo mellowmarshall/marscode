@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Worker lifecycle helpers: watcher wait, merged-PR recovery, post-merge hooks, cleanup, and sync.
 import { mergedJobDeclaration, runPreCleanup } from "./afterMergeSteps.ts";
 import { cleanupMergedJob } from "./cleanup.ts";
 import {

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - `ship-queue sweep [--dry-run] [DIR]`: the idle sweep of merged or closed branches' worktrees in repos that ship through this queue.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- `ship-queue sweep [--dry-run] [DIR]`: the idle sweep of merged or closed branches' worktrees in repos that ship through this queue.
 /**
  * Per branch, its newest PR decides: open or in flight, nothing; merged or closed at its head, the
  * worktree, local and remote branch go; otherwise `branchVerdict` sweeps, archives or keeps it.

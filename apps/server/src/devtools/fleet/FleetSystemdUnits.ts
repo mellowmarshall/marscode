@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Verified systemd user-service lookup and stop for native fleet session close.
+// oxlint-disable effecttsgo/node-builtin-import -- Verified systemd user-service lookup and stop for native fleet session close.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
 

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Verifies staged plugin CLI payloads and deterministic digests on disk.
+// oxlint-disable effecttsgo/node-builtin-import -- Verifies staged plugin CLI payloads and deterministic digests on disk.
 import * as NodePath from "node:path";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";

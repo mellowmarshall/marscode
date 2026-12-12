@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Git reads the queue's gates and phases share, run through the injected process port.
+// oxlint-disable effecttsgo/node-builtin-import -- Git reads the queue's gates and phases share, run through the injected process port.
 import * as NodePath from "node:path";
 
 import { normalizeRepoSlug } from "@t3tools/guard-protocol/digests";

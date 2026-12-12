@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Standalone post-merge installer runs from extracted base tree without Effect/node_modules.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- Standalone post-merge installer runs from extracted base tree without Effect/node_modules.
 // Atomic filesystem, lock, warm-worktree, CLI bundle, and AppImage install operations for marscode-sync.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";

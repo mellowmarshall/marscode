@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - `ship-queue refuse-grant JOB`: the owner refuses a needs-root job's root grant.
+// oxlint-disable effecttsgo/node-builtin-import -- `ship-queue refuse-grant JOB`: the owner refuses a needs-root job's root grant.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 

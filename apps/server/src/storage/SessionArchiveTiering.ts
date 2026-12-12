@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Verified session archive tiering: copy, byte-compare and fsync, then move.
+// oxlint-disable effecttsgo/node-builtin-import -- Verified session archive tiering: copy, byte-compare and fsync, then move.
 import type * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";

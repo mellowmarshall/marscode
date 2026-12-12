@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - The repo's declared house stages (ship_secret_scan, tracked-junk with ship_junk_allow) over real temporary git repositories.
+// oxlint-disable effecttsgo/node-builtin-import -- The repo's declared house stages (ship_secret_scan, tracked-junk with ship_junk_allow) over real temporary git repositories.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import { afterEach, describe, expect, it } from "vite-plus/test";

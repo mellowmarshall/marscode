@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Reusable per-repo `slot-0` CI checkouts and bounded warm Cargo targets for local and remote CI.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- Reusable per-repo `slot-0` CI checkouts and bounded warm Cargo targets for local and remote CI.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 

@@ -16,6 +16,7 @@ const items: ComposerCommandItem[] = Array.from({ length: 30 }, (_, index) => ({
 function Menu(props: { activeItemId: string }) {
   return (
     <div className="w-80">
+      <input aria-label="Composer" aria-controls="suggestions" autoFocus />
       <ComposerCommandMenu
         listId="suggestions"
         items={items}

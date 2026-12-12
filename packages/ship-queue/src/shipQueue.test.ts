@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Ship-queue engine tests over real temporary git repositories and a bare fixture remote.
+// oxlint-disable effecttsgo/node-builtin-import -- Ship-queue engine tests over real temporary git repositories and a bare fixture remote.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";

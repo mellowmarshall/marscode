@@ -1,5 +1,6 @@
 import {
   chunkTerminalWrite,
+  terminalWritePhase,
   type EnvironmentId,
   type TerminalWriteInput,
   type ThreadId,
@@ -28,11 +29,22 @@ export async function writeTerminalInitialInput(
   target: TerminalInitialInputTarget,
   data: string,
 ): Promise<void> {
-  for (const chunk of chunkTerminalWrite(data)) {
+  const { environmentId, threadId, terminalId } = target;
+  const chunks = chunkTerminalWrite(data);
+  for (const [index, chunk] of chunks.entries()) {
+    const phase = terminalWritePhase(index, chunks.length);
     const result = await runAtomCommand(registry, write, {
-      environmentId: target.environmentId,
-      input: { threadId: target.threadId, terminalId: target.terminalId, data: chunk },
+      environmentId,
+      input: { threadId, terminalId, data: chunk, ...(phase ? { plainWrite: phase } : {}) },
     });
-    if (result._tag !== "Success") return;
+    if (result._tag === "Success") continue;
+    // A split write the server may have started must be closed, or later input waits behind it.
+    if (phase) {
+      void runAtomCommand(registry, write, {
+        environmentId,
+        input: { threadId, terminalId, data: "", plainWrite: "abort" },
+      });
+    }
+    return;
   }
 }

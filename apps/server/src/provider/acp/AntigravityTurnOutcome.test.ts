@@ -43,6 +43,32 @@ const BAD_GATEWAY_ERROR = Buffer.concat([
   ),
   Buffer.from("\nThe model is currently unreachable."),
 ]);
+const VERIFICATION_URL =
+  "https://accounts.google.com/v3/signin/continue?plt=fixture&flowName=GlifWebSignIn";
+const CLASSIC_VERIFICATION_URL =
+  "https://accounts.google.com/signin/continue?sarp=1&scc=1&plt=fixture&flowName=GlifWebSignIn";
+const verificationError = (url: string | undefined, compact = false) => {
+  const response = {
+    error: {
+      code: 403,
+      details: [
+        { "@type": "type.googleapis.com/google.rpc.Help", links: [] },
+        {
+          "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+          domain: "cloudcode-pa.googleapis.com",
+          metadata: { validation_url: url },
+          reason: "VALIDATION_REQUIRED",
+        },
+      ],
+      message: "Verify your account to continue.",
+      status: "PERMISSION_DENIED",
+    },
+  };
+  const body = compact ? JSON.stringify(response) : JSON.stringify(response, null, 2);
+  return errorPayload(
+    `Verification Required\u0012PERMISSION_DENIED (code 403): Verify your account to continue.\u001aHTTP 403 Forbidden\n\n${body}\n`,
+  );
+};
 // Vertex Claude rejects a resumed history whose saved thinking block lost its signature.
 const MISSING_SIGNATURE_ERROR = errorPayload(
   'Error 400, Message: {"type":"error","error":{"type":"invalid_request_error","message":"messages.1.content.0.thinking.signature: Field required"},"request_id":"req_vrtx_test"}, Status: INVALID_ARGUMENT, Details: []',
@@ -60,13 +86,11 @@ const STATUS_NOT_FOUND_ERROR = Buffer.concat([
     'NOT_FOUND (code 404): Requested entity was not found.\u001a\u0080\u0001HTTP 404 Not Found\n\n{"error":{"code":404,"message":"Requested entity was not found.","status":"NOT_FOUND"}}',
   ),
 ]);
-const UNAUTHENTICATED_API_ERROR = errorPayload(
-  "Error 401, Message: Request had invalid authentication credentials., Status: UNAUTHENTICATED, Details: []",
-);
-const STATUS_UNAUTHENTICATED_ERROR = Buffer.concat([
-  Buffer.from([0x12, 0xc8, 0x01]),
+// Antigravity 1.5 states the quota reset only as a Go duration in its message.
+const STATUS_QUOTA_ERROR = Buffer.concat([
+  Buffer.from([0x12, 0x6e]),
   Buffer.from(
-    "UNAUTHENTICATED (code 401): Request had invalid authentication credentials. Expected OAuth 2 access token, login cookie or other valid authentication credential.\u001aHTTP 401 Unauthorized\n",
+    "RESOURCE_EXHAUSTED (code 429): Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 4m42s.",
   ),
 ]);
 // Antigravity 1.5 can attach the quota details only as the HTTP JSON body, pretty-printed or compact.
@@ -92,6 +116,8 @@ const jsonQuotaError = (metadata: Record<string, string>, compact = false) => {
     `RESOURCE_EXHAUSTED (code 429): Quota exhausted for test model.\u001aHTTP 429 Too Many Requests\n\n${body}\n`,
   );
 };
+// Transport errors trimmed from Antigravity 1.5.27 when a network switch or drop breaks SSE.
+// Protobuf field tag 0x32 ('2') follows the message string directly in the native step blob.
 const NETWORK_BANNER_EOF_ERROR = Buffer.from(
   'There was a network issue connecting to the server, please try again.\u0012agent executor error: generating and executing: request failed: Post "https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse": EOF',
 );
@@ -168,6 +194,13 @@ describe("watchAntigravityPromptOutcome", () => {
           retryable: true,
           resetAt: "1970-01-01T01:00:00.000Z",
         }),
+      );
+      assert.deepInclude(
+        (yield* turn([
+          [USER_INPUT, input],
+          [ERROR_MESSAGE, STATUS_QUOTA_ERROR],
+        ]))?.failure,
+        { class: "usage_limit", resetAt: "1970-01-01T00:04:42.000Z" },
       );
       for (const compact of [false, true]) {
         assert.deepEqual(
@@ -305,37 +338,8 @@ describe("watchAntigravityPromptOutcome", () => {
         ]))?.failure.retryable,
         false,
       );
-      // A 401 across an hourly OAuth token refresh restarts the runtime and resumes,
-      // both before and after the model answered within the turn.
-      for (const [steps, expectedMessage] of [
-        [
-          [
-            [USER_INPUT, input],
-            [ERROR_MESSAGE, STATUS_UNAUTHENTICATED_ERROR],
-          ],
-          "Request had invalid authentication credentials. Expected OAuth 2 access token, login cookie or other valid authentication credential.",
-        ],
-        [
-          [
-            [USER_INPUT, input],
-            [PLANNER_RESPONSE, reply],
-            [TOOL, reply],
-            [ERROR_MESSAGE, UNAUTHENTICATED_API_ERROR],
-          ],
-          "Request had invalid authentication credentials.",
-        ],
-      ] as const) {
-        assert.deepEqual(yield* turn(steps), {
-          ...reusable({
-            class: "provider_error",
-            message: expectedMessage,
-            code: "UNAUTHENTICATED",
-            retryable: true,
-          }),
-          resumeWith: "continue",
-          restartRuntimeBeforeResume: true,
-        });
-      }
+      // Mid-turn Go transport drops (EOF, network switches, stream idle timeouts) are retryable
+      // transport errors and auto-resume once the turn has already reached the model.
       for (const error of [
         NETWORK_BANNER_EOF_ERROR,
         REQUEST_EOF_ERROR,
@@ -359,6 +363,7 @@ describe("watchAntigravityPromptOutcome", () => {
           },
         );
       }
+      // Before the model answered, the turn is not auto-resumed.
       assert.deepEqual(
         yield* turn([
           [USER_INPUT, input],
@@ -388,6 +393,7 @@ describe("watchAntigravityPromptOutcome", () => {
           resumeWith: "continue",
         },
       );
+      // Unrecognized non-HTTP errors still fall back to a generic non-auto-resuming provider error.
       assert.deepEqual(
         yield* turn([
           [USER_INPUT, input],
@@ -460,6 +466,34 @@ describe("watchAntigravityPromptOutcome", () => {
         ]),
       );
       assert.isUndefined(yield* steered(errorBeforeSteer, []));
+      // Google account verification errors surface the verified continuation link on both
+      // pretty-printed and compact HTTP bodies, while rejecting untrusted or malformed URLs.
+      for (const [url, compact, accepted] of [
+        [VERIFICATION_URL, false, true],
+        [CLASSIC_VERIFICATION_URL, true, true],
+        [undefined, false, false],
+        [
+          "https://accounts.google.com.example.invalid/v3/signin/continue?plt=fixture",
+          false,
+          false,
+        ],
+        ["https://accounts.google.com/v3/signin/continue?plt=fixture\u0007", false, false],
+      ] as const) {
+        assert.deepEqual(
+          yield* turn([
+            [USER_INPUT, input],
+            [ERROR_MESSAGE, verificationError(url, compact)],
+          ]),
+          reusable({
+            class: "permission_error",
+            message: "Verify your Google account, then retry this turn.",
+            code: "VALIDATION_REQUIRED",
+            retryable: false,
+            ...(accepted && url !== undefined ? { verificationUrl: url } : {}),
+          }),
+        );
+      }
+      assert.isUndefined(yield* turn([[PLANNER_RESPONSE, verificationError(VERIFICATION_URL)]]));
       // A saved thinking block without a valid signature fails every later prompt.
       for (const error of [MISSING_SIGNATURE_ERROR, INVALID_SIGNATURE_ERROR]) {
         const outcome = yield* turn([
@@ -494,60 +528,6 @@ describe("watchAntigravityPromptOutcome", () => {
       // The agent maps the SDK's QUOTA_EXHAUSTED stop reason to `refusal`.
       assert.deepEqual(
         yield* turn([], { stopReason: "refusal" }),
-        reusable({
-          class: "usage_limit",
-          message: "You have reached your Antigravity quota for this period.",
-          code: "QUOTA_EXHAUSTED",
-          retryable: true,
-        }),
-      );
-    }).pipe(Effect.provide(NodeServices.layer)),
-  );
-
-  it.effect("reads only this session's own unlinked log, and keeps a typed refusal", () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const profileDirectory = yield* fs.makeTempDirectoryScoped();
-      const conversations = path.join(profileDirectory, "antigravity-acp", "conversations");
-      yield* fs.makeDirectory(conversations, { recursive: true });
-      const own = "e6aba774-5472-4277-b6ee-27b2e05570a7";
-      const peer = "0d9c2b4e-1111-4222-8333-944455556666";
-      const append = (sessionId: string, type: number, payload: Uint8Array) => {
-        const database = new NodeSqlite.DatabaseSync(path.join(conversations, `${sessionId}.db`));
-        try {
-          database.exec(
-            "CREATE TABLE IF NOT EXISTS steps (idx INTEGER PRIMARY KEY, step_type INTEGER, step_payload BLOB)",
-          );
-          database
-            .prepare("INSERT INTO steps (step_type, step_payload) VALUES (?, ?)")
-            .run(type, payload);
-        } finally {
-          database.close();
-        }
-      };
-
-      // own.db links to a peer session; the peer's new error step is not this turn's.
-      append(peer, USER_INPUT, Buffer.from("peer"));
-      yield* fs.symlink(
-        path.join(conversations, `${peer}.db`),
-        path.join(conversations, `${own}.db`),
-      );
-      const linked = yield* watchAntigravityPromptOutcome(profileDirectory, own);
-      append(peer, ERROR_MESSAGE, QUOTA_ERROR);
-      assert.isUndefined(yield* linked({ stopReason: "end_turn" }));
-      assert.equal(
-        failureOf(yield* linked({ stopReason: "refusal" }))?.failure.class,
-        "usage_limit",
-      );
-
-      // An unreadable log gives no evidence, but the agent's typed refusal still fails the turn.
-      yield* fs.remove(path.join(conversations, `${own}.db`));
-      yield* fs.writeFileString(path.join(conversations, `${own}.db`), "not a database");
-      const corrupt = yield* watchAntigravityPromptOutcome(profileDirectory, own);
-      assert.isUndefined(yield* corrupt({ stopReason: "end_turn" }));
-      assert.deepEqual(
-        yield* corrupt({ stopReason: "refusal" }),
         reusable({
           class: "usage_limit",
           message: "You have reached your Antigravity quota for this period.",

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Submit checks over real temporary git repositories laid out as on the Mac.
+// oxlint-disable effecttsgo/node-builtin-import -- Submit checks over real temporary git repositories laid out as on the Mac.
 // Regression: a host with no /data (the Mac) ships from its T3 worktrees. The legacy
 // devtools queue refused every worktree outside the repo's declared ship_worktree_root
 // ("... is not under <lane root>: lanes ship from a worktree there"). The MarsCode

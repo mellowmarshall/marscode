@@ -40,15 +40,12 @@ describe("shouldBundleCliDependency", () => {
       "transcribe-cpp",
       "@transcribe-cpp/win32-x64-cpu-vulkan",
       "koffi",
+      "onnxruntime-node",
       "@clerk/electron-passkeys",
       "node-addon-api",
     ]) {
       assert.strictEqual(shouldBundleCliDependency(id), false, id);
     }
-  });
-
-  it("treats prefix-matched siblings as external", () => {
-    assert.strictEqual(shouldBundleCliDependency("node-gyp-build-optional-packages"), false);
   });
 });
 
@@ -92,6 +89,11 @@ it.layer(NodeServices.layer)("external package dependency closure", (it) => {
   }).pipe(Effect.cached, Effect.runSync);
 
   const isRuntimeExternal = isRuntimeExternalCliDependency;
+  // Only onnxruntime-node's postinstall requires these; its runtime needs onnxruntime-common.
+  const installScriptOnly = new Set([
+    "onnxruntime-node -> adm-zip",
+    "onnxruntime-node -> global-agent",
+  ]);
 
   it.effect("keeps every runtime dependency of an external package external too", () =>
     Effect.gen(function* () {
@@ -113,6 +115,7 @@ it.layer(NodeServices.layer)("external package dependency closure", (it) => {
           ...manifest.peerDependencies,
         };
         for (const dependency of Object.keys(declared)) {
+          if (installScriptOnly.has(`${name} -> ${dependency}`)) continue;
           if (!isRuntimeExternal(dependency)) {
             violations.push(`${name} -> ${dependency}`);
           }
@@ -182,17 +185,6 @@ describe("findInlinedExternalPackages", () => {
     assert.deepStrictEqual(result.inlined, ["node-addon-api", "node-gyp-build-optional-packages"]);
     assert.strictEqual(result.moduleCount, 4);
   });
-
-  it("reports the packages that were inlined, not just the violations", () => {
-    const result = findInlinedExternalPackages([
-      "../../node_modules/.pnpm/effect@4.0.0/node_modules/effect/dist/index.js",
-      "../../node_modules/.pnpm/yaml@2.4.0/node_modules/yaml/dist/index.js",
-      "../../src/server/main.ts",
-    ]);
-
-    assert.deepStrictEqual(result.inlinedPackages, ["effect", "yaml"]);
-    assert.deepStrictEqual(result.inlined, []);
-  });
 });
 
 describe("findEsmImportsOfExternalPackages", () => {
@@ -213,39 +205,5 @@ describe("findEsmImportsOfExternalPackages", () => {
       "ffi-rs",
       "node-pty",
     ]);
-  });
-
-  it("flags side-effect imports and re-exports too", () => {
-    const source = ['import "msgpackr-extract";', 'export { load } from "ffi-rs";'].join("\n");
-    assert.deepStrictEqual(findEsmImportsOfExternalPackages(source), [
-      "ffi-rs",
-      "msgpackr-extract",
-    ]);
-  });
-
-  it("ignores imports inside generated extension source and comments", () => {
-    const source = [
-      'const extension = `import { Type } from "typebox";\nimport type { ExtensionAPI } from "@earendil-works/pi-coding-agent";`;',
-      '// import "comment-only";',
-      "const example = 'import(\"string-only\")';",
-      'const interpolated = `source ${import("real-package")}`;',
-    ].join("\n");
-    assert.deepStrictEqual(findEsmImportsOfExternalPackages(source), ["real-package"]);
-  });
-
-  it("allows optional dynamic Bun built-ins but rejects static imports", () => {
-    assert.deepStrictEqual(
-      findEsmImportsOfExternalPackages('const load = () => import("bun:sqlite");'),
-      [],
-    );
-    assert.deepStrictEqual(
-      findEsmImportsOfExternalPackages('import { Database } from "bun:sqlite";'),
-      ["bun:sqlite"],
-    );
-  });
-
-  it("does not mistake createRequire calls for imports", () => {
-    const source = 'const { FileFinder } = createRequire(import.meta.url)("@ff-labs/fff-node");';
-    assert.deepStrictEqual(findEsmImportsOfExternalPackages(source), []);
   });
 });

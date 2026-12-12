@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off - Fail-closed GitHub GraphQL mutation guard for `gh api graphql`.
 import { GH_UNREADABLE_INPUT } from "./ghApiArgs.ts";
 import { tokenizeGraphqlQuery, type GraphqlToken } from "./ghGraphqlLexer.ts";
 import { findUnlistedMutation } from "./ghGraphqlMutations.ts";

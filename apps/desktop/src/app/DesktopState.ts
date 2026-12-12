@@ -1,4 +1,4 @@
-import type { DesktopStartupStatus } from "@t3tools/contracts";
+import type { DatabaseMigrationProgress, DesktopStartupStatus } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -23,6 +23,7 @@ export class DesktopState extends Context.Service<
     readonly canInstallUpdates: Ref.Ref<boolean>;
     readonly primaryBackendStartup: SubscriptionRef.SubscriptionRef<PrimaryBackendStartup>;
     readonly primaryBackendStartupStatus: SubscriptionRef.SubscriptionRef<DesktopStartupStatus>;
+    readonly databaseMigrationProgress: Ref.Ref<DatabaseMigrationProgress | null>;
   }
 >()("@t3tools/desktop/app/DesktopState") {}
 
@@ -34,6 +35,7 @@ const make = Effect.all({
   primaryBackendStartupStatus: SubscriptionRef.make<DesktopStartupStatus>(
     INITIAL_DESKTOP_STARTUP_STATUS,
   ),
+  databaseMigrationProgress: Ref.make<DatabaseMigrationProgress | null>(null),
 });
 
 export const layer = Layer.effect(DesktopState, make);

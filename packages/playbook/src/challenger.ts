@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Writes challenge records to the playbook state dir and reads PLAYBOOK.md.
+// oxlint-disable effecttsgo/node-builtin-import -- Writes challenge records to the playbook state dir and reads PLAYBOOK.md.
 /**
  * `playbook challenge`: judge one change against PLAYBOOK.md, read from the REAL worktree's
  * git objects with the checkout as the reviewer's cwd. No snapshot or temp clone, so dangling

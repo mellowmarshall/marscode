@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Real filesystem, SQLite, and HTTP tests for guard audit stats, refusals.jsonl, and privileged exceptions toggle API.
+// oxlint-disable effecttsgo/node-builtin-import -- Real filesystem, SQLite, and HTTP tests for guard audit stats, refusals.jsonl, and privileged exceptions toggle API.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";

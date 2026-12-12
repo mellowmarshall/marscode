@@ -101,6 +101,11 @@ function parseBody(request: WebhookRequest): unknown {
 
 const WILDCARD = /^(.*)\[\]$/;
 
+/** Whether the resolver fans `expression` out over an array, so it may return a list. */
+export function hasWebhookWildcard(expression: string): boolean {
+  return expression.split(".").some((segment) => WILDCARD.test(segment));
+}
+
 /**
  * Walks `segments` from `root`; a `[]` segment applies the rest of the path to
  * each array element, dropping elements that lack it. A wildcard on null is an
@@ -176,9 +181,9 @@ export function webhookExpressionResolver(
       }
       case "query": {
         if (segments.length === 0) {
-          return Object.fromEntries(new URLSearchParams(redactQuery(request.query)));
+          return paramsObject(parseParams(redactQuery(request.query)));
         }
-        return new URLSearchParams(request.query).get(segments.join(".")) ?? undefined;
+        return parseParams(request.query).get(segments.join(".")) ?? undefined;
       }
       default:
         return undefined;

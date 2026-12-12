@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - End-to-end unit & integration tests for guard-protocol client, CLI, bundle inspector, and Python bridge.
+// oxlint-disable effecttsgo/node-builtin-import -- End-to-end unit & integration tests for guard-protocol client, CLI, bundle inspector, and Python bridge.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeNet from "node:net";

@@ -144,10 +144,10 @@ export function useThreadTerminalActions(threadRef: ScopedThreadRef | null) {
     const results: Array<Awaited<ReturnType<typeof writeTerminal>>> = [];
     await terminalInputWriter(JSON.stringify([environmentId, threadId, terminalId]))(
       data,
-      async (chunk) => {
+      async (chunk, framing) => {
         const result = await writeTerminal({
           environmentId,
-          input: { threadId, terminalId, data: chunk },
+          input: { threadId, terminalId, data: chunk, ...framing },
         });
         results.push(result);
         return result._tag === "Success";

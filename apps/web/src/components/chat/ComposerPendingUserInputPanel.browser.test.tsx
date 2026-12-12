@@ -5,7 +5,6 @@ import { userEvent } from "vite-plus/test/browser";
 
 import { render } from "../../../test/render";
 import type { PendingUserInput } from "../../session-logic";
-import { Select, SelectTrigger } from "../ui/select";
 import type { ChatComposerHandle } from "./ChatComposer";
 import { ComposerPendingUserInputPanel } from "./ComposerPendingUserInputPanel";
 import { useChatShortcuts } from "./useChatShortcuts";
@@ -28,94 +27,7 @@ const prompt: PendingUserInput = {
   ],
 };
 
-it.each<{ focus: string; control: ReactNode; toggles: boolean }>([
-  { focus: "a page button", control: <button type="button" aria-label="Focused" />, toggles: true },
-  {
-    focus: "a dialog",
-    control: (
-      <div role="dialog">
-        <button type="button" aria-label="Focused" />
-      </div>
-    ),
-    toggles: false,
-  },
-  {
-    focus: "a popup",
-    control: (
-      <div data-slot="menu-popup">
-        <button type="button" aria-label="Focused" />
-      </div>
-    ),
-    toggles: false,
-  },
-  {
-    focus: "a menu",
-    control: (
-      <div role="menu">
-        <button type="button" role="menuitem" aria-label="Focused" />
-      </div>
-    ),
-    toggles: false,
-  },
-  {
-    focus: "a select",
-    control: (
-      <select aria-label="Focused">
-        <option>One</option>
-      </select>
-    ),
-    toggles: false,
-  },
-  {
-    focus: "a closed select menu",
-    control: (
-      <Select>
-        <SelectTrigger aria-label="Focused" />
-      </Select>
-    ),
-    toggles: false,
-  },
-  {
-    focus: "a device screen that takes the key",
-    control: (
-      <div
-        role="application"
-        aria-label="Focused"
-        tabIndex={0}
-        onKeyDown={(event) => event.preventDefault()}
-      />
-    ),
-    toggles: false,
-  },
-])(
-  "digit shortcut with focus in $focus toggles an option: $toggles",
-  async ({ control, toggles }) => {
-    const onToggleOption = vi.fn();
-    await using screen = await render(
-      <>
-        {control}
-        <ComposerPendingUserInputPanel
-          pendingUserInputs={[prompt]}
-          cwd={undefined}
-          threadRef={threadRef}
-          respondingRequestIds={[]}
-          answers={{}}
-          questionIndex={0}
-          onToggleOption={onToggleOption}
-          onAdvance={vi.fn()}
-          onDismiss={vi.fn()}
-        />
-      </>,
-    );
-    await expect.element(screen.getByText("Incremental")).toBeVisible();
-    screen.getByLabelText("Focused").element().focus();
-
-    await userEvent.keyboard("1");
-
-    expect(onToggleOption.mock.calls).toEqual(toggles ? [["question", "Incremental"]] : []);
-  },
-);
-function panel(onToggleOption: (questionId: string, optionValue: string) => void) {
+function panel(onToggleOption: (questionId: string, optionValue: string) => boolean) {
   return (
     <ComposerPendingUserInputPanel
       pendingUserInputs={[prompt]}
@@ -130,6 +42,36 @@ function panel(onToggleOption: (questionId: string, optionValue: string) => void
     />
   );
 }
+
+it.each<{ focus: string; control: ReactNode; toggles: boolean }>([
+  { focus: "a page button", control: <button type="button" aria-label="Focused" />, toggles: true },
+  {
+    focus: "a dialog",
+    control: (
+      <div role="dialog">
+        <button type="button" aria-label="Focused" />
+      </div>
+    ),
+    toggles: false,
+  },
+])(
+  "digit shortcut with focus in $focus toggles an option: $toggles",
+  async ({ control, toggles }) => {
+    const onToggleOption = vi.fn(() => true);
+    await using screen = await render(
+      <>
+        {control}
+        {panel(onToggleOption)}
+      </>,
+    );
+    await expect.element(screen.getByText("Incremental")).toBeVisible();
+    screen.getByLabelText("Focused").element().focus();
+
+    await userEvent.keyboard("1");
+
+    expect(onToggleOption.mock.calls).toEqual(toggles ? [["question", "Incremental"]] : []);
+  },
+);
 
 it("picks an option with Alt+1 from the answer box while keeping bare digits typing", async () => {
   const onToggleOption = vi.fn(() => true);
@@ -157,6 +99,38 @@ it("picks an option with Alt+1 from the answer box while keeping bare digits typ
   screen.getByLabelText("Outside").element().focus();
   await expect.element(optionButton.getByText(/^1$/)).toBeVisible();
 });
+
+it.each<{ focus: string; html: string; nested?: boolean; typed: string; toggles: boolean }>([
+  {
+    focus: "a file editor",
+    html: '<div data-focus contenteditable="true"></div>',
+    typed: "1",
+    toggles: false,
+  },
+])(
+  "digit shortcut with focus in $focus inside a shadow root toggles an option: $toggles",
+  async ({ html, nested, typed, toggles }) => {
+    const onToggleOption = vi.fn(() => true);
+    await using screen = await render(
+      <>
+        <div data-testid="shadow-host" />
+        {panel(onToggleOption)}
+      </>,
+    );
+    await expect.element(screen.getByText("Incremental")).toBeVisible();
+    let root = screen.getByTestId("shadow-host").element().attachShadow({ mode: "open" });
+    if (nested)
+      root = root.appendChild(document.createElement("div")).attachShadow({ mode: "open" });
+    root.innerHTML = html;
+    const focused = root.querySelector<HTMLElement>("[data-focus]")!;
+    focused.focus();
+
+    await userEvent.keyboard("1");
+
+    expect(onToggleOption.mock.calls).toEqual(toggles ? [["question", "Incremental"]] : []);
+    expect("value" in focused ? focused.value : focused.textContent).toBe(typed);
+  },
+);
 
 function PanelWithChatShortcuts({
   composerKeys,

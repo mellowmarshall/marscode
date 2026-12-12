@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Agent GitHub CLI prose attribution stamping reusing @t3tools/shared/githubAttribution.
+// oxlint-disable effecttsgo/node-builtin-import -- Agent GitHub CLI prose attribution stamping reusing @t3tools/shared/githubAttribution.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

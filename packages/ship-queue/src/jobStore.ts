@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Durable on-disk job store shared by the headless CLI, the worker, and the server's JobRegistry bridge.
+// oxlint-disable effecttsgo/node-builtin-import -- Durable on-disk job store shared by the headless CLI, the worker, and the server's JobRegistry bridge.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 

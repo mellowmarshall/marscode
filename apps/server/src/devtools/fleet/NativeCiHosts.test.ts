@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Server NativeCiHosts direct @t3tools/ship-queue integration tests (zero shell-out).
+// oxlint-disable effecttsgo/node-builtin-import -- Server NativeCiHosts direct @t3tools/ship-queue integration tests (zero shell-out).
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";

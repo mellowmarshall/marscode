@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Paths that services name (systemd, launchd, XDG autostart, crontab, command links).
+// oxlint-disable effecttsgo/node-builtin-import -- Paths that services name (systemd, launchd, XDG autostart, crontab, command links).
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";

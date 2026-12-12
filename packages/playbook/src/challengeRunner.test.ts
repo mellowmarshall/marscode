@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalTimers:off - Tests for the standalone playbook challenge CLI runner and provider builders.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-timers -- Tests for the standalone playbook challenge CLI runner and provider builders.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 

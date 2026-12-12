@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - hashes inputs with node:crypto.
+// oxlint-disable effecttsgo/node-builtin-import -- hashes inputs with node:crypto.
 // Git queries, merge-base selection, input-tree hashing, and pass cache persistence
 // for scripts/check-changed.ts.
 import * as NodeCrypto from "node:crypto";

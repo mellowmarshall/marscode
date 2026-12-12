@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Real behavioral tests for single-pass non-blocking Renovate auto-updater and 7-day release-age patch exporter.
+// oxlint-disable effecttsgo/node-builtin-import -- Real behavioral tests for single-pass non-blocking Renovate auto-updater and 7-day release-age patch exporter.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";

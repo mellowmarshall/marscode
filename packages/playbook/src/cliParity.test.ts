@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Drives the real `playbook` bin with node:child_process over temp checkouts.
+// oxlint-disable effecttsgo/node-builtin-import -- Drives the real `playbook` bin with node:child_process over temp checkouts.
 /**
  * The subcommands and flags the original playbook CLI accepts: each run through the real
  * bin (process.execPath on src/bin.ts) against a real temp git checkout.

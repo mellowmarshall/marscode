@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Real git/bash verification for remote pass proof capture and pass-record reuse.
+// oxlint-disable effecttsgo/node-builtin-import -- Real git/bash verification for remote pass proof capture and pass-record reuse.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

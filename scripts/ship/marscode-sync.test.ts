@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Tests standalone post-merge sync runner modules directly against Node fs.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- Tests standalone post-merge sync runner modules directly against Node fs.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

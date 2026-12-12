@@ -73,20 +73,23 @@ describe("getProviderModelCapabilities", () => {
     );
   });
 
-  it("prefers an exact custom slug over a built-in model alias", () => {
-    const customCapabilities = capabilities("custom-option");
-    const models = [
-      model({
-        slug: "synthetic-model",
-        aliases: ["custom-model"],
-        capabilities: capabilities("built-in-option"),
-      }),
-      model({ slug: "custom-model", capabilities: customCapabilities, isCustom: true }),
-    ];
+  it("does not substitute another agent for a hidden plan agent", () => {
+    const descriptor = agentDescriptor({
+      options: [{ id: "plan", isDefault: true }, { id: "reviewer" }, { id: "writer" }],
+      currentValue: "plan",
+    });
 
-    expect(getProviderModelCapabilities(models, " custom-model ", PROVIDER)).toEqual(
-      customCapabilities,
-    );
+    expect(descriptor).toMatchObject({ options: [{ id: "reviewer" }, { id: "writer" }] });
+    expect(descriptor).not.toHaveProperty("currentValue");
+  });
+
+  it("falls back to the declared default agent when plan is hidden", () => {
+    const descriptor = agentDescriptor({
+      options: [{ id: "plan" }, { id: "reviewer" }, { id: "writer", isDefault: true }],
+      currentValue: "plan",
+    });
+
+    expect(descriptor?.currentValue).toBe("writer");
   });
 
   it("does not substitute another agent for a hidden plan agent", () => {

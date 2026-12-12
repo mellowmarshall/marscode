@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - End to end without the live app: real broker on a temp socket, driven by the real host-guards hook/shim entry, the real marscode-guard CLI, and the real ship-queue guard client.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- End to end without the live app: real broker on a temp socket, driven by the real host-guards hook/shim entry, the real marscode-guard CLI, and the real ship-queue guard client.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Shared broker interfaces and key builders.
+// oxlint-disable effecttsgo/global-date -- Shared broker interfaces and key builders.
 import type * as NodeNet from "node:net";
 
 import {

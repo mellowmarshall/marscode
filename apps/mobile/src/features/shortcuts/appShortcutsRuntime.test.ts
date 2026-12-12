@@ -87,49 +87,215 @@ describe("createRecentThreadShortcuts", () => {
     expect(publish).toHaveBeenLastCalledWith([thread("new"), thread("old")]);
     expect(save).toHaveBeenLastCalledWith([thread("new"), thread("old")]);
   });
+});
 
-  it("does not persist the empty fallback after a failed load", async () => {
-    using _warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
-    const { save, publish, recents } = setup(() => Promise.reject(new Error("read failed")));
-    await recents.loaded;
-    await recents.saved();
-    expect(publish).toHaveBeenLastCalledWith([]);
-    expect(save).not.toHaveBeenCalled();
+describe("installAppShortcuts", () => {
+  const flushReady = async () => {
+    for (const callback of quickActionsState.readyQueue.splice(0)) callback();
+    await Promise.resolve();
+    await Promise.resolve();
+  };
 
-    recents.recordActiveThread(thread("a"));
-    await recents.saved();
-    expect(save).toHaveBeenLastCalledWith([thread("a")]);
+  beforeEach(() => {
+    quickActionsState.initial = null;
+    quickActionsState.listeners.length = 0;
+    quickActionsState.consumeLaunchIntent.mockReset();
+    quickActionsState.consumeLaunchIntent.mockResolvedValue(true);
+    quickActionsState.readyQueue.length = 0;
+    quickActionsState.navigationReady = false;
   });
 
-  it("drops threads of environments that are no longer saved", async () => {
-    const gone = { environmentId: "gone", threadId: "b", title: "b" };
-    const kept = { environmentId: "kept", threadId: "c", title: "c" };
-    const { save, publish, recents } = setup(() => Promise.resolve([thread("a"), gone, kept]));
-    recents.retainEnvironments(new Set(["env", "kept"]));
-    await recents.loaded;
-    expect(publish).toHaveBeenLastCalledWith([thread("a"), kept]);
+  it("defers shortcut consumption until navigation is ready, navigates once, and skips after reload", async () => {
+    quickActionsState.initial = {
+      id: "thread:/threads/env/settled",
+      title: "Settled thread",
+      params: { href: "/threads/env/settled" },
+    };
+    let intentPending = true;
+    quickActionsState.consumeLaunchIntent.mockImplementation(async () => {
+      if (!intentPending) return false;
+      intentPending = false;
+      return true;
+    });
 
-    recents.retainEnvironments(new Set(["kept"]));
-    await recents.saved();
-    expect(publish).toHaveBeenLastCalledWith([kept]);
-    expect(save).toHaveBeenLastCalledWith([kept]);
+    const navigate = vi.fn();
+    const disposeFirst = installAppShortcuts(navigate);
+    expect(quickActionsState.consumeLaunchIntent).not.toHaveBeenCalled();
+    expect(navigate).not.toHaveBeenCalled();
 
-    recents.recordActiveThread(thread("a"));
-    expect(publish).toHaveBeenLastCalledWith([kept]);
+    await flushReady();
+    expect(quickActionsState.consumeLaunchIntent).toHaveBeenCalledTimes(1);
+    expect(navigate).toHaveBeenCalledTimes(1);
+    expect(navigate).toHaveBeenLastCalledWith("/threads/env/settled");
+    disposeFirst();
+
+    const disposeReload = installAppShortcuts(navigate);
+    await flushReady();
+    expect(quickActionsState.consumeLaunchIntent).toHaveBeenCalledTimes(2);
+    expect(navigate).toHaveBeenCalledTimes(1);
+    disposeReload();
   });
 
-  it("records title changes of the open thread and ignores repeats", async () => {
-    const { publish, recents } = setup(() => Promise.resolve([]));
-    await recents.loaded;
-    recents.recordActiveThread(thread("a", ""));
-    recents.recordActiveThread(thread("a", "Named"));
-    recents.recordActiveThread(thread("a", "Named"));
-    recents.recordActiveThread(null);
-    expect(publish.mock.calls.map(([list]) => list)).toEqual([
-      [],
-      [thread("a", "")],
-      [thread("a", "Named")],
-    ]);
+  it("still navigates to a cold-start shortcut when native intent cleanup rejects", async () => {
+    quickActionsState.initial = {
+      id: "thread:/threads/env/fresh",
+      title: "Fresh thread",
+      params: { href: "/threads/env/fresh" },
+    };
+    quickActionsState.navigationReady = true;
+    quickActionsState.consumeLaunchIntent.mockRejectedValue(new Error("native bridge failed"));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const navigate = vi.fn();
+
+    try {
+      const dispose = installAppShortcuts(navigate);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(navigate).toHaveBeenCalledTimes(1);
+      expect(navigate).toHaveBeenLastCalledWith("/threads/env/fresh");
+      expect(warn).toHaveBeenCalledTimes(1);
+      dispose();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("skips navigation if disposed before readiness or before intent consumption settles", async () => {
+    quickActionsState.initial = {
+      id: "thread:/threads/env/disposed",
+      title: "Disposed thread",
+      params: { href: "/threads/env/disposed" },
+    };
+    const navigate = vi.fn();
+
+    const disposeBeforeReady = installAppShortcuts(navigate);
+    disposeBeforeReady();
+    await flushReady();
+    expect(quickActionsState.consumeLaunchIntent).not.toHaveBeenCalled();
+    expect(navigate).not.toHaveBeenCalled();
+
+    let resolveConsume!: (value: boolean) => void;
+    quickActionsState.navigationReady = true;
+    quickActionsState.consumeLaunchIntent.mockImplementation(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveConsume = resolve;
+        }),
+    );
+    const disposeInFlight = installAppShortcuts(navigate);
+    disposeInFlight();
+    resolveConsume(true);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(navigate).not.toHaveBeenCalled();
+  });
+
+  it("cancels pending initial navigation when a newer valid shortcut arrives", async () => {
+    quickActionsState.initial = {
+      id: "thread:/threads/env/stale",
+      title: "Stale thread",
+      params: { href: "/threads/env/stale" },
+    };
+
+    const navigate = vi.fn();
+    const emitShortcut = (action: MockQuickAction) => {
+      for (const listener of quickActionsState.listeners) listener(action);
+    };
+
+    let intentPending = true;
+    quickActionsState.consumeLaunchIntent.mockImplementation(async () => {
+      if (!intentPending) return false;
+      intentPending = false;
+      return true;
+    });
+
+    const disposeBeforeReady = installAppShortcuts(navigate);
+    emitShortcut({
+      id: "thread:/threads/env/newer-before-ready",
+      title: "Newer before ready",
+      params: { href: "/threads/env/newer-before-ready" },
+    });
+    await flushReady();
+    expect(quickActionsState.consumeLaunchIntent).toHaveBeenCalledTimes(1);
+    expect(intentPending).toBe(false);
+    expect(navigate).toHaveBeenCalledTimes(1);
+    expect(navigate).toHaveBeenLastCalledWith("/threads/env/newer-before-ready");
+    disposeBeforeReady();
+
+    const disposeReload = installAppShortcuts(navigate);
+    await flushReady();
+    expect(quickActionsState.consumeLaunchIntent).toHaveBeenCalledTimes(2);
+    expect(navigate).toHaveBeenCalledTimes(1);
+    expect(navigate).toHaveBeenLastCalledWith("/threads/env/newer-before-ready");
+    disposeReload();
+
+    // Newer shortcut while consumeAndroidLaunchIntent is in flight supersedes both resolve and reject paths.
+    navigate.mockClear();
+    quickActionsState.navigationReady = true;
+    let resolveInFlight!: (value: boolean) => void;
+    quickActionsState.consumeLaunchIntent.mockImplementationOnce(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveInFlight = resolve;
+        }),
+    );
+    const disposeResolve = installAppShortcuts(navigate);
+    emitShortcut({ id: "ignored", title: "Ignored" });
+    emitShortcut({
+      id: "thread:/threads/env/newer-resolved",
+      title: "Newer resolved",
+      params: { href: "/threads/env/newer-resolved" },
+    });
+    resolveInFlight(true);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(navigate).toHaveBeenCalledTimes(1);
+    expect(navigate).toHaveBeenLastCalledWith("/threads/env/newer-resolved");
+    disposeResolve();
+
+    navigate.mockClear();
+    let rejectInFlight!: (reason?: unknown) => void;
+    quickActionsState.consumeLaunchIntent.mockImplementationOnce(
+      () =>
+        new Promise<boolean>((_resolve, reject) => {
+          rejectInFlight = reject;
+        }),
+    );
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const disposeReject = installAppShortcuts(navigate);
+      emitShortcut({
+        id: "thread:/threads/env/newer-rejected",
+        title: "Newer rejected",
+        params: { href: "/threads/env/newer-rejected" },
+      });
+      rejectInFlight(new Error("native bridge failed"));
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(navigate).toHaveBeenCalledTimes(1);
+      expect(navigate).toHaveBeenLastCalledWith("/threads/env/newer-rejected");
+      disposeReject();
+    } finally {
+      warn.mockRestore();
+    }
+
+    // An invalid listener action does not supersede initial navigation.
+    navigate.mockClear();
+    let resolveInvalid!: (value: boolean) => void;
+    quickActionsState.consumeLaunchIntent.mockImplementationOnce(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveInvalid = resolve;
+        }),
+    );
+    const disposeInvalid = installAppShortcuts(navigate);
+    emitShortcut({ id: "ignored", title: "Ignored" });
+    resolveInvalid(true);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(navigate).toHaveBeenCalledTimes(1);
+    expect(navigate).toHaveBeenLastCalledWith("/threads/env/stale");
+    disposeInvalid();
   });
 });
 

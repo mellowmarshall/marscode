@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Executes repo-declared deploy targets under a dedicated deploy lock from a clean detached origin/main worktree.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- Executes repo-declared deploy targets under a dedicated deploy lock from a clean detached origin/main worktree.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";

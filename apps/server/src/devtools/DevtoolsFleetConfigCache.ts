@@ -1,4 +1,4 @@
-// @effect-diagnostics globalDate:off - In-memory cache and background startup warm-up for fleet DevTools host-config snapshots.
+// oxlint-disable effecttsgo/global-date -- In-memory cache and background startup warm-up for fleet DevTools host-config snapshots.
 import { defaultHostConfigPath, readDevtoolsHostConfig } from "./DevtoolsConfig.ts";
 import {
   readFleetConfigSnapshot,

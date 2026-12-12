@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Real unit tests for native fleet alerts (port collisions, GitHub audit report).
+// oxlint-disable effecttsgo/node-builtin-import -- Real unit tests for native fleet alerts (port collisions, GitHub audit report).
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";

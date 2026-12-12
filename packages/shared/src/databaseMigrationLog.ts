@@ -1,5 +1,7 @@
 // The server logs these around pending migrations; the desktop reads them from its output tail,
 // which keeps only the last few thousand characters, so each progress line also marks a running upgrade.
+import type { DatabaseMigrationProgress as MigrationCounts } from "@t3tools/contracts";
+
 export const DATABASE_MIGRATIONS_STARTED_MESSAGE = "Running database migrations";
 export const DATABASE_MIGRATION_PROGRESS_MESSAGE = "Upgrading database";
 export const DATABASE_MIGRATIONS_FINISHED_MESSAGE = "Migrations ran successfully";
@@ -16,6 +18,7 @@ export type DatabaseMigrationLogState =
   | { readonly state: "finished" };
 
 const PROGRESS_COUNT_PATTERNS = [
+  /^Upgrading database \((\d+) of (\d+)\)/,
   /progress="(\d+)\s+of\s+(\d+)"/,
   /progress=(\d+)\s+of\s+(\d+)/,
   /"progress"\s*:\s*"(\d+)\s+of\s+(\d+)"/,
@@ -36,8 +39,8 @@ function extractMigrationProgress(line: string): DatabaseMigrationProgress {
     const parsedCurrent = Number(match[1]);
     const parsedTotal = Number(match[2]);
     if (
-      Number.isInteger(parsedCurrent) &&
-      Number.isInteger(parsedTotal) &&
+      Number.isSafeInteger(parsedCurrent) &&
+      Number.isSafeInteger(parsedTotal) &&
       parsedCurrent >= 1 &&
       parsedTotal >= parsedCurrent
     ) {
@@ -87,4 +90,21 @@ export function parseDatabaseMigrationStatus(output: string): DatabaseMigrationL
 
 export function isRunningDatabaseMigrations(output: string): boolean {
   return parseDatabaseMigrationStatus(output).state === "running";
+}
+
+export function databaseMigrationProgress(
+  output: string,
+  previous: MigrationCounts | null = null,
+): MigrationCounts | null {
+  const status = parseDatabaseMigrationStatus(output);
+  if (status.state === "idle") return previous;
+  if (status.state === "finished") return null;
+  if (
+    output.lastIndexOf(DATABASE_MIGRATION_PROGRESS_MESSAGE) <
+    output.lastIndexOf(DATABASE_MIGRATIONS_STARTED_MESSAGE)
+  ) {
+    return null;
+  }
+  const { current, total } = status.progress;
+  return current === null || total === null ? previous : { current, total };
 }

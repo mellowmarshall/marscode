@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Tests broker-side scoped task/deploy grants, persisted job bindings, and job-bound once approvals.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- Tests broker-side scoped task/deploy grants, persisted job bindings, and job-bound once approvals.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";

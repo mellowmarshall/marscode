@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Native host reaper: in-process scan snapshots, sweeps, Cargo and Docker steps.
+// oxlint-disable effecttsgo/node-builtin-import -- Native host reaper: in-process scan snapshots, sweeps, Cargo and Docker steps.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 

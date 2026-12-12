@@ -116,7 +116,6 @@ export function pullRequestGroups({
       ]),
     ),
   );
-
   const entriesByStatsKey: ReadonlyMap<string, EnvironmentPullRequestEntry> = new Map(
     groups.flatMap((group) =>
       group.entries.map((entry) => [pullRequestEntryKey(entry), entry] as const),

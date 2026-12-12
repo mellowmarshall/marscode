@@ -20,10 +20,11 @@ import {
   isSystemDefaultDeviceId,
   microphoneOrder,
   preferMicrophone,
-  preferredMicrophoneId,
+  preferredMicrophone,
 } from "../../speech/microphoneOrder";
 import { useEnvironment } from "../../state/environments";
 import { AuthSettingsWriteScope } from "@t3tools/contracts";
+import { speechModelDownloadPercent } from "@t3tools/shared/speech";
 import { useEnvironmentScope } from "../../state/session";
 import { languageLabel } from "../settings/SpeechLanguageSelect";
 import { Button } from "../ui/button";
@@ -55,7 +56,8 @@ export function VoiceInputSetup(props: {
   const canManage = useEnvironmentScope(props.environmentId, AuthSettingsWriteScope);
   const order = useClientSettings(microphoneOrder);
   const [microphones, setMicrophones] = useState<BrowserMicrophone[]>([]);
-  const selectedMicrophone = preferredMicrophoneId(order, microphones);
+  const selectedEntry = preferredMicrophone(order, microphones);
+  const selectedMicrophone = selectedEntry.kind === "device" ? selectedEntry.deviceId : "";
   const [loadingMicrophones, setLoadingMicrophones] = useState(false);
   const [microphoneError, setMicrophoneError] = useState<string | null>(null);
   const microphoneRefreshId = useRef(0);
@@ -82,17 +84,19 @@ export function VoiceInputSetup(props: {
     mediaDevices?.addEventListener?.("devicechange", refreshMicrophones);
     return () => mediaDevices?.removeEventListener?.("devicechange", refreshMicrophones);
   }, [props.open, props.step, refreshMicrophones]);
-  const selectedIsUnavailable = Boolean(
-    selectedMicrophone && !microphones.some((device) => device.deviceId === selectedMicrophone),
-  );
-  const selectedMicrophoneLabel = selectedMicrophone
-    ? (microphones.find((device) => device.deviceId === selectedMicrophone)?.label ??
-      gt`Selected microphone (Unavailable)`)
-    : gt`System default`;
+  const selectedDevice = selectedMicrophone
+    ? microphones.find((device) => device.deviceId === selectedMicrophone)
+    : undefined;
+  const selectedMicrophoneLabel =
+    selectedEntry.kind === "device" && selectedMicrophone
+      ? selectedDevice?.label || selectedEntry.label || gt`Saved microphone`
+      : gt`System default`;
   const status = props.status?.supported ? props.status : null;
   const model = props.model;
   const progress =
-    model?.downloaded === undefined ? null : Math.round((model.downloaded / model.size) * 100);
+    model?.downloaded === undefined
+      ? null
+      : speechModelDownloadPercent(model.downloaded, model.size);
   const openSettings = (hash: string) => {
     props.onOpenChange(false);
     void navigate({ to: "/settings/voice", hash });
@@ -140,10 +144,10 @@ export function VoiceInputSetup(props: {
                         aria-valuemin={0}
                         aria-valuemax={100}
                         aria-valuenow={progress ?? undefined}
-                        className="h-1 overflow-hidden rounded-full bg-muted"
+                        className="h-1 overflow-hidden rounded-full bg-muted forced-colors:border"
                       >
                         <div
-                          className="h-full bg-primary transition-[width] duration-200"
+                          className="h-full bg-primary transition-[width] duration-200 forced-colors:bg-[Highlight]"
                           style={{ width: `${progress ?? 0}%` }}
                         />
                       </div>
@@ -206,9 +210,9 @@ export function VoiceInputSetup(props: {
                     <SelectItem value="system-default">
                       <T>System default</T>
                     </SelectItem>
-                    {selectedIsUnavailable ? (
+                    {selectedMicrophone && !selectedDevice ? (
                       <SelectItem value={`device:${selectedMicrophone}`}>
-                        <T>Selected microphone (Unavailable)</T>
+                        {selectedMicrophoneLabel}
                       </SelectItem>
                     ) : null}
                     {microphones.map((device) => (
@@ -229,11 +233,6 @@ export function VoiceInputSetup(props: {
                   <RefreshCwIcon className="size-3.5" />
                 </Button>
               </div>
-              {selectedIsUnavailable ? (
-                <p className="text-xs text-destructive">
-                  <T>That microphone is unplugged. Pick another one.</T>
-                </p>
-              ) : null}
               {microphoneError ? (
                 <p role="alert" className="text-xs text-muted-foreground">
                   {microphoneError}

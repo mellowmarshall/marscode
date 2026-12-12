@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off - GitHub GraphQL document lexer shared by the gh api graphql guards.
 export type GraphqlToken =
   | { readonly kind: "name"; readonly value: string }
   | { readonly kind: "punct"; readonly value: string }

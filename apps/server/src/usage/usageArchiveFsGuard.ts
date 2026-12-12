@@ -1,5 +1,5 @@
-// @effect-diagnostics nodeBuiltinImport:off
-// @effect-diagnostics globalTimers:off
+// oxlint-disable effecttsgo/node-builtin-import -- intentional boundary outside Effect runtime
+// oxlint-disable effecttsgo/global-timers -- intentional boundary outside Effect runtime
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
@@ -26,7 +26,7 @@ let lastArchiveSlotProgressMs = 0;
 const globalArchiveFsWaiting: Array<() => void> = [];
 
 export function releaseArchiveFsSlot(): void {
-  // @effect-diagnostics-next-line globalDate:off
+  // oxlint-disable-next-line effecttsgo/global-date -- intentional boundary outside Effect runtime
   lastArchiveSlotProgressMs = Date.now();
   const next = globalArchiveFsWaiting.shift();
   if (next === undefined) globalArchiveFsActive = Math.max(0, globalArchiveFsActive - 1);
@@ -50,7 +50,7 @@ export function acquireArchiveFsSlot(
   if (signal?.aborted === true) return Promise.reject(new Error(`${label} aborted`));
   if (globalArchiveFsActive < MAX_GLOBAL_ARCHIVE_FS_CONCURRENCY) {
     globalArchiveFsActive += 1;
-    // @effect-diagnostics-next-line globalDate:off
+    // oxlint-disable-next-line effecttsgo/global-date -- intentional boundary outside Effect runtime
     lastArchiveSlotProgressMs = Date.now();
     return Promise.resolve();
   }
@@ -70,7 +70,7 @@ export function acquireArchiveFsSlot(
       timer = setTimeout(() => {
         if (settled) return;
         // Only time out a queued waiter if the active slots have actually stalled with zero progress.
-        // @effect-diagnostics-next-line globalDate:off
+        // oxlint-disable-next-line effecttsgo/global-date
         const idleMs = Date.now() - lastArchiveSlotProgressMs;
         if (idleMs < timeoutMs) {
           scheduleTimeout(Math.max(10, timeoutMs - idleMs));

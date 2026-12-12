@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// @effect-diagnostics nodeBuiltinImport:off - headless `fleet` entry point (node or a `vp pack` bundle).
 import { runFleetCli } from "./cli.ts";
 
 try {

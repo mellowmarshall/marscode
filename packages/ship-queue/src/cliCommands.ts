@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - The subcommands other repos, the host guard and the owner call, ported from the legacy queue: pass, init, sweep, live, house, preflight, refuse-grant, deploy, the CI turn, review, plan, and the daemon.
+// oxlint-disable effecttsgo/node-builtin-import -- The subcommands other repos, the host guard and the owner call, ported from the legacy queue: pass, init, sweep, live, house, preflight, refuse-grant, deploy, the CI turn, review, plan, and the daemon.
 import * as NodeChildProcess from "node:child_process";
 
 import { runCiBusy, runCiStatus, runCiTurn } from "./ciTurn.ts";

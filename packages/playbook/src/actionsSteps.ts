@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalTimers:off - Runs the repo's declared closure command and git plumbing, as the original playbook does.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-timers -- Runs the repo's declared closure command and git plumbing, as the original playbook does.
 /**
  * What `playbook actions required` runs and reads, as the original playbook does:
  * the repo's declared command (bash, in the checkout, credentials scrubbed, its own

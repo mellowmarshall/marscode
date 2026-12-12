@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - A pass's repo: its declaration at ONE base sha asked of the remote (decl_load), or at origin/HEAD (decl_read).
+// oxlint-disable effecttsgo/node-builtin-import -- A pass's repo: its declaration at ONE base sha asked of the remote (decl_load), or at origin/HEAD (decl_read).
 import * as NodePath from "node:path";
 
 import { declaredStepPaths, parseShipDeclaration, type ShipDeclaration } from "./declaration.ts";

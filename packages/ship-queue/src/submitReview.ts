@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - The submit's adversarial code review log: `--review` / `--review-thread`, its archive in the job, and its PR comment.
+// oxlint-disable effecttsgo/node-builtin-import -- The submit's adversarial code review log: `--review` / `--review-thread`, its archive in the job, and its PR comment.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 

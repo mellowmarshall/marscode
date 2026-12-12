@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Native fleet "alerts" panel: port collisions and the host-guards GitHub audit report.
+// oxlint-disable effecttsgo/node-builtin-import -- Native fleet "alerts" panel: port collisions and the host-guards GitHub audit report.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

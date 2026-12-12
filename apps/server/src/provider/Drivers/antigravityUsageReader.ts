@@ -1,4 +1,4 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off - Needs ctime for cache fingerprints and dirent types to avoid per-entry syscalls.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Needs ctime for cache fingerprints and dirent types to avoid per-entry syscalls.
 import * as NodeFSP from "node:fs/promises";
 import { pipe } from "effect/Function";
 

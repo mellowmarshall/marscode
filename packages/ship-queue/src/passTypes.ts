@@ -64,7 +64,7 @@ export interface PassContext {
 }
 
 /** A `refuse`: one line `ship-queue: <message>` on stderr, and exit 1. */
-// @effect-diagnostics-next-line extendsNativeError:off - a plain CLI refusal; no Effect failure channel.
+// oxlint-disable-next-line effecttsgo/extends-native-error -- a plain CLI refusal; no Effect failure channel.
 export class PassRefusal extends Error {
   constructor(message: string) {
     super(message);
