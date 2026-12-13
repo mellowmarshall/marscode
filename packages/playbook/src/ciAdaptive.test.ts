@@ -273,12 +273,24 @@ describe("adaptive ci: probe diffs", () => {
     { name: "lockfile", files: ["pnpm-lock.yaml"], checks: lock },
   ];
 
+  it("requires exact positive selection in addition to limits", async () => {
+    const { repo, base } = shellScriptChange({
+      probes: [{ ...probes[0], require: ["shellcheck"] }],
+    });
+    writeEvidence(repo, "ci", { probes: selection([lint], []) });
+    expect((await checkCi(repo, base)).summary).toContain(
+      "did not select required check 'shellcheck'",
+    );
+    writeEvidence(repo, "ci", { probes: selection([lint, shellcheck], []) });
+    expect((await checkCi(repo, base)).status).toBe("PASS");
+  });
+
   it("accepts the declaration fields and refuses an unknown probe key", () => {
     const ci = { adaptive: true, planner: "node scripts/ci/plan.mjs", probes };
     expect(validateDeclaration(ciDeclaration(ci))).toEqual([]);
     const bad = { probes: [{ name: "x", files: ["a.sh"], maxTier: 4, limit: 1 }] };
     expect(validateDeclaration(ciDeclaration(bad))).toEqual([
-      "ci.probes[0]: unknown key 'limit' (allowed: name, files, maxChecks, maxTier, forbid)",
+      "ci.probes[0]: unknown key 'limit' (allowed: name, files, maxChecks, maxTier, require, forbid)",
       "ci.probes[0].maxTier: 4 is not one of: 1, 2, 3",
     ]);
   });

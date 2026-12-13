@@ -10,6 +10,7 @@ import {
   DEFAULT_MAX_TIER1_MS,
   parseHostIpcFactor,
 } from "./ciAdaptive.ts";
+import { evaluateProofs } from "./ciProofs.ts";
 import { receiptProbeErrors } from "./ciProbes.ts";
 import { readReceiptCandidate, type EvidenceSourceInput } from "./evidenceSource.ts";
 import { hasTrackedChanges, resolveCommit, resolveTree } from "./git.ts";
@@ -35,6 +36,7 @@ export interface EvidenceCheckItem {
   readonly status: "pass" | "fail" | "unproven";
   readonly durationMs: number;
   readonly detail?: string | undefined;
+  readonly proofs?: ReadonlyArray<string> | undefined;
   readonly substeps?: ReadonlyArray<EvidenceSubstep> | undefined;
 }
 
@@ -61,6 +63,7 @@ export interface EvidenceReceipt {
 export interface ValidateEvidenceInput extends EvidenceSourceInput {
   /** The gate's base commit: the adaptive `ci` rules judge the diff from it to HEAD (§14.2). */
   readonly baseSha?: string | null | undefined;
+  readonly reportProof?: ((coverage: ReturnType<typeof evaluateProofs>) => void) | undefined;
 }
 
 function declaredExceptionMap(
@@ -406,6 +409,7 @@ export function validateSectionEvidence(input: ValidateEvidenceInput): CheckResu
   const excCount = validateExceptions(section, raw.exceptions, declared, errors);
   const measurements = isRecord(raw.measurements) ? raw.measurements : null;
   let adaptive: ReadonlyArray<string> = [];
+  let changed: readonly string[] | null | undefined;
   if (section === "ci") {
     const ipc = parseHostIpcFactor(input.env ?? process.env);
     const ipcFactor = ipc.ok ? ipc.factor : 1;
@@ -413,7 +417,7 @@ export function validateSectionEvidence(input: ValidateEvidenceInput): CheckResu
     validateCiSpecifics(checks, measurements, settings, errors, ipcFactor);
     adaptive = receiptProbeErrors(settings, raw);
     if (settings.adaptive === true) {
-      const changed = ciChangedPaths(root, input.baseSha, raw);
+      changed = ciChangedPaths(root, input.baseSha, raw);
       if (changed === null && errors.length === 0) {
         return unproven(section, "cannot tell which files the CI run was judged against (§14.2)", {
           files: [candidate.source],
@@ -452,6 +456,21 @@ export function validateSectionEvidence(input: ValidateEvidenceInput): CheckResu
     });
   }
 
+  if (section === "ci" && isRecord(settings.proofs)) {
+    const paths = input.baseSha
+      ? changed === undefined
+        ? ciChangedPaths(root, input.baseSha, raw)
+        : changed
+      : null;
+    const coverage = evaluateProofs(settings, paths, measurements?.selectedSuites, checks);
+    input.reportProof?.(coverage);
+    if (coverage.missing.length) {
+      return unproven(section, coverage.missing.join(", "), {
+        files: [candidate.source],
+        fix: "select the applicable suite and record the successful proof in its check",
+      });
+    }
+  }
   const totalMs = isNonNegativeNumber(raw.durationMs)
     ? Math.round(raw.durationMs)
     : Math.round(sumCheckMs);

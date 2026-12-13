@@ -27,6 +27,7 @@ import {
 } from "./declaration.ts";
 import { validateSectionEvidence } from "./evidence.ts";
 import { gateBase, git, readWorktreeFile, repoName, showFile, type GateBase } from "./git.ts";
+import { capabilityObservations, type ProofObservation } from "./ciProofs.ts";
 import { intentGate } from "./intent.ts";
 import { judgeIssueBacked, trackedFileScope } from "./exceptionApproval.ts";
 import type { IssueLookup } from "./exceptionIssues.ts";
@@ -63,6 +64,7 @@ export interface CheckReport {
   readonly base: string | null;
   readonly results: ReadonlyArray<CheckResult>;
   readonly reported: ReadonlyArray<string>;
+  readonly proofCoverage?: readonly ProofObservation[];
   readonly exitCode: number;
 }
 
@@ -149,6 +151,7 @@ export async function runCheck(options: CheckOptions): Promise<CheckReport> {
     baseParsed !== null && (baseParsed.data === null || baseParsed.errors.length > 0);
   const baseData = baseInvalid ? null : (baseParsed?.data ?? null);
   let reported: ReadonlyArray<string> = [];
+  const proofCoverage: ProofObservation[] = [];
   if (!base.sha) {
     results.push(unproven("ratchet", base.problem ?? "no base", { fix: "git fetch origin" }));
   } else if (bypassReason(bypasses, "ratchet")) {
@@ -233,7 +236,13 @@ export async function runCheck(options: CheckOptions): Promise<CheckReport> {
     const settings = contractSettings(head, name);
     if (name === "intent") {
       if (isRecord(settings.contracts)) {
-        results.push(...intentGate(root, settings, base.sha, body, options.env));
+        results.push(
+          ...intentGate(root, settings, base.sha, body, options.env, (changes) => {
+            if (isRecord(head.ci) && isRecord(head.ci.proofs)) {
+              reported = [...reported, ...capabilityObservations(changes)];
+            }
+          }),
+        );
       } else {
         results.push(
           validateSectionEvidence({ root, section: name, settings, evidenceDir, env: options.env }),
@@ -279,6 +288,10 @@ export async function runCheck(options: CheckOptions): Promise<CheckReport> {
             root,
             section: "ci",
             settings: ciSettings,
+            reportProof: (coverage) => {
+              reported = [...reported, ...coverage.reports];
+              proofCoverage.push(...coverage.observations);
+            },
             evidenceDir,
             env: options.env,
             baseSha: base.sha,
@@ -296,7 +309,14 @@ export async function runCheck(options: CheckOptions): Promise<CheckReport> {
     if (rustBuildFailure) results.push(rustBuildFailure);
   }
 
-  return { repo, base: base.sha, results, reported, exitCode: exitCodeFor(results) };
+  return {
+    repo,
+    base: base.sha,
+    results,
+    reported,
+    ...(proofCoverage.length ? { proofCoverage } : {}),
+    exitCode: exitCodeFor(results),
+  };
 }
 
 const MAX_COMMITTED_DECLARATION_BYTES = 512 * 1024;

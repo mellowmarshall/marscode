@@ -14,6 +14,7 @@ import { failureStageSummary } from "./failureSummary.ts";
 import { recordJobCiPass, reuseJobCiPass } from "./jobCiReuse.ts";
 import { jobPassRecord, jobPassReuse } from "./jobPassRecords.ts";
 import { checkoutIsPinned, git, gitOut, passKey } from "./gitQueries.ts";
+import { proofObservations } from "./proofObservations.ts";
 import { planPrePush, prePushStep } from "./prePushCi.ts";
 import type { RemotePassProof } from "./remotePassProof.ts";
 import { appendLog, jobBodyPath, jobDir, mark, readJob, updateJob } from "./jobStore.ts";
@@ -220,7 +221,10 @@ export async function runDeclaredSteps(
   const ctx = prepared.ctx;
   const timings: StepTiming[] = [];
   const waiting = job.ci_wait?.tip === rebase.head;
-  if (!waiting) NodeFS.rmSync(ciOutputPath(deps.root, job.id), { force: true });
+  if (!waiting) {
+    NodeFS.rmSync(ciOutputPath(deps.root, job.id), { force: true });
+    if (job.proof_run) updateJob(deps.root, job.id, { proof_run: undefined });
+  }
   try {
     // A job waiting for a CI host passed its body check already; it is not run on every retry.
     if (runBodyCheck && !waiting) {
@@ -331,6 +335,17 @@ export async function runDeclaredSteps(
           });
         }
       }
+    }
+    const observations = proofObservations(stepOutputs.get("ship_ci") ?? "");
+    if (observations.length || reused) {
+      updateJob(deps.root, job.id, {
+        proof_run: {
+          head: rebase.head,
+          base: rebase.onto,
+          source: reused ? "reused" : "fresh",
+          observations,
+        },
+      });
     }
     if (hook.kind === "hook") {
       // Install ran here: the hook judges the pinned commit only, never files install rewrote.

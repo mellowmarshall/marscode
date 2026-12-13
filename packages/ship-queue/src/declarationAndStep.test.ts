@@ -122,6 +122,7 @@ describe("declaration parsing, validation, and base step-tree extraction", () =>
           adaptive: true,
           planner: "node scripts/plan.mjs",
           probes: [],
+          proofs: {},
           granularThresholdMs: 30_000,
           maxTier1Ms: 60_000,
           always: ["lint"],

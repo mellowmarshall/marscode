@@ -1,3 +1,4 @@
+import type { ProofRun } from "./proofObservations.ts";
 import type { WireGuardBundle } from "@t3tools/guard-protocol/bundle-inspect";
 import type { GuardRequestStatus } from "@t3tools/guard-protocol/client";
 import type {
@@ -80,6 +81,7 @@ export interface JobRecord {
   readonly granted_paths?: ReadonlyArray<string> | undefined;
   /** The rebased head the declared steps passed on, and the latest run's per-step timings. */
   readonly steps_tip?: string | undefined;
+  readonly proof_run?: ProofRun | undefined;
   /** The head a pre-push hook last passed on; a resumed pre-push job skips the hook only at it. */
   readonly steps_hook_tip?: string | undefined;
   readonly steps?: ReadonlyArray<StepTiming> | undefined;

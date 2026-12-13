@@ -192,6 +192,9 @@ export function validateDeclaration(data: unknown): ReadonlyArray<string> {
   const errors: string[] = [];
   let checked = data;
   if (isRecord(data)) {
+    if (isRecord(data.ci) && data.ci.none !== undefined && data.ci.proofs !== undefined) {
+      errors.push("ci.proofs requires active CI. Remove ci.none.");
+    }
     for (const [key, why] of Object.entries(RETIRED_KEYS)) {
       if (key in data) errors.push(`${key}: ${why}`);
     }

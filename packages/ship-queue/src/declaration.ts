@@ -31,6 +31,7 @@ const PLAYBOOK_CI_STANDARDS_KEYS = new Set([
   "adaptive",
   "planner",
   "probes",
+  "proofs",
   "granularThresholdMs",
   "maxTier1Ms",
   "maxTier2Ms",
