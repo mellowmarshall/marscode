@@ -12,6 +12,7 @@ import {
   type ProviderInstanceId,
   type ServerProviderSkill,
   type ServerProviderSlashCommand,
+  type ServerProviderUsageLimits,
 } from "@t3tools/contracts";
 import { AcpRegistrySettings } from "../settings.ts";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -41,6 +42,7 @@ import {
   isAcpThoughtLevelOption,
 } from "@t3tools/provider-acp/server/sessionConfig";
 import * as AcpRegistryRuntimeCoordinator from "./AcpRegistryRuntimeCoordinator.ts";
+import { extractGlmUsageExtensionMethod, probeGlmUsageLimits } from "./usageLimits.ts";
 import * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSessionRuntime";
 
 const MAX_AUTH_METHODS = 32;
@@ -414,6 +416,7 @@ export interface AcpRegistryConfigurationProbeInput {
   readonly settings: AcpRegistrySettings;
   readonly cwd: string;
   readonly environment: NodeJS.ProcessEnv;
+  readonly readUsageLimits?: boolean;
   readonly modelDiscovery?: AcpRegistryModelDiscovery;
 }
 
@@ -423,6 +426,7 @@ export interface AcpRegistryConfigurationProbeResult {
   readonly probe: AcpRegistryProbeResult;
   readonly slashCommands: ReadonlyArray<ServerProviderSlashCommand>;
   readonly skills: ReadonlyArray<ServerProviderSkill>;
+  readonly usageLimits?: ServerProviderUsageLimits;
   readonly modelsFromModelSelect?: boolean;
 }
 
@@ -553,6 +557,7 @@ export const probeAcpRegistryConfiguration = Effect.fn("AcpRegistryProbe.probeCo
       );
       const authMethodsRef = yield* Ref.make<ReadonlyArray<AcpRegistryProbeAuthMethod>>([]);
       const authActionRef = yield* Ref.make<AcpRegistryUrlAuthAction | undefined>(undefined);
+      const usageExtensionMethodRef = yield* Ref.make<string | undefined>(undefined);
       const runtimeCoordinator = yield* Effect.serviceOption(
         AcpRegistryRuntimeCoordinator.AcpRegistryRuntimeCoordinator,
       );
@@ -575,6 +580,10 @@ export const probeAcpRegistryConfiguration = Effect.fn("AcpRegistryProbe.probeCo
                 command: resolved.spawn.command,
                 args: resolved.spawn.args,
               }),
+            ).pipe(
+              Effect.andThen(
+                Ref.set(usageExtensionMethodRef, extractGlmUsageExtensionMethod(initializeResult)),
+              ),
             ),
           ...(input.settings.authMethodId ? { authMethodId: input.settings.authMethodId } : {}),
         }).pipe(
@@ -693,6 +702,7 @@ export const probeAcpRegistryConfiguration = Effect.fn("AcpRegistryProbe.probeCo
         started,
         commands: yield* Ref.get(commandsRef),
         liveConfiguration,
+        usageExtensionMethod: yield* Ref.get(usageExtensionMethodRef),
         runtime,
       };
     }).pipe(
@@ -709,6 +719,10 @@ export const probeAcpRegistryConfiguration = Effect.fn("AcpRegistryProbe.probeCo
     );
     return yield* Effect.gen(function* () {
       const session = yield* openSession;
+      const usageLimits =
+        input.readUsageLimits !== false && session.usageExtensionMethod !== undefined
+          ? yield* probeGlmUsageLimits(session.runtime, session.usageExtensionMethod)
+          : undefined;
       const result: AcpRegistryConfigurationProbeResult = {
         probe: acpRegistryProbeResult(
           input.instanceId,
@@ -722,6 +736,7 @@ export const probeAcpRegistryConfiguration = Effect.fn("AcpRegistryProbe.probeCo
         ),
         slashCommands: session.commands.slashCommands,
         skills: session.commands.skills,
+        ...(usageLimits !== undefined ? { usageLimits } : {}),
         modelsFromModelSelect: session.liveConfiguration.modelsFromModelSelect === true,
       };
       // Runs in the probe session before it is deleted, outside the setup deadline.

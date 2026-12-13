@@ -2,6 +2,7 @@ import * as Schema from "effect/Schema";
 
 import { AuthEnvironmentScope, AuthMcpClientAccess } from "./auth.ts";
 import { EnvironmentId, ThreadId, TrimmedNonEmptyString, TurnItemId } from "./baseSchemas.ts";
+import { ProviderDriverKind, ProviderInstanceId } from "./providerInstance.ts";
 
 /**
  * A link from this environment to another one (the peer). This environment
@@ -238,6 +239,26 @@ export const PeerLinkClientPairingCredential = Schema.Struct({
   expiresAt: Schema.DateTimeUtc,
 });
 export type PeerLinkClientPairingCredential = typeof PeerLinkClientPairingCredential.Type;
+
+export const PeerLinkProviderSyncEntry = Schema.Struct({
+  instanceId: ProviderInstanceId,
+  driver: ProviderDriverKind,
+  displayName: Schema.optionalKey(TrimmedNonEmptyString),
+  accentColor: Schema.optionalKey(TrimmedNonEmptyString),
+  config: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)),
+});
+export type PeerLinkProviderSyncEntry = typeof PeerLinkProviderSyncEntry.Type;
+
+export const PeerLinkProviderSyncRequest = Schema.Struct({
+  providers: Schema.Array(PeerLinkProviderSyncEntry).check(Schema.isMaxLength(64)),
+});
+export type PeerLinkProviderSyncRequest = typeof PeerLinkProviderSyncRequest.Type;
+
+export const PeerLinkProviderSyncResponse = Schema.Struct({
+  applied: Schema.Array(ProviderInstanceId),
+  skipped: Schema.Array(ProviderInstanceId),
+});
+export type PeerLinkProviderSyncResponse = typeof PeerLinkProviderSyncResponse.Type;
 
 /**
  * The user's answer to an agent asking to link an environment. The pairing

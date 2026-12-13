@@ -31,6 +31,7 @@ import { AcpRegistryAdapterV2Driver, type AcpRegistryAdapterV2DriverEnv } from "
 import { makeAcpRegistryTextGeneration } from "./textGeneration.ts";
 import { ProviderDriverError } from "@t3tools/provider-core/server/errors";
 import { makeManagedServerProvider } from "@t3tools/provider-core/server/managedProvider";
+import { resolveUsageLimitsAfterProbe } from "@t3tools/provider-core/server/usageLimits";
 import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
 import {
   defaultProviderContinuationIdentity,
@@ -326,6 +327,7 @@ function baseSnapshot(
           },
           configurableProviders: input.probe.probe.sessionManagement.canConfigureProviders,
         }),
+    ...(input.probe?.usageLimits !== undefined ? { usageLimits: input.probe.usageLimits } : {}),
     slashCommands: input.probe?.slashCommands ?? [],
     skills: input.probe?.skills ?? [],
   };
@@ -510,6 +512,7 @@ const checkAcpRegistryProviderStatus = Effect.fn("AcpRegistryDriver.checkProvide
       readonly settings: AcpRegistrySettings;
       readonly cwd: string;
       readonly environment: NodeJS.ProcessEnv;
+      readonly readUsageLimits?: boolean;
       readonly modelDiscovery?: Omit<AcpRegistryModelDiscovery, "onProbed"> & {
         readonly onProbed: (provider: ServerProvider) => Effect.Effect<ReadonlyArray<string>>;
       };
@@ -547,6 +550,7 @@ const checkAcpRegistryProviderStatus = Effect.fn("AcpRegistryDriver.checkProvide
         settings: input.settings,
         cwd: input.cwd,
         environment: providerProbeEnvironment(input.environment),
+        ...(input.readUsageLimits === undefined ? {} : { readUsageLimits: input.readUsageLimits }),
         ...(modelDiscovery === undefined
           ? {}
           : {
@@ -630,6 +634,7 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
     environment,
     enabled,
     config,
+    usageAccess = Effect.succeed(true),
   }) {
     const catalog = yield* AcpRegistrySupport.AcpRegistryCatalog;
     const runtimeCoordinator = yield* Effect.serviceOption(
@@ -720,6 +725,7 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
     const lastObservedLiveRevision = yield* Ref.make(0);
     // Retains the last settled catalog so readiness stays populated after a probe clears live state.
     const lastAcceptedCatalog = yield* Ref.make<ReadonlyArray<ServerProviderModel> | null>(null);
+    const lastAcceptedUsageLimits = yield* Ref.make<ServerProvider["usageLimits"]>(undefined);
     const observeLiveRevision = (revision: number) =>
       Ref.update(lastObservedLiveRevision, (current) => Math.max(current, revision));
     const isSyntheticDefaultOnly = (models: ReadonlyArray<ServerProviderModel>) => {
@@ -733,6 +739,7 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
       if (input.auth.status === "unauthenticated") {
         yield* confirmedAuthentication.set(false);
         yield* Ref.set(lastAcceptedCatalog, null);
+        yield* Ref.set(lastAcceptedUsageLimits, undefined);
       }
       if (input.installed) yield* learnedModelOptions.setVersion(input.version);
       const provider =
@@ -760,8 +767,34 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
         }
         return withAcpRegistryLearnedModelOptions(candidate, learned);
       });
+      const withUsageFallback = Effect.fnUntraced(function* (candidate: ServerProvider) {
+        if (!(yield* usageAccess)) {
+          const { usageLimits: _dropped, ...withoutLimits } = candidate;
+          return withoutLimits;
+        }
+        const previousLimits = yield* Ref.get(lastAcceptedUsageLimits);
+        if (candidate.usageLimits !== undefined) {
+          const resolvedLimits = resolveUsageLimitsAfterProbe({
+            published: previousLimits,
+            probed: candidate.usageLimits,
+          });
+          yield* Ref.set(lastAcceptedUsageLimits, resolvedLimits);
+          return resolvedLimits === undefined
+            ? candidate
+            : { ...candidate, usageLimits: resolvedLimits };
+        }
+        if (
+          previousLimits !== undefined &&
+          candidate.enabled &&
+          candidate.installed &&
+          candidate.auth.status !== "unauthenticated"
+        ) {
+          return { ...candidate, usageLimits: previousLimits };
+        }
+        return candidate;
+      });
       if (Option.isNone(runtimeCoordinator)) {
-        return yield* withAcceptedFallback(provider);
+        return yield* withAcceptedFallback(provider).pipe(Effect.flatMap(withUsageFallback));
       }
       const coordinator = runtimeCoordinator.value;
       const withCommands = applyAcpRegistryAvailableCommands(
@@ -774,9 +807,11 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
       const withConfiguration = Option.isSome(liveSnapshot.configuration)
         ? yield* applyLiveConfiguration(base, liveSnapshot.configuration.value)
         : base;
-      return applyAcpRegistryUrlAuthAction(
-        withConfiguration,
-        yield* coordinator.getUrlAuthAction(instanceId),
+      return yield* withUsageFallback(
+        applyAcpRegistryUrlAuthAction(
+          withConfiguration,
+          yield* coordinator.getUrlAuthAction(instanceId),
+        ),
       );
     });
     // A local executable's version comes only from probing it, so readiness checks reuse the last report.
@@ -810,10 +845,12 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
       ) => Effect.Effect<void>,
     ) {
       const modelsFromSelectRef = yield* Ref.make(false);
+      const readUsageLimits = yield* usageAccess;
       const provider = yield* checkAcpRegistryProviderStatus(
         {
           ...readinessInput,
           cwd: host.paths.cwd,
+          readUsageLimits,
           modelDiscovery: {
             // Publish what the probe found first; discovery only adds options to it.
             onProbed: (provider) =>
@@ -859,7 +896,11 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
             .clearLiveConfiguration(instanceId)
             .pipe(Effect.andThen(runtimeCoordinator.value.clearAvailableCommands(instanceId)))
         : Effect.void
-    ).pipe(Effect.andThen(clearLearnedModels), Effect.andThen(Ref.set(lastAcceptedCatalog, null)));
+    ).pipe(
+      Effect.andThen(clearLearnedModels),
+      Effect.andThen(Ref.set(lastAcceptedCatalog, null)),
+      Effect.andThen(Ref.set(lastAcceptedUsageLimits, undefined)),
+    );
     const enrichmentCache = yield* Ref.make<AcpRegistryEnrichmentCache>({
       generation: 0,
       entry: null,
@@ -1246,6 +1287,7 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
           ).pipe(
             Effect.andThen(clearLearnedModels),
             Effect.andThen(Ref.set(lastAcceptedCatalog, null)),
+            Effect.andThen(Ref.set(lastAcceptedUsageLimits, undefined)),
             Effect.andThen(invalidateEnrichmentCache),
           ),
         )
@@ -1350,6 +1392,7 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
               liveSnapshotSemaphore.withPermit(
                 invalidateEnrichmentCache.pipe(
                   Effect.andThen(Ref.set(lastAcceptedCatalog, null)),
+                  Effect.andThen(Ref.set(lastAcceptedUsageLimits, undefined)),
                   Effect.andThen(clearLearnedModels),
                   Effect.andThen(
                     Option.isSome(runtimeCoordinator)
