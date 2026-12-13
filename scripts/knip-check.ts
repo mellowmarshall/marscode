@@ -17,7 +17,7 @@ import * as Stream from "effect/Stream";
 import { Command, Flag } from "effect/cli";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
-import { parseHostIpcFactor } from "./check-changed-tiers.ts";
+import { parseHostIpcFactor } from "../packages/playbook/src/hostIpcFactor.ts";
 import { formatKnipStepOutput } from "./check-changed-timings.ts";
 
 const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));

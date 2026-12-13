@@ -1,7 +1,3 @@
-import { parseHostIpcFactor } from "../packages/playbook/src/hostIpcFactor.ts";
-
-export { parseHostIpcFactor };
-
 // check:changed (the ship queue's ship_ci) names its PLAYBOOK §15 tier and fails past its
 // wall-time bound. Tier 3 work (browser E2E, full suites) is CI's. Raising a bound is a loosening
 // whose change states why.

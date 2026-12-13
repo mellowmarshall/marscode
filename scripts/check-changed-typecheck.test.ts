@@ -83,6 +83,26 @@ describe("check:changed typecheck", () => {
     }),
   );
 
+  it.effect("applies IPC-weighted 30s threshold and prints raw and normalized times", () =>
+    Effect.gen(function* () {
+      const slowHostVp = fakeVp({ a: { seconds: 40, ok: true } });
+      const slowHostFiber = yield* typecheckEach(slowHostVp, ["a"], 1, 0.6).pipe(Effect.forkChild);
+      yield* TestClock.adjust("40 seconds");
+      assert.deepStrictEqual(yield* Fiber.join(slowHostFiber), { ok: true, output: "a output" });
+
+      const fastHostVp = fakeVp({ a: { seconds: 25, ok: true } });
+      const fastHostFiber = yield* typecheckEach(fastHostVp, ["a"], 1, 1.5).pipe(Effect.forkChild);
+      yield* TestClock.adjust("25 seconds");
+      assert.deepStrictEqual(yield* Fiber.join(fastHostFiber), {
+        ok: true,
+        output:
+          "a output\n" +
+          "typecheck per-package wall time (over 30s IPC-weighted; 25.0s raw, 37.5s normalized, IPC 1.5x; slowest first):\n" +
+          "    25.0s  a",
+      });
+    }),
+  );
+
   it.effect(
     "names each stalled package with its elapsed time when the step timeout interrupts it",
     () =>

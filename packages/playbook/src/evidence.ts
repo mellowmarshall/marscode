@@ -8,12 +8,12 @@ import {
   adaptiveCiErrors,
   ciChangedPaths,
   DEFAULT_MAX_TIER1_MS,
-  parseHostIpcFactor,
 } from "./ciAdaptive.ts";
 import { evaluateProofs } from "./ciProofs.ts";
 import { receiptProbeErrors } from "./ciProbes.ts";
 import { readReceiptCandidate, type EvidenceSourceInput } from "./evidenceSource.ts";
 import { hasTrackedChanges, resolveCommit, resolveTree } from "./git.ts";
+import { parseHostIpcFactor } from "./hostIpcFactor.ts";
 import { failed, passed, unproven, type CheckResult } from "./result.ts";
 import { isRecord } from "./strictJson.ts";
 

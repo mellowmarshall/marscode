@@ -13,9 +13,15 @@ export interface PackageTypecheck {
   readonly seconds: number;
 }
 
-export const formatBreakdown = (results: ReadonlyArray<PackageTypecheck>) =>
+export const formatBreakdown = (
+  results: ReadonlyArray<PackageTypecheck>,
+  elapsedSeconds?: number,
+  ipcFactor = 1,
+) =>
   [
-    `typecheck per-package wall time (over ${typecheckBreakdownSeconds}s; slowest first):`,
+    ipcFactor === 1 || elapsedSeconds === undefined
+      ? `typecheck per-package wall time (over ${typecheckBreakdownSeconds}s; slowest first):`
+      : `typecheck per-package wall time (over ${typecheckBreakdownSeconds}s IPC-weighted; ${elapsedSeconds.toFixed(1)}s raw, ${(elapsedSeconds * ipcFactor).toFixed(1)}s normalized, IPC ${ipcFactor}x; slowest first):`,
     ...results
       .toSorted((a, b) => b.seconds - a.seconds)
       .map(
@@ -76,7 +82,7 @@ export const typecheckEach = Effect.fn("checkChanged.typecheckEach")(function* <
     ok: results.every((result) => result.ok),
     output:
       seconds * ipcFactor > typecheckBreakdownSeconds
-        ? `${output}\n${formatBreakdown(results)}`
+        ? `${output}\n${formatBreakdown(results, seconds, ipcFactor)}`
         : output,
   };
 });

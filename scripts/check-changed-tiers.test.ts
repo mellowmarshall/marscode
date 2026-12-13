@@ -1,9 +1,9 @@
 import { assert, describe, it } from "@effect/vitest";
 
+import { parseHostIpcFactor } from "../packages/playbook/src/hostIpcFactor.ts";
 import {
   changedInputs,
   defaultStepTimeoutSeconds,
-  parseHostIpcFactor,
   runVerdict,
   selectTier,
   tierLine,

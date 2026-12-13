@@ -7,10 +7,6 @@ import { compileCheckInputs } from "./ciPathInputs.ts";
 import { proofTriggeredSuites } from "./ciProofs.ts";
 import { changedFiles } from "./git.ts";
 
-import { parseHostIpcFactor } from "./hostIpcFactor.ts";
-
-export { parseHostIpcFactor };
-
 export const DEFAULT_MAX_TIER1_MS = 60_000;
 
 /** What to do about a check that is not adaptive, in the order to try it. */

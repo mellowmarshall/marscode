@@ -46,12 +46,12 @@ import {
   shouldRunPatchCheck,
   splitTests,
 } from "./check-changed-selection.ts";
+import { parseHostIpcFactor } from "../packages/playbook/src/hostIpcFactor.ts";
 import {
   boundVerdict,
   changedInputs,
   defaultStepTimeoutSeconds,
   driftLine,
-  parseHostIpcFactor,
   runVerdict,
   selectTier,
   tierLine,
@@ -271,6 +271,7 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
               "effect-tsgo",
               "vp",
               "lint",
+              "--format=default",
               "--debug=timings",
               "--no-error-on-unmatched-pattern",
               ...checkPaths,
