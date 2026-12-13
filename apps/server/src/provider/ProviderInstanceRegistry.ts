@@ -378,7 +378,7 @@ const buildEntry = Effect.fn("ProviderInstanceRegistry.buildEntry")(function* <R
   }
 
   const childScope = yield* Scope.fork(parentScope);
-  let usageAccess = entry.usageAccess === "allowed";
+  let usageAccess = entry.usageAccess !== "denied";
 
   const createResult = yield* driver
     .create({
@@ -428,7 +428,7 @@ const buildEntry = Effect.fn("ProviderInstanceRegistry.buildEntry")(function* <R
   );
   const setLiveEntry = (next: ProviderInstanceConfig) => {
     setPresentation(next);
-    usageAccess = next.usageAccess === "allowed";
+    usageAccess = next.usageAccess !== "denied";
   };
   return {
     kind: "live" as const,
@@ -531,9 +531,8 @@ const makeReconcile = <R>(input: {
             existing.setPresentation(entry);
             builtEntries.set(instanceId, { ...existing, entry });
             presentationChanged = true;
-            if (existing.entry.usageAccess !== entry.usageAccess) {
+            if ((existing.entry.usageAccess !== "denied") !== (entry.usageAccess !== "denied")) {
               const { snapshot } = existing.instance;
-              // The user changed access, so read now instead of waiting out a provider's interval.
               yield* (snapshot.refreshUsage?.({ fresh: true }) ?? snapshot.refresh).pipe(
                 Effect.ignore,
                 Effect.forkIn(existing.scope),

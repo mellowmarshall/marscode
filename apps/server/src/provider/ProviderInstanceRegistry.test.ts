@@ -609,7 +609,7 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
 
   const makeClaudeResetRegistry = (
     claim: { result: string; usageFailsAfterClaim: boolean },
-    usageAccess: "allowed" | undefined,
+    usageAccess: "allowed" | "denied" | undefined,
   ) =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -688,12 +688,12 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
     );
 
   it.live.skipIf(windowsHost)(
-    "reads Claude's sign-in for its organization and reset credits only once usage access is allowed",
+    "reads Claude's sign-in for its organization and reset credits unless usage access is denied",
     () =>
       Effect.gen(function* () {
         const { registry, mutator, instanceId, entry, usageReads } = yield* makeClaudeResetRegistry(
           { result: "reset", usageFailsAfterClaim: false },
-          undefined,
+          "denied",
         );
         const instance = yield* registry.getInstance(instanceId);
         const before = yield* instance!.snapshot.refresh;
@@ -702,7 +702,6 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
         expect(before.auth.workspaceId).toBeUndefined();
         expect(usageReads()).toBe(0);
 
-        // The limits-only refresh waits for usage access too.
         yield* instance!.snapshot.refreshUsage!();
         const limitsOnly = yield* instance!.snapshot.getSnapshot;
         expect(limitsOnly.usageLimits?.resetCredits).toBeUndefined();
@@ -710,11 +709,26 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
         expect(usageReads()).toBe(0);
 
         yield* mutator.reconcile({ [instanceId]: { ...entry, usageAccess: "allowed" } });
-        // Granting access keeps the running instance, so its sessions survive.
         expect(yield* registry.getInstance(instanceId)).toBe(instance);
         const after = yield* instance!.snapshot.refresh;
         expect(after.usageLimits?.resetCredits?.nextCreditId).toBe("grant_a");
         expect(after.auth.workspaceId).toBe("fake-org");
+      }).pipe(Effect.provideService(HostProcess.Platform, "linux"), Effect.provide(layerTest)),
+  );
+
+  it.live.skipIf(windowsHost)(
+    "defaults unset usageAccess to allowed for Claude organization and reset credits",
+    () =>
+      Effect.gen(function* () {
+        const { registry, instanceId, usageReads } = yield* makeClaudeResetRegistry(
+          { result: "reset", usageFailsAfterClaim: false },
+          undefined,
+        );
+        const instance = yield* registry.getInstance(instanceId);
+        const snapshot = yield* instance!.snapshot.refresh;
+        expect(snapshot.usageLimits?.resetCredits?.nextCreditId).toBe("grant_a");
+        expect(snapshot.auth.workspaceId).toBe("fake-org");
+        expect(usageReads()).toBeGreaterThan(0);
       }).pipe(Effect.provideService(HostProcess.Platform, "linux"), Effect.provide(layerTest)),
   );
 
@@ -1025,4 +1039,61 @@ describe("ProviderInstanceRegistry secret environment", () => {
       expect(yield* registry.listUnavailable).toEqual([]);
     });
   });
+
+  it.effect(
+    "defaults usageAccess to true when unset and refreshes usage only on effective transitions",
+    () =>
+      Effect.gen(function* () {
+        let usageAccessEffect: Effect.Effect<boolean> | undefined;
+        const refreshes: Array<{ readonly fresh?: boolean } | undefined> = [];
+        const driver: AnyProviderDriver = {
+          driverKind,
+          metadata: { displayName: "Fake" },
+          configSchema: Schema.Unknown,
+          defaultConfig: () => ({}),
+          create: (input) =>
+            Effect.sync(() => {
+              usageAccessEffect = input.usageAccess;
+              return {
+                instanceId: input.instanceId,
+                enabled: input.enabled,
+                snapshot: {
+                  refreshUsage: (options?: { readonly fresh?: boolean }) =>
+                    Effect.sync(() => {
+                      refreshes.push(options);
+                    }),
+                },
+              } as unknown as ProviderInstance;
+            }),
+        };
+        const baseEntry: ProviderInstanceConfig = { driver: driverKind, enabled: true };
+        const noopResolver = Layer.succeed(SecretResolver.SecretResolver, {
+          label: (provider) => Effect.succeed(provider),
+          read: () => Effect.succeed([]),
+          invalidate: () => Effect.void,
+        });
+        const { mutator } = yield* makeProviderInstanceRegistry({
+          drivers: [driver],
+          configMap: { [instanceId]: baseEntry },
+        }).pipe(Effect.provide(noopResolver));
+
+        expect(yield* usageAccessEffect!).toBe(true);
+        expect(refreshes).toEqual([]);
+
+        yield* mutator.reconcile({ [instanceId]: { ...baseEntry, usageAccess: "allowed" } });
+        yield* Effect.yieldNow;
+        expect(yield* usageAccessEffect!).toBe(true);
+        expect(refreshes).toEqual([]);
+
+        yield* mutator.reconcile({ [instanceId]: { ...baseEntry, usageAccess: "denied" } });
+        yield* Effect.yieldNow;
+        expect(yield* usageAccessEffect!).toBe(false);
+        expect(refreshes).toEqual([{ fresh: true }]);
+
+        yield* mutator.reconcile({ [instanceId]: baseEntry });
+        yield* Effect.yieldNow;
+        expect(yield* usageAccessEffect!).toBe(true);
+        expect(refreshes).toEqual([{ fresh: true }, { fresh: true }]);
+      }),
+  );
 });
