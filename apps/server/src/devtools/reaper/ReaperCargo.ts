@@ -1,18 +1,26 @@
-// oxlint-disable effecttsgo/node-builtin-import -- Stale Cargo build output: 14-day empty and 7-day incremental rules with in-use checks.
+// oxlint-disable effecttsgo/node-builtin-import -- Stale Cargo build output: 14-day empty, 7-day incremental, and disk-pressure LRU eviction with in-use checks.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 
+import {
+  MAX_CARGO_ITEMS,
+  pushCargoItem,
+  reapBuildScriptOutputs,
+  reapDepsArtifacts,
+  reapIncremental,
+  type CargoReapTotals,
+} from "./ReaperCargoArtifacts.ts";
 import { serviceNamedPaths, type NamedPathSources } from "./ReaperCargoInUse.ts";
+import { reapUnderDiskPressure, type FilesystemUsage } from "./ReaperCargoPressure.ts";
 import { inside, PathGuard } from "./ReaperPathGuard.ts";
 import { scanProcessPaths, trustedScan, type ProcPathScan } from "./ReaperProcPaths.ts";
 import { diskBytes, forceRemove, hasRecentEntry, holdsMount } from "./ReaperTreeOps.ts";
-import type { ReaperCargoItem, ReaperCargoResult, ReaperLog } from "./ReaperTypes.ts";
+import type { ReaperCargoResult, ReaperLog } from "./ReaperTypes.ts";
 
 const DAY_MS = 86_400_000;
 const CARGO_FULL_DAYS = 14;
 const CARGO_INCREMENTAL_DAYS = 7;
 const MAX_DEPTH = 6;
-const MAX_ITEMS = 200;
 const PRUNE = new Set([
   "node_modules",
   ".git",
@@ -21,22 +29,13 @@ const PRUNE = new Set([
   ".cargo",
   ".rustup",
   "base-target",
-  "wt-targets",
 ]);
-/** A folder with one of these at its top is a project that also holds build output, never a build folder. */
 const SOURCE_MARKERS = ["Cargo.toml", "Cargo.lock", ".git", "src"];
-const SESSION_RE = /^.+-[0-9a-z]+$/;
-const HEX16_RE = /^[0-9a-f]{16}$/;
-const FLAT_BUILD_RE = /^(.+)-[0-9a-f]{16}$/;
-const DEPS_HASH_RE = /^(.+)-([0-9a-f]{16})(\..+)?$/;
-const KEEP_NESTED_BUILD_HASHES = 3;
-const KEEP_FLAT_BUILD_HASHES = 4;
-const KEEP_DEPS_HASHES_PER_CRATE = 2;
+const CARGO_PROFILE_LOCKS = [".cargo-lock", ".cargo-build-lock", ".cargo-artifact-lock"] as const;
 
 const lstatOrNull = (p: string) => NodeFSP.lstat(p).catch(() => null);
 const isPlainDir = async (p: string) => (await lstatOrNull(p))?.isDirectory() === true;
 
-/** Built-in roots plus the policy's `[cargo] roots`, kept when they are directories. */
 export async function defaultCargoRoots(
   homeDir: string,
   env: NodeJS.ProcessEnv,
@@ -56,7 +55,6 @@ export async function defaultCargoRoots(
   return out;
 }
 
-/** CARGO_HOME and RUSTUP_HOME by real path: never entered. */
 async function toolchainHomes(homeDir: string, env: NodeJS.ProcessEnv): Promise<string[]> {
   const homes = [
     env.CARGO_HOME || NodePath.join(homeDir, ".cargo"),
@@ -65,7 +63,43 @@ async function toolchainHomes(homeDir: string, env: NodeJS.ProcessEnv): Promise<
   return Promise.all(homes.map((h) => NodeFSP.realpath(h).catch(() => h)));
 }
 
-/** Profile folders (holding `deps` and `.fingerprint`) at most three levels down. */
+async function isManagedWorktreeEntry(dir: string): Promise<boolean> {
+  if ((await lstatOrNull(NodePath.join(dir, "meta.json"))) !== null) return true;
+  return (
+    (await isPlainDir(NodePath.join(dir, "upper"))) &&
+    (await isPlainDir(NodePath.join(dir, "work")))
+  );
+}
+
+async function isInsideManagedWorktreeEntry(dir: string): Promise<boolean> {
+  if (!dir.includes(`${NodePath.sep}wt-targets${NodePath.sep}`)) return false;
+  let current = dir;
+  for (;;) {
+    const parent = NodePath.dirname(current);
+    if (parent === current) return false;
+    if (NodePath.basename(parent) === "wt-targets" && (await isManagedWorktreeEntry(current))) {
+      return true;
+    }
+    current = parent;
+  }
+}
+
+async function isProfileDir(dir: string): Promise<boolean> {
+  if (
+    (await isPlainDir(NodePath.join(dir, "deps"))) &&
+    (await isPlainDir(NodePath.join(dir, ".fingerprint")))
+  ) {
+    return true;
+  }
+  if (await isPlainDir(NodePath.join(dir, "build"))) {
+    if (await isPlainDir(NodePath.join(dir, "incremental"))) return true;
+    for (const lockName of CARGO_PROFILE_LOCKS) {
+      if ((await lstatOrNull(NodePath.join(dir, lockName)))?.isFile() === true) return true;
+    }
+  }
+  return false;
+}
+
 async function profileDirs(buildDir: string): Promise<string[]> {
   const found: string[] = [];
   let level = [buildDir];
@@ -75,10 +109,7 @@ async function profileDirs(buildDir: string): Promise<string[]> {
       for (const entry of await NodeFSP.readdir(parent, { withFileTypes: true }).catch(() => [])) {
         if (!entry.isDirectory()) continue;
         const child = NodePath.join(parent, entry.name);
-        if (
-          (await isPlainDir(NodePath.join(child, "deps"))) &&
-          (await isPlainDir(NodePath.join(child, ".fingerprint")))
-        ) {
+        if (await isProfileDir(child)) {
           found.push(child);
         } else {
           next.push(child);
@@ -91,14 +122,15 @@ async function profileDirs(buildDir: string): Promise<string[]> {
 }
 
 async function isBuildDir(p: string): Promise<boolean> {
+  const info = await lstatOrNull(NodePath.join(p, ".rustc_info.json"));
+  if (info?.isFile() !== true) return false;
+  if ((await isManagedWorktreeEntry(p)) || (await isInsideManagedWorktreeEntry(p))) return false;
   for (const marker of SOURCE_MARKERS) {
     if ((await lstatOrNull(NodePath.join(p, marker))) !== null) return false;
   }
-  const info = await lstatOrNull(NodePath.join(p, ".rustc_info.json"));
-  return info?.isFile() === true && (await profileDirs(p)).length > 0;
+  return (await profileDirs(p)).length > 0;
 }
 
-/** Build folders at most maxDepth below each root, by real path; no link followed, no mount crossed. */
 async function findBuildDirs(
   roots: ReadonlyArray<string>,
   skip: ReadonlyArray<string>,
@@ -108,7 +140,13 @@ async function findBuildDirs(
   const seen = new Set<string>();
   for (const root of roots) {
     const real = await NodeFSP.realpath(root).catch(() => null);
-    if (real === null || skip.some((s) => inside(real, s))) continue;
+    if (
+      real === null ||
+      skip.some((s) => inside(real, s)) ||
+      (await isInsideManagedWorktreeEntry(real))
+    ) {
+      continue;
+    }
     const rootStat = await NodeFSP.stat(real).catch(() => null);
     if (rootStat?.isDirectory() !== true) continue;
     const stack: Array<[string, number]> = [[real, 0]];
@@ -116,14 +154,22 @@ async function findBuildDirs(
       const [dir, depth] = stack.pop()!;
       if (seen.has(dir)) continue;
       seen.add(dir);
+      if (
+        NodePath.basename(NodePath.dirname(dir)) === "wt-targets" &&
+        (await isManagedWorktreeEntry(dir))
+      ) {
+        continue;
+      }
       if (await isBuildDir(dir)) {
         found.add(dir);
         continue;
       }
       if (depth >= maxDepth) continue;
+      const inWtTargets = NodePath.basename(dir) === "wt-targets";
       for (const entry of await NodeFSP.readdir(dir, { withFileTypes: true }).catch(() => [])) {
         const child = NodePath.join(dir, entry.name);
         if (PRUNE.has(entry.name) || !entry.isDirectory() || skip.includes(child)) continue;
+        if (inWtTargets && (await isManagedWorktreeEntry(child))) continue;
         if ((await lstatOrNull(child))?.dev === rootStat.dev) stack.push([child, depth + 1]);
       }
     }
@@ -131,15 +177,20 @@ async function findBuildDirs(
   return [...found];
 }
 
-/** What the empty rule keeps: each profile's `.cargo-lock` and the folders that lead to it. */
 async function keptPaths(buildDir: string): Promise<Set<string>> {
   const kept = new Set<string>();
   for (const profile of await profileDirs(buildDir)) {
-    const lock = NodePath.join(profile, ".cargo-lock");
-    if ((await lstatOrNull(lock))?.isFile() !== true) continue;
-    kept.add(lock);
-    for (let d = profile; d !== buildDir && inside(d, buildDir); d = NodePath.dirname(d))
+    let keptLockInProfile = false;
+    for (const lockName of CARGO_PROFILE_LOCKS) {
+      const lock = NodePath.join(profile, lockName);
+      if ((await lstatOrNull(lock))?.isFile() !== true) continue;
+      kept.add(lock);
+      keptLockInProfile = true;
+    }
+    if (!keptLockInProfile) continue;
+    for (let d = profile; d !== buildDir && inside(d, buildDir); d = NodePath.dirname(d)) {
       kept.add(d);
+    }
   }
   return kept;
 }
@@ -168,6 +219,61 @@ async function leftEntries(dir: string): Promise<string[]> {
   return out;
 }
 
+async function surfaceIdleMtime(bd: string, cutoffMs: number): Promise<number | null> {
+  const rootStat = await lstatOrNull(bd);
+  if (rootStat?.isDirectory() !== true || rootStat.mtimeMs >= cutoffMs) return null;
+  let newest = rootStat.mtimeMs;
+  for (const profile of await profileDirs(bd)) {
+    const pStat = await lstatOrNull(profile);
+    if (pStat === null || pStat.mtimeMs >= cutoffMs) return null;
+    if (pStat.mtimeMs > newest) newest = pStat.mtimeMs;
+    for (const childName of [...CARGO_PROFILE_LOCKS, "build", "incremental", "deps"]) {
+      const cStat = await lstatOrNull(NodePath.join(profile, childName));
+      if (cStat !== null) {
+        if (cStat.mtimeMs >= cutoffMs) return null;
+        if (cStat.mtimeMs > newest) newest = cStat.mtimeMs;
+      }
+    }
+  }
+  return newest;
+}
+
+async function emptyBuildDir(input: {
+  readonly bd: string;
+  readonly rootBlocks: number;
+  readonly totalBytes: number;
+  readonly dryRun: boolean;
+  readonly totals: CargoReapTotals;
+  readonly reason?: string;
+}): Promise<number | null> {
+  const kept = await keptPaths(input.bd);
+  let keptBytes = input.rootBlocks * 512;
+  for (const p of kept) keptBytes += ((await lstatOrNull(p))?.blocks ?? 0) * 512;
+  const bytes = Math.max(0, input.totalBytes - keptBytes);
+  if (!input.dryRun) {
+    await emptyTree(input.bd, kept, await NodeFSP.realpath(input.bd));
+    if (!(await leftEntries(input.bd)).every((p) => kept.has(p))) {
+      pushCargoItem(input.totals, {
+        kind: "build-dir",
+        action: "failed",
+        path: input.bd,
+        reason: "could not remove all of it",
+      });
+      return null;
+    }
+  }
+  input.totals.removed += 1;
+  input.totals.removedBytes += bytes;
+  pushCargoItem(input.totals, {
+    kind: "build-dir",
+    action: input.dryRun ? "would-remove" : "removed",
+    path: input.bd,
+    bytes,
+    ...(input.reason ? { reason: input.reason } : {}),
+  });
+  return bytes;
+}
+
 export interface CargoReapOptions {
   readonly roots: ReadonlyArray<string>;
   readonly uid: number;
@@ -179,195 +285,18 @@ export interface CargoReapOptions {
   readonly log: ReaperLog;
   readonly fullDays?: number;
   readonly incrementalDays?: number;
+  readonly pressureHighWaterPct?: number;
+  readonly pressureLowWaterPct?: number;
+  readonly pressureMinIdleMs?: number;
+  readonly statFs?: (targetPath: string) => Promise<FilesystemUsage | null>;
   readonly processScan?: () => Promise<ProcPathScan | null>;
   readonly namedPaths?: NamedPathSources;
-}
-
-interface Totals {
-  removed: number;
-  removedBytes: number;
-  incremental: number;
-  incrementalBytes: number;
-  skippedInUse: number;
-  items: ReaperCargoItem[];
-}
-
-function pushItem(totals: Totals, item: ReaperCargoItem): void {
-  if (totals.items.length < MAX_ITEMS) totals.items.push(item);
-}
-
-async function restoreMtime(
-  dir: string,
-  stat: { atimeMs: number; mtimeMs: number },
-): Promise<void> {
-  await NodeFSP.utimes(dir, stat.atimeMs / 1000, stat.mtimeMs / 1000).catch(() => undefined);
-}
-
-async function reapIncremental(
-  profiles: ReadonlyArray<string>,
-  cutoff: number,
-  dryRun: boolean,
-  totals: Totals,
-): Promise<void> {
-  for (const profile of profiles) {
-    const incr = NodePath.join(profile, "incremental");
-    const incrStat = await lstatOrNull(incr);
-    // A linked incremental/ is never followed: its sessions are not this folder's.
-    if (incrStat?.isDirectory() !== true) continue;
-    let removedAny = false;
-    for (const name of (await NodeFSP.readdir(incr).catch(() => [] as string[])).toSorted()) {
-      const session = NodePath.join(incr, name);
-      if (!SESSION_RE.test(name) || !(await isPlainDir(session))) continue;
-      if (await hasRecentEntry(session, cutoff)) continue;
-      const bytes = await diskBytes(session);
-      if (!dryRun && !(await forceRemove(session))) continue;
-      removedAny = true;
-      totals.incremental += 1;
-      totals.incrementalBytes += bytes;
-      pushItem(totals, {
-        kind: "incremental",
-        action: dryRun ? "would-remove" : "removed",
-        path: session,
-        bytes,
-      });
-    }
-    // Keep incremental/'s own mtime so the empty rule still sees when the folder was last built.
-    if (removedAny && !dryRun) await restoreMtime(incr, incrStat);
-  }
-}
-
-async function pruneStaleBuildGroup(
-  entries: Array<{ readonly path: string; readonly mtimeMs: number }>,
-  keepCount: number,
-  cutoff: number,
-  dryRun: boolean,
-  totals: Totals,
-): Promise<boolean> {
-  if (entries.length <= keepCount) return false;
-  entries.sort((a, b) => b.mtimeMs - a.mtimeMs);
-  let removedAny = false;
-  for (const entry of entries.slice(keepCount)) {
-    if (await hasRecentEntry(entry.path, cutoff)) continue;
-    const bytes = await diskBytes(entry.path);
-    if (!dryRun && !(await forceRemove(entry.path))) continue;
-    removedAny = true;
-    totals.incremental += 1;
-    totals.incrementalBytes += bytes;
-    pushItem(totals, {
-      kind: "build-script",
-      action: dryRun ? "would-remove" : "removed",
-      path: entry.path,
-      bytes,
-    });
-  }
-  return removedAny;
-}
-
-async function reapBuildScriptOutputs(
-  profiles: ReadonlyArray<string>,
-  cutoff: number,
-  dryRun: boolean,
-  totals: Totals,
-): Promise<void> {
-  for (const profile of profiles) {
-    const buildRoot = NodePath.join(profile, "build");
-    const buildStat = await lstatOrNull(buildRoot);
-    if (buildStat?.isDirectory() !== true) continue;
-    let removedRoot = false;
-    const flatGroups = new Map<
-      string,
-      Array<{ readonly path: string; readonly mtimeMs: number }>
-    >();
-    for (const name of (await NodeFSP.readdir(buildRoot).catch(() => [] as string[])).toSorted()) {
-      const child = NodePath.join(buildRoot, name);
-      const st = await lstatOrNull(child);
-      if (st?.isDirectory() !== true) continue;
-      const flat = FLAT_BUILD_RE.exec(name);
-      if (flat) {
-        const list = flatGroups.get(flat[1]!) ?? [];
-        list.push({ path: child, mtimeMs: st.mtimeMs });
-        flatGroups.set(flat[1]!, list);
-        continue;
-      }
-      // Cargo new build-dir layout: build/<crate>/<16-hex-hash>/.
-      const nested: Array<{ readonly path: string; readonly mtimeMs: number }> = [];
-      for (const sub of (await NodeFSP.readdir(child).catch(() => [] as string[])).toSorted()) {
-        if (!HEX16_RE.test(sub)) continue;
-        const subPath = NodePath.join(child, sub);
-        const subStat = await lstatOrNull(subPath);
-        if (subStat?.isDirectory() === true)
-          nested.push({ path: subPath, mtimeMs: subStat.mtimeMs });
-      }
-      if (await pruneStaleBuildGroup(nested, KEEP_NESTED_BUILD_HASHES, cutoff, dryRun, totals)) {
-        removedRoot = true;
-        if (!dryRun) await restoreMtime(child, st);
-      }
-    }
-    for (const group of flatGroups.values()) {
-      if (await pruneStaleBuildGroup(group, KEEP_FLAT_BUILD_HASHES, cutoff, dryRun, totals)) {
-        removedRoot = true;
-      }
-    }
-    if (removedRoot && !dryRun) await restoreMtime(buildRoot, buildStat);
-  }
-}
-
-async function reapDepsArtifacts(
-  profiles: ReadonlyArray<string>,
-  cutIncr: number,
-  dryRun: boolean,
-  totals: Totals,
-): Promise<void> {
-  for (const profile of profiles) {
-    const depsRoot = NodePath.join(profile, "deps");
-    const depsStat = await lstatOrNull(depsRoot);
-    if (depsStat?.isDirectory() !== true) continue;
-    const groups = new Map<
-      string,
-      Array<{ readonly path: string; readonly mtimeMs: number; readonly bytes: number }>
-    >();
-    for (const name of (await NodeFSP.readdir(depsRoot).catch(() => [] as string[])).toSorted()) {
-      if (name.startsWith(".")) continue;
-      const filePath = NodePath.join(depsRoot, name);
-      const st = await lstatOrNull(filePath);
-      // Skip non-files and hardlinked uplifted artifacts (nlink > 1) still linked at profile top-level.
-      if (st?.isFile() !== true || st.nlink > 1) continue;
-      const match = DEPS_HASH_RE.exec(name);
-      if (!match) continue;
-      const key = `${match[1]!}\0${match[3] ?? ""}`;
-      const list = groups.get(key) ?? [];
-      list.push({ path: filePath, mtimeMs: st.mtimeMs, bytes: st.blocks * 512 });
-      groups.set(key, list);
-    }
-    const candidates: Array<{ readonly path: string; readonly bytes: number }> = [];
-    for (const items of groups.values()) {
-      if (items.length <= KEEP_DEPS_HASHES_PER_CRATE) continue;
-      items.sort((a, b) => b.mtimeMs - a.mtimeMs);
-      for (const item of items.slice(KEEP_DEPS_HASHES_PER_CRATE)) {
-        if (item.mtimeMs < cutIncr) candidates.push(item);
-      }
-    }
-    let removedAny = false;
-    for (const item of candidates) {
-      if (!dryRun && !(await forceRemove(item.path))) continue;
-      removedAny = true;
-      totals.incremental += 1;
-      totals.incrementalBytes += item.bytes;
-      pushItem(totals, {
-        kind: "deps",
-        action: dryRun ? "would-remove" : "removed",
-        path: item.path,
-        bytes: item.bytes,
-      });
-    }
-    if (removedAny && !dryRun) await restoreMtime(depsRoot, depsStat);
-  }
 }
 
 function result(
   dryRun: boolean,
   buildDirs: number,
-  totals: Totals,
+  totals: CargoReapTotals,
   aborted: string | null,
 ): ReaperCargoResult {
   return {
@@ -379,18 +308,12 @@ function result(
     incremental_bytes: totals.incrementalBytes,
     skipped_in_use: totals.skippedInUse,
     aborted_reason: aborted,
-    items: totals.items.slice(0, MAX_ITEMS),
+    items: totals.items.slice(0, MAX_CARGO_ITEMS),
   };
 }
 
-/**
- * Empties each build folder of the user's that nothing changed for fullDays, and removes
- * incremental sessions unchanged for incrementalDays in the rest. A folder is skipped whole
- * when a process holds a path in it (cwd, open file, mapping, executable; cargo holds its
- * `.cargo-lock` open while it builds), a service names a path in it, or it holds a mount point.
- */
 export async function reapCargo(options: CargoReapOptions): Promise<ReaperCargoResult> {
-  const totals: Totals = {
+  const totals: CargoReapTotals = {
     removed: 0,
     removedBytes: 0,
     incremental: 0,
@@ -403,11 +326,11 @@ export async function reapCargo(options: CargoReapOptions): Promise<ReaperCargoR
     await toolchainHomes(options.homeDir, options.env),
   );
   if (builds.length === 0) return result(options.dryRun, 0, totals, null);
-  const live = await (
+  const runProcessScan =
     options.processScan ??
     (() =>
-      scanProcessPaths({ uid: options.uid, platform: options.platform, includeMappings: true }))
-  )();
+      scanProcessPaths({ uid: options.uid, platform: options.platform, includeMappings: true }));
+  const live = await runProcessScan();
   if (!trustedScan(live)) {
     const reason = live === null ? "the live-process scan failed" : "read no process but this one";
     options.log(`Cargo: ${reason}; nothing removed.`);
@@ -419,6 +342,12 @@ export async function reapCargo(options: CargoReapOptions): Promise<ReaperCargoR
   );
   const cutFull = options.nowMs - (options.fullDays ?? CARGO_FULL_DAYS) * DAY_MS;
   const cutIncr = options.nowMs - (options.incrementalDays ?? CARGO_INCREMENTAL_DAYS) * DAY_MS;
+  const survivorsByDev = new Map<
+    number,
+    Array<{ readonly path: string; readonly blocks: number; readonly dryRunIncrBytes: number }>
+  >();
+  const dryRunFreedByDev = new Map<number, number>();
+
   for (const bd of builds) {
     const st = await lstatOrNull(bd);
     if (st === null || st.uid !== options.uid) continue;
@@ -431,41 +360,58 @@ export async function reapCargo(options: CargoReapOptions): Promise<ReaperCargoR
           : "";
     if (reason) {
       totals.skippedInUse += 1;
-      totals.items.push({ kind: "build-dir", action: "skipped", path: bd, reason });
+      pushCargoItem(totals, { kind: "build-dir", action: "skipped", path: bd, reason });
       continue;
     }
     if (await hasRecentEntry(bd, cutFull)) {
+      const beforeIncrBytes = totals.incrementalBytes;
       const profiles = await profileDirs(bd);
       await reapIncremental(profiles, cutIncr, options.dryRun, totals);
       await reapBuildScriptOutputs(profiles, cutIncr, options.dryRun, totals);
       await reapDepsArtifacts(profiles, cutIncr, options.dryRun, totals);
+      const dryRunIncrBytes = options.dryRun
+        ? Math.max(0, totals.incrementalBytes - beforeIncrBytes)
+        : 0;
+      if (dryRunIncrBytes > 0) {
+        dryRunFreedByDev.set(st.dev, (dryRunFreedByDev.get(st.dev) ?? 0) + dryRunIncrBytes);
+      }
+      const list = survivorsByDev.get(st.dev) ?? [];
+      list.push({ path: bd, blocks: st.blocks, dryRunIncrBytes });
+      survivorsByDev.set(st.dev, list);
       continue;
     }
-    const kept = await keptPaths(bd);
-    let keptBytes = st.blocks * 512;
-    for (const p of kept) keptBytes += ((await lstatOrNull(p))?.blocks ?? 0) * 512;
-    const bytes = Math.max(0, (await diskBytes(bd)) - keptBytes);
-    if (!options.dryRun) {
-      await emptyTree(bd, kept, await NodeFSP.realpath(bd));
-      if (!(await leftEntries(bd)).every((p) => kept.has(p))) {
-        totals.items.push({
-          kind: "build-dir",
-          action: "failed",
-          path: bd,
-          reason: "could not remove all of it",
-        });
-        continue;
-      }
-    }
-    totals.removed += 1;
-    totals.removedBytes += bytes;
-    totals.items.push({
-      kind: "build-dir",
-      action: options.dryRun ? "would-remove" : "removed",
-      path: bd,
-      bytes,
+    const freed = await emptyBuildDir({
+      bd,
+      rootBlocks: st.blocks,
+      totalBytes: await diskBytes(bd),
+      dryRun: options.dryRun,
+      totals,
     });
+    if (options.dryRun && freed !== null && freed > 0) {
+      dryRunFreedByDev.set(st.dev, (dryRunFreedByDev.get(st.dev) ?? 0) + freed);
+    }
   }
+
+  await reapUnderDiskPressure({
+    survivorsByDev,
+    dryRunFreedByDev,
+    nowMs: options.nowMs,
+    dryRun: options.dryRun,
+    log: options.log,
+    ...(options.pressureHighWaterPct !== undefined
+      ? { highWaterPct: options.pressureHighWaterPct }
+      : {}),
+    ...(options.pressureLowWaterPct !== undefined
+      ? { lowWaterPct: options.pressureLowWaterPct }
+      : {}),
+    ...(options.pressureMinIdleMs !== undefined ? { minIdleMs: options.pressureMinIdleMs } : {}),
+    ...(options.statFs !== undefined ? { statFs: options.statFs } : {}),
+    refreshProcessScan: runProcessScan,
+    totals,
+    surfaceIdleMtime,
+    emptyBuildDir,
+  });
+
   options.log(
     `Cargo${options.dryRun ? " (dry run)" : ""}: ${builds.length} build folders; ${totals.removed} emptied, ` +
       `${totals.incremental} stale artifacts removed, ${totals.skippedInUse} skipped in use`,
