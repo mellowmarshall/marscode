@@ -10842,11 +10842,7 @@
     ["provider"],
     "-Konfigurationsordner ein, mit dem dieses Konto angemeldet ist."
   ],
-  "ac6e291d0364e865": [
-    "Versionen konnten nicht geprüft werden (",
-    ["status"],
-    "). Versuch es erneut."
-  ],
+  "76129f2c60bc422e": "Dieser Server kann seinen Update-Feed nicht prüfen. Aktualisiere T3 Code auf diesem Gerät.",
   "fc230b458d2e6847": ["Kein ", ["channel"], "-Release gefunden."],
   "fd5639b545281ae6": "Es konnte nicht nach Updates gesucht werden.",
   "caa740edef55246a": "Zeitüberschreitung bei der Suche nach Updates. Versuch es erneut.",

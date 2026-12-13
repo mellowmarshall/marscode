@@ -9020,12 +9020,12 @@
   "8911e168161fd65e": "Desktop WSL state is unavailable.",
   "540fd44cfe628730": "Failed to load WSL state.",
   "857a246a038cdef7": "The project did not appear in the desktop app.",
+  "32fc030f2962f0cf": "Connect to this server to check releases.",
+  "f4c166a0311a0ac7": "This server cannot check its update feed. Update it before switching tracks.",
+  "768e3551a590da78": "Could not check this environment's update feed. Check the connection and try again.",
+  "86fc7cdafcf9b958": "Connect to a server to check releases.",
   "408c27891222a45e": [["organization"], " turned off product usage data."],
   "004b2b37fbbf025e": ["Managed by ", ["organization"], "."],
-  "32fc030f2962f0cf": "Connect to this server to check releases.",
-  "14cba9a2080ebbc9": "This server does not support registry lookups. Update it before switching tracks.",
-  "5d381e48fec89417": "Could not check this environment's npm registry. Check the connection and registry settings.",
-  "86fc7cdafcf9b958": "Connect to a server to check releases.",
   "b7aedb07ed89a954": "Could not tell whether this environment runs on this computer.",
   "6f0b47519a5e3916": "Port forwarding needs the desktop app.",
   "e92a5ec017519378": [
@@ -20494,10 +20494,10 @@
   "aa30e856573729b0": "Code blocks, diffs, file previews, and the terminal.",
   "08b028810a47dcf4": "Typography",
   "a1fdf30827883729": [["title"], " family"],
-  "f185179de4cad4e1": [
+  "b73e71faeb642764": [
     "Could not find the latest ",
     ["label"],
-    " release in this environment's npm registry."
+    " release in this environment's update feed."
   ],
   "6809d46f90948c8f": "Checking releases…",
   "9009d3dd5fa62bb6": ["Could not switch to ", ["label"]],

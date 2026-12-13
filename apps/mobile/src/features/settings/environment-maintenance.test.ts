@@ -1,9 +1,7 @@
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts";
-import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import { canMaintainEnvironment, findEnvironmentUpdate } from "./environment-maintenance";
-
-afterEach(() => vi.unstubAllGlobals());
 
 describe("environment maintenance access", () => {
   it("requires a connected authenticated session with operate permission", () => {
@@ -54,36 +52,38 @@ describe("environment maintenance access", () => {
 });
 
 describe("environment release checks", () => {
-  const signal = new AbortController().signal;
-  const feed = (...tags: ReadonlyArray<string>) =>
-    new Response(
-      `<feed><id>tag:github.com,2008:https://github.com/pingdotgg/t3code/releases</id>${tags
-        .map((tag) => `<entry><id>tag:github.com,2008:Repository/1/${tag}</id></entry>`)
-        .join("")}</feed>`,
-    );
+  const server = (serverVersion: string, releaseFeedLookup = true) => ({
+    serverVersion,
+    capabilities: releaseFeedLookup ? { releaseFeedLookup } : {},
+  });
 
-  it("keeps nightly and preview hosts on their channel without using the anonymous API quota", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (url: string) =>
-        url === "https://github.com/pingdotgg/t3code/releases.atom"
-          ? feed(
-              "desktop-preview",
-              "v1.0.0-preview.20260924.3",
-              "v1.0.0-nightly.20260924.2",
-              "v1.0.0",
-              "v1.0.0-nightly.20260923.1",
-            )
-          : new Response(null, { status: 403 }),
-      ),
-    );
-    expect(await findEnvironmentUpdate("1.0.0-nightly.20260923.1", signal)).toBe(
+  it("asks the server for the release its update feed offers on the server's track", async () => {
+    const specs: Array<string> = [];
+    const readFeedRelease = async (spec: "latest" | "nightly") => {
+      specs.push(spec);
+      return spec === "nightly" ? { version: "1.0.0-nightly.20260924.2" } : { version: "1.0.0" };
+    };
+    expect(await findEnvironmentUpdate(server("1.0.0-nightly.20260923.1"), readFeedRelease)).toBe(
       "1.0.0-nightly.20260924.2",
     );
-    expect(await findEnvironmentUpdate("1.0.0-nightly.20260924.2", signal)).toBeNull();
-    expect(await findEnvironmentUpdate("1.0.0-preview.20260923.1", signal)).toBe(
-      "1.0.0-preview.20260924.3",
+    expect(
+      await findEnvironmentUpdate(server("1.0.0-nightly.20260924.2"), readFeedRelease),
+    ).toBeNull();
+    expect(await findEnvironmentUpdate(server("0.9.0"), readFeedRelease)).toBe("1.0.0");
+    expect(specs).toEqual(["nightly", "nightly", "latest"]);
+  });
+
+  it("offers nothing the feed does not publish and never asks a server without a feed lookup", async () => {
+    const readFeedRelease = vi.fn(async () => null);
+    await expect(findEnvironmentUpdate(server("1.0.0"), readFeedRelease)).rejects.toThrow(
+      "No stable release was found.",
     );
-    expect(await findEnvironmentUpdate("1.0.0-preview.20260925.1", signal)).toBeNull();
+    await expect(
+      findEnvironmentUpdate(server("1.0.0-preview.20260923.1"), readFeedRelease),
+    ).rejects.toThrow("No preview release was found.");
+    await expect(
+      findEnvironmentUpdate(server("1.0.0-nightly.20260923.1", false), readFeedRelease),
+    ).rejects.toThrow("This server cannot check its update feed. Update T3 Code on that machine.");
+    expect(readFeedRelease).toHaveBeenCalledTimes(1);
   });
 });

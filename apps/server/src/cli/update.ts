@@ -1,15 +1,11 @@
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import {
-  CLI_RELEASE_BASE_URL_ENV,
   CLI_RELEASE_CHANNELS,
   cliReleaseIndexPageUrl,
   cliReleaseChannelOf,
   newestCliReleaseVersion,
-  releaseAssetUrl,
-  updateFeedFileName,
   type CliReleaseChannel,
 } from "@t3tools/shared/cliRelease";
-import { fromYaml } from "@t3tools/shared/schemaYaml";
 import * as Console from "effect/Console";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -23,6 +19,13 @@ import { HttpClient, HttpClientError, HttpClientRequest, HttpClientResponse } fr
 
 import packageJson from "../../package.json" with { type: "json" };
 import * as BootService from "../cloud/bootService.ts";
+import {
+  readFeedVersion,
+  resolveReleaseFeed,
+  unpublishedFeedChannelMessage,
+  unpublishedFeedVersionMessage,
+  type ReleaseFeed,
+} from "../cloud/feedRelease.ts";
 import {
   ensurePinnedRuntimeInstalled,
   findPosixLaunchers,
@@ -46,7 +49,7 @@ import {
 } from "../cloud/serviceProtocol.ts";
 import { runStagedServicePreflight } from "../cloud/servicePreflight.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
-import { managedUpdateMirror, managedUpdateRefusal } from "../policy/managedUpdates.ts";
+import { managedUpdateRefusal } from "../policy/managedUpdates.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import { isProcessAlive, readPersistedServerRuntimeState } from "../serverRuntimeState.ts";
 import { projectLocationFlags, resolveCliAuthConfig } from "./config.ts";
@@ -165,43 +168,21 @@ export const resolveNewestVersion = Effect.fn("cli.update.resolve_newest")(funct
   return yield* new CliUpdateError({ reason: `No published ${channel} release was found.` });
 });
 
-/** The version an update mirror's feed file for this platform offers on `channel`. */
-export const resolveMirrorVersion = Effect.fn("cli.update.resolve_mirror")(function* (
-  mirror: { readonly organization: string; readonly feedUrl: string },
+/** The version `feed` offers on `channel` for this machine. */
+export const resolveFeedVersion = Effect.fn("cli.update.resolve_feed")(function* (
+  feed: ReleaseFeed,
   channel: CliReleaseChannel,
 ) {
-  if (channel === "preview") {
-    return yield* new CliUpdateError({
-      reason: `${mirror.organization}'s update mirror has no preview builds.`,
-    });
+  const release =
+    channel === "preview"
+      ? null
+      : yield* readFeedVersion(feed, channel === "nightly" ? "nightly" : "latest").pipe(
+          Effect.mapError((error) => new CliUpdateError({ reason: error.reason, cause: error })),
+        );
+  if (release === null) {
+    return yield* new CliUpdateError({ reason: unpublishedFeedChannelMessage(feed, channel) });
   }
-  const httpClient = yield* HttpClient.HttpClient;
-  const fileName = updateFeedFileName(
-    channel === "nightly" ? "nightly" : "latest",
-    yield* HostProcess.Platform,
-    yield* HostProcess.Architecture,
-  );
-  const url = releaseAssetUrl(mirror.feedUrl, fileName);
-  // Not the URL, whose query can hold the mirror's access token.
-  const unreadable = new CliUpdateError({
-    reason: `Could not read ${fileName} from ${mirror.organization}'s update mirror.`,
-  });
-  const body = yield* httpClient.get(url).pipe(
-    Effect.flatMap(HttpClientResponse.filterStatusOk),
-    Effect.flatMap((response) => response.text),
-    Effect.mapError(() => unreadable),
-    Effect.timeoutOrElse({
-      duration: RELEASE_INDEX_TIMEOUT,
-      orElse: () => Effect.fail(unreadable),
-    }),
-  );
-  const { version } = yield* Schema.decodeEffect(
-    fromYaml(Schema.Struct({ version: Schema.String })),
-  )(body).pipe(Effect.mapError(() => unreadable));
-  if (!isExactServiceVersion(version) || cliReleaseChannelOf(version) !== channel) {
-    return yield* unreadable;
-  }
-  return version;
+  return release.version;
 });
 
 /**
@@ -460,7 +441,7 @@ export const runUpdate = Effect.fn("cli.update.run")(function* (input: {
   const httpClient = yield* HttpClient.HttpClient;
   const service = yield* BootService.BootService;
   const policy = yield* ManagedPolicy.ManagedPolicy;
-  const mirror = managedUpdateMirror(policy.document);
+  const feed = resolveReleaseFeed(policy.document, environment);
   const githubToken = resolveGithubToken(input.githubToken, environment);
 
   const currentVersion = packageJson.version;
@@ -488,9 +469,9 @@ export const runUpdate = Effect.fn("cli.update.run")(function* (input: {
   const targetVersion = yield* (
     input.requestedVersion !== undefined
       ? Effect.succeed(input.requestedVersion)
-      : mirror === undefined
+      : feed === undefined
         ? resolveNewestVersion(channel, githubToken, retryCommand)
-        : resolveMirrorVersion(mirror, channel)
+        : resolveFeedVersion(feed, channel)
   ).pipe(Effect.ensuring(Effect.sync(progress.finish)));
   const targetChannel = cliReleaseChannelOf(targetVersion);
 
@@ -593,8 +574,7 @@ export const runUpdate = Effect.fn("cli.update.run")(function* (input: {
     }
   }
 
-  const releaseBaseUrl =
-    mirror?.feedUrl ?? (environment[CLI_RELEASE_BASE_URL_ENV]?.trim() || undefined);
+  const releaseBaseUrl = feed?.feedUrl;
   const runtime = yield* ensurePinnedRuntimeInstalled({
     onProgress: progress.report,
     baseDir: input.baseDir,
@@ -607,7 +587,7 @@ export const runUpdate = Effect.fn("cli.update.run")(function* (input: {
     arch,
     releaseBaseUrl,
     githubToken: releaseBaseUrl === undefined ? githubToken : undefined,
-    requirePublishedRelease: mirror !== undefined,
+    requirePublishedRelease: feed !== undefined,
     validate: (runtime) =>
       runStagedServicePreflight({
         runner,
@@ -650,11 +630,9 @@ export const runUpdate = Effect.fn("cli.update.run")(function* (input: {
         ),
     ),
     Effect.catchIf(isUnpublishedRelease, () => {
-      if (mirror !== undefined) {
+      if (feed !== undefined) {
         return Effect.fail(
-          new CliUpdateError({
-            reason: `${mirror.organization}'s update mirror has no t3@${targetVersion} for this machine.`,
-          }),
+          new CliUpdateError({ reason: unpublishedFeedVersionMessage(feed, targetVersion) }),
         );
       }
       if (githubToken === undefined) {

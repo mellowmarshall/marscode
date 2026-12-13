@@ -1,12 +1,19 @@
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type {
+  EnvironmentId,
+  ExecutionEnvironmentCapabilities,
+  ServerNpmRelease,
+  ServerNpmReleaseInput,
+} from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { AsyncResult, Atom } from "effect/reactivity";
+import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { msg } from "gt-react-native";
 
 import { m } from "../../i18n/messages";
+import { appAtomRegistry } from "../../state/atom-registry";
+import { serverEnvironment } from "../../state/server";
 import { findEnvironmentUpdate } from "./environment-maintenance";
 
 export interface EnvironmentReleaseCheck {
@@ -31,18 +38,28 @@ const asError = (cause: unknown) =>
     cause,
   });
 
+export interface EnvironmentReleaseSource {
+  readonly readServer: () => Promise<{
+    readonly serverVersion: string;
+    readonly capabilities: Pick<ExecutionEnvironmentCapabilities, "releaseFeedLookup">;
+  }>;
+  readonly readFeedRelease: (
+    spec: ServerNpmReleaseInput["spec"],
+  ) => Promise<ServerNpmRelease | null>;
+}
+
 /**
- * Looks up the newest T3 Code release for one environment. The atom is not
- * kept alive, so leaving the screen interrupts the lookup and aborts its fetch.
- * The argument reads the server version, which an outdated server only
- * reports through a separate description request.
+ * Asks one environment's server for the newest release its update feed offers. The atom is not
+ * kept alive, so leaving the screen interrupts the lookup. An outdated server only reports its
+ * version and capabilities through a separate description request.
  */
 export const environmentReleaseCheckAtom = Atom.family((environmentId: EnvironmentId) =>
-  Atom.fn((readServerVersion: () => Promise<string>) =>
+  Atom.fn((source: EnvironmentReleaseSource) =>
     Effect.gen(function* () {
-      const fromVersion = yield* Effect.tryPromise({ try: readServerVersion, catch: asError });
+      const server = yield* Effect.tryPromise({ try: source.readServer, catch: asError });
+      const fromVersion = server.serverVersion;
       const targetVersion = yield* Effect.tryPromise({
-        try: (signal) => findEnvironmentUpdate(fromVersion, signal),
+        try: () => findEnvironmentUpdate(server, source.readFeedRelease),
         catch: asError,
       }).pipe(
         Effect.timeoutOrElse({
@@ -59,6 +76,16 @@ export const environmentReleaseCheckAtom = Atom.family((environmentId: Environme
     }),
   ).pipe(Atom.withLabel(`mobile:environment-release-check:${environmentId}`)),
 );
+
+export const readConnectedFeedRelease =
+  (environmentId: EnvironmentId) => (spec: ServerNpmReleaseInput["spec"]) =>
+    Effect.runPromise(
+      AtomRegistry.getResult(
+        appAtomRegistry,
+        serverEnvironment.npmRelease({ environmentId, input: { spec } }),
+        { suspendOnWaiting: true },
+      ),
+    );
 
 export function releaseCheckValue(
   result: AsyncResult.AsyncResult<EnvironmentReleaseCheck, Error>,

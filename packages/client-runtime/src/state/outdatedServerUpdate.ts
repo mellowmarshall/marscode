@@ -1,4 +1,8 @@
-import type { EnvironmentId, ServerSelfUpdateInput } from "@t3tools/contracts";
+import type {
+  EnvironmentId,
+  ServerNpmReleaseInput,
+  ServerSelfUpdateInput,
+} from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -6,6 +10,7 @@ import type * as HttpClient from "effect/http/HttpClient";
 import type { Atom } from "effect/reactivity";
 import type * as Socket from "effect/socket/Socket";
 
+import { lookUpOutdatedHostRelease } from "../connection/outdatedHostRelease.ts";
 import { describeOutdatedHost, updateOutdatedHost } from "../connection/outdatedHostUpdate.ts";
 import type * as ConnectionResolver from "../connection/resolver.ts";
 import type * as EnvironmentRegistry from "../connection/registry.ts";
@@ -30,6 +35,26 @@ export function createOutdatedServerDescriptionCommand<E>(
     label: "environment-data:server:describe-outdated-server",
     execute: (environmentId: EnvironmentId) =>
       describeOutdatedHost(environmentId).pipe(Effect.timeout("20 seconds")),
+  });
+}
+
+export function createOutdatedServerReleaseCommand<E>(
+  runtime: Atom.AtomRuntime<
+    | EnvironmentRegistry.EnvironmentRegistry
+    | ConnectionResolver.ConnectionResolver
+    | Socket.WebSocketConstructor,
+    E
+  >,
+) {
+  return createRuntimeCommand(runtime, {
+    label: "environment-data:server:outdated-server-release",
+    execute: (target: {
+      readonly environmentId: EnvironmentId;
+      readonly input: ServerNpmReleaseInput;
+    }) =>
+      lookUpOutdatedHostRelease(target.environmentId, target.input).pipe(
+        Effect.timeout("20 seconds"),
+      ),
   });
 }
 

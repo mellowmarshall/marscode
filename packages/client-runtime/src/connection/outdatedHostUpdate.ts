@@ -10,7 +10,6 @@ import {
 } from "@t3tools/contracts";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
-import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Schedule from "effect/Schedule";
@@ -18,12 +17,8 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as HttpClient from "effect/http/HttpClient";
-import * as RpcClient from "effect/rpc/RpcClient";
-import * as RpcSerialization from "effect/rpc/RpcSerialization";
-import * as Socket from "effect/socket/Socket";
 
 import { fetchRemoteEnvironmentDescriptor } from "../environment/descriptor.ts";
-import { makeWsRpcProtocolClient, PING_TIMEOUT } from "../rpc/protocol.ts";
 import {
   isLegacyUpdateHandoffLoss,
   localizeServerSelfUpdateError,
@@ -31,6 +26,7 @@ import {
 } from "../state/server.ts";
 import * as RelayEnvironmentDiscovery from "../relay/discovery.ts";
 import * as ConnectionResolver from "./resolver.ts";
+import { openOutdatedHostClient } from "./outdatedHostSocket.ts";
 import * as EnvironmentRegistry from "./registry.ts";
 import {
   connectionRoutes,
@@ -42,7 +38,6 @@ import {
 
 // A v1 host restarting into v2 runs migrations before its descriptor answers again.
 const OUTDATED_HOST_RESTART_TIMEOUT = Duration.minutes(4);
-const SOCKET_OPEN_TIMEOUT = "15 seconds";
 
 export class OutdatedHostUpdateError extends Schema.TaggedError<OutdatedHostUpdateError>()(
   "OutdatedHostUpdateError",
@@ -55,7 +50,7 @@ export class OutdatedHostUpdateError extends Schema.TaggedError<OutdatedHostUpda
 
 export type OutdatedHostUpdateStage = "downloading" | "installing" | "resuming";
 
-const reachOutdatedHost = Effect.fn("clientRuntime.connection.reachOutdatedHost")(function* (
+export const reachOutdatedHost = Effect.fn("clientRuntime.connection.reachOutdatedHost")(function* (
   environmentId: EnvironmentId,
 ) {
   const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
@@ -74,11 +69,6 @@ const reachOutdatedHost = Effect.fn("clientRuntime.connection.reachOutdatedHost"
 export const describeOutdatedHost = (environmentId: EnvironmentId) =>
   reachOutdatedHost(environmentId).pipe(Effect.map(({ descriptor }) => descriptor));
 
-/**
- * The normal session refuses to open against such a host, so this opens a bare
- * socket and calls only the self-update RPCs, whose wire shape has not changed
- * across protocol versions.
- */
 export const updateOutdatedHost = Effect.fn("clientRuntime.connection.updateOutdatedHost")(
   function* (
     environmentId: EnvironmentId,
@@ -86,7 +76,6 @@ export const updateOutdatedHost = Effect.fn("clientRuntime.connection.updateOutd
     onStage: (stage: OutdatedHostUpdateStage) => Effect.Effect<void>,
   ) {
     const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
-    const webSocketConstructor = yield* Socket.WebSocketConstructor;
     const httpClient = yield* HttpClient.HttpClient;
     const { entry, prepared, descriptor } = yield* reachOutdatedHost(environmentId);
     // Discovery still holds the old relay descriptor and would re-block the
@@ -122,29 +111,7 @@ export const updateOutdatedHost = Effect.fn("clientRuntime.connection.updateOutd
 
     const result = yield* Effect.scoped(
       Effect.gen(function* () {
-        const protocolContext = yield* Layer.build(
-          Layer.effect(
-            RpcClient.Protocol,
-            RpcClient.makeProtocolSocket({
-              pingTimeout: PING_TIMEOUT,
-              retryTransientErrors: false,
-              retryPolicy: Schedule.recurs(0),
-            }),
-          ).pipe(
-            Layer.provide(
-              Layer.mergeAll(
-                Socket.layerWebSocket(prepared.socketUrl, {
-                  openTimeout: SOCKET_OPEN_TIMEOUT,
-                  ...(prepared.socketHeaders ? { headers: prepared.socketHeaders } : {}),
-                }).pipe(
-                  Layer.provide(Layer.succeed(Socket.WebSocketConstructor, webSocketConstructor)),
-                ),
-                RpcSerialization.layerJson,
-              ),
-            ),
-          ),
-        );
-        const client = yield* makeWsRpcProtocolClient.pipe(Effect.provide(protocolContext));
+        const client = yield* openOutdatedHostClient(prepared);
 
         let updateResult: ServerSelfUpdateResult;
         if (capabilities.serverSelfUpdateProgress === true) {

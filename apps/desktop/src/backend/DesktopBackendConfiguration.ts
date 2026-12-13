@@ -8,6 +8,7 @@ import {
   isValidDesktopReadinessProof,
 } from "@t3tools/shared/desktopReadinessProof";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { CLI_RELEASE_BASE_URL_ENV } from "@t3tools/shared/cliRelease";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -30,6 +31,7 @@ import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 import * as DesktopState from "../app/DesktopState.ts";
 import * as DesktopServerExposure from "./DesktopServerExposure.ts";
 import * as DesktopShellEnvironment from "../shell/DesktopShellEnvironment.ts";
+import { genericFeedUrl, readAppUpdateYml } from "../updates/appUpdateYml.ts";
 import * as DesktopAppSettings from "../settings/DesktopAppSettings.ts";
 import * as DesktopWslEnvironment from "../wsl/DesktopWslEnvironment.ts";
 import * as DesktopWslServerTree from "../wsl/DesktopWslServerTree.ts";
@@ -548,6 +550,7 @@ const resolvePrimaryStartConfig = Effect.fn("desktop.backendConfiguration.resolv
       readonly cliPath: Option.Option<string>;
       readonly shellEnvironmentPrepared: boolean;
       readonly desktopAppUpdate: boolean;
+      readonly releaseFeedUrl: string | undefined;
     },
   ): Effect.fn.Return<
     DesktopBackendManager.DesktopBackendStartConfig,
@@ -602,6 +605,9 @@ const resolvePrimaryStartConfig = Effect.fn("desktop.backendConfiguration.resolv
         T3CODE_DESKTOP_SHELL_DISCOVERY_PENDING: "1",
         T3CODE_CLI_PATH: Option.getOrUndefined(input.cliPath),
         [DESKTOP_HOST_SCOPE_ENV]: input.hostScope,
+        ...(input.releaseFeedUrl === undefined
+          ? {}
+          : { [CLI_RELEASE_BASE_URL_ENV]: input.releaseFeedUrl }),
       },
       extendEnv: true,
       bootstrap,
@@ -624,6 +630,7 @@ const resolveWslStartConfig = Effect.fn("desktop.backendConfiguration.resolveWsl
     readonly distro: string | null;
     readonly readiness: LaunchReadiness;
     readonly hostTailscaleServe?: DesktopBackendManager.DesktopBackendStartConfig["hostTailscaleServe"];
+    readonly releaseFeedUrl: string | undefined;
   },
 ): Effect.fn.Return<
   DesktopBackendManager.DesktopBackendStartConfig,
@@ -714,6 +721,11 @@ const resolveWslStartConfig = Effect.fn("desktop.backendConfiguration.resolveWsl
       forwardedEnv[name] = value;
       forwardedEnvNames.push(name);
     }
+  }
+  const releaseBaseUrl = env[CLI_RELEASE_BASE_URL_ENV]?.trim() || input.releaseFeedUrl;
+  if (releaseBaseUrl !== undefined) {
+    forwardedEnv[CLI_RELEASE_BASE_URL_ENV] = releaseBaseUrl;
+    forwardedEnvNames.push(CLI_RELEASE_BASE_URL_ENV);
   }
 
   const parentEnvWithoutT3Home: Record<string, string | undefined> = {};
@@ -870,6 +882,15 @@ export const make = Effect.gen(function* () {
     } satisfies SharedBootstrapInput;
   });
 
+  const releaseFeedUrl = Effect.gen(function* () {
+    if ((yield* HostProcess.Environment)[CLI_RELEASE_BASE_URL_ENV]?.trim()) return undefined;
+    return genericFeedUrl(
+      yield* readAppUpdateYml(environment.appUpdateYmlPath).pipe(
+        Effect.provideService(FileSystem.FileSystem, fileSystem),
+      ),
+    );
+  });
+
   const buildWslPrimaryConfig = Effect.gen(function* () {
     const backendExposure = yield* serverExposure.backendConfig;
     const persistedSettings = yield* settings.get;
@@ -880,6 +901,7 @@ export const make = Effect.gen(function* () {
       port: backendExposure.port,
       distro: persistedSettings.wslDistro,
       readiness: yield* makeLaunchReadiness,
+      releaseFeedUrl: yield* releaseFeedUrl,
       hostTailscaleServe: {
         tailscaleServeEnabled: backendExposure.tailscaleServeEnabled,
         tailscaleServePort: backendExposure.tailscaleServePort,
@@ -914,6 +936,7 @@ export const make = Effect.gen(function* () {
       cliPath,
       shellEnvironmentPrepared,
       desktopAppUpdate: yield* Ref.get(desktopState.canInstallUpdates),
+      releaseFeedUrl: yield* releaseFeedUrl,
     }).pipe(
       Effect.provideService(DesktopEnvironment.DesktopEnvironment, environment),
       Effect.provideService(DesktopServerExposure.DesktopServerExposure, serverExposure),
@@ -962,7 +985,12 @@ export const make = Effect.gen(function* () {
       function* (input) {
         const shared = yield* sharedInputs;
         const readiness = yield* makeLaunchReadiness;
-        return yield* resolveWslStartConfig({ ...shared, ...input, readiness }).pipe(
+        return yield* resolveWslStartConfig({
+          ...shared,
+          ...input,
+          readiness,
+          releaseFeedUrl: yield* releaseFeedUrl,
+        }).pipe(
           Effect.provideService(DesktopEnvironment.DesktopEnvironment, environment),
           Effect.provideService(DesktopWslEnvironment.DesktopWslEnvironment, wslEnvironment),
           Effect.provideService(DesktopWslServerTree.DesktopWslServerTree, wslServerTree),

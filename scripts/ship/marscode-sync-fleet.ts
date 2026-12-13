@@ -6,6 +6,7 @@ import * as NodeFS from "node:fs";
 
 import {
   ensureLinuxServerArchive,
+  readDatabaseMigrationAtSha,
   readDesktopVersionAtSha,
   utcDate,
   utcSecondsOfDay,
@@ -317,6 +318,11 @@ export function deployMacAppHost(input: {
       keepReleases: input.updateFeed.keepReleases,
       dataRoot: input.dataRoot ?? input.cwd,
       headSha: input.headSha,
+      databaseMigration: readDatabaseMigrationAtSha({
+        primary: input.cwd,
+        headSha: input.headSha,
+        runner,
+      }),
       announcement,
       cwd: input.cwd,
       env: input.env,

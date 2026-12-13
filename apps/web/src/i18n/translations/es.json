@@ -9163,12 +9163,12 @@
   "8911e168161fd65e": "El estado de WSL del escritorio no está disponible.",
   "540fd44cfe628730": "No se pudo cargar el estado de WSL.",
   "857a246a038cdef7": "El proyecto no apareció en la app de escritorio.",
+  "32fc030f2962f0cf": "Conéctate a este servidor para comprobar las versiones.",
+  "f4c166a0311a0ac7": "Este servidor no puede consultar su feed de actualizaciones. Actualízalo antes de cambiar de canal.",
+  "768e3551a590da78": "No se pudo consultar el feed de actualizaciones de este entorno. Revisa la conexión e inténtalo de nuevo.",
+  "86fc7cdafcf9b958": "Conéctate a un servidor para comprobar las versiones.",
   "408c27891222a45e": [["organization"], " desactivó los datos de uso del producto."],
   "004b2b37fbbf025e": ["Gestionado por ", ["organization"], "."],
-  "32fc030f2962f0cf": "Conéctate a este servidor para comprobar las versiones.",
-  "14cba9a2080ebbc9": "Este servidor no permite consultas al registro. Actualízalo antes de cambiar de canal.",
-  "5d381e48fec89417": "No se pudo comprobar el registro npm de este entorno. Revisa la conexión y los ajustes del registro.",
-  "86fc7cdafcf9b958": "Conéctate a un servidor para comprobar las versiones.",
   "b7aedb07ed89a954": "No se pudo saber si este entorno se ejecuta en este equipo.",
   "6f0b47519a5e3916": "El reenvío de puertos necesita la app de escritorio.",
   "e92a5ec017519378": [
@@ -20723,10 +20723,10 @@
   "aa30e856573729b0": "Bloques de código, diffs, vistas previas de archivos y la terminal.",
   "08b028810a47dcf4": "Tipografía",
   "a1fdf30827883729": ["Familia de ", ["title"]],
-  "f185179de4cad4e1": [
-    "No se encontró la última versión de ",
+  "b73e71faeb642764": [
+    "No se encontró la versión más reciente de ",
     ["label"],
-    " en el registro npm de este entorno."
+    " en el feed de actualizaciones de este entorno."
   ],
   "6809d46f90948c8f": "Comprobando versiones…",
   "9009d3dd5fa62bb6": ["No se pudo cambiar a ", ["label"]],

@@ -27,6 +27,37 @@ export function utcSecondsOfDay(): number {
   return now.getUTCHours() * 3600 + now.getUTCMinutes() * 60 + now.getUTCSeconds() + 1;
 }
 
+export function readDatabaseMigrationAtSha(input: {
+  readonly primary: string;
+  readonly headSha: string;
+  readonly runner: CommandRunner;
+}): number {
+  const listed = input.runner.runCmd(
+    "git",
+    [
+      "-C",
+      input.primary,
+      "ls-tree",
+      "--name-only",
+      assertValidSha(input.headSha),
+      "--",
+      "apps/server/src/persistence/Migrations/",
+    ],
+    { cwd: input.primary },
+  );
+  const ids =
+    listed.status === 0
+      ? listed.stdout.split("\n").flatMap((line) => {
+          const id = /\/(\d+)_\w+\.ts$/.exec(line.trim())?.[1];
+          return id === undefined ? [] : [Number(id)];
+        })
+      : [];
+  if (ids.length === 0) {
+    throw new Error(`marscode-sync: no server migrations found at ${input.headSha.slice(0, 10)}`);
+  }
+  return Math.max(...ids);
+}
+
 export function readDesktopVersionAtSha(input: {
   readonly primary: string;
   readonly worktree: string;

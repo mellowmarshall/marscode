@@ -1,13 +1,13 @@
 import * as NodeAssert from "node:assert/strict";
 
-import { EnvironmentId, ServerConfig } from "@t3tools/contracts";
+import { EnvironmentId, ServerConfig, ServerNpmReleaseError } from "@t3tools/contracts";
 import { expect, it } from "@effect/vitest";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { vi } from "vite-plus/test";
 
-import { npmReleaseAtom } from "./npmRelease";
+import { feedReleaseAtom } from "./feedRelease";
 import { primaryEnvironmentIdAtom } from "./primaryEnvironment";
 import { serverEnvironment } from "./server";
 
@@ -35,7 +35,7 @@ const configFor = (environmentId: EnvironmentId | null, supported = true) =>
       serverVersion: version,
       capabilities: {
         repositoryIdentity: true,
-        ...(supported ? { npmReleaseLookup: true } : {}),
+        ...(supported ? { releaseFeedLookup: true } : {}),
       },
     },
     auth: {
@@ -77,7 +77,7 @@ it.effect(
         ),
       );
       const registry = AtomRegistry.make();
-      const release = npmReleaseAtom("nightly");
+      const release = feedReleaseAtom("nightly");
       NodeAssert.ok(
         Atom.isWritable<EnvironmentId | null, EnvironmentId | null>(primaryEnvironmentIdAtom),
         "Expected the mocked primary environment atom to be writable.",
@@ -103,4 +103,31 @@ it.effect(
         registry.dispose();
       }
     }),
+);
+
+it.effect("refuses a server that cannot read its update feed", () =>
+  Effect.gen(function* () {
+    const query = setup(false);
+    const registry = AtomRegistry.make();
+    const release = feedReleaseAtom("nightly");
+    NodeAssert.ok(
+      Atom.isWritable<EnvironmentId | null, EnvironmentId | null>(primaryEnvironmentIdAtom),
+      "Expected the mocked primary environment atom to be writable.",
+    );
+    registry.set(primaryEnvironmentIdAtom, first);
+    const unmount = registry.mount(release);
+    try {
+      const error = yield* AtomRegistry.getResult(registry, release, {
+        suspendOnWaiting: true,
+      }).pipe(Effect.flip);
+      expect(error).toBeInstanceOf(ServerNpmReleaseError);
+      expect(error.message).toBe(
+        "This server cannot check its update feed. Update it before switching tracks.",
+      );
+      expect(query).not.toHaveBeenCalled();
+    } finally {
+      unmount();
+      registry.dispose();
+    }
+  }),
 );

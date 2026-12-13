@@ -5,6 +5,7 @@ import * as NodePath from "node:path";
 
 import {
   ensureLinuxServerArchive,
+  readDatabaseMigrationAtSha,
   readDesktopVersionAtSha,
   utcDate,
   utcSecondsOfDay,
@@ -115,6 +116,11 @@ export function runUpdateFeedSync(input: {
       sha,
       desktopOutputDir,
       cliArchivePath: artifact.archivePath,
+      databaseMigration: readDatabaseMigrationAtSha({
+        primary: input.primary,
+        headSha: sha,
+        runner: input.runner,
+      }),
       keepReleases: input.updateFeed.keepReleases,
       skipVersionProbe: input.skipVersionProbe,
     });

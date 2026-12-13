@@ -10,6 +10,7 @@ import { View } from "react-native";
 import { AppText as Text } from "../../components/ui/AppText";
 import * as Dialog from "../../components/ui/Dialog";
 import {
+  checkOutdatedServerRelease,
   describeOutdatedServer,
   serverEnvironment,
   updateOutdatedServer,
@@ -34,6 +35,7 @@ export function OutdatedServerUpdateSection({
   const messages = useMessages();
   const describe = useAtomCommand(describeOutdatedServer, { reportFailure: false });
   const update = useAtomCommand(updateOutdatedServer, { reportFailure: false });
+  const readRelease = useAtomCommand(checkOutdatedServerRelease, { reportFailure: false });
   const state = useAtomValue(serverEnvironment.updateStateAtom(environmentId));
   const [checkResult, startCheck] = useAtom(environmentReleaseCheckAtom(environmentId));
   const release = releaseCheckValue(checkResult);
@@ -46,10 +48,17 @@ export function OutdatedServerUpdateSection({
   function check() {
     if (busy) return;
     setCheckErrorDismissed(false);
-    startCheck(async () => {
-      const description = await describe(environmentId);
-      if (AsyncResult.isFailure(description)) throw squashAtomCommandFailure(description);
-      return description.value.serverVersion;
+    startCheck({
+      readServer: async () => {
+        const description = await describe(environmentId);
+        if (AsyncResult.isFailure(description)) throw squashAtomCommandFailure(description);
+        return description.value;
+      },
+      readFeedRelease: async (spec) => {
+        const release = await readRelease({ environmentId, input: { spec } });
+        if (AsyncResult.isFailure(release)) throw squashAtomCommandFailure(release);
+        return release.value;
+      },
     });
   }
 

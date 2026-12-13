@@ -856,6 +856,79 @@ describe("DesktopBackendConfiguration", () => {
     }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 
+  it.effect(
+    "gives local and WSL backends this app's generic update feed as their release feed",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "t3-desktop-backend-release-feed-",
+        });
+        const resourcesPath = path.join(baseDir, "resources");
+        yield* fileSystem.makeDirectory(resourcesPath, { recursive: true });
+
+        const releaseFeedFor = (appUpdateYml: string, env: Record<string, string>) =>
+          Effect.gen(function* () {
+            yield* fileSystem.writeFileString(
+              path.join(resourcesPath, "app-update.yml"),
+              appUpdateYml,
+            );
+            const configuration = yield* DesktopBackendConfiguration.DesktopBackendConfiguration;
+            const primary = yield* configuration.resolvePrimary;
+            const wsl = yield* configuration.resolveWsl({ port: 5050, distro: null });
+            return {
+              primary: primary.env.T3CODE_RELEASE_BASE_URL,
+              wsl: wsl.env.T3CODE_RELEASE_BASE_URL,
+              wslForwarded: (wsl.env.WSLENV ?? "").split(":").includes("T3CODE_RELEASE_BASE_URL"),
+            };
+          }).pipe(
+            Effect.provide(
+              layerBackendConfiguration().pipe(
+                Layer.provideMerge(layerServerExposure),
+                Layer.provideMerge(DesktopAppSettings.layerTest()),
+                Layer.provideMerge(DesktopWslServerTree.layerTest()),
+                Layer.provideMerge(
+                  DesktopWslEnvironment.layerTest({
+                    isAvailable: true,
+                    windowsToWslPath: () => Option.some("/mnt/c/repo/apps/server/src/index.ts"),
+                    getDistroIp: () => Option.some("172.27.0.99"),
+                  }),
+                ),
+                Layer.provideMerge(
+                  layerEnvironment(baseDir, {
+                    appPath: `${resourcesPath}/app.asar`,
+                    isPackaged: true,
+                    platform: "linux",
+                    resourcesPath,
+                  }),
+                ),
+              ),
+            ),
+            Effect.provideService(HostProcess.Environment, env),
+          );
+
+        const generic =
+          "provider: generic\nurl: https://feed.example.com/t3code\nchannel: nightly\nupdaterCacheDirName: t3code-updater\n";
+        assert.deepEqual(yield* releaseFeedFor(generic, {}), {
+          primary: "https://feed.example.com/t3code",
+          wsl: "https://feed.example.com/t3code",
+          wslForwarded: true,
+        });
+        assert.deepEqual(
+          yield* releaseFeedFor(generic, { T3CODE_RELEASE_BASE_URL: "https://mirror.example.com" }),
+          { primary: undefined, wsl: "https://mirror.example.com", wslForwarded: true },
+        );
+        assert.deepEqual(
+          yield* releaseFeedFor(
+            "owner: pingdotgg\nrepo: t3code\nprovider: github\nupdaterCacheDirName: t3code-updater\n",
+            {},
+          ),
+          { primary: undefined, wsl: undefined, wslForwarded: false },
+        );
+      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
   it("resolvePrimaryLabel is runSync-safe against the real WSL availability probe", async () => {
     // oxlint-disable-next-line t3code/no-manual-effect-runtime-in-tests -- This test intentionally replicates the sync IPC handler's runSync path to catch a regression to async-only resolution; it.effect would mask it.
     const runtime = ManagedRuntime.make(

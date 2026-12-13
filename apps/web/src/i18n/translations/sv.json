@@ -9119,12 +9119,12 @@
   "8911e168161fd65e": "Skrivbordsappens WSL-status är inte tillgänglig.",
   "540fd44cfe628730": "Det gick inte att läsa in WSL-statusen.",
   "857a246a038cdef7": "Projektet visades inte i skrivbordsappen.",
+  "32fc030f2962f0cf": "Anslut till den här servern för att söka efter versioner.",
+  "f4c166a0311a0ac7": "Den här servern kan inte kontrollera sitt uppdateringsflöde. Uppdatera den innan du byter spår.",
+  "768e3551a590da78": "Det gick inte att kontrollera den här miljöns uppdateringsflöde. Kontrollera anslutningen och försök igen.",
+  "86fc7cdafcf9b958": "Anslut till en server för att söka efter versioner.",
   "408c27891222a45e": [["organization"], " har stängt av produktanvändningsdata."],
   "004b2b37fbbf025e": ["Hanteras av ", ["organization"], "."],
-  "32fc030f2962f0cf": "Anslut till den här servern för att söka efter versioner.",
-  "14cba9a2080ebbc9": "Den här servern stöder inte registeruppslag. Uppdatera den innan du byter spår.",
-  "5d381e48fec89417": "Kunde inte kontrollera den här miljöns npm-register. Kontrollera anslutningen och registerinställningarna.",
-  "86fc7cdafcf9b958": "Anslut till en server för att söka efter versioner.",
   "b7aedb07ed89a954": "Det gick inte att avgöra om den här miljön körs på den här datorn.",
   "6f0b47519a5e3916": "Portvidarebefordring kräver skrivbordsappen.",
   "e92a5ec017519378": [
@@ -20632,10 +20632,10 @@
   "aa30e856573729b0": "Kodblock, diffar, förhandsvisningar av filer och terminalen.",
   "08b028810a47dcf4": "Typografi",
   "a1fdf30827883729": ["Teckensnittsfamilj för ", ["title"]],
-  "f185179de4cad4e1": [
-    "Kunde inte hitta den senaste versionen av ",
+  "b73e71faeb642764": [
+    "Det gick inte att hitta den senaste ",
     ["label"],
-    " i miljöns npm-register."
+    "-versionen i den här miljöns uppdateringsflöde."
   ],
   "6809d46f90948c8f": "Kontrollerar versioner…",
   "9009d3dd5fa62bb6": ["Kunde inte byta till ", ["label"]],

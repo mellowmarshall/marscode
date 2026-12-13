@@ -10871,7 +10871,7 @@
     ["provider"],
     " avec lequel ce compte est connecté."
   ],
-  "ac6e291d0364e865": ["Impossible de vérifier les versions (", ["status"], "). Réessayez."],
+  "76129f2c60bc422e": "Ce serveur ne peut pas consulter son flux de mises à jour. Mets à jour T3 Code sur cette machine.",
   "fc230b458d2e6847": ["Aucune version ", ["channel"], " trouvée."],
   "fd5639b545281ae6": "Impossible de rechercher des mises à jour.",
   "caa740edef55246a": "La recherche de mises à jour a expiré. Réessayez.",

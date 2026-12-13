@@ -18,6 +18,7 @@ import { resolveDirectBearerWebSocketConnection } from "../authorization/remote.
 import type { ConnectionCatalogEntry } from "./catalog.ts";
 import { orchestrationProtocolCompatibilityError } from "./compatibility.ts";
 import { PrimaryConnectionTarget } from "./model.ts";
+import { lookUpOutdatedHostRelease } from "./outdatedHostRelease.ts";
 import { updateOutdatedHost } from "./outdatedHostUpdate.ts";
 import * as EnvironmentRegistry from "./registry.ts";
 import * as ConnectionResolver from "./resolver.ts";
@@ -88,6 +89,19 @@ class OutdatedHostSocket {
     const message = decodeJson(data);
     if (!isRpcRequest(message)) return;
     this.requests.push(message);
+    if (message.tag === WS_METHODS.serverGetNpmRelease) {
+      queueMicrotask(() =>
+        this.emit({
+          type: "message",
+          data: encodeJson({
+            _tag: "Exit",
+            requestId: message.id,
+            exit: { _tag: "Success", value: { version: "0.0.46-nightly.20261213.7" } },
+          }),
+        }),
+      );
+      return;
+    }
     if (message.tag === WS_METHODS.serverUpdateServerWithProgress) {
       this.onUpdate();
       queueMicrotask(() =>
@@ -342,6 +356,68 @@ describe("updateOutdatedHost", () => {
       expect(stages).toEqual(["downloading", "resuming"]);
       expect(result.targetVersion).toBe("0.0.46");
       expect(calls).toEqual(["compatibility:clear"]);
+    }),
+  );
+
+  it.effect("asks an outdated host for its update feed's release over a bare socket", () =>
+    Effect.gen(function* () {
+      const sockets: Array<OutdatedHostSocket> = [];
+      const entries = yield* SubscriptionRef.make<
+        ReadonlyMap<EnvironmentId, ConnectionCatalogEntry>
+      >(
+        new Map([
+          [
+            TARGET.environmentId,
+            {
+              target: TARGET,
+              profile: Option.none(),
+              enabled: true,
+              unsupportedReason: "",
+              serverUpdateRequired: true,
+            },
+          ],
+        ]),
+      );
+      const registry = EnvironmentRegistry.EnvironmentRegistry.of({
+        entries,
+      } as unknown as EnvironmentRegistry.EnvironmentRegistry["Service"]);
+      const resolver = ConnectionResolver.ConnectionResolver.of({
+        prepare: () => Effect.die(new Error("The lookup must bypass the protocol gate.")),
+        prepareForUpdate: () =>
+          Effect.succeed({
+            descriptor: descriptor(undefined, "0.0.45-nightly.20261201.1"),
+            prepared: {
+              environmentId: TARGET.environmentId,
+              label: TARGET.label,
+              httpBaseUrl: TARGET.httpBaseUrl,
+              socketUrl: "wss://build.example.test/ws?wsTicket=ticket",
+              httpAuthorization: null,
+              target: TARGET,
+            },
+          }),
+      });
+
+      const release = yield* lookUpOutdatedHostRelease(TARGET.environmentId, {
+        spec: "nightly",
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            Layer.succeed(EnvironmentRegistry.EnvironmentRegistry, registry),
+            Layer.succeed(ConnectionResolver.ConnectionResolver, resolver),
+            Layer.succeed(Socket.WebSocketConstructor, (url) => {
+              const socket = new OutdatedHostSocket(url, () => {});
+              sockets.push(socket);
+              return socket as unknown as globalThis.WebSocket;
+            }),
+          ),
+        ),
+      );
+
+      expect(release).toEqual({ version: "0.0.46-nightly.20261213.7" });
+      expect(sockets[0]?.url).not.toContain("orchestrationProtocol");
+      expect(sockets[0]?.requests.map((request) => [request.tag, request.payload])).toEqual([
+        [WS_METHODS.serverGetNpmRelease, { spec: "nightly" }],
+      ]);
     }),
   );
 });

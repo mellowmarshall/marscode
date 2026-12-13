@@ -64,8 +64,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")("installer chan
               T3CODE_CHANNEL: channel,
               T3CODE_HOME: NodePath.join(root, "home"),
               T3CODE_INSTALL_BIN_DIR: NodePath.join(root, "bin"),
-              // A wrong version must fail here instead of downloading a real release.
-              T3CODE_RELEASE_BASE_URL: origin,
+              T3CODE_RELEASE_BASE_URL: "",
             },
             stdio: ["ignore", "pipe", "pipe"],
           });
@@ -78,6 +77,75 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")("installer chan
       );
       expect(code, output).toBe(0);
       expect(output).toContain(`Installed T3 Code ${version}`);
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await NodeFSP.rm(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")("installer feed lookup", () => {
+  const feedFile =
+    HostProcess.Architecture.defaultValue() === "arm64"
+      ? "nightly-linux-arm64.yml"
+      : "nightly-linux.yml";
+
+  it.each([
+    ["installs the version the release feed names", "0.1.17-nightly.20261213.42", 0],
+    ["names a channel the release feed does not publish", undefined, 1],
+  ])("%s", async (_name, version, expectedCode) => {
+    const root = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "t3-install-feed-"));
+    const requested: Array<string> = [];
+    const server = NodeHttp.createServer((request, response) => {
+      requested.push(request.url ?? "");
+      if (version === undefined || request.url !== `/${feedFile}`) {
+        return response.writeHead(404).end();
+      }
+      response.end(
+        `version: ${version}\nfiles:\n  - url: v${version}/T3-Code.AppImage\ndatabaseMigration: 81\n`,
+      );
+    });
+    try {
+      if (version !== undefined) {
+        const target = NodePath.join(root, "home/runtime/versions", version);
+        await NodeFSP.mkdir(target, { recursive: true });
+        await NodeFSP.writeFile(NodePath.join(target, ".install-complete"), `${version}\n`);
+      }
+      await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+      const address = server.address();
+      if (!address || typeof address === "string") throw new Error("Expected a TCP listener");
+      const { code, output } = await new Promise<{ code: number | null; output: string }>(
+        (resolve, reject) => {
+          const child = NodeChildProcess.spawn(
+            "sh",
+            [NodePath.resolve(import.meta.dirname, "install.sh")],
+            {
+              env: {
+                ...process.env,
+                T3CODE_VERSION: "",
+                T3CODE_CHANNEL: "nightly",
+                T3CODE_HOME: NodePath.join(root, "home"),
+                T3CODE_INSTALL_BIN_DIR: NodePath.join(root, "bin"),
+                T3CODE_RELEASE_BASE_URL: `http://127.0.0.1:${address.port}`,
+              },
+              stdio: ["ignore", "pipe", "pipe"],
+            },
+          );
+          let output = "";
+          child.stdout.on("data", (chunk: Buffer) => (output += chunk.toString()));
+          child.stderr.on("data", (chunk: Buffer) => (output += chunk.toString()));
+          child.on("error", reject);
+          child.on("close", (code) => resolve({ code, output }));
+        },
+      );
+      expect(code, output).toBe(expectedCode);
+      expect(requested[0]).toBe(`/${feedFile}`);
+      if (version === undefined) {
+        expect(output).toContain("the release feed publishes no nightly release for linux-");
+      } else {
+        expect(output).toContain(`Installed T3 Code ${version}`);
+      }
     } finally {
       server.closeAllConnections();
       await new Promise<void>((resolve) => server.close(() => resolve()));

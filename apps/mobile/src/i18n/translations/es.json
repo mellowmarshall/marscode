@@ -10830,11 +10830,7 @@
     ["provider"],
     " con la que esta cuenta tiene la sesión iniciada."
   ],
-  "ac6e291d0364e865": [
-    "No se pudieron comprobar las versiones (",
-    ["status"],
-    "). Inténtalo de nuevo."
-  ],
+  "76129f2c60bc422e": "Este servidor no puede consultar su feed de actualizaciones. Actualiza T3 Code en esa máquina.",
   "fc230b458d2e6847": ["No se encontró ninguna versión ", ["channel"], "."],
   "fd5639b545281ae6": "No se pudo buscar actualizaciones.",
   "caa740edef55246a": "Se agotó el tiempo de búsqueda de actualizaciones. Inténtalo de nuevo.",

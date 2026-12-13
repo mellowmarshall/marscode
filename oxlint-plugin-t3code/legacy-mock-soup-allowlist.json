@@ -567,7 +567,7 @@
   "apps/web/src/speech/useEnvironmentSpeechInput.browser.test.tsx",
   "apps/web/src/state/device.browser.test.tsx",
   "apps/web/src/state/linkedThreadView.test.ts",
-  "apps/web/src/state/npmRelease.test.ts",
+  "apps/web/src/state/feedRelease.test.ts",
   "apps/web/src/state/pullRequests.test.ts",
   "apps/web/src/state/queries.branches.browser.test.tsx",
   "apps/web/src/state/queries.filesystem.test.ts",
