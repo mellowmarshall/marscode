@@ -19,7 +19,6 @@ import type { EnvironmentShellState } from "./shell.ts";
 import { v2Now, v2ShellSnapshot, v2ThreadShell } from "./orchestrationV2TestFixtures.ts";
 import { presentThreadShell } from "./models.ts";
 import { applyShellStreamEvent } from "./shellReducer.ts";
-import { canSnooze, effectiveSnoozed } from "./threadSettled.ts";
 import { isThreadWorking } from "./threadInbox.ts";
 import { filterVisibleThreadListThreads } from "./threadList.ts";
 import { resolveThreadListStatus } from "./threadStatus.ts";
@@ -610,66 +609,22 @@ describe("v2 thread shell lists", () => {
     expect(resolveThreadListStatus(done)).toBe("ready");
   });
 
-  it("asks for input while the agent waits on work only the user can finish", () => {
-    const waiting = (task: { readonly needsUserAction?: true }) =>
-      presentThreadShell(environmentId, {
-        ...v2ThreadShell,
-        status: "completed",
-        pendingBackgroundTasks: [
-          { taskId: "login", kind: "command", awaited: true, ...task },
-          { taskId: "dev", kind: "command" },
-        ],
-      });
-    const plain = waiting({});
-    expect(isThreadWorking(plain)).toBe(true);
-    expect(plain.hasPendingUserInput).toBe(false);
-    expect(resolveThreadListStatus(plain)).toBe("waiting");
-    const login = waiting({ needsUserAction: true });
-    expect(isThreadWorking(login)).toBe(false);
-    expect(login.hasPendingUserInput).toBe(true);
-    expect(resolveThreadListStatus(login)).toBe("input");
-
-    // A snoozed wait stays snoozed after an unrelated run ends; only a fresh mark wakes it,
-    // even behind an older open question.
-    const now = "2026-12-07T12:00:00.000Z";
-    const snoozed = (marks: ReadonlyArray<string>, questionAt?: string) => ({
-      ...presentThreadShell(environmentId, {
-        ...v2ThreadShell,
-        status: "completed",
-        latestRunId: RunId.make("build-run"),
-        latestRunCompletedAt: DateTime.makeUnsafe("2026-12-07T11:30:00.000Z"),
-        updatedAt: DateTime.makeUnsafe(now),
-        pendingRuntimeRequest:
-          questionAt === undefined
-            ? null
-            : {
-                kind: "user_input" as const,
-                id: RuntimeRequestId.make("question"),
-                blocking: false,
-                createdAt: DateTime.makeUnsafe(questionAt),
-              },
-        pendingBackgroundTasks: marks.map((needsUserActionAt, index) => ({
-          taskId: `login-${index}`,
-          kind: "command" as const,
-          awaited: true as const,
-          needsUserAction: true as const,
-          needsUserActionAt,
-        })),
-      }),
-      snoozedAt: "2026-12-07T11:00:00.000Z",
-      snoozedUntil: "2026-12-07T13:00:00.000Z",
+  it("never asks for input from background work: an awaited task only holds Waiting", () => {
+    const thread = presentThreadShell(environmentId, {
+      ...v2ThreadShell,
+      status: "completed",
+      pendingBackgroundTasks: [
+        { taskId: "login", kind: "command", awaited: true },
+        { taskId: "dev", kind: "command" },
+      ],
     });
-    expect(canSnooze(snoozed(["2026-12-07T10:00:00.000Z"]), { now })).toBe(true);
-    expect(effectiveSnoozed(snoozed(["2026-12-07T10:00:00.000Z"]), { now })).toBe(true);
-    expect(
-      effectiveSnoozed(snoozed(["2026-12-07T10:00:00.000Z", "2026-12-07T11:45:00.000Z"]), { now }),
-    ).toBe(false);
-    expect(
-      effectiveSnoozed(snoozed(["2026-12-07T11:45:00.000Z"], "2026-12-07T10:00:00.000Z"), { now }),
-    ).toBe(false);
+    expect(isThreadWorking(thread)).toBe(true);
+    expect(thread.hasPendingUserInput).toBe(false);
+    expect(thread.pendingUserInputAt).toBeNull();
+    expect(resolveThreadListStatus(thread)).toBe("waiting");
   });
 
-  it("brings a parent back from Working while a hidden child waits on the user to act", () => {
+  it("keeps a parent Working while a hidden child only waits on its own background work", () => {
     const { registry, threads, snapshotAtom } = makeHarness();
     const child = {
       ...v2ThreadShell,
@@ -682,6 +637,9 @@ describe("v2 thread shell lists", () => {
         parentThreadId: v2ThreadShell.id,
         relationshipToParent: "subagent" as const,
       },
+      pendingBackgroundTasks: [
+        { taskId: "login", kind: "command" as const, awaited: true as const },
+      ],
     };
     const root = {
       ...v2ThreadShell,
@@ -691,31 +649,12 @@ describe("v2 thread shell lists", () => {
         { taskId: "deploy", kind: "subagent" as const, childThreadId: child.id },
       ],
     };
-    const login = [
-      {
-        taskId: "login",
-        kind: "command" as const,
-        awaited: true as const,
-        needsUserAction: true as const,
-      },
-    ];
     const parent = threads.threadShellAtom({ environmentId, threadId: root.id });
-    const inputs = threads.childThreadInputsAtom({ environmentId, threadId: root.id });
     const disposeParent = registry.mount(parent);
-    const disposeInputs = registry.mount(inputs);
-    registry.set(snapshotAtom(environmentId), {
-      ...v2ShellSnapshot,
-      threads: [root, { ...child, pendingBackgroundTasks: login }],
-    });
-    expect(registry.get(parent)?.pendingSubagentRequest).toBe("user_input");
-    expect(isThreadWorking(registry.get(parent)!)).toBe(false);
-    expect(resolveThreadListStatus(registry.get(parent)!)).toBe("input");
-    expect(registry.get(inputs).map((thread) => thread.id)).toEqual([child.id]);
-
     registry.set(snapshotAtom(environmentId), { ...v2ShellSnapshot, threads: [root, child] });
     expect(registry.get(parent)?.pendingSubagentRequest).toBeNull();
     expect(isThreadWorking(registry.get(parent)!)).toBe(true);
-    disposeInputs();
+    expect(resolveThreadListStatus(registry.get(parent)!)).not.toBe("input");
     disposeParent();
     registry.dispose();
   });
@@ -894,16 +833,12 @@ describe("v2 thread shell lists", () => {
           status: "completed" as const,
           activityRunStatus: null,
           latestRunRequestedAt: v2Now,
-          pendingBackgroundTasks: [
-            { taskId: "login", kind: "command" as const, awaited: true, needsUserAction: true },
-          ],
+          pendingBackgroundTasks: [{ taskId: "login", kind: "command" as const, awaited: true }],
         },
         { ...helper, pendingRuntimeRequest: { ...approval, kind: "user_input" as const } },
       ],
     });
-    expect(registry.get(threads.threadShellAtom(parentRef))?.pendingSubagentRequest).toBe(
-      "user_input",
-    );
+    expect(registry.get(threads.threadShellAtom(parentRef))?.pendingSubagentRequest).toBeNull();
 
     // A task whose parent is gone there is listed on its own, as is one whose
     // parent's environment is switched off.

@@ -12,6 +12,8 @@ import {
   createRemoteExceptionsSyncScheduler,
   type RemoteExceptionsSyncScheduler,
 } from "@t3tools/ship-queue/ciExceptionsSync";
+import { restoreApprovalState } from "./GuardApprovalPersistence.ts";
+import { GuardApprovalStateFile } from "./GuardApprovalStateFile.ts";
 import type { GuardCombinedAuditResult } from "./GuardAuditFiles.ts";
 import {
   readExceptionsFile,
@@ -37,7 +39,11 @@ import { GuardGrantStore } from "./GuardGrantStore.ts";
 import { defaultResolvePeerThreadId, type PeerThreadResolution } from "./GuardPeerIdentity.ts";
 import { readCachedPlaybookRepos, type PlaybookDiscoveryRoots } from "./PlaybookRepoDiscovery.ts";
 import { GuardJobBindings } from "./GuardJobBindings.ts";
-import { defaultQueueWorkerTrust, type QueueWorkerTrust } from "./GuardQueueWorker.ts";
+import {
+  defaultQueueWorkerTrust,
+  queueJobEndedAtMs,
+  type QueueWorkerTrust,
+} from "./GuardQueueWorker.ts";
 import {
   flushPendingEntry,
   resolveGuardRequest,
@@ -96,6 +102,7 @@ export class GuardGrantBroker {
   private readonly queueWorkerTrust: QueueWorkerTrust;
   private readonly jobBindings: GuardJobBindings;
   private readonly notifyThread: ((notice: GuardThreadNotice) => void) | undefined;
+  private readonly stateFile: GuardApprovalStateFile;
 
   private server: NodeNet.Server | null = null;
   private startPromise: Promise<void> | null = null;
@@ -122,21 +129,32 @@ export class GuardGrantBroker {
           ? createRemoteExceptionsSyncScheduler()
           : null;
     this.playbookDiscoveryRoots = options.playbookDiscoveryRoots;
+    this.queueWorkerTrust = options.queueWorkerTrust ?? defaultQueueWorkerTrust();
+    this.stateFile = new GuardApprovalStateFile({ signingStateDir: options.signingStateDir });
     this.store = new GuardGrantStore({
       maxPreapproved: options.maxPreapproved ?? MAX_PREAPPROVED_DEFAULT,
       signingStateDir: options.signingStateDir,
       bundlePersistence: options.bundlePersistence,
       secretGrants: options.secretGrants,
       auditLogPath: options.auditLogPath,
+      onOnceGrantsChange: () => this.stateFile.markDirty(),
+      jobEndedAtMs: (jobId) => queueJobEndedAtMs(this.queueWorkerTrust, jobId),
     });
     this.deployAuto = new GuardDeployAutoStore({
       signingStateDir: options.signingStateDir,
       filePath: options.deployAutoPath,
     });
     this.hasCustomResolver = options.resolvePeerThreadId !== undefined;
-    this.queueWorkerTrust = options.queueWorkerTrust ?? defaultQueueWorkerTrust();
     this.jobBindings = new GuardJobBindings({ signingStateDir: options.signingStateDir });
     this.notifyThread = options.notifyThread;
+    restoreApprovalState({
+      file: this.stateFile,
+      pending: this.pending,
+      statuses: this.requestStatuses,
+      store: this.store,
+      finishPending: (entry, decision, payload, reason) =>
+        this.finishPending(entry, decision, payload, reason),
+    });
     const getTrustedCodexAppServers = options.getTrustedCodexAppServers;
     this.resolvePeerThreadId =
       options.resolvePeerThreadId ??
@@ -223,7 +241,7 @@ export class GuardGrantBroker {
         const byBranch = await this.invalidateRepoBranch(repo, branch, "pr-merged");
         const byPr = pr !== undefined ? await this.invalidateRepoPr(repo, pr, "pr-merged") : 0;
         const byWorktree = worktree ? this.store.tasks.revokeByWorktree(repo, worktree) : 0;
-        const byOsv = worktree ? this.store.revokeOsvWaiversByWorktree(worktree) : 0;
+        const byOsv = worktree ? this.store.once.revokeOsvWaiversByWorktree(worktree) : 0;
         if (byWorktree > 0) await this.broadcastGrantsChanged();
         return byBranch + byPr + byWorktree + byOsv;
       },
@@ -280,10 +298,11 @@ export class GuardGrantBroker {
 
   async close(): Promise<void> {
     this.closed = true;
+    this.stateFile.freeze();
     this.exceptionsSync?.close();
     this.unsubscribeSecrets?.();
     this.unsubscribeSecrets = null;
-    this.store.clearOnceGrants();
+    this.store.once.clear();
     await this.stopListening("T3 Code server shutting down");
   }
 
@@ -319,6 +338,7 @@ export class GuardGrantBroker {
   }
 
   private emit(event: GuardBrokerEvent): void {
+    this.stateFile.markDirty();
     for (const listener of this.subscribers) {
       try {
         listener(event);
@@ -329,6 +349,7 @@ export class GuardGrantBroker {
   }
 
   private async broadcastGrantsChanged(): Promise<void> {
+    this.stateFile.markDirty();
     if (this.closed || this.subscribers.size === 0) return;
     const grants = await this.store.listActiveGrants();
     this.emit({ type: "grants_changed", grants });

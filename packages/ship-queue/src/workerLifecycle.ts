@@ -22,7 +22,7 @@ export async function awaitWatcher(
   deps: ShipQueueDeps,
   job: JobRecord,
 ): Promise<"ended" | "blocked" | "go"> {
-  if (job.auto_deps) return "go";
+  if (job.auto_deps || job.thread_id?.trim()) return "go";
   if (hasLiveWatcher(deps.root, job.id, deps.isProcessAlive)) {
     if (job.waiting_for === "watcher" && job.state !== "queued") {
       mark(deps.root, job.id, `WATCHER_BACK job=${job.id} at=${deps.clock.now()}`);

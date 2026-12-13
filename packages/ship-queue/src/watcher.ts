@@ -170,8 +170,11 @@ export async function watchJob(options: WatchOptions): Promise<number> {
       if (job?.state === "waiting" && job.waiting_for === "action" && job.action_digest) {
         if (readSeen(actionSeenPath(root, id)) !== job.action_digest) {
           NodeFS.writeFileSync(actionSeenPath(root, id), job.action_digest);
+          const told = job.thread_id?.trim()
+            ? "T3 tells your thread when the owner decides and when the job ends, so you need not keep a watch running"
+            : `to follow it: ship-queue watch ${id}`;
           write(
-            `watch: job ${id} waits for the owner; once approved it resumes on its own and your thread is told, and it fails automatically if the approval window expires or is denied. To follow it: ship-queue watch ${id}`,
+            `watch: job ${id} waits for the owner; once approved it resumes on its own, and it fails automatically if the approval window expires or is denied. ${told}`,
           );
           return WATCH_EXIT.actionRequired;
         }

@@ -222,7 +222,10 @@ export const dispatchServerApprovalClose = Effect.fn("ServerApprovalDispatch.clo
     .getRuntimeResponseContext(command.threadId, command.requestId)
     .pipe(deps.mapDispatchError(command));
   const request = context.request;
-  if (request === undefined || request.status !== "pending") return;
+  if (request === undefined) return;
+  const expiringResolved = request.status === "resolved" && command.status === "expired";
+  if (request.status !== "pending" && !expiringResolved) return;
+  const { decision: _decision, feedback: _feedback, ...undecided } = request;
 
   const now = yield* DateTime.now;
   const emitEvent = deps.emit(events, command);
@@ -236,7 +239,7 @@ export const dispatchServerApprovalClose = Effect.fn("ServerApprovalDispatch.clo
     nodeId: request.nodeId,
     occurredAt: now,
     payload: {
-      ...request,
+      ...(expiringResolved ? undecided : request),
       status: command.status,
       resolvedAt: now,
       ...(command.decision === undefined ? {} : { decision: command.decision }),

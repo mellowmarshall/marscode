@@ -106,6 +106,21 @@ export class GuardTaskGrants {
     this.grants.clear();
   }
 
+  restore(grants: ReadonlyArray<StoredTaskGrant>, nowMs = Date.now()): void {
+    for (const grant of grants) {
+      if (grant.isDeployGrant || grant.expiresAtMs <= nowMs) continue;
+      if (!grant.grantId.startsWith(TASK_GRANT_PREFIX)) continue;
+      if (this.grants.size >= MAX_ACTIVE_TASK_GRANTS) break;
+      this.grants.set(grant.grantId, { ...grant });
+    }
+  }
+
+  listPersistable(nowMs = Date.now()): ReadonlyArray<StoredTaskGrant> {
+    return Array.from(this.grants.values()).filter(
+      (grant) => !grant.isDeployGrant && grant.expiresAtMs > nowMs,
+    );
+  }
+
   private isWorkerAlive(grant: StoredTaskGrant): boolean {
     if (!grant.ownerWorkerPid) return true;
     if (this.usesCustomLivenessChecker) {

@@ -26,6 +26,7 @@ import {
   type TrackedGuardApproval,
 } from "./ServerApprovalGuardDecision.ts";
 import {
+  guardNativeRequestId,
   parseGuardNativeRequestId,
   presentGuardRequest,
   type NativeApprovalSpec,
@@ -34,8 +35,11 @@ import {
   makeApprovalThreadResolver,
   SYSTEM_APPROVALS_THREAD_ID,
 } from "./ServerApprovalThreadTarget.ts";
+import { makeShipQueueJobEndNotices } from "./ShipQueueJobEndNotice.ts";
+import { makeShipQueueThreadHolds } from "./ShipQueueThreadHoldSync.ts";
 
 const LEGACY_DEP_REQUEST_PREFIX = `${SERVER_APPROVAL_REQUEST_ID_PREFIX}dep:`;
+const MAX_STALE_CARD_SKIPS = 8;
 
 export interface ServerApprovalBridgeHandle {
   readonly reconcileNow: Effect.Effect<void>;
@@ -110,6 +114,23 @@ export const startServerApprovalBridge = Effect.fn("ServerApprovalBridge.start")
     },
   );
 
+  const firstOpenableAttempt = Effect.fn("ServerApprovalBridge.firstOpenableAttempt")(function* (
+    threadId: ThreadId,
+    guardRequestId: string,
+    fromAttempt: number,
+  ) {
+    if (Option.isNone(projectionsOpt)) return fromAttempt;
+    let attempt = fromAttempt;
+    for (let tries = 0; tries < MAX_STALE_CARD_SKIPS; tries += 1) {
+      const existing = yield* projectionsOpt.value
+        .getRuntimeRequest(threadId, guardNativeRequestId(guardRequestId, attempt))
+        .pipe(Effect.orElseSucceed(() => undefined));
+      if (existing === undefined || existing.status === "pending") return attempt;
+      attempt += 1;
+    }
+    return attempt;
+  });
+
   const closeGuardApproval = Effect.fn("ServerApprovalBridge.closeGuard")(function* (
     guardRequestId: string,
     brokerDecision: "approved" | "denied" | "expired" | "disconnected",
@@ -161,7 +182,11 @@ export const startServerApprovalBridge = Effect.fn("ServerApprovalBridge.start")
       if (!input.broker.listPending().some((item) => item.requestId === request.requestId)) {
         return;
       }
-      const attempt = guardOpenAttempts.get(request.requestId) ?? 0;
+      const attempt = yield* firstOpenableAttempt(
+        threadId,
+        request.requestId,
+        guardOpenAttempts.get(request.requestId) ?? 0,
+      );
       guardOpenAttempts.set(request.requestId, attempt + 1);
       const spec = presentGuardRequest(request, attempt);
       const tracked: TrackedGuardApproval = {
@@ -228,6 +253,11 @@ export const startServerApprovalBridge = Effect.fn("ServerApprovalBridge.start")
   );
 
   const queueRoot = input.shipQueueRootOverride ?? resolveQueueRoot(process.env);
+  const jobEndNotices = makeShipQueueJobEndNotices({ queueRoot, threads });
+  const threadHolds = Option.isSome(projectionsOpt)
+    ? makeShipQueueThreadHolds({ queueRoot, threads, findThread: projectionsOpt.value.findThread })
+    : undefined;
+  const jobEndLock = yield* Semaphore.make(1);
   let legacyDepsDismissed = false;
 
   const reconcileTrackedGuardsEffect = Effect.fn("ServerApprovalBridge.reconcileGuards")(
@@ -267,6 +297,12 @@ export const startServerApprovalBridge = Effect.fn("ServerApprovalBridge.start")
           }
         }),
       );
+      yield* jobEndLock.withPermits(1)(
+        Effect.gen(function* () {
+          if (threadHolds !== undefined) yield* threadHolds.reconcile().pipe(Effect.ignore);
+          yield* jobEndNotices.reconcile().pipe(Effect.ignore);
+        }),
+      );
     },
   );
 
@@ -301,6 +337,15 @@ export const startServerApprovalBridge = Effect.fn("ServerApprovalBridge.start")
         trackedGuards,
         guardOpenAttempts,
         reopenGuardIfStillPending,
+        expireCard: Effect.flatMap(nextCommandId("expire-stale-guard-click"), (commandId) =>
+          threads.dispatch({
+            type: "server_approval.close",
+            commandId,
+            threadId: respondInput.threadId,
+            requestId: respondInput.requestId,
+            status: "expired",
+          }),
+        ).pipe(Effect.ignore),
       });
     }
     if (respondInput.requestId.startsWith(LEGACY_DEP_REQUEST_PREFIX)) {

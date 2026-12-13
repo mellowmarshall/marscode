@@ -21,6 +21,24 @@ export const SYSTEM_APPROVALS_THREAD_ID = ThreadId.make("thread:system-approvals
 const SYSTEM_APPROVALS_THREAD_TITLE = "System Approvals";
 const SYSTEM_SENTINEL_THREADS = new Set(["", "ship-queue-system", "system-override"]);
 
+export const isSystemSentinelThread = (threadId: string | null | undefined): boolean =>
+  SYSTEM_SENTINEL_THREADS.has(threadId?.trim() ?? "");
+
+const isSystemApprovalsThread = (threadId: string) =>
+  threadId === SYSTEM_APPROVALS_THREAD_ID || threadId.startsWith(`${SYSTEM_APPROVALS_THREAD_ID}:`);
+
+export const findNoticeThread = Effect.fn("ServerApprovalThreadTarget.findNoticeThread")(function* (
+  threads: ThreadManagement.ThreadManagementService["Service"],
+  threadId: string | null | undefined,
+) {
+  const trimmed = threadId?.trim() ?? "";
+  if (isSystemSentinelThread(trimmed) || isSystemApprovalsThread(trimmed)) return null;
+  const shell = yield* threads
+    .getThreadShell(ThreadId.make(trimmed))
+    .pipe(Effect.orElseSucceed(() => null));
+  return shell === null || shell.deletedAt !== null || shell.archivedAt !== null ? null : shell;
+});
+
 export interface ApprovalThreadResolver {
   readonly resolveTargetThread: (
     requestedThreadId: string | null | undefined,
@@ -183,7 +201,7 @@ export const makeApprovalThreadResolver = Effect.fn("ServerApprovalThreadTarget.
     "ServerApprovalThreadTarget.resolveTargetThread",
   )(function* (requestedThreadId: string | null | undefined) {
     const trimmed = requestedThreadId?.trim() ?? "";
-    if (trimmed && !SYSTEM_SENTINEL_THREADS.has(trimmed)) {
+    if (!isSystemSentinelThread(trimmed)) {
       const shell = yield* threads
         .getThreadShell(ThreadId.make(trimmed))
         .pipe(Effect.orElseSucceed(() => null));

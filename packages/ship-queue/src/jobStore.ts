@@ -6,7 +6,7 @@ import { findTerminal, markerValue } from "./markers.ts";
 import type { ProcessIdentity } from "./processIdentity.ts";
 import type { Clock, JobRecord, JobState } from "./types.ts";
 
-const MIN_JOB_ID = 1000;
+export const MIN_JOB_ID = 1000;
 const JOB_ID_RE = /^\d{4,16}$/;
 
 export const jobsDir = (root: string) => NodePath.join(root, "jobs");

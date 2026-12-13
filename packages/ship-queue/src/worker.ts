@@ -40,6 +40,10 @@ import { jobMatchesWorkerVersion, readCurrentWorkerVersion } from "./workerVersi
 
 export type JobStep = "ended" | "blocked";
 
+function ownerDenialReason(reason: string | undefined): string {
+  return markerValue(reason ?? "").slice(0, 300) || "none given";
+}
+
 export interface DueWorkResult {
   readonly ended: ReadonlyArray<string>;
   readonly blocked: ReadonlyArray<string>;
@@ -118,10 +122,26 @@ export async function runJob(
     const action = await checkParkedAction(deps, job);
     if (action.kind === "blocked") return "blocked";
     if (action.kind === "fail") {
-      appendLog(deps.root, id, action.detail);
+      if (action.reason === "action_denied") {
+        mark(
+          deps.root,
+          id,
+          `ACTION_DENIED job=${id} reason=${ownerDenialReason(action.ownerReason)}`,
+        );
+      } else {
+        appendLog(deps.root, id, action.detail);
+      }
       return stop(action.reason);
     }
-    appendLog(deps.root, id, `owner approval landed at ${deps.clock.now()}; resuming`);
+    if (action.kind === "stale") {
+      appendLog(deps.root, id, action.detail);
+    } else {
+      mark(
+        deps.root,
+        id,
+        `ACTION_APPROVED job=${id} kind=${job.action_kind ?? "bundle"} at=${deps.clock.now()}: resuming`,
+      );
+    }
   } else if (isParkedOnChallenge(job)) {
     if (!takeChallengeOverride(deps, job)) {
       if (!challengeUnanswered(deps, job)) return "blocked";

@@ -27,6 +27,7 @@ import {
 } from "@t3tools/ship-queue/jobStore";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
 import { afterEach, describe, expect } from "vite-plus/test";
@@ -43,6 +44,7 @@ import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import { GuardGrantBroker } from "./GuardGrantBroker.ts";
 import { makeGuardThreadNotifier } from "./GuardThreadNotifier.ts";
 import { startServerApprovalBridge } from "./ServerApprovalBridge.ts";
+import { SYSTEM_APPROVALS_THREAD_ID } from "./ServerApprovalThreadTarget.ts";
 
 const tempDirs: string[] = [];
 const mkTempDir = (prefix: string): string => {
@@ -101,16 +103,11 @@ function sendSocketRequest(
 }
 
 function makeFakeThreadService(
-  shellRef: { current: OrchestrationV2ThreadShell },
+  shells: Map<string, OrchestrationV2ThreadShell>,
   sent: Array<{ readonly threadId: string; readonly text: string }>,
-  onSendSettled: () => void,
 ) {
   return Layer.succeed(ThreadManagement.ThreadManagementService, {
-    getThreadShell: () =>
-      Effect.sync(() => {
-        queueMicrotask(onSendSettled);
-        return shellRef.current;
-      }),
+    getThreadShell: (threadId: string) => Effect.sync(() => shells.get(threadId) ?? null),
     sendToThread: (input: { readonly threadId: string; readonly text: string }) =>
       Effect.sync(() => {
         sent.push({ threadId: input.threadId, text: input.text });
@@ -125,6 +122,7 @@ function makeShell(
     id: ThreadId.make("thread:notifier-test"),
     projectId: ProjectId.make("project:test"),
     deletedAt: null,
+    archivedAt: null,
     activeRunId: null,
     activityRunStatus: null,
     pendingBackgroundTasks: [],
@@ -132,9 +130,9 @@ function makeShell(
   } as OrchestrationV2ThreadShell;
 }
 
-describe("GuardThreadNotifier ship-queue staleness suppression (#641)", () => {
+describe("GuardThreadNotifier ship-queue decision delivery (#641, #839)", () => {
   it.live(
-    "delivers ship-queue notices for live unwatched jobs even mid-turn or with unrelated background tasks, while suppressing watched, ended, cancelled, or missing jobs (#687)",
+    "delivers every owner decision to the card's thread, even with a live watch, and drops it only for ended, cancelled, or missing jobs",
     () =>
       Effect.gen(function* () {
         const dir = mkTempDir("t3-guard-notifier-");
@@ -142,7 +140,7 @@ describe("GuardThreadNotifier ship-queue staleness suppression (#641)", () => {
         const worktree = NodePath.join(dir, "wt");
         NodeFS.mkdirSync(worktree, { recursive: true });
         const threadId = "thread:notifier-test";
-        const shellRef = { current: makeShell() };
+        const shells = new Map<string, OrchestrationV2ThreadShell>([[threadId, makeShell()]]);
         const sent: Array<{ readonly threadId: string; readonly text: string }> = [];
 
         const nowIso = DateTime.formatIso(yield* DateTime.now);
@@ -155,36 +153,15 @@ describe("GuardThreadNotifier ship-queue staleness suppression (#641)", () => {
         const deniedJob = makeJob(queueRoot, worktree, threadId, nowIso);
         failJob(queueRoot, deniedJob.id, "action_denied", clock);
 
-        let settled = 0;
-        const waiters: Array<() => void> = [];
-        const onSettled = () => {
-          settled += 1;
-          for (const w of waiters.splice(0)) w();
-        };
-        const awaitChecks = (expected: number) =>
-          Effect.promise(
-            () =>
-              new Promise<void>((resolve) => {
-                const check = () => {
-                  if (settled >= expected) {
-                    queueMicrotask(resolve);
-                  } else {
-                    waiters.push(check);
-                  }
-                };
-                check();
-              }),
-          );
-
         const notifier = yield* makeGuardThreadNotifier({
           shipQueueRootOverride: queueRoot,
-          isProcessAlive: (id) => id.pid === 99_999,
-        }).pipe(Effect.provide(makeFakeThreadService(shellRef, sent, onSettled)));
+        }).pipe(Effect.provide(makeFakeThreadService(shells, sent)));
         expect(notifier).toBeDefined();
+        const notify = (notice: Parameters<NonNullable<typeof notifier>>[0]) =>
+          Fiber.join(notifier!(notice));
 
-        // 1. Busy thread (active run) STILL delivers both live unwatched ship-queue and non-ship-queue notices.
-        shellRef.current = makeShell({ activeRunId: RunId.make("run:active") });
-        notifier!({
+        shells.set(threadId, makeShell({ activeRunId: RunId.make("run:active") }));
+        yield* notify({
           threadId,
           requestId: "req_busy_sq",
           decision: "approved",
@@ -192,93 +169,47 @@ describe("GuardThreadNotifier ship-queue staleness suppression (#641)", () => {
           guard: "ship-queue",
           jobId: liveJob.id,
         });
-        notifier!({
+        yield* notify({
           threadId,
           requestId: "req_busy_gh",
           decision: "approved",
           text: "Host guard: gh approved",
           guard: "gh",
         });
-        yield* awaitChecks(2);
-        expect(sent).toHaveLength(2);
-        expect(sent[0]!.text).toBe("Host guard: ship-queue approved mid-turn");
-        expect(sent[1]!.text).toBe("Host guard: gh approved");
+        expect(sent.map((s) => s.text)).toEqual([
+          "Host guard: ship-queue approved mid-turn",
+          "Host guard: gh approved",
+        ]);
 
-        // 2. Unrelated pending background task (e.g. dev server) STILL delivers for an unwatched live job.
-        shellRef.current = makeShell({
-          pendingBackgroundTasks: [
-            { taskId: "task-dev", kind: "command", description: "dev server" },
-          ],
-        });
-        notifier!({
-          threadId,
-          requestId: "req_bg_sq",
-          decision: "approved",
-          text: "Host guard: bg delivered",
-          guard: "ship-queue",
-          jobId: liveJob.id,
-        });
-        yield* awaitChecks(3);
-        expect(sent).toHaveLength(3);
-        expect(sent[2]!.text).toBe("Host guard: bg delivered");
-
-        // 3. Live ship-queue watcher registered -> suppresses notice (watcher handles updates directly).
-        shellRef.current = makeShell();
+        shells.set(threadId, makeShell());
         const removeWatcher = registerWatcher(queueRoot, liveJob.id, {
-          pid: 99_999,
-          startTicks: "123",
+          pid: process.pid,
+          startTicks: null,
         });
-        notifier!({
+        yield* notify({
           threadId,
           requestId: "req_watched",
           decision: "approved",
-          text: "Host guard: watched suppressed",
+          text: "Host guard: delivered while watched",
           guard: "ship-queue",
           jobId: liveJob.id,
         });
-        yield* awaitChecks(4);
-        expect(sent).toHaveLength(3);
         removeWatcher();
+        expect(sent.at(-1)).toEqual({ threadId, text: "Host guard: delivered while watched" });
 
-        // 4. Already-ended or cancelled or missing job -> suppresses notice.
-        notifier!({
-          threadId,
-          requestId: "req_ended",
-          decision: "approved",
-          text: "Host guard: ended suppressed",
-          guard: "ship-queue",
-          jobId: endedJob.id,
-        });
-        notifier!({
-          threadId,
-          requestId: "req_cancelled",
-          decision: "approved",
-          text: "Host guard: cancelled suppressed",
-          guard: "ship-queue",
-          jobId: cancelledJob.id,
-        });
-        notifier!({
-          threadId,
-          requestId: "req_missing",
-          decision: "approved",
-          text: "Host guard: missing suppressed",
-          guard: "ship-queue",
-          jobId: "999999",
-        });
-        yield* awaitChecks(7);
+        for (const jobId of [endedJob.id, cancelledJob.id, "999999"]) {
+          yield* notify({
+            threadId,
+            requestId: `req_drop_${jobId}`,
+            decision: "approved",
+            text: `Host guard: dropped ${jobId}`,
+            guard: "ship-queue",
+            jobId,
+          });
+        }
         expect(sent).toHaveLength(3);
 
-        // 5. Idle thread, no watcher, live waiting job -> delivers notice.
-        notifier!({
-          threadId,
-          requestId: "req_live_idle",
-          decision: "approved",
-          text: `Host guard: live job ${liveJob.id} approved`,
-          guard: "ship-queue",
-          jobId: liveJob.id,
-        });
-        // 6. Idle thread, no watcher, job already failed with action_denied on denial -> still notifies.
-        notifier!({
+        yield* notify({
           threadId,
           requestId: "req_denied_race",
           decision: "denied",
@@ -286,10 +217,21 @@ describe("GuardThreadNotifier ship-queue staleness suppression (#641)", () => {
           guard: "ship-queue",
           jobId: deniedJob.id,
         });
-        yield* awaitChecks(9);
-        expect(sent).toHaveLength(5);
-        expect(sent[3]!.text).toContain(liveJob.id);
-        expect(sent[4]!.text).toContain(deniedJob.id);
+        expect(sent.at(-1)?.text).toContain(deniedJob.id);
+
+        shells.set(threadId, makeShell({ archivedAt: DateTime.makeUnsafe(nowIso) }));
+        shells.set(SYSTEM_APPROVALS_THREAD_ID, makeShell({ id: SYSTEM_APPROVALS_THREAD_ID }));
+        for (const target of [threadId, "ship-queue-system", SYSTEM_APPROVALS_THREAD_ID]) {
+          yield* notify({
+            threadId: target,
+            requestId: `req_quiet_${target}`,
+            decision: "expired",
+            text: `Host guard: quiet ${target}`,
+            guard: "ship-queue",
+            jobId: liveJob.id,
+          });
+        }
+        expect(sent).toHaveLength(4);
       }),
   );
 });

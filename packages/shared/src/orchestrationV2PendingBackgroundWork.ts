@@ -1,5 +1,6 @@
 import type {
   OrchestrationV2PendingBackgroundTask,
+  ShipQueueThreadHold,
   OrchestrationV2ProviderThread,
   OrchestrationV2Run,
   OrchestrationV2ThreadShell,
@@ -107,13 +108,6 @@ export function backgroundWorkHoldsCompletion(
   );
 }
 
-/** The agent waits on work only a person can finish, such as a sign-in link, so the thread asks for input. */
-export function backgroundWorkNeedsUserAction(
-  tasks: ReadonlyArray<Pick<PendingBackgroundWorkTask, "needsUserAction">>,
-): boolean {
-  return tasks.some((task) => task.needsUserAction === true);
-}
-
 // Commands and monitors are as often a dev server or its watchdog as a wait, so they hold
 // only when the agent marks them awaited.
 function backgroundWorkKindHoldsCompletion(kind: PendingBackgroundWorkTask["kind"]): boolean {
@@ -131,6 +125,11 @@ const PULL_REQUEST_WATCH_TASK_ID = "pull-request-watch:";
 
 export const isPullRequestWatchTask = (task: Pick<PendingBackgroundWorkTask, "taskId">) =>
   task.taskId.startsWith(PULL_REQUEST_WATCH_TASK_ID);
+
+const SHIP_QUEUE_JOB_TASK_ID = "ship-queue-job:";
+
+export const isShipQueueJobTask = (task: Pick<PendingBackgroundWorkTask, "taskId">) =>
+  task.taskId.startsWith(SHIP_QUEUE_JOB_TASK_ID);
 
 /**
  * A monitor wakes the agent once per line, so a progress wake run's completion waits for the
@@ -287,6 +286,7 @@ export function derivePendingBackgroundWork(input: {
   /** Excludes rolled-back runs; optional only when the caller already filtered them, as SQL shell reads do. */
   readonly runs?: ReadonlyArray<PendingBackgroundWorkRun>;
   readonly pullRequests?: ReadonlyArray<PendingBackgroundWorkPullRequest> | undefined;
+  readonly shipQueueJobs?: ReadonlyArray<ShipQueueThreadHold> | undefined;
 }): ReadonlyArray<PendingBackgroundWorkTask> {
   const hasActiveRun =
     input.hasActiveRun ??
@@ -299,7 +299,10 @@ export function derivePendingBackgroundWork(input: {
   }
   // A rewind leaves the thread's pull request watches in place.
   if (input.latestRun == null || input.latestRun.status === "rolled_back") {
-    return pullRequestWatchTasks(input.pullRequests);
+    return [
+      ...pullRequestWatchTasks(input.pullRequests),
+      ...shipQueueJobTasks(input.shipQueueJobs),
+    ];
   }
   if (!isLatestRunSettledForBackgroundWait(input.latestRun)) {
     return [];
@@ -339,6 +342,7 @@ export function derivePendingBackgroundWork(input: {
   }
 
   for (const task of pullRequestWatchTasks(input.pullRequests)) byTaskId.set(task.taskId, task);
+  for (const task of shipQueueJobTasks(input.shipQueueJobs)) byTaskId.set(task.taskId, task);
 
   // Follow-up tasks can share a child thread; the pending list counts agents, not messages.
   const childThreadIds = new Set<ThreadId>();
@@ -432,4 +436,17 @@ function pullRequestWatchTasks(
           },
         ],
   );
+}
+
+function shipQueueJobTasks(
+  jobs: ReadonlyArray<ShipQueueThreadHold> | undefined,
+): Array<PendingBackgroundWorkTask> {
+  return (jobs ?? []).map((job) => ({
+    taskId: `${SHIP_QUEUE_JOB_TASK_ID}${job.jobId}`,
+    description: job.title
+      ? `Ship queue job ${job.jobId}: ${job.title}`
+      : `Ship queue job ${job.jobId}`,
+    kind: "background_task" as const,
+    awaited: true as const,
+  }));
 }

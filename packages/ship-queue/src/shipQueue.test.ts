@@ -296,6 +296,23 @@ describe("ship-queue engine", () => {
     expect(fx.markers(id).filter((l) => l.startsWith("WAITING_WATCHER"))).toHaveLength(1);
   });
 
+  it("runs a job bound to a thread to the end with no watch at any stage", async () => {
+    const fx = makeFixture();
+    const wt = fx.worktree("feat/6b-bound", { "d.txt": "d\n" });
+    const res = await submitJob(fx.deps, {
+      worktree: wt,
+      branch: "feat/6b-bound",
+      title: "ship feat/6b-bound",
+      body: "Closes #8\n",
+      identity: { thread: "thread-bound" },
+    });
+    if (!res.ok) throw new Error(`submit refused: ${res.reason}`);
+    fx.clock.advance(120);
+    expect((await runDueWork(fx.deps)).ended).toEqual([res.id]);
+    expect(readJob(fx.root, res.id)).toMatchObject({ state: "done", thread_id: "thread-bound" });
+    expect(readLog(fx.root, res.id)).not.toContain("WAITING_WATCHER");
+  });
+
   it("cancels a queued job now and a held running job at its next phase", async () => {
     const fx = makeFixture();
     const wtA = fx.worktree("feat/7-queued", { "e.txt": "e\n" });
@@ -493,7 +510,10 @@ describe("ship-queue engine", () => {
     fx.clock.advance(15);
     expect((await runDueWork(deps)).ended).toEqual([id]);
     expect(readJob(fx.root, id)?.state).toBe("done");
-    expect(readLog(fx.root, id)).toContain("owner approval landed");
+    const approved = fx.markers(id).filter((l) => l.startsWith(`ACTION_APPROVED job=${id} `));
+    expect(approved).toHaveLength(1);
+    expect(approved[0]).toMatch(/kind=bundle at=\S+: resuming$/);
+    expect(new MarkerTail(jobLogPath(fx.root, id)).poll()).toContain(approved[0]);
     expect(checks.every((c) => c.jobId === id)).toBe(true);
     // Only the house pass consumes; the parked re-checks are read-only.
     expect(checks.map((c) => c.consume)).toEqual([true, false, false, true]);
@@ -572,7 +592,7 @@ describe("ship-queue engine", () => {
           return {
             ok: false,
             requestStatus: status,
-            ...(status === "denied" ? { reason: "not approved" } : {}),
+            ...(status === "denied" ? { reason: "not approved:\nrisky" } : {}),
           };
         },
         request: async () => ({
@@ -598,8 +618,145 @@ describe("ship-queue engine", () => {
       reason: "action_denied",
     });
     expect(seenRequestIds).toContain("t3r_deny_test");
-    expect(readLog(fx.root, id)).toContain("owner denied protected diff approval");
+    const denied = `ACTION_DENIED job=${id} reason=not approved: risky`;
+    expect(fx.markers(id)).toContain(denied);
     expect(readLog(fx.root, id)).toContain("FAILED reason=action_denied");
+    const printed: string[] = [];
+    expect(
+      await watchJob({
+        root: fx.root,
+        id,
+        self: SELF,
+        clock: fx.clock,
+        quietMs: 300_000,
+        write: (l) => printed.push(l),
+        waitForChange: async () => {},
+      }),
+    ).toBe(WATCH_EXIT.failed);
+    expect(printed).toContain(denied);
+  });
+
+  it("asks the owner again when the broker no longer knows the job's approval request", async () => {
+    let approved = false;
+    const asked: string[] = [];
+    const fx = makeFixture();
+    const deps: ShipQueueDeps = {
+      ...fx.deps,
+      guard: {
+        inspect: fx.deps.guard.inspect,
+        check: async ({ requestId }) =>
+          approved
+            ? { ok: true }
+            : requestId === "t3r_before_restart"
+              ? { ok: false, requestStatus: "unknown" }
+              : { ok: false, requestStatus: "pending" },
+        request: async () => {
+          const requestId = asked.length === 0 ? "t3r_before_restart" : "t3r_after_restart";
+          asked.push(requestId);
+          return { ok: true, requestId, expiresAt: iso(300 + asked.length * 30) };
+        },
+      },
+    };
+    const wt = fx.worktree("feat/14-action-unknown", { ".github/workflows/ci.yml": "on: push\n" });
+    const id = await fx.submitOk(wt, "feat/14-action-unknown");
+    registerWatcher(fx.root, id, SELF);
+
+    expect((await runDueWork(deps)).blocked).toEqual([id]);
+    fx.clock.advance(15);
+    expect((await runDueWork(deps)).blocked).toEqual([id]);
+    expect(asked).toEqual(["t3r_before_restart", "t3r_after_restart"]);
+    expect(readJob(fx.root, id)).toMatchObject({
+      state: "waiting",
+      waiting_for: "action",
+      action_request_id: "t3r_after_restart",
+    });
+    expect(readLog(fx.root, id)).toContain(
+      "the queue asked the owner again (request t3r_after_restart)",
+    );
+
+    approved = true;
+    fx.clock.advance(15);
+    expect((await runDueWork(deps)).ended).toEqual([id]);
+    expect(readJob(fx.root, id)).toMatchObject({ state: "done" });
+  });
+
+  it("fails a job past its deadline as expired instead of asking again when the broker no longer knows its request", async () => {
+    const asked: string[] = [];
+    const fx = makeFixture();
+    const deps: ShipQueueDeps = {
+      ...fx.deps,
+      guard: {
+        inspect: fx.deps.guard.inspect,
+        check: async ({ requestId }) =>
+          requestId ? { ok: false, requestStatus: "unknown" } : { ok: false },
+        request: async () => {
+          asked.push("t3r_lost");
+          return { ok: true, requestId: "t3r_lost", expiresAt: iso(300) };
+        },
+      },
+    };
+    const wt = fx.worktree("feat/16-action-lost", { ".github/workflows/ci.yml": "on: push\n" });
+    const id = await fx.submitOk(wt, "feat/16-action-lost");
+    registerWatcher(fx.root, id, SELF);
+
+    expect((await runDueWork(deps)).blocked).toEqual([id]);
+    fx.clock.advance(310);
+    expect((await runDueWork(deps)).ended).toEqual([id]);
+    expect(asked).toEqual(["t3r_lost"]);
+    expect(readJob(fx.root, id)).toMatchObject({ state: "failed", reason: "action_expired" });
+    expect(readLog(fx.root, id)).not.toContain("the queue asked the owner again");
+  });
+
+  it("goes on without ACTION_APPROVED when the protected diff is gone while the job is parked", async () => {
+    let gone = false;
+    const fx = makeFixture();
+    const deps: ShipQueueDeps = {
+      ...fx.deps,
+      guard: {
+        inspect: async (input) => (gone ? undefined : fx.deps.guard.inspect(input)),
+        check: async () => ({ ok: false, requestStatus: "pending" }),
+        request: async () => ({ ok: true, requestId: "t3r_stale", expiresAt: iso(300) }),
+      },
+    };
+    const wt = fx.worktree("feat/17-action-stale", { ".github/workflows/ci.yml": "on: push\n" });
+    const id = await fx.submitOk(wt, "feat/17-action-stale");
+    registerWatcher(fx.root, id, SELF);
+
+    expect((await runDueWork(deps)).blocked).toEqual([id]);
+    gone = true;
+    fx.clock.advance(15);
+    expect((await runDueWork(deps)).ended).toEqual([id]);
+    expect(readJob(fx.root, id)?.state).toBe("done");
+    expect(fx.markers(id).some((l) => l.startsWith("ACTION_APPROVED"))).toBe(false);
+    expect(readLog(fx.root, id)).toContain(
+      "the job no longer has the protected change the owner was asked to approve",
+    );
+  });
+
+  it("fails an unbound job fast with reason unbound and tells the agent how to fix it", async () => {
+    const fx = makeFixture();
+    const deps: ShipQueueDeps = {
+      ...fx.deps,
+      guard: {
+        inspect: fx.deps.guard.inspect,
+        check: async () => ({
+          ok: false,
+          reason: "job is not bound to a verified thread",
+          requestStatus: "unbound",
+        }),
+        request: async () => ({ ok: false, reason: "job is not bound to a verified thread" }),
+      },
+    };
+    const wt = fx.worktree("feat/15-action-unbound", { ".github/workflows/ci.yml": "on: push\n" });
+    const id = await fx.submitOk(wt, "feat/15-action-unbound");
+    registerWatcher(fx.root, id, SELF);
+
+    expect((await runDueWork(deps)).blocked).toEqual([id]);
+    fx.clock.advance(15);
+    expect((await runDueWork(deps)).ended).toEqual([id]);
+    expect(readJob(fx.root, id)).toMatchObject({ state: "failed", reason: "unbound" });
+    expect(readLog(fx.root, id)).toContain("run `ship-queue submit` again from your agent thread");
+    expect(readLog(fx.root, id)).toContain("FAILED reason=unbound");
   });
 
   it("fails the house stage on a secret-scan finding before anything is pushed", async () => {

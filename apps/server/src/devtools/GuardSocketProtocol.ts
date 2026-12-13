@@ -231,7 +231,11 @@ async function handleGuardProtocolMessage(
         osvAdvisories: parsedOsv.advisories,
       });
       if (!worker.ok) {
-        writeAndCloseSocket(socket, { ok: false, error: worker.error });
+        writeAndCloseSocket(socket, {
+          ok: false,
+          error: worker.error,
+          ...(worker.unbound ? { request_status: "unbound" } : {}),
+        });
         return;
       }
       effectiveThreadId = worker.threadId;
@@ -284,17 +288,17 @@ async function handleGuardProtocolMessage(
   const matchedOnce = deploy
     ? null
     : osvWaiverKey && jobId && validated.guard === "ship-queue"
-      ? (ctx.store.lookupOsvWaiver(
+      ? (ctx.store.once.lookupOsvWaiver(
           validated.guard,
           validated.digest,
           cwd,
           effectiveThreadId,
           osvWaiverKey,
         ) ??
-        ctx.store.lookupJobOnce(validated.guard, jobActionDigest, cwd, effectiveThreadId, jobId))
+        ctx.store.once.lookupJob(validated.guard, jobActionDigest, cwd, effectiveThreadId, jobId))
       : jobId
-        ? ctx.store.lookupJobOnce(validated.guard, jobActionDigest, cwd, effectiveThreadId, jobId)
-        : ctx.store.lookupOnce(validated.guard, validated.digest, cwd, effectiveThreadId);
+        ? ctx.store.once.lookupJob(validated.guard, jobActionDigest, cwd, effectiveThreadId, jobId)
+        : ctx.store.once.lookup(validated.guard, validated.digest, cwd, effectiveThreadId);
   const matchedBundle =
     !deploy &&
     !parsedTask.task &&
@@ -378,7 +382,9 @@ async function handleGuardProtocolMessage(
       socket,
       st
         ? { ok: false, request_status: st.status, ...(st.reason ? { reason: st.reason } : {}) }
-        : { ok: false },
+        : rid && jobId && effectiveThreadId
+          ? { ok: false, request_status: "unknown" }
+          : { ok: false },
     );
     return;
   }

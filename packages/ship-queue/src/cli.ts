@@ -137,9 +137,11 @@ function stageOf(logText: string): string {
   return stage;
 }
 
-function watcherBlock(id: string): string {
+function watcherBlock(id: string, bound: boolean): string {
   return [
-    "Arm the watcher now, before anything else: the job does not start without one.",
+    bound
+      ? "The job is bound to your thread, so it runs without a watch: T3 tells your thread when the owner decides and when the job ends. To follow it anyway:"
+      : "Arm the watcher now, before anything else: the job does not start without one.",
     `  ship-queue watch ${id}`,
     "The watch prints each marker as it lands and exits on DONE job= (0) or FAILED reason= (1).",
     "It exits 2 on QUIET job= (the job keeps running; look, then re-arm or cancel), 3 on",
@@ -370,6 +372,7 @@ export async function runShipQueueCli(
       return 1;
     }
     for (const warning of res.warnings) io.stderr(`ship-queue: warning: ${warning}\n`);
+    let unboundWhy = thread ? "" : "the guard broker could not verify your agent thread";
     if (thread) {
       const bind =
         options.bindJob ?? (async (input) => bindGuardJob({ ...input, env: { ...io.env } }));
@@ -377,12 +380,17 @@ export async function runShipQueueCli(
       const bound = typeof raw === "boolean" ? { ok: raw } : raw;
       if (!bound.ok) {
         const reason = bound.error?.trim() ? ` (${bound.error.trim()})` : "";
-        io.stderr(
-          `ship-queue: warning: the guard broker did not bind this job to your thread${reason}; a protected diff in it cannot use owner approvals\n`,
-        );
+        unboundWhy = `the guard broker did not bind this job to your thread${reason}`;
       }
     }
-    io.stdout(`job=${res.id} log=${jobLogPath(root, res.id)}\n${watcherBlock(res.id)}\n`);
+    if (unboundWhy) {
+      io.stderr(
+        `ship-queue: warning: ${unboundWhy}; if the job changes protected files it fails with reason=unbound instead of asking the owner. Cancel it and run ship-queue submit again from your agent thread's shell while T3 Code is running\n`,
+      );
+    }
+    io.stdout(
+      `job=${res.id} log=${jobLogPath(root, res.id)}\n${watcherBlock(res.id, Boolean(res.record.thread_id?.trim()))}\n`,
+    );
     if (!rest.includes("--no-start")) io.stdout(`${startWorker(root, res.id)}\n`);
     return 0;
   }

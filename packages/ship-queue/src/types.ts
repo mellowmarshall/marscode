@@ -1,4 +1,5 @@
 import type { WireGuardBundle } from "@t3tools/guard-protocol/bundle-inspect";
+import type { GuardRequestStatus } from "@t3tools/guard-protocol/client";
 import type {
   DeployApprovalRequestReply,
   GuardDeployRequestSpec,
@@ -229,7 +230,7 @@ export interface GuardCheck {
   readonly reason?: string | undefined;
   readonly requestId?: string | undefined;
   readonly expiresAt?: string | undefined;
-  readonly requestStatus?: "pending" | "denied" | "expired" | undefined;
+  readonly requestStatus?: GuardRequestStatus | undefined;
 }
 
 /** The `#6` owner-grant broker: a protected-diff bundle ships only on an approved grant. */

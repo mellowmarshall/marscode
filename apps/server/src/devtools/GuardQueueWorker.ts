@@ -38,9 +38,18 @@ export function defaultQueueWorkerTrust(queueRoot?: string): QueueWorkerTrust {
   };
 }
 
+export function queueJobEndedAtMs(trust: QueueWorkerTrust, jobId: string): number | null {
+  if (!isJobId(jobId)) return 0;
+  const job = readJob(trust.queueRoot, jobId);
+  if (job === null) return 0;
+  if (!isEnded(job)) return null;
+  const endedAtMs = job.ended_at ? Date.parse(job.ended_at) : Number.NaN;
+  return Number.isFinite(endedAtMs) ? endedAtMs : 0;
+}
+
 export type QueueWorkerVerdict =
   | { readonly ok: true; readonly threadId: string }
-  | { readonly ok: false; readonly error: string };
+  | { readonly ok: false; readonly error: string; readonly unbound?: true };
 
 /**
  * Workers only check grants, for the thread bound to the job at submit. Trust comes from the
@@ -74,7 +83,7 @@ export function verifyQueueWorkerJob(
     return { ok: false, error: "job has already merged" };
   }
   const binding = bindings.get(input.jobId);
-  if (!binding) return { ok: false, error: "job is not bound to a verified thread" };
+  if (!binding) return { ok: false, error: "job is not bound to a verified thread", unbound: true };
   if (input.guard !== SHIP_QUEUE_GUARD) {
     return { ok: false, error: "queue workers may only check ship-queue grants" };
   }

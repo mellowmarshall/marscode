@@ -130,7 +130,7 @@ export async function checkProtectedDiffStage(
     mark(
       deps.root,
       job.id,
-      `ACTION_REQUIRED job=${job.id} gates=${gates} paths=${bundle.protected_paths.join(",")} digest=${digest}: the owner approves this protected diff; ${window}. The job resumes on its own once approved, and fails automatically if the approval window expires or is denied`,
+      `ACTION_REQUIRED job=${job.id} gates=${gates} paths=${bundle.protected_paths.join(",")} digest=${digest}: the owner approves this protected diff; ${window}. The job resumes on its own once approved, and fails automatically if the approval window expires or is denied. A job bound to your thread needs no watch: T3 tells the thread when the owner decides and when the job ends`,
     );
   }
   return {
@@ -144,6 +144,10 @@ export async function checkProtectedDiffStage(
       ...(expiresAt ? { expiresAt } : {}),
     },
   };
+}
+
+export function osvWaiverSummary(advisories: ReadonlyArray<string>): string {
+  return `OSV advisories introduced: ${advisories.slice(0, 6).join(", ")}`;
 }
 
 /**
@@ -190,7 +194,7 @@ export async function checkOrRequestOsvWaiver(
       worktree: job.worktree,
       branch: job.branch,
       advisories,
-      summary: `OSV advisories introduced: ${advisories.slice(0, 6).join(", ")}`,
+      summary: osvWaiverSummary(advisories),
       jobId: job.id,
     });
     requestId = asked?.requestId;

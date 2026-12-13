@@ -137,7 +137,7 @@ export function writeOnceGrantReply(input: {
 }): void {
   const { socket, store, key, grant, consume, effectiveThreadId } = input;
   if (consume) {
-    if (!grant.reusable) store.deleteOnce(key);
+    if (!grant.reusable) store.once.delete(key);
     store.recordEvent({
       ts: new Date().toISOString(),
       eventType: "used",

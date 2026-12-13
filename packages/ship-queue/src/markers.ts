@@ -10,6 +10,8 @@ export const MARKER_PREFIXES = [
   "WATCHER_BACK ",
   "REBASED ",
   "ACTION_REQUIRED job=",
+  "ACTION_APPROVED job=",
+  "ACTION_DENIED job=",
   "STEP name=",
   "CHALLENGED job=",
   "OVERRIDDEN job=",
