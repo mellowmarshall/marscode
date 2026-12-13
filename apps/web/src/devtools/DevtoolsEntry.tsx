@@ -111,7 +111,7 @@ export function DevtoolsSidebarItems() {
           }
         />
         <TooltipPopup side="top">
-          <T>Fleet Console (Machines · Reaper · Guard Audit · Exceptions)</T>
+          <T>Fleet Console (Machines · Reaper · Guard Audit · Exceptions · Training)</T>
         </TooltipPopup>
       </Tooltip>
     </SidebarMenuItem>

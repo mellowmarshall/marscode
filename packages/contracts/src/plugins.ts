@@ -1,7 +1,7 @@
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
-const PLUGIN_IDS = ["cerno", "playbook", "shipQueue", "hostGuards"] as const;
+const PLUGIN_IDS = ["cerno", "playbook", "shipQueue", "hostGuards", "mrp"] as const;
 export const PluginId = Schema.Literals(PLUGIN_IDS);
 export type PluginId = typeof PluginId.Type;
 
@@ -47,6 +47,17 @@ const DEFAULT_HOST_GUARDS_PLUGIN_SETTINGS: HostGuardsPluginSettings = Schema.dec
   HostGuardsPluginSettings,
 )({});
 
+export const MRP_POLL_INTERVAL_MIN_MS = 250;
+export const MRP_POLL_INTERVAL_MAX_MS = 30_000;
+
+export const MrpPluginSettings = Schema.Struct({
+  enabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  runRoots: Schema.Array(Schema.String).pipe(Schema.withDecodingDefault(Effect.succeed([]))),
+  pollIntervalMs: Schema.Number.pipe(Schema.withDecodingDefault(Effect.succeed(1000))),
+});
+export type MrpPluginSettings = typeof MrpPluginSettings.Type;
+const DEFAULT_MRP_PLUGIN_SETTINGS: MrpPluginSettings = Schema.decodeSync(MrpPluginSettings)({});
+
 export const PluginsSettings = Schema.Struct({
   cerno: CernoPluginSettings.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_CERNO_PLUGIN_SETTINGS)),
@@ -59,6 +70,9 @@ export const PluginsSettings = Schema.Struct({
   ),
   hostGuards: HostGuardsPluginSettings.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_HOST_GUARDS_PLUGIN_SETTINGS)),
+  ),
+  mrp: MrpPluginSettings.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_MRP_PLUGIN_SETTINGS)),
   ),
 });
 export type PluginsSettings = typeof PluginsSettings.Type;
@@ -85,6 +99,13 @@ export const PluginsSettingsPatch = Schema.Struct({
   hostGuards: Schema.optionalKey(
     Schema.Struct({
       enabled: Schema.optionalKey(Schema.Boolean),
+    }),
+  ),
+  mrp: Schema.optionalKey(
+    Schema.Struct({
+      enabled: Schema.optionalKey(Schema.Boolean),
+      runRoots: Schema.optionalKey(Schema.Array(Schema.String)),
+      pollIntervalMs: Schema.optionalKey(Schema.Number),
     }),
   ),
 });

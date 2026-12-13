@@ -9,7 +9,7 @@ import { readDefaultFleetConsoleTab } from "./devtoolsPreferences";
 
 export type { UnifiedActiveGrant } from "@t3tools/guard-protocol/protocol";
 
-export type FleetConsoleSection = "machines" | "reaper" | "audit" | "exceptions";
+export type FleetConsoleSection = "machines" | "reaper" | "audit" | "exceptions" | "training";
 
 export interface ConsoleActionFeedback {
   readonly tone: "ok" | "error" | "busy";

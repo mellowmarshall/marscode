@@ -410,6 +410,7 @@ describe("feature plugin settings", () => {
       playbook: { enabled: true },
       shipQueue: { enabled: true },
       hostGuards: { enabled: true },
+      mrp: { enabled: true, runRoots: [], pollIntervalMs: 1000 },
     });
     expect(
       requiredScopesForServerSettingsPatch({ plugins: { cerno: { enabled: false } } }),

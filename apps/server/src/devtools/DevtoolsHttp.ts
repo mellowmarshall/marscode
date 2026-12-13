@@ -65,6 +65,7 @@ import { GuardGrantBroker } from "./GuardGrantBroker.ts";
 import { makeGuardThreadNotifier } from "./GuardThreadNotifier.ts";
 import { startServerApprovalBridge } from "./ServerApprovalBridge.ts";
 import * as JobRegistry from "./jobs/JobRegistry.ts";
+import { handleMrpRoute } from "./mrp/DevtoolsMrpRoutes.ts";
 import * as Reaper from "./reaper/ReaperService.ts";
 import * as ReviewStatsSqlCache from "./ReviewStatsSqlCache.ts";
 import { startSecurityModalTracking } from "./SecurityModalTracker.ts";
@@ -107,6 +108,7 @@ export const makeHandler = Effect.fn("DevtoolsHttp.makeHandler")(function* (
   nativeFleet?: NativeFleetService,
   shipQueueGate?: PluginStreamAbortGate,
   hostGuardsGate?: PluginStreamAbortGate,
+  mrpGate?: PluginStreamAbortGate,
 ) {
   const request = yield* HttpServerRequest.HttpServerRequest;
   const url = requestUrl(request);
@@ -130,6 +132,7 @@ export const makeHandler = Effect.fn("DevtoolsHttp.makeHandler")(function* (
       nativeFleet,
       shipQueueGate,
       hostGuardsGate,
+      mrpGate,
     });
   }
 
@@ -248,6 +251,9 @@ export const makeHandler = Effect.fn("DevtoolsHttp.makeHandler")(function* (
     return jsonResponse(detail);
   }
 
+  const mrpRes = yield* handleMrpRoute({ method, subPath, url: url.value });
+  if (mrpRes !== null) return mrpRes;
+
   const shipQueueRes = yield* handleShipQueueRoute({
     method,
     subPath,
@@ -343,6 +349,7 @@ export function makeLayer(deps: DevtoolsDeps = {}) {
 
       const shipQueueGate = yield* makePluginStreamAbortGate((s) => s.plugins.shipQueue.enabled);
       const hostGuardsGate = yield* makePluginStreamAbortGate((s) => s.plugins.hostGuards.enabled);
+      const mrpGate = yield* makePluginStreamAbortGate((s) => s.plugins.mrp.enabled);
 
       return HttpRouter.add(
         "*",
@@ -355,6 +362,7 @@ export function makeLayer(deps: DevtoolsDeps = {}) {
           nativeFleet,
           shipQueueGate,
           hostGuardsGate,
+          mrpGate,
         ).pipe(
           Effect.catchDefect((defect) =>
             Effect.logError("DevtoolsHttp unhandled defect", defect).pipe(

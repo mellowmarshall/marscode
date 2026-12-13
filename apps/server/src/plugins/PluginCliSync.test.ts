@@ -44,6 +44,7 @@ const ALL_ENABLED: ServerSettings["plugins"] = {
   playbook: { enabled: true },
   shipQueue: { enabled: true },
   hostGuards: { enabled: true },
+  mrp: { ...DEFAULT_SERVER_SETTINGS.plugins.mrp, enabled: true },
 };
 
 const ALL_DISABLED: ServerSettings["plugins"] = {
@@ -51,6 +52,7 @@ const ALL_DISABLED: ServerSettings["plugins"] = {
   playbook: { enabled: false },
   shipQueue: { enabled: false },
   hostGuards: { enabled: false },
+  mrp: { ...DEFAULT_SERVER_SETTINGS.plugins.mrp, enabled: false },
 };
 
 function makeTempSandbox(name: string): {

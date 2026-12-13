@@ -22,6 +22,8 @@ function buildPluginEnabledPatch(id: PluginId, enabled: boolean): ServerSettings
       return { plugins: { playbook: { enabled } } };
     case "shipQueue":
       return { plugins: { shipQueue: { enabled } } };
+    case "mrp":
+      return { plugins: { mrp: { enabled } } };
     case "hostGuards":
       // Host guards requires Ship Queue; re-enabling Host guards brings Ship Queue along.
       return enabled

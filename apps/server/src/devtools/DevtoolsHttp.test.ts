@@ -2259,6 +2259,7 @@ describe("DevtoolsHttp routes", () => {
         playbook: { enabled: false },
         shipQueue: { enabled: false },
         hostGuards: { enabled: false },
+        mrp: { enabled: false, runRoots: [], pollIntervalMs: 1000 },
       },
     };
 
@@ -2296,6 +2297,7 @@ describe("DevtoolsHttp routes", () => {
         ["/api/devtools/stats/cerno", "cerno"],
         ["/api/devtools/review-stats", "playbook"],
         ["/api/devtools/ship-queue/status", "shipQueue"],
+        ["/api/devtools/mrp/runs", "mrp"],
       ] as const) {
         const res = await handler(new Request(`http://localhost${path}`));
         expect(res.status, path).toBe(404);

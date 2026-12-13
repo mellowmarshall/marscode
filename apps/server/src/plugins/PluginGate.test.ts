@@ -43,6 +43,9 @@ const ALL_KNOWN_DEVTOOLS_ROUTES = [
   "/jobs/events",
   "/jobs/cerno:1/cancel",
   "/jobs/cerno:1",
+  "/mrp/events",
+  "/mrp/runs",
+  "/mrp/runs/run-abc/metrics",
   "/playbook/challenge",
   "/playbook/declaration",
   "/playbook/run",
@@ -95,6 +98,8 @@ describe("PluginGate", () => {
     expect(resolveDevtoolsRouteOwner("/review-stats")).toBe("playbook");
     expect(resolveDevtoolsRouteOwner("/review-threads/verify")).toBe("playbook");
     expect(resolveDevtoolsRouteOwner("/ship-queue/status")).toBe("shipQueue");
+    expect(resolveDevtoolsRouteOwner("/mrp/runs/run-abc/metrics")).toBe("mrp");
+    expect(resolveDevtoolsRouteOwner("/mrp/events")).toBe("mrp");
     expect(resolveDevtoolsRouteOwner("/guards/audit")).toBe("hostGuards");
     expect(resolveDevtoolsRouteOwner("/guards/grants")).toBe("core");
     expect(resolveDevtoolsRouteOwner("/guards/grants/g-1/revoke")).toBe("core");
@@ -111,9 +116,11 @@ describe("PluginGate", () => {
         playbook: { enabled: false },
         shipQueue: { enabled: false },
         hostGuards: { enabled: false },
+        mrp: { ...DEFAULT_SERVER_SETTINGS.plugins.mrp, enabled: false },
       },
     };
     expect(disabledPluginForDevtoolsRoute("/stats/cerno", disabledSettings)).toBe("cerno");
+    expect(disabledPluginForDevtoolsRoute("/mrp/runs", disabledSettings)).toBe("mrp");
     expect(disabledPluginForDevtoolsRoute("/review-stats", disabledSettings)).toBe("playbook");
     expect(disabledPluginForDevtoolsRoute("/ship-queue/status", disabledSettings)).toBe(
       "shipQueue",

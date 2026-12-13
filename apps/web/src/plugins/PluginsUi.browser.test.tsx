@@ -76,7 +76,7 @@ import { PluginsSettingsPanel } from "../components/settings/PluginsSettingsPane
 import { CernoFindingsPanel } from "./cerno/CernoFindingsPanel";
 
 describe("PluginsSettingsPanel", () => {
-  it("renders all 4 plugins, blocks turning off Ship Queue while Host guards is on, and toggles Cerno", async () => {
+  it("renders all 5 plugins, blocks turning off Ship Queue while Host guards is on, and toggles Cerno and MRP Training", async () => {
     updateSettingsSpy.mockReset();
     fetchSpy.mockReset();
     fetchSpy.mockResolvedValue({
@@ -105,6 +105,7 @@ describe("PluginsSettingsPanel", () => {
     await expect.element(page.getByRole("heading", { name: "Playbook" })).toBeVisible();
     await expect.element(page.getByRole("heading", { name: "Ship Queue" })).toBeVisible();
     await expect.element(page.getByRole("heading", { name: "Host guards" })).toBeVisible();
+    await expect.element(page.getByRole("heading", { name: "MRP Training" })).toBeVisible();
 
     const shipSwitch = page.getByRole("switch", { name: "Ship Queue" });
     await expect.element(shipSwitch).toBeDisabled();
@@ -114,6 +115,11 @@ describe("PluginsSettingsPanel", () => {
     await userEvent.click(cernoSwitch);
     expect(updateSettingsSpy).toHaveBeenCalledWith({
       plugins: { cerno: { enabled: false } },
+    });
+
+    await userEvent.click(page.getByRole("switch", { name: "MRP Training" }));
+    expect(updateSettingsSpy).toHaveBeenCalledWith({
+      plugins: { mrp: { enabled: false } },
     });
   });
 
@@ -139,7 +145,7 @@ describe("PluginsSettingsPanel", () => {
     mockServerHasPlugins = false;
     mockMixedFields = new Set();
     await using _screen2 = await render(<PluginsSettingsPanel />, { router: "/settings/plugins" });
-    expect(page.getByText("Server has no plugins").elements().length).toBe(4);
+    expect(page.getByText("Server has no plugins").elements().length).toBe(5);
     await expect.element(page.getByRole("switch", { name: "Cerno" })).toBeDisabled();
   });
 });

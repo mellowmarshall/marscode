@@ -207,7 +207,9 @@ describe("README media: thread sidebar", () => {
     const button = page.getByRole("button", { name: "Fleet Console" });
     await button.hover();
     await expect
-      .element(page.getByText("Fleet Console (Machines · Reaper · Guard Audit · Exceptions)"))
+      .element(
+        page.getByText("Fleet Console (Machines · Reaper · Guard Audit · Exceptions · Training)"),
+      )
       .toBeVisible();
     await captureMedia("fleet-icon");
   });

@@ -27,6 +27,7 @@ const JSON_MAX_BODY_BYTES = 64 * 1024;
 const MAX_DEVDECK_SSE_STREAMS = 12;
 const MAX_SHIP_QUEUE_SSE_STREAMS = 12;
 const MAX_MUX_SSE_STREAMS = 16;
+const MAX_MRP_SSE_STREAMS = 12;
 const SSE_HEARTBEAT_INTERVAL = "20 seconds" as const;
 const decodeUnknownJson = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
 
@@ -51,6 +52,7 @@ export interface SseLimiter {
   readonly shipQueue: SseChannelBucket;
   readonly jobs: SseChannelBucket;
   readonly mux: SseChannelBucket;
+  readonly mrp: SseChannelBucket;
 }
 
 export function createSseLimiter(): SseLimiter {
@@ -59,6 +61,7 @@ export function createSseLimiter(): SseLimiter {
     shipQueue: { active: 0, limit: MAX_SHIP_QUEUE_SSE_STREAMS },
     jobs: { active: 0, limit: MAX_SHIP_QUEUE_SSE_STREAMS },
     mux: { active: 0, limit: MAX_MUX_SSE_STREAMS },
+    mrp: { active: 0, limit: MAX_MRP_SSE_STREAMS },
   };
 }
 
@@ -163,6 +166,9 @@ export function requiredScopesForJsonRoute(
       scopes: [AuthDiagnosticsReadScope],
       rejectPeerOrMcp: true,
     };
+  }
+  if (subPath === "/mrp" || subPath.startsWith("/mrp/")) {
+    return { scopes: [AuthDiagnosticsReadScope] };
   }
   if (/^\/devdeck\/actions\/[^/?#]+$/.test(subPath)) {
     return {

@@ -72,6 +72,7 @@ export function useAvailableSettingsSearchItems() {
   const playbookEnabled = isAnyPluginEnabled(environments, "playbook") === true;
   const shipQueueEnabled = isAnyPluginEnabled(environments, "shipQueue") === true;
   const hostGuardsEnabled = isAnyPluginEnabled(environments, "hostGuards") === true;
+  const mrpEnabled = isAnyPluginEnabled(environments, "mrp") === true;
   const hasThreadAutoSettlement =
     getThreadAutoSettlementSearchAvailability(environments).eligibleEnvironmentIds.length > 0;
   const primaryEnvironmentId = usePrimaryEnvironmentId();
@@ -113,6 +114,7 @@ export function useAvailableSettingsSearchItems() {
       playbook: playbookEnabled,
       shipQueue: shipQueueEnabled,
       hostGuards: hostGuardsEnabled,
+      mrp: mrpEnabled,
     },
   });
 }
