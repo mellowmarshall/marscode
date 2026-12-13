@@ -81,14 +81,17 @@ export const readFeedVersion = Effect.fn("cloud.feed_release.read")(function* (
   );
   if (body === null) return null;
   const version = /^version:\s*["']?([^"'\s]+)/m.exec(body)?.[1];
-  if (
-    version === undefined ||
-    !isExactServiceVersion(version) ||
-    cliReleaseChannelOf(version) !== (channel === "nightly" ? "nightly" : "stable")
-  ) {
-    return yield* unreadable;
+  if (version === undefined || !isExactServiceVersion(version)) return yield* unreadable;
+  const track = channel === "nightly" ? "nightly" : "stable";
+  if (cliReleaseChannelOf(version) !== track) {
+    return yield* new FeedReleaseError({
+      reason: `${fileName} from ${feed.name} names no ${track} version.`,
+    });
   }
-  return version;
+  const databaseMigration = /^databaseMigration:\s*["']?(\d+)["']?\s*$/m.exec(body)?.[1];
+  return databaseMigration === undefined
+    ? { version }
+    : { version, databaseMigration: Number(databaseMigration) };
 });
 
 const decodeInput = Schema.decodeUnknownEffect(ServerNpmReleaseInput);
@@ -119,11 +122,10 @@ export const make = Effect.fn("FeedRelease.make")(function* () {
           reason: "This server has no update feed configured.",
         });
       }
-      const version = yield* readFeedVersion(feed, spec).pipe(
+      return yield* readFeedVersion(feed, spec).pipe(
         Effect.provideService(HttpClient.HttpClient, httpClient),
         Effect.mapError((error) => new ServerNpmReleaseError({ reason: error.reason })),
       );
-      return version === null ? null : { version };
     }),
   });
 });

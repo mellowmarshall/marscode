@@ -173,16 +173,16 @@ export const resolveFeedVersion = Effect.fn("cli.update.resolve_feed")(function*
   feed: ReleaseFeed,
   channel: CliReleaseChannel,
 ) {
-  const version =
+  const release =
     channel === "preview"
       ? null
       : yield* readFeedVersion(feed, channel === "nightly" ? "nightly" : "latest").pipe(
           Effect.mapError((error) => new CliUpdateError({ reason: error.reason, cause: error })),
         );
-  if (version === null) {
+  if (release === null) {
     return yield* new CliUpdateError({ reason: unpublishedFeedChannelMessage(feed, channel) });
   }
-  return version;
+  return release.version;
 });
 
 /**

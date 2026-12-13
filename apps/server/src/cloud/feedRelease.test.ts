@@ -45,10 +45,13 @@ it.effect("answers with the version the release base URL's feed publishes", () =
     const requested: string[] = [];
     const service = yield* makeService({
       environment: { T3CODE_RELEASE_BASE_URL: "https://feed.example.com/t3code/" },
-      files: { "nightly-linux.yml": `version: ${nightly}\nfiles: []\n` },
+      files: { "nightly-linux.yml": `version: ${nightly}\nfiles: []\ndatabaseMigration: 81\n` },
       requested,
     });
-    expect(yield* service.get({ spec: "nightly" })).toEqual({ version: nightly });
+    expect(yield* service.get({ spec: "nightly" })).toEqual({
+      version: nightly,
+      databaseMigration: 81,
+    });
     expect(yield* service.get({ spec: "latest" })).toBeNull();
     expect(requested).toEqual([
       "https://feed.example.com/t3code/nightly-linux.yml",
@@ -83,7 +86,7 @@ it.effect("refuses a feed file for another track or an unreachable feed", () =>
       files: { "latest-linux.yml": `version: ${nightly}\n` },
     });
     expect((yield* wrongTrack.get({ spec: "latest" }).pipe(Effect.flip)).message).toBe(
-      "Could not read latest-linux.yml from the update feed.",
+      "latest-linux.yml from the update feed names no stable version.",
     );
     const stalled = yield* makeService({ environment, stall: true });
     const fiber = yield* stalled.get({ spec: "nightly" }).pipe(Effect.flip, Effect.forkChild);

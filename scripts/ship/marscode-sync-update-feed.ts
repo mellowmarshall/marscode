@@ -399,6 +399,18 @@ export function pruneUpdateFeed(
   return removed;
 }
 
+export function withDatabaseMigration(manifestYaml: string, databaseMigration: number): string {
+  if (!Number.isSafeInteger(databaseMigration) || databaseMigration < 1) {
+    throw new Error(`marscode-sync: invalid database migration ${databaseMigration}`);
+  }
+  const kept = manifestYaml
+    .split("\n")
+    .filter((line) => !/^databaseMigration:/.test(line))
+    .join("\n")
+    .replace(/\n*$/, "\n");
+  return `${kept}databaseMigration: ${databaseMigration}\n`;
+}
+
 /**
  * Atomically publishes one unified release (`v<version>/` CLI archive + SHA256SUMS + AppImage,
  * then `nightly-linux.yml` LAST) into `feedDir` and prunes older releases.
@@ -409,6 +421,7 @@ export function publishUpdateFeedRelease(input: {
   readonly sha: string;
   readonly desktopOutputDir: string;
   readonly cliArchivePath: string;
+  readonly databaseMigration: number;
   readonly keepReleases: number;
   readonly skipVersionProbe?: boolean | undefined;
 }): UpdateFeedRecord {
@@ -459,7 +472,11 @@ export function publishUpdateFeedRelease(input: {
   }
 
   // Write the manifest LAST so desktop clients never advertise a version before server archives exist.
-  writeFileAtomic(NodePath.join(input.feedDir, NIGHTLY_LINUX_MANIFEST_NAME), manifestYaml, 0o644);
+  writeFileAtomic(
+    NodePath.join(input.feedDir, NIGHTLY_LINUX_MANIFEST_NAME),
+    withDatabaseMigration(manifestYaml, input.databaseMigration),
+    0o644,
+  );
 
   pruneUpdateFeed(input.feedDir, { keepReleases: input.keepReleases, currentVersion: version });
   return { sha, version, appImageFile };

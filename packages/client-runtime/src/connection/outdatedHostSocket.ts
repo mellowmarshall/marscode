@@ -10,10 +10,6 @@ import type { PreparedConnection } from "./model.ts";
 
 const SOCKET_OPEN_TIMEOUT = "15 seconds";
 
-/**
- * The normal session refuses to open against an outdated host, so this opens a bare socket for
- * the RPCs whose wire shape has not changed across protocol versions.
- */
 export const openOutdatedHostClient = Effect.fn("clientRuntime.connection.openOutdatedHostClient")(
   function* (prepared: PreparedConnection) {
     const webSocketConstructor = yield* Socket.WebSocketConstructor;

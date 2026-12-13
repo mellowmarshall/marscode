@@ -12,6 +12,7 @@ import {
   NIGHTLY_MAC_MANIFEST_NAME,
   pruneUpdateFeed,
   rewriteManifestForVersionDir,
+  withDatabaseMigration,
 } from "./marscode-sync-update-feed.ts";
 
 const ZIP_MAGIC = Buffer.from([0x50, 0x4b, 0x03, 0x04]);
@@ -167,6 +168,7 @@ export function publishMacUpdateFeedRelease(input: {
   readonly version: string;
   readonly sha: string;
   readonly macOutputDir: string;
+  readonly databaseMigration: number;
   readonly keepReleases: number;
 }): MacFeedRecord {
   const version = assertValidVersion(input.version);
@@ -205,7 +207,11 @@ export function publishMacUpdateFeedRelease(input: {
   }
 
   // Write nightly-mac.yml LAST so macOS clients never see a manifest before the ZIP exists.
-  writeFileAtomic(NodePath.join(input.feedDir, NIGHTLY_MAC_MANIFEST_NAME), manifestYaml, 0o644);
+  writeFileAtomic(
+    NodePath.join(input.feedDir, NIGHTLY_MAC_MANIFEST_NAME),
+    withDatabaseMigration(manifestYaml, input.databaseMigration),
+    0o644,
+  );
 
   pruneUpdateFeed(input.feedDir, { keepReleases: input.keepReleases, currentVersion: version });
   return { sha, version, zipFile };
@@ -219,6 +225,7 @@ export function fetchAndPublishMacFeedFromHost(input: {
   readonly keepReleases: number;
   readonly dataRoot: string;
   readonly headSha: string;
+  readonly databaseMigration: number;
   readonly announcement: MacFeedAnnouncement;
   readonly cwd: string;
   readonly env: Readonly<Record<string, string>>;
@@ -252,6 +259,7 @@ export function fetchAndPublishMacFeedFromHost(input: {
       version: input.announcement.version,
       sha: input.headSha,
       macOutputDir: stageDir,
+      databaseMigration: input.databaseMigration,
       keepReleases: input.keepReleases,
     });
   } finally {

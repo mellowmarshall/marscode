@@ -69,7 +69,6 @@ export const reachOutdatedHost = Effect.fn("clientRuntime.connection.reachOutdat
 export const describeOutdatedHost = (environmentId: EnvironmentId) =>
   reachOutdatedHost(environmentId).pipe(Effect.map(({ descriptor }) => descriptor));
 
-/** Calls only the self-update RPCs over a bare socket to the outdated host. */
 export const updateOutdatedHost = Effect.fn("clientRuntime.connection.updateOutdatedHost")(
   function* (
     environmentId: EnvironmentId,

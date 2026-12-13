@@ -27,6 +27,7 @@ import {
   publishUpdateFeedRelease,
   resolveFeedAppBootstrapSrc,
   rewriteGenericManifestForVersionDir,
+  withDatabaseMigration,
 } from "./marscode-sync-update-feed.ts";
 import { runUpdateFeedSync } from "./marscode-sync-update-feed-run.ts";
 
@@ -283,6 +284,7 @@ describe("nightly-linux.yml manifest rewriting and atomic feed publishing", () =
       sha: "1e88131d8f823d35661a2849abc9b1946f8624af",
       desktopOutputDir: desktopOut,
       cliArchivePath,
+      databaseMigration: 81,
       keepReleases: 2,
       skipVersionProbe: true,
     });
@@ -305,6 +307,9 @@ describe("nightly-linux.yml manifest rewriting and atomic feed publishing", () =
     expect(
       NodeFS.readFileSync(NodePath.join(feedDir, NIGHTLY_LINUX_MANIFEST_NAME), "utf8"),
     ).toContain(`url: v${version}/T3-Code-Nightly-x86_64.AppImage`);
+    expect(
+      NodeFS.readFileSync(NodePath.join(feedDir, NIGHTLY_LINUX_MANIFEST_NAME), "utf8"),
+    ).toMatch(/\ndatabaseMigration: 81\n$/);
 
     // Pruned down to 2 newest releases (current + 20261209.30), keeping unrelated dir untouched
     expect(NodeFS.existsSync(NodePath.join(feedDir, `v${version}`))).toBe(true);
@@ -312,6 +317,15 @@ describe("nightly-linux.yml manifest rewriting and atomic feed publishing", () =
     expect(NodeFS.existsSync(NodePath.join(feedDir, "v0.1.12-nightly.20261208.20"))).toBe(false);
     expect(NodeFS.existsSync(NodePath.join(feedDir, "v0.1.12-nightly.20261207.10"))).toBe(false);
     expect(NodeFS.existsSync(NodePath.join(feedDir, "keep-unrelated"))).toBe(true);
+  });
+
+  it("keeps a single databaseMigration key at the end of the manifest", () => {
+    expect(withDatabaseMigration("version: 1.0.0\nfiles: []\ndatabaseMigration: 7\n", 81)).toBe(
+      "version: 1.0.0\nfiles: []\ndatabaseMigration: 81\n",
+    );
+    expect(() => withDatabaseMigration("version: 1.0.0\n", Number.NaN)).toThrow(
+      /invalid database migration/,
+    );
   });
 
   it("compares nightly versions numerically and never prunes currentVersion", () => {
@@ -354,6 +368,7 @@ describe("nightly-linux.yml manifest rewriting and atomic feed publishing", () =
         sha: "1e88131d8f823d35661a2849abc9b1946f8624af",
         desktopOutputDir: desktopOut,
         cliArchivePath,
+        databaseMigration: 81,
         keepReleases: 3,
         skipVersionProbe: true,
       }),
@@ -545,6 +560,8 @@ describe("updateFeed planning and unified execution", () => {
     );
     NodeFS.writeFileSync(appImagePath, "existing-running-appimage");
 
+    const logs: string[] = [];
+    const sha = "1234567890abcdef1234567890abcdef12345678";
     const seenCommands: Array<{
       cmd: string;
       args: ReadonlyArray<string>;
@@ -554,6 +571,14 @@ describe("updateFeed planning and unified execution", () => {
       runCmd: (command, args) => {
         if (command === "git" && args.includes("show")) {
           return { status: 0, stdout: JSON.stringify({ version: "0.1.11" }), stderr: "" };
+        }
+        if (command === "git" && args.includes("ls-tree") && args.includes(sha)) {
+          return {
+            status: 0,
+            stdout:
+              "apps/server/src/persistence/Migrations/079_Example.ts\napps/server/src/persistence/Migrations/081_Later.ts\napps/server/src/persistence/Migrations/README.md\n",
+            stderr: "",
+          };
         }
         return { status: 0, stdout: "", stderr: "" };
       },
@@ -585,8 +610,6 @@ describe("updateFeed planning and unified execution", () => {
       },
     };
 
-    const logs: string[] = [];
-    const sha = "1234567890abcdef1234567890abcdef12345678";
     const result = runUpdateFeedSync({
       updateFeed: { dir: feedDir, url: "https://updates.example.test:8444", keepReleases: 3 },
       primary,
@@ -609,6 +632,9 @@ describe("updateFeed planning and unified execution", () => {
     expect(desktopCall?.args).toContain(result.feed.version);
     expect(cliCall?.args).toContain(result.feed.version);
     expect(result.artifact.version).toBe(result.feed.version);
+    expect(
+      NodeFS.readFileSync(NodePath.join(feedDir, NIGHTLY_LINUX_MANIFEST_NAME), "utf8"),
+    ).toContain("\ndatabaseMigration: 81\n");
     // Existing running AppImage was NOT overwritten on disk
     expect(NodeFS.readFileSync(appImagePath, "utf8")).toBe("existing-running-appimage");
 

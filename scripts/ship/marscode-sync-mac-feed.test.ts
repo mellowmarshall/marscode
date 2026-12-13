@@ -47,6 +47,9 @@ afterEach(() => {
   }
 });
 
+const MIGRATION_LISTING =
+  "apps/server/src/persistence/Migrations/080_Example.ts\napps/server/src/persistence/Migrations/081_Later.ts\n";
+
 describe("macOS feed manifest rewriting, announcement parsing, and atomic publishing", () => {
   const version = "0.1.16-nightly.20261212.56289";
   const zipFile = `T3-Code-${version}-arm64.zip`;
@@ -120,6 +123,7 @@ describe("macOS feed manifest rewriting, announcement parsing, and atomic publis
       version,
       sha: "53d9b452498621487521ed9415792dbbfd020b92",
       macOutputDir: macOut,
+      databaseMigration: 81,
       keepReleases: 2,
     });
     expect(published).toEqual({
@@ -134,6 +138,9 @@ describe("macOS feed manifest rewriting, announcement parsing, and atomic publis
     expect(
       NodeFS.readFileSync(NodePath.join(feedDir, NIGHTLY_MAC_MANIFEST_NAME), "utf8"),
     ).toContain(`url: v${version}/${zipFile}`);
+    expect(NodeFS.readFileSync(NodePath.join(feedDir, NIGHTLY_MAC_MANIFEST_NAME), "utf8")).toMatch(
+      /\ndatabaseMigration: 81\n$/,
+    );
 
     // Now simulate Linux publishing 3 newer releases while macOS still points at `version`.
     // Prune with keepReleases=2 must NEVER delete `v${version}` referenced by nightly-mac.yml!
@@ -172,6 +179,7 @@ describe("macOS feed manifest rewriting, announcement parsing, and atomic publis
         version,
         sha: "53d9b452498621487521ed9415792dbbfd020b92",
         macOutputDir: badOut,
+        databaseMigration: 81,
         keepReleases: 2,
       }),
     ).toThrow(/not a valid ZIP archive/);
@@ -185,6 +193,7 @@ describe("macOS feed manifest rewriting, announcement parsing, and atomic publis
         version,
         sha: "53d9b452498621487521ed9415792dbbfd020b92",
         macOutputDir: badOut,
+        databaseMigration: 81,
         keepReleases: 2,
       }),
     ).toThrow(/sha512 mismatch/);
@@ -332,7 +341,9 @@ describe("macOS feed planning and fleet execution", () => {
       runCmd: (cmd, args) =>
         cmd === "git" && args.includes("show")
           ? { status: 0, stdout: JSON.stringify({ version: "0.1.15" }), stderr: "" }
-          : { status: 0, stdout: "", stderr: "" },
+          : cmd === "git" && args.includes("ls-tree")
+            ? { status: 0, stdout: MIGRATION_LISTING, stderr: "" }
+            : { status: 0, stdout: "", stderr: "" },
       runChecked: (cmd, args) => {
         if (cmd === "node" && args[0] === "scripts/build-desktop-artifact.ts") {
           const ver = args[args.indexOf("--build-version") + 1]!;
@@ -552,6 +563,9 @@ describe("macOS feed planning and fleet execution", () => {
             stderr: "",
           };
         }
+        if (cmd === "git" && args.includes("ls-tree")) {
+          return { status: 0, stdout: MIGRATION_LISTING, stderr: "" };
+        }
         if (cmd === "scp") {
           scpCalls.push(args);
           const src = args[args.length - 2]!;
@@ -607,7 +621,9 @@ describe("macOS feed planning and fleet execution", () => {
     expect(warns).toEqual([]);
     expect(synced).toEqual({ "mac-laptop": version });
     expect(scpCalls).toHaveLength(3);
-    expect(NodeFS.existsSync(NodePath.join(feedDir, NIGHTLY_MAC_MANIFEST_NAME))).toBe(true);
+    expect(NodeFS.readFileSync(NodePath.join(feedDir, NIGHTLY_MAC_MANIFEST_NAME), "utf8")).toMatch(
+      /\ndatabaseMigration: 81\n$/,
+    );
     expect(NodeFS.existsSync(NodePath.join(feedDir, `v${version}`, zipFile))).toBe(true);
     expect(NodeFS.existsSync(NodePath.join(feedDir, `v${version}`, `${zipFile}.blockmap`))).toBe(
       true,

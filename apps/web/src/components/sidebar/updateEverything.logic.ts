@@ -84,7 +84,6 @@ export interface SkippedMachine {
 // fds) cannot be updated from here, and their desktop app is not necessarily the stale part.
 const UPDATE_ON_THAT_MACHINE = msg("update T3 Code on that machine");
 
-/** Servers move to the build this app found on its own feed, the only source they can install. */
 export function fleetTargetVersion(localUpdateVersion: string | null, appVersion: string): string {
   return localUpdateVersion ?? appVersion;
 }
@@ -181,7 +180,7 @@ function unavailableReason(
   return null;
 }
 
-/** The latest release on the track a fleet switches to, as npm reports it. */
+/** The latest release on the track a fleet switches to, as the update feed reports it. */
 export interface ChannelSwitchRelease {
   readonly channel: DesktopUpdateChannel;
   readonly version: string;

@@ -102,7 +102,9 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")("installer feed
       if (version === undefined || request.url !== `/${feedFile}`) {
         return response.writeHead(404).end();
       }
-      response.end(`version: ${version}\nfiles:\n  - url: v${version}/T3-Code.AppImage\n`);
+      response.end(
+        `version: ${version}\nfiles:\n  - url: v${version}/T3-Code.AppImage\ndatabaseMigration: 81\n`,
+      );
     });
     try {
       if (version !== undefined) {

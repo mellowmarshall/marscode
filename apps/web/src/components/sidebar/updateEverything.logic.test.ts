@@ -188,6 +188,25 @@ describe("collectChannelSwitchTargets", () => {
     ]);
   });
 
+  it("switches with a feed release that names its database migration, and not without", () => {
+    const fromFeed = (feedRelease: { version: string; databaseMigration?: number }) =>
+      collectChannelSwitchTargets([host(machine("service", "0.1.2", "boot-service"), 70)], {
+        channel: "nightly",
+        version: feedRelease.version,
+        databaseMigration: feedRelease.databaseMigration,
+      });
+    const named = fromFeed({ version: NIGHTLY, databaseMigration: 72 });
+    expect(
+      named.targets.map((target) => [target.serverLabel, target.targetDatabaseMigration]),
+    ).toEqual([["service", 72]]);
+    expect(named.skipped).toEqual([]);
+    const unnamed = fromFeed({ version: NIGHTLY });
+    expect(unnamed.targets).toEqual([]);
+    expect(unnamed.skipped.map((entry) => [entry.label, entry.reason])).toEqual([
+      ["service", `${NIGHTLY} predates database checks; wait for a newer Nightly release`],
+    ]);
+  });
+
   const managedHost = (base: UpdateEverythingMachine): UpdateEverythingMachine => ({
     ...base,
     serverConfig: {

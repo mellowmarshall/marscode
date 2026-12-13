@@ -118,7 +118,7 @@ it.effect("reads the newest version from the update feed file a feed publishes",
     // A feed for the wrong track is not trusted to mean the requested one.
     assert.equal(
       yield* resolve("stable", "win32", "x64", "version: 1.5.0-nightly.20261101.2\n"),
-      "error: Could not read latest.yml from Example Corp's update mirror.",
+      "error: latest.yml from Example Corp's update mirror names no stable version.",
     );
     assert.equal(
       yield* resolve("stable", "linux", "x64", "", 404),

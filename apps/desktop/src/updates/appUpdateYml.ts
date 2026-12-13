@@ -35,7 +35,6 @@ export const readAppUpdateYml = (appUpdateYmlPath: string) =>
     ),
   );
 
-/** The generic feed this app updates from; a GitHub provider is not a release feed. */
 export const genericFeedUrl = (config: Option.Option<AppUpdateYmlConfig>): string | undefined =>
   Option.getOrUndefined(
     Option.flatMap(config, ({ provider, url }) =>
