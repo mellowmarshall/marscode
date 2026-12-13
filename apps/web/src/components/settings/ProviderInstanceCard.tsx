@@ -1471,7 +1471,7 @@ export function ProviderInstanceCard({
             description={<UsageAccessReads driver={instance.driver} />}
             control={
               <Switch
-                checked={instance.usageAccess === "allowed"}
+                checked={instance.usageAccess !== "denied"}
                 disabled={readOnly}
                 onCheckedChange={(checked) => updateUsageAccess(Boolean(checked))}
                 aria-label={gt`Usage access for ${{ provider: displayName }}`}

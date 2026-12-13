@@ -475,4 +475,67 @@ describe("EnvironmentProviderSettings instance removal", () => {
       )
       .toBe(concurrentCheckedAt);
   });
+
+  it("defaults Usage access switch to enabled when unset and toggles between denied and allowed", async () => {
+    await setup();
+    const agyId = ProviderInstanceId.make("antigravity");
+    const agyDriver = ProviderDriverKind.make("antigravity");
+    state.settings = {
+      ...DEFAULT_UNIFIED_SETTINGS,
+      providerInstances: {
+        [agyId]: {
+          driver: agyDriver,
+          enabled: true,
+          displayName: "Antigravity",
+        },
+      },
+    };
+    await using screen = await render(panel({ targetInstanceId: agyId }));
+    const toggle = page.getByRole("switch", { name: "Usage access for Antigravity" });
+    await expect.element(toggle).toHaveAttribute("aria-checked", "true");
+
+    await userEvent.click(toggle);
+    expect(state.mutateProviderInstance).toHaveBeenLastCalledWith(
+      {
+        operation: "upsert",
+        instanceId: agyId,
+        instance: {
+          driver: agyDriver,
+          enabled: true,
+          displayName: "Antigravity",
+          usageAccess: "denied",
+        },
+      },
+      {},
+    );
+
+    state.settings = {
+      ...DEFAULT_UNIFIED_SETTINGS,
+      providerInstances: {
+        [agyId]: {
+          driver: agyDriver,
+          enabled: true,
+          displayName: "Antigravity",
+          usageAccess: "denied",
+        },
+      },
+    };
+    await screen.rerender(panel({ targetInstanceId: agyId }));
+    await expect.element(toggle).toHaveAttribute("aria-checked", "false");
+
+    await userEvent.click(toggle);
+    expect(state.mutateProviderInstance).toHaveBeenLastCalledWith(
+      {
+        operation: "upsert",
+        instanceId: agyId,
+        instance: {
+          driver: agyDriver,
+          enabled: true,
+          displayName: "Antigravity",
+          usageAccess: "allowed",
+        },
+      },
+      {},
+    );
+  });
 });
