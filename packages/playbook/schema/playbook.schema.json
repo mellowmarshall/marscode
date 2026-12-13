@@ -86,7 +86,8 @@
         },
         "adaptive": {
           "type": "boolean",
-          "description": "Opt in to the adaptive CI check (§14.2). Each check in the ci receipt then carries inputs (plain repo paths, dir/ prefixes, *.ext or dir/**/*.ext selectors, **/basename, or legacy regexes during migration) or always: true, unless justified by a triggered ci.proofs declaration. A check that ran needs a matching changed file, and the always checks together fit maxTier1Ms."
+          "enum": [true],
+          "description": "Adaptive CI (§14.2) is mandatory for every repository with active CI. Setting adaptive: true is accepted; adaptive: false is refused. Each check in the ci receipt declares plain repo path/prefix inputs (exact path, dir/, *.ext, dir/*.ext, dir/**/*.ext, or **/basename) or always: true, unless justified by a triggered ci.proofs declaration. Regular expressions are not allowed. A check that ran needs a matching changed file, the always checks together fit maxTier1Ms, and ci.planner plus ci.probes are required."
         },
         "planner": {
           "type": "string",
@@ -157,7 +158,7 @@
               "forbid": {
                 "type": "array",
                 "items": { "type": "string", "minLength": 1 },
-                "description": "Checks the planner must not select: an exact check name or a plain prefix ending in * (legacy regexes are deprecated)."
+                "description": "Checks the planner must not select: an exact check name or a plain prefix ending in * (regular expressions are not allowed)."
               }
             }
           }

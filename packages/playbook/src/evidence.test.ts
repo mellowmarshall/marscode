@@ -8,6 +8,7 @@ import { runCheck } from "./checks.ts";
 import { validateDeclaration } from "./declaration.ts";
 import { DEFAULT_EVIDENCE_DIR, EVIDENCE_SCHEMA, validateSectionEvidence } from "./evidence.ts";
 import {
+  adaptiveCiSettings,
   cleanupTempDirs,
   evidenceDeclaration,
   FIXED_TODAY,
@@ -302,13 +303,13 @@ describe("playbook-evidence/v1 validation", () => {
     const repo = makeFixtureRepo();
     repo.commit("base");
     writeEvidence(repo, "ci", {
-      checks: [{ name: "integration", status: "pass", durationMs: 45_000 }],
+      checks: [{ name: "integration", status: "pass", durationMs: 45_000, always: true }],
       measurements: { setupMs: 12_000, testMs: 33_000, selectedSuites: ["integration"] },
     });
     const missingSubstepsAndTier = validateSectionEvidence({
       root: repo.root,
       section: "ci",
-      settings: {},
+      settings: adaptiveCiSettings(),
       evidenceDir: DEFAULT_EVIDENCE_DIR,
       env: NO_BROKER_ENV,
     });
@@ -325,8 +326,8 @@ describe("playbook-evidence/v1 validation", () => {
     writeEvidence(repo, "ci", {
       durationMs: 100,
       checks: [
-        { name: "lint", status: "pass", durationMs: 500 },
-        { name: "test", status: "pass", durationMs: 800 },
+        { name: "lint", status: "pass", durationMs: 500, always: true },
+        { name: "test", status: "pass", durationMs: 800, always: true },
       ],
       measurements: {
         setupMs: 200,
@@ -338,7 +339,7 @@ describe("playbook-evidence/v1 validation", () => {
     const badTotal = validateSectionEvidence({
       root: repo.root,
       section: "ci",
-      settings: {},
+      settings: adaptiveCiSettings(),
       evidenceDir: DEFAULT_EVIDENCE_DIR,
       env: NO_BROKER_ENV,
     });
@@ -348,9 +349,9 @@ describe("playbook-evidence/v1 validation", () => {
     writeEvidence(repo, "ci", {
       durationMs: 600,
       checks: [
-        { name: "a", status: "pass", durationMs: 500 },
-        { name: "b", status: "pass", durationMs: 500 },
-        { name: "c", status: "pass", durationMs: 500 },
+        { name: "a", status: "pass", durationMs: 500, always: true },
+        { name: "b", status: "pass", durationMs: 500, always: true },
+        { name: "c", status: "pass", durationMs: 500, always: true },
       ],
       measurements: {
         setupMs: 100,
@@ -362,7 +363,7 @@ describe("playbook-evidence/v1 validation", () => {
     const belowParallelBound = validateSectionEvidence({
       root: repo.root,
       section: "ci",
-      settings: { parallel: 2 },
+      settings: adaptiveCiSettings({ parallel: 2 }),
       evidenceDir: DEFAULT_EVIDENCE_DIR,
       env: NO_BROKER_ENV,
     });
@@ -376,6 +377,7 @@ describe("playbook-evidence/v1 validation", () => {
           name: "integration",
           status: "pass",
           durationMs: 45_000,
+          always: true,
           substeps: [
             { name: "compile", durationMs: 10_000 },
             { name: "db-snapshot-boot", durationMs: 2_000 },
@@ -393,7 +395,7 @@ describe("playbook-evidence/v1 validation", () => {
     const overTier = validateSectionEvidence({
       root: repo.root,
       section: "ci",
-      settings: { maxTier1Ms: 60_000 },
+      settings: adaptiveCiSettings({ maxTier1Ms: 60_000 }),
       evidenceDir: DEFAULT_EVIDENCE_DIR,
       env: NO_BROKER_ENV,
     });
@@ -407,6 +409,7 @@ describe("playbook-evidence/v1 validation", () => {
           name: "integration",
           status: "pass",
           durationMs: 45_000,
+          always: true,
           substeps: [
             { name: "compile", durationMs: 10_000 },
             { name: "db-snapshot-boot", durationMs: 2_000 },
@@ -424,7 +427,7 @@ describe("playbook-evidence/v1 validation", () => {
     const ok = validateSectionEvidence({
       root: repo.root,
       section: "ci",
-      settings: { maxTier1Ms: 60_000 },
+      settings: adaptiveCiSettings({ maxTier1Ms: 60_000 }),
       evidenceDir: DEFAULT_EVIDENCE_DIR,
       env: NO_BROKER_ENV,
     });
@@ -479,7 +482,8 @@ describe("playbook-evidence/v1 validation", () => {
     repo.commit("base");
     writeEvidence(repo, "ci", {
       durationMs: 300_000,
-      checks: [{ name: "root", status: "pass", durationMs: 50_000 }],
+      changedFiles: ["src/app.ts"],
+      checks: [{ name: "root", status: "pass", durationMs: 50_000, inputs: ["src/"] }],
       measurements: {
         setupMs: 1_000,
         testMs: 299_000,
@@ -491,7 +495,7 @@ describe("playbook-evidence/v1 validation", () => {
     const unscaled = validateSectionEvidence({
       root: repo.root,
       section: "ci",
-      settings: { maxTier2Ms: 180_000, granularThresholdMs: 30_000 },
+      settings: adaptiveCiSettings({ maxTier2Ms: 180_000, granularThresholdMs: 30_000 }),
       evidenceDir: DEFAULT_EVIDENCE_DIR,
       env: NO_BROKER_ENV,
     });
@@ -501,7 +505,7 @@ describe("playbook-evidence/v1 validation", () => {
     const scaled = validateSectionEvidence({
       root: repo.root,
       section: "ci",
-      settings: { maxTier2Ms: 180_000, granularThresholdMs: 30_000 },
+      settings: adaptiveCiSettings({ maxTier2Ms: 180_000, granularThresholdMs: 30_000 }),
       evidenceDir: DEFAULT_EVIDENCE_DIR,
       env: { ...NO_BROKER_ENV, PLAYBOOK_HOST_IPC_FACTOR: "0.5" },
     });
@@ -511,7 +515,7 @@ describe("playbook-evidence/v1 validation", () => {
     const stillOver = validateSectionEvidence({
       root: repo.root,
       section: "ci",
-      settings: { maxTier2Ms: 180_000, granularThresholdMs: 30_000 },
+      settings: adaptiveCiSettings({ maxTier2Ms: 180_000, granularThresholdMs: 30_000 }),
       evidenceDir: DEFAULT_EVIDENCE_DIR,
       env: { ...NO_BROKER_ENV, PLAYBOOK_HOST_IPC_FACTOR: "0.7" },
     });
@@ -523,11 +527,13 @@ describe("playbook-evidence/v1 validation", () => {
     // Faster host (ipc_factor > 1) tightens ceilings: 100s * 2 = 200s > 180s.
     writeEvidence(repo, "ci", {
       durationMs: 100_000,
+      changedFiles: ["src/app.ts"],
       checks: [
         {
           name: "root",
           status: "pass",
           durationMs: 100_000,
+          inputs: ["src/"],
           substeps: [
             { name: "setup", durationMs: 40_000 },
             { name: "test", durationMs: 60_000 },
@@ -539,7 +545,7 @@ describe("playbook-evidence/v1 validation", () => {
     const tightened = validateSectionEvidence({
       root: repo.root,
       section: "ci",
-      settings: { maxTier2Ms: 180_000, granularThresholdMs: 30_000 },
+      settings: adaptiveCiSettings({ maxTier2Ms: 180_000, granularThresholdMs: 30_000 }),
       evidenceDir: DEFAULT_EVIDENCE_DIR,
       env: { ...NO_BROKER_ENV, PLAYBOOK_HOST_IPC_FACTOR: "2" },
     });
@@ -553,7 +559,7 @@ describe("playbook-evidence/v1 validation", () => {
       const invalid = validateSectionEvidence({
         root: repo.root,
         section: "ci",
-        settings: { maxTier2Ms: 180_000 },
+        settings: adaptiveCiSettings({ maxTier2Ms: 180_000 }),
         evidenceDir: DEFAULT_EVIDENCE_DIR,
         env: { ...NO_BROKER_ENV, PLAYBOOK_HOST_IPC_FACTOR: bad },
       });

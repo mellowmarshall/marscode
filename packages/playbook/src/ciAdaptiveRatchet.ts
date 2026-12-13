@@ -1,9 +1,9 @@
 /**
- * The ratchet over the adaptive CI settings (§14.2): turning `ci.adaptive` off, removing the
- * planner or a probe, or raising a probe's limits loosens; turning it on, adding a probe or
- * lowering a limit does not.
+ * The ratchet over the adaptive CI settings (§14.2): setting `ci.adaptive` to false, removing
+ * the planner or a probe, or raising a probe's limits loosens; removing a redundant
+ * `ci.adaptive: true`, adding a probe, or lowering a limit does not because adaptive CI is
+ * always enforced.
  */
-import { isEquivalentPlainForbidMigration } from "./ciPathInputs.ts";
 import { proofLoosenings } from "./ciProofs.ts";
 import { declaredProbes, type CiProbe } from "./ciProbes.ts";
 
@@ -12,9 +12,20 @@ type Settings = Readonly<Record<string, unknown>>;
 const byName = (ci: Settings): ReadonlyMap<string, CiProbe> =>
   new Map(declaredProbes(ci).map((probe) => [probe.name, probe]));
 
+/** Whether CI declares adaptive configuration (planner + probes, or explicit `adaptive: true`). */
+export function isDeclaredAdaptive(ci: Settings): boolean {
+  return (
+    ci.adaptive !== false &&
+    (ci.adaptive === true ||
+      (typeof ci.planner === "string" &&
+        ci.planner.trim().length > 0 &&
+        declaredProbes(ci).length > 0))
+  );
+}
+
 export function adaptiveCiProblems(oldCi: Settings, nextCi: Settings): string[] {
   const problems = proofLoosenings(oldCi, nextCi);
-  if (oldCi.adaptive === true && nextCi.adaptive !== true) {
+  if (nextCi.adaptive === false) {
     problems.push("ci.adaptive turned off (§14.2)");
   }
   if (typeof oldCi.planner === "string" && typeof nextCi.planner !== "string") {
@@ -41,9 +52,7 @@ export function adaptiveCiProblems(oldCi: Settings, nextCi: Settings): string[] 
     const dropped = before.require.filter((entry) => !after.require.includes(entry));
     if (dropped.length)
       problems.push(`ci.probes '${name}' require removed: ${dropped.join(", ")} (§14.2)`);
-    const removed = before.forbid.filter(
-      (entry) => !isEquivalentPlainForbidMigration(entry, after.forbid),
-    );
+    const removed = before.forbid.filter((entry) => !after.forbid.includes(entry));
     if (removed.length > 0) {
       problems.push(`ci.probes '${name}' forbid removed: ${removed.join(", ")} (§14.2)`);
     }

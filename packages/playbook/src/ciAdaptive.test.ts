@@ -13,6 +13,7 @@ import { DEFAULT_EVIDENCE_DIR, validateSectionEvidence } from "./evidence.ts";
 import { declarationRatchet, reportedCommandChanges } from "./ratchet.ts";
 import { renderResult } from "./result.ts";
 import {
+  adaptiveCiSettings,
   cleanupTempDirs,
   evidenceDeclaration,
   FIXED_TODAY,
@@ -27,13 +28,20 @@ afterEach(cleanupTempDirs);
 const BIN = NodeURL.fileURLToPath(new URL("./bin.ts", import.meta.url));
 const RECEIPT = `${DEFAULT_EVIDENCE_DIR}/ci.json`;
 
-const ciDeclaration = (ci: object) => evidenceDeclaration({}, { evidence: RECEIPT, ...ci });
+const bareCiDeclaration = (ci: object) => evidenceDeclaration({}, { evidence: RECEIPT, ...ci });
+const ciDeclaration = (ci: object = {}) => evidenceDeclaration({}, adaptiveCiSettings(ci));
 
 /** A repo whose branch changes one shell script against its base. */
-function shellScriptChange(ci: object): { repo: FixtureRepo; base: string } {
+function shellScriptChange(
+  ci: object = {},
+  options: { bare?: boolean } = {},
+): {
+  repo: FixtureRepo;
+  base: string;
+} {
   const repo = makeFixtureRepo();
   repo.write(".gitignore", `${DEFAULT_EVIDENCE_DIR}/\n`);
-  repo.writeJson("playbook.json", ciDeclaration(ci));
+  repo.writeJson("playbook.json", options.bare ? bareCiDeclaration(ci) : ciDeclaration(ci));
   repo.write("scripts/deploy.sh", "echo one\n");
   const base = repo.commit("base");
   repo.branch("feat/change");
@@ -62,43 +70,67 @@ const pass = (name: string, durationMs: number, extra: object = {}) => ({
   ...extra,
 });
 
-describe("adaptive ci: declared inputs", () => {
-  it("judges a repository that has not opted in exactly as before", async () => {
+describe("adaptive ci: mandatory declared inputs", () => {
+  it("enforces adaptive CI unconditionally even when ci.adaptive is omitted, and requires planner and probes", async () => {
     const { repo, base } = shellScriptChange({});
     writeEvidence(repo, "ci");
     expect(await checkCi(repo, base)).toMatchObject({
       status: "PASS",
       summary: "1 check(s) passed in 500ms: ci checks passed",
     });
-    // The new fields are not read until the repository opts in.
-    writeEvidence(repo, "ci", {
-      checks: [pass("web-e2e", 42, { inputs: ["^apps/web/"] }), pass("lint", 5)],
-    });
-    expect((await checkCi(repo, base)).status).toBe("PASS");
 
-    const opted = shellScriptChange({ adaptive: true });
-    writeEvidence(opted.repo, "ci");
-    const result = await checkCi(opted.repo, opted.base);
-    expect(result.status).toBe("FAIL");
-    expect(result.errors).toEqual([
-      "ci check 'ci-check' declares neither inputs nor always: give it inputs, or always: true (§14.2)",
+    // Omitting ci.adaptive never disables input checking.
+    writeEvidence(repo, "ci", {
+      checks: [pass("web-e2e", 42, { inputs: ["apps/web/"] }), pass("lint", 5)],
+    });
+    const omittedFlag = await checkCi(repo, base);
+    expect(omittedFlag.status).toBe("FAIL");
+    expect(omittedFlag.errors).toEqual([
+      "ci check 'web-e2e' ran, and no changed file matches its inputs (apps/web/) (§14.2)",
+      "ci check 'lint' declares neither inputs nor always: give it inputs, or always: true (§14.2)",
+    ]);
+
+    // Active CI without ci.planner and ci.probes is refused.
+    const bare = shellScriptChange({}, { bare: true });
+    writeEvidence(bare.repo, "ci");
+    const missingPlannerAndProbes = await checkCi(bare.repo, bare.base);
+    expect(missingPlannerAndProbes.status).toBe("FAIL");
+    expect(missingPlannerAndProbes.errors).toEqual([
+      "ci declaration must set ci.planner (§14.2)",
+      "ci declaration must declare at least one probe in ci.probes (§14.2)",
+    ]);
+
+    // Explicitly opting out via ci.adaptive: false is refused by schema validation.
+    expect(validateDeclaration(ciDeclaration({ adaptive: false }))).toEqual([
+      "ci.adaptive: false is not one of: true",
     ]);
   });
 
-  it("refuses an inputs pattern that selects every diff", async () => {
+  it("refuses regex and arbitrary glob inputs", async () => {
     const { repo, base } = shellScriptChange({ adaptive: true });
-    for (const pattern of [".", "^", ".*", "x?", "a|.", "^apps/|."]) {
+    for (const pattern of [
+      ".",
+      "^",
+      ".*",
+      "x?",
+      "a|.",
+      "^apps/|.",
+      "\\.sh$",
+      "^scripts/",
+      "apps/web/*",
+      "**/*",
+    ]) {
       writeEvidence(repo, "ci", { checks: [pass("heavy", 40, { inputs: [pattern] })] });
       const result = await checkCi(repo, base);
-      expect(result.status).toBe("FAIL");
-      expect(result.errors[0]).toContain("matches paths that no input names");
+      expect(result.status, `expected '${pattern}' to fail`).toBe("FAIL");
+      expect(result.errors[0]).toMatch(/not allowed/);
     }
   });
 
   it("does not take the receipt's own file list when the base's diff cannot be read", async () => {
     const { repo } = shellScriptChange({ adaptive: true });
     writeEvidence(repo, "ci", {
-      checks: [pass("web-typecheck", 90, { inputs: ["^apps/web/"] })],
+      checks: [pass("web-typecheck", 90, { inputs: ["apps/web/"] })],
       changedFiles: ["apps/web/page.tsx"],
     });
     const result = await checkCi(repo, "0000000000000000000000000000000000000000");
@@ -106,7 +138,7 @@ describe("adaptive ci: declared inputs", () => {
     expect(JSON.stringify(result)).toContain("cannot tell which files");
   });
 
-  it("passes checks whose plain or legacy inputs are in the diff or that are always", async () => {
+  it("passes checks whose plain inputs are in the diff or that are always", async () => {
     const { repo, base } = shellScriptChange({ adaptive: true });
     writeEvidence(repo, "ci", {
       checks: [
@@ -116,7 +148,6 @@ describe("adaptive ci: declared inputs", () => {
         pass("plain-dir-ext", 10, { inputs: ["scripts/*.sh"] }),
         pass("plain-subtree-ext", 10, { inputs: ["scripts/**/*.sh"] }),
         pass("plain-basename", 10, { inputs: ["**/deploy.sh"] }),
-        pass("shellcheck", 40, { inputs: ["\\.sh$", "^scripts/"] }),
         pass("lint", 5, { always: true }),
       ],
     });
@@ -179,22 +210,22 @@ describe("adaptive ci: declared inputs", () => {
     const { repo, base } = shellScriptChange({ adaptive: true });
     writeEvidence(repo, "ci", {
       checks: [
-        pass("shellcheck", 40, { inputs: ["\\.sh$"] }),
-        pass("web-typecheck", 90, { inputs: ["^apps/web/", "^pnpm-lock\\.yaml$"] }),
+        pass("shellcheck", 40, { inputs: ["*.sh"] }),
+        pass("web-typecheck", 90, { inputs: ["apps/web/", "pnpm-lock.yaml"] }),
         pass("migrations-replay", 70, { inputs: [] }),
-        pass("both", 1, { inputs: ["\\.sh$"], always: true }),
+        pass("both", 1, { inputs: ["*.sh"], always: true }),
       ],
     });
     const result = await checkCi(repo, base);
     expect(result.status).toBe("FAIL");
     expect(result.errors).toEqual([
-      "ci check 'web-typecheck' ran, and no changed file matches its inputs (^apps/web/, ^pnpm-lock\\.yaml$) (§14.2)",
+      "ci check 'web-typecheck' ran, and no changed file matches its inputs (apps/web/, pnpm-lock.yaml) (§14.2)",
       "ci check 'migrations-replay' inputs must be a non-empty array of path declarations (§14.2)",
       "ci check 'both' declares both inputs and always: keep one (§14.2)",
     ]);
     expect(result.fix).not.toBe(ADAPTIVE_FIX);
     writeEvidence(repo, "ci", {
-      checks: [pass("web-typecheck", 90, { inputs: ["^apps/web/", "^pnpm-lock\\.yaml$"] })],
+      checks: [pass("web-typecheck", 90, { inputs: ["apps/web/", "pnpm-lock.yaml"] })],
     });
     const wide = await checkCi(repo, base);
     expect(wide.fix).toBe(ADAPTIVE_FIX);
@@ -209,7 +240,7 @@ describe("adaptive ci: declared inputs", () => {
 
   it("judges the diff git gives, and the receipt's changedFiles only when there is no base", () => {
     const { repo, base } = shellScriptChange({ adaptive: true });
-    const settings = { evidence: RECEIPT, adaptive: true };
+    const settings = adaptiveCiSettings({ adaptive: true });
     const validate = (baseSha: string | null) =>
       validateSectionEvidence({
         root: repo.root,
@@ -219,8 +250,8 @@ describe("adaptive ci: declared inputs", () => {
         env: NO_BROKER_ENV,
         baseSha,
       });
-    const web = [pass("web-typecheck", 90, { inputs: ["^apps/web/"] })];
-    writeEvidence(repo, "ci", { checks: web });
+    const web = [pass("web-typecheck", 90, { inputs: ["apps/web/"] })];
+    writeEvidence(repo, "ci", { checks: web, changedFiles: undefined });
     expect(validate(null)).toMatchObject({
       status: "UNPROVEN",
       summary: "cannot tell which files the CI run was judged against (§14.2)",
@@ -237,7 +268,7 @@ describe("adaptive ci: always is tier 1", () => {
     pass("lint", ms, { always: true }),
     pass("format", ms, { always: true }),
     pass("size", ms, { always: true }),
-    pass("shellcheck", 100, { inputs: ["\\.sh$"] }),
+    pass("shellcheck", 100, { inputs: ["*.sh"] }),
   ];
   const tier3 = (ms: number) => ({
     durationMs: ms,
@@ -318,7 +349,7 @@ describe("adaptive ci: probe diffs", () => {
       files: ["scripts/deploy.sh"],
       maxChecks: 2,
       maxTier: 1,
-      forbid: ["typecheck", "e2e-.*"],
+      forbid: ["typecheck", "e2e-*"],
     },
     { name: "lockfile", files: ["pnpm-lock.yaml"], maxChecks: 3, maxTier: 2 },
   ];
@@ -379,7 +410,7 @@ describe("adaptive ci: probe diffs", () => {
       "ci probe 'one-shell-script' selects forbidden check 'e2e-web' (§14.2)",
     ]);
 
-    for (const bad of ["*", "   ", "(unclosed", "\\d+"]) {
+    for (const bad of ["*", "   ", "e2e-.*", "^unit$", "a|b", "(unclosed", "\\d+"]) {
       const errs = validateDeclaration(
         ciDeclaration({ probes: [{ name: "x", files: ["a.sh"], forbid: [bad] }] }),
       );
@@ -399,7 +430,7 @@ describe("adaptive ci: probe diffs", () => {
 
   it("validates the planner's selection the receipt records for each declared probe", async () => {
     const { repo, base } = shellScriptChange({ probes });
-    writeEvidence(repo, "ci");
+    writeEvidence(repo, "ci", { probes: undefined });
     expect((await checkCi(repo, base)).errors).toEqual([
       "ci evidence must record probes[] {name, files, checks}: the planner's selection for each declared probe, as `playbook ci-probes --json` prints it (§14.3)",
     ]);
@@ -501,7 +532,7 @@ console.log(JSON.stringify({ checks }));
     expect(broken.out).toContain("FAIL ci probe lockfile: the planner exited 3");
 
     const none = makeFixtureRepo();
-    none.writeJson("playbook.json", ciDeclaration({}));
+    none.writeJson("playbook.json", bareCiDeclaration({}));
     expect(playbook(none.root, ["ci-probes"])).toMatchObject({
       code: 2,
       err: "playbook ci-probes: playbook.json must declare ci.planner and ci.probes\n",
@@ -516,21 +547,30 @@ describe("adaptive ci: the ratchet", () => {
     maxChecks: 2,
     maxTier: 1,
   };
-  const strict = ciDeclaration({
+  const strict = bareCiDeclaration({
     adaptive: true,
     planner: "node scripts/ci/plan.mjs",
-    probes: [{ ...probe, forbid: ["typecheck", "e2e-.*"] }],
+    probes: [{ ...probe, forbid: ["typecheck", "e2e-*"] }],
   });
   const problems = (head: object, base: object) =>
     declarationRatchet(head as never, base as never).problems;
 
-  it("holds turning the opt-in off, removing probes and raising their limits", () => {
-    expect(problems(ciDeclaration({}), strict)).toEqual([
-      "ci.adaptive turned off (§14.2)",
+  it("holds setting adaptive false, removing planner or probes, and raising limits", () => {
+    expect(problems(bareCiDeclaration({}), strict)).toEqual([
       "ci.planner removed (§14.2)",
       "ci.probes removed probe 'one-shell-script' (§14.2)",
     ]);
-    const raised = ciDeclaration({
+    // Removing a redundant adaptive: true while keeping planner and probes is not a loosening.
+    expect(
+      problems(
+        bareCiDeclaration({
+          planner: "node scripts/ci/plan.mjs",
+          probes: [{ ...probe, forbid: ["typecheck", "e2e-*"] }],
+        }),
+        strict,
+      ),
+    ).toEqual([]);
+    const raised = bareCiDeclaration({
       adaptive: false,
       planner: "node scripts/ci/plan2.mjs",
       probes: [
@@ -542,22 +582,16 @@ describe("adaptive ci: the ratchet", () => {
       'ci.probes \'one-shell-script\' files changed: ["scripts/deploy.sh"] -> ["README.md"]',
       "ci.probes 'one-shell-script' maxChecks raised: 2 -> 5 (§14.2)",
       "ci.probes 'one-shell-script' maxTier raised: 1 -> None (§14.2)",
-      "ci.probes 'one-shell-script' forbid removed: e2e-.* (§14.2)",
+      "ci.probes 'one-shell-script' forbid removed: e2e-* (§14.2)",
     ]);
     expect(reportedCommandChanges(raised as never, strict as never)).toEqual([
       'ci.planner: "node scripts/ci/plan.mjs" -> "node scripts/ci/plan2.mjs"',
     ]);
   });
 
-  it("lets a branch turn it on, add probes, migrate .* forbids to plain *, and lower limits", () => {
-    expect(problems(strict, ciDeclaration({}))).toEqual([]);
-    const migrated = ciDeclaration({
-      adaptive: true,
-      planner: "node scripts/ci/plan.mjs",
-      probes: [{ ...probe, forbid: ["typecheck", "e2e-*"] }],
-    });
-    expect(problems(migrated, strict)).toEqual([]);
-    const tighter = ciDeclaration({
+  it("lets a branch add probes, add forbids, and lower limits", () => {
+    expect(problems(strict, bareCiDeclaration({}))).toEqual([]);
+    const tighter = bareCiDeclaration({
       adaptive: true,
       planner: "node scripts/ci/plan.mjs",
       probes: [

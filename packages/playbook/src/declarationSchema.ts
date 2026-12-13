@@ -22,7 +22,6 @@ const KEYWORDS = new Set([
   "minLength",
   "minimum",
   "maximum",
-  "format",
   "required",
   "properties",
   "additionalProperties",
@@ -40,24 +39,6 @@ export class SchemaKeywordError extends Schema.TaggedError<SchemaKeywordError>()
   override get message(): string {
     return this.detail;
   }
-}
-
-/** Why VALUE does not read the same in JavaScript, Python and bash ERE, or null. */
-export function portableRegexProblem(value: string): string | null {
-  const escape = /\\([A-Za-z0-9])/.exec(value);
-  if (escape) return `\\${escape[1]} is not an ERE escape (write a bracket class such as [0-9])`;
-  if (value.includes("[:")) {
-    return "[: (a POSIX class such as [[:alpha:]]) is ERE only; list the characters, [a-z]";
-  }
-  if (value.includes("(?")) return "(? groups (non-capturing, lookaround, flags) are not ERE";
-  const lazy = /[*+?}][?+]/.exec(value);
-  if (lazy) return `${lazy[0]} (a lazy or possessive quantifier) is not ERE`;
-  try {
-    RegExp(value);
-  } catch (cause) {
-    return `not a valid regex (${cause instanceof Error ? cause.message : String(cause)})`;
-  }
-  return null;
 }
 
 function resolveRef(node: SchemaNode, root: SchemaNode): SchemaNode {
@@ -110,11 +91,6 @@ function check(
       detail: `schema keyword not implemented by the validator: ${unknown.toSorted().join(", ")}`,
     });
   }
-  if (node.format !== undefined && node.format !== "regex") {
-    throw new SchemaKeywordError({
-      detail: `schema format not implemented: ${String(node.format)}`,
-    });
-  }
   if (node.type !== undefined) {
     const names = (Array.isArray(node.type) ? node.type : [node.type]).map(String);
     if (!typeOk(value, names)) {
@@ -133,10 +109,6 @@ function check(
     }
     if (typeof node.pattern === "string" && !new RegExp(node.pattern).test(value)) {
       errors.push(`${where(path)}: ${show(value)} does not match ${node.pattern}`);
-    }
-    if (node.format === "regex") {
-      const why = portableRegexProblem(value);
-      if (why) errors.push(`${where(path)}: ${show(value)} is not a portable regex: ${why}`);
     }
   }
   if (typeof value === "number" && Number.isInteger(value)) {
@@ -190,11 +162,6 @@ export function assertSupportedSchema(schema: SchemaNode): void {
     if (unknown.length > 0) {
       throw new SchemaKeywordError({
         detail: `schema keyword not implemented by the validator: ${unknown.toSorted().join(", ")}`,
-      });
-    }
-    if (node.format !== undefined && node.format !== "regex") {
-      throw new SchemaKeywordError({
-        detail: `schema format not implemented: ${String(node.format)}`,
       });
     }
     if (isRecord(node.$defs)) {

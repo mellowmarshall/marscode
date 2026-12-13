@@ -10,7 +10,7 @@ import * as NodePath from "node:path";
 import * as Schema from "effect/Schema";
 
 import schemaJson from "../schema/playbook.schema.json" with { type: "json" };
-import { forbidEntryProblem } from "./ciPathInputs.ts";
+import { forbidEntryProblem, normalizeLegacyForbidForBase } from "./ciPathInputs.ts";
 import { validateAgainstSchema } from "./declarationSchema.ts";
 import { DEFAULT_EVIDENCE_DIR } from "./evidence.ts";
 import { isRecord, parseStrictJson, StrictJsonError } from "./strictJson.ts";
@@ -188,15 +188,35 @@ function dropRetired(data: Record<string, unknown>): Record<string, unknown> {
   return out;
 }
 
-/** Every problem with DATA: retired keys and settings first, then the schema's. */
-export function validateDeclaration(data: unknown): ReadonlyArray<string> {
+function normalizeBaseCi(data: Record<string, unknown>): Record<string, unknown> {
+  if (!isRecord(data.ci)) return data;
+  const ci: Record<string, unknown> = { ...data.ci };
+  if (ci.adaptive === false) delete ci.adaptive;
+  if (Array.isArray(ci.probes)) {
+    ci.probes = ci.probes.map((probe) => {
+      if (!isRecord(probe) || !Array.isArray(probe.forbid)) return probe;
+      return {
+        ...probe,
+        forbid: probe.forbid.map((entry) =>
+          typeof entry === "string" ? normalizeLegacyForbidForBase(entry) : entry,
+        ),
+      };
+    });
+  }
+  return { ...data, ci };
+}
+
+function validateDeclarationInternal(
+  data: unknown,
+  options: { readonly base?: boolean } = {},
+): ReadonlyArray<string> {
   const errors: string[] = [];
   let checked = data;
   if (isRecord(data)) {
     if (isRecord(data.ci) && data.ci.none !== undefined && data.ci.proofs !== undefined) {
       errors.push("ci.proofs requires active CI. Remove ci.none.");
     }
-    if (isRecord(data.ci) && Array.isArray(data.ci.probes)) {
+    if (options.base !== true && isRecord(data.ci) && Array.isArray(data.ci.probes)) {
       data.ci.probes.forEach((probe, i) => {
         if (!isRecord(probe) || !Array.isArray(probe.forbid)) return;
         probe.forbid.forEach((entry, j) => {
@@ -229,6 +249,11 @@ export function validateDeclaration(data: unknown): ReadonlyArray<string> {
   return errors;
 }
 
+/** Every problem with DATA: retired keys and settings first, then the schema's. */
+export function validateDeclaration(data: unknown): ReadonlyArray<string> {
+  return validateDeclarationInternal(data);
+}
+
 export interface ParsedDeclaration {
   readonly data: DeclarationData | null;
   readonly errors: ReadonlyArray<string>;
@@ -236,8 +261,9 @@ export interface ParsedDeclaration {
 
 /**
  * Validate a declaration given as text. BASE: a base commit's copy, whose
- * retired keys and settings are dropped rather than refused, so the change
- * that removes them is compared with it.
+ * retired keys, retired settings, `ci.adaptive: false`, and legacy probe
+ * forbids are normalized rather than refused, so the change migrating off them
+ * is compared cleanly with it.
  */
 export function parseDeclarationText(
   text: string,
@@ -250,8 +276,8 @@ export function parseDeclarationText(
     const why = isStrictJsonError(cause) ? cause.detail : String(cause);
     return { data: null, errors: [`not valid JSON: ${why}`] };
   }
-  if (options.base === true && isRecord(data)) data = dropRetired(data);
-  const errors = validateDeclaration(data);
+  if (options.base === true && isRecord(data)) data = normalizeBaseCi(dropRetired(data));
+  const errors = validateDeclarationInternal(data, options);
   return { data: isRecord(data) ? data : null, errors };
 }
 

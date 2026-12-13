@@ -159,6 +159,19 @@ export function evidenceDeclaration(extra: object = {}, ci?: object) {
   };
 }
 
+const DEFAULT_CI_PROBES = [
+  { name: "docs", files: ["README.md"], maxChecks: 1, maxTier: 1 },
+] as const;
+
+export function adaptiveCiSettings(overrides: object = {}) {
+  return {
+    evidence: `${DEFAULT_EVIDENCE_DIR}/ci.json`,
+    planner: "node scripts/ci/plan.mjs",
+    probes: DEFAULT_CI_PROBES,
+    ...overrides,
+  };
+}
+
 /** Write a valid untracked `playbook-evidence/v1` receipt bound to REPO's current HEAD tree. */
 export function writeEvidence(
   repo: FixtureRepo,
@@ -176,7 +189,16 @@ export function writeEvidence(
     checks: [{ name: `${section}-check`, status: "pass", durationMs: 42 }],
   };
   if (section === "ci") {
+    base.checks = [{ name: "ci-check", status: "pass", durationMs: 42, always: true }];
     base.durationMs = 500;
+    base.changedFiles = [];
+    base.probes = [
+      {
+        name: "docs",
+        files: ["README.md"],
+        checks: [{ name: "ci-check", tier: 1, always: true }],
+      },
+    ];
     base.measurements = { setupMs: 120, testMs: 380, tier1Ms: 500, selectedSuites: ["unit"] };
   }
   repo.writeJson(relPath ?? `${DEFAULT_EVIDENCE_DIR}/${section}.json`, { ...base, ...overrides });

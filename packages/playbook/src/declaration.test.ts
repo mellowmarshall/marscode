@@ -4,12 +4,13 @@ import * as NodePath from "node:path";
 
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
+import schemaJson from "../schema/playbook.schema.json" with { type: "json" };
 import { normalizeExceptions } from "./bypass.ts";
 import { runCheck } from "./checks.ts";
 import { loadDeclaration, parseDeclarationText, validateDeclaration } from "./declaration.ts";
+import { assertSupportedSchema, SchemaKeywordError } from "./declarationSchema.ts";
 import { repoName } from "./git.ts";
 import { declarationRatchet } from "./ratchet.ts";
-import { portableRegexProblem } from "./declarationSchema.ts";
 import { readPlaybookDeclaration } from "./declarationSummary.ts";
 import { parseStrictJson } from "./strictJson.ts";
 import {
@@ -104,11 +105,81 @@ describe("playbook.json parsing", () => {
     expect(Object.keys((decl.data?.contracts ?? {}) as object)).toContain("size");
   });
 
-  it("flags regexes that do not read the same in every engine", () => {
-    expect(portableRegexProblem("^src/[a-z]+\\.ts$")).toBeNull();
-    expect(portableRegexProblem("\\d+")).toMatch(/not an ERE escape/);
-    expect(portableRegexProblem("(?:a)")).toMatch(/not ERE/);
-    expect(portableRegexProblem("a+?")).toMatch(/lazy/);
+  it("refuses schema format keywords (including regex) and validates the shipped schema", () => {
+    expect(() =>
+      assertSupportedSchema(schemaJson as Readonly<Record<string, unknown>>),
+    ).not.toThrow();
+    expect(() => assertSupportedSchema({ type: "string", format: "regex" })).toThrow(
+      SchemaKeywordError,
+    );
+  });
+
+  it("normalizes historical base ci.adaptive:false and legacy probe forbids while refusing them in head", () => {
+    const legacyText = JSON.stringify(
+      evidenceDeclaration(
+        {},
+        {
+          evidence: ".playbook/evidence/ci.json",
+          adaptive: false,
+          planner: "node scripts/ci/plan.mjs",
+          probes: [
+            {
+              name: "docs",
+              files: ["README.md"],
+              maxChecks: 1,
+              forbid: ["typecheck", "e2e-.*"],
+            },
+          ],
+        },
+      ),
+    );
+    const headParsed = parseDeclarationText(legacyText);
+    expect(headParsed.errors.some((e) => e.includes("ci.adaptive"))).toBe(true);
+    expect(headParsed.errors.some((e) => e.includes("ci.probes[0].forbid[1]"))).toBe(true);
+
+    const baseParsed = parseDeclarationText(legacyText, { base: true });
+    expect(baseParsed.errors).toEqual([]);
+    const migrated = evidenceDeclaration(
+      {},
+      {
+        evidence: ".playbook/evidence/ci.json",
+        adaptive: true,
+        planner: "node scripts/ci/plan.mjs",
+        probes: [
+          {
+            name: "docs",
+            files: ["README.md"],
+            maxChecks: 1,
+            forbid: ["typecheck", "e2e-*"],
+          },
+        ],
+      },
+    );
+    expect(declarationRatchet(migrated, baseParsed.data!).problems).toEqual([]);
+
+    const complexLegacy = JSON.stringify(
+      evidenceDeclaration(
+        {},
+        {
+          evidence: ".playbook/evidence/ci.json",
+          planner: "node scripts/ci/plan.mjs",
+          probes: [{ name: "docs", files: ["README.md"], forbid: ["a|b"] }],
+        },
+      ),
+    );
+    const complexBase = parseDeclarationText(complexLegacy, { base: true });
+    expect(complexBase.errors).toEqual([]);
+    const replaced = evidenceDeclaration(
+      {},
+      {
+        evidence: ".playbook/evidence/ci.json",
+        planner: "node scripts/ci/plan.mjs",
+        probes: [{ name: "docs", files: ["README.md"], forbid: ["a", "b"] }],
+      },
+    );
+    expect(declarationRatchet(replaced, complexBase.data!).problems).toEqual([
+      "ci.probes 'docs' forbid removed: a|b (§14.2)",
+    ]);
   });
 });
 

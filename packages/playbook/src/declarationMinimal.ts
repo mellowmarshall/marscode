@@ -17,6 +17,16 @@ export const MINIMAL_DECLARATION = {
   ci: {
     evidence: ".playbook/evidence/ci.json",
     granularThresholdMs: 30000,
+    adaptive: true,
+    planner: "scripts/ship/ci-select.sh --plan",
+    probes: [
+      {
+        name: "docs-only",
+        files: ["README.md"],
+        maxChecks: 1,
+        maxTier: 1,
+      },
+    ],
   },
 } as const;
 
@@ -41,7 +51,13 @@ function minimalDeclaration(
   return {
     evidenceDir: MINIMAL_DECLARATION.evidenceDir,
     contracts,
-    ci: { ...MINIMAL_DECLARATION.ci },
+    ci: {
+      ...MINIMAL_DECLARATION.ci,
+      probes: MINIMAL_DECLARATION.ci.probes.map((probe) => ({
+        ...probe,
+        files: [...probe.files],
+      })),
+    },
   };
 }
 
