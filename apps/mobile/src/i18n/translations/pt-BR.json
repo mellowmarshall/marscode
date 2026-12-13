@@ -3,6 +3,7 @@
   "ee478f4526b4ca8f": "Thread",
   "e059497cb4d3306a": ["Thread em ", ["machine"]],
   "921d084f1108785b": "Máquina",
+  "d168aa43f84324d6": "Verificar o projeto e a branch base",
   "246f4ced8ab2303e": "Buscar o branch base",
   "3086508951da85a5": "Fazer checkout dos arquivos",
   "fcf990eb937638a9": "Inicializar submódulos",
@@ -5758,11 +5759,13 @@
   "dcfb78b72269e855": ["Continuou por ", ["duration"]],
   "01d648b9b0fedad7": "Continuou",
   "5ede12d8455e7071": "Trabalho anterior",
+  "ee4d104c54e60bd3": "Agentes",
   "01a5a4203bb508e0": ["Executando ", ["program"]],
   "d0afd5296ea5b685": [["program"], " falhou"],
   "fa8fc2599c4baea4": [["program"], " recusado"],
   "9381c8db61c7b0d4": [["program"], " interrompido"],
   "2916e741be39d31d": ["Executou ", ["program"]],
+  "eaf3beb8101eccd9": "Nenhuma opção selecionada",
   "49b406b255637447": "Pré-visualização limitada a arquivos com menos de 50 MB.",
   "ad271893f311ae30": "Este arquivo compactado contém mais de 2.048 entradas.",
   "81cddad25a0e45f4": "Um caminho do arquivo compactado é longo demais para pré-visualizar.",
@@ -6373,6 +6376,7 @@
   "a480b18658a30b68": "Abrir link",
   "3e8600bbd366d3b6": "Copiar link",
   "fac006738a9bb6b1": "Compartilhar link",
+  "9fe5d463353fda2c": "Copiar raciocínio",
   "a4551afb9f8ca5db": "Citar",
   "a64fc1719e73c34e": "Ler a partir daqui",
   "121f65863c7ba81c": "Copiar",
@@ -8214,7 +8218,6 @@
   "c994fd04f92ed6ed": "Nesta máquina",
   "abd95723403df0ca": ["Nova thread em ", ["project"]],
   "8253bf01dd74b3f5": "Ir para arquivo",
-  "ee4d104c54e60bd3": "Agentes",
   "b0fa7077d63b1b71": "Abrir terminal",
   "e5303c69b96c06dc": "Revisar alterações",
   "d06b4f34bb41ab30": "Copiar link do PR ou thread",
@@ -10151,6 +10154,9 @@
   "e36ec1053d6d6d48": "Direcionar",
   "4f45df35356752d3": "Sua mensagem chega ao agente imediatamente, mudando o que ele está fazendo.",
   "c6b68b5251170cac": "Enquanto o agente está em execução",
+  "509a461bc24d0107": "Anexos",
+  "291741e84bb0c0fd": "Redimensionar imagens anexadas",
+  "602d54948e55dfc7": "Redimensiona imagens anexadas para no máximo 2000px no lado maior. Desative para manter as dimensões originais até 10 MB; alguns provedores rejeitam imagens grandes em threads longas.",
   "5963543c7c6a2c47": "Resposta tátil",
   "b5db608b982cf547": "Resposta tátil ao transmitir",
   "83b0225b2d79b155": "Vibrar enquanto as respostas chegam.",
@@ -10208,6 +10214,12 @@
   "3b3b00b87a721ef5": "Notificações desativadas",
   "c32e8b907cbdc263": "As notificações não foram ativadas.",
   "dfe4a75c3fdd310a": "As notificações foram negadas para este app. Abra os Ajustes para ativá-las.",
+  "733b1f24386eec96": "Não foi possível atualizar as notificações",
+  "4c4d9a8e710982ea": [
+    "Sua escolha foi salva, mas este dispositivo não conseguiu acessar o ",
+    ["product"],
+    ". Ela será aplicada na próxima vez que você abrir o app."
+  ],
   "5489739014bd2a51": [
     "As atualizações de Live Activity exigem ",
     ["product"],
@@ -10246,6 +10258,8 @@
   ],
   "1d8d992f311ad550": "Atividade dos agentes",
   "4bc673fc6e560b1e": "Notificações do dispositivo",
+  "652e3e4292197762": "Só quando uma thread precisar de você",
+  "c484a6192b725afd": "Aprovações, perguntas e falhas. Turnos concluídos ficam em silêncio.",
   "8550992440d452e9": "Live Updates dos agentes",
   "6d63f6013a39f986": "Atividade dos agentes em andamento",
   "776b65760a83bf16": "Atualizações de Live Activity",
@@ -10671,6 +10685,7 @@
   "bc80ec6e30170e5f": "Transcrição no dispositivo",
   "b4239818d2052662": "Indisponível neste dispositivo",
   "5d91deb6e6c5cb88": "Pronto",
+  "3d73d849ff490318": "Ativar ditado",
   "f524249a7d244eac": "Transcrever em",
   "b9ae8ebd3b9b0fa2": "O áudio fica neste dispositivo e é transcrito aqui.",
   "c632156df451dfc8": "Ambiente selecionado anteriormente",
@@ -10702,11 +10717,19 @@
   "1c86fec6cd534e04": ["Mover ", ["item"], " para depois"],
   "7a9aecbb0df4bf6b": ["Mover ", ["item"], " para ", ["line"]],
   "2c1b72057929c0eb": ["Remover ", ["item"]],
+  "dea49c81fa97b424": "Os recursos do Labs não são estáveis",
+  "73620f3c287e81a6": "Ainda em desenvolvimento",
+  "0c4be7438a3bdded": "Estes recursos podem mudar ou sumir em qualquer atualização.",
+  "7d2f836f6eff012a": "Algo pode quebrar",
+  "a5c40a364c408a84": "Alguns agem sobre suas threads e máquinas, então espere algumas arestas.",
+  "d0a912f64f4ba86f": "Você está no controle",
+  "1e238b283c385d38": "Ative apenas o que você quiser testar. Você pode desativar qualquer um deles aqui depois.",
+  "2d4a87c5a5983b82": "Entendi",
   "6274c9c302ffafc6": "Barra lateral",
   "ccc1e5c173b087a2": "Barra lateral sem graça (agrupar por projeto)",
   "305873990baf4738": "Agrupa as threads da barra lateral em pastas de projeto. As threads fixadas ficam no topo, e Adiadas e Concluídas ficam abaixo das pastas.",
   "2f50aa20dc2b1bf0": "Grupos de threads",
-  "af6b4f3907152a1f": "Mantém threads relacionadas de uma máquina juntas na lista de threads, com threads de outros projetos e máquinas. Os agentes dela podem ler e alterar grupos. Ative em cada máquina. Crie e edite grupos na web ou no desktop.",
+  "4ae50f4e814f3569": "Mantém threads relacionadas de uma máquina juntas na lista de threads, com threads de outros projetos e máquinas. Os agentes dela podem ler e alterar grupos. Ative em cada máquina. Toque e segure uma thread para adicioná-la a um grupo, ou o título de um grupo para renomeá-lo ou desagrupá-lo.",
   "eaa192350a5a77de": "Checkout rápido de worktree",
   "852caba091be79ab": "No Mac, clona novos worktrees a partir de um checkout em cache na pasta T3 home em vez de gravar cada arquivo. Usa o checkout normal do Git quando não consegue. Desativar exclui o cache.",
   "bfe8496c33b2169d": "Compactação em segundo plano",
@@ -11025,6 +11048,13 @@
   "b20b211e83d282ce": "fila",
   "70e10e8240b25752": "direcionar",
   "29af836a9813fd87": "enquanto o agente está em execução",
+  "4daec1de835dc173": "anexos",
+  "5af6e43fb2e80520": "redimensionar imagens anexadas",
+  "5875fe560386f2e8": "redimensionamento de imagem",
+  "dc0b6c3b3e9d9c2c": "reduzir",
+  "b871ee0fa3883270": "2000px",
+  "ff76abc4460e9be7": "resolução total",
+  "d54b1c23533a3a4c": "tamanho original",
   "d10ff70f121a7296": "resposta tátil",
   "b81bb062c27f461b": "resposta tátil ao transmitir",
   "a1c25237e923958d": "vibração",
@@ -11602,37 +11632,19 @@
       }
     ]
   ],
+  "a42873ec14e92426": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " pergunta"],
+        "other": [["count"], " perguntas"]
+      }
+    ]
+  ],
   "14e81fc5c0d311d9": "Recolher entrada do usuário",
   "3e6dabf84db3ba18": "Enviar respostas",
   "fab1b6c87b210073": "Dispensar sem responder",
-  "4a498d0b15b91d52": "Resposta do usuário necessária",
-  "c13b0dcd28ab3056": {
-    "t": "Plural",
-    "i": 1,
-    "d": {
-      "b": {
-        "one": {
-          "t": "C2",
-          "i": 2,
-          "c": [
-            {
-              "i": 3,
-              "v": "v"
-            },
-            " pergunta"
-          ]
-        },
-        "other": [
-          {
-            "i": 2,
-            "v": "v"
-          },
-          " perguntas"
-        ]
-      },
-      "t": "p"
-    }
-  },
   "d6b5637818cf8693": "Selecione todas as opções aplicáveis",
   "545e67cafc32dc6b": "Esta conexão não pode enviar respostas.",
   "870b48c4ace8376f": ["Clone de ", ["name"], " cancelado"],
@@ -11661,13 +11673,6 @@
   ],
   "5de8bd442d1af980": "Trabalho",
   "43d4ed1d0f0b2b36": "Abrir thread pai",
-  "438a7cae358e3219": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " · Roda por conta própria"
-  ],
   "3c7d6219554ab7dc": "Anexos demais.",
   "ae12c2b2be63ee1b": "Ou digite uma resposta personalizada",
   "68cefbce5ffdea09": ["Abrir ", ["host"]],
@@ -11814,6 +11819,8 @@
   "1e4799a24780496c": "Copiar link do prompt",
   "c8b554791f39f200": [["title"], " ", ["before"], " → ", ["after"], " tokens"],
   "a2195e7a986c1341": "Pendente",
+  "fb9c21fffbf9a7a4": ["Abrir agentes, ", ["agents"]],
+  "da53e8b2e6b0f117": "Abre os subagentes deste turno",
   "c2cd1abeed1da46d": "Compactação do contexto",
   "202218c66cf95127": "Enviado pelo T3 Code",
   "c37f986818531665": "Editar mensagem pendente",
@@ -12079,7 +12086,6 @@
   "5d10a3131a8d5949": "Automação",
   "9df6e76c54408bf3": "Retomar fila",
   "4fb2612d7b539d95": "Não foi possível retomar a fila",
-  "509a461bc24d0107": "Anexos",
   "a4a5a4c55a65e00d": ["Ações da mensagem da fila ", ["number"]],
   "30acc752519ca54c": "Enviar agora",
   "d6b87a22ba495d54": "Editar",
@@ -12236,8 +12242,6 @@
   "c09ec4b564598a2f": "Reiniciar",
   "1c536540feb64924": "Atualizar mensagem na fila",
   "3d99040e64e890ed": "Mostra o status completo do Pi",
-  "fb9c21fffbf9a7a4": ["Abrir agentes, ", ["agents"]],
-  "da53e8b2e6b0f117": "Abre os subagentes deste turno",
   "f7868e6f4f77c279": [
     [
       "count",
@@ -12373,6 +12377,31 @@
   "0b27c2ea7684e0ce": [["project"], ", falhou"],
   "14f5d6a341385b4b": [["project"], ", pronto"],
   "330909a8f9f827e3": [["project"], ", trabalhando"],
+  "e383e5fef833243b": "Renomear grupo",
+  "016a8894ec3445da": "Desagrupar threads",
+  "47cd1f3aafc890ef": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["shown"], " thread"],
+        "other": [["shown"], " threads"]
+      }
+    ]
+  ],
+  "079c938b15263152": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["shown"], " thread com pull request"],
+        "other": [["shown"], " threads com pull request"]
+      }
+    ]
+  ],
+  "3e9a8eef15d24479": "Mostra as threads do grupo.",
+  "5de57696f3ecc2e5": "Oculta as threads do grupo.",
+  "0d3c18666db35887": ["Ações do grupo ", ["name"]],
   "9d9449dceadb1b2c": [
     [
       "count",
@@ -12403,6 +12432,11 @@
   "662e3aee2fab6995": "Comportamento da conclusão automática",
   "b342eb56e62beedd": "Seguir as configurações",
   "14d96e3d6fdce978": "Nunca",
+  "e94e473de6830d10": "Grupo",
+  "f5abe37d221769d7": "Novo grupo…",
+  "78b96e6088c4cb45": "Remover do grupo",
+  "f5deed8066f7edd5": "Mover para o grupo",
+  "56b266bf0bdd0a1c": "Adicionar ao grupo",
   "675a7f43fe2f3eea": "Renomear",
   "be9c6f9e4e9bd781": "Transformar em projeto",
   "646a8bc95b317f8c": "Copiar thread",
@@ -12438,7 +12472,6 @@
   "9fcf43f2644e7fe9": "Os provedores compatíveis aprovam ações rotineiras; os outros continuam perguntando.",
   "782f53e41d8cb118": "Acesso total",
   "6420d1b544e25bc0": "Permite comandos e edições sem perguntar.",
-  "e42976095384db57": [["label"], ", ", ["summary"]],
   "ae34c537dfc5679e": "Agente gerenciado pelo provedor",
   "3c857a9759c68dc6": "Gerando novamente…",
   "a63790d180d14271": "Gerar título novamente",
@@ -12497,6 +12530,23 @@
   "b93a0fc300745519": "Não foi possível sincronizar as mensagens",
   "31bba4f1e8eedc76": "Sincronizando mensagens…",
   "df4264a13829e7f0": "Carregando mensagens…",
+  "a65290b28738cfdc": "Não foi possível atualizar o grupo",
+  "fd27cb192580730f": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " thread não pôde ser atualizada"],
+        "other": [["count"], " threads não puderam ser atualizadas"]
+      }
+    ]
+  ],
+  "c2cb29128044e0d2": "Novo grupo",
+  "1055bdbfa8f7525f": "As threads de um grupo aparecem juntas, também entre projetos e máquinas.",
+  "1d712cbfb1c36bc6": "Nome do grupo",
+  "2cec26b48868bb17": "Criar",
+  "24f4b84c739c460f": ["Desagrupar ", ["name"], "?"],
+  "3399ff8d8652ca56": "As threads continuam nas listas atuais.",
   "ed12ae36a17a12b7": [
     [
       "count",

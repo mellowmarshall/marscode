@@ -1010,6 +1010,9 @@ INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUE
 INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (140, '1970-01-01 00:00:00', 'RefreshLinkLabelSearchText');
 
 -- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (141, '1970-01-01 00:00:00', 'DropUnusedNodeAndTurnItemIndexes');
+
+-- @statement
 INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (15, '1970-01-01 00:00:00', 'ProjectionTurnsSourceProposedPlan');
 
 -- @statement
@@ -1410,12 +1413,6 @@ CREATE INDEX orchestration_v2_projection_run_attempts_thread_idx ON orchestratio
 CREATE INDEX orchestration_v2_projection_nodes_thread_run_idx ON orchestration_v2_projection_nodes(thread_id, run_id);
 
 -- @statement
-CREATE INDEX orchestration_v2_projection_nodes_parent_idx ON orchestration_v2_projection_nodes(parent_node_id);
-
--- @statement
-CREATE INDEX orchestration_v2_projection_nodes_provider_turn_idx ON orchestration_v2_projection_nodes(provider_turn_id);
-
--- @statement
 CREATE INDEX orchestration_v2_projection_provider_sessions_thread_idx ON orchestration_v2_projection_provider_sessions(thread_id);
 
 -- @statement
@@ -1465,9 +1462,6 @@ CREATE INDEX orchestration_v2_projection_turn_items_run_ordinal_idx ON orchestra
 
 -- @statement
 CREATE INDEX orchestration_v2_projection_turn_items_node_ordinal_idx ON orchestration_v2_projection_turn_items(node_id, ordinal);
-
--- @statement
-CREATE INDEX orchestration_v2_projection_turn_items_provider_turn_idx ON orchestration_v2_projection_turn_items(provider_turn_id);
 
 -- @statement
 CREATE INDEX orchestration_v2_projection_checkpoint_scopes_thread_idx ON orchestration_v2_projection_checkpoint_scopes(thread_id);

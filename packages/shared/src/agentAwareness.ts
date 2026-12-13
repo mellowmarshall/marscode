@@ -58,7 +58,8 @@ export function subagentUserWait(
     thread.lineage.relationshipToParent !== "subagent" ||
     isProviderNativeSubagentThread(thread) ||
     // The activity run stays set when a follow-up is queued behind a blocked run.
-    thread.activityRunStatus == null
+    // A link card still asks the user after the run that posted it ends.
+    (thread.activityRunStatus == null && request.kind !== "user_input")
   ) {
     return null;
   }

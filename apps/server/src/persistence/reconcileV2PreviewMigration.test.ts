@@ -119,6 +119,7 @@ describe("V2 preview upgrade", () => {
         [138, "DropCommandReceiptSequenceIndex"],
         [139, "StripStoredToolOutputImageBytes"],
         [140, "RefreshLinkLabelSearchText"],
+        [141, "DropUnusedNodeAndTurnItemIndexes"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(yield* sql`SELECT * FROM orchestration_v2_legacy_imports`, imports);
