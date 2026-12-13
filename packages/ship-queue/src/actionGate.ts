@@ -18,6 +18,7 @@ const lastActionCheck = new Map<string, string>();
 
 export type ParkedActionOutcome =
   | { readonly kind: "approved" }
+  | { readonly kind: "stale"; readonly detail: string }
   | { readonly kind: "blocked" }
   | {
       readonly kind: "fail";
@@ -129,7 +130,7 @@ export async function checkParkedAction(
 
   if (!job.rebased_onto || !job.action_digest) {
     clearActionCheckState(job.id);
-    return { kind: "approved" };
+    return { kind: "stale", detail: STALE_DETAIL };
   }
 
   let grant;
@@ -142,7 +143,7 @@ export async function checkParkedAction(
       !deps.guard.checkOsvWaiver
     ) {
       clearActionCheckState(job.id);
-      return { kind: "approved" };
+      return { kind: "stale", detail: STALE_DETAIL };
     }
     target = { advisories };
     grant = await deps.guard.checkOsvWaiver({
@@ -162,7 +163,7 @@ export async function checkParkedAction(
     });
     if (!bundle || protectedDiffDigest(bundle) !== job.action_digest) {
       clearActionCheckState(job.id);
-      return { kind: "approved" };
+      return { kind: "stale", detail: STALE_DETAIL };
     }
     target = { bundle };
     grant = await deps.guard.check({
@@ -194,7 +195,7 @@ export async function checkParkedAction(
       ownerReason: grant.reason?.trim() || undefined,
     };
   }
-  if (grant.requestStatus === "unknown" || (!job.action_request_id && !expired)) {
+  if (!expired && (grant.requestStatus === "unknown" || !job.action_request_id)) {
     await askOwnerAgain(deps, job, target);
     return { kind: "blocked" };
   }
@@ -209,6 +210,9 @@ export async function checkParkedAction(
   }
   return { kind: "blocked" };
 }
+
+const STALE_DETAIL =
+  "the job no longer has the protected change the owner was asked to approve, so it goes on without that approval and the house stages check it again";
 
 const UNBOUND_DETAIL =
   "unbound: this job is not bound to a verified agent thread, so the queue cannot ask the owner to approve its protected change. `ship-queue submit` binds a job only when it runs inside a T3 Code agent thread while T3 Code is running. Fix: run `ship-queue submit` again from your agent thread's shell; it prints a warning when the bind fails";

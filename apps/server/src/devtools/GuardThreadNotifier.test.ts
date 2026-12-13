@@ -160,7 +160,6 @@ describe("GuardThreadNotifier ship-queue decision delivery (#641, #839)", () => 
         const notify = (notice: Parameters<NonNullable<typeof notifier>>[0]) =>
           Fiber.join(notifier!(notice));
 
-        // 1. Busy thread (active run) delivers ship-queue and non-ship-queue notices.
         shells.set(threadId, makeShell({ activeRunId: RunId.make("run:active") }));
         yield* notify({
           threadId,
@@ -182,7 +181,6 @@ describe("GuardThreadNotifier ship-queue decision delivery (#641, #839)", () => 
           "Host guard: gh approved",
         ]);
 
-        // 2. A live `ship-queue watch` no longer suppresses the decision: the watch never shows it.
         shells.set(threadId, makeShell());
         const removeWatcher = registerWatcher(queueRoot, liveJob.id, {
           pid: process.pid,
@@ -199,7 +197,6 @@ describe("GuardThreadNotifier ship-queue decision delivery (#641, #839)", () => 
         removeWatcher();
         expect(sent.at(-1)).toEqual({ threadId, text: "Host guard: delivered while watched" });
 
-        // 3. Already-ended, cancelled, or missing job -> dropped.
         for (const jobId of [endedJob.id, cancelledJob.id, "999999"]) {
           yield* notify({
             threadId,
@@ -212,7 +209,6 @@ describe("GuardThreadNotifier ship-queue decision delivery (#641, #839)", () => 
         }
         expect(sent).toHaveLength(3);
 
-        // 4. A job that failed because of this very denial still tells the thread.
         yield* notify({
           threadId,
           requestId: "req_denied_race",
@@ -223,7 +219,6 @@ describe("GuardThreadNotifier ship-queue decision delivery (#641, #839)", () => 
         });
         expect(sent.at(-1)?.text).toContain(deniedJob.id);
 
-        // 5. Archived threads, system jobs, and the System Approvals thread get no notice.
         shells.set(threadId, makeShell({ archivedAt: DateTime.makeUnsafe(nowIso) }));
         shells.set(SYSTEM_APPROVALS_THREAD_ID, makeShell({ id: SYSTEM_APPROVALS_THREAD_ID }));
         for (const target of [threadId, "ship-queue-system", SYSTEM_APPROVALS_THREAD_ID]) {

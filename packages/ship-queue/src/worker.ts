@@ -133,11 +133,15 @@ export async function runJob(
       }
       return stop(action.reason);
     }
-    mark(
-      deps.root,
-      id,
-      `ACTION_APPROVED job=${id} kind=${job.action_kind ?? "bundle"} at=${deps.clock.now()}: resuming`,
-    );
+    if (action.kind === "stale") {
+      appendLog(deps.root, id, action.detail);
+    } else {
+      mark(
+        deps.root,
+        id,
+        `ACTION_APPROVED job=${id} kind=${job.action_kind ?? "bundle"} at=${deps.clock.now()}: resuming`,
+      );
+    }
   } else if (isParkedOnChallenge(job)) {
     if (!takeChallengeOverride(deps, job)) {
       if (!challengeUnanswered(deps, job)) return "blocked";

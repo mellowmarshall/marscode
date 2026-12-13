@@ -47,7 +47,7 @@ export function makeShipQueueThreadHolds(input: {
   ) => Effect.Effect<OrchestrationV2AppThread | null, ProjectionStore.ProjectionStoreV2Error>;
 }) {
   const { queueRoot, threads, findThread } = input;
-  const applied = new Map<string, string>();
+  const applied = new Set<string>();
   let rebuilt = false;
   let commandSeq = 0;
 
@@ -56,31 +56,32 @@ export function makeShipQueueThreadHolds(input: {
     jobs: ReadonlyArray<ShipQueueThreadHold>,
   ) {
     const key = holdKey(jobs);
-    if (applied.get(threadId) === key) return;
     const thread = yield* findThread(ThreadId.make(threadId)).pipe(
       Effect.orElseSucceed(() => null),
     );
-    if (thread === null || thread.deletedAt !== null || thread.archivedAt !== null) {
+    if (thread === null || thread.deletedAt !== null) {
       applied.delete(threadId);
       return;
     }
-    if (holdKey(thread.shipQueueJobs ?? []) !== key) {
+    const archived = thread.archivedAt !== null;
+    const target = archived ? [] : jobs;
+    if (holdKey(thread.shipQueueJobs ?? []) !== holdKey(target)) {
       commandSeq += 1;
       const ms = yield* Clock.currentTimeMillis;
       yield* threads.dispatch({
         type: "thread.ship-queue-hold.set",
         commandId: CommandId.make(`server:ship-queue-hold:${threadId}:${ms}:${commandSeq}`),
         threadId: thread.id,
-        jobs: [...jobs],
+        jobs: [...target],
       });
     }
-    if (key === "") applied.delete(threadId);
-    else applied.set(threadId, key);
+    if (key === "" || archived) applied.delete(threadId);
+    else applied.add(threadId);
   });
 
   const reconcile = Effect.fn("ShipQueueThreadHold.reconcile")(function* () {
     const desired = openHoldsByThread(queueRoot);
-    const candidates = new Set([...desired.keys(), ...applied.keys()]);
+    const candidates = new Set([...desired.keys(), ...applied]);
     if (!rebuilt) {
       for (const threadId of boundThreadIds(queueRoot)) candidates.add(threadId);
     }

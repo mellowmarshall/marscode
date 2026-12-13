@@ -32,7 +32,7 @@ function writeNotice(queueRoot: string, id: string, value: string): void {
   try {
     NodeFS.writeFileSync(noticePath(queueRoot, id), `${value}\n`, { mode: 0o600 });
   } catch {
-    // The job dir is gone; nothing is left to tell.
+    return;
   }
 }
 

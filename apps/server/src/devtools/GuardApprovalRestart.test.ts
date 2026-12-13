@@ -4,7 +4,7 @@ import * as NodeNet from "node:net";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
-import { canonicalProtectedDiffSha256 } from "@t3tools/guard-protocol/digests";
+import { canonicalProtectedDiffSha256, computeOsvWaiverKey } from "@t3tools/guard-protocol/digests";
 import { parsePlanEntries } from "@t3tools/guard-protocol/plan";
 import { protectedDiffDigest } from "@t3tools/ship-queue/houseGate";
 import { createJob, updateJob } from "@t3tools/ship-queue/jobStore";
@@ -139,7 +139,14 @@ async function setup() {
     const request = () => rpc(socketPath, { ...base, op: "request", wait: false, bundle });
     const check = (extra: Record<string, unknown> = {}) =>
       rpc(socketPath, { ...base, op: "check", bundle, ...extra });
-    return { jobId, bundle, request, check };
+    const osv = (op: "request" | "check", advisories: ReadonlyArray<string>) =>
+      rpc(socketPath, {
+        ...base,
+        op,
+        ...(op === "request" ? { wait: false } : {}),
+        osv_advisories: advisories,
+      });
+    return { jobId, bundle, request, check, osv };
   };
   return {
     dir,
@@ -237,6 +244,20 @@ describe("guard approvals across a server restart", () => {
 
     updateJob(env.queueRoot, job.jobId, { state: "done" });
     expect(await job.check()).toMatchObject({ ok: false, error: "job is not open" });
+  });
+
+  it("keeps a job-bound OSV waiver usable past 30 minutes", async () => {
+    const env = await setup();
+    const job = await env.newJob("feat/osv-long");
+    const advisories = ["GHSA-1111-2222-3333"];
+    updateJob(env.queueRoot, job.jobId, { action_digest: computeOsvWaiverKey(advisories) });
+    const asked = await job.osv("request", advisories);
+    expect(asked.ok).toBe(true);
+    env.broker.resolveRequest(String(asked.request_id), { decision: "approve" });
+    expect((await job.osv("check", advisories)).ok).toBe(true);
+
+    vi.setSystemTime(FIXED_NOW + 45 * 60_000);
+    expect((await job.osv("check", advisories)).ok).toBe(true);
   });
 
   it("keeps a plan grant for its stated lifetime across a restart", async () => {

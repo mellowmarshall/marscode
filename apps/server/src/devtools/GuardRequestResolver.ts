@@ -314,7 +314,7 @@ export function resolveGuardRequest(
         threadId: req.threadId,
         osvWaiverKey,
         reusable: true,
-        expiresAtMs: Date.now() + OSV_WAIVER_TTL_MS,
+        expiresAtMs: Date.now() + (req.jobId ? JOB_BINDING_MAX_AGE_MS : OSV_WAIVER_TTL_MS),
       });
     } else {
       const actionDigest = req.jobId

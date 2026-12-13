@@ -150,6 +150,30 @@ describe("ShipQueueThreadHold (#839)", () => {
         const restartedAgain = makeShipQueueThreadHolds({ queueRoot, threads, findThread });
         yield* restartedAgain.reconcile();
         expect((yield* holdTasks).map((task) => task.taskId)).toEqual([`ship-queue-job:${third}`]);
+
+        yield* threads.dispatch({
+          type: "thread.archive",
+          commandId: CommandId.make("archive-hold-thread"),
+          threadId,
+        });
+        yield* restartedAgain.reconcile();
+        expect((yield* projections.findThread(threadId))?.shipQueueJobs).toBeUndefined();
+        yield* restartedAgain.reconcile();
+        expect((yield* projections.findThread(threadId))?.shipQueueJobs).toBeUndefined();
+
+        failJob(queueRoot, third, "rebase_conflict", clock);
+        yield* restartedAgain.reconcile();
+        yield* threads.dispatch({
+          type: "thread.unarchive",
+          commandId: CommandId.make("unarchive-hold-thread"),
+          threadId,
+        });
+        yield* restartedAgain.reconcile();
+        expect(yield* holdTasks).toEqual([]);
+
+        const fourth = makeJob(queueRoot, threadId, "fourth");
+        yield* restartedAgain.reconcile();
+        expect((yield* holdTasks).map((task) => task.taskId)).toEqual([`ship-queue-job:${fourth}`]);
       }).pipe(Effect.scoped, Effect.provide(makeLayer())),
   );
 });

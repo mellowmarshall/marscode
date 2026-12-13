@@ -680,6 +680,59 @@ describe("ship-queue engine", () => {
     expect(readJob(fx.root, id)).toMatchObject({ state: "done" });
   });
 
+  it("fails a job past its deadline as expired instead of asking again when the broker no longer knows its request", async () => {
+    const asked: string[] = [];
+    const fx = makeFixture();
+    const deps: ShipQueueDeps = {
+      ...fx.deps,
+      guard: {
+        inspect: fx.deps.guard.inspect,
+        check: async ({ requestId }) =>
+          requestId ? { ok: false, requestStatus: "unknown" } : { ok: false },
+        request: async () => {
+          asked.push("t3r_lost");
+          return { ok: true, requestId: "t3r_lost", expiresAt: iso(300) };
+        },
+      },
+    };
+    const wt = fx.worktree("feat/16-action-lost", { ".github/workflows/ci.yml": "on: push\n" });
+    const id = await fx.submitOk(wt, "feat/16-action-lost");
+    registerWatcher(fx.root, id, SELF);
+
+    expect((await runDueWork(deps)).blocked).toEqual([id]);
+    fx.clock.advance(310);
+    expect((await runDueWork(deps)).ended).toEqual([id]);
+    expect(asked).toEqual(["t3r_lost"]);
+    expect(readJob(fx.root, id)).toMatchObject({ state: "failed", reason: "action_expired" });
+    expect(readLog(fx.root, id)).not.toContain("the queue asked the owner again");
+  });
+
+  it("goes on without ACTION_APPROVED when the protected diff is gone while the job is parked", async () => {
+    let gone = false;
+    const fx = makeFixture();
+    const deps: ShipQueueDeps = {
+      ...fx.deps,
+      guard: {
+        inspect: async (input) => (gone ? undefined : fx.deps.guard.inspect(input)),
+        check: async () => ({ ok: false, requestStatus: "pending" }),
+        request: async () => ({ ok: true, requestId: "t3r_stale", expiresAt: iso(300) }),
+      },
+    };
+    const wt = fx.worktree("feat/17-action-stale", { ".github/workflows/ci.yml": "on: push\n" });
+    const id = await fx.submitOk(wt, "feat/17-action-stale");
+    registerWatcher(fx.root, id, SELF);
+
+    expect((await runDueWork(deps)).blocked).toEqual([id]);
+    gone = true;
+    fx.clock.advance(15);
+    expect((await runDueWork(deps)).ended).toEqual([id]);
+    expect(readJob(fx.root, id)?.state).toBe("done");
+    expect(fx.markers(id).some((l) => l.startsWith("ACTION_APPROVED"))).toBe(false);
+    expect(readLog(fx.root, id)).toContain(
+      "the job no longer has the protected change the owner was asked to approve",
+    );
+  });
+
   it("fails an unbound job fast with reason unbound and tells the agent how to fix it", async () => {
     const fx = makeFixture();
     const deps: ShipQueueDeps = {
