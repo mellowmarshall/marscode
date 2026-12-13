@@ -1,20 +1,9 @@
-import { portableRegexProblem } from "./declarationSchema.ts";
-
 type PathMatcher = (path: string) => boolean;
 
 const SAFE_SEGMENT_RE = /^[A-Za-z0-9._@-]+$/;
 const SAFE_EXT_RE = /^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/;
 const FORBID_REGEX_META_RE = /[\\^$*+?()[\]{}|]/;
-const UNSUPPORTED_GLOB_STAR_RE = /(?:^|[^.\])])\*/;
 const PATH_TRAVERSAL_RE = /(?:^|\/)\.\.(?:\/|$)/;
-
-const NO_INPUT_PATHS = [
-  "zzq-no-such-input-9f2c/zzq.none",
-  ".zzq-no-such-input-9f2c/zzq.none",
-  "0zzq-no-such-input-9f2c/zzq.none",
-  "Zzq-no-such-input-9f2c/zzq.none",
-  "_zzq-no-such-input-9f2c/zzq.none",
-];
 
 function basename(file: string): string {
   const slash = file.lastIndexOf("/");
@@ -111,17 +100,10 @@ export function compileCheckInputs(inputs: unknown): ReadonlyArray<PathMatcher> 
     if (PATH_TRAVERSAL_RE.test(entry)) {
       return `inputs entry '${entry}' must not contain '..' path traversal`;
     }
-    if (UNSUPPORTED_GLOB_STAR_RE.test(entry)) {
-      return `inputs entry '${entry}' uses unsupported '*' glob syntax: use dir/, *.ext, dir/*.ext, dir/**/*.ext, or **/basename`;
+    if (entry.includes("*")) {
+      return `inputs entry '${entry}' uses unsupported '*' syntax (regexes and arbitrary globs are not allowed): use dir/, *.ext, dir/*.ext, dir/**/*.ext, or **/basename`;
     }
-    const why = portableRegexProblem(entry);
-    if (why)
-      return `inputs pattern '${entry}' is not a valid path declaration or legacy regex: ${why}`;
-    const regex = new RegExp(entry);
-    if (NO_INPUT_PATHS.some((path) => regex.test(path))) {
-      return `inputs pattern '${entry}' matches paths that no input names: it selects every diff; name the paths, or mark the check always`;
-    }
-    matchers.push((path) => regex.test(path));
+    return `inputs entry '${entry}' is not a valid plain path declaration (regexes are not allowed): use exact path, dir/, *.ext, dir/*.ext, dir/**/*.ext, or **/basename`;
   }
   return matchers;
 }
@@ -141,32 +123,14 @@ function isPlainForbidPrefix(entry: string): boolean {
 }
 
 export function forbidsCheck(entry: string, name: string): boolean {
-  if (entry === name) return true;
+  if (isPlainForbidExact(entry)) return entry === name;
   if (isPlainForbidPrefix(entry)) return name.startsWith(entry.slice(0, -1));
-  if (isPlainForbidExact(entry)) return false;
-  try {
-    return new RegExp(`^(?:${entry})$`).test(name);
-  } catch {
-    return false;
-  }
+  return false;
 }
 
 export function forbidEntryProblem(entry: string): string | null {
   if (entry.length === 0) return null;
   if (entry.trim().length === 0) return "must not be blank";
   if (isPlainForbidExact(entry) || isPlainForbidPrefix(entry)) return null;
-  const why = portableRegexProblem(entry);
-  return why ? `is not a valid check name, prefix*, or legacy portable regex: ${why}` : null;
-}
-
-export function isEquivalentPlainForbidMigration(
-  beforeEntry: string,
-  afterForbid: ReadonlyArray<string>,
-): boolean {
-  if (afterForbid.includes(beforeEntry)) return true;
-  if (!beforeEntry.endsWith(".*")) return false;
-  const prefix = beforeEntry.slice(0, -2);
-  if (prefix.includes(".")) return false;
-  const plainPrefix = `${prefix}*`;
-  return isPlainForbidPrefix(plainPrefix) && afterForbid.includes(plainPrefix);
+  return "must be an exact check name or a plain prefix ending in * (regexes are not allowed)";
 }

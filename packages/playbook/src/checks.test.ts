@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from "vite-plus/test";
 import { evaluatePlaybookDeclarationApproval, runCheck } from "./checks.ts";
 import { gateBase, repoName, showFiles } from "./git.ts";
 import {
+  adaptiveCiSettings,
   cleanupTempDirs,
   evidenceDeclaration,
   FIXED_TODAY,
@@ -62,7 +63,7 @@ describe("playbook check (evidence-only) on a real worktree", () => {
   });
 
   it("passes every declared contract when valid tree-bound evidence receipts exist", async () => {
-    const { repo, base } = repoWithBase({}, { evidence: ".playbook/evidence/ci.json" });
+    const { repo, base } = repoWithBase({}, adaptiveCiSettings());
     writeEvidence(repo, "size");
     writeEvidence(repo, "fleet");
     writeEvidence(repo, "tools");

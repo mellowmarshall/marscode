@@ -3,7 +3,6 @@
  * planner or a probe, or raising a probe's limits loosens; turning it on, adding a probe or
  * lowering a limit does not.
  */
-import { isEquivalentPlainForbidMigration } from "./ciPathInputs.ts";
 import { proofLoosenings } from "./ciProofs.ts";
 import { declaredProbes, type CiProbe } from "./ciProbes.ts";
 
@@ -41,9 +40,7 @@ export function adaptiveCiProblems(oldCi: Settings, nextCi: Settings): string[] 
     const dropped = before.require.filter((entry) => !after.require.includes(entry));
     if (dropped.length)
       problems.push(`ci.probes '${name}' require removed: ${dropped.join(", ")} (§14.2)`);
-    const removed = before.forbid.filter(
-      (entry) => !isEquivalentPlainForbidMigration(entry, after.forbid),
-    );
+    const removed = before.forbid.filter((entry) => !after.forbid.includes(entry));
     if (removed.length > 0) {
       problems.push(`ci.probes '${name}' forbid removed: ${removed.join(", ")} (§14.2)`);
     }

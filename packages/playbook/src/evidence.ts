@@ -409,26 +409,24 @@ export function validateSectionEvidence(input: ValidateEvidenceInput): CheckResu
   const excCount = validateExceptions(section, raw.exceptions, declared, errors);
   const measurements = isRecord(raw.measurements) ? raw.measurements : null;
   let adaptive: ReadonlyArray<string> = [];
-  let changed: readonly string[] | null | undefined;
+  let changed: readonly string[] | null = null;
   if (section === "ci") {
     const ipc = parseHostIpcFactor(input.env ?? process.env);
     const ipcFactor = ipc.ok ? ipc.factor : 1;
     if (!ipc.ok) errors.push(ipc.error);
     validateCiSpecifics(checks, measurements, settings, errors, ipcFactor);
-    adaptive = receiptProbeErrors(settings, raw);
-    if (settings.adaptive === true) {
-      changed = ciChangedPaths(root, input.baseSha, raw);
-      if (changed === null && errors.length === 0) {
-        return unproven(section, "cannot tell which files the CI run was judged against (§14.2)", {
-          files: [candidate.source],
-          fix: "git fetch origin, or record changedFiles[] in the ci receipt",
-        });
-      }
-      adaptive =
-        changed === null
-          ? ["cannot tell which files the CI run was judged against (§14.2)", ...adaptive]
-          : [...adaptiveCiErrors(checks, settings, changed, ipcFactor), ...adaptive];
+    const probeErrors = receiptProbeErrors(settings, raw);
+    changed = ciChangedPaths(root, input.baseSha, raw);
+    if (changed === null && errors.length === 0 && probeErrors.length === 0) {
+      return unproven(section, "cannot tell which files the CI run was judged against (§14.2)", {
+        files: [candidate.source],
+        fix: "git fetch origin, or record changedFiles[] in the ci receipt",
+      });
     }
+    adaptive =
+      changed === null
+        ? ["cannot tell which files the CI run was judged against (§14.2)", ...probeErrors]
+        : [...adaptiveCiErrors(checks, settings, changed, ipcFactor), ...probeErrors];
     errors.push(...adaptive);
   }
   if (section === "size") validateSizeSpecifics(measurements, errors);
@@ -457,11 +455,7 @@ export function validateSectionEvidence(input: ValidateEvidenceInput): CheckResu
   }
 
   if (section === "ci" && isRecord(settings.proofs)) {
-    const paths = input.baseSha
-      ? changed === undefined
-        ? ciChangedPaths(root, input.baseSha, raw)
-        : changed
-      : null;
+    const paths = input.baseSha ? changed : null;
     const coverage = evaluateProofs(settings, paths, measurements?.selectedSuites, checks);
     input.reportProof?.(coverage);
     if (coverage.missing.length) {

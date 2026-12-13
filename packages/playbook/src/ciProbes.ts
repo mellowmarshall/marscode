@@ -98,10 +98,18 @@ export function receiptProbeErrors(
   settings: Readonly<Record<string, unknown>>,
   receipt: Readonly<Record<string, unknown>>,
 ): string[] {
+  const declarationErrors: string[] = [];
+  if (typeof settings.planner !== "string" || !settings.planner.trim()) {
+    declarationErrors.push("ci declaration must set ci.planner (§14.2)");
+  }
   const probes = declaredProbes(settings);
-  if (probes.length === 0) return [];
+  if (probes.length === 0) {
+    declarationErrors.push("ci declaration must declare at least one probe in ci.probes (§14.2)");
+    return declarationErrors;
+  }
   if (!Array.isArray(receipt.probes)) {
     return [
+      ...declarationErrors,
       "ci evidence must record probes[] {name, files, checks}: the planner's selection for each declared probe, as `playbook ci-probes --json` prints it (§14.3)",
     ];
   }
@@ -109,7 +117,7 @@ export function receiptProbeErrors(
   for (const entry of receipt.probes as ReadonlyArray<unknown>) {
     if (isRecord(entry) && typeof entry.name === "string") recorded.set(entry.name, entry);
   }
-  const errors: string[] = [];
+  const errors: string[] = [...declarationErrors];
   const seen = new Set<string>();
   for (const probe of probes) {
     if (seen.has(probe.name)) {

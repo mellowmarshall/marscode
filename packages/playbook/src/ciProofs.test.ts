@@ -4,6 +4,7 @@ import { adaptiveCiProblems } from "./ciAdaptiveRatchet.ts";
 import { capabilityObservations, evaluateProofs } from "./ciProofs.ts";
 import { validateDeclaration } from "./declaration.ts";
 import {
+  adaptiveCiSettings,
   cleanupTempDirs,
   evidenceDeclaration,
   FIXED_TODAY,
@@ -43,7 +44,7 @@ describe("behavioral evidence", () => {
     repo.write(".gitignore", ".playbook/evidence/\n");
     repo.writeJson(
       "playbook.json",
-      evidenceDeclaration({}, { evidence: ".playbook/evidence/ci.json", ...settings({ mode }) }),
+      evidenceDeclaration({}, adaptiveCiSettings(settings({ mode }))),
     );
     repo.write("workers/job.ts", "export const attempts = 1;");
     const base = repo.commit("base");

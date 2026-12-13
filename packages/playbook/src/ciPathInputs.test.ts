@@ -3,7 +3,6 @@ import {
   compileCheckInputs,
   forbidEntryProblem,
   forbidsCheck,
-  isEquivalentPlainForbidMigration,
   parsePlainPathInput,
 } from "./ciPathInputs.ts";
 
@@ -46,18 +45,31 @@ describe("plain path input declarations", () => {
     expect(base("apps/api/my-package.json")).toBe(false);
   });
 
-  it("rejects empty, match-all, traversal, unsupported glob, and malformed check inputs", () => {
+  it("rejects empty, traversal, arbitrary glob, and regex check inputs", () => {
     expect(compileCheckInputs([])).toBe("inputs must be a non-empty array of path declarations");
     expect(compileCheckInputs(["../secrets.env"])).toMatch(/path traversal/);
     expect(compileCheckInputs(["a/../b.ts"])).toMatch(/path traversal/);
-    for (const badGlob of ["*", "**", "**/*", "apps/web/*", "src/*", "apps/**", "foo*"]) {
+    for (const badGlob of ["*", "**", "**/*", "apps/web/*", "src/*", "apps/**", "foo*", ".*"]) {
       expect(compileCheckInputs([badGlob]), `expected '${badGlob}' to be refused`).toMatch(
-        /unsupported '\*' glob syntax/,
+        /unsupported '\*' syntax/,
       );
     }
-    expect(compileCheckInputs(["\\d+"])).toMatch(/not a valid path declaration or legacy regex/);
-    for (const matchAll of [".", "^", ".*", "x?", "a|."]) {
-      expect(compileCheckInputs([matchAll])).toMatch(/matches paths that no input names/);
+    for (const regexInput of [
+      ".",
+      "^",
+      "x?",
+      "a|.",
+      "\\d+",
+      "\\.sh$",
+      "^apps/web/",
+      "^apps/[^/]+/tsconfig\\.json$",
+      "/abs/path.ts",
+      "./rel.ts",
+      "a//b.ts",
+    ]) {
+      expect(compileCheckInputs([regexInput]), `expected '${regexInput}' to be refused`).toMatch(
+        /not a valid plain path declaration/,
+      );
     }
     const plain = compileCheckInputs(["Cargo.toml", "crates/", "*.sh", "**/package.json"]);
     expect(Array.isArray(plain)).toBe(true);
@@ -71,11 +83,6 @@ describe("plain path input declarations", () => {
       expect(rootOnly.some((m) => m("crates/a/Cargo.toml"))).toBe(false);
       expect(rootOnly.some((m) => m("packages/x/src/a.ts"))).toBe(false);
     }
-    const legacy = compileCheckInputs(["^apps/web/", "^apps/[^/]+/tsconfig\\.json$"]);
-    expect(Array.isArray(legacy)).toBe(true);
-    if (Array.isArray(legacy)) {
-      expect(legacy.some((m) => m("apps/api/tsconfig.json"))).toBe(true);
-    }
   });
 });
 
@@ -86,27 +93,20 @@ describe("probe forbid declarations", () => {
     expect(forbidsCheck("e2e-*", "e2e-web")).toBe(true);
     expect(forbidsCheck("e2e-*", "web-e2e-1")).toBe(false);
     expect(forbidsCheck("api: *", "api: unit")).toBe(true);
-    expect(forbidsCheck("e2e-.*", "e2e-web")).toBe(true);
+    expect(forbidsCheck("e2e-.*", "e2e-web")).toBe(false);
+    expect(forbidsCheck("e2e-.*", "e2e-.*")).toBe(false);
   });
 
-  it("validates plain exact names, prefixes, and legacy regexes", () => {
+  it("validates plain exact names and prefixes and refuses regexes", () => {
     expect(forbidEntryProblem("typecheck")).toBeNull();
     expect(forbidEntryProblem("unit.a")).toBeNull();
     expect(forbidEntryProblem("e2e-*")).toBeNull();
     expect(forbidEntryProblem("api: *")).toBeNull();
-    expect(forbidEntryProblem("e2e-.*")).toBeNull();
     expect(forbidEntryProblem("   ")).toMatch(/blank/);
-    expect(forbidEntryProblem("*")).toMatch(/not a valid/);
-    expect(forbidEntryProblem("(unclosed")).toMatch(/not a valid/);
-    expect(forbidEntryProblem("\\d+")).toMatch(/ERE escape/);
-  });
-
-  it("recognizes equivalent legacy .* to plain * forbid migrations only", () => {
-    expect(isEquivalentPlainForbidMigration("e2e-.*", ["e2e-*"])).toBe(true);
-    expect(isEquivalentPlainForbidMigration("api: .*", ["api: *"])).toBe(true);
-    expect(isEquivalentPlainForbidMigration(".*", ["*"])).toBe(false);
-    expect(isEquivalentPlainForbidMigration("v1.0-.*", ["v1.0-*"])).toBe(false);
-    expect(isEquivalentPlainForbidMigration("tools:(a|b).*", ["tools:(a|b)*"])).toBe(false);
-    expect(isEquivalentPlainForbidMigration("e2e-.*", ["other-*"])).toBe(false);
+    for (const bad of ["*", " *", "e2e-.*", "e2e-*web", "^unit$", "a|b", "(unclosed", "\\d+"]) {
+      expect(forbidEntryProblem(bad), `expected '${bad}' to be refused`).toMatch(
+        /exact check name or a plain prefix/,
+      );
+    }
   });
 });

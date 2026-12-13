@@ -1,5 +1,5 @@
 /**
- * §14.2 adaptive CI, judged from the `ci` receipt of a repository that declares `ci.adaptive`:
+ * §14.2 adaptive CI, judged from every active `ci` receipt:
  * each check names the inputs that select it or is `always`, a check with inputs ran only for
  * a diff that holds one of them, and the `always` checks together fit the tier 1 ceiling.
  */

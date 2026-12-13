@@ -4,12 +4,13 @@ import * as NodePath from "node:path";
 
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
+import schemaJson from "../schema/playbook.schema.json" with { type: "json" };
 import { normalizeExceptions } from "./bypass.ts";
 import { runCheck } from "./checks.ts";
 import { loadDeclaration, parseDeclarationText, validateDeclaration } from "./declaration.ts";
+import { assertSupportedSchema, SchemaKeywordError } from "./declarationSchema.ts";
 import { repoName } from "./git.ts";
 import { declarationRatchet } from "./ratchet.ts";
-import { portableRegexProblem } from "./declarationSchema.ts";
 import { readPlaybookDeclaration } from "./declarationSummary.ts";
 import { parseStrictJson } from "./strictJson.ts";
 import {
@@ -104,11 +105,13 @@ describe("playbook.json parsing", () => {
     expect(Object.keys((decl.data?.contracts ?? {}) as object)).toContain("size");
   });
 
-  it("flags regexes that do not read the same in every engine", () => {
-    expect(portableRegexProblem("^src/[a-z]+\\.ts$")).toBeNull();
-    expect(portableRegexProblem("\\d+")).toMatch(/not an ERE escape/);
-    expect(portableRegexProblem("(?:a)")).toMatch(/not ERE/);
-    expect(portableRegexProblem("a+?")).toMatch(/lazy/);
+  it("refuses schema format keywords (including regex) and validates the shipped schema", () => {
+    expect(() =>
+      assertSupportedSchema(schemaJson as Readonly<Record<string, unknown>>),
+    ).not.toThrow();
+    expect(() => assertSupportedSchema({ type: "string", format: "regex" })).toThrow(
+      SchemaKeywordError,
+    );
   });
 });
 
