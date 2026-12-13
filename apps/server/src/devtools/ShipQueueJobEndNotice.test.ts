@@ -1,4 +1,4 @@
-// oxlint-disable effecttsgo/node-builtin-import -- Real ship-queue job store + real approval thread resolver for job-end notices (#839).
+// oxlint-disable effecttsgo/node-builtin-import -- Real ship-queue job store for job-end notices (#839).
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -10,7 +10,7 @@ import * as Effect from "effect/Effect";
 import { afterEach, describe, expect } from "vite-plus/test";
 
 import type * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
-import { makeApprovalThreadResolver } from "./ServerApprovalThreadTarget.ts";
+import { SYSTEM_APPROVALS_THREAD_ID } from "./ServerApprovalThreadTarget.ts";
 import { makeShipQueueJobEndNotices } from "./ShipQueueJobEndNotice.ts";
 
 const tempDirs: string[] = [];
@@ -20,6 +20,7 @@ afterEach(() => {
 
 const clock = { now: () => "2026-12-12T12:00:00.000Z" };
 const THREAD = "thread:end-notice";
+const ARCHIVED = "thread:end-notice-archived";
 
 function makeJob(queueRoot: string, threadId: string | undefined, title: string) {
   return createJob(
@@ -41,14 +42,20 @@ function makeJob(queueRoot: string, threadId: string | undefined, title: string)
 }
 
 function makeThreads(sent: Array<{ threadId: string; text: string; commandId: string }>) {
-  const shell = {
-    id: ThreadId.make(THREAD),
-    projectId: ProjectId.make("project:test"),
-    deletedAt: null,
-    archivedAt: null,
-  } as OrchestrationV2ThreadShell;
+  const shell = (id: string, archived: boolean) =>
+    ({
+      id: ThreadId.make(id),
+      projectId: ProjectId.make("project:test"),
+      deletedAt: null,
+      archivedAt: archived ? clock.now() : null,
+    }) as unknown as OrchestrationV2ThreadShell;
+  const shells = new Map([
+    [THREAD, shell(THREAD, false)],
+    [ARCHIVED, shell(ARCHIVED, true)],
+    [SYSTEM_APPROVALS_THREAD_ID, shell(SYSTEM_APPROVALS_THREAD_ID, false)],
+  ]);
   return {
-    getThreadShell: (threadId: string) => Effect.succeed(threadId === THREAD ? shell : null),
+    getThreadShell: (threadId: string) => Effect.succeed(shells.get(threadId) ?? null),
     sendToThread: (input: { threadId: string; text: string; commandId: string }) =>
       Effect.sync(() => {
         sent.push({ threadId: input.threadId, text: input.text, commandId: input.commandId });
@@ -58,28 +65,35 @@ function makeThreads(sent: Array<{ threadId: string; text: string; commandId: st
 
 describe("ShipQueueJobEndNotice (#839)", () => {
   it.effect(
-    "tells the bound thread once per job end, across restarts, and never for old jobs",
+    "tells the bound thread once per job end, across restarts, never for old jobs, owner decisions, archived or system threads",
     () =>
       Effect.gen(function* () {
         const queueRoot = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-job-end-"));
         tempDirs.push(queueRoot);
         const sent: Array<{ threadId: string; text: string; commandId: string }> = [];
         const threads = makeThreads(sent);
-        const resolver = yield* makeApprovalThreadResolver(threads);
 
         const oldJob = makeJob(queueRoot, THREAD, "old");
         failJob(queueRoot, oldJob, "rebase_conflict", clock);
         const merged = makeJob(queueRoot, THREAD, "merged");
         const cancelled = makeJob(queueRoot, THREAD, "cancelled");
         const unbound = makeJob(queueRoot, undefined, "unbound");
+        const denied = makeJob(queueRoot, THREAD, "denied");
+        const expired = makeJob(queueRoot, THREAD, "expired");
+        const archived = makeJob(queueRoot, ARCHIVED, "archived");
+        const system = makeJob(queueRoot, SYSTEM_APPROVALS_THREAD_ID, "system");
 
-        const first = makeShipQueueJobEndNotices({ queueRoot, threads, resolver });
+        const first = makeShipQueueJobEndNotices({ queueRoot, threads });
         yield* first.reconcile();
         expect(sent).toEqual([]);
 
         updateJob(queueRoot, merged, { pr: 42 });
         endJob(queueRoot, merged, { state: "done", line: `DONE job=${merged} pr=42` }, clock);
         endJob(queueRoot, unbound, { state: "done", line: `DONE job=${unbound}` }, clock);
+        failJob(queueRoot, denied, "action_denied", clock);
+        failJob(queueRoot, expired, "action_expired", clock);
+        endJob(queueRoot, archived, { state: "done", line: `DONE job=${archived}` }, clock);
+        endJob(queueRoot, system, { state: "done", line: `DONE job=${system}` }, clock);
         yield* first.reconcile();
         yield* first.reconcile();
         expect(sent).toEqual([
@@ -90,9 +104,8 @@ describe("ShipQueueJobEndNotice (#839)", () => {
           },
         ]);
 
-        // The server restarts; the armed job still reports its end, the delivered one stays quiet.
         failJob(queueRoot, cancelled, "cancelled", clock);
-        const restarted = makeShipQueueJobEndNotices({ queueRoot, threads, resolver });
+        const restarted = makeShipQueueJobEndNotices({ queueRoot, threads });
         yield* restarted.reconcile();
         yield* restarted.reconcile();
         expect(sent.map((s) => s.commandId)).toEqual([
@@ -101,7 +114,6 @@ describe("ShipQueueJobEndNotice (#839)", () => {
         ]);
         expect(sent[1]?.text).toBe(`Ship queue: job ${cancelled} (cancelled) was cancelled.`);
 
-        // A job submitted after start that ends before any tick is still told.
         const quick = makeJob(queueRoot, THREAD, "quick");
         failJob(queueRoot, quick, "house stage=secret-scan", clock);
         yield* restarted.reconcile();

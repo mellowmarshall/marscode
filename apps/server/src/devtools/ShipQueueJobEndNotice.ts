@@ -8,14 +8,12 @@ import type { JobRecord } from "@t3tools/ship-queue/types";
 import * as Effect from "effect/Effect";
 
 import type * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
-import {
-  isSystemSentinelThread,
-  type ApprovalThreadResolver,
-} from "./ServerApprovalThreadTarget.ts";
+import { findNoticeThread, isSystemSentinelThread } from "./ServerApprovalThreadTarget.ts";
 
 const NOTICE_FILE = "thread-notice";
 const ARMED = "armed";
 const MAX_SEND_ATTEMPTS = 3;
+const DECISION_REASONS = new Set(["action_denied", "action_expired"]);
 
 type EndState = "done" | "failed" | "cancelled";
 
@@ -54,18 +52,16 @@ function shipQueueJobEndText(job: JobRecord, state: EndState): string {
 export function makeShipQueueJobEndNotices(input: {
   readonly queueRoot: string;
   readonly threads: ThreadManagement.ThreadManagementService["Service"];
-  readonly resolver: ApprovalThreadResolver;
 }) {
-  const { queueRoot, threads, resolver } = input;
+  const { queueRoot, threads } = input;
   const startMaxId = Math.max(0, ...listJobIds(queueRoot).map(Number));
   const armed = new Set(listJobIds(queueRoot).filter((id) => readNotice(queueRoot, id) === ARMED));
   const attempts = new Map<string, number>();
 
   const send = Effect.fn("ShipQueueJobEndNotice.send")(function* (job: JobRecord, state: EndState) {
-    const threadId = yield* resolver.resolveTargetThread(job.thread_id);
-    if (threadId === null) return;
-    const shell = yield* threads.getThreadShell(threadId);
-    if (shell === null || shell.deletedAt !== null) return;
+    const shell = yield* findNoticeThread(threads, job.thread_id);
+    if (shell === null) return;
+    const threadId = shell.id;
     const id = `ship-queue-end:${job.id}:${state}`;
     const text = shipQueueJobEndText(job, state);
     yield* threads.sendToThread({
@@ -94,7 +90,9 @@ export function makeShipQueueJobEndNotices(input: {
 
   const deliver = Effect.fn("ShipQueueJobEndNotice.deliver")(function* (job: JobRecord) {
     const state = endStateOf(job);
-    const ok = yield* send(job, state).pipe(
+    const ok = yield* (
+      DECISION_REASONS.has(job.reason ?? "") ? Effect.void : send(job, state)
+    ).pipe(
       Effect.as(true),
       Effect.catchCause((cause) =>
         Effect.logWarning("Ship-queue job end notice was not delivered", {

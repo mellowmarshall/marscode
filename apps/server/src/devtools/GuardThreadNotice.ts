@@ -1,4 +1,4 @@
-// Text the broker sends into the approval card's thread when the owner decides and nobody is waiting.
+// Text the broker sends into the requesting thread when the owner decides and nobody is waiting.
 import { sanitizeText, type PendingGuardRequest } from "@t3tools/guard-protocol/protocol";
 
 export type GuardNoticeDecision = "approved" | "denied" | "expired";

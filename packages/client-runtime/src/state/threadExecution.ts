@@ -531,6 +531,7 @@ export function deriveThreadStructureRuntime(
       activeProviderThreadId: projection.thread.activeProviderThreadId,
       runs: projection.runs,
       pullRequests: projection.thread.pullRequests,
+      shipQueueJobs: projection.thread.shipQueueJobs,
     }),
   );
   // A pull request watch can hold a thread that never ran.

@@ -6,19 +6,16 @@ import * as Option from "effect/Option";
 
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import type { GuardThreadNotice } from "./GuardThreadNotice.ts";
-import {
-  isSystemSentinelThread,
-  makeApprovalThreadResolver,
-} from "./ServerApprovalThreadTarget.ts";
+import { findNoticeThread } from "./ServerApprovalThreadTarget.ts";
 
 export interface GuardThreadNotifierOptions {
   readonly shipQueueRootOverride?: string | undefined;
 }
 
 /**
- * Sends a guard decision as a server `system` notification into the thread that showed its
- * approval card, whether or not a `ship-queue watch` runs. A ship-queue notice is dropped only
- * when its job is missing, cancelled, or already ended for another reason.
+ * Sends a guard decision as a server `system` notification into the requesting thread, whether or
+ * not a `ship-queue watch` runs. Archived, deleted, and system threads get no notice. A ship-queue
+ * notice is also dropped when its job is missing, cancelled, or already ended for another reason.
  */
 export const makeGuardThreadNotifier = Effect.fn("GuardThreadNotifier.make")(function* (
   options?: GuardThreadNotifierOptions,
@@ -26,11 +23,9 @@ export const makeGuardThreadNotifier = Effect.fn("GuardThreadNotifier.make")(fun
   const threads = yield* Effect.serviceOption(ThreadManagement.ThreadManagementService);
   if (Option.isNone(threads)) return undefined;
   const queueRoot = options?.shipQueueRootOverride ?? resolveQueueRoot(process.env);
-  const resolver = yield* makeApprovalThreadResolver(threads.value);
   const services = yield* Effect.context<never>();
   const runFork = Effect.runForkWith(services);
   const send = Effect.fn("GuardThreadNotifier.send")(function* (notice: GuardThreadNotice) {
-    if (isSystemSentinelThread(notice.threadId)) return;
     if (notice.jobId) {
       const job = readJob(queueRoot, notice.jobId);
       if (!job) return;
@@ -41,10 +36,9 @@ export const makeGuardThreadNotifier = Effect.fn("GuardThreadNotifier.make")(fun
           (notice.decision === "expired" && job.reason === "action_expired"));
       if (isEnded(job) && !failedForThisDecision) return;
     }
-    const threadId = yield* resolver.resolveTargetThread(notice.threadId);
-    if (threadId === null) return;
-    const shell = yield* threads.value.getThreadShell(threadId);
-    if (shell === null || shell.deletedAt !== null) return;
+    const shell = yield* findNoticeThread(threads.value, notice.threadId);
+    if (shell === null) return;
+    const threadId = shell.id;
     const id = `guard-decision:${notice.requestId}:${notice.decision}`;
     const outcome =
       notice.decision === "approved"

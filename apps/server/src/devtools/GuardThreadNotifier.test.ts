@@ -223,32 +223,20 @@ describe("GuardThreadNotifier ship-queue decision delivery (#641, #839)", () => 
         });
         expect(sent.at(-1)?.text).toContain(deniedJob.id);
 
-        // 5. An archived thread's card goes to System Approvals, and so does its notice.
+        // 5. Archived threads, system jobs, and the System Approvals thread get no notice.
         shells.set(threadId, makeShell({ archivedAt: DateTime.makeUnsafe(nowIso) }));
         shells.set(SYSTEM_APPROVALS_THREAD_ID, makeShell({ id: SYSTEM_APPROVALS_THREAD_ID }));
-        yield* notify({
-          threadId,
-          requestId: "req_archived",
-          decision: "expired",
-          text: "Host guard: expired for archived thread",
-          guard: "ship-queue",
-          jobId: liveJob.id,
-        });
-        expect(sent.at(-1)).toEqual({
-          threadId: SYSTEM_APPROVALS_THREAD_ID,
-          text: "Host guard: expired for archived thread",
-        });
-
-        // 6. A system job has no agent thread to wake.
-        yield* notify({
-          threadId: "ship-queue-system",
-          requestId: "req_system",
-          decision: "approved",
-          text: "Host guard: system job",
-          guard: "ship-queue",
-          jobId: liveJob.id,
-        });
-        expect(sent).toHaveLength(5);
+        for (const target of [threadId, "ship-queue-system", SYSTEM_APPROVALS_THREAD_ID]) {
+          yield* notify({
+            threadId: target,
+            requestId: `req_quiet_${target}`,
+            decision: "expired",
+            text: `Host guard: quiet ${target}`,
+            guard: "ship-queue",
+            jobId: liveJob.id,
+          });
+        }
+        expect(sent).toHaveLength(4);
       }),
   );
 });

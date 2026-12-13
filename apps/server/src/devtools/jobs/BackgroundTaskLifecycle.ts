@@ -4,7 +4,10 @@ import {
   type OrchestrationV2PendingBackgroundTask,
   type OrchestrationV2TurnItem,
 } from "@t3tools/contracts";
-import { isPullRequestWatchTask } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import {
+  isPullRequestWatchTask,
+  isShipQueueJobTask,
+} from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as DateTime from "effect/DateTime";
 
 import { cleanupJobStreams, ingestCommandOutputFrame } from "./BackgroundJobOutput.ts";
@@ -40,7 +43,7 @@ export const isActiveShellStatus = (
   (runStatus != null && ACTIVE_STATUSES.has(runStatus));
 
 export const isTrackablePendingTask = (task: OrchestrationV2PendingBackgroundTask): boolean =>
-  task.kind !== "subagent" && !isPullRequestWatchTask(task);
+  task.kind !== "subagent" && !isPullRequestWatchTask(task) && !isShipQueueJobTask(task);
 
 const MAX_SETTLED_KEYS = 5_000;
 const MAX_SETTLED_RUNS = 512;

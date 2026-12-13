@@ -35,6 +35,7 @@ import {
   SYSTEM_APPROVALS_THREAD_ID,
 } from "./ServerApprovalThreadTarget.ts";
 import { makeShipQueueJobEndNotices } from "./ShipQueueJobEndNotice.ts";
+import { makeShipQueueThreadHolds } from "./ShipQueueThreadHoldSync.ts";
 
 const LEGACY_DEP_REQUEST_PREFIX = `${SERVER_APPROVAL_REQUEST_ID_PREFIX}dep:`;
 
@@ -229,7 +230,10 @@ export const startServerApprovalBridge = Effect.fn("ServerApprovalBridge.start")
   );
 
   const queueRoot = input.shipQueueRootOverride ?? resolveQueueRoot(process.env);
-  const jobEndNotices = makeShipQueueJobEndNotices({ queueRoot, threads, resolver });
+  const jobEndNotices = makeShipQueueJobEndNotices({ queueRoot, threads });
+  const threadHolds = Option.isSome(projectionsOpt)
+    ? makeShipQueueThreadHolds({ queueRoot, threads, findThread: projectionsOpt.value.findThread })
+    : undefined;
   const jobEndLock = yield* Semaphore.make(1);
   let legacyDepsDismissed = false;
 
@@ -270,7 +274,12 @@ export const startServerApprovalBridge = Effect.fn("ServerApprovalBridge.start")
           }
         }),
       );
-      yield* jobEndLock.withPermits(1)(jobEndNotices.reconcile().pipe(Effect.ignore));
+      yield* jobEndLock.withPermits(1)(
+        Effect.gen(function* () {
+          if (threadHolds !== undefined) yield* threadHolds.reconcile().pipe(Effect.ignore);
+          yield* jobEndNotices.reconcile().pipe(Effect.ignore);
+        }),
+      );
     },
   );
 
