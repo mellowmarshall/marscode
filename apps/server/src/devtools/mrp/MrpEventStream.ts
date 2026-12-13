@@ -230,6 +230,7 @@ export function createMrpRunsEventStream(
   outer: AbortSignal,
   options: {
     readonly getRoots: () => Promise<ReadonlyArray<string>>;
+    readonly workspace?: string | null;
     readonly pollIntervalMs: number;
   },
 ): ReadableStream<Uint8Array> {
@@ -242,7 +243,7 @@ export function createMrpRunsEventStream(
       running = true;
       void options
         .getRoots()
-        .then((roots) => listRunSummariesCached(roots))
+        .then((roots) => listRunSummariesCached(roots, options.workspace ?? null))
         .then((runs) => {
           const serialized = JSON.stringify(runs);
           if (serialized === lastSerialized || sink.signal.aborted) return;

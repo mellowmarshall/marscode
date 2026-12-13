@@ -26,6 +26,7 @@ import { ThreadRelationshipsPanel } from "./ThreadRelationshipsControl";
 import { ThreadRepositorySections } from "./ThreadRepositorySections";
 import { ThreadServersPanel } from "./ThreadServersPanel";
 import { ThreadDevtoolsPanel } from "~/devtools/ThreadDevtoolsPanel";
+import { MrpThreadRailSection } from "~/plugins/mrp/MrpThreadRailSection";
 import {
   ThreadDetailsContext,
   ThreadDetailsUsage,
@@ -333,12 +334,20 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
               <ThreadDetailsBlocks order={order} blocks={blocks} density={density} />
 
               {density !== "essential" && !props.draftId ? (
-                <ThreadDevtoolsPanel
-                  environmentId={props.environmentId}
-                  threadId={props.threadId}
-                  gitCwd={props.gitCwd}
-                  worktreePath={props.worktreePath}
-                />
+                <>
+                  <ThreadDevtoolsPanel
+                    environmentId={props.environmentId}
+                    threadId={props.threadId}
+                    gitCwd={props.gitCwd}
+                    worktreePath={props.worktreePath}
+                  />
+                  <MrpThreadRailSection
+                    key={`${props.environmentId}:${props.threadId}`}
+                    environmentId={props.environmentId}
+                    threadId={props.threadId}
+                    workspaceRoot={props.worktreePath ?? props.gitCwd}
+                  />
+                </>
               ) : null}
 
               {/* Shown only when no section above has content, so an emptied card can be refilled. */}

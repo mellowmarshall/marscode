@@ -12,6 +12,8 @@ export interface MrpRunSummary {
   readonly latestStep: number | null;
   readonly latestMetrics: Readonly<Record<string, number>>;
   readonly totalSteps: number | null;
+  readonly cardIds?: Readonly<Record<string, string>>;
+  readonly inWorkspace?: boolean;
 }
 
 export interface MrpMetricPoint {
@@ -39,6 +41,63 @@ export interface MrpMetricsAppendEvent {
   readonly metricKeys: ReadonlyArray<string>;
   readonly totalRows: number;
 }
+
+export interface MrpRunMeta {
+  readonly runId: string | null;
+  readonly command: string | null;
+  readonly createdUtc: string | null;
+  readonly repoSha: string | null;
+  readonly repoDirty: boolean | null;
+  readonly initMode: string | null;
+  readonly schemaVersion: string | number | null;
+  readonly cardsFingerprint: string | null;
+  readonly toolchain: Readonly<Record<string, unknown>> | null;
+}
+
+export interface MrpParamCount {
+  readonly total: number | null;
+  readonly nonembed: number | null;
+  readonly embeddings: number | null;
+  readonly byComponent: Readonly<Record<string, number>>;
+}
+
+export interface MrpTrainerStateSummary {
+  readonly globalStep: number | null;
+  readonly maxSteps: number | null;
+  readonly epoch: number | null;
+  readonly evalSteps: number | null;
+  readonly bestMetric: number | null;
+  readonly bestGlobalStep: number | null;
+  readonly bestModelCheckpoint: string | null;
+}
+
+export interface MrpRunCardsResponse {
+  readonly runId: string;
+  readonly cardIds: Readonly<Record<string, string>>;
+  readonly cards: Readonly<Record<string, unknown>>;
+  readonly meta: MrpRunMeta | null;
+  readonly paramCount: MrpParamCount | null;
+  readonly trainerState: MrpTrainerStateSummary | null;
+  readonly optimizerAudit: Readonly<Record<string, unknown>> | null;
+}
+
+export interface MrpWorkspaceCard {
+  readonly id: string;
+  readonly name: string;
+  readonly group: string | null;
+  readonly relativePath: string;
+  readonly updatedAtMs: number;
+  readonly summary: string | null;
+  readonly inWorkspace: boolean;
+  readonly data: unknown;
+}
+
+export interface MrpWorkspaceCardsResponse {
+  readonly cards: ReadonlyArray<MrpWorkspaceCard>;
+  readonly truncated: boolean;
+}
+
+export type MrpPanelTab = "metrics" | "cards";
 
 export const MRP_PRIORITY_METRICS: ReadonlyArray<string> = [
   "loss",

@@ -992,4 +992,45 @@ describe("rightPanelStore", () => {
       "file:src/next.ts",
     ]);
   });
+
+  it("persists and sanitizes the mrp surface across reload", () => {
+    const store = useRightPanelStore.getState();
+    store.openMrp(refA, { runId: "run-1", tab: "cards" });
+    store.openMrp(refA, { runId: "run-1", tab: "cards" });
+    const liveSurface = selectThreadRightPanelState(
+      useRightPanelStore.getState().byThreadKey,
+      refA,
+    ).surfaces.find((s) => s.kind === "mrp");
+    expect(liveSurface).toEqual({
+      id: "mrp",
+      kind: "mrp",
+      runId: "run-1",
+      tab: "cards",
+      requestSeq: 2,
+    });
+
+    const persisted = JSON.parse(
+      JSON.stringify({ byThreadKey: useRightPanelStore.getState().byThreadKey }),
+    );
+    const migrated = migratePersistedRightPanelState(persisted);
+    expect(
+      selectThreadRightPanelState(migrated.byThreadKey, refA).surfaces.find(
+        (s) => s.kind === "mrp",
+      ),
+    ).toEqual({ id: "mrp", kind: "mrp", runId: "run-1", tab: "cards" });
+
+    // Invalid persisted tab / runId fields are stripped during migration.
+    const dirty = migratePersistedRightPanelState({
+      byThreadKey: {
+        [`${refA.environmentId}:${refA.threadId}`]: {
+          isOpen: true,
+          activeSurfaceId: "mrp",
+          surfaces: [{ id: "mrp", kind: "mrp", runId: 42, tab: "bogus", extra: true }],
+        },
+      },
+    });
+    expect(
+      selectThreadRightPanelState(dirty.byThreadKey, refA).surfaces.find((s) => s.kind === "mrp"),
+    ).toEqual({ id: "mrp", kind: "mrp" });
+  });
 });

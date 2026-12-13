@@ -16,6 +16,8 @@ import { lazy, Suspense } from "react";
 import { LinkedThreadPane } from "./LinkedThreadPane";
 import SideThreadPane from "./SideThreadPane";
 import { ThreadSubagentsPanel } from "./ThreadSubagentsPanel";
+import { DevtoolsErrorBoundary } from "../../devtools/DevtoolsErrorBoundary";
+import { useIsPluginEnabled } from "../../plugins/usePlugin";
 import type { ComposerImageAttachment, DraftId } from "../../composerDraftStore";
 import type { ShortcutMatchContext } from "../../keybindings";
 import { trackRequiredChunkLoad } from "../../lib/chunkReloadGuard";
@@ -50,6 +52,11 @@ const FilePreviewPanel = lazy(() => import("../files/FilePreviewPanel"));
 const PullRequestDetailPanel = lazy(() => trackRequiredChunkLoad(loadPullRequestDetailPanel));
 const IssueDetailPanel = lazy(() => trackRequiredChunkLoad(loadIssueDetailPanel));
 const ThreadPullRequestsPanel = lazy(() => trackRequiredChunkLoad(loadThreadPullRequestsPanel));
+const MrpThreadPanel = lazy(() =>
+  import("../../plugins/mrp/MrpThreadPanel").then((module) => ({
+    default: module.MrpThreadPanel,
+  })),
+);
 
 type RightPanelTerminalProps = Omit<
   PersistentThreadTerminalPanelProps,
@@ -109,6 +116,7 @@ export function RightPanelSurfaceContent(props: {
 }) {
   const { surface, threadRef, visible, onCloseSurface } = props;
   const gt = useGT();
+  const mrpEnabled = useIsPluginEnabled("mrp", props.environmentId);
   if (surface === null) return null;
   switch (surface.kind) {
     case "preview":
@@ -309,6 +317,34 @@ export function RightPanelSurfaceContent(props: {
             }}
           />
         </Suspense>
+      );
+    case "mrp":
+      if (!mrpEnabled) {
+        return (
+          <div
+            data-testid="mrp-plugin-disabled"
+            className="flex flex-1 items-center justify-center p-6 text-center text-xs text-muted-foreground"
+          >
+            {gt`MRP Training is turned off. Turn it on in Settings → Plugins to watch training runs.`}
+          </div>
+        );
+      }
+      return (
+        <DevtoolsErrorBoundary
+          panelName="MRP Training"
+          resetKeys={[props.environmentId, props.files.workspaceRoot ?? ""]}
+        >
+          <Suspense fallback={null}>
+            <MrpThreadPanel
+              key={`${props.environmentId}:${props.files.workspaceRoot ?? ""}`}
+              environmentId={props.environmentId}
+              workspaceRoot={props.files.workspaceRoot ?? null}
+              preferredRunId={surface.runId}
+              preferredTab={surface.tab}
+              requestSeq={surface.requestSeq}
+            />
+          </Suspense>
+        </DevtoolsErrorBoundary>
       );
     case "files":
     case "file": {

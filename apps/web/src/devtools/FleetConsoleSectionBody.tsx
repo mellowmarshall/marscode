@@ -1,4 +1,4 @@
-/** Lazy-loaded body for the active Fleet Console section (Machines, Reaper, Audit, Exceptions, Training). */
+/** Lazy-loaded body for the active Fleet Console section (Machines, Reaper, Audit, Exceptions). */
 import { lazy, Suspense, type ComponentProps } from "react";
 import type { EnvironmentId } from "@t3tools/contracts";
 
@@ -20,9 +20,6 @@ const LazyFleetGuardAuditTab = lazy(() =>
 );
 const LazyFleetExceptionsTab = lazy(() =>
   import("./FleetExceptionsTab").then((m) => ({ default: m.FleetExceptionsTab })),
-);
-const LazyMrpTrainingPanel = lazy(() =>
-  import("../plugins/mrp/MrpTrainingPanel").then((m) => ({ default: m.MrpTrainingPanel })),
 );
 
 function FleetTabSkeleton() {
@@ -119,17 +116,6 @@ export function FleetConsoleSectionBody({
               refreshNonce={auditRefreshNonce}
               onFeedback={onFeedback}
             />
-          </Suspense>
-        </DevtoolsErrorBoundary>
-      </div>
-    );
-  }
-  if (section === "training") {
-    return (
-      <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-        <DevtoolsErrorBoundary panelName="Training" resetKeys={[environmentId, section]}>
-          <Suspense fallback={<FleetTabSkeleton />}>
-            <LazyMrpTrainingPanel environmentId={environmentId} />
           </Suspense>
         </DevtoolsErrorBoundary>
       </div>

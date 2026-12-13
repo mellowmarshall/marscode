@@ -1,10 +1,9 @@
-/** Fullscreen Fleet Console workspace (`Machines | Reaper & Sweep | Guard Audit | Exceptions | Training`), code-split from root. */
+/** Fullscreen Fleet Console workspace (`Machines | Reaper & Sweep | Guard Audit | Exceptions`), code-split from root. */
 import { startTransition, useEffect, useState } from "react";
 import type { EnvironmentId } from "@t3tools/contracts";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import { T, useGT } from "gt-react";
 import {
-  ChartLineIcon,
   HardDriveIcon,
   RefreshCwIcon,
   ServerIcon,
@@ -49,11 +48,9 @@ function FleetConsoleBody({ environmentId }: { readonly environmentId: Environme
   const gt = useGT();
   const navigate = useNavigate();
   const hostGuardsEnabled = useIsPluginEnabled("hostGuards", environmentId);
-  const mrpEnabled = useIsPluginEnabled("mrp", environmentId);
   const rawSection = useDevtoolsSelector((s) => s.consoleSection);
   const section: FleetConsoleSection =
-    ((rawSection === "audit" || rawSection === "exceptions") && !hostGuardsEnabled) ||
-    (rawSection === "training" && !mrpEnabled)
+    (rawSection === "audit" || rawSection === "exceptions") && !hostGuardsEnabled
       ? "machines"
       : rawSection;
   const selectedHostId = useDevtoolsSelector((s) => s.selectedHost);
@@ -169,7 +166,6 @@ function FleetConsoleBody({ environmentId }: { readonly environmentId: Environme
           },
         ]
       : []),
-    ...(mrpEnabled ? [{ id: "training" as const, label: gt`Training`, icon: ChartLineIcon }] : []),
   ];
 
   return (

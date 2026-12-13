@@ -8,6 +8,13 @@ import { MRP_POLL_INTERVAL_MAX_MS, MRP_POLL_INTERVAL_MIN_MS } from "@t3tools/con
 
 import { parseMetricsRow } from "./MrpMetricsTailer.ts";
 import {
+  asRecord,
+  isInside,
+  MRP_SAFE_OPEN_FLAGS,
+  readSafeJson,
+  realDirectory,
+} from "./MrpSafeFs.ts";
+import {
   MRP_KEY_METRICS,
   type MrpRunEntry,
   type MrpRunStatus,
@@ -18,19 +25,17 @@ const METRICS_FILE = "metrics.jsonl";
 const MAX_DEPTH = 2;
 const MAX_ABS_DEPTH = 4;
 const MAX_ENTRIES_PER_DIR = 2000;
-const MAX_DIRS_VISITED = 4000;
+const MAX_DIRS_PER_ROOT = 1500;
+const MAX_DIRS_VISITED = 6000;
 const MAX_RUNS = 500;
 const MAX_ROOTS = 32;
 const DISCOVERY_CACHE_TTL_MS = 1000;
 const LIVE_WINDOW_MS = 90_000;
 const MONITOR_FRESH_MS = 10 * 60_000;
 const TAIL_PROBE_BYTES = 64 * 1024;
-const MAX_SIDECAR_BYTES = 256 * 1024;
 const SKIP_DIR_NAMES = new Set(["node_modules", "__pycache__", "wandb", "checkpoints"]);
-const SAFE_OPEN_FLAGS =
-  NodeFS.constants.O_RDONLY |
-  (NodeFS.constants.O_NOFOLLOW ?? 0) |
-  (NodeFS.constants.O_NONBLOCK ?? 0);
+const LOGICAL_PASS_DIRS = new Set(["runs", "projects"]);
+const MAX_CARD_IDS = 32;
 
 export interface MrpRootConfig {
   readonly runRoots: ReadonlyArray<string>;
@@ -82,20 +87,6 @@ export function resolveMrpRoots(
   return { configuredRoots, envRoots };
 }
 
-async function realDirectory(path: string): Promise<string | null> {
-  try {
-    const real = await NodeFS.promises.realpath(path);
-    const stat = await NodeFS.promises.stat(real);
-    return stat.isDirectory() ? real : null;
-  } catch {
-    return null;
-  }
-}
-
-function isInside(child: string, parent: string): boolean {
-  return child === parent || child.startsWith(`${parent}${NodePath.sep}`);
-}
-
 async function metricsFileIn(dir: string, rootReal: string): Promise<string | null> {
   const candidate = NodePath.join(dir, METRICS_FILE);
   try {
@@ -137,11 +128,16 @@ async function listChildDirs(dir: string): Promise<Array<string>> {
   }
 }
 
-function buildEntry(rootReal: string, dir: string, metricsPath: string): MrpRunEntry {
+function buildEntry(
+  rootReal: string,
+  dir: string,
+  metricsPath: string,
+  inWorkspace: boolean,
+): MrpRunEntry {
   const rel = NodePath.relative(rootReal, dir);
   const parts = rel ? rel.split(NodePath.sep) : [];
   const name = parts.length > 0 ? parts[parts.length - 1]! : NodePath.basename(dir);
-  const groupParts = parts.slice(0, -1).filter((p) => p !== "runs");
+  const groupParts = parts.slice(0, -1).filter((p) => !LOGICAL_PASS_DIRS.has(p));
   const group = groupParts.length > 0 ? groupParts.join("/") : null;
   const label = parts.length > 0 ? parts.join(".") : NodePath.basename(dir);
   return {
@@ -151,30 +147,44 @@ function buildEntry(rootReal: string, dir: string, metricsPath: string): MrpRunE
     root: rootReal,
     runDir: dir,
     metricsPath,
+    ...(inWorkspace ? { inWorkspace: true } : {}),
   };
 }
 
 /**
- * Discovers `metrics.jsonl` at depth 0..2 (`runs` skips logical depth, capped by `MAX_ABS_DEPTH` and `MAX_DIRS_VISITED`).
- * Never follows symlinked directories or files; silently skips missing roots.
+ * Discovers `metrics.jsonl` at depth 0..2 (`runs`/`projects` skip logical depth, capped by `MAX_ABS_DEPTH`
+ * and `MAX_DIRS_VISITED`). Never follows symlinked directories or files; silently skips missing roots.
+ * Runs found under `workspace` are tagged `inWorkspace`.
  */
-export async function discoverRuns(roots: ReadonlyArray<string>): Promise<Array<MrpRunEntry>> {
+export async function discoverRuns(
+  roots: ReadonlyArray<string>,
+  workspace: string | null = null,
+): Promise<Array<MrpRunEntry>> {
   const out: Array<MrpRunEntry> = [];
   const seenIds = new Set<string>();
+  const workspaceReal = workspace === null ? null : await realDirectory(workspace);
   let visited = 0;
   for (const root of roots) {
     if (out.length >= MAX_RUNS || visited >= MAX_DIRS_VISITED) break;
     const rootReal = await realDirectory(root);
     if (rootReal === null) continue;
+    const inWorkspace = workspaceReal !== null && rootReal === workspaceReal;
     const queue: Array<{ dir: string; depth: number; absDepth: number }> = [
       { dir: rootReal, depth: 0, absDepth: 0 },
     ];
-    while (queue.length > 0 && out.length < MAX_RUNS && visited < MAX_DIRS_VISITED) {
+    let rootVisited = 0;
+    while (
+      queue.length > 0 &&
+      out.length < MAX_RUNS &&
+      visited < MAX_DIRS_VISITED &&
+      rootVisited < MAX_DIRS_PER_ROOT
+    ) {
       const { dir, depth, absDepth } = queue.shift()!;
       visited += 1;
+      rootVisited += 1;
       const metricsPath = await metricsFileIn(dir, rootReal);
       if (metricsPath !== null) {
-        const entry = buildEntry(rootReal, dir, metricsPath);
+        const entry = buildEntry(rootReal, dir, metricsPath, inWorkspace);
         if (!seenIds.has(entry.runId)) {
           seenIds.add(entry.runId);
           out.push(entry);
@@ -185,7 +195,7 @@ export async function discoverRuns(roots: ReadonlyArray<string>): Promise<Array<
       for (const child of await listChildDirs(dir)) {
         queue.push({
           dir: NodePath.join(dir, child),
-          depth: child === "runs" ? depth : depth + 1,
+          depth: LOGICAL_PASS_DIRS.has(child) ? depth : depth + 1,
           absDepth: absDepth + 1,
         });
       }
@@ -194,30 +204,11 @@ export async function discoverRuns(roots: ReadonlyArray<string>): Promise<Array<
   return out;
 }
 
-async function readSmallJson(path: string): Promise<{ value: unknown; mtimeMs: number } | null> {
-  let handle: NodeFS.promises.FileHandle | null = null;
-  try {
-    handle = await NodeFS.promises.open(path, SAFE_OPEN_FLAGS);
-    const stat = await handle.stat();
-    if (!stat.isFile() || stat.size > MAX_SIDECAR_BYTES) return null;
-    const buf = Buffer.allocUnsafe(stat.size);
-    const { bytesRead } = await handle.read(buf, 0, stat.size, 0);
-    return {
-      value: JSON.parse(buf.toString("utf8", 0, bytesRead)) as unknown,
-      mtimeMs: stat.mtimeMs,
-    };
-  } catch {
-    return null;
-  } finally {
-    await handle?.close().catch(() => undefined);
-  }
-}
-
 async function readLastRow(metricsPath: string, size: number) {
   if (size <= 0) return null;
   let handle: NodeFS.promises.FileHandle | null = null;
   try {
-    handle = await NodeFS.promises.open(metricsPath, SAFE_OPEN_FLAGS);
+    handle = await NodeFS.promises.open(metricsPath, MRP_SAFE_OPEN_FLAGS);
     const stat = await handle.stat();
     if (!stat.isFile() || stat.size <= 0) return null;
     const len = Math.min(TAIL_PROBE_BYTES, stat.size);
@@ -265,10 +256,21 @@ const COMPLETED_STATES = new Set([
 ]);
 const ACTIVE_STATES = new Set(["running", "active", "live", "training", "started"]);
 
-function asRecord(value: unknown): Record<string, unknown> | null {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
+/** Extracts `card_ids` string entries from a run manifest, bounded to `MAX_CARD_IDS`. */
+export function extractCardIds(
+  manifest: Record<string, unknown> | null,
+): Readonly<Record<string, string>> | null {
+  const raw = manifest ? asRecord(manifest.card_ids) : null;
+  if (raw === null) return null;
+  const out: Record<string, string> = {};
+  let count = 0;
+  for (const [key, value] of Object.entries(raw)) {
+    if (count >= MAX_CARD_IDS) break;
+    if (typeof value !== "string" || !value || value.length > 200) continue;
+    out[key] = value;
+    count += 1;
+  }
+  return count > 0 ? out : null;
 }
 
 function deriveRunStatus(input: {
@@ -316,8 +318,8 @@ export async function inspectRun(
     return null;
   }
   const last = await readLastRow(entry.metricsPath, stat.size);
-  const monitor = await readSmallJson(NodePath.join(entry.runDir, "monitor_state.json"));
-  const manifest = await readSmallJson(NodePath.join(entry.runDir, "run_manifest.json"));
+  const monitor = await readSafeJson(NodePath.join(entry.runDir, "monitor_state.json"));
+  const manifest = await readSafeJson(NodePath.join(entry.runDir, "run_manifest.json"));
   const monitorRec = asRecord(monitor?.value);
   const manifestRec = asRecord(manifest?.value);
   const monitorState = monitorRec ? stringField(monitorRec, ["status", "state", "phase"]) : null;
@@ -333,6 +335,7 @@ export async function inspectRun(
       ? numberField(manifestRec, ["total_steps", "max_steps", "num_steps", "steps"])
       : null) ?? (monitorRec ? numberField(monitorRec, ["total_steps", "max_steps"]) : null);
   const latestStep = last?.step ?? null;
+  const cardIds = extractCardIds(manifestRec);
   const status = deriveRunStatus({
     nowMs,
     mtimeMs: stat.mtimeMs,
@@ -352,6 +355,8 @@ export async function inspectRun(
     latestStep,
     latestMetrics: last ? pickKeyMetrics(last.metrics) : {},
     totalSteps,
+    ...(cardIds ? { cardIds } : {}),
+    ...(entry.inWorkspace ? { inWorkspace: true } : {}),
   };
 }
 
@@ -362,7 +367,11 @@ async function listRunSummaries(
   const summaries = await Promise.all(entries.map((e) => inspectRun(e, nowMs)));
   return summaries
     .filter((s): s is MrpRunSummary => s !== null)
-    .toSorted((a, b) => b.updatedAtMs - a.updatedAtMs);
+    .toSorted(
+      (a, b) =>
+        Number(b.inWorkspace === true) - Number(a.inWorkspace === true) ||
+        b.updatedAtMs - a.updatedAtMs,
+    );
 }
 
 interface DiscoveryCacheEntry {
@@ -374,19 +383,22 @@ interface DiscoveryCacheEntry {
 const discoveryCache = new Map<string, DiscoveryCacheEntry>();
 const discoveryInFlight = new Map<string, Promise<DiscoveryCacheEntry>>();
 
-function rootsCacheKey(roots: ReadonlyArray<string>): string {
-  return [...roots].toSorted().join("\0");
+function rootsCacheKey(roots: ReadonlyArray<string>, workspace: string | null): string {
+  return `${workspace ?? ""}\u0001${[...roots].toSorted().join("\0")}`;
 }
 
-async function scanRootsCached(roots: ReadonlyArray<string>): Promise<DiscoveryCacheEntry> {
-  const key = rootsCacheKey(roots);
+async function scanRootsCached(
+  roots: ReadonlyArray<string>,
+  workspace: string | null,
+): Promise<DiscoveryCacheEntry> {
+  const key = rootsCacheKey(roots, workspace);
   const now = Date.now();
   const hit = discoveryCache.get(key);
   if (hit && hit.expiresAtMs > now) return hit;
   const active = discoveryInFlight.get(key);
   if (active) return active;
   const promise = (async () => {
-    const entries = await discoverRuns(roots);
+    const entries = await discoverRuns(roots, workspace);
     const summaries = await listRunSummaries(entries);
     const entry: DiscoveryCacheEntry = {
       expiresAtMs: Date.now() + DISCOVERY_CACHE_TTL_MS,
@@ -406,16 +418,18 @@ async function scanRootsCached(roots: ReadonlyArray<string>): Promise<DiscoveryC
 /** Shared short-TTL run discovery so concurrent SSE streams and HTTP calls reuse one walk. */
 export async function listRunSummariesCached(
   roots: ReadonlyArray<string>,
+  workspace: string | null = null,
 ): Promise<ReadonlyArray<MrpRunSummary>> {
-  return (await scanRootsCached(roots)).summaries;
+  return (await scanRootsCached(roots, workspace)).summaries;
 }
 
 export async function findRunById(
   roots: ReadonlyArray<string>,
   runId: string,
+  workspace: string | null = null,
 ): Promise<MrpRunEntry | null> {
-  const cached = (await scanRootsCached(roots)).entries.find((e) => e.runId === runId);
+  const cached = (await scanRootsCached(roots, workspace)).entries.find((e) => e.runId === runId);
   if (cached) return cached;
-  const fresh = await discoverRuns(roots);
+  const fresh = await discoverRuns(roots, workspace);
   return fresh.find((e) => e.runId === runId) ?? null;
 }
