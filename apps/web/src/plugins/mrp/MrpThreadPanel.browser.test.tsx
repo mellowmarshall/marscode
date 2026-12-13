@@ -13,6 +13,7 @@ import { MrpDetectedRuns, MrpPollIntervalPicker, MrpRunRootsEditor } from "./Mrp
 import { selectThreadRightPanelState, useRightPanelStore } from "../../rightPanelStore";
 import { MrpThreadView } from "./MrpThreadPanel";
 import { MrpThreadRailCard } from "./MrpThreadRailSection";
+import { MrpToolbar } from "./MrpToolbar";
 import type {
   MrpMetricPoint,
   MrpRunCardsResponse,
@@ -178,6 +179,12 @@ describe("MrpThreadView", () => {
     await expect.element(screen.getByTestId("mrp-latest-step")).toMatchTextContent(/step\W*19\b/);
     expect(pathD("mrp-line-raw-loss")).toMatch(/^M0\.0 /);
     expect(pathD("mrp-line-smooth-loss")).not.toBeNull();
+    const strokes = ["loss", "lr", "grad_norm", "wall_tok_per_sec"].map(
+      (key) =>
+        getComputedStyle(document.querySelector(`[data-testid="mrp-line-smooth-${key}"]`)!).stroke,
+    );
+    for (const stroke of strokes) expect(stroke).toMatch(/^(rgb|oklch|color)\(/);
+    expect(new Set(strokes).size).toBe(4);
     const before = pathD("mrp-line-raw-loss");
 
     // Reordering concurrent live runs on runs_changed must NOT flap the active run stream (M1).
@@ -461,6 +468,44 @@ describe("MrpThreadView", () => {
   });
 });
 
+describe("MrpToolbar", () => {
+  it("collapses long metric lists behind a +N more pill and keeps selected chips visible", async () => {
+    const keys = Array.from({ length: 12 }, (_, i) => `metric_${String(i).padStart(2, "0")}`);
+    const toggled: Array<string> = [];
+    await using screen = await render(
+      <MrpToolbar
+        paused={false}
+        onPausedChange={() => {}}
+        pendingCount={0}
+        smoothing={0.6}
+        onSmoothingChange={() => {}}
+        logScale={false}
+        onLogScaleChange={() => {}}
+        metricKeys={keys}
+        selectedMetrics={["metric_10"]}
+        onToggleMetric={(key) => toggled.push(key)}
+      />,
+    );
+
+    const chipCount = () =>
+      document.querySelectorAll('[data-testid^="mrp-metric-chip-metric_"]').length;
+    await expect.element(screen.getByTestId("mrp-metric-chips-more")).toHaveTextContent("+3 more");
+    expect(chipCount()).toBe(9);
+    await expect
+      .element(screen.getByTestId("mrp-metric-chip-metric_10"))
+      .toHaveTextContent("Metric 10");
+    expect(document.querySelector('[data-testid="mrp-metric-chip-metric_11"]')).toBeNull();
+
+    await userEvent.click(screen.getByTestId("mrp-metric-chips-more"));
+    await expect.element(screen.getByTestId("mrp-metric-chip-metric_11")).toBeVisible();
+    expect(chipCount()).toBe(12);
+    await userEvent.click(screen.getByTestId("mrp-metric-chip-metric_11"));
+    expect(toggled).toEqual(["metric_11"]);
+    await userEvent.click(screen.getByTestId("mrp-metric-chips-more"));
+    expect(chipCount()).toBe(9);
+  });
+});
+
 describe("MRP settings controls", () => {
   it("adds and removes run roots, changes the poll interval, and shows detected runs", async () => {
     const onRoots = vi.fn<(roots: ReadonlyArray<string>) => void>();
@@ -557,13 +602,21 @@ describe("MrpThreadRailCard", () => {
     await expect.element(rail).toMatchTextContent(/Training · MRP/);
     await expect.element(rail).toMatchTextContent(/run-alpha/);
     expect(rail.element().textContent).not.toContain("root-run");
+    await expect.element(screen.getByTestId("mrp-rail-step")).toHaveTextContent("420/1k");
+    await expect.element(screen.getByTestId("mrp-rail-metric-loss")).toHaveTextContent("Loss1.234");
+    await expect.element(screen.getByTestId("mrp-rail-metric-ce")).toHaveTextContent("CE1.1");
     await expect
-      .element(screen.getByTestId("mrp-rail-step"))
-      .toMatchTextContent(/step\W*420\W*\/\W*1000/);
-    await expect.element(rail).toMatchTextContent(/loss\W*1\.23/);
-    await expect.element(rail).toMatchTextContent(/model: tiny-lm-v2/);
-    await expect.element(rail).toMatchTextContent(/run: run-77/);
+      .element(screen.getByTestId("mrp-rail-metric-wall_tok_per_sec"))
+      .toHaveTextContent("Tok/s15k");
+    expect(rail.element().textContent).not.toContain("wall_tok_per_sec");
+    expect(rail.element().textContent).not.toContain("model:");
+    await expect.element(screen.getByTestId("mrp-rail-progress")).toBeVisible();
+    expect(document.querySelector('[data-testid="mrp-rail-others"]')).toBeNull();
     await expect.element(screen.getByTestId("mrp-run-status-live")).toBeVisible();
+    await userEvent.hover(screen.getByTestId("mrp-rail-header"));
+    const railTooltip = screen.getByTestId("mrp-rail-tooltip");
+    await expect.element(railTooltip).toMatchTextContent(/model: tiny-lm-v2/);
+    await expect.element(railTooltip).toMatchTextContent(/run: run-77/);
     await vi.waitFor(() => expect(instances.length).toBeGreaterThan(0));
 
     await userEvent.click(screen.getByTestId("mrp-rail-cards"));
@@ -624,6 +677,7 @@ describe("MrpThreadRailCard", () => {
 
     await using screen = await render(<Harness />);
     await expect.element(screen.getByTestId("mrp-rail-cards")).toBeVisible();
+    await expect.element(screen.getByTestId("mrp-rail-others")).toHaveTextContent("+1");
     await vi.waitFor(() =>
       expect(instances.filter((s) => s.url.includes("runId=")).length).toBe(1),
     );

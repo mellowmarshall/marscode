@@ -1,0 +1,25 @@
+/* MRP training surfaces: vivid chart series colors and gridline tokens tuned for light and dark themes. */
+@import "../../devtools/devtoolsSurface.css";
+
+[data-mrp-surface] {
+  --mrp-series-0: var(--color-blue-600);
+  --mrp-series-1: var(--color-emerald-600);
+  --mrp-series-2: var(--color-violet-600);
+  --mrp-series-3: var(--color-amber-500);
+  --mrp-series-4: var(--color-cyan-600);
+  --mrp-series-5: var(--color-rose-600);
+  --mrp-grid: color-mix(in srgb, var(--foreground) 11%, transparent);
+  --mrp-axis: color-mix(in srgb, var(--muted-foreground) 85%, transparent);
+}
+
+.dark [data-mrp-surface],
+.dark[data-mrp-surface] {
+  --mrp-series-0: var(--color-blue-400);
+  --mrp-series-1: var(--color-emerald-400);
+  --mrp-series-2: var(--color-violet-400);
+  --mrp-series-3: var(--color-amber-400);
+  --mrp-series-4: var(--color-cyan-400);
+  --mrp-series-5: var(--color-rose-400);
+  --mrp-grid: color-mix(in srgb, var(--foreground) 13%, transparent);
+  --mrp-axis: color-mix(in srgb, var(--muted-foreground) 90%, transparent);
+}

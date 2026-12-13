@@ -98,7 +98,7 @@ export function MrpTimelineCardTarget({
             defaultOpen
           />
         ) : (
-          <p className="rounded-md border border-dashed border-border px-2 py-3 text-center text-2xs text-muted-foreground">
+          <p className="rounded-lg border border-dashed border-border px-2 py-3 text-center text-2xs text-muted-foreground">
             {loading ? gt`Loading cards…` : gt`No matching card found in this workspace.`}
           </p>
         )

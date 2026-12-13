@@ -83,11 +83,11 @@ export function buildYScale(values: ReadonlyArray<number>, wantLog: boolean): YS
   let hi = bounds !== null ? bounds.max : 1;
   if (hi - lo < 1e-12) {
     const pad = Math.abs(hi) * 0.05 || 1;
-    lo -= pad;
+    lo = bounds !== null && bounds.min >= 0 ? Math.max(0, lo - pad) : lo - pad;
     hi += pad;
   } else {
     const pad = (hi - lo) * 0.04;
-    lo -= pad;
+    lo = bounds !== null && bounds.min >= 0 ? Math.max(0, lo - pad) : lo - pad;
     hi += pad;
   }
   return {
@@ -120,7 +120,7 @@ export function formatStep(step: number): string {
   if (!Number.isFinite(step)) return "-";
   const abs = Math.abs(step);
   if (abs >= 1e6) return `${Number((step / 1e6).toPrecision(3))}M`;
-  if (abs >= 1e4) return `${Number((step / 1e3).toPrecision(3))}k`;
+  if (abs >= 1e3) return `${Number((step / 1e3).toPrecision(abs >= 1e4 ? 3 : 2))}k`;
   return String(Math.round(step));
 }
 
@@ -132,8 +132,28 @@ export function orderMetricKeys(keys: ReadonlyArray<string>): Array<string> {
   return [...head, ...tail];
 }
 
+const DEFAULT_METRIC_GROUP: Readonly<Record<string, string>> = {
+  ce: "ce",
+  ce_step: "ce",
+  wall_tok_per_sec: "tok_rate",
+  tok_per_sec: "tok_rate",
+  acc_ema: "acc",
+  accuracy: "acc",
+  peak_gb: "vram",
+  system_vram_gb: "vram",
+};
+
 export function defaultSelectedMetrics(keys: ReadonlyArray<string>, count = 4): Array<string> {
-  return orderMetricKeys(keys).slice(0, count);
+  const seen = new Set<string>();
+  const picked: Array<string> = [];
+  for (const key of orderMetricKeys(keys)) {
+    const group = DEFAULT_METRIC_GROUP[key] ?? key;
+    if (seen.has(group)) continue;
+    seen.add(group);
+    picked.push(key);
+    if (picked.length >= count) break;
+  }
+  return picked;
 }
 
 /** Appends points and thins the older prefix so the returned array never exceeds `cap`. */

@@ -23600,7 +23600,6 @@
   "be54642380a108a4": ["Unable to load training runs: ", ["error"]],
   "780b32b9004f3330": "MRP view",
   "1aa8a1da011a3c8b": "Training · MRP",
-  "0aade9c30ceaf326": ["+", ["n"], " runs"],
   "53cffda4f135158a": "MRP cards",
   "f8dcd4bc7e31d114": "Loading cards…",
   "739b6e0e5b8bf179": "No matching card found in this workspace.",
@@ -23624,5 +23623,17 @@
   "a662149866e7a7ca": "Open host config",
   "6f4615b1d9ba01f2": "View Reviews",
   "8b81ad047f6fcef6": "Show live ship-queue and background job badges on threads in the sidebar on this device.",
-  "b37e3b990f5213e5": "How long finished Ship Queue jobs stay visible in the sidebar on this device."
+  "b37e3b990f5213e5": "How long finished Ship Queue jobs stay visible in the sidebar on this device.",
+  "c639de18ece5c2ac": [["name"], " のメトリクスを表示"],
+  "e72dd7d6ae09c31b": ["ステップ ", ["step"], " / ", ["total"], "（", ["pct"], "%）"],
+  "fee659cf3915462c": ["ワークスペース内の実行: ", ["n"], " 件"],
+  "62779856eb3deeb0": ["+", ["n"], " 件"],
+  "2a5a8df8e48a6371": "進捗",
+  "0717e3e3e910b750": "トークン/秒",
+  "ba83503fbd34e224": "精度",
+  "83294437282e0b4c": "損失",
+  "a5ca5978c3d9ccd7": "勾配",
+  "ab5fa96f58cc548b": "エポック",
+  "033d2172958857b1": "オーバーフロー",
+  "34467e3547e06e98": "CE/ステップ"
 }

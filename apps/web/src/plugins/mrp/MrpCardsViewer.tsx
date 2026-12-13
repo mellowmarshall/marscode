@@ -2,10 +2,11 @@
 import { useGT } from "gt-react";
 import { useState } from "react";
 
-import { Badge } from "../../components/ui/badge";
+import { TruncatedText } from "../../devtools/TruncatedText";
 import { cn } from "../../lib/utils";
 import type { MrpClient } from "./mrpClient";
 import { MrpJsonCard } from "./MrpJsonCard";
+import { mrpCardIdEntries } from "./MrpRunList";
 import type {
   MrpParamCount,
   MrpRunCardsResponse,
@@ -27,7 +28,7 @@ function formatParamCount(value: number | null): string {
 
 function SectionHeading({ children }: { readonly children: string }) {
   return (
-    <h3 className="text-2xs font-medium tracking-wide text-muted-foreground uppercase">
+    <h3 className="text-3xs font-medium tracking-wider text-muted-foreground uppercase">
       {children}
     </h3>
   );
@@ -43,7 +44,7 @@ function Notice({
   return (
     <p
       className={cn(
-        "rounded-md border px-3 py-2 text-xs",
+        "rounded-lg border px-3 py-2 text-xs",
         tone === "error"
           ? "border-destructive/30 bg-destructive/8 text-destructive-foreground"
           : "border-dashed border-border text-muted-foreground",
@@ -72,18 +73,30 @@ function MetaStrip({ meta }: { readonly meta: MrpRunMeta }) {
   return (
     <div
       data-testid="mrp-run-meta"
-      className="flex flex-col gap-1 rounded-lg border border-border/80 bg-muted/30 px-2.5 py-2"
+      className="flex flex-col gap-2 rounded-xl border border-border bg-card px-3 py-2.5 shadow-xs inset-shadow-2xs inset-shadow-foreground/8"
     >
-      <div className="flex flex-wrap gap-x-3 gap-y-0.5 font-mono text-2xs">
-        {items.map(([label, value]) => (
-          <span key={label} className="min-w-0 truncate">
-            <span className="text-muted-foreground">{label} </span>
-            <span className="text-foreground">{value}</span>
-          </span>
-        ))}
-      </div>
+      {items.length > 0 ? (
+        <dl className="grid grid-cols-[repeat(auto-fill,minmax(9rem,1fr))] gap-x-4 gap-y-2">
+          {items.map(([label, value]) => (
+            <div key={label} className="flex min-w-0 flex-col gap-0.5">
+              <dt className="text-3xs font-medium tracking-wider text-muted-foreground uppercase">
+                {label}
+              </dt>
+              <dd className="min-w-0">
+                <TruncatedText
+                  as="span"
+                  text={value}
+                  className="block truncate font-mono text-2xs text-foreground"
+                />
+              </dd>
+            </div>
+          ))}
+        </dl>
+      ) : null}
       {meta.command ? (
-        <code className="truncate font-mono text-2xs text-muted-foreground">$ {meta.command}</code>
+        <code className="truncate rounded-md bg-muted/50 px-2 py-1 font-mono text-2xs text-muted-foreground dark:bg-code">
+          $ {meta.command}
+        </code>
       ) : null}
     </div>
   );
@@ -102,22 +115,25 @@ function ParamCountCard({ params }: { readonly params: MrpParamCount }) {
       defaultOpen
     >
       <div className="flex flex-col gap-2">
-        <div className="flex flex-wrap gap-x-4 gap-y-1 tabular-nums">
-          <span>
-            {gt`total`} <b className="text-foreground">{formatParamCount(params.total)}</b>
-          </span>
-          <span>
-            {gt`non-embedding`}{" "}
-            <b className="text-foreground">{formatParamCount(params.nonembed)}</b>
-          </span>
-          <span>
-            {gt`embeddings`}{" "}
-            <b className="text-foreground">{formatParamCount(params.embeddings)}</b>
-          </span>
+        <div className="grid grid-cols-3 gap-2 rounded-lg bg-muted/40 px-2.5 py-1.5 tabular-nums dark:bg-code/55">
+          {(
+            [
+              [gt`total`, params.total],
+              [gt`non-embedding`, params.nonembed],
+              [gt`embeddings`, params.embeddings],
+            ] as const
+          ).map(([label, value]) => (
+            <div key={label} className="flex min-w-0 flex-col">
+              <span className="truncate font-sans text-3xs text-muted-foreground">{label}</span>
+              <span className="text-xs font-semibold text-foreground">
+                {formatParamCount(value)}
+              </span>
+            </div>
+          ))}
         </div>
         {components.length > 0 ? (
           <ul className="flex flex-col gap-1">
-            {components.map(([name, count]) => (
+            {components.map(([name, count], index) => (
               <li
                 key={name}
                 className="grid grid-cols-[minmax(0,8rem)_minmax(0,1fr)_auto] items-center gap-2"
@@ -125,8 +141,11 @@ function ParamCountCard({ params }: { readonly params: MrpParamCount }) {
                 <span className="truncate text-muted-foreground">{name}</span>
                 <span className="h-1.5 overflow-hidden rounded-full bg-muted">
                   <span
-                    className="block h-full rounded-full bg-info/70"
-                    style={{ width: `${max > 0 ? (count / max) * 100 : 0}%` }}
+                    className="block h-full rounded-full"
+                    style={{
+                      width: `${max > 0 ? (count / max) * 100 : 0}%`,
+                      backgroundColor: `var(--mrp-series-${index % 6})`,
+                    }}
                   />
                 </span>
                 <span className="tabular-nums">{formatParamCount(count)}</span>
@@ -159,15 +178,20 @@ function RunCards({ data }: { readonly data: MrpRunCardsResponse }) {
     return (
       <Notice>{gt`This run has no run_manifest.json, param_count.json, or trainer_state.json yet.`}</Notice>
     );
+  const cardIds = data.cardIds ?? {};
   return (
     <div className="flex flex-col gap-2">
       {data.meta ? <MetaStrip meta={data.meta} /> : null}
-      {Object.keys(data.cardIds).length > 0 ? (
+      {Object.keys(cardIds).length > 0 ? (
         <div className="flex flex-wrap gap-1">
-          {Object.entries(data.cardIds).map(([key, value]) => (
-            <Badge key={key} size="sm" variant="outline">
-              {key}: {value}
-            </Badge>
+          {mrpCardIdEntries(cardIds).map(([label, value]) => (
+            <span
+              key={label}
+              className="inline-flex max-w-full min-w-0 items-center gap-1 rounded-full border border-border bg-muted/50 px-1.5 py-px font-mono text-3xs dark:bg-code"
+            >
+              <span className="text-muted-foreground">{label}</span>
+              <span className="truncate text-foreground">{value}</span>
+            </span>
           ))}
         </div>
       ) : null}
@@ -184,7 +208,7 @@ function RunCards({ data }: { readonly data: MrpRunCardsResponse }) {
         <MrpJsonCard
           key={name}
           title={name}
-          subtitle={data.cardIds[`${name}_card_id`] ?? null}
+          subtitle={cardIds[`${name}_card_id`] ?? null}
           value={value}
           testId={`mrp-card-${name}`}
         />
@@ -225,7 +249,7 @@ function WorkspaceCards({
       <ul
         role="listbox"
         aria-label={gt`Workspace cards`}
-        className="flex max-h-48 flex-col gap-0.5 overflow-y-auto"
+        className="flex max-h-48 flex-col gap-0.5 overflow-y-auto rounded-xl border border-border bg-card p-1 shadow-xs inset-shadow-2xs inset-shadow-foreground/8"
       >
         {cards.map((card) => (
           <li key={card.id}>
@@ -236,11 +260,13 @@ function WorkspaceCards({
               data-testid={`mrp-workspace-card-${card.name}`}
               onClick={() => setSelectedId(card.id)}
               className={cn(
-                "flex w-full min-w-0 items-baseline gap-2 rounded-md px-2 py-1 text-left text-xs",
-                card.id === selected?.id ? "bg-info/8 text-foreground" : "hover:bg-muted/40",
+                "flex w-full min-w-0 items-baseline gap-2 rounded-lg px-2 py-1 text-left text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                card.id === selected?.id
+                  ? "bg-info/10 text-foreground shadow-xs"
+                  : "hover:bg-muted/40",
               )}
             >
-              <span className="shrink-0 font-mono font-medium">{card.name}</span>
+              <span className="shrink-0 font-medium">{card.name}</span>
               <span className="min-w-0 truncate text-2xs text-muted-foreground">
                 {card.summary ?? card.relativePath}
               </span>
