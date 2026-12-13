@@ -4,7 +4,6 @@ import { page, userEvent } from "vite-plus/test/browser";
 
 const ENV = EnvironmentId.make("env-local");
 let mockHostGuardsEnabled = true;
-let mockMrpEnabled = true;
 const fetchSpy = vi.fn();
 
 vi.mock("@tanstack/react-router", async (importOriginal) => {
@@ -21,11 +20,7 @@ vi.mock("../plugins/usePlugin", async (importOriginal) => {
   return {
     ...actual,
     useIsPluginEnabled: (pluginId: string) =>
-      pluginId === "hostGuards"
-        ? mockHostGuardsEnabled
-        : pluginId === "mrp"
-          ? mockMrpEnabled
-          : true,
+      pluginId === "hostGuards" ? mockHostGuardsEnabled : true,
   };
 });
 
@@ -70,8 +65,8 @@ import FleetConsoleView from "./FleetConsoleView";
 import { _resetGuardAuditCachesForTests } from "./guardAuditCache";
 import { FALLBACK_PLAYBOOK_SECTIONS } from "./guardAuditTypes";
 
-describe("FleetConsoleView Exceptions tab gating and navigation", () => {
-  it("shows Exceptions tab when hostGuards is enabled and falls back to Machines when disabled", async () => {
+describe("FleetConsoleView tabs, Exceptions gating, and navigation", () => {
+  it("has no MRP Training tab, shows Exceptions when hostGuards is enabled, and falls back to Machines when disabled", async () => {
     _resetGuardAuditCachesForTests();
     fetchSpy.mockReset();
     fetchSpy.mockImplementation((_env: string, subPath: string) => {
@@ -108,6 +103,7 @@ describe("FleetConsoleView Exceptions tab gating and navigation", () => {
 
     const exceptionsTab = page.getByRole("tab", { name: "Exceptions" });
     await expect.element(exceptionsTab).toBeVisible();
+    await expect.element(page.getByRole("tab", { name: "Training" })).not.toBeInTheDocument();
     await userEvent.click(exceptionsTab);
     await expect.element(exceptionsTab).toHaveAttribute("aria-selected", "true");
     await expect.element(page.getByText("Policy Exceptions")).toBeVisible();
@@ -124,47 +120,6 @@ describe("FleetConsoleView Exceptions tab gating and navigation", () => {
       </SidebarProvider>,
     );
     await expect.element(page.getByRole("tab", { name: "Exceptions" })).not.toBeInTheDocument();
-    await expect
-      .element(page.getByRole("tab", { name: /Machines/i }))
-      .toHaveAttribute("aria-selected", "true");
-  });
-});
-
-describe("FleetConsoleView Training tab gating", () => {
-  it("shows the Training tab when mrp is enabled and falls back to Machines when disabled", async () => {
-    fetchSpy.mockReset();
-    fetchSpy.mockImplementation((_env: string, subPath: string) => {
-      if (subPath === "/mrp/runs") {
-        return Promise.resolve({
-          ok: true,
-          status: 200,
-          data: { runs: [], configuredRoots: [], envRoots: [] },
-        });
-      }
-      return Promise.resolve({ ok: false, status: 404, data: null, error: "Not found" });
-    });
-    mockHostGuardsEnabled = true;
-    mockMrpEnabled = true;
-    openFleetConsole({ section: "machines" });
-
-    const tree = () => (
-      <SidebarProvider>
-        <TooltipProvider delay={0}>
-          <FleetConsoleView />
-        </TooltipProvider>
-      </SidebarProvider>
-    );
-    await using screen = await render(tree());
-
-    const trainingTab = page.getByRole("tab", { name: "Training" });
-    await userEvent.click(trainingTab);
-    await expect.element(trainingTab).toHaveAttribute("aria-selected", "true");
-    await expect.element(page.getByText("No run directories configured")).toBeVisible();
-
-    mockMrpEnabled = false;
-    setConsoleSection("training");
-    await screen.rerender(tree());
-    await expect.element(page.getByRole("tab", { name: "Training" })).not.toBeInTheDocument();
     await expect
       .element(page.getByRole("tab", { name: /Machines/i }))
       .toHaveAttribute("aria-selected", "true");

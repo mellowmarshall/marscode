@@ -62,7 +62,7 @@ export const PLUGIN_REGISTRY: ReadonlyArray<PluginDefinition> = [
     id: "mrp",
     label: msg("MRP Training"),
     description: msg(
-      "Live training run graphs from metrics.jsonl: loss, learning rate, throughput, and memory in the Fleet Console Training tab.",
+      "Live training graphs and run cards from metrics.jsonl in each thread's workspace. Open them from the thread panel (+ → MRP Training) or the thread details card.",
     ),
     icon: ChartLineIcon,
     Settings: MrpSettings,

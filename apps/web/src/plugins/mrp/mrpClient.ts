@@ -10,9 +10,11 @@ import {
 } from "../../devtools/devtoolsClient";
 import type {
   MrpMetricsAppendEvent,
+  MrpRunCardsResponse,
   MrpRunMetricsResponse,
   MrpRunSummary,
   MrpRunsResponse,
+  MrpWorkspaceCardsResponse,
 } from "./mrpTypes";
 
 const MAX_BACKOFF_MS = 30_000;
@@ -45,12 +47,21 @@ export interface MrpRunsEventHandlers {
   readonly onConnectionChange?: ((live: boolean) => void) | undefined;
 }
 
+/** One client per environment and thread workspace; every request carries that `workspace`. */
 export interface MrpClient {
+  readonly workspace: string | null;
   readonly fetchRuns: (signal?: AbortSignal) => Promise<DevtoolsFetchResult<MrpRunsResponse>>;
   readonly fetchRunMetrics: (
     runId: string,
     options?: { readonly maxPoints?: number; readonly signal?: AbortSignal },
   ) => Promise<DevtoolsFetchResult<MrpRunMetricsResponse>>;
+  readonly fetchRunCards: (
+    runId: string,
+    signal?: AbortSignal,
+  ) => Promise<DevtoolsFetchResult<MrpRunCardsResponse>>;
+  readonly fetchWorkspaceCards: (
+    signal?: AbortSignal,
+  ) => Promise<DevtoolsFetchResult<MrpWorkspaceCardsResponse>>;
   readonly subscribeRunEvents: (runId: string, handlers: MrpRunEventHandlers) => () => void;
   readonly subscribeRunsEvents: (handlers: MrpRunsEventHandlers) => () => void;
 }
@@ -132,18 +143,69 @@ function openMrpEventSource(
   };
 }
 
-export function createMrpClient(transport: MrpTransport): MrpClient {
+export function createMrpClient(
+  transport: MrpTransport,
+  workspace: string | null = null,
+): MrpClient {
+  const scope: Readonly<Record<string, string>> = workspace ? { workspace } : {};
+  const runPath = (runId: string, leaf: string) => `/mrp/runs/${encodeURIComponent(runId)}/${leaf}`;
+  // Reference-count the runs SSE stream per client so the thread rail and panel share one stream.
+  const runsSubscribers = new Set<MrpRunsEventHandlers>();
+  let closeSharedRuns: (() => void) | null = null;
+  let lastSharedRuns: ReadonlyArray<MrpRunSummary> | null = null;
+  let sharedRunsLive = false;
+
+  const subscribeRunsEvents = (handlers: MrpRunsEventHandlers): (() => void) => {
+    runsSubscribers.add(handlers);
+    if (lastSharedRuns !== null) handlers.onRuns(lastSharedRuns);
+    if (closeSharedRuns !== null) {
+      handlers.onConnectionChange?.(sharedRunsLive);
+    } else {
+      closeSharedRuns = openMrpEventSource(
+        transport,
+        scope,
+        (es) => {
+          es.addEventListener("runs_changed", (ev) => {
+            const data = parseData<{ readonly runs: ReadonlyArray<MrpRunSummary> }>(ev);
+            if (!data || !Array.isArray(data.runs)) return;
+            lastSharedRuns = data.runs;
+            for (const sub of runsSubscribers) sub.onRuns(data.runs);
+          });
+        },
+        (live) => {
+          sharedRunsLive = live;
+          for (const sub of runsSubscribers) sub.onConnectionChange?.(live);
+        },
+      );
+    }
+    return () => {
+      runsSubscribers.delete(handlers);
+      if (runsSubscribers.size === 0) {
+        closeSharedRuns?.();
+        closeSharedRuns = null;
+        lastSharedRuns = null;
+        sharedRunsLive = false;
+      }
+    };
+  };
+
   return {
-    fetchRuns: (signal) => transport.fetchJson<MrpRunsResponse>("/mrp/runs", { signal }),
+    workspace,
+    fetchRuns: (signal) =>
+      transport.fetchJson<MrpRunsResponse>("/mrp/runs", { query: scope, signal }),
     fetchRunMetrics: (runId, options = {}) =>
-      transport.fetchJson<MrpRunMetricsResponse>(`/mrp/runs/${encodeURIComponent(runId)}/metrics`, {
-        query: { maxPoints: String(options.maxPoints ?? 1500) },
+      transport.fetchJson<MrpRunMetricsResponse>(runPath(runId, "metrics"), {
+        query: { ...scope, maxPoints: String(options.maxPoints ?? 1500) },
         signal: options.signal,
       }),
+    fetchRunCards: (runId, signal) =>
+      transport.fetchJson<MrpRunCardsResponse>(runPath(runId, "cards"), { query: scope, signal }),
+    fetchWorkspaceCards: (signal) =>
+      transport.fetchJson<MrpWorkspaceCardsResponse>("/mrp/cards", { query: scope, signal }),
     subscribeRunEvents: (runId, handlers) =>
       openMrpEventSource(
         transport,
-        { runId },
+        { ...scope, runId },
         (es) => {
           es.addEventListener("snapshot", (ev) => {
             const data = parseData<MrpRunMetricsResponse>(ev);
@@ -161,18 +223,7 @@ export function createMrpClient(transport: MrpTransport): MrpClient {
         },
         handlers.onConnectionChange,
       ),
-    subscribeRunsEvents: (handlers) =>
-      openMrpEventSource(
-        transport,
-        {},
-        (es) => {
-          es.addEventListener("runs_changed", (ev) => {
-            const data = parseData<{ readonly runs: ReadonlyArray<MrpRunSummary> }>(ev);
-            if (data && Array.isArray(data.runs)) handlers.onRuns(data.runs);
-          });
-        },
-        handlers.onConnectionChange,
-      ),
+    subscribeRunsEvents,
   };
 }
 
@@ -191,14 +242,20 @@ function environmentTransport(environmentId: EnvironmentId): MrpTransport {
   };
 }
 
-const environmentClients = new Map<EnvironmentId, MrpClient>();
+const environmentClients = new Map<string, MrpClient>();
+const MAX_CACHED_CLIENTS = 64;
 
-/** Returns a stable MRP client bound to one environment's devtools auth. */
-export function environmentMrpClient(environmentId: EnvironmentId): MrpClient {
-  let client = environmentClients.get(environmentId);
+/** Returns a stable MRP client bound to one environment's devtools auth and optional thread workspace. */
+export function environmentMrpClient(
+  environmentId: EnvironmentId,
+  workspace: string | null = null,
+): MrpClient {
+  const key = `${environmentId}\0${workspace ?? ""}`;
+  let client = environmentClients.get(key);
   if (!client) {
-    client = createMrpClient(environmentTransport(environmentId));
-    environmentClients.set(environmentId, client);
+    if (environmentClients.size >= MAX_CACHED_CLIENTS) environmentClients.clear();
+    client = createMrpClient(environmentTransport(environmentId), workspace);
+    environmentClients.set(key, client);
   }
   return client;
 }

@@ -65,6 +65,7 @@ import {
   Volume2Icon,
   VolumeOffIcon,
   WorkflowIcon,
+  ChartLineIcon,
 } from "lucide-react";
 import {
   type KeyboardEvent as ReactKeyboardEvent,
@@ -192,6 +193,9 @@ export interface RightPanelTabsProps {
   onAddSubagents?: (() => void) | undefined;
   /** Absent where side chats are not offered. */
   onAddSideChat?: (() => void) | undefined;
+  /** Absent where MRP Training is not offered; shown only while `mrpEnabled`. */
+  onAddMrp?: (() => void) | undefined;
+  mrpEnabled?: boolean;
   browserAvailable: boolean;
   terminalAvailable: boolean;
   diffAvailable: boolean;
@@ -386,6 +390,9 @@ function RightPanelEmptyState(props: {
   onAddSubagents?: (() => void) | undefined;
   /** Absent where side chats are not offered. */
   onAddSideChat?: (() => void) | undefined;
+  /** Absent where MRP Training is not offered; shown only while `mrpEnabled`. */
+  onAddMrp?: (() => void) | undefined;
+  mrpEnabled?: boolean;
   browserAvailable: boolean;
   terminalAvailable: boolean;
   diffAvailable: boolean;
@@ -485,6 +492,18 @@ function RightPanelEmptyState(props: {
             disabledReason:
               props.sideChatDisabledReason ?? messages(SURFACE_UNAVAILABLE_HINTS.sideChat),
             onClick: props.onAddSideChat,
+          },
+        ]
+      : []),
+    ...(props.onAddMrp && props.mrpEnabled
+      ? [
+          {
+            label: msg("MRP Training"),
+            icon: ChartLineIcon,
+            shortcut: "G",
+            available: true,
+            disabledReason: "",
+            onClick: props.onAddMrp,
           },
         ]
       : []),
@@ -694,6 +713,8 @@ function surfaceTitle(
       return resolve(msg("Thread"));
     case "workflow-run":
       return surface.title;
+    case "mrp":
+      return resolve(msg("MRP Training"));
     case "linked-thread":
       return linkedThreadTitle(surface, resolve(msg`Thread on ${{ label: surface.label }}`));
     case "preview": {
@@ -809,6 +830,8 @@ function SurfaceIcon({
       return <MessagesSquare className="size-3 shrink-0" />;
     case "workflow-run":
       return <WorkflowIcon className="size-3 shrink-0" />;
+    case "mrp":
+      return <ChartLineIcon className="size-3 shrink-0" />;
     case "device":
       return surface.target?.platform === "ios" ? (
         <AppleIcon className="size-3 shrink-0" />
@@ -1458,6 +1481,18 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
           },
         ]
       : []),
+    ...(props.onAddMrp && props.mrpEnabled
+      ? [
+          {
+            label: msg("MRP Training"),
+            icon: ChartLineIcon,
+            shortcut: "G",
+            available: true,
+            disabledReason: "",
+            onClick: props.onAddMrp,
+          },
+        ]
+      : []),
   ] as const;
   const canAddSurface = addSurfaceActions.some((action) => action.available);
 
@@ -1999,6 +2034,8 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
             onAddDevice={props.onAddDevice}
             onAddSubagents={props.onAddSubagents}
             onAddSideChat={props.onAddSideChat}
+            onAddMrp={props.onAddMrp}
+            mrpEnabled={props.mrpEnabled === true}
             browserAvailable={props.browserAvailable}
             terminalAvailable={props.terminalAvailable}
             diffAvailable={props.diffAvailable}

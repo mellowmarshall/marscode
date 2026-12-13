@@ -172,6 +172,44 @@ describe("add surface launcher", () => {
   });
 });
 
+describe("MRP Training surface", () => {
+  it("shows the MRP tab and offers MRP Training in the Add menu only while the plugin is on", async () => {
+    using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
+    const onAddMrp = vi.fn();
+    const mrpSurface: RightPanelSurface = { id: "mrp", kind: "mrp", runId: "run-a", tab: "cards" };
+    const tabs = (mrpEnabled: boolean) => (
+      <RightPanelTabs
+        {...(panel(DIFF_SURFACE).props as RightPanelTabsProps)}
+        open
+        surfaces={[DIFF_SURFACE, mrpSurface]}
+        activeSurfaceId="mrp"
+        keybindings={DEFAULT_RESOLVED_KEYBINDINGS}
+        onAddMrp={onAddMrp}
+        mrpEnabled={mrpEnabled}
+      >
+        {null}
+      </RightPanelTabs>
+    );
+    await using screen = await render(tabs(true));
+
+    await expect.element(screen.getByRole("button", { name: "MRP Training" })).toBeVisible();
+    expect(await pressModT()).toBe(true);
+    const item = page.getByRole("menuitem", { name: /MRP Training/ });
+    await expect.element(item).toBeVisible();
+    await userEvent.click(item);
+    expect(onAddMrp).toHaveBeenCalledTimes(1);
+    await expect.element(page.getByRole("menu")).not.toBeInTheDocument();
+
+    await screen.rerender(tabs(false));
+    expect(await pressModT()).toBe(true);
+    await expect.element(page.getByRole("menu")).toBeVisible();
+    await expect.element(page.getByRole("menuitem", { name: /Device/ })).toBeVisible();
+    await expect
+      .element(page.getByRole("menuitem", { name: /MRP Training/ }))
+      .not.toBeInTheDocument();
+  });
+});
+
 describe("preview file tab context menu", () => {
   it("offers Keep open on preview file tabs and omits it on kept file tabs", async () => {
     showContextMenu.mockReset();

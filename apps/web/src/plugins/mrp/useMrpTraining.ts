@@ -74,17 +74,39 @@ function withRunsResult(
   };
 }
 
-export function useMrpRuns(client: MrpClient | null) {
+const EMPTY_RECHECK_MS = 30_000;
+
+/**
+ * Loads the run list and follows `/mrp/events` run changes. With `liveWhen`, no SSE stream opens
+ * until it accepts the listed runs; the list is re-fetched every 30s instead.
+ */
+export function useMrpRuns(
+  client: MrpClient | null,
+  options: { readonly liveWhen?: (runs: ReadonlyArray<MrpRunSummary>) => boolean } = {},
+) {
   const [state, setState] = useState<KeyedRuns>({ owner: client, value: INITIAL_RUNS });
   const value = state.owner === client ? state.value : INITIAL_RUNS;
+  const live = options.liveWhen ? options.liveWhen(value.runs) : true;
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads the run list and subscribes to external `/mrp/events` SSE run changes
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads the run list from the external `/mrp/runs` endpoint (re-checking while quiet)
   useEffect(() => {
     if (!client) return;
     const controller = new AbortController();
-    void client.fetchRuns(controller.signal).then((res) => {
-      if (!controller.signal.aborted) setState((prev) => withRunsResult(prev, client, res));
-    });
+    const load = () =>
+      void client.fetchRuns(controller.signal).then((res) => {
+        if (!controller.signal.aborted) setState((prev) => withRunsResult(prev, client, res));
+      });
+    load();
+    const timer = live ? null : setInterval(load, EMPTY_RECHECK_MS);
+    return () => {
+      controller.abort();
+      if (timer !== null) clearInterval(timer);
+    };
+  }, [client, live]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to external `/mrp/events` SSE run changes
+  useEffect(() => {
+    if (!client || !live) return;
     const unsubscribe = client.subscribeRunsEvents({
       onRuns: (runs) => {
         setState((prev) => {
@@ -102,11 +124,8 @@ export function useMrpRuns(client: MrpClient | null) {
         });
       },
     });
-    return () => {
-      controller.abort();
-      unsubscribe();
-    };
-  }, [client]);
+    return unsubscribe;
+  }, [client, live]);
 
   const refresh = () => {
     if (!client) return;

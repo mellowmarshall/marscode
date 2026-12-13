@@ -35,12 +35,20 @@ const RIGHT_PANEL_KINDS = [
   "thread",
   "linked-thread",
   "workflow-run",
+  "mrp",
 ] as const;
 export type RightPanelKind = (typeof RIGHT_PANEL_KINDS)[number];
 
 export type PullRequestDetailTab = "summary" | "guide" | "timeline" | "code";
 
 export type FileTabMode = "preview" | "kept";
+
+export type MrpPanelTab = "metrics" | "cards";
+
+export interface MrpPanelTarget {
+  readonly runId?: string;
+  readonly tab?: MrpPanelTab;
+}
 
 export interface DeviceTabTarget {
   hostId: string;
@@ -124,7 +132,9 @@ export type RightPanelSurface =
       environmentId: string;
       runId: string;
       title: string;
-    };
+    }
+  /** Live MRP training graphs and cards for the thread's workspace. */
+  | { id: "mrp"; kind: "mrp"; runId?: string; tab?: MrpPanelTab; requestSeq?: number };
 
 export type ThreadSurface = { id: `thread:${string}`; kind: "thread"; threadId: ThreadId };
 
@@ -221,6 +231,8 @@ interface RightPanelStoreState {
   openDevice: (ref: ScopedThreadRef, target: DeviceTabTarget, automatic?: boolean) => void;
   renameDevice: (ref: ScopedThreadRef, surfaceId: string, title: string) => void;
   openBrowser: (ref: ScopedThreadRef, tabId: string | null) => void;
+  /** Opens or focuses the MRP Training tab, pointing it at `target` when given. */
+  openMrp: (ref: ScopedThreadRef, target?: MrpPanelTarget) => void;
   openFile: (
     ref: ScopedThreadRef,
     relativePath: string,
@@ -353,8 +365,17 @@ const singletonSurface = (
       return { id: "subagents", kind };
     case "device":
       return { id: "device", kind };
+    case "mrp":
+      return { id: "mrp", kind };
   }
 };
+
+const mrpSurface = (target: MrpPanelTarget): RightPanelSurface => ({
+  id: "mrp",
+  kind: "mrp",
+  ...(typeof target.runId === "string" && target.runId ? { runId: target.runId } : {}),
+  ...(target.tab === "metrics" || target.tab === "cards" ? { tab: target.tab } : {}),
+});
 
 const browserSurface = (tabId: string | null): RightPanelSurface =>
   tabId
@@ -762,6 +783,7 @@ export function migratePersistedRightPanelState(persistedState: unknown): {
                     }
                     // Also drops kinds this build does not know, such as one a newer build saved.
                     if (!(RIGHT_PANEL_KINDS as ReadonlyArray<unknown>).includes(kind)) return [];
+                    if (surface.kind === "mrp") return [mrpSurface(surface)];
                     if (surface.kind === "linked-thread") {
                       const decoded = decodeLinkedThreadSurface(surface);
                       return decoded === null ? [] : [decoded];
@@ -1175,6 +1197,24 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
               ? current.surfaces.filter((entry) => entry.id !== "browser:new")
               : current.surfaces;
             return upsertSurface({ ...current, surfaces: withoutPlaceholder }, surface);
+          }),
+        ),
+      openMrp: (ref, target) =>
+        set((state) =>
+          userAction(state, scopedThreadKey(ref), (current) => {
+            const existing = current.surfaces.find((entry) => entry.kind === "mrp");
+            const prevSeq = existing?.kind === "mrp" ? (existing.requestSeq ?? 0) : 0;
+            const base = mrpSurface({
+              ...(existing?.kind === "mrp" ? existing : {}),
+              ...target,
+            });
+            const surface: RightPanelSurface =
+              base.kind === "mrp" ? { ...base, requestSeq: prevSeq + 1 } : base;
+            const next = upsertSurface(current, surface);
+            return {
+              ...next,
+              surfaces: next.surfaces.map((entry) => (entry.id === surface.id ? surface : entry)),
+            };
           }),
         ),
       openPullRequest: (ref, target) =>

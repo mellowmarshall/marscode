@@ -27,8 +27,15 @@ import * as ServerSettingsSvc from "../../serverSettings.ts";
 import * as DevtoolsHttp from "../DevtoolsHttp.ts";
 import { createSseLimiter } from "../DevtoolsHttpContext.ts";
 import { GuardGrantBroker } from "../GuardGrantBroker.ts";
+import * as KnownWorkspaces from "../../workspace/KnownWorkspaces.ts";
 import * as JobRegistry from "../jobs/JobRegistry.ts";
-import type { MrpRunMetricsResponse, MrpRunsResponse, MrpSseEvent } from "./MrpTypes.ts";
+import type {
+  MrpRunCardsResponse,
+  MrpRunMetricsResponse,
+  MrpRunsResponse,
+  MrpSseEvent,
+  MrpWorkspaceCardsResponse,
+} from "./MrpTypes.ts";
 
 const cleanupDirs: Array<string> = [];
 
@@ -97,6 +104,7 @@ function sseReader(res: Response) {
 /** Builds the real devtools handler with an in-memory settings service and a live `mrp` stream gate. */
 const makeHarness = Effect.fn("DevtoolsMrpRoutes.test.makeHarness")(function* (
   initial: ServerSettings,
+  knownWorkspaceRoots: ReadonlyArray<string> | null = [],
 ) {
   const ref = yield* Ref.make(initial);
   const pubsub = yield* PubSub.unbounded<ServerSettings>();
@@ -142,6 +150,21 @@ const makeHarness = Effect.fn("DevtoolsMrpRoutes.test.makeHarness")(function* (
       } as unknown as typeof SessionStore.SessionStore.Service),
       Path.layer,
     );
+    const workspaces =
+      knownWorkspaceRoots === null
+        ? Layer.empty
+        : Layer.succeed(KnownWorkspaces.KnownWorkspaces, {
+            contains: (realPath: string) =>
+              Effect.succeed(
+                knownWorkspaceRoots.some(
+                  (r) => realPath === r || realPath.startsWith(`${r}${NodePath.sep}`),
+                ),
+              ),
+            assertContains: (cwd: string) =>
+              knownWorkspaceRoots.some((r) => cwd === r || cwd.startsWith(`${r}${NodePath.sep}`))
+                ? Effect.void
+                : Effect.fail(new KnownWorkspaces.UnknownWorkspaceError({ cwd })),
+          });
     return handler.pipe(
       Effect.provideService(
         HttpServerRequest.HttpServerRequest,
@@ -149,7 +172,7 @@ const makeHarness = Effect.fn("DevtoolsMrpRoutes.test.makeHarness")(function* (
       ),
       Effect.provideService(HostProcess.Platform, "linux"),
       Effect.provideService(ServerSettingsSvc.ServerSettingsService, settingsService),
-      Effect.provide(layers),
+      Effect.provide(Layer.merge(layers, workspaces)),
       Effect.map((response) => HttpServerResponse.toWeb(response)),
       Effect.exit,
     );
@@ -315,6 +338,190 @@ describe("/api/devtools/mrp", () => {
 
       yield* h.update(enabled);
       expect((yield* h.ok("/mrp/runs")).status).toBe(200);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("scopes discovery to a validated ?workspace= and refuses unknown workspaces", () =>
+    Effect.gen(function* () {
+      const workspace = mkTempDir();
+      const configured = mkTempDir();
+      makeRun(workspace, "runs/ws-direct", row(0, 2));
+      makeRun(workspace, "projects/lm/runs/ws-nested", row(0, 3));
+      makeRun(configured, "cfg-run", row(0, 1));
+      const outside = mkTempDir();
+      const h = yield* makeHarness(settingsWith({ runRoots: [configured] }), [workspace]);
+
+      const scoped = yield* h.json<MrpRunsResponse>(
+        `/mrp/runs?workspace=${encodeURIComponent(workspace)}`,
+      );
+      expect(scoped.status).toBe(200);
+      expect(
+        scoped.body.runs
+          .map((r) => r.name)
+          .slice(0, 2)
+          .toSorted(),
+      ).toEqual(["ws-direct", "ws-nested"]);
+      expect(scoped.body.runs.at(-1)!.name).toBe("cfg-run");
+      expect(scoped.body.runs.at(-1)!.inWorkspace).toBeUndefined();
+      const nested = scoped.body.runs.find((r) => r.name === "ws-nested")!;
+      expect(nested.inWorkspace).toBe(true);
+      expect(nested.group).toBe("lm");
+      expect(JSON.stringify(scoped.body.runs)).not.toContain(workspace);
+
+      const unscoped = yield* h.json<MrpRunsResponse>("/mrp/runs");
+      expect(unscoped.body.runs.map((r) => r.name)).toEqual(["cfg-run"]);
+
+      const ws = `workspace=${encodeURIComponent(workspace)}`;
+      const metrics = yield* h.json<MrpRunMetricsResponse>(
+        `/mrp/runs/${nested.runId}/metrics?${ws}`,
+      );
+      expect(metrics.status).toBe(200);
+      expect(metrics.body.points).toEqual([{ step: 0, metrics: { loss: 3, lr: 0.0003 } }]);
+      expect((yield* h.ok(`/mrp/runs/${nested.runId}/metrics`)).status).toBe(404);
+
+      const runsSse = sseReader(yield* h.ok(`/mrp/events?${ws}`));
+      const first = yield* runsSse.next();
+      if (first === "closed" || first.type !== "runs_changed") throw new Error("no runs");
+      expect(first.runs.filter((r) => r.inWorkspace).length).toBe(2);
+      yield* runsSse.cancel();
+      const runSse = sseReader(yield* h.ok(`/mrp/events?runId=${nested.runId}&${ws}`));
+      const snap = yield* runSse.next();
+      expect(snap !== "closed" && snap.type).toBe("snapshot");
+      yield* runSse.cancel();
+
+      const denied = `workspace=${encodeURIComponent(outside)}`;
+      for (const path of [
+        `/mrp/runs?${denied}`,
+        `/mrp/cards?${denied}`,
+        `/mrp/runs/${nested.runId}/cards?${denied}`,
+        `/mrp/events?${denied}`,
+      ]) {
+        expect((yield* h.ok(path)).status, path).toBe(403);
+      }
+      expect((yield* h.ok("/mrp/runs?workspace=relative%2Fdir")).status).toBe(400);
+
+      const noRegistry = yield* makeHarness(settingsWith({ runRoots: [configured] }), null);
+      expect((yield* noRegistry.ok(`/mrp/runs?${ws}`)).status).toBe(503);
+      expect((yield* noRegistry.ok(`/mrp/events?${ws}`)).status).toBe(503);
+      expect((yield* noRegistry.ok("/mrp/runs")).status).toBe(200);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("serves run cards and workspace cards without paths, symlinks, or oversize files", () =>
+    Effect.gen(function* () {
+      const workspace = mkTempDir();
+      const secret = mkTempDir();
+      makeRun(workspace, "runs/carded", row(0, 2));
+      const runDir = NodePath.join(workspace, "runs", "carded");
+      const write = (path: string, value: unknown) => {
+        NodeFS.mkdirSync(NodePath.dirname(path), { recursive: true });
+        NodeFS.writeFileSync(path, JSON.stringify(value));
+      };
+      write(NodePath.join(runDir, "run_manifest.json"), {
+        run_id: "carded-001",
+        command: "python train.py --cfg tiny",
+        created_utc: "2026-12-01T00:00:00Z",
+        repo_sha: "abc1234",
+        repo_dirty: false,
+        init_mode: "scratch",
+        schema_version: 3,
+        cards_fingerprint: "fp-42",
+        toolchain: { torch: "2.9.0" },
+        card_ids: { model_card_id: "tiny-lm-v2", run_card_id: "run-77", bogus: 5 },
+        cards: { model: { d_model: 512, n_layers: 8 }, data: { tokens: 1_000_000 } },
+      });
+      write(NodePath.join(runDir, "param_count.json"), {
+        total: 52_000_000,
+        nonembed: 40_000_000,
+        embeddings: 12_000_000,
+        by_component: { attn: 20_000_000, mlp: 20_000_000, note: "x" },
+      });
+      write(NodePath.join(runDir, "trainer_state.json"), {
+        global_step: 120,
+        max_steps: 1000,
+        epoch: 0.5,
+        eval_steps: 50,
+        best_metric: 2.1,
+        best_global_step: 100,
+        best_model_checkpoint: "checkpoint-100",
+        log_history: Array.from({ length: 2000 }, (_, i) => ({ step: i, loss: 3 })),
+      });
+      NodeFS.writeFileSync(
+        NodePath.join(runDir, "optimizer_audit.json"),
+        JSON.stringify({ pad: "x".repeat(300 * 1024) }),
+      );
+      write(NodePath.join(secret, "leak.json"), { secret: true });
+
+      write(NodePath.join(workspace, "cards", "model_tiny.json"), {
+        description: "Tiny LM model card",
+        d_model: 512,
+      });
+      write(NodePath.join(workspace, "cards", "data", "corpus.json"), { title: "Corpus v1" });
+      write(NodePath.join(workspace, "projects", "lm", "cards", "run_base.json"), { lr: 3e-4 });
+      write(NodePath.join(workspace, "cards", "a", "b", "too_deep.json"), { deep: true });
+      NodeFS.writeFileSync(
+        NodePath.join(workspace, "cards", "huge.json"),
+        JSON.stringify({ pad: "x".repeat(300 * 1024) }),
+      );
+      NodeFS.symlinkSync(
+        NodePath.join(secret, "leak.json"),
+        NodePath.join(workspace, "cards", "link.json"),
+      );
+      NodeFS.symlinkSync(secret, NodePath.join(workspace, "cards", "linkdir"));
+
+      const h = yield* makeHarness(settingsWith({ runRoots: [] }), [workspace]);
+      const ws = `workspace=${encodeURIComponent(workspace)}`;
+      const runs = yield* h.json<MrpRunsResponse>(`/mrp/runs?${ws}`);
+      const run = runs.body.runs[0]!;
+      expect(run.cardIds).toEqual({ model_card_id: "tiny-lm-v2", run_card_id: "run-77" });
+
+      const cards = yield* h.json<MrpRunCardsResponse>(`/mrp/runs/${run.runId}/cards?${ws}`);
+      expect(cards.status).toBe(200);
+      expect(cards.body.cardIds.model_card_id).toBe("tiny-lm-v2");
+      expect(Object.keys(cards.body.cards)).toEqual(["model", "data"]);
+      expect(cards.body.meta).toMatchObject({
+        runId: "carded-001",
+        repoSha: "abc1234",
+        repoDirty: false,
+        schemaVersion: 3,
+        cardsFingerprint: "fp-42",
+        toolchain: { torch: "2.9.0" },
+      });
+      expect(cards.body.paramCount).toEqual({
+        total: 52_000_000,
+        nonembed: 40_000_000,
+        embeddings: 12_000_000,
+        byComponent: { attn: 20_000_000, mlp: 20_000_000 },
+      });
+      expect(cards.body.trainerState).toEqual({
+        globalStep: 120,
+        maxSteps: 1000,
+        epoch: 0.5,
+        evalSteps: 50,
+        bestMetric: 2.1,
+        bestGlobalStep: 100,
+        bestModelCheckpoint: "checkpoint-100",
+      });
+      expect(JSON.stringify(cards.body)).not.toContain("log_history");
+      expect(cards.body.optimizerAudit).toBeNull();
+      expect((yield* h.ok(`/mrp/runs/unknown-abc/cards?${ws}`)).status).toBe(404);
+      expect((yield* h.ok(`/mrp/runs/..%2Fx/cards?${ws}`)).status).toBe(400);
+
+      const wsCards = yield* h.json<MrpWorkspaceCardsResponse>(`/mrp/cards?${ws}`);
+      expect(wsCards.status).toBe(200);
+      expect(wsCards.body.cards.map((c) => c.relativePath)).toEqual([
+        "cards/model_tiny.json",
+        "cards/data/corpus.json",
+        "projects/lm/cards/run_base.json",
+      ]);
+      const model = wsCards.body.cards.find((c) => c.name === "model_tiny")!;
+      expect(model.summary).toBe("Tiny LM model card");
+      expect(model.inWorkspace).toBe(true);
+      expect(model.data).toEqual({ description: "Tiny LM model card", d_model: 512 });
+      expect(wsCards.body.cards.find((c) => c.name === "run_base")!.group).toBe("lm");
+      const serialized = JSON.stringify(wsCards.body);
+      expect(serialized).not.toContain(workspace);
+      expect(serialized).not.toContain("secret");
     }).pipe(Effect.scoped),
   );
 });
