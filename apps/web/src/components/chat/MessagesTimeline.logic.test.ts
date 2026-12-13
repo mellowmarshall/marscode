@@ -1164,6 +1164,135 @@ describe("deriveMessagesTimelineRows", () => {
     expect(viewedImages(true, new Set([runId]))).toEqual([{ after: "work-toggle", paths }]);
   });
 
+  it("promotes mrp training commands to an inline widget row", () => {
+    const threadId = ThreadId.make("mrp-widget-thread");
+    const runId = RunId.make("mrp-widget-run");
+    const at = (second: number) =>
+      DateTime.makeUnsafe(new Date(Date.UTC(2026, 10, 4, 12, 0, second)).toISOString());
+    const base = (id: string, ordinal: number, status: "completed" | "running") => ({
+      id: TurnItemId.make(id),
+      threadId,
+      runId,
+      nodeId: null,
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal,
+      status,
+      title: null,
+      startedAt: at(ordinal),
+      completedAt: status === "completed" ? at(ordinal) : null,
+      updatedAt: at(ordinal),
+    });
+    const command = (id: string, ordinal: number, input: string, running = false) => ({
+      ...base(id, ordinal, running ? "running" : "completed"),
+      type: "command_execution" as const,
+      input,
+    });
+    const items = (commands: ReadonlyArray<ReturnType<typeof command>>, settled: boolean) =>
+      [
+        {
+          ...base("prompt", 0, "completed"),
+          type: "user_message" as const,
+          messageId: MessageId.make("prompt"),
+          text: "Train the model",
+          attachments: [],
+          inputIntent: "turn_start" as const,
+          createdBy: "user" as const,
+          creationSource: "web" as const,
+        },
+        ...commands,
+        ...(settled
+          ? [
+              {
+                ...base("answer", 9, "completed"),
+                type: "assistant_message" as const,
+                messageId: MessageId.make("answer"),
+                text: "Training finished",
+                streaming: false,
+              },
+            ]
+          : []),
+      ].map((item, position) => ({
+        position,
+        visibility: "local" as const,
+        sourceThreadId: threadId,
+        sourceItemId: item.id,
+        item,
+      }));
+    const widgets = (
+      commands: ReadonlyArray<ReturnType<typeof command>>,
+      settled: boolean,
+      expandedRunIds?: ReadonlySet<RunId>,
+    ) => {
+      const rows = deriveMessagesTimelineRows({
+        timelineEntries: deriveTimelineEntriesFromVisibleTurnItems({
+          visibleTurnItems: items(commands, settled),
+          optimisticMessages: [],
+        }),
+        latestRun: {
+          runId,
+          status: settled ? "completed" : "running",
+          startedAt: DateTime.formatIso(at(0)),
+          completedAt: settled ? DateTime.formatIso(at(9)) : null,
+        },
+        runningRunId: settled ? null : runId,
+        isWorking: !settled,
+        activeTurnStartedAt: settled ? null : DateTime.formatIso(at(0)),
+        ...(expandedRunIds === undefined ? {} : { expandedRunIds }),
+        turnDiffSummaries: [],
+        supportsConversationRollback: false,
+      });
+      return rows.flatMap((row, index) =>
+        row.kind === "mrp-widget"
+          ? [
+              {
+                id: row.id,
+                after: rows[index - 1]?.kind,
+                isLiveTurn: row.isLiveTurn,
+                targets: row.targets,
+              },
+            ]
+          : [],
+      );
+    };
+    const train = { verb: "train", runHint: "runs/exp/a", cardHint: null };
+    const watch = { verb: "watch-metrics", runHint: null, cardHint: null };
+
+    const live = [command("train", 1, "mrp train --output-dir runs/exp/a", true)];
+    expect(widgets(live, false)).toEqual([
+      { id: "mrp-widget:train", after: "work-live", isLiveTurn: true, targets: [train] },
+    ]);
+
+    const group = [
+      command("ls", 1, "ls runs"),
+      command("train", 2, "nohup mrp train --output-dir runs/exp/a &"),
+      command("watch", 3, "mrp watch-metrics --tail 5"),
+    ];
+    // Stable row id across live -> turn-fold -> expanded group (m3), and isLiveTurn=false when settled (M1).
+    expect(widgets(group, true)).toEqual([
+      {
+        id: "mrp-widget:train",
+        after: "turn-fold",
+        isLiveTurn: false,
+        targets: [train, watch],
+      },
+    ]);
+    expect(widgets(group, true, new Set([runId]))).toEqual([
+      {
+        id: "mrp-widget:train",
+        after: "work-toggle",
+        isLiveTurn: false,
+        targets: [train, watch],
+      },
+    ]);
+
+    const plain = [command("grep", 1, `grep -rn "mrp train" docs`), command("ls", 2, "ls")];
+    expect(widgets(plain, false)).toEqual([]);
+    expect(widgets(plain, true, new Set([runId]))).toEqual([]);
+  });
+
   it("reuses one activity row for initial thinking and the latest tool", () => {
     const deriveRows = (
       toolLifecycleStatus: "inProgress" | "completed" | "failed" | "declined" | null,

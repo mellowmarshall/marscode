@@ -993,6 +993,22 @@ describe("rightPanelStore", () => {
     ]);
   });
 
+  it("bumps the mrp requestSeq only when openMrp names a run or tab", () => {
+    const store = useRightPanelStore.getState();
+    const mrp = () =>
+      selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA).surfaces.find(
+        (s) => s.kind === "mrp",
+      );
+    store.openMrp(refA);
+    expect(mrp()).toEqual({ id: "mrp", kind: "mrp" });
+    store.openMrp(refA, { tab: "cards" });
+    expect(mrp()).toEqual({ id: "mrp", kind: "mrp", tab: "cards", requestSeq: 1 });
+    store.openMrp(refA);
+    expect(mrp()).toEqual({ id: "mrp", kind: "mrp", tab: "cards", requestSeq: 1 });
+    store.openMrp(refA, { runId: "run-2" });
+    expect(mrp()).toEqual({ id: "mrp", kind: "mrp", runId: "run-2", tab: "cards", requestSeq: 2 });
+  });
+
   it("persists and sanitizes the mrp surface across reload", () => {
     const store = useRightPanelStore.getState();
     store.openMrp(refA, { runId: "run-1", tab: "cards" });

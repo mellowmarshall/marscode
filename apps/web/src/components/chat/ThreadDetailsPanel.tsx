@@ -77,6 +77,7 @@ interface ThreadDetailsPanelProps extends Pick<
   showOpenInPicker: boolean;
   openInShortcutEnabled: boolean;
   gitCwd: string | null;
+  activeProjectCwd: string | null;
   workspaceMutationId: string | null;
   isGitRepo: boolean;
   /** False when no worktree can come from this folder, so it offers no workspace modes. */
@@ -345,7 +346,7 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
                     key={`${props.environmentId}:${props.threadId}`}
                     environmentId={props.environmentId}
                     threadId={props.threadId}
-                    workspaceRoot={props.worktreePath ?? props.gitCwd}
+                    workspaceRoot={props.worktreePath ?? props.activeProjectCwd ?? props.gitCwd}
                   />
                 </>
               ) : null}
