@@ -22,10 +22,9 @@ import type { GuardDeployAutoStore } from "./GuardDeployAutoStore.ts";
 import { resolveDeployGuardRequest } from "./GuardDeployProtocol.ts";
 import type { GuardGrantStore } from "./GuardGrantStore.ts";
 import { JOB_BINDING_MAX_AGE_MS } from "./GuardJobBindings.ts";
+import { OSV_WAIVER_TTL_MS } from "./GuardOnceGrants.ts";
 import { writeAndCloseSocket } from "./GuardSocketFraming.ts";
 import { guardThreadNoticeText, type GuardThreadNotice } from "./GuardThreadNotice.ts";
-
-const OSV_WAIVER_TTL_MS = 30 * 60 * 1000;
 
 export type PendingDecision = "approved" | "denied" | "expired" | "disconnected";
 
@@ -314,6 +313,7 @@ export function resolveGuardRequest(
         threadId: req.threadId,
         osvWaiverKey,
         reusable: true,
+        ...(req.jobId ? { jobId: req.jobId } : {}),
         expiresAtMs: Date.now() + (req.jobId ? JOB_BINDING_MAX_AGE_MS : OSV_WAIVER_TTL_MS),
       });
     } else {

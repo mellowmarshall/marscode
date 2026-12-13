@@ -246,18 +246,51 @@ describe("guard approvals across a server restart", () => {
     expect(await job.check()).toMatchObject({ ok: false, error: "job is not open" });
   });
 
-  it("keeps a job-bound OSV waiver usable past 30 minutes", async () => {
-    const env = await setup();
-    const job = await env.newJob("feat/osv-long");
+  const approveOsv = async (env: Awaited<ReturnType<typeof setup>>, branch: string) => {
     const advisories = ["GHSA-1111-2222-3333"];
-    updateJob(env.queueRoot, job.jobId, { action_digest: computeOsvWaiverKey(advisories) });
-    const asked = await job.osv("request", advisories);
+    const osvJob = async () => {
+      const job = await env.newJob(branch);
+      updateJob(env.queueRoot, job.jobId, { action_digest: computeOsvWaiverKey(advisories) });
+      return { ...job, osvCheck: () => job.osv("check", advisories) };
+    };
+    const first = await osvJob();
+    const asked = await first.osv("request", advisories);
     expect(asked.ok).toBe(true);
     env.broker.resolveRequest(String(asked.request_id), { decision: "approve" });
-    expect((await job.osv("check", advisories)).ok).toBe(true);
+    const retry = await osvJob();
+    const end = (atMs: number) => {
+      vi.setSystemTime(atMs);
+      updateJob(env.queueRoot, first.jobId, {
+        state: "failed",
+        reason: "ci_failed",
+        ended_at: new Date(atMs).toISOString(),
+      });
+    };
+    return { first, end, retry };
+  };
+
+  it("keeps a job-bound OSV waiver while its job is open and for 30 minutes after it ends", async () => {
+    const env = await setup();
+    const { first, end, retry } = await approveOsv(env, "feat/osv-long");
+    expect((await first.osvCheck()).ok).toBe(true);
 
     vi.setSystemTime(FIXED_NOW + 45 * 60_000);
-    expect((await job.osv("check", advisories)).ok).toBe(true);
+    expect((await first.osvCheck()).ok).toBe(true);
+
+    end(FIXED_NOW + 45 * 60_000);
+    vi.setSystemTime(FIXED_NOW + 70 * 60_000);
+    expect((await retry.osvCheck()).ok).toBe(true);
+  });
+
+  it("refuses a job-bound OSV waiver more than 30 minutes after its job ended", async () => {
+    const env = await setup();
+    const { end, retry } = await approveOsv(env, "feat/osv-ended");
+    end(FIXED_NOW + 10 * 60_000);
+
+    vi.setSystemTime(FIXED_NOW + 39 * 60_000);
+    expect((await retry.osvCheck()).ok).toBe(true);
+    vi.setSystemTime(FIXED_NOW + 41 * 60_000);
+    expect((await retry.osvCheck()).ok).toBe(false);
   });
 
   it("keeps a plan grant for its stated lifetime across a restart", async () => {

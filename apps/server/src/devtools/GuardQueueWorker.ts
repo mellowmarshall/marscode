@@ -38,10 +38,13 @@ export function defaultQueueWorkerTrust(queueRoot?: string): QueueWorkerTrust {
   };
 }
 
-export function isQueueJobOpen(trust: QueueWorkerTrust, jobId: string): boolean {
-  if (!isJobId(jobId)) return false;
+export function queueJobEndedAtMs(trust: QueueWorkerTrust, jobId: string): number | null {
+  if (!isJobId(jobId)) return 0;
   const job = readJob(trust.queueRoot, jobId);
-  return job !== null && !isEnded(job);
+  if (job === null) return 0;
+  if (!isEnded(job)) return null;
+  const endedAtMs = job.ended_at ? Date.parse(job.ended_at) : Number.NaN;
+  return Number.isFinite(endedAtMs) ? endedAtMs : 0;
 }
 
 export type QueueWorkerVerdict =

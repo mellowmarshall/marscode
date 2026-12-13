@@ -61,12 +61,12 @@ export class GuardGrantStore {
     readonly secretGrants?: SecretGrantProvider | undefined;
     readonly auditLogPath?: string | undefined;
     readonly onOnceGrantsChange?: (() => void) | undefined;
-    readonly isJobOpen?: ((jobId: string) => boolean) | undefined;
+    readonly jobEndedAtMs?: ((jobId: string) => number | null) | undefined;
   }) {
     this.once = new GuardOnceGrants({
       maxGrants: options.maxPreapproved,
       onChange: options.onOnceGrantsChange,
-      isJobOpen: options.isJobOpen,
+      jobEndedAtMs: options.jobEndedAtMs,
     });
     this.bundlePersistence = options.bundlePersistence;
     this.secretGrants = options.secretGrants;

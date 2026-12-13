@@ -13,6 +13,8 @@ import {
 } from "./GuardBrokerTypes.ts";
 import { canonicalCwd, isPathWithin } from "./GuardSocketPath.ts";
 
+export const OSV_WAIVER_TTL_MS = 30 * 60 * 1000;
+
 export interface PersistedOnceGrant {
   readonly key: string;
   readonly grant: StoredOnceGrant;
@@ -22,16 +24,23 @@ export class GuardOnceGrants {
   private readonly grants = new Map<string, StoredOnceGrant>();
   private readonly maxGrants: number;
   private readonly onChange: () => void;
-  private readonly isJobOpen: (jobId: string) => boolean;
+  private readonly jobEndedAtMs: (jobId: string) => number | null;
 
   constructor(options: {
     readonly maxGrants: number;
     readonly onChange?: (() => void) | undefined;
-    readonly isJobOpen?: ((jobId: string) => boolean) | undefined;
+    readonly jobEndedAtMs?: ((jobId: string) => number | null) | undefined;
   }) {
     this.maxGrants = options.maxGrants;
     this.onChange = options.onChange ?? (() => {});
-    this.isJobOpen = options.isJobOpen ?? (() => true);
+    this.jobEndedAtMs = options.jobEndedAtMs ?? (() => null);
+  }
+
+  private outlivedJob(grant: StoredOnceGrant, nowMs: number): boolean {
+    if (!grant.jobId) return false;
+    const endedAtMs = this.jobEndedAtMs(grant.jobId);
+    if (endedAtMs === null) return false;
+    return !grant.osvWaiverKey || endedAtMs + OSV_WAIVER_TTL_MS <= nowMs;
   }
 
   restore(entries: ReadonlyArray<PersistedOnceGrant>, nowMs = Date.now()): void {
@@ -40,7 +49,7 @@ export class GuardOnceGrants {
       if (grant.expiresAtMs <= nowMs) continue;
       const planKey = planOnceGrantKey(grant.guard, grant.argvSha256, grant.cwd, grant.threadId);
       if (key !== onceStorageKey(grant) && key !== planKey) continue;
-      if (grant.jobId && !this.isJobOpen(grant.jobId)) continue;
+      if (this.outlivedJob(grant, nowMs)) continue;
       this.grants.set(key, grant);
     }
   }
@@ -68,8 +77,9 @@ export class GuardOnceGrants {
 
   private pruneEndedJobs(): void {
     let removed = false;
+    const nowMs = Date.now();
     for (const [k, grant] of this.grants) {
-      if (grant.jobId && !this.isJobOpen(grant.jobId)) {
+      if (this.outlivedJob(grant, nowMs)) {
         this.grants.delete(k);
         removed = true;
       }
@@ -119,9 +129,12 @@ export class GuardOnceGrants {
     this.pruneExpired();
     const key = osvWaiverGrantKey(guard, digest, cwd, threadId, osvWaiverKey);
     const exact = this.grants.get(key);
-    return exact && exact.guard === guard && exact.argvSha256 === digest
-      ? { key, grant: exact }
-      : null;
+    if (!exact || exact.guard !== guard || exact.argvSha256 !== digest) return null;
+    if (this.outlivedJob(exact, Date.now())) {
+      this.delete(key);
+      return null;
+    }
+    return { key, grant: exact };
   }
 
   revokeOsvWaiversByWorktree(worktree: string): number {

@@ -41,7 +41,7 @@ import { readCachedPlaybookRepos, type PlaybookDiscoveryRoots } from "./Playbook
 import { GuardJobBindings } from "./GuardJobBindings.ts";
 import {
   defaultQueueWorkerTrust,
-  isQueueJobOpen,
+  queueJobEndedAtMs,
   type QueueWorkerTrust,
 } from "./GuardQueueWorker.ts";
 import {
@@ -138,7 +138,7 @@ export class GuardGrantBroker {
       secretGrants: options.secretGrants,
       auditLogPath: options.auditLogPath,
       onOnceGrantsChange: () => this.stateFile.markDirty(),
-      isJobOpen: (jobId) => isQueueJobOpen(this.queueWorkerTrust, jobId),
+      jobEndedAtMs: (jobId) => queueJobEndedAtMs(this.queueWorkerTrust, jobId),
     });
     this.deployAuto = new GuardDeployAutoStore({
       signingStateDir: options.signingStateDir,

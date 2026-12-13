@@ -17,6 +17,8 @@ import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2Pe
 import { createJob, endJob, failJob } from "@t3tools/ship-queue/jobStore";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as PubSub from "effect/PubSub";
+import * as Stream from "effect/Stream";
 import { afterEach, describe, expect } from "vite-plus/test";
 
 import { CodexProviderCapabilitiesV2 } from "../orchestration-v2/Adapters/CodexAdapterV2.ts";
@@ -26,7 +28,11 @@ import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterReg
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import { isAutoSettlementCandidate } from "../orchestration-v2/ThreadSettlementService.ts";
 import * as ProviderReplayHarness from "../orchestration-v2/testkit/ProviderReplayHarness.ts";
+import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as ProjectEnrichment from "../project/ProjectEnrichmentService.ts";
+import * as ProjectService from "../project/ProjectService.ts";
+import { subscribeOrchestrationV2Shell } from "../ws.ts";
 import { makeShipQueueThreadHolds } from "./ShipQueueThreadHoldSync.ts";
 
 const tempDirs: string[] = [];
@@ -51,6 +57,7 @@ const makeLayer = () => {
     layerDatabase,
     ProjectionStore.layer.pipe(Layer.provide(NodeCrypto.layerDigest), Layer.provide(layerDatabase)),
     ProjectStore.layer.pipe(Layer.provide(layerDatabase)),
+    OrchestrationEventStore.layer.pipe(Layer.provide(layerDatabase)),
     ProviderReplayHarness.layerWithRegistry(
       { name: "ship-queue-thread-hold" },
       ProviderAdapterRegistry.layerFromAdapters([fakeAdapter]),
@@ -131,8 +138,42 @@ describe("ShipQueueThreadHold (#839)", () => {
         expect(backgroundWorkHoldsCompletion(held)).toBe(true);
         expect(yield* autoSettles).toBe(false);
 
+        const events = yield* OrchestrationEventStore.OrchestrationEventStore;
+        const cursorWhileHeld = yield* events.latestApplicationSequence;
         endJob(queueRoot, job, { state: "done", line: `DONE job=${job}` }, clock);
         yield* first.reconcile();
+        const resumed = yield* subscribeOrchestrationV2Shell({
+          afterSequence: cursorWhileHeld,
+          requestCompletionMarker: true,
+        }).pipe(
+          Effect.flatMap((stream) =>
+            stream.pipe(
+              Stream.takeUntil((item) => item.kind === "synchronized"),
+              Stream.runCollect,
+            ),
+          ),
+          Effect.provideService(ProjectService.ProjectService, {
+            getShell: () => Effect.succeedNone,
+          } as unknown as ProjectService.ProjectService["Service"]),
+          Effect.provideServiceEffect(
+            ProjectEnrichment.ProjectEnrichmentService,
+            PubSub.unbounded().pipe(
+              Effect.map(
+                (changes) =>
+                  ({
+                    subscribeChanges: PubSub.subscribe(changes),
+                  }) as unknown as ProjectEnrichment.ProjectEnrichmentService["Service"],
+              ),
+            ),
+          ),
+        );
+        const resumedShell = Array.from(resumed)
+          .flatMap((item) =>
+            item.kind === "thread.updated" && item.thread.id === threadId ? [item.thread] : [],
+          )
+          .at(-1);
+        expect(resumedShell).toBeDefined();
+        expect(resumedShell?.pendingBackgroundTasks ?? []).toEqual([]);
         expect(yield* holdTasks).toEqual([]);
         expect((yield* projections.findThread(threadId))?.shipQueueJobs).toBeUndefined();
         expect(yield* autoSettles).toBe(true);
