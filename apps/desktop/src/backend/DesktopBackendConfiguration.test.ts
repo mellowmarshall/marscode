@@ -856,6 +856,60 @@ describe("DesktopBackendConfiguration", () => {
     }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 
+  it.effect("gives the local backend this app's generic update feed as its release feed", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "t3-desktop-backend-release-feed-",
+      });
+      const resourcesPath = path.join(baseDir, "resources");
+      yield* fileSystem.makeDirectory(resourcesPath, { recursive: true });
+
+      const releaseFeedFor = (appUpdateYml: string, env: Record<string, string>) =>
+        Effect.gen(function* () {
+          yield* fileSystem.writeFileString(
+            path.join(resourcesPath, "app-update.yml"),
+            appUpdateYml,
+          );
+          const configuration = yield* DesktopBackendConfiguration.DesktopBackendConfiguration;
+          const config = yield* configuration.resolvePrimary;
+          return config.env.T3CODE_RELEASE_BASE_URL;
+        }).pipe(
+          Effect.provide(
+            layerBackendConfiguration().pipe(
+              Layer.provideMerge(layerServerExposure),
+              Layer.provideMerge(DesktopAppSettings.layerTest()),
+              Layer.provideMerge(DesktopWslServerTree.layerTest()),
+              Layer.provideMerge(DesktopWslEnvironment.layerTest()),
+              Layer.provideMerge(
+                layerEnvironment(baseDir, {
+                  appPath: `${resourcesPath}/app.asar`,
+                  isPackaged: true,
+                  platform: "linux",
+                  resourcesPath,
+                }),
+              ),
+            ),
+          ),
+          Effect.provideService(HostProcess.Environment, env),
+        );
+
+      const generic =
+        "provider: generic\nurl: https://feed.example.com/t3code\nchannel: nightly\nupdaterCacheDirName: t3code-updater\n";
+      assert.equal(yield* releaseFeedFor(generic, {}), "https://feed.example.com/t3code");
+      assert.isUndefined(
+        yield* releaseFeedFor(generic, { T3CODE_RELEASE_BASE_URL: "https://mirror.example.com" }),
+      );
+      assert.isUndefined(
+        yield* releaseFeedFor(
+          "owner: pingdotgg\nrepo: t3code\nprovider: github\nupdaterCacheDirName: t3code-updater\n",
+          {},
+        ),
+      );
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
   it("resolvePrimaryLabel is runSync-safe against the real WSL availability probe", async () => {
     // oxlint-disable-next-line t3code/no-manual-effect-runtime-in-tests -- This test intentionally replicates the sync IPC handler's runSync path to catch a regression to async-only resolution; it.effect would mask it.
     const runtime = ManagedRuntime.make(
