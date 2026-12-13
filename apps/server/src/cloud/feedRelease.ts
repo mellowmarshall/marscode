@@ -11,6 +11,7 @@ import {
   releaseAssetUrl,
   updateFeedFileName,
 } from "@t3tools/shared/cliRelease";
+import { fromYaml } from "@t3tools/shared/schemaYaml";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -23,6 +24,15 @@ import { managedUpdateMirror } from "../policy/managedUpdates.ts";
 import { isExactServiceVersion } from "./serviceProtocol.ts";
 
 const FEED_READ_TIMEOUT = Duration.seconds(15);
+
+const decodeFeedFile = Schema.decodeEffect(
+  fromYaml(
+    Schema.Struct({
+      version: Schema.String,
+      databaseMigration: Schema.optional(Schema.Int),
+    }),
+  ),
+);
 
 export interface ReleaseFeed {
   readonly feedUrl: string;
@@ -80,18 +90,17 @@ export const readFeedVersion = Effect.fn("cloud.feed_release.read")(function* (
     Effect.timeoutOrElse({ duration: FEED_READ_TIMEOUT, orElse: () => Effect.fail(unreadable) }),
   );
   if (body === null) return null;
-  const version = /^version:\s*["']?([^"'\s]+)/m.exec(body)?.[1];
-  if (version === undefined || !isExactServiceVersion(version)) return yield* unreadable;
+  const { version, databaseMigration } = yield* decodeFeedFile(body).pipe(
+    Effect.mapError(() => unreadable),
+  );
+  if (!isExactServiceVersion(version)) return yield* unreadable;
   const track = channel === "nightly" ? "nightly" : "stable";
   if (cliReleaseChannelOf(version) !== track) {
     return yield* new FeedReleaseError({
       reason: `${fileName} from ${feed.name} names no ${track} version.`,
     });
   }
-  const databaseMigration = /^databaseMigration:\s*["']?(\d+)["']?\s*$/m.exec(body)?.[1];
-  return databaseMigration === undefined
-    ? { version }
-    : { version, databaseMigration: Number(databaseMigration) };
+  return databaseMigration === undefined ? { version } : { version, databaseMigration };
 });
 
 const decodeInput = Schema.decodeUnknownEffect(ServerNpmReleaseInput);

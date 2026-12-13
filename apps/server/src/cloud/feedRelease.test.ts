@@ -70,10 +70,13 @@ it.effect("reads a managed mirror before the release base URL", () =>
         organization: "Example Corp",
         limits: { updates: { mode: "auto", feedUrl: "https://mirror.example.com/t3?token=abc" } },
       },
-      files: { "latest-linux.yml": "version: 1.4.0\n" },
+      files: { "latest-linux.yml": "'version': '1.4.0'\nfiles: []\n'databaseMigration': 81\n" },
       requested,
     });
-    expect(yield* service.get({ spec: "latest" })).toEqual({ version: "1.4.0" });
+    expect(yield* service.get({ spec: "latest" })).toEqual({
+      version: "1.4.0",
+      databaseMigration: 81,
+    });
     expect(requested).toEqual(["https://mirror.example.com/t3/latest-linux.yml?token=abc"]);
   }),
 );
