@@ -4174,7 +4174,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           ) : null}
         </SidebarGroup>
       </SidebarContent>
-      <SidebarChromeFooter />
+      <SidebarChromeFooter isElectron={isElectron} />
     </SidebarFolderDrop>
   );
 }

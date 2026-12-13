@@ -284,7 +284,9 @@ export const readAntigravityUsage = Effect.fn("readAntigravityUsage")(function* 
       Effect.gen(function* () {
         const main = yield* statPart(entry.path);
         const wal = entry.hasWal ? yield* statPart(`${entry.path}-wal`).pipe(Effect.option) : null;
-        const fingerprint = `${main.part}/${wal?._tag === "Some" ? wal.value.part : "-"}`;
+        // Our own read-only open creates an empty WAL; it holds no commits, so match a missing one.
+        const walPart = wal?._tag === "Some" && wal.value.stat.size > 0 ? wal.value.part : "-";
+        const fingerprint = `${main.part}/${walPart}`;
         const cached = cache?.get(entry.canonical);
         if (cached?.fingerprint === fingerprint) {
           return { kind: "hit" as const, entry, fingerprint, data: cached.data };

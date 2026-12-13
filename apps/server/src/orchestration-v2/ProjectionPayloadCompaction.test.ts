@@ -970,7 +970,8 @@ describe("ProjectionPayloadCompaction integration", () => {
           yield* sql`PRAGMA wal_checkpoint(TRUNCATE)`;
         }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: dbPath })));
 
-        const result = yield* maintenance.compact(dbPath);
+        const target = yield* maintenance.inspect(dbPath);
+        const result = yield* maintenance.compact(dbPath, target);
         // Compressing 120 large tool outputs + VACUUM must shrink the file substantially.
         assert.isBelow(result.afterBytes, result.beforeBytes * 0.5);
 

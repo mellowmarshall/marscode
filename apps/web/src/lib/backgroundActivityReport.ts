@@ -32,7 +32,7 @@ export interface ReportAttempt extends ReportStateKey {
   readonly isRetry: boolean;
 }
 
-export interface PendingGenerationLookup {
+export interface PendingStateLookup {
   readonly entry: unknown;
   isRetry: boolean;
   fiber: Fiber.Fiber<void, never> | undefined;

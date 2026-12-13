@@ -5,6 +5,7 @@ import {
 import { T } from "gt-react";
 import { Fragment, type ReactNode } from "react";
 import { cn } from "~/lib/utils";
+import { textDirection } from "~/textDirection";
 import { ThreadGrantKeyBadge } from "../../devtools/ThreadGrantKeyBadge";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
 import { ProjectFavicon } from "../ProjectFavicon";
@@ -179,6 +180,7 @@ export function buildSidebarThreadRowLines(
               "truncate font-normal text-secondary-label text-xs",
               sidebarRowItemFlexClassName(token, titleStretches),
             )}
+            dir={textDirection(props.projectDisplayName)}
           >
             {props.projectDisplayName}
           </span>
@@ -195,7 +197,9 @@ export function buildSidebarThreadRowLines(
             )}
           >
             {environmentIcon}
-            <span className="min-w-0 truncate">{props.environmentLabel}</span>
+            <span className="min-w-0 truncate" dir={textDirection(props.environmentLabel)}>
+              {props.environmentLabel}
+            </span>
           </span>
         );
       case "branch":
