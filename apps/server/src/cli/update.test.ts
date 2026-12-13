@@ -26,12 +26,7 @@ import {
 } from "../cloud/pinnedRuntime.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as ProcessRunner from "../processRunner.ts";
-import {
-  repointLauncher,
-  resolveMirrorVersion,
-  resolveNewestVersion,
-  runUpdate,
-} from "./update.ts";
+import { repointLauncher, resolveFeedVersion, resolveNewestVersion, runUpdate } from "./update.ts";
 
 // lsof listing one process, so prune sees a process list in which no runtime is running.
 const unrelatedLsof = ProcessRunner.ProcessRunner.of({
@@ -73,20 +68,21 @@ it.effect("authenticates each release page until the requested channel is found"
   }),
 );
 
-it.effect("reads the newest version from the update feed file a mirror publishes", () =>
+it.effect("reads the newest version from the update feed file a feed publishes", () =>
   Effect.gen(function* () {
     const requested: string[] = [];
-    const mirror = {
-      organization: "Example Corp",
+    const feed = {
+      name: "Example Corp's update mirror",
       feedUrl: "https://updates.example.com/t3code/?token=abc",
     };
     const resolve = (
       channel: "stable" | "nightly" | "preview",
       platform: NodeJS.Platform,
       arch: string,
-      feed: string,
+      body: string,
+      status = 200,
     ) =>
-      resolveMirrorVersion(mirror, channel).pipe(
+      resolveFeedVersion(feed, channel).pipe(
         Effect.map((version): string => version),
         Effect.catchTags({ CliUpdateError: (error) => Effect.succeed(`error: ${error.reason}`) }),
         Effect.provideService(HostProcess.Platform, platform),
@@ -95,7 +91,9 @@ it.effect("reads the newest version from the update feed file a mirror publishes
           HttpClient.HttpClient,
           HttpClient.make((request) => {
             requested.push(request.url);
-            return Effect.succeed(HttpClientResponse.fromWeb(request, new Response(feed)));
+            return Effect.succeed(
+              HttpClientResponse.fromWeb(request, new Response(body, { status })),
+            );
           }),
         ),
       );
@@ -118,11 +116,18 @@ it.effect("reads the newest version from the update feed file a mirror publishes
       "https://updates.example.com/t3code/latest.yml?token=abc",
     ]);
     // A feed for the wrong track is not trusted to mean the requested one.
-    assert.include(
+    assert.equal(
       yield* resolve("stable", "win32", "x64", "version: 1.5.0-nightly.20261101.2\n"),
-      "Could not read latest.yml from Example Corp's update mirror.",
+      "error: Could not read latest.yml from Example Corp's update mirror.",
     );
-    assert.include(yield* resolve("preview", "win32", "x64", ""), "has no preview builds");
+    assert.equal(
+      yield* resolve("stable", "linux", "x64", "", 404),
+      "error: Example Corp's update mirror does not publish a stable release for this machine.",
+    );
+    assert.equal(
+      yield* resolve("preview", "win32", "x64", ""),
+      "error: Example Corp's update mirror does not publish a preview release for this machine.",
+    );
   }),
 );
 
@@ -197,7 +202,10 @@ it.layer(NodeServices.layer)("t3 update under a managed policy", (it) => {
           );
         }),
       );
-      assert.include(error.message, "from Example Corp's update mirror");
+      assert.equal(
+        error.message,
+        "Example Corp's update mirror does not publish a stable release for this machine.",
+      );
       assert.deepStrictEqual(requested, ["https://updates.example.com"]);
     }),
   );
@@ -741,6 +749,74 @@ it.layer(NodeServices.layer)("t3 update checks the database before switching", (
         PATH: "",
         GH_TOKEN: "gh-secret",
         T3CODE_RELEASE_BASE_URL: "https://mirror.example.com/t3code",
+      }),
+    ),
+  );
+
+  it.effect("installs the newest version the release base URL's feed publishes", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-update-feed-" });
+      const requested: string[] = [];
+      const feedVersion = "99.0.0-nightly.20990101.1";
+      const error = yield* runUpdate({
+        baseDir,
+        logsDir: baseDir,
+        databasePath: path.join(baseDir, "userdata", "statev2.sqlite"),
+        serverRuntimeStatePath: path.join(baseDir, "server-runtime.json"),
+        channel: "nightly",
+        requestedVersion: undefined,
+        allowDowngrade: false,
+        assumeYes: true,
+      }).pipe(
+        Effect.flip,
+        Effect.provide(
+          Layer.mergeAll(
+            Layer.mock(BootService.BootService, {
+              status: Effect.succeed<BootService.BootServiceStatus>({
+                supported: true,
+                installed: false,
+                current: false,
+                unitPath: path.join(baseDir, "t3code.service"),
+                logPath: path.join(baseDir, "boot-service.log"),
+              }),
+            }),
+            Layer.succeed(ProcessRunner.ProcessRunner, unrelatedLsof),
+            ManagedPolicy.layerTest(),
+            Layer.succeed(
+              HttpClient.HttpClient,
+              HttpClient.make((request) => {
+                requested.push(request.url);
+                return Effect.succeed(
+                  HttpClientResponse.fromWeb(
+                    request,
+                    request.url.endsWith("/nightly-linux.yml")
+                      ? new Response(`version: ${feedVersion}\n`)
+                      : new Response("Not Found", { status: 404 }),
+                  ),
+                );
+              }),
+            ),
+            Layer.fresh(TestConsole.layer),
+          ),
+        ),
+      );
+
+      assert.equal(
+        error.message,
+        `The update feed does not publish t3@${feedVersion} for this machine.`,
+      );
+      assert.deepStrictEqual(requested, [
+        "https://feed.example.com/t3code/nightly-linux.yml",
+        `https://feed.example.com/t3code/v${feedVersion}/SHA256SUMS`,
+      ]);
+    }).pipe(
+      Effect.provideService(HostProcess.Platform, "linux"),
+      Effect.provideService(HostProcess.Architecture, "x64"),
+      Effect.provideService(HostProcess.Environment, {
+        PATH: "",
+        T3CODE_RELEASE_BASE_URL: "https://feed.example.com/t3code",
       }),
     ),
   );

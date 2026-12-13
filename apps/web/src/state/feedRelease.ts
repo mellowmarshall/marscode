@@ -1,4 +1,8 @@
-import { type ServerConfig, ServerNpmReleaseError } from "@t3tools/contracts";
+import {
+  type ServerConfig,
+  ServerNpmReleaseError,
+  type ServerNpmReleaseInput,
+} from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -20,16 +24,16 @@ function unsupportedLookup(config: ServerConfig | null): ServerNpmReleaseError |
       reason: m(msg("Connect to this server to check releases.")),
     });
   }
-  return config.environment.capabilities.npmReleaseLookup === true
+  return config.environment.capabilities.releaseFeedLookup === true
     ? null
     : new ServerNpmReleaseError({
         reason: m(
-          msg("This server does not support registry lookups. Update it before switching tracks."),
+          msg("This server cannot check its update feed. Update it before switching tracks."),
         ),
       });
 }
 
-export function npmReleaseFailureMessage(
+export function feedReleaseFailureMessage(
   cause: Cause.Cause<unknown>,
   resolve: MessageResolver = m,
 ): string {
@@ -37,13 +41,11 @@ export function npmReleaseFailureMessage(
   return isServerNpmReleaseError(error)
     ? error.message
     : resolve(
-        msg(
-          "Could not check this environment's npm registry. Check the connection and registry settings.",
-        ),
+        msg("Could not check this environment's update feed. Check the connection and try again."),
       );
 }
 
-export const npmReleaseAtom = Atom.family((spec: string) =>
+export const feedReleaseAtom = Atom.family((spec: ServerNpmReleaseInput["spec"]) =>
   Atom.make((get) => {
     const primary = get(primaryEnvironmentIdAtom);
     // With the desktop's local server turned off there is no primary, so a connected server answers.
@@ -69,5 +71,5 @@ export const npmReleaseAtom = Atom.family((spec: string) =>
             : { version: release.version, databaseMigration: release.databaseMigration },
         ),
       );
-  }).pipe(Atom.withLabel(`npm-release:${spec}`)),
+  }).pipe(Atom.withLabel(`feed-release:${spec}`)),
 );

@@ -10724,7 +10724,7 @@
   ],
   "1fb72ef67210fc7b": "Ange ett namn för kontot.",
   "a51bc05af73b61af": ["Ange ", ["provider"], "-konfigurationsmappen som kontot är inloggat med."],
-  "ac6e291d0364e865": ["Kunde inte kontrollera versioner (", ["status"], "). Försök igen."],
+  "76129f2c60bc422e": "Den här servern kan inte kontrollera sitt uppdateringsflöde. Uppdatera T3 Code på den datorn.",
   "fc230b458d2e6847": ["Ingen ", ["channel"], "-version hittades."],
   "fd5639b545281ae6": "Kunde inte söka efter uppdateringar.",
   "caa740edef55246a": "Tidsgränsen överskreds vid sökning efter uppdateringar. Försök igen.",

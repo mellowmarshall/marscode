@@ -9,7 +9,8 @@
 #   T3CODE_VERSION           exact version to install (overrides T3CODE_CHANNEL)
 #   T3CODE_HOME              T3 home directory (default: ~\.t3)
 #   T3CODE_INSTALL_BIN_DIR   where t3.exe is linked (default: ~\.local\bin)
-#   T3CODE_RELEASE_BASE_URL  mirror for releases/download (default: GitHub)
+#   T3CODE_RELEASE_BASE_URL  release feed for releases/download (default: GitHub);
+#                            without T3CODE_VERSION its version file names the release
 #
 # The archive is unpacked into $T3CODE_HOME\runtime\versions\<version>, the
 # same layout `t3 service install` uses, so the service reuses this download.
@@ -146,7 +147,33 @@ $arch = switch ($rawArch) {
 
 $channel = if ($env:T3CODE_CHANNEL) { $env:T3CODE_CHANNEL } else { "stable" }
 $version = $env:T3CODE_VERSION
-if (-not $version) {
+if (-not $version -and $env:T3CODE_RELEASE_BASE_URL) {
+  $feedTrack = switch ($channel) {
+    "stable" { "latest" }
+    "nightly" { "nightly" }
+    "preview" { Fail "the release feed publishes no preview builds; set T3CODE_VERSION" }
+    default { Fail "T3CODE_CHANNEL must be stable, nightly, or preview" }
+  }
+  $feedFile = "$feedTrack.yml"
+  $feedPath = [System.IO.Path]::GetTempFileName()
+  try {
+    Fetch "$baseUrl/$feedFile" $feedPath
+    $feedText = Get-Content $feedPath -Raw
+  } catch {
+    if ($_.Exception.Response.StatusCode.value__ -eq 404) {
+      Fail "the release feed publishes no $channel release for win32-$arch; set T3CODE_VERSION"
+    }
+    Fail "could not read $feedFile from the release feed"
+  } finally {
+    Remove-Item $feedPath -Force -ErrorAction SilentlyContinue
+  }
+  $versionPattern = if ($channel -eq "nightly") { '^\d+\.\d+\.\d+-nightly\.\d+\.\d+$' } else { '^\d+\.\d+\.\d+$' }
+  $feedVersion = [regex]::Match([string]$feedText, '(?m)^version:\s*[''"]?([^''"\s]+)')
+  if (-not $feedVersion.Success -or $feedVersion.Groups[1].Value -notmatch $versionPattern) {
+    Fail "$feedFile from the release feed names no $channel version"
+  }
+  $version = $feedVersion.Groups[1].Value
+} elseif (-not $version) {
   $tagPattern = switch ($channel) {
     "stable" { '^v\d+\.\d+\.\d+$' }
     "nightly" { '^v\d+\.\d+\.\d+-nightly\.\d+\.\d+$' }

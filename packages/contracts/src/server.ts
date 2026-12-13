@@ -1528,10 +1528,7 @@ export const ServerStartupStatus = Schema.Struct({
 export type ServerStartupStatus = typeof ServerStartupStatus.Type;
 
 export const ServerNpmReleaseInput = Schema.Struct({
-  spec: Schema.String.check(
-    Schema.isMaxLength(64),
-    Schema.isPattern(/^(?:latest|nightly|\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/),
-  ),
+  spec: Schema.Literals(["latest", "nightly"]),
 });
 export type ServerNpmReleaseInput = typeof ServerNpmReleaseInput.Type;
 
@@ -1546,7 +1543,7 @@ export class ServerNpmReleaseError extends Schema.TaggedError<ServerNpmReleaseEr
   { reason: Schema.String },
 ) {
   override get message(): string {
-    return `Could not check the configured npm registry: ${this.reason}`;
+    return this.reason;
   }
 }
 

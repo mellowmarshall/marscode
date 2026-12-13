@@ -9253,12 +9253,12 @@
   "8911e168161fd65e": "Der WSL-Status des Desktops ist nicht verfügbar.",
   "540fd44cfe628730": "Der WSL-Status konnte nicht geladen werden.",
   "857a246a038cdef7": "Das Projekt ist nicht in der Desktop-App erschienen.",
+  "32fc030f2962f0cf": "Verbinde dich mit diesem Server, um nach Releases zu suchen.",
+  "f4c166a0311a0ac7": "Dieser Server kann seinen Update-Feed nicht prüfen. Aktualisiere ihn, bevor du den Kanal wechselst.",
+  "768e3551a590da78": "Der Update-Feed dieser Umgebung konnte nicht geprüft werden. Prüfe die Verbindung und versuch es erneut.",
+  "86fc7cdafcf9b958": "Verbinde dich mit einem Server, um nach Releases zu suchen.",
   "408c27891222a45e": [["organization"], " hat Produktnutzungsdaten deaktiviert."],
   "004b2b37fbbf025e": ["Verwaltet von ", ["organization"], "."],
-  "32fc030f2962f0cf": "Verbinde dich mit diesem Server, um nach Releases zu suchen.",
-  "14cba9a2080ebbc9": "Dieser Server unterstützt keine Registry-Abfragen. Aktualisiere ihn, bevor du den Kanal wechselst.",
-  "5d381e48fec89417": "Die npm-Registry dieser Umgebung konnte nicht geprüft werden. Prüfe die Verbindung und die Registry-Einstellungen.",
-  "86fc7cdafcf9b958": "Verbinde dich mit einem Server, um nach Releases zu suchen.",
   "b7aedb07ed89a954": "Es ließ sich nicht feststellen, ob diese Umgebung auf diesem Computer läuft.",
   "6f0b47519a5e3916": "Portweiterleitung braucht die Desktop-App.",
   "e92a5ec017519378": [
@@ -20807,10 +20807,10 @@
   "aa30e856573729b0": "Codeblöcke, Diffs, Dateivorschauen und das Terminal.",
   "08b028810a47dcf4": "Typografie",
   "a1fdf30827883729": ["Schriftfamilie für ", ["title"]],
-  "f185179de4cad4e1": [
+  "b73e71faeb642764": [
     "Die neueste Version von ",
     ["label"],
-    " wurde in der npm-Registry dieser Umgebung nicht gefunden."
+    " wurde im Update-Feed dieser Umgebung nicht gefunden."
   ],
   "6809d46f90948c8f": "Versionen werden geprüft…",
   "9009d3dd5fa62bb6": ["Wechsel zu ", ["label"], " nicht möglich"],

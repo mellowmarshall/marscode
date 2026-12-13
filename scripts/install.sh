@@ -10,7 +10,8 @@
 #   T3CODE_VERSION           exact version to install (overrides T3CODE_CHANNEL)
 #   T3CODE_HOME              T3 home directory (default: ~/.t3)
 #   T3CODE_INSTALL_BIN_DIR   where the `t3` command goes (default: ~/.local/bin)
-#   T3CODE_RELEASE_BASE_URL  mirror for releases/download (default: GitHub)
+#   T3CODE_RELEASE_BASE_URL  release feed for releases/download (default: GitHub);
+#                            without T3CODE_VERSION its version file names the release
 #
 # The archive is unpacked into $T3CODE_HOME/runtime/versions/<version>, the
 # same layout `t3 service install` uses, so the service reuses this download
@@ -184,7 +185,36 @@ fi
 
 channel="${T3CODE_CHANNEL:-stable}"
 version="${T3CODE_VERSION:-}"
-if [ -z "$version" ]; then
+if [ -z "$version" ] && [ -n "${T3CODE_RELEASE_BASE_URL:-}" ]; then
+  case "$channel" in
+    stable) feed_track=latest ;;
+    nightly) feed_track=nightly ;;
+    preview) fail "the release feed publishes no preview builds; set T3CODE_VERSION" ;;
+    *) fail "T3CODE_CHANNEL must be stable, nightly, or preview" ;;
+  esac
+  case "${platform}-${arch}" in
+    darwin-*) feed_file="${feed_track}-mac.yml" ;;
+    linux-arm64) feed_file="${feed_track}-linux-arm64.yml" ;;
+    *) feed_file="${feed_track}-linux.yml" ;;
+  esac
+  tmp_index="$(mktemp)"
+  fetch_status=0
+  fetch "${base_url}/${feed_file}" "$tmp_index" || fetch_status=$?
+  if [ "$fetch_status" -eq 44 ]; then
+    rm -f "$tmp_index"
+    fail "the release feed publishes no ${channel} release for ${platform}-${arch}; set T3CODE_VERSION"
+  fi
+  [ "$fetch_status" -eq 0 ] || { rm -f "$tmp_index"; fail "could not read ${feed_file} from the release feed"; }
+  version="$(sed -n "s/^version: *[\"']\{0,1\}\([^\"' ]*\).*/\1/p" "$tmp_index" | head -n 1)"
+  rm -f "$tmp_index"
+  case "$version" in
+    *-nightly.*) feed_channel=nightly ;;
+    [0-9]*.[0-9]*.[0-9]*-*) feed_channel=other ;;
+    [0-9]*.[0-9]*.[0-9]*) feed_channel=stable ;;
+    *) feed_channel=none ;;
+  esac
+  [ "$feed_channel" = "$channel" ] || fail "${feed_file} from the release feed names no ${channel} version"
+elif [ -z "$version" ]; then
   case "$channel" in
     stable) tag_pattern='v\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)' ;;
     nightly | preview) tag_pattern="v\([0-9][^\"]*-${channel}\.[0-9]*\.[0-9]*\)" ;;

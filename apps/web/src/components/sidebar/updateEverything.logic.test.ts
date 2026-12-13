@@ -6,7 +6,7 @@ import {
   localSwitchBlockReason,
   collectServerUpdateTargets,
   describeUpdateCapsule,
-  resolveFleetTargetVersion,
+  fleetTargetVersion,
   resolveRestoredRetry,
   runUpdateEverything,
   type UpdateEverythingMachine,
@@ -60,15 +60,20 @@ function withoutDesktopControl(base: UpdateEverythingMachine): UpdateEverythingM
   };
 }
 
-describe("resolveFleetTargetVersion", () => {
-  it("moves servers to a newer release on this app's track only", () => {
-    const offered = "0.1.14-nightly.20261201.5550";
-    expect(resolveFleetTargetVersion(offered, "0.1.14-nightly.20261201.5564")).toBe(
-      "0.1.14-nightly.20261201.5564",
+describe("fleetTargetVersion", () => {
+  it("never moves servers past the build this desktop found on its feed", () => {
+    const appVersion = "0.1.16-nightly.20261212.6100";
+    const feedVersion = "0.1.16-nightly.20261213.6120";
+    expect(fleetTargetVersion(feedVersion, appVersion)).toBe(feedVersion);
+    expect(fleetTargetVersion(null, appVersion)).toBe(appVersion);
+    const { targets } = collectServerUpdateTargets(
+      [
+        machine("service", "0.1.16-nightly.20261201.6000", "boot-service"),
+        machine("other-desktop", "0.1.16-nightly.20261201.6000", "desktop-managed"),
+      ],
+      fleetTargetVersion(feedVersion, appVersion),
     );
-    expect(resolveFleetTargetVersion(offered, "0.1.14-nightly.20261201.5530")).toBe(offered);
-    expect(resolveFleetTargetVersion(offered, "0.1.15")).toBe(offered);
-    expect(resolveFleetTargetVersion(offered, null)).toBe(offered);
+    expect(targets.map((target) => target.targetVersion)).toEqual([feedVersion, feedVersion]);
   });
 });
 

@@ -10647,7 +10647,7 @@
     ["provider"],
     " config folder this account is signed in with."
   ],
-  "ac6e291d0364e865": ["Could not check releases (", ["status"], "). Try again."],
+  "76129f2c60bc422e": "This server cannot check its update feed. Update T3 Code on that machine.",
   "fc230b458d2e6847": ["No ", ["channel"], " release was found."],
   "fd5639b545281ae6": "Could not check for updates.",
   "caa740edef55246a": "Checking for updates timed out. Try again.",

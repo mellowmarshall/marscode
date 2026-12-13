@@ -9225,12 +9225,12 @@
   "8911e168161fd65e": "L’état WSL de l’app desktop n’est pas disponible.",
   "540fd44cfe628730": "Échec du chargement de l’état WSL.",
   "857a246a038cdef7": "Le projet n’est pas apparu dans l’app desktop.",
+  "32fc030f2962f0cf": "Connectez-vous à ce serveur pour vérifier les versions.",
+  "f4c166a0311a0ac7": "Ce serveur ne peut pas consulter son flux de mises à jour. Mets-le à jour avant de changer de canal.",
+  "768e3551a590da78": "Impossible de consulter le flux de mises à jour de cet environnement. Vérifie la connexion et réessaie.",
+  "86fc7cdafcf9b958": "Connectez-vous à un serveur pour vérifier les versions.",
   "408c27891222a45e": [["organization"], " a désactivé les données d’utilisation du produit."],
   "004b2b37fbbf025e": ["Géré par ", ["organization"], "."],
-  "32fc030f2962f0cf": "Connectez-vous à ce serveur pour vérifier les versions.",
-  "14cba9a2080ebbc9": "Ce serveur ne prend pas en charge les recherches dans le registre. Mettez-le à jour avant de changer de canal.",
-  "5d381e48fec89417": "Impossible de vérifier le registre npm de cet environnement. Vérifiez la connexion et les paramètres du registre.",
-  "86fc7cdafcf9b958": "Connectez-vous à un serveur pour vérifier les versions.",
   "b7aedb07ed89a954": "Impossible de savoir si cet environnement tourne sur cet ordinateur.",
   "6f0b47519a5e3916": "La redirection de ports nécessite l’app de bureau.",
   "e92a5ec017519378": [
@@ -20847,10 +20847,10 @@
   "aa30e856573729b0": "Blocs de code, diffs, aperçus de fichiers et terminal.",
   "08b028810a47dcf4": "Typographie",
   "a1fdf30827883729": ["Famille ", ["title"]],
-  "f185179de4cad4e1": [
+  "b73e71faeb642764": [
     "Impossible de trouver la dernière version ",
     ["label"],
-    " dans le registre npm de cet environnement."
+    " dans le flux de mises à jour de cet environnement."
   ],
   "6809d46f90948c8f": "Vérification des versions…",
   "9009d3dd5fa62bb6": ["Impossible de passer à ", ["label"]],
