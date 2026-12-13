@@ -48,6 +48,7 @@ vi.mock("./usePullRequestListControls", () => ({
   }),
 }));
 vi.mock("../../state/queries", () => ({ useDebouncedValue: (value: string) => value }));
+vi.mock("../layout/workspace/WorkspaceTabsContext", () => ({ useWorkspaceTabs: () => null }));
 vi.mock("../../state/pull-requests", async () => {
   const { AsyncResult, Atom } = await import("effect/reactivity");
   const answer = Atom.family((query: string) =>
