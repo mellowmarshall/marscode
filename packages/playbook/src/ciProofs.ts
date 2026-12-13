@@ -40,6 +40,28 @@ function declarations(ci: RecordData): ReadonlyMap<string, Proof> {
   return new Map(Object.entries(isRecord(ci.proofs) ? ci.proofs : {}) as [string, Proof][]);
 }
 
+function matchesProofInputs(inputs: readonly string[], file: string): boolean {
+  return inputs.some(
+    (input) =>
+      typeof input === "string" && (input.endsWith("/") ? file.startsWith(input) : file === input),
+  );
+}
+
+export function proofTriggeredSuites(
+  ci: RecordData,
+  changed: readonly string[],
+): ReadonlySet<string> {
+  const suites = new Set<string>();
+  for (const rule of declarations(ci).values()) {
+    if (!Array.isArray(rule.inputs) || !Array.isArray(rule.suites)) continue;
+    if (!changed.some((file) => matchesProofInputs(rule.inputs, file))) continue;
+    for (const suite of rule.suites) {
+      if (typeof suite === "string") suites.add(suite);
+    }
+  }
+  return suites;
+}
+
 export function proofLoosenings(base: RecordData, head: RecordData): string[] {
   const next = declarations(head);
   const problems: string[] = [];
@@ -120,9 +142,7 @@ export function evaluateProofs(
     ? selected.filter((v): v is string => typeof v === "string")
     : [];
   for (const [name, rule] of declarations(ci)) {
-    const path = paths?.find((file) =>
-      rule.inputs.some((input) => (input.endsWith("/") ? file.startsWith(input) : file === input)),
-    );
+    const path = paths?.find((file) => matchesProofInputs(rule.inputs, file));
     const { gap, suite } = !paths
       ? { gap: "cannot resolve changed files", suite: null }
       : path

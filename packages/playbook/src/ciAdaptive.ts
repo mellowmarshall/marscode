@@ -3,7 +3,8 @@
  * each check names the inputs that select it or is `always`, a check with inputs ran only for
  * a diff that holds one of them, and the `always` checks together fit the tier 1 ceiling.
  */
-import { portableRegexProblem } from "./declarationSchema.ts";
+import { compileCheckInputs } from "./ciPathInputs.ts";
+import { proofTriggeredSuites } from "./ciProofs.ts";
 import { changedFiles } from "./git.ts";
 
 export const DEFAULT_MAX_TIER1_MS = 60_000;
@@ -56,38 +57,6 @@ export function ciChangedPaths(
   return null;
 }
 
-/** Paths no repository holds: a pattern that matches one of them matches everything. */
-const NO_INPUT_PATHS = [
-  "zzq-no-such-input-9f2c/zzq.none",
-  ".zzq-no-such-input-9f2c/zzq.none",
-  "0zzq-no-such-input-9f2c/zzq.none",
-  "Zzq-no-such-input-9f2c/zzq.none",
-  "_zzq-no-such-input-9f2c/zzq.none",
-];
-
-/** The check's inputs as regexes, or why they are not path patterns. */
-function compileInputs(inputs: unknown): ReadonlyArray<RegExp> | string {
-  if (
-    !Array.isArray(inputs) ||
-    inputs.length === 0 ||
-    !inputs.every((p): p is string => typeof p === "string" && p.length > 0)
-  ) {
-    return "inputs must be a non-empty array of path patterns";
-  }
-  const out: RegExp[] = [];
-  for (const pattern of inputs) {
-    const why = portableRegexProblem(pattern);
-    if (why) return `inputs pattern '${pattern}' is not a portable regex: ${why}`;
-    const regex = new RegExp(pattern);
-    if (NO_INPUT_PATHS.some((path) => regex.test(path))) {
-      return `inputs pattern '${pattern}' matches paths that no input names: it selects every diff; name the paths, or mark the check always`;
-    }
-    out.push(regex);
-  }
-  return out;
-}
-
-/** Each way the receipt's CHECKS are not adaptive for the diff CHANGED. */
 export function adaptiveCiErrors(
   checks: ReadonlyArray<Readonly<Record<string, unknown>>>,
   settings: Readonly<Record<string, unknown>>,
@@ -96,6 +65,7 @@ export function adaptiveCiErrors(
 ): string[] {
   const errors: string[] = [];
   const always: Array<readonly [string, number]> = [];
+  const proofSuites = proofTriggeredSuites(settings, changed);
   for (const item of checks) {
     const name = typeof item.name === "string" ? item.name : "(unnamed)";
     if (item.always !== undefined && item.always !== true) {
@@ -109,18 +79,20 @@ export function adaptiveCiErrors(
       always.push([name, typeof item.durationMs === "number" ? item.durationMs : 0]);
       continue;
     }
+    const justifiedByProof = proofSuites.has(name);
     if (item.inputs === undefined) {
+      if (justifiedByProof) continue;
       errors.push(
         `ci check '${name}' declares neither inputs nor always: give it inputs, or always: true (§14.2)`,
       );
       continue;
     }
-    const patterns = compileInputs(item.inputs);
-    if (typeof patterns === "string") {
-      errors.push(`ci check '${name}' ${patterns} (§14.2)`);
+    const compiled = compileCheckInputs(item.inputs);
+    if (typeof compiled === "string") {
+      errors.push(`ci check '${name}' ${compiled} (§14.2)`);
       continue;
     }
-    if (!changed.some((path) => patterns.some((re) => re.test(path)))) {
+    if (!justifiedByProof && !changed.some((path) => compiled.matchers.some((m) => m(path)))) {
       errors.push(
         `ci check '${name}' ran, and no changed file matches its inputs (${(item.inputs as ReadonlyArray<string>).join(", ")}) (§14.2)`,
       );

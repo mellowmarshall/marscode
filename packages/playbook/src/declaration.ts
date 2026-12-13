@@ -10,6 +10,7 @@ import * as NodePath from "node:path";
 import * as Schema from "effect/Schema";
 
 import schemaJson from "../schema/playbook.schema.json" with { type: "json" };
+import { forbidEntryProblem } from "./ciPathInputs.ts";
 import { validateAgainstSchema } from "./declarationSchema.ts";
 import { DEFAULT_EVIDENCE_DIR } from "./evidence.ts";
 import { isRecord, parseStrictJson, StrictJsonError } from "./strictJson.ts";
@@ -194,6 +195,16 @@ export function validateDeclaration(data: unknown): ReadonlyArray<string> {
   if (isRecord(data)) {
     if (isRecord(data.ci) && data.ci.none !== undefined && data.ci.proofs !== undefined) {
       errors.push("ci.proofs requires active CI. Remove ci.none.");
+    }
+    if (isRecord(data.ci) && Array.isArray(data.ci.probes)) {
+      data.ci.probes.forEach((probe, i) => {
+        if (!isRecord(probe) || !Array.isArray(probe.forbid)) return;
+        probe.forbid.forEach((entry, j) => {
+          if (typeof entry !== "string" || entry.length === 0) return;
+          const why = forbidEntryProblem(entry);
+          if (why) errors.push(`ci.probes[${i}].forbid[${j}]: '${entry}' ${why}`);
+        });
+      });
     }
     for (const [key, why] of Object.entries(RETIRED_KEYS)) {
       if (key in data) errors.push(`${key}: ${why}`);
