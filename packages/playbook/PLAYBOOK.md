@@ -49,7 +49,7 @@ The playbook does **not** run checks, lint source files, or scan code itself. Fo
 
 ## 4. Declarations and generations
 
-- **4.1 Chokes and single-DAG generation:** Author architectural facts once and force code to declare itself through **chokes** paired with deterministic generators, rather than regex/AST scanners. Regular expressions are banned from Playbook contract declarations, CI check inputs, and probe forbids; use typed code chokes, plain path/prefix declarations, and declared proofs instead.
+- **4.1 Chokes and single-DAG generation:** Author architectural facts once and force code to declare itself through **chokes** paired with deterministic generators, rather than regex/AST scanners. Regular expressions are banned from v8 `playbook.json` declarations, CI check inputs, and probe forbids; use typed code chokes, plain path/prefix declarations, and declared proofs instead.
   - _Acceptable example:_ `fleet-shape.json` and code chokes generate `apps/api/src/fleetEnv.ts` (`readFleetEnv`), `config/workers/roles.ts`, `docker-compose.yml`, and `feature-surfaces.json` in one DAG. ESLint forbids raw `process.env` reads outside the generated choke, and `pnpm generate --check` fails any commit where code and declarations drift.
   - _Bad:_ Reading `process.env.*` across 40 handlers and maintaining a custom regex scanner to guess env usage.
 - **4.2 Where Else Chokes Replace Scanners:**

@@ -3,6 +3,7 @@ import {
   compileCheckInputs,
   forbidEntryProblem,
   forbidsCheck,
+  normalizeLegacyForbidForBase,
   parsePlainPathInput,
 } from "./ciPathInputs.ts";
 
@@ -108,5 +109,14 @@ describe("probe forbid declarations", () => {
         /exact check name or a plain prefix/,
       );
     }
+  });
+
+  it("normalizes only literal prefix.* forbids for historical base declarations", () => {
+    expect(normalizeLegacyForbidForBase("e2e-.*")).toBe("e2e-*");
+    expect(normalizeLegacyForbidForBase("api: .*")).toBe("api: *");
+    expect(normalizeLegacyForbidForBase(".*")).toBe(".*");
+    expect(normalizeLegacyForbidForBase("v1.0-.*")).toBe("v1.0-.*");
+    expect(normalizeLegacyForbidForBase("a|b.*")).toBe("a|b.*");
+    expect(normalizeLegacyForbidForBase("typecheck")).toBe("typecheck");
   });
 });

@@ -134,3 +134,15 @@ export function forbidEntryProblem(entry: string): string | null {
   if (isPlainForbidExact(entry) || isPlainForbidPrefix(entry)) return null;
   return "must be an exact check name or a plain prefix ending in * (regexes are not allowed)";
 }
+
+/**
+ * Normalize a historical base commit's literal `<prefix>.*` forbid to `<prefix>*` so migrating
+ * from legacy regex forbids to plain prefixes passes the ratchet without false loosening.
+ */
+export function normalizeLegacyForbidForBase(entry: string): string {
+  if (!entry.endsWith(".*")) return entry;
+  const prefix = entry.slice(0, -2);
+  if (prefix.includes(".")) return entry;
+  const plainPrefix = `${prefix}*`;
+  return isPlainForbidPrefix(plainPrefix) ? plainPrefix : entry;
+}

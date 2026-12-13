@@ -80,25 +80,35 @@ describe("declaration ratchet", () => {
     );
   });
 
-  it("lets an adaptive repository drop ci.full entries, and still reports adaptive turned off", () => {
+  it("lets an adaptive repository drop ci.full entries and flags adaptive:false", () => {
     const ci = (extra: Record<string, unknown>) => ({
       ...evidenceDeclaration(),
       ci: { evidence: ".playbook/evidence/ci.json", ...extra },
     });
+    const plannerAndProbes = {
+      planner: "node scripts/ci/plan.mjs",
+      probes: [{ name: "docs", files: ["README.md"], maxChecks: 1, maxTier: 1 }],
+    };
     const base = ci({ full: ["package.json", "pnpm-lock.yaml"] });
     const mentionsFull = (problems: ReadonlyArray<string>) =>
       problems.some((p) => p.includes("ci.full"));
     expect(mentionsFull(loosenedDeclaration(ci({ full: [], adaptive: true }), base))).toBe(false);
     expect(mentionsFull(loosenedDeclaration(ci({ adaptive: true }), base))).toBe(false);
+    expect(mentionsFull(loosenedDeclaration(ci({ ...plannerAndProbes }), base))).toBe(false);
     expect(mentionsFull(loosenedDeclaration(ci({ full: [] }), base))).toBe(true);
-    const traded = loosenedDeclaration(ci({ full: [] }), ci({ full: [], adaptive: true }));
-    expect(traded.some((p) => p.includes("adaptive"))).toBe(true);
-    const both = loosenedDeclaration(
-      ci({ full: [] }),
-      ci({ full: ["package.json"], adaptive: true }),
+    const turnedOff = loosenedDeclaration(
+      ci({ full: [], adaptive: false }),
+      ci({ full: ["package.json"], adaptive: true, ...plannerAndProbes }),
     );
-    expect(mentionsFull(both)).toBe(true);
-    expect(both.some((p) => p.includes("adaptive"))).toBe(true);
+    expect(mentionsFull(turnedOff)).toBe(true);
+    expect(turnedOff.some((p) => p.includes("adaptive"))).toBe(true);
+    // Dropping redundant adaptive: true while keeping planner and probes is not a loosening.
+    expect(
+      loosenedDeclaration(
+        ci({ ...plannerAndProbes }),
+        ci({ full: ["package.json"], adaptive: true, ...plannerAndProbes }),
+      ),
+    ).toEqual([]);
   });
 
   it("ratchets and reports evidence path changes and ci.parallel removals", () => {

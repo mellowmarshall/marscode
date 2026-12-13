@@ -86,14 +86,33 @@ describe("playbook CLI", () => {
     }
   });
 
-  it("init writes the minimal evidence-only declaration once", async () => {
+  it("init writes the minimal evidence-only declaration once and passes ci check with valid evidence", async () => {
     const repo = makeFixtureRepo();
+    repo.write(".gitignore", ".playbook/evidence/\n");
     const dry = await cli(repo.root, ["init", "--dry-run"]);
-    expect(JSON.parse(dry.out)).toHaveProperty("contracts.size.evidence");
-    expect(JSON.parse(dry.out)).toHaveProperty("ci.granularThresholdMs", 30000);
+    const parsed = JSON.parse(dry.out) as {
+      ci: { granularThresholdMs: number; planner: string; probes: Array<{ name: string }> };
+    };
+    expect(parsed).toHaveProperty("contracts.size.evidence");
+    expect(parsed.ci.granularThresholdMs).toBe(30000);
+    expect(parsed.ci.planner).toBeTruthy();
+    expect(parsed.ci.probes.length).toBeGreaterThan(0);
     expect(NodeFS.existsSync(NodePath.join(repo.root, "playbook.json"))).toBe(false);
     expect((await cli(repo.root, ["init"])).code).toBe(0);
     expect((await cli(repo.root, ["init"])).err).toMatch(/already exists/);
+    const base = repo.commit("init playbook");
+    writeEvidence(repo, "ci", {
+      probes: [
+        {
+          name: parsed.ci.probes[0]!.name,
+          files: ["README.md"],
+          checks: [{ name: "ci-check", tier: 1, always: true }],
+        },
+      ],
+    });
+    const checked = await cli(repo.root, ["check", "ci"], { SHIP_QUEUE_BASE_SHA: base });
+    expect(checked.code).toBe(0);
+    expect(checked.out).toContain("PASS ci:");
   });
 
   it("check validates repo evidence against the queue's base and prints JSON", async () => {

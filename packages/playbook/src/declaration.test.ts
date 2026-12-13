@@ -113,6 +113,74 @@ describe("playbook.json parsing", () => {
       SchemaKeywordError,
     );
   });
+
+  it("normalizes historical base ci.adaptive:false and legacy probe forbids while refusing them in head", () => {
+    const legacyText = JSON.stringify(
+      evidenceDeclaration(
+        {},
+        {
+          evidence: ".playbook/evidence/ci.json",
+          adaptive: false,
+          planner: "node scripts/ci/plan.mjs",
+          probes: [
+            {
+              name: "docs",
+              files: ["README.md"],
+              maxChecks: 1,
+              forbid: ["typecheck", "e2e-.*"],
+            },
+          ],
+        },
+      ),
+    );
+    const headParsed = parseDeclarationText(legacyText);
+    expect(headParsed.errors.some((e) => e.includes("ci.adaptive"))).toBe(true);
+    expect(headParsed.errors.some((e) => e.includes("ci.probes[0].forbid[1]"))).toBe(true);
+
+    const baseParsed = parseDeclarationText(legacyText, { base: true });
+    expect(baseParsed.errors).toEqual([]);
+    const migrated = evidenceDeclaration(
+      {},
+      {
+        evidence: ".playbook/evidence/ci.json",
+        adaptive: true,
+        planner: "node scripts/ci/plan.mjs",
+        probes: [
+          {
+            name: "docs",
+            files: ["README.md"],
+            maxChecks: 1,
+            forbid: ["typecheck", "e2e-*"],
+          },
+        ],
+      },
+    );
+    expect(declarationRatchet(migrated, baseParsed.data!).problems).toEqual([]);
+
+    const complexLegacy = JSON.stringify(
+      evidenceDeclaration(
+        {},
+        {
+          evidence: ".playbook/evidence/ci.json",
+          planner: "node scripts/ci/plan.mjs",
+          probes: [{ name: "docs", files: ["README.md"], forbid: ["a|b"] }],
+        },
+      ),
+    );
+    const complexBase = parseDeclarationText(complexLegacy, { base: true });
+    expect(complexBase.errors).toEqual([]);
+    const replaced = evidenceDeclaration(
+      {},
+      {
+        evidence: ".playbook/evidence/ci.json",
+        planner: "node scripts/ci/plan.mjs",
+        probes: [{ name: "docs", files: ["README.md"], forbid: ["a", "b"] }],
+      },
+    );
+    expect(declarationRatchet(replaced, complexBase.data!).problems).toEqual([
+      "ci.probes 'docs' forbid removed: a|b (§14.2)",
+    ]);
+  });
 });
 
 describe("declaration view", () => {

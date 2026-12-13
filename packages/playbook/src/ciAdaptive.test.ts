@@ -555,12 +555,21 @@ describe("adaptive ci: the ratchet", () => {
   const problems = (head: object, base: object) =>
     declarationRatchet(head as never, base as never).problems;
 
-  it("holds turning adaptive off, removing probes and raising their limits", () => {
+  it("holds setting adaptive false, removing planner or probes, and raising limits", () => {
     expect(problems(bareCiDeclaration({}), strict)).toEqual([
-      "ci.adaptive turned off (§14.2)",
       "ci.planner removed (§14.2)",
       "ci.probes removed probe 'one-shell-script' (§14.2)",
     ]);
+    // Removing a redundant adaptive: true while keeping planner and probes is not a loosening.
+    expect(
+      problems(
+        bareCiDeclaration({
+          planner: "node scripts/ci/plan.mjs",
+          probes: [{ ...probe, forbid: ["typecheck", "e2e-*"] }],
+        }),
+        strict,
+      ),
+    ).toEqual([]);
     const raised = bareCiDeclaration({
       adaptive: false,
       planner: "node scripts/ci/plan2.mjs",

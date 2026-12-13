@@ -2,7 +2,7 @@
  * The declaration ratchet: a branch may tighten, adopt, or remove scoped exceptions, never drop a
  * contract, widen CI ceilings, or add an unapproved exception. A new one-file size exception that
  * names an issue is returned apart: it needs no owner when the issue is open (§1.3).
- */ import { adaptiveCiProblems } from "./ciAdaptiveRatchet.ts";
+ */ import { adaptiveCiProblems, isDeclaredAdaptive } from "./ciAdaptiveRatchet.ts";
 import { contractsOf, optedOut, type DeclarationData } from "./declaration.ts";
 import { exceptionIssueRefs, type IssueRef } from "./exceptionIssues.ts";
 import { isRecord } from "./strictJson.ts";
@@ -316,7 +316,7 @@ function ciProblems(
     problems.push(`ci.select changed: ${show(oldCi.select)} -> ${show(nextCi.select)} (§14.2)`);
   }
   // An adaptive repository selects by each check's declared inputs, so a file needs no forced full run.
-  if (Array.isArray(oldCi.full) && nextCi.adaptive !== true) {
+  if (Array.isArray(oldCi.full) && !isDeclaredAdaptive(nextCi)) {
     if (!Array.isArray(nextCi.full)) {
       problems.push("ci.full removed (§14.2)");
     } else {
