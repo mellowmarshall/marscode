@@ -46,23 +46,36 @@ describe("plain path input declarations", () => {
     expect(base("apps/api/my-package.json")).toBe(false);
   });
 
-  it("rejects empty, match-all, traversal, and malformed check inputs", () => {
+  it("rejects empty, match-all, traversal, unsupported glob, and malformed check inputs", () => {
     expect(compileCheckInputs([])).toBe("inputs must be a non-empty array of path declarations");
     expect(compileCheckInputs(["../secrets.env"])).toMatch(/path traversal/);
     expect(compileCheckInputs(["a/../b.ts"])).toMatch(/path traversal/);
-    for (const bad of ["*", "**", "**/*", "\\d+"]) {
-      expect(typeof compileCheckInputs([bad])).toBe("string");
+    for (const badGlob of ["*", "**", "**/*", "apps/web/*", "src/*", "apps/**", "foo*"]) {
+      expect(compileCheckInputs([badGlob]), `expected '${badGlob}' to be refused`).toMatch(
+        /unsupported '\*' glob syntax/,
+      );
     }
+    expect(compileCheckInputs(["\\d+"])).toMatch(/not a valid path declaration or legacy regex/);
     for (const matchAll of [".", "^", ".*", "x?", "a|."]) {
       expect(compileCheckInputs([matchAll])).toMatch(/matches paths that no input names/);
     }
     const plain = compileCheckInputs(["Cargo.toml", "crates/", "*.sh", "**/package.json"]);
-    expect(typeof plain).toBe("object");
-    if (typeof plain === "object") expect(plain.legacyRegexes).toEqual([]);
-
-    const legacy = compileCheckInputs(["^apps/web/", "Cargo.toml"]);
-    expect(typeof legacy).toBe("object");
-    if (typeof legacy === "object") expect(legacy.legacyRegexes).toEqual(["^apps/web/"]);
+    expect(Array.isArray(plain)).toBe(true);
+    if (Array.isArray(plain)) {
+      expect(plain.some((m) => m("Cargo.toml"))).toBe(true);
+      expect(plain.some((m) => m("crates/a/Cargo.toml"))).toBe(true);
+    }
+    const rootOnly = compileCheckInputs(["Cargo.toml", "src/"]);
+    expect(Array.isArray(rootOnly)).toBe(true);
+    if (Array.isArray(rootOnly)) {
+      expect(rootOnly.some((m) => m("crates/a/Cargo.toml"))).toBe(false);
+      expect(rootOnly.some((m) => m("packages/x/src/a.ts"))).toBe(false);
+    }
+    const legacy = compileCheckInputs(["^apps/web/", "^apps/[^/]+/tsconfig\\.json$"]);
+    expect(Array.isArray(legacy)).toBe(true);
+    if (Array.isArray(legacy)) {
+      expect(legacy.some((m) => m("apps/api/tsconfig.json"))).toBe(true);
+    }
   });
 });
 

@@ -2,14 +2,11 @@ import { portableRegexProblem } from "./declarationSchema.ts";
 
 type PathMatcher = (path: string) => boolean;
 
-interface CompiledCheckInputs {
-  readonly matchers: ReadonlyArray<PathMatcher>;
-  readonly legacyRegexes: ReadonlyArray<string>;
-}
-
 const SAFE_SEGMENT_RE = /^[A-Za-z0-9._@-]+$/;
 const SAFE_EXT_RE = /^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/;
 const FORBID_REGEX_META_RE = /[\\^$*+?()[\]{}|]/;
+const UNSUPPORTED_GLOB_STAR_RE = /(?:^|[^.\])])\*/;
+const PATH_TRAVERSAL_RE = /(?:^|\/)\.\.(?:\/|$)/;
 
 const NO_INPUT_PATHS = [
   "zzq-no-such-input-9f2c/zzq.none",
@@ -41,10 +38,6 @@ function isSafeRelativePath(path: string): boolean {
 function matchesExt(file: string, ext: string): boolean {
   const base = basename(file);
   return base.length > ext.length + 1 && base.endsWith(`.${ext}`);
-}
-
-function hasPathTraversal(spec: string): boolean {
-  return spec === ".." || spec.startsWith("../") || spec.includes("/../") || spec.endsWith("/..");
 }
 
 export function parsePlainPathInput(spec: string): PathMatcher | null {
@@ -100,7 +93,7 @@ export function parsePlainPathInput(spec: string): PathMatcher | null {
   return null;
 }
 
-export function compileCheckInputs(inputs: unknown): CompiledCheckInputs | string {
+export function compileCheckInputs(inputs: unknown): ReadonlyArray<PathMatcher> | string {
   if (
     !Array.isArray(inputs) ||
     inputs.length === 0 ||
@@ -109,15 +102,17 @@ export function compileCheckInputs(inputs: unknown): CompiledCheckInputs | strin
     return "inputs must be a non-empty array of path declarations";
   }
   const matchers: PathMatcher[] = [];
-  const legacyRegexes: string[] = [];
   for (const entry of inputs) {
     const plain = parsePlainPathInput(entry);
     if (plain) {
       matchers.push(plain);
       continue;
     }
-    if (hasPathTraversal(entry)) {
+    if (PATH_TRAVERSAL_RE.test(entry)) {
       return `inputs entry '${entry}' must not contain '..' path traversal`;
+    }
+    if (UNSUPPORTED_GLOB_STAR_RE.test(entry)) {
+      return `inputs entry '${entry}' uses unsupported '*' glob syntax: use dir/, *.ext, dir/*.ext, dir/**/*.ext, or **/basename`;
     }
     const why = portableRegexProblem(entry);
     if (why)
@@ -126,10 +121,9 @@ export function compileCheckInputs(inputs: unknown): CompiledCheckInputs | strin
     if (NO_INPUT_PATHS.some((path) => regex.test(path))) {
       return `inputs pattern '${entry}' matches paths that no input names: it selects every diff; name the paths, or mark the check always`;
     }
-    legacyRegexes.push(entry);
     matchers.push((path) => regex.test(path));
   }
-  return { matchers, legacyRegexes };
+  return matchers;
 }
 
 function isPlainForbidExact(entry: string): boolean {

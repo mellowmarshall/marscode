@@ -87,12 +87,12 @@ export function adaptiveCiErrors(
       );
       continue;
     }
-    const compiled = compileCheckInputs(item.inputs);
-    if (typeof compiled === "string") {
-      errors.push(`ci check '${name}' ${compiled} (§14.2)`);
+    const matchers = compileCheckInputs(item.inputs);
+    if (typeof matchers === "string") {
+      errors.push(`ci check '${name}' ${matchers} (§14.2)`);
       continue;
     }
-    if (!justifiedByProof && !changed.some((path) => compiled.matchers.some((m) => m(path)))) {
+    if (!justifiedByProof && !changed.some((path) => matchers.some((m) => m(path)))) {
       errors.push(
         `ci check '${name}' ran, and no changed file matches its inputs (${(item.inputs as ReadonlyArray<string>).join(", ")}) (§14.2)`,
       );
