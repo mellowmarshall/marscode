@@ -10,7 +10,6 @@ import { normalizeRepoSlug } from "@t3tools/guard-protocol/digests";
 import type {
   ActiveSecretGrant,
   GuardBundleSpec,
-  GuardPlanEntry,
   UnifiedActiveGrant,
 } from "@t3tools/guard-protocol/protocol";
 import {
@@ -29,23 +28,16 @@ import {
   type GuardCombinedAuditResult,
 } from "./GuardAuditFiles.ts";
 import {
-  buildPlanOnceEntries,
   buildSignedBundleGrantInput,
   bundleKeyOf,
-  jobOnceGrantKey,
-  onceGrantKey,
-  onceStorageKey,
-  OSV_WAIVER_KEY_PREFIX,
-  osvWaiverGrantKey,
-  planOnceGrantKey,
   toPublicBundleGrant,
   toSignedBundlePayload,
   type GuardBundlePersistence,
   type SecretGrantProvider,
-  type StoredOnceGrant,
 } from "./GuardBrokerTypes.ts";
 import { GuardGrantStoreCache } from "./GuardGrantStoreCache.ts";
-import { canonicalCwd, isPathWithin, resolveConfiguredStateDir } from "./GuardSocketPath.ts";
+import { GuardOnceGrants } from "./GuardOnceGrants.ts";
+import { resolveConfiguredStateDir } from "./GuardSocketPath.ts";
 import { GuardTaskGrants, TASK_GRANT_PREFIX } from "./GuardTaskGrants.ts";
 
 function memoryBundleKey(bundleKey: string, threadId: string): string {
@@ -53,7 +45,7 @@ function memoryBundleKey(bundleKey: string, threadId: string): string {
 }
 
 export class GuardGrantStore {
-  private readonly preapproved = new Map<string, StoredOnceGrant>();
+  readonly once: GuardOnceGrants;
   readonly tasks = new GuardTaskGrants();
   private readonly memoryBundles = new Map<string, StoredGuardBundleGrant>();
   private readonly readCache = new GuardGrantStoreCache();
@@ -61,7 +53,6 @@ export class GuardGrantStore {
   private readonly bundlePersistence: GuardBundlePersistence | undefined;
   private readonly secretGrants: SecretGrantProvider | undefined;
   private readonly auditLogPathOverride: string | undefined;
-  private readonly maxPreapproved: number;
 
   constructor(options: {
     readonly maxPreapproved: number;
@@ -69,8 +60,14 @@ export class GuardGrantStore {
     readonly bundlePersistence?: GuardBundlePersistence | undefined;
     readonly secretGrants?: SecretGrantProvider | undefined;
     readonly auditLogPath?: string | undefined;
+    readonly onOnceGrantsChange?: (() => void) | undefined;
+    readonly isJobOpen?: ((jobId: string) => boolean) | undefined;
   }) {
-    this.maxPreapproved = options.maxPreapproved;
+    this.once = new GuardOnceGrants({
+      maxGrants: options.maxPreapproved,
+      onChange: options.onOnceGrantsChange,
+      isJobOpen: options.isJobOpen,
+    });
     this.bundlePersistence = options.bundlePersistence;
     this.secretGrants = options.secretGrants;
     this.auditLogPathOverride = options.auditLogPath;
@@ -112,111 +109,6 @@ export class GuardGrantStore {
       this.signingKeyPair.publicKeyPem,
       nowMs,
     );
-  }
-
-  clearOnceGrants(): void {
-    this.preapproved.clear();
-    this.tasks.clear();
-  }
-
-  pruneExpiredOnce(): void {
-    const now = Date.now();
-    for (const [k, grant] of this.preapproved) {
-      if (grant.expiresAtMs <= now) this.preapproved.delete(k);
-    }
-  }
-
-  canAddOnceGrant(count = 1): boolean {
-    this.pruneExpiredOnce();
-    return this.preapproved.size + count <= this.maxPreapproved;
-  }
-
-  putPlanGrants(input: {
-    readonly grantId: string;
-    readonly entries: ReadonlyArray<GuardPlanEntry>;
-    readonly cwd: string;
-    readonly threadId: string;
-    readonly reason: string;
-    readonly approvedVia?: string | undefined;
-    readonly expiresAtMs: number;
-  }): void {
-    for (const { key, grant } of buildPlanOnceEntries(input)) {
-      this.preapproved.set(key, grant);
-    }
-  }
-
-  putOnceGrant(grant: StoredOnceGrant): void {
-    this.preapproved.set(onceStorageKey(grant), grant);
-  }
-
-  lookupOsvWaiver(
-    guard: string,
-    digest: string,
-    cwd: string,
-    threadId: string,
-    osvWaiverKey: string,
-  ): { readonly key: string; readonly grant: StoredOnceGrant } | null {
-    if (!guard || !digest || !threadId || !osvWaiverKey) return null;
-    this.pruneExpiredOnce();
-    const key = osvWaiverGrantKey(guard, digest, cwd, threadId, osvWaiverKey);
-    const exact = this.preapproved.get(key);
-    return exact && exact.guard === guard && exact.argvSha256 === digest
-      ? { key, grant: exact }
-      : null;
-  }
-
-  revokeOsvWaiversByWorktree(worktree: string): number {
-    const rootPath = worktree ? canonicalCwd(worktree) : "";
-    if (!rootPath) return 0;
-    let removed = 0;
-    for (const [key, grant] of this.preapproved) {
-      if (key.startsWith(OSV_WAIVER_KEY_PREFIX) && isPathWithin(grant.cwd, rootPath)) {
-        this.preapproved.delete(key);
-        removed += 1;
-      }
-    }
-    return removed;
-  }
-
-  lookupJobOnce(
-    guard: string,
-    actionDigest: string,
-    cwd: string,
-    threadId: string,
-    jobId: string,
-  ): { readonly key: string; readonly grant: StoredOnceGrant } | null {
-    if (!threadId || !jobId || !actionDigest) return null;
-    this.pruneExpiredOnce();
-    const key = jobOnceGrantKey(guard, actionDigest, cwd, threadId, jobId);
-    const exact = this.preapproved.get(key);
-    return exact ? { key, grant: exact } : null;
-  }
-
-  lookupOnce(
-    guard: string,
-    digest: string,
-    cwd: string,
-    threadId: string,
-  ): { readonly key: string; readonly grant: StoredOnceGrant } | null {
-    this.pruneExpiredOnce();
-    if (threadId) {
-      const exactKey = onceGrantKey(guard, digest, cwd, threadId);
-      const exact = this.preapproved.get(exactKey);
-      if (exact) return { key: exactKey, grant: exact };
-    }
-    const unscopedKey = onceGrantKey(guard, digest, cwd, "");
-    const unscoped = this.preapproved.get(unscopedKey);
-    if (unscoped) return { key: unscopedKey, grant: unscoped };
-    if (threadId) {
-      const planKey = planOnceGrantKey(guard, digest, cwd, threadId);
-      const planned = this.preapproved.get(planKey);
-      if (planned) return { key: planKey, grant: planned };
-    }
-    return null;
-  }
-
-  deleteOnce(key: string): void {
-    this.preapproved.delete(key);
   }
 
   async lookupBundle(

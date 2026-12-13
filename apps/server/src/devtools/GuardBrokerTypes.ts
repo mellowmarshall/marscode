@@ -26,6 +26,7 @@ import type {
   GuardGrantEventRecord,
   StoredGuardBundleGrant,
 } from "../persistence/GuardGrants.ts";
+import type { PersistedRequestStatus } from "./GuardApprovalStateFile.ts";
 import type { DeployEnvTargetMap } from "./GuardDeployTargets.ts";
 import type { PendingDecision } from "./GuardRequestResolver.ts";
 import type { PeerThreadResolution } from "./GuardPeerIdentity.ts";
@@ -159,6 +160,21 @@ export class GuardRequestStatusCache {
         }
       }
     }
+  }
+
+  restore(entries: ReadonlyArray<PersistedRequestStatus>, nowMs = Date.now()): void {
+    for (const { requestId, status, reason, threadId, atMs } of entries) {
+      if (nowMs - atMs > REQUEST_STATUS_TTL_MS || this.entries.size >= REQUEST_STATUS_MAX) continue;
+      this.entries.set(requestId, { status, reason, threadId, atMs });
+    }
+  }
+
+  listPersistable(nowMs = Date.now()): ReadonlyArray<PersistedRequestStatus> {
+    const out: Array<PersistedRequestStatus> = [];
+    for (const [requestId, entry] of this.entries) {
+      if (nowMs - entry.atMs <= REQUEST_STATUS_TTL_MS) out.push({ requestId, ...entry });
+    }
+    return out;
   }
 
   get(requestId: string, threadId: string): GuardRequestStatusLookup | undefined {

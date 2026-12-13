@@ -135,6 +135,7 @@ export const respondToGuardApproval = Effect.fn("ServerApprovalGuardDecision.res
     readonly trackedGuards: Map<string, TrackedGuardApproval>;
     readonly guardOpenAttempts: Map<string, number>;
     readonly reopenGuardIfStillPending: (guardRequestId: string) => Effect.Effect<void>;
+    readonly expireCard: Effect.Effect<void>;
   }) {
     const { broker, guardRequestId, nativeRequestId, decision, approvedVia, trackedGuards } = input;
     const tracked = trackedGuards.get(guardRequestId);
@@ -149,7 +150,7 @@ export const respondToGuardApproval = Effect.fn("ServerApprovalGuardDecision.res
     if (tracked?.nativeRequestId === nativeRequestId) {
       trackedGuards.delete(guardRequestId);
     }
-    if (!pendingReq) return;
+    if (!pendingReq) return yield* input.expireCard;
 
     const plugins = yield* readApprovalPluginFlags();
     if (!plugins.hostGuards) {
@@ -174,7 +175,7 @@ export const respondToGuardApproval = Effect.fn("ServerApprovalGuardDecision.res
       ...mapped,
       approvedVia,
     });
-    if (!result.found) return;
+    if (!result.found) return yield* input.expireCard;
     if (result.error) {
       yield* input.reopenGuardIfStillPending(guardRequestId);
       return yield* new ServerApprovalActionError({ message: result.error });

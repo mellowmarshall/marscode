@@ -1,11 +1,14 @@
 // oxlint-disable effecttsgo/global-date -- Bounded owner-action wait (`ACTION_REQUIRED`) with expiry, OSV waiver polling, and non-blocking idle detection.
 import { computeOsvWaiverKey } from "@t3tools/guard-protocol/digests";
 
+import type { WireGuardBundle } from "@t3tools/guard-protocol/bundle-inspect";
+
 import { protectedDiffDigest } from "./houseGate.ts";
-import { cancelRequested, updateJob } from "./jobStore.ts";
+import { osvWaiverSummary } from "./houseStagesHelpers.ts";
+import { appendLog, cancelRequested, updateJob } from "./jobStore.ts";
 import type { JobRecord, ShipQueueDeps } from "./types.ts";
 
-/** Default owner approval window when the broker does not return an explicit `expires_at` (4 hours). */
+/** Fallback deadline for a job parked before the broker opened its approval request (4 hours); the queue keeps asking until then, and an opened request uses the broker's own window (5 minutes by default). */
 export const DEFAULT_ACTION_WAIT_MS = 4 * 60 * 60_000;
 /** Grace past the broker's `expires_at` so a last-second approval click never races auto-expiry. */
 export const ACTION_EXPIRY_GRACE_MS = 5_000;
@@ -18,7 +21,7 @@ export type ParkedActionOutcome =
   | { readonly kind: "blocked" }
   | {
       readonly kind: "fail";
-      readonly reason: "action_denied" | "action_expired";
+      readonly reason: "action_denied" | "action_expired" | "unbound";
       readonly detail: string;
     };
 
@@ -124,6 +127,7 @@ export async function checkParkedAction(
   }
 
   let grant;
+  let target: { readonly bundle: WireGuardBundle } | { readonly advisories: ReadonlyArray<string> };
   if (job.action_kind === "osv") {
     const advisories = job.action_osv_advisories ?? [];
     if (
@@ -134,6 +138,7 @@ export async function checkParkedAction(
       clearActionCheckState(job.id);
       return { kind: "approved" };
     }
+    target = { advisories };
     grant = await deps.guard.checkOsvWaiver({
       worktree: job.worktree,
       branch: job.branch,
@@ -153,6 +158,7 @@ export async function checkParkedAction(
       clearActionCheckState(job.id);
       return { kind: "approved" };
     }
+    target = { bundle };
     grant = await deps.guard.check({
       worktree: job.worktree,
       branch: job.branch,
@@ -168,6 +174,10 @@ export async function checkParkedAction(
     clearActionCheckState(job.id);
     return { kind: "approved" };
   }
+  if (grant.requestStatus === "unbound") {
+    clearActionCheckState(job.id);
+    return { kind: "fail", reason: "unbound", detail: UNBOUND_DETAIL };
+  }
   if (grant.requestStatus === "denied") {
     clearActionCheckState(job.id);
     const why = grant.reason ? `: ${grant.reason}` : "";
@@ -176,6 +186,10 @@ export async function checkParkedAction(
       reason: "action_denied",
       detail: `owner denied ${label} approval at ${now}${why}; failing job`,
     };
+  }
+  if (grant.requestStatus === "unknown" || (!job.action_request_id && !expired)) {
+    await askOwnerAgain(deps, job, target);
+    return { kind: "blocked" };
   }
   if (grant.requestStatus === "expired" || expired) {
     clearActionCheckState(job.id);
@@ -187,4 +201,36 @@ export async function checkParkedAction(
     };
   }
   return { kind: "blocked" };
+}
+
+const UNBOUND_DETAIL =
+  "unbound: this job is not bound to a verified agent thread, so the queue cannot ask the owner to approve its protected change. `ship-queue submit` binds a job only when it runs inside a T3 Code agent thread while T3 Code is running. Fix: run `ship-queue submit` again from your agent thread's shell; it prints a warning when the bind fails";
+
+async function askOwnerAgain(
+  deps: ShipQueueDeps,
+  job: JobRecord,
+  target: { readonly bundle: WireGuardBundle } | { readonly advisories: ReadonlyArray<string> },
+): Promise<void> {
+  const base = { worktree: job.worktree, branch: job.branch, jobId: job.id };
+  const asked =
+    "bundle" in target
+      ? await deps.guard.request?.({ ...base, bundle: target.bundle })
+      : await deps.guard.requestOsvWaiver?.({
+          ...base,
+          advisories: target.advisories,
+          summary: osvWaiverSummary(target.advisories),
+        });
+  if (!asked?.ok || !asked.requestId) return;
+  parkJobOnAction(deps, job, {
+    digestChanged: true,
+    actionKind: "bundle" in target ? "bundle" : "osv",
+    ...("advisories" in target ? { osvAdvisories: target.advisories } : {}),
+    requestId: asked.requestId,
+    expiresAt: asked.expiresAt,
+  });
+  appendLog(
+    deps.root,
+    job.id,
+    `the broker had no open approval request for this job, so the queue asked the owner again (request ${asked.requestId})`,
+  );
 }

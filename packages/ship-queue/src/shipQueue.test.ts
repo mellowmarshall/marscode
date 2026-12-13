@@ -636,6 +636,76 @@ describe("ship-queue engine", () => {
     expect(printed).toContain(denied);
   });
 
+  it("asks the owner again when the broker no longer knows the job's approval request", async () => {
+    let approved = false;
+    const asked: string[] = [];
+    const fx = makeFixture();
+    const deps: ShipQueueDeps = {
+      ...fx.deps,
+      guard: {
+        inspect: fx.deps.guard.inspect,
+        check: async ({ requestId }) =>
+          approved
+            ? { ok: true }
+            : requestId === "t3r_before_restart"
+              ? { ok: false, requestStatus: "unknown" }
+              : { ok: false, requestStatus: "pending" },
+        request: async () => {
+          const requestId = asked.length === 0 ? "t3r_before_restart" : "t3r_after_restart";
+          asked.push(requestId);
+          return { ok: true, requestId, expiresAt: iso(300 + asked.length * 30) };
+        },
+      },
+    };
+    const wt = fx.worktree("feat/14-action-unknown", { ".github/workflows/ci.yml": "on: push\n" });
+    const id = await fx.submitOk(wt, "feat/14-action-unknown");
+    registerWatcher(fx.root, id, SELF);
+
+    expect((await runDueWork(deps)).blocked).toEqual([id]);
+    fx.clock.advance(15);
+    expect((await runDueWork(deps)).blocked).toEqual([id]);
+    expect(asked).toEqual(["t3r_before_restart", "t3r_after_restart"]);
+    expect(readJob(fx.root, id)).toMatchObject({
+      state: "waiting",
+      waiting_for: "action",
+      action_request_id: "t3r_after_restart",
+    });
+    expect(readLog(fx.root, id)).toContain(
+      "the queue asked the owner again (request t3r_after_restart)",
+    );
+
+    approved = true;
+    fx.clock.advance(15);
+    expect((await runDueWork(deps)).ended).toEqual([id]);
+    expect(readJob(fx.root, id)).toMatchObject({ state: "done" });
+  });
+
+  it("fails an unbound job fast with reason unbound and tells the agent how to fix it", async () => {
+    const fx = makeFixture();
+    const deps: ShipQueueDeps = {
+      ...fx.deps,
+      guard: {
+        inspect: fx.deps.guard.inspect,
+        check: async () => ({
+          ok: false,
+          reason: "job is not bound to a verified thread",
+          requestStatus: "unbound",
+        }),
+        request: async () => ({ ok: false, reason: "job is not bound to a verified thread" }),
+      },
+    };
+    const wt = fx.worktree("feat/15-action-unbound", { ".github/workflows/ci.yml": "on: push\n" });
+    const id = await fx.submitOk(wt, "feat/15-action-unbound");
+    registerWatcher(fx.root, id, SELF);
+
+    expect((await runDueWork(deps)).blocked).toEqual([id]);
+    fx.clock.advance(15);
+    expect((await runDueWork(deps)).ended).toEqual([id]);
+    expect(readJob(fx.root, id)).toMatchObject({ state: "failed", reason: "unbound" });
+    expect(readLog(fx.root, id)).toContain("run `ship-queue submit` again from your agent thread");
+    expect(readLog(fx.root, id)).toContain("FAILED reason=unbound");
+  });
+
   it("fails the house stage on a secret-scan finding before anything is pushed", async () => {
     const fx = makeFixture();
     const deps: ShipQueueDeps = {

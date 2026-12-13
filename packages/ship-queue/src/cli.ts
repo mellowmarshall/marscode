@@ -372,6 +372,7 @@ export async function runShipQueueCli(
       return 1;
     }
     for (const warning of res.warnings) io.stderr(`ship-queue: warning: ${warning}\n`);
+    let unboundWhy = thread ? "" : "the guard broker could not verify your agent thread";
     if (thread) {
       const bind =
         options.bindJob ?? (async (input) => bindGuardJob({ ...input, env: { ...io.env } }));
@@ -379,10 +380,13 @@ export async function runShipQueueCli(
       const bound = typeof raw === "boolean" ? { ok: raw } : raw;
       if (!bound.ok) {
         const reason = bound.error?.trim() ? ` (${bound.error.trim()})` : "";
-        io.stderr(
-          `ship-queue: warning: the guard broker did not bind this job to your thread${reason}; a protected diff in it cannot use owner approvals\n`,
-        );
+        unboundWhy = `the guard broker did not bind this job to your thread${reason}`;
       }
+    }
+    if (unboundWhy) {
+      io.stderr(
+        `ship-queue: warning: ${unboundWhy}; if the job changes protected files it fails with reason=unbound instead of asking the owner. Cancel it and run ship-queue submit again from your agent thread's shell while T3 Code is running\n`,
+      );
     }
     io.stdout(
       `job=${res.id} log=${jobLogPath(root, res.id)}\n${watcherBlock(res.id, Boolean(res.record.thread_id?.trim()))}\n`,

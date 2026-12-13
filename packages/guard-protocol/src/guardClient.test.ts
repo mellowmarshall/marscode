@@ -417,6 +417,9 @@ describe("guard-protocol Unix socket client & CLI", () => {
       if (req.op === "identify") return { ok: true, thread_id: "thread-abc" };
       if (req.op === "peek") return { ok: true };
       if (req.guard === "bad-no-id") return { ok: true };
+      if (typeof req.guard === "string" && req.guard.startsWith("status-")) {
+        return { ok: false, request_status: req.guard.slice("status-".length) };
+      }
       if (req.guard === "bad-approver") {
         return { ok: true, grant_id: "t3g_1", approved_by: "agent" };
       }
@@ -493,6 +496,23 @@ describe("guard-protocol Unix socket client & CLI", () => {
         });
         expect(bad.ok).toBe(false);
         expect(bad.errCode).toBe("protocol");
+      }
+
+      for (const [status, parsed] of [
+        ["unknown", "unknown"],
+        ["unbound", "unbound"],
+        ["denied", "denied"],
+        ["bogus", undefined],
+      ] as const) {
+        const reply = await checkGuardGrant({
+          guard: `status-${status}`,
+          command: ["cmd"],
+          cwd: NodeOS.tmpdir(),
+          env: testEnv,
+          allowTestOverride: true,
+        });
+        expect(reply.ok).toBe(false);
+        expect(reply.requestStatus).toBe(parsed);
       }
 
       const requested = await requestGuardGrant({

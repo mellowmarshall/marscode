@@ -146,6 +146,10 @@ export async function checkProtectedDiffStage(
   };
 }
 
+export function osvWaiverSummary(advisories: ReadonlyArray<string>): string {
+  return `OSV advisories introduced: ${advisories.slice(0, 6).join(", ")}`;
+}
+
 /**
  * Fallback owner waiver path when `house_osv_scan` finds unwaived introduced CVEs and no
  * `osv-scanner.toml` waiver was authored: parks on `waiting_for: "action"` (`action_kind: "osv"`)
@@ -190,7 +194,7 @@ export async function checkOrRequestOsvWaiver(
       worktree: job.worktree,
       branch: job.branch,
       advisories,
-      summary: `OSV advisories introduced: ${advisories.slice(0, 6).join(", ")}`,
+      summary: osvWaiverSummary(advisories),
       jobId: job.id,
     });
     requestId = asked?.requestId;

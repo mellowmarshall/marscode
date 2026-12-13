@@ -21,6 +21,7 @@ import { bundleKeyOf, type PendingEntry } from "./GuardBrokerTypes.ts";
 import type { GuardDeployAutoStore } from "./GuardDeployAutoStore.ts";
 import { resolveDeployGuardRequest } from "./GuardDeployProtocol.ts";
 import type { GuardGrantStore } from "./GuardGrantStore.ts";
+import { JOB_BINDING_MAX_AGE_MS } from "./GuardJobBindings.ts";
 import { writeAndCloseSocket } from "./GuardSocketFraming.ts";
 import { guardThreadNoticeText, type GuardThreadNotice } from "./GuardThreadNotice.ts";
 
@@ -282,7 +283,7 @@ export function resolveGuardRequest(
       });
       return { found: true };
     }
-    if (!ctx.store.canAddOnceGrant(req.plan?.length ?? 1)) {
+    if (!ctx.store.once.canAdd(req.plan?.length ?? 1)) {
       ctx.finishPending(entry, "denied", {
         ok: false,
         denied: false,
@@ -291,7 +292,7 @@ export function resolveGuardRequest(
       return { found: true };
     }
     if (req.plan) {
-      ctx.store.putPlanGrants({
+      ctx.store.once.putPlan({
         grantId,
         entries: req.plan,
         cwd: req.cwd,
@@ -302,7 +303,7 @@ export function resolveGuardRequest(
       });
     } else if (isOsvWaiver && req.osvAdvisories) {
       const osvWaiverKey = computeOsvWaiverKey(req.osvAdvisories);
-      ctx.store.putOnceGrant({
+      ctx.store.once.put({
         grantId,
         guard: req.guard,
         argvSha256: req.argvSha256,
@@ -321,7 +322,7 @@ export function resolveGuardRequest(
           ? bundleKeyOf(req.guard, req.bundle)
           : req.argvSha256
         : undefined;
-      ctx.store.putOnceGrant({
+      ctx.store.once.put({
         grantId,
         guard: req.guard,
         argvSha256: req.argvSha256,
@@ -331,7 +332,7 @@ export function resolveGuardRequest(
         approvedVia: input.approvedVia,
         threadId: req.threadId,
         ...(req.jobId && actionDigest ? { jobId: req.jobId, actionDigest } : {}),
-        expiresAtMs: Date.now() + ctx.grantTtlMs,
+        expiresAtMs: Date.now() + (req.jobId ? JOB_BINDING_MAX_AGE_MS : ctx.grantTtlMs),
       });
     }
   }

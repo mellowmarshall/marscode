@@ -29,6 +29,8 @@ const MAX_REQUEST_TIMEOUT_MS = 600_000;
 const MAX_RESPONSE_BYTES = 65_536;
 const CTRL_CHAR_RE = /[\x00-\x1f\x7f]/;
 
+export type GuardRequestStatus = "pending" | "denied" | "expired" | "unknown" | "unbound";
+
 export interface GuardGrantReply {
   readonly ok: boolean;
   readonly grantId?: string | undefined;
@@ -40,7 +42,7 @@ export interface GuardGrantReply {
   readonly threadId?: string | undefined;
   readonly requestId?: string | undefined;
   readonly expiresAt?: string | undefined;
-  readonly requestStatus?: "pending" | "denied" | "expired" | undefined;
+  readonly requestStatus?: GuardRequestStatus | undefined;
   readonly queued?: boolean | undefined;
   readonly coalesced?: boolean | undefined;
   readonly alreadyApproved?: boolean | undefined;
@@ -226,7 +228,9 @@ function parseGrantReply(
   const requestStatus =
     data.request_status === "pending" ||
     data.request_status === "denied" ||
-    data.request_status === "expired"
+    data.request_status === "expired" ||
+    data.request_status === "unknown" ||
+    data.request_status === "unbound"
       ? data.request_status
       : undefined;
 
