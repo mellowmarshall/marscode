@@ -1,26 +1,24 @@
-import { CommandId, MessageId, ThreadId } from "@t3tools/contracts";
+import { CommandId, MessageId } from "@t3tools/contracts";
 import { resolveQueueRoot } from "@t3tools/ship-queue/cli";
-import { cancelRequested, hasLiveWatcher, isEnded, readJob } from "@t3tools/ship-queue/jobStore";
-import {
-  isProcessAlive as defaultIsProcessAlive,
-  type ProcessIdentity,
-} from "@t3tools/ship-queue/processIdentity";
+import { cancelRequested, isEnded, readJob } from "@t3tools/ship-queue/jobStore";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import type { GuardThreadNotice } from "./GuardThreadNotice.ts";
+import {
+  isSystemSentinelThread,
+  makeApprovalThreadResolver,
+} from "./ServerApprovalThreadTarget.ts";
 
 export interface GuardThreadNotifierOptions {
   readonly shipQueueRootOverride?: string | undefined;
-  readonly isProcessAlive?: ((identity: ProcessIdentity) => boolean) | undefined;
 }
 
 /**
- * Sends a guard decision into the requesting thread as a server `system` notification, steering
- * directly into an active turn when supported or waking the thread as soon as the turn ends.
- * Suppresses stale/redundant ship-queue notices when a live `ship-queue watch` process is
- * attached, or when the referenced job is missing, cancelled, or already ended for another reason.
+ * Sends a guard decision as a server `system` notification into the thread that showed its
+ * approval card, whether or not a `ship-queue watch` runs. A ship-queue notice is dropped only
+ * when its job is missing, cancelled, or already ended for another reason.
  */
 export const makeGuardThreadNotifier = Effect.fn("GuardThreadNotifier.make")(function* (
   options?: GuardThreadNotifierOptions,
@@ -28,13 +26,11 @@ export const makeGuardThreadNotifier = Effect.fn("GuardThreadNotifier.make")(fun
   const threads = yield* Effect.serviceOption(ThreadManagement.ThreadManagementService);
   if (Option.isNone(threads)) return undefined;
   const queueRoot = options?.shipQueueRootOverride ?? resolveQueueRoot(process.env);
-  const checkAlive = options?.isProcessAlive ?? defaultIsProcessAlive;
+  const resolver = yield* makeApprovalThreadResolver(threads.value);
   const services = yield* Effect.context<never>();
   const runFork = Effect.runForkWith(services);
   const send = Effect.fn("GuardThreadNotifier.send")(function* (notice: GuardThreadNotice) {
-    const threadId = ThreadId.make(notice.threadId);
-    const shell = yield* threads.value.getThreadShell(threadId);
-    if (shell === null || shell.deletedAt !== null) return;
+    if (isSystemSentinelThread(notice.threadId)) return;
     if (notice.jobId) {
       const job = readJob(queueRoot, notice.jobId);
       if (!job) return;
@@ -44,8 +40,11 @@ export const makeGuardThreadNotifier = Effect.fn("GuardThreadNotifier.make")(fun
         ((notice.decision === "denied" && job.reason === "action_denied") ||
           (notice.decision === "expired" && job.reason === "action_expired"));
       if (isEnded(job) && !failedForThisDecision) return;
-      if (hasLiveWatcher(queueRoot, notice.jobId, checkAlive)) return;
     }
+    const threadId = yield* resolver.resolveTargetThread(notice.threadId);
+    if (threadId === null) return;
+    const shell = yield* threads.value.getThreadShell(threadId);
+    if (shell === null || shell.deletedAt !== null) return;
     const id = `guard-decision:${notice.requestId}:${notice.decision}`;
     const outcome =
       notice.decision === "approved"
@@ -77,7 +76,7 @@ export const makeGuardThreadNotifier = Effect.fn("GuardThreadNotifier.make")(fun
       creationSource: "server",
     });
   });
-  return (notice: GuardThreadNotice): void => {
+  return (notice: GuardThreadNotice) =>
     runFork(
       send(notice).pipe(
         Effect.catchCause((cause) =>
@@ -88,5 +87,4 @@ export const makeGuardThreadNotifier = Effect.fn("GuardThreadNotifier.make")(fun
         ),
       ),
     );
-  };
 });

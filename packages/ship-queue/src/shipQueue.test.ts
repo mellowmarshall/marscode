@@ -296,6 +296,23 @@ describe("ship-queue engine", () => {
     expect(fx.markers(id).filter((l) => l.startsWith("WAITING_WATCHER"))).toHaveLength(1);
   });
 
+  it("runs a job bound to a thread to the end with no watch at any stage", async () => {
+    const fx = makeFixture();
+    const wt = fx.worktree("feat/6b-bound", { "d.txt": "d\n" });
+    const res = await submitJob(fx.deps, {
+      worktree: wt,
+      branch: "feat/6b-bound",
+      title: "ship feat/6b-bound",
+      body: "Closes #8\n",
+      identity: { thread: "thread-bound" },
+    });
+    if (!res.ok) throw new Error(`submit refused: ${res.reason}`);
+    fx.clock.advance(120);
+    expect((await runDueWork(fx.deps)).ended).toEqual([res.id]);
+    expect(readJob(fx.root, res.id)).toMatchObject({ state: "done", thread_id: "thread-bound" });
+    expect(readLog(fx.root, res.id)).not.toContain("WAITING_WATCHER");
+  });
+
   it("cancels a queued job now and a held running job at its next phase", async () => {
     const fx = makeFixture();
     const wtA = fx.worktree("feat/7-queued", { "e.txt": "e\n" });
@@ -493,7 +510,10 @@ describe("ship-queue engine", () => {
     fx.clock.advance(15);
     expect((await runDueWork(deps)).ended).toEqual([id]);
     expect(readJob(fx.root, id)?.state).toBe("done");
-    expect(readLog(fx.root, id)).toContain("owner approval landed");
+    const approved = fx.markers(id).filter((l) => l.startsWith(`ACTION_APPROVED job=${id} `));
+    expect(approved).toHaveLength(1);
+    expect(approved[0]).toMatch(/kind=bundle at=\S+: resuming$/);
+    expect(new MarkerTail(jobLogPath(fx.root, id)).poll()).toContain(approved[0]);
     expect(checks.every((c) => c.jobId === id)).toBe(true);
     // Only the house pass consumes; the parked re-checks are read-only.
     expect(checks.map((c) => c.consume)).toEqual([true, false, false, true]);
@@ -572,7 +592,7 @@ describe("ship-queue engine", () => {
           return {
             ok: false,
             requestStatus: status,
-            ...(status === "denied" ? { reason: "not approved" } : {}),
+            ...(status === "denied" ? { reason: "not approved:\nrisky" } : {}),
           };
         },
         request: async () => ({
@@ -598,8 +618,22 @@ describe("ship-queue engine", () => {
       reason: "action_denied",
     });
     expect(seenRequestIds).toContain("t3r_deny_test");
-    expect(readLog(fx.root, id)).toContain("owner denied protected diff approval");
+    const denied = `ACTION_DENIED job=${id} reason=not approved: risky`;
+    expect(fx.markers(id)).toContain(denied);
     expect(readLog(fx.root, id)).toContain("FAILED reason=action_denied");
+    const printed: string[] = [];
+    expect(
+      await watchJob({
+        root: fx.root,
+        id,
+        self: SELF,
+        clock: fx.clock,
+        quietMs: 300_000,
+        write: (l) => printed.push(l),
+        waitForChange: async () => {},
+      }),
+    ).toBe(WATCH_EXIT.failed);
+    expect(printed).toContain(denied);
   });
 
   it("fails the house stage on a secret-scan finding before anything is pushed", async () => {

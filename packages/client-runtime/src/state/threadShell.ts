@@ -14,7 +14,6 @@ import {
   isProviderNativeSubagentThread,
   type OrchestrationV2ThreadShell,
 } from "@t3tools/contracts";
-import { backgroundWorkNeedsUserAction } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as DateTime from "effect/DateTime";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { sameData } from "./sameData.ts";
@@ -160,10 +159,6 @@ const requestOf = (thread: OrchestrationV2ThreadShell): PendingSubagentRequest |
   return kind === "user_input" && !isPendingSecretRequest(thread) ? "user_input" : "approval";
 };
 
-// A wait only the user can end has no card and outlives the child's run; its end wakes the child.
-const waitsOnUser = (thread: OrchestrationV2ThreadShell) =>
-  backgroundWorkNeedsUserAction(thread.pendingBackgroundTasks ?? []);
-
 /** Provider-native
     subagents ask on their parent, so they are skipped. */
 export function subagentRequest(thread: OrchestrationV2ThreadShell): PendingSubagentRequest | null {
@@ -173,13 +168,10 @@ export function subagentRequest(thread: OrchestrationV2ThreadShell): PendingSuba
   ) {
     return null;
   }
-  return (
-    (isChildRunLive(thread) ? requestOf(thread) : null) ??
-    (waitsOnUser(thread) ? "user_input" : null)
-  );
+  return isChildRunLive(thread) ? requestOf(thread) : null;
 }
 
-/** A user-only card or wait keeps its mark through roll-ups; clients see it as user_input. */
+/** A user-only card keeps its mark through roll-ups; clients see it as user_input. */
 type RolledUpRequest = PendingSubagentRequest | "user_only_input";
 
 const REQUEST_RANK = { user_input: 0, user_only_input: 1, approval: 2 } as const;
@@ -205,15 +197,14 @@ const rolledUpRequest = (
   thread: OrchestrationV2ThreadShell,
   request: PendingSubagentRequest | null,
 ): RolledUpRequest | null =>
-  request === "user_input" &&
-  (thread.pendingRuntimeRequest?.userOnly === true || waitsOnUser(thread))
+  request === "user_input" && thread.pendingRuntimeRequest?.userOnly === true
     ? "user_only_input"
     : request;
 
 /** A side chat asks its user directly, so questions roll up to the parent as well as approvals. */
 function sideChatRequest(thread: OrchestrationV2ThreadShell): PendingSubagentRequest | null {
   if (thread.lineage.sideChat !== true) return null;
-  return requestOf(thread) ?? (waitsOnUser(thread) ? "user_input" : null);
+  return requestOf(thread);
 }
 
 const asksParent = (thread: OrchestrationV2ThreadShell) =>

@@ -137,9 +137,11 @@ function stageOf(logText: string): string {
   return stage;
 }
 
-function watcherBlock(id: string): string {
+function watcherBlock(id: string, bound: boolean): string {
   return [
-    "Arm the watcher now, before anything else: the job does not start without one.",
+    bound
+      ? "The job is bound to your thread, so it runs without a watch: T3 tells your thread when the owner decides and when the job ends. To follow it anyway:"
+      : "Arm the watcher now, before anything else: the job does not start without one.",
     `  ship-queue watch ${id}`,
     "The watch prints each marker as it lands and exits on DONE job= (0) or FAILED reason= (1).",
     "It exits 2 on QUIET job= (the job keeps running; look, then re-arm or cancel), 3 on",
@@ -382,7 +384,9 @@ export async function runShipQueueCli(
         );
       }
     }
-    io.stdout(`job=${res.id} log=${jobLogPath(root, res.id)}\n${watcherBlock(res.id)}\n`);
+    io.stdout(
+      `job=${res.id} log=${jobLogPath(root, res.id)}\n${watcherBlock(res.id, Boolean(res.record.thread_id?.trim()))}\n`,
+    );
     if (!rest.includes("--no-start")) io.stdout(`${startWorker(root, res.id)}\n`);
     return 0;
   }

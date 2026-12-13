@@ -11737,7 +11737,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         }
       });
       const marks = (tasks: ReadonlyArray<OrchestrationV2PendingBackgroundTask>) =>
-        tasks.map((task) => [task.taskId, task.awaited === true, task.needsUserAction === true]);
+        tasks.map((task) => [task.taskId, task.awaited === true]);
 
       yield* harness.runtime.startTurn(
         makeClaudeTestTurnInput({
@@ -11759,14 +11759,13 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         providerThread: harness.providerThread,
         taskIds: [WAKE_TASK_ID, "already-finished"],
         awaited: true,
-        needsUserAction: true,
       });
       assert.deepStrictEqual(marked.matched, [WAKE_TASK_ID]);
       assert.deepStrictEqual(
         marks(yield* nextRoster((tasks) => tasks.some((task) => task.awaited === true))),
         [
-          [WAKE_TASK_ID, true, true],
-          ["dev-server", false, false],
+          [WAKE_TASK_ID, true],
+          ["dev-server", false],
         ],
       );
       // A replacing level rebuilds every entry; the mark must survive it.
@@ -11777,58 +11776,36 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       assert.deepStrictEqual(
         marks(yield* nextRoster((tasks) => tasks[0]?.taskId === "dev-server")),
         [
-          ["dev-server", false, false],
-          [WAKE_TASK_ID, true, true],
+          ["dev-server", false],
+          [WAKE_TASK_ID, true],
         ],
       );
-      // Off the live roster, it still holds for its wake but no longer asks the user to act.
-      yield* Queue.offer(
-        harness.sdkMessages,
-        roster(["dev-server"], "00000000-0000-4000-8000-000000000305"),
-      );
-      assert.deepStrictEqual(marks(yield* nextRoster((tasks) => tasks.length === 2)), [
-        ["dev-server", false, false],
-        [WAKE_TASK_ID, true, false],
-      ]);
 
       // Once the task ends, a reused id starts unmarked.
       yield* Queue.offer(
         harness.sdkMessages,
         claudeSdkFrame({ ...wakeNotification, uuid: "00000000-0000-4000-8000-000000000303" }),
       );
+      yield* nextRoster((tasks) => tasks.length === 1);
       yield* Queue.offer(
         harness.sdkMessages,
         roster(["dev-server", WAKE_TASK_ID], "00000000-0000-4000-8000-000000000304"),
       );
       assert.deepStrictEqual(marks(yield* nextRoster((tasks) => tasks.length === 2)), [
-        ["dev-server", false, false],
-        [WAKE_TASK_ID, false, false],
+        ["dev-server", false],
+        [WAKE_TASK_ID, false],
       ]);
 
       yield* awaitBackgroundTasks({
         providerThread: harness.providerThread,
         taskIds: ["dev-server"],
         awaited: true,
-        needsUserAction: true,
-      });
-      yield* nextRoster((tasks) => tasks.some((task) => task.needsUserAction === true));
-      // A plain mark replaces the last one, so the task keeps waiting without asking the user.
-      yield* awaitBackgroundTasks({
-        providerThread: harness.providerThread,
-        taskIds: ["dev-server"],
-        awaited: true,
       });
       assert.deepStrictEqual(
-        marks(
-          yield* nextRoster(
-            (tasks) =>
-              tasks.some((task) => task.awaited === true) &&
-              !tasks.some((task) => task.needsUserAction === true),
-          ),
-        ),
+        marks(yield* nextRoster((tasks) => tasks.some((task) => task.awaited === true))),
         [
-          ["dev-server", true, false],
-          [WAKE_TASK_ID, false, false],
+          ["dev-server", true],
+          [WAKE_TASK_ID, false],
         ],
       );
       const released = yield* awaitBackgroundTasks({
@@ -11840,8 +11817,8 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       assert.deepStrictEqual(
         marks(yield* nextRoster((tasks) => !tasks.some((task) => task.awaited === true))),
         [
-          ["dev-server", false, false],
-          [WAKE_TASK_ID, false, false],
+          ["dev-server", false],
+          [WAKE_TASK_ID, false],
         ],
       );
       const guessed = yield* awaitBackgroundTasks({
