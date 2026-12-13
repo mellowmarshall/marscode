@@ -46,6 +46,10 @@ import {
   workEntryIsFoldableTrailingActivity,
 } from "@t3tools/client-runtime/work-log/presentation";
 import {
+  workEntriesMrpSummary,
+  type MrpTimelineTarget,
+} from "../../plugins/mrp/mrpTimelineCommand";
+import {
   deriveRevertTurnCountByUserMessageId,
   isStreamingMessageTextUpdate,
   isStreamingTurnItemTextUpdate,
@@ -635,6 +639,14 @@ type MessagesTimelineRowContent =
       images: ReadonlyArray<ViewedImage>;
     }
   | {
+      /** MRP training commands in the tool group above, shown as live inline run cards. */
+      kind: "mrp-widget";
+      id: string;
+      createdAt: string;
+      targets: ReadonlyArray<MrpTimelineTarget>;
+      isLiveTurn: boolean;
+    }
+  | {
       kind: "turn-fold";
       deferredWorkItemIds?: ReadonlyArray<string>;
       id: string;
@@ -765,6 +777,26 @@ function viewedImagesRows(
   return images.length === 0
     ? []
     : [{ kind: "viewed-images", id: `${groupId}:viewed-images`, createdAt, images }];
+}
+
+function mrpWidgetRows(
+  fallbackGroupId: string,
+  createdAt: string,
+  groupedEntries: ReadonlyArray<WorkLogEntry>,
+  isLiveTurn: boolean,
+): Array<Extract<MessagesTimelineRow, { kind: "mrp-widget" }>> {
+  const { firstEntryId, targets } = workEntriesMrpSummary(groupedEntries);
+  return targets.length === 0
+    ? []
+    : [
+        {
+          kind: "mrp-widget",
+          id: firstEntryId ? `mrp-widget:${firstEntryId}` : `${fallbackGroupId}:mrp-widget`,
+          createdAt,
+          targets,
+          isLiveTurn,
+        },
+      ];
 }
 
 export function resolveAssistantMessageCopyState({
@@ -2211,6 +2243,14 @@ export function deriveMessagesTimelineRows(
         activeWorkRow.groupedEntries,
       ),
     );
+    nextRows.push(
+      ...mrpWidgetRows(
+        activeWorkRow.groupId,
+        activeWorkRow.createdAt,
+        activeWorkRow.groupedEntries,
+        true,
+      ),
+    );
   };
 
   for (let index = 0; index < timelineEntries.length; index += 1) {
@@ -2252,6 +2292,15 @@ export function deriveMessagesTimelineRows(
         label: turnFold.label,
         expanded,
       });
+      if (!expanded) {
+        const foldedWork = [...turnFold.hiddenEntryIds].flatMap((entryId) => {
+          const entry = timelineEntryById.get(entryId);
+          return entry?.kind === "work" ? [entry.entry] : [];
+        });
+        nextRows.push(
+          ...mrpWidgetRows(`turn-fold:${turnFold.runId}`, turnFold.createdAt, foldedWork, false),
+        );
+      }
     }
 
     // A stopped compaction's own divider already says it stopped.
@@ -2515,6 +2564,14 @@ export function deriveMessagesTimelineRows(
             visibleGroupedEntries,
           ),
         );
+        nextRows.push(
+          ...mrpWidgetRows(
+            workGroupId(timelineEntry.id),
+            timelineEntry.createdAt,
+            visibleGroupedEntries,
+            unsettledRunId !== null && timelineEntry.entry.runId === unsettledRunId,
+          ),
+        );
       }
       index = cursor - 1;
       continue;
@@ -2746,6 +2803,7 @@ export function deriveMessagesTimelineRows(
         nextRows.push(expandedWorkGroupRow(groupId, failedGroupAnchor.createdAt, groupedEntries));
       }
       nextRows.push(...viewedImagesRows(groupId, failedGroupAnchor.createdAt, groupedEntries));
+      nextRows.push(...mrpWidgetRows(groupId, failedGroupAnchor.createdAt, groupedEntries, true));
     } else {
       const waitingOn =
         unsettledRunId === null
@@ -3180,6 +3238,21 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
         a.images.every(
           (image, index) =>
             image.path === bv.images[index]?.path && image.pending === bv.images[index]?.pending,
+        )
+      );
+    }
+
+    case "mrp-widget": {
+      const bw = b as typeof a;
+      return (
+        a.createdAt === bw.createdAt &&
+        a.isLiveTurn === bw.isLiveTurn &&
+        a.targets.length === bw.targets.length &&
+        a.targets.every(
+          (target, index) =>
+            target.verb === bw.targets[index]?.verb &&
+            target.runHint === bw.targets[index]?.runHint &&
+            target.cardHint === bw.targets[index]?.cardHint,
         )
       );
     }

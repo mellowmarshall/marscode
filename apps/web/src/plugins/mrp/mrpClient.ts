@@ -8,6 +8,7 @@ import {
   resolveDevtoolsStreamAccessAsync,
   type DevtoolsFetchResult,
 } from "../../devtools/devtoolsClient";
+import { appendCapped } from "./mrpChartMath";
 import type {
   MrpMetricsAppendEvent,
   MrpRunCardsResponse,
@@ -64,6 +65,8 @@ export interface MrpClient {
   ) => Promise<DevtoolsFetchResult<MrpWorkspaceCardsResponse>>;
   readonly subscribeRunEvents: (runId: string, handlers: MrpRunEventHandlers) => () => void;
   readonly subscribeRunsEvents: (handlers: MrpRunsEventHandlers) => () => void;
+  /** Open subscriptions across the shared runs stream and every per-run stream. */
+  readonly activeSubscriptions: () => number;
 }
 
 function parseData<T>(ev: Event): T | null {
@@ -143,6 +146,28 @@ function openMrpEventSource(
   };
 }
 
+interface RunChannel {
+  readonly subscribers: Set<MrpRunEventHandlers>;
+  close: () => void;
+  snapshot: MrpRunMetricsResponse | null;
+  missing: boolean;
+  live: boolean;
+}
+
+function accumulateAppend(
+  snapshot: MrpRunMetricsResponse | null,
+  event: MrpMetricsAppendEvent,
+): MrpRunMetricsResponse | null {
+  if (snapshot === null) return null;
+  return {
+    ...snapshot,
+    run: event.run,
+    points: appendCapped(snapshot.points, event.points),
+    metricKeys: event.metricKeys,
+    totalRows: event.totalRows,
+  };
+}
+
 export function createMrpClient(
   transport: MrpTransport,
   workspace: string | null = null,
@@ -189,6 +214,70 @@ export function createMrpClient(
     };
   };
 
+  // Reference-count each run's SSE stream so inline timeline widgets and the panel share one stream.
+  const runChannels = new Map<string, RunChannel>();
+
+  const subscribeRunEvents = (runId: string, handlers: MrpRunEventHandlers): (() => void) => {
+    let channel = runChannels.get(runId);
+    if (channel) {
+      if (channel.snapshot) handlers.onSnapshot(channel.snapshot, false);
+      else if (channel.missing) handlers.onMissing?.();
+      handlers.onConnectionChange?.(channel.live);
+    } else {
+      const created: RunChannel = {
+        subscribers: new Set(),
+        close: () => undefined,
+        snapshot: null,
+        missing: false,
+        live: false,
+      };
+      channel = created;
+      runChannels.set(runId, created);
+      const onSnapshot = (snap: MrpRunMetricsResponse, reset: boolean) => {
+        created.snapshot = snap;
+        created.missing = false;
+        for (const sub of created.subscribers) sub.onSnapshot(snap, reset);
+      };
+      created.close = openMrpEventSource(
+        transport,
+        { ...scope, runId },
+        (es) => {
+          es.addEventListener("snapshot", (ev) => {
+            const data = parseData<MrpRunMetricsResponse>(ev);
+            if (data) onSnapshot(data, false);
+          });
+          es.addEventListener("run_reset", (ev) => {
+            const data = parseData<MrpRunMetricsResponse>(ev);
+            if (data) onSnapshot(data, true);
+          });
+          es.addEventListener("metrics_append", (ev) => {
+            const data = parseData<MrpMetricsAppendEvent>(ev);
+            if (!data) return;
+            created.snapshot = accumulateAppend(created.snapshot, data);
+            created.missing = false;
+            for (const sub of created.subscribers) sub.onAppend(data);
+          });
+          es.addEventListener("run_missing", () => {
+            created.missing = true;
+            for (const sub of created.subscribers) sub.onMissing?.();
+          });
+        },
+        (live) => {
+          created.live = live;
+          for (const sub of created.subscribers) sub.onConnectionChange?.(live);
+        },
+      );
+    }
+    const active = channel;
+    active.subscribers.add(handlers);
+    return () => {
+      active.subscribers.delete(handlers);
+      if (active.subscribers.size > 0 || runChannels.get(runId) !== active) return;
+      active.close();
+      runChannels.delete(runId);
+    };
+  };
+
   return {
     workspace,
     fetchRuns: (signal) =>
@@ -202,28 +291,13 @@ export function createMrpClient(
       transport.fetchJson<MrpRunCardsResponse>(runPath(runId, "cards"), { query: scope, signal }),
     fetchWorkspaceCards: (signal) =>
       transport.fetchJson<MrpWorkspaceCardsResponse>("/mrp/cards", { query: scope, signal }),
-    subscribeRunEvents: (runId, handlers) =>
-      openMrpEventSource(
-        transport,
-        { ...scope, runId },
-        (es) => {
-          es.addEventListener("snapshot", (ev) => {
-            const data = parseData<MrpRunMetricsResponse>(ev);
-            if (data) handlers.onSnapshot(data, false);
-          });
-          es.addEventListener("run_reset", (ev) => {
-            const data = parseData<MrpRunMetricsResponse>(ev);
-            if (data) handlers.onSnapshot(data, true);
-          });
-          es.addEventListener("metrics_append", (ev) => {
-            const data = parseData<MrpMetricsAppendEvent>(ev);
-            if (data) handlers.onAppend(data);
-          });
-          es.addEventListener("run_missing", () => handlers.onMissing?.());
-        },
-        handlers.onConnectionChange,
-      ),
+    subscribeRunEvents,
     subscribeRunsEvents,
+    activeSubscriptions: () => {
+      let count = runsSubscribers.size;
+      for (const channel of runChannels.values()) count += channel.subscribers.size;
+      return count;
+    },
   };
 }
 
@@ -245,6 +319,12 @@ function environmentTransport(environmentId: EnvironmentId): MrpTransport {
 const environmentClients = new Map<string, MrpClient>();
 const MAX_CACHED_CLIENTS = 64;
 
+function evictIdleClients(): void {
+  for (const [key, cached] of environmentClients) {
+    if (cached.activeSubscriptions() === 0) environmentClients.delete(key);
+  }
+}
+
 /** Returns a stable MRP client bound to one environment's devtools auth and optional thread workspace. */
 export function environmentMrpClient(
   environmentId: EnvironmentId,
@@ -253,7 +333,7 @@ export function environmentMrpClient(
   const key = `${environmentId}\0${workspace ?? ""}`;
   let client = environmentClients.get(key);
   if (!client) {
-    if (environmentClients.size >= MAX_CACHED_CLIENTS) environmentClients.clear();
+    if (environmentClients.size >= MAX_CACHED_CLIENTS) evictIdleClients();
     client = createMrpClient(environmentTransport(environmentId), workspace);
     environmentClients.set(key, client);
   }

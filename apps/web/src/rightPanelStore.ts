@@ -1203,13 +1203,15 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
         set((state) =>
           userAction(state, scopedThreadKey(ref), (current) => {
             const existing = current.surfaces.find((entry) => entry.kind === "mrp");
-            const prevSeq = existing?.kind === "mrp" ? (existing.requestSeq ?? 0) : 0;
+            const prevSeq = existing?.kind === "mrp" ? existing.requestSeq : undefined;
             const base = mrpSurface({
               ...(existing?.kind === "mrp" ? existing : {}),
               ...target,
             });
+            const retarget = target?.runId !== undefined || target?.tab !== undefined;
+            const requestSeq = retarget ? (prevSeq ?? 0) + 1 : prevSeq;
             const surface: RightPanelSurface =
-              base.kind === "mrp" ? { ...base, requestSeq: prevSeq + 1 } : base;
+              base.kind === "mrp" && requestSeq !== undefined ? { ...base, requestSeq } : base;
             const next = upsertSurface(current, surface);
             return {
               ...next,
