@@ -1,9 +1,10 @@
-/** Fullscreen Fleet Console workspace (`Machines | Reaper & Sweep | Guard Audit | Exceptions`), code-split from root. */
-import { lazy, startTransition, Suspense, useEffect, useState } from "react";
+/** Fullscreen Fleet Console workspace (`Machines | Reaper & Sweep | Guard Audit | Exceptions | Training`), code-split from root. */
+import { startTransition, useEffect, useState } from "react";
 import type { EnvironmentId } from "@t3tools/contracts";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import { T, useGT } from "gt-react";
 import {
+  ChartLineIcon,
   HardDriveIcon,
   RefreshCwIcon,
   ServerIcon,
@@ -17,7 +18,6 @@ import "./fleetDeck.css";
 import { WorkspacePageHeader } from "../components/WorkspacePageHeader";
 import { Button } from "../components/ui/button";
 import { SidebarInset } from "../components/ui/sidebar";
-import { Skeleton } from "../components/ui/skeleton";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
 import { isElectron } from "../env";
 import { useIsPluginEnabled } from "../plugins/usePlugin";
@@ -28,6 +28,7 @@ import {
 } from "../state/environments";
 import { mergeFleetHosts } from "./devdeckTypes";
 import { DevtoolsErrorBoundary } from "./DevtoolsErrorBoundary";
+import { FleetConsoleSectionBody } from "./FleetConsoleSectionBody";
 import {
   closeFleetConsole,
   setConsoleHost,
@@ -41,46 +42,18 @@ import { FleetIcon } from "./FleetIcon";
 import { useGuardAuditSummary } from "./guardAuditCache";
 import { useFleetHostJobs } from "./useFleetHostJobs";
 
-const LazyFleetMachinesView = lazy(() =>
-  import("./FleetMachinesView").then((m) => ({ default: m.FleetMachinesView })),
-);
-const LazyFleetReaperTab = lazy(() =>
-  import("./FleetReaperTab").then((m) => ({ default: m.FleetReaperTab })),
-);
-const LazyFleetGuardAuditTab = lazy(() =>
-  import("./FleetGuardAuditTab").then((m) => ({ default: m.FleetGuardAuditTab })),
-);
-const LazyFleetExceptionsTab = lazy(() =>
-  import("./FleetExceptionsTab").then((m) => ({ default: m.FleetExceptionsTab })),
-);
-
 const OPEN_OVERLAY_SELECTOR =
   "[role='menu'], [data-slot='menu-popup'], [data-slot='popover-popup'], [data-slot='dialog-popup'], [role='dialog'], [role='alertdialog'], [data-slot='select-popup']";
-
-function FleetTabSkeleton() {
-  return (
-    <div className="space-y-4 p-4">
-      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-        <Skeleton className="h-14" />
-        <Skeleton className="h-14" />
-        <Skeleton className="h-14" />
-        <Skeleton className="h-14" />
-      </div>
-      <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
-        <Skeleton className="h-56" />
-        <Skeleton className="h-56" />
-      </div>
-    </div>
-  );
-}
 
 function FleetConsoleBody({ environmentId }: { readonly environmentId: EnvironmentId }) {
   const gt = useGT();
   const navigate = useNavigate();
   const hostGuardsEnabled = useIsPluginEnabled("hostGuards", environmentId);
+  const mrpEnabled = useIsPluginEnabled("mrp", environmentId);
   const rawSection = useDevtoolsSelector((s) => s.consoleSection);
   const section: FleetConsoleSection =
-    (rawSection === "audit" || rawSection === "exceptions") && !hostGuardsEnabled
+    ((rawSection === "audit" || rawSection === "exceptions") && !hostGuardsEnabled) ||
+    (rawSection === "training" && !mrpEnabled)
       ? "machines"
       : rawSection;
   const selectedHostId = useDevtoolsSelector((s) => s.selectedHost);
@@ -196,6 +169,7 @@ function FleetConsoleBody({ environmentId }: { readonly environmentId: Environme
           },
         ]
       : []),
+    ...(mrpEnabled ? [{ id: "training" as const, label: gt`Training`, icon: ChartLineIcon }] : []),
   ];
 
   return (
@@ -317,66 +291,22 @@ function FleetConsoleBody({ environmentId }: { readonly environmentId: Environme
         </div>
       </WorkspacePageHeader>
 
-      {section === "reaper" ? (
-        <div className="min-h-0 flex-1 overflow-y-auto">
-          <DevtoolsErrorBoundary panelName="Reaper & Sweep" resetKeys={[environmentId, section]}>
-            <Suspense fallback={<FleetTabSkeleton />}>
-              <LazyFleetReaperTab
-                environmentId={environmentId}
-                localHostName={panels?.host?.name ?? capsState.capabilities?.host ?? "local"}
-                selectedHostName={selectedHost?.shortName ?? null}
-                isSelectedHostLocal={selectedHost ? selectedHost.isLocal : true}
-                mergedWorktreesCount={panels?.worktrees?.merged ?? 0}
-                onFeedback={setFeedback}
-              />
-            </Suspense>
-          </DevtoolsErrorBoundary>
-        </div>
-      ) : section === "audit" ? (
-        <div className="min-h-0 flex-1 overflow-y-auto">
-          <DevtoolsErrorBoundary panelName="Guard Audit" resetKeys={[environmentId, section]}>
-            <Suspense fallback={<FleetTabSkeleton />}>
-              <LazyFleetGuardAuditTab
-                environmentId={environmentId}
-                refreshNonce={auditRefreshNonce}
-                onFeedback={setFeedback}
-                onStatsLoaded={setAuditStats}
-              />
-            </Suspense>
-          </DevtoolsErrorBoundary>
-        </div>
-      ) : section === "exceptions" ? (
-        <div className="min-h-0 flex-1 overflow-y-auto">
-          <DevtoolsErrorBoundary panelName="Exceptions" resetKeys={[environmentId, section]}>
-            <Suspense fallback={<FleetTabSkeleton />}>
-              <LazyFleetExceptionsTab
-                environmentId={environmentId}
-                refreshNonce={auditRefreshNonce}
-                onFeedback={setFeedback}
-              />
-            </Suspense>
-          </DevtoolsErrorBoundary>
-        </div>
-      ) : (
-        <DevtoolsErrorBoundary
-          panelName="Fleet Machines"
-          resetKeys={[environmentId, selectedHost?.id ?? null]}
-        >
-          <Suspense fallback={<FleetTabSkeleton />}>
-            <LazyFleetMachinesView
-              environmentId={environmentId}
-              hosts={mergedHosts}
-              selectedHost={selectedHost}
-              hostJobs={hostJobs}
-              jobTargets={jobTargets}
-              selectedJobId={selectedJobId}
-              devdeckStatus={devdeckState.status}
-              devdeckError={devdeckState.error}
-              onFeedback={setFeedback}
-            />
-          </Suspense>
-        </DevtoolsErrorBoundary>
-      )}
+      <FleetConsoleSectionBody
+        section={section}
+        environmentId={environmentId}
+        localHostName={panels?.host?.name ?? capsState.capabilities?.host ?? "local"}
+        mergedHosts={mergedHosts}
+        selectedHost={selectedHost}
+        hostJobs={hostJobs}
+        jobTargets={jobTargets}
+        selectedJobId={selectedJobId}
+        devdeckStatus={devdeckState.status}
+        devdeckError={devdeckState.error}
+        mergedWorktreesCount={panels?.worktrees?.merged ?? 0}
+        auditRefreshNonce={auditRefreshNonce}
+        onFeedback={setFeedback}
+        onAuditStatsLoaded={setAuditStats}
+      />
     </div>
   );
 }

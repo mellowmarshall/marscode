@@ -1,10 +1,17 @@
 import type { PluginId } from "@t3tools/contracts";
 import { msg } from "gt-react";
-import { ActivityIcon, ClipboardCheckIcon, RocketIcon, ShieldAlertIcon } from "lucide-react";
+import {
+  ActivityIcon,
+  ChartLineIcon,
+  ClipboardCheckIcon,
+  RocketIcon,
+  ShieldAlertIcon,
+} from "lucide-react";
 import type { ComponentType } from "react";
 
 import { CernoSettings } from "./cerno/CernoSettings";
 import { HostGuardsSettings } from "./hostGuards/HostGuardsSettings";
+import { MrpSettings } from "./mrp/MrpSettings";
 import { PlaybookSettings } from "./playbook/PlaybookSettings";
 import { ShipQueueSettings } from "./shipQueue/ShipQueueSettings";
 
@@ -50,5 +57,14 @@ export const PLUGIN_REGISTRY: ReadonlyArray<PluginDefinition> = [
     ),
     icon: ShieldAlertIcon,
     Settings: HostGuardsSettings,
+  },
+  {
+    id: "mrp",
+    label: msg("MRP Training"),
+    description: msg(
+      "Live training run graphs from metrics.jsonl: loss, learning rate, throughput, and memory in the Fleet Console Training tab.",
+    ),
+    icon: ChartLineIcon,
+    Settings: MrpSettings,
   },
 ];

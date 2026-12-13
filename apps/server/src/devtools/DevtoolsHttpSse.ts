@@ -30,6 +30,7 @@ import { isAllowedFleetPath } from "./fleet/FleetRoutePolicy.ts";
 import type { NativeFleetService } from "./fleet/NativeFleetService.ts";
 import type { GuardGrantBroker } from "./GuardGrantBroker.ts";
 import type * as JobRegistry from "./jobs/JobRegistry.ts";
+import { MRP_EVENTS_PATH, resolveMrpEventStream } from "./mrp/DevtoolsMrpRoutes.ts";
 import { createShipQueueEventStream } from "./ShipQueueEventStream.ts";
 
 function buildDevdeckEventPath(incoming: URLSearchParams): string {
@@ -48,7 +49,8 @@ export function isDevtoolsSseRoute(method: string, subPath: string): boolean {
     (subPath === "/events" ||
       subPath === "/devdeck/events" ||
       subPath === "/ship-queue/events" ||
-      subPath === "/jobs/events")
+      subPath === "/jobs/events" ||
+      subPath === MRP_EVENTS_PATH)
   );
 }
 
@@ -61,6 +63,7 @@ export const handleDevtoolsSseRoute = Effect.fn("DevtoolsHttpSse.handle")(functi
   readonly nativeFleet?: NativeFleetService | undefined;
   readonly shipQueueGate?: PluginStreamAbortGate | undefined;
   readonly hostGuardsGate?: PluginStreamAbortGate | undefined;
+  readonly mrpGate?: PluginStreamAbortGate | undefined;
 }) {
   const {
     subPath,
@@ -71,6 +74,7 @@ export const handleDevtoolsSseRoute = Effect.fn("DevtoolsHttpSse.handle")(functi
     nativeFleet,
     shipQueueGate,
     hostGuardsGate,
+    mrpGate,
   } = input;
 
   if (subPath === "/events") {
@@ -127,7 +131,9 @@ export const handleDevtoolsSseRoute = Effect.fn("DevtoolsHttpSse.handle")(functi
   }
 
   const primaryScope =
-    subPath === "/devdeck/events" ? AuthDiagnosticsReadScope : AuthOrchestrationReadScope;
+    subPath === "/devdeck/events" || subPath === MRP_EVENTS_PATH
+      ? AuthDiagnosticsReadScope
+      : AuthOrchestrationReadScope;
   const session = yield* authenticateMediaRequest(primaryScope);
   const sessions = yield* SessionStore.SessionStore;
   const invalidated = sessions.awaitInvalidation(session.sessionId).pipe(
@@ -159,6 +165,19 @@ export const handleDevtoolsSseRoute = Effect.fn("DevtoolsHttpSse.handle")(functi
       sseLimiter.jobs,
       (signal) => jobRegistry.createEventsStream(signal, { includeCmdline }),
       invalidated,
+    );
+  }
+
+  if (subPath === MRP_EVENTS_PATH) {
+    const disabledMrp = yield* checkDevtoolsPluginRoute(subPath);
+    if (disabledMrp !== null) return disabledMrp;
+    const resolved = yield* resolveMrpEventStream(url);
+    if (!resolved.ok) return resolved.response;
+    return webStreamToSseResponse(
+      sseLimiter.mrp,
+      (signal) => resolved.makeStream(mrpGate ? mrpGate.combineSignal(signal) : signal),
+      invalidated,
+      true,
     );
   }
 

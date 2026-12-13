@@ -231,11 +231,14 @@ describe("plugin nav and search gating", () => {
         playbook: true,
         shipQueue: true,
         hostGuards: false,
+        mrp: false,
       },
     });
     const ids = items.map((item) => item.id);
     expect(ids).toContain("plugin-cerno");
     expect(ids).toContain("plugin-hostGuards");
+    expect(ids).toContain("plugin-mrp");
+    expect(ids).not.toContain("plugin-mrp-run-roots");
     expect(ids).toContain("security-active-grants");
     expect(ids).not.toContain("plugin-cerno-track-live");
     expect(ids).not.toContain("plugin-cerno-keep-sessions");
