@@ -3,6 +3,7 @@
  * the repository's planner says which checks it selects for one. `playbook check` reads the
  * selections from the `ci` receipt's `probes[]`; `playbook ci-probes` runs the planner.
  */
+import { forbidsCheck } from "./ciPathInputs.ts";
 import { isRecord } from "./strictJson.ts";
 
 export interface CiProbe {
@@ -62,16 +63,6 @@ export function plannedChecks(value: unknown): ReadonlyArray<PlannedCheck> | str
   return out;
 }
 
-/** True when ENTRY is the check's NAME, or a regex that matches the whole of it. */
-function forbids(entry: string, name: string): boolean {
-  if (entry === name) return true;
-  try {
-    return new RegExp(`^(?:${entry})$`).test(name);
-  } catch {
-    return false;
-  }
-}
-
 /** Each limit of PROBE the planner's selection CHECKS breaks. */
 export function probeProblems(probe: CiProbe, checks: ReadonlyArray<PlannedCheck>): string[] {
   const problems: string[] = [];
@@ -92,7 +83,7 @@ export function probeProblems(probe: CiProbe, checks: ReadonlyArray<PlannedCheck
         `ci probe '${probe.name}' selects check '${check.name}' at tier ${check.tier}, over maxTier ${maxTier} (§14.2)`,
       );
     }
-    if (probe.forbid.some((entry) => forbids(entry, check.name))) {
+    if (probe.forbid.some((entry) => forbidsCheck(entry, check.name))) {
       problems.push(`ci probe '${probe.name}' selects forbidden check '${check.name}' (§14.2)`);
     }
   }

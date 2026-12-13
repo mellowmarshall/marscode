@@ -86,7 +86,7 @@
         },
         "adaptive": {
           "type": "boolean",
-          "description": "Opt in to the adaptive CI check (§14.2). Each check in the ci receipt then carries inputs (portable regexes, searched in each changed repo path) or always: true. A check that ran needs a changed file that matches its inputs, and the always checks together fit maxTier1Ms."
+          "description": "Opt in to the adaptive CI check (§14.2). Each check in the ci receipt then carries inputs (plain repo paths, dir/ prefixes, *.ext or dir/**/*.ext selectors, **/basename, or legacy regexes during migration) or always: true, unless justified by a triggered ci.proofs declaration. A check that ran needs a matching changed file, and the always checks together fit maxTier1Ms."
         },
         "planner": {
           "type": "string",
@@ -156,8 +156,8 @@
               },
               "forbid": {
                 "type": "array",
-                "items": { "type": "string", "minLength": 1, "format": "regex" },
-                "description": "Checks the planner must not select: a name, or a portable regex that matches the whole name."
+                "items": { "type": "string", "minLength": 1 },
+                "description": "Checks the planner must not select: an exact check name or a plain prefix ending in * (legacy regexes are deprecated)."
               }
             }
           }
