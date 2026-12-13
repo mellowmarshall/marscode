@@ -10,6 +10,7 @@ export interface CiProbe {
   readonly files: ReadonlyArray<string>;
   readonly maxChecks?: number | undefined;
   readonly maxTier?: number | undefined;
+  readonly require: ReadonlyArray<string>;
   readonly forbid: ReadonlyArray<string>;
 }
 
@@ -32,6 +33,7 @@ export function declaredProbes(settings: Readonly<Record<string, unknown>>): CiP
       files: strings(item.files),
       maxChecks: typeof item.maxChecks === "number" ? item.maxChecks : undefined,
       maxTier: typeof item.maxTier === "number" ? item.maxTier : undefined,
+      require: strings(item.require),
       forbid: strings(item.forbid),
     });
   }
@@ -78,6 +80,11 @@ export function probeProblems(probe: CiProbe, checks: ReadonlyArray<PlannedCheck
     problems.push(
       `ci probe '${probe.name}' selects ${checks.length} checks, over maxChecks ${maxChecks}: ${checks.map((c) => c.name).join(", ")} (§14.2)`,
     );
+  }
+  for (const name of probe.require) {
+    if (!checks.some((check) => check.name === name)) {
+      problems.push(`ci probe '${probe.name}' did not select required check '${name}' (§14.2)`);
+    }
   }
   for (const check of checks) {
     if (maxTier !== undefined && check.tier > maxTier) {

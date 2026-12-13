@@ -3,6 +3,7 @@
  * planner or a probe, or raising a probe's limits loosens; turning it on, adding a probe or
  * lowering a limit does not.
  */
+import { proofLoosenings } from "./ciProofs.ts";
 import { declaredProbes, type CiProbe } from "./ciProbes.ts";
 
 type Settings = Readonly<Record<string, unknown>>;
@@ -11,7 +12,7 @@ const byName = (ci: Settings): ReadonlyMap<string, CiProbe> =>
   new Map(declaredProbes(ci).map((probe) => [probe.name, probe]));
 
 export function adaptiveCiProblems(oldCi: Settings, nextCi: Settings): string[] {
-  const problems: string[] = [];
+  const problems = proofLoosenings(oldCi, nextCi);
   if (oldCi.adaptive === true && nextCi.adaptive !== true) {
     problems.push("ci.adaptive turned off (§14.2)");
   }
@@ -36,6 +37,9 @@ export function adaptiveCiProblems(oldCi: Settings, nextCi: Settings): string[] 
         problems.push(`ci.probes '${name}' ${cap} raised: ${b} -> ${a ?? "None"} (§14.2)`);
       }
     }
+    const dropped = before.require.filter((entry) => !after.require.includes(entry));
+    if (dropped.length)
+      problems.push(`ci.probes '${name}' require removed: ${dropped.join(", ")} (§14.2)`);
     const removed = before.forbid.filter((entry) => !after.forbid.includes(entry));
     if (removed.length > 0) {
       problems.push(`ci.probes '${name}' forbid removed: ${removed.join(", ")} (§14.2)`);

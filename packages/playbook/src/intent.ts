@@ -43,6 +43,7 @@ export function intentGate(
   baseSha: string | null,
   body: string | null,
   env: NodeJS.ProcessEnv = process.env,
+  onChanges?: (changes: readonly ContractChange[]) => void,
 ): ReadonlyArray<CheckResult> {
   const files = isRecord(settings.contracts) ? settings.contracts : {};
   const results: CheckResult[] = [];
@@ -106,6 +107,7 @@ export function intentGate(
       unproven("intent", "a contract file cannot be compared", { errors: parseErrors }),
     ];
   }
+  onChanges?.(changes.filter((change) => !fresh.has(change.contract)));
   const effectiveBody = body === null && env.SHIP_QUEUE_JOB ? "" : body;
   if (effectiveBody === null && changes.length > 0) {
     return [

@@ -183,6 +183,9 @@ async function cmdCheck(root: string, args: ReadonlyArray<string>, io: CliIo): P
   if (values.json) io.out(JSON.stringify(report, null, 2));
   else {
     for (const result of report.results) io.out(renderResult(result));
+    if (report.proofCoverage) {
+      for (const row of report.proofCoverage) io.out("PLAYBOOK_PROOF " + JSON.stringify(row));
+    }
     for (const line of report.reported) io.out(`REPORTED ${line}`);
   }
   return report.exitCode;

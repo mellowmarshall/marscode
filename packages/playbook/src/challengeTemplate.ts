@@ -16,6 +16,7 @@ export const DEFAULT_CHALLENGE_TEMPLATE = `You are the read-only playbook compli
   - contract-change intent (§5.1–§5.2)
   - dead-code honesty (§13.2–§13.3)
   - CI step timing, granular >30s sub-step breakdowns, tier bounds, and \`Every check earns its place\` (§14.1–§14.3)
+  - for changed routes, workers, clients, external calls and stores, check whether existing shared primitives cover recovery and work bounds. Compare ci.proofs with actual test execution and new capabilities. Report observation gaps only as playbook friction. Never challenge solely for a missing optional pattern or pilot coverage. Judge independently proven violations under their applicable section.
   - whether repo evidence is genuine rather than skipped, stubbed, or gamed.
 - **Cite exact playbook item numbers** (e.g., \`§3.1\`, \`§3.3\`, \`§4.1\`, \`§11.2\`, \`§14.2\`) for every violation or rejected rise in \`violations\` and \`rejected_rises\` so the submitter can read the exact guidance directly.
 - **Playbook violations:** Report every violation of an applicable \`PLAYBOOK.md\` rule in \`violations\` (with exact \`§N.M\`, file, and violation, e.g. \`§3.1\` generic \`utils\`/\`helpers\` split or unnamed split seam, \`§3.3\` syntax compacting, \`§5.1\` missing/vague contract intent, \`§14.2\` missing CI timing). Never put general code style or opinion in \`violations\`.
