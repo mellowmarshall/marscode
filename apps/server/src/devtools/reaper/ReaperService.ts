@@ -19,6 +19,10 @@ import { makeGitTracksFiles } from "../ReaperRulePathChecks.ts";
 import * as StorageManifest from "../StorageManifest.ts";
 import { cleanupOrphanWorktreeCargoTargets } from "../../vcs/CargoWorktreeOverlay.ts";
 import { defaultCargoRoots, reapCargo } from "./ReaperCargo.ts";
+import {
+  anyCargoRootUnderPressure,
+  isPressureCargoCooldownElapsed,
+} from "./ReaperCargoPressure.ts";
 import { readReaperCargoRootsSync } from "./ReaperCargoPolicy.ts";
 import { isCheckoutDeleted, isPidDead, reapDocker } from "./ReaperDocker.ts";
 import { readReaperDockerRulesSync } from "./ReaperDockerPolicy.ts";
@@ -39,6 +43,7 @@ const HOUR_MS = 3_600_000;
 const SCAN_INTERVAL_MS = 15 * 60_000;
 const RUN_INTERVAL_MS = 4 * HOUR_MS;
 const CARGO_INTERVAL_MS = 24 * HOUR_MS;
+const PRESSURE_CARGO_COOLDOWN_MS = HOUR_MS;
 const STATUS_CACHE_TTL_MS = 15_000;
 
 export class ReaperService extends Context.Service<
@@ -87,6 +92,7 @@ const make = Effect.gen(function* () {
   const runStamp = NodePath.join(stampDir, "last-run");
   const latest = yield* Ref.make<ReaperHostScan | null>(null);
   const lastScanAt = yield* Ref.make(0);
+  const lastPressureCargoAttemptAt = yield* Ref.make<number | null>(null);
   const permit = yield* Semaphore.make(1);
   const tracksFiles = yield* makeGitTracksFiles();
   const runFork = Effect.runForkWith(yield* Effect.context<never>());
@@ -120,6 +126,11 @@ const make = Effect.gen(function* () {
     yield* Ref.set(lastScanAt, ctx.nowMs);
     invalidateStatusCache();
     return scan;
+  });
+
+  const isCargoUnderPressure = Effect.promise(async () => {
+    const roots = await defaultCargoRoots(homeDir, env, readReaperCargoRootsSync());
+    return anyCargoRootUnderPressure(roots);
   });
 
   const cargo = Effect.fn("ReaperService.cargoStep")(function* (dryRun: boolean) {
@@ -202,10 +213,22 @@ const make = Effect.gen(function* () {
       return { swept, docker };
     });
     const cargoAge = yield* Effect.promise(() => stampAge(cargoStamp, ctx.nowMs));
-    const cargoResult =
-      cargoAge.mtimeMs === null || ctx.nowMs - cargoAge.mtimeMs >= CARGO_INTERVAL_MS
-        ? yield* cargo(false)
-        : null;
+    const cargoAgeMs =
+      cargoAge.mtimeMs === null ? Number.POSITIVE_INFINITY : ctx.nowMs - cargoAge.mtimeMs;
+    const lastAttemptMs = yield* Ref.get(lastPressureCargoAttemptAt);
+    const pressureDue =
+      cargoAgeMs < CARGO_INTERVAL_MS &&
+      isPressureCargoCooldownElapsed({
+        nowMs: ctx.nowMs,
+        lastAttemptMs,
+        lastSuccessMs: cargoAge.mtimeMs,
+        cooldownMs: PRESSURE_CARGO_COOLDOWN_MS,
+      }) &&
+      (yield* isCargoUnderPressure);
+    if (pressureDue) {
+      yield* Ref.set(lastPressureCargoAttemptAt, ctx.nowMs);
+    }
+    const cargoResult = cargoAgeMs >= CARGO_INTERVAL_MS || pressureDue ? yield* cargo(false) : null;
     if (cargoResult === null) {
       yield* Effect.sync(() => {
         try {
@@ -327,8 +350,40 @@ const make = Effect.gen(function* () {
     const settings = yield* settingsService.getSettings.pipe(Effect.orElseSucceed(() => null));
     if (settings?.storageCleanup.hostReaperEnabled !== true) return;
     const last = yield* Effect.promise(() => stampAge(runStamp, nowMs));
-    if (last.mtimeMs !== null && nowMs - last.mtimeMs < RUN_INTERVAL_MS) return;
-    yield* exclusive(fullPass);
+    if (last.mtimeMs === null || nowMs - last.mtimeMs >= RUN_INTERVAL_MS) {
+      yield* exclusive(fullPass);
+      return;
+    }
+    const cargoLast = yield* Effect.promise(() => stampAge(cargoStamp, nowMs));
+    const lastAttemptMs = yield* Ref.get(lastPressureCargoAttemptAt);
+    const pressureCooldownElapsed = isPressureCargoCooldownElapsed({
+      nowMs,
+      lastAttemptMs,
+      lastSuccessMs: cargoLast.mtimeMs,
+      cooldownMs: PRESSURE_CARGO_COOLDOWN_MS,
+    });
+    if (pressureCooldownElapsed && (yield* isCargoUnderPressure)) {
+      yield* exclusive(
+        Effect.gen(function* () {
+          const freshNow = yield* Clock.currentTimeMillis;
+          const freshStamp = yield* Effect.promise(() => stampAge(cargoStamp, freshNow));
+          const freshAttempt = yield* Ref.get(lastPressureCargoAttemptAt);
+          if (
+            !isPressureCargoCooldownElapsed({
+              nowMs: freshNow,
+              lastAttemptMs: freshAttempt,
+              lastSuccessMs: freshStamp.mtimeMs,
+              cooldownMs: PRESSURE_CARGO_COOLDOWN_MS,
+            })
+          ) {
+            return;
+          }
+          yield* Ref.set(lastPressureCargoAttemptAt, freshNow);
+          yield* cargo(false);
+          yield* refreshScan;
+        }),
+      );
+    }
   });
   yield* scheduler.register("host-reaper", dueWork);
 

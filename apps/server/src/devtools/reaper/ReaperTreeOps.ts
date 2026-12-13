@@ -273,12 +273,36 @@ export const lstatDevice: DeviceOf = async (target) =>
 export async function holdsMount(root: string, deviceOf: DeviceOf = lstatDevice): Promise<boolean> {
   const dev = await deviceOf(root);
   if (dev === null) return false;
-  return walk(root, async (entry) => {
-    const st = await NodeFSP.lstat(entry.path).catch(() => null);
-    if (st?.isDirectory() !== true) return false;
-    const childDev = await deviceOf(entry.path);
-    return childDev !== null && childDev !== dev;
-  });
+  const customDevice = deviceOf !== lstatDevice;
+  const stack = [root];
+  while (stack.length > 0) {
+    const dir = stack.pop()!;
+    let children: Array<NodeFS.Dirent>;
+    try {
+      children = await NodeFSP.readdir(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    const subdirs = children
+      .filter((child) => child.isDirectory())
+      .map((child) => NodePath.join(dir, child.name));
+    for (let offset = 0; offset < subdirs.length; offset += LSTAT_BATCH_SIZE) {
+      const slice = subdirs.slice(offset, offset + LSTAT_BATCH_SIZE);
+      const devs = await Promise.all(
+        slice.map(async (childPath) => {
+          if (customDevice) return deviceOf(childPath);
+          const st = await NodeFSP.lstat(childPath).catch(() => null);
+          return st?.isDirectory() === true ? st.dev : null;
+        }),
+      );
+      for (let i = 0; i < slice.length; i += 1) {
+        const childDev = devs[i]!;
+        if (childDev !== null && childDev !== dev) return true;
+        stack.push(slice[i]!);
+      }
+    }
+  }
+  return false;
 }
 
 async function exists(target: string): Promise<boolean> {
