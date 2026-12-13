@@ -3,7 +3,7 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
 import { CommandId, MessageId } from "@t3tools/contracts";
-import { isEnded, jobDir, listJobIds, readJob } from "@t3tools/ship-queue/jobStore";
+import { MIN_JOB_ID, isEnded, jobDir, listJobIds, readJob } from "@t3tools/ship-queue/jobStore";
 import type { JobRecord } from "@t3tools/ship-queue/types";
 import * as Effect from "effect/Effect";
 
@@ -13,6 +13,7 @@ import { findNoticeThread, isSystemSentinelThread } from "./ServerApprovalThread
 const NOTICE_FILE = "thread-notice";
 const ARMED = "armed";
 const MAX_SEND_ATTEMPTS = 3;
+const NEW_ID_LOOKAHEAD = 3;
 const DECISION_REASONS = new Set(["action_denied", "action_expired"]);
 
 type EndState = "done" | "failed" | "cancelled";
@@ -54,9 +55,25 @@ export function makeShipQueueJobEndNotices(input: {
   readonly threads: ThreadManagement.ThreadManagementService["Service"];
 }) {
   const { queueRoot, threads } = input;
-  const startMaxId = Math.max(0, ...listJobIds(queueRoot).map(Number));
-  const armed = new Set(listJobIds(queueRoot).filter((id) => readNotice(queueRoot, id) === ARMED));
+  const startIds = listJobIds(queueRoot);
+  let seenMaxId = Math.max(MIN_JOB_ID - 1, ...startIds.map(Number));
+  const armed = new Set(startIds.filter((id) => readNotice(queueRoot, id) === ARMED));
   const attempts = new Map<string, number>();
+
+  const newJobIds = (): string[] => {
+    const found: string[] = [];
+    let misses = 0;
+    for (let n = seenMaxId + 1; misses < NEW_ID_LOOKAHEAD; n += 1) {
+      if (NodeFS.existsSync(jobDir(queueRoot, String(n)))) {
+        found.push(String(n));
+        seenMaxId = n;
+        misses = 0;
+      } else {
+        misses += 1;
+      }
+    }
+    return found;
+  };
 
   const send = Effect.fn("ShipQueueJobEndNotice.send")(function* (job: JobRecord, state: EndState) {
     const shell = yield* findNoticeThread(threads, job.thread_id);
@@ -104,6 +121,7 @@ export function makeShipQueueJobEndNotices(input: {
     const tries = (attempts.get(job.id) ?? 0) + 1;
     if (!ok && tries < MAX_SEND_ATTEMPTS) {
       attempts.set(job.id, tries);
+      armed.add(job.id);
       return;
     }
     attempts.delete(job.id);
@@ -112,13 +130,14 @@ export function makeShipQueueJobEndNotices(input: {
   });
 
   const reconcile = Effect.fn("ShipQueueJobEndNotice.reconcile")(function* () {
-    const candidates = new Set([
-      ...armed,
-      ...listJobIds(queueRoot, { open: true }),
-      ...listJobIds(queueRoot).filter((id) => Number(id) > startMaxId),
-    ]);
+    const fresh = new Set(newJobIds());
+    const candidates = new Set([...armed, ...listJobIds(queueRoot, { open: true }), ...fresh]);
     for (const id of candidates) {
       const job = readJob(queueRoot, id);
+      if (job === null && fresh.has(id)) {
+        armed.add(id);
+        continue;
+      }
       if (job === null || isSystemSentinelThread(job.thread_id)) {
         armed.delete(id);
         continue;

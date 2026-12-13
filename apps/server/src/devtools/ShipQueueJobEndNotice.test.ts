@@ -5,7 +5,7 @@ import * as NodePath from "node:path";
 
 import { it } from "@effect/vitest";
 import { ProjectId, ThreadId, type OrchestrationV2ThreadShell } from "@t3tools/contracts";
-import { createJob, endJob, failJob, updateJob } from "@t3tools/ship-queue/jobStore";
+import { createJob, endJob, failJob, jobDir, updateJob } from "@t3tools/ship-queue/jobStore";
 import * as Effect from "effect/Effect";
 import { afterEach, describe, expect } from "vite-plus/test";
 
@@ -121,6 +121,46 @@ describe("ShipQueueJobEndNotice (#839)", () => {
           `Ship queue: job ${quick} (quick) failed: house stage=secret-scan. Its log: ship-queue status ${quick}`,
         );
         expect(sent).toHaveLength(3);
+      }),
+  );
+
+  it.effect(
+    "finds a new job whose record lands after its directory, and retries a failed send",
+    () =>
+      Effect.gen(function* () {
+        const queueRoot = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-job-end-"));
+        tempDirs.push(queueRoot);
+        const sent: Array<{ threadId: string; text: string; commandId: string }> = [];
+        const threads = makeThreads(sent);
+        const notices = makeShipQueueJobEndNotices({ queueRoot, threads });
+
+        const late = makeJob(queueRoot, THREAD, "late");
+        const record = NodePath.join(jobDir(queueRoot, late), "job.json");
+        const hidden = `${record}.claiming`;
+        NodeFS.renameSync(record, hidden);
+        yield* notices.reconcile();
+        NodeFS.renameSync(hidden, record);
+        failJob(queueRoot, late, "rebase_conflict", clock);
+        yield* notices.reconcile();
+        expect(sent.map((s) => s.commandId)).toEqual([`ship-queue-end:${late}:failed`]);
+
+        let refuse = true;
+        const flaky = {
+          ...threads,
+          sendToThread: (input: { threadId: string; text: string; commandId: string }) =>
+            refuse ? Effect.die(new Error("thread busy")) : threads.sendToThread(input as never),
+        } as unknown as ThreadManagement.ThreadManagementService["Service"];
+        const retrying = makeShipQueueJobEndNotices({ queueRoot, threads: flaky });
+        const retried = makeJob(queueRoot, THREAD, "retried");
+        endJob(queueRoot, retried, { state: "done", line: `DONE job=${retried}` }, clock);
+        yield* retrying.reconcile();
+        refuse = false;
+        yield* retrying.reconcile();
+        yield* retrying.reconcile();
+        expect(sent.map((s) => s.commandId)).toEqual([
+          `ship-queue-end:${late}:failed`,
+          `ship-queue-end:${retried}:done`,
+        ]);
       }),
   );
 });
