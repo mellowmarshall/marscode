@@ -81,3 +81,16 @@ it("agrees with an uncached run after a new file takes over an import or an impo
     NodeFS.rmSync(cwd, { recursive: true, force: true });
   }
 });
+
+it("fails closed when PLAYBOOK_HOST_IPC_FACTOR is out of range", () => {
+  const result = NodeChildProcess.spawnSync(
+    NodeProcess.execPath,
+    [NodePath.join(import.meta.dirname, "knip-check.ts")],
+    {
+      encoding: "utf8",
+      env: { ...NodeProcess.env, PLAYBOOK_HOST_IPC_FACTOR: "0" },
+    },
+  );
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain("PLAYBOOK_HOST_IPC_FACTOR '0'");
+});

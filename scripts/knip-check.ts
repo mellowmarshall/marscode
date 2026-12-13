@@ -5,6 +5,8 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as Clock from "effect/Clock";
+import * as Console from "effect/Console";
 import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -14,6 +16,9 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { Command, Flag } from "effect/cli";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
+
+import { parseHostIpcFactor } from "./check-changed-tiers.ts";
+import { formatKnipStepOutput } from "./check-changed-timings.ts";
 
 const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 
@@ -126,6 +131,13 @@ export const knipCheck = Effect.fn("knipCheck")(function* (input: {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const parsedIpc = parseHostIpcFactor(process.env);
+  if (!parsedIpc.ok) {
+    yield* Console.error(parsedIpc.error);
+    yield* Effect.sync(() => (process.exitCode = 1));
+    return;
+  }
+  const ipcFactor = parsedIpc.factor;
   const cwd = Option.isSome(input.cwd)
     ? path.resolve(input.cwd.value)
     : yield* path.fromFileUrl(new URL("..", import.meta.url));
@@ -136,10 +148,14 @@ export const knipCheck = Effect.fn("knipCheck")(function* (input: {
   );
 
   const cacheDir = path.join(cwd, "node_modules/.cache/knip-check");
+  const fingerprintStarted = yield* Clock.currentTimeMillis;
   const current = yield* fingerprint(cwd, [
     preprocessor,
     yield* path.fromFileUrl(new URL(import.meta.url)),
   ]);
+  const fingerprintSeconds = ((yield* Clock.currentTimeMillis) - fingerprintStarted) / 1000;
+
+  const cacheSyncStarted = yield* Clock.currentTimeMillis;
   if (Option.isSome(current)) {
     const stamp = path.join(cacheDir, "fingerprint");
     const previous = yield* fs.readFileString(stamp).pipe(Effect.orElseSucceed(() => ""));
@@ -149,32 +165,50 @@ export const knipCheck = Effect.fn("knipCheck")(function* (input: {
       yield* fs.writeFileString(stamp, current.value);
     }
   }
+  const cacheSyncSeconds = ((yield* Clock.currentTimeMillis) - cacheSyncStarted) / 1000;
 
   const preprocessorOptions = yield* encodeJson({
     exportWorkspaces: EXPORT_WORKSPACES,
     ...(Option.isSome(current) ? { verdicts: path.join(cacheDir, "schemas.json") } : {}),
   });
+  const cliArgs = [
+    cli,
+    "--include",
+    "files,dependencies",
+    "--exports",
+    "--no-config-hints",
+    "--preprocessor",
+    preprocessor,
+    "--preprocessor-options",
+    preprocessorOptions,
+    ...(Option.isSome(current) ? ["--cache", "--cache-location", cacheDir] : []),
+    "--performance",
+  ];
+
+  const knipStarted = yield* Clock.currentTimeMillis;
   const exitCode = yield* Effect.scoped(
     Effect.gen(function* () {
       const handle = yield* spawner.spawn(
-        ChildProcess.make(
-          process.execPath,
-          [
-            cli,
-            "--include",
-            "files,dependencies",
-            "--exports",
-            "--no-config-hints",
-            "--preprocessor",
-            preprocessor,
-            "--preprocessor-options",
-            preprocessorOptions,
-            ...(Option.isSome(current) ? ["--cache", "--cache-location", cacheDir] : []),
-          ],
-          { cwd, stdin: "inherit", stdout: "inherit", stderr: "inherit" },
-        ),
+        ChildProcess.make(process.execPath, cliArgs, {
+          cwd,
+          env: process.stdout.isTTY ? { FORCE_COLOR: "1" } : {},
+          extendEnv: true,
+        }),
       );
-      return yield* handle.exitCode;
+      const [output, code] = yield* Effect.all(
+        [Stream.mkString(Stream.decodeText(handle.all)), handle.exitCode],
+        { concurrency: 2 },
+      );
+      const knipSeconds = ((yield* Clock.currentTimeMillis) - knipStarted) / 1000;
+      const formatted = formatKnipStepOutput({
+        output,
+        fingerprintSeconds,
+        cacheSyncSeconds,
+        knipSeconds,
+        ipcFactor,
+      }).trimEnd();
+      if (formatted) yield* Console.log(formatted);
+      return code;
     }),
   );
   yield* Effect.sync(() => (process.exitCode = exitCode));

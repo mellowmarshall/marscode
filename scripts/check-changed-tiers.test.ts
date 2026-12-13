@@ -3,6 +3,7 @@ import { assert, describe, it } from "@effect/vitest";
 import {
   changedInputs,
   defaultStepTimeoutSeconds,
+  parseHostIpcFactor,
   runVerdict,
   selectTier,
   tierLine,
@@ -107,5 +108,61 @@ describe("check:changed tiers", () => {
     assert.isFalse(
       runVerdict({ tier: tiers.heavy, passed: true, elapsedSeconds: 10, changed: [] }).ok,
     );
+  });
+
+  it("normalizes tier bounds and scales step timeouts inversely with PLAYBOOK_HOST_IPC_FACTOR", () => {
+    assert.deepStrictEqual(parseHostIpcFactor({}), { ok: true, factor: 1 });
+    assert.deepStrictEqual(parseHostIpcFactor({ PLAYBOOK_HOST_IPC_FACTOR: "0.6" }), {
+      ok: true,
+      factor: 0.6,
+    });
+    assert.isFalse(parseHostIpcFactor({ PLAYBOOK_HOST_IPC_FACTOR: "0" }).ok);
+    assert.isFalse(parseHostIpcFactor({ PLAYBOOK_HOST_IPC_FACTOR: "0.05" }).ok);
+    assert.isFalse(parseHostIpcFactor({ PLAYBOOK_HOST_IPC_FACTOR: "10.5" }).ok);
+    assert.isFalse(parseHostIpcFactor({ PLAYBOOK_HOST_IPC_FACTOR: "fast" }).ok);
+
+    assert.strictEqual(defaultStepTimeoutSeconds(tiers.heavy, 1), 360);
+    assert.strictEqual(defaultStepTimeoutSeconds(tiers.heavy, 1.5), 360);
+    assert.strictEqual(defaultStepTimeoutSeconds(tiers.heavy, 0.5), 720);
+    assert.strictEqual(defaultStepTimeoutSeconds(tiers.heavy, 0.6), 600);
+
+    assert.strictEqual(
+      tierLine(tiers.heavy, 0.6),
+      `${tierLine(tiers.heavy)}, host IPC factor 0.6x`,
+    );
+
+    const slowerHostPass = runVerdict({
+      tier: tiers.heavy,
+      passed: true,
+      elapsedSeconds: 250,
+      changed: undefined,
+      ipcFactor: 0.6,
+    });
+    assert.deepStrictEqual(slowerHostPass, {
+      ok: true,
+      lines: ["  Tier 2 within bound: 150.0s normalized (250.0s raw × 0.6) of 180s"],
+    });
+
+    const slowerHostFail = runVerdict({
+      tier: tiers.heavy,
+      passed: true,
+      elapsedSeconds: 310,
+      changed: undefined,
+      ipcFactor: 0.6,
+    });
+    assert.isFalse(slowerHostFail.ok);
+    assert.deepStrictEqual(slowerHostFail.lines, [
+      "  FAIL  Tier 2 bound exceeded: the run took 186.0s normalized (310.0s raw × 0.6), not under its 180s bound. " +
+        "Find the slow step in the times above and make it faster, or split the change.",
+    ]);
+
+    const fasterHostFail = runVerdict({
+      tier: tiers.static,
+      passed: true,
+      elapsedSeconds: 40,
+      changed: undefined,
+      ipcFactor: 1.5,
+    });
+    assert.isFalse(fasterHostFail.ok);
   });
 });

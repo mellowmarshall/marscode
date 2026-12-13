@@ -54,6 +54,7 @@ export interface Step<R> {
   readonly weight?: number;
   // Vitest runs started together race to rebuild node_modules/.vitest-cache (ENOTEMPTY).
   readonly serial?: boolean;
+  readonly formatOutput?: (output: string, elapsedSeconds: number) => string;
 }
 
 export type VpRunner = (
@@ -65,8 +66,13 @@ export type VpRunner = (
 // spawned, which kills each one's process group.
 export const runSteps = Effect.fn("checkChanged.runSteps")(function* <R>(
   steps: ReadonlyArray<Step<R>>,
-  options: { readonly concurrency: number; readonly timeoutSeconds: number },
+  options: {
+    readonly concurrency: number;
+    readonly timeoutSeconds: number;
+    readonly ipcFactor?: number;
+  },
 ) {
+  const ipcFactor = options.ipcFactor ?? 1;
   const budget = yield* Semaphore.make(options.concurrency);
   // Steps claim budget one at a time, in order: Semaphore lets a light request
   // take free slots ahead of a waiting heavier one, which would delay typecheck.
@@ -86,9 +92,16 @@ export const runSteps = Effect.fn("checkChanged.runSteps")(function* <R>(
         const time =
           outcome === "TIMEOUT"
             ? `killed after ${options.timeoutSeconds}s`
-            : `${seconds.toFixed(1)}s`;
+            : ipcFactor === 1
+              ? `${seconds.toFixed(1)}s`
+              : `${seconds.toFixed(1)}s (${(seconds * ipcFactor).toFixed(1)}s normalized)`;
         yield* Console.log(`\n> vp ${step.name}  ${outcome}  ${time}`);
-        const output = Option.getOrUndefined(result)?.output.trimEnd();
+        const rawOutput = Option.getOrUndefined(result)?.output;
+        const formatted =
+          rawOutput !== undefined && step.formatOutput !== undefined
+            ? step.formatOutput(rawOutput, seconds)
+            : rawOutput;
+        const output = formatted?.trimEnd();
         if (output) yield* Console.log(output);
         return { name: step.name, outcome, time };
       });

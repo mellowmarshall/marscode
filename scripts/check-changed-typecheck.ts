@@ -30,6 +30,7 @@ export const typecheckEach = Effect.fn("checkChanged.typecheckEach")(function* <
   ) => Effect.Effect<{ readonly ok: boolean; readonly output: string }, never, R>,
   packages: ReadonlyArray<string>,
   workers: number,
+  ipcFactor = 1,
 ) {
   const started = yield* Clock.currentTimeMillis;
   const finished: Array<PackageTypecheck> = [];
@@ -73,6 +74,9 @@ export const typecheckEach = Effect.fn("checkChanged.typecheckEach")(function* <
     .join("\n");
   return {
     ok: results.every((result) => result.ok),
-    output: seconds > typecheckBreakdownSeconds ? `${output}\n${formatBreakdown(results)}` : output,
+    output:
+      seconds * ipcFactor > typecheckBreakdownSeconds
+        ? `${output}\n${formatBreakdown(results)}`
+        : output,
   };
 });

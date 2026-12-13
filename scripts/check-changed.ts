@@ -51,11 +51,13 @@ import {
   changedInputs,
   defaultStepTimeoutSeconds,
   driftLine,
+  parseHostIpcFactor,
   runVerdict,
   selectTier,
   tierLine,
   tiers,
 } from "./check-changed-tiers.ts";
+import { formatCheckStepOutput } from "./check-changed-timings.ts";
 import { typecheckEach } from "./check-changed-typecheck.ts";
 
 // A flag wins over its environment variable; either must be a positive integer.
@@ -81,6 +83,11 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
 }) {
   // The tier bound covers the whole run, from here to the final input check.
   const started = yield* Clock.currentTimeMillis;
+  const hostIpc = parseHostIpcFactor(process.env);
+  if (!hostIpc.ok) {
+    return yield* Effect.fail(`check:changed: ${hostIpc.error}`);
+  }
+  const ipcFactor = hostIpc.factor;
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const root = yield* path.fromFileUrl(new URL("..", import.meta.url));
@@ -108,8 +115,8 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   // A run that checks nothing (a cached pass, or no changes) is Tier 1 and still meets its bound.
   const checkedNothing = Effect.gen(function* () {
     const elapsedSeconds = ((yield* Clock.currentTimeMillis) - started) / 1000;
-    const bound = boundVerdict(tiers.static, elapsedSeconds);
-    yield* Console.log(`${tierLine(tiers.static)}\n${bound.line}`);
+    const bound = boundVerdict(tiers.static, elapsedSeconds, ipcFactor);
+    yield* Console.log(`${tierLine(tiers.static, ipcFactor)}\n${bound.line}`);
     return bound.ok;
   });
   const cachePath = inRoot("node_modules/.cache/check-changed.json");
@@ -161,10 +168,12 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   if (input.format) {
     const initialPresent = yield* Effect.filter(files, (file) => fs.exists(inRoot(file)));
     if (initialPresent.length > 0) {
-      const formatTimeout = Option.getOrElse(timeout, () => defaultStepTimeoutSeconds(tiers.heavy));
+      const formatTimeout = Option.getOrElse(timeout, () =>
+        defaultStepTimeoutSeconds(tiers.heavy, ipcFactor),
+      );
       const formatted = yield* runSteps(
         [command("format", ["fmt", "--no-error-on-unmatched-pattern", ...initialPresent])],
-        { concurrency: 1, timeoutSeconds: formatTimeout },
+        { concurrency: 1, timeoutSeconds: formatTimeout, ipcFactor },
       );
       if (formatted.every((result) => result.outcome === "pass")) {
         key = yield* inputKey;
@@ -257,17 +266,18 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     ...(code.length > 0 || affected.length > 0
       ? [
           {
-            // Lint rules, type errors and the Effect rules, which only this build of Oxlint has.
             ...command("check", [
               "exec",
               "effect-tsgo",
               "vp",
-              "check",
-              "--no-fmt",
+              "lint",
+              "--debug=timings",
               "--no-error-on-unmatched-pattern",
               ...checkPaths,
             ]),
             weight: checkWorkers,
+            formatOutput: (output: string, elapsedSeconds: number) =>
+              formatCheckStepOutput(output, elapsedSeconds, ipcFactor),
           },
         ]
       : []),
@@ -314,7 +324,7 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
       ? [
           {
             name: "astro check",
-            run: typecheckEach(vp, marketingTypecheck, 1),
+            run: typecheckEach(vp, marketingTypecheck, 1, ipcFactor),
           },
         ]
       : []),
@@ -352,11 +362,16 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     typecheckPackages: affected.length,
     testFiles: totalTestFiles,
   });
-  const timeoutSeconds = Option.getOrElse(timeout, () => defaultStepTimeoutSeconds(tier));
-  yield* Console.log(tierLine(tier));
-  const results = [...preResults, ...(yield* runSteps(steps, { concurrency, timeoutSeconds }))];
+  const timeoutSeconds = Option.getOrElse(timeout, () =>
+    defaultStepTimeoutSeconds(tier, ipcFactor),
+  );
+  yield* Console.log(tierLine(tier, ipcFactor));
+  const results = [
+    ...preResults,
+    ...(yield* runSteps(steps, { concurrency, timeoutSeconds, ipcFactor })),
+  ];
 
-  const summary = ["check:changed summary", `  ${tierLine(tier)}`];
+  const summary = ["check:changed summary", `  ${tierLine(tier, ipcFactor)}`];
   for (const result of results) {
     summary.push(`  ${result.outcome}  ${result.name}  ${result.time}`);
   }
@@ -383,7 +398,7 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   const changed =
     passed && (yield* inputKey) !== key ? changedInputs(before, inputDigests) : undefined;
   const elapsedSeconds = ((yield* Clock.currentTimeMillis) - started) / 1000;
-  const verdict = runVerdict({ tier, passed, elapsedSeconds, changed });
+  const verdict = runVerdict({ tier, passed, elapsedSeconds, changed, ipcFactor });
   summary.push(...verdict.lines);
   yield* Console.log(`\n${summary.join("\n")}`);
   if (!verdict.ok) return false;
