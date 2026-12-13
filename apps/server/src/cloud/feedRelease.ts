@@ -117,6 +117,8 @@ export class FeedRelease extends Context.Service<
 export const make = Effect.fn("FeedRelease.make")(function* () {
   const policy = yield* ManagedPolicy.ManagedPolicy;
   const httpClient = yield* HttpClient.HttpClient;
+  const platform = yield* HostProcess.Platform;
+  const architecture = yield* HostProcess.Architecture;
   const feed = resolveReleaseFeed(policy.document, yield* HostProcess.Environment);
   return FeedRelease.of({
     get: Effect.fn("FeedRelease.get")(function* (input) {
@@ -133,6 +135,8 @@ export const make = Effect.fn("FeedRelease.make")(function* () {
       }
       return yield* readFeedVersion(feed, spec).pipe(
         Effect.provideService(HttpClient.HttpClient, httpClient),
+        Effect.provideService(HostProcess.Platform, platform),
+        Effect.provideService(HostProcess.Architecture, architecture),
         Effect.mapError((error) => new ServerNpmReleaseError({ reason: error.reason })),
       );
     }),
