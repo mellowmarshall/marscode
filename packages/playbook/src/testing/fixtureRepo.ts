@@ -31,6 +31,7 @@ export const NO_BROKER_ENV: NodeJS.ProcessEnv = {
   PLAYBOOK_CHALLENGE_ADVISORY: "",
   PLAYBOOK_EVIDENCE_DIR: "",
   PLAYBOOK_EVIDENCE_JOB: "",
+  PLAYBOOK_HOST_IPC_FACTOR: "",
 };
 
 // NO_BROKER_ENV's HOME serves the whole test file, so it goes when the process ends.
