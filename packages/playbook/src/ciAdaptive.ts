@@ -8,24 +8,6 @@ import { proofTriggeredSuites } from "./ciProofs.ts";
 import { changedFiles } from "./git.ts";
 
 export const DEFAULT_MAX_TIER1_MS = 60_000;
-const MIN_HOST_IPC_FACTOR = 0.1;
-const MAX_HOST_IPC_FACTOR = 10;
-
-/** Host single-thread speed factor from `PLAYBOOK_HOST_IPC_FACTOR` (1.0 = reference; <1 = slower). */
-export function parseHostIpcFactor(
-  env: Readonly<Record<string, string | undefined>> = process.env,
-): { readonly ok: true; readonly factor: number } | { readonly ok: false; readonly error: string } {
-  const raw = env.PLAYBOOK_HOST_IPC_FACTOR?.trim();
-  if (!raw) return { ok: true, factor: 1 };
-  const parsed = Number(raw);
-  if (!Number.isFinite(parsed) || parsed < MIN_HOST_IPC_FACTOR || parsed > MAX_HOST_IPC_FACTOR) {
-    return {
-      ok: false,
-      error: `PLAYBOOK_HOST_IPC_FACTOR '${raw}' must be a finite number in [${MIN_HOST_IPC_FACTOR}, ${MAX_HOST_IPC_FACTOR}] (§14.2)`,
-    };
-  }
-  return { ok: true, factor: parsed };
-}
 
 /** What to do about a check that is not adaptive, in the order to try it. */
 export const ADAPTIVE_FIX =

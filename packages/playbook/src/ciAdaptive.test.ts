@@ -7,9 +7,10 @@ import * as NodeURL from "node:url";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import { runCheck } from "./checks.ts";
-import { ADAPTIVE_FIX, adaptiveCiErrors, parseHostIpcFactor } from "./ciAdaptive.ts";
+import { ADAPTIVE_FIX, adaptiveCiErrors } from "./ciAdaptive.ts";
 import { validateDeclaration } from "./declaration.ts";
 import { DEFAULT_EVIDENCE_DIR, validateSectionEvidence } from "./evidence.ts";
+import { parseHostIpcFactor } from "./hostIpcFactor.ts";
 import { declarationRatchet, reportedCommandChanges } from "./ratchet.ts";
 import { renderResult } from "./result.ts";
 import {

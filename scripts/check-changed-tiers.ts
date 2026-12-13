@@ -55,16 +55,25 @@ export const selectTier = (steps: {
       ? tiers.heavy
       : tiers.static;
 
-// A step running past this is a hang: the run already fails its bound by then.
-export const defaultStepTimeoutSeconds = (tier: Tier) => tier.boundSeconds * 2;
+export const normalizeDurationSeconds = (elapsedSeconds: number, ipcFactor = 1) =>
+  elapsedSeconds * ipcFactor;
 
-export const tierLine = (tier: Tier) =>
-  `check:changed tier: ${tier.name} (${tier.scope}), bound ${tier.boundSeconds}s wall time`;
+export const defaultStepTimeoutSeconds = (tier: Tier, ipcFactor = 1) => {
+  const base = tier.boundSeconds * 2;
+  return ipcFactor < 1 ? Math.round(base / ipcFactor) : base;
+};
 
-export const boundVerdict = (tier: Tier, elapsedSeconds: number) => {
-  const elapsed = `${elapsedSeconds.toFixed(1)}s`;
-  // A tier's bound is a ceiling the run stays below.
-  return elapsedSeconds >= tier.boundSeconds
+export const tierLine = (tier: Tier, ipcFactor = 1) =>
+  `check:changed tier: ${tier.name} (${tier.scope}), bound ${tier.boundSeconds}s wall time` +
+  (ipcFactor === 1 ? "" : `, host IPC factor ${ipcFactor}x`);
+
+export const boundVerdict = (tier: Tier, elapsedSeconds: number, ipcFactor = 1) => {
+  const normalizedSeconds = normalizeDurationSeconds(elapsedSeconds, ipcFactor);
+  const elapsed =
+    ipcFactor === 1
+      ? `${elapsedSeconds.toFixed(1)}s`
+      : `${normalizedSeconds.toFixed(1)}s normalized (${elapsedSeconds.toFixed(1)}s raw × ${ipcFactor})`;
+  return normalizedSeconds >= tier.boundSeconds
     ? {
         ok: false,
         line:
@@ -103,8 +112,9 @@ export const runVerdict = (input: {
   readonly passed: boolean;
   readonly elapsedSeconds: number;
   readonly changed: ReadonlyArray<string> | undefined;
+  readonly ipcFactor?: number;
 }) => {
-  const bound = boundVerdict(input.tier, input.elapsedSeconds);
+  const bound = boundVerdict(input.tier, input.elapsedSeconds, input.ipcFactor ?? 1);
   const ok = input.passed && bound.ok && input.changed === undefined;
   return {
     ok,

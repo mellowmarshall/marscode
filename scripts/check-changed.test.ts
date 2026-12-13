@@ -319,7 +319,11 @@ const fixtureConfig = {
   "user.email": "fixture@example.invalid",
 };
 const env = {
-  ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_"))),
+  ...Object.fromEntries(
+    Object.entries(process.env).filter(
+      ([name]) => !name.startsWith("GIT_") && name !== "PLAYBOOK_HOST_IPC_FACTOR",
+    ),
+  ),
   GIT_CONFIG_GLOBAL: emptyConfig,
   GIT_CONFIG_NOSYSTEM: "1",
   GIT_CONFIG_COUNT: String(Object.keys(fixtureConfig).length),
@@ -459,7 +463,9 @@ function launcherFixture(options: { readonly boundSeconds?: number } = {}) {
     "scripts/check-changed-runner.ts",
     "scripts/check-changed-selection.ts",
     "scripts/check-changed-tiers.ts",
+    "scripts/check-changed-timings.ts",
     "scripts/check-changed-typecheck.ts",
+    "packages/playbook/src/hostIpcFactor.ts",
     ".github/scripts/ci-changes.cjs",
   ]) {
     const content = NodeFS.readFileSync(NodePath.join(import.meta.dirname, "..", file), "utf8");
@@ -588,8 +594,9 @@ it("checks changed source paths through the Windows launcher", () => {
       "exec",
       "effect-tsgo",
       "vp",
-      "check",
-      "--no-fmt",
+      "lint",
+      "--format=default",
+      "--debug=timings",
       "--no-error-on-unmatched-pattern",
       "packages/example",
     ],
@@ -667,8 +674,9 @@ it("checks an Astro component and runs knip when only it changed", () => {
     "exec",
     "effect-tsgo",
     "vp",
-    "check",
-    "--no-fmt",
+    "lint",
+    "--format=default",
+    "--debug=timings",
     "--no-error-on-unmatched-pattern",
     "packages/example",
   ]);
@@ -740,4 +748,27 @@ it("--format rebuilds the check plan after formatting so concurrent edits are ch
     .calls()
     .find(({ args }) => args[0] === "fmt" && args.includes("--check"));
   expect(checkFmtCall?.args).toContain(added);
+});
+
+it("fails closed when PLAYBOOK_HOST_IPC_FACTOR is out of range", () => {
+  using project = launcherFixture();
+  project.write(project.source, "export const value = 2;\n");
+
+  const result = project.run("", "", { PLAYBOOK_HOST_IPC_FACTOR: "0" });
+  expect(result.status, result.stdout + result.stderr).toBe(1);
+  expect(result.stderr).toContain("PLAYBOOK_HOST_IPC_FACTOR '0'");
+  expect(project.calls()).toEqual([]);
+});
+
+it("reports raw and IPC-normalized durations when PLAYBOOK_HOST_IPC_FACTOR is set", () => {
+  using project = launcherFixture();
+  project.write(project.source, "export const value = 2;\n");
+
+  const result = project.run("", "", { PLAYBOOK_HOST_IPC_FACTOR: "0.5" });
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+  expect(result.stdout).toContain("host IPC factor 0.5x");
+  expect(result.stdout).toMatch(/pass {2}check {2}\d+\.\ds \(\d+\.\ds normalized\)/);
+  expect(result.stdout).toMatch(
+    /\n {2}Tier 2 within bound: \d+\.\ds normalized \(\d+\.\ds raw × 0\.5\) of 180s\n/,
+  );
 });
