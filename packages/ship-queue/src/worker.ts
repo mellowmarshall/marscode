@@ -40,10 +40,8 @@ import { jobMatchesWorkerVersion, readCurrentWorkerVersion } from "./workerVersi
 
 export type JobStep = "ended" | "blocked";
 
-const OWNER_DENIAL_RE = /^owner denied .*? approval at \S+?(?:: (.*))?; failing job$/s;
-
-function ownerDenialReason(detail: string): string {
-  return markerValue(OWNER_DENIAL_RE.exec(detail)?.[1] ?? "").slice(0, 300) || "none given";
+function ownerDenialReason(reason: string | undefined): string {
+  return markerValue(reason ?? "").slice(0, 300) || "none given";
 }
 
 export interface DueWorkResult {
@@ -125,7 +123,11 @@ export async function runJob(
     if (action.kind === "blocked") return "blocked";
     if (action.kind === "fail") {
       if (action.reason === "action_denied") {
-        mark(deps.root, id, `ACTION_DENIED job=${id} reason=${ownerDenialReason(action.detail)}`);
+        mark(
+          deps.root,
+          id,
+          `ACTION_DENIED job=${id} reason=${ownerDenialReason(action.ownerReason)}`,
+        );
       } else {
         appendLog(deps.root, id, action.detail);
       }

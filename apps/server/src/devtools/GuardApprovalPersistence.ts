@@ -69,29 +69,29 @@ export function restoreApprovalState(input: {
     const req = saved.request;
     if (pending.has(req.requestId)) continue;
     const remainingMs = Date.parse(req.expiresAt) - nowMs;
-    if (remainingMs <= 0) {
+    const expire = () => {
       recordExpired(store, saved);
-      statuses.record(req.requestId, "expired", "timed out", req.threadId);
-      continue;
-    }
+      input.finishPending(
+        entry,
+        "expired",
+        { ok: false, denied: false, error: EXPIRED_ERROR },
+        "timed out",
+      );
+    };
     const entry: PendingEntry = {
       request: req,
       coalesceKey: saved.coalesceKey,
       sockets: new Set<NodeNet.Socket>(),
-      timer: setTimeout(() => {
-        recordExpired(store, saved);
-        input.finishPending(
-          entry,
-          "expired",
-          { ok: false, denied: false, error: EXPIRED_ERROR },
-          "timed out",
-        );
-      }, remainingMs),
+      timer: setTimeout(expire, Math.max(remainingMs, 0)),
       storeGrant: saved.storeGrant,
       ...(saved.taskUpgradeRepo ? { taskUpgradeRepo: saved.taskUpgradeRepo } : {}),
       ...(saved.taskUpgradeScopeDir ? { taskUpgradeScopeDir: saved.taskUpgradeScopeDir } : {}),
       settled: false,
     };
+    if (remainingMs <= 0) {
+      expire();
+      continue;
+    }
     entry.timer.unref?.();
     pending.set(req.requestId, entry);
   }

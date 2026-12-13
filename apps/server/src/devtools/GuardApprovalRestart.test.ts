@@ -11,6 +11,7 @@ import { createJob, updateJob } from "@t3tools/ship-queue/jobStore";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { GuardGrantBroker } from "./GuardGrantBroker.ts";
+import type { GuardThreadNotice } from "./GuardThreadNotice.ts";
 
 const cleanups: Array<() => Promise<void> | void> = [];
 afterEach(async () => {
@@ -71,10 +72,12 @@ async function setup() {
   const worktree = tempDir("guard-restart-wt-");
   const socketPath = NodePath.join(dir, "guard.sock");
   const peer = { threadId: "thread-q", pid: SUBMIT_PID };
+  const notices: Array<GuardThreadNotice> = [];
   const open = async () => {
     const broker = new GuardGrantBroker({
       socketPath,
       signingStateDir: dir,
+      notifyThread: (notice) => notices.push(notice),
       resolvePeerThreadId: async () => ({
         verified: true,
         threadId: peer.threadId,
@@ -143,6 +146,7 @@ async function setup() {
     queueRoot,
     socketPath,
     peer,
+    notices,
     restart,
     newJob,
     get broker() {
@@ -173,6 +177,7 @@ describe("guard approvals across a server restart", () => {
 
     expect(broker.resolveRequest(requestId, { decision: "approve" }).found).toBe(true);
     expect((await job.check({ request_id: requestId })).ok).toBe(true);
+    expect(env.notices).toEqual([expect.objectContaining({ requestId, decision: "approved" })]);
   });
 
   it("lets the worker use an approval that landed before the restart", async () => {
@@ -183,6 +188,7 @@ describe("guard approvals across a server restart", () => {
 
     await env.restart();
     expect((await job.check({ request_id: requestId })).ok).toBe(true);
+    expect(env.notices).toEqual([expect.objectContaining({ requestId, decision: "approved" })]);
     expect((await job.check({ op: "use" })).ok).toBe(true);
     expect((await job.check({ op: "use" })).ok).toBe(false);
   });
@@ -315,6 +321,9 @@ describe("guard approvals across a server restart", () => {
       ok: false,
       request_status: "expired",
     });
+    expect(env.notices).toEqual([
+      expect.objectContaining({ requestId, decision: "expired", threadId: "thread-q" }),
+    ]);
   });
 
   it("starts empty when the state file is corrupt", async () => {

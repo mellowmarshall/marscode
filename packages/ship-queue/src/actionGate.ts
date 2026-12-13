@@ -21,7 +21,13 @@ export type ParkedActionOutcome =
   | { readonly kind: "blocked" }
   | {
       readonly kind: "fail";
-      readonly reason: "action_denied" | "action_expired" | "unbound";
+      readonly reason: "action_denied";
+      readonly detail: string;
+      readonly ownerReason: string | undefined;
+    }
+  | {
+      readonly kind: "fail";
+      readonly reason: "action_expired" | "unbound";
       readonly detail: string;
     };
 
@@ -185,6 +191,7 @@ export async function checkParkedAction(
       kind: "fail",
       reason: "action_denied",
       detail: `owner denied ${label} approval at ${now}${why}; failing job`,
+      ownerReason: grant.reason?.trim() || undefined,
     };
   }
   if (grant.requestStatus === "unknown" || (!job.action_request_id && !expired)) {
