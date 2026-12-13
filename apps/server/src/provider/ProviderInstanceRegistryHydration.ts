@@ -32,6 +32,7 @@ import type * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import type * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
 import * as ServerConfig from "../config.ts";
 import type * as PortScanner from "../preview/PortScanner.ts";
+import { autoEnableDetectedProviders } from "./autoEnableProviders.ts";
 
 type ProviderInstanceRegistryHydrationEnv =
   | Exclude<
@@ -212,9 +213,19 @@ export const layer: Layer.Layer<
       Layer.provide(SecretResolver.layer),
     );
 
-    return layerSettingsWatcher(settingsChanges, initialSettings).pipe(
-      Layer.provideMerge(layerMutable),
+    const layerAutoEnable = Layer.effectDiscard(
+      autoEnableDetectedProviders().pipe(
+        Effect.catchCause((cause) =>
+          Effect.logDebug("Automatic optional provider detection skipped", { cause }),
+        ),
+        Effect.forkScoped,
+      ),
     );
+
+    return Layer.mergeAll(
+      layerSettingsWatcher(settingsChanges, initialSettings),
+      layerAutoEnable,
+    ).pipe(Layer.provideMerge(layerMutable));
   }),
 ) as Layer.Layer<
   | ProviderInstanceRegistry.ProviderInstanceRegistry

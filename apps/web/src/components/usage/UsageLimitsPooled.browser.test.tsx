@@ -335,4 +335,54 @@ describe("UsageLimitsPooled", () => {
     await expect.element(screen.getByRole("button", { name: "host-live" })).toBeVisible();
     expect(screen.getByRole("button", { name: "host-dropped" }).elements()).toHaveLength(0);
   });
+
+  it("renders GLM Agent ACP registry limits under its agent name instead of generic ACP Registry", async () => {
+    using _storage = cleanStorage();
+    const presentations = new Map([
+      [
+        EnvironmentId.make("desk"),
+        {
+          entry: { target: { label: "Desk" } },
+          serverConfig: {
+            providers: [
+              makeProvider({
+                instanceId: ProviderInstanceId.make("acpRegistry_glm_agent"),
+                driver: ProviderDriverKind.make("acpRegistry"),
+                displayName: "GLM Agent",
+                usageLimits: {
+                  checkedAt,
+                  windows: [
+                    {
+                      id: "credit_limit-3-5",
+                      kind: "session",
+                      label: "5-hour Model quota",
+                      usedPercent: 25,
+                      resetsAt: resetsIn3h,
+                      windowDurationMins: 300,
+                    },
+                    {
+                      id: "credit_limit-weekly",
+                      kind: "weekly",
+                      label: "Weekly Model quota",
+                      usedPercent: 40,
+                      resetsAt: resetsIn5d,
+                      windowDurationMins: 10080,
+                    },
+                  ],
+                },
+              }),
+            ],
+          },
+        },
+      ],
+    ]);
+
+    await using screen = await render(
+      <UsageLimitsPooled presentations={presentations} now={Date.parse(checkedAt)} />,
+    );
+
+    await expect.element(screen.getByRole("heading", { name: "GLM Agent" })).toBeVisible();
+    await expect.element(screen.getByText("60%")).toBeVisible();
+    await expect.element(screen.getByText("5-hour Model quota")).toBeVisible();
+  });
 });

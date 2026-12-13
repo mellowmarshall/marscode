@@ -272,7 +272,19 @@ export function ProviderLimitsCard({
   readonly onInspect: (next: BarInspection | null) => void;
 }) {
   const gt = useGT();
-  const label = providerClients.get(pool.driver)?.label ?? String(pool.driver);
+  const sharedDisplayName =
+    pool.driver === "acpRegistry"
+      ? (() => {
+          const names = new Set(
+            pool.accounts
+              .map((account) => account.displayName?.trim() ?? "")
+              .filter((name) => name.length > 0),
+          );
+          return names.size === 1 ? [...names][0] : undefined;
+        })()
+      : undefined;
+  const label = sharedDisplayName ?? providerClients.get(pool.driver)?.label ?? String(pool.driver);
+  const iconUrl = pool.accounts.find((account) => account.iconUrl)?.iconUrl;
   const multiAccount = pool.accounts.length > 1;
   const redeemableAccount = pool.accounts.find(
     (account) => account.redeem && (account.limits.resetCredits?.availableCount ?? 0) > 0,
@@ -285,6 +297,7 @@ export function ProviderLimitsCard({
           <ProviderInstanceIcon
             driverKind={pool.driver}
             displayName={label}
+            acpRegistryIconUrl={sharedDisplayName === undefined ? undefined : iconUrl}
             indicatorBackground="var(--background)"
             className="size-5"
             iconClassName="size-4 text-foreground/80"

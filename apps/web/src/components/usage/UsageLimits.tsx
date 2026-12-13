@@ -407,7 +407,15 @@ export function UsageLimitsSection({
   const hiddenDrivers = new Set<ServerProvider["driver"]>(
     [...hiddenProviders].map((provider) => PROVIDER_PRESENTATION[provider].driverKind),
   );
+  const hideGlm = hiddenProviders.has("glm");
   const isVisible = (driver: ServerProvider["driver"]) => !hiddenDrivers.has(driver);
+  const isVisibleProvider = (provider: ServerProvider) =>
+    isVisible(provider.driver) &&
+    !(
+      hideGlm &&
+      provider.driver === "acpRegistry" &&
+      /glm|zcode/i.test(`${provider.instanceId} ${provider.displayName ?? ""}`)
+    );
   const selected = new Map(
     [...presentations].flatMap(([id, presentation]) => {
       if (selectedEnvironmentIds !== null && !selectedEnvironmentIds.has(id)) return [];
@@ -420,9 +428,13 @@ export function UsageLimitsSection({
             ...presentation,
             serverConfig: {
               ...config,
-              providers: config.providers.filter((provider) => isVisible(provider.driver)),
+              providers: config.providers.filter(isVisibleProvider),
               usageLimitSources: config.usageLimitSources?.flatMap((source) => {
-                const accounts = source.accounts.filter((account) => isVisible(account.driver));
+                const accounts = source.accounts.filter(
+                  (account) =>
+                    isVisible(account.driver) &&
+                    !(hideGlm && account.driver === "acpRegistry" && /glm|zcode/i.test(account.id)),
+                );
                 return accounts.length === 0 && source.accounts.length > 0
                   ? []
                   : [{ ...source, accounts }];

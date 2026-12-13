@@ -376,6 +376,11 @@ export class ServerSettingsService extends Context.Service<
       patch?: ServerSettingsPatch,
     ) => Effect.Effect<ServerSettings, ServerSettingsError>;
 
+    readonly provisionProviderInstance?: (
+      instanceId: ProviderInstanceId,
+      instance: ProviderInstanceConfig,
+    ) => Effect.Effect<boolean, ServerSettingsError>;
+
     /** One MCP server in a project's overrides, set on the latest settings so no other change is lost. */
     readonly updateProjectMcpServer: (
       projectId: ProjectId,
@@ -449,6 +454,38 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
           return applyProviderInstanceMutation(patched, mutation);
         }),
       ),
+    provisionProviderInstance: (instanceId, instance) => {
+      let applied = false;
+      return updateTestSettings((currentSettings) => {
+        if (
+          Object.hasOwn(currentSettings.providerInstances, instanceId) ||
+          currentSettings.autoProvisionedProviderInstanceIds.includes(instanceId)
+        ) {
+          return Effect.succeed(currentSettings);
+        }
+        return ensureProviderInstanceMutationAllowed(
+          currentSettings,
+          { operation: "upsert", instanceId, instance },
+          "test settings",
+        ).pipe(
+          Effect.map(() => {
+            applied = true;
+            const mutated = applyProviderInstanceMutation(currentSettings, {
+              operation: "upsert",
+              instanceId,
+              instance,
+            });
+            return {
+              ...mutated,
+              autoProvisionedProviderInstanceIds: [
+                ...mutated.autoProvisionedProviderInstanceIds,
+                instanceId,
+              ],
+            };
+          }),
+        );
+      }).pipe(Effect.map(() => applied));
+    },
     updateProjectMcpServer: (projectId, name, server) =>
       updateTestSettings((currentSettings) =>
         Effect.succeed(setProjectMcpServer(currentSettings, projectId, name, server)),
@@ -1508,6 +1545,7 @@ const make = Effect.gen(function* () {
   const updateAndPersistSettings = (
     patch: ServerSettingsPatch,
     update: (current: ServerSettings) => Effect.Effect<ServerSettings, ServerSettingsError>,
+    options?: { readonly skipWhenSameRef?: boolean },
   ): Effect.Effect<ServerSettings, ServerSettingsError> =>
     writeSemaphore.withPermits(1)(
       Effect.gen(function* () {
@@ -1519,14 +1557,15 @@ const make = Effect.gen(function* () {
             cause: parseFailure.value,
           });
         }
+        const candidate = yield* update(current);
+        if (options?.skipWhenSameRef === true && candidate === current) {
+          return current;
+        }
         // An older client echoes a reference as the redacted marker; restore it before vetting so
         // a removed provider's reference is cleared below rather than restored by persistence.
         const updated = withoutRedirectedSecrets(
           current,
-          withEchoedObservabilityUrls(
-            current,
-            withEchoedSecretReferences(current, yield* update(current)),
-          ),
+          withEchoedObservabilityUrls(current, withEchoedSecretReferences(current, candidate)),
         );
         // Vet before secrets: a variable the policy hides from clients is not one they removed.
         const normalizedUpdated = yield* normalizeServerSettings(updated);
@@ -1763,6 +1802,42 @@ const make = Effect.gen(function* () {
           return applyProviderInstanceMutation(patched, mutation);
         }),
       ),
+    provisionProviderInstance: (instanceId, instance) => {
+      let applied = false;
+      return updateAndPersistSettings(
+        {},
+        (current) => {
+          if (
+            Object.hasOwn(current.providerInstances, instanceId) ||
+            current.autoProvisionedProviderInstanceIds.includes(instanceId)
+          ) {
+            return Effect.succeed(current);
+          }
+          return ensureProviderInstanceMutationAllowed(
+            current,
+            { operation: "upsert", instanceId, instance },
+            settingsPath,
+          ).pipe(
+            Effect.map(() => {
+              applied = true;
+              const mutated = applyProviderInstanceMutation(current, {
+                operation: "upsert",
+                instanceId,
+                instance,
+              });
+              return {
+                ...mutated,
+                autoProvisionedProviderInstanceIds: [
+                  ...mutated.autoProvisionedProviderInstanceIds,
+                  instanceId,
+                ],
+              };
+            }),
+          );
+        },
+        { skipWhenSameRef: true },
+      ).pipe(Effect.map(() => applied));
+    },
     updateProjectMcpServer: (projectId, name, server) =>
       updateAndPersistSettings({}, (current) =>
         Effect.succeed(setProjectMcpServer(current, projectId, name, server)),
