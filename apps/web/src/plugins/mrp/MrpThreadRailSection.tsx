@@ -1,44 +1,30 @@
 /** Thread details card summarizing the workspace's live MRP training run; renders nothing without runs. */
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
-import { useGT } from "gt-react";
+import { useGT, useMessages } from "gt-react";
 import { ChartLineIcon, LayersIcon } from "lucide-react";
 
 import { ThreadDetailsSection } from "../../components/chat/ThreadDetailsSection";
-import { DevtoolsErrorBoundary } from "../../devtools/DevtoolsErrorBoundary";
-import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
+import { DevtoolsErrorBoundary } from "../../devtools/DevtoolsErrorBoundary";
 import { useRightPanelStore, type MrpPanelTarget } from "../../rightPanelStore";
 import { useIsPluginEnabled } from "../usePlugin";
-import { formatMetricValue, formatStep } from "./mrpChartMath";
 import { environmentMrpClient, type MrpClient } from "./mrpClient";
-import { MrpStatusBadge } from "./MrpRunList";
+import {
+  formatCompactProgress,
+  formatMetricDisplay,
+  headlineMetricKeys,
+  metricLabel,
+  stepProgressPercent,
+} from "./mrpMetricLabels";
+import { MrpStatusDot, mrpCardIdEntries, mrpStatusFillClass } from "./MrpRunList";
 import type { MrpRunSummary } from "./mrpTypes";
 import { useMrpRuns } from "./useMrpTraining";
-
-const HEADLINE_METRICS = ["loss", "ce", "wall_tok_per_sec", "lr"] as const;
-const RAIL_CARD_CLASS =
-  "rounded-lg border border-border bg-card px-2 py-1.5 shadow-xs inset-shadow-2xs inset-shadow-foreground/8";
-
-function headlineMetrics(run: MrpRunSummary): Array<readonly [string, number]> {
-  const out: Array<readonly [string, number]> = [];
-  for (const key of HEADLINE_METRICS) {
-    const value = run.latestMetrics[key];
-    if (value !== undefined) out.push([key, value]);
-    if (out.length >= 3) break;
-  }
-  return out;
-}
+import "./mrpSurface.css";
 
 function hasWorkspaceRun(runs: ReadonlyArray<MrpRunSummary>): boolean {
   return runs.some((r) => r.inWorkspace === true);
-}
-
-function pickCardIds(run: MrpRunSummary): Array<readonly [string, string]> {
-  const ids = run.cardIds ?? {};
-  return (["model_card_id", "run_card_id"] as const)
-    .filter((key) => typeof ids[key] === "string")
-    .map((key) => [key.replace(/_card_id$/, ""), ids[key]!] as const);
 }
 
 export function MrpThreadRailCard({
@@ -49,13 +35,17 @@ export function MrpThreadRailCard({
   readonly onOpen: (target: MrpPanelTarget) => void;
 }) {
   const gt = useGT();
+  const messages = useMessages();
   const runsState = useMrpRuns(client, { liveWhen: hasWorkspaceRun });
   const runs = runsState.runs.filter((r) => r.inWorkspace === true);
   const run = runs.find((r) => r.status === "live") ?? runs[0] ?? null;
   if (run === null) return null;
-  const metrics = headlineMetrics(run);
-  const cardIds = pickCardIds(run);
+  const metrics = headlineMetricKeys(run.latestMetrics, 3);
+  const cardIds = mrpCardIdEntries(run.cardIds);
   const others = runs.length - 1;
+  const pct = stepProgressPercent(run.latestStep, run.totalSteps);
+  const statusText =
+    run.status === "live" ? gt`Live` : run.status === "completed" ? gt`Completed` : gt`Idle`;
   return (
     <ThreadDetailsSection
       data-thread-devtools-panel
@@ -63,57 +53,123 @@ export function MrpThreadRailCard({
       headingId="thread-details-mrp-heading"
       title={gt`Training · MRP`}
     >
-      <div className="px-2.5">
-        <div className={`space-y-1 ${RAIL_CARD_CLASS}`}>
-          <div className="flex min-w-0 items-center justify-between gap-1.5">
-            <span className="min-w-0 truncate font-mono text-2xs font-medium">{run.name}</span>
-            <MrpStatusBadge status={run.status} />
-          </div>
-          <div className="flex flex-wrap gap-x-2 font-mono text-3xs text-muted-foreground tabular-nums">
-            <span data-testid="mrp-rail-step">
-              {gt`step ${{ step: run.latestStep === null ? "-" : formatStep(run.latestStep) }}`}
-              {run.totalSteps !== null ? ` / ${formatStep(run.totalSteps)}` : ""}
-            </span>
-            {metrics.map(([key, value]) => (
-              <span key={key}>
-                {key} <span className="text-foreground">{formatMetricValue(value)}</span>
+      <div className="px-2.5" data-devtools-surface="" data-mrp-surface="">
+        <div className="space-y-1.5 rounded-lg border border-border bg-card px-2 py-1.5 text-2xs shadow-xs inset-shadow-2xs inset-shadow-foreground/8 transition-colors hover:bg-muted/30">
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <button
+                  type="button"
+                  data-testid="mrp-rail-header"
+                  aria-label={gt`Watch metrics for ${{ name: run.name }}`}
+                  onClick={() => onOpen({ runId: run.runId, tab: "metrics" })}
+                  className="flex w-full min-w-0 items-center justify-between gap-1.5 rounded-sm text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                />
+              }
+            >
+              <span className="flex min-w-0 flex-1 items-center gap-1.5">
+                <MrpStatusDot status={run.status} />
+                <span className="min-w-0 flex-1 truncate font-medium text-foreground">
+                  {run.name}
+                </span>
               </span>
-            ))}
-          </div>
-          {cardIds.length > 0 ? (
-            <div className="flex flex-wrap gap-1">
-              {cardIds.map(([label, value]) => (
-                <Badge key={label} size="sm" variant="outline" className="max-w-full">
-                  <span className="truncate">
+              <span
+                data-testid="mrp-rail-step"
+                className="shrink-0 whitespace-nowrap font-mono text-3xs tabular-nums text-muted-foreground"
+              >
+                {formatCompactProgress(run.latestStep, run.totalSteps)}
+              </span>
+            </TooltipTrigger>
+            <TooltipPopup side="top" className="max-w-xs break-words">
+              <div data-testid="mrp-rail-tooltip" className="flex flex-col gap-0.5">
+                <span className="font-medium">
+                  {run.group ? `${run.group}/${run.name}` : run.name}
+                </span>
+                <span>{statusText}</span>
+                {cardIds.map(([label, value]) => (
+                  <span key={label} className="font-mono text-3xs">
                     {label}: {value}
                   </span>
-                </Badge>
+                ))}
+              </div>
+            </TooltipPopup>
+          </Tooltip>
+
+          {metrics.length > 0 ? (
+            <div className="grid grid-cols-3 gap-1 rounded-md bg-muted/40 px-1.5 py-1 dark:bg-code/60">
+              {metrics.map((key) => (
+                <div key={key} className="min-w-0" data-testid={`mrp-rail-metric-${key}`}>
+                  <div className="truncate text-3xs leading-tight text-muted-foreground">
+                    {metricLabel(key, messages)}
+                  </div>
+                  <div className="truncate font-mono text-2xs leading-tight font-medium text-foreground tabular-nums">
+                    {formatMetricDisplay(key, run.latestMetrics[key])}
+                  </div>
+                </div>
               ))}
             </div>
           ) : null}
-          <div className="flex items-center gap-1 pt-0.5">
-            <Button
-              size="xs"
-              variant="outline"
-              data-testid="mrp-rail-watch"
-              onClick={() => onOpen({ runId: run.runId, tab: "metrics" })}
-            >
-              <ChartLineIcon />
-              {gt`Watch Metrics`}
-            </Button>
-            <Button
-              size="xs"
-              variant="ghost"
-              data-testid="mrp-rail-cards"
-              onClick={() => onOpen({ runId: run.runId, tab: "cards" })}
-            >
-              <LayersIcon />
-              {gt`Cards`}
-            </Button>
+
+          {pct !== null ? (
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <div
+                    data-testid="mrp-rail-progress"
+                    className="h-1 w-full overflow-hidden rounded-full bg-muted"
+                  />
+                }
+              >
+                <div
+                  className={`h-full rounded-full transition-[width] duration-500 ease-out ${mrpStatusFillClass(run.status)}`}
+                  style={{ width: `${pct}%` }}
+                />
+              </TooltipTrigger>
+              <TooltipPopup side="bottom">
+                {gt`Step ${{ step: String(run.latestStep ?? 0) }} of ${{ total: String(run.totalSteps) }} (${{ pct: pct.toFixed(1) }}%)`}
+              </TooltipPopup>
+            </Tooltip>
+          ) : null}
+
+          <div className="flex items-center justify-between gap-1 pt-0.5">
+            <div className="flex min-w-0 items-center gap-1">
+              <Button
+                size="micro"
+                variant="outline"
+                className="whitespace-nowrap"
+                data-testid="mrp-rail-watch"
+                onClick={() => onOpen({ runId: run.runId, tab: "metrics" })}
+              >
+                <ChartLineIcon />
+                {gt`Metrics`}
+              </Button>
+              <Button
+                size="micro"
+                variant="ghost"
+                className="whitespace-nowrap"
+                data-testid="mrp-rail-cards"
+                onClick={() => onOpen({ runId: run.runId, tab: "cards" })}
+              >
+                <LayersIcon />
+                {gt`Cards`}
+              </Button>
+            </div>
             {others > 0 ? (
-              <span className="ml-auto text-3xs text-muted-foreground">
-                {gt`+${{ n: others }} runs`}
-              </span>
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <span
+                      data-testid="mrp-rail-others"
+                      className="shrink-0 whitespace-nowrap rounded-full bg-muted/70 px-1.5 py-px font-mono text-3xs tabular-nums text-muted-foreground"
+                    />
+                  }
+                >
+                  {`+${others}`}
+                </TooltipTrigger>
+                <TooltipPopup side="top">
+                  {gt`${{ n: runs.length }} runs in workspace`}
+                </TooltipPopup>
+              </Tooltip>
             ) : null}
           </div>
         </div>

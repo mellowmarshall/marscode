@@ -2,21 +2,18 @@
 import type { EnvironmentId } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import { useGT } from "gt-react";
-import { ChartLineIcon, SettingsIcon } from "lucide-react";
+import { ChartLineIcon, LayersIcon, SettingsIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 
-import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { cn } from "../../lib/utils";
 import { MrpCardsViewer } from "./MrpCardsViewer";
-import { defaultSelectedMetrics, formatStep, orderMetricKeys } from "./mrpChartMath";
 import { environmentMrpClient, type MrpClient } from "./mrpClient";
-import { MrpLiveChart } from "./MrpLiveChart";
-import { MrpRecentTable } from "./MrpRecentTable";
 import { MrpRunList } from "./MrpRunList";
-import { MrpToolbar } from "./MrpToolbar";
 import type { MrpPanelTab, MrpRunSummary } from "./mrpTypes";
+import { MrpWatchMetrics } from "./MrpWatchMetrics";
 import { useMrpRuns, useMrpRunStream } from "./useMrpTraining";
+import "./mrpSurface.css";
 
 function useNowMs(intervalMs: number): number {
   const [now, setNow] = useState(() => performance.timeOrigin + performance.now());
@@ -53,136 +50,6 @@ function MrpEmptyState({ scoped }: { readonly scoped: boolean }) {
         <SettingsIcon />
         {gt`Open MRP settings`}
       </Button>
-    </div>
-  );
-}
-
-function CardIdPills({
-  cardIds,
-}: {
-  readonly cardIds: Readonly<Record<string, string>> | undefined;
-}) {
-  const entries = Object.entries(cardIds ?? {}).slice(0, 4);
-  if (entries.length === 0) return null;
-  return (
-    <div className="flex flex-wrap gap-1" data-testid="mrp-card-ids">
-      {entries.map(([key, value]) => (
-        <Badge key={key} size="sm" variant="outline" className="max-w-full">
-          <span className="truncate">
-            {key.replace(/_id$/, "").replace(/_card$/, "")}: {value}
-          </span>
-        </Badge>
-      ))}
-    </div>
-  );
-}
-
-type MrpRunStream = ReturnType<typeof useMrpRunStream>;
-
-function MrpWatchMetrics({
-  stream,
-  run: listedRun,
-  runId,
-}: {
-  readonly stream: MrpRunStream;
-  readonly run: MrpRunSummary | null;
-  readonly runId: string;
-}) {
-  const gt = useGT();
-  const [smoothing, setSmoothing] = useState(0.6);
-  const [logScale, setLogScale] = useState(false);
-  const [metricSel, setMetricSel] = useState<{
-    readonly runId: string;
-    readonly keys: ReadonlyArray<string>;
-  } | null>(null);
-  const view = stream.view;
-  const run = view?.run ?? listedRun;
-  const orderedKeys = orderMetricKeys(view?.metricKeys ?? []);
-  const selectedMetrics = orderMetricKeys(
-    metricSel && metricSel.runId === runId
-      ? metricSel.keys
-      : defaultSelectedMetrics(view?.metricKeys ?? []),
-  );
-
-  const toggleMetric = (key: string) =>
-    setMetricSel({
-      runId,
-      keys: selectedMetrics.includes(key)
-        ? selectedMetrics.filter((k) => k !== key)
-        : [...selectedMetrics, key],
-    });
-
-  return (
-    <div className="flex flex-col gap-3" data-testid="mrp-watch-metrics">
-      {run ? (
-        <div className="flex flex-col gap-1.5">
-          <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-            <div className="flex min-w-0 items-baseline gap-2">
-              <h2 className="truncate font-mono text-sm font-semibold text-foreground">
-                {run.group ? `${run.group}/` : ""}
-                {run.name}
-              </h2>
-              <span
-                data-testid="mrp-latest-step"
-                className="font-mono text-xs tabular-nums text-muted-foreground"
-              >
-                {gt`step ${{ step: run.latestStep === null ? "-" : String(run.latestStep) }}`}
-                {run.totalSteps !== null ? ` / ${formatStep(run.totalSteps)}` : ""}
-              </span>
-            </div>
-            <div className="flex items-center gap-2 text-2xs text-muted-foreground">
-              {view?.downsampled ? (
-                <span>{gt`history downsampled from ${{ rows: view.totalRows }} rows`}</span>
-              ) : view ? (
-                <span>{gt`${{ rows: view.totalRows }} rows`}</span>
-              ) : null}
-              {view?.missing ? (
-                <span className="text-warning-foreground">{gt`metrics file missing`}</span>
-              ) : null}
-              <span
-                data-testid="mrp-stream-state"
-                className={stream.live ? "text-success-foreground" : "text-muted-foreground"}
-              >
-                {stream.live ? gt`connected` : gt`connecting…`}
-              </span>
-            </div>
-          </div>
-          <CardIdPills cardIds={run.cardIds} />
-        </div>
-      ) : null}
-
-      <MrpToolbar
-        paused={stream.paused}
-        onPausedChange={stream.setPaused}
-        pendingCount={stream.pendingCount}
-        smoothing={smoothing}
-        onSmoothingChange={setSmoothing}
-        logScale={logScale}
-        onLogScaleChange={setLogScale}
-        metricKeys={orderedKeys}
-        selectedMetrics={selectedMetrics}
-        onToggleMetric={toggleMetric}
-      />
-
-      {view && view.points.length > 0 ? (
-        <div className="grid grid-cols-1 gap-3 @3xl:grid-cols-2">
-          {selectedMetrics.map((key) => (
-            <MrpLiveChart
-              key={key}
-              metricKey={key}
-              points={view.points}
-              smoothing={smoothing}
-              logScale={logScale}
-            />
-          ))}
-        </div>
-      ) : (
-        <div className="rounded-lg border border-dashed border-border p-6 text-center text-xs text-muted-foreground">
-          {view ? gt`Waiting for the first metrics row…` : gt`Loading run metrics…`}
-        </div>
-      )}
-
-      {view ? <MrpRecentTable points={view.points} metrics={selectedMetrics} /> : null}
     </div>
   );
 }
@@ -265,18 +132,20 @@ export function MrpThreadView({
     );
   }
 
-  const tabs: ReadonlyArray<{ readonly id: MrpPanelTab; readonly label: string }> = [
-    { id: "metrics", label: gt`Watch Metrics` },
-    { id: "cards", label: gt`Cards` },
-  ];
+  const tabs = [
+    { id: "metrics", label: gt`Watch Metrics`, Icon: ChartLineIcon },
+    { id: "cards", label: gt`Cards`, Icon: LayersIcon },
+  ] as const;
 
   return (
     <div
       data-testid="mrp-thread-panel"
+      data-devtools-surface=""
+      data-mrp-surface=""
       className="@container flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-3"
     >
       {runsState.error ? (
-        <p className="rounded-md border border-destructive/30 bg-destructive/8 px-3 py-2 text-xs text-destructive-foreground">
+        <p className="rounded-lg border border-destructive/30 bg-destructive/8 px-3 py-2 text-xs text-destructive-foreground">
           {gt`Unable to load training runs: ${{ error: runsState.error }}`}
         </p>
       ) : null}
@@ -297,7 +166,7 @@ export function MrpThreadView({
         <div
           role="tablist"
           aria-label={gt`MRP view`}
-          className="inline-flex w-fit rounded-md border border-border bg-muted/40 p-0.5"
+          className="inline-flex w-fit items-center gap-0.5 rounded-lg border border-border bg-muted/50 p-0.5 dark:bg-code"
         >
           {tabs.map((entry) => (
             <button
@@ -308,12 +177,13 @@ export function MrpThreadView({
               data-testid={`mrp-tab-${entry.id}`}
               onClick={() => setTab(entry.id)}
               className={cn(
-                "rounded-sm px-2.5 py-1 text-xs font-medium transition-colors",
+                "inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
                 tab === entry.id
-                  ? "bg-background text-foreground shadow-xs"
+                  ? "bg-card text-foreground shadow-xs inset-shadow-2xs inset-shadow-foreground/8"
                   : "text-muted-foreground hover:text-foreground",
               )}
             >
+              <entry.Icon className="size-3.5" />
               {entry.label}
             </button>
           ))}

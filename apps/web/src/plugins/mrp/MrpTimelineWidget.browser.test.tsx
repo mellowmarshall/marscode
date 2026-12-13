@@ -160,7 +160,7 @@ describe("MrpTimelineWidgetCards", () => {
     await expect.element(screen.getByTestId("mrp-run-status-live")).toBeVisible();
     await expect
       .element(screen.getByTestId("mrp-timeline-metric-loss"))
-      .toMatchTextContent(/loss\W*1\.25/);
+      .toMatchTextContent(/Loss\W*1\.25/);
     await vi.waitFor(() => expect(open(true).length).toBe(1));
     const runStream = open(true)[0]!;
     expect(runStream.url).toContain("runId=exp.run-a-abc123");
@@ -181,7 +181,7 @@ describe("MrpTimelineWidgetCards", () => {
     });
     await expect
       .element(screen.getByTestId("mrp-timeline-step"))
-      .toMatchTextContent(/step\W*20\W*\/\W*1,?000/);
+      .toMatchTextContent(/step\W*20\/1k/);
     await expect.element(screen.getByTestId("mrp-chart-latest-loss")).toHaveTextContent("0.123");
     expect(pathD("mrp-line-raw-loss")).not.toBe(before);
 

@@ -106,14 +106,14 @@ export function MrpJsonCard({
   return (
     <section
       data-testid={testId}
-      className="rounded-lg border border-border/80 bg-card/80 text-xs shadow-xs"
+      className="overflow-hidden rounded-xl border border-border bg-card text-xs shadow-xs inset-shadow-2xs inset-shadow-foreground/8"
     >
-      <div className="flex min-w-0 items-center gap-1 px-2 py-1.5">
+      <div className="flex min-w-0 items-center gap-1 px-2.5 py-1.5 transition-colors hover:bg-muted/25">
         <button
           type="button"
           aria-expanded={open}
           onClick={() => setOpen(!open)}
-          className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+          className="flex min-w-0 flex-1 items-center gap-1.5 rounded-sm text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
         >
           <ChevronRightIcon
             className={cn(
@@ -121,14 +121,14 @@ export function MrpJsonCard({
               open && "rotate-90",
             )}
           />
-          <span className="truncate font-mono font-medium text-foreground">{title}</span>
+          <span className="truncate font-medium text-foreground">{title}</span>
           {subtitle ? (
-            <span className="truncate text-2xs text-muted-foreground">{subtitle}</span>
+            <span className="truncate font-mono text-3xs text-muted-foreground">{subtitle}</span>
           ) : null}
         </button>
         {open ? (
           <Button
-            size="xs"
+            size="micro"
             variant={raw ? "outline" : "ghost"}
             aria-pressed={raw}
             data-testid={`${testId}-raw-toggle`}
@@ -140,11 +140,11 @@ export function MrpJsonCard({
         ) : null}
       </div>
       {open ? (
-        <div className="border-t border-border/60 px-2.5 py-2 font-mono text-2xs">
+        <div className="border-t border-border/70 px-2.5 py-2 font-mono text-2xs">
           {raw ? (
             <pre
               data-testid={`${testId}-raw`}
-              className="max-h-96 overflow-auto whitespace-pre-wrap break-words"
+              className="max-h-96 overflow-auto rounded-md bg-muted/40 p-2 whitespace-pre-wrap break-words dark:bg-code"
             >
               {rawJson(value)}
             </pre>

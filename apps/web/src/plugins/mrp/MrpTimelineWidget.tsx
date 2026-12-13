@@ -1,21 +1,27 @@
 /** Inline chat-timeline cards for `mrp train`, `mrp watch-metrics`, and `mrp card` commands. */
 import type { EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
-import { useGT } from "gt-react";
+import { useGT, useMessages } from "gt-react";
 import { ChartLineIcon, LayersIcon, PanelRightIcon } from "lucide-react";
 import { useState } from "react";
 
-import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { cn } from "../../lib/utils";
 import { useRightPanelStore, type MrpPanelTarget } from "../../rightPanelStore";
-import { formatMetricValue, formatStep, orderMetricKeys } from "./mrpChartMath";
+import { orderMetricKeys } from "./mrpChartMath";
 import { environmentMrpClient, type MrpClient } from "./mrpClient";
 import { MrpLiveChart } from "./MrpLiveChart";
-import { MrpStatusBadge } from "./MrpRunList";
+import {
+  formatCompactProgress,
+  formatMetricDisplay,
+  headlineMetricKeys,
+  metricLabel,
+} from "./mrpMetricLabels";
+import { MrpStatusBadge, mrpCardIdEntries } from "./MrpRunList";
 import {
   MRP_TIMELINE_CARD_CLASS,
-  MRP_VERB_LABEL,
   MrpTimelineCardShell,
+  MrpTimelineIconBadge,
+  MrpVerbTag,
 } from "./MrpTimelineCardShell";
 import { MrpTimelineCardTarget } from "./MrpTimelineCardTarget";
 import { matchRunForHint, type MrpTimelineTarget } from "./mrpTimelineCommand";
@@ -23,25 +29,8 @@ import type { MrpRunSummary } from "./mrpTypes";
 import { useMrpInlineRunMetrics } from "./useMrpInlineRunMetrics";
 import { useMrpRuns } from "./useMrpTraining";
 
-const HEADLINE_METRICS = ["loss", "ce", "lr", "wall_tok_per_sec", "acc_ema"] as const;
 function runTitle(run: MrpRunSummary): string {
   return run.group ? `${run.group}/${run.name}` : run.name;
-}
-
-function headline(run: MrpRunSummary): Array<readonly [string, number]> {
-  const out: Array<readonly [string, number]> = [];
-  for (const key of HEADLINE_METRICS) {
-    const value = run.latestMetrics[key];
-    if (value !== undefined && out.length < 4) out.push([key, value]);
-  }
-  return out;
-}
-
-function cardIdBadges(run: MrpRunSummary): Array<readonly [string, string]> {
-  const ids = run.cardIds ?? {};
-  return (["model_card_id", "run_card_id"] as const)
-    .filter((key) => typeof ids[key] === "string")
-    .map((key) => [key.replace(/_card_id$/, ""), ids[key]!] as const);
 }
 
 function MrpRunTargetCard({
@@ -58,6 +47,7 @@ function MrpRunTargetCard({
   readonly onOpen: (target: MrpPanelTarget) => void;
 }) {
   const gt = useGT();
+  const messages = useMessages();
   const [expandedChoice, setExpandedChoice] = useState<boolean | null>(null);
   const expanded = expandedChoice ?? (defaultExpanded || listedRun.status === "live");
   const metrics = useMrpInlineRunMetrics(
@@ -67,8 +57,10 @@ function MrpRunTargetCard({
     expanded,
   );
   const run = metrics.run?.runId === listedRun.runId ? metrics.run : listedRun;
-  const chartKeys = orderMetricKeys(metrics.metricKeys).slice(0, 2);
-  const cardIds = cardIdBadges(run);
+  const orderedKeys = orderMetricKeys(metrics.metricKeys);
+  const chartKeys = orderedKeys.slice(0, 2);
+  const kpis = headlineMetricKeys(run.latestMetrics, 4);
+  const cardIds = mrpCardIdEntries(run.cardIds).slice(0, 2);
   return (
     <MrpTimelineCardShell
       testId="mrp-timeline-run"
@@ -78,32 +70,43 @@ function MrpRunTargetCard({
       expanded={expanded}
       onToggle={() => setExpandedChoice(!expanded)}
       badges={
-        <span className="ml-auto flex shrink-0 items-center gap-1.5">
+        <>
           <span
             data-testid="mrp-timeline-step"
-            className="font-mono text-2xs tabular-nums text-muted-foreground"
+            className="font-mono text-2xs tabular-nums whitespace-nowrap text-muted-foreground"
           >
-            {gt`step ${{ step: run.latestStep === null ? "-" : formatStep(run.latestStep) }}`}
-            {run.totalSteps !== null ? ` / ${formatStep(run.totalSteps)}` : ""}
+            {gt`step ${{ step: formatCompactProgress(run.latestStep, run.totalSteps) }}`}
           </span>
           <MrpStatusBadge status={run.status} />
-        </span>
+        </>
       }
     >
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-2xs tabular-nums text-muted-foreground">
-        {headline(run).map(([key, value]) => (
-          <span key={key} data-testid={`mrp-timeline-metric-${key}`}>
-            {key} <span className="text-foreground">{formatMetricValue(value)}</span>
-          </span>
-        ))}
-        {cardIds.map(([label, value]) => (
-          <Badge key={label} size="sm" variant="outline" className="max-w-full">
-            <span className="truncate">
-              {label}: {value}
+      {kpis.length > 0 ? (
+        <div className="grid grid-cols-2 gap-2 rounded-lg bg-muted/35 px-2.5 py-1.5 sm:grid-cols-4 dark:bg-code/55">
+          {kpis.map((key) => (
+            <div key={key} data-testid={`mrp-timeline-metric-${key}`} className="min-w-0">
+              <div className="truncate text-3xs text-muted-foreground">
+                {metricLabel(key, messages)}
+              </div>
+              <div className="truncate font-mono text-xs font-semibold tabular-nums text-foreground">
+                {formatMetricDisplay(key, run.latestMetrics[key])}
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : null}
+      {cardIds.length > 0 ? (
+        <div
+          data-testid="mrp-timeline-card-ids"
+          className="flex min-w-0 flex-wrap gap-x-3 gap-y-0.5 font-mono text-3xs text-muted-foreground"
+        >
+          {cardIds.map(([label, value]) => (
+            <span key={label} className="min-w-0 truncate">
+              {label}: <span className="text-foreground">{value}</span>
             </span>
-          </Badge>
-        ))}
-      </div>
+          ))}
+        </div>
+      ) : null}
       {expanded ? (
         metrics.points.length > 0 && chartKeys.length > 0 ? (
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2" data-testid="mrp-timeline-charts">
@@ -111,19 +114,21 @@ function MrpRunTargetCard({
               <MrpLiveChart
                 key={key}
                 metricKey={key}
+                colorIndex={orderedKeys.indexOf(key)}
                 points={metrics.points}
                 smoothing={0.6}
                 logScale={false}
+                compact
               />
             ))}
           </div>
         ) : (
-          <p className="rounded-md border border-dashed border-border px-2 py-3 text-center text-2xs text-muted-foreground">
+          <p className="rounded-lg border border-dashed border-border px-2 py-3 text-center text-2xs text-muted-foreground">
             {metrics.loading ? gt`Loading run metrics…` : gt`Waiting for the first metrics row…`}
           </p>
         )
       ) : null}
-      <div className="flex flex-wrap items-center gap-1">
+      <div className="flex flex-wrap items-center gap-1 pt-0.5">
         <Button
           size="xs"
           variant="outline"
@@ -168,18 +173,17 @@ function MrpWaitingCard({
   return (
     <section
       data-testid="mrp-timeline-waiting"
-      className={cn(
-        MRP_TIMELINE_CARD_CLASS,
-        "flex min-w-0 flex-wrap items-center gap-2 px-2.5 py-1.5",
-      )}
+      data-devtools-surface=""
+      data-mrp-surface=""
+      className={cn(MRP_TIMELINE_CARD_CLASS, "flex min-w-0 flex-wrap items-center gap-2 px-3 py-2")}
     >
-      <ChartLineIcon className="size-3.5 shrink-0 text-muted-foreground" />
-      <Badge size="sm" variant="outline" className="shrink-0">
-        {MRP_VERB_LABEL[target.verb]}
-      </Badge>
+      <MrpTimelineIconBadge>
+        <ChartLineIcon />
+      </MrpTimelineIconBadge>
       {target.runHint ? (
-        <span className="min-w-0 truncate font-mono text-foreground">{target.runHint}</span>
+        <span className="min-w-0 truncate font-medium text-foreground">{target.runHint}</span>
       ) : null}
+      <MrpVerbTag verb={target.verb} />
       {statusText ? <span className="text-2xs text-muted-foreground">{statusText}</span> : null}
       <Button
         size="xs"
