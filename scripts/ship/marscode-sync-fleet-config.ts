@@ -31,6 +31,9 @@ export interface FleetHostConfig {
   readonly repo?: string | undefined;
   readonly dataRoot?: string | undefined;
   readonly appPath?: string | undefined;
+  readonly signIdentity?: string | undefined;
+  readonly signKeychain?: string | undefined;
+  readonly signKeychainPasswordFile?: string | undefined;
 }
 
 export interface FleetDeployConfig {
@@ -284,6 +287,27 @@ export function parseFleetDeployConfig(raw: string): FleetDeployConfig {
     const repo = optionalString("repo");
     const dataRoot = optionalString("dataRoot");
     const appPath = optionalString("appPath");
+    const signIdentity = optionalString("signIdentity");
+    const signKeychain = optionalString("signKeychain");
+    const signKeychainPasswordFile = optionalString("signKeychainPasswordFile");
+    if (kind !== "macos-arm64-app" && (signIdentity || signKeychain || signKeychainPasswordFile)) {
+      throw new Error(
+        `marscode-sync: macOS signing fields are only valid for macos-arm64-app (${name})`,
+      );
+    }
+    if (signIdentity === "-") {
+      throw new Error(`marscode-sync: host ${name} signIdentity cannot be ad-hoc "-"`);
+    }
+    if ((signKeychain || signKeychainPasswordFile) && !signIdentity) {
+      throw new Error(
+        `marscode-sync: host ${name} sets signKeychain/signKeychainPasswordFile without signIdentity`,
+      );
+    }
+    if (signKeychainPasswordFile && !signKeychain) {
+      throw new Error(
+        `marscode-sync: host ${name} sets signKeychainPasswordFile without signKeychain`,
+      );
+    }
     hosts.push({
       name,
       ssh: ssh || name,
@@ -293,6 +317,9 @@ export function parseFleetDeployConfig(raw: string): FleetDeployConfig {
       ...(repo ? { repo } : {}),
       ...(dataRoot ? { dataRoot } : {}),
       ...(appPath ? { appPath } : {}),
+      ...(signIdentity ? { signIdentity } : {}),
+      ...(signKeychain ? { signKeychain } : {}),
+      ...(signKeychainPasswordFile ? { signKeychainPasswordFile } : {}),
     });
   }
   return {

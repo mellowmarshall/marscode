@@ -21,6 +21,9 @@ export function buildMacDeployScript(input: {
   readonly t3Home: string;
   readonly updateFeedUrl?: string | undefined;
   readonly delivery?: "ssh" | "feed" | undefined;
+  readonly signIdentity?: string | undefined;
+  readonly signKeychain?: string | undefined;
+  readonly signKeychainPasswordFile?: string | undefined;
 }): string {
   const sha = assertValidSha(input.headSha);
   const version = assertValidVersion(input.version);
@@ -30,9 +33,25 @@ export function buildMacDeployScript(input: {
   if (isFeedOnly && !feedUrl) {
     throw new Error('marscode-sync: macOS delivery "feed" requires updateFeedUrl');
   }
+  const signIdentity = input.signIdentity?.trim() || undefined;
+  const signKeychain = input.signKeychain?.trim() || undefined;
+  const signKeychainPasswordFile = input.signKeychainPasswordFile?.trim() || undefined;
+  if (signIdentity === "-") {
+    throw new Error('marscode-sync: signIdentity cannot be ad-hoc "-"');
+  }
+  if ((signKeychain || signKeychainPasswordFile) && !signIdentity) {
+    throw new Error("marscode-sync: signKeychain/signKeychainPasswordFile requires signIdentity");
+  }
+  if (signKeychainPasswordFile && !signKeychain) {
+    throw new Error("marscode-sync: signKeychainPasswordFile requires signKeychain");
+  }
   const qSha = shellSingleQuote(sha);
   const qVer = shellSingleQuote(version);
   const qFeedUrl = feedUrl !== undefined ? shellSingleQuote(feedUrl) : "''";
+  const qSignIdentity = signIdentity !== undefined ? shellSingleQuote(signIdentity) : "''";
+  const signKeychainExpr = signKeychain !== undefined ? remotePathExpr(signKeychain) : "''";
+  const signKeychainPasswordExpr =
+    signKeychainPasswordFile !== undefined ? remotePathExpr(signKeychainPasswordFile) : "''";
   const repoExpr = remotePathExpr(input.repo);
   const dataRootExpr = remotePathExpr(input.dataRoot);
   const appPathExpr = remotePathExpr(input.appPath);
@@ -44,15 +63,17 @@ export function buildMacDeployScript(input: {
     ? isFeedOnly
       ? [
           "is_staged() {",
-          '  [ -f "$FEED_STAGE_DIR/nightly-mac.yml" ] && [ "$(cat "$FEED_STAGE_DIR/.marscode-sha" 2>/dev/null || true)" = "$HEAD_SHA" ] && [ -n "$(find "$FEED_STAGE_DIR" -maxdepth 1 -name \'*.zip\' -type f | head -n 1)" ]',
+          '  [ -f "$FEED_STAGE_DIR/nightly-mac.yml" ] && [ "$(cat "$FEED_STAGE_DIR/.marscode-sha" 2>/dev/null || true)" = "$HEAD_SHA" ] && [ "$(cat "$FEED_STAGE_DIR/.marscode-sign-id" 2>/dev/null || true)" = "$SIGN_IDENTITY" ] && [ -n "$(find "$FEED_STAGE_DIR" -maxdepth 1 -name \'*.zip\' -type f | head -n 1)" ]',
           "}",
         ]
       : [
           "is_staged() {",
-          '  [ -d "$STAGED_DIR/app.bundle" ] && [ "$(cat "$STAGED_DIR/.marscode-version" 2>/dev/null || true)" = "$VERSION" ] && [ -f "$FEED_STAGE_DIR/nightly-mac.yml" ] && [ "$(cat "$FEED_STAGE_DIR/.marscode-sha" 2>/dev/null || true)" = "$HEAD_SHA" ] && [ -n "$(find "$FEED_STAGE_DIR" -maxdepth 1 -name \'*.zip\' -type f | head -n 1)" ]',
+          '  [ -d "$STAGED_DIR/app.bundle" ] && [ "$(cat "$STAGED_DIR/.marscode-version" 2>/dev/null || true)" = "$VERSION" ] && [ -f "$FEED_STAGE_DIR/nightly-mac.yml" ] && [ "$(cat "$FEED_STAGE_DIR/.marscode-sha" 2>/dev/null || true)" = "$HEAD_SHA" ] && [ "$(cat "$FEED_STAGE_DIR/.marscode-sign-id" 2>/dev/null || true)" = "$SIGN_IDENTITY" ] && [ -n "$(find "$FEED_STAGE_DIR" -maxdepth 1 -name \'*.zip\' -type f | head -n 1)" ]',
           "}",
         ]
-    : ['is_staged() { [ -d "$STAGED_DIR/app.bundle" ]; }'];
+    : [
+        'is_staged() { [ -d "$STAGED_DIR/app.bundle" ] && [ "$(cat "$STAGED_DIR/.marscode-sign-id" 2>/dev/null || true)" = "$SIGN_IDENTITY" ]; }',
+      ];
 
   const buildCommandLine = feedUrl
     ? '    T3CODE_DESKTOP_VERSION="$VERSION" T3CODE_DESKTOP_UPDATE_FEED_URL="$UPDATE_FEED_URL" node scripts/build-desktop-artifact.ts --platform mac --target zip --arch arm64'
@@ -71,6 +92,7 @@ export function buildMacDeployScript(input: {
         '  cp "$BUILT_ZIP" "$FEED_STAGE_DIR.tmp/$ZIP_NAME"',
         '  if [ -f "${BUILT_ZIP}.blockmap" ]; then cp "${BUILT_ZIP}.blockmap" "$FEED_STAGE_DIR.tmp/${ZIP_NAME}.blockmap"; fi',
         '  printf "%s\\n" "$HEAD_SHA" > "$FEED_STAGE_DIR.tmp/.marscode-sha"',
+        '  printf "%s\\n" "$SIGN_IDENTITY" > "$FEED_STAGE_DIR.tmp/.marscode-sign-id"',
         '  mv "$FEED_STAGE_DIR.tmp" "$FEED_STAGE_DIR"',
         '  find "$FEED_STAGE_ROOT" -mindepth 1 -maxdepth 1 ! -name "$VERSION" -exec rm -rf {} +',
         ...(isFeedOnly
@@ -94,6 +116,7 @@ export function buildMacDeployScript(input: {
         '  rm -rf "$STAGED_DIR.tmp" "$STAGED_DIR"',
         '  mkdir -p "$STAGED_DIR.tmp"',
         '  ditto "$BUILT_APP" "$STAGED_DIR.tmp/app.bundle"',
+        '  printf "%s\\n" "$SIGN_IDENTITY" > "$STAGED_DIR.tmp/.marscode-sign-id"',
         '  mv "$STAGED_DIR.tmp" "$STAGED_DIR"',
         '  find "$STAGED_ROOT" -mindepth 1 -maxdepth 1 ! -name "$HEAD_SHA" -exec rm -rf {} +',
       ];
@@ -204,6 +227,9 @@ export function buildMacDeployScript(input: {
     `HEAD_SHA=${qSha}`,
     `VERSION=${qVer}`,
     `UPDATE_FEED_URL=${qFeedUrl}`,
+    `SIGN_IDENTITY=${qSignIdentity}`,
+    `SIGN_KEYCHAIN=${signKeychainExpr}`,
+    `SIGN_KEYCHAIN_PASSWORD_FILE=${signKeychainPasswordExpr}`,
     'WORKTREE="$DATA_ROOT/sync-worktree"',
     'STAGED_ROOT="$DATA_ROOT/staged-app"',
     'STAGED_DIR="$STAGED_ROOT/$HEAD_SHA"',
@@ -260,7 +286,7 @@ export function buildMacDeployScript(input: {
     "if ! is_staged; then",
     // Run the build in a child `sh -eu` so `if !` never suppresses `set -e` inside the build steps.
     "  if ! sh -eu -c '",
-    '    REPO="$1"; WORKTREE="$2"; HEAD_SHA="$3"; VERSION="$4"; UPDATE_FEED_URL="$5"',
+    '    REPO="$1"; WORKTREE="$2"; HEAD_SHA="$3"; VERSION="$4"; UPDATE_FEED_URL="$5"; SIGN_IDENTITY="$6"; SIGN_KEYCHAIN="$7"; SIGN_KEYCHAIN_PASSWORD_FILE="$8"',
     '    git -C "$REPO" fetch --quiet origin main',
     '    if [ ! -e "$WORKTREE/.git" ]; then',
     '      git -C "$REPO" worktree add --detach "$WORKTREE" "$HEAD_SHA"',
@@ -274,11 +300,20 @@ export function buildMacDeployScript(input: {
     '    cd "$WORKTREE"',
     '    rm -rf "$WORKTREE/release"',
     "    export VP_GIT_HOOKS=0",
-    "    unset CARGO_TARGET_DIR T3CODE_DESKTOP_OUTPUT_DIR T3CODE_DESKTOP_MOCK_UPDATES || true",
+    "    unset CARGO_TARGET_DIR T3CODE_DESKTOP_OUTPUT_DIR T3CODE_DESKTOP_MOCK_UPDATES T3CODE_DESKTOP_MAC_LOCAL_SIGN_IDENTITY T3CODE_DESKTOP_MAC_LOCAL_SIGN_KEYCHAIN || true",
+    '    if [ -n "$SIGN_IDENTITY" ]; then',
+    '      if [ -n "$SIGN_KEYCHAIN" ] && [ -n "$SIGN_KEYCHAIN_PASSWORD_FILE" ]; then',
+    '        [ -f "$SIGN_KEYCHAIN_PASSWORD_FILE" ] || { printf "MISSING_SIGN_KEYCHAIN_PASSWORD_FILE\\n" >&2; exit 1; }',
+    '        security unlock-keychain -p "$(cat "$SIGN_KEYCHAIN_PASSWORD_FILE")" "$SIGN_KEYCHAIN"',
+    '        security set-keychain-settings "$SIGN_KEYCHAIN"',
+    "      fi",
+    '      export T3CODE_DESKTOP_MAC_LOCAL_SIGN_IDENTITY="$SIGN_IDENTITY"',
+    '      if [ -n "$SIGN_KEYCHAIN" ]; then export T3CODE_DESKTOP_MAC_LOCAL_SIGN_KEYCHAIN="$SIGN_KEYCHAIN"; fi',
+    "    fi",
     '    command -v vp >/dev/null 2>&1 || { printf "VP_NOT_FOUND\\n" >&2; exit 1; }',
     "    vp install --frozen-lockfile --ignore-scripts",
     buildCommandLine,
-    '  \' _ "$REPO" "$WORKTREE" "$HEAD_SHA" "$VERSION" "$UPDATE_FEED_URL" >"$BUILD_LOG" 2>&1; then',
+    '  \' _ "$REPO" "$WORKTREE" "$HEAD_SHA" "$VERSION" "$UPDATE_FEED_URL" "$SIGN_IDENTITY" "$SIGN_KEYCHAIN" "$SIGN_KEYCHAIN_PASSWORD_FILE" >"$BUILD_LOG" 2>&1; then',
     '    tail -n 40 "$BUILD_LOG" >&2',
     "    exit 1",
     "  fi",

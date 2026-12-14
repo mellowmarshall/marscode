@@ -86,20 +86,39 @@ export function readWindowsCliCredential(
   }
 }
 
-// Loaded lazily: a native binding that fails to load must not take the provider down.
+const inFlightKeyringReads = new Map<string, Promise<string | undefined>>();
+
+export function readCliKeyringSecretOnce(
+  key: string,
+  loader: () => Promise<string | undefined>,
+): Promise<string | undefined> {
+  const existing = inFlightKeyringReads.get(key);
+  if (existing) return existing;
+  const pending = new Promise<string | undefined>((resolve) => {
+    resolve(loader());
+  }).finally(() => {
+    if (inFlightKeyringReads.get(key) === pending) {
+      inFlightKeyringReads.delete(key);
+    }
+  });
+  inFlightKeyringReads.set(key, pending);
+  return pending;
+}
+
 export const readCliKeyringSecret = (
   platform: NodeJS.Platform,
   architecture: NodeJS.Architecture,
 ) =>
   Effect.tryPromise({
-    try: async () => {
-      const secret =
-        platform === "win32"
-          ? readWindowsCliCredential(architecture)
-          : await new (
-              requireExternal("@napi-rs/keyring") as typeof import("@napi-rs/keyring")
-            ).AsyncEntry("gemini", "antigravity").getSecret();
-      return secret ? decodeGoKeyringSecret(secret) : undefined;
-    },
+    try: () =>
+      readCliKeyringSecretOnce(`${platform}:${architecture}`, async () => {
+        const secret =
+          platform === "win32"
+            ? readWindowsCliCredential(architecture)
+            : await new (
+                requireExternal("@napi-rs/keyring") as typeof import("@napi-rs/keyring")
+              ).AsyncEntry("gemini", "antigravity").getSecret();
+        return secret ? decodeGoKeyringSecret(secret) : undefined;
+      }),
     catch: (cause) => new AntigravityKeyringError({ cause }),
   });

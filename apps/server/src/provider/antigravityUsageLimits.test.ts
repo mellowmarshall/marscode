@@ -11,7 +11,11 @@ import * as Path from "effect/Path";
 import * as TestClock from "effect/testing/TestClock";
 import { FetchHttpClient, HttpClient, HttpClientResponse } from "effect/http";
 
-import { decodeGoKeyringSecret, readWindowsCliCredential } from "./antigravityKeyring.ts";
+import {
+  decodeGoKeyringSecret,
+  readCliKeyringSecretOnce,
+  readWindowsCliCredential,
+} from "./antigravityKeyring.ts";
 import { makeAntigravityUsageProbe } from "./antigravityUsageLimits.ts";
 
 const summary = {
@@ -942,6 +946,44 @@ describe("Antigravity subscription limits", () => {
     expect(
       decodeGoKeyringSecret(bytes(`go-keyring-encoded:${Buffer.from(value).toString("hex")}`)),
     ).toBe(value);
+  });
+
+  it("deduplicates concurrent in-flight keyring reads and allows fresh reads after settlement", async () => {
+    let calls = 0;
+    let release!: (value: string | undefined) => void;
+    const loader = () => {
+      calls += 1;
+      return new Promise<string | undefined>((resolve) => {
+        release = resolve;
+      });
+    };
+
+    const first = readCliKeyringSecretOnce("test-dedup-key", loader);
+    const second = readCliKeyringSecretOnce("test-dedup-key", loader);
+    expect(calls).toBe(1);
+    release("token-1");
+    expect(await Promise.all([first, second])).toEqual(["token-1", "token-1"]);
+
+    const third = readCliKeyringSecretOnce("test-dedup-key", async () => {
+      calls += 1;
+      return "token-2";
+    });
+    expect(await third).toBe("token-2");
+    expect(calls).toBe(2);
+
+    await expect(
+      readCliKeyringSecretOnce("test-dedup-key", async () => {
+        calls += 1;
+        throw new Error("keyring locked");
+      }),
+    ).rejects.toThrow("keyring locked");
+    expect(
+      await readCliKeyringSecretOnce("test-dedup-key", async () => {
+        calls += 1;
+        return "token-3";
+      }),
+    ).toBe("token-3");
+    expect(calls).toBe(4);
   });
 
   it.effect("does not make network requests for API keys or missing sign-ins", () =>
