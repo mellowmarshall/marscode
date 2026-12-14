@@ -195,11 +195,12 @@ it.effect("isolates refresh failures and enforces cycle timeout without stopping
 
       yield* TestClock.adjust("30 minutes");
       expect(yield* Ref.get(attempts)).toBe(2);
+      expect(yield* Ref.get(managedCalls)).toBe(2);
       yield* TestClock.adjust("5 seconds");
 
       yield* TestClock.adjust("30 minutes");
       expect(yield* Ref.get(attempts)).toBe(3);
-      expect(yield* Ref.get(managedCalls)).toBe(2);
+      expect(yield* Ref.get(managedCalls)).toBe(3);
     }),
   ),
 );

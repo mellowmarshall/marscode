@@ -43,43 +43,57 @@ export const makeLayer = (options?: ProviderAuthKeepAliveOptions) =>
         const hasUsageProbeTargets = active.some(
           (provider) => provider.auth.subscriptionSharing !== true,
         );
-        if (hasUsageProbeTargets) {
-          yield* registry
-            .refreshUsageLimits(undefined, { fresh: false })
-            .pipe(
+        const usagePhase = hasUsageProbeTargets
+          ? registry.refreshUsageLimits(undefined, { fresh: false }).pipe(
+              Effect.timeoutOption(cycleTimeout),
+              Effect.tap((outcome) =>
+                outcome._tag === "None"
+                  ? Effect.logWarning("Provider auth keep-alive usage refresh timed out")
+                  : Effect.void,
+              ),
               Effect.catchCause((cause) =>
                 Effect.logDebug("Provider auth keep-alive usage refresh failed", { cause }),
               ),
-            );
-        }
+              Effect.asVoid,
+            )
+          : Effect.void;
 
         const managedOAuth = active.filter(
           (provider) =>
             provider.auth.status === "authenticated" && provider.auth.subscriptionSharing === true,
         );
-        if (managedOAuth.length > 0) {
-          yield* Effect.forEach(
-            managedOAuth,
-            (provider) =>
-              registry.refreshInstance(provider.instanceId).pipe(
-                Effect.catchCause((cause) =>
-                  Effect.logDebug("Provider auth keep-alive managed refresh failed", {
-                    instanceId: provider.instanceId,
-                    cause,
-                  }),
+        const managedPhase =
+          managedOAuth.length > 0
+            ? Effect.forEach(
+                managedOAuth,
+                (provider) =>
+                  registry.refreshInstance(provider.instanceId).pipe(
+                    Effect.catchCause((cause) =>
+                      Effect.logDebug("Provider auth keep-alive managed refresh failed", {
+                        instanceId: provider.instanceId,
+                        cause,
+                      }),
+                    ),
+                  ),
+                { concurrency: MANAGED_REFRESH_CONCURRENCY, discard: true },
+              ).pipe(
+                Effect.timeoutOption(cycleTimeout),
+                Effect.tap((outcome) =>
+                  outcome._tag === "None"
+                    ? Effect.logWarning("Provider auth keep-alive managed refresh timed out")
+                    : Effect.void,
                 ),
-              ),
-            { concurrency: MANAGED_REFRESH_CONCURRENCY, discard: true },
-          );
-        }
+                Effect.asVoid,
+              )
+            : Effect.void;
+
+        yield* Effect.all([usagePhase, managedPhase], { concurrency: 2, discard: true });
       });
 
       const boundedRun = runOnce().pipe(
-        Effect.timeout(cycleTimeout),
         Effect.catchCause((cause) =>
           Effect.logDebug("Provider auth keep-alive cycle failed", { cause }),
         ),
-        Effect.asVoid,
       );
 
       yield* boundedRun.pipe(

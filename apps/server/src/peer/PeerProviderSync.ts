@@ -308,9 +308,11 @@ const make = Effect.fn("PeerProviderSync.make")(function* (options?: PeerProvide
       return;
     }
 
+    let responseStatus: number | undefined;
     const observedHttpClient = httpClient.pipe(
-      HttpClient.tap((response) =>
-        Option.match(
+      HttpClient.tap((response) => {
+        responseStatus = response.status;
+        return Option.match(
           Option.filter(
             Option.flatMap(
               Option.fromNullishOr(response.headers[McpInvocationContext.LINK_EXPIRES_AT_HEADER]),
@@ -323,8 +325,8 @@ const make = Effect.fn("PeerProviderSync.make")(function* (options?: PeerProvide
             onSome: (expiresAt) =>
               links.recordExpiry(environmentId, expiresAt).pipe(Effect.ignoreCause({ log: true })),
           },
-        ),
-      ),
+        );
+      }),
     );
     const api = yield* HttpApiClient.make(ProviderSyncApi, { baseUrl: peer.url }).pipe(
       Effect.provideService(HttpClient.HttpClient, observedHttpClient),
@@ -344,7 +346,13 @@ const make = Effect.fn("PeerProviderSync.make")(function* (options?: PeerProvide
           }).pipe(Effect.as(false)),
         ),
       );
-    if (pushed) yield* clearPending(environmentId);
+    const permanentClientRejection =
+      responseStatus !== undefined &&
+      responseStatus >= 400 &&
+      responseStatus < 500 &&
+      responseStatus !== 408 &&
+      responseStatus !== 429;
+    if (pushed || permanentClientRejection) yield* clearPending(environmentId);
     else yield* markPending(environmentId);
   });
 
