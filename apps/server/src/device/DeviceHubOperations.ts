@@ -12,6 +12,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { HttpClient, HttpClientError, HttpClientRequest, HttpClientResponse } from "effect/http";
 
+import { forceStopAndroidEmulator } from "./androidEmulatorStop.ts";
 import type { DeviceHostReady, DeviceOperations, HostDevice } from "./DeviceHost.ts";
 
 const BOOT_TIMEOUT = Duration.minutes(3);
@@ -95,6 +96,14 @@ const errorHead = (error: string) => {
     .filter(Boolean)
     .join(" ");
 };
+
+// Keep the hub's launch command and nested failure available to agents for recovery.
+const hubDiagnostics = (result: typeof HubActionResult.Type) =>
+  boundDiagnostics(
+    [result.error, ...(result.errors ?? []).flatMap((error) => [error.message, error.error])]
+      .filter((text) => text?.trim())
+      .join("\n\n"),
+  );
 
 const vendorPrefix = (platform: DevicePlatform) =>
   platform === "ios" ? "/vendor/serve-sim" : "/vendor/serve-emu";
@@ -501,13 +510,7 @@ export const makeDeviceHubOperations = (options: {
       "boot",
     ).pipe(Effect.flatMap((request) => hubJson(request, HubActionResult, "boot", BOOT_TIMEOUT)));
     if (!result.ok) {
-      // Keep the hub's launch command and nested failure available to agents for recovery.
-      const diagnostics = [
-        result.error,
-        ...(result.errors ?? []).flatMap((error) => [error.message, error.error]),
-      ]
-        .filter((text) => text?.trim())
-        .join("\n\n");
+      const diagnostics = hubDiagnostics(result);
       // The hub reports the serial but leaves the emulator running when its wait for adb fails.
       if (
         device.platform === "android" &&
@@ -545,7 +548,7 @@ export const makeDeviceHubOperations = (options: {
           : /timed? out|timeout/i.test(diagnostics)
             ? "timeout"
             : "launch_failed",
-        ...(diagnostics ? { diagnostics: boundDiagnostics(diagnostics) } : {}),
+        ...(diagnostics ? { diagnostics } : {}),
         cause: result,
       });
     }
@@ -579,17 +582,18 @@ export const makeDeviceHubOperations = (options: {
       const postShutdown = (path: string, body: Record<string, string>, timeout?: Duration.Input) =>
         postJson(path, body, "shutdown").pipe(
           Effect.flatMap((request) => hubJson(request, HubActionResult, "shutdown", timeout)),
-          Effect.flatMap((result) =>
-            result.ok
-              ? Effect.void
-              : Effect.fail(
-                  new DeviceOperationError({
-                    operation: "shutdown",
-                    reason: "hub_rejected",
-                    cause: result,
-                  }),
-                ),
-          ),
+          Effect.flatMap((result) => {
+            if (result.ok) return Effect.void;
+            const diagnostics = hubDiagnostics(result);
+            return Effect.fail(
+              new DeviceOperationError({
+                operation: "shutdown",
+                reason: "hub_rejected",
+                ...(diagnostics ? { diagnostics } : {}),
+                cause: result,
+              }),
+            );
+          }),
         );
       // serve-sim's shutdown closes its in-process capture session before it
       // runs `simctl shutdown`; the hub's generic shutdown can leave that
@@ -619,7 +623,19 @@ export const makeDeviceHubOperations = (options: {
                     ? Effect.logInfo("Android emulator has exited", {
                         deviceId: device.id,
                       })
-                    : Effect.fail(cause),
+                    : forceStopAndroidEmulator(run, device.id, emulatorExited(device.id)).pipe(
+                        Effect.flatMap((stopped) =>
+                          stopped
+                            ? Effect.logWarning(
+                                "Ended an Android emulator the hub could not stop",
+                                {
+                                  hostId,
+                                  deviceId: device.id,
+                                },
+                              )
+                            : Effect.fail(cause),
+                        ),
+                      ),
                 ),
               ),
             ),
