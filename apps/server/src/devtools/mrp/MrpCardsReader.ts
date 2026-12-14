@@ -90,6 +90,18 @@ function extractParamCount(rec: Record<string, unknown>): MrpParamCount {
   };
 }
 
+function modelCardParamCount(manifestRec: Record<string, unknown> | null): MrpParamCount | null {
+  const model = asRecord(asRecord(manifestRec?.cards)?.model);
+  const total = model ? num(model, "param_count", "total_params", "params") : null;
+  if (model === null || total === null) return null;
+  return {
+    total,
+    nonembed: num(model, "nonembed_params", "nonembed"),
+    embeddings: num(model, "embedding_params", "embeddings"),
+    byComponent: {},
+  };
+}
+
 function extractTrainerState(rec: Record<string, unknown>): MrpTrainerStateSummary {
   return {
     globalStep: num(rec, "global_step"),
@@ -126,7 +138,7 @@ export async function readRunCards(entry: MrpRunEntry): Promise<MrpRunCardsRespo
     cardIds: extractCardIds(manifestRec) ?? {},
     cards: manifestRec ? extractManifestCards(manifestRec) : {},
     meta: manifestRec ? extractMeta(manifestRec) : null,
-    paramCount: paramsRec ? extractParamCount(paramsRec) : null,
+    paramCount: paramsRec ? extractParamCount(paramsRec) : modelCardParamCount(manifestRec),
     trainerState: trainerRec ? extractTrainerState(trainerRec) : null,
     optimizerAudit: asRecord(audit?.value),
   };

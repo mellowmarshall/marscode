@@ -124,6 +124,12 @@ export const MRP_KEY_METRICS = [
   "acc_ema",
   "system_vram_gb",
   "peak_gb",
+  "val_loss",
+  "eval_loss",
+  "fwd_loss",
+  "rollout_loss",
+  "contrast_loss",
+  "epoch",
 ] as const;
 
 export const MRP_RUN_ID_RE = /^[A-Za-z0-9._-]{1,96}$/;

@@ -14,28 +14,33 @@ import {
   readSafeJson,
   realDirectory,
 } from "./MrpSafeFs.ts";
-import {
-  MRP_KEY_METRICS,
-  type MrpRunEntry,
-  type MrpRunStatus,
-  type MrpRunSummary,
-} from "./MrpTypes.ts";
+import { deriveRunStatus, pickKeyMetrics, resolveTotalSteps } from "./MrpRunStatus.ts";
+import type { MrpRunEntry, MrpRunSummary } from "./MrpTypes.ts";
 
 const METRICS_FILE = "metrics.jsonl";
-const MAX_DEPTH = 2;
-const MAX_ABS_DEPTH = 4;
+const MAX_DEPTH = 3;
+const MAX_ABS_DEPTH = 5;
 const MAX_ENTRIES_PER_DIR = 2000;
 const MAX_DIRS_PER_ROOT = 1500;
 const MAX_DIRS_VISITED = 6000;
 const MAX_RUNS = 500;
 const MAX_ROOTS = 32;
 const DISCOVERY_CACHE_TTL_MS = 1000;
-const LIVE_WINDOW_MS = 90_000;
-const MONITOR_FRESH_MS = 10 * 60_000;
 const TAIL_PROBE_BYTES = 64 * 1024;
-const SKIP_DIR_NAMES = new Set(["node_modules", "__pycache__", "wandb", "checkpoints"]);
+const SKIP_DIR_NAMES = new Set([
+  "node_modules",
+  "__pycache__",
+  "wandb",
+  "checkpoints",
+  "datasets",
+  "cache",
+  "venv",
+  "archive",
+  "evals",
+]);
 const LOGICAL_PASS_DIRS = new Set(["runs", "projects"]);
 const MAX_CARD_IDS = 32;
+const MIN_COMPANION_NAME = 3;
 
 export interface MrpRootConfig {
   readonly runRoots: ReadonlyArray<string>;
@@ -151,10 +156,27 @@ function buildEntry(
   };
 }
 
+function companionNames(workspaceReal: string): Array<string> {
+  const names = [NodePath.basename(workspaceReal)];
+  const parent = NodePath.dirname(workspaceReal);
+  if (NodePath.basename(parent) === "projects") {
+    names.push(NodePath.basename(NodePath.dirname(parent)));
+  }
+  return names.filter((name) => name.length >= MIN_COMPANION_NAME);
+}
+
+/** A root belongs to the workspace when nested either way or when it names the workspace repo. */
+function matchesWorkspaceRoot(rootReal: string, workspaceReal: string | null): boolean {
+  if (workspaceReal === null) return false;
+  if (isInside(rootReal, workspaceReal) || isInside(workspaceReal, rootReal)) return true;
+  const segments = new Set(rootReal.split(NodePath.sep));
+  return companionNames(workspaceReal).some((name) => segments.has(name));
+}
+
 /**
- * Discovers `metrics.jsonl` at depth 0..2 (`runs`/`projects` skip logical depth, capped by `MAX_ABS_DEPTH`
+ * Discovers `metrics.jsonl` at depth 0..3 (`runs`/`projects` skip logical depth, capped by `MAX_ABS_DEPTH`
  * and `MAX_DIRS_VISITED`). Never follows symlinked directories or files; silently skips missing roots.
- * Runs found under `workspace` are tagged `inWorkspace`.
+ * Runs found in a root matching `workspace` (see `matchesWorkspaceRoot`) are tagged `inWorkspace`.
  */
 export async function discoverRuns(
   roots: ReadonlyArray<string>,
@@ -168,7 +190,7 @@ export async function discoverRuns(
     if (out.length >= MAX_RUNS || visited >= MAX_DIRS_VISITED) break;
     const rootReal = await realDirectory(root);
     if (rootReal === null) continue;
-    const inWorkspace = workspaceReal !== null && rootReal === workspaceReal;
+    const inWorkspace = matchesWorkspaceRoot(rootReal, workspaceReal);
     const queue: Array<{ dir: string; depth: number; absDepth: number }> = [
       { dir: rootReal, depth: 0, absDepth: 0 },
     ];
@@ -227,35 +249,6 @@ async function readLastRow(metricsPath: string, size: number) {
   }
 }
 
-function stringField(rec: Record<string, unknown>, keys: ReadonlyArray<string>): string | null {
-  for (const key of keys) {
-    const v = rec[key];
-    if (typeof v === "string" && v) return v.toLowerCase();
-  }
-  return null;
-}
-
-function numberField(rec: Record<string, unknown>, keys: ReadonlyArray<string>): number | null {
-  for (const key of keys) {
-    const v = rec[key];
-    if (typeof v === "number" && Number.isFinite(v)) return v;
-  }
-  return null;
-}
-
-const COMPLETED_STATES = new Set([
-  "completed",
-  "complete",
-  "done",
-  "finished",
-  "succeeded",
-  "success",
-  "stopped",
-  "failed",
-  "crashed",
-]);
-const ACTIVE_STATES = new Set(["running", "active", "live", "training", "started"]);
-
 /** Extracts `card_ids` string entries from a run manifest, bounded to `MAX_CARD_IDS`. */
 export function extractCardIds(
   manifest: Record<string, unknown> | null,
@@ -273,40 +266,6 @@ export function extractCardIds(
   return count > 0 ? out : null;
 }
 
-function deriveRunStatus(input: {
-  readonly nowMs: number;
-  readonly mtimeMs: number;
-  readonly latestStep: number | null;
-  readonly totalSteps: number | null;
-  readonly monitorState: string | null;
-  readonly monitorFresh: boolean;
-  readonly manifestFinished: boolean;
-}): MrpRunStatus {
-  if (input.monitorState !== null && COMPLETED_STATES.has(input.monitorState)) return "completed";
-  if (input.manifestFinished) return "completed";
-  if (input.nowMs - input.mtimeMs <= LIVE_WINDOW_MS) return "live";
-  if (input.monitorFresh && input.monitorState !== null && ACTIVE_STATES.has(input.monitorState)) {
-    return "live";
-  }
-  if (
-    input.totalSteps !== null &&
-    input.latestStep !== null &&
-    input.latestStep >= input.totalSteps - 1
-  ) {
-    return "completed";
-  }
-  return "idle";
-}
-
-function pickKeyMetrics(metrics: Readonly<Record<string, number>>): Record<string, number> {
-  const out: Record<string, number> = {};
-  for (const key of MRP_KEY_METRICS) {
-    const v = metrics[key];
-    if (v !== undefined) out[key] = v;
-  }
-  return out;
-}
-
 export async function inspectRun(
   entry: MrpRunEntry,
   nowMs = Date.now(),
@@ -322,18 +281,7 @@ export async function inspectRun(
   const manifest = await readSafeJson(NodePath.join(entry.runDir, "run_manifest.json"));
   const monitorRec = asRecord(monitor?.value);
   const manifestRec = asRecord(manifest?.value);
-  const monitorState = monitorRec ? stringField(monitorRec, ["status", "state", "phase"]) : null;
-  const manifestState = manifestRec ? stringField(manifestRec, ["status", "state"]) : null;
-  const manifestFinished =
-    (manifestState !== null && COMPLETED_STATES.has(manifestState)) ||
-    (manifestRec !== null &&
-      ["finished_at", "completed_at", "ended_at", "end_time"].some(
-        (k) => manifestRec[k] !== undefined && manifestRec[k] !== null,
-      ));
-  const totalSteps =
-    (manifestRec
-      ? numberField(manifestRec, ["total_steps", "max_steps", "num_steps", "steps"])
-      : null) ?? (monitorRec ? numberField(monitorRec, ["total_steps", "max_steps"]) : null);
+  const totalSteps = resolveTotalSteps(manifestRec, monitorRec, last?.metrics);
   const latestStep = last?.step ?? null;
   const cardIds = extractCardIds(manifestRec);
   const status = deriveRunStatus({
@@ -341,9 +289,9 @@ export async function inspectRun(
     mtimeMs: stat.mtimeMs,
     latestStep,
     totalSteps,
-    monitorState,
-    monitorFresh: monitor !== null && nowMs - monitor.mtimeMs <= MONITOR_FRESH_MS,
-    manifestFinished,
+    monitorRec,
+    monitorMtimeMs: monitor?.mtimeMs ?? null,
+    manifestRec,
   });
   return {
     runId: entry.runId,
@@ -369,8 +317,9 @@ async function listRunSummaries(
     .filter((s): s is MrpRunSummary => s !== null)
     .toSorted(
       (a, b) =>
-        Number(b.inWorkspace === true) - Number(a.inWorkspace === true) ||
-        b.updatedAtMs - a.updatedAtMs,
+        Number(b.status === "live") - Number(a.status === "live") ||
+        b.updatedAtMs - a.updatedAtMs ||
+        Number(b.inWorkspace === true) - Number(a.inWorkspace === true),
     );
 }
 

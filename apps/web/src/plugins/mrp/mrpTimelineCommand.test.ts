@@ -118,6 +118,56 @@ describe("findMrpTargets", () => {
   });
 });
 
+describe("findMrpTargets generic run commands", () => {
+  it("emits matched-only targets for training, sync, and tail commands", () => {
+    const watch = (runHint: string) => ({
+      verb: "watch-metrics",
+      runHint,
+      cardHint: null,
+      onlyWhenMatched: true,
+    });
+    expect(
+      findMrpTargets(
+        "uv run python -m trainer.pipeline --out-dir /storage/ml-repo/proj/runs/exp_v2",
+      ),
+    ).toEqual([
+      {
+        verb: "train",
+        runHint: "/storage/ml-repo/proj/runs/exp_v2",
+        cardHint: null,
+        onlyWhenMatched: true,
+      },
+    ]);
+    expect(findMrpTargets("torchrun --nproc_per_node 2 main.py --run_dir=runs/variant_a")).toEqual([
+      { verb: "train", runHint: "runs/variant_a", cardHint: null, onlyWhenMatched: true },
+    ]);
+    expect(findMrpTargets("python hb.py --local-dir /storage/ml-repo/proj/runs/exp_v2/")).toEqual([
+      watch("/storage/ml-repo/proj/runs/exp_v2"),
+    ]);
+    expect(
+      findMrpTargets("tail -f /storage/ml-repo/proj/runs/exp_v2/variant_a/metrics.jsonl"),
+    ).toEqual([watch("/storage/ml-repo/proj/runs/exp_v2/variant_a")]);
+    expect(findMrpTargets(`bash -lc "cd x && python sync.py --log_dir runs/b"`)).toEqual([
+      watch("runs/b"),
+    ]);
+  });
+
+  it("keeps explicit mrp targets unflagged and ignores unrelated or heredoc commands", () => {
+    expect(findMrpTargets("mrp train --output-dir runs/a")).toEqual([
+      { verb: "train", runHint: "runs/a", cardHint: null },
+    ]);
+    for (const command of [
+      "python train.py --epochs 3",
+      "python -m pytest tests --out-dir",
+      "ls runs/exp_v2",
+      "echo $OUT --output-dir $RUN_DIR",
+      "cat > run.sh <<'EOF'\npython train.py --out-dir runs/a\ntail -f runs/a/metrics.jsonl\nEOF",
+    ]) {
+      expect(findMrpTargets(command), command).toEqual([]);
+    }
+  });
+});
+
 describe("workEntriesMrpTargets", () => {
   it("dedupes by verb and hints, keeps order, and caps at three", () => {
     const entries = [
@@ -153,14 +203,41 @@ describe("matchRunForHint", () => {
     expect(matchRunForHint(runs, "runs/missing")).toBeNull();
   });
 
-  it("prefers workspace live, workspace latest, any live, then latest without a hint", () => {
-    expect(matchRunForHint(runs, null)?.runId).toBe("ws-ddd");
+  it("matches an experiment parent dir to its live or newest variant group", () => {
+    const variants = [
+      run({ runId: "a", name: "variant_a", group: "proj/exp_v2", updatedAtMs: 4 }),
+      run({ runId: "b", name: "variant_b", group: "proj/exp_v2", status: "live", updatedAtMs: 2 }),
+      run({ runId: "c", name: "variant_a", group: "proj/exp_v3", updatedAtMs: 9 }),
+    ];
+    expect(matchRunForHint(variants, "/storage/ml-repo/proj/runs/exp_v2")?.runId).toBe("b");
+    expect(matchRunForHint(variants, "proj/exp_v2")?.runId).toBe("b");
+    expect(matchRunForHint(variants, "/storage/ml-repo/proj/runs/exp_v3/")?.runId).toBe("c");
+    expect(matchRunForHint(variants, "/storage/ml-repo/proj/runs/exp_v2/variant_a")?.runId).toBe(
+      "a",
+    );
+    expect(matchRunForHint(variants, "/storage/ml-repo/proj/runs/exp_v9")).toBeNull();
+  });
+
+  it("prefers workspace live, any live, workspace latest, then latest without a hint", () => {
+    expect(matchRunForHint(runs, null)?.runId).toBe("solo-ccc");
     const liveWs = [...runs, run({ runId: "ws-live", inWorkspace: true, status: "live" })];
     expect(matchRunForHint(liveWs, null)?.runId).toBe("ws-live");
-    const noWs = runs.filter((r) => r.inWorkspace !== true);
-    expect(matchRunForHint(noWs, null)?.runId).toBe("solo-ccc");
-    const noLive = noWs.filter((r) => r.status !== "live");
-    expect(matchRunForHint(noLive, null)?.runId).toBe("other.run-1-bbb");
+    const noLive = runs.filter((r) => r.status !== "live");
+    expect(matchRunForHint(noLive, null)?.runId).toBe("ws-ddd");
+    const noWsNoLive = noLive.filter((r) => r.inWorkspace !== true);
+    expect(matchRunForHint(noWsNoLive, null)?.runId).toBe("other.run-1-bbb");
     expect(matchRunForHint([], null)).toBeNull();
+  });
+
+  it("prioritizes explicit mrp targets ahead of generic matched-only targets within MAX_TARGETS", () => {
+    const entries = [
+      { id: "e1", command: "python prep.py --out-dir dist/a" },
+      { id: "e2", command: "python prep.py --out-dir dist/b" },
+      { id: "e3", command: "python prep.py --out-dir dist/c" },
+      { id: "e4", command: "mrp train --output-dir runs/exp1" },
+    ];
+    const targets = workEntriesMrpTargets(entries);
+    expect(targets[0]).toEqual({ verb: "train", runHint: "runs/exp1", cardHint: null });
+    expect(targets.length).toBe(3);
   });
 });
