@@ -217,10 +217,9 @@ export function createMrpRunEventStream(
           signal: sink.signal,
           onChange: tick,
         });
-        if (again) {
-          again = false;
-          tick();
-        }
+        again = false;
+        // Rows written between the snapshot read and the watcher start get no file event.
+        tick();
       });
   });
 }

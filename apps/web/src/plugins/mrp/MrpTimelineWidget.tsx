@@ -1,4 +1,4 @@
-/** Inline chat-timeline cards for `mrp train`, `mrp watch-metrics`, and `mrp card` commands. */
+/** Inline chat-timeline cards for MRP commands and for training/sync commands that match a discovered run. */
 import type { EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
 import { useGT, useMessages } from "gt-react";
 import { ChartLineIcon, LayersIcon, PanelRightIcon } from "lucide-react";
@@ -218,30 +218,30 @@ export function MrpTimelineWidgetCards({
   const runsState = useMrpRuns(needsRuns ? client : null, { liveWhen: hasAnyRun });
   const onOpen = (target: MrpPanelTarget) =>
     useRightPanelStore.getState().openMrp(threadRef, target);
-  return (
-    <div className="flex flex-col gap-1.5" data-testid="mrp-timeline-widget">
-      {targets.map((target, index) => {
-        const key = `${target.verb}:${target.runHint ?? ""}:${target.cardHint ?? ""}`;
-        const isLast = index === targets.length - 1;
-        if (target.verb === "card") {
-          return (
-            <MrpTimelineCardTarget
-              key={key}
-              client={client}
-              target={target}
-              run={isLiveTurn ? matchRunForHint(runsState.runs, null) : null}
-              defaultExpanded={isLast}
-              onOpen={onOpen}
-            />
-          );
-        }
-        const run =
-          target.runHint !== null
-            ? matchRunForHint(runsState.runs, target.runHint)
-            : isLiveTurn
-              ? matchRunForHint(runsState.runs, null)
-              : null;
-        return run ? (
+  const cards = targets
+    .map((target, index) => {
+      const key = `${target.verb}:${target.runHint ?? ""}:${target.cardHint ?? ""}`;
+      const isLast = index === targets.length - 1;
+      if (target.verb === "card") {
+        return (
+          <MrpTimelineCardTarget
+            key={key}
+            client={client}
+            target={target}
+            run={isLiveTurn ? matchRunForHint(runsState.runs, null) : null}
+            defaultExpanded={isLast}
+            onOpen={onOpen}
+          />
+        );
+      }
+      const run =
+        target.runHint !== null
+          ? matchRunForHint(runsState.runs, target.runHint)
+          : isLiveTurn
+            ? matchRunForHint(runsState.runs, null)
+            : null;
+      if (run) {
+        return (
           <MrpRunTargetCard
             key={`${key}:${run.runId}`}
             client={client}
@@ -250,16 +250,24 @@ export function MrpTimelineWidgetCards({
             defaultExpanded={isLast}
             onOpen={onOpen}
           />
-        ) : (
-          <MrpWaitingCard
-            key={key}
-            target={target}
-            loading={runsState.loading}
-            isLiveTurn={isLiveTurn}
-            onOpen={onOpen}
-          />
         );
-      })}
+      }
+      if (target.onlyWhenMatched === true) return null;
+      return (
+        <MrpWaitingCard
+          key={key}
+          target={target}
+          loading={runsState.loading}
+          isLiveTurn={isLiveTurn}
+          onOpen={onOpen}
+        />
+      );
+    })
+    .filter((card) => card !== null);
+  if (cards.length === 0) return null;
+  return (
+    <div className="flex flex-col gap-1.5" data-testid="mrp-timeline-widget">
+      {cards}
     </div>
   );
 }

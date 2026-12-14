@@ -103,12 +103,18 @@ export const MRP_PRIORITY_METRICS: ReadonlyArray<string> = [
   "loss",
   "ce",
   "ce_step",
+  "val_loss",
+  "eval_loss",
+  "fwd_loss",
+  "rollout_loss",
+  "contrast_loss",
   "lr",
   "grad_norm",
   "wall_tok_per_sec",
   "acc_ema",
   "system_vram_gb",
   "peak_gb",
+  "epoch",
 ];
 
 export const MRP_POLL_INTERVAL_OPTIONS: ReadonlyArray<number> = [500, 1000, 2000, 5000];

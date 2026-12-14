@@ -8,7 +8,7 @@ import { formatMetricValue, formatStep } from "./mrpChartMath";
 type MetricUnit = "plain" | "rate" | "share" | "gigabytes" | "count";
 
 interface MetricSpec {
-  readonly label: string | Msg;
+  readonly label?: string | Msg;
   readonly unit: MetricUnit;
   readonly lowerIsBetter: boolean | null;
   readonly series?: number;
@@ -36,6 +36,18 @@ const ACCURACY: MetricSpec = {
   series: 5,
 };
 const VRAM: MetricSpec = { label: "VRAM", unit: "gigabytes", lowerIsBetter: null };
+const AUX_LOSS_KEYS = ["val_loss", "eval_loss", "fwd_loss", "rollout_loss", "contrast_loss"];
+const HEADLINE_KEYS = [
+  "loss",
+  "ce",
+  "ce_step",
+  "wall_tok_per_sec",
+  "tok_per_sec",
+  "lr",
+  "grad_norm",
+  "acc_ema",
+  ...AUX_LOSS_KEYS,
+];
 
 const METRIC_SPECS: Readonly<Record<string, MetricSpec>> = {
   loss: {
@@ -69,11 +81,16 @@ const METRIC_SPECS: Readonly<Record<string, MetricSpec>> = {
     unit: "count",
     lowerIsBetter: true,
   },
+  val_loss: { unit: "plain", lowerIsBetter: true, series: 1 },
+  eval_loss: { unit: "plain", lowerIsBetter: true, series: 1 },
+  fwd_loss: { unit: "plain", lowerIsBetter: true, series: 1 },
+  rollout_loss: { unit: "plain", lowerIsBetter: true, series: 5 },
+  contrast_loss: { unit: "plain", lowerIsBetter: true, series: 4 },
 };
 
 export function metricLabel(key: string, resolve: MessageResolver = m): string {
-  const spec = METRIC_SPECS[key];
-  if (spec) return typeof spec.label === "string" ? spec.label : resolve(spec.label);
+  const label = METRIC_SPECS[key]?.label;
+  if (label !== undefined) return typeof label === "string" ? label : resolve(label);
   const words = key.split(/[_./-]+/).filter((word) => word.length > 0);
   if (words.length === 0) return key;
   const text = words.join(" ");
@@ -128,6 +145,19 @@ export function formatCompactProgress(
   return totalSteps !== null && totalSteps > 0 ? `${latest}/${formatStep(totalSteps)}` : latest;
 }
 
+const META_METRIC_KEYS = new Set([
+  "step",
+  "global_step",
+  "absolute_step",
+  "max_steps",
+  "total_steps",
+  "total_epochs",
+  "schema_version",
+  "progress_pct",
+  "eta_s",
+  "elapsed_s",
+]);
+
 export function headlineMetricKeys(
   latest: Readonly<Record<string, number>>,
   limit: number,
@@ -136,8 +166,9 @@ export function headlineMetricKeys(
   const seen = new Set<string>();
   const groupOf = (key: string) =>
     key === "ce_step" ? "ce" : key === "tok_per_sec" ? "wall_tok_per_sec" : key;
-  for (const key of ["loss", "ce", "ce_step", "wall_tok_per_sec", "tok_per_sec", "lr", "acc_ema"]) {
+  for (const key of [...HEADLINE_KEYS, ...Object.keys(latest).toSorted()]) {
     if (picked.length >= limit) break;
+    if (META_METRIC_KEYS.has(key)) continue;
     const value = latest[key];
     const group = groupOf(key);
     if (value === undefined || !Number.isFinite(value) || seen.has(group)) continue;

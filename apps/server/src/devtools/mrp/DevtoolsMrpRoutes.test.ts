@@ -288,6 +288,69 @@ describe("/api/devtools/mrp", () => {
     }).pipe(Effect.scoped),
   );
 
+  it.effect("streams metrics_append then run_reset when the file is atomically replaced", () =>
+    Effect.gen(function* () {
+      const root = mkTempDir();
+      const metricsPath = makeRun(root, "proj/runs/exp_v2/variant_a", row(0, 4));
+      const h = yield* makeHarness(settingsWith({ runRoots: [root], pollIntervalMs: 250 }));
+      const listed = (yield* h.json<MrpRunsResponse>("/mrp/runs")).body.runs[0]!;
+      expect([listed.group, listed.name]).toEqual(["proj/exp_v2", "variant_a"]);
+
+      const sse = sseReader(yield* h.ok(`/mrp/events?runId=${listed.runId}`));
+      const snapshot = yield* sse.next();
+      if (snapshot === "closed" || snapshot.type !== "snapshot") throw new Error("no snapshot");
+      expect(snapshot.points.map((p) => p.step)).toEqual([0]);
+
+      NodeFS.appendFileSync(metricsPath, row(1, 3.5) + row(2, 3));
+      const append = yield* sse.next();
+      if (append === "closed" || append.type !== "metrics_append") throw new Error("no append");
+      expect(append.points.map((p) => p.step)).toEqual([1, 2]);
+      expect(append.totalRows).toBe(3);
+
+      const tmp = `${metricsPath}.tmp`;
+      NodeFS.writeFileSync(tmp, row(0, 8) + row(1, 7) + row(2, 6) + row(3, 5));
+      NodeFS.renameSync(tmp, metricsPath);
+      const reset = yield* sse.next();
+      if (reset === "closed" || reset.type !== "run_reset") throw new Error("no reset");
+      expect(reset.points.map((p) => p.metrics.loss)).toEqual([8, 7, 6, 5]);
+      expect(reset.totalRows).toBe(4);
+
+      NodeFS.appendFileSync(metricsPath, row(4, 4.5));
+      const after = yield* sse.next();
+      if (after === "closed" || after.type !== "metrics_append") throw new Error("no re-append");
+      expect(after.points).toEqual([{ step: 4, metrics: { loss: 4.5, lr: 0.0003 } }]);
+      expect(after.totalRows).toBe(5);
+      yield* sse.cancel();
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("orders live and newest runs first and tags companion repo roots", () =>
+    Effect.gen(function* () {
+      const base = mkTempDir();
+      const workspace = NodePath.join(base, "src", "ml-repo");
+      const companion = NodePath.join(base, "storage", "ml-repo");
+      const unrelated = NodePath.join(base, "storage", "other-repo");
+      const old = 1_577_836_800;
+      const wsPath = makeRun(workspace, "runs/ws-old", row(0, 2));
+      NodeFS.utimesSync(wsPath, old, old);
+      const idlePath = makeRun(companion, "proj/runs/exp_v2/variant_a", row(0, 3));
+      NodeFS.utimesSync(idlePath, old + 60, old + 60);
+      makeRun(unrelated, "runs/other-live", row(0, 1));
+      makeRun(companion, "proj/runs/exp_v2/variant_b", row(0, 3));
+      const h = yield* makeHarness(settingsWith({ runRoots: [companion, unrelated] }), [workspace]);
+
+      const ws = `workspace=${encodeURIComponent(workspace)}`;
+      const runs = (yield* h.json<MrpRunsResponse>(`/mrp/runs?${ws}`)).body.runs;
+      expect(runs.map((r) => [r.name, r.status, r.inWorkspace ?? false])).toEqual([
+        ["variant_b", "live", true],
+        ["other-live", "live", false],
+        ["variant_a", "idle", true],
+        ["ws-old", "idle", true],
+      ]);
+      expect(runs[0]!.group).toBe("proj/exp_v2");
+    }).pipe(Effect.scoped),
+  );
+
   it.effect("streams runs_changed without a runId", () =>
     Effect.gen(function* () {
       const root = mkTempDir();
@@ -347,7 +410,8 @@ describe("/api/devtools/mrp", () => {
       const configured = mkTempDir();
       makeRun(workspace, "runs/ws-direct", row(0, 2));
       makeRun(workspace, "projects/lm/runs/ws-nested", row(0, 3));
-      makeRun(configured, "cfg-run", row(0, 1));
+      const cfgPath = makeRun(configured, "cfg-run", row(0, 1));
+      NodeFS.utimesSync(cfgPath, 1_577_836_800, 1_577_836_800);
       const outside = mkTempDir();
       const h = yield* makeHarness(settingsWith({ runRoots: [configured] }), [workspace]);
 
@@ -469,10 +533,15 @@ describe("/api/devtools/mrp", () => {
       );
       NodeFS.symlinkSync(secret, NodePath.join(workspace, "cards", "linkdir"));
 
+      makeRun(workspace, "runs/model-carded", row(0, 2));
+      write(NodePath.join(workspace, "runs", "model-carded", "run_manifest.json"), {
+        cards: { model: { param_count: 7_000_000, nonembed_params: 5_000_000, embeddings: 2e6 } },
+      });
+
       const h = yield* makeHarness(settingsWith({ runRoots: [] }), [workspace]);
       const ws = `workspace=${encodeURIComponent(workspace)}`;
       const runs = yield* h.json<MrpRunsResponse>(`/mrp/runs?${ws}`);
-      const run = runs.body.runs[0]!;
+      const run = runs.body.runs.find((r) => r.name === "carded")!;
       expect(run.cardIds).toEqual({ model_card_id: "tiny-lm-v2", run_card_id: "run-77" });
 
       const cards = yield* h.json<MrpRunCardsResponse>(`/mrp/runs/${run.runId}/cards?${ws}`);
@@ -522,6 +591,17 @@ describe("/api/devtools/mrp", () => {
       const serialized = JSON.stringify(wsCards.body);
       expect(serialized).not.toContain(workspace);
       expect(serialized).not.toContain("secret");
+
+      const modelCarded = runs.body.runs.find((r) => r.name === "model-carded")!;
+      const fallback = yield* h.json<MrpRunCardsResponse>(
+        `/mrp/runs/${modelCarded.runId}/cards?${ws}`,
+      );
+      expect(fallback.body.paramCount).toEqual({
+        total: 7_000_000,
+        nonembed: 5_000_000,
+        embeddings: 2_000_000,
+        byComponent: {},
+      });
     }).pipe(Effect.scoped),
   );
 });

@@ -1,4 +1,4 @@
-/** Finds `mrp train`, `mrp watch-metrics`, and `mrp card` invocations in work-log shell commands. */
+/** Finds MRP verbs, plus generic training/sync commands that name a run dir, in work-log shell commands. */
 import type { WorkLogEntry } from "../../session-logic";
 import { shellBasename, splitShellCommands, stripShellWrappers } from "./mrpShellWords";
 import type { MrpRunSummary } from "./mrpTypes";
@@ -9,6 +9,7 @@ export interface MrpTimelineTarget {
   readonly verb: MrpTimelineVerb;
   readonly runHint: string | null;
   readonly cardHint: string | null;
+  readonly onlyWhenMatched?: boolean;
 }
 
 const MAX_TARGETS = 3;
@@ -33,6 +34,15 @@ const WATCH_VALUE_FLAGS = new Set([
   "--max-cell-width",
   "--max-columns",
 ]);
+const GENERIC_RUN_FLAGS = new Set(
+  ["output", "out", "run", "local", "log", "runs", "exp"].flatMap((p) => [
+    `--${p}-dir`,
+    `--${p}_dir`,
+  ]),
+);
+const GENERIC_RUN_FLAG_LIST = [...GENERIC_RUN_FLAGS];
+const TRAIN_LIKE = /train|pipeline|jepa|finetune/i;
+const LOGICAL_PASS_SEGMENTS = new Set(["runs", "projects"]);
 const CARD_SUBVERBS = new Set(["show", "inspect", "validate", "list", "diff"]);
 const CARD_VALUE_FLAGS = new Set(["--format", "--output", "--field"]);
 
@@ -96,7 +106,41 @@ function parseCard(args: ReadonlyArray<string>): MrpTimelineTarget {
   return { verb: "card", runHint: null, cardHint };
 }
 
-/** Parses one simple command; returns null unless it really invokes an MRP verb. */
+function isTrainLike(program: string, command: ReadonlyArray<string>): boolean {
+  if (program === "torchrun" || program === "accelerate") return true;
+  if (!PYTHON.test(program)) return false;
+  const script = command.slice(1).find((arg) => !arg.startsWith("-"));
+  return script !== undefined && TRAIN_LIKE.test(script);
+}
+
+/** A non-MRP command that names a run dir or `metrics.jsonl`; only shown once it matches a real run. */
+function parseGenericRunCommand(
+  program: string,
+  command: ReadonlyArray<string>,
+): MrpTimelineTarget | null {
+  let hint: string | null = null;
+  for (let i = 1; i < command.length && hint === null; i += 1) {
+    const arg = command[i]!;
+    if (arg === "metrics.jsonl" || arg.endsWith("/metrics.jsonl")) {
+      hint = normalizeHint(arg);
+      continue;
+    }
+    if (!arg.startsWith("--")) continue;
+    const [flag, value, next] = flagValue(command, i);
+    if (!GENERIC_RUN_FLAGS.has(flag)) continue;
+    hint = normalizeHint(value);
+    i = next;
+  }
+  if (hint === null) return null;
+  return {
+    verb: isTrainLike(program, command) ? "train" : "watch-metrics",
+    runHint: hint,
+    cardHint: null,
+    onlyWhenMatched: true,
+  };
+}
+
+/** Parses one simple command; returns null unless it invokes an MRP verb or names a run dir. */
 function parseMrpInvocation(tokens: ReadonlyArray<string>): MrpTimelineTarget | null {
   const command = stripShellWrappers(tokens);
   const program = command[0] === undefined ? "" : shellBasename(command[0]);
@@ -120,9 +164,11 @@ function parseMrpInvocation(tokens: ReadonlyArray<string>): MrpTimelineTarget | 
       if (arg === "-c" || arg === "--" || !arg.startsWith("-")) break;
       if (!arg.includes("=") && PYTHON_VALUE_FLAGS.has(arg)) i += 1;
     }
-    if (m < 0 || (command[m + 1] !== "mrp" && command[m + 1] !== "mrp.cli")) return null;
+    if (m < 0 || (command[m + 1] !== "mrp" && command[m + 1] !== "mrp.cli")) {
+      return parseGenericRunCommand(program, command);
+    }
     rest = command.slice(m + 2);
-  } else return null;
+  } else return parseGenericRunCommand(program, command);
   const verbIndex = rest.findIndex((arg) => !arg.startsWith("-"));
   const verb = rest[verbIndex];
   const args = rest.slice(verbIndex + 1);
@@ -139,7 +185,13 @@ function parseMrpInvocation(tokens: ReadonlyArray<string>): MrpTimelineTarget | 
 }
 
 export function findMrpTargets(commandText: string): Array<MrpTimelineTarget> {
-  if (!commandText.includes("mrp")) return [];
+  if (
+    !commandText.includes("mrp") &&
+    !commandText.includes("metrics.jsonl") &&
+    !GENERIC_RUN_FLAG_LIST.some((flag) => commandText.includes(flag))
+  ) {
+    return [];
+  }
   const out: Array<MrpTimelineTarget> = [];
   for (const tokens of splitShellCommands(commandText)) {
     const target = parseMrpInvocation(tokens);
@@ -159,8 +211,9 @@ export function workEntriesMrpSummary(
   readonly targets: Array<MrpTimelineTarget>;
 } {
   const seen = new Set<string>();
-  const out: Array<MrpTimelineTarget> = [];
   let firstEntryId: string | null = null;
+  const explicit: Array<MrpTimelineTarget> = [];
+  const matchedOnly: Array<MrpTimelineTarget> = [];
   for (const entry of entries) {
     const text = entry.rawCommand ?? entry.command;
     if (!text) continue;
@@ -169,11 +222,20 @@ export function workEntriesMrpSummary(
       if (seen.has(key)) continue;
       seen.add(key);
       firstEntryId ??= entry.id;
-      out.push(target);
-      if (out.length >= MAX_TARGETS) return { firstEntryId, targets: out };
+      if (target.onlyWhenMatched) {
+        if (matchedOnly.length < MAX_TARGETS) matchedOnly.push(target);
+      } else {
+        explicit.push(target);
+        if (explicit.length >= MAX_TARGETS) {
+          return { firstEntryId, targets: explicit };
+        }
+      }
     }
   }
-  return { firstEntryId, targets: out };
+  return {
+    firstEntryId,
+    targets: [...explicit, ...matchedOnly].slice(0, MAX_TARGETS),
+  };
 }
 
 export function workEntriesMrpTargets(
@@ -194,7 +256,7 @@ function bestMatchingRun(candidates: ReadonlyArray<MrpRunSummary>): MrpRunSummar
   const workspace = candidates.filter((r) => r.inWorkspace === true);
   const live = (list: ReadonlyArray<MrpRunSummary>) =>
     latest(list.filter((r) => r.status === "live"));
-  return live(workspace) ?? latest(workspace) ?? live(candidates) ?? latest(candidates);
+  return live(workspace) ?? live(candidates) ?? latest(workspace) ?? latest(candidates);
 }
 
 export function matchRunForHint(
@@ -204,13 +266,27 @@ export function matchRunForHint(
   if (runHint === null) return bestMatchingRun(runs);
   const hint = normalizeHint(runHint) ?? runHint;
   const base = shellBasename(hint);
+  const logical = `/${hint
+    .split("/")
+    .filter((seg) => !LOGICAL_PASS_SEGMENTS.has(seg))
+    .join("/")}`;
   return (
     bestMatchingRun(runs.filter((r) => r.runId === hint)) ??
     bestMatchingRun(runs.filter((r) => r.name === hint)) ??
     bestMatchingRun(
-      runs.filter((r) => r.group !== null && `/${hint}`.endsWith(`/${r.group}/${r.name}`)),
+      runs.filter((r) => r.group !== null && logical.endsWith(`/${r.group}/${r.name}`)),
     ) ??
     bestMatchingRun(runs.filter((r) => r.name === base)) ??
+    bestMatchingRun(
+      runs.filter(
+        (r) =>
+          r.group !== null &&
+          (r.group === hint ||
+            logical.endsWith(`/${r.group}`) ||
+            r.group === base ||
+            r.group.endsWith(`/${base}`)),
+      ),
+    ) ??
     null
   );
 }

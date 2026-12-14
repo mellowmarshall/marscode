@@ -112,6 +112,25 @@ describe("readAppendedRows", () => {
     NodeFS.rmSync(metricsPath);
     expect((await readAppendedRows(metricsPath, state)).missing).toBe(true);
   });
+
+  it("detects an in-place rewrite that keeps the inode and grows the file", async () => {
+    const dir = mkTempDir();
+    const metricsPath = makeRun(dir, row(0) + row(1));
+    const state = createTailState();
+    expect((await readAppendedRows(metricsPath, state)).points).toHaveLength(2);
+    const ino = NodeFS.statSync(metricsPath).ino;
+
+    NodeFS.writeFileSync(metricsPath, row(10, { loss: 7 }) + row(11) + row(12));
+    expect(NodeFS.statSync(metricsPath).ino).toBe(ino);
+    const rewritten = await readAppendedRows(metricsPath, state);
+    expect(rewritten.reset).toBe(true);
+    expect(rewritten.points.map((p) => p.step)).toEqual([10, 11, 12]);
+
+    NodeFS.appendFileSync(metricsPath, row(13));
+    const appended = await readAppendedRows(metricsPath, state);
+    expect(appended.reset).toBe(false);
+    expect(appended.points.map((p) => p.step)).toEqual([13]);
+  });
 });
 
 describe("downsamplePoints", () => {
@@ -198,12 +217,12 @@ describe("watchMetricsFile", () => {
 });
 
 describe("MRP run discovery", () => {
-  it("finds runs at depth 0..2, ignores deeper, missing, relative, and non-directory roots", async () => {
+  it("finds runs at depth 0..3, ignores deeper, missing, relative, and non-directory roots", async () => {
     const root = mkTempDir();
     makeRun(NodePath.join(root, "run-a"), row(0));
     makeRun(NodePath.join(root, "proj", "runs", "run-b"), row(0));
     makeRun(NodePath.join(root, "proj", "run-c"), row(0));
-    makeRun(NodePath.join(root, "x", "y", "too-deep"), row(0));
+    makeRun(NodePath.join(root, "x", "y", "z", "too-deep"), row(0));
     makeRun(NodePath.join(root, "runs", "runs", "runs", "runs", "runs", "too-deep-runs"), row(0));
     makeRun(NodePath.join(root, ".hidden", "run-h"), row(0));
     const direct = makeRun(NodePath.join(mkTempDir(), "direct-run"), row(0));
@@ -284,6 +303,75 @@ describe("MRP run discovery", () => {
     const manifest = await inspectRun(byName.get("manifest")!);
     expect(manifest?.status).toBe("completed");
     expect(manifest?.totalSteps).toBe(10);
+  });
+
+  it("finds <project>/runs/<experiment>/<variant> runs and skips bulky non-run dirs", async () => {
+    const root = mkTempDir();
+    makeRun(NodePath.join(root, "proj", "runs", "exp_v2", "variant_a"), row(0));
+    makeRun(NodePath.join(root, "proj", "runs", "exp_v2", "variant_b"), row(0));
+    for (const skipped of ["datasets", "cache", "venv", "archive", "evals"]) {
+      makeRun(NodePath.join(root, "proj", skipped, "hidden-run"), row(0));
+      makeRun(NodePath.join(root, skipped, "hidden-run"), row(0));
+    }
+
+    const runs = await discoverRuns([root]);
+    expect(runs.map((r) => [r.group, r.name])).toEqual([
+      ["proj/exp_v2", "variant_a"],
+      ["proj/exp_v2", "variant_b"],
+    ]);
+  });
+
+  it("tags companion repo roots as in-workspace by path segment", async () => {
+    const base = mkTempDir();
+    const workspace = NodePath.join(base, "src", "ml-repo");
+    NodeFS.mkdirSync(workspace, { recursive: true });
+    const companion = NodePath.join(base, "storage", "ml-repo");
+    makeRun(NodePath.join(companion, "proj", "runs", "exp_v2", "variant_a"), row(0));
+    const unrelated = NodePath.join(base, "storage", "other-repo");
+    makeRun(NodePath.join(unrelated, "runs", "run-x"), row(0));
+    const projectWorkspace = NodePath.join(base, "src", "ml-repo", "projects", "lm");
+    NodeFS.mkdirSync(projectWorkspace, { recursive: true });
+    const nested = NodePath.join(workspace, "runs");
+    makeRun(NodePath.join(nested, "run-inner"), row(0));
+
+    const byName = async (ws: string, roots: ReadonlyArray<string>) =>
+      new Map((await discoverRuns(roots, ws)).map((r) => [r.name, r.inWorkspace] as const));
+    const fromRepo = await byName(workspace, [companion, unrelated, nested]);
+    expect(fromRepo.get("variant_a")).toBe(true);
+    expect(fromRepo.get("run-x")).toBeUndefined();
+    expect(fromRepo.get("run-inner")).toBe(true);
+    const fromProject = await byName(projectWorkspace, [companion, unrelated]);
+    expect(fromProject.get("variant_a")).toBe(true);
+    expect(fromProject.get("run-x")).toBeUndefined();
+  });
+
+  it("falls back to run-card and row step totals and tops up custom latest metrics", async () => {
+    const root = mkTempDir();
+    const cardDir = NodePath.join(root, "card-total");
+    makeRun(cardDir, row(0));
+    NodeFS.writeFileSync(
+      NodePath.join(cardDir, "run_manifest.json"),
+      JSON.stringify({ cards: { run: { max_steps: 5000 } } }),
+    );
+    const rowDir = NodePath.join(root, "row-total");
+    makeRun(
+      rowDir,
+      `${JSON.stringify({ step: 3, max_steps: 800, fwd_loss: 0.4, rollout_loss: 0.9, eta_s: 12, contrast_k: 2, epoch: 1 })}\n`,
+    );
+    const zeroDir = NodePath.join(root, "zero-total");
+    makeRun(zeroDir, `${JSON.stringify({ step: 3, max_steps: 0, loss: 1 })}\n`);
+
+    const byName = new Map((await discoverRuns([root])).map((e) => [e.name, e] as const));
+    expect((await inspectRun(byName.get("card-total")!))?.totalSteps).toBe(5000);
+    const fromRow = await inspectRun(byName.get("row-total")!);
+    expect(fromRow?.totalSteps).toBe(800);
+    expect(fromRow?.latestMetrics).toEqual({
+      fwd_loss: 0.4,
+      rollout_loss: 0.9,
+      epoch: 1,
+      contrast_k: 2,
+    });
+    expect((await inspectRun(byName.get("zero-total")!))?.totalSteps).toBeNull();
   });
 
   it("clamps the poll interval", () => {

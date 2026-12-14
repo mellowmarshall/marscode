@@ -9,6 +9,7 @@ const READ_CHUNK_BYTES = 1024 * 1024;
 const MAX_FULL_READ_BYTES = 16 * 1024 * 1024;
 const MAX_PARTIAL_LINE_BYTES = 1024 * 1024;
 const MAX_METRICS_PER_ROW = 256;
+const BOUNDARY_PROBE_BYTES = 64;
 const STEP_KEYS = new Set(["step", "global_step"]);
 const SAFE_OPEN_FLAGS =
   NodeFS.constants.O_RDONLY |
@@ -45,10 +46,32 @@ export interface MetricsTailState {
   ino: number;
   rowIndex: number;
   lastStep: number | null;
+  probe: Buffer | null;
 }
 
 export function createTailState(): MetricsTailState {
-  return { offset: 0, ino: -1, rowIndex: 0, lastStep: null };
+  return { offset: 0, ino: -1, rowIndex: 0, lastStep: null, probe: null };
+}
+
+async function readProbe(
+  handle: NodeFS.promises.FileHandle,
+  offset: number,
+  length = Math.min(BOUNDARY_PROBE_BYTES, offset),
+): Promise<Buffer | null> {
+  if (length <= 0) return null;
+  const buf = Buffer.allocUnsafe(length);
+  const { bytesRead } = await handle.read(buf, 0, length, offset - length);
+  return bytesRead === length ? buf : null;
+}
+
+/** True when the bytes just before `state.offset` changed, i.e. the file was rewritten in place. */
+async function rewrittenInPlace(
+  handle: NodeFS.promises.FileHandle,
+  state: MetricsTailState,
+): Promise<boolean> {
+  if (state.offset <= 0 || state.probe === null) return false;
+  const current = await readProbe(handle, state.offset, state.probe.length);
+  return current === null || !current.equals(state.probe);
 }
 
 export interface TailReadResult {
@@ -104,7 +127,8 @@ async function openRegularFile(metricsPath: string): Promise<{
 /**
  * Reads every complete line appended since `state.offset`. A trailing line without a
  * newline is left unread so the next call re-reads it once the writer finishes it.
- * Detects truncation/replacement (inode change or size shrink) and restarts from 0.
+ * Detects truncation/replacement (inode change, size shrink, or rewritten bytes before the
+ * offset) and restarts from 0.
  */
 export async function readAppendedRows(
   metricsPath: string,
@@ -118,11 +142,17 @@ export async function readAppendedRows(
   const { handle, stat } = opened;
   try {
     let reset = false;
-    if (state.ino !== -1 && (stat.ino !== state.ino || stat.size < state.offset)) {
+    if (
+      state.ino !== -1 &&
+      (stat.ino !== state.ino ||
+        stat.size < state.offset ||
+        (await rewrittenInPlace(handle, state)))
+    ) {
       reset = true;
       state.offset = 0;
       state.rowIndex = 0;
       state.lastStep = null;
+      state.probe = null;
     }
     state.ino = stat.ino;
     const maxBytes = options.maxBytes ?? MAX_FULL_READ_BYTES;
@@ -147,6 +177,7 @@ export async function readAppendedRows(
       }
       state.offset += consumed;
     }
+    state.probe = await readProbe(handle, state.offset);
     return { reset, points, missing: false };
   } finally {
     await handle.close().catch(() => undefined);

@@ -302,6 +302,51 @@ describe("MrpTimelineWidgetCards", () => {
     );
   });
 
+  it("shows a matched-only sync target on its experiment variant and nothing when unmatched", async () => {
+    const { FakeEventSource } = fakeEventSourceClass();
+    using _es = vi.spyOn(window, "EventSource").mockImplementation(FakeEventSource as never);
+    const threadRef = scopeThreadRef(EnvironmentId.make("env-mrp"), ThreadId.make("thread-sync"));
+    const variant = summary({
+      runId: "proj.exp_v2.variant_a-abc",
+      name: "variant_a",
+      group: "proj/exp_v2",
+      latestMetrics: { fwd_loss: 0.42, rollout_loss: 0.9 },
+    });
+    const client = createMrpClient(transportFor([summary(), variant]), "/work/ml");
+    const syncTarget: MrpTimelineTarget = {
+      verb: "watch-metrics",
+      runHint: "/storage/ml-repo/proj/runs/exp_v2",
+      cardHint: null,
+      onlyWhenMatched: true,
+    };
+    await using matched = await render(
+      <MrpTimelineWidgetCards client={client} threadRef={threadRef} targets={[syncTarget]} />,
+    );
+    const card = matched.getByTestId("mrp-timeline-run");
+    await expect.element(card).toMatchTextContent(/proj\/exp_v2\/variant_a/);
+    await expect
+      .element(matched.getByTestId("mrp-timeline-metric-fwd_loss"))
+      .toMatchTextContent(/Fwd loss\W*0\.42/);
+    await matched.unmount();
+
+    const paths: Array<string> = [];
+    const emptyClient = createMrpClient(transportFor([summary()], { paths }), "/work/other");
+    await using unmatched = await render(
+      <div data-testid="unmatched-host">
+        <MrpTimelineWidgetCards
+          client={emptyClient}
+          threadRef={threadRef}
+          targets={[{ ...syncTarget, runHint: "/storage/ml-repo/proj/runs/exp_v9" }]}
+        />
+      </div>,
+    );
+    await vi.waitFor(() => expect(paths).toContain("/mrp/runs"));
+    await vi.waitFor(() => expect(emptyClient.activeSubscriptions()).toBeGreaterThan(0));
+    const host = unmatched.getByTestId("unmatched-host").element();
+    expect(host.childElementCount).toBe(0);
+    expect(document.querySelector('[data-testid="mrp-timeline-waiting"]')).toBeNull();
+  });
+
   it("previews the matching workspace card and opens the Cards tab", async () => {
     const { FakeEventSource } = fakeEventSourceClass();
     using _es = vi.spyOn(window, "EventSource").mockImplementation(FakeEventSource as never);
