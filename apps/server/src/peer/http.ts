@@ -4,12 +4,14 @@ import {
   EnvironmentHttpInternalServerError,
   EnvironmentHttpUnauthorizedError,
 } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import { HttpServerRequest, HttpServerResponse } from "effect/http";
 import * as HttpEffect from "effect/http/HttpEffect";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
+import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as PeerClientPairing from "./PeerClientPairing.ts";
 import * as PeerProviderSync from "./PeerProviderSync.ts";
 
@@ -40,7 +42,7 @@ export const layer = HttpApiBuilder.group(
             message: "This route does not accept browser requests.",
           });
         }
-        return yield* auth.authenticateMcpClient(request).pipe(
+        const caller = yield* auth.authenticateMcpClient(request).pipe(
           Effect.mapError((error) =>
             EnvironmentAuth.isServerAuthCredentialError(error)
               ? new EnvironmentHttpUnauthorizedError({
@@ -51,6 +53,19 @@ export const layer = HttpApiBuilder.group(
                 }),
           ),
         );
+        if (caller.linkExpiresAt !== undefined) {
+          const expiresAtIso = DateTime.formatIso(caller.linkExpiresAt);
+          yield* HttpEffect.appendPreResponseHandler((_request, response) =>
+            Effect.succeed(
+              HttpServerResponse.setHeader(
+                response,
+                McpInvocationContext.LINK_EXPIRES_AT_HEADER,
+                expiresAtIso,
+              ),
+            ),
+          );
+        }
+        return caller;
       },
     );
     return handlers

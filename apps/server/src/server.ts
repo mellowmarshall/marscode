@@ -122,6 +122,7 @@ import * as ThreadHandoff from "./peer/handoff/ThreadHandoff.ts";
 import * as PeerLinks from "./peer/PeerLinks.ts";
 import * as PeerMcpClient from "./peer/PeerMcpClient.ts";
 import * as PeerProviderSync from "./peer/PeerProviderSync.ts";
+import * as ProviderAuthKeepAlive from "./provider/ProviderAuthKeepAlive.ts";
 import * as PeerThreadRelay from "./peer/PeerThreadRelay.ts";
 import * as McpSessionRegistry from "./mcp/McpSessionRegistry.ts";
 import * as McpClientOAuth from "./mcp/McpClientOAuth.ts";
@@ -1051,8 +1052,10 @@ const layerMakeRoutes = Layer.mergeAll(
     ThreadHandoff.ThreadHandoff.pipe(Effect.flatMap((handoff) => handoff.start_())),
   ),
   Layer.effectDiscard(PeerProviderSync.PeerProviderSync),
+  Layer.effectDiscard(ProviderAuthKeepAlive.ProviderAuthKeepAlive),
 )
   .pipe(
+    Layer.provide(ProviderAuthKeepAlive.layer),
     Layer.provide(
       PullRequestReviewGuideService.layer.pipe(Layer.provide(PullRequestReviewGuides.layer)),
     ),

@@ -21,6 +21,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Ref from "effect/Ref";
+import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as HttpClient from "effect/http/HttpClient";
@@ -30,6 +31,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as ServerConfig from "../config.ts";
+import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as ManagedProviders from "../policy/managedProviders.ts";
 import { isDriverAvailableForPeerSync } from "../provider/autoEnableProviders.ts";
 import { BUILT_IN_DRIVERS } from "../provider/builtInDrivers.ts";
@@ -40,6 +42,13 @@ const DEV_REPLAY_INSTANCE_ID = ProviderInstanceId.make("devReplay");
 const MAX_SYNC_PROVIDERS = 64;
 const SYNC_PEER_CONCURRENCY = 4;
 const SETTINGS_SYNC_DEBOUNCE = Duration.seconds(2);
+const DEFAULT_PENDING_RETRY_INTERVAL = Duration.minutes(15);
+const DEFAULT_PERIODIC_SYNC_INTERVAL = Duration.hours(6);
+
+export interface PeerProviderSyncOptions {
+  readonly pendingRetryInterval?: Duration.Input;
+  readonly periodicSyncInterval?: Duration.Input;
+}
 
 const REGISTERED_DRIVERS: ReadonlySet<ProviderDriverKind> = new Set(
   BUILT_IN_DRIVERS.map((driver) => driver.driverKind),
@@ -237,44 +246,114 @@ const makeReceiver = Effect.gen(function* () {
 
 export const layerReceiver = Layer.effect(PeerProviderSyncReceiver, makeReceiver);
 
-const make = Effect.gen(function* () {
+const make = Effect.fn("PeerProviderSync.make")(function* (options?: PeerProviderSyncOptions) {
   const links = yield* PeerLinks.PeerLinks;
   const serverSettings = yield* Settings.ServerSettingsService;
   const httpClient = yield* HttpClient.HttpClient;
   const lastPushed = yield* Ref.make<ReadonlyArray<PeerLinkProviderSyncEntry> | null>(null);
+  const pendingPeers = yield* Ref.make<ReadonlySet<EnvironmentId>>(new Set());
+  const pendingRetryInterval = Duration.fromInputUnsafe(
+    options?.pendingRetryInterval ?? DEFAULT_PENDING_RETRY_INTERVAL,
+  );
+  const periodicSyncInterval = Duration.fromInputUnsafe(
+    options?.periodicSyncInterval ?? DEFAULT_PERIODIC_SYNC_INTERVAL,
+  );
+
+  const markPending = (environmentId: EnvironmentId) =>
+    Ref.update(pendingPeers, (current) => {
+      if (current.has(environmentId)) return current;
+      const next = new Set(current);
+      next.add(environmentId);
+      return next;
+    });
+
+  const clearPending = (environmentId: EnvironmentId) =>
+    Ref.update(pendingPeers, (current) => {
+      if (!current.has(environmentId)) return current;
+      const next = new Set(current);
+      next.delete(environmentId);
+      return next;
+    });
 
   const pushToPeer = Effect.fn("PeerProviderSync.pushToPeer")(function* (
     environmentId: EnvironmentId,
     providers: ReadonlyArray<PeerLinkProviderSyncEntry>,
   ) {
     const stored = yield* links.get(environmentId).pipe(Effect.orElseSucceed(() => Option.none()));
-    if (Option.isNone(stored)) return;
-    if (stored.value.access !== "full-access") return;
-    if (DateTime.isLessThanOrEqualTo(stored.value.expiresAt, yield* DateTime.now)) return;
+    if (Option.isNone(stored)) {
+      yield* clearPending(environmentId);
+      return;
+    }
+    if (stored.value.access !== "full-access") {
+      yield* clearPending(environmentId);
+      return;
+    }
+    if (DateTime.isLessThanOrEqualTo(stored.value.expiresAt, yield* DateTime.now)) {
+      yield* clearPending(environmentId);
+      return;
+    }
 
-    const resolved = yield* links.resolve(environmentId).pipe(Effect.option);
-    if (Option.isNone(resolved)) return;
-    const peer = resolved.value;
-    if (peer.capabilities.linkProviderSync !== true) return;
+    const resolved = yield* links.resolve(environmentId).pipe(Effect.result);
+    if (resolved._tag === "Failure") {
+      if (resolved.failure.reason === "unreachable") {
+        yield* markPending(environmentId);
+      } else {
+        yield* clearPending(environmentId);
+      }
+      return;
+    }
+    const peer = resolved.success;
+    if (peer.capabilities.linkProviderSync !== true) {
+      yield* clearPending(environmentId);
+      return;
+    }
 
-    const api = yield* HttpApiClient.make(ProviderSyncApi, { baseUrl: peer.url }).pipe(
-      Effect.provideService(HttpClient.HttpClient, httpClient),
+    let responseStatus: number | undefined;
+    const observedHttpClient = httpClient.pipe(
+      HttpClient.tap((response) => {
+        responseStatus = response.status;
+        return Option.match(
+          Option.filter(
+            Option.flatMap(
+              Option.fromNullishOr(response.headers[McpInvocationContext.LINK_EXPIRES_AT_HEADER]),
+              DateTime.make,
+            ),
+            (expiresAt) => DateTime.isGreaterThan(expiresAt, stored.value.expiresAt),
+          ),
+          {
+            onNone: () => Effect.void,
+            onSome: (expiresAt) =>
+              links.recordExpiry(environmentId, expiresAt).pipe(Effect.ignoreCause({ log: true })),
+          },
+        );
+      }),
     );
-    yield* api.peerLink
+    const api = yield* HttpApiClient.make(ProviderSyncApi, { baseUrl: peer.url }).pipe(
+      Effect.provideService(HttpClient.HttpClient, observedHttpClient),
+    );
+    const pushed = yield* api.peerLink
       .providerSync({
         headers: { authorization: `Bearer ${peer.token}` },
         payload: { providers: [...providers] },
       })
       .pipe(
         Effect.timeout(PeerLinks.probeTimeout(peer.url)),
+        Effect.as(true),
         Effect.catchCause((cause) =>
           Effect.logDebug("Peer provider sync skipped", {
             environmentId,
             cause,
-          }),
+          }).pipe(Effect.as(false)),
         ),
-        Effect.asVoid,
       );
+    const permanentClientRejection =
+      responseStatus !== undefined &&
+      responseStatus >= 400 &&
+      responseStatus < 500 &&
+      responseStatus !== 408 &&
+      responseStatus !== 429;
+    if (pushed || permanentClientRejection) yield* clearPending(environmentId);
+    else yield* markPending(environmentId);
   });
 
   const syncWithProviders = Effect.fn("PeerProviderSync.syncWithProviders")(function* (
@@ -304,6 +383,36 @@ const make = Effect.gen(function* () {
     const providers = collectSyncableProviders(settings);
     if (providers.length === 0) return;
     yield* pushToPeer(environmentId, providers);
+  });
+
+  const retryPending = Effect.fn("PeerProviderSync.retryPending")(function* () {
+    if (links.disabled !== undefined) return;
+    const pending = yield* Ref.get(pendingPeers);
+    if (pending.size === 0) return;
+    const settings = yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => undefined));
+    if (settings === undefined) return;
+    const providers = collectSyncableProviders(settings);
+    if (providers.length === 0) {
+      yield* Ref.set(pendingPeers, new Set());
+      return;
+    }
+    const activePeers = yield* links.names.pipe(Effect.orElseSucceed(() => []));
+    const activeIds = new Set(activePeers.map((peer) => peer.environmentId));
+    const toRetry = [...pending].filter((id) => activeIds.has(id));
+    if (toRetry.length !== pending.size) {
+      yield* Ref.update(pendingPeers, (current) => {
+        const next = new Set<EnvironmentId>();
+        for (const id of current) {
+          if (activeIds.has(id)) next.add(id);
+        }
+        return next;
+      });
+    }
+    if (toRetry.length === 0) return;
+    yield* Effect.forEach(toRetry, (environmentId) => pushToPeer(environmentId, providers), {
+      concurrency: SYNC_PEER_CONCURRENCY,
+      discard: true,
+    });
   });
 
   const settingsChanges = yield* serverSettings.subscribeChanges;
@@ -340,8 +449,25 @@ const make = Effect.gen(function* () {
     ),
     Effect.forkScoped,
   );
+  yield* retryPending().pipe(
+    Effect.catchCause((cause) =>
+      Effect.logDebug("Pending peer provider sync retry failed", { cause }),
+    ),
+    Effect.repeat(Schedule.spaced(pendingRetryInterval)),
+    Effect.delay(pendingRetryInterval),
+    Effect.forkScoped,
+  );
+  yield* syncNow().pipe(
+    Effect.catchCause((cause) => Effect.logDebug("Periodic peer provider sync failed", { cause })),
+    Effect.repeat(Schedule.spaced(periodicSyncInterval)),
+    Effect.delay(periodicSyncInterval),
+    Effect.forkScoped,
+  );
 
   return PeerProviderSync.of({ syncNow: syncNow(), syncPeer });
 });
 
-export const layer = Layer.effect(PeerProviderSync, make);
+export const makeLayer = (options?: PeerProviderSyncOptions) =>
+  Layer.effect(PeerProviderSync, make(options));
+
+export const layer = makeLayer();
