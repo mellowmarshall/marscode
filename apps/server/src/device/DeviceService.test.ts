@@ -337,7 +337,9 @@ const fixture = Effect.fn("fixture")(function* (
           )
         : command === "adb" && args.includes("sys.boot_completed")
           ? Effect.succeed({ code: 0, stdout: "1\n", stderr: "" })
-          : Ref.get(encoderResult);
+          : command === "sh" && (args[4] === "TERM" || args[4] === "KILL")
+            ? Effect.succeed({ code: 3, stdout: "", stderr: "" })
+            : Ref.get(encoderResult);
   const hubDevices = makeDeviceHubOperations({
     hostId: LOCAL_DEVICE_HOST_ID,
     origin: "http://device.test",
@@ -1386,6 +1388,82 @@ it.effect("stops a failed boot's emulator only once adb lists it", () =>
     expect(shutdowns.map((body) => decodeJson(body))).toEqual([
       { platform: "android", id: "emulator-5554" },
     ]);
+  }),
+);
+
+const stuckEmulator = (exitsOn: "TERM" | "KILL" | null) => {
+  const signals: string[] = [];
+  const operations = makeDeviceHubOperations({
+    hostId: LOCAL_DEVICE_HOST_ID,
+    origin: "http://device.test",
+    http: HttpClient.make((request) =>
+      Effect.succeed(
+        HttpClientResponse.fromWeb(
+          request,
+          Response.json({
+            ok: false,
+            errors: [{ message: "emulator-5554 did not exit within 30s of the shutdown" }],
+          }),
+        ),
+      ),
+    ),
+    run: (command, args) =>
+      Effect.sync(() => {
+        if (command === "adb") {
+          const running = exitsOn === null || !signals.includes(exitsOn);
+          return {
+            code: 0,
+            stdout: `List of devices attached\n${running ? "emulator-5554\tdevice\n" : ""}`,
+            stderr: "",
+          };
+        }
+        if (command !== "sh" || args[3] !== "5554") throw new Error(`Unexpected command`);
+        if (exitsOn === null) return { code: 3, stdout: "", stderr: "" };
+        signals.push(String(args[4]));
+        return { code: 0, stdout: "", stderr: "" };
+      }),
+    platformAvailable: () => Effect.succeed(true),
+  });
+  const emulator = {
+    id: "emulator-5554",
+    name: "Pixel_API_35",
+    version: "Android 15.0",
+    platform: "android" as const,
+    booted: true,
+    physical: false,
+  };
+  return { signals, shutdown: operations.shutdown(emulator) };
+};
+
+it.effect("ends an emulator that stays in adb after the hub shutdown fails", () =>
+  Effect.gen(function* () {
+    const { signals, shutdown } = stuckEmulator("TERM");
+    yield* shutdown;
+    expect(signals).toEqual(["TERM"]);
+  }),
+);
+
+it.effect("kills an emulator that outlasts SIGTERM", () =>
+  Effect.gen(function* () {
+    const { signals, shutdown } = stuckEmulator("KILL");
+    const stopping = yield* Effect.forkChild(shutdown);
+    yield* TestClock.adjust("29 seconds");
+    expect(signals).toEqual(["TERM"]);
+    yield* TestClock.adjust("3 seconds");
+    yield* Fiber.join(stopping);
+    expect(signals).toEqual(["TERM", "KILL"]);
+  }),
+);
+
+it.effect("reports the hub's reason when no emulator process can be ended", () =>
+  Effect.gen(function* () {
+    const { signals, shutdown } = stuckEmulator(null);
+    const error = yield* shutdown.pipe(Effect.flip);
+    expect(error).toMatchObject({ _tag: "DeviceOperationError", reason: "hub_rejected" });
+    expect(error.message).toBe(
+      "Device shutdown failed: The device hub could not complete the request.\n\nemulator-5554 did not exit within 30s of the shutdown",
+    );
+    expect(signals).toEqual([]);
   }),
 );
 
