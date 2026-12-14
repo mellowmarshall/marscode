@@ -241,3 +241,41 @@ export function cpuIdleBetween(before: CpuReading | null, after: CpuReading | nu
     ),
   );
 }
+
+// Linux CPU list syntax, as in Cpus_allowed_list: "0-3,8,10-11".
+export function parseCpuList(list: string): ReadonlySet<number> | null {
+  const cpus = new Set<number>();
+  for (const range of list.split(",")) {
+    const match = /^(\d+)(?:-(\d+))?$/.exec(range.trim());
+    if (!match) return null;
+    for (let cpu = Number(match[1]); cpu <= Number(match[2] ?? match[1]); cpu++) cpus.add(cpu);
+  }
+  return cpus;
+}
+
+// os.cpus() compacts online CPUs, so its indices are not CPU ids; /proc/stat lines are keyed.
+export function pinnedCpu(stat: string, allowed: ReadonlySet<number>) {
+  const cpu = { idle: 0, total: 0, count: 0 };
+  for (const [, id, fields] of stat.matchAll(/^cpu(\d+) (.+)$/gm)) {
+    if (!allowed.has(Number(id))) continue;
+    const counters = (fields ?? "").trim().split(/\s+/).map(Number);
+    const at = (index: number) => counters[index] ?? 0;
+    // user nice system idle iowait irq softirq steal
+    const idle = at(3) + at(4);
+    cpu.idle += idle;
+    cpu.total += idle + at(0) + at(1) + at(2) + at(5) + at(6) + at(7);
+    cpu.count++;
+  }
+  return cpu.count > 0 ? cpu : null;
+}
+
+export function darwinAvailableMemory(output: string): number | null {
+  const pageSize = /page size of (\d+) bytes/.exec(output)?.[1];
+  const free = /^Pages free:\s+(\d+)\./m.exec(output)?.[1];
+  const inactive = /^Pages inactive:\s+(\d+)\./m.exec(output)?.[1];
+  const speculative = /^Pages speculative:\s+(\d+)\./m.exec(output)?.[1];
+  if (!pageSize || !free || !inactive || !speculative) return null;
+  // vm_stat excludes speculative from free; add it once, without overlapping purgeable pages.
+  const available = (Number(free) + Number(inactive) + Number(speculative)) * Number(pageSize);
+  return Number.isSafeInteger(available) && Number(pageSize) > 0 ? available : null;
+}

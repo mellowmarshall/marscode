@@ -16,6 +16,7 @@ import {
   isListedThreadLineage,
   isOrchestrationV2WorkActive,
   MessageId,
+  type OrchestrationV2ProjectedTurnItem,
   OrchestrationV2StopWorkflowError,
   type OrchestrationV2StopWorkflowInput,
   OrchestrationV2ForceStopThreadError,
@@ -64,6 +65,7 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
+import * as CommandOutputHub from "./CommandOutputHub.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
@@ -409,7 +411,13 @@ export class ThreadManagementBackgroundWaitError extends Schema.TaggedError<Thre
   "ThreadManagementBackgroundWaitError",
   {
     threadId: ThreadId,
-    reason: Schema.Literals(["unsupported", "unavailable", "failed", "unmatched"]),
+    reason: Schema.Literals([
+      "unsupported",
+      "user_action_unsupported",
+      "unavailable",
+      "failed",
+      "unmatched",
+    ]),
     unmatchedKind: Schema.optional(Schema.Literals(["finished", "never_listed"])),
     cause: Schema.optional(Schema.Defect()),
   },
@@ -418,6 +426,8 @@ export class ThreadManagementBackgroundWaitError extends Schema.TaggedError<Thre
     switch (this.reason) {
       case "unsupported":
         return "This provider cannot mark background work as awaited.";
+      case "user_action_unsupported":
+        return "This provider keeps the thread Working while it waits, so it cannot show that the wait needs the user. Nothing was marked. Tell the user in your message what they must do, then call again without `needsUserAction`.";
       case "unavailable":
         return "This thread has no live provider session.";
       case "failed":
@@ -461,7 +471,12 @@ export interface ThreadManagementServiceShape {
     Orchestrator.OrchestratorV2DispatchResult,
     Orchestrator.OrchestratorV2Error | ThreadManagementProviderInstanceDisabledError
   >;
-  readonly getThreadHistoryPage: Orchestrator.OrchestratorV2["Service"]["getThreadHistoryPage"];
+  readonly getThreadHistoryPage: (
+    ...args: [
+      ...Parameters<Orchestrator.OrchestratorV2["Service"]["getThreadHistoryPage"]>,
+      throughStart?: boolean,
+    ]
+  ) => ReturnType<Orchestrator.OrchestratorV2["Service"]["getThreadHistoryPage"]>;
   readonly getTimelinePage: Orchestrator.OrchestratorV2["Service"]["getTimelinePage"];
   readonly getMessageCount: Orchestrator.OrchestratorV2["Service"]["getMessageCount"];
   readonly getRunCount: Orchestrator.OrchestratorV2["Service"]["getRunCount"];
@@ -499,7 +514,12 @@ export interface ThreadManagementServiceShape {
   readonly getShellSnapshot: (
     options?: Pick<
       ShellSnapshotOptions,
-      "location" | "projectId" | "unsettledOnly" | "worktreePath" | "threadIds"
+      | "location"
+      | "projectId"
+      | "unsettledOnly"
+      | "activityCandidatesOnly"
+      | "worktreePath"
+      | "threadIds"
     >,
   ) => Effect.Effect<OrchestrationV2ThreadShellSnapshot, Orchestrator.OrchestratorV2Error>;
   readonly listActiveSubagentThreadIds: Orchestrator.OrchestratorV2["Service"]["listActiveSubagentThreadIds"];
@@ -580,6 +600,8 @@ export interface ThreadManagementServiceShape {
     readonly threadId: ThreadId;
     readonly taskIds: ReadonlyArray<string>;
     readonly awaited: boolean;
+    /** Only a person can end the awaited work; ignored when unmarking. */
+    readonly needsUserAction?: boolean;
   }) => Effect.Effect<
     { readonly matched: ReadonlyArray<string>; readonly unmatched: ReadonlyArray<string> },
     ThreadManagementBackgroundWaitError
@@ -669,6 +691,13 @@ const make = Effect.gen(function* () {
   const threadDispatch = yield* ThreadCommandExecutor.ThreadCommandExecutor;
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
+  const commandOutput = yield* CommandOutputHub.CommandOutputHub;
+  const withLiveRows = (rows: ReadonlyArray<OrchestrationV2ProjectedTurnItem>) =>
+    Effect.forEach(rows, (row) =>
+      commandOutput
+        .withLiveOutput(row.item)
+        .pipe(Effect.map((item) => (item === row.item ? row : { ...row, item }))),
+    );
   const layerScope = yield* Effect.scope;
   const agentScope = yield* AgentScope;
   const legacyImporter = yield* LegacyV1ThreadImporter.LegacyV1ThreadImporter;
@@ -788,7 +817,7 @@ const make = Effect.gen(function* () {
         threadId: projection.thread.id,
         title: projection.thread.title,
         updatedAt: projection.updatedAt,
-        items: projection.visibleTurnItems,
+        items: yield* withLiveRows(projection.visibleTurnItems),
       };
       let sizeBytes = Buffer.byteLength(
         threadTranscriptHeader(yield* environment.getEnvironmentId, transcript),
@@ -1986,11 +2015,19 @@ const make = Effect.gen(function* () {
         reason: "unsupported",
       });
     }
+    const needsUserAction = input.awaited && input.needsUserAction === true;
+    if (needsUserAction && runtime.value.holdsTurnForBackgroundWait === true) {
+      return yield* new ThreadManagementBackgroundWaitError({
+        threadId: input.threadId,
+        reason: "user_action_unsupported",
+      });
+    }
     const { matched, unmatchedKind } = yield* runtime.value
       .awaitBackgroundTasks({
         providerThread,
         taskIds: input.taskIds,
         awaited: input.awaited,
+        needsUserAction,
       })
       .pipe(
         Effect.timeout("15 seconds"),
@@ -2181,17 +2218,21 @@ const make = Effect.gen(function* () {
     }),
     dispatch,
     getThreadHistoryPage: Effect.fn("ThreadManagementService.getThreadHistoryPage")(
-      function (threadId, cursor, throughEntryId, conversationOnly, workMode) {
-        return ensureProjectionTranscript(threadId).pipe(
-          Effect.andThen(
-            orchestrator.getThreadHistoryPage(
-              threadId,
-              cursor,
-              throughEntryId,
-              conversationOnly,
-              workMode,
-            ),
-          ),
+      function* (threadId, cursor, throughEntryId, conversationOnly, workMode, throughStart) {
+        yield* ensureProjectionTranscript(threadId);
+        const firstItemId =
+          throughStart && workMode !== "work"
+            ? (yield* orchestrator.getTimelinePage(threadId, {
+                limit: 1,
+                view: conversationOnly ? "messages" : "activity",
+              })).items[0]?.sourceItemId
+            : undefined;
+        return yield* orchestrator.getThreadHistoryPage(
+          threadId,
+          cursor,
+          firstItemId ?? throughEntryId,
+          conversationOnly,
+          workMode,
         );
       },
     ),
@@ -2199,6 +2240,9 @@ const make = Effect.gen(function* () {
       function (threadId, options) {
         return ensureProjectionTranscript(threadId).pipe(
           Effect.andThen(orchestrator.getTimelinePage(threadId, options)),
+          Effect.flatMap((page) =>
+            withLiveRows(page.items).pipe(Effect.map((items) => ({ ...page, items }))),
+          ),
         );
       },
     ),
@@ -2222,6 +2266,9 @@ const make = Effect.gen(function* () {
     getTurnItem: Effect.fn("ThreadManagementService.getTurnItem")(function (input) {
       return ensureProjectionTranscript(input.threadId).pipe(
         Effect.andThen(orchestrator.getTurnItem(input)),
+        Effect.flatMap((item) =>
+          item === null ? Effect.succeed(null) : commandOutput.withLiveOutput(item),
+        ),
         Effect.map((item) => ({ item: item === null ? null : projectTurnItemForDetail(item) })),
       );
     }),
@@ -2309,6 +2356,10 @@ const layerThreadWorktreeRestoreNoop = Layer.succeed(ThreadWorktreeRestore, {
   }),
 });
 
+const layerCommandOutputPassThrough = Layer.mock(CommandOutputHub.CommandOutputHub)({
+  withLiveOutput: Effect.succeed,
+});
+
 const layerLegacyV1ThreadImporterNoop = Layer.succeed(
   LegacyV1ThreadImporter.LegacyV1ThreadImporter,
   LegacyV1ThreadImporter.LegacyV1ThreadImporter.of({
@@ -2329,6 +2380,7 @@ export const layer: Layer.Layer<
   | ServerSettings.ServerSettingsService
   | CommandReceiptStore.CommandReceiptStoreV2
 > = Layer.effect(ThreadManagementService, make).pipe(
+  Layer.provide(layerCommandOutputPassThrough),
   Layer.provide(layerLegacyV1ThreadImporterNoop),
   Layer.provide(layerThreadWorktreeRestoreNoop),
   Layer.provide(ThreadCommandExecutor.layer),
@@ -2343,4 +2395,5 @@ export const layerWithLegacyImporter: Layer.Layer<
   | ProviderSessionManager.ProviderSessionManagerV2
   | ServerSettings.ServerSettingsService
   | CommandReceiptStore.CommandReceiptStoreV2
+  | CommandOutputHub.CommandOutputHub
 > = Layer.effect(ThreadManagementService, make).pipe(Layer.provide(ThreadCommandExecutor.layer));

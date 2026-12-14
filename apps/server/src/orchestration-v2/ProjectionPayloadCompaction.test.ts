@@ -589,12 +589,14 @@ describe("ProjectionPayloadCompaction integration", () => {
         const attachmentIds = yield* store.getThreadAttachmentIds(threadId);
         assert.include(attachmentIds, chartAttachmentId);
 
-        // Transcript byte floor respects compressed tool rows above and below the limit.
+        // Transcript byte floor excludes running commands and respects compressed tool rows above and below the limit.
+        const largeCommandBytes = Buffer.byteLength(largeCommandOutput, "utf8");
         assert.equal(yield* store.getTranscriptByteFloor(threadId, 1_000_000), 0);
         assert.isAbove(yield* store.getTranscriptByteFloor(threadId, 100), 100);
+        assert.equal(yield* store.getTranscriptByteFloor(threadId, 2_000), largeCommandBytes);
         assert.isAbove(
-          yield* store.getTranscriptByteFloor(threadId, 2_000),
-          Buffer.byteLength(largeCommandOutput, "utf8"),
+          yield* store.getTranscriptByteFloor(threadId, largeCommandBytes),
+          largeCommandBytes,
         );
 
         // ThreadFind reads compressed dynamic_tool items for empty-reply runs without failing.

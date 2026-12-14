@@ -574,13 +574,17 @@ export const codexUsageReader: ProviderUsageReader<
         ? { ...config, homePath: environmentHome }
         : config,
     );
-    const dirs: Array<{ readonly dir: string; readonly archive?: true }> = [
-      { dir: path.resolve(layout.sharedHomePath, "sessions") },
+    const sessionsDir = path.resolve(layout.sharedHomePath, "sessions");
+    const dirs: Array<{
+      readonly dir: string;
+      readonly transcriptDirs?: readonly string[];
+      readonly archive?: true;
+    }> = [
+      {
+        dir: sessionsDir,
+        transcriptDirs: [sessionsDir, path.resolve(layout.sharedHomePath, "archived_sessions")],
+      },
     ];
-    const archivedSessions = path.resolve(layout.sharedHomePath, "archived_sessions");
-    if (yield* pathOrSymlinkExists(fileSystem, archivedSessions)) {
-      dirs.push({ dir: archivedSessions });
-    }
     const archiveRoot = yield* resolveSessionArchiveRoot(
       fileSystem,
       path,

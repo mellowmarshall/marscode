@@ -8,6 +8,7 @@ import type {
   OrchestrationV2TurnItem,
   OrchestrationV2TurnItemStatus,
 } from "@t3tools/contracts";
+import { graphemePrefix } from "../utils/graphemePrefix.ts";
 
 const COMPACT_REASONING_THRESHOLD_CHARS = 240;
 const COMPACT_REASONING_PREVIEW_CHARS = 200;
@@ -23,20 +24,6 @@ function isSettledTurnItemStatus(status: OrchestrationV2TurnItemStatus): boolean
     status === "cancelled" ||
     status === "interrupted"
   );
-}
-
-const previewGraphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
-
-function cutPreviewGraphemes(text: string, limit: number): string {
-  const boundaries = [0];
-  for (const { index, segment } of previewGraphemes.segment(text)) {
-    if (index + segment.length > limit) break;
-    boundaries.push(index + segment.length);
-  }
-  // Segmenter splits some dependent vowel signs (Myanmar ါ) off their letter; drop the letter too.
-  let end = boundaries.pop() ?? 0;
-  while (end > 0 && /^\p{M}/u.test(text.slice(end, end + 2))) end = boundaries.pop() ?? 0;
-  return `${text.slice(0, end).trimEnd()}…`;
 }
 
 function compactSingleLinePreview(value: string, maxChars: number): string {
@@ -55,7 +42,7 @@ function compactSingleLinePreview(value: string, maxChars: number): string {
     out += ch;
     if (out.length > maxChars) break;
   }
-  return out.length <= maxChars ? out : cutPreviewGraphemes(out, Math.max(0, maxChars - 1));
+  return out.length <= maxChars ? out : `${graphemePrefix(out, maxChars - 1).trimEnd()}…`;
 }
 
 // Preserve a leading `**Heading**\n` boundary so `liveThoughtLine` still extracts the heading.

@@ -73,6 +73,7 @@ import type {
   SourceControlProvider,
   SourceControlRefSelector,
 } from "@t3tools/source-control-core/server/SourceControlProvider";
+import * as SourceControlRateLimit from "@t3tools/source-control-core/server/SourceControlRateLimit";
 import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
 import * as ServerConfig from "../config.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
@@ -1164,8 +1165,11 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
           );
 
           expect(remote?.pr ?? null).toBeNull();
-          expect(count("config --get branch.feature/turn-end.remote")).toBe(1);
-          expect(count("config --get-all remote.origin.url")).toBe(1);
+          const hostingConfigReads = (commands: ReadonlyArray<string>) =>
+            commands.filter((args) => args.startsWith("config -z --get-regexp ")).length;
+          expect(hostingConfigReads(gitCommands)).toBe(1);
+          expect(count("config --get branch.feature/turn-end.remote")).toBe(0);
+          expect(count("config --get-all remote.origin.url")).toBe(0);
 
           // The thread's PR backfill can reach the lookup before the status refresh does.
           const backfillCommands: string[] = [];
@@ -1179,11 +1183,12 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
             { cwd: repoDir },
             { refreshUpstream: false, refreshMissingPullRequest: true },
           );
+          expect(hostingConfigReads(backfillCommands)).toBe(1);
           expect(
             backfillCommands.filter(
               (args) => args === "config --get branch.feature/turn-end.remote",
             ).length,
-          ).toBe(1);
+          ).toBe(0);
 
           // A fresh identity check reads git itself, not what local status just read.
           yield* manager.invalidateLocalStatus(repoDir);
@@ -5227,15 +5232,16 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
             sourceControlProvider: {
               ...github,
               listChangeRequests: (input) =>
-                Effect.fail(
-                  new SourceControlProviderFailure({
+                Effect.gen(function* () {
+                  expect(yield* SourceControlRateLimit.Interactive).toBe(true);
+                  return yield* new SourceControlProviderFailure({
                     provider: github.kind,
                     operation: "listChangeRequests",
                     cwd: input.cwd,
                     detail:
                       "GitHub API rate limit exceeded. Requests resume at 2026-11-30 18:05:00 UTC.",
-                  }),
-                ),
+                  });
+                }),
             },
           });
           const createLimited = Effect.flip(
@@ -7462,73 +7468,94 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
           }),
       );
 
-      it.effect(
-        "refreshes a reused PR worktree that has no upstream from the pull request ref",
-        () =>
-          Effect.gen(function* () {
-            const repoDir = yield* makeTempDir("t3code-git-manager-");
-            yield* initRepo(repoDir);
-            const remoteDir = yield* createBareRemote();
-            yield* runGit(repoDir, ["remote", "add", "origin", remoteDir]);
-            yield* runGit(repoDir, ["push", "-u", "origin", "main"]);
-            yield* runGit(repoDir, ["checkout", "-b", "feature/pr-ref-only"]);
-            NodeFS.writeFileSync(NodePath.join(repoDir, "ref-only.txt"), "ref only\n");
-            yield* runGit(repoDir, ["add", "ref-only.txt"]);
-            yield* runGit(repoDir, ["commit", "-m", "Pull ref only PR branch"]);
-            yield* runGit(repoDir, ["push", "origin", "HEAD:refs/pull/90/head"]);
-            yield* runGit(repoDir, ["checkout", "main"]);
-            yield* runGit(repoDir, ["branch", "-D", "feature/pr-ref-only"]);
+      it.effect("refreshes a reused PR worktree without an upstream while another fetch runs", () =>
+        Effect.gen(function* () {
+          const repoDir = yield* makeTempDir("t3code-git-manager-");
+          yield* initRepo(repoDir);
+          const remoteDir = yield* createBareRemote();
+          yield* runGit(repoDir, ["remote", "add", "origin", remoteDir]);
+          yield* runGit(repoDir, ["push", "-u", "origin", "main"]);
+          yield* runGit(repoDir, ["checkout", "-b", "feature/pr-ref-only"]);
+          NodeFS.writeFileSync(NodePath.join(repoDir, "ref-only.txt"), "ref only\n");
+          yield* runGit(repoDir, ["add", "ref-only.txt"]);
+          yield* runGit(repoDir, ["commit", "-m", "Pull ref only PR branch"]);
+          yield* runGit(repoDir, ["push", "origin", "HEAD:refs/pull/90/head"]);
+          yield* runGit(repoDir, ["checkout", "main"]);
+          yield* runGit(repoDir, ["branch", "-D", "feature/pr-ref-only"]);
 
-            const { manager } = yield* makeManager({
-              providerScenario: {
-                pullRequest: {
-                  number: 90,
-                  title: "Pull ref only PR",
-                  url: "https://github.com/pingdotgg/codething-mvp/pull/90",
-                  baseRefName: "main",
-                  headRefName: "feature/pr-ref-only",
-                  state: "open",
-                },
+          let reopening = false;
+          const gate = {
+            matches: (args: ReadonlyArray<string>) =>
+              reopening &&
+              args[0] === "fetch" &&
+              args.some((arg) => arg.includes("refs/pull/90/head")),
+            reached: yield* Deferred.make<void>(),
+            release: yield* Deferred.make<void>(),
+          };
+          const { manager } = yield* makeManager({
+            gitSpawnGate: gate,
+            providerScenario: {
+              pullRequest: {
+                number: 90,
+                title: "Pull ref only PR",
+                url: "https://github.com/pingdotgg/codething-mvp/pull/90",
+                baseRefName: "main",
+                headRefName: "feature/pr-ref-only",
+                state: "open",
               },
-            });
+            },
+          });
 
-            const created = yield* preparePullRequestThread(manager, {
+          const created = yield* preparePullRequestThread(manager, {
+            cwd: repoDir,
+            reference: "90",
+            mode: "worktree",
+          });
+          const worktreePath = created.worktreePath as string;
+          expect(
+            (yield* runGit(worktreePath, ["rev-parse", "--abbrev-ref", "@{upstream}"], true))
+              .exitCode,
+          ).not.toBe(0);
+
+          yield* runGit(repoDir, ["fetch", "origin", "refs/pull/90/head"]);
+          yield* runGit(repoDir, ["checkout", "-b", "ref-only-author", "FETCH_HEAD"]);
+          NodeFS.writeFileSync(NodePath.join(repoDir, "ref-only.txt"), "ref only again\n");
+          yield* runGit(repoDir, ["add", "ref-only.txt"]);
+          yield* runGit(repoDir, ["commit", "-m", "New pull ref head"]);
+          yield* runGit(repoDir, ["push", "origin", "ref-only-author:refs/pull/90/head"]);
+          const updatedHead = (yield* runGit(repoDir, [
+            "rev-parse",
+            "ref-only-author",
+          ])).stdout.trim();
+          NodeFS.writeFileSync(NodePath.join(repoDir, "ref-only.txt"), "changes from PR 91\n");
+          yield* runGit(repoDir, ["commit", "-am", "Another pull request"]);
+          yield* runGit(repoDir, ["push", "origin", "HEAD:refs/pull/91/head"]);
+          yield* runGit(repoDir, ["checkout", "main"]);
+
+          reopening = true;
+          const preparing = yield* Effect.forkChild(
+            preparePullRequestThread(manager, {
               cwd: repoDir,
               reference: "90",
               mode: "worktree",
-            });
-            const worktreePath = created.worktreePath as string;
-            expect(
-              (yield* runGit(worktreePath, ["rev-parse", "--abbrev-ref", "@{upstream}"], true))
-                .exitCode,
-            ).not.toBe(0);
+            }),
+          );
+          yield* Deferred.await(gate.reached);
+          yield* runGit(worktreePath, ["fetch", "origin", "refs/pull/91/head"]);
+          yield* Deferred.succeed(gate.release, undefined);
+          const result = yield* Fiber.join(preparing);
 
-            yield* runGit(repoDir, ["fetch", "origin", "refs/pull/90/head"]);
-            yield* runGit(repoDir, ["checkout", "-b", "ref-only-author", "FETCH_HEAD"]);
-            NodeFS.writeFileSync(NodePath.join(repoDir, "ref-only.txt"), "ref only again\n");
-            yield* runGit(repoDir, ["add", "ref-only.txt"]);
-            yield* runGit(repoDir, ["commit", "-m", "New pull ref head"]);
-            yield* runGit(repoDir, ["push", "origin", "ref-only-author:refs/pull/90/head"]);
-            const updatedHead = (yield* runGit(repoDir, [
-              "rev-parse",
-              "ref-only-author",
-            ])).stdout.trim();
-            yield* runGit(repoDir, ["checkout", "main"]);
-
-            const result = yield* preparePullRequestThread(manager, {
-              cwd: repoDir,
-              reference: "90",
-              mode: "worktree",
-            });
-
-            expect(result.worktreePath && NodeFS.realpathSync.native(result.worktreePath)).toBe(
-              NodeFS.realpathSync.native(worktreePath),
-            );
-            expect(result.isOnPullRequestHead).toBe(true);
-            expect((yield* runGit(worktreePath, ["rev-parse", "HEAD"])).stdout.trim()).toBe(
-              updatedHead,
-            );
-          }),
+          expect(result.worktreePath && NodeFS.realpathSync.native(result.worktreePath)).toBe(
+            NodeFS.realpathSync.native(worktreePath),
+          );
+          expect(result.isOnPullRequestHead).toBe(true);
+          expect(NodeFS.readFileSync(NodePath.join(worktreePath, "ref-only.txt"), "utf8")).toBe(
+            "ref only again\n",
+          );
+          expect((yield* runGit(worktreePath, ["rev-parse", "HEAD"])).stdout.trim()).toBe(
+            updatedHead,
+          );
+        }),
       );
 
       it.effect("creates a merge request worktree from the host's own head ref", () =>

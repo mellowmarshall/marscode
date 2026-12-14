@@ -28,6 +28,7 @@ const ZSTD_COMPRESSION_LEVEL = 3;
 const SETTLED_STATUS_SET = new Set<string>(SETTLED_PROJECTION_STATUSES);
 const COMPRESSIBLE_TURN_ITEM_TYPE_SET = new Set<string>(COMPRESSIBLE_TURN_ITEM_TYPES);
 const HTML_RENDER_MARKER_RE = /htmlRender/i;
+const SENT_MESSAGE_MARKER_RE = /sentMessage/i;
 const PREVIEW_RECORDING_MARKER_RE = /preview_recording_stop/i;
 const MCP_APP_KEY_LOWER = MCP_APP_OUTPUT_KEY.toLowerCase();
 
@@ -84,6 +85,7 @@ function buildTurnItemStubJson(input: {
     }
     const markers: string[] = [];
     if (HTML_RENDER_MARKER_RE.test(input.payloadJson)) markers.push("htmlRender");
+    if (SENT_MESSAGE_MARKER_RE.test(input.payloadJson)) markers.push("sentMessage");
     if (input.payloadJson.toLowerCase().includes(MCP_APP_KEY_LOWER)) {
       markers.push(MCP_APP_OUTPUT_KEY);
     }

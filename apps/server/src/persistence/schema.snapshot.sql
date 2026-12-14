@@ -1013,6 +1013,21 @@ INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUE
 INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (141, '1970-01-01 00:00:00', 'DropUnusedNodeAndTurnItemIndexes');
 
 -- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (142, '1970-01-01 00:00:00', 'EffectClaimIndex');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (143, '1970-01-01 00:00:00', 'ActiveShellIndexDelegatedFrom');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (144, '1970-01-01 00:00:00', 'TurnItemFoldPlanningIndexes');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (145, '1970-01-01 00:00:00', 'LimitRecoveryWakeIndex');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (146, '1970-01-01 00:00:00', 'PendingHandoffIndex');
+
+-- @statement
 INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (15, '1970-01-01 00:00:00', 'ProjectionTurnsSourceProposedPlan');
 
 -- @statement
@@ -1520,10 +1535,6 @@ CREATE INDEX idx_orchestration_events_application_sequence
     ON orchestration_events(application_event_version, sequence);
 
 -- @statement
-CREATE INDEX orchestration_v2_effect_outbox_claim_idx
-    ON orchestration_v2_effect_outbox(status, available_at, lease_expires_at, created_at);
-
--- @statement
 CREATE INDEX orchestration_v2_effect_outbox_command_idx
     ON orchestration_v2_effect_outbox(command_id, effect_id);
 
@@ -1747,25 +1758,6 @@ CREATE INDEX orchestration_v2_projection_turn_items_message_ordinal_idx
     WHERE type IN ('user_message', 'assistant_message') AND json_valid(payload_json);
 
 -- @statement
-CREATE INDEX orchestration_v2_projection_threads_active_shell_idx
-    ON orchestration_v2_projection_threads(
-      updated_at,
-      thread_id,
-      project_id,
-      CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.lineage.relationshipToParent') END,
-      CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.lineage.parentThreadId') END,
-      CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.lineage.rootThreadId') END,
-      CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.lineage.sideChat') END,
-      CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.settledOverride') END,
-      CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.settledAt') END,
-      CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.pinnedAt') END,
-      CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.pinOrderKey') END,
-      CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.snoozedUntil') END,
-      CASE WHEN json_valid(payload_json) THEN json_type(payload_json, '$.pullRequests[0]') END
-    )
-    WHERE deleted_at IS NULL AND archived_at IS NULL;
-
--- @statement
 CREATE INDEX orchestration_v2_projection_provider_threads_pending_tasks_idx
     ON orchestration_v2_projection_provider_threads(thread_id)
     WHERE CASE WHEN json_valid(payload_json)
@@ -1969,6 +1961,70 @@ CREATE INDEX orchestration_v2_projection_runs_restart_continuation_idx
     )
     WHERE json_valid(payload_json)
       AND json_extract(payload_json, '$.restartContinuationOfRunId') IS NOT NULL;
+
+-- @statement
+CREATE INDEX orchestration_v2_effect_outbox_claim_idx
+    ON orchestration_v2_effect_outbox(status, available_at, created_at, effect_id);
+
+-- @statement
+CREATE INDEX orchestration_v2_projection_threads_active_shell_idx
+    ON orchestration_v2_projection_threads(
+      updated_at,
+      thread_id,
+      project_id,
+      CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.lineage.relationshipToParent') END,
+      CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.lineage.parentThreadId') END,
+      CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.lineage.rootThreadId') END,
+      CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.lineage.sideChat') END,
+      CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.delegatedFrom.environmentId') END,
+      CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.delegatedFrom.threadId') END,
+      CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.delegatedFrom.title') END,
+      CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.settledOverride') END,
+      CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.settledAt') END,
+      CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.pinnedAt') END,
+      CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.pinOrderKey') END,
+      CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.snoozedUntil') END,
+      CASE WHEN json_valid(payload_json) THEN json_type(payload_json, '$.pullRequests[0]') END
+    )
+    WHERE deleted_at IS NULL AND archived_at IS NULL;
+
+-- @statement
+CREATE INDEX orchestration_v2_projection_turn_items_window_ordinal_idx
+    ON orchestration_v2_projection_turn_items(
+      thread_id, ordinal, turn_item_id, run_id, type, status, node_id, inline_work_output
+    )
+    WHERE inline_work_output >= 0;
+
+-- @statement
+CREATE INDEX orchestration_v2_projection_turn_items_fold_run_idx
+    ON orchestration_v2_projection_turn_items(
+      run_id, ordinal, turn_item_id, thread_id, type, status, node_id, parent_item_id,
+      inline_work_output,
+      CASE WHEN type = 'dynamic_tool' AND json_valid(payload_json) THEN json_extract(payload_json, '$.toolName') END,
+      CASE WHEN type = 'command_execution' AND json_valid(payload_json) THEN json_extract(payload_json, '$.input') = 'Preparing workspace' END
+    )
+    WHERE inline_work_output >= 0;
+
+-- @statement
+CREATE INDEX orchestration_v2_projection_nodes_root_idx
+    ON orchestration_v2_projection_nodes(node_id, root_node_id)
+    WHERE root_node_id IS NOT NULL;
+
+-- @statement
+CREATE INDEX orchestration_v2_projection_threads_limit_recovery_wake_idx
+    ON orchestration_v2_projection_threads(
+      CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.limitRecovery.resetAt') END,
+      CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.snoozedUntil') END
+    )
+    WHERE deleted_at IS NULL
+      AND CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.limitRecovery.autoResume') END = 1;
+
+-- @statement
+CREATE INDEX orchestration_v2_projection_threads_pending_handoff_idx
+    ON orchestration_v2_projection_threads(updated_at, thread_id)
+    WHERE deleted_at IS NULL AND archived_at IS NULL
+      AND (CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.handoff.state') END)
+        IN ('pending', 'departing');
 
 -- @statement
 CREATE TRIGGER orchestration_v2_turn_item_counts_insert

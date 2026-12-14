@@ -14,6 +14,7 @@ import {
   isProviderNativeSubagentThread,
   type OrchestrationV2ThreadShell,
 } from "@t3tools/contracts";
+import { backgroundWorkNeedsUserAction } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/reactivity";
@@ -91,20 +92,17 @@ export function isShownUnderParent(
  * `movedCopyKeysAtom` dropped it because the continuation was archived or deleted.
  */
 export function movedThreadCopyKeys(
-  threads: Iterable<
+  threads: ReadonlyArray<
     Pick<EnvironmentThreadShell, "environmentId" | "id"> & {
       readonly handoff?: EnvironmentThreadShell["handoff"];
     }
   >,
 ): ReadonlySet<string> {
   const departed: Array<{ readonly key: string; readonly continuesAs: string }> = [];
-  const listed = new Set<string>();
   for (const thread of threads) {
-    const key = threadKey({ environmentId: thread.environmentId, threadId: thread.id });
-    listed.add(key);
     if (thread.handoff?.state === "departed") {
       departed.push({
-        key,
+        key: threadKey({ environmentId: thread.environmentId, threadId: thread.id }),
         continuesAs: threadKey({
           environmentId: thread.handoff.environmentId,
           threadId: thread.handoff.threadId,
@@ -112,6 +110,12 @@ export function movedThreadCopyKeys(
       });
     }
   }
+  if (departed.length === 0) return new Set();
+  const listed = new Set(
+    threads.map((thread) =>
+      threadKey({ environmentId: thread.environmentId, threadId: thread.id }),
+    ),
+  );
   return new Set(departed.flatMap((copy) => (listed.has(copy.continuesAs) ? [copy.key] : [])));
 }
 
@@ -161,6 +165,10 @@ const requestOf = (thread: OrchestrationV2ThreadShell): PendingSubagentRequest |
   return kind === "user_input" && !isPendingSecretRequest(thread) ? "user_input" : "approval";
 };
 
+// A wait only the user can end has no card and outlives the child's run; its end wakes the child.
+const waitsOnUser = (thread: OrchestrationV2ThreadShell) =>
+  backgroundWorkNeedsUserAction(thread.pendingBackgroundTasks ?? []);
+
 /** Provider-native
     subagents ask on their parent, so they are skipped. */
 export function subagentRequest(thread: OrchestrationV2ThreadShell): PendingSubagentRequest | null {
@@ -171,9 +179,11 @@ export function subagentRequest(thread: OrchestrationV2ThreadShell): PendingSuba
     return null;
   }
   // A link card still asks the user after the run that posted it ends.
-  return isChildRunLive(thread) || thread.pendingRuntimeRequest?.userOnly === true
-    ? requestOf(thread)
-    : null;
+  return (
+    (isChildRunLive(thread) || thread.pendingRuntimeRequest?.userOnly === true
+      ? requestOf(thread)
+      : null) ?? (waitsOnUser(thread) ? "user_input" : null)
+  );
 }
 
 /** A user-only card keeps its mark through roll-ups; clients see it as user_input. */
@@ -202,14 +212,15 @@ const rolledUpRequest = (
   thread: OrchestrationV2ThreadShell,
   request: PendingSubagentRequest | null,
 ): RolledUpRequest | null =>
-  request === "user_input" && thread.pendingRuntimeRequest?.userOnly === true
+  request === "user_input" &&
+  (thread.pendingRuntimeRequest?.userOnly === true || waitsOnUser(thread))
     ? "user_only_input"
     : request;
 
 /** A side chat asks its user directly, so questions roll up to the parent as well as approvals. */
 function sideChatRequest(thread: OrchestrationV2ThreadShell): PendingSubagentRequest | null {
   if (thread.lineage.sideChat !== true) return null;
-  return requestOf(thread);
+  return requestOf(thread) ?? (waitsOnUser(thread) ? "user_input" : null);
 }
 
 const asksParent = (thread: OrchestrationV2ThreadShell) =>
@@ -856,6 +867,7 @@ export function createEnvironmentThreadShellAtoms(input: {
             thread.hasPendingApprovals === next[index]?.hasPendingApprovals &&
             thread.hasPendingUserInput === next[index]?.hasPendingUserInput &&
             thread.hasPendingSecretRequest === next[index]?.hasPendingSecretRequest &&
+            thread.pendingGuestMessageCount === next[index]?.pendingGuestMessageCount &&
             thread.pendingSubagentRequest === next[index]?.pendingSubagentRequest,
         )
       ) {

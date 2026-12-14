@@ -1,7 +1,10 @@
 import {
   CHATGPT_USAGE_URL,
+  collectHttpQuotaSources,
   collectLimitAccounts,
   collectLimitPools,
+  remainingPercent,
+  usageLimitDisplayPercent,
 } from "@t3tools/shared/usageLimits";
 import {
   buildCombinedPoolBar,
@@ -10,15 +13,17 @@ import {
   collectLimitRecoveries,
   windowHealth,
 } from "@t3tools/shared/usageLimitsHealth";
-import { collectExternalUsageLinks } from "@t3tools/shared/usageLimitsCopy";
+import { collectExternalUsageLinks, formatResetsIn } from "@t3tools/shared/usageLimitsCopy";
 import { AlertTriangleIcon } from "lucide-react";
 import { T, useGT, useMessages } from "gt-react";
 import { useState } from "react";
 
+import { useClientSettings } from "../../hooks/useSettings";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
 import { OpenAI } from "../Icons";
 import { providerClients } from "../settings/providerDriverMeta";
 import { Alert, AlertTitle } from "../ui/alert";
+import { UsageAccessQuestion, type UsageAccessPrompt } from "./UsageAccessDialog";
 import { UsageLimitsAuthRecovery } from "./UsageLimitsAuthRecovery";
 import { ExternalUsageMessage, ManageUsageButton } from "./UsageLimitsExternalLinks";
 import { type BarInspection, ProviderLimitsCard } from "./UsageLimitsProviderCard";
@@ -27,12 +32,15 @@ import { patchUsagePagePreferences, readUsagePagePreferences } from "./usagePage
 export function UsageLimitsPooled({
   presentations,
   now,
+  accessPrompts = [],
 }: {
   readonly presentations: Parameters<typeof collectLimitAccounts>[0];
   readonly now: number;
+  readonly accessPrompts?: readonly UsageAccessPrompt[];
 }) {
   const gt = useGT();
   const m = useMessages();
+  const showUsed = useClientSettings((settings) => settings.usageLimitsShowUsed);
   const [combinedDrivers, setCombinedDrivers] = useState<ReadonlySet<string>>(
     () => new Set(readUsagePagePreferences().combinedLimitDrivers ?? []),
   );
@@ -44,6 +52,7 @@ export function UsageLimitsPooled({
   const pools = collectLimitPools(collectLimitAccounts(presentations), now).filter(
     (pool) => classifyPoolWindows(pool).primary !== null,
   );
+  const quotaSources = collectHttpQuotaSources(presentations);
   const recoveries = collectLimitRecoveries(presentations);
   const recoveryByDriver = new Map(recoveries.map((group) => [group.driver, group]));
   const poolDrivers = new Set(pools.map((pool) => pool.driver));
@@ -60,7 +69,7 @@ export function UsageLimitsPooled({
     for (const source of presentation.serverConfig?.usageLimitSources ?? []) {
       const subject = presentations.size > 1 ? `${envLabel} · ${source.label}` : source.label;
       if (source.error) sourceNotices.push(`${subject}: ${source.error}`);
-      else if (source.accounts.length === 0) {
+      else if (source.accounts.length === 0 && !source.quotaAccounts?.length) {
         sourceNotices.push(gt`${{ source: subject }}: No accounts reported.`);
       }
     }
@@ -106,15 +115,21 @@ export function UsageLimitsPooled({
     0,
   );
 
-  const hasContent =
+  const hasBalances =
     pools.length > 0 ||
+    quotaSources.some((source) =>
+      source.quotaAccounts?.some((account) => account.windows.length > 0),
+    );
+  const prompts = hasBalances ? [] : accessPrompts;
+  const hasContent =
+    hasBalances ||
     standaloneRecoveries.length > 0 ||
     externalLinks.length > 0 ||
     sourceNotices.length > 0;
 
   return (
     <div className="flex flex-col gap-5">
-      {!hasContent ? (
+      {!hasContent && prompts.length === 0 ? (
         <p className="text-sm text-muted-foreground">
           <T>No provider on the selected environments reports subscription limits.</T>
         </p>
@@ -161,6 +176,35 @@ export function UsageLimitsPooled({
         />
       ))}
 
+      {quotaSources.map((source) => (
+        <section key={source.key} className="space-y-2">
+          <h2 className="text-base font-semibold">{source.label}</h2>
+          {source.quotaAccounts?.map((account) => (
+            <div key={account.id} className="space-y-1 border-t border-border/70 py-3">
+              <h3 className="text-sm font-medium">{account.label}</h3>
+              {account.windows.map((window) => {
+                const remaining = remainingPercent(window);
+                const reset = formatResetsIn(window, now, m);
+                return (
+                  <div
+                    key={window.id}
+                    className="flex justify-between gap-3 text-sm text-muted-foreground"
+                  >
+                    <span>{window.label}</span>
+                    <span>
+                      {showUsed
+                        ? gt`${{ used: usageLimitDisplayPercent(remaining, true) }}% used`
+                        : gt`${{ remaining }}% left`}
+                      {reset ? ` · ${reset}` : ""}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          ))}
+        </section>
+      ))}
+
       {standaloneRecoveries.map((group) => {
         const label = providerClients.get(group.driver)?.label ?? String(group.driver);
         return (
@@ -183,14 +227,14 @@ export function UsageLimitsPooled({
       {unplacedLinks.map((link) => (
         <section
           key={`${link.driver}:${link.url}`}
-          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border p-4"
+          className="flex flex-wrap items-center justify-between gap-3"
         >
           <div className="flex min-w-0 flex-1 items-center gap-3">
             {link.url === CHATGPT_USAGE_URL ? (
               <OpenAI className="size-5 shrink-0" aria-hidden="true" />
             ) : null}
             <div className="min-w-0 space-y-1">
-              <h2 className="text-sm font-medium">{link.label}</h2>
+              <h2 className="text-base font-semibold">{link.label}</h2>
               <p className="text-xs break-words text-muted-foreground">
                 {link.accounts.join(", ")}
               </p>
@@ -202,6 +246,7 @@ export function UsageLimitsPooled({
           <ManageUsageButton link={link} />
         </section>
       ))}
+      {prompts.length > 0 ? <UsageAccessQuestion prompts={prompts} /> : null}
 
       {sourceNotices.length > 0 ? (
         <Alert variant="warning" controlAlignment="first-line">
