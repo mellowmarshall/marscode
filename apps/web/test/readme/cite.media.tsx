@@ -30,6 +30,7 @@ function CiteDemo() {
       </div>
       <AssistantSelectionToolbar
         viewport={viewport}
+        isWorking={false}
         threadRef={{
           environmentId: EnvironmentId.make("env-local"),
           threadId: ThreadId.make("thread-1"),

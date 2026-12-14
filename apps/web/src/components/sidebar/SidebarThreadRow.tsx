@@ -16,12 +16,6 @@ import { buildSidebarThreadRowLines } from "./SidebarThreadRowLines";
 import type { SidebarThreadRowProps } from "./SidebarThreadRowModel";
 import { useSidebarThreadRowState } from "./useSidebarThreadRowState";
 
-export {
-  SIDEBAR_GROUP_DRAG_OFFSET,
-  SIDEBAR_SORTABLE_DRAG_DISABLED,
-  SIDEBAR_SORTABLE_DRAG_ENABLED,
-} from "./SidebarThreadRowControls";
-
 // Takes the row's props rather than a render function: a closure from the
 // sidebar body is new on every sidebar render, which rebuilt the bag and
 // re-rendered every memoized row with it.

@@ -50,7 +50,7 @@ function RedeemCreditButton({
   const m = useMessages();
   const redeemAt = account.redeem;
   const credits = account.limits.resetCredits;
-  const redeem = useResetCredit(redeemAt!.environmentId);
+  const redeem = useResetCredit(redeemAt!.environmentId, redeemAt!.label);
   const choices = credits ? resetCreditChoices(credits, redeemAt!.input, now, true, m) : [];
   const nextChoice: ResetCreditChoice | undefined = choices.find((c) => c.availableCount > 0);
   if (!nextChoice) return null;
@@ -70,6 +70,7 @@ function RedeemCreditButton({
       <ResetCreditDialog
         open={redeem.confirming}
         onOpenChange={redeem.setConfirming}
+        accountLabel={redeemAt!.label}
         choice={redeem.choice}
         onConfirm={() => void redeem.redeem()}
         disabled={!redeem.canManageProviders}

@@ -3514,6 +3514,169 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       });
       const joiner = (yield* orchestrator.getThreadProjection(joinerId)).thread;
       assert.equal(DateTime.formatIso(joiner.snoozedUntil!), "2099-07-25T09:00:00.000Z");
+      const eventSink = yield* EventSink.EventSinkV2;
+      const providerInstanceId = modelSelection.instanceId;
+      const writeSettledRun = (targetThreadId: ThreadId, suffix: string) =>
+        Effect.gen(function* () {
+          const at = yield* DateTime.now;
+          const runId = RunId.make(`lifecycle-run-${suffix}`);
+          yield* eventSink.write({
+            events: [
+              {
+                id: EventId.make(`lifecycle-run-evt-${suffix}`),
+                type: "run.created",
+                threadId: targetThreadId,
+                runId,
+                occurredAt: at,
+                payload: {
+                  id: runId,
+                  threadId: targetThreadId,
+                  ordinal: 1,
+                  providerInstanceId,
+                  modelSelection,
+                  providerThreadId: ProviderThreadId.make(`lifecycle-pt-${suffix}`),
+                  userMessageId: MessageId.make(`lifecycle-msg-${suffix}`),
+                  rootNodeId: NodeId.make(`lifecycle-node-${suffix}`),
+                  activeAttemptId: RunAttemptId.make(`lifecycle-att-${suffix}`),
+                  status: "completed",
+                  requestedAt: at,
+                  startedAt: at,
+                  completedAt: at,
+                  checkpointId: null,
+                  contextHandoffId: null,
+                },
+              },
+            ],
+          });
+        });
+      const attachPendingUserAction = (targetThreadId: ThreadId, suffix: string) =>
+        Effect.gen(function* () {
+          const at = yield* DateTime.now;
+          yield* eventSink.write({
+            events: [
+              {
+                id: EventId.make(`lifecycle-bg-${suffix}`),
+                type: "provider-thread.updated",
+                threadId: targetThreadId,
+                occurredAt: at,
+                payload: {
+                  id: ProviderThreadId.make(`lifecycle-pt-${suffix}`),
+                  driver: ProviderDriverKind.make("claudeAgent"),
+                  providerInstanceId,
+                  providerSessionId: ProviderSessionId.make(`lifecycle-ps-${suffix}`),
+                  appThreadId: targetThreadId,
+                  ownerNodeId: null,
+                  nativeThreadRef: null,
+                  nativeConversationHeadRef: null,
+                  status: "idle",
+                  firstRunOrdinal: 1,
+                  lastRunOrdinal: 1,
+                  handoffIds: [],
+                  forkedFrom: null,
+                  pendingBackgroundTasks: [
+                    {
+                      taskId: `task-${suffix}`,
+                      kind: "command",
+                      awaited: true,
+                      needsUserAction: true,
+                    },
+                  ],
+                  createdAt: at,
+                  updatedAt: at,
+                },
+              },
+            ],
+          });
+          const pending =
+            (yield* orchestrator.getThreadShell(targetThreadId))!.pendingBackgroundTasks ?? [];
+          assert.isTrue(pending.some((task) => task.needsUserAction === true));
+        });
+
+      const busyJoinerId = ThreadId.make("lifecycle-busy-joiner");
+      yield* orchestrator.dispatch({
+        ...create,
+        commandId: CommandId.make("lifecycle-busy-joiner-c"),
+        threadId: busyJoinerId,
+      });
+      yield* writeSettledRun(busyJoinerId, "busy-joiner");
+      yield* attachPendingUserAction(busyJoinerId, "busy-joiner");
+      yield* orchestrator.dispatch({
+        type: "thread.group.set",
+        commandId: CommandId.make("lifecycle-busy-joiner-g"),
+        threadId: busyJoinerId,
+        group: sleepers,
+      });
+      assert.isNull((yield* orchestrator.getThreadProjection(busyJoinerId)).thread.snoozedUntil);
+
+      const wokenGroup = { id: "sleepers-woken", name: "Woken Sleeping" };
+      const wokenMemberId = ThreadId.make("lifecycle-woken-member");
+      yield* orchestrator.dispatch({
+        ...create,
+        commandId: CommandId.make("lifecycle-woken-member-c"),
+        threadId: wokenMemberId,
+        group: wokenGroup,
+      });
+      yield* writeSettledRun(wokenMemberId, "woken-member");
+      yield* orchestrator.dispatch({
+        type: "thread.snooze",
+        commandId: CommandId.make("lifecycle-woken-member-s"),
+        threadId: wokenMemberId,
+        snoozedUntil: "2099-07-26T09:00:00.000Z",
+      });
+      yield* TestClock.adjust("1 minute");
+      yield* attachPendingUserAction(wokenMemberId, "woken-member");
+      assert.isNotNull(
+        (yield* orchestrator.getThreadProjection(wokenMemberId)).thread.snoozedUntil,
+      );
+      const wokenJoinerId = ThreadId.make("lifecycle-woken-joiner");
+      yield* orchestrator.dispatch({
+        ...create,
+        commandId: CommandId.make("lifecycle-woken-joiner-c"),
+        threadId: wokenJoinerId,
+      });
+      yield* orchestrator.dispatch({
+        type: "thread.group.set",
+        commandId: CommandId.make("lifecycle-woken-joiner-g"),
+        threadId: wokenJoinerId,
+        group: wokenGroup,
+      });
+      assert.isNull((yield* orchestrator.getThreadProjection(wokenJoinerId)).thread.snoozedUntil);
+
+      const resnoozedGroup = { id: "sleepers-resnoozed", name: "Resnoozed Sleeping" };
+      const resnoozedMemberId = ThreadId.make("lifecycle-resnoozed-member");
+      yield* orchestrator.dispatch({
+        ...create,
+        commandId: CommandId.make("lifecycle-resnoozed-member-c"),
+        threadId: resnoozedMemberId,
+        group: resnoozedGroup,
+      });
+      yield* writeSettledRun(resnoozedMemberId, "resnoozed-member");
+      yield* attachPendingUserAction(resnoozedMemberId, "resnoozed-member");
+      yield* TestClock.adjust("1 minute");
+      yield* orchestrator.dispatch({
+        type: "thread.snooze",
+        commandId: CommandId.make("lifecycle-resnoozed-member-s"),
+        threadId: resnoozedMemberId,
+        snoozedUntil: "2099-07-27T09:00:00.000Z",
+      });
+      const resnoozedJoinerId = ThreadId.make("lifecycle-resnoozed-joiner");
+      yield* orchestrator.dispatch({
+        ...create,
+        commandId: CommandId.make("lifecycle-resnoozed-joiner-c"),
+        threadId: resnoozedJoinerId,
+      });
+      yield* orchestrator.dispatch({
+        type: "thread.group.set",
+        commandId: CommandId.make("lifecycle-resnoozed-joiner-g"),
+        threadId: resnoozedJoinerId,
+        group: resnoozedGroup,
+      });
+      assert.equal(
+        DateTime.formatIso(
+          (yield* orchestrator.getThreadProjection(resnoozedJoinerId)).thread.snoozedUntil!,
+        ),
+        "2099-07-27T09:00:00.000Z",
+      );
       yield* settings.updateSettings({ threadGroupsEnabled: false });
       assert.isNull(yield* createdGroup("lifecycle-ungrouped-create"));
 

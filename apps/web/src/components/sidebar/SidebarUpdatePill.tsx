@@ -1,3 +1,4 @@
+import { useAtomValue } from "@effect/atom-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { managedUpdatesDenial } from "@t3tools/client-runtime/contract-labels";
 import { type DesktopBridge } from "@t3tools/contracts";
@@ -25,7 +26,7 @@ import {
   shouldToastDesktopUpdateActionResult,
 } from "../desktopUpdate.logic";
 import { showDesktopUpdateDownloadedToast } from "../desktopUpdate.toast";
-import { useCheckProviderUpdates } from "../ProviderUpdatesAction";
+import { providerUpdateCheckFailedAtom, useCheckProviderUpdates } from "../ProviderUpdatesAction";
 import { SidebarMenuItem } from "../ui/sidebar";
 import {
   DesktopUpdateStatusIcon,
@@ -37,6 +38,7 @@ import {
   shouldCheckDesktopUpdateOnDialogOpen,
   shouldUseSidebarUpdateReleaseNotesPopover,
 } from "./SidebarUpdatePill.logic";
+import { ManualUpdateNotice } from "./SidebarUpdateManualNotice";
 import { SidebarUpdateReleaseNotesButton } from "./SidebarUpdateReleaseNotesButton";
 import { SidebarUpdateCapsule } from "./SidebarUpdateCapsule";
 import { UpdateEverythingDialog } from "./UpdateEverythingDialog";
@@ -130,6 +132,7 @@ function SidebarUpdateControl() {
     state && action !== "none" ? getDesktopUpdateDownloadedVersion(state) : null;
   const everything = useUpdateEverything(localUpdateVersion);
   const checkProviderUpdates = useCheckProviderUpdates();
+  const providerCheckFailed = useAtomValue(providerUpdateCheckFailedAtom);
   const runsEverything = everything.hasUpdates && !isDownloading;
   // A local update alone still confirms through the dialog when it would leave servers behind.
   const confirmsEverything =
@@ -140,7 +143,7 @@ function SidebarUpdateControl() {
   const run = useUpdateEverythingRun();
   const isRunningEverything = run !== null;
   const suppressButtonCheckIcon = runsEverything || isRunningEverything;
-  const updateStatus = state?.status;
+  const updateStatus = state?.enabled ? state.status : undefined;
   const isButtonChecking =
     !suppressButtonCheckIcon && (updateStatus === "checking" || isCheckingProviders);
   const [isCheckAnimationLatched, setIsCheckAnimationLatched] = useState(
@@ -345,6 +348,8 @@ function SidebarUpdateControl() {
     );
   };
 
+  const manualVersion =
+    state?.status === "manual" && !updatesDenial ? state.availableVersion : null;
   const confirmDialog = (
     <UpdateEverythingDialog
       open={isConfirmingEverything}
@@ -353,6 +358,11 @@ function SidebarUpdateControl() {
       serversOnly={localUpdateVersion === null}
       providerCount={everything.providerCount}
       rows={everything.rows}
+      notes={
+        manualVersion
+          ? [gt`Update T3 Code to ${{ version: manualVersion }} manually on this machine.`]
+          : []
+      }
       restarts={everything.restarts}
       confirmDisabled={isDesktopDialogChecking || state?.status === "checking"}
       checking={
@@ -362,13 +372,14 @@ function SidebarUpdateControl() {
     />
   );
 
-  const canShowIdleDesktopUpdate =
+  const canRetryUpdateCheck =
     isElectron &&
-    state !== null &&
+    state?.enabled === true &&
+    (state.status === "error" || providerCheckFailed) &&
     getDesktopUpdateDisabledReason(state, updatesDenial, messages) === null;
 
   let control: ReactNode = null;
-  if (canShowIdleDesktopUpdate || showUpdateDetails || showCheckIcon) {
+  if (canRetryUpdateCheck || showUpdateDetails || showCheckIcon) {
     const statusIcon = (
       <DesktopUpdateStatusIcon
         key={showCheckIcon ? checkAnimationKey : iconStatus}
@@ -387,7 +398,10 @@ function SidebarUpdateControl() {
             ? { status: "downloading", percent: state.downloadPercent }
             : { status: "waiting" };
       control = (
-        <SidebarMenuItem className="@container/sidebar-update ml-auto flex min-w-8 flex-1">
+        <SidebarMenuItem
+          data-sidebar-update=""
+          className="@container/sidebar-update ms-auto flex min-w-8 flex-1"
+        >
           <SidebarUpdateCapsule
             run={run}
             current={everything.machines}
@@ -414,7 +428,10 @@ function SidebarUpdateControl() {
       );
     } else {
       control = (
-        <SidebarMenuItem className="ml-auto shrink-0">
+        <SidebarMenuItem
+          data-sidebar-update=""
+          className="ms-auto shrink-0 [[data-sidebar-update]+&]:ms-0"
+        >
           <SidebarUpdateReleaseNotesButton
             state={state}
             statusIcon={statusIcon}
@@ -434,6 +451,9 @@ function SidebarUpdateControl() {
 
   return (
     <>
+      {manualVersion && state && !run ? (
+        <ManualUpdateNotice version={manualVersion} channel={state.channel} />
+      ) : null}
       {control}
       {confirmDialog}
     </>

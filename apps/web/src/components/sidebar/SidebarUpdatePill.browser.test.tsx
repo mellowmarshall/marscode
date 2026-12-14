@@ -27,7 +27,8 @@ const mocks = vi.hoisted(() => {
     },
   };
 });
-vi.mock("../ProviderUpdatesAction", () => ({
+vi.mock("../ProviderUpdatesAction", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../ProviderUpdatesAction")>()),
   useCheckProviderUpdates: () => mocks.checkProviderUpdates,
 }));
 vi.mock("../../state/desktopUpdate", async (importOriginal) => ({

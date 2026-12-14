@@ -1,4 +1,5 @@
 import type { useSortable } from "@dnd-kit/sortable";
+import type { ThreadListStatus } from "@t3tools/client-runtime/state/thread-status";
 import type { EnvironmentId } from "@t3tools/contracts";
 import type { TimestampFormat } from "@t3tools/contracts/settings";
 import {
@@ -141,6 +142,79 @@ export interface SidebarTopStatus {
 export function TopStatusIcon(props: { icon: TopStatusIconKey; className: string }) {
   const Icon = TOP_STATUS_ICONS[props.icon];
   return <Icon aria-hidden className={cn("shrink-0", props.className)} />;
+}
+
+/** A thread's status as rows show it: label, icon and color. Null when there is nothing to show. */
+export function resolveThreadStatusPresentation(
+  gt: ReturnType<typeof useGT>,
+  input: {
+    readonly status: ThreadListStatus;
+    /** The thread works on an active goal. */
+    readonly goal: boolean;
+    readonly woke: boolean;
+    readonly unread: boolean;
+  },
+): SidebarTopStatus | null {
+  return input.status === "preparing" || input.status === "working"
+    ? {
+        label:
+          input.status === "preparing"
+            ? gt`Setting up`
+            : input.goal
+              ? gt({ context: "thread status: working on a goal" })`Goal`
+              : gt({ context: "thread status" })`Working`,
+        icon: "working",
+        className: "text-info-foreground",
+      }
+    : input.status === "waiting"
+      ? {
+          label: gt({ context: "thread status" })`Waiting`,
+          icon: "waiting",
+          className: "text-muted-foreground",
+        }
+      : input.status === "approval"
+        ? {
+            label: gt({ context: "thread status: needs approval" })`Approval`,
+            icon: "approval",
+            className: "text-destructive font-semibold",
+          }
+        : input.status === "input"
+          ? {
+              label: gt({ context: "thread status: needs user input" })`Input`,
+              icon: "input",
+              className: "text-indigo-600 dark:text-indigo-300",
+            }
+          : input.status === "request"
+            ? {
+                label: gt({ context: "thread status: guest request" })`Request`,
+                icon: "request",
+                className: "text-guest-foreground",
+              }
+            : input.status === "limited"
+              ? {
+                  label: gt({ context: "thread status: usage limited" })`Limited`,
+                  icon: "failed",
+                  className: "text-warning-foreground",
+                }
+              : input.status === "failed"
+                ? {
+                    label: gt({ context: "thread status" })`Failed`,
+                    icon: "failed",
+                    className: "text-error-foreground",
+                  }
+                : input.woke
+                  ? {
+                      label: gt({ context: "thread status: woke from snooze" })`Woke`,
+                      icon: "woke",
+                      className: "text-warning-foreground",
+                    }
+                  : input.unread
+                    ? {
+                        label: gt({ context: "thread status" })`Done`,
+                        icon: "done",
+                        className: "text-success-foreground",
+                      }
+                    : null;
 }
 
 export function ThreadJobProgressLeaf(props: {

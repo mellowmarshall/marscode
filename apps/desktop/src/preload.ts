@@ -138,6 +138,11 @@ contextBridge.exposeInMainWorld("desktopBridge", {
   },
   setWindowAttention: (active) =>
     ipcRenderer.invoke(IpcChannels.SET_WINDOW_ATTENTION_CHANNEL, active),
+  onSystemResume: (listener) => {
+    const handler = () => listener();
+    ipcRenderer.on(IpcChannels.SYSTEM_RESUME_CHANNEL, handler);
+    return () => ipcRenderer.removeListener(IpcChannels.SYSTEM_RESUME_CHANNEL, handler);
+  },
   onTrackpadScrollBegin: (listener) => {
     const handler = () => listener();
     ipcRenderer.on(IpcChannels.TRACKPAD_SCROLL_BEGIN_CHANNEL, handler);

@@ -110,6 +110,14 @@ export function shortWindowLabel(
     if (/^(weekly|gemini\s*·\s*weekly)$/i.test(raw)) return "Weekly";
     const scoped = /^weekly\s*·\s*(.+)$/i.exec(raw);
     if (scoped?.[1]) return `${scoped[1].trim()} weekly`;
+    if (
+      driver === "claudeAgent" &&
+      window.id !== "seven_day" &&
+      raw.length > 0 &&
+      !/\bweekly$/i.test(raw)
+    ) {
+      return `${raw} weekly`;
+    }
     if (driver === "antigravity") {
       if (window.id.startsWith("gemini-argon-")) return "Argon weekly";
       if (window.id.startsWith("gemini-carbon-")) return "Carbon weekly";
@@ -253,7 +261,8 @@ export function buildCombinedPoolBar(
   now: number,
   showUsed = false,
 ): CombinedPoolBar {
-  const members = poolWindow.members;
+  const members =
+    poolWindow.currentMembers.length > 0 ? poolWindow.currentMembers : poolWindow.members;
   if (members.length === 0) {
     return {
       remainingPercent: 0,
@@ -272,8 +281,13 @@ export function buildCombinedPoolBar(
     members.reduce((sum, m, index) => sum + m.window.usedPercent * weights[index]!, 0) /
     totalWeight;
 
-  // Match poolWindows: judge pace only over timed members so untimed spent members never skew pace.
-  const timed = members.flatMap((m, index) => {
+  // Match poolWindows: judge pace only over current timed members so expired or untimed members never skew pace.
+  const timedMembers = poolWindow.currentMembers;
+  const timedCapacities = timedMembers.map((m) => planCapacity(m.account, poolWindow.kind));
+  const timedWeights = timedCapacities.every((c) => c !== undefined)
+    ? timedCapacities
+    : timedMembers.map(() => 1);
+  const timed = timedMembers.flatMap((m, index) => {
     const share = elapsedShare(m.window, now);
     return share === null
       ? []
@@ -281,7 +295,7 @@ export function buildCombinedPoolBar(
           {
             used: m.window.usedPercent,
             share,
-            weight: weights[index]!,
+            weight: timedWeights[index]!,
             durationMins: m.window.windowDurationMins,
           },
         ];
@@ -315,7 +329,8 @@ export function buildCombinedPoolBar(
     }
   }
 
-  const earliestResetWindow = poolWindow.resets[0]?.member.window ?? null;
+  const earliestResetWindow =
+    poolWindow.resets.find((entry) => entry.at > now)?.member.window ?? null;
 
   return {
     remainingPercent: health.remainingPercent,

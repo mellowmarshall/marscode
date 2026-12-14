@@ -5,7 +5,12 @@ import type {
   HostPressureSevereSince,
   HostResourcesSnapshot,
 } from "@t3tools/contracts";
-import { CALM_HOST_PRESSURE, HOST_PRESSURE_KINDS, ThreadId } from "@t3tools/contracts";
+import {
+  CALM_HOST_PRESSURE,
+  HOST_PRESSURE_KINDS,
+  hostPressureRanking,
+  ThreadId,
+} from "@t3tools/contracts";
 import * as AgentScope from "@t3tools/shared/AgentScope";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Cache from "effect/Cache";
@@ -27,15 +32,18 @@ import {
   CPU_SAMPLE_MAX_AGE_MS,
   type CpuLimit,
   type CpuReading,
+  darwinAvailableMemory,
   heaviestAgents,
   nextPressureLevels,
-  PRESSURE_RANK,
+  parseCpuList,
+  pinnedCpu,
   psiAverage,
   roundCoarsely,
   type PressureLevels,
   type PressureSample,
 } from "./HostPressureClassify.ts";
 import { makeHostDiskSampler } from "./HostDiskSampler.ts";
+import { macAgentUsage } from "./Model.ts";
 import * as NativeTelemetryClient from "./NativeTelemetryClient.ts";
 
 export class HostResources extends Context.Service<
@@ -49,33 +57,6 @@ export class HostResources extends Context.Service<
   }
 >()("t3/resourceTelemetry/HostResources") {}
 
-// Linux CPU list syntax, as in Cpus_allowed_list: "0-3,8,10-11".
-function parseCpuList(list: string): ReadonlySet<number> | null {
-  const cpus = new Set<number>();
-  for (const range of list.split(",")) {
-    const match = /^(\d+)(?:-(\d+))?$/.exec(range.trim());
-    if (!match) return null;
-    for (let cpu = Number(match[1]); cpu <= Number(match[2] ?? match[1]); cpu++) cpus.add(cpu);
-  }
-  return cpus;
-}
-
-// os.cpus() compacts online CPUs, so its indices are not CPU ids; /proc/stat lines are keyed.
-function pinnedCpu(stat: string, allowed: ReadonlySet<number>) {
-  const cpu = { idle: 0, total: 0, count: 0 };
-  for (const [, id, fields] of stat.matchAll(/^cpu(\d+) (.+)$/gm)) {
-    if (!allowed.has(Number(id))) continue;
-    const counters = (fields ?? "").trim().split(/\s+/).map(Number);
-    const at = (index: number) => counters[index] ?? 0;
-    // user nice system idle iowait irq softirq steal
-    const idle = at(3) + at(4);
-    cpu.idle += idle;
-    cpu.total += idle + at(0) + at(1) + at(2) + at(5) + at(6) + at(7);
-    cpu.count++;
-  }
-  return cpu.count > 0 ? cpu : null;
-}
-
 function readCpu() {
   const cpus = NodeOS.cpus();
   const cpu = cpus.reduce(
@@ -88,18 +69,8 @@ function readCpu() {
   return { ...cpu, count: cpus.length };
 }
 
-function darwinAvailableMemory(output: string): number | null {
-  const pageSize = /page size of (\d+) bytes/.exec(output)?.[1];
-  const free = /^Pages free:\s+(\d+)\./m.exec(output)?.[1];
-  const inactive = /^Pages inactive:\s+(\d+)\./m.exec(output)?.[1];
-  const speculative = /^Pages speculative:\s+(\d+)\./m.exec(output)?.[1];
-  if (!pageSize || !free || !inactive || !speculative) return null;
-  // vm_stat excludes speculative from free; add it once, without overlapping purgeable pages.
-  const available = (Number(free) + Number(inactive) + Number(speculative)) * Number(pageSize);
-  return Number.isSafeInteger(available) && Number(pageSize) > 0 ? available : null;
-}
-
 const PRESSURE_INTERVAL = "5 seconds";
+const MAC_MEMORY_WARNING_BYTES = 8 * 1024 ** 3;
 // Sampling stops while nobody listens; after a longer gap a problem may have cleared and returned.
 const EPISODE_GAP_MS = 30_000;
 const MAX_UNREAD_PRESSURE_SAMPLES = 6;
@@ -119,6 +90,9 @@ const make = Effect.fn("makeHostResources")(function* () {
   const nativeTelemetry = yield* NativeTelemetryClient.NativeTelemetryClient;
   const levels = yield* Ref.make(CALM);
   const severeSince = yield* Ref.make<HostPressureSevereSince>({});
+  const macWarning = yield* Ref.make<{ since: number; lastSeen: number; critical: boolean } | null>(
+    null,
+  );
   const lastSampledAt = yield* Ref.make<number | null>(null);
   const unreadSamples = yield* Ref.make({ memory: 0, cpu: 0, io: 0, disk: 0 });
   const lastHostCpu = yield* Ref.make<CpuReading | null>(null);
@@ -321,16 +295,33 @@ const make = Effect.fn("makeHostResources")(function* () {
       previousCpu === null || now - previousCpu.at > CPU_SAMPLE_MAX_AGE_MS
         ? null
         : (now - previousCpu.at) * 1000;
-    // The more pressured resource names the culprits; `hostPressureRanking` mirrors this.
-    const rankBy =
-      next.memory === "none" && next.cpu === "none"
-        ? null
-        : PRESSURE_RANK[next.cpu] > PRESSURE_RANK[next.memory]
-          ? "cpu"
-          : "memory";
+    const macMemory = platform === "darwin" && next.memory !== "none";
+    const footprints =
+      macMemory && nativeTelemetry.processFootprints
+        ? yield* nativeTelemetry.processFootprints.pipe(Effect.orElseSucceed(() => []))
+        : [];
+    const appBytes = footprints.reduce((total, row) => total + (row.footprintBytes ?? 0), 0);
+    const overLimit = appBytes > MAC_MEMORY_WARNING_BYTES;
+    const roots = agentScope.processes?.roots;
+    const macAgents = overLimit && roots?.size ? macAgentUsage(roots, footprints) : [];
+    // One normal poll can be a blip. Two clear the dismissal even inside the episode gap.
+    if (platform === "darwin" && previous.memory === "none" && next.memory === "none") {
+      yield* Ref.set(macWarning, null);
+    }
+    const critical = next.memory === "severe";
+    const warning = overLimit
+      ? yield* Ref.updateAndGet(macWarning, (last) => ({
+          since:
+            !last || now - last.lastSeen > EPISODE_GAP_MS || (critical && !last.critical)
+              ? now
+              : last.since,
+          lastSeen: now,
+          critical,
+        }))
+      : null;
     const agentUsage =
-      rankBy === null || agents === undefined
-        ? []
+      agents === undefined || (next.memory === "none" && next.cpu === "none")
+        ? macAgents
         : yield* Effect.forEach(agents.scopes, (scope) =>
             readFile(`/sys/fs/cgroup${scope.path}/memory.current`).pipe(
               Effect.map((text): HostPressureAgent => {
@@ -352,11 +343,27 @@ const make = Effect.fn("makeHostResources")(function* () {
               }),
             ),
           );
-    return {
+    const pressure = {
       ...next,
+      ...(macMemory
+        ? {
+            macOSMemory: warning
+              ? {
+                  since: warning.since,
+                  agentBytes:
+                    macAgents.length === 0
+                      ? null
+                      : roundCoarsely(macAgents.reduce((sum, agent) => sum + agent.memoryBytes, 0)),
+                }
+              : null,
+          }
+        : {}),
       diskFreeBytes: next.disk === "none" || disk === null ? null : roundCoarsely(disk.free),
-      heaviestAgents: rankBy === null ? [] : heaviestAgents(agentUsage, rankBy),
       severeSince: since,
+    };
+    return {
+      ...pressure,
+      heaviestAgents: heaviestAgents(agentUsage, hostPressureRanking(pressure)),
     } satisfies HostPressure;
   });
 

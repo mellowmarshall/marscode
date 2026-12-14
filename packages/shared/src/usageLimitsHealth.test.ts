@@ -96,13 +96,19 @@ describe("usageLimitsHealth", () => {
     const windows: ServerProviderUsageWindow[] = [
       { id: "five_hour", kind: "session", label: "Session", usedPercent: 16 },
       { id: "seven_day_fable", kind: "weekly", label: "Weekly · Fable", usedPercent: 58 },
+      { id: "seven_day_sonnet", kind: "weekly", label: "Sonnet", usedPercent: 30 },
       { id: "seven_day", kind: "weekly", label: "Weekly", usedPercent: 43 },
     ];
     const classified = classifyAccountWindows(claude, windows);
     expect(classified.primary?.id).toBe("seven_day");
-    expect(classified.secondary.map((w) => w.id)).toEqual(["seven_day_fable", "five_hour"]);
-    expect(shortWindowLabel(claude, classified.secondary[0]!)).toBe("Fable weekly");
-    expect(shortWindowLabel(claude, classified.secondary[1]!)).toBe("5-hour");
+    expect(classified.secondary.map((w) => w.id)).toEqual([
+      "seven_day_sonnet",
+      "seven_day_fable",
+      "five_hour",
+    ]);
+    expect(shortWindowLabel(claude, classified.secondary[0]!)).toBe("Sonnet weekly");
+    expect(shortWindowLabel(claude, classified.secondary[1]!)).toBe("Fable weekly");
+    expect(shortWindowLabel(claude, classified.secondary[2]!)).toBe("5-hour");
   });
 
   it("computes semantic health levels and burnout estimates from remaining % and pace", () => {
@@ -452,5 +458,64 @@ describe("usageLimitsHealth", () => {
         { id: "gemini-5h", kind: "session" },
       ),
     ).toBe(false);
+  });
+
+  it("excludes expired pool members and elapsed resets from the combined pool bar", () => {
+    const checkedEarlier = isoAt(NOW - 2 * 60 * 60_000);
+    const elapsedReset = isoAt(NOW - 30 * 60_000);
+    const futureReset = isoAt(NOW + 5 * 24 * 60 * 60_000);
+    const presentations = new Map([
+      [
+        EnvironmentId.make("local"),
+        {
+          entry: { target: { label: "Local" } },
+          serverConfig: {
+            providers: [
+              makeProvider({
+                instanceId: ProviderInstanceId.make("c_expired"),
+                auth: { status: "authenticated", email: "expired@example.com" },
+                usageLimits: {
+                  checkedAt: checkedEarlier,
+                  windows: [
+                    {
+                      id: "seven_day",
+                      kind: "weekly",
+                      label: "Weekly",
+                      usedPercent: 100,
+                      resetsAt: elapsedReset,
+                      windowDurationMins: WEEK_MINS,
+                    },
+                  ],
+                },
+              }),
+              makeProvider({
+                instanceId: ProviderInstanceId.make("c_active"),
+                auth: { status: "authenticated", email: "active@example.com" },
+                usageLimits: {
+                  checkedAt: NOW_ISO,
+                  windows: [
+                    {
+                      id: "seven_day",
+                      kind: "weekly",
+                      label: "Weekly",
+                      usedPercent: 20,
+                      resetsAt: futureReset,
+                      windowDurationMins: WEEK_MINS,
+                    },
+                  ],
+                },
+              }),
+            ],
+          },
+        },
+      ],
+    ]);
+
+    const pools = collectLimitPools(collectLimitAccounts(presentations), NOW);
+    const primary = classifyPoolWindows(pools[0]!).primary!;
+    const combined = buildCombinedPoolBar(primary, NOW);
+    expect(combined.remainingPercent).toBe(80);
+    expect(combined.level).toBe("ok");
+    expect(combined.earliestResetWindow?.resetsAt).toBe(futureReset);
   });
 });
