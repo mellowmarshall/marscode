@@ -10,7 +10,7 @@ const TERMINATE_GRACE = Duration.seconds(30);
 const KILL_GRACE = Duration.seconds(6);
 const EMULATOR_PORT = /^emulator-(\d+)$/;
 
-const SIGNAL_EMULATOR = `pids=$(ps -axo pid=,args= | awk -v port="$1" '/qemu-system/ { for (i = 2; i < NF; i++) if ($i == "-port" && $(i + 1) == port) { print $1; break } }')
+const SIGNAL_EMULATOR = `pids=$(ps -axww -o pid=,args= | awk -v port="$1" '$2 ~ /(^|\\/)qemu-system[^\\/]*$/ { for (i = 2; i < NF; i++) if ($i == "-port" && $(i + 1) == port) { print $1; break } }')
 [ -n "$pids" ] || exit 3
 kill -s "$2" $pids`;
 

@@ -623,7 +623,11 @@ export const makeDeviceHubOperations = (options: {
                     ? Effect.logInfo("Android emulator has exited", {
                         deviceId: device.id,
                       })
-                    : forceStopAndroidEmulator(run, device.id, emulatorExited(device.id)).pipe(
+                    : forceStopAndroidEmulator(
+                        run,
+                        device.id,
+                        emulatorExited(device.id, Duration.toMillis(ANDROID_EXIT_PROBE_TIMEOUT)),
+                      ).pipe(
                         Effect.flatMap((stopped) =>
                           stopped
                             ? Effect.logWarning(
