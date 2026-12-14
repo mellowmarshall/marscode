@@ -131,10 +131,19 @@ describe("MacZipUpdater detection guards", () => {
     expect(parseAppUpdateProvider("url: https://updates.example.test\n")).toBeNull();
 
     expect(isAdhocCodesignOutput(ADHOC_CODESIGN)).toBe(true);
+    expect(
+      isAdhocCodesignOutput(
+        "Authority=MarsCode Local Signing\nTeamIdentifier=not set\nSignature size=1683\n",
+      ),
+    ).toBe(true);
     expect(isAdhocCodesignOutput(DEVELOPER_ID_CODESIGN)).toBe(false);
     expect(
       isAdhocCodesignOutput("Authority=Apple Development: Dev\nTeamIdentifier=not set\n"),
     ).toBe(false);
+    expect(
+      isAdhocCodesignOutput("Authority=Apple Distribution: Org\nTeamIdentifier=not set\n"),
+    ).toBe(false);
+    expect(isAdhocCodesignOutput("TeamIdentifier=TEAM123456\n")).toBe(false);
     expect(isAdhocCodesignOutput("")).toBe(false);
   });
 

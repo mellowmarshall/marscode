@@ -126,10 +126,13 @@ export function parseAppUpdateProvider(rawYaml: string): string | null {
  * Returns true only for adhoc-signed macOS bundles, never for Apple Developer ID signed builds.
  * Official signed builds continue using Squirrel.Mac untouched.
  */
+const APPLE_CODESIGN_AUTHORITY_PATTERN =
+  /^Authority=(?:Developer ID Application:|Apple Development:|Apple Distribution:|Mac Developer:|3rd Party Mac Developer Application:|Developer ID Certification Authority|Apple Worldwide Developer Relations)/m;
+
 export function isAdhocCodesignOutput(output: string): boolean {
-  if (/^Authority=Developer ID Application:/m.test(output)) return false;
+  if (APPLE_CODESIGN_AUTHORITY_PATTERN.test(output)) return false;
   if (/^Signature=adhoc$/m.test(output)) return true;
-  return /^TeamIdentifier=not set$/m.test(output) && !/^Authority=/m.test(output);
+  return /^TeamIdentifier=not set$/m.test(output);
 }
 
 function execFileAsync(

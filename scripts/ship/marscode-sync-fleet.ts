@@ -291,6 +291,9 @@ export function deployMacAppHost(input: {
     t3Home: input.host.t3Home ?? "~/.t3",
     updateFeedUrl: input.updateFeed?.url,
     delivery: input.host.delivery,
+    signIdentity: input.host.signIdentity,
+    signKeychain: input.host.signKeychain,
+    signKeychainPasswordFile: input.host.signKeychainPasswordFile,
   });
   const res = runRemotePosixScript({
     runner,

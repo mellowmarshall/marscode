@@ -8,7 +8,11 @@ import * as NodePath from "node:path";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import { SYNC_BINARY_TARGETS } from "./marscode-sync-catalog.ts";
-import { type FleetHostConfig, type UpdateFeedConfig } from "./marscode-sync-fleet-config.ts";
+import {
+  parseFleetDeployConfig,
+  type FleetHostConfig,
+  type UpdateFeedConfig,
+} from "./marscode-sync-fleet-config.ts";
 import { formatFleetDryRunLines, runFleetSync, type CommandRunner } from "./marscode-sync-fleet.ts";
 import {
   parseMacFeedAnnouncement,
@@ -629,5 +633,101 @@ describe("macOS feed planning and fleet execution", () => {
       true,
     );
     expect(logs.some((m) => m.includes("published macOS update feed"))).toBe(true);
+  });
+
+  it("validates macOS local signing fields in fleet config and wires keychain unlock into buildMacDeployScript", () => {
+    const parsed = parseFleetDeployConfig(
+      JSON.stringify({
+        schema: 1,
+        updateFeed: { dir: "/data/feed", url: "https://updates.example.test:8444" },
+        hosts: [
+          {
+            name: "mac-laptop",
+            ssh: "mac-laptop",
+            kind: "macos-arm64-app",
+            delivery: "feed",
+            signIdentity: "MarsCode Local Signing",
+            signKeychain: "~/.config/marscode/signing/mac-codesign.keychain-db",
+            signKeychainPasswordFile: "~/.config/marscode/signing/keychain.password",
+          },
+        ],
+      }),
+    );
+    expect(parsed.hosts[0]).toMatchObject({
+      signIdentity: "MarsCode Local Signing",
+      signKeychain: "~/.config/marscode/signing/mac-codesign.keychain-db",
+      signKeychainPasswordFile: "~/.config/marscode/signing/keychain.password",
+    });
+
+    expect(() =>
+      parseFleetDeployConfig(
+        JSON.stringify({
+          schema: 1,
+          hosts: [
+            {
+              name: "linux-box",
+              ssh: "linux-box",
+              kind: "linux-x64-server",
+              signIdentity: "MarsCode Local Signing",
+            },
+          ],
+        }),
+      ),
+    ).toThrow(/only valid for macos-arm64-app/);
+
+    expect(() =>
+      parseFleetDeployConfig(
+        JSON.stringify({
+          schema: 1,
+          hosts: [
+            {
+              name: "mac-laptop",
+              ssh: "mac-laptop",
+              kind: "macos-arm64-app",
+              signKeychain: "~/.config/marscode/signing/mac-codesign.keychain-db",
+            },
+          ],
+        }),
+      ),
+    ).toThrow(/without signIdentity/);
+
+    expect(() =>
+      parseFleetDeployConfig(
+        JSON.stringify({
+          schema: 1,
+          hosts: [
+            {
+              name: "mac-laptop",
+              ssh: "mac-laptop",
+              kind: "macos-arm64-app",
+              signIdentity: "MarsCode Local Signing",
+              signKeychainPasswordFile: "~/.config/marscode/signing/keychain.password",
+            },
+          ],
+        }),
+      ),
+    ).toThrow(/without signKeychain/);
+
+    const script = buildMacDeployScript({
+      headSha: "a".repeat(40),
+      version: "0.1.17-nightly.20261214.74578",
+      repo: "~/Dev/marscode",
+      dataRoot: "~/.local/share/marscode-sync",
+      appPath: "/Applications/T3 Code (Nightly).app",
+      t3Home: "~/.t3",
+      updateFeedUrl: "https://updates.example.test:8444",
+      delivery: "feed",
+      signIdentity: "MarsCode Local Signing",
+      signKeychain: "~/.config/marscode/signing/mac-codesign.keychain-db",
+      signKeychainPasswordFile: "~/.config/marscode/signing/keychain.password",
+    });
+    expect(script).toContain("SIGN_IDENTITY='MarsCode Local Signing'");
+    expect(script).toContain(
+      'security unlock-keychain -p "$(cat "$SIGN_KEYCHAIN_PASSWORD_FILE")" "$SIGN_KEYCHAIN"',
+    );
+    expect(script).toContain('security set-keychain-settings "$SIGN_KEYCHAIN"');
+    expect(script).toContain('export T3CODE_DESKTOP_MAC_LOCAL_SIGN_IDENTITY="$SIGN_IDENTITY"');
+    expect(script).toContain('export T3CODE_DESKTOP_MAC_LOCAL_SIGN_KEYCHAIN="$SIGN_KEYCHAIN"');
+    expect(script).toContain(".marscode-sign-id");
   });
 });

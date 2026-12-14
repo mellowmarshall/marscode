@@ -2934,6 +2934,12 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
   wslRuntimeBundled = false,
   arch?: typeof BuildArch.Type,
 ) {
+  const localMacSignIdentity =
+    platform === "mac" && !signed
+      ? Option.getOrUndefined(
+          yield* Config.String("T3CODE_DESKTOP_MAC_LOCAL_SIGN_IDENTITY").pipe(Config.option),
+        )?.trim() || undefined
+      : undefined;
   const buildConfig: Record<string, unknown> = {
     afterPack: (yield* Path.Path).join(yield* RepoRoot, "scripts/prepare-server-compile-cache.cjs"),
     appId: DESKTOP_APP_ID,
@@ -2945,7 +2951,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
     electronFuses: {
       enableNodeCliInspectArguments: false,
       // Nothing signs an unsigned macOS build after the flip, which voids its ad hoc signature.
-      resetAdHocDarwinSignature: platform === "mac" && !signed,
+      resetAdHocDarwinSignature: platform === "mac" && !signed && !localMacSignIdentity,
     },
     files: [
       ...DESKTOP_FILE_EXCLUSIONS,
@@ -3052,7 +3058,16 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
           role: "Viewer",
         },
       ],
-      ...(signed ? { sign: path.join(repoRoot, "scripts/sign-macos.ts") } : {}),
+      ...(signed
+        ? { sign: path.join(repoRoot, "scripts/sign-macos.ts") }
+        : localMacSignIdentity
+          ? {
+              identity: "-",
+              hardenedRuntime: false,
+              gatekeeperAssess: false,
+              sign: path.join(repoRoot, "scripts/sign-macos.ts"),
+            }
+          : {}),
       ...(macPasskeySigning
         ? {
             entitlements: macPasskeySigning.entitlementsPath,

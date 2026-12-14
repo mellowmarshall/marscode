@@ -486,6 +486,52 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     }),
   );
 
+  it.effect("configures local macOS signing only on unsigned mac builds when identity is set", () =>
+    Effect.gen(function* () {
+      const localSigned = yield* createBuildConfig(
+        "mac",
+        "zip",
+        "0.1.17-nightly.20261214.1",
+        false,
+        false,
+        undefined,
+        undefined,
+      );
+      assert.deepEqual(localSigned.electronFuses, {
+        enableNodeCliInspectArguments: false,
+        resetAdHocDarwinSignature: false,
+      });
+      const mac = localSigned.mac as Record<string, unknown>;
+      assert.equal(mac.identity, "-");
+      assert.equal(mac.hardenedRuntime, false);
+      assert.equal(mac.gatekeeperAssess, false);
+      assert.include(String(mac.sign), "scripts/sign-macos.ts");
+
+      const officialSigned = yield* createBuildConfig(
+        "mac",
+        "dmg",
+        "0.1.17",
+        true,
+        false,
+        undefined,
+        undefined,
+      );
+      const officialMac = officialSigned.mac as Record<string, unknown>;
+      assert.isUndefined(officialMac.identity);
+      assert.isUndefined(officialMac.hardenedRuntime);
+      assert.isUndefined(officialMac.gatekeeperAssess);
+      assert.include(String(officialMac.sign), "scripts/sign-macos.ts");
+    }).pipe(
+      Effect.provide(
+        ConfigProvider.layer(
+          ConfigProvider.fromEnv({
+            env: { T3CODE_DESKTOP_MAC_LOCAL_SIGN_IDENTITY: "MarsCode Local Signing" },
+          }),
+        ),
+      ),
+    ),
+  );
+
   it.effect("names updatable AppImages without a version and apart per channel", () =>
     Effect.gen(function* () {
       const appImageName = (version: string) =>
