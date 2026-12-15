@@ -146,8 +146,10 @@ describe("acceptsPrivateNetworkConnection", () => {
 
   it("serves loopback, LAN, and tailnet clients", () => {
     expect(accepts("127.0.0.1", "127.0.0.1")).toBe(true);
+    expect(accepts("::1", "::1")).toBe(true);
     expect(accepts("::ffff:192.168.1.20", "::ffff:192.168.1.31")).toBe(true);
     expect(accepts("100.101.102.103", "100.90.1.2")).toBe(true);
+    expect(accepts("fd7a:115c:a1e0::1", "fd7a:115c:a1e0::2")).toBe(true);
   });
 
   it("closes connections from or to a public address", () => {
@@ -155,6 +157,9 @@ describe("acceptsPrivateNetworkConnection", () => {
     expect(accepts("172.31.4.10", "203.0.113.7")).toBe(false);
     expect(accepts("203.0.113.7", "192.168.1.31")).toBe(false);
     expect(accepts("169.254.10.1", "169.254.10.2")).toBe(false);
+    expect(accepts("fe80::1", "fe80::2")).toBe(false);
+    expect(accepts("fd00::1", "fd00::2")).toBe(false);
+    expect(accepts("fd7a:115c:a1e0::1", "2001:db8::1")).toBe(false);
     expect(accepts(undefined, "192.168.1.31")).toBe(false);
   });
 });

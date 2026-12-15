@@ -226,3 +226,77 @@ it("leaves a name to the proxy when the request goes through one", async () => {
     await new Promise((resolve) => proxy.close(resolve));
   }
 });
+
+it("pins plain-http *.ts.net lookups to Tailscale address ranges only", async () => {
+  const resolveWith = (
+    host: string,
+    addresses: ReadonlyArray<{ readonly address: string; readonly family: number }>,
+    all = false,
+  ) => {
+    const pinned = PeerNameLookup.pinTailnetHttpLookup((_hostname, options, callback) => {
+      if (options.all === true) {
+        callback(null, [...addresses]);
+      } else {
+        const [first] = addresses;
+        callback(null, first?.address ?? "", first?.family ?? 4);
+      }
+    });
+    return new Promise<
+      | NodeJS.ErrnoException
+      | string
+      | ReadonlyArray<{ readonly address: string; readonly family: number }>
+    >((resolve) => {
+      pinned(host, all ? { all: true } : {}, (error, address) => resolve(error ?? address));
+    });
+  };
+
+  for (const spoofed of [
+    [{ address: "192.168.1.50", family: 4 }],
+    [{ address: "203.0.113.5", family: 4 }],
+    [{ address: "127.0.0.1", family: 4 }],
+    [{ address: "::1", family: 6 }],
+  ]) {
+    const result = await resolveWith("box.tail1234.ts.net", spoofed, true);
+    expect(result).toBeInstanceOf(Error);
+    expect((result as NodeJS.ErrnoException).code).toBe("ENOTFOUND");
+  }
+
+  const mixed = [
+    { address: "192.168.1.50", family: 4 },
+    { address: "100.101.102.103", family: 4 },
+    { address: "fd7a:115c:a1e0::1", family: 6 },
+  ];
+  expect(await resolveWith("box.tail1234.ts.net", mixed, true)).toEqual([
+    { address: "100.101.102.103", family: 4 },
+    { address: "fd7a:115c:a1e0::1", family: 6 },
+  ]);
+  expect(await resolveWith("box.tail1234.ts.net", mixed, false)).toBe("100.101.102.103");
+  expect(
+    await resolveWith("peer.example.com", [{ address: "203.0.113.5", family: 4 }], false),
+  ).toBe("203.0.113.5");
+});
+
+it("refuses plain-http *.ts.net fetches when DNS resolves outside Tailscale ranges", async () => {
+  let hits = 0;
+  const server = NodeHttp.createServer((_request, response) => {
+    hits += 1;
+    response.end("ok");
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = (server.address() as NodeNet.AddressInfo).port;
+  const names = PeerNameLookup.make(
+    {
+      concurrent: 2,
+      lookup: () => Promise.resolve(LOOPBACK),
+    },
+    Date.now,
+  );
+  const peers = PeerNameLookup.makeFetch(names.lookup);
+  try {
+    await expect(peers.fetch(`http://spoofed.tail1234.ts.net:${port}/`)).rejects.toThrow();
+    expect(hits).toBe(0);
+  } finally {
+    await peers.close();
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
