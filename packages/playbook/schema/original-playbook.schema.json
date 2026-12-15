@@ -115,7 +115,8 @@
               "FLY_API_TOKEN",
               "HCLOUD_TOKEN",
               "NEON_API_KEY",
-              "OP_SERVICE_ACCOUNT_TOKEN"
+              "OP_SERVICE_ACCOUNT_TOKEN",
+              "SUPABASE_ACCESS_TOKEN"
             ]
           }
         },

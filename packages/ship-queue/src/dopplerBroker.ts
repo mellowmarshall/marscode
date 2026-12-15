@@ -13,6 +13,7 @@ export const CI_SECRET_NAMES: ReadonlySet<string> = new Set([
   "HCLOUD_TOKEN",
   "NEON_API_KEY",
   "OP_SERVICE_ACCOUNT_TOKEN",
+  "SUPABASE_ACCESS_TOKEN",
 ]);
 
 export interface DopplerTokenRecord {

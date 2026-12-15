@@ -99,6 +99,13 @@ describe("declaration parsing, validation, and base step-tree extraction", () =>
     expect(valid.ok).toBe(true);
     expect(valid.errors).toEqual([]);
 
+    const withSupabase = validateShipDeclaration(
+      { ...decl, ciSecrets: [...decl.ciSecrets, "SUPABASE_ACCESS_TOKEN"] },
+      { manifest },
+    );
+    expect(withSupabase.ok).toBe(true);
+    expect(withSupabase.errors).toEqual([]);
+
     const bad = validateShipDeclaration(
       { ...decl, ciSecrets: ["UNALLOWED_SECRET"], ciPaths: ["/etc/shadow"] },
       { manifest },
@@ -345,6 +352,7 @@ describe("local and remote step runner", () => {
       "HCLOUD_TOKEN",
       "NEON_API_KEY",
       "OP_SERVICE_ACCOUNT_TOKEN",
+      "SUPABASE_ACCESS_TOKEN",
     ]) {
       expect(capturedScript).toContain(secretVar);
     }
