@@ -70,20 +70,18 @@ describe("marscode-sync design scan install", () => {
     expect(warnings).toEqual([]);
   });
 
-  it("keeps another install's file or link, with one warning line", () => {
+  it("replaces another install's regular file or symlink at pb_design_scan.mjs", () => {
     NodeFS.mkdirSync(dir, { recursive: true });
     NodeFS.writeFileSync(dest(), "// another install's scan\n");
-    expect(install()).toBe("kept");
-    expect(NodeFS.readFileSync(dest(), "utf8")).toBe("// another install's scan\n");
-    expect(warnings).toEqual([
-      `marscode-sync: warning: skipped pb_design_scan.mjs: kept ${dest()} (a file another install wrote, not installed by marscode-sync); remove it to let marscode-sync install its design scan.`,
-    ]);
+    expect(install()).toBe("installed");
+    expect(NodeFS.readFileSync(dest(), "utf8")).toBe(`${MARKER_LINE}\n${BUNDLE}`);
+    expect(warnings).toEqual([]);
     NodeFS.rmSync(dest());
     NodeFS.symlinkSync(NodePath.join(tmp, "elsewhere.mjs"), dest());
-    expect(install()).toBe("kept");
-    expect(warnings[1]).toContain(
-      `(a link to ${NodePath.join(tmp, "elsewhere.mjs")}, not installed`,
-    );
+    expect(install()).toBe("installed");
+    expect(NodeFS.lstatSync(dest()).isSymbolicLink()).toBe(false);
+    expect(NodeFS.readFileSync(dest(), "utf8")).toBe(`${MARKER_LINE}\n${BUNDLE}`);
+    expect(warnings).toEqual([]);
   });
 
   it("leaves its own current copy alone", () => {
@@ -95,12 +93,16 @@ describe("marscode-sync design scan install", () => {
     expect(NodeFS.statSync(dest()).mtimeMs).toBe(before);
   });
 
-  it("keeps a copy it cannot read, as another install's, with one warning line", () => {
+  it("replaces an unreadable regular file and refuses only a non-file entry such as a directory", () => {
     NodeFS.mkdirSync(dir, { recursive: true });
     NodeFS.writeFileSync(dest(), "// unreadable\n", { mode: 0o000 });
+    expect(install()).toBe("installed");
+    expect(NodeFS.readFileSync(dest(), "utf8")).toBe(`${MARKER_LINE}\n${BUNDLE}`);
+    NodeFS.rmSync(dest());
+    NodeFS.mkdirSync(dest());
     expect(install()).toBe("kept");
     expect(warnings).toEqual([
-      `marscode-sync: warning: skipped pb_design_scan.mjs: kept ${dest()} (a file marscode-sync cannot read, not installed by marscode-sync); remove it to let marscode-sync install its design scan.`,
+      `marscode-sync: warning: skipped pb_design_scan.mjs: kept ${dest()} (not a regular file, not installed by marscode-sync); remove it to let marscode-sync install its design scan.`,
     ]);
   });
 
@@ -133,7 +135,10 @@ describe("marscode-sync runs the design scan install on every sync", () => {
     const binDir = NodePath.join(prefix, "bin");
     NodeFS.mkdirSync(binDir, { recursive: true });
     for (const target of SYNC_BINARY_TARGETS)
-      NodeFS.writeFileSync(NodePath.join(binDir, target.binName), "");
+      NodeFS.writeFileSync(
+        NodePath.join(binDir, target.binName),
+        `#!/usr/bin/env bash\n${WRAPPER_MARKER}\n`,
+      );
     const targets = Object.fromEntries(SYNC_BINARY_TARGETS.map((t) => [t.id, head]));
     NodeFS.mkdirSync(dataRoot, { recursive: true });
     NodeFS.writeFileSync(

@@ -23,7 +23,11 @@ export class CliParityRefusal extends Error {
 }
 
 /** CLIs MarsCode owns outright: the sync always installs them, whatever sits at their bin path. */
-const MARSCODE_OWNED = new Set(["ship-queue"]);
+const MARSCODE_OWNED = new Set(["ship-queue", "playbook"]);
+
+export function isMarscodeOwnedCli(binName: string): boolean {
+  return MARSCODE_OWNED.has(binName);
+}
 
 interface ProbeRun {
   readonly status: number | null;
@@ -52,8 +56,7 @@ const CI_SUITE_END = /^ci-suite: end x pass pid=(\d+)(?: cpu=\d+\.\d\d)? by=runl
 
 /**
  * The flag-parity probe of each CLI ported from an original that other installs provide.
- * playbook has none: the port lacks subcommands the original's callers use (map,
- * review-model, doctor, up, snapshot, actions, storage), so it never replaces one.
+ * ship-queue and playbook are in MARSCODE_OWNED and are always installed outright.
  */
 export const PARITY_PROBES: Readonly<Record<string, ParityProbe>> = {
   runlog: {
@@ -92,11 +95,26 @@ export const PARITY_PROBES: Readonly<Record<string, ParityProbe>> = {
 
 /** What a CLI's parity probe is, as a fingerprint: a recorded skip with another one is retried. */
 export function parityFingerprint(binName: string): string {
+  if (MARSCODE_OWNED.has(binName)) {
+    return NodeCrypto.createHash("sha256").update("marscode-owned").digest("hex").slice(0, 16);
+  }
   const probe = PARITY_PROBES[binName];
   const text = probe
     ? JSON.stringify([probe.what, probe.args, probe.judge.toString()])
     : "no flag-parity probe";
   return NodeCrypto.createHash("sha256").update(text).digest("hex").slice(0, 16);
+}
+
+/**
+ * Whether BIN_NAME is already installed and usable for sync planning. For a
+ * MarsCode-owned CLI, a file written by another install counts as missing so the
+ * next sync automatically restores MarsCode's wrapper.
+ */
+export function isExistingManagedBinary(binDir: string, libDir: string, binName: string): boolean {
+  const binPath = NodePath.join(binDir, binName);
+  if (!NodeFS.existsSync(binPath)) return false;
+  if (!MARSCODE_OWNED.has(binName)) return true;
+  return foreignCli(binPath, wrapperBundlePath(libDir, binName)) === null;
 }
 
 /** What sits at the bin path, when it is not a wrapper this installer wrote; null when it is ours or absent. */

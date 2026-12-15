@@ -1,8 +1,8 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Standalone post-merge installer runs from extracted base tree without Effect/node_modules.
-// Installs the playbook's design scan (packages/playbook/dist/pb_design_scan.mjs, the original
-// playbook's scan bundled into one file) at <prefix>/lib/playbook/pb_design_scan.mjs, the path
-// repos' design evidence runs directly. A file there that MarsCode did not write (another
-// install's copy) is kept, with one warning line, as marscode-sync keeps another install's CLI.
+// Installs the playbook's design scan (packages/playbook/dist/pb_design_scan.mjs)
+// at <prefix>/lib/playbook/pb_design_scan.mjs, the path repos' design evidence runs directly.
+// MarsCode owns pb_design_scan.mjs alongside playbook and replaces regular files or symlinks
+// written by another install; only non-file entries (such as a directory) are left alone.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
@@ -61,28 +61,21 @@ export function designScanSource(places: DesignScanPlaces, build: () => void): s
   return kept;
 }
 
-/** Why the file at PATH is not MarsCode's to replace; null when it is absent or MarsCode wrote it. */
-function foreign(path: string): string | null {
+/** Why PATH cannot be replaced with a file; null when absent, a regular file, or a symlink. */
+function unreplaceable(path: string): string | null {
   let st: NodeFS.Stats;
   try {
     st = NodeFS.lstatSync(path);
   } catch {
     return null;
   }
-  if (st.isSymbolicLink()) return `a link to ${NodeFS.readlinkSync(path)}`;
-  if (!st.isFile()) return "not a regular file";
-  let first: string | undefined;
-  try {
-    first = NodeFS.readFileSync(path, "utf8").split("\n", 1)[0];
-  } catch {
-    return "a file marscode-sync cannot read";
-  }
-  return first === MARKER_LINE ? null : "a file another install wrote";
+  if (st.isFile() || st.isSymbolicLink()) return null;
+  return "not a regular file";
 }
 
 /**
  * Install the design scan from WORKTREE into DIR: "installed", "current" when DIR already
- * holds this bundle, or "kept" when another install's copy (or one it cannot read) stays.
+ * holds this bundle, or "kept" when a non-file entry (such as a directory) occupies the path.
  */
 export function installDesignScan(
   src: string,
@@ -94,15 +87,21 @@ export function installDesignScan(
 ): "installed" | "current" | "kept" {
   if (!NodeFS.existsSync(src)) throw new Error(`marscode-sync: missing built bundle ${src}`);
   const dest = NodePath.join(opts.dir, DESIGN_SCAN);
-  const kept = foreign(dest);
-  if (kept !== null) {
+  const blocked = unreplaceable(dest);
+  if (blocked !== null) {
     opts.warn(
-      `marscode-sync: warning: skipped ${DESIGN_SCAN}: kept ${dest} (${kept}, not installed by marscode-sync); remove it to let marscode-sync install its design scan.`,
+      `marscode-sync: warning: skipped ${DESIGN_SCAN}: kept ${dest} (${blocked}, not installed by marscode-sync); remove it to let marscode-sync install its design scan.`,
     );
     return "kept";
   }
   const text = `${MARKER_LINE}\n${NodeFS.readFileSync(src, "utf8")}`;
-  if (NodeFS.existsSync(dest) && NodeFS.readFileSync(dest, "utf8") === text) return "current";
+  try {
+    if (NodeFS.lstatSync(dest).isFile() && NodeFS.readFileSync(dest, "utf8") === text) {
+      return "current";
+    }
+  } catch {
+    // Absent or unreadable: replace atomically below.
+  }
   NodeFS.mkdirSync(opts.dir, { recursive: true });
   const tmp = NodePath.join(opts.dir, `.${DESIGN_SCAN}.next.${process.pid}`);
   try {

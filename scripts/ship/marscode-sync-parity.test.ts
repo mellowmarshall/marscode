@@ -8,7 +8,13 @@ import * as NodeURL from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
 import { atomicInstallNodeCli, installNodeClis } from "./marscode-sync-install.ts";
-import { CliParityRefusal, PARITY_PROBES, WRAPPER_MARKER } from "./marscode-sync-parity.ts";
+import {
+  CliParityRefusal,
+  isExistingManagedBinary,
+  PARITY_PROBES,
+  parityFingerprint,
+  WRAPPER_MARKER,
+} from "./marscode-sync-parity.ts";
 import { SYNC_BINARY_TARGETS, type SyncBinaryTarget } from "./marscode-sync-catalog.ts";
 
 const REPO = NodePath.resolve(NodePath.dirname(NodeURL.fileURLToPath(import.meta.url)), "../..");
@@ -71,7 +77,17 @@ function originalStyleLink(name: string): { link: string; script: string } {
 }
 
 function run(bin: string, args: ReadonlyArray<string>) {
-  return NodeChildProcess.spawnSync(bin, [...args], { cwd: tmp, encoding: "utf8" });
+  return NodeChildProcess.spawnSync(bin, [...args], {
+    cwd: tmp,
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      HOME: tmp,
+      USERPROFILE: tmp,
+      XDG_CONFIG_HOME: NodePath.join(tmp, ".config"),
+      XDG_DATA_HOME: NodePath.join(tmp, ".local/share"),
+    },
+  });
 }
 
 const currentRunlog = NodePath.join(REPO, "packages/runlog/src/bin.ts");
@@ -123,13 +139,18 @@ describe("marscode-sync flag-parity guard", () => {
     expect(NodeFS.existsSync(releases) ? NodeFS.readdirSync(releases) : []).toEqual([]);
   });
 
-  it("never replaces another install's playbook: the port has no parity check for it", () => {
+  it("always installs playbook, which MarsCode owns, over another install's link or file", () => {
     const { link, script } = originalStyleLink("playbook");
     const t = target("playbook");
-    expect(() =>
-      install(t, worktreeRunning(t, NodePath.join(REPO, "packages/playbook/src/bin.ts"))),
-    ).toThrow(/the MarsCode playbook has no flag-parity check/);
-    expect(NodeFS.readlinkSync(link)).toBe(script);
+    expect(isExistingManagedBinary(binDir, libDir, "playbook")).toBe(false);
+    install(t, worktreeRunning(t, NodePath.join(REPO, "packages/playbook/src/bin.ts")));
+    expect(NodeFS.lstatSync(link).isSymbolicLink()).toBe(false);
+    expect(NodeFS.readFileSync(link, "utf8")).toContain(WRAPPER_MARKER);
+    expect(NodeFS.readFileSync(script, "utf8")).toBe("#!/bin/sh\necho original\n");
+    expect(isExistingManagedBinary(binDir, libDir, "playbook")).toBe(true);
+    expect(run(link, ["version"]).status).toBe(0);
+    // Ownership changes the fingerprint so prior paritySkips entries are invalidated.
+    expect(parityFingerprint("playbook")).not.toBe(parityFingerprint("unknown-unprobed-cli"));
   });
 
   it("always installs ship-queue, which MarsCode owns, over a file another install wrote", () => {
@@ -154,12 +175,12 @@ describe("marscode-sync flag-parity guard", () => {
   });
 
   it("takes only a whole marker line as MarsCode's, as the host installer's grep -x does", () => {
-    const own = NodePath.join(binDir, "playbook");
+    const own = NodePath.join(binDir, "runlog");
     NodeFS.writeFileSync(own, `#!/bin/sh\necho '${WRAPPER_MARKER}'\n`, { mode: 0o755 });
-    const t = target("playbook");
-    expect(() =>
-      install(t, worktreeRunning(t, NodePath.join(REPO, "packages/playbook/src/bin.ts"))),
-    ).toThrow(/kept .*playbook \(a file another install wrote, not installed by marscode-sync\)/);
+    const t = target("runlog");
+    expect(() => install(t, worktreeRunning(t, noParityCli))).toThrow(
+      /kept .*runlog \(a file another install wrote, not installed by marscode-sync\)/,
+    );
     expect(NodeFS.readFileSync(own, "utf8")).toBe(`#!/bin/sh\necho '${WRAPPER_MARKER}'\n`);
   });
 
@@ -237,15 +258,16 @@ describe("marscode-sync flag-parity guard", () => {
   });
 
   it("skips a refused CLI with one warning line and still installs the others", () => {
-    const { link, script } = originalStyleLink("playbook");
+    const { link: runlogLink, script: runlogScript } = originalStyleLink("runlog");
+    const { link: playbookLink } = originalStyleLink("playbook");
     const playbook = target("playbook");
     const runlog = target("runlog");
     const fleet = target("fleet");
-    // One worktree holding all three built bundles, as the sync's build leaves it.
+    // One worktree holding all three built bundles, with runlog failing parity.
     const wt = NodePath.join(tmp, "wt-all");
     for (const [t, entry] of [
       [playbook, "packages/playbook/src/bin.ts"],
-      [runlog, "packages/runlog/src/bin.ts"],
+      [runlog, "packages/fleet/src/bin.ts"],
       [fleet, "packages/fleet/src/bin.ts"],
     ] as const) {
       const file = NodePath.join(wt, t.pkgRel, "dist", "bin.mjs");
@@ -263,14 +285,16 @@ describe("marscode-sync flag-parity guard", () => {
       warn: (m) => warnings.push(m),
       onInstalled: (t) => installed.push(t.id),
     });
-    expect(skipped.map((s) => [s.target.id, s.retry])).toEqual([["playbook", false]]);
-    expect(installed).toEqual(["runlog", "fleet"]);
+    expect(skipped.map((s) => [s.target.id, s.retry])).toEqual([["runlog", false]]);
+    expect(installed).toEqual(["playbook", "fleet"]);
     expect(warnings).toHaveLength(1);
     expect(warnings[0]).toMatch(
-      /^marscode-sync: warning: skipped playbook: kept .*playbook \(a link to .*\) because the MarsCode playbook has no flag-parity check; remove it to let marscode-sync install its playbook\.$/,
+      /^marscode-sync: warning: skipped runlog: kept .*runlog \(a link to .*\) because the MarsCode runlog fails its flag-parity check/,
     );
-    expect(NodeFS.readlinkSync(link)).toBe(script);
-    expect(run(NodePath.join(binDir, "runlog"), ["--ci-suite", "x", "--", "true"]).status).toBe(0);
+    expect(NodeFS.readlinkSync(runlogLink)).toBe(runlogScript);
+    expect(NodeFS.lstatSync(playbookLink).isSymbolicLink()).toBe(false);
+    expect(NodeFS.readFileSync(playbookLink, "utf8")).toContain(WRAPPER_MARKER);
+    expect(run(NodePath.join(binDir, "playbook"), ["version"]).status).toBe(0);
     expect(run(NodePath.join(binDir, "fleet"), ["--help"]).status).toBe(0);
   });
 

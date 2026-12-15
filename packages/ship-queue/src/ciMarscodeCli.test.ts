@@ -111,19 +111,16 @@ describe("ci-marscode-cli.sh flag-parity guard", () => {
     expect(NodeFS.readdirSync(NodePath.join(lib, ".releases"))).toEqual([]);
   });
 
-  it("never replaces another install's playbook, and skips it with exit 0", () => {
+  it("always replaces another install's playbook link with MarsCode's wrapper", () => {
     const { link, script } = originalLink("playbook");
     bundle("playbook", "packages/playbook/src/bin.ts");
     const r = installer("playbook");
-    expect(r.status).toBe(0);
-    expect(r.stdout).toContain(
-      "skipped playbook: kept " +
-        link +
-        " (a link to " +
-        script +
-        ", not installed by MarsCode) because the MarsCode playbook has no flag-parity check;",
-    );
-    expect(NodeFS.readlinkSync(link)).toBe(script);
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).not.toContain("warning: skipped");
+    expect(NodeFS.lstatSync(link).isSymbolicLink()).toBe(false);
+    expect(NodeFS.readFileSync(link, "utf8")).toContain(`${MARKER}\n`);
+    expect(NodeFS.readFileSync(script, "utf8")).toBe("#!/bin/sh\necho original\n");
+    expect(runBin("playbook", ["version"]).status).toBe(0);
   });
 
   it("skips over a plain file another install wrote", () => {
@@ -220,7 +217,7 @@ describe("ci-marscode-cli.sh design scan", () => {
     expect(JSON.parse(run.stdout)).toEqual({ findings: [], files: 0 });
   });
 
-  it("keeps another install's design scan, and still installs one when the CLI is kept", () => {
+  it("replaces another install's design scan file or symlink, while keeping a directory", () => {
     originalLink("playbook");
     bundle("playbook", "packages/playbook/src/bin.ts");
     const text = designScan();
@@ -228,14 +225,16 @@ describe("ci-marscode-cli.sh design scan", () => {
     NodeFS.writeFileSync(scanAt(), "// another install's scan\n");
     let r = installer("playbook");
     expect(r.status, r.stderr).toBe(0);
-    expect(r.stdout).toContain(
-      `ci-marscode-cli.sh: warning: skipped pb_design_scan.mjs: kept ${scanAt()} (another install wrote it, not installed by MarsCode)`,
-    );
-    expect(NodeFS.readFileSync(scanAt(), "utf8")).toBe("// another install's scan\n");
-    NodeFS.rmSync(scanAt());
-    r = installer("playbook");
-    expect(r.stdout).toContain("skipped playbook: kept");
+    expect(r.stdout).not.toContain("warning: skipped");
     expect(NodeFS.readFileSync(scanAt(), "utf8")).toBe(`${scanMarker}\n${text}`);
+    NodeFS.rmSync(scanAt());
+    NodeFS.mkdirSync(scanAt());
+    r = installer("playbook");
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toContain(
+      `ci-marscode-cli.sh: warning: skipped pb_design_scan.mjs: kept ${scanAt()} (not a regular file, not installed by MarsCode)`,
+    );
+    expect(NodeFS.lstatSync(scanAt()).isDirectory()).toBe(true);
   });
 });
 
@@ -246,7 +245,7 @@ describe("hosts provision with a CLI the installer keeps", () => {
     NodeFS.mkdirSync(NodePath.dirname(hostPayload), { recursive: true });
     NodeFS.renameSync(payload, hostPayload);
     payload = hostPayload;
-    bundle("runlog", "packages/runlog/src/bin.ts");
+    bundle("runlog", "packages/fleet/src/bin.ts");
     bundle("playbook", "packages/playbook/src/bin.ts");
     const runlogLink = originalLink("runlog");
     const playbookLink = originalLink("playbook");
@@ -293,15 +292,15 @@ describe("hosts provision with a CLI the installer keeps", () => {
     });
     expect([...seenHomes]).toEqual([home]);
     expect(res.ok, res.message).toBe(true);
-    expect(res.installedTools).toEqual(["runlog"]);
-    expect(res.skippedTools).toEqual(["playbook"]);
-    const skippedLine = progress.find((l) => l.includes("tool=playbook"));
+    expect(res.installedTools).toEqual(["playbook"]);
+    expect(res.skippedTools).toEqual(["runlog"]);
+    const skippedLine = progress.find((l) => l.includes("tool=runlog"));
     expect(skippedLine).toMatch(
-      /^PROVISION host=local tool=playbook result=skipped: ci-marscode-cli\.sh: warning: skipped playbook: kept .* because the MarsCode playbook has no flag-parity check; remove it to let MarsCode install its playbook\.$/,
+      /^PROVISION host=local tool=runlog result=skipped: ci-marscode-cli\.sh: warning: skipped runlog: kept .* because it exited /,
     );
-    expect(NodeFS.readlinkSync(playbookLink.link)).toBe(playbookLink.script);
-    expect(NodeFS.lstatSync(runlogLink.link).isSymbolicLink()).toBe(false);
-    expect(runBin("runlog", ["--ci-suite", "x", "--", "true"]).status).toBe(0);
+    expect(NodeFS.readlinkSync(runlogLink.link)).toBe(runlogLink.script);
+    expect(NodeFS.lstatSync(playbookLink.link).isSymbolicLink()).toBe(false);
+    expect(runBin("playbook", ["version"]).status).toBe(0);
   });
 
   it("ci-jvm.sh removes a shadowing ~/.local/bin/java symlink pointing to an older JDK", () => {
