@@ -42,8 +42,11 @@ export class AgentDeviceStartError extends Schema.TaggedError<AgentDeviceStartEr
       "daemon_lock_not_directory",
       "daemon_registration_unproven",
       "daemon_retirement_unconfirmed",
+      "daemon_state_root_unsafe",
       "command_failed",
     ]),
+    unsafePath: Schema.optional(Schema.String),
+    fix: Schema.optional(Schema.String),
     cause: Schema.Defect(),
   },
 ) {
@@ -56,11 +59,17 @@ export class AgentDeviceStartError extends Schema.TaggedError<AgentDeviceStartEr
           ? "Daemon registration ownership could not be verified."
           : this.reason === "daemon_retirement_unconfirmed"
             ? "Daemon replacement could not be confirmed."
-            : "The AgentDevice startup command failed.";
+            : this.reason === "daemon_state_root_unsafe"
+              ? this.unsafePath
+                ? `Daemon state directory ancestor ${this.unsafePath} is writable by group or others, or is not a private directory.`
+                : "Daemon state directory or one of its parent directories has unsafe permissions."
+              : "The AgentDevice startup command failed.";
     const recovery =
-      this.reason === "command_failed"
-        ? `Inspect daemon diagnostics in ${this.stateDir}.`
-        : `Inspect daemon.lock and daemon diagnostics in ${this.stateDir}. Stop older clients and daemons with their original CLI before manually repairing retained state.`;
+      this.reason === "daemon_state_root_unsafe"
+        ? (this.fix ?? `Restrict permissions on ${this.stateDir} and its parent directories.`)
+        : this.reason === "command_failed"
+          ? `Inspect daemon diagnostics in ${this.stateDir}.`
+          : `Inspect daemon.lock and daemon diagnostics in ${this.stateDir}. Stop older clients and daemons with their original CLI before manually repairing retained state.`;
     return `Agent tools failed to start${exit}. ${detail} ${recovery}`;
   }
 }

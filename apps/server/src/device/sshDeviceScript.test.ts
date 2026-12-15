@@ -7,7 +7,7 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeUtil from "node:util";
-import { DEVICE_HUB_VERSION } from "./DeviceToolchain.ts";
+import { AGENT_DEVICE_VERSION, DEVICE_HUB_VERSION } from "./DeviceToolchain.ts";
 import { quoteRemoteArg, remoteDeviceEnvironment, remoteDeviceScript } from "./sshDeviceScript.ts";
 
 const exec = NodeUtil.promisify(NodeChildProcess.execFile);
@@ -178,4 +178,101 @@ http.createServer((_request, response) => response.end("ok")).listen(Number(args
       }
     });
   }),
+);
+
+it.effect(
+  "tightens group-writable remote state directories and surfaces unsafe external roots",
+  () =>
+    Effect.gen(function* () {
+      if ((yield* HostProcess.Platform) === "win32") return;
+      yield* Effect.promise(async () => {
+        const home = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "t3-ssh-perms-"));
+        const run = (mode: "agent-start" | "stop") =>
+          NodeChildProcess.spawnSync(process.execPath, [], {
+            input: remoteDeviceScript("owner", mode),
+            env: {
+              HOME: home,
+              PATH: `${NodePath.join(home, "bin")}:/usr/bin:/bin`,
+              ANDROID_HOME: NodePath.join(home, "sdk"),
+            },
+            encoding: "utf8",
+          });
+        try {
+          const base = NodePath.join(home, ".t3");
+          const deviceRoot = NodePath.join(base, "device");
+          const hostsDir = NodePath.join(deviceRoot, "hosts");
+          const state = NodePath.join(hostsDir, "owner");
+          const hubInstall = NodePath.join(
+            deviceRoot,
+            "tools",
+            `expo-device-hub@${DEVICE_HUB_VERSION}`,
+          );
+          const hubEntry = NodePath.join(
+            hubInstall,
+            "node_modules/expo-device-hub/dist/server/cli.mjs",
+          );
+          const agentInstall = NodePath.join(
+            deviceRoot,
+            "tools",
+            `agent-device@${AGENT_DEVICE_VERSION}`,
+          );
+          const agentEntry = NodePath.join(
+            agentInstall,
+            "node_modules/agent-device/bin/agent-device.mjs",
+          );
+
+          await completeSdk(NodePath.join(home, "sdk"));
+          await NodeFSP.mkdir(NodePath.dirname(hubEntry), { recursive: true });
+          await NodeFSP.writeFile(
+            NodePath.join(hubInstall, ".install-complete"),
+            DEVICE_HUB_VERSION,
+          );
+          await NodeFSP.writeFile(
+            hubEntry,
+            `import * as http from "node:http";
+const args = process.argv.slice(2);
+http.createServer((_req, res) => res.end("ok")).listen(Number(args[args.indexOf("--port") + 1]), "127.0.0.1", () => {
+  console.log("  Local:   http://localhost/?token=printed-token");
+});`,
+          );
+
+          await NodeFSP.mkdir(NodePath.dirname(agentEntry), { recursive: true });
+          await NodeFSP.writeFile(
+            NodePath.join(agentInstall, ".install-complete"),
+            AGENT_DEVICE_VERSION,
+          );
+          await NodeFSP.writeFile(
+            agentEntry,
+            `console.log(JSON.stringify({
+  error: {
+    code: "COMMAND_FAILED",
+    message: "Refusing to use the daemon state directory: external home is group writable.",
+    details: { reason: "daemon_state_root_unsafe", component: ${JSON.stringify(home)}, fix: "Run chmod g-w on your home directory." }
+  }
+}));
+process.exit(1);`,
+          );
+
+          await NodeFSP.mkdir(state, { recursive: true });
+          await NodeFSP.chmod(home, 0o775);
+          await NodeFSP.chmod(base, 0o775);
+          await NodeFSP.chmod(deviceRoot, 0o775);
+          await NodeFSP.chmod(hostsDir, 0o775);
+          await NodeFSP.chmod(state, 0o775);
+
+          const started = run("agent-start");
+          expect(started.status).toBe(1);
+          expect(started.stderr).toContain("external home is group writable.");
+          expect(started.stderr).toContain("chmod g-w");
+          expect((await NodeFSP.lstat(home)).mode & 0o777).toBe(0o775);
+          expect((await NodeFSP.lstat(base)).mode & 0o777).toBe(0o755);
+          expect((await NodeFSP.lstat(deviceRoot)).mode & 0o777).toBe(0o755);
+          expect((await NodeFSP.lstat(hostsDir)).mode & 0o777).toBe(0o700);
+          expect((await NodeFSP.lstat(state)).mode & 0o777).toBe(0o700);
+        } finally {
+          run("stop");
+          await NodeFSP.rm(home, { recursive: true, force: true });
+        }
+      });
+    }),
 );

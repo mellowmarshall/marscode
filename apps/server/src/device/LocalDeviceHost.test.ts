@@ -241,6 +241,66 @@ describe("AgentDevice startup", () => {
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
+  it.effect("tightens group-writable state directory ancestors before starting agent-device", () =>
+    Effect.gen(function* () {
+      if ((yield* HostProcess.Platform) === "win32") return;
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const observedModes: Array<number> = [];
+      const { host, baseDir, stateDir } = yield* agentFixture((dir) =>
+        Effect.gen(function* () {
+          const deviceDir = path.dirname(dir);
+          const userdataDir = path.dirname(deviceDir);
+          const rootDir = path.dirname(userdataDir);
+          for (const entry of [rootDir, userdataDir, deviceDir, dir]) {
+            observedModes.push((yield* fs.lstat(entry)).mode & 0o777);
+          }
+          yield* fs.writeFileString(
+            `${dir}/daemon.json`,
+            JSON.stringify({ httpPort: 23456, token: "token-ok", version: AGENT_DEVICE_VERSION }),
+          );
+          return processOutput(0);
+        }).pipe(Effect.orDie),
+      );
+      yield* fs.chmod(baseDir, 0o775);
+      yield* fs.chmod(path.join(baseDir, "userdata"), 0o775);
+      yield* fs.chmod(path.dirname(stateDir), 0o775);
+      yield* fs.chmod(stateDir, 0o775);
+
+      yield* host.ensureAgentReady(() => Effect.void);
+
+      expect(observedModes).toEqual([0o755, 0o700, 0o700, 0o700]);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "surfaces unsafe state-root diagnostics when agent-device rejects an external ancestor",
+    () =>
+      Effect.gen(function* () {
+        const stdout = JSON.stringify({
+          error: {
+            code: "COMMAND_FAILED",
+            message:
+              "Refusing to use the daemon state directory /home/demo/.t3/userdata/device/agent-device: /home/demo is writable by group or others, so another account can steer the path.",
+            details: {
+              reason: "daemon_state_root_unsafe",
+              component: "/home/demo",
+              fix: 'Point AGENT_DEVICE_STATE_DIR (or --state-dir) at a real private directory you own, such as "$HOME/.agent-device".',
+            },
+          },
+        });
+        const { host } = yield* agentFixture(() => Effect.succeed(processOutput(1, stdout)));
+        const error = yield* host.ensureAgentReady(() => Effect.void).pipe(Effect.flip);
+        expect(error).toMatchObject({
+          _tag: "AgentDeviceStartError",
+          reason: "daemon_state_root_unsafe",
+          unsafePath: "/home/demo",
+        });
+        expect(error.message).toContain("/home/demo");
+        expect(error.message).toContain("AGENT_DEVICE_STATE_DIR");
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
   // regression: #51442 a registration without a start time left the client waiting forever
   it.effect("reports an unproven daemon registration when startup times out on it", () =>
     Effect.gen(function* () {

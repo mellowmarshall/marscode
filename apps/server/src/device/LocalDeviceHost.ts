@@ -39,6 +39,7 @@ import * as ServerConfig from "../config.ts";
 import { hostGpuEmulatorArgs, localX11Socket, readOnlyEmulatorArgs } from "./DeviceLeases.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import { releaseAgentDeviceSession } from "./AgentDeviceTarget.ts";
+import { ensureAgentDeviceStateDir, tightenDirectoryPermissions } from "./agentDeviceStateDir.ts";
 import * as DeviceHost from "./DeviceHost.ts";
 import { makeDeviceHubOperations } from "./DeviceHubOperations.ts";
 import { deviceHubNodeArgs } from "./deviceHubNodeArgs.ts";
@@ -80,12 +81,21 @@ const AgentDeviceDaemonFile = Schema.Struct({
 });
 const decodeDaemonFile = Schema.decodeUnknownEffect(Schema.fromJsonString(AgentDeviceDaemonFile));
 
+const MAX_START_ERROR_FIELD_LENGTH = 500;
+
+const boundStartErrorField = (value: string | undefined): string | undefined => {
+  const trimmed = value?.trim();
+  return trimmed ? trimmed.slice(0, MAX_START_ERROR_FIELD_LENGTH) : undefined;
+};
+
 const decodeAgentDeviceFailure = Schema.decodeUnknownOption(
   Schema.fromJsonString(
     Schema.Struct({
       error: Schema.Struct({
         details: Schema.Struct({
           reason: Schema.String,
+          component: Schema.optional(Schema.String),
+          fix: Schema.optional(Schema.String),
           inspection: Schema.optional(Schema.Struct({ reason: Schema.String })),
         }),
       }),
@@ -446,6 +456,15 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
     return `${Option.getOrUndefined(info.value.mtime)?.getTime()}:${info.value.size}`;
   });
 
+  const prepareAgentDeviceStateDir = () =>
+    ensureAgentDeviceStateDir({
+      fs,
+      path,
+      baseDir: config.baseDir,
+      stateDir: config.stateDir,
+      platform: hostPlatform,
+    });
+
   const spawnHub = Effect.fn("LocalDeviceHost.spawnHub")(function* (
     hubTool: DeviceToolPaths,
     nodePath: string,
@@ -453,12 +472,14 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
   ): Effect.fn.Return<HubProcess, DeviceHost.DeviceHostError> {
     yield* reapStaleHub;
     const stamp = yield* emulatorStamp;
-    yield* fs
-      .makeDirectory(agentDeviceStateDir(path, config.stateDir), { recursive: true })
-      .pipe(Effect.ignore);
+    yield* prepareAgentDeviceStateDir();
     // The hub records its token in this folder, kept with the rest of the server's state.
     const hubStateDir = path.join(config.stateDir, "device", "hub");
     yield* fs.makeDirectory(hubStateDir, { recursive: true, mode: 0o700 }).pipe(Effect.ignore);
+    yield* tightenDirectoryPermissions(fs, hubStateDir, {
+      mode: "owner-only",
+      platform: hostPlatform,
+    }).pipe(Effect.ignore);
     const port = yield* net.reserveLoopbackPort("127.0.0.1").pipe(
       Effect.mapError(
         (cause) =>
@@ -628,8 +649,7 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
     | DeviceHost.DeviceHostTimeoutError
     | DeviceHost.AgentDeviceStartError
   > {
-    const stateDir = agentDeviceStateDir(path, config.stateDir);
-    yield* fs.makeDirectory(stateDir, { recursive: true }).pipe(Effect.ignore);
+    const stateDir = yield* prepareAgentDeviceStateDir();
     const existing = yield* readDaemonFile().pipe(Effect.option);
     const daemonEnvironment: NodeJS.ProcessEnv = {
       ...(yield* currentHostEnvironment),
@@ -723,12 +743,22 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
             : "daemon_registration_unproven"
           : details?.reason === "daemon_retirement_unconfirmed"
             ? "daemon_retirement_unconfirmed"
-            : "command_failed";
+            : details?.reason === "daemon_state_root_unsafe"
+              ? "daemon_state_root_unsafe"
+              : "command_failed";
+      const unsafePath =
+        reason === "daemon_state_root_unsafe"
+          ? boundStartErrorField(details?.component)
+          : undefined;
+      const fix =
+        reason === "daemon_state_root_unsafe" ? boundStartErrorField(details?.fix) : undefined;
       return yield* new DeviceHost.AgentDeviceStartError({
         hostId,
         stateDir,
         exitCode: result.code === null ? null : Number(result.code),
         reason,
+        ...(unsafePath === undefined ? {} : { unsafePath }),
+        ...(fix === undefined ? {} : { fix }),
         cause: result,
       });
     }
@@ -767,6 +797,7 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
     const nodePath = yield* resolveNodeExecutable("Local device support", hostEnvironment).pipe(
       Effect.provideService(HostProcess.Platform, hostPlatform),
     );
+    yield* prepareAgentDeviceStateDir();
     yield* runner.run({
       command: nodePath,
       args: [
