@@ -10,6 +10,7 @@ describe("page scroll helpers", () => {
     clientHeight: 200,
     ctrlKey: false,
     defaultPrevented: false,
+    editorEmpty: true,
     isComposing: false,
     key: "PageDown",
     keyCode: 34,
@@ -48,5 +49,24 @@ describe("page scroll helpers", () => {
     expect(
       getTimelinePageScrollKey(composerPageScrollEvent({ scrollHeight: 600, scrollTop: 400 })),
     ).toBe("PageDown");
+  });
+
+  test("only forwards Home and End to timeline scroll when the composer is empty", () => {
+    expect(getTimelinePageScrollKey(composerPageScrollEvent({ key: "Home", keyCode: 36 }))).toBe(
+      "Home",
+    );
+    expect(getTimelinePageScrollKey(composerPageScrollEvent({ key: "End", keyCode: 35 }))).toBe(
+      "End",
+    );
+    expect(
+      getTimelinePageScrollKey(
+        composerPageScrollEvent({ key: "Home", keyCode: 36, editorEmpty: false }),
+      ),
+    ).toBeNull();
+    expect(
+      getTimelinePageScrollKey(
+        composerPageScrollEvent({ key: "End", keyCode: 35, editorEmpty: false }),
+      ),
+    ).toBeNull();
   });
 });
