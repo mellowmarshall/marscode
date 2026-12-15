@@ -95,6 +95,46 @@ describe("fleet shape", () => {
     );
   });
 
+  it("validates supabase provider projects and rejects invalid dataApi values", () => {
+    const valid = example();
+    valid.providers.supabase = {
+      kind: "supabase",
+      why: "hosted Postgres",
+      projects: {
+        prod: {
+          why: "production database",
+          ref: "projref",
+          dataApi: "disabled",
+          requireRls: true,
+        },
+      },
+      unmanaged: ["sandbox-old"],
+      tokenVariable: "SUPABASE_ACCESS_TOKEN",
+    };
+    expect(schemaErrors(FLEET_SHAPE_SCHEMA, valid)).toEqual([]);
+
+    const invalid = example();
+    invalid.providers.supabase = {
+      kind: "supabase",
+      why: "hosted Postgres",
+      projects: {
+        prod: {
+          why: "production database",
+          dataApi: "public",
+          requireRls: "yes",
+          extra: 1,
+        },
+      },
+    };
+    expect(schemaErrors(FLEET_SHAPE_SCHEMA, invalid)).toEqual(
+      expect.arrayContaining([
+        "providers.supabase.projects.prod: unrecognized key(s) [extra]",
+        "providers.supabase.projects.prod.dataApi: 'public' is not one of: disabled, enabled",
+        "providers.supabase.projects.prod.requireRls: expected a boolean",
+      ]),
+    );
+  });
+
   it("finds broken references and missing rotation stories", () => {
     const shape = example();
     shape.apps.api.provider = "nowhere";

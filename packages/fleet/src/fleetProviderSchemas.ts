@@ -51,6 +51,12 @@ const flyApp = Obj({
   env: optional(Rec(Str(), "^[A-Za-z_][A-Za-z0-9_]*$")),
 });
 const item = Obj({ why });
+const supabaseProject = Obj({
+  why,
+  ref: optional(Str({ min: 1 })),
+  dataApi: optional(Enum("disabled", "enabled")),
+  requireRls: optional(Bool()),
+});
 const cloudflareResource = Obj({ why, status: optional(Enum("planned", "provisioned")) });
 const addresses = optional(Rec(Obj({ why, host: optional(name) })));
 const vaultItem = Obj({
@@ -165,6 +171,13 @@ export const PROVIDER_SHAPES: Readonly<Record<string, SchemaNode>> = {
     addresses,
   }),
   neon: Obj({ kind: Str(), why, project: name, branches: Rec(item), tokenVariable: variable }),
+  supabase: Obj({
+    kind: Str(),
+    why,
+    projects: Rec(supabaseProject),
+    tokenVariable: variable,
+    unmanaged: optional(names),
+  }),
   vercel: Obj({
     kind: Str(),
     why,

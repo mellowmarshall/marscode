@@ -325,4 +325,12 @@ describe("retired playbook 7 settings", () => {
       summary: "playbook.json only tightens",
     });
   });
+
+  it("accepts SUPABASE_ACCESS_TOKEN in ci.secrets", () => {
+    const decl = {
+      contracts: { size: { evidence: ".playbook/evidence/size.json" } },
+      ci: { secrets: ["SUPABASE_ACCESS_TOKEN"] },
+    };
+    expect(parseDeclarationText(JSON.stringify(decl)).errors).toEqual([]);
+  });
 });
