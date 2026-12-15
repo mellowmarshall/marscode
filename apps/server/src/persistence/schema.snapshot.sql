@@ -489,7 +489,7 @@ CREATE TABLE scheduled_tasks (
       last_run_status TEXT NOT NULL,
       last_run_error TEXT,
       run_count INTEGER NOT NULL
-    , webhook_token TEXT, webhook_secret TEXT, last_run_webhook_delivery_id TEXT, thread_mode TEXT NOT NULL DEFAULT 'new_thread', gate_script TEXT, pending_outcome_thread_id TEXT, pending_outcome_message_id TEXT);
+    , webhook_token TEXT, webhook_secret TEXT, last_run_webhook_delivery_id TEXT, thread_mode TEXT NOT NULL DEFAULT 'new_thread', gate_script TEXT, pending_outcome_thread_id TEXT, pending_outcome_message_id TEXT, send_mode TEXT NOT NULL DEFAULT 'queue', last_run_queued INTEGER NOT NULL DEFAULT 0);
 
 -- @statement
 CREATE TABLE orchestration_v2_legacy_imports (
@@ -1028,7 +1028,25 @@ INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUE
 INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (146, '1970-01-01 00:00:00', 'PendingHandoffIndex');
 
 -- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (147, '1970-01-01 00:00:00', 'ThreadWorktreeLookupIndex');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (148, '1970-01-01 00:00:00', 'IssueThreadIndex');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (149, '1970-01-01 00:00:00', 'ScheduledTaskSendMode');
+
+-- @statement
 INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (15, '1970-01-01 00:00:00', 'ProjectionTurnsSourceProposedPlan');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (150, '1970-01-01 00:00:00', 'SubagentResultTransferIndex');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (151, '1970-01-01 00:00:00', 'EffectOutboxPruneIndex');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (152, '1970-01-01 00:00:00', 'WorkflowStepThreadIndex');
 
 -- @statement
 INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (16, '1970-01-01 00:00:00', 'CanonicalizeModelSelections');
@@ -2025,6 +2043,33 @@ CREATE INDEX orchestration_v2_projection_threads_pending_handoff_idx
     WHERE deleted_at IS NULL AND archived_at IS NULL
       AND (CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.handoff.state') END)
         IN ('pending', 'departing');
+
+-- @statement
+CREATE INDEX orchestration_v2_projection_threads_worktree_lookup_idx
+    ON orchestration_v2_projection_threads(
+      CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.worktreePath') END,
+      project_id,
+      thread_id,
+      archived_at
+    )
+    WHERE deleted_at IS NULL
+      AND CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.worktreePath') END IS NOT NULL;
+
+-- @statement
+CREATE INDEX orchestration_v2_projection_threads_issues_idx
+    ON orchestration_v2_projection_threads(updated_at DESC, thread_id ASC)
+    WHERE deleted_at IS NULL
+      AND (CASE WHEN json_valid(payload_json) THEN json_type(payload_json, '$.issues[0]') END) IS NOT NULL;
+
+-- @statement
+CREATE INDEX orchestration_v2_effect_outbox_prune_settled_idx
+    ON orchestration_v2_effect_outbox(status, completed_at)
+    WHERE status IN ('succeeded', 'cancelled');
+
+-- @statement
+CREATE INDEX workflow_steps_thread
+    ON workflow_steps (run_id, started_at)
+    WHERE thread_id IS NOT NULL;
 
 -- @statement
 CREATE TRIGGER orchestration_v2_turn_item_counts_insert

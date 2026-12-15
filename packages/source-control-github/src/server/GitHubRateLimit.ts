@@ -33,14 +33,14 @@ export function retryAtFrom(
  * limit only when its quota, body or GraphQL errors name one (older hosts say "abuse detection
  * mechanism"): a proxy in front of GitHub Enterprise can refuse with `Retry-After` alone.
  */
-export function isRateLimited(input: {
+export function rateLimitTag(input: {
   readonly status: number;
   readonly headers: Readonly<Record<string, string | undefined>>;
   readonly graphqlErrors?: ReadonlyArray<{ readonly type?: unknown; readonly message?: unknown }>;
   readonly body?: string;
-}): boolean {
+}): "RateLimited" | "SecondaryRateLimited" | undefined {
   const { status, headers, graphqlErrors: errors } = input;
-  return (
+  const limited =
     status === 429 ||
     (errors !== undefined &&
       (headers["x-ratelimit-remaining"] === "0" ||
@@ -53,8 +53,15 @@ export function isRateLimited(input: {
     (status === 403 &&
       (headers["x-ratelimit-remaining"] === "0" ||
         namesLimit(input.body) ||
-        (errors ?? []).some((error) => namesLimit(error.message))))
-  );
+        (errors ?? []).some((error) => namesLimit(error.message))));
+  if (!limited) return undefined;
+  const secondary = (text: unknown) =>
+    typeof text === "string" && /secondary rate limit|abuse detection mechanism/i.test(text);
+  return headers["retry-after"] !== undefined ||
+    secondary(input.body) ||
+    errors?.some((error) => secondary(error.message))
+    ? "SecondaryRateLimited"
+    : "RateLimited";
 }
 
 function namesLimit(text: unknown): boolean {

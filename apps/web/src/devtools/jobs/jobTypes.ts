@@ -2,9 +2,8 @@
  * Frontend wire types, formatters, and legacy Ship Queue adapter for unified Bounded Jobs.
  */
 import type { DevtoolsJobLoad } from "@t3tools/contracts";
-import { msg } from "gt-react";
+import { mSource as m, msg } from "gt-react";
 
-import { m } from "~/i18n/messages";
 import type { ShipQueueJob, ShipQueueStatusPayload } from "../devtoolsShipQueueTypes";
 
 export type TrackedJobState =

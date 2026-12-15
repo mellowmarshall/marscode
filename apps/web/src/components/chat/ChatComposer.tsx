@@ -291,7 +291,7 @@ import { observeResize } from "~/lib/observeResize";
 
 const isEnvironmentRequestInvalidError = Schema.is(EnvironmentRequestInvalidError);
 import { toastManager } from "../ui/toast";
-import { m as resolveMessage } from "../../i18n/messages";
+
 import { ArrowRightIcon, BuildingIcon, PlayIcon, ReplyIcon } from "lucide-react";
 import { useNavigate } from "@tanstack/react-router";
 import { assistantCitationLabel } from "@t3tools/shared/assistantCitations";
@@ -2781,6 +2781,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
             ? useComposerDraftStore.getState().getComposerDraft(liveTarget)
             : null;
         submitComposerDraft({
+          resolve: m,
           prompt: transcribedText,
           submissionTarget: capturedSubmissionTarget,
           event: undefined,
@@ -2866,6 +2867,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       return true;
     }
     const submission = submitComposerDraft({
+      resolve: m,
       prompt: promptRef.current,
       submissionTarget,
       event,
@@ -3784,7 +3786,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       event.stopPropagation();
       setThreadError(
         activeThreadId,
-        resolveMessage(msg("The pasted image has not finished copying. Paste again in a moment.")),
+        m(msg("The pasted image has not finished copying. Paste again in a moment.")),
       );
       return;
     }
@@ -4169,17 +4171,20 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         if (noProviderAvailable || pendingUserInputs.length > 0 || isEditingQueuedMessage) {
           return;
         }
-        const change = getComposerReasoningStep({
-          provider: selectedProvider,
-          instanceId: selectedInstanceId,
-          model: selectedModel,
-          models: selectedProviderModels,
-          modelOptions: composerModelOptions?.[selectedInstanceId],
-          reportedModelSelection,
-          prompt: promptRef.current,
-          cursor: readComposerSnapshotStable().expandedCursor,
-          direction,
-        });
+        const change = getComposerReasoningStep(
+          {
+            provider: selectedProvider,
+            instanceId: selectedInstanceId,
+            model: selectedModel,
+            models: selectedProviderModels,
+            modelOptions: composerModelOptions?.[selectedInstanceId],
+            reportedModelSelection,
+            prompt: promptRef.current,
+            cursor: readComposerSnapshotStable().expandedCursor,
+            direction,
+          },
+          m,
+        );
         if (!change) return;
         useComposerDraftStore
           .getState()
@@ -4263,10 +4268,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         if (activePendingProgress) {
           toastManager.add({
             type: "info",
-            title: resolveMessage(msg("Terminal output can't be added to a question answer.")),
-            description: resolveMessage(
-              msg("Answer or dismiss the question first, then add it to chat."),
-            ),
+            title: m(msg("Terminal output can't be added to a question answer.")),
+            description: m(msg("Answer or dismiss the question first, then add it to chat.")),
           });
           return;
         }
@@ -4333,11 +4336,14 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       }),
       setMultipleModelSelections,
       validateProviderInput: (providerInput: string) => {
-        const validationMessage = getComposerSubmissionValidationMessage({
-          prompt: promptRef.current,
-          providerInput,
-          submissionTarget: "provider-turn",
-        });
+        const validationMessage = getComposerSubmissionValidationMessage(
+          {
+            prompt: promptRef.current,
+            providerInput,
+            submissionTarget: "provider-turn",
+          },
+          m,
+        );
         providerInputRejectedRef.current = validationMessage !== null;
         setProviderInputSubmissionError(
           validationMessage === null
@@ -4869,7 +4875,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                             type="button"
                             tabIndex={-1}
                             aria-label={gt`Use suggested prompt`}
-                            className="pointer-events-auto relative ms-2 inline-flex cursor-pointer rounded align-[1px] pointer-coarse:after:absolute pointer-coarse:after:left-1/2 pointer-coarse:after:top-1/2 pointer-coarse:after:size-full pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 pointer-coarse:after:-translate-x-1/2 pointer-coarse:after:-translate-y-1/2 [&:hover_kbd]:text-foreground"
+                            className="pointer-events-auto relative ms-2 -top-px inline-flex cursor-pointer rounded pointer-coarse:after:absolute pointer-coarse:after:left-1/2 pointer-coarse:after:top-1/2 pointer-coarse:after:size-full pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 pointer-coarse:after:-translate-x-1/2 pointer-coarse:after:-translate-y-1/2 [&:hover_kbd]:text-foreground"
                             onPointerDown={(event) => event.preventDefault()}
                             onClick={() => {
                               const accepted = promptSuggestionToAccept(

@@ -178,11 +178,9 @@ export function useSidebarThreadRowState(props: SidebarThreadRowProps) {
   const handleClick = (event: ReactMouseEvent) => {
     props.onThreadClick(event, threadRef);
   };
-  const handleAcknowledgeWokeClick = (event: ReactMouseEvent) => {
-    stopRowEvent(event);
-    if (props.wokeAt === null) return;
-    props.onAcknowledgeWoke(threadRef, props.wokeAt);
-  };
+  const wokeAt = isWoke ? props.wokeAt : null;
+  const handleDismissWoke =
+    wokeAt === null ? null : () => props.onAcknowledgeWoke(threadRef, wokeAt);
   const handleContextMenu = (event: ReactMouseEvent) => {
     event.preventDefault();
     props.onContextMenu(
@@ -359,7 +357,7 @@ export function useSidebarThreadRowState(props: SidebarThreadRowProps) {
     topStatus,
     intentPrefetch,
     handleClick,
-    handleAcknowledgeWokeClick,
+    handleDismissWoke,
     handleContextMenu,
     handleKeyDown,
     handleDoubleClick,

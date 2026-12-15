@@ -280,7 +280,7 @@ const OUTCOME_TEXT: Record<ProviderConsumeResetCreditOutcome, string> = {
   alreadyRedeemed: msg("That credit was already redeemed."),
 };
 
-export function useResetCredit(environmentId: EnvironmentId, ledgerLabel?: string) {
+export function useResetCredit(environmentId: EnvironmentId, toastTitle?: string) {
   const canManageProviders = useEnvironmentScope(environmentId, AuthProvidersManageScope);
   const consume = useAtomCommand(serverEnvironment.consumeResetCredit, { reportFailure: false });
   const m = useMessages();
@@ -307,13 +307,12 @@ export function useResetCredit(environmentId: EnvironmentId, ledgerLabel?: strin
       result._tag === "Success"
         ? (result.value.warning ?? m(OUTCOME_TEXT[result.value.outcome]))
         : resetCreditFailureText(result, m);
-    // The ledger can lose the whole credit column before the server returns. Chat keeps its snapshot.
-    if (!ledgerLabel) {
+    if (!toastTitle) {
       setStatus(message);
       return;
     }
     toastManager.add({
-      title: ledgerLabel,
+      title: toastTitle,
       description: message,
       type:
         result._tag === "Failure"
@@ -382,24 +381,22 @@ export function ResetCreditDialog({
 export function ResetCredits({
   environmentId,
   input,
-  ledgerLabel,
   credits,
   now,
 }: {
   readonly environmentId: EnvironmentId;
   readonly input: ProviderConsumeResetCreditInput;
-  readonly ledgerLabel?: string;
   readonly credits: ServerProviderResetCredits;
   readonly now: number;
 }) {
   const { canManageProviders, choice, confirming, setConfirming, confirm, busy, status, redeem } =
-    useResetCredit(environmentId, ledgerLabel);
+    useResetCredit(environmentId);
   const gt = useGT();
   const m = useMessages();
   if (credits.availableCount === 0 && status === null) return null;
   return (
     <div className="flex flex-col gap-1 text-xs text-muted-foreground">
-      {resetCreditChoices(credits, input, now, Boolean(ledgerLabel), m).map((choice) => (
+      {resetCreditChoices(credits, input, now, false, m).map((choice) => (
         <div key={choice.key} className="flex flex-wrap items-center gap-x-3 gap-y-1">
           <span className="tabular-nums">{choice.summary}</span>
           {choice.availableCount > 0 ? (
@@ -418,7 +415,6 @@ export function ResetCredits({
       <ResetCreditDialog
         open={confirming}
         onOpenChange={setConfirming}
-        accountLabel={ledgerLabel}
         choice={choice}
         onConfirm={() => void redeem()}
         disabled={!canManageProviders}

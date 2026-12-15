@@ -1,8 +1,7 @@
 /** React hooks that load one run's MRP cards and the workspace's discovered card JSON files. */
-import { msg } from "gt-react";
+import { mSource as m, msg } from "gt-react";
 import { useEffect, useState } from "react";
 
-import { m } from "~/i18n/messages";
 import type { DevtoolsFetchResult } from "../../devtools/devtoolsClient";
 import type { MrpClient } from "./mrpClient";
 import type { MrpRunCardsResponse, MrpWorkspaceCardsResponse } from "./mrpTypes";

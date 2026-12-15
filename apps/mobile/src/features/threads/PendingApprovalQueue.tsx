@@ -87,6 +87,7 @@ export function PendingApprovalQueue(props: PendingApprovalQueueProps) {
           </View>
         ) : null}
         <PendingApprovalCard
+          environmentId={props.environmentId}
           canOperateThread={canRespond}
           approval={current}
           respondingApprovalId={props.respondingApprovalId}

@@ -1,4 +1,8 @@
-import type { ProviderApprovalDecision, RuntimeRequestId } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  type ProviderApprovalDecision,
+  type RuntimeRequestId,
+} from "@t3tools/contracts";
 import type { ReactNode } from "react";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
@@ -61,6 +65,10 @@ vi.mock("../../components/ui/Button", () => ({
   ),
 }));
 
+vi.mock("../../state/session", () => ({
+  useEnvironmentScope: () => true,
+}));
+
 import type { PendingApproval } from "@t3tools/client-runtime/work-log/thread-feed";
 import { PendingApprovalCard, resolveApprovalOptionButtonTone } from "./PendingApprovalCard";
 
@@ -110,6 +118,7 @@ describe("PendingApprovalCard", () => {
     };
 
     const view = renderCard({
+      environmentId: EnvironmentId.make("env-1"),
       canOperateThread: true,
       approval,
       respondingApprovalId: null,
@@ -167,6 +176,7 @@ describe("PendingApprovalCard", () => {
     };
 
     const view = renderCard({
+      environmentId: EnvironmentId.make("env-1"),
       canOperateThread: false,
       approval,
       respondingApprovalId: null,

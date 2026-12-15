@@ -4,10 +4,9 @@
  */
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { EnvironmentId } from "@t3tools/contracts";
-import { msg } from "gt-react";
+import { mSource as m, msg } from "gt-react";
 
 import { getClientSettings } from "../../hooks/useSettings";
-import { m } from "~/i18n/messages";
 import {
   hasDesktopNotifications,
   hasNotificationSound,

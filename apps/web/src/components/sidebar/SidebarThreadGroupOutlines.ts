@@ -6,7 +6,6 @@ import {
   resolveThreadListRowStatus,
   type ThreadListStatus,
 } from "@t3tools/client-runtime/state/thread-status";
-import { resolveThreadCurrentPullRequestLink } from "@t3tools/client-runtime/thread-pull-requests";
 import type { ThreadGroup } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import { useLocalStorage } from "../../hooks/useLocalStorage";
@@ -23,14 +22,6 @@ export interface Outline {
   readonly active: boolean;
   readonly collapsed: boolean;
   readonly sharedWakeAt: string | null;
-}
-
-export function hasVisiblePullRequest(thread: Thread) {
-  return (
-    resolveThreadCurrentPullRequestLink(thread.pullRequests) !== null ||
-    thread.linkedPullRequest != null ||
-    thread.branchPullRequest != null
-  );
 }
 
 const HEADING_STATUS_RANK: Partial<Record<ThreadListStatus, number>> = {
@@ -82,16 +73,25 @@ function sidebarOutlines(
   toggled: ReadonlySet<string>,
   activeKey: string | null,
   settledThreads: readonly Thread[],
+  loadedThreads: readonly Thread[],
 ) {
   const result = new Map<string, Outline>();
   const settledGroups = threadGroups(settledThreads);
+  // A group's icon lives on its members; the first that has one shows in every section.
+  const groupIcons = new Map<string, NonNullable<ThreadGroup["icon"]>>();
+  for (const thread of loadedThreads) {
+    if (thread.group?.icon && !groupIcons.has(thread.group.id))
+      groupIcons.set(thread.group.id, thread.group.icon);
+  }
   for (const [section, threads] of sections) {
     for (const [groupId, members] of threadGroups(threads)) {
       const keys = members.map((t) => scopedThreadKey(scopeThreadRef(t.environmentId, t.id)));
       const id = `group:${section}:${groupId}`;
+      const group = members[0]!.group!;
+      const icon = groupIcons.get(groupId);
       const outline = {
         id,
-        group: members[0]!.group!,
+        group: icon ? { ...group, icon } : group,
         section,
         members,
         partial:
@@ -119,6 +119,7 @@ export function useSidebarOutlines(input: {
   readonly routeKey: string | null;
   readonly threadKeys: readonly string[];
   readonly settledThreads: readonly Thread[];
+  readonly loadedThreads: readonly Thread[];
 }) {
   const { routeKey, threadKeys } = input;
   const [stored, setStored] = useLocalStorage(
@@ -134,7 +135,13 @@ export function useSidebarOutlines(input: {
         : [...ids, key].slice(-MAX_COLLAPSED_GROUPS),
     );
   };
-  const outlines = sidebarOutlines(input.sections, new Set(stored), routeKey, input.settledThreads);
+  const outlines = sidebarOutlines(
+    input.sections,
+    new Set(stored),
+    routeKey,
+    input.settledThreads,
+    input.loadedThreads,
+  );
   return {
     outlines,
     groupOutlines: new Map([...outlines.values()].map((outline) => [outline.id, outline])),

@@ -21,12 +21,14 @@ import { presentThreadShell } from "./models.ts";
 import { applyShellStreamEvent } from "./shellReducer.ts";
 import { isThreadWorking } from "./threadInbox.ts";
 import { filterVisibleThreadListThreads } from "./threadList.ts";
+import { canSnooze, effectiveSnoozed } from "./threadSettled.ts";
 import { resolveThreadListStatus } from "./threadStatus.ts";
 import { threadKey } from "./entities.ts";
 import {
   childThreadInputsTitle,
   createEnvironmentThreadShellAtoms,
   movedThreadCopyKeys,
+  quietThreadShellList,
   resolveListedAncestorThreadRef,
 } from "./threadShell.ts";
 
@@ -629,19 +631,66 @@ describe("v2 thread shell lists", () => {
     expect(resolveThreadListStatus(done)).toBe("ready");
   });
 
-  it("never asks for input from background work: an awaited task only holds Waiting", () => {
-    const thread = presentThreadShell(environmentId, {
-      ...v2ThreadShell,
-      status: "completed",
-      pendingBackgroundTasks: [
-        { taskId: "login", kind: "command", awaited: true },
-        { taskId: "dev", kind: "command" },
-      ],
+  it("asks for input while the agent waits on work only the user can finish", () => {
+    const waiting = (task: { readonly needsUserAction?: true }) =>
+      presentThreadShell(environmentId, {
+        ...v2ThreadShell,
+        status: "completed",
+        pendingBackgroundTasks: [
+          { taskId: "login", kind: "command", awaited: true, ...task },
+          { taskId: "dev", kind: "command" },
+        ],
+      });
+    const plain = waiting({});
+    expect(isThreadWorking(plain)).toBe(true);
+    expect(resolveThreadListStatus(plain)).toBe("waiting");
+    const login = waiting({ needsUserAction: true });
+    expect(isThreadWorking(login)).toBe(false);
+    // No question to answer, so the list says it needs you rather than asking for input.
+    expect(resolveThreadListStatus(login)).toBe("action");
+
+    // A snoozed wait stays snoozed after an unrelated run ends; only a fresh mark wakes it,
+    // even behind an older open question.
+    const now = "2026-12-07T12:00:00.000Z";
+    const snoozed = (marks: ReadonlyArray<string>, questionAt?: string) => ({
+      ...presentThreadShell(environmentId, {
+        ...v2ThreadShell,
+        status: "completed",
+        latestRunId: RunId.make("build-run"),
+        latestRunCompletedAt: DateTime.makeUnsafe("2026-12-07T11:30:00.000Z"),
+        updatedAt: DateTime.makeUnsafe(now),
+        pendingRuntimeRequest:
+          questionAt === undefined
+            ? null
+            : {
+                kind: "user_input" as const,
+                id: RuntimeRequestId.make("question"),
+                blocking: false,
+                createdAt: DateTime.makeUnsafe(questionAt),
+              },
+        pendingBackgroundTasks: marks.map((needsUserActionAt, index) => ({
+          taskId: `login-${index}`,
+          kind: "command" as const,
+          awaited: true as const,
+          needsUserAction: true as const,
+          needsUserActionAt,
+        })),
+      }),
+      snoozedAt: "2026-12-07T11:00:00.000Z",
+      snoozedUntil: "2026-12-07T13:00:00.000Z",
     });
-    expect(isThreadWorking(thread)).toBe(true);
-    expect(thread.hasPendingUserInput).toBe(false);
-    expect(thread.pendingUserInputAt).toBeNull();
-    expect(resolveThreadListStatus(thread)).toBe("waiting");
+    // An open question still reads as input while the wait runs.
+    expect(
+      resolveThreadListStatus(snoozed(["2026-12-07T10:00:00.000Z"], "2026-12-07T10:30:00.000Z")),
+    ).toBe("input");
+    expect(canSnooze(snoozed(["2026-12-07T10:00:00.000Z"]), { now })).toBe(true);
+    expect(effectiveSnoozed(snoozed(["2026-12-07T10:00:00.000Z"]), { now })).toBe(true);
+    expect(
+      effectiveSnoozed(snoozed(["2026-12-07T10:00:00.000Z", "2026-12-07T11:45:00.000Z"]), { now }),
+    ).toBe(false);
+    expect(
+      effectiveSnoozed(snoozed(["2026-12-07T11:45:00.000Z"], "2026-12-07T10:00:00.000Z"), { now }),
+    ).toBe(false);
   });
 
   it("keeps a parent Working while a hidden child only waits on its own background work", () => {
@@ -1108,6 +1157,93 @@ describe("v2 thread shell lists", () => {
       setThread({ ...running, title: "Renamed" }, 3);
       expect(harness.registry.get(listAtom)).not.toBe(first);
       expect(harness.registry.get(listAtom)[0]?.title).toBe("Renamed");
+    } finally {
+      dispose();
+      harness.registry.dispose();
+    }
+  });
+
+  it("starts a picker's own quiet list from current timestamps, then holds it through ticks", () => {
+    const harness = makeHarness();
+    const scheduled: Array<() => void> = [];
+    const registry = AtomRegistry.make({
+      scheduleTask: (task) => {
+        scheduled.push(task);
+        return () => {};
+      },
+    });
+    const runId = RunId.make("picker-run");
+    const running: OrchestrationV2ThreadShell = {
+      ...v2ThreadShell,
+      latestRunId: runId,
+      activeRunId: runId,
+      status: "running",
+      itemCount: 1,
+      visibleItemCount: 1,
+    };
+    const at = (seconds: number) => DateTime.add(v2Now, { seconds });
+    const tick = (seconds: number) =>
+      registry.set(harness.snapshotAtom(environmentId), {
+        ...v2ShellSnapshot,
+        snapshotSequence: seconds,
+        threads: [{ ...running, updatedAt: at(seconds) }],
+      });
+    const updatedAt = (atom: Atom.Atom<ReadonlyArray<{ readonly updatedAt: string }>>) =>
+      registry.get(atom)[0]?.updatedAt;
+    tick(1);
+    const sidebar = registry.mount(harness.threads.quietThreadShellsAtom);
+    const picker = quietThreadShellList(harness.threads.visibleThreadShellsAtom);
+    try {
+      tick(2);
+      expect(updatedAt(harness.threads.quietThreadShellsAtom)).toBe(DateTime.formatIso(at(1)));
+
+      const closePicker = registry.mount(picker);
+      const opened = registry.get(picker);
+      expect(updatedAt(picker)).toBe(DateTime.formatIso(at(2)));
+      tick(3);
+      expect(registry.get(picker)).toBe(opened);
+      closePicker();
+      // Runs the scheduled removal, as the render between closing and reopening would.
+      for (const task of scheduled.splice(0)) task();
+
+      const reopen = registry.mount(picker);
+      expect(updatedAt(picker)).toBe(DateTime.formatIso(at(3)));
+      reopen();
+    } finally {
+      sidebar();
+      registry.dispose();
+    }
+  });
+
+  it("keeps a thread's workspace through runs and visits and follows a move", () => {
+    const harness = makeHarness();
+    const runId = RunId.make("workspace-run");
+    const setThread = (thread: OrchestrationV2ThreadShell, sequence: number) =>
+      harness.registry.set(harness.snapshotAtom(environmentId), {
+        ...v2ShellSnapshot,
+        snapshotSequence: sequence,
+        threads: [thread],
+      });
+    const at = (seconds: number) => DateTime.add(v2Now, { seconds });
+    setThread(v2ThreadShell, 1);
+    const workspaceAtom = harness.threads.threadWorkspaceAtom({
+      environmentId,
+      threadId: v2ThreadShell.id,
+    });
+    const dispose = harness.registry.mount(workspaceAtom);
+    try {
+      const first = harness.registry.get(workspaceAtom);
+      setThread({ ...v2ThreadShell, latestRunId: runId, activeRunId: runId, status: "running" }, 2);
+      setThread({ ...v2ThreadShell, status: "completed", updatedAt: at(1), itemCount: 9 }, 3);
+      setThread({ ...v2ThreadShell, status: "completed", lastVisitedAt: at(2) }, 4);
+      expect(harness.registry.get(workspaceAtom)).toBe(first);
+
+      const worktreePath = "/repo/.worktrees/moved";
+      setThread({ ...v2ThreadShell, worktreePath }, 5);
+      expect(harness.registry.get(workspaceAtom)).toEqual({
+        projectId: v2ThreadShell.projectId,
+        worktreePath,
+      });
     } finally {
       dispose();
       harness.registry.dispose();

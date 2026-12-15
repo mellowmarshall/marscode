@@ -125,6 +125,7 @@ describe("IdleCompactionService scheduled tasks", () => {
               projectId: data.thread.projectId,
               threadId,
               threadMode: "threadMode" in test ? test.threadMode : "continue",
+              sendMode: "queue",
               workspaceStrategy: { type: "root" },
               modelSelection,
               runtimeMode: "full-access",

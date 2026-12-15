@@ -1,4 +1,4 @@
-import type { AcpAdapterV2Flavor } from "@t3tools/provider-acp/server/adapter";
+import type { AcpAdapterFlavor } from "@t3tools/provider-acp/server/adapter";
 import {
   ANTIGRAVITY_SUBAGENT_BATCH_TITLE,
   antigravitySubagentLaunches,
@@ -12,7 +12,7 @@ import {
 } from "../../provider/acp/AntigravityProtocol.ts";
 
 export const extractAntigravitySubagentUpdate: NonNullable<
-  AcpAdapterV2Flavor["extractSubagentUpdate"]
+  AcpAdapterFlavor["extractSubagentUpdate"]
 > = (toolCall) => {
   if (classifyAntigravitySubagentToolCall(toolCall) !== "subagent") {
     return undefined;

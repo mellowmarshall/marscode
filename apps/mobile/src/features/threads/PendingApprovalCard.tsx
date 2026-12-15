@@ -1,11 +1,17 @@
-import { isServerApprovalRequestId } from "@t3tools/contracts";
-import type { ProviderApprovalDecision, RuntimeRequestId } from "@t3tools/contracts";
+import {
+  AuthSettingsWriteScope,
+  isServerApprovalRequestId,
+  type EnvironmentId,
+  type ProviderApprovalDecision,
+  type RuntimeRequestId,
+} from "@t3tools/contracts";
 import { secondTick } from "@t3tools/client-runtime/clock";
 import {
   type ApprovalTextPart,
   approvalTextParts,
   FULL_ACCESS_OVERRIDE_QUESTION,
   fullAccessOverrideExplanation,
+  PROJECT_APPROVAL_LABEL,
   type ThreadPendingApprovalOption,
   PUSH_HOOKS_APPROVAL_QUESTION,
   pushHooksApprovalRows,
@@ -16,9 +22,12 @@ import { Pressable, ScrollView, View } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button, type ButtonProps } from "../../components/ui/Button";
+import { useFormattingLocale } from "../../i18n/formattingLocale";
 import type { PendingApproval } from "@t3tools/client-runtime/work-log/thread-feed";
+import { useEnvironmentScope } from "../../state/session";
 
 export interface PendingApprovalCardProps {
+  readonly environmentId: EnvironmentId;
   readonly canOperateThread: boolean;
   readonly approval: PendingApproval;
   readonly respondingApprovalId: RuntimeRequestId | null;
@@ -76,6 +85,8 @@ function shouldUseMonospaceDetailBox(approval: PendingApproval): boolean {
 export function PendingApprovalCard(props: PendingApprovalCardProps) {
   const gt = useGT();
   const m = useMessages();
+  const canRememberApproval = useEnvironmentScope(props.environmentId, AuthSettingsWriteScope);
+  const locale = useFormattingLocale();
   const expiresAt = props.approval.expiresAt;
   const nowMs = useSyncExternalStore(
     expiresAt ? secondTick.subscribe : NOOP_SUBSCRIBE,
@@ -140,8 +151,8 @@ export function PendingApprovalCard(props: PendingApprovalCardProps) {
                 {gt`${plural(
                   { count: detail.hiddenLength },
                   {
-                    one: gtPart`… ${{ hidden: detail.hiddenLength.toLocaleString() }} character in the middle is not shown.`,
-                    other: gtPart`… ${{ hidden: detail.hiddenLength.toLocaleString() }} characters in the middle are not shown.`,
+                    one: gtPart`… ${{ hidden: detail.hiddenLength.toLocaleString(locale) }} character in the middle is not shown.`,
+                    other: gtPart`… ${{ hidden: detail.hiddenLength.toLocaleString(locale) }} characters in the middle are not shown.`,
                   },
                 )} The text ends with:`}
               </Text>
@@ -180,31 +191,33 @@ export function PendingApprovalCard(props: PendingApprovalCardProps) {
         </Text>
       ) : null}
       <View className="gap-2.5">
-        {options.map((option) => {
-          const hint = [option.warning, option.tooltip].filter(Boolean).join(" ") || undefined;
-          return (
-            <View key={option.decision} className="gap-1">
-              <Button
-                label={option.label}
-                tone={resolveApprovalOptionButtonTone(option)}
-                accessibilityHint={hint}
-                disabled={disabled || !props.canOperateThread || option.disabled === true}
-                onPress={() => void props.onRespond(props.approval.requestId, option.decision)}
-                fullWidth
-              />
-              {option.tooltip ? (
-                <Text className="px-1 font-sans text-xs leading-4 text-foreground-muted">
-                  {option.tooltip}
-                </Text>
-              ) : null}
-              {option.warning ? (
-                <Text className="px-1 font-sans text-xs leading-4 text-warning-foreground">
-                  {option.warning}
-                </Text>
-              ) : null}
-            </View>
-          );
-        })}
+        {options
+          .filter((option) => option.scope !== "project" || canRememberApproval)
+          .map((option) => {
+            const hint = [option.warning, option.tooltip].filter(Boolean).join(" ") || undefined;
+            return (
+              <View key={option.decision} className="gap-1">
+                <Button
+                  label={option.scope === "project" ? m(PROJECT_APPROVAL_LABEL) : option.label}
+                  tone={resolveApprovalOptionButtonTone(option)}
+                  accessibilityHint={hint}
+                  disabled={disabled || !props.canOperateThread || option.disabled === true}
+                  onPress={() => void props.onRespond(props.approval.requestId, option.decision)}
+                  fullWidth
+                />
+                {option.tooltip ? (
+                  <Text className="px-1 font-sans text-xs leading-4 text-foreground-muted">
+                    {option.tooltip}
+                  </Text>
+                ) : null}
+                {option.warning ? (
+                  <Text className="px-1 font-sans text-xs leading-4 text-warning-foreground">
+                    {option.warning}
+                  </Text>
+                ) : null}
+              </View>
+            );
+          })}
       </View>
       {!props.canOperateThread ? (
         <Text className="font-sans text-xs text-foreground-muted">

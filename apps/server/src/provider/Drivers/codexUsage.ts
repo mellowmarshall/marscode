@@ -1,3 +1,5 @@
+import { ServerConfig } from "../../config.ts";
+import * as CodexSampleUsage from "../../usage/CodexSampleUsage.ts";
 import type { CodexSettings } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -531,7 +533,7 @@ export const codexUsageFormat: TranscriptUsageFormat<CodexScanState> = {
 
 export const codexUsageReader: ProviderUsageReader<
   CodexSettings,
-  FileSystem.FileSystem | Path.Path | CodexUsageHistory.CodexUsageHistory
+  FileSystem.FileSystem | Path.Path | CodexUsageHistory.CodexUsageHistory | ServerConfig
 > = {
   kind: "transcripts",
   provider: "codex",
@@ -563,7 +565,11 @@ export const codexUsageReader: ProviderUsageReader<
     }
     return speeds;
   }),
-  directories: Effect.fn("codexUsageReader.directories")(function* ({ config, environment }) {
+  directories: Effect.fn("codexUsageReader.directories")(function* ({
+    instanceId,
+    config,
+    environment,
+  }) {
     if (config === undefined) return [];
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
@@ -582,7 +588,11 @@ export const codexUsageReader: ProviderUsageReader<
     }> = [
       {
         dir: sessionsDir,
-        transcriptDirs: [sessionsDir, path.resolve(layout.sharedHomePath, "archived_sessions")],
+        transcriptDirs: [
+          sessionsDir,
+          path.resolve(layout.sharedHomePath, "archived_sessions"),
+          CodexSampleUsage.instanceDirectory(path, (yield* ServerConfig).stateDir, instanceId),
+        ],
       },
     ];
     const archiveRoot = yield* resolveSessionArchiveRoot(

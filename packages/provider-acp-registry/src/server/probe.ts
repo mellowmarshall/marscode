@@ -96,7 +96,7 @@ function advertisedReasoningEffort(
         ]
       : [],
   );
-  const currentValue = typeof meta.reasoningEffort === "string" ? meta.reasoningEffort : "";
+  const currentValue = typeof meta.reasoningEffort === "string" ? meta.reasoningEffort : undefined;
   return (
     acpProviderOptionDescriptors({
       configOptions: [{ ...option, options, currentValue }],
@@ -240,7 +240,6 @@ export function normalizeAcpRegistryLiveConfiguration(
   configOptions: ReadonlyArray<EffectAcpSchema.SessionConfigOption>,
   modeState?: Parameters<typeof acpProviderOptionDescriptors>[0]["modeState"],
   modelState?: EffectAcpSchema.SessionModelState | null,
-  options?: { readonly includeCatalog?: boolean },
 ): AcpRegistryLiveConfiguration {
   const modelOption = findModelConfigOption(configOptions);
   const currentModelId =
@@ -277,9 +276,8 @@ export function normalizeAcpRegistryLiveConfiguration(
       .filter((option) => isAcpThoughtLevelOption(option) || option.category === "model_config")
       .map((option) => option.id),
   );
-  const includeCatalog = options?.includeCatalog !== false;
   return {
-    models: includeCatalog ? models : [],
+    models,
     currentModelId: models.some((model) => model.id === boundedCurrentModelId)
       ? boundedCurrentModelId
       : null,
@@ -287,7 +285,7 @@ export function normalizeAcpRegistryLiveConfiguration(
     modelOptionIds: descriptors
       .filter((descriptor) => modelOptionIds.has(descriptor.id))
       .map((descriptor) => descriptor.id),
-    modelsFromModelSelect: includeCatalog && modelOption !== undefined,
+    modelsFromModelSelect: modelOption !== undefined,
   };
 }
 

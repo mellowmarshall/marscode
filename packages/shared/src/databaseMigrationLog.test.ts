@@ -87,6 +87,7 @@ describe("databaseMigrationProgress", () => {
   const finish = DATABASE_MIGRATIONS_FINISHED_MESSAGE;
   it.each([
     [`${step} (2 of 7)\n  progress: 2 of 7\n`, { current: 2, total: 7 }],
+    [`${step} (2 of 7, long step)\n  progress: 2 of 7\n`, { current: 2, total: 7, long: true }],
     [`${step} progress="1 of 7"\n${step} progress="2 of 7"`, { current: 2, total: 7 }],
     [`{"message":"${step}","progress":"3 of 7"}`, { current: 3, total: 7 }],
     [`${step} progress="2 of 7"\n${finish}`, null],

@@ -1,5 +1,3 @@
-// oxlint-disable-next-line effecttsgo/node-builtin-import -- Effect has no free-space query.
-import * as NodeFSP from "node:fs/promises";
 import type { HostDiskSnapshot, HostPressureLevel } from "@t3tools/contracts";
 import { windowsPowerShellPath } from "@t3tools/shared/windowsSystem";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -14,12 +12,15 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import * as Config from "../config.ts";
 import {
+  buildWindowsMounts,
   type DiscoveredMount,
   parseDarwinMounts,
   parseLinuxMounts,
   parseWindowsDrives,
 } from "./HostDiskDiscovery.ts";
 import { diskLevel, PRESSURE_RANK, type PressureLevels } from "./HostPressureClassify.ts";
+import { HostSystemProbes, type HostStatfsSample } from "./HostSystemProbes.ts";
+import { readWindowsFixedDrivesNative } from "./windowsFixedDrives.ts";
 
 const MAX_REPORTED_DISKS = 16;
 // Node's default libuv threadpool has 4 workers; cap uncancelable native FS probes at 2 primary
@@ -34,16 +35,13 @@ export const makeHostDiskSampler = Effect.fn("makeHostDiskSampler")(function* (i
   const platform = yield* HostProcess.Platform;
   const hostEnv = yield* HostProcess.Environment;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const probes = yield* HostSystemProbes;
   const config = yield* Config.ServerConfig;
   const scope = yield* Scope.Scope;
 
   // libuv cannot cancel started `statfs`/`realpath` calls; keep separate bounded budgets for primary
   // T3 storage (2) and optional discovery (1) so total probes stay below libuv's 4-worker default.
-  type StatfsResult = {
-    readonly blocks: number;
-    readonly bsize: number;
-    readonly bavail: number;
-  } | null;
+  type StatfsResult = HostStatfsSample | null;
   const pendingStatfs = new Map<
     string,
     { readonly promise: Promise<StatfsResult>; timedOut: boolean }
@@ -75,7 +73,8 @@ export const makeHostDiskSampler = Effect.fn("makeHostDiskSampler")(function* (i
       else inFlightPrimaryProbes++;
       // An unreadable volume is reported as unknown, not as an error.
       const entry = {
-        promise: NodeFSP.statfs(directory)
+        promise: probes
+          .statfs(directory)
           .catch(() => null)
           .finally(() => {
             pendingStatfs.delete(directory);
@@ -157,7 +156,8 @@ export const makeHostDiskSampler = Effect.fn("makeHostDiskSampler")(function* (i
       }
       pendingRealPath.add(directory);
       inFlightOptionalProbes++;
-      return NodeFSP.realpath(directory)
+      return probes
+        .realpath(directory)
         .catch(() => null)
         .finally(() => {
           pendingRealPath.delete(directory);
@@ -186,6 +186,10 @@ export const makeHostDiskSampler = Effect.fn("makeHostDiskSampler")(function* (i
       return parseDarwinMounts(output, resolvedDirs);
     }
     if (platform === "win32") {
+      const nativeDrives = yield* readWindowsFixedDrivesNative();
+      if (nativeDrives !== null) {
+        return buildWindowsMounts(nativeDrives, resolvedDirs);
+      }
       const output = yield* spawner
         .string(
           ChildProcess.make(

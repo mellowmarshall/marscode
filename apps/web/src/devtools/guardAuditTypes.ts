@@ -1,6 +1,4 @@
-import { msg } from "gt-react";
-
-import { m } from "~/i18n/messages";
+import { mSource as m, msg } from "gt-react";
 
 export interface GuardAuditEntry {
   readonly ts?: string;

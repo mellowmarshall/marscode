@@ -9,9 +9,9 @@ import {
 } from "@t3tools/client-runtime/state/thread-settled";
 import type { EnvironmentId, OrchestrationV2ThreadShell } from "@t3tools/contracts";
 import { monitorHoldsWakeCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
-import { msg } from "gt-react";
+import { mSource, msg } from "gt-react";
 
-import { m } from "../i18n/messages";
+import type { MessageResolver } from "../i18n/messages";
 import { resolveBackgroundThreadRequest } from "./backgroundThreadAnnouncement";
 import { resolveSidebarThreadStatus, type SidebarThreadStatus } from "./Sidebar.logic";
 
@@ -47,6 +47,7 @@ export function deriveThreadNotificationState(
   if (status === "ready" && thread.latestRun?.status === "failed") status = "failed";
   const needsAttention =
     status === "input" ||
+    status === "action" ||
     status === "request" ||
     status === "approval" ||
     status === "failed" ||
@@ -79,6 +80,7 @@ export function deriveThreadNotificationState(
 export function threadNotificationTitle(
   kind: ThreadNotificationKind,
   status: SidebarThreadStatus,
+  m: MessageResolver = mSource,
 ): string {
   if (kind === "completion") return m(msg("Thread completed"));
   if (status === "approval") return m(msg("Approval needed"));

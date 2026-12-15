@@ -28,13 +28,13 @@ import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import { afterEach, describe, expect } from "vite-plus/test";
 
-import { CodexProviderCapabilitiesV2 } from "../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapter.ts";
 import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
-import * as ProviderReplayHarness from "../orchestration-v2/testkit/ProviderReplayHarness.ts";
+import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { makeGuardThreadNotifier } from "./GuardThreadNotifier.ts";
@@ -61,21 +61,21 @@ function makeSteeringHarness(options: { readonly supportsActiveSteering: boolean
     const cwd = yield* checkpointWorkspace(
       `approval-notice-steer-${options.supportsActiveSteering ? "steer" : "queue"}`,
     );
-    const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
+    const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterEvent>();
     const steeredTexts: string[] = [];
     const startedTexts: string[] = [];
     let interruptCalls = 0;
     const steeredDeferred = yield* Deferred.make<string>();
     const steeredQueue = yield* Queue.unbounded<string>();
     const capabilities = {
-      ...CodexProviderCapabilitiesV2,
+      ...CodexProviderCapabilities,
       turns: {
-        ...CodexProviderCapabilitiesV2.turns,
+        ...CodexProviderCapabilities.turns,
         supportsActiveSteering: options.supportsActiveSteering,
         activeSteeringInterruptsTools: false,
       },
     };
-    const adapter: ProviderAdapter.ProviderAdapterV2["Service"] = {
+    const adapter: ProviderAdapter.ProviderAdapter["Service"] = {
       instanceId,
       driver,
       getCapabilities: () => Effect.succeed(capabilities),

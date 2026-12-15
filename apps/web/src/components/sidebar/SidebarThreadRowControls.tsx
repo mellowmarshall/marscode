@@ -1,30 +1,40 @@
 import type { useSortable } from "@dnd-kit/sortable";
-import type { ThreadListStatus } from "@t3tools/client-runtime/state/thread-status";
+import {
+  hasUnseenCompletion,
+  resolveThreadListRowStatus,
+  type ThreadListStatus,
+} from "@t3tools/client-runtime/state/thread-status";
 import type { EnvironmentId } from "@t3tools/contracts";
 import type { TimestampFormat } from "@t3tools/contracts/settings";
 import {
-  AlarmClockIcon,
   AlarmClockOffIcon,
-  CircleAlertIcon,
   CircleCheckIcon,
   CircleDashedIcon,
   CircleDotDashedIcon,
   ClockIcon,
   GaugeIcon,
-  MessageCircleQuestionIcon,
   PinIcon,
   PinOffIcon,
   RocketIcon,
-  ShieldQuestionIcon,
   ShipIcon,
   Undo2Icon,
   UnplugIcon,
-  UserRoundIcon,
 } from "lucide-react";
 import { useRef, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { T, useGT, useMessages } from "gt-react";
 import { cn } from "~/lib/utils";
 import { useJobProgressPercent } from "../../devtools/jobs/jobsStore";
+import { parseTimestampDate } from "../../timestampFormat";
+import type { SidebarThreadSummary } from "../../types";
+import {
+  AlarmClockFilledIcon,
+  CircleAlertFilledIcon,
+  CircleCheckFilledIcon,
+  CircleHelpFilledIcon,
+  ShieldAlertFilledIcon,
+  UserAlertFilledIcon,
+  UserFilledIcon,
+} from "../Icons";
 import { requestCustomSnooze } from "../customSnoozeDialogStore";
 import type { SidebarDropVerb } from "../Sidebar.logic";
 import { pickSnoozePreset, resolveSnoozePresets, type SnoozePreset } from "../Sidebar.snooze";
@@ -123,12 +133,13 @@ const TOP_STATUS_ICONS = {
   deploying: RocketIcon,
   job: GaugeIcon,
   waiting: CircleDotDashedIcon,
-  input: MessageCircleQuestionIcon,
-  request: UserRoundIcon,
-  approval: ShieldQuestionIcon,
-  failed: CircleAlertIcon,
-  done: CircleCheckIcon,
-  woke: AlarmClockIcon,
+  input: CircleHelpFilledIcon,
+  action: UserAlertFilledIcon,
+  request: UserFilledIcon,
+  approval: ShieldAlertFilledIcon,
+  failed: CircleAlertFilledIcon,
+  done: CircleCheckFilledIcon,
+  woke: AlarmClockFilledIcon,
 } as const;
 
 type TopStatusIconKey = keyof typeof TOP_STATUS_ICONS;
@@ -141,7 +152,8 @@ export interface SidebarTopStatus {
 
 export function TopStatusIcon(props: { icon: TopStatusIconKey; className: string }) {
   const Icon = TOP_STATUS_ICONS[props.icon];
-  return <Icon aria-hidden className={cn("shrink-0", props.className)} />;
+  // Icons center on the line box; Inter's caps sit half a pixel above its middle.
+  return <Icon aria-hidden className={cn("shrink-0 -translate-y-[0.5px]", props.className)} />;
 }
 
 /** A thread's status as rows show it: label, icon and color. Null when there is nothing to show. */
@@ -184,37 +196,82 @@ export function resolveThreadStatusPresentation(
               icon: "input",
               className: "text-indigo-600 dark:text-indigo-300",
             }
-          : input.status === "request"
+          : input.status === "action"
             ? {
-                label: gt({ context: "thread status: guest request" })`Request`,
-                icon: "request",
-                className: "text-guest-foreground",
+                label: gt({
+                  context:
+                    "thread status: the agent waits until the user does something outside the thread",
+                })`Needs you`,
+                icon: "action",
+                className: "text-indigo-600 dark:text-indigo-300",
               }
-            : input.status === "limited"
+            : input.status === "request"
               ? {
-                  label: gt({ context: "thread status: usage limited" })`Limited`,
-                  icon: "failed",
-                  className: "text-warning-foreground",
+                  label: gt({ context: "thread status: guest request" })`Request`,
+                  icon: "request",
+                  className: "text-guest-foreground",
                 }
-              : input.status === "failed"
+              : input.status === "limited"
                 ? {
-                    label: gt({ context: "thread status" })`Failed`,
+                    label: gt({ context: "thread status: usage limited" })`Limited`,
                     icon: "failed",
-                    className: "text-error-foreground",
+                    className: "text-warning-foreground",
                   }
-                : input.woke
+                : input.status === "failed"
                   ? {
-                      label: gt({ context: "thread status: woke from snooze" })`Woke`,
-                      icon: "woke",
-                      className: "text-warning-foreground",
+                      label: gt({ context: "thread status" })`Failed`,
+                      icon: "failed",
+                      className: "text-error-foreground",
                     }
-                  : input.unread
+                  : input.woke
                     ? {
-                        label: gt({ context: "thread status" })`Done`,
-                        icon: "done",
-                        className: "text-success-foreground",
+                        label: gt({ context: "thread status: woke from snooze" })`Woke`,
+                        icon: "woke",
+                        className: "text-info-foreground",
                       }
-                    : null;
+                    : input.unread
+                      ? {
+                          label: gt({ context: "thread status" })`Done`,
+                          icon: "done",
+                          className: "text-success-foreground",
+                        }
+                      : null;
+}
+
+/** Resolves a thread row's status and top-right badge; null `topStatus` leaves the slot to time. */
+export function resolveSidebarThreadStatus(
+  thread: SidebarThreadSummary,
+  lastVisitedAt: string | undefined,
+  wokeAt: string | null,
+  gt: ReturnType<typeof useGT>,
+) {
+  const isUnread = hasUnseenCompletion({ ...thread, lastVisitedAt });
+  const status = resolveThreadListRowStatus({ ...thread, lastVisitedAt });
+  const wokeAtDate = wokeAt === null ? null : parseTimestampDate(wokeAt);
+  const lastVisitedDate = lastVisitedAt === undefined ? null : parseTimestampDate(lastVisitedAt);
+  const isWoke =
+    wokeAtDate !== null &&
+    (lastVisitedDate === null || lastVisitedDate < wokeAtDate) &&
+    thread.settledOverride !== "settled";
+  const topStatus =
+    status === "connecting" || status === "reconnecting" || status === "offline"
+      ? {
+          label:
+            status === "connecting"
+              ? gt`Connecting`
+              : status === "reconnecting"
+                ? gt`Reconnecting`
+                : gt`Offline`,
+          icon: "connection" as const,
+          className: "text-muted-foreground",
+        }
+      : resolveThreadStatusPresentation(gt, {
+          status,
+          goal: thread.goal?.status === "active",
+          woke: isWoke,
+          unread: isUnread,
+        });
+  return { status, topStatus, isWoke, isUnread };
 }
 
 export function ThreadJobProgressLeaf(props: {
@@ -232,8 +289,10 @@ export function SnoozeMenuButton(props: {
   onSnooze: (preset: Pick<SnoozePreset, "snoozedUntil">) => void;
   timestampFormat: TimestampFormat;
   environmentId: EnvironmentId;
+  /** Set while the thread shows Woke: the button turns into the Woke alarm and the menu leads with Dismiss. */
+  onDismissWoke: (() => void) | null;
 }) {
-  const { open, onOpenChange, onSnooze, timestampFormat, environmentId } = props;
+  const { open, onOpenChange, onSnooze, timestampFormat, environmentId, onDismissWoke } = props;
   const gt = useGT();
   const messages = useMessages();
   const presets = open
@@ -248,29 +307,53 @@ export function SnoozeMenuButton(props: {
             render={
               <button
                 type="button"
-                aria-label={gt`Snooze thread`}
+                aria-label={onDismissWoke ? gt`Woke from snooze` : gt`Snooze thread`}
                 onClick={(event) => event.stopPropagation()}
                 onDoubleClick={(event) => event.stopPropagation()}
-                className="inline-flex h-full cursor-pointer items-center gap-0.5 rounded-md bg-transparent px-1.5 text-xs text-muted-foreground hover:text-foreground"
+                className={cn(
+                  "inline-flex h-full cursor-pointer items-center gap-0.5 rounded-md bg-transparent px-1.5 text-xs",
+                  onDismissWoke
+                    ? "text-info-foreground"
+                    : "text-muted-foreground hover:text-foreground",
+                )}
               />
             }
           />
         }
-        label={
-          <>
-            <T>Snooze thread</T>
-          </>
-        }
+        label={onDismissWoke ? gt`Woke from snooze` : <T>Snooze thread</T>}
       >
-        <ClockIcon className="size-3" />
+        {onDismissWoke ? (
+          <AlarmClockFilledIcon className="size-3" />
+        ) : (
+          <ClockIcon className="size-3" />
+        )}
       </SharedTooltipTrigger>
       <MenuPopup side="bottom" align="end">
+        {onDismissWoke ? (
+          <>
+            <MenuItem
+              onClick={(event) => {
+                event.stopPropagation();
+                onDismissWoke();
+              }}
+            >
+              <T>Dismiss Woke notification</T>
+            </MenuItem>
+            <MenuSeparator />
+          </>
+        ) : null}
         {presets.map((preset) => (
           <MenuItem
             key={preset.id}
             onClick={(event) => {
               event.stopPropagation();
-              const picked = pickSnoozePreset(presets, preset.id, timestampFormat, environmentId);
+              const picked = pickSnoozePreset(
+                presets,
+                preset.id,
+                timestampFormat,
+                environmentId,
+                messages,
+              );
               if (picked) onSnooze(picked);
             }}
           >

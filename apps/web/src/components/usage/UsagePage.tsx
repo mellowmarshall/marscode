@@ -138,6 +138,10 @@ const LazyCernoFindingsPanel = lazy(() =>
   import("../../plugins/cerno/CernoFindingsPanel").then((m) => ({ default: m.CernoFindingsPanel })),
 );
 
+function isUsageMetric(value: string | null | undefined): value is UsageMetric {
+  return USAGE_TAB_OPTIONS.some((option) => option.value === value);
+}
+
 function isUsageWindowDays(value: number): value is UsagePagePreferences["windowDays"] {
   return USAGE_WINDOW_OPTIONS.some((option) => option.days === value);
 }
@@ -438,106 +442,78 @@ export function UsagePage() {
   const windowOptionLabel = USAGE_WINDOW_OPTIONS.find(
     (option) => option.days === windowDays,
   )?.label;
+  const metricOptionLabel = visibleTabOptions.find((option) => option.value === metric)?.label;
   const topbarContent = (
-    <>
-      <h1 className="shrink-0 text-sm font-medium @max-xs/usage-header:sr-only">
-        <T>Usage</T>
-      </h1>
-      <div className="order-last flex min-w-0 basis-full items-center gap-3 @4xl/usage-header:order-none @4xl/usage-header:flex-1">
-        <WorkspaceBreadcrumb ariaLabel={gt`Usage breadcrumb`}>
-          <WorkspaceBreadcrumbSeparator className="hidden @4xl/usage-header:block" />
-          <WorkspaceBreadcrumbItem className="min-w-10 shrink">
-            <UsageEnvironmentFilter
-              environments={environments}
-              selectedEnvironments={selectedEnvironments}
-              selectedEnvironmentIds={selectedEnvironmentIds}
-              onSelectionChange={setSelectedEnvironmentIds}
-              showUsageStatus={!showingLimits}
-              refreshing={refreshingUsage}
-              isPartial={isPartial}
-              duplicateSources={merged.duplicateSources}
-              contractMismatches={merged.contractMismatches}
-              onOpenModelPrices={() => setPriceDialog({})}
-            />
-          </WorkspaceBreadcrumbItem>
-          <WorkspaceBreadcrumbSeparator />
-          <WorkspaceBreadcrumbItem current className="min-w-10">
-            <UsageProviderFilter
-              hiddenProviders={hiddenProviders}
-              onChange={(next) => updatePreferences({ hiddenProviders: next })}
-            />
-          </WorkspaceBreadcrumbItem>
-        </WorkspaceBreadcrumb>
-        {!showingLimits ? (
-          <>
-            <span className="hidden min-w-0 truncate text-xs text-muted-foreground @7xl/usage-header:block">
-              {windowLabel}
-            </span>
-            <div className="ms-auto hidden shrink-0 @4xl/usage-header:block">
-              <ToggleGroup
-                aria-label={gt`Usage period`}
-                variant="segmented"
-                value={[String(windowDays)]}
-                onValueChange={(next) => {
-                  const value = next[0];
-                  if (value) selectWindow(Number(value));
-                }}
-              >
-                {USAGE_WINDOW_OPTIONS.map((option) => (
-                  <Toggle
-                    key={option.days}
-                    value={String(option.days)}
-                    title={shortcutTitle(option)}
-                  >
-                    {m(option.label)}
-                  </Toggle>
-                ))}
-              </ToggleGroup>
-            </div>
-            <div className="ms-auto shrink-0 @4xl/usage-header:hidden">
-              <Select
-                value={String(windowDays)}
-                onValueChange={(value) => selectWindow(Number(value))}
-              >
-                <SelectTrigger aria-label={gt`Usage period`} size="compact" variant="ghost">
-                  <SelectValue>{windowOptionLabel && m(windowOptionLabel)}</SelectValue>
-                </SelectTrigger>
-                <SelectPopup align="end" alignItemWithTrigger={false}>
-                  {USAGE_WINDOW_OPTIONS.map((option) => (
-                    <SelectItem
-                      key={option.days}
-                      value={String(option.days)}
-                      title={shortcutTitle(option)}
-                    >
-                      {m(option.label)}
-                    </SelectItem>
-                  ))}
-                </SelectPopup>
-              </Select>
-            </div>
-          </>
-        ) : null}
-      </div>
-      <nav
-        aria-label={gt`Usage metric`}
-        className="ms-auto flex min-w-0 flex-wrap items-center justify-end gap-x-4 gap-y-1 text-sm"
-      >
-        {visibleTabOptions.map((option) => (
-          <InlineButton
-            key={option.value}
-            tone={metric === option.value ? "picker" : "muted"}
-            aria-current={metric === option.value ? "page" : undefined}
-            title={shortcutTitle(option)}
-            onClick={() => selectMetric(option.value)}
-            touchTarget="padded"
+    <div className="grid w-full min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 py-2 @4xl/usage-header:flex">
+      <WorkspaceBreadcrumb ariaLabel={gt`Usage breadcrumb`} className="min-w-0">
+        <WorkspaceBreadcrumbItem>
+          <h1>
+            <T>Usage</T>
+          </h1>
+        </WorkspaceBreadcrumbItem>
+        <WorkspaceBreadcrumbSeparator />
+        <WorkspaceBreadcrumbItem className="min-w-10 shrink">
+          <UsageEnvironmentFilter
+            environments={environments}
+            selectedEnvironments={selectedEnvironments}
+            selectedEnvironmentIds={selectedEnvironmentIds}
+            onSelectionChange={setSelectedEnvironmentIds}
+            showUsageStatus={!showingLimits}
+            refreshing={refreshingUsage}
+            isPartial={isPartial}
+            duplicateSources={merged.duplicateSources}
+            contractMismatches={merged.contractMismatches}
+            onOpenModelPrices={() => setPriceDialog({})}
+          />
+        </WorkspaceBreadcrumbItem>
+        <WorkspaceBreadcrumbSeparator />
+        <WorkspaceBreadcrumbItem current className="min-w-10">
+          <UsageProviderFilter
+            hiddenProviders={hiddenProviders}
+            onChange={(next) => updatePreferences({ hiddenProviders: next })}
+          />
+        </WorkspaceBreadcrumbItem>
+      </WorkspaceBreadcrumb>
+      {!showingLimits ? (
+        <span className="hidden min-w-0 truncate text-xs text-muted-foreground @7xl/usage-header:block">
+          {windowLabel}
+        </span>
+      ) : null}
+      <div className="ms-auto hidden shrink-0 items-center justify-end gap-2 @4xl/usage-header:flex">
+        {/* Limits are always current, so they have no period. The period sits before the metric
+            tabs so dropping it never moves them. */}
+        {showingLimits ? null : (
+          <ToggleGroup
+            aria-label={gt`Usage period`}
+            variant="segmented"
+            value={[String(windowDays)]}
+            onValueChange={(next) => {
+              const value = next[0];
+              if (value) selectWindow(Number(value));
+            }}
           >
-            <span className={cn(metric === option.value && "underline underline-offset-4")}>
+            {USAGE_WINDOW_OPTIONS.map((option) => (
+              <Toggle key={option.days} value={String(option.days)} title={shortcutTitle(option)}>
+                {m(option.label)}
+              </Toggle>
+            ))}
+          </ToggleGroup>
+        )}
+        <ToggleGroup
+          aria-label={gt`Usage metric`}
+          variant="segmented"
+          value={[metric]}
+          onValueChange={(next) => {
+            const value = next[0];
+            if (isUsageMetric(value)) selectMetric(value);
+          }}
+        >
+          {visibleTabOptions.map((option) => (
+            <Toggle key={option.value} value={option.value} title={shortcutTitle(option)}>
               {m(option.label)}
-            </span>
-          </InlineButton>
-        ))}
-      </nav>
-      <div className="flex shrink-0 items-center gap-1">
+            </Toggle>
+          ))}
+        </ToggleGroup>
         <Button
           onClick={refreshWindow}
           aria-label={showingLimits ? gt`Refresh limits` : gt`Refresh usage`}
@@ -548,9 +524,65 @@ export function UsagePage() {
         >
           <RefreshIcon size="sm" refreshing={isRefreshing} />
         </Button>
-        <AppRouteModalClose />
       </div>
-    </>
+      <div className="ms-auto flex shrink-0 items-center justify-end gap-1 @4xl/usage-header:hidden">
+        {showingLimits ? null : (
+          <Select value={String(windowDays)} onValueChange={(value) => selectWindow(Number(value))}>
+            <SelectTrigger
+              aria-label={gt`Usage period`}
+              size="compact"
+              variant="ghost"
+              className="w-auto min-w-0"
+            >
+              <SelectValue>{windowOptionLabel && m(windowOptionLabel)}</SelectValue>
+            </SelectTrigger>
+            <SelectPopup align="end" alignItemWithTrigger={false}>
+              {USAGE_WINDOW_OPTIONS.map((option) => (
+                <SelectItem
+                  key={option.days}
+                  value={String(option.days)}
+                  title={shortcutTitle(option)}
+                >
+                  {m(option.label)}
+                </SelectItem>
+              ))}
+            </SelectPopup>
+          </Select>
+        )}
+        <Select
+          value={metric}
+          onValueChange={(value) => {
+            if (isUsageMetric(value)) selectMetric(value);
+          }}
+        >
+          <SelectTrigger
+            aria-label={gt`Usage metric`}
+            size="compact"
+            variant="ghost"
+            className="w-auto min-w-0"
+          >
+            <SelectValue>{metricOptionLabel && m(metricOptionLabel)}</SelectValue>
+          </SelectTrigger>
+          <SelectPopup align="end" alignItemWithTrigger={false}>
+            {visibleTabOptions.map((option) => (
+              <SelectItem key={option.value} value={option.value} title={shortcutTitle(option)}>
+                {m(option.label)}
+              </SelectItem>
+            ))}
+          </SelectPopup>
+        </Select>
+        <Button
+          onClick={refreshWindow}
+          aria-label={showingLimits ? gt`Refresh limits` : gt`Refresh usage`}
+          aria-busy={isRefreshing}
+          disabled={isRefreshing || (!showingLimits && !canReadDiagnostics)}
+          size="icon-sm"
+          variant="ghost"
+        >
+          <RefreshIcon size="sm" refreshing={isRefreshing} />
+        </Button>
+      </div>
+    </div>
   );
 
   const filterPluginEnvironments = (enabledIds: ReadonlyArray<EnvironmentId>) => {
@@ -570,8 +602,9 @@ export function UsagePage() {
   return (
     <AppRouteModal label={gt`Usage`} actionsRef={modalActionsRef}>
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        <header className="@container/usage-header flex min-h-12 shrink-0 flex-wrap items-center gap-x-4 gap-y-1 border-b py-2 ps-5 pe-2 [reading-flow:flex-visual]">
+        <header className="@container/usage-header flex min-h-12 shrink-0 items-center gap-1 border-b ps-5 pe-2">
           {topbarContent}
+          <AppRouteModalClose />
         </header>
 
         <ScrollArea className="min-h-0 flex-1" observeContent>

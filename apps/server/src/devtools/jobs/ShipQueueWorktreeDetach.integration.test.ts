@@ -23,12 +23,12 @@ import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 
 import * as GitWorkflowService from "../../git/GitWorkflowService.ts";
-import { CodexProviderCapabilitiesV2 } from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapter.ts";
 import * as EffectWorker from "../../orchestration-v2/EffectWorker.ts";
 import * as EventSink from "../../orchestration-v2/EventSink.ts";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as ProviderAdapterRegistry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
-import * as ProviderReplayHarness from "../../orchestration-v2/testkit/ProviderReplayHarness.ts";
+import * as ProviderReplayHarness from "../../../testkit/ProviderReplayHarness.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectService from "../../project/ProjectService.ts";
 import { buildShipWorktreeDetacherOptions } from "./JobRegistryRuntimeWiring.ts";
@@ -46,15 +46,15 @@ describe("ShipQueueWorktreeDetacher integration", () => {
       Effect.scoped(
         Effect.gen(function* () {
           const cwd = yield* checkpointWorkspace("ship-worktree-detach-active");
-          const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
-          const started: ProviderAdapter.ProviderAdapterV2TurnInput[] = [];
-          const interrupts: ProviderAdapter.ProviderAdapterV2InterruptInput[] = [];
+          const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterEvent>();
+          const started: ProviderAdapter.ProviderAdapterTurnInput[] = [];
+          const interrupts: ProviderAdapter.ProviderAdapterInterruptInput[] = [];
           let detachedSessions = 0;
 
-          const adapter: ProviderAdapter.ProviderAdapterV2["Service"] = {
+          const adapter: ProviderAdapter.ProviderAdapter["Service"] = {
             instanceId,
             driver,
-            getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
+            getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
             planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
             openSession: (input) =>
               Effect.gen(function* () {
@@ -75,7 +75,7 @@ describe("ShipQueueWorktreeDetacher integration", () => {
                     status: "ready",
                     cwd,
                     model: modelSelection.model,
-                    capabilities: CodexProviderCapabilitiesV2,
+                    capabilities: CodexProviderCapabilities,
                     createdAt: now,
                     updatedAt: now,
                     lastError: null,
@@ -371,13 +371,13 @@ describe("ShipQueueWorktreeDetacher integration", () => {
       Effect.scoped(
         Effect.gen(function* () {
           const cwd = yield* checkpointWorkspace("ship-worktree-detach-bg-item");
-          const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
-          const started: ProviderAdapter.ProviderAdapterV2TurnInput[] = [];
+          const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterEvent>();
+          const started: ProviderAdapter.ProviderAdapterTurnInput[] = [];
 
-          const adapter: ProviderAdapter.ProviderAdapterV2["Service"] = {
+          const adapter: ProviderAdapter.ProviderAdapter["Service"] = {
             instanceId,
             driver,
-            getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
+            getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
             planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
             openSession: (input) =>
               Effect.gen(function* () {
@@ -393,7 +393,7 @@ describe("ShipQueueWorktreeDetacher integration", () => {
                     status: "ready",
                     cwd,
                     model: modelSelection.model,
-                    capabilities: CodexProviderCapabilitiesV2,
+                    capabilities: CodexProviderCapabilities,
                     createdAt: now,
                     updatedAt: now,
                     lastError: null,

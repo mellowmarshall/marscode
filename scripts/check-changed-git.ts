@@ -49,12 +49,17 @@ const git = Effect.fn("checkChanged.git")(function* (cwd: string, args: Readonly
 export const gitLines = (cwd: string, args: ReadonlyArray<string>) =>
   git(cwd, args).pipe(Effect.map((stdout) => stdout.toString().split("\n").filter(Boolean)));
 
+const gitPaths = (cwd: string, command: "diff" | "ls-files", args: ReadonlyArray<string>) =>
+  git(cwd, [command, "-z", ...args]).pipe(
+    Effect.map((stdout) => stdout.toString().split("\0").filter(Boolean)),
+  );
+
 // --no-renames lists a rename as its old and new path, as CI does.
 export const listChangedFiles = (root: string, base: string) =>
-  gitLines(root, ["diff", "--name-only", "--no-renames", base, "--"]);
+  gitPaths(root, "diff", ["--name-only", "--no-renames", base, "--"]);
 
 export const listUntrackedFiles = (root: string) =>
-  gitLines(root, ["ls-files", "--others", "--exclude-standard"]);
+  gitPaths(root, "ls-files", ["--others", "--exclude-standard"]);
 
 // Ignored files that checks read: generated sources, declarations, and env files.
 const checkInput = /(^|\/)\.(generated|astro)\/|\.d\.ts$|(^|\/)\.env[^/]*$/;
@@ -69,10 +74,7 @@ const metroOutputs =
 export const ignoredCheckInputs = Effect.fn("checkChanged.ignoredCheckInputs")(function* (
   root: string,
 ) {
-  const list = (args: ReadonlyArray<string>) =>
-    git(root, ["ls-files", "-z", ...args]).pipe(
-      Effect.map((stdout) => stdout.toString().split("\0").filter(Boolean)),
-    );
+  const list = (args: ReadonlyArray<string>) => gitPaths(root, "ls-files", args);
   const ignored = ["--others", "--ignored", "--exclude-standard"];
   // `--directory` hides a directory where the index has a file; `-k` lists those.
   const [listed, replaced] = yield* Effect.all(

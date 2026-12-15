@@ -6,10 +6,9 @@
 import { useSyncExternalStore } from "react";
 import type { EnvironmentId } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
-import { msg } from "gt-react";
+import { mSource as m, msg } from "gt-react";
 
 import { getLocalStorageItem, setLocalStorageItem } from "~/hooks/useLocalStorage";
-import { m } from "~/i18n/messages";
 import { fetchDevtoolsJson } from "./devtoolsClient";
 import type { DevtoolsConfigPayload, FleetConfigSnapshot } from "./devtoolsConfigTypes";
 

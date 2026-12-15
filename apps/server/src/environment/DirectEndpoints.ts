@@ -16,7 +16,7 @@ import * as Ref from "effect/Ref";
 import { HttpClient } from "effect/http";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as NodeNet from "node:net";
-import * as NodeOS from "node:os";
+import type * as NodeOS from "node:os";
 
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import {
@@ -187,6 +187,7 @@ export const make = Effect.gen(function* () {
   const httpClient = yield* HttpClient.HttpClient;
   const platform = yield* HostProcess.Platform;
   const fileSystem = yield* FileSystem.FileSystem;
+  const networkInterfaces = yield* HostProcess.NetworkInterfaces;
   const environmentId = yield* (yield* ServerEnvironment.ServerEnvironment).getEnvironmentId;
   // Only the service default listens on every interface without being asked,
   // so only it checks once whether it runs in a cloud. The check starts now so
@@ -214,7 +215,7 @@ export const make = Effect.gen(function* () {
   const resolveAvailable = Effect.fn("DirectEndpoints.resolveAvailable")(function* () {
     const isCloudVm = yield* onCloudVm;
     const captureSeq = ++boundCaptureSeq;
-    const interfaces = NodeOS.networkInterfaces();
+    const interfaces = networkInterfaces();
     const isolatedBridges =
       platform === "linux" && isWildcardHost(config.host)
         ? yield* readIsolatedLinuxBridges(Object.keys(interfaces)).pipe(
@@ -266,7 +267,7 @@ export const make = Effect.gen(function* () {
       platform,
       host: config.host,
       port: config.port,
-      interfaces: NodeOS.networkInterfaces(),
+      interfaces: networkInterfaces(),
     }).some((endpoint) => endpoint.kind === "tailnet");
     // Serve setup can fail without stopping startup; advertise only after it answers as this server.
     // Bound tailnet listeners also advertise their MagicDNS *.ts.net URL so peer links accept plain http.

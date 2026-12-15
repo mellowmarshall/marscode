@@ -51,7 +51,8 @@ export const TimelinePendingApprovalRow = memo(function TimelinePendingApprovalR
 }: {
   approval: PendingApproval;
 }) {
-  const { respondingRequestIds, canOperateThread, onRespondToApproval } = use(TimelineRowCtx);
+  const { respondingRequestIds, canOperateThread, onRespondToApproval, activeThreadEnvironmentId } =
+    use(TimelineRowCtx);
   const m = useMessages();
   const presentation = APPROVAL_PRESENTATION[approval.requestKind];
   const { pushHooks } = approval;
@@ -121,6 +122,7 @@ export const TimelinePendingApprovalRow = memo(function TimelinePendingApprovalR
                     ·
                   </span>
                   <ComposerPendingApprovalActions
+                    environmentId={activeThreadEnvironmentId}
                     presentation="inline"
                     requestId={approval.requestId}
                     disabled={!canOperateThread}
@@ -156,6 +158,7 @@ export const TimelinePendingApprovalRow = memo(function TimelinePendingApprovalR
         {canRespond && onRespondToApproval && hasTonedActions ? (
           <div className="flex flex-wrap items-center gap-2 pt-0.5">
             <ComposerPendingApprovalActions
+              environmentId={activeThreadEnvironmentId}
               presentation="inline"
               requestId={approval.requestId}
               disabled={!canOperateThread}

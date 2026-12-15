@@ -124,9 +124,10 @@ export function HtmlRenderDialog(props: {
           >
             <XIcon />
           </Button>
+          {/* Keep the measured width fixed when a page reflows just enough to toggle the scrollbar. */}
           <div
             ref={setCard}
-            className="max-h-[min(88vh,calc(100vh-116px))] overflow-y-auto overscroll-contain rounded-xl border border-border bg-background p-4 shadow-2xl"
+            className="max-h-[min(88vh,calc(100vh-116px))] scrollbar-gutter-stable overflow-y-auto overscroll-contain rounded-xl border border-border bg-background p-4 shadow-2xl"
           >
             <div ref={measureBox} style={{ height }}>
               <HtmlRenderDocument

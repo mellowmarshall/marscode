@@ -1,9 +1,8 @@
 import type { EnvironmentId } from "@t3tools/contracts";
-import { msg, useGT, plural, part } from "gt-react";
+import { mSource as m, msg, useGT, plural, part } from "gt-react";
 import { KeyRoundIcon, XIcon } from "lucide-react";
 import { memo, useEffect, useState } from "react";
 
-import { m } from "~/i18n/messages";
 import { InlineButton } from "../components/ui/button";
 import { toastManager } from "../components/ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";

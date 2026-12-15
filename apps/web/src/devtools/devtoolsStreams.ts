@@ -4,9 +4,8 @@
  */
 import { useEffect, useSyncExternalStore } from "react";
 import type { EnvironmentId } from "@t3tools/contracts";
-import { msg } from "gt-react";
+import { mSource as m, msg } from "gt-react";
 
-import { m } from "~/i18n/messages";
 import {
   decodeDevdeckHostsPanel,
   decodeDevdeckHostTelemetry,
