@@ -331,7 +331,7 @@ it.effect("reaches a peer saved under a host name while other peers' names do no
   Effect.scoped(
     Effect.gen(function* () {
       const b = yield* serveB(box);
-      const slow = Array.from({ length: 8 }, (_, index) => `asleep-${index}.tailnet.ts.net`);
+      const slow = Array.from({ length: 8 }, (_, index) => `asleep-${index}.peer.example`);
       const stalled = new Map<string, (addresses: typeof LOOPBACK) => void>();
       const allStalled = yield* Deferred.make<void>();
       const a = yield* makeA(laptop).pipe(
@@ -375,9 +375,9 @@ it.effect("reaches a peer by host name while unseen slow names are held and more
   Effect.scoped(
     Effect.gen(function* () {
       const b = yield* serveB(box);
-      const aliases = Array.from({ length: 8 }, (_, index) => `box-${index}.tailnet.ts.net`);
+      const aliases = Array.from({ length: 8 }, (_, index) => `box-${index}.peer.example`);
       const lookedUp: Array<string> = [];
-      const sleepers = ["asleep-a.tailnet.ts.net", "asleep-b.tailnet.ts.net"];
+      const sleepers = ["asleep-a.peer.example", "asleep-b.peer.example"];
       const release: Array<(addresses: typeof LOOPBACK) => void> = [];
       const stalled = yield* Deferred.make<void>();
       const a = yield* makeA(laptop).pipe(
@@ -634,6 +634,45 @@ it.effect(
         expect(
           yield* a.links.link({ url: b.url, pairingCode: renewal.credential, access: "auto" }),
         ).toMatchObject({ urls: [b.url] });
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "refuses plain-http *.ts.net linking when DNS resolves outside Tailscale address ranges",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const b = yield* serveB(box);
+        const spoofedMagicDnsUrl = underName(b, "box.tail1234.ts.net");
+        const lookupCalled = yield* Deferred.make<void>();
+        const a = yield* makeA(laptop).pipe(
+          Effect.provideService(PeerNameLookup.Resolver, {
+            concurrent: 4,
+            lookup: () => {
+              Deferred.doneUnsafe(lookupCalled, Effect.void);
+              return Promise.resolve(LOOPBACK);
+            },
+          }),
+        );
+        const pairing = yield* b.auth.issuePairingCredential();
+        const linking = yield* a.links
+          .link({
+            url: "http://192.168.1.10:3773/",
+            alternateUrls: ["http://100.101.102.103:3773/", `${spoofedMagicDnsUrl}/`],
+            pairingCode: pairing.credential,
+            access: "auto",
+            expectedEnvironmentId: box.environmentId,
+            expectedLabel: box.label,
+          })
+          .pipe(Effect.flip, Effect.forkScoped);
+        yield* Deferred.await(lookupCalled);
+        yield* TestClock.adjust(Duration.seconds(2));
+        const failed = yield* Fiber.join(linking);
+        expect(failed.reason).toBe("unreachable");
+        expect(failed.message).toContain("ENOTFOUND");
+        expect(yield* linkedSessions(b)).toEqual([]);
+        expect(yield* Ref.get(b.probes)).toBe(0);
       }),
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

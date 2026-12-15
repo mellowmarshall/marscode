@@ -6,6 +6,11 @@ import * as NodeReadline from "node:readline";
 import * as NodeURL from "node:url";
 
 import * as Context from "effect/Context";
+import {
+  isSharedAddressSpaceHost,
+  isTailnetHost,
+  normalizeHostname,
+} from "@t3tools/shared/hostClassification";
 import type * as Undici from "undici";
 
 import { loadUndici, makeHttp1Dispatcher } from "../outboundHttp.ts";
@@ -275,21 +280,66 @@ export const make = (resolver: PeerNameResolver, now: () => number) => {
   return { lookup };
 };
 
+const isTailnetHttpAddress = (address: string): boolean =>
+  isTailnetHost(address) || isSharedAddressSpaceHost(address);
+
 /**
- * A fetch for requests to peers whose connections resolve names with `lookup`. A request that
- * goes through a proxy leaves its name to the proxy, as with the global fetch. It is undici's
- * own fetch: Node's built-in one rejects a dispatcher from another undici version.
+ * Plain `http://*.ts.net` peer requests rely on Tailscale's encrypted transport, so reject any
+ * DNS answer that points outside Tailscale's address ranges (e.g. a spoofed LAN or ISP reply).
+ */
+export const pinTailnetHttpLookup =
+  (lookup: NodeNet.LookupFunction): NodeNet.LookupFunction =>
+  (hostname, options, callback) => {
+    if (!normalizeHostname(hostname).endsWith(".ts.net")) {
+      return lookup(hostname, options, callback);
+    }
+    return lookup(hostname, { ...options, all: true }, (error, address) => {
+      if (error !== null) {
+        return callback(error, "");
+      }
+      const candidates: ReadonlyArray<NodeDns.LookupAddress> = Array.isArray(address)
+        ? address
+        : typeof address === "string" && address.length > 0
+          ? [{ address, family: address.includes(":") ? 6 : 4 }]
+          : [];
+      const allowed = candidates.filter((entry) => isTailnetHttpAddress(entry.address));
+      const [first] = allowed;
+      if (first === undefined) {
+        return callback(
+          Object.assign(new Error(`${hostname} did not resolve to a Tailscale address`), {
+            code: "ENOTFOUND",
+          }),
+          "",
+        );
+      }
+      return options.all === true
+        ? callback(null, [...allowed])
+        : callback(null, first.address, first.family);
+    });
+  };
+
+/**
+ * Undici fetch for peers whose connections resolve names with `lookup`. Plain `http:` `*.ts.net`
+ * requests pin resolved addresses to Tailscale's ranges; proxies keep name resolution as before.
  */
 export const makeFetch = (
   lookup: NodeNet.LookupFunction,
   proxy?: Undici.EnvHttpProxyAgent.Options,
 ) => {
   const undici = loadUndici();
-  const dispatcher = makeHttp1Dispatcher(undici, { connect: { lookup } }, proxy);
-  const fetch = ((input, init) =>
-    undici.fetch(
-      input as Undici.RequestInfo,
-      { ...init, dispatcher } as Undici.RequestInit,
-    )) as typeof globalThis.fetch;
-  return { fetch, close: () => dispatcher.destroy() };
+  const httpsDispatcher = makeHttp1Dispatcher(undici, { connect: { lookup } }, proxy);
+  const httpDispatcher = makeHttp1Dispatcher(
+    undici,
+    { connect: { lookup: pinTailnetHttpLookup(lookup) } },
+    proxy,
+  );
+  const fetch = ((input, init) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    const dispatcher = /^http:/i.test(url) ? httpDispatcher : httpsDispatcher;
+    return undici.fetch(input as Undici.RequestInfo, { ...init, dispatcher } as Undici.RequestInit);
+  }) as typeof globalThis.fetch;
+  return {
+    fetch,
+    close: () => Promise.all([httpsDispatcher.destroy(), httpDispatcher.destroy()]).then(() => {}),
+  };
 };

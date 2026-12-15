@@ -5,6 +5,7 @@ import {
   readTailscaleStatus,
 } from "@t3tools/tailscale";
 import * as Context from "effect/Context";
+import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -47,9 +48,16 @@ export class DirectEndpoints extends Context.Service<
 >()("t3/environment/DirectEndpoints") {}
 
 // Credentials travel over HTTP; public IPs leak them and hostnames can resolve differently per client.
-// Wildcard binds stay IPv4: the private-network listener check accepts only IPv4 peers.
 const isAdvertisableAddress = (address: string): boolean =>
   NodeNet.isIPv4(address) && !address.startsWith("127.") && isPrivateNetworkAddress(address);
+
+const isIpv6WildcardHost = (host: string | undefined): boolean => host === "::" || host === "[::]";
+
+const buildTailnetHttpBaseUrl = (magicDnsName: string, port: number): string | null => {
+  const parsed = URL.parse(`http://${magicDnsName}:${port}/`);
+  if (parsed === null || !isTailnetHost(parsed.hostname)) return null;
+  return `${parsed.origin}/`;
+};
 
 // macOS utun names need Tailscale's IPv6 range to identify them; WARP shares its IPv4 range.
 const isTailscaleInterface = (
@@ -74,6 +82,7 @@ export function resolveBoundEndpoints(input: {
       isTailscaleInterface(name, entries) ? entries.map((entry) => entry.address) : [],
     ),
   );
+  const allowsIpv6 = isIpv6WildcardHost(input.host);
   const addresses = isWildcardHost(input.host)
     ? Object.entries(input.interfaces)
         .flatMap(([name, entries]) =>
@@ -84,9 +93,10 @@ export function resolveBoundEndpoints(input: {
         .filter(
           (entry) =>
             !entry.internal &&
-            entry.family === "IPv4" &&
-            isAdvertisableAddress(entry.address) &&
-            !(input.platform === "win32" && WINDOWS_HOST_ADAPTER_MAC.test(entry.mac)),
+            ((entry.family === "IPv4" &&
+              isAdvertisableAddress(entry.address) &&
+              !(input.platform === "win32" && WINDOWS_HOST_ADAPTER_MAC.test(entry.mac))) ||
+              (allowsIpv6 && entry.family === "IPv6" && isTailnetHost(entry.address))),
         )
         .map((entry) => entry.address)
     : [input.host!].filter(
@@ -187,6 +197,15 @@ export const make = Effect.gen(function* () {
   yield* Effect.forkDetach(onCloudVm);
 
   const servedEndpoint = yield* Ref.make<Option.Option<string>>(Option.none());
+  const magicDnsEndpoint = yield* Ref.make<Option.Option<string>>(Option.none());
+  let tailscaleSeq = 0;
+  let latestMagicDnsSeq = 0;
+  let latestServedSeq = 0;
+  let inFlightTailscale: {
+    readonly deferred: Deferred.Deferred<void>;
+    readonly fiber: Fiber.Fiber<void, never>;
+    waiters: number;
+  } | null = null;
   let boundCaptureSeq = 0;
   let latestBoundCapture: {
     readonly seq: number;
@@ -211,41 +230,131 @@ export const make = Effect.gen(function* () {
       ...(isolatedBridges === undefined ? {} : { isolatedBridges }),
     });
     const servedUrl = yield* Ref.get(servedEndpoint);
+    const magicDnsUrl = yield* Ref.get(magicDnsEndpoint);
     // Order by interface capture time so a slower bridge check cannot regress a newer sample.
     const endpoints =
       latestBoundCapture !== null && captureSeq < latestBoundCapture.seq
         ? latestBoundCapture.endpoints
         : (latestBoundCapture = { seq: captureSeq, endpoints: bound }).endpoints;
-    return Option.isSome(servedUrl)
-      ? [...endpoints, { kind: "tailnet" as const, httpBaseUrl: servedUrl.value }]
-      : endpoints;
+    const hasBoundTailnet = endpoints.some((endpoint) => endpoint.kind === "tailnet");
+    const extra: Array<ServerDirectEndpoint> = [];
+    if (Option.isSome(servedUrl)) {
+      extra.push({ kind: "tailnet", httpBaseUrl: servedUrl.value });
+    }
+    if (hasBoundTailnet && Option.isSome(magicDnsUrl)) {
+      extra.push({ kind: "tailnet", httpBaseUrl: magicDnsUrl.value });
+    }
+    return extra.length === 0 ? endpoints : [...endpoints, ...extra];
   });
 
-  const resolve = Effect.gen(function* () {
+  const runTailscaleDiscovery = Effect.gen(function* () {
+    const seq = ++tailscaleSeq;
+    const setMagicDns = (value: Option.Option<string>) =>
+      Effect.suspend(() => {
+        if (seq < latestMagicDnsSeq) return Effect.void;
+        latestMagicDnsSeq = seq;
+        return Ref.set(magicDnsEndpoint, value);
+      });
+    const setServed = (value: Option.Option<string>) =>
+      Effect.suspend(() => {
+        if (seq < latestServedSeq) return Effect.void;
+        latestServedSeq = seq;
+        return Ref.set(servedEndpoint, value);
+      });
+
+    const hasBoundTailnet = resolveBoundEndpoints({
+      platform,
+      host: config.host,
+      port: config.port,
+      interfaces: NodeOS.networkInterfaces(),
+    }).some((endpoint) => endpoint.kind === "tailnet");
     // Serve setup can fail without stopping startup; advertise only after it answers as this server.
-    if (config.tailscaleServeEnabled) {
-      const servedUrl = yield* readTailscaleStatus.pipe(
-        Effect.map((status) => status.magicDnsName),
-        Effect.flatMap((magicDnsName) => {
-          if (magicDnsName === null) return Effect.succeed(null);
-          const httpBaseUrl = buildTailscaleHttpsBaseUrl({
-            magicDnsName,
-            servePort: config.tailscaleServePort,
-          });
-          return probeTailscaleHttpsEndpoint({ baseUrl: httpBaseUrl, environmentId }).pipe(
-            Effect.map((reachable) => (reachable ? httpBaseUrl : null)),
-          );
-        }),
+    // Bound tailnet listeners also advertise their MagicDNS *.ts.net URL so peer links accept plain http.
+    if (config.tailscaleServeEnabled || hasBoundTailnet) {
+      let statusRead = false;
+      const completed = yield* readTailscaleStatus.pipe(
+        Effect.flatMap((status) =>
+          Effect.gen(function* () {
+            statusRead = true;
+            const magicDnsName = status.running === false ? null : status.magicDnsName;
+            const magicDnsHttpUrl =
+              hasBoundTailnet && magicDnsName !== null
+                ? Option.fromNullishOr(buildTailnetHttpBaseUrl(magicDnsName, config.port))
+                : Option.none<string>();
+            yield* setMagicDns(magicDnsHttpUrl);
+            if (!config.tailscaleServeEnabled) return;
+            const servedUrl =
+              magicDnsName === null
+                ? Option.none<string>()
+                : yield* Effect.suspend(() => {
+                    const httpBaseUrl = buildTailscaleHttpsBaseUrl({
+                      magicDnsName,
+                      servePort: config.tailscaleServePort,
+                    });
+                    return probeTailscaleHttpsEndpoint({
+                      baseUrl: httpBaseUrl,
+                      environmentId,
+                    }).pipe(
+                      Effect.map((reachable) =>
+                        reachable ? Option.some(httpBaseUrl) : Option.none<string>(),
+                      ),
+                    );
+                  });
+            yield* setServed(servedUrl);
+          }),
+        ),
         Effect.timeoutOption(TAILSCALE_ENDPOINT_TIMEOUT),
-        Effect.map(Option.flatMap(Option.fromNullishOr)),
-        Effect.orElseSucceed(() => Option.none<string>()),
+        Effect.orElseSucceed(() => Option.none()),
         Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
         Effect.provideService(HttpClient.HttpClient, httpClient),
       );
-      yield* Ref.set(servedEndpoint, servedUrl);
+      if (Option.isNone(completed)) {
+        if (!statusRead) yield* setMagicDns(Option.none());
+        if (config.tailscaleServeEnabled) yield* setServed(Option.none());
+      }
+    } else {
+      yield* setMagicDns(Option.none());
     }
-    return yield* resolveAvailable();
   });
+
+  // Coalesce concurrent Tailscale status reads across simultaneous client subscriptions.
+  const discoverTailscale = Effect.uninterruptibleMask((restore) =>
+    Effect.gen(function* () {
+      let shared = inFlightTailscale;
+      if (shared === null) {
+        const deferred = yield* Deferred.make<void>();
+        const fiber = yield* Effect.forkDetach(
+          runTailscaleDiscovery.pipe(
+            Effect.ensuring(
+              Effect.sync(() => {
+                if (inFlightTailscale?.deferred === deferred) {
+                  inFlightTailscale = null;
+                }
+              }).pipe(Effect.andThen(Deferred.succeed(deferred, undefined))),
+            ),
+          ),
+        );
+        shared = { deferred, fiber, waiters: 0 };
+        inFlightTailscale = shared;
+      }
+      shared.waiters += 1;
+      const current = shared;
+      return yield* restore(Deferred.await(current.deferred)).pipe(
+        Effect.ensuring(
+          Effect.suspend(() => {
+            current.waiters -= 1;
+            if (current.waiters === 0 && inFlightTailscale === current) {
+              inFlightTailscale = null;
+              return Fiber.interrupt(current.fiber);
+            }
+            return Effect.void;
+          }),
+        ),
+      );
+    }),
+  );
+
+  const resolve = discoverTailscale.pipe(Effect.andThen(resolveAvailable()));
 
   return DirectEndpoints.of({
     resolveAvailable,

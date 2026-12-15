@@ -7,6 +7,7 @@ import {
   formatHostForUrl,
   isPrivateNetworkHost,
   isSharedAddressSpaceHost,
+  isTailnetHost,
   isWildcardHost,
 } from "@t3tools/shared/hostClassification";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -66,12 +67,15 @@ export const isVirtualInterface = (name: string, platform: NodeJS.Platform): boo
   VIRTUAL_INTERFACE.test(name) || (platform === "linux" && LINUX_CONTAINER_INTERFACE.test(name));
 
 /**
- * Loopback or private-range IPv4 (LAN, tailnet, CGNAT), not link-local, in
- * plain or IPv4-mapped IPv6 form.
+ * Loopback, private-range IPv4 (LAN, tailnet, CGNAT), or Tailscale IPv6, not
+ * link-local, in plain or IPv4-mapped IPv6 form.
  */
 export const isPrivateNetworkAddress = (address: string): boolean => {
   const ipv4 = address.replace(/^::ffff:/i, "");
-  return NodeNet.isIPv4(ipv4) && !ipv4.startsWith("169.254.") && isPrivateNetworkHost(ipv4);
+  if (NodeNet.isIPv4(ipv4)) {
+    return !ipv4.startsWith("169.254.") && isPrivateNetworkHost(ipv4);
+  }
+  return address === "::1" || (NodeNet.isIPv6(address) && isTailnetHost(address));
 };
 
 /**
