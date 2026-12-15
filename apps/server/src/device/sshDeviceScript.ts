@@ -273,7 +273,6 @@ async function install(name, version, entry) {
   }
   let agentResult = {};
   if (mode === 'agent-start') {
-  ensureStateDir();
   const agentEntry = await install('agent-device', agentVersion, 'bin/agent-device.mjs');
   const previousAgent = read(agentFile)?.entryPath;
   let daemon = read(daemonFile);

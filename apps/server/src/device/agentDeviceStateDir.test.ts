@@ -61,6 +61,22 @@ describe("agentDeviceStateDir permissions", () => {
 
       expect((yield* fs.lstat(baseDir)).mode & 0o777).toBe(0o700);
       expect((yield* fs.lstat(symlinkTarget)).mode & 0o777).toBe(0o775);
+
+      const symlinkBase = path.join(root, "linked-t3");
+      const symlinkStateDir = path.join(symlinkBase, "userdata");
+      yield* fs.symlink(symlinkTarget, symlinkBase);
+      yield* fs.makeDirectory(symlinkStateDir, { recursive: true });
+      yield* fs.chmod(symlinkStateDir, 0o775);
+
+      yield* ensureAgentDeviceStateDir({
+        fs,
+        path,
+        baseDir: symlinkBase,
+        stateDir: symlinkStateDir,
+      });
+
+      expect((yield* fs.lstat(symlinkTarget)).mode & 0o777).toBe(0o775);
+      expect((yield* fs.lstat(symlinkStateDir)).mode & 0o777).toBe(0o700);
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 

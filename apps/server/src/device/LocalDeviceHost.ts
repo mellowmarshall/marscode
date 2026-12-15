@@ -456,6 +456,15 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
     return `${Option.getOrUndefined(info.value.mtime)?.getTime()}:${info.value.size}`;
   });
 
+  const prepareAgentDeviceStateDir = () =>
+    ensureAgentDeviceStateDir({
+      fs,
+      path,
+      baseDir: config.baseDir,
+      stateDir: config.stateDir,
+      platform: hostPlatform,
+    });
+
   const spawnHub = Effect.fn("LocalDeviceHost.spawnHub")(function* (
     hubTool: DeviceToolPaths,
     nodePath: string,
@@ -463,13 +472,7 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
   ): Effect.fn.Return<HubProcess, DeviceHost.DeviceHostError> {
     yield* reapStaleHub;
     const stamp = yield* emulatorStamp;
-    yield* ensureAgentDeviceStateDir({
-      fs,
-      path,
-      baseDir: config.baseDir,
-      stateDir: config.stateDir,
-      platform: hostPlatform,
-    });
+    yield* prepareAgentDeviceStateDir();
     // The hub records its token in this folder, kept with the rest of the server's state.
     const hubStateDir = path.join(config.stateDir, "device", "hub");
     yield* fs.makeDirectory(hubStateDir, { recursive: true, mode: 0o700 }).pipe(Effect.ignore);
@@ -646,13 +649,7 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
     | DeviceHost.DeviceHostTimeoutError
     | DeviceHost.AgentDeviceStartError
   > {
-    const stateDir = yield* ensureAgentDeviceStateDir({
-      fs,
-      path,
-      baseDir: config.baseDir,
-      stateDir: config.stateDir,
-      platform: hostPlatform,
-    });
+    const stateDir = yield* prepareAgentDeviceStateDir();
     const existing = yield* readDaemonFile().pipe(Effect.option);
     const daemonEnvironment: NodeJS.ProcessEnv = {
       ...(yield* currentHostEnvironment),
@@ -800,13 +797,7 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
     const nodePath = yield* resolveNodeExecutable("Local device support", hostEnvironment).pipe(
       Effect.provideService(HostProcess.Platform, hostPlatform),
     );
-    yield* ensureAgentDeviceStateDir({
-      fs,
-      path,
-      baseDir: config.baseDir,
-      stateDir: config.stateDir,
-      platform: hostPlatform,
-    });
+    yield* prepareAgentDeviceStateDir();
     yield* runner.run({
       command: nodePath,
       args: [
