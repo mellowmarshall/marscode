@@ -60,6 +60,7 @@ function Composer({
   skills,
   onChange,
   onCommandKeyDown = () => false,
+  onPageScrollKeyDown,
   importContextFragment,
   literalText = false,
   disabled = false,
@@ -72,6 +73,7 @@ function Composer({
   skills: ReadonlyArray<ServerProviderSkill>;
   onChange?: ComposerPromptEditorProps["onChange"] | undefined;
   onCommandKeyDown?: ComposerPromptEditorProps["onCommandKeyDown"] | undefined;
+  onPageScrollKeyDown?: ComposerPromptEditorProps["onPageScrollKeyDown"] | undefined;
   importContextFragment?: ComposerPromptEditorProps["importContextFragment"];
   literalText?: boolean;
   disabled?: boolean;
@@ -97,6 +99,7 @@ function Composer({
       }}
       onPaste={() => {}}
       onCommandKeyDown={onCommandKeyDown}
+      {...(onPageScrollKeyDown ? { onPageScrollKeyDown } : {})}
       importContextFragment={importContextFragment}
       literalText={literalText}
     />
@@ -935,3 +938,103 @@ it.each([
     expect(serializeEditorDoc(editor.state.doc).value).toBe(result);
   },
 );
+
+it("moves the caret on Home and End when the composer has text instead of scrolling the timeline", async () => {
+  const onPageScrollKeyDown = vi.fn(() => true);
+  await using screen = await render(
+    <Composer
+      value="hello world"
+      richTextEnabled={true}
+      skills={[]}
+      onPageScrollKeyDown={onPageScrollKeyDown}
+    />,
+  );
+  const editor = editorIn(screen.container);
+  await userEvent.click(editor.view.dom);
+  await act(async () => {
+    editor.commands.setTextSelection(7);
+  });
+
+  await userEvent.keyboard("{Home}");
+  await vi.waitFor(() => expect(editor.state.selection.from).toBe(1));
+
+  await userEvent.keyboard("{End}");
+  await vi.waitFor(() => expect(editor.state.selection.from).toBe(12));
+  expect(onPageScrollKeyDown).not.toHaveBeenCalled();
+});
+
+it("moves the caret on macOS Home and End when the composer has text instead of scrolling the timeline", async () => {
+  using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+  const onPageScrollKeyDown = vi.fn(() => true);
+  await using screen = await render(
+    <Composer
+      value="hello world"
+      richTextEnabled={true}
+      skills={[]}
+      onPageScrollKeyDown={onPageScrollKeyDown}
+    />,
+  );
+  const editor = editorIn(screen.container);
+  await focusAt(editor, 7);
+
+  await userEvent.keyboard("{Home}");
+  await vi.waitFor(() => expect(editor.state.selection.from).toBe(1));
+
+  await userEvent.keyboard("{End}");
+  await vi.waitFor(() => expect(editor.state.selection.from).toBe(12));
+  expect(onPageScrollKeyDown).not.toHaveBeenCalled();
+});
+
+it("forwards Home and End to timeline scrolling only when the composer document is empty", async () => {
+  const onPageScrollKeyDown = vi.fn(() => true);
+  await using emptyScreen = await render(
+    <Composer
+      value=""
+      richTextEnabled={true}
+      skills={[babysit]}
+      onPageScrollKeyDown={onPageScrollKeyDown}
+    />,
+  );
+  const emptyEditor = editorIn(emptyScreen.container);
+  await act(async () => {
+    emptyEditor.commands.focus();
+  });
+  await vi.waitFor(() => expect(document.activeElement).toBe(emptyEditor.view.dom));
+
+  await userEvent.keyboard("{Home}{End}");
+  expect(onPageScrollKeyDown).toHaveBeenCalledWith("Home", false);
+  expect(onPageScrollKeyDown).toHaveBeenCalledWith("End", false);
+
+  onPageScrollKeyDown.mockClear();
+  await using chipScreen = await render(
+    <Composer
+      value="$babysit"
+      richTextEnabled={true}
+      skills={[babysit]}
+      onPageScrollKeyDown={onPageScrollKeyDown}
+    />,
+  );
+  const chipEditor = editorIn(chipScreen.container);
+  await act(async () => {
+    chipEditor.commands.focus("end");
+  });
+  await vi.waitFor(() => expect(document.activeElement).toBe(chipEditor.view.dom));
+  await userEvent.keyboard("{Home}{End}");
+  expect(onPageScrollKeyDown).not.toHaveBeenCalled();
+
+  await using multilineBlankScreen = await render(
+    <Composer
+      value={"\n"}
+      richTextEnabled={true}
+      skills={[]}
+      onPageScrollKeyDown={onPageScrollKeyDown}
+    />,
+  );
+  const multilineBlankEditor = editorIn(multilineBlankScreen.container);
+  await act(async () => {
+    multilineBlankEditor.commands.focus("end");
+  });
+  await vi.waitFor(() => expect(document.activeElement).toBe(multilineBlankEditor.view.dom));
+  await userEvent.keyboard("{Home}{End}");
+  expect(onPageScrollKeyDown).not.toHaveBeenCalled();
+});
