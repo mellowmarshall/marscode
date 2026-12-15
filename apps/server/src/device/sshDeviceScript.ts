@@ -36,8 +36,38 @@ const path = require('node:path');
 const os = require('node:os');
 const net = require('node:net');
 const { spawn, spawnSync } = require('node:child_process');
-const root = path.join(os.homedir(), '.t3', 'device');
-const state = path.join(root, 'hosts', owner);
+const base = path.join(os.homedir(), '.t3');
+const root = path.join(base, 'device');
+const hostsDir = path.join(root, 'hosts');
+const state = path.join(hostsDir, owner);
+const tightenDir = (dir, exactMode) => {
+  if (process.platform === 'win32') return;
+  try {
+    const stat = fs.lstatSync(dir);
+    if (!stat.isDirectory()) return;
+    const mode = stat.mode & 0o7777;
+    const next = exactMode ?? (mode & ~0o022);
+    if (mode !== next) fs.chmodSync(dir, next);
+  } catch {}
+};
+const ensureStateDir = () => {
+  fs.mkdirSync(state, { recursive: true, mode: 0o700 });
+  tightenDir(base);
+  tightenDir(root);
+  tightenDir(hostsDir, 0o700);
+  tightenDir(state, 0o700);
+};
+const unsafeStateRootMessage = (output) => {
+  try {
+    const parsed = JSON.parse(output || '');
+    if (parsed?.error?.details?.reason !== 'daemon_state_root_unsafe') return null;
+    const msg = typeof parsed.error.message === 'string' ? parsed.error.message.trim().slice(0, 500) : '';
+    const fix = typeof parsed.error.details.fix === 'string' ? parsed.error.details.fix.trim().slice(0, 500) : '';
+    return [msg, fix].filter(Boolean).join(' ') || null;
+  } catch {
+    return null;
+  }
+};
 const run = (command, args, options = {}) => spawnSync(command, args, { encoding: 'utf8', timeout: 30000, ...options });
 const read = (file) => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; } };
 const write = (file, value) => { const tmp = file + '.' + process.pid; fs.writeFileSync(tmp, JSON.stringify(value), { mode: 0o600 }); fs.renameSync(tmp, file); };
@@ -162,7 +192,7 @@ async function install(name, version, entry) {
     if (run('npm', ['--version']).status !== 0) throw Error('npm is missing from the non-interactive SSH PATH.');
     console.log(JSON.stringify({ nodePath: process.execPath, platforms, tools: versions() })); return;
   }
-  fs.mkdirSync(state, { recursive: true, mode: 0o700 });
+  ensureStateDir();
   // Serialize starts and stops for this environment/host owner, including agent startup.
   const hostLock = path.join(state, 'runtime.lock');
   const releaseHost = await acquireLock(hostLock);
@@ -194,7 +224,7 @@ async function install(name, version, entry) {
     fs.rmSync(daemonFile, { force: true });
   }
   if (!ios && !android) throw Error(platforms.map(p => p.reason).join(' '));
-  fs.mkdirSync(state, { recursive: true, mode: 0o700 });
+  ensureStateDir();
   const hubEntry = await install('expo-device-hub', hubVersion, 'dist/server/cli.mjs');
   // Only a Mac can list Apple simulators. Recording the filter replaces hubs started without it.
   const hubPlatform = process.platform === 'darwin' ? undefined : 'android';
@@ -243,6 +273,7 @@ async function install(name, version, entry) {
   }
   let agentResult = {};
   if (mode === 'agent-start') {
+  ensureStateDir();
   const agentEntry = await install('agent-device', agentVersion, 'bin/agent-device.mjs');
   const previousAgent = read(agentFile)?.entryPath;
   let daemon = read(daemonFile);
@@ -252,14 +283,18 @@ async function install(name, version, entry) {
     fs.rmSync(daemonFile, { force: true });
     daemon = null;
   }
+  let agentStartResult = null;
   if (!daemon) {
     fs.rmSync(daemonFile, { force: true });
     const env = { ...process.env, AGENT_DEVICE_STATE_DIR: state, AGENT_DEVICE_DAEMON_SERVER_MODE: 'http', AGENT_DEVICE_DAEMON_IDLE_TIMEOUT_MS: '0', AGENT_DEVICE_NO_UPDATE_NOTIFIER: '1' };
     delete env.AGENT_DEVICE_DAEMON_BASE_URL; delete env.AGENT_DEVICE_DAEMON_AUTH_TOKEN; delete env.AGENT_DEVICE_CONFIG;
-    run(process.execPath, [agentEntry, 'devices', '--json'], { env });
+    agentStartResult = run(process.execPath, [agentEntry, 'devices', '--json'], { env });
     daemon = read(daemonFile);
   }
-  if (!daemon || !await healthy(daemon.httpPort, '/health')) throw Error('agent-device daemon did not become ready in ' + state);
+  if (!daemon || !await healthy(daemon.httpPort, '/health')) {
+    const unsafe = unsafeStateRootMessage(agentStartResult?.stdout);
+    throw Error(unsafe || ('agent-device daemon did not become ready in ' + state));
+  }
   write(agentFile, { entryPath: agentEntry });
   agentResult = { daemonPort: daemon.httpPort, token: daemon.token, entryPath: agentEntry };
   }
