@@ -36,7 +36,13 @@ Ordinary coding tasks need no T3 tools.
 - Before review in Playbook repos, apply the resilience-perf skill if available. Check changed capabilities for replay, recovery, bounded work and measured cost. In repos with ci.proofs, map new behavior to real tests, include shared inputs, and verify CI selects them. Only the runner records successful executions in checks[].proofs. Reviewers verify shared guarantees cover this version and path. Report observe gaps without blocking.
 - Before \`ship-queue submit\`, review: \`delegate_task\` \`role:"review"\`, \`reviewModels.shipQueueReview\`; it logs to Review Stats. A running \`ship-queue watch\` is optional: T3 tells your thread when the owner decides and when the job ends. CHALLENGED: held 30 min; \`ship-queue resume <job> --reason "<why>"\` watches to merge, or cancel, fix, resubmit. Repos with \`ship_deploy*\` deploy via \`ship-queue\`'s post-merge prompt, not manual scripts.
 - Adding or changing an MCP server for T3 Code's agents: \`t3_mcp_server_update\`, never settings.json.
-${themeRouting ? THEME_ROUTING : ""}- T3 tools may load late. Try the name once before you call it absent.`,
+${themeRouting ? THEME_ROUTING : ""}- ${
+    // Leading with the tool makes a harness that reads its description peek at T3's theme before a project edit.
+    themeRouting
+      ? `Asked by name to change what T3 Code's own sidebar thread rows show: \`t3_theme_set\` does that too`
+      : `\`t3_theme_set\` also arranges T3 Code's own sidebar thread rows. Asked by name to change what they show: use it`
+  }, never settings.json, and T3's source only when asked to edit it. Any other sidebar is the project's: edit its files.
+- T3 tools may load late. Try the name once before you call it absent.`,
   `### Visuals and preview
 
 - Answer data with a trend or comparison with a chart and show any visual asked for here: pass an HTML file or inline HTML to \`html_preview\`, then \`html_render\`. A screenshot file or text reply doesn't show it. Never start a server for it. Local images: absolute paths, unresized. Page tools write only on user request. Never use them to show results. An image to post, send or use elsewhere: a \`.png\` file path, never \`html_render\`.

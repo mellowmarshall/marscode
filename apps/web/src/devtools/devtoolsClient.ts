@@ -12,12 +12,11 @@ import {
 } from "@t3tools/client-runtime/state/deviceHubAccess";
 import { buildEnvironmentAuthHeaders } from "@t3tools/client-runtime/state/environmentHttpAuth";
 import type { EnvironmentId } from "@t3tools/contracts";
-import { msg } from "gt-react";
+import { mSource as m, msg } from "gt-react";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import { Atom, AtomRegistry } from "effect/reactivity";
 
-import { m } from "~/i18n/messages";
 import { connectionAtomRuntime } from "../connection/runtime";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { environmentSession } from "../state/session";

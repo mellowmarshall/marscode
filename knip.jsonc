@@ -181,6 +181,16 @@
       // These workspace packages are private to this monorepo.
       "includeEntryExports": true,
     },
+    "packages/client-runtime": {
+      "includeEntryExports": true,
+      // Upstream layout exports consumed only by omitted apps/mobile-nitro; retained to avoid upstream merge conflicts.
+      "ignoreIssues": { "src/state/threadListLayout.ts": ["exports"] },
+    },
+    "packages/shared": {
+      "includeEntryExports": true,
+      // Upstream markdown helper exports consumed only by omitted apps/mobile-nitro; retained to avoid upstream merge conflicts.
+      "ignoreIssues": { "src/markdownLinks.ts": ["exports"] },
+    },
     "packages/effect-acp": {
       "includeEntryExports": true,
       "entry": ["test/fixtures/*.ts"],

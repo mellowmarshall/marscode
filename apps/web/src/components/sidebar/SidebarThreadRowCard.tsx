@@ -119,15 +119,12 @@ export function SidebarThreadRowCard({
                     // With no controls to swap in, the label stays put and hover cannot reflow the title.
                     !hasStatusSlotControls
                       ? undefined
-                      : state.topStatus?.icon === "woke" && lines.statusInSlot && !state.pendingSync
-                        ? "pointer-events-auto"
-                        : cn(
-                            "pointer-events-none group-has-[:focus-visible]/sidebar-status-slot:absolute group-has-[:focus-visible]/sidebar-status-slot:right-0 group-has-[:focus-visible]/sidebar-status-slot:opacity-0 group-any-hover/sidebar-row:absolute group-any-hover/sidebar-row:right-0 group-any-hover/sidebar-row:opacity-0",
-                            // The open menu takes the row's hover, so it holds the label where hover
-                            // put it. A Woke label stays in the layout, or the buttons slide from
-                            // under the pointer.
-                            snoozeMenuOpen && "absolute right-0 opacity-0",
-                          ),
+                      : cn(
+                          "pointer-events-none group-has-[:focus-visible]/sidebar-status-slot:absolute group-has-[:focus-visible]/sidebar-status-slot:right-0 group-has-[:focus-visible]/sidebar-status-slot:opacity-0 group-any-hover/sidebar-row:absolute group-any-hover/sidebar-row:right-0 group-any-hover/sidebar-row:opacity-0",
+                          // The open menu takes the row's hover, so it holds the label where hover
+                          // put it.
+                          snoozeMenuOpen && "absolute right-0 opacity-0",
+                        ),
                     "flex items-center self-center justify-self-end tabular-nums text-secondary-label",
                   )}
                 >
@@ -172,6 +169,7 @@ export function SidebarThreadRowCard({
                         onSnooze={state.handleSnoozePreset}
                         timestampFormat={props.timestampFormat}
                         environmentId={thread.environmentId}
+                        onDismissWoke={state.handleDismissWoke}
                       />
                     ) : null}
                     {props.settlementSupported ? (

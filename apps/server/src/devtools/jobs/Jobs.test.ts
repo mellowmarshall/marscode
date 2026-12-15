@@ -44,11 +44,8 @@ import { HttpServerRequest } from "effect/http";
 
 import * as EnvironmentAuth from "../../auth/EnvironmentAuth.ts";
 import * as SessionStore from "../../auth/SessionStore.ts";
-import { CodexOrchestratorReplayHarness } from "../../orchestration-v2/Adapters/CodexAdapterV2.testkit.ts";
-import {
-  findReplayFixture,
-  runReplayFixture,
-} from "../../orchestration-v2/testkit/ProviderReplayFixtures.ts";
+import { CodexOrchestratorReplayHarness } from "../../orchestration-v2/Adapters/CodexAdapter.testkit.ts";
+import { findReplayFixture, runReplayFixture } from "../../../testkit/ProviderReplayFixtures.ts";
 import { classifyCliError, stripHostGuardBanner } from "../DevtoolsErrors.ts";
 import * as DevtoolsHttp from "../DevtoolsHttp.ts";
 import { GuardGrantBroker } from "../GuardGrantBroker.ts";

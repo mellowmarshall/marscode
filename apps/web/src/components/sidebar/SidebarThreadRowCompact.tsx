@@ -1,10 +1,10 @@
 import { AlarmClockIcon, AlarmClockOffIcon, CheckIcon, Undo2Icon } from "lucide-react";
 import { T, useGT } from "gt-react";
 import { cn } from "~/lib/utils";
+import { projectIconTintClassName } from "../../projectIconColors";
 import { ProjectFavicon } from "../ProjectFavicon";
 import { ThreadHoverCardTrigger } from "../ThreadHoverCard";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
-import { SidebarWokeButton } from "./SidebarThreadRowBadges";
 import {
   DIMMED_PROJECT_ICON_CLASS_NAME,
   JUMP_HINT_SLOT_CLASS_NAME,
@@ -34,7 +34,7 @@ export function SidebarThreadRowCompact({
 }) {
   const gt = useGT();
   const { thread, variant, variantAction } = props;
-  const { topStatus, isWoke, snoozeMenuOpen, showSnoozeButton, jumpHintLabel } = state;
+  const { topStatus, snoozeMenuOpen, showSnoozeButton, jumpHintLabel } = state;
   const sortable = props.sortable;
   const outline = variant === "outline";
   const multiline = variant === "folder-multiline" || outline;
@@ -56,6 +56,11 @@ export function SidebarThreadRowCompact({
   // Outline rows show no time, so the hover controls take their own room instead of covering
   // the traits at the end of the line.
   const controlsTakeRoom = outline && "group-any-hover/sidebar-row:static";
+  // The label only steps aside for a control that takes its place.
+  const hoverControlRenders =
+    variantAction === "unsnooze"
+      ? props.snoozeSupported
+      : props.settlementSupported || (variantAction !== "unsettle" && showSnoozeButton);
   return (
     <li
       data-thread-item={state.threadKey}
@@ -70,6 +75,15 @@ export function SidebarThreadRowCompact({
         // A dragged row sits at the depth the drop gives it.
         (props.dragInGroup ?? outline) && "ps-5",
         outline && "relative",
+        // A thread dragged on its own can land in another group, so it drops its tint.
+        outline &&
+          props.groupTint &&
+          props.dragInGroup == null &&
+          cn(
+            "isolate before:absolute before:inset-x-0 before:-top-px before:bottom-0 before:-z-10",
+            props.lastInGroup && "before:rounded-b-md",
+            projectIconTintClassName(props.groupTint),
+          ),
       )}
     >
       {outline && props.dragInGroup !== false ? (
@@ -174,15 +188,14 @@ export function SidebarThreadRowCompact({
               <span
                 className={cn(
                   "inline-flex justify-end tabular-nums text-secondary-label transition-opacity",
-                  !isWoke && "group-any-hover/sidebar-row:opacity-0",
+                  hoverControlRenders && "group-any-hover/sidebar-row:opacity-0",
                   // Snooze and Settle are wider than the time, so they take its place instead of
                   // covering the title. Hidden, it must not take their clicks.
-                  ((variantAction === "settle" && showSnoozeButton) || outline) &&
-                    !isWoke &&
+                  hoverControlRenders &&
+                    ((variantAction === "settle" && showSnoozeButton) || outline) &&
                     "group-any-hover/sidebar-row:pointer-events-none group-any-hover/sidebar-row:absolute group-any-hover/sidebar-row:right-0",
                   // The open menu takes the row's hover, so it holds the label where hover put it.
-                  // A Woke label stays in the layout, or the buttons slide from under the pointer.
-                  snoozeMenuOpen && !isWoke && "pointer-events-none absolute right-0 opacity-0",
+                  snoozeMenuOpen && "pointer-events-none absolute right-0 opacity-0",
                 )}
               >
                 {state.pendingSync ? (
@@ -195,14 +208,7 @@ export function SidebarThreadRowCompact({
                     <AlarmClockIcon aria-hidden className="size-3" />
                     {props.snoozeWakeLabelText}
                   </span>
-                ) : (inFolder ? isWokeStatus : isWoke) ? (
-                  <SidebarWokeButton
-                    className="text-xs text-warning-foreground"
-                    iconClassName="size-3"
-                    label={<T context="thread status: woke from snooze">Woke</T>}
-                    onClick={state.handleAcknowledgeWokeClick}
-                  />
-                ) : inFolder && topStatus ? (
+                ) : (inFolder || isWokeStatus) && topStatus ? (
                   // Folder rows have no status line, so the status takes the time slot.
                   // Outline rows keep the room for the title and show the icon alone.
                   // Kept bounded so a status label can never crush the flex-1 thread title.
@@ -227,25 +233,17 @@ export function SidebarThreadRowCompact({
                   </span>
                 )}
               </span>
-              {variantAction === "unsnooze" ? (
-                !props.snoozeSupported ? null : (
-                  <button
-                    type="button"
-                    aria-label={gt`Wake thread now`}
-                    onClick={state.handleUnsnoozeClick}
-                    onPointerDown={state.handleActionPointerDown}
-                    className={cn(
-                      HOVER_CONTROL_CLASS_NAME,
-                      isWoke && "group-any-hover/sidebar-row:static",
-                      controlsTakeRoom,
-                    )}
-                  >
-                    <AlarmClockOffIcon className="mb-px size-3" />
-                  </button>
-                )
-              ) : !props.settlementSupported &&
-                (variantAction === "unsettle" || !showSnoozeButton) ? null : variantAction ===
-                "unsettle" ? (
+              {!hoverControlRenders ? null : variantAction === "unsnooze" ? (
+                <button
+                  type="button"
+                  aria-label={gt`Wake thread now`}
+                  onClick={state.handleUnsnoozeClick}
+                  onPointerDown={state.handleActionPointerDown}
+                  className={cn(HOVER_CONTROL_CLASS_NAME, controlsTakeRoom)}
+                >
+                  <AlarmClockOffIcon className="mb-px size-3" />
+                </button>
+              ) : variantAction === "unsettle" ? (
                 <SharedTooltipTrigger
                   side="right"
                   render={
@@ -254,11 +252,7 @@ export function SidebarThreadRowCompact({
                       aria-label={gt`Un-settle thread`}
                       onClick={state.handleUnsettleClick}
                       onPointerDown={state.handleActionPointerDown}
-                      className={cn(
-                        HOVER_CONTROL_CLASS_NAME,
-                        isWoke && "group-any-hover/sidebar-row:static",
-                        controlsTakeRoom,
-                      )}
+                      className={cn(HOVER_CONTROL_CLASS_NAME, controlsTakeRoom)}
                     />
                   }
                   label={
@@ -273,7 +267,7 @@ export function SidebarThreadRowCompact({
                 <span
                   className={cn(
                     "pointer-events-none absolute inset-y-0 right-0 -mr-2 flex items-stretch self-stretch opacity-0 transition-opacity has-[:focus-visible]:pointer-events-auto has-[:focus-visible]:opacity-100 group-any-hover/sidebar-row:pointer-events-auto group-any-hover/sidebar-row:opacity-100",
-                    (isWoke || showSnoozeButton) && "group-any-hover/sidebar-row:static",
+                    showSnoozeButton && "group-any-hover/sidebar-row:static",
                     controlsTakeRoom,
                     showSnoozeButton && "has-[:focus-visible]:static",
                     snoozeMenuOpen && "pointer-events-auto static opacity-100",
@@ -286,6 +280,7 @@ export function SidebarThreadRowCompact({
                       onSnooze={state.handleSnoozePreset}
                       timestampFormat={props.timestampFormat}
                       environmentId={thread.environmentId}
+                      onDismissWoke={state.handleDismissWoke}
                     />
                   ) : null}
                   {props.settlementSupported ? (

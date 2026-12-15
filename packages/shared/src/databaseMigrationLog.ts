@@ -10,6 +10,7 @@ export interface DatabaseMigrationProgress {
   readonly current: number | null;
   readonly total: number | null;
   readonly migration: string | null;
+  readonly long?: boolean;
 }
 
 export type DatabaseMigrationLogState =
@@ -17,8 +18,15 @@ export type DatabaseMigrationLogState =
   | { readonly state: "running"; readonly progress: DatabaseMigrationProgress }
   | { readonly state: "finished" };
 
+const LONG_STEP_SUFFIX = ", long step";
+
+export function formatDatabaseMigrationProgress(progress: MigrationCounts): string {
+  const suffix = progress.long ? LONG_STEP_SUFFIX : "";
+  return `${DATABASE_MIGRATION_PROGRESS_MESSAGE} (${progress.current} of ${progress.total}${suffix})`;
+}
+
 const PROGRESS_COUNT_PATTERNS = [
-  /^Upgrading database \((\d+) of (\d+)\)/,
+  /^Upgrading database \((\d+) of (\d+)(, long step)?\)/,
   /progress="(\d+)\s+of\s+(\d+)"/,
   /progress=(\d+)\s+of\s+(\d+)/,
   /"progress"\s*:\s*"(\d+)\s+of\s+(\d+)"/,
@@ -33,6 +41,7 @@ const MIGRATION_NAME_PATTERNS = [
 function extractMigrationProgress(line: string): DatabaseMigrationProgress {
   let current: number | null = null;
   let total: number | null = null;
+  let long = false;
   for (const pattern of PROGRESS_COUNT_PATTERNS) {
     const match = pattern.exec(line);
     if (!match) continue;
@@ -46,6 +55,7 @@ function extractMigrationProgress(line: string): DatabaseMigrationProgress {
     ) {
       current = parsedCurrent;
       total = parsedTotal;
+      long = match[3] === LONG_STEP_SUFFIX;
       break;
     }
   }
@@ -59,7 +69,7 @@ function extractMigrationProgress(line: string): DatabaseMigrationProgress {
     }
   }
 
-  return { current, total, migration };
+  return { current, total, migration, ...(long ? { long: true } : {}) };
 }
 
 export function parseDatabaseMigrationStatus(output: string): DatabaseMigrationLogState {
@@ -105,6 +115,8 @@ export function databaseMigrationProgress(
   ) {
     return null;
   }
-  const { current, total } = status.progress;
-  return current === null || total === null ? previous : { current, total };
+  const { current, total, long } = status.progress;
+  return current === null || total === null
+    ? previous
+    : { current, total, ...(long ? { long: true } : {}) };
 }

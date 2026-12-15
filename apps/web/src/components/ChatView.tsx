@@ -1,6 +1,5 @@
-import { m } from "../i18n/messages";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
-import { useGT, useMessages, plural, part as gtPart } from "gt-react";
+import { msg, useGT, useMessages, plural, part as gtPart } from "gt-react";
 import { ChildThreadApprovals } from "./chat/ChildThreadApprovals";
 import {
   draftRuntimeModeLimitsInstance,
@@ -1878,7 +1877,7 @@ export default function ChatView(props: ChatViewProps) {
       toastManager.add({
         type: "error",
         title: gt`Could not download ${{ name: attachment.name }}`,
-        description: thrownErrorMessage(error, m) ?? gt`The attachment is unavailable.`,
+        description: thrownErrorMessage(error, messages) ?? gt`The attachment is unavailable.`,
       });
     }
   };
@@ -2048,6 +2047,11 @@ export default function ChatView(props: ChatViewProps) {
     ),
     refresh: useEnvironmentQueryRefresh(gitStatusAtom).refresh,
   };
+  // A checkout, reset or pull changes files without a workspace mutation, so Files also keys on
+  // Git's HEAD commit, or on its branch from a server that does not send the commit.
+  const filesHead = gitStatusQuery.data?.headSha ?? gitStatusQuery.data?.refName ?? null;
+  const filesMutationId =
+    filesHead === null ? workspaceMutationId : `${workspaceMutationId ?? ""}:${filesHead}`;
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const backgroundThread = use(BackgroundThreadContext);
   const ownerDocument = view.document;
@@ -2249,7 +2253,7 @@ export default function ChatView(props: ChatViewProps) {
       const error = squashAtomCommandFailure(result);
       setThreadError(
         activeThread.id,
-        thrownErrorMessage(error, m) ?? gt`Failed to interrupt the current turn.`,
+        thrownErrorMessage(error, messages) ?? gt`Failed to interrupt the current turn.`,
       );
     }
   };
@@ -2475,6 +2479,7 @@ export default function ChatView(props: ChatViewProps) {
   useProactivePanels({
     threadRef: isServerThread && !embedded ? activeThreadRef : null,
     enabled: settings.proactivePanelsEnabled && !shouldUsePlanSidebarSheet && !embedded,
+    poppedOut,
     settingsHydrated: clientSettingsHydrated,
     threadDetailLoading,
     runningTurnId: activeRunningTurnId,
@@ -3691,7 +3696,7 @@ export default function ChatView(props: ChatViewProps) {
         toastManager.add({
           type: "error",
           title: gt`Unable to add to chat`,
-          description: thrownErrorMessage(error, m) ?? gt`The attachment is unavailable.`,
+          description: thrownErrorMessage(error, messages) ?? gt`The attachment is unavailable.`,
         });
       })
       .finally(() => pendingDraftWork.end(draftKey));
@@ -3918,7 +3923,7 @@ export default function ChatView(props: ChatViewProps) {
       composerDraftTarget={composerDraftTarget}
       keybindings={keybindings}
       previewScripts={activeProject ? activeProjectScripts : undefined}
-      workspaceMutationId={workspaceMutationId}
+      workspaceMutationId={filesMutationId}
       workspaceRevision={workspaceRevision.revision}
       getShortcutContext={getShortcutContextStable}
       onSendAnnotation={sendPreviewAnnotationStable}
@@ -4781,7 +4786,14 @@ export default function ChatView(props: ChatViewProps) {
           onOpenInMainView={openSurfaceInMainView}
           onRenameDevice={(surfaceId, title) => {
             if (activeThreadRef)
-              useRightPanelStore.getState().renameDevice(activeThreadRef, surfaceId, title);
+              useRightPanelStore
+                .getState()
+                .renameDevice(
+                  activeThreadRef,
+                  surfaceId,
+                  title,
+                  messages(msg({ context: "a simulator or emulator" })`Device`),
+                );
           }}
           onCloseOtherSurfaces={closeOtherRightPanelSurfacesStable}
           onCloseSurfacesToRight={closeRightPanelSurfacesToRightStable}

@@ -10,7 +10,7 @@ import {
   type AtomCommandResult,
 } from "@t3tools/client-runtime/state/runtime";
 import { vendorCliInstallCommand } from "@t3tools/shared/vendorCliInstall";
-import { T, useGT } from "gt-react";
+import { T, useGT, useMessages } from "gt-react";
 import { useState } from "react";
 
 import { isFirstClassAgentDriver } from "../../onboarding/welcomePage.logic";
@@ -78,6 +78,7 @@ export function StepBody({
   readonly setup: WelcomeSetup;
   readonly onOpenTerminal: () => void;
 }) {
+  const m = useMessages();
   const gt = useGT();
   const instanceId = provider.instanceId;
   const name = agentName(provider);
@@ -100,7 +101,7 @@ export function StepBody({
     setPending(false);
     if (result._tag === "Success") return true;
     if (!isAtomCommandInterrupted(result)) {
-      setError(commandFailureMessage(result) ?? gt`Could not sign in. Try again.`);
+      setError(commandFailureMessage(result, m) ?? gt`Could not sign in. Try again.`);
     }
     return false;
   };

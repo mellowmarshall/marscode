@@ -7,9 +7,9 @@ import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as DatabaseMigrationProgress from "./DatabaseMigrationProgress.ts";
 import {
-  DATABASE_MIGRATION_PROGRESS_MESSAGE,
   DATABASE_MIGRATIONS_FINISHED_MESSAGE,
   DATABASE_MIGRATIONS_STARTED_MESSAGE,
+  formatDatabaseMigrationProgress,
 } from "@t3tools/shared/databaseMigrationLog";
 import {
   reconciledV2PreviewHistory,
@@ -162,6 +162,12 @@ import Migration0143 from "./Migrations/143_ActiveShellIndexDelegatedFrom.ts";
 import Migration0144 from "./Migrations/144_TurnItemFoldPlanningIndexes.ts";
 import Migration0145 from "./Migrations/145_LimitRecoveryWakeIndex.ts";
 import Migration0146 from "./Migrations/146_PendingHandoffIndex.ts";
+import Migration0147 from "./Migrations/147_ThreadWorktreeLookupIndex.ts";
+import Migration0148 from "./Migrations/148_IssueThreadIndex.ts";
+import Migration0149 from "./Migrations/149_ScheduledTaskSendMode.ts";
+import Migration0150 from "./Migrations/150_SubagentResultTransferIndex.ts";
+import Migration0151 from "./Migrations/151_EffectOutboxPruneIndex.ts";
+import Migration0152 from "./Migrations/152_WorkflowStepThreadIndex.ts";
 
 const migrationEntries = [
   [1, "OrchestrationEvents", Migration0001],
@@ -311,9 +317,21 @@ const migrationEntries = [
   [144, "TurnItemFoldPlanningIndexes", Migration0144],
   [145, "LimitRecoveryWakeIndex", Migration0145],
   [146, "PendingHandoffIndex", Migration0146],
+  [147, "ThreadWorktreeLookupIndex", Migration0147],
+  [148, "IssueThreadIndex", Migration0148],
+  [149, "ScheduledTaskSendMode", Migration0149],
+  [150, "SubagentResultTransferIndex", Migration0150],
+  [151, "EffectOutboxPruneIndex", Migration0151],
+  [152, "WorkflowStepThreadIndex", Migration0152],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);
+
+// Each of these scans or rewrites every turn item, event, or message: 144 took 38s on a 10 GB
+// database while the rest took milliseconds. Startup screens warn before these, so tag new ones.
+const LONG_MIGRATION_IDS: ReadonlySet<number> = new Set([
+  60, 62, 64, 66, 68, 69, 72, 73, 81, 82, 85, 86, 88, 92, 94, 95, 99, 136, 139, 140, 144,
+]);
 
 const makeMigrationLoader = (throughId?: number) =>
   Migrator.fromRecord(
@@ -405,10 +423,20 @@ export const AUTH_SCHEMA_MIGRATION_ID = 91;
 // Closing a writer can checkpoint a WAL left by a crashed server, even without a single write.
 export const checkDatabaseFile = Effect.fn("checkDatabaseFile")(function* (
   filename: string,
-  options?: { readonly writerWorker: boolean },
+  options?: {
+    readonly writerWorker?: boolean;
+    readonly sqliteClientLayer?: typeof NodeSqliteClient.layer;
+  },
 ) {
+  const clientLayer = options?.sqliteClientLayer ?? NodeSqliteClient.layer;
   yield* checkMigrations().pipe(
-    Effect.provide(NodeSqliteClient.layer({ ...options, filename, readonly: true })),
+    Effect.provide(
+      clientLayer({
+        ...(options?.writerWorker === undefined ? {} : { writerWorker: options.writerWorker }),
+        filename,
+        readonly: true,
+      }),
+    ),
   );
 });
 
@@ -459,13 +487,16 @@ export const runMigrations = Effect.fn("runMigrations")(function* ({
   const executedMigrations: Array<readonly [id: number, name: string]> = [...previewMigrations];
   yield* Effect.gen(function* () {
     for (const [index, [id, name]] of pending.entries()) {
+      const step = {
+        current: index + 1,
+        total: pending.length,
+        ...(LONG_MIGRATION_IDS.has(id) ? { long: true } : {}),
+      };
       if (Option.isSome(progress)) {
-        yield* Ref.set(progress.value.current, { current: index + 1, total: pending.length });
+        yield* Ref.set(progress.value.current, step);
       }
       if (latestRecordedId > 0) {
-        yield* Effect.log(
-          `${DATABASE_MIGRATION_PROGRESS_MESSAGE} (${index + 1} of ${pending.length})`,
-        ).pipe(
+        yield* Effect.log(formatDatabaseMigrationProgress(step)).pipe(
           Effect.annotateLogs({
             migration: `${id}_${name}`,
             progress: `${index + 1} of ${pending.length}`,

@@ -9,9 +9,7 @@ import {
 } from "@t3tools/contracts";
 import { cliReleaseChannelOf } from "@t3tools/shared/cliRelease";
 import { compareSemverVersions } from "@t3tools/shared/semver";
-import { msg } from "gt-react-native";
-
-import { m } from "../../i18n/messages";
+import { getMessages, msg } from "gt-react-native";
 
 export function canMaintainEnvironment(session: AuthSessionState | null, connected: boolean) {
   return (
@@ -54,7 +52,9 @@ export async function findEnvironmentUpdate(
 ) {
   if (server.capabilities.releaseFeedLookup !== true) {
     throw new Error(
-      m(msg("This server cannot check its update feed. Update T3 Code on that machine.")),
+      (await getMessages())(
+        msg("This server cannot check its update feed. Update T3 Code on that machine."),
+      ),
     );
   }
   const channel = cliReleaseChannelOf(server.serverVersion);
@@ -62,6 +62,7 @@ export async function findEnvironmentUpdate(
     channel === "preview"
       ? null
       : await readFeedRelease(channel === "nightly" ? "nightly" : "latest");
-  if (release === null) throw new Error(m(msg`No ${{ channel }} release was found.`));
+  if (release === null)
+    throw new Error((await getMessages())(msg`No ${{ channel }} release was found.`));
   return compareSemverVersions(release.version, server.serverVersion) > 0 ? release.version : null;
 }

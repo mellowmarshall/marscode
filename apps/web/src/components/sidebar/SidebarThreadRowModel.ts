@@ -3,6 +3,7 @@ import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import type {
   ContextMenuSource,
   EnvironmentMachineKind,
+  ProjectIconColor,
   ScopedThreadRef,
 } from "@t3tools/contracts";
 import type { TimestampFormat } from "@t3tools/contracts/settings";
@@ -47,6 +48,8 @@ export type SidebarThreadRowProps = {
   dragInGroup?: boolean | null | undefined;
   /** Outline rows: the open thread is in this group. */
   activeGroup?: boolean | undefined;
+  /** Outline rows: the group's color, drawn behind the row. */
+  groupTint?: ProjectIconColor | undefined;
   layout: SidebarRowLayout;
   navigationParent?: string | undefined;
   /** Read by the list motion, which fades a row that moves into or out of Working. */
@@ -144,6 +147,18 @@ export function resolveSidebarTopStatus(params: {
       className: "text-indigo-600 dark:text-indigo-300",
     };
   }
+  if (status === "action") {
+    return {
+      label: resolve(
+        msg({
+          context:
+            "thread status: the agent waits until the user does something outside the thread",
+        })`Needs you`,
+      ),
+      icon: "action",
+      className: "text-indigo-600 dark:text-indigo-300",
+    };
+  }
   if (status === "request") {
     return {
       label: resolve(msg({ context: "thread status: guest request" })`Request`),
@@ -212,7 +227,7 @@ export function resolveSidebarTopStatus(params: {
     return {
       label: resolve(msg({ context: "thread status: woke from snooze" })`Woke`),
       icon: "woke",
-      className: "text-warning-foreground",
+      className: "text-info-foreground",
     };
   }
   if (isUnread) {

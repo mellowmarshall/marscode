@@ -1,5 +1,5 @@
 import type { ThreadPendingApprovalOption } from "@t3tools/client-runtime/state/thread-requests";
-import { RuntimeRequestId } from "@t3tools/contracts";
+import { EnvironmentId, RuntimeRequestId } from "@t3tools/contracts";
 import type { ContextType } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 
@@ -47,6 +47,7 @@ describe("ComposerPendingApprovalActions deploy buttons", () => {
     const requestId = RuntimeRequestId.make("devtools:guard:req-deploy-browser");
     await using screen = await render(
       <ComposerPendingApprovalActions
+        environmentId={EnvironmentId.make("env-1")}
         presentation="composer"
         requestId={requestId}
         isResponding={false}

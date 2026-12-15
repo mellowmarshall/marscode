@@ -242,6 +242,7 @@ export function ServerApprovalCoordinator(props: ServerApprovalCoordinatorProps)
         ) : null}
         <PendingApprovalCard
           key={current.approval.requestId}
+          environmentId={current.thread.environmentId}
           canOperateThread={canRespond}
           approval={current.approval}
           respondingApprovalId={respondingId}

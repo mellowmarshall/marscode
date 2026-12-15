@@ -1,8 +1,7 @@
 /** React hooks for MRP run discovery and one run's live metric stream with pause buffering. */
-import { msg } from "gt-react";
+import { mSource as m, msg } from "gt-react";
 import { useEffect, useRef, useState } from "react";
 
-import { m } from "~/i18n/messages";
 import type { DevtoolsFetchResult } from "../../devtools/devtoolsClient";
 import { appendCapped } from "./mrpChartMath";
 import type { MrpClient } from "./mrpClient";

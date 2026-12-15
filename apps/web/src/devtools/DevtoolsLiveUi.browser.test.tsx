@@ -928,6 +928,7 @@ describe("Devtools live browser UI", () => {
     await using _approvalScreen = await render(
       <TooltipProvider delay={0}>
         <ComposerPendingApprovalActions
+          environmentId={EnvironmentId.make("env-1")}
           presentation="inline"
           requestId={"devtools:dep:devtools:abc123" as never}
           isResponding={false}

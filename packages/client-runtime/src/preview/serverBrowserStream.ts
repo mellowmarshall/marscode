@@ -6,7 +6,7 @@ import {
   type PreviewStreamHostSetup,
   type PreviewViewportSetting,
 } from "@t3tools/contracts";
-import { mFallback, msg } from "gt-i18n";
+import { mSource, msg } from "gt-i18n";
 import type { M } from "gt-i18n";
 import { decodeHostSetup, dispatchPreviewStreamServerMessage } from "./serverBrowserStreamWire.ts";
 
@@ -34,7 +34,7 @@ export interface PreviewStreamControl {
 
 export const previewStreamControlLabel = (
   control: PreviewStreamControl | null,
-  resolve: M = mFallback,
+  resolve: M = mSource,
 ): string =>
   !control
     ? resolve(msg("Connecting..."))
@@ -462,7 +462,7 @@ export function createPreviewFramePainter(
 
 export const previewStreamHostSetupMessage = (
   setup: PreviewStreamHostSetup,
-  resolve: M = mFallback,
+  resolve: M = mSource,
 ) =>
   setup.need === "sandbox"
     ? resolve(

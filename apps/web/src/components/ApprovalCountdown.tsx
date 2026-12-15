@@ -1,7 +1,7 @@
-import { msg, useMessages } from "gt-react";
+import { mSource as m, msg, useMessages } from "gt-react";
 
 import { useNowSecond } from "../hooks/useNowSecond";
-import { m, type MessageResolver } from "../i18n/messages";
+import type { MessageResolver } from "../i18n/messages";
 import { cn } from "../lib/utils";
 
 interface FormattedApprovalCountdown {

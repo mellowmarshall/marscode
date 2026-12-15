@@ -1,4 +1,6 @@
-import * as NodeOS from "node:os";
+import { HostSystemProbes, type HostCpuSample } from "./HostSystemProbes.ts";
+
+export { HostSystemProbes };
 import type {
   HostPressure,
   HostPressureAgent,
@@ -57,8 +59,8 @@ export class HostResources extends Context.Service<
   }
 >()("t3/resourceTelemetry/HostResources") {}
 
-function readCpu() {
-  const cpus = NodeOS.cpus();
+function readCpu(getCpus: () => ReadonlyArray<HostCpuSample>) {
+  const cpus = getCpus();
   const cpu = cpus.reduce(
     (sum, { times }) => ({
       idle: sum.idle + times.idle,
@@ -88,6 +90,7 @@ const make = Effect.fn("makeHostResources")(function* () {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const agentScope = yield* AgentScope.AgentScope;
   const nativeTelemetry = yield* NativeTelemetryClient.NativeTelemetryClient;
+  const probes = yield* HostSystemProbes;
   const levels = yield* Ref.make(CALM);
   const severeSince = yield* Ref.make<HostPressureSevereSince>({});
   const macWarning = yield* Ref.make<{ since: number; lastSeen: number; critical: boolean } | null>(
@@ -136,7 +139,8 @@ const make = Effect.fn("makeHostResources")(function* () {
           )
         : null;
     const cpu =
-      (allowedCpus ? pinnedCpu(yield* readFile("/proc/stat"), allowedCpus) : null) ?? readCpu();
+      (allowedCpus ? pinnedCpu(yield* readFile("/proc/stat"), allowedCpus) : null) ??
+      readCpu(probes.cpus);
     const ancestors = new Map<string, CpuLimit>();
     if (cgroup !== null && options?.ancestors) {
       for (
@@ -190,7 +194,7 @@ const make = Effect.fn("makeHostResources")(function* () {
     // Windows reports a zero load average, which would read as calm.
     const loadPerCpu =
       cpuSome === null && platform !== "win32"
-        ? NodeOS.loadavg()[0]! / Math.max(1, NodeOS.availableParallelism())
+        ? probes.loadavg()[0]! / Math.max(1, probes.availableParallelism())
         : null;
     const previous = yield* Ref.get(levels);
     // Host PSI also counts tasks a cgroup outside T3 holds back at its own cpu.max, so a level it
@@ -204,7 +208,7 @@ const make = Effect.fn("makeHostResources")(function* () {
     let hostCpu =
       loadPerCpu !== null
         ? {
-            ...readCpu(),
+            ...readCpu(probes.cpus),
             quota: null,
             usage: null,
             ancestors: new Map<string, CpuLimit>(),
@@ -397,9 +401,9 @@ const make = Effect.fn("makeHostResources")(function* () {
       cpuUtilization = idle === null ? null : Math.min(1, Math.max(0, 1 - idle / capacity));
     }
 
-    let totalMemoryBytes = NodeOS.totalmem();
+    let totalMemoryBytes = probes.totalmem();
     // On Windows libuv returns GlobalMemoryStatusEx.ullAvailPhys, including standby memory.
-    let availableMemoryBytes = NodeOS.freemem();
+    let availableMemoryBytes = probes.freemem();
     if (platform === "linux") {
       const meminfo = yield* readFile("/proc/meminfo");
       const available = /^MemAvailable:\s+(\d+)\s+kB$/m.exec(meminfo)?.[1];

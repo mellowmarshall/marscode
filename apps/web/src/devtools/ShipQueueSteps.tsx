@@ -2,9 +2,8 @@
  * Pipeline step derivation for ship-queue jobs.
  * Keeps rendered step progression monotonic across CI, holds, resumes, merges, and post-merge deploys.
  */
-import { msg } from "gt-react";
+import { mSource as m, msg } from "gt-react";
 
-import { m } from "~/i18n/messages";
 import type { ShipQueueJob } from "./devtoolsShipQueueTypes";
 import { buildSafePrUrl, exitNum } from "./shipQueueJobDisplay";
 import { shipJobCiHost } from "./shipQueueJobFacts";

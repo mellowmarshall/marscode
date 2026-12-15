@@ -61,9 +61,7 @@ function upsertEntity<T extends { readonly id: unknown }>(
 ): ReadonlyArray<T> {
   const index = items.findIndex((candidate) => candidate.id === item.id);
   if (index === -1) return [...items, item];
-  const next = [...items];
-  next[index] = item;
-  return next;
+  return replaceProjectionArrayItem(items, index, item);
 }
 
 // The server's reasoning preview is the settled text with whitespace collapsed, cut with `…`.

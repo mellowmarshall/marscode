@@ -59,6 +59,7 @@ export class GitHubApiRateLimitError extends Schema.TaggedError<GitHubApiRateLim
     host: Schema.String,
     operation: Schema.String,
     retryAt: Schema.optionalKey(Schema.Finite),
+    resource: Schema.optionalKey(Schema.String),
   },
 ) {
   override get message(): string {
@@ -167,7 +168,7 @@ export type GitHubAnswer<A> = {
       /** GitHub left part of the answer out as not found or forbidden for this credential. */
       readonly withheld?: boolean;
     }
-  | { readonly _tag: "RateLimited" | "Unauthorized" | "NotFound" }
+  | { readonly _tag: "RateLimited" | "SecondaryRateLimited" | "Unauthorized" | "NotFound" }
   | { readonly _tag: "Failed"; readonly messages?: ReadonlyArray<string> | undefined }
 );
 
@@ -339,8 +340,6 @@ export const make = Effect.gen(function* () {
       "github.operation": input.operation,
     });
     const scope = yield* SourceControlRateLimit.CredentialScope;
-    // A refusal pauses the whole host, whichever quota it spent: the key PullRequestService
-    // records its own backoff under.
     const key = { provider: SourceControlProviderKind.make("github"), host };
 
     // Settlement annotates the request span with status and rate-limit attributes.
@@ -349,7 +348,7 @@ export const make = Effect.gen(function* () {
       answer: GitHubAnswer<A>,
       held: ChosenCredential,
     ) {
-      yield* quota.observe(host, answer.headers);
+      const exhausted = yield* quota.observe(host, answer.headers);
       yield* Effect.annotateCurrentSpan({
         ...(answer.status === undefined ? {} : { "http.response.status_code": answer.status }),
         ...GitHubRateLimit.rateLimitAttributes(answer.headers),
@@ -358,18 +357,22 @@ export const make = Effect.gen(function* () {
         case "Ok":
           yield* limits.recordSuccess({ ...key, lease });
           return answer.value;
+        case "SecondaryRateLimited":
         case "RateLimited": {
           const retryAt = GitHubRateLimit.retryAtFrom(
             answer.headers,
             yield* Clock.currentTimeMillis,
           );
-          yield* limits.recordRateLimit({ ...key, lease, retryAt });
+          // Only a confirmed primary limit is fully enforced by quota.admit.
+          const primary = answer._tag === "RateLimited" && exhausted === input.resource;
+          if (!primary) yield* limits.recordRateLimit({ ...key, lease, retryAt });
           yield* Effect.annotateCurrentSpan({
             "github.rate_limited": true,
             ...(retryAt === undefined ? {} : { "github.retry_at": retryAt }),
           });
           return yield* new GitHubApiRateLimitError({
             ...context,
+            ...(primary ? { resource: input.resource } : {}),
             ...(retryAt === undefined ? {} : { retryAt }),
           });
         }

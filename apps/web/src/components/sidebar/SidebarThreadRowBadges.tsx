@@ -1,11 +1,5 @@
-import {
-  AlarmClockIcon,
-  BotIcon,
-  GitBranchIcon,
-  PinIcon,
-  PinOffIcon,
-  SquarePenIcon,
-} from "lucide-react";
+import type { ThreadListStatus } from "@t3tools/client-runtime/state/thread-status";
+import { BotIcon, GitBranchIcon, PinIcon, PinOffIcon, SquarePenIcon } from "lucide-react";
 import { T, useGT, plural, part, n } from "gt-react";
 import type { MouseEvent as ReactMouseEvent, ReactNode } from "react";
 import { observeVisibleAnimation } from "~/lib/visibleAnimation";
@@ -23,6 +17,7 @@ import { InlineButton } from "../ui/button";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import {
   draftPenClassName,
+  type SidebarTopStatus,
   ThreadJobProgressLeaf,
   ThreadRenameInput,
   TopStatusIcon,
@@ -80,7 +75,11 @@ export function SidebarRowTitle({
                 "truncate group-focus-within/sidebar-row:text-foreground group-hover/sidebar-row:text-foreground",
                 shouldRecede
                   ? "text-secondary-label"
-                  : props.isActive || isWoke || status === "input" || status === "request"
+                  : props.isActive ||
+                      isWoke ||
+                      status === "input" ||
+                      status === "action" ||
+                      status === "request"
                     ? "text-foreground"
                     : isUnread
                       ? "text-muted-foreground"
@@ -257,36 +256,31 @@ export function SidebarIssueBadge({ props, state }: RowParts) {
   );
 }
 
-export function SidebarWokeButton(props: {
-  className: string;
-  iconClassName: string;
-  label: ReactNode;
-  onClick: (event: ReactMouseEvent) => void;
+export function ThreadTopStatusLabel(props: {
+  topStatus: SidebarTopStatus;
+  status: ThreadListStatus;
+  thread: Pick<SidebarThreadSummary, "environmentId" | "latestRun" | "runtime">;
 }) {
-  const gt = useGT();
+  const { topStatus, status, thread } = props;
+  const durationStart =
+    status === "preparing" || status === "working"
+      ? resolveWorkingStartedAt(thread)
+      : status === "waiting"
+        ? (thread.latestRun?.completedAt ?? null)
+        : null;
   return (
-    <SharedTooltipTrigger
-      holdPositionOnExit
-      render={
-        <button
-          type="button"
-          aria-label={gt`Dismiss Woke notification`}
-          onClick={props.onClick}
-          className={cn(
-            "inline-flex cursor-pointer items-center gap-1 rounded-sm font-medium outline-none hover:underline focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-            props.className,
-          )}
-        >
-          <AlarmClockIcon aria-hidden className={cn("shrink-0", props.iconClassName)} />
-          <span role="status">{props.label}</span>
-        </button>
-      }
-      label={
-        <>
-          <T>Dismiss Woke notification</T>
-        </>
-      }
-    />
+    <span className={cn("inline-flex items-center gap-1 font-medium", topStatus.className)}>
+      <TopStatusIcon icon={topStatus.icon} className="size-3.5" />
+      {/* Not a live region: a collapsed sidebar is inert, so
+          BackgroundThreadAnnouncer and the open thread's
+          timeline speak status changes instead. */}
+      {topStatus.label}
+      {durationStart !== null ? (
+        <span aria-hidden>
+          <WorkingDuration environmentId={thread.environmentId} startedAt={durationStart} />
+        </span>
+      ) : null}
+    </span>
   );
 }
 
@@ -296,16 +290,6 @@ export function SidebarRowStatusNode({ props, state }: RowParts) {
   const { topStatus, jobStatus, status } = state;
   if (state.pendingSync) return <PendingSyncLabel />;
   if (topStatus === null) return null;
-  if (topStatus.icon === "woke") {
-    return (
-      <SidebarWokeButton
-        className={topStatus.className}
-        iconClassName="size-4"
-        label={topStatus.label}
-        onClick={state.handleAcknowledgeWokeClick}
-      />
-    );
-  }
   const startedAt =
     topStatus.icon === "shipping" || topStatus.icon === "deploying" || topStatus.icon === "job"
       ? (jobStatus?.startedAt ?? resolveWorkingStartedAt(thread))
@@ -316,7 +300,7 @@ export function SidebarRowStatusNode({ props, state }: RowParts) {
           : undefined;
   return (
     <span className={cn("inline-flex min-w-0 items-center gap-1 font-medium", topStatus.className)}>
-      <TopStatusIcon icon={topStatus.icon} className="size-4" />
+      <TopStatusIcon icon={topStatus.icon} className="size-3.5" />
       {/* Not a live region: a collapsed sidebar is inert, so
           BackgroundThreadAnnouncer and the open thread's
           timeline speak status changes instead. */}

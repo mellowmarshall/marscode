@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId, ServerProvider } from "@t3tools/contracts";
 import { Link, useNavigate } from "@tanstack/react-router";
-import { msg, T, useGT, Var } from "gt-react";
+import { mSource as m, msg, T, useGT, Var } from "gt-react";
 import {
   ArrowUpRightIcon,
   BarChart3Icon,
@@ -13,7 +13,6 @@ import {
   Trash2Icon,
 } from "lucide-react";
 
-import { m } from "~/i18n/messages";
 import {
   SettingResetButton,
   SettingsPageContainer,

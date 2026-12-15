@@ -2,9 +2,7 @@
  * Wire types for DevDeck `/api/snapshot` + SSE panels, Playbook declaration, and merged fleet hosts.
  */
 import type { SVGProps } from "react";
-import { msg } from "gt-react";
-
-import { m } from "~/i18n/messages";
+import { mSource as m, msg } from "gt-react";
 
 export interface DevdeckMemInfo {
   readonly used?: number;

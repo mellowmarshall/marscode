@@ -1,8 +1,8 @@
 /** Human labels, unit-aware formatting, improvement direction, and series colors for MRP metric keys. */
 import { formatPercent } from "@t3tools/shared/usageFormat";
-import { msg, type Msg } from "gt-react";
+import { mSource as m, msg, type Msg } from "gt-react";
 
-import { m, type MessageResolver } from "../../i18n/messages";
+import type { MessageResolver } from "../../i18n/messages";
 import { formatMetricValue, formatStep } from "./mrpChartMath";
 
 type MetricUnit = "plain" | "rate" | "share" | "gigabytes" | "count";
