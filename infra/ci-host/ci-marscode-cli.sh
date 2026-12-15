@@ -4,12 +4,11 @@
 # post-merge sync uses locally: ~/.local/lib/marscode-tools/<name> points at an
 # atomic release directory, and ~/.local/bin/<name> runs it with the host's node.
 #
-# It never replaces a ~/.local/bin/<name> that a MarsCode installer did not write (another
-# install's link or file) unless the new CLI passes its flag-parity check, the same rule as
-# scripts/ship/marscode-sync-parity.ts: runlog must print its --ci-suite begin and end lines;
-# playbook has no parity with the original (it lacks subcommands the original's callers use),
-# so it never replaces one. A refusal skips the install: it leaves everything in place, prints
-# one "warning: skipped" line (which hosts provision reports) and exits 0.
+# MarsCode owns playbook (and pb_design_scan.mjs) outright, matching
+# scripts/ship/marscode-sync-parity.ts, so playbook always replaces another
+# install's link or file. Other CLIs (runlog) replace a foreign ~/.local/bin/<name>
+# only when the staged CLI passes its flag-parity check; a refusal skips the install,
+# prints one "warning: skipped" line (which hosts provision reports) and exits 0.
 #
 # Usage: ci-marscode-cli.sh runlog|playbook
 set -euo pipefail
@@ -88,18 +87,18 @@ parity_problem() {
   esac
 }
 
-# The playbook's design scan (the original playbook's scan in one file) goes where repos' design
-# evidence runs it, ~/.local/lib/playbook/pb_design_scan.mjs, never over a file another install
-# wrote. It has its own owner check, so it installs whether or not the CLI did.
+# The playbook's design scan goes where repos' design evidence runs it,
+# ~/.local/lib/playbook/pb_design_scan.mjs. MarsCode owns pb_design_scan.mjs alongside
+# playbook and replaces regular files or symlinks; only a non-file entry (such as a
+# directory) is skipped.
 install_design_scan() {
   local scan="$script_dir/../../packages/playbook/dist/pb_design_scan.mjs"
   [ "$name" = playbook ] && [ -f "$scan" ] || return 0
   local scan_marker="// ${wrapper_marker#\# }"
   local scan_dir="$HOME/.local/lib/playbook"
   local scan_dest="$scan_dir/pb_design_scan.mjs"
-  if [ -L "$scan_dest" ] || { [ -e "$scan_dest" ] && [ ! -f "$scan_dest" ]; } \
-    || { [ -f "$scan_dest" ] && [ "$(head -n 1 "$scan_dest" 2>/dev/null)" != "$scan_marker" ]; }; then
-    printf 'ci-marscode-cli.sh: warning: skipped pb_design_scan.mjs: kept %s (another install wrote it, not installed by MarsCode); remove it to let MarsCode install its design scan.\n' "$scan_dest"
+  if [ -d "$scan_dest" ] || { [ -e "$scan_dest" ] && [ ! -L "$scan_dest" ] && [ ! -f "$scan_dest" ]; }; then
+    printf 'ci-marscode-cli.sh: warning: skipped pb_design_scan.mjs: kept %s (not a regular file, not installed by MarsCode); remove it to let MarsCode install its design scan.\n' "$scan_dest"
     return 0
   fi
   mkdir -p "$scan_dir"
@@ -110,20 +109,29 @@ install_design_scan() {
   printf 'ci-marscode-cli.sh: installed %s\n' "$scan_dest"
 }
 
-foreign=$(foreign_cli)
-if [ -n "$foreign" ]; then
-  # The backticks are the message's literal text.
-  # shellcheck disable=SC2016
-  case "$name" in
-    runlog) what='`runlog --ci-suite x -- true` prints its begin and end lines and exits 0' ;;
-    *) what='' ;;
-  esac
-  problem=$(parity_problem)
-  if [ -n "$problem" ]; then
-    printf 'ci-marscode-cli.sh: warning: skipped %s: kept %s (%s, not installed by MarsCode) because %s%s; remove it to let MarsCode install its %s.\n' \
-      "$name" "$bin" "$foreign" "$problem" "${what:+ (the check: $what)}" "$name"
-    install_design_scan
-    exit 0
+if [ -d "$bin" ] || { [ -e "$bin" ] && [ ! -L "$bin" ] && [ ! -f "$bin" ]; }; then
+  printf 'ci-marscode-cli.sh: warning: skipped %s: kept %s (not a regular file, not installed by MarsCode); remove it to let MarsCode install its %s.\n' \
+    "$name" "$bin" "$name"
+  install_design_scan
+  exit 0
+fi
+
+if [ "$name" != playbook ]; then
+  foreign=$(foreign_cli)
+  if [ -n "$foreign" ]; then
+    # The backticks are the message's literal text.
+    # shellcheck disable=SC2016
+    case "$name" in
+      runlog) what='`runlog --ci-suite x -- true` prints its begin and end lines and exits 0' ;;
+      *) what='' ;;
+    esac
+    problem=$(parity_problem)
+    if [ -n "$problem" ]; then
+      printf 'ci-marscode-cli.sh: warning: skipped %s: kept %s (%s, not installed by MarsCode) because %s%s; remove it to let MarsCode install its %s.\n' \
+        "$name" "$bin" "$foreign" "$problem" "${what:+ (the check: $what)}" "$name"
+      install_design_scan
+      exit 0
+    fi
   fi
 fi
 

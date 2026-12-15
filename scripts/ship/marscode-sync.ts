@@ -27,7 +27,7 @@ import {
 } from "./marscode-sync-install.ts";
 import { syncInstalledDesignScan } from "./marscode-sync-design-scan.ts";
 import { loadCiHostsForSync, runCiHostsSync } from "./marscode-sync-ci-hosts.ts";
-import { parityFingerprint } from "./marscode-sync-parity.ts";
+import { isExistingManagedBinary, parityFingerprint } from "./marscode-sync-parity.ts";
 import { buildDesktopArtifactEnv, prependPathDirs } from "./marscode-sync-desktop-env.ts";
 import { APP_IMAGE_TARGET_ID, SYNC_BINARY_TARGETS } from "./marscode-sync-catalog.ts";
 import { planSync, recordParitySkips } from "./marscode-sync-plan.ts";
@@ -103,7 +103,7 @@ export function runSync(options: SyncCliOptions): void {
       : undefined;
     const existingBinaries = new Set<string>();
     for (const target of SYNC_BINARY_TARGETS) {
-      if (NodeFS.existsSync(NodePath.join(options.binDir, target.binName))) {
+      if (isExistingManagedBinary(options.binDir, options.libDir, target.binName)) {
         existingBinaries.add(target.binName);
       }
     }

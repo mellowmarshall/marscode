@@ -43,6 +43,7 @@ export const SYNC_BINARY_TARGETS: ReadonlyArray<SyncBinaryTarget> = [
       "packages/fleet/",
       "packages/guard-protocol/",
       "packages/surface/",
+      PARITY_PROBE_FILE,
       ...SHARED_BUILD_FILES,
     ],
   },

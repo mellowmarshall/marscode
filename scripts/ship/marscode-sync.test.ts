@@ -89,7 +89,7 @@ describe("planSync diff-driven target selection", () => {
     const built = plan.binaries
       .filter((b) => b.decision.action === "build")
       .map((b) => b.target.id);
-    expect(built.toSorted()).toEqual(["fleet", "runlog", "surface"]);
+    expect(built.toSorted()).toEqual(["fleet", "playbook", "runlog", "surface"]);
   });
 
   it("retries a parity skip only when its probe fingerprint changes", () => {
