@@ -97,7 +97,7 @@ install_design_scan() {
   local scan_marker="// ${wrapper_marker#\# }"
   local scan_dir="$HOME/.local/lib/playbook"
   local scan_dest="$scan_dir/pb_design_scan.mjs"
-  if [ -e "$scan_dest" ] && [ ! -L "$scan_dest" ] && [ ! -f "$scan_dest" ]; then
+  if [ -d "$scan_dest" ] || { [ -e "$scan_dest" ] && [ ! -L "$scan_dest" ] && [ ! -f "$scan_dest" ]; }; then
     printf 'ci-marscode-cli.sh: warning: skipped pb_design_scan.mjs: kept %s (not a regular file, not installed by MarsCode); remove it to let MarsCode install its design scan.\n' "$scan_dest"
     return 0
   fi
@@ -108,6 +108,13 @@ install_design_scan() {
   mv -f "$scan_tmp" "$scan_dest"
   printf 'ci-marscode-cli.sh: installed %s\n' "$scan_dest"
 }
+
+if [ -d "$bin" ] || { [ -e "$bin" ] && [ ! -L "$bin" ] && [ ! -f "$bin" ]; }; then
+  printf 'ci-marscode-cli.sh: warning: skipped %s: kept %s (not a regular file, not installed by MarsCode); remove it to let MarsCode install its %s.\n' \
+    "$name" "$bin" "$name"
+  install_design_scan
+  exit 0
+fi
 
 if [ "$name" != playbook ]; then
   foreign=$(foreign_cli)

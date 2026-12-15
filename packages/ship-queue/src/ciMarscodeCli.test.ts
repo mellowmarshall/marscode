@@ -111,16 +111,47 @@ describe("ci-marscode-cli.sh flag-parity guard", () => {
     expect(NodeFS.readdirSync(NodePath.join(lib, ".releases"))).toEqual([]);
   });
 
-  it("always replaces another install's playbook link with MarsCode's wrapper", () => {
+  it("always replaces another install's playbook link and dangling link, while keeping a directory or symlink to a directory", () => {
     const { link, script } = originalLink("playbook");
     bundle("playbook", "packages/playbook/src/bin.ts");
-    const r = installer("playbook");
+    let r = installer("playbook");
     expect(r.status, r.stderr).toBe(0);
     expect(r.stdout).not.toContain("warning: skipped");
     expect(NodeFS.lstatSync(link).isSymbolicLink()).toBe(false);
     expect(NodeFS.readFileSync(link, "utf8")).toContain(`${MARKER}\n`);
     expect(NodeFS.readFileSync(script, "utf8")).toBe("#!/bin/sh\necho original\n");
     expect(runBin("playbook", ["version"]).status).toBe(0);
+
+    // Dangling symlink at ~/.local/bin/playbook is also replaced cleanly.
+    NodeFS.rmSync(link);
+    NodeFS.symlinkSync(NodePath.join(tmp, "missing-playbook"), link);
+    r = installer("playbook");
+    expect(r.status, r.stderr).toBe(0);
+    expect(NodeFS.lstatSync(link).isSymbolicLink()).toBe(false);
+    expect(NodeFS.readFileSync(link, "utf8")).toContain(`${MARKER}\n`);
+
+    // A real directory or a symlink to a directory is safely refused without moving files inside it.
+    const realDir = NodePath.join(tmp, "playbook-dir");
+    NodeFS.mkdirSync(realDir);
+    NodeFS.rmSync(link);
+    NodeFS.symlinkSync(realDir, link);
+    r = installer("playbook");
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toContain(
+      `ci-marscode-cli.sh: warning: skipped playbook: kept ${link} (not a regular file`,
+    );
+    expect(NodeFS.lstatSync(link).isSymbolicLink()).toBe(true);
+    expect(NodeFS.readdirSync(realDir)).toEqual([]);
+
+    NodeFS.rmSync(link);
+    NodeFS.mkdirSync(link);
+    r = installer("playbook");
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toContain(
+      `ci-marscode-cli.sh: warning: skipped playbook: kept ${link} (not a regular file`,
+    );
+    expect(NodeFS.lstatSync(link).isDirectory()).toBe(true);
+    expect(NodeFS.readdirSync(link)).toEqual([]);
   });
 
   it("skips over a plain file another install wrote", () => {
@@ -217,7 +248,7 @@ describe("ci-marscode-cli.sh design scan", () => {
     expect(JSON.parse(run.stdout)).toEqual({ findings: [], files: 0 });
   });
 
-  it("replaces another install's design scan file or symlink, while keeping a directory", () => {
+  it("replaces another install's design scan file or dangling link, while keeping a directory or symlink to a directory", () => {
     originalLink("playbook");
     bundle("playbook", "packages/playbook/src/bin.ts");
     const text = designScan();
@@ -227,6 +258,29 @@ describe("ci-marscode-cli.sh design scan", () => {
     expect(r.status, r.stderr).toBe(0);
     expect(r.stdout).not.toContain("warning: skipped");
     expect(NodeFS.readFileSync(scanAt(), "utf8")).toBe(`${scanMarker}\n${text}`);
+
+    // Dangling symlink at pb_design_scan.mjs is replaced cleanly.
+    NodeFS.rmSync(scanAt());
+    NodeFS.symlinkSync(NodePath.join(tmp, "missing-scan.mjs"), scanAt());
+    r = installer("playbook");
+    expect(r.status, r.stderr).toBe(0);
+    expect(NodeFS.lstatSync(scanAt()).isSymbolicLink()).toBe(false);
+    expect(NodeFS.readFileSync(scanAt(), "utf8")).toBe(`${scanMarker}\n${text}`);
+
+    // Symlink to a directory is safely refused without dropping temp files inside it.
+    const scanTargetDir = NodePath.join(tmp, "scan-target-dir");
+    NodeFS.mkdirSync(scanTargetDir);
+    NodeFS.rmSync(scanAt());
+    NodeFS.symlinkSync(scanTargetDir, scanAt());
+    r = installer("playbook");
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toContain(
+      `ci-marscode-cli.sh: warning: skipped pb_design_scan.mjs: kept ${scanAt()} (not a regular file, not installed by MarsCode)`,
+    );
+    expect(NodeFS.lstatSync(scanAt()).isSymbolicLink()).toBe(true);
+    expect(NodeFS.readdirSync(scanTargetDir)).toEqual([]);
+
+    // Real directory is safely refused.
     NodeFS.rmSync(scanAt());
     NodeFS.mkdirSync(scanAt());
     r = installer("playbook");
@@ -235,6 +289,7 @@ describe("ci-marscode-cli.sh design scan", () => {
       `ci-marscode-cli.sh: warning: skipped pb_design_scan.mjs: kept ${scanAt()} (not a regular file, not installed by MarsCode)`,
     );
     expect(NodeFS.lstatSync(scanAt()).isDirectory()).toBe(true);
+    expect(NodeFS.readdirSync(scanAt())).toEqual([]);
   });
 });
 
