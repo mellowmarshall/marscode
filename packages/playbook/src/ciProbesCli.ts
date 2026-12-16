@@ -5,7 +5,7 @@
  */
 import * as NodeUtil from "node:util";
 
-import { runStep } from "./actionsSteps.ts";
+import { runPlannerStep } from "./ciPlannerStep.ts";
 import { ADAPTIVE_FIX } from "./ciAdaptive.ts";
 import { declaredProbes, plannedChecks, probeProblems, type PlannedCheck } from "./ciProbes.ts";
 import type { CliIo } from "./cli.ts";
@@ -29,16 +29,10 @@ async function plan(
   files: ReadonlyArray<string>,
   env: NodeJS.ProcessEnv,
 ): Promise<ReadonlyArray<PlannedCheck> | string> {
-  const ran = await runStep(
-    env,
-    root,
-    planner,
-    {},
-    {
-      input: files.map((file) => `${file}\n`).join(""),
-      limitSeconds: PLANNER_SECONDS,
-    },
-  );
+  const ran = await runPlannerStep(env, root, planner, {
+    input: files.map((file) => `${file}\n`).join(""),
+    limitSeconds: PLANNER_SECONDS,
+  });
   if (ran.code === null) return `the planner did not run: ${ran.why}`;
   if (ran.code !== 0) return `the planner exited ${ran.code}`;
   try {
