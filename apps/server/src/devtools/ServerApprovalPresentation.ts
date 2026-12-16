@@ -7,9 +7,17 @@ import {
 } from "@t3tools/contracts";
 import type { DeployApprovalEnv } from "@t3tools/guard-protocol/deploy-approval";
 import type { PendingGuardRequest } from "@t3tools/guard-protocol/protocol";
+import type { GuardRootProvisionSource } from "@t3tools/guard-protocol/root-provision-request";
 import * as DateTime from "effect/DateTime";
 
 type GuardDeployRequestSpec = NonNullable<PendingGuardRequest["deploy"]>;
+type GuardRootProvisionRequestSpec = NonNullable<PendingGuardRequest["rootProvision"]>;
+
+const ROOT_PROVISION_SOURCE_LABELS: Readonly<Record<GuardRootProvisionSource, string>> = {
+  "tool-drift-scheduler": "Background CI host tool-drift check (ship-queue-tool-drift-reconcile)",
+  "cli-drift-reconcile": "CI host tool-drift reconcile (ship-queue hosts drift --reconcile)",
+  "cli-provision": "Manual CI host provisioning (ship-queue hosts provision)",
+};
 
 const SERVER_GUARD_REQUEST_PREFIX = `${SERVER_APPROVAL_REQUEST_ID_PREFIX}guard:`;
 
@@ -191,8 +199,73 @@ function presentDeployRequest(
   };
 }
 
+function presentRootProvisionRequest(
+  req: PendingGuardRequest,
+  spec: GuardRootProvisionRequestSpec,
+  attempt: number,
+): NativeApprovalSpec {
+  const host = sanitizeApprovalText(spec.host, 128) || "CI host";
+  const os = sanitizeApprovalText(spec.os, 32);
+  const arch = sanitizeApprovalText(spec.arch, 32);
+  const platform = [os, arch].filter(Boolean).join("/");
+  const tools = spec.tools.map((tool) => sanitizeApprovalText(tool, 64)).filter(Boolean);
+  const optionalTools = (spec.optionalTools ?? [])
+    .map((tool) => sanitizeApprovalText(tool, 64))
+    .filter(Boolean);
+  const whyNow = sanitizeApprovalText(spec.whyNow, 600);
+  const commands = spec.commands.map((cmd) => sanitizeApprovalText(cmd, 800)).filter(Boolean);
+  const sourceLabel = ROOT_PROVISION_SOURCE_LABELS[spec.source];
+  const commandNoun = commands.length === 1 ? "this root command" : "these root commands";
+  const denyClause =
+    spec.cooldownMinutes !== undefined
+      ? `Denying or letting it time out skips it for ${spec.cooldownMinutes}m.`
+      : "Denying cancels this request.";
+
+  const lines: string[] = [
+    `Source: ${sourceLabel}`,
+    `Host: ${host}${platform ? ` (${platform})` : ""}${tools.length > 0 ? ` · Tools: ${tools.join(", ")}` : ""}`,
+  ];
+  if (optionalTools.length > 0) {
+    lines.push(
+      `Optional: ${optionalTools.join(", ")} (marked optional in ci-hosts.json; only needed by repos that declare it)`,
+    );
+  }
+  if (whyNow) lines.push(`Why now: ${whyNow}`);
+  if (commands.length === 1) {
+    lines.push(`Command: ${commands[0]}`);
+  } else if (commands.length > 1) {
+    lines.push("Commands:", ...commands.map((cmd) => `  ${cmd}`));
+  }
+  lines.push(
+    spec.automatedRoot
+      ? `Effect: Approving runs ${commandNoun} automatically on ${host}. ${denyClause}`
+      : `Effect: Approving marks this root grant approved for manual execution on ${host}. ${denyClause}`,
+  );
+
+  const reason = sanitizeApprovalText(req.proposedReason || req.refusal, 280);
+  const expiresAt = parseUtcOptional(req.expiresAt);
+  return {
+    requestId: guardNativeRequestId(req.requestId, attempt),
+    requestKind: "command",
+    appName: `CI host root install · ${host}`,
+    prompt: lines.join("\n"),
+    ...(reason ? { reason } : {}),
+    options: [
+      { decision: "decline", label: "Deny", tone: "muted", inlinePrimary: true },
+      {
+        decision: "accept",
+        label: spec.automatedRoot ? "Approve & install" : "Approve grant",
+        tone: "success",
+        inlinePrimary: true,
+      },
+    ],
+    ...(expiresAt ? { expiresAt } : {}),
+  };
+}
+
 export function presentGuardRequest(req: PendingGuardRequest, attempt = 0): NativeApprovalSpec {
   if (req.deploy) return presentDeployRequest(req, req.deploy, attempt);
+  if (req.rootProvision) return presentRootProvisionRequest(req, req.rootProvision, attempt);
 
   const expiresAt = parseUtcOptional(req.expiresAt);
   if (req.task) {
@@ -265,7 +338,13 @@ export function presentGuardRequest(req: PendingGuardRequest, attempt = 0): Nati
     };
   }
 
-  const prefix = req.session === "system-override" ? "Detached agent" : "Host guard";
+  const prefix =
+    req.session === "system-override" && !req.threadId
+      ? "Detached agent"
+      : req.session === "ship-queue-system" &&
+          (req.threadId === "" || req.threadId === "ship-queue-system")
+        ? "System guard"
+        : "Host guard";
   const appName = cwd ? `${prefix} (${guardName}) · ${cwd}` : `${prefix} (${guardName})`;
   let prompt = cmdText;
   if (req.plan && req.plan.length > 0) {
@@ -309,7 +388,16 @@ export function presentGuardRequest(req: PendingGuardRequest, attempt = 0): Nati
     prompt = lines.join("\n");
   }
 
-  const reason = sanitizeApprovalText(req.proposedReason || req.refusal, 280);
+  const proposedReason = sanitizeApprovalText(req.proposedReason, 280);
+  const refusalText = sanitizeApprovalText(req.refusal, 400);
+  if (!req.plan && !req.bundle && refusalText && proposedReason) {
+    const refusalNorm = refusalText.toLowerCase();
+    const proposedNorm = proposedReason.toLowerCase();
+    if (refusalNorm !== proposedNorm && !proposedNorm.includes(refusalNorm)) {
+      prompt = cmdText ? `Blocked: ${refusalText}\n\n${cmdText}` : `Blocked: ${refusalText}`;
+    }
+  }
+  const reason = proposedReason || sanitizeApprovalText(req.refusal, 280);
   const approveLabel = req.plan
     ? "Approve all listed"
     : req.bundleEligible

@@ -58,6 +58,10 @@
       "types": "./src/redaction.ts",
       "import": "./src/redaction.ts"
     },
+    "./root-provision-request": {
+      "types": "./src/rootProvisionRequest.ts",
+      "import": "./src/rootProvisionRequest.ts"
+    },
     "./signing": {
       "types": "./src/signing.ts",
       "import": "./src/signing.ts"

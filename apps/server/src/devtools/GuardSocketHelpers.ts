@@ -347,10 +347,14 @@ export function enqueuePendingGuardRequest(input: {
   const requestId = `t3r_${NodeCrypto.randomBytes(10).toString("hex")}`;
   const reportedPid =
     typeof msg.pid === "number" && Number.isInteger(msg.pid) && msg.pid > 0 ? msg.pid : 0;
+  const rawSession = sanitizeText(msg.session, 128);
+  const safeSession =
+    rawSession === SYSTEM_JOB_THREAD_ID || rawSession === SYSTEM_OVERRIDE_SESSION ? "" : rawSession;
   const session = !effectiveThreadId
     ? SYSTEM_OVERRIDE_SESSION
-    : sanitizeText(msg.session, 128) ||
-      (effectiveThreadId === SYSTEM_JOB_THREAD_ID ? SYSTEM_JOB_THREAD_ID : "");
+    : effectiveThreadId === SYSTEM_JOB_THREAD_ID
+      ? SYSTEM_JOB_THREAD_ID
+      : safeSession;
   const guardNorm = guard.trim().toLowerCase();
   const isTaskUpgradeCandidate =
     Boolean(effectiveThreadId) &&

@@ -208,4 +208,70 @@ describe("GuardGrantBroker system owner approval", () => {
       await broker.close();
     }
   });
+
+  it("treats expired system owner approvals as non-transient and keeps broker close transient", async () => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-sys-expire-"));
+    tmpDirs.push(dir);
+    const broker = new GuardGrantBroker({
+      socketPath: NodePath.join(dir, "guard.sock"),
+      auditLogPath: NodePath.join(dir, "audit.jsonl"),
+      signingStateDir: NodePath.join(dir, "signing"),
+      defaultRequestTimeoutMs: 40,
+    });
+    await broker.start("linux");
+    try {
+      const expired = await broker.requestSystemOwnerApproval({
+        guard: "owner-check",
+        command: [
+          "ship-queue",
+          "hosts",
+          "root-provision",
+          "ci-arm",
+          "40975cfcfccf",
+          "webkit2gtk-4.1",
+        ],
+        cwd: dir,
+        refusal: "Root apt package install needed",
+        proposedReason: "Install webkit2gtk-4.1 on ci-arm for example-app (0 satisfying CI hosts)",
+        rootProvision: {
+          source: "tool-drift-scheduler",
+          host: "ci-arm",
+          os: "linux",
+          arch: "arm64",
+          tools: ["webkit2gtk-4.1"],
+          optionalTools: ["webkit2gtk-4.1"],
+          affectedRepos: ["example-app"],
+          whyNow: "example-app has 0 satisfying CI hosts (ci-x86: off).",
+          commands: [
+            "ssh ci-arm /usr/bin/sudo -n /usr/bin/apt-get install -y libwebkit2gtk-4.1-dev",
+          ],
+          automatedRoot: true,
+          cooldownMinutes: 60,
+        },
+        timeoutMs: 30,
+      });
+      expect(expired).toEqual({
+        approved: false,
+        transient: false,
+        error: "timed out",
+      });
+
+      const pendingDisconnect = broker.requestSystemOwnerApproval({
+        guard: "owner-check",
+        command: ["ship-queue", "hosts", "root-provision", "ci-arm", "40975cfcfccf", "xvfb"],
+        cwd: dir,
+        refusal: "Root apt package install needed",
+        proposedReason: "Install xvfb on ci-arm",
+        timeoutMs: 5_000,
+      });
+      await broker.close();
+      expect(await pendingDisconnect).toEqual({
+        approved: false,
+        transient: true,
+        error: "request disconnected",
+      });
+    } finally {
+      await broker.close();
+    }
+  });
 });
