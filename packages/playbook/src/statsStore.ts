@@ -16,8 +16,18 @@ import {
 } from "./statsStoreCache.ts";
 import type { ReviewStatRecord, ReviewStatsPaths } from "./statsTypes.ts";
 
+function homeDir(env: NodeJS.ProcessEnv = process.env): string {
+  return env.HOME?.trim() || NodeOS.homedir();
+}
+
+function expandHomePath(raw: string, home: string): string {
+  if (raw === "~") return home;
+  if (raw.startsWith("~/")) return NodePath.join(home, raw.slice(2));
+  return raw;
+}
+
 function defaultStateHome(env: NodeJS.ProcessEnv = process.env): string {
-  return env.XDG_STATE_HOME?.trim() || NodePath.join(NodeOS.homedir(), ".local", "state");
+  return env.XDG_STATE_HOME?.trim() || NodePath.join(homeDir(env), ".local", "state");
 }
 
 export function defaultPlaybookStateDir(env: NodeJS.ProcessEnv = process.env): string {
@@ -25,20 +35,35 @@ export function defaultPlaybookStateDir(env: NodeJS.ProcessEnv = process.env): s
 }
 
 export function defaultShipJobsDir(env: NodeJS.ProcessEnv = process.env): string {
+  const home = homeDir(env);
   const envRoot = env.SHIP_QUEUE_ROOT?.trim();
-  if (envRoot) return NodePath.join(envRoot, "jobs");
+  if (envRoot) return NodePath.join(expandHomePath(envRoot, home), "jobs");
+  const jsonPath = NodePath.join(home, ".local", "lib", "marscode", "host-guards.json");
+  try {
+    const parsed: unknown = JSON.parse(NodeFS.readFileSync(jsonPath, "utf8"));
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      const rec = parsed as Record<string, unknown>;
+      const raw =
+        (typeof rec.queueRoot === "string" && rec.queueRoot.trim()) ||
+        (typeof rec.queue_root === "string" && rec.queue_root.trim()) ||
+        "";
+      if (raw) return NodePath.join(expandHomePath(raw, home), "jobs");
+    }
+  } catch {
+    // fall through to legacy host-guards.conf
+  }
   for (const p of [
-    NodePath.join(NodeOS.homedir(), ".local", "lib", "host-guards.conf"),
-    NodePath.join(NodeOS.homedir(), ".local", "lib", "host-guards", "host-guards.conf"),
+    NodePath.join(home, ".local", "lib", "host-guards.conf"),
+    NodePath.join(home, ".local", "lib", "host-guards", "host-guards.conf"),
   ]) {
     try {
       const m = /^queue_root=(.+)$/m.exec(NodeFS.readFileSync(p, "utf8"));
-      if (m?.[1]?.trim()) return NodePath.join(m[1].trim(), "jobs");
+      if (m?.[1]?.trim()) return NodePath.join(expandHomePath(m[1].trim(), home), "jobs");
     } catch {
       continue;
     }
   }
-  return "/data/Dev/.ship-queue/jobs";
+  return NodePath.join(home, ".local", "share", "ship-queue", "jobs");
 }
 
 export function defaultReviewStatsJsonlPath(env: NodeJS.ProcessEnv = process.env): string {
@@ -106,7 +131,10 @@ function readShipJob(jobDir: string, jobId: string): ReviewStatRecord | null {
           : new Date(st.mtimeMs).toISOString(),
       repo: String(job.repo ?? "unknown"),
       branch: String(job.branch ?? ""),
-      commit: String(job.bootstrap_sha ?? ""),
+      commit:
+        [job.head_sha, job.merged_sha, job.bootstrap_sha]
+          .find((v): v is string => typeof v === "string" && v.trim().length > 0)
+          ?.trim() ?? "",
       worktree: String(job.worktree ?? ""),
       threadId: String(job.thread_id ?? ""),
       reviewThreadId: String(job.review_thread_id ?? job.reviewThreadId ?? review.reviewThreadId),

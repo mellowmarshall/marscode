@@ -29,7 +29,7 @@ set -euo pipefail
 export RUSTUP_AUTO_INSTALL=0
 
 ci_tool_name="ci-rust"
-# shellcheck source=ship-queue/ci-download.sh
+# shellcheck source=infra/ci-host/ci-download.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/ci-download.sh"
 die() { ci_say "$*"; exit 1; }
 usage() { echo "usage: ci-rust.sh TOOLCHAIN COMPONENT... rustup=VERSION TARGET=SHA256..." >&2; exit 2; }
@@ -81,7 +81,9 @@ if [ -z "$have" ] || older "$have" "$rv"; then
   # rustup-init saved "minimal" as the profile: the host's own comes back.
   [ -z "$profile" ] || rustup set profile "$profile"
   now=$(rustup --version 2>/dev/null | sed -n '1s/^rustup \([0-9][0-9.]*\).*/\1/p') || now=""
-  [ -n "$now" ] && ! older "$now" "$rv" || die "rustup is ${now:-missing} on PATH after rustup-init $rv ($(command -v rustup || echo none)); the toolchain was not installed"
+  if [ -z "$now" ] || older "$now" "$rv"; then
+    die "rustup is ${now:-missing} on PATH after rustup-init $rv ($(command -v rustup || echo none)); the toolchain was not installed"
+  fi
 fi
 
 set --

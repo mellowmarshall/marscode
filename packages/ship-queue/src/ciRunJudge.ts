@@ -120,17 +120,11 @@ async function runSelector(
     const t0 = performance.now();
     const res = await run({
       command: "bash",
-      args: [
-        "-c",
-        `setsid -w timeout -k 2 ${SELECT_LIMIT_S} bash -c "$1" </dev/null >"$2" 2>/dev/null`,
-        "ci-select",
-        select,
-        outFile,
-      ],
+      args: ["-c", 'bash -c "$1" </dev/null >"$2" 2>/dev/null', "ci-select", select, outFile],
       cwd: worktree,
       env,
       replaceEnv: true,
-      timeoutMs: (SELECT_LIMIT_S + 10) * 1000,
+      timeoutMs: SELECT_LIMIT_S * 1000,
     });
     const us = Math.floor((performance.now() - t0) * 1000);
     let expect = "";

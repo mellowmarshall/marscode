@@ -14,8 +14,9 @@ import {
 } from "./statsParse.ts";
 import {
   appendReviewStatRecord,
-  readOverrideDecisions,
   collectReviewRecords,
+  defaultShipJobsDir,
+  readOverrideDecisions,
   reviewStatsWriteGeneration,
 } from "./statsStore.ts";
 import type { ReviewStatRecord } from "./statsTypes.ts";
@@ -306,6 +307,51 @@ describe("review stats store", () => {
     NodeFS.writeFileSync(jsonlPath, `${JSON.stringify(r3)}\n`, "utf8");
     NodeFS.utimesSync(jsonlPath, oldTimeSec + 10, oldTimeSec + 10);
     expect(collectReviewRecords(paths).map((r) => r.id)).toEqual(["ship:103"]);
+  });
+
+  it("resolves ship jobs dir from env, host-guards.json, legacy conf, or ~/.local/share/ship-queue and picks head_sha before merged_sha/bootstrap_sha", () => {
+    const home = makeTempDir("pb-stats-home-");
+    expect(defaultShipJobsDir({ HOME: home, SHIP_QUEUE_ROOT: "~/custom-q" })).toBe(
+      NodePath.join(home, "custom-q", "jobs"),
+    );
+    expect(defaultShipJobsDir({ HOME: home })).toBe(
+      NodePath.join(home, ".local", "share", "ship-queue", "jobs"),
+    );
+
+    const legacyConf = NodePath.join(home, ".local", "lib", "host-guards.conf");
+    NodeFS.mkdirSync(NodePath.dirname(legacyConf), { recursive: true });
+    NodeFS.writeFileSync(legacyConf, "queue_root=~/legacy-q\n", "utf8");
+    expect(defaultShipJobsDir({ HOME: home })).toBe(NodePath.join(home, "legacy-q", "jobs"));
+
+    const canonJson = NodePath.join(home, ".local", "lib", "marscode", "host-guards.json");
+    NodeFS.mkdirSync(NodePath.dirname(canonJson), { recursive: true });
+    NodeFS.writeFileSync(canonJson, JSON.stringify({ queueRoot: "~/canon-q" }), "utf8");
+    expect(defaultShipJobsDir({ HOME: home })).toBe(NodePath.join(home, "canon-q", "jobs"));
+
+    const jobsDir = NodePath.join(home, "jobs");
+    for (const [id, jobJson] of [
+      ["1", { head_sha: "aaaa111", merged_sha: "bbbb222", bootstrap_sha: "cccc333" }],
+      ["2", { head_sha: "", merged_sha: "bbbb222", bootstrap_sha: "cccc333" }],
+      ["3", { head_sha: "", merged_sha: "", bootstrap_sha: "cccc333" }],
+    ] as const) {
+      const jdir = NodePath.join(jobsDir, id);
+      NodeFS.mkdirSync(jdir, { recursive: true });
+      NodeFS.writeFileSync(NodePath.join(jdir, "job.json"), JSON.stringify(jobJson), "utf8");
+      NodeFS.writeFileSync(
+        NodePath.join(jdir, "adversarial-review.md"),
+        "Reviewer: claude-opus-5-5\nVerdict: PASS\n",
+        "utf8",
+      );
+    }
+    const recs = collectReviewRecords({
+      playbookStateDir: NodePath.join(home, "pb"),
+      shipJobsDir: jobsDir,
+      jsonlPath: NodePath.join(home, "missing.jsonl"),
+    });
+    const byId = new Map(recs.map((r) => [r.id, r.commit]));
+    expect(byId.get("ship:1")).toBe("aaaa111");
+    expect(byId.get("ship:2")).toBe("bbbb222");
+    expect(byId.get("ship:3")).toBe("cccc333");
   });
 });
 

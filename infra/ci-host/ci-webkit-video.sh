@@ -58,7 +58,7 @@ set -euo pipefail
 
 ci_tool_name="ci-webkit-video"
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# shellcheck source=ship-queue/ci-download.sh
+# shellcheck source=infra/ci-host/ci-download.sh
 . "$here/ci-download.sh"
 die() { ci_say "$*"; exit 1; }
 usage="usage: ci-webkit-video.sh probe|measure"
@@ -85,7 +85,11 @@ video_record() { echo "$CI_ROOT/webkit-video"; }
 # a fresh measurement (the age of a record is the age of its last measurement).
 # What a record was measured with: the WebKit build, and the decoders GStreamer can choose
 # from (its plugin files and WSL's CUDA decoder, which outranks the software one). A change measures again.
-webkit_build() { local b; b=$(ls -d "$CI_ROOT"/ms-playwright/webkit-*/ 2>/dev/null | sed 's|/$||; s|.*/||' | sort -V | tail -1); echo "${b:-none}"; }
+webkit_build() {
+  local entry b
+  b=$(for entry in "$CI_ROOT"/ms-playwright/webkit-*/; do [ -d "$entry" ] || continue; entry=${entry%/}; printf '%s\n' "${entry##*/}"; done | sort -V | tail -1)
+  echo "${b:-none}"
+}
 gst_state() { { ls -lL /usr/lib/*/gstreamer-1.0/ /usr/lib/gstreamer-1.0/ /usr/lib/wsl/lib/libnvcuvid* 2>/dev/null || true; } | cksum | cut -d' ' -f1; }
 # A record older than this is measured again, whatever it says: a job can write it (THE HOST'S VIDEO PATH).
 RECORD_MAX_AGE_S=21600

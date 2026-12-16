@@ -5,7 +5,7 @@
 // script the base lacks).
 import * as NodePath from "node:path";
 
-import { loadCiHostsManifest } from "./ciHosts.ts";
+import { hostsCommandManifestOverride, loadCiHostsManifest } from "./ciHosts.ts";
 import { serviceToolSpecs } from "./ciServicesPlan.ts";
 import { unmatchedExactPins } from "./ciToolPins.ts";
 import { parseToolSpec } from "./ciToolVersion.ts";
@@ -65,7 +65,10 @@ function routingProblems(
   decl: ShipDeclaration,
   io: SubcommandIo,
 ): ReadonlyArray<string> {
-  const loaded = loadCiHostsManifest({});
+  const loaded = loadCiHostsManifest({
+    env: io.env,
+    overridePath: hostsCommandManifestOverride(io.env),
+  });
   if (!loaded.ok || !loaded.manifest) {
     io.stdout(
       `  routing: no usable ci-hosts.json (${loaded.errors[0] ?? "not found"}); tools not checked\n`,
@@ -103,7 +106,7 @@ export async function runPlanSubcommand(
 ): Promise<number> {
   const refAt = args.indexOf("--ref");
   const ref = refAt >= 0 ? args[refAt + 1] : undefined;
-  const dir = args.find((a, i) => !a.startsWith("--") && i !== refAt + 1) ?? io.cwd;
+  const dir = args.find((a, i) => !a.startsWith("--") && (refAt < 0 || i !== refAt + 1)) ?? io.cwd;
   const at =
     ref ??
     (await gitOut(deps.run, dir, ["symbolic-ref", "-q", "refs/remotes/origin/HEAD"])) ??

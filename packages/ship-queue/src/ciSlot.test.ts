@@ -6,12 +6,8 @@ import * as NodePath from "node:path";
 
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
-import {
-  acquireLocalCiTargetSlot,
-  buildRemoteSlotDropScript,
-  buildRemoteSlotSetupScript,
-  ciSlotPaths,
-} from "./ciSlot.ts";
+import { acquireLocalCiTargetSlot, ciSlotPaths } from "./ciSlot.ts";
+import { buildRemoteSlotDropScript, buildRemoteSlotSetupScript } from "./ciSlotRemote.ts";
 import { removeDirForceSync } from "./fsPerm.ts";
 
 const tempDirs: string[] = [];
@@ -209,6 +205,7 @@ describe("remote slot-0 shell scripts", () => {
     NodeFS.writeFileSync(NodePath.join(ephLocked, "file.txt"), "x", { mode: 0o444 });
     NodeFS.chmodSync(ephLocked, 0o000);
     const drop2 = buildRemoteSlotDropScript({
+      setup: "",
       clone,
       worktree: wt2,
       jobId: "job2",
@@ -239,6 +236,7 @@ describe("remote slot-0 shell scripts", () => {
 
     // Drop job1: releases slot-0 lease, wipes doppler config + body, keeps warm target intact, leaves zero ship-queue-ci-* branches.
     const drop1 = buildRemoteSlotDropScript({
+      setup: "",
       clone,
       worktree: wt,
       jobId: "job1",
@@ -254,6 +252,21 @@ describe("remote slot-0 shell scripts", () => {
     expect(NodeFS.existsSync(NodePath.join(wtGitDir, "ship-queue-body.md"))).toBe(false);
     expect(NodeFS.existsSync(NodePath.join(cargoTarget, "warm.rlib"))).toBe(true);
     expect(sh(clone, "git", ["branch", "--list", "ship-queue-ci-*"])).toBe("");
+
+    // Default drop script includes toolchain setup and never runs release_lease unlocked after flock fails.
+    const defaultDrop = buildRemoteSlotDropScript({
+      clone,
+      worktree: wt,
+      jobId: "job1",
+      slotMode: "slot-0",
+      dataRootShell: "$HOME/Dev-data",
+      key: "owner_demo",
+      cargoTarget,
+      ephemeralBranch: "ship-queue-ci-job1",
+      refs: [],
+    });
+    expect(defaultDrop).toContain("sq_gnu=");
+    expect(defaultDrop).not.toContain("|| release_lease");
 
     // Job3 reuses slot-0: untracked file is wiped by git clean -ffdx, post-checkout hook does NOT run, warm target remains!
     NodeFS.writeFileSync(NodePath.join(clone, "file.txt"), "v2\n");
@@ -281,6 +294,20 @@ describe("remote slot-0 shell scripts", () => {
     expect(NodeFS.existsSync(NodePath.join(wt, "target", "tmp", "locked-test"))).toBe(false);
     expect(NodeFS.readFileSync(NodePath.join(wt, "file.txt"), "utf8")).toBe("v2\n");
     expect(NodeFS.existsSync(NodePath.join(cargoTarget, "warm.rlib"))).toBe(true);
+
+    // Late drop for job1 must NOT delete job3's doppler config, body, or slot-0 lease.
+    NodeFS.mkdirSync(NodePath.join(wtGitDir, "ship-queue-doppler-config"), { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(wtGitDir, "ship-queue-body.md"), "job3 body\n");
+    sh(root, "bash", ["-c", drop1]);
+    expect(NodeFS.existsSync(NodePath.join(wtGitDir, "ship-queue-doppler-config"))).toBe(true);
+    expect(NodeFS.readFileSync(NodePath.join(wtGitDir, "ship-queue-body.md"), "utf8")).toBe(
+      "job3 body\n",
+    );
+    expect(
+      NodeFS.readFileSync(ciSlotPaths(dataRoot, "owner_demo").leaseFile, "utf8").startsWith(
+        "job3 ",
+      ),
+    ).toBe(true);
   });
 
   it("self-heals chmod-000 directories during local ephemeral release without following symlinks", () => {
