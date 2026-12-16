@@ -92,7 +92,7 @@ describe("PlaybookChallengeService", () => {
     ]);
   });
 
-  it("refuses unisolatable managed, shadow-home, env-injected, and secondary profile instances", () => {
+  it("refuses unisolatable managed, shadow-home, env-injected, antigravity, non-CLI driver, and secondary profile instances", () => {
     const multiConfig = {
       ...DEFAULT_DEVTOOLS_HOST_CONFIG,
       playbook_challenge: {
@@ -101,7 +101,9 @@ describe("PlaybookChallengeService", () => {
           { provider: "codex_shadow", model: "gpt-6-astra", effort: "medium" as const },
           { provider: "codex_env", model: "gpt-6-astra", effort: "medium" as const },
           { provider: "codex_nohome", model: "gpt-6-astra", effort: "medium" as const },
+          { provider: "antigravity", model: "gemini-4-neon", effort: "high" as const },
           { provider: "antigravity_2", model: "gemini-4-neon", effort: "high" as const },
+          { provider: "codex_proxy", model: "gpt-6-astra", effort: "medium" as const },
           { provider: "work_openai", model: "gpt-6-astra", effort: "medium" as const },
         ],
         min_remaining_pct: 10,
@@ -113,7 +115,9 @@ describe("PlaybookChallengeService", () => {
         codex_shadow: true,
         codex_env: true,
         codex_nohome: true,
+        antigravity: true,
         antigravity_2: true,
+        codex_proxy: true,
         work_openai: true,
       },
     });
@@ -139,10 +143,20 @@ describe("PlaybookChallengeService", () => {
         enabled: true,
         config: {},
       },
+      [ProviderInstanceId.make("antigravity")]: {
+        driver: ProviderDriverKind.make("antigravity"),
+        enabled: true,
+        config: {},
+      },
       [ProviderInstanceId.make("antigravity_2")]: {
         driver: ProviderDriverKind.make("antigravity"),
         enabled: true,
         config: {},
+      },
+      [ProviderInstanceId.make("codex_proxy")]: {
+        driver: ProviderDriverKind.make("opencode"),
+        enabled: true,
+        config: { homePath: "/tmp/opencode-proxy" },
       },
       [ProviderInstanceId.make("work_openai")]: {
         driver: ProviderDriverKind.make("codex"),
@@ -162,6 +176,8 @@ describe("PlaybookChallengeService", () => {
         envOverrides: { CODEX_HOME: "/tmp/codex-work" },
       },
     ]);
+    // Without ServerSettings metadata, default antigravity is also refused.
+    expect(planChallengeCandidates(plan, undefined)).toEqual([]);
   });
 
   it("delegates ranked candidates to the shared CLI challenge runner and falls back cleanly", async () => {

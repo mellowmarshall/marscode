@@ -56,16 +56,17 @@ function expandHome(raw: string): string {
 /**
  * Resolve CLI overrides for one role-plan candidate, or return `null` when the instance requires
  * server-only runtime isolation (managed Codex broker/shadow home, authOverlay shadowHomePath,
- * per-instance environment vars, or an isolated multi-account profile) that the raw CLI runner
- * cannot faithfully enforce.
+ * Antigravity managed profile dirs/env, per-instance environment vars, or an isolated multi-account
+ * profile) that the raw CLI runner cannot faithfully enforce.
  */
 function resolveCliCandidate(
   candidate: DevtoolsConfig.ResolvedModelCandidate,
   providerInstances: ServerSettings["providerInstances"] | undefined,
 ): ChallengeCandidateSpec | null {
   const entry = providerInstances?.[candidate.provider as ProviderInstanceId];
-  const driver = asCliDriver(entry?.driver) ?? providerDriver(candidate.provider);
-  if (!driver) return null;
+  const driver = entry ? asCliDriver(entry.driver) : providerDriver(candidate.provider);
+  // Every Antigravity instance uses a server-managed profile dir and auth env vars.
+  if (!driver || driver === "antigravity") return null;
 
   if (entry) {
     // Raw CLI spawning cannot safely resolve or inject per-instance secrets/environment overrides.
@@ -87,9 +88,6 @@ function resolveCliCandidate(
       if (candidate.provider !== "codex" && !homePath) return null;
     } else if (driver === "claudeAgent") {
       if (candidate.provider !== "claudeAgent" && !homePath) return null;
-    } else if (driver === "antigravity") {
-      // Non-default Antigravity instances rely on server-managed profile directories.
-      if (candidate.provider !== "antigravity") return null;
     }
     const envOverrides =
       homePath && driver === "codex"
