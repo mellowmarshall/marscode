@@ -16,10 +16,10 @@
 # (provision exports it): <data root>/ship-queue-ci/jdk-<release> and
 # ktlint-<version>, each built in a temporary directory beside it and moved
 # into place whole. ~/.local/share/ship-queue-ci/jdk links to the JDK's home
-# (on macOS its Contents/Home), and java, javac and ktlint are links in
-# ~/.local/share/ship-queue-ci/bin, on every CI step's PATH (CI_PATH_SETUP).
-# Stale symlinks at ~/.local/bin/{java,javac,ktlint} that shadow the pinned
-# CI binaries are removed.
+# (on macOS its Contents/Home), and java, javac, jar, javadoc, javap, keytool
+# and ktlint link into ~/.local/share/ship-queue-ci/bin (CI_PATH_SETUP) and
+# ~/.local/bin so interactive shells, device tooling and CI steps run the same
+# pinned binaries with no shadowing.
 set -euo pipefail
 
 ci_tool_name="ci-jvm"
@@ -65,15 +65,18 @@ install_jdk() {
     mv "$d/$name" "$store/$name"
     rm -rf "$d"; d=""
   fi
-  mkdir -p "$bin"
+  mkdir -p "$bin" "$HOME/.local/bin"
   switch_to jdk "$store/$name$home" "$ci/jdk"
-  for b in java javac; do
+  for b in java javac jar javadoc javap keytool; do
+    case "$b" in
+      java|javac) ;;
+      *) [ -x "$ci/jdk/bin/$b" ] || continue ;;
+    esac
     [ "$(readlink "$bin/$b" 2>/dev/null)" = "$ci/jdk/bin/$b" ] || swap_link "$ci/jdk/bin/$b" "$bin/$b"
-    if [ -L "$HOME/.local/bin/$b" ]; then
-      case "$(readlink "$HOME/.local/bin/$b" 2>/dev/null)" in
-        "$ci/jdk/bin/$b"|"$store/$name$home/bin/$b") ;;
-        *) rm -f "$HOME/.local/bin/$b" ;;
-      esac
+    if [ -e "$HOME/.local/bin/$b" ] && [ ! -L "$HOME/.local/bin/$b" ]; then
+      ci_say "warning: kept non-symlink $HOME/.local/bin/$b; remove it to let ci-jvm link $b"
+    elif [ "$(readlink "$HOME/.local/bin/$b" 2>/dev/null)" != "$ci/jdk/bin/$b" ]; then
+      swap_link "$ci/jdk/bin/$b" "$HOME/.local/bin/$b"
     fi
   done
   echo "installed jdk: $("$bin/java" -version 2>&1 | head -1) in $store/$name"
@@ -96,13 +99,12 @@ install_ktlint() {
     mv "$d" "$store/$name"
     d=""
   fi
-  mkdir -p "$bin"
+  mkdir -p "$bin" "$HOME/.local/bin"
   switch_to ktlint "$store/$name/ktlint" "$bin/ktlint"
-  if [ -L "$HOME/.local/bin/ktlint" ]; then
-    case "$(readlink "$HOME/.local/bin/ktlint" 2>/dev/null)" in
-      "$bin/ktlint"|"$store/$name/ktlint") ;;
-      *) rm -f "$HOME/.local/bin/ktlint" ;;
-    esac
+  if [ -e "$HOME/.local/bin/ktlint" ] && [ ! -L "$HOME/.local/bin/ktlint" ]; then
+    ci_say "warning: kept non-symlink $HOME/.local/bin/ktlint; remove it to let ci-jvm link ktlint"
+  elif [ "$(readlink "$HOME/.local/bin/ktlint" 2>/dev/null)" != "$bin/ktlint" ]; then
+    swap_link "$bin/ktlint" "$HOME/.local/bin/ktlint"
   fi
   echo "installed ktlint: $("$bin/ktlint" --version 2>/dev/null | tail -1) in $store/$name"
 }

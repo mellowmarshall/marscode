@@ -105,6 +105,29 @@ it.effect("finds Android Studio Java on macOS when the java launcher has no JDK"
   }),
 );
 
+it.effect("finds ship-queue-ci JDK when java is missing from PATH", () =>
+  Effect.gen(function* () {
+    if ((yield* HostProcess.Platform) === "win32") return;
+    yield* Effect.promise(async () => {
+      const home = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "t3-ssh-ci-jdk-"));
+      try {
+        const javaHome = NodePath.join(home, ".local/share/ship-queue-ci/jdk");
+        await executable(NodePath.join(javaHome, "bin/java"), "echo ci-jdk");
+        const result = await exec(
+          "/bin/sh",
+          ["-c", `${hostFreeEnvironment}\necho "$JAVA_HOME"\njava`],
+          {
+            env: { HOME: home, PATH: "/nonexistent", JAVA_HOME: "" },
+          },
+        );
+        expect(result.stdout.trim().split("\n")).toEqual([javaHome, "ci-jdk"]);
+      } finally {
+        await NodeFSP.rm(home, { recursive: true, force: true });
+      }
+    });
+  }),
+);
+
 it.effect("preserves shell metacharacters and newlines in remote arguments", () =>
   Effect.gen(function* () {
     if ((yield* HostProcess.Platform) === "win32") return;

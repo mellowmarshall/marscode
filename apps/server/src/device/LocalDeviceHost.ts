@@ -43,6 +43,7 @@ import { ensureAgentDeviceStateDir, tightenDirectoryPermissions } from "./agentD
 import * as DeviceHost from "./DeviceHost.ts";
 import { makeDeviceHubOperations } from "./DeviceHubOperations.ts";
 import { deviceHubNodeArgs } from "./deviceHubNodeArgs.ts";
+import { resolveDeviceJavaHome } from "./deviceJavaEnv.ts";
 import {
   agentDeviceStateDir,
   type DeviceToolPaths,
@@ -195,6 +196,7 @@ const deviceHostEnvironment = (
   sdkRoot: string | null,
   hostPlatform: NodeJS.Platform,
   path: Path.Path,
+  javaHome: string | null = null,
 ): NodeJS.ProcessEnv => {
   // agent-device proves its daemon's identity with a bare `powershell.exe`; an unusable one
   // earlier on PATH leaves the registration without a start time and its client waiting forever.
@@ -203,15 +205,18 @@ const deviceHostEnvironment = (
   )?.[1];
   const prepend = [
     ...(sdkRoot ? [path.join(sdkRoot, "platform-tools"), path.join(sdkRoot, "emulator")] : []),
+    ...(javaHome ? [path.join(javaHome, "bin")] : []),
     ...(hostPlatform === "win32" && systemRoot
       ? [path.join(systemRoot, "System32", "WindowsPowerShell", "v1.0")]
       : []),
   ];
   if (prepend.length === 0) return environment;
+  const existingPath = environment.PATH ?? environment.Path ?? "";
   return {
     ...environment,
     ...(sdkRoot ? { ANDROID_HOME: sdkRoot } : {}),
-    PATH: [...prepend, environment.PATH ?? environment.Path ?? ""].join(
+    ...(javaHome && !environment.JAVA_HOME?.trim() ? { JAVA_HOME: javaHome } : {}),
+    PATH: [...prepend, ...(existingPath ? [existingPath] : [])].join(
       hostPlatform === "win32" ? ";" : ":",
     ),
   };
@@ -311,8 +316,17 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
     Effect.provideService(HostProcess.Environment, environment),
     Effect.provideService(HostProcess.Platform, hostPlatform),
   );
-  const currentHostEnvironment = currentSdk.pipe(
-    Effect.map((sdk) => deviceHostEnvironment(environment, sdk.root, hostPlatform, path)),
+  const currentDeviceJavaHome = resolveDeviceJavaHome().pipe(
+    Effect.provideService(FileSystem.FileSystem, fs),
+    Effect.provideService(Path.Path, path),
+    Effect.provideService(ProcessRunner.ProcessRunner, runner),
+    Effect.provideService(HostProcess.Environment, environment),
+    Effect.provideService(HostProcess.Platform, hostPlatform),
+  );
+  const currentHostEnvironment = Effect.all([currentSdk, currentDeviceJavaHome]).pipe(
+    Effect.map(([sdk, javaHome]) =>
+      deviceHostEnvironment(environment, sdk.root, hostPlatform, path, javaHome),
+    ),
   );
   const startLock = yield* Semaphore.make(1);
   const runningRef = yield* Ref.make<RunningHost | null>(null);
@@ -974,8 +988,8 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
   };
 
   const run: DeviceHost.DeviceHostReady["run"] = (command, args, options) =>
-    currentSdk.pipe(
-      Effect.flatMap((sdk) =>
+    Effect.all([currentSdk, currentDeviceJavaHome]).pipe(
+      Effect.flatMap(([sdk, javaHome]) =>
         runner.run({
           command:
             command === "emulator" && sdk.root
@@ -987,7 +1001,7 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
               : command,
           args,
           cwd: workingDirectory,
-          env: deviceHostEnvironment(environment, sdk.root, hostPlatform, path),
+          env: deviceHostEnvironment(environment, sdk.root, hostPlatform, path, javaHome),
           timeout: Duration.millis(options?.timeoutMs ?? 20_000),
           timeoutBehavior: "timedOutResult",
           ...(options?.stdin === undefined ? {} : { stdin: options.stdin }),
