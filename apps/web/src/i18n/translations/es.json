@@ -449,6 +449,7 @@
   "0449dbaf4b856fcd": "Empezar a grabar el navegador de vista previa",
   "044afcb0ca6a65e0": "Restablecer la resolución automática al fusionar al valor predeterminado",
   "0454807ed7e3b900": "Running Cargo reap dry-run…",
+  "13aa5779ff295301": ["Simulación de Cargo cancelada: ", ["detail"]],
   "0456cc6a5159b7f9": "Abrir Compartir y acceso",
   "0458289e876625d8": ["Ver el commit ", ["sha"]],
   "045ede436cff0fe1": ["Maximizar el panel (", ["shortcut"], ")"],
@@ -2962,6 +2963,11 @@
   "2095109f28cf40e5": "Vista previa del vídeo no disponible",
   "209af684ae725118": "Error de cursor desconocido de IndexedDB",
   "20c4328b8a2ecc7e": "No hay ningún entorno seleccionado",
+  "6be6872fc322f961": "Conéctate a este entorno para inspeccionar o revocar aprobaciones activas, accesos a contraseñas y excepciones de guardas.",
+  "969288d8b52db123": ["Los puntos finales de seguridad no están disponibles en ", ["env"]],
+  "36d777a051518d45": "Este entorno no expone la API de seguridad de DevTools.",
+  "6afc7ee1a8a3514f": ["Se requiere permiso en ", ["env"]],
+  "32372db77cd9a517": "Esta sesión no puede ver ni administrar aprobaciones, permisos de secretos ni excepciones de guardas en este entorno.",
   "20ca5cb3825b5d89": "Vista 3D",
   "20d38004ec3b981e": "Confirmar al archivar hilos",
   "20de429f218cecde": [["name"], " está sobrecargado"],
@@ -10866,6 +10872,8 @@
   "6f307b0fd75da8a7": ["Provisioning completed for ", ["host"]],
   "6f3a7b3922cc79e5": "Ya se ha pedido",
   "6f4615b1d9ba01f2": "View Reviews",
+  "b2724be29eabf2cd": "Muestra indicadores en vivo de envío, despliegue y trabajos acotados en las filas de hilos de este dispositivo.",
+  "67b677b804129d4d": "Cuánto tiempo permanecen visibles los trabajos completados de Ship Queue en el panel derecho del hilo en este dispositivo.",
   "6f4b0e797341e214": "Configuración en segundo plano",
   "6f4cb98b3a822d5c": [
     [
@@ -12700,6 +12708,7 @@
   "8199deb7ae65312b": "Hilo principal",
   "819b8358f449c6c2": "Altura de fila",
   "819c3ca502415a0b": "El entorno local está desactivado.",
+  "04d7469a3a8c2f7c": "No se pudo cancelar el observador",
   "81a0a9e28d128393": "Proceso de terminal en ejecución",
   "81aa5ee351bbfbef": [
     [
@@ -13520,6 +13529,7 @@
   ],
   "89e943b7b71b1bef": "Esta conexión no tiene acceso al diagnóstico ni al uso.",
   "89f4cee7b368a5a7": "Running full reaper pass…",
+  "fa7543729b16b37e": ["La pasada de Reaper finalizó con advertencias: ", ["detail"]],
   "89f807b5e63060fe": "Alternar visibilidad de la cuenta",
   "89fe22755a8eca0f": "No se pudo reescribir esta guía. Revisa el modelo de la guía de revisión en Ajustes → Control de versiones.",
   "89ff0ce41685e2e8": ["Contraer tareas, ", ["done"], " de ", ["total"], " completadas"],
@@ -13636,7 +13646,6 @@
   "8b7c490563b1d818": ["Quitar la variable de entorno ", ["name"]],
   "8b7fa7359bc5eed1": "Iniciando sesión…",
   "8b7fe7c0b46f87af": "No se pudo copiar la ruta de la carpeta",
-  "8b81ad047f6fcef6": "Show live ship-queue and background job badges on threads in the sidebar on this device.",
   "8b85290a208e569e": "Añadir host de Expo",
   "8b883c038d6b98a6": "No se pudo rechazar el equipo",
   "8b89c0dbe806dc05": ["No se pudo mover a ", ["machine"]],
@@ -15151,6 +15160,7 @@
   "9cc5b1693651040e": "No disponible",
   "9cc93de0cf9819ba": "La solicitud de autenticación caducó",
   "9cc96c677baad09e": "Active approvals & password access",
+  "a65459d25c69a5ef": [["env"], " no está conectado"],
   "9ccdc3db777ed5db": ["Editar atajo de ", ["command"], ": ", ["shortcut"]],
   "9cd201985d0a5c45": "El 3D no está disponible en este navegador",
   "9cd256a649ccf009": "Acceso al uso",
@@ -17527,7 +17537,6 @@
   "b361a93a225156c2": "Animar capturas",
   "b37109831b42ad8c": "falló",
   "b378cb91ae2cc187": "Selector de modelos: proveedor siguiente",
-  "b37e3b990f5213e5": "How long finished Ship Queue jobs stay visible in the sidebar on this device.",
   "b3889593092e9769": "Apiladas",
   "b3951900097e0820": [
     "Inicia sesión con",
@@ -21942,7 +21951,6 @@
   "e0d076c5eb27f9e9": "No se pudo abrir la terminal de configuración.",
   "e0d104c2adfd66b8": "Personalizado",
   "e0dba26c06830eb7": "Elegir archivos",
-  "e0dc2efd360de4aa": "ship queue completed linger hide minutes",
   "e0e454ea066773e1": "Se produjo un error inesperado.",
   "e0f1789c4964d62c": "Dirección o comando",
   "e0f68c2e11d6a0a1": "Reiniciando…",
@@ -22722,6 +22730,7 @@
     ]
   ],
   "e94bde438610599e": "Completed ship card linger",
+  "fb2773bdd6ff3181": "ship queue panel derecho completado permanecer ocultar minutos",
   "e94ce5cca0d498b3": "Cargar de todos modos",
   "e95192d4cee5cbcb": "High disk pressure",
   "e956fbc064b49c9b": [
@@ -22821,7 +22830,6 @@
   "ea2aa53884b638f2": "enlaces navegador predeterminado navegador integrado externo abrir",
   "ea2c2eef08b6ce84": "Aún no hay eventos.",
   "ea32f6cc2405afb2": "Explorar una carpeta del disco",
-  "ea36da214c81444a": "ship-queue is not installed on this host",
   "ea43bceb3c7ca3df": "No se pudo registrar el dispositivo móvil en el relay.",
   "ea46833a09cc8dd7": "Quita los adjuntos y el contexto, y vuelve a enviarlo.",
   "ea5235830fac560a": "Vista de diff dividida",

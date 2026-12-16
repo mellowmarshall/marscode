@@ -5,16 +5,19 @@ import { T, useGT } from "gt-react";
 import { KeyRoundIcon, RefreshCwIcon, ShieldIcon, Trash2Icon } from "lucide-react";
 
 import { SettingsPageContainer, SettingsSection } from "../components/settings/settingsLayout";
+import { useSettingsScope } from "../components/settings/SettingsScopeContext";
 import { Button } from "../components/ui/button";
 import { Skeleton } from "../components/ui/skeleton";
 import { toastManager } from "../components/ui/toast";
 import { useIsPluginDisabled } from "../plugins/usePlugin";
-import { usePrimaryEnvironmentId } from "../state/environments";
+import type { EnvironmentPresentation } from "../state/environments";
 import { fetchDevtoolsJson } from "./devtoolsClient";
 import type { UnifiedActiveGrant } from "@t3tools/guard-protocol/protocol";
 import "./devtoolsSurface.css";
 import { DeployAutoSettingsSection, type DeployAutoPayload } from "./DeployAutoSettingsSection";
 import { DevtoolsErrorBoundary } from "./DevtoolsErrorBoundary";
+import { DevtoolsStateBanner } from "./DevtoolsStateBanner";
+import { useSharedCapabilities } from "./devtoolsStreams";
 import {
   openFleetConsole,
   removeActiveGrant,
@@ -63,10 +66,18 @@ async function fetchSecurityData(envId: EnvironmentId, includeExceptions: boolea
   return { grantsRes, excRes, deployAutoRes };
 }
 
-function SecuritySettingsPanelInner() {
+function SecuritySettingsPanelInner({
+  environment,
+}: {
+  readonly environment: EnvironmentPresentation | null;
+}) {
   const gt = useGT();
-  const environmentId = usePrimaryEnvironmentId();
-  const hostGuardsDisabled = useIsPluginDisabled("hostGuards", environmentId);
+  const environmentId = environment?.environmentId ?? null;
+  const isConnected = environment?.connection.phase === "connected";
+  const caps = useSharedCapabilities(isConnected ? environmentId : null);
+  const canApproveGuards = caps.capabilities?.canApproveGuards !== false;
+  const canQuerySecurity = isConnected && caps.checked && !caps.unsupported && canApproveGuards;
+  const hostGuardsDisabled = useIsPluginDisabled("hostGuards", isConnected ? environmentId : null);
   const rawActiveGrants = useDevtoolsSelector((s) =>
     environmentId ? (s.activeGrantsByEnv.get(environmentId) ?? EMPTY_GRANTS) : EMPTY_GRANTS,
   );
@@ -123,7 +134,7 @@ function SecuritySettingsPanelInner() {
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads active grants (always core) and policy exceptions/auto-deploy (when Host guards is enabled)
   useEffect(() => {
-    if (!environmentId) return;
+    if (!environmentId || !canQuerySecurity) return;
     const excSeq = ++exceptionsSeqRef.current;
     const autoSeq = ++deployAutoSeqRef.current;
     let cancelled = false;
@@ -150,7 +161,7 @@ function SecuritySettingsPanelInner() {
     return () => {
       cancelled = true;
     };
-  }, [environmentId, hostGuardsDisabled]);
+  }, [environmentId, canQuerySecurity, hostGuardsDisabled]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- refreshes remaining-time labels every 30s
   useEffect(() => {
@@ -183,6 +194,73 @@ function SecuritySettingsPanelInner() {
       });
   };
 
+  if (!environment || !isConnected) {
+    return (
+      <div data-devtools-surface="" className="contents">
+        <SettingsPageContainer>
+          <SettingsSection
+            id="security-active-grants"
+            title={gt`Active approvals & password access`}
+          >
+            <div className="p-3 sm:p-4">
+              <DevtoolsStateBanner
+                status="offline"
+                title={
+                  environment
+                    ? gt`${{ env: environment.label }} is not connected`
+                    : gt`No environment selected`
+                }
+                detail={gt`Connect to this environment to inspect or revoke active approvals, password access, and guard exceptions.`}
+              />
+            </div>
+          </SettingsSection>
+        </SettingsPageContainer>
+      </div>
+    );
+  }
+
+  if (caps.unsupported) {
+    return (
+      <div data-devtools-surface="" className="contents">
+        <SettingsPageContainer>
+          <SettingsSection
+            id="security-active-grants"
+            title={gt`Active approvals & password access`}
+          >
+            <div className="p-3 sm:p-4">
+              <DevtoolsStateBanner
+                status="unconfigured"
+                title={gt`Security endpoints are unavailable on ${{ env: environment.label }}`}
+                detail={gt`This environment does not expose the DevTools security API.`}
+              />
+            </div>
+          </SettingsSection>
+        </SettingsPageContainer>
+      </div>
+    );
+  }
+
+  if (caps.checked && !canApproveGuards) {
+    return (
+      <div data-devtools-surface="" className="contents">
+        <SettingsPageContainer>
+          <SettingsSection
+            id="security-active-grants"
+            title={gt`Active approvals & password access`}
+          >
+            <div className="p-3 sm:p-4">
+              <DevtoolsStateBanner
+                status="error"
+                title={gt`Permission required on ${{ env: environment.label }}`}
+                detail={gt`This session cannot view or manage approvals, secret grants, or guard exceptions on this environment.`}
+              />
+            </div>
+          </SettingsSection>
+        </SettingsPageContainer>
+      </div>
+    );
+  }
+
   return (
     <div data-devtools-surface="" className="contents">
       <SettingsPageContainer>
@@ -195,7 +273,14 @@ function SecuritySettingsPanelInner() {
                 <Button
                   size="xs"
                   variant="ghost"
-                  onClick={() => startTransition(() => openFleetConsole({ section: "audit" }))}
+                  onClick={() =>
+                    startTransition(() =>
+                      openFleetConsole({
+                        section: "audit",
+                        ...(environmentId ? { envId: environmentId } : {}),
+                      }),
+                    )
+                  }
                 >
                   <ShieldIcon className="size-3.5" />
                   {gt`Guard Audit`}
@@ -358,10 +443,13 @@ function SecuritySettingsPanelInner() {
 }
 
 export function SecuritySettingsPanel() {
-  const primaryEnvId = usePrimaryEnvironmentId();
+  const { environment } = useSettingsScope();
   return (
     <DevtoolsErrorBoundary panelName="Security Settings">
-      <SecuritySettingsPanelInner key={primaryEnvId ?? "__none__"} />
+      <SecuritySettingsPanelInner
+        key={environment?.environmentId ?? "__none__"}
+        environment={environment}
+      />
     </DevtoolsErrorBoundary>
   );
 }

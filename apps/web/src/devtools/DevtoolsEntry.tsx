@@ -147,33 +147,79 @@ function SingleEnvGrantsSync({ environmentId }: { readonly environmentId: Enviro
   }, [environmentId, hasDevtools, hostGuardsEnabled, brokerNotListening]);
 
   const canStreamGrants =
-    hostGuardsEnabled &&
-    !caps.unsupported &&
-    caps.capabilities?.guardBrokerListening === true &&
-    caps.capabilities?.canApproveGuards !== false;
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to multiplexed guards SSE solely to keep activeGrantsByEnv fresh
+    !caps.unsupported && caps.capabilities !== null && caps.capabilities.canApproveGuards !== false;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to core grants SSE to keep activeGrantsByEnv fresh across all platforms and plugin states
   useEffect(() => {
     if (!canStreamGrants) {
       clearActiveGrantsForEnv(environmentId);
       return;
     }
-    const unsub = subscribeMuxTopic(environmentId, "guards", {
-      onEvent: (_eventName, raw) => {
-        try {
-          const ev = JSON.parse(raw) as GuardBrokerEvent;
-          if (ev.type === "grants_changed") {
-            setActiveGrantsForEnv(environmentId, ev.grants);
-          } else if (ev.type === "snapshot" && ev.grants !== undefined) {
-            setActiveGrantsForEnv(environmentId, ev.grants);
+    let disposed = false;
+    let unsub: (() => void) | null = null;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const detach = () => {
+      if (unsub) {
+        const fn = unsub;
+        unsub = null;
+        fn();
+      }
+    };
+
+    const scheduleRecovery = () => {
+      if (disposed || retryTimer !== null) return;
+      retryTimer = setTimeout(() => {
+        retryTimer = null;
+        if (disposed) return;
+        void ensureCapabilities(environmentId, true).then((fresh) => {
+          if (disposed) return;
+          if (
+            !fresh.unsupported &&
+            fresh.capabilities !== null &&
+            fresh.capabilities.canApproveGuards !== false
+          ) {
+            attach();
           }
-        } catch {
-          // ignore malformed event frames
-        }
-      },
-      onFallbackNeeded: () => clearActiveGrantsForEnv(environmentId),
-    });
+        });
+      }, 15_000);
+    };
+
+    const attach = () => {
+      if (disposed || unsub !== null) return;
+      unsub = subscribeMuxTopic(environmentId, "grants", {
+        onEvent: (eventName, raw) => {
+          if (eventName === "unavailable") {
+            clearActiveGrantsForEnv(environmentId);
+            detach();
+            void ensureCapabilities(environmentId, true);
+            scheduleRecovery();
+            return;
+          }
+          try {
+            const ev = JSON.parse(raw) as GuardBrokerEvent;
+            if (ev.type === "grants_changed") {
+              setActiveGrantsForEnv(environmentId, ev.grants);
+            } else if (ev.type === "snapshot" && ev.grants !== undefined) {
+              setActiveGrantsForEnv(environmentId, ev.grants);
+            }
+          } catch {
+            // ignore malformed event frames
+          }
+        },
+        onFallbackNeeded: () => {
+          clearActiveGrantsForEnv(environmentId);
+          detach();
+          void ensureCapabilities(environmentId, true);
+          scheduleRecovery();
+        },
+      });
+    };
+
+    attach();
     return () => {
-      unsub();
+      disposed = true;
+      if (retryTimer !== null) clearTimeout(retryTimer);
+      detach();
       clearActiveGrantsForEnv(environmentId);
     };
   }, [environmentId, canStreamGrants]);

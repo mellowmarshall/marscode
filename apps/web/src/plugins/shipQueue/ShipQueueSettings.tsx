@@ -1,6 +1,6 @@
 import { msg, T, useGT, useMessages } from "gt-react";
 
-import { SettingsRow } from "../../components/settings/settingsLayout";
+import { SettingResetButton, SettingsRow } from "../../components/settings/settingsLayout";
 import { useSearchableSetting } from "../../components/settings/settingsSearch";
 import {
   Select,
@@ -11,6 +11,8 @@ import {
 } from "../../components/ui/select";
 import { Switch } from "../../components/ui/switch";
 import {
+  DEFAULT_COMPLETED_SHIP_LINGER_MINUTES,
+  DEFAULT_SHOW_SIDEBAR_JOB_STATUS,
   useCompletedShipLingerMinutes,
   useShowSidebarJobStatus,
   type CompletedShipLingerMinutes,
@@ -37,7 +39,15 @@ export function ShipQueueSettings() {
       <SettingsRow
         {...searchableSetting("plugin-ship-queue-sidebar-pills")}
         className="px-0 py-2.5 sm:px-0"
-        description={gt`Show live ship-queue and background job badges on threads in the sidebar on this device.`}
+        description={gt`Show live shipping, deploying, and bounded-job progress indicators on thread rows on this device.`}
+        resetAction={
+          showSidebarJobs !== DEFAULT_SHOW_SIDEBAR_JOB_STATUS ? (
+            <SettingResetButton
+              ariaLabel={gt`Reset sidebar job pills to default`}
+              onClick={() => setShowSidebarJobs(DEFAULT_SHOW_SIDEBAR_JOB_STATUS)}
+            />
+          ) : null
+        }
         control={
           <Switch
             checked={showSidebarJobs}
@@ -49,7 +59,15 @@ export function ShipQueueSettings() {
       <SettingsRow
         {...searchableSetting("plugin-ship-queue-linger")}
         className="px-0 py-2.5 sm:px-0"
-        description={gt`How long finished Ship Queue jobs stay visible in the sidebar on this device.`}
+        description={gt`How long completed Ship Queue jobs stay visible in the thread right rail on this device.`}
+        resetAction={
+          lingerMinutes !== DEFAULT_COMPLETED_SHIP_LINGER_MINUTES ? (
+            <SettingResetButton
+              ariaLabel={gt`Reset completed ship linger to default`}
+              onClick={() => setLingerMinutes(DEFAULT_COMPLETED_SHIP_LINGER_MINUTES)}
+            />
+          ) : null
+        }
         control={
           <Select
             value={lingerMinutes}

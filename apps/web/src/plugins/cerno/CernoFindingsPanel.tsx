@@ -2,38 +2,29 @@ import { useEffect, useState, type ReactNode } from "react";
 import type { EnvironmentId } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import { T, Var, useGT } from "gt-react";
-import { SearchXIcon, ShieldAlertIcon } from "lucide-react";
 
-import { Badge } from "../../components/ui/badge";
-import {
-  Select,
-  SelectItem,
-  SelectPopup,
-  SelectTrigger,
-  SelectValue,
-} from "../../components/ui/select";
 import "../../devtools/devtoolsSurface.css";
 import { fetchDevtoolsJson } from "../../devtools/devtoolsClient";
 import type { CernoStatsPayload } from "../../devtools/devtoolsReviewStatsTypes";
 import { DevtoolsErrorBoundary } from "../../devtools/DevtoolsErrorBoundary";
 import { DevtoolsStateBanner } from "../../devtools/DevtoolsStateBanner";
 import { readCachedCapabilities } from "../../devtools/devtoolsStreams";
-import { useSharedJobs } from "../../devtools/jobs/jobsStore";
-import { type JobSummary } from "../../devtools/jobs/jobTypes";
+import {
+  cancelTrackedJob,
+  refreshSharedJobs,
+  useSharedJobsForEnvironments,
+  type EnvScopedJob,
+} from "../../devtools/jobs/jobsStore";
 import { mergeCernoStatsPayloads } from "../../devtools/usageReviewsMerge";
+import { toastManager } from "../../components/ui/toast";
 import { useNowSecond } from "../../hooks/useNowSecond";
 import { useClientSettings } from "../../hooks/useSettings";
 import { formatBinaryBytes } from "../../lib/formatBytes";
-import { formatDayAwareTimestamp } from "../../timestampFormat";
+import { CernoFindingsTables, type CernoOutcomeFilter } from "./CernoFindingsTables";
 import { CernoLiveWatchersSection } from "./CernoLiveWatchersSection";
-
-type OutcomeFilter = "all" | "PASS" | "FAIL" | "disagreement";
 
 const SURFACE =
   "overflow-hidden rounded-xl border border-border bg-card shadow-xs inset-shadow-2xs inset-shadow-foreground/8";
-const TABLE_HEAD =
-  "border-y border-border/75 bg-muted/60 text-left font-mono text-3xs tracking-wider uppercase text-muted-foreground dark:bg-code";
-const QUIET = "text-muted-foreground/40";
 
 const KPI_FIGURE = "font-mono text-xl leading-none font-semibold tabular-nums";
 const KPI_LABEL = "text-3xs font-medium tracking-wider text-muted-foreground uppercase";
@@ -64,24 +55,23 @@ function CernoFindingsPanelInner({
   const navigate = useNavigate();
   const timestampFormat = useClientSettings((s) => s.timestampFormat);
   const envKey = environmentIds.join("\0");
-  const primaryEnvId = environmentIds[0] ?? null;
-
   const [hostFilter, setHostFilter] = useState<string>("all");
   const [harnessFilter, setHarnessFilter] = useState<string>("all");
-  const [outcomeFilter, setOutcomeFilter] = useState<OutcomeFilter>("all");
+  const [outcomeFilter, setOutcomeFilter] = useState<CernoOutcomeFilter>("all");
   const [reloadTick, setReloadTick] = useState(0);
-  const [selectedJobId, setSelectedJobId] = useState<string | null>(null);
-  const [cancellingJobId, setCancellingJobId] = useState<string | null>(null);
+  const [selectedWatcherKey, setSelectedWatcherKey] = useState<string | null>(null);
+  const [cancellingWatcherKey, setCancellingWatcherKey] = useState<string | null>(null);
 
   const requestKey = `${envKey}|${hostFilter}|${harnessFilter}|${windowDays}|${reloadTick}`;
   const [loadedRequestKey, setLoadedRequestKey] = useState<string | null>(null);
   const [cerno, setCerno] = useState<CernoStatsPayload | null>(null);
+  const [mergedSourceCount, setMergedSourceCount] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const loading = environmentIds.length > 0 && loadedRequestKey !== requestKey;
 
-  const jobsSnap = useSharedJobs(primaryEnvId);
-  const liveWatchers = jobsSnap.jobs.filter(
-    (job) =>
+  const allEnvJobs = useSharedJobsForEnvironments(environmentIds);
+  const liveWatchers = allEnvJobs.filter(
+    ({ job }) =>
       job.id.startsWith("cerno:") ||
       (job.cerno !== undefined &&
         (job.state === "running" ||
@@ -89,10 +79,11 @@ function CernoFindingsPanelInner({
           job.state === "waiting" ||
           job.state === "cancelling")),
   );
-  const selectedJob = selectedJobId
-    ? (liveWatchers.find((j) => j.id === selectedJobId) ?? null)
+  const watcherKeyOf = (entry: EnvScopedJob) => `${entry.environmentId}\0${entry.job.id}`;
+  const selectedWatcher = selectedWatcherKey
+    ? (liveWatchers.find((entry) => watcherKeyOf(entry) === selectedWatcherKey) ?? null)
     : null;
-  const nowMs = useNowSecond(liveWatchers.length > 0 || selectedJob !== null);
+  const nowMs = useNowSecond(liveWatchers.length > 0 || selectedWatcher !== null);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- queries all cerno-enabled environments in parallel and merges their telemetry payloads
   useEffect(() => {
@@ -130,9 +121,11 @@ function CernoFindingsPanelInner({
       setLoadedRequestKey(requestKey);
       if (payloads.length > 0) {
         setCerno(mergeCernoStatsPayloads(payloads));
+        setMergedSourceCount(payloads.length);
         setError(null);
       } else {
         setCerno(null);
+        setMergedSourceCount(0);
         setError(firstError ?? "");
       }
     });
@@ -164,24 +157,35 @@ function CernoFindingsPanelInner({
     return true;
   });
 
-  const handleOpenThread = (threadId: string) => {
-    if (!primaryEnvId) return;
+  const handleOpenThread = (envId: EnvironmentId, threadId: string) => {
     void navigate({
       to: "/$environmentId/$threadId",
-      params: { environmentId: primaryEnvId, threadId },
+      params: { environmentId: envId, threadId },
     });
   };
 
-  const handleCancelJob = (job: JobSummary) => {
-    if (!primaryEnvId) return;
-    setCancellingJobId(job.id);
-    void fetchDevtoolsJson<{ readonly ok: boolean }>(
-      primaryEnvId,
-      `/jobs/${encodeURIComponent(job.id)}/cancel`,
-      { method: "POST" },
-    ).finally(() => {
-      setCancellingJobId(null);
-    });
+  const handleCancelJob = (watcher: EnvScopedJob) => {
+    const key = watcherKeyOf(watcher);
+    setCancellingWatcherKey(key);
+    void cancelTrackedJob(watcher.environmentId, watcher.job.id)
+      .then((res) => {
+        if (!res.ok) {
+          toastManager.add({
+            type: "error",
+            title: res.error ?? gt`Could not cancel watcher`,
+          });
+        }
+      })
+      .finally(() => {
+        setCancellingWatcherKey(null);
+      });
+  };
+
+  const handleRefreshAll = () => {
+    setReloadTick((tick) => tick + 1);
+    for (const envId of environmentIds) {
+      void refreshSharedJobs(envId);
+    }
   };
 
   const totals = cerno?.totals ?? null;
@@ -190,14 +194,15 @@ function CernoFindingsPanelInner({
   return (
     <div data-devtools-surface="" className="@container/cerno space-y-4">
       <CernoLiveWatchersSection
-        environmentId={primaryEnvId}
         watchers={liveWatchers}
-        selectedJob={selectedJob}
+        selectedWatcher={selectedWatcher}
         nowMs={nowMs}
         loading={loading}
-        cancelling={selectedJob !== null && cancellingJobId === selectedJob.id}
-        onRefresh={() => setReloadTick((tick) => tick + 1)}
-        onSelect={setSelectedJobId}
+        cancelling={
+          selectedWatcher !== null && cancellingWatcherKey === watcherKeyOf(selectedWatcher)
+        }
+        onRefresh={handleRefreshAll}
+        onSelect={setSelectedWatcherKey}
         onCancel={handleCancelJob}
         onOpenThread={handleOpenThread}
       />
@@ -273,197 +278,20 @@ function CernoFindingsPanelInner({
         </div>
       ) : null}
 
-      <section className={SURFACE}>
-        <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
-          <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
-            <span className="flex size-5 items-center justify-center rounded-md border border-warning/35 bg-warning/14 text-warning-foreground dark:bg-warning/20">
-              <ShieldAlertIcon className="size-3" />
-            </span>
-            <T>Finished Captures</T>
-            {cerno?.host ? (
-              <Badge size="sm" variant="secondary">
-                {cerno.host}
-              </Badge>
-            ) : null}
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <Select value={hostFilter} onValueChange={(v) => v && setHostFilter(v)}>
-              <SelectTrigger className="w-auto min-w-36" size="sm" aria-label={gt`Filter by host`}>
-                <SelectValue>{hostFilter === "all" ? gt`All hosts` : hostFilter}</SelectValue>
-              </SelectTrigger>
-              <SelectPopup>
-                <SelectItem value="all">{gt`All hosts`}</SelectItem>
-                {hostOptions.map((host) => (
-                  <SelectItem key={host} value={host}>
-                    {host}
-                  </SelectItem>
-                ))}
-              </SelectPopup>
-            </Select>
-
-            <Select value={harnessFilter} onValueChange={(v) => v && setHarnessFilter(v)}>
-              <SelectTrigger
-                className="w-auto min-w-36"
-                size="sm"
-                aria-label={gt`Filter by harness`}
-              >
-                <SelectValue>
-                  {harnessFilter === "all" ? gt`All harnesses` : harnessFilter}
-                </SelectValue>
-              </SelectTrigger>
-              <SelectPopup>
-                <SelectItem value="all">{gt`All harnesses`}</SelectItem>
-                {harnessOptions.map((harness) => (
-                  <SelectItem key={harness} value={harness}>
-                    {harness}
-                  </SelectItem>
-                ))}
-              </SelectPopup>
-            </Select>
-
-            <Select
-              value={outcomeFilter}
-              onValueChange={(v) => {
-                if (v === "all" || v === "PASS" || v === "FAIL" || v === "disagreement") {
-                  setOutcomeFilter(v);
-                }
-              }}
-            >
-              <SelectTrigger
-                className="w-auto min-w-36"
-                size="sm"
-                aria-label={gt`Filter by outcome`}
-              >
-                <SelectValue>
-                  {outcomeFilter === "all"
-                    ? gt`All outcomes`
-                    : outcomeFilter === "disagreement"
-                      ? gt`Disagreements`
-                      : outcomeFilter}
-                </SelectValue>
-              </SelectTrigger>
-              <SelectPopup>
-                <SelectItem value="all">{gt`All outcomes`}</SelectItem>
-                <SelectItem value="PASS">{gt`PASS`}</SelectItem>
-                <SelectItem value="FAIL">{gt`FAIL`}</SelectItem>
-                <SelectItem value="disagreement">{gt`Disagreements`}</SelectItem>
-              </SelectPopup>
-            </Select>
-          </div>
-        </div>
-
-        {cerno && !cerno.enabled ? (
-          <p className="border-t border-border/50 px-3 py-4 text-xs text-muted-foreground">
-            <T>
-              No Cerno capture index detected on the selected environment
-              (~/.config/cerno/telemetry.json).
-            </T>
-          </p>
-        ) : null}
-
-        {cerno && cerno.byHarness.length > 0 ? (
-          <div className="overflow-x-auto">
-            <table className="w-full border-collapse text-xs">
-              <thead>
-                <tr className={TABLE_HEAD}>
-                  <th className="px-3 py-1.5 font-medium">{gt`Harness`}</th>
-                  <th className="px-2 py-1.5 text-right font-medium">{gt`Captures`}</th>
-                  <th className="px-2 py-1.5 text-right font-medium">{gt`Pass`}</th>
-                  <th className="px-2 py-1.5 text-right font-medium">{gt`Fail`}</th>
-                  <th className="px-2 py-1.5 text-right font-medium">{gt`Alerts`}</th>
-                  <th className="px-2 py-1.5 text-right font-medium">{gt`Disagree`}</th>
-                  <th className="px-3 py-1.5 text-right font-medium">{gt`Bytes`}</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-border/75 font-mono tabular-nums">
-                {cerno.byHarness.map((row) => (
-                  <tr key={row.key} className="transition-colors hover:bg-muted/20">
-                    <td className="px-3 py-1.5 font-sans font-medium">{row.key}</td>
-                    <td className="px-2 py-1.5 text-right">{row.captures}</td>
-                    <td
-                      className={`px-2 py-1.5 text-right ${row.pass ? "text-success-foreground" : QUIET}`}
-                    >
-                      {row.pass}
-                    </td>
-                    <td
-                      className={`px-2 py-1.5 text-right ${row.fail ? "text-destructive-foreground" : QUIET}`}
-                    >
-                      {row.fail}
-                    </td>
-                    <td
-                      className={`px-2 py-1.5 text-right ${row.alerts ? "text-warning-foreground" : QUIET}`}
-                    >
-                      {row.alerts}
-                    </td>
-                    <td
-                      className={`px-2 py-1.5 text-right ${row.disagreements ? "text-destructive-foreground" : QUIET}`}
-                    >
-                      {row.disagreements}
-                    </td>
-                    <td className="px-3 py-1.5 text-right text-muted-foreground">
-                      {formatBinaryBytes(row.streamBytes)}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        ) : null}
-
-        {filteredFindings.length > 0 ? (
-          <div className="overflow-x-auto">
-            <table className="w-full border-collapse text-xs">
-              <thead>
-                <tr className={TABLE_HEAD}>
-                  <th className="px-3 py-1.5 font-medium">{gt`Outcome`}</th>
-                  <th className="px-2 py-1.5 font-medium">{gt`Host`}</th>
-                  <th className="px-2 py-1.5 font-medium">{gt`Harness`}</th>
-                  <th className="px-2 py-1.5 font-medium">{gt`Mode`}</th>
-                  <th className="px-2 py-1.5 text-right font-medium">{gt`Alerts`}</th>
-                  <th className="px-3 py-1.5 text-right font-medium">{gt`Time`}</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-border/75 font-mono text-3xs tabular-nums">
-                {filteredFindings.slice(0, 50).map((f) => (
-                  <tr key={f.sourceId} className="transition-colors hover:bg-muted/20">
-                    <td className="px-3 py-1.5">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <Badge size="sm" variant={f.finalOutcome === "FAIL" ? "error" : "success"}>
-                          {f.finalOutcome}
-                        </Badge>
-                        {f.disagreement ? (
-                          <Badge size="sm" variant="warning">
-                            {gt`disagreed (${{ raw: f.rawOutcome }})`}
-                          </Badge>
-                        ) : null}
-                      </div>
-                    </td>
-                    <td className="px-2 py-1.5 text-muted-foreground">{f.host}</td>
-                    <td className="px-2 py-1.5 text-foreground">{f.harness}</td>
-                    <td className="px-2 py-1.5 text-muted-foreground">{f.mode}</td>
-                    <td
-                      className={`px-2 py-1.5 text-right ${f.alerts > 0 ? "text-warning-foreground" : QUIET}`}
-                    >
-                      {f.alerts > 0 ? f.alerts : "-"}
-                    </td>
-                    <td className="px-3 py-1.5 text-right text-muted-foreground">
-                      {formatDayAwareTimestamp(f.timestampUtc, timestampFormat) || f.timestampUtc}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        ) : cerno?.enabled ? (
-          <div className="flex items-center gap-2 border-t border-border/50 px-3 py-4 text-xs text-muted-foreground">
-            <SearchXIcon aria-hidden className="size-4 shrink-0 text-muted-foreground/45" />
-            <span>
-              <T>No recent findings match the current filters.</T>
-            </span>
-          </div>
-        ) : null}
-      </section>
+      <CernoFindingsTables
+        cerno={cerno}
+        mergedSourceCount={mergedSourceCount}
+        hostFilter={hostFilter}
+        harnessFilter={harnessFilter}
+        outcomeFilter={outcomeFilter}
+        hostOptions={hostOptions}
+        harnessOptions={harnessOptions}
+        filteredFindings={filteredFindings}
+        timestampFormat={timestampFormat}
+        onHostFilterChange={setHostFilter}
+        onHarnessFilterChange={setHarnessFilter}
+        onOutcomeFilterChange={setOutcomeFilter}
+      />
     </div>
   );
 }

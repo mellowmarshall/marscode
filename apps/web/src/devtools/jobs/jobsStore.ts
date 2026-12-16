@@ -805,6 +805,74 @@ export function useSharedJobs(environmentId: EnvironmentId | null): SharedJobsSn
   );
 }
 
+export interface EnvScopedJob {
+  readonly environmentId: EnvironmentId;
+  readonly job: JobSummary;
+}
+
+const EMPTY_MULTI_JOBS: ReadonlyArray<EnvScopedJob> = [];
+
+interface MultiJobsSubEntry {
+  readonly envIds: ReadonlyArray<EnvironmentId>;
+  readonly subscribe: (listener: () => void) => () => void;
+  readonly getSnapshot: () => ReadonlyArray<EnvScopedJob>;
+}
+
+const multiJobsCache = new Map<string, MultiJobsSubEntry>();
+
+function getOrCreateMultiJobsEntry(envIds: ReadonlyArray<EnvironmentId>): MultiJobsSubEntry {
+  const key = envIds.join("\0");
+  const existing = multiJobsCache.get(key);
+  if (existing) return existing;
+  const chs = envIds.map((id) => getOrCreateChannel(id));
+  let prevSnapshots: ReadonlyArray<SharedJobsSnapshot> = [];
+  let cachedRows: ReadonlyArray<EnvScopedJob> = EMPTY_MULTI_JOBS;
+  const entry: MultiJobsSubEntry = {
+    envIds,
+    subscribe: (listener) => {
+      const unsubs = chs.map((ch) => ch.subscribeGlobal(listener));
+      return () => {
+        for (const unsub of unsubs) unsub();
+      };
+    },
+    getSnapshot: () => {
+      if (chs.length === 0) return EMPTY_MULTI_JOBS;
+      let changed = prevSnapshots.length !== chs.length;
+      const nextSnapshots: SharedJobsSnapshot[] = [];
+      for (let i = 0; i < chs.length; i += 1) {
+        const snap = chs[i]!.getSnapshot();
+        nextSnapshots.push(snap);
+        if (!changed && prevSnapshots[i] !== snap) changed = true;
+      }
+      if (!changed) return cachedRows;
+      prevSnapshots = nextSnapshots;
+      const rows: EnvScopedJob[] = [];
+      for (let i = 0; i < chs.length; i += 1) {
+        const envId = envIds[i]!;
+        for (const job of nextSnapshots[i]!.jobs) {
+          rows.push({ environmentId: envId, job });
+        }
+      }
+      cachedRows = rows;
+      return cachedRows;
+    },
+  };
+  if (multiJobsCache.size >= 32) multiJobsCache.clear();
+  multiJobsCache.set(key, entry);
+  return entry;
+}
+
+export function useSharedJobsForEnvironments(
+  environmentIds: ReadonlyArray<EnvironmentId>,
+): ReadonlyArray<EnvScopedJob> {
+  const entry = environmentIds.length > 0 ? getOrCreateMultiJobsEntry(environmentIds) : null;
+  return useSyncExternalStore(
+    entry ? entry.subscribe : NOOP_SUBSCRIBE,
+    entry ? entry.getSnapshot : () => EMPTY_MULTI_JOBS,
+    () => EMPTY_MULTI_JOBS,
+  );
+}
+
 export async function refreshSharedJobs(
   envId: EnvironmentId,
 ): Promise<{ readonly ok: boolean; readonly error?: string | undefined }> {

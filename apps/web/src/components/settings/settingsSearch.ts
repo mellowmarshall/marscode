@@ -527,7 +527,7 @@ const SETTINGS_SEARCH_ITEMS = [
     title: msg("Completed ship card linger"),
     to: "/settings/plugins",
     requiredPlugin: "shipQueue",
-    searchTerms: [msg("ship queue completed linger hide minutes")],
+    searchTerms: [msg("ship queue right rail completed linger hide minutes")],
   },
   {
     id: "plugin-hostGuards",

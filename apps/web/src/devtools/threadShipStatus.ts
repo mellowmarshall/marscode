@@ -10,13 +10,6 @@ import { isShipQueueJobLive } from "./shipQueueJobDisplay";
 const DEFAULT_BRANCHES = new Set(["main", "master", "develop", "HEAD"]);
 const DEFAULT_JOB_DONE_LINGER_MS = 5 * 60 * 1000;
 
-export type ThreadShipPhase = "shipping" | "deploying" | "hold";
-
-export interface ThreadShipStatus {
-  readonly phase: ThreadShipPhase;
-  readonly startedAt: string | null;
-}
-
 function normPath(p: string | null | undefined): string {
   if (!p) return "";
   return p.replace(/\/+$/, "");
@@ -58,84 +51,6 @@ export function matchThreadJobs(
     }
     return false;
   });
-}
-
-function hasRecordedExit(value: number | string | undefined): boolean {
-  if (typeof value === "number") return Number.isFinite(value);
-  if (typeof value === "string") return value.trim() !== "";
-  return false;
-}
-
-function resolveJobStartedAt(job: ShipQueueJob): string | null {
-  const startMs = parseShipJobStartMs(job);
-  if (startMs === null) return null;
-  return job.submitted_at && Date.parse(job.submitted_at) === startMs
-    ? job.submitted_at
-    : new Date(startMs).toISOString();
-}
-
-/**
- * Classifies a live ship-queue job into "deploying" (in `ship_post_merge` or `ship_deploy*`),
- * "hold" (challenge hold), or "shipping" (any other live phase).
- * Returns `null` for completed, failed, or cancelled jobs.
- */
-export function resolveShipJobPhase(job: ShipQueueJob): ThreadShipPhase | null {
-  if (!isShipQueueJobLive(job)) return null;
-  if ((job.waiting_for ?? "").trim().toLowerCase() === "challenge") return "hold";
-  const rawState = (job.state ?? "").trim().toLowerCase();
-  const rawDisplay = (job.display_state ?? "").trim().toLowerCase();
-  const rawStage = (job.stage ?? "").trim().toLowerCase();
-  const marker = (job.last_marker ?? "").trim();
-  if (
-    !hasRecordedExit(job.deploy_exit) &&
-    (rawStage === "deploy" ||
-      rawStage === "deploying" ||
-      /^DEPLOY_(?:APPROVAL|APPROVED|PHASE_EXIT)\b/i.test(marker) ||
-      (!hasRecordedExit(job.sync_exit) && /^POST_MERGE\b/i.test(marker)) ||
-      rawState === "deploy" ||
-      rawState === "deploying" ||
-      rawDisplay === "deploy" ||
-      rawDisplay === "deploying")
-  ) {
-    return "deploying";
-  }
-  return "shipping";
-}
-
-export function resolveThreadShipStatus(input: {
-  readonly jobs: ReadonlyArray<ShipQueueJob>;
-  readonly threadId: string;
-  readonly branch: string | null;
-  readonly worktreePath: string | null;
-  readonly gitCwd: string | null;
-}): ThreadShipStatus | null {
-  const matched = matchThreadJobs(
-    input.jobs,
-    input.threadId,
-    input.branch,
-    normPath(input.worktreePath),
-    normPath(input.gitCwd),
-  );
-  let holdJob: ShipQueueJob | null = null;
-  let shippingJob: ShipQueueJob | null = null;
-  for (const job of matched) {
-    const phase = resolveShipJobPhase(job);
-    if (phase === "deploying") {
-      return { phase: "deploying", startedAt: resolveJobStartedAt(job) };
-    }
-    if (phase === "hold" && holdJob === null) {
-      holdJob = job;
-    } else if (phase === "shipping" && shippingJob === null) {
-      shippingJob = job;
-    }
-  }
-  if (holdJob !== null) {
-    return { phase: "hold", startedAt: resolveJobStartedAt(holdJob) };
-  }
-  if (shippingJob !== null) {
-    return { phase: "shipping", startedAt: resolveJobStartedAt(shippingJob) };
-  }
-  return null;
 }
 
 export function shipJobKey(job: ShipQueueJob): string {

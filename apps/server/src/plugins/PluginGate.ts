@@ -277,24 +277,44 @@ export const startPluginGatedBroker = Effect.fn("PluginGate.startPluginGatedBrok
 export interface PluginStreamAbortGate {
   readonly getSignal: () => AbortSignal;
   readonly combineSignal: (outer: AbortSignal) => AbortSignal;
+  readonly isEnabled: () => boolean;
+  readonly subscribeEnabled: (listener: (enabled: boolean) => void) => () => void;
 }
 
 function createStreamAbortGateHandle() {
   let controller = new AbortController();
+  let enabledState = true;
+  const listeners = new Set<(enabled: boolean) => void>();
   return {
     setEnabled(enabled: boolean) {
+      const changed = enabledState !== enabled;
+      enabledState = enabled;
       if (!enabled) {
         if (!controller.signal.aborted) controller.abort();
       } else if (controller.signal.aborted) {
         controller = new AbortController();
       }
+      if (changed) {
+        for (const listener of Array.from(listeners)) {
+          listener(enabled);
+        }
+      }
     },
     abort() {
+      enabledState = false;
+      listeners.clear();
       if (!controller.signal.aborted) controller.abort();
     },
     gate: {
       getSignal: () => controller.signal,
       combineSignal: (outer: AbortSignal) => AbortSignal.any([outer, controller.signal]),
+      isEnabled: () => enabledState,
+      subscribeEnabled: (listener: (enabled: boolean) => void) => {
+        listeners.add(listener);
+        return () => {
+          listeners.delete(listener);
+        };
+      },
     } satisfies PluginStreamAbortGate,
   };
 }

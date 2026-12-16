@@ -10,6 +10,7 @@ import { fetchDevtoolsJson } from "./devtoolsClient";
 import type {
   ReaperCargoResult,
   ReaperPolicyDocument,
+  ReaperRunPayload,
   ReaperStatus,
   StorageReviewLaunchPayload,
   StorageScanPayload,
@@ -159,7 +160,11 @@ function FleetReaperTabInner({
         if (proposalsRes.ok && Array.isArray(proposalsRes.data?.proposals)) {
           setProposals(proposalsRes.data.proposals);
           patchReaperTabCache(environmentId, { proposals: proposalsRes.data.proposals });
+          sectionErrors.delete("proposals");
+        } else if (!proposalsRes.ok && proposalsRes.error) {
+          sectionErrors.set("proposals", `proposals: ${proposalsRes.error}`);
         }
+        syncError();
       },
     );
 
@@ -260,11 +265,18 @@ function FleetReaperTabInner({
     const unwrapped = res.ok && res.data ? unwrapExecPayload<ReaperCargoResult>(res.data) : null;
     if (unwrapped?.ok && unwrapped.data) {
       setCargoDry(unwrapped.data);
-      const freed = (unwrapped.data.removed_bytes ?? 0) + (unwrapped.data.incremental_bytes ?? 0);
-      onFeedback({
-        tone: "ok",
-        text: gt`Dry-run: ${{ bytes: formatBinaryBytes(freed) }} reclaimable across ${{ dirs: unwrapped.data.build_dirs ?? 0 }} build dirs`,
-      });
+      if (unwrapped.data.aborted_reason) {
+        onFeedback({
+          tone: "error",
+          text: gt`Cargo dry-run aborted: ${{ detail: unwrapped.data.aborted_reason }}`,
+        });
+      } else {
+        const freed = (unwrapped.data.removed_bytes ?? 0) + (unwrapped.data.incremental_bytes ?? 0);
+        onFeedback({
+          tone: "ok",
+          text: gt`Dry-run: ${{ bytes: formatBinaryBytes(freed) }} reclaimable across ${{ dirs: unwrapped.data.build_dirs ?? 0 }} build dirs`,
+        });
+      }
     } else {
       onFeedback({
         tone: "error",
@@ -279,21 +291,38 @@ function FleetReaperTabInner({
       tone: "busy",
       text: cargoOnly ? gt`Reaping stale Cargo targets…` : gt`Running full reaper pass…`,
     });
-    const res = await fetchDevtoolsJson<ExecJsonEnvelope<unknown>>(environmentId, "/reaper/run", {
-      method: "POST",
-      body: { cargoOnly },
-    });
+    const res = await fetchDevtoolsJson<ExecJsonEnvelope<ReaperRunPayload> | ReaperRunPayload>(
+      environmentId,
+      "/reaper/run",
+      {
+        method: "POST",
+        body: { cargoOnly },
+      },
+    );
     setBusy(null);
-    if (res.ok && res.data?.ok !== false) {
+    const unwrapped = res.ok && res.data ? unwrapExecPayload<ReaperRunPayload>(res.data) : null;
+    if (res.ok && unwrapped?.ok && unwrapped.data) {
       setReloadTick((t) => t + 1);
-      onFeedback({
-        tone: "ok",
-        text: cargoOnly ? gt`Cargo targets reaped` : gt`Reaper pass completed`,
-      });
+      const reasons = [
+        unwrapped.data.aborted_reason,
+        unwrapped.data.sweeps_refused,
+        unwrapped.data.cargo?.aborted_reason,
+      ].filter((r): r is string => typeof r === "string" && r.trim().length > 0);
+      if (reasons.length > 0) {
+        onFeedback({
+          tone: "error",
+          text: gt`Reaper pass finished with warnings: ${{ detail: reasons.join(" · ") }}`,
+        });
+      } else {
+        onFeedback({
+          tone: "ok",
+          text: cargoOnly ? gt`Cargo targets reaped` : gt`Reaper pass completed`,
+        });
+      }
     } else {
       onFeedback({
         tone: "error",
-        text: res.data?.error ?? res.error ?? gt`Reaper run failed`,
+        text: unwrapped?.error ?? res.error ?? gt`Reaper run failed`,
       });
     }
   };

@@ -190,4 +190,56 @@ describe("devtoolsEventMux", () => {
 
     unsub();
   });
+
+  it("backs off instead of tight-looping when onFallbackNeeded does not change the topic signature, and streams core grants without guardBrokerListening", async () => {
+    const { subscribeMuxTopic } = await import("./devtoolsEventMux");
+    const envId = "mux-env-3" as EnvironmentId;
+    const grantsEvents: string[] = [];
+    const grantsFallback = vi.fn();
+
+    mockCapabilitiesRes = {
+      ok: true,
+      status: 200,
+      data: {
+        multiplexedEvents: true,
+        canApproveGuards: true,
+        guardBrokerListening: false,
+        canReadDiagnostics: true,
+        tools: { devdeck: true },
+      },
+    };
+
+    const unsubGrants = subscribeMuxTopic(envId, "grants", {
+      onEvent: (name) => grantsEvents.push(name),
+      onFallbackNeeded: grantsFallback,
+    });
+    const unsubGuards = subscribeMuxTopic(envId, "guards", {
+      onEvent: () => {},
+      // Deliberately does NOT unsubscribe on fallback to simulate stale/no-op handler.
+      onFallbackNeeded: () => {},
+    });
+
+    await vi.advanceTimersByTimeAsync(60);
+    expect(FakeEventSource.instances).toHaveLength(1);
+    const es1 = FakeEventSource.instances[0]!;
+    expect(es1.url).toContain("topics=grants%2Cguards");
+
+    es1.emit("grants:event", { type: "snapshot", grants: [] });
+    es1.emit("grants:unavailable", { error: "disconnected" });
+    expect(grantsEvents).toEqual(["event", "unavailable"]);
+
+    // On error, guardBrokerListening=false triggers guards fallback, NOT grants fallback.
+    // Because guards did not unsubscribe, signature is unchanged -> MUST back off (not reconnect immediately).
+    es1.onerror?.();
+    await vi.advanceTimersByTimeAsync(50);
+    expect(grantsFallback).not.toHaveBeenCalled();
+    expect(FakeEventSource.instances).toHaveLength(1);
+
+    // After backoff delay, a single retry fires.
+    await vi.advanceTimersByTimeAsync(1_600);
+    expect(FakeEventSource.instances).toHaveLength(2);
+
+    unsubGuards();
+    unsubGrants();
+  });
 });
