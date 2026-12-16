@@ -1,4 +1,4 @@
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
@@ -128,6 +128,28 @@ const activeSummaries: ReadonlyArray<JobSummary> = ACTIVE_JOBS.map((job) => ({
   shipJob: job,
 }));
 
+vi.mock("@tanstack/react-router", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@tanstack/react-router")>();
+  return {
+    ...actual,
+    useNavigate: () => vi.fn(),
+  };
+});
+
+vi.mock("./devtoolsStreams", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./devtoolsStreams")>();
+  return {
+    ...actual,
+    useSharedDevdeck: () => ({
+      panels: null,
+      live: false,
+      error: null,
+      unsupported: false,
+      status: "ready" as const,
+    }),
+  };
+});
+
 vi.mock("./devtoolsClient", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./devtoolsClient")>();
   return {
@@ -176,6 +198,7 @@ import { TooltipProvider } from "../components/ui/tooltip";
 import { ShipQueueJobDetails } from "./ShipQueueJobDetails";
 import { ShipQueueMiniCard } from "./ShipQueueMiniCard";
 import { ShipQueuePanel } from "./ShipQueuePanel";
+import { ThreadDevtoolsPanel } from "./ThreadDevtoolsPanel";
 
 async function renderPanel(options: { width?: number; theme?: "light" | "dark" } = {}) {
   const previous = { width: window.innerWidth, height: window.innerHeight };
@@ -744,6 +767,149 @@ describe("ShipQueuePanel at the default window size", () => {
       await expect.element(page.getByText("#1001", { exact: true })).toBeVisible();
     } finally {
       mockQueueMetaError = undefined;
+    }
+  });
+
+  it("invokes onInspect when clicking ShipQueueMiniCard status or body, but not on PR link, Cancel, or Dismiss", async () => {
+    const onInspect = vi.fn();
+    const onCancel = vi.fn();
+    const onDismiss = vi.fn();
+
+    const liveJob: ShipQueueJob = {
+      id: "3001",
+      repo: "acme-fixture/sample-repo",
+      branch: "fix/clickable-card",
+      title: "fix: clickable sidebar ship card",
+      state: "running",
+      pr: 91,
+      ci_lease: { host: "ci-host-builder-01" },
+      submitted_at: "2026-01-02T10:00:00.000Z",
+    };
+
+    await using s1 = await render(
+      <TooltipProvider delay={0}>
+        <div style={{ width: 220 }}>
+          <ShipQueueMiniCard
+            job={liveJob}
+            nowMs={Date.parse("2026-01-02T10:01:00.000Z")}
+            cancelling={false}
+            actionError={null}
+            onCancel={onCancel}
+            onDismiss={onDismiss}
+            onInspect={onInspect}
+          />
+        </div>
+      </TooltipProvider>,
+    );
+
+    const inspectBtn = page.getByRole("button", {
+      name: "Inspect job: fix: clickable sidebar ship card",
+    });
+    await expect.element(inspectBtn).toBeVisible();
+    await userEvent.click(inspectBtn);
+    expect(onInspect).toHaveBeenCalledTimes(1);
+
+    await userEvent.click(page.getByTestId("ship-queue-host"));
+    expect(onInspect).toHaveBeenCalledTimes(2);
+
+    const prLink = page.getByRole("link", { name: "Open Pull Request" }).element();
+    prLink.addEventListener("click", (event) => event.preventDefault());
+    await userEvent.click(prLink);
+    expect(onInspect).toHaveBeenCalledTimes(2);
+
+    await userEvent.click(page.getByRole("button", { name: "Cancel job" }));
+    expect(onCancel).toHaveBeenCalledTimes(1);
+    expect(onInspect).toHaveBeenCalledTimes(2);
+    await s1[Symbol.asyncDispose]();
+
+    const doneJob: ShipQueueJob = { ...liveJob, state: "done", merge_exit: 0 };
+    await using _s2 = await render(
+      <TooltipProvider delay={0}>
+        <div style={{ width: 220 }}>
+          <ShipQueueMiniCard
+            job={doneJob}
+            nowMs={Date.parse("2026-01-02T10:02:00.000Z")}
+            cancelling={false}
+            actionError={null}
+            onCancel={onCancel}
+            onDismiss={onDismiss}
+            onInspect={onInspect}
+          />
+        </div>
+      </TooltipProvider>,
+    );
+
+    await userEvent.click(page.getByRole("button", { name: "Dismiss" }));
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+    expect(onInspect).toHaveBeenCalledTimes(2);
+  });
+
+  it("opens the Ship Queue details and logs modal when clicking a Ship Queue card in ThreadDevtoolsPanel", async () => {
+    const sidebarJob: ShipQueueJob = {
+      id: "3002",
+      repo: "acme-fixture/sample-repo",
+      branch: "fix/sidebar-modal",
+      worktree: "/repo/wt/fix-sidebar-modal",
+      title: "fix: open details modal from thread sidebar",
+      state: "running",
+      submitted_at: "2026-01-02T12:00:00.000Z",
+      rebased_onto: "92ff0541b17cbfde606650a8207a1d067f4917aa",
+      pushed_sha: "b58f67ee6a40f6c18deeb05f651e990b20cea4ab",
+      ci_lease: { host: "ci-host-builder-01" },
+      steps: [
+        { name: "ship_body_check", host: "local", exit: 0, ms: 420 },
+        { name: "ship_ci", host: "ci-host-builder-01", exit: 0, ms: 38_897 },
+      ],
+    };
+    activeMockSummaries = [
+      {
+        id: "ship:3002",
+        revision: 3,
+        source: "ship-queue",
+        kind: "ship",
+        title: sidebarJob.title ?? "",
+        phaseLabel: "Shipping",
+        state: "running",
+        binding: { host: "queue-host" },
+        timing: { startedAt: sidebarJob.submitted_at ?? "" },
+        cancellable: true,
+        shipJob: sidebarJob,
+      },
+    ];
+    jobDetailSpy.mockClear();
+
+    try {
+      await using _screen = await render(
+        <TooltipProvider delay={0}>
+          <div style={{ width: 240 }}>
+            <ThreadDevtoolsPanel
+              environmentId={"env-local" as EnvironmentId}
+              threadId={"thread-sidebar-1" as ThreadId}
+              gitCwd="/repo/wt/fix-sidebar-modal"
+              worktreePath="/repo/wt/fix-sidebar-modal"
+            />
+          </div>
+        </TooltipProvider>,
+      );
+
+      const card = page.getByTestId("ship-queue-mini-card");
+      await expect.element(card).toBeVisible();
+      expect(jobDetailSpy).not.toHaveBeenCalled();
+
+      await userEvent.click(card);
+
+      const modal = page.getByTestId("ship-queue-log-modal");
+      await expect.element(modal).toBeVisible();
+      expect(jobDetailSpy).toHaveBeenCalledWith("env-local", "ship:3002", 3);
+
+      const details = modal.getByTestId("ship-job-details");
+      await expect.element(details).toBeVisible();
+      await expect.element(modal.getByRole("table", { name: "Step timings" })).toBeVisible();
+      await expect.element(modal.getByText("ship_ci", { exact: true })).toBeVisible();
+      await expect.element(modal.getByText("92ff054", { exact: true })).toBeVisible();
+      await expect.element(modal.getByRole("log", { name: "Job log" })).toBeVisible();
+    } finally {
+      activeMockSummaries = [];
     }
   });
 });

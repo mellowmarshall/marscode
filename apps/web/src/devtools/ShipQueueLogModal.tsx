@@ -17,6 +17,7 @@ import { CernoSignalBars } from "./jobs/CernoSignalBars";
 import type { JobCernoVerdict } from "./jobs/jobTypes";
 import { useJobDetail } from "./jobs/jobsStore";
 import { shipJobRepoName } from "./shipQueueJobFacts";
+import { ShipQueueJobDetails } from "./ShipQueueJobDetails";
 import {
   isShipQueueJobLive,
   resolveShipJobDisplayState,
@@ -52,6 +53,7 @@ export interface ShipQueueLogModalProps {
   readonly anomaly?: string | undefined;
   readonly environmentId: EnvironmentId | null;
   readonly revision: number;
+  readonly showDetails?: boolean | undefined;
 }
 
 export default function ShipQueueLogModal({
@@ -62,6 +64,7 @@ export default function ShipQueueLogModal({
   anomaly,
   environmentId,
   revision,
+  showDetails = false,
 }: ShipQueueLogModalProps) {
   const gt = useGT();
   const jobId = open && job?.id ? `ship:${job.id}` : null;
@@ -173,6 +176,12 @@ export default function ShipQueueLogModal({
             </Button>
           </div>
         </div>
+
+        {showDetails && job ? (
+          <div className="max-h-[40%] shrink-0 overflow-auto border-b border-border/75 [&>[data-testid='ship-job-details']]:border-t-0">
+            <ShipQueueJobDetails job={job} />
+          </div>
+        ) : null}
 
         <div className="flex min-h-0 flex-1 flex-col p-3">
           {error && lines.length === 0 ? (

@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import { parseCliArgs } from "./marscode-sync-cli.ts";
 import { buildDesktopArtifactEnv, parseGlibcVersionFromLdd } from "./marscode-sync-desktop-env.ts";
-import { acquireSyncLock, validateAndSwapAppImage } from "./marscode-sync-install.ts";
+import { acquireSyncLock, runCmd, validateAndSwapAppImage } from "./marscode-sync-install.ts";
 import { parityFingerprint } from "./marscode-sync-parity.ts";
 import { APP_IMAGE_TARGET_ID, SYNC_BINARY_TARGETS } from "./marscode-sync-catalog.ts";
 import {
@@ -440,5 +440,13 @@ describe("desktop build env & atomic AppImage swap", () => {
       primary,
     );
     expect(derived.prefix).toBe(NodePath.join(dir, "custom"));
+  });
+
+  it("captures >1 MiB stdout in runCmd without failing with ENOBUFS", () => {
+    const res = runCmd(process.execPath, ["-e", "process.stdout.write('a\\n'.repeat(1_000_000))"], {
+      cwd: process.cwd(),
+    });
+    expect(res.status).toBe(0);
+    expect(res.stdout.length).toBe(2_000_000);
   });
 });
