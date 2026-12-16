@@ -18,6 +18,7 @@ import { emptySyncState, parseSyncState, type SyncState } from "./marscode-sync-
 const LOCK_WAIT_TIMEOUT_MS = 5 * 60_000;
 const LOCK_POLL_MS = 250;
 const EMPTY_LOCK_STALE_MS = 5_000;
+const RUN_CMD_MAX_BUFFER = 64 * 1024 * 1024;
 const ELF_MAGIC = Buffer.from([0x7f, 0x45, 0x4c, 0x46]);
 
 export function runCmd(
@@ -33,6 +34,7 @@ export function runCmd(
     cwd: options.cwd,
     env: options.env ?? process.env,
     encoding: "utf8",
+    maxBuffer: RUN_CMD_MAX_BUFFER,
     stdio: options.inheritStdio ? "inherit" : "pipe",
   });
   if (res.error) {

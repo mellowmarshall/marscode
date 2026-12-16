@@ -4,7 +4,7 @@
  * active thread MCP jobs (with live tail + non-occluded elapsed timer), and the thread's device leases
  * (its DeviceService sessions) and actionable devdeck sessions.
  */
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
@@ -57,6 +57,8 @@ import {
 const RAIL_CARD_CLASS =
   "rounded-lg border border-border bg-card px-2 py-1.5 shadow-xs inset-shadow-2xs inset-shadow-foreground/8 transition-colors hover:border-border";
 
+const ShipQueueLogModal = lazy(() => import("./ShipQueueLogModal"));
+
 const dismissedShipJobKeys = new Set<string>();
 const dismissedManagedJobIds = new Set<string>();
 
@@ -84,6 +86,11 @@ function ThreadDevtoolsPanelInner({
   const deviceState = useDeviceState(environmentId).state;
 
   const [jobIndex, setJobIndex] = useState(0);
+  const [inspectedShipJob, setInspectedShipJob] = useState<{
+    readonly key: string;
+    readonly id: string | null;
+    readonly job: ShipQueueJob;
+  } | null>(null);
   const [cancellingId, setCancellingId] = useState<string | null>(null);
   const [closingSessionId, setClosingSessionId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -100,6 +107,8 @@ function ThreadDevtoolsPanelInner({
     (job) =>
       isHostJob(job) && matchJobToThread(job, threadId, branch, dedicatedWorktree, normGitCwd),
   );
+  const shipJobById = new Map<string, ShipQueueJob>();
+  const shipRevisionById = new Map<string, number>();
   const shipCernoById = new Map<string, (typeof jobsState.jobs)[number]["cerno"]>();
   const shipAnomalyById = new Map<string, string>();
   const allShipJobs: ReadonlyArray<ShipQueueJob> = shipQueueEnabled
@@ -107,6 +116,8 @@ function ThreadDevtoolsPanelInner({
         if (j.source !== "ship-queue" || !j.shipJob) return [];
         if (j.shipJob.id) {
           const key = String(j.shipJob.id);
+          shipJobById.set(key, j.shipJob);
+          shipRevisionById.set(key, j.revision);
           if (j.cerno) shipCernoById.set(key, j.cerno);
           if (j.anomaly) shipAnomalyById.set(key, j.anomaly);
         }
@@ -222,8 +233,22 @@ function ThreadDevtoolsPanelInner({
   const hasManagedJobs = threadManagedJobs.length > 0;
   const hasShipContent = activeJob !== null;
   const hasRuntimeItems = threadLeases.length > 0 || threadSessions.length > 0;
+  const openInspectedShipJob = shipQueueEnabled ? inspectedShipJob : null;
+  const inspectedLiveJob = openInspectedShipJob
+    ? ((openInspectedShipJob.id ? shipJobById.get(openInspectedShipJob.id) : undefined) ??
+      openInspectedShipJob.job)
+    : null;
+  const inspectedRevision = openInspectedShipJob?.id
+    ? (shipRevisionById.get(openInspectedShipJob.id) ?? 0)
+    : 0;
+  const inspectedCerno = openInspectedShipJob?.id
+    ? shipCernoById.get(openInspectedShipJob.id)
+    : undefined;
+  const inspectedAnomaly = openInspectedShipJob?.id
+    ? shipAnomalyById.get(openInspectedShipJob.id)
+    : undefined;
 
-  if (!hasManagedJobs && !hasShipContent && !hasRuntimeItems) {
+  if (!hasManagedJobs && !hasShipContent && !hasRuntimeItems && openInspectedShipJob === null) {
     return null;
   }
 
@@ -333,6 +358,13 @@ function ThreadDevtoolsPanelInner({
                     addBoundedDismiss(dismissedShipJobKeys, shipJobKey(activeJob)),
                   )
                 }
+                onInspect={() =>
+                  setInspectedShipJob({
+                    key: shipJobKey(activeJob),
+                    id: activeJob.id ? String(activeJob.id) : null,
+                    job: activeJob,
+                  })
+                }
               />
             ) : null}
           </div>
@@ -419,6 +451,28 @@ function ThreadDevtoolsPanelInner({
             })}
           </div>
         </ThreadDetailsSection>
+      ) : null}
+      {openInspectedShipJob !== null ? (
+        <DevtoolsErrorBoundary
+          compact
+          panelName="Ship Queue Logs"
+          resetKeys={[openInspectedShipJob.key]}
+        >
+          <Suspense fallback={null}>
+            <ShipQueueLogModal
+              open={true}
+              showDetails
+              onOpenChange={(open) => {
+                if (!open) setInspectedShipJob(null);
+              }}
+              job={inspectedLiveJob}
+              cerno={inspectedCerno}
+              anomaly={inspectedAnomaly}
+              environmentId={environmentId}
+              revision={inspectedRevision}
+            />
+          </Suspense>
+        </DevtoolsErrorBoundary>
       ) : null}
     </div>
   );

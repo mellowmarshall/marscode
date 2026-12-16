@@ -37,6 +37,7 @@ export function ShipQueueMiniCard({
   actionError,
   onCancel,
   onDismiss,
+  onInspect,
 }: {
   readonly job: ShipQueueJob;
   readonly cerno?: JobCernoVerdict | undefined;
@@ -46,6 +47,7 @@ export function ShipQueueMiniCard({
   readonly actionError: string | null;
   readonly onCancel: () => void;
   readonly onDismiss: () => void;
+  readonly onInspect?: (() => void) | undefined;
 }) {
   const gt = useGT();
   const activeElapsed = formatShipJobElapsed(job, nowMs);
@@ -96,17 +98,45 @@ export function ShipQueueMiniCard({
     ciHost && current?.id === "ci"
       ? `${current.detail ?? current.label} · ${ciHost}`
       : (current?.detail ?? statusLabel);
+  const inspectTitle =
+    job.title?.trim() || job.branch?.trim() || (job.id ? `#${job.id}` : statusLabel);
+  const inspectAriaLabel = gt`Inspect job: ${{ title: inspectTitle }}`;
 
   return (
-    <div className="space-y-1.5 rounded-lg border border-border bg-card px-2 py-1.5 shadow-xs inset-shadow-2xs inset-shadow-foreground/8 transition-colors hover:border-border">
+    <div
+      data-testid="ship-queue-mini-card"
+      onClick={
+        onInspect
+          ? (event) => {
+              if (event.target instanceof Element && event.target.closest("a, button")) return;
+              onInspect();
+            }
+          : undefined
+      }
+      className={`space-y-1.5 rounded-lg border border-border bg-card px-2 py-1.5 shadow-xs inset-shadow-2xs inset-shadow-foreground/8 transition-colors hover:border-border${
+        onInspect ? " cursor-pointer hover:bg-muted/30" : ""
+      }`}
+    >
       <div className="flex items-center justify-between gap-1.5 text-2xs">
         <Tooltip>
           <TooltipTrigger
             render={
-              <span className={`inline-flex min-w-0 items-center gap-1.5 font-medium ${txtCls}`}>
-                <span aria-hidden className={`size-1.5 shrink-0 rounded-full ${dotCls}`} />
-                <span className="truncate">{statusLabel}</span>
-              </span>
+              onInspect ? (
+                <button
+                  type="button"
+                  aria-label={inspectAriaLabel}
+                  onClick={onInspect}
+                  className={`inline-flex min-w-0 flex-1 items-center gap-1.5 rounded-sm text-left font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring ${txtCls}`}
+                >
+                  <span aria-hidden className={`size-1.5 shrink-0 rounded-full ${dotCls}`} />
+                  <span className="truncate">{statusLabel}</span>
+                </button>
+              ) : (
+                <span className={`inline-flex min-w-0 items-center gap-1.5 font-medium ${txtCls}`}>
+                  <span aria-hidden className={`size-1.5 shrink-0 rounded-full ${dotCls}`} />
+                  <span className="truncate">{statusLabel}</span>
+                </span>
+              )
             }
           />
           <TooltipPopup side="top" className="max-w-xs break-words">
