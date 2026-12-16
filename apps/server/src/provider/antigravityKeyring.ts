@@ -1,3 +1,5 @@
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- macOS Keychain lookup runs /usr/bin/security directly without requiring ChildProcessSpawner in readCliKeyringSecret.
+import * as NodeChildProcess from "node:child_process";
 import * as NodeModule from "node:module";
 
 import * as Effect from "effect/Effect";
@@ -86,6 +88,74 @@ export function readWindowsCliCredential(
   }
 }
 
+const MACOS_SECURITY_PATH = "/usr/bin/security";
+const MACOS_SECURITY_ARGS = [
+  "find-generic-password",
+  "-s",
+  "gemini",
+  "-a",
+  "antigravity",
+  "-w",
+] as const;
+const MACOS_SECURITY_TIMEOUT_MS = 5_000;
+const MACOS_SECURITY_MAX_BUFFER = 256 * 1024;
+const MACOS_ERR_SEC_ITEM_NOT_FOUND = 44;
+
+type MacosSecurityRunner = (
+  file: string,
+  args: ReadonlyArray<string>,
+  options: { readonly encoding: "utf8"; readonly timeout: number; readonly maxBuffer: number },
+) => Promise<string>;
+
+const defaultMacosSecurityRunner: MacosSecurityRunner = (file, args, options) =>
+  new Promise<string>((resolve, reject) => {
+    NodeChildProcess.execFile(file, args, options, (error, stdout) => {
+      if (error) {
+        reject(error);
+        return;
+      }
+      resolve(stdout);
+    });
+  });
+
+export function decodeMacosSecurityOutput(stdout: string): string | undefined {
+  const raw = stdout.replace(/\r?\n$/, "");
+  if (raw.length === 0) return undefined;
+  if (raw.startsWith("go-keyring-base64:") || raw.startsWith("go-keyring-encoded:")) {
+    return decodeGoKeyringSecret(Buffer.from(raw, "utf8"));
+  }
+  if (/^(?:[0-9a-fA-F]{2})+$/.test(raw)) {
+    return decodeGoKeyringSecret(Buffer.from(raw, "hex"));
+  }
+  return raw;
+}
+
+export async function readMacosCliCredential(
+  runSecurity: MacosSecurityRunner = defaultMacosSecurityRunner,
+): Promise<string | undefined> {
+  try {
+    const stdout = await runSecurity(MACOS_SECURITY_PATH, MACOS_SECURITY_ARGS, {
+      encoding: "utf8",
+      timeout: MACOS_SECURITY_TIMEOUT_MS,
+      maxBuffer: MACOS_SECURITY_MAX_BUFFER,
+    });
+    return decodeMacosSecurityOutput(stdout);
+  } catch (error) {
+    const err =
+      typeof error === "object" && error !== null
+        ? (error as {
+            readonly code?: unknown;
+            readonly signal?: unknown;
+            readonly killed?: unknown;
+          })
+        : undefined;
+    if (err?.code === MACOS_ERR_SEC_ITEM_NOT_FOUND && !err.killed && err.signal == null) {
+      return undefined;
+    }
+    throw error;
+  }
+}
+
 const inFlightKeyringReads = new Map<string, Promise<string | undefined>>();
 
 export function readCliKeyringSecretOnce(
@@ -112,6 +182,9 @@ export const readCliKeyringSecret = (
   Effect.tryPromise({
     try: () =>
       readCliKeyringSecretOnce(`${platform}:${architecture}`, async () => {
+        if (platform === "darwin") {
+          return await readMacosCliCredential();
+        }
         const secret =
           platform === "win32"
             ? readWindowsCliCredential(architecture)

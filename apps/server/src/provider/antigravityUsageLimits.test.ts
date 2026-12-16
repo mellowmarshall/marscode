@@ -13,7 +13,9 @@ import { FetchHttpClient, HttpClient, HttpClientResponse } from "effect/http";
 
 import {
   decodeGoKeyringSecret,
+  decodeMacosSecurityOutput,
   readCliKeyringSecretOnce,
+  readMacosCliCredential,
   readWindowsCliCredential,
 } from "./antigravityKeyring.ts";
 import { makeAntigravityUsageProbe } from "./antigravityUsageLimits.ts";
@@ -946,6 +948,75 @@ describe("Antigravity subscription limits", () => {
     expect(
       decodeGoKeyringSecret(bytes(`go-keyring-encoded:${Buffer.from(value).toString("hex")}`)),
     ).toBe(value);
+  });
+
+  it("reads and decodes macOS /usr/bin/security output and handles missing items", async () => {
+    const value = '{"token":{"access_token":"tok"}}';
+    const multiline = '{\n  "token": {"access_token": "tok"}\n}';
+    expect(decodeMacosSecurityOutput("")).toBeUndefined();
+    expect(decodeMacosSecurityOutput("\n")).toBeUndefined();
+    expect(decodeMacosSecurityOutput(`${value}\n`)).toBe(value);
+    expect(
+      decodeMacosSecurityOutput(`go-keyring-base64:${Buffer.from(value).toString("base64")}\n`),
+    ).toBe(value);
+    expect(
+      decodeMacosSecurityOutput(`go-keyring-encoded:${Buffer.from(value).toString("hex")}\n`),
+    ).toBe(value);
+    expect(decodeMacosSecurityOutput(`${Buffer.from(multiline).toString("hex")}\n`)).toBe(
+      multiline,
+    );
+
+    let capturedArgs: ReadonlyArray<string> = [];
+    let capturedFile = "";
+    const found = await readMacosCliCredential(async (file, args, options) => {
+      capturedFile = file;
+      capturedArgs = args;
+      expect(options.encoding).toBe("utf8");
+      expect(options.timeout).toBeGreaterThan(0);
+      expect(options.maxBuffer).toBeGreaterThan(0);
+      return `go-keyring-base64:${Buffer.from(value).toString("base64")}\n`;
+    });
+    expect(capturedFile).toBe("/usr/bin/security");
+    expect(capturedArgs).toEqual([
+      "find-generic-password",
+      "-s",
+      "gemini",
+      "-a",
+      "antigravity",
+      "-w",
+    ]);
+    expect(found).toBe(value);
+
+    const missing = await readMacosCliCredential(async () => {
+      const err = Object.assign(new Error("item not found"), { code: 44 });
+      throw err;
+    });
+    expect(missing).toBeUndefined();
+
+    await expect(
+      readMacosCliCredential(async () => {
+        const err = Object.assign(new Error("interaction not allowed"), { code: 36 });
+        throw err;
+      }),
+    ).rejects.toThrow("interaction not allowed");
+
+    await expect(
+      readMacosCliCredential(async () => {
+        const err = Object.assign(new Error("timed out"), {
+          code: null,
+          killed: true,
+          signal: "SIGTERM",
+        });
+        throw err;
+      }),
+    ).rejects.toThrow("timed out");
+
+    await expect(
+      readMacosCliCredential(async () => {
+        const err = Object.assign(new Error("killed with code 44"), { code: 44, killed: true });
+        throw err;
+      }),
+    ).rejects.toThrow("killed with code 44");
   });
 
   it("deduplicates concurrent in-flight keyring reads and allows fresh reads after settlement", async () => {
