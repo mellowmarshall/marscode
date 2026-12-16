@@ -1908,7 +1908,11 @@ describe("DevtoolsHttp routes", () => {
         body: { repoDir },
         allowedWorkspaceDir: repoDir,
       });
-      expect(challenge.status).toBe(503);
+      expect(challenge.status).toBe(200);
+      expect(challenge.json).toMatchObject({
+        outcome: { status: "no_verdict", exitCode: 1 },
+        plan: { role: "playbook_challenge" },
+      });
 
       const unregistered = yield* runHandler(handler, {
         method: "POST",

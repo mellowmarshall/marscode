@@ -5,17 +5,20 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import {
-  buildProviderInvocation,
   CATALOG_TIMEOUT_MS,
+  pickLatestAstraFromCatalog,
+  readCachedCodexAstraModel,
+} from "./challengeCodexCatalog.ts";
+import {
+  buildProviderInvocation,
   findProviderBinary,
   MAX_CHALLENGE_TIMEOUT_S,
   MIN_CHALLENGE_TIMEOUT_S,
   needsCodexAstraLookup,
   normalizeCodexEffort,
-  pickLatestAstraFromCatalog,
-  readCachedCodexAstraModel,
   readHostChallengeConfig,
   type BuiltProviderInvocation,
+  type ChallengeCandidateSpec,
 } from "./challengeProviders.ts";
 import { decodeChallengeReplyText, type PlaybookChallengeReply } from "./challengeReply.ts";
 import type { ChallengeModel } from "./challenger.ts";
@@ -299,28 +302,46 @@ async function resolveCodexAstraModelAsync(input: {
   return pickLatestAstraFromCatalog(res.stdout, input.effort);
 }
 
-/** Build a live CLI ChallengeModel from host-config.json, or null when explicitly disabled. */
-export function createCliChallengeModel(env: NodeJS.ProcessEnv): ChallengeModel | null {
-  const config = readHostChallengeConfig(env);
-  if (config.candidates.length === 0) return null;
+export interface CliChallengeModelOverride {
+  readonly candidates?: ReadonlyArray<ChallengeCandidateSpec> | undefined;
+  readonly timeoutSec?: number | undefined;
+}
+
+/** Build a live CLI ChallengeModel from host-config.json (or a caller-resolved plan), or null when empty. */
+export function createCliChallengeModel(
+  env: NodeJS.ProcessEnv,
+  override?: CliChallengeModelOverride,
+): ChallengeModel | null {
+  const hostConfig =
+    override?.candidates !== undefined && override?.timeoutSec !== undefined
+      ? null
+      : readHostChallengeConfig(env);
+  const candidates = override?.candidates ?? hostConfig?.candidates ?? [];
+  const timeoutSec = override?.timeoutSec ?? hostConfig?.timeoutSec ?? MAX_CHALLENGE_TIMEOUT_S;
+  if (candidates.length === 0) return null;
 
   return async ({ cwd, prompt, signal }) => {
     const failures: string[] = [];
-    const { totalMs, idleMs: baseIdleMs } = computeChallengeTimeouts(
-      prompt.length,
-      config.timeoutSec,
-    );
+    const { totalMs, idleMs: baseIdleMs } = computeChallengeTimeouts(prompt.length, timeoutSec);
     const overallDeadlineMs = Date.now() + totalMs;
 
-    for (let idx = 0; idx < config.candidates.length; idx += 1) {
-      const candidate = config.candidates[idx]!;
+    for (let idx = 0; idx < candidates.length; idx += 1) {
+      const candidate = candidates[idx]!;
       if (signal?.aborted) throw new Error("the challenge was cancelled");
       const remainingMs = overallDeadlineMs - Date.now();
       if (remainingMs < 5_000) {
         failures.push(`${candidate.provider}: overall challenge time budget exhausted`);
         break;
       }
-      const binary = findProviderBinary(candidate.provider, env);
+      const candidateEnv: NodeJS.ProcessEnv = candidate.envOverrides
+        ? { ...env, ...candidate.envOverrides }
+        : env;
+      const binary = findProviderBinary(
+        candidate.provider,
+        candidateEnv,
+        candidate.binaryPath,
+        candidate.driver,
+      );
       if (!binary) {
         failures.push(`${candidate.provider}: executable not found`);
         continue;
@@ -333,7 +354,7 @@ export function createCliChallengeModel(env: NodeJS.ProcessEnv): ChallengeModel 
             codexBin: binary,
             effort: normalizeCodexEffort(candidate.effort),
             cwd: workDir,
-            env,
+            env: candidateEnv,
             remainingMs,
             signal,
           });
@@ -349,14 +370,14 @@ export function createCliChallengeModel(env: NodeJS.ProcessEnv): ChallengeModel 
           cwd,
           prompt,
           workDir,
-          env,
+          env: candidateEnv,
           resolvedCodexModel,
         });
         const run = await runCliProcess({
           command: invocation.command,
           args: invocation.args,
           cwd,
-          env,
+          env: candidateEnv,
           stdinText: invocation.stdinText,
           totalMs: runRemainingMs,
           idleMs: Math.min(baseIdleMs, runRemainingMs),
@@ -375,7 +396,7 @@ export function createCliChallengeModel(env: NodeJS.ProcessEnv): ChallengeModel 
               provider: candidate.provider,
               effort: invocation.resolvedEffort,
             },
-            fallbackUsed: idx > 0,
+            fallbackUsed: candidate.isDefault !== undefined ? !candidate.isDefault : idx > 0,
           };
         }
         const errSnippet = (run.stderr || run.stdout).trim().split("\n").slice(-3).join(" ").trim();

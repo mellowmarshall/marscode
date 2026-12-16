@@ -463,6 +463,41 @@ it.each([
     model: "gpt-5.6-sol",
     expected: at(3),
   },
+  {
+    name: "ignores exhausted Claude monthly_spend with no reset when plan windows carry a reset",
+    accounts: [
+      {
+        windows: [
+          spent("five_hour", 2),
+          {
+            id: "monthly_spend",
+            kind: "monthly" as const,
+            label: "Monthly spend",
+            usedPercent: 100,
+          },
+        ],
+      },
+    ],
+    model: "claude-opus-5-5",
+    expected: at(2),
+  },
+  {
+    name: "ignores Claude monthly_spend when plan windows still have room",
+    accounts: [
+      {
+        windows: [
+          {
+            id: "monthly_spend",
+            kind: "monthly" as const,
+            label: "Monthly spend",
+            usedPercent: 100,
+          },
+        ],
+      },
+    ],
+    model: "claude-opus-5-5",
+    expected: null,
+  },
 ])("hub pool reset: $name", ({ accounts, model, expected }) => {
   expect(
     UsageLimitSources.hubPoolResetAt(

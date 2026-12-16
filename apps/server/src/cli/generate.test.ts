@@ -1,9 +1,11 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it } from "@effect/vitest";
-import { ProviderInstanceId } from "@t3tools/contracts";
+import { ProviderDriverKind, ProviderInstanceId, type ServerProvider } from "@t3tools/contracts";
+import { aggregateReviewStats } from "@t3tools/playbook/statsAggregate";
 import { collectReviewRecords } from "@t3tools/playbook/statsStore";
 import * as TextGenerationOperations from "@t3tools/provider-core/server/textGenerationOperations";
+import { toJsonSchemaObject } from "@t3tools/provider-core/server/textGenerationUtils";
 import * as NetService from "@t3tools/shared/Net";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -42,6 +44,8 @@ function makeTextGenLayer(
   onCall?: (req: {
     model: string;
     provider: string;
+    prompt: string;
+    jsonSchema: unknown;
     options?: ReadonlyArray<{ readonly id: string; readonly value: unknown }> | undefined;
   }) => void,
 ) {
@@ -49,6 +53,8 @@ function makeTextGenLayer(
     onCall?.({
       model: request.modelSelection.model,
       provider: request.modelSelection.instanceId,
+      prompt: request.prompt,
+      jsonSchema: toJsonSchemaObject(request.outputSchema),
       options: request.modelSelection.options,
     });
     return TextGenerationOperations.decodeJsonReply(request, "MockGenerate", JSON.stringify(reply));
@@ -67,7 +73,11 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NetService.layer, 
           const path = yield* Path.Path;
           const tmp = yield* fs.makeTempDirectoryScoped({ prefix: "t3-generate-test-" });
           const statsFile = path.join(tmp, "review-stats.jsonl");
-          const calls: Array<{ model: string; provider: string }> = [];
+          const calls: Array<{
+            model: string;
+            provider: string;
+            options?: ReadonlyArray<{ readonly id: string; readonly value: unknown }> | undefined;
+          }> = [];
 
           const result = yield* runGenerate({
             prompt: "Review this branch against PLAYBOOK.md.",
@@ -85,14 +95,17 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NetService.layer, 
           }).pipe(Effect.provide(makeTextGenLayer(CHALLENGED_REPLY, (c) => calls.push(c))));
 
           expect(result.ok).toBe(false);
-          expect(result.verdict).toBe("CHALLENGED");
+          expect(result.verdict).toBe("challenged");
           expect(result.recorded).toBe(true);
           expect(result.statsPath).toBe(statsFile);
-          expect(calls).toEqual([
+          expect(calls).toMatchObject([
             {
               provider: "antigravity",
               model: "gemini-3-pro",
-              options: [{ id: "thinking_level", value: "high" }],
+              options: [
+                { id: "thinking_level", value: "high" },
+                { id: "thought_level", value: "high" },
+              ],
             },
           ]);
 
@@ -108,11 +121,18 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NetService.layer, 
             branch: "feat/test",
             commit: "abc1234",
             threadId: "thread-submit-1",
-            verdict: "CHALLENGED",
+            verdict: "challenged",
             bypassDetected: true,
             counts: { critical: 1, low: 1, total: 2 },
           });
           expect(records[0]?.reviewer.model).toBe("gemini-3-pro");
+          const stats = aggregateReviewStats(records, { side: "reviewer", by: "model" });
+          expect(stats.totals).toMatchObject({
+            reviews: 1,
+            passed: 0,
+            flagged: 1,
+            challenges: 1,
+          });
         }),
     );
 
@@ -132,6 +152,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NetService.layer, 
           additionalProperties: false,
         };
 
+        const captured: Array<{ prompt: string; jsonSchema: unknown }> = [];
         const ok = yield* runGenerate({
           prompt: "Score this diff.",
           cwd: tmp,
@@ -142,12 +163,29 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NetService.layer, 
           statsFile,
           repo: "sample-repo",
           source: "ship_queue_review",
-        }).pipe(Effect.provide(makeTextGenLayer({ verdict: "PASS", score: 95 })));
+        }).pipe(
+          Effect.provide(
+            makeTextGenLayer({ verdict: "PASS", score: 95 }, (c) =>
+              captured.push({ prompt: c.prompt, jsonSchema: c.jsonSchema }),
+            ),
+          ),
+        );
 
         expect(ok.ok).toBe(true);
-        expect(ok.verdict).toBe("PASS");
+        expect(ok.verdict).toBe("pass");
         expect(ok.output).toEqual({ verdict: "PASS", score: 95 });
         expect(ok.recorded).toBe(true);
+        expect(captured[0]?.jsonSchema).toEqual(schema);
+        expect(captured[0]?.prompt).toContain('"score"');
+
+        const records = collectReviewRecords({
+          jsonlPath: statsFile,
+          playbookStateDir: tmp,
+          shipJobsDir: tmp,
+        });
+        expect(
+          aggregateReviewStats(records, { side: "reviewer", by: "model" }).totals,
+        ).toMatchObject({ reviews: 1, passed: 1, flagged: 0 });
 
         const bad = yield* runGenerate({
           prompt: "Score this diff.",
@@ -197,7 +235,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NetService.layer, 
         };
         expect(parsed).toMatchObject({
           ok: true,
-          verdict: "PASS",
+          verdict: "pass",
           recorded: true,
           provider: "codex",
           model: "gpt-5.4",
@@ -253,21 +291,51 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NetService.layer, 
           }
           expect(calls).toEqual([]);
 
-          // 3. Antigravity effort maps to thinking_level option
+          // 3. Multi-account Antigravity and Codex options plus auto:astra resolution
           yield* runGenerate({
             prompt: "Review.",
             cwd: tmp,
-            provider: "antigravity",
-            model: "gemini-3-pro",
+            provider: "antigravity_2",
+            model: "gemini-4-neon",
             effort: "high",
             recordStats: false,
             source: "playbook_challenge",
           }).pipe(Effect.provide(makeTextGenLayer(PASS_REPLY, (c) => calls.push(c))));
-          expect(calls).toEqual([
+          const codexProvider = {
+            instanceId: ProviderInstanceId.make("codex_2"),
+            driver: ProviderDriverKind.make("codex"),
+            enabled: true,
+            installed: true,
+            status: "ready",
+            auth: { status: "authenticated" },
+            models: [
+              { slug: "gpt-6-astra", name: "GPT-6 Astra", isCustom: false },
+              { slug: "gpt-6.2-astra", name: "GPT-6.2 Astra", isCustom: false },
+            ],
+          } as unknown as ServerProvider;
+          yield* runGenerate({
+            prompt: "Review.",
+            cwd: tmp,
+            provider: "codex_2",
+            model: "auto:astra",
+            effort: "ultrathink",
+            providers: [codexProvider],
+            recordStats: false,
+            source: "playbook_challenge",
+          }).pipe(Effect.provide(makeTextGenLayer(PASS_REPLY, (c) => calls.push(c))));
+          expect(calls).toMatchObject([
             {
-              provider: "antigravity",
-              model: "gemini-3-pro",
-              options: [{ id: "thinking_level", value: "high" }],
+              provider: "antigravity_2",
+              model: "gemini-4-neon",
+              options: [
+                { id: "thinking_level", value: "high" },
+                { id: "thought_level", value: "high" },
+              ],
+            },
+            {
+              provider: "codex_2",
+              model: "gpt-6.2-astra",
+              options: [{ id: "reasoningEffort", value: "xhigh" }],
             },
           ]);
         }),

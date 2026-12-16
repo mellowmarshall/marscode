@@ -15,7 +15,6 @@ import * as Path from "effect/Path";
 import * as SqlClient from "effect/sql/SqlClient";
 import type { HttpServerRequest, HttpServerResponse } from "effect/http";
 
-import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import * as KnownWorkspaces from "../workspace/KnownWorkspaces.ts";
 import type { GuardRouteHelpers } from "./DevtoolsGuardRoutes.ts";
 import type { GuardGrantBroker } from "./GuardGrantBroker.ts";
@@ -158,10 +157,6 @@ export const handlePlaybookRoute = Effect.fn("DevtoolsPlaybookRoutes.handle")(fu
       const report = flight.value;
       return jsonResponse({ ok: report.exitCode === 0, exitCode: report.exitCode, data: report });
     }
-    const textGeneration = yield* Effect.serviceOption(TextGeneration.TextGeneration);
-    if (Option.isNone(textGeneration)) {
-      return jsonResponse({ error: "Text generation unavailable" }, 503);
-    }
     const str = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : undefined);
     const request = {
       repoDir: root,
@@ -171,9 +166,7 @@ export const handlePlaybookRoute = Effect.fn("DevtoolsPlaybookRoutes.handle")(fu
       advisory: body.advisory === true,
       threadId: str(body.threadId),
     };
-    const prepared = yield* prepareServerChallenge(request).pipe(
-      Effect.provideService(TextGeneration.TextGeneration, textGeneration.value),
-    );
+    const prepared = yield* prepareServerChallenge(request);
     const key = [root, request.base ?? "", request.tip ?? "", String(request.advisory)].join("\0");
     const flight = yield* Effect.promise((signal) =>
       challengeFlights.run(key, prepared.run, signal),

@@ -3,6 +3,12 @@
  * for `t3 generate`. Domain seam extracted from `generate.ts`.
  */
 import type { ModelSelection, ProviderInstanceId, ServerProvider } from "@t3tools/contracts";
+import {
+  isCodexAstraAlias,
+  pickLatestAstraFromSlugs,
+  readCachedCodexAstraModel,
+} from "@t3tools/playbook/challengeCodexCatalog";
+import { normalizeCodexEffort, providerDriver } from "@t3tools/playbook/challengeProviders";
 import { currentBranch, git, repoName } from "@t3tools/playbook/git";
 import { classifyModel } from "@t3tools/playbook/modelClassify";
 import { appendReviewStatRecord, defaultReviewStatsJsonlPath } from "@t3tools/playbook/statsStore";
@@ -59,10 +65,50 @@ export function countDefectSeverities(
   };
 }
 
-function effortOptionId(provider: string): string {
-  if (provider === "codex") return "reasoningEffort";
-  if (provider === "antigravity") return "thinking_level";
-  return "effort";
+export function normalizeGenerateVerdict(raw: string): string {
+  const lower = raw.trim().toLowerCase();
+  if (!lower) return "pass";
+  if (lower === "pass" || lower === "passed") return "pass";
+  if (lower === "challenged") return "challenged";
+  if (lower === "rejected_budget" || lower === "rejected budget reason") return "rejected_budget";
+  if (lower === "fail" || lower === "failed") return "fail";
+  return lower;
+}
+
+function effortOptionsForProvider(
+  provider: string,
+  effort: string,
+  providers?: ReadonlyArray<ServerProvider> | undefined,
+): ReadonlyArray<{ readonly id: string; readonly value: string }> {
+  const matched = providers?.find((p) => p.instanceId === provider);
+  const driver = matched?.driver ?? providerDriver(provider);
+  if (driver === "codex") {
+    return [{ id: "reasoningEffort", value: normalizeCodexEffort(effort) }];
+  }
+  if (driver === "antigravity") {
+    return [
+      { id: "thinking_level", value: effort },
+      { id: "thought_level", value: effort },
+    ];
+  }
+  return [{ id: "effort", value: effort }];
+}
+
+function resolveGenerateModelSlug(
+  provider: string,
+  model: string,
+  effort: string,
+  providers?: ReadonlyArray<ServerProvider> | undefined,
+): string {
+  const matched = providers?.find((p) => p.instanceId === provider);
+  const driver = matched?.driver ?? providerDriver(provider);
+  if (driver !== "codex" || !isCodexAstraAlias(model)) return model;
+  const listedSlugs = (matched?.models ?? []).filter((m) => !m.isCustom).map((m) => m.slug);
+  return (
+    pickLatestAstraFromSlugs(listedSlugs) ??
+    readCachedCodexAstraModel(normalizeCodexEffort(effort), process.env) ??
+    model
+  );
 }
 
 export function resolveGenerateModelSelection(input: {
@@ -82,19 +128,20 @@ export function resolveGenerateModelSelection(input: {
   const defaultTimeoutMs = config.challenge_timeout_s * 1_000;
   if (input.provider && input.model) {
     const effort = input.effort?.trim() || "high";
+    const resolvedModel = resolveGenerateModelSlug(
+      input.provider,
+      input.model,
+      effort,
+      input.providers,
+    );
     return {
       modelSelection: {
         instanceId: input.provider as ProviderInstanceId,
-        model: input.model,
-        options: [
-          {
-            id: effortOptionId(input.provider),
-            value: effort,
-          },
-        ],
+        model: resolvedModel,
+        options: effortOptionsForProvider(input.provider, effort, input.providers),
       },
       provider: input.provider,
-      model: input.model,
+      model: resolvedModel,
       effort,
       fallbackUsed: false,
       defaultTimeoutMs,
@@ -113,37 +160,34 @@ export function resolveGenerateModelSelection(input: {
     ) ?? plan.candidates[0];
   if (candidate) {
     const provider = input.provider ?? candidate.provider;
-    const model = input.model ?? candidate.model;
+    const rawModel = input.model ?? candidate.model;
     const effort = input.effort ?? candidate.effort;
+    const resolvedModel = resolveGenerateModelSlug(provider, rawModel, effort, input.providers);
     return {
       modelSelection: {
         instanceId: provider as ProviderInstanceId,
-        model,
-        options: [
-          {
-            id: effortOptionId(provider),
-            value: effort,
-          },
-        ],
+        model: resolvedModel,
+        options: effortOptionsForProvider(provider, effort, input.providers),
       },
       provider,
-      model,
+      model: resolvedModel,
       effort,
       fallbackUsed: !candidate.isDefault,
       defaultTimeoutMs,
     };
   }
   const provider = input.provider ?? "codex";
-  const model = input.model ?? "gpt-5.4";
+  const rawModel = input.model ?? "gpt-5.4";
   const effort = input.effort ?? "high";
+  const resolvedModel = resolveGenerateModelSlug(provider, rawModel, effort, input.providers);
   return {
     modelSelection: {
       instanceId: provider as ProviderInstanceId,
-      model,
-      options: [{ id: effortOptionId(provider), value: effort }],
+      model: resolvedModel,
+      options: effortOptionsForProvider(provider, effort, input.providers),
     },
     provider,
-    model,
+    model: resolvedModel,
     effort,
     fallbackUsed: false,
     defaultTimeoutMs,
@@ -211,7 +255,7 @@ export function recordGenerateStats(input: {
     worktree: input.cwd,
     threadId: input.threadId?.trim() ?? "",
     reviewThreadId: "",
-    verdict: input.verdict,
+    verdict: normalizeGenerateVerdict(input.verdict),
     reviewer: classifyModel(input.model, input.provider, input.effort),
     submitter: classifyModel(
       input.submitterModel ?? "",

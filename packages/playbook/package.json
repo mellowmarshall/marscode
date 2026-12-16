@@ -18,9 +18,21 @@
       "types": "./src/challenger.ts",
       "import": "./src/challenger.ts"
     },
+    "./challengeCodexCatalog": {
+      "types": "./src/challengeCodexCatalog.ts",
+      "import": "./src/challengeCodexCatalog.ts"
+    },
+    "./challengeProviders": {
+      "types": "./src/challengeProviders.ts",
+      "import": "./src/challengeProviders.ts"
+    },
     "./challengeReply": {
       "types": "./src/challengeReply.ts",
       "import": "./src/challengeReply.ts"
+    },
+    "./challengeRunner": {
+      "types": "./src/challengeRunner.ts",
+      "import": "./src/challengeRunner.ts"
     },
     "./checks": {
       "types": "./src/checks.ts",

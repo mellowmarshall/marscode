@@ -4,15 +4,14 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { canonicalConfigHomeDir, marscodeConfigPath } from "@t3tools/guard-protocol/config-home";
 
+import { isCodexAstraAlias } from "./challengeCodexCatalog.ts";
 import { PLAYBOOK_CHALLENGE_JSON_SCHEMA } from "./challengeReply.ts";
 import { normalizeProviderId } from "./modelClassify.ts";
 
 const DEFAULT_CHALLENGE_TIMEOUT_S = 900;
 export const MIN_CHALLENGE_TIMEOUT_S = 30;
 export const MAX_CHALLENGE_TIMEOUT_S = 900;
-export const CATALOG_TIMEOUT_MS = 30_000;
 const DEFAULT_EFFORT = "medium";
-const ASTRA_SLUG_RE = /^gpt-(\d+(?:\.\d+)*)-astra$/;
 const CODEX_DISABLED_FEATURES = ["memories", "browser_use", "computer_use", "in_app_browser"];
 
 const CODEX_EFFORT_MAP: Readonly<Record<string, string>> = {
@@ -56,17 +55,53 @@ const GROK_EFFORT_MAP: Readonly<Record<string, string>> = {
   ultrathink: "xhigh",
 };
 
-const PROVIDER_BINARIES: Readonly<Record<string, string>> = {
+export type ChallengeDriverKind = "codex" | "claudeAgent" | "antigravity" | "grok";
+
+const PROVIDER_BINARIES: Readonly<Record<ChallengeDriverKind, string>> = {
   codex: "codex",
   claudeAgent: "claude",
   antigravity: "agy",
   grok: "grok",
 };
 
+/** Maps a canonical or multi-account provider id (e.g. `codex_2`, `antigravity_2`) to its driver. */
+export function providerDriver(provider: string): ChallengeDriverKind | null {
+  const normalized = normalizeProviderId(provider);
+  const lower = normalized.toLowerCase();
+  if (!lower) return null;
+  if (lower === "codex" || lower.startsWith("codex_") || lower.startsWith("codex-")) return "codex";
+  if (
+    lower === "claudeagent" ||
+    lower.startsWith("claudeagent_") ||
+    lower.startsWith("claudeagent-") ||
+    lower === "claude" ||
+    lower.startsWith("claude_") ||
+    lower.startsWith("claude-")
+  ) {
+    return "claudeAgent";
+  }
+  if (
+    lower === "antigravity" ||
+    lower.startsWith("antigravity_") ||
+    lower.startsWith("antigravity-") ||
+    lower === "agy" ||
+    lower.startsWith("agy_") ||
+    lower.startsWith("agy-")
+  ) {
+    return "antigravity";
+  }
+  if (lower === "grok" || lower.startsWith("grok_") || lower.startsWith("grok-")) return "grok";
+  return null;
+}
+
 export interface ChallengeCandidateSpec {
   readonly provider: string;
+  readonly driver?: ChallengeDriverKind | undefined;
   readonly model: string;
   readonly effort: string;
+  readonly isDefault?: boolean | undefined;
+  readonly binaryPath?: string | undefined;
+  readonly envOverrides?: Readonly<Record<string, string>> | undefined;
 }
 
 export interface HostChallengeConfig {
@@ -167,10 +202,31 @@ function isExecutableFile(filePath: string): boolean {
   }
 }
 
-export function findProviderBinary(provider: string, env: NodeJS.ProcessEnv): string | null {
-  const binary = PROVIDER_BINARIES[provider];
-  if (!binary) return null;
+export function findProviderBinary(
+  provider: string,
+  env: NodeJS.ProcessEnv,
+  explicitBinaryPath?: string,
+  explicitDriver?: ChallengeDriverKind,
+): string | null {
   const pathEntries = (env.PATH ?? "").split(NodePath.delimiter).filter(Boolean);
+  const rawExplicit = explicitBinaryPath?.trim();
+  const explicit = rawExplicit?.startsWith("~/")
+    ? NodePath.join(resolveHome(env), rawExplicit.slice(2))
+    : rawExplicit === "~"
+      ? resolveHome(env)
+      : rawExplicit;
+  if (explicit) {
+    if (explicit.includes(NodePath.sep) || explicit.includes("/")) {
+      return isExecutableFile(explicit) ? explicit : null;
+    }
+    const resolvedExplicit = pathEntries
+      .map((dir) => NodePath.join(dir, explicit))
+      .find(isExecutableFile);
+    if (resolvedExplicit) return resolvedExplicit;
+  }
+  const driver = explicitDriver ?? providerDriver(provider);
+  const binary = driver ? PROVIDER_BINARIES[driver] : undefined;
+  if (!binary) return null;
   const candidates = [
     ...pathEntries.map((dir) => NodePath.join(dir, binary)),
     NodePath.join(resolveHome(env), ".local", "bin", binary),
@@ -180,72 +236,14 @@ export function findProviderBinary(provider: string, env: NodeJS.ProcessEnv): st
   return candidates.find(isExecutableFile) ?? null;
 }
 
-function compareVersions(a: ReadonlyArray<number>, b: ReadonlyArray<number>): number {
-  const len = Math.max(a.length, b.length);
-  for (let i = 0; i < len; i += 1) {
-    const diff = (a[i] ?? 0) - (b[i] ?? 0);
-    if (diff !== 0) return diff;
-  }
-  return 0;
-}
-
-export function pickLatestAstraFromCatalog(catalogJson: string, effort: string): string {
-  const parsed = JSON.parse(catalogJson) as { models?: unknown };
-  if (!parsed || !Array.isArray(parsed.models)) {
-    throw new Error("invalid Codex model catalog");
-  }
-  const matches: Array<{ readonly version: ReadonlyArray<number>; readonly slug: string }> = [];
-  for (const entry of parsed.models) {
-    if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
-    const model = entry as Record<string, unknown>;
-    if (model.visibility !== "list" || model.supported_in_api === false) continue;
-    if (typeof model.slug !== "string") continue;
-    const m = ASTRA_SLUG_RE.exec(model.slug);
-    if (!m?.[1]) continue;
-    const levels = model.supported_reasoning_levels;
-    if (
-      !Array.isArray(levels) ||
-      !levels.some(
-        (lvl) =>
-          lvl &&
-          typeof lvl === "object" &&
-          !Array.isArray(lvl) &&
-          (lvl as Record<string, unknown>).effort === effort,
-      )
-    ) {
-      continue;
-    }
-    matches.push({
-      version: m[1].split(".").map((n) => Number.parseInt(n, 10)),
-      slug: model.slug,
-    });
-  }
-  if (matches.length === 0) {
-    throw new Error(`the Codex catalog has no Astra model at ${effort} effort`);
-  }
-  matches.sort((a, b) => compareVersions(a.version, b.version));
-  return matches.at(-1)!.slug;
-}
-
-export function readCachedCodexAstraModel(effort: string, env: NodeJS.ProcessEnv): string | null {
-  const codexHome = env.CODEX_HOME?.trim() || NodePath.join(resolveHome(env), ".codex");
-  const cachePath = NodePath.join(codexHome, "models_cache.json");
-  if (!NodeFS.existsSync(cachePath)) return null;
-  try {
-    return pickLatestAstraFromCatalog(NodeFS.readFileSync(cachePath, "utf8"), effort);
-  } catch {
-    return null;
-  }
-}
-
 export function normalizeCodexEffort(raw: string): string {
   return CODEX_EFFORT_MAP[raw.trim().toLowerCase()] ?? DEFAULT_EFFORT;
 }
 
 export function needsCodexAstraLookup(candidate: ChallengeCandidateSpec): boolean {
   return (
-    candidate.provider === "codex" &&
-    (!candidate.model || candidate.model === "auto:astra" || candidate.model === "astra")
+    (candidate.driver ?? providerDriver(candidate.provider)) === "codex" &&
+    isCodexAstraAlias(candidate.model)
   );
 }
 
@@ -288,7 +286,9 @@ export function buildProviderInvocation(input: {
   const schemaJson = JSON.stringify(PLAYBOOK_CHALLENGE_JSON_SCHEMA);
   NodeFS.writeFileSync(schemaPath, schemaJson, "utf8");
 
-  if (candidate.provider === "codex") {
+  const driver = candidate.driver ?? providerDriver(candidate.provider);
+
+  if (driver === "codex") {
     const effort = normalizeCodexEffort(candidate.effort || DEFAULT_EFFORT);
     const model = input.resolvedCodexModel?.trim() || candidate.model;
     if (!model || model === "auto:astra" || model === "astra") {
@@ -326,7 +326,7 @@ export function buildProviderInvocation(input: {
     };
   }
 
-  if (candidate.provider === "claudeAgent") {
+  if (driver === "claudeAgent") {
     const effort = CLAUDE_EFFORT_MAP[candidate.effort] ?? DEFAULT_EFFORT;
     const authSettings = readClaudeAuthSettings(env);
     const authEnv = authSettings.env as Record<string, string> | undefined;
@@ -365,7 +365,7 @@ export function buildProviderInvocation(input: {
     };
   }
 
-  if (candidate.provider === "antigravity") {
+  if (driver === "antigravity") {
     const effort = CLAUDE_EFFORT_MAP[candidate.effort] ?? DEFAULT_EFFORT;
     const settingsPath = NodePath.join(workDir, "agy-settings.json");
     NodeFS.writeFileSync(settingsPath, JSON.stringify({ mcpServers: {} }), "utf8");
@@ -394,7 +394,7 @@ export function buildProviderInvocation(input: {
     };
   }
 
-  if (candidate.provider === "grok") {
+  if (driver === "grok") {
     const effort = GROK_EFFORT_MAP[candidate.effort] ?? DEFAULT_EFFORT;
     const promptFile = NodePath.join(workDir, "prompt.txt");
     NodeFS.writeFileSync(

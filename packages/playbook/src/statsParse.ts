@@ -342,6 +342,18 @@ export function parseStructuredReviewText(text: string): {
 }
 
 /** Every record of review-stats.jsonl TEXT; malformed lines are skipped. */
+function normalizeJsonlVerdict(raw: unknown): string {
+  const trimmed = String(raw ?? "pass").trim();
+  if (!trimmed) return "pass";
+  const lower = trimmed.toLowerCase();
+  if (lower === "pass" || lower === "passed") return "pass";
+  if (lower === "challenged") return "challenged";
+  if (lower === "rejected_budget" || lower === "rejected budget reason") return "rejected_budget";
+  if (lower === "bypassed") return "bypassed";
+  if (lower === "fail" || lower === "failed") return "fail";
+  return lower;
+}
+
 export function parseJsonlRecords(raw: string): ReadonlyArray<ReviewStatRecord> {
   const out: ReviewStatRecord[] = [];
   for (const line of raw.split(/\r?\n/)) {
@@ -386,7 +398,7 @@ export function parseJsonlRecords(raw: string): ReadonlyArray<ReviewStatRecord> 
         worktree: String(obj.worktree ?? ""),
         threadId: String(obj.thread_id ?? obj.threadId ?? ""),
         reviewThreadId: String(obj.review_thread_id ?? obj.reviewThreadId ?? ""),
-        verdict: String(obj.verdict ?? "pass"),
+        verdict: normalizeJsonlVerdict(obj.verdict),
         reviewer,
         submitter,
         counts: c,
@@ -410,13 +422,18 @@ export function extractEffortFromOptions(options: unknown): string {
       if (!item || typeof item !== "object") continue;
       const obj = item as Record<string, unknown>;
       const id = String(obj.id ?? "").toLowerCase();
-      if (id === "effort" || id === "reasoningeffort" || id === "thought_level") {
+      if (
+        id === "effort" ||
+        id === "reasoningeffort" ||
+        id === "thought_level" ||
+        id === "thinking_level"
+      ) {
         if (typeof obj.value === "string") return obj.value.toLowerCase();
       }
     }
   } else if (typeof options === "object") {
     const obj = options as Record<string, unknown>;
-    for (const key of ["effort", "reasoningEffort", "thought_level"]) {
+    for (const key of ["effort", "reasoningEffort", "thought_level", "thinking_level"]) {
       if (typeof obj[key] === "string") return (obj[key] as string).toLowerCase();
     }
   }

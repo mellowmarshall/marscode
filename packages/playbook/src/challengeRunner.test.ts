@@ -5,10 +5,15 @@ import * as NodePath from "node:path";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import {
-  buildProviderInvocation,
-  normalizeCodexEffort,
   pickLatestAstraFromCatalog,
+  pickLatestAstraFromSlugs,
   readCachedCodexAstraModel,
+} from "./challengeCodexCatalog.ts";
+import {
+  buildProviderInvocation,
+  findProviderBinary,
+  normalizeCodexEffort,
+  providerDriver,
   readHostChallengeConfig,
 } from "./challengeProviders.ts";
 import { PLAYBOOK_CHALLENGE_JSON_SCHEMA, PlaybookChallengeReply } from "./challengeReply.ts";
@@ -248,6 +253,101 @@ printf '%s\\n' '${JSON.stringify({ type: "result", structured_output: VALID_REPL
       effort: "medium",
     });
     expect(res.reply.acceptable).toBe(true);
+  });
+
+  it("supports multi-account provider ids and caller-resolved candidate overrides", async () => {
+    expect(providerDriver("codex_2")).toBe("codex");
+    expect(providerDriver("antigravity_2")).toBe("antigravity");
+    expect(providerDriver("claudeAgent_work")).toBe("claudeAgent");
+    expect(providerDriver("grok_2")).toBe("grok");
+    expect(pickLatestAstraFromSlugs(["gpt-5.4", "gpt-6-astra", "gpt-6.2-astra"])).toBe(
+      "gpt-6.2-astra",
+    );
+
+    const dir = makeTempDir("pb-multi-");
+    const binDir = NodePath.join(dir, "bin");
+    const customCodexHome = NodePath.join(dir, "codex-work");
+    NodeFS.mkdirSync(binDir, { recursive: true });
+    NodeFS.mkdirSync(customCodexHome, { recursive: true });
+    NodeFS.writeFileSync(
+      NodePath.join(customCodexHome, "models_cache.json"),
+      JSON.stringify({
+        models: [
+          {
+            slug: "gpt-6.3-astra",
+            visibility: "list",
+            supported_in_api: true,
+            supported_reasoning_levels: [{ effort: "medium" }],
+          },
+        ],
+      }),
+    );
+    writeExecutable(
+      binDir,
+      "agy",
+      `#!/usr/bin/env bash
+cat >/dev/null
+printf '%s\\n' '${JSON.stringify({ type: "result", structured_output: VALID_REPLY })}'
+`,
+    );
+    const customCodexBin = writeExecutable(
+      binDir,
+      "codex-custom",
+      `#!/usr/bin/env bash
+cat >/dev/null
+printf '%s\\n' '${JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: JSON.stringify(VALID_REPLY) } })}'
+printf '{"type":"turn.completed"}\\n'
+`,
+    );
+    expect(findProviderBinary("codex", { HOME: dir }, "~/bin/codex-custom")).toBe(customCodexBin);
+
+    const antigravityModel = createCliChallengeModel(
+      { PATH: `${binDir}:${process.env.PATH ?? ""}`, HOME: dir },
+      {
+        timeoutSec: 60,
+        candidates: [
+          {
+            provider: "antigravity_2",
+            model: "gemini-4-neon",
+            effort: "high",
+            isDefault: false,
+          },
+        ],
+      },
+    );
+    expect(antigravityModel).not.toBeNull();
+    const agyRes = await antigravityModel!({ cwd: dir, prompt: "check compliance" });
+    expect(agyRes.fallbackUsed).toBe(true);
+    expect(agyRes.reviewer).toEqual({
+      provider: "antigravity_2",
+      model: "gemini-4-neon",
+      effort: "high",
+    });
+
+    const codexModel = createCliChallengeModel(
+      { PATH: process.env.PATH ?? "", HOME: dir },
+      {
+        timeoutSec: 60,
+        candidates: [
+          {
+            provider: "codex_2",
+            model: "auto:astra",
+            effort: "medium",
+            isDefault: true,
+            binaryPath: customCodexBin,
+            envOverrides: { CODEX_HOME: customCodexHome },
+          },
+        ],
+      },
+    );
+    expect(codexModel).not.toBeNull();
+    const codexRes = await codexModel!({ cwd: dir, prompt: "check compliance" });
+    expect(codexRes.fallbackUsed).toBe(false);
+    expect(codexRes.reviewer).toEqual({
+      provider: "codex_2",
+      model: "gpt-6.3-astra",
+      effort: "medium",
+    });
   });
 
   it("kills the reviewer process group cleanly when aborted", async () => {

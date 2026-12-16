@@ -175,6 +175,14 @@ describe("declaration challenge on the real worktree", () => {
       rises: "- routes/p95: 120 -> 140\n  reason: more data",
     });
     expect(refused).toMatchObject({ status: "rejected_budget", exitCode: RISE_REFUSED });
+    // Even without an explicit <budget_rises> block, reported rejected_rises still fail the change.
+    const refusedWithoutRisesBlock = await runChallenge(
+      options(repo.root, base, stateDir, rejected.model),
+    );
+    expect(refusedWithoutRisesBlock).toMatchObject({
+      status: "rejected_budget",
+      exitCode: RISE_REFUSED,
+    });
     const advisory = await runChallenge({
       ...options(repo.root, base, stateDir, severe.model),
       advisory: true,
