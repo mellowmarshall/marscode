@@ -6,7 +6,7 @@ import { ciLiveLogPath, clearCiLiveLog } from "./ciLiveLog.ts";
 import { parseShipDeclaration } from "./declaration.ts";
 import { extractBaseStepTree } from "./declarationValidation.ts";
 import { declaredDeployTargets, hasAnyDeployTarget } from "./deployState.ts";
-import { currentBranch, git, gitOut, revParse, worktreeChanges } from "./gitQueries.ts";
+import { currentBranch, git, gitOut, revParse, trackedWorktreeChanges } from "./gitQueries.ts";
 import { appendLog, jobDir, listJobIds, mark, readJob, readLog, updateJob } from "./jobStore.ts";
 import { hasPostMergeDeployOutcome, runPostMergeDeploy } from "./postMergeDeploy.ts";
 import { parseSafeStepCommand, runLocalStep } from "./stepRunner.ts";
@@ -83,14 +83,29 @@ async function fastForwardPrimaryBase(
 
   if (fetchRes.ok) {
     const branch = await currentBranch(deps.run, job.primary);
-    if (branch === job.base_branch && (await worktreeChanges(deps.run, job.primary)).length === 0) {
-      const ff = await git(deps.run, job.primary, ["merge", "--ff-only", "-q", baseSha]);
-      if (ff.exitCode !== 0 && ff.stderr.trim()) {
+    if (branch !== job.base_branch) {
+      appendLog(
+        deps.root,
+        job.id,
+        `primary checkout ${job.primary} not fast-forwarded: on ${branch ?? "detached HEAD"} (expected ${job.base_branch})`,
+      );
+    } else {
+      const trackedChanges = await trackedWorktreeChanges(deps.run, job.primary);
+      if (trackedChanges.length > 0) {
         appendLog(
           deps.root,
           job.id,
-          `primary checkout ${job.primary} not fast-forwarded: ${ff.stderr.trim()}`,
+          `primary checkout ${job.primary} not fast-forwarded: tracked changes present (${trackedChanges.length})`,
         );
+      } else {
+        const ff = await git(deps.run, job.primary, ["merge", "--ff-only", "-q", baseSha]);
+        if (ff.exitCode !== 0 && ff.stderr.trim()) {
+          appendLog(
+            deps.root,
+            job.id,
+            `primary checkout ${job.primary} not fast-forwarded: ${ff.stderr.trim()}`,
+          );
+        }
       }
     }
   }

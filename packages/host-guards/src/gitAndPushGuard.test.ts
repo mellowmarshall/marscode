@@ -455,4 +455,57 @@ describe("gitGuard and pushGuard against real git repos", () => {
       expect(res.verdict, args.join(" ")).toBe("deny");
     }
   });
+
+  it("allows pure git merge --ff-only of remote trunk on primary main while refusing commit-creating merges", () => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-hg-ff-merge-"));
+    tempDirs.push(dir);
+    const { config, primaryDir } = setupRepoFixture(dir);
+
+    // Ensure untracked files on primary do not block pure remote-trunk --ff-only merges.
+    NodeFS.writeFileSync(NodePath.join(primaryDir, "untracked.tmp"), "local\n");
+
+    for (const allowed of [
+      ["merge", "--ff-only", "origin/main"],
+      ["merge", "-q", "--ff-only", "origin/main"],
+      ["merge", "--ff-only", "--stat", "refs/remotes/origin/main"],
+      ["merge", "--ff-only", "--", "origin/main"],
+    ]) {
+      expect(decideGit(allowed, {}, primaryDir, config).verdict, allowed.join(" ")).toBe("allow");
+    }
+
+    for (const denied of [
+      ["merge", "origin/main"],
+      ["merge", "--ff-only", "--no-ff", "origin/main"],
+      ["merge", "--ff-only", "--squash", "origin/main"],
+      ["merge", "--ff-only", "-m", "nope", "origin/main"],
+      ["merge", "--ff-only", "--no-verify", "origin/main"],
+      ["merge", "--ff-only", "origin/main", "HEAD"],
+      ["merge", "--ff-only", "feat/other"],
+      ["merge", "--ff-only", "HEAD"],
+    ]) {
+      expect(decideGit(denied, {}, primaryDir, config).verdict, denied.join(" ")).toBe("deny");
+    }
+
+    // Tracked local changes must cause --ff-only merge on trunk to be denied.
+    NodeFS.writeFileSync(NodePath.join(primaryDir, "README.md"), "dirty tracked\n");
+    expect(decideGit(["merge", "--ff-only", "origin/main"], {}, primaryDir, config).verdict).toBe(
+      "deny",
+    );
+  });
+
+  it("tags base-branch push refusals with guard git-push and repo slug for task grant matching", () => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-hg-git-push-guard-"));
+    tempDirs.push(dir);
+    const { config, worktreeDir } = setupRepoFixture(dir);
+
+    const pushVerdict = decideGit(["push", "origin", "HEAD:main"], {}, worktreeDir, config);
+    expect(pushVerdict.verdict).toBe("deny");
+    expect(pushVerdict.guard).toBe("git-push");
+    expect(pushVerdict.repo).toBe("example-org/demo-app");
+
+    // Non-push refusals keep default guard ("git") so git-push task grants never unlock them.
+    const commitVerdict = decideGit(["commit", "--no-verify", "-m", "x"], {}, worktreeDir, config);
+    expect(commitVerdict.verdict).toBe("deny");
+    expect(commitVerdict.guard).toBeUndefined();
+  });
 });

@@ -11,11 +11,32 @@ import { inspectRepo, runHardenedGit, type RepoInfo } from "./repoScope.ts";
 
 const FLY_BINARIES = new Set(["fly", "flyctl"]);
 const FLY_SECRET_MUTATIONS = new Set(["set", "unset", "import", "deploy", "sync"]);
-const FLY_WRITE_SUBS = new Set(["deploy", "scale", "m", "machine", "machines", "config"]);
+const FLY_WRITE_SUBS = new Set([
+  "apps",
+  "certs",
+  "config",
+  "deploy",
+  "destroy",
+  "ips",
+  "m",
+  "machine",
+  "machines",
+  "scale",
+  "vol",
+  "volumes",
+]);
 const FLY_SUB_WRITE_VERBS = new Set([
   "start",
   "stop",
   "destroy",
+  "delete",
+  "del",
+  "release",
+  "extend",
+  "allocate-v4",
+  "allocate-v6",
+  "move",
+  "resume",
   "update",
   "restart",
   "count",
@@ -166,7 +187,12 @@ function parseFlyArgs(args: ReadonlyArray<string>): {
   let unknownFlagBeforeSub1 = false;
   for (let i = 0; i < args.length; i += 1) {
     const a = args[i]!;
-    if (a === "--") break;
+    if (a === "--") {
+      for (const rest of args.slice(i + 1)) {
+        subcommands.push(rest.toLowerCase());
+      }
+      break;
+    }
     const eq = a.indexOf("=");
     const flag = eq === -1 ? a : a.slice(0, eq);
     const val = eq === -1 ? (args[i + 1] ?? "") : a.slice(eq + 1);
@@ -228,7 +254,17 @@ function decideFlyCommand(
   const { apps } = loadFleetProtectedApps(repo, config);
   if (apps.length === 0) return ALLOW_VERDICT;
 
-  let targetApp = appFlag;
+  const positionalApps =
+    sub0 === "apps"
+      ? subcommands.slice(2)
+      : sub0 === "destroy"
+        ? subcommands.slice(1)
+        : unknownFlagBeforeSub0
+          ? subcommands
+          : [];
+  const candidateApps = new Set<string>(positionalApps);
+  if (appFlag) candidateApps.add(appFlag);
+
   const candidateConfig = configFlag
     ? NodePath.resolve(cwd, configFlag)
     : NodePath.join(cwd, "fly.toml");
@@ -241,7 +277,7 @@ function decideFlyCommand(
         reason: `host cloud guard: refusing \`fly ${sub0}\` with unsafe config symlink ${candidateConfig}.`,
       };
     }
-    if (!targetApp && parsedToml.app) targetApp = parsedToml.app;
+    if (candidateApps.size === 0 && parsedToml.app) candidateApps.add(parsedToml.app);
   }
 
   const relConfig =
@@ -254,9 +290,9 @@ function decideFlyCommand(
         )
       : "";
 
-  const matched = apps.find(
-    (app) => app.name === targetApp || (relConfig.length > 0 && app.configPaths.has(relConfig)),
-  );
+  const matched =
+    apps.find((app) => candidateApps.has(app.name)) ??
+    (relConfig.length > 0 ? apps.find((app) => app.configPaths.has(relConfig)) : undefined);
   if (!matched) return ALLOW_VERDICT;
 
   const isMachineRecoveryStart =
@@ -320,7 +356,12 @@ function decideDopplerCommand(
   let unknownFlagBeforeSub1 = false;
   for (let i = 0; i < args.length; i += 1) {
     const a = args[i]!;
-    if (a === "--") break;
+    if (a === "--") {
+      for (const rest of args.slice(i + 1)) {
+        subcommands.push(rest.toLowerCase());
+      }
+      break;
+    }
     const eq = a.indexOf("=");
     const flag = eq === -1 ? a : a.slice(0, eq);
     if (flag === "-p" || flag === "--project") {

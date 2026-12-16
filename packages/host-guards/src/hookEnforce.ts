@@ -140,7 +140,7 @@ export async function enforceDirectGuard(
   const state = createOverrideState();
   const ok = await handleRefusal(
     {
-      guard: tool,
+      guard: verdict.guard ?? tool,
       command: [tool, ...args],
       cwd,
       reason: verdict.reason,

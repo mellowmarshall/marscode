@@ -54,6 +54,13 @@ export async function worktreeChanges(run: ProcessRunner, cwd: string): Promise<
   return res.stdout.trim() ? res.stdout.trim().split("\n").filter(Boolean) : [];
 }
 
+/** Uncommitted changes to tracked files only, one path per line. Fails closed if git status fails. */
+export async function trackedWorktreeChanges(run: ProcessRunner, cwd: string): Promise<string[]> {
+  const res = await git(run, cwd, ["status", "--porcelain", "--untracked-files=no"]);
+  if (res.exitCode !== 0) return [`?? (git status failed in ${cwd})`];
+  return res.stdout.trim() ? res.stdout.trim().split("\n").filter(Boolean) : [];
+}
+
 /** The primary checkout: the parent of the shared `.git` directory. */
 export async function primaryOf(run: ProcessRunner, cwd: string): Promise<string | null> {
   const common = await gitOut(run, cwd, [
