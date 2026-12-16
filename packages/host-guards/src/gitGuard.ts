@@ -355,7 +355,7 @@ export function decideGit(
     COMMIT_CREATING_SUBS.has(name) &&
     !isSafeRecoveryAbort(sub) &&
     !isSafeRemoteTrunkFastForwardMerge(sub, cwd, repo, runEnv, config) &&
-    !isSafeRemoteTrunkFastForwardPull(sub, cwd, repo, runEnv, config)
+    !isSafeRemoteTrunkFastForwardPull(sub, configs, cwd, repo, runEnv, config)
   ) {
     if (repo.headBranch && repo.bases().includes(repo.headBranch)) {
       return {

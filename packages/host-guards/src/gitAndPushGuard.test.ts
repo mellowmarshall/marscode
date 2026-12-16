@@ -554,10 +554,9 @@ describe("gitGuard and pushGuard against real git repos", () => {
     tempDirs.push(dir);
     const { config, primaryDir, worktreeDir } = setupRepoFixture(dir);
 
-    // Allowed on trunk/primary: implicit upstream & explicit remote/branch --ff-only pulls, plus recovery --abort.
+    // Allowed on trunk/primary: implicit upstream & explicit remote/refs/heads/<base> --ff-only pulls, plus recovery --abort.
     for (const allowed of [
       ["pull", "--ff-only"],
-      ["pull", "--ff-only", "origin", "main"],
       ["pull", "--ff-only", "--", "origin", "refs/heads/main"],
       ["pull", "-q", "--ff-only", "origin"],
       ["rebase", "--abort"],
@@ -566,16 +565,28 @@ describe("gitGuard and pushGuard against real git repos", () => {
       expect(decideGit(allowed, {}, primaryDir, config).verdict, allowed.join(" ")).toBe("allow");
     }
 
-    // Denied on trunk/primary: non-ff-only pull, rebase pull, wrong target ref, and rebase.
+    // Denied on trunk/primary: non-ff-only pull, rebase pull, short ref name (tag-shadowing risk),
+    // -c config overrides, wrong target ref, and rebase.
     for (const denied of [
       ["pull"],
       ["pull", "origin", "main"],
+      ["pull", "--ff-only", "origin", "main"],
+      ["-c", "branch.main.remote=../evil", "pull", "--ff-only"],
+      ["-c", "url.https://evil.example/.insteadOf=https://github.com/", "pull", "--ff-only"],
       ["pull", "--rebase", "origin", "main"],
-      ["pull", "--ff-only", "origin", "feat/1"],
+      ["pull", "--ff-only", "origin", "refs/heads/feat/1"],
       ["rebase", "origin/main"],
     ]) {
       expect(decideGit(denied, {}, primaryDir, config).verdict, denied.join(" ")).toBe("deny");
     }
+    expect(
+      decideGit(
+        ["pull", "--ff-only"],
+        { GIT_CONFIG_PARAMETERS: "'branch.main.remote=../evil'" },
+        primaryDir,
+        config,
+      ).verdict,
+    ).toBe("deny");
 
     // Feature worktree pull and rebase stay allowed.
     expect(decideGit(["pull", "--rebase", "origin", "main"], {}, worktreeDir, config).verdict).toBe(

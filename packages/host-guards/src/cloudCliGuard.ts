@@ -117,12 +117,15 @@ function decideFlyCommand(
   if (appFlag) candidateApps.add(appFlag);
   else if (envApp) candidateApps.add(envApp);
 
-  const deployDir =
-    isDeploy && rawPositionals.length >= 2 ? NodePath.resolve(cwd, rawPositionals[1]!) : "";
+  const deployDirPositionals = isDeploy
+    ? rawPositionals.slice(1)
+    : hasSmuggledWrite && subcommands.includes("deploy")
+      ? rawPositionals
+      : [];
   let candidateConfig = configFlag
     ? NodePath.resolve(cwd, configFlag)
-    : deployDir
-      ? NodePath.join(deployDir, "fly.toml")
+    : deployDirPositionals.length === 1 && !unknownFlagBeforeSub1 && !unknownFlagBeforeSub0
+      ? NodePath.join(NodePath.resolve(cwd, deployDirPositionals[0]!), "fly.toml")
       : NodePath.join(cwd, "fly.toml");
   if (configFlag) {
     try {
@@ -134,32 +137,50 @@ function decideFlyCommand(
     }
   }
 
-  let explicitConfigUnreadable = false;
-  if (configFlag || NodeFS.existsSync(candidateConfig)) {
-    const parsedToml = readFlyTomlAppName(candidateConfig);
-    if (parsedToml.unsafe) {
-      return {
-        verdict: "deny",
-        reason: `host cloud guard: refusing \`fly ${sub0}\` with unsafe config symlink ${candidateConfig}.`,
-      };
+  const candidateConfigs: string[] = [];
+  if (configFlag) {
+    candidateConfigs.push(candidateConfig);
+  } else if (
+    deployDirPositionals.length > 1 ||
+    (deployDirPositionals.length > 0 && (unknownFlagBeforeSub1 || unknownFlagBeforeSub0))
+  ) {
+    for (const pos of deployDirPositionals) {
+      candidateConfigs.push(NodePath.join(NodePath.resolve(cwd, pos), "fly.toml"));
     }
-    explicitConfigUnreadable = Boolean(configFlag) && parsedToml.unreadable;
-    if (candidateApps.size === 0 && parsedToml.app) candidateApps.add(parsedToml.app);
+    candidateConfigs.push(NodePath.join(cwd, "fly.toml"));
+  } else {
+    candidateConfigs.push(candidateConfig);
   }
 
-  const relConfig =
-    repo && (configFlag || deployDir)
-      ? NodePath.posix.normalize(
-          NodePath.relative(safeRealpath(repo.top), safeRealpath(candidateConfig)).replace(
-            /\\/g,
-            "/",
-          ),
-        )
-      : "";
+  let explicitConfigUnreadable = false;
+  const relConfigs = new Set<string>();
+  const topReal = repo ? safeRealpath(repo.top) : "";
+  for (const cfgPath of candidateConfigs) {
+    const exists = NodeFS.existsSync(cfgPath);
+    if (configFlag || exists) {
+      const parsedToml = readFlyTomlAppName(cfgPath);
+      if (parsedToml.unsafe) {
+        return {
+          verdict: "deny",
+          reason: `host cloud guard: refusing \`fly ${sub0}\` with unsafe config symlink ${cfgPath}.`,
+        };
+      }
+      if (configFlag && parsedToml.unreadable) explicitConfigUnreadable = true;
+      if (parsedToml.app && !appFlag && !envApp && positionalApps.length === 0) {
+        candidateApps.add(parsedToml.app);
+      }
+    }
+    if (repo && (configFlag || deployDirPositionals.length > 0)) {
+      const rel = NodePath.posix.normalize(
+        NodePath.relative(topReal, safeRealpath(cfgPath)).replace(/\\/g, "/"),
+      );
+      if (rel.length > 0) relConfigs.add(rel);
+    }
+  }
 
   const matched =
     apps.find((app) => candidateApps.has(app.name)) ??
-    (relConfig.length > 0 ? apps.find((app) => app.configPaths.has(relConfig)) : undefined);
+    apps.find((app) => Array.from(relConfigs).some((rel) => app.configPaths.has(rel)));
   if (!matched) {
     if (
       configFlag &&

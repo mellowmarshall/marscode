@@ -516,6 +516,20 @@ describe("decideCloudCli read-only fly subcommands and flat provider=fly fleet-s
       "deny",
     );
     expect(decideCloudCli(["fly", "deploy", "Apps/Api"], repoDir, config).verdict).toBe("deny");
+    expect(
+      decideCloudCli(["fly", "deploy", "--build-arg", "K=V", "Apps/Api"], repoDir, config).verdict,
+    ).toBe("deny");
+    expect(
+      decideCloudCli(["fly", "deploy", "Apps/Api", "--wait-timeout", "5m"], repoDir, config)
+        .verdict,
+    ).toBe("deny");
+    expect(
+      decideCloudCli(
+        ["fly", "deploy", "--build-arg", "K=V"],
+        NodePath.join(repoDir, "Apps", "Api"),
+        config,
+      ).verdict,
+    ).toBe("deny");
     // Explicit -a overrides FLY_APP when targeting an unprotected app.
     expect(
       decideCloudCli(

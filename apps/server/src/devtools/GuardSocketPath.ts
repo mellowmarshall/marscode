@@ -32,13 +32,18 @@ function expandHomePrefix(val: string, home: string): string {
 
 export function resolveConfiguredStateDir(): string {
   const home = NodeOS.homedir();
+  const defaultDir = NodePath.join(home, ".local", "state", "host-guards");
   const jsonPath = NodePath.join(home, ".local", "lib", "marscode", "host-guards.json");
   const jsonDoc = readRegularFileRange(jsonPath, 64 * 1024, "head");
   if (jsonDoc) {
     try {
-      const parsed = JSON.parse(jsonDoc.text) as Record<string, unknown>;
-      if (typeof parsed.stateDir === "string" && parsed.stateDir.trim()) {
-        return expandHomePrefix(parsed.stateDir.trim(), home);
+      const parsed = JSON.parse(jsonDoc.text) as unknown;
+      if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
+        const rec = parsed as Record<string, unknown>;
+        if (typeof rec.stateDir === "string" && rec.stateDir.trim()) {
+          return expandHomePrefix(rec.stateDir.trim(), home);
+        }
+        return defaultDir;
       }
     } catch {
       // Fall through to legacy host-guards.conf and default path.
@@ -59,7 +64,6 @@ export function resolveConfiguredStateDir(): string {
       }
     }
   }
-  const defaultDir = NodePath.join(home, ".local", "state", "host-guards");
   if (NodeFS.existsSync(defaultDir)) return defaultDir;
   const xdgState = process.env.XDG_STATE_HOME?.trim();
   if (xdgState) return NodePath.join(xdgState, "host-guards");

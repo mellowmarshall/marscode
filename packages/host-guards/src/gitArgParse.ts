@@ -384,14 +384,26 @@ export function isSafeRecoveryAbort(sub: ReadonlyArray<string>): boolean {
  * on a configured base branch with a clean tracked working tree. Rejects `--rebase`, `--no-ff`,
  * `--squash`, `--autostash`, non-base targets, and dirty tracked trees.
  */
+function hasGitConfigOverride(configs: ReadonlyArray<string>, runEnv: NodeJS.ProcessEnv): boolean {
+  if (configs.length > 0) return true;
+  for (const [key, value] of Object.entries(runEnv)) {
+    if ((key === "GIT_CONFIG" || key.startsWith("GIT_CONFIG_")) && value && value.length > 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function isSafeRemoteTrunkFastForwardPull(
   sub: ReadonlyArray<string>,
+  configs: ReadonlyArray<string>,
   cwd: string,
   repo: RepoInfo,
   runEnv: NodeJS.ProcessEnv,
   config: HostGuardsConfig,
 ): boolean {
   if (sub[0] !== "pull") return false;
+  if (hasGitConfigOverride(configs, runEnv)) return false;
   const headBranch = repo.headBranch;
   if (!headBranch || !repo.bases().includes(headBranch)) return false;
 
@@ -437,7 +449,7 @@ export function isSafeRemoteTrunkFastForwardPull(
   } else {
     const [remoteArg, refArg] = positionals;
     if (remoteArg !== configuredRemote) return false;
-    if (refArg !== headBranch && refArg !== expectedMergeRef) return false;
+    if (refArg !== expectedMergeRef) return false;
   }
 
   const trackedStatus = runHardenedGit(
