@@ -144,6 +144,11 @@ it.effect("lists a server several agents share once, with each file", () =>
         },
       ],
     );
+    const names = yield* agentServers.listNames.pipe(
+      Effect.provideService(HostProcess.HomeDirectory, home),
+      Effect.provideService(HostProcess.Environment, {}),
+    );
+    assert.deepStrictEqual(names, ["notes", "old"]);
   }).pipe(
     Effect.scoped,
     Effect.provide(AgentMcpServers.layer.pipe(Layer.provideMerge(NodeServices.layer))),

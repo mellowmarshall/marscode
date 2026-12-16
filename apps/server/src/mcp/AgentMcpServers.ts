@@ -280,6 +280,7 @@ export class AgentMcpServers extends Context.Service<
      * once, with each file it came from; a missing or unreadable file names none.
      */
     readonly list: Effect.Effect<{ readonly servers: ReadonlyArray<AgentMcpServer> }>;
+    readonly listNames: Effect.Effect<ReadonlyArray<string>>;
   }
 >()("t3/mcp/AgentMcpServers") {}
 
@@ -290,10 +291,29 @@ const make = Effect.gen(function* () {
   const list = Effect.fn("AgentMcpServers.list")(function* () {
     return yield* listFrom(fs, icons).pipe(Effect.provideService(Path.Path, path));
   });
-  return AgentMcpServers.of({ list: list() });
+  const listNames = Effect.fn("AgentMcpServers.listNames")(function* () {
+    return yield* listNamesFrom(fs).pipe(Effect.provideService(Path.Path, path));
+  });
+  return AgentMcpServers.of({ list: list(), listNames: listNames() });
 });
 
 export const layer = Layer.effect(AgentMcpServers, make);
+
+const listNamesFrom = Effect.fn("AgentMcpServers.listNamesFrom")(function* (
+  fs: FileSystem.FileSystem,
+) {
+  const names = new Set<string>();
+  for (const config of yield* configFiles) {
+    const text = yield* fs.readFileString(config.path).pipe(Effect.option);
+    if (Option.isNone(text)) continue;
+    const servers = yield* Effect.try({
+      try: () => config.parse(text.value),
+      catch: () => "unreadable" as const,
+    }).pipe(Effect.orElseSucceed(() => []));
+    for (const server of servers) names.add(server.name);
+  }
+  return [...names].toSorted();
+});
 
 const listFrom = Effect.fn("AgentMcpServers.listFrom")(function* (
   fs: FileSystem.FileSystem,

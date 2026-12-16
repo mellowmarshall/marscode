@@ -66,8 +66,9 @@ import {
   type McpProviderSessionTools,
 } from "@t3tools/provider-core/server/mcpSession";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as AgentMcpServers from "../mcp/AgentMcpServers.ts";
 import * as McpGateway from "../mcp/McpGateway.ts";
-import { agentTools, resolveAgentTools } from "../mcp/resolveAgentTools.ts";
+import { agentTools, resolveAgentTools, usesAgentMcpWildcard } from "../mcp/resolveAgentTools.ts";
 import {
   environmentReferenceNames,
   expandEnvironmentReferences,
@@ -541,6 +542,7 @@ export const layerWithOptions = (
       const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
       /** Unreadable settings must preserve explicit browser-access opt-outs. */
       const serverSettings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
+      const agentMcpServers = yield* Effect.serviceOption(AgentMcpServers.AgentMcpServers);
       const projectService = yield* Effect.serviceOption(ProjectService.ProjectService);
       const spawner = yield* Effect.serviceOption(ChildProcessSpawner.ChildProcessSpawner);
       const withEnvironmentReferences = Effect.fn(
@@ -639,6 +641,25 @@ export const layerWithOptions = (
             const deviceOverridden = entries.some(
               (entry) => entry.enableAgentDeviceAccess !== undefined,
             );
+            const knownAgentMcpServers =
+              Option.isSome(agentMcpServers) &&
+              usesAgentMcpWildcard(
+                settings,
+                thread.projectId,
+                thread.toolOverrides,
+                thread.delegatedRole,
+              )
+                ? yield* agentMcpServers.value.listNames.pipe(Effect.orElseSucceed(() => []))
+                : undefined;
+            const resolvedTools = resolveAgentTools(
+              settings,
+              thread.projectId,
+              thread.toolOverrides,
+              {
+                delegatedRole: thread.delegatedRole,
+                knownAgentMcpServers,
+              },
+            );
             if (browserOverridden || deviceOverridden) {
               const project = Option.isSome(projectService)
                 ? yield* projectService.value.getById(thread.projectId)
@@ -652,10 +673,7 @@ export const layerWithOptions = (
                     !deviceOverridden &&
                     settings.enableAgentDeviceAccess,
                   // Project tool settings are keyed by id, so they apply without the project.
-                  tools: yield* withEnvironmentReferences(
-                    threadId,
-                    resolveAgentTools(settings, thread.projectId, thread.toolOverrides),
-                  ),
+                  tools: yield* withEnvironmentReferences(threadId, resolvedTools),
                 };
             }
             const effective = resolveProjectSettings(settings, thread.projectId).settings;
@@ -663,10 +681,7 @@ export const layerWithOptions = (
               mcpProject,
               browser: effective.enableAgentBrowserAccess,
               device: settings.enableDeviceSupport && effective.enableAgentDeviceAccess,
-              tools: yield* withEnvironmentReferences(
-                threadId,
-                resolveAgentTools(settings, thread.projectId, thread.toolOverrides),
-              ),
+              tools: yield* withEnvironmentReferences(threadId, resolvedTools),
             };
           }).pipe(
             Effect.catch((cause) =>
@@ -680,10 +695,14 @@ export const layerWithOptions = (
                 const lastTools = (yield* mcpSessions.read(threadId))?.tools;
                 const lastKnown = lastTools?.disabledSkills ?? [];
                 // The agent's own servers turned off don't depend on the project or thread.
-                const serversOff =
-                  settingsRead === undefined
-                    ? lastTools?.disabledAgentMcpServers
-                    : resolveAgentTools(settingsRead, null).disabledAgentMcpServers;
+                const serversOff = [
+                  ...new Set([
+                    ...(lastTools?.disabledAgentMcpServers ?? []),
+                    ...(settingsRead === undefined
+                      ? []
+                      : (resolveAgentTools(settingsRead, null).disabledAgentMcpServers ?? [])),
+                  ]),
+                ];
                 const threadOff = yield* projectionStore.getThread(threadId).pipe(
                   Effect.map((thread) =>
                     Object.entries(thread.toolOverrides?.skills ?? {}).flatMap(([name, on]) =>
@@ -696,7 +715,11 @@ export const layerWithOptions = (
                   browser: false,
                   device: false,
                   mcpProject: undefined,
-                  tools: agentTools([], [...lastKnown, ...threadOff], serversOff),
+                  tools: agentTools(
+                    [],
+                    [...lastKnown, ...threadOff],
+                    serversOff.length > 0 ? serversOff : undefined,
+                  ),
                 };
               }),
             ),

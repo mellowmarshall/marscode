@@ -74,6 +74,9 @@ import {
   SpeechPostProcessingPromptSettings,
 } from "./speech.ts";
 import {
+  DEFAULT_DISABLED_AGENT_MCP_SERVERS_BY_ROLE,
+  DisabledAgentMcpServersByRole,
+  DisabledAgentMcpServersProjectOverride,
   DisabledSkills,
   DisabledSkillsProjectOverride,
   McpServerConfig,
@@ -1292,6 +1295,7 @@ export const PROJECT_SCOPED_SERVER_SETTING_KEYS = [
   "speechProjectCustomWords",
   "mcpServers",
   "disabledSkills",
+  "disabledAgentMcpServers",
 ] as const;
 export type ProjectScopedServerSettingKey = (typeof PROJECT_SCOPED_SERVER_SETTING_KEYS)[number];
 
@@ -1336,6 +1340,7 @@ export const ProjectSettingsOverrides = Schema.Struct({
   // Sparse: merged per name over the environment's value, not a replacement.
   mcpServers: ForwardCompatibleOptional(McpServerProjectOverrides),
   disabledSkills: ForwardCompatibleOptional(DisabledSkillsProjectOverride),
+  disabledAgentMcpServers: ForwardCompatibleOptional(DisabledAgentMcpServersProjectOverride),
 } satisfies Record<ProjectScopedServerSettingKey | "providerInstances", unknown>);
 export type ProjectSettingsOverrides = typeof ProjectSettingsOverrides.Type;
 
@@ -1653,6 +1658,9 @@ export const ServerSettings = Schema.Struct({
   /** MCP servers from the agents' own configs that T3's agent sessions skip, by name. */
   disabledAgentMcpServers: Schema.Array(Schema.String).pipe(
     Schema.withDecodingDefault(Effect.succeed([])),
+  ),
+  disabledAgentMcpServersByRole: DisabledAgentMcpServersByRole.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_DISABLED_AGENT_MCP_SERVERS_BY_ROLE)),
   ),
   sidebarAutoSettleKeepPullRequests: Schema.Boolean.pipe(
     Schema.withDecodingDefault(Effect.succeed(false)),
@@ -2390,6 +2398,7 @@ export const ServerSettingsPatch = Schema.Struct({
   mcpGatewayEnabled: Schema.optionalKey(Schema.Boolean),
   dismissedMcpSignIns: Schema.optionalKey(Schema.Array(Schema.String)),
   disabledAgentMcpServers: Schema.optionalKey(Schema.Array(Schema.String)),
+  disabledAgentMcpServersByRole: Schema.optionalKey(DisabledAgentMcpServersByRole),
   setAgentMcpServerOff: Schema.optionalKey(
     Schema.Struct({ name: Schema.String, off: Schema.Boolean }),
   ),

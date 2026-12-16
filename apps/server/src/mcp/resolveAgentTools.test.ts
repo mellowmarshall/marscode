@@ -105,4 +105,48 @@ describe("resolveAgentTools", () => {
       "figma",
     ]);
   });
+
+  it("applies per-project, per-role wildcard, and per-thread agent MCP overrides", () => {
+    const scoped: ServerSettings = {
+      ...settings,
+      disabledAgentMcpServers: ["figma"],
+      projectSettingsOverrides: {
+        [projectId]: {
+          ...settings.projectSettingsOverrides[projectId],
+          disabledAgentMcpServers: { figma: false, "desktop-gui": true },
+        },
+      },
+    };
+    expect(resolveAgentTools(scoped, projectId).disabledAgentMcpServers).toEqual(["desktop-gui"]);
+    expect(resolveAgentTools(scoped, null).disabledAgentMcpServers).toEqual(["figma"]);
+
+    const known = ["figma", "desktop-gui", "browser-ext", "docs", "tracker"];
+    const reviewTools = resolveAgentTools(scoped, projectId, undefined, {
+      delegatedRole: "review",
+      knownAgentMcpServers: known,
+    });
+    expect(reviewTools.disabledAgentMcpServers).toEqual(["browser-ext", "desktop-gui", "figma"]);
+
+    const customRole: ServerSettings = {
+      ...settings,
+      disabledAgentMcpServersByRole: {
+        review: { "*": true, "browser-ext": false },
+      },
+    };
+    expect(
+      resolveAgentTools(customRole, projectId, undefined, {
+        delegatedRole: "review",
+        knownAgentMcpServers: known,
+      }).disabledAgentMcpServers,
+    ).toEqual(["desktop-gui", "figma"]);
+
+    expect(
+      resolveAgentTools(
+        customRole,
+        projectId,
+        { agentMcpServers: { "desktop-gui": true } },
+        { delegatedRole: "review", knownAgentMcpServers: known },
+      ).disabledAgentMcpServers,
+    ).toEqual(["figma"]);
+  });
 });

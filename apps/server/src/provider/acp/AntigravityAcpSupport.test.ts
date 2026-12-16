@@ -239,6 +239,20 @@ describe("applyAntigravityAcpModelSelection", () => {
     }),
   );
 
+  it.effect("skips setModel when the resumed session already reports the requested model", () =>
+    Effect.gen(function* () {
+      const { runtime, selections } = makeModelRuntime();
+      const model = yield* applyAntigravityAcpModelSelection({
+        runtime,
+        model: "gemini-default",
+        mapError: (cause) => cause,
+      });
+
+      expect(model).toBe("gemini-default");
+      expect(selections).toEqual([]);
+    }),
+  );
+
   it.effect.each([undefined, ANTIGRAVITY_DEFAULT_MODEL])(
     "uses the native default for %s without sending an internal model ID",
     (requestedModel) =>

@@ -31,9 +31,12 @@ import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import * as IssueService from "../issue/IssueService.ts";
 import * as IssueTrackerConnections from "../issue/IssueTrackerConnections.ts";
 import * as IssueTrackerRegistry from "../issue/IssueTrackerRegistry.ts";
+import { advertisedJsonSchema } from "../mcp/advertisedJsonSchema.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as McpSessionRegistryTestkit from "../mcp/McpSessionRegistry.testkit.ts";
+import * as McpToolExposure from "../mcp/McpToolExposure.ts";
+import { ToolSearchToolkit } from "../mcp/toolkits/toolSearch/tools.ts";
 import * as PreviewAutomationBroker from "../mcp/PreviewAutomationBroker.ts";
 import * as MilestoneHub from "../milestones/MilestoneHub.ts";
 import {
@@ -359,28 +362,35 @@ it.layer(layerAdvertisedTools)("AgentContextBudget", (it) => {
   it.effect("agent context matches the committed budget", () =>
     Effect.gen(function* () {
       const mcp = yield* McpServer.McpServer;
+      const advertisedTools = mcp.tools
+        // No agent in a thread is offered these, so they cost no agent any context.
+        .filter(({ annotations }) => {
+          const enabledWhen = Context.getOrUndefined(annotations, McpSchema.EnabledWhen);
+          return (
+            enabledWhen !== McpInvocationContext.hiddenFromThreads &&
+            enabledWhen !== McpInvocationContext.linkedCallersOnly
+          );
+        })
+        .map(({ tool }) => ({
+          name: tool.name,
+          description: tool.description,
+          inputSchema: tool.inputSchema,
+        }));
+      const toolSearch = ToolSearchToolkit.tools.tool_search;
+      const deferredTools = [
+        ...advertisedTools.filter((tool) => McpToolExposure.DIRECT_TOOLS.has(tool.name)),
+        {
+          name: toolSearch.name,
+          description: toolSearch.description,
+          inputSchema: advertisedJsonSchema(toolSearch),
+        },
+      ];
       const measured = {
         claudeSystemAppendBytes: utf8Bytes(claudeSystemAppend()),
         codexAdditionalContextBytes: utf8Bytes(codexAdditionalContext()),
         // The model sees these fields. outputSchema and annotations are protocol metadata.
-        mcpToolListJsonBytes: utf8Bytes(
-          JSON.stringify(
-            mcp.tools
-              // No agent in a thread is offered these, so they cost no agent any context.
-              .filter(({ annotations }) => {
-                const enabledWhen = Context.getOrUndefined(annotations, McpSchema.EnabledWhen);
-                return (
-                  enabledWhen !== McpInvocationContext.hiddenFromThreads &&
-                  enabledWhen !== McpInvocationContext.linkedCallersOnly
-                );
-              })
-              .map(({ tool }) => ({
-                name: tool.name,
-                description: tool.description,
-                inputSchema: tool.inputSchema,
-              })),
-          ),
-        ),
+        mcpToolListJsonBytes: utf8Bytes(JSON.stringify(advertisedTools)),
+        deferredMcpToolListJsonBytes: utf8Bytes(JSON.stringify(deferredTools)),
       };
 
       expect(

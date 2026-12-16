@@ -169,39 +169,43 @@ export interface T3AcpInstructionState {
   readonly toolExposure?: McpToolExposureMode | undefined;
 }
 
+export function t3AcpToolInstructionsText(state: T3AcpInstructionState): string {
+  if (!state.hasT3Mcp) return "";
+  return [
+    ...(state.hasBrowserTools ? [T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim()] : []),
+    ...(state.hasDeviceTools ? [T3_CODE_DEVICE_TOOL_INSTRUCTIONS] : []),
+    t3OrchestrationInstructionsText(),
+    ...(state.toolExposure === "deferred-proxy" ? [T3_CODE_ACP_DEFERRED_PROXY_INSTRUCTIONS] : []),
+    T3_CODE_ACP_MCP_FALLBACK_INSTRUCTIONS,
+  ].join("\n\n");
+}
+
 /** ACP lacks system/developer fields; inject context on first prompt and tool/mode changes. */
 export function t3AcpPromptWithInstructions(input: {
   readonly prompt: string;
   readonly state: T3AcpInstructionState;
   readonly previousState?: T3AcpInstructionState;
+  readonly modeOnly?: boolean;
 }): string {
   // Native slash commands must remain at the start of the prompt.
   if (input.prompt.trimStart().startsWith("/")) return input.prompt;
-  if (
-    input.previousState?.interactionMode === input.state.interactionMode &&
+  const sameTools =
+    input.previousState !== undefined &&
     input.previousState.hasT3Mcp === input.state.hasT3Mcp &&
     input.previousState.hasDeviceTools === input.state.hasDeviceTools &&
     input.previousState.hasBrowserTools === input.state.hasBrowserTools &&
-    input.previousState.toolExposure === input.state.toolExposure
-  ) {
+    input.previousState.toolExposure === input.state.toolExposure;
+  if (sameTools && input.previousState?.interactionMode === input.state.interactionMode) {
     return input.prompt;
   }
-  const instructions = [
+  const modeInstructions =
     input.state.interactionMode === "plan"
       ? T3_CODE_ACP_PLAN_MODE_INSTRUCTIONS
-      : T3_CODE_ACP_DEFAULT_MODE_INSTRUCTIONS,
-    ...(input.state.hasT3Mcp
-      ? [
-          ...(input.state.hasBrowserTools ? [T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim()] : []),
-          ...(input.state.hasDeviceTools ? [T3_CODE_DEVICE_TOOL_INSTRUCTIONS] : []),
-          t3OrchestrationInstructionsText(),
-          ...(input.state.toolExposure === "deferred-proxy"
-            ? [T3_CODE_ACP_DEFERRED_PROXY_INSTRUCTIONS]
-            : []),
-          T3_CODE_ACP_MCP_FALLBACK_INSTRUCTIONS,
-        ]
-      : []),
-  ];
+      : T3_CODE_ACP_DEFAULT_MODE_INSTRUCTIONS;
+  const toolInstructions =
+    input.modeOnly === true || sameTools ? "" : t3AcpToolInstructionsText(input.state);
+  const instructions =
+    toolInstructions.length > 0 ? [modeInstructions, toolInstructions] : [modeInstructions];
   return `<t3_code_instructions>\n${instructions.join("\n\n")}\n</t3_code_instructions>\n\n<user_request>\n${input.prompt}\n</user_request>`;
 }
 

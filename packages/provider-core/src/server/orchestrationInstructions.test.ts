@@ -179,6 +179,23 @@ describe("T3 device instructions", () => {
     assert.include(withProxy, "including `delegate_task`");
     assert.include(withProxy, "tool_call({ name, arguments })");
     assert.notInclude(t3AcpPromptWithInstructions({ prompt: "Hi.", state }), "tool_call(");
+
+    const planSwitch = t3AcpPromptWithInstructions({
+      prompt: "Plan the refactor.",
+      state: { ...state, interactionMode: "plan" },
+      previousState: state,
+    });
+    assert.include(planSwitch, "## T3 Code interaction mode: Plan");
+    assert.notInclude(planSwitch, "## T3 Code orchestration");
+    assert.notInclude(planSwitch, "ACP fallback:");
+
+    const modeOnlyPrompt = t3AcpPromptWithInstructions({
+      prompt: "Back to build.",
+      state,
+      modeOnly: true,
+    });
+    assert.include(modeOnlyPrompt, "## T3 Code interaction mode: Default");
+    assert.notInclude(modeOnlyPrompt, "## T3 Code orchestration");
   });
 });
 

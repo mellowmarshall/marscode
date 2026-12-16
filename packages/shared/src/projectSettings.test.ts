@@ -364,4 +364,25 @@ describe("resolveWorktreeCleanup", () => {
         .worktreeAfterDays,
     ).toBe(8);
   });
+
+  it("merges per-project disabledAgentMcpServers and replaces disabledAgentMcpServersByRole on patch", () => {
+    const base = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
+      disabledAgentMcpServers: ["figma"],
+      projectSettingsOverrides: {
+        [projectId]: {
+          disabledAgentMcpServers: { figma: false, "desktop-gui": true },
+        },
+      },
+    });
+    expect(resolveProjectSettings(base, projectId).settings.disabledAgentMcpServers).toEqual([
+      "desktop-gui",
+    ]);
+    expect(resolveProjectSettings(base, otherProjectId).settings.disabledAgentMcpServers).toEqual([
+      "figma",
+    ]);
+    const clearedRoles = applyServerSettingsPatch(base, {
+      disabledAgentMcpServersByRole: {},
+    });
+    expect(clearedRoles.disabledAgentMcpServersByRole).toEqual({});
+  });
 });

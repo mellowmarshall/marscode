@@ -602,6 +602,9 @@ export function applyServerSettingsPatch(
     ...(patch.defaultSidebarRowLayout !== undefined
       ? { defaultSidebarRowLayout: patch.defaultSidebarRowLayout }
       : {}),
+    ...(patch.disabledAgentMcpServersByRole !== undefined
+      ? { disabledAgentMcpServersByRole: patch.disabledAgentMcpServersByRole }
+      : {}),
     ...(patch.worktreesDirectory !== undefined &&
     patch.worktreesDirectory !== current.worktreesDirectory
       ? {
