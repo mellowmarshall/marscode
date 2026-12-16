@@ -7,7 +7,11 @@ import * as NodePath from "node:path";
 import { afterEach, describe, expect, it } from "@effect/vitest";
 import {
   ProviderDriverKind,
+  ProviderInstanceId,
   UsageLimitSourceId,
+  type ServerProvider,
+  type ServerProviderUsageLimits,
+  type ServerProviderUsageWindow,
   type UsageLimitSourceSnapshot,
 } from "@t3tools/contracts";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
@@ -58,31 +62,88 @@ function makeTempDir(prefix: string): string {
   return dir;
 }
 
-type TestWindow = { readonly usedPercent: number; readonly resetsAt: string };
+type TestWindow = {
+  readonly id?: string;
+  readonly kind?: ServerProviderUsageWindow["kind"];
+  readonly usedPercent: number;
+  readonly resetsAt?: string;
+};
 
 function limitSource(
-  accounts: ReadonlyArray<{ readonly driver: string; readonly windows: ReadonlyArray<TestWindow> }>,
+  accounts: ReadonlyArray<{
+    readonly id?: string;
+    readonly driver: string;
+    readonly plan?: string;
+    readonly email?: string;
+    readonly windows: ReadonlyArray<TestWindow>;
+  }>,
+  options?: { readonly origin?: string; readonly id?: string },
 ): UsageLimitSourceSnapshot {
   const checkedAt = "2026-01-01T00:00:00Z";
   return {
-    id: UsageLimitSourceId.make("test-hub"),
+    id: UsageLimitSourceId.make(options?.id ?? "test-hub"),
     kind: "cliproxy",
     label: "Test hub",
+    ...(options?.origin ? { origin: options.origin } : {}),
     checkedAt,
     accounts: accounts.map((acc, idx) => ({
-      id: `${acc.driver}-${idx}`,
+      id: acc.id ?? `${acc.driver}-${idx}`,
       driver: ProviderDriverKind.make(acc.driver),
+      ...(acc.plan ? { plan: acc.plan } : {}),
+      ...(acc.email ? { email: acc.email } : {}),
       usageLimits: {
         checkedAt,
         windows: acc.windows.map((w, wIdx) => ({
-          id: `w${wIdx}`,
-          kind: "weekly" as const,
-          label: `w${wIdx}`,
+          id: w.id ?? (acc.driver === "antigravity" ? `gemini-w${wIdx}` : `w${wIdx}`),
+          kind: w.kind ?? ("weekly" as const),
+          label: w.id ?? `w${wIdx}`,
           usedPercent: w.usedPercent,
-          resetsAt: w.resetsAt,
+          ...(w.resetsAt ? { resetsAt: w.resetsAt } : {}),
         })),
       },
     })),
+  };
+}
+
+function makeProvider(input: {
+  readonly instanceId: string;
+  readonly driver: string;
+  readonly enabled?: boolean;
+  readonly installed?: boolean;
+  readonly status?: ServerProvider["status"];
+  readonly availability?: ServerProvider["availability"];
+  readonly auth?: ServerProvider["auth"];
+  readonly windows?: ReadonlyArray<TestWindow>;
+  readonly unavailable?: ServerProviderUsageLimits["unavailable"];
+}): ServerProvider {
+  const checkedAt = "2026-01-01T00:00:00Z";
+  return {
+    instanceId: ProviderInstanceId.make(input.instanceId),
+    driver: ProviderDriverKind.make(input.driver),
+    enabled: input.enabled ?? true,
+    installed: input.installed ?? true,
+    version: "1.0.0",
+    status: input.status ?? "ready",
+    ...(input.availability ? { availability: input.availability } : {}),
+    auth: input.auth ?? { status: "authenticated" },
+    checkedAt,
+    models: [],
+    slashCommands: [],
+    skills: [],
+    usageLimits: input.unavailable
+      ? { checkedAt, windows: [], unavailable: input.unavailable }
+      : input.windows
+        ? {
+            checkedAt,
+            windows: input.windows.map((w, idx) => ({
+              id: w.id ?? `w${idx}`,
+              kind: w.kind ?? "weekly",
+              label: w.id ?? `w${idx}`,
+              usedPercent: w.usedPercent,
+              ...(w.resetsAt ? { resetsAt: w.resetsAt } : {}),
+            })),
+          }
+        : undefined,
   };
 }
 
@@ -172,20 +233,222 @@ describe("DevtoolsConfig & usage-based review model resolution", () => {
 
     const pbPlan = resolveReviewRolePlan("playbook_challenge", cfg, { limitSources });
     expect(pbPlan.fallbackUsed).toBe(true);
-    // Claude proxy best account has 95% remaining > Grok 88% > Gemini 75% (expired 5h ignored)
-    expect(pbPlan.selected.provider).toBe("claudeAgent");
-    expect(pbPlan.selected.remainingPct).toBe(95);
-    expect(pbPlan.candidates.map((c) => c.provider)).toEqual([
-      "claudeAgent",
-      "grok",
-      "antigravity",
-      "codex",
+    expect(pbPlan.selected.provider).toBe("grok");
+    expect(pbPlan.selected.remainingPct).toBe(88);
+    expect(pbPlan.candidates.map((c) => [c.provider, c.remainingPct])).toEqual([
+      ["grok", 88],
+      ["claudeAgent", 83],
+      ["antigravity", 75],
+      ["codex", 4],
     ]);
 
     const sqPlan = resolveReviewRolePlan("ship_queue_review", cfg, { limitSources });
     expect(sqPlan.fallbackUsed).toBe(false);
     expect(sqPlan.selected.provider).toBe("claudeAgent");
     expect(sqPlan.selected.model).toBe("claude-fable-5-2");
+    expect(sqPlan.selected.remainingPct).toBe(83);
+  });
+
+  it("pools proxy-backed Claude accounts, ignores monthly_spend and unrelated model caps, and keeps Antigravity instances separate", () => {
+    const hubOrigin = "https://hub.example.test:8317";
+    const providers = [
+      makeProvider({
+        instanceId: "claudeAgent",
+        driver: "claudeAgent",
+        auth: { status: "authenticated", type: "customEndpoint", endpoint: hubOrigin },
+        unavailable: { reason: "unsupported" },
+      }),
+      makeProvider({
+        instanceId: "antigravity",
+        driver: "antigravity",
+        windows: [
+          { id: "gemini-5h", kind: "session", usedPercent: 95, resetsAt: FUTURE },
+          { id: "gemini-weekly", kind: "weekly", usedPercent: 95, resetsAt: FUTURE },
+          { id: "3p-weekly", kind: "weekly", usedPercent: 100, resetsAt: FUTURE },
+        ],
+      }),
+      makeProvider({
+        instanceId: "antigravity_2",
+        driver: "antigravity",
+        windows: [
+          { id: "gemini-5h", kind: "session", usedPercent: 10, resetsAt: FUTURE },
+          { id: "gemini-weekly", kind: "weekly", usedPercent: 15, resetsAt: FUTURE },
+          { id: "gemini-argon-weekly", kind: "weekly", usedPercent: 100, resetsAt: FUTURE },
+          { id: "3p-weekly", kind: "weekly", usedPercent: 100, resetsAt: FUTURE },
+        ],
+      }),
+    ];
+    const limitSources = [
+      limitSource(
+        [
+          {
+            driver: "claudeAgent",
+            windows: [
+              { id: "five_hour", kind: "session", usedPercent: 100, resetsAt: FUTURE },
+              { id: "seven_day", kind: "weekly", usedPercent: 20, resetsAt: FUTURE },
+              { id: "seven_day_sonnet", kind: "weekly", usedPercent: 100, resetsAt: FUTURE },
+              { id: "monthly_spend", kind: "monthly", usedPercent: 100 },
+            ],
+          },
+          {
+            driver: "claudeAgent",
+            windows: [
+              { id: "five_hour", kind: "session", usedPercent: 10, resetsAt: FUTURE },
+              { id: "seven_day", kind: "weekly", usedPercent: 20, resetsAt: FUTURE },
+              { id: "monthly_spend", kind: "monthly", usedPercent: 100 },
+            ],
+          },
+        ],
+        { origin: hubOrigin },
+      ),
+    ];
+
+    const cfg = {
+      ...DEFAULT_DEVTOOLS_HOST_CONFIG,
+      ship_queue_review: {
+        default: { provider: "claudeAgent", model: "claude-opus-5-5", effort: "medium" as const },
+        fallbacks: [
+          { provider: "antigravity", model: "gemini-4-neon", effort: "xhigh" as const },
+          { provider: "antigravity_2", model: "gemini-4-neon", effort: "xhigh" as const },
+        ],
+        min_remaining_pct: 10,
+      },
+    };
+
+    const healthyPlan = resolveReviewRolePlan("ship_queue_review", cfg, {
+      providers,
+      limitSources,
+    });
+    expect(healthyPlan.fallbackUsed).toBe(false);
+    expect(healthyPlan.selected.provider).toBe("claudeAgent");
+    expect(healthyPlan.selected.remainingPct).toBe(45);
+    expect(healthyPlan.candidates.map((c) => [c.provider, c.remainingPct, c.healthy])).toEqual([
+      ["claudeAgent", 45, true],
+      ["antigravity_2", 85, true],
+      ["antigravity", 5, false],
+    ]);
+    expect(healthyPlan.usageRemaining.claudeAgent).toBe(45);
+    expect(healthyPlan.usageRemaining.antigravity).toBe(5);
+    expect(healthyPlan.usageRemaining.antigravity_2).toBe(85);
+
+    const exhaustedHub = [
+      limitSource(
+        [
+          {
+            driver: "claudeAgent",
+            windows: [
+              { id: "five_hour", kind: "session", usedPercent: 100, resetsAt: FUTURE },
+              { id: "seven_day", kind: "weekly", usedPercent: 10, resetsAt: FUTURE },
+            ],
+          },
+          {
+            driver: "claudeAgent",
+            windows: [
+              { id: "five_hour", kind: "session", usedPercent: 0, resetsAt: FUTURE },
+              { id: "seven_day", kind: "weekly", usedPercent: 100, resetsAt: FUTURE },
+            ],
+          },
+        ],
+        { origin: hubOrigin },
+      ),
+    ];
+
+    const fallbackPlan = resolveReviewRolePlan("ship_queue_review", cfg, {
+      providers,
+      limitSources: exhaustedHub,
+    });
+    expect(fallbackPlan.fallbackUsed).toBe(true);
+    expect(fallbackPlan.selected.provider).toBe("antigravity_2");
+    expect(fallbackPlan.selected.remainingPct).toBe(85);
+    expect(fallbackPlan.reason).toBe("default_below_threshold(0%<10%)");
+    expect(fallbackPlan.candidates.map((c) => [c.provider, c.remainingPct])).toEqual([
+      ["antigravity_2", 85],
+      ["antigravity", 5],
+      ["claudeAgent", 0],
+    ]);
+  });
+
+  it("treats expired or omitted session windows on pooled hub accounts as fresh and respects availability='unavailable'", () => {
+    const hubOrigin = "https://hub.example.test:8317";
+    const providers = [
+      makeProvider({
+        instanceId: "claudeAgent",
+        driver: "claudeAgent",
+        auth: { status: "authenticated", type: "customEndpoint", endpoint: hubOrigin },
+        unavailable: { reason: "unsupported" },
+      }),
+      makeProvider({
+        instanceId: "codex",
+        driver: "codex",
+        availability: "unavailable",
+        windows: [{ id: "secondary", kind: "weekly", usedPercent: 10, resetsAt: FUTURE }],
+      }),
+    ];
+
+    const expiredSessionHub = [
+      limitSource(
+        [
+          {
+            driver: "claudeAgent",
+            windows: [
+              { id: "five_hour", kind: "session", usedPercent: 100, resetsAt: FUTURE },
+              { id: "seven_day", kind: "weekly", usedPercent: 10, resetsAt: FUTURE },
+            ],
+          },
+          {
+            driver: "claudeAgent",
+            windows: [
+              { id: "five_hour", kind: "session", usedPercent: 80, resetsAt: PAST },
+              { id: "seven_day", kind: "weekly", usedPercent: 10, resetsAt: FUTURE },
+            ],
+          },
+        ],
+        { origin: hubOrigin },
+      ),
+    ];
+
+    const omittedSessionHub = [
+      limitSource(
+        [
+          {
+            driver: "claudeAgent",
+            windows: [
+              { id: "five_hour", kind: "session", usedPercent: 100, resetsAt: FUTURE },
+              { id: "seven_day", kind: "weekly", usedPercent: 10, resetsAt: FUTURE },
+            ],
+          },
+          {
+            driver: "claudeAgent",
+            windows: [{ id: "seven_day", kind: "weekly", usedPercent: 10, resetsAt: FUTURE }],
+          },
+        ],
+        { origin: hubOrigin },
+      ),
+    ];
+
+    const cfg = {
+      ...DEFAULT_DEVTOOLS_HOST_CONFIG,
+      ship_queue_review: {
+        default: { provider: "claudeAgent", model: "claude-opus-5-5", effort: "medium" as const },
+        fallbacks: [{ provider: "codex", model: "gpt-6-astra", effort: "medium" as const }],
+        min_remaining_pct: 10,
+      },
+    };
+
+    const expiredPlan = resolveReviewRolePlan("ship_queue_review", cfg, {
+      providers,
+      limitSources: expiredSessionHub,
+    });
+    expect(expiredPlan.selected.provider).toBe("claudeAgent");
+    expect(expiredPlan.selected.remainingPct).toBe(50);
+    expect(expiredPlan.candidates.find((c) => c.provider === "codex")?.available).toBe(false);
+
+    const omittedPlan = resolveReviewRolePlan("ship_queue_review", cfg, {
+      providers,
+      limitSources: omittedSessionHub,
+    });
+    expect(omittedPlan.selected.provider).toBe("claudeAgent");
+    expect(omittedPlan.selected.remainingPct).toBe(50);
   });
 
   it("classifies models into normalized family and lab", () => {

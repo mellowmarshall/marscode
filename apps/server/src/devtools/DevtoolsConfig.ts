@@ -3,10 +3,10 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
-import type {
-  ServerProvider,
-  ServerProviderUsageLimits,
-  UsageLimitSourceSnapshot,
+import {
+  isProviderAvailable,
+  type ServerProvider,
+  type UsageLimitSourceSnapshot,
 } from "@t3tools/contracts";
 import { marscodeConfigPath } from "@t3tools/guard-protocol/config-home";
 import { normalizeProviderId } from "@t3tools/playbook/modelClassify";
@@ -17,6 +17,7 @@ import {
   type DevtoolsHostConfig,
   type ReviewModelSpec,
 } from "./DevtoolsConfigSchema.ts";
+import { buildUsageRemainingSummary, resolveSpecRemainingPct } from "./DevtoolsReviewUsage.ts";
 
 export interface ResolvedModelCandidate extends ReviewModelSpec {
   readonly isDefault: boolean;
@@ -102,97 +103,6 @@ export function writeDevtoolsHostConfig(
   }
 }
 
-function remainingFromUsageLimits(
-  limits: ServerProviderUsageLimits | undefined,
-  nowMs: number,
-  modelId?: string,
-): number | null {
-  if (
-    !limits ||
-    limits.unavailable ||
-    !Array.isArray(limits.windows) ||
-    limits.windows.length === 0
-  ) {
-    return null;
-  }
-  const activeUsed: number[] = [];
-  for (const w of limits.windows) {
-    if (w.resetsAt) {
-      const resetMs = Date.parse(w.resetsAt);
-      if (Number.isFinite(resetMs) && resetMs <= nowMs) continue;
-    }
-    if (modelId && Array.isArray(w.modelIds) && w.modelIds.length > 0) {
-      const target = modelId.toLowerCase();
-      if (!w.modelIds.some((id: string) => id.toLowerCase() === target)) continue;
-    }
-    if (typeof w.usedPercent === "number" && Number.isFinite(w.usedPercent)) {
-      activeUsed.push(w.usedPercent);
-    }
-  }
-  if (activeUsed.length === 0) return null;
-  return Math.max(0, Math.min(100, Math.round((100 - Math.max(...activeUsed)) * 10) / 10));
-}
-
-function collectUsageRemainingMap(
-  options: {
-    readonly providers?: ReadonlyArray<ServerProvider> | undefined;
-    readonly limitSources?: ReadonlyArray<UsageLimitSourceSnapshot> | undefined;
-    readonly nowMs?: number | undefined;
-  } = {},
-): Record<string, number | null> {
-  const nowMs = options.nowMs ?? Date.now();
-  const map: Record<string, number | null> = {};
-
-  // Live T3 Code provider usageLimits.
-  for (const prov of options.providers ?? []) {
-    const key = normalizeProviderId(prov.instanceId);
-    const rem = remainingFromUsageLimits(prov.usageLimits, nowMs);
-    if (rem !== null) {
-      map[key] = rem;
-    }
-    if (prov.driver === "antigravity" && prov.usageLimits && !prov.usageLimits.unavailable) {
-      const geminiRem = remainingFromUsageLimits(prov.usageLimits, nowMs, "gemini-4-neon");
-      if (geminiRem !== null) map["antigravity:gemini"] = geminiRem;
-    }
-  }
-
-  // Overlay multi-account UsageLimitSources (e.g. Claude proxy hubs): take highest remaining account per driver.
-  const sourceBestByDriver = new Map<string, number>();
-  for (const src of options.limitSources ?? []) {
-    for (const acc of src.accounts ?? []) {
-      const rem = remainingFromUsageLimits(acc.usageLimits, nowMs);
-      if (rem === null) continue;
-      const key = normalizeProviderId(acc.driver);
-      const prev = sourceBestByDriver.get(key);
-      if (prev === undefined || rem > prev) {
-        sourceBestByDriver.set(key, rem);
-      }
-    }
-  }
-  for (const [key, rem] of sourceBestByDriver.entries()) {
-    map[key] = rem;
-  }
-
-  return map;
-}
-
-function remainingForSpec(
-  spec: ReviewModelSpec,
-  usageMap: Readonly<Record<string, number | null>>,
-): number | null {
-  if (spec.provider === "antigravity") {
-    const ml = spec.model.toLowerCase();
-    if (ml.startsWith("claude") || ml.startsWith("gpt")) {
-      const bucket = usageMap["antigravity:claude+gpt"];
-      if (bucket !== undefined && bucket !== null) return bucket;
-    }
-    const gemBucket = usageMap["antigravity:gemini"];
-    if (gemBucket !== undefined && gemBucket !== null) return gemBucket;
-  }
-  const val = usageMap[spec.provider];
-  return val === undefined ? null : val;
-}
-
 export function resolveReviewRolePlan(
   role: "playbook_challenge" | "ship_queue_review",
   config: DevtoolsHostConfig,
@@ -205,11 +115,22 @@ export function resolveReviewRolePlan(
 ): ResolvedRolePlan {
   const roleCfg = config[role];
   const threshold = roleCfg.min_remaining_pct;
-  const usageMap = collectUsageRemainingMap(options);
+  const nowMs = options.nowMs ?? Date.now();
+  const usageOptions = {
+    providers: options.providers,
+    limitSources: options.limitSources,
+    nowMs,
+  };
 
   const availFromProviders: Record<string, boolean> = {};
   for (const prov of options.providers ?? []) {
-    availFromProviders[normalizeProviderId(prov.instanceId)] = prov.enabled;
+    availFromProviders[normalizeProviderId(prov.instanceId)] =
+      prov.enabled &&
+      prov.installed &&
+      prov.status !== "disabled" &&
+      prov.status !== "error" &&
+      prov.auth.status !== "unauthenticated" &&
+      isProviderAvailable(prov);
   }
   const hasExplicitAvail =
     options.availability !== undefined ||
@@ -224,13 +145,20 @@ export function resolveReviewRolePlan(
     return true;
   };
 
+  const allSpecs: ReadonlyArray<ReviewModelSpec> = [roleCfg.default, ...roleCfg.fallbacks];
+  const specRemaining = new Map<ReviewModelSpec, number | null>();
+  for (const spec of allSpecs) {
+    specRemaining.set(spec, resolveSpecRemainingPct(spec, usageOptions));
+  }
+  const usageMap = buildUsageRemainingSummary(allSpecs, specRemaining, usageOptions);
+
   const enrich = (
     spec: ReviewModelSpec,
     isDefault: boolean,
     order: number,
   ): ResolvedModelCandidate => {
     const available = isAvailable(spec.provider);
-    const remainingPct = remainingForSpec(spec, usageMap);
+    const remainingPct = specRemaining.get(spec) ?? null;
     const healthy = available && (remainingPct === null || remainingPct >= threshold);
     return {
       ...spec,

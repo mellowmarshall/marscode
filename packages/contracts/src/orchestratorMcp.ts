@@ -891,6 +891,16 @@ export const OrchestratorMcpEnvironmentLinksResult = Schema.Struct({
 export type OrchestratorMcpEnvironmentLinksResult =
   typeof OrchestratorMcpEnvironmentLinksResult.Type;
 
+const OrchestratorMcpReviewModelCandidate = Schema.Struct({
+  providerInstanceId: Schema.String,
+  model: Schema.String,
+  effort: Schema.String,
+  isDefault: Schema.Boolean,
+  available: Schema.Boolean,
+  remainingPct: Schema.NullOr(Schema.Number),
+  healthy: Schema.Boolean,
+});
+
 export const OrchestratorMcpReviewModelRecommendation = Schema.Struct({
   providerInstanceId: Schema.String,
   model: Schema.String,
@@ -898,6 +908,8 @@ export const OrchestratorMcpReviewModelRecommendation = Schema.Struct({
   remainingPct: Schema.NullOr(Schema.Number),
   fallbackUsed: Schema.Boolean,
   reason: Schema.String,
+  minRemainingPct: Schema.optional(Schema.Number),
+  candidates: Schema.optional(Schema.Array(OrchestratorMcpReviewModelCandidate)),
 });
 
 export const OrchestratorMcpCapabilitiesResult = Schema.Struct({

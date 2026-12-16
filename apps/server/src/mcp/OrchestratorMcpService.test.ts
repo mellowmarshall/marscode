@@ -2226,6 +2226,20 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
             "Driver 'forkOnly' is not registered in this build.",
             "Provider instance is disabled.",
           ]);
+
+          assert.isDefined(capabilities.reviewModels);
+          for (const rolePlan of [
+            capabilities.reviewModels!.shipQueueReview,
+            capabilities.reviewModels!.playbookChallenge,
+          ]) {
+            assert.isNumber(rolePlan.minRemainingPct);
+            assert.isDefined(rolePlan.candidates);
+            assert.isAtLeast(rolePlan.candidates!.length, 1);
+            assert.equal(rolePlan.candidates![0]!.providerInstanceId, rolePlan.providerInstanceId);
+            assert.equal(rolePlan.candidates![0]!.model, rolePlan.model);
+            assert.equal(rolePlan.candidates![0]!.effort, rolePlan.effort);
+            assert.equal(rolePlan.candidates![0]!.remainingPct, rolePlan.remainingPct);
+          }
         }).pipe(
           Effect.provide(
             layerOrchestratorMcp({

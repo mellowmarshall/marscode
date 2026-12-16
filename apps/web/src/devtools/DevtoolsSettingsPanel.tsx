@@ -176,14 +176,16 @@ function formatRemainingBadge(pct: number | null | undefined): string {
 function ModelSpecEditorRow({
   spec,
   providers,
-  usageRemaining,
+  remainingPct,
+  minRemainingPct,
   onChange,
   onRemove,
   label,
 }: {
   readonly spec: ReviewModelSpec;
   readonly providers: ReadonlyArray<ProviderChoice>;
-  readonly usageRemaining: Readonly<Record<string, number | null>>;
+  readonly remainingPct: number | null | undefined;
+  readonly minRemainingPct: number;
   readonly onChange: (next: ReviewModelSpec) => void;
   readonly onRemove?: () => void;
   readonly label: string;
@@ -197,7 +199,7 @@ function ModelSpecEditorRow({
   const models = currentProvider.models.some((item) => item.id === spec.model)
     ? currentProvider.models
     : [{ id: spec.model, label: spec.model }, ...currentProvider.models];
-  const rem = usageRemaining[spec.provider];
+  const rem = remainingPct;
   const effortOption = EFFORT_OPTIONS.find((e) => e.value === spec.effort);
 
   return (
@@ -271,7 +273,7 @@ function ModelSpecEditorRow({
 
       <Badge
         size="sm"
-        variant={rem !== null && rem !== undefined && rem < 10 ? "error" : "outline"}
+        variant={rem !== null && rem !== undefined && rem < minRemainingPct ? "error" : "outline"}
       >
         {formatRemainingBadge(rem)}
       </Badge>
@@ -309,6 +311,16 @@ function RoleModelCard({
 }) {
   const gt = useGT();
   const usageRemaining = resolved?.usageRemaining ?? {};
+  const remainingForRow = (spec: ReviewModelSpec): number | null | undefined => {
+    const matched = resolved?.candidates.find(
+      (candidate) =>
+        candidate.provider === spec.provider &&
+        candidate.model === spec.model &&
+        candidate.effort === spec.effort,
+    );
+    if (matched) return matched.remainingPct;
+    return usageRemaining[spec.provider];
+  };
 
   const handleAddFallback = () => {
     const usedKeys = new Set([
@@ -361,7 +373,8 @@ function RoleModelCard({
           label={gt`${{ title }} default`}
           spec={roleConfig.default}
           providers={providers}
-          usageRemaining={usageRemaining}
+          remainingPct={remainingForRow(roleConfig.default)}
+          minRemainingPct={roleConfig.min_remaining_pct}
           onChange={(next) => onChange({ ...roleConfig, default: next })}
         />
       </div>
@@ -388,7 +401,8 @@ function RoleModelCard({
                 label={gt`${{ title }} fallback ${{ n: idx + 1 }}`}
                 spec={fb}
                 providers={providers}
-                usageRemaining={usageRemaining}
+                remainingPct={remainingForRow(fb)}
+                minRemainingPct={roleConfig.min_remaining_pct}
                 onChange={(next) => {
                   const nextList = roleConfig.fallbacks.map((item, i) => (i === idx ? next : item));
                   onChange({ ...roleConfig, fallbacks: nextList });
