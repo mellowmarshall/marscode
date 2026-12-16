@@ -16,6 +16,8 @@ export interface TextScanOptions {
   readonly file?: string | undefined;
   /** Optional private target repo (`owner/name` or `name`) whose own slug/name is allowed for `private-repos` hits. */
   readonly targetRepo?: string | undefined;
+  /** When true, skip public generic rules and enforce only the private denylist. */
+  readonly denylistOnly?: boolean | undefined;
 }
 
 function selfRepoTokens(targetRepo: string | undefined): ReadonlySet<string> {
@@ -57,7 +59,7 @@ export function scanLines(
 ): ReadonlyArray<Finding> {
   const policy = options.policy ?? EMPTY_POLICY;
   const file = options.file ?? options.source;
-  const rules = rulesFor(options.surface);
+  const rules = options.denylistOnly === true ? [] : rulesFor(options.surface);
   const selfTokens = selfRepoTokens(options.targetRepo);
   const seen = new Set<string>();
   const out: Finding[] = [];

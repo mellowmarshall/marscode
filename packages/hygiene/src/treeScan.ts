@@ -28,16 +28,20 @@ export function readTextFile(path: string): string | null {
 export function pathFindings(
   path: string,
   options: ScanOptions & { readonly policy: HygienePolicy },
+  denylistOnly = false,
 ): ReadonlyArray<Finding> {
-  const local = localOnlyPathFindings(path).filter(
-    (finding) => !isExcepted(options.policy, finding.classId, path),
-  );
+  const local = denylistOnly
+    ? []
+    : localOnlyPathFindings(path).filter(
+        (finding) => !isExcepted(options.policy, finding.classId, path),
+      );
   const named = scanName(path, "path", {
     surface: "tree",
     denylist: options.denylist,
     policy: options.policy,
     file: path,
     targetRepo: options.targetRepo,
+    denylistOnly,
   });
   return [...local, ...named];
 }
