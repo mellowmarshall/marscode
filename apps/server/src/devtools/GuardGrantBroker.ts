@@ -1,11 +1,10 @@
-// oxlint-disable effecttsgo/global-date -- Server-owned 0600 Unix socket broker matching @t3tools/guard-protocol.
+// Server-owned 0600 Unix socket broker matching @t3tools/guard-protocol.
 import type * as NodeNet from "node:net";
 
-import {
-  validateGuardAndCommand,
-  type GuardBrokerEvent,
-  type PendingGuardRequest,
-  type UnifiedActiveGrant,
+import type {
+  GuardBrokerEvent,
+  PendingGuardRequest,
+  UnifiedActiveGrant,
 } from "@t3tools/guard-protocol/protocol";
 
 import {
@@ -310,8 +309,10 @@ export class GuardGrantBroker {
     return Array.from(this.pending.values(), (entry) => entry.request);
   }
 
-  listActiveGrants(): Promise<ReadonlyArray<UnifiedActiveGrant>> {
-    return this.store.listActiveGrants();
+  listActiveGrants(options?: {
+    readonly force?: boolean | undefined;
+  }): Promise<ReadonlyArray<UnifiedActiveGrant>> {
+    return this.store.listActiveGrants(options);
   }
 
   async revokeGrant(grantId: string, revokedVia = "t3-security-settings"): Promise<boolean> {
@@ -377,18 +378,7 @@ export class GuardGrantBroker {
     readonly reason: string;
     readonly threadId?: string | undefined;
   }): void {
-    const validated = validateGuardAndCommand(input.guard, input.command);
-    this.store.recordEvent({
-      ts: new Date().toISOString(),
-      eventType: "approved",
-      threadId: input.threadId ?? "",
-      guard: validated.ok ? validated.guard : input.guard,
-      scope: "once",
-      argvSha256: validated.ok ? validated.digest : "",
-      command: validated.ok ? validated.displayCommand : input.command,
-      summary: (validated.ok ? validated.displayCommand : input.command).slice(0, 3).join(" "),
-      reason: input.reason,
-    });
+    this.store.recordOwnerDecisionAudit(input);
   }
 
   bindSystemJob(input: {
@@ -440,12 +430,19 @@ export class GuardGrantBroker {
     return this.store.readCombinedAudit(limit);
   }
 
-  readCombinedAuditWithStats(limit = 50, nowMs?: number): Promise<GuardCombinedAuditResult> {
-    return this.store.readCombinedAuditWithStats(limit, nowMs);
+  readCombinedAuditWithStats(
+    limit = 50,
+    nowMs?: number,
+    options?: { readonly force?: boolean | undefined },
+  ): Promise<GuardCombinedAuditResult> {
+    return this.store.readCombinedAuditWithStats(limit, nowMs, options);
   }
 
-  readExceptions(): { readonly path: string | null; readonly entries: unknown } {
-    return readExceptionsFile(this.exceptionsPathsOverride);
+  readExceptions(options?: { readonly force?: boolean | undefined }): {
+    readonly path: string | null;
+    readonly entries: unknown;
+  } {
+    return readExceptionsFile(this.exceptionsPathsOverride, options);
   }
 
   toggleException(input: ExceptionToggleInput): ExceptionToggleWriteResult {
@@ -454,12 +451,12 @@ export class GuardGrantBroker {
     return res;
   }
 
-  listPlaybookRepos(nowMs: number): ReadonlyArray<string> {
+  listPlaybookRepos(nowMs: number, force = false): ReadonlyArray<string> {
     if (this.playbookDiscoveryRoots) {
-      return readCachedPlaybookRepos(nowMs, this.playbookDiscoveryRoots);
+      return readCachedPlaybookRepos(nowMs, this.playbookDiscoveryRoots, force);
     }
     if (this.exceptionsPathsOverride) return [];
-    return readCachedPlaybookRepos(nowMs);
+    return readCachedPlaybookRepos(nowMs, undefined, force);
   }
 
   private finishPending(

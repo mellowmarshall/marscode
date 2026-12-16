@@ -89,9 +89,12 @@ function sourceLabel(id: string, config: UsageLimitSourceConfig): string {
   }
 }
 
+const MAX_LENT_READING_AGE_MS = 30 * 60_000;
+
 /**
- * A refused read of one account keeps its last good reading, as provider probes keep their bars
- * (see ServerProviderUsageLimits); a reading with none to keep stays listed as unreadable.
+ * A refused read of one account keeps its last good reading for a bounded grace period, as
+ * provider probes keep their bars (see ServerProviderUsageLimits); once the last good reading
+ * ages past MAX_LENT_READING_AGE_MS or has none to keep, the account stays listed as unreadable.
  */
 function keepLastGoodReadings(
   previous: ReadonlyArray<UsageLimitSourceSnapshot>,
@@ -103,6 +106,7 @@ function keepLastGoodReadings(
       (candidate) => candidate.id === source.id && candidate.endpoint === source.endpoint,
     );
     if (!before) return source;
+    const sourceCheckedMs = Date.parse(source.checkedAt);
     return {
       ...source,
       accounts: source.accounts.map((account) => {
@@ -119,6 +123,14 @@ function keepLastGoodReadings(
             candidate.workspaceId === account.workspaceId,
         );
         if (!last || last.usageLimits.unavailable) return account;
+        const lastCheckedMs = Date.parse(last.usageLimits.checkedAt);
+        if (
+          !Number.isFinite(lastCheckedMs) ||
+          (Number.isFinite(sourceCheckedMs) &&
+            sourceCheckedMs - lastCheckedMs > MAX_LENT_READING_AGE_MS)
+        ) {
+          return account;
+        }
         // Only the reading is lent; an unread model list stays unknown.
         return { ...last, models: account.models };
       }),

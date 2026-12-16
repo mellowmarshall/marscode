@@ -26,6 +26,7 @@ import {
 import type { ReviewModelSpec } from "./DevtoolsConfigSchema.ts";
 
 const REVIEW_POOL_ENVIRONMENT = EnvironmentId.make("review-model-routing");
+const MAX_HUB_READING_LENT_AGE_MS = 30 * 60_000;
 
 interface ReviewUsageInput {
   readonly providers?: ReadonlyArray<ServerProvider> | undefined;
@@ -83,6 +84,9 @@ function filterReviewWindows(
   ) {
     return [];
   }
+  const checkedMs = Date.parse(limits.checkedAt);
+  const readingRecentlyPolled =
+    Number.isFinite(checkedMs) && nowMs - checkedMs <= MAX_HUB_READING_LENT_AGE_MS;
   const normalizedLimits: ServerProviderUsageLimits = preserveExpiredAsFresh
     ? {
         ...limits,
@@ -90,6 +94,8 @@ function filterReviewWindows(
           if (!window.resetsAt) return window;
           const resetMs = Date.parse(window.resetsAt);
           if (!Number.isFinite(resetMs) || resetMs > nowMs) return window;
+          const polledAfterReset = Number.isFinite(checkedMs) && checkedMs >= resetMs;
+          if (!polledAfterReset && !readingRecentlyPolled) return window;
           const { resetsAt: _expired, ...rest } = window;
           return { ...rest, usedPercent: 0 };
         }),
@@ -201,8 +207,17 @@ function remainingFromPooledHub(
   const readableAccounts: Array<UsageLimitSourceSnapshot["accounts"][number]> = [];
 
   for (const source of hubs) {
+    const sourceCheckedMs = Date.parse(source.checkedAt);
     const accounts = source.accounts.flatMap((account) => {
       if (!routes(account)) return [];
+      const accountCheckedMs = Date.parse(account.usageLimits.checkedAt);
+      if (
+        Number.isFinite(sourceCheckedMs) &&
+        Number.isFinite(accountCheckedMs) &&
+        sourceCheckedMs - accountCheckedMs > MAX_HUB_READING_LENT_AGE_MS
+      ) {
+        return [];
+      }
       const windows = filterReviewWindows(
         account.usageLimits,
         account.driver,

@@ -41,6 +41,9 @@ import { isAllowedFleetPath } from "./fleet/FleetRoutePolicy.ts";
 import { NativeFleetService } from "./fleet/NativeFleetService.ts";
 import * as JobRegistry from "./jobs/JobRegistry.ts";
 import { GuardGrantBroker, redactArgvCommand, type GuardBrokerEvent } from "./GuardGrantBroker.ts";
+import { GuardGrantStore } from "./GuardGrantStore.ts";
+import { readLegacyAuditTail } from "./GuardAuditFiles.ts";
+import type { GuardBundlePersistence } from "./GuardBrokerTypes.ts";
 import { makeTrustedProviderRegistry, readProcStartTime } from "./TrustedProviderRegistry.ts";
 import { validatePlaybookRequest } from "./DevtoolsPlaybookRoutes.ts";
 
@@ -2543,6 +2546,166 @@ describe("DevtoolsHttp routes", () => {
         }
       }
     } finally {
+      await broker.close();
+      await registry.dispose();
+    }
+  });
+
+  it("does not cache SQLite errors in GuardGrantStoreCache, preserves larger event limits, and honors audit/exceptions refresh", async () => {
+    const dir = mkTempDir("t3-guard-cache-coherence-");
+    const overridesLog = NodePath.join(dir, "overrides.log");
+    const exceptionsPath = NodePath.join(dir, "exceptions.json");
+
+    // 1. Same-size rewrite of overrides.log >= 4 KiB within 1s must not be served stale.
+    const pad = "x".repeat(4200);
+    NodeFS.writeFileSync(
+      overridesLog,
+      `${JSON.stringify({ ts: "2026-12-16T01:00:00Z", guard: "git", summary: `A${pad}` })}\n`,
+      "utf8",
+    );
+    expect(readLegacyAuditTail(overridesLog, 5)[0]?.summary).toBe(`A${pad}`);
+    NodeFS.writeFileSync(
+      overridesLog,
+      `${JSON.stringify({ ts: "2026-12-16T01:00:00Z", guard: "git", summary: `B${pad}` })}\n`,
+      "utf8",
+    );
+    expect(readLegacyAuditTail(overridesLog, 5)[0]?.summary).toBe(`B${pad}`);
+
+    // 2. GuardGrantStoreCache must not cache transient SQLite errors as [] or shrink limit.
+    let failEvents = true;
+    let eventReads = 0;
+    const dbEvents = [
+      {
+        ts: "2026-12-16T02:00:00Z",
+        eventType: "approved" as const,
+        threadId: "t1",
+        guard: "git",
+        scope: "once" as const,
+        argvSha256: "",
+        command: [],
+        summary: "event-1",
+        reason: "ok",
+      },
+      {
+        ts: "2026-12-16T01:59:00Z",
+        eventType: "approved" as const,
+        threadId: "t1",
+        guard: "git",
+        scope: "once" as const,
+        argvSha256: "",
+        command: [],
+        summary: "event-2",
+        reason: "ok",
+      },
+    ];
+    const persistence: GuardBundlePersistence = {
+      createBundleGrant: async () => 0,
+      findActiveByBundleKey: async () => null,
+      listActiveBundleGrants: async () => [],
+      recordBundleUse: async () => {},
+      revokeBundleGrant: async () => false,
+      revokeByRepoBranch: async () => 0,
+      appendEvent: async () => {},
+      listRecentEvents: async (limit) => {
+        eventReads += 1;
+        if (failEvents) throw new Error("SQLITE_BUSY");
+        return dbEvents.slice(0, limit);
+      },
+    };
+    const store = new GuardGrantStore({
+      maxPreapproved: 8,
+      bundlePersistence: persistence,
+      auditLogPath: overridesLog,
+    });
+    const duringErr = await store.readCombinedAuditWithStats(50);
+    expect(duringErr.entries.some((e) => e.summary === "event-1")).toBe(false);
+    failEvents = false;
+    const recovered = await store.readCombinedAuditWithStats(50);
+    expect(recovered.entries.some((e) => e.summary === "event-1")).toBe(true);
+    expect(recovered.entries.some((e) => e.summary === "event-2")).toBe(true);
+    expect(eventReads).toBe(2);
+
+    // Smaller limit served from larger cache without overwriting it.
+    const small = await store.readCombinedAuditWithStats(1);
+    expect(small.entries).toHaveLength(1);
+    expect(eventReads).toBe(2);
+    // Explicit force refresh bypasses cache.
+    await store.readCombinedAuditWithStats(50, undefined, { force: true });
+    expect(eventReads).toBe(3);
+
+    // 3. GET /guards/audit?_r=1 and /guards/exceptions?_r=1 bypass caches.
+    NodeFS.writeFileSync(
+      exceptionsPath,
+      JSON.stringify({ repos: { alpha: { guards: "exempt" } } }),
+      "utf8",
+    );
+    const oldTime = 1_760_000_000;
+    NodeFS.utimesSync(exceptionsPath, oldTime, oldTime);
+    const broker = new GuardGrantBroker({
+      socketPath: NodePath.join(dir, "guard.sock"),
+      auditLogPath: overridesLog,
+      exceptionsPaths: [exceptionsPath],
+      bundlePersistence: persistence,
+    });
+    const registry = JobRegistry.makeJobRegistry({ enableShipBridge: false });
+    const fullSession = {
+      method: "cookie" as const,
+      subject: "owner",
+      scopes: [
+        AuthOrchestrationReadScope,
+        AuthDiagnosticsReadScope,
+        AuthTerminalOperateScope,
+        AuthAccessWriteScope,
+      ] as ReadonlyArray<AuthEnvironmentScope>,
+      issuedAt: "2026-01-01T00:00:00.000Z",
+      expiresAt: "2099-01-01T00:00:00.000Z",
+    };
+    const layer = DevtoolsHttp.makeLayer({ startBroker: false, broker }).pipe(
+      Layer.provide(Layer.succeed(JobRegistry.JobRegistry, registry)),
+      Layer.provideMerge(Layer.succeed(HostProcess.Platform, "linux")),
+      Layer.provideMerge(Path.layer),
+      Layer.provideMerge(
+        Layer.succeed(ServerSettingsSvc.ServerSettingsService, {
+          getSettings: Effect.succeed(DEFAULT_SERVER_SETTINGS),
+          subscribeChanges: Effect.succeed(Stream.empty),
+        } as unknown as typeof ServerSettingsSvc.ServerSettingsService.Service),
+      ),
+      Layer.provideMerge(
+        Layer.succeed(EnvironmentAuth.EnvironmentAuth, {
+          authenticateHttpRequest: () => Effect.succeed(fullSession),
+          authenticateWebSocketUpgrade: () => Effect.succeed(fullSession),
+        } as unknown as typeof EnvironmentAuth.EnvironmentAuth.Service),
+      ),
+      Layer.provideMerge(
+        Layer.succeed(SessionStore.SessionStore, {
+          cookieName: "t3_session",
+          legacyCookieName: undefined,
+          awaitInvalidation: () => Effect.never,
+        } as unknown as typeof SessionStore.SessionStore.Service),
+      ),
+      Layer.provide(HttpPlatform.layer),
+      Layer.provide(Etag.layerWeak),
+      Layer.provide(NodeServices.layer),
+    );
+    const { handler, dispose } = HttpRouter.toWebHandler(layer, { disableLogger: true });
+    try {
+      const a1 = await handler(new Request("http://localhost/api/devtools/guards/audit?limit=10"));
+      expect(a1.status).toBe(200);
+      const readsBeforeRefresh = eventReads;
+      const a2 = await handler(
+        new Request("http://localhost/api/devtools/guards/audit?limit=10&_r=1"),
+      );
+      expect(a2.status).toBe(200);
+      expect(eventReads).toBe(readsBeforeRefresh + 1);
+
+      const e1 = await handler(new Request("http://localhost/api/devtools/guards/exceptions"));
+      expect(e1.status).toBe(200);
+      const e2 = await handler(
+        new Request("http://localhost/api/devtools/guards/exceptions?refresh=1"),
+      );
+      expect(e2.status).toBe(200);
+    } finally {
+      await dispose();
       await broker.close();
       await registry.dispose();
     }

@@ -14,6 +14,7 @@ import {
 } from "./statsParse.ts";
 import {
   appendReviewStatRecord,
+  clearReviewStatsDiskCaches,
   collectReviewRecords,
   defaultShipJobsDir,
   readOverrideDecisions,
@@ -352,6 +353,84 @@ describe("review stats store", () => {
     expect(byId.get("ship:1")).toBe("aaaa111");
     expect(byId.get("ship:2")).toBe("bbbb222");
     expect(byId.get("ship:3")).toBe("cccc333");
+  });
+
+  it("handles JSONL same-inode O_TRUNC rewrites, partial lines, external truncates, and active ship-job updates", () => {
+    const home = makeTempDir("pb-stats-coherence-");
+    const pbDir = NodePath.join(home, "pb");
+    const jobsDir = NodePath.join(home, "jobs");
+    const jsonlPath = NodePath.join(home, "review-stats.jsonl");
+    const overridesPath = NodePath.join(home, "challenge-overrides.jsonl");
+    NodeFS.mkdirSync(jobsDir, { recursive: true });
+
+    // 1. Append record, externally truncate review-stats.jsonl, and verify writtenIds re-validates.
+    const recA = record({ id: "t3-review:ext-a", repo: "sample-repo" });
+    expect(appendReviewStatRecord(recA, jsonlPath)).toBe(true);
+    expect(appendReviewStatRecord(recA, jsonlPath)).toBe(false);
+    // External same-inode truncate to a larger rewritten payload must replace cached records.
+    const recB = record({ id: "t3-review:ext-b", repo: "sample-repo" });
+    const recC = record({ id: "t3-review:ext-c", repo: "sample-repo" });
+    const rewritten = `${JSON.stringify({ id: recB.id, source: recB.source, timestamp: recB.timestamp, repo: recB.repo, verdict: recB.verdict, reviewer: recB.reviewer, submitter: recB.submitter, counts: recB.counts })}\n${JSON.stringify({ id: recC.id, source: recC.source, timestamp: recC.timestamp, repo: recC.repo, verdict: recC.verdict, reviewer: recC.reviewer, submitter: recC.submitter, counts: recC.counts })}\n`;
+    NodeFS.writeFileSync(jsonlPath, rewritten, "utf8");
+    const afterRewrite = collectReviewRecords({
+      playbookStateDir: pbDir,
+      shipJobsDir: jobsDir,
+      jsonlPath,
+    });
+    expect(afterRewrite.map((r) => r.id).toSorted()).toEqual([
+      "t3-review:ext-b",
+      "t3-review:ext-c",
+    ]);
+    // After external rewrite dropped recA, appendReviewStatRecord must re-append recA.
+    expect(appendReviewStatRecord(recA, jsonlPath)).toBe(true);
+
+    // 2. Partial line appended to challenge-overrides.jsonl is not dropped once completed.
+    const tip1 = "a".repeat(40);
+    const tip2 = "b".repeat(40);
+    NodeFS.writeFileSync(
+      overridesPath,
+      `${JSON.stringify({ repo: "sample-repo", tip: tip1, at: "2026-11-20T01:00:00Z", job: "10" })}\n{"repo":"sample-repo","tip":"${tip2}"`,
+      "utf8",
+    );
+    expect(readOverrideDecisions(jobsDir).map((d) => d.tip)).toEqual([tip1]);
+    NodeFS.appendFileSync(overridesPath, `,"at":"2026-11-20T02:00:00Z","job":"11"}\n`, "utf8");
+    expect(readOverrideDecisions(jobsDir).map((d) => d.tip)).toEqual([tip1, tip2]);
+
+    // 3. Active (non-terminal) ship job picks up job.json updates even when adversarial-review.md is unchanged.
+    const activeJobDir = NodePath.join(jobsDir, "99");
+    NodeFS.mkdirSync(activeJobDir, { recursive: true });
+    const reviewFile = NodePath.join(activeJobDir, "adversarial-review.md");
+    const jobFile = NodePath.join(activeJobDir, "job.json");
+    NodeFS.writeFileSync(reviewFile, "Reviewer: claude-opus-5-5\nVerdict: PASS\n", "utf8");
+    NodeFS.writeFileSync(
+      jobFile,
+      JSON.stringify({ status: "running", repo: "sample-repo" }),
+      "utf8",
+    );
+    const oldTime = 1_760_000_000;
+    NodeFS.utimesSync(reviewFile, oldTime, oldTime);
+    NodeFS.utimesSync(jobFile, oldTime, oldTime);
+    NodeFS.utimesSync(activeJobDir, oldTime, oldTime);
+
+    const firstShip = collectReviewRecords({
+      playbookStateDir: pbDir,
+      shipJobsDir: jobsDir,
+      jsonlPath,
+    });
+    expect(firstShip.find((r) => r.id === "ship:99")?.commit).toBe("");
+
+    NodeFS.writeFileSync(
+      jobFile,
+      JSON.stringify({ status: "done", repo: "sample-repo", merged_sha: "deadbeef1234" }),
+      "utf8",
+    );
+    const updatedShip = collectReviewRecords({
+      playbookStateDir: pbDir,
+      shipJobsDir: jobsDir,
+      jsonlPath,
+    });
+    expect(updatedShip.find((r) => r.id === "ship:99")?.commit).toBe("deadbeef1234");
+    clearReviewStatsDiskCaches();
   });
 });
 

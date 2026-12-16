@@ -9,10 +9,15 @@ import * as NodePath from "node:path";
 
 import { challengeRecordFromJson, parseStructuredReviewText } from "./statsParse.ts";
 import {
+  clearStatsStoreCacheMaps,
+  isStatSettled,
   listDirEntries,
+  readIncrementalJsonlCached,
   readRepoChallengeRecordsCached,
   readReviewStatsJsonlCached,
   readShipJobsDirRecordsCached,
+  type IncrementalJsonlCacheEntry,
+  type ShipJobReadResult,
 } from "./statsStoreCache.ts";
 import type { ReviewStatRecord, ReviewStatsPaths } from "./statsTypes.ts";
 
@@ -72,13 +77,25 @@ export function defaultReviewStatsJsonlPath(env: NodeJS.ProcessEnv = process.env
   return NodePath.join(defaultStateHome(env), "devtools", "review-stats.jsonl");
 }
 
+const FILE_RECORD_SETTLE_MS = 1_000;
+
 interface FileCacheEntry {
-  readonly mtimeMs: number;
-  readonly size: number;
+  readonly sig: string;
   readonly record: ReviewStatRecord | null;
 }
 
 const fileRecordCache = new Map<string, FileCacheEntry>();
+
+interface ShipJobCacheEntry {
+  readonly sig: string;
+  readonly result: ShipJobReadResult;
+}
+
+const shipJobRecordCache = new Map<string, ShipJobCacheEntry>();
+
+function statSig(st: NodeFS.Stats): string {
+  return `${st.dev}:${st.ino}:${st.size}:${st.mtimeMs}:${st.ctimeMs}`;
+}
 
 function cachedRead(
   path: string,
@@ -86,12 +103,20 @@ function cachedRead(
 ): ReviewStatRecord | null {
   try {
     const st = NodeFS.statSync(path);
+    const sig = statSig(st);
+    const nowMs = Date.now();
+    const settled = isStatSettled(st, nowMs, FILE_RECORD_SETTLE_MS);
     const cached = fileRecordCache.get(path);
-    if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) return cached.record;
+    if (cached && settled && cached.sig === sig) return cached.record;
     const record = parse(st);
-    fileRecordCache.set(path, { mtimeMs: st.mtimeMs, size: st.size, record });
+    if (settled) {
+      fileRecordCache.set(path, { sig, record });
+    } else {
+      fileRecordCache.delete(path);
+    }
     return record;
   } catch {
+    fileRecordCache.delete(path);
     return null;
   }
 }
@@ -110,25 +135,70 @@ function readChallengeFile(fullPath: string, repoDir: string, fileName: string) 
   });
 }
 
-function readShipJob(jobDir: string, jobId: string): ReviewStatRecord | null {
+const TERMINAL_SHIP_JOB_STATUSES = new Set([
+  "done",
+  "merged",
+  "failed",
+  "cancelled",
+  "canceled",
+  "aborted",
+  "rejected",
+]);
+
+function isTerminalShipJob(job: Readonly<Record<string, unknown>>): boolean {
+  if (typeof job.merged_sha === "string" && job.merged_sha.trim().length > 0) return true;
+  if (typeof job.completed_at === "string" && job.completed_at.trim().length > 0) return true;
+  if (typeof job.ended_at === "string" && job.ended_at.trim().length > 0) return true;
+  if (typeof job.finished_at === "string" && job.finished_at.trim().length > 0) return true;
+  const status = typeof job.status === "string" ? job.status.trim().toLowerCase() : "";
+  return TERMINAL_SHIP_JOB_STATUSES.has(status);
+}
+
+function readShipJob(jobDir: string, jobId: string): ShipJobReadResult {
   const reviewPath = NodePath.join(jobDir, "adversarial-review.md");
-  return cachedRead(reviewPath, (st) => {
-    const text = NodeFS.readFileSync(reviewPath, "utf8").slice(0, 256 * 1024);
-    let job: Record<string, unknown> = {};
-    try {
-      const parsed = JSON.parse(NodeFS.readFileSync(NodePath.join(jobDir, "job.json"), "utf8"));
-      if (parsed && typeof parsed === "object") job = parsed as Record<string, unknown>;
-    } catch {
-      // job.json is optional
-    }
-    const review = parseStructuredReviewText(text);
-    return {
+  const jobJsonPath = NodePath.join(jobDir, "job.json");
+  let reviewSt: NodeFS.Stats;
+  try {
+    reviewSt = NodeFS.statSync(reviewPath);
+  } catch {
+    shipJobRecordCache.delete(jobDir);
+    return { record: null, terminal: false };
+  }
+  const jobSt = NodeFS.statSync(jobJsonPath, { throwIfNoEntry: false }) ?? null;
+  const nowMs = Date.now();
+  const sig = `${statSig(reviewSt)}|${jobSt ? statSig(jobSt) : "missing"}`;
+  const settled =
+    isStatSettled(reviewSt, nowMs, FILE_RECORD_SETTLE_MS) &&
+    (jobSt === null || isStatSettled(jobSt, nowMs, FILE_RECORD_SETTLE_MS));
+  const cached = shipJobRecordCache.get(jobDir);
+  if (cached && settled && cached.sig === sig) {
+    return cached.result;
+  }
+
+  let text: string;
+  try {
+    text = NodeFS.readFileSync(reviewPath, "utf8").slice(0, 256 * 1024);
+  } catch {
+    shipJobRecordCache.delete(jobDir);
+    return { record: null, terminal: false };
+  }
+  let job: Record<string, unknown> = {};
+  try {
+    const parsed = JSON.parse(NodeFS.readFileSync(jobJsonPath, "utf8"));
+    if (parsed && typeof parsed === "object") job = parsed as Record<string, unknown>;
+  } catch {
+    // job.json is optional
+  }
+  const review = parseStructuredReviewText(text);
+  const result: ShipJobReadResult = {
+    terminal: isTerminalShipJob(job),
+    record: {
       id: `ship:${jobId}`,
       source: "ship_queue_review",
       timestamp:
         typeof job.submitted_at === "string" && job.submitted_at
           ? job.submitted_at
-          : new Date(st.mtimeMs).toISOString(),
+          : new Date(reviewSt.mtimeMs).toISOString(),
       repo: String(job.repo ?? "unknown"),
       branch: String(job.branch ?? ""),
       commit:
@@ -147,8 +217,14 @@ function readShipJob(jobDir: string, jobId: string): ReviewStatRecord | null {
       rejectedRisesCount: 0,
       fallbackUsed: false,
       durationS: null,
-    };
-  });
+    },
+  };
+  if (settled) {
+    shipJobRecordCache.set(jobDir, { sig, result });
+  } else {
+    shipJobRecordCache.delete(jobDir);
+  }
+  return result;
 }
 
 /** A queue repo (`owner_name`) and a challenge's repo (`name`) name the same repository. */
@@ -165,13 +241,7 @@ export interface OverrideDecision {
   readonly job: string;
 }
 
-interface OverrideIndexState {
-  readonly mtimeMs: number;
-  readonly size: number;
-  readonly decisions: ReadonlyArray<OverrideDecision>;
-}
-
-const overrideIndexCache = new Map<string, OverrideIndexState>();
+const overrideIndexCache = new Map<string, IncrementalJsonlCacheEntry<OverrideDecision>>();
 
 function parseDecisions(text: string): ReadonlyArray<OverrideDecision> {
   const out: OverrideDecision[] = [];
@@ -205,32 +275,7 @@ function parseDecisions(text: string): ReadonlyArray<OverrideDecision> {
  */
 export function readOverrideDecisions(shipJobsDir: string): ReadonlyArray<OverrideDecision> {
   const indexPath = NodePath.join(NodePath.dirname(shipJobsDir), "challenge-overrides.jsonl");
-  let st: NodeFS.Stats;
-  try {
-    st = NodeFS.statSync(indexPath);
-  } catch {
-    overrideIndexCache.delete(indexPath);
-    return [];
-  }
-  const prev = overrideIndexCache.get(indexPath);
-  if (prev && prev.size === st.size && prev.mtimeMs === st.mtimeMs) return prev.decisions;
-  const from = prev && st.size > prev.size ? prev.size : 0;
-  let added: ReadonlyArray<OverrideDecision> = [];
-  try {
-    const fd = NodeFS.openSync(indexPath, "r");
-    try {
-      const buf = Buffer.alloc(st.size - from);
-      NodeFS.readSync(fd, buf, 0, buf.length, from);
-      added = parseDecisions(buf.toString("utf8"));
-    } finally {
-      NodeFS.closeSync(fd);
-    }
-  } catch {
-    return prev?.decisions ?? [];
-  }
-  const decisions = from > 0 && prev ? [...prev.decisions, ...added] : added;
-  overrideIndexCache.set(indexPath, { mtimeMs: st.mtimeMs, size: st.size, decisions });
-  return decisions;
+  return readIncrementalJsonlCached(overrideIndexCache, indexPath, parseDecisions);
 }
 
 /**
@@ -315,18 +360,40 @@ export function collectReviewRecords(
   return [...byId.values()];
 }
 
-const writtenIdsByPath = new Map<string, Set<string>>();
+interface WrittenIdsCacheEntry {
+  readonly sig: string;
+  readonly ids: Set<string>;
+}
+
+const writtenIdsByPath = new Map<string, WrittenIdsCacheEntry>();
 let writeGeneration = 0;
+
+/** Clears all disk-backed statsStore caches so an explicit refresh re-reads live disk state. */
+export function clearReviewStatsDiskCaches(): void {
+  fileRecordCache.clear();
+  shipJobRecordCache.clear();
+  overrideIndexCache.clear();
+  writtenIdsByPath.clear();
+  clearStatsStoreCacheMaps();
+}
 
 /** Bumped on every append, so a reader's cache knows its snapshot is stale. */
 export const reviewStatsWriteGeneration = () => writeGeneration;
 
 function writtenIds(jsonlPath: string): Set<string> {
-  let seen = writtenIdsByPath.get(jsonlPath);
-  if (seen) return seen;
-  seen = new Set(readReviewStatsJsonlCached(jsonlPath).map((r) => r.id));
-  writtenIdsByPath.set(jsonlPath, seen);
-  return seen;
+  const st = NodeFS.statSync(jsonlPath, { throwIfNoEntry: false }) ?? null;
+  if (!st || !st.isFile()) {
+    writtenIdsByPath.delete(jsonlPath);
+    return new Set();
+  }
+  const sig = statSig(st);
+  const cached = writtenIdsByPath.get(jsonlPath);
+  if (cached && cached.sig === sig && isStatSettled(st, Date.now(), FILE_RECORD_SETTLE_MS)) {
+    return cached.ids;
+  }
+  const ids = new Set(readReviewStatsJsonlCached(jsonlPath).map((r) => r.id));
+  writtenIdsByPath.set(jsonlPath, { sig, ids });
+  return ids;
 }
 
 /** Append RECORD once (by id); false when it was already written or the write failed. */
@@ -360,9 +427,16 @@ export function appendReviewStatRecord(
     });
     NodeFS.appendFileSync(jsonlPath, `${line}\n`, { mode: 0o600 });
     seen.add(record.id);
+    const updatedSt = NodeFS.statSync(jsonlPath, { throwIfNoEntry: false }) ?? null;
+    if (updatedSt) {
+      writtenIdsByPath.set(jsonlPath, { sig: statSig(updatedSt), ids: seen });
+    } else {
+      writtenIdsByPath.delete(jsonlPath);
+    }
     writeGeneration += 1;
     return true;
   } catch {
+    writtenIdsByPath.delete(jsonlPath);
     return false;
   }
 }

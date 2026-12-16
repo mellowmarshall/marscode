@@ -10,6 +10,7 @@ import { useIsPluginDisabled } from "../plugins/usePlugin";
 import { fetchDevtoolsJson } from "./devtoolsClient";
 import type { UnifiedActiveGrant } from "@t3tools/guard-protocol/protocol";
 import { removeActiveGrant, useDevtoolsSelector } from "./devtoolsStore";
+import { invalidateGuardAuditCache } from "./guardAuditCache";
 
 const EMPTY_GRANTS: ReadonlyArray<UnifiedActiveGrant> = [];
 
@@ -101,6 +102,7 @@ export const ThreadGrantKeyBadge = memo(function ThreadGrantKeyBadge(props: {
       .then((res) => {
         if (res.ok) {
           removeActiveGrant(props.environmentId, grantId);
+          invalidateGuardAuditCache(props.environmentId, { refetch: true });
         } else {
           toastManager.add({
             type: "error",

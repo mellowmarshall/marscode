@@ -915,3 +915,92 @@ it.effect(
     });
   },
 );
+
+it.effect(
+  "stops lending a previous good hub account reading after 30 minutes of consecutive probe failures",
+  () => {
+    let failUsageProbe = false;
+    const usageLimitSources = {
+      [UsageLimitSourceId.make("hub-expiry")]: {
+        kind: "cliproxy" as const,
+        enabled: true,
+        url: "http://127.0.0.1:8317",
+        managementKey: "secret",
+      },
+    };
+    const client = HttpClient.make((request) =>
+      Effect.sync(() => {
+        if (new URL(request.url).pathname.endsWith("/auth-files")) {
+          return HttpClientResponse.fromWeb(
+            request,
+            Response.json({
+              files: [
+                {
+                  id: "codex-alice.json",
+                  provider: "codex",
+                  auth_index: "idx-1",
+                  email: "alice@example.com",
+                  id_token: { chatgpt_account_id: "account-alice" },
+                },
+              ],
+            }),
+          );
+        }
+        if (failUsageProbe) {
+          return HttpClientResponse.fromWeb(
+            request,
+            Response.json({ status_code: 500, body: "{}" }),
+          );
+        }
+        return HttpClientResponse.fromWeb(
+          request,
+          Response.json({
+            status_code: 200,
+            body: JSON.stringify({
+              plan_type: "pro",
+              rate_limit: {
+                secondary_window: {
+                  used_percent: 25,
+                  reset_at: 4070908800,
+                  limit_window_seconds: 604800,
+                },
+              },
+            }),
+          }),
+        );
+      }),
+    );
+    return Effect.gen(function* () {
+      yield* TestClock.setTime(NOW);
+      yield* Effect.gen(function* () {
+        const sources = yield* UsageLimitSources.make;
+        const emissions = yield* Queue.unbounded<ReadonlyArray<UsageLimitSourceSnapshot>>();
+        yield* sources.streamChanges.pipe(
+          Stream.filter((snapshot) => snapshot.length > 0),
+          Stream.runForEach((snapshot) => Queue.offer(emissions, snapshot)),
+          Effect.forkScoped,
+        );
+        const initial = yield* Queue.take(emissions);
+        expect(initial[0]?.accounts[0]?.usageLimits.windows[0]?.usedPercent).toBe(25);
+        expect(initial[0]?.accounts[0]?.usageLimits.unavailable).toBeUndefined();
+
+        // Within 30 minutes, a failed probe keeps lending the last good reading.
+        failUsageProbe = true;
+        yield* TestClock.adjust("10 minutes");
+        yield* sources.refresh;
+        const lent = yield* Queue.take(emissions);
+        expect(lent[0]?.accounts[0]?.usageLimits.windows[0]?.usedPercent).toBe(25);
+        expect(lent[0]?.accounts[0]?.usageLimits.unavailable).toBeUndefined();
+
+        // Beyond 30 minutes since the last good reading, the stale reading expires to probeFailed.
+        yield* TestClock.adjust("25 minutes");
+        yield* sources.refresh;
+        const expired = yield* Queue.take(emissions);
+        expect(expired[0]?.accounts[0]?.usageLimits.unavailable).toMatchObject({
+          reason: "probeFailed",
+        });
+        expect(expired[0]?.accounts[0]?.usageLimits.windows).toEqual([]);
+      }).pipe(Effect.provide(layerUsageTestEnv({ usageLimitSources }, client)));
+    });
+  },
+);

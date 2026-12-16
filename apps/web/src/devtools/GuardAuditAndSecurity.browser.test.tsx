@@ -72,7 +72,11 @@ import { formatDayAwareTimestamp } from "../timestampFormat";
 import { closeFleetConsole, setActiveGrantsForEnv, useDevtoolsSelector } from "./devtoolsStore";
 import { FleetExceptionsTab } from "./FleetExceptionsTab";
 import { FleetGuardAuditTab } from "./FleetGuardAuditTab";
-import { _resetGuardAuditCachesForTests, useGuardAuditSummary } from "./guardAuditCache";
+import {
+  _resetGuardAuditCachesForTests,
+  invalidateGuardAuditCache,
+  useGuardAuditSummary,
+} from "./guardAuditCache";
 import { FALLBACK_PLAYBOOK_SECTIONS } from "./guardAuditTypes";
 import { SecuritySettingsPanel } from "./SecuritySettingsPanel";
 import { ThreadGrantKeyBadge } from "./ThreadGrantKeyBadge";
@@ -947,5 +951,101 @@ describe("FleetGuardAuditTab and SecuritySettingsPanel", () => {
     await using _deniedScreen = await render(<SecuritySettingsPanel />);
     await expect.element(page.getByText("Permission required on Build box")).toBeVisible();
     expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it("shows degraded error banner and error feedback when Guard Audit refresh fails over cached rows, and refreshes on cache invalidation", async () => {
+    resetTestState();
+    let auditCall = 0;
+    const feedbackCalls: Array<{ readonly tone: string; readonly text: string }> = [];
+    fetchSpy.mockImplementation((_envId: EnvironmentId, subPath: string) => {
+      if (subPath === "/guards/audit") {
+        auditCall += 1;
+        if (auditCall === 1) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            data: {
+              entries: [
+                {
+                  ts: "2026-12-16T01:00:00Z",
+                  eventType: "approved",
+                  guard: "git",
+                  summary: "Initial cached entry",
+                },
+              ],
+              stats: {
+                total: 1,
+                approvals: 1,
+                denials: 0,
+                overrides: 0,
+                refusals: 0,
+                revocations: 0,
+                activeGrants: 0,
+                last24h: 1,
+                byGuard: [{ guard: "git", count: 1 }],
+              },
+            },
+          });
+        }
+        if (auditCall === 2) {
+          return Promise.resolve({
+            ok: false,
+            status: 503,
+            data: null,
+            error: "Guard broker temporarily unreachable",
+          });
+        }
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          data: {
+            entries: [
+              {
+                ts: "2026-12-16T02:00:00Z",
+                eventType: "revoked",
+                guard: "git",
+                summary: "Live invalidated entry",
+              },
+            ],
+            stats: {
+              total: 1,
+              approvals: 0,
+              denials: 0,
+              overrides: 0,
+              refusals: 0,
+              revocations: 1,
+              activeGrants: 0,
+              last24h: 1,
+              byGuard: [{ guard: "git", count: 1 }],
+            },
+          },
+        });
+      }
+      return Promise.resolve({ ok: false, status: 404, data: null, error: "Not found" });
+    });
+
+    await using _screen = await render(
+      <FleetGuardAuditTab
+        environmentId={ENV}
+        onFeedback={(fb) => {
+          feedbackCalls.push(fb);
+        }}
+      />,
+    );
+    await expect.element(page.getByText("Initial cached entry")).toBeVisible();
+
+    // Clicking Refresh when the backend returns 503 must show degraded banner + error feedback (not ok toast).
+    await userEvent.click(page.getByRole("button", { name: "Refresh guard audit" }));
+    await expect.element(page.getByText("Guard broker temporarily unreachable")).toBeVisible();
+    await expect.element(page.getByText("Initial cached entry")).toBeVisible();
+    expect(feedbackCalls).toEqual([
+      { tone: "error", text: "Guard broker temporarily unreachable" },
+    ]);
+
+    // Invalidating guard audit cache with refetch=true refreshes active subscribers immediately.
+    await act(async () => {
+      invalidateGuardAuditCache(ENV, { refetch: true });
+    });
+    await expect.element(page.getByText("Live invalidated entry")).toBeVisible();
   });
 });
