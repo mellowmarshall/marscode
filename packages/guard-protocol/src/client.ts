@@ -11,7 +11,6 @@ import {
   type GuardGrantScope,
   type GuardPlanEntry,
 } from "./protocol.ts";
-import type { GuardRootProvisionSpec } from "./rootProvisionRequest.ts";
 import {
   canonicalReal,
   DEFAULT_GUARD_SOCKET_NAME,
@@ -354,7 +353,6 @@ export async function requestGuardGrant(
     readonly timeoutMs?: number | undefined;
     readonly plan?: ReadonlyArray<GuardPlanEntry> | undefined;
     readonly task?: GuardTaskSpec | undefined;
-    readonly rootProvision?: GuardRootProvisionSpec | undefined;
     readonly storeGrant?: boolean | undefined;
   },
 ): Promise<GuardGrantReply> {
@@ -370,7 +368,6 @@ export async function requestGuardGrant(
     ...(input.consumeExisting === false ? { consume_existing: false } : {}),
     ...(input.plan ? { plan: input.plan } : {}),
     ...(input.task ? { task: input.task } : {}),
-    ...(input.rootProvision ? { root_provision: input.rootProvision } : {}),
     ...(input.storeGrant ? { store_grant: true } : {}),
   };
   const res = await sendGuardRpc(sock, payload, timeoutMs + 2_000);

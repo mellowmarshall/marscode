@@ -215,7 +215,11 @@ function presentRootProvisionRequest(
   const whyNow = sanitizeApprovalText(spec.whyNow, 600);
   const commands = spec.commands.map((cmd) => sanitizeApprovalText(cmd, 800)).filter(Boolean);
   const sourceLabel = ROOT_PROVISION_SOURCE_LABELS[spec.source];
-  const cooldown = spec.cooldownMinutes ?? 60;
+  const commandNoun = commands.length === 1 ? "this root command" : "these root commands";
+  const denyClause =
+    spec.cooldownMinutes !== undefined
+      ? `Denying or letting it time out skips it for ${spec.cooldownMinutes}m.`
+      : "Denying cancels this request.";
 
   const lines: string[] = [
     `Source: ${sourceLabel}`,
@@ -234,8 +238,8 @@ function presentRootProvisionRequest(
   }
   lines.push(
     spec.automatedRoot
-      ? `Effect: Approving runs this root command automatically on ${host}. Denying or letting it time out skips it for ${cooldown}m.`
-      : `Effect: Approving marks this root grant approved for manual execution on ${host}. Denying or letting it time out skips it for ${cooldown}m.`,
+      ? `Effect: Approving runs ${commandNoun} automatically on ${host}. ${denyClause}`
+      : `Effect: Approving marks this root grant approved for manual execution on ${host}. ${denyClause}`,
   );
 
   const reason = sanitizeApprovalText(req.proposedReason || req.refusal, 280);
@@ -335,9 +339,10 @@ export function presentGuardRequest(req: PendingGuardRequest, attempt = 0): Nati
   }
 
   const prefix =
-    req.session === "system-override"
+    req.session === "system-override" && !req.threadId
       ? "Detached agent"
-      : req.session === "ship-queue-system"
+      : req.session === "ship-queue-system" &&
+          (req.threadId === "" || req.threadId === "ship-queue-system")
         ? "System guard"
         : "Host guard";
   const appName = cwd ? `${prefix} (${guardName}) · ${cwd}` : `${prefix} (${guardName})`;

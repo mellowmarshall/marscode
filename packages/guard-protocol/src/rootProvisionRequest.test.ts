@@ -108,5 +108,16 @@ describe("parseGuardRootProvisionSpec", () => {
         "webkit2gtk-4.1",
       ]),
     ).toBe(false);
+    expect(
+      matchesRootProvisionCommand(parsed.rootProvision, [
+        "ship-queue",
+        "hosts",
+        "root-provision",
+        "ci-arm ",
+        "40975cfcfccf",
+        "webkit2gtk-4.1",
+        "xvfb",
+      ]),
+    ).toBe(false);
   });
 });

@@ -275,7 +275,6 @@ export function makeGuardProtocolRootDriftApproval(options?: {
       cwd,
       refusal: rootDriftApprovalRefusal(input),
       proposedReason: input.reason,
-      ...(input.rootProvision ? { rootProvision: input.rootProvision } : {}),
       ...socket,
     });
     if (requested.ok) {

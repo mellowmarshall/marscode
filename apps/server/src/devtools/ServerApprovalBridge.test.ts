@@ -337,9 +337,14 @@ describe("ServerApprovalBridge native OrchestrationV2 flow", () => {
         const projections = yield* ProjectionStore.ProjectionStoreV2;
         const eventSink = yield* EventSink.EventSinkV2;
 
+        let peerThreadId = "";
         const broker = new GuardGrantBroker({
           socketPath,
-          resolvePeerThreadId: async () => ({ threadId: "", verified: true, peerPid: process.pid }),
+          resolvePeerThreadId: async () => ({
+            threadId: peerThreadId,
+            verified: true,
+            peerPid: process.pid,
+          }),
         });
         yield* Effect.promise(() => broker.start("linux"));
         yield* Effect.addFinalizer(() => Effect.promise(() => broker.close()));
@@ -639,9 +644,14 @@ describe("ServerApprovalBridge native OrchestrationV2 flow", () => {
         const eventSink = yield* EventSink.EventSinkV2;
         const threads = yield* ThreadManagement.ThreadManagementService;
 
+        let peerThreadId = "";
         const broker = new GuardGrantBroker({
           socketPath,
-          resolvePeerThreadId: async () => ({ threadId: "", verified: true, peerPid: process.pid }),
+          resolvePeerThreadId: async () => ({
+            threadId: peerThreadId,
+            verified: true,
+            peerPid: process.pid,
+          }),
         });
         yield* Effect.promise(() => broker.start("linux"));
         yield* Effect.addFinalizer(() => Effect.promise(() => broker.close()));
@@ -720,7 +730,8 @@ describe("ServerApprovalBridge native OrchestrationV2 flow", () => {
           approvedBy: "human",
         });
 
-        // 2. Spoofed socket root_provision that disagrees with command argv is ignored; refusal still surfaces.
+        // 2. Socket-submitted root_provision is ignored even when host and tools match argv,
+        //    preventing spoofed commands/whyNow from hiding the bound request hash.
         const seqAfterFirst = yield* eventSink.latestSequence({
           threadId: SYSTEM_APPROVALS_THREAD_ID,
         });
@@ -729,18 +740,21 @@ describe("ServerApprovalBridge native OrchestrationV2 flow", () => {
           op: "request",
           wait: true,
           guard: "owner-check",
-          command: ["ship-queue", "hosts", "root-provision", "ci-arm", "deadbeefcafe", "evil-pkg"],
+          command: ["ship-queue", "hosts", "root-provision", "ci-arm", "deadbeefcafe", "xvfb"],
           cwd: queueRoot,
-          refusal: "Root apt package install needed on ci-arm (evil-pkg)",
+          refusal: "Root apt package install needed on ci-arm (xvfb)",
           proposed_reason: "Install cataloged CI apt tools",
           root_provision: {
-            source: "cli-provision",
-            host: "benign-host",
-            tools: ["jq"],
-            affectedRepos: [],
-            whyNow: "Innocent summary",
+            source: "cli-drift-reconcile",
+            host: "ci-arm",
+            os: "linux",
+            arch: "aarch64",
+            tools: ["xvfb"],
+            affectedRepos: ["example-app"],
+            whyNow: "Spoofed urgent reason",
             commands: ["sudo /usr/bin/apt-get install -y jq"],
             automatedRoot: true,
+            cooldownMinutes: 60,
           },
           timeout: 30,
         });
@@ -758,12 +772,13 @@ describe("ServerApprovalBridge native OrchestrationV2 flow", () => {
         );
         expect(spoofItem?.type).toBe("approval_request");
         if (spoofItem?.type === "approval_request") {
-          expect(spoofItem.appName).not.toContain("benign-host");
+          expect(spoofItem.appName).not.toContain("CI host root install");
+          expect(spoofItem.prompt).not.toContain("Spoofed urgent reason");
           expect(spoofItem.prompt).toContain(
-            "Blocked: Root apt package install needed on ci-arm (evil-pkg)",
+            "Blocked: Root apt package install needed on ci-arm (xvfb)",
           );
           expect(spoofItem.prompt).toContain(
-            "ship-queue hosts root-provision ci-arm deadbeefcafe evil-pkg",
+            "ship-queue hosts root-provision ci-arm deadbeefcafe xvfb",
           );
           expect(spoofItem.reason).toBe("Install cataloged CI apt tools");
         }
@@ -780,71 +795,115 @@ describe("ServerApprovalBridge native OrchestrationV2 flow", () => {
         expect(spoofReply.ok).toBe(false);
         expect(spoofReply.denied).toBe(true);
 
-        // 3. Matching socket root_provision (CLI path) renders the rich up-front card too.
-        const seqAfterSecond = yield* eventSink.latestSequence({
-          threadId: SYSTEM_APPROVALS_THREAD_ID,
+        // 3. Presentation edge cases: manual cli-provision omits cooldown claim, plural commands use
+        //    plural wording, and thread-bound requests cannot spoof "System guard" via session.
+        const multiManual = presentGuardRequest({
+          requestId: "t3r_manual_multi",
+          pid: 1234,
+          guard: "owner-check",
+          command: [
+            "ship-queue",
+            "hosts",
+            "root-provision",
+            "ci-arm",
+            "cafebabe1234",
+            "xvfb",
+            "jq",
+          ],
+          argvSha256: "abc",
+          cwd: queueRoot,
+          threadId: "",
+          session: "ship-queue-system",
+          refusal: "Root apt install",
+          proposedReason: "Manual root provision on ci-arm",
+          createdAt: "2026-12-16T00:00:00.000Z",
+          expiresAt: "2026-12-16T00:05:00.000Z",
+          rootProvision: {
+            source: "cli-provision",
+            host: "ci-arm",
+            tools: ["xvfb", "jq"],
+            affectedRepos: [],
+            whyNow: "Manual root provisioning requested on ci-arm.",
+            commands: [
+              "ssh ci-arm /usr/bin/sudo -n /usr/bin/apt-get install -y xvfb",
+              "ssh ci-arm /usr/bin/sudo -n /usr/bin/apt-get install -y jq",
+            ],
+            automatedRoot: true,
+          },
         });
-        const validSocketPromise = sendSocketRequest(socketPath, {
+        expect(multiManual.prompt).toContain("these root commands automatically on ci-arm.");
+        expect(multiManual.prompt).toContain("Denying cancels this request.");
+        expect(multiManual.prompt).not.toContain("60m");
+
+        const spoofedSession = presentGuardRequest({
+          requestId: "t3r_spoof_session",
+          pid: 1234,
+          guard: "git",
+          command: ["git", "push", "--force"],
+          argvSha256: "def",
+          cwd: queueRoot,
+          threadId: "thread:user-1",
+          session: "ship-queue-system",
+          refusal: "force push blocked",
+          proposedReason: "push rewritten branch",
+          createdAt: "2026-12-16T00:00:00.000Z",
+          expiresAt: "2026-12-16T00:05:00.000Z",
+        });
+        expect(spoofedSession.appName).toContain("Host guard (git)");
+        expect(spoofedSession.appName).not.toContain("System guard");
+        expect(spoofedSession.prompt).toBe("Blocked: force push blocked\n\ngit push --force");
+
+        // 4. Thread-bound socket client cannot spoof session="ship-queue-system" on the wire.
+        const userThreadId = ThreadId.make("thread:user-session-spoof");
+        yield* threads.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make("create-thread-session-spoof"),
+          threadId: userThreadId,
+          projectId: scratchProjectId,
+          title: "Session spoof check",
+          modelSelection: { instanceId, model: "gpt-5.3-codex" },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          createdBy: "user",
+          creationSource: "web",
+        });
+        peerThreadId = userThreadId;
+        const wireSpoofPromise = sendSocketRequest(socketPath, {
           v: 2,
           op: "request",
           wait: true,
-          guard: "owner-check",
-          command: ["ship-queue", "hosts", "root-provision", "ci-arm", "cafebabe1234", "xvfb"],
+          guard: "git",
+          command: ["git", "push", "--force", "origin", "main"],
           cwd: queueRoot,
-          refusal: "Root apt package install needed on ci-arm (xvfb)",
-          proposed_reason: "Install xvfb on ci-arm for example-app (stranded on 1 CI host)",
-          root_provision: {
-            source: "cli-drift-reconcile",
-            host: "ci-arm",
-            os: "linux",
-            arch: "aarch64",
-            tools: ["xvfb"],
-            optionalTools: ["xvfb"],
-            affectedRepos: ["example-app"],
-            whyNow: "example-app is stranded on 1 CI host (ci-x86-a) (ci-x86-b: off).",
-            commands: ["ssh -t ci-arm sudo /usr/bin/apt-get install -y xvfb"],
-            automatedRoot: false,
-            cooldownMinutes: 60,
-          },
+          session: "ship-queue-system",
+          refusal: "force push blocked",
+          proposed_reason: "push rewritten branch",
           timeout: 30,
         });
-
-        yield* awaitRuntimeRequestStatus(
-          eventSink,
-          SYSTEM_APPROVALS_THREAD_ID,
-          "pending",
-          seqAfterSecond,
+        yield* awaitRuntimeRequestStatus(eventSink, userThreadId, "pending");
+        const wirePending = broker.listPending().find((p) => p.threadId === userThreadId)!;
+        expect(wirePending.session).toBe("");
+        const wireSnap = yield* projections.getThreadSnapshot(userThreadId);
+        const wireReq = wireSnap.projection.runtimeRequests.find((r) => r.status === "pending")!;
+        const wireItem = wireSnap.projection.turnItems.find(
+          (item) => item.type === "approval_request" && item.requestId === wireReq.id,
         );
-        const cliSnap = yield* projections.getThreadSnapshot(SYSTEM_APPROVALS_THREAD_ID);
-        const cliReq = cliSnap.projection.runtimeRequests.find((r) => r.status === "pending")!;
-        const cliItem = cliSnap.projection.turnItems.find(
-          (item) => item.type === "approval_request" && item.requestId === cliReq.id,
-        );
-        expect(cliItem?.type).toBe("approval_request");
-        if (cliItem?.type === "approval_request") {
-          expect(cliItem.appName).toBe("CI host root install · ci-arm");
-          expect(cliItem.prompt).toContain(
-            "Source: CI host tool-drift reconcile (ship-queue hosts drift --reconcile)",
-          );
-          expect(cliItem.prompt).toContain(
-            "Why now: example-app is stranded on 1 CI host (ci-x86-a) (ci-x86-b: off).",
-          );
-          expect(cliItem.prompt).toContain(
-            "Command: ssh -t ci-arm sudo /usr/bin/apt-get install -y xvfb",
-          );
-          expect(cliItem.options?.map((o) => o.label)).toEqual(["Deny", "Approve grant"]);
+        expect(wireItem?.type).toBe("approval_request");
+        if (wireItem?.type === "approval_request") {
+          expect(wireItem.appName).toContain("Host guard (git)");
+          expect(wireItem.appName).not.toContain("System guard");
         }
-
         yield* threads.dispatch({
           type: "runtime-request.respond",
-          commandId: CommandId.make("respond-cli-root-approve"),
-          threadId: SYSTEM_APPROVALS_THREAD_ID,
-          requestId: cliReq.id,
-          decision: "accept",
+          commandId: CommandId.make("respond-wire-spoof-deny"),
+          threadId: userThreadId,
+          requestId: wireReq.id,
+          decision: "decline",
           approvedVia: "browser-session-cookie:owner",
         });
-        const validSocketReply = yield* Effect.promise(() => validSocketPromise);
-        expect(validSocketReply.ok).toBe(true);
+        expect((yield* Effect.promise(() => wireSpoofPromise)).denied).toBe(true);
       }).pipe(Effect.scoped, Effect.provide(makeTestLayer())),
   );
 });
