@@ -99,11 +99,12 @@ async function fastForwardPrimaryBase(
         );
       } else {
         const ff = await git(deps.run, job.primary, ["merge", "--ff-only", "-q", baseSha]);
-        if (ff.exitCode !== 0 && ff.stderr.trim()) {
+        if (ff.exitCode !== 0) {
+          const detail = ff.stderr.trim() || `git merge --ff-only exited ${ff.exitCode}`;
           appendLog(
             deps.root,
             job.id,
-            `primary checkout ${job.primary} not fast-forwarded: ${ff.stderr.trim()}`,
+            `primary checkout ${job.primary} not fast-forwarded: ${detail}`,
           );
         }
       }

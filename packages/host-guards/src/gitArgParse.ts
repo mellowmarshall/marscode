@@ -316,16 +316,21 @@ export function isSafeRemoteTrunkFastForwardMerge(
       )?.trim() === expectedFullRef);
   if (!isConfiguredRemoteTrunk) return false;
 
-  if (
-    runHardenedGit(
-      cwd,
-      ["rev-parse", "--verify", "-q", `${expectedFullRef}^{commit}`],
-      config,
-      runEnv,
-    ) === null
-  ) {
-    return false;
-  }
+  const resolvedExpected = runHardenedGit(
+    cwd,
+    ["rev-parse", "--verify", "-q", `${expectedFullRef}^{commit}`],
+    config,
+    runEnv,
+  )?.trim();
+  if (!resolvedExpected) return false;
+
+  const resolvedTarget = runHardenedGit(
+    cwd,
+    ["rev-parse", "--verify", "-q", `${targetRef}^{commit}`],
+    config,
+    runEnv,
+  )?.trim();
+  if (!resolvedTarget || resolvedTarget !== resolvedExpected) return false;
 
   const trackedStatus = runHardenedGit(
     cwd,

@@ -325,7 +325,6 @@ export function decidePush(
   if (updates === null) {
     return {
       verdict: "deny",
-      guard: "git-push",
       ...(repoSlug ? { repo: repoSlug } : {}),
       reason: formatMergeRefusal(
         `git push to ${remote}: git could not say which refs it would move (its dry run failed), and a push to an in-scope remote is never judged blind`,
@@ -333,6 +332,21 @@ export function decidePush(
         config,
       ),
     };
+  }
+  const pushUrls = collectPushUrls(cwd, configs, env, config, remote);
+  const contentVerdict = checkPushContent({
+    cwd,
+    configs,
+    env,
+    config,
+    remote,
+    urls,
+    pushUrls,
+    updates,
+    options,
+  });
+  if (contentVerdict.verdict === "deny") {
+    return contentVerdict;
   }
   for (const update of updates) {
     const ref = update.dstRef;
@@ -352,16 +366,5 @@ export function decidePush(
       }
     }
   }
-  const pushUrls = collectPushUrls(cwd, configs, env, config, remote);
-  return checkPushContent({
-    cwd,
-    configs,
-    env,
-    config,
-    remote,
-    urls,
-    pushUrls,
-    updates,
-    options,
-  });
+  return ALLOW_VERDICT;
 }

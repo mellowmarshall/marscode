@@ -202,8 +202,6 @@ export function parseFleetShapeTargets(shapeText: string): ParsedFleetShapeTarge
         } else if (providerDeclared.size === 1) {
           const onlyApp = [...providerDeclared][0]!;
           upsertApp(onlyApp, patch);
-        } else if (normAppKey) {
-          upsertApp(normAppKey, patch);
         }
       }
     } else if (providerKey === "fly" && normAppKey) {
