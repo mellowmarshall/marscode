@@ -1,6 +1,10 @@
 [extend]
 useDefault = true
 
+[[allowlists]]
+description = "Vendored public upstream reference mirrors tracked by scripts/lib/reference-repos.ts"
+paths = ['''^\.repos/(?:alchemy|alchemy-effect|effect)/''']
+
 [[rules]]
 id = "generic-api-key"
 [[rules.allowlists]]
@@ -16,6 +20,29 @@ condition = "AND"
 paths = ["^apps/(desktop|mobile|web)/src/i18n/translations/[^/]+\\.json$"]
 regexTarget = "match"
 regexes = ["\",\\r?\\n\\s*\"[a-f0-9]{16}\"?$"]
+
+[[rules.allowlists]]
+description = "TypeScript property access in relay testkit Crypto.ts, not a literal secret"
+condition = "AND"
+paths = ["^infra/relay/testkit/story/Crypto\\.ts$"]
+regexTarget = "match"
+regexes = ["^cloudMintPrivateKey\\s*=\\s*ed25519\\.privateKey$"]
+
+[[rules.allowlists]]
+description = "Synthetic secret-redaction test fixture in Jobs.test.ts"
+condition = "AND"
+paths = ["^apps/server/src/devtools/jobs/Jobs\\.test\\.ts$"]
+regexTarget = "match"
+regexes = ["^HF_TOKEN=hf_1234567890abcdefgh\\b"]
+
+[[rules]]
+id = "curl-auth-user"
+[[rules.allowlists]]
+description = "Synthetic secret-redaction test fixture in Jobs.test.ts"
+condition = "AND"
+paths = ["^apps/server/src/devtools/jobs/Jobs\\.test\\.ts$"]
+regexTarget = "match"
+regexes = ["^curl -u ops:curl_pw_888\\b"]
 
 [[rules]]
 id = "sourcegraph-access-token"
