@@ -694,22 +694,33 @@ export const layerWithOptions = (
                 // provider: every one still known to be off stays off.
                 const lastTools = (yield* mcpSessions.read(threadId))?.tools;
                 const lastKnown = lastTools?.disabledSkills ?? [];
-                // The agent's own servers turned off don't depend on the project or thread.
+                const thread = yield* projectionStore
+                  .getThread(threadId)
+                  .pipe(Effect.orElseSucceed(() => undefined));
+                const knownAgentMcpServers =
+                  settingsRead !== undefined &&
+                  Option.isSome(agentMcpServers) &&
+                  usesAgentMcpWildcard(
+                    settingsRead,
+                    null,
+                    thread?.toolOverrides,
+                    thread?.delegatedRole,
+                  )
+                    ? yield* agentMcpServers.value.listNames.pipe(Effect.orElseSucceed(() => []))
+                    : undefined;
                 const serversOff = [
                   ...new Set([
                     ...(lastTools?.disabledAgentMcpServers ?? []),
                     ...(settingsRead === undefined
                       ? []
-                      : (resolveAgentTools(settingsRead, null).disabledAgentMcpServers ?? [])),
+                      : (resolveAgentTools(settingsRead, null, thread?.toolOverrides, {
+                          delegatedRole: thread?.delegatedRole,
+                          knownAgentMcpServers,
+                        }).disabledAgentMcpServers ?? [])),
                   ]),
                 ];
-                const threadOff = yield* projectionStore.getThread(threadId).pipe(
-                  Effect.map((thread) =>
-                    Object.entries(thread.toolOverrides?.skills ?? {}).flatMap(([name, on]) =>
-                      on ? [] : [name],
-                    ),
-                  ),
-                  Effect.orElseSucceed(() => []),
+                const threadOff = Object.entries(thread?.toolOverrides?.skills ?? {}).flatMap(
+                  ([name, on]) => (on ? [] : [name]),
                 );
                 return {
                   browser: false,
