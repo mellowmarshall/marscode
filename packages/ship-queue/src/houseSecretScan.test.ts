@@ -185,4 +185,94 @@ describe("Tailscale key detection in ship-queue secret scanning", () => {
     const allowed = await houseSecretScan(fx.deps.run, wt, base, "HEAD", true);
     expect(allowed.ok).toBe(true);
   });
+
+  it("blocks binary-attributed files, merge conflict secrets, inline allow comments, and untracked .gitleaksignore in houseSecretScan, gitleaksScanner, and reviewContainsSecret", async () => {
+    const fx = makeFixture();
+    const secret = buildSample("auth", `${SAMPLE_ID}-${SAMPLE_HEX}${SAMPLE_HEX}`);
+    const allowMarker = ["gitleaks", "allow"].join(":");
+    const scanner = gitleaksScanner(fx.deps.run);
+
+    // 1. Secret inside a file marked `binary` in .gitattributes.
+    const binWt = fx.worktree("feat/bin-attr", { ".gitattributes": "*.dat binary\n" });
+    const binBase = sh(binWt, ["rev-parse", "HEAD"]);
+    NodeFS.writeFileSync(NodePath.join(binWt, "payload.dat"), `token="${secret}"\n`);
+    sh(binWt, ["add", "payload.dat"]);
+    sh(binWt, ["commit", "-q", "-m", "binary attr secret"]);
+    expect((await houseSecretScan(fx.deps.run, binWt, binBase, "HEAD", false)).ok).toBe(false);
+    expect((await scanner({ worktree: binWt, baseSha: binBase }))!.length).toBeGreaterThan(0);
+
+    // 2. Secret with inline allow marker + untracked worktree .gitleaksignore.
+    const ignWt = fx.worktree("feat/inline-and-ignore", {
+      "leak.txt": `token="${secret}" // ${allowMarker}\n`,
+    });
+    const ignBase = sh(ignWt, ["rev-parse", "origin/main"]);
+    const leakSha = sh(ignWt, ["rev-parse", "HEAD"]);
+    NodeFS.writeFileSync(
+      NodePath.join(ignWt, ".gitleaksignore"),
+      `${leakSha}:leak.txt:tailscale-key:1\n`,
+    );
+    expect((await houseSecretScan(fx.deps.run, ignWt, ignBase, "HEAD", false)).ok).toBe(false);
+    expect((await scanner({ worktree: ignWt, baseSha: ignBase }))!.length).toBeGreaterThan(0);
+
+    // 2b. Planted .gitleaksignore inside the linked worktree git dir must fail closed.
+    const ignGitDir = sh(ignWt, ["rev-parse", "--absolute-git-dir"]);
+    NodeFS.writeFileSync(
+      NodePath.join(ignGitDir, ".gitleaksignore"),
+      `${leakSha}:leak.txt:tailscale-key:1\n`,
+    );
+    const gitDirVerdict = await houseSecretScan(fx.deps.run, ignWt, ignBase, "HEAD", false);
+    expect(gitDirVerdict.ok).toBe(false);
+    expect(gitDirVerdict.output).toContain("unexpected .gitleaksignore inside git directory");
+    const gitDirFindings = await scanner({ worktree: ignWt, baseSha: ignBase });
+    expect(gitDirFindings?.[0]?.summary).toContain(
+      "unexpected .gitleaksignore inside git directory",
+    );
+    NodeFS.rmSync(NodePath.join(ignGitDir, ".gitleaksignore"));
+
+    // 2c. Planted .gitleaksignore inside a primary checkout's .git dir must also fail closed.
+    sh(fx.primary, ["checkout", "-q", "-b", "feat/primary-gitdir-ignore"]);
+    NodeFS.writeFileSync(NodePath.join(fx.primary, "primary-leak.txt"), `token="${secret}"\n`);
+    sh(fx.primary, ["add", "primary-leak.txt"]);
+    sh(fx.primary, ["commit", "-q", "-m", "primary leak"]);
+    const primaryBase = sh(fx.primary, ["rev-parse", "HEAD~1"]);
+    const primarySha = sh(fx.primary, ["rev-parse", "HEAD"]);
+    const primaryGitDir = sh(fx.primary, ["rev-parse", "--absolute-git-dir"]);
+    NodeFS.writeFileSync(
+      NodePath.join(primaryGitDir, ".gitleaksignore"),
+      `${primarySha}:primary-leak.txt:tailscale-key:1\n`,
+    );
+    const primaryVerdict = await houseSecretScan(
+      fx.deps.run,
+      fx.primary,
+      primaryBase,
+      "HEAD",
+      false,
+    );
+    expect(primaryVerdict.ok).toBe(false);
+    expect(primaryVerdict.output).toContain("unexpected .gitleaksignore inside git directory");
+    NodeFS.rmSync(NodePath.join(primaryGitDir, ".gitleaksignore"));
+
+    // 3. Inline allow marker in reviewContainsSecret must still be caught.
+    expect(await reviewContainsSecret(fx.deps, ignWt, `Leaked ${secret} // ${allowMarker}\n`)).toBe(
+      true,
+    );
+
+    // 4. Secret introduced only in a merge-commit conflict resolution (-m).
+    const mergeWt = fx.worktree("feat/merge-secret", { "shared.txt": "branch-side\n" });
+    sh(mergeWt, ["checkout", "-q", "-b", "merge-base-branch", "origin/main"]);
+    NodeFS.writeFileSync(NodePath.join(mergeWt, "shared.txt"), "main-side\n");
+    sh(mergeWt, ["add", "shared.txt"]);
+    sh(mergeWt, ["commit", "-q", "-m", "main side edit"]);
+    const mergeBase = sh(mergeWt, ["rev-parse", "HEAD"]);
+    try {
+      sh(mergeWt, ["merge", "feat/merge-secret"]);
+    } catch {
+      // Expected merge conflict on shared.txt.
+    }
+    NodeFS.writeFileSync(NodePath.join(mergeWt, "shared.txt"), `token="${secret}"\n`);
+    sh(mergeWt, ["add", "shared.txt"]);
+    sh(mergeWt, ["commit", "-q", "-m", "resolve conflict with secret"]);
+    expect((await houseSecretScan(fx.deps.run, mergeWt, mergeBase, "HEAD", false)).ok).toBe(false);
+    expect((await scanner({ worktree: mergeWt, baseSha: mergeBase }))!.length).toBeGreaterThan(0);
+  });
 });

@@ -241,6 +241,14 @@ export function checkPushContent(input: {
     };
   }
 
+  const gitDirRes = git(["rev-parse", "--absolute-git-dir"], 10_000);
+  const absGitDir = gitDirRes && gitDirRes.status === 0 ? gitDirRes.stdout.trim() : "";
+  if (!absGitDir) {
+    return {
+      verdict: "deny",
+      reason: `host guard push-scan: could not resolve git directory for ${input.remote}; refusing unscanned push.`,
+    };
+  }
   const baseRef = resolveBaseRef(git, input.remote, remoteState.headSha);
   const baseGitleaksToml = baseRef ? readGitBlob(git, baseRef, ".gitleaks.toml") : undefined;
   const baseGitleaksIgnore = baseRef ? readGitBlob(git, baseRef, ".gitleaksignore") : undefined;
@@ -380,6 +388,7 @@ export function checkPushContent(input: {
 
     const secretVerdict = scanGitRangeWithGitleaks({
       cwd: input.cwd,
+      gitDir: absGitDir,
       rangeArgs,
       configText,
       ignoreText: baseGitleaksIgnore,

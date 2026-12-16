@@ -263,15 +263,24 @@ export const prCreatedByJobPath = (root: string, id: string) =>
 /** Runs gitleaks stdin over review text before posting to a PR; fails closed on any non-zero exit or error. */
 export async function reviewContainsSecret(
   deps: ShipQueueDeps,
-  cwd: string,
+  _cwd: string,
   text: string,
 ): Promise<boolean> {
   try {
-    const res = await withGitleaksConfig(buildHouseGitleaksConfig(), (confPath) =>
+    const res = await withGitleaksConfig(buildHouseGitleaksConfig(), (confPath, tempDir) =>
       deps.run({
         command: "gitleaks",
-        args: ["stdin", "--no-banner", "--redact", "--config", confPath, "--exit-code", "1"],
-        cwd,
+        args: [
+          "stdin",
+          "--no-banner",
+          "--redact",
+          "--ignore-gitleaks-allow",
+          "--config",
+          confPath,
+          "--exit-code",
+          "1",
+        ],
+        cwd: tempDir,
         stdin: text,
         timeoutMs: 15_000,
       }),

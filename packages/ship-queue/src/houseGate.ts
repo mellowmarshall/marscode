@@ -18,11 +18,7 @@ import {
   type PlaybookDeclarationApprovalDecision,
 } from "@t3tools/playbook/checks";
 
-import {
-  GITLEAKS_LEAKS_EXIT,
-  resolveHouseGitleaksConfig,
-  withGitleaksConfig,
-} from "./houseSecretScan.ts";
+import { GITLEAKS_LEAKS_EXIT, runGitleaksGitRange } from "./houseSecretScan.ts";
 import {
   checkOrRequestOsvWaiver,
   checkProtectedDiffStage,
@@ -291,28 +287,13 @@ export function gitleaksScanner(run: ProcessRunner): SecretScanner {
   return async ({ worktree, baseSha, approvedGitleaksConfigFromHead }) => {
     let res;
     try {
-      const conf = await resolveHouseGitleaksConfig(
+      res = await runGitleaksGitRange({
         run,
-        worktree,
-        approvedGitleaksConfigFromHead === true ? "HEAD" : baseSha,
-      );
-      res = await withGitleaksConfig(conf, (confPath) =>
-        run({
-          command: "gitleaks",
-          args: [
-            "git",
-            `--log-opts=${baseSha}..HEAD`,
-            "--no-banner",
-            "--redact",
-            "--config",
-            confPath,
-            "--exit-code",
-            String(GITLEAKS_LEAKS_EXIT),
-            ".",
-          ],
-          cwd: worktree,
-        }),
-      );
+        cwd: worktree,
+        base: baseSha,
+        tip: "HEAD",
+        configRef: approvedGitleaksConfigFromHead === true ? "HEAD" : baseSha,
+      });
     } catch (err) {
       const detail = err instanceof Error ? err.message : String(err);
       return [{ summary: `gitleaks is not installed or failed to run (fail-closed): ${detail}` }];

@@ -209,4 +209,84 @@ describe("pushContentScan", () => {
     const mergedPush = decidePush(["origin", "HEAD:feat/1"], fx.worktreeDir, fx.env, [], fx.config);
     expect(mergedPush.verdict, mergedPush.reason).toBe("allow");
   });
+
+  it("blocks inline gitleaks allow comments and ignores untracked worktree .gitleaksignore files on push", () => {
+    const fx = makeFixture("private");
+    dirs.push(fx.root);
+    const allowMarker = ["gitleaks", "allow"].join(":");
+
+    NodeFS.writeFileSync(
+      NodePath.join(fx.worktreeDir, "inline-leak.txt"),
+      `token=${SAMPLE_TS_TOKEN} // ${allowMarker}\n`,
+      "utf8",
+    );
+    runGit(fx.worktreeDir, ["add", "inline-leak.txt"]);
+    runGit(fx.worktreeDir, ["commit", "-m", "secret with inline allow marker"]);
+    const inlinePush = decidePush(["origin", "HEAD:feat/1"], fx.worktreeDir, fx.env, [], fx.config);
+    expect(inlinePush.verdict).toBe("deny");
+    expect(inlinePush.reason).toContain("tailscale-key");
+
+    const leakSha = runGit(fx.worktreeDir, ["rev-parse", "HEAD"]);
+    // Untracked worktree .gitleaksignore targeting the exact finding fingerprint must be ignored.
+    NodeFS.writeFileSync(
+      NodePath.join(fx.worktreeDir, ".gitleaksignore"),
+      `${leakSha}:inline-leak.txt:tailscale-key:1\n`,
+      "utf8",
+    );
+    const untrackedIgnorePush = decidePush(
+      ["origin", "HEAD:feat/1"],
+      fx.worktreeDir,
+      fx.env,
+      [],
+      fx.config,
+    );
+    expect(untrackedIgnorePush.verdict).toBe("deny");
+    expect(untrackedIgnorePush.reason).toContain("tailscale-key");
+
+    // Planted .gitleaksignore inside the linked worktree's git dir must fail closed.
+    const wtGitDir = runGit(fx.worktreeDir, ["rev-parse", "--absolute-git-dir"]);
+    NodeFS.writeFileSync(
+      NodePath.join(wtGitDir, ".gitleaksignore"),
+      `${leakSha}:inline-leak.txt:tailscale-key:1\n`,
+      "utf8",
+    );
+    const wtGitDirIgnorePush = decidePush(
+      ["origin", "HEAD:feat/1"],
+      fx.worktreeDir,
+      fx.env,
+      [],
+      fx.config,
+    );
+    expect(wtGitDirIgnorePush.verdict).toBe("deny");
+    expect(wtGitDirIgnorePush.reason).toContain("unexpected .gitleaksignore inside git directory");
+    NodeFS.rmSync(NodePath.join(wtGitDir, ".gitleaksignore"));
+
+    // Planted .gitleaksignore inside a primary checkout's .git dir must also fail closed.
+    runGit(fx.primaryDir, ["checkout", "-b", "feat/primary-leak"]);
+    NodeFS.writeFileSync(
+      NodePath.join(fx.primaryDir, "primary-leak.txt"),
+      `token=${SAMPLE_TS_TOKEN}\n`,
+      "utf8",
+    );
+    runGit(fx.primaryDir, ["add", "primary-leak.txt"]);
+    runGit(fx.primaryDir, ["commit", "-m", "primary secret"]);
+    const primaryLeakSha = runGit(fx.primaryDir, ["rev-parse", "HEAD"]);
+    const primaryGitDir = runGit(fx.primaryDir, ["rev-parse", "--absolute-git-dir"]);
+    NodeFS.writeFileSync(
+      NodePath.join(primaryGitDir, ".gitleaksignore"),
+      `${primaryLeakSha}:primary-leak.txt:tailscale-key:1\n`,
+      "utf8",
+    );
+    const primaryGitDirIgnorePush = decidePush(
+      ["origin", "HEAD:feat/primary-leak"],
+      fx.primaryDir,
+      fx.env,
+      [],
+      fx.config,
+    );
+    expect(primaryGitDirIgnorePush.verdict).toBe("deny");
+    expect(primaryGitDirIgnorePush.reason).toContain(
+      "unexpected .gitleaksignore inside git directory",
+    );
+  });
 });
