@@ -38,7 +38,7 @@ import {
 } from "./devtoolsStore";
 import { refreshSharedDevdeck, useSharedCapabilities, useSharedDevdeck } from "./devtoolsStreams";
 import { FleetIcon } from "./FleetIcon";
-import { useGuardAuditSummary } from "./guardAuditCache";
+import { invalidateGuardAuditCache, useGuardAuditSummary } from "./guardAuditCache";
 import { useFleetHostJobs } from "./useFleetHostJobs";
 
 const OPEN_OVERLAY_SELECTOR =
@@ -93,6 +93,7 @@ function FleetConsoleBody({ environmentId }: { readonly environmentId: Environme
   const handleGlobalRefresh = async () => {
     setRefreshing(true);
     setFeedback({ tone: "busy", text: gt`Refreshing fleet telemetry…` });
+    invalidateGuardAuditCache(environmentId);
     setAuditRefreshNonce((n) => n + 1);
     await Promise.all([refreshSharedDevdeck(environmentId), refreshHostJobs()]);
     setRefreshing(false);

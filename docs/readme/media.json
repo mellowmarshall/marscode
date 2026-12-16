@@ -64,7 +64,7 @@
       "apps/web/src/components/ui/*.tsx",
       "apps/web/src/devtools/UsageReviews*.tsx"
     ],
-    "hash": "edfd8f35403ca922"
+    "hash": "3b0e794b30bcfb51"
   },
   "security.webp": {
     "sources": [
@@ -78,7 +78,7 @@
       "apps/web/src/index.css",
       "apps/web/src/components/ui/*.tsx"
     ],
-    "hash": "09800a165da5b054"
+    "hash": "d4285845f2b98e53"
   },
   "cite.gif": {
     "sources": [
@@ -107,7 +107,7 @@
       "apps/web/src/components/ui/*.tsx",
       "apps/web/test/readme/readmeMediaCapture.tsx"
     ],
-    "hash": "68bb2c8099540dfa"
+    "hash": "80f5fb80fa032bdf"
   },
   "approval-glow.gif": {
     "sources": [
@@ -127,7 +127,7 @@
       "apps/web/src/components/ui/*.tsx",
       "apps/web/test/readme/readmeMediaCapture.tsx"
     ],
-    "hash": "68bb2c8099540dfa"
+    "hash": "80f5fb80fa032bdf"
   },
   "permission-key.webp": {
     "sources": [
@@ -147,7 +147,7 @@
       "apps/web/src/components/ui/*.tsx",
       "apps/web/test/readme/readmeMediaCapture.tsx"
     ],
-    "hash": "68bb2c8099540dfa"
+    "hash": "80f5fb80fa032bdf"
   },
   "fleet-icon.webp": {
     "sources": [
@@ -158,7 +158,7 @@
       "apps/web/src/components/ui/*.tsx",
       "apps/web/test/readme/readmeMediaCapture.tsx"
     ],
-    "hash": "d9161d7aed663fc2"
+    "hash": "d8911d348d092615"
   },
   "thread-jobs.webp": {
     "sources": [

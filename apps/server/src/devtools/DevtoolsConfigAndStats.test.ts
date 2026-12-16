@@ -449,6 +449,76 @@ describe("DevtoolsConfig & usage-based review model resolution", () => {
     });
     expect(omittedPlan.selected.provider).toBe("claudeAgent");
     expect(omittedPlan.selected.remainingPct).toBe(50);
+
+    // Aged lent readings (>30 min older than source poll) and unpolled expired readings are excluded.
+    const nowMs = Date.parse("2026-12-16T12:00:00Z");
+    const agedHub: UsageLimitSourceSnapshot[] = [
+      {
+        id: UsageLimitSourceId.make("aged-hub"),
+        kind: "cliproxy",
+        label: "Aged hub",
+        origin: hubOrigin,
+        checkedAt: "2026-12-16T12:00:00Z",
+        accounts: [
+          {
+            id: "stale-lent",
+            driver: ProviderDriverKind.make("claudeAgent"),
+            usageLimits: {
+              checkedAt: "2026-12-16T10:00:00Z",
+              windows: [
+                {
+                  id: "five_hour",
+                  kind: "session",
+                  label: "5h",
+                  usedPercent: 10,
+                  resetsAt: "2026-12-16T15:00:00Z",
+                },
+              ],
+            },
+          },
+        ],
+      },
+    ];
+    const agedPlan = resolveReviewRolePlan("ship_queue_review", cfg, {
+      providers,
+      limitSources: agedHub,
+      nowMs,
+    });
+    expect(agedPlan.candidates[0]?.remainingPct).toBeNull();
+
+    const unpolledExpiredHub: UsageLimitSourceSnapshot[] = [
+      {
+        id: UsageLimitSourceId.make("unpolled-hub"),
+        kind: "cliproxy",
+        label: "Unpolled hub",
+        origin: hubOrigin,
+        checkedAt: "2026-12-16T08:00:00Z",
+        accounts: [
+          {
+            id: "never-repolled",
+            driver: ProviderDriverKind.make("claudeAgent"),
+            usageLimits: {
+              checkedAt: "2026-12-16T08:00:00Z",
+              windows: [
+                {
+                  id: "five_hour",
+                  kind: "session",
+                  label: "5h",
+                  usedPercent: 100,
+                  resetsAt: "2026-12-16T10:00:00Z",
+                },
+              ],
+            },
+          },
+        ],
+      },
+    ];
+    const unpolledPlan = resolveReviewRolePlan("ship_queue_review", cfg, {
+      providers,
+      limitSources: unpolledExpiredHub,
+      nowMs,
+    });
+    expect(unpolledPlan.candidates[0]?.remainingPct).toBeNull();
   });
 
   it("classifies models into normalized family and lab", () => {
@@ -1173,6 +1243,56 @@ describe("DevtoolsFleetConfigCache startup warmup and drift refresh", () => {
         const third = yield* loadReviewSqlInputs(Option.some(sql), true);
         expect(third.lookup?.byThreadId.has("thread-1")).toBe(false);
         expect(third.delegatedReviews?.map((r) => r.subagentId)).toEqual(["sub-1"]);
+
+        // Simultaneous delete + insert (keeping counts equal) must still evict deleted rows.
+        const t3 = "2026-11-28T10:10:00.000Z";
+        yield* sql`
+          INSERT INTO orchestration_v2_projection_threads (
+            thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
+            created_at, updated_at, payload_json
+          ) VALUES (
+            'thread-2', 'proj-1', 'Thread 2', 'codex', 'full-access', 'default',
+            ${t2}, ${t2}, '{"modelSelection":{"provider":"codex","model":"gpt-6-astra"}}'
+          )
+        `;
+        const fourth = yield* loadReviewSqlInputs(Option.some(sql), true);
+        expect(fourth.lookup?.byThreadId.has("thread-2")).toBe(true);
+
+        yield* sql`
+          UPDATE orchestration_v2_projection_threads
+          SET deleted_at = ${t3}, updated_at = ${t3}
+          WHERE thread_id = 'thread-2'
+        `;
+        yield* sql`
+          INSERT INTO orchestration_v2_projection_threads (
+            thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
+            created_at, updated_at, payload_json
+          ) VALUES (
+            'thread-3', 'proj-1', 'Thread 3', 'codex', 'full-access', 'default',
+            ${t3}, ${t3}, '{"modelSelection":{"provider":"codex","model":"gpt-6-astra"}}'
+          )
+        `;
+        yield* sql`DELETE FROM orchestration_v2_projection_subagents WHERE subagent_id = 'sub-1'`;
+        yield* sql`
+          INSERT INTO orchestration_v2_projection_subagents (
+            subagent_id, thread_id, parent_node_id, provider, child_thread_id, origin, status,
+            started_at, completed_at, updated_at, payload_json
+          ) VALUES (
+            'sub-3', 'thread-3', 'n3', 'claudeAgent', 'child-3', 'delegated', 'completed',
+            ${t3}, ${t3}, ${t3}, ${reviewPayload("pass")}
+          )
+        `;
+        const fifth = yield* loadReviewSqlInputs(Option.some(sql), true);
+        expect(fifth.lookup?.byThreadId.has("thread-2")).toBe(false);
+        expect(fifth.lookup?.byThreadId.has("thread-3")).toBe(true);
+        expect(fifth.delegatedReviews?.map((r) => r.subagentId)).toEqual(["sub-3"]);
+
+        // A transient SQLite error must preserve previously cached data instead of wiping it.
+        yield* sql`DROP TABLE orchestration_v2_projection_threads`;
+        yield* sql`DROP TABLE orchestration_v2_projection_subagents`;
+        const afterFailure = yield* loadReviewSqlInputs(Option.some(sql), true);
+        expect(afterFailure.lookup?.byThreadId.has("thread-3")).toBe(true);
+        expect(afterFailure.delegatedReviews?.map((r) => r.subagentId)).toEqual(["sub-3"]);
       }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" })));
     },
   );

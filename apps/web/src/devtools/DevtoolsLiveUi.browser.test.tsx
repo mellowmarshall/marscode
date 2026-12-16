@@ -55,6 +55,7 @@ import { ShipQueueJobDetails } from "./ShipQueueJobDetails";
 import { ShipQueuePanel } from "./ShipQueuePanel";
 import { ThreadManagedJobCard } from "./jobs/ThreadManagedJobCard";
 import { UsageReviewsPanel } from "./UsageReviewsPanel";
+import { _resetUsageReviewsCacheForTests, readUsageReviewsCache } from "./usageReviewsCache";
 
 function defaultMockFetch(
   envId: string,
@@ -1210,5 +1211,103 @@ describe("Devtools live browser UI", () => {
     } finally {
       consoleErrSpy.mockRestore();
     }
+  });
+
+  it("shows degraded error banner over cached UsageReviewsPanel data on total failure and skips caching partial 500 results", async () => {
+    _resetUsageReviewsCacheForTests();
+    let failAll = false;
+    fetchSpy.mockImplementation((envId: EnvironmentId, subPath: string) => {
+      if (subPath !== "/review-stats") {
+        return Promise.resolve({ ok: false, status: 404, data: null, error: "Not found" });
+      }
+      if (failAll) {
+        return Promise.resolve({ ok: false, status: 503, data: null, error: "Review stats down" });
+      }
+      if (envId === "peer-err") {
+        return Promise.resolve({ ok: false, status: 500, data: null, error: "Peer boom" });
+      }
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        data: {
+          side: "reviewer",
+          by: "model",
+          source: "all",
+          days: 30,
+          totals: {
+            reviews: 2,
+            passed: 2,
+            flagged: 0,
+            bypasses: 0,
+            friction: 0,
+            fallbacks: 0,
+            breaking: 0,
+            critical: 0,
+            high: 0,
+            medium: 0,
+            low: 0,
+            info: 0,
+            total: 0,
+            passRatePct: 100,
+            avgIssues: 0,
+          },
+          groups: [
+            {
+              key: "claude-opus-5-5 (high)",
+              model: "claude-opus-5-5",
+              effort: "high",
+              family: "Claude Opus",
+              reviews: 2,
+              passed: 2,
+              flagged: 0,
+              bypasses: 0,
+              friction: 0,
+              fallbacks: 0,
+              breaking: 0,
+              critical: 0,
+              high: 0,
+              medium: 0,
+              low: 0,
+              info: 0,
+              total: 0,
+              passRatePct: 100,
+              avgIssues: 0,
+            },
+          ],
+          recent: [],
+          highlights: { topBugSubmitter: null, topBugCatcher: null },
+          facets: {
+            repos: ["devtools"],
+            labs: ["Anthropic"],
+            hosts: ["local"],
+            families: ["Claude Opus"],
+          },
+        },
+      });
+    });
+
+    // Partial peer 500 renders data from healthy peer without polluting shared cache.
+    const partialEnvs = [EnvironmentId.make("local-ok"), EnvironmentId.make("peer-err")];
+    await using partialScreen = await render(
+      <UsageReviewsPanel environmentIds={partialEnvs} windowDays={30} />,
+    );
+    await expect.element(page.getByText("claude-opus-5-5", { exact: true })).toBeVisible();
+    const partialKey = `${partialEnvs.join("\0")}|reviewer|all|all|all|30`;
+    expect(readUsageReviewsCache(partialKey)).toBeNull();
+    await partialScreen.unmount();
+
+    // Healthy single host writes cache; subsequent failed Refresh shows degraded banner over cached rows.
+    const singleEnv = [EnvironmentId.make("local-ok")];
+    await using _screen = await render(
+      <UsageReviewsPanel environmentIds={singleEnv} windowDays={30} />,
+    );
+    await expect.element(page.getByText("claude-opus-5-5", { exact: true })).toBeVisible();
+    const singleKey = `${singleEnv.join("\0")}|reviewer|all|all|all|30`;
+    expect(readUsageReviewsCache(singleKey)).not.toBeNull();
+
+    failAll = true;
+    await page.getByRole("button", { name: "Refresh" }).click();
+    await expect.element(page.getByText("Review stats down")).toBeVisible();
+    await expect.element(page.getByText("claude-opus-5-5", { exact: true })).toBeVisible();
   });
 });

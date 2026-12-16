@@ -7,10 +7,11 @@ import {
   type SignDeployApprovalResult,
 } from "@t3tools/guard-protocol/deploy-approval";
 import { normalizeRepoSlug } from "@t3tools/guard-protocol/digests";
-import type {
-  ActiveSecretGrant,
-  GuardBundleSpec,
-  UnifiedActiveGrant,
+import {
+  validateGuardAndCommand,
+  type ActiveSecretGrant,
+  type GuardBundleSpec,
+  type UnifiedActiveGrant,
 } from "@t3tools/guard-protocol/protocol";
 import {
   ensureGuardSigningKeyPair,
@@ -214,16 +215,23 @@ export class GuardGrantStore {
     onUpdated();
   }
 
-  async listActiveGrants(): Promise<ReadonlyArray<UnifiedActiveGrant>> {
+  async listActiveGrants(options?: {
+    readonly force?: boolean | undefined;
+  }): Promise<ReadonlyArray<UnifiedActiveGrant>> {
     const [bundleGrants, secretGrants] = await Promise.all([
-      this.readCache.getOrLoadBundles(async (nowMs) => {
-        const rawBundles: ReadonlyArray<StoredGuardBundleGrant> = this.bundlePersistence
-          ? await this.bundlePersistence.listActiveBundleGrants().catch(() => [])
-          : Array.from(this.memoryBundles.values());
-        return rawBundles
-          .filter((row) => this.verifyStoredBundle(row, nowMs))
-          .map(toPublicBundleGrant);
-      }),
+      this.readCache
+        .getOrLoadBundles(
+          async (nowMs) => {
+            const rawBundles: ReadonlyArray<StoredGuardBundleGrant> = this.bundlePersistence
+              ? await this.bundlePersistence.listActiveBundleGrants()
+              : Array.from(this.memoryBundles.values());
+            return rawBundles
+              .filter((row) => this.verifyStoredBundle(row, nowMs))
+              .map(toPublicBundleGrant);
+          },
+          { force: options?.force },
+        )
+        .catch(() => []),
       this.secretGrants
         ? this.secretGrants.listActiveGrants().catch(() => [] as ReadonlyArray<ActiveSecretGrant>)
         : Promise.resolve([] as ReadonlyArray<ActiveSecretGrant>),
@@ -348,6 +356,26 @@ export class GuardGrantStore {
       .catch(() => {});
   }
 
+  recordOwnerDecisionAudit(input: {
+    readonly guard: string;
+    readonly command: ReadonlyArray<string>;
+    readonly reason: string;
+    readonly threadId?: string | undefined;
+  }): void {
+    const validated = validateGuardAndCommand(input.guard, input.command);
+    this.recordEvent({
+      ts: new Date().toISOString(),
+      eventType: "approved",
+      threadId: input.threadId ?? "",
+      guard: validated.ok ? validated.guard : input.guard,
+      scope: "once",
+      argvSha256: validated.ok ? validated.digest : "",
+      command: validated.ok ? validated.displayCommand : input.command,
+      summary: (validated.ok ? validated.displayCommand : input.command).slice(0, 3).join(" "),
+      reason: input.reason,
+    });
+  }
+
   private resolveOverridesLogPath(): string {
     return this.auditLogPathOverride ?? NodePath.join(resolveConfiguredStateDir(), "overrides.log");
   }
@@ -358,14 +386,15 @@ export class GuardGrantStore {
 
   private async loadMergedAudit(
     sourceLimit: number,
+    force = false,
   ): Promise<ReadonlyArray<Record<string, unknown>>> {
     const persistence = this.bundlePersistence;
     const dbEvents = persistence
-      ? await this.readCache.getOrLoadEvents(sourceLimit, (lim) =>
-          persistence.listRecentEvents(lim).catch(() => []),
-        )
+      ? await this.readCache
+          .getOrLoadEvents(sourceLimit, (lim) => persistence.listRecentEvents(lim), { force })
+          .catch(() => [] as ReadonlyArray<GuardGrantEventRecord>)
       : [];
-    return mergeAuditSources(this.resolveOverridesLogPath(), dbEvents, sourceLimit);
+    return mergeAuditSources(this.resolveOverridesLogPath(), dbEvents, sourceLimit, force);
   }
 
   async readCombinedAudit(limit = 50): Promise<ReadonlyArray<Record<string, unknown>>> {
@@ -373,11 +402,16 @@ export class GuardGrantStore {
     return (await this.loadMergedAudit(capped)).slice(0, capped);
   }
 
-  async readCombinedAuditWithStats(limit = 50, nowMs?: number): Promise<GuardCombinedAuditResult> {
+  async readCombinedAuditWithStats(
+    limit = 50,
+    nowMs?: number,
+    options?: { readonly force?: boolean | undefined },
+  ): Promise<GuardCombinedAuditResult> {
     const capped = Math.max(1, Math.min(200, Math.floor(limit)));
+    const force = options?.force === true;
     const [merged, activeGrants] = await Promise.all([
-      this.loadMergedAudit(capped),
-      this.listActiveGrants(),
+      this.loadMergedAudit(capped, force),
+      this.listActiveGrants({ force }),
     ]);
     const entries = merged.slice(0, capped);
     return { entries, stats: computeGuardAuditStats(entries, activeGrants.length, nowMs) };

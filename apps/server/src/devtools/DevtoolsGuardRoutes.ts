@@ -46,9 +46,15 @@ const projectRepoBasenamesCache = new WeakMap<
   { readonly atMs: number; readonly basenames: ReadonlyArray<string> }
 >();
 
+function isRefreshRequest(url: URL): boolean {
+  const refresh = url.searchParams.get("refresh");
+  return url.searchParams.has("_r") || refresh === "1" || refresh === "true";
+}
+
 const collectKnownRepos = Effect.fn("DevtoolsGuardRoutes.collectKnownRepos")(function* (
   entries: unknown,
   broker: GuardGrantBroker,
+  force = false,
 ) {
   const byLower = new Map<string, string>();
   if (entries && typeof entries === "object" && !Array.isArray(entries)) {
@@ -61,7 +67,7 @@ const collectKnownRepos = Effect.fn("DevtoolsGuardRoutes.collectKnownRepos")(fun
     }
   }
   const nowMs = yield* Clock.currentTimeMillis;
-  const playbookRepos = broker.listPlaybookRepos(nowMs);
+  const playbookRepos = broker.listPlaybookRepos(nowMs, force);
   for (const repo of playbookRepos) {
     const lower = repo.toLowerCase();
     if (!byLower.has(lower)) byLower.set(lower, repo);
@@ -71,17 +77,21 @@ const collectKnownRepos = Effect.fn("DevtoolsGuardRoutes.collectKnownRepos")(fun
     const store = projectStoreOpt.value;
     const cached = projectRepoBasenamesCache.get(store);
     let basenames: ReadonlyArray<string>;
-    if (cached && nowMs - cached.atMs < PROJECT_SHELLS_CACHE_TTL_MS) {
+    if (!force && cached && nowMs - cached.atMs < PROJECT_SHELLS_CACHE_TTL_MS) {
       basenames = cached.basenames;
     } else {
-      const shells = yield* store.listShells().pipe(Effect.orElseSucceed(() => []));
-      const next: string[] = [];
-      for (const shell of shells) {
-        const base = NodePath.basename(shell.workspaceRoot).trim();
-        if (base && base !== "." && base !== "/") next.push(base);
+      const shellsRes = yield* store.listShells().pipe(Effect.result);
+      if (shellsRes._tag === "Success") {
+        const next: string[] = [];
+        for (const shell of shellsRes.success) {
+          const base = NodePath.basename(shell.workspaceRoot).trim();
+          if (base && base !== "." && base !== "/") next.push(base);
+        }
+        basenames = next;
+        projectRepoBasenamesCache.set(store, { atMs: nowMs, basenames });
+      } else {
+        basenames = cached?.basenames ?? [];
       }
-      basenames = next;
-      projectRepoBasenamesCache.set(store, { atMs: nowMs, basenames });
     }
     for (const base of basenames) {
       const lower = base.toLowerCase();
@@ -106,7 +116,8 @@ export const handleGuardRoute = Effect.fn("DevtoolsGuardRoutes.handle")(function
   helpers: GuardRouteHelpers,
 ) {
   if (method === "GET" && subPath === "/guards/grants") {
-    const grants = yield* Effect.promise(() => broker.listActiveGrants());
+    const force = isRefreshRequest(url);
+    const grants = yield* Effect.promise(() => broker.listActiveGrants({ force }));
     return helpers.jsonResponse({
       listening: broker.listening,
       grants,
@@ -151,15 +162,17 @@ export const handleGuardRoute = Effect.fn("DevtoolsGuardRoutes.handle")(function
 
   if (method === "GET" && subPath === "/guards/audit") {
     const limit = Number(url.searchParams.get("limit") ?? "50");
+    const force = isRefreshRequest(url);
     const { entries, stats } = yield* Effect.promise(() =>
-      broker.readCombinedAuditWithStats(Number.isFinite(limit) ? limit : 50),
+      broker.readCombinedAuditWithStats(Number.isFinite(limit) ? limit : 50, undefined, { force }),
     );
     return helpers.jsonResponse({ entries, stats });
   }
 
   if (method === "GET" && subPath === "/guards/exceptions") {
-    const raw = broker.readExceptions();
-    const { knownRepos, playbookRepos } = yield* collectKnownRepos(raw.entries, broker);
+    const force = isRefreshRequest(url);
+    const raw = broker.readExceptions({ force });
+    const { knownRepos, playbookRepos } = yield* collectKnownRepos(raw.entries, broker, force);
     return helpers.jsonResponse({
       ...raw,
       waivers: normalizeExceptions(raw),

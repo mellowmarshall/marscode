@@ -87,6 +87,7 @@ function UsageReviewsPanelInner({
 
     const okByEnv = new Map<EnvironmentId, ReviewStatsPayload>();
     let firstError: string | null = null;
+    let failedReachableCount = 0;
     let remaining = candidates.length;
     const peerTimers: Array<ReturnType<typeof setTimeout>> = [];
 
@@ -113,20 +114,35 @@ function UsageReviewsPanelInner({
               .filter((item): item is ReviewStatsPayload => item !== undefined),
           );
           if (merged) {
-            writeUsageReviewsCache(cacheKey, merged);
             setStatsState({ key: cacheKey, data: merged });
             setErrorState({ key: cacheKey, message: null });
           }
-        } else if (firstError === null && revRes.error) {
-          firstError = revRes.error;
+        } else {
+          if (revRes.status !== 404) {
+            failedReachableCount += 1;
+          }
+          if (firstError === null && revRes.error) {
+            firstError = revRes.error;
+          }
         }
 
         remaining -= 1;
         if (remaining === 0) {
           setLoadedRequestKey(requestKey);
-          if (okByEnv.size === 0 && !cached) {
-            setStatsState({ key: cacheKey, data: null });
+          if (okByEnv.size === 0) {
+            if (!cached) {
+              setStatsState({ key: cacheKey, data: null });
+            }
             setErrorState({ key: cacheKey, message: firstError ?? "" });
+          } else if (failedReachableCount === 0) {
+            const finalMerged = mergeReviewStatsPayloads(
+              candidates
+                .map((id) => okByEnv.get(id))
+                .filter((item): item is ReviewStatsPayload => item !== undefined),
+            );
+            if (finalMerged) {
+              writeUsageReviewsCache(cacheKey, finalMerged);
+            }
           }
         }
       });

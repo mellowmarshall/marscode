@@ -1,5 +1,6 @@
 // oxlint-disable effecttsgo/global-date -- Review Stats' server cache over @t3tools/playbook's stored records and live T3 review threads.
 import {
+  clearReviewStatsDiskCaches,
   collectReviewRecords,
   appendReviewStatRecord,
   defaultPlaybookStateDir,
@@ -172,6 +173,9 @@ export function loadReviewRecordsCached(
     now - cachedReviewSnapshot.loadedAtMs < REVIEW_RECORDS_CACHE_TTL_MS
   ) {
     return cachedReviewSnapshot.records;
+  }
+  if (options?.forceRefresh) {
+    clearReviewStatsDiskCaches();
   }
   const records = loadReviewRecords(resolved, lookup, options?.delegatedReviews);
   cachedReviewSnapshot = {

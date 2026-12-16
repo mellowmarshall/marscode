@@ -8,7 +8,6 @@ import type { GuardGrantEventRecord } from "../persistence/GuardGrants.ts";
 
 const MAX_AUDIT_READ_BYTES = 256 * 1024;
 const AUDIT_TAIL_CACHE_MAX_ENTRIES = 24;
-const AUDIT_TAIL_CACHE_MIN_BYTES = 4_096;
 const AUDIT_TAIL_CACHE_SETTLE_MS = 1_000;
 
 interface CachedAuditTail {
@@ -48,7 +47,7 @@ export function readRegularFileRange(
   filePath: string,
   maxBytes: number,
   mode: "head" | "tail",
-): { readonly text: string; readonly truncated: boolean } | null {
+): { readonly text: string; readonly truncated: boolean; readonly stat: NodeFS.Stats } | null {
   let fd: number | null = null;
   try {
     const flags = NodeFS.constants.O_RDONLY | (NodeFS.constants.O_NOFOLLOW ?? 0);
@@ -60,7 +59,7 @@ export function readRegularFileRange(
     }
     const truncated = stat.size > maxBytes;
     const size = Math.min(stat.size, maxBytes);
-    if (size === 0) return { text: "", truncated: false };
+    if (size === 0) return { text: "", truncated: false, stat };
     const start = mode === "tail" ? Math.max(0, stat.size - size) : 0;
     const buf = Buffer.alloc(size);
     let offset = 0;
@@ -69,7 +68,7 @@ export function readRegularFileRange(
       if (n <= 0) break;
       offset += n;
     }
-    return { text: buf.subarray(0, offset).toString("utf8"), truncated };
+    return { text: buf.subarray(0, offset).toString("utf8"), truncated, stat };
   } catch {
     return null;
   } finally {
@@ -83,6 +82,17 @@ export function readRegularFileRange(
   }
 }
 
+function isFileStatSettled(st: NodeFS.Stats, nowMs: number): boolean {
+  return (
+    Math.abs(nowMs - st.mtimeMs) >= AUDIT_TAIL_CACHE_SETTLE_MS &&
+    Math.abs(nowMs - st.ctimeMs) >= AUDIT_TAIL_CACHE_SETTLE_MS
+  );
+}
+
+function fileStatSignature(st: NodeFS.Stats): string {
+  return `${st.dev}:${st.ino}:${st.size}:${st.mtimeMs}:${st.ctimeMs}`;
+}
+
 function readAuditJsonlTail(
   logPath: string,
   limit: number,
@@ -91,32 +101,31 @@ function readAuditJsonlTail(
     readonly defaultEventType: string;
     readonly forceEventType: boolean;
   },
+  force = false,
 ): ReadonlyArray<Record<string, unknown>> {
   const cappedLimit = Math.max(1, Math.min(200, Math.floor(limit)));
   const tagKey = tag
     ? `${tag.source}:${tag.defaultEventType}:${tag.forceEventType ? 1 : 0}`
     : "raw";
   const cacheKey = `${logPath}\0${cappedLimit}\0${tagKey}`;
-  let cacheSig: string | null = null;
-  try {
-    const st = NodeFS.lstatSync(logPath);
-    if (!st.isFile() || st.isSymbolicLink()) {
+  if (!force) {
+    try {
+      const st = NodeFS.lstatSync(logPath);
+      if (!st.isFile() || st.isSymbolicLink()) {
+        auditTailCache.delete(cacheKey);
+        return [];
+      }
+      if (isFileStatSettled(st, Date.now())) {
+        const sig = fileStatSignature(st);
+        const cached = auditTailCache.get(cacheKey);
+        if (cached && cached.signature === sig) {
+          return cached.entries;
+        }
+      }
+    } catch {
       auditTailCache.delete(cacheKey);
       return [];
     }
-    if (
-      st.size >= AUDIT_TAIL_CACHE_MIN_BYTES ||
-      Math.abs(Date.now() - st.mtimeMs) >= AUDIT_TAIL_CACHE_SETTLE_MS
-    ) {
-      cacheSig = `${st.dev}:${st.ino}:${st.size}:${st.mtimeMs}:${st.ctimeMs}`;
-      const cached = auditTailCache.get(cacheKey);
-      if (cached && cached.signature === cacheSig) {
-        return cached.entries;
-      }
-    }
-  } catch {
-    auditTailCache.delete(cacheKey);
-    return [];
   }
 
   const result = readRegularFileRange(logPath, MAX_AUDIT_READ_BYTES, "tail");
@@ -178,12 +187,17 @@ function readAuditJsonlTail(
       ? { unparsed: true, source: tag.source, eventType: tag.defaultEventType }
       : { unparsed: true };
   });
-  if (cacheSig !== null) {
+  if (isFileStatSettled(result.stat, Date.now())) {
     if (auditTailCache.size >= AUDIT_TAIL_CACHE_MAX_ENTRIES && !auditTailCache.has(cacheKey)) {
       const oldest = auditTailCache.keys().next().value;
       if (oldest !== undefined) auditTailCache.delete(oldest);
     }
-    auditTailCache.set(cacheKey, { signature: cacheSig, entries: parsedEntries });
+    auditTailCache.set(cacheKey, {
+      signature: fileStatSignature(result.stat),
+      entries: parsedEntries,
+    });
+  } else {
+    auditTailCache.delete(cacheKey);
   }
   return parsedEntries;
 }
@@ -198,12 +212,18 @@ export function readLegacyAuditTail(
 function readRefusalsAuditTail(
   logPath: string,
   limit = 50,
+  force = false,
 ): ReadonlyArray<Record<string, unknown>> {
-  return readAuditJsonlTail(logPath, limit, {
-    source: "refusals",
-    defaultEventType: "refusal",
-    forceEventType: true,
-  });
+  return readAuditJsonlTail(
+    logPath,
+    limit,
+    {
+      source: "refusals",
+      defaultEventType: "refusal",
+      forceEventType: true,
+    },
+    force,
+  );
 }
 
 function entryTimestampKey(entry: Readonly<Record<string, unknown>>): {
@@ -220,14 +240,20 @@ export function mergeAuditSources(
   overridesPath: string,
   dbEvents: ReadonlyArray<GuardGrantEventRecord>,
   sourceLimit: number,
+  force = false,
 ): ReadonlyArray<Record<string, unknown>> {
-  const legacy = readAuditJsonlTail(overridesPath, sourceLimit, {
-    source: "overrides",
-    defaultEventType: "override",
-    forceEventType: false,
-  });
+  const legacy = readAuditJsonlTail(
+    overridesPath,
+    sourceLimit,
+    {
+      source: "overrides",
+      defaultEventType: "override",
+      forceEventType: false,
+    },
+    force,
+  );
   const refusalsPath = NodePath.join(NodePath.dirname(overridesPath), "refusals.jsonl");
-  const refusals = readRefusalsAuditTail(refusalsPath, sourceLimit);
+  const refusals = readRefusalsAuditTail(refusalsPath, sourceLimit, force);
   const normalizedDb: Array<Record<string, unknown>> = dbEvents.map((ev) => ({
     ts: ev.ts,
     eventType: ev.eventType,

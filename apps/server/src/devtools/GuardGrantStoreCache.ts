@@ -48,12 +48,17 @@ export class GuardGrantStoreCache {
 
   async getOrLoadBundles(
     load: (nowMs: number) => Promise<ReadonlyArray<ActiveGuardBundleGrant>>,
+    options?: { readonly force?: boolean | undefined },
   ): Promise<ReadonlyArray<ActiveGuardBundleGrant>> {
     const nowMs = Date.now();
-    if (this.bundles && nowMs < this.bundles.expiresAtMs) {
-      return this.bundles.grants;
+    if (options?.force) {
+      this.invalidateBundles();
+    } else {
+      if (this.bundles && nowMs < this.bundles.expiresAtMs) {
+        return this.bundles.grants;
+      }
+      if (this.bundlesInFlight) return this.bundlesInFlight;
     }
-    if (this.bundlesInFlight) return this.bundlesInFlight;
     const gen = this.bundlesGen;
     const promise = load(nowMs)
       .then((grants) => {
@@ -78,19 +83,28 @@ export class GuardGrantStoreCache {
   async getOrLoadEvents(
     limit: number,
     load: (limit: number) => Promise<ReadonlyArray<GuardGrantEventRecord>>,
+    options?: { readonly force?: boolean | undefined },
   ): Promise<ReadonlyArray<GuardGrantEventRecord>> {
     const nowMs = Date.now();
-    if (this.events && nowMs < this.events.expiresAtMs && this.events.limit >= limit) {
-      return this.events.events.slice(0, limit);
-    }
-    if (this.eventsInFlight && this.eventsInFlight.limit >= limit) {
-      return (await this.eventsInFlight.promise).slice(0, limit);
+    if (options?.force) {
+      this.invalidateEvents();
+    } else {
+      if (this.events && nowMs < this.events.expiresAtMs && this.events.limit >= limit) {
+        return this.events.events.slice(0, limit);
+      }
+      if (this.eventsInFlight && this.eventsInFlight.limit >= limit) {
+        return (await this.eventsInFlight.promise).slice(0, limit);
+      }
     }
     const gen = this.eventsGen;
     const promise = load(limit)
       .then((events) => {
-        if (this.eventsGen === gen) {
-          this.events = { expiresAtMs: Date.now() + EVENTS_CACHE_TTL_MS, limit, events };
+        const doneMs = Date.now();
+        if (
+          this.eventsGen === gen &&
+          (this.events === null || doneMs >= this.events.expiresAtMs || limit >= this.events.limit)
+        ) {
+          this.events = { expiresAtMs: doneMs + EVENTS_CACHE_TTL_MS, limit, events };
         }
         return events;
       })

@@ -22,14 +22,17 @@ export interface GuardAuditCacheSnapshot {
   readonly entries: ReadonlyArray<GuardAuditEntry>;
   readonly stats: GuardAuditStats;
   readonly fetchedAtMs: number;
-  readonly nonce: number;
+  readonly nonce: string;
 }
 
 const auditSnapshots = new Map<EnvironmentId, GuardAuditCacheSnapshot>();
+const auditReqSeq = new Map<EnvironmentId, number>();
 const auditInFlight = new Map<
   EnvironmentId,
   {
-    readonly nonce: number;
+    readonly nonce: string;
+    readonly forced: boolean;
+    readonly seq: number;
     readonly promise: Promise<{
       readonly ok: boolean;
       readonly snapshot: GuardAuditCacheSnapshot | null;
@@ -42,8 +45,29 @@ const auditListeners = new Map<EnvironmentId, Set<(snap: GuardAuditCacheSnapshot
 const exceptionsCache = new Map<EnvironmentId, GuardExceptionsPayload>();
 const modalRollupCache = new Map<string, SecurityModalRollupPayload>();
 
+function nextAuditSeq(environmentId: EnvironmentId): number {
+  const next = (auditReqSeq.get(environmentId) ?? 0) + 1;
+  auditReqSeq.set(environmentId, next);
+  return next;
+}
+
 export function readGuardAuditCache(environmentId: EnvironmentId): GuardAuditCacheSnapshot | null {
   return auditSnapshots.get(environmentId) ?? null;
+}
+
+export function invalidateGuardAuditCache(
+  environmentId: EnvironmentId,
+  options?: { readonly refetch?: boolean },
+): void {
+  nextAuditSeq(environmentId);
+  auditSnapshots.delete(environmentId);
+  auditInFlight.delete(environmentId);
+  if (options?.refetch) {
+    const listeners = auditListeners.get(environmentId);
+    if (listeners && listeners.size > 0) {
+      void loadGuardAuditShared(environmentId, { force: true });
+    }
+  }
 }
 
 export function subscribeGuardAuditCache(
@@ -73,13 +97,13 @@ function notifyAuditListeners(
 
 export function loadGuardAuditShared(
   environmentId: EnvironmentId,
-  options: { readonly nonce?: number; readonly force?: boolean } = {},
+  options: { readonly nonce?: string | number; readonly force?: boolean } = {},
 ): Promise<{
   readonly ok: boolean;
   readonly snapshot: GuardAuditCacheSnapshot | null;
   readonly error?: string;
 }> {
-  const nonce = options.nonce ?? 0;
+  const nonce = String(options.nonce ?? 0);
   const force = options.force === true;
   const cached = auditSnapshots.get(environmentId);
   if (
@@ -91,11 +115,13 @@ export function loadGuardAuditShared(
     return Promise.resolve({ ok: true, snapshot: cached });
   }
   const existing = auditInFlight.get(environmentId);
-  if (!force && existing && existing.nonce === nonce) {
+  if (existing && existing.nonce === nonce && (!force || existing.forced)) {
     return existing.promise;
   }
 
-  const query = nonce > 0 ? { limit: "200", _r: String(nonce) } : { limit: "200" };
+  const seq = nextAuditSeq(environmentId);
+  const isBypass = force || (nonce !== "0" && nonce !== "0:0");
+  const query = isBypass ? { limit: "200", _r: String(seq) } : { limit: "200" };
   const promise = fetchDevtoolsJson<GuardAuditPayload>(environmentId, "/guards/audit", {
     query,
   })
@@ -109,9 +135,12 @@ export function loadGuardAuditShared(
           fetchedAtMs: Date.now(),
           nonce,
         };
-        auditSnapshots.set(environmentId, snapshot);
-        notifyAuditListeners(environmentId, snapshot);
-        return { ok: true, snapshot };
+        if (auditReqSeq.get(environmentId) === seq) {
+          auditSnapshots.set(environmentId, snapshot);
+          notifyAuditListeners(environmentId, snapshot);
+          return { ok: true, snapshot };
+        }
+        return { ok: true, snapshot: auditSnapshots.get(environmentId) ?? snapshot };
       }
       return {
         ok: false,
@@ -130,7 +159,7 @@ export function loadGuardAuditShared(
       }
     });
 
-  auditInFlight.set(environmentId, { nonce, promise });
+  auditInFlight.set(environmentId, { nonce, forced: force, seq, promise });
   return promise;
 }
 
@@ -183,6 +212,7 @@ export function useGuardAuditSummary(
     });
     void loadGuardAuditShared(environmentId, {
       nonce: refreshNonce,
+      force: refreshNonce > 0,
     }).then((res) => {
       if (active && res.ok && res.snapshot) {
         setState({ envId: environmentId, stats: res.snapshot.stats });
@@ -203,6 +233,7 @@ export function useGuardAuditSummary(
 
 export function _resetGuardAuditCachesForTests(): void {
   auditSnapshots.clear();
+  auditReqSeq.clear();
   auditInFlight.clear();
   exceptionsCache.clear();
   modalRollupCache.clear();

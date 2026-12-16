@@ -52,33 +52,49 @@ function exceptionsCandidates(
   ];
 }
 
-export function readExceptionsFile(exceptionsPathsOverride?: ReadonlyArray<string>): {
+function isExceptionsStatSettled(st: NodeFS.Stats, nowMs: number): boolean {
+  return (
+    Math.abs(nowMs - st.mtimeMs) >= EXCEPTIONS_CACHE_SETTLE_MS &&
+    Math.abs(nowMs - st.ctimeMs) >= EXCEPTIONS_CACHE_SETTLE_MS
+  );
+}
+
+function exceptionsStatSignature(st: NodeFS.Stats): string {
+  return `${st.dev}:${st.ino}:${st.size}:${st.mtimeMs}:${st.ctimeMs}`;
+}
+
+export function readExceptionsFile(
+  exceptionsPathsOverride?: ReadonlyArray<string>,
+  options?: { readonly force?: boolean | undefined },
+): {
   readonly path: string | null;
   readonly entries: unknown;
 } {
+  const force = options?.force === true;
   for (const candidate of exceptionsCandidates(exceptionsPathsOverride)) {
-    let cacheSig: string | null = null;
-    try {
-      const st = NodeFS.lstatSync(candidate);
-      if (
-        !st.isFile() ||
-        st.isSymbolicLink() ||
-        st.size === 0 ||
-        st.size > MAX_EXCEPTIONS_READ_BYTES
-      ) {
+    if (!force) {
+      try {
+        const st = NodeFS.lstatSync(candidate);
+        if (
+          !st.isFile() ||
+          st.isSymbolicLink() ||
+          st.size === 0 ||
+          st.size > MAX_EXCEPTIONS_READ_BYTES
+        ) {
+          exceptionsFileCache.delete(candidate);
+          continue;
+        }
+        if (isExceptionsStatSettled(st, Date.now())) {
+          const sig = exceptionsStatSignature(st);
+          const cached = exceptionsFileCache.get(candidate);
+          if (cached && cached.signature === sig) {
+            return { path: candidate, entries: cached.entries };
+          }
+        }
+      } catch {
         exceptionsFileCache.delete(candidate);
         continue;
       }
-      if (Math.abs(Date.now() - st.mtimeMs) >= EXCEPTIONS_CACHE_SETTLE_MS) {
-        cacheSig = `${st.dev}:${st.ino}:${st.size}:${st.mtimeMs}:${st.ctimeMs}`;
-        const cached = exceptionsFileCache.get(candidate);
-        if (cached && cached.signature === cacheSig) {
-          return { path: candidate, entries: cached.entries };
-        }
-      }
-    } catch {
-      exceptionsFileCache.delete(candidate);
-      continue;
     }
     const res = readRegularFileRange(candidate, MAX_EXCEPTIONS_READ_BYTES, "head");
     if (!res || !res.text.trim()) {
@@ -87,7 +103,7 @@ export function readExceptionsFile(exceptionsPathsOverride?: ReadonlyArray<strin
     }
     try {
       const parsed = JSON.parse(res.text) as unknown;
-      if (cacheSig !== null) {
+      if (isExceptionsStatSettled(res.stat, Date.now())) {
         if (
           exceptionsFileCache.size >= EXCEPTIONS_CACHE_MAX_ENTRIES &&
           !exceptionsFileCache.has(candidate)
@@ -95,7 +111,12 @@ export function readExceptionsFile(exceptionsPathsOverride?: ReadonlyArray<strin
           const oldest = exceptionsFileCache.keys().next().value;
           if (oldest !== undefined) exceptionsFileCache.delete(oldest);
         }
-        exceptionsFileCache.set(candidate, { signature: cacheSig, entries: parsed });
+        exceptionsFileCache.set(candidate, {
+          signature: exceptionsStatSignature(res.stat),
+          entries: parsed,
+        });
+      } else {
+        exceptionsFileCache.delete(candidate);
       }
       return { path: candidate, entries: parsed };
     } catch {

@@ -35,6 +35,7 @@ import {
 } from "./devtoolsStore";
 import { ensureCapabilities, useSharedCapabilities } from "./devtoolsStreams";
 import { FleetIcon } from "./FleetIcon";
+import { invalidateGuardAuditCache } from "./guardAuditCache";
 
 const LazyFleetConsoleView = lazy(() => import("./FleetConsoleView"));
 
@@ -199,6 +200,7 @@ function SingleEnvGrantsSync({ environmentId }: { readonly environmentId: Enviro
             const ev = JSON.parse(raw) as GuardBrokerEvent;
             if (ev.type === "grants_changed") {
               setActiveGrantsForEnv(environmentId, ev.grants);
+              invalidateGuardAuditCache(environmentId, { refetch: true });
             } else if (ev.type === "snapshot" && ev.grants !== undefined) {
               setActiveGrantsForEnv(environmentId, ev.grants);
             }

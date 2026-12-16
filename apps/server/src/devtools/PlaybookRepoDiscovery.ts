@@ -102,9 +102,10 @@ export function discoverPlaybookRepos(roots?: PlaybookDiscoveryRoots): ReadonlyA
 export function readCachedPlaybookRepos(
   nowMs: number,
   roots?: PlaybookDiscoveryRoots,
+  force = false,
 ): ReadonlyArray<string> {
   if (roots) return discoverPlaybookRepos(roots);
-  if (cachedDefault && nowMs - cachedDefault.atMs < PLAYBOOK_DISCOVERY_TTL_MS) {
+  if (!force && cachedDefault && nowMs - cachedDefault.atMs < PLAYBOOK_DISCOVERY_TTL_MS) {
     return cachedDefault.repos;
   }
   const repos = discoverPlaybookRepos();

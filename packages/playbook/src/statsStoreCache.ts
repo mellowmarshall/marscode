@@ -7,16 +7,23 @@ import type { ReviewStatRecord } from "./statsTypes.ts";
 
 const DIR_CACHE_SETTLE_MS = 60_000;
 const SHIP_JOB_EMPTY_SETTLE_MS = 24 * 3_600_000;
-const JSONL_CACHE_MIN_BYTES = 4_096;
 const JSONL_CACHE_SETTLE_MS = 1_000;
+const TAIL_ANCHOR_BYTES = 64;
 
 interface RepoChallengeDirCache {
+  readonly dev: number;
   readonly ino: number;
   readonly mtimeMs: number;
+  readonly ctimeMs: number;
   readonly records: ReadonlyArray<ReviewStatRecord>;
 }
 
 const repoChallengeDirCache = new Map<string, RepoChallengeDirCache>();
+
+export interface ShipJobReadResult {
+  readonly record: ReviewStatRecord | null;
+  readonly terminal: boolean;
+}
 
 interface ShipJobEntryCache {
   readonly mtimeMs: number;
@@ -25,22 +32,163 @@ interface ShipJobEntryCache {
 }
 
 interface ShipJobsRootCache {
+  readonly dev: number;
   readonly ino: number;
   readonly mtimeMs: number;
+  readonly ctimeMs: number;
   readonly jobNames: ReadonlyArray<string>;
   readonly jobs: Map<string, ShipJobEntryCache>;
 }
 
 const shipJobsRootCache = new Map<string, ShipJobsRootCache>();
 
-interface JsonlCacheEntry {
+export interface IncrementalJsonlCacheEntry<T> {
+  readonly dev: number;
   readonly ino: number;
-  readonly mtimeMs: number;
   readonly size: number;
-  readonly records: ReadonlyArray<ReviewStatRecord>;
+  readonly mtimeMs: number;
+  readonly ctimeMs: number;
+  readonly completeOffset: number;
+  readonly tailAnchor: Buffer;
+  readonly completeRecords: ReadonlyArray<T>;
+  readonly records: ReadonlyArray<T>;
 }
 
-const jsonlCache = new Map<string, JsonlCacheEntry>();
+const jsonlCache = new Map<string, IncrementalJsonlCacheEntry<ReviewStatRecord>>();
+
+export function isStatSettled(st: NodeFS.Stats, nowMs: number, settleMs: number): boolean {
+  return Math.abs(nowMs - st.mtimeMs) >= settleMs && Math.abs(nowMs - st.ctimeMs) >= settleMs;
+}
+
+function readExactRange(fd: number, start: number, length: number): Buffer {
+  if (length <= 0) return Buffer.alloc(0);
+  const buf = Buffer.alloc(length);
+  let offset = 0;
+  while (offset < length) {
+    const n = NodeFS.readSync(fd, buf, offset, length - offset, start + offset);
+    if (n <= 0) break;
+    offset += n;
+  }
+  return offset === length ? buf : buf.subarray(0, offset);
+}
+
+function verifyTailAnchor(fd: number, completeOffset: number, anchor: Buffer): boolean {
+  if (anchor.length === 0 || completeOffset < anchor.length) return false;
+  const actual = readExactRange(fd, completeOffset - anchor.length, anchor.length);
+  return actual.length === anchor.length && actual.equals(anchor);
+}
+
+export function readIncrementalJsonlCached<T>(
+  cache: Map<string, IncrementalJsonlCacheEntry<T>>,
+  path: string,
+  parse: (text: string) => ReadonlyArray<T>,
+): ReadonlyArray<T> {
+  const nowMs = Date.now();
+  const prev = cache.get(path);
+  try {
+    const st = NodeFS.statSync(path);
+    if (
+      prev &&
+      isStatSettled(st, nowMs, JSONL_CACHE_SETTLE_MS) &&
+      prev.dev === st.dev &&
+      prev.ino === st.ino &&
+      prev.size === st.size &&
+      prev.mtimeMs === st.mtimeMs &&
+      prev.ctimeMs === st.ctimeMs
+    ) {
+      return prev.records;
+    }
+  } catch {
+    cache.delete(path);
+    return [];
+  }
+
+  let fd: number | null = null;
+  try {
+    fd = NodeFS.openSync(path, "r");
+    const openedStat = NodeFS.fstatSync(fd);
+    if (!openedStat.isFile()) {
+      cache.delete(path);
+      return [];
+    }
+    const canTail =
+      prev !== undefined &&
+      prev.completeOffset > 0 &&
+      prev.dev === openedStat.dev &&
+      prev.ino === openedStat.ino &&
+      openedStat.size > prev.completeOffset &&
+      verifyTailAnchor(fd, prev.completeOffset, prev.tailAnchor);
+
+    const from = canTail ? prev.completeOffset : 0;
+    const chunk = readExactRange(fd, from, openedStat.size - from);
+    const lastNl = chunk.lastIndexOf(0x0a);
+    const completeLen = lastNl >= 0 ? lastNl + 1 : 0;
+    const addedComplete =
+      completeLen > 0 ? parse(chunk.subarray(0, completeLen).toString("utf8")) : [];
+    const trailing =
+      completeLen < chunk.length ? parse(chunk.subarray(completeLen).toString("utf8")) : [];
+
+    let nextCompleteOffset: number;
+    let nextCompleteRecords: ReadonlyArray<T>;
+    let nextTailAnchor: Buffer;
+    if (canTail && prev) {
+      nextCompleteOffset = prev.completeOffset + completeLen;
+      nextCompleteRecords =
+        addedComplete.length > 0
+          ? [...prev.completeRecords, ...addedComplete]
+          : prev.completeRecords;
+      if (completeLen >= TAIL_ANCHOR_BYTES) {
+        nextTailAnchor = Buffer.from(chunk.subarray(completeLen - TAIL_ANCHOR_BYTES, completeLen));
+      } else if (completeLen > 0) {
+        const merged = Buffer.concat([prev.tailAnchor, chunk.subarray(0, completeLen)]);
+        nextTailAnchor = Buffer.from(
+          merged.subarray(Math.max(0, merged.length - TAIL_ANCHOR_BYTES)),
+        );
+      } else {
+        nextTailAnchor = prev.tailAnchor;
+      }
+    } else {
+      nextCompleteOffset = completeLen;
+      nextCompleteRecords = addedComplete;
+      nextTailAnchor =
+        completeLen > 0
+          ? Buffer.from(chunk.subarray(Math.max(0, completeLen - TAIL_ANCHOR_BYTES), completeLen))
+          : Buffer.alloc(0);
+    }
+
+    const records =
+      trailing.length > 0 ? [...nextCompleteRecords, ...trailing] : nextCompleteRecords;
+    cache.set(path, {
+      dev: openedStat.dev,
+      ino: openedStat.ino,
+      size: openedStat.size,
+      mtimeMs: openedStat.mtimeMs,
+      ctimeMs: openedStat.ctimeMs,
+      completeOffset: nextCompleteOffset,
+      tailAnchor: nextTailAnchor,
+      completeRecords: nextCompleteRecords,
+      records,
+    });
+    return records;
+  } catch {
+    cache.delete(path);
+    return [];
+  } finally {
+    if (fd !== null) {
+      try {
+        NodeFS.closeSync(fd);
+      } catch {
+        // ignore close failure
+      }
+    }
+  }
+}
+
+export function clearStatsStoreCacheMaps(): void {
+  repoChallengeDirCache.clear();
+  shipJobsRootCache.clear();
+  jsonlCache.clear();
+}
 
 export function listDirEntries(dir: string): ReadonlyArray<NodeFS.Dirent> {
   try {
@@ -70,9 +218,11 @@ export function readRepoChallengeRecordsCached(
   const cached = repoChallengeDirCache.get(repoPath);
   if (
     cached &&
+    cached.dev === st.dev &&
     cached.ino === st.ino &&
     cached.mtimeMs === st.mtimeMs &&
-    nowMs - st.mtimeMs >= DIR_CACHE_SETTLE_MS
+    cached.ctimeMs === st.ctimeMs &&
+    isStatSettled(st, nowMs, DIR_CACHE_SETTLE_MS)
   ) {
     return cached.records;
   }
@@ -82,8 +232,14 @@ export function readRepoChallengeRecordsCached(
     const rec = readChallengeFile(NodePath.join(repoPath, file.name), repoName, file.name);
     if (rec) records.push(rec);
   }
-  if (nowMs - st.mtimeMs >= DIR_CACHE_SETTLE_MS) {
-    repoChallengeDirCache.set(repoPath, { ino: st.ino, mtimeMs: st.mtimeMs, records });
+  if (isStatSettled(st, nowMs, DIR_CACHE_SETTLE_MS)) {
+    repoChallengeDirCache.set(repoPath, {
+      dev: st.dev,
+      ino: st.ino,
+      mtimeMs: st.mtimeMs,
+      ctimeMs: st.ctimeMs,
+      records,
+    });
   } else {
     repoChallengeDirCache.delete(repoPath);
   }
@@ -93,7 +249,7 @@ export function readRepoChallengeRecordsCached(
 export function readShipJobsDirRecordsCached(
   shipJobsDir: string,
   nowMs: number,
-  readShipJob: (jobDir: string, jobId: string) => ReviewStatRecord | null,
+  readShipJob: (jobDir: string, jobId: string) => ShipJobReadResult,
 ): ReadonlyArray<ReviewStatRecord> {
   let rootSt: NodeFS.Stats;
   try {
@@ -105,9 +261,11 @@ export function readShipJobsDirRecordsCached(
   const prev = shipJobsRootCache.get(shipJobsDir);
   const rootUnchanged =
     prev !== undefined &&
+    prev.dev === rootSt.dev &&
     prev.ino === rootSt.ino &&
     prev.mtimeMs === rootSt.mtimeMs &&
-    nowMs - rootSt.mtimeMs >= DIR_CACHE_SETTLE_MS;
+    prev.ctimeMs === rootSt.ctimeMs &&
+    isStatSettled(rootSt, nowMs, DIR_CACHE_SETTLE_MS);
 
   const jobNames = rootUnchanged
     ? prev.jobNames
@@ -132,20 +290,20 @@ export function readShipJobsDirRecordsCached(
     } catch {
       continue;
     }
-    const rec =
-      cached && cached.mtimeMs === dirSt.mtimeMs && nowMs - dirSt.mtimeMs >= DIR_CACHE_SETTLE_MS
-        ? cached.record
-        : readShipJob(jobDir, jobName);
+    const { record: rec, terminal } = readShipJob(jobDir, jobName);
+    const dirAgeMs = nowMs - dirSt.mtimeMs;
     const settled =
-      nowMs - dirSt.mtimeMs >= DIR_CACHE_SETTLE_MS &&
-      (rec !== null || nowMs - dirSt.mtimeMs >= SHIP_JOB_EMPTY_SETTLE_MS);
+      dirAgeMs >= DIR_CACHE_SETTLE_MS &&
+      ((rec !== null && terminal) || (rec === null && dirAgeMs >= SHIP_JOB_EMPTY_SETTLE_MS));
     nextJobs.set(jobName, { mtimeMs: dirSt.mtimeMs, record: rec, settled });
     if (rec) out.push(rec);
   }
 
   shipJobsRootCache.set(shipJobsDir, {
+    dev: rootSt.dev,
     ino: rootSt.ino,
     mtimeMs: rootSt.mtimeMs,
+    ctimeMs: rootSt.ctimeMs,
     jobNames,
     jobs: nextJobs,
   });
@@ -153,49 +311,5 @@ export function readShipJobsDirRecordsCached(
 }
 
 export function readReviewStatsJsonlCached(path: string): ReadonlyArray<ReviewStatRecord> {
-  let st: NodeFS.Stats;
-  try {
-    st = NodeFS.statSync(path);
-  } catch {
-    jsonlCache.delete(path);
-    return [];
-  }
-  const canCache =
-    st.size >= JSONL_CACHE_MIN_BYTES || Math.abs(Date.now() - st.mtimeMs) >= JSONL_CACHE_SETTLE_MS;
-  const prev = jsonlCache.get(path);
-  if (
-    canCache &&
-    prev &&
-    prev.ino === st.ino &&
-    prev.size === st.size &&
-    prev.mtimeMs === st.mtimeMs
-  ) {
-    return prev.records;
-  }
-  const incremental = canCache && prev && prev.ino === st.ino && st.size > prev.size;
-  const from = incremental ? prev.size : 0;
-  let parsed: ReadonlyArray<ReviewStatRecord>;
-  try {
-    if (from > 0) {
-      const fd = NodeFS.openSync(path, "r");
-      try {
-        const buf = Buffer.alloc(st.size - from);
-        NodeFS.readSync(fd, buf, 0, buf.length, from);
-        parsed = parseJsonlRecords(buf.toString("utf8"));
-      } finally {
-        NodeFS.closeSync(fd);
-      }
-    } else {
-      parsed = parseJsonlRecords(NodeFS.readFileSync(path, "utf8"));
-    }
-  } catch {
-    return prev?.records ?? [];
-  }
-  const records = incremental && prev ? [...prev.records, ...parsed] : parsed;
-  if (canCache) {
-    jsonlCache.set(path, { ino: st.ino, mtimeMs: st.mtimeMs, size: st.size, records });
-  } else {
-    jsonlCache.delete(path);
-  }
-  return records;
+  return readIncrementalJsonlCached(jsonlCache, path, parseJsonlRecords);
 }

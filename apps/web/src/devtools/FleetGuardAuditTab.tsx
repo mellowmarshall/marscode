@@ -71,7 +71,11 @@ export function FleetGuardAuditTab({
   const [loadedKey, setLoadedKey] = useState<string | null>(() =>
     cachedForEnv ? `${environmentId}:0:${refreshNonce}` : null,
   );
-  const [error, setError] = useState<string | null>(null);
+  const [errorForEnv, setErrorForEnv] = useState<{
+    readonly envId: EnvironmentId;
+    readonly message: string;
+  } | null>(null);
+  const error = errorForEnv && errorForEnv.envId === environmentId ? errorForEnv.message : null;
   const [filter, setFilter] = useState<AuditFilterKind>("all");
   const [query, setQuery] = useState("");
   const [reloadTick, setReloadTick] = useState(0);
@@ -81,12 +85,16 @@ export function FleetGuardAuditTab({
   );
   const visibleLimit = pageState.key === pageKey ? pageState.limit : AUDIT_PAGE_SIZE;
   const lastReloadTickRef = useRef(0);
+  const lastRefreshNonceRef = useRef(refreshNonce);
+  const pendingManualFeedbackRef = useRef(false);
   const onStatsLoadedRef = useRef(onStatsLoaded);
+  const onFeedbackRef = useRef(onFeedback);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps latest stats callback ref without retriggering audit fetch
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps latest stats and feedback callback refs without retriggering audit fetch
   useEffect(() => {
     onStatsLoadedRef.current = onStatsLoaded;
-  }, [onStatsLoaded]);
+    onFeedbackRef.current = onFeedback;
+  }, [onStatsLoaded, onFeedback]);
 
   const requestKey = `${environmentId}:${reloadTick}:${refreshNonce}`;
   const entries =
@@ -105,27 +113,38 @@ export function FleetGuardAuditTab({
     const unsubscribe = subscribeGuardAuditCache(environmentId, (snap) => {
       if (!active) return;
       setStateForEnv({ envId: environmentId, entries: snap.entries, stats: snap.stats });
-      setError(null);
+      setErrorForEnv(null);
       onStatsLoadedRef.current?.(snap.stats);
     });
     const isManualTabRefresh = reloadTick !== lastReloadTickRef.current;
+    const isGlobalRefresh = refreshNonce !== lastRefreshNonceRef.current;
     lastReloadTickRef.current = reloadTick;
-    const bump = reloadTick + refreshNonce;
+    lastRefreshNonceRef.current = refreshNonce;
+    const nonceKey = reloadTick === 0 ? String(refreshNonce) : `${refreshNonce}:${reloadTick}`;
     void loadGuardAuditShared(environmentId, {
-      nonce: bump,
-      force: isManualTabRefresh,
+      nonce: nonceKey,
+      force: isManualTabRefresh || isGlobalRefresh,
     }).then((res) => {
       if (!active) return;
+      const emitManualFeedback = pendingManualFeedbackRef.current;
+      pendingManualFeedbackRef.current = false;
       if (res.ok && res.snapshot) {
         setStateForEnv({
           envId: environmentId,
           entries: res.snapshot.entries,
           stats: res.snapshot.stats,
         });
-        setError(null);
+        setErrorForEnv(null);
         onStatsLoadedRef.current?.(res.snapshot.stats);
+        if (emitManualFeedback) {
+          onFeedbackRef.current?.({ tone: "ok", text: gt`Guard audit refreshed` });
+        }
       } else if (!res.ok) {
-        setError(res.error ?? m(msg("Failed to load guard audit log")));
+        const message = res.error ?? m(msg("Failed to load guard audit log"));
+        setErrorForEnv({ envId: environmentId, message });
+        if (emitManualFeedback) {
+          onFeedbackRef.current?.({ tone: "error", text: message });
+        }
       }
       setLoadedKey(requestKey);
     });
@@ -133,7 +152,7 @@ export function FleetGuardAuditTab({
       active = false;
       unsubscribe();
     };
-  }, [environmentId, reloadTick, refreshNonce, requestKey]);
+  }, [environmentId, reloadTick, refreshNonce, requestKey, gt]);
 
   const effectiveStats = stats ?? EMPTY_AUDIT_STATS;
   const activeGrantsCount = liveActiveGrantCount ?? effectiveStats.activeGrants;
@@ -149,8 +168,8 @@ export function FleetGuardAuditTab({
   const rowOccurrences = new Map<string, number>();
 
   const handleRefresh = () => {
+    pendingManualFeedbackRef.current = true;
     setReloadTick((n) => n + 1);
-    onFeedback?.({ tone: "ok", text: gt`Guard audit refreshed` });
   };
 
   return (
@@ -254,14 +273,16 @@ export function FleetGuardAuditTab({
         </div>
       </div>
 
-      {error && entries.length === 0 ? (
+      {error ? (
         <DevtoolsStateBanner
           compact
-          status="error"
+          status={entries.length > 0 ? "degraded" : "error"}
           title={error}
           onRetry={() => setReloadTick((n) => n + 1)}
         />
-      ) : loading && entries.length === 0 ? (
+      ) : null}
+
+      {error && entries.length === 0 ? null : loading && entries.length === 0 ? (
         <DevtoolsStateBanner
           compact
           status="connecting"

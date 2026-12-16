@@ -24,7 +24,11 @@ import {
   setActiveGrantsForEnv,
   useDevtoolsSelector,
 } from "./devtoolsStore";
-import { readGuardExceptionsCache, writeGuardExceptionsCache } from "./guardAuditCache";
+import {
+  invalidateGuardAuditCache,
+  readGuardExceptionsCache,
+  writeGuardExceptionsCache,
+} from "./guardAuditCache";
 import type { GuardExceptionsPayload } from "./guardAuditTypes";
 import {
   formatGrantBriefSummary,
@@ -50,17 +54,24 @@ function SecuritySectionSkeleton() {
 
 const EMPTY_GRANTS: ReadonlyArray<UnifiedActiveGrant> = [];
 
-async function fetchSecurityData(envId: EnvironmentId, includeExceptions: boolean) {
+async function fetchSecurityData(
+  envId: EnvironmentId,
+  includeExceptions: boolean,
+  refreshToken?: number,
+) {
+  const query = refreshToken !== undefined ? { _r: String(refreshToken) } : undefined;
+  const reqOpts = query ? { query } : undefined;
   const [grantsRes, excRes, deployAutoRes] = await Promise.all([
     fetchDevtoolsJson<{ readonly grants?: ReadonlyArray<UnifiedActiveGrant> }>(
       envId,
       "/guards/grants",
+      reqOpts,
     ),
     includeExceptions
-      ? fetchDevtoolsJson<GuardExceptionsPayload>(envId, "/guards/exceptions")
+      ? fetchDevtoolsJson<GuardExceptionsPayload>(envId, "/guards/exceptions", reqOpts)
       : Promise.resolve(null),
     includeExceptions
-      ? fetchDevtoolsJson<DeployAutoPayload>(envId, "/guards/deploy-auto")
+      ? fetchDevtoolsJson<DeployAutoPayload>(envId, "/guards/deploy-auto", reqOpts)
       : Promise.resolve(null),
   ]);
   return { grantsRes, excRes, deployAutoRes };
@@ -108,8 +119,9 @@ function SecuritySettingsPanelInner({
   const refreshAll = (envId: EnvironmentId) => {
     const excSeq = ++exceptionsSeqRef.current;
     const autoSeq = ++deployAutoSeqRef.current;
+    invalidateGuardAuditCache(envId, { refetch: true });
     setLoading(true);
-    void fetchSecurityData(envId, !hostGuardsDisabled)
+    void fetchSecurityData(envId, !hostGuardsDisabled, excSeq)
       .then(({ grantsRes, excRes, deployAutoRes }) => {
         if (grantsRes?.ok && Array.isArray(grantsRes.data?.grants)) {
           setActiveGrantsForEnv(envId, grantsRes.data.grants);
