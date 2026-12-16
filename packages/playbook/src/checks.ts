@@ -168,16 +168,17 @@ export async function runCheck(options: CheckOptions): Promise<CheckReport> {
         },
       ),
     );
-  } else if (baseData) {
+  } else {
+    const effectiveBase: DeclarationData = baseData ?? { contracts: {} };
     const ratchet = declarationRatchet(
       head,
-      baseData,
+      effectiveBase,
       (rel) => readWorktreeFile(root, rel),
       (rel) => showFile(root, base.sha!, rel),
       (rel) => trackedFileScope(root, rel),
     );
     const issues = await judgeIssueBacked(root, ratchet.issueBacked, options);
-    reported = reportedCommandChanges(head, baseData);
+    reported = reportedCommandChanges(head, effectiveBase);
     const accepted =
       issues.accepted.length > 0
         ? `; ${issues.accepted.length} size exception(s) with an open issue (§1.3): ${issues.accepted.join(", ")}`

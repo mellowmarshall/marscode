@@ -150,6 +150,15 @@ export function secretAuthorizedDecl(
   return { ...decl, ciSecrets, ciDoppler };
 }
 
+/** The base-floor declaration for CI services: base's services remain the floor until merged. */
+export function serviceAuthorizedDecl(
+  decl: ShipDeclaration,
+  baseDecl: ShipDeclaration | null | undefined,
+): ShipDeclaration {
+  if (baseDecl === undefined) return decl;
+  return baseDecl ?? { ...decl, ciServices: [], ciEnv: "" };
+}
+
 /** Declared CI secrets this worker holds in its own environment; the rest are said, never invented. */
 export function declaredSecrets(
   decl: ShipDeclaration,

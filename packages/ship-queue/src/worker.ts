@@ -243,7 +243,13 @@ export async function runJob(
 }
 
 function isJobHoldIdle(deps: ShipQueueDeps, job: JobRecord): boolean {
-  if (job.waiting_for === "deploy" && job.worker && deps.isProcessAlive(job.worker)) return true;
+  if (
+    (job.waiting_for === "deploy" || job.deploy_active === true) &&
+    job.worker &&
+    deps.isProcessAlive(job.worker)
+  ) {
+    return true;
+  }
   return isChallengeHoldIdle(deps, job) || isActionHoldIdle(deps, job);
 }
 
@@ -327,12 +333,14 @@ export function dispatchRepoDrains(
     const ended: string[] = [];
     const blocked: string[] = [];
     let lockHeld = true;
+    let task: Promise<void>;
     const releaseLock = () => {
       if (!lockHeld) return;
       lockHeld = false;
       releaseRepoLock(deps.root, repo, deps.self);
+      if (activeRepos.get(repo) === task) activeRepos.delete(repo);
     };
-    const task = drainRepo(deps, repo, ended, blocked, hooks.onEnded, releaseLock)
+    task = drainRepo(deps, repo, ended, blocked, hooks.onEnded, releaseLock)
       .catch((err) => {
         hooks.onError?.(err);
       })
@@ -342,7 +350,7 @@ export function dispatchRepoDrains(
         } catch (err) {
           hooks.onError?.(err);
         } finally {
-          activeRepos.delete(repo);
+          if (activeRepos.get(repo) === task) activeRepos.delete(repo);
         }
       });
     activeRepos.set(repo, task);

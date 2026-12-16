@@ -14,6 +14,7 @@ import { failureStageSummary } from "./failureSummary.ts";
 import { recordJobCiPass, reuseJobCiPass } from "./jobCiReuse.ts";
 import { jobPassRecord, jobPassReuse } from "./jobPassRecords.ts";
 import { checkoutIsPinned, git, gitOut, passKey } from "./gitQueries.ts";
+import { composeCiBody } from "./passCiBody.ts";
 import { proofObservations } from "./proofObservations.ts";
 import { planPrePush, prePushStep } from "./prePushCi.ts";
 import type { RemotePassProof } from "./remotePassProof.ts";
@@ -250,6 +251,23 @@ export async function runDeclaredSteps(
     } else if (waiting) {
       timings.push(...(job.steps ?? []));
     }
+    const rawBodyPath = jobBodyPath(deps.root, job.id);
+    let ciBodyFile = rawBodyPath;
+    if (NodeFS.existsSync(rawBodyPath)) {
+      const composed = await composeCiBody(
+        { run: deps.run, env: process.env },
+        {
+          body: NodeFS.readFileSync(rawBodyPath, "utf8"),
+          worktree: job.worktree,
+          base: rebase.onto,
+          tip: rebase.head,
+        },
+      );
+      if (composed !== null) {
+        ciBodyFile = NodePath.join(jobDir(deps.root, job.id), "ci-body.md");
+        NodeFS.writeFileSync(ciBodyFile, composed, "utf8");
+      }
+    }
     const stepOutputs = new Map<string, string>();
     let remoteProof: RemotePassProof | undefined;
     let ranRemote = false;
@@ -268,6 +286,7 @@ export async function runDeclaredSteps(
         remoteAllowed,
         timings,
         appendOutput,
+        bodyFile: ciBodyFile,
       });
       if (ci.kind === "pass") {
         for (const [name, out] of ci.outputs) stepOutputs.set(name, out);
@@ -292,7 +311,7 @@ export async function runDeclaredSteps(
       stage: "ci" as const,
       onto: rebase.onto,
       rev: rebase.head,
-      bodyFile: jobBodyPath(deps.root, job.id),
+      bodyFile: ciBodyFile,
     };
     const usesPassRecord = decl.passStages.includes("ci");
     const outputFile = ciOutputPath(deps.root, job.id);

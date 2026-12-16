@@ -3,7 +3,7 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
-import { loadCiHostsManifest } from "./ciHosts.ts";
+import { hostsCommandManifestOverride, loadCiHostsManifest } from "./ciHosts.ts";
 import type { SubcommandIo } from "./cliSubcommands.ts";
 import { assessLive, writeLiveReport } from "./fleetLiveAssess.ts";
 import {
@@ -85,7 +85,7 @@ export function newestProvisionLog(root: string): string {
 /** This host's name in the CI hosts manifest (the entry with no ssh alias), else its hostname. */
 function localHostName(io: SubcommandIo): string {
   const loaded = loadCiHostsManifest({
-    overridePath: io.env.SHIP_QUEUE_CI_HOSTS?.trim() || undefined,
+    overridePath: hostsCommandManifestOverride(io.env),
     env: io.env,
   });
   const local = loaded.manifest?.hosts.find((h) => !h.ssh);

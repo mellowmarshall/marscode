@@ -350,10 +350,14 @@ describe("remote pass-record proof and reuse", () => {
   it("jobPassRecord stores a proven remote pass under the remote host and refuses unproven/dirty/moved runs", async () => {
     const fx = mkRemotePassFixture();
     const prevManifestEnv = process.env.SHIP_QUEUE_CI_HOSTS;
+    const prevGuardTestEnv = process.env.HOST_GUARDS_TEST;
     process.env.SHIP_QUEUE_CI_HOSTS = fx.manifest;
+    process.env.HOST_GUARDS_TEST = "1";
     cleanups.push(() => {
       if (prevManifestEnv === undefined) delete process.env.SHIP_QUEUE_CI_HOSTS;
       else process.env.SHIP_QUEUE_CI_HOSTS = prevManifestEnv;
+      if (prevGuardTestEnv === undefined) delete process.env.HOST_GUARDS_TEST;
+      else process.env.HOST_GUARDS_TEST = prevGuardTestEnv;
     });
 
     const baseRef = {

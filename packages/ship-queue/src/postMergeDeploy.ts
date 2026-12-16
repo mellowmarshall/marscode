@@ -203,9 +203,7 @@ export async function runPostMergeDeploy(input: {
         job.id,
         `DEPLOY_APPROVAL job=${job.id} repo=${repoKey} sha=${baseSha.slice(0, 12)}`,
       );
-      let markedWaiting = false;
       const waitTimer = setTimeout(() => {
-        markedWaiting = true;
         updateJob(deps.root, job.id, { waiting_for: "deploy", worker: deps.self });
         input.onBeforeInteractiveDeploy?.();
       }, DEPLOY_WAIT_STATE_DELAY_MS);
@@ -222,9 +220,6 @@ export async function runPostMergeDeploy(input: {
           });
         } finally {
           clearTimeout(waitTimer);
-          if (markedWaiting || readJob(deps.root, job.id)?.waiting_for === "deploy") {
-            updateJob(deps.root, job.id, { waiting_for: undefined });
-          }
         }
         if (!reply.ok || !reply.env || !reply.approval) {
           const skippedByOwner = reply.skipped === true || reply.denied === true;
@@ -291,7 +286,11 @@ export async function runPostMergeDeploy(input: {
           cwd: job.primary,
         };
 
-        updateJob(deps.root, job.id, { worker: deps.self });
+        updateJob(deps.root, job.id, {
+          waiting_for: undefined,
+          deploy_active: true,
+          worker: deps.self,
+        });
         input.onBeforeInteractiveDeploy?.();
         const res = await executeRepoDeploy({
           root: deps.root,
@@ -354,8 +353,9 @@ export async function runPostMergeDeploy(input: {
       `DEPLOY_EXIT=1 sha=${baseSha.slice(0, 12)} error=${markerValue(message)}`,
     );
   } finally {
-    if (readJob(deps.root, job.id)?.waiting_for === "deploy") {
-      updateJob(deps.root, job.id, { waiting_for: undefined });
+    const current = readJob(deps.root, job.id);
+    if (current?.waiting_for === "deploy" || current?.deploy_active) {
+      updateJob(deps.root, job.id, { waiting_for: undefined, deploy_active: undefined });
     }
   }
 }

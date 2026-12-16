@@ -8,9 +8,10 @@ import { afterEach, describe, expect, it } from "vite-plus/test";
 import { runShipQueueCli } from "./cli.ts";
 import { readJob, registerWatcher } from "./jobStore.ts";
 import { nodeProcessRunner } from "./nodeProcess.ts";
-import { currentProcessIdentity } from "./processIdentity.ts";
+import { currentProcessIdentity, isProcessAlive } from "./processIdentity.ts";
 import { submitJob } from "./submit.ts";
 import type { ShipForge, ShipQueueDeps } from "./types.ts";
+import { dispatchRepoDrains } from "./worker.ts";
 
 const SELF = currentProcessIdentity();
 const cleanups: Array<() => void> = [];
@@ -247,5 +248,125 @@ describe("ship-queue worker cross-repo concurrency", () => {
     expect(readJob(root, a2.id)?.state).toBe("done");
     expect(completedOrder).toEqual([b1.id, a1.id, a2.id]);
     expect(out.some((l) => l.includes(`ended job=${b1.id}`))).toBe(true);
+  });
+
+  it("unblocks sibling PRs on the same repo when a merged job hands off its lock for post-merge deploy", async () => {
+    const dir = makeTempDir("sq-deploy-handoff-");
+    const root = NodePath.join(dir, "queue");
+    NodeFS.mkdirSync(root, { recursive: true });
+
+    const repo = makeRepoFixture(dir, "acme-fixture/deploy-repo");
+    NodeFS.mkdirSync(NodePath.join(repo.primary, "scripts"), { recursive: true });
+    NodeFS.writeFileSync(
+      NodePath.join(repo.primary, ".tree-guard.conf"),
+      "ship_repo=deploy-repo\nship_deploy=scripts/deploy.sh\n",
+    );
+    NodeFS.writeFileSync(
+      NodePath.join(repo.primary, "scripts", "deploy.sh"),
+      "#!/usr/bin/env bash\nexit 0\n",
+      { mode: 0o755 },
+    );
+    git(repo.primary, ["add", ".tree-guard.conf", "scripts/deploy.sh"]);
+    git(repo.primary, ["commit", "-m", "declare ship_deploy"]);
+    git(repo.primary, ["push", "-q", "origin", "HEAD:refs/heads/main"]);
+
+    const wt1 = repo.makeBranchWorktree("feat/1-first", "one.txt", "1\n");
+    const wt2 = repo.makeBranchWorktree("feat/2-second", "two.txt", "2\n");
+
+    let markJob1Waiting!: () => void;
+    const job1Waiting = new Promise<void>((resolve) => {
+      markJob1Waiting = resolve;
+    });
+    let releaseJob1Prompt!: () => void;
+    const job1PromptGate = new Promise<void>((resolve) => {
+      releaseJob1Prompt = resolve;
+    });
+    let j1Id = "";
+    let job1ApprovalCalls = 0;
+
+    let seconds = 0;
+    const baseMs = Date.UTC(2026, 0, 1);
+    const deps: ShipQueueDeps = {
+      root,
+      run: nodeProcessRunner,
+      forge: makeMultiRepoForge(new Map([[repo.slug, repo]])),
+      guard: {
+        inspect: () => undefined,
+        check: async () => ({ ok: true }),
+      },
+      secretScan: async () => [],
+      hygieneScan: async () => ({ kind: "skip", log: "skip" }),
+      commentHygieneScan: async () => ({ ok: true }),
+      clock: { now: () => new Date(baseMs + seconds++ * 1000).toISOString() },
+      isProcessAlive,
+      self: SELF,
+      watcherWaitMs: 60_000,
+      requestDeployApproval: async ({ jobId }) => {
+        if (jobId === j1Id) {
+          job1ApprovalCalls += 1;
+          markJob1Waiting();
+          await job1PromptGate;
+        }
+        return { ok: false, skipped: true };
+      },
+    };
+
+    const j1 = await submitJob(deps, {
+      worktree: wt1,
+      branch: "feat/1-first",
+      title: "feat: first",
+      body: "Closes #10\n",
+      identity: {},
+    });
+    if (!j1.ok) throw new Error(`submit j1 failed: ${j1.reason}`);
+    j1Id = j1.id;
+    const j2 = await submitJob(deps, {
+      worktree: wt2,
+      branch: "feat/2-second",
+      title: "feat: second",
+      body: "Closes #11\n",
+      identity: {},
+    });
+    if (!j2.ok) throw new Error(`submit j2 failed: ${j2.reason}`);
+    registerWatcher(root, j1.id, SELF);
+    registerWatcher(root, j2.id, SELF);
+
+    const activeRepos = new Map<string, Promise<void>>();
+    let markJ1Done!: () => void;
+    const j1Done = new Promise<void>((resolve) => {
+      markJ1Done = resolve;
+    });
+    let markJ2Done!: () => void;
+    const j2Done = new Promise<void>((resolve) => {
+      markJ2Done = resolve;
+    });
+    const ended: string[] = [];
+    const onEnded = (id: string) => {
+      ended.push(id);
+      if (id === j1.id) markJ1Done();
+      if (id === j2.id) markJ2Done();
+    };
+
+    expect(dispatchRepoDrains(deps, activeRepos, { onEnded })).toBe(1);
+
+    await job1Waiting;
+    await expect
+      .poll(() => ({
+        waitingFor: readJob(root, j1.id)?.waiting_for,
+        active: activeRepos.has(repo.slug),
+      }))
+      .toEqual({ waitingFor: "deploy", active: false });
+
+    // Next dispatch tick must immediately start sibling job 2 without re-picking job 1.
+    expect(dispatchRepoDrains(deps, activeRepos, { onEnded })).toBe(1);
+
+    await j2Done;
+    expect(readJob(root, j2.id)?.state).toBe("done");
+    expect(job1ApprovalCalls).toBe(1);
+
+    releaseJob1Prompt();
+    await j1Done;
+    expect(readJob(root, j1.id)?.state).toBe("done");
+    expect(ended).toEqual([j2.id, j1.id]);
   });
 });
