@@ -225,8 +225,9 @@ current_stable() { # FINGERPRINT WORK
   status=$(gpg --homedir "$w/gnupg" --batch --no-autostart --status-fd 1 --verify "$w/Release.gpg" "$w/Release" 2>/dev/null) ||
     die "the repository's Release has no good signature of the trusted key; nothing installed"
   # gpg exits 0 for a signature by an expired or a revoked key too, and says so only in its status lines.
-  ! grep -qE '^\[GNUPG:\] (EXPKEYSIG|REVKEYSIG|EXPSIG|BADSIG|ERRSIG) ' <<<"$status" && grep -q '^\[GNUPG:\] GOODSIG ' <<<"$status" ||
+  if grep -qE '^\[GNUPG:\] (EXPKEYSIG|REVKEYSIG|EXPSIG|BADSIG|ERRSIG) ' <<<"$status" || ! grep -q '^\[GNUPG:\] GOODSIG ' <<<"$status"; then
     die "the repository's Release is signed by an expired or revoked key, or its signature is not good; nothing installed"
+  fi
   # VALIDSIG's last field is the primary key of the key that signed: the trusted one, whatever else the key file holds.
   grep -qE "^\[GNUPG:\] VALIDSIG .* $fpr\$" <<<"$status" || die "the repository's Release is not signed under the trusted key $fpr; nothing installed"
   want=$(awk -v list="main/binary-$deb_arch/Packages" '/^SHA256:/ { s = 1; next } /^[^ ]/ { s = 0 } s && $3 == list { print $1 }' "$w/Release")

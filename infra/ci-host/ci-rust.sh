@@ -81,7 +81,9 @@ if [ -z "$have" ] || older "$have" "$rv"; then
   # rustup-init saved "minimal" as the profile: the host's own comes back.
   [ -z "$profile" ] || rustup set profile "$profile"
   now=$(rustup --version 2>/dev/null | sed -n '1s/^rustup \([0-9][0-9.]*\).*/\1/p') || now=""
-  [ -n "$now" ] && ! older "$now" "$rv" || die "rustup is ${now:-missing} on PATH after rustup-init $rv ($(command -v rustup || echo none)); the toolchain was not installed"
+  if [ -z "$now" ] || older "$now" "$rv"; then
+    die "rustup is ${now:-missing} on PATH after rustup-init $rv ($(command -v rustup || echo none)); the toolchain was not installed"
+  fi
 fi
 
 set --
