@@ -1,4 +1,5 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Native host reaper: in-process scan snapshots, sweeps, Cargo and Docker steps.
+import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 
@@ -14,6 +15,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as ServerConfig from "../../config.ts";
 import * as Scheduler from "../../scheduling/Scheduler.ts";
 import * as ServerSettings from "../../serverSettings.ts";
+import * as ReaperPolicy from "../ReaperPolicy.ts";
 import * as ReaperPolicyStore from "../ReaperPolicyStore.ts";
 import { makeGitTracksFiles } from "../ReaperRulePathChecks.ts";
 import * as StorageManifest from "../StorageManifest.ts";
@@ -99,9 +101,22 @@ const make = Effect.gen(function* () {
   const log = (message: string) => void runFork(Effect.logInfo(`[reaper] ${message}`));
   let cachedStatus: { readonly atMs: number; readonly value: ReaperStatus } | null = null;
   let inFlightStatus: Promise<ReaperStatus> | null = null;
+  let statusGen = 0;
+  let lastScanPolicySig = "";
+
+  const currentPolicySig = (): string => {
+    try {
+      const st = NodeFS.statSync(ReaperPolicy.defaultReaperPolicyPath(), { throwIfNoEntry: false });
+      return st ? `${st.dev}:${st.ino}:${st.size}:${st.mtimeMs}:${st.ctimeMs}` : "missing";
+    } catch {
+      return "unreadable";
+    }
+  };
 
   const invalidateStatusCache = () => {
+    statusGen += 1;
     cachedStatus = null;
+    inFlightStatus = null;
   };
 
   const context = Effect.gen(function* () {
@@ -118,12 +133,14 @@ const make = Effect.gen(function* () {
 
   const refreshScan = Effect.gen(function* () {
     const ctx = yield* context;
+    const policySig = currentPolicySig();
     const policy = ReaperPolicyStore.readReaperPolicySync(ctx.historyRoots);
     const scan = yield* Effect.promise(() =>
       collectHostScan({ platform, host, scannedAt: ctx.iso, manifest: ctx.manifest, policy }),
     );
     yield* Ref.set(latest, scan);
     yield* Ref.set(lastScanAt, ctx.nowMs);
+    lastScanPolicySig = policySig;
     invalidateStatusCache();
     return scan;
   });
@@ -292,9 +309,12 @@ const make = Effect.gen(function* () {
     readonly nowMs: number;
   }): Promise<ReaperStatus> => {
     if (inFlightStatus !== null) return inFlightStatus;
+    const gen = statusGen;
     const promise = computeStatus(ctx)
       .then((value) => {
-        cachedStatus = { atMs: ctx.nowMs, value };
+        if (statusGen === gen) {
+          cachedStatus = { atMs: ctx.nowMs, value };
+        }
         return value;
       })
       .finally(() => {
@@ -306,11 +326,7 @@ const make = Effect.gen(function* () {
 
   const status = Effect.gen(function* () {
     const nowMs = yield* Clock.currentTimeMillis;
-    if (cachedStatus !== null) {
-      if (nowMs - cachedStatus.atMs >= STATUS_CACHE_TTL_MS && inFlightStatus === null) {
-        const ctx = yield* context;
-        void refreshStatusInFlight(ctx).catch(() => undefined);
-      }
+    if (cachedStatus !== null && nowMs - cachedStatus.atMs < STATUS_CACHE_TTL_MS) {
       return cachedStatus.value;
     }
     const ctx = yield* context;
@@ -393,8 +409,21 @@ const make = Effect.gen(function* () {
   const run = Effect.fn("ReaperService.run")(function* (options: { readonly cargoOnly: boolean }) {
     if (!supported) return unsupportedCargo as ReaperRunSummary | ReaperCargoResult;
     return yield* exclusive<ReaperRunSummary | ReaperCargoResult>(
-      options.cargoOnly ? cargo(false) : fullPass,
+      options.cargoOnly
+        ? Effect.gen(function* () {
+            const res = yield* cargo(false);
+            if (res.aborted_reason === null) yield* refreshScan;
+            return res;
+          })
+        : fullPass,
     );
+  });
+
+  const latestScan = Effect.gen(function* () {
+    const existing = yield* Ref.get(latest);
+    if (existing === null) return null;
+    if (currentPolicySig() !== lastScanPolicySig) return null;
+    return existing;
   });
 
   return ReaperService.of({
@@ -402,7 +431,7 @@ const make = Effect.gen(function* () {
     cargo: runCargo,
     run,
     refreshScan,
-    latestScan: Ref.get(latest),
+    latestScan,
   });
 });
 

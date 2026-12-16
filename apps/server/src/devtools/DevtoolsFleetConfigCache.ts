@@ -1,4 +1,8 @@
-// oxlint-disable effecttsgo/global-date -- In-memory cache and background startup warm-up for fleet DevTools host-config snapshots.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- In-memory cache and background startup warm-up for fleet DevTools host-config snapshots.
+import * as NodeFS from "node:fs";
+
+import { resolveCiHostsPath } from "@t3tools/ship-queue/ciHosts";
+
 import { defaultHostConfigPath, readDevtoolsHostConfig } from "./DevtoolsConfig.ts";
 import {
   readFleetConfigSnapshot,
@@ -10,8 +14,22 @@ const DEFAULT_CACHE_TTL_MS = 60_000;
 
 let cachedSnapshot: FleetConfigSnapshot | null = null;
 let cachedAtMs = 0;
+let cachedManifestSig = "";
 let inFlight: Promise<FleetConfigSnapshot> | null = null;
 let generation = 0;
+
+function readCiHostsSignature(overridePath?: string): string {
+  const manifestPath = overridePath?.trim() || resolveCiHostsPath();
+  if (!manifestPath) return "none";
+  try {
+    const st = NodeFS.statSync(manifestPath, { throwIfNoEntry: false });
+    return st
+      ? `${manifestPath}|${st.dev}:${st.ino}:${st.size}:${st.mtimeMs}:${st.ctimeMs}`
+      : `${manifestPath}|missing`;
+  } catch {
+    return `${manifestPath}|unreadable`;
+  }
+}
 
 function mergeFreshLocalConfig(
   snapshot: FleetConfigSnapshot,
@@ -19,6 +37,7 @@ function mergeFreshLocalConfig(
 ): FleetConfigSnapshot {
   const existingLocalPath = snapshot.hosts.find((entry) => entry.host.local)?.configPath;
   const localConfigPath = localConfigPathOverride ?? existingLocalPath ?? defaultHostConfigPath();
+  const localExists = NodeFS.existsSync(localConfigPath);
   const localConfig = readDevtoolsHostConfig(localConfigPath);
   const localJson = JSON.stringify(localConfig);
   return {
@@ -29,6 +48,7 @@ function mergeFreshLocalConfig(
         return {
           ...entry,
           reachable: true,
+          exists: localExists,
           inSyncWithLocal: true,
           configPath: localConfigPath,
           config: localConfig,
@@ -68,11 +88,13 @@ function startBackgroundRefresh(
 ): Promise<FleetConfigSnapshot> {
   if (inFlight) return inFlight;
   const startedGen = generation;
+  const manifestSig = readCiHostsSignature(options.ciHostsPath);
   const run = readFleetConfigSnapshot(options)
     .then((snapshot) => {
       if (generation === startedGen) {
         cachedSnapshot = snapshot;
         cachedAtMs = Date.now();
+        cachedManifestSig = manifestSig;
       }
       return snapshot;
     })
@@ -106,6 +128,18 @@ export async function getCachedFleetConfigSnapshot(
   } = {},
 ): Promise<FleetConfigSnapshot> {
   const maxAgeMs = input.maxAgeMs ?? DEFAULT_CACHE_TTL_MS;
+  const currentManifestSig = readCiHostsSignature(input.options?.ciHostsPath);
+  const manifestChanged = cachedSnapshot !== null && currentManifestSig !== cachedManifestSig;
+  if (manifestChanged) {
+    generation += 1;
+    cachedSnapshot = null;
+    cachedAtMs = 0;
+    inFlight = null;
+  }
+  if (input.refresh) {
+    generation += 1;
+    inFlight = null;
+  }
   if (!input.refresh && cachedSnapshot) {
     if (Date.now() - cachedAtMs < maxAgeMs) {
       return mergeFreshLocalConfig(cachedSnapshot, input.options?.localConfigPath);
@@ -127,6 +161,7 @@ export function invalidateFleetConfigCache(options?: { readonly rewarm?: boolean
   generation += 1;
   cachedSnapshot = null;
   cachedAtMs = 0;
+  cachedManifestSig = "";
   inFlight = null;
   if (options?.rewarm) {
     void startBackgroundRefresh().catch(() => undefined);
@@ -137,5 +172,6 @@ export function _resetFleetConfigCacheForTests(): void {
   generation += 1;
   cachedSnapshot = null;
   cachedAtMs = 0;
+  cachedManifestSig = "";
   inFlight = null;
 }

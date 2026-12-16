@@ -2452,6 +2452,40 @@ describe("DevtoolsHttp routes", () => {
       ctrl.abort();
       await reader.cancel();
 
+      // Guards topic also recovers across hostGuards disable -> re-enable on a shared mux stream.
+      const guardPluginListeners = new Set<(enabled: boolean) => void>();
+      const guardCtrl = new AbortController();
+      const guardStream = DevtoolsEventMux.createMultiplexedEventStream(guardCtrl.signal, {
+        topics: new Set(["guards"]),
+        broker,
+        jobRegistry: registry,
+        includeCmdline: false,
+        devdeckApiPath: "/api/events",
+        hostGuardsEnabled: true,
+        subscribeHostGuardsEnabled: (listener) => {
+          guardPluginListeners.add(listener);
+          return () => guardPluginListeners.delete(listener);
+        },
+      });
+      const guardReader = guardStream.getReader();
+      const readGuardEvent = async (): Promise<string> => {
+        while (true) {
+          const chunk = await guardReader.read();
+          if (chunk.done) return "";
+          const text = decoder.decode(chunk.value);
+          if (text.includes("event: guards:")) return text;
+        }
+      };
+      expect(await readGuardEvent()).toContain('"type":"snapshot"');
+      for (const listener of guardPluginListeners) listener(false);
+      expect(await readGuardEvent()).toContain("event: guards:unavailable");
+      for (const listener of guardPluginListeners) listener(true);
+      const recoveredGuard = await readGuardEvent();
+      expect(recoveredGuard).toContain("event: guards:event");
+      expect(recoveredGuard).toContain('"type":"snapshot"');
+      guardCtrl.abort();
+      await guardReader.cancel();
+
       // Read-only or peer-link sessions cannot subscribe to `/events?topics=grants`.
       for (const session of [
         {

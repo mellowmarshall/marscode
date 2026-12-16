@@ -41,30 +41,117 @@ export function defaultHostConfigPath(): string {
   return marscodeConfigPath("host-config.json", { homeDir: NodeOS.homedir() });
 }
 
+const HOST_CONFIG_SETTLE_MS = 1_000;
+
 const hostConfigReadCache = new Map<
   string,
-  { readonly mtimeMs: number; readonly size: number; readonly raw: Record<string, unknown> }
+  {
+    readonly dev: number;
+    readonly ino: number;
+    readonly ctimeMs: number;
+    readonly mtimeMs: number;
+    readonly size: number;
+    readonly raw: Record<string, unknown>;
+  }
 >();
 
 function readRawHostConfigObject(configPath: string): Record<string, unknown> {
   try {
     const stat = NodeFS.statSync(configPath);
+    const settled = Math.abs(Date.now() - stat.mtimeMs) >= HOST_CONFIG_SETTLE_MS;
     const cached = hostConfigReadCache.get(configPath);
-    if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+    if (
+      cached &&
+      settled &&
+      cached.dev === stat.dev &&
+      cached.ino === stat.ino &&
+      cached.ctimeMs === stat.ctimeMs &&
+      cached.mtimeMs === stat.mtimeMs &&
+      cached.size === stat.size
+    ) {
       return cached.raw;
     }
-    const raw = NodeFS.readFileSync(configPath, "utf8");
+    const fd = NodeFS.openSync(configPath, "r");
+    let raw: string;
+    let openedStat: NodeFS.Stats;
+    try {
+      openedStat = NodeFS.fstatSync(fd);
+      raw = NodeFS.readFileSync(fd, "utf8");
+    } finally {
+      NodeFS.closeSync(fd);
+    }
     const parsed = JSON.parse(raw);
     const obj =
       parsed && typeof parsed === "object" && !Array.isArray(parsed)
         ? (parsed as Record<string, unknown>)
         : {};
-    hostConfigReadCache.set(configPath, { mtimeMs: stat.mtimeMs, size: stat.size, raw: obj });
+    hostConfigReadCache.set(configPath, {
+      dev: openedStat.dev,
+      ino: openedStat.ino,
+      ctimeMs: openedStat.ctimeMs,
+      mtimeMs: openedStat.mtimeMs,
+      size: openedStat.size,
+      raw: obj,
+    });
     return obj;
   } catch {
     hostConfigReadCache.delete(configPath);
     return {};
   }
+}
+
+/** Watches the host-config directory so external/SSH writes update live runtime timeouts. */
+export function watchHostConfigFile(
+  onChanged: (config: DevtoolsHostConfig) => void,
+  configPath: string = defaultHostConfigPath(),
+): () => void {
+  const dir = NodePath.dirname(configPath);
+  const fileName = NodePath.basename(configPath);
+  let lastSig = "";
+  const readSig = () => {
+    try {
+      const st = NodeFS.statSync(configPath, { throwIfNoEntry: false });
+      return st ? `${st.dev}:${st.ino}:${st.size}:${st.mtimeMs}:${st.ctimeMs}` : "missing";
+    } catch {
+      return "unreadable";
+    }
+  };
+  lastSig = readSig();
+  let watcher: NodeFS.FSWatcher | null = null;
+  try {
+    if (NodeFS.existsSync(dir)) {
+      watcher = NodeFS.watch(dir, { persistent: false }, (_event, changed) => {
+        if (changed && String(changed) !== fileName) return;
+        const nextSig = readSig();
+        if (nextSig === lastSig) return;
+        lastSig = nextSig;
+        hostConfigReadCache.delete(configPath);
+        try {
+          onChanged(readDevtoolsHostConfig(configPath));
+        } catch {
+          // isolate watcher callback errors
+        }
+      });
+      watcher.on("error", () => {
+        try {
+          watcher?.close();
+        } catch {
+          // ignore
+        }
+        watcher = null;
+      });
+    }
+  } catch {
+    // ignore unwatched config dir
+  }
+  return () => {
+    try {
+      watcher?.close();
+    } catch {
+      // ignore
+    }
+    watcher = null;
+  };
 }
 
 export function readDevtoolsHostConfig(

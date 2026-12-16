@@ -54,15 +54,21 @@ interface CernoConfigFile {
 
 interface CacheEntry {
   readonly indexPath: string;
+  readonly defaultHost: string;
+  readonly dev: number;
   readonly ino: number;
   readonly mtimeMs: number;
+  readonly ctimeMs: number;
   readonly size: number;
   readonly offset: number;
+  readonly tailAnchor: Buffer;
   readonly records: ReadonlyArray<CernoFindingRecord>;
 }
 
 let cachedIndex: CacheEntry | null = null;
 const MAX_INDEX_LINES = 5_000;
+const TAIL_ANCHOR_BYTES = 64;
+const SETTLE_WINDOW_MS = 1_000;
 
 function expandTildePath(raw: string, homeDir: string = NodeOS.homedir()): string {
   const trimmed = raw.trim();
@@ -124,8 +130,8 @@ function parseIndexLine(line: string, defaultHost: string): CernoFindingRecord |
   }
 }
 
-function readByteRangeSync(filePath: string, offset: number, length: number): string {
-  if (length <= 0) return "";
+function readBytesAtSync(filePath: string, offset: number, length: number): Buffer {
+  if (length <= 0) return Buffer.alloc(0);
   const fd = NodeFS.openSync(filePath, "r");
   try {
     const buf = Buffer.alloc(length);
@@ -135,7 +141,7 @@ function readByteRangeSync(filePath: string, offset: number, length: number): st
       if (n <= 0) break;
       totalRead += n;
     }
-    return buf.subarray(0, totalRead).toString("utf8");
+    return buf.subarray(0, totalRead);
   } finally {
     NodeFS.closeSync(fd);
   }
@@ -149,54 +155,80 @@ function loadIndexRecordsCached(
   try {
     stat = NodeFS.statSync(indexPath);
   } catch {
+    cachedIndex = null;
     return [];
   }
+  const settled = Math.abs(Date.now() - stat.mtimeMs) >= SETTLE_WINDOW_MS;
   if (
     cachedIndex &&
+    settled &&
     cachedIndex.indexPath === indexPath &&
+    cachedIndex.defaultHost === defaultHost &&
+    cachedIndex.dev === stat.dev &&
     cachedIndex.ino === stat.ino &&
     cachedIndex.mtimeMs === stat.mtimeMs &&
+    cachedIndex.ctimeMs === stat.ctimeMs &&
     cachedIndex.size === stat.size
   ) {
     return cachedIndex.records;
   }
 
-  // Incremental tail read when the same inode only grew.
+  // Incremental tail read only when the same file grew and its pre-offset tail bytes still match.
   if (
     cachedIndex &&
     cachedIndex.indexPath === indexPath &&
+    cachedIndex.defaultHost === defaultHost &&
+    cachedIndex.dev === stat.dev &&
     cachedIndex.ino === stat.ino &&
+    cachedIndex.offset > 0 &&
     stat.size > cachedIndex.offset
   ) {
     try {
-      const appended = readByteRangeSync(
-        indexPath,
-        cachedIndex.offset,
-        stat.size - cachedIndex.offset,
-      );
-      const lastNewline = appended.lastIndexOf("\n");
-      if (lastNewline >= 0) {
-        const completeChunk = appended.slice(0, lastNewline + 1);
-        const consumedBytes = Buffer.byteLength(completeChunk, "utf8");
-        const added: CernoFindingRecord[] = [];
-        for (const line of completeChunk.split("\n")) {
-          const rec = parseIndexLine(line, defaultHost);
-          if (rec) added.push(rec);
-        }
-        const merged = [...added, ...cachedIndex.records];
-        merged.sort((a, b) =>
-          a.timestampUtc < b.timestampUtc ? 1 : a.timestampUtc > b.timestampUtc ? -1 : 0,
-        );
-        const capped = merged.length > MAX_INDEX_LINES ? merged.slice(0, MAX_INDEX_LINES) : merged;
-        cachedIndex = {
+      const anchorStart = Math.max(0, cachedIndex.offset - cachedIndex.tailAnchor.length);
+      const liveAnchor = readBytesAtSync(indexPath, anchorStart, cachedIndex.tailAnchor.length);
+      if (Buffer.compare(liveAnchor, cachedIndex.tailAnchor) === 0) {
+        const appendedBuf = readBytesAtSync(
           indexPath,
-          ino: stat.ino,
-          mtimeMs: stat.mtimeMs,
-          size: stat.size,
-          offset: cachedIndex.offset + consumedBytes,
-          records: capped,
-        };
-        return capped;
+          cachedIndex.offset,
+          stat.size - cachedIndex.offset,
+        );
+        const appended = appendedBuf.toString("utf8");
+        const lastNewline = appended.lastIndexOf("\n");
+        if (lastNewline >= 0) {
+          const completeChunk = appended.slice(0, lastNewline + 1);
+          const consumedBytes = Buffer.byteLength(completeChunk, "utf8");
+          const added: CernoFindingRecord[] = [];
+          for (const line of completeChunk.split("\n")) {
+            const rec = parseIndexLine(line, defaultHost);
+            if (rec) added.push(rec);
+          }
+          const merged = [...added, ...cachedIndex.records];
+          merged.sort((a, b) =>
+            a.timestampUtc < b.timestampUtc ? 1 : a.timestampUtc > b.timestampUtc ? -1 : 0,
+          );
+          const capped =
+            merged.length > MAX_INDEX_LINES ? merged.slice(0, MAX_INDEX_LINES) : merged;
+          const nextOffset = cachedIndex.offset + consumedBytes;
+          const nextAnchorStart = Math.max(0, nextOffset - TAIL_ANCHOR_BYTES);
+          const nextTailAnchor = readBytesAtSync(
+            indexPath,
+            nextAnchorStart,
+            nextOffset - nextAnchorStart,
+          );
+          cachedIndex = {
+            indexPath,
+            defaultHost,
+            dev: stat.dev,
+            ino: stat.ino,
+            mtimeMs: stat.mtimeMs,
+            ctimeMs: stat.ctimeMs,
+            size: stat.size,
+            offset: nextOffset,
+            tailAnchor: nextTailAnchor,
+            records: capped,
+          };
+          return capped;
+        }
       }
     } catch {
       // Fall through to full read on read error.
@@ -204,15 +236,23 @@ function loadIndexRecordsCached(
   }
 
   let rawBuf: Buffer;
+  let openedStat: NodeFS.Stats;
   try {
-    rawBuf = NodeFS.readFileSync(indexPath);
+    const fd = NodeFS.openSync(indexPath, "r");
+    try {
+      openedStat = NodeFS.fstatSync(fd);
+      rawBuf = NodeFS.readFileSync(fd);
+    } finally {
+      NodeFS.closeSync(fd);
+    }
   } catch {
+    cachedIndex = null;
     return [];
   }
   const text = rawBuf.toString("utf8");
   const lastNewline = text.lastIndexOf("\n");
   const completeText = lastNewline >= 0 ? text.slice(0, lastNewline + 1) : text;
-  const offset = lastNewline >= 0 ? Buffer.byteLength(completeText, "utf8") : rawBuf.byteLength;
+  const offset = lastNewline >= 0 ? Buffer.byteLength(completeText, "utf8") : 0;
   const lines = completeText.split("\n");
   const start = Math.max(0, lines.length - MAX_INDEX_LINES);
   const records: CernoFindingRecord[] = [];
@@ -223,12 +263,17 @@ function loadIndexRecordsCached(
   records.sort((a, b) =>
     a.timestampUtc < b.timestampUtc ? 1 : a.timestampUtc > b.timestampUtc ? -1 : 0,
   );
+  const anchorStart = Math.max(0, offset - TAIL_ANCHOR_BYTES);
   cachedIndex = {
     indexPath,
-    ino: stat.ino,
-    mtimeMs: stat.mtimeMs,
-    size: stat.size,
+    defaultHost,
+    dev: openedStat.dev,
+    ino: openedStat.ino,
+    mtimeMs: openedStat.mtimeMs,
+    ctimeMs: openedStat.ctimeMs,
+    size: openedStat.size,
     offset,
+    tailAnchor: rawBuf.subarray(anchorStart, offset),
     records,
   };
   return records;

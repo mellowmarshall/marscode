@@ -20,7 +20,7 @@ export const handleShipQueueRoute = Effect.fn("DevtoolsShipQueueRoutes.handle")(
   const { method, subPath } = input;
 
   if (method === "GET" && subPath === "/ship-queue/status") {
-    const res = yield* Effect.promise(() => getShipQueueStatus());
+    const res = yield* Effect.promise(() => getShipQueueStatus({ fresh: true }));
     return jsonResponse(res, res.ok ? 200 : 503);
   }
 

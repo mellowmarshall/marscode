@@ -1064,6 +1064,49 @@ describe("DevtoolsFleetConfigCache startup warmup and drift refresh", () => {
     expect(swrCalls).toBe(1);
     const swrUpdated = await getCachedFleetConfigSnapshot({ options: opts });
     expect(swrUpdated.hosts[1]?.config?.challenge_timeout_s).toBe(420);
+
+    // 7. `refresh: true` starts a new SSH call instead of reusing an older in-flight refresh,
+    // and editing `ci-hosts.json` invalidates the cached snapshot immediately.
+    const forcedRaceGate = Promise.withResolvers<void>();
+    let refreshSeq = 0;
+    const raceRunner: SshRunner = async () => {
+      const mySeq = ++refreshSeq;
+      if (mySeq === 1) await forcedRaceGate.promise;
+      return {
+        exitCode: 0,
+        stdout: JSON.stringify({ challenge_timeout_s: mySeq === 1 ? 500 : 550 }),
+        stderr: "",
+      };
+    };
+    const oldInFlight = getCachedFleetConfigSnapshot({
+      maxAgeMs: 0,
+      options: { ...opts, sshRunner: raceRunner },
+    });
+    const forcedFresh = await getCachedFleetConfigSnapshot({
+      refresh: true,
+      options: { ...opts, sshRunner: raceRunner },
+    });
+    expect(forcedFresh.hosts[1]?.config?.challenge_timeout_s).toBe(550);
+    forcedRaceGate.resolve();
+    await oldInFlight;
+    // The older in-flight resolution must not overwrite the newer forced snapshot.
+    const afterStaleResolves = await getCachedFleetConfigSnapshot({ options: opts });
+    expect(afterStaleResolves.hosts[1]?.config?.challenge_timeout_s).toBe(550);
+
+    // Editing ci-hosts.json removes remote host-b -> cache invalidates immediately.
+    NodeFS.writeFileSync(
+      ciHostsPath,
+      JSON.stringify({ schema: 1, hosts: [{ name: "host-a", ssh: null }] }),
+      "utf8",
+    );
+    const afterManifestEdit = await getCachedFleetConfigSnapshot({ options: opts });
+    expect(afterManifestEdit.hosts.map((h) => h.host.name)).toEqual(["host-a"]);
+
+    // Same-size edit to host-config.json within 1s settle window is read fresh.
+    NodeFS.writeFileSync(localCfgPath, JSON.stringify({ guards: { grant_ttl_s: 200 } }), "utf8");
+    expect(readDevtoolsHostConfig(localCfgPath).guards.grant_ttl_s).toBe(200);
+    NodeFS.writeFileSync(localCfgPath, JSON.stringify({ guards: { grant_ttl_s: 450 } }), "utf8");
+    expect(readDevtoolsHostConfig(localCfgPath).guards.grant_ttl_s).toBe(450);
   });
 
   it.effect(

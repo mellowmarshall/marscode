@@ -81,6 +81,7 @@ export function createMultiplexedEventStream(
   const innerCtrl = new AbortController();
   const readers: Array<ReadableStreamDefaultReader<Uint8Array>> = [];
   let unsubGuards: (() => void) | null = null;
+  let unsubGuardsPlugin: (() => void) | null = null;
   let unsubGrants: (() => void) | null = null;
   let unsubGrantsPlugin: (() => void) | null = null;
   let onHostGuardsAbortRef: (() => void) | null = null;
@@ -101,6 +102,11 @@ export function createMultiplexedEventStream(
     if (unsubGuards) {
       const fn = unsubGuards;
       unsubGuards = null;
+      fn();
+    }
+    if (unsubGuardsPlugin) {
+      const fn = unsubGuardsPlugin;
+      unsubGuardsPlugin = null;
       fn();
     }
     if (unsubGrants) {
@@ -199,47 +205,27 @@ export function createMultiplexedEventStream(
         if (options.topics.has("guards")) {
           // Subscribe first and buffer events until the initial snapshot is enqueued so snapshot is
           // strictly frame #1 and no events emitted during listActiveGrants() are lost.
-          let snapshotSent = false;
-          let guardsStopped = options.hostGuardsSignal?.aborted === true;
-          const buffered: Array<unknown> = [];
-          const stopGuardsTopic = () => {
-            if (guardsStopped) return;
-            guardsStopped = true;
-            if (unsubGuards) {
-              const fn = unsubGuards;
-              unsubGuards = null;
-              fn();
-            }
-            if (!closed && !innerCtrl.signal.aborted) {
-              enqueueText(
-                `event: guards:unavailable\ndata: {"error":"hostGuards plugin disabled"}\n\n`,
-              );
-            }
-          };
-          if (guardsStopped) {
-            enqueueText(
-              `event: guards:unavailable\ndata: {"error":"hostGuards plugin disabled"}\n\n`,
-            );
-          } else {
-            if (options.hostGuardsSignal) {
-              onHostGuardsAbortRef = stopGuardsTopic;
-              options.hostGuardsSignal.addEventListener("abort", stopGuardsTopic, { once: true });
-            }
-            if (!innerCtrl.signal.aborted) {
-              unsubGuards = options.broker.subscribe((event) => {
-                if (guardsStopped) return;
-                if (!snapshotSent) {
-                  buffered.push(event);
-                  return;
-                }
-                enqueueText(`event: guards:event\ndata: ${JSON.stringify(event)}\n\n`);
-              });
-            }
+          let guardsGen = 0;
+          let guardsActive = false;
+          const startGuardsTopic = () => {
+            if (closed || innerCtrl.signal.aborted || guardsActive) return;
+            guardsActive = true;
+            const gen = ++guardsGen;
+            let snapshotSent = false;
+            const buffered: Array<unknown> = [];
+            unsubGuards = options.broker.subscribe((event) => {
+              if (!guardsActive || gen !== guardsGen) return;
+              if (!snapshotSent) {
+                buffered.push(event);
+                return;
+              }
+              enqueueText(`event: guards:event\ndata: ${JSON.stringify(event)}\n\n`);
+            });
             void options.broker
               .listActiveGrants()
               .catch(() => [])
               .then((grants) => {
-                if (closed || guardsStopped) return;
+                if (closed || !guardsActive || gen !== guardsGen) return;
                 enqueueText(
                   `event: guards:event\ndata: ${JSON.stringify({
                     type: "snapshot",
@@ -249,11 +235,47 @@ export function createMultiplexedEventStream(
                 );
                 snapshotSent = true;
                 for (const ev of buffered) {
-                  if (closed || guardsStopped) break;
+                  if (closed || !guardsActive || gen !== guardsGen) break;
                   enqueueText(`event: guards:event\ndata: ${JSON.stringify(ev)}\n\n`);
                 }
                 buffered.length = 0;
               });
+          };
+          const stopGuardsTopic = () => {
+            guardsGen += 1;
+            const wasActive = guardsActive;
+            guardsActive = false;
+            if (unsubGuards) {
+              const fn = unsubGuards;
+              unsubGuards = null;
+              fn();
+            }
+            if (wasActive && !closed && !innerCtrl.signal.aborted) {
+              enqueueText(
+                `event: guards:unavailable\ndata: {"error":"hostGuards plugin disabled"}\n\n`,
+              );
+            }
+          };
+
+          const initiallyEnabled =
+            options.hostGuardsEnabled ?? options.hostGuardsSignal?.aborted !== true;
+          if (initiallyEnabled) {
+            startGuardsTopic();
+          } else {
+            enqueueText(
+              `event: guards:unavailable\ndata: {"error":"hostGuards plugin disabled"}\n\n`,
+            );
+          }
+
+          if (options.subscribeHostGuardsEnabled) {
+            unsubGuardsPlugin = options.subscribeHostGuardsEnabled((nextEnabled) => {
+              if (closed || innerCtrl.signal.aborted) return;
+              if (nextEnabled) startGuardsTopic();
+              else stopGuardsTopic();
+            });
+          } else if (options.hostGuardsSignal && initiallyEnabled) {
+            onHostGuardsAbortRef = stopGuardsTopic;
+            options.hostGuardsSignal.addEventListener("abort", stopGuardsTopic, { once: true });
           }
         }
 

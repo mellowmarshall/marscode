@@ -66,15 +66,16 @@ export function createProposalPreviewCache(options: {
     string,
     { readonly atMs: number; readonly preview: ReaperRulePreview | null }
   >();
+  const keyFor = (p: ReaperRuleProposal) => `${p.id}\0${p.path}\0${p.maxAgeDays}\0${p.keepLatest}`;
 
   const attach = Effect.fn("ReaperProposals.preview")(function* (
     proposals: ReadonlyArray<ReaperRuleProposal>,
   ): Effect.fn.Return<ReadonlyArray<ReaperRuleProposalView>> {
     const nowMs = yield* Clock.currentTimeMillis;
-    for (const [id, cached] of previews) {
-      if (nowMs - cached.atMs >= PREVIEW_TTL_MS) previews.delete(id);
+    for (const [key, cached] of previews) {
+      if (nowMs - cached.atMs >= PREVIEW_TTL_MS) previews.delete(key);
     }
-    const stale = proposals.filter((p) => !previews.has(p.id));
+    const stale = proposals.filter((p) => !previews.has(keyFor(p)));
     if (stale.length > 0) {
       const m = yield* options.readManifest;
       const [historyRoots, scan] = yield* Effect.promise(() =>
@@ -97,23 +98,26 @@ export function createProposalPreviewCache(options: {
               homeDir: options.homeDir,
               tracksFiles: options.tracksFiles,
             }).catch(() => null),
-          ).pipe(Effect.map((preview) => ({ id: proposal.id, preview }))),
+          ).pipe(Effect.map((preview) => ({ key: keyFor(proposal), preview }))),
         { concurrency: PREVIEW_CONCURRENCY },
       );
       for (const item of computed) {
-        previews.set(item.id, { atMs: nowMs, preview: item.preview });
+        previews.set(item.key, { atMs: nowMs, preview: item.preview });
       }
     }
     return proposals.map((proposal) => ({
       ...proposal,
-      preview: previews.get(proposal.id)?.preview ?? null,
+      preview: previews.get(keyFor(proposal))?.preview ?? null,
     }));
   });
 
   return {
     attach,
     invalidate: (id: string) => {
-      previews.delete(id);
+      const prefix = `${id}\0`;
+      for (const key of previews.keys()) {
+        if (key.startsWith(prefix)) previews.delete(key);
+      }
     },
   };
 }

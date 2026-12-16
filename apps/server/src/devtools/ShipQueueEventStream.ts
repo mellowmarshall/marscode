@@ -6,16 +6,33 @@ import * as NodePath from "node:path";
 import { execJsonTool, execTextTool, type ExecJsonResult } from "./CliProcessExec.ts";
 
 const JOB_ID_RE = /^[0-9]{1,16}$/;
+const MAX_CONSECUTIVE_POLL_FAILURES = 3;
 let inFlightShipStatus: Promise<ExecJsonResult> | null = null;
+let pendingFreshShipStatus: Promise<ExecJsonResult> | null = null;
 
-export function getShipQueueStatus(): Promise<ExecJsonResult> {
-  if (inFlightShipStatus) return inFlightShipStatus;
-  inFlightShipStatus = execJsonTool("ship-queue", ["status", "--json"], {
+function runShipQueueStatusOnce(): Promise<ExecJsonResult> {
+  const run = execJsonTool("ship-queue", ["status", "--json"], {
     timeoutMs: 15_000,
   }).finally(() => {
-    inFlightShipStatus = null;
+    if (inFlightShipStatus === run) inFlightShipStatus = null;
   });
-  return inFlightShipStatus;
+  inFlightShipStatus = run;
+  return run;
+}
+
+export function getShipQueueStatus(options?: {
+  readonly fresh?: boolean | undefined;
+}): Promise<ExecJsonResult> {
+  if (!inFlightShipStatus) return runShipQueueStatusOnce();
+  if (!options?.fresh) return inFlightShipStatus;
+  if (pendingFreshShipStatus) return pendingFreshShipStatus;
+  const followup = inFlightShipStatus
+    .then(() => runShipQueueStatusOnce())
+    .finally(() => {
+      if (pendingFreshShipStatus === followup) pendingFreshShipStatus = null;
+    });
+  pendingFreshShipStatus = followup;
+  return followup;
 }
 
 export async function cancelShipQueueJob(
@@ -41,18 +58,22 @@ export function createShipQueueEventStream(signal: AbortSignal): ReadableStream<
     {
       start(controller) {
         let closed = false;
-        const watchers = new Map<string, NodeFS.FSWatcher>();
+        const watchers = new Map<
+          string,
+          { readonly watcher: NodeFS.FSWatcher; readonly dev: number; readonly ino: number }
+        >();
         let debounceTimer: ReturnType<typeof setTimeout> | null = null;
         let pollTimer: ReturnType<typeof setInterval> | null = null;
         let pingTimer: ReturnType<typeof setInterval> | null = null;
         let lastSerialized = "";
         let pendingFrame: Uint8Array | null = null;
         let jobsRootDir = "";
+        let consecutiveFailures = 0;
 
         const closeAllWatchers = () => {
-          for (const w of watchers.values()) {
+          for (const entry of watchers.values()) {
             try {
-              w.close();
+              entry.watcher.close();
             } catch {
               // ignore watcher close error
             }
@@ -105,9 +126,20 @@ export function createShipQueueEventStream(signal: AbortSignal): ReadableStream<
         };
 
         const watchDir = (dir: string, onEvent: () => void) => {
-          if (closed || watchers.has(dir)) return;
+          if (closed) return;
           try {
-            if (!NodeFS.existsSync(dir)) return;
+            const st = NodeFS.lstatSync(dir);
+            if (!st.isDirectory()) return;
+            const existing = watchers.get(dir);
+            if (existing) {
+              if (existing.dev === st.dev && existing.ino === st.ino) return;
+              try {
+                existing.watcher.close();
+              } catch {
+                // ignore
+              }
+              watchers.delete(dir);
+            }
             const w = NodeFS.watch(dir, { persistent: false }, onEvent);
             w.on("error", () => {
               try {
@@ -115,9 +147,9 @@ export function createShipQueueEventStream(signal: AbortSignal): ReadableStream<
               } catch {
                 // ignore
               }
-              watchers.delete(dir);
+              if (watchers.get(dir)?.watcher === w) watchers.delete(dir);
             });
-            watchers.set(dir, w);
+            watchers.set(dir, { watcher: w, dev: st.dev, ino: st.ino });
           } catch {
             // ignore unwatched dir
           }
@@ -139,10 +171,10 @@ export function createShipQueueEventStream(signal: AbortSignal): ReadableStream<
             desired.add(NodePath.join(jobsRootDir, id));
             added += 1;
           }
-          for (const [dir, w] of watchers.entries()) {
+          for (const [dir, entry] of watchers.entries()) {
             if (!desired.has(dir)) {
               try {
-                w.close();
+                entry.watcher.close();
               } catch {
                 // ignore
               }
@@ -158,16 +190,17 @@ export function createShipQueueEventStream(signal: AbortSignal): ReadableStream<
           if (closed || debounceTimer) return;
           debounceTimer = setTimeout(() => {
             debounceTimer = null;
-            void pushSnapshot(false);
+            void pushSnapshot(false, true);
           }, 300);
           debounceTimer.unref();
         };
 
-        const pushSnapshot = async (force: boolean): Promise<string | null> => {
-          const res = await getShipQueueStatus();
+        const pushSnapshot = async (force: boolean, fresh = false): Promise<string | null> => {
+          const res = await getShipQueueStatus({ fresh: force || fresh });
           if (closed) return null;
           if (!res.ok || res.data === null || typeof res.data !== "object") {
-            if (force) {
+            consecutiveFailures += 1;
+            if (force || consecutiveFailures >= MAX_CONSECUTIVE_POLL_FAILURES) {
               enqueue(
                 `event: unavailable\ndata: ${JSON.stringify({ error: res.error ?? "ship-queue unavailable" })}\n\n`,
               );
@@ -175,6 +208,7 @@ export function createShipQueueEventStream(signal: AbortSignal): ReadableStream<
             }
             return null;
           }
+          consecutiveFailures = 0;
           const record = res.data as Record<string, unknown>;
           const qroot =
             typeof record.queue_root === "string" && record.queue_root ? record.queue_root : null;

@@ -164,7 +164,6 @@ const make = Effect.fn("ReaperProposals.make")(function* (options: {
   ) {
     const m = yield* manifest;
     const roots = protectedRoots(m);
-    const current = ReaperPolicyStore.readReaperPolicySync(roots, options.policyPath);
     const proposedAt = DateTime.formatIso(DateTime.makeUnsafe(yield* Clock.currentTimeMillis));
     const checks = yield* Effect.forEach(
       input.rules,
@@ -182,6 +181,7 @@ const make = Effect.fn("ReaperProposals.make")(function* (options: {
     );
     return yield* permit.withPermits(1)(
       Effect.gen(function* () {
+        const current = ReaperPolicyStore.readReaperPolicySync(roots, options.policyPath);
         let pending = [...(yield* readStore)];
         const queued: Array<{ id: string; path: string }> = [];
         const refused: Array<{ path: string; reason: string }> = [];
@@ -417,21 +417,40 @@ const make = Effect.fn("ReaperProposals.make")(function* (options: {
     rules: ReadonlyArray<ReaperPolicyRule>,
   ) {
     const roots = protectedRoots(yield* manifest);
-    const written = yield* permit.withPermits(1)(
-      Effect.promise(() =>
-        ReaperPolicyStore.writeReaperPolicy(
-          rules,
-          roots,
-          options.policyPath,
-          options.homeDir,
-          tracksFiles,
-        ).catch((cause: unknown) => ({ ok: false as const, error: String(cause) })),
-      ),
+    return yield* permit.withPermits(1)(
+      Effect.gen(function* () {
+        const written = yield* Effect.promise(() =>
+          ReaperPolicyStore.writeReaperPolicy(
+            rules,
+            roots,
+            options.policyPath,
+            options.homeDir,
+            tracksFiles,
+          ).catch((cause: unknown) => ({ ok: false as const, error: String(cause) })),
+        );
+        if (!written.ok) {
+          return yield* new ReaperProposalRefusedError({ id: "policy", reason: written.error });
+        }
+        const savedPaths = new Set(
+          written.document.rules.map((r) =>
+            ReaperPolicy.resolveCanonicalPath(r.path, options.homeDir),
+          ),
+        );
+        const pending = yield* readStore.pipe(Effect.orElseSucceed(() => []));
+        const remaining = pending.filter(
+          (p) => !savedPaths.has(ReaperPolicy.resolveCanonicalPath(p.path, options.homeDir)),
+        );
+        if (remaining.length !== pending.length) {
+          for (const p of pending) {
+            if (savedPaths.has(ReaperPolicy.resolveCanonicalPath(p.path, options.homeDir))) {
+              previewCache.invalidate(p.id);
+            }
+          }
+          yield* writeStore(remaining).pipe(Effect.ignore);
+        }
+        return written.document;
+      }),
     );
-    if (!written.ok) {
-      return yield* new ReaperProposalRefusedError({ id: "policy", reason: written.error });
-    }
-    return written.document;
   });
 
   return ReaperProposals.of({
