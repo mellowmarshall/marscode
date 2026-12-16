@@ -7,6 +7,7 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
 import * as Effect from "effect/Effect";
+import * as Result from "effect/Result";
 
 import * as GitManager from "../../git/GitManager.ts";
 import * as GitWorkflowService from "../../git/GitWorkflowService.ts";
@@ -317,29 +318,30 @@ export const makeFleetWorktreesCollector = Effect.gen(function* () {
           ? Effect.succeed(false)
           : prCacheValid
             ? Effect.succeed(cachedPr.merged)
-            : gitManager
-                .branchPullRequest({ cwd: entry.path, branch }, { includeHeadRepository: true })
-                .pipe(
-                  Effect.orElseSucceed(() => null),
-                  Effect.map((pullRequest) =>
-                    storageCleanupPullRequestMerged(pullRequest, {
-                      branch,
-                      defaultBranch: base.defaultBranch!,
-                      headSha,
-                      integrated,
-                    }),
-                  ),
-                  Effect.tap((isMerged) => {
-                    if (prKey !== null) {
-                      setBounded(prMergedCache, prKey, {
-                        merged: isMerged,
-                        expiresAt:
-                          nowMs + (isMerged ? PR_MERGED_CACHE_TTL_MS : PR_UNMERGED_CACHE_TTL_MS),
-                      });
-                    }
-                    return Effect.void;
-                  }),
+            : Effect.result(
+                gitManager.branchPullRequest(
+                  { cwd: entry.path, branch },
+                  { includeHeadRepository: true },
                 ),
+              ).pipe(
+                Effect.map((res) => {
+                  if (Result.isFailure(res)) return false;
+                  const isMerged = storageCleanupPullRequestMerged(res.success, {
+                    branch,
+                    defaultBranch: base.defaultBranch!,
+                    headSha,
+                    integrated,
+                  });
+                  if (prKey !== null) {
+                    setBounded(prMergedCache, prKey, {
+                      merged: isMerged,
+                      expiresAt:
+                        nowMs + (isMerged ? PR_MERGED_CACHE_TTL_MS : PR_UNMERGED_CACHE_TTL_MS),
+                    });
+                  }
+                  return isMerged;
+                }),
+              ),
       ],
       { concurrency: "unbounded" },
     );

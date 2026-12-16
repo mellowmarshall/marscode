@@ -9,7 +9,11 @@ import { it as effectIt } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Scheduler from "../../scheduling/Scheduler.ts";
 import { registerShipQueueDepsScheduler } from "../DevtoolsShipQueueRoutes.ts";
-import { setCiHostAvailability } from "@t3tools/ship-queue/hostProbe";
+import {
+  hostProbeFilePath,
+  setCiHostAvailability,
+  writeProbeFile,
+} from "@t3tools/ship-queue/hostProbe";
 import type { ProcessRunner } from "@t3tools/ship-queue/types";
 
 import { NativeCiHosts, readCiHostsManifest } from "./NativeCiHosts.ts";
@@ -195,6 +199,217 @@ describe("NativeCiHosts direct @t3tools/ship-queue integration (zero shell-out)"
 
     expect(setCiHostAvailability({ queueRoot, hostName: "host-b", enabled: true }).ok).toBe(true);
     expect(ciHosts.getPanel().report?.hosts.find((h) => h.name === "host-b")?.ci_off).toBe(false);
+  });
+
+  it("overlays live .off markers onto already-probed hosts from an aged hosts-check.json and never reverts CLI toggles on sibling setCi", async () => {
+    const dir = mkTempDir("t3-native-cihosts-aged-");
+    const queueRoot = NodePath.join(dir, "sq");
+    const stateFile = NodePath.join(dir, "hosts-check.json");
+    const manifestPath = NodePath.join(dir, "ci-hosts.json");
+    NodeFS.writeFileSync(
+      manifestPath,
+      JSON.stringify({
+        schema: 1,
+        hosts: [
+          { name: "host-a", ssh: null, role: "ci", data_root: "~/data" },
+          { name: "host-b", ssh: "host-b-new", role: "ci", data_root: "~/data" },
+        ],
+        toolchain: {
+          git: { version: ">=2.0", probe: "git --version", install: null, base: true },
+        },
+      }),
+    );
+    // Persisted report from 12 days ago with both hosts probed and ci_off=false, plus a deleted host.
+    NodeFS.writeFileSync(
+      stateFile,
+      JSON.stringify({
+        schema: 1,
+        at: "2026-12-04T06:05:47.165Z",
+        manifest: manifestPath,
+        hosts: [
+          {
+            name: "host-a",
+            ssh: null,
+            reached: true,
+            probed_at: "2026-12-04T06:05:47.165Z",
+            platform: "linux",
+            arch: "x86_64",
+            tools: [],
+            drift: [],
+            notes: [],
+            ci_off: false,
+            ci_off_at: null,
+            ci_off_by: null,
+            ci_off_reason: null,
+          },
+          {
+            name: "host-b",
+            ssh: "host-b-old",
+            reached: false,
+            probed_at: "2026-12-04T06:05:47.165Z",
+            platform: null,
+            arch: null,
+            tools: [],
+            drift: [],
+            notes: [],
+            ci_off: false,
+            ci_off_at: null,
+            ci_off_by: null,
+            ci_off_reason: null,
+          },
+          {
+            name: "host-removed",
+            ssh: "host-removed",
+            reached: true,
+            probed_at: "2026-12-04T06:05:47.165Z",
+            ci_off: false,
+          },
+        ],
+        settings: [],
+      }),
+    );
+
+    const ciHosts = new NativeCiHosts({ stateFile, queueRoot, manifestPath });
+
+    // Removed manifest host is dropped immediately and manifest ssh update applies.
+    const initial = ciHosts.getPanel().report?.hosts ?? [];
+    expect(initial.map((h) => h.name)).toEqual(["host-a", "host-b"]);
+    expect(initial.find((h) => h.name === "host-b")?.ssh).toBe("host-b-new");
+
+    // External CLI turns host-a off while hosts-check.json stays untouched from Dec 4.
+    expect(
+      setCiHostAvailability({
+        queueRoot,
+        hostName: "host-a",
+        enabled: false,
+        reason: "cli maintenance",
+        actor: "cli-user",
+        manifestPath,
+      }).ok,
+    ).toBe(true);
+    const afterCliOff = ciHosts.getPanel().report?.hosts ?? [];
+    expect(afterCliOff.find((h) => h.name === "host-a")).toMatchObject({
+      ci_off: true,
+      ci_off_by: "cli-user",
+      ci_off_reason: "cli maintenance",
+    });
+
+    // External CLI writes a fresher .probe for host-b (previously reached=false in Dec 4 report).
+    const probePath = hostProbeFilePath(queueRoot, "host-b");
+    writeProbeFile(probePath, {
+      __os: "linux",
+      __arch: "x86_64",
+      __home: "/srv/ci",
+      git: "2.45.0",
+    });
+    const afterProbe = ciHosts.getPanel().report?.hosts.find((h) => h.name === "host-b");
+    expect(afterProbe).toMatchObject({
+      reached: true,
+      platform: "linux",
+      arch: "x86_64",
+      ci_off: false,
+    });
+
+    // UI turns host-a off -> CLI turns host-a back on -> UI toggles sibling host-b.
+    // Toggling host-b must NEVER revert host-a back to ci_off=true.
+    expect(
+      setCiHostAvailability({ queueRoot, hostName: "host-a", enabled: true, manifestPath }).ok,
+    ).toBe(true);
+    expect((await ciHosts.setCi("host-a", false)).ok).toBe(true);
+    expect(
+      setCiHostAvailability({ queueRoot, hostName: "host-a", enabled: true, manifestPath }).ok,
+    ).toBe(true);
+    expect((await ciHosts.setCi("host-b", false)).ok).toBe(true);
+
+    const finalHosts = ciHosts.getPanel().report?.hosts ?? [];
+    expect(finalHosts.find((h) => h.name === "host-a")?.ci_off).toBe(false);
+    expect(finalHosts.find((h) => h.name === "host-b")?.ci_off).toBe(true);
+  });
+
+  it("lets a newer hosts-check.json reached=false beat an older leftover .probe in getToolDriftReport", () => {
+    const dir = mkTempDir("t3-native-drift-stale-probe-");
+    const queueRoot = NodePath.join(dir, "sq");
+    const stateFile = NodePath.join(dir, "hosts-check.json");
+    const manifestPath = NodePath.join(dir, "ci-hosts.json");
+    const repoDir = NodePath.join(dir, "sample-repo");
+    NodeFS.mkdirSync(repoDir, { recursive: true });
+    NodeFS.writeFileSync(
+      NodePath.join(repoDir, ".tree-guard.conf"),
+      "ship_repo=acme-fixture/app\nship_ci_tool=vp@>=0.1\nship_ci_arch=x86_64\n",
+    );
+    NodeFS.writeFileSync(
+      manifestPath,
+      JSON.stringify({
+        schema: 1,
+        hosts: [
+          { name: "ci-1", ssh: null, role: "ci", data_root: "~/data" },
+          { name: "ci-2", ssh: "ci-2", role: "ci", data_root: "~/data" },
+        ],
+        toolchain: {
+          git: { version: ">=2.0", probe: "git --version", install: null, base: true },
+          vp: { version: ">=0.1", probe: "vp --version", install: "ci-vp.sh", base: false },
+        },
+      }),
+    );
+
+    const probe1 = hostProbeFilePath(queueRoot, "ci-1");
+    const probe2 = hostProbeFilePath(queueRoot, "ci-2");
+    writeProbeFile(probe1, { __os: "linux", __arch: "x86_64", git: "2.45.0", vp: "0.1.18" });
+    writeProbeFile(probe2, { __os: "linux", __arch: "x86_64", git: "2.45.0", vp: "0.1.18" });
+    // 2026-12-01T00:00:00Z in epoch seconds (older than the 2026-12-10 hosts-check.json below).
+    const oldEpochSec = 1_796_083_200;
+    NodeFS.utimesSync(probe1, oldEpochSec, oldEpochSec);
+    NodeFS.utimesSync(probe2, oldEpochSec, oldEpochSec);
+
+    // Newer hosts-check.json marks ci-2 unreachable (reached: false), while ci-2.probe still exists from Dec 1.
+    NodeFS.writeFileSync(
+      stateFile,
+      JSON.stringify({
+        schema: 1,
+        at: "2026-12-10T00:00:00.000Z",
+        manifest: manifestPath,
+        hosts: [
+          {
+            name: "ci-1",
+            ssh: null,
+            reached: true,
+            probed_at: "2026-12-10T00:00:00.000Z",
+            platform: "linux",
+            arch: "x86_64",
+            tools: [
+              { name: "git", version: "2.45.0", state: "ok" },
+              { name: "vp", version: "0.1.18", state: "ok" },
+            ],
+            drift: [],
+            ci_off: false,
+          },
+          {
+            name: "ci-2",
+            ssh: "ci-2",
+            reached: false,
+            probed_at: "2026-12-10T00:00:00.000Z",
+            platform: null,
+            arch: null,
+            tools: [],
+            drift: [],
+            ci_off: false,
+          },
+        ],
+        settings: [],
+      }),
+    );
+
+    const ciHosts = new NativeCiHosts({
+      stateFile,
+      queueRoot,
+      manifestPath,
+      repoDirs: [{ repo: "acme-fixture/app", primary: repoDir }],
+    });
+    const drift = ciHosts.getToolDriftReport("2026-12-10T00:05:00.000Z");
+    expect(drift).not.toBeNull();
+    // Only ci-1 is eligible now because ci-2's newer reached=false overrides its Dec 1 .probe file.
+    expect(drift?.hosts.map((h) => h.host)).toEqual([]);
+    expect(drift?.repos[0]?.eligibleHosts).toEqual(["ci-1"]);
   });
 
   it.skipIf(process.getuid?.() === 0)(

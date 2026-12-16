@@ -638,11 +638,12 @@ export function mergeFleetHosts(input: {
     const drift = dedupeStrings(driftEntries);
     const notes = dedupeStrings([...(probe?.notes ?? []), ...(shipHost?.notes ?? [])]);
     const rawStatus = (node.status ?? "").toLowerCase();
+    const liveUp = rawStatus === "up" || rawStatus === "online";
     const isOffline =
       rawStatus === "offline" ||
       rawStatus === "down" ||
       Boolean(node.error) ||
-      (probe !== null && probe.reached === false);
+      (probe !== null && probe.reached === false && !liveUp);
     const problem = classifyHostProblem({
       isOffline,
       error: node.error ?? null,

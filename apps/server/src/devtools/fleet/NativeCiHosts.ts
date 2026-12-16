@@ -13,7 +13,6 @@ import { resolveQueueRoot } from "@t3tools/ship-queue/cli";
 import {
   checkCiHosts,
   hostOffFilePath,
-  readHostOffState,
   setCiHostAvailability,
   type HostExecDeps,
 } from "@t3tools/ship-queue/hostProbe";
@@ -34,6 +33,17 @@ import type { RootDriftApprovalFn } from "@t3tools/ship-queue/toolDriftRootAppro
 
 import { probesFromHostsReport } from "./FleetToolDriftAlerts.ts";
 import type { CiHostManifestEntry, FleetHostsPanel, FleetHostsReport } from "./FleetTypes.ts";
+import {
+  atomicWriteJson,
+  fileSignature,
+  hostsDirProbeSignature,
+  mergeHostReports,
+  overlayReportOffStates,
+  parseHostsReport,
+  probeFileMtimeMs,
+  reconcileHostsReport,
+  rowTimestampMs,
+} from "./NativeCiHostsReport.ts";
 
 export function defaultT3StateDir(): string {
   const xdg = process.env.XDG_STATE_HOME?.trim();
@@ -53,79 +63,6 @@ export function readCiHostsManifest(overridePath?: string): ReadonlyArray<CiHost
   }));
 }
 
-function atomicWriteJson(filePath: string, value: unknown): void {
-  try {
-    NodeFS.mkdirSync(NodePath.dirname(filePath), { recursive: true, mode: 0o700 });
-    const tmp = `${filePath}.tmp.${process.pid}.${Date.now()}`;
-    NodeFS.writeFileSync(tmp, JSON.stringify(value), { mode: 0o600 });
-    NodeFS.renameSync(tmp, filePath);
-  } catch {
-    // best-effort state cache write
-  }
-}
-
-function parseHostsReport(raw: string): FleetHostsReport | null {
-  try {
-    const parsed = JSON.parse(raw) as Record<string, unknown>;
-    if (!parsed || parsed.schema !== 1 || !Array.isArray(parsed.hosts)) return null;
-    return {
-      schema: 1,
-      at: typeof parsed.at === "string" ? parsed.at : new Date().toISOString(),
-      ...(typeof parsed.manifest === "string" ? { manifest: parsed.manifest } : {}),
-      hosts: parsed.hosts.filter((h): h is Record<string, unknown> =>
-        Boolean(h && typeof h === "object"),
-      ),
-      ...(Array.isArray(parsed.settings) ? { settings: parsed.settings } : {}),
-    };
-  } catch {
-    return null;
-  }
-}
-
-function mergeHostReports(prev: FleetHostsReport, next: FleetHostsReport): FleetHostsReport {
-  const mergedHosts = [...prev.hosts];
-  for (const h of next.hosts) {
-    const name = typeof h.name === "string" ? h.name : "";
-    if (!name) continue;
-    const idx = mergedHosts.findIndex((old) => old.name === name);
-    if (idx >= 0) mergedHosts[idx] = h;
-    else mergedHosts.push(h);
-  }
-  return { ...prev, at: next.at, hosts: mergedHosts };
-}
-
-/** Changes when the file is rewritten, replaced, created or removed; one stat, no read. */
-function fileSignature(filePath: string | null): string {
-  if (!filePath) return "none";
-  try {
-    const st = NodeFS.statSync(filePath, { throwIfNoEntry: false });
-    return st ? `${st.ino}:${st.size}:${st.mtimeMs}` : "missing";
-  } catch {
-    // An untraversable queue root must not break the whole Fleet snapshot.
-    return "unreadable";
-  }
-}
-
-function hostsDirProbeSignature(hostsDir: string): string {
-  try {
-    const names = NodeFS.readdirSync(hostsDir).filter(
-      (name) => name.endsWith(".probe") || name.endsWith(".off"),
-    );
-    names.sort();
-    return names.map((name) => `${name}=${fileSignature(NodePath.join(hostsDir, name))}`).join(",");
-  } catch {
-    return "missing";
-  }
-}
-
-interface ToggleRecord {
-  readonly at: number;
-  readonly ciOff: boolean;
-  readonly ciOffAt: string | null;
-  readonly ciOffBy: string | null;
-  readonly ciOffReason: string | null;
-}
-
 export class NativeCiHosts {
   private readonly stateFile: string;
   private readonly queueRoot: string;
@@ -136,9 +73,9 @@ export class NativeCiHosts {
     | undefined;
 
   private report: FleetHostsReport | null = null;
+  private lastStateFileSig = "";
   private running = "";
   private lastError = "";
-  private toggled = new Map<string, ToggleRecord>();
   private panelCache: {
     readonly key: string;
     readonly source: FleetHostsReport | null;
@@ -169,12 +106,21 @@ export class NativeCiHosts {
   }
 
   private loadInitialReport(): void {
+    this.lastStateFileSig = fileSignature(this.stateFile);
     try {
       const parsed = parseHostsReport(NodeFS.readFileSync(this.stateFile, "utf8"));
-      if (parsed) this.report = parsed;
+      this.report = parsed;
     } catch {
-      // no persisted report yet
+      this.report = null;
     }
+  }
+
+  private syncStateFileIfChanged(): string {
+    const sig = fileSignature(this.stateFile);
+    if (sig !== this.lastStateFileSig) {
+      this.loadInitialReport();
+    }
+    return sig;
   }
 
   getPanel(): FleetHostsPanel {
@@ -186,44 +132,23 @@ export class NativeCiHosts {
   }
 
   /**
-   * The Fleet console keys each host's CI switch off a report row. Until a hosts check has probed
-   * a manifest host, list it with only its name and live `.off` state so the switch still shows.
-   * Cached until the manifest or the hosts directory (where `.off` markers are renamed in and
-   * removed) changes, so a panel read costs two stats instead of a read per host.
+   * Reconciles persisted `hosts-check.json` with live `ci-hosts.json`, live `.off` markers, and
+   * fresher `.probe` files on disk. Cached until any of those file signatures change.
    */
   private reportWithManifestHosts(): FleetHostsReport | null {
+    const stateSig = this.syncStateFileIfChanged();
     const manifestFile = this.manifestPath?.trim() || resolveCiHostsPath();
     const hostsDir = NodePath.dirname(hostOffFilePath(this.queueRoot, "_"));
-    const key = `${manifestFile ?? ""}|${fileSignature(manifestFile)}|${fileSignature(hostsDir)}|${hostsDirProbeSignature(hostsDir)}`;
+    const key = `${stateSig}|${manifestFile ?? ""}|${fileSignature(manifestFile)}|${fileSignature(hostsDir)}|${hostsDirProbeSignature(hostsDir)}`;
     const cached = this.panelCache;
     if (cached && cached.key === key && cached.source === this.report) return cached.report;
-    const report = this.buildReportWithManifestHosts(manifestFile ?? undefined);
+    const report = reconcileHostsReport({
+      queueRoot: this.queueRoot,
+      manifestFile: manifestFile ?? undefined,
+      report: this.report,
+    });
     this.panelCache = { key, source: this.report, report };
     return report;
-  }
-
-  private buildReportWithManifestHosts(manifestFile: string | undefined): FleetHostsReport | null {
-    const reported = new Set((this.report?.hosts ?? []).map((h) => h.name));
-    const unprobed = readCiHostsManifest(manifestFile).filter((h) => !reported.has(h.name));
-    if (unprobed.length === 0) return this.report;
-    const stubs = unprobed.map((h) => {
-      const off = readHostOffState(this.queueRoot, h.name);
-      return {
-        name: h.name,
-        ssh: h.ssh,
-        ci_off: off !== null,
-        ci_off_at: off?.at || null,
-        ci_off_by: off?.by || null,
-        ci_off_reason: off?.reason || null,
-      };
-    });
-    return {
-      schema: 1,
-      at: this.report?.at ?? "",
-      ...(this.report?.manifest ? { manifest: this.report.manifest } : {}),
-      hosts: [...(this.report?.hosts ?? []), ...stubs],
-      ...(this.report?.settings ? { settings: this.report.settings } : {}),
-    };
   }
 
   private knownHostNames(): ReadonlySet<string> {
@@ -233,23 +158,6 @@ export class NativeCiHosts {
       if (typeof h.name === "string" && h.name) names.add(h.name);
     }
     return names;
-  }
-
-  private applyToggles(rep: FleetHostsReport, startedAt: number): FleetHostsReport {
-    if (this.toggled.size === 0) return rep;
-    const hosts = rep.hosts.map((h) => {
-      const name = typeof h.name === "string" ? h.name : "";
-      const tog = this.toggled.get(name);
-      if (!tog || tog.at < startedAt) return h;
-      return {
-        ...h,
-        ci_off: tog.ciOff,
-        ci_off_at: tog.ciOffAt,
-        ci_off_by: tog.ciOffBy,
-        ci_off_reason: tog.ciOffReason,
-      };
-    });
-    return { ...rep, hosts };
   }
 
   async check(
@@ -276,7 +184,6 @@ export class NativeCiHosts {
   private async runCheckInternal(
     targetHost: string,
   ): Promise<{ readonly ok: boolean; readonly message: string }> {
-    const startedAt = Date.now();
     const res = await checkCiHosts({
       queueRoot: this.queueRoot,
       manifestPath: this.manifestPath,
@@ -296,11 +203,13 @@ export class NativeCiHosts {
     };
     const merged =
       targetHost && this.report ? mergeHostReports(this.report, wireReport) : wireReport;
-    const finalRep = this.applyToggles(merged, startedAt);
+    const finalRep = overlayReportOffStates(this.queueRoot, merged);
     this.report = finalRep;
+    this.panelCache = null;
     this.toolDriftCache = null;
     this.lastError = "";
     atomicWriteJson(this.stateFile, finalRep);
+    this.lastStateFileSig = fileSignature(this.stateFile);
     return {
       ok: true,
       message: targetHost ? `Checked ${targetHost}` : "Checked all hosts",
@@ -333,19 +242,13 @@ export class NativeCiHosts {
     });
     if (!res.ok) return { ok: false, message: res.message };
 
-    const rec: ToggleRecord = {
-      at: Date.now(),
-      ciOff: !enabled,
-      ciOffAt: enabled ? null : nowIso,
-      ciOffBy: enabled ? null : "t3code",
-      ciOffReason: enabled ? null : reason,
-    };
-    this.toggled.set(targetHost, rec);
+    this.syncStateFileIfChanged();
     this.panelCache = null;
     this.toolDriftCache = null;
     if (this.report) {
-      this.report = this.applyToggles(this.report, 0);
+      this.report = overlayReportOffStates(this.queueRoot, this.report);
       atomicWriteJson(this.stateFile, this.report);
+      this.lastStateFileSig = fileSignature(this.stateFile);
     }
     onChanged?.();
     return { ok: true, message: res.message };
@@ -396,9 +299,10 @@ export class NativeCiHosts {
    * directory signatures stay unchanged to avoid repeated sync disk reads on 5s ticks.
    */
   getToolDriftReport(nowIso?: string): ToolDriftReport | null {
+    const stateSig = this.syncStateFileIfChanged();
     const manifestFile = this.manifestPath?.trim() || resolveCiHostsPath();
     const hostsDir = NodePath.dirname(hostOffFilePath(this.queueRoot, "_"));
-    const key = `${manifestFile ?? ""}|${fileSignature(manifestFile)}|${fileSignature(hostsDir)}|${hostsDirProbeSignature(hostsDir)}`;
+    const key = `${stateSig}|${manifestFile ?? ""}|${fileSignature(manifestFile)}|${fileSignature(hostsDir)}|${hostsDirProbeSignature(hostsDir)}`;
     const nowMs = Date.now();
     const cached = this.toolDriftCache;
     if (
@@ -416,10 +320,23 @@ export class NativeCiHosts {
     }
     const cachedProbes = readCachedProbesByHost(this.queueRoot, loaded.manifest);
     const reportProbes = probesFromHostsReport(this.report);
+    const reportedByName = new Map<string, Record<string, unknown>>();
+    for (const row of this.report?.hosts ?? []) {
+      if (typeof row.name === "string" && row.name) reportedByName.set(row.name, row);
+    }
     const mergedProbes: Record<string, Readonly<Record<string, string>> | null> = {};
     let anyProbe = false;
     for (const host of loaded.manifest.hosts) {
-      const probe = cachedProbes[host.name] ?? reportProbes[host.name] ?? null;
+      const reportRow = reportedByName.get(host.name);
+      const reportAtMs = reportRow ? rowTimestampMs(reportRow, this.report?.at) : Number.NaN;
+      const probeMtime = probeFileMtimeMs(this.queueRoot, host.name);
+      const reportOverridesOlderProbe =
+        reportRow?.reached === false &&
+        Number.isFinite(reportAtMs) &&
+        (probeMtime === null || probeMtime <= reportAtMs);
+      const probe = reportOverridesOlderProbe
+        ? null
+        : (cachedProbes[host.name] ?? reportProbes[host.name] ?? null);
       mergedProbes[host.name] = probe;
       if (probe) anyProbe = true;
     }

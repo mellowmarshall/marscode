@@ -1,8 +1,10 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Real unit and HTTP/SSE integration tests for native T3 fleet telemetry.
 import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import { setCiHostAvailability } from "@t3tools/ship-queue/hostProbe";
 import {
   AuthAccessWriteScope,
   AuthDiagnosticsReadScope,
@@ -25,6 +27,7 @@ import * as SessionStore from "../../auth/SessionStore.ts";
 import * as DevtoolsHttp from "../DevtoolsHttp.ts";
 import * as JobRegistry from "../jobs/JobRegistry.ts";
 import { handleNativeFleetRequest } from "./FleetRoutes.ts";
+import { createFleetEventStream, type FleetSseListener } from "./FleetSseStream.ts";
 import { NativeFleetService } from "./NativeFleetService.ts";
 import {
   NativeHostSampler,
@@ -688,6 +691,149 @@ describe("NativeFleetService + DevtoolsHttp integration + in-memory routing pari
       }
     } finally {
       fleet.close();
+    }
+  });
+
+  it("omits cached Docker CPU/RAM stats on stopped containers", () => {
+    const stdout = [
+      "abc123456789\tweb-up\trunning\tUp 5 minutes\tnginx:1\tproj\tweb\tfalse\t/srv\t127.0.0.1:8080->80/tcp",
+      "def987654321\tweb-down\texited\tExited (0) 2 minutes ago\tnginx:1\tproj\tworker\tfalse\t/srv\t",
+    ].join("\n");
+    const stats = new Map([
+      ["abc123456789", { cpuPct: 12.5, memBytes: 1024 }],
+      ["def987654321", { cpuPct: 45.0, memBytes: 2048 }],
+    ]);
+    const items = parseDockerPsLines(stdout, stats);
+    expect(items.find((s) => s.container === "web-up")).toMatchObject({
+      state: "up",
+      cpu_pct: 12.5,
+      mem_bytes: 1024,
+    });
+    const stopped = items.find((s) => s.container === "web-down");
+    expect(stopped?.state).toBe("stopped");
+    expect(stopped?.cpu_pct).toBeUndefined();
+    expect(stopped?.mem_bytes).toBeUndefined();
+  });
+
+  it("evicts hosts removed from ci-hosts.json in RemoteNodeProber.probeManifest", async () => {
+    const prober = new RemoteNodeProber({
+      runSshProbe: async () => null,
+      listPeerLinks: async () => [],
+    });
+    await prober.probeManifest(
+      [
+        { name: "host-keep", ssh: "host-keep" },
+        { name: "host-drop", ssh: "host-drop" },
+      ],
+      "local-host",
+    );
+    expect(Object.keys(prober.getCachedNodes()).toSorted()).toEqual(["host-drop", "host-keep"]);
+
+    await prober.probeManifest([{ name: "host-keep", ssh: "host-keep" }], "local-host");
+    expect(Object.keys(prober.getCachedNodes())).toEqual(["host-keep"]);
+
+    await prober.probeManifest([], "local-host");
+    expect(Object.keys(prober.getCachedNodes())).toEqual([]);
+  });
+
+  it("delivers initial snapshot and coalesced hosts frames under SSE backpressure", async () => {
+    const activeListeners = new Set<FleetSseListener>();
+    const passiveListeners = new Set<FleetSseListener>();
+    const controller = new AbortController();
+    let resolveSnapshot!: (snap: Record<string, unknown>) => void;
+    const snapPromise = new Promise<Record<string, unknown>>((resolve) => {
+      resolveSnapshot = resolve;
+    });
+
+    const stream = createFleetEventStream({
+      signal: controller.signal,
+      apiPath: "/api/events",
+      activeListeners,
+      passiveListeners,
+      onActiveStart: () => {
+        for (const fn of activeListeners) {
+          for (let i = 0; i < 6; i += 1) fn("host", { cpu_pct: i });
+          fn("hosts", { report: { schema: 1, at: "", hosts: [{ name: "h1", ci_off: false }] } });
+          fn("hosts", { report: { schema: 1, at: "", hosts: [{ name: "h1", ci_off: true }] } });
+        }
+      },
+      onIdleStop: () => {},
+      readInitialSnapshot: () => snapPromise,
+    });
+
+    resolveSnapshot({ hosts: { report: { schema: 1, at: "", hosts: [] } } });
+    const reader = stream.getReader();
+    const decoder = new TextDecoder();
+    let text = "";
+    for (let i = 0; i < 3; i += 1) {
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      text += decoder.decode(chunk.value);
+      if (text.includes("event: hosts")) break;
+    }
+    controller.abort();
+    await reader.cancel();
+
+    expect(text.indexOf("event: snapshot")).toBe(0);
+    expect(text).toContain("event: hosts");
+    expect(text).toContain('"ci_off":true');
+    expect(text).not.toContain('"ci_off":false');
+  });
+
+  it("emits SSE hosts update when an external CLI toggles .off on disk", async () => {
+    const tmp = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-fleet-hosts-sse-"));
+    const stateDir = NodePath.join(tmp, "state");
+    const queueRoot = NodePath.join(tmp, "queue");
+    const manifestPath = NodePath.join(tmp, "ci-hosts.json");
+    NodeFS.writeFileSync(
+      manifestPath,
+      JSON.stringify({ schema: 1, hosts: [{ name: "ci-a", ssh: null }] }),
+    );
+    const fleet = new NativeFleetService({
+      hostname: "ci-a",
+      stateDir,
+      queueRoot,
+      manifestPath,
+      enableBackgroundPolling: false,
+      activeScansIntervalMs: 25,
+    });
+    const controller = new AbortController();
+    try {
+      const stream = fleet.createEventStream(controller.signal, "/api/events?panels=hosts");
+      const reader = stream.getReader();
+      const decoder = new TextDecoder();
+      let buf = "";
+
+      const readUntil = async (needle: string) => {
+        while (!buf.includes(needle)) {
+          const chunk = await reader.read();
+          if (chunk.done) break;
+          buf += decoder.decode(chunk.value);
+        }
+      };
+
+      await readUntil("event: snapshot");
+      expect(buf).toContain('"ci_off":false');
+
+      expect(
+        setCiHostAvailability({
+          queueRoot,
+          hostName: "ci-a",
+          enabled: false,
+          actor: "external-cli",
+          reason: "maintenance",
+          manifestPath,
+        }).ok,
+      ).toBe(true);
+
+      await readUntil('"ci_off":true');
+      expect(buf).toContain("event: hosts");
+      expect(buf).toContain('"ci_off_by":"external-cli"');
+      controller.abort();
+      await reader.cancel();
+    } finally {
+      fleet.close();
+      NodeFS.rmSync(tmp, { recursive: true, force: true });
     }
   });
 });

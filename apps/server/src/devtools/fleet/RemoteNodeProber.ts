@@ -229,6 +229,9 @@ function defaultRunSshProbe(sshAlias: string, script: string): Promise<string | 
   });
 }
 
+const KICK_LEASE_MS = 12_000;
+const KICK_MIN_INTERVAL_MS = 4_500;
+
 export class RemoteNodeProber {
   private readonly listPeerLinks: (() => Promise<ReadonlyArray<PeerLinkCandidate>>) | undefined;
   private readonly fetchJson: (
@@ -247,6 +250,11 @@ export class RemoteNodeProber {
   private readonly gpuHistByHost = new Map<string, number[]>();
   private readonly lastNodeByHost = new Map<string, FleetNodeState>();
   private readonly inflightByHost = new Map<string, Promise<FleetNodeState>>();
+  private readonly kickedNodes = new Map<
+    string,
+    { readonly expiresAt: number; lastProbedAt: number }
+  >();
+  private knownManifestTargets: ReadonlySet<string> | null = null;
 
   constructor(deps: RemoteNodeProberDeps = {}) {
     this.listPeerLinks = deps.listPeerLinks;
@@ -350,11 +358,14 @@ export class RemoteNodeProber {
     if (existing) return existing;
 
     const promise = (async (): Promise<FleetNodeState> => {
+      const isPruned = () =>
+        this.knownManifestTargets !== null && !this.knownManifestTargets.has(entry.name);
       try {
         const peerList =
           peers ?? (this.listPeerLinks ? await this.listPeerLinks().catch(() => []) : []);
         const fromPeer = await this.tryPeerProbe(entry, peerList);
         if (fromPeer) {
+          if (isPruned()) return fromPeer;
           const merged = this.mergeHistory(entry.name, fromPeer);
           this.lastNodeByHost.set(entry.name, merged);
           return merged;
@@ -363,6 +374,7 @@ export class RemoteNodeProber {
         const sshOut = await this.runSshProbe(entry.ssh, REMOTE_PROBE_SCRIPT);
         if (sshOut) {
           const parsed = parseRemoteProbeOutput(entry.name, sshOut, entry.ssh, entry.note);
+          if (isPruned()) return parsed;
           const merged = this.mergeHistory(entry.name, parsed);
           this.lastNodeByHost.set(entry.name, merged);
           return merged;
@@ -392,7 +404,7 @@ export class RemoteNodeProber {
         error: `Unreachable via T3 peer link and SSH (${entry.ssh})`,
         updated_at: nowIso,
       };
-      this.lastNodeByHost.set(entry.name, offline);
+      if (!isPruned()) this.lastNodeByHost.set(entry.name, offline);
       return offline;
     })().finally(() => {
       this.inflightByHost.delete(entry.name);
@@ -424,8 +436,53 @@ export class RemoteNodeProber {
       }
     }
 
+    const targetNames = new Set(targets.map((t) => t.name));
+    this.knownManifestTargets = targetNames;
+    for (const hostName of this.lastNodeByHost.keys()) {
+      if (!targetNames.has(hostName)) {
+        this.lastNodeByHost.delete(hostName);
+        this.cpuHistByHost.delete(hostName);
+        this.routeCpuHistByHost.delete(hostName);
+        this.gpuHistByHost.delete(hostName);
+      }
+    }
+
     const peers = this.listPeerLinks ? await this.listPeerLinks().catch(() => []) : [];
     await Promise.all(targets.map((t) => this.probeTarget(t, peers).catch(() => undefined)));
     return this.getCachedNodes();
+  }
+
+  kick(
+    hostName: string,
+    manifest: ReadonlyArray<CiHostManifestEntry>,
+    onNodeUpdated: () => void,
+  ): void {
+    const now = Date.now();
+    const existing = this.kickedNodes.get(hostName);
+    this.kickedNodes.set(hostName, {
+      expiresAt: now + KICK_LEASE_MS,
+      lastProbedAt: existing?.lastProbedAt ?? 0,
+    });
+    this.tickKicked(manifest, onNodeUpdated);
+  }
+
+  tickKicked(manifest: ReadonlyArray<CiHostManifestEntry>, onNodeUpdated: () => void): void {
+    const now = Date.now();
+    for (const [name, lease] of this.kickedNodes) {
+      if (lease.expiresAt <= now) {
+        this.kickedNodes.delete(name);
+        continue;
+      }
+      if (now - lease.lastProbedAt < KICK_MIN_INTERVAL_MS) continue;
+      lease.lastProbedAt = now;
+      const hostEntry = manifest.find((h) => h.name === name);
+      const sshAlias = hostEntry?.ssh ?? (manifest.some((h) => h.on === name) ? name : null);
+      if (!sshAlias) continue;
+      void this.probeTarget({ name, ssh: sshAlias, note: hostEntry?.note })
+        .then(() => {
+          onNodeUpdated();
+        })
+        .catch(() => undefined);
+    }
   }
 }
