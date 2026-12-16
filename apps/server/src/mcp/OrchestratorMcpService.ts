@@ -3275,24 +3275,28 @@ const make = Effect.gen(function* () {
               providers,
               limitSources,
             });
+            const formatReviewModel = (plan: DevtoolsConfig.ResolvedRolePlan) => ({
+              providerInstanceId: plan.selected.provider,
+              model: plan.selected.model,
+              effort: plan.selected.effort,
+              remainingPct: plan.selected.remainingPct,
+              fallbackUsed: plan.fallbackUsed,
+              reason: plan.reason,
+              minRemainingPct: plan.minRemainingPct,
+              candidates: plan.candidates.map((candidate) => ({
+                providerInstanceId: candidate.provider,
+                model: candidate.model,
+                effort: candidate.effort,
+                isDefault: candidate.isDefault,
+                available: candidate.available,
+                remainingPct: candidate.remainingPct,
+                healthy: candidate.healthy,
+              })),
+            });
             return {
               reviewModels: {
-                shipQueueReview: {
-                  providerInstanceId: sq.selected.provider,
-                  model: sq.selected.model,
-                  effort: sq.selected.effort,
-                  remainingPct: sq.selected.remainingPct,
-                  fallbackUsed: sq.fallbackUsed,
-                  reason: sq.reason,
-                },
-                playbookChallenge: {
-                  providerInstanceId: pb.selected.provider,
-                  model: pb.selected.model,
-                  effort: pb.selected.effort,
-                  remainingPct: pb.selected.remainingPct,
-                  fallbackUsed: pb.fallbackUsed,
-                  reason: pb.reason,
-                },
+                shipQueueReview: formatReviewModel(sq),
+                playbookChallenge: formatReviewModel(pb),
               },
             };
           }),
