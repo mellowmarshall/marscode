@@ -238,13 +238,40 @@ function findSystemctl(env: Readonly<Record<string, string | undefined>>): strin
   }
 }
 
+function isHolderStillInScopeUnit(
+  unitName: string,
+  holderPid: number | undefined,
+  options?: {
+    readonly cgroupRoot?: string | undefined;
+    readonly uid?: number | undefined;
+  },
+): boolean {
+  if (!holderPid || !Number.isInteger(holderPid) || holderPid <= 1) return false;
+  const uid = options?.uid ?? (typeof process.getuid === "function" ? process.getuid() : undefined);
+  if (uid === undefined) return false;
+  const cgroupRoot = options?.cgroupRoot ?? "/sys/fs/cgroup";
+  const unitDir = NodePath.join(
+    cgroupRoot,
+    "user.slice",
+    `user-${uid}.slice`,
+    `user@${uid}.service`,
+    "app.slice",
+    unitName,
+  );
+  return collectCgroupPids(unitDir).includes(holderPid);
+}
+
 /**
  * Stops a dead worker's orphaned `ship-queue-worker:*` transient scope unit (crash / SIGKILL recovery).
- * Refuses to touch any scope that is not a verified transient `ship-queue-worker:*` unit or is our own.
+ * Refuses to touch any scope that is not a verified transient `ship-queue-worker:*` unit, is our own,
+ * or still contains the recorded lock holder PID in its `cgroup.procs`.
  */
 export function stopDeadWorkerScopeUnit(
   unitName: string | null | undefined,
   options?: {
+    readonly holderPid?: number | undefined;
+    readonly cgroupRoot?: string | undefined;
+    readonly uid?: number | undefined;
     readonly runtimeDir?: string | null | undefined;
     readonly ownUnitName?: string | null | undefined;
     readonly env?: Readonly<Record<string, string | undefined>> | undefined;
@@ -262,6 +289,14 @@ export function stopDeadWorkerScopeUnit(
       : (resolveOwnWorkerScope({ runtimeDir, env })?.unitName ?? null);
   if (ownUnitName && unitName === ownUnitName) return false;
   if (!isOwnedWorkerScopeUnit(unitName, runtimeDir)) return false;
+  if (
+    isHolderStillInScopeUnit(unitName, options?.holderPid, {
+      cgroupRoot: options?.cgroupRoot,
+      uid: options?.uid,
+    })
+  ) {
+    return false;
+  }
 
   const systemctl = options?.systemctlBin !== undefined ? options.systemctlBin : findSystemctl(env);
   if (!systemctl) return false;

@@ -93,8 +93,9 @@ function removeStaleLock(lockPath: string, stale: LockContents, token: string): 
   }
   NodeFS.rmSync(aside, { force: true });
   const deadScopeUnit = moved?.scopeUnit ?? stale.scopeUnit;
+  const deadHolderPid = (moved?.holder ?? stale.holder).pid;
   if (deadScopeUnit) {
-    stopDeadWorkerScopeUnit(deadScopeUnit);
+    stopDeadWorkerScopeUnit(deadScopeUnit, { holderPid: deadHolderPid });
   }
   return true;
 }

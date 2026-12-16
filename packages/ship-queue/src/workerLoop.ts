@@ -13,6 +13,7 @@ const WORK_TICK_MS = 2_000;
 export interface WorkerLoopIo {
   readonly stdout: (text: string) => void;
   readonly env: Readonly<Record<string, string | undefined>>;
+  readonly reapScope?: (() => Promise<unknown>) | undefined;
 }
 
 /** One worker per pinned version (zero global drain lock across versions), recorded with its start time. */
@@ -38,6 +39,7 @@ export async function runWork(
     claimLock(legacyLock, deps.self, deps.isProcessAlive, lockOpts);
   }
   const activeRepos = new Map<string, Promise<void>>();
+  const inFlightTasks = new Set<Promise<void>>();
   let fatalErr: unknown = null;
   let stopRequested = false;
   let wakeTick: (() => void) | null = null;
@@ -58,6 +60,7 @@ export async function runWork(
     for (;;) {
       if (stopRequested || !NodeFS.existsSync(deps.root)) return 0;
       dispatchRepoDrains(deps, activeRepos, {
+        allTasks: inFlightTasks,
         onEnded: (id) => io.stdout(`ended job=${id}\n`),
         onError: (err) => {
           fatalErr ??= err;
@@ -65,7 +68,11 @@ export async function runWork(
       });
       if (fatalErr !== null) throw fatalErr;
       const currentVersion = readCurrentWorkerVersion(deps.root)?.version;
-      if (activeRepos.size === 0 && !hasOpenJobsForWorker(deps.root, selfVersion, currentVersion)) {
+      if (
+        activeRepos.size === 0 &&
+        inFlightTasks.size === 0 &&
+        !hasOpenJobsForWorker(deps.root, selfVersion, currentVersion)
+      ) {
         return 0;
       }
       if (stopRequested) return 0;
@@ -96,8 +103,10 @@ export async function runWork(
       process.off("SIGINT", onStopSignal);
     }
     try {
-      if (activeRepos.size > 0) await Promise.allSettled(activeRepos.values());
-      if (ownScope) await reapOwnWorkerScopeChildren({ env: io.env });
+      const pending = [...new Set([...inFlightTasks, ...activeRepos.values()])];
+      if (pending.length > 0) await Promise.allSettled(pending);
+      if (io.reapScope) await io.reapScope();
+      else if (ownScope) await reapOwnWorkerScopeChildren({ env: io.env });
     } finally {
       releaseLock(primaryLock, deps.self);
       if (selfVersion) releaseLock(legacyLock, deps.self);

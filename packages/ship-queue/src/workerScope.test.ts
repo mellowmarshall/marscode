@@ -347,6 +347,50 @@ describe("stopDeadWorkerScopeUnit and lock persistence", () => {
         runtimeEnv: runtimeDir,
       },
     ]);
+
+    // Refuses to stop when holderPid is still listed in the unit's cgroup.procs (false-negative isAlive guard).
+    const cgroupRoot = makeTmpDir("sq-stop-cg-");
+    const unitDir = NodePath.join(
+      cgroupRoot,
+      "user.slice",
+      "user-1000.slice",
+      "user@1000.service",
+      "app.slice",
+      "run-p700-i800.scope",
+    );
+    NodeFS.mkdirSync(unitDir, { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(unitDir, "cgroup.procs"), "55555\n66666\n");
+    calls.length = 0;
+
+    expect(
+      stopDeadWorkerScopeUnit("run-p700-i800.scope", {
+        holderPid: 55555,
+        cgroupRoot,
+        uid: 1000,
+        runtimeDir,
+        ownUnitName: null,
+        env: {},
+        systemctlBin: "/usr/bin/systemctl",
+        spawnSync: fakeSpawn,
+      }),
+    ).toBe(false);
+    expect(calls).toEqual([]);
+
+    // Once holderPid exits cgroup.procs (leaving only an orphan PID), stopping proceeds.
+    NodeFS.writeFileSync(NodePath.join(unitDir, "cgroup.procs"), "66666\n");
+    expect(
+      stopDeadWorkerScopeUnit("run-p700-i800.scope", {
+        holderPid: 55555,
+        cgroupRoot,
+        uid: 1000,
+        runtimeDir,
+        ownUnitName: null,
+        env: {},
+        systemctlBin: "/usr/bin/systemctl",
+        spawnSync: fakeSpawn,
+      }),
+    ).toBe(true);
+    expect(calls).toHaveLength(1);
   });
 
   it("persists validated scopeUnit in worker lock JSON and prunes stale dead worker locks", () => {

@@ -12,6 +12,7 @@ import { currentProcessIdentity, isProcessAlive } from "./processIdentity.ts";
 import { submitJob } from "./submit.ts";
 import type { ShipForge, ShipQueueDeps } from "./types.ts";
 import { dispatchRepoDrains } from "./worker.ts";
+import { runWork } from "./workerLoop.ts";
 
 const SELF = currentProcessIdentity();
 const cleanups: Array<() => void> = [];
@@ -368,5 +369,100 @@ describe("ship-queue worker cross-repo concurrency", () => {
     await j1Done;
     expect(readJob(root, j1.id)?.state).toBe("done");
     expect(ended).toEqual([j2.id, j1.id]);
+  });
+
+  it("waits for an in-flight interactive post-merge deploy before reaping the worker scope on SIGTERM", async () => {
+    const dir = makeTempDir("sq-deploy-reap-order-");
+    const root = NodePath.join(dir, "queue");
+    NodeFS.mkdirSync(root, { recursive: true });
+
+    const repo = makeRepoFixture(dir, "acme-fixture/deploy-reap-repo");
+    NodeFS.mkdirSync(NodePath.join(repo.primary, "scripts"), { recursive: true });
+    NodeFS.writeFileSync(
+      NodePath.join(repo.primary, ".tree-guard.conf"),
+      "ship_repo=deploy-reap-repo\nship_deploy=scripts/deploy.sh\n",
+    );
+    NodeFS.writeFileSync(
+      NodePath.join(repo.primary, "scripts", "deploy.sh"),
+      "#!/usr/bin/env bash\nexit 0\n",
+      { mode: 0o755 },
+    );
+    git(repo.primary, ["add", ".tree-guard.conf", "scripts/deploy.sh"]);
+    git(repo.primary, ["commit", "-m", "declare ship_deploy"]);
+    git(repo.primary, ["push", "-q", "origin", "HEAD:refs/heads/main"]);
+
+    const wt = repo.makeBranchWorktree("feat/1-deploy-reap", "one.txt", "1\n");
+
+    let markDeployWaiting!: () => void;
+    const deployWaiting = new Promise<void>((resolve) => {
+      markDeployWaiting = resolve;
+    });
+    let releaseDeploy!: () => void;
+    const deployGate = new Promise<void>((resolve) => {
+      releaseDeploy = resolve;
+    });
+    const events: string[] = [];
+
+    let seconds = 0;
+    const baseMs = Date.UTC(2026, 0, 1);
+    const deps: ShipQueueDeps = {
+      root,
+      run: nodeProcessRunner,
+      forge: makeMultiRepoForge(new Map([[repo.slug, repo]])),
+      guard: {
+        inspect: () => undefined,
+        check: async () => ({ ok: true }),
+      },
+      secretScan: async () => [],
+      hygieneScan: async () => ({ kind: "skip", log: "skip" }),
+      commentHygieneScan: async () => ({ ok: true }),
+      clock: { now: () => new Date(baseMs + seconds++ * 1000).toISOString() },
+      isProcessAlive,
+      self: SELF,
+      watcherWaitMs: 60_000,
+      requestDeployApproval: async () => {
+        markDeployWaiting();
+        await deployGate;
+        events.push("deploy-finished");
+        return { ok: false, skipped: true };
+      },
+    };
+
+    const job = await submitJob(deps, {
+      worktree: wt,
+      branch: "feat/1-deploy-reap",
+      title: "feat: deploy reap ordering",
+      body: "Closes #12\n",
+      identity: {},
+    });
+    if (!job.ok) throw new Error(`submit failed: ${job.reason}`);
+    registerWatcher(root, job.id, SELF);
+
+    const workerPromise = runWork(
+      deps,
+      {
+        stdout: () => {},
+        env: {},
+        reapScope: async () => {
+          events.push("reap");
+        },
+      },
+      false,
+      25,
+    );
+
+    await deployWaiting;
+    await expect.poll(() => readJob(root, job.id)?.waiting_for).toBe("deploy");
+
+    // Request graceful shutdown while the interactive post-merge deploy has already released activeRepos.
+    process.emit("SIGTERM");
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(events).toEqual([]);
+
+    releaseDeploy();
+    expect(await workerPromise).toBe(0);
+    expect(readJob(root, job.id)?.state).toBe("done");
+    expect(events).toEqual(["deploy-finished", "reap"]);
   });
 });
