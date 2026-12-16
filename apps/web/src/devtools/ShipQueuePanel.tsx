@@ -186,17 +186,21 @@ function ShipQueuePanelInner({ environmentId }: { readonly environmentId: Enviro
         </Button>
       </div>
 
-      {actionError || jobsState.error ? (
+      {actionError || jobsState.error || jobsState.queueMeta.error ? (
         <DevtoolsStateBanner
           compact
           status={
             actionError
               ? "error"
-              : jobsState.status === "ready" || jobsState.status === "connecting"
-                ? "error"
-                : jobsState.status
+              : shipJobs.length > 0 && !jobsState.error
+                ? "degraded"
+                : jobsState.status === "ready" || jobsState.status === "connecting"
+                  ? "error"
+                  : jobsState.status
           }
-          title={actionError ?? jobsState.error ?? gt`Ship Queue error`}
+          title={
+            actionError ?? jobsState.error ?? jobsState.queueMeta.error ?? gt`Ship Queue error`
+          }
           onRetry={() => {
             setActionError(null);
             void refreshSharedJobs(environmentId);

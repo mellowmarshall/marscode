@@ -224,26 +224,94 @@ function watchJobWithWorker(
   });
 }
 
+const DEFAULT_STATUS_LIMIT = 100;
+
+function parseStatusArgs(args: ReadonlyArray<string>):
+  | {
+      readonly ok: true;
+      readonly json: boolean;
+      readonly all: boolean;
+      readonly limit: number;
+      readonly ids: ReadonlyArray<string>;
+    }
+  | { readonly ok: false; readonly error: string } {
+  let json = false;
+  let all = false;
+  let limit = DEFAULT_STATUS_LIMIT;
+  const ids: string[] = [];
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i]!;
+    if (arg === "--json") {
+      json = true;
+      continue;
+    }
+    if (arg === "--all") {
+      all = true;
+      continue;
+    }
+    if (arg === "--limit" || arg.startsWith("--limit=")) {
+      const raw = arg === "--limit" ? args[++i] : arg.slice("--limit=".length);
+      if (!raw || !/^\d+$/.test(raw) || Number(raw) <= 0) {
+        return { ok: false, error: "status --limit requires a positive integer" };
+      }
+      limit = Number(raw);
+      continue;
+    }
+    ids.push(arg);
+  }
+  return { ok: true, json, all, limit, ids };
+}
+
 function runStatus(deps: ShipQueueDeps, io: CliIo, args: ReadonlyArray<string>): number {
-  const json = args.includes("--json");
-  const ids = args.filter((a) => a !== "--json");
-  const selected = ids.length > 0 ? ids.filter(isJobId) : listJobIds(deps.root);
+  const parsed = parseStatusArgs(args);
+  if (!parsed.ok) {
+    io.stderr(`ship-queue: ${parsed.error}\n`);
+    return 64;
+  }
+  const { json, all, limit, ids } = parsed;
+  const explicit = ids.length > 0;
+  const allIds = explicit ? [] : listJobIds(deps.root);
+  const openIds = explicit ? [] : listJobIds(deps.root, { open: true });
+  const selected = explicit
+    ? ids.filter(isJobId)
+    : all
+      ? allIds
+      : [...new Set([...openIds, ...allIds.slice(-limit)])].toSorted(
+          (a, b) => Number(a) - Number(b),
+        );
+  const compactSummary = json && !explicit && !all;
   const jobs = selected.flatMap((id) => {
     const job = readJob(deps.root, id);
     if (!job) return [];
     const log = readLog(deps.root, id);
     const workerAlive = job.worker ? deps.isProcessAlive(job.worker) : false;
+    const baseJob = compactSummary ? omitStatusHeavyFields(job) : job;
     return [
-      { ...job, last_marker: lastMarker(log), stage: stageOf(log), worker_alive: workerAlive },
+      { ...baseJob, last_marker: lastMarker(log), stage: stageOf(log), worker_alive: workerAlive },
     ];
   });
   if (json) {
-    io.stdout(`${JSON.stringify({ queue_root: deps.root, jobs })}\n`);
+    const payload = explicit
+      ? { queue_root: deps.root, jobs }
+      : {
+          queue_root: deps.root,
+          open_count: jobs.filter((job) => !isEnded(job)).length,
+          total_count: allIds.length,
+          jobs,
+        };
+    io.stdout(`${JSON.stringify(payload)}\n`);
   } else {
     for (const job of jobs)
       io.stdout(`${job.id} ${job.state} ${job.branch} :: ${job.last_marker}\n`);
   }
   return 0;
+}
+
+function omitStatusHeavyFields(
+  job: NonNullable<ReturnType<typeof readJob>>,
+): Omit<NonNullable<ReturnType<typeof readJob>>, "proof_run"> {
+  const { proof_run: _proofRun, ...rest } = job;
+  return rest;
 }
 
 export async function runShipQueueCli(
@@ -269,7 +337,7 @@ export async function runShipQueueCli(
   const [sub, ...rest] = argv;
   const startWorker =
     options.startWorker ?? ((r: string, jobId?: string) => startDetachedWorker(r, io.env, jobId));
-  const usage = `ship-queue <submit [--review FILE] [--review-thread ID] WORKTREE BRANCH TITLE BODY.md [--no-start] | watch JOB | status [--json] [JOB...] | cancel JOB | resume JOB --reason WHY | work [--once] | hosts ... | deps ... | pins ... | version ... | ${EXTENDED_USAGE}>\n`;
+  const usage = `ship-queue <submit [--review FILE] [--review-thread ID] WORKTREE BRANCH TITLE BODY.md [--no-start] | watch JOB | status [--json] [--all | --limit N] [JOB...] | cancel JOB | resume JOB --reason WHY | work [--once] | hosts ... | deps ... | pins ... | version ... | ${EXTENDED_USAGE}>\n`;
 
   if (!sub || sub === "--help" || sub === "-h") {
     io.stdout(usage);
