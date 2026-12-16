@@ -173,17 +173,6 @@ public final class T3NativeControlsModule: Module {
         }
       }
     }
-
-    AsyncFunction("hasInstalledWidget") { (kind: String, promise: Promise) in
-      WidgetCenter.shared.getCurrentConfigurations { result in
-        switch result {
-        case .success(let infos):
-          promise.resolve(infos.contains { $0.kind == kind || $0.kind.hasSuffix(".\(kind)") })
-        case .failure:
-          promise.resolve(true)
-        }
-      }
-    }
   }
 
   // UIKit presenters are main-actor isolated rather than run on the JS thread

@@ -166,6 +166,44 @@ describe("NativeHostSampler parsers and sampling", () => {
     expect(second.host.cpu_hist).toEqual([25, 50]);
     expect(second.host.gpu?.busy_hist).toEqual([62, 62]);
   });
+
+  it("refreshes CPU and memory on non-Linux hosts past the first sample even when preferFastLinux is set", async () => {
+    const root = mkTempDir("t3-host-sampler-darwin-");
+    let sampleIndex = 0;
+    const samples = [
+      {
+        sampledAt: FIXED_EPOCH_MS,
+        cpuUtilization: 0.2,
+        cpuCount: 10,
+        availableMemoryBytes: 12 * 1024 ** 3,
+        totalMemoryBytes: 32 * 1024 ** 3,
+      },
+      {
+        sampledAt: FIXED_EPOCH_MS + 5_000,
+        cpuUtilization: 0.65,
+        cpuCount: 10,
+        availableMemoryBytes: 8 * 1024 ** 3,
+        totalMemoryBytes: 32 * 1024 ** 3,
+      },
+    ];
+    const sampler = new NativeHostSampler({
+      hostname: "mac-studio",
+      platform: "darwin",
+      mounts: [{ path: root, label: "tmp" }],
+      readHostResources: async () => samples[Math.min(sampleIndex++, samples.length - 1)]!,
+    });
+
+    const first = await sampler.sample({ preferFastLinux: true });
+    expect(first.host.cpu_pct).toBe(20);
+    expect(first.host.cpu_hist).toEqual([20]);
+    expect(first.host.mem.used).toBe(20 * 1024 ** 3);
+
+    const second = await sampler.sample({ preferFastLinux: true });
+    expect(sampleIndex).toBe(2);
+    expect(second.host.cpu_pct).toBe(65);
+    expect(second.host.cpu_hist).toEqual([20, 65]);
+    expect(second.host.mem.used).toBe(24 * 1024 ** 3);
+  });
 });
 
 describe("NativeServersScanner and NativeSessionsScanner parsers & self-protection", () => {
@@ -465,6 +503,7 @@ describe("NativeFleetService + DevtoolsHttp integration + in-memory routing pari
         AuthTerminalOperateScope,
         AuthAccessWriteScope,
       ];
+      let httpAuthCalls = 0;
       const testLayer = DevtoolsHttp.makeLayer({ startBroker: false, nativeFleet: fleet }).pipe(
         Layer.provide(Layer.succeed(JobRegistry.JobRegistry, reg)),
         Layer.provideMerge(Layer.succeed(HostProcess.Platform, "linux")),
@@ -472,15 +511,70 @@ describe("NativeFleetService + DevtoolsHttp integration + in-memory routing pari
         Layer.provideMerge(Path.layer),
         Layer.provideMerge(
           Layer.succeed(EnvironmentAuth.EnvironmentAuth, {
-            authenticateHttpRequest: () =>
-              Effect.succeed({
+            authenticateMcpClient: (request: {
+              readonly headers: Record<string, string | undefined>;
+            }) => {
+              const auth = request.headers.authorization ?? "";
+              if (auth === "Bearer peer-link-token") {
+                return Effect.succeed({
+                  sessionId: "peer-sess-1",
+                  label: "peer-node",
+                  access: "read-only" as const,
+                  peerLink: true,
+                });
+              }
+              if (auth === "Bearer non-peer-mcp-token") {
+                return Effect.succeed({
+                  sessionId: "mcp-sess-1",
+                  label: "regular-mcp",
+                  access: "read-only" as const,
+                  peerLink: false,
+                });
+              }
+              if (auth === "Bearer auth-internal-err") {
+                return Effect.fail(
+                  new EnvironmentAuth.ServerAuthSessionCredentialValidationError({
+                    cause: new Error("db unavailable"),
+                  }),
+                );
+              }
+              return Effect.fail(
+                new EnvironmentAuth.ServerAuthInvalidCredentialError({
+                  diagnostic: "not an mcp token",
+                }),
+              );
+            },
+            authenticateHttpRequest: (request: {
+              readonly headers: Record<string, string | undefined>;
+            }) => {
+              httpAuthCalls += 1;
+              const auth = request.headers.authorization ?? "";
+              if (auth === "Bearer non-peer-mcp-token") {
+                return Effect.fail(
+                  new EnvironmentAuth.ServerAuthInvalidCredentialError({
+                    diagnostic: "mcp tokens are rejected on http routes",
+                  }),
+                );
+              }
+              if (auth === "Bearer no-orch-scope") {
+                return Effect.succeed({
+                  sessionId: "sess-limited",
+                  subject: "limited-user",
+                  method: "bearer-access-token" as const,
+                  scopes: [AuthDiagnosticsReadScope],
+                  issuedAt: "2026-01-01T00:00:00.000Z",
+                  expiresAt: "2099-01-01T00:00:00.000Z",
+                });
+              }
+              return Effect.succeed({
                 sessionId: "sess-1",
                 subject: "owner-local",
                 method: "browser-session-cookie" as const,
                 scopes,
                 issuedAt: "2026-01-01T00:00:00.000Z",
                 expiresAt: "2099-01-01T00:00:00.000Z",
-              }),
+              });
+            },
             authenticateWebSocketUpgrade: () =>
               Effect.succeed({
                 sessionId: "sess-1",
@@ -512,12 +606,52 @@ describe("NativeFleetService + DevtoolsHttp integration + in-memory routing pari
           nativeFleet: boolean;
           devdeckReachable: boolean;
           devdeckPassiveSupported: boolean;
+          tools: { playbook: boolean; devdeck: boolean };
           services: { devdeck: string };
         };
         expect(caps.nativeFleet).toBe(true);
         expect(caps.devdeckReachable).toBe(true);
         expect(caps.devdeckPassiveSupported).toBe(true);
+        expect(caps.tools.playbook).toBe(true);
+        expect(caps.tools.devdeck).toBe(true);
         expect(caps.services.devdeck).toBe("reachable");
+
+        const callsBeforePeer = httpAuthCalls;
+        const peerSelfRes = await handler(
+          new Request("http://127.0.0.1/api/devtools/fleet/self", {
+            headers: { authorization: "Bearer peer-link-token" },
+          }),
+        );
+        expect(peerSelfRes.status).toBe(200);
+        expect(httpAuthCalls).toBe(callsBeforePeer);
+
+        const nonPeerSelfRes = await handler(
+          new Request("http://127.0.0.1/api/devtools/fleet/self", {
+            headers: { authorization: "Bearer non-peer-mcp-token" },
+          }),
+        );
+        expect(nonPeerSelfRes.status).toBe(401);
+
+        const internalErrSelfRes = await handler(
+          new Request("http://127.0.0.1/api/devtools/fleet/self", {
+            headers: { authorization: "Bearer auth-internal-err" },
+          }),
+        );
+        expect(internalErrSelfRes.status).toBe(500);
+
+        const noScopeSelfRes = await handler(
+          new Request("http://127.0.0.1/api/devtools/fleet/self", {
+            headers: { authorization: "Bearer no-orch-scope" },
+          }),
+        );
+        expect(noScopeSelfRes.status).toBe(403);
+
+        const userBearerSelfRes = await handler(
+          new Request("http://127.0.0.1/api/devtools/fleet/self", {
+            headers: { authorization: "Bearer regular-user-token" },
+          }),
+        );
+        expect(userBearerSelfRes.status).toBe(200);
 
         const selfRes = await handler(new Request("http://127.0.0.1/api/devtools/fleet/self"));
         expect(selfRes.status).toBe(200);

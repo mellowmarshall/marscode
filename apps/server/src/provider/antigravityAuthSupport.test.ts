@@ -21,6 +21,7 @@ import {
   makeAntigravityStderrHandler,
   makeAntigravityStdoutTransform,
   antigravityLoginResponse,
+  antigravityTokenRefreshUnreachable,
   parseAntigravityAuthorizationUrl,
   prepareAntigravityProfile,
 } from "./antigravityAuthSupport.ts";
@@ -596,5 +597,32 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
         auth: { type: "oauth-personal" },
       });
     }),
+  );
+
+  it.effect(
+    "reads the explicit --log-file when provided instead of scanning timestamped logs",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const profileDir = yield* fs.makeTempDirectoryScoped();
+        const logDir = path.join(profileDir, "antigravity-acp", "log");
+        yield* fs.makeDirectory(logDir, { recursive: true });
+        const explicitLog = path.join(profileDir, "acp-thread.log");
+        const oauthInvalidLog = path.join(profileDir, "acp-oauth-invalid.log");
+        yield* fs.writeFileString(
+          path.join(logDir, "acp-server-20261216_120000-123.log"),
+          "keyringAuth: saved token invalid: oauth2: invalid_grant\n",
+        );
+        yield* fs.writeFileString(explicitLog, "keyringAuth: timed out after 5s\n");
+        yield* fs.writeFileString(
+          oauthInvalidLog,
+          "keyringAuth: saved token invalid: oauth2: token expired\n",
+        );
+
+        expect(yield* antigravityTokenRefreshUnreachable(profileDir, explicitLog)).toBe(true);
+        expect(yield* antigravityTokenRefreshUnreachable(profileDir, oauthInvalidLog)).toBe(false);
+        expect(yield* antigravityTokenRefreshUnreachable(profileDir)).toBe(false);
+      }).pipe(Effect.provide(NodeServices.layer)),
   );
 });

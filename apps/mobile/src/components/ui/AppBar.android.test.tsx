@@ -89,20 +89,3 @@ it("keeps the refresh button while searching in a bottom sheet", () => {
   const refresh = container.querySelector<HTMLButtonElement>('[aria-label="Refresh branches"]');
   expect(refresh?.disabled).toBe(true);
 });
-
-it("keeps the refresh button while searching in a bottom sheet", () => {
-  useIsFocusedMock.mockReturnValueOnce(true);
-  const container = render(
-    <BottomSheetContext value>
-      <AppBar
-        sheet
-        title="Branches"
-        search={{ mode: "inline", placeholder: "Search", value: "", onChangeText: () => {} }}
-        refresh={{ accessibilityLabel: "Refresh branches", disabled: true, onPress: () => {} }}
-      />
-    </BottomSheetContext>,
-  );
-
-  const refresh = container.querySelector<HTMLButtonElement>('[aria-label="Refresh branches"]');
-  expect(refresh?.disabled).toBe(true);
-});

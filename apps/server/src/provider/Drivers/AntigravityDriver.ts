@@ -619,6 +619,7 @@ export const AntigravityDriver: ProviderDriver<
         readonly executable: AntigravityInstallation.AntigravityExecutable;
         readonly spawn: AcpSessionRuntime.AcpSpawnInput;
         readonly profileMcpNames: ReadonlyArray<string>;
+        readonly logFile: string | undefined;
       },
       AcpErrors.AcpError | ProviderSetupError,
       Scope.Scope
@@ -680,6 +681,7 @@ export const AntigravityDriver: ProviderDriver<
       return {
         executable,
         profileMcpNames,
+        logFile,
         spawn: buildAntigravityAcpSpawnInput({
           installation: executable,
           profile,
@@ -752,7 +754,7 @@ export const AntigravityDriver: ProviderDriver<
       // `buildAntigravityAcpSpawnInput` sets `extendEnv: false`, so thread variables only reach the
       // agent's shell through `baseEnv`.
       const { processEnvironment: threadEnvironment, profileMcpLogFile, ...runtimeInput } = input;
-      const { executable, spawn, profileMcpNames } = yield* prepareSpawn(
+      const { executable, spawn, profileMcpNames, logFile } = yield* prepareSpawn(
         runtimeInput.cwd,
         threadEnvironment === undefined
           ? processEnvironment
@@ -796,7 +798,7 @@ export const AntigravityDriver: ProviderDriver<
         start: () =>
           startCompatible().pipe(
             Effect.catchIf(isAntigravitySignInRequiredError, (cause) =>
-              antigravityTokenRefreshUnreachable(profileDirectory).pipe(
+              antigravityTokenRefreshUnreachable(profileDirectory, logFile).pipe(
                 Effect.provideService(FileSystem.FileSystem, fileSystem),
                 Effect.provideService(Path.Path, path),
                 Effect.flatMap((unreachable) =>

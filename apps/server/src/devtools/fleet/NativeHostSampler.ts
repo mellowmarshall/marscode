@@ -352,7 +352,7 @@ export class NativeHostSampler {
   async sample(options?: { readonly preferFastLinux?: boolean }): Promise<LocalHostSampleResult> {
     const preferFastLinux = options?.preferFastLinux ?? false;
     let cpus = NodeOS.cpus().length;
-    let cpuPct: number | undefined = this.lastCpuPct;
+    let freshCpuPct: number | undefined;
     let mem: FleetMemInfo = {
       used: Math.max(0, NodeOS.totalmem() - NodeOS.freemem()),
       total: NodeOS.totalmem(),
@@ -373,7 +373,7 @@ export class NativeHostSampler {
         ) {
           const dt = parsedStat.total - this.prevStat.total;
           const di = parsedStat.idle - this.prevStat.idle;
-          cpuPct = round1(Math.max(0, Math.min(100, (100 * (dt - di)) / dt)));
+          freshCpuPct = round1(Math.max(0, Math.min(100, (100 * (dt - di)) / dt)));
         }
         this.prevStat = { idle: parsedStat.idle, total: parsedStat.total };
       }
@@ -381,14 +381,17 @@ export class NativeHostSampler {
       if (parsedMem) mem = parsedMem;
     }
 
-    // Seed CPU/memory from T3's native HostResources service when on non-Linux or on the very first Linux sample.
-    if ((cpuPct === undefined || !preferFastLinux) && this.readHostResources) {
+    // Read T3's native HostResources service on non-Linux (every sample) and on Linux when seeding or not on the fast path.
+    if (
+      (this.platform !== "linux" || freshCpuPct === undefined || !preferFastLinux) &&
+      this.readHostResources
+    ) {
       try {
         const hr = await this.readHostResources();
         if (hr) {
           if (hr.cpuCount > 0) cpus = hr.cpuCount;
-          if (cpuPct === undefined && hr.cpuUtilization !== null) {
-            cpuPct = round1(Math.max(0, Math.min(100, hr.cpuUtilization * 100)));
+          if (freshCpuPct === undefined && hr.cpuUtilization !== null) {
+            freshCpuPct = round1(Math.max(0, Math.min(100, hr.cpuUtilization * 100)));
           }
           if (hr.totalMemoryBytes > 0) {
             mem = {
@@ -402,6 +405,7 @@ export class NativeHostSampler {
       }
     }
 
+    const cpuPct = freshCpuPct ?? this.lastCpuPct;
     if (cpuPct !== undefined) {
       this.lastCpuPct = cpuPct;
       this.cpuHist.push(cpuPct);

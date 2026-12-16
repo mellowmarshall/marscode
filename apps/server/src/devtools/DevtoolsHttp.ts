@@ -42,6 +42,7 @@ import {
 } from "./GuardMergeInvalidator.ts";
 import { handlePlaybookRoute } from "./DevtoolsPlaybookRoutes.ts";
 import {
+  authenticateFleetSelfRequest,
   authenticateJsonRequest,
   createSseLimiter,
   decodeSafeJobIdParam,
@@ -136,6 +137,15 @@ export const makeHandler = Effect.fn("DevtoolsHttp.makeHandler")(function* (
     });
   }
 
+  if (method === "GET" && subPath === "/fleet/self") {
+    yield* authenticateFleetSelfRequest();
+    const disabledPluginRes = yield* checkDevtoolsPluginRoute(subPath);
+    if (disabledPluginRes !== null) return disabledPluginRes;
+    if (!nativeFleet) return jsonResponse({ error: "Native fleet telemetry unavailable" }, 503);
+    const selfState = yield* Effect.promise(() => nativeFleet.readFreshSelfNodeState());
+    return jsonResponse(selfState);
+  }
+
   const routeAuth = requiredScopesForJsonRoute(method, subPath);
   const session = yield* authenticateJsonRequest(
     routeAuth.scopes,
@@ -184,12 +194,6 @@ export const makeHandler = Effect.fn("DevtoolsHttp.makeHandler")(function* (
       tools,
       services,
     });
-  }
-
-  if (method === "GET" && subPath === "/fleet/self") {
-    if (!nativeFleet) return jsonResponse({ error: "Native fleet telemetry unavailable" }, 503);
-    const selfState = yield* Effect.promise(() => nativeFleet.readFreshSelfNodeState());
-    return jsonResponse(selfState);
   }
 
   const guardResponse = yield* handleGuardRoute(method, subPath, url.value, broker, {

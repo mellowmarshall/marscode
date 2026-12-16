@@ -99,8 +99,8 @@ function resolveToolPath(name: string): string | null {
 export function discoverTools(nativeFleetAvailable: boolean): ToolAvailabilityFlags {
   return {
     devdeck: nativeFleetAvailable,
-    shipQueue: true,
-    playbook: resolveToolPath("playbook") !== null,
+    shipQueue: resolveToolPath("ship-queue") !== null,
+    playbook: true,
   };
 }
 

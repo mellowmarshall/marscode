@@ -182,16 +182,21 @@ const CLI_LOG_NAME = /^acp-server-\d{8}_\d{6}-\d+\.log$/;
 const MAX_CLI_LOG_BYTES = 4 * 1024 * 1024;
 
 export const antigravityTokenRefreshUnreachable = Effect.fn("antigravityTokenRefreshUnreachable")(
-  function* (profileDirectory: string) {
+  function* (profileDirectory: string, logFile?: string | undefined) {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
-    const logDirectory = path.join(profileDirectory, "antigravity-acp", "log");
-    const newest = (yield* fs.readDirectory(logDirectory))
-      .filter((name) => CLI_LOG_NAME.test(name))
-      .toSorted()
-      .at(-1);
-    if (newest === undefined) return false;
-    const logPath = path.join(logDirectory, newest);
+    let logPath: string;
+    if (logFile !== undefined) {
+      logPath = logFile;
+    } else {
+      const logDirectory = path.join(profileDirectory, "antigravity-acp", "log");
+      const newest = (yield* fs.readDirectory(logDirectory))
+        .filter((name) => CLI_LOG_NAME.test(name))
+        .toSorted()
+        .at(-1);
+      if (newest === undefined) return false;
+      logPath = path.join(logDirectory, newest);
+    }
     if (Number((yield* fs.stat(logPath)).size) > MAX_CLI_LOG_BYTES) return false;
     const verdict = (yield* fs.readFileString(logPath))
       .split("\n")
