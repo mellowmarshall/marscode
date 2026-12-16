@@ -119,21 +119,6 @@ export function requiredScopesForJsonRoute(
       rejectPeerOrMcp: true,
     };
   }
-  if (
-    method === "POST" &&
-    (/^\/jobs\/[^/?#]+\/cancel$/.test(subPath) ||
-      subPath === "/playbook/run" ||
-      subPath === "/playbook/challenge" ||
-      subPath === "/reaper/run" ||
-      /^\/devdeck\/sessions\/[^/?#]+\/close$/.test(subPath) ||
-      /^\/devdeck\/servers\/[^/?#]+(?:\/[^/?#]+)?\/stop$/.test(subPath) ||
-      /^\/devdeck\/hosts\/[^/?#]+\/(?:provision|ci)$/.test(subPath))
-  ) {
-    return {
-      scopes: [AuthTerminalOperateScope],
-      rejectPeerOrMcp: true,
-    };
-  }
   if (method === "POST") {
     return { scopes: [AuthTerminalOperateScope], rejectPeerOrMcp: true };
   }
@@ -213,6 +198,23 @@ export const authenticateJsonRequest = Effect.fnUntraced(function* (
     return yield* failEnvironmentScopeRequired(AuthAccessWriteScope);
   }
   return session;
+});
+
+export const authenticateFleetSelfRequest = Effect.fnUntraced(function* () {
+  const request = yield* HttpServerRequest.HttpServerRequest;
+  const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
+  const authHeader = request.headers.authorization;
+  if (typeof authHeader === "string" && /^Bearer\s+\S/i.test(authHeader)) {
+    const peerClient = yield* serverAuth.authenticateMcpClient(request).pipe(
+      Effect.map((client) => (client.peerLink === true ? client : null)),
+      Effect.catchIf(EnvironmentAuth.isServerAuthCredentialError, () => Effect.succeed(null)),
+      Effect.catchIf(EnvironmentAuth.isServerAuthInternalError, (error) =>
+        failEnvironmentInternal("internal_error", error),
+      ),
+    );
+    if (peerClient !== null) return;
+  }
+  yield* authenticateJsonRequest([AuthOrchestrationReadScope], false);
 });
 
 function isMaxBodySizeError(error: unknown, depth = 0): boolean {

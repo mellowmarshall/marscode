@@ -6501,19 +6501,6 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           }),
         );
 
-        yield* client.handleServerNotification("item/autoApprovalReview/completed", (payload) =>
-          Effect.gen(function* () {
-            const rationale = trimText(payload.review.rationale);
-            if (payload.review.status !== "denied" || !payload.targetItemId || !rationale) return;
-            const resolved = yield* resolveItemEventContext(payload.turnId);
-            if (resolved === undefined) return;
-            (resolved.context.autoReviewDenials ??= new Map()).set(
-              payload.targetItemId,
-              `Auto-review denied this command: ${rationale}`,
-            );
-          }),
-        );
-
         yield* client.handleServerNotification("item/started", (payload) =>
           Effect.gen(function* () {
             const context = yield* awaitActiveTurn(payload.turnId);

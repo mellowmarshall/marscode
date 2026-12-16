@@ -81,55 +81,60 @@ export const layer = McpToolAccess.toLayer(ReaperToolkit, {
       );
     }),
   ),
-  t3_reaper_propose_rules: McpToolAccess.writes((input) =>
-    Effect.gen(function* () {
-      const scope = yield* McpInvocationContext.McpInvocationContext;
-      const caller = yield* readCaller();
-      const proposals = yield* ReaperProposals.ReaperProposals;
-      const directApply =
-        caller.limits.runtimeMode === "full-access" &&
-        caller.limits.interactionMode === "default" &&
-        fencingLinkOrigin(caller) === undefined;
-      if (directApply) {
-        const beforeCommit = yield* captureCheck(
-          readCaller().pipe(
-            Effect.tap(assertLiveCaller),
-            Effect.tap((fresh) =>
-              assertFullAccessNamingLink(
-                fresh,
-                "Applying Reaper rules directly needs a live full-access/default calling thread or a full-access client.",
-                "apply Reaper rules directly",
+  t3_reaper_propose_rules: McpToolAccess.writes(
+    (input) =>
+      Effect.gen(function* () {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        const caller = yield* readCaller();
+        const proposals = yield* ReaperProposals.ReaperProposals;
+        const directApply =
+          caller.limits.runtimeMode === "full-access" &&
+          caller.limits.interactionMode === "default" &&
+          fencingLinkOrigin(caller) === undefined;
+        if (directApply) {
+          const beforeCommit = yield* captureCheck(
+            readCaller().pipe(
+              Effect.tap(assertLiveCaller),
+              Effect.tap((fresh) =>
+                assertFullAccessNamingLink(
+                  fresh,
+                  "Applying Reaper rules directly needs a live full-access/default calling thread or a full-access client.",
+                  "apply Reaper rules directly",
+                ),
               ),
             ),
-          ),
-        );
-        const upserted = yield* mapReaperError(
-          proposals.upsertRules({
+          );
+          const upserted = yield* mapReaperError(
+            proposals.upsertRules({
+              rules: input.rules,
+              source: "agent-propose-auto",
+              beforeCommit,
+              ...(scope.thread === undefined ? {} : { threadId: scope.thread.threadId }),
+            }),
+          );
+          return {
+            queued: [],
+            applied: upserted.applied,
+            refused: upserted.refused,
+          };
+        }
+        return yield* proposals
+          .propose({
             rules: input.rules,
-            source: "agent-propose-auto",
-            beforeCommit,
             ...(scope.thread === undefined ? {} : { threadId: scope.thread.threadId }),
-          }),
-        );
-        return {
-          queued: [],
-          applied: upserted.applied,
-          refused: upserted.refused,
-        };
-      }
-      return yield* proposals
-        .propose({
-          rules: input.rules,
-          ...(scope.thread === undefined ? {} : { threadId: scope.thread.threadId }),
-        })
-        .pipe(
-          Effect.catchTags({
-            ReaperProposalStoreError: (error) =>
-              Effect.fail(
-                new OrchestratorMcpFailure({ code: "orchestration_error", message: error.message }),
-              ),
-          }),
-        );
-    }),
+          })
+          .pipe(
+            Effect.catchTags({
+              ReaperProposalStoreError: (error) =>
+                Effect.fail(
+                  new OrchestratorMcpFailure({
+                    code: "orchestration_error",
+                    message: error.message,
+                  }),
+                ),
+            }),
+          );
+      }),
+    { linkedCallers: "allowed" },
   ),
 });

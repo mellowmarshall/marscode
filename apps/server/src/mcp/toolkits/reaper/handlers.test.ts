@@ -806,3 +806,108 @@ it.effect("aborts direct commit when caller mode drops before policy write", () 
     }).pipe(Effect.provide(layer));
   }).pipe(Effect.scoped),
 );
+
+it.effect(
+  "allows fenced linked callers to queue Reaper rule proposals while blocking direct writes and read-only links",
+  () =>
+    Effect.gen(function* () {
+      const root = NodeFS.realpathSync(
+        NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "reaper-linked-")),
+      );
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => NodeFS.rmSync(root, { recursive: true, force: true })),
+      );
+      const homeDir = NodePath.join(root, "home");
+      const policyPath = NodePath.join(root, "policy.toml");
+      const cacheDir = NodePath.join(homeDir, ".cache", "linked-cache");
+      NodeFS.mkdirSync(cacheDir, { recursive: true });
+
+      const makeLinkedLayer = (access: "approval-required" | "read-only") =>
+        McpToolAccess.HandlersLayer.layer(ReaperHandlers.layer).pipe(
+          Layer.provideMerge(
+            Layer.mergeAll(
+              ReaperProposals.layerAt({ policyPath, homeDir }),
+              Layer.succeed(McpInvocationContext.McpInvocationContext, {
+                environmentId: EnvironmentId.make("environment:linked"),
+                requestNamespace: "client:linked",
+                thread: undefined,
+                client: {
+                  sessionId: "peer-session-1",
+                  label: "Remote Mac",
+                  access,
+                  linked: true,
+                },
+                capabilities: new Set(["orchestration" as const]),
+                issuedAt: 0,
+              }),
+              Layer.mock(ThreadManagement.ThreadManagementService)({}),
+            ).pipe(
+              Layer.provideMerge(ServerSettings.layerTest()),
+              Layer.provideMerge(ServerConfig.layerTest(root, { prefix: "reaper-linked-" })),
+              Layer.provideMerge(ProcessRunner.layer),
+              Layer.provideMerge(NodeServices.layer),
+            ),
+          ),
+        );
+
+      yield* Effect.gen(function* () {
+        const toolkit = yield* ReaperToolkit;
+        const proposed = yield* toolkit
+          .handle("t3_reaper_propose_rules", {
+            rules: [
+              {
+                path: cacheDir,
+                maxAgeDays: 7,
+                keepLatest: 1,
+                deletes: "Old linked cache entries.",
+                safeBecause: "Build regenerates them.",
+              },
+            ],
+          })
+          .pipe(
+            Stream.unwrap,
+            Stream.runCollect,
+            Effect.map((parts) => parts.at(-1)),
+          );
+        expect(proposed?.isFailure).toBe(false);
+        expect(proposed?.result).toMatchObject({ applied: [], refused: [] });
+        expect((proposed?.result as { queued?: unknown[] })?.queued).toHaveLength(1);
+        expect(NodeFS.existsSync(policyPath)).toBe(false);
+
+        const directUpsert = yield* toolkit
+          .handle("t3_reaper_rules_upsert", {
+            rules: [{ path: cacheDir, maxAgeDays: 7, keepLatest: 1 }],
+          })
+          .pipe(
+            Stream.unwrap,
+            Stream.runCollect,
+            Effect.map((parts) => parts.at(-1)),
+          );
+        expect(directUpsert?.isFailure).toBe(true);
+        expect(directUpsert?.result).toMatchObject({ code: "capability_denied" });
+      }).pipe(Effect.provide(makeLinkedLayer("approval-required")));
+
+      yield* Effect.gen(function* () {
+        const toolkit = yield* ReaperToolkit;
+        const readOnlyProposal = yield* toolkit
+          .handle("t3_reaper_propose_rules", {
+            rules: [
+              {
+                path: cacheDir,
+                maxAgeDays: 7,
+                keepLatest: 1,
+                deletes: "Old linked cache entries.",
+                safeBecause: "Build regenerates them.",
+              },
+            ],
+          })
+          .pipe(
+            Stream.unwrap,
+            Stream.runCollect,
+            Effect.map((parts) => parts.at(-1)),
+          );
+        expect(readOnlyProposal?.isFailure).toBe(true);
+        expect(readOnlyProposal?.result).toMatchObject({ code: "capability_denied" });
+      }).pipe(Effect.provide(makeLinkedLayer("read-only")));
+    }).pipe(Effect.scoped),
+);

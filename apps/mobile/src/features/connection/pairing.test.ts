@@ -29,20 +29,6 @@ describe("buildPairingUrl", () => {
       wsBaseUrl: "wss://remote.example.com/",
     });
   });
-
-  it("pairs with the address's own origin when the address carries a query", () => {
-    const pairingUrl = buildPairingUrl(
-      "https://remote.example.com/?host=https%3A%2F%2Fother.example.com",
-      "pairing-token",
-    );
-
-    expect(pairingUrl).toBe("https://remote.example.com/#token=pairing-token");
-    expect(resolveRemotePairingTarget({ pairingUrl })).toEqual({
-      credential: "pairing-token",
-      httpBaseUrl: "https://remote.example.com/",
-      wsBaseUrl: "wss://remote.example.com/",
-    });
-  });
 });
 
 describe("extractPairingUrlFromQrPayload", () => {

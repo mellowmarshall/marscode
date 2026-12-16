@@ -292,35 +292,3 @@ it("loads a workspace PDF when retried after reconnecting through a new address"
   await act(async () => retry.click());
   expect(preview.container.textContent).toBe("Project manual");
 });
-
-it("loads a workspace PDF when retried after reconnecting through a new address", async () => {
-  const unavailableUrl = "https://previous.test/manual.pdf";
-  const currentUrl = "https://reconnected.test/manual.pdf";
-  const localPdf = "file:///cache/manual.pdf";
-  const resource = {
-    _tag: "workspace-file",
-    threadId: ThreadId.make("thread"),
-    path: "/repo/manual.pdf",
-  } as const;
-  const pdf = {
-    kind: "pdf",
-    name: "manual.pdf",
-    uri: unavailableUrl,
-    actionsSource: { name: "manual.pdf", mimeType: "application/pdf", environmentId, resource },
-  } as const;
-  let reachableUrl: string | null = null;
-  harness.refreshAssetUrl.mockImplementation(async () => reachableUrl);
-  harness.download.mockImplementation(async ({ url }) => {
-    if (url !== reachableUrl) throw new Error("Address unreachable");
-    return { uri: localPdf, share: async () => {}, dispose: () => {} };
-  });
-  await using preview = await openGallery(pdf, [], false);
-  expect(preview.container.textContent).toContain("Could not load PDF");
-
-  reachableUrl = currentUrl;
-  const retry = [...preview.container.querySelectorAll("button")].find(
-    (button) => button.textContent === "Try again",
-  )!;
-  await act(async () => retry.click());
-  expect(preview.container.textContent).toBe("Project manual");
-});
