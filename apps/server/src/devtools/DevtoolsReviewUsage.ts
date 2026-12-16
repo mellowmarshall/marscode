@@ -73,6 +73,7 @@ function filterReviewWindows(
   nowMs: number,
   model?: string,
   models: ServerProvider["models"] = [],
+  preserveExpiredAsFresh = false,
 ): readonly ServerProviderUsageWindow[] {
   if (
     !limits ||
@@ -82,7 +83,19 @@ function filterReviewWindows(
   ) {
     return [];
   }
-  let active = applicableUsageLimitsWindows(limits, driver, nowMs, model, models).filter(
+  const normalizedLimits: ServerProviderUsageLimits = preserveExpiredAsFresh
+    ? {
+        ...limits,
+        windows: limits.windows.map((window) => {
+          if (!window.resetsAt) return window;
+          const resetMs = Date.parse(window.resetsAt);
+          if (!Number.isFinite(resetMs) || resetMs > nowMs) return window;
+          const { resetsAt: _expired, ...rest } = window;
+          return { ...rest, usedPercent: 0 };
+        }),
+      }
+    : limits;
+  let active = applicableUsageLimitsWindows(normalizedLimits, driver, nowMs, model, models).filter(
     (window) => typeof window.usedPercent === "number" && Number.isFinite(window.usedPercent),
   );
   if (driver === "antigravity" && model === undefined) {
@@ -136,11 +149,13 @@ function remainingFromSingleLimits(
 }
 
 function effectivePoolWindowRemaining(pool: LimitPool, window: LimitPoolWindow): number {
-  if (
+  const isPartialClaudeScoped =
     pool.driver === "claudeAgent" &&
     window.id.startsWith(CLAUDE_SCOPED_WINDOW_PREFIX) &&
-    window.members.length < pool.accounts.length
-  ) {
+    window.members.length < pool.accounts.length;
+  const isPartialSession =
+    window.kind === "session" && window.members.length < pool.accounts.length;
+  if (isPartialClaudeScoped || isPartialSession) {
     const capacities = pool.accounts.map((account) => planCapacity(account, window.kind));
     const weights = capacities.every((cap) => cap !== undefined)
       ? capacities
@@ -151,6 +166,16 @@ function effectivePoolWindowRemaining(pool: LimitPool, window: LimitPoolWindow):
       const weight = weights[idx] ?? 1;
       if (col.window !== null) {
         return sum + Math.max(0, Math.min(100, col.window.usedPercent)) * weight;
+      }
+      if (isPartialSession) {
+        const weeklyBlocked = col.account.limits.windows.some(
+          (w) =>
+            w.usedPercent >= 100 &&
+            (col.account.driver === "claudeAgent"
+              ? w.id === "seven_day"
+              : col.account.driver === "codex" && w.kind === "weekly"),
+        );
+        return sum + (weeklyBlocked ? 100 : 0) * weight;
       }
       const fallbackWeekly = col.account.limits.windows.find((w) => w.id === "seven_day");
       const fallbackUsed = fallbackWeekly
@@ -184,6 +209,7 @@ function remainingFromPooledHub(
         nowMs,
         model,
         account.driver === driver ? models : [],
+        true,
       );
       if (windows.length === 0) return [];
       const filteredAccount = {
@@ -218,6 +244,7 @@ function remainingFromPooledHub(
       nowMs,
       model,
       provider.models,
+      true,
     );
     if (windows.length === 0 || !provider.usageLimits) return [];
     return [
@@ -359,10 +386,12 @@ export function buildUsageRemainingSummary(
     }
   }
 
+  const seenHubDrivers = new Set<string>();
   for (const source of healthySources) {
     for (const account of source.accounts) {
       const key = normalizeProviderId(account.driver);
-      if (key in map || ownedProviderKeys.has(key)) continue;
+      if (key in map || ownedProviderKeys.has(key) || seenHubDrivers.has(key)) continue;
+      seenHubDrivers.add(key);
       const rem = remainingFromPooledHub(healthySources, account.driver, providers, nowMs);
       if (rem !== null) {
         map[key] = rem;
@@ -371,9 +400,10 @@ export function buildUsageRemainingSummary(
   }
 
   for (const spec of specs) {
+    const key = normalizeProviderId(spec.provider);
     const rem = specRemaining.get(spec);
-    if (rem !== undefined && rem !== null) {
-      map[spec.provider] = rem;
+    if (key && rem !== undefined && rem !== null) {
+      map[key] = rem;
     }
   }
 

@@ -3,7 +3,11 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
-import type { ServerProvider, UsageLimitSourceSnapshot } from "@t3tools/contracts";
+import {
+  isProviderAvailable,
+  type ServerProvider,
+  type UsageLimitSourceSnapshot,
+} from "@t3tools/contracts";
 import { marscodeConfigPath } from "@t3tools/guard-protocol/config-home";
 import { normalizeProviderId } from "@t3tools/playbook/modelClassify";
 
@@ -125,7 +129,8 @@ export function resolveReviewRolePlan(
       prov.installed &&
       prov.status !== "disabled" &&
       prov.status !== "error" &&
-      prov.auth.status !== "unauthenticated";
+      prov.auth.status !== "unauthenticated" &&
+      isProviderAvailable(prov);
   }
   const hasExplicitAvail =
     options.availability !== undefined ||

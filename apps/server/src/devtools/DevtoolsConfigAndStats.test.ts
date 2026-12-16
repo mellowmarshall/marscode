@@ -111,6 +111,7 @@ function makeProvider(input: {
   readonly enabled?: boolean;
   readonly installed?: boolean;
   readonly status?: ServerProvider["status"];
+  readonly availability?: ServerProvider["availability"];
   readonly auth?: ServerProvider["auth"];
   readonly windows?: ReadonlyArray<TestWindow>;
   readonly unavailable?: ServerProviderUsageLimits["unavailable"];
@@ -123,6 +124,7 @@ function makeProvider(input: {
     installed: input.installed ?? true,
     version: "1.0.0",
     status: input.status ?? "ready",
+    ...(input.availability ? { availability: input.availability } : {}),
     auth: input.auth ?? { status: "authenticated" },
     checkedAt,
     models: [],
@@ -364,6 +366,89 @@ describe("DevtoolsConfig & usage-based review model resolution", () => {
       ["antigravity", 5],
       ["claudeAgent", 0],
     ]);
+  });
+
+  it("treats expired or omitted session windows on pooled hub accounts as fresh and respects availability='unavailable'", () => {
+    const hubOrigin = "https://hub.example.test:8317";
+    const providers = [
+      makeProvider({
+        instanceId: "claudeAgent",
+        driver: "claudeAgent",
+        auth: { status: "authenticated", type: "customEndpoint", endpoint: hubOrigin },
+        unavailable: { reason: "unsupported" },
+      }),
+      makeProvider({
+        instanceId: "codex",
+        driver: "codex",
+        availability: "unavailable",
+        windows: [{ id: "secondary", kind: "weekly", usedPercent: 10, resetsAt: FUTURE }],
+      }),
+    ];
+
+    const expiredSessionHub = [
+      limitSource(
+        [
+          {
+            driver: "claudeAgent",
+            windows: [
+              { id: "five_hour", kind: "session", usedPercent: 100, resetsAt: FUTURE },
+              { id: "seven_day", kind: "weekly", usedPercent: 10, resetsAt: FUTURE },
+            ],
+          },
+          {
+            driver: "claudeAgent",
+            windows: [
+              { id: "five_hour", kind: "session", usedPercent: 80, resetsAt: PAST },
+              { id: "seven_day", kind: "weekly", usedPercent: 10, resetsAt: FUTURE },
+            ],
+          },
+        ],
+        { origin: hubOrigin },
+      ),
+    ];
+
+    const omittedSessionHub = [
+      limitSource(
+        [
+          {
+            driver: "claudeAgent",
+            windows: [
+              { id: "five_hour", kind: "session", usedPercent: 100, resetsAt: FUTURE },
+              { id: "seven_day", kind: "weekly", usedPercent: 10, resetsAt: FUTURE },
+            ],
+          },
+          {
+            driver: "claudeAgent",
+            windows: [{ id: "seven_day", kind: "weekly", usedPercent: 10, resetsAt: FUTURE }],
+          },
+        ],
+        { origin: hubOrigin },
+      ),
+    ];
+
+    const cfg = {
+      ...DEFAULT_DEVTOOLS_HOST_CONFIG,
+      ship_queue_review: {
+        default: { provider: "claudeAgent", model: "claude-opus-5-5", effort: "medium" as const },
+        fallbacks: [{ provider: "codex", model: "gpt-6-astra", effort: "medium" as const }],
+        min_remaining_pct: 10,
+      },
+    };
+
+    const expiredPlan = resolveReviewRolePlan("ship_queue_review", cfg, {
+      providers,
+      limitSources: expiredSessionHub,
+    });
+    expect(expiredPlan.selected.provider).toBe("claudeAgent");
+    expect(expiredPlan.selected.remainingPct).toBe(50);
+    expect(expiredPlan.candidates.find((c) => c.provider === "codex")?.available).toBe(false);
+
+    const omittedPlan = resolveReviewRolePlan("ship_queue_review", cfg, {
+      providers,
+      limitSources: omittedSessionHub,
+    });
+    expect(omittedPlan.selected.provider).toBe("claudeAgent");
+    expect(omittedPlan.selected.remainingPct).toBe(50);
   });
 
   it("classifies models into normalized family and lab", () => {
