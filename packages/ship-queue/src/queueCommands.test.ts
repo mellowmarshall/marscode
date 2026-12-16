@@ -10,7 +10,7 @@ import { runShipQueueCli } from "./cli.ts";
 import { repoLockPath, writeRegistration } from "./jobStore.ts";
 import { processStartTicks } from "./processIdentity.ts";
 import { claimLock } from "./processLocks.ts";
-import { startIdleSteps } from "./queueDaemon.ts";
+import { resolveDaemonCliPath, startIdleSteps } from "./queueDaemon.ts";
 import { fixtureCleanups, makeFixture, sh } from "./testing/shipStepsFixture.ts";
 
 const children: NodeChildProcess.ChildProcess[] = [];
@@ -34,7 +34,12 @@ function addToMain(fx: Fixture, files: Record<string, string>): void {
   sh(fx.primary, ["fetch", "-q", "origin"]);
 }
 
-async function cli(fx: Fixture, argv: ReadonlyArray<string>, env: Record<string, string> = {}) {
+async function cli(
+  fx: Fixture,
+  argv: ReadonlyArray<string>,
+  env: Record<string, string> = {},
+  cwd: string = fx.primary,
+) {
   const out: string[] = [];
   const err: string[] = [];
   const code = await runShipQueueCli(argv, {
@@ -43,7 +48,7 @@ async function cli(fx: Fixture, argv: ReadonlyArray<string>, env: Record<string,
       stdout: (t) => out.push(t),
       stderr: (t) => err.push(t),
       env: { ...process.env, ...env },
-      cwd: fx.primary,
+      cwd,
     },
   });
   return { code, out: out.join(""), err: err.join("") };
@@ -194,6 +199,11 @@ describe("plan", () => {
     expect(bad.code).toBe(1);
     expect(bad.out).toContain("UNHANDLED ship_bogus");
     expect(bad.out).toContain("problem: ship_deploy: scripts/missing.sh is not in the base tree");
+
+    // Positional DIR works without --ref even when invoked from a different non-git cwd.
+    const fromOtherCwd = await cli(fx, ["plan", fx.primary], undefined, fx.tmp);
+    expect(fromOtherCwd.code).toBe(1);
+    expect(fromOtherCwd.out).toContain("UNHANDLED ship_bogus");
   });
 });
 
@@ -272,6 +282,23 @@ describe("the daemon's schedules", () => {
     );
     expect(NodeFS.readFileSync(calls, "utf8")).toBe(
       "--user show-environment\n--user daemon-reload\n--user enable ship-queue-daemon.service\n",
+    );
+
+    // Versioned .releases/ship-queue.* entry resolves to the stable ship-queue symlink when present.
+    const libDir = NodePath.join(fx.tmp, "lib", "marscode");
+    const relDist = NodePath.join(libDir, ".releases", "ship-queue.abc123", "dist");
+    NodeFS.mkdirSync(relDist, { recursive: true });
+    const relBin = NodePath.join(relDist, "bin.mjs");
+    NodeFS.writeFileSync(relBin, "// bundle\n");
+    NodeFS.symlinkSync(
+      NodePath.join(libDir, ".releases", "ship-queue.abc123"),
+      NodePath.join(libDir, "ship-queue"),
+    );
+    expect(resolveDaemonCliPath(relBin)).toBe(
+      NodePath.join(libDir, "ship-queue", "dist", "bin.mjs"),
+    );
+    expect(resolveDaemonCliPath("/repo/packages/ship-queue/src/cli.ts")).toBe(
+      "/repo/packages/ship-queue/src/cli.ts",
     );
   });
 });

@@ -85,6 +85,9 @@ export const nodeProcessRunner: ProcessRunner = (input) => {
     });
     child.on("close", (code, signal) => {
       clearTimers();
+      if (timedOut && useProcessGroup) {
+        killProcessTree(child, "SIGKILL");
+      }
       const stderrText = Buffer.concat(err).toString("utf8");
       const timeoutNote = timedOut
         ? `${stderrText && !stderrText.endsWith("\n") ? "\n" : ""}ship-queue: process timed out after ${input.timeoutMs}ms\n`

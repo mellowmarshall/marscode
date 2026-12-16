@@ -29,7 +29,7 @@ set -euo pipefail
 export RUSTUP_AUTO_INSTALL=0
 
 ci_tool_name="ci-rust"
-# shellcheck source=ship-queue/ci-download.sh
+# shellcheck source=infra/ci-host/ci-download.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/ci-download.sh"
 die() { ci_say "$*"; exit 1; }
 usage() { echo "usage: ci-rust.sh TOOLCHAIN COMPONENT... rustup=VERSION TARGET=SHA256..." >&2; exit 2; }

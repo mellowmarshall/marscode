@@ -433,6 +433,34 @@ describe("runlog log root", () => {
     expect(runIn(box)).toBe(NodePath.join(box.home, "Dev-data", "runs"));
   });
 
+  it("prefers ~/.local/lib/marscode/storage.json and host-guards.json over legacy dotfiles while keeping env overrides", () => {
+    const box = sandbox();
+    const hgJson = NodePath.join(box.home, ".local/lib/marscode/host-guards.json");
+    NodeFS.mkdirSync(NodePath.dirname(hgJson), { recursive: true });
+    NodeFS.writeFileSync(
+      hgJson,
+      JSON.stringify({ sourceRoot: box.source, dataRoot: NodePath.join(box.home, "Json-data") }),
+    );
+    expect(runIn(box)).toBe(NodePath.join(box.home, "Json-data", "runs"));
+
+    configure(box.home, {
+      source_root: box.source,
+      data_root: NodePath.join(box.home, "Legacy-data"),
+    });
+    const canonStorage = NodePath.join(box.home, ".local/lib/marscode/storage.json");
+    NodeFS.writeFileSync(
+      canonStorage,
+      JSON.stringify({
+        source_root: box.source,
+        data_root: NodePath.join(box.home, "Canon-data"),
+      }),
+    );
+    expect(runIn(box)).toBe(NodePath.join(box.home, "Canon-data", "runs"));
+
+    box.env.DEVTOOLS_DATA_ROOT = NodePath.join(box.home, "Env-data");
+    expect(runIn(box)).toBe(NodePath.join(box.home, "Env-data", "runs"));
+  });
+
   it("reads a data root that is the source root, spaced, as a single-drive host", () => {
     const box = sandbox();
     box.env.HOST_GUARDS_SOURCE_ROOT = box.source;

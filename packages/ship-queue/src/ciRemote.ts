@@ -1,10 +1,7 @@
 import { shellSingleQuote } from "@t3tools/ssh/command";
 
-import {
-  buildRemoteSlotDropScript,
-  buildRemoteSlotSetupScript,
-  type CiSlotMode,
-} from "./ciSlot.ts";
+import type { CiSlotMode } from "./ciSlot.ts";
+import { buildRemoteSlotDropScript, buildRemoteSlotSetupScript } from "./ciSlotRemote.ts";
 import { ciLiveLogPath } from "./ciLiveLog.ts";
 import type { CiHostEntry } from "./ciHosts.ts";
 import type { CiServicePlan } from "./ciServicesPlan.ts";
@@ -170,6 +167,7 @@ export async function runRemoteCi(input: RemoteCiInput): Promise<RemoteCiResult>
     await runRemote(
       host.ssh,
       buildRemoteSlotDropScript({
+        setup,
         clone: cloneDir,
         worktree,
         jobId: ctx.jobId,

@@ -340,7 +340,7 @@ describe("judgeCiRun on a real CI's runlog output", () => {
 
   it("runs ci.select without the CI's tokens, with PLAYBOOK_BASE, and waits for no process it leaves behind", async () => {
     const select =
-      '[ -z "$HCLOUD_TOKEN" ] && [ -n "$PLAYBOOK_BASE" ] && { setsid sleep 20 & bash select.sh; }';
+      '[ -z "$HCLOUD_TOKEN" ] && [ -n "$PLAYBOOK_BASE" ] && { (sleep 20 </dev/null >/dev/null 2>&1 &); bash select.sh; }';
     const repo = makeRepo({ select });
     const before = process.env.HCLOUD_TOKEN;
     process.env.HCLOUD_TOKEN = "secret-value";
@@ -351,6 +351,37 @@ describe("judgeCiRun on a real CI's runlog output", () => {
     } finally {
       if (before === undefined) delete process.env.HCLOUD_TOKEN;
       else process.env.HCLOUD_TOKEN = before;
+    }
+  });
+
+  it("terminates SIGTERM-ignoring process-group descendants when nodeProcessRunner times out", async () => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "sq-proc-timeout-"));
+    const pidFile = NodePath.join(dir, "child.pid");
+    try {
+      const res = await run({
+        command: "bash",
+        args: [
+          "-c",
+          `bash -c 'trap "" TERM; sleep 20' </dev/null >/dev/null 2>&1 & echo $! > ${JSON.stringify(pidFile)}; sleep 20`,
+        ],
+        cwd: dir,
+        timeoutMs: 300,
+      });
+      expect(res.exitCode).toBe(124);
+      const childPid = Number.parseInt(NodeFS.readFileSync(pidFile, "utf8").trim(), 10);
+      expect(Number.isInteger(childPid) && childPid > 1).toBe(true);
+      await expect
+        .poll(() => {
+          try {
+            process.kill(childPid, 0);
+            return "alive";
+          } catch {
+            return "dead";
+          }
+        })
+        .toBe("dead");
+    } finally {
+      NodeFS.rmSync(dir, { recursive: true, force: true });
     }
   });
 });

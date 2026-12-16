@@ -84,9 +84,35 @@ export function validateSafeRoot(p: string, name: string, env: Env): void {
   }
 }
 
-function readHostGuardsConf(env: Env): Map<string, string> {
+function readHostGuardsConfig(env: Env): Map<string, string> {
   const out = new Map<string, string>();
   const home = homeOf(env);
+  const jsonPath = NodePath.join(home, ".local", "lib", "marscode", "host-guards.json");
+  try {
+    if (NodeFS.statSync(jsonPath).isFile()) {
+      const parsed: unknown = JSON.parse(NodeFS.readFileSync(jsonPath, "utf8"));
+      if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
+        const rec = parsed as Record<string, unknown>;
+        const src =
+          typeof rec.sourceRoot === "string"
+            ? rec.sourceRoot
+            : typeof rec.source_root === "string"
+              ? rec.source_root
+              : "";
+        if (src.trim()) out.set("source_root", src.trim());
+        const data =
+          typeof rec.dataRoot === "string"
+            ? rec.dataRoot
+            : typeof rec.data_root === "string"
+              ? rec.data_root
+              : "";
+        if (data.trim()) out.set("data_root", data.trim());
+        return out;
+      }
+    }
+  } catch {
+    // fall back to legacy host-guards.conf
+  }
   for (const p of [
     NodePath.join(home, ".local/lib/host-guards.conf"),
     NodePath.join(home, ".local/lib/host-guards/host-guards.conf"),
@@ -120,15 +146,28 @@ function configFilePath(env: Env): string {
   return NodePath.join(base, "devtools", "storage.json");
 }
 
-function readConfigFile(env: Env): Record<string, unknown> {
+function marscodeStorageConfigPath(env: Env): string {
+  return NodePath.join(homeOf(env), ".local", "lib", "marscode", "storage.json");
+}
+
+function readJsonRecord(filePath: string): Record<string, unknown> | null {
   try {
-    const data: unknown = JSON.parse(NodeFS.readFileSync(configFilePath(env), "utf8"));
+    const data: unknown = JSON.parse(NodeFS.readFileSync(filePath, "utf8"));
     return data !== null && typeof data === "object" && !Array.isArray(data)
       ? (data as Record<string, unknown>)
-      : {};
+      : null;
   } catch {
-    return {};
+    return null;
   }
+}
+
+function readConfigFile(env: Env): Record<string, unknown> {
+  if (env.DEVTOOLS_STORAGE_CONFIG) {
+    return readJsonRecord(env.DEVTOOLS_STORAGE_CONFIG) ?? {};
+  }
+  return (
+    readJsonRecord(marscodeStorageConfigPath(env)) ?? readJsonRecord(configFilePath(env)) ?? {}
+  );
 }
 
 function resolveRoot(p: string, env: Env): string {
@@ -137,7 +176,7 @@ function resolveRoot(p: string, env: Env): string {
 
 /** The host's source and data roots. */
 export function loadStorageRoots(env: Env = process.env): StorageRoots {
-  const hg = readHostGuardsConf(env);
+  const hg = readHostGuardsConfig(env);
   let source =
     env.DEVTOOLS_SOURCE_ROOT ||
     env.HOST_GUARDS_SOURCE_ROOT ||

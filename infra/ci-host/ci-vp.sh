@@ -24,7 +24,7 @@
 set -euo pipefail
 
 ci_tool_name="ci-vp"
-# shellcheck source=ship-queue/ci-download.sh
+# shellcheck source=infra/ci-host/ci-download.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/ci-download.sh"
 die() { ci_say "$*"; exit 1; }
 usage="usage: ci-vp.sh VP_VERSION PLATFORM=SHA256..."

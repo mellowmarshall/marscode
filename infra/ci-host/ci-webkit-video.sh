@@ -58,7 +58,7 @@ set -euo pipefail
 
 ci_tool_name="ci-webkit-video"
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# shellcheck source=ship-queue/ci-download.sh
+# shellcheck source=infra/ci-host/ci-download.sh
 . "$here/ci-download.sh"
 die() { ci_say "$*"; exit 1; }
 usage="usage: ci-webkit-video.sh probe|measure"

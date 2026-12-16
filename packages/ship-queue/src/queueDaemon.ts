@@ -154,6 +154,29 @@ export async function runDaemon(
  * `ship-queue daemon-unit`: the daemon under a systemd user unit (restarted when it fails, started
  * at login), with the SHIP_QUEUE_* environment it was installed with, as the legacy unit was.
  */
+export function resolveDaemonCliPath(cliPath: string): string {
+  const normalized = NodePath.normalize(cliPath);
+  if (
+    NodePath.basename(normalized) === "bin.mjs" &&
+    NodePath.basename(NodePath.dirname(normalized)) === "dist"
+  ) {
+    const releaseDir = NodePath.dirname(NodePath.dirname(normalized));
+    const releasesDir = NodePath.dirname(releaseDir);
+    if (
+      NodePath.basename(releasesDir) === ".releases" &&
+      NodePath.basename(releaseDir).startsWith("ship-queue.")
+    ) {
+      const stable = NodePath.join(NodePath.dirname(releasesDir), "ship-queue", "dist", "bin.mjs");
+      try {
+        if (NodeFS.statSync(stable).isFile()) return stable;
+      } catch {
+        // fall back to current cliPath
+      }
+    }
+  }
+  return cliPath;
+}
+
 export function runDaemonUnit(root: string, io: SubcommandIo, cliPath: string): number {
   const systemctl = "systemctl";
   const env = { ...process.env, ...io.env };
@@ -175,13 +198,14 @@ export function runDaemonUnit(root: string, io: SubcommandIo, cliPath: string): 
     envFile,
     keep.map(([k, v]) => `${k}="${String(v).replace(/[\\"]/g, "\\$&")}"\n`).join(""),
   );
+  const execCliPath = resolveDaemonCliPath(cliPath);
   const unit = [
     "[Unit]",
     "Description=ship queue daemon",
     "",
     "[Service]",
     `EnvironmentFile=${envFile}`,
-    `ExecStart=${process.execPath} ${cliPath} daemon`,
+    `ExecStart=${process.execPath} ${execCliPath} daemon`,
     "Restart=on-failure",
     "RestartSec=10",
     "KillMode=process",
