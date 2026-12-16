@@ -1,4 +1,4 @@
-// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-timers -- `ship-queue daemon`: the long-running queue loop of the legacy daemon. It advances due jobs, runs each idle repo's `ship_idle` step, the host sweep, and the live check, on their schedules; `daemon-unit` installs it as a systemd user unit.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-timers -- `ship-queue daemon`: advances due jobs, runs each idle repo's `ship_idle` step, and runs the host sweep on schedule; `daemon-unit` installs it as a systemd user unit.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
@@ -7,7 +7,6 @@ import * as NodePath from "node:path";
 import type { SubcommandIo } from "./cliSubcommands.ts";
 import { loadDeployRepo } from "./deployCli.ts";
 import { extractBaseStepTree } from "./declarationValidation.ts";
-import { tickLiveSchedule, type LiveScheduleState } from "./fleetLive.ts";
 import { repoKey } from "./jobStore.ts";
 import { claimLock, releaseLock } from "./processLocks.ts";
 import { discoverRegisteredRepos } from "./repoRequirements.ts";
@@ -122,7 +121,6 @@ export async function runDaemon(
     return 0;
   }
   const idle: IdleState = { lastAt: new Map(), running: new Map() };
-  const live: LiveScheduleState = { at: 0, running: null };
   const sweepEvery = everySeconds(io.env.SHIP_QUEUE_SWEEP_EVERY_S, 1800);
   let sweepAt = 0;
   let sweeping: Promise<unknown> | null = null;
@@ -145,7 +143,6 @@ export async function runDaemon(
             sweeping = null;
           });
       }
-      tickLiveSchedule(root, quiet, deps, live);
       await new Promise((resolve) => setTimeout(resolve, TICK_MS));
     }
   } finally {

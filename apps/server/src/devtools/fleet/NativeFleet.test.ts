@@ -11,8 +11,6 @@ import {
   type AuthEnvironmentScope,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import { validateCiHostsManifest } from "@t3tools/ship-queue/ciHosts";
-import { readInMemoryNodeLoads } from "@t3tools/ship-queue/ciRouter";
 import { afterEach, describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -436,26 +434,6 @@ describe("NativeFleetService + DevtoolsHttp integration + in-memory routing pari
       // Legacy fleet-nodes.json file handoff is retired.
       const nodesPath = NodePath.join(stateDir, "fleet-nodes.json");
       expect(NodeFS.existsSync(nodesPath)).toBe(false);
-
-      // Verify in-memory telemetry provider feeds `@t3tools/ship-queue/ciRouter` directly.
-      const validated = validateCiHostsManifest({
-        schema: 1,
-        hosts: [{ name: "ci-host-primary", ssh: null, role: "ci", data_root: "/data/ci" }],
-        toolchain: {
-          git: { version: ">=2.40", probe: "git --version", install: null, base: true },
-        },
-      });
-      expect(validated.ok).toBe(true);
-      const loads = readInMemoryNodeLoads({
-        manifest: validated.manifest!,
-        telemetry: fleet.getTelemetryProvider(),
-        hostNames: ["ci-host-primary"],
-        nowEpochSec: Math.floor(Date.parse((snap.host as { ts: string }).ts) / 1000),
-      });
-      const reading = loads.get("ci-host-primary");
-      expect(reading).toBeDefined();
-      expect(reading?.cores).toBe(16);
-      expect(reading?.onBattery).toBe(false);
 
       // Verify native route dispatcher
       const kickRes = await handleNativeFleetRequest(fleet, "POST", "/api/nodes/ci-worker-1/kick");

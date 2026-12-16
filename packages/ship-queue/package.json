@@ -22,10 +22,6 @@
       "types": "./src/ciPathConfinement.ts",
       "import": "./src/ciPathConfinement.ts"
     },
-    "./ciRouter": {
-      "types": "./src/ciRouter.ts",
-      "import": "./src/ciRouter.ts"
-    },
     "./ciToolVersion": {
       "types": "./src/ciToolVersion.ts",
       "import": "./src/ciToolVersion.ts"
