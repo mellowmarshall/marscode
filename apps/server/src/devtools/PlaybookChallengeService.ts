@@ -1,10 +1,15 @@
+// oxlint-disable effecttsgo/node-builtin-import -- Expands per-instance homePath overrides for the shared @t3tools/playbook challenge runner.
 /**
- * The server's declaration challenge: @t3tools/playbook's challenger on the real worktree,
- * reviewed by TextGeneration on the `playbook_challenge` role plan's models, in plan order.
+ * The server's declaration challenge: resolves the usage-aware `playbook_challenge` role plan
+ * via DevtoolsConfig and delegates execution to the single `@t3tools/playbook/challengeRunner`.
  */
-import type { ModelSelection, ProviderInstanceId } from "@t3tools/contracts";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+
+import type { ProviderInstanceId, ServerSettings } from "@t3tools/contracts";
 import { repoBypasses } from "@t3tools/playbook/bypass";
-import { PlaybookChallengeReply } from "@t3tools/playbook/challengeReply";
+import { providerDriver, type ChallengeCandidateSpec } from "@t3tools/playbook/challengeProviders";
+import { createCliChallengeModel } from "@t3tools/playbook/challengeRunner";
 import {
   runChallenge,
   type ChallengeModel,
@@ -17,7 +22,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
-import * as TextGeneration from "../textGeneration/TextGeneration.ts";
+import * as ServerSettingsService from "../serverSettings.ts";
 import * as UsageLimitSources from "../usage/UsageLimitSources.ts";
 import * as DevtoolsConfig from "./DevtoolsConfig.ts";
 
@@ -30,75 +35,88 @@ export interface ServerChallengeRequest {
   readonly threadId?: string | undefined;
 }
 
-/** The model selection for one role-plan candidate (Codex names its effort option differently). */
-export function candidateModelSelection(
-  candidate: DevtoolsConfig.ResolvedModelCandidate,
-): ModelSelection {
+function expandHome(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed === "~") return NodeOS.homedir();
+  if (trimmed.startsWith("~/")) return NodePath.join(NodeOS.homedir(), trimmed.slice(2));
+  return trimmed;
+}
+
+function candidateOverridesForInstance(
+  provider: string,
+  providerInstances: ServerSettings["providerInstances"] | undefined,
+): {
+  readonly binaryPath?: string | undefined;
+  readonly envOverrides?: Readonly<Record<string, string>> | undefined;
+} {
+  const entry = providerInstances?.[provider as ProviderInstanceId];
+  if (!entry) return {};
+  const cfg = entry.config as Record<string, unknown> | undefined;
+  const binaryPath =
+    typeof cfg?.binaryPath === "string" && cfg.binaryPath.trim()
+      ? cfg.binaryPath.trim()
+      : undefined;
+  const homePath =
+    typeof cfg?.homePath === "string" && cfg.homePath.trim() ? expandHome(cfg.homePath) : undefined;
+  const driver = providerDriver(provider);
+  const envOverrides =
+    homePath && driver === "codex"
+      ? { CODEX_HOME: homePath }
+      : homePath && driver === "claudeAgent"
+        ? { CLAUDE_CONFIG_DIR: homePath }
+        : undefined;
   return {
-    instanceId: candidate.provider as ProviderInstanceId,
-    model: candidate.model,
-    options: [
-      {
-        id: candidate.provider === "codex" ? "reasoningEffort" : "effort",
-        value: candidate.effort,
-      },
-    ],
+    ...(binaryPath ? { binaryPath } : {}),
+    ...(envOverrides ? { envOverrides } : {}),
   };
 }
 
-/** A ChallengeModel that tries each usable plan candidate in order through TEXTGENERATION. */
-export function makeChallengeModel(
-  textGeneration: TextGeneration.TextGeneration["Service"],
+/** Map a server-resolved role plan to ordered candidate specs for the shared CLI challenge runner. */
+export function planChallengeCandidates(
   plan: DevtoolsConfig.ResolvedRolePlan,
-  timeoutMs: number,
-): ChallengeModel {
-  const candidates = plan.candidates.filter((c) => c.available);
-  return async ({ cwd, prompt, signal }) => {
-    const failures: string[] = [];
-    for (const candidate of candidates) {
-      if (signal?.aborted) throw new Error("the challenge was cancelled");
-      const exit = await Effect.runPromiseExit(
-        textGeneration.generatePlaybookChallenge({
-          cwd,
-          prompt,
-          outputSchema: PlaybookChallengeReply,
-          timeoutMs,
-          modelSelection: candidateModelSelection(candidate),
-        }),
-        signal ? { signal } : undefined,
-      );
-      if (exit._tag === "Success") {
-        return {
-          reply: exit.value,
-          reviewer: {
-            model: candidate.model,
-            provider: candidate.provider,
-            effort: candidate.effort,
-          },
-          fallbackUsed: !candidate.isDefault,
-        };
-      }
-      failures.push(`${candidate.provider}/${candidate.model}: ${String(exit.cause)}`);
-    }
-    throw new Error(
-      failures.length > 0 ? failures.join("; ") : "no playbook_challenge candidate is available",
-    );
-  };
+  providerInstances?: ServerSettings["providerInstances"] | undefined,
+): ReadonlyArray<ChallengeCandidateSpec> {
+  return plan.candidates
+    .filter((candidate) => candidate.available)
+    .map((candidate) => ({
+      provider: candidate.provider,
+      model: candidate.model,
+      effort: candidate.effort,
+      isDefault: candidate.isDefault,
+      ...candidateOverridesForInstance(candidate.provider, providerInstances),
+    }));
+}
+
+/** Build the server's ChallengeModel by delegating the ranked plan to `@t3tools/playbook/challengeRunner`. */
+export function makeChallengeModel(
+  plan: DevtoolsConfig.ResolvedRolePlan,
+  timeoutSec: number,
+  options: {
+    readonly env?: NodeJS.ProcessEnv | undefined;
+    readonly providerInstances?: ServerSettings["providerInstances"] | undefined;
+  } = {},
+): ChallengeModel | null {
+  const candidates = planChallengeCandidates(plan, options.providerInstances);
+  return createCliChallengeModel(options.env ?? process.env, { candidates, timeoutSec });
 }
 
 /** Resolve the role plan and clock now; the returned run is started (and aborted) by its caller. */
 export const prepareServerChallenge = Effect.fn("PlaybookChallengeService.prepare")(function* (
   request: ServerChallengeRequest,
 ) {
-  const textGeneration = yield* TextGeneration.TextGeneration;
   const providerRegistry = yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry);
   const limitSourcesOpt = yield* Effect.serviceOption(UsageLimitSources.UsageLimitSources);
+  const settingsOpt = yield* Effect.serviceOption(ServerSettingsService.ServerSettingsService);
   const providers = Option.isSome(providerRegistry)
     ? yield* providerRegistry.value.getProviders.pipe(Effect.orElseSucceed(() => []))
     : [];
   const limitSources = Option.isSome(limitSourcesOpt)
     ? yield* limitSourcesOpt.value.current.pipe(Effect.orElseSucceed(() => []))
     : [];
+  const providerInstances = Option.isSome(settingsOpt)
+    ? (yield* settingsOpt.value.getSettings.pipe(Effect.orElseSucceed(() => null)))
+        ?.providerInstances
+    : undefined;
   const config = DevtoolsConfig.readDevtoolsHostConfig();
   const plan = DevtoolsConfig.resolveReviewRolePlan("playbook_challenge", config, {
     providers,
@@ -111,7 +129,7 @@ export const prepareServerChallenge = Effect.fn("PlaybookChallengeService.prepar
       root,
       repo: repoName(root),
       bypasses: repoBypasses(request.exceptions, repoName(root)),
-      model: makeChallengeModel(textGeneration, plan, config.challenge_timeout_s * 1_000),
+      model: makeChallengeModel(plan, config.challenge_timeout_s, { providerInstances }),
       now,
       stateDir: defaultPlaybookStateDir(),
       base: request.base,

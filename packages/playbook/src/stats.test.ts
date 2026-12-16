@@ -8,6 +8,7 @@ import { classifyModel } from "./modelClassify.ts";
 import { aggregateReviewStats, sortRecordsNewestFirst } from "./statsAggregate.ts";
 import {
   challengeRecordFromJson,
+  extractEffortFromOptions,
   parseAdversarialReviewCounts,
   parseStructuredReviewText,
 } from "./statsParse.ts";
@@ -86,6 +87,40 @@ describe("review text parsing", () => {
       "bypassed",
     );
     expect(challengeRecordFromJson({ acceptable: true }, "r", "f")).toBeNull();
+  });
+
+  it("normalizes uppercase JSONL verdicts and extracts thinking_level effort options", () => {
+    const dir = makeTempDir("pb-stats-norm-");
+    const jsonlPath = NodePath.join(dir, "review-stats.jsonl");
+    const base = {
+      source: "playbook_challenge",
+      timestamp: "2026-11-01T00:00:00Z",
+      repo: "sample-repo",
+      reviewer: { model: "gpt-6-astra", provider: "codex", effort: "medium" },
+      counts: { breaking: 0, critical: 0, high: 0, medium: 0, low: 0, info: 0, total: 0 },
+    };
+    NodeFS.writeFileSync(
+      jsonlPath,
+      [
+        JSON.stringify({ ...base, id: "gen:1", verdict: "PASS" }),
+        JSON.stringify({ ...base, id: "gen:2", verdict: "CHALLENGED" }),
+        JSON.stringify({ ...base, id: "gen:3", verdict: "REJECTED BUDGET REASON" }),
+      ].join("\n") + "\n",
+    );
+    const records = collectReviewRecords({
+      playbookStateDir: NodePath.join(dir, "pb"),
+      shipJobsDir: NodePath.join(dir, "jobs"),
+      jsonlPath,
+    });
+    expect(records.map((r) => r.verdict)).toEqual(["pass", "challenged", "rejected_budget"]);
+    const stats = aggregateReviewStats(records, { side: "reviewer", by: "model" });
+    expect(stats.totals).toMatchObject({
+      reviews: 3,
+      passed: 1,
+      flagged: 2,
+      challenges: 2,
+    });
+    expect(extractEffortFromOptions([{ id: "thinking_level", value: "XHIGH" }])).toBe("xhigh");
   });
 });
 

@@ -427,10 +427,14 @@ export function collectLimitAccounts(presentations: LimitPresentations): readonl
       creditSources.set(key, next);
     }
     const previousPlan = planSources.get(key);
+    const nextPlanGeneric = isGenericPlanLabel(next.plan);
+    const prevPlanGeneric = isGenericPlanLabel(previousPlan?.plan);
     if (
       next.plan &&
       (!previousPlan ||
-        Date.parse(next.limits.checkedAt) > Date.parse(previousPlan.limits.checkedAt))
+        (prevPlanGeneric && !nextPlanGeneric) ||
+        (prevPlanGeneric === nextPlanGeneric &&
+          Date.parse(next.limits.checkedAt) > Date.parse(previousPlan.limits.checkedAt)))
     ) {
       planSources.set(key, next);
     }
@@ -742,13 +746,26 @@ function accountSortName(account: LimitAccount): string {
   return (account.displayName ?? account.email ?? account.key).toLowerCase();
 }
 
+function isGenericPlanLabel(plan: string | undefined): boolean {
+  return plan?.trim().toLowerCase() === "claude subscription";
+}
+
 const CODEX_PLAN_CAPACITY: Record<string, number> = {
   "ChatGPT Plus Subscription": 1,
   "ChatGPT Pro 100 Subscription": 5,
   "ChatGPT Pro 200 Subscription": 20,
 };
 // Claude's published plan multipliers describe the session allowance only.
-const CLAUDE_SESSION_CAPACITY: Record<string, number> = { Pro: 1, Max: 5, Ultra: 20 };
+const CLAUDE_SESSION_CAPACITY: Record<string, number> = {
+  Pro: 1,
+  "Claude Pro Subscription": 1,
+  Max: 5,
+  "Claude Max Subscription": 5,
+  "Claude Max 5x Subscription": 5,
+  Ultra: 20,
+  "Claude Ultra Subscription": 20,
+  "Claude Max 20x Subscription": 20,
+};
 
 export function planCapacity(account: LimitAccount, kind: ServerProviderUsageWindow["kind"]) {
   if (!account.plan) return undefined;

@@ -324,6 +324,54 @@ describe("pools", () => {
     expect(accounts[0]?.limits.windows[0]?.usedPercent).toBe(55);
   });
 
+  it("keeps a specific native Claude plan label over a fresher generic hub Claude Subscription label", () => {
+    const input = new Map([
+      [
+        EnvironmentId.make("env-a"),
+        {
+          ...laptop,
+          serverConfig: {
+            providers: [
+              provider({
+                driver: claude,
+                auth: {
+                  status: "authenticated",
+                  email: "same@example.com",
+                  label: "Claude Max Subscription",
+                },
+                usageLimits: {
+                  checkedAt: "2026-09-03T11:00:00.000Z",
+                  windows: [{ ...window, usedPercent: 40 }],
+                },
+              }),
+            ],
+            usageLimitSources: [
+              {
+                ...source,
+                accounts: [
+                  {
+                    id: "claude-same@example.com.json",
+                    driver: claude,
+                    email: "same@example.com",
+                    plan: "Claude Subscription",
+                    usageLimits: {
+                      checkedAt: "2026-09-03T11:30:00.000Z",
+                      windows: [{ ...window, usedPercent: 55 }],
+                    },
+                  },
+                ],
+              },
+            ],
+          },
+        },
+      ],
+    ]);
+    const accounts = collectLimitAccounts(input);
+    expect(accounts).toHaveLength(1);
+    expect(accounts[0]?.plan).toBe("Claude Max Subscription");
+    expect(accounts[0]?.limits.windows[0]?.usedPercent).toBe(55);
+  });
+
   it("uses the freshest reported plan even when the newest quota has no plan", () => {
     const snapshot = (label: string | undefined, checkedAt: string, usedPercent: number) =>
       provider({
@@ -1197,6 +1245,56 @@ describe("pools", () => {
         restoresPercent,
       ]),
     ).toContainEqual(["pro@example.com", 95]);
+  });
+
+  it("weights pooled Claude session quota by formatted ClaudeProvider plan labels", () => {
+    const [pool] = collectLimitPools(
+      collectLimitAccounts(
+        new Map([
+          [
+            EnvironmentId.make("env-a"),
+            {
+              ...laptop,
+              serverConfig: {
+                providers: [
+                  provider({
+                    instanceId: ProviderInstanceId.make("claude-max"),
+                    driver: claude,
+                    auth: {
+                      status: "authenticated",
+                      email: "max@example.com",
+                      label: "Claude Max Subscription",
+                    },
+                    usageLimits: {
+                      checkedAt,
+                      windows: [{ ...window, id: "five_hour", usedPercent: 100 }],
+                    },
+                  }),
+                  provider({
+                    instanceId: ProviderInstanceId.make("claude-pro"),
+                    driver: claude,
+                    auth: {
+                      status: "authenticated",
+                      email: "pro@example.com",
+                      label: "Claude Pro Subscription",
+                    },
+                    usageLimits: {
+                      checkedAt,
+                      windows: [{ ...window, id: "five_hour", usedPercent: 0 }],
+                    },
+                  }),
+                ],
+                usageLimitSources: [],
+              },
+            },
+          ],
+        ]),
+      ),
+      now,
+    );
+    const [pooledSession] = pool?.windows ?? [];
+    // Max (5x) holds 5 of the pool's 6 session capacity parts; Pro (1x) leaves 1/6 = 17%.
+    expect(pooledSession?.remainingPercent).toBe(17);
   });
 
   it("pools windows by id across accounts and orders resets by when they land", () => {

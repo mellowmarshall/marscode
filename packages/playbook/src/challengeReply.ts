@@ -125,9 +125,8 @@ export interface ChallengeVerdict {
   readonly defects: ReadonlyArray<ChallengeDefect>;
 }
 
-/** Rises the reviewer did not accept: with rises to judge, a pass needs none rejected AND rises_accepted. */
+/** Rises the reviewer did not accept: honor any reported rejections, and require rises_accepted when rises were listed. */
 function rejectedRises(reply: PlaybookChallengeReply, rises: string) {
-  if (rises === NO_RISES) return [];
   if (rises === UNREADABLE_RISES) {
     return [
       { subject: "(every rise)", why: "the budgets could not be compared, so no rise is judged" },
@@ -137,7 +136,7 @@ function rejectedRises(reply: PlaybookChallengeReply, rises: string) {
     subject: r.subject.trim() || "(unnamed)",
     why: (r.why ?? "").trim(),
   }));
-  if (rejected.length === 0 && !reply.rises_accepted) {
+  if (rises !== NO_RISES && rejected.length === 0 && !reply.rises_accepted) {
     return [{ subject: "(every rise)", why: "the reviewer did not accept the rises: no verdict" }];
   }
   return rejected;

@@ -432,6 +432,7 @@ export function hubPoolResetAt(
     const spent = account.usageLimits.windows.filter(
       (window) =>
         window.usedPercent >= 100 &&
+        (account.driver !== "claudeAgent" || window.id !== "monthly_spend") &&
         claudeWindowLimitsModel(window, model) &&
         (account.driver !== "antigravity" || antigravityWindowLimitsModel(window, model)),
     );

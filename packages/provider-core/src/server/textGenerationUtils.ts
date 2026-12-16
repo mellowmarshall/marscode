@@ -7,7 +7,22 @@ const decodeJsonThreadTitle = Schema.decodeOption(
   Schema.fromJsonString(Schema.Struct({ title: Schema.String })),
 );
 
+const EXPLICIT_JSON_SCHEMA_KEY = "@t3tools/provider-core/explicitJsonSchema" as const;
+
+/** Attach an explicit JSON Schema object to a Schema so `toJsonSchemaObject` forwards it verbatim. */
+export function withJsonSchemaObject<S extends Schema.Top>(
+  schema: S,
+  jsonSchema: Readonly<Record<string, unknown>>,
+): S["Rebuild"] {
+  return schema.annotate({ [EXPLICIT_JSON_SCHEMA_KEY]: jsonSchema } as never);
+}
+
 export function toJsonSchemaObject(schema: Schema.Top): unknown {
+  const annotations = schema.ast.annotations as Record<string, unknown> | undefined;
+  const explicit = annotations?.[EXPLICIT_JSON_SCHEMA_KEY];
+  if (explicit && typeof explicit === "object" && !Array.isArray(explicit)) {
+    return explicit;
+  }
   const document = Schema.toJsonSchemaDocument(Schema.toType(schema), {
     onExcessProperty: "error",
   });

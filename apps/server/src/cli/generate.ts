@@ -14,6 +14,7 @@ import {
   SchemaKeywordError,
   validateAgainstSchema,
 } from "@t3tools/playbook/declarationSchema";
+import { withJsonSchemaObject } from "@t3tools/provider-core/server/textGenerationUtils";
 import * as Clock from "effect/Clock";
 import * as Console from "effect/Console";
 import * as DateTime from "effect/DateTime";
@@ -33,6 +34,7 @@ import { projectLocationFlags, resolveCliAuthConfig } from "./config.ts";
 import {
   countDefectSeverities,
   emptySeverityCounts,
+  normalizeGenerateVerdict,
   recordGenerateStats,
   resolveGenerateModelSelection,
 } from "./generateStats.ts";
@@ -122,17 +124,18 @@ export const runGenerate = Effect.fn("cli.generate.run")(function* (input: RunGe
 
   let output: unknown;
   let ok = true;
-  let verdict = "PASS";
+  let verdict = "pass";
   let counts = emptySeverityCounts();
   let bypassDetected = false;
   let playbookFriction = false;
   let rejectedRisesCount = 0;
 
   if (input.outputSchema) {
+    const schemaPrompt = `${prompt}\n\nRespond with ONLY a single JSON object matching this JSON Schema:\n${encodeJsonPretty(input.outputSchema)}`;
     const raw = yield* textGeneration.generatePlaybookChallenge({
       cwd,
-      prompt,
-      outputSchema: StructuredRecordSchema,
+      prompt: schemaPrompt,
+      outputSchema: withJsonSchemaObject(StructuredRecordSchema, input.outputSchema),
       modelSelection: chosen.modelSelection,
       timeoutMs,
     });
@@ -152,11 +155,11 @@ export const runGenerate = Effect.fn("cli.generate.run")(function* (input: RunGe
     }
     output = raw;
     if (typeof raw.verdict === "string" && raw.verdict.trim()) {
-      verdict = raw.verdict.trim().toUpperCase();
-      ok = verdict === "PASS";
+      verdict = normalizeGenerateVerdict(raw.verdict);
+      ok = verdict === "pass";
     } else if (typeof raw.acceptable === "boolean") {
       ok = raw.acceptable;
-      verdict = raw.acceptable ? "PASS" : "FAIL";
+      verdict = raw.acceptable ? "pass" : "fail";
     }
   } else {
     const reply = yield* textGeneration.generatePlaybookChallenge({
@@ -169,7 +172,11 @@ export const runGenerate = Effect.fn("cli.generate.run")(function* (input: RunGe
     const judged = judgeChallengeReply(reply, NO_RISES);
     output = reply;
     ok = judged.passed;
-    verdict = judged.label;
+    verdict = judged.passed
+      ? "pass"
+      : judged.rejected.length > 0
+        ? "rejected_budget"
+        : "challenged";
     counts = countDefectSeverities(reply.defects);
     bypassDetected = reply.bypass_detected;
     playbookFriction = reply.playbook_friction;
