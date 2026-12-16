@@ -1082,7 +1082,7 @@ function DevtoolsSettingsPanelInner() {
               <Select
                 value={defaultTab}
                 onValueChange={(v) => {
-                  if (v === "machines" || v === "reaper" || v === "audit") {
+                  if (v === "machines" || v === "reaper" || v === "audit" || v === "exceptions") {
                     setDefaultTab(v);
                   }
                 }}

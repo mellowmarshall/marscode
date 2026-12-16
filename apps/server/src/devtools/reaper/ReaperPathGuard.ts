@@ -88,8 +88,8 @@ export async function safeReapRoot(raw: string, homeDir: string): Promise<string
     if (segments.length >= 3) return resolved;
     if (
       segments.length === 2 &&
-      segments[0] === "data" &&
-      (segments[1] === "cache" || segments[1] === "caches")
+      (segments[0] === "tmp" ||
+        (segments[0] === "data" && (segments[1] === "cache" || segments[1] === "caches")))
     ) {
       return resolved;
     }

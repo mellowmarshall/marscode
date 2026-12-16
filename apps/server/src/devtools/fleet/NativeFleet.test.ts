@@ -460,6 +460,24 @@ describe("NativeFleetService + DevtoolsHttp integration + in-memory routing pari
       // Verify native route dispatcher
       const kickRes = await handleNativeFleetRequest(fleet, "POST", "/api/nodes/ci-worker-1/kick");
       expect(kickRes.status).toBe(200);
+      const devStopRes = await handleNativeFleetRequest(
+        fleet,
+        "POST",
+        "/api/servers/dev%3A1234%3A5173/stop",
+      );
+      expect(devStopRes.status).toBe(202);
+      const remoteCloseRes = await handleNativeFleetRequest(
+        fleet,
+        "POST",
+        "/api/sessions/proc%3A9999/close?node=remote-host",
+      );
+      expect(remoteCloseRes.status).toBe(400);
+      const localCloseRes = await handleNativeFleetRequest(
+        fleet,
+        "POST",
+        "/api/sessions/proc%3A9999/close?node=ci-host-primary",
+      );
+      expect(localCloseRes.status).toBe(202);
 
       // Verify DevtoolsHttp serves nativeFleet without DevDeck running
       const reg = JobRegistry.makeJobRegistry({ enableShipBridge: false });

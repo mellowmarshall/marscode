@@ -351,10 +351,7 @@ export function loadCernoStats(options?: {
     }
     accumulate(mb, rec);
 
-    if (
-      recentFindings.length < 30 &&
-      (rec.alerts > 0 || rec.disagreement || rec.finalOutcome === "FAIL")
-    ) {
+    if (recentFindings.length < 30) {
       recentFindings.push(rec);
     }
   }

@@ -59,7 +59,7 @@ export interface NativeFleetServiceDeps {
 }
 
 export class NativeFleetService {
-  private readonly hostname: string;
+  readonly hostname: string;
   private readonly manifestPath: string | undefined;
   private readonly enableBackgroundPolling: boolean;
   private readonly activeScansIntervalMs: number;

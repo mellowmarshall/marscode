@@ -724,6 +724,30 @@ describe("Devtools server contract parity", () => {
     expect(second.totals.alerts).toBe(3);
     expect(second.totals.disagreements).toBe(1);
     expect(second.byHarness.map((r) => r.key).toSorted()).toEqual(["antigravity", "claude"]);
+
+    // Clean PASS captures (0 alerts, no disagreement) are also surfaced in recentFindings.
+    NodeFS.appendFileSync(
+      indexPath,
+      `${JSON.stringify({
+        source_id: "c3-clean-pass",
+        timestamp_utc: "2026-11-22T03:00:00.000Z",
+        mode: "watch-monitor",
+        harness: "vitest",
+        complete: true,
+        os_exit: 0,
+        stream_bytes: 512,
+        raw_outcome: "PASS",
+        final_outcome: "PASS",
+        alerts: 0,
+        disagreement: false,
+      })}\n`,
+      "utf8",
+    );
+    const third = CernoStats.loadCernoStats({
+      configPath: cfgPath,
+      localHostName: "host-a",
+    });
+    expect(third.recentFindings.map((r) => r.sourceId)).toContain("c3-clean-pass");
   });
 
   const makeStorageReviewHandler = (config: {

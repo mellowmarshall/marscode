@@ -6,8 +6,22 @@ export interface NativeFleetHttpResult {
 }
 
 const SAFE_SEG = "[A-Za-z0-9._-]+";
-const SERVER_ONE_RE = new RegExp(`^/api/servers/(${SAFE_SEG}(?:%2[Ff]${SAFE_SEG})?)/(start|stop)$`);
-const SERVER_TWO_RE = new RegExp(`^/api/servers/(${SAFE_SEG})/(${SAFE_SEG})/(start|stop)$`);
+const SAFE_SERVER_SEG = "[A-Za-z0-9._:-]+";
+const SAFE_ENCODED_SERVER_SEG = "(?:[A-Za-z0-9._:-]|%3[Aa])+";
+const SERVER_ONE_RE = new RegExp(
+  `^/api/servers/(${SAFE_ENCODED_SERVER_SEG}(?:%2[Ff]${SAFE_ENCODED_SERVER_SEG})?)/(start|stop)$`,
+);
+const SERVER_TWO_RE = new RegExp(
+  `^/api/servers/(${SAFE_SERVER_SEG})/(${SAFE_SERVER_SEG})/(start|stop)$`,
+);
+
+function isLocalNodeName(localHostname: string, requestedNode: string): boolean {
+  const target = requestedNode.trim().toLowerCase();
+  if (!target) return true;
+  const full = localHostname.trim().toLowerCase();
+  const short = full.split(".")[0] ?? full;
+  return target === full || target === short;
+}
 const HOST_CI_RE = new RegExp(`^/api/hosts/(${SAFE_SEG})/ci$`);
 const HOST_PROV_RE = new RegExp(`^/api/hosts/(${SAFE_SEG})/provision$`);
 const ACTION_GET_RE = new RegExp(`^/api/actions/(${SAFE_SEG})$`);
@@ -89,6 +103,13 @@ export async function handleNativeFleetRequest(
 
   const sessClose = SESSION_CLOSE_RE.exec(cleanPath);
   if (sessClose?.[1]) {
+    const requestedNode = new URLSearchParams(rawQuery).get("node")?.trim();
+    if (requestedNode && !isLocalNodeName(fleet.hostname, requestedNode)) {
+      return {
+        status: 400,
+        body: { error: `Remote session close is not supported for node '${requestedNode}'` },
+      };
+    }
     const sessionId = decodeURIComponent(sessClose[1]);
     const actionId = fleet.triggerSessionClose(sessionId);
     return { status: 202, body: { action_id: actionId } };

@@ -1,3 +1,9 @@
+// oxlint-disable effecttsgo/node-builtin-import -- Exercises REMOTE_PROBE_SCRIPT docker timeout fallback against a real POSIX shell.
+import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+
 import { describe, expect, it } from "@effect/vitest";
 
 import {
@@ -198,5 +204,42 @@ describe("Fleet SSH probe hot processes", () => {
     const node = parseRemoteProbeOutput("ci-box", out, "ci-box");
     expect(node.sessions?.map((s) => s.name)).toEqual(["python3"]);
     expect(node.sessions?.[0]?.close_allowed).toBe(false);
+  });
+
+  it("runs the POSIX docker timeout fallback without GNU timeout or gtimeout", () => {
+    const dockerStart = REMOTE_PROBE_SCRIPT.indexOf('echo "---DOCKER---"');
+    const dockerEnd = REMOTE_PROBE_SCRIPT.indexOf('echo "---END---"');
+    expect(dockerStart).toBeGreaterThan(-1);
+    expect(dockerEnd).toBeGreaterThan(dockerStart);
+    const snippet = REMOTE_PROBE_SCRIPT.slice(dockerStart, dockerEnd);
+
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-docker-probe-"));
+    try {
+      const binDir = NodePath.join(dir, "bin");
+      NodeFS.mkdirSync(binDir, { recursive: true });
+      const fakeDocker = NodePath.join(binDir, "docker");
+      NodeFS.writeFileSync(
+        fakeDocker,
+        `#!/bin/sh\nprintf 'abc123\\tweb-1\\trunning\\tUp 2m\\tnginx:latest\\tproj\\tweb\\tfalse\\t/app\\t80/tcp\\n'\n`,
+        { mode: 0o755 },
+      );
+      // Symlink only `sleep` so neither `timeout` nor `gtimeout` exists on PATH.
+      const sleepBin = ["/bin/sleep", "/usr/bin/sleep"].find((p) => NodeFS.existsSync(p));
+      if (sleepBin) NodeFS.symlinkSync(sleepBin, NodePath.join(binDir, "sleep"));
+
+      const res = NodeChildProcess.spawnSync(
+        "/bin/sh",
+        ["-c", `docker="${fakeDocker}"\n${snippet}`],
+        {
+          env: { PATH: binDir },
+          encoding: "utf8",
+        },
+      );
+      expect(res.status).toBe(0);
+      expect(res.stdout).toContain("---DOCKER---");
+      expect(res.stdout).toContain("abc123\tweb-1\trunning");
+    } finally {
+      NodeFS.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

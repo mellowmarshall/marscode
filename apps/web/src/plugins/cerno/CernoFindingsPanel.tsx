@@ -80,7 +80,15 @@ function CernoFindingsPanelInner({
   const loading = environmentIds.length > 0 && loadedRequestKey !== requestKey;
 
   const jobsSnap = useSharedJobs(primaryEnvId);
-  const liveWatchers = jobsSnap.jobs.filter((job) => job.id.startsWith("cerno:"));
+  const liveWatchers = jobsSnap.jobs.filter(
+    (job) =>
+      job.id.startsWith("cerno:") ||
+      (job.cerno !== undefined &&
+        (job.state === "running" ||
+          job.state === "queued" ||
+          job.state === "waiting" ||
+          job.state === "cancelling")),
+  );
   const selectedJob = selectedJobId
     ? (liveWatchers.find((j) => j.id === selectedJobId) ?? null)
     : null;

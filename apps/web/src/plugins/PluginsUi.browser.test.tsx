@@ -171,6 +171,23 @@ describe("CernoFindingsPanel", () => {
           needsInput: false,
         },
       },
+      {
+        id: "ship:42",
+        source: "ship-queue",
+        kind: "ship",
+        title: "ship-queue #42",
+        state: "running",
+        startedAt: "2026-11-28T10:01:00.000Z",
+        binding: { host: "dev-host", threadId: "thread-456" },
+        cerno: {
+          state: "CLEAN",
+          label: "Clean",
+          tone: "success",
+          summary: "watching CI",
+          hangLoop: false,
+          needsInput: false,
+        },
+      },
     ];
     fetchSpy.mockResolvedValue({
       ok: true,
@@ -239,6 +256,7 @@ describe("CernoFindingsPanel", () => {
     );
 
     await expect.element(page.getByText("cerno watch pytest")).toBeVisible();
+    await expect.element(page.getByText("ship-queue #42")).toBeVisible();
     await expect.element(page.getByText("2 tests failing")).toBeVisible();
     await expect.element(page.getByText("disagreed (PASS)")).toBeVisible();
     await expect.element(page.getByText("2 captures")).toBeVisible();
