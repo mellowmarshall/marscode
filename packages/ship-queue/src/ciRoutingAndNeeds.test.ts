@@ -5,6 +5,7 @@ import * as NodePath from "node:path";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import { validateCiHostsManifest } from "./ciHosts.ts";
+import { HOST_LOAD_SH, sampleHostTelemetry } from "./ciPlacement.ts";
 import {
   checkPlaywrightNeeds,
   evaluateJobCiNeeds,
@@ -611,5 +612,53 @@ describe("host probe, availability, and MarsCode payload sync", () => {
     expect(report.report?.hosts).toHaveLength(1);
     expect(report.report?.hosts[0]!.ci_off).toBe(true);
     expect(report.report?.hosts[0]!.reached).toBe(true);
+  });
+
+  it("detects Linux system battery vs AC and ignores peripheral Device batteries in sampleHostTelemetry", async () => {
+    if (!NodeFS.existsSync("/proc/loadavg")) return;
+    const runWithPowerSupply = async (
+      supplies: Readonly<Record<string, Readonly<Record<string, string>>>>,
+    ) => {
+      const psRoot = mkTempDir("sq-ps-");
+      for (const [name, files] of Object.entries(supplies)) {
+        const dir = NodePath.join(psRoot, name);
+        NodeFS.mkdirSync(dir, { recursive: true });
+        for (const [k, v] of Object.entries(files)) {
+          NodeFS.writeFileSync(NodePath.join(dir, k), `${v}\n`);
+        }
+      }
+      const res = await nodeProcessRunner({
+        command: "sh",
+        args: ["-c", HOST_LOAD_SH],
+        cwd: psRoot,
+        env: { SHIP_QUEUE_POWER_SUPPLY_ROOT: psRoot },
+      });
+      expect(res.exitCode).toBe(0);
+      const telemetry = await sampleHostTelemetry(
+        [{ name: "linux-box", ssh: null, role: "ci", data_root: "/data" }],
+        {
+          runLocal: async () => res,
+        },
+      );
+      return telemetry.getNodesMap()["linux-box"]?.power;
+    };
+
+    expect(
+      await runWithPowerSupply({
+        AC: { type: "Mains", online: "0" },
+        BAT0: { type: "Battery", scope: "System", status: "Discharging" },
+      }),
+    ).toBe("battery");
+    expect(
+      await runWithPowerSupply({
+        AC: { type: "Mains", online: "1" },
+        BAT0: { type: "Battery", scope: "System", status: "Discharging" },
+      }),
+    ).toBe("ac");
+    expect(
+      await runWithPowerSupply({
+        hidpp_battery_0: { type: "Battery", scope: "Device", status: "Discharging" },
+      }),
+    ).toBe("ac");
   });
 });

@@ -3,7 +3,6 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import type { HostPowerSnapshot, HostResourcesSnapshot } from "@t3tools/contracts";
-import type { FleetTelemetryProvider } from "@t3tools/ship-queue/ciRouter";
 
 import { FleetActionTracker } from "./FleetActionTracker.ts";
 import { buildFleetAlertsPanel, defaultGitHubAuditPath } from "./FleetAlerts.ts";
@@ -370,18 +369,6 @@ export class NativeFleetService {
         forRouting,
       }),
       ...remote,
-    };
-  }
-
-  /** In-memory telemetry provider for `@t3tools/ship-queue/ciRouter` (replaces legacy `fleet-nodes.json`). */
-  getTelemetryProvider(): FleetTelemetryProvider {
-    return {
-      getNodesMap: () => this.getNodesMap(true),
-      getLocalPower: () => {
-        const latest = this.hostSampler.getLatest();
-        if (!latest?.power.power) return { onBattery: "unknown" };
-        return { onBattery: latest.power.power === "battery" ? "true" : "false" };
-      },
     };
   }
 

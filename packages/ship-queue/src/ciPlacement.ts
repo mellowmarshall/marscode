@@ -52,10 +52,14 @@ export function localFallbackPlacement(readLocalIpc: boolean): CiPlacement {
   };
 }
 
-/** One load sample per host: "LOAD1 CORES BATTERY(0|1)", the legacy queue's fleet_load reading. */
-const HOST_LOAD_SH = [
+/** One load sample per host: "LOAD1 CORES BATTERY(0|1)", detecting both Linux sysfs and macOS pmset power. */
+export const HOST_LOAD_SH = [
   'l=$(cut -d" " -f1 /proc/loadavg 2>/dev/null); c=$(nproc 2>/dev/null); b=0',
-  'if [ -z "$l" ] && command -v sysctl >/dev/null 2>&1; then l=$(sysctl -n vm.loadavg 2>/dev/null | awk "{print \\$2}"); c=$(sysctl -n hw.ncpu 2>/dev/null); ! command -v pmset >/dev/null 2>&1 || ! pmset -g batt 2>/dev/null | grep -q "Battery Power" || b=1; fi',
+  'if [ -n "$l" ]; then',
+  '  ps_root="${SHIP_QUEUE_POWER_SUPPLY_ROOT:-/sys/class/power_supply}"',
+  '  ac=0; for s in "$ps_root"/*; do [ -f "$s/type" ] || continue; case "$(cat "$s/type" 2>/dev/null)" in Mains|USB) [ "$(cat "$s/online" 2>/dev/null)" = 1 ] && ac=1 ;; esac; done',
+  '  if [ "$ac" = 0 ]; then for s in "$ps_root"/*; do [ -f "$s/type" ] && [ "$(cat "$s/type" 2>/dev/null)" = Battery ] && { [ ! -f "$s/scope" ] || [ "$(cat "$s/scope" 2>/dev/null)" = System ]; } && [ "$(cat "$s/status" 2>/dev/null)" = Discharging ] && { b=1; break; }; done; fi',
+  'elif command -v sysctl >/dev/null 2>&1; then l=$(sysctl -n vm.loadavg 2>/dev/null | awk "{print \\$2}"); c=$(sysctl -n hw.ncpu 2>/dev/null); ! command -v pmset >/dev/null 2>&1 || ! pmset -g batt 2>/dev/null | grep -q "Battery Power" || b=1; fi',
   'echo "$l $c $b"',
 ].join("\n");
 

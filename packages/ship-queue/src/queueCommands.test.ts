@@ -197,7 +197,7 @@ describe("plan", () => {
 });
 
 describe("review commands", () => {
-  it("passes review-model and review-stats to playbook as the legacy queue did", async () => {
+  it("passes review-stats to playbook and rejects retired review-model and live subcommands", async () => {
     const fx = makeFixture();
     const bin = NodePath.join(fx.tmp, "bin");
     NodeFS.mkdirSync(bin);
@@ -208,11 +208,10 @@ describe("review commands", () => {
       { mode: 0o755 },
     );
     const env = { ...tempHomeEnv(), PATH: `${bin}:${process.env.PATH ?? ""}` };
-    expect((await cli(fx, ["review-model", "--json"], env)).code).toBe(0);
     expect((await cli(fx, ["review-stats", "--days", "7"], env)).code).toBe(0);
-    expect(NodeFS.readFileSync(seen, "utf8")).toBe(
-      "review-model --role ship_queue_review --json\nstats --days 7\n",
-    );
+    expect((await cli(fx, ["review-model", "--json"], env)).code).toBe(64);
+    expect((await cli(fx, ["live"], env)).code).toBe(64);
+    expect(NodeFS.readFileSync(seen, "utf8")).toBe("stats --days 7\n");
   });
 });
 
