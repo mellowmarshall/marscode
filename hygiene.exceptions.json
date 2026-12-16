@@ -53,6 +53,13 @@
       "issue": "#67"
     }
   ],
+  "upstreamRepositories": [
+    {
+      "repository": "pingdotgg/t3code",
+      "reason": "Public upstream repository synced via true 2-parent merge commits; its immutable history uses upstream contributor emails",
+      "issue": "#928"
+    }
+  ],
   "exceptions": [
     {
       "classId": "agent-session-ids",

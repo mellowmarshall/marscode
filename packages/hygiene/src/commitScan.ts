@@ -18,7 +18,24 @@ import { pathFindings } from "./treeScan.ts";
 
 type Scoped = ScanOptions & { readonly policy: HygienePolicy };
 
-function patchFindings(patch: string, options: Scoped, prefix: string): Finding[] {
+const FULL_SHA_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
+
+function normalizeVerifiedUpstream(commits: ReadonlySet<string> | undefined): ReadonlySet<string> {
+  if (!commits || commits.size === 0) return new Set();
+  const out = new Set<string>();
+  for (const sha of commits) {
+    const trimmed = sha.trim().toLowerCase();
+    if (FULL_SHA_RE.test(trimmed)) out.add(trimmed);
+  }
+  return out;
+}
+
+function patchFindings(
+  patch: string,
+  options: Scoped,
+  prefix: string,
+  denylistOnly = false,
+): Finding[] {
   const parsed = parsePatch(patch);
   const byFile = new Map<string, NumberedLine[]>();
   for (const added of parsed.added) {
@@ -37,12 +54,13 @@ function patchFindings(patch: string, options: Scoped, prefix: string): Finding[
         policy: options.policy,
         file,
         targetRepo: options.targetRepo,
+        denylistOnly,
       }),
     );
   }
   for (const file of parsed.newFiles) {
     if (isExcludedPath(options.policy, file)) continue;
-    for (const finding of pathFindings(file, options)) {
+    for (const finding of pathFindings(file, options, denylistOnly)) {
       out.push({ ...finding, source: `${prefix}${finding.source}` });
     }
   }
@@ -64,18 +82,21 @@ export function identityFindings(
   name: string,
   email: string,
   options: Scoped,
+  denylistOnly = false,
 ): ReadonlyArray<Finding> {
-  const noreply = checkIdentity(email);
+  const noreply = denylistOnly ? true : checkIdentity(email);
   const out: Finding[] = noreply
     ? []
     : [{ classId: "commit-identity", source: label, line: 0, rule: "public:noreply-identity" }];
   // A noreply address carries the public platform login, which is allowed by definition.
-  const meta = scanText(noreply ? name : `${name} <${email}>`, {
+  // For verified upstream commits, scan full `name <email>` against the private denylist only.
+  const meta = scanText(denylistOnly || !noreply ? `${name} <${email}>` : name, {
     source: label,
     surface: "commit-metadata",
     denylist: options.denylist,
     policy: options.policy,
     targetRepo: options.targetRepo,
+    denylistOnly,
   });
   return [...out, ...meta.map((finding) => ({ ...finding, line: 0 }))];
 }
@@ -85,6 +106,7 @@ export function messageFindings(
   message: string,
   source: string,
   options: ScanOptions,
+  denylistOnly = false,
 ): ReadonlyArray<Finding> {
   const out: Finding[] = [
     ...scanText(message, {
@@ -92,8 +114,10 @@ export function messageFindings(
       surface: "history",
       denylist: options.denylist,
       targetRepo: options.targetRepo,
+      denylistOnly,
     }),
   ];
+  if (denylistOnly) return out;
   for (const trailer of trailerEmails(message)) {
     if (checkTrailerEmail(trailer.email)) continue;
     if (isNeutralAgentTrailer(trailer.name, trailer.email)) continue;
@@ -152,12 +176,14 @@ export function scanCommits(
   ]);
   const out: Finding[] = [];
   const commits = new Set<string>();
+  const verifiedUpstream = normalizeVerifiedUpstream(options.verifiedUpstreamCommits);
   for (const record of log.split("\x1e")) {
     const [sha = "", an = "", ae = "", cn = "", ce = "", message = ""] = record
       .replace(/^\n/, "")
       .split("\0");
     if (!/^[0-9a-f]{40,64}$/.test(sha)) continue;
-    commits.add(sha);
+    const isVerifiedUpstream = verifiedUpstream.has(sha.toLowerCase());
+    if (!isVerifiedUpstream) commits.add(sha);
     const short = sha.slice(0, 12);
     const patch = git(root, [
       "show",
@@ -166,10 +192,10 @@ export function scanCommits(
       ...PATCH_ARGS,
       sha,
     ]);
-    out.push(...patchFindings(patch, opts, `${short}:`));
-    out.push(...messageFindings(message, `${short}:message`, opts));
-    out.push(...identityFindings(`${short}:author`, an, ae, opts));
-    out.push(...identityFindings(`${short}:committer`, cn, ce, opts));
+    out.push(...patchFindings(patch, opts, `${short}:`, isVerifiedUpstream));
+    out.push(...messageFindings(message, `${short}:message`, opts, isVerifiedUpstream));
+    out.push(...identityFindings(`${short}:author`, an, ae, opts, isVerifiedUpstream));
+    out.push(...identityFindings(`${short}:committer`, cn, ce, opts, isVerifiedUpstream));
   }
   out.push(...tagFindings(root, commits, opts));
   return out;

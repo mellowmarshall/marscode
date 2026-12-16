@@ -12,6 +12,7 @@ import { EMPTY_POLICY, type HygienePolicy } from "./hygieneTypes.ts";
 export const POLICY_FILE = "hygiene.exceptions.json";
 
 const ISSUE_RE = /^#[1-9][0-9]*$/;
+const UPSTREAM_REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const CLASS_IDS: ReadonlySet<string> = new Set(HYGIENE_CLASSES);
 
 // oxlint-disable-next-line effecttsgo/extends-native-error -- a plain CLI library; no Effect failure channel.
@@ -79,6 +80,22 @@ export function parsePolicy(json: string): HygienePolicy {
     }
     return { name, ...reasoned(entry, where) };
   });
+  const upstreamRepositories = list(raw, "upstreamRepositories").map((entry, i) => {
+    const where = `upstreamRepositories[${i}]`;
+    const repository = text(entry, "repository", where);
+    const parts = repository.split("/");
+    if (
+      !UPSTREAM_REPO_RE.test(repository) ||
+      parts.length !== 2 ||
+      parts[0] === "." ||
+      parts[0] === ".." ||
+      parts[1] === "." ||
+      parts[1] === ".."
+    ) {
+      throw new PolicyError(`${POLICY_FILE}: ${where}.repository must be an owner/repo slug`);
+    }
+    return { repository, ...reasoned(entry, where) };
+  });
   const exceptions = list(raw, "exceptions").map((entry, i) => {
     const where = `exceptions[${i}]`;
     const classId = text(entry, "classId", where);
@@ -88,7 +105,7 @@ export function parsePolicy(json: string): HygienePolicy {
     const file = relativeFile(text(entry, "file", where), `${where}.file`);
     return { classId: classId as HygieneClass, file, ...reasoned(entry, where) };
   });
-  return { exclusions, upstreamNames, exceptions };
+  return { exclusions, upstreamNames, upstreamRepositories, exceptions };
 }
 
 /** Reads `hygiene.exceptions.json` from a checkout; an absent file is an empty policy. */
@@ -118,6 +135,10 @@ export function policyReceiptEntries(
   return [
     ...policy.exclusions.map((e, i) => ({ subject: at("exclusions", i), ...pick(e) })),
     ...policy.upstreamNames.map((e, i) => ({ subject: at("upstreamNames", i), ...pick(e) })),
+    ...(policy.upstreamRepositories ?? []).map((e, i) => ({
+      subject: at("upstreamRepositories", i),
+      ...pick(e),
+    })),
     ...policy.exceptions.map((e, i) => ({ subject: at("exceptions", i), ...pick(e) })),
   ];
 }

@@ -19,6 +19,7 @@ export {
   type Finding,
   type HygienePolicy,
   type ScanOptions,
+  type UpstreamRepository,
 } from "./hygieneTypes.ts";
 export { checkIdentity } from "./identity.ts";
 export {

@@ -40,14 +40,26 @@ export interface UpstreamName {
   readonly issue: string;
 }
 
+export interface UpstreamRepository {
+  readonly repository: string;
+  readonly reason: string;
+  readonly issue: string;
+}
+
 /** The repo's tracked `hygiene.exceptions.json`, validated. */
 export interface HygienePolicy {
   readonly exclusions: ReadonlyArray<PathExclusion>;
   readonly upstreamNames: ReadonlyArray<UpstreamName>;
+  readonly upstreamRepositories?: ReadonlyArray<UpstreamRepository> | undefined;
   readonly exceptions: ReadonlyArray<ScopedException>;
 }
 
-export const EMPTY_POLICY: HygienePolicy = { exclusions: [], upstreamNames: [], exceptions: [] };
+export const EMPTY_POLICY: HygienePolicy = {
+  exclusions: [],
+  upstreamNames: [],
+  upstreamRepositories: [],
+  exceptions: [],
+};
 
 export interface ScanOptions {
   /** Loaded denylist rules, or `null` to run the public rules only. */
@@ -59,4 +71,11 @@ export interface ScanOptions {
    * other class and every other private repo enforced.
    */
   readonly targetRepo?: string | undefined;
+  /**
+   * Optional set of full 40-hex commit SHAs verified by the caller against a declared public
+   * upstream repository's default branch. Those commits still run private denylist scans, while
+   * skipping public commit-identity and intermediate-history rules already checked on the merge
+   * commit's first-parent diff.
+   */
+  readonly verifiedUpstreamCommits?: ReadonlySet<string> | undefined;
 }

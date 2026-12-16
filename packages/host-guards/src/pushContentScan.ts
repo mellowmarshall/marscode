@@ -21,6 +21,7 @@ import {
 import type { HostGuardsConfig } from "./hostConfig.ts";
 import { ALLOW_VERDICT, runPushGit, type GuardVerdict, type PushRefUpdate } from "./pushGuard.ts";
 import { parseGithubSlug } from "./repoScope.ts";
+import { resolveVerifiedUpstreamCommits } from "./upstreamVerify.ts";
 
 export interface PushContentOptions {
   readonly gitleaksBin?: string | null | undefined;
@@ -352,7 +353,7 @@ export function checkPushContent(input: {
 
     const stdinLines =
       [tipSha, ...[...remoteState.known].map((sha) => `^${sha}`)].join("\n") + "\n";
-    const revRes = git(["rev-list", "--parents", "--stdin"], 30_000, stdinLines);
+    const revRes = git(["rev-list", "--topo-order", "--parents", "--stdin"], 30_000, stdinLines);
     if (!revRes || revRes.status !== 0) {
       return {
         verdict: "deny",
@@ -400,9 +401,19 @@ export function checkPushContent(input: {
     const hRes = ensureHygiene();
     if (!hRes.ok) return hRes.verdict;
     if (hRes.ctx) {
+      const verifiedUpstreamCommits = resolveVerifiedUpstreamCommits({
+        upstreamRepositories: hRes.ctx.policy.upstreamRepositories ?? [],
+        newCommits,
+        commitParents,
+        mergeCommits,
+        config: input.config,
+        env: input.env,
+        testMode: input.options?.testMode === true,
+      });
       const findings = scanCommits(input.cwd, rangeArgs, {
         denylist: hRes.ctx.denylist,
         policy: hRes.ctx.policy,
+        ...(verifiedUpstreamCommits.size > 0 ? { verifiedUpstreamCommits } : {}),
         ...(hRes.ctx.targetRepo ? { targetRepo: hRes.ctx.targetRepo } : {}),
       });
       if (findings.length > 0) {
